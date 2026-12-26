@@ -45,7 +45,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات المحدودة للذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **133 اختبارًا و 3 اختبارات توثيق ضمن 27 ملف Rust منها 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **137 اختبارًا و 3 اختبارات توثيق ضمن 28 ملف Rust منها 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
   - **حزم مساحة العمل المشتركة:** [`checksum-primitives`](../examples/checksum-primitives/) (`Crc32Ieee` و`crc32_ieee` لتأطير سجلّ `WAL` ونقاط التحقّق `DJOB0003`)، و[`bounded-io-primitives`](../examples/bounded-io-primitives/) (`for_each_bounded_line` لقراءة الأسطر المقيّدة الحجم في `durable_queue`)، و[`rl-test-utils`](../examples/rl-test-utils/) (`SplitMix64` الحتمي المعاد تصديره من `dst_primitives`).
 
 ```bash

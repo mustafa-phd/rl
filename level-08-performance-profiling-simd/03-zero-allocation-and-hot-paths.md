@@ -142,12 +142,12 @@ for i in 0..3 {
   path: &str  --+--> (لا يوجد "//") --> Cow::Borrowed(path)    [0 alloc, نفس العنوان!]
                 +--> (يوجد "//")    --> Cow::Owned(String)     [1 alloc عند الحاجة فقط]
 
-[2] مخصّص الساحة (BumpArena) وتقييد العمر بـ &mut self:
-  storage: [ header (6B) | pad (2B) | body (12B) | ........... مساحة حرة ........... ]
-           ^                         ^            ^                                  ^
-           0                         8            cursor=20                          cap=256
-  s1: &'a mut [u8] حيّة ==> arena.reset() مرفوض وقت الترجمة (E0502)!
-  بعد سقوط s1           ==> arena.reset() يُعيد cursor = 0 بتكلفة O(1) بلا free().
+[2] مخصّص الساحة (BumpArena): تخصيص متزامن عبر &self وإعادة ضبط عبر &mut self:
+  storage: [ a: u64 (8B, محاذًى) | b: u32 (4B) | ........ مساحة حرة ........ ]
+           ^                     ^             ^                             ^
+           0                     8             cursor=12                     cap=64
+  a و b حيّان معًا (&self) ==> arena.reset() مرفوض وقت الترجمة (E0502)!
+  بعد سقوط a و b          ==> arena.reset() يُعيد cursor = 0 بتكلفة O(1) بلا free().
 ```
 
 ### أ. مخزن المكدّس (`StackBuf<const N: usize>`) بلا أي تخصيص Heap
@@ -179,36 +179,35 @@ assert!(key.push_str("req:42:ok") && key.as_str() == "req:42:ok");
 2. تفحص `push_str` السعة ثم تنسخ البايتات وتزيد `self.len` بصفر تخصيصات Heap.
 3. تُعيد `as_str()` شريحة `&str` للجزء المكتوب فقط. *(التنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه).*
 
-### ب. مخصّص الساحة (`BumpArena`) وتقييد العمر بـ `&mut self`
+### ب. مخصّص الساحة (`BumpArena`): تخصيص متزامن عبر `&self` وإعادة ضبط عبر `&mut self`
 
-**المشكلة:** كيف نخصّص مئات الشرائح القصيرة لطلب واحد بزمن `O(1)` ثم نحرّرها دفعة واحدة بـ `reset()` دون خطر `Use-After-Reset`؟
+**المشكلة:** كيف نخصّص عدة كائنات `&mut T` **متزامنة** لطلب واحد بزمن `O(1)` وبمحاذاة حقيقية، ثم نحرّرها دفعةً واحدة بـ `reset()` دون خطر `Use-After-Reset` أو تسريب هدّامات `Drop`؟
 
-**التشبيه:** **`BumpArena`** يعمل كـ **شريط قياس طويل مع مؤشر متحرك (`cursor`)**: كل تخصيص يدفع المؤشر للأمام خطوةً واحدة فقط، و`reset()` يُعيد المؤشر إلى الصفر دفعةً واحدة؛ وبفضل حذف مدد الصلاحية يرفض المترجم استدعاء `reset()` ما دامت أي شريحة مستعارة حيّة، ويتوقف التشبيه عند الحاجة لتحرير كائن واحد منفرد قبل نهاية الطلب.
+**التشبيه:** **`BumpArena`** يعمل كـ **شريط قياس طويل ذي مؤشر متحرك (`cursor`)**: كل تخصيص يأخذ `&self` فيقصّ قطعة منفصلة ويدفع المؤشر للأمام دون إلغاء القطع السابقة، بينما تشترط `reset(&mut self)` استعادة الشريط كاملًا؛ فيرفض المترجم (`E0502`) إعادة الضبط ما دامت أي قطعة مستعارة حيّة. ويتوقف التشبيه عند الحاجة لتحرير كائن واحد منفرد أو استدعاء `Drop` لكائنات الساحة.
 
 ```rust
-#![forbid(unsafe_code)]
-struct BumpArena { storage: Vec<u8>, cursor: usize }
-impl BumpArena {
-    fn alloc_bytes(&mut self, data: &[u8], align: usize) -> Option<&mut [u8]> {
-        let start = self.cursor.checked_add(align - 1)? & !(align - 1);
-        let slot = self.storage.get_mut(start..start.checked_add(data.len())?)?;
-        slot.copy_from_slice(data);
-        self.cursor = start + data.len();
-        Some(slot)
-    }
-    fn reset(&mut self) { self.cursor = 0; }
+// [خارجي: يتطلب حزمة level-08-performance في Cargo.toml]
+use level_08_performance::BumpArena;
+
+fn demo_bump_arena() {
+    let mut arena = BumpArena::with_capacity(64);
+    let a = arena.alloc(10u64).unwrap();
+    let b = arena.alloc(20u32).unwrap();
+    let raw = arena.alloc_bytes(b"hdr", 8).unwrap();
+    *a += 5;
+    assert_eq!((*a, *b, raw.as_ref()), (15, 20, &b"hdr"[..]));
+    assert_eq!((a as *const u64 as usize) % 8, 0);
+    arena.reset();
+    assert_eq!(arena.used(), 0);
 }
-let mut arena = BumpArena { storage: vec![0; 64], cursor: 0 };
-assert_eq!(arena.alloc_bytes(b"hdr", 8).unwrap(), b"hdr");
-arena.reset();
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحاذي `start = self.cursor.checked_add(align - 1)? & !(align - 1)` الإزاحة لأعلى مضاعف لقوة 2 دون قسمة وبحماية فيضان.
-2. ترث الشريحة المرجَعة `&mut [u8]` عمر `&mut self`، فيستحيل استدعاء `arena.reset()` بينما الشريحة حيّة (`E0502`).
-3. بعد سقوط الشريحة يعيد `arena.reset()` المؤشر إلى `0` بتكلفة `O(1)` بلا أي استدعاء `free()`.
+1. **`&self` في `alloc` و`alloc_bytes`:** يسمح بوجود مراجع حصرية متزامنة (`a` و`b` و`raw`) من نفس الساحة؛ لأن كل تخصيص يقتطع نطاقًا منفصلًا عبر `NonNull<u8>` و`Cell<usize>` دون إعادة وسم المخزن الكامل (`Stacked Borrows` / `Tree Borrows`)، كما يُبقي `Cell` الساحة `!Sync` لمنع سباق البيانات.
+2. **محاذاة العنوان الفعلي وحماية الفيضان:** تحسب الساحة حشو المحاذاة عبر `align_offset` على عنوان الذاكرة الحقيقي مع `checked_add` وفحص `is_power_of_two()`، وتتعامل مع الأنواع عديمة الحجم دون استهلاك أي بايت.
+3. **منع تسريب الهدّامات و`Use-After-Reset`:** يقيّد `T: Copy` التخصيص بأنواع لا تملك `Drop`، بينما يشترط `reset(&mut self)` مرجعًا حصريًا فيرفض المترجم استدعاءه ما دام أي مرجع مخصّص حيًّا (`E0502`). *(التنفيذ الذاتي الكامل موجود في الملحق أدناه).*
 
-> **ملاحظة سلامة (`BumpArena::alloc_bytes`):** محاذاة عنوان الأساس لـ `Vec<u8>` تساوي **`1` بايت فقط**؛ لذا فإن محاذاة الإزاحة `self.cursor` تحاذي الإزاحة داخل شريحة البايتات فحسب ولا تضمن محاذاة مؤشرات لأنواع تتطلب محاذاة أكبر من `1` (مثل `u64`). عند تخصيص أنواع ذات محاذاة `> 1` يجب محاذاة عنوان البداية الفعلي أو بناء الساحة فوق تخزين محاذًى صراحةً.
+> **تطبيق مرجعي كامل:** راجع تنفيذ `BumpArena` و`alloc` و`alloc_bytes` و`reset` واختباراته في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs).
 
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
 
@@ -430,6 +429,60 @@ println!("stack_key={}", key.as_str());
 1. تفحص `write_str` ألا يتجاوز `self.len + bytes.len()` السعة الثابتة `N` فترجع `Err(fmt::Error)` بأمان عند الامتلاء.
 2. تنسخ البايتات إلى المصفوفة الداخلية على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
 3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!(&mut key, "req:{}:ok", 42)` مباشرةً فوق المخزن المكدّسي.
+
+### 5. التنفيذ السليم لمخصّص الساحة (`BumpArena`) بـ `NonNull<u8>` و `Cell<usize>`
+
+لإتاحة عدة تخصيصات `&mut T` متزامنة دون إبطال المراجع السابقة تحت قواعد التسمية المستعارة (`Stacked Borrows` / `Tree Borrows`)، يملك `BumpArena` كتلة ذاكرة ثابتة عبر `NonNull<u8>` ومؤشر إزاحة عبر `Cell<usize>`:
+
+```rust
+use std::alloc::{Layout, alloc, dealloc};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+struct BumpArena { ptr: NonNull<u8>, cap: usize, cursor: Cell<usize> }
+impl BumpArena {
+    fn with_capacity(cap: usize) -> Self {
+        assert!(cap > 0);
+        let layout = Layout::array::<u8>(cap).unwrap();
+        // SAFETY: `cap > 0` ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
+        let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
+        Self { ptr, cap, cursor: Cell::new(0) }
+    }
+    fn alloc<T: Copy>(&self, val: T) -> Option<&mut T> {
+        let cur = self.cursor.get();
+        // SAFETY: `cur <= self.cap` ثابت بنيوي داخل الكتلة المحجوزة.
+        let pad = unsafe { self.ptr.as_ptr().add(cur) }.align_offset(align_of::<T>());
+        let start = cur.checked_add(pad)?;
+        let end = start.checked_add(size_of::<T>())?;
+        if end > self.cap { return None; }
+        self.cursor.set(end);
+        // SAFETY: النطاق `start..end` محاذًى لـ `T` ومنفصل حصريًا ومربوط بعمر `&self`.
+        unsafe {
+            let slot = self.ptr.as_ptr().add(start).cast::<T>();
+            slot.write(val);
+            Some(&mut *slot)
+        }
+    }
+    fn reset(&mut self) { *self.cursor.get_mut() = 0; }
+}
+impl Drop for BumpArena {
+    fn drop(&mut self) {
+        let layout = Layout::array::<u8>(self.cap).unwrap();
+        // SAFETY: نفس المؤشر و`layout` من `with_capacity` بعد انتهاء كل المراجع.
+        unsafe { dealloc(self.ptr.as_ptr(), layout) };
+    }
+}
+let mut arena = BumpArena::with_capacity(64);
+let (a, b) = (arena.alloc(10u64).unwrap(), arena.alloc(20u32).unwrap());
+*a += 5;
+assert_eq!((*a, *b, (a as *const u64 as usize) % 8), (15, 20, 0));
+arena.reset();
+```
+
+**شرح خطوةً بخطوة:**
+1. يحتفظ `BumpArena` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة السعة لا تُعاد تهيئتها، فلا يُعيد وسم المخزن الكامل عند التخصيصات المتتالية وتظل `a` و`b` صالحتين معًا.
+2. تحاذي `align_offset(align_of::<T>())` العنوان الفعلي مع حماية فيضان بـ `checked_add`، ويضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند `reset()`.
+3. يحرّر `Drop` الكتلة الأصلية بـ `dealloc` فقط بعد أن يثبت مدقّق الاستعارة انتهاء جميع المراجع المستعارة من الساحة.
 
 ---
 
