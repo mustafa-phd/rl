@@ -164,7 +164,7 @@ impl<T> Drop for LeakySlot<T> {
 
 - **حماية الأنواع صفرية الحجم (`ZST`):** تمرير حجم `0` إلى `alloc` أو `dealloc` يُحدث **UB فوريًا**؛ أعد دائمًا `NonNull::dangling()` عند `size_of::<T>() == 0` وتجاوز `dealloc`.
 - **تطابق `Layout` تمامًا:** يجب أن يطابق `Layout` الممرَّر إلى `dealloc` نفس الحجم والمحاذاة التي استُخدمت في `alloc`، وإلا أفسدت الكومة فورًا.
-- **حدود Miri:** لا ينفّذ Miri دوال C الخارجية (`extern "C"`) ولا `asm!`، ويفحص مسارًا واحدًا للتزامن (بمحاكاة استكشافية لترتيب الذاكرة الضعيف)؛ لحدود C استخدم معقّمات LLVM ([7.5](05-sanitizers-tracing-and-core-dumps.md)) ولفحص تداخلات الخيوط الشامل استخدم **`loom`**.
+- **حدود Miri:** لا ينفّذ Miri دوال C الخارجية (`extern "C"`) ولا `asm!`، ويفحص مسارًا واحدًا للتزامن (بمحاكاة استكشافية لترتيب الذاكرة الضعيف)؛ لحدود C استخدم معقّمات البنية الخلفية للمترجم **LLVM** ([7.5](05-sanitizers-tracing-and-core-dumps.md)) ولفحص تداخلات الخيوط الشامل استخدم **`loom`**.
 
 ## خطأ شائع
 
@@ -239,7 +239,7 @@ println!("{:?}", make_zero_to_n());
 | **`-Zmiri-strict-provenance`** | يمنع تحويل `usize` إلى مؤشّر (`as *const T` / `with_exposed_provenance`) | فرض واجهات **Strict Provenance** في المؤشّرات الموسومة |
 | **`-Zmiri-symbolic-alignment-check`** | يفحص المحاذاة **رمزيًا** من محاذاة التخصيص لا العنوان المصادف | كشف أخطاء محاذاة خفية تصدف نجاحها عدديًا |
 | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | كشف سباقات البيانات وأخطاء الترتيب الذرّي |
-| **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي للسماح بـ I/O أو الساعة الحقيقية | اختبارات تحتاج بيئة حقيقية (يكسر الحتمية) |
+| **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي للسماح بالإدخال والإخراج (**I/O**) أو الساعة الحقيقية | اختبارات تحتاج بيئة حقيقية (يكسر الحتمية) |
 
 جرّب مخصّص `GlobalAlloc` في [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs).
 
@@ -357,6 +357,10 @@ println!("safe_slot_drops={}", drops.get());
 // safe_slot_drops=1
 ```
 
+**شرح خطوةً بخطوة:**
+1. نخصّص `PanicOnDrop` على الكومة ثم نُنشئ `_guard = DeallocGuard(ptr)` **قبل** استدعاء `ptr::drop_in_place(ptr.as_ptr())`.
+2. عندما يُطلق `PanicOnDrop::drop` ذعرًا، يستمر تفريغ المكدّس ليُشغّل `DeallocGuard::drop` ويحرّر الكومة بلا تسريب، فيلتقط `catch_unwind` الذعر ويطبع `safe_slot_drops=1`.
+
 ### 3. عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
 
 قبل الانتقال إلى عقد `GlobalAlloc`، لاحظ كيف يطبّق `StageGuard` المبدأ نفسه على التهيئة الجزئية لزوج `(A, B)`:
@@ -398,6 +402,12 @@ println!("unwind_drops={}", drops.get());
 // unwind_drops=1
 ```
 
+**شرح خطوةً بخطوة:**
+1. يُسجّل `StageGuard(&mut first)` القيمة المهيّأة `DropCount(&drops)` قبل تنفيذ المرحلة الثانية `b()` التي تطلق ذعرًا متعمّدًا.
+2. يُنفّذ `StageGuard::drop` تلقائيًا أثناء التفريغ ليُسقط `first` عبر `assume_init_drop()` مرة واحدة فقط (`unwind_drops=1`) دون الوصول إلى `mem::forget(guard)`.
+
+وبعد ضبط حراس التفكيك للتهيئة والتحرير، التزم بأربعة شروط صارمة عند تنفيذ `unsafe impl GlobalAlloc`:
+
 1. **`Sync` عند `#[global_allocator]`:** لا يفرض `GlobalAlloc` نفسه `: Sync`، لكن تسجيله في `static` بسمة `#[global_allocator]` يفرض `Sync` لأنه يُشارَك بين جميع الخيوط دون قفل خارجي.
 2. **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لـ `alloc`/`dealloc` تفريغ `panic!` خارجها، وتمرير حجم `0` إلى `alloc` أو `Layout` مختلف إلى `dealloc` يُعدّ **UB فوريًا**.
 3. **إعادة تطبيق `alloc_zeroed` و`realloc`:** عند تغليف `System` (مثل `CountingAllocator`) فوّض `alloc_zeroed` و`realloc` مباشرةً إلى `System` بدل الاعتماد على التنفيذ الافتراضي الأبطأ.
@@ -407,6 +417,6 @@ println!("unwind_drops={}", drops.get());
 
 - استخدم `MaybeUninit<T>` و`ptr.write` للذاكرة غير المهيّأة، و`ptr.drop_in_place` قبل `dealloc` مع حارس `DeallocGuard` للسلامة عند الانهيار.
 - لا تستدعِ `alloc` بحجم `0` (استخدم `NonNull::dangling()` لـ `ZST`) وطابِق `Layout` تمامًا بين `alloc` و`dealloc`.
-- أضف `PhantomData<T>` لإبلاغ `dropck` بملكية `T`، واجعل **`cargo +nightly miri test`** بوابة CI إجبارية لكل كود `unsafe`.
+- أضف `PhantomData<T>` لإبلاغ `dropck` بملكية `T`، واجعل **`cargo +nightly miri test`** بوابة تكامل مستمر (**CI**) إجبارية لكل كود `unsafe`.
 
-**المصادر:** [The Rustonomicon (Unchecked Uninit)](https://doc.rust-lang.org/nomicon/)، [Miri Docs](https://github.com/rust-lang/miri)، [The Rust Reference (GlobalAlloc)](https://doc.rust-lang.org/reference/) | **السابق:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md) | **التالي:** [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rustonomicon (Unchecked Uninit)](https://doc.rust-lang.org/nomicon/)، [Miri Docs](https://github.com/rust-lang/miri)، [The Rust Reference (GlobalAlloc)](https://doc.rust-lang.org/reference/) | **السابق:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md) | **التالي:** [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة](05-sanitizers-tracing-and-core-dumps.md) | **الدليل:** [دليل المستوى](./README.md)
