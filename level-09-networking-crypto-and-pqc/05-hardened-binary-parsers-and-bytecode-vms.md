@@ -391,8 +391,12 @@ fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, VerifyErr> {
     while ip < code.len() {
         valid |= 1u128 << ip;
         let (instr, next) = decode_instr(code, ip)?;
-        if let Instr::Jnz(target) = instr {
-            targets |= 1u128.checked_shl(u32::from(target)).ok_or(VerifyErr::BadJump)?;
+        match instr {
+            Instr::Jnz(target) => {
+                targets |= 1u128.checked_shl(u32::from(target)).ok_or(VerifyErr::BadJump)?;
+            }
+            Instr::Push(v) => { let _ = v; }
+            Instr::Halt | Instr::Emit => {}
         }
         ip = next;
     }

@@ -27,6 +27,7 @@ from verifier.core import (
     find_redundant_block_editions,
 )
 from verifier.markdown_checks import (
+    verify_256bit_atoms_myth,
     verify_adjacent_fenced_blocks,
     verify_appendix_snippet_guardrails,
     verify_arabic_terminology_hygiene,
@@ -41,6 +42,7 @@ from verifier.markdown_checks import (
     verify_core_snippet_line_cap,
     verify_course_exclusions,
     verify_curriculum_pedagogy,
+    verify_dataloader_new_caching_myth,
     verify_deny_toml_blocks,
     verify_excluded_platform_domains,
     verify_external_snippet_hygiene,
@@ -114,6 +116,8 @@ def _run_common_markdown_checks(
     verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
     verify_arabic_terminology_hygiene(md_file, text, repo_root, errors)
     verify_scientific_claims(md_file, text, repo_root, errors)
+    verify_256bit_atoms_myth(md_file, text, repo_root, errors)
+    verify_dataloader_new_caching_myth(md_file, text, repo_root, errors)
     verify_cve_factual_guardrails(md_file, text, repo_root, errors)
     verify_standalone_framing(md_file, text, repo_root, errors)
     verify_toolchain_policy_prose(md_file, text, repo_root, errors)

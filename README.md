@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **80 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
+**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **82 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **مبتدئ في Rust أو تبني من الصفر** | [المستوى 1: الأساسيات (`1.1 ← 1.8`)](level-01-foundations/README.md) | اقرأ الدرس ← حلّ مختبر البداية في [`exercises/`](exercises/README.md) ← قارن مع [`examples/`](examples/README.md) |
 | **تطوير خلفي وأمن ويب (`Web & AppSec`)** | [المستوى 5](level-05-web-and-databases/README.md) ← [المستوى 6](level-06-web-and-application-security/README.md) ← [مشروع `mini-cms`](capstones/mini-cms/README.md) | أتمم `ex-05-web-db` و`ex-06-web-security` ثم طبّق مخطط جسر `mini-cms` |
-| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-12-مستوى--80-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
+| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-12-مستوى--82-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
 | **مرجع سريع للمصطلحات** | [المسرد الهندسي الثنائي اللغة (`GLOSSARY.md`)](GLOSSARY.md) | تعريفات عربية موجزة + المصطلح الإنجليزي والمستوى الذي يقدّمه |
 | **تطوير الحكم الهندسي (`Principal`)** | [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md) | تمارين عملية في `ADR` والمفاضلات ومراجعة الشيفرة و`Postmortem` |
 
@@ -34,7 +34,7 @@
 | **2. نمذجة النطاق والتجريد** | 8 | 30–38 ساعة | 3 أسابيع |
 | **3. الأدوات والأخطاء والاختبارات والماكروز** | 8 | 28–36 ساعة | 3 أسابيع |
 | **4. التزامن، الذرّيات، Tokio، والإجماع** | 7 | 36–46 ساعة | 3.5–4 أسابيع |
-| **5. واجهات الويب، gRPC، GraphQL، وقواعد البيانات** | 6 | 30–40 ساعة | 3–3.5 أسابيع |
+| **5. واجهات الويب، gRPC، GraphQL، وقواعد البيانات** | 8 | 34–46 ساعة | 3.5–4 أسابيع |
 | **6. أمن الويب والتطبيقات ومصفوفة OWASP** | 11 | 44–56 ساعة | 4–5 أسابيع |
 | **7. `unsafe`، FFI، Miri، والمعقّمات** | 6 | 28–36 ساعة | 3 أسابيع |
 | **8. الأداء، التحليل (`Profiling`)، وSIMD** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
@@ -42,7 +42,7 @@
 | **10. أنظمة التشغيل، `no_std`، وeBPF** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **11. الهندسة العكسية، التحصين، وداخليات Linux** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **12. التحقق الصوري ومشروع التخرج** | 5 | 26–36 ساعة | 2.5–3 أسابيع |
-| **المجموع التقديري (المسار الكامل 1 ← 12)** | **80** | **~348–454 ساعة** | **~32–40 أسبوعًا (8–10 أشهر)** |
+| **المجموع التقديري (المسار الكامل 1 ← 12)** | **82** | **~352–460 ساعة** | **~32–40 أسبوعًا (8–10 أشهر)** |
 
 > يُضاف **25–40 ساعة** اختيارية لتنفيذ [مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بعد المستويين 5 و 6، و**12–20 ساعة** لتمارين [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md).
 
@@ -76,7 +76,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 80 درسًا)
+## خريطة المستويات (12 مستوى — 82 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -129,12 +129,20 @@
 > **الدليل والتطبيق العملي:** [دليل المستوى 4](level-04-concurrency-and-tokio/README.md) · المشاريع المرجعية: [`examples/level-04-loom/`](examples/level-04-loom/) و[`examples/level-04-tokio/`](examples/level-04-tokio/) · مختبر البداية: [`exercises/ex-04-atomics/`](exercises/ex-04-atomics/)
 
 ### المستوى 5: واجهات الويب، `gRPC`، `GraphQL`، وقواعد البيانات ([`level-05-web-and-databases/`](level-05-web-and-databases/README.md))
+
+#### واجهات الويب، `gRPC`، `GraphQL`، وقواعد البيانات (5.1 – 5.2)
+
 1. [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، هندسة REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، ترقيم المؤشر `Keyset`، `OpenAPI`/`utoipa`، `RFC 9457`)، و Timeouts/Backpressure
 2. [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — الصيغة السلكية لـ Protobuf وتطور المخطط، أنماط gRPC الأربعة فوق HTTP/2 بـ `tonic`، بروتوكول **`gRPC-Web`** وتأطير `0x00`/`0x80` و`CORS`، وتكوين طبقات `tower`
 3. [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](level-05-web-and-databases/01c-graphql-in-rust-and-security.md) — النموذج الذهني لـ GraphQL مقابل REST وgRPC، `async-graphql` (Code-First)، حل مشكلة `N+1` بـ `DataLoader` على نطاق الطلب، وتحصين الإنتاج (العمق، التعقيد، الأسماء المستعارة، المقاطع الدائرية، `Persisted Queries`، تفويض الحقول، وتعطيل `Introspection`)
 4. [5.2 قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
+
+#### المصادقة، مفاتيح API، القوالب والجلسات، والتحصين الإنتاجي (5.3 – 5.5)
+
 5. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` + `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، `OIDC` (`ID Token` و`JWKS` مع `kid` و`state`/`nonce`)، `JWT` مقابل `PASETO v4`، ومستخرجات `Axum`/`Tower` بـ `Typestate` المختوم
 6. [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) — البنية الثلاثية وبصمة `HMAC-SHA256(pepper, PAE)`، التحقق `MAC-First` ثابت الزمن، التدوير بلا توقف، والمصفوفة المقارنة لأساليب الوصول السبعة (`HMAC`، `DPoP`، `mTLS`، `WebAuthn`، و`Webhooks`)
+7. [5.4 القوالب ورفع الملفات والجلسات في الويب](level-05-web-and-databases/04-templates-uploads-and-sessions.md) — القوالب والترميز التلقائي و`ammonia`، رفع الملفات الآمن بالبايتات السحرية، والجلسات الخادمية وتدويرها عند الدخول
+8. [5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5](level-05-web-and-databases/advanced-hardening.md) — `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb`/`HRTB`/`Expand-and-Contract`، و`PAE`/`JWKS`/`KeyedTtlStore`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
@@ -239,7 +247,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 80 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 82 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |

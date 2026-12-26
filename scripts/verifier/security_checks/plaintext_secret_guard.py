@@ -1,0 +1,101 @@
+"""Anti-regression guardrail against plaintext secret storage and forgeable API key fingerprints."""
+
+from __future__ import annotations
+
+import re
+from typing import List
+
+from verifier.core import strip_line_comments
+from verifier.rust_audit import strip_cfg_test_via_audit
+
+# Length-prefixed plaintext API key / secret fingerprint format (e.g. `7:sk_live:3:k01:6:sec_v1`).
+_PLAINTEXT_LEN_PREFIXED_KEY_RE = re.compile(
+    r"\b\d+:sk_(?:live|test):\d+:[A-Za-z0-9_-]+:\d+:[A-Za-z0-9_.-]+"
+)
+
+# `format!` building a 6-part length-prefixed plaintext secret string as a stored fingerprint/digest.
+_FORMAT_LEN_PREFIXED_SECRET_RE = re.compile(
+    r'format!\s*\(\s*"[^"]*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}[^"]*"'
+    r"[^;]*\b(?:secret|raw_secret|api_key)\b"
+)
+
+# Raw secret literal stored directly in a `digest` / `fingerprint` / `mac_digest` / `secret_hash` field.
+_PLAINTEXT_DIGEST_FIELD_LITERAL_RE = re.compile(
+    r'\b(?:digest|stored_digest|fingerprint|mac_digest|secret_hash|token_hash)\s*:\s*'
+    r'"(?:sec_v\d+|sk_(?:live|test)_[A-Za-z0-9_-]+|secret[A-Za-z0-9_-]*)"'
+)
+
+# Direct plaintext equality comparison between a raw secret and a stored digest/fingerprint field.
+_PLAINTEXT_SECRET_DIGEST_CMP_RE = re.compile(
+    r"\b(?:"
+    r"(?:secret|raw_secret)\s*(?:==|!=)\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:digest|stored_digest|fingerprint|mac_digest|secret_hash)"
+    r"|(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:digest|stored_digest|fingerprint|mac_digest|secret_hash)\s*(?:==|!=)\s*(?:secret|raw_secret)"
+    r")\b"
+)
+
+# Key-length-only forgeable signature / MAC / fingerprint formatting (e.g. `format!("sig:{}", key.len())`).
+_FORGEABLE_LEN_ONLY_SIG_FORMAT_RE = re.compile(
+    r'format!\s*\(\s*"(?:sig|mac|tag|hmac|digest|fp|fingerprint)\s*[:=_-]\s*\{\}"\s*,'
+    r"\s*[A-Za-z0-9_.]+\.len\(\)\s*\)",
+    re.IGNORECASE,
+)
+
+# Key-length-only byte array signature/digest (e.g. `let sig = key.len().to_le_bytes()`).
+_FORGEABLE_LEN_ONLY_BYTES_RE = re.compile(
+    r"\b(?:sig|signature|mac|tag|hmac|digest|fingerprint)\b[^\n;]{0,60}"
+    r"\b(?:key|secret|token|raw|api_key)\s*\.\s*len\(\)\s*\.\s*to_(?:le|be|ne)_bytes\s*\(\s*\)"
+)
+
+# One-liner signing/fingerprint function whose entire body only hashes/formats `.len()`.
+_FORGEABLE_LEN_ONLY_FN_BODY_RE = re.compile(
+    r"\bfn\s+(?:compute_)?(?:api_key_)?(?:mac|hmac|sig|signature|digest|fingerprint)\s*"
+    r"\([^)]*\)\s*->\s*[^{]+\{\s*"
+    r"(?:format!\s*\([^;]*\.len\(\)\s*\)|[A-Za-z0-9_.]+\.len\(\)\s*\.\s*to_(?:le|be|ne)_bytes\(\)(?:\.to_vec\(\))?)"
+    r"\s*\}"
+)
+
+
+def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
+) -> None:
+    """Reject stored API key/token fingerprint formats that leak raw secrets in plaintext
+    or use key-length-only forgeable signatures across non-vulnerable lesson snippets and
+    non-test Rust source files."""
+    effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
+    code = strip_line_comments(effective)
+
+    if _PLAINTEXT_LEN_PREFIXED_KEY_RE.search(code) or _FORMAT_LEN_PREFIXED_SECRET_RE.search(code):
+        errors.append(
+            f"{loc}: plaintext-secret-fingerprint lint: stored API key/token fingerprint "
+            "embeds raw secret bytes in plaintext (e.g. `7:sk_live:3:k01:6:sec_v1`); "
+            "store a keyed cryptographic MAC such as `HMAC-SHA256(pepper, PAE(...))` instead"
+        )
+
+    if _PLAINTEXT_DIGEST_FIELD_LITERAL_RE.search(code):
+        errors.append(
+            f"{loc}: plaintext-secret-fingerprint lint: `digest`/`fingerprint` field stores a "
+            'raw plaintext secret literal (e.g. `digest: "sec_v1"`); store a cryptographic '
+            "HMAC-SHA256/PAE digest instead"
+        )
+
+    if _PLAINTEXT_SECRET_DIGEST_CMP_RE.search(code):
+        errors.append(
+            f"{loc}: plaintext-secret-fingerprint lint: direct plaintext comparison between "
+            "`secret` and stored `digest`/`fingerprint`; hash/MAC the candidate secret with a "
+            "server pepper and compare digests in constant time (`subtle::ConstantTimeEq`)"
+        )
+
+    if (
+        _FORGEABLE_LEN_ONLY_SIG_FORMAT_RE.search(code)
+        or _FORGEABLE_LEN_ONLY_BYTES_RE.search(code)
+        or _FORGEABLE_LEN_ONLY_FN_BODY_RE.search(code)
+    ):
+        errors.append(
+            f"{loc}: forgeable-fingerprint lint: key-length-only signature/MAC/digest is "
+            "trivially forgeable by any input of equal length; compute a keyed cryptographic "
+            "MAC (`HMAC-SHA256`) over canonical PAE-framed inputs instead"
+        )
