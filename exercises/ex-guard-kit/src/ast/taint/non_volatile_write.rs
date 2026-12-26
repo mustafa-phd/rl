@@ -22,6 +22,7 @@ use super::expr_taint::{
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, LAZY_ITER_ADAPTERS, iter_loop_closure_arg,
 };
+use super::value_taint::expr_referenced_taint_in;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr, walk_macro_tokens_scoped, walk_stmt};
 
 // ============================================================================
@@ -354,6 +355,17 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
     fn classify_taint(&self, expr: &Expr, taint: &TaintScope) -> Option<TaintKind> {
         (!expr_is_len_call(expr))
             .then(|| expr_referenced_taint(expr, taint, &[], &[], &[]))
+            .flatten()
+    }
+
+    fn classify_taint_in(
+        &self,
+        expr: &Expr,
+        taint: &TaintScope,
+        const_bools: &ConstBoolScope,
+    ) -> Option<TaintKind> {
+        (!expr_is_len_call(expr))
+            .then(|| expr_referenced_taint_in(expr, taint, &[], &[], &[], const_bools))
             .flatten()
     }
 

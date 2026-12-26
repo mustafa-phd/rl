@@ -10,7 +10,8 @@ use syn::{BinOp, Block, Expr, ExprIf, Member, Stmt};
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::const_eval::{
-    ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
+    ConstBoolLookup, ConstBoolScope, bind_const_item_bool_in_lookup,
+    bind_local_const_bool_in_lookup, expr_const_bool_in_lookup,
 };
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_is_ufcs_slice_len,
@@ -46,7 +47,7 @@ pub(super) struct TaintQueryConfig<'a> {
     pub(super) seed_idents: &'a [&'a str],
     pub(super) strict_pointer_provenance: bool,
     pub(super) require_all_live_branches: bool,
-    pub(super) const_bools: &'a ConstBoolScope,
+    pub(super) const_bools: ConstBoolLookup<'a>,
 }
 
 pub(super) fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
@@ -91,16 +92,18 @@ pub(super) fn eval_block_tail_taint(
     cfg: &TaintQueryConfig<'_>,
 ) -> Option<TaintKind> {
     let mut local_scope = initial_locals.unwrap_or_default();
-    let mut block_const_bools = ConstBoolScope::for_block(block);
-    let mut has_const_bindings = !block_const_bools.is_empty();
+    let block_const_bools = ConstBoolScope::for_block(block);
+    let child_const_bools = ConstBoolLookup::Child {
+        parent: &cfg.const_bools,
+        locals: &block_const_bools,
+    };
+    let eff_cfg = TaintQueryConfig {
+        const_bools: child_const_bools,
+        ..*cfg
+    };
     let len = block.stmts.len();
     for (idx, stmt) in block.stmts.iter().enumerate() {
         let is_last = idx + 1 == len;
-        let child_cfg = TaintQueryConfig {
-            const_bools: &block_const_bools,
-            ..*cfg
-        };
-        let eff_cfg = if has_const_bindings { &child_cfg } else { cfg };
         match stmt {
             Stmt::Local(local) => {
                 let kind = local.init.as_ref().and_then(|init| {
@@ -108,22 +111,21 @@ pub(super) fn eval_block_tail_taint(
                         parent,
                         locals: &local_scope,
                     };
-                    find_expr_referenced_taint_in(&init.expr, &view, eff_cfg)
+                    find_expr_referenced_taint_in(&init.expr, &view, &eff_cfg)
                 });
                 bind_pat_taint(&mut local_scope, &local.pat, kind, cfg.source_fields);
-                bind_local_const_bool(
-                    &mut block_const_bools,
+                bind_local_const_bool_in_lookup(
+                    &child_const_bools,
                     &local.pat,
                     local.init.as_ref().map(|i| i.expr.as_ref()),
                 );
-                has_const_bindings = true;
             }
             Stmt::Expr(expr, None) if is_last => {
                 let view = TaintLookup::Child {
                     parent,
                     locals: &local_scope,
                 };
-                return find_expr_referenced_taint_in(expr, &view, eff_cfg);
+                return find_expr_referenced_taint_in(expr, &view, &eff_cfg);
             }
             Stmt::Expr(expr, _) => {
                 if let Expr::Assign(assign) = unwrap_transparent_expr(expr) {
@@ -132,7 +134,7 @@ pub(super) fn eval_block_tail_taint(
                             parent,
                             locals: &local_scope,
                         };
-                        find_expr_referenced_taint_in(&assign.right, &view, eff_cfg)
+                        find_expr_referenced_taint_in(&assign.right, &view, &eff_cfg)
                     };
                     apply_assign_lhs_taint(&mut local_scope, &assign.left, rhs_kind);
                 } else if let Expr::Binary(bin) = unwrap_transparent_expr(expr)
@@ -150,7 +152,7 @@ pub(super) fn eval_block_tail_taint(
                             parent,
                             locals: &local_scope,
                         };
-                        find_expr_referenced_taint_in(&bin.right, &view, eff_cfg)
+                        find_expr_referenced_taint_in(&bin.right, &view, &eff_cfg)
                     };
                     if rhs_kind.is_some() {
                         apply_assign_lhs_taint(&mut local_scope, &bin.left, rhs_kind);
@@ -158,8 +160,7 @@ pub(super) fn eval_block_tail_taint(
                 }
             }
             Stmt::Item(syn::Item::Const(ic)) => {
-                bind_const_item_bool(&mut block_const_bools, ic);
-                has_const_bindings = true;
+                bind_const_item_bool_in_lookup(&child_const_bools, ic);
             }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
@@ -172,7 +173,7 @@ pub(super) fn eval_if_taint(
     locals: &TaintLookup<'_>,
     cfg: &TaintQueryConfig<'_>,
 ) -> Option<TaintKind> {
-    match expr_const_bool_in(&eif.cond, cfg.const_bools) {
+    match expr_const_bool_in_lookup(&eif.cond, &cfg.const_bools) {
         Some(true) => eval_block_tail_taint(&eif.then_branch, locals, None, cfg),
         Some(false) => eif
             .else_branch
@@ -352,7 +353,7 @@ pub(super) fn expr_referenced_taint_in(
         seed_idents: &[],
         strict_pointer_provenance: false,
         require_all_live_branches: false,
-        const_bools,
+        const_bools: ConstBoolLookup::Root(const_bools),
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }
@@ -380,8 +381,8 @@ pub(super) fn expr_referenced_taint_must(
     source_calls: &[&str],
     source_fields: &[&str],
     safe_ct_calls: &[&str],
+    const_bools: &ConstBoolScope,
 ) -> Option<TaintKind> {
-    let empty_const_bools = ConstBoolScope::default();
     let cfg = TaintQueryConfig {
         source_calls,
         source_fields,
@@ -389,7 +390,7 @@ pub(super) fn expr_referenced_taint_must(
         seed_idents: &[],
         strict_pointer_provenance: false,
         require_all_live_branches: true,
-        const_bools: &empty_const_bools,
+        const_bools: ConstBoolLookup::Root(const_bools),
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }
@@ -398,8 +399,8 @@ pub(super) fn expr_referenced_taint_strict_ptr(
     expr: &Expr,
     locals: &TaintScope,
     seed_idents: &[&str],
+    const_bools: &ConstBoolScope,
 ) -> Option<TaintKind> {
-    let empty_const_bools = ConstBoolScope::default();
     let cfg = TaintQueryConfig {
         source_calls: &[],
         source_fields: &[],
@@ -407,7 +408,7 @@ pub(super) fn expr_referenced_taint_strict_ptr(
         seed_idents,
         strict_pointer_provenance: true,
         require_all_live_branches: true,
-        const_bools: &empty_const_bools,
+        const_bools: ConstBoolLookup::Root(const_bools),
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }

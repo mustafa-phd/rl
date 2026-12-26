@@ -9,9 +9,10 @@ use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
 
+use super::ttl_try_new::scan_ttl_try_new_in_items;
 use super::{
     WalkNode, is_skipped_prod_attrs, line_of, type_root_ident_str, walk_block_nodes,
-    walk_items_prod, walk_prod_nodes,
+    walk_items_prod,
 };
 use crate::security_audit::SecurityAuditFinding;
 
@@ -162,14 +163,19 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                             let mname = m.sig.ident.to_string();
                             walk_block_nodes(&m.block, &mut |node| {
                                 if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-                                    && mc.method == "expect"
+                                    && matches!(
+                                        mc.method.to_string().as_str(),
+                                        "expect" | "unwrap" | "unwrap_unchecked"
+                                    )
                                 {
+                                    let method_name = mc.method.to_string();
                                     findings.push(SecurityAuditFinding {
                                         line: line_of(mc.method.span()),
                                         kind: "https_issuer_expect",
                                         item_name: format!("HttpsIssuer::{mname}"),
-                                        detail: "`impl HttpsIssuer` must return `Result` instead of calling `.expect(...)`"
-                                            .to_owned(),
+                                        detail: format!(
+                                            "`impl HttpsIssuer` must return `Result` instead of calling `.{method_name}(...)`"
+                                        ),
                                         audit: "primitive_policy_enums",
                                     });
                                 }
@@ -183,59 +189,14 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     );
 }
 
-fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<&'static str> {
-    let mut cur = expr;
-    loop {
-        match cur {
-            Expr::Paren(p) => cur = &p.expr,
-            Expr::Group(g) => cur = &g.expr,
-            Expr::Call(ec) => {
-                let Expr::Path(ep) = ec.func.as_ref() else {
-                    return None;
-                };
-                let segs: Vec<String> = ep
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.ident.to_string())
-                    .collect();
-                if segs.len() >= 2 && segs[segs.len() - 1] == "try_new" {
-                    return match segs[segs.len() - 2].as_str() {
-                        "KeyedTtlStore" => Some("KeyedTtlStore::try_new"),
-                        "KeyBlinder" => Some("KeyBlinder::try_new"),
-                        _ => None,
-                    };
-                }
-                return None;
-            }
-            _ => return None,
-        }
-    }
-}
-
 pub(super) fn audit_ttl_consumer_hygiene(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    // 1) Reject `.unwrap()` / `.expect()` chained directly on `KeyedTtlStore::try_new` / `KeyBlinder::try_new`.
-    walk_prod_nodes(&parsed.file().items, &mut |node| {
-        if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-            && (mc.method == "unwrap" || mc.method == "expect")
-            && let Some(ctor) = expr_is_ttl_try_new_call(&mc.receiver)
-        {
-            let m = mc.method.to_string();
-            findings.push(SecurityAuditFinding {
-                line: line_of(mc.method.span()),
-                kind: "ttl_try_new_unwrap_expect",
-                item_name: format!("{ctor}.{m}"),
-                detail: format!(
-                    "TTL store constructor `{ctor}` must not chain `.{m}()` in production code"
-                ),
-                audit: "ttl_store_hygiene",
-            });
-        }
-    });
+    // 1) Reject `.unwrap()` / `.expect()` / `.unwrap_unchecked()` chained directly
+    //    or via local bindings on `KeyedTtlStore::try_new` / `KeyBlinder::try_new`.
+    scan_ttl_try_new_in_items(&parsed.file().items, findings);
 
     // 2) Reject empty `impl ZeroizeOnDrop for T {}` without `impl Drop for T`,
     //    and public methods taking `impl Into<String>` for hashed key params.

@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use proc_macro2::{Group, TokenStream, TokenTree};
-use syn::{Block, Expr, ImplItem, Item, Stmt, TraitItem};
+use syn::Item;
+use syn::visit::{self, Visit};
 
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroRuleArm, MacroTokenItem, MacroWalkOptions,
@@ -20,17 +21,21 @@ pub struct MacroIndex {
 }
 
 impl MacroIndex {
-    /// يبني فهرسًا لجميع تعريفات `macro_rules!` في ملف Rust كامل (بما في ذلك الوحدات والكتل).
+    /// يبني فهرسًا لجميع تعريفات `macro_rules!` في ملف Rust كامل (بما في ذلك الوحدات والكتل والتعبيرات).
     #[must_use]
     pub fn from_file(file: &syn::File) -> Self {
-        Self::from_items(&file.items)
+        let mut index = Self::default();
+        index.visit_file(file);
+        index
     }
 
     /// يبني فهرسًا لتعريفات `macro_rules!` انطلاقًا من شريحة عناصر.
     #[must_use]
     pub fn from_items(items: &[Item]) -> Self {
         let mut index = Self::default();
-        index.collect_items(items);
+        for item in items {
+            index.visit_item(item);
+        }
         index
     }
 
@@ -133,78 +138,6 @@ impl MacroIndex {
         result
     }
 
-    fn collect_items(&mut self, items: &[Item]) {
-        for item in items {
-            match item {
-                Item::Macro(im) => self.maybe_insert_macro_rules(im),
-                Item::Mod(m) => {
-                    if let Some((_, inner)) = &m.content {
-                        self.collect_items(inner);
-                    }
-                }
-                Item::Fn(f) => self.collect_block(&f.block),
-                Item::Impl(imp) => {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            self.collect_block(&m.block);
-                        }
-                    }
-                }
-                Item::Trait(tr) => {
-                    for ti in &tr.items {
-                        if let TraitItem::Fn(m) = ti
-                            && let Some(blk) = &m.default
-                        {
-                            self.collect_block(blk);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn collect_block(&mut self, block: &Block) {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Item(item) => self.collect_items(std::slice::from_ref(item)),
-                Stmt::Expr(expr, _) => self.collect_expr(expr),
-                Stmt::Local(loc) => {
-                    if let Some(init) = &loc.init {
-                        self.collect_expr(&init.expr);
-                        if let Some((_, div)) = &init.diverge {
-                            self.collect_expr(div);
-                        }
-                    }
-                }
-                Stmt::Macro(_) => {}
-            }
-        }
-    }
-
-    fn collect_expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Block(eb) => self.collect_block(&eb.block),
-            Expr::Unsafe(eu) => self.collect_block(&eu.block),
-            Expr::If(ei) => {
-                self.collect_block(&ei.then_branch);
-                if let Some((_, eb)) = &ei.else_branch {
-                    self.collect_expr(eb);
-                }
-            }
-            Expr::Loop(el) => self.collect_block(&el.body),
-            Expr::While(ew) => self.collect_block(&ew.body),
-            Expr::ForLoop(ef) => self.collect_block(&ef.body),
-            Expr::Match(em) => {
-                for arm in &em.arms {
-                    self.collect_expr(&arm.body);
-                }
-            }
-            Expr::Closure(ec) => self.collect_expr(&ec.body),
-            _ => {}
-        }
-    }
-
     fn maybe_insert_macro_rules(&mut self, im: &syn::ItemMacro) {
         if !im.mac.path.is_ident("macro_rules") {
             return;
@@ -216,6 +149,13 @@ impl MacroIndex {
             return;
         };
         self.defs.entry(ident.to_string()).or_default().extend(arms);
+    }
+}
+
+impl<'ast> Visit<'ast> for MacroIndex {
+    fn visit_item_macro(&mut self, im: &'ast syn::ItemMacro) {
+        self.maybe_insert_macro_rules(im);
+        visit::visit_item_macro(self, im);
     }
 }
 

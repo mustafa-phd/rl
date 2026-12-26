@@ -17,7 +17,7 @@ pub(super) enum AliasShape {
     Tuple(Vec<AliasShape>),
     VecArgs(Vec<AliasShape>),
     WrapperArgs(Vec<AliasShape>),
-    Named(String),
+    Named(String, Vec<AliasShape>),
     Other,
 }
 
@@ -77,7 +77,7 @@ impl RawSecretTypeIndex {
     fn shape_is_u8<'a>(&'a self, shape: &AliasShape, visited: &mut HashSet<&'a str>) -> bool {
         match shape {
             AliasShape::U8 => true,
-            AliasShape::Named(name) => {
+            AliasShape::Named(name, args) if args.is_empty() => {
                 if let Some((key, aliased)) = self.type_aliases.get_key_value(name)
                     && visited.insert(key.as_str())
                 {
@@ -109,7 +109,10 @@ impl RawSecretTypeIndex {
             AliasShape::WrapperArgs(args) => {
                 args.iter().any(|a| self.shape_is_raw_secret(a, visited))
             }
-            AliasShape::Named(name) => {
+            AliasShape::Named(name, args) => {
+                if args.iter().any(|a| self.shape_is_raw_secret(a, visited)) {
+                    return true;
+                }
                 if let Some((key, aliased)) = self.type_aliases.get_key_value(name)
                     && visited.insert(key.as_str())
                 {
@@ -147,6 +150,15 @@ impl RawSecretTypeIndex {
 const TRANSPARENT_CONTAINERS: &[&str] = &[
     "Arc", "Rc", "Box", "Option", "Result", "RwLock", "Mutex", "Cell", "RefCell", "HashMap",
     "BTreeMap", "HashSet", "BTreeSet", "Cow",
+];
+
+const SAFE_SECRET_WRAPPERS: &[&str] = &[
+    "Zeroizing",
+    "SecretBox",
+    "SecretSlice",
+    "Secret",
+    "SecretString",
+    "PhantomData",
 ];
 
 fn classify_type_shape(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> AliasShape {
@@ -201,7 +213,13 @@ fn classify_type_shape(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> Ali
             {
                 return AliasShape::WrapperArgs(collect_type_args());
             }
-            AliasShape::Named(ident)
+            if SAFE_SECRET_WRAPPERS
+                .iter()
+                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
+            {
+                return AliasShape::Other;
+            }
+            AliasShape::Named(ident, collect_type_args())
         }
         _ => AliasShape::Other,
     }

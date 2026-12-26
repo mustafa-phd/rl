@@ -25,6 +25,8 @@ const SCALAR_METADATA_FIELD_NAMES: &[&str] = &[
     "capacity",
     "read_pos",
     "write_pos",
+    "active_slots",
+    "initialized_len",
 ];
 
 fn type_is_scalar_metadata(ty: &Type) -> bool {
@@ -68,7 +70,7 @@ fn impl_self_type_ident(self_ty: &Type) -> Option<String> {
 }
 
 fn collect_ignored_scalar_fields(parsed: &ParsedSource, self_ty_name: Option<&str>) -> Vec<String> {
-    let mut byte_buf_fields = Vec::new();
+    let mut non_metadata_fields = Vec::new();
     let mut ignored: Vec<String> = Vec::new();
 
     if let Some(struct_name) = self_ty_name {
@@ -80,12 +82,8 @@ fn collect_ignored_scalar_fields(parsed: &ParsedSource, self_ty_name: Option<&st
                 for field in &named.named {
                     if let Some(ident) = &field.ident {
                         let fname = ident.to_string();
-                        if type_is_byte_buf(&field.ty) {
-                            byte_buf_fields.push(fname);
-                        } else if type_is_scalar_metadata(&field.ty)
-                            && !ignored.iter().any(|x| x == &fname)
-                        {
-                            ignored.push(fname);
+                        if type_is_byte_buf(&field.ty) || !type_is_scalar_metadata(&field.ty) {
+                            non_metadata_fields.push(fname);
                         }
                     }
                 }
@@ -94,7 +92,7 @@ fn collect_ignored_scalar_fields(parsed: &ParsedSource, self_ty_name: Option<&st
     }
 
     for &name in SCALAR_METADATA_FIELD_NAMES {
-        if !byte_buf_fields.iter().any(|b| b == name) && !ignored.iter().any(|x| x == name) {
+        if !non_metadata_fields.iter().any(|b| b == name) && !ignored.iter().any(|x| x == name) {
             ignored.push(name.to_owned());
         }
     }
@@ -142,6 +140,12 @@ fn expr_init_is_byte_array(expr: &Expr) -> bool {
     }
 }
 
+fn push_unique_seed(seeds: &mut Vec<String>, name: String) {
+    if !seeds.iter().any(|s| s == &name) {
+        seeds.push(name);
+    }
+}
+
 fn collect_buf_seed_idents(
     sig: &syn::Signature,
     block: &Block,
@@ -151,20 +155,20 @@ fn collect_buf_seed_idents(
     for input in &sig.inputs {
         match input {
             syn::FnArg::Receiver(r) if is_drop_or_zeroize && r.mutability.is_some() => {
-                seeds.push("self".to_owned());
+                push_unique_seed(&mut seeds, "self".to_owned());
             }
             syn::FnArg::Typed(pt) => {
                 if let syn::Pat::Ident(pi) = pt.pat.as_ref()
                     && (is_drop_or_zeroize || type_is_byte_buf(&pt.ty))
                 {
-                    seeds.push(pi.ident.to_string());
+                    push_unique_seed(&mut seeds, pi.ident.to_string());
                 }
             }
             _ => {}
         }
     }
-    for stmt in &block.stmts {
-        if let Stmt::Local(loc) = stmt {
+    let _ = walk_block_prod_prunable(block, true, |ev, _| {
+        if let AstEvent::Local(loc) = ev {
             let (ident, has_buf_ty) = match &loc.pat {
                 syn::Pat::Ident(pi) => (Some(pi.ident.to_string()), false),
                 syn::Pat::Type(pt) => {
@@ -187,11 +191,12 @@ fn collect_buf_seed_idents(
                 .iter()
                 .any(|kw| name.contains(kw));
                 if is_drop_or_zeroize || has_buf_ty || init_buf || secret_named {
-                    seeds.push(name);
+                    push_unique_seed(&mut seeds, name);
                 }
             }
         }
-    }
+        WalkAction::Continue
+    });
     seeds
 }
 

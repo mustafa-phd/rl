@@ -19,11 +19,13 @@ use syn::{
 };
 
 mod async_blocking;
+mod canonical_ed25519;
 mod ct_and_headers;
 mod extra_guards;
 mod secret_guards;
 
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
+pub use canonical_ed25519::audit_canonical_ed25519_key;
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
     is_ct_equality_helper_name, is_ct_select_swap_helper_name,

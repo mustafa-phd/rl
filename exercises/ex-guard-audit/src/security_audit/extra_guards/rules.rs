@@ -256,7 +256,9 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     });
 
     if !is_consumer {
-        return Vec::new();
+        let mut findings = Vec::new();
+        super::ttl_try_new::scan_ttl_try_new_in_items(&parsed.file().items, &mut findings);
+        return findings;
     }
 
     let mut findings = Vec::new();

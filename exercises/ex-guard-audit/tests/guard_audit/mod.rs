@@ -7,6 +7,7 @@ mod unified_walker;
 mod wave3a_regressions;
 mod wave6a_regressions;
 mod wave8b_regressions;
+mod wave9d_regressions;
 
 pub fn run_all() {
     ast_audit::run();
@@ -17,5 +18,6 @@ pub fn run_all() {
     wave3a_regressions::run();
     wave6a_regressions::run();
     wave8b_regressions::run();
+    wave9d_regressions::run();
     hygiene::run();
 }

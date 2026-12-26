@@ -5,6 +5,7 @@
 mod policy_ttl;
 mod raw_secret;
 mod rules;
+mod ttl_try_new;
 mod zeroize_rule;
 pub use rules::*;
 pub use zeroize_rule::audit_stack_buf_zeroize;
