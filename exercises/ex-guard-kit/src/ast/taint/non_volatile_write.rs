@@ -10,9 +10,9 @@ use syn::{
     Signature, Token, TraitItem,
 };
 
-use super::super::collect_pat_idents;
 use super::super::macros::parse_macro_rules_arms_from_stream;
 use super::super::walker::ScopeStack;
+use super::super::{MacroIndex, ParsedSource, collect_pat_idents};
 use super::const_eval::{ConstBoolScope, expr_is_statically_empty_range};
 use super::expr_taint::{
     MAX_HELPER_DEPTH, NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, bind_pat_taint,
@@ -32,6 +32,7 @@ struct NonVolatileWritePolicy<'a> {
     iter_consumed: bool,
     zero_only: bool,
     local_seeds: &'a [&'a str],
+    file_source: Option<&'a ParsedSource>,
     depth: usize,
 }
 
@@ -279,6 +280,10 @@ impl NonVolatileWritePolicy<'_> {
 }
 
 impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
+    fn macro_index(&self) -> Option<&MacroIndex> {
+        self.file_source.map(ParsedSource::macro_index)
+    }
+
     fn on_item(&mut self, env: &mut WalkEnv<'_>, item: &Item) -> bool {
         if self.depth >= MAX_HELPER_DEPTH {
             return false;
@@ -447,6 +452,7 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
 }
 
 fn run_non_volatile_write_check(
+    file_source: Option<&ParsedSource>,
     block: &Block,
     param_seeds: &[&str],
     local_seeds: &[&str],
@@ -462,6 +468,7 @@ fn run_non_volatile_write_check(
         iter_consumed: false,
         zero_only,
         local_seeds,
+        file_source,
         depth: 0,
     };
     let mut env = WalkEnv {
@@ -476,15 +483,33 @@ fn run_non_volatile_write_check(
 /// يتحقق من وجود كتابة غير متطايرة (تصفير عادي أو إسناد أو `write_bytes` أو حلقة مكرّر مستهلَكة)
 /// على أي من المتغيّرات البذرية في `seed_idents`.
 pub fn block_has_non_volatile_write_to_locals(block: &Block, seed_idents: &[&str]) -> bool {
-    run_non_volatile_write_check(block, seed_idents, seed_idents, false)
+    run_non_volatile_write_check(None, block, seed_idents, seed_idents, false)
+}
+
+/// نسخة واعية بفهرس الماكروهات `MacroIndex` من [`block_has_non_volatile_write_to_locals`].
+pub fn block_has_non_volatile_write_to_locals_in_source(
+    parsed: &ParsedSource,
+    block: &Block,
+    seed_idents: &[&str],
+) -> bool {
+    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, false)
 }
 
 /// يتحقق من وجود كتابة تصفير غير متطايرة (`0` / `fill(0)` / `write_bytes(..., 0, ...)` / حلقة `*b = 0`)
 /// على أي من المتغيّرات البذرية في `seed_idents`.
 pub fn block_has_non_volatile_zero_write_to_locals(block: &Block, seed_idents: &[&str]) -> bool {
-    run_non_volatile_write_check(block, seed_idents, seed_idents, true)
+    run_non_volatile_write_check(None, block, seed_idents, seed_idents, true)
+}
+
+/// نسخة واعية بفهرس الماكروهات `MacroIndex` من [`block_has_non_volatile_zero_write_to_locals`].
+pub fn block_has_non_volatile_zero_write_to_locals_in_source(
+    parsed: &ParsedSource,
+    block: &Block,
+    seed_idents: &[&str],
+) -> bool {
+    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, true)
 }
 
 pub(in crate::ast) fn block_has_non_volatile_write_to_buf(block: &Block, buf_param: &str) -> bool {
-    run_non_volatile_write_check(block, &[buf_param], &[], false)
+    run_non_volatile_write_check(None, block, &[buf_param], &[], false)
 }

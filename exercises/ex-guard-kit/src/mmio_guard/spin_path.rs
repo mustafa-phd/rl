@@ -199,6 +199,7 @@ pub(super) fn analyze_spin_expr(
         }
         Expr::If(eif) => analyze_spin_if(eif, exit_flags, bool_exit_val, parsed, const_bools),
         Expr::Match(em) => analyze_spin_match(em, exit_flags, bool_exit_val, parsed, const_bools),
+        Expr::Try(et) => analyze_spin_expr(&et.expr, exit_flags, None, parsed, const_bools),
         _ => SpinOutcome::no_spin(),
     }
 }
@@ -306,7 +307,15 @@ pub(super) fn analyze_spin_block(
         let stmt_out = match stmt {
             Stmt::Local(local) => {
                 let init_out = local.init.as_ref().map_or(SpinOutcome::no_spin(), |init| {
-                    analyze_spin_expr(&init.expr, exit_flags, None, parsed, const_bools)
+                    let expr_out =
+                        analyze_spin_expr(&init.expr, exit_flags, None, parsed, const_bools);
+                    if let Some((_, diverge)) = &init.diverge {
+                        let div_out =
+                            analyze_spin_expr(diverge, exit_flags, None, parsed, const_bools);
+                        expr_out.seq(SpinOutcome::no_spin().union(div_out))
+                    } else {
+                        expr_out
+                    }
                 });
                 bind_local_const_bool(
                     const_bools,

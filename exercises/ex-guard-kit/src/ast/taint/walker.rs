@@ -10,7 +10,10 @@ use syn::{
 };
 
 use super::super::collect_pat_idents;
-use super::super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+use super::super::macro_index::MacroIndex;
+use super::super::macros::{
+    MacroTokenItem, MacroWalkOptions, walk_macro_tokens, walk_macro_tokens_owned,
+};
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_children_prunable};
 use super::const_eval::{
@@ -75,6 +78,10 @@ pub(super) trait ScopedExprPolicy: Sized {
         false
     }
 
+    fn macro_index(&self) -> Option<&MacroIndex> {
+        None
+    }
+
     fn tracks_aux_on_let_match(&self) -> bool {
         false
     }
@@ -88,6 +95,15 @@ pub(super) trait ScopedExprPolicy: Sized {
     }
 
     fn classify_taint(&self, expr: &Expr, taint: &TaintScope) -> Option<TaintKind>;
+
+    fn classify_taint_in(
+        &self,
+        expr: &Expr,
+        taint: &TaintScope,
+        _const_bools: &ConstBoolScope,
+    ) -> Option<TaintKind> {
+        self.classify_taint(expr, taint)
+    }
 
     fn classify_aux(&self, _expr: &Expr, _taint: &TaintScope, _aux: &ScopeStack<bool>) -> bool {
         false
@@ -233,22 +249,24 @@ pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     mac: &syn::Macro,
 ) -> bool {
+    let expanded = policy
+        .macro_index()
+        .filter(|m| !m.is_empty())
+        .map(|idx| idx.expand_invocation_streams(mac))
+        .unwrap_or_default();
     env.with_child_scope(env.loop_depth, |inner_env| {
-        walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
-            let matched = match item {
-                MacroTokenItem::Expr(expr) => walk_expr(policy, inner_env, expr),
-                MacroTokenItem::Stmt(stmt) => walk_stmt(policy, inner_env, &stmt),
-                MacroTokenItem::Block(_)
-                | MacroTokenItem::File(_)
-                | MacroTokenItem::TokenTrees(_) => false,
-            };
-            if matched {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
+        let mut handle = |item: MacroTokenItem<'_>| match item {
+            MacroTokenItem::Expr(e) if walk_expr(policy, inner_env, e) => ControlFlow::Break(()),
+            MacroTokenItem::Stmt(s) if walk_stmt(policy, inner_env, &s) => ControlFlow::Break(()),
+            MacroTokenItem::Block(b) if policy.walk_block(inner_env, &b) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        };
+        if walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut handle).is_break() {
+            return true;
+        }
+        expanded.into_iter().any(|s| {
+            walk_macro_tokens_owned(s, MacroWalkOptions::EXPRS_AND_STMTS, 1, &mut handle).is_break()
         })
-        .is_break()
     })
 }
 
@@ -277,7 +295,7 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
             let kind = local
                 .init
                 .as_ref()
-                .and_then(|init| policy.classify_taint(&init.expr, env.taint));
+                .and_then(|init| policy.classify_taint_in(&init.expr, env.taint, env.const_bools));
             let aux_val = policy.tracks_aux()
                 && local
                     .init
@@ -348,7 +366,7 @@ fn walk_expr_match<P: ScopedExprPolicy>(
     {
         return true;
     }
-    let scrutinee_kind = policy.classify_taint(&em.expr, env.taint);
+    let scrutinee_kind = policy.classify_taint_in(&em.expr, env.taint, env.const_bools);
     let aux_val =
         policy.tracks_aux_on_let_match() && policy.classify_aux(&em.expr, env.taint, env.aux);
     let prune = policy.prune_dead_branches();
@@ -461,7 +479,7 @@ fn walk_expr_for_loop<P: ScopedExprPolicy>(
     if policy.prune_dead_branches() && expr_is_statically_empty_range(&ef.expr) {
         return false;
     }
-    let iter_kind = policy.classify_taint(&ef.expr, env.taint);
+    let iter_kind = policy.classify_taint_in(&ef.expr, env.taint, env.const_bools);
     let next_depth = policy.next_depth_for(&ef.expr, env.taint, env.aux, env.loop_depth);
     env.with_child_scope(next_depth, |body_env| {
         bind_pat_taint(body_env.taint, &ef.pat, iter_kind, policy.source_fields());
@@ -504,7 +522,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             if walk_expr(policy, env, &el.expr) {
                 return true;
             }
-            let kind = policy.classify_taint(&el.expr, env.taint);
+            let kind = policy.classify_taint_in(&el.expr, env.taint, env.const_bools);
             let aux_val = policy.tracks_aux_on_let_match()
                 && policy.classify_aux(&el.expr, env.taint, env.aux);
             bind_pat_taint(env.taint, &el.pat, kind, policy.source_fields());

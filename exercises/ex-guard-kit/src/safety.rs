@@ -9,7 +9,7 @@ pub use lexer::{
 };
 
 use crate::ast::ParsedSource;
-use crate::ast::macros::unsafe_block_start_ident;
+use crate::ast::macros::{UnsafeTokenKind, classify_unsafe_token};
 use crate::ast::walker::{AstEvent, any_in_file};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,9 +104,18 @@ fn collect_unsafe_sites_and_scopes(
             }
             AstEvent::TokenTrees(trees) => {
                 for idx in 0..trees.len() {
-                    if let Some(id) = unsafe_block_start_ident(trees, idx) {
-                        let start = id.span().start();
-                        sites.push((start.line, start.column, UnsafeSiteKind::Block));
+                    if let Some((id, kind)) = classify_unsafe_token(trees, idx) {
+                        let site_kind = match kind {
+                            UnsafeTokenKind::Block => Some(UnsafeSiteKind::Block),
+                            UnsafeTokenKind::Impl => Some(UnsafeSiteKind::Impl),
+                            UnsafeTokenKind::Extern => Some(UnsafeSiteKind::Extern),
+                            UnsafeTokenKind::Attr => Some(UnsafeSiteKind::Attr),
+                            UnsafeTokenKind::Fn | UnsafeTokenKind::Trait => None,
+                        };
+                        if let Some(sk) = site_kind {
+                            let start = id.span().start();
+                            sites.push((start.line, start.column, sk));
+                        }
                     }
                 }
             }

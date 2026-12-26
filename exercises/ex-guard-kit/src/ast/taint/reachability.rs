@@ -2,8 +2,13 @@
 //! و`while false` و`for _ in 0..0` و`for _ in []` و`core::iter::empty()` ودوائر القصر
 //! المنطقية والإغلاقات غير المستدعاة).
 
+use std::ops::ControlFlow;
+
 use syn::{Block, Expr, Item, Stmt};
 
+use super::super::macros::{
+    MacroTokenItem, MacroWalkOptions, walk_macro_tokens, walk_macro_tokens_owned,
+};
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::{ParsedSource, collect_pat_idents};
 use super::const_eval::{
@@ -213,6 +218,56 @@ impl ReachableCallSearch<'_, '_> {
         non_empty && self.block(&ef.body, loop_depth + 1, false)
     }
 
+    fn macro_call(&mut self, mac: &syn::Macro, loop_depth: usize, iter_consumed: bool) -> bool {
+        let expanded_streams = self
+            .ctx
+            .file_source
+            .map(ParsedSource::macro_index)
+            .filter(|m| !m.is_empty())
+            .map(|idx| idx.expand_invocation_streams(mac))
+            .unwrap_or_default();
+        let mut handle_item = |item: MacroTokenItem<'_>| {
+            let hit = match item {
+                MacroTokenItem::Expr(expr) => self.expr(expr, loop_depth, iter_consumed),
+                MacroTokenItem::Block(block) => self.block(&block, loop_depth, iter_consumed),
+                MacroTokenItem::Stmt(stmt) => match *stmt {
+                    Stmt::Expr(expr, _) => self.expr(&expr, loop_depth, false),
+                    Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
+                        self.expr(&init.expr, loop_depth, false)
+                            || init
+                                .diverge
+                                .as_ref()
+                                .is_some_and(|(_, d)| self.expr(d, loop_depth, false))
+                    }),
+                    Stmt::Macro(sm) => self.macro_call(&sm.mac, loop_depth, false),
+                    Stmt::Item(_) => false,
+                },
+                MacroTokenItem::File(_) | MacroTokenItem::TokenTrees(_) => false,
+            };
+            if hit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        if walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut handle_item).is_break() {
+            return true;
+        }
+        for stream in expanded_streams {
+            if walk_macro_tokens_owned(
+                stream,
+                MacroWalkOptions::EXPRS_AND_STMTS,
+                1,
+                &mut handle_item,
+            )
+            .is_break()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn expr(&mut self, expr: &Expr, loop_depth: usize, iter_consumed: bool) -> bool {
         match expr {
             Expr::Paren(ep) => self.expr(&ep.expr, loop_depth, iter_consumed),
@@ -237,6 +292,7 @@ impl ReachableCallSearch<'_, '_> {
             }
             // إغلاق غير مستدعى لا يمثّل استدعاءً قابلًا للوصول؛ تُفحص الإغلاقات فقط عند استدعائها الفعلي
             Expr::Closure(_) => false,
+            Expr::Macro(em) => self.macro_call(&em.mac, loop_depth, iter_consumed),
             _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
                 AstEvent::Expr(child) => {
                     if self.expr(child, loop_depth, false) {
@@ -312,7 +368,13 @@ impl ReachableCallSearch<'_, '_> {
                 Stmt::Item(Item::Const(ic)) => {
                     bind_const_item_bool(&mut inner.ctx.const_bools, ic);
                 }
-                Stmt::Item(_) | Stmt::Macro(_) => {}
+                Stmt::Macro(sm) => {
+                    if inner.macro_call(&sm.mac, loop_depth, false) {
+                        matched = true;
+                        break;
+                    }
+                }
+                Stmt::Item(_) => {}
             }
         }
         inner.ctx.const_bools.leave_scope(bool_cp);

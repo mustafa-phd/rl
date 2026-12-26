@@ -3,7 +3,9 @@
 // security-drift-lint: allow-file
 
 use crate::ast::{FnBody, ParsedSource};
-use crate::mmio_guard::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
+use crate::mmio_guard::{
+    body_has_ufcs_ptr_volatile_call, check_fn_local_shadowing, check_mmio_symbol_shadowing,
+};
 
 pub(crate) fn eval_volatile_mmio_fn(
     parsed: &ParsedSource,
@@ -23,6 +25,7 @@ pub(crate) fn eval_volatile_mmio_fn(
     let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
     let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
     let uses_volatile = body.contains_method_call(intrinsic)
+        || body_has_ufcs_ptr_volatile_call(&body, intrinsic)
         || body.contains_path(&["core", "ptr", intrinsic])
         || parsed.has_use_path(&["core", "ptr", intrinsic])
         || has_core_ptr_glob
@@ -161,7 +164,14 @@ pub(crate) fn eval_volatile_zeroize_fn(
     fn_name: &str,
     buf_param: &str,
 ) -> Result<(), String> {
+    check_mmio_symbol_shadowing(
+        parsed,
+        label,
+        &["write_volatile", "compiler_fence"],
+        "استدعِ `core::ptr::write_volatile` و`core::sync::atomic::compiler_fence` مباشرةً.",
+    )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
+    check_fn_local_shadowing(&body, fn_name, &["write_volatile", "compiler_fence"])?;
     if body.contains_call("fill") {
         return Err(format!(
             "{fn_name} في `{label}` يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"

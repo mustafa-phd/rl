@@ -1,9 +1,15 @@
 //! تنسيق مخرجات JSON الحتمية لـ `symbol_index` داخل `ex_guard_audit`.
 
+use std::fmt::Write as _;
+
 use ex_guard_audit::SymbolIndex;
 use ex_guard_audit::json_mini::push_json_str;
 
 use super::render::push_str_array;
+
+fn push_line_range(out: &mut String, start_line: usize, end_line: usize) {
+    let _ = write!(out, ",\"start_line\":{start_line},\"end_line\":{end_line}");
+}
 
 fn push_bool(out: &mut String, val: bool) {
     out.push_str(if val { "true" } else { "false" });
@@ -60,10 +66,7 @@ fn push_functions_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, f.in_trait_impl);
         out.push_str(",\"visibility\":");
         push_json_str(out, &f.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&f.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&f.end_line.to_string());
+        push_line_range(out, f.start_line, f.end_line);
         out.push_str(",\"is_unsafe\":");
         push_bool(out, f.is_unsafe);
         out.push_str(",\"is_async\":");
@@ -115,10 +118,7 @@ fn push_structs_json(out: &mut String, sym: &SymbolIndex) {
         push_json_str(out, &st.name);
         out.push_str(",\"visibility\":");
         push_json_str(out, &st.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&st.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&st.end_line.to_string());
+        push_line_range(out, st.start_line, st.end_line);
         out.push_str(",\"kind\":");
         push_json_str(out, st.kind);
         out.push_str(",\"fields\":[");
@@ -163,10 +163,7 @@ fn push_enums_traits_impls_json(out: &mut String, sym: &SymbolIndex) {
         push_json_str(out, &en.name);
         out.push_str(",\"visibility\":");
         push_json_str(out, &en.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&en.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&en.end_line.to_string());
+        push_line_range(out, en.start_line, en.end_line);
         out.push_str(",\"variants\":");
         push_str_array(out, &en.variants);
         out.push_str(",\"is_non_exhaustive\":");
@@ -189,10 +186,7 @@ fn push_enums_traits_impls_json(out: &mut String, sym: &SymbolIndex) {
         push_json_str(out, &tr.name);
         out.push_str(",\"visibility\":");
         push_json_str(out, &tr.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&tr.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&tr.end_line.to_string());
+        push_line_range(out, tr.start_line, tr.end_line);
         out.push_str(",\"is_unsafe\":");
         push_bool(out, tr.is_unsafe);
         out.push_str(",\"is_deprecated\":");
@@ -215,10 +209,7 @@ fn push_enums_traits_impls_json(out: &mut String, sym: &SymbolIndex) {
         push_opt_str(out, imp.trait_name.as_deref());
         out.push_str(",\"is_unsafe\":");
         push_bool(out, imp.is_unsafe);
-        out.push_str(",\"start_line\":");
-        out.push_str(&imp.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&imp.end_line.to_string());
+        push_line_range(out, imp.start_line, imp.end_line);
         out.push_str(",\"in_cfg_test\":");
         push_bool(out, imp.in_cfg_test);
         out.push_str(",\"in_fn_body\":");
@@ -238,10 +229,7 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         push_json_str(out, &ta.name);
         out.push_str(",\"visibility\":");
         push_json_str(out, &ta.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&ta.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&ta.end_line.to_string());
+        push_line_range(out, ta.start_line, ta.end_line);
         out.push_str(",\"is_deprecated\":");
         push_bool(out, ta.is_deprecated);
         out.push_str(",\"in_cfg_test\":");
@@ -268,10 +256,7 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         push_json_str(out, &c.ty);
         out.push_str(",\"expr\":");
         push_json_str(out, &c.expr);
-        out.push_str(",\"start_line\":");
-        out.push_str(&c.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&c.end_line.to_string());
+        push_line_range(out, c.start_line, c.end_line);
         out.push_str(",\"is_deprecated\":");
         push_bool(out, c.is_deprecated);
         out.push_str(",\"has_global_allocator\":");
@@ -294,10 +279,7 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         push_json_str(out, &m.name);
         out.push_str(",\"visibility\":");
         push_json_str(out, &m.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&m.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&m.end_line.to_string());
+        push_line_range(out, m.start_line, m.end_line);
         out.push_str(",\"is_inline\":");
         push_bool(out, m.is_inline);
         out.push_str(",\"forbids_unsafe\":");
@@ -322,10 +304,7 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         }
         out.push_str("{\"visibility\":");
         push_json_str(out, &u.visibility);
-        out.push_str(",\"start_line\":");
-        out.push_str(&u.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&u.end_line.to_string());
+        push_line_range(out, u.start_line, u.end_line);
         out.push_str(",\"tree\":");
         push_json_str(out, &u.tree);
         out.push_str(",\"imported_names\":");
@@ -344,10 +323,7 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         }
         out.push_str("{\"name\":");
         push_json_str(out, &mc.name);
-        out.push_str(",\"start_line\":");
-        out.push_str(&mc.start_line.to_string());
-        out.push_str(",\"end_line\":");
-        out.push_str(&mc.end_line.to_string());
+        push_line_range(out, mc.start_line, mc.end_line);
         out.push_str(",\"is_exported\":");
         push_bool(out, mc.is_exported);
         out.push_str(",\"is_deprecated\":");

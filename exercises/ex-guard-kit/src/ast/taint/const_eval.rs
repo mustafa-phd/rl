@@ -39,6 +39,11 @@ impl ConstBoolScope {
     }
 
     #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
+    }
+
+    #[must_use]
     pub fn for_block(block: &Block) -> Self {
         Self {
             entries: RefCell::new(Vec::new()),
@@ -359,11 +364,6 @@ fn eval_block_const_bool(block: &Block, env: &ConstBoolScope) -> Option<bool> {
         }
     }
     None
-}
-
-pub(super) fn expr_const_bool(expr: &Expr) -> Option<bool> {
-    let empty = ConstBoolScope::new();
-    expr_const_bool_in(expr, &empty)
 }
 
 #[must_use]

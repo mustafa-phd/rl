@@ -4,7 +4,7 @@
 mod queries;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -29,6 +29,7 @@ use super::cfg::{
 };
 use super::fn_body::FnBody;
 use super::impl_query::ImplQuery;
+use super::macro_index::MacroIndex;
 use super::macros::{
     macro_rules_tokens_arm_precedes_catchall, token_stream_contains_sequence,
     tokens_contain_lit_str,
@@ -125,14 +126,12 @@ fn hash_source(raw_src: &str) -> u64 {
 struct ParsedAst {
     file: File,
     use_aliases: HashMap<String, Vec<String>>,
+    macro_index: OnceCell<MacroIndex>,
 }
 
-fn infer_crate_root(source_path: &Path) -> Option<PathBuf> {
-    let canonical = source_path
-        .canonicalize()
-        .unwrap_or_else(|_| source_path.to_path_buf());
+fn infer_crate_root_from_canonical(canonical: &Path) -> Option<PathBuf> {
     let start_dir = if canonical.is_dir() {
-        canonical.as_path()
+        canonical
     } else {
         canonical.parent()?
     };
@@ -362,21 +361,25 @@ impl ParsedSource {
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst { file, use_aliases }),
+            ast: Rc::new(ParsedAst {
+                file,
+                use_aliases,
+                macro_index: OnceCell::new(),
+            }),
             source_path: None,
             crate_root: None,
         })
     }
 
     /// يحلّل شيفرة Rust 2024 مع ربط مسار الملف المصدري وجذر الحزمة لتوسيع `include!` و`#[path = ...]`.
-    pub fn parse_with_path(path: impl AsRef<Path>, raw_src: &str) -> Result<Self, String> {
+    pub fn parse_with_path(path: impl Into<PathBuf>, raw_src: &str) -> Result<Self, String> {
         let parsed = Self::parse(raw_src)?;
         Ok(parsed.with_source_path(path))
     }
 
     /// يحلّل شيفرة Rust 2024 مع الإبقاء على `#[cfg(test)]` وربط مسار الملف المصدري وجذر الحزمة.
     pub fn parse_preserving_tests_with_path(
-        path: impl AsRef<Path>,
+        path: impl Into<PathBuf>,
         raw_src: &str,
     ) -> Result<Self, String> {
         let parsed = Self::parse_preserving_tests(raw_src)?;
@@ -385,23 +388,24 @@ impl ParsedSource {
 
     /// يعيد نسخة من [`ParsedSource`] مربوطة بمسار ملف مصدري (يُستنتج جذر الحزمة تلقائيًا من أقرب `Cargo.toml`).
     #[must_use]
-    pub fn with_source_path(self, path: impl AsRef<Path>) -> Self {
-        let path_ref = path.as_ref();
-        let canonical_source = path_ref
-            .canonicalize()
-            .unwrap_or_else(|_| path_ref.to_path_buf());
-        let crate_root = infer_crate_root(&canonical_source);
-        self.with_source_and_crate_root(canonical_source, crate_root)
+    pub fn with_source_path(mut self, path: impl Into<PathBuf>) -> Self {
+        let path_buf = path.into();
+        let canonical_source = path_buf.canonicalize().unwrap_or(path_buf);
+        let crate_root = infer_crate_root_from_canonical(&canonical_source);
+        self.source_path = Some(canonical_source);
+        self.crate_root = crate_root;
+        self
     }
 
     /// يعيد نسخة من [`ParsedSource`] مربوطة بمسار ملف مصدري وجذر حزمة صريحين.
     #[must_use]
     pub fn with_source_and_crate_root(
         mut self,
-        source_path: PathBuf,
+        source_path: impl Into<PathBuf>,
         crate_root: Option<PathBuf>,
     ) -> Self {
-        let canonical_source = source_path.canonicalize().unwrap_or(source_path);
+        let path_buf = source_path.into();
+        let canonical_source = path_buf.canonicalize().unwrap_or(path_buf);
         let canonical_root = crate_root.map(|r| r.canonicalize().unwrap_or(r));
         self.source_path = Some(canonical_source);
         self.crate_root = canonical_root;
@@ -426,7 +430,11 @@ impl ParsedSource {
         normalize_file_cfg(&mut file, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst { file, use_aliases }),
+            ast: Rc::new(ParsedAst {
+                file,
+                use_aliases,
+                macro_index: OnceCell::new(),
+            }),
             source_path: None,
             crate_root: None,
         })
@@ -462,6 +470,14 @@ impl ParsedSource {
 
     pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
         &self.ast.use_aliases
+    }
+
+    /// يعيد فهرس تعريفات `macro_rules!` المبني كسولًا والمشترك عبر `Rc<ParsedAst>`.
+    #[doc(hidden)]
+    pub fn macro_index(&self) -> &MacroIndex {
+        self.ast
+            .macro_index
+            .get_or_init(|| MacroIndex::from_file(&self.ast.file))
     }
 
     pub(crate) fn source_path(&self) -> Option<&Path> {

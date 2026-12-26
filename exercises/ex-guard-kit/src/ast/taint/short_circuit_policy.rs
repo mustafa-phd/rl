@@ -6,6 +6,7 @@ use syn::{
 };
 
 use super::super::ParsedSource;
+use super::super::macro_index::MacroIndex;
 use super::super::walker::{ScopeStack, expr_contains_ident};
 use super::const_eval::ConstBoolScope;
 use super::expr_taint::{
@@ -13,6 +14,7 @@ use super::expr_taint::{
     expr_contains_bitwise_accum_op, expr_target_plain_ident, is_short_circuit_method_ident,
     unwrap_expr_and_single_tail_block,
 };
+use super::expr_taint_tables::MAP_SINK_METHODS;
 use super::short_circuit::TaintAnalyzer;
 use super::short_circuit_helpers::{
     item_has_short_circuit, same_file_helper_has_short_circuit, walk_block_with_closures,
@@ -32,8 +34,21 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         true
     }
 
+    fn macro_index(&self) -> Option<&MacroIndex> {
+        self.file_source.map(ParsedSource::macro_index)
+    }
+
     fn classify_taint(&self, expr: &Expr, taint: &TaintScope) -> Option<TaintKind> {
         self.classify_expr(expr, taint)
+    }
+
+    fn classify_taint_in(
+        &self,
+        expr: &Expr,
+        taint: &TaintScope,
+        const_bools: &ConstBoolScope,
+    ) -> Option<TaintKind> {
+        self.classify_expr_in(expr, taint, const_bools)
     }
 
     fn classify_aux(&self, expr: &Expr, _taint: &TaintScope, aux: &ScopeStack<bool>) -> bool {
@@ -126,6 +141,12 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         {
             return true;
         }
+        if expr_call_last_ident_in(ec, MAP_SINK_METHODS)
+            && ec.args.len() >= 2
+            && Self::is_disallowed_taint(self.classify_expr(&ec.args[1], env.taint), env.loop_depth)
+        {
+            return true;
+        }
         if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
             if walk_expr(self, env, &ec.args[0]) || walk_expr(self, env, &ec.args[1]) {
                 return true;
@@ -212,6 +233,12 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
             ) || mc.args.iter().any(|arg| {
                 Self::is_disallowed_taint(self.classify_expr(arg, env.taint), env.loop_depth)
             }))
+        {
+            return true;
+        }
+        if MAP_SINK_METHODS.iter().any(|&m| mc.method == m)
+            && let Some(key_arg) = mc.args.first()
+            && Self::is_disallowed_taint(self.classify_expr(key_arg, env.taint), env.loop_depth)
         {
             return true;
         }
