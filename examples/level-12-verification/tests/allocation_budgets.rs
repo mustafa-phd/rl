@@ -136,6 +136,67 @@ async fn assert_service_submit_raw_zero_allocs(max_payload: [u8; MAX_PAYLOAD_LEN
     assert_eq!(large_report.frames_processed, 1);
 }
 
+async fn assert_wait_with_timeout_steady_state_zero_allocs(max_payload: [u8; MAX_PAYLOAD_LEN]) {
+    let worker_started = Arc::new(Notify::new());
+    let worker_release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&worker_started);
+    let release_clone = Arc::clone(&worker_release);
+
+    let service = CapstoneService::<2>::spawn(
+        ServiceConfig {
+            backpressure: BackpressurePolicy::WaitWithTimeout(std::time::Duration::ZERO),
+        },
+        move |frame| {
+            let started = Arc::clone(&started_clone);
+            let release = Arc::clone(&release_clone);
+            async move {
+                if frame.seq() == 1 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+            }
+        },
+    );
+    let handle = service.handle();
+
+    let wire_gate = Frame::new(FrameKind::Command, 1, b"gate").unwrap().encode();
+    let wire_a = Frame::new(FrameKind::Telemetry, 2, b"steady-a")
+        .unwrap()
+        .encode();
+    let wire_b = Frame::new(FrameKind::Telemetry, 3, max_payload)
+        .unwrap()
+        .encode();
+    let wire_full = Frame::new(FrameKind::Command, 4, b"timeout")
+        .unwrap()
+        .encode();
+
+    handle.submit_raw(&wire_gate).await.expect("gate accepted");
+    worker_started.notified().await;
+
+    for (label, wire) in [
+        ("WaitWithTimeout steady-state small", &wire_a),
+        ("WaitWithTimeout steady-state 1024B", &wire_b),
+    ] {
+        let poll = poll_zero_allocs(label, handle.submit_raw(wire));
+        assert_eq!(
+            poll,
+            Poll::Ready(Ok(())),
+            "submit_raw({label}) must complete with zero heap allocations"
+        );
+    }
+
+    // تحت سعة ممتلئة مع Duration::ZERO: لا يحتجز المسار أي FrameLease ولا يخصّص أي ذاكرة كومة
+    // قبل رفضه بـ BackpressureTimeout.
+    let timeout_res = handle.submit_raw(&wire_full).await;
+    assert_eq!(timeout_res, Err(ServiceError::BackpressureTimeout));
+
+    worker_release.notify_one();
+    let report = service.shutdown().await.expect("graceful shutdown");
+    assert_eq!(report.frames_accepted, 3);
+    assert_eq!(report.frames_processed, 3);
+    assert_eq!(report.frames_rejected_backpressure, 1);
+}
+
 fn assert_fuzz_target_bytes_zero_allocs(max_payload: [u8; MAX_PAYLOAD_LEN]) {
     let wire_small = Frame::new(FrameKind::Telemetry, 2, b"cpu=42%")
         .unwrap()
@@ -186,5 +247,8 @@ fn level_12_submit_raw_zero_heap_allocations() {
         .build()
         .expect("build current_thread runtime");
     rt.block_on(assert_service_submit_raw_zero_allocs(max_payload));
+    rt.block_on(assert_wait_with_timeout_steady_state_zero_allocs(
+        max_payload,
+    ));
     assert_fuzz_target_bytes_zero_allocs(max_payload);
 }

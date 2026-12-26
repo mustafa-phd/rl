@@ -1,6 +1,7 @@
 //! محرك خدمة `Tokio` غير متزامن يربط:
-//! `raw bytes -> protocol::decode_exact -> FramePool + RingQueue<Box<FrameSlot>, N> -> async worker(FrameLease)`
-//! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
+//! `raw bytes -> protocol::decode_exact -> ServiceQueueState(free_slots + RingQueue<SlotHandle, N>) -> async worker(FrameLease)`
+//! بقفل حالة موحّد وانتظار خالٍ من استئجار الخانات عبر `.await`، مع ضغط عكسي صريح (`Backpressure`)
+//! وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو تجويع (`Starvation`) أو جمود (`Deadlock`).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -13,7 +14,7 @@ use tokio::time::Instant;
 
 use crate::protocol::{ProtocolError, decode_exact};
 use crate::queue::RingQueue;
-use crate::slot_pool::{FramePool, FrameSlot, SlotHandle};
+use crate::slot_pool::{FrameSlot, SlotHandle, SlotReleaser, allocate_slot_pool};
 
 pub use crate::slot_pool::FrameLease;
 
@@ -106,14 +107,48 @@ impl<const N: usize> Drop for WorkerExitGuard<N> {
     }
 }
 
+/// الحالة الموحّدة لقائمة الخانات الحرة والطابور الحلقي تحت قفل `Mutex` واحد.
+struct ServiceQueueState<const N: usize> {
+    free_slots: Vec<SlotHandle>,
+    queue: RingQueue<SlotHandle, N>,
+}
+
+impl<const N: usize> ServiceQueueState<N> {
+    fn new(slot_count: usize) -> Self {
+        Self {
+            free_slots: allocate_slot_pool(slot_count),
+            queue: RingQueue::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn queue_len(&self) -> usize {
+        self.queue.len()
+    }
+
+    #[cfg(test)]
+    fn free_slots_len(&self) -> usize {
+        self.free_slots.len()
+    }
+}
+
 struct SharedState<const N: usize> {
     lifecycle: AtomicU8,
     counters: ServiceCounters,
-    pool: Arc<FramePool>,
-    queue: Mutex<RingQueue<SlotHandle, N>>,
+    state: Mutex<ServiceQueueState<N>>,
     item_available: Notify,
-    space_available: Arc<Notify>,
+    space_available: Notify,
     config: ServiceConfig,
+}
+
+impl<const N: usize> SlotReleaser for SharedState<N> {
+    fn release(&self, slot: SlotHandle) {
+        {
+            let mut state = self.lock_state();
+            state.free_slots.push(slot);
+        }
+        self.space_available.notify_one();
+    }
 }
 
 impl<const N: usize> SharedState<N> {
@@ -146,40 +181,67 @@ impl<const N: usize> SharedState<N> {
         self.counters.snapshot()
     }
 
-    fn lock_queue(&self) -> std::sync::MutexGuard<'_, RingQueue<SlotHandle, N>> {
-        self.queue
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, ServiceQueueState<N>> {
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn try_push_slot(&self, lease: FrameLease) -> Result<(), (FrameLease, ServiceError)> {
-        let Some(slot) = lease.into_slot() else {
-            return Err((
-                FrameLease::empty(Arc::clone(&self.pool)),
-                ServiceError::BackpressureFull,
-            ));
-        };
-        let mut queue = self.lock_queue();
-        if let Err(err) = self.check_open() {
-            drop(queue);
-            return Err((FrameLease::from_parts(slot, Arc::clone(&self.pool)), err));
+    /// حجز خانة مضمونة السعة ونسخ الحمولة ودفعها في الطابور الحلقي ضمن قسم حرج موحّد واحد.
+    ///
+    /// إذا كان الطابور ممتلئًا أو الخدمة مغلقة، لا تُستهلك الدالة `writer` ولا تُحتجز أي خانة
+    /// خارج القفل، ما يمنع تجويع المنتجين ويلغي أي استئجار للخانات عبر `.await`.
+    fn try_enqueue_with<F>(&self, writer: &mut Option<F>) -> Result<(), ServiceError>
+    where
+        F: FnOnce(&mut FrameSlot),
+    {
+        struct SlotReturnGuard<'a> {
+            slot: Option<SlotHandle>,
+            free_slots: &'a mut Vec<SlotHandle>,
         }
-        match queue.try_push(slot) {
+
+        impl Drop for SlotReturnGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(slot) = self.slot.take() {
+                    self.free_slots.push(slot);
+                }
+            }
+        }
+
+        let mut state = self.lock_state();
+        self.check_open()?;
+        if state.queue.is_full() {
+            return Err(ServiceError::BackpressureFull);
+        }
+        let Some(slot) = state.free_slots.pop() else {
+            return Err(ServiceError::BackpressureFull);
+        };
+
+        let mut guard = SlotReturnGuard {
+            slot: Some(slot),
+            free_slots: &mut state.free_slots,
+        };
+        if let (Some(slot_ref), Some(fill)) = (guard.slot.as_mut(), writer.take()) {
+            fill(slot_ref.as_mut());
+        }
+        let Some(filled_slot) = guard.slot.take() else {
+            return Err(ServiceError::BackpressureFull);
+        };
+        drop(guard);
+
+        match state.queue.try_push(filled_slot) {
             Ok(()) => {
                 self.counters.queued_len.fetch_add(1, Ordering::Release);
                 self.counters
                     .frames_accepted
                     .fetch_add(1, Ordering::Relaxed);
-                drop(queue);
+                drop(state);
                 self.item_available.notify_one();
                 Ok(())
             }
             Err(returned_slot) => {
-                drop(queue);
-                Err((
-                    FrameLease::from_parts(returned_slot, Arc::clone(&self.pool)),
-                    ServiceError::BackpressureFull,
-                ))
+                state.free_slots.push(returned_slot);
+                Err(ServiceError::BackpressureFull)
             }
         }
     }
@@ -192,8 +254,8 @@ pub struct ServiceHandle<const N: usize> {
 }
 
 impl<const N: usize> ServiceHandle<N> {
-    /// فك ترميز إطار ثنائي خام، نسخ حمولة الإطار فقط إلى خانة مستأجرة خارج قفل الطابور،
-    /// ثم إدراج مقبض الخانة (8 بايتات) في الطابور الحلقي وفق سياسة الضغط العكسي.
+    /// فك ترميز إطار ثنائي خام، ثم حجز خانة مضمونة السعة ونسخ الحمولة وإدراج مقبضها
+    /// ضمن قفل حالة موحّد واحد وفق سياسة الضغط العكسي دون استئجار خانات عبر `.await`.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
         self.shared.check_open()?;
 
@@ -240,7 +302,7 @@ impl<const N: usize> ServiceHandle<N> {
     {
         self.shared.check_open()?;
 
-        // تجنّب لمس حوض الخانات أو نسخ الحمولة إذا كان الطابور ممتلئًا بوضوح.
+        // مسار سريع خالٍ من القفل: تجنّب حيازة القفل أو نسخ الحمولة إذا كان الطابور ممتلئًا بوضوح.
         if self.queued_len() >= N {
             self.shared
                 .counters
@@ -249,35 +311,17 @@ impl<const N: usize> ServiceHandle<N> {
             return Err(ServiceError::BackpressureFull);
         }
 
-        let Some(slot) = self.shared.pool.try_acquire() else {
-            self.shared.check_open()?;
-            self.shared
-                .counters
-                .frames_rejected_backpressure
-                .fetch_add(1, Ordering::Relaxed);
-            return Err(ServiceError::BackpressureFull);
-        };
-
-        let mut lease = FrameLease::from_parts(slot, Arc::clone(&self.shared.pool));
-        // نسخ الحمولة خارج قفل الطابور تمامًا.
-        if let Some(slot_ref) = lease.slot_mut() {
-            write_slot(slot_ref);
-        }
-
-        match self.shared.try_push_slot(lease) {
+        let mut writer = Some(write_slot);
+        match self.shared.try_enqueue_with(&mut writer) {
             Ok(()) => Ok(()),
-            Err((returned_lease, ServiceError::BackpressureFull)) => {
-                drop(returned_lease);
+            Err(ServiceError::BackpressureFull) => {
                 self.shared
                     .counters
                     .frames_rejected_backpressure
                     .fetch_add(1, Ordering::Relaxed);
                 Err(ServiceError::BackpressureFull)
             }
-            Err((returned_lease, err)) => {
-                drop(returned_lease);
-                Err(err)
-            }
+            Err(err) => Err(err),
         }
     }
 
@@ -291,7 +335,6 @@ impl<const N: usize> ServiceHandle<N> {
     {
         let mut deadline: Option<Option<Instant>> = None;
         let mut writer = Some(write_slot);
-        let mut staged: Option<FrameLease> = None;
 
         loop {
             // تسجيل إشعار الانتظار قبل الفحص والقفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
@@ -301,28 +344,11 @@ impl<const N: usize> ServiceHandle<N> {
 
             self.shared.check_open()?;
 
-            if staged.is_none()
-                && self.queued_len() < N
-                && let Some(slot) = self.shared.pool.try_acquire()
-            {
-                let mut lease = FrameLease::from_parts(slot, Arc::clone(&self.shared.pool));
-                if let (Some(slot_ref), Some(fill)) = (lease.slot_mut(), writer.take()) {
-                    fill(slot_ref);
-                }
-                staged = Some(lease);
-            }
-
-            if let Some(lease) = staged.take() {
-                match self.shared.try_push_slot(lease) {
-                    Ok(()) => return Ok(()),
-                    Err((returned_lease, ServiceError::BackpressureFull)) => {
-                        staged = Some(returned_lease);
-                    }
-                    Err((returned_lease, err)) => {
-                        drop(returned_lease);
-                        return Err(err);
-                    }
-                }
+            // محاولة الإدراج الذرّي تحت القفل الموحّد: لا يُحتفظ بأي FrameLease أو SlotHandle عبر `.await`.
+            match self.shared.try_enqueue_with(&mut writer) {
+                Ok(()) => return Ok(()),
+                Err(ServiceError::BackpressureFull) => {}
+                Err(err) => return Err(err),
             }
 
             let resolved_deadline =
@@ -331,7 +357,6 @@ impl<const N: usize> ServiceHandle<N> {
             match resolved_deadline {
                 Some(target) => {
                     if tokio::time::timeout_at(target, notified).await.is_err() {
-                        drop(staged);
                         self.shared.check_open()?;
                         self.shared
                             .counters
@@ -376,16 +401,13 @@ impl<const N: usize> CapstoneService<N> {
             assert!(N > 0, "CapstoneService capacity N must be greater than 0");
         }
 
-        let space_available = Arc::new(Notify::new());
-        // N خانة للطابور الحلقي + خانة واحدة للإطار الجاري تنفيذه داخل مهمة العامل.
-        let pool = Arc::new(FramePool::new(N + 1, Arc::clone(&space_available)));
+        // N خانة للطابور الحلقي + خانة واحدة للإطار الجاري تنفيذه داخل مهمة العامل تحت قفل موحّد.
         let shared = Arc::new(SharedState {
             lifecycle: AtomicU8::new(LIFECYCLE_RUNNING),
             counters: ServiceCounters::default(),
-            pool,
-            queue: Mutex::new(RingQueue::new()),
+            state: Mutex::new(ServiceQueueState::new(N + 1)),
             item_available: Notify::new(),
-            space_available,
+            space_available: Notify::new(),
             config,
         });
 
@@ -401,8 +423,8 @@ impl<const N: usize> CapstoneService<N> {
                 notified.as_mut().enable();
 
                 let next_slot = {
-                    let mut queue = worker_shared.lock_queue();
-                    if let Some(slot) = queue.try_pop() {
+                    let mut state = worker_shared.lock_state();
+                    if let Some(slot) = state.queue.try_pop() {
                         worker_shared
                             .counters
                             .queued_len
@@ -419,7 +441,9 @@ impl<const N: usize> CapstoneService<N> {
                 if let Some(slot) = next_slot {
                     // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج مقبض الخانة من الطابور.
                     worker_shared.space_available.notify_one();
-                    let lease = FrameLease::from_parts(slot, Arc::clone(&worker_shared.pool));
+                    let releaser: Arc<dyn SlotReleaser> =
+                        Arc::clone(&worker_shared) as Arc<dyn SlotReleaser>;
+                    let lease = FrameLease::from_parts(slot, releaser);
                     handler(lease).await;
                     worker_shared
                         .counters
