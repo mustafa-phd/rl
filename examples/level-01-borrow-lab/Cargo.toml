@@ -9,5 +9,8 @@ publish.workspace = true
 [dependencies]
 redact-primitives = { workspace = true }
 
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
+
 [lints]
 workspace = true

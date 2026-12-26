@@ -17,6 +17,7 @@ serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+rl-alloc-counter = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

@@ -597,19 +597,18 @@ pub fn paginate_keyset<'a>(
         None => None,
     };
 
-    let mut filtered = sorted_desc
-        .iter()
-        .filter(|ev| match &after {
-            None => true,
-            Some(c) => (ev.created_at_unix, ev.id) < (c.created_at_unix, c.id),
-        })
-        .take(page_size + 1)
-        .collect::<Vec<_>>();
+    let start = match &after {
+        None => 0,
+        Some(c) => sorted_desc
+            .partition_point(|ev| (ev.created_at_unix, ev.id) >= (c.created_at_unix, c.id)),
+    };
 
-    let has_more = filtered.len() > page_size;
-    if has_more {
-        filtered.truncate(page_size);
-    }
+    let remaining = &sorted_desc[start..];
+    let has_more = remaining.len() > page_size;
+    let take = remaining.len().min(page_size);
+
+    let mut filtered = Vec::with_capacity(take);
+    filtered.extend(remaining[..take].iter());
 
     let next_cursor = if has_more {
         filtered

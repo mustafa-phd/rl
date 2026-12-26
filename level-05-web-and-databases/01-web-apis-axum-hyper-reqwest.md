@@ -393,27 +393,28 @@ fn main() -> Result<(), &'static str> {
 }
 ```
 
-ثالثًا، يستبدل ترقيم المؤشر (**`Keyset Cursor`**) بـ `OFFSET` البطيء شرطًا مباشرًا `id > after_id` فيحافظ على ثبات الصفحات بتعقيد $O(\log N)$ حتى مع الإدراج المتزامن:
+ثالثًا، يستبدل ترقيم المؤشر (**`Keyset Cursor`**) بترقيم الإزاحة البطيء **البحث الثنائي (`Binary Search`)** عبر `partition_point` على شريحة مرتّبة تنازليًا بـ `(created_at_unix, id)` لتحديد نقطة البداية بتعقيد $O(\log N)$، ثم يحجز السعة الدقيقة عبر `Vec::with_capacity` لبناء الصفحة بصفر إعادة تخصيص (`reallocs: 0`):
 
 ```rust
-fn keyset_page(ids: &[u64], after_id: u64, limit: usize) -> Vec<u64> {
-    ids.iter().copied().filter(|&id| id > after_id).take(limit).collect()
+fn keyset_page(desc: &[(u64, u64)], after: Option<(u64, u64)>, limit: usize) -> Vec<(u64, u64)> {
+    let start = after.map_or(0, |c| desc.partition_point(|&ev| ev >= c));
+    let slice = &desc[start..];
+    let take = slice.len().min(limit);
+    let mut page = Vec::with_capacity(take);
+    page.extend_from_slice(&slice[..take]);
+    page
 }
-
-fn main() -> Result<(), &'static str> {
-    let rows = [10, 20, 30, 40, 50];
-    let p1 = keyset_page(&rows, 0, 2);
-    let p2 = keyset_page(&rows, *p1.last().unwrap_or(&0), 2);
-    println!("page1={p1:?} | page2={p2:?}");
-    // page1=[10, 20] | page2=[30, 40]
-    Ok(())
-}
+let rows = [(50, 5), (40, 4), (30, 3), (20, 2), (10, 1)];
+let p1 = keyset_page(&rows, None, 2);
+let p2 = keyset_page(&rows, p1.last().copied(), 2);
+println!("page1={p1:?} | page2={p2:?}");
+// page1=[(50, 5), (40, 4)] | page2=[(30, 3), (20, 2)]
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تفحص `charge` وجود المفتاح في المخزن: فإن تطابقت الحمولة أعادت النتيجة المحفوظة (`200`) دون خصم ثانٍ، وإن اختلفت الحمولة رفضت الطلب بـ `409`.
 2. تعيد `cond_get` الرمز `304` عند تطابق `If-None-Match`، بينما ترفض `cond_put` الوسم الضعيف `W/"v3"` بـ `412` لحماية التحديثات المتزامنة.
-3. تقتطع `keyset_page` الصفحة التالية بدءًا من آخر معرّف (`after_id`) مباشرةً دون مسح الصفوف السابقة كما يفعل `OFFSET`.
+3. تحدّد `keyset_page` موضع ما بعد المؤشر عبر `partition_point` بتعقيد $O(\log N)$ بدل المسح الخطي، ثم تحجز `Vec::with_capacity(take)` مرةً واحدةً لبناء الصفحة دون أي إعادة تخصيص (`AllocDelta { allocs: 1, reallocs: 0 }`).
 
 ## مثال عملي: نمذجة موجّه `HTTP` وحالة مشتركة بـ `std` فقط
 

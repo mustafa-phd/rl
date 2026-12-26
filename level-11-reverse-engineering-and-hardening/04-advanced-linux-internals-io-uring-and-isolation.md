@@ -339,46 +339,62 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 ### 3. تحصين حدود تحميل سياسة العزل (`BoundedSyscallSet`، `deny_unknown_fields`، و`[a-z_][a-z0-9_]*`)
 
-عند تحميل سياسة عزل من JSON خارجي، لا يكفي الفحص *بعد* فك التسلسل لأن المهاجم يستنزف الذاكرة (`OOM DoS`) قبل سطر التحقق! يغلق التحصين ثلاث ثغرات عند حدود الإدخال:
+**المشكلة:** عند تحميل سياسة عزل من ملف `JSON` غير موثوق، إذا نسخ المحلّل اسم نداء النظام إلى الكومة قبل التحقق من سقف القائمة البيضاء، يستطيع المهاجم استنزاف الذاكرة (`OOM DoS`) أو فرض إعادة تخصيص غير محدودة قبل لحظة الرفض.
 
-1. **الزائر التدفّقي (`BoundedSyscallSet` عبر `serde::de::Visitor`):** يعترض كل عنصر *أثناء* القراءة؛ يرفض أي نص يتجاوز `MAX_SYSCALL_NAME_LEN` (`64` بايت) في `visit_str` قبل نسخه للكومة، ويرفض المصفوفة فور تجاوز عدّاد العناصر المقروءة `MAX_ALLOWED_SYSCALLS` (`64` عنصرًا — شاملةً المكررات لمنع استنزاف المعالج).
-2. **الفشل المغلق بـ `#[serde(deny_unknown_fields)]`:** افتراضيًا يتجاهل `serde` المفاتيح غير المعروفة بصمت؛ لو كتب مشغّل `drop_all_cap` بدل `drop_all_caps` لظن أن الضابط مُفعَّل! فرض `#[serde(deny_unknown_fields)]` يرفض أي مفتاح غير معرَّف فورًا.
-3. **قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`:** تمنع تمرير نصوص فاسدة مثل `""` أو `"read\0"` أو `"READ"` أو `"../read"` إلى مولّد قواعد `seccomp` أو سجلات التدقيق.
-4. **التحقق أحادي المرور بلا `panic!` (`validate_baseline`):** عند ترقية `IsolationPolicy<Unvalidated>` إلى `IsolationPolicy<Validated>` في [`examples/level-11-security/src/policy/isolation.rs`](../examples/level-11-security/src/policy/isolation.rs)، يفحص `extract_if` قائمة `allowed_syscalls` **مرةً واحدةً فقط** وينتزع أول معرّف مخالف ويعيده في `PolicyViolation::InvalidSyscallName` بصفر تخصيص كومة وبلا مسح مزدوج أو `.expect()`:
+**التشبيه:** **التحقق المسبق قبل التخصيص (`Pre-Allocation Bound`)** يشبه **حارس القاعة الذي يعدّ التذاكر عند الباب قبل طباعة بطاقة دخول لكل ضيف** فيرفض الضيف رقم `65` فورًا دون طباعة بطاقة؛ ويتوقف التشبيه لأن المحلّل التدفّقي يحتاج أيضًا إلى تجاوز العنصر الزائد عبر `serde::de::IgnoredAny` دون تخصيص `String` مملوك مع فرض سقف إعادة تخصيص محدود صراحةً في الاختبارات.
 
-| المقارنة | الفحص بعد فك التسلسل (`Post-Parse`) | الزائر التدفّقي (`BoundedSyscallSet`) |
+يغلق التحصين أربع ثغرات عند حدود الإدخال في [`examples/level-11-security/src/policy/isolation.rs`](../examples/level-11-security/src/policy/isolation.rs):
+
+1. **الزائر التدفّقي المقيَّد مسبقًا (`BoundedSyscallSet` عبر `serde::de::Visitor`):** يقرأ العناصر ما دام `seen < MAX_ALLOWED_SYSCALLS` (`64`) فقط، ويرفض أي نص يتجاوز `MAX_SYSCALL_NAME_LEN` (`64` بايت) في `visit_str` قبل نسخه للكومة؛ وعند بلوغ السقف يفحص وجود عنصر إضافي عبر `de::IgnoredAny` ليرفضه فورًا دون تخصيص أي `String` جديد.
+2. **الفشل المغلق بـ `#[serde(deny_unknown_fields)]`:** يمنع قبول مفاتيح خاطئة إملائيًا مثل `drop_all_cap` بدل `drop_all_caps` التي كانت ستُتجاهل بصمت افتراضيًا.
+3. **قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`:** ترفض النصوص الفارغة والمحارف الكبيرة والبايت الصفري (`"read\0"`) ومحاولات اختراق المسار (`"../read"`).
+4. **التحقق أحادي المرور وسقف إعادة التخصيص المحدود:** تفحص `validate_baseline` المجموعة مرّةً واحدةً عبر `extract_if` بصفر تخصيص، وتتحقق اختبارات [`examples/level-11-security/tests/allocation_budgets.rs`](../examples/level-11-security/tests/allocation_budgets.rs) من سقف إعادة تخصيص محدود صراحةً بدل `usize::MAX`.
+
+| المقارنة | الفحص بعد التخصيص (`Post-Alloc`) | الزائر المقيَّد مسبقًا (`Pre-Alloc + IgnoredAny`) |
 | --- | --- | --- |
-| **متى يُكتشف التجاوز؟** | بعد تخصيص كامل المصفوفة والنصوص | فور وصول العنصر `65` أو نص بطول `65` |
+| **متى يُكتشف العنصر `65`؟** | بعد نسخ الاسم رقم `65` إلى الكومة | قبل أي تخصيص `String` عبر `IgnoredAny` |
 | **أثر نص طوله `100 MiB`** | يخصّص `100 MiB` ثم يرفض (`OOM DoS`) | يرفض من الشريحة المستعارة قبل النسخ |
-| **أثر تكرار `"read"` مليون مرة** | يستهلك المعالج بإدراجها في `BTreeSet` | يوقف القراءة عند العنصر `65` عبر عدّاد `seen` |
+| **سقف إعادة التخصيص في الاختبار** | مفتوح (`usize::MAX`) يخفي التراجعات | سقف عددي صريح وصارم في `AllocDelta` |
 
-يوضّح المقتطف التالي دالة التحقق النقية بصفر تخصيص قبل الترقية للحالة الموثّقة:
+يوضّح المقتطف التالي الجمع بين التحقق المسبق قبل التخصيص وفحص معرّفات Linux الصارمة:
 
 ```rust
+const MAX_ALLOWED_SYSCALLS: usize = 3;
 const MAX_SYSCALL_NAME_LEN: usize = 64;
 
 fn is_valid_syscall_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_SYSCALL_NAME_LEN {
-        return false;
-    }
-    let first_ok = matches!(bytes[0], b'a'..=b'z' | b'_');
-    let rest_ok = bytes[1..]
-        .iter()
-        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
-    first_ok && rest_ok
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= MAX_SYSCALL_NAME_LEN
+        && matches!(b[0], b'a'..=b'z' | b'_')
+        && b[1..].iter().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
-assert!(is_valid_syscall_name("read") && is_valid_syscall_name("openat2"));
-assert!(!is_valid_syscall_name("") && !is_valid_syscall_name("read\0"));
-assert!(!is_valid_syscall_name("READ") && !is_valid_syscall_name("../read"));
-println!("strict Linux syscall validator verified");
-// strict Linux syscall validator verified
+fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
+    let mut out = Vec::with_capacity(raw.len().min(MAX_ALLOWED_SYSCALLS));
+    for &name in raw {
+        if out.len() >= MAX_ALLOWED_SYSCALLS {
+            return Err("allowlist exceeds max entries");
+        }
+        if !is_valid_syscall_name(name) {
+            return Err("invalid syscall name");
+        }
+        out.push(name.to_owned());
+    }
+    Ok(out)
+}
+
+assert_eq!(collect_bounded_syscalls(&["read", "write"]).unwrap().len(), 2);
+assert_eq!(collect_bounded_syscalls(&["a", "b", "c", "d"]), Err("allowlist exceeds max entries"));
+assert_eq!(collect_bounded_syscalls(&["READ"]), Err("invalid syscall name"));
+println!("pre-allocation syscall bounds verified");
+// pre-allocation syscall bounds verified
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `is_valid_syscall_name` أي اسم فارغ أو يتجاوز `MAX_SYSCALL_NAME_LEN` (`64` بايت) فورًا على شريحة `&[u8]` دون أي تخصيص على الكومة.
-2. يتحقّق `first_ok` و `rest_ok` من مطابقة النمط `[a-z_][a-z0-9_]*` فقط، فتسقط فورًا المحارف الكبيرة (`"READ"`) والبايت الصفري (`"read\0"`) ومحاولات اختراق المسار (`"../read"`).
+1. تفحص `collect_bounded_syscalls` الشرط `out.len() >= MAX_ALLOWED_SYSCALLS` قبل استدعاء `name.to_owned()`، فتتوقف عند العنصر الزائد دون تخصيص أي نص إضافي على الكومة.
+2. تتحقّق `is_valid_syscall_name` من الطول ومن النمط `[a-z_][a-z0-9_]*` على شريحة `&[u8]` مباشرةً بصفر تخصيص قبل إدراج أي اسم.
+3. يطبّق `BoundedSyscallSet::visit_seq` المبدأ نفسه تدفّقيًا أثناء فك تسلسل `JSON` عبر `de::IgnoredAny`، وتؤكد اختبارات `rl-alloc-counter` بقاء التخصيصات وإعادات التخصيص ضمن سقف عددي صريح حتى مع مدخلات متضخمة.
 
 ---
 

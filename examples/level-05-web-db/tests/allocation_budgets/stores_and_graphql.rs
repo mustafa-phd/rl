@@ -382,8 +382,8 @@ fn assert_etag_and_cursor_zero_allocs() {
     });
     assert_eq!(oversized_res, Err(RestPatternError::InvalidCursor));
 
-    // Zero-clone paginate_keyset: returning borrowed &TimelineEvent allocates only the page Vec
-    // (1 allocation when no next_cursor is needed) with zero TimelineEvent.title String clones.
+    // Zero-clone, zero-reallocation paginate_keyset: partition_point locates the boundary in
+    // O(log N) and Vec::with_capacity allocates only the exact page Vec (1 alloc, 0 reallocs).
     let events: Vec<TimelineEvent> = (0..5u64)
         .rev()
         .map(|i| TimelineEvent {
@@ -397,7 +397,7 @@ fn assert_etag_and_cursor_zero_allocs() {
         "paginate_keyset (final page)",
         AllocDelta {
             allocs: 1,
-            reallocs: 1,
+            reallocs: 0,
         },
         || paginate_keyset(&events, None, 5),
     )
@@ -405,6 +405,26 @@ fn assert_etag_and_cursor_zero_allocs() {
     assert_eq!(page.items.len(), 5);
     assert!(page.next_cursor.is_none());
     assert!(std::ptr::eq(page.items[0], &events[0]));
+
+    let mid_cursor = KeysetCursor {
+        created_at_unix: events[1].created_at_unix,
+        id: events[1].id,
+    }
+    .encode()
+    .expect("valid cursor encoding");
+    let after_page = assert_max_allocs(
+        &ALLOC,
+        "paginate_keyset (cursor final page)",
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        || paginate_keyset(&events, Some(&mid_cursor), 5),
+    )
+    .expect("valid cursor keyset page");
+    assert_eq!(after_page.items.len(), 3);
+    assert!(after_page.next_cursor.is_none());
+    assert!(std::ptr::eq(after_page.items[0], &events[2]));
 }
 
 fn assert_api_key_parse_and_verify_zero_allocs() {

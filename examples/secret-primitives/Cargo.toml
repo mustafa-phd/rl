@@ -18,6 +18,7 @@ subtle = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]

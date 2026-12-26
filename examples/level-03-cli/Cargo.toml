@@ -14,5 +14,8 @@ level-03-derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
+
 [lints]
 workspace = true
