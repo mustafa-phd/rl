@@ -472,7 +472,6 @@ fn fuzz_structured_paseto(
             .expect("sealed PASETO v4.local token must open with matching assertion");
     assert_eq!(opened_pt.as_slice(), plaintext);
     assert_eq!(opened_footer.as_slice(), footer);
-
     scratch.tampered_assertion.clear();
     scratch
         .tampered_assertion
@@ -999,6 +998,7 @@ fn fuzz_tokens_with_scratch(
     );
     let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
     fuzz_structured_paseto(data, &paseto_key, scratch);
+    crate::tokens_paseto_into::fuzz_paseto_into_stack_path(data, &paseto_key);
     fuzz_pae_and_revocation(data);
     fuzz_jws_signing_roundtrip(data, &policy);
     structured_jws_outcome

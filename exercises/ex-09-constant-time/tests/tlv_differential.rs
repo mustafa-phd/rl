@@ -129,6 +129,11 @@ fn lib_contract() -> DrillContract {
         .require_branchless_ct_select("ct_select")
         .require_volatile_zeroize_fn("zeroize_bytes", "buf")
         .require_zeroize_drop_impl("SecretBuf", "zeroize_bytes")
+        .forbid_trait_on_type("SecretBuf", "Clone")
+        .forbid_trait_on_type("SecretBuf", "Copy")
+        .forbid_trait_on_type("SecretBuf", "PartialEq")
+        .forbid_trait_on_type("SecretBuf", "Eq")
+        .custom(|parsed, _| parsed.assert_newtype_private("src/lib.rs", "SecretBuf"))
 }
 
 fn tokens_contract() -> DrillContract {
@@ -251,6 +256,54 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
             &valid_lib.replace(
                 "zeroize_bytes(&mut self.0);",
                 "if !std::thread::panicking() { zeroize_bytes(&mut self.0); }",
+            ),
+        ),
+    ]);
+    assert_secret_buf_guard_self_checks(&lib, valid_lib);
+}
+
+fn assert_secret_buf_guard_self_checks(lib: &DrillContract, valid_lib: &str) {
+    lib.assert_self_checks(&[
+        (
+            "public field in SecretBuf newtype",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "pub struct SecretBuf(pub Vec<u8>);",
+            ),
+        ),
+        (
+            "named field bypassing tuple newtype privacy in SecretBuf",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "pub struct SecretBuf { pub bytes: Vec<u8> }",
+            ),
+        ),
+        (
+            "derived Clone on SecretBuf",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "#[derive(Clone)]\npub struct SecretBuf(Vec<u8>);",
+            ),
+        ),
+        (
+            "derived Copy on SecretBuf",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "#[derive(Copy, Clone)]\npub struct SecretBuf([u8; 32]);",
+            ),
+        ),
+        (
+            "derived PartialEq on SecretBuf",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "#[derive(PartialEq)]\npub struct SecretBuf(Vec<u8>);",
+            ),
+        ),
+        (
+            "derived Eq on SecretBuf",
+            &valid_lib.replace(
+                "pub struct SecretBuf(Vec<u8>);",
+                "#[derive(PartialEq, Eq)]\npub struct SecretBuf(Vec<u8>);",
             ),
         ),
     ]);
