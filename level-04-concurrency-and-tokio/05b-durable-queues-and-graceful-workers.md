@@ -200,13 +200,11 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CheckpointErr { PreRenameIo, PostRenameDirSync }
-
 fn compact_step(
     mem_seq: &mut u64, disk_seq: &mut u64, new_seq: u64, rename_ok: bool, dir_sync_ok: bool,
 ) -> Result<(), CheckpointErr> {
     if !rename_ok { return Err(CheckpointErr::PreRenameIo); }
-    *disk_seq = new_seq;
-    *mem_seq = new_seq;
+    (*disk_seq, *mem_seq) = (new_seq, new_seq);
     if !dir_sync_ok { return Err(CheckpointErr::PostRenameDirSync); }
     Ok(())
 }

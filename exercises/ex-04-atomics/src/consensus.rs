@@ -189,6 +189,83 @@ pub fn seeded_dst_election_trace(_seed: u64, _nodes: usize, _rounds: usize) -> V
 mod tests {
     use super::*;
 
+    fn parsed_consensus() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("consensus.rs"))
+    }
+
+    fn check_seeded_dst_election_trace_guard(
+        ast: &ex_guard_kit::ParsedSource,
+    ) -> Result<(), String> {
+        let body = ast
+            .unique_fn_body("src/consensus.rs", "seeded_dst_election_trace")
+            .map_err(|err| format!("seeded_dst_election_trace must exist uniquely: {err}"))?;
+
+        if !body.contains_all_reachable_calls_in_same_loop_in_source(
+            ast,
+            &[
+                "start_election",
+                "handle_request_vote",
+                "handle_request_vote_reply",
+                "record_leader",
+            ],
+        ) {
+            return Err(
+                "يجب أن تُشغّل seeded_dst_election_trace دورة انتخاب Raft الكاملة \
+                 (start_election و handle_request_vote و handle_request_vote_reply و record_leader) \
+                 داخل حلقة المحاكاة نفسها"
+                    .to_string(),
+            );
+        }
+
+        if !body.contains_reachable_call_in_source(ast, "next_splitmix64") {
+            return Err(
+                "يجب أن تعتمد seeded_dst_election_trace على المولّد الحتمي next_splitmix64"
+                    .to_string(),
+            );
+        }
+
+        let uses_election_voter =
+            body.contains_ident("ElectionVoter") || ast.contains_path(&["ElectionVoter", "new"]);
+        if !uses_election_voter {
+            return Err(
+                "يجب أن تستخدم seeded_dst_election_trace النوع ElectionVoter لمحاكاة التصويت"
+                    .to_string(),
+            );
+        }
+
+        let uses_safety_tracker = body.contains_ident("ElectionSafetyTracker")
+            || ast.contains_path(&["ElectionSafetyTracker", "new"])
+            || ast.contains_path(&["ElectionSafetyTracker", "default"]);
+        if !uses_safety_tracker {
+            return Err(
+                "يجب أن تستخدم seeded_dst_election_trace النوع ElectionSafetyTracker لفرض ثابت Election Safety"
+                    .to_string(),
+            );
+        }
+
+        Ok(())
+    }
+
+    fn assert_valid_election_trace(trace: &[(u64, usize)], nodes: usize) {
+        let mut seen_terms = BTreeSet::new();
+        let mut prev_term = 0_u64;
+        for &(term, leader) in trace {
+            assert!(
+                term > prev_term,
+                "يجب أن تكون أرقام الدورات مرتّبة تصاعديًا بصرامة ({term} <= {prev_term})"
+            );
+            prev_term = term;
+            assert!(
+                leader < nodes,
+                "معرّف القائد {leader} خارج نطاق العنقود 0..{nodes}"
+            );
+            assert!(
+                seen_terms.insert(term),
+                "لا يجوز وجود قائدين في نفس الدورة {term}"
+            );
+        }
+    }
+
     #[test]
     fn raft_quorum_calculates_majority_and_fault_tolerance() {
         assert_eq!(raft_quorum(0), None);
@@ -365,32 +442,67 @@ mod tests {
         assert_eq!(split_cand.current_term(), 5);
         assert_eq!(split_cand.voted_for(), None);
 
-        // 5) التحقق من الحتمية وثابت Election Safety في `seeded_dst_election_trace`
+        // 5) حارس ex-guard-kit (فحص سلبي ذاتي ضد دالة صورية + فحص فعلي على consensus.rs)
+        let trivial_stub_src = r#"
+            pub fn seeded_dst_election_trace(seed: u64, nodes: usize, _rounds: usize) -> Vec<(u64, usize)> {
+                if nodes < 3 {
+                    return Vec::new();
+                }
+                vec![(1, (seed % nodes as u64) as usize)]
+            }
+        "#;
+        let stub_ast = ex_guard_kit::ParsedSource::parse_cached_or_panic(trivial_stub_src);
+        assert!(
+            check_seeded_dst_election_trace_guard(&stub_ast).is_err(),
+            "يجب أن يرفض حارس AST دالةً صورية تتجاوز ElectionVoter و ElectionSafetyTracker"
+        );
+
+        let ast = parsed_consensus();
+        check_seeded_dst_election_trace_guard(&ast)
+            .expect("حارس ex-guard-kit على seeded_dst_election_trace");
+
+        // 6) التحقق من الحتمية وثابت Election Safety والتدرّج متعدد الجولات في `seeded_dst_election_trace`
         assert!(seeded_dst_election_trace(7, 2, 10).is_empty());
         assert!(seeded_dst_election_trace(7, 5, 0).is_empty());
+
+        let trace_3_a = seeded_dst_election_trace(2026, 3, 16);
+        let trace_3_b = seeded_dst_election_trace(2026, 3, 16);
+        assert_eq!(
+            trace_3_a, trace_3_b,
+            "نفس البذرة لعنقود 3 عقد يجب أن تنتج نفس الأثر بتًّا لبت"
+        );
+        assert!(
+            trace_3_a.len() >= 2,
+            "يجب أن يتقدّم الانتخاب عبر عدة جولات في عنقود من 3 عقد عبر 16 جولة"
+        );
+        assert_valid_election_trace(&trace_3_a, 3);
 
         let first = seeded_dst_election_trace(2026, 5, 16);
         let second = seeded_dst_election_trace(2026, 5, 16);
         assert_eq!(first, second, "نفس البذرة يجب أن تنتج نفس الأثر بتًّا لبت");
         assert!(
-            !first.is_empty(),
-            "يجب أن ينجح انتخاب قائد واحد على الأقل عبر 16 جولة لـ 5 عقد"
+            first.len() >= 2,
+            "يجب أن ينجح انتخاب عدة قادة عبر 16 جولة لـ 5 عقد"
+        );
+        assert_valid_election_trace(&first, 5);
+
+        let short_trace = seeded_dst_election_trace(2026, 5, 2);
+        let long_trace = seeded_dst_election_trace(2026, 5, 24);
+        assert_valid_election_trace(&short_trace, 5);
+        assert_valid_election_trace(&long_trace, 5);
+        assert!(
+            long_trace.len() > short_trace.len() && long_trace.len() >= 4,
+            "يجب أن يتزايد طول أثر الانتخاب على نحو غير تافه مع زيادة عدد الجولات ({} مقابل {})",
+            long_trace.len(),
+            short_trace.len()
         );
 
-        let mut seen_terms = BTreeSet::new();
-        let mut prev_term = 0_u64;
-        for &(term, leader) in &first {
-            assert!(term > prev_term, "يجب أن تكون أرقام الدورات مرتّبة تصاعديًا");
-            prev_term = term;
-            assert!(leader < 5, "معرّف القائد {leader} خارج نطاق العنقود 0..5");
-            assert!(
-                seen_terms.insert(term),
-                "لا يجوز وجود قائدين في نفس الدورة {term}"
-            );
-        }
-
         let distinct_traces: BTreeSet<Vec<(u64, usize)>> = (1..=8)
-            .map(|seed| seeded_dst_election_trace(seed, 5, 12))
+            .map(|seed| {
+                let trace = seeded_dst_election_trace(seed, 5, 12);
+                assert_valid_election_trace(&trace, 5);
+                trace
+            })
             .collect();
         assert!(
             distinct_traces.len() > 1,

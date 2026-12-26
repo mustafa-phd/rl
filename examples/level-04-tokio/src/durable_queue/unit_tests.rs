@@ -14,10 +14,10 @@ use super::types::{
     StoreError,
 };
 use super::wal::{
-    SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WAL_PARENT_DIR_SYNC_COUNT,
-    WAL_REMOVE_PARENT_DIR_SYNC_COUNT, WalEntry, append_wal_bytes_blocking, crc32_ieee,
-    decode_wal_body, encode_wal_frames, now_epoch_ms, parent_dir_or_current,
-    remove_wal_after_checkpoint, wal_path_for,
+    SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WalEntry,
+    append_wal_bytes_blocking, crc32_ieee, decode_wal_body, encode_wal_frames, now_epoch_ms,
+    parent_dir_or_current, remove_wal_after_checkpoint, wal_parent_dir_sync_count, wal_path_for,
+    wal_remove_parent_dir_sync_count,
 };
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -498,16 +498,17 @@ fn append_wal_bytes_fsyncs_parent_dir_only_when_creating_new_wal() {
     };
     let frame = encode_wal_frames([&entry]).unwrap();
 
-    let before_create = WAL_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    let before_create = wal_parent_dir_sync_count();
     let len_after_first = append_wal_bytes_blocking(&wal_path, &frame).unwrap();
-    let after_create = WAL_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
-    assert!(
-        after_create > before_create,
-        "creating a new WAL file (current_len == 0) must fsync parent directory"
+    let after_create = wal_parent_dir_sync_count();
+    assert_eq!(
+        after_create,
+        before_create + 1,
+        "creating a new WAL file (current_len == 0) must fsync parent directory once"
     );
 
     let len_after_second = append_wal_bytes_blocking(&wal_path, &frame).unwrap();
-    let after_append = WAL_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    let after_append = wal_parent_dir_sync_count();
     assert!(len_after_second > len_after_first);
     assert_eq!(
         after_append, after_create,
@@ -685,13 +686,14 @@ fn parent_dir_or_current_resolves_bare_path_and_remove_wal_syncs_parent() {
     let wal_path = dir.join("jobs.snapshot.wal");
     std::fs::write(&wal_path, b"dummy").unwrap();
 
-    let before = WAL_REMOVE_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    let before = wal_remove_parent_dir_sync_count();
     remove_wal_after_checkpoint(&wal_path);
-    let after = WAL_REMOVE_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    let after = wal_remove_parent_dir_sync_count();
     assert!(!wal_path.exists());
-    assert!(
-        after > before,
-        "remove_wal_after_checkpoint must fsync parent directory after removing WAL"
+    assert_eq!(
+        after,
+        before + 1,
+        "remove_wal_after_checkpoint must fsync parent directory once after removing WAL"
     );
 }
 
