@@ -64,6 +64,9 @@ pub(crate) mod key_domains;
 pub mod kv_store;
 pub mod libsql_store;
 pub mod rest_patterns;
+pub mod sessions;
+pub mod templates;
+pub mod uploads;
 pub mod web;
 
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};

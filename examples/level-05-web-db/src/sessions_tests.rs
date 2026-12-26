@@ -1,0 +1,117 @@
+use super::*;
+
+#[test]
+fn session_cookie_sets_httponly_secure_samesite_and_verifies_roundtrip() {
+    let config = SessionCookieConfig::hardened_default(1_800);
+    let mut store = SessionStore::try_new(Hs256Key::new([0x51; 32]), config).unwrap();
+    let now = 1_750_000_000;
+
+    let issued = store
+        .create_session("alice@example.com", &[0x11; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+
+    // Set-Cookie header enforces HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age
+    let header = issued.set_cookie_header();
+    assert!(header.starts_with("__Host-session="));
+    assert!(header.contains("; HttpOnly"));
+    assert!(header.contains("; Secure"));
+    assert!(header.contains("; SameSite=Lax"));
+    assert!(header.contains("; Path=/"));
+    assert!(header.contains("; Max-Age=1800"));
+
+    // Valid cookie verifies before expiry
+    let verified = store
+        .verify_cookie(issued.cookie_value(), now + 100)
+        .unwrap();
+    assert_eq!(verified.subject(), "alice@example.com");
+    assert_eq!(verified.expires_at_unix(), now + 1_800);
+
+    // Expired at exact boundary now == expires_at_unix
+    assert_eq!(
+        store.verify_cookie(issued.cookie_value(), now + 1_800),
+        Err(SessionError::Expired)
+    );
+    assert_eq!(store.prune_expired(now + 1_800), 1);
+    assert!(store.is_empty());
+}
+
+#[test]
+fn session_cookie_rejects_tampering_wrong_key_and_supports_rotation_and_logout() {
+    let config = SessionCookieConfig::try_new("__Host-sid", SameSite::Strict, true, 600).unwrap();
+    let mut store = SessionStore::try_new(Hs256Key::new([0x62; 32]), config.clone()).unwrap();
+    let other_store = SessionStore::try_new(Hs256Key::new([0x73; 32]), config).unwrap();
+    let now = 1_750_000_000;
+
+    let issued = store
+        .create_session("alice@example.com", &[0x22; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    assert!(issued.set_cookie_header().contains("; SameSite=Strict"));
+
+    // Wrong signing key fails with InvalidCookie
+    assert_eq!(
+        other_store.verify_cookie(issued.cookie_value(), now),
+        Err(SessionError::InvalidCookie)
+    );
+
+    // Tampered session ID with original MAC fails with InvalidCookie
+    let (_sid, mac) = issued.cookie_value().split_once('.').unwrap();
+    let forged = format!("{}.{mac}", base64url_encode(&[0x99; 32]));
+    assert_eq!(
+        store.verify_cookie(&forged, now),
+        Err(SessionError::InvalidCookie)
+    );
+
+    // Rotation invalidates the old session ID and activates the new one
+    let rotated = store
+        .rotate_session(
+            issued.cookie_value(),
+            &[0x33; SESSION_ID_ENTROPY_BYTES],
+            now + 10,
+        )
+        .unwrap();
+    assert_eq!(
+        store.verify_cookie(issued.cookie_value(), now + 10),
+        Err(SessionError::UnknownSession)
+    );
+    assert_eq!(
+        store
+            .verify_cookie(rotated.cookie_value(), now + 10)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+
+    // Explicit logout revokes the session immediately
+    store.revoke_cookie(rotated.cookie_value()).unwrap();
+    assert_eq!(
+        store.verify_cookie(rotated.cookie_value(), now + 10),
+        Err(SessionError::UnknownSession)
+    );
+    assert!(store.config().format_clear_cookie().contains("Max-Age=0"));
+}
+
+#[test]
+fn session_config_and_zeroize_redaction_invariants() {
+    rl_test_utils::assert_zeroize_on_drop::<SessionStore>();
+    rl_test_utils::assert_zeroize_on_drop::<IssuedSessionCookie>();
+
+    // __Host- prefix requires Secure=true
+    assert_eq!(
+        SessionCookieConfig::try_new("__Host-session", SameSite::Lax, false, 600),
+        Err(SessionError::InvalidCookieConfig)
+    );
+    // Invalid characters in cookie name rejected
+    assert_eq!(
+        SessionCookieConfig::try_new("bad;name", SameSite::Lax, true, 600),
+        Err(SessionError::InvalidCookieConfig)
+    );
+
+    let store = SessionStore::try_new(
+        Hs256Key::new([0x84; 32]),
+        SessionCookieConfig::hardened_default(60),
+    )
+    .unwrap();
+    let dbg = format!("{store:?}");
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("132"));
+}

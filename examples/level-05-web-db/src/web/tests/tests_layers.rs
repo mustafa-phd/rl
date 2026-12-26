@@ -1,4 +1,6 @@
 use super::*;
+use axum::http::Uri;
+use tower::Layer as _;
 
 #[tokio::test]
 async fn readyz_uses_select_1_and_enforces_dedicated_concurrency_bound() {
@@ -334,4 +336,46 @@ async fn prefix_service_fails_closed_with_400_without_calling_inner_or_clobberin
         0,
         "inner service must never be invoked when URI rewriting fails"
     );
+}
+
+#[tokio::test]
+async fn timeout_outside_buffered_concurrency_limit_bounds_queue_wait_under_saturation() {
+    use std::time::Instant;
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let router = Router::new().route(
+        "/work",
+        get({
+            let entered = Arc::clone(&entered);
+            move || {
+                let entered = Arc::clone(&entered);
+                async move {
+                    entered.notify_one();
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    StatusCode::OK
+                }
+            }
+        }),
+    );
+
+    // TimeoutLayer(100ms) wraps BufferLayer -> ConcurrencyLimitLayer(1), so queue wait counts toward the 100ms deadline.
+    let app = with_bounded_queue_middleware(router, Duration::from_millis(100), 1, 8);
+
+    // First request saturates the single concurrency permit (and will itself time out at ~100ms,
+    // while the inner handler stays in-flight for 450ms unless dropped; either way, a second
+    // request arriving while the permit is held must fail promptly with 408 rather than succeeding after 450ms).
+    let first = spawn_get_status(&app, "/work", None);
+    entered.notified().await;
+
+    let started = Instant::now();
+    let second_status = send_status(&app, get_req("/work")).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(second_status, StatusCode::REQUEST_TIMEOUT);
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "queued request must time out promptly near 100ms instead of waiting 450ms+; elapsed={elapsed:?}"
+    );
+    assert_eq!(first.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
 }

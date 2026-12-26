@@ -219,6 +219,169 @@ where
     }
 }
 
+/// سياسة تخزين مؤقت قابلة للتبديل لـ [`DataLoader`] على غرار `async_graphql::dataloader::CacheFactory`.
+pub trait DataLoaderCache<K, V> {
+    /// يسترجع قيمة مخزّنة مسبقًا (بما في ذلك التخزين السلبي `Some(None)`).
+    fn get(&self, key: &K) -> Option<Option<V>>;
+
+    /// يخزّن نتيجة مفتاح في الكاش مع احترام سقف السعة إن وُجد.
+    fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError>;
+
+    /// يعيد عدد المفاتيح المخزّنة حاليًا في الكاش.
+    fn len(&self) -> usize;
+
+    /// يعيد `true` إذا كان الكاش فارغًا.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// سياسة بلا تخزين مؤقت (الافتراضي في `DataLoader::new`) لتوضيح سبب الحاجة إلى [`DataLoader::with_cache`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoCache;
+
+impl<K, V> DataLoaderCache<K, V> for NoCache {
+    fn get(&self, _key: &K) -> Option<Option<V>> {
+        None
+    }
+
+    fn insert(&mut self, _key: K, _value: Option<V>) -> Result<(), BatchLoaderError> {
+        Ok(())
+    }
+
+    fn len(&self) -> usize {
+        0
+    }
+}
+
+/// كاش `HashMap` مقيّد السعة على نطاق الطلب الواحد للاستخدام مع [`DataLoader::with_cache`].
+#[derive(Debug, Clone)]
+pub struct HashMapCache<K, V> {
+    entries: HashMap<K, Option<V>>,
+    max_entries: usize,
+}
+
+impl<K, V> Default for HashMapCache<K, V> {
+    fn default() -> Self {
+        Self::with_max_entries(DEFAULT_MAX_CACHE_ENTRIES)
+    }
+}
+
+impl<K, V> HashMapCache<K, V> {
+    /// ينشئ كاش `HashMap` بسقف سعة صريح لمنع استنزاف الذاكرة.
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries,
+        }
+    }
+}
+
+impl<K, V> DataLoaderCache<K, V> for HashMapCache<K, V>
+where
+    K: Eq + Hash,
+    V: Clone,
+{
+    fn get(&self, key: &K) -> Option<Option<V>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
+            return Err(BatchLoaderError::CacheCapacityExceeded);
+        }
+        self.entries.insert(key, value);
+        Ok(())
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// محمّل دفعات `DataLoader` يفصل بين وضع [`NoCache`] الافتراضي ووضع [`DataLoader::with_cache`]
+/// (مع [`HashMapCache`]) تمامًا كما في `async_graphql::dataloader::DataLoader::with_cache`.
+pub struct DataLoader<F, C = NoCache> {
+    batch_fn: F,
+    cache: C,
+    batch_calls: usize,
+}
+
+impl<F> DataLoader<F, NoCache> {
+    /// ينشئ `DataLoader` دون كاش (`NoCache`) — لتفعيل الكاش داخل الطلب استخدم [`DataLoader::with_cache`].
+    pub fn new(batch_fn: F) -> Self {
+        Self::with_cache(batch_fn, NoCache)
+    }
+}
+
+impl<F, C> DataLoader<F, C> {
+    /// ينشئ `DataLoader` بكاش صريح مثل [`HashMapCache::default()`] لمنع تكرار الاستعلام لنفس المفتاح.
+    pub fn with_cache(batch_fn: F, cache: C) -> Self {
+        Self {
+            batch_fn,
+            cache,
+            batch_calls: 0,
+        }
+    }
+
+    /// يحمّل مفتاحًا واحدًا؛ يعيده من الكاش إن وُجد، وإلا ينفّذ استعلام دفعة واحدًا ويخزّن النتيجة.
+    pub fn load_one<K, V>(&mut self, key: K) -> Result<Option<V>, BatchLoaderError>
+    where
+        K: Eq + Hash + Clone,
+        V: Clone,
+        F: FnMut(&[K]) -> HashMap<K, V>,
+        C: DataLoaderCache<K, V>,
+    {
+        if let Some(hit) = self.cache.get(&key) {
+            return Ok(hit);
+        }
+        self.batch_calls += 1;
+        let mut loaded = (self.batch_fn)(std::slice::from_ref(&key));
+        let value = loaded.remove(&key);
+        self.cache.insert(key, value.clone())?;
+        Ok(value)
+    }
+
+    /// يحمّل مجموعة مفاتيح مع تجميع المفقودة وإزالة التكرار وتحديث الكاش.
+    pub fn load_many<K, V>(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError>
+    where
+        K: Eq + Hash + Clone,
+        V: Clone,
+        F: FnMut(&[K]) -> HashMap<K, V>,
+        C: DataLoaderCache<K, V>,
+    {
+        let mut missing = Vec::new();
+        let mut seen = HashSet::new();
+        for key in keys {
+            if self.cache.get(key).is_none() && seen.insert(key) {
+                missing.push(key.clone());
+            }
+        }
+        if !missing.is_empty() {
+            self.batch_calls += 1;
+            let mut loaded = (self.batch_fn)(&missing);
+            for key in missing {
+                let value = loaded.remove(&key);
+                self.cache.insert(key, value)?;
+            }
+        }
+        Ok(keys.iter().map(|k| self.cache.get(k).flatten()).collect())
+    }
+
+    /// عدد استدعاءات الدفعات الفعلية المنفَّذة ضد مصدر البيانات.
+    pub fn batch_calls(&self) -> usize {
+        self.batch_calls
+    }
+
+    /// عدد المفاتيح المخزَّنة حاليًا في الكاش.
+    pub fn cached_len<K, V>(&self) -> usize
+    where
+        C: DataLoaderCache<K, V>,
+    {
+        self.cache.len()
+    }
+}
+
 #[cfg(test)]
 #[path = "graphql_guard_tests.rs"]
 mod tests;

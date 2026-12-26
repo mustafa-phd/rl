@@ -404,3 +404,38 @@ fn request_batch_loader_single_pass_load_many_into_avoids_repeated_hashing() {
     assert_eq!(out, vec![Some(300), Some(100), Some(200), Some(100)]);
     assert_eq!(hashes.load(Ordering::Relaxed), 4);
 }
+
+#[test]
+fn dataloader_with_cache_executes_only_one_batch_load_for_duplicate_key() {
+    let db: HashMap<u64, &'static str> = HashMap::from([(7, "Alice"), (8, "Bob")]);
+
+    // DataLoader::with_cache + HashMapCache caches across repeated loads of the same key
+    let mut cached_loader = DataLoader::with_cache(
+        |ids: &[u64]| {
+            ids.iter()
+                .filter_map(|id| db.get(id).map(|&name| (*id, name)))
+                .collect()
+        },
+        HashMapCache::default(),
+    );
+
+    assert_eq!(cached_loader.load_one(7).unwrap(), Some("Alice"));
+    assert_eq!(cached_loader.load_one(7).unwrap(), Some("Alice"));
+    assert_eq!(cached_loader.batch_calls(), 1);
+    assert_eq!(cached_loader.cached_len(), 1);
+
+    // Requesting a mix of cached (7) and uncached (8) keys only queries the uncached key
+    let batch = cached_loader.load_many(&[7, 8, 7]).unwrap();
+    assert_eq!(batch, vec![Some("Alice"), Some("Bob"), Some("Alice")]);
+    assert_eq!(cached_loader.batch_calls(), 2);
+
+    // By contrast, DataLoader::new (NoCache) does not cache across calls
+    let mut uncached_loader = DataLoader::new(|ids: &[u64]| {
+        ids.iter()
+            .filter_map(|id| db.get(id).map(|&name| (*id, name)))
+            .collect()
+    });
+    assert_eq!(uncached_loader.load_one(7).unwrap(), Some("Alice"));
+    assert_eq!(uncached_loader.load_one(7).unwrap(), Some("Alice"));
+    assert_eq!(uncached_loader.batch_calls(), 2);
+}
