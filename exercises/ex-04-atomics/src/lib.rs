@@ -10,7 +10,7 @@
 //!    من الأقفال (`LockFreeRingQueue`) بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت
 //!    التزاحم وفحص النماذج بـ `loom`.
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
-//!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
+//!    ومنفّذا الاستطلاع و `Reactor` الآمنان (`poll_to_ready` و `block_on_reactor`).
 //! 4. **درسا 4.5 و 4.5ب (`async_locks` و `tokio_patterns` و `durable_queue`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
 //!    (`push_and_len_send`)، تجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `select_frame_or_interrupt`)،
 //!    نقل `OwnedSemaphorePermit` إلى `spawn_blocking` (`BoundedBlockingExecutor`)، الإغلاق الرشيق (`run_bounded_workers`)،

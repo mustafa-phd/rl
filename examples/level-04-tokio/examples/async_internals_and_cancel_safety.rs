@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1) تشغيل آلة حالات يدوية ومفاعل مؤقّت حقيقي بصفر unsafe وبصفر دوران نشط
+    // 1) تشغيل آلة حالات يدوية مع Reactor مؤقّت حقيقي بصفر unsafe وبصفر دوران نشط
     let machine_out = block_on_reactor(TwoPhaseStateMachine::new(5));
     let timer_out = block_on_reactor(TimerFuture::new(Duration::from_millis(10)));
     println!("TwoPhaseStateMachine(5) => {machine_out}, TimerFuture => {timer_out}");

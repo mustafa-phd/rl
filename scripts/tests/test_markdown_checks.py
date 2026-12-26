@@ -7044,6 +7044,23 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             verify_course.verify_arabic_terminology_hygiene(clean_ex, clean_src, root, ok_errs)
             self.assertEqual(ok_errs, [])
 
+        from verifier.markdown_checks import let_underscore_drop
+
+        self.assertFalse(
+            hasattr(let_underscore_drop, "_PREEXISTING_RS_ARABIC_TERMINOLOGY_SITES"),
+            "temporary .rs Arabic terminology allowlist must remain removed",
+        )
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errs: list[str] = []
+        for sub in ("examples", "exercises"):
+            for rs_file in sorted((repo_root / sub).rglob("*.rs")):
+                if "target" in rs_file.parts:
+                    continue
+                verify_course.verify_arabic_terminology_hygiene(
+                    rs_file, rs_file.read_text(encoding="utf-8"), repo_root, real_errs
+                )
+        self.assertEqual(real_errs, [])
+
     def test_l5_l6_opening_walkthrough_and_axum_curl_parity_guards(self) -> None:
         from verifier.markdown_checks import (
             verify_axum_curl_response_parity,

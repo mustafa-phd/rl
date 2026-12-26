@@ -6,7 +6,7 @@
 //! 2. **درس 9.2 (`lib.rs`):** بدائيات التشفير التعليمية: `ct_eq`، `ct_select`، `zeroize_bytes`،
 //!    و `SecretBuf<N>` (تصفير عبر `write_volatile` و `compiler_fence(Ordering::SeqCst)` وحجب `Debug`).
 //! 3. **درس 9.3 (`pqc`):** مُجمِّع دخل `KDF` الهجين المفصول النطاق (`build_hybrid_kdf_input`)،
-//!    وأحجام معاملات **NIST FIPS 203/204/205** (`fips_param_sizes`)، وفحص ميزانية السلك (`hybrid_x25519_mlkem768_fits_mtu`).
+//!    وأحجام معاملات **NIST FIPS 203/204/205** (`fips_param_sizes`)، وفحص ميزانية النقل (`hybrid_x25519_mlkem768_fits_mtu`).
 //! 4. **درس 9.4 (`fuzzing`):** دالة هدف اختبار عشوائي لتيار `TLV` بلا `panic!` وبسقف سجلات
 //!    (`fuzz_parse_tlv`، `TlvRecord<'a>`) مع عينات تراجع واختبار تفاضلي.
 //! 5. **درس 9.5 (`binary_vm`):** محلّل ترويسة `ELF64` المحصَّن (`parse_elf64_magic_and_class`)

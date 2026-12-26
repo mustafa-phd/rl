@@ -1,7 +1,7 @@
 //! أمثلة واختبارات حتمية لداخليات `async`/`Future` وسلامة الإلغاء في `tokio::select!` (الدرسان 4.4 و 4.5):
 //!
 //! 1. `TwoPhaseStateMachine`: آلة حالات `enum` يدوية تحاكي تفكيك `rustc` لـ `async fn` مع إثبات الكسل (Laziness).
-//! 2. `TimerFuture` + `block_on_reactor`: منفّذ ومفاعل حقيقيان بصفر `unsafe` وبصفر دوران نشط (`std::task::Wake`).
+//! 2. `TimerFuture` + `block_on_reactor`: منفّذ (`Executor`) و `Reactor` حقيقيان بصفر `unsafe` وبصفر دوران نشط (`std::task::Wake`).
 //! 3. مقارنة حتمية لسلامة الإلغاء في `tokio::select!`: فقدان البايتات الجزئية في `read_exact` مقابل حفظها الكامل عبر
 //!    `AsyncReadExt::read_buf` + `BytesMut` وتثبيت المستقبل خارج الحلقة عبر `tokio::pin!`.
 //! 4. مقارنة `std::sync::Mutex` (يُسقَط قبل `.await`) مقابل `tokio::sync::Mutex` (يحفظ `Send` عبر `.await`).
