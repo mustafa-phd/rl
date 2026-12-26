@@ -13,11 +13,11 @@ enum AstItemRef<'ast> {
     ItemImpl(&'ast ItemImpl),
 }
 
-struct ItemRefCollector<F> {
-    visitor: F,
+struct ItemRefCollector<'p, 'ast> {
+    visitor: &'p mut dyn FnMut(AstItemRef<'ast>),
 }
 
-impl<'ast, F: FnMut(AstItemRef<'ast>)> Visit<'ast> for ItemRefCollector<F> {
+impl<'ast> Visit<'ast> for ItemRefCollector<'_, 'ast> {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         (self.visitor)(AstItemRef::ItemFn(node));
         visit::visit_item_fn(self, node);
@@ -39,8 +39,10 @@ impl<'ast, F: FnMut(AstItemRef<'ast>)> Visit<'ast> for ItemRefCollector<F> {
     }
 }
 
-fn visit_file_item_refs<'ast>(file: &'ast File, visitor: impl FnMut(AstItemRef<'ast>)) {
-    let mut collector = ItemRefCollector { visitor };
+fn visit_file_item_refs<'ast>(file: &'ast File, mut visitor: impl FnMut(AstItemRef<'ast>)) {
+    let mut collector = ItemRefCollector {
+        visitor: &mut visitor,
+    };
     collector.visit_file(file);
 }
 

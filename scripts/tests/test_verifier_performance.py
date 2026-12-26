@@ -7,6 +7,8 @@ import dataclasses
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -310,6 +312,92 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
             with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
                 resolved = security_checks.resolve_ex_guard_audit_bin(repo_root)
                 self.assertEqual(resolved, release_bin)
+
+    def test_ex_guard_audit_release_build_is_fast_and_bounds_ast_walker_symbols(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        manifest_path = repo_root / "exercises" / "Cargo.toml"
+
+        started = time.monotonic()
+        build = subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                str(manifest_path),
+                "-p",
+                "ex-guard-audit",
+                "--bin",
+                "ex-guard-audit",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(
+            build.returncode,
+            0,
+            f"release build failed in {elapsed:.1f}s:\n{build.stderr}",
+        )
+        self.assertLess(
+            elapsed,
+            60.0,
+            f"release build took {elapsed:.1f}s (expected < 60s)",
+        )
+
+        release_bin = repo_root / "exercises" / "target" / "release" / "ex-guard-audit"
+        self.assertTrue(release_bin.is_file(), f"missing release binary at {release_bin}")
+
+        nm_bin = shutil.which("nm")
+        self.assertIsNotNone(nm_bin, "nm must be available to inspect release binary symbols")
+        nm_proc = subprocess.run(
+            [nm_bin, "-C", "--defined-only", str(release_bin)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(nm_proc.returncode, 0, nm_proc.stderr)
+
+        symbols = nm_proc.stdout.splitlines()
+        ast_walker_visit_file = [
+            line for line in symbols if re.search(r"AstWalker.*visit_file", line)
+        ]
+        self.assertLessEqual(
+            len(ast_walker_visit_file),
+            1,
+            "AstWalker::visit_file must not monomorphize per closure; found:\n"
+            + "\n".join(ast_walker_visit_file[:20]),
+        )
+
+        prod_item_visit = [
+            line for line in symbols if re.search(r"ProdItemVisitor.*visit_item", line)
+        ]
+        self.assertLessEqual(
+            len(prod_item_visit),
+            1,
+            "ProdItemVisitor::visit_item must not monomorphize per closure; found:\n"
+            + "\n".join(prod_item_visit[:20]),
+        )
+
+        macro_walker_syms = [
+            line
+            for line in symbols
+            if re.search(
+                r"::walk_macro_(tokens_from_depth|tokens_owned|parse_stream)(::<|$)",
+                line,
+            )
+            and "::{closure#" not in line
+        ]
+        self.assertLessEqual(
+            len(macro_walker_syms),
+            3,
+            "Internal macro walkers must not monomorphize per closure; found:\n"
+            + "\n".join(macro_walker_syms[:20]),
+        )
 
     def test_part_a_pass_attribution_isolates_safety_and_verifier_errors_across_modes(
         self,

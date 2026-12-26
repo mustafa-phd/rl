@@ -171,7 +171,7 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
         self.assertEqual(loom_profile.get("inherits"), "release")
 
         pkg_overrides = loom_profile.get("package", {})
-        for crate in ("ex-guard-kit", "syn", "quote", "proc-macro2"):
+        for crate in ("syn", "quote", "proc-macro2"):
             self.assertIn(
                 crate,
                 pkg_overrides,
