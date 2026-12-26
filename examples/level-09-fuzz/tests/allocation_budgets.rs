@@ -79,12 +79,7 @@ fn assert_fuzz_run_vm_zero_allocs() {
         &[],
     ];
     for sample in fuzz_samples {
-        let ((), fuzz_delta) = ALLOC.measure_allocs(|| fuzz_run_vm(sample));
-        assert_eq!(
-            fuzz_delta,
-            AllocDelta::ZERO,
-            "fuzz_run_vm must perform zero heap allocations: {fuzz_delta:?}"
-        );
+        ALLOC.assert_zero_allocs("fuzz_run_vm", || fuzz_run_vm(sample));
     }
 }
 
@@ -94,19 +89,12 @@ fn assert_binary_fuzz_steady_state_zero_allocs() {
     // Warm up thread-local BinaryFuzzBuffers
     fuzz_parse_binary(&elf);
 
-    let ((), parse_delta) = ALLOC.measure_allocs(|| fuzz_parse_binary(&elf));
-    assert_eq!(
-        parse_delta,
-        AllocDelta::ZERO,
-        "fuzz_parse_binary(ELF64) must perform zero steady-state allocations: {parse_delta:?}"
-    );
-
-    let ((), diff_delta) = ALLOC.measure_allocs(|| fuzz_differential_binary(&elf));
-    assert_eq!(
-        diff_delta,
-        AllocDelta::ZERO,
-        "fuzz_differential_binary(ELF64) must perform zero steady-state allocations: {diff_delta:?}"
-    );
+    ALLOC.assert_zero_allocs("fuzz_parse_binary(ELF64) steady-state", || {
+        fuzz_parse_binary(&elf)
+    });
+    ALLOC.assert_zero_allocs("fuzz_differential_binary(ELF64) steady-state", || {
+        fuzz_differential_binary(&elf)
+    });
 }
 
 fn assert_tokens_fuzz_steady_state_bounded_allocs() {
@@ -117,10 +105,10 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
         b"https://auth.example.com/jwks.json".as_slice(),
     ] {
         fuzz_tokens(sample);
-        let ((), delta) = ALLOC.measure_allocs(|| fuzz_tokens(sample));
-        assert!(
-            delta.allocs <= 8 && delta.reallocs == 0,
-            "fuzz_tokens(steady-state) must have strictly bounded allocations after warmup: {delta:?}"
+        ALLOC.assert_max_allocs(
+            "fuzz_tokens(steady-state) after warmup",
+            AllocDelta::new(8, 0),
+            || fuzz_tokens(sample),
         );
     }
 }
@@ -132,38 +120,29 @@ fn assert_fuzz_kms_zero_allocs() {
     let mut wrapped = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
 
     for _ in 0..32 {
-        let (wrap_res, wrap_delta) =
-            ALLOC.measure_allocs(|| kms.wrap_dek_into(&kek, &dek, &mut wrapped));
-        wrap_res.expect("FuzzKms::wrap_dek_into must succeed");
+        ALLOC
+            .assert_zero_allocs("FuzzKms::wrap_dek_into", || {
+                kms.wrap_dek_into(&kek, &dek, &mut wrapped)
+            })
+            .expect("FuzzKms::wrap_dek_into must succeed");
         assert_eq!(wrapped.len(), 60);
-        assert_eq!(
-            wrap_delta,
-            AllocDelta::ZERO,
-            "FuzzKms::wrap_dek_into must perform zero heap allocations: {wrap_delta:?}"
-        );
 
-        let (unwrap_res, unwrap_delta) =
-            ALLOC.measure_allocs(|| kms.unwrap_dek(&kek, wrapped.as_bytes()));
-        let unwrapped = unwrap_res.expect("FuzzKms::unwrap_dek must succeed");
+        let unwrapped = ALLOC
+            .assert_zero_allocs("FuzzKms::unwrap_dek", || {
+                kms.unwrap_dek(&kek, wrapped.as_bytes())
+            })
+            .expect("FuzzKms::unwrap_dek must succeed");
         assert_eq!(unwrapped.as_bytes(), dek.as_bytes());
-        assert_eq!(
-            unwrap_delta,
-            AllocDelta::ZERO,
-            "FuzzKms::unwrap_dek must perform zero heap allocations: {unwrap_delta:?}"
-        );
     }
 
     // Tampered wrapped DEK rejection must also perform zero heap allocations.
     let mut tampered = [0u8; 60];
     tampered.copy_from_slice(wrapped.as_bytes());
     tampered[59] ^= 0x01;
-    let (bad_res, bad_delta) = ALLOC.measure_allocs(|| kms.unwrap_dek(&kek, &tampered));
+    let bad_res = ALLOC.assert_zero_allocs("FuzzKms::unwrap_dek tampered payload", || {
+        kms.unwrap_dek(&kek, &tampered)
+    });
     assert_eq!(bad_res.unwrap_err(), KmsError::InvalidWrappedDek);
-    assert_eq!(
-        bad_delta,
-        AllocDelta::ZERO,
-        "FuzzKms::unwrap_dek rejecting tampered payload must perform zero heap allocations: {bad_delta:?}"
-    );
 }
 
 fn assert_framing_fuzz_steady_state_budgets() {
@@ -179,30 +158,25 @@ fn assert_framing_fuzz_steady_state_budgets() {
     );
 
     // 1) fuzz_parse_raw must perform zero allocations
-    let ((), raw_delta) = ALLOC.measure_allocs(|| fuzz_parse_raw(&framed));
-    assert_eq!(
-        raw_delta,
-        AllocDelta::ZERO,
-        "fuzz_parse_raw must perform zero heap allocations: {raw_delta:?}"
-    );
+    ALLOC.assert_zero_allocs("fuzz_parse_raw", || fuzz_parse_raw(&framed));
 
     // 2) fuzz_read_bounded_frame: warmup thread-local FramingFuzzScratch, then only the
     //    expired-deadline std::io::Error::new(...) inside read_bounded_frame_with_deadline
     //    allocates (3 small boxes for Custom + dyn Error + String), with 0 harness allocs/reallocs.
     fuzz_read_bounded_frame(&single_frame);
-    let ((), bounded_delta) = ALLOC.measure_allocs(|| fuzz_read_bounded_frame(&single_frame));
-    assert!(
-        bounded_delta.allocs <= 3 && bounded_delta.reallocs == 0,
-        "fuzz_read_bounded_frame must have at most 3 steady-state allocations (expired io::Error) after warmup: {bounded_delta:?}"
+    ALLOC.assert_max_allocs(
+        "fuzz_read_bounded_frame steady-state after warmup",
+        AllocDelta::new(3, 0),
+        || fuzz_read_bounded_frame(&single_frame),
     );
 
     // 3) fuzz_frame_decoder: warmup thread-local FramingFuzzScratch, then verify strictly bounded
     //    decoder-internal allocations (FrameDecoder internal Vec) with zero harness reallocations.
     fuzz_frame_decoder(&framed);
-    let ((), dec_delta) = ALLOC.measure_allocs(|| fuzz_frame_decoder(&framed));
-    assert!(
-        dec_delta.allocs <= 4 && dec_delta.reallocs == 0,
-        "fuzz_frame_decoder must have strictly bounded decoder-only allocations after warmup: {dec_delta:?}"
+    ALLOC.assert_max_allocs(
+        "fuzz_frame_decoder steady-state after warmup",
+        AllocDelta::new(4, 0),
+        || fuzz_frame_decoder(&framed),
     );
 }
 
@@ -212,24 +186,16 @@ fn assert_aead_fuzz_steady_state_budgets() {
     nonce_input.push(0); // mode = with_limit
     nonce_input.push(24); // steps = 24
     nonce_input.push(16); // limit = 16
-    let ((), nonce_delta) = ALLOC.measure_allocs(|| fuzz_nonce_sequence(&nonce_input));
-    assert_eq!(
-        nonce_delta,
-        AllocDelta::ZERO,
-        "fuzz_nonce_sequence must perform zero heap allocations: {nonce_delta:?}"
-    );
+    ALLOC.assert_zero_allocs("fuzz_nonce_sequence", || fuzz_nonce_sequence(&nonce_input));
 
     // 2) fuzz_aead_open reuses thread-local AeadFuzzScratch -> zero steady-state allocations
     let mut open_input = vec![0x42u8; 32];
     open_input.extend_from_slice(&[0x01u8; 12]);
     open_input.extend_from_slice(&[0xAAu8; 40]);
     fuzz_aead_open(&open_input);
-    let ((), open_delta) = ALLOC.measure_allocs(|| fuzz_aead_open(&open_input));
-    assert_eq!(
-        open_delta,
-        AllocDelta::ZERO,
-        "fuzz_aead_open must perform zero steady-state allocations after warmup: {open_delta:?}"
-    );
+    ALLOC.assert_zero_allocs("fuzz_aead_open steady-state after warmup", || {
+        fuzz_aead_open(&open_input)
+    });
 
     // 3) fuzz_aead_roundtrip_mutation: warmup AeadFuzzScratch, then only open_bounded allocates
     let mut rt_input = vec![0x01u8; 32]; // key_bytes
@@ -241,10 +207,10 @@ fn assert_aead_fuzz_steady_state_budgets() {
     rt_input.push(12); // plaintext len
     rt_input.extend_from_slice(b"rekey-sample");
     fuzz_aead_roundtrip_mutation(&rt_input);
-    let ((), rt_delta) = ALLOC.measure_allocs(|| fuzz_aead_roundtrip_mutation(&rt_input));
-    assert!(
-        rt_delta.allocs <= 2 && rt_delta.reallocs == 0,
-        "fuzz_aead_roundtrip_mutation must have strictly bounded steady-state allocations: {rt_delta:?}"
+    ALLOC.assert_max_allocs(
+        "fuzz_aead_roundtrip_mutation steady-state",
+        AllocDelta::new(2, 0),
+        || fuzz_aead_roundtrip_mutation(&rt_input),
     );
 
     // 4) fuzz_directional_and_in_place_aead: warmup AeadFuzzScratch, then only allocating oneshot parity allocates
@@ -257,10 +223,10 @@ fn assert_aead_fuzz_steady_state_budgets() {
     dir_input.push(17);
     dir_input.extend_from_slice(b"second-reused-msg");
     fuzz_directional_and_in_place_aead(&dir_input);
-    let ((), dir_delta) = ALLOC.measure_allocs(|| fuzz_directional_and_in_place_aead(&dir_input));
-    assert!(
-        dir_delta.allocs <= 2 && dir_delta.reallocs == 0,
-        "fuzz_directional_and_in_place_aead must have strictly bounded steady-state allocations: {dir_delta:?}"
+    ALLOC.assert_max_allocs(
+        "fuzz_directional_and_in_place_aead steady-state",
+        AllocDelta::new(2, 0),
+        || fuzz_directional_and_in_place_aead(&dir_input),
     );
 }
 
