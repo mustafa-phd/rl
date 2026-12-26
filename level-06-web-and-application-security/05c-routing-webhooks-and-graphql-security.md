@@ -2,7 +2,7 @@
 
 حتى مع حصانة طبقة النقل والكاش، تفتح هجمات التوجيه وتطبيع الروابط (**حقن ترويسة المضيف `Host Header Injection`**، و**إعادة التوجيه المفتوحة `Open Redirect`** عبر `/%5cevil.com` أو `%09` أو `%255c`)، والتحقق المختل من **خطافات الويب (`Webhooks`)**، وتضخيم استعلامات **`GraphQL`** مسارات استغلال مباشرة دون لمس الذاكرة.
 
-**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` و`Open Redirect` ← اجتياز المسار وتلوّث المعاملات (`CSPT`/`HPP`/`SSPP`) ← `impl Trait` لبوابات الهوية ← تأطير `Webhooks` ومنع الإعادة ← حراس `GraphQL` الواعون بالرموز ← تفويض الحقول عبر `ActorContext` و`FieldAuthzPolicy` ← التكلفة الضربية لـ `GraphQL` ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن ترويسة المضيف (`Host`) ← إعادة التوجيه المفتوحة (`Open Redirect`) ← اجتياز المسار في العميل (`CSPT`) ← تلوّث المعاملات (`HPP`/`SSPP`) ← `impl Trait` لبوابات الهوية ← تأطير `Webhooks` ومنع الإعادة ← حراس `GraphQL` الواعون بالرموز ← تفويض الحقول عبر `ActorContext` و`FieldAuthzPolicy` ← التكلفة الضربية لـ `GraphQL` ← ملحق التحصين المتقدّم للإنتاج.
 
 > **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** ودفاعات الـ `Webhooks` والتوجيه؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader`.
 
@@ -80,11 +80,56 @@ curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 
 ---
 
-## 1. حقن `Host` وإعادة التوجيه المفتوحة (`Open Redirect`)
+## 1. حقن ترويسة المضيف (`Host Header Injection`)
 
-**المشكلة في جملة:** بناء رابط إعادة تعيين كلمة المرور من `req.host()` يسمح لـ `Host: evil.com` بتسميم البريد الرسمي، كما أن تطبيع **WHATWG URL** في المتصفح يحوّل `\` إلى `/` ويحذف `\t`/`\r`/`\n` فيكسر الفحص السطحي `!next.contains('\\')`.
+**المشكلة في جملة:** بناء رابط إعادة تعيين كلمة المرور من `req.host()` يسمح لمهاجم يرسل `Host: evil.com` بتسميم البريد الرسمي وسرقة رمز الاستعادة عند نقر الضحية.
 
-**تشبيه حسي واضح:** بناء الروابط من `Host` القادم من العميل يشبه كتابة عنوان إعادة البريد من بطاقة سلمها لك الغريب نفسه؛ أما **ثابت `CANONICAL_BASE_URL`** فيشبه ختم عنوان الشركة المطبوع مسبقًا على المظروف. **حدّ التشبيه:** في `Open Redirect` لا يكفي رفض `\` الخام بل يلزم فكّ ترميز تكراري حتى 4 جولات مع فحص كل طبقة (في الملحق).
+**تشبيه حسي واضح:** بناء الروابط من ترويسة `Host` القادمة من العميل يشبه كتابة عنوان إعادة البريد من بطاقة سلمها لك الغريب نفسه؛ أما **ثابت `CANONICAL_BASE_URL`** فيشبه ختم عنوان الشركة المطبوع مسبقًا على المظروف. **حدّ التشبيه:** يجب أيضًا تنقية رمز الاستعادة نفسه حتى لا يحقن معاملات إضافية داخل الرابط.
+
+**كود قصير:** بناء رابط الاستعادة من `CANONICAL_BASE_URL` الثابت مع رفض أي رمز غير حرفي رقمي:
+
+```rust
+const CANONICAL_BASE_URL: &str = "https://app.example.com";
+fn build_reset_link(code: &str) -> Option<String> {
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("{CANONICAL_BASE_URL}/reset?code={code}"))
+}
+assert_eq!(
+    build_reset_link("abc123").as_deref(),
+    Some("https://app.example.com/reset?code=abc123")
+);
+assert!(build_reset_link("x&host=evil.com").is_none());
+```
+
+**ما يحدث خطوة خطوة:** يتجاهل الخادم ترويسة `Host` الواردة من العميل تمامًا ويعتمد على `CANONICAL_BASE_URL` الثابت، كما يرفض أي رمز يحوي محارف خاصة مثل `&`.
+
+---
+
+## 2. إعادة التوجيه المفتوحة (`Open Redirect`) وتطبيع `WHATWG URL`
+
+**المشكلة في جملة:** تطبيع **WHATWG URL** في المتصفح يحوّل `\` و`%5c` إلى `/` ويحذف `\t`/`\r`/`\n` (`%09`)، فيكسر الفحص السطحي `!next.contains('\\')` ويحوّل المسار النسبي إلى تحويل لموقع خبيث.
+
+**تشبيه حسي واضح:** فحص `next` قبل تنظيف الشرطات المائلة العكسية والترميز النسبي يشبه فحص تذكرة سفر بالعين دون قراءة الرموز المرمَّزة في الهامش؛ أما التحقق الصارم من المسار النسبي فيرفض أي محرف قد يبدّل الوجهة. **حدّ التشبيه:** في الإنتاج يلزم فكّ ترميز تكراري حتى 4 جولات مع فحص كل طبقة (`safe_relative_redirect` في الملحق).
+
+**كود قصير:** قبول مسار داخلي يبدأ بـ `/` فقط مع رفض `//` و`\` ومحارف التحكم والترميزات الخطرة:
+
+```rust
+fn safe_redirect_path(next: &str) -> Option<&str> {
+    let low = next.to_ascii_lowercase();
+    let ok = next.starts_with('/')
+        && !next.starts_with("//")
+        && !next.chars().any(|c| c == '\\' || c.is_control())
+        && !["%5c", "%2f", "%25", "%09"].iter().any(|p| low.contains(p));
+    ok.then_some(next)
+}
+assert_eq!(safe_redirect_path("/dashboard"), Some("/dashboard"));
+assert!(safe_redirect_path("/%5cevil.com").is_none());
+assert!(safe_redirect_path("/\tevil.com").is_none());
+```
+
+**ما يحدث خطوة خطوة:** يمرّ `/dashboard` وحده، بينما يُرفَض `/%5cevil.com` و`/\tevil.com` قبل توليد ترويسة `Location`.
 
 ### خطأ قريب (`Near-Miss`): فحص `Open Redirect` سطحي يتجاهل `%5c`
 
@@ -105,15 +150,60 @@ assert!(
 
 ---
 
-## 2. اجتياز المسار وتلوّث المعاملات (`CSPT` و`HPP` و`SSPP`)
+## 3. اجتياز المسار في العميل (`CSPT` — Client-Side Path Traversal)
 
-**المشكلة في جملة:** دمج مدخل المستخدم نصيًا داخل مسار `fetch` في المتصفح (**اجتياز المسار في العميل `CSPT`**) أو داخل استعلام داخلي يرسله خادمك لخدمة خلفية عبر `format!` (**تلوّث المعاملات من جانب الخادم `SSPP` — Server-Side Parameter Pollution** و**تلوّث معاملات `HTTP` `HPP`**) يتيح للمهاجم حقن `&role=admin` أو `../admin`.
+**المشكلة في جملة:** دمج معرّف قادم من المستخدم نصيًا داخل مسار `fetch` في المتصفح (مثل `/api/invoices/${id}`) يتيح للمهاجم تمرير `../admin` لتوجيه الطلب الداخلي إلى نقطة نهاية حساسة بصلاحيات الجلسة نفسها.
 
-**تشبيه حسي واضح:** استخدام `reqwest::RequestBuilder::query(...)` أو `url::form_urlencoded` يشبه وضع كل قيمة داخل ظرف مختوم يحوّل `&` و`/` و`#` إلى نص عادي، بدل لصق النص مباشرة في السطر. **حدّ التشبيه:** في العميل (`JavaScript`) نستخدم `encodeURIComponent` لكل مقطع مسار أو معامل قبل إرساله.
+**تشبيه حسي واضح:** تقييد مقطع المسار بقائمة أحرف مسموحة يشبه إدخال رقم ملف داخل خانة مخصصة لا تقبل شرطة مائلة أو نقطتين؛ فلا يستطيع الرقم القفز إلى خزانة أخرى. **حدّ التشبيه:** في المتصفح نُردف هذا التقييد باستخدام `encodeURIComponent` لكل مقطع مسار قبل إرساله.
+
+**كود قصير:** التحقق من أن مقطع المسار غير فارغ ولا يحوي `.` أو `..` أو `/` أو `?`:
+
+```rust
+fn safe_path_segment(seg: &str) -> Option<&str> {
+    let ok = !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && seg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    ok.then_some(seg)
+}
+assert_eq!(safe_path_segment("inv_42"), Some("inv_42"));
+assert!(safe_path_segment("../admin").is_none());
+assert!(safe_path_segment("42?role=admin").is_none());
+```
+
+**ما يحدث خطوة خطوة:** يُقبل `inv_42` كمقطع مسار آمن، بينما يُرفَض `../admin` و`42?role=admin` قبل تركيب المسار.
 
 ---
 
-## 3. صياغة `impl Trait` لبوابات الهوية المختومة
+## 4. تلوّث المعاملات (`HPP` و`SSPP` — HTTP/Server-Side Parameter Pollution)
+
+**المشكلة في جملة:** لصق مدخل المستخدم داخل سلسلة استعلام يرسلها خادمك إلى خدمة خلفية عبر `format!("?user={u}")` يتيح للمهاجم حقن `&role=admin` لتجاوز التفويض في الخدمة الخلفية.
+
+**تشبيه حسي واضح:** ترميز كل قيمة استعلام (عبر `reqwest::RequestBuilder::query` أو `url::form_urlencoded`) يشبه وضع كل قيمة داخل ظرف مختوم يحوّل `&` و`=` و`#` إلى نص عادي، بدل لصقها في سطر واحد. **حدّ التشبيه:** يجب أيضًا رفض المعاملات المكررة في الوكيل العكسي إذا كانت الخدمة الخلفية تأخذ آخر قيمة بينما يفحص الوكيل أول قيمة.
+
+**كود قصير:** ترميز محارف القيمة الخاصة نسبيًا (`%XX`) لمنع حقن معامل إضافي:
+
+```rust
+fn encode_param(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+let q = format!("user={}", encode_param("ali&role=admin"));
+assert_eq!(q, "user=ali%26role%3Dadmin");
+```
+
+**ما يحدث خطوة خطوة:** تتحوّل `&` إلى `%26` و`=` إلى `%3D` فتبقى كلها داخل قيمة `user` وحدها دون إنشاء معامل `role`.
+
+---
+
+## 5. صياغة `impl Trait` لبوابات الهوية المختومة
 
 **المشكلة في جملة:** تمرير الكائنات عبر `Box<dyn GuardRule>` يفرض تخصيصًا ديناميكيًا على الكومة وتوجيهًا غير مباشر رغم أن نوع البوابة معروف وقت الترجمة.
 
@@ -136,7 +226,7 @@ assert!(check(7, &default_rule()) && !check(0, &default_rule()));
 
 ---
 
-## 4. تحصين خطافات الويب (`Webhooks`): التأطير المسبوق بالطول ومنع الإعادة
+## 6. تحصين خطافات الويب (`Webhooks`): التأطير المسبوق بالطول ومنع الإعادة
 
 **المشكلة في جملة:** فك تسلسل `JSON` ثم إعادة تسلسله قبل حساب `HMAC` يفتح ثغرات تفاوت محلّلات، كما أن لصق `nonce` و`raw_body` بلا أطوال يتيح تصادم الحدود (`"ab" + "c"` يطابق `"a" + "bc"`).
 
@@ -163,11 +253,33 @@ assert_ne!(frame_webhook_payload(1_760_000_000, "ab", b"c"),
 
 ---
 
-## 5. أمن `GraphQL`: الماسح الواعي بالرموز وسقوف ما قبل التحليل
+## 7. أمن `GraphQL`: الماسح الواعي بالرموز وسقوف ما قبل التحليل
 
 **المشكلة في جملة:** يواجه خادم `GraphQL` هجمات **تضخيم ما قبل التنفيذ (`Pre-Execution DoS`)** (آلاف الحقول أو الأقواس `((((...))))` أو الأسماء المستعارة `a1: verifyOtp(...)`) واستكشاف المخطط (`__schema`/`__type`).
 
 **تشبيه حسي واضح:** الماسح الواعي بالرموز يشبه قارئ نص يفهم علامات التنصيص والتعليقات؛ فإذا كتب مستخدم داخل سلسلة نصية `"hello { __schema }"` لا يُنذر بالخطر، لكنه يرفض `__schema` الحقيقي أو القوس غير المغلق فورًا. **حدّ التشبيه:** في الإنتاج نُعطّل الاستكشاف عبر **`IntrospectionPolicy`** ونحجب تلميحات الحقول عبر **`FieldSuggestionPolicy`**، وتُغلق قنابل المقاطع الماسية بتحليل الطوبولوجيا الخطي (في الملحق).
+
+**كود قصير:** فحص سقف الحجم وعمق الأقواس قبل التحليل مع تجاهل الأقواس داخل السلاسل النصية:
+
+```rust
+fn preflight_depth(q: &str, max_bytes: usize, max_depth: usize) -> Result<usize, &'static str> {
+    if q.len() > max_bytes { return Err("too large"); }
+    let (mut d, mut peak, mut in_s) = (0usize, 0usize, false);
+    for b in q.bytes() {
+        if b == b'"' { in_s = !in_s; }
+        else if !in_s && b == b'{' { d += 1; }
+        else if !in_s && b == b'}' { d = d.checked_sub(1).ok_or("unbalanced")?; }
+        peak = peak.max(d);
+        if peak > max_depth { return Err("depth exceeded"); }
+    }
+    if in_s || d != 0 { return Err("malformed"); }
+    Ok(peak)
+}
+assert_eq!(preflight_depth(r#"query { u(n: "{a}") { id } }"#, 256, 3), Ok(2));
+assert!(preflight_depth("{ a { b { c { d } } } }", 256, 3).is_err());
+```
+
+**ما يحدث خطوة خطوة:** يتجاهل الحارس `{a}` داخل النص ويحسب العمق الفعلي `2` فقط، ويرفض الاستعلام العميق فور تجاوز `max_depth`؛ وتجد الماسح الكامل لتعليقات `#` والسلاسل الكتلية و`__schema` في الملحق.
 
 ```graphql
 # 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة، نص يحوي قوسًا لا يُحسب عمقًا):
@@ -187,33 +299,33 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ---
 
-## 6. مثال عملي: تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy`
+## 8. مثال عملي: تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy`
 
 **المشكلة في جملة:** تمرير أعلام خام مثل `is_admin: bool` و`is_owner: bool` إلى دالة تفويض الحقل يسمح بخلط ترتيب المعاملين أو تمرير `true` خطأً، كما أن ترك حقل بلا سياسة يفتحه افتراضيًا.
 
-**تشبيه حسي واضح:** تمرير `ActorContext` بدل `bool` يشبه تسليم البطاقة الجامعية المختومة للموظف ليفحصها بنفسه بدل سؤاله شفهيًا «هل أنت مشرف؟». **حدّ التشبيه:** يجب إغلاق حقول `ActorContext` داخل وحدة خاصة حتى لا يُزوَّر خارجيًا.
+**تشبيه حسي واضح:** تمرير `ActorContext` بدل `bool` يشبه تسليم البطاقة الجامعية المختومة للموظف ليفحصها بنفسه بدل سؤاله شفهيًا «هل أنت مشرف؟». **حدّ التشبيه:** يجب إغلاق حقول `ActorContext` وختم سمة `SessionVerifier` داخل وحدة خاصة حتى لا يُزوَّر خارجيًا.
 
-**كود قصير:** فحص `Option<FieldAuthzPolicy>` بفشل مغلق (`Fail-Closed`) مع `ActorContext` بحقول خاصة وتعداد `Role` (دون أي `bool` خام):
+**كود قصير:** فحص `Option<FieldAuthzPolicy>` بفشل مغلق (`Fail-Closed`) مع `ActorContext` بحقول خاصة وسمة `SessionVerifier` مختومة بـ `mod sealed`:
 
 ```rust
 mod authz {
+    mod sealed { pub trait S {} impl S for super::Issuer {} }
     #[derive(Clone, Copy)] pub enum Role { Member, Admin }
     #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
-    pub struct ActorContext<'a> { id: &'a str, role: Role }
-    pub struct SessionVerifier;
-    impl SessionVerifier {
-        pub fn verify<'a>(id: &'a str, tok: &str) -> Option<ActorContext<'a>> {
-            match tok { "adm" => Some(Role::Admin), "mem" => Some(Role::Member), _ => None }
-                .map(|role| ActorContext { id, role }) } }
-    pub fn can_read(a: &ActorContext<'_>, p: Option<FieldAuthzPolicy>, own: &str) -> bool {
+    pub struct ActorContext { id: u64, role: Role }
+    pub struct Issuer;
+    pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
+    impl SessionVerifier for Issuer { fn verify(id: u64, t: &str) -> Option<ActorContext> {
+        let r = match t { "adm" => Role::Admin, "mem" => Role::Member, _ => return None };
+        Some(ActorContext { id, role: r }) } }
+    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
         matches!(p, Some(FieldAuthzPolicy::Public)) || matches!((p, a.role), (Some(_), Role::Admin))
             || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && a.id == own) } }
-use authz::{FieldAuthzPolicy::*, SessionVerifier as V, can_read as f};
-let (m, a) = (V::verify("u", "mem").unwrap(), V::verify("r", "adm").unwrap());
-assert!(f(&m, Some(Public), "x") && f(&m, Some(OwnerOrAdmin), "u") && f(&a, Some(AdminOnly), "x"));
+use authz::{FieldAuthzPolicy::*, Issuer as I, SessionVerifier, can_read as f};
+for p in [Public, OwnerOrAdmin, AdminOnly] { assert!(f(&I::verify(1, "adm").unwrap(), Some(p), 1)) }
 ```
 
-**ما يحدث خطوة خطوة:** ترفض الدالة أي حقل غير مسجّل (`None`) وأي محاولة لعضو عادي لقراءة حقل `AdminOnly`.
+**ما يحدث خطوة خطوة:** ترفض الدالة أي حقل غير مسجّل (`None`) وأي محاولة لعضو عادي لقراءة حقل `AdminOnly`، ولا تُصكّ `ActorContext` إلا عبر `Issuer` الحامل للسمة المختومة `SessionVerifier`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 
@@ -230,11 +342,11 @@ let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 // E0451: field `id` is private
 ```
 
-**لماذا يفشل؟** إغلاق حقول `ActorContext` داخل `mod authz` مع سمة `SessionVerifier` المختومة (`mod sealed`) يمنع أي شيفرة خارجية من صكّ هوية `Admin` دون `AuthIssuer::try_new()`.
+**لماذا يفشل؟** إغلاق حقول `ActorContext` داخل `mod authz` مع سمة `SessionVerifier` المختومة (`mod sealed`) يمنع أي شيفرة خارجية من صكّ هوية `Admin` أو تنفيذ `SessionVerifier` خارج الوحدة.
 
 ---
 
-## 7. كبح قنبلة الترقيم المتداخل بالتكلفة الضربية
+## 9. كبح قنبلة الترقيم المتداخل بالتكلفة الضربية
 
 **المشكلة في جملة:** استعلام `GraphQL` بعمق 2 فقط مثل `users(first: 10000) { posts(first: 10000) }` يمرّ من فحص العمق لكنه يطلب `100,000,000` صف!
 
@@ -367,47 +479,57 @@ assert!(safe_relative_redirect("/%255cevil.com").is_none());
 assert!(safe_relative_redirect("/%25%25%255cevil.com").is_none());
 ```
 
-### 2. بوابة `WebhookGuard` مع ربط `timestamp` و`nonce` و`raw_body`
+### 2. بوابة `WebhookGuard` مع مقارنة ثابتة الزمن ومخزن `nonce` محدود السعة والمدة
 
-ترفض البوابة أي `nonce` فارغ قبل أي عملية فحص أخرى لحماية مخزن الإعادة من مفاتيح فارغة.
-ثم تتحقق من نافذة الصلاحية الزمنية عبر `now_unix.abs_diff(timestamp) > self.window_secs` قبل التحقق من توقيع `HMAC`.
-وبذلك لا يُسجَّل `nonce` في `seen_nonces` إلا بعد نجاح التوقيع (مطابقًا لـ `WebhookVerifier` في `examples/level-06-web-security/src/protocol/webhook.rs`):
+ترفض البوابة أي `nonce` فارغ ثم تتحقق من النافذة الزمنية عبر `now_unix.abs_diff(timestamp) > self.window_secs` قبل فحص التوقيع بمقارنة ثابتة الزمن (`ct_eq`).
+وبعد نجاح التوقيع، تُخلي الرموز المنتهية (`retain(|_, exp| *exp > now_unix)`) وترفض أي إعادة (`ReplayDetected`) أو امتلاء للسعة بفشل مغلق (`CapacityExceeded`) لمنع استنزاف الذاكرة (مطابقًا لـ `WebhookVerifier` في `examples/level-06-web-security/src/protocol/webhook.rs`):
 
 ```rust
-use std::collections::HashSet;
+use std::collections::HashMap;
 #[derive(Debug, PartialEq, Eq)]
-enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected }
-trait MacVerifier {
-    fn verify_hmac(&self, timestamp: i64, nonce: &str, body: &[u8], sig: &str) -> bool;
+enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected, CapacityExceeded }
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y)) == 0
 }
-struct WebhookGuard<M> { verifier: M, window_secs: u64, seen_nonces: HashSet<String> }
+trait MacVerifier { fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool; }
+struct WebhookGuard<M> {
+    verifier: M, window_secs: u64, max_nonces: usize, seen_nonces: HashMap<String, i64>,
+}
 impl<M: MacVerifier> WebhookGuard<M> {
     fn verify_webhook(
-        &mut self, now_unix: i64, timestamp: i64, nonce: &str, raw_body: &[u8], sig: &str,
+        &mut self, now_unix: i64, ts: i64, nonce: &str, body: &[u8], sig: &str,
     ) -> Result<(), WebhookReject> {
         if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
-        if now_unix.abs_diff(timestamp) > self.window_secs {
-            return Err(WebhookReject::StaleTimestamp);
-        }
-        if !self.verifier.verify_hmac(timestamp, nonce, raw_body, sig) {
+        if now_unix.abs_diff(ts) > self.window_secs { return Err(WebhookReject::StaleTimestamp); }
+        if !self.verifier.verify_hmac(ts, nonce, body, sig) {
             return Err(WebhookReject::InvalidMac);
         }
-        if !self.seen_nonces.insert(nonce.to_string()) {
-            return Err(WebhookReject::ReplayDetected);
+        self.seen_nonces.retain(|_, exp| *exp > now_unix);
+        if self.seen_nonces.contains_key(nonce) { return Err(WebhookReject::ReplayDetected); }
+        if self.seen_nonces.len() >= self.max_nonces {
+            return Err(WebhookReject::CapacityExceeded);
         }
+        let exp = now_unix.saturating_add(self.window_secs as i64);
+        self.seen_nonces.insert(nonce.to_string(), exp);
         Ok(())
     }
 }
 struct StubHmac;
 impl MacVerifier for StubHmac {
     fn verify_hmac(&self, timestamp: i64, n: &str, body: &[u8], sig: &str) -> bool {
-        sig == format!("hmac:{timestamp}:{}:{n}:{}:{body:?}", n.len(), body.len())
+        let expected = format!("hmac:{timestamp}:{}:{n}:{}:{body:?}", n.len(), body.len());
+        ct_eq(sig.as_bytes(), expected.as_bytes())
     }
 }
-let mut g = WebhookGuard { verifier: StubHmac, window_secs: 300, seen_nonces: HashSet::new() };
-let sig = format!("hmac:1000:5:evt_1:2:{:?}", b"{}");
-assert_eq!(g.verify_webhook(1020, 1000, "evt_1", b"{}", &sig), Ok(()));
-assert_eq!(g.verify_webhook(1025, 1000, "evt_1", b"{}", &sig), Err(WebhookReject::ReplayDetected));
+let mut g = WebhookGuard {
+    verifier: StubHmac, window_secs: 300, max_nonces: 1, seen_nonces: HashMap::new(),
+};
+let s1 = format!("hmac:1000:5:evt_1:2:{:?}", b"{}");
+let s2 = format!("hmac:1000:5:evt_2:2:{:?}", b"{}");
+assert_eq!(g.verify_webhook(1020, 1000, "evt_1", b"{}", &s1), Ok(()));
+assert_eq!(g.verify_webhook(1025, 1000, "evt_1", b"{}", &s1), Err(WebhookReject::ReplayDetected));
+assert_eq!(g.verify_webhook(1026, 1000, "evt_2", b"{}", &s2), Err(WebhookReject::CapacityExceeded));
 ```
 
 ### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)

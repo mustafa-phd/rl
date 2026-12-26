@@ -1,6 +1,6 @@
 # 6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust
 
-تحويل قوائم **`OWASP`** من تقارير نظرية إلى **حواجز هندسية ملموسة في الشيفرة (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`). تغطي هذه المصفوفة **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026**، مع ربط كل خطر بدفاعه المعماري المباشر في Rust.
+تحويل قوائم **مشروع أمان تطبيقات الويب المفتوح (`OWASP`)** من تقارير نظرية إلى **حواجز هندسية ملموسة في الشيفرة (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`). تغطي هذه المصفوفة **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026**، مع ربط كل خطر بدفاعه المعماري المباشر في Rust.
 
 **خريطة الدرس:** مختبر هجوم ودفاع `Fail-Open` مقابل `Fail-Closed` في `Axum` ← تحويل قوائم `OWASP` إلى براهين نوعية (`NonRootContainer` مع `RootFsPolicy`) ← براهين المستأجر وسلسلة التوريد (`TenantProof` و`SupplyChainProof`) ← بوابة إطلاق `HardenedRelease` وخطأ `match` الشامل ← أمن خوادم `MCP` وتثبيت `SHA-256` و`EchoLeak` ← خلاصة المحاور الأربعة ← ملحق مرجعي: مصفوفة المخاطر السبعين (`OWASP 2020–2026`) والمعايير الهندسية.
 
@@ -315,6 +315,9 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 
 يجمع هذا الملحق جميع القوائم السبع (**70 خطرًا أمنيًا** من 2020 حتى 2026) مع آلية الفشل الجذرية والاكتشاف والدفاع المعماري في Rust، لتعود إليه كقائمة تحقق مرجعية عند مراجعة التصميم أو التدقيق الأمني.
 
+- **مفتاح اختصارات التدقيق والبناء:** `SAST` (التحليل الساكن للشيفرة)، `DAST` (الفحص الديناميكي للتطبيق)، `OTLP` (بروتوكول القياس المفتوح)، `PAT` (رمز الوصول الشخصي)، `PBAC` (التحكم بالوصول على مستوى خط الأنابيب)، `SBOM` (قائمة مكونات البرمجيات)، `SLSA` (إطار سلامة سلسلة التوريد)، و`CBOM` (قائمة المكونات التشفيرية).
+- **مفتاح اختصارات الوصول والبيانات:** `RBAC` (التحكم بالوصول المبني على الأدوار)، `BOPLA` (تفويض خصائص الكائن)، `PII` (البيانات الشخصية المعرِّفة)، `DLP` (منع تسرب البيانات)، و`RCE` (تنفيذ الشيفرة عن بُعد).
+
 ### 1. الفترة 2020–2021: `OWASP Top 10:2021` (أمن تطبيقات الويب — `A01–A10`)
 
 | الرمز | الثغرة (`OWASP 2021`) | آلية الفشل الجذرية | الاكتشاف (Detection) | الدفاع المعماري في Rust |
@@ -327,7 +330,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **A06** | **Vulnerable & Outdated Components** | تبعيات مصابة بـ CVEs أو إصدارات غير مقفلة | تشغيل `cargo-audit` و`cargo-deny` و`Dependabot`/RustSec آليًا في CI | `Cargo.lock` + `--locked`، `cargo-audit`، `cargo-deny`، و`Dependabot`/RustSec |
 | **A07** | **Identification & Authentication Failures** | تجاوز `JWT`/`SAML`/`MFA`، تخمين `OTP`، وتثبيت الجلسة | تنبيهات SIEM لارتفاع فشل الدخول/`OTP`، وفحص رموز `JWT`/`OAuth` بأدوات التدقيق | `ElevatedSession<StepUpTier>`، تدوير الجلسة، `subtle::ConstantTimeEq`، و`Algorithm::EdDSA` |
 | **A08** | **Software & Data Integrity Failures** | تحديثات غير موقّعة أو فك تسلسل غير آمن | التحقق من تواقيع الحزم (`cosign verify`)، ومراقبة فشل تحقق التجزئة أو `HMAC` | `serde` بحدود حجم وبدائل ثنائية مُصانة (`postcard`/`rkyv`/`borsh` بدل `bincode` المتوقّف `RUSTSEC-2025-0141`)، و`Sigstore`/`SLSA` |
-| **A09** | **Security Logging & Monitoring Failures** | غياب سجلات التدقيق أو تسريب الأسرار/حقن الأسطر في السجلات | تمارين محاكاة هجوم للتحقق من تنبيهات SIEM، وفحص السجلات ضد تسريب التوكنات | `tracing` المهيكَل (JSON) مع حجب `Secret<T>` وتصدير `OTLP` وتنبيهات فشل الدخول |
+| **A09** | **Security Logging & Monitoring Failures** | غياب سجلات التدقيق أو تسريب الأسرار/حقن الأسطر في السجلات | تمارين محاكاة هجوم للتحقق من تنبيهات SIEM، وفحص السجلات ضد تسريب رموز المصادقة | `tracing` المهيكَل (JSON) مع حجب `Secret<T>` وتصدير `OTLP` وتنبيهات فشل الدخول |
 | **A10** | **Server-Side Request Forgery (`SSRF`)** | توجيه الخادم لـ `169.254.169.254` أو خدمات داخلية عبر DNS/Redirect | رصد طلبات خروج نحو `169.254.169.254` أو RFC1918 في سجلات الوكيل/DNS | `Resolve-Once` + فحص `IpAddr` (`to_ipv4_mapped`) + تثبيت `SocketAddr` + `Policy::none()` + `IMDSv2` |
 
 ### 2. الفترة 2021–2022: `OWASP Top 10 CI/CD Security Risks` (`CICD-SEC-1` إلى `CICD-SEC-10`)
@@ -339,7 +342,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **CICD-SEC-3** | **Dependency Chain Abuse** | هجمات `Typosquatting` أو `Dependency Confusion` في السجلات | فحص تغييرات `Cargo.lock` بـ `cargo-vet`/`cargo-deny` ومراقبة مصادر السجل | `cargo build --locked`، مراجعة التبعيات بـ `cargo-vet`، وتثبيت مصادر السجل في `.cargo/config.toml` |
 | **CICD-SEC-4** | **Poisoned Pipeline Execution (`PPE`)** | تشغيل `build.rs` أو proc-macro خبيث من PR غير موثوق داخل بيئة تحوي أسرارًا | فحص ملفات `.github/workflows` بـ `actionlint`/`zizmor` لاكتشاف `pull_request_target` | عزل تشغيل الـ PRs في حاويات بلا أسرار (`pull_request` لا `pull_request_target`) ومراجعة `build.rs` |
 | **CICD-SEC-5** | **Insufficient PBAC (Pipeline-Based Access Controls)** | عامل بناء واحد يصل لمفاتيح الإنتاج ومخازن أخرى | مراجعة نطاقات أسرار البيئات وسجلات وصول عمّال البناء للمستودعات | عزل عمّال البناء (`Ephemeral Runners`) وفصل أسرار بيئة الاختبار عن الإنتاج |
-| **CICD-SEC-6** | **Insufficient Credential Hygiene** | طباعة أسرار النشر في سجلات CI أو تخزينها في المستودع | تشغيل `gitleaks`/`TruffleHog` في CI وفحص سجلات البناء ضد تسريب المتغيرات | ماسح أسرار قبل الدفع (`gitleaks`)، `Secret<T>`، وحجب التوكنات في السجلات |
+| **CICD-SEC-6** | **Insufficient Credential Hygiene** | طباعة أسرار النشر في سجلات CI أو تخزينها في المستودع | تشغيل `gitleaks`/`TruffleHog` في CI وفحص سجلات البناء ضد تسريب المتغيرات | ماسح أسرار قبل الدفع (`gitleaks`)، `Secret<T>`، وحجب رموز الوصول في السجلات |
 | **CICD-SEC-7** | **Insecure System Configuration** | عمّال CI ذاتيي الاستضافة بلا تحديثات أو عزل | فحص صور العمّال (`Trivy`) ورصد اتصالات الخروج الشاذة (`step-security/harden-runner`) | حاويات قصيرة العمر غير جذرية مع قيود شبكة صارمة (`egress allowlist`) |
 | **CICD-SEC-8** | **Ungoverned Usage of 3rd Party Services** | تثبيت `GitHub Actions` بوسم متحرك (`@v4`) قابل للاختطاف | فحص `Scorecard` / `zizmor` لكشف Actions غير مثبّتة بـ SHA كامل | تثبيت كل Action بـ **تجزئة SHA الكاملة** (`uses: actions/checkout@<40-char-sha>`) |
 | **CICD-SEC-9** | **Improper Artifact Integrity Validation** | نشر ثنائيات غير موقّعة أو بلا إثبات مصدر (`Provenance`) | التحقق التلقائي من شهادة `SLSA` وتوقيع `Cosign` وتطابق SHA-256 قبل النشر | بناء قابل للتكرار + `cargo-auditable` + إثبات مصدر `SLSA` وتوقيع `Cosign/Sigstore` |
@@ -354,7 +357,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **K03** | **Overly Permissive RBAC** | ربط `ServiceAccount` بـ `cluster-admin` أو قراءة جميع `Secrets` | تدقيق صلاحيات العنقود عبر `rbac-lookup` و`kubectl auth can-i --list` | تعطيل `automountServiceAccountToken: false` لخدمات Rust التي لا تتحدث مع K8s API |
 | **K04** | **Lack of Centralized Policy Enforcement** | غياب منع تلقائي للإعدادات الخطرة عند النشر | تقارير مخالفات `Kyverno`/`OPA Gatekeeper` وفحص `Pod Security Admission` | فرض سياسات `Pod Security Standards (Restricted)` و`OPA/Kyverno` |
 | **K05** | **Inadequate Logging & Monitoring** | غياب رصد استدعاءات النظام الشاذة داخل الـ Pod | تنبيهات وقت التشغيل عبر `Falco`/`Tetragon` (`eBPF`) وتدقيق `K8s Audit Logs` | مراقبة `eBPF` (`aya`) وتصدير تتبعات `tracing` + `OpenTelemetry` |
-| **K06** | **Broken Authentication Mechanisms** | توكنات طويلة العمر أو غياب `mTLS` بين الخدمات | رصد طلبات API مجهولة أو غير مشفّرة (`mTLS` معطّل) في سجلات `kube-apiserver` | تفعيل `mTLS` (`rustls`/Service Mesh) وتوكنات `Projected ServiceAccount` قصيرة العمر |
+| **K06** | **Broken Authentication Mechanisms** | رموز خدمة طويلة العمر أو غياب `mTLS` بين الخدمات | رصد طلبات API مجهولة أو غير مشفّرة (`mTLS` معطّل) في سجلات `kube-apiserver` | تفعيل `mTLS` (`rustls`/Service Mesh) ورموز `Projected ServiceAccount` قصيرة العمر |
 | **K07** | **Missing Network Segmentation** | وصول أي Pod مخترَق إلى قاعدة البيانات و`IMDS` مباشرة | مراقبة تدفقات الشبكة عبر `Cilium Hubble` ورصد غياب `NetworkPolicy` | `NetworkPolicy` افتراضي المنع (`Default-Deny`) يقيد الدخول والخروج للخدمات المصرّح بها |
 | **K08** | **Secrets Management Failures** | وضع الأسرار في `ConfigMap` أو متغيرات بيئة ظاهرة في `describe` | فحص `ConfigMap`/Manifests بـ `gitleaks`/`Trivy` والتنبيه على قراءة `Secrets` | مدير أسرار خارجي (`CSI Secrets Store`/`Vault`) + تحميلها إلى `Secret<T>` + `zeroize` |
 | **K09** | **Misconfigured Cluster Components** | كشف لوحة التحكم أو `kubelet` أو `etcd` بلا تشفير/مصادقة | تشغيل `kube-bench` (`CIS Benchmark`) وفحص منافذ `etcd`/`kubelet` المكشوفة | عزل مستوى التحكم، تشفير `etcd` أثناء السكون، وتقييد الوصول عبر `TLS` |
@@ -365,7 +368,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | الرمز | الخطر (`API 2023`) | آلية الفشل الجذرية | الاكتشاف (Detection) | الدفاع المعماري في Rust |
 | --- | --- | --- | --- | --- |
 | **API1** | **Broken Object Level Authorization (`BOLA`)** | وصول مستخدم لمعرّف كائن يخص غيره (`IDOR`) | اختبارات تكامل عبر حسابين من مستأجرين مختلفين، ورصد تبديل متكرر لـ `id` | فرض `(id, tenant_id, owner_id)` في كل استعلام عبر نوع `TenantScoped<T>` |
-| **API2** | **Broken Authentication** | `JWT` ضعيف، `OTP` بلا قفل، أو تسريب توكنات | تنبيهات `credential stuffing` وتخمين `OTP` في SIEM، وفحص قبول توكنات منتهية | `ElevatedSession<StepUpTier>`، خوارزمية JWT ثابتة، وقفل `OtpGuard` لكل حساب |
+| **API2** | **Broken Authentication** | `JWT` ضعيف، `OTP` بلا قفل، أو تسريب رموز الوصول | تنبيهات `credential stuffing` وتخمين `OTP` في SIEM، وفحص قبول رموز منتهية | `ElevatedSession<StepUpTier>`، خوارزمية JWT ثابتة، وقفل `OtpGuard` لكل حساب |
 | **API3** | **Broken Object Property Level Authorization (`BOPLA`)** | دمج **Excessive Data Exposure** و**Mass Assignment** | اختبارات `OpenAPI` لمطابقة حقول الرد، واختبار إرسال حقول غير مصرح بها (`role`) | فصل `RequestDto` (`#[serde(deny_unknown_fields)]`) عن `ResponseDto` المصغّر |
 | **API4** | **Unrestricted Resource Consumption** | غياب حدود الحجم/الترقيم/التزامن/GraphQL (`DoS`) | مراقبة قفزات CPU/RAM و`429`/`413` واستعلامات `limit` ضخمة في `OTLP` | `RequestBodyLimitLayer`، `TimeoutLayer`، `ConcurrencyLimitLayer`، `PageLimit`، وحدود `async-graphql` |
 | **API5** | **Broken Function Level Authorization (`BFLA`)** | استدعاء وظائف إدارية أو تبديل `GET` بـ `DELETE` من حساب عادي | مصفوفة اختبارات صلاحيات تلقائية لكل مسار وطريقة HTTP، ورصد وصول لـ `/admin` | مستخرج `AdminPrincipal` + تجميع مسارات الإدارة تحت طبقة تفويض إلزامية |
@@ -388,7 +391,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **LLM07** | **System Prompt Leakage** | كشف تعليمات النظام التي تحتوي مفاتيح أو قواعد سرية | اختبارات استخراج Prompt آلية (`garak`)، ورصد تطابق `System Prompt` في المخرجات | **لا تضع أي أسرار أو تفويض داخل System Prompt**؛ طبّق التفويض في كود Rust خارج النموذج |
 | **LLM08** | **Vector & Embedding Weaknesses** | اختلاط متجهات مستأجرين مختلفين في قاعدة المتجهات (`Cross-Tenant RAG Leak`) | اختبارات عزل `RAG` بين مستأجرين، ومراقبة استعلامات متجهية بلا مرشّح `tenant_id` | فرض مرشّح `tenant_id` الإلزامي داخل البحث المتجهي والتحقق من صلاحية كل مستند مُرجَع |
 | **LLM09** | **Misinformation** | هلوسات النموذج (مثل اقتراح حزم غير موجودة — `Slopsquatting`) | مطابقة الاستشهادات والحزم المقترحة آليًا ضد `crates.io` قبل التنفيذ | التحقق الحتمي من المخرجات ضد مصادر موثوقة و`cargo-vet` قبل اعتماد أي تبعية |
-| **LLM10** | **Unbounded Consumption** | استنزاف التوكنات والموارد (`Denial of Wallet`) عبر مطالبات ضخمة | تنبيهات ميزانية التوكنات لكل مستأجر، ورصد قفزات طول الإدخال في `OTLP` | سقف صارم لطول الإدخال/التوكنات، ميزانية لكل مستأجر، و`ConcurrencyLimitLayer` + `TimeoutLayer` |
+| **LLM10** | **Unbounded Consumption** | استنزاف رموز النموذج والموارد (`Denial of Wallet`) عبر مطالبات ضخمة | تنبيهات ميزانية رموز النموذج لكل مستأجر، ورصد قفزات طول الإدخال في `OTLP` | سقف صارم لطول الإدخال ورموز النموذج، ميزانية لكل مستأجر، و`ConcurrencyLimitLayer` + `TimeoutLayer` |
 
 ### 6. الفترة 2025–2026: `OWASP Top 10:2025` (أحدث إصدار لأمن تطبيقات الويب — `A01–A10`)
 

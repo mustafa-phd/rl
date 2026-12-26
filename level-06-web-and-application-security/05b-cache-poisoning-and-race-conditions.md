@@ -150,13 +150,14 @@ assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+
 ```rust
 use std::collections::BTreeMap;
 fn canonicalize_query(
-    path: &str, q: Option<&str>, ok: &[&str], d: fn(&str) -> Result<String, &'static str>,
+    path: &str, q: Option<&str>, ok: &[&str], dec: fn(&str) -> Result<String, &'static str>,
 ) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
     for p in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
         if p.contains([';', '#']) || p.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("!"); }
         let (k, v) = p.split_once('=').unwrap_or((p, ""));
-        if ok.contains(&d(k)?.as_str()) && kept.insert(d(k)?, d(v)?).is_some() { return Err("d"); }
+        let dk = dec(k)?;
+        if ok.contains(&dk.as_str()) && kept.insert(dk, dec(v)?).is_some() { return Err("dup"); }
     }
     let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
     Ok(format!("{path}?{}", qs.join("&")))
@@ -315,28 +316,28 @@ assert!(quote(it, q, Currency::Eur).is_err());
 
 ## 8. منع تكديس القسائم (`Coupon Stacking`) عبر `Option<AppliedDiscount>`
 
-**المشكلة في جملة:** تخزين الخصومات في `Vec<Discount>` يسمح للمهاجم بتطبيق عدة قسائم معًا لتخفيض السعر إلى الصفر (**`Coupon Stacking`**).
+**المشكلة في جملة:** تخزين الخصومات في `Vec<AppliedDiscount>` يسمح للمهاجم بتطبيق عدة قسائم معًا لتخفيض السعر إلى الصفر (**`Coupon Stacking`**).
 
 **تشبيه حسي واضح:** تمثيل الخصم بـ `Option<AppliedDiscount>` يشبه خانة قسيمة واحدة فقط على إيصال المتجر؛ إن كانت ممتلئة (`Some`) تُرفض أي قسيمة ثانية تلقائيًا. **حدّ التشبيه:** يجب أيضًا فرض سقف للنسبة المئوية (`p <= 50`) وحساب الصافي بـ `checked_mul`/`saturating_sub`.
 
 **كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
 ```rust
-enum Discount { Pct(u8), LoyaltyCents(u64) }
-struct Checkout { sub: u64, disc: Option<Discount> }
+enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
+struct Checkout { sub: u64, disc: Option<AppliedDiscount> }
 impl Checkout {
-    fn apply(&mut self, d: Discount) -> Result<(), &'static str> {
+    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
         if self.disc.is_some() { return Err("stacking"); }
-        if matches!(d, Discount::Pct(p) if p > 50) { return Err("cap"); }
+        if matches!(d, AppliedDiscount::Pct(p) if p > 50) { return Err("cap"); }
         self.disc = Some(d);
         Ok(()) }
     fn payable(&self) -> u64 { match self.disc { None => self.sub,
-        Some(Discount::Pct(p)) => self.sub - self.sub.checked_mul(u64::from(p)).unwrap_or(0) / 100,
-        Some(Discount::LoyaltyCents(o)) => self.sub.saturating_sub(o) } }
-}
+        Some(AppliedDiscount::Pct(p)) =>
+            self.sub - self.sub.checked_mul(u64::from(p)).unwrap_or(0) / 100,
+        Some(AppliedDiscount::LoyaltyCents(o)) => self.sub.saturating_sub(o) } } }
 let mut c = Checkout { sub: 10_000, disc: None };
-assert!(c.apply(Discount::Pct(20)).is_ok()
-    && c.apply(Discount::LoyaltyCents(500)).is_err() && c.payable() == 8_000);
+assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 8_000);
+assert!(c.apply(AppliedDiscount::LoyaltyCents(500)).is_err());
 ```
 
 **ما يحدث خطوة خطوة:** يقبل `Checkout` خصمًا حصريًا واحدًا فقط بسقف `50%` ويحسب الصافي دون فيضان أو طرح سالب.
