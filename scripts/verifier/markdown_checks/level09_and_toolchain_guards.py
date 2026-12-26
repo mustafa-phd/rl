@@ -25,6 +25,18 @@ _NON_MINIMAL_REJECT_RE = re.compile(
     r"(?:\b(?:val|value)\s*<\s*min|\bNonCanonical\b|رفض\s+الترميز\s+غير\s+الأدنى)"
 )
 _RUN_SANDBOX_SIG_RE = re.compile(r"\bfn\s+run_sandbox\s*\(([^)]*)\)")
+_FN_VALIDATE_EDDSA_HDR_RE = re.compile(r"\bfn\s+validate_eddsa_header\s*\(")
+_CALL_VALIDATE_EDDSA_HDR_RE = re.compile(r"(?<!fn\s)\bvalidate_eddsa_header\s*\(")
+_FN_VERIFY_EDDSA_JWT_RE = re.compile(r"\bfn\s+verify_eddsa_jwt\s*\(")
+_FN_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"\bfn\s+validate_envelope_pre_kms\s*\(")
+_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"(?<!fn\s)\bvalidate_envelope_pre_kms\s*\(")
+_FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\s*\(")
+_CALL_UNWRAP_DEK_RE = re.compile(r"\bunwrap_dek\s*\(")
+_UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&\s*ip\s*<\s*\d+\b")
+_EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
+_FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(?:verify_program|verify)\s*\(")
+_VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
+_COMPILE_FAIL_HINT_RE = re.compile(r"//\s*❌")
 
 
 def _extract_fn_body(code: str, start_idx: int) -> str:
@@ -172,3 +184,87 @@ def verify_level09_quic_varint_and_vm_guards(
                         f"{rel}:{block.line_no}: level09-vm-typestate lint: `run_sandbox` must "
                         "accept `&VerifiedProgram` rather than raw unverified `&[u8]` bytecode"
                     )
+
+
+def _strip_verify_producer_bodies(code: str) -> str:
+    """Mask bodies of `fn verify_program`/`fn verify` so legitimate VerifiedProgram ctors are exempt."""
+    out = code
+    for match in reversed(list(_FN_VERIFY_PRODUCER_RE.finditer(code))):
+        body = _extract_fn_body(code, match.end())
+        if body:
+            brace_pos = code.find("{", match.end())
+            out = out[:brace_pos] + " " * len(body) + out[brace_pos + len(body) :]
+    return out
+
+
+def verify_level09_security_helper_and_vm_invariants(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Guard against uncalled security helpers, unguarded bytecode length loops, and VerifiedProgram bypasses."""
+    rel = md_file.relative_to(repo_root).as_posix()
+    rust_blocks = [
+        block
+        for block in extract_fenced_blocks(md_file, text, repo_root=repo_root)
+        if block.info_tokens
+        and block.info_tokens[0].lower() == "rust"
+        and "compile_fail" not in block.info_tokens
+        and not _COMPILE_FAIL_HINT_RE.search(block.body)
+    ]
+    if not rust_blocks:
+        return
+
+    eddsa_def_block = next((b for b in rust_blocks if _FN_VALIDATE_EDDSA_HDR_RE.search(b.body)), None)
+    if eddsa_def_block is not None:
+        if not any(_CALL_VALIDATE_EDDSA_HDR_RE.search(b.body) for b in rust_blocks):
+            errors.append(
+                f"{rel}:{eddsa_def_block.line_no}: level09-security-helper lint: "
+                "`validate_eddsa_header` is defined but never called in any Rust snippet"
+            )
+        for block in rust_blocks:
+            for match in _FN_VERIFY_EDDSA_JWT_RE.finditer(block.body):
+                body = _extract_fn_body(block.body, match.end())
+                if not _CALL_VALIDATE_EDDSA_HDR_RE.search(body):
+                    errors.append(
+                        f"{rel}:{block.line_no}: level09-security-helper lint: "
+                        "`verify_eddsa_jwt` must call `validate_eddsa_header(&data.header)?`"
+                    )
+
+    pre_kms_def_block = next(
+        (b for b in rust_blocks if _FN_VALIDATE_ENVELOPE_PRE_KMS_RE.search(b.body)), None
+    )
+    if pre_kms_def_block is not None:
+        if not any(_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(b.body) for b in rust_blocks):
+            errors.append(
+                f"{rel}:{pre_kms_def_block.line_no}: level09-security-helper lint: "
+                "`validate_envelope_pre_kms` is defined but never called in any Rust snippet"
+            )
+        for block in rust_blocks:
+            for match in _FN_OPEN_RECORD_RE.finditer(block.body):
+                body = _extract_fn_body(block.body, match.end())
+                call_m = _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(body)
+                unwrap_m = _CALL_UNWRAP_DEK_RE.search(body)
+                if call_m is None or (unwrap_m is not None and call_m.start() > unwrap_m.start()):
+                    errors.append(
+                        f"{rel}:{block.line_no}: level09-security-helper lint: "
+                        "`open_record` must call `validate_envelope_pre_kms(...)` before `unwrap_dek`"
+                    )
+
+    for block in rust_blocks:
+        if _UNGUARDED_BYTECODE_LOOP_RE.search(block.body) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
+            block.body
+        ):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-vm-length-guard lint: "
+                "`while ip < code.len() && ip < N` silently skips trailing bytecode without "
+                "explicitly rejecting `code.len() > N`"
+            )
+        outside_producers = _strip_verify_producer_bodies(block.body)
+        if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
+                "construction bypasses static verification; obtain it from `verify_program`/`verify`"
+            )
+

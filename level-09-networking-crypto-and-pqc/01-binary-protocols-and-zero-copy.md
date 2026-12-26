@@ -295,13 +295,11 @@ assert_eq!(n, 7, "read أعادت {n} بايت فقط بدل الإطار الك
 
 ---
 
-## 7. مكدّس الشبكة وهندسة `MTU`/`MSS` وحدود النقل الآمن
+## 7. مكدّس الشبكة وميزانية `MTU`/`MSS` وحدود النقل الآمن
 
 **المشكلة:** وضع محلّل إطارات فوق مقبس خام دون احترام طبقات النقل الآمن وميزانية حجم الحزمة يعرّض الاتصال للتنصّت أو التجزئة وفقدان الحزم.
 
-**التشبيه:** مكدّس الشبكة يشبه **مظاريف متداخلة في الشحن**: لكل شاحنة حمولة قصوى (**`MTU`** — أقصى وحدة نقل، `1500` بايت على Ethernet)، وبعد خصم وزن الغلافين (`IP` و `TCP`) تبقى لك سعة الحمولة الفعلية (**`MSS`** — أقصى حجم مقطع، `1460` بايت على `IPv4` و `1440` على `IPv6`).
-
-ويتوقف التشبيه لأن بروتوكول **`QUIC`** (نقل مشفّر فوق `UDP`) يكتشف الحدّ ديناميكيًا عبر **اكتشاف أقصى وحدة نقل للمسار عبر طبقة الرزم (`DPLPMTUD` — Datagram Packetization Layer Path MTU Discovery)**.
+**التشبيه:** مكدّس الشبكة يشبه **مظاريف متداخلة في الشحن**: لكل شاحنة حمولة قصوى (**`MTU`** — أقصى وحدة نقل، `1500` بايت على Ethernet)، وبعد خصم وزن الغلافين (`IP` و `TCP`) تبقى لك سعة الحمولة الفعلية (**`MSS`** — أقصى حجم مقطع، `1460` بايت على `IPv4` و `1440` على `IPv6`)؛ ويتوقف التشبيه عند نقل `UDP` الذي لا يملك ترويسة `TCP` بل ترويسة `8` بايتات فقط.
 
 | الطبقة | المسؤولية | أثرها المباشر على كود Rust |
 | --- | --- | --- |
@@ -316,6 +314,26 @@ fn effective_mss(mtu: u16, ip_hdr: u16, tcp_hdr: u16) -> Option<u16> {
     mtu.checked_sub(ip_hdr)?.checked_sub(tcp_hdr)
 }
 
+assert_eq!(effective_mss(1500, 20, 20), Some(1460)); // IPv4
+assert_eq!(effective_mss(1500, 40, 20), Some(1440)); // IPv6
+assert_eq!(effective_mss(30, 20, 20), None);         // رفض التفاف الطرح
+println!("ipv4_mss=1460 ipv6_mss=1440");
+// ipv4_mss=1460 ipv6_mss=1440
+```
+
+**شرح خطوةً بخطوة:**
+1. تطرح `effective_mss` ترويسة `IP` (`20` بايتًا لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `TCP` (`20` بايتًا) عبر `checked_sub` لإرجاع `None` بدل الالتفاف إن كان `MTU` أصغر من الترويسات.
+2. **حدّ طبقة التأطير وجسر النقل الآمن:** يبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` على `TCP`، أو `QUIC` مع بتّ عدم التجزئة `DF`)؛ والتشريح الكامل لها يغطّيه [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+
+---
+
+## 8. ميزانية رزم `QUIC` الابتدائية (`RFC 9000 §14.1`) واكتشاف `DPLPMTUD`
+
+**المشكلة:** إذا أرسل عميل **`QUIC`** (نقل مشفّر فوق `UDP`) رزمة ابتدائية أصغر من `1200` بايتًا فُتحت ثغرة تضخيم (`Amplification`)، وإذا تجاوزت سقف `UDP` على المسار تجزّأت الرزمة أو سقطت.
+
+**التشبيه:** رزمة `QUIC` الابتدائية تشبه **حقيبة سفر لها حدّ أدنى وحدّ أقصى صارمان**: يجب ألّا تقلّ عن `1200` بايتًا وألّا تتجاوز سعة `UDP` القصوى بعد خصم ترويستَي `IP` و `UDP` (`1472` بايتًا على `IPv4` و `1452` على `IPv6` عند `MTU = 1500`)؛ ويتوقف التشبيه لأن `QUIC` يوسّع الحدّ ديناميكيًا عبر **اكتشاف أقصى وحدة نقل للمسار عبر طبقة الرزم (`DPLPMTUD` — Datagram Packetization Layer Path MTU Discovery)**.
+
+```rust
 fn valid_quic_initial(udp_payload: u16, path_mtu: u16, ip_hdr: u16, udp_hdr: u16) -> bool {
     path_mtu
         .checked_sub(ip_hdr)
@@ -323,18 +341,16 @@ fn valid_quic_initial(udp_payload: u16, path_mtu: u16, ip_hdr: u16, udp_hdr: u16
         .is_some_and(|max_udp| (1200..=max_udp).contains(&udp_payload))
 }
 
-assert_eq!((effective_mss(1500, 20, 20), effective_mss(1500, 40, 20)), (Some(1460), Some(1440)));
 assert!(valid_quic_initial(1472, 1500, 20, 8) && !valid_quic_initial(1473, 1500, 20, 8));
 assert!(valid_quic_initial(1452, 1500, 40, 8) && !valid_quic_initial(1453, 1500, 40, 8));
 assert!(valid_quic_initial(1200, 1500, 40, 8) && !valid_quic_initial(1199, 1500, 40, 8));
-println!("ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)");
-// ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)
+println!("quic_max_udp=(1472, 1452)");
+// quic_max_udp=(1472, 1452)
 ```
 
 **شرح خطوةً بخطوة:**
-1. تطرح `effective_mss` ترويسة `IP` (`20` بايتًا لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `TCP` (`20` بايتًا) عبر `checked_sub` لإرجاع `None` بدل الالتفاف إن كان `MTU` أصغر من الترويسات.
-2. تطرح `valid_quic_initial` ترويسة `IP` (`20` بايتًا لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `UDP` (`8` بايتات) من `path_mtu` عبر `checked_sub` لحساب السقف الأقصى لحمولة `UDP` (`1472` بايتًا على `IPv4` و `1452` بايتًا على `IPv6` عند `MTU = 1500`)، ثم تتحقّق وفق `RFC 9000 §14.1` من بقاء حمولة رزمة `QUIC` الابتدائية ضمن `1200..=max_udp` لتلبية الحد الأدنى دون التسبب في تجزئة `IP` على المسار.
-3. **حدّ طبقة التأطير وجسر النقل الآمن:** يبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` على `TCP`، أو `QUIC` مع بتّ عدم التجزئة `DF`). أما التشريح الكامل لـ `TLS 1.3` (`rustls`) و `QUIC` (`quinn`) و `Noise` (`snow`) فيغطّيه مرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+1. تطرح `valid_quic_initial` ترويسة `IP` (`20` لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `UDP` (`8` بايتات) من `path_mtu` عبر `checked_sub` لحساب السقف الأقصى (`1472` على `IPv4` و `1452` على `IPv6`).
+2. تفرض الدالة نطاق `1200..=max_udp` وفق `RFC 9000 §14.1` فتقبل الحدّين `1200` و `max_udp` وترفض `1199` أو `max_udp + 1` دون التسبب في تجزئة `IP`.
 
 ---
 
@@ -343,7 +359,7 @@ println!("ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)");
 | الأسلوب | التخصيص (Heap) | خطر `panic!` أو التعليق | متى تستخدمه؟ |
 | --- | --- | --- | --- |
 | **`Cursor<'a>` + `split_at_checked` + `from_be_bytes`** | **صفر** | **معدوم** | محلّلات البروتوكولات الثنائية عالية الموثوقية بلا تبعيات |
-| **`read_exact` / `FrameDecoder` + `MAX_PAYLOAD` + مهل** | مخزن واحد محدود | **معدوم** | قراءة الإطارات من `TcpStream` أو تدفّقات غير حاجزة |
+| **`read_exact` / `BytesMut` + `MAX_PAYLOAD` + مهل** | مخزن واحد محدود | **معدوم** | قراءة الإطارات من `TcpStream` أو تدفّقات غير حاجزة |
 | الفهرسة المباشرة `&input[..len]` أو `stream.read` بلا مهلة | صفر | **مرتفع** (`panic!`/تعليق) | تجنّبه تمامًا على مدخلات ومقابس غير موثوقة! |
 | `zerocopy` (`FromBytes`) / `serde` (`#[serde(borrow)]`) / `nom` | صفر أو منخفض | منخفض مع حدود قصوى | ترويسات معقدة أو بروتوكولات قياسية (`TLS`/`ASN.1`) |
 
@@ -351,7 +367,7 @@ println!("ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)");
 
 - **لماذا `from_be_bytes` بدل `from_ne_bytes`؟** بروتوكولات الشبكة تعتمد `Big-Endian`؛ استخدام `from_ne_bytes` يكسر التوافق فورًا بين معالجات `Little-Endian` و `Big-Endian`.
 - **متى يتوقف التحليل الصفري النسخ؟** عندما تكون الحمولة **مضغوطة** (`zstd`/`gzip`) أو **مشفّرة** (ما لم تُفكّ موضعيًا `in-place` داخل `&mut [u8]`)، أو عند الحاجة للاحتفاظ بالبيانات بعد إعادة استخدام المخزن.
-- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، واحجز مخزن مفكّك التدفق عبر `try_reserve_exact` ضمن سقف صريح (`MAX_DECODER_MAX_BUF`)، ولا تقبل اتصالًا بلا مهلة إجمالية.
+- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، ولا تقبل اتصالًا بلا مهلة إجمالية (انظر الملحق الاختياري لتفاصيل الحجز القابل للفشل وتسميم آلة الحالة).
 
 ## خطأ شائع
 
@@ -552,6 +568,7 @@ struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bo
 impl FrameExtractor {
     fn poison(&mut self, err: FrameErr) -> FrameErr {
         self.buf.clear();
+        self.pos = 0;
         self.poisoned = true;
         err
     }

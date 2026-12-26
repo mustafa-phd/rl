@@ -263,9 +263,7 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 ويتوقف التشبيه لأن التقييد يضيف تكلفة تحقق في كل طلب ولا يغني عن `TLS` أو حفظ المفتاح داخل بيئة آمنة (راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) لتفاصيل `mTLS` و[الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) لتدوير `JWKS`).
 
 ```rust
-fn normalize_typ(raw: &str) -> &str {
-    raw.strip_prefix("application/").unwrap_or(raw)
-}
+fn normalize_typ(raw: &str) -> &str { raw.strip_prefix("application/").unwrap_or(raw) }
 
 fn verify_sender_bound(typ: &str, cnf_jkt: &[u8], proof_jkt: &[u8]) -> bool {
     let valid_typ = normalize_typ(typ).eq_ignore_ascii_case("at+jwt");
@@ -273,7 +271,6 @@ fn verify_sender_bound(typ: &str, cnf_jkt: &[u8], proof_jkt: &[u8]) -> bool {
     let diff = cnf_jkt.iter().zip(proof_jkt).fold(0u8, |a, (&x, &y)| a | (x ^ y));
     valid_typ && same_len && diff == 0
 }
-
 assert!(verify_sender_bound("application/at+jwt", b"jkt-abc", b"jkt-abc"));
 assert!(!verify_sender_bound("JWT", b"jkt-abc", b"jkt-abc"));
 assert!(!verify_sender_bound("at+jwt", b"jkt-abc", b"jkt-xyz"));
@@ -357,19 +354,22 @@ println!("frame_aad_envelope len={}", m1.len());
 
 ولأن بنية الترويسة في المكتبة لا تعرض حقل `crit`، تفكّ الحزمة المرافقة في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً فقط على المكدس عبر `ValidatedJwtHeader::validate_eddsa` وترفض أي `crit` بفشل مغلق، ثم تتحقّق `verify_eddsa_signature_and_claims` من التوقيع والمطالبات بالاعتماد على ذلك الإثبات المختوم مباشرةً دون إعادة تحليل الترويسة في المرحلة الثانية:
 
-نبدأ أولًا بفحص الترويسة المفكّكة (`jku`/`jwk`/`x5u`/`x5c` وتطبيع `typ` إلى `at+jwt` وسلامة محارف `kid`):
+يجمع المقطع التالي فحص الترويسة (`is_safe_kid` و `validate_eddsa_header`) داخل مسار التحقق الكامل `verify_eddsa_jwt` مع تثبيت `Algorithm::EdDSA` وبوابات الزمن المشبَعة (`MAX_SESSION_TTL_SECS`):
 
 ```rust
-// [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs)]
-use jsonwebtoken::{errors::{Error, ErrorKind}, Header};
-
+// [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
+use std::time::{SystemTime, UNIX_EPOCH};
+use jsonwebtoken::{decode, errors::{Error, ErrorKind}, Algorithm, DecodingKey, Header, Validation};
+use serde::Deserialize;
+const MAX_SESSION_TTL_SECS: u64 = 3_600;
+#[derive(Debug, Deserialize)] #[serde(untagged)]
+enum Audience { One(String), Many(Vec<String>) }
+#[derive(Debug, Deserialize)]
+struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
 fn is_safe_kid(kid: &str) -> bool {
-    (1..=128).contains(&kid.len())
-        && kid != "."
-        && !kid.contains("..")
+    (1..=128).contains(&kid.len()) && kid != "." && !kid.contains("..")
         && kid.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-
 fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
     let typ_ok = hdr.typ.as_deref()
         .map(|t| t.strip_prefix("application/").unwrap_or(t))
@@ -381,28 +381,6 @@ fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
     }
     Ok(())
 }
-```
-
-**شرح خطوةً بخطوة:**
-1. تقبل `is_safe_kid` معرّفات المفاتيح بطول `1..=128` من محارف `ASCII` الآمنة فقط وترفض `"."` أو `".."` لمنع اختراق المسار.
-2. تطبّع `validate_eddsa_header` حقل `typ` بإزالة بادئة `application/` وتفرض مطابقته لـ `at+jwt` وفق `RFC 9068`.
-3. ترفض الدالة فورًا وجود أي معلمة ترويسة خطرة (`jku`/`jwk`/`x5u`/`x5c`) أو `kid` غير آمن بخطأ `ErrorKind::InvalidToken`.
-
-ثم نثبّت `Algorithm::EdDSA` على الخادم ونتحقّق من التوقيع والمطالبات وبوابات الزمن المشبَعة (`MAX_SESSION_TTL_SECS`):
-
-```rust
-// [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
-use std::time::{SystemTime, UNIX_EPOCH};
-use jsonwebtoken::{decode, errors::{Error, ErrorKind}, Algorithm, DecodingKey, Validation};
-use serde::Deserialize;
-
-const MAX_SESSION_TTL_SECS: u64 = 3_600;
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Audience { One(String), Many(Vec<String>) }
-#[derive(Debug, Deserialize)]
-struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
-
 fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, Error> {
     let mut val = Validation::new(Algorithm::EdDSA); // يرفض alg: none و HS256 و RS256
     val.set_issuer(&["https://auth.example.internal"]);
@@ -411,10 +389,9 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, Error
     val.validate_nbf = true;
     val.leeway = 30;
     let data = decode::<Claims>(token, &DecodingKey::from_ed_der(ed25519_der_pub), &val)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::from(ErrorKind::InvalidToken))?
-        .as_secs();
+    validate_eddsa_header(&data.header)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::from(ErrorKind::InvalidToken))?.as_secs();
     if data.claims.nbf >= data.claims.exp || data.claims.iat >= data.claims.exp
         || data.claims.iat > now.saturating_add(val.leeway)
         || data.claims.exp.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
@@ -427,8 +404,8 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, Error
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `Validation::new(Algorithm::EdDSA)` خوارزمية التحقق على الخادم ويفرض المُصدِر والجمهور والمطالبات الإلزامية مع هامش انحراف ساعة `leeway = 30` ثانية.
-2. يفكّ `decode::<Claims>` التوقيع والمطالبات بمفتاح `Ed25519` الموثوق، ثم يُمرَّر `data.header` إلى `validate_eddsa_header` السابقة.
+1. تفرض `validate_eddsa_header` تطبيع `typ` إلى `at+jwt` (`RFC 9068`) وترفض `jku`/`jwk`/`x5u`/`x5c` وأي `kid` يخالف القائمة البيضاء `is_safe_kid`.
+2. يثبّت `Validation::new(Algorithm::EdDSA)` الخوارزمية والمُصدِر والجمهور، ثم يفكّ `decode::<Claims>` التوقيع ويمرّر `data.header` فورًا إلى `validate_eddsa_header(&data.header)?`.
 3. تفرض البوابات الزمنية عدم انقلاب النافذة (`nbf < exp` و `iat < exp`) وتقييد **مدة الصلاحية القصوى (`TTL` — Time To Live)** بـ `MAX_SESSION_TTL_SECS` بحساب مشبَع (`saturating_sub`/`saturating_add`).
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل

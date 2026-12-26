@@ -77,9 +77,9 @@ cargo run --locked --manifest-path examples/Cargo.toml \
   -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 اختبارًا فاشلًا عمدًا + 1 اختبار توثيقي `compile_fail`)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (40 وحدة و4 تكامل: التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و `PAE`/`JWT`/`PKCE`، مع اختبارات مشروع المرحلة `src/milestone.rs`، واختبار ملفات التشخيص الـ 4 في `tests/drills.rs`، و3 اختبارات تكامل في `tests/tlv_differential.rs` تتضمّن اختبارين ذاتيين لحراس AST يتحققان من الحراس ثم يرفضان الكود الابتدائي).
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (**32 اختبار وحدة** و **12 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين)، ومعها اختبار توثيقي واحد `compile_fail` (`doctest`)؛ تغطّي التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، `PAE`/`JWT`/`PKCE`، ومشروع المرحلة `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -101,7 +101,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (40 وحدة و4 تكامل تشمل `milestone.rs` و `drills_compile_and_pass` و `tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين) دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (**32 اختبار وحدة** و **12 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs`) بالإضافة إلى اختبار `compile_fail` التوثيقي دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.

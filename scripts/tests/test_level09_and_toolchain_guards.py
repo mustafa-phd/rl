@@ -14,6 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E402
     verify_deny_toml_blocks,
     verify_level09_quic_varint_and_vm_guards,
+    verify_level09_security_helper_and_vm_invariants,
     verify_no_rustc_ubsan_recommendation,
 )
 
@@ -176,6 +177,155 @@ class TestLevel09AndToolchainGuards(unittest.TestCase):
                 "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
                 good,
                 verify_level09_quic_varint_and_vm_guards,
+            ),
+            [],
+        )
+
+    def test_security_helper_guard_rejects_uncalled_validate_eddsa_header(self) -> None:
+        bad = (
+            "```rust\n"
+            "fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> { Ok(()) }\n"
+            "fn verify_eddsa_jwt(tok: &str) -> Result<Claims, Error> {\n"
+            "    let data = decode::<Claims>(tok)?;\n"
+            "    Ok(data.claims)\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_check(
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            bad,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertGreaterEqual(len(errors), 1)
+        self.assertTrue(any("validate_eddsa_header" in e for e in errors))
+
+        good = (
+            "```rust\n"
+            "fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> { Ok(()) }\n"
+            "fn verify_eddsa_jwt(tok: &str) -> Result<Claims, Error> {\n"
+            "    let data = decode::<Claims>(tok)?;\n"
+            "    validate_eddsa_header(&data.header)?;\n"
+            "    Ok(data.claims)\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+                good,
+                verify_level09_security_helper_and_vm_invariants,
+            ),
+            [],
+        )
+
+    def test_security_helper_guard_rejects_uncalled_or_late_validate_envelope_pre_kms(self) -> None:
+        missing = (
+            "```rust\n"
+            "pub fn validate_envelope_pre_kms() -> Result<(), E> { Ok(()) }\n"
+            "pub fn open_record(kms: &Kms) -> Result<(), E> {\n"
+            "    let _dek = kms.unwrap_dek()?;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_check(
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+            missing,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertGreaterEqual(len(errors), 1)
+        self.assertTrue(any("validate_envelope_pre_kms" in e for e in errors))
+
+        late = (
+            "```rust\n"
+            "pub fn validate_envelope_pre_kms() -> Result<(), E> { Ok(()) }\n"
+            "pub fn open_record(kms: &Kms) -> Result<(), E> {\n"
+            "    let _dek = kms.unwrap_dek()?;\n"
+            "    validate_envelope_pre_kms()?;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errors_late = self._run_check(
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+            late,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertEqual(len(errors_late), 1)
+        self.assertIn("before `unwrap_dek`", errors_late[0])
+
+        good = (
+            "```rust\n"
+            "pub fn validate_envelope_pre_kms() -> Result<(), E> { Ok(()) }\n"
+            "pub fn open_record(kms: &Kms) -> Result<(), E> {\n"
+            "    validate_envelope_pre_kms()?;\n"
+            "    let _dek = kms.unwrap_dek()?;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+                good,
+                verify_level09_security_helper_and_vm_invariants,
+            ),
+            [],
+        )
+
+    def test_vm_guards_reject_unguarded_length_loop_and_direct_verified_program_bypass(self) -> None:
+        bad_loop = (
+            "```rust\n"
+            "struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, ()> {\n"
+            "    let mut ip = 0;\n"
+            "    while ip < code.len() && ip < 128 { ip += 1; }\n"
+            "    Ok(VerifiedProgram(code))\n"
+            "}\n"
+            "```\n"
+        )
+        errors_loop = self._run_check(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            bad_loop,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertEqual(len(errors_loop), 1)
+        self.assertIn("level09-vm-length-guard lint", errors_loop[0])
+
+        bad_bypass = (
+            "```rust\n"
+            "struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "fn run_sandbox(prog: &VerifiedProgram<'_>) -> Result<(), ()> { Ok(()) }\n"
+            "let _ = run_sandbox(&VerifiedProgram(&[1, 42, 0]));\n"
+            "```\n"
+        )
+        errors_bypass = self._run_check(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            bad_bypass,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertEqual(len(errors_bypass), 1)
+        self.assertIn("level09-vm-typestate lint", errors_bypass[0])
+
+        good = (
+            "```rust\n"
+            "struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, ()> {\n"
+            "    if code.len() > 128 { return Err(()); }\n"
+            "    let mut ip = 0;\n"
+            "    while ip < code.len() { ip += 1; }\n"
+            "    Ok(VerifiedProgram(code))\n"
+            "}\n"
+            "fn run_sandbox(prog: &VerifiedProgram<'_>) -> Result<(), ()> { Ok(()) }\n"
+            "let prog = verify_program(&[1, 42, 0]).unwrap();\n"
+            "let _ = run_sandbox(&prog);\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+                good,
+                verify_level09_security_helper_and_vm_invariants,
             ),
             [],
         )
