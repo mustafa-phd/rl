@@ -482,6 +482,7 @@ _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
         "AuthSession",
         "PinnedWebhookTarget",
         "ScopedToken",
+        "SplitJwtParts",
         "StoredPasskey",
         "TenantScoped",
     }

@@ -40,6 +40,7 @@ from verifier.exercise_checks import (
     verify_embedded_drill_solutions_and_l05_anti_spoilers,
     verify_ex04_concurrency_completeness,
     verify_ex10_nostd_mmio_parity,
+    verify_exercise_compile_fail_probe_parity,
     verify_exercise_drills,
     verify_exercise_guard_anti_regression,
     verify_exercise_readme_inventory,
@@ -148,6 +149,7 @@ def _run_exercises_phase(
     verify_drill_harness_guard_coverage(repo_root, errors)
     verify_drill_comment_spoilers(repo_root, errors)
     verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
+    verify_exercise_compile_fail_probe_parity(repo_root, errors)
     verify_no_exercise_test_fallback_engines(repo_root, errors)
     verify_embedded_drill_solutions_and_l05_anti_spoilers(
         repo_root, errors, tmp_dir=tmp_dir, skip_compile=args.skip_compile

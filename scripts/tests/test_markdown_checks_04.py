@@ -368,7 +368,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "README.md").write_text(
-                "# Course\n\n- [Demo](level-01-foundations/01-demo.md)\n",
+                "# Course\n\n- [عنوان الدرس](level-01-foundations/01-demo.md)\n",
                 encoding="utf-8",
             )
             (root / "examples" / "demo").mkdir(parents=True)

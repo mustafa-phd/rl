@@ -67,7 +67,8 @@ from .starter_tests_fail import (
     _WAVE2_DRILL_REPR_ATTR_RE, _WAVE2_DRILL_UNSAFE_ATTR_RE, _WAVE2_GENERIC_STRUCT_HEAD_RE,
     _WAVE2_SAFETY_COMMENT_RE, _WAVE2_SAFETY_DOC_HEADING_RE, _WAVE2_SEALED_MOD_RE,
     _WAVE2_SEALED_TRAIT_RE, _extract_typestate_symbols_in_source, _normalize_rust_attr,
-    verify_exercise_typestate_compile_fail_coverage, verify_starter_tests_fail,
+    verify_exercise_compile_fail_probe_parity, verify_exercise_typestate_compile_fail_coverage,
+    verify_starter_tests_fail,
 )
 from .drill_comment_spoilers import (
     _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,

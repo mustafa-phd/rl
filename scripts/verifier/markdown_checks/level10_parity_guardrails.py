@@ -20,6 +20,45 @@ from .let_underscore_drop import (
 )
 
 
+def _verify_level10_01_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.1 `FixedVec` stack-backed snippet and accurate `#[forbid(unsafe_code)]` scope."""
+    has_headings = bool(re.search(r"^#+\s+", text, re.M))
+    has_fixed_vec = False
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "struct FixedVec" in code and "fn push(" in code:
+            has_fixed_vec = True
+            break
+    if has_headings and not has_fixed_vec:
+        errors.append(
+            f"{rel_posix}:1: level10-01-parity lint: Lesson 10.1 must include a `FixedVec` "
+            "stack-backed snippet demonstrating fallible `push`"
+        )
+
+    has_scope_line = False
+    for line_no, raw in strip_fenced_blocks_for_links(text):
+        if "forbid(unsafe_code)" in raw and "level-10-nostd" in raw:
+            has_scope_line = True
+            for req_mod in ("fixed_buf", "frame", "hal", "sandbox", "xdp", "mmio"):
+                if req_mod not in raw:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: level10-01-unsafe-scope lint: `#[forbid(unsafe_code)]` "
+                        f"scope summary for `level-10-nostd` must accurately mention `{req_mod}`"
+                    )
+    if has_headings and not has_scope_line:
+        errors.append(
+            f"{rel_posix}:1: level10-01-unsafe-scope lint: Lesson 10.1 must accurately document "
+            "`#[forbid(unsafe_code)]` module scope on `level-10-nostd` (including `mmio` exclusion)"
+        )
+
+
 def _verify_level10_02_guardrails(
     file_path: pathlib.Path,
     text: str,
@@ -105,7 +144,11 @@ def _verify_level10_02b_guardrails(
         (ln for ln, raw in prose_lines if re.match(r"^##\s+3\.\s+", raw.strip())),
         None,
     )
-    if sec3_start is not None:
+    if sec3_start is None:
+        errors.append(
+            f"{rel_posix}:1: level10-hal-mock-parity lint: missing Section 3 (`## 3.`) anchor"
+        )
+    else:
         sec3_end = next(
             (ln for ln, raw in prose_lines if ln > sec3_start and raw.strip().startswith("## ")),
             len(text.splitlines()) + 1,
@@ -118,7 +161,12 @@ def _verify_level10_02b_guardrails(
             ),
             None,
         )
-        if sec3b_start is not None:
+        if sec3b_start is None:
+            errors.append(
+                f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: "
+                "missing Section 3.ب (`### ب)`) `PressureGauge` mock subsection"
+            )
+        else:
             sec3b_end = next(
                 (
                     ln
@@ -132,6 +180,11 @@ def _verify_level10_02b_guardrails(
                 for b in extract_fenced_blocks(file_path, text)
                 if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end
             ]
+            if not sec3b_blocks:
+                errors.append(
+                    f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: "
+                    "Section 3.ب has no Rust mock block for `PressureGauge`"
+                )
             for block in sec3b_blocks:
                 code = strip_line_comments(block.body)
                 for req_tok in (
@@ -152,6 +205,33 @@ def _verify_level10_02b_guardrails(
                         f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
                         "Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`"
                     )
+        sec3c_start = next(
+            (
+                ln
+                for ln, raw in prose_lines
+                if sec3_start < ln < sec3_end and raw.strip().startswith("### ج)")
+            ),
+            None,
+        )
+        if sec3c_start is None:
+            errors.append(
+                f"{rel_posix}:{sec3_start}: level10-hal-mock-parity lint: "
+                "missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`"
+            )
+        else:
+            sec3c_blocks = [
+                b
+                for b in extract_fenced_blocks(file_path, text)
+                if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3_end
+            ]
+            if not sec3c_blocks or not any(
+                "GaugeError::Spi" in b.body and "GaugeError::Pin" in b.body
+                for b in sec3c_blocks
+            ):
+                errors.append(
+                    f"{rel_posix}:{sec3c_start}: level10-hal-mock-parity lint: "
+                    "Section 3.ج must test both `GaugeError::Spi` and `GaugeError::Pin` fault paths"
+                )
 
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
@@ -283,7 +363,9 @@ def verify_level10_parity_guardrails(
                     f"list omits {', '.join(missing_bidi)}"
                 )
 
-    if rel.name == "02-mmio-volatile-and-interrupts.md":
+    if rel.name == "01-no-std-and-alloc.md":
+        _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
+    elif rel.name == "02-mmio-volatile-and-interrupts.md":
         _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "02b-embedded-hal-drivers.md":
         _verify_level10_02b_guardrails(file_path, text, rel_posix, errors)
@@ -382,7 +464,15 @@ def verify_excluded_platform_domains(
                 "focused on Linux ELF / portable Rust"
             )
         for m_mac in LESSON_FORBIDDEN_MACOS_DARWIN_RE.finditer(line):
-            if allow_readme_out_of_scope_disclaimer and m_mac.group(0).lower() == "xnu":
+            matched_lower = m_mac.group(0).lower()
+            if allow_readme_out_of_scope_disclaimer and matched_lower in ("xnu", "macos"):
+                continue
+            if (
+                rel_posix == "level-01-foundations/06-utf8-strings-and-os-paths.md"
+                and not in_fence
+                and matched_lower == "macos"
+                and "APFS" in line
+            ):
                 continue
             errors.append(
                 f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden macOS/XNU/Darwin "

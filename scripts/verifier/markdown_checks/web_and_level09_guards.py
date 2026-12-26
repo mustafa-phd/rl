@@ -313,6 +313,70 @@ def verify_axum_curl_response_parity(
                 )
 
 
+_LEVEL_09_L1_FILENAME = "01-binary-protocols-and-zero-copy.md"
+_LEVEL_09_L2B_FILENAME = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+_LEVEL_09_L3_FILENAME = "03-quantum-threats-and-post-quantum-crypto.md"
+
+_L09_HYBRID_BITWISE_OR_RE = re.compile(r"is_all_zero\([^)]*\)\s*\|\s*is_all_zero\(")
+_L09_HYBRID_SHORT_CIRCUIT_RE = re.compile(r"is_all_zero\([^)]*\)\s*(?:&&|\|\|)\s*is_all_zero\(")
+
+
+def _verify_level09_technical_details(
+    rel: pathlib.Path,
+    rel_posix: str,
+    text: str,
+    blocks: Sequence[CodeBlock],
+    errors: List[str],
+) -> None:
+    """Enforce the 4 fixed Level 9 technical invariants (QUIC §14.1, OIDC at_hash/c_hash, PASETO scratch buf, hybrid KEM `|`)."""
+    if rel.name == _LEVEL_09_L1_FILENAME:
+        for req_tok, desc in (
+            ("RFC 9000 §14.1", "QUIC RFC 9000 §14.1 initial packet overhead reference"),
+            ("1472", "IPv4 QUIC max UDP payload ceiling (`1472`)"),
+            ("1452", "IPv6 QUIC max UDP payload ceiling (`1452`)"),
+        ):
+            if req_tok not in text:
+                errors.append(
+                    f"{rel_posix}:1: level09-technical-parity lint: Lesson 9.1 is missing {desc}"
+                )
+    elif rel.name == _LEVEL_09_L2B_FILENAME:
+        for req_tok, desc in (
+            ("at_hash", "OIDC `at_hash` discussion"),
+            ("c_hash", "OIDC `c_hash` discussion"),
+            ("128-bit", "OIDC `128-bit` (SHA-256) half-hash width"),
+            ("192-bit", "OIDC `192-bit` (SHA-384) half-hash width"),
+            ("256-bit", "OIDC `256-bit` (SHA-512) half-hash width"),
+            ("PasetoScratchBuf", "hybrid `PasetoScratchBuf` reference"),
+        ):
+            if req_tok not in text:
+                errors.append(
+                    f"{rel_posix}:1: level09-technical-parity lint: Lesson 9.2b is missing {desc}"
+                )
+        if "StackScratch` (`51 KiB`)" in text or "51 KiB" in text:
+            errors.append(
+                f"{rel_posix}:1: level09-technical-parity lint: Lesson 9.2b retains stale "
+                "`51 KiB` `StackScratch` claim; document `PasetoScratchBuf` instead"
+            )
+    elif rel.name == _LEVEL_09_L3_FILENAME:
+        hybrid_blocks = [
+            b
+            for b in blocks
+            if is_rust_fence_info(b.info) and "fn assemble_hybrid_ikm(" in b.body
+        ]
+        if not hybrid_blocks:
+            errors.append(
+                f"{rel_posix}:1: level09-technical-parity lint: Lesson 9.3 is missing "
+                "`assemble_hybrid_ikm` constant-time zero-secret check snippet"
+            )
+        else:
+            for blk in hybrid_blocks:
+                if _L09_HYBRID_SHORT_CIRCUIT_RE.search(blk.body) or not _L09_HYBRID_BITWISE_OR_RE.search(blk.body):
+                    errors.append(
+                        f"{rel_posix}:{blk.line_no}: level09-technical-parity lint: "
+                        "`assemble_hybrid_ikm` must combine zero-secret checks with non-short-circuiting `|`"
+                    )
+
+
 def verify_level09_pedagogy_and_parity_guards(
     file_path: pathlib.Path,
     text: str,
@@ -421,3 +485,5 @@ def verify_level09_pedagogy_and_parity_guards(
                 "level09-open-record-parity lint: Lesson 9.2 appendix `open_record` must enforce "
                 "`RecordIdTooLarge` before KMS unwrap"
             )
+
+    _verify_level09_technical_details(rel, rel_posix, text, blocks, errors)
