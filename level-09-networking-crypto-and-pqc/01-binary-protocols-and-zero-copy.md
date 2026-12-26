@@ -486,34 +486,36 @@ fn try_decode_zero_copy(
 2. عند فشل فحص الإصدار أو الأعلام المحجوزة أو سقف `max_payload`، تفرّغ `buf.clear()` المخزن وتعيد خطأً لإغلاق الاتصال فورًا (`Fail-Closed`).
 3. تتخطّى `buf.advance(4)` الترويسة وتقتطع `buf.split_to(len).freeze()` شريحة `Bytes` مملوكة بزمن $O(1)$ دون نسخ.
 
-### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`State::Poisoned`)، وصدّ `EmptyFrameFlood`
+### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`DecoderState::Poisoned`)، وصدّ `EmptyFrameFlood`
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `Poisoned`:
+وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`:
 
 ```rust
 const MAX_PAYLOAD: usize = 1024;
 #[derive(Debug, PartialEq)]
 enum DecodeErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood, Truncated, Poisoned }
+#[derive(Default, PartialEq)]
+enum DecoderState { #[default] ReadingHeader, Poisoned }
 #[derive(Default)]
-struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
+struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, state: DecoderState }
 impl FrameExtractor {
     fn poison(&mut self, err: DecodeErr) -> DecodeErr {
         self.buf.clear();
         self.pos = 0;
-        self.poisoned = true;
+        self.state = DecoderState::Poisoned;
         err
     }
     fn finish(&mut self) -> Result<(), DecodeErr> {
-        match (self.poisoned, self.pos == self.buf.len()) {
-            (true, _) => Err(DecodeErr::Poisoned),
-            (false, true) => Ok(()),
-            (false, false) => Err(self.poison(DecodeErr::Truncated)),
+        match (&self.state, self.pos == self.buf.len()) {
+            (DecoderState::Poisoned, _) => Err(DecodeErr::Poisoned),
+            (DecoderState::ReadingHeader, true) => Ok(()),
+            (DecoderState::ReadingHeader, false) => Err(self.poison(DecodeErr::Truncated)),
         }
     }
     fn next_frame(&mut self) -> Result<Option<(u8, u8, &[u8])>, DecodeErr> {
-        if self.poisoned {
+        if self.state == DecoderState::Poisoned {
             return Err(DecodeErr::Poisoned);
         }
         let Some((h, body)) = self.buf[self.pos..].split_at_checked(4) else { return Ok(None); };
@@ -529,9 +531,8 @@ impl FrameExtractor {
         if self.empty_run > 8 {
             return Err(self.poison(DecodeErr::EmptyFlood));
         }
-        let (s, e) = (self.pos + 4, self.pos + 4 + len);
-        self.pos = e;
-        Ok(Some((h[0], h[1], &self.buf[s..e])))
+        self.pos += 4 + len;
+        Ok(Some((h[0], h[1], &self.buf[self.pos - len..self.pos])))
     }
 }
 let mut d = FrameExtractor { buf: vec![1, 1, 0, 2, b'h', b'i'], ..Default::default() };
@@ -540,9 +541,9 @@ assert_eq!(d.finish(), Ok(()));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحجز الدالة المساعدة `poison` مسار الإغلاق الدائم: تفرّغ المخزن وتضبط `poisoned = true` بحيث ترفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`.
-2. تفحص `next_frame` الإصدار والأعلام وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`) قبل تقديم المؤشّر `self.pos`.
-3. تضمن `finish` عند نهاية التدفق عدم بقاء بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
+1. تحجز الدالة المساعدة `poison` مسار الإغلاق الدائم: تفرّغ المخزن وتنقل `self.state` من `DecoderState::ReadingHeader` إلى الحالة الطرفية `DecoderState::Poisoned` بحيث ترفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`.
+2. تفحص `next_frame` الحالة المسمّمة أولًا، ثم تتحقّق من الإصدار والأعلام وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`) قبل تقديم المؤشّر `self.pos`.
+3. تضمن `finish` عند نهاية التدفق أن الآلة ليست في `DecoderState::Poisoned` وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`)، وإلا تسمّم الحالة وتعيد `DecodeErr::Truncated`.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
@@ -550,7 +551,7 @@ assert_eq!(d.finish(), Ok(()));
 | --- | --- | --- |
 | **تضخيم الذاكرة (`OOM DoS`)** | ترويسة تدّعي `len = 4 GiB` أو سعة مخزن غير محدودة | افحص `version` و `len <= MAX_PAYLOAD`، واستخدم `FrameDecoder::try_with_capacity` (`MAX_DECODER_MAX_BUF` + `try_reserve_exact`) |
 | **التباطؤ (`Slowloris`)** | إرسال بايت واحد قبل انتهاء مهلة كل `read` | افرض **مهلة إجمالية للإطار (`Total Frame Deadline`)** عبر `Instant::now()` |
-| **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`Poisoned`) |
+| **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`DecoderState::Poisoned`) |
 | **إغراق الإطارات الفارغة** | ضخّ آلاف إطارات `len == 0` دون تجاوز `MAX_PAYLOAD` | سقف `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES` + تقييد معدل الإطارات |
 
 ```rust
@@ -597,7 +598,7 @@ println!("slowloris deadline helper verified");
 ---
 
 - التحليل الصفري النسخ (`&'a [u8]` + `Cursor<'a>` + `split_at_checked`) يجمع أعلى أداء مع انعدام `panic!` و `UB` على مدخلات الشبكة غير الموثوقة.
-- على `TCP`، استخدم `read_exact` أو آلة حالة تراكمية مسمّمة (`State::Poisoned`)، وافحص `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص، وطبّق مهلة إجمالية ضد `Slowloris`.
+- على `TCP`، استخدم `read_exact` أو آلة حالة تراكمية مسمّمة (`DecoderState::Poisoned`)، وافحص `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص، وطبّق مهلة إجمالية ضد `Slowloris`.
 - حدّد `Big-Endian` صراحةً (`from_be_bytes`) ولا تحوّل `&[u8]` إلى `&Struct` بـ `transmute`؛ وضع محلّلك فوق `TLS 1.3` أو `QUIC` أو `Noise` مع احترام `MTU`/`MSS`.
 
 **المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 9000 (QUIC)](https://datatracker.ietf.org/doc/html/rfc9000)، [Noise Protocol Framework](https://noiseprotocol.org/)، [`rustls`](https://docs.rs/rustls/)، [`quinn`](https://docs.rs/quinn/)، [`zerocopy`](https://docs.rs/zerocopy/)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-08-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](02-classical-crypto-constant-time-and-zeroize.md) | **الدليل:** [دليل المستوى](./README.md)

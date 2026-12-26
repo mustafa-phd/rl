@@ -219,7 +219,8 @@ println!("client_share={client_share}B server_share={server_share}B");
   salt = domain_label ----+                           |
                           v                           |
          +--------------------------------+           |
-         |      HKDF-SHA256 Extract       |           |
+         |  HKDF-Extract: HMAC(salt, IKM) |           |
+         |       -> PRK (32B)             |           |
          +----------------+---------------+           |
                           |                           v
                           |         +----------------------------------------+
@@ -231,7 +232,10 @@ println!("client_share={client_share}B server_share={server_share}B");
                           |         +--------------------+-------------------+
                           +------------------------------+
                                         v
-                           Zeroizing<SessionKey (32B)>
+                   +-------------------------------------------+
+                   | HKDF-Expand: HMAC(PRK, info || 0x01)      |
+                   |     -> Zeroizing<SessionKey (32B)>        |
+                   +-------------------------------------------+
 ```
 
 يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت:
@@ -255,7 +259,7 @@ println!("hybrid_ikm_len={}", assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]).unwr
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `assemble_hybrid_ikm` كلا السرَّين غير مشروطًا بـ `is_all_zero(ss_x25519) | is_all_zero(ss_mlkem)` عبر معامل البتّات غير المختصر `|` (مثل `subtle::Choice` مع `|` في `kem_hybrid.rs` والملحق). أما المعامل المختصر `&&` فغير آمن لأنه يتخطّى فحص `ss_mlkem` فور كون `ss_x25519` صفريًا، مما يسرّب عبر زمن التنفيذ أيّ السرَّين فشل.
+1. تفحص `assemble_hybrid_ikm` كلا السرَّين دون اختصار عبر معامل البتّات غير المختصر `|` (`is_all_zero(ss_x25519) | is_all_zero(ss_mlkem)`، ومثله `subtle::Choice` مع `|` في `kem_hybrid.rs` والملحق). أما المعامل المنطقي المختصر `||` فغير آمن هنا لأنه يتخطّى فحص `ss_mlkem` فور كون `is_all_zero(ss_x25519)` صحيحًا (`true`)، مما يسرّب عبر زمن التنفيذ أيّ السرَّين كان صفريًا.
 2. تدمج `assemble_hybrid_ikm` السرَّين بترتيب ثابت (`ss_x25519 || ss_mlkem`) داخل مصفوفة `64` بايتًا لتمريرها إلى `HKDF-SHA256` داخل `Zeroizing<[u8; 64]>`.
 3. في `TLS 1.3` تربط **تجزئة سجل المصافحة (`Transcript Hash`)** كل حقول المصافحة، بينما يستخدم **`X-Wing`** (مُجمِّع `KEM` هجين قياسي يدمج `X25519` و `ML-KEM-768`) الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
 
@@ -413,9 +417,9 @@ println!("hybrid downgrade-resistant policy verified");
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يغطي الاستخلاص والتوسيع الكاملين لمفتاح الجلسة الهجين، وفحوصات المعيار الصارمة (`FIPS 203`/`204`)، وقناة `KyberSlash`، وميزانية حزم `TCP`/`QUIC`.
 
-### 1. استخلاص `PRK` وتوسيع مفتاح الجلسة الهجين بترتيب أدوار ثابت
+### 1. استخلاص `PRK` (`HKDF-Extract`) وتوسيع مفتاح الجلسة (`HKDF-Expand`) وفق `RFC 5869`
 
-يجمع المقطع التالي تغليف `ML-KEM-768` مع سرّ `X25519` داخل مصفوفة `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت، ثم يستخلص **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)** عبر `HKDF-SHA256`:
+يجمع المقطع التالي تغليف `ML-KEM-768` مع سرّ `X25519` داخل `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت، ثم ينفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) لاستخلاص **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)**، تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لتوسيع مفتاح الجلسة مع ربط السياق والنص المغلّف:
 
 ```rust
 // [خارجي: يتطلب ml-kem (0.3) و hmac (0.13) و sha2 (0.11) و subtle و zeroize و secret-primitives]
@@ -426,8 +430,9 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-fn extract_hybrid_prk(
+fn derive_hybrid_session_key(
     classical_shared: &SecretKeyBytes<32>,
+    context: &[u8],
 ) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
@@ -443,18 +448,28 @@ fn extract_hybrid_prk(
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(classical_shared.as_bytes());
     ikm[32..].copy_from_slice(pqc.as_bytes());
+    // 1) HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-SHA256(salt, IKM)
     let mut prk = Zeroizing::new([0u8; 32]);
     let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
     ext.update(&ikm[..]);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
-    Ok((ct.as_slice().to_vec(), prk))
+    // 2) HKDF-Expand (RFC 5869 §2.3, كتلة وحيدة T(1)): OKM = HMAC-SHA256(PRK, info || 0x01)
+    let mut session_key = Zeroizing::new([0u8; 32]);
+    let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("32-byte PRK");
+    exp.update(&(0x11ECu16).to_be_bytes());
+    exp.update(&(context.len() as u64).to_be_bytes());
+    exp.update(context);
+    exp.update(ct.as_slice());
+    exp.update(&[0x01]);
+    FixedOutput::finalize_into(exp, (&mut *session_key).into());
+    Ok((ct.as_slice().to_vec(), session_key))
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تولّد الدالة زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`.
-2. تجمع فحصَي السرّ الصفري للسرّ الكلاسيكي وسرّ `PQC` بمعامل البتّات غير المختصر `|` فوق قيم `subtle::Choice` لرفض أي سرّ صفري بلا تسريب توقيت.
-3. تدمج السرَّين داخل `Zeroizing<[u8; 64]>` وتستخلص `PRK` عبر `Hmac<Sha256>` مع ملح فصل النطاق `b"X25519-MLKEM768-v1"`.
+1. تولّد الدالة زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`، ثم تجمع فحصَي السرّ الصفري بـ `|` غير المختصر فوق `subtle::Choice` لرفض أي سرّ صفري بلا تسريب توقيت.
+2. تنفّذ مرحلة **`HKDF-Extract`** (`HMAC-SHA256(salt, IKM)`) لتركيز الإنتروبيا من `ikm` (`ss_classical || ss_pqc`) مع ملح فصل النطاق `b"X25519-MLKEM768-v1"` في مفتاح وسيط `prk` بطول `32` بايتًا داخل `Zeroizing`.
+3. تنفّذ مرحلة **`HKDF-Expand`** لكتلة وحيدة `T(1)` (`HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة `0x11EC` والسياق المؤطَّر بالطول والنص المغلّف `ct` مع بايت العدّاد الإلزامي `0x01` وإنتاج مفتاح الجلسة النهائي (`32` بايتًا) مطابقًا لما تنفّذه [`hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 
 ### 2. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
 
@@ -465,7 +480,7 @@ fn extract_hybrid_prk(
 ### 3. أوضاع `FIPS 204` (`Hedged`/`HashML-DSA`)، نقاط `X25519`، وميزانية `TCP`/`QUIC`
 
 - **أوضاع `ML-DSA` (`FIPS 204`):** يخلط الوضع الافتراضي **المُحصَّن (`Hedged`)** 32 بايت عشوائية (`rnd`) لصدّ حقن الأعطال (`Fault Injection`)، ويوفر **`HashML-DSA`** تجزئة مسبقة بـ **معرّف كائن (`OID` — Object Identifier)** صريح للرسائل الضخمة و `HSM`.
-- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Expand`.
+- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Extract` و `HKDF-Expand`.
 - **ميزانية حزم الشبكة (الحد الأقصى لمقطع `TCP MSS` و `QUIC` Anti-Amplification):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` مقطع `TCP` واحد (`1 MSS ≈ 1,460 B`) وتضطر مصافحة `QUIC` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل؛ اربط دائمًا `SuiteId` داخل `KDF` لصدّ التخفيض (`Downgrade`).
 
 ---

@@ -44,7 +44,7 @@ println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
 ويتوقف التشبيه عندما يستهلك الفاحص وقته في ترويسات مرفوضة مبكرًا دون قاموس أو بنية.
 
 - **`cargo-fuzz` / `libFuzzer`:** يفعّل `trace-cmp` (`TORC`) افتراضيًا، ومع `-use_value_profile=1` يكافئ التقدّم بتًّا فبتًّا ليخترق شرط `32-bit` في ثوانٍ.
-- **`AFL++` (`cargo-afl`):** يعمل على Rust المستقر بـ **خادم الاستنساخ (`Forkserver`)** و**الوضع المستمر (`Persistent Mode` — `afl::fuzz!`)** لعشرات آلاف التنفيذات بالثانية.
+- **`AFL++` (`cargo-afl`):** يعمل على Rust المستقر (`rustc 1.100.1+`) بـ **خادم الاستنساخ (`Forkserver`)** و**الوضع المستمر (`Persistent Mode` — `afl::fuzz!`)** عبر `cargo afl build` و `cargo afl fuzz` لعشرات آلاف التنفيذات بالثانية، مع التوزيع متعدد النوى (`-M`/`-S`) وتقليص العينات عبر `cargo afl cmin` و `tmin`.
 - **القواميس (`-dict=`) و `cmin`/`tmin`:** تحقن القواميس رموز البروتوكول (`"\x7fELF"`، `"GET "`)؛ ويقلّص `cmin` مجموعة المدخلات (**`Corpus`**) بينما يقلّص `tmin` ملف عطل واحد لأصغر مدخل يُحوَّل إلى اختبار تراجع دائم.
 
 ```rust
@@ -155,7 +155,7 @@ println!("differential oracle matched 5 boundary samples");
 | **`Cargo.lock` + `--locked`** | ترقية صامتة لتبعية مخترَقة بين التطوير والإنتاج | احفظ `Cargo.lock` في Git وألزم `CI` بـ `cargo build --locked` (أو `--frozen`). |
 | **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل طلب دمج (`PR`) ويوميًا. |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة | 4 بوابات إلزامية (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
-| **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`). |
+| **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض سجلّ تدقيق بشريًا (`supply-chain/audits.toml`) أو استيرادًا موثوقًا لكل تبعية وفرق إصدار (`cargo vet diff`/`certify`). |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في التبعيات. |
 
 تجمع الأوامر التالية بوابات سلسلة التوريد الأربع التي يجب تشغيلها في كل طلب دمج (`PR`) قبل بناء الثنائي:
@@ -171,7 +171,7 @@ cargo build --release --locked
 **شرح خطوةً بخطوة:**
 1. يفحص `cargo audit` ملف `Cargo.lock` مقابل قاعدة `RustSec` لاكتشاف الثغرات المعروفة (`CVE`) والحزم المسحوبة.
 2. يفرض `cargo deny check` سياسات `deny.toml` الأربع: منع الحزم المسحوبة، وحظر التراخيص غير المسموحة والمصادر المجهولة.
-3. يشترط `cargo vet` وجود مراجعة بشرية موقّعة لكل تبعية جديدة، ثم يجمّد `cargo build --release --locked` شجرة التبعيات بالضبط كما في `Cargo.lock`.
+3. يشترط `cargo vet` تغطية كل تبعية ثالثة في `Cargo.lock` بسجلّ تدقيق بشري في `supply-chain/audits.toml` (أو استيراد موثوق عبر `config.toml`)، ثم يجمّد `cargo build --release --locked` شجرة التبعيات بالضبط كما في `Cargo.lock`.
 
 ### خطأ قريب (Near-Miss): استحالة تجاوز `#![forbid(unsafe_code)]`
 
@@ -196,7 +196,7 @@ fn bypass() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **متى يتوقف `#![forbid(unsafe_code)]` عن حمايتك؟** يحكم حزمتك أنت فقط ولا يمنع التبعيات الخارجية من `unsafe` أو تنفيذ كود خبيث داخل `build.rs`/`proc-macro`؛ ادمجه مع `cargo-vet` و `cargo-deny`.
-- **لماذا لا تكفي `cargo-audit` وحدها دون `cargo-vet`؟** `cargo-audit` تفاعلية (`Reactive`) تنبّه بعد نشر `CVE`، بينما `cargo-vet` استباقية (`Proactive`) تمنع دخول أي سطر غير مراجَع بشريًا.
+- **لماذا لا تكفي `cargo-audit` وحدها دون `cargo-vet`؟** `cargo-audit` تفاعلية (`Reactive`) تنبّه بعد نشر `CVE`، بينما `cargo-vet` استباقية (`Proactive`) تمنع دخول أي تبعية ثالثة غير مغطّاة بسجلّ تدقيق بشري في `audits.toml` أو مستورَدة من جهة موثوقة (ما لم تُستثنَ صراحةً في `exemptions`).
 
 ## خطأ شائع
 
@@ -276,7 +276,12 @@ unknown-registry = "deny"
 unknown-git = "deny"
 ```
 
-وتجمع الأوامر التالية دورة تشغيل وتقليص `cargo-fuzz` وفحوصات سلسلة التوريد والبناء القابل لإعادة الإنتاج:
+**شرح خطوةً بخطوة:**
+1. يرفض قسم `[advisories]` أي إصدار مسحوب (`yanked = "deny"`) من `crates.io` مع استمرار فحص نشرات `RustSec`، وقد أزلنا `version = 2` لأنه أُلغي في `cargo-deny 0.22+`.
+2. يقيّد `[licenses]` التراخيص المسموحة بقائمة بيضاء صريحة (`MIT` و `Apache-2.0` وغيرها)، بينما ينبّه `[bans]` لتكرار نسخ الحزمة نفسها (`multiple-versions = "warn"`) ويمنع الإصدارات غير المقيّدة (`wildcards = "deny"`).
+3. يغلق `[sources]` الباب أمام أي سجلّ حزم أو مستودع `Git` خارجي غير مدرَج صراحةً في السياسة (`unknown-registry` و `unknown-git`).
+
+وتجمع الأوامر التالية دورة تشغيل وتقليص `cargo-fuzz` و `cargo-afl` وفحوصات `cargo-vet` وسلسلة التوريد والبناء القابل لإعادة الإنتاج:
 
 ```bash
 # 1) دورة cargo-fuzz (nightly):
@@ -284,11 +289,16 @@ cargo +nightly fuzz run parse_tlv -- -dict=fuzz/tlv.dict
 cargo +nightly fuzz cmin parse_tlv
 cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>
 
-# 2) سلسلة التوريد + البناء المقفل:
+# 2) دورة cargo-afl / AFL++ (تعمل على Rust المستقر rustc 1.100.1+):
+cargo afl build --release --bin fuzz_tlv_afl
+cargo afl fuzz -i fuzz/in -o fuzz/out target/release/fuzz_tlv_afl
+
+# 3) سلسلة التوريد (مراجعة فرق الإصدار وتوثيقها في audits.toml + البناء المقفل):
+cargo vet diff <crate> <old_ver> <new_ver>
 cargo audit && cargo deny check advisories bans licenses sources && cargo vet
 cargo build --release --locked
 
-# 3) بناء قابل لإعادة الإنتاج (مع تثبيت نسخة rustc والهدف وإعادة تعيين المسارات):
+# 4) بناء قابل لإعادة الإنتاج (مع تثبيت نسخة rustc والهدف وإعادة تعيين المسارات):
 RUSTFLAGS="\
   --remap-path-prefix=$HOME=/build \
   --remap-path-prefix=$PWD=/src \
@@ -296,10 +306,16 @@ RUSTFLAGS="\
 cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 ```
 
+**شرح خطوةً بخطوة:**
+1. تشغّل أوامر `cargo +nightly fuzz` الفحص الموجَّه بالتغطية مع قاموس البروتوكول (`-dict=`)، ثم تقلّص مجموعة العينات بـ `cmin` وتقلّص كل ملف عطل إلى أصغر مدخل بـ `tmin` لتحويله إلى اختبار تراجع دائم.
+2. تبني أوامر `cargo afl build` و `cargo afl fuzz` هدف `afl::fuzz!` وتشغّله على Rust المستقر (`rustc 1.100.1+`) باستخدام `Forkserver` والوضع المستمر دون اشتراط `nightly` (إلا إذا أضفت `-Z sanitizer=address`).
+3. يستعرض `cargo vet diff` فروق الشيفرة بين نسختين قبل تسجيل المراجعة في `supply-chain/audits.toml` (عبر `cargo vet certify`)، ثم تفرض أوامر `CI` فحص `cargo audit` و `cargo deny` و `cargo vet` متبوعةً بـ `cargo build --release --locked`.
+4. يزيل الخيار `--remap-path-prefix` مسارات جهاز البناء (`$HOME` و `$PWD` و `$CARGO_HOME`) مع تثبيت نسخة المترجم والهدف و `--locked` للحصول على بصمة `sha256sum` متطابقة عبر أجهزة البناء.
+
 | المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
 | --- | --- | --- |
-| **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** |
-| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و**مُطهّر العناوين (`ASan` — AddressSanitizer)** في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى |
+| **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** (ويحتاج `nightly` فقط عند إضافة `-Z sanitizer`) |
+| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و**مُطهّر العناوين (`ASan` — AddressSanitizer)** في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى (`-M`/`-S`) وتقليص `cmin`/`tmin` |
 
 ### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
 
