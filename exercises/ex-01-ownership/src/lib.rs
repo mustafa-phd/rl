@@ -15,7 +15,12 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "strict-guards")]
+use ex_guard_kit as _;
+
+pub mod lesson_drills;
 pub mod milestone;
+pub mod redaction;
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -24,8 +29,19 @@ use std::path::{Path, PathBuf};
 /// أعد الشريحة الأطول بالبايتات بين `a` و `b` دون أي نسخ أو تخصيص.
 ///
 /// - عند تساوي الطول بالبايتات، أعد الشريحة الأولى `a`.
-/// - يجب أن ترتبط مدة صلاحية الشريحة المُعادة بكلتا الشريحتين المدخلتين.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+/// - يجب أن ترتبط مدة صلاحية الشريحة المُعادة بكلتا الشريحتين المدخلتين:
+///
+/// ```compile_fail,E0597
+/// use ex_01_ownership::longest_slice;
+/// let outer = String::from("rust");
+/// let result;
+/// {
+///     let inner = String::from("systems");
+///     result = longest_slice(&outer, &inner);
+/// }
+/// let _ = result;
+/// ```
+#[allow(unused_variables)]
 pub fn longest_slice<'a>(a: &'a str, b: &'a str) -> &'a str {
     todo!("أكمل longest_slice وفق المواصفة")
 }
@@ -45,18 +61,14 @@ pub fn safe_utf8_prefix(text: &str, max_bytes: usize) -> &str {
 /// - أزل المسافات الطرفية من المفتاح والقيمة.
 /// - يُسمح بوجود `'='` إضافية داخل القيمة نفسها.
 /// - أعد `None` إذا غابت `'='` أو أصبح المفتاح فارغًا بعد إزالة المسافات.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn split_key_value(line: &str) -> Option<(&str, &str)> {
     todo!("أكمل split_key_value وفق المواصفة")
 }
 
 /// ألحِق `src` بنهاية `dst` في مكانه عبر استعارة قابلة للتعديل دون إعادة تخصيص غير ضرورية،
 /// ثم أعد الطول الجديد بالبايتات.
-#[expect(
-    unused_variables,
-    clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يختبر التعديل الموضعي على &mut String"
-)]
+#[allow(unused_variables, clippy::ptr_arg)]
 pub fn append_without_cloning(dst: &mut String, src: &str) -> usize {
     todo!("أكمل append_without_cloning وفق المواصفة")
 }
@@ -64,12 +76,7 @@ pub fn append_without_cloning(dst: &mut String, src: &str) -> usize {
 /// أضف المرجع النصي `item` ذي العمر `'a` إلى `buf` المستعار تعديليًا بعمر مستقل `'b`.
 ///
 /// فصل `'b` عن `'a` يمنع تجميد `buf` طوال عمر العناصر المخزّنة فيه.
-#[expect(
-    unused_variables,
-    clippy::needless_lifetimes,
-    clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يوضح فصل عمر الاستعارة المتغيرة عن عمر العناصر"
-)]
+#[allow(unused_variables, clippy::needless_lifetimes, clippy::ptr_arg)]
 pub fn push_ref<'a, 'b>(buf: &'b mut Vec<&'a str>, item: &'a str) {
     todo!("أكمل push_ref وفق المواصفة")
 }
@@ -83,7 +90,7 @@ pub fn push_ref<'a, 'b>(buf: &'b mut Vec<&'a str>, item: &'a str) {
 ///   أو بادئة قرص أو صعود للمجلد الأب (`..`) بإرجاع `None`.
 /// - حافظ على البايتات الخام غير الصالحة كـ `UTF-8` في `OsStr` على Unix دون فقدان.
 /// - يجب أن يبقى التحقق نقيًا وحتميًا دون استعلام نظام الملفات (`canonicalize` ممنوع هنا).
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn safe_join(base: &Path, segment: &OsStr) -> Option<PathBuf> {
     todo!("أكمل safe_join وفق القيود الأمنية المحددة")
 }
@@ -92,7 +99,7 @@ pub fn safe_join(base: &Path, segment: &OsStr) -> Option<PathBuf> {
 /// وأعده بمدة صلاحية `'a` الأصلية (مفصولة عن عمر `&mut`)، مع تقديم `cursor` لما بعد الفاصل.
 ///
 /// - إذا لم يوجد `sep` في المتبقي، أعد المتبقي كاملًا واجعل `*cursor` فارغًا (`""`).
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
     todo!("أكمل take_field وفق المواصفة")
 }
@@ -118,7 +125,11 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
 ///   أو المخططات المستقلة (`Bearer <tok>` و`Basic "<b64>"` و`Token "<tok>"` و`Digest "<val>"`) احجب
 ///   الاعتماد كاملًا دون تسريب.
 /// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و`"secret= "` دون `panic!`.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+///
+/// **تدرّج موصى به:** أنجز أولًا المراحل الأربع في وحدة [`redaction`]
+/// (`redact_kv_stage1` -> `redact_json_strings_stage2` -> `redact_json_containers_stage3` -> `redact_auth_schemes_stage4`)
+/// وراجع جداول المواصفات والتلميحات في `exercises/ex-01-ownership/README.md`.
+#[allow(unused_variables)]
 pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
     todo!("أكمل redact_secret_cow بماسح معجمي صفري النسخ وفق المتطلبات الأمنية")
 }
@@ -129,7 +140,7 @@ pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
 /// - تُفصل `level` و`service` عند أول فاصلَي `'|'` وتُزال المسافات الطرفية منهما ومن `message`.
 /// - أعد `None` إذا نقص فاصل أو كان أحد الحقول الثلاثة فارغًا بعد `trim()`.
 /// - يجب أن تبقى `level` و`service` (و`message` عند خلوّها من الأسرار) مستعارة مباشرةً من `line` دون نسخ.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<(&'a str, &'a str, Cow<'a, str>)> {
     todo!("أكمل parse_and_redact_record بمدد صلاحية صريحة وCow<'a, str>")
 }
@@ -138,11 +149,7 @@ pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<(&'a str, &'a str, C
 ///
 /// - ألحق كل سطر محجوبًا بنهاية `out` مع الحفاظ على فواصل الأسطر (`\n` عند وجودها).
 /// - احسب `lines_processed` لكل سطر مُعالج و`lines_redacted` للأسطر التي تطلّبت حجبًا فعليًا (`Cow::Owned`).
-#[expect(
-    unused_variables,
-    clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يختبر الكتابة الموضعية في &mut String"
-)]
+#[allow(unused_variables, clippy::ptr_arg)]
 pub fn redact_lines_into(input: &str, out: &mut String) -> (usize, usize) {
     todo!("أكمل redact_lines_into بالكتابة في المخزن النصي out")
 }
@@ -151,7 +158,7 @@ pub fn redact_lines_into(input: &str, out: &mut String) -> (usize, usize) {
 ///
 /// - يُعيد `(valid_pairs, rejected_line_numbers)` حيث تحتوي `valid_pairs` على الأزواج الصالحة
 ///   المستعارة مباشرةً من `input`، وتحتوي `rejected_line_numbers` على أرقام الأسطر المرفوضة (بدءًا من `1`).
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn parse_kv_records(input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
     todo!("أكمل parse_kv_records وفق المواصفة")
 }
@@ -161,7 +168,7 @@ pub fn parse_kv_records(input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
 ///
 /// - عند `mid > nums.len()` أعد `None` بأمان دون `panic!`.
 /// - عند النجاح أعد `Some((left, right))` بحيث يظل المرجعان المتغيران حيَّين معًا في نطاق المستدعي.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn split_borrow_add(
     nums: &mut [i32],
     mid: usize,
@@ -196,11 +203,7 @@ pub fn apply_to_buffer(
 /// moved.push('!');
 /// r.push('?');
 /// ```
-#[expect(
-    unused_variables,
-    clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يختبر إعادة الاستعارة الصريحة ومؤشر الدالة"
-)]
+#[allow(unused_variables, clippy::ptr_arg)]
 pub fn reborrow_and_append(
     buf: &mut String,
     first: &str,
@@ -213,7 +216,7 @@ pub fn reborrow_and_append(
 
 /// كوّن سلسلة محلية مملوكة بصيغة `"{prefix}:{body}"`، مرّر شريحتها `&str` إلى مؤشّر الدالة
 /// عالي الرتبة `transform: for<'a> fn(&'a str) -> &'a str`، وأعد طول الشريحة الناتجة بالبايتات.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn measure_transformed_local(
     prefix: &str,
     body: &str,
@@ -224,11 +227,7 @@ pub fn measure_transformed_local(
 
 /// أدرج عقدة جديدة بالوسم `label` والرابط التالي `next` في المتجهين المتوازيين
 /// `labels` و`next_links` دون مراجع ذاتية أو `unsafe`، وأعد فهرس العقدة الجديدة.
-#[expect(
-    unused_variables,
-    clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يضيف عنصرًا جديدًا إلى Vec<String> وVec<Option<usize>>"
-)]
+#[allow(unused_variables, clippy::ptr_arg)]
 pub fn push_indexed_node(
     labels: &mut Vec<String>,
     next_links: &mut Vec<Option<usize>>,
@@ -242,7 +241,7 @@ pub fn push_indexed_node(
 /// وأعد وسوم العقد بالترتيب كشرائح `&'a str` دون نسخ.
 ///
 /// يجب التوقف بأمان عند `None` أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+#[allow(unused_variables)]
 pub fn collect_index_chain<'a>(
     labels: &'a [String],
     next_links: &[Option<usize>],

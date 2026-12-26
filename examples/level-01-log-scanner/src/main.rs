@@ -1,5 +1,5 @@
+//! أداة CLI مرجعية عابرة للمستويات (المستويات 2–3+)؛ لأمثلة المستوى 1 الخالصة راجع `examples/level-01-basics/`.
 #![forbid(unsafe_code)]
-
 use std::borrow::Cow;
 use std::error::Error;
 use std::ffi::OsString;

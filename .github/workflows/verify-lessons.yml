@@ -80,6 +80,15 @@ jobs:
       - name: Run Clippy on isolated rl-snippet-externs workspace
         run: cargo clippy --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --all-targets -- -D warnings
 
+      - name: Run level-01-basics milestone binary
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-basics
+
+      - name: Run level-01-basics ownership_and_slices binary
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-basics --bin ownership_and_slices
+
+      - name: Run level-01-basics lifetimes_and_utf8 binary
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-basics --bin lifetimes_and_utf8
+
       - name: Run level-01-log-scanner milestone binary
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner
 
@@ -170,6 +179,15 @@ jobs:
 
       - name: Verify starter exercises workspace compiles (all features)
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
+
+      - name: Verify ex-01-ownership compiles without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features --no-run
+
+      - name: Run ex-01-ownership doctests without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features --doc
+
+      - name: Run Clippy on ex-01-ownership without default features
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features --all-targets -- -D warnings
 
       - name: Verify ex-03-errors-and-macros compiles without default features
         run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --no-default-features --no-run

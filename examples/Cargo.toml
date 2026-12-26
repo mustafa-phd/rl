@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "level-01-basics",
     "level-01-log-scanner",
     "level-01-borrow-lab",
     "level-02-auth-fsm",
