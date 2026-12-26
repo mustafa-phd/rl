@@ -457,6 +457,60 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             self.assertTrue(any("README.md:3" in e and "Windows Internals" in e for e in bad_errors))
             self.assertTrue(any("README.md:3" in e and "macOS XNU" in e for e in bad_errors))
 
+    def test_gate1_auto_discovers_and_rejects_violations_in_learner_docs_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "GLOSSARY.md").write_text(
+                "# Glossary\n\nالمفاعل (`Reactor`) يوقظ المهام.\n", encoding="utf-8"
+            )
+            (root / "capstones" / "mini-cms").mkdir(parents=True)
+            (root / "capstones" / "mini-cms" / "README.md").write_text(
+                "# Mini CMS\n\nمقارنة مع WordPress في الإنتاج.\n", encoding="utf-8"
+            )
+            (root / "principal-judgment").mkdir()
+            (root / "principal-judgment" / "01-adr.md").write_text(
+                "# ADR\n\nAvoid rusqlite in this design.\n", encoding="utf-8"
+            )
+            (root / "guides").mkdir()
+            (root / "guides" / "new-guide.md").write_text(
+                "# Guide\n\nDo not target wasm32 here.\n", encoding="utf-8"
+            )
+            # Internal maintainer docs intentionally mention excluded terms and must be skipped
+            (root / "AGENTS.md").write_text("WordPress والمفاعل wasm32\n", encoding="utf-8")
+            (root / ".github").mkdir()
+            (root / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "WordPress والمفاعل\n", encoding="utf-8"
+            )
+            (root / "scripts").mkdir()
+            (root / "scripts" / "README.md").write_text("WordPress والمفاعل\n", encoding="utf-8")
+
+            doc_files, _ = verify_course.collect_markdown_files(root)
+            doc_rels = [p.relative_to(root).as_posix() for p in doc_files]
+            self.assertEqual(
+                doc_rels,
+                [
+                    "GLOSSARY.md",
+                    "capstones/mini-cms/README.md",
+                    "guides/new-guide.md",
+                    "principal-judgment/01-adr.md",
+                ],
+            )
+
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(
+                    ["--root", str(root), "--skip-compile", "--skip-external-compile", "--no-check-starter-fail"]
+                )
+            stderr_out = stderr_buf.getvalue()
+            self.assertEqual(rc, 1)
+            self.assertIn("GLOSSARY.md:3", stderr_out)
+            self.assertIn("capstones/mini-cms/README.md:3", stderr_out)
+            self.assertIn("principal-judgment/01-adr.md:3", stderr_out)
+            self.assertIn("guides/new-guide.md:3", stderr_out)
+            self.assertNotIn("AGENTS.md", stderr_out)
+            self.assertNotIn(".github/PULL_REQUEST_TEMPLATE.md", stderr_out)
+            self.assertNotIn("scripts/README.md", stderr_out)
+
 class TestCompanionCrateLinks(unittest.TestCase):
     def test_lesson_with_valid_examples_link_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,6 +21,8 @@ from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 _SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".pytest_cache"})
 _CACHED_SUFFIXES = frozenset({".md", ".rs", ".sh", ".yml", ".yaml"})
 _CACHED_FILENAMES = frozenset({"Cargo.toml", "مصادر.txt"})
+_INTERNAL_DOC_FILES = frozenset({"AGENTS.md"})
+_INTERNAL_DOC_DIRS = frozenset({".github", "scripts"})
 
 
 def _is_cached_file(name: str) -> bool:
@@ -137,32 +139,17 @@ class RepoSnapshot:
         workflow_rels.sort()
         md_rels.sort()
 
-        md_set = set(md_rels)
         doc_files: List[pathlib.Path] = []
-        for candidate in ("README.md", "examples/README.md", "exercises/README.md"):
-            if candidate in md_set:
-                doc_files.append(root / candidate)
-
-        examples_readmes: List[pathlib.Path] = []
-        exercises_readmes: List[pathlib.Path] = []
-        level_readmes: List[pathlib.Path] = []
         lesson_files: List[pathlib.Path] = []
 
         for rel_posix in md_rels:
             parts = rel_posix.split("/")
-            if len(parts) == 3 and parts[0] == "examples" and parts[2] == "README.md":
-                examples_readmes.append(root / rel_posix)
-            elif len(parts) == 3 and parts[0] == "exercises" and parts[2] == "README.md":
-                exercises_readmes.append(root / rel_posix)
-            elif len(parts) == 2 and parts[0].startswith("level-"):
-                if parts[1] == "README.md":
-                    level_readmes.append(root / rel_posix)
-                else:
-                    lesson_files.append(root / rel_posix)
-
-        doc_files.extend(examples_readmes)
-        doc_files.extend(exercises_readmes)
-        doc_files.extend(level_readmes)
+            if len(parts) == 2 and parts[0].startswith("level-") and parts[1] != "README.md":
+                lesson_files.append(root / rel_posix)
+                continue
+            if rel_posix in _INTERNAL_DOC_FILES or parts[0] in _INTERNAL_DOC_DIRS:
+                continue
+            doc_files.append(root / rel_posix)
 
         policy_extra: List[pathlib.Path] = []
         if "مصادر.txt" in text_map or "مصادر.txt" in all_rels:
