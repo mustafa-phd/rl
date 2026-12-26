@@ -93,7 +93,10 @@ pub use fixed_buf::{BufFull, FixedBuf, FixedStr};
 pub use frame::{
     FrameState, HYBRID_PQC_SUITE_ID, KernelErr, SecureFrame, Unverified, Verified, compute_xor_tag,
 };
-pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
+pub use hal::{
+    DelayNs, DriverError, I2c, I2cTempSensor, OutputPin, SpiDevice, TempSensor, pulse_reset,
+    pulse_reset_with_delay,
+};
 pub use mmio::{
     AccessMode, MmioWord, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly,
     dma_fence, wait_ready,
