@@ -1,21 +1,13 @@
 #![forbid(unsafe_code, dead_code)]
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FetchSite {
-    SameOrigin,
-    SameSite,
-    CrossSite,
-    NoneHeader,
-    Unknown,
-}
+extern crate ex06_drill_04;
 
-#[path = __DRILL_PATH__]
-mod student_drill;
+use ex06_drill_04::{FetchSite, evaluate_mutation_policy};
 
 fn main() {
-    assert!(student_drill::evaluate_mutation_policy(FetchSite::SameOrigin));
-    assert!(!student_drill::evaluate_mutation_policy(FetchSite::SameSite));
-    assert!(!student_drill::evaluate_mutation_policy(FetchSite::CrossSite));
-    assert!(!student_drill::evaluate_mutation_policy(FetchSite::NoneHeader));
-    assert!(!student_drill::evaluate_mutation_policy(FetchSite::Unknown));
+    assert!(evaluate_mutation_policy(FetchSite::SameOrigin));
+    assert!(!evaluate_mutation_policy(FetchSite::SameSite));
+    assert!(!evaluate_mutation_policy(FetchSite::CrossSite));
+    assert!(!evaluate_mutation_policy(FetchSite::NoneHeader));
+    assert!(!evaluate_mutation_policy(FetchSite::Unknown));
 }

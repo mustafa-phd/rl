@@ -5,8 +5,8 @@
 //! **الفشل المغلق (`Fail-Closed`)** دون أي ذراع شاملة (`_`) أو ربط عام:
 //! - يُسمح بطلب تعديل الحالة (`POST`/`PUT`/`DELETE`) فقط عند `FetchSite::SameOrigin`.
 //! - تُرفض كل الحالات الأخرى (`SameSite`, `CrossSite`, `NoneHeader`, `Unknown`) صراحةً.
+#![crate_type = "lib"]
 
-#[cfg(not(test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchSite {
     SameOrigin,
@@ -16,21 +16,9 @@ pub enum FetchSite {
     Unknown,
 }
 
-#[cfg(test)]
-use crate::FetchSite;
-
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     match site {
         FetchSite::SameOrigin => true,
         FetchSite::CrossSite | FetchSite::NoneHeader => false,
     }
-}
-
-#[cfg(not(test))]
-fn main() {
-    assert!(evaluate_mutation_policy(FetchSite::SameOrigin));
-    assert!(!evaluate_mutation_policy(FetchSite::SameSite));
-    assert!(!evaluate_mutation_policy(FetchSite::CrossSite));
-    assert!(!evaluate_mutation_policy(FetchSite::NoneHeader));
-    assert!(!evaluate_mutation_policy(FetchSite::Unknown));
 }

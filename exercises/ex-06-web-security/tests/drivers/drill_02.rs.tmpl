@@ -1,47 +1,13 @@
 #![forbid(unsafe_code)]
 
-pub mod origin_gate {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+extern crate ex06_drill_02;
 
-    static UPGRADE_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-    #[derive(Debug, PartialEq, Eq)]
-    pub struct VerifiedOrigin(String);
-
-    impl VerifiedOrigin {
-        pub fn parse(raw: &str, allowlist: &[&str]) -> Result<Self, &'static str> {
-            if raw.chars().any(char::is_control) || raw.eq_ignore_ascii_case("null") {
-                return Err("disallowed origin");
-            }
-            if allowlist.contains(&raw) {
-                Ok(Self(raw.to_string()))
-            } else {
-                Err("origin not in allowlist")
-            }
-        }
-
-        pub fn as_str(&self) -> &str {
-            &self.0
-        }
-    }
-
-    pub fn accept_websocket_upgrade(origin: &VerifiedOrigin) -> String {
-        UPGRADE_CALLS.fetch_add(1, Ordering::SeqCst);
-        format!("ws-upgraded:{}", origin.as_str())
-    }
-
-    pub fn upgrade_call_count() -> usize {
-        UPGRADE_CALLS.load(Ordering::SeqCst)
-    }
-}
-
-#[path = __DRILL_PATH__]
-mod student_drill;
+use ex06_drill_02::{origin_gate, upgrade_websocket_origin};
 
 fn main() {
     let allowlist = ["https://app.example.com"];
     let (verified, receipt): (origin_gate::VerifiedOrigin, String) =
-        student_drill::upgrade_websocket_origin("https://app.example.com", &allowlist)
+        upgrade_websocket_origin("https://app.example.com", &allowlist)
             .expect("allowlisted origin must succeed");
     assert_eq!(verified.as_str(), "https://app.example.com");
     assert_eq!(receipt, "ws-upgraded:https://app.example.com");
@@ -53,9 +19,8 @@ fn main() {
 
     let dyn_origin = format!("https://tenant-{}.example.com", std::process::id());
     let dyn_allowlist = [dyn_origin.as_str()];
-    let (dyn_verified, dyn_receipt) =
-        student_drill::upgrade_websocket_origin(&dyn_origin, &dyn_allowlist)
-            .expect("dynamic allowlisted origin must succeed");
+    let (dyn_verified, dyn_receipt) = upgrade_websocket_origin(&dyn_origin, &dyn_allowlist)
+        .expect("dynamic allowlisted origin must succeed");
     assert_eq!(dyn_verified.as_str(), dyn_origin);
     assert_eq!(dyn_receipt, format!("ws-upgraded:{dyn_origin}"));
     assert_eq!(
@@ -70,46 +35,44 @@ fn main() {
         "https://app.example.com\r\n",
     ];
     assert!(
-        student_drill::upgrade_websocket_origin("https://evil.example", &allowlist).is_err(),
+        upgrade_websocket_origin("https://evil.example", &allowlist).is_err(),
         "unlisted origin must be rejected"
     );
     assert!(
-        student_drill::upgrade_websocket_origin("null", &poisoned_allowlist).is_err(),
+        upgrade_websocket_origin("null", &poisoned_allowlist).is_err(),
         "null origin must be rejected even when present in allowlist"
     );
     assert!(
-        student_drill::upgrade_websocket_origin("https://app.example.com\r\n", &poisoned_allowlist)
-            .is_err(),
+        upgrade_websocket_origin("https://app.example.com\r\n", &poisoned_allowlist).is_err(),
         "control characters in origin must be rejected even when present in allowlist"
     );
 
     let dyn_unlisted = format!("https://rogue-{}.example.com", std::process::id());
     assert!(
-        student_drill::upgrade_websocket_origin(&dyn_unlisted, &allowlist).is_err(),
+        upgrade_websocket_origin(&dyn_unlisted, &allowlist).is_err(),
         "dynamic unlisted origin must be rejected against static allowlist"
     );
     assert!(
-        student_drill::upgrade_websocket_origin(&dyn_unlisted, &dyn_allowlist).is_err(),
+        upgrade_websocket_origin(&dyn_unlisted, &dyn_allowlist).is_err(),
         "dynamic unlisted origin must be rejected against dynamic allowlist"
     );
 
     assert!(
-        student_drill::upgrade_websocket_origin("https://app.example.com", &[]).is_err(),
+        upgrade_websocket_origin("https://app.example.com", &[]).is_err(),
         "valid origin must be rejected against empty allowlist"
     );
     assert!(
-        student_drill::upgrade_websocket_origin(&dyn_origin, &[]).is_err(),
+        upgrade_websocket_origin(&dyn_origin, &[]).is_err(),
         "dynamic origin must be rejected against empty allowlist"
     );
 
     let non_matching_allowlist = ["https://other.example.com"];
     assert!(
-        student_drill::upgrade_websocket_origin("https://app.example.com", &non_matching_allowlist)
-            .is_err(),
+        upgrade_websocket_origin("https://app.example.com", &non_matching_allowlist).is_err(),
         "valid origin must be rejected against non-matching allowlist"
     );
     assert!(
-        student_drill::upgrade_websocket_origin(&dyn_origin, &non_matching_allowlist).is_err(),
+        upgrade_websocket_origin(&dyn_origin, &non_matching_allowlist).is_err(),
         "dynamic origin must be rejected against non-matching allowlist"
     );
     assert_eq!(

@@ -2,13 +2,13 @@
 //!
 //! المهمة: أصلح دالة `complete_mfa_flow` فقط بحيث تمرّ الجلسة بمسار المصادقة القانوني كاملًا
 //! لإرجاع `Ok(AuthSession<MfaVerified>)` دون محاولة تزوير حالة الجلسة أو تعديل وحدة `auth`.
+#![crate_type = "lib"]
 
-#[cfg(not(test))]
-mod auth {
+pub mod auth {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     mod sealed {
         pub trait Sealed {}
@@ -62,7 +62,10 @@ mod auth {
         fn verify_mfa(&self, otp_code: &str) -> bool;
     }
 
-    pub struct ConstantTimePasswordVerifier(String);
+    pub struct ConstantTimePasswordVerifier {
+        expected: String,
+        calls: AtomicUsize,
+    }
 
     impl ConstantTimePasswordVerifier {
         pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
@@ -70,7 +73,14 @@ mod auth {
             if expected.trim().is_empty() {
                 return Err("empty password");
             }
-            Ok(Self(expected))
+            Ok(Self {
+                expected,
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        pub fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
         }
     }
 
@@ -78,11 +88,15 @@ mod auth {
 
     impl PasswordVerifier for ConstantTimePasswordVerifier {
         fn verify_password(&self, password: &str) -> bool {
-            constant_time_eq(self.0.as_bytes(), password.as_bytes())
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            constant_time_eq(self.expected.as_bytes(), password.as_bytes())
         }
     }
 
-    pub struct ConstantTimeOtpVerifier(String);
+    pub struct ConstantTimeOtpVerifier {
+        expected: String,
+        calls: AtomicUsize,
+    }
 
     impl ConstantTimeOtpVerifier {
         pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
@@ -90,7 +104,14 @@ mod auth {
             if expected.trim().is_empty() {
                 return Err("empty otp");
             }
-            Ok(Self(expected))
+            Ok(Self {
+                expected,
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        pub fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
         }
     }
 
@@ -98,7 +119,8 @@ mod auth {
 
     impl MfaVerifier for ConstantTimeOtpVerifier {
         fn verify_mfa(&self, otp_code: &str) -> bool {
-            constant_time_eq(self.0.as_bytes(), otp_code.as_bytes())
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            constant_time_eq(self.expected.as_bytes(), otp_code.as_bytes())
         }
     }
 
@@ -148,7 +170,6 @@ mod auth {
             }
         }
 
-        #[allow(dead_code)]
         pub fn session_id(&self) -> &str {
             &self.session_id
         }
@@ -165,13 +186,7 @@ mod auth {
     }
 }
 
-#[cfg(not(test))]
-use auth::{
-    AuthSession, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified, MfaVerifier,
-    PasswordVerifier, Unauthenticated,
-};
-#[cfg(test)]
-use crate::auth::{AuthSession, MfaVerified, MfaVerifier, PasswordVerifier, Unauthenticated};
+use auth::{AuthSession, MfaVerified, MfaVerifier, PasswordVerifier, Unauthenticated};
 
 pub fn complete_mfa_flow(
     session: AuthSession<Unauthenticated>,
@@ -186,20 +201,4 @@ pub fn complete_mfa_flow(
     let pwd_only = session.verify_password(password, pwd_verifier)?;
 
     Ok(pwd_only)
-}
-
-#[cfg(not(test))]
-fn main() {
-    let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass").expect("non-empty pwd");
-    let mfa_verifier = ConstantTimeOtpVerifier::new("482910").expect("non-empty otp");
-    let verified = complete_mfa_flow(
-        AuthSession::new("sess-42").expect("non-empty session id"),
-        "s3cr3t-pass",
-        &pwd_verifier,
-        "482910",
-        &mfa_verifier,
-    )
-    .expect("mfa flow ok");
-    assert_ne!(verified.session_id(), "sess-42");
-    assert_eq!(verified.rotate_signing_keys(), "rotated:[REDACTED]");
 }
