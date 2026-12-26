@@ -216,69 +216,49 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 ### أ) هيكل `SpscRing<N>` ودفْع البايت من `ISR` (`push_from_isr`)
 
-نحجز المصفوفة في `.bss` عبر `[const { AtomicU8::new(0) }; N]`، ويكتب `ISR` البايت أولًا ثم ينشر `tail` بترتيب `Release`:
-
-<details open>
-<summary>هيكل SpscRing ودالة الدفع push_from_isr</summary>
+يكتب `ISR` البايت في الخانة `tail & (N - 1)` أولًا ثم ينشر `tail + 1` بترتيب `Release` (وتجد دالة الإنشاء `const fn new()` التي تتحقّق من `N.is_power_of_two()` في الملحق أدناه):
 
 ```rust
 #![no_std]
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 pub struct SpscRing<const N: usize> {
     buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
+    head: AtomicUsize, tail: AtomicUsize,
 }
-
 impl<const N: usize> SpscRing<N> {
-    pub const fn new() -> Self {
-        assert!(N.is_power_of_two());
-        Self {
-            buf: [const { AtomicU8::new(0) }; N],
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-        }
-    }
-
     pub fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
-        let t = self.tail.load(Ordering::Relaxed);
-        let h = self.head.load(Ordering::Acquire);
-        if t.wrapping_sub(h) == N {
-            return Err(byte);
-        }
-        self.buf[t & (N - 1)].store(byte, Ordering::Relaxed);
-        self.tail.store(t.wrapping_add(1), Ordering::Release);
+        let (tail, head) = (self.tail.load(Relaxed), self.head.load(Acquire));
+        if tail.wrapping_sub(head) == N { return Err(byte); }
+        self.buf[tail & (N - 1)].store(byte, Relaxed);
+        self.tail.store(tail.wrapping_add(1), Release);
         Ok(())
     }
 }
 ```
 
-</details>
-
 **شرح خطوة بخطوة:**
-1. يثبت `assert!(N.is_power_of_two())` وقت الترجمة صلاحية القناع `& (N - 1)` بدل القسمة العتادية.
-2. يفحص `tail.wrapping_sub(head) == N` الامتلاء بأمان حتى بعد التفاف العداد، ثم يكتب البايت وينشر `tail` بـ `Release`.
+1. تقرأ `push_from_isr` مؤشّر `tail` بترتيب `Relaxed` ومؤشّر `head` بترتيب `Acquire`، وتفحص `tail.wrapping_sub(head) == N` لاكتشاف الامتلاء بأمان حتى بعد التفاف العداد.
+2. تكتب البايت في `self.buf[tail & (N - 1)]` (عندما تكون `N` قوةً للعدد 2) ثم تنشر `tail.wrapping_add(1)` بترتيب `Release` ليرى المستهلِك البايت قبل تقدّم المؤشّر.
 
 ### ب) سحب البايت في الحلقة الرئيسية (`pop_in_main`)
 
 تقرأ الحلقة الرئيسية `tail` بترتيب **`Acquire`** (لتضمن رؤية البايت الذي نشره `ISR`)، ثم تسحب البايت وتنشر `head` بـ **`Release`**:
 
 ```rust
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 struct SpscRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
 impl<const N: usize> SpscRing<N> {
     fn pop_in_main(&self) -> Option<u8> {
-        let (h, t) = (self.head.load(Ordering::Relaxed), self.tail.load(Ordering::Acquire));
-        if h == t { return None; }
-        let byte = self.buf[h & (N - 1)].load(Ordering::Relaxed);
-        self.head.store(h.wrapping_add(1), Ordering::Release);
+        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        if head == tail { return None; }
+        let byte = self.buf[head & (N - 1)].load(Relaxed);
+        self.head.store(head.wrapping_add(1), Release);
         Some(byte)
     }
 }
-let rx = SpscRing { buf: [const { AtomicU8::new(0) }; 4],
+let ring = SpscRing { buf: [const { AtomicU8::new(0) }; 4],
     head: AtomicUsize::new(0), tail: AtomicUsize::new(0) };
-println!("empty={:?}", rx.pop_in_main());
+println!("empty={:?}", ring.pop_in_main());
 // empty=None
 ```
 
@@ -351,16 +331,18 @@ struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: 
 impl<const N: usize> BatchRing<N> {
     fn len(&self) -> usize { self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire)) }
     fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (h, t) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        let n = t.wrapping_sub(h).min(dst.len());
-        for i in 0..n { dst[i] = self.buf[h.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if n > 0 { self.head.store(h.wrapping_add(n), Release); }
-        n
+        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        let count = tail.wrapping_sub(head).min(dst.len());
+        for (i, slot) in dst[..count].iter_mut().enumerate() {
+            *slot = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed);
+        }
+        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
+        count
     }
 }
-let r = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
+let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
 let mut out = [0u8; 4];
-assert_eq!((r.len(), r.drain_to(&mut out), &out, r.len()), (4, 4, b"CDEF", 0));
+assert_eq!((ring.len(), ring.drain_to(&mut out), &out, ring.len()), (4, 4, b"CDEF", 0));
 ```
 
 </details>

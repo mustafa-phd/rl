@@ -119,7 +119,7 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 
 بدل تشتيت المنطق عبر مقتطفات منفصلة، يجمع الملف الكامل التالي خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS`، ودالة فحص الحدود `ptr_at` على سجل `PTR_TO_PACKET` نفسه، وتحليل `Ethernet`/`IPv4`/`TCP`/`UDP`، وقرار `XDP_DROP`/`XDP_PASS` في معالج واحد متماسك يحترم قاعدة السلامة التشغيلية (**تمرير غير المفحوص، وإسقاط المشوّه أو المحظور فقط**):
 
-<details open>
+<details>
 <summary>الملف الكامل xdp-fw-ebpf/src/main.rs — برنامج XDP موحّد وآمن لـ ARP و IPv6 و ICMP</summary>
 
 ```rust
@@ -238,7 +238,7 @@ sudo ip netns del xdp-lab && sudo ip link del veth-host
 
 ```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
-// ❌ يترجم بنجاح على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
+// ❌ [runtime] يترجم على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
 use aya_ebpf::programs::XdpContext;
 
 #[inline(always)]
@@ -439,9 +439,9 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()>
 use aya_ebpf::programs::XdpContext;
 
 fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
-    let (s, e, l) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
-    let ok = off <= 14 + 0xFFFF && l <= 0xFFFF && s + off + l <= e;
-    ok.then_some((s + off) as *const T).ok_or(())
+    let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
+    let ok = off <= 14 + 0xFFFF && len <= 0xFFFF && start + off + len <= end;
+    ok.then_some((start + off) as *const T).ok_or(())
 }
 #[inline(always)]
 fn parse_l4_port(
@@ -559,9 +559,7 @@ pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
 1. تقصّ `pkt.get(off..off.checked_add(total_len)?)` شريحة `IPv4` عند `total_len` بالضبط فتُسقِط أي حشو `Ethernet` صفري لاحق.
 2. يتحقّق الشرطان الأخيران من رفض الشظايا غير الأولية ومن محاذاة الشظية الأولية لمضاعف `8` بايت بـ `remaining.is_multiple_of(8)`.
 
-ننتقل الآن إلى محلّل `IPv6` الذي يمشي عبر سلسلة امتدادات محدودة بسقف `4` ترويسات (`RFC 8200`) مع تتبّع `seen_fragment` وفحص `is_multiple_of(8)` نفسه:
-
-أولًا، نكتب دالة التحقّق من ترويسة التجزئة `Fragment = 44` (`parse_ipv6_frag`) التي تمنع تكديس أكثر من ترويسة تجزئة وتفحص محاذاة `8` بايت:
+ننتقل الآن إلى محلّل `IPv6` وفق `RFC 8200`؛ حيث تجمع الدالتان `parse_ipv6_frag` و`parse_ipv6` فحص ترويسة التجزئة (`Fragment = 44`) وحلقة المشي المحدودة بسقف `4` ترويسات امتداد مع تتبّع `seen_fragment` القابل للتعديل ومحاذاة `is_multiple_of(8)` مطابقةً للتنفيذ المرجعي في `examples/level-10-nostd/src/xdp.rs`:
 
 ```rust
 #![no_std]
@@ -580,34 +578,26 @@ pub fn parse_ipv6_frag(
     *seen_fragment = Some(more);
     Some((next_cur, hdr[0]))
 }
-```
-
-**شرح خطوةً بخطوة:**
-1. ترفض الدالة تكديس أكثر من ترويسة تجزئة (`seen_fragment.is_some()`) وتفحص إزاحة الشظية ومحاذاة `is_multiple_of(8)` عند `more`.
-2. تُحدّث `seen_fragment` وتُعيد المؤشّر الجديد ورقم الترويسة التالية.
-
-ثانيًا، نكتب حلقة المشي المحدودة بسقف `4` ترويسات امتداد `IPv6` (`parse_ipv6`) وفق `RFC 8200`:
-
-```rust
-#![no_std]
 pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
     let hdr = pkt.get(off..off.checked_add(40)?)?;
     if hdr[0] >> 4 != 6 { return None; }
     let plen = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
     let ip_slice = pkt.get(off..off.checked_add(40)?.checked_add(plen)?)?;
-    let (mut cursor, mut next_hdr, seen_fragment) = (40usize, hdr[6], None::<bool>);
+    let (mut cursor, mut next_hdr, mut seen_fragment) = (40usize, hdr[6], None);
     for ext_idx in 0..4 {
-        if matches!(next_hdr, 50 | 51) || (next_hdr == 0 && ext_idx != 0) { return None; }
-        if matches!(next_hdr, 0 | 43 | 60) {
-            let need = if next_hdr == 43 { 4 } else { 2 };
-            let ext = ip_slice.get(cursor..cursor.checked_add(need)?)?;
-            if next_hdr == 43 && ext[3] != 0 { return None; }
-            cursor = cursor.checked_add((usize::from(ext[1]) + 1) * 8)
-                .filter(|&n| n <= ip_slice.len())?;
-            next_hdr = ext[0];
-        } else {
-            return (!matches!(next_hdr, 44))
-                .then_some((ip_slice.get(cursor..)?, next_hdr, seen_fragment == Some(true)));
+        match next_hdr {
+            50 | 51 => return None,
+            0 if ext_idx != 0 => return None,
+            0 | 43 | 60 => {
+                let need = if next_hdr == 43 { 4 } else { 2 };
+                let ext = ip_slice.get(cursor..cursor.checked_add(need)?)?;
+                if next_hdr == 43 && ext[3] != 0 { return None; }
+                cursor = cursor.checked_add((usize::from(ext[1]) + 1) * 8)
+                    .filter(|&n| n <= ip_slice.len())?;
+                next_hdr = ext[0];
+            }
+            44 => (cursor, next_hdr) = parse_ipv6_frag(ip_slice, cursor, &mut seen_fragment)?,
+            _ => return Some((ip_slice.get(cursor..)?, next_hdr, seen_fragment == Some(true))),
         }
     }
     let done = !matches!(next_hdr, 0 | 43 | 44 | 50 | 51 | 60);
@@ -616,8 +606,8 @@ pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقصّ `ip_slice` عند `40 + payload_len` وتُوقف `IPsec` (`50`/`51`) وتفرض `Hop-by-Hop` (`0`) عند `ext_idx == 0` فقط.
-2. ترفض `Routing` (`43`) عند `segments_left != 0` وتحدّ الحلقة بـ `4` خطوات وتتصل بـ `parse_ipv6_frag` للترويسة `44`.
+1. تقصّ `parse_ipv6` الشريحة عند `40 + payload_len`، وتُوقف ترويستَي `IPsec` (`50`/`51`)، وتفرض ظهور `Hop-by-Hop` (`0`) عند `ext_idx == 0` فقط، وترفض `Routing` (`43`) عند `segments_left != 0`.
+2. عند مصادفة ترويسة التجزئة (`44`)، تستدعي `parse_ipv6_frag(ip_slice, cursor, &mut seen_fragment)?` لرفض تكديس الشظايا وفحص إزاحة الشظية ومحاذاة `is_multiple_of(8)` عند `M = 1`، ثم تُحدّث `cursor` و`next_hdr` وتمرّر `seen_fragment == Some(true)` إلى طبقة `L4`.
 
 أخيرًا نفصل تدقيق `L4` (`validate_l4`) عن تقشير `VLAN`/`QinQ` وبوابة `xdp_guard_udp_amp`:
 

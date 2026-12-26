@@ -15,6 +15,12 @@ _ORDERING_SHADOW_ALIAS_RE = re.compile(
     r"|\buse\s+[^;]*\bAtomicU(?:size|8|16|32|64)\s+as\s+(?:Au|A8|A16|A32|A64)\b"
 )
 _JAMMED_CLOSING_BRACES_RE = re.compile(r"\}[ \t]+\}[ \t]+\}")
+_CODE_GOLF_SEL_RE = re.compile(r"\blet\s*\(\s*s\s*,\s*e\s*,\s*l\s*\)\s*=")
+_CODE_GOLF_TAIL_RE = re.compile(r"\blet\s+t\s*=\s*self\.tail\b")
+_CODE_GOLF_HT_RE = re.compile(r"\blet\s*\(\s*h\s*,\s*t\s*\)\s*=")
+_IPV6_UNCONDITIONAL_FRAG_DROP_RE = re.compile(
+    r"!\s*matches!\s*\(\s*next_hdr\s*,\s*44\s*\)|\bnext_hdr\s*==\s*44\s*\{\s*return\s+None\s*;\s*\}"
+)
 _STALE_SINGLE_UNSAFE_RE = re.compile(r"بحدّ\s*`?unsafe`?\s*واحد")
 _EXACT_FIVE_UNSAFE_RE = re.compile(r"\b5\s+كتل\s+`?unsafe`?")
 _IMPL_SPIDEVICE_MOCKSPI_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+MockSpi\b")
@@ -56,6 +62,104 @@ def verify_level10_common_code_hygiene(
                 f"{rel_posix}:{block.line_no}: level10-jammed-braces lint: "
                 "jammed closing braces `} } }` in Level 10 snippet; format each closing brace on its own line"
             )
+        if _CODE_GOLF_SEL_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: "
+                "avoid single-letter destructuring `let (s, e, l)`; use descriptive `let (start, end, len)`"
+            )
+        if _CODE_GOLF_TAIL_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: "
+                "avoid single-letter `let t = self.tail`; use descriptive `let tail = self.tail`"
+            )
+        if _CODE_GOLF_HT_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: "
+                "avoid single-letter destructuring `let (h, t)`; use descriptive `let (head, tail)`"
+            )
+
+
+def verify_level10_04_parse_ipv6_parity(
+    code: str,
+    rel_posix: str,
+    line_no: int,
+    errors: List[str],
+) -> None:
+    """Verify `parse_ipv6` mutates `seen_fragment`, calls `parse_ipv6_frag`, and never unconditionally drops header 44."""
+    if not re.search(r"\bmut\s+seen_fragment\b", code):
+        errors.append(
+            f"{rel_posix}:{line_no}: level10-xdp-parity lint: "
+            "`parse_ipv6` must bind `seen_fragment` as mutable (`mut seen_fragment`)"
+        )
+    if "parse_ipv6_frag(" not in code or "&mut seen_fragment" not in code:
+        errors.append(
+            f"{rel_posix}:{line_no}: level10-xdp-parity lint: "
+            "`parse_ipv6` must invoke `parse_ipv6_frag(..., &mut seen_fragment)` for extension header 44"
+        )
+    if _IPV6_UNCONDITIONAL_FRAG_DROP_RE.search(code):
+        errors.append(
+            f"{rel_posix}:{line_no}: level10-xdp-parity lint: "
+            "`parse_ipv6` must not unconditionally drop `next_hdr == 44` instead of calling `parse_ipv6_frag`"
+        )
+
+
+def _verify_level10_04_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.4 XDP parity, RFC 791 IPv4 `MF=1` alignment, and `parse_ipv6` fragment parity."""
+    has_h2 = bool(_H2_HEADING_RE.search(text))
+    if "ICMP_MIN_HLEN = 8" not in text and "ICMP_MIN_HLEN: usize = 8" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `ICMP_MIN_HLEN = 8` parity"
+        )
+    if "seen_fragment" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `seen_fragment` duplicate-fragment guard"
+        )
+    if "is_more_fragments" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `is_more_fragments` UDP length guard"
+        )
+    for stale, label in (
+        ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
+        ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
+        ("l4.len() >= 4", "stale `l4.len() >= 4` ICMP check"),
+    ):
+        if stale in text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-parity lint: contains {label} (expected 8 bytes)"
+            )
+    found_parse_l2_l3 = False
+    found_parse_ipv6 = False
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "fn parse_l2_l3(" in code:
+            found_parse_l2_l3 = True
+            has_mf_align = (
+                bool(re.search(r"\brem\s*%\s*8\s*!=\s*0\b", code))
+                or "rem.is_multiple_of(8)" in code
+            )
+            if not has_mf_align:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: "
+                    "`parse_l2_l3` is missing RFC 791 IPv4 `MF=1` 8-byte payload alignment check (`rem % 8 != 0`)"
+                )
+        if "fn parse_ipv6(" in code:
+            found_parse_ipv6 = True
+            verify_level10_04_parse_ipv6_parity(code, rel_posix, block.line_no, errors)
+    if has_h2 and not found_parse_l2_l3:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: Lesson 10.4 is missing required `fn parse_l2_l3(` snippet"
+        )
+    if ("## ملحق:" in text or "parse_ipv6" in text) and not found_parse_ipv6:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: Lesson 10.4 is missing required `fn parse_ipv6(` snippet"
+        )
 
 
 def verify_level10_01_unsafe_count(
@@ -65,6 +169,7 @@ def verify_level10_01_unsafe_count(
 ) -> None:
     """Enforce accurate `stack-buf-primitives` `unsafe` block count (5 blocks, never stale 1) in Lesson 10.1."""
     has_headings = bool(re.search(r"^#+\s+", text, re.M))
+    require_five_count = "stack-buf-primitives" in text or "## ملحق:" in text
     found_five_count = False
     for line_no, raw in strip_fenced_blocks_for_links(text):
         if _STALE_SINGLE_UNSAFE_RE.search(raw):
@@ -75,7 +180,7 @@ def verify_level10_01_unsafe_count(
             )
         if "stack-buf-primitives" in raw and _EXACT_FIVE_UNSAFE_RE.search(raw):
             found_five_count = True
-    if has_headings and "stack-buf-primitives" in text and not found_five_count:
+    if has_headings and require_five_count and not found_five_count:
         errors.append(
             f"{rel_posix}:1: level10-01-unsafe-count lint: "
             "Lesson 10.1 must document the 5 `unsafe` blocks in `stack-buf-primitives` accurately"
@@ -146,8 +251,16 @@ def verify_level10_02b_real_hal_mocks(
                 )
 
     if sec3c_start is not None:
+        sec3c_end = next(
+            (
+                ln
+                for ln, raw in prose_lines
+                if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")
+            ),
+            sec3_end,
+        )
         for block in rust_blocks:
-            if not (sec3c_start < block.line_no < sec3_end):
+            if not (sec3c_start < block.line_no < sec3c_end):
                 continue
             code = strip_line_comments(block.body)
             if "fn run_case(" in code:

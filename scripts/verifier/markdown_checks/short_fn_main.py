@@ -341,14 +341,29 @@ def _is_substantive_prose_line(raw_line: str) -> bool:
     return True
 
 
+_DETAILS_OPEN_TAG_RE = re.compile(r"<details\b([^>]*)>", re.I)
+_DETAILS_OPEN_ATTR_RE = re.compile(
+    r"(?:^|\s)open(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))?(?=\s|$)",
+    re.I,
+)
+_DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.I)
+
+
 def _compute_details_line_flags(lines: Sequence[str]) -> Dict[int, bool]:
-    """Return 1-indexed map of whether each line lies inside a `<details>...</details>` block."""
-    depth = 0
+    """Return 1-indexed map of whether each line lies inside a collapsed `<details>...</details>` block.
+
+    Open `<details open>` (case-insensitive `open`, `open=""`, `open="open"`) blocks are visible
+    to the reader and map to `False`, while plain `<details>` blocks (or nested plain `<details>`
+    inside `<details open>`) map to `True`.
+    """
+    stack: List[bool] = []
     flags: Dict[int, bool] = {}
     for idx, line in enumerate(lines, start=1):
-        if "<details" in line:
-            depth += 1
-        flags[idx] = depth > 0
-        if "</details>" in line and depth > 0:
-            depth -= 1
+        for m in _DETAILS_OPEN_TAG_RE.finditer(line):
+            is_open = bool(_DETAILS_OPEN_ATTR_RE.search(m.group(1)))
+            stack.append(not is_open)
+        flags[idx] = any(stack)
+        for _ in _DETAILS_CLOSE_TAG_RE.finditer(line):
+            if stack:
+                stack.pop()
     return flags

@@ -10,7 +10,7 @@ import sys
 import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CodeBlock, REQUIRED_WORKSPACE_EDITION, RUSTC_EMITTED_ERROR_CODE_RE,
+    CodeBlock, REQUIRED_WORKSPACE_EDITION, RUNTIME_MARKER_RE, RUSTC_EMITTED_ERROR_CODE_RE,
     _mask_rust_strings_and_comments, extract_block_expected_error_codes, first_diagnostic_line,
     has_uncoded_compile_fail_marker, should_skip_block,
 )
@@ -49,7 +49,8 @@ def classify_external_rust_block(
     if should_skip_block(block) is None:
         return None
 
-    is_compile_fail = "compile_fail" in tokens or "// ❌" in block.body
+    is_runtime_marker = bool(RUNTIME_MARKER_RE.search(block.body)) or ("runtime_fail" in tokens)
+    is_compile_fail = "compile_fail" in tokens or ("// ❌" in block.body and not is_runtime_marker)
     if is_compile_fail and "ignore" in tokens:
         return None
 

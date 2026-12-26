@@ -16,28 +16,38 @@ from .exercise_structural_and import (
 )
 
 
-def _collect_ex10_external_xdp_tests(xdp_path: pathlib.Path) -> str:
-    """Collect masked Rust source from external XDP integration tests under `tests/xdp*.rs` and `tests/xdp_cases/`."""
+def _collect_ex10_external_xdp_tests(xdp_path: pathlib.Path) -> Tuple[str, str]:
+    """Collect masked Rust source from external XDP integration tests, keeping helper files
+    (`tests/xdp_*.rs`) separate from case files (`tests/xdp_cases/*.rs`).
+
+    Returns `(all_ext_masked, cases_masked)`.
+    """
     ex10_tests_dir = xdp_path.parent.parent / "tests"
     if not ex10_tests_dir.is_dir():
-        return ""
-    ext_files: List[pathlib.Path] = []
+        return "", ""
+    helper_files: List[pathlib.Path] = []
+    case_files: List[pathlib.Path] = []
     for rs_file in snapshot_iter_rs_files(ex10_tests_dir):
         if not rs_file.is_file():
             continue
         rel_parts = rs_file.relative_to(ex10_tests_dir).parts
-        if (
-            (len(rel_parts) == 1 and rel_parts[0].startswith("xdp_") and rel_parts[0].endswith(".rs"))
-            or (len(rel_parts) >= 2 and rel_parts[0] == "xdp_cases")
-        ):
-            ext_files.append(rs_file)
-    if not ext_files:
-        return ""
-    masked_chunks: List[str] = []
-    for rs_file in sorted(ext_files):
-        raw = snapshot_read_text(rs_file)
-        masked_chunks.append(lex_rust2024_via_audit(raw).masked_code)
-    return "\n".join(masked_chunks)
+        if len(rel_parts) == 1 and rel_parts[0].startswith("xdp_") and rel_parts[0].endswith(".rs"):
+            helper_files.append(rs_file)
+        elif len(rel_parts) >= 2 and rel_parts[0] == "xdp_cases":
+            case_files.append(rs_file)
+    if not helper_files and not case_files:
+        return "", ""
+    helper_chunks = [
+        lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+        for rs_file in sorted(helper_files)
+    ]
+    case_chunks = [
+        lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+        for rs_file in sorted(case_files)
+    ]
+    all_masked = "\n".join(helper_chunks + case_chunks)
+    cases_masked = "\n".join(case_chunks)
+    return all_masked, cases_masked
 
 
 def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
@@ -64,8 +74,11 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
     if "#[cfg(test)]" in xdp_masked:
         test_corpus = xdp_masked
         xdp_test = _extract_cfg_test_for_ex10(xdp_raw, xdp_masked)
+        test_target = "exercises/ex-10-nostd-mmio/src/xdp.rs"
+        test_scope = "inside `#[cfg(test)]` in `xdp.rs`"
+        test_loc = "in `xdp.rs`"
     else:
-        ext_masked = _collect_ex10_external_xdp_tests(xdp_path)
+        ext_masked, cases_masked = _collect_ex10_external_xdp_tests(xdp_path)
         if not ext_masked or "#[test]" not in ext_masked:
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing `#[cfg(test)]` "
@@ -73,21 +86,24 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             )
             return
         test_corpus = ext_masked
-        xdp_test = ext_masked
+        xdp_test = cases_masked
+        test_target = "exercises/ex-10-nostd-mmio/tests/xdp_cases/"
+        test_scope = "in `tests/xdp_cases/`"
+        test_loc = "in `tests/xdp_cases/`"
     if not re.search(r"ARP_MIN_HLEN\s*-\s*1", test_corpus):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "truncated ARP (`ARP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"truncated ARP (`ARP_MIN_HLEN - 1`) test coverage {test_loc}"
         )
     if not re.search(r"\bTCP_MIN_HLEN\s*-\s*1\b", test_corpus):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "truncated TCP (`TCP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"truncated TCP (`TCP_MIN_HLEN - 1`) test coverage {test_loc}"
         )
     if not re.search(r"\bUDP_MIN_HLEN\s*-\s*1\b", test_corpus):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "truncated UDP (`UDP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"truncated UDP (`UDP_MIN_HLEN - 1`) test coverage {test_loc}"
         )
     if not re.search(
         r"443\b[^;]{0,60};[^;]{0,200}0x2000(?:u16)?[^;]{0,80};[^;]{0,200}XdpAction\s*::\s*Drop",
@@ -95,8 +111,8 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         re.DOTALL,
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 791 unaligned IPv4 initial-fragment (`0x2000` -> `Drop`) test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 791 unaligned IPv4 initial-fragment (`0x2000` -> `Drop`) test coverage {test_loc}"
         )
     if not re.search(
         r"IPPROTO_FRAGMENT\b[^;]{0,240};[^;]{0,240}443\b[^;]{0,200};[^;]{0,200}XdpAction\s*::\s*Drop",
@@ -104,16 +120,16 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         re.DOTALL,
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 8200 §4.5 unaligned IPv6 initial-fragment (`IPPROTO_FRAGMENT` -> `Drop`) "
-            "test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 8200 §4.5 unaligned IPv6 initial-fragment (`IPPROTO_FRAGMENT` -> `Drop`) "
+            f"test coverage {test_loc}"
         )
     if not re.search(r"\bIPPROTO_ROUTING\b", test_corpus) or not re.search(
         r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b", test_corpus
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 5095 RH0 (`routing_type == 0, segments_left > 0`) test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 5095 RH0 (`routing_type == 0, segments_left > 0`) test coverage {test_loc}"
         )
     if not re.search(
         r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*[1-9]\d*\b[^;]*;"
@@ -122,9 +138,9 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         re.DOTALL,
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 8200 §4.4 active non-RH0 routing header (`routing_type > 0, segments_left > 0` -> `Drop`) "
-            "test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 8200 §4.4 active non-RH0 routing header (`routing_type > 0, segments_left > 0` -> `Drop`) "
+            f"test coverage {test_loc}"
         )
     if not re.search(
         r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*0\b[^;]*;"
@@ -133,26 +149,26 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         re.DOTALL,
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 8200 §4.4 inactive non-RH0 routing header (`routing_type > 0, segments_left == 0` -> `Pass`) "
-            "test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 8200 §4.4 inactive non-RH0 routing header (`routing_type > 0, segments_left == 0` -> `Pass`) "
+            f"test coverage {test_loc}"
         )
     if not re.search(
         r"\(\s*IPPROTO_DSTOPTS\s*,[^)]*\)\s*,\s*\(\s*IPPROTO_HOPOPTS\b",
         test_corpus,
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-            "RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage in `xdp.rs`"
+            f"{test_target}: ex10-parity lint: missing "
+            f"RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage {test_loc}"
         )
     if not (
         re.search(r"\+\s*12\s*\]\s*=\s*[^;\n]*<<\s*4", xdp_test)
         and "XdpAction::Drop" in xdp_test
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+            f"{test_target}: ex10-parity lint: missing "
             "RFC 9293 §3.1 TCP `data_offset` (`byte[+12] = doff << 4` -> `Drop`) "
-            "test coverage inside `#[cfg(test)]` in `xdp.rs`"
+            f"test coverage {test_scope}"
         )
     if not (
         re.search(
@@ -163,9 +179,9 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         and "XdpAction::Drop" in xdp_test
     ):
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+            f"{test_target}: ex10-parity lint: missing "
             "RFC 768 UDP `udp_len` (`[+4..+6].copy_from_slice(...)` -> `Drop`) "
-            "test coverage inside `#[cfg(test)]` in `xdp.rs`"
+            f"test coverage {test_scope}"
         )
 
 

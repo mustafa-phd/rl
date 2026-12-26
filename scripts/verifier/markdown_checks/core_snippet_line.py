@@ -33,7 +33,8 @@ def verify_core_snippet_line_cap(
 ) -> None:
     """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, and challenge
     Rust blocks across Levels 1-12 (exempting `## ملحق:` / `## قسم متقدم يمكن تخطيه:`
-    appendices and `<details>` solution blocks)."""
+    appendices and collapsed `<details>` solution blocks; visible `<details open>` blocks
+    obey the cap)."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -294,10 +295,15 @@ def verify_rebuilt_level_guardrails(
                             classify_external_rust_block,
                         )
 
+                        opening_externs = (
+                            set(LEVEL10_HOST_EXTERNAL_CRATES)
+                            | set(_OPTIONAL_NON_WORKSPACE_CRATES)
+                        )
+                        if level_dir != "level-10-os-nostd-and-ebpf":
+                            opening_externs.discard("aya_ebpf")
                         ext_crate_type = classify_external_rust_block(
                             first_block,
-                            available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
-                            | set(_OPTIONAL_NON_WORKSPACE_CRATES),
+                            available_externs=opening_externs,
                         )
                         if ext_crate_type is None:
                             errors.append(
