@@ -1,13 +1,12 @@
 use std::error::Error;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use secret_primitives::SecretKeyBytes;
 use zeroize::ZeroizeOnDrop;
 
 use crate::keyed::blinder::KeyDomain;
 use crate::keyed::store::KeyedTtlStore;
-use crate::{FutureDeadline, OverflowPolicy, TtlEntry};
+use crate::{ClockError, FutureDeadline, OverflowPolicy, TtlEntry};
 
 /// السقف الافتراضي لعدد الجلسات النشطة في [`BlindedSessionRegistry`].
 pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
@@ -49,13 +48,17 @@ impl fmt::Display for SessionRegistryError {
 
 impl Error for SessionRegistryError {}
 
+impl From<ClockError> for SessionRegistryError {
+    #[inline]
+    fn from(_: ClockError) -> Self {
+        Self::ClockUnavailable
+    }
+}
+
 /// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني ويفشل مغلقًا عند خطأ ساعة النظام.
 #[inline]
 pub fn current_unix_timestamp() -> Result<u64, SessionRegistryError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| SessionRegistryError::ClockUnavailable)
+    crate::current_unix_secs().map_err(Into::into)
 }
 
 /// سجل جلسات مُعمّى عام ومحدود السعة (`BlindedSessionRegistry<D, C>`) فوق [`KeyedTtlStore<D, C>`].
@@ -409,5 +412,17 @@ mod tests {
         assert!(!issuer.revoke_session("tok-2"));
         assert_eq!(issuer.verify_claims_at("tok-2", 1_010), None);
         assert!(format!("{issuer:?}").contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn clock_errors_map_fail_closed_to_session_registry_error() {
+        assert_eq!(
+            SessionRegistryError::from(ClockError::BeforeUnixEpoch),
+            SessionRegistryError::ClockUnavailable
+        );
+        assert_eq!(
+            SessionRegistryError::from(ClockError::Unavailable),
+            SessionRegistryError::ClockUnavailable
+        );
     }
 }

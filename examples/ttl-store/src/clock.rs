@@ -1,0 +1,215 @@
+//! بدائية ساعة جدارية مشتركة بفشل مغلق (`Fail-Closed Wall Clock`) لعمليات المصادقة والجلسات.
+//!
+//! توحّد هذه الوحدة قراءة الطابع الزمني بتوقيت Unix بالثواني عبر مساحة العمل دون أي `panic!`
+//! ودون السقوط الصامت إلى `0` عند تراجع ساعة النظام قبل حقبة Unix (`1970-01-01T00:00:00Z`)،
+//! كما توفّر سمة [`Clock`] القابلة للاختبار مع تنفيذات حتمية ([`FixedClock`] و[`FailingClock`]).
+
+use std::error::Error;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// خطأ قراءة الساعة الجدارية بفشل مغلق (لا يسقط أبدًا إلى `0` ولا يسبب `panic!`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClockError {
+    /// ساعة النظام الجدارية تسبق حقبة Unix (`1970-01-01T00:00:00Z`).
+    BeforeUnixEpoch,
+    /// تعذّر الحصول على وقت الساعة الجدارية من مصدر الوقت.
+    Unavailable,
+}
+
+impl fmt::Display for ClockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BeforeUnixEpoch => f.write_str("system wall clock is before the Unix epoch"),
+            Self::Unavailable => f.write_str("system wall clock is unavailable"),
+        }
+    }
+}
+
+impl Error for ClockError {}
+
+/// سمة مصدر وقت جداري آمن للتزامن (`Send + Sync`) وقابل للاختبار بفشل مغلق.
+pub trait Clock: Send + Sync {
+    /// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني أو [`ClockError`] عند تعذّر قراءة الساعة.
+    fn now_unix_secs(&self) -> Result<u64, ClockError>;
+}
+
+impl<C: Clock + ?Sized> Clock for &C {
+    #[inline]
+    fn now_unix_secs(&self) -> Result<u64, ClockError> {
+        (**self).now_unix_secs()
+    }
+}
+
+/// يحوّل طابع [`SystemTime`] إلى ثوانٍ منذ `UNIX_EPOCH` بفشل مغلق ([`ClockError::BeforeUnixEpoch`])
+/// إذا كان الوقت يسبق عام 1970 دون `panic!` ودون السقوط إلى `0`.
+#[inline]
+pub fn system_time_to_unix_secs(now: SystemTime) -> Result<u64, ClockError> {
+    now.duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(|_| ClockError::BeforeUnixEpoch)
+}
+
+/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني اعتمادًا على ساعة النظام الحقيقية
+/// ([`SystemTime::now()`]) ويفشل مغلقًا بإرجاع [`ClockError`] إذا سبقت الساعة حقبة Unix.
+#[inline]
+pub fn current_unix_secs() -> Result<u64, ClockError> {
+    SystemClock.now_unix_secs()
+}
+
+/// ساعة النظام الجدارية الحقيقية المعتمدة على [`SystemTime::now()`] بفشل مغلق.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    #[inline]
+    fn now_unix_secs(&self) -> Result<u64, ClockError> {
+        system_time_to_unix_secs(SystemTime::now())
+    }
+}
+
+/// ساعة حتمية قابلة للضبط والتقديم للاختبارات القابلة لإعادة الإنتاج دون الاعتماد على ساعة النظام.
+#[derive(Debug)]
+pub struct FixedClock {
+    now_unix: AtomicU64,
+}
+
+impl FixedClock {
+    /// ينشئ ساعة حتمية مضبوطة على الطابع الزمني `now_unix` بالثواني.
+    #[inline]
+    pub const fn new(now_unix: u64) -> Self {
+        Self {
+            now_unix: AtomicU64::new(now_unix),
+        }
+    }
+
+    /// يعيد القيمة الحالية المضبوطة في الساعة بالثواني.
+    #[inline]
+    pub fn now(&self) -> u64 {
+        self.now_unix.load(Ordering::Relaxed)
+    }
+
+    /// يضبط الساعة الحتمية على طابع زمني جديد `now_unix` بالثواني.
+    #[inline]
+    pub fn set(&self, now_unix: u64) {
+        self.now_unix.store(now_unix, Ordering::Relaxed);
+    }
+
+    /// يقدّم الساعة الحتمية بمقدار `delta_secs` ثانية بحساب مُشبَع (`saturating_add`)
+    /// ويعيد القيمة الجديدة.
+    pub fn advance(&self, delta_secs: u64) -> u64 {
+        let mut updated = 0;
+        let _ = self
+            .now_unix
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                updated = current.saturating_add(delta_secs);
+                Some(updated)
+            });
+        updated
+    }
+}
+
+impl Clock for FixedClock {
+    #[inline]
+    fn now_unix_secs(&self) -> Result<u64, ClockError> {
+        Ok(self.now())
+    }
+}
+
+/// ساعة اختبارية تفشل مغلقًا دائمًا بإرجاع [`ClockError`] محدَّد للتحقق من مسارات أخطاء الساعة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailingClock {
+    error: ClockError,
+}
+
+impl FailingClock {
+    /// ينشئ ساعة تفشل دائمًا بالخطأ `error`.
+    #[inline]
+    pub const fn new(error: ClockError) -> Self {
+        Self { error }
+    }
+
+    /// ينشئ ساعة تفشل دائمًا بخطأ [`ClockError::BeforeUnixEpoch`].
+    #[inline]
+    pub const fn before_unix_epoch() -> Self {
+        Self::new(ClockError::BeforeUnixEpoch)
+    }
+
+    /// ينشئ ساعة تفشل دائمًا بخطأ [`ClockError::Unavailable`].
+    #[inline]
+    pub const fn unavailable() -> Self {
+        Self::new(ClockError::Unavailable)
+    }
+}
+
+impl Clock for FailingClock {
+    #[inline]
+    fn now_unix_secs(&self) -> Result<u64, ClockError> {
+        Err(self.error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn system_time_to_unix_secs_handles_epoch_post_epoch_and_pre_epoch() {
+        assert_eq!(system_time_to_unix_secs(UNIX_EPOCH), Ok(0));
+
+        let post_epoch = UNIX_EPOCH + Duration::from_secs(1_700_000_123);
+        assert_eq!(system_time_to_unix_secs(post_epoch), Ok(1_700_000_123));
+
+        if let Some(pre_epoch) = UNIX_EPOCH.checked_sub(Duration::from_secs(1)) {
+            assert_eq!(
+                system_time_to_unix_secs(pre_epoch),
+                Err(ClockError::BeforeUnixEpoch)
+            );
+        }
+    }
+
+    #[test]
+    fn current_unix_secs_and_system_clock_return_positive_timestamp() {
+        let now = current_unix_secs().expect("system wall clock must be available");
+        assert!(now > 0);
+        let sys_now = SystemClock
+            .now_unix_secs()
+            .expect("SystemClock must return current timestamp");
+        assert!(sys_now >= now);
+    }
+
+    #[test]
+    fn fixed_clock_sets_advances_and_saturates_without_wrapping() {
+        let clock = FixedClock::new(1_000);
+        assert_eq!(clock.now_unix_secs(), Ok(1_000));
+
+        clock.set(2_500);
+        assert_eq!(clock.now_unix_secs(), Ok(2_500));
+
+        assert_eq!(clock.advance(60), 2_560);
+        assert_eq!(clock.now(), 2_560);
+
+        clock.set(u64::MAX - 5);
+        assert_eq!(clock.advance(10), u64::MAX);
+        assert_eq!(clock.now_unix_secs(), Ok(u64::MAX));
+    }
+
+    #[test]
+    fn failing_clock_returns_configured_error_and_displays_message() {
+        let pre = FailingClock::before_unix_epoch();
+        assert_eq!(pre.now_unix_secs(), Err(ClockError::BeforeUnixEpoch));
+        assert!(
+            ClockError::BeforeUnixEpoch
+                .to_string()
+                .contains("Unix epoch")
+        );
+
+        let unavailable = FailingClock::unavailable();
+        assert_eq!(unavailable.now_unix_secs(), Err(ClockError::Unavailable));
+        assert!(ClockError::Unavailable.to_string().contains("unavailable"));
+    }
+}

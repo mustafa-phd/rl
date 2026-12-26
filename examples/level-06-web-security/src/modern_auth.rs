@@ -56,17 +56,13 @@ pub mod remember_me;
 pub mod totp;
 pub mod webauthn;
 
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني أو `None` عند خطأ ساعة النظام (ما قبل 1970)
 /// لفرض الفشل المغلق في الدوال المختصرة غير المزوَّدة بـ `now_unix`.
 #[inline]
 pub(crate) fn current_unix_secs() -> Option<u64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs())
+    ttl_store::current_unix_secs().ok()
 }
 
 pub use oauth_mixup::{

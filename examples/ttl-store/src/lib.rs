@@ -10,7 +10,10 @@
 //! - `RevocationList` (`level-05-web-db::auth`)
 //! - `LoginRateLimiter` (`level-06-web-security::auth`)
 //! - `WebhookNonceState` (`level-06-web-security::protocol`)
+//! - ساعة جدارية مشتركة بفشل مغلق ([`Clock`]، [`ClockError`]، [`current_unix_secs`]) لعمليات
+//!   المصادقة والجلسات عبر `ttl-store` و`level-05-web-db` و`level-06-web-security`.
 
+mod clock;
 mod entry;
 mod eviction;
 #[cfg(feature = "keyed")]
@@ -18,6 +21,10 @@ pub mod keyed;
 mod store;
 mod store_ops;
 
+pub use crate::clock::{
+    Clock, ClockError, FailingClock, FixedClock, SystemClock, current_unix_secs,
+    system_time_to_unix_secs,
+};
 pub use crate::entry::{
     FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry, VacantTtlEntryRef,
 };
