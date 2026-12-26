@@ -2,6 +2,7 @@
 
 use authority_primitives::{HostHeader, ValidatedAuthority};
 use thiserror::Error;
+use token_primitives::hex_digit_value;
 
 /// أخطاء تأطير HTTP وتهريب الطلبات (`RFC 9112` / `RFC 9113`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -30,38 +31,41 @@ pub(super) fn is_valid_http_token_byte(b: u8) -> bool {
     )
 }
 
-/// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام لصدّ هجمات تهريب الطلبات:
+/// يستخرج السطر التالي المنتهي بـ `\r\n` من `raw_head` في مسحة بايتية واحدة، مع رفض فوري
+/// لبايتات NUL (`\0`) و`\n` العاري و`\r` العاري وغياب `\r\n`.
+fn next_crlf_line<'a>(raw_head: &'a str, pos: &mut usize) -> Result<&'a str, SmugglingError> {
+    let bytes = raw_head.as_bytes();
+    let start = *pos;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\0' | b'\n' => return Err(SmugglingError::HttpSmugglingRejected),
+            b'\r' => {
+                if bytes.get(i + 1) != Some(&b'\n') {
+                    return Err(SmugglingError::HttpSmugglingRejected);
+                }
+                *pos = i + 2;
+                return Ok(&raw_head[start..i]);
+            }
+            _ => i += 1,
+        }
+    }
+    Err(SmugglingError::HttpSmugglingRejected)
+}
+
+/// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام في مسحة واحدة لصدّ هجمات تهريب الطلبات:
 /// - يرفض `CL.TE` / `TE.CL` (وجود `Content-Length` و `Transfer-Encoding` معًا).
 /// - يرفض `TE.TE` (تكرار `Transfer-Encoding`، أو قيم مموّهة مثل `xchunked` أو `chunked, identity`،
 ///   أو مسافة قبل النقطتين `Transfer-Encoding : chunked`).
 /// - يرفض تكرار `Content-Length` أو قيمها غير الرقمية (`+5`, `-1`, `5, 5`).
-/// - يرفض أسطر الاستمرار المهملة (`obs-fold`) والـ LF العاري بلا `\r\n`.
+/// - يرفض أسطر الاستمرار المهملة (`obs-fold`) والـ LF/CR العاري وبايتات NUL و`\r\n\r\n` المدمج.
 pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingError> {
-    if raw_head.is_empty() || raw_head.contains('\0') {
+    if raw_head.len() < 4 {
         return Err(SmugglingError::HttpSmugglingRejected);
     }
 
-    // رفض أي \n بلا \r سابقة أو \r بلا \n لاحقة (Bare LF / CR smuggling)
-    let bytes = raw_head.as_bytes();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\n' && (idx == 0 || bytes[idx - 1] != b'\r') {
-            return Err(SmugglingError::HttpSmugglingRejected);
-        }
-        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
-            return Err(SmugglingError::HttpSmugglingRejected);
-        }
-    }
-
-    // RFC 9112 §2.1: يجب أن تنتهي كتلة الترويسات بفاصل `\r\n\r\n` صريح دون كتل مدمجة لاحقة
-    let Some(header_block) = raw_head.strip_suffix("\r\n\r\n") else {
-        return Err(SmugglingError::HttpSmugglingRejected);
-    };
-    if header_block.contains("\r\n\r\n") {
-        return Err(SmugglingError::HttpSmugglingRejected);
-    }
-
-    let mut lines = header_block.split("\r\n");
-    let request_line = lines.next().ok_or(SmugglingError::HttpSmugglingRejected)?;
+    let mut pos = 0usize;
+    let request_line = next_crlf_line(raw_head, &mut pos)?;
     let mut parts = request_line.split(' ');
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
@@ -80,9 +84,14 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
     let mut transfer_encoding_seen = false;
     let mut host_count: usize = 0;
 
-    for line in lines {
+    loop {
+        let line = next_crlf_line(raw_head, &mut pos)?;
         if line.is_empty() {
-            return Err(SmugglingError::HttpSmugglingRejected);
+            // RFC 9112 §2.1: يجب أن ينهي فاصل `\r\n\r\n` كتلة الترويسات دون أي بايتات لاحقة مدمجة
+            if pos != raw_head.len() {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            break;
         }
         // RFC 9112 §5.2: رفض obs-fold (سطر يبدأ بمسافة أو Tab)
         if line.starts_with(' ') || line.starts_with('\t') {
@@ -254,32 +263,53 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
             return None;
         }
 
-        let Some(crlf_rel) = self.remaining.windows(2).position(|w| w == b"\r\n") else {
-            self.done = true;
-            return Some(Err(SmugglingError::MalformedChunkedBody));
-        };
-        let size_line = &self.remaining[..crlf_rel];
+        const MAX_HEX_DIGITS: usize = (usize::BITS as usize) / 4;
 
-        // رفض امتدادات القطع `;` أو المسافات أو السطر الفارغ أو الأسطر المفرطة الطول
-        let max_hex_digits = (usize::BITS as usize) / 4;
-        if size_line.is_empty()
-            || size_line.len() > max_hex_digits
-            || size_line.contains(&b';')
-            || !size_line.iter().all(u8::is_ascii_hexdigit)
-        {
+        // فك ترويسة حجم القطعة في مسحة واحدة محدودة بسقف MAX_HEX_DIGITS + 2 بايت (18 بايت على 64-bit)
+        // مع رفض فوري لامتدادات القطع `;` والبايتات غير الست عشرية والفيضان وغياب `\r\n` دون مسح بقية الجسم.
+        let rem = self.remaining;
+        let mut chunk_size: usize = 0;
+        let mut digits: usize = 0;
+        let mut idx: usize = 0;
+        let mut saw_crlf = false;
+
+        while idx < rem.len() && digits <= MAX_HEX_DIGITS {
+            let b = rem[idx];
+            if b == b'\r' {
+                if digits == 0 || rem.get(idx + 1) != Some(&b'\n') {
+                    self.done = true;
+                    return Some(Err(SmugglingError::MalformedChunkedBody));
+                }
+                idx += 2;
+                saw_crlf = true;
+                break;
+            }
+            if digits == MAX_HEX_DIGITS {
+                self.done = true;
+                return Some(Err(SmugglingError::MalformedChunkedBody));
+            }
+            let Some(digit) = hex_digit_value(b) else {
+                self.done = true;
+                return Some(Err(SmugglingError::MalformedChunkedBody));
+            };
+            let Some(next_size) = chunk_size
+                .checked_mul(16)
+                .and_then(|v| v.checked_add(usize::from(digit)))
+            else {
+                self.done = true;
+                return Some(Err(SmugglingError::MalformedChunkedBody));
+            };
+            chunk_size = next_size;
+            digits += 1;
+            idx += 1;
+        }
+
+        if !saw_crlf {
             self.done = true;
             return Some(Err(SmugglingError::MalformedChunkedBody));
         }
-        let Ok(size_str) = std::str::from_utf8(size_line) else {
-            self.done = true;
-            return Some(Err(SmugglingError::MalformedChunkedBody));
-        };
-        let Ok(chunk_size) = usize::from_str_radix(size_str, 16) else {
-            self.done = true;
-            return Some(Err(SmugglingError::MalformedChunkedBody));
-        };
 
-        let after_size = &self.remaining[crlf_rel + 2..];
+        let after_size = &rem[idx..];
         if chunk_size == 0 {
             self.done = true;
             // يجب أن ينتهي الجسم بـ `\r\n` ولا يتبقى أي بايت مهرَّب بعده
@@ -539,4 +569,88 @@ pub fn validate_h2_downgrade_headers(
     }
 
     validate_h2_downgrade_completeness(&state, actual_body_len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_body_iter_rejects_oversized_crlf_less_and_edge_headers() {
+        let limits = ChunkedDecodeLimits::default();
+
+        // 4 MiB CRLF-less bodies (all-hex and non-hex) reject immediately on first next().
+        let hex_flood = vec![b'a'; 4 * 1024 * 1024];
+        let mut iter_hex = ChunkedBodyIter::new(&hex_flood, limits);
+        assert_eq!(
+            iter_hex.next(),
+            Some(Err(SmugglingError::MalformedChunkedBody))
+        );
+        assert_eq!(iter_hex.next(), None);
+
+        let non_hex_flood = vec![b'x'; 4 * 1024 * 1024];
+        let mut iter_non_hex = ChunkedBodyIter::new(&non_hex_flood, limits);
+        assert_eq!(
+            iter_non_hex.next(),
+            Some(Err(SmugglingError::MalformedChunkedBody))
+        );
+        assert_eq!(iter_non_hex.next(), None);
+
+        // usize::MAX hex, 17-digit hex overflow, extensions, bare LF/CR, empty/truncated headers.
+        let max_hex = format!("{:x}\r\n", usize::MAX);
+        let overflow_hex = format!("1{:0width$}\r\n", 0, width = (usize::BITS as usize) / 4);
+        for bad in [
+            max_hex.as_bytes(),
+            overflow_hex.as_bytes(),
+            b"5;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5\rhello\r\n0\r\n\r\n".as_slice(),
+            b"\r\n0\r\n\r\n".as_slice(),
+            b"5".as_slice(),
+            b"5\r".as_slice(),
+            b"".as_slice(),
+        ] {
+            let mut iter = ChunkedBodyIter::new(bad, limits);
+            assert_eq!(
+                iter.next(),
+                Some(Err(SmugglingError::MalformedChunkedBody)),
+                "expected MalformedChunkedBody for {bad:?}"
+            );
+            assert_eq!(iter.next(), None);
+        }
+    }
+
+    #[test]
+    fn parse_http1_framing_single_pass_rejects_smuggling_edge_cases() {
+        assert_eq!(
+            parse_http1_framing(
+                "POST /api HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 5\r\n\r\n"
+            ),
+            Ok(Http1Framing::ContentLength(5))
+        );
+        assert_eq!(
+            parse_http1_framing("GET /legacy HTTP/1.0\r\n\r\n"),
+            Ok(Http1Framing::NoBody)
+        );
+
+        for bad in [
+            "",
+            "\r\n\r\n",
+            "GET / HTTP/1.1\nHost: example.com\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\n\r\n",
+            "GET / HTTP/1.1\rHost: example.com\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\r\n",
+            "GET /\0 HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\0\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nGET /admin HTTP/1.1\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n\r\n",
+            "GET / HTTP/1.1\r\n\r\nHost: example.com\r\n\r\n",
+        ] {
+            assert_eq!(
+                parse_http1_framing(bad),
+                Err(SmugglingError::HttpSmugglingRejected),
+                "expected HttpSmugglingRejected for {bad:?}"
+            );
+        }
+    }
 }

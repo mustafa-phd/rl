@@ -1,40 +1,198 @@
-//! بدائيات فك ترميز `%XX` الصارم وفحص أحرف التحكم والشرطة المائلة العكسية المشتركة بين `redirect` و`cache`.
+//! بدائيات فك ترميز `%XX` الصارم أحادية المسحة ومُعيدة الاستخدام للمخازن دون تخصيص كومة،
+//! مشتركة بين `redirect` و`cache`.
 
-use std::borrow::Cow;
 use token_primitives::hex_digit_value;
 
 pub(super) const MAX_PERCENT_DECODE_LAYERS: usize = 4;
 
-/// فك ترميز `%XX` صارم لجولة واحدة: يعيد `None` عند أي تسلسل `%` مشوّه (أقل من خانتين أو غير ست عشري أو UTF-8 غير صالح).
-pub(super) fn strict_percent_decode_once(input: &str) -> Option<(Cow<'_, str>, bool)> {
+/// نتيجة فك ترميز `%XX` أحادي الجولة: إما لم يحتوي المدخل على `%` أو كُتب الناتج داخل المخزن الممرَّر.
+pub(super) enum PercentDecode<'a, 'b> {
+    Unchanged(&'a str),
+    Decoded(&'b str),
+}
+
+/// فك ترميز `%XX` صارم لجولة واحدة داخل شريحة مكدس/مخزن ممرَّر مع فحص البايتات المحظورة
+/// والتحقق من صلاحية `UTF-8` في مسحة واحدة دون أي تخصيص على الكومة.
+///
+/// يعيد `None` عند وجود تسلسل `%` مشوّه أو بايت محظور أو `UTF-8` غير صالح أو سعة غير كافية.
+pub(super) fn decode_percent_into_slice<'a, 'b, F>(
+    input: &'a str,
+    out: &'b mut [u8],
+    mut is_forbidden: F,
+) -> Option<PercentDecode<'a, 'b>>
+where
+    F: FnMut(u8) -> bool,
+{
     let bytes = input.as_bytes();
-    let Some(first_pct) = bytes.iter().position(|&b| b == b'%') else {
-        return Some((Cow::Borrowed(input), false));
+    let mut first_pct = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' {
+            first_pct = Some(idx);
+            break;
+        }
+        if is_forbidden(b) {
+            return None;
+        }
+    }
+    let Some(first_pct) = first_pct else {
+        return Some(PercentDecode::Unchanged(input));
     };
 
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[..first_pct]);
+    if first_pct > out.len() {
+        return None;
+    }
+    out[..first_pct].copy_from_slice(&bytes[..first_pct]);
+    let mut written = first_pct;
     let mut i = first_pct;
 
     while i < bytes.len() {
-        if bytes[i] == b'%' {
+        let dec = if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
                 return None;
             }
             let hi = hex_digit_value(bytes[i + 1])?;
             let lo = hex_digit_value(bytes[i + 2])?;
-            out.push((hi << 4) | lo);
             i += 3;
+            (hi << 4) | lo
         } else {
-            out.push(bytes[i]);
+            let b = bytes[i];
             i += 1;
+            b
+        };
+        if is_forbidden(dec) || written >= out.len() {
+            return None;
+        }
+        out[written] = dec;
+        written += 1;
+    }
+
+    let decoded = std::str::from_utf8(&out[..written]).ok()?;
+    Some(PercentDecode::Decoded(decoded))
+}
+
+/// فك ترميز `%XX` صارم لجولة واحدة بإلحاق الناتج إلى `Vec<u8>` مُعاد الاستخدام (أو ساحة متصلة)
+/// مع فحص البايتات المحظورة والتحقق من `UTF-8`؛ يعيد تقليص المتجه إلى موضعه السابق عند أي خطأ.
+pub(super) fn decode_percent_append_vec<'a, 'b, F>(
+    input: &'a str,
+    out: &'b mut Vec<u8>,
+    mut is_forbidden: F,
+) -> Option<PercentDecode<'a, 'b>>
+where
+    F: FnMut(u8) -> bool,
+{
+    let bytes = input.as_bytes();
+    let mut first_pct = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'%' {
+            first_pct = Some(idx);
+            break;
+        }
+        if is_forbidden(b) {
+            return None;
+        }
+    }
+    let Some(first_pct) = first_pct else {
+        return Some(PercentDecode::Unchanged(input));
+    };
+
+    let start = out.len();
+    out.reserve(bytes.len());
+    out.extend_from_slice(&bytes[..first_pct]);
+    let mut i = first_pct;
+
+    while i < bytes.len() {
+        let dec = if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                out.truncate(start);
+                return None;
+            }
+            let Some(hi) = hex_digit_value(bytes[i + 1]) else {
+                out.truncate(start);
+                return None;
+            };
+            let Some(lo) = hex_digit_value(bytes[i + 2]) else {
+                out.truncate(start);
+                return None;
+            };
+            i += 3;
+            (hi << 4) | lo
+        } else {
+            let b = bytes[i];
+            i += 1;
+            b
+        };
+        if is_forbidden(dec) {
+            out.truncate(start);
+            return None;
+        }
+        out.push(dec);
+    }
+
+    if std::str::from_utf8(&out[start..]).is_err() {
+        out.truncate(start);
+        return None;
+    }
+    let decoded = std::str::from_utf8(&out[start..]).ok()?;
+    Some(PercentDecode::Decoded(decoded))
+}
+
+/// يتحقق تدفقيًا دون أي تخصيص كومة من أن فك ترميز `%XX` أحادي الجولة للمدخل ينتج `UTF-8` صالحًا
+/// وخاليًا من أي بايت يحقق `is_forbidden` (يستخدم مخزن مكدس من 4 بايت فقط للرموز متعددة البايت).
+pub(super) fn validate_percent_decoded_streaming<F>(input: &str, mut is_forbidden: F) -> bool
+where
+    F: FnMut(u8) -> bool,
+{
+    let bytes = input.as_bytes();
+    let mut utf8_buf = [0u8; 4];
+    let mut utf8_len = 0usize;
+    let mut utf8_expected = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let dec = if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return false;
+            }
+            let (Some(hi), Some(lo)) =
+                (hex_digit_value(bytes[i + 1]), hex_digit_value(bytes[i + 2]))
+            else {
+                return false;
+            };
+            i += 3;
+            (hi << 4) | lo
+        } else {
+            let b = bytes[i];
+            i += 1;
+            b
+        };
+
+        if is_forbidden(dec) {
+            return false;
+        }
+
+        if utf8_expected == 0 {
+            if dec >= 0x80 {
+                utf8_expected = match dec {
+                    0xC2..=0xDF => 2,
+                    0xE0..=0xEF => 3,
+                    0xF0..=0xF4 => 4,
+                    _ => return false,
+                };
+                utf8_buf[0] = dec;
+                utf8_len = 1;
+            }
+        } else {
+            utf8_buf[utf8_len] = dec;
+            utf8_len += 1;
+            if utf8_len == utf8_expected {
+                if std::str::from_utf8(&utf8_buf[..utf8_expected]).is_err() {
+                    return false;
+                }
+                utf8_len = 0;
+                utf8_expected = 0;
+            }
         }
     }
 
-    let decoded = String::from_utf8(out).ok()?;
-    Some((Cow::Owned(decoded), true))
-}
-
-pub(super) fn contains_forbidden_control_or_backslash(s: &str) -> bool {
-    s.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f)
+    utf8_expected == 0
 }

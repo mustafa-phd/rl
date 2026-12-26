@@ -24,13 +24,15 @@ use level_06_web_security::modern_auth::{
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
     CacheKeyRequest, CacheVisibility, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy,
-    FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
-    IdempotentReservationGuard, ReservationOutcome, SmugglingError, SsrfError, WebhookError,
-    WebhookVerifier, canonicalize_cache_key, check_graphql_budget, detect_cyclic_fragments,
-    looks_like_legacy_numeric_ipv4, require_field_scope, sanitize_graphql_error,
-    validate_cache_response_headers, validate_chunked_body, validate_chunked_body_with_limits,
-    validate_fragment_graph, validate_graphql_document, validate_graphql_document_with_variables,
+    FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, Http1Framing,
+    IdempotentReservationGuard, RedirectError, ReservationOutcome, SmugglingError, SsrfError,
+    WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
+    detect_cyclic_fragments, looks_like_legacy_numeric_ipv4, parse_http1_framing,
+    require_field_scope, sanitize_graphql_error, validate_cache_response_headers,
+    validate_chunked_body, validate_chunked_body_with_limits, validate_fragment_graph,
+    validate_graphql_document, validate_graphql_document_with_variables,
     validate_h2_downgrade_headers, validate_pinned_webhook_target, validate_safe_redirect,
+    validate_safe_redirect_with_ports,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -136,6 +138,42 @@ fn assert_safe_redirect_unencoded_zero_allocs() {
         AllocDelta::ZERO,
         "validate_safe_redirect allocated on canonical IPv6 match: {ipv6_delta:?}"
     );
+
+    // 1-layer and 4-layer percent-encoded relative and HTTPS targets must perform zero allocations.
+    for encoded_ok in [
+        "/settings/hello%20world",
+        "/settings/%25252561/profile",
+        "https://app.example.com/profile?q=hello%20world",
+        "https://app.example.com/docs/%25252561",
+    ] {
+        let (res, delta) =
+            measure_allocs(|| validate_safe_redirect_with_ports(encoded_ok, &allowed, &[443]));
+        assert_eq!(res, Ok(encoded_ok));
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "validate_safe_redirect_with_ports allocated on encoded target {encoded_ok:?}: {delta:?}"
+        );
+    }
+
+    // Malicious 1-layer, 4-layer, and 5-layer over-encoded targets must reject with zero allocations.
+    for encoded_bad in [
+        "/%5cevil.com",
+        "/%2525255cevil.com",
+        "/%2525252fevil.com",
+        "/settings/%2525252561",
+        "https://app.example.com/docs/%2525255csub",
+        "https://app.example.com/docs/%2525252561",
+    ] {
+        let (res, delta) =
+            measure_allocs(|| validate_safe_redirect_with_ports(encoded_bad, &allowed, &[443]));
+        assert_eq!(res, Err(RedirectError::UnsafeRedirect));
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "validate_safe_redirect_with_ports allocated on rejected target {encoded_bad:?}: {delta:?}"
+        );
+    }
 }
 
 fn assert_canonicalize_cache_key_budget() {
@@ -265,6 +303,68 @@ fn assert_canonicalize_cache_key_budget() {
         flood_delta,
         AllocDelta::ZERO,
         "canonicalize_cache_key HPP flood rejection must perform zero heap allocations: {flood_delta:?}"
+    );
+
+    // Adversarial percent-encoded HPP flood (1,024 pairs within 16 KiB) must reject eagerly with zero allocations.
+    let encoded_hpp_flood = "%61=%31&".repeat(1_024);
+    assert!(encoded_hpp_flood.len() <= 16 * 1024);
+    let req_encoded_hpp = CacheKeyRequest {
+        query: Some(&encoded_hpp_flood),
+        ..req_no_query
+    };
+    let (enc_hpp_res, enc_hpp_delta) =
+        measure_allocs(|| canonicalize_cache_key(&req_encoded_hpp, &policy));
+    assert_eq!(enc_hpp_res, Err(CacheError::CachePolicyViolation));
+    assert_eq!(
+        enc_hpp_delta,
+        AllocDelta::ZERO,
+        "canonicalize_cache_key percent-encoded HPP flood must perform zero allocations: {enc_hpp_delta:?}"
+    );
+
+    // Adversarial 1,024 disallowed percent-encoded query pairs within 16 KiB:
+    // 0 per-pair allocations, at most 1 allocation for the final output String.
+    let disallowed_1024 = (0..1_024)
+        .map(|i| format!("%75{i:03}=%61%62"))
+        .collect::<Vec<_>>()
+        .join("&");
+    assert!(disallowed_1024.len() <= 16 * 1024);
+    let req_disallowed_1024 = CacheKeyRequest {
+        query: Some(&disallowed_1024),
+        ..req_no_query
+    };
+    let (disallowed_res, disallowed_delta) =
+        measure_allocs(|| canonicalize_cache_key(&req_disallowed_1024, &policy));
+    assert_eq!(
+        disallowed_res.expect("valid cache key after dropping 1024 disallowed encoded pairs"),
+        "GET https://api.example.com/catalog/items/rust-book"
+    );
+    assert_eq!(
+        disallowed_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "canonicalize_cache_key with 1,024 disallowed percent-encoded pairs must allocate only the output String: {disallowed_delta:?}"
+    );
+
+    // Allowed percent-encoded pairs fit in inline arena with only 1 output String allocation.
+    let req_allowed_encoded = CacheKeyRequest {
+        query: Some("%70%61%67%65=%32&%6c%61%6e%67=%65%6e&%75%74%6d=%64%72%6f%70"),
+        ..req_no_query
+    };
+    let (allowed_enc_res, allowed_enc_delta) =
+        measure_allocs(|| canonicalize_cache_key(&req_allowed_encoded, &policy));
+    assert_eq!(
+        allowed_enc_res.expect("valid cache key with percent-encoded allowed params"),
+        "GET https://api.example.com/catalog/items/rust-book?lang=en&page=2"
+    );
+    assert_eq!(
+        allowed_enc_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "canonicalize_cache_key with inline percent-encoded allowed pairs must allocate only the output String: {allowed_enc_delta:?}"
     );
 
     // Spilled query-param sub-quadratic O(n log n) scaling & duplicate rejection check.
@@ -1381,6 +1481,47 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         AllocDelta::ZERO,
         "validate_chunked_body_with_limits rejected on first chunk must perform zero allocations: {rejected_delta:?}"
     );
+
+    // 4. Constant-bound rejection of 4 MiB CRLF-less bodies with zero allocations.
+    let crlf_less_4mib = vec![b'a'; 4 * 1024 * 1024];
+    let (crlf_less_res, crlf_less_delta) = measure_allocs(|| {
+        let mut iter = ChunkedBodyIter::new(&crlf_less_4mib, ChunkedDecodeLimits::default());
+        iter.next()
+    });
+    assert_eq!(
+        crlf_less_res,
+        Some(Err(SmugglingError::MalformedChunkedBody))
+    );
+    assert_eq!(
+        crlf_less_delta,
+        AllocDelta::ZERO,
+        "ChunkedBodyIter on 4 MiB CRLF-less body must reject with zero allocations: {crlf_less_delta:?}"
+    );
+
+    // 5. Single-pass parse_http1_framing: zero allocations on valid and rejected headers.
+    let valid_http1 =
+        "POST /v1/orders HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let (h1_ok, h1_ok_delta) = measure_allocs(|| parse_http1_framing(valid_http1));
+    assert_eq!(h1_ok, Ok(Http1Framing::Chunked));
+    assert_eq!(
+        h1_ok_delta,
+        AllocDelta::ZERO,
+        "parse_http1_framing (valid) must perform zero allocations: {h1_ok_delta:?}"
+    );
+
+    for bad_http1 in [
+        "GET / HTTP/1.1\nHost: api.example.com\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\nGET /admin HTTP/1.1\r\n\r\n",
+        "GET /\0 HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+    ] {
+        let (h1_err, h1_err_delta) = measure_allocs(|| parse_http1_framing(bad_http1));
+        assert_eq!(h1_err, Err(SmugglingError::HttpSmugglingRejected));
+        assert_eq!(
+            h1_err_delta,
+            AllocDelta::ZERO,
+            "parse_http1_framing (rejected) must perform zero allocations: {h1_err_delta:?}"
+        );
+    }
 }
 
 /// Runs all protocol allocation budget assertions in a single test thread so the
