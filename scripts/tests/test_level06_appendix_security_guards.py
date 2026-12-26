@@ -1,0 +1,219 @@
+"""Anti-regression unit tests for Level 6 appendix security guards across all 9 PR #1082 lessons."""
+
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+
+from verifier.markdown_checks.level06_snippet_security import (
+    verify_level06_snippet_security_guards,
+)
+
+
+def _check(lesson_name: str, markdown: str) -> list[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        path = root / "level-06-web-and-application-security" / lesson_name
+        path.parent.mkdir(parents=True)
+        errors: list[str] = []
+        verify_level06_snippet_security_guards(path, markdown, root, errors)
+        return errors
+
+
+class TestLevel06AppendixSecurityGuards(unittest.TestCase):
+    def test_l06_01_rejects_bool_gated_login_and_step_up(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "mod auth_machine {\n"
+            "    pub fn login(ok_pw: bool, next: String) -> Option<()> { ok_pw.then_some(()) }\n"
+            "    pub fn step_up(ok_otp: bool, next: String) -> Option<()> { ok_otp.then_some(()) }\n"
+            "}\n```\n"
+        )
+        errs = _check("01-authentication-identity-and-ato.md", bad)
+        self.assertTrue(any("raw `bool` gates" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "mod auth_machine {\n"
+            "    pub trait PrimaryVerifier {}\n"
+            "    pub trait StepUpVerifier {}\n"
+            "    pub fn login<V: PrimaryVerifier>(_v: &V, _pw: &[u8]) -> Option<()> { Some(()) }\n"
+            "    pub fn step_up<V: StepUpVerifier>(_v: &V, _otp: &[u8]) -> Option<()> { Some(()) }\n"
+            "}\n```\n"
+        )
+        self.assertEqual(_check("01-authentication-identity-and-ato.md", good), [])
+
+    def test_l06_01b_rejects_raw_frozen_bool(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "struct Guard { last: u32, frozen: bool }\n"
+            "impl Guard { fn check_counter(&mut self, x: u32) -> Result<(), &'static str> { Ok(()) } }\n"
+            "```\n"
+        )
+        errs = _check("01b-passkeys-argon2id-and-mfa-hardening.md", bad)
+        self.assertTrue(any("frozen: bool" in e for e in errs), errs)
+        self.assertTrue(any("PasskeyStatus" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "enum PasskeyStatus { Active, Frozen }\n"
+            "struct CounterGuard { status: PasskeyStatus }\n"
+            "impl CounterGuard { fn check_counter(&mut self, _x: u32) -> Result<(), &'static str> {\n"
+            "    self.status = PasskeyStatus::Frozen; Ok(())\n"
+            "} }\n```\n"
+        )
+        self.assertEqual(_check("01b-passkeys-argon2id-and-mfa-hardening.md", good), [])
+
+    def test_l06_01c_requires_ok_part_and_digest_in_rotate_or_revoke(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b':') }\n"
+            "fn rotate_or_revoke(sel: &str, val: u64, next: u64) -> bool { next != 0 && val != 0 }\n"
+            "```\n"
+        )
+        errs = _check("01c-account-recovery-and-enterprise-identity.md", bad)
+        self.assertTrue(any("ok_part" in e for e in errs), errs)
+        self.assertTrue(any("digest(" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b':') }\n"
+            "fn ok_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }\n"
+            "fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> bool {\n"
+            "    ok_part(sel) && ok_part(val) && ok_part(next) && self.digest(val) != self.digest(next)\n"
+            "}\n```\n"
+        )
+        self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good), [])
+
+    def test_l06_02_rejects_raw_admin_bool_on_actor(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "struct Actor { tenant_id: u64, user_id: u64, admin: bool }\n"
+            "impl Actor { pub fn verify(_t: &str) -> Option<Self> { None } }\n"
+            "impl AuthIssuer { pub fn verify(&self, _t: &str) -> Option<Actor> { None } }\n"
+            "fn classify_tsv_cell(s: &str) -> bool { s.chars().find(|&c| c == '\\t').is_none() }\n"
+            "fn fetch_invoice(a: &Actor) -> bool { a.admin }\n"
+            "```\n"
+        )
+        errs = _check("02-authorization-idor-and-data-exposure.md", bad)
+        self.assertTrue(any("admin: bool" in e for e in errs), errs)
+        self.assertTrue(any("is_admin()" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "enum Role { Member, Admin }\n"
+            "struct Actor { tenant_id: u64, user_id: u64, role: Role }\n"
+            "impl Actor { pub fn verify(_t: &str) -> Option<Self> { None } pub fn is_admin(&self) -> bool { self.role == Role::Admin } }\n"
+            "impl AuthIssuer { pub fn verify(&self, _t: &str) -> Option<Actor> { None } }\n"
+            "fn classify_tsv_cell(s: &str) -> bool { s.chars().find(|&c| c == '\\t').is_none() }\n"
+            "fn fetch_invoice(a: &Actor) -> bool { a.is_admin() }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("02-authorization-idor-and-data-exposure.md", good), [])
+
+    def test_l06_04_requires_validate_upload_to_call_jpeg_sof(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
+            "    if matches!(m, 0x00 | 0xD8) { return Err(\"bad\"); }\n"
+            "    Ok((1, 1))\n"
+            "}\n"
+            "```\n\n```rust\n"
+            "fn validate_upload(_n: &str, _b: &[u8]) -> Result<(&'static str, u32, u32), &'static str> {\n"
+            "    Ok((\"image/jpeg\", 800, 600))\n"
+            "}\n```\n"
+        )
+        errs = _check("04-injection-xss-file-upload-and-parsing.md", bad)
+        self.assertTrue(any("validate_upload" in e and "parse_jpeg_sof" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
+            "    if matches!(m, 0x00 | 0xD8) { return Err(\"bad\"); }\n"
+            "    Ok((1, 1))\n"
+            "}\n"
+            "fn validate_upload(_n: &str, b: &[u8]) -> Result<(u32, u32), &'static str> { parse_jpeg_sof(b) }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("04-injection-xss-file-upload-and-parsing.md", good), [])
+
+    def test_l06_05_requires_pin_check_chunk_hex_and_h2_connect_port(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "fn is_public_ip(ip: IpAddr) -> bool { !ip.is_multicast() && !ip.is_documentation() && !matches!(ip.octets(), [100,64..=127,..]) && 0x2002 != 0x3fff }\n"
+            "fn is_safe_h2_pair(n: &str, _v: &str) -> bool { let is_tchar = |b: u8| b.is_ascii_lowercase(); !matches!(n, \"keep-alive\" | \"proxy-connection\") && n.bytes().all(is_tchar) }\n"
+            "fn check_h1_framing(n: &str) -> bool { let is_tchar = |b: u8| b.is_ascii_lowercase(); n.bytes().all(is_tchar) }\n"
+            "fn validate_webhook_target(_u: &str, _p: SocketAddr) -> Result<(), &'static str> { Ok(()) }\n"
+            "struct ChunkedBodyIter<'a> { rem: &'a [u8] }\n"
+            "fn validate_h2_final(_h: &[(&str, &str)], _b: usize) -> Result<(), &'static str> { let _ = (\":authority\", parse_auth(\"a\"), \"proxy-connection\"); Ok(()) }\n"
+            "```\n"
+        )
+        errs = _check("05-protocol-ssrf-and-request-smuggling.md", bad)
+        self.assertTrue(any("validate_webhook_target" in e for e in errs), errs)
+        self.assertTrue(any("ChunkedBodyIter" in e for e in errs), errs)
+        self.assertTrue(any("CONNECT" in e for e in errs), errs)
+        self.assertTrue(any("control bytes" in e for e in errs), errs)
+
+    def test_l06_05b_requires_percent_decode_once_and_decode_strict_in_caller(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "pub struct ShippedOrder(u64);\n"
+            "fn decode_strict(s: &str) -> Result<String, &'static str> { Ok(s.into()) }\n"
+            "```\n\n```rust\n"
+            "fn check_cache_deception(p: &str) -> Result<String, &'static str> { Ok(p.replace(\"%2f\", \"/\")) }\n"
+            "fn canonicalize_query_full(p: &str) -> Result<String, &'static str> { Ok(p.into()) }\n"
+            "```\n"
+        )
+        errs = _check("05b-cache-poisoning-and-race-conditions.md", bad)
+        self.assertTrue(any("percent_decode_once" in e for e in errs), errs)
+        self.assertTrue(any("decode_strict" in e for e in errs), errs)
+
+    def test_l06_05c_requires_mac_verifier_body_and_graphql_string_lexing(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
+            "fn preflight_depth(_q: &str) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\', b'\\r', b'\\n'); Ok(1) }\n"
+            "struct WebhookGuard { seen: HashMap<String, i64> }\n"
+            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, sig: &str, expected: &str) { let _ = now_unix.saturating_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+            "fn scan_graphql_budget(d: &str) -> Result<usize, &'static str> { let _ = (b'\\r', b'\\n'); Ok(d.len()) }\n"
+            "```\n"
+        )
+        errs = _check("05c-routing-webhooks-and-graphql-security.md", bad)
+        self.assertTrue(any("MacVerifier" in e for e in errs), errs)
+        self.assertTrue(any("string literals" in e for e in errs), errs)
+
+    def test_l06_06_requires_classify_route_to_call_decode_ascii_path(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "fn classify_route(p: &str) -> bool { p.starts_with(\"/metrics\") }\n"
+            "```\n"
+        )
+        errs = _check("06-infrastructure-dos-and-patch-bypass.md", bad)
+        self.assertTrue(any("decode_ascii_path" in e for e in errs), errs)
+
+        good = (
+            "## ملحق\n\n```rust\n"
+            "fn decode_ascii_path(p: &str) -> Result<String, &'static str> { Ok(p.into()) }\n"
+            "fn classify_route(p: &str) -> bool { decode_ascii_path(p).is_ok() }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("06-infrastructure-dos-and-patch-bypass.md", good), [])
+
+    def test_vulnerable_and_compile_fail_blocks_are_exempt(self) -> None:
+        vuln_01 = (
+            "```rust\n"
+            "// [vulnerable]\n"
+            "pub fn login(ok_pw: bool) -> bool { ok_pw }\n"
+            "```\n"
+            "```rust,compile_fail\n"
+            "struct Actor { admin: bool }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("01-authentication-identity-and-ato.md", vuln_01), [])
+        vuln_01b = "```rust\n// ❌ example\nstruct Bad { frozen: bool }\n```\n"
+        self.assertEqual(_check("01b-passkeys-argon2id-and-mfa-hardening.md", vuln_01b), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

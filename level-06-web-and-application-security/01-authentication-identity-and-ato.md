@@ -541,80 +541,59 @@ assert_eq!(lock.verify(b"930174"), Err("locked"));
 
 ### 1. البنية المرجعية الكاملة لآلة حالة `MFA` مع `PrimaryVerifier` و`StepUpVerifier` وتدوير مختوم
 
-تجمع الوحدة التالية بين سمة الحالة المختومة `Tier: sealed::Sealed` ومدقّقي `PrimaryVerifier` و`StepUpVerifier` ثابتي الزمن مع إخفاء `rotate` و`token` عن كل مستدعٍ خارجي:
-
-أولًا، نغلق السمتين `PrimaryVerifier` و `StepUpVerifier` خلف وحدة `sealed` داخل `auth_machine` بحيث لا يمكن لأي وحدة خارجية تزوير مدقّق مصادقة:
-
-```rust
-mod verifiers {
-    mod sealed { pub trait Sealed {} }
-    pub trait PrimaryVerifier: sealed::Sealed { fn verify_pw(&self, pw: &[u8]) -> bool; }
-    pub trait StepUpVerifier: sealed::Sealed { fn verify_otp(&self, code: &[u8]) -> bool; }
-    pub struct PwCheck(&'static [u8]);
-    pub struct OtpCheck([u8; 6]);
-    impl sealed::Sealed for PwCheck {}
-    impl sealed::Sealed for OtpCheck {}
-    impl PrimaryVerifier for PwCheck {
-        fn verify_pw(&self, pw: &[u8]) -> bool {
-            let d = self.0.iter().zip(pw).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
-            self.0.len() == pw.len() && std::hint::black_box(d) == 0
-        }
-    }
-    impl StepUpVerifier for OtpCheck {
-        fn verify_otp(&self, c: &[u8]) -> bool {
-            let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
-            self.0.len() == c.len() && std::hint::black_box(d) == 0
-        }
-    }
-    pub fn lookup(user: &str) -> Option<(PwCheck, OtpCheck)> {
-        (user == "alice").then_some((PwCheck(b"s3cr3t"), OtpCheck(*b"482910")))
-    }
-}
-let (pw, otp) = verifiers::lookup("alice").unwrap();
-assert!(verifiers::PrimaryVerifier::verify_pw(&pw, b"s3cr3t"));
-assert!(verifiers::StepUpVerifier::verify_otp(&otp, b"482910"));
-```
-
-**ما يحدث خطوة خطوة:**
-1. تحصر `mod sealed` تنفيذ `PrimaryVerifier` و `StepUpVerifier` داخل `mod verifiers` فقط، فلا يستطيع كود خارجي بناء مدقّق وهمي يعيد `true` دائمًا.
-2. تُوحّد الدالة الداخلية `ct_eq` مقارنة كلمة المرور ورمز `OTP` بزمن ثابت عبر `black_box` دون خروج مبكر.
-3. تُعيد `lookup("alice")` زوج المدقّقين وتثبت اختبارات `assert!` قبول القيم الصحيحة.
-
-ثانيًا، نبني آلة حالة الجلسة `Session<T>` التي تستهلك `Session<Primary>` بالملكية وتفرض تدوير المعرّف (`next != old`) قبل الترقية إلى `Session<StepUp>`:
+تجمع الوحدة التالية بين سمة الحالة المختومة `Tier: sealed::Sealed` ومدقّقي `PrimaryVerifier` و`StepUpVerifier` ثابتي الزمن مع إخفاء `rotate` وحقل المعرّف عن كل مستدعٍ خارجي:
 
 ```rust
 mod auth_machine {
     use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Tier: sealed::Sealed {}
+    pub trait PrimaryVerifier: sealed::Sealed { fn verify_pw(&self, pw: &[u8]) -> bool; }
+    pub trait StepUpVerifier: sealed::Sealed { fn verify_otp(&self, code: &[u8]) -> bool; }
     pub struct Primary(());
     pub struct StepUp(());
+    pub struct PwCheck(&'static [u8]);
+    pub struct OtpCheck([u8; 6]);
     impl sealed::Sealed for Primary {}
     impl sealed::Sealed for StepUp {}
+    impl sealed::Sealed for PwCheck {}
+    impl sealed::Sealed for OtpCheck {}
     impl Tier for Primary {}
     impl Tier for StepUp {}
+    fn eq_b(a: &[u8], b: &[u8]) -> bool {
+        let d = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
+        a.len() == b.len() && std::hint::black_box(d) == 0
+    }
+    impl PrimaryVerifier for PwCheck { fn verify_pw(&self, p: &[u8]) -> bool { eq_b(self.0, p) } }
+    impl StepUpVerifier for OtpCheck {
+        fn verify_otp(&self, c: &[u8]) -> bool { eq_b(&self.0, c) }
+    }
     pub struct Session<T: Tier>(String, PhantomData<fn() -> T>);
     fn rotate<T: Tier>(old: &str, next: String) -> Option<Session<T>> {
         (!next.trim().is_empty() && next != old).then(|| Session(next, PhantomData))
     }
-    pub fn login(ok_pw: bool, next: String) -> Option<Session<Primary>> {
-        ok_pw.then(|| rotate("", next)).flatten()
+    pub fn lookup_verifiers(user: &str) -> Option<(PwCheck, OtpCheck)> {
+        (user == "alice").then_some((PwCheck(b"s3cr3t"), OtpCheck(*b"482910")))
+    }
+    pub fn login<V: PrimaryVerifier>(v: &V, pw: &[u8], next: String) -> Option<Session<Primary>> {
+        v.verify_pw(pw).then(|| rotate("", next)).flatten()
     }
     impl Session<Primary> {
-        pub fn step_up(self, ok_otp: bool, next: String) -> Option<Session<StepUp>> {
-            ok_otp.then(|| rotate(&self.0, next)).flatten()
-        }
+        pub fn step_up<V: StepUpVerifier>(
+            self, v: &V, c: &[u8], n: String,
+        ) -> Option<Session<StepUp>> { v.verify_otp(c).then(|| rotate(&self.0, n)).flatten() }
     }
 }
-let s1 = auth_machine::login(true, "sess-1".into()).unwrap();
-assert!(s1.step_up(true, "sess-1".into()).is_none());
-let s2 = auth_machine::login(true, "sess-1".into()).unwrap();
-assert!(s2.step_up(true, "sess-2".into()).is_some());
+let (pw, otp) = auth_machine::lookup_verifiers("alice").unwrap();
+let s1 = auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap();
+assert!(s1.step_up(&otp, b"482910", "sess-1".into()).is_none());
+assert!(auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap()
+    .step_up(&otp, b"482910", "sess-2".into()).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تختم `auth_machine` حالات الجلسة (`Primary` و `StepUp`) خلف `mod sealed` وتُخفي حقل المعرّف الداخلي داخل `Session<T>`.
-2. تستهلك `Session<Primary>::step_up` الجلسة القديمة بالملكية (`self`) وتستدعي `rotate(&self.0, next)`.
+1. تقفل `auth_machine` الحالات (`Primary` و`StepUp`) والمدقّقين (`PrimaryVerifier` و`StepUpVerifier`) خلف `mod sealed`، وتُوحّد `eq_b` المقارنة ثابتة الزمن عبر `black_box` فلا يمكن لأي وحدة خارجية تزوير مدقّق أو تمرير `bool` خام.
+2. تُصدر `login` الجلسة `Session<Primary>` فقط بعد نجاح `PrimaryVerifier::verify_pw` وتدوير المعرّف، ثم تستهلك `Session<Primary>::step_up` الجلسة القديمة بالملكية (`self`) وتتحقق من `OTP` عبر `StepUpVerifier::verify_otp`.
 3. تفرض `rotate` شرط `next != old`، فتُرفض إعادة `"sess-1"` (`is_none()`) وتنجح الترقية إلى `Session<StepUp>` مع المعرّف الجديد `"sess-2"` فقط.
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`

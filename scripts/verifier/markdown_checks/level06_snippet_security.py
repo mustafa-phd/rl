@@ -9,7 +9,17 @@ from typing import List, Sequence
 from verifier.core import CodeBlock, classify_block, extract_fenced_blocks, strip_line_comments
 from verifier.parsers import is_rust_fence_info
 
+from .level06_appendix_guards import (
+    verify_l06_01_auth_machine,
+    verify_l06_01b_passkey_status,
+    verify_l06_01c_rotate_ok_part,
+    verify_l06_02_actor_no_raw_admin,
+    verify_l06_06_classify_route_decode,
+)
+
 _LEVEL_06_DIR = "level-06-web-and-application-security"
+_L06_01_NAME = "01-authentication-identity-and-ato.md"
+_L06_01B_NAME = "01b-passkeys-argon2id-and-mfa-hardening.md"
 _L06_01C_NAME = "01c-account-recovery-and-enterprise-identity.md"
 _L06_02_NAME = "02-authorization-idor-and-data-exposure.md"
 _L06_03_NAME = "03-csrf-clickjacking-cors-and-cswsh.md"
@@ -17,6 +27,7 @@ _L06_04_NAME = "04-injection-xss-file-upload-and-parsing.md"
 _L06_05_NAME = "05-protocol-ssrf-and-request-smuggling.md"
 _L06_05B_NAME = "05b-cache-poisoning-and-race-conditions.md"
 _L06_05C_NAME = "05c-routing-webhooks-and-graphql-security.md"
+_L06_06_NAME = "06-infrastructure-dos-and-patch-bypass.md"
 
 _VULNERABLE_MARKER_RE = re.compile(
     r"//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
@@ -97,12 +108,15 @@ def _verify_l06_02_actor_verify(
 def _verify_l06_05_ssrf_and_h2(
     rel_posix: str,
     rust_blocks: Sequence[CodeBlock],
+    has_headings: bool,
     errors: List[str],
 ) -> None:
-    """Enforce Level 6.5 `is_pub_ip`/`is_public_ip`, `is_safe_h2_pair`, and `parse_auth`/`validate_h2_final` invariants."""
+    """Enforce Level 6.5 SSRF pin, `ChunkedBodyIter` hex, `is_safe_h2_pair`, and `validate_h2_final` invariants."""
     found_ip_guard = False
     found_h2_pair = False
     found_h2_final = False
+    found_webhook_target = False
+    found_chunked_iter = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if "fn is_pub_ip(" in code or "fn is_public_ip(" in code:
@@ -125,6 +139,22 @@ def _verify_l06_05_ssrf_and_h2(
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "SSRF IP filter (`is_pub_ip`/`is_public_ip`) is missing IPv6 special-use (`0x2002`/`0x3fff`) rejection"
+                )
+
+        if "fn validate_webhook_target(" in code:
+            found_webhook_target = True
+            if "is_public_pin(" not in code and "is_pub_ip(" not in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`validate_webhook_target` must validate `pin.ip()` via `is_public_pin` or `is_pub_ip`"
+                )
+
+        if "struct ChunkedBodyIter" in code:
+            found_chunked_iter = True
+            if "is_ascii_hexdigit" not in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`ChunkedBodyIter` must enforce `is_ascii_hexdigit` before `from_str_radix`"
                 )
 
         if "fn is_safe_h2_pair(" in code:
@@ -153,6 +183,18 @@ def _verify_l06_05_ssrf_and_h2(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must validate `:authority` structurally via `parse_auth`"
                 )
+            if '"CONNECT"' not in code or not ("!ap" in code or "explicit_port" in code or "port" in code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`validate_h2_final` must enforce explicit `:port` on `CONNECT` requests"
+                )
+            if not any(tok in code for tok in ("127", "0x7f", "0x7F")) or not any(
+                tok in code for tok in ("< 32", "< 0x20", "<= 32", "<= 0x20")
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`validate_h2_final` must reject header control bytes (`< 32` / `127`)"
+                )
 
     if not found_ip_guard:
         errors.append(
@@ -165,6 +207,14 @@ def _verify_l06_05_ssrf_and_h2(
     if not found_h2_final:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing appendix `validate_h2_final` snippet"
+        )
+    if has_headings and not found_webhook_target:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `validate_webhook_target` snippet"
+        )
+    if has_headings and not found_chunked_iter:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `ChunkedBodyIter` snippet"
         )
 
 
@@ -212,6 +262,13 @@ def _verify_l06_05c_redirect_graphql_webhook(
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`WebhookGuard::verify_webhook` must evict expired nonces with `*exp >= now_unix`"
+                )
+            if "body: &[u8]" not in code or (
+                "MacVerifier" not in code and "WebhookVerifier" not in code
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`WebhookGuard::verify_webhook` must bind `body: &[u8]` through `MacVerifier` or `WebhookVerifier`"
                 )
 
     if not found_redirect:
@@ -317,26 +374,37 @@ def _verify_l06_04_jpeg_sof_markers(
     has_headings: bool,
     errors: List[str],
 ) -> None:
-    """Enforce invalid JPEG marker (`0x00 | 0xD8`) and `>= 2` segment length checks in Lesson 6.4."""
+    """Enforce invalid JPEG marker (`0x00 | 0xD8`), `>= 2` segment length, and real SOF call in `validate_upload`."""
     found_jpeg = False
+    found_validate_upload = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if not any(fn in code for fn in ("fn jpeg_sof_dims(", "fn scan_jpeg_sof(", "fn parse_jpeg_sof(")):
-            continue
-        found_jpeg = True
-        if not _JPEG_BAD_MARKER_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "JPEG SOF scanner must explicitly reject invalid markers `0x00 | 0xD8`"
-            )
-        if _JPEG_ZERO_LEN_BYPASS_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "JPEG SOF scanner must not allow `l == 0` on variable-length segments; require length `>= 2`"
-            )
+        if any(fn in code for fn in ("fn jpeg_sof_dims(", "fn scan_jpeg_sof(", "fn parse_jpeg_sof(")):
+            found_jpeg = True
+            if not _JPEG_BAD_MARKER_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "JPEG SOF scanner must explicitly reject invalid markers `0x00 | 0xD8`"
+                )
+            if _JPEG_ZERO_LEN_BYPASS_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "JPEG SOF scanner must not allow `l == 0` on variable-length segments; require length `>= 2`"
+                )
+        if "fn validate_upload(" in code:
+            found_validate_upload = True
+            if not any(call in code for call in ("parse_jpeg_sof(", "scan_jpeg_sof(", "jpeg_sof_dims(")):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`validate_upload` must call `parse_jpeg_sof`, `scan_jpeg_sof`, or `jpeg_sof_dims` instead of hardcoded dims"
+                )
     if has_headings and not found_jpeg:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened JPEG SOF scanner snippet"
+        )
+    if has_headings and not found_validate_upload:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `validate_upload` snippet"
         )
 
 
@@ -369,12 +437,10 @@ def _verify_l06_05b_shipped_order_and_query(
     has_headings: bool,
     errors: List[str],
 ) -> None:
-    """Enforce private `ShippedOrder` fields and `decode_strict` double-encoding rejection in Lesson 6.5b."""
+    """Enforce private `ShippedOrder`, `percent_decode_once` in `check_cache_deception`, and `decode_strict` in `canonicalize_query_full`."""
     found_shipped = False
     found_query = False
-    has_decode_strict_fn = any(
-        "fn decode_strict(" in strip_line_comments(b.body) for b in rust_blocks
-    )
+    found_cache = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if "struct ShippedOrder" in code:
@@ -384,9 +450,16 @@ def _verify_l06_05b_shipped_order_and_query(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`order_flow::ShippedOrder` must keep tuple fields private to prevent forgery"
                 )
+        if "fn check_cache_deception(" in code:
+            found_cache = True
+            if "percent_decode_once(" not in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`check_cache_deception` must call `percent_decode_once(...)` to reject encoded traversal and double encoding"
+                )
         if "fn canonicalize_query_full(" in code:
             found_query = True
-            if "decode_strict(" not in code and not has_decode_strict_fn:
+            if "decode_strict(" not in code:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`canonicalize_query_full` must reject double-encoded inputs via `decode_strict`"
@@ -394,6 +467,10 @@ def _verify_l06_05b_shipped_order_and_query(
     if has_headings and not found_shipped:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing encapsulated `ShippedOrder` snippet"
+        )
+    if has_headings and not found_cache:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `check_cache_deception` snippet"
         )
     if has_headings and not found_query:
         errors.append(
@@ -407,7 +484,7 @@ def _verify_l06_05c_graphql_cr_comments(
     has_headings: bool,
     errors: List[str],
 ) -> None:
-    """Enforce GraphQL `#` comment termination on both `\\n` and `\\r` in `preflight_depth` and `scan_graphql_budget`."""
+    """Enforce GraphQL `#` comment termination on both `\\n` and `\\r` and string-literal lexing."""
     found_scanner = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
@@ -422,6 +499,11 @@ def _verify_l06_05c_graphql_cr_comments(
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`scan_graphql_budget` must terminate GraphQL `#` comments on both `\\n` and `\\r`"
+                )
+            if not any(tok in code for tok in ("b'\"'", "'\"'", "skip_graphql_trivia(")):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`scan_graphql_budget` must lex GraphQL string literals (`\"...\"`/`\"\"\"...\"\"\"`)"
                 )
     if has_headings and not found_scanner:
         errors.append(
@@ -466,22 +548,30 @@ def verify_level06_snippet_security_guards(
     has_headings = bool(_HEADING_RE.search(text))
     rust_blocks = _positive_rust_blocks(file_path, text)
 
-    if rel.name == _L06_01C_NAME:
+    if rel.name == _L06_01_NAME:
+        verify_l06_01_auth_machine(rel_posix, rust_blocks, has_headings, errors)
+    elif rel.name == _L06_01B_NAME:
+        verify_l06_01b_passkey_status(rel_posix, rust_blocks, has_headings, errors)
+    elif rel.name == _L06_01C_NAME:
         _verify_l06_01c_cookie_octet(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_01c_rotate_ok_part(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_02_NAME:
         _verify_l06_02_actor_verify(rel_posix, rust_blocks, errors)
         _verify_l06_02_tsv_breakout(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_02_actor_no_raw_admin(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_03_NAME:
         _verify_l06_03_csrf_empty_sid(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_04_NAME:
         _verify_l06_04_jpeg_sof_markers(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_05_NAME:
-        _verify_l06_05_ssrf_and_h2(rel_posix, rust_blocks, errors)
+        _verify_l06_05_ssrf_and_h2(rel_posix, rust_blocks, has_headings, errors)
         _verify_l06_05_h1_tchar(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_05B_NAME:
         _verify_l06_05b_shipped_order_and_query(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_05C_NAME:
         _verify_l06_05c_redirect_graphql_webhook(rel_posix, rust_blocks, errors)
         _verify_l06_05c_graphql_cr_comments(rel_posix, rust_blocks, has_headings, errors)
+    elif rel.name == _L06_06_NAME:
+        verify_l06_06_classify_route_decode(rel_posix, rust_blocks, has_headings, errors)
     else:
         _verify_l06_common_cross_lesson_guards(rel_posix, rust_blocks, errors)

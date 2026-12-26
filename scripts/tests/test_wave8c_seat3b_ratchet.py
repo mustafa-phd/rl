@@ -221,14 +221,26 @@ class TestWave8CSeat3BMarkdownAndFfiGuards(unittest.TestCase):
             root = pathlib.Path(tmp)
             p5b = root / "level-06-web-and-application-security" / "05b-cache-poisoning-and-race-conditions.md"
             p5b.parent.mkdir(parents=True)
-            split_ok = (
+            split_stub = (
                 "## ملحق\n\n"
                 "```rust\npub struct ShippedOrder(u64);\n```\n\n"
                 "```rust\nfn decode_strict(s: &str) -> Result<String, &'static str> { Ok(s.into()) }\n```\n\n"
                 "```rust\nfn canonicalize_query_full(q: &str) -> Result<String, &'static str> { Ok(q.into()) }\n```\n"
             )
+            errs_stub: list[str] = []
+            verify_level06_snippet_security_guards(p5b, split_stub, root, errs_stub)
+            self.assertTrue(any("decode_strict" in e for e in errs_stub), errs_stub)
+
+            wired_ok = (
+                "## ملحق\n\n"
+                "```rust\npub struct ShippedOrder(u64);\n```\n\n"
+                "```rust\nfn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> { Ok((s.into(), false)) }\n"
+                "fn check_cache_deception(p: &str) -> Result<String, &'static str> { Ok(percent_decode_once(p)?.0) }\n```\n\n"
+                "```rust\nfn decode_strict(s: &str) -> Result<String, &'static str> { Ok(s.into()) }\n"
+                "fn canonicalize_query_full(q: &str) -> Result<String, &'static str> { decode_strict(q) }\n```\n"
+            )
             errs_ok: list[str] = []
-            verify_level06_snippet_security_guards(p5b, split_ok, root, errs_ok)
+            verify_level06_snippet_security_guards(p5b, wired_ok, root, errs_ok)
             self.assertEqual(errs_ok, [])
 
         bare_metal_nostd = (
