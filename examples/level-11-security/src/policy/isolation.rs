@@ -324,14 +324,17 @@ impl<'de> Deserialize<'de> for BoundedSyscallSet {
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut set = BTreeSet::new();
                 let mut seen = 0usize;
-                while let Some(BoundedSyscallName(name)) = seq.next_element()? {
+                while seen < MAX_ALLOWED_SYSCALLS {
+                    let Some(BoundedSyscallName(name)) = seq.next_element()? else {
+                        return Ok(BoundedSyscallSet(set));
+                    };
                     seen += 1;
-                    if seen > MAX_ALLOWED_SYSCALLS {
-                        return Err(de::Error::custom(format_args!(
-                            "syscall allowlist exceeds max {MAX_ALLOWED_SYSCALLS} entries"
-                        )));
-                    }
                     set.insert(name);
+                }
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::custom(format_args!(
+                        "syscall allowlist exceeds max {MAX_ALLOWED_SYSCALLS} entries"
+                    )));
                 }
                 Ok(BoundedSyscallSet(set))
             }

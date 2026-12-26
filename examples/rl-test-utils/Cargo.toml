@@ -13,5 +13,8 @@ zeroize = ["dep:zeroize"]
 [dependencies]
 zeroize = { workspace = true, optional = true }
 
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
+
 [lints]
 workspace = true

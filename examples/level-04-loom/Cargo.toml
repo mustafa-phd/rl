@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[target.'cfg(not(loom))'.dev-dependencies]
+rl-alloc-counter = { workspace = true }
+
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true }
 

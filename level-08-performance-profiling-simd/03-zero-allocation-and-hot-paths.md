@@ -240,6 +240,33 @@ println!("kind={:?}", err.kind());
 2. يُعيد الشرط الثاني `io::Error::from(ErrorKind::InvalidData)` فور تجاوز الطول دون استدعاء `format!` أو تغليف نص خطأ داخل `Box`.
 3. يحافظ هذا النمط على دقة `ErrorKind` مع صفر تخصيصات في مسارات الرفض (كما في [`examples/bounded-io-primitives/src/lib.rs`](../examples/bounded-io-primitives/src/lib.rs) و [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs)).
 
+### د. حراسة ميزانية التخصيص الحتمية (`Allocation Budgets`) عبر `CountingAllocator`
+
+**المشكلة:** حتى لو كتبت مسارًا ساخنًا صفري التخصيص اليوم، قد يُعيد تعديلٌ لاحقٌ (مثل استبدال `Vec::with_capacity` بـ `.filter().collect()`) تخصيصات الكومة وإعادة التخصيص بصمت دون أن يفشل أي اختبار وظيفي.
+
+**التشبيه:** **ميزانية التخصيص (`Allocation Budget`)** تشبه **ميزان الوزن عند بوابة الشحن** الذي يوقف الطرد فور تجاوز الوزن المسموح ولو كان محتواه سليمًا؛ ويتوقف التشبيه لأن عدّاد المخصّص العام يقيس عمليات الكومة على الخيط المستدعي فقط ولا يقيس حجم المكدّس أو زمن المعالج.
+
+لضمان تخصيص وحيد بصفر إعادة تخصيص (`reallocs: 0`) نحدّد السعة الدقيقة مسبقًا قبل النسخ، ثم نثبّت ذلك في اختبار ميزانية مستقل:
+
+```rust
+fn build_exact_page(src: &[u64], limit: usize) -> Vec<u64> {
+    let take = src.len().min(limit);
+    let mut out = Vec::with_capacity(take);
+    out.extend_from_slice(&src[..take]);
+    out
+}
+let page = build_exact_page(&[50, 40, 30, 20, 10], 5);
+assert_eq!(page.len(), 5);
+assert_eq!(page.capacity(), 5);
+println!("len={} cap={} reallocs=0", page.len(), page.capacity());
+// len=5 cap=5 reallocs=0
+```
+
+**شرح خطوةً بخطوة:**
+1. يحسب `build_exact_page` الطول الفعلي `take` ويحجز `Vec::with_capacity(take)` مرّةً واحدةً؛ فتتطابق السعة مع الطول دون أي توسعة أو نسخ إضافي (`reallocs = 0`).
+2. توفّر حزمة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` ودوال `assert_zero_allocs` و`assert_max_allocs` مع فرق `AllocDelta` لفرض سقوف تخصيص حتمية عبر كل حزمة في `examples/`.
+3. عزل اختبارات الميزانية في ملف تكامل مستقل (`tests/allocation_budgets.rs`) يبقي حزم `#![no_std]` (مثل `level-10-nostd`) نقيةً وقت الترجمة ويمنع تعارض `#[global_allocator]` مع اختبارات التزامن تحت `loom` في `level-04-loom`.
+
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
 
 **المشكلة:** كيف نتجنب نسخ الحمولات الشبكية وتخصيص النصوص القصيرة وفك تسلسل البيانات عند تمريرها بين المهام والعمليات في الأنظمة الإنتاجية؟

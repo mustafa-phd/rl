@@ -22,6 +22,7 @@ secret-primitives = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
+rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]

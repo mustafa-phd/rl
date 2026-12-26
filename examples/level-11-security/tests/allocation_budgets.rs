@@ -288,6 +288,41 @@ fn assert_isolation_policy_budgets() {
         "IsolationPolicy must reject unknown JSON fields"
     );
 
+    let exact_limit_json = format!(
+        r#"{{"allowed_syscalls":[{}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+        (0..MAX_ALLOWED_SYSCALLS)
+            .map(|i| format!(r#""sys_{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (exact_res, exact_stats) =
+        ALLOC.measure_stats(|| serde_json::from_str::<IsolationPolicy>(&exact_limit_json));
+    assert!(
+        exact_res.is_ok(),
+        "allowlist at exact MAX_ALLOWED_SYSCALLS limit must deserialize"
+    );
+
+    let big_excess_entry = "x".repeat(4096);
+    let one_over_big_json = format!(
+        r#"{{"allowed_syscalls":[{},"{big_excess_entry}"],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+        (0..MAX_ALLOWED_SYSCALLS)
+            .map(|i| format!(r#""sys_{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (one_over_res, one_over_stats) =
+        ALLOC.measure_stats(|| serde_json::from_str::<IsolationPolicy>(&one_over_big_json));
+    assert!(
+        one_over_res.is_err(),
+        "allowlist with MAX_ALLOWED_SYSCALLS + 1 entries must fail"
+    );
+    assert!(
+        one_over_stats.bytes_allocated < exact_stats.bytes_allocated + 1024,
+        "65th 4KiB syscall entry must be rejected before allocating an owned String: exact_bytes={}, one_over_bytes={}",
+        exact_stats.bytes_allocated,
+        one_over_stats.bytes_allocated
+    );
+
     let oversized_array_json = format!(
         r#"{{"allowed_syscalls":[{}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
         (0..(MAX_ALLOWED_SYSCALLS * 4))
@@ -295,14 +330,25 @@ fn assert_isolation_policy_budgets() {
             .collect::<Vec<_>>()
             .join(",")
     );
-    let oversized_arr_res = ALLOC.assert_max_allocs(
-        "IsolationPolicy streaming oversized allowlist",
-        AllocDelta::new(MAX_ALLOWED_SYSCALLS + 32, usize::MAX),
-        || serde_json::from_str::<IsolationPolicy>(&oversized_array_json),
-    );
+    let (oversized_arr_res, oversized_delta) =
+        ALLOC.measure_allocs(|| serde_json::from_str::<IsolationPolicy>(&oversized_array_json));
     assert!(
         oversized_arr_res.is_err(),
         "oversized IsolationPolicy syscall array must fail during streaming Deserialize"
+    );
+    assert!(
+        oversized_delta.allocs <= exact_stats.allocs + 6,
+        "oversized allowlist allocated unexpected owned strings past cap: exact={exact_stats:?}, oversized={oversized_delta:?}"
+    );
+    let finite_realloc_budget = AllocDelta::new(MAX_ALLOWED_SYSCALLS + 32, 2);
+    let budgeted_res = ALLOC.assert_max_allocs(
+        "IsolationPolicy streaming oversized allowlist",
+        finite_realloc_budget,
+        || serde_json::from_str::<IsolationPolicy>(&oversized_array_json),
+    );
+    assert!(
+        budgeted_res.is_err(),
+        "oversized IsolationPolicy syscall array must fail within finite allocation budget"
     );
 
     let overlong_syscall = "a".repeat(MAX_SYSCALL_NAME_LEN * 64);

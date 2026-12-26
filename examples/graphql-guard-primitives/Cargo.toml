@@ -13,6 +13,7 @@ ttl-store = { workspace = true, features = ["keyed"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]
