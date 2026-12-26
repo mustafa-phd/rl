@@ -19,20 +19,14 @@ from verifier.snapshot import snapshot_read_text
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
 
-_STRICT_ANALOGY_WALKTHROUGH_LEVELS: frozenset[str] = frozenset(
-    {
-        "level-05-web-and-databases",
-        "level-06-web-and-application-security",
-        "level-11-reverse-engineering-and-hardening",
-    }
-)
-
 _SYNTHETIC_FIXTURE_NAMES: frozenset[str] = frozenset({"99-demo.md", "99-ext-typestate.md"})
 
-_ANALOGY_MARKER_RE = re.compile(r"\*\*التشبيه\s*:\*\*")
+_ANALOGY_MARKER_RE = re.compile(
+    r"\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
+)
 
 _WALKTHROUGH_MARKER_RE = re.compile(
-    r"\*\*(?:ما يحدث خطوة خطوة|شرح خطوةً? بخطوة)\s*:\*\*"
+    r"\*\*(?:ما يحدث خطوة خطوة|شرح خطوةً? بخطوة|خطوةً? بخطوة)\s*:\*\*"
 )
 
 _WALKTHROUGH_STEP_LINE_RE = re.compile(r"^(?:\d+[.)]|[-*])\s+\S")
@@ -66,6 +60,10 @@ _EXAMPLE_PRIMITIVE_REF_RE = re.compile(
 
 def _count_walkthrough_steps(lines: Sequence[str], marker_line_1based: int) -> int:
     """Count consecutive numbered or bulleted steps immediately following a walkthrough marker."""
+    marker_raw = lines[marker_line_1based - 1]
+    marker_m = _WALKTHROUGH_MARKER_RE.search(marker_raw)
+    if marker_m and marker_raw[marker_m.end() :].strip():
+        return 0
     steps = 0
     for idx in range(marker_line_1based, len(lines)):
         stripped = lines[idx].strip()
@@ -105,7 +103,7 @@ def _check_opening_analogy_and_walkthrough(
 
     if analogy_line is None:
         errors.append(
-            f"{rel_posix}:{first_block.line_no}: l5-l6-l11-pedagogy lint: missing grounded "
+            f"{rel_posix}:{first_block.line_no}: four-step-pedagogy lint: missing grounded "
             "'**التشبيه:**' analogy before the opening Rust snippet"
         )
     else:
@@ -119,7 +117,7 @@ def _check_opening_analogy_and_walkthrough(
         full_analogy = " ".join(para_parts).strip()
         if len(full_analogy) < _MIN_ANALOGY_PROSE_CHARS:
             errors.append(
-                f"{rel_posix}:{analogy_line}: l5-l6-l11-pedagogy lint: opening '**التشبيه:**' "
+                f"{rel_posix}:{analogy_line}: four-step-pedagogy lint: opening '**التشبيه:**' "
                 f"analogy is too short ({len(full_analogy)} chars, min {_MIN_ANALOGY_PROSE_CHARS}); "
                 "provide a grounded analogy with its conceptual boundary"
             )
@@ -134,7 +132,7 @@ def _check_opening_analogy_and_walkthrough(
     )
     if not has_opening_walkthrough:
         errors.append(
-            f"{rel_posix}:{first_block.end_line}: l5-l6-l11-pedagogy lint: opening Rust snippet "
+            f"{rel_posix}:{first_block.end_line}: four-step-pedagogy lint: opening Rust snippet "
             "is missing a '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' walkthrough before "
             "the next '##' section"
         )
@@ -146,14 +144,14 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce grounded `**التشبيه:**` analogies and multi-step walkthroughs in Levels 5, 6, and 11."""
+    """Enforce grounded `**التشبيه:**` analogies and multi-step walkthroughs across all 12 levels."""
     rel = file_path.relative_to(repo_root)
     if (
         len(rel.parts) != 2
         or rel.name == "README.md"
         or rel.suffix != ".md"
         or rel.name in _SYNTHETIC_FIXTURE_NAMES
-        or rel.parts[0] not in _STRICT_ANALOGY_WALKTHROUGH_LEVELS
+        or not rel.parts[0].startswith("level-")
     ):
         return
 
@@ -175,7 +173,7 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
             step_count = _count_walkthrough_steps(lines, line_no)
             if step_count < 2:
                 errors.append(
-                    f"{rel_posix}:{line_no}: l5-l6-l11-pedagogy lint: walkthrough has "
+                    f"{rel_posix}:{line_no}: four-step-pedagogy lint: walkthrough has "
                     f"{step_count} step(s) (single-line stub); provide at least 2 numbered or "
                     "bulleted steps under '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**'"
                 )
@@ -216,7 +214,7 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
         )
         if not has_sec_walkthrough:
             errors.append(
-                f"{rel_posix}:{first_pos.end_line}: l5-l6-l11-pedagogy lint: core teaching "
+                f"{rel_posix}:{first_pos.end_line}: four-step-pedagogy lint: core teaching "
                 f"section at line {h_ln} has positive Rust snippet(s) without a multi-step "
                 "'**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' walkthrough"
             )
