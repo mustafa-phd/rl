@@ -7,7 +7,10 @@ use std::fmt::Write as _;
 use thiserror::Error;
 use token_primitives::hex_digit_value;
 
-use super::encoding::strict_percent_decode_once;
+use super::encoding::{
+    PercentDecode, decode_percent_append_vec, decode_percent_into_slice,
+    validate_percent_decoded_streaming,
+};
 use super::smuggling::is_valid_http_token_byte;
 
 /// السقف الافتراضي لطول مسار الطلب بالبايتات قبل فك الترميز النسبي (4 KiB) لمنع استنزاف الذاكرة.
@@ -127,24 +130,39 @@ const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
 ];
 
 const INLINE_QUERY_PARAM_CAP: usize = 8;
+const INLINE_KEY_SCRATCH_CAP: usize = 256;
+const INLINE_VALUE_ARENA_CAP: usize = 512;
 
-type QueryParam<'a> = (Cow<'a, str>, Cow<'a, str>);
+#[derive(Clone, Copy)]
+enum QueryText<'a> {
+    Borrowed(&'a str),
+    Inline { start: usize, len: usize },
+    Heap { start: usize, len: usize },
+}
+
+type QueryParam<'a> = (&'a str, QueryText<'a>);
 
 /// مخزن مؤقت هجين لمعاملات الاستعلام المسموح بها: يخزّن حتى 8 معاملات على المكدس بصفر تخصيص
-/// كومة ثم ينسكب تلقائيًا إلى `Vec` عند تجاوز السعة.
+/// كومة مع ساحة مكدس (512 بايت) للقيم المفكّكة ثم ينسكب تلقائيًا إلى `Vec`/ساحة متصلة واحدة عند تجاوز السعة.
 struct InlineQueryParams<'a> {
-    inline: [Option<QueryParam<'a>>; INLINE_QUERY_PARAM_CAP],
+    inline: [QueryParam<'a>; INLINE_QUERY_PARAM_CAP],
     inline_len: usize,
     heap: Vec<QueryParam<'a>>,
+    inline_arena: [u8; INLINE_VALUE_ARENA_CAP],
+    inline_arena_len: usize,
+    heap_arena: Vec<u8>,
 }
 
 impl<'a> InlineQueryParams<'a> {
     #[inline]
     fn new() -> Self {
         Self {
-            inline: [const { None }; INLINE_QUERY_PARAM_CAP],
+            inline: [("", QueryText::Borrowed("")); INLINE_QUERY_PARAM_CAP],
             inline_len: 0,
             heap: Vec::new(),
+            inline_arena: [0u8; INLINE_VALUE_ARENA_CAP],
+            inline_arena_len: 0,
+            heap_arena: Vec::new(),
         }
     }
 
@@ -153,10 +171,76 @@ impl<'a> InlineQueryParams<'a> {
         self.heap.is_empty() && self.inline_len == 0
     }
 
+    #[inline]
+    fn resolve<'b>(&'b self, text: QueryText<'b>) -> &'b str {
+        match text {
+            QueryText::Borrowed(s) => s,
+            QueryText::Inline { start, len } => {
+                std::str::from_utf8(&self.inline_arena[start..start + len]).unwrap_or_default()
+            }
+            QueryText::Heap { start, len } => {
+                std::str::from_utf8(&self.heap_arena[start..start + len]).unwrap_or_default()
+            }
+        }
+    }
+
+    #[inline]
+    fn ensure_can_push(&self, key: &str, max_allowed: usize) -> Result<(), CacheError> {
+        if self.heap.is_empty() {
+            if self.inline_len >= max_allowed
+                || self.inline[..self.inline_len]
+                    .iter()
+                    .any(|&(k, _)| k == key)
+            {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        } else if self.heap.len() >= max_allowed {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        Ok(())
+    }
+
+    fn decode_allowed_value(&mut self, raw_v: &'a str) -> Result<QueryText<'a>, CacheError> {
+        if !raw_v.as_bytes().contains(&b'%') {
+            return Ok(QueryText::Borrowed(raw_v));
+        }
+
+        let remaining = INLINE_VALUE_ARENA_CAP - self.inline_arena_len;
+        if raw_v.len() <= remaining {
+            let start = self.inline_arena_len;
+            let outcome = decode_percent_into_slice(
+                raw_v,
+                &mut self.inline_arena[start..],
+                is_forbidden_cache_query_byte,
+            )
+            .ok_or(CacheError::CachePolicyViolation)?;
+            return match outcome {
+                PercentDecode::Unchanged(s) => Ok(QueryText::Borrowed(s)),
+                PercentDecode::Decoded(s) => {
+                    let len = s.len();
+                    self.inline_arena_len = start + len;
+                    Ok(QueryText::Inline { start, len })
+                }
+            };
+        }
+
+        let start = self.heap_arena.len();
+        let outcome =
+            decode_percent_append_vec(raw_v, &mut self.heap_arena, is_forbidden_cache_query_byte)
+                .ok_or(CacheError::CachePolicyViolation)?;
+        match outcome {
+            PercentDecode::Unchanged(s) => Ok(QueryText::Borrowed(s)),
+            PercentDecode::Decoded(s) => Ok(QueryText::Heap {
+                start,
+                len: s.len(),
+            }),
+        }
+    }
+
     fn push(
         &mut self,
-        key: Cow<'a, str>,
-        value: Cow<'a, str>,
+        key: &'a str,
+        value: QueryText<'a>,
         max_allowed: usize,
     ) -> Result<(), CacheError> {
         if self.heap.is_empty() {
@@ -164,17 +248,13 @@ impl<'a> InlineQueryParams<'a> {
                 return Err(CacheError::CachePolicyViolation);
             }
             if self.inline_len < INLINE_QUERY_PARAM_CAP {
-                self.inline[self.inline_len] = Some((key, value));
+                self.inline[self.inline_len] = (key, value);
                 self.inline_len += 1;
                 return Ok(());
             }
             self.heap
                 .reserve(max_allowed.min(INLINE_QUERY_PARAM_CAP + 4));
-            for slot in &mut self.inline[..self.inline_len] {
-                if let Some(entry) = slot.take() {
-                    self.heap.push(entry);
-                }
-            }
+            self.heap.extend_from_slice(&self.inline[..self.inline_len]);
             self.inline_len = 0;
             self.heap.push((key, value));
             Ok(())
@@ -189,20 +269,14 @@ impl<'a> InlineQueryParams<'a> {
 
     fn sort_and_reject_duplicates(&mut self) -> Result<(), CacheError> {
         if !self.heap.is_empty() {
-            self.heap.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            self.heap.sort_unstable_by_key(|(a, _)| *a);
             if self.heap.windows(2).any(|w| w[0].0 == w[1].0) {
                 return Err(CacheError::CachePolicyViolation);
             }
         } else if self.inline_len > 1 {
             let active = &mut self.inline[..self.inline_len];
-            active.sort_unstable_by(|a, b| {
-                let ak = a.as_ref().map(|(k, _)| k.as_ref());
-                let bk = b.as_ref().map(|(k, _)| k.as_ref());
-                ak.cmp(&bk)
-            });
-            if active.windows(2).any(|w| {
-                w[0].as_ref().map(|(k, _)| k.as_ref()) == w[1].as_ref().map(|(k, _)| k.as_ref())
-            }) {
+            active.sort_unstable_by_key(|(a, _)| *a);
+            if active.windows(2).any(|w| w[0].0 == w[1].0) {
                 return Err(CacheError::CachePolicyViolation);
             }
         }
@@ -210,28 +284,35 @@ impl<'a> InlineQueryParams<'a> {
     }
 
     fn iter(&self) -> InlineQueryParamsIter<'_, 'a> {
-        if !self.heap.is_empty() {
-            InlineQueryParamsIter::Heap(self.heap.iter())
+        let slice = if !self.heap.is_empty() {
+            self.heap.as_slice()
         } else {
-            InlineQueryParamsIter::Inline(self.inline[..self.inline_len].iter())
+            &self.inline[..self.inline_len]
+        };
+        InlineQueryParamsIter {
+            params: self,
+            iter: slice.iter(),
         }
     }
 }
 
-enum InlineQueryParamsIter<'b, 'a> {
-    Inline(std::slice::Iter<'b, Option<QueryParam<'a>>>),
-    Heap(std::slice::Iter<'b, QueryParam<'a>>),
+struct InlineQueryParamsIter<'b, 'a> {
+    params: &'b InlineQueryParams<'a>,
+    iter: std::slice::Iter<'b, QueryParam<'a>>,
 }
 
 impl<'b, 'a> Iterator for InlineQueryParamsIter<'b, 'a> {
     type Item = (&'b str, &'b str);
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Inline(it) => it.next()?.as_ref().map(|(k, v)| (k.as_ref(), v.as_ref())),
-            Self::Heap(it) => it.next().map(|(k, v)| (k.as_ref(), v.as_ref())),
-        }
+        let &(k, v) = self.iter.next()?;
+        Some((k, self.params.resolve(v)))
     }
+}
+
+#[inline]
+fn is_forbidden_cache_query_byte(b: u8) -> bool {
+    b == b'%' || b == b';' || b == b'#' || b < 0x20 || b == 0x7f
 }
 
 fn percent_encoded_query_component_len(input: &str) -> usize {
@@ -517,59 +598,78 @@ fn reject_cache_deception(
     Ok(())
 }
 
-/// المرحلة 4: رفض Parameter Cloaking، فك ترميز معاملات الاستعلام، فلترة قائمة السماح، وترتيب/رفض HPP.
+/// المرحلة 4: رفض Parameter Cloaking، فك ترميز معاملات الاستعلام بمخزن مكدس مُعاد الاستخدام،
+/// فلترة قائمة السماح قبل تخزين القيم، والتحقق التدفقي من القيم المستبعَدة بصفر تخصيص لكل زوج.
 fn collect_canonical_query_params<'a>(
     query: Option<&'a str>,
-    policy: &CacheKeyPolicy<'_>,
+    policy: &CacheKeyPolicy<'a>,
 ) -> Result<InlineQueryParams<'a>, CacheError> {
     let mut canonical_params = InlineQueryParams::new();
     if let Some(q) = query {
-        // سقف ما قبل التحليل لطول سلسلة الاستعلام ومنع Parameter Cloaking عبر `;` أو `#` وأحرف التحكم
+        // سقف ما قبل التحليل لطول سلسلة الاستعلام ومنع Parameter Cloaking عبر `;` أو `#` وأحرف التحكم في مسحة واحدة
         if q.len() > DEFAULT_MAX_CACHE_QUERY_BYTES
-            || q.contains(';')
-            || q.contains('#')
-            || q.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || q.bytes()
+                .any(|b| b == b';' || b == b'#' || b < 0x20 || b == 0x7f)
         {
             return Err(CacheError::CachePolicyViolation);
         }
         const ALLOWED_SET_THRESHOLD: usize = 16;
-        let mut allowed_set: Option<HashSet<&str>> = None;
+        let mut allowed_set: Option<HashSet<&'a str>> = None;
+        let mut key_stack = [0u8; INLINE_KEY_SCRATCH_CAP];
+        let mut key_heap: Vec<u8> = Vec::new();
         let mut seen_pairs = 0usize;
+
         for pair in q.split('&').filter(|s| !s.is_empty()) {
             seen_pairs += 1;
             if seen_pairs > DEFAULT_MAX_CACHE_QUERY_PAIRS {
                 return Err(CacheError::CachePolicyViolation);
             }
             let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
-            let (decoded_k, k_changed) =
-                strict_percent_decode_once(raw_k).ok_or(CacheError::CachePolicyViolation)?;
-            let (decoded_v, v_changed) =
-                strict_percent_decode_once(raw_v).ok_or(CacheError::CachePolicyViolation)?;
-            if (k_changed && decoded_k.as_bytes().contains(&b'%'))
-                || (v_changed && decoded_v.as_bytes().contains(&b'%'))
-            {
-                return Err(CacheError::CachePolicyViolation);
-            }
-            if decoded_k.contains(';')
-                || decoded_v.contains(';')
-                || decoded_k.contains('#')
-                || decoded_v.contains('#')
-                || decoded_k.bytes().any(|b| b < 0x20 || b == 0x7f)
-                || decoded_v.bytes().any(|b| b < 0x20 || b == 0x7f)
-            {
-                return Err(CacheError::CachePolicyViolation);
-            }
-            let is_allowed = if policy.allowed_query_params.len() > ALLOWED_SET_THRESHOLD
+            let decoded_k: &str = if !raw_k.as_bytes().contains(&b'%') {
+                raw_k
+            } else if raw_k.len() <= INLINE_KEY_SCRATCH_CAP {
+                match decode_percent_into_slice(
+                    raw_k,
+                    &mut key_stack,
+                    is_forbidden_cache_query_byte,
+                )
+                .ok_or(CacheError::CachePolicyViolation)?
+                {
+                    PercentDecode::Unchanged(s) | PercentDecode::Decoded(s) => s,
+                }
+            } else {
+                key_heap.clear();
+                match decode_percent_append_vec(raw_k, &mut key_heap, is_forbidden_cache_query_byte)
+                    .ok_or(CacheError::CachePolicyViolation)?
+                {
+                    PercentDecode::Unchanged(s) | PercentDecode::Decoded(s) => s,
+                }
+            };
+
+            let matched_allowed = if policy.allowed_query_params.len() > ALLOWED_SET_THRESHOLD
                 && seen_pairs > ALLOWED_SET_THRESHOLD
             {
                 allowed_set
                     .get_or_insert_with(|| policy.allowed_query_params.iter().copied().collect())
-                    .contains(decoded_k.as_ref())
+                    .get(decoded_k)
+                    .copied()
             } else {
-                policy.allowed_query_params.contains(&decoded_k.as_ref())
+                policy
+                    .allowed_query_params
+                    .iter()
+                    .copied()
+                    .find(|&allowed| allowed == decoded_k)
             };
-            if is_allowed {
-                canonical_params.push(decoded_k, decoded_v, policy.allowed_query_params.len())?;
+
+            if let Some(allowed_k) = matched_allowed {
+                let max_allowed = policy.allowed_query_params.len();
+                canonical_params.ensure_can_push(allowed_k, max_allowed)?;
+                let decoded_v = canonical_params.decode_allowed_value(raw_v)?;
+                canonical_params.push(allowed_k, decoded_v, max_allowed)?;
+            } else if raw_v.as_bytes().contains(&b'%')
+                && !validate_percent_decoded_streaming(raw_v, is_forbidden_cache_query_byte)
+            {
+                return Err(CacheError::CachePolicyViolation);
             }
         }
     }
@@ -1259,6 +1359,90 @@ mod tests {
                 &policy,
             ),
             Err(CacheError::CachePolicyViolation)
+        );
+    }
+
+    #[test]
+    fn canonicalize_cache_key_validates_disallowed_percent_values_streamingly_and_spills_arena() {
+        let policy = CacheKeyPolicy::untrusted_edge(&["lang", "q"], &[]);
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "api.example.com",
+            path: "/search",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        // Valid multi-byte UTF-8 (2-byte, 3-byte Arabic, 4-byte emoji) in disallowed value is accepted & dropped.
+        let utf8_disallowed = "utm=%C3%A9%D8%B9%D8%B1%D8%A8%D9%8A%F0%9F%A6%80&%6c%61%6e%67=%61%72";
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(utf8_disallowed),
+                    ..base
+                },
+                &policy,
+            ),
+            Ok("GET https://api.example.com/search?lang=ar".to_string())
+        );
+
+        // Disallowed values with invalid UTF-8, double-encoding, cloaking, or control bytes are rejected.
+        for bad_query in [
+            "utm=%FF%FE",
+            "utm=%C0%AF",
+            "utm=%ED%A0%80",
+            "utm=%F0%9F%A6",
+            "utm=%2561",
+            "utm=%3Bcallback=evil",
+            "utm=%23frag",
+            "utm=%00",
+            "utm=%0D%0A",
+            "utm=%7F",
+            "utm=%2",
+        ] {
+            assert_eq!(
+                canonicalize_cache_key(
+                    &CacheKeyRequest {
+                        query: Some(bad_query),
+                        ..base
+                    },
+                    &policy,
+                ),
+                Err(CacheError::CachePolicyViolation),
+                "expected CachePolicyViolation for disallowed query {bad_query}"
+            );
+        }
+
+        // Allowed percent-encoded value larger than INLINE_VALUE_ARENA_CAP spills cleanly to heap_arena.
+        let large_encoded_val = "%61".repeat(INLINE_VALUE_ARENA_CAP + 32);
+        let expected_decoded_val = "a".repeat(INLINE_VALUE_ARENA_CAP + 32);
+        let spilled_val_query = format!("q={large_encoded_val}&lang=%65%6e");
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&spilled_val_query),
+                    ..base
+                },
+                &policy,
+            ),
+            Ok(format!(
+                "GET https://api.example.com/search?lang=en&q={expected_decoded_val}"
+            ))
+        );
+
+        // Oversized disallowed percent-encoded key (> INLINE_KEY_SCRATCH_CAP) uses reusable heap scratch.
+        let large_disallowed_key = format!("{}%61=1&lang=ar", "k".repeat(INLINE_KEY_SCRATCH_CAP));
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&large_disallowed_key),
+                    ..base
+                },
+                &policy,
+            ),
+            Ok("GET https://api.example.com/search?lang=ar".to_string())
         );
     }
 }
