@@ -6,8 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dev-dependencies]
-ex-guard-kit.workspace = true
+[features]
+default = []
+strict-guards = ["dep:ex-guard-kit"]
+
+[dependencies]
+ex-guard-kit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

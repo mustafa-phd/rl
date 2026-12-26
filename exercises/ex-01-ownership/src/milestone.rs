@@ -39,7 +39,7 @@ pub type ScanReportTuple = (
 ///    وزِد `redacted_lines` فقط عند حدوث حجب فعلي (`Cow::Owned`)، وحدّث `counts_by_level` و`counts_by_service`.
 /// 5. **معاينة `UTF-8` آمنة:** اقتطع كل رسالة محجوبة إلى حدّ `max_preview_bytes` بايت عند حدّ حرف صالح
 ///    وخزّنها في `previews` بالترتيب نفسه.
-#[expect(unused_variables, reason = "تحدي بداية غير محلول حتى يكمله المتعلّم")]
+#[allow(unused_variables)]
 pub fn scan_log_file(
     base_dir: &Path,
     service: &str,

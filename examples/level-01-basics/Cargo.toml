@@ -1,0 +1,13 @@
+[package]
+name = "level-01-basics"
+version = "0.1.0"
+default-run = "level-01-basics"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -39,13 +39,13 @@ cargo --version
 
 ### ربط الدروس بمختبر البداية والتطبيقات المرجعية
 
-| الدروس | التدريب التدريجي (`exercises/ex-01-ownership/`) | مرجع للمقارنة بعد الحل (`examples/` — مستوى تطبيقي موسّع) |
+| الدروس | التدريب التدريجي (`exercises/ex-01-ownership/`) | أمثلة البداية والمراجع (`examples/`) |
 | --- | --- | --- |
-| **`1.1 – 1.3`** | `drills/01_move_and_borrow.rs` (14 سطرًا) + `append_without_cloning` | `examples/level-01-log-scanner/` |
-| **`1.4`** | `drills/02_split_borrow.rs` (19 سطرًا) + `split_key_value`, `parse_kv_records`, `split_borrow_add` | `examples/level-01-borrow-lab/` (`parser.rs`) |
-| **`1.5`** | `drills/03_write_lifetimes.rs` (21 سطرًا) + `longest_slice`, `take_field`, `measure_transformed_local` | `examples/level-01-borrow-lab/` (`session.rs`) |
-| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record` + `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
-| **`1.8`** | `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` + `push_ref`, `reborrow_and_append` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.1 – 1.3`** | `src/lesson_drills.rs` + `drills/01_move_and_borrow.rs` (14 سطرًا) + `append_without_cloning` | `examples/level-01-basics/` (`main.rs`) ثم `examples/level-01-log-scanner/` (مرجع موسّع) |
+| **`1.4`** | `src/lesson_drills.rs` + `drills/02_split_borrow.rs` (19 سطرًا) + `split_key_value`, `parse_kv_records`, `split_borrow_add` | `examples/level-01-basics/` (`ownership_and_slices`) ثم `examples/level-01-borrow-lab/` (`parser.rs` — مرجع موسّع) |
+| **`1.5`** | `drills/03_write_lifetimes.rs` (21 سطرًا) + `longest_slice`, `take_field`, `measure_transformed_local` | `examples/level-01-basics/` (`lifetimes_and_utf8`) ثم `examples/level-01-borrow-lab/` (`session.rs` — مرجع موسّع) |
+| **`1.6 – 1.7`** | `src/redaction.rs` (4 مراحل) + `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record` + `src/milestone.rs` | `examples/level-01-basics/` (`lifetimes_and_utf8`) ثم `examples/level-01-log-scanner/` + `normalize.rs` (مرجع موسّع) |
+| **`1.8`** | `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` + `push_ref`, `reborrow_and_append` | `examples/level-01-borrow-lab/` (`session.rs` — مرجع موسّع) |
 
 ---
 
@@ -68,15 +68,28 @@ cargo --version
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 14 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
+### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 22 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
 
-- **الحزمة:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا** تنتظر حلّك، مرتّبةً من الأسهل إلى الأصعب:
-  1. **5 تدريبات قصيرة لإصلاح أخطاء المترجم** في `drills/` (14–26 سطرًا لكل ملف — مثالية مباشرةً بعد الدروس `1.3`–`1.8`).
-  2. **11 اختبارًا مركّزًا** في `src/lib.rs` (تغطي 16 دالة تمرين في الملكية، الاستعارة، مدد الصلاحية، قصّ `UTF-8`، `safe_join`، وحجب الأسرار بـ `Cow<'a, str>`).
-  3. **مشروع نهاية المستوى** في `src/milestone.rs` لجمع مهارات المستوى في ماسح سجلات عملي.
+- **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات والتدريبات المتدرّجة)، وتضم الحزمة **22 اختبارًا فاشلًا عمدًا** تنتظر حلّك، مرتّبةً من الأسهل إلى الأصعب:
+  1. **4 تدريبات سريعة لكل درس (`1.1–1.4`)** في `src/lesson_drills.rs` لتثبيت الأساسيات خطوةً بخطوة.
+  2. **5 تدريبات قصيرة لإصلاح أخطاء المترجم** في `drills/` (14–26 سطرًا لكل ملف — مثالية مباشرةً بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
+  3. **4 مراحل متدرّجة لحجب الأسرار** في `src/redaction.rs` تمهّد تدريجيًا لـ `redact_secret_cow`.
+  4. **11 اختبارًا مركّزًا** في `src/lib.rs` (تغطي 16 دالة تمرين في الملكية، الاستعارة، مدد الصلاحية، قصّ `UTF-8`، `safe_join`، وحجب الأسرار بـ `Cow<'a, str>`).
+  5. **مشروع نهاية المستوى (اختباران)** في `src/milestone.rs` لجمع مهارات المستوى في ماسح سجلات عملي.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
+```
+
+### أمثلة البداية القصيرة بصياغة المستوى 1 فقط (`examples/level-01-basics`)
+
+- **الحزمة:** [`../examples/level-01-basics/`](../examples/level-01-basics/) — حزمة صغيرة بصفر تبعيات وبدون أي صياغة من المستويات اللاحقة، تضم 3 برامج قصيرة قابلة للتشغيل مباشرةً أثناء دراسة الدروس (`1.1–1.6`):
+
+```bash
+cargo run --manifest-path examples/Cargo.toml -p level-01-basics
+cargo run --manifest-path examples/Cargo.toml -p level-01-basics --bin ownership_and_slices
+cargo run --manifest-path examples/Cargo.toml -p level-01-basics --bin lifetimes_and_utf8
+cargo test --manifest-path examples/Cargo.toml -p level-01-basics
 ```
 
 ### الحزم المرجعية الموسّعة (`examples` — للمقارنة بعد الحل، لا ككود بداية للمبتدئ)
@@ -101,7 +114,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 
 ## معيار الإنجاز وقائمة التحقق قبل الانتقال للمستوى 2
 
-عندما تُكمل تدريبات `drills/` وتمارين `src/lib.rs` ومشروع `src/milestone.rs` داخل `exercises/ex-01-ownership/`، يجب أن يمرّ الأمر التالي بالكامل دون أي تحذيرات (يفشل على المستودع النظيف حتى تُكمل الحل):
+عندما تُكمل تدريبات `src/lesson_drills.rs` و`drills/` و`src/redaction.rs` وتمارين `src/lib.rs` ومشروع `src/milestone.rs` داخل `exercises/ex-01-ownership/`، يجب أن يمرّ الأمر التالي بالكامل دون أي تحذيرات (يفشل على المستودع النظيف حتى تُكمل الحل):
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
@@ -110,7 +123,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` (11 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 22 في `ex-01-ownership` (11 في `src/lib.rs`، و4 في `src/lesson_drills.rs`، و4 في `src/redaction.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع التمييز بوضوح بين ترويسة `String`/`Vec` على المكدّس ومخزنها على الكومة، وشرح سبب منع `&mut` المزدوج وسبب ثبات `&'a mut T` في `T`.
 - [ ] تكتب دوال قصّ `UTF-8` وفحص مسارات بـ `Path::components()` دون `panic!` أو `Path Traversal`.
