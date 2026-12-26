@@ -1,9 +1,9 @@
 //! توقيع والتحقق الصارم من رموز `JWT HS256` و`Ed25519`/`EdDSA` (مفوَّض إلى `token-primitives`).
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use token_primitives::{
-    Hs256Key, JwtClaims, JwtError, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
-    SecretString, SplitJwtParts, ValidatedJwtHeader,
+    CanonicalEd25519Key, Hs256Key, JwtClaims, JwtError, JwtTemporalClaims, JwtTemporalPolicy,
+    JwtValidationPolicy, SafeJwtHeader, SecretString, SplitJwtParts, ValidatedJwtHeader,
 };
 
 use super::AuthError;
@@ -62,10 +62,19 @@ pub fn sign_jwt_eddsa_with_kid(
     token_primitives::sign_jwt_eddsa_with_kid(key, kid, claims)
 }
 
+/// يوقّع ترويسة [`SafeJwtHeader`] ومطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مثبّتة عبر `token-primitives`.
+pub fn sign_jwt_eddsa_with_header(
+    key: &SigningKey,
+    header: &SafeJwtHeader,
+    claims: &JwtClaims,
+) -> Result<SecretString, JwtError> {
+    token_primitives::sign_jwt_eddsa_with_header(key, header, claims)
+}
+
 pub(super) fn verify_eddsa_signature_and_claims(
     parts: SplitJwtParts<'_>,
     validated_header: ValidatedJwtHeader<'_>,
-    verifying_key: &VerifyingKey,
+    verifying_key: &CanonicalEd25519Key,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
     token_primitives::verify_eddsa_signature_and_claims(

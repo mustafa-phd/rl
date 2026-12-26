@@ -231,7 +231,7 @@ pub struct JwtHeader {
     pub crit: Option<Vec<String>>,
 }
 
-/// ترويسة `JWT HS256` مُتحقَّق منها وقت البناء تثبّت `alg = "HS256"` وتفحص `kid` عبر
+/// ترويسة `JWT` مُتحقَّق منها وقت البناء تثبّت الخوارزمية (`"HS256"` أو `"EdDSA"`) وتفحص `kid` عبر
 /// [`validate_safe_kid`] وتمنع حقول `jku` و`x5u` و`crit` في إصدارات الإنتاج.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SafeJwtHeader {
@@ -247,6 +247,15 @@ impl SafeJwtHeader {
     pub const fn hs256() -> Self {
         Self {
             alg: "HS256",
+            typ: None,
+            kid: None,
+        }
+    }
+
+    /// ينشئ ترويسة `JWT` آمنة بخوارزمية مثبّتة `"EdDSA"` دون `jku`/`x5u`/`crit`.
+    pub const fn eddsa() -> Self {
+        Self {
+            alg: "EdDSA",
             typ: None,
             kid: None,
         }
@@ -273,18 +282,25 @@ impl SafeJwtHeader {
         Ok(self)
     }
 
-    fn validate_hs256_policy(header: &JwtHeader) -> Result<(), JwtError> {
-        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
-        validate_jwt_header(header, &policy)
+    fn validate_safe_policy(header: &JwtHeader) -> Result<&'static str, JwtError> {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], None);
+        validate_jwt_header(header, &policy)?;
+        match header.alg.as_str() {
+            "HS256" => Ok("HS256"),
+            "EdDSA" => Ok("EdDSA"),
+            other => Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+                other,
+            ))),
+        }
     }
 
     /// يحوّل [`JwtHeader`] مملوكًا إلى [`SafeJwtHeader`] دون أي استنساخ (`clone`) بعد التحقق من
-    /// تثبيت `alg == "HS256"` ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
+    /// تثبيت `alg` ضمن `{"HS256", "EdDSA"}` ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
     pub fn try_from_header(header: JwtHeader) -> Result<Self, JwtError> {
         Self::try_from(header)
     }
 
-    /// يعيد الخوارزمية المثبّتة (`"HS256"` دائمًا).
+    /// يعيد الخوارزمية المثبّتة (`"HS256"` أو `"EdDSA"`).
     pub const fn alg(&self) -> &'static str {
         self.alg
     }
@@ -304,7 +320,7 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
     type Error = JwtError;
 
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
-        Self::validate_hs256_policy(&header)?;
+        let alg = Self::validate_safe_policy(&header)?;
         if let Some(ref typ) = header.typ
             && normalize_jwt_typ(typ).is_none()
         {
@@ -314,7 +330,7 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
             });
         }
         Ok(Self {
-            alg: "HS256",
+            alg,
             typ: header.typ,
             kid: header.kid,
         })

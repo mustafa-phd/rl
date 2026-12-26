@@ -1088,6 +1088,9 @@ fn assert_jwt_preauth_error_rejections_zero_allocs() {
 
 fn assert_sign_jwt_eddsa_constant_allocs() {
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+    let verifying_key =
+        token_primitives::CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key())
+            .unwrap();
     let claims = JwtClaims {
         sub: "user-42".to_string(),
         iss: "https://auth.example.internal".to_string(),
@@ -1105,6 +1108,66 @@ fn assert_sign_jwt_eddsa_constant_allocs() {
         delta,
         AllocDelta::new(1, 0),
         "sign_jwt_eddsa should allocate only the final SecretString output (1 alloc, 0 reallocs): {delta:?}"
+    );
+
+    let safe_hdr = SafeJwtHeader::eddsa()
+        .with_typ("JWT")
+        .unwrap()
+        .with_kid("ed-k1")
+        .unwrap();
+    let (hdr_tok, hdr_delta) = measure_allocs(|| {
+        token_primitives::sign_jwt_eddsa_with_header(&signing_key, &safe_hdr, &claims)
+    });
+    let hdr_tok = hdr_tok.expect("sign_jwt_eddsa_with_header should succeed");
+    assert_eq!(
+        hdr_delta,
+        AllocDelta::new(1, 0),
+        "sign_jwt_eddsa_with_header should allocate only the final SecretString output: {hdr_delta:?}"
+    );
+
+    // Phase-2 verify_eddsa_signature_and_claims rejections must perform 0 heap allocations (no re-parse).
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    );
+    let parts = split_jwt_parts(hdr_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let proof =
+        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
+    let wrong_pin = policy.with_pinned_kid("ed-other");
+    let pin_err = assert_zero_allocs(&ALLOC, "phase2 eddsa UnpinnedKeyId", || {
+        token_primitives::verify_eddsa_signature_and_claims(
+            parts,
+            proof,
+            &verifying_key,
+            &wrong_pin,
+        )
+    });
+    assert_eq!(
+        pin_err,
+        Err(JwtError::UnpinnedKeyId {
+            expected: "ed-other".into(),
+            actual: "ed-k1".into(),
+        })
+    );
+    let wrong_typ = policy.with_expected_typ(Some("at+jwt"));
+    let typ_err = assert_zero_allocs(&ALLOC, "phase2 eddsa InvalidTokenType", || {
+        token_primitives::verify_eddsa_signature_and_claims(
+            parts,
+            proof,
+            &verifying_key,
+            &wrong_typ,
+        )
+    });
+    assert_eq!(
+        typ_err,
+        Err(JwtError::InvalidTokenType {
+            expected: "at+jwt".into(),
+            actual: Some("JWT".into()),
+        })
     );
 }
 

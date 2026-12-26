@@ -30,7 +30,8 @@ pub use claims::{
 };
 pub use eddsa::{
     DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, ValidatedJwtHeader,
-    sign_jwt_eddsa, sign_jwt_eddsa_with_kid, verify_eddsa_signature_and_claims, verify_jwt_eddsa,
+    sign_jwt_eddsa, sign_jwt_eddsa_with_header, sign_jwt_eddsa_with_kid,
+    verify_eddsa_signature_and_claims, verify_jwt_eddsa,
 };
 pub use header::{
     JwtHeader, JwtHeaderRef, SafeJwtHeader, decode_jwt_header, decode_jwt_header_into,

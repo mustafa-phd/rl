@@ -2,8 +2,74 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use level_09_crypto_pqc::framing::{self, MAX_PAYLOAD};
+use std::cell::RefCell;
 use std::io::{self, Cursor, ErrorKind, Read};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameRecord {
+    version: u8,
+    flags: u8,
+    offset: usize,
+    len: usize,
+}
+
+#[derive(Default)]
+struct FramingFuzzScratch {
+    actual_frames: Vec<FrameRecord>,
+    actual_payloads: Vec<u8>,
+    oracle_frames: Vec<FrameRecord>,
+    oracle_payloads: Vec<u8>,
+    accepted_wire: Vec<u8>,
+    cursor_buf: Vec<u8>,
+    frag_buf: Vec<u8>,
+    future_buf: Vec<u8>,
+    future_frag_buf: Vec<u8>,
+}
+
+impl FramingFuzzScratch {
+    const fn new() -> Self {
+        Self {
+            actual_frames: Vec::new(),
+            actual_payloads: Vec::new(),
+            oracle_frames: Vec::new(),
+            oracle_payloads: Vec::new(),
+            accepted_wire: Vec::new(),
+            cursor_buf: Vec::new(),
+            frag_buf: Vec::new(),
+            future_buf: Vec::new(),
+            future_frag_buf: Vec::new(),
+        }
+    }
+
+    fn reset_decoder_run(&mut self) {
+        self.actual_frames.clear();
+        self.actual_payloads.clear();
+        self.oracle_frames.clear();
+        self.oracle_payloads.clear();
+        self.accepted_wire.clear();
+    }
+}
+
+thread_local! {
+    static FRAMING_FUZZ_SCRATCH: RefCell<FramingFuzzScratch> =
+        const { RefCell::new(FramingFuzzScratch::new()) };
+}
+
+fn push_frame_record(
+    frames: &mut Vec<FrameRecord>,
+    payloads: &mut Vec<u8>,
+    frame: framing::Frame<'_>,
+) {
+    let offset = payloads.len();
+    payloads.extend_from_slice(frame.payload);
+    frames.push(FrameRecord {
+        version: frame.version,
+        flags: frame.flags,
+        offset,
+        len: frame.payload.len(),
+    });
+}
 
 /// قارئ `Read` حتمي وسريع (بلا `thread::sleep`) يحاكي القراءات الجزئية وإرجاع `ErrorKind::Interrupted`
 /// وفق جدول خطوات محدد مسبقًا لاختبار مسارات إعادة المحاولة والتجميع المجزّأ في `read_bounded_frame`.
@@ -62,10 +128,7 @@ impl Read for FragmentedInterruptedReader<'_> {
         if (code & 0x03) == 0 && self.consecutive_interrupts < 2 && self.pos < self.data.len() {
             self.consecutive_interrupts += 1;
             self.interrupts_emitted += 1;
-            return Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "deterministic simulated EINTR",
-            ));
+            return Err(io::Error::from(ErrorKind::Interrupted));
         }
 
         self.consecutive_interrupts = 0;
@@ -206,20 +269,17 @@ pub fn fuzz_parse_raw(data: &[u8]) {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ReferenceStreamOutcome {
-    Ok(Vec<framing::OwnedFrame>),
-    Err {
-        frames: Vec<framing::OwnedFrame>,
-        error: framing::DecodeError,
-    },
-}
-
 /// محلّل مرجعي مستقل يبني تسلسل الإطارات والخطأ المتوقَّع باستدعاء [`framing::parse_frame`]
-/// المتكرّر مع تتبّع سقف الإطارات الفارغة المتتالية للتحقق التفاضلي من [`framing::FrameDecoder`].
-fn parse_frame_stream_oracle(wire: &[u8], max_consecutive_empty: usize) -> ReferenceStreamOutcome {
+/// المتكرّر في مخازن معاد استخدامها للتحقق التفاضلي من [`framing::FrameDecoder`] بلا تخصيصات متكررة.
+fn parse_frame_stream_oracle_into(
+    wire: &[u8],
+    max_consecutive_empty: usize,
+    frames: &mut Vec<FrameRecord>,
+    payloads: &mut Vec<u8>,
+) -> Option<framing::DecodeError> {
+    frames.clear();
+    payloads.clear();
     let mut rest = wire;
-    let mut frames = Vec::new();
     let mut consecutive_empty = 0usize;
 
     while !rest.is_empty() {
@@ -228,53 +288,37 @@ fn parse_frame_stream_oracle(wire: &[u8], max_consecutive_empty: usize) -> Refer
                 if frame.payload.is_empty() {
                     consecutive_empty = consecutive_empty.saturating_add(1);
                     if consecutive_empty > max_consecutive_empty {
-                        return ReferenceStreamOutcome::Err {
-                            frames,
-                            error: framing::DecodeError::EmptyFrameFlood,
-                        };
+                        return Some(framing::DecodeError::EmptyFrameFlood);
                     }
                 } else {
                     consecutive_empty = 0;
                 }
-                frames.push(framing::OwnedFrame::from(frame));
+                push_frame_record(frames, payloads, frame);
                 rest = tail;
             }
             Err(framing::ParseError::UnsupportedVersion(v)) => {
-                return ReferenceStreamOutcome::Err {
-                    frames,
-                    error: framing::DecodeError::UnsupportedVersion(v),
-                };
+                return Some(framing::DecodeError::UnsupportedVersion(v));
             }
             Err(framing::ParseError::InvalidFlags(f)) => {
-                return ReferenceStreamOutcome::Err {
-                    frames,
-                    error: framing::DecodeError::InvalidFlags(f),
-                };
+                return Some(framing::DecodeError::InvalidFlags(f));
             }
             Err(framing::ParseError::PayloadTooLarge(n)) => {
-                return ReferenceStreamOutcome::Err {
-                    frames,
-                    error: framing::DecodeError::PayloadTooLarge(n),
-                };
+                return Some(framing::DecodeError::PayloadTooLarge(n));
             }
             Err(framing::ParseError::Truncated) => {
-                return ReferenceStreamOutcome::Err {
-                    frames,
-                    error: framing::DecodeError::Truncated,
-                };
+                return Some(framing::DecodeError::Truncated);
             }
         }
     }
 
-    ReferenceStreamOutcome::Ok(frames)
+    None
 }
 
 fn drive_frame_decoder_chunk(
     decoder: &mut framing::FrameDecoder,
     chunk: &[u8],
-    frames: &mut Vec<framing::OwnedFrame>,
+    scratch: &mut FramingFuzzScratch,
     fatal_error: &mut Option<framing::DecodeError>,
-    accepted_wire: &mut Vec<u8>,
 ) {
     let was_poisoned = decoder.is_poisoned();
     let push_res = decoder.push(chunk);
@@ -286,7 +330,7 @@ fn drive_frame_decoder_chunk(
         return;
     }
     if push_res.is_ok() {
-        accepted_wire.extend_from_slice(chunk);
+        scratch.accepted_wire.extend_from_slice(chunk);
     } else {
         assert_eq!(push_res, Err(framing::DecodeError::BufferOverflow));
     }
@@ -297,7 +341,11 @@ fn drive_frame_decoder_chunk(
                 assert_eq!(frame.version, framing::PROTOCOL_VERSION);
                 assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
                 assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
-                frames.push(framing::OwnedFrame::from(frame));
+                push_frame_record(
+                    &mut scratch.actual_frames,
+                    &mut scratch.actual_payloads,
+                    frame,
+                );
             }
             Ok(None) => break,
             Err(err) => {
@@ -318,40 +366,46 @@ fn drive_frame_decoder_chunk(
 
 fn finish_frame_decoder_and_check(
     decoder: &mut framing::FrameDecoder,
-    frames: Vec<framing::OwnedFrame>,
+    scratch: &mut FramingFuzzScratch,
     fatal_error: Option<framing::DecodeError>,
-    accepted_wire: &[u8],
 ) {
-    let actual_outcome = if decoder.is_poisoned() {
+    let actual_error = if decoder.is_poisoned() {
         assert!(!decoder.is_idle());
         assert_eq!(decoder.finish(), Err(framing::DecodeError::Poisoned));
         assert!(decoder.is_poisoned());
-        ReferenceStreamOutcome::Err {
-            frames,
-            error: fatal_error.expect("poisoned decoder must have recorded fatal error"),
-        }
+        Some(fatal_error.expect("poisoned decoder must have recorded fatal error"))
     } else if decoder.is_idle() {
         assert!(fatal_error.is_none());
         assert_eq!(decoder.finish(), Ok(()));
         assert!(decoder.is_idle());
         assert!(!decoder.is_poisoned());
-        ReferenceStreamOutcome::Ok(frames)
+        None
     } else {
         assert!(fatal_error.is_none());
         assert_eq!(decoder.finish(), Err(framing::DecodeError::Truncated));
         assert!(decoder.is_poisoned());
         assert!(!decoder.is_idle());
         assert_eq!(decoder.finish(), Err(framing::DecodeError::Poisoned));
-        ReferenceStreamOutcome::Err {
-            frames,
-            error: framing::DecodeError::Truncated,
-        }
+        Some(framing::DecodeError::Truncated)
     };
     assert_eq!(decoder.buffered_len(), 0);
+    let oracle_error = parse_frame_stream_oracle_into(
+        &scratch.accepted_wire,
+        decoder.max_consecutive_empty_frames(),
+        &mut scratch.oracle_frames,
+        &mut scratch.oracle_payloads,
+    );
     assert_eq!(
-        actual_outcome,
-        parse_frame_stream_oracle(accepted_wire, decoder.max_consecutive_empty_frames()),
-        "FrameDecoder differential mismatch against parse_frame"
+        actual_error, oracle_error,
+        "FrameDecoder differential error mismatch against parse_frame"
+    );
+    assert_eq!(
+        scratch.actual_frames, scratch.oracle_frames,
+        "FrameDecoder differential frame metadata mismatch against parse_frame"
+    );
+    assert_eq!(
+        scratch.actual_payloads, scratch.oracle_payloads,
+        "FrameDecoder differential payload mismatch against parse_frame"
     );
 }
 
@@ -360,56 +414,50 @@ fn finish_frame_decoder_and_check(
 /// و `ALLOWED_FLAGS_MASK` و `MAX_PAYLOAD` وسلوك الإغلاق الآمن في الحالة الطرفية `Poisoned`،
 /// وتطابقها التفاضلي التام مع [`framing::parse_frame`].
 pub fn fuzz_frame_decoder(data: &[u8]) {
-    for empty_limit in [0usize, 1, framing::DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES] {
-        let mut decoder =
-            framing::FrameDecoder::new().with_max_consecutive_empty_frames(empty_limit);
-        let mut frames = Vec::new();
-        let mut fatal_error = None;
-        let mut accepted_wire = Vec::new();
-        let mut offset = 0usize;
-        let mut step = 1usize;
-        while offset < data.len() {
-            let end = (offset + step).min(data.len());
-            drive_frame_decoder_chunk(
-                &mut decoder,
-                &data[offset..end],
-                &mut frames,
-                &mut fatal_error,
-                &mut accepted_wire,
-            );
-            offset = end;
-            step = (step % 7) + 1;
+    FRAMING_FUZZ_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        for empty_limit in [0usize, 1, framing::DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES] {
+            let mut decoder =
+                framing::FrameDecoder::new().with_max_consecutive_empty_frames(empty_limit);
+            scratch.reset_decoder_run();
+            let mut fatal_error = None;
+            let mut offset = 0usize;
+            let mut step = 1usize;
+            while offset < data.len() {
+                let end = (offset + step).min(data.len());
+                drive_frame_decoder_chunk(
+                    &mut decoder,
+                    &data[offset..end],
+                    &mut scratch,
+                    &mut fatal_error,
+                );
+                offset = end;
+                step = (step % 7) + 1;
+            }
+            finish_frame_decoder_and_check(&mut decoder, &mut scratch, fatal_error);
         }
-        finish_frame_decoder_and_check(&mut decoder, frames, fatal_error, &accepted_wire);
-    }
 
-    let mut u = Unstructured::new(data);
-    if let Ok(cap_hint) = u.arbitrary::<u16>() {
-        let empty_limit = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 16;
-        let mut structured = framing::FrameDecoder::try_with_capacity(usize::from(cap_hint))
-            .expect("u16 cap_hint fits within MAX_DECODER_MAX_BUF")
-            .with_max_consecutive_empty_frames(empty_limit);
-        let mut frames = Vec::new();
-        let mut fatal_error = None;
-        let mut accepted_wire = Vec::new();
-        while !u.is_empty() {
-            let remaining = u.len();
-            let Ok(chunk_len) = u.int_in_range(0..=remaining) else {
-                break;
-            };
-            let Ok(chunk) = u.bytes(chunk_len) else {
-                break;
-            };
-            drive_frame_decoder_chunk(
-                &mut structured,
-                chunk,
-                &mut frames,
-                &mut fatal_error,
-                &mut accepted_wire,
-            );
+        let mut u = Unstructured::new(data);
+        if let Ok(cap_hint) = u.arbitrary::<u16>() {
+            let empty_limit = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 16;
+            let mut structured = framing::FrameDecoder::try_with_capacity(usize::from(cap_hint))
+                .expect("u16 cap_hint fits within MAX_DECODER_MAX_BUF")
+                .with_max_consecutive_empty_frames(empty_limit);
+            scratch.reset_decoder_run();
+            let mut fatal_error = None;
+            while !u.is_empty() {
+                let remaining = u.len();
+                let Ok(chunk_len) = u.int_in_range(0..=remaining) else {
+                    break;
+                };
+                let Ok(chunk) = u.bytes(chunk_len) else {
+                    break;
+                };
+                drive_frame_decoder_chunk(&mut structured, chunk, &mut scratch, &mut fatal_error);
+            }
+            finish_frame_decoder_and_check(&mut structured, &mut scratch, fatal_error);
         }
-        finish_frame_decoder_and_check(&mut structured, frames, fatal_error, &accepted_wire);
-    }
+    });
 }
 
 /// دالة هدف Fuzzing لقارئي الإطارات المحدودين بالتدفّق ([`framing::read_bounded_frame`]
@@ -421,6 +469,13 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
 /// وإفراغ `buf` عند الخطأ، وصفر تخصيص (`buf.capacity() == 0`) مع `ErrorKind::TimedOut`
 /// عند تمرير مهلة منقضية مسبقًا.
 pub fn fuzz_read_bounded_frame(data: &[u8]) {
+    FRAMING_FUZZ_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        fuzz_read_bounded_frame_with_scratch(data, &mut scratch);
+    });
+}
+
+fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut FramingFuzzScratch) {
     const DEFAULT_SCRIPT: &[u8] = &[0, 1, 0, 2, 0, 3, 1, 0, 5];
     let script = if data.is_empty() {
         DEFAULT_SCRIPT
@@ -429,19 +484,19 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
     };
 
     let mut cursor = Cursor::new(data);
-    let mut buf = Vec::new();
-    let cursor_res = framing::read_bounded_frame(&mut cursor, &mut buf);
+    scratch.cursor_buf.clear();
+    let cursor_res = framing::read_bounded_frame(&mut cursor, &mut scratch.cursor_buf);
 
     let mut frag_reader = FragmentedInterruptedReader::new(data, script);
-    let mut frag_buf = Vec::new();
-    let frag_res = framing::read_bounded_frame(&mut frag_reader, &mut frag_buf);
+    scratch.frag_buf.clear();
+    let frag_res = framing::read_bounded_frame(&mut frag_reader, &mut scratch.frag_buf);
 
     match (&cursor_res, &frag_res) {
         (Ok(()), Ok(())) => {
-            assert_eq!(buf, frag_buf);
-            assert!(buf.len() <= framing::MAX_FRAME_LEN);
-            let (frame, tail) =
-                framing::parse_frame(&buf).expect("read_bounded_frame output must parse cleanly");
+            assert_eq!(scratch.cursor_buf, scratch.frag_buf);
+            assert!(scratch.cursor_buf.len() <= framing::MAX_FRAME_LEN);
+            let (frame, tail) = framing::parse_frame(&scratch.cursor_buf)
+                .expect("read_bounded_frame output must parse cleanly");
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
             assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
@@ -449,8 +504,8 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
         }
         (Err(e1), Err(e2)) => {
             assert_eq!(e1.kind(), e2.kind());
-            assert!(buf.is_empty());
-            assert!(frag_buf.is_empty());
+            assert!(scratch.cursor_buf.is_empty());
+            assert!(scratch.frag_buf.is_empty());
         }
         _ => panic!(
             "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame: {cursor_res:?} vs {frag_res:?}"
@@ -458,28 +513,28 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
     }
 
     let mut future_cursor = Cursor::new(data);
-    let mut future_buf = Vec::new();
+    scratch.future_buf.clear();
     let future_deadline = Instant::now() + Duration::from_secs(60);
     let deadline_cursor_res = framing::read_bounded_frame_with_deadline(
         &mut future_cursor,
-        &mut future_buf,
+        &mut scratch.future_buf,
         future_deadline,
     );
 
     let mut future_frag = FragmentedInterruptedReader::new(data, DEFAULT_SCRIPT);
-    let mut future_frag_buf = Vec::new();
+    scratch.future_frag_buf.clear();
     let deadline_frag_res = framing::read_bounded_frame_with_deadline(
         &mut future_frag,
-        &mut future_frag_buf,
+        &mut scratch.future_frag_buf,
         future_deadline,
     );
 
     match (&deadline_cursor_res, &deadline_frag_res) {
         (Ok(()), Ok(())) => {
-            assert_eq!(future_buf, future_frag_buf);
-            assert_eq!(future_buf, buf);
-            assert!(future_buf.len() <= framing::MAX_FRAME_LEN);
-            let (frame, tail) = framing::parse_frame(&future_buf)
+            assert_eq!(scratch.future_buf, scratch.future_frag_buf);
+            assert_eq!(scratch.future_buf, scratch.cursor_buf);
+            assert!(scratch.future_buf.len() <= framing::MAX_FRAME_LEN);
+            let (frame, tail) = framing::parse_frame(&scratch.future_buf)
                 .expect("read_bounded_frame_with_deadline output must parse cleanly");
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
@@ -488,8 +543,8 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
         }
         (Err(e1), Err(e2)) => {
             assert_eq!(e1.kind(), e2.kind());
-            assert!(future_buf.is_empty());
-            assert!(future_frag_buf.is_empty());
+            assert!(scratch.future_buf.is_empty());
+            assert!(scratch.future_frag_buf.is_empty());
         }
         _ => panic!(
             "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame_with_deadline: {deadline_cursor_res:?} vs {deadline_frag_res:?}"

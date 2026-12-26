@@ -8,7 +8,9 @@ use level_09_crypto_pqc::binary_vm::{
     OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, PF_R, PF_W, PF_X, PT_LOAD,
 };
 use level_09_fuzz::{
-    FuzzKms, fuzz_differential_binary, fuzz_parse_binary, fuzz_run_vm, fuzz_tokens,
+    FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation, fuzz_differential_binary,
+    fuzz_directional_and_in_place_aead, fuzz_frame_decoder, fuzz_nonce_sequence, fuzz_parse_binary,
+    fuzz_parse_raw, fuzz_read_bounded_frame, fuzz_run_vm, fuzz_tokens,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -164,12 +166,112 @@ fn assert_fuzz_kms_zero_allocs() {
     );
 }
 
+fn assert_framing_fuzz_steady_state_budgets() {
+    use level_09_crypto_pqc::framing;
+
+    // Valid framed stream with two protocol frames
+    let single_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0, b"ping")
+        .expect("valid v1 frame must encode");
+    let mut framed = single_frame.clone();
+    framed.extend_from_slice(
+        &framing::encode_frame(framing::PROTOCOL_VERSION, 0, b"pong")
+            .expect("valid v1 frame must encode"),
+    );
+
+    // 1) fuzz_parse_raw must perform zero allocations
+    let ((), raw_delta) = ALLOC.measure_allocs(|| fuzz_parse_raw(&framed));
+    assert_eq!(
+        raw_delta,
+        AllocDelta::ZERO,
+        "fuzz_parse_raw must perform zero heap allocations: {raw_delta:?}"
+    );
+
+    // 2) fuzz_read_bounded_frame: warmup thread-local FramingFuzzScratch, then only the
+    //    expired-deadline std::io::Error::new(...) inside read_bounded_frame_with_deadline
+    //    allocates (3 small boxes for Custom + dyn Error + String), with 0 harness allocs/reallocs.
+    fuzz_read_bounded_frame(&single_frame);
+    let ((), bounded_delta) = ALLOC.measure_allocs(|| fuzz_read_bounded_frame(&single_frame));
+    assert!(
+        bounded_delta.allocs <= 3 && bounded_delta.reallocs == 0,
+        "fuzz_read_bounded_frame must have at most 3 steady-state allocations (expired io::Error) after warmup: {bounded_delta:?}"
+    );
+
+    // 3) fuzz_frame_decoder: warmup thread-local FramingFuzzScratch, then verify strictly bounded
+    //    decoder-internal allocations (FrameDecoder internal Vec) with zero harness reallocations.
+    fuzz_frame_decoder(&framed);
+    let ((), dec_delta) = ALLOC.measure_allocs(|| fuzz_frame_decoder(&framed));
+    assert!(
+        dec_delta.allocs <= 4 && dec_delta.reallocs == 0,
+        "fuzz_frame_decoder must have strictly bounded decoder-only allocations after warmup: {dec_delta:?}"
+    );
+}
+
+fn assert_aead_fuzz_steady_state_budgets() {
+    // 1) fuzz_nonce_sequence uses stack array -> zero allocations
+    let mut nonce_input = vec![0x11u8; 12];
+    nonce_input.push(0); // mode = with_limit
+    nonce_input.push(24); // steps = 24
+    nonce_input.push(16); // limit = 16
+    let ((), nonce_delta) = ALLOC.measure_allocs(|| fuzz_nonce_sequence(&nonce_input));
+    assert_eq!(
+        nonce_delta,
+        AllocDelta::ZERO,
+        "fuzz_nonce_sequence must perform zero heap allocations: {nonce_delta:?}"
+    );
+
+    // 2) fuzz_aead_open reuses thread-local AeadFuzzScratch -> zero steady-state allocations
+    let mut open_input = vec![0x42u8; 32];
+    open_input.extend_from_slice(&[0x01u8; 12]);
+    open_input.extend_from_slice(&[0xAAu8; 40]);
+    fuzz_aead_open(&open_input);
+    let ((), open_delta) = ALLOC.measure_allocs(|| fuzz_aead_open(&open_input));
+    assert_eq!(
+        open_delta,
+        AllocDelta::ZERO,
+        "fuzz_aead_open must perform zero steady-state allocations after warmup: {open_delta:?}"
+    );
+
+    // 3) fuzz_aead_roundtrip_mutation: warmup AeadFuzzScratch, then only open_bounded allocates
+    let mut rt_input = vec![0x01u8; 32]; // key_bytes
+    rt_input.extend_from_slice(&[0x22u8; 12]); // static_iv
+    rt_input.push(0); // FlipCiphertextByte
+    rt_input.extend_from_slice(&[0x01, 0x00, 0x04]); // idx + mask
+    rt_input.push(4); // aad len
+    rt_input.extend_from_slice(b"hdr!");
+    rt_input.push(12); // plaintext len
+    rt_input.extend_from_slice(b"rekey-sample");
+    fuzz_aead_roundtrip_mutation(&rt_input);
+    let ((), rt_delta) = ALLOC.measure_allocs(|| fuzz_aead_roundtrip_mutation(&rt_input));
+    assert!(
+        rt_delta.allocs <= 2 && rt_delta.reallocs == 0,
+        "fuzz_aead_roundtrip_mutation must have strictly bounded steady-state allocations: {rt_delta:?}"
+    );
+
+    // 4) fuzz_directional_and_in_place_aead: warmup AeadFuzzScratch, then only allocating oneshot parity allocates
+    let mut dir_input = vec![0x42u8; 32];
+    dir_input.extend_from_slice(&[0x19u8; 12]);
+    dir_input.push(5);
+    dir_input.extend_from_slice(b"hdr-1");
+    dir_input.push(16);
+    dir_input.extend_from_slice(b"first-reused-msg");
+    dir_input.push(17);
+    dir_input.extend_from_slice(b"second-reused-msg");
+    fuzz_directional_and_in_place_aead(&dir_input);
+    let ((), dir_delta) = ALLOC.measure_allocs(|| fuzz_directional_and_in_place_aead(&dir_input));
+    assert!(
+        dir_delta.allocs <= 2 && dir_delta.reallocs == 0,
+        "fuzz_directional_and_in_place_aead must have strictly bounded steady-state allocations: {dir_delta:?}"
+    );
+}
+
 /// Runs all level-09-fuzz allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
 fn level_09_fuzz_allocation_budgets() {
     assert_fuzz_run_vm_zero_allocs();
     assert_binary_fuzz_steady_state_zero_allocs();
+    assert_framing_fuzz_steady_state_budgets();
+    assert_aead_fuzz_steady_state_budgets();
     assert_tokens_fuzz_steady_state_bounded_allocs();
     assert_fuzz_kms_zero_allocs();
 }
