@@ -12,6 +12,7 @@ mod taint_and_branchless;
 mod wave3a_regressions;
 mod wave6a_regressions;
 mod wave8b_regressions;
+mod wave9c_regressions;
 
 pub fn run_all() {
     ast_basic::run();
@@ -26,6 +27,7 @@ pub fn run_all() {
     wave3a_regressions::run();
     wave6a_regressions::run();
     wave8b_regressions::run();
+    wave9c_regressions::run();
     contracts_and_drills::run();
     hygiene::run();
 }

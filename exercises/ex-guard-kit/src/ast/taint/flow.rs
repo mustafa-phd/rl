@@ -398,40 +398,6 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
     analyzer.walk_block(&mut env, block)
 }
 
-pub(in crate::ast) fn block_has_loop_ptr_call_with_tainted_arg(
-    block: &Block,
-    target_calls: &[&str],
-    seed_idents: &[&str],
-) -> bool {
-    let mut secret_locals: TaintScope = ScopeStack::new();
-    let mut len_locals: ScopeStack<bool> = ScopeStack::new();
-    for &ident in seed_idents {
-        secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
-    }
-    let mut analyzer = SecretArgFlowAnalyzer {
-        target_calls,
-        source_calls: &[],
-        source_fields: &[],
-        require_loop: true,
-        require_buf_bound_loop: true,
-        first_arg_or_receiver_only: true,
-        require_unsafe: false,
-        strict_pointer_provenance: false,
-        seed_idents: &[],
-        use_aliases: None,
-        unsafe_depth: 0,
-        matched_call_slots: None,
-    };
-    let mut const_bools = ConstBoolScope::for_block(block);
-    let mut env = WalkEnv {
-        taint: &mut secret_locals,
-        aux: &mut len_locals,
-        const_bools: &mut const_bools,
-        loop_depth: 0,
-    };
-    analyzer.walk_block(&mut env, block)
-}
-
 pub(in crate::ast) fn block_has_call_with_secret_arg(
     block: &Block,
     target_calls: &[&str],

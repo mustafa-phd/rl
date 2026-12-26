@@ -6,17 +6,17 @@
 use std::collections::HashSet;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::{
-    Block, Expr, FnArg, ImplItem, Item, Local, Pat, ReturnType, Signature, Stmt, TraitItem, Type,
-};
+use syn::{Block, Expr, ImplItem, Item, Signature, Stmt, TraitItem};
 
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
-use super::super::{
-    ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
-};
+use super::super::{ParsedSource, collect_alias_candidates, unwrap_transparent_expr};
 use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
+use super::non_volatile_ptr_receiver::{
+    LocalBinding, ReceiverKind, bind_local, bind_pat, expr_is_safe_ref, expr_receiver_kind,
+    pat_explicit_safe_ref, seed_sig_locals, sig_return_receiver_kind, sig_returns_safe_ref,
+};
 
-const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
+pub(super) const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
     "read",
     "write",
     "write_bytes",
@@ -36,7 +36,7 @@ const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
     "transmute_copy",
 ];
 
-const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
+pub(super) const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "read",
     "write",
     "write_bytes",
@@ -53,138 +53,6 @@ const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "as_ref_unchecked",
     "as_mut_unchecked",
 ];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LocalBindingKind {
-    Other,
-    SafeRef,
-    SafeRefFn,
-}
-
-fn type_is_safe_ref(mut ty: &Type) -> bool {
-    loop {
-        match ty {
-            Type::Reference(_) => return true,
-            Type::Paren(p) => ty = &p.elem,
-            Type::Group(g) => ty = &g.elem,
-            _ => return false,
-        }
-    }
-}
-
-fn sig_returns_safe_ref(sig: &Signature) -> bool {
-    matches!(&sig.output, ReturnType::Type(_, ty) if type_is_safe_ref(ty))
-}
-
-fn pat_explicit_safe_ref(pat: &Pat) -> bool {
-    match pat {
-        Pat::Type(pt) => type_is_safe_ref(&pt.ty),
-        Pat::Paren(pp) => pat_explicit_safe_ref(&pp.pat),
-        _ => false,
-    }
-}
-
-fn helper_returns_safe_ref(name: &str, file_source: Option<&ParsedSource>) -> bool {
-    let Some(parsed) = file_source else {
-        return false;
-    };
-    let mut found = false;
-    for candidate in collect_alias_candidates(name, parsed.use_aliases()) {
-        for body in parsed.fn_bodies(candidate) {
-            found = true;
-            let Some(sig) = body.sig() else {
-                return false;
-            };
-            if body.is_unsafe_fn() || !sig_returns_safe_ref(sig) {
-                return false;
-            }
-        }
-    }
-    found
-}
-
-fn expr_is_safe_ref(
-    expr: &Expr,
-    locals: &ScopeStack<LocalBindingKind>,
-    file_source: Option<&ParsedSource>,
-) -> bool {
-    match unwrap_transparent_expr(expr) {
-        Expr::Reference(_) => true,
-        Expr::Path(ep) if ep.qself.is_none() => ep
-            .path
-            .get_ident()
-            .is_some_and(|id| locals.lookup(id) == Some(LocalBindingKind::SafeRef)),
-        Expr::Call(ec) => {
-            let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
-                return false;
-            };
-            if ep.qself.is_some() {
-                return false;
-            }
-            if let Some(id) = ep.path.get_ident() {
-                match locals.lookup(id) {
-                    Some(LocalBindingKind::SafeRefFn) => return true,
-                    Some(_) => return false,
-                    None => {}
-                }
-            }
-            let Some(seg) = ep.path.segments.last() else {
-                return false;
-            };
-            let name = seg.ident.to_string();
-            !NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == name)
-                && helper_returns_safe_ref(&name, file_source)
-        }
-        Expr::MethodCall(mc) => {
-            let name = mc.method.to_string();
-            !NON_VOLATILE_PTR_METHOD_CALLS.iter().any(|&m| m == name)
-                && helper_returns_safe_ref(&name, file_source)
-        }
-        _ => false,
-    }
-}
-
-fn bind_pat(pat: &Pat, is_safe_ref: bool, locals: &mut ScopeStack<LocalBindingKind>) {
-    let kind = if is_safe_ref {
-        LocalBindingKind::SafeRef
-    } else {
-        LocalBindingKind::Other
-    };
-    let mut names = Vec::new();
-    collect_pat_idents(pat, &mut names);
-    for name in names {
-        locals.bind(name, kind);
-    }
-}
-
-fn seed_sig_locals(sig: &Signature, locals: &mut ScopeStack<LocalBindingKind>) {
-    for arg in &sig.inputs {
-        match arg {
-            FnArg::Receiver(r) => {
-                let kind = if r.reference.is_some() {
-                    LocalBindingKind::SafeRef
-                } else {
-                    LocalBindingKind::Other
-                };
-                locals.bind("self".to_string(), kind);
-            }
-            FnArg::Typed(pt) => bind_pat(&pt.pat, type_is_safe_ref(&pt.ty), locals),
-        }
-    }
-}
-
-fn bind_local(
-    local: &Local,
-    locals: &mut ScopeStack<LocalBindingKind>,
-    file_source: Option<&ParsedSource>,
-) {
-    let is_safe_ref = pat_explicit_safe_ref(&local.pat)
-        || local
-            .init
-            .as_ref()
-            .is_some_and(|init| expr_is_safe_ref(&init.expr, locals, file_source));
-    bind_pat(&local.pat, is_safe_ref, locals);
-}
 
 fn is_unary_deref_star(trees: &[TokenTree], idx: usize) -> bool {
     if idx == 0 {
@@ -386,7 +254,7 @@ impl NonVolatilePtrScan<'_> {
     fn path_triggers_sibling(
         &mut self,
         ep: &syn::ExprPath,
-        locals: &ScopeStack<LocalBindingKind>,
+        locals: &ScopeStack<LocalBinding>,
     ) -> bool {
         let Some(seg) = ep.path.segments.last() else {
             return false;
@@ -403,7 +271,7 @@ impl NonVolatilePtrScan<'_> {
         &mut self,
         expr: &Expr,
         in_unsafe: bool,
-        locals: &mut ScopeStack<LocalBindingKind>,
+        locals: &mut ScopeStack<LocalBinding>,
     ) -> bool {
         match expr {
             Expr::Block(eb) => self.block(&eb.block, in_unsafe, &mut locals.push_scope()),
@@ -411,7 +279,12 @@ impl NonVolatilePtrScan<'_> {
             Expr::Closure(ec) => {
                 let mut inner = locals.push_scope();
                 for pat in &ec.inputs {
-                    bind_pat(pat, pat_explicit_safe_ref(pat), &mut inner);
+                    bind_pat(
+                        pat,
+                        pat_explicit_safe_ref(pat),
+                        ReceiverKind::Unknown,
+                        &mut inner,
+                    );
                 }
                 self.expr(&ec.body, in_unsafe, &mut inner)
             }
@@ -451,6 +324,8 @@ impl NonVolatilePtrScan<'_> {
                     && NON_VOLATILE_PTR_METHOD_CALLS
                         .iter()
                         .any(|&name| mc.method == name)
+                    && expr_receiver_kind(&mc.receiver, locals, self.file_source)
+                        != ReceiverKind::SafeNonPtr
                 {
                     return true;
                 }
@@ -541,14 +416,25 @@ impl NonVolatilePtrScan<'_> {
         &mut self,
         block: &Block,
         in_unsafe: bool,
-        locals: &mut ScopeStack<LocalBindingKind>,
+        locals: &mut ScopeStack<LocalBinding>,
     ) -> bool {
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Fn(item_fn)) = stmt
                 && item_fn.sig.unsafety.is_none()
-                && sig_returns_safe_ref(&item_fn.sig)
             {
-                locals.bind(item_fn.sig.ident.to_string(), LocalBindingKind::SafeRefFn);
+                let is_safe_ref_fn = sig_returns_safe_ref(&item_fn.sig);
+                let ret_kind = sig_return_receiver_kind(&item_fn.sig);
+                if is_safe_ref_fn || ret_kind != ReceiverKind::Unknown {
+                    locals.bind(
+                        item_fn.sig.ident.to_string(),
+                        LocalBinding {
+                            is_safe_ref: false,
+                            is_safe_ref_fn,
+                            receiver_kind: ReceiverKind::Unknown,
+                            fn_return_receiver_kind: ret_kind,
+                        },
+                    );
+                }
             }
         }
         for stmt in &block.stmts {

@@ -23,9 +23,10 @@ use super::source::ParsedSource;
 use super::taint::{
     ReachableEvent, block_contains_all_reachable_calls_in_same_loop, block_contains_reachable_call,
     block_contains_reachable_call_with_source, block_has_call_with_secret_arg,
-    block_has_call_with_tainted_arg, block_has_loop_ptr_call_with_tainted_arg,
-    block_has_non_volatile_write_to_buf, block_has_only_diverging_preconditions,
-    block_has_only_diverging_preconditions_in_source, block_has_unsafe_call_with_all_tainted_args,
+    block_has_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
+    block_has_non_volatile_write_to_buf_in_source, block_has_only_diverging_preconditions,
+    block_has_only_diverging_preconditions_in_source,
+    block_has_unconditional_volatile_zeroize_in_loop, block_has_unsafe_call_with_all_tainted_args,
     block_has_unsafe_call_with_all_tainted_args_in_source_with_sig,
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
     walk_reachable_block,
