@@ -1,14 +1,14 @@
 # 10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `core` و `alloc` و `std`)
 
-عندما تكتب نواة نظام تشغيل (Kernel) أو مُحمّل إقلاع (Bootloader) أو برنامجًا لمتحكم دقيق (Bare-Metal)، لا يوجد نظام تشغيل تحته يوفّر ملفات أو خيوطًا أو **ذاكرة كومة (`Heap`)** ديناميكية؛ لذلك تقسم Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا نظام تشغيل)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت مخصّص ذاكرة)، ثم **`std`** (تضيف خدمات نظام التشغيل الكاملة).
+عندما تكتب نواة نظام تشغيل أو مُحمّل إقلاع أو برنامجًا لمتحكم دقيق (`Bare-Metal`)، لا يوجد نظام تشغيل تحته يوفّر ملفات أو خيوطًا أو ذاكرة كومة (`Heap`) ديناميكية؛ لذلك تقسم Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا نظام تشغيل)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` متى وفّرت مخصّص ذاكرة)، ثم **`std`** (تضيف خدمات نظام التشغيل الكاملة).
 
-**خريطة الدرس:** تنسيق نص على المكدّس بلا كومة ← مقارنة الطبقات الثلاث للغة ← السعة الثابتة وقت الترجمة ← مكتبة تسجيل آمنة ← الملف التنفيذي المجرد ونقطة الدخول ← الحزم مزدوجة الوضع ← استراتيجيات التوقف والمجموعات الثابتة ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تنسيق نص على المكدّس بلا كومة ← مقارنة الطبقات الثلاث للغة ← السعة الثابتة وقت الترجمة ← مكتبة تسجيل آمنة ← الملف التنفيذي المجرد وتشغيله عمليًا على محاكي `QEMU` ← الحزم مزدوجة الوضع ← استراتيجيات التوقف والمجموعات الثابتة ← ملحق التحصين الإنتاجي.
 
-## مثال عملي: تنسيق نص كامل بلا ذاكرة كومة (`Heap`)
+## مثال عملي: تنسيق نص كامل بلا `Heap`
 
-**المشكلة في جملة واحدة:** كيف تنسّق نصًا مثل `"boot: cpu=0"` في بيئة لا تملك `String` ولا ذاكرة كومة (`Heap`)؟
+**المشكلة في جملة واحدة:** كيف تنسّق نصًا مثل `"boot: cpu=0"` في بيئة لا تملك `String` ولا `Heap`؟
 
-**تشبيه ملموس وحدوده:** تخيّل نموذجًا ورقيًا مطبوعًا فيه 16 مربعًا فارغًا فقط؛ تكتب الحروف مربعًا بعد مربع، وإذا نفدت المربعات تتوقف وتُبلغ عن الامتلاء بدل تمزيق الورقة. **أين ينكسر التشبيه؟** المصفوفة `[u8; 16]` تعيش على **المكدّس (`Stack`)** وتُحرَّر تلقائيًا فور خروج الدالة بصفر كلفة تخصيص.
+**تشبيه ملموس وحدوده:** تخيّل نموذجًا ورقيًا مطبوعًا فيه 16 مربعًا فارغًا فقط؛ تكتب الحروف مربعًا بعد مربع، وإذا نفدت المربعات تتوقف وتُبلغ عن الامتلاء بدل تمزيق الورقة. **أين ينكسر التشبيه؟** المصفوفة `[u8; 16]` تعيش على المكدّس (`Stack`) وتُحرَّر تلقائيًا فور خروج الدالة بصفر كلفة تخصيص.
 
 نشغّل المثال التالي على الحاسوب المضيف (لذا يعمل `println!` من `std` للعرض فقط، بينما يعتمد `LineBuf` على `core::fmt::Write` وحدها):
 
@@ -206,6 +206,81 @@ pub extern "C" fn _start() -> ! {
 2. يُعيد معالج الـ `panic` النوع `!` ليثبت للمترجم أن الدالة لن تعود أبدًا بعد وقوع الخطأ.
 3. تحفظ `#[unsafe(no_mangle)]` اسم الرمز `_start` حرفيًا للرابط مع تذكيرك بمسؤولية منع تصادم الأسماء عالميًا في Rust 2024.
 
+### تشغيل ثنائي `#![no_std]` فعلي ورؤية مخرجه على محاكي `QEMU`
+
+كي لا يبقى كود `#![no_std]` نظريًا، يمكنك بناء ملف تنفيذي حقيقي لمتحكم **ARM Cortex-M3** (`lm3s6965evb`) وتشغيله مباشرةً على حاسوبك عبر محاكي **`QEMU`** (`qemu-system-arm`) مع الطباعة عبر `cortex-m-semihosting`:
+
+أولًا، أضف هدف الترجمة المقطعيّة `thumbv7m-none-eabi` وثبّت محاكي `qemu-system-arm`:
+
+```bash
+rustup target add thumbv7m-none-eabi
+sudo apt-get install -y qemu-system-arm
+cargo new --bin qemu-nostd && cd qemu-nostd
+```
+
+ثانيًا، أضف تبعيات الإقلاع والطباعة في `Cargo.toml`، وحدّد خريطة ذاكرة اللوحة في `memory.x`:
+
+```toml
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+panic-halt = "1.0"
+```
+
+ثم أنشئ ملف `memory.x` في جذر المشروع لوصف ذاكرة `Flash` (256 KiB) و`RAM` (64 KiB) للوحة `lm3s6965evb`:
+
+```ld
+MEMORY
+{
+  FLASH : ORIGIN = 0x00000000, LENGTH = 256K
+  RAM   : ORIGIN = 0x20000000, LENGTH = 64K
+}
+```
+
+ثالثًا، أنشئ `.cargo/config.toml` لتمرير سكربت الرابط `-Tlink.x` وربط `cargo run` مباشرةً بـ `qemu-system-arm`:
+
+```toml
+[build]
+target = "thumbv7m-none-eabi"
+
+[target.thumbv7m-none-eabi]
+rustflags = ["-C", "link-arg=-Tlink.x"]
+runner = [
+  "qemu-system-arm", "-cpu", "cortex-m3", "-machine", "lm3s6965evb",
+  "-nographic", "-semihosting-config", "enable=on,target=native", "-kernel",
+]
+```
+
+رابعًا، اكتب برنامج البداية في `src/main.rs` ليطبع `"boot: cpu=0"` من قلب المحاكي ثم يُنهي `QEMU` بنجاح:
+
+```rust
+// [no_std: يتطلب هدف thumbv7m-none-eabi وحزم cortex-m-rt و cortex-m-semihosting]
+#![no_std]
+#![no_main]
+use cortex_m_rt::entry;
+use cortex_m_semihosting::{debug, hprintln};
+use panic_halt as _;
+
+#[entry]
+fn main() -> ! {
+    hprintln!("boot: cpu=0");
+    debug::exit(debug::EXIT_SUCCESS);
+    loop {}
+}
+```
+
+**شرح خطوة بخطوة:**
+1. يولّد الماكرو `#[entry]` جدول المتجهات ويستدعي كود تهيئة `.data`/`.bss` تلقائيًا قبل الدخول إلى `main()`.
+2. يطبع `hprintln!` الرسالة إلى طرفية المضيف عبر بروتوكول `semihosting`، ويُنهي `debug::exit(EXIT_SUCCESS)` المحاكي فورًا.
+
+أخيرًا، شغّل البرنامج عبر `cargo run --release` لترى المخرج الحقيقي من قلب `QEMU`:
+
+```bash
+cargo run --release
+# boot: cpu=0
+```
+
 ---
 
 ## 5. تصميم حزمة مزدوجة الوضع (`#![cfg_attr(not(feature = "std"), no_std)]`)
@@ -371,7 +446,7 @@ assert!(s.alloc_aligned(8, 8).is_some() && s.cursor == 16);
 
 في تطبيق `std` عادي، يُحمّل نظام التشغيل ملف **`ELF`** (صيغة التنفيذ والربط في Linux) في الذاكرة ويهيّئ المكدّس قبل `main()`. أما على عتاد مجرد عند تشغيل الطاقة (**Power-On Reset**)، فلا يوجد محمّل نظام تشغيل.
 
-في متحكمات **ARM Cortex-M** يقرأ العتاد جدول المتجهات مباشرةً من `Flash` ليهيّئ **مؤشّر المكدّس (`SP` — Stack Pointer)** عند أعلى عنوان في **`RAM` (ذاكرة الوصول العشوائي)** ثم يقفز إلى معالج الإقلاع (**Reset Handler**).
+في متحكمات **ARM Cortex-M** يقرأ العتاد جدول المتجهات مباشرةً من `Flash` ليهيّئ مؤشّر المكدّس (`SP`) عند أعلى عنوان في `RAM` ثم يقفز إلى معالج الإقلاع (**Reset Handler**).
 
 أما معماريات `x86_64` و`AArch64` و`RISC-V` فتُهيّئ سجل `SP` برمجيًا في كود التجميع الابتدائي قبل تجهيز أقسام الذاكرة التالية (حيث **`LMA`** هو عنوان التحميل في الثنائي و **`VMA`** هو العنوان الافتراضي وقت التشغيل، وقسم **`.rodata`** يحفظ الثوابت النصية المقروءة فقط):
 
@@ -386,7 +461,7 @@ assert!(s.alloc_aligned(8, 8).is_some() && s.cursor == 16);
 > **تنبيه ELF مهم:** يميّز `ELF` بين أقسام **`PROGBITS`** (تحفظ بيانات فعلية داخل الثنائي/`Flash`) وأقسام **`NOBITS`** (لا تشغل مساحة في الثنائي وتُصفَّر في `RAM` عند الإقلاع). لذلك يضع `rustc` الثابت الصفري غير القابل للتعديل (مثل `static BUF: [u8; 4096] = [0; 4096]`) في `.rodata` (`PROGBITS`) لا في `.bss` (`NOBITS`)، ولا ينقله إلى `.bss` إلا مع `static mut` أو `UnsafeCell`.
 
 > **تشبيه وحدوده:** ملف الرابط (`memory.x` + `link.x`) كمخطط طابقين: `Flash` خزانة ثابتة للتعليمات، و`RAM` طاولة عمل سريعة تُمسح بانقطاع الطاقة.
-> **أين ينكسر التشبيه؟** دون **وحدة حماية الذاكرة (`MPU` — Memory Protection Unit)** (أو **وحدة إدارة الذاكرة `MMU`** في المعالجات الأكبر) لا جدران بين المكدّس و `.bss`؛ لذا تقلب `flip-link` التخطيط ليطلق الفيضان **خطأً عتاديًا حرجًا (`HardFault` — استثناء يوقف المعالج فورًا)** بدل إفساد الذاكرة صامتًا.
+> **أين ينكسر التشبيه؟** دون وحدة حماية الذاكرة (**`MPU`**) أو وحدة إدارة الذاكرة (**`MMU`**) لا جدران بين المكدّس و`.bss`؛ لذا تقلب `flip-link` التخطيط ليطلق الفيضان خطأً عتاديًا حرجًا (**`HardFault`**) بدل إفساد الذاكرة صامتًا.
 
 في منظومة ARM Cortex-M (`cortex-m-rt`)، يصف ملف **`memory.x`** حدود الذاكرة الفيزيائية للشريحة:
 
@@ -401,41 +476,15 @@ MEMORY
 }
 ```
 
-إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**سلوك غير معرّف `UB` صامت**). يوضح معالج الإقلاع (**Reset Handler**) التالي كيفية استيراد رموز الرابط عبر `unsafe extern "C"` واستخدام `&raw const` و `&raw mut` لنسخ `.data` وتصفير `.bss` دون إنشاء مراجع Rust لذاكرة غير مهيّأة:
-
-أولًا، نُعرّف معالج الذعر الإلزامي ونستورد علامات حدود قسمَي `.data` و`.bss` من مخطط الرابط عبر `unsafe extern "C"`:
+إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**سلوك غير معرّف `UB` صامت**). يستورد معالج الإقلاع (**Reset Handler**) التالي رموز حدود القسمَين من مخطط الرابط عبر `unsafe extern "C"` ويستخدم `&raw const` و`&raw mut` لنسخ `.data` وتصفير `.bss` دون إنشاء مراجع Rust لذاكرة غير مهيّأة:
 
 ```rust
 #![no_std]
 #![no_main]
-
-use core::panic::PanicInfo;
+use core::{panic::PanicInfo, ptr};
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {}
-}
-
-// SAFETY: رموز حدود الأقسام معرّفة في مخطط الرابط وتُستخدم عناوينها فقط عبر `&raw`.
-unsafe extern "C" {
-    static _sidata: u8;     // بداية قيم .data الأولية في Flash (LMA)
-    static mut _sdata: u8;  // بداية .data في RAM (VMA)
-    static mut _edata: u8;  // نهاية .data في RAM
-    static mut _sbss: u8;   // بداية .bss في RAM
-    static mut _ebss: u8;   // نهاية .bss في RAM
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يوقف `#[panic_handler]` التنفيذ في حلقة لا نهائية لأن بيئة `#![no_std]` لا تملك نظام تشغيل يلتقط الذعر.
-2. تستورد كتلة `unsafe extern "C"` رموز الرابط (`_sidata`..`_ebss`) كعلامات عناوين فحسب دون افتراض أي قيمة مهيّأة داخلها.
-3. نفصل هذا التعريف عن دالة الإقلاع كي تتضح حدود ما يوفّره الرابط قبل تنفيذ أي عملية نسخ أو تصفير.
-
-ثانيًا، نكتب معالج الإقلاع `Reset()` الذي يحسب طول كل قسم بطرح العناوين عبر `&raw mut`، ثم ينسخ `.data` ويصفّر `.bss` دون إنشاء مراجع Rust لذاكرة غير مهيّأة:
-
-```rust
-#![no_std]
-use core::ptr;
+fn panic(_info: &PanicInfo) -> ! { loop {} }
 
 // SAFETY: رموز حدود الأقسام معرّفة في مخطط الرابط وتُستخدم عناوينها فقط عبر `&raw`.
 unsafe extern "C" {
@@ -463,9 +512,8 @@ pub unsafe extern "C" fn Reset() -> ! {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `#[unsafe(no_mangle)]` اسم الدالة `Reset` ليصل إليه جدول متجهات المعالج عند تشغيل الطاقة.
-2. ينسخ `ptr::copy_nonoverlapping` القيم الأولية لقسم `.data` من `Flash` إلى `RAM` باستخدام مؤشّرات خام (`&raw const`/`&raw mut`).
-3. يصفّر `ptr::write_bytes` قسم `.bss` بالكامل قبل الانتقال إلى نقطة الإقلاع الرئيسية `main()`.
+1. تستورد كتلة `unsafe extern "C"` رموز الرابط (`_sidata`..`_ebss`) كعلامات عناوين فحسب دون افتراض أي قيمة مهيّأة داخلها.
+2. ينسخ `ptr::copy_nonoverlapping` القيم الأولية لقسم `.data` من `Flash` إلى `RAM`، ويصفّر `ptr::write_bytes` قسم `.bss` قبل أي كود Rust آخر.
 
 - **أصل المؤشر (`Pointer Provenance`) وعلامات الرابط:** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين** لا متغيرات `u8` فعلية؛ واستدعاء `pointer::offset_from` بين رمزَين منفصلين أو الكتابة خارج حدود `static u8` يخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
@@ -473,50 +521,10 @@ pub unsafe extern "C" fn Reset() -> ! {
 
 لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، نستورد `extern crate alloc;` ونوفّر مخصّصًا يطبّق السمة غير الآمنة **`core::alloc::GlobalAlloc`** ووسمه بـ `#[global_allocator]`. ومنذ **Rust 1.68**، يوفّر المترجم معالج `OOM` افتراضيًا يحوّل فشل التخصيص مباشرةً إلى `#[panic_handler]` دون الحاجة لأي ميزة ليلية.
 
-في مخصّص **`BumpAlloc`** التالي، نغلّف المخزن داخل `UnsafeCell<[u8; HEAP_SIZE]>` للتعديل الداخلي خلف `&self`، ونستخدم **`AtomicUsize`** مع عملية **المقارنة والاستبدال الذرّية (`CAS` — Compare-And-Swap عبر `compare_exchange_weak`)** لحجز شرائح غير متداخلة، مع ثلاث ضمانات حاسمة:
+في مخصّص **`BumpAlloc`** التالي، نغلّف المخزن داخل `UnsafeCell<[u8; HEAP_SIZE]>` للتعديل الداخلي خلف `&self`، ونستخدم **`AtomicUsize`** مع `compare_exchange_weak` لحجز شرائح غير متداخلة مع ثلاث ضمانات حاسمة:
 
-- **منع الأنواع صفرية الحجم (`ZST` — Zero-Sized Types):** وفق عقد `GlobalAlloc::alloc` ([الدرس 7.4](../level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md))، تمرير `layout.size() == 0` هو **UB**؛ يلتقطه `debug_assert!(layout.size() > 0)` في التطوير.
-- **حساب المحاذاة بلا فيضان (`checked_add`):** نُحاذي العنوان وفق `layout.align()` ونفحص تجاوز `HEAP_SIZE` لإعادة `ptr::null_mut()`.
-- **الحفاظ على أصل المؤشّر (`Provenance`):** نشتقّ المؤشّر العائد من `base_ptr.add(offset)` لا من تحويل عدد صحيح خام:
-
-أولًا، نعرّف بنية `BumpAlloc` ودالة حساب الإزاحة المحاذية `next_aligned_span` التي تفحص الفيضان وسقف `HEAP_SIZE` قبل أي تعديل ذرّي:
-
-```rust
-#![no_std]
-use core::alloc::Layout;
-use core::cell::UnsafeCell;
-use core::sync::atomic::AtomicUsize;
-
-pub const HEAP_SIZE: usize = 64 * 1024;
-#[repr(align(16))]
-pub struct BumpAlloc {
-    pub heap: UnsafeCell<[u8; HEAP_SIZE]>,
-    pub next: AtomicUsize,
-}
-// SAFETY: التحديث الذرّي لـ `next` عبر CAS يمنع تداخل الكتل المخصّصة بين النوى.
-unsafe impl Sync for BumpAlloc {}
-
-impl BumpAlloc {
-    pub const fn new() -> Self {
-        Self { heap: UnsafeCell::new([0; HEAP_SIZE]), next: AtomicUsize::new(0) }
-    }
-}
-
-pub fn next_aligned_span(base: usize, cur: usize, layout: Layout) -> Option<(usize, usize)> {
-    let mask = layout.align() - 1;
-    let aligned = base.checked_add(cur)?.checked_add(mask)? & !mask;
-    let offset = aligned - base;
-    let new_next = offset.checked_add(layout.size()).filter(|&n| n <= HEAP_SIZE)?;
-    Some((offset, new_next))
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; HEAP_SIZE]>` للتعديل الداخلي خلف `&self`، ويحاذيه على `16` بايت.
-2. تحسب `next_aligned_span` العنوان المحاذي لـ `layout.align()` وتفحص الفيضان وسقف `HEAP_SIZE` عبر `checked_add` وتعيد `None` عند النفاد.
-3. فصل الحساب الخالص في دالة آمنة يجعل نواة `GlobalAlloc::alloc` قصيرة وسهلة التدقيق.
-
-ثانيًا، نطبّق `GlobalAlloc` بحلقة `compare_exchange_weak` الذرّية مع اشتقاق المؤشّر من `base_ptr.add(offset)` حفاظًا على أصل المؤشّر:
+- **منع الأنواع صفرية الحجم (`ZST`):** وفق عقد `GlobalAlloc::alloc` ([الدرس 7.4](../level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md))، تمرير `layout.size() == 0` هو **UB**؛ يلتقطه `debug_assert!(layout.size() > 0)` في التطوير.
+- **حساب المحاذاة بلا فيضان (`checked_add`) والحفاظ على أصل المؤشّر (`Provenance`):** نُحاذي العنوان وفق `layout.align()` ونشتقّ المؤشّر العائد من `base_ptr.add(offset)`:
 
 ```rust
 #![no_std]
@@ -563,9 +571,8 @@ unsafe impl GlobalAlloc for BumpAlloc {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `alloc` من منع الأنواع صفرية الحجم (`ZST`) عبر `debug_assert!(layout.size() > 0)` وتعيد `ptr::null_mut()` عند تجاوز السعة.
-2. تحجز حلقة `compare_exchange_weak` الشريحة ذرّيًا بترتيب `AcqRel` دون تداخل بين النوى.
-3. يشتق السطر الأخير المؤشّر العائد من `base_ptr.add(offset)` للحفاظ على أصل المؤشّر (`Provenance`) وتفادي السلوك غير المعرّف.
+1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; HEAP_SIZE]>` محاذًى على `16` بايت، ويتحقّق من منع `ZST` عبر `debug_assert!(layout.size() > 0)`.
+2. تحجز حلقة `compare_exchange_weak` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، وتشتق المؤشّر العائد من `base_ptr.add(offset)` حفاظًا على أصل المؤشّر.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -612,41 +619,7 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 | **السمات التلقائية (`Send`/`Sync`)** | يسرّب `!Send`/`!Sync` إذا كان `State` غير آمن بين الخيوط | **محايد دائمًا** لأن مؤشّر الدالة `fn() -> State` هو `Send + Sync` دومًا |
 | **التباين (`Variance`)** | متغيّر طرديًا (`Covariant`) مع `State` | متغيّر طرديًا (واستخدم `fn(State) -> State` عند الحاجة إلى **Invariance** صارمة) |
 
-في المثال التالي تستهلك `verify(self, expected_xor)` الإطار غير الموثّق بالملكية، فلا تُتاح `payload()` إلا بعد استلام `SecureFrame<'a, Verified>`:
-
-أولًا، نُغلق هرمية الحالات داخل وحدة خاصة `sealed` ونربط الحالة بالهيكل `SecureFrame` عبر `PhantomData<fn() -> State>`:
-
-```rust
-#![no_std]
-pub mod frame_types {
-    use core::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait FrameState: sealed::Sealed {}
-    pub struct Unverified(());
-    pub struct Verified(());
-    impl sealed::Sealed for Unverified {}
-    impl sealed::Sealed for Verified {}
-    impl FrameState for Unverified {}
-    impl FrameState for Verified {}
-    pub struct SecureFrame<'a, State: FrameState> {
-        payload: &'a [u8],
-        _state: PhantomData<fn() -> State>,
-    }
-    impl<'a> SecureFrame<'a, Unverified> {
-        pub const fn parse(payload: &'a [u8]) -> Self { Self { payload, _state: PhantomData } }
-    }
-    impl<'a> SecureFrame<'a, Verified> {
-        pub const fn payload(&self) -> &'a [u8] { self.payload }
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تمنع الوحدة الخاصة `sealed` أي حزمة خارجية من تطبيق `FrameState` على نوع مزوَّر.
-2. يحمل النوعان `Unverified(())` و`Verified(())` حقلًا خاصًا صفري الحجم، فلا يمكن إنشاؤهما من خارج الوحدة.
-3. يحافظ `PhantomData<fn() -> State>` على حجم `0` بايت وحيادية `Send`/`Sync` دون ربط الملكية أو `dropck` بالحالة.
-
-ثانيًا، نضيف انتقال الحالة `verify(self, expected_xor)` ونتحقّق من إتاحة `payload()` بعد التحقق فقط:
+في المثال التالي نغلق هرمية الحالات داخل وحدة خاصة `sealed` ونستهلك `verify(self, expected_xor)` بالقيمة، فلا تُتاح `payload()` إلا بعد استلام `SecureFrame<'a, Verified>`:
 
 ```rust
 mod frame {
@@ -684,9 +657,8 @@ println!("sealed typestate ok");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستهلك `verify(self, expected_xor)` الإطار غير الموثّق بالقيمة وتُعيد `SecureFrame<'a, Verified>` فقط عند تطابق وسم `XOR`.
-2. لا تُعرَّف `payload(&self)` إلا على الحالة `Verified`، فيستحيل قراءة حمولة غير موثّقة وقت الترجمة.
-3. تؤكّد الاختبارات أن `PhantomData<fn() -> Verified>` صفري الحجم وأن الإطار يظل `Send + Sync`.
+1. تغلق الوحدة الخاصة `sealed` تطبيق `FrameState`، وتستهلك `verify(self, expected_xor)` الإطار غير الموثّق بالقيمة.
+2. لا تُعرَّف `payload(&self)` إلا على `Verified`، وتؤكّد الاختبارات أن `PhantomData<fn() -> Verified>` صفري الحجم وأن الإطار `Send + Sync`.
 
 ---
 

@@ -1,8 +1,8 @@
 # 10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)
 
-حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** من سمات `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن الشريحة ونظام التشغيل؛ فيعمل المشغّل نفسه بلا تعديل على المتحكمات (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal`) وتختبره حتميًا في التكامل المستمر (`CI`) بمحاكيات **`Mock`**!
+توفّر حزمة **`embedded-hal`** (الإصدار 1.0) **طبقة تجريد عتاد (`HAL`)** مبنية من سمات `#![no_std]` تفصل منطق مشغّل المستشعر عن الشريحة ونظام التشغيل؛ فيعمل المشغّل نفسه بلا تعديل على المتحكمات الدقيقة (مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (مثل `rppal`)، وتختبره حتميًا بمحاكيات **`Mock`** بلا عتاد فعلي.
 
-**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط للأخطاء ← مشغّل مستشعر الضغط مع اختبارات المحاكاة ← الاستخدام الحقيقي مع حزمة `embedded-hal` ← ناقلا الاتصال التسلسلي (**`SPI`** — واجهة الطرفيات التسلسلية السريعة، و **`I2C`** — ناقل السلكَين بين الدوائر) وسمة التأخير ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط للأخطاء ← مشغّل مستشعر الضغط مع اختبارات المحاكاة ← الاستخدام الحقيقي مع حزمة `embedded-hal` ← ناقلا الاتصال التسلسلي (**`SPI`** السريع، و **`I2C`** ذو السلكَين) وسمة التأخير `DelayNs` ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
@@ -43,7 +43,7 @@ println!("alarm_pin_high={}", pin.0);
 
 **تشبيه ملموس وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (`Driver`) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (`HAL`) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو حاسوب Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس عبر `Monomorphization` ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
 
-يفصل النظام المسؤوليات إلى أربع طبقات فوق البروتوكولات القياسية (**`GPIO`** دبابيس الإدخال/الإخراج العامة، **`SPI`** واجهة الطرفيات التسلسلية السريعة، **`I2C`** ناقل السلكَين بين الدوائر)، مع تهيئة أوضاع الدبابيس بنمط **آلة الحالة بالأنواع (`Typestate`** — منع استخدام دبوس إدخال كإخراج وقت الترجمة):
+يفصل النظام المسؤوليات إلى أربع طبقات فوق البروتوكولات القياسية (دبابيس الإدخال/الإخراج العامة **`GPIO`** وناقلَي `SPI` و`I2C`)، مع تهيئة أوضاع الدبابيس بنمط **آلة الحالة بالأنواع (`Typestate`)** لمنع استخدام دبوس إدخال كإخراج وقت الترجمة:
 
 ```text
   [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
@@ -63,7 +63,7 @@ println!("alarm_pin_high={}", pin.0);
 
 | الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
 | --- | --- | --- | --- |
-| **1. `PAC` (حزمة وصول المحيطيات — Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات الإدخال/الإخراج المربوطة بالذاكرة (`MMIO`) المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **1. `PAC` (حزمة وصول المحيطيات)** | تغليف آلي (عبر `svd2rust`) لسجلات `MMIO` الخاصة بالشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
 | **2. `MCU HAL` / `Linux SBC HAL`** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
 | **4. `Driver` (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
@@ -336,29 +336,64 @@ pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], 
 1. تمرّر `read_sensor_reg` مصفوفة `ops` تضم كتابة رقم السجل، ثم تأخير `500ns`، ثم قراءة بايتين.
 2. تضمن `spi.transaction(&mut ops)` بقاء خط `CS` منخفضًا طوال الخطوات الثلاث ثم رفعه تلقائيًا.
 
-### ب) التحقّق من تسلسل `cs_low` ← `cs_high` على المضيف (`std` `Vec` mock)
+### ب) اختبار المشغّل `read_sensor_reg` بمحاكٍ حقيقي (`MockSpiTx`)
 
-نستخدم محاكيًا على المضيف (يستعين بـ `Vec` من `std` لتسجيل الأحداث فقط) للتأكد من ترتيب إشارات `CS`:
+نطبّق سمة `SpiDeviceTx` على محاكٍ فعلي `MockSpiTx` يسجّل إشارات `cs_low` و`cs_high` وكل عملية بالترتيب، ثم نستدعي دالة المشغّل الحقيقية **`read_sensor_reg(&mut spi, 0x0F)`** مباشرةً دون إعادة كتابة منطقها في دالة موازية:
+
+<details open>
+<summary>تطبيق SpiDeviceTx على MockSpiTx واستدعاء المشغّل الحقيقي read_sensor_reg</summary>
 
 ```rust
-#[allow(dead_code)]
 enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
-fn run_tx(ops: &mut [Operation<'_>], resp: [u8; 2]) -> Vec<&'static str> {
-    ["cs_low"].into_iter().chain(ops.iter_mut().map(|op| match op {
-        Operation::Write(_) => "write",
-        Operation::DelayNs(_) => "delay",
-        Operation::Read(b) => { b.copy_from_slice(&resp); "read" }
-    })).chain(["cs_high"]).collect()
+trait SpiDeviceTx {
+    type Error;
+    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), Self::Error>;
 }
-let mut rx = [0u8; 2];
-let mut ops = [Operation::Write(&[0x0F]), Operation::DelayNs(500), Operation::Read(&mut rx)];
-println!("spi tx={:?} rx={rx:?}", run_tx(&mut ops, [0x12, 0x34]));
+fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
+    let mut rx = [0u8; 2];
+    let mut ops = [
+        Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx),
+    ];
+    spi.transaction(&mut ops)?;
+    Ok(rx)
+}
+struct MockSpiTx { resp: [u8; 2], log: Vec<&'static str>, wrote: Vec<u8>, delay_ns: u32 }
+impl SpiDeviceTx for MockSpiTx {
+    type Error = ();
+    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {
+        self.log.push("cs_low");
+        for op in ops {
+            match op {
+                Operation::Write(w) => {
+                    self.wrote.extend_from_slice(w);
+                    self.log.push("write");
+                }
+                Operation::DelayNs(ns) => {
+                    self.delay_ns += *ns;
+                    self.log.push("delay");
+                }
+                Operation::Read(r) => {
+                    r.copy_from_slice(&self.resp);
+                    self.log.push("read");
+                }
+            }
+        }
+        self.log.push("cs_high");
+        Ok(())
+    }
+}
+let mut spi = MockSpiTx { resp: [0x12, 0x34], log: Vec::new(), wrote: Vec::new(), delay_ns: 0 };
+let rx = read_sensor_reg(&mut spi, 0x0F).unwrap();
+assert_eq!((rx, spi.wrote.as_slice(), spi.delay_ns), ([0x12, 0x34], &[0x0F][..], 500));
+println!("spi tx={:?} rx={rx:?}", spi.log);
 // spi tx=["cs_low", "write", "delay", "read", "cs_high"] rx=[18, 52]
 ```
 
+</details>
+
 **شرح خطوة بخطوة:**
-1. يبدأ المحاكي بـ `"cs_low"` ثم ينفّذ كل خطوة بالترتيب ويكتب الاستجابة `[0x12, 0x34]` في `rx`.
-2. يختم دائمًا بـ `"cs_high"`، فيؤكّد المخرج `["cs_low", "write", "delay", "read", "cs_high"]`.
+1. يستدعي الاختبار دالة المشغّل الحقيقية `read_sensor_reg(&mut spi, 0x0F)` ضد `MockSpiTx` الذي يطبّق `SpiDeviceTx` بالكامل.
+2. يتحقّق الاختبار من إرسال عنوان السجل `0x0F`، واستلام الاستجابة `[0x12, 0x34]`، وتطابق تسلسل المعاملة `["cs_low", "write", "delay", "read", "cs_high"]`.
 
 ---
 
@@ -390,69 +425,110 @@ pub fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
 1. ترسل `write_read` عنوان المستشعر `0x48` ورقم السجل `0x00`، ثم تُصدر `Repeated Start` وتقرأ بايتين في `rx`.
 2. يحوّل `u16::from_be_bytes(rx)` البايتين إلى قيمة حرارة خام `u16`.
 
-### ب) اختبار `write_read` وحالة `NACK` عبر محاكي المضيف (`std`)
+### ب) اختبار المشغّل `read_temp_raw` بمحاكٍ حقيقي (`MockI2c`)
 
-نتحقق على المضيف (باستخدام `Vec` من `std` في المحاكي) من تسلسل إعادة البدء (`Repeated Start`) ورفض العنوان الخطأ بـ `"nack"`:
+نطبّق سمة `I2c` على محاكٍ فعلي `MockI2c` ثم نستدعي دالة المشغّل الحقيقية **`read_temp_raw(&mut bus)`** مباشرةً للتحقّق من القراءة السليمة عند العنوان `0x48` ورفض العنوان المختلف بـ `NACK`:
+
+<details open>
+<summary>تطبيق I2c على MockI2c واستدعاء المشغّل الحقيقي read_temp_raw</summary>
 
 ```rust
-fn mock_write_read(exp: u8, addr: u8, reg: &[u8], out: &mut [u8])
-    -> Result<Vec<&'static str>, &'static str>
-{
-    if addr != exp || reg.is_empty() { return Err("nack"); }
-    out.copy_from_slice(&[0x01, 0x90]);
-    Ok(vec!["start", "write_reg", "repeated_start", "read", "stop"])
+trait I2c {
+    type Error;
+    fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error>;
 }
-
-let mut rx = [0u8; 2];
-let events = mock_write_read(0x48, 0x48, &[0x00], &mut rx).unwrap();
-assert_eq!(u16::from_be_bytes(rx), 400);
-assert_eq!(mock_write_read(0x48, 0x49, &[0x00], &mut rx), Err("nack"));
-println!("i2c write_read ok: {events:?}");
+fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
+    let mut rx = [0u8; 2];
+    bus.write_read(0x48, &[0x00], &mut rx)?;
+    Ok(u16::from_be_bytes(rx))
+}
+struct MockI2c { expected_addr: u8, events: Vec<&'static str> }
+impl I2c for MockI2c {
+    type Error = &'static str;
+    fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error> {
+        if addr != self.expected_addr || write != [0x00] {
+            return Err("nack");
+        }
+        read.copy_from_slice(&[0x01, 0x90]);
+        self.events.extend(["start", "write_reg", "repeated_start", "read", "stop"]);
+        Ok(())
+    }
+}
+let mut ok_bus = MockI2c { expected_addr: 0x48, events: Vec::new() };
+assert_eq!(read_temp_raw(&mut ok_bus), Ok(400));
+let mut bad_bus = MockI2c { expected_addr: 0x49, events: Vec::new() };
+assert_eq!(read_temp_raw(&mut bad_bus), Err("nack"));
+println!("i2c write_read ok: {:?}", ok_bus.events);
 // i2c write_read ok: ["start", "write_reg", "repeated_start", "read", "stop"]
 ```
 
+</details>
+
 **شرح خطوة بخطوة:**
-1. عند تطابق العنوان `0x48` يملأ المحاكي `[0x01, 0x90]` (= `400`) ويسجّل تسلسل `"repeated_start"` دون `"stop"` وسطي.
-2. عند تمرير عنوان خاطئ `0x49` يعيد الخطأ `"nack"` (`NACK`).
+1. يستدعي الاختبار دالة المشغّل الحقيقية `read_temp_raw(&mut ok_bus)` التي تمرّر العنوان `0x48` والسجل `[0x00]` وتفكّ البايتين `[0x01, 0x90]` إلى `400`.
+2. عند تهيئة المحاكي بعنوان متوقَّع مختلف (`0x49`)، يرفض العنوان `0x48` بإرجاع `Err("nack")` وتُعيد `read_temp_raw` الخطأ نفسه دون تعديل.
 
 ---
 
-## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار
+## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار ولا اقتطاع فيضان
 
-**المشكلة في جملة واحدة:** كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها محسّن المترجم (**`LLVM`**)؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
+**المشكلة في جملة واحدة:** كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها محسّن `LLVM`؛ كيف ننتظر استقرار محوّل التناظري إلى رقمي (**`ADC`**) أو تأخيرًا طويلًا مثل `10_000` ملّي ثانية بدقة محمولة؟
 
-**تشبيه ملموس وحدوده:** بدل العدّ في ذهنك («واحد، اثنان...») الذي يختلف من شخص لآخر، تطلب من ساعة توقيت معيارية (`DelayNs`) الانتظار `2ms` و`500us`. **أين ينكسر التشبيه؟** في الاختبار الآلي (`MockDelay`) نسجّل الزمن المطلوب في عدّاد رقمي فقط فتنتهي الاختبارات في ميكروثانية بدل النوم الفعلي.
+**تشبيه ملموس وحدوده:** بدل العدّ في ذهنك («واحد، اثنان...») الذي يختلف من شخص لآخر، تطلب من ساعة توقيت معيارية (`DelayNs`) الانتظار `2ms` أو `10_000ms`. **أين ينكسر التشبيه؟** سعة `u32` بالنانوثانية لا تتجاوز `4_294_967_295ns` (نحو **4.29 ثانية** فقط)؛ لذا فإن استخدام `saturating_mul(1_000)` في `delay_us`/`delay_ms` يقتطع `delay_ms(10_000)` بصمت عند 4.29 ثانية!
 
-توفّر سمة **`DelayNs`** في `embedded-hal` 1.0 دوال `delay_ns` و`delay_us` و`delay_ms`:
+الحل الصحيح — كما تفعل حزمة **`embedded-hal` 1.0** الحقيقية — هو تجزئة التأخير الطويل في حلقة بدفعات آمنة قدرها ثانية واحدة (`1_000_000_000ns`) كي ينتظر `delay_ms(10_000)` عشر ثوانٍ كاملة بلا فيضان ولا اقتطاع:
+
+<details open>
+<summary>تنفيذ DelayNs بحلقة تجزئة آمنة واختبار delay_ms(10_000) على MockDelay</summary>
 
 ```rust
 trait DelayNs {
     fn delay_ns(&mut self, ns: u32);
-    fn delay_us(&mut self, us: u32) { self.delay_ns(us.saturating_mul(1_000)); }
-    fn delay_ms(&mut self, ms: u32) { self.delay_us(ms.saturating_mul(1_000)); }
+    fn delay_us(&mut self, mut us: u32) {
+        while us > 1_000_000 {
+            self.delay_ns(1_000_000_000);
+            us -= 1_000_000;
+        }
+        self.delay_ns(us * 1_000);
+    }
+    fn delay_ms(&mut self, mut ms: u32) {
+        while ms > 1_000 {
+            self.delay_ns(1_000_000_000);
+            ms -= 1_000;
+        }
+        self.delay_ns(ms * 1_000_000);
+    }
 }
 struct MockDelay(u64);
-impl DelayNs for MockDelay { fn delay_ns(&mut self, ns: u32) { self.0 += u64::from(ns); } }
+impl DelayNs for MockDelay {
+    fn delay_ns(&mut self, ns: u32) { self.0 += u64::from(ns); }
+}
 fn stabilize_adc<D: DelayNs>(d: &mut D) {
     d.delay_ms(2);
     d.delay_us(500);
 }
 let mut timer = MockDelay(0);
 stabilize_adc(&mut timer);
-println!("delay_ns total={}ns", timer.0);
-// delay_ns total=2500000ns
+assert_eq!(timer.0, 2_500_000);
+let mut long_timer = MockDelay(0);
+long_timer.delay_ms(10_000);
+assert_eq!(long_timer.0, 10_000_000_000);
+println!("adc={}ns | long={}ns", timer.0, long_timer.0);
+// adc=2500000ns | long=10000000000ns
 ```
 
+</details>
+
 **شرح خطوة بخطوة:**
-1. تحوّل الدالتان الافتراضيتان `delay_us` و`delay_ms` الزمن إلى نانوثانية عبر `saturating_mul` لمنع الفيضان.
-2. يجمع `MockDelay` مجموع النانوثواني دون أي نوم حقيقي، فتتحقّق `stabilize_adc` من انتظار `2_500_000ns` حتميًا.
+1. تُجزّئ `delay_us` و`delay_ms` القيم الكبيرة إلى دفعات لا تتجاوز `1_000_000_000ns`، فيستحيل حدوث فيضان في `u32` أو اقتطاع صامت عند `4.29s`.
+2. يثبت الاختبار الأول استقرار `ADC` عند `2_500_000ns`، ويثبت الاختبار الثاني أن `delay_ms(10_000)` ينتظر `10_000_000_000ns` كاملةً (10 ثوانٍ) حتميًا بلا نوم فعلي.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب `GPIO`/`SPI`/`I2C` في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
-- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت **الوصول المباشر للذاكرة `DMA`** — Direct Memory Access مزدوج المخزن، أو مؤقّتات **تعديل عرض النبضة `PWM`** — Pulse-Width Modulation للتحكم الحرج بالمحركات، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
+- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت `DMA` مزدوج المخزن، أو مؤقّتات تعديل عرض النبضة **`PWM`** للتحكم الحرج بالمحركات، أو مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع
 
@@ -556,6 +632,12 @@ assert_eq!(pin.0, vec![true, false, true]);
 use embedded_hal::spi::SpiDevice;
 use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};
 
+fn read_chip_id<S: SpiDevice>(spi: &mut S) -> Result<u8, S::Error> {
+    let mut rx = [0u8; 2];
+    spi.transfer(&mut rx, &[0x01, 0x00])?;
+    Ok(rx[1])
+}
+
 #[test]
 fn reads_sensor_over_mock_spi() {
     let expectations = [
@@ -564,16 +646,14 @@ fn reads_sensor_over_mock_spi() {
         SpiTx::transaction_end(),
     ];
     let mut spi = SpiMock::new(&expectations);
-    let mut rx = [0u8; 2];
-    spi.transfer(&mut rx, &[0x01, 0x00]).unwrap();
-    assert_eq!(rx[1], 82);
+    assert_eq!(read_chip_id(&mut spi).unwrap(), 82);
     spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايتًا زائدًا أو نسي إغلاق المعاملة
 }
 ```
 
 **شرح خطوة بخطوة:**
 1. تسجّل مصفوفة `expectations` التسلسل السلكي المتوقّع بدقة: بدء المعاملة، ثم تبادل `[0x01, 0x00]` مقابل `[0x00, 82]`، ثم إنهاء المعاملة.
-2. ينفّذ `SpiMock` المعاملة ويتحقّق من استلام القيمة `82`، ثم يؤكّد `spi.done()` استهلاك كل التوقعات دون معاملات ناقصة أو زائدة.
+2. يستدعي الاختبار دالة المشغّل الحقيقية `read_chip_id(&mut spi)` ويتحقّق من القيمة `82`، ثم يؤكّد `spi.done()` استهلاك كل التوقعات دون معاملات ناقصة أو زائدة.
 
 ---
 
