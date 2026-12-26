@@ -106,18 +106,13 @@ impl KeyUrlProvenance {
 /// يحفظ الإثبات مصدر سلطات `jku`/`x5u` على المكدس (`Copy`) حتى تتحقق المرحلة الثانية
 /// ([`verify_eddsa_signature_and_claims`]) من تشديد السياسة دون أي إعادة تحليل للترويسة.
 ///
-/// جميع الحقول خاصة لمنع تزوير الإثبات أو تجاوز فحص الترويسة وقت الترجمة (`E0451`):
-/// ```compile_fail,E0451
+/// جميع الحقول خاصة لمنع تزوير الإثبات أو تجاوز فحص الترويسة وقت الترجمة (`E0616`):
+/// ```compile_fail,E0616
 /// use token_primitives::ValidatedJwtHeader;
 ///
-/// let _forged = ValidatedJwtHeader {
-///     header_b64: "eyJhbGciOiJub25lIn0",
-///     alg: "EdDSA".into(),
-///     typ_buf: [0u8; 64],
-///     typ_len: 0,
-///     kid_buf: [0u8; 128],
-///     kid_len: 0,
-/// };
+/// fn touch_private(h: ValidatedJwtHeader<'_>) {
+///     let _ = h.header_b64;
+/// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedJwtHeader<'a> {

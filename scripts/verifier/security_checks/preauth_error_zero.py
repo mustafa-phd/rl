@@ -33,6 +33,9 @@ from .from_request_parts import (
     verify_from_request_parts_raw_header_guardrails, verify_level04_tokio_no_production_panics,
     verify_level12_verification_no_production_expect,
 )
+from .plaintext_secret_guard import (
+    verify_plaintext_secret_and_forgeable_fingerprint_guardrails,
+)
 from .shared_primitive_deduplication import verify_shared_primitive_deduplication
 from .wave8c_guardrails import verify_ffi_foreign_mod_guardrails
 
@@ -295,6 +298,15 @@ def verify_rust_file_security_drift_guardrails(
     if rel.parts and rel.parts[0] in ("examples", "exercises"):
         if "tests" not in rel.parts and "drills" not in rel.parts:
             verify_ffi_foreign_mod_guardrails(filtered_raw, rel.as_posix(), errors)
+            is_test_submod = (
+                rs_file.name == "tests.rs"
+                or rs_file.name.endswith("_tests.rs")
+                or rs_file.name.startswith("tests_")
+            )
+            if not is_test_submod:
+                verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
+                    filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
+                )
         verify_primitive_security_policy_enums_and_issuer_guardrails(
             code, rel.as_posix(), errors
         )

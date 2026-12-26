@@ -1,0 +1,125 @@
+"""Generalized 12-level anti-regression guards from the Level 5 external review.
+
+Enforces two accuracy guardrails across all Markdown files in the repository:
+1. `2^256` Universe-Atoms Myth Guard: rejects prose claiming `2^256` exceeds or is
+   greater than the number of atoms in the observable universe (`2^256 ≈ 1.15×10^77 < ~10^80`),
+   while allowing accurate comparisons stating it is slightly smaller than `~10^80`.
+2. `DataLoader::new` Caching Myth Guard: rejects prose or non-vulnerable Rust snippets
+   claiming `DataLoader::new` caches results across calls without `with_cache`
+   (e.g. `HashMapCache`), since `DataLoader::new` defaults to `NoCache`.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List
+
+from verifier.core import (
+    extract_fenced_blocks,
+    strip_fenced_blocks_for_links,
+    strip_line_comments,
+)
+from verifier.parsers import is_rust_fence_info
+from verifier.security_checks import _is_vulnerable_demo_block
+
+_TWO_256_RE = re.compile(
+    r"(?:2\s*(?:\^|\*\*)\s*\{?\s*256\s*\}?|2²⁵⁶|\b256[- ]?(?:bit|بت)\b)",
+    re.IGNORECASE,
+)
+
+_UNIVERSE_ATOMS_RE = re.compile(
+    r"(?:(?:ذرّ?ات|ذرّ?ة)[^\n]{0,35}الكون|atoms[^\n]{0,35}universe)",
+    re.IGNORECASE,
+)
+
+_EXCEEDS_CLAIM_RE = re.compile(
+    r"(?:يفوق|أكبر\s+من|أكثر\s+من|يتجاوز|تتجاوز|يزيد\s+على|"
+    r"\bexceeds\b|\bgreater\s+than\b|\bmore\s+than\b|\blarger\s+than\b|"
+    r"\boutnumbers\b|\bsurpasses\b|>\s*~?\s*10\^?\{?80\}?)",
+    re.IGNORECASE,
+)
+
+_ATOMS_MYTH_NEGATION_RE = re.compile(
+    r"(?:لا\s+يفوق|ليس\s+أكبر|أقلّ?\s+من|أصغر\s+من|خرافة|مغلوط|غير\s+دقيق|"
+    r"\bdoes\s+not\s+exceed\b|\bdoesn't\s+exceed\b|\bnot\s+greater\s+than\b|"
+    r"\bsmaller\s+than\b|\bless\s+than\b|\bmyth\b)",
+    re.IGNORECASE,
+)
+
+_DATALOADER_NEW_RE = re.compile(r"\bDataLoader\s*::\s*new\b")
+
+_DATALOADER_NEW_CALL_RE = re.compile(r"\bDataLoader\s*::\s*new\s*\(")
+
+_DATALOADER_CACHING_CLAIM_RE = re.compile(
+    r"(?:يُ?خزّ?ن|تُ?خزّ?ن|(?:ال)?تخزين\s+(?:ال)?مؤقّ?ت|(?:ال)?كاش|(?:ال)?مخبأ|"
+    r"\bcaches\b|\bcaching\b|\bcached\b|\bdeduplicates\s+across\s+calls\b)",
+    re.IGNORECASE,
+)
+
+_DATALOADER_NOCACHE_CLARIFICATION_RE = re.compile(
+    r"(?:\bNoCache\b|لا\s+يُ?خزّ?ن|بلا\s+تخزين|بدون\s+تخزين|دون\s+تخزين|دون\s+كاش|"
+    r"لا\s+يفعّ?ل|على\s+عكس|\bdoes\s+not\s+cache\b|\bdoesn't\s+cache\b|"
+    r"\bno\s+cache\b|\bwithout\s+caching\b|\bnot\s+cached\b|\buncached\b)",
+    re.IGNORECASE,
+)
+
+
+def verify_256bit_atoms_myth(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject prose claiming `2^256` exceeds the number of atoms in the observable universe."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if (
+            _TWO_256_RE.search(line)
+            and _UNIVERSE_ATOMS_RE.search(line)
+            and _EXCEEDS_CLAIM_RE.search(line)
+            and not _ATOMS_MYTH_NEGATION_RE.search(line)
+        ):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: inaccurate claim that 2^256 "
+                "exceeds the number of atoms in the observable universe "
+                "(2^256 ≈ 1.15×10^77 < ~10^80); clarify it is slightly smaller than ~10^80 "
+                "yet still infeasible to brute-force"
+            )
+
+
+def verify_dataloader_new_caching_myth(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject prose or non-vulnerable Rust snippets claiming `DataLoader::new` caches results."""
+    rel = file_path.relative_to(repo_root).as_posix()
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if (
+            _DATALOADER_NEW_RE.search(line)
+            and _DATALOADER_CACHING_CLAIM_RE.search(line)
+            and not _DATALOADER_NOCACHE_CLARIFICATION_RE.search(line)
+        ):
+            errors.append(
+                f"{rel}:{line_no}: dataloader-cache-myth lint: `DataLoader::new` uses "
+                "`NoCache` by default and does not cache results across calls; clarify "
+                "`NoCache` or use `DataLoader::with_cache(..., HashMapCache::default())`"
+            )
+
+    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+        if not is_rust_fence_info(block.info):
+            continue
+        if _is_vulnerable_demo_block(block):
+            continue
+        code = strip_line_comments(block.body)
+        if _DATALOADER_NEW_CALL_RE.search(code) and not _DATALOADER_NOCACHE_CLARIFICATION_RE.search(
+            block.body
+        ):
+            errors.append(
+                f"{rel}:{block.line_no}: dataloader-cache-myth lint: non-vulnerable Rust "
+                "snippet calls `DataLoader::new(...)` without clarifying `NoCache`; use "
+                "`DataLoader::with_cache(..., HashMapCache::default())` for per-request caching"
+            )

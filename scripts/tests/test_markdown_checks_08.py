@@ -311,14 +311,14 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 self.assertEqual(rc_strict, 1)
                 self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
 
-    def test_curriculum_pedagogy_ratchet_is_empty_and_all_80_lessons_pass_strict(self) -> None:
+    def test_curriculum_pedagogy_ratchet_is_empty_and_all_82_lessons_pass_strict(self) -> None:
         self.assertEqual(verify_course.CURRICULUM_PEDAGOGY_RATCHET, {})
         self.assertEqual(verify_course.LEGACY_MAX_LESSON_LINES_RATCHET, {})
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         lessons = sorted(
             p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
         )
-        self.assertEqual(len(lessons), 80)
+        self.assertEqual(len(lessons), 82)
         errors: list[str] = []
         for lesson in lessons:
             text = lesson.read_text(encoding="utf-8")

@@ -380,6 +380,9 @@ def verify_security_drift_guardrails(
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
     verify_constant_time_helper_guardrails(block.body, loc, errors)
+    sys.modules["verifier.security_checks"].verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
+        block.body, loc, errors
+    )
     sys.modules["verifier.security_checks"].verify_ffi_foreign_mod_guardrails(
         block.body, loc, errors, allow_bare_metal_linker_statics=True
     )
