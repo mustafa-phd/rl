@@ -275,7 +275,7 @@ _EMBEDDED_DRILL_SOLUTION_RE = re.compile(
 
 
 _NEGATIVE_FIXTURE_BINDING_RE = re.compile(
-    r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad|unsafe)",
+    r"(?:negative|bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad|unsafe)",
     re.I,
 )
 

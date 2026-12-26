@@ -11,13 +11,16 @@ from verifier.core import (
     extract_fenced_blocks, should_skip_block, strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import lex_rust2024_via_audit
 
 from .short_fn_main import (
     _HORIZONTAL_RULE_LINE_RE, _LEVEL06_CURL_STEP_HEADING_RE, _OPTIONAL_APPENDIX_HEADING_RE,
     _REBUILT_OPENING_MAX_NON_EMPTY_LINES, _TAXONOMY_TABLE_HEADING_RE,
-    _compute_details_line_flags, _is_substantive_prose_line,
+    _compute_details_line_flags, _is_jammed_multi_statement_line, _is_substantive_prose_line,
     verify_rebuilt_non_rust_line_lengths,
 )
+
+_APPENDIX_RUST_BLOCK_MAX_LINES = 45
 
 
 def verify_core_snippet_line_cap(
@@ -328,4 +331,49 @@ def verify_rebuilt_level_guardrails(
                     f"{rel_posix}:{block.line_no}: level06-core-budget lint: core Rust block "
                     f"before `## ملحق:` has {line_count} lines (exceeds Level 6 budget of "
                     f"<= {_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines)"
+                )
+
+
+def verify_appendix_snippet_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
+) -> None:
+    """Enforce permanent appendix Rust block line cap (`<= 45` lines) and anti-golfing
+    (zero jammed multi-statement lines) across all 12 levels."""
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+        return
+    prose_lines = list(strip_fenced_blocks_for_links(text))
+    appendix_line_no = next(
+        (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
+        None,
+    )
+    if appendix_line_no is None:
+        return
+    rel_posix = rel.as_posix()
+    in_details = _compute_details_line_flags(text.splitlines())
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        if block.line_no < appendix_line_no or in_details.get(block.line_no, False):
+            continue
+        raw_lines = block.body.splitlines()
+        if max_lines > 0 and len(raw_lines) > max_lines:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: appendix-snippet-cap lint: appendix Rust block "
+                f"has {len(raw_lines)} lines (max <= {max_lines}); split into focused progressive "
+                "appendix snippets with Arabic walkthroughs"
+            )
+        masked_lines = lex_rust2024_via_audit(block.body).masked_code.splitlines()
+        for offset, masked_line in enumerate(masked_lines, start=1):
+            if _is_jammed_multi_statement_line(masked_line):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: appendix-degolf lint: appendix Rust "
+                    "block jams multiple statements or items onto one line; format cleanly"
                 )

@@ -172,9 +172,9 @@ from .short_fn_main import (
     verify_rebuilt_non_rust_line_lengths, verify_short_fn_main_wrappers,
 )
 from .core_snippet_line import (
-    verify_core_snippet_line_cap, verify_main_body_table_lead_ins,
-    verify_per_section_four_step_flow, verify_post_code_walkthroughs,
-    verify_rebuilt_level_guardrails,
+    verify_appendix_snippet_guardrails, verify_core_snippet_line_cap,
+    verify_main_body_table_lead_ins, verify_per_section_four_step_flow,
+    verify_post_code_walkthroughs, verify_rebuilt_level_guardrails,
 )
 from .curriculum_pedagogy import (
     _AR_DROP_VERB_PAT, _AR_IMMEDIATE_TIMING_PAT, _EN_DROP_VERB_PAT, _EN_IMMEDIATE_TIMING_PAT,
@@ -186,8 +186,8 @@ from .curriculum_pedagogy import (
     verify_l10_l12_no_typestate_allow_pragmas,
 )
 from .let_underscore_drop import (
-    _ARABIC_CALQUE_LEXICON, _ARABIC_ON_THE_WIRE_RE, _ARABIC_REACTOR_TERM_RE,
-    _ARABIC_WIRE_GLOSSED_RE, _GARBLED_ARABIC_RANDOMIZE_RE, _LEVEL_09_CRATE_REF_RE,
+    _ARABIC_CALQUE_LEXICON, _ARABIC_REACTOR_TERM_RE,
+    _GARBLED_ARABIC_RANDOMIZE_RE, _LEVEL_09_CRATE_REF_RE,
     _LEVEL_09_DIR_NAME, _LEVEL_09_EXTERNAL_MARKER_RE, _LEVEL_09_NON_CRATE_PROSE_SYMBOLS,
     _LEVEL_09_NUMBERED_H2_RE, _LEVEL_09_REQUIRED_SECTIONS, _LEVEL_09_STUB_IN_RUST_RE,
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,

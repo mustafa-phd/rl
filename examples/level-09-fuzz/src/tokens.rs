@@ -202,59 +202,12 @@ fn assert_jws_roundtrip(
     );
 }
 
-fn build_fuzzed_jws_header_and_policy<'a>(
+fn populate_fuzzed_jws_header_fields(
     u: &mut Unstructured<'_>,
-    policy: &tokens::JwtValidationPolicy<'a>,
+    selectors: [u8; 6],
     scratch: &mut TokenFuzzScratch,
-) -> Option<(
-    FuzzedJwsHeaderPresence,
-    tokens::JwtValidationPolicy<'a>,
-    Option<&'static str>,
-    bool,
-)> {
-    let (
-        Ok(
-            [
-                alg_sel,
-                kid_sel,
-                typ_sel,
-                jku_sel,
-                x5u_sel,
-                crit_sel,
-                expected_typ_sel,
-            ],
-        ),
-        Ok(pin_kid),
-        Ok(allow_jku_hosts),
-        Ok(now_unix),
-        Ok(leeway_in_bounds),
-        Ok(raw_leeway),
-        Ok(use_separate_leeways),
-        Ok(iat_leeway_in_bounds),
-        Ok(raw_iat_leeway),
-        Ok(has_max_age),
-        Ok(max_age_in_bounds),
-        Ok(raw_max_age),
-        Ok(use_structured_claims),
-    ) = (
-        u.arbitrary::<[u8; 7]>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<bool>(),
-        u.arbitrary::<u64>(),
-        u.arbitrary::<bool>(),
-    )
-    else {
-        return None;
-    };
-
+) -> FuzzedJwsHeaderPresence {
+    let [alg_sel, kid_sel, typ_sel, jku_sel, x5u_sel, crit_sel] = selectors;
     match alg_sel % 4 {
         0 | 1 => set_str(&mut scratch.hdr_alg, "HS256"),
         2 => set_str(&mut scratch.hdr_alg, "none"),
@@ -344,13 +297,73 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     } else {
         false
     };
-    let presence = FuzzedJwsHeaderPresence {
+    FuzzedJwsHeaderPresence {
         has_kid,
         has_typ,
         has_jku,
         has_x5u,
         has_crit,
+    }
+}
+
+fn build_fuzzed_jws_header_and_policy<'a>(
+    u: &mut Unstructured<'_>,
+    policy: &tokens::JwtValidationPolicy<'a>,
+    scratch: &mut TokenFuzzScratch,
+) -> Option<(
+    FuzzedJwsHeaderPresence,
+    tokens::JwtValidationPolicy<'a>,
+    Option<&'static str>,
+    bool,
+)> {
+    let (
+        Ok(
+            [
+                alg_sel,
+                kid_sel,
+                typ_sel,
+                jku_sel,
+                x5u_sel,
+                crit_sel,
+                expected_typ_sel,
+            ],
+        ),
+        Ok(pin_kid),
+        Ok(allow_jku_hosts),
+        Ok(now_unix),
+        Ok(leeway_in_bounds),
+        Ok(raw_leeway),
+        Ok(use_separate_leeways),
+        Ok(iat_leeway_in_bounds),
+        Ok(raw_iat_leeway),
+        Ok(has_max_age),
+        Ok(max_age_in_bounds),
+        Ok(raw_max_age),
+        Ok(use_structured_claims),
+    ) = (
+        u.arbitrary::<[u8; 7]>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<bool>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<bool>(),
+    )
+    else {
+        return None;
     };
+
+    let presence = populate_fuzzed_jws_header_fields(
+        u,
+        [alg_sel, kid_sel, typ_sel, jku_sel, x5u_sel, crit_sel],
+        scratch,
+    );
 
     let expected_typ = [None, Some("at+jwt"), Some("JWT")][usize::from(expected_typ_sel % 3)];
     let clamp = |in_bounds: bool, raw: u64, cap: u64| if in_bounds { raw % (cap + 1) } else { raw };
@@ -1324,14 +1337,32 @@ fn fuzz_eddsa_jwt_roundtrips(
         }
     }
 
+    fuzz_eddsa_kid_and_header_roundtrips(
+        &signing_key,
+        &verifying_key,
+        &rt_claims,
+        &eddsa_policy,
+        tok.as_str(),
+        &fuzzed_kid,
+    );
+}
+
+fn fuzz_eddsa_kid_and_header_roundtrips(
+    signing_key: &ed25519_dalek::SigningKey,
+    verifying_key: &token_primitives::CanonicalEd25519Key,
+    rt_claims: &tokens::JwtClaims,
+    eddsa_policy: &tokens::JwtValidationPolicy<'_>,
+    tok: &str,
+    fuzzed_kid: &str,
+) {
     // 3) sign_jwt_eddsa_with_kid + sign_jwt_eddsa_with_header(SafeJwtHeader::eddsa()) + cross-alg rejection
-    let kid_tok = token_primitives::sign_jwt_eddsa_with_kid(&signing_key, PINNED_KID, &rt_claims)
+    let kid_tok = token_primitives::sign_jwt_eddsa_with_kid(signing_key, PINNED_KID, rt_claims)
         .expect("sign_jwt_eddsa_with_kid must succeed for safe kid");
     let pinned_policy = eddsa_policy.with_pinned_kid(PINNED_KID);
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), &verifying_key, &pinned_policy)
+        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &pinned_policy)
             .expect("verify_jwt_eddsa must accept pinned kid"),
-        rt_claims
+        *rt_claims
     );
     let safe_eddsa_hdr = tokens::SafeJwtHeader::eddsa()
         .with_kid(PINNED_KID)
@@ -1339,40 +1370,40 @@ fn fuzz_eddsa_jwt_roundtrips(
         .with_typ("at+jwt")
         .expect("at+jwt is valid typ");
     let hdr_tok =
-        token_primitives::sign_jwt_eddsa_with_header(&signing_key, &safe_eddsa_hdr, &rt_claims)
+        token_primitives::sign_jwt_eddsa_with_header(signing_key, &safe_eddsa_hdr, rt_claims)
             .expect("sign_jwt_eddsa_with_header must succeed for SafeJwtHeader::eddsa()");
     assert_eq!(
         token_primitives::verify_jwt_eddsa(
             hdr_tok.as_str(),
-            &verifying_key,
+            verifying_key,
             &pinned_policy.with_expected_typ(Some("at+jwt")),
         )
         .expect("verify_jwt_eddsa must accept SafeJwtHeader::eddsa() token"),
-        rt_claims
+        *rt_claims
     );
     assert!(matches!(
         token_primitives::sign_jwt_eddsa_with_header(
-            &signing_key,
+            signing_key,
             &tokens::SafeJwtHeader::hs256(),
-            &rt_claims,
+            rt_claims,
         ),
         Err(token_primitives::JwtError::DisallowedAlgorithm(_))
     ));
     assert_eq!(
-        token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &pinned_policy),
+        token_primitives::verify_jwt_eddsa(tok, verifying_key, &pinned_policy),
         Err(token_primitives::JwtError::MissingKeyId)
     );
     let other_pin = eddsa_policy.with_pinned_kid("other-kid");
     assert!(matches!(
-        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), &verifying_key, &other_pin),
+        token_primitives::verify_jwt_eddsa(kid_tok.as_str(), verifying_key, &other_pin),
         Err(token_primitives::JwtError::UnpinnedKeyId { .. })
     ));
 
     let fuzzed_kid_res =
-        token_primitives::sign_jwt_eddsa_with_kid(&signing_key, &fuzzed_kid, &rt_claims);
+        token_primitives::sign_jwt_eddsa_with_kid(signing_key, fuzzed_kid, rt_claims);
     assert_eq!(
         fuzzed_kid_res.is_ok(),
-        token_primitives::validate_safe_kid(&fuzzed_kid).is_ok()
+        token_primitives::validate_safe_kid(fuzzed_kid).is_ok()
     );
 }
 

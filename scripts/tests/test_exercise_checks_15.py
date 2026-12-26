@@ -183,7 +183,7 @@ class TestLevel04Guardrails(unittest.TestCase):
             self.assertEqual(trait_stubs.get(("NestedTrait", "nested_trait_stub")), expected_rel)
 
 class TestWave2B1ExerciseGuardrails(unittest.TestCase):
-    def test_ast_150_line_non_test_fn_cap_rejects_oversized_and_ignores_tests(self) -> None:
+    def test_ast_150_line_fn_cap_rejects_oversized_prod_and_test_fns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "exercises" / "ex-demo" / "src" / "lib.rs"
@@ -194,15 +194,16 @@ class TestWave2B1ExerciseGuardrails(unittest.TestCase):
                 "#[cfg(test)]\n"
                 "mod tests {\n"
                 "    #[test]\n"
-                f"    fn long_test_allowed() {{\n{body_155}\n    }}\n"
+                f"    fn long_test_rejected() {{\n{body_155}\n    }}\n"
                 "}\n",
                 encoding="utf-8",
             )
             errors: list[str] = []
             verify_course.verify_sloc_and_inline_test_guardrails(root, errors)
             fn_errors = [e for e in errors if "fn-sloc-budget lint" in e]
-            self.assertEqual(len(fn_errors), 1, errors)
-            self.assertIn("too_long", fn_errors[0])
+            self.assertEqual(len(fn_errors), 2, errors)
+            self.assertTrue(any("too_long" in e for e in fn_errors), fn_errors)
+            self.assertTrue(any("long_test_rejected" in e for e in fn_errors), fn_errors)
 
     def test_workspace_wide_zero_dep_claim_rejected_when_exercise_has_runtime_deps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
