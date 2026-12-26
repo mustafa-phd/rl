@@ -241,25 +241,25 @@ println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 ```rust
 #![forbid(unsafe_code)]
 fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
-    const EVEN: u64 = 0x5555_5555_5555_5555;
-    const ODD: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+    let (even, odd) = (0x5555_5555_5555_5555, 0xAAAA_AAAA_AAAA_AAAA);
     let (prev, bs) = (*prev_escaped, bs_mask & !*prev_escaped);
     let starts = bs & !(bs << 1);
-    let even_c = bs.wrapping_add(starts & EVEN);
-    let (odd_c, odd_ovf) = bs.overflowing_add(starts & ODD);
+    let even_c = bs.wrapping_add(starts & even);
+    let (odd_c, odd_ovf) = bs.overflowing_add(starts & odd);
     *prev_escaped = u64::from(odd_ovf);
-    (((even_c ^ bs) & ODD) | ((odd_c ^ bs) & EVEN)) | prev
+    (((even_c ^ bs) & odd) | ((odd_c ^ bs) & even)) | prev
 }
 let mut carry = 0u64;
 let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry); // 3 شرطات `\\\` عند الحد 64
-println!("carry={carry}, next={:#b}", compute_escaped_mask_u64(1, &mut carry));
+let carry_in = carry;
+println!("carry={carry_in}, next={:#b}", compute_escaped_mask_u64(1, &mut carry));
 // carry=1, next=0b1
 ```
 
 **شرح خطوةً بخطوة:**
 1. نحوّل أي `prev_escaped` مرحَّل إلى تحييد للبت 0 (`bs_mask & !prev`) ثم نعزل بدايات سلاسل `\` بـ `bs & !(bs << 1)`.
 2. نجمع البدايات الزوجية والفردية مع `bs` لنستخلص البايتات المُهرَّبة عبر `even_c ^ bs` و`odd_c ^ bs` مع حفظ `odd_ovf` للكتلة التالية.
-3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry=1` وتُهرّب البت 0 في الكتلة التالية (`next=0b1`).
+3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry=1` (نحفظها في `carry_in` قبل الاستدعاء التالي) وتُهرّب البت 0 في الكتلة التالية (`next=0b1`).
 
 ## 3. قناع النصوص: الضرب بلا حمل (`PCLMULQDQ` / `PMULL`) مقابل `prefix_xor_u64`
 
