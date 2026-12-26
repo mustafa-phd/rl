@@ -514,7 +514,7 @@ fn build_hardened_schema() -> AppSchema {
 
 ### ج) تمهيد ذاتي للمختبر: تحويلات `From<T>` وحدود الإغلاقات (`FnOnce` و `FnMut` و `Fn`)
 
-تستخدم تمارين المستوى 5 (`RequestBatchLoader`، `retry_idempotent`، `JwksCache`، و `OidcAudience` في [`exercises/ex-05-web-db/src/pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs)) آليتَين قياسيتَين في Rust:
+تستخدم تمارين المستوى 5 (`RequestBatchLoader` في [`graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs)، و `retry_idempotent` في [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs)، و `JwksCache` في [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs)، و `OidcAudience` في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs)) آليتَين قياسيتَين في Rust:
 - **`From<T>` مع معامل `?`:** تنفيذ `impl From<InnerErr> for OuterErr` يتيح لـ `?` تحويل الخطأ الداخلي تلقائيًا إلى خطأ الواجهة الموحّد دون تكرار `map_err`.
 - **`FnOnce` مقابل `FnMut` مقابل `Fn`:** اختر `FnOnce` لدالة تُستدعى مرة واحدة وتستهلك بيئتها، و `FnMut` لدالة تُستدعى في حلقة وتعدّل حالتها (مثل إعادة المحاولة ومحمّل الدفعات)، و `Fn` للقراءة المشتركة فقط.
 
