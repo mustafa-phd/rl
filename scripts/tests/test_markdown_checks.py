@@ -604,12 +604,6 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "let _intro = 1;\n"
                 "```\n\n"
                 "نلاحظ أن المتغير `_intro` يوضّح البنية الأساسية.\n\n"
-                "### مثال مطوّل\n\n"
-                "فقرة أولى توضيحية.\n"
-                "فقرة ثانية توضيحية.\n"
-                "فقرة ثالثة توضيحية.\n\n"
-                f"```rust\n{big_external}\n```\n\n"
-                "شرح مختصر للمثال المطوّل قبل الخطأ القريب.\n\n"
                 "### خطأ قريب\n\n"
                 "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
                 "## خطأ شائع\n\n"
@@ -617,7 +611,11 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "## تحدي\n\n"
                 "<details><summary>الحل</summary>ok</details>\n\n"
                 "## ملحق: تحصين\n\n"
-                "تفاصيل متقدّمة.\n\n"
+                "فقرة أولى توضيحية.\n"
+                "فقرة ثانية توضيحية.\n"
+                "فقرة ثالثة توضيحية.\n\n"
+                f"```rust\n{big_external}\n```\n\n"
+                "شرح مختصر للمثال المطوّل.\n\n"
                 "---\n\n"
                 "- نقطة أولى.\n"
                 "- نقطة ثانية.\n\n"
@@ -768,7 +766,7 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                     "let _intro = 1;\n"
                     "```\n\n"
                     "يبيّن هذا السطر التهيئة الأساسية.\n\n"
-                    "### مثال مطوّل\n\n"
+                    "## ملحق: مثال مطوّل\n\n"
                     "سطر تمهيدي أول.\n"
                     "سطر تمهيدي ثانٍ.\n"
                     "سطر تمهيدي ثالث.\n\n"
@@ -3600,8 +3598,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "# 9.4 التشويش\n\n"
             "> **خريطة الدرس:** خريطة موجزة.\n\n"
             "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
-            "## 1. تمهيد\n\n"
-            "## مثال عملي\n\n"
+            "## 1. مثال عملي\n\n"
             "شرح قبل الكود.\n\n"
             "```rust\n"
             "fn main() {\n"
@@ -3609,7 +3606,8 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "    assert_eq!(x, 1);\n"
             "}\n"
             "```\n\n"
-            "يتحقّق هذا المثال من قيمة `x` مباشرةً.\n\n"
+            "**شرح خطوةً بخطوة:**\n"
+            "1. يتحقّق هذا المثال من قيمة `x` مباشرةً.\n\n"
             "### خطأ قريب\n\n"
             "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
             "## خطأ شائع\n\n"
@@ -6505,18 +6503,31 @@ class TestWave2B1MarkdownGuardrails(unittest.TestCase):
             verify_course.verify_external_snippet_hygiene(lesson, blocks_glob, root, err_glob)
             self.assertTrue(any("ghost_helper" in e for e in err_glob), err_glob)
 
-            # Prelude glob `use foo::prelude::*;` remains allowed
-            md_prelude = (
+            # Prelude glob `use custom_crate::prelude::*;` no longer suppresses unknown local helpers;
+            # only explicitly allowlisted prelude helpers (e.g. `proptest::prelude::*` -> `any`) pass.
+            md_prelude_bad = (
                 "```rust\n"
                 "// [خارجي: يتطلب serde]\n"
                 "use custom_crate::prelude::*;\n"
                 "pub fn run() { prelude_helper(); }\n"
                 "```\n"
             )
-            blocks_pre = verify_course.extract_fenced_blocks(lesson, md_prelude)
-            err_pre: list[str] = []
-            verify_course.verify_external_snippet_hygiene(lesson, blocks_pre, root, err_pre)
-            self.assertEqual(err_pre, [])
+            blocks_pre_bad = verify_course.extract_fenced_blocks(lesson, md_prelude_bad)
+            err_pre_bad: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_pre_bad, root, err_pre_bad)
+            self.assertTrue(any("prelude_helper" in e for e in err_pre_bad), err_pre_bad)
+
+            md_prelude_ok = (
+                "```rust\n"
+                "// [خارجي: يتطلب proptest]\n"
+                "use proptest::prelude::*;\n"
+                "pub fn strat() -> impl Strategy<Value = u32> { any::<u32>() }\n"
+                "```\n"
+            )
+            blocks_pre_ok = verify_course.extract_fenced_blocks(lesson, md_prelude_ok)
+            err_pre_ok: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_pre_ok, root, err_pre_ok)
+            self.assertEqual(err_pre_ok, [])
 
     def test_glued_closing_bold_delimiter_and_governance_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -6886,6 +6897,259 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             verify_course.verify_arabic_terminology_hygiene(md, text, root, errs)
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(any("(in Rust comment)" in e for e in errs), errs)
+
+    def test_core_snippet_line_cap_rejects_main_body_external_block_over_15_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-05-web-and-databases" / "01b-demo.md"
+            md.parent.mkdir(parents=True)
+            ext_16_lines = "\n".join(
+                ["// [خارجي: يتطلب tonic = \"0.12\"]"]
+                + [f"let v{i} = {i};" for i in range(15)]
+            )
+            text = (
+                "# 5.1b\n\n"
+                "## برنامجك الأول\n\n"
+                "شرح تمهيدي.\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "## القسم الثاني\n\n"
+                "شرح قبل الكود الخارجي.\n\n"
+                f"```rust\n{ext_16_lines}\n```\n\n"
+                "<details><summary>الحل</summary>\n\n"
+                f"```rust\n{ext_16_lines}\n```\n\n"
+                "</details>\n\n"
+                "## ملحق: تفاصيل متقدمة\n\n"
+                f"```rust\n{ext_16_lines}\n```\n"
+            )
+            md.write_text(text, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(md, text, root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("core-snippet-cap lint", errs[0])
+
+    def test_bincode_ban_covers_repo_wide_readmes_sources_scripts_and_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            targets = [
+                ("examples/README.md", "استخدم bincode للترميز السريع.\n"),
+                ("exercises/README.md", "نعتمد bincode في التمرين.\n"),
+                ("examples/demo/README.md", "Add bincode to Cargo.toml.\n"),
+                ("مصادر.txt", "bincode documentation https://example.com\n"),
+                ("scripts/demo.sh", "#!/usr/bin/env bash\necho bincode\n"),
+                (".github/workflows/ci.yml", "name: ci\nrun: cargo test -p bincode\n"),
+            ]
+            for rel_str, content in targets:
+                p = root / rel_str
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+                errs: list[str] = []
+                verify_course.verify_bincode_ban_markdown(p, content, root, errs)
+                self.assertEqual(len(errs), 1, f"{rel_str}: {errs}")
+                self.assertIn("sunset-crate lint", errs[0])
+
+            # Advisory/warning and anti-pattern framing remain allowed.
+            allowed_cases = [
+                ("examples/README.md", "تجنّب bincode (RUSTSEC-2025-0141) واستخدم postcard.\n"),
+                ("scripts/demo.sh", "# ❌ bincode\n"),
+                (
+                    "exercises/README.md",
+                    "```toml\n# ❌ لا تستخدم\nbincode = \"1\"\n```\n",
+                ),
+            ]
+            for rel_str, content in allowed_cases:
+                p = root / rel_str
+                errs_ok: list[str] = []
+                verify_course.verify_bincode_ban_markdown(p, content, root, errs_ok)
+                self.assertEqual(errs_ok, [], f"{rel_str}: {errs_ok}")
+
+    def test_external_snippet_hygiene_scopes_multipart_chunks_and_prelude_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-10-os-nostd-and-ebpf" / "04-demo.md"
+            md.parent.mkdir(parents=True)
+
+            # Unrelated block defines `unrelated_helper`; `الجزء 1/2` must NOT inherit it.
+            unrelated = verify_course.CodeBlock(
+                file_path=md, line_no=5, end_line=9, fence_len=3, info="rust",
+                body="fn unrelated_helper() -> u32 { 1 }\n",
+            )
+            chunk1_bad = verify_course.CodeBlock(
+                file_path=md, line_no=12, end_line=18, fence_len=3, info="rust,ignore",
+                body=(
+                    "// [خارجي: الجزء 1/2 من foo/src/main.rs]\n"
+                    "fn part_one() -> u32 { unrelated_helper() }\n"
+                ),
+            )
+            chunk2_ok = verify_course.CodeBlock(
+                file_path=md, line_no=22, end_line=28, fence_len=3, info="rust,ignore",
+                body=(
+                    "// [خارجي: الجزء 2/2 من foo/src/main.rs]\n"
+                    "fn part_two() -> u32 { part_one() }\n"
+                ),
+            )
+            errs: list[str] = []
+            verify_course.verify_external_snippet_hygiene(
+                md, [unrelated, chunk1_bad, chunk2_ok], root, errs
+            )
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("unrelated_helper", errs[0])
+
+            # `::prelude::*` allows known prelude helpers (e.g. `any`) but flags unknown local helpers.
+            prelude_ok = verify_course.CodeBlock(
+                file_path=md, line_no=32, end_line=38, fence_len=3, info="rust",
+                body=(
+                    "// [خارجي: يتطلب proptest]\n"
+                    "use proptest::prelude::*;\n"
+                    "fn strat() -> impl Strategy<Value = u32> { any::<u32>() }\n"
+                ),
+            )
+            prelude_bad = verify_course.CodeBlock(
+                file_path=md, line_no=42, end_line=48, fence_len=3, info="rust",
+                body=(
+                    "// [خارجي: يتطلب proptest]\n"
+                    "use proptest::prelude::*;\n"
+                    "fn run() -> u32 { mystery_local_helper() }\n"
+                ),
+            )
+            errs_prelude: list[str] = []
+            verify_course.verify_external_snippet_hygiene(
+                md, [prelude_ok, prelude_bad], root, errs_prelude
+            )
+            self.assertEqual(len(errs_prelude), 1, errs_prelude)
+            self.assertIn("mystery_local_helper", errs_prelude[0])
+
+    def test_arabic_terminology_hygiene_scans_rs_comments_under_examples_and_exercises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_ex = root / "examples" / "demo" / "src" / "lib.rs"
+            bad_ex.parent.mkdir(parents=True)
+            bad_ex_src = (
+                "/// يشغّل المفاعل ويعشوائي اختيار المنفذ على السلك.\n"
+                "pub fn demo() {}\n"
+            )
+            bad_ex.write_text(bad_ex_src, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(bad_ex, bad_ex_src, root, errs)
+            self.assertGreaterEqual(len(errs), 3, errs)
+            self.assertTrue(all("(in Rust comment)" in e for e in errs), errs)
+
+            clean_ex = root / "exercises" / "ex-demo" / "src" / "lib.rs"
+            clean_ex.parent.mkdir(parents=True)
+            clean_src = (
+                "/// يشغّل Reactor ويختار عشوائيًا المنفذ عبر الشبكة.\n"
+                "pub fn ok() {}\n"
+            )
+            clean_ex.write_text(clean_src, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(clean_ex, clean_src, root, ok_errs)
+            self.assertEqual(ok_errs, [])
+
+    def test_l5_l6_opening_walkthrough_and_axum_curl_parity_guards(self) -> None:
+        from verifier.markdown_checks import (
+            verify_axum_curl_response_parity,
+            verify_opening_walkthrough_symbol_parity,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-05-web-and-databases" / "01b-demo.md"
+            md.parent.mkdir(parents=True)
+            bad_wt = (
+                "# 5.1b\n\n"
+                "## برنامجك الأول\n\n"
+                "شرح.\n\n"
+                "```rust\n"
+                "async fn call() { let _ = Endpoint::from_static(\"http://127.0.0.1\"); }\n"
+                "```\n\n"
+                "**ما يحدث خطوة خطوة:**\n"
+                "1. يتصل `GreeterClient::connect` بالخادم.\n\n"
+                "## 1. القسم الأول\n"
+            )
+            errs_wt: list[str] = []
+            verify_opening_walkthrough_symbol_parity(md, bad_wt, root, errs_wt)
+            self.assertGreaterEqual(len(errs_wt), 1, errs_wt)
+            self.assertIn("opening-walkthrough-parity lint", errs_wt[0])
+
+            good_wt = bad_wt.replace("GreeterClient::connect", "Endpoint::from_static")
+            ok_wt: list[str] = []
+            verify_opening_walkthrough_symbol_parity(md, good_wt, root, ok_wt)
+            self.assertEqual(ok_wt, [])
+
+            md6 = root / "level-06-web-and-application-security" / "04-demo.md"
+            md6.parent.mkdir(parents=True)
+            bad_axum = (
+                "# 6.4\n\n"
+                "```rust\n"
+                "use axum::{Router, http::StatusCode, routing::get};\n"
+                "async fn safe_webhook() -> StatusCode { StatusCode::OK }\n"
+                "fn app() -> Router { Router::new().route(\"/w\", get(safe_webhook)) }\n"
+                "```\n\n"
+                "```bash\n"
+                "curl -i http://127.0.0.1:3000/w\n"
+                "# HTTP/1.1 200 OK\n"
+                "# public target allowed\n"
+                "```\n"
+            )
+            errs_axum: list[str] = []
+            verify_axum_curl_response_parity(md6, bad_axum, root, errs_axum)
+            self.assertEqual(len(errs_axum), 1, errs_axum)
+            self.assertIn("axum-curl-parity lint", errs_axum[0])
+
+            good_axum = bad_axum.replace(
+                "-> StatusCode { StatusCode::OK }",
+                "-> Result<&'static str, StatusCode> { Ok(\"public target allowed\") }",
+            )
+            ok_axum: list[str] = []
+            verify_axum_curl_response_parity(md6, good_axum, root, ok_axum)
+            self.assertEqual(ok_axum, [])
+
+    def test_level09_pedagogy_terminology_and_open_record_guards(self) -> None:
+        from verifier.markdown_checks import verify_level09_pedagogy_and_parity_guards
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = (
+                root
+                / "level-09-networking-crypto-and-pqc"
+                / "02-classical-crypto-constant-time-and-zeroize.md"
+            )
+            md.parent.mkdir(parents=True)
+            bad_l9 = (
+                "# 9.2\n\n"
+                "## 1. القسم الأول\n\n"
+                "نرسل توكن للمصادقة دون مثال عملي أو شرح خطوة بخطوة.\n\n"
+                "## ملحق: تحصين الإنتاج\n\n"
+                "```rust\n"
+                "pub fn open_record(id: &[u8]) -> Result<(), ()> { let _ = id; Ok(()) }\n"
+                "```\n"
+            )
+            errs: list[str] = []
+            verify_level09_pedagogy_and_parity_guards(md, bad_l9, root, errs)
+            self.assertTrue(any("level09-terminology lint" in e for e in errs), errs)
+            self.assertTrue(any("level09-section-snippet lint" in e for e in errs), errs)
+            self.assertTrue(any("level09-section-walkthrough lint" in e for e in errs), errs)
+            self.assertTrue(any("level09-open-record-parity lint" in e for e in errs), errs)
+
+            good_l9 = (
+                "# 9.2\n\n"
+                "## 1. القسم الأول\n\n"
+                "نستخدم رمز المصادقة (`Token`) بدلًا من توكن.\n\n"
+                "```rust\n"
+                "fn main() { println!(\"ok\"); }\n"
+                "```\n\n"
+                "**شرح خطوةً بخطوة:**\n"
+                "1. يطبع البرنامج `ok`.\n\n"
+                "## ملحق: تحصين الإنتاج\n\n"
+                "```rust\n"
+                "pub fn open_record(id: &[u8]) -> Result<(), &'static str> {\n"
+                "    if id.len() > 64 { return Err(\"RecordIdTooLarge\"); }\n"
+                "    Ok(())\n"
+                "}\n"
+                "```\n"
+            )
+            ok_errs: list[str] = []
+            verify_level09_pedagogy_and_parity_guards(md, good_l9, root, ok_errs)
+            self.assertEqual(ok_errs, [])
 
 
 if __name__ == "__main__":

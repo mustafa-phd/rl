@@ -20,7 +20,8 @@ from verifier.core import (
 from verifier.snapshot import snapshot_read_text
 
 from .rust_block import (
-    LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, _collect_declared_examples_deps,
+    LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, _OPTIONAL_NON_WORKSPACE_CRATES,
+    _collect_declared_examples_deps,
 )
 from .classify_external_rust import (
     _compile_one_external_block, _should_execute_external_bin, classify_external_rust_block,
@@ -46,7 +47,9 @@ def verify_external_rust_blocks(
         for block in blocks
         if (
             ctype := classify_external_rust_block(
-                block, available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
+                block,
+                available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
+                | set(_OPTIONAL_NON_WORKSPACE_CRATES),
             )
         )
         is not None

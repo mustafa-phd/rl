@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Optional, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE, _mask_rust_strings_and_comments,
     classify_block, extract_block_expected_error_codes, is_miri_compile_only_tool_block,
@@ -189,11 +189,97 @@ def _check_balanced_delimiters(masked: str) -> Optional[str]:
 
 
 _EXTERNAL_SAFE_GLOB_USE_RE = re.compile(
-    r"(?:::prelude::\*|Error::\{[^}]*\*\})"
+    r"(?:([a-z][a-z0-9_]*)(?:::[a-z][a-z0-9_]*)*::prelude::\*|Error::\{[^}]*\*\})"
 )
 
 
-_EXTERNAL_MULTIPART_CHUNK_RE = re.compile(r"الجزء\s+\d+/\d+")
+_EXTERNAL_PRELUDE_HELPER_FNS: Dict[str, frozenset[str]] = {
+    "proptest": frozenset({"any", "any_with"}),
+    "diesel": frozenset({"insert_into", "update", "delete", "sql_query", "select"}),
+    "rand": frozenset({"random", "thread_rng", "rng"}),
+    "tracing_subscriber": frozenset(),
+    "rayon": frozenset(),
+    "futures": frozenset(),
+}
+
+
+_EXTERNAL_MULTIPART_CHUNK_RE = re.compile(r"الجزء\s+(\d+)/(\d+)(?:\s+من\s+([^\s—–\]]+))?")
+
+
+def _first_external_comment(body: str) -> str:
+    for raw_line in body.splitlines():
+        stripped_raw = raw_line.strip()
+        if stripped_raw.startswith("// [خارجي:"):
+            return stripped_raw
+    return ""
+
+
+def _extract_block_fn_defs(body: str, masked: str) -> Set[str]:
+    fn_defs: Set[str] = set()
+    sym_idx = symbol_index_via_audit(body)
+    if sym_idx.parse_ok:
+        fn_defs.update(fn.name for fn in sym_idx.functions)
+    for fm in _EXTERNAL_FN_DEF_RE.finditer(masked):
+        fn_defs.add(fm.group(1))
+    return fn_defs
+
+
+def _build_multipart_group_fn_defs(
+    rust_blocks: Sequence[CodeBlock],
+    block_fn_defs_list: Sequence[Set[str]],
+) -> Dict[int, Set[str]]:
+    """Map each `الجزء N/M` block index to the `fn` defs of its matching/contiguous chunk group."""
+    named_groups: Dict[Tuple[int, str], List[int]] = {}
+    unnamed_groups: List[List[int]] = []
+    cur_unnamed_total: Optional[int] = None
+    cur_unnamed_last_part: int = 0
+
+    for idx, blk in enumerate(rust_blocks):
+        comment = _first_external_comment(blk.body)
+        m = _EXTERNAL_MULTIPART_CHUNK_RE.search(comment) if comment else None
+        if not m:
+            cur_unnamed_total = None
+            cur_unnamed_last_part = 0
+            continue
+        part_num = int(m.group(1))
+        total_parts = int(m.group(2))
+        target_name = m.group(3)
+        if target_name:
+            named_groups.setdefault((total_parts, target_name), []).append(idx)
+            cur_unnamed_total = None
+            cur_unnamed_last_part = 0
+        else:
+            if (
+                cur_unnamed_total == total_parts
+                and part_num > cur_unnamed_last_part
+                and unnamed_groups
+            ):
+                unnamed_groups[-1].append(idx)
+            else:
+                unnamed_groups.append([idx])
+            cur_unnamed_total = total_parts
+            cur_unnamed_last_part = part_num
+
+    group_defs_by_idx: Dict[int, Set[str]] = {}
+    for (_, target_name), indices in named_groups.items():
+        pooled: Set[str] = set()
+        for idx in indices:
+            pooled |= block_fn_defs_list[idx]
+        for other_idx, other_blk in enumerate(rust_blocks):
+            if other_idx in indices:
+                continue
+            other_comment = _first_external_comment(other_blk.body)
+            if other_comment and target_name in other_comment:
+                pooled |= block_fn_defs_list[other_idx]
+        for idx in indices:
+            group_defs_by_idx[idx] = pooled
+    for indices in unnamed_groups:
+        pooled = set()
+        for idx in indices:
+            pooled |= block_fn_defs_list[idx]
+        for idx in indices:
+            group_defs_by_idx[idx] = pooled
+    return group_defs_by_idx
 
 
 def verify_external_snippet_hygiene(
@@ -209,30 +295,28 @@ def verify_external_snippet_hygiene(
     2. No bare executable top-level statements outside a `fn`/item/macro block
        (exempting pure short `rust,ignore` inline excerpts tagged `مقتطف` with no item declarations).
     3. No undefined local `snake_case` helper function calls within each block's own scope
-       (only explicitly tagged multi-part file chunks `الجزء N/M` share sibling definitions, and
-       only known safe prelude/enum-variant glob imports bypass undefined-helper checks).
+       (only matching/contiguous `الجزء N/M` chunk groups share sibling definitions, and
+       `::prelude::*` imports contribute only explicitly allowlisted prelude helper symbols).
     """
     rel = md_file.relative_to(repo_root)
     if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
         return
 
-    multipart_fn_defs: Set[str] = set()
-    for blk in rust_blocks:
-        sym_idx = symbol_index_via_audit(blk.body)
-        if sym_idx.parse_ok:
-            multipart_fn_defs.update(fn.name for fn in sym_idx.functions)
-        blk_masked = _mask_rust_strings_and_comments(blk.body)
-        for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
-            multipart_fn_defs.add(fm.group(1))
+    masked_blocks = [_mask_rust_strings_and_comments(blk.body) for blk in rust_blocks]
+    block_fn_defs_list = [
+        _extract_block_fn_defs(blk.body, masked_blk)
+        for blk, masked_blk in zip(rust_blocks, masked_blocks)
+    ]
+    multipart_group_defs = _build_multipart_group_fn_defs(rust_blocks, block_fn_defs_list)
 
-    for block in rust_blocks:
+    for idx, block in enumerate(rust_blocks):
         if "// [خارجي:" not in block.body:
             continue
         if "// ❌" in block.body or "compile_fail" in block.info_tokens:
             continue
 
         loc = f"{rel}:{block.line_no}"
-        masked = _mask_rust_strings_and_comments(block.body)
+        masked = masked_blocks[idx]
 
         # 1. Balanced delimiters
         delim_err = _check_balanced_delimiters(masked)
@@ -244,12 +328,7 @@ def verify_external_snippet_hygiene(
             continue
 
         # 2. No bare executable top-level statements
-        first_comment = ""
-        for raw_line in block.body.splitlines():
-            stripped_raw = raw_line.strip()
-            if stripped_raw.startswith("// [خارجي:"):
-                first_comment = stripped_raw
-                break
+        first_comment = _first_external_comment(block.body)
         is_ignore_excerpt = (
             "ignore" in block.info_tokens
             and "مقتطف" in first_comment
@@ -291,32 +370,26 @@ def verify_external_snippet_hygiene(
                     elif ch == ";" and depth == 0:
                         in_item_header = False
 
-        # 3. No undefined local helper calls (block-local scope; narrowed glob exemption)
-        block_fn_defs: Set[str] = set()
-        sym_idx = symbol_index_via_audit(block.body)
-        if sym_idx.parse_ok:
-            block_fn_defs.update(fn.name for fn in sym_idx.functions)
-        for fm in _EXTERNAL_FN_DEF_RE.finditer(masked):
-            block_fn_defs.add(fm.group(1))
+        # 3. No undefined local helper calls (block-local scope + chunk-group + prelude allowlist)
+        defined: Set[str] = (
+            set(_EXTERNAL_RUST_KEYWORDS)
+            | set(_EXTERNAL_STD_PRELUDE_FNS)
+            | block_fn_defs_list[idx]
+        )
+        if idx in multipart_group_defs:
+            defined |= multipart_group_defs[idx]
+        if idx > 0 and "proptest!" in masked:
+            defined |= block_fn_defs_list[idx - 1]
 
-        defined: Set[str] = set(_EXTERNAL_RUST_KEYWORDS) | set(_EXTERNAL_STD_PRELUDE_FNS) | block_fn_defs
-        if _EXTERNAL_MULTIPART_CHUNK_RE.search(first_comment):
-            defined |= multipart_fn_defs
-
-        has_safe_glob_use = False
-        has_unsafe_glob_use = False
         for um in _EXTERNAL_USE_STMT_RE.finditer(masked):
             utext = um.group(0)
             if "*" in utext:
-                if _EXTERNAL_SAFE_GLOB_USE_RE.search(utext):
-                    has_safe_glob_use = True
-                else:
-                    has_unsafe_glob_use = True
+                for gm in _EXTERNAL_SAFE_GLOB_USE_RE.finditer(utext):
+                    crate_root = gm.group(1)
+                    if crate_root:
+                        defined |= _EXTERNAL_PRELUDE_HELPER_FNS.get(crate_root, frozenset())
             for ident in re.findall(r"\b([a-z_][a-z0-9_]*)\b", utext):
                 defined.add(ident)
-
-        if has_safe_glob_use and not has_unsafe_glob_use:
-            continue
 
         cleaned = _EXTERNAL_ATTR_RE.sub(" ", _strip_macro_rules_bodies(masked))
         for m in _EXTERNAL_LET_BIND_RE.finditer(cleaned):

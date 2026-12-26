@@ -28,6 +28,7 @@ from verifier.core import (
 from verifier.markdown_checks import (
     verify_adjacent_fenced_blocks,
     verify_arabic_terminology_hygiene,
+    verify_axum_curl_response_parity,
     verify_bincode_ban_markdown,
     verify_blockquote_length,
     verify_clippy_lint_group_accuracy,
@@ -51,12 +52,14 @@ from verifier.markdown_checks import (
     verify_lesson_table_row_length,
     verify_let_underscore_drop_myth,
     verify_level09_crate_symbol_parity,
+    verify_level09_pedagogy_and_parity_guards,
     verify_level09_structure_and_anti_stub_guardrails,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
     verify_list_block_limits,
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
+    verify_opening_walkthrough_symbol_parity,
     verify_pedagogical_ordering,
     verify_per_section_four_step_flow,
     verify_post_code_walkthroughs,
@@ -182,6 +185,9 @@ def _run_lesson_or_readme_checks(
             md_file, text, repo_root, errors, example_symbols_cache=example_symbol_cache
         )
         verify_level09_structure_and_anti_stub_guardrails(md_file, text, repo_root, errors)
+        verify_level09_pedagogy_and_parity_guards(md_file, text, repo_root, errors)
+        verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
+        verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
         verify_lesson_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
