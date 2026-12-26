@@ -1,6 +1,5 @@
 //! قواعد `DrillContract` التصريحية لأمان الوصول المتطاير (`MMIO`) والثبات الزمني والتصفير
 //! الآمن وحماية فيضان `PAE` وتدفق الأسرار في البوابة (`ex-09` و`ex-10`).
-// security-drift-lint: allow-file
 
 use crate::ast::{FnBody, ParsedSource};
 use crate::mmio_guard::{
@@ -67,6 +66,7 @@ pub(crate) fn eval_volatile_mmio_fn(
     Ok(())
 }
 
+// security-drift-lint: allow(ct_helpers)
 fn fn_has_ct_eq_impl(body: &FnBody<'_>) -> bool {
     (body.has_bitwise_op_or_trait_fn("^") || body.has_bitwise_op_or_trait_fn("^="))
         && (body.has_bitwise_op_or_trait_fn("|") || body.has_bitwise_op_or_trait_fn("|="))
@@ -83,6 +83,7 @@ fn fn_has_ct_select_impl(body: &FnBody<'_>) -> bool {
         && body.has_call_with_tainted_param_arg(&["black_box"])
 }
 
+// security-drift-lint: allow(ct_helpers)
 pub(crate) fn eval_ct_eq_fn(
     parsed: &ParsedSource,
     label: &str,
@@ -107,6 +108,7 @@ pub(crate) fn eval_ct_eq_fn(
     Ok(())
 }
 
+// security-drift-lint: allow(ct_helpers)
 pub(crate) fn eval_ct_eq_method(
     parsed: &ParsedSource,
     label: &str,

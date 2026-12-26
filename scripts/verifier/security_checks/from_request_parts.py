@@ -8,8 +8,8 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    SECURITY_DRIFT_LINT_ALLOW_FILE_RE, _collect_rust_literal_ranges,
-    _extract_fn_decl_and_body_spans, _find_matching_paren_end, _has_test_attribute,
+    _collect_rust_literal_ranges, _extract_fn_decl_and_body_spans, _find_matching_paren_end,
+    _has_test_attribute,
 )
 from verifier.rust_audit import (
     RustSymbolIndex, audit_ast_checks_via_audit, get_rust_symbol_index,
@@ -154,9 +154,7 @@ def verify_stack_buf_and_zeroization_guardrails(
                         continue
                     rel_posix = rel_path.as_posix()
                     raw = snapshot_read_text(rs_file)
-                    if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
-                        continue
-                    filtered = _strip_rust_file_exemptions(raw)
+                    filtered = _strip_rust_file_exemptions(raw, rule="stack_buf_zeroize")
                     sym_idx = symbol_index_via_audit(filtered)
                     masked = lex_rust2024_via_audit(filtered).masked_code
                     prod_masked = _mask_cfg_test_using_audit(filtered, masked)
@@ -279,16 +277,25 @@ def verify_level04_tokio_no_production_panics(
         )
 
 
-def verify_level12_verification_no_production_expect(
+_FUZZ_ORACLE_CRATE_PREFIXES: Tuple[str, ...] = ("examples/level-09-fuzz/src/",)
+
+
+def verify_examples_no_production_expect(
     filtered_raw: str,
     masked_code: str,
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject production `.expect()` calls in `examples/level-12-verification/src/`
-    outside `#[cfg(test)]` items via `ex-guard-audit`."""
+    """Reject production `.expect()` calls across all `examples/*/src/` crates
+    outside `#[cfg(test)]` items via `ex-guard-audit` (excluding fuzz-oracle harnesses
+    in `examples/level-09-fuzz/src/` and test modules)."""
     del masked_code
-    base_name = rel_posix.rsplit("/", 1)[-1]
+    if rel_posix.startswith(_FUZZ_ORACLE_CRATE_PREFIXES):
+        return
+    parts = rel_posix.split("/")
+    if "tests" in parts:
+        return
+    base_name = parts[-1]
     if base_name == "tests.rs" or base_name.endswith("_tests.rs") or base_name.startswith("tests_"):
         return
     for finding in audit_ast_checks_via_audit(
@@ -297,11 +304,28 @@ def verify_level12_verification_no_production_expect(
         if str(finding.get("kind", "")) != "prod_expect":
             continue
         line_no = int(finding.get("line", 1))
+        crate_prefix = "/".join(parts[:3]) if len(parts) >= 3 else rel_posix
+        lint_label = (
+            "level12-verification-no-expect lint"
+            if rel_posix.startswith("examples/level-12-verification/src/")
+            else "examples-no-prod-expect lint"
+        )
         errors.append(
-            f"{rel_posix}:{line_no}: level12-verification-no-expect lint: production code in "
-            "`examples/level-12-verification/src/` calls `.expect(...)` outside `#[cfg(test)]`; "
+            f"{rel_posix}:{line_no}: {lint_label}: production code in "
+            f"`{crate_prefix}/` calls `.expect(...)` outside `#[cfg(test)]`; "
             "return a typed `Result` error instead of panicking"
         )
+
+
+def verify_level12_verification_no_production_expect(
+    filtered_raw: str,
+    masked_code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject production `.expect()` calls in `examples/level-12-verification/src/`
+    outside `#[cfg(test)]` items via `ex-guard-audit`."""
+    verify_examples_no_production_expect(filtered_raw, masked_code, rel_posix, errors)
 
 
 _TTL_STORE_DUP_HMAC_FNS: frozenset[str] = frozenset(

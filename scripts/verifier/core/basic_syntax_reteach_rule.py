@@ -52,7 +52,12 @@ EX11_HARDENING_PARITY_VECTORS = (
 )
 
 
-SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b")
+SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow(?!-)\b")
+
+
+SECURITY_DRIFT_LINT_ALLOW_RULE_RE = re.compile(
+    r"//\s*security-drift-lint:\s*allow\(\s*([A-Za-z0-9_,\s-]+?)\s*\)"
+)
 
 
 SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
@@ -104,7 +109,23 @@ ALLOWED_UNSAFE_CRATES = frozenset(
 FORBID_UNSAFE_CODE_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
 
 
-ZEROIZE_REQUIRED_CRYPTO_CRATES = ("hmac", "sha2")
+ZEROIZE_REQUIRED_CRYPTO_CRATES = (
+    "aes-gcm",
+    "blake2",
+    "chacha20",
+    "ed25519-dalek",
+    "hmac",
+    "ml-dsa",
+    "ml-kem",
+    "sha2",
+)
+
+
+# `hkdf 0.13` exposes no `zeroize` feature of its own (only `kdf`); its PRK/HMAC state
+# zeroizes transitively through Cargo feature unification when `hmac` enables `zeroize`.
+ZEROIZE_TRANSITIVE_CRYPTO_CRATES = {
+    "hkdf": ("hmac",),
+}
 
 
 MIN_LEVEL12_DOCKER_RUST_VERSION = (1, 100)

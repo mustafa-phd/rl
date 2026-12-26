@@ -13,6 +13,7 @@ from verifier.core import (
     RUST_BOOKWORM_IMAGE_RE, RUST_DOCKER_IMAGE_OVERRIDE_RE, ZEROIZE_REQUIRED_CRYPTO_CRATES,
     _is_fence_close, _parse_fence_open,
 )
+from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import snapshot_iter_manifests, snapshot_read_text
 
@@ -342,6 +343,22 @@ def _verify_workspace_member_manifest_hygiene(
                         f"{member_rel}: manifest-hygiene lint: [{dep_section}] '{crypto_crate}' "
                         "must enable the 'zeroize' feature (directly or via [workspace.dependencies])"
                     )
+            for transitive_crate, backing_crates in ZEROIZE_TRANSITIVE_CRYPTO_CRATES.items():
+                if transitive_crate not in deps:
+                    continue
+                for backing_crate in backing_crates:
+                    has_backing_zeroize = (
+                        backing_crate in deps
+                        and _dep_enables_zeroize(deps[backing_crate], ws_deps, backing_crate)
+                    ) or (
+                        backing_crate in ws_deps
+                        and _dep_enables_zeroize(ws_deps[backing_crate], ws_deps, backing_crate)
+                    )
+                    if not has_backing_zeroize:
+                        errors.append(
+                            f"{member_rel}: manifest-hygiene lint: [{dep_section}] '{transitive_crate}' "
+                            f"requires '{backing_crate}' to enable the 'zeroize' feature for transitive zeroization"
+                        )
 
     _verify_centralized_workspace_dependencies(parsed_members, ws_deps, errors)
 
@@ -422,6 +439,25 @@ def verify_workspace_manifest_hygiene(
 
         ws_deps_raw = ws_table.get("dependencies")
         ws_deps: Dict[str, object] = ws_deps_raw if isinstance(ws_deps_raw, dict) else {}
+        for crypto_crate in ZEROIZE_REQUIRED_CRYPTO_CRATES:
+            if crypto_crate in ws_deps and not _dep_enables_zeroize(
+                ws_deps[crypto_crate], ws_deps, crypto_crate
+            ):
+                errors.append(
+                    f"{manifest_rel}: manifest-hygiene lint: [workspace.dependencies] '{crypto_crate}' "
+                    "must enable the 'zeroize' feature"
+                )
+        for transitive_crate, backing_crates in ZEROIZE_TRANSITIVE_CRYPTO_CRATES.items():
+            if transitive_crate not in ws_deps:
+                continue
+            for backing_crate in backing_crates:
+                if backing_crate not in ws_deps or not _dep_enables_zeroize(
+                    ws_deps[backing_crate], ws_deps, backing_crate
+                ):
+                    errors.append(
+                        f"{manifest_rel}: manifest-hygiene lint: [workspace.dependencies] '{transitive_crate}' "
+                        f"requires '{backing_crate}' to enable the 'zeroize' feature for transitive zeroization"
+                    )
         members = ws_table.get("members")
         if isinstance(members, list):
             _verify_workspace_member_manifest_hygiene(

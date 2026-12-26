@@ -46,7 +46,9 @@ impl BumpArena {
             };
         }
 
-        let layout = Layout::array::<u8>(cap).expect("BumpArena capacity exceeds isize::MAX");
+        let Ok(layout) = Layout::array::<u8>(cap) else {
+            panic!("BumpArena capacity exceeds isize::MAX");
+        };
         // SAFETY: `cap > 0` وبالتالي `layout.size() > 0` ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
         let raw = unsafe { alloc(layout) };
         let Some(ptr) = NonNull::new(raw) else {
@@ -182,8 +184,9 @@ impl BumpArena {
 
 impl Drop for BumpArena {
     fn drop(&mut self) {
-        if self.cap > 0 {
-            let layout = Layout::array::<u8>(self.cap).expect("valid layout from with_capacity");
+        if self.cap > 0
+            && let Ok(layout) = Layout::array::<u8>(self.cap)
+        {
             // SAFETY: `self.ptr` خُصّص في `with_capacity` بنفس `layout` بالضبط ولم يُحرّر سابقًا،
             // و`&mut self` في `drop` يضمن انتهاء جميع المراجع المستعارة من الساحة.
             unsafe {

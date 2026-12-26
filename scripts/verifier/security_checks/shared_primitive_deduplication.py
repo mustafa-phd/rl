@@ -6,8 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional
 from verifier.core import (
-    CodeBlock, SECURITY_DRIFT_LINT_ALLOW_FILE_RE, _extract_brace_body,
-    _skip_balanced_delims,
+    CodeBlock, _extract_brace_body, _skip_balanced_delims,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -74,9 +73,7 @@ def verify_canonical_encoder_no_panics(
         if not rs_file.is_file():
             continue
         raw = snapshot_read_text(rs_file)
-        if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
-            continue
-        filtered = _strip_rust_file_exemptions(raw)
+        filtered = _strip_rust_file_exemptions(raw, rule="prod_panics")
         for finding in audit_ast_checks_via_audit(
             filtered, ["prod_panics"], skip_cfg_test=True
         ):

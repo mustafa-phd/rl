@@ -54,7 +54,7 @@ chacha20 = { version = "0.9", features = ["zeroize"] }
 checksum-primitives = { path = "checksum-primitives" }
 clap = { version = "4", features = ["derive"] }
 criterion = "0.5"
-ed25519-dalek = "2"
+ed25519-dalek = { version = "2", features = ["zeroize"] }
 getrandom = "0.4"
 graphql-guard-primitives = { path = "graphql-guard-primitives" }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }

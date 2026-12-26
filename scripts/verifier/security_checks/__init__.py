@@ -113,8 +113,8 @@ from .json_redaction_validity import (
 from .from_request_parts import (
     _CANONICAL_ENCODER_FILES, _FROM_UTF8_CALL_RE, _NON_VOLATILE_ZERO_FILL_RE,
     _PANIC_CHAIN_CALL_RE, _TTL_STORE_DUP_HMAC_FNS, _UTF8_NO_PANIC_CRATES,
-    _exercise_module_forbids_unsafe, verify_from_request_parts_raw_header_guardrails,
-    verify_level04_tokio_no_production_panics,
+    _exercise_module_forbids_unsafe, verify_examples_no_production_expect,
+    verify_from_request_parts_raw_header_guardrails, verify_level04_tokio_no_production_panics,
     verify_level12_verification_no_production_expect, verify_no_verifier_wildcard_imports,
     verify_stack_buf_and_zeroization_guardrails,
 )
