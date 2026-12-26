@@ -5,14 +5,14 @@
 
 use super::types::{JobId, LeaseToken, StoreError};
 pub(super) use checksum_primitives::crc32_ieee;
+#[cfg(test)]
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
@@ -23,10 +23,20 @@ pub(super) const WAL_FRAME_CRC_BYTES: usize = 4;
 pub(super) const MAX_WAL_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
-pub(super) static WAL_PARENT_DIR_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static WAL_PARENT_DIR_SYNC_COUNT: Cell<usize> = const { Cell::new(0) };
+    static WAL_REMOVE_PARENT_DIR_SYNC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
 
 #[cfg(test)]
-pub(super) static WAL_REMOVE_PARENT_DIR_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn wal_parent_dir_sync_count() -> usize {
+    WAL_PARENT_DIR_SYNC_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn wal_remove_parent_dir_sync_count() -> usize {
+    WAL_REMOVE_PARENT_DIR_SYNC_COUNT.with(Cell::get)
+}
 
 /// انتقال واحد مضغوط ومُصدَّر بنسخة (`v1`) يُلحق بملف WAL قبل تثبيته في الذاكرة.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,7 +485,7 @@ pub(super) fn append_wal_bytes_blocking(wal_path: &Path, frames: &[u8]) -> Resul
             ))
         })?;
         #[cfg(test)]
-        WAL_PARENT_DIR_SYNC_COUNT.fetch_add(1, AtomicOrdering::Relaxed);
+        WAL_PARENT_DIR_SYNC_COUNT.with(|count| count.set(count.get() + 1));
     }
 
     Ok(current_len + written)
@@ -513,6 +523,6 @@ pub(super) fn remove_wal_after_checkpoint(wal_path: &Path) {
     {
         let _ = dir.sync_all();
         #[cfg(test)]
-        WAL_REMOVE_PARENT_DIR_SYNC_COUNT.fetch_add(1, AtomicOrdering::Relaxed);
+        WAL_REMOVE_PARENT_DIR_SYNC_COUNT.with(|count| count.set(count.get() + 1));
     }
 }
