@@ -229,7 +229,7 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 
 **المشكلة:** إعادة استخدام قيمة `Nonce` واحدة مرتين تحت المفتاح نفسه في `AES-256-GCM` أو `ChaCha20-Poly1305` تُلغي تيار التشفير (`keystream`) فتكشف $P_1 \oplus P_2$ وتكسر مفتاح المصادقة بالكامل.
 
-**التشبيه:** الـ `Nonce` يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة.
+**التشبيه:** الـ `Nonce` يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا مع **متجه التهيئة (`IV` — Initialization Vector)** (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة.
 
 ويتوقف التشبيه عند استعادة لقطة جهاز افتراضي (`VM Snapshot`) قد تعيد العدّاد للخلف، وهنا نلجأ لـ `AES-GCM-SIV` (**متجه التهيئة الاصطناعي — Synthetic Initialization Vector**).
 
@@ -467,6 +467,11 @@ impl NonceSequence {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي تلقائيًا مع تخطّي العدّادات غير السرية (`emitted` و `max_messages`).
+2. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
+3. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً.
+
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
 وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة.
@@ -521,6 +526,11 @@ impl AeadOpener {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تفحص `ReplayWindow::check` رقم التسلسل `seq` مقابل أعلى رقم مقبول وخريطة البتّات ذات الـ `64` خانة قبل بدء فك التشفير.
+2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `static_iv` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `decrypt_in_place`.
+3. لا تُستدعى `replay_window.accept(seq)` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
+
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
 خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*).
@@ -560,6 +570,11 @@ pub trait KekProvider: Send + Sync {
     fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يغلّف `SecretKey` مصفوفة `SecretKeyBytes<32>` تحت `Zeroize` و `ZeroizeOnDrop` دون اشتقاق `Debug` أو `Clone`.
+2. يحمل `KekHandle` رقم الفتحة `slot_id` وإصدار المفتاح `key_version` فقط دون أي بايتات سرية، وتُوسَّم `KmsError` بـ `#[non_exhaustive]` لتوسيع الأخطاء مستقبلًا بأمان.
+3. تقيّد السمة `KekProvider: Send + Sync` تغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf` لتعمل بأمان عبر `Arc<dyn KekProvider>`.
 
 قبل أي نداء `KMS`، تتحقّق `open_record` من سقف طول `record_id` (`DEFAULT_MAX_RECORD_ID_LEN` عبر `EnvelopeError::RecordIdTooLarge`) والفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD` بأخطاء مهيكلة.
 
@@ -615,13 +630,18 @@ pub fn open_record(
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تفحص `open_record` جميع القيود محليًا قبل نداء `kms.unwrap_dek`: سقف `record_id` (`RecordIdTooLarge`)، وتطابق `slot_id`/`key_version`، وحدود `wrapped_dek` و `ciphertext`، وفيضان طول `AAD`.
+2. بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير `enc_key` ووسم الالتزام الرباعي `cmt` عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`).
+3. تقارن `cmt` بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
+
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 
 ### 4. ضوابط المعاملات الحرجة لـ `Argon2id` و `Ed25519` و `X25519`
 
 | الخوارزمية | الخطر العملي الصامت عند الاستدعاء الافتراضي | الضابط الهندسي الإلزامي |
 | --- | --- | --- |
-| **`Argon2id` (`RFC 9106`)** | معاملات ذاكرة ضعيفة تتيح كسر كلمات المرور على `GPU`/`ASIC` | حدّد `(m, t, p)` صراحةً وفق `OWASP` مع ملح `16 B` من `OsRng` |
+| **`Argon2id` (`RFC 9106`)** | معاملات ذاكرة ضعيفة تتيح كسر كلمات المرور على معالجات الرسوميات (`GPU`) والدوائر المتخصصة (`ASIC`) | حدّد `(m, t, p)` صراحةً وفق `OWASP` مع ملح `16 B` من `OsRng` |
 | **`Ed25519` (`ed25519-dalek`)** | `verify()` تفحص $S < L$ لكنها تقبل نقاط رتبة صغيرة (`Small-Order`) لـ $A$ و $R$ | استخدم **`VerifyingKey::verify_strict`** للتحقق بلا عامل مرافق (`Cofactorless`) ورفض $A$/$R$ الضعيفة |
 | **`X25519` (`x25519-dalek`)** | نقطة عامة من رتبة صغيرة تُنتج سرًّا مشتركًا صفريًا `[0u8; 32]` | تحقّق صراحةً من **`shared_secret.was_contributory()`** قبل `HKDF` |
 
