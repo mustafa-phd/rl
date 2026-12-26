@@ -24,7 +24,7 @@ from .compile_fail_doctest import UNCODED_COMPILE_FAIL_MARKER_RE
 
 
 def is_miri_compile_only_tool_block(block: CodeBlock) -> bool:
-    """Return True for pure-stdlib `// [أداة: ... Miri ...]` UB/leak demos that should be
+    """Return True for pure-stdlib `// [أداة: ... Miri/ASan/TSan/UB ...]` demos that should be
     compiled in `positive_norun` mode under Rust 2024 without executing UB."""
     if "ignore" in block.info_tokens:
         return False

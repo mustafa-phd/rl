@@ -6,10 +6,12 @@ import pathlib
 import re
 from typing import List
 from verifier.core import (
-    _find_matching_paren_end, _mask_rust_strings_and_comments, classify_block,
+    _find_matching_paren_end, classify_block,
     collect_markdown_files, extract_fenced_blocks,
 )
-from verifier.rust_audit import audit_ast_checks_via_audit, get_cfg_test_spans_via_audit
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
+)
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_security_parity import _PUB_FN_START_RE
@@ -104,7 +106,7 @@ def verify_ttl_store_consumer_hygiene(
                     continue
                 rel_posix = rel_path.as_posix()
                 raw = snapshot_read_text(rs_file)
-                masked = _mask_rust_strings_and_comments(raw)
+                masked = lex_rust2024_via_audit(raw).masked_code
                 cfg_test_spans = list(get_cfg_test_spans_via_audit(raw))
 
                 def _in_cfg_test(pos: int) -> bool:

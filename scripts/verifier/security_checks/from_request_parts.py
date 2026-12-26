@@ -10,10 +10,10 @@ from typing import Dict, List, Optional, Tuple
 from verifier.core import (
     SECURITY_DRIFT_LINT_ALLOW_FILE_RE, _collect_rust_literal_ranges,
     _extract_fn_decl_and_body_spans, _find_matching_paren_end, _has_test_attribute,
-    _mask_rust_strings_and_comments,
 )
 from verifier.rust_audit import (
-    RustSymbolIndex, audit_ast_checks_via_audit, get_rust_symbol_index, symbol_index_via_audit,
+    RustSymbolIndex, audit_ast_checks_via_audit, get_rust_symbol_index,
+    lex_rust2024_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
@@ -158,7 +158,7 @@ def verify_stack_buf_and_zeroization_guardrails(
                         continue
                     filtered = _strip_rust_file_exemptions(raw)
                     sym_idx = symbol_index_via_audit(filtered)
-                    masked = _mask_rust_strings_and_comments(filtered)
+                    masked = lex_rust2024_via_audit(filtered).masked_code
                     prod_masked = _mask_cfg_test_using_audit(filtered, masked)
 
                     if crate_dir.name != "stack-buf-primitives":

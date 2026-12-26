@@ -419,7 +419,7 @@ def extract_fenced_blocks(
 
 
 _MIRI_COMPILE_ONLY_TOOL_TAG_RE = re.compile(
-    r"^//\s*\[أداة:.*\bmiri\b",
+    r"^//\s*\[أداة:(?!.*\bbuild\.rs\b).*(?<![-/])\b(?:miri|asan|tsan|ub)\b(?![-/])",
     re.IGNORECASE,
 )
 

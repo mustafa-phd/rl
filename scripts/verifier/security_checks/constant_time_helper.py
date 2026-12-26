@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple
 from verifier.core import (
     CT_EQ_HELPER_NAME_RE, CodeBlock, SECURITY_DRIFT_LINT_ALLOW_RE,
     _collect_rust_literal_ranges, _extract_fn_decl_and_body_spans, _has_test_attribute,
-    _is_fence_close, _mask_rust_strings_and_comments, _mask_spans, _parse_fence_open,
+    _is_fence_close, _mask_spans, _parse_fence_open,
     strip_line_comments,
 )
 from verifier.rust_audit import (
@@ -23,18 +23,39 @@ from .typestate_compliance import (
 )
 
 
+_VERIFY_MAC_FN_NAMES: frozenset[str] = frozenset({"verify_hmac", "verify_signature"})
+_CT_PRIMITIVE_IN_MAC_RE = re.compile(
+    r"\b(?:ct_eq|constant_time_eq|black_box|subtle|verify_slice|verify_mac|ConstantTimeEq)\b"
+)
+_SHORT_CIRCUIT_EQ_RE = re.compile(r"(?:==|!=)")
+
+
 def verify_constant_time_helper_guardrails(
     code: str,
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*` without `black_box` or `subtle`."""
-    if not any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
-        return
-    for finding in audit_ast_checks_via_audit(code, ["ct_helpers"]):
-        detail = str(finding.get("detail", ""))
-        if detail:
-            errors.append(f"{loc}: {detail}")
+    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*`
+    without `black_box` or `subtle`, and reject short-circuiting `==`/`!=` in positive
+    `fn verify_hmac` / `fn verify_signature` bodies without constant-time delegation."""
+    if any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
+        for finding in audit_ast_checks_via_audit(code, ["ct_helpers"]):
+            detail = str(finding.get("detail", ""))
+            if detail:
+                errors.append(f"{loc}: {detail}")
+
+    if "verify_hmac" in code or "verify_signature" in code:
+        masked = lex_rust2024_via_audit(code).masked_code
+        for fn_name, _decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(masked):
+            if fn_name not in _VERIFY_MAC_FN_NAMES:
+                continue
+            fn_body = masked[body_start:body_end]
+            if _SHORT_CIRCUIT_EQ_RE.search(fn_body) and not _CT_PRIMITIVE_IN_MAC_RE.search(fn_body):
+                errors.append(
+                    f"{loc}: security-drift lint: positive `fn {fn_name}` compares MAC/signature "
+                    "with short-circuiting `==`/`!=` without delegating to a constant-time "
+                    "primitive (`ct_eq`, `subtle`, `black_box`, or `verify_slice`)"
+                )
 
 
 def verify_duplicate_ct_eq_definitions(
@@ -147,6 +168,28 @@ _SSRF_FETCH_WEBHOOK_FN_RE = re.compile(r"\bfn\s+fetch_webhook_safely\b")
 _SSRF_VALIDATE_PINNED_FN_RE = re.compile(r"\bfn\s+validate_pinned_webhook_target\b")
 
 
+_SSRF_VALIDATE_WEBHOOK_FN_RE = re.compile(r"\bfn\s+validate_webhook_target\b")
+
+
+_SSRF_VERIFY_PINNED_URL_FN_RE = re.compile(r"\bfn\s+verify_pinned_url\b")
+
+
+_SSRF_LOCALHOST_SUBDOMAIN_RE = re.compile(r"""b?["']\.localhost["']""")
+
+
+_SSRF_PORT_PIN_PARITY_RE = re.compile(r"(?:\bport_or_known_default\s*\(|\.\s*port\s*\(\s*\))")
+
+
+_H2_METHOD_TCHAR_RE = re.compile(
+    r"\b(?:is_tchar|tchar|is_http_token|is_valid_h2_method|is_ascii_alphanumeric)\b"
+)
+
+
+_H2_AUTHORITY_PARSE_RE = re.compile(
+    r"(?:\bparse_auth\b|\bparse_authority\b|\bValidatedAuthority\b|\bAuthorityHost\b|\bsplit_once\s*\(\s*':'\s*\))"
+)
+
+
 _SSRF_RESOLVE_CALL_RE = re.compile(r"\.\s*resolve\s*\(")
 
 
@@ -201,24 +244,32 @@ def verify_ssrf_numeric_ip_pinning_guardrails(
     *,
     skip_cfg_test: bool = False,
 ) -> None:
-    """Require explicit numeric-IP literal and legacy IPv4 validation in SSRF pinning helpers."""
+    """Require numeric-IP literal, `*.localhost`, legacy IPv4, and port-pin parity validation in SSRF pinning helpers."""
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     masked = lex_rust2024_via_audit(effective).masked_code
+    is_exercise_stub = loc.startswith("exercises/") and bool(_SSRF_TODO_STUB_RE.search(masked))
     has_fetch_webhook = bool(_SSRF_FETCH_WEBHOOK_FN_RE.search(masked))
     has_ssrf_resolve = bool(
         _SSRF_RESOLVE_CALL_RE.search(masked) and _SSRF_HTTP_CLIENT_CTX_RE.search(masked)
     )
-    has_validate_pinned = bool(_SSRF_VALIDATE_PINNED_FN_RE.search(masked)) and not (
-        loc.startswith("exercises/") and bool(_SSRF_TODO_STUB_RE.search(masked))
-    )
-    if not (has_fetch_webhook or has_ssrf_resolve or has_validate_pinned):
+    has_validate_pinned = bool(_SSRF_VALIDATE_PINNED_FN_RE.search(masked)) and not is_exercise_stub
+    has_validate_webhook = bool(_SSRF_VALIDATE_WEBHOOK_FN_RE.search(masked)) and not is_exercise_stub
+    has_verify_pinned_url = bool(_SSRF_VERIFY_PINNED_URL_FN_RE.search(masked)) and not is_exercise_stub
+    if not (
+        has_fetch_webhook
+        or has_ssrf_resolve
+        or has_validate_pinned
+        or has_validate_webhook
+        or has_verify_pinned_url
+    ):
         return
     if not _SSRF_NUMERIC_IP_GUARD_RE.search(masked):
         errors.append(
             f"{loc}: security-drift lint: SSRF pinning (`fetch_webhook_safely` / "
-            "`validate_pinned_webhook_target` / `.resolve(...)`) must explicitly reject or "
-            "validate numeric IP literal hosts (e.g., `host.parse::<IpAddr>()` + "
-            "`is_public_ip` / `validate_ip`) because numeric IP literals bypass DNS `.resolve()` pinning"
+            "`validate_pinned_webhook_target` / `validate_webhook_target` / `verify_pinned_url` / "
+            "`.resolve(...)`) must explicitly reject or validate numeric IP literal hosts "
+            "(e.g., `host.parse::<IpAddr>()` + `is_public_ip` / `Host::Ipv4` / `Host::Ipv6`) "
+            "because numeric IP literals bypass DNS `.resolve()` pinning"
         )
     if has_validate_pinned and not _SSRF_LEGACY_IPV4_GUARD_RE.search(masked):
         errors.append(
@@ -226,6 +277,52 @@ def verify_ssrf_numeric_ip_pinning_guardrails(
             "must also reject legacy numeric IPv4 encodings (`looks_like_legacy_numeric_ipv4`, "
             "e.g. hex `0x7f000001`, octal `0177.0.0.1`, or integer `2130706433`)"
         )
+    if (has_validate_pinned or has_validate_webhook) and not _SSRF_LOCALHOST_SUBDOMAIN_RE.search(
+        effective
+    ):
+        errors.append(
+            f"{loc}: security-drift lint: host-level SSRF validator must reject `*.localhost` "
+            'subdomains (e.g., `ends_with(".localhost")`), not only exact `"localhost"`'
+        )
+    if (
+        has_validate_pinned or has_validate_webhook or has_verify_pinned_url
+    ) and not _SSRF_PORT_PIN_PARITY_RE.search(masked):
+        errors.append(
+            f"{loc}: security-drift lint: pinned SSRF helper must verify port parity against "
+            "`pin.port()` / `port_or_known_default()`"
+        )
+
+
+def verify_h2_downgrade_guardrails(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
+) -> None:
+    """Require full `validate_h2*` downgrade validators handling `:method` and `:authority`
+    to validate `:method` as an RFC 9110 `tchar` token and parse `:authority`/`host` structurally."""
+    if "validate_h2" not in raw_code:
+        return
+    effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
+    masked = lex_rust2024_via_audit(effective).masked_code
+    for fn_name, _decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(masked):
+        if not fn_name.startswith("validate_h2"):
+            continue
+        raw_body = effective[body_start:body_end]
+        if '":method"' not in raw_body or '":authority"' not in raw_body:
+            continue
+        if not _H2_METHOD_TCHAR_RE.search(raw_body):
+            errors.append(
+                f"{loc}: security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles "
+                "`:method` without RFC 9110 `tchar` token validation"
+            )
+        if not _H2_AUTHORITY_PARSE_RE.search(raw_body):
+            errors.append(
+                f"{loc}: security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles "
+                "`:authority` without structural authority/host parsing (`parse_auth` / "
+                "`parse_authority` / `ValidatedAuthority`)"
+            )
 
 
 def verify_cve_factual_guardrails(
@@ -282,9 +379,10 @@ def verify_security_drift_guardrails(
     sys.modules["verifier.security_checks"].verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
     sys.modules["verifier.security_checks"].verify_session_auth_security_drift_guardrails(block.body, loc, errors)
     verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)
+    verify_h2_downgrade_guardrails(block.body, loc, errors)
     sys.modules["verifier.security_checks"].verify_level09_security_parity(block, repo_root, errors)
     if rel_posix.startswith("level-06-web-and-application-security/"):
-        masked_l6 = _mask_rust_strings_and_comments(block.body)
+        masked_l6 = lex_rust2024_via_audit(block.body).masked_code
         if _DRIFTED_L6_AUTH_ISSUER_NEW_RE.search(masked_l6):
             errors.append(
                 f"{loc}: security-drift lint: Level 6 lesson calls drifted `AuthIssuer::new()`; "

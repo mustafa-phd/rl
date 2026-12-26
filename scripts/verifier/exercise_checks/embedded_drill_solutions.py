@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    ACTIVE_NO_STD_RE, REQUIRED_WORKSPACE_EDITION, _mask_rust_strings_and_comments,
+    ACTIVE_NO_STD_RE, REQUIRED_WORKSPACE_EDITION,
     _rustc_worker_count, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
@@ -224,7 +224,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                             continue
                         rel_rs = rs_file.relative_to(repo_root).as_posix()
                         content = snapshot_read_text(rs_file)
-                        masked_content = _mask_rust_strings_and_comments(content)
+                        masked_content = lex_rust2024_via_audit(content).masked_code
                         if has_drills_dir:
                             for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(masked_content):
                                 line_no = content.count("\n", 0, match.start()) + 1

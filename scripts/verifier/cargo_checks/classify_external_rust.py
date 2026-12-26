@@ -25,6 +25,12 @@ from .rust_block import (
 )
 
 
+_BUILD_RS_TOOL_TAG_RE = re.compile(
+    r"^//\s*\[أداة:.*\bbuild\.rs\b",
+    re.IGNORECASE,
+)
+
+
 def classify_external_rust_block(
     block: CodeBlock,
     *,
@@ -50,7 +56,9 @@ def classify_external_rust_block(
     first_nonempty = next(
         (line.strip() for line in block.body.splitlines() if line.strip()), ""
     )
-    if first_nonempty.startswith(("// [أداة:", "// [ليلي:", "// [no_std:")):
+    if first_nonempty.startswith(("// [ليلي:", "// [no_std:")):
+        return None
+    if first_nonempty.startswith("// [أداة:") and not _BUILD_RS_TOOL_TAG_RE.match(first_nonempty):
         return None
 
     masked = _mask_rust_strings_and_comments(block.body)
@@ -254,7 +262,12 @@ def _should_execute_external_bin(
     not `trybuild`, and not a blocking network server/listener or stdin reader)."""
     if (rel_posix, _snippet_sha256_prefix(block.body)) in PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST:
         return False
-    if "trybuild" in used_idents:
+    if "trybuild" in used_idents or "cc" in used_idents:
+        return False
+    first_nonempty = next(
+        (line.strip() for line in block.body.splitlines() if line.strip()), ""
+    )
+    if _BUILD_RS_TOOL_TAG_RE.match(first_nonempty):
         return False
     if _EXTERNAL_BIN_BLOCKING_RE.search(masked):
         return False

@@ -67,11 +67,6 @@ _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
             "verify_no_exercise_test_fallback_engines",
         }
     ),
-    "scripts/verifier/exercise_checks/embedded_drill_solutions.py": frozenset(
-        {
-            "verify_embedded_drill_solutions_and_l05_anti_spoilers",
-        }
-    ),
     "scripts/verifier/exercise_checks/exercise_guard_anti.py": frozenset(
         {
             "verify_exercise_guard_anti_regression",
@@ -125,36 +120,6 @@ _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
         {
             "_has_println_output_comment",
             "verify_level_quality_guardrails",
-        }
-    ),
-    "scripts/verifier/security_checks/constant_time_helper.py": frozenset(
-        {
-            "verify_security_drift_guardrails",
-        }
-    ),
-    "scripts/verifier/security_checks/exercise_security_parity.py": frozenset(
-        {
-            "verify_exercise_security_parity",
-        }
-    ),
-    "scripts/verifier/security_checks/from_request_parts.py": frozenset(
-        {
-            "verify_stack_buf_and_zeroization_guardrails",
-        }
-    ),
-    "scripts/verifier/security_checks/preauth_error_zero.py": frozenset(
-        {
-            "verify_rust_file_security_drift_guardrails",
-        }
-    ),
-    "scripts/verifier/security_checks/shared_primitive_deduplication.py": frozenset(
-        {
-            "verify_level09_security_parity",
-        }
-    ),
-    "scripts/verifier/security_checks/token_issuer_secret.py": frozenset(
-        {
-            "verify_ttl_store_consumer_hygiene",
         }
     ),
 }

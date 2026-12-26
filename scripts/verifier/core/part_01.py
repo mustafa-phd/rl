@@ -284,7 +284,7 @@ COURSE_FORBIDDEN_WORDPRESS_RE = re.compile(
 
 
 LESSON_FORBIDDEN_WINDOWS_PE_RE = re.compile(
-    r"(?:\bPE/COFF\b|\bIMAGE_DOS_HEADER\b|\bIMAGE_NT_HEADERS\b|\bpe_parser\b|\b(?:x86_64|aarch64|i686)-pc-windows-msvc\b|\bwindows-msvc\b|\bmsvc\b)",
+    r"(?:\bPE/COFF\b|\bELF(?:64|32)?/PE\b|\bIMAGE_DOS_HEADER\b|\bIMAGE_NT_HEADERS\b|\bpe_parser\b|\b(?:x86_64|aarch64|i686)-pc-windows-msvc\b|\bwindows-msvc\b|\bmsvc\b)",
     re.I,
 )
 

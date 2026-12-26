@@ -66,7 +66,8 @@ from .constant_time_helper import (
     _mask_cfg_test_using_audit, _strip_rust_file_exemptions,
     verify_blocking_in_async_guardrails, verify_constant_time_helper_guardrails,
     verify_cve_factual_guardrails, verify_duplicate_ct_eq_definitions,
-    verify_security_drift_guardrails, verify_ssrf_numeric_ip_pinning_guardrails,
+    verify_h2_downgrade_guardrails, verify_security_drift_guardrails,
+    verify_ssrf_numeric_ip_pinning_guardrails,
 )
 from .auth_extractor_encapsulation import (
     _APP_STATE_STRUCT_RE, _CACHE_KEY_POLICY_STRUCT_RE, _CORS_CRED_FN_RE, _EXPECT_CALL_RE,

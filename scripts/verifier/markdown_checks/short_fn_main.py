@@ -71,6 +71,11 @@ def verify_short_fn_main_wrappers(
         lowered_tokens = {tok.lower() for tok in block.info_tokens}
         if lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS:
             continue
+        first_nonempty = next(
+            (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
+        )
+        if first_nonempty.startswith("// [أداة:") and "build.rs" in first_nonempty.lower():
+            continue
         _, compile_mode = classify_block(block)
         if compile_mode != "bin":
             continue

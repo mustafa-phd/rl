@@ -154,6 +154,7 @@ from .compile_fail_doctests import (
     _iter_dep_tables, _run_doctest_batch_for_workspace, setup_miri_crate,
     verify_bincode_ban_manifests, verify_compile_fail_doctests,
 )
+from .c_snippet import verify_fenced_c_blocks
 from .ffi_c_interop import verify_ffi_c_interop_crates
 from .toml_block_split import (
     _COMPILE_FAIL_E0451_FENCE_RE, _ENCAPSULATED_PROTOCOL_STRUCTS, _extract_preceding_doc_block,

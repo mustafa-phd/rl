@@ -11,6 +11,7 @@ from verifier.cargo_checks import (
     WorkspaceCargoCatalog,
     verify_all_features_flag_usage,
     verify_example_link_symbol_parity,
+    verify_fenced_c_blocks,
     verify_miri_block,
     verify_root_manifest_paths,
     verify_starter_lab_symbol_parity,
@@ -289,6 +290,10 @@ def run_markdown_files_phase(
                 )
 
         if run_standard:
+            if not args.skip_compile:
+                verify_fenced_c_blocks(
+                    md_file, text, all_blocks, repo_root, errors, verbose=args.verbose
+                )
             verify_external_snippet_hygiene(md_file, rust_blocks, repo_root, errors)
             verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors)
         if run_standard and is_lesson:
