@@ -299,7 +299,7 @@ cargo asm --release my_crate::load_register
 
 **النموذج التهديدي (`Threat Model`)** يحدد قدرات المهاجم وأصول النظام وحدود الثقة (**`TCB` — `Trusted Computing Base`**، أي أصغر مجموعة من الشيفرة يجب الوثوق بصحتها). في بوابات `Typestate` الإنتاجية:
 - أي وسم خطّي مثل `key.wrapping_add(id.rotate_left(17)) ^ amount.rotate_right(13)` يسقط أمام **تزوير الرسائل المختارة (`Chosen-Message Forgery`)** في $O(1)$.
-- الحل الإنتاجي في `examples/level-12-verification/src/lib.rs` و `exercises/ex-12-invariants/src/lib.rs` هو **`DomainHmacVerifier`** (من `examples/secret-primitives`): مفتاح 32 بايت، وسم `HMAC-SHA256` (`CtDigest32`) مع فصل النطاق (`b"tx-v1"` مقابل `b"transfer-v1"`)، مقارنة ثابتة الزمن، وتصفير متطاير عبر `ZeroizeOnDrop` (لا `black_box` التي قد يحذفها المحسّن):
+- الحل الإنتاجي في `examples/level-12-verification/src/tx.rs` و `exercises/ex-12-invariants/src/lib.rs` هو **`DomainHmacVerifier`** (من `examples/secret-primitives`): مفتاح 32 بايت، وسم `HMAC-SHA256` (`CtDigest32`) مع فصل النطاق (`b"tx-v1"` مقابل `b"transfer-v1"`)، مقارنة ثابتة الزمن، وتصفير متطاير عبر `ZeroizeOnDrop` (لا `black_box` التي قد يحذفها المحسّن):
 
 ```rust
 // [خارجي: يتطلب secret-primitives بميزة hmac-framing (انظر examples/level-12-verification)]

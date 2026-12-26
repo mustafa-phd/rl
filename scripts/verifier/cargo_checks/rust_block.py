@@ -15,7 +15,7 @@ from verifier.core import (
     _parse_workspace_members, _split_top_level_commas, classify_block,
     extract_block_expected_error_codes, find_disallowed_block_editions,
     find_redundant_block_editions, first_diagnostic_line, is_miri_compile_only_tool_block,
-    prepare_rust_block_source, resolve_block_edition, should_skip_block,
+    prepare_rust_block_source, resolve_block_edition, should_skip_block, strip_line_comments,
 )
 from verifier.rust_audit import symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
@@ -26,6 +26,164 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
 
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
+
+
+_NONDETERMINISTIC_STDOUT_HTML_RE = re.compile(
+    r"^<!--\s*verify:\s*nondeterministic-stdout\s*-->$",
+    re.IGNORECASE,
+)
+
+
+_NONDETERMINISTIC_STDOUT_INLINE_RE = re.compile(
+    r"^\s*//\s*verify:\s*nondeterministic-stdout\b",
+    re.IGNORECASE,
+)
+
+
+_STDOUT_PRINTLN_CALL_RE = re.compile(r"\bprintln!\s*\(")
+
+
+_STDOUT_LABEL_PREFIX_RE = re.compile(
+    r"^(?:الناتج(?:\s+المتوقّ?ع)?|المخرج|output)\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+_STDOUT_NON_OUTPUT_COMMENT_PREFIXES: Tuple[str, ...] = (
+    "❌",
+    "SAFETY:",
+    "verify:",
+    "[خارجي:",
+    "[أداة:",
+    "[توضيحي:",
+    "[no_std:",
+)
+
+
+def has_nondeterministic_stdout_marker(block: CodeBlock) -> bool:
+    """Return True if `block` opts out of deterministic stdout comparison via
+    `<!-- verify: nondeterministic-stdout -->` above the fence or
+    `// verify: nondeterministic-stdout` inside the block."""
+    for ln in block.body.splitlines():
+        if _NONDETERMINISTIC_STDOUT_INLINE_RE.match(ln):
+            return True
+    if block.file_path.is_file() and block.line_no >= 2:
+        try:
+            text_lines = snapshot_read_text(block.file_path).splitlines()
+        except OSError:
+            return False
+        prev_idx = block.line_no - 2
+        while 0 <= prev_idx < len(text_lines) and not text_lines[prev_idx].strip():
+            prev_idx -= 1
+        if (
+            0 <= prev_idx < len(text_lines)
+            and _NONDETERMINISTIC_STDOUT_HTML_RE.fullmatch(text_lines[prev_idx].strip())
+        ):
+            return True
+    return False
+
+
+def _clean_expected_stdout_comment(raw_comment: str) -> Optional[str]:
+    text = raw_comment.strip()
+    if not text:
+        return None
+    for prefix in _STDOUT_NON_OUTPUT_COMMENT_PREFIXES:
+        if text.startswith(prefix):
+            return None
+    text = _STDOUT_LABEL_PREFIX_RE.sub("", text)
+    return text if text else None
+
+
+def extract_expected_stdout_lines(body: str) -> List[str]:
+    """Extract expected stdout lines from standalone `// ...` comments immediately below
+    `println!` statements (preferred) or inline `// ...` comments on `println!` lines."""
+    lines = body.splitlines()
+    expected: List[str] = []
+    idx = 0
+    while idx < len(lines):
+        code_part = strip_line_comments(lines[idx])
+        if not _STDOUT_PRINTLN_CALL_RE.search(code_part):
+            idx += 1
+            continue
+        end_idx = idx
+        depth = 0
+        seen_open = False
+        for j in range(idx, len(lines)):
+            cp = strip_line_comments(lines[j])
+            for ch in cp:
+                if ch in "([{":
+                    depth += 1
+                    seen_open = True
+                elif ch in ")]}":
+                    depth -= 1
+            if seen_open and depth <= 0:
+                end_idx = j
+                break
+        # Skip non-taken error branches that immediately call `process::exit(...)`.
+        branch_tail = "\n".join(lines[end_idx + 1 : min(len(lines), end_idx + 4)])
+        if "process::exit(" in branch_tail and lines[idx].startswith((" ", "\t")):
+            idx = end_idx + 1
+            continue
+        # Prefer standalone `// ...` output comments directly underneath `println!`.
+        next_idx = end_idx + 1
+        while next_idx < len(lines) and not lines[next_idx].strip():
+            next_idx += 1
+        below_comments: List[str] = []
+        scan_idx = next_idx
+        while scan_idx < len(lines):
+            stripped = lines[scan_idx].strip()
+            if not stripped.startswith("//"):
+                break
+            cleaned = _clean_expected_stdout_comment(stripped[2:])
+            if cleaned is not None:
+                below_comments.append(cleaned)
+            scan_idx += 1
+        if below_comments:
+            expected.extend(below_comments)
+            idx = scan_idx
+            continue
+        end_line = lines[end_idx]
+        end_code = strip_line_comments(end_line)
+        inline_pos = end_line.find("//", len(end_code.rstrip()))
+        if inline_pos != -1:
+            cleaned = _clean_expected_stdout_comment(end_line[inline_pos + 2 :])
+            if cleaned is not None:
+                expected.append(cleaned)
+        idx = end_idx + 1
+    return expected
+
+
+def verify_captured_stdout(block: CodeBlock, actual_stdout: str, loc: str) -> Optional[str]:
+    """Compare captured binary stdout against expected `// ...` output comments in `block`.
+
+    Returns an error string on mismatch, or `None` when matching, opted out via
+    `nondeterministic-stdout`, or when the block declares no expected stdout comments.
+    """
+    if has_nondeterministic_stdout_marker(block):
+        return None
+    expected = extract_expected_stdout_lines(block.body)
+    if not expected:
+        return None
+    actual = [ln.strip() for ln in actual_stdout.splitlines()]
+    if actual == expected:
+        return None
+    # When `impl Drop` emits additional lines outside direct `println!` statements,
+    # require every expected line to match in order as a subsequence of `actual`.
+    if "impl Drop for" in block.body:
+        act_iter = iter(actual)
+        if all(any(act_ln == exp_ln for act_ln in act_iter) for exp_ln in expected):
+            return None
+    for i, (exp_ln, act_ln) in enumerate(zip(expected, actual), 1):
+        if exp_ln != act_ln:
+            return (
+                f"{loc}: stdout mismatch at line {i}: "
+                f"expected {exp_ln!r}, got {act_ln!r}"
+            )
+    return (
+        f"{loc}: stdout line count mismatch: "
+        f"expected {len(expected)} line(s) {expected!r}, "
+        f"got {len(actual)} line(s) {actual!r}"
+    )
 
 
 def verify_rust_block(
@@ -153,6 +311,12 @@ def verify_rust_block(
         detail = first_diagnostic_line(run.stderr or run.stdout)
         errors.append(f"{loc}: execution failed (exit {run.returncode}): {detail}")
         return
+
+    if compile_mode == "bin":
+        stdout_err = verify_captured_stdout(block, run.stdout, loc)
+        if stdout_err is not None:
+            errors.append(stdout_err)
+            return
 
     if compile_mode == "test":
         stats.test_ok += 1

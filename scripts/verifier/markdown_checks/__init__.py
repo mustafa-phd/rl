@@ -225,3 +225,4 @@ from .wave8c_pedagogy_guards import (
     verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_shared_primitive_crates_parity,
 )
+from .walkthrough_identifiers import verify_walkthrough_identifier_parity

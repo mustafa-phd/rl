@@ -10,6 +10,7 @@
 
 **التشبيه:** فكّر في `std::hint::black_box` كـ **ستار معتم أمام المترجم**: يراه المترجم صندوقًا مجهول المدخلات والمخرجات فيضطر لتنفيذ الحساب كاملًا في كل تشغيل، ويتوقف التشبيه عند العتاد لأن `black_box` حاجز للمترجم فقط وليس `Memory Fence` ولا يفرّغ الكاش.
 
+<!-- verify: nondeterministic-stdout -->
 ```rust
 #![forbid(unsafe_code)]
 use std::hint::black_box;

@@ -545,7 +545,7 @@ assert!(validate_framing_headers(&["Content-Length: 6", "Transfer-Encoding: chun
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_framing_headers` الأسطر المطوية (`obs-fold`) والأسماء خارج `is_http_token` وبايتات التحكم.
+1. ترفض `validate_framing_headers` الأسطر المطوية (`obs-fold`)، وتتحقّق عبر المغلَّقة `is_t` من أن كل بايت في اسم الترويسة رمز `HTTP` صالح، ثم تحظر بايتات التحكم في القيمة.
 2. تفرض أرقام `ASCII` فقط في `Content-Length` (فيرفض `+5`) وقيمة `chunked` وحيدة في `Transfer-Encoding`، وترفض اجتماعهما بـ `"CL.TE rejected"`.
 
 ### 4. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ (`ChunkedBodyIter<'a>`)

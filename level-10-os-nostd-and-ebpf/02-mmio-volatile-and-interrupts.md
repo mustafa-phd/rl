@@ -214,9 +214,35 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 **تشبيه ملموس وحدوده:** تخيّل حزامًا ناقلًا دائريًا بـ `N` خانة: عامل واحد فقط (`ISR` — المنتِج الوحيد) يضع الطرود ويحرّك مؤشّر الذيل `tail`، وعامل واحد فقط (الحلقة الرئيسية — المستهلِك الوحيد) يأخذ الطرود ويحرّك مؤشّر الرأس `head`. **أين ينكسر التشبيه؟** لأن المعالج يعيد ترتيب القراءات والكتابات، نستخدم ترتيب `Release` عند نشر التحديث و`Acquire` عند قراءته، ونجعل `N` قوةً للعدد 2 ليصبح الالتفاف قناعًا رخيصًا (`& (N - 1)`).
 
-### أ) هيكل `SpscRing<N>` ودفْع البايت من `ISR` (`push_from_isr`)
+### أ) تهيئة `SpscRing<N>` بإثبات وقت الترجمة (`const { assert!(...) }`) ودفع البايت (`push_from_isr`)
 
-يكتب `ISR` البايت في الخانة `tail & (N - 1)` أولًا ثم ينشر `tail + 1` بترتيب `Release` (وتجد دالة الإنشاء `const fn new()` التي تتحقّق من `N.is_power_of_two()` في الملحق أدناه):
+قبل كتابة أي بايت، نضمن **وقت الترجمة** أن السعة `N` قوة للعدد 2 حتى يكون القناع `& (N - 1)` صحيحًا رياضيًا دائمًا. وضع `assert!(N.is_power_of_two())` وحده داخل `pub const fn new()` **لا يكفي**؛ لأن استدعاء `const fn` من كود تشغيل عادي ينفّذ الفحص وقت التشغيل ويسبّب `panic!`.
+
+لذلك نستخدم كتلة **`const { assert!(N.is_power_of_two()); }`** (كتلة `const` المضمّنة في Rust 2024) التي تُقيَّم حتمًا أثناء الترجمة حتى للمستدعين وقت التشغيل:
+
+```rust
+#![no_std]
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+pub struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
+}
+impl<const N: usize> SpscRing<N> {
+    pub const fn new() -> Self {
+        const { assert!(N.is_power_of_two()); }
+        let (head, tail) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        Self { buf: [const { AtomicU8::new(0) }; N], head, tail }
+    }
+    pub fn peek_head(&self) -> (usize, usize, u8) {
+        (self.head.load(Relaxed), self.tail.load(Relaxed), self.buf[0].load(Relaxed))
+    }
+}
+```
+
+**شرح خطوة بخطوة:**
+1. تفرض كتلة `const { assert!(N.is_power_of_two()); }` داخل `SpscRing::new` تقييم الشرط أثناء الترجمة لكل قيمة `N`؛ فيرفض المترجم `SpscRing::<3>::new()` فورًا حتى عند استدعائها من دالة تشغيل عادية.
+2. تُهيّئ `[const { AtomicU8::new(0) }; N]` مصفوفة ذرّية كاملة بلا تخصيص على الكومة، وتقرأ `peek_head` مؤشّرَي `head` و`tail` وأول خانة في `buf` دون أي قفل.
+
+الآن، يكتب `ISR` البايت في الخانة `tail & (N - 1)` أولًا ثم ينشر `tail + 1` بترتيب `Release`:
 
 ```rust
 #![no_std]
@@ -363,7 +389,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
 impl<const N: usize> BatchRing<N> {
     const fn new() -> Self {
-        assert!(N.is_power_of_two());
+        const { assert!(N.is_power_of_two()); }
         let buf = [const { AtomicU8::new(0) }; N];
         Self { buf, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
@@ -382,7 +408,7 @@ assert_eq!((ring.push(b'A'), ring.push(b'B')), (Ok(()), Ok(())));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `const fn new()` وقت الترجمة من كون السعة `N` قوة للعدد 2 وتُهيّئ المصفوفة الذرّية بلا تخصيص على الكومة.
+1. تفرض كتلة `const { assert!(N.is_power_of_two()); }` داخل `BatchRing::new` فحص السعة `N` وقت الترجمة حتى للمستدعين وقت التشغيل، وتُهيّئ المصفوفة الذرّية بلا تخصيص على الكومة.
 2. تفحص `push` امتلاء الطابور عبر `tail.wrapping_sub(head) == N`، ثم تكتب البايت وتنشر `tail` بترتيب `Release`.
 3. يضمن ترتيب `Release` أن يرى المستهلِك البايت المكتوب قبل أن يلاحظ تقدّم المؤشّر `tail`.
 

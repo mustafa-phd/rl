@@ -131,26 +131,25 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 لإغلاق هذه الثغرة نطبّق قاعدة **`MAC-First`** الصارمة:
 1. حلّل البادئة و `key_id` و `secret` أولًا.
-2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`KeyErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
+2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`MacErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
 3. بعد نجاح البصمة فقط، افحص **`Revoked`** ثم **`Expired`** ثم **`MissingScope`** (كنوع `Copy` بصفر تخصيص كومة في مسار الرفض):
 
-أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة **`HMAC-SHA256`** حقيقية فوق تأطير **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`InvalidKey`) عند فشل التوقيع:
+أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة **`HMAC-SHA256`** حقيقية فوق تأطير **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`MacErr::InvalidKey`) عند أي فشل:
 
 ```rust
 // [خارجي: يتطلب token-primitives]
 use token_primitives as tp;
-fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str) -> bool {
-    raw.strip_prefix("sk_live_").and_then(|r| r.split_once('_')).is_some_and(|(id, s)| {
-        let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
-        tp::constant_time_eq(id.as_bytes(), wid.as_bytes())
-            && tp::constant_time_eq(got.as_slice(), want.as_slice())
-    })
-}
-fn demo() {
-    let p = tp::ApiKeyPepper::new(*b"server-kms-pepper-32-bytes-long!");
-    let d = tp::compute_hs256_mac_pae(&p, &[b"sk_live", b"k1", b"s9"]);
-    println!("{} | {}", verify_mac(&p, "k1", &d, "sk_live_k1_s9"), verify_mac(&p, "k1", &d, "x"));
-    // true | false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacErr { InvalidKey }
+fn verify_mac(
+    p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str,
+) -> Result<(), MacErr> {
+    let (id, s) = raw.strip_prefix("sk_live_")
+        .and_then(|r| r.split_once('_')).ok_or(MacErr::InvalidKey)?;
+    let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
+    let ok = tp::constant_time_eq(id.as_bytes(), wid.as_bytes())
+        && tp::constant_time_eq(got.as_slice(), want.as_slice());
+    ok.then_some(()).ok_or(MacErr::InvalidKey)
 }
 ```
 
@@ -174,8 +173,8 @@ println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:r
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحسب `KeyStore::issue` بصمة **`HMAC-SHA256`** أحادية الاتجاه فوق تأطير `PAE` باستخدام `ApiKeyPepper` وتحفظ `CtDigest32` فقط دون تخزين السرّ الخام أبدًا.
-2. تعيد `verify_mac` حساب البصمة وتقارن المعرّف والوسم بزمن ثابت عبر `constant_time_eq`، فتعيد `MacErr::InvalidKey` المعتم قبل لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
+1. تفصل `verify_mac` بادئة `"sk_live_"` ثم المعرّف والسرّ عبر `strip_prefix` و`split_once('_')`، وتعيد `MacErr::InvalidKey` المعتم فورًا إذا اختلّ تنسيق المفتاح.
+2. تحسب `compute_hs256_mac_pae` بصمة **`HMAC-SHA256`** فوق تأطير `PAE` باستخدام `ApiKeyPepper` وتقارنها مع `CtDigest32` عبر `constant_time_eq` قبل لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
 3. بعد نجاح البصمة فقط، تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope != req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)

@@ -83,6 +83,7 @@ from verifier.markdown_checks import (
     verify_standalone_framing,
     verify_starter_lab_no_facade_links,
     verify_toolchain_policy_prose,
+    verify_walkthrough_identifier_parity,
 )
 from verifier.security_checks import (
     verify_concurrency_limit_per_route_guardrail,
@@ -207,6 +208,7 @@ def _run_lesson_or_readme_checks(
         verify_level09_quic_varint_and_vm_guards(md_file, text, repo_root, errors)
         verify_level09_security_helper_and_vm_invariants(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
+        verify_walkthrough_identifier_parity(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
         verify_lesson_table_row_length(
