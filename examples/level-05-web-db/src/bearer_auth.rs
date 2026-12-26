@@ -8,7 +8,8 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::SystemTime;
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -30,10 +31,9 @@ enum AuthClock {
 
 /// يحوّل طابع [`SystemTime`] إلى ثوانٍ منذ `UNIX_EPOCH` بفشل مغلق (`u64::MAX`)
 /// إذا كانت ساعة المضيف تسبق عام 1970 حتى تُرفَض الرموز المنتهية بدل قبولها عند `0`.
+#[cfg(test)]
 pub(crate) fn system_time_to_unix_fail_closed(now: SystemTime) -> u64 {
-    now.duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(u64::MAX)
+    ttl_store::system_time_to_unix_secs(now).unwrap_or(u64::MAX)
 }
 
 /// يستخرج رمز `Bearer` من ترويسة `Authorization` بمطابقة غير حساسة لحالة الأحرف
@@ -236,7 +236,7 @@ impl BearerAuthenticator {
     /// يعيد الوقت الحالي المعتمد للتحقق من صلاحية الرموز (`exp`/`nbf`).
     pub fn now_unix(&self) -> u64 {
         match &self.clock {
-            AuthClock::System => system_time_to_unix_fail_closed(SystemTime::now()),
+            AuthClock::System => ttl_store::current_unix_secs().unwrap_or(u64::MAX),
             AuthClock::Fixed(clock) => clock.load(Ordering::Relaxed),
         }
     }

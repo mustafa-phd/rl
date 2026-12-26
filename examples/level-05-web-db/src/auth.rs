@@ -36,18 +36,13 @@ pub mod pkce;
 pub mod revocation;
 pub mod typestate;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use thiserror::Error;
 use token_primitives::{JwtError, PrimitiveError};
 
-/// يعيد الطابع الزمني الحالي بالثواني منذ `UNIX_EPOCH` اعتمادًا على ساعة النظام الحقيقية
-/// (`SystemTime::now()`) بفشل مغلق (`u64::MAX`) إذا كانت ساعة المضيف تسبق عام 1970.
+/// يعيد الطابع الزمني الحالي بالثواني منذ `UNIX_EPOCH` اعتمادًا على بدائية الساعة المشتركة
+/// ([`ttl_store::current_unix_secs`]) بفشل مغلق (`u64::MAX`) إذا كانت ساعة المضيف تسبق عام 1970.
 pub fn current_unix_timestamp() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(u64::MAX)
+    ttl_store::current_unix_secs().unwrap_or(u64::MAX)
 }
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
