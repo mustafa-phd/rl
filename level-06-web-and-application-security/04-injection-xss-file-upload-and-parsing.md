@@ -53,8 +53,8 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
 async fn list_items(Path(d): Path<String>) -> Result<&'static str, StatusCode> {
-    if d == "asc" { Ok("ORDER BY id ASC") } else if d == "desc" { Ok("ORDER BY id DESC") }
-    else { Err(StatusCode::BAD_REQUEST) }
+    if d == "asc" { return Ok("ORDER BY created_at ASC"); }
+    if d == "desc" { Ok("ORDER BY created_at DESC") } else { Err(StatusCode::BAD_REQUEST) }
 }
 async fn upload(b: Bytes) -> StatusCode {
     let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);

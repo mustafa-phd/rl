@@ -53,9 +53,9 @@ fn is_pub_v4(v: Ipv4Addr) -> bool { !(v.is_private() || v.is_loopback() || v.is_
 fn is_pub_ip(a: IpAddr) -> bool { match a { IpAddr::V4(v) => is_pub_v4(v),
     IpAddr::V6(v) => v.to_ipv4_mapped().map_or_else(|| { let [a, b, ..] = v.segments();
         a >> 13 == 1 && a != 0x2002 && !(a == 0x2001 && matches!(b, 0 | 0x0db8)) }, is_pub_v4) } }
-async fn safe_webhook(h: HeaderMap) -> StatusCode {
+async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
     let ip = h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
-    if ip.is_some_and(is_pub_ip) { StatusCode::OK } else { StatusCode::FORBIDDEN }
+    if ip.is_some_and(is_pub_ip) { Ok("public target allowed") } else { Err(StatusCode::FORBIDDEN) }
 }
 #[tokio::main] async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/webhook-check", get(safe_webhook));
