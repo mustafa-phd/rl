@@ -24,7 +24,8 @@ from .rust_block import (
     _collect_declared_examples_deps,
 )
 from .classify_external_rust import (
-    _compile_one_external_block, _should_execute_external_bin, classify_external_rust_block,
+    _compile_one_external_block, _resolve_single_workspace_externs,
+    _should_execute_external_bin, classify_external_rust_block,
     resolve_examples_workspace_externs,
 )
 
@@ -91,14 +92,30 @@ def verify_external_rust_blocks(
     if not eligible:
         return
 
+    harness_dir = (repo_root / "tools" / "rl-snippet-externs").resolve()
+    harness_manifest = harness_dir / "Cargo.toml"
+    primary_extern_map = extern_map
+    primary_dep_dirs = dep_dirs
+    harness_ctx = None
+    if harness_manifest.is_file() and any(str(harness_dir) in d for d in dep_dirs):
+        primary_extern_map, primary_dep_dirs = _resolve_single_workspace_externs(
+            manifest, need_rlib=has_runnable_blocks
+        )
+        h_extern_map, h_dep_dirs = _resolve_single_workspace_externs(
+            harness_manifest, need_rlib=has_runnable_blocks
+        )
+        h_dep_flags: List[str] = []
+        for dep_dir in h_dep_dirs:
+            h_dep_flags.extend(["-L", f"dependency={dep_dir}"])
+        harness_ctx = (h_dep_flags, h_extern_map)
+
     dep_flags: List[str] = []
-    for dep_dir in dep_dirs:
+    for dep_dir in primary_dep_dirs:
         dep_flags.extend(["-L", f"dependency={dep_dir}"])
 
     base_env = dict(os.environ)
     base_env.setdefault("CARGO_PKG_VERSION", "0.1.0")
     base_env.setdefault("CARGO_PKG_NAME", "snippet")
-    harness_dir = (repo_root / "examples" / "rl-snippet-externs").resolve()
     if (harness_dir / ".sqlx").is_dir():
         base_env.setdefault("SQLX_OFFLINE", "true")
         base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))
@@ -108,7 +125,8 @@ def verify_external_rust_blocks(
         for ok_inc, err_msg, verbose_note in executor.map(
             lambda task: _compile_one_external_block(
                 task[0], task[1][0], task[1][1],
-                repo_root, tmp_dir, dep_flags, extern_map, base_env, verbose,
+                repo_root, tmp_dir, dep_flags, primary_extern_map, base_env, verbose,
+                harness_ctx=harness_ctx,
             ),
             enumerate(eligible),
         ):

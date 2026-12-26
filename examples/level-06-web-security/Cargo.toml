@@ -23,7 +23,7 @@ ttl-store = { workspace = true, features = ["keyed"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-ammonia = "4"
+ammonia = { workspace = true }
 axum = { workspace = true }
 hmac = { workspace = true }
 rl-alloc-counter = { workspace = true }

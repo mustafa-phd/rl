@@ -24,7 +24,6 @@ members = [
     "graphql-guard-primitives",
     "redact-primitives",
     "rl-alloc-counter",
-    "rl-snippet-externs",
     "rl-test-utils",
     "secret-primitives",
     "stack-buf-primitives",
@@ -39,38 +38,62 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+ammonia = "4"
 anyhow = "1"
+arbitrary = { version = "1.5", features = ["derive"] }
 authority-primitives = { path = "authority-primitives" }
 axum = "0.8"
+base64ct = { version = "1.8", features = ["alloc"] }
+blake2 = { version = "0.11", features = ["zeroize"] }
 bounded-io-primitives = { path = "bounded-io-primitives" }
+bytes = "1"
+cc = "1"
+chacha20 = { version = "0.9", features = ["zeroize"] }
 checksum-primitives = { path = "checksum-primitives" }
 clap = { version = "4", features = ["derive"] }
+criterion = "0.5"
 ed25519-dalek = "2"
 getrandom = "0.4"
 graphql-guard-primitives = { path = "graphql-guard-primitives" }
+hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 hmac = { version = "0.13", features = ["zeroize"] }
 http-body-util = "0.1"
+level-03-core-lib = { path = "level-03-core-lib" }
+level-03-derive = { path = "level-03-derive" }
+level-09-crypto-pqc = { path = "level-09-crypto-pqc" }
+libsql = { version = "0.10", default-features = false, features = ["core"] }
+loom = "0.7"
+ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+proptest = "1"
 prost = "0.13"
 quote = "1"
 redact-primitives = { path = "redact-primitives" }
+redb = "2"
 rl-alloc-counter = { path = "rl-alloc-counter" }
 rl-test-utils = { path = "rl-test-utils" }
 secret-primitives = { path = "secret-primitives" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", features = ["zeroize"] }
+snow = "0.9"
 stack-buf-primitives = { path = "stack-buf-primitives" }
 subtle = "2.6"
 syn = { version = "2", features = ["derive"] }
+tempfile = "3"
 thiserror = "2"
 token-primitives = { path = "token-primitives" }
 tokio = "1"
+tokio-util = "0.7"
 tonic = { version = "0.12", default-features = false }
 tower = "0.5"
 tower-http = "0.6"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 trybuild = "1"
 ttl-store = { path = "ttl-store" }
+wide = "0.7"
 zeroize = { version = "1.9", features = ["derive"] }
 
 [workspace.lints.rust]

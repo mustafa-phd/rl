@@ -13,6 +13,7 @@ from verifier.core import (
     RUST_BOOKWORM_IMAGE_RE, RUST_DOCKER_IMAGE_OVERRIDE_RE, ZEROIZE_REQUIRED_CRYPTO_CRATES,
     _is_fence_close, _parse_fence_open,
 )
+from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import snapshot_iter_manifests, snapshot_read_text
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
@@ -182,40 +183,108 @@ def _iter_member_dep_tables(
                     yield f"target.{target_cfg}.{key}", tbl
 
 
+EXAMPLES_LOCKFILE_MAX_DUPLICATES = 33
+EXAMPLES_LOCKFILE_ZERO_DUP_CRATES: Tuple[str, ...] = (
+    "axum",
+    "hashbrown",
+    "hmac",
+    "rand",
+    "tower",
+)
+_ALLOWED_SYSTEM_TIME_UNIX_EPOCH_FILES: frozenset[str] = frozenset(
+    {
+        "examples/ttl-store/src/clock.rs",
+        "examples/level-04-tokio/src/durable_queue/wal.rs",
+    }
+)
+_SYSTEM_TIME_UNIX_EPOCH_RE = re.compile(
+    r"\bSystemTime\s*::\s*now\s*\(\s*\)\s*\.\s*duration_since\s*\(\s*(?:std\s*::\s*time\s*::\s*)?UNIX_EPOCH\b",
+    re.S,
+)
+
+
+def _verify_examples_lockfile_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce duplicate-crate ceiling and zero core-crate duplicates on `examples/Cargo.lock`."""
+    lock_path = repo_root / "examples" / "Cargo.lock"
+    if not lock_path.is_file():
+        return
+    try:
+        lock_data = tomllib.loads(snapshot_read_text(lock_path))
+    except tomllib.TOMLDecodeError as exc:
+        errors.append(f"examples/Cargo.lock: manifest-hygiene lint: invalid TOML: {exc}")
+        return
+
+    versions_by_name: Dict[str, Set[str]] = {}
+    packages = lock_data.get("package")
+    if isinstance(packages, list):
+        for pkg in packages:
+            if not isinstance(pkg, dict):
+                continue
+            name = pkg.get("name")
+            version = pkg.get("version")
+            if isinstance(name, str) and isinstance(version, str):
+                versions_by_name.setdefault(name, set()).add(version)
+
+    duplicates = {
+        name: sorted(vers) for name, vers in versions_by_name.items() if len(vers) > 1
+    }
+    if len(duplicates) > EXAMPLES_LOCKFILE_MAX_DUPLICATES:
+        errors.append(
+            f"examples/Cargo.lock: manifest-hygiene lint: resolves {len(duplicates)} duplicate "
+            f"crates, exceeding ceiling of {EXAMPLES_LOCKFILE_MAX_DUPLICATES}"
+        )
+    for core_crate in EXAMPLES_LOCKFILE_ZERO_DUP_CRATES:
+        if core_crate in duplicates:
+            errors.append(
+                f"examples/Cargo.lock: manifest-hygiene lint: core crate '{core_crate}' must "
+                f"resolve to a single version, found {duplicates[core_crate]}"
+            )
+
+
+def _verify_no_adhoc_auth_system_time(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Forbid ad-hoc `SystemTime::now().duration_since(UNIX_EPOCH)` outside `ttl-store::clock`."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for rs_path in sorted(examples_dir.glob("*/src/**/*.rs")):
+        rel_posix = rs_path.relative_to(repo_root).as_posix()
+        if rel_posix in _ALLOWED_SYSTEM_TIME_UNIX_EPOCH_FILES:
+            continue
+        raw_src = snapshot_read_text(rs_path)
+        non_test = lex_rust2024_via_audit(strip_cfg_test_via_audit(raw_src)).masked_code
+        if _SYSTEM_TIME_UNIX_EPOCH_RE.search(non_test):
+            errors.append(
+                f"{rel_posix}: manifest-hygiene lint: ad-hoc "
+                "`SystemTime::now().duration_since(UNIX_EPOCH)` is forbidden outside "
+                "`examples/ttl-store/src/clock.rs`; use `ttl_store::clock` instead"
+            )
+
+
 def _verify_centralized_workspace_dependencies(
     parsed_members: Sequence[Tuple[str, Dict[str, object]]],
     ws_deps: Dict[str, object],
     errors: List[str],
 ) -> None:
-    """Flag any dependency declared in >= 2 workspace members without `workspace = true`."""
-    members_by_dep: Dict[str, Set[str]] = {}
-    non_ws_decls: Dict[str, List[Tuple[str, str]]] = {}
-
+    """Flag any workspace member dependency declared without `workspace = true`."""
     for member_rel, mdata in parsed_members:
         for section, dep_tbl in _iter_member_dep_tables(mdata):
             for dep_key, dep_spec in dep_tbl.items():
                 is_ws = isinstance(dep_spec, dict) and dep_spec.get("workspace") is True
+                if is_ws:
+                    continue
                 pkg_name = dep_key
                 if isinstance(dep_spec, dict) and isinstance(dep_spec.get("package"), str):
                     pkg_name = dep_spec["package"]
-                elif is_ws:
-                    ws_spec = ws_deps.get(dep_key)
-                    if isinstance(ws_spec, dict) and isinstance(ws_spec.get("package"), str):
-                        pkg_name = ws_spec["package"]
-                members_by_dep.setdefault(pkg_name, set()).add(member_rel)
-                if not is_ws:
-                    non_ws_decls.setdefault(pkg_name, []).append((member_rel, section))
-
-    for dep_name in sorted(members_by_dep):
-        member_count = len(members_by_dep[dep_name])
-        if member_count < 2:
-            continue
-        for member_rel, section in non_ws_decls.get(dep_name, ()):
-            errors.append(
-                f"{member_rel}: manifest-hygiene lint: [{section}] '{dep_name}' is declared in "
-                f"{member_count} workspace members and must inherit from [workspace.dependencies] "
-                "via `workspace = true`"
-            )
+                errors.append(
+                    f"{member_rel}: manifest-hygiene lint: [{section}] '{pkg_name}' must "
+                    "inherit from [workspace.dependencies] via `workspace = true`"
+                )
 
 
 def _verify_workspace_member_manifest_hygiene(
@@ -379,6 +448,8 @@ def verify_workspace_manifest_hygiene(
                     f"'{REQUIRED_WORKSPACE_EDITION}' (or inherit workspace), found {eedition!r}"
                 )
 
+    _verify_examples_lockfile_hygiene(repo_root, errors)
+    _verify_no_adhoc_auth_system_time(repo_root, errors)
     _verify_level12_docker_pin_hygiene(repo_root, errors)
 
 

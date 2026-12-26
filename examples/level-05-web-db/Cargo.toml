@@ -11,9 +11,9 @@ authority-primitives = { workspace = true }
 axum = { workspace = true }
 ed25519-dalek = { workspace = true }
 graphql-guard-primitives = { workspace = true }
-libsql = { version = "0.10", default-features = false, features = ["core"] }
+libsql = { workspace = true }
 prost = { workspace = true }
-redb = "2"
+redb = { workspace = true }
 secret-primitives = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,7 +32,7 @@ http-body-util = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
-tempfile = "3"
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

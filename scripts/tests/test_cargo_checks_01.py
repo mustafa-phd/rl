@@ -344,6 +344,7 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
 
     def _write_duplicate_workspace_dep_fixtures(self, root: pathlib.Path, *, centralized: bool) -> None:
         serde_dep = "{ workspace = true }" if centralized else '"1.0"'
+        only_here_dep = "{ workspace = true }" if centralized else '"0.1"'
         cc_dep = "{ workspace = true }" if centralized else '"1.0"'
         libc_dep = "{ workspace = true }" if centralized else '"0.2"'
         proptest_dep = "{ workspace = true }" if centralized else '"1.5"'
@@ -357,7 +358,7 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'hmac = { workspace = true }\n'
             'sha2 = { workspace = true }\n'
             f'serde = {serde_dep}\n'
-            'only-here = "0.1"\n\n'
+            f'only-here = {only_here_dep}\n\n'
             '[build-dependencies]\n'
             f'cc = {cc_dep}\n\n'
             "[target.'cfg(unix)'.dependencies]\n"
@@ -412,6 +413,7 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 'hmac = { version = "0.13", features = ["zeroize"] }\n'
                 'sha2 = { version = "0.11", features = ["zeroize"] }\n'
                 'serde = "1.0"\n'
+                'only-here = "0.1"\n'
                 'cc = "1.0"\n'
                 'libc = "0.2"\n\n'
                 '[workspace.lints.rust]\n'
@@ -448,7 +450,10 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 any("examples/second-crate/Cargo.toml" in e and "'serde'" in e for e in errors),
                 errors,
             )
-            self.assertFalse(any("'only-here'" in e for e in errors), errors)
+            self.assertTrue(
+                any("examples/sec-crate/Cargo.toml" in e and "'only-here'" in e and "workspace = true" in e for e in errors),
+                errors,
+            )
             self.assertTrue(
                 any("examples/sec-crate/Cargo.toml" in e and "[build-dependencies] 'cc'" in e for e in errors),
                 errors,
@@ -474,11 +479,70 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 errors,
             )
 
-            # Centralize all shared dependencies via `workspace = true` -> zero errors.
+            # Centralize all member dependencies via `workspace = true` -> zero errors.
             self._write_duplicate_workspace_dep_fixtures(root, centralized=True)
             ok_errors: list[str] = []
             verify_course.verify_workspace_manifest_hygiene(root, ok_errors)
             self.assertEqual(ok_errors, [])
+
+    def test_enforces_examples_lockfile_duplicate_ceiling_and_core_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            entries = []
+            for idx in range(35):
+                entries.append(f'[[package]]\nname = "dup-{idx}"\nversion = "1.0.0"\n')
+                entries.append(f'[[package]]\nname = "dup-{idx}"\nversion = "2.0.0"\n')
+            entries.append('[[package]]\nname = "axum"\nversion = "0.7.9"\n')
+            entries.append('[[package]]\nname = "axum"\nversion = "0.8.9"\n')
+            (root / "examples" / "Cargo.lock").write_text("\n".join(entries), encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(any("exceeding ceiling" in e for e in errors), errors)
+            self.assertTrue(any("core crate 'axum'" in e for e in errors), errors)
+
+            (root / "examples" / "Cargo.lock").write_text(
+                '[[package]]\nname = "axum"\nversion = "0.8.9"\n',
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_forbids_adhoc_system_time_unix_epoch_outside_ttl_store_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            (root / "examples" / "ttl-store" / "src").mkdir(parents=True)
+            (root / "examples" / "ttl-store" / "src" / "clock.rs").write_text(
+                "pub fn now() { let _ = SystemTime::now().duration_since(UNIX_EPOCH); }\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "sec-crate" / "src").mkdir(parents=True)
+            (root / "examples" / "sec-crate" / "src" / "lib.rs").write_text(
+                "/// Doc mentioning SystemTime::now().duration_since(UNIX_EPOCH)\n"
+                "pub fn ok() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { let _ = SystemTime::now().duration_since(UNIX_EPOCH); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            (root / "examples" / "sec-crate" / "src" / "auth.rs").write_text(
+                "pub fn bad() { let _ = SystemTime::now().duration_since(UNIX_EPOCH); }\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, bad_errors)
+            self.assertTrue(
+                any("examples/sec-crate/src/auth.rs" in e and "ttl_store::clock" in e for e in bad_errors),
+                bad_errors,
+            )
 
 if __name__ == "__main__":
     unittest.main()

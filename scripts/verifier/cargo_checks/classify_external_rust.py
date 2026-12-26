@@ -21,7 +21,7 @@ from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
     _EXT_NIGHTLY_FEATURE_RE, _EXT_PKG_VER_RE, _EXT_PROC_MACRO_RE, _EXT_TOP_LEVEL_ITEM_RE,
-    _has_unavailable_external_crate, _snippet_sha256_prefix,
+    _extract_crate_root_refs, _has_unavailable_external_crate, _snippet_sha256_prefix,
 )
 
 
@@ -115,49 +115,44 @@ def classify_external_rust_block(
     return None
 
 
-def resolve_examples_workspace_externs(
-    repo_root: pathlib.Path,
-    *,
-    need_rlib: bool = False,
-) -> Tuple[Dict[str, str], Tuple[str, ...]]:
-    """Build/check `examples/` workspace artifacts once and return `(extern_map, dep_dirs)`.
-
-    When `need_rlib=True`, runs `cargo build --locked` so linkable `.rlib` artifacts are
-    produced for runtime execution of external `#[test]` binaries. Otherwise runs fast
-    `cargo check --locked` for `.rmeta` metadata-only checking.
-
-    Results are cached per `(examples/Cargo.toml, examples/Cargo.lock mtime, need_rlib)`
-    so repeated invocations within the same process incur zero extra Cargo overhead.
-    """
-    manifest = (repo_root / "examples" / "Cargo.toml").resolve()
-    lockfile = manifest.parent / "Cargo.lock"
-    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
-    cache_key = (str(manifest), lock_mtime, bool(need_rlib))
-
-    with _EXAMPLES_EXTERNS_CACHE_LOCK:
-        cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
-
+def _collect_ws_dep_versions(manifest: pathlib.Path) -> Dict[str, Tuple[int, ...]]:
+    """Read preferred semver prefixes from a Cargo.toml's `[workspace.dependencies]` or `[dependencies]`."""
     ws_dep_versions: Dict[str, Tuple[int, ...]] = {}
     try:
         ws_data = tomllib.loads(snapshot_read_text(manifest))
-        for dep_name, dep_spec in (
-            ws_data.get("workspace", {}).get("dependencies", {}).items()
+        for table in (
+            ws_data.get("workspace", {}).get("dependencies", {}),
+            ws_data.get("dependencies", {}),
         ):
-            cname = dep_name.replace("-", "_")
-            ver_str = (
-                dep_spec
-                if isinstance(dep_spec, str)
-                else (dep_spec.get("version") if isinstance(dep_spec, dict) else None)
-            )
-            if isinstance(ver_str, str):
-                parts = tuple(int(p) for p in re.findall(r"\d+", ver_str))
-                if parts:
-                    ws_dep_versions[cname] = parts
+            if not isinstance(table, dict):
+                continue
+            for dep_name, dep_spec in table.items():
+                cname = dep_name.replace("-", "_")
+                if cname in ws_dep_versions:
+                    continue
+                ver_str = (
+                    dep_spec
+                    if isinstance(dep_spec, str)
+                    else (dep_spec.get("version") if isinstance(dep_spec, dict) else None)
+                )
+                if isinstance(ver_str, str):
+                    parts = tuple(int(p) for p in re.findall(r"\d+", ver_str))
+                    if parts:
+                        ws_dep_versions[cname] = parts
     except (OSError, tomllib.TOMLDecodeError):
         pass
+    return ws_dep_versions
 
+
+def _collect_cargo_artifacts(
+    manifest: pathlib.Path,
+    *,
+    need_rlib: bool,
+    ws_priority: int,
+    dep_dirs: Set[str],
+    candidates: Dict[str, List[Tuple[int, Tuple[int, int, int], bool, int, int, str]]],
+) -> None:
+    """Run `cargo check/build --locked` on `manifest` and record compiler artifacts."""
     cargo_subcmd = "build" if need_rlib else "check"
     cmd = [
         "cargo",
@@ -171,10 +166,8 @@ def resolve_examples_workspace_externs(
     res = sys.modules["verifier.cargo_checks"].subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if res.returncode != 0:
         detail = first_diagnostic_line(res.stderr or res.stdout)
-        raise RuntimeError(f"failed to build examples/ workspace artifacts: {detail}")
+        raise RuntimeError(f"failed to build {manifest.parent.name}/ workspace artifacts: {detail}")
 
-    dep_dirs: Set[str] = set()
-    candidates: Dict[str, List[Tuple[Tuple[int, int, int], bool, str]]] = {}
     for line in res.stdout.splitlines():
         if not line.strip():
             continue
@@ -221,26 +214,105 @@ def resolve_examples_workspace_externs(
             if is_proc_macro
             else (artifact_path.endswith(".rlib") if need_rlib else artifact_path.endswith(".rmeta"))
         )
+        profile = msg.get("profile") or {}
+        has_debuginfo = 1 if profile.get("debuginfo") else 0
+        feat_count = len(msg.get("features") or ())
         candidates.setdefault(crate_name, []).append(
-            (ver_tuple, preferred_ext, artifact_path)
+            (ws_priority, ver_tuple, preferred_ext, has_debuginfo, feat_count, artifact_path)
         )
+
+
+_WORKSPACE_EXTERNS_CACHE: Dict[
+    Tuple[str, int, bool], Tuple[Dict[str, str], Tuple[str, ...]]
+] = {}
+
+
+def _resolve_single_workspace_externs(
+    manifest: pathlib.Path,
+    *,
+    need_rlib: bool = False,
+) -> Tuple[Dict[str, str], Tuple[str, ...]]:
+    """Build/check a single Cargo workspace manifest with `--locked` and return `(extern_map, dep_dirs)`."""
+    resolved = manifest.resolve()
+    lockfile = resolved.parent / "Cargo.lock"
+    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
+    cache_key = (str(resolved), lock_mtime, bool(need_rlib))
+
+    with _EXAMPLES_EXTERNS_CACHE_LOCK:
+        cached = _WORKSPACE_EXTERNS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    ws_dep_versions = _collect_ws_dep_versions(resolved)
+    dep_dirs: Set[str] = set()
+    candidates: Dict[str, List[Tuple[int, Tuple[int, int, int], bool, int, int, str]]] = {}
+    _collect_cargo_artifacts(
+        resolved,
+        need_rlib=need_rlib,
+        ws_priority=1,
+        dep_dirs=dep_dirs,
+        candidates=candidates,
+    )
 
     extern_map: Dict[str, str] = {}
     for crate_name, cands in candidates.items():
         pref = ws_dep_versions.get(crate_name)
 
         def _sort_key(
-            item: Tuple[Tuple[int, int, int], bool, str],
+            item: Tuple[int, Tuple[int, int, int], bool, int, int, str],
             _pref: Optional[Tuple[int, ...]] = pref,
-        ) -> Tuple[int, Tuple[int, int, int], int]:
-            vt, is_preferred_ext, _ = item
+        ) -> Tuple[int, int, Tuple[int, int, int], int, int, int]:
+            ws_prio, vt, is_preferred_ext, has_debuginfo, feat_count, _ = item
             matches_pref = 1 if (_pref is not None and vt[: len(_pref)] == _pref) else 0
-            return (matches_pref, vt, 1 if is_preferred_ext else 0)
+            return (matches_pref, ws_prio, vt, 1 if is_preferred_ext else 0, has_debuginfo, feat_count)
 
         cands.sort(key=_sort_key, reverse=True)
-        extern_map[crate_name] = cands[0][2]
+        extern_map[crate_name] = cands[0][5]
 
     result = (extern_map, tuple(sorted(dep_dirs)))
+    with _EXAMPLES_EXTERNS_CACHE_LOCK:
+        _WORKSPACE_EXTERNS_CACHE[cache_key] = result
+    return result
+
+
+def resolve_examples_workspace_externs(
+    repo_root: pathlib.Path,
+    *,
+    need_rlib: bool = False,
+) -> Tuple[Dict[str, str], Tuple[str, ...]]:
+    """Build/check `examples/` and isolated `tools/rl-snippet-externs/` workspace artifacts once
+    and return `(extern_map, dep_dirs)`.
+
+    When `need_rlib=True`, runs `cargo build --locked` so linkable `.rlib` artifacts are
+    produced for runtime execution of external `#[test]` binaries. Otherwise runs fast
+    `cargo check --locked` for `.rmeta` metadata-only checking.
+
+    Results are cached per `(examples/Cargo.toml, lockfile mtimes, need_rlib)`
+    so repeated invocations within the same process incur zero extra Cargo overhead.
+    """
+    manifest = (repo_root / "examples" / "Cargo.toml").resolve()
+    lockfile = manifest.parent / "Cargo.lock"
+    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
+    harness_manifest = (repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml").resolve()
+    harness_lockfile = harness_manifest.parent / "Cargo.lock"
+    harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if harness_lockfile.is_file() else 0
+    cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib))
+
+    with _EXAMPLES_EXTERNS_CACHE_LOCK:
+        cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    ex_map, ex_dirs = _resolve_single_workspace_externs(manifest, need_rlib=need_rlib)
+    merged_map = dict(ex_map)
+    merged_dirs: Set[str] = set(ex_dirs)
+    if harness_manifest.is_file():
+        h_map, h_dirs = _resolve_single_workspace_externs(harness_manifest, need_rlib=need_rlib)
+        for cname, path in h_map.items():
+            merged_map.setdefault(cname, path)
+        merged_dirs.update(h_dirs)
+
+    result = (merged_map, tuple(sorted(merged_dirs)))
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         _EXAMPLES_EXTERNS_CACHE[cache_key] = result
     return result
@@ -346,6 +418,7 @@ def _compile_one_external_block(
     extern_map: Dict[str, pathlib.Path],
     base_env: Dict[str, str],
     verbose: bool,
+    harness_ctx: Optional[Tuple[Sequence[str], Dict[str, str]]] = None,
 ) -> Tuple[int, Optional[str], Optional[str]]:
     """Compile (and execute if runnable) one workspace-eligible external-crate Rust snippet."""
     rel = block.file_path.relative_to(repo_root)
@@ -362,9 +435,24 @@ def _compile_one_external_block(
     run_bin_binary = crate_type == "bin" and _should_execute_external_bin(
         block, rel_posix, masked, used_idents
     )
+    active_dep_flags = dep_flags
+    active_extern_map = extern_map
+    fallback_harness = False
+    if harness_ctx is not None:
+        h_dep_flags, h_extern_map = harness_ctx
+        crate_roots = _extract_crate_root_refs(block.body, masked)
+        needs_harness = any(
+            ident in h_extern_map and ident not in extern_map for ident in crate_roots
+        )
+        if needs_harness:
+            active_dep_flags = h_dep_flags
+            active_extern_map = h_extern_map
+        elif crate_type != "compile_fail" and any(ident in h_extern_map for ident in crate_roots):
+            fallback_harness = True
+
     cmd, out_path = _build_external_rustc_cmd(
         crate_type, run_test_binary, run_bin_binary, masked, block_tmp,
-        src_path, dep_flags, used_idents, extern_map,
+        src_path, active_dep_flags, used_idents, active_extern_map,
     )
 
     try:
@@ -373,6 +461,22 @@ def _compile_one_external_block(
         )
     except subprocess.TimeoutExpired:
         return 0, f"{loc}: external-crate rustc timed out after 30s", None
+
+    if comp.returncode != 0 and fallback_harness and harness_ctx is not None:
+        h_dep_flags, h_extern_map = harness_ctx
+        h_cmd, h_out_path = _build_external_rustc_cmd(
+            crate_type, run_test_binary, run_bin_binary, masked, block_tmp,
+            src_path, h_dep_flags, used_idents, h_extern_map,
+        )
+        try:
+            h_comp = sys.modules["verifier.cargo_checks"].subprocess.run(
+                h_cmd, capture_output=True, text=True, timeout=30, env=base_env
+            )
+            if h_comp.returncode == 0:
+                comp = h_comp
+                out_path = h_out_path
+        except subprocess.TimeoutExpired:
+            pass
 
     if crate_type == "compile_fail":
         if comp.returncode == 0:

@@ -11,7 +11,7 @@ ed25519-dalek = { workspace = true }
 secret-primitives = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
-snow = "0.9"
+snow = { workspace = true }
 stack-buf-primitives = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }

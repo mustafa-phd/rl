@@ -10,10 +10,10 @@ publish.workspace = true
 miri = false
 
 [dependencies]
-wide = "0.7"
+wide = { workspace = true }
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = { workspace = true }
 rl-alloc-counter = { workspace = true }
 
 [[bench]]

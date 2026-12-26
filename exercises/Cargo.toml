@@ -25,13 +25,16 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+ex-03-proc-macro = { path = "ex-03-errors-and-macros/ex-03-proc-macro" }
 ex-guard-kit = { path = "ex-guard-kit" }
+loom = "0.7"
 proc-macro2 = "1"
 quote = "1"
 rl-test-utils = { path = "../examples/rl-test-utils" }
 secret-primitives = { path = "../examples/secret-primitives" }
 stack-buf-primitives = { path = "../examples/stack-buf-primitives" }
 syn = "2"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 trybuild = "1"
 
 [workspace.lints.rust]

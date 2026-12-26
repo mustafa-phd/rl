@@ -7,10 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-arbitrary = { version = "1.5", features = ["derive"] }
+arbitrary = { workspace = true }
 ed25519-dalek = { workspace = true }
 hmac = { workspace = true }
-level-09-crypto-pqc = { path = "../level-09-crypto-pqc", features = ["test-vectors"] }
+level-09-crypto-pqc = { workspace = true, features = ["test-vectors"] }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

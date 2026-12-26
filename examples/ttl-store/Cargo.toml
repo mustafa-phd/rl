@@ -17,7 +17,7 @@ keyed = [
 
 [dependencies]
 getrandom = { workspace = true, optional = true }
-hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
+hashbrown = { workspace = true }
 secret-primitives = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
