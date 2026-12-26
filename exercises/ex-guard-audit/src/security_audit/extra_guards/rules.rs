@@ -9,28 +9,80 @@ fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<
     ident == target || alias_resolves_to(ident, target, aliases)
 }
 
-fn is_u8_type(
-    ty: &Type,
-    aliases: &HashMap<String, Vec<String>>,
-    type_aliases: &HashMap<String, Type>,
-    visited: &mut HashSet<String>,
-) -> bool {
+enum AliasShape {
+    U8,
+    RawSecret,
+    Ref(Box<AliasShape>),
+    ByteSeq(Box<AliasShape>),
+    VecArgs(Vec<AliasShape>),
+    WrapperArgs(Vec<AliasShape>),
+    Named(String),
+    Other,
+}
+
+fn classify_type_shape(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> AliasShape {
     match ty {
-        Type::Group(g) => is_u8_type(&g.elem, aliases, type_aliases, visited),
-        Type::Paren(p) => is_u8_type(&p.elem, aliases, type_aliases, visited),
+        Type::Group(g) => classify_type_shape(&g.elem, aliases),
+        Type::Paren(p) => classify_type_shape(&p.elem, aliases),
+        Type::Reference(r) => AliasShape::Ref(Box::new(classify_type_shape(&r.elem, aliases))),
+        Type::Array(arr) => AliasShape::ByteSeq(Box::new(classify_type_shape(&arr.elem, aliases))),
+        Type::Slice(s) => AliasShape::ByteSeq(Box::new(classify_type_shape(&s.elem, aliases))),
         Type::Path(tp) => {
             let Some(last) = tp.path.segments.last() else {
-                return false;
+                return AliasShape::Other;
             };
             let ident = last.ident.to_string();
             if ident_is_or_aliases(&ident, "u8", aliases) {
-                return true;
+                return AliasShape::U8;
             }
-            if let Some(aliased) = type_aliases.get(&ident)
-                && visited.insert(ident.clone())
+            if ident_is_or_aliases(&ident, "String", aliases)
+                || ident_is_or_aliases(&ident, "str", aliases)
             {
-                let hit = is_u8_type(aliased, aliases, type_aliases, visited);
-                visited.remove(&ident);
+                return AliasShape::RawSecret;
+            }
+            let collect_type_args = || -> Vec<AliasShape> {
+                match &last.arguments {
+                    syn::PathArguments::AngleBracketed(ab) => ab
+                        .args
+                        .iter()
+                        .filter_map(|arg| match arg {
+                            syn::GenericArgument::Type(inner) => {
+                                Some(classify_type_shape(inner, aliases))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            };
+            if ident_is_or_aliases(&ident, "Vec", aliases) {
+                return AliasShape::VecArgs(collect_type_args());
+            }
+            if ["Arc", "Box", "Option", "RwLock", "Mutex"]
+                .iter()
+                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
+            {
+                return AliasShape::WrapperArgs(collect_type_args());
+            }
+            AliasShape::Named(ident)
+        }
+        _ => AliasShape::Other,
+    }
+}
+
+fn shape_is_u8<'a>(
+    shape: &AliasShape,
+    type_aliases: &'a HashMap<String, AliasShape>,
+    visited: &mut HashSet<&'a str>,
+) -> bool {
+    match shape {
+        AliasShape::U8 => true,
+        AliasShape::Named(name) => {
+            if let Some((key, aliased)) = type_aliases.get_key_value(name)
+                && visited.insert(key.as_str())
+            {
+                let hit = shape_is_u8(aliased, type_aliases, visited);
+                visited.remove(key.as_str());
                 return hit;
             }
             false
@@ -39,67 +91,30 @@ fn is_u8_type(
     }
 }
 
-fn is_raw_secret_type(
-    ty: &Type,
-    aliases: &HashMap<String, Vec<String>>,
-    type_aliases: &HashMap<String, Type>,
-    visited: &mut HashSet<String>,
+fn shape_is_raw_secret<'a>(
+    shape: &AliasShape,
+    type_aliases: &'a HashMap<String, AliasShape>,
+    visited: &mut HashSet<&'a str>,
 ) -> bool {
-    match ty {
-        Type::Group(g) => is_raw_secret_type(&g.elem, aliases, type_aliases, visited),
-        Type::Paren(p) => is_raw_secret_type(&p.elem, aliases, type_aliases, visited),
-        Type::Reference(r) => is_raw_secret_type(&r.elem, aliases, type_aliases, visited),
-        Type::Array(arr) => is_u8_type(&arr.elem, aliases, type_aliases, visited),
-        Type::Slice(s) => is_u8_type(&s.elem, aliases, type_aliases, visited),
-        Type::Path(tp) => {
-            let Some(last) = tp.path.segments.last() else {
-                return false;
-            };
-            let ident = last.ident.to_string();
-            if ident_is_or_aliases(&ident, "String", aliases)
-                || ident_is_or_aliases(&ident, "str", aliases)
+    match shape {
+        AliasShape::RawSecret => true,
+        AliasShape::Ref(inner) => shape_is_raw_secret(inner, type_aliases, visited),
+        AliasShape::ByteSeq(inner) => shape_is_u8(inner, type_aliases, visited),
+        AliasShape::VecArgs(args) => args.iter().any(|a| shape_is_u8(a, type_aliases, visited)),
+        AliasShape::WrapperArgs(args) => args
+            .iter()
+            .any(|a| shape_is_raw_secret(a, type_aliases, visited)),
+        AliasShape::Named(name) => {
+            if let Some((key, aliased)) = type_aliases.get_key_value(name)
+                && visited.insert(key.as_str())
             {
-                return true;
-            }
-            if ident_is_or_aliases(&ident, "Vec", aliases) {
-                return if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
-                    ab.args.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            syn::GenericArgument::Type(inner)
-                                if is_u8_type(inner, aliases, type_aliases, visited)
-                        )
-                    })
-                } else {
-                    false
-                };
-            }
-            if ["Arc", "Box", "Option", "RwLock", "Mutex"]
-                .iter()
-                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-            {
-                return if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
-                    ab.args.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            syn::GenericArgument::Type(inner)
-                                if is_raw_secret_type(inner, aliases, type_aliases, visited)
-                        )
-                    })
-                } else {
-                    false
-                };
-            }
-            if let Some(aliased) = type_aliases.get(&ident)
-                && visited.insert(ident.clone())
-            {
-                let hit = is_raw_secret_type(aliased, aliases, type_aliases, visited);
-                visited.remove(&ident);
+                let hit = shape_is_raw_secret(aliased, type_aliases, visited);
+                visited.remove(key.as_str());
                 return hit;
             }
             false
         }
-        _ => false,
+        AliasShape::U8 | AliasShape::Other => false,
     }
 }
 
@@ -107,11 +122,14 @@ fn is_raw_secret_type(
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let mut type_aliases: HashMap<String, Type> = HashMap::new();
+    let mut type_aliases: HashMap<String, AliasShape> = HashMap::new();
 
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
         if let Item::Type(ty_item) = item {
-            type_aliases.insert(ty_item.ident.to_string(), (*ty_item.ty).clone());
+            type_aliases.insert(
+                ty_item.ident.to_string(),
+                classify_type_shape(&ty_item.ty, ctx.aliases),
+            );
         }
     });
 
@@ -137,20 +155,21 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                         ]
                         .iter()
                         .any(|kw| fname.contains(kw));
-                        let mut visited = HashSet::new();
-                        if is_secret_name
-                            && is_raw_secret_type(&f.ty, ctx.aliases, &type_aliases, &mut visited)
-                        {
-                            let ty_str = f.ty.to_token_stream().to_string();
-                            findings.push(SecurityAuditFinding {
-                                line: line_of(f.span()),
-                                kind: "app_state_raw_secret_field",
-                                item_name: format!("{name}::{fname}"),
-                                detail: format!(
-                                    "`{name}::{fname}` stores secret material in raw `{ty_str}`"
-                                ),
-                                audit: "app_state_and_order_by",
-                            });
+                        if is_secret_name {
+                            let shape = classify_type_shape(&f.ty, ctx.aliases);
+                            let mut visited = HashSet::new();
+                            if shape_is_raw_secret(&shape, &type_aliases, &mut visited) {
+                                let ty_str = f.ty.to_token_stream().to_string();
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(f.span()),
+                                    kind: "app_state_raw_secret_field",
+                                    item_name: format!("{name}::{fname}"),
+                                    detail: format!(
+                                        "`{name}::{fname}` stores secret material in raw `{ty_str}`"
+                                    ),
+                                    audit: "app_state_and_order_by",
+                                });
+                            }
                         }
                     }
                 }

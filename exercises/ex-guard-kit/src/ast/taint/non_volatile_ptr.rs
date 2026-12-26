@@ -201,8 +201,15 @@ fn is_unary_deref_star(trees: &[TokenTree], idx: usize) -> bool {
     }
 }
 
-fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> bool {
-    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+fn parse_token_trees(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<TokenTree>> {
+    let mut trees = Vec::new();
+    while !input.is_empty() {
+        trees.push(input.parse::<TokenTree>()?);
+    }
+    Ok(trees)
+}
+
+fn token_trees_have_non_volatile_ptr_access(trees: &[TokenTree], in_unsafe: bool) -> bool {
     let mut idx = 0;
     while idx < trees.len() {
         match &trees[idx] {
@@ -218,7 +225,7 @@ fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> 
                 }
             }
             TokenTree::Punct(p) if in_unsafe && p.as_char() == '*' => {
-                if is_unary_deref_star(&trees, idx) {
+                if is_unary_deref_star(trees, idx) {
                     return true;
                 }
             }
@@ -253,17 +260,25 @@ fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> 
     false
 }
 
+fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    token_trees_have_non_volatile_ptr_access(&trees, in_unsafe)
+}
+
 fn macro_rules_item_has_non_volatile_ptr_access(im: &syn::ItemMacro, in_unsafe: bool) -> bool {
-    let trees: Vec<TokenTree> = im.mac.tokens.clone().into_iter().collect();
-    trees.windows(3).any(|win| {
-        matches!(
-            win,
-            [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Group(body)]
-                if p1.as_char() == '='
-                    && p2.as_char() == '>'
-                    && tokens_have_non_volatile_ptr_access(body.stream(), in_unsafe)
-        )
-    })
+    im.mac
+        .parse_body_with(parse_token_trees)
+        .is_ok_and(|trees| {
+            trees.windows(3).any(|win| {
+                matches!(
+                    win,
+                    [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Group(body)]
+                        if p1.as_char() == '='
+                            && p2.as_char() == '>'
+                            && tokens_have_non_volatile_ptr_access(body.stream(), in_unsafe)
+                )
+            })
+        })
 }
 
 fn macro_rules_body_has_non_volatile_ptr_access(
@@ -314,7 +329,11 @@ fn check_macro_invocation(
     in_unsafe: bool,
     file_source: Option<&ParsedSource>,
 ) -> bool {
-    if in_unsafe && tokens_have_non_volatile_ptr_access(mac.tokens.clone(), true) {
+    if in_unsafe
+        && mac
+            .parse_body_with(parse_token_trees)
+            .is_ok_and(|trees| token_trees_have_non_volatile_ptr_access(&trees, true))
+    {
         return true;
     }
     if let Some(parsed) = file_source
