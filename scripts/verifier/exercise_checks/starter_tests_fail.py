@@ -15,7 +15,7 @@ from verifier.core import (
     first_diagnostic_line,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
 
@@ -332,3 +332,54 @@ _WAVE2_DOC_HEADING_RE = re.compile(r"^///\s*#")
 
 def _normalize_rust_attr(raw_attr: str) -> str:
     return re.sub(r"\s+", " ", raw_attr).strip()
+
+
+_REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
+    ("ex-02-typestate", 3, 0),
+    ("ex-05-web-db", 4, 2),
+    ("ex-06-web-security", 8, 0),
+    ("ex-11-hardening", 4, 2),
+)
+
+_EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")
+_FORBID_TRAIT_COMPILE_FAIL_RE = re.compile(r"\.\s*forbid_trait_compile_fail\s*\(")
+
+
+def verify_exercise_compile_fail_probe_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure `ex-02-typestate`, `ex-05-web-db`, `ex-06-web-security`, and `ex-11-hardening`
+    retain their negative `rustc` compile-fail probes in `tests/`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_name, min_external, min_forbid_trait in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
+        tests_dir = exercises_dir / crate_name / "tests"
+        if not tests_dir.is_dir():
+            errors.append(
+                f"exercises/{crate_name}/tests: exercise-compile-fail-probe lint: "
+                "missing `tests/` directory for negative `rustc` compile-fail probes"
+            )
+            continue
+        ext_count = 0
+        forbid_count = 0
+        for rs_file in snapshot_iter_rs_files(tests_dir):
+            if not rs_file.is_file():
+                continue
+            masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+            ext_count += len(_EXPECT_EXTERNAL_COMPILE_FAIL_RE.findall(masked))
+            forbid_count += len(_FORBID_TRAIT_COMPILE_FAIL_RE.findall(masked))
+        if ext_count < min_external:
+            errors.append(
+                f"exercises/{crate_name}/tests: exercise-compile-fail-probe lint: "
+                f"found {ext_count} `expect_external_compile_fail` probe(s) "
+                f"(expected at least {min_external})"
+            )
+        if forbid_count < min_forbid_trait:
+            errors.append(
+                f"exercises/{crate_name}/tests: exercise-compile-fail-probe lint: "
+                f"found {forbid_count} `forbid_trait_compile_fail` probe(s) "
+                f"(expected at least {min_forbid_trait})"
+            )

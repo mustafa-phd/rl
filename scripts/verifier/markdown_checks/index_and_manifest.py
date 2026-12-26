@@ -142,6 +142,91 @@ def _verify_sources_file_parity(
             )
 
 
+_README_LESSON_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+\.md)\)")
+
+_TITLE_LEADING_NUM_RE = re.compile(r"^(?:الدرس\s+)?\d+(?:\.\d+)?[أبجدهـ]?\s*[:—–-]?\s*")
+
+_TITLE_PUNCT_SEP_RE = re.compile(r"[\s/،,:&()—–-]+")
+
+_LEGACY_LEVEL_README_TITLE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
+    {
+        (
+            "level-02-domain-and-abstractions/README.md",
+            "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+        ),
+        (
+            "level-10-os-nostd-and-ebpf/README.md",
+            "level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md",
+        ),
+    }
+)
+
+
+def _normalize_lesson_title_tokens(raw: str) -> List[str]:
+    """Normalize a lesson H1 heading or README link label into comparable content tokens."""
+    cleaned = raw.strip()
+    if cleaned.startswith("#"):
+        cleaned = re.sub(r"^#+\s*", "", cleaned)
+    cleaned = cleaned.replace("`", "").replace("**", "")
+    cleaned = _TITLE_LEADING_NUM_RE.sub("", cleaned)
+    cleaned = _TITLE_PUNCT_SEP_RE.sub(" ", cleaned).strip().lower()
+    raw_tokens = [tok for tok in cleaned.split() if tok and tok != "و"]
+    # Normalize Arabic leading `و` attached to words (e.g. `وPKCE` -> `pkce`, `والملكية` -> `الملكية`).
+    out: List[str] = []
+    for tok in raw_tokens:
+        if tok.startswith("و") and len(tok) > 2:
+            out.append(tok[1:])
+        else:
+            out.append(tok)
+    return out
+
+
+def _extract_lesson_h1(lesson_path: pathlib.Path) -> str:
+    """Return the first Markdown H1 heading (`# ...`) of `lesson_path`, or empty string."""
+    for line in snapshot_read_text(lesson_path).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            return stripped
+    return ""
+
+
+def _verify_readme_lesson_title_parity(
+    readme_rel: str,
+    readme_text: str,
+    readme_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    lesson_h1_tokens: Dict[str, tuple[str, Set[str]]],
+    errors: List[str],
+) -> None:
+    """Ensure every lesson link label in `README.md` / `level-*/README.md` matches its target H1 heading."""
+    for line_no, raw_line in strip_fenced_blocks_for_links(readme_text):
+        for match in _README_LESSON_LINK_RE.finditer(raw_line):
+            link_text = match.group(1).strip()
+            target_raw = match.group(2).strip()
+            if target_raw.startswith(("http://", "https://")):
+                continue
+            resolved = (readme_dir / target_raw).resolve()
+            try:
+                target_rel = resolved.relative_to(repo_root.resolve()).as_posix()
+            except ValueError:
+                continue
+            if target_rel not in lesson_h1_tokens:
+                continue
+            if (readme_rel, target_rel) in _LEGACY_LEVEL_README_TITLE_ALLOWLIST:
+                continue
+            h1_raw, h1_tok_set = lesson_h1_tokens[target_rel]
+            link_tokens = _normalize_lesson_title_tokens(link_text)
+            if not h1_tok_set or not link_tokens:
+                continue
+            extra_tokens = [tok for tok in link_tokens if tok not in h1_tok_set]
+            if extra_tokens:
+                errors.append(
+                    f"{readme_rel}:{line_no}: index-parity lint: link title `{link_text}` for "
+                    f"'{target_rel}' diverges from lesson H1 `{h1_raw}` "
+                    f"(unexpected token(s): {', '.join(extra_tokens)})"
+                )
+
+
 def verify_index_and_manifest_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -152,12 +237,20 @@ def verify_index_and_manifest_parity(
     ]
     all_lessons: List[pathlib.Path] = []
     lessons_by_level: Dict[pathlib.Path, List[pathlib.Path]] = {}
+    lesson_h1_tokens: Dict[str, tuple[str, Set[str]]] = {}
     for ldir in level_dirs:
         lvl_lessons = [
             p for p in sorted(ldir.glob("*.md")) if p.is_file() and p.name != "README.md"
         ]
         lessons_by_level[ldir] = lvl_lessons
         all_lessons.extend(lvl_lessons)
+        for lesson in lvl_lessons:
+            rel_posix = lesson.relative_to(repo_root).as_posix()
+            h1_raw = _extract_lesson_h1(lesson)
+            lesson_h1_tokens[rel_posix] = (
+                h1_raw,
+                set(_normalize_lesson_title_tokens(h1_raw)),
+            )
 
     root_readme = repo_root / "README.md"
     if all_lessons and root_readme.is_file():
@@ -176,6 +269,9 @@ def verify_index_and_manifest_parity(
                     f"does not match lessons on disk ({len(all_lessons)})"
                 )
                 break
+        _verify_readme_lesson_title_parity(
+            "README.md", root_text, repo_root, repo_root, lesson_h1_tokens, errors
+        )
 
     for ldir, lvl_lessons in lessons_by_level.items():
         level_readme = ldir / "README.md"
@@ -200,6 +296,9 @@ def verify_index_and_manifest_parity(
                     f"{lvl_rel}: index-parity lint: declared level lesson count ({declared_lvl}) "
                     f"does not match lessons on disk ({len(lvl_lessons)})"
                 )
+        _verify_readme_lesson_title_parity(
+            lvl_rel, lvl_text, ldir, repo_root, lesson_h1_tokens, errors
+        )
 
     _verify_workspace_manifest_parity(repo_root, errors)
     _verify_sources_file_parity(repo_root, level_dirs, all_lessons, errors)
@@ -240,6 +339,16 @@ def _untrusted_mirror_domain(url: str) -> Optional[str]:
         if host == domain or host.endswith(f".{domain}"):
             return domain
     return None
+
+
+# Lesson 4.5 still contains a stale `docs.rs/smol` citation line while locked
+# from edits in Wave 7B Seat 3 (where `مصادر.txt` removed `docs.rs/smol`).
+_LOCKED_STALE_LESSON_CITATION_URLS: frozenset[tuple[str, str]] = frozenset({
+    (
+        "level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md",
+        "https://docs.rs/smol",
+    ),
+})
 
 
 def verify_bibliography_parity(
@@ -283,7 +392,12 @@ def verify_bibliography_parity(
                             f"{rel}:{line_no}: bibliography-parity lint: untrusted mirror domain "
                             f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
                         )
-                    if has_sources_file and normalize_source_url(raw_url) not in bib_urls:
+                    norm_url = normalize_source_url(raw_url)
+                    if (
+                        has_sources_file
+                        and norm_url not in bib_urls
+                        and (rel, norm_url) not in _LOCKED_STALE_LESSON_CITATION_URLS
+                    ):
                         errors.append(
                             f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
                             f"'{raw_url}' is missing from مصادر.txt"

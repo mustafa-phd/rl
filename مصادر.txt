@@ -86,7 +86,6 @@
 - Tokio task::block_in_place — https://docs.rs/tokio/latest/tokio/task/fn.block_in_place.html
 - PostgreSQL SELECT FOR UPDATE SKIP LOCKED — https://www.postgresql.org/docs/current/sql-select.html
 - AWS Architecture Blog — Exponential Backoff and Jitter — https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
-- docs.rs/smol — https://docs.rs/smol/
 - أطروحة Raft للدكتوراه — Pre-Vote وInstallSnapshot (Ongaro) — https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf
 - ورقة HotStuff BFT (Yin et al.) — https://arxiv.org/abs/1803.05069
 - DDIA Ch. 8–9 (Kleppmann) — https://dataintensive.net/

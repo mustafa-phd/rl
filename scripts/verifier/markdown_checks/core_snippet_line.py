@@ -119,7 +119,7 @@ def verify_post_code_walkthroughs(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Require a post-code Arabic walkthrough after every positive main-body Rust block
+    """Require a post-code Arabic walkthrough after every positive main-body and appendix Rust block
     instead of jumping directly to the next Markdown heading."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
@@ -137,8 +137,6 @@ def verify_post_code_walkthroughs(
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        if appendix_line_no is not None and block.line_no >= appendix_line_no:
-            continue
         if in_details.get(block.line_no, False):
             continue
         expectation, _ = classify_block(block)
@@ -154,8 +152,10 @@ def verify_post_code_walkthroughs(
         if next_nonempty is not None and next_nonempty.startswith("#"):
             if _LEVEL06_CURL_STEP_HEADING_RE.match(next_nonempty):
                 continue
+            in_appendix = appendix_line_no is not None and block.line_no >= appendix_line_no
+            scope = "appendix" if in_appendix else "main-body"
             errors.append(
-                f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: main-body Rust block "
+                f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: {scope} Rust block "
                 "jumps directly to the next heading without an Arabic walkthrough"
             )
 

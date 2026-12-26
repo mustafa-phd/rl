@@ -75,6 +75,10 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
         re.compile(r"ميزانية\s+السلك"),
         "awkward calque `ميزانية السلك`; use `ميزانية النقل` / `ميزانية الشبكة`",
     ),
+    (
+        re.compile(r"صندوق\s+رمل"),
+        "awkward calque `صندوق رمل`; use `بيئة معزولة` (`Sandbox`)",
+    ),
 )
 
 
