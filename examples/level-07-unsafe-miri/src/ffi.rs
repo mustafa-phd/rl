@@ -38,20 +38,27 @@ pub const FFI_ERR_PANIC: c_int = FfiStatus::ErrPanic.as_c_int();
 /// رمز خطأ عند حدوث فيضان عددي في الحساب المفحوص (مشتق من [`FfiStatus::ErrOverflow`]).
 pub const FFI_ERR_OVERFLOW: c_int = FfiStatus::ErrOverflow.as_c_int();
 
+/// رمز خطأ عند تمرير مؤشر مخرج غير محاذٍ لحدود محاذاة النوع المطلوب عبر FFI (مشتق من [`FfiStatus::ErrUnaligned`]).
+pub const FFI_ERR_UNALIGNED: c_int = FfiStatus::ErrUnaligned.as_c_int();
+
 /// تعداد حالة موحّد بتمثيل `i32` (مصدر الحقيقة الوحيد لرموز [`FFI_OK`] و [`FFI_ERR_NULL`]
-/// و [`FFI_ERR_PANIC`] و [`FFI_ERR_OVERFLOW`]) لتوضيح فك ترميز القيم الصحيحة القادمة عبر
-/// `extern "C"` باستخدام [`TryFrom`] بدل قبول `enum` مباشرةً عبر حدود FFI.
+/// و [`FFI_ERR_PANIC`] و [`FFI_ERR_OVERFLOW`] و [`FFI_ERR_UNALIGNED`]) لتوضيح فك ترميز القيم
+/// الصحيحة القادمة عبر `extern "C"` باستخدام [`TryFrom`] بدل قبول `enum` مباشرةً عبر حدود FFI.
 ///
 /// ```
-/// use level_07_unsafe_miri::{FfiStatus, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK};
+/// use level_07_unsafe_miri::{
+///     FfiStatus, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_ERR_UNALIGNED, FFI_OK,
+/// };
 ///
 /// assert_eq!(FfiStatus::Ok.as_c_int(), FFI_OK);
 /// assert_eq!(FfiStatus::ErrNull.as_c_int(), FFI_ERR_NULL);
 /// assert_eq!(FfiStatus::ErrPanic.as_c_int(), FFI_ERR_PANIC);
 /// assert_eq!(FfiStatus::ErrOverflow.as_c_int(), FFI_ERR_OVERFLOW);
+/// assert_eq!(FfiStatus::ErrUnaligned.as_c_int(), FFI_ERR_UNALIGNED);
 /// assert_eq!(FfiStatus::try_from(0), Ok(FfiStatus::Ok));
 /// assert_eq!(FfiStatus::try_from(2), Ok(FfiStatus::Denied));
 /// assert_eq!(FfiStatus::try_from(-1), Ok(FfiStatus::ErrNull));
+/// assert_eq!(FfiStatus::try_from(-4), Ok(FfiStatus::ErrUnaligned));
 /// assert_eq!(FfiStatus::try_from(99), Err(99));
 /// ```
 #[repr(i32)]
@@ -69,6 +76,8 @@ pub enum FfiStatus {
     ErrPanic = -2,
     /// حدث فيضان عددي في الحساب المفحوص (`-3`).
     ErrOverflow = -3,
+    /// مُرِّر مؤشر مخرج غير محاذٍ لحدود محاذاة النوع المطلوب (`-4`).
+    ErrUnaligned = -4,
 }
 
 impl FfiStatus {
@@ -89,6 +98,7 @@ impl TryFrom<c_int> for FfiStatus {
             -1 => Ok(Self::ErrNull),
             -2 => Ok(Self::ErrPanic),
             -3 => Ok(Self::ErrOverflow),
+            -4 => Ok(Self::ErrUnaligned),
             other => Err(other),
         }
     }
@@ -149,13 +159,27 @@ pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> PacketStat {
     })
 }
 
-/// جمع عددين صحيحين بفحص الفيضان وكتابة النتيجة عبر مؤشر مخرج `out` مع رفض `null`.
+/// مساعد حدود مشترك يتحقق من أن مؤشر المخرج `out` غير صفري ومحاذٍ لنوع `T`
+/// قبل تنفيذ `out.write(...)` عبر حدود `extern "C"`.
+#[inline]
+fn check_ffi_out_ptr<T>(out: *mut T) -> Result<(), c_int> {
+    if out.is_null() {
+        return Err(FFI_ERR_NULL);
+    }
+    if !out.is_aligned() {
+        return Err(FFI_ERR_UNALIGNED);
+    }
+    Ok(())
+}
+
+/// جمع عددين صحيحين بفحص الفيضان وكتابة النتيجة عبر مؤشر مخرج `out` مع رفض `null` والمؤشرات غير المحاذاة.
 ///
 /// يعيد [`FFI_OK`] عند النجاح، أو [`FFI_ERR_NULL`] إذا كان `out` صفريًا،
+/// أو [`FFI_ERR_UNALIGNED`] إذا لم يكن `out` محاذًى لـ `c_int`،
 /// أو [`FFI_ERR_OVERFLOW`] عند الفيضان دون تعديل `*out`.
 ///
 /// # Safety
-/// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`
+/// إذا كان `out` غير صفري ومحاذًى لـ `c_int`، يجب أن يشير إلى موقع صالح للكتابة لـ `c_int`
 /// وغير مترادف مع أي مرجع آخر طوال مدة الاستدعاء.
 ///
 /// ```
@@ -174,13 +198,14 @@ pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> PacketStat {
 // SAFETY: اسم الرمز `ffi_add_checked` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() {
-        return FFI_ERR_NULL;
+    if let Err(code) = check_ffi_out_ptr(out) {
+        return code;
     }
 
     let res = catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
         Some(sum) => {
-            // SAFETY: تحققنا من أن `out` غير صفري؛ ويضمن عقد `# Safety` أنه محاذٍ وصالح للكتابة.
+            // SAFETY: تحقق `check_ffi_out_ptr` من `!out.is_null()` و`out.is_aligned()`؛
+            // ويضمن عقد `# Safety` صلاحية الذاكرة للكتابة وعدم الترادف طوال الاستدعاء.
             unsafe { out.write(sum) };
             FFI_OK
         }
@@ -191,10 +216,11 @@ pub unsafe extern "C" fn ffi_add_checked(a: c_int, b: c_int, out: *mut c_int) ->
 }
 
 /// قسمة عددين داخل حارس `catch_unwind` لتحويل أي `panic!` (مثل القسمة على صفر أو `MIN / -1`)
-/// إلى رمز الخطأ [`FFI_ERR_PANIC`] بدل السماح للتفريغ بعبور حدود `extern "C"`.
+/// إلى رمز الخطأ [`FFI_ERR_PANIC`] بدل السماح للتفريغ بعبور حدود `extern "C"`، مع رفض `null`
+/// والمؤشرات غير المحاذاة عبر [`FFI_ERR_NULL`] و[`FFI_ERR_UNALIGNED`].
 ///
 /// # Safety
-/// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`
+/// إذا كان `out` غير صفري ومحاذًى لـ `c_int`، يجب أن يشير إلى موقع صالح للكتابة لـ `c_int`
 /// وغير مترادف مع أي مرجع آخر طوال مدة الاستدعاء.
 ///
 /// ```
@@ -217,15 +243,16 @@ pub unsafe extern "C" fn ffi_guarded_div(
     denominator: c_int,
     out: *mut c_int,
 ) -> c_int {
-    if out.is_null() {
-        return FFI_ERR_NULL;
+    if let Err(code) = check_ffi_out_ptr(out) {
+        return code;
     }
 
     let res = catch_unwind(AssertUnwindSafe(|| {
         // القسمة المباشرة تُطلق panic! عند denominator == 0 أو (c_int::MIN / -1)،
         // ويلتقطه `catch_unwind` هنا لإثبات احتواء الذعر قبل العودة عبر C ABI.
         let quotient = numerator / denominator;
-        // SAFETY: تحققنا من أن `out` غير صفري؛ ويضمن عقد `# Safety` أنه محاذٍ وصالح للكتابة.
+        // SAFETY: تحقق `check_ffi_out_ptr` من `!out.is_null()` و`out.is_aligned()`؛
+        // ويضمن عقد `# Safety` صلاحية الذاكرة للكتابة وعدم الترادف طوال الاستدعاء.
         unsafe { out.write(quotient) };
         FFI_OK
     }));

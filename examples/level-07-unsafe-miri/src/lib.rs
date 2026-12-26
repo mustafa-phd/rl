@@ -38,10 +38,11 @@ pub use c_bridge::{
 };
 pub use cell::{MiniCell, split_at_mut_raw};
 pub use ffi::{
-    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,
-    OpaqueCContext, OpaqueHandle, PacketStat, checked_ffi_slice, checked_ffi_slice_mut,
-    ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count,
-    ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback, is_valid_ffi_slice_len, with_ffi_bytes,
+    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_ERR_UNALIGNED, FFI_OK, FfiCallback,
+    FfiSliceError, FfiStatus, OpaqueCContext, OpaqueHandle, PacketStat, checked_ffi_slice,
+    checked_ffi_slice_mut, ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create, ffi_ctx_destroy,
+    ffi_ctx_destroy_count, ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback,
+    is_valid_ffi_slice_len, with_ffi_bytes,
 };
 pub use pinned::PinnedSelfRef;
 pub use raw_box::RawBox;

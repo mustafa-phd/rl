@@ -2,12 +2,12 @@ use std::ffi::{CString, c_int};
 use std::ptr::{self, NonNull};
 
 use level_07_unsafe_miri::{
-    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,
-    MiniCell, OpaqueCContext, OpaqueHandle, PacketStat, PinnedSelfRef, RawBox, TaggedPtr,
-    TaggedPtrError, TaggedRef, checked_ffi_slice, checked_ffi_slice_mut, ffi_add_checked,
-    ffi_bool_from_u8, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count, ffi_guarded_div,
-    ffi_inspect_cstr, ffi_invoke_callback, init_array_with, is_valid_ffi_slice_len,
-    split_at_mut_raw, with_ffi_bytes,
+    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_ERR_UNALIGNED, FFI_OK, FfiCallback,
+    FfiSliceError, FfiStatus, MiniCell, OpaqueCContext, OpaqueHandle, PacketStat, PinnedSelfRef,
+    RawBox, TaggedPtr, TaggedPtrError, TaggedRef, checked_ffi_slice, checked_ffi_slice_mut,
+    ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count,
+    ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback, init_array_with,
+    is_valid_ffi_slice_len, split_at_mut_raw, with_ffi_bytes,
 };
 
 #[test]
@@ -72,6 +72,10 @@ fn crate_root_public_api_ffi_surface() {
         FfiStatus::try_from(FFI_ERR_OVERFLOW),
         Ok(FfiStatus::ErrOverflow)
     );
+    assert_eq!(
+        FfiStatus::try_from(FFI_ERR_UNALIGNED),
+        Ok(FfiStatus::ErrUnaligned)
+    );
     assert!(!ffi_bool_from_u8(0));
     assert!(ffi_bool_from_u8(7));
     assert!(is_valid_ffi_slice_len::<u64>(8));
@@ -111,6 +115,22 @@ fn crate_root_public_api_ffi_surface() {
     // SAFETY: `&mut out` is valid; division by zero panic is caught by `catch_unwind`.
     assert_eq!(unsafe { ffi_guarded_div(42, 0, &mut out) }, FFI_ERR_PANIC);
     assert_eq!(out, 42);
+
+    #[repr(align(8))]
+    struct AlignedBuf([u8; 8]);
+    let mut raw_buf = AlignedBuf([0u8; 8]);
+    // SAFETY: Offset +1 stays inside `raw_buf` and produces a misaligned `*mut c_int`.
+    let unaligned = unsafe { raw_buf.0.as_mut_ptr().add(1) }.cast::<c_int>();
+    assert_eq!(
+        // SAFETY: Unaligned output pointers are rejected before any write.
+        unsafe { ffi_add_checked(20, 22, unaligned) },
+        FFI_ERR_UNALIGNED
+    );
+    assert_eq!(
+        // SAFETY: Unaligned output pointers are rejected before any write.
+        unsafe { ffi_guarded_div(84, 2, unaligned) },
+        FFI_ERR_UNALIGNED
+    );
 
     extern "C-unwind" fn inc(x: c_int) -> c_int {
         x.checked_add(1).unwrap_or(FFI_ERR_OVERFLOW)
