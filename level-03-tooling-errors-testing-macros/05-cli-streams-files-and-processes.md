@@ -81,7 +81,7 @@ assert_eq!(filter_zero_alloc(&b"ERROR ok\r\n"[..], Vec::new(), "ERROR").unwrap()
 ```
 
 **ما يحدث خطوة خطوة:**
-1. **`strip_suffix('\n')` ثم `strip_suffix('\r')`** يجرّد نهاية سطر واحدة بدقة (سواء كانت `LF` في Unix أو `CRLF` في Windows) بدل `trim_end_matches` التي تبتلع `\r\r\n` بصمت وتفتح باب `Log Injection`.
+1. **`strip_suffix('\n')` ثم `strip_suffix('\r')`** يجرّد نهاية سطر واحدة بدقة (سواء كانت فاصل السطر `\n` المعروف بـ `LF` في Unix أو `\r\n` المعروف بـ `CRLF` في Windows) بدل `trim_end_matches` التي تبتلع `\r\r\n` بصمت وتفتح باب `Log Injection`.
 2. **`buf.clear()`** يصفّر الطول مع إبقاء السعة محجوزة، فتتوقف التخصيصات تمامًا بعد أطول سطر.
 3. للسجلات الخام غير الموثوقة (لمنع هجمات حجب الخدمة باستنزاف الذاكرة `OOM DoS`)، قيّد القراءة بـ `(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf)` (الزيادة `+ 2` تسمح بـ `\r\n` في سطر بطول `max` بالضبط):
 
@@ -309,7 +309,7 @@ assert_eq!(feed_cat_via_file(&big).unwrap().len(), big.len());
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **أمن `Command`:** استخدام `Command::new("grep").arg("--").arg(user_input)` يمنع كلًا من حقن أوامر الصدفة وحقن الوسيطات (`--file=...`). كما أن ملفات `.bat`/`.cmd` على Windows (`CVE-2024-24576`) حُصّنت في Rust 1.77.2 و 1.81.0 لكن يُنصح بتجنب تشغيلها بمدخلات غير موثوقة.
+- **أمن `Command`:** استخدام `Command::new("grep").arg("--").arg(user_input)` يمنع كلًا من حقن أوامر الصدفة وحقن الوسيطات (`--file=...`). كما أن ملفات `.bat`/`.cmd` على Windows (ثغرة `CVE-2024-24576` المسجَّلة في قائمة الثغرات الشائعة `CVE`) حُصّنت في Rust 1.77.2 و 1.81.0 لكن يُنصح بتجنب تشغيلها بمدخلات غير موثوقة.
 - **متى تتوقف عن `BufRead` المتزامن؟** عند إدارة مئات الاتصالات أو العمليات الفرعية المتزامنة، انتقل إلى `tokio::io` و `tokio::process` في [4.5 أنماط Tokio](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md).
 
 ## خطأ شائع

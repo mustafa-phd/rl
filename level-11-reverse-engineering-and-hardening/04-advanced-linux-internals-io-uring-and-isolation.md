@@ -145,7 +145,7 @@ fn read_with_uring() -> std::io::Result<()> {
 تفرض **`Cgroups v2`** (`/sys/fs/cgroup/`) السقوف التالية بشجرة هرمية موحّدة:
 
 - **`cgroup.subtree_control`:** يفوّض المتحكمات (`+memory +pids`) من الأعلى للأسفل؛ ووفق قاعدة منع العمليات الداخلية (`No Internal Processes`) يفشل بـ `EBUSY` إن حوت مجموعة أب غير جذرية عمليات في `cgroup.procs`.
-- **`memory.max` و`memory.high` و`memory.oom.group`:** يحدّد `memory.max` السقف الصارم بـ **البايت** (`67108864` لـ `64 MiB`) وتجاوزه يفعّل **قاتل نفاد الذاكرة (`OOM Killer`)** داخل المجموعة فقط (و`memory.oom.group = 1` ينهي عمليات المجموعة ذرّيًا)، بينما `memory.high` سقف ضغط ناعم للاسترداد المبكر.
+- **`memory.max` و`memory.high` و`memory.oom.group`:** يحدّد `memory.max` السقف الصارم بـ **البايت** (`67108864` لـ `64 MiB`) وتجاوزه يفعّل **آلية إنهاء العمليات عند نفاد الذاكرة (`OOM Killer`)** داخل المجموعة فقط (و`memory.oom.group = 1` ينهي عمليات المجموعة ذرّيًا)، بينما `memory.high` سقف ضغط ناعم للاسترداد المبكر.
 - **`pids.max` و`cpu.max` و`io.max`:** يوقف `pids.max` قنابل التفرّع بـ `EAGAIN`، ويضبط `cpu.max` حصة المعالج بالميكروثانية (`50000 100000` = 50%)، ويقيّد `io.max` سرعة القرص (`rbps`/`wbps`/`riops`/`wiops`).
 - **إسقاط `Capabilities` + `PR_SET_NO_NEW_PRIVS` + جذر القراءة فقط:** جزّأت Linux صلاحيات `root` (مثل `CAP_NET_BIND_SERVICE` للمنافذ `< 1024` مقابل `CAP_SYS_ADMIN` المكافئة لـ `root` كامل!). أسقط جميع الصلاحيات (`drop_all_caps = true`) مع `PR_SET_NO_NEW_PRIVS` ونظام ملفات جذري للقراءة فقط (`tmpfs` بـ `noexec,nosuid,nodev` للمؤقتات).
 
