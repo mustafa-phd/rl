@@ -117,9 +117,12 @@ impl KeyUrlProvenance {
 ///     typ_len: 0,
 ///     kid_buf: [0u8; 128],
 ///     kid_len: 0,
+///     jku: None,
+///     x5u: None,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Keep the `compile_fail,E0451` doctest fields above in sync when adding private fields.
 pub struct ValidatedJwtHeader<'a> {
     header_b64: &'a str,
     alg: InlineLabel,
