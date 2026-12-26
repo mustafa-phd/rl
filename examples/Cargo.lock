@@ -1692,6 +1692,7 @@ dependencies = [
  "hmac",
  "level-09-crypto-pqc",
  "rl-alloc-counter",
+ "rl-test-utils",
  "secret-primitives",
  "serde_json",
  "sha2 0.11.3",

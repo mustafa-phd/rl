@@ -67,7 +67,10 @@ from .external_rust_blocks import (
     collect_workspace_cargo_metadata, verify_all_features_flag_usage,
     verify_external_rust_blocks, verify_root_manifest_paths,
 )
-from .part_04 import (
+from .snippet_runner import (
+    run_snippet_subprocess, validate_snippet_block_editions,
+)
+from .cargo_command_validation import (
     _extract_cargo_tokens, _is_placeholder_arg, _normalize_manifest_path,
     _parse_cargo_segment_flags, _split_shell_commands, _strip_shell_comment,
     _tokenize_shell_segment, _validate_cargo_command_line, _validate_cargo_segment,

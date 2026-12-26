@@ -1,4 +1,4 @@
-"""Submodule `part_03` for `verifier.parsers`."""
+"""Submodule `yaml_flow_parser` for `verifier.parsers`."""
 
 from __future__ import annotations
 

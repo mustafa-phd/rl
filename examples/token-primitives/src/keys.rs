@@ -1,10 +1,6 @@
 //! أنواع المفاتيح السرية المفصولة بالنطاق وسمات القدرات المختومة (`KeyDomain` و `HmacKey`).
 
-use secret_primitives::{MinLenSecret, SecretKeyBytes};
-use std::fmt;
-use std::marker::PhantomData;
-use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use secret_primitives::{DomainSecretKey, MinLenSecret, SecretKeyBytes, SecretKeyDomain};
 
 pub(crate) mod sealed {
     pub trait SealedKeyDomain {}
@@ -25,7 +21,7 @@ pub(crate) mod sealed {
 ///     const DEBUG_NAME: &'static str = "ExternalKey";
 /// }
 /// ```
-pub trait KeyDomain: sealed::SealedKeyDomain {
+pub trait KeyDomain: sealed::SealedKeyDomain + SecretKeyDomain {
     /// الاسم المعروض في خرج `Debug` المحجوب.
     const DEBUG_NAME: &'static str;
 }
@@ -42,17 +38,25 @@ pub struct Hs256Domain(());
 
 impl sealed::SealedKeyDomain for Hs256Domain {}
 
+impl SecretKeyDomain for Hs256Domain {
+    const KEY_DEBUG_NAME: &'static str = Self::DEBUG_NAME;
+}
+
 impl KeyDomain for Hs256Domain {
     const DEBUG_NAME: &'static str = "Hs256Key";
 }
 
 mod sealed_domains {
-    use super::{KeyDomain, sealed};
+    use super::{KeyDomain, SecretKeyDomain, sealed};
 
     /// نطاق مفاتيح تشفير `PASETO v4.local` (مختوم داخل وحدة خاصة غير قابلة للتسمية خارجيًا).
     pub struct PasetoLocalDomain(());
 
     impl sealed::SealedKeyDomain for PasetoLocalDomain {}
+
+    impl SecretKeyDomain for PasetoLocalDomain {
+        const KEY_DEBUG_NAME: &'static str = Self::DEBUG_NAME;
+    }
 
     impl KeyDomain for PasetoLocalDomain {
         const DEBUG_NAME: &'static str = "PasetoLocalKey";
@@ -62,6 +66,10 @@ mod sealed_domains {
     pub struct ApiKeyPepperDomain(());
 
     impl sealed::SealedKeyDomain for ApiKeyPepperDomain {}
+
+    impl SecretKeyDomain for ApiKeyPepperDomain {
+        const KEY_DEBUG_NAME: &'static str = Self::DEBUG_NAME;
+    }
 
     impl KeyDomain for ApiKeyPepperDomain {
         const DEBUG_NAME: &'static str = "ApiKeyPepper";
@@ -92,7 +100,7 @@ mod sealed_domains {
 /// let _k: SecretKey32<UnsealedDomain> = SecretKey32::new([0x11; 32]);
 /// ```
 ///
-/// كما يمنع المقارنة قصيرة الدائرة (`==`) وقت الترجمة لصالح [`ConstantTimeEq`]:
+/// كما يمنع المقارنة قصيرة الدائرة (`==`) وقت الترجمة لصالح [`subtle::ConstantTimeEq`]:
 ///
 /// ```compile_fail,E0369
 /// use token_primitives::PasetoLocalKey;
@@ -102,57 +110,7 @@ mod sealed_domains {
 /// // ❌ خطأ ترجمة E0369: SecretKey32 لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 /// let _ = a == b;
 /// ```
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey32<Domain: KeyDomain> {
-    inner: SecretKeyBytes<32>,
-    #[zeroize(skip)]
-    _domain: PhantomData<fn() -> Domain>,
-}
-
-impl<Domain: KeyDomain> SecretKey32<Domain> {
-    /// ينشئ مفتاحًا سريًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self {
-            inner: SecretKeyBytes::new(bytes),
-            _domain: PhantomData,
-        }
-    }
-
-    /// يهيّئ `[0u8; 32]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
-    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
-        Self {
-            inner: SecretKeyBytes::from_writer(fill),
-            _domain: PhantomData,
-        }
-    }
-
-    /// يهيّئ `[0u8; 32]` في الموضع عبر دالة قد تفشل؛ وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا.
-    pub fn try_from_writer<E>(
-        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        Ok(Self {
-            inner: SecretKeyBytes::try_from_writer(fill)?,
-            _domain: PhantomData,
-        })
-    }
-
-    /// يعير بايتات المفتاح لبدائيات التوقيع والاشتقاق والتشفير دون نسخ.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        self.inner.as_bytes()
-    }
-}
-
-impl<Domain: KeyDomain> ConstantTimeEq for SecretKey32<Domain> {
-    fn ct_eq(&self, other: &Self) -> Choice {
-        self.inner.ct_eq(&other.inner)
-    }
-}
-
-impl<Domain: KeyDomain> fmt::Debug for SecretKey32<Domain> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}([REDACTED])", Domain::DEBUG_NAME)
-    }
-}
+pub type SecretKey32<Domain> = DomainSecretKey<32, Domain>;
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
 pub type Hs256Key = SecretKey32<Hs256Domain>;

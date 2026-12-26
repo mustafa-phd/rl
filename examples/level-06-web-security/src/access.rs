@@ -144,29 +144,9 @@ struct StoredActorSession {
 #[derive(ZeroizeOnDrop)]
 pub struct AuthIssuer(ttl_store::AuthIssuer<AccessSessionDomain, StoredActorSession>);
 
-impl std::fmt::Debug for AuthIssuer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AuthIssuer([REDACTED])")
-    }
-}
+ttl_store::impl_auth_issuer_delegation!(AuthIssuer, AccessError);
 
 impl AuthIssuer {
-    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
-    pub fn try_new() -> Result<Self, AccessError> {
-        Ok(Self(ttl_store::AuthIssuer::try_new()?))
-    }
-
-    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
-    pub fn try_with_capacity(
-        max_sessions: usize,
-        default_ttl_secs: u64,
-    ) -> Result<Self, AccessError> {
-        Ok(Self(ttl_store::AuthIssuer::try_with_capacity(
-            max_sessions,
-            default_ttl_secs,
-        )?))
-    }
-
     /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
     pub fn register_session(
         &mut self,
@@ -220,26 +200,6 @@ impl AuthIssuer {
             return Err(AccessError::InvalidCredentials);
         };
         Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
-    }
-
-    /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
-    pub fn revoke_session(&mut self, session_token: &str) -> bool {
-        self.0.revoke_session(session_token)
-    }
-
-    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
-    pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
-        self.0.prune_expired_sessions(now_unix)
-    }
-
-    /// يعيد عدد الجلسات المخزّنة حاليًا.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// يعيد `true` إذا لم توجد جلسات مخزّنة.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 

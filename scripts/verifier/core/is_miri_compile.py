@@ -9,7 +9,7 @@ from typing import List, Optional, Sequence, Set, Tuple
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
 
-from .part_01 import (
+from .constants_and_patterns import (
     ACTIVE_NO_STD_RE, EXTERNAL_CODE_PATTERNS, MOD_DECL_RE, PHANTOM_DATA_START_RE,
     RUNTIME_MARKER_RE, SKIP_COMMENT_PREFIXES,
 )

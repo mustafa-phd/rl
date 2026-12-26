@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import (
-    _extract_fn_body_spans, _find_matching_paren_end, _mask_rust_strings_and_comments,
+    _extract_fn_body_spans, _find_matching_paren_end,
 )
 from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
@@ -17,7 +17,7 @@ from .exercise_zero_dependency import (
     _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
     _PARSED_SOURCE_PARSE_CALL_RE, _VERIFIER_AUDIT_CALL_RE,
 )
-from .part_12 import (
+from .harness_and_api_key_guards import (
     _check_api_key_struct_encapsulation, _check_deprecated_fetch_update_guards,
     _check_guarded_crate_harness_isolation, _check_repeated_uncached_include_str_parses,
 )
@@ -64,7 +64,7 @@ def verify_exercise_guard_anti_regression(
             errors.append(f"{rel}: unable to read Rust file for guard anti-regression check: {exc}")
             continue
 
-        masked = _mask_rust_strings_and_comments(raw_text)
+        masked = lex_rust2024_via_audit(raw_text).masked_code
         if _FORBIDDEN_BODY_COMPACT_RE.search(masked):
             errors.append(
                 f"{rel}: forbidden `body_compact` text-scanning reference detected; "
@@ -136,7 +136,7 @@ def verify_exercise_guard_anti_regression(
             if not target_path.is_file():
                 errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
                 continue
-            masked = _mask_rust_strings_and_comments(snapshot_read_text(target_path))
+            masked = lex_rust2024_via_audit(snapshot_read_text(target_path)).masked_code
             if not _VERIFIER_AUDIT_CALL_RE.search(masked):
                 errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
 

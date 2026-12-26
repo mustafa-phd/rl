@@ -1,4 +1,4 @@
-"""Submodule `part_12` for `verifier.exercise_checks`."""
+"""Submodule `harness_and_api_key_guards` for `verifier.exercise_checks`."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import (
-    _extract_fn_body_spans, _find_matching_paren_end, _mask_rust_strings_and_comments,
+    _extract_fn_body_spans, _find_matching_paren_end,
     strip_line_comments,
 )
-from verifier.rust_audit import get_rust_symbol_index
+from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_zero_dependency import (
@@ -55,7 +55,7 @@ def _check_repeated_uncached_include_str_parses(
                     )
                     continue
 
-                masked = _mask_rust_strings_and_comments(raw_text)
+                masked = lex_rust2024_via_audit(raw_text).masked_code
                 if "ParsedSource" not in masked:
                     continue
 
@@ -155,7 +155,7 @@ def _check_guarded_crate_harness_isolation(
         if lib_rs.is_file():
             rel_lib = lib_rs.relative_to(repo_root).as_posix()
             try:
-                masked_lib = _mask_rust_strings_and_comments(snapshot_read_text(lib_rs))
+                masked_lib = lex_rust2024_via_audit(snapshot_read_text(lib_rs)).masked_code
             except OSError as exc:
                 errors.append(
                     f"{rel_lib}: unable to read src/lib.rs for drill-guard isolation check: {exc}"
@@ -200,7 +200,7 @@ def _check_guarded_crate_harness_isolation(
         for harness_path in expected_harness_files:
             try:
                 combined_masked_parts.append(
-                    _mask_rust_strings_and_comments(snapshot_read_text(harness_path))
+                    lex_rust2024_via_audit(snapshot_read_text(harness_path)).masked_code
                 )
             except OSError as exc:
                 rel_h = harness_path.relative_to(repo_root).as_posix()

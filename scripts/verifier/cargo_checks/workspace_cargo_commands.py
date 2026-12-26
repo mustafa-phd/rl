@@ -18,7 +18,7 @@ from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.snapshot import snapshot_iter_manifests, snapshot_read_text
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
-from .part_04 import _validate_cargo_command_line
+from .cargo_command_validation import _validate_cargo_command_line
 
 
 def verify_workspace_cargo_commands(

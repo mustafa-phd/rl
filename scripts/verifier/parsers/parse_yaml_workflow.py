@@ -8,7 +8,7 @@ from .cargo_workspace_resolver import (
     YamlParseError, _BLOCK_SCALAR_HEADER_RE, _check_unsupported_yaml_value_prefix,
     _parse_double_quoted_str, _parse_single_quoted_str, _strip_yaml_inline_comment,
 )
-from .part_03 import _FlowParser, _flow_collection_is_balanced, _split_yaml_mapping_line
+from .yaml_flow_parser import _FlowParser, _flow_collection_is_balanced, _split_yaml_mapping_line
 
 
 class _YamlWorkflowParser:

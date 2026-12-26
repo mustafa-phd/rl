@@ -25,7 +25,7 @@ from verifier.snapshot import (
     snapshot_iter_sh_files, snapshot_read_text, use_snapshot,
 )
 
-from .part_01 import (
+from .constants_and_patterns import (
     ACTIVE_NO_STD_RE, ALL_COURSE_LEVELS, ANTI_SPOILER_EXERCISE_DIR_RE,
     ANTI_SPOILER_LEVEL_DIR_RE, BLOCKQUOTE_PREFIX_RE, CANONICAL_PORT_REJECTION_VECTORS,
     CHECKED_ARITH_OPTION_ORD_RE, COURSE_FORBIDDEN_GAMEDEV_RE, COURSE_FORBIDDEN_GUI_RE,

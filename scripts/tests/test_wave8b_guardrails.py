@@ -15,7 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import verify_course  # noqa: E402
 from verifier.cargo_checks.external_rust_blocks import verify_external_rust_blocks  # noqa: E402
-from verifier.core.part_01 import LESSON_FORBIDDEN_WINDOWS_PE_RE  # noqa: E402
+from verifier.core.constants_and_patterns import LESSON_FORBIDDEN_WINDOWS_PE_RE  # noqa: E402
 from verifier.exercise_checks.ex10_nostd_mmio import verify_ex10_nostd_mmio_parity  # noqa: E402
 from verifier.exercise_checks.starter_tests_fail import (  # noqa: E402
     _REQUIRED_COMPILE_FAIL_PROBE_CRATES,

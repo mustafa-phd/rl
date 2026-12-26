@@ -1,6 +1,7 @@
 //! أغلفة الأسرار المحصَّنة: `Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`.
 
 use std::fmt;
+use std::marker::PhantomData;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -96,6 +97,85 @@ impl<const N: usize> ConstantTimeEq for SecretKeyBytes<N> {
 impl<const N: usize> fmt::Debug for SecretKeyBytes<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SecretKeyBytes<{N}>([REDACTED])")
+    }
+}
+
+/// وسم نطاق لمفاتيح سرية ثابتة الطول ([`DomainSecretKey`]) يحدّد اسم النوع المحجوب في خرج `Debug`.
+pub trait SecretKeyDomain {
+    /// الاسم المعروض في خرج `Debug` المحجوب (مثل `"SecretKey"` أو `"Hs256Key"`).
+    const KEY_DEBUG_NAME: &'static str;
+}
+
+/// مفتاح سري ثابت الطول (`N` بايت) مفصول بالنطاق عبر `PhantomData<fn() -> Domain>` فوق
+/// [`SecretKeyBytes<N>`]، يُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)، ويحجب قيمته في `Debug`،
+/// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct DomainSecretKey<const N: usize, Domain: SecretKeyDomain> {
+    inner: SecretKeyBytes<N>,
+    #[zeroize(skip)] // typestate-lint: allow
+    _domain: PhantomData<fn() -> Domain>, // typestate-lint: allow
+}
+
+impl<const N: usize, Domain: SecretKeyDomain> DomainSecretKey<N, Domain> {
+    /// ينشئ مفتاحًا سريًا بطول `N` بايت محميًا بـ `ZeroizeOnDrop`.
+    pub const fn new(bytes: [u8; N]) -> Self {
+        Self {
+            inner: SecretKeyBytes::new(bytes),
+            _domain: PhantomData,
+        }
+    }
+
+    /// يهيّئ `[0u8; N]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; N])) -> Self {
+        Self {
+            inner: SecretKeyBytes::from_writer(fill),
+            _domain: PhantomData,
+        }
+    }
+
+    /// يهيّئ `[0u8; N]` في الموضع عبر دالة قد تفشل؛ وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا.
+    pub fn try_from_writer<E>(fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>) -> Result<Self, E> {
+        Ok(Self {
+            inner: SecretKeyBytes::try_from_writer(fill)?,
+            _domain: PhantomData,
+        })
+    }
+
+    /// يعير مصفوفة البايتات الخام للاستخدام المباشر في بدائيات التشفير دون نسخ.
+    pub fn as_bytes(&self) -> &[u8; N] {
+        self.inner.as_bytes()
+    }
+
+    /// يعير شريحة البايتات الخام.
+    pub fn as_slice(&self) -> &[u8] {
+        self.inner.as_slice()
+    }
+
+    /// يعير الغلاف الداخلي [`SecretKeyBytes<N>`] لتمريره إلى واجهات اشتقاق المفاتيح المحصَّنة دون نسخ.
+    pub const fn as_secret_bytes(&self) -> &SecretKeyBytes<N> {
+        &self.inner
+    }
+
+    /// يعيد الطول الثابت بالمقدار `N`.
+    pub const fn len(&self) -> usize {
+        N
+    }
+
+    /// يعيد `true` إذا كان الطول `N == 0`.
+    pub const fn is_empty(&self) -> bool {
+        N == 0
+    }
+}
+
+impl<const N: usize, Domain: SecretKeyDomain> ConstantTimeEq for DomainSecretKey<N, Domain> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.inner.ct_eq(&other.inner)
+    }
+}
+
+impl<const N: usize, Domain: SecretKeyDomain> fmt::Debug for DomainSecretKey<N, Domain> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}([REDACTED])", Domain::KEY_DEBUG_NAME)
     }
 }
 

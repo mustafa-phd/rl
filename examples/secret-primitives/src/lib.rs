@@ -78,6 +78,7 @@ pub use nonce::{
 pub use nonce::{CsrfNonce, OneTimeNonce};
 pub use subtle::Choice;
 pub use wrappers::{
-    MinLenSecret, MinLenSecretError, Secret, SecretBuffer, SecretKeyBytes, SecretString,
+    DomainSecretKey, MinLenSecret, MinLenSecretError, Secret, SecretBuffer, SecretKeyBytes,
+    SecretKeyDomain, SecretString,
 };
 pub use zeroize::ZeroizeOnDrop;

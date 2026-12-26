@@ -1,4 +1,4 @@
-"""Submodule `part_01` for `verifier.exercise_checks`."""
+"""Submodule `test_count_helpers` for `verifier.exercise_checks`."""
 
 from __future__ import annotations
 

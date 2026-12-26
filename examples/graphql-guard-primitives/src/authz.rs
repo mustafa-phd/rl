@@ -102,11 +102,7 @@ struct StoredGraphQlSession {
 #[derive(ZeroizeOnDrop)]
 pub struct AuthIssuer(ttl_store::AuthIssuer<GraphQlSessionDomain, StoredGraphQlSession>);
 
-impl std::fmt::Debug for AuthIssuer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AuthIssuer([REDACTED])")
-    }
-}
+ttl_store::impl_auth_issuer_delegation!(AuthIssuer, GraphQlGuardError);
 
 impl AuthIssuer {
     fn validate_session_claims<I, S>(
@@ -135,22 +131,6 @@ impl AuthIssuer {
             role,
             scopes: validated_scopes,
         })
-    }
-
-    /// ينشئ مُصدِر جلسات `GraphQL` بالسعة والمهلة الافتراضيتين دون `panic!`.
-    pub fn try_new() -> Result<Self, GraphQlGuardError> {
-        Ok(Self(ttl_store::AuthIssuer::try_new()?))
-    }
-
-    /// ينشئ مُصدِر جلسات `GraphQL` بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
-    pub fn try_with_capacity(
-        max_sessions: usize,
-        default_ttl_secs: u64,
-    ) -> Result<Self, GraphQlGuardError> {
-        Ok(Self(ttl_store::AuthIssuer::try_with_capacity(
-            max_sessions,
-            default_ttl_secs,
-        )?))
     }
 
     /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
@@ -230,26 +210,6 @@ impl AuthIssuer {
             return Err(GraphQlGuardError::FieldUnauthorized);
         };
         mint_actor_context(entry.actor_id.as_str(), entry.role, entry.scopes.as_slice())
-    }
-
-    /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
-    pub fn revoke_session(&mut self, session_token: &str) -> bool {
-        self.0.revoke_session(session_token)
-    }
-
-    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
-    pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
-        self.0.prune_expired_sessions(now_unix)
-    }
-
-    /// يعيد عدد الجلسات المخزّنة حاليًا.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// يعيد `true` إذا لم توجد جلسات مخزّنة.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 

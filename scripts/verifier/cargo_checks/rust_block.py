@@ -5,20 +5,21 @@ from __future__ import annotations
 import hashlib
 import pathlib
 import re
-import subprocess
 import sys
 import threading
 import tomllib
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    CodeBlock, REQUIRED_WORKSPACE_EDITION, RUSTC_EMITTED_ERROR_CODE_RE, Stats,
+    CodeBlock, RUSTC_EMITTED_ERROR_CODE_RE, Stats,
     _parse_workspace_members, _split_top_level_commas, classify_block,
-    extract_block_expected_error_codes, find_disallowed_block_editions,
-    find_redundant_block_editions, first_diagnostic_line, is_miri_compile_only_tool_block,
-    prepare_rust_block_source, resolve_block_edition, should_skip_block, strip_line_comments,
+    extract_block_expected_error_codes, first_diagnostic_line,
+    is_miri_compile_only_tool_block, prepare_rust_block_source,
+    resolve_block_edition, should_skip_block, strip_line_comments,
 )
 from verifier.rust_audit import symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
+
+from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
 
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -194,23 +195,8 @@ def verify_rust_block(
     errors: List[str],
     verbose: bool,
 ) -> None:
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
-
-    disallowed_editions = find_disallowed_block_editions(block)
-    if disallowed_editions:
-        errors.append(
-            f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
-            f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
-        )
-        return
-
-    redundant_editions = find_redundant_block_editions(block)
-    if redundant_editions:
-        errors.append(
-            f"{loc}: redundant Rust edition fence tag(s) {redundant_editions}; "
-            f"use plain ```rust fences because Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
-        )
+    loc = validate_snippet_block_editions(block, repo_root, errors)
+    if loc is None:
         return
 
     skip_reason = should_skip_block(block)
@@ -239,10 +225,14 @@ def verify_rust_block(
     elif is_lib_mode:
         cmd.extend(["--crate-type", "lib"])
 
-    try:
-        comp = sys.modules["verifier.cargo_checks"].subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        errors.append(f"{loc}: rustc timed out after 30s")
+    comp = run_snippet_subprocess(
+        cmd,
+        loc=loc,
+        timeout=30,
+        timeout_label="rustc",
+        errors=errors,
+    )
+    if comp is None:
         return
 
     if expectation == "compile_fail":
@@ -290,10 +280,14 @@ def verify_rust_block(
             print(f"  [OK compile-only:{compile_mode}] {loc}")
         return
 
-    try:
-        run = sys.modules["verifier.cargo_checks"].subprocess.run([str(out_path)], capture_output=True, text=True, timeout=15)
-    except subprocess.TimeoutExpired:
-        errors.append(f"{loc}: compiled binary timed out after 15s")
+    run = run_snippet_subprocess(
+        [str(out_path)],
+        loc=loc,
+        timeout=15,
+        timeout_label="compiled binary",
+        errors=errors,
+    )
+    if run is None:
         return
 
     if expectation == "runtime_fail":

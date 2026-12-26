@@ -29,6 +29,8 @@
 pub mod ast;
 pub mod contract;
 pub mod drills;
+#[doc(hidden)]
+pub mod hygiene_test_support;
 pub mod lifetime_audit;
 pub mod mmio_guard;
 pub mod safety;

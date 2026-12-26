@@ -14,7 +14,7 @@ from verifier.cargo_checks import (
 from verifier.core import (
     ACTIVE_NO_STD_RE, BLOCKQUOTE_PREFIX_RE, CARGO_TOML_PACKAGE_NAME_RE,
     HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    _mask_rust_strings_and_comments, classify_block, extract_fenced_blocks,
+    classify_block, extract_fenced_blocks,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
@@ -127,7 +127,7 @@ def verify_drill_harness_guard_coverage(
             for rs_file in snapshot_iter_rs_files(subdir):
                 if not rs_file.is_file():
                     continue
-                masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+                masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
                 if _DRILL_HARNESS_DRIVER_RE.search(masked):
                     has_driver_guard = True
                 match = _DRILL_LEGACY_BINARY_RE.search(masked)
@@ -174,7 +174,7 @@ def verify_no_exercise_test_fallback_engines(
         for rs_file in snapshot_iter_rs_files(tests_dir):
             if not rs_file.is_file():
                 continue
-            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+            masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
             m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
             if m is not None:
                 rel = rs_file.relative_to(repo_root).as_posix()
