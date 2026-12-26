@@ -2,7 +2,7 @@
 
 **إذا توقّف خيط واحد وهو ممسك بقفل `Mutex`، يتجمد كل خيط ينتظره.** تستبدل البرمجة الخالية من الأقفال (`Lock-Free`) القفل الشامل بعملية **المقارنة والاستبدال الذرّية (`CAS`)**: تقرأ القيمة، تحسب الجديدة، وتثبّتها فقط إن لم يغيّرها أحد في الأثناء.
 
-**خريطة الدرس:** نبدأ بعملية `CAS` وحلقة `atomic_max` بأسلوب الخطوات الأربع، ثم نرتّب ضمانات التقدّم، ثم نشرح مشكلة `ABA` مع **كود عملي قصير لحلّها بعدّاد إصدار**، ونختم بقسم متقدم اختياري للقفل الدوراني `SpinLock` ونمط `Seqlock` وحدود `loom`.
+**خريطة الدرس:** نبدأ بعملية `CAS` وحلقة `atomic_max` بأسلوب الخطوات الأربع، ثم نرتّب ضمانات التقدّم، ثم نشرح مشكلة تغيّر القيمة وعودتها (**`ABA`**) مع **كود عملي قصير لحلّها بعدّاد إصدار**، ونختم بقسم متقدم اختياري للقفل الدوراني `SpinLock` ونمط `Seqlock` وحدود `loom`.
 
 ---
 
@@ -55,7 +55,7 @@ assert_eq!(peak.load(Ordering::Relaxed), 92);
 | --- | --- | --- |
 | **Wait-Free** | كل خيط ينهي عمليته في خطوات محدودة | `load`، `store`، `fetch_add` |
 | **Lock-Free** | خيط واحد على الأقل يتقدّم دائمًا | حلقات `CAS` مثل `atomic_max` |
-| **Obstruction-Free** | الخيط المنفرد ينهي عمله بلا انتظار | خوارزميات متفائلة و `STM` |
+| **Obstruction-Free** | الخيط المنفرد ينهي عمله بلا انتظار | خوارزميات متفائلة والذاكرة التبادلية البرمجية (`STM`) |
 | **Blocking** | تعثّر خيط واحد يجمّد غيره للأبد | `Mutex`، `SpinLock`، و `Seqlock` |
 
 ---
@@ -117,11 +117,12 @@ require_sync(&shared);
 
 ### أ) القفل الدوراني بنمط `TTAS` وحارس `RAII`
 
-في نمط **`TTAS`** (*Test-and-Test-and-Set* — الاختبار قبل محاولة الحجز)، يحاول القفل الدوراني حجز العلم بـ `compare_exchange_weak`، وعند انشغاله يدور على قراءة `Relaxed` فقط لتقليل ارتداد سطر الكاش بين النوى، ويعيد حارس **`RAII`** (*Resource Acquisition Is Initialization* — ربط تحرير المورد تلقائيًا بعمر الكائن) يحرّر العلم تلقائيًا في `Drop`:
+في نمط **`TTAS`** (*Test-and-Test-and-Set* — الاختبار قبل محاولة الحجز)، يحاول القفل الدوراني حجز العلم بـ `compare_exchange_weak`، وعند انشغاله يدور على قراءة `Relaxed` فقط لتقليل ارتداد سطر الكاش بين النوى، ويعيد حارس **`RAII`** (*Resource Acquisition Is Initialization* — ربط تحرير المورد تلقائيًا بعمر الكائن) يحرّر العلم تلقائيًا في `Drop`.
+
+أولًا، نبني الحارس `FlagGuard` وحلقة `TtasFlag::lock` التي تجمع بين `Acquire` عند الحجز و `Release` عند الإسقاط:
 
 ```rust
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct TtasFlag(AtomicBool);
 struct FlagGuard<'a>(&'a AtomicBool);
@@ -132,36 +133,69 @@ impl TtasFlag {
     const fn new() -> Self { Self(AtomicBool::new(false)) }
     fn lock(&self) -> FlagGuard<'_> {
         loop {
-            let cas = self.0.compare_exchange_weak(
+            let ok = self.0.compare_exchange_weak(
                 false, true, Ordering::Acquire, Ordering::Relaxed,
-            );
-            if cas.is_ok() {
-                return FlagGuard(&self.0);
-            }
-            while self.0.load(Ordering::Relaxed) {
-                std::hint::spin_loop();
-            }
+            ).is_ok();
+            if ok { return FlagGuard(&self.0); }
+            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
         }
     }
 }
-let (flag, total) = (TtasFlag::new(), AtomicU64::new(0));
-let (flag_ref, total_ref) = (&flag, &total);
-thread::scope(|s| {
-    for v in [15u64, 92, 41, 77] {
-        s.spawn(move || {
-            let _guard = flag_ref.lock();
-            total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-        });
+let flag = TtasFlag::new();
+{
+    let _g = flag.lock();
+    assert!(flag.0.load(Ordering::Relaxed));
+}
+assert!(!flag.0.load(Ordering::Acquire));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحاول `compare_exchange_weak(false, true, Acquire, Relaxed)` قلب العلم من `false` إلى `true`؛ وإذا نجحت تعيد `FlagGuard(&self.0)` بترتيب `Acquire`.
+2. إذا كان القفل محجوزًا، تدور الحلقة الداخلية على `load(Relaxed)` مع `spin_loop()` دون كتابة في الكاش لتفادي ارتداد سطر الكاش بين النوى.
+3. فور خروج `_g` من النطاق يُشغَّل `Drop` ويخزّن `false` بترتيب `Release` ليصبح القفل متاحًا للخيط التالي.
+
+ثانيًا، نستخدم القفل نفسه عبر `thread::scope` لحماية تحديث مشترك بين أربعة خيوط دون أي سباق بيانات:
+
+```rust
+use std::{sync::atomic::{AtomicBool, AtomicU64, Ordering}, thread};
+
+struct TtasFlag(AtomicBool);
+struct FlagGuard<'a>(&'a AtomicBool);
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
+impl TtasFlag {
+    fn lock(&self) -> FlagGuard<'_> {
+        while self.0.compare_exchange_weak(
+            false, true, Ordering::Acquire, Ordering::Relaxed,
+        ).is_err() {
+            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
+        }
+        FlagGuard(&self.0)
     }
+}
+let (flag, total) = (TtasFlag(AtomicBool::new(false)), AtomicU64::new(0));
+let (flag_ref, total_ref) = (&flag, &total);
+thread::scope(|s| for v in [15u64, 92, 41, 77] {
+    s.spawn(move || {
+        let _g = flag_ref.lock();
+        total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+    });
 });
 assert_eq!(total.load(Ordering::Acquire), 225);
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يستعير `thread::scope` المرجعين `&flag` و `&total` مباشرةً عبر أربعة خيوط دون حاجة إلى `Arc`.
+2. يحجز كل خيط `_g = flag.lock()` قبل قراءة `total` وجمع `v` إليه، فتتحوّل العملية إلى مقطع حرج حصري ويُضمن المجموع `225`.
 
 - **متى يصبح `SpinLock` كارثة؟** في مساحة المستخدم إذا أوقف نظام التشغيل الخيط المالك للقفل، تحرق بقية النوى 100% من المعالج دون فائدة؛ استخدم `std::sync::Mutex` هناك واحصر `SpinLock` في النوى أو المقاطع البالغة بضع نانوثوانٍ. (تغليف بيانات غير ذرّية بـ `UnsafeCell` ندرسه في [الدرس 7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)).
 
 ### ب) نمط `Seqlock` (قراءة متفائلة — لكنها حاجزة `Blocking`)
 
-يحتفظ `Seqlock` بعدّاد تسلسل `seq` يكون زوجيًا عند الاستقرار وفرديًا أثناء الكتابة؛ فيقرأ القارئ الحقول دون أي كتابة في الكاش ثم يتحقق أن `seq` لم يتغيّر:
+يحتفظ `Seqlock` بعدّاد تسلسل `seq` يكون زوجيًا عند الاستقرار وفرديًا أثناء الكتابة؛ فيقرأ القارئ الحقول دون أي كتابة في الكاش ثم يتحقق أن `seq` لم يتغيّر.
+
+أولًا، نكتب جانب **الكاتب (`write`)** الذي يحجز `wlock`، يرفع `seq` إلى رقم فردي، يضع حاجز `Release`، يكتب الحقول، ثم يرفع `seq` إلى الرقم الزوجي التالي:
 
 ```rust
 use std::sync::{Mutex, atomic::{AtomicU64, Ordering, fence}};
@@ -178,6 +212,23 @@ impl SeqPoint {
         self.y.store(y, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
+}
+let pt = SeqPoint::default();
+pt.write(50, 500);
+assert_eq!((pt.seq.load(Ordering::Acquire), pt.x.load(Ordering::Relaxed)), (2, 50));
+```
+
+**ما يحدث خطوة خطوة:**
+1. يمنع `wlock` تداخل كاتبين في اللحظة نفسها، ثم يبدّل `seq` من `0` إلى `1` (فردي) لإعلان بدء الكتابة.
+2. يفصل `fence(Ordering::Release)` إعلان الرقم الفردي عن كتابة `x` و `y`، ثم يختم التخزين برفع `seq` إلى `2` (زوجي) بترتيب `Release`.
+
+ثانيًا، نضيف جانب **القارئ المتفائل (`read`)** الذي يتجنّب الأرقام الفردية ويتحقّق بعد القراءة أن العدّاد لم يتبدّل أثناءها:
+
+```rust
+use std::sync::atomic::{AtomicU64, Ordering, fence};
+
+struct SeqPoint { seq: AtomicU64, x: AtomicU64, y: AtomicU64 }
+impl SeqPoint {
     fn read(&self) -> (u64, u64) {
         loop {
             let s1 = self.seq.load(Ordering::Acquire);
@@ -191,16 +242,19 @@ impl SeqPoint {
         }
     }
 }
-let pt = SeqPoint::default();
-pt.write(50, 500);
+let pt = SeqPoint { seq: AtomicU64::new(2), x: AtomicU64::new(50), y: AtomicU64::new(500) };
 assert_eq!(pt.read(), (50, 500));
 ```
 
-- **لماذا `Seqlock` حاجز؟** لو أوقف نظام التشغيل الكاتب بينما `seq` فردي، سيبقى حتى قارئ منفرد يدور للأبد؛ لذلك تعطّل النواة المقاطعات أثناء الكتابة، أمّا في مساحة المستخدم فاستخدم `RCU` أو لقطات مزدوجة المخزن.
+**ما يحدث خطوة خطوة:**
+1. يقرأ القارئ `s1` بترتيب `Acquire`؛ فإذا كان فرديًا (`s1 & 1 != 0`) يعلم بوجود كاتب نشط فيعيد المحاولة بعد `spin_loop()`.
+2. يقرأ `x` و `y` بلا أي قفل، ثم يضع `fence(Ordering::Acquire)` ويتحقق أن `seq` ما زال يساوي `s1`؛ فإن تغيّر يعيد القراءة لضمان لقطة متماسكة.
+
+- **لماذا `Seqlock` حاجز؟** لو أوقف نظام التشغيل الكاتب بينما `seq` فردي، سيبقى حتى قارئ منفرد يدور للأبد؛ لذلك تعطّل النواة المقاطعات أثناء الكتابة، أمّا في مساحة المستخدم فاستخدم القراءة والنسخ والتحديث (**`RCU`** — *Read-Copy-Update*) أو لقطات مزدوجة المخزن.
 
 ### ج) حلول `ABA` للمؤشرات الحقيقية على الكومة وقيود العتاد
 
-في الهياكل القائمة على مؤشرات مثل مكدس `Treiber`، حشر عدّاد الإصدار في البتّات العليا من مؤشر 64-بت يفترض عنونة 48-بت وينكسر مع عنونة 57-بت (`LA57`) ما لم تتوفر آليات عتادية مثل `ARM TBI` أو `Intel LAM`. الحلول الإنتاجية الأمتن هي:
+في الهياكل القائمة على مؤشرات مثل مكدس `Treiber`، حشر عدّاد الإصدار في البتّات العليا من مؤشر 64-بت يفترض عنونة 48-بت وينكسر مع عنونة 57-بت (`LA57`) ما لم تتوفر آليات عتادية لتجاهل البتّات العليا مثل **`ARM TBI`** (*Top Byte Ignore*) أو **`Intel LAM`** (*Linear Address Masking*). الحلول الإنتاجية الأمتن هي:
 - **المقارنة والاستبدال مضاعفة العرض:** `cmpxchg16b` على `x86-64` و `CASP` على `ARMv8.1` لزوج `(مؤشر 64-بت، إصدار 64-بت)`.
 - **تأجيل التحرير:** استرداد قائم على الحِقب (`crossbeam-epoch`) أو مؤشرات الخطر (`Hazard Pointers`) حتى لا يُعاد تدوير العنوان ما دام أي خيط يحمل مؤشرًا إليه.
 

@@ -108,30 +108,30 @@ let _forged = release_gate::Gate::<release_gate::Approved> {
 
 **تشبيه حسي واضح:** مثل **نموذج طلب إلكتروني لا يظهر فيه زر "إرسال" أصلًا** حتى تملأ خانتَي الاسم ورقم الهاتف؛ فلا توجد فرصة لإرسال نموذج ناقص.
 
-**كود قصير:** تحمل `Unset(())` صفر بايت، وتحمل `Set<T>(T)` القيمة مباشرةً بلا `Option`، ولا تُعرَّف `build()` إلا على `<Set<String>, Set<u16>>`:
+**كود قصير:** تحمل `Unset` صفر بايت، وتحمل `Set<T>(T)` القيمة مباشرةً بلا `Option`، ولا تُعرَّف `build()` إلا على `<Set<String>, Set<u16>>` (وفي الإنتاج نختم `H` و `P` بـ `mod sealed` كما في القسم 1):
 
 ```rust
-mod tls {
-    mod sealed { pub trait Sealed {} }
-    pub trait Field: sealed::Sealed {}
-    impl<T: sealed::Sealed> Field for T {}
-    pub struct Unset(());
-    pub struct Set<T>(T);
-    impl sealed::Sealed for Unset {}
-    impl<T> sealed::Sealed for Set<T> {}
-    pub struct Builder<H: Field, P: Field>(H, P);
-    impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset(()), Unset(())) } }
-    impl<P: Field> Builder<Unset, P> {
-        pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) }
-    }
+pub struct Unset;
+pub struct Set<T>(T);
+pub struct Builder<H, P>(H, P);
+impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset, Unset) } }
+impl<P> Builder<Unset, P> {
+    pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) }
 }
-let _ = tls::Builder::new().host("api.internal");
+impl<H> Builder<H, Unset> {
+    pub fn port(self, p: u16) -> Builder<H, Set<u16>> { Builder(self.0, Set(p)) }
+}
+impl Builder<Set<String>, Set<u16>> {
+    pub fn build(self) -> (String, u16) { (self.0.0, self.1.0) }
+}
+let cfg = Builder::new().port(8443).host("api.internal").build();
+assert_eq!(cfg, ("api.internal".to_string(), 8443));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يبدأ الباني من `<Unset, Unset>` ويمكن استدعاء `.host(...)` أو `.port(...)` بأي ترتيب.
-2. حمل القيمة داخل `Set<T>(T)` يزيل `Option<T>` و `unwrap_or_default()` بالكامل، ويمنع حتى تكرار ضبط الحقل مرتين.
-3. أي محاولة لاستدعاء `.build()` قبل ضبط الحقلين معًا تُرفض بـ **`E0599`**:
+1. يبدأ `Builder::new()` بحالة `<Unset, Unset>`، ويمكن استدعاء `.port(8443)` أو `.host("api.internal")` بأي ترتيب لأن كل دالة تعمّم المعامل الآخر (`H` أو `P`).
+2. حمل القيمة داخل `Set<T>(T)` يزيل `Option<T>` و `unwrap_or_default()` بالكامل، ويمنع تكرار ضبط الحقل نفسه مرتين لأن الدالة لا تُعرَّف إلا على `Unset`.
+3. لا تتوفّر `.build()` إلا على `Builder<Set<String>, Set<u16>>` فتستخرج `("api.internal", 8443)` بأمان، وأي استدعاء لها قبل ضبط الحقلين معًا يُرفض بـ **`E0599`**:
 
 ```rust
 mod tls {
