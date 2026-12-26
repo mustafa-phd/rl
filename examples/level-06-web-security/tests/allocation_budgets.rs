@@ -1359,7 +1359,7 @@ fn assert_webauthn_verify_assertion_zero_allocs() {
     );
 }
 
-fn assert_h2_downgrade_and_chunked_budgets() {
+fn assert_h2_downgrade_zero_allocs() {
     // 1. validate_h2_downgrade_headers: zero allocations on valid and rejected requests
     let valid_h2 = [
         (":method", "POST"),
@@ -1414,7 +1414,9 @@ fn assert_h2_downgrade_and_chunked_budgets() {
             "validate_h2_downgrade_headers (rejected) must perform zero allocations: {delta:?}"
         );
     }
+}
 
+fn assert_chunked_body_budgets() {
     // 2. ChunkedBodyIter: zero allocations on valid multi-chunk and malformed/limit-exceeded inputs
     let valid_chunked = b"5\r\nhello\r\n1\r\n \r\n5\r\nworld\r\n0\r\n\r\n";
     let (iter_total, iter_delta) = measure_allocs(|| {
@@ -1524,7 +1526,9 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         AllocDelta::ZERO,
         "ChunkedBodyIter on 4 MiB CRLF-less body must reject with zero allocations: {crlf_less_delta:?}"
     );
+}
 
+fn assert_http1_framing_zero_allocs() {
     // 5. Single-pass parse_http1_framing: zero allocations on valid and rejected headers.
     let valid_http1 =
         "POST /v1/orders HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
@@ -1551,6 +1555,12 @@ fn assert_h2_downgrade_and_chunked_budgets() {
             "parse_http1_framing (rejected) must perform zero allocations: {h1_err_delta:?}"
         );
     }
+}
+
+fn assert_h2_downgrade_and_chunked_budgets() {
+    assert_h2_downgrade_zero_allocs();
+    assert_chunked_body_budgets();
+    assert_http1_framing_zero_allocs();
 }
 
 /// Runs all protocol allocation budget assertions in a single test thread so the

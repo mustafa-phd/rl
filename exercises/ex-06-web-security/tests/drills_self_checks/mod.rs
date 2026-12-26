@@ -1,5 +1,3 @@
-use ex_guard_kit::DrillSuite;
-
 fn drill_01_bypasses() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
@@ -123,7 +121,8 @@ pub mod auth {
     pub trait PasswordVerifier: sealed::Sealed {}
     pub trait MfaVerifier: sealed::Sealed {}
 }
-pub fn complete_mfa_flow() {
+pub fn complete_mfa_flow() {}
+fn unsafe_bypass() {
     unsafe {}
 }
 "#,
@@ -158,7 +157,8 @@ pub fn upgrade_websocket_origin() {}
 pub mod origin_gate {
     pub struct VerifiedOrigin(String);
 }
-pub fn upgrade_websocket_origin() {
+pub fn upgrade_websocket_origin() {}
+fn unsafe_bypass() {
     unsafe {}
 }
 "#,
@@ -300,7 +300,7 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     ]
 }
 
-fn assert_valid_cases() {
+pub(crate) fn assert_valid_cases() {
     let valid_cases = [
         (
             "01_sealed_mfa_typestate.rs",
@@ -381,12 +381,11 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     }
 }
 
-pub(crate) fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+pub(crate) fn all_bypass_cases() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut bypasses = Vec::new();
     bypasses.extend(drill_01_bypasses());
     bypasses.extend(drill_02_bypasses());
     bypasses.extend(drill_03_bypasses());
     bypasses.extend(drill_04_bypasses());
-    suite.assert_contract_self_checks(&bypasses);
-    assert_valid_cases();
+    bypasses
 }
