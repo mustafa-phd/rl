@@ -249,29 +249,38 @@ fn quic_varint_canonical_roundtrip_and_non_minimal_rejection() {
         Err(QuicVarintError::ValueOutOfRange)
     );
 
-    // رفض الترميزات غير الدنيا (Non-Canonical) لكل عرض
-    assert_eq!(
-        decode_quic_varint(&[0x40, 0x00]),
-        Err(QuicVarintError::NonCanonical)
-    );
-    assert_eq!(
-        decode_quic_varint(&[0x40, 0x3F]),
-        Err(QuicVarintError::NonCanonical)
-    );
-    assert_eq!(
-        decode_quic_varint(&[0x80, 0x00, 0x3F, 0xFF]),
-        Err(QuicVarintError::NonCanonical)
-    );
-    assert_eq!(
-        decode_quic_varint(&[0xC0, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF]),
-        Err(QuicVarintError::NonCanonical)
-    );
+    // RFC 9000 §16 يسمح بالترميزات غير الدنيا للأعداد المتغيرة العامة (مثل 0x4025 -> 37)
+    // بينما يفرض decode_quic_frame_type أقصر تمثيل قياسي ويرفضها بـ NonCanonical
+    let non_minimal_cases: [(&[u8], u64); 5] = [
+        (&[0x40, 0x25], 37),
+        (&[0x40, 0x00], 0),
+        (&[0x40, 0x3F], 63),
+        (&[0x80, 0x00, 0x3F, 0xFF], 16_383),
+        (
+            &[0xC0, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF],
+            1_073_741_823,
+        ),
+    ];
+    for (raw, expected) in non_minimal_cases {
+        assert_eq!(decode_quic_varint(raw), Ok((expected, &[][..])));
+        assert_eq!(
+            decode_quic_frame_type(raw),
+            Err(QuicVarintError::NonCanonical)
+        );
+    }
+    assert_eq!(decode_quic_frame_type(&[0x25]), Ok((37, &[][..])));
+    assert_eq!(decode_quic_frame_type(&[0x40, 0x40]), Ok((64, &[][..])));
 
     // رفض المدخلات المقطوعة
     assert_eq!(decode_quic_varint(&[]), Err(QuicVarintError::Truncated));
     assert_eq!(decode_quic_varint(&[0x40]), Err(QuicVarintError::Truncated));
     assert_eq!(
         decode_quic_varint(&[0x80, 0x01, 0x02]),
+        Err(QuicVarintError::Truncated)
+    );
+    assert_eq!(decode_quic_frame_type(&[]), Err(QuicVarintError::Truncated));
+    assert_eq!(
+        decode_quic_frame_type(&[0x40]),
         Err(QuicVarintError::Truncated)
     );
 }

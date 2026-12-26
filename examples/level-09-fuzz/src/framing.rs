@@ -191,6 +191,17 @@ pub fn fuzz_parse_raw(data: &[u8]) {
         let consumed = data.len() - rest.len();
         let reencoded = framing::encode_quic_varint(val)
             .expect("decoded QUIC varint must re-encode canonically");
+        assert!(reencoded.len() <= consumed);
+        assert_eq!(
+            framing::decode_quic_varint(reencoded.as_slice()),
+            Ok((val, &[][..]))
+        );
+    }
+    if let Ok((frame_type, rest)) = framing::decode_quic_frame_type(data) {
+        assert!(frame_type <= framing::QUIC_VARINT_MAX);
+        let consumed = data.len() - rest.len();
+        let reencoded = framing::encode_quic_varint(frame_type)
+            .expect("decoded QUIC frame type must re-encode canonically");
         assert_eq!(reencoded.as_slice(), &data[..consumed]);
     }
 }

@@ -280,11 +280,9 @@ println!("PT_LOAD W^X & bounds check ok");
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الست، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
 
-### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) وخريطتا البتّات `[u64; 4]`
+### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) ومحلّل التعليمات الموحَّد
 
-يتحقّق هذا المدقّق من كل تعليمة في البايت كود قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]`) بصفر تخصيص كومة.
-يفرض المدقّق سقف الطول `MAX_CODE_LEN` مبكرًا لمنع استنزاف المعالج قبل خصم الوقود (`Pre-Fuel DoS`).
-ثم يضمن أن كل هدف قفز (`OP_JMP` أو `OP_JZ`) يقع حصرًا على بداية تعليمة صالحة لا على معاملها الداخلي:
+يتحقّق هذا المدقّق من كل تعليمة في البايت كود قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]`) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -293,108 +291,107 @@ const OP_HALT: u8 = 0;
 const OP_PUSH_U8: u8 = 1;
 const OP_JMP: u8 = 6;
 const OP_HOST_EMIT: u8 = 9;
-const OP_JZ: u8 = 10;
 #[derive(Debug, PartialEq, Eq)]
 enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct VerifiedProgram<'a> { code: &'a [u8] }
+#[derive(Clone, Copy)]
+enum Instr { Halt, Push, Jmp(u8), Emit }
+fn decode(code: &[u8], ip: usize) -> Result<(Instr, usize), VmError> {
+    let op = *code.get(ip).ok_or(VmError::BadOpcode)?;
+    let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(VmError::BadOpcode);
+    let (ins, w) = match op {
+        OP_HALT => (Instr::Halt, 1),
+        OP_PUSH_U8 => (arg().map(|_| Instr::Push)?, 2),
+        OP_JMP => (Instr::Jmp(arg()?), 2),
+        OP_HOST_EMIT => (Instr::Emit, 1),
+        _ => return Err(VmError::BadOpcode),
+    };
+    Ok((ins, ip.checked_add(w).ok_or(VmError::BadOpcode)?))
+}
+struct VerifiedProgram<'a>(&'a [u8]);
 impl<'a> VerifiedProgram<'a> {
     fn verify(code: &'a [u8]) -> Result<Self, VmError> {
         if code.len() > MAX_CODE_LEN {
             return Err(VmError::CodeTooLarge);
         }
         let (mut valid, mut targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
-        while let Some(&op) = code.get(ip) {
+        while ip < code.len() {
             if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
-            let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied());
-            let width = match op {
-                OP_HALT | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 => 2,
-                OP_JMP | OP_JZ => {
-                    let t = usize::from(arg().ok_or(VmError::BadOpcode)?);
-                    targets[t >> 6] |= 1u64 << (t & 63);
-                    2
-                }
-                _ => return Err(VmError::BadOpcode),
-            };
-            ip = ip.checked_add(width).filter(|&n| n <= code.len()).ok_or(VmError::BadOpcode)?;
+            let (ins, next_ip) = decode(code, ip)?;
+            if let Instr::Jmp(t) = ins {
+                targets[usize::from(t) >> 6] |= 1u64 << (t & 63);
+            }
+            ip = next_ip;
         }
-        if (0..4).any(|w| (targets[w] & !valid[w]) != 0) {
-            return Err(VmError::InvalidJumpTarget);
-        }
-        Ok(Self { code })
+        ((0..4).all(|w| (targets[w] & !valid[w]) == 0))
+            .then_some(Self(code))
+            .ok_or(VmError::InvalidJumpTarget)
     }
-    const fn as_bytes(&self) -> &'a [u8] { self.code }
 }
-let valid = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HOST_EMIT, OP_HALT];
-assert_eq!(VerifiedProgram::verify(&valid).unwrap().as_bytes(), &valid);
-let bad = [OP_PUSH_U8, 0, OP_JZ, 1, OP_HALT];
-assert_eq!(VerifiedProgram::verify(&bad), Err(VmError::InvalidJumpTarget));
+let smuggled = [OP_JMP, 3, OP_PUSH_U8, OP_HOST_EMIT, OP_HALT];
+assert!(matches!(VerifiedProgram::verify(&smuggled), Err(VmError::InvalidJumpTarget)));
+assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 42, OP_HALT]).unwrap().0.len(), 3);
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `verify` أي شيفرة تتجاوز `MAX_CODE_LEN` مبكرًا، ثم تمسح البايت كود وتعلّم بداية كل تعليمة صالحة في خريطة البتّات `valid` على المكدس (`[u64; 4]`).
-2. عند مصادفة تعليمة قفز (`OP_JMP` أو `OP_JZ`)، تسجّل الهدف في خريطة `targets` وتتقدّم بـ `ip.checked_add(width)` مع التحقّق من عدم تجاوز طول الشيفرة.
-3. يضمن الفحص `(targets[w] & !valid[w]) != 0` رفض أي قفز يشير إلى منتصف تعليمة (مثل الهدف `1` في `bad`) قبل بدء التنفيذ.
+1. توحّد `decode` تفسير كل رمز عملية (`op`) ومعامله وعرضه بالبايتات في مكان واحد، مما يمنع أي اختلاف بين المدقّق والمنفّذ.
+2. تمسح `VerifiedProgram::verify` الشيفرة بأكملها وتعلّم حدود التعليمات في `valid` وأهداف القفز في `targets` داخل خريطتَي `[u64; 4]` على المكدس.
+3. يرفض الاختبار الأخير `[OP_JMP, 3, OP_PUSH_U8, OP_HOST_EMIT, OP_HALT]` بـ `Err(VmError::InvalidJumpTarget)` لأن الفهرس `3` يقع داخل معامل `OP_PUSH_U8` وليس بداية تعليمة صالحة، فيمنع تهريب `OP_HOST_EMIT`.
 
-### 2. حلقة `run_sandbox` بالذاكرة الخطية وصلاحية `CAP_EMIT` وحساب `ip.checked_add(2)`
+### 2. حلقة `run_sandbox` المقيَّدة بنوع `&VerifiedProgram<'_>` والمحلّل الموحَّد
 
-تطبّق هذه الحلقة ست تعليمات كاملة فوق مكدس وذاكرة خطية ومخزن مخرجات محدود السقف بدون أي تخصيص على الكومة.
-تخصم وحدة وقود قبل كل خطوة وتفحص صلاحية `CAP_EMIT` قبل إرسال أي مخرج إلى المضيف.
-وفي تعليمة القفز الشرطي `OP_JNZ` تُستخدم `ip.checked_add(2)` عند عدم القفز لضمان انعدام الالتفاف أو الانهيار:
+لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل بايت كود لم يمرّ بالمدقّق السكوني، وتعيد استخدام `decode` نفسها أثناء التنفيذ:
 
 ```rust
 #![forbid(unsafe_code)]
-const CAP_EMIT: u32 = 1 << 0;
-const OP_HALT: u8 = 0;
-const OP_PUSH_U8: u8 = 1;
-const OP_STORE: u8 = 7;
-const OP_LOAD: u8 = 8;
-const OP_HOST_EMIT: u8 = 9;
-const OP_JNZ: u8 = 11;
-enum E { Fuel, Ov, Uf, Mem, Full, Cap, BadOp, NoHalt }
-fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 2], usize), E> {
-    let (mut st, mut m, mut out, mut sp, mut ol, mut ip) = ([0; 4], [0; 4], [0; 2], 0, 0, 0);
-    while let Some(&op) = code.get(ip) {
+#[derive(Debug, PartialEq, Eq)]
+enum E { Fuel, Ov, Uf, Cap, BadOp, BadJump, NoHalt }
+enum Ins { Halt, Push(u8), Emit, Jnz(u8) }
+fn decode(c: &[u8], ip: usize) -> Result<(Ins, usize), E> {
+    let arg = || ip.checked_add(1).and_then(|i| c.get(i).copied()).ok_or(E::BadOp);
+    match *c.get(ip).ok_or(E::BadOp)? {
+        0 => Ok((Ins::Halt, ip + 1)),
+        1 => Ok((Ins::Push(arg()?), ip + 2)),
+        9 => Ok((Ins::Emit, ip + 1)),
+        11 => Ok((Ins::Jnz(arg()?), ip + 2)),
+        _ => Err(E::BadOp),
+    }
+}
+struct VerifiedProgram<'a>(&'a [u8]);
+fn verify(c: &[u8]) -> Result<VerifiedProgram<'_>, E> {
+    let (mut valid, mut targets, mut ip) = (0u128, 0u128, 0usize);
+    while ip < c.len() && ip < 128 {
+        valid |= 1u128 << ip;
+        let (ins, next) = decode(c, ip)?;
+        if let Ins::Jnz(t) = ins { targets |= 1u128.checked_shl(u32::from(t)).ok_or(E::BadJump)?; }
+        ip = next;
+    }
+    ((targets & !valid) == 0).then_some(VerifiedProgram(c)).ok_or(E::BadJump)
+}
+fn run_sandbox(prog: &VerifiedProgram<'_>, mut fuel: u32, caps: u32) -> Result<(i64, usize), E> {
+    let (mut st, mut out, mut ip) = (Vec::with_capacity(4), 0usize, 0usize);
+    while ip < prog.0.len() {
         fuel = fuel.checked_sub(1).ok_or(E::Fuel)?;
-        let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(E::BadOp);
-        let pop = |s: &mut usize| -> Result<i64, E> {
-            *s = s.checked_sub(1).ok_or(E::Uf)?;
-            st.get(*s).copied().ok_or(E::Uf)
-        };
-        match op {
-            OP_HALT => return Ok((pop(&mut sp)?, out, ol)),
-            OP_PUSH_U8 | OP_LOAD => {
-                let a = arg()?;
-                let v = if op == OP_PUSH_U8 { a.into() } else { *m.get(a as usize).ok_or(E::Mem)? };
-                *st.get_mut(sp).ok_or(E::Ov)? = v;
-                (sp, ip) = (sp + 1, ip.checked_add(2).ok_or(E::BadOp)?);
-            }
-            OP_STORE => {
-                *m.get_mut(usize::from(arg()?)).ok_or(E::Mem)? = pop(&mut sp)?;
-                ip = ip.checked_add(2).ok_or(E::BadOp)?;
-            }
-            OP_HOST_EMIT => {
-                (caps & CAP_EMIT != 0).then_some(()).ok_or(E::Cap)?;
-                *out.get_mut(ol).ok_or(E::Full)? = pop(&mut sp)?;
-                (ol, ip) = (ol + 1, ip.checked_add(1).ok_or(E::BadOp)?);
-            }
-            OP_JNZ => ip = match (arg()?, pop(&mut sp)?) {
-                (_, 0) => ip.checked_add(2).ok_or(E::BadOp)?,
-                (t, _) => t.into(),
-            },
-            _ => return Err(E::BadOp),
+        let (ins, next) = decode(prog.0, ip)?;
+        ip = next;
+        match ins {
+            Ins::Halt => return st.pop().map(|v| (v, out)).ok_or(E::Uf),
+            Ins::Push(_) if st.len() >= 4 => return Err(E::Ov),
+            Ins::Push(v) => st.push(v.into()),
+            Ins::Emit if caps & 1 == 0 => return Err(E::Cap),
+            Ins::Emit => out += st.pop().map(|_| 1).ok_or(E::Uf)?,
+            Ins::Jnz(t) => if st.pop().ok_or(E::Uf)? != 0 { ip = usize::from(t); },
         }
     }
     Err(E::NoHalt)
 }
-assert!(matches!(run_sandbox(&[1, 42, 7, 0, 8, 0, 9, 8, 0, 0], 50, 1), Ok((42, [42, 0], 1))));
+assert_eq!(run_sandbox(&verify(&[1, 42, 1, 7, 9, 0]).unwrap(), 50, 1), Ok((42, 1)));
+assert!(matches!(verify(&[1, 1, 11, 5, 1, 9, 0]), Err(E::BadJump)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تخصم الحلقة وحدة وقود عبر `fuel.checked_sub(1)` قبل كل تعليمة وتستخدم مصفوفات ثابتة على المكدس (`st` و `m` و `out`) بلا أي تخصيص كومة.
-2. تفحص تعليمات الذاكرة والمكدس والمخرجات جميع الفهارس بـ `get`/`get_mut`، وتتحقّق `OP_HOST_EMIT` من وجود صلاحية `CAP_EMIT` في قناع `caps`.
-3. تتقدّم `OP_JNZ` عند عدم القفز عبر `ip.checked_add(2)` لمنع أي التفاف، وتُعيد `Err(E::NoHalt)` إذا انتهى البايت كود دون تعليمة `OP_HALT`.
+1. يستحيل استدعاء `run_sandbox` بشريحة `&[u8]` غير مدقَّقة؛ يجب بناء `VerifiedProgram::verify(...)` أولًا فتتحقّق من كل أهداف القفز قبل تنفيذ أول تعليمة.
+2. يعيد كل من `verify` و `run_sandbox` استخدام الدالة الواحدة `decode` نفسها، فتتطابق حدود التعليمات وإزاحة `next` بين التحقق والتنفيذ تطابقًا تامًا.
+3. يُثبت السطر الأخير رفض محاولة القفز (`Jnz 5`) إلى بايت `9` (`OP_HOST_EMIT`) المخفي داخل معامل تعليمة `Push` عند الفهرس `4` بخطأ `Err(E::BadJump)`.
 
 ### 3. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
 

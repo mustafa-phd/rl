@@ -13,8 +13,8 @@ use level_09_crypto_pqc::binary_vm::{
     VerifiedProgram, VmError, parse_elf64_header, parse_elf64_program_headers_into,
 };
 use level_09_crypto_pqc::framing::{
-    FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_varint,
-    encode_frame, encode_quic_varint,
+    FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_frame_type,
+    decode_quic_varint, encode_frame, encode_quic_varint,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use std::fmt::Write as _;
@@ -66,13 +66,15 @@ fn assert_quic_varint_zero_allocs() {
 
     let (oob_res, oob_delta) = measure_allocs(|| encode_quic_varint(QUIC_VARINT_MAX + 1));
     assert_eq!(oob_res, Err(QuicVarintError::ValueOutOfRange));
-    assert_eq!(
-        oob_delta,
-        AllocDelta {
-            allocs: 0,
-            reallocs: 0
-        }
-    );
+    assert_eq!(oob_delta, AllocDelta::ZERO);
+
+    let (non_min_res, non_min_delta) = measure_allocs(|| decode_quic_varint(&[0x40, 0x25]));
+    assert_eq!(non_min_res, Ok((37, &[][..])));
+    assert_eq!(non_min_delta, AllocDelta::ZERO);
+
+    let (ft_reject, ft_reject_delta) = measure_allocs(|| decode_quic_frame_type(&[0x40, 0x25]));
+    assert_eq!(ft_reject, Err(QuicVarintError::NonCanonical));
+    assert_eq!(ft_reject_delta, AllocDelta::ZERO);
 }
 
 fn assert_frame_decoder_zero_allocs() {

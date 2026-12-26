@@ -180,7 +180,7 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 | الغرض الأمني | المعيار الحديث | حزمة Rust الموصى بها |
 | --- | --- | --- |
 | التشفير المصادَق (**AEAD**) | **AES-256-GCM** / **ChaCha20-Poly1305** / **XChaCha20-Poly1305** | `aes-gcm` / `chacha20poly1305` / `ring` |
-| التجزئة واشتقاق المفاتيح | **SHA-256** / **BLAKE3** / **HKDF** | `sha2` / `blake3` / `hmac` + `Zeroizing` |
+| التجزئة واشتقاق المفاتيح | **SHA-256** / **BLAKE3** / **HKDF** | `sha2` / `blake3` / `hkdf` (0.13) + `Zeroizing` |
 | اشتقاق مفاتيح كلمات المرور | **Argon2id** | `argon2` |
 | التوقيع الرقمي وتبادل المفاتيح | **Ed25519** / **X25519** | `ed25519-dalek` / `x25519-dalek` / `ring` |
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
@@ -289,27 +289,27 @@ assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2
 **التشبيه:** دالة اشتقاق المفاتيح **`HKDF` (`HMAC-based Key Derivation Function`)** تعمل كـ **مصفاة ثم خط تعبئة بملصقات منفصلة**: مرحلة **`Extract`** تركّز **مادة المفتاح الأولية (`IKM`)** مع ملح (`salt`) في **مفتاح شبه عشوائي منتظم (`PRK`)**، ثم تنتج **`Expand`** مفاتيح مستقلة لكل اتجاه عبر وسم نطاق صريح (`info`)؛ ويتوقف التشبيه مع كلمات المرور البشرية الضعيفة، فهناك نستخدم `Argon2id` لا `HKDF`.
 
 ```rust
-// [خارجي: يتطلب حزم hmac (0.13) و sha2 (0.11) و zeroize (1.9)]
-use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+// [خارجي: يتطلب حزم hkdf (0.13) و sha2 (0.11) و zeroize (1.9)]
+use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
 fn main() -> Result<(), &'static str> {
-    let prk = [0x11u8; 32];
-    let mut okm = Zeroizing::new([0u8; 32]);
-    let mut mac = Hmac::<Sha256>::new_from_slice(&prk).map_err(|_| "hmac")?;
-    mac.update(b"myproto-v1/c2s-aead-key");
-    mac.update(&[0x01u8]); // T(1) وفق RFC 5869 لكتلة بطول 32 بايت
-    FixedOutput::finalize_into(mac, (&mut *okm).into());
-    println!("derived_key_len={}", okm.len());
+    let salt = b"myproto-v1-handshake-salt";
+    let ikm = [0x11u8; 32]; // في الإنتاج: سرّ X25519 أو مُجمِّع هجين داخل Zeroizing
+    let hk = Hkdf::<Sha256>::new(Some(salt), &ikm); // مرحلة Extract (RFC 5869)
+    let mut c2s_key = Zeroizing::new([0u8; 32]);
+    hk.expand(b"myproto-v1/c2s-aead-key", &mut *c2s_key)
+        .map_err(|_| "hkdf expand")?;
+    println!("derived_key_len={}", c2s_key.len());
     // derived_key_len=32
     Ok(())
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. نستخدم `Hmac<Sha256>` مع `Zeroizing<[u8; 32]>` بدل `hkdf 0.12` لأن `hkdf 0.12` لا تصفّر `PRK` عند `Drop` وغير متوافقة مع `digest 0.11`.
-2. نمرّر وسم فصل النطاق (`info` مثل `b"myproto-v1/c2s-aead-key"`) متبوعًا بعدّاد الكتلة `0x01` لإنتاج مفتاح مستقل لكل اتجاه.
+1. نعتمد حزمة **`hkdf 0.13`** المتوافقة مباشرةً مع `sha2 0.11` و `hmac 0.13` (بميزة `zeroize`) بدل إعادة كتابة حلقة `RFC 5869` يدويًا؛ فـ `Hkdf::<Sha256>::new` تنفّذ مرحلة `Extract` آليًا.
+2. تستقبل `hk.expand` وسم فصل النطاق (`info` مثل `b"myproto-v1/c2s-aead-key"`) وتكتب المفتاح المشتق داخل `Zeroizing<[u8; 32]>` لضمان تصفيره حتميًا عند الخروج من النطاق (وراجع [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs) لاستخلاص الشرائح المتعددة عبر `HkdfExtract` و `expand_multi_info`).
 3. لتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل مفاتيح الهوية (`Ed25519`) عن مفاتيح الجلسة العابرة (`X25519`) ودوّر مفتاح الحركة قبل $2^{23}$ حزمة في `QUIC` أو $2^{24.5}$ سجلًا في `TLS 1.3`.
 
 ---

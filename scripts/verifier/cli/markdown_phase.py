@@ -40,6 +40,7 @@ from verifier.markdown_checks import (
     verify_core_snippet_line_cap,
     verify_course_exclusions,
     verify_curriculum_pedagogy,
+    verify_deny_toml_blocks,
     verify_excluded_platform_domains,
     verify_external_snippet_hygiene,
     verify_heading_table_spacing,
@@ -56,12 +57,14 @@ from verifier.markdown_checks import (
     verify_level07_regression_guards,
     verify_level09_crate_symbol_parity,
     verify_level09_pedagogy_and_parity_guards,
+    verify_level09_quic_varint_and_vm_guards,
     verify_level09_structure_and_anti_stub_guardrails,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
     verify_list_block_limits,
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
+    verify_no_rustc_ubsan_recommendation,
     verify_opening_walkthrough_symbol_parity,
     verify_pedagogical_ordering,
     verify_per_section_four_step_flow,
@@ -110,6 +113,8 @@ def _run_common_markdown_checks(
     verify_cve_factual_guardrails(md_file, text, repo_root, errors)
     verify_standalone_framing(md_file, text, repo_root, errors)
     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
+    verify_no_rustc_ubsan_recommendation(md_file, text, repo_root, errors)
+    verify_deny_toml_blocks(md_file, text, repo_root, errors)
     verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
     verify_heading_table_spacing(md_file, text, repo_root, errors)
     verify_root_manifest_paths(md_file, text, repo_root, errors)
@@ -191,6 +196,7 @@ def _run_lesson_or_readme_checks(
         )
         verify_level09_structure_and_anti_stub_guardrails(md_file, text, repo_root, errors)
         verify_level09_pedagogy_and_parity_guards(md_file, text, repo_root, errors)
+        verify_level09_quic_varint_and_vm_guards(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
