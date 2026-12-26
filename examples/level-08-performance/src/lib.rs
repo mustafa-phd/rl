@@ -1,19 +1,16 @@
-//! أمثلة واختبارات عملية للمستوى 8: هندسة الأداء، محلية الكاش (`AoS` مقابل `SoA`)،
-//! المسارات الساخنة الصفرية التخصيص، المعالجة المتجهية (`Auto-Vectorization` و `wide::f32x8` و `std::arch`)،
-//! وماسحات الأقنعة البتّية بنمط SWAR و AVX2 بكتل 64 بايت: `scanner` (`scan_simd`)، ومقطّع النصوص `gigatoken`، ومحلّل `simdxml` بالشريط المسطّح، ومُحقِّق `UTF-8` المتجهي `utf8`.
+//! أمثلة واختبارات عملية للمستوى 8: محلية الكاش (`AoS`/`SoA`)، المسارات الصفرية التخصيص (`BumpArena`)،
+//! المعالجة المتجهية (`wide::f32x8` و`std::arch`)، وماسحات SWAR/AVX2 (`scanner`، `gigatoken`، `simdxml`، `utf8`).
 
+pub mod arena;
 pub mod gigatoken;
 pub mod scanner;
 pub(crate) mod simd_ops;
 pub mod simdxml;
 pub mod utf8;
+pub use arena::BumpArena;
 
-/// مدخل شريط مسطّح خالٍ من مدد الصلاحية (`Lifetime-Free Span Entry`) يختزن النوع والإزاحة والطول
-/// لإعادة استخدام نفس المتجه عبر مدخلات قصيرة العمر بصفر تخصيصات ودون فخّ ثبات التباين (`&mut Vec<Token<'a>>`).
-///
-/// حجمه 24 بايت على معماريات 64-بت عندما يكون `K` تعدادًا ببايت واحد، ولا يفرض حدّ 4 GiB لأنه يستخدم `usize`.
-/// حقلا `pos` و `len` خاصّان لمنع تزوير الإزاحات خارجيًا، بينما توفّر [`Self::checked_slice_with_offset`]
-/// قصًّا محميًا ضد الفيضان وتجاوز الحدود يعيد `Option`.
+/// مدخل شريط مسطّح خالٍ من مدد الصلاحية (`Lifetime-Free Span Entry`) لإعادة استخدام المتجه بصفر تخصيصات.
+/// حجمه 24 بايت على 64-بت؛ حقلا `pos` و`len` خاصّان وتوفّر [`Self::checked_slice_with_offset`] قصًّا محميًا.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpanEntry<K> {
     pub kind: K,
