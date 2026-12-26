@@ -111,7 +111,8 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
         1_700_000_100,
         0,
         3_600,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &policy),
@@ -138,7 +139,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_iss, &policy),
         Err(OidcError::Jwt(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.into(),
+            expected: policy.expected_iss().into(),
             actual: "https://evil.example.test".into(),
         }))
     );
@@ -148,22 +149,33 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_aud, &policy),
         Err(OidcError::Jwt(JwtError::InvalidAudience {
-            expected: policy.expected_aud.into(),
+            expected: policy.expected_aud().into(),
             actual: "other-client".into(),
         }))
     );
 
+    let policy_at = |now_unix: u64, leeway_secs: u64| {
+        OidcValidationPolicy::strict(
+            policy.expected_state(),
+            policy.expected_nonce(),
+            policy.expected_iss(),
+            policy.expected_aud(),
+            now_unix,
+            leeway_secs,
+            policy.max_ttl_secs(),
+        )
+        .unwrap()
+    };
+
     // مقبول قبل الحد الدقيق بثانية واحدة (now_unix == exp + leeway_secs - 1)
-    let mut before_exp_policy = policy;
-    before_exp_policy.now_unix = claims.exp + before_exp_policy.leeway_secs - 1;
+    let before_exp_policy = policy_at(claims.exp + policy.leeway_secs() - 1, policy.leeway_secs());
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &before_exp_policy),
         Ok(())
     );
 
     // منتهي الصلاحية عند الحد الدقيق (now_unix == exp + leeway_secs) وفق RFC 7519 §4.1.4
-    let mut exact_exp_policy = policy;
-    exact_exp_policy.now_unix = claims.exp + exact_exp_policy.leeway_secs;
+    let exact_exp_policy = policy_at(claims.exp + policy.leeway_secs(), policy.leeway_secs());
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &exact_exp_policy),
         Err(OidcError::Jwt(JwtError::TokenExpired {
@@ -173,24 +185,21 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     );
 
     // التحقق من الحد الدقيق مع هامش سماح غير صفري (leeway_secs = 5)
-    let mut leeway_policy = policy;
-    leeway_policy.leeway_secs = 5;
-    leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs - 1;
+    let leeway_before_exp = policy_at(claims.exp + 5 - 1, 5);
     assert_eq!(
-        validate_oidc_claims("state-abc-789", &claims, &leeway_policy),
+        validate_oidc_claims("state-abc-789", &claims, &leeway_before_exp),
         Ok(())
     );
-    leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs;
+    let leeway_at_exp = policy_at(claims.exp + 5, 5);
     assert_eq!(
-        validate_oidc_claims("state-abc-789", &claims, &leeway_policy),
+        validate_oidc_claims("state-abc-789", &claims, &leeway_at_exp),
         Err(OidcError::Jwt(JwtError::TokenExpired {
             exp: 1_700_000_600,
             now: 1_700_000_605,
         }))
     );
 
-    let mut expired_policy = policy;
-    expired_policy.now_unix = 1_700_000_601;
+    let expired_policy = policy_at(1_700_000_601, policy.leeway_secs());
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &expired_policy),
         Err(OidcError::Jwt(JwtError::TokenExpired {
@@ -199,8 +208,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
         }))
     );
 
-    let mut early_policy = policy;
-    early_policy.now_unix = 1_700_000_005;
+    let early_policy = policy_at(1_700_000_005, policy.leeway_secs());
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &early_policy),
         Err(OidcError::Jwt(JwtError::TokenNotYetValid {
@@ -1178,7 +1186,8 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
         1_700_000_100,
         0,
         3_600,
-    );
+    )
+    .unwrap();
     assert_eq!(
         validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
         Ok(())
@@ -1443,15 +1452,16 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
         now,
         5,
         900,
-    );
+    )
+    .unwrap();
     let mut oidc_claims = OidcIdClaims {
         sub: "user-iat".to_string(),
         iss: "https://idp.example.test".to_string(),
         aud: Audience::Single("client-web".to_string()),
         azp: None,
         nonce: "nonce-iat".to_string(),
-        iat: now + oidc_policy.leeway_secs,
-        exp: now + oidc_policy.leeway_secs + 60,
+        iat: now + oidc_policy.leeway_secs(),
+        exp: now + oidc_policy.leeway_secs() + 60,
         nbf: None,
     };
     assert_eq!(
@@ -1459,22 +1469,27 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
         Ok(())
     );
 
-    oidc_claims.iat = now + oidc_policy.leeway_secs + 1;
+    oidc_claims.iat = now + oidc_policy.leeway_secs() + 1;
     oidc_claims.exp = oidc_claims.iat + 60;
     assert_eq!(
         validate_oidc_claims("state-iat", &oidc_claims, &oidc_policy),
         Err(OidcError::Jwt(JwtError::InvalidIssuedAt {
-            iat: now + oidc_policy.leeway_secs + 1,
+            iat: now + oidc_policy.leeway_secs() + 1,
             exp: oidc_claims.exp,
             now,
         }))
     );
 
-    let max_oidc_policy = OidcValidationPolicy {
-        now_unix: u64::MAX - 5,
-        leeway_secs: 10,
-        ..oidc_policy
-    };
+    let max_oidc_policy = OidcValidationPolicy::strict(
+        oidc_policy.expected_state(),
+        oidc_policy.expected_nonce(),
+        oidc_policy.expected_iss(),
+        oidc_policy.expected_aud(),
+        u64::MAX - 5,
+        10,
+        oidc_policy.max_ttl_secs(),
+    )
+    .unwrap();
     let max_oidc_claims = OidcIdClaims {
         iat: u64::MAX - 1,
         exp: u64::MAX,
@@ -1507,11 +1522,16 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
     .is_err());
 
     // رفض النوافذ المقلوبة أو الفارغة عبر validate_oidc_claims
-    let leeway_policy = OidcValidationPolicy {
-        leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-        max_ttl_secs: 3_600,
-        ..oidc_policy
-    };
+    let leeway_policy = OidcValidationPolicy::strict(
+        oidc_policy.expected_state(),
+        oidc_policy.expected_nonce(),
+        oidc_policy.expected_iss(),
+        oidc_policy.expected_aud(),
+        oidc_policy.now_unix(),
+        DEFAULT_JWT_MAX_LEEWAY_SECS,
+        3_600,
+    )
+    .unwrap();
     let inverted_oidc_claims = OidcIdClaims {
         iat: now - 100,
         exp: now - 20,
@@ -1525,6 +1545,64 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
             exp: now - 20,
         }))
     );
+}
+
+#[test]
+fn oidc_validation_policy_rejects_empty_fields_zero_ttl_and_excessive_leeway() {
+    let now = 1_700_000_100;
+    assert_eq!(
+        OidcValidationPolicy::strict("", "nonce", "https://idp.test", "client", now, 5, 900),
+        Err(OidcError::EmptyState)
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict("   ", "nonce", "https://idp.test", "client", now, 5, 900),
+        Err(OidcError::EmptyState)
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict("state", "", "https://idp.test", "client", now, 5, 900),
+        Err(OidcError::EmptyNonce)
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict("state", "nonce", "", "client", now, 5, 900),
+        Err(OidcError::EmptyIssuer)
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict("state", "nonce", "https://idp.test", "", now, 5, 900),
+        Err(OidcError::EmptyAudience)
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict(
+            "state",
+            "nonce",
+            "https://idp.test",
+            "client",
+            now,
+            DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            900
+        ),
+        Err(OidcError::ExcessiveLeeway {
+            leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        })
+    );
+    assert_eq!(
+        OidcValidationPolicy::strict("state", "nonce", "https://idp.test", "client", now, 5, 0),
+        Err(OidcError::ZeroMaxTtl)
+    );
+
+    let valid =
+        OidcValidationPolicy::strict("state", "nonce", "https://idp.test", "client", now, 5, 900)
+            .unwrap();
+    assert_eq!(
+        valid.with_expected_azp(""),
+        Err(OidcError::EmptyAuthorizedParty)
+    );
+    assert_eq!(
+        valid.with_expected_azp("   "),
+        Err(OidcError::EmptyAuthorizedParty)
+    );
+    let with_azp = valid.with_expected_azp("azp-client").unwrap();
+    assert_eq!(with_azp.expected_azp(), Some("azp-client"));
 }
 
 #[tokio::test]

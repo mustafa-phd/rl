@@ -198,7 +198,8 @@ pub(crate) fn assert_oidc_invalid_azp_zero_allocs() {
         1_700_000_100,
         0,
         3_600,
-    );
+    )
+    .unwrap();
 
     let multi_res = assert_zero_allocs(
         &ALLOC,

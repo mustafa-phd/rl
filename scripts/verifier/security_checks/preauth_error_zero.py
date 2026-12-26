@@ -23,8 +23,8 @@ from .auth_extractor_encapsulation import (
     _POST_AUTH_STORAGE_ERROR_ENUMS, _PREAUTH_ERROR_ENUM_SUFFIXES, _PREAUTH_GENERIC_HEAP_TYPES,
     _PREAUTH_HEAP_PAYLOAD_TYPES, _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES,
     _SECURITY_POLICY_STRUCT_CRATE_PREFIXES, _SECURITY_POLICY_STRUCT_SUFFIXES,
-    _STRUCT_PUB_FIELD_RE, _match_generic_arg, verify_app_state_and_order_by_guardrails,
-    verify_auth_extractor_encapsulation_guardrails,
+    _STARTER_POLICY_STRUCT_ALLOWLIST, _STRUCT_PUB_FIELD_RE, _match_generic_arg,
+    verify_app_state_and_order_by_guardrails, verify_auth_extractor_encapsulation_guardrails,
     verify_no_self_attesting_provenance_structs,
     verify_primitive_security_policy_enums_and_issuer_guardrails,
     verify_session_auth_security_drift_guardrails,
@@ -183,12 +183,20 @@ def verify_policy_struct_encapsulation_guardrails(
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject `pub` fields on security `*Policy` and `*Limits` structs in security/primitive crates,
-    and enforce `ex-guard-audit`'s `primitive_policy_enums` AST rules.
+    """Reject `pub` fields on security `*Policy`, `*Limits`, and `*Handle` structs across all
+    `examples/*/src/` and `exercises/*/src/` crates, and enforce `ex-guard-audit`'s
+    `primitive_policy_enums` AST rules.
 
-    Ignores `#[cfg(test)]` structs and non-policy data structs (e.g. `JwtTemporalClaims`, `GraphQlStats`).
+    Ignores `#[cfg(test)]` structs, test/drill files, non-policy data structs (e.g.
+    `JwtTemporalClaims`, `GraphQlStats`), and narrowly allowlisted unsolved exercise starter stubs.
     """
     if not rel_posix.startswith(_SECURITY_POLICY_STRUCT_CRATE_PREFIXES):
+        return
+    parts = pathlib.PurePosixPath(rel_posix).parts
+    if "src" not in parts or "tests" in parts or "drills" in parts:
+        return
+    fname = parts[-1]
+    if fname == "tests.rs" or fname.endswith("_tests.rs") or fname.startswith("tests_"):
         return
     for finding in audit_ast_checks_via_audit(
         filtered_raw, ["primitive_policy_enums"], skip_cfg_test=True
@@ -212,6 +220,7 @@ def verify_policy_struct_encapsulation_guardrails(
         if not st.in_cfg_test
         and not st.in_fn_body
         and st.name.endswith(_SECURITY_POLICY_STRUCT_SUFFIXES)
+        and (rel_posix, st.name) not in _STARTER_POLICY_STRUCT_ALLOWLIST
     ]
     if not candidates:
         return
@@ -233,9 +242,9 @@ def verify_policy_struct_encapsulation_guardrails(
         if m is not None:
             line_no = filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
             errors.append(
-                f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security policy/limits "
-                f"struct `{st.name}` exposes `pub` field(s); make fields private and validate "
-                "bounds in a constructor"
+                f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security "
+                f"policy/limits/handle struct `{st.name}` exposes `pub` field(s); make fields "
+                "private and validate bounds in a constructor"
             )
 
 

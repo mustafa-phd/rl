@@ -379,6 +379,35 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 - **`Access Token` (للتفويض فقط):** يُرسل إلى الخوادم والموارد (`Resource Servers`) بنطاقات (`scopes`) ضيقة وعمر قصير (5–15 دقيقة).
 - **حماية رابط العودة (`/callback`):** احفظ قيمة **`state`** عشوائية في كعكة `HttpOnly; SameSite=Lax` لمنع **تزوير الطلبات عبر المواقع عند الدخول (`Login CSRF` — Cross-Site Request Forgery)**، وضمّن **`nonce`** (قيمة عشوائية لمرة واحدة) داخل `ID Token` لمنع إعادة تشغيله (**Replay**).
 
+### تغليف سياسة التحقق (`OidcValidationPolicy::strict`)
+
+**المشكلة في جملة:** كشف حقول `OidcValidationPolicy` كحقول عامة (`pub`) يسمح للمستدعي بتجاوز `strict()` وتمرير `state` أو `iss` فارغين أو هامش ساعة مفرط عبر قالب الهيكل المباشر.
+
+**التشبيه:** سياسة `OIDC` المغلَّفة تشبه **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات** بعد التأكد من امتلاء كل خانة إلزامية وضبط مدة الصلاحية؛ ويتوقف التشبيه عند التحقق التشفيري لأن السياسة تضبط الثوابت المتوقّعة فقط بينما يتحقق التوقيع من أصالة الرمز.
+
+```rust
+mod oidc {
+    pub struct OidcValidationPolicy<'a> { iss: &'a str, leeway: u64, ttl: u64 }
+    impl<'a> OidcValidationPolicy<'a> {
+        pub fn strict(iss: &'a str, leeway: u64, ttl: u64) -> Result<Self, &'static str> {
+            match (iss.trim().is_empty(), leeway > 30, ttl == 0) {
+                (true, _, _) => Err("empty issuer"),
+                (_, true, _) | (_, _, true) => Err("invalid time bounds"),
+                _ => Ok(Self { iss, leeway, ttl }),
+            }
+        }
+        pub const fn summary(&self) -> (&'a str, u64, u64) { (self.iss, self.leeway, self.ttl) }
+    }
+}
+assert!(oidc::OidcValidationPolicy::strict("", 5, 900).is_err());
+assert_eq!(oidc::OidcValidationPolicy::strict("https://idp.test", 5, 900).unwrap().summary().1, 5);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تُبقي وحدة `mod oidc_policy` جميع حقول `OidcValidationPolicy` خاصة فتمنع تزوير سياسة فارغة أو تعديل حقولها مباشرةً (`E0451`).
+2. يتحقق الباني `strict` من عدم فراغ `state` و `iss` (و `nonce` و `aud` في التنفيذ الكامل) ومن سقف `leeway_secs <= 30` ومن كون `max_ttl_secs > 0`.
+3. راجع التنفيذ المرجعي الكامل بجميع الحقول الثمانية وأخطاء `OidcError` الصفرية التخصيص في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
+
 لكن ماذا لو لم يكن هناك متصفح أصلًا — كخادم يتحدث مع خادم آخر أو سكربت سطر أوامر؟ لنجمع الصورة الكاملة في مصفوفة اختيار واضحة.
 
 ---

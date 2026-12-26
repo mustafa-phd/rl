@@ -540,6 +540,38 @@ println!("budget ok");
 - **تأطير `gRPC-Web` وسياسة `CORS`:** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
 - **حدّ المصادقة وقت الترجمة في `ItemsServer` ومنع `BOLA`:** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات.
 
+### تغليف حدود فك ترميز `gRPC-Web` (`GrpcWebDecodeLimits`)
+
+**المشكلة في جملة:** ترك حقول `GrpcWebDecodeLimits` عامة (`pub`) يسمح بتجاوز التحقق وتمرير حدود صفرية أو `usize::MAX` عبر قالب الهيكل المباشر، مما يعرّض مفكّك الإطارات لاستنزاف الذاكرة (`OOM DoS`).
+
+**التشبيه:** الحقول الخاصة مع الباني المحقَّق تشبه **بوابة فحص أوزان الحقائب في المطار** التي ترفض أي حقيبة بوزن صفري أو لا نهائي قبل صعودها للحزام؛ ويتوقف التشبيه عند التعديلات اللاحقة لأن القيم في Rust تبقى ثابتة للقراءة فقط بعد اجتياز الباني.
+
+```rust
+mod grpc_limits {
+    pub struct GrpcWebDecodeLimits { max_frame: usize, max_frames: usize, max_total: usize }
+    impl GrpcWebDecodeLimits {
+        pub const fn new(f: usize, n: usize, t: usize) -> Result<Self, &'static str> {
+            if f == 0 || n == 0 || t == 0 { return Err("limits must be > 0"); }
+            if f > 64 << 20 || n > 100_000 || t > 256 << 20 { return Err("limit too large"); }
+            Ok(Self { max_frame: f, max_frames: n, max_total: t })
+        }
+        pub const fn max_frame_bytes(&self) -> usize { self.max_frame }
+        pub const fn max_frames(&self) -> usize { self.max_frames }
+        pub const fn max_total_bytes(&self) -> usize { self.max_total }
+    }
+}
+assert!(grpc_limits::GrpcWebDecodeLimits::new(0, 16, 1024).is_err());
+assert!(grpc_limits::GrpcWebDecodeLimits::new(usize::MAX, 16, 1024).is_err());
+let lim = grpc_limits::GrpcWebDecodeLimits::new(65_536, 64, 262_144).unwrap();
+println!("f={} n={} t={}", lim.max_frame_bytes(), lim.max_frames(), lim.max_total_bytes());
+// f=65536 n=64 t=262144
+```
+
+**ما يحدث خطوة خطوة:**
+1. تخفي وحدة `mod grpc_limits` الحقول الثلاثة خلف خصوصية الوحدة فلا يستطيع المستدعي بناء حدود مزوّرة بقالب هيكل مباشر (`E0451`).
+2. يرفض الباني `GrpcWebDecodeLimits::new` القيم الصفرية وأي سقف يتجاوز الحدود العليا مثل `usize::MAX` بخطأ مهيكل دون أي `panic!`.
+3. تُقرأ القيم المحقَّقة عبر دوال وصول `const fn` فقط؛ وراجع التنفيذ المرجعي الكامل مع `GrpcWebError` في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).
+
 ### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`
 
 حتى لا تتمكّن أي شيفرة خارجية من إنشاء `AuthenticatedUser` مزوَّر وتجاوز فحص الترويسة، نُبقي حقله خاصًا داخل وحدة `mod auth` فلا يُبنى إلا عبر `verify_bearer`، ثم نمرّره إلى `dispatch` قبل لمس `ItemsSvc`:

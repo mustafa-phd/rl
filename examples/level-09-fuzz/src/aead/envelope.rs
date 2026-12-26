@@ -3,7 +3,7 @@
 use super::scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch, FuzzKms};
 use crate::take_bounded_bytes;
 use arbitrary::{Arbitrary, Unstructured};
-use level_09_crypto_pqc::aead;
+use level_09_crypto_pqc::aead::{self, KekHandle};
 
 /// طفرة مهيكَلة لتمرين التشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
 /// وكسر جدار وسم GCM بطول 128 بت لاختبار الالتزام الكامل `key_commitment` (CMT-4 حقيقي
@@ -83,21 +83,21 @@ fn apply_envelope_mutation_and_assert(
             assert_auth_failed(&env, alt_record_id);
         }
         EnvelopeMutation::WrongSlotId => {
-            let wrong_kek = aead::KekHandle::new(env.slot_id.wrapping_add(1), env.key_version);
+            let kek = KekHandle::new(env.slot_id.wrapping_add(1).max(1), env.key_version).unwrap();
             assert_eq!(
-                aead::open_record(kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::open_record(kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
                 aead::EnvelopeError::SlotIdMismatch {
-                    kek_slot: env.slot_id.wrapping_add(1),
+                    kek_slot: kek.slot_id(),
                     envelope_slot: env.slot_id,
                 }
             );
         }
         EnvelopeMutation::WrongKeyVersion => {
-            let wrong_kek = aead::KekHandle::new(env.slot_id, env.key_version.wrapping_add(1));
+            let kek = KekHandle::new(env.slot_id, env.key_version.wrapping_add(1).max(1)).unwrap();
             assert_eq!(
-                aead::open_record(kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::open_record(kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
                 aead::EnvelopeError::KeyVersionMismatch {
-                    kek_version: env.key_version.wrapping_add(1),
+                    kek_version: kek.key_version(),
                     envelope_version: env.key_version,
                 }
             );
@@ -163,17 +163,17 @@ fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuz
         wrapped_dek: raw_wrapped_dek,
         ciphertext: raw_ct,
     };
-    let raw_kek = aead::KekHandle::new(kek_slot, kek_ver);
+    let raw_kek = aead::KekHandle::new(kek_slot.max(1), kek_ver.max(1)).unwrap();
     let max_pt = usize::from(raw_max_pt);
     let res = aead::open_record(kms, &raw_kek, raw_rec_id, &raw_env, max_pt);
-    let expected_err = if kek_slot != raw_slot {
+    let expected_err = if raw_kek.slot_id() != raw_slot {
         Some(aead::EnvelopeError::SlotIdMismatch {
-            kek_slot,
+            kek_slot: raw_kek.slot_id(),
             envelope_slot: raw_slot,
         })
-    } else if kek_ver != raw_ver {
+    } else if raw_kek.key_version() != raw_ver {
         Some(aead::EnvelopeError::KeyVersionMismatch {
-            kek_version: kek_ver,
+            kek_version: raw_kek.key_version(),
             envelope_version: raw_ver,
         })
     } else if raw_env.wrapped_dek.is_empty() {
@@ -226,7 +226,7 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
         return;
     };
 
-    let kek = aead::KekHandle::new(slot_id, key_version);
+    let kek = aead::KekHandle::new(slot_id.max(1), key_version.max(1)).unwrap();
     if mutation == EnvelopeMutation::KmsWrapFailure {
         let failing_kms = FuzzKms::new(master_secret, true, false);
         assert!(matches!(
@@ -239,8 +239,8 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
     let kms = FuzzKms::new(master_secret, false, false);
     let env = aead::seal_record(&kms, &kek, record_id, plaintext)
         .expect("valid seal_record must succeed");
-    assert_eq!(env.slot_id, slot_id);
-    assert_eq!(env.key_version, key_version);
+    assert_eq!(env.slot_id, kek.slot_id());
+    assert_eq!(env.key_version, kek.key_version());
     assert_eq!(env.ciphertext.len(), plaintext.len() + 16);
 
     // الفتح السليم يعيد النص الواضح مطابقًا تمامًا

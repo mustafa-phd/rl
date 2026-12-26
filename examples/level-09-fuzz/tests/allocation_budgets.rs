@@ -115,7 +115,7 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
 
 fn assert_fuzz_kms_zero_allocs() {
     let kms = FuzzKms::new([0x5Au8; 32], false, false);
-    let kek = KekHandle::new(7, 3);
+    let kek = KekHandle::new(7, 3).unwrap();
     let dek = SecretKey::new([0x33u8; 32]);
     let mut wrapped = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
 

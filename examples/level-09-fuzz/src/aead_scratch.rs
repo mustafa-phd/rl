@@ -84,8 +84,8 @@ impl FuzzKms {
     fn wrap_aad(kek: &aead::KekHandle) -> [u8; 24] {
         let mut aad = [0u8; 24];
         aad[..16].copy_from_slice(b"fuzz-kms-wrap-v2");
-        aad[16..20].copy_from_slice(&kek.slot_id.to_be_bytes());
-        aad[20..24].copy_from_slice(&kek.key_version.to_be_bytes());
+        aad[16..20].copy_from_slice(&kek.slot_id().to_be_bytes());
+        aad[20..24].copy_from_slice(&kek.key_version().to_be_bytes());
         aad
     }
 }
