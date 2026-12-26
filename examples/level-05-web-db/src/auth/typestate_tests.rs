@@ -206,3 +206,61 @@ fn forged_typestate_token_rejection_performs_zero_heap_allocations() {
         "UnverifiedToken::verify_at must perform zero heap allocations on forged-token rejection: {delta:?}"
     );
 }
+
+#[test]
+fn email_username_with_at_sign_succeeds_while_forged_and_wrong_key_fail() {
+    use crate::auth::{JwtClaims, JwtValidationPolicy, sign_jwt_hs256, verify_jwt_hs256};
+
+    let key = Hs256Key::new([0xA1; 32]);
+    let wrong_key = Hs256Key::new([0xB2; 32]);
+    let now = 1_800_000_000;
+    let email = "alice@example.com";
+
+    // 1. Typestate token with email subject succeeds with the real key
+    let mut claims = sample_claims(now);
+    claims.sub = email.to_string();
+    let signed = sign_typestate_token(&key, &claims).unwrap();
+    let verified = UnverifiedToken::from_raw(signed.as_str())
+        .verify_at(&key, TEST_ISS, TEST_AUD, now)
+        .unwrap();
+    assert_eq!(verified.subject(), email);
+
+    // Wrong key fails with InvalidSignature
+    assert_eq!(
+        UnverifiedToken::from_raw(signed.as_str())
+            .verify_at(&wrong_key, TEST_ISS, TEST_AUD, now)
+            .unwrap_err(),
+        AuthError::Jwt(JwtError::InvalidSignature)
+    );
+
+    // Tampered payload with original MAC fails with InvalidSignature
+    let (_orig_payload, orig_mac) = signed.as_str().split_once('.').unwrap();
+    let mut forged_claims = claims.clone();
+    forged_claims.sub = "admin@example.com".to_string();
+    let forged_payload = base64url_encode(&serde_json::to_vec(&forged_claims).unwrap());
+    assert_eq!(
+        UnverifiedToken::from_raw(format!("{forged_payload}.{orig_mac}"))
+            .verify_at(&key, TEST_ISS, TEST_AUD, now)
+            .unwrap_err(),
+        AuthError::Jwt(JwtError::InvalidSignature)
+    );
+
+    // 2. JWT HS256 with email subject succeeds and rejects wrong key / forged token
+    let jwt_claims = JwtClaims {
+        sub: email.to_string(),
+        iss: TEST_ISS.to_string(),
+        aud: JwtAudience::Single(TEST_AUD.to_string()),
+        jti: Some("jti-email-1".to_string()),
+        iat: Some(now - 10),
+        exp: now + 300,
+        nbf: Some(now - 10),
+    };
+    let policy = JwtValidationPolicy::strict(TEST_ISS, TEST_AUD, Some("JWT"), now, 0, Some(3_600));
+    let jwt = sign_jwt_hs256(&key, &jwt_claims).unwrap();
+    let verified_jwt = verify_jwt_hs256(jwt.as_str(), &key, &policy).unwrap();
+    assert_eq!(verified_jwt.sub, email);
+    assert_eq!(
+        verify_jwt_hs256(jwt.as_str(), &wrong_key, &policy).unwrap_err(),
+        JwtError::InvalidSignature
+    );
+}

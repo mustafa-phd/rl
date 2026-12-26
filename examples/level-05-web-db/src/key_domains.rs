@@ -7,4 +7,6 @@ ttl_store::define_key_domains! {
     pub(crate) IdempotencyKeyDomain => b"level05.rest.idempotency_key",
     /// نطاق معرّفات مفاتيح API (`key_id`) في `level-05-web-db::api_keys`.
     pub(crate) ApiKeyDomain => b"level05.api_keys.key_id",
+    /// نطاق معرّفات الجلسات الخادمية (`session_id`) في `level-05-web-db::sessions`.
+    pub(crate) SessionKeyDomain => b"level05.sessions.session_id",
 }

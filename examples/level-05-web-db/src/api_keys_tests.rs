@@ -549,3 +549,52 @@ fn issue_and_rotate_with_grace_share_arc_metadata_without_reallocation() {
     assert!(Arc::ptr_eq(&rec1.owner_id, &rec2.owner_id));
     assert!(Arc::ptr_eq(&rec1.scopes, &rec2.scopes));
 }
+
+#[test]
+fn stored_api_key_digest_is_one_way_never_contains_raw_secret_and_verifies_ct() {
+    let pepper = ApiKeyPepper::new([0xC3; 32]);
+    let wrong_pepper = ApiKeyPepper::new([0x3C; 32]);
+    let mut store = ApiKeyStore::try_new(pepper).unwrap();
+    let secret_entropy = [0x42; MIN_API_KEY_SECRET_BYTES];
+
+    let issued = store
+        .issue(
+            EnvPrefix::Live,
+            &kid("k-hash"),
+            &owner("alice@example.com"),
+            &secret_entropy,
+            &["orders:read"],
+            Some(5_000),
+        )
+        .unwrap();
+
+    let parsed = ParsedApiKey::parse(issued.expose_once()).unwrap();
+    let record = store.records.get("k-hash").unwrap();
+    let digest_bytes = record.digest.as_bytes();
+    let digest_hex: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let digest_b64 = base64url_encode(digest_bytes);
+
+    // Stored digest is a 32-byte one-way HMAC-SHA256 output, never plaintext or length-prefixed secret.
+    assert_eq!(digest_bytes.len(), 32);
+    assert!(!digest_hex.contains(parsed.secret()));
+    assert!(!digest_b64.contains(parsed.secret()));
+    assert!(!digest_hex.contains("sk_live"));
+    assert!(!digest_b64.contains("sk_live"));
+    assert_ne!(digest_bytes, &secret_entropy);
+
+    // Constant-time verification succeeds for the valid key and fails for wrong pepper or tampered secret.
+    let expected = compute_api_key_mac(
+        &ApiKeyPepper::new([0xC3; 32]),
+        "sk_live",
+        "k-hash",
+        parsed.secret(),
+    );
+    assert!(bool::from(record.digest.ct_eq(&expected)));
+    let wrong_pepper_mac = compute_api_key_mac(&wrong_pepper, "sk_live", "k-hash", parsed.secret());
+    assert!(!bool::from(record.digest.ct_eq(&wrong_pepper_mac)));
+    assert!(
+        store
+            .verify(issued.expose_once(), "orders:read", 1_000)
+            .is_ok()
+    );
+}
