@@ -194,9 +194,9 @@ impl Handshake {
                     return None;
                 }
                 Self::WaitingAck { tag, .. } => {
-                    let t = *tag ^ 0x0010;
+                    let out = *tag ^ 0x0010;
                     *self = Self::Closed;
-                    return Some(t);
+                    return Some(out);
                 }
                 Self::Closed => panic!("polled after completion"),
             }
@@ -207,7 +207,7 @@ let mut hs = Handshake::Init { nonce: 0x1234 };
 assert_eq!((hs.step(), hs.step()), (None, Some(0xB781)));
 ```
 
-**ما يحدث خطوة خطوة:**
+**شرح خطوةً بخطوة:**
 1. في الاستدعاء الأول لـ `step()` تنتقل الآلة من `Init` إلى `WaitingAck` مع `tag = 0x1234 ^ 0xA5A5`، ثم تضبط `arrived = true` وتعيد `None` للتوقف مؤقتًا.
 2. في الاستدعاء الثاني تعثر على `arrived == true` فتحسب `token = 0xB781` وتنتقل إلى `Closed`، وأي استدعاء ثالث يطلق `panic!` لحماية العقد.
 
@@ -282,31 +282,35 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 
-struct ThreadUnparker { thread: thread::Thread, ready: AtomicBool }
-impl Wake for ThreadUnparker {
-    fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+struct ParkWaker(thread::Thread, AtomicBool);
+impl Wake for ParkWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.ready.store(true, Ordering::Release);
-        self.thread.unpark();
+        self.1.store(true, Ordering::Release);
+        self.0.unpark();
     }
 }
 fn block_on_mini<F: Future>(fut: F) -> F::Output {
-    let u = Arc::new(ThreadUnparker { thread: thread::current(), ready: AtomicBool::new(false) });
-    let (waker, mut fut) = (Waker::from(Arc::clone(&u)), std::pin::pin!(fut));
+    let w = Arc::new(ParkWaker(thread::current(), AtomicBool::new(false)));
+    let (waker, mut fut) = (Waker::from(Arc::clone(&w)), std::pin::pin!(fut));
     let mut cx = Context::from_waker(&waker);
     loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(val) => return val,
-            Poll::Pending => while !u.ready.swap(false, Ordering::Acquire) { thread::park(); },
+        if let Poll::Ready(val) = fut.as_mut().poll(&mut cx) {
+            return val;
+        }
+        while !w.1.swap(false, Ordering::Acquire) {
+            thread::park();
         }
     }
 }
 assert_eq!(block_on_mini(std::future::ready(42)), 42);
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يثبّت `std::pin::pin!(fut)` المستقبل على المكدّس، ثم تدخل الحلقة في `fut.as_mut().poll(&mut cx)` وتعيد `val` فور وصول `Poll::Ready`.
-2. عند `Poll::Pending` تنام الحلقة عبر `thread::park()` داخل `while !u.ready.swap(false, Ordering::Acquire)` لتفادي اليقظة الزائفة وصفر دوران نشط.
+**شرح خطوةً بخطوة:**
+1. يثبّت `std::pin::pin!(fut)` المستقبل على المكدّس، ثم تستطلع الحلقة `fut.as_mut().poll(&mut cx)` وتعيد `val` فور وصول `Poll::Ready`.
+2. عند `Poll::Pending` تنام الحلقة عبر `thread::park()` داخل `while !w.1.swap(false, Ordering::Acquire)` لتفادي اليقظة الزائفة وبصفر دوران نشط.
 
 ### ج) مؤقّت قابل للإلغاء (`Drop` + `Condvar`) وحراسة `Waker::will_wake`
 

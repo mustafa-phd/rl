@@ -318,7 +318,7 @@ println!("ct_swap verified");
 | **`NX` / `DEP`** | **Stable** | `-C link-arg=-Wl,-z,noexecstack` | تنفيذ Shellcode على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** | `-C link-arg=-Wl,-z,relro,-z,now` | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
 | **Stack-Clash Probing** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |
-| **`Retpoline`** (`x86_64`) | **Nightly** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | تسميم `BTB` (`Spectre v2`) على المعالجات القديمة | ~5–15% |
+| **`Retpoline`** (`x86_64`) | **Nightly** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | إفساد مخزن أهداف التفرّع (`BTB` — `Spectre v2`) على المعالجات القديمة | ~5–15% |
 | **`Stack Canaries`** | **Nightly** | `-Z stack-protector=strong` (أو `all`) | فيضان المكدس الخطي قبل `ret` | ~0.5–1% (`strong`) |
 | **Forward-Edge `CFI`** | **Nightly** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | اختطاف `Vtable` والمؤشرات (`JOP`/`COP`) | ~1–3% |
 | **Kernel `KCFI`** | **Nightly** | `-Z sanitizer=kcfi -C panic=abort` + `-Z build-std` | اختطاف الاستدعاءات غير المباشرة بلا تحسين وقت الربط (`LTO`) | ~1–2% |

@@ -179,7 +179,7 @@ assert!(rx.recv().is_err());
 
 > هذا القسم يشرح أعماق نموذج الذاكرة العتادي وأدوات الاختبار؛ يمكنك تخطيه في المرور الأول والعودة إليه عند كتابة بدائيات تزامن مخصصة.
 
-### أ) لماذا لا يكفي `Release`/`Acquire` في اختبار Store Buffering (`SB`)؟
+### أ) لماذا لا يكفي `Release`/`Acquire` في اختبار مخزن الكتابات المؤقت (`Store Buffering` — `SB`)؟
 
 افترض `X = 0` و `Y = 0`، وكتب الخيط 1 `X = 1 (Release)` ثم قرأ `r1 = Y (Acquire)`، وكتب الخيط 2 `Y = 1 (Release)` ثم قرأ `r2 = X (Acquire)`. قد ينتهي الخيطان بقراءة `r1 == 0 && r2 == 0` حتى على معالجات `x86-64`! السبب أن `Release` لا يمنع انتقال قراءة *لاحقة* قبله، و `Acquire` لا يمنع انتقال كتابة *سابقة* بعده (بسبب مخزن الكتابات العتادي `Store Buffer`). وحده `Ordering::SeqCst` يفرض ترتيبًا كليًا يمنع `r1 == 0 && r2 == 0`.
 
@@ -209,7 +209,9 @@ fn run_relaxed_pub() {
         d.store(42, Ordering::Relaxed);
         r.store(true, Ordering::Relaxed); // ❌ لا ينشئ Happens-Before
     });
-    if ready.load(Ordering::Relaxed) { assert_eq!(data.load(Ordering::Relaxed), 42); }
+    if ready.load(Ordering::Relaxed) {
+        assert_eq!(data.load(Ordering::Relaxed), 42);
+    }
     producer.join().unwrap();
 }
 ```

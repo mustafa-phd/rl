@@ -297,13 +297,15 @@ println!("rate-limited HSM verified");
 
 لتسليم `Pkcs11Key` إلى إعدادات خادم `rustls`، نطبّق سمة `SigningKey` التي تعيد `Box<dyn Signer>` مملوكًا عند توافق خوارزمية التوقيع:
 
+أولًا، نعرّف مقبض المفتاح `Pkcs11Key` ونطبّق سمة `Signer` لتفويض التوقيع مباشرةً إلى جلسة `PKCS#11`:
+
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use std::sync::{Arc, Mutex};
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
-use rustls::sign::{Signer, SigningKey};
-use rustls::{SignatureAlgorithm, SignatureScheme};
+use rustls::sign::Signer;
+use rustls::SignatureScheme;
 
 #[derive(Debug)]
 struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
@@ -314,6 +316,28 @@ impl Signer for Pkcs11Key {
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
         s.sign(&mech, self.key, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
+    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يحتفظ `Pkcs11Key` بمقبض الكائن (`ObjectHandle`) وجلسة `PKCS#11` فقط دون أي بايتات سرّية في ذاكرة التطبيق.
+2. تقفل `sign` الجلسة وتمرّر الرسالة إلى الشريحة العتادية عبر `s.sign(&mech, self.key, msg)` باستخدام خوارزمية `Pure Ed25519`.
+3. نربط هذا الموقِّع في الخطوة التالية بسمة `SigningKey` ليختار منه خادم `rustls` خوارزمية المصافحة.
+
+ثانيًا، نطبّق سمة `SigningKey` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
+
+```rust
+// [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
+use std::sync::{Arc, Mutex};
+use cryptoki::{object::ObjectHandle, session::Session};
+use rustls::sign::{Signer, SigningKey};
+use rustls::{SignatureAlgorithm, SignatureScheme};
+
+#[derive(Debug)]
+struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
+impl Signer for Pkcs11Key {
+    fn sign(&self, _msg: &[u8]) -> Result<Vec<u8>, rustls::Error> { Ok(Vec::new()) }
     fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
 }
 
@@ -328,8 +352,9 @@ impl SigningKey for Pkcs11Key {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يطبّق `Pkcs11Key` سمة `Signer` بقفل جلسة `PKCS#11` وتمرير الرسالة إلى `s.sign(&mech, self.key, msg)` داخل الشريحة العتادية دون لمس أي بايتات سرّية في الذاكرة.
-2. تفحص `choose_scheme` ما إذا كانت قائمة الخوارزميات المعروضة (`offered`) تحتوي `SignatureScheme::ED25519`، وعند التطابق تُعيد `Box<dyn Signer>` يشترك في مقبض الجلسة عبر `Arc::clone`.
+1. تفحص `choose_scheme` وجود `SignatureScheme::ED25519` ضمن قائمة الخوارزميات المعروضة (`offered`) من العميل.
+2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يشترك في الجلسة عبر `Arc::clone(&self.session)` دون استنساخ أي مفتاح خاص.
+3. تُعلن `algorithm()` عن نوع الخوارزمية `ED25519` لخادم `rustls` أثناء تهيئة سلسلة الشهادات.
 
 ---
 

@@ -127,21 +127,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct TtasFlag(AtomicBool);
 struct FlagGuard<'a>(&'a AtomicBool);
 impl Drop for FlagGuard<'_> {
-    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
-}
-impl TtasFlag {
-    const fn new() -> Self { Self(AtomicBool::new(false)) }
-    fn lock(&self) -> FlagGuard<'_> {
-        loop {
-            let ok = self.0.compare_exchange_weak(
-                false, true, Ordering::Acquire, Ordering::Relaxed,
-            ).is_ok();
-            if ok { return FlagGuard(&self.0); }
-            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
-        }
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
-let flag = TtasFlag::new();
+impl TtasFlag {
+    fn lock(&self) -> FlagGuard<'_> {
+        while self.0.compare_exchange_weak(
+            false, true, Ordering::Acquire, Ordering::Relaxed,
+        ).is_err() {
+            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
+        }
+        FlagGuard(&self.0)
+    }
+}
+let flag = TtasFlag(AtomicBool::new(false));
 {
     let _g = flag.lock();
     assert!(flag.0.load(Ordering::Relaxed));
@@ -157,37 +157,33 @@ assert!(!flag.0.load(Ordering::Acquire));
 ثانيًا، نستخدم القفل نفسه عبر `thread::scope` لحماية تحديث مشترك بين أربعة خيوط دون أي سباق بيانات:
 
 ```rust
-use std::{sync::atomic::{AtomicBool, AtomicU64, Ordering}, thread};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
 
-struct TtasFlag(AtomicBool);
-struct FlagGuard<'a>(&'a AtomicBool);
-impl Drop for FlagGuard<'_> {
-    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
-}
-impl TtasFlag {
-    fn lock(&self) -> FlagGuard<'_> {
-        while self.0.compare_exchange_weak(
-            false, true, Ordering::Acquire, Ordering::Relaxed,
-        ).is_err() {
-            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
-        }
-        FlagGuard(&self.0)
+fn with_ttas_lock(flag: &AtomicBool, f: impl FnOnce()) {
+    while flag.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while flag.load(Ordering::Relaxed) { std::hint::spin_loop(); }
     }
+    f();
+    flag.store(false, Ordering::Release);
 }
-let (flag, total) = (TtasFlag(AtomicBool::new(false)), AtomicU64::new(0));
+let (flag, total) = (AtomicBool::new(false), AtomicU64::new(0));
 let (flag_ref, total_ref) = (&flag, &total);
-thread::scope(|s| for v in [15u64, 92, 41, 77] {
-    s.spawn(move || {
-        let _g = flag_ref.lock();
-        total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-    });
+thread::scope(|s| {
+    for v in [15u64, 92, 41, 77] {
+        s.spawn(move || {
+            with_ttas_lock(flag_ref, || {
+                total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+            });
+        });
+    }
 });
 assert_eq!(total.load(Ordering::Acquire), 225);
 ```
 
-**ما يحدث خطوة خطوة:**
+**شرح خطوةً بخطوة:**
 1. يستعير `thread::scope` المرجعين `&flag` و `&total` مباشرةً عبر أربعة خيوط دون حاجة إلى `Arc`.
-2. يحجز كل خيط `_g = flag.lock()` قبل قراءة `total` وجمع `v` إليه، فتتحوّل العملية إلى مقطع حرج حصري ويُضمن المجموع `225`.
+2. تحجز `with_ttas_lock` العلم بترتيب `Acquire` قبل قراءة `total` وجمع `v` إليه، ثم تحرّره بترتيب `Release` ليُضمن المجموع `225` بلا سباق بيانات.
 
 - **متى يصبح `SpinLock` كارثة؟** في مساحة المستخدم إذا أوقف نظام التشغيل الخيط المالك للقفل، تحرق بقية النوى 100% من المعالج دون فائدة؛ استخدم `std::sync::Mutex` هناك واحصر `SpinLock` في النوى أو المقاطع البالغة بضع نانوثوانٍ. (تغليف بيانات غير ذرّية بـ `UnsafeCell` ندرسه في [الدرس 7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)).
 
@@ -238,7 +234,9 @@ impl SeqPoint {
             }
             let (x, y) = (self.x.load(Ordering::Relaxed), self.y.load(Ordering::Relaxed));
             fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == s1 { return (x, y); }
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return (x, y);
+            }
         }
     }
 }
@@ -255,7 +253,7 @@ assert_eq!(pt.read(), (50, 500));
 ### ج) حلول `ABA` للمؤشرات الحقيقية على الكومة وقيود العتاد
 
 في الهياكل القائمة على مؤشرات مثل مكدس `Treiber`، حشر عدّاد الإصدار في البتّات العليا من مؤشر 64-بت يفترض عنونة 48-بت وينكسر مع عنونة 57-بت (`LA57`) ما لم تتوفر آليات عتادية لتجاهل البتّات العليا مثل **`ARM TBI`** (*Top Byte Ignore*) أو **`Intel LAM`** (*Linear Address Masking*). الحلول الإنتاجية الأمتن هي:
-- **المقارنة والاستبدال مضاعفة العرض:** `cmpxchg16b` على `x86-64` و `CASP` على `ARMv8.1` لزوج `(مؤشر 64-بت، إصدار 64-بت)`.
+- **المقارنة والاستبدال مضاعفة العرض:** تعليمة `cmpxchg16b` على معمارية `x86-64` وتعليمة مقارنة واستبدال الزوجين **`CASP`** (*Compare-and-Swap Pair*) على `ARMv8.1` لزوج `(مؤشر 64-بت، إصدار 64-بت)`.
 - **تأجيل التحرير:** استرداد قائم على الحِقب (`crossbeam-epoch`) أو مؤشرات الخطر (`Hazard Pointers`) حتى لا يُعاد تدوير العنوان ما دام أي خيط يحمل مؤشرًا إليه.
 
 ---

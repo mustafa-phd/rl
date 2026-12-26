@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ خط أنابيب التحقق والتشخيص الحتمي للسياسات غير المحلول في `exercises/ex-03-errors-and-macros/src/milestone.rs` (هرمية `PolicyError`، وماكرو `policy_rules!` نظيف النطاق، وتدفق `validate_policy_stream` بفصل `stdout`/`stderr` وتفريغ صريح)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-03-errors-and-macros/drills/` — ثم قارن حلّك بالحزم المرجعية الثلاث في `examples/level-03-*`.
+- **المخرج العملي (Standalone Milestone):** نفّذ مسار التحقق والتشخيص الحتمي للسياسات غير المحلول في `exercises/ex-03-errors-and-macros/src/milestone.rs` (هرمية `PolicyError`، وماكرو `policy_rules!` نظيف النطاق، وتدفق `validate_policy_stream` بفصل `stdout`/`stderr` وتفريغ صريح)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-03-errors-and-macros/drills/` — ثم قارن حلّك بالحزم المرجعية الثلاث في `examples/level-03-*`.
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

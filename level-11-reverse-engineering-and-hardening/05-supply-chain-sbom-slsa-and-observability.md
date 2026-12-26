@@ -333,6 +333,40 @@ cosign verify-blob-attestation \
 
 في الإنتاج نُغلق حقول `ReleaseBundle` وحالاته داخل وحدة خاصة مع `mod sealed` بحيث لا يوجد أي مسار قانوني لإنشاء `ReleaseBundle<SignedBundle>` خارج `attest`:
 
+أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
+
+```rust
+mod release_types {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait BundleState: sealed::Sealed {}
+    pub struct DraftBundle(());
+    pub struct SignedBundle(());
+    impl sealed::Sealed for DraftBundle {}
+    impl sealed::Sealed for SignedBundle {}
+    impl BundleState for DraftBundle {}
+    impl BundleState for SignedBundle {}
+
+    pub struct ReleaseBundle<S: BundleState> {
+        name: &'static str,
+        _s: PhantomData<fn() -> S>,
+    }
+    impl ReleaseBundle<DraftBundle> {
+        pub fn draft(name: &'static str) -> Self { Self { name, _s: PhantomData } }
+        pub fn name(&self) -> &'static str { self.name }
+    }
+}
+assert_eq!(release_types::ReleaseBundle::draft("edge-gw").name(), "edge-gw");
+assert_eq!(std::mem::size_of::<release_types::SignedBundle>(), 0);
+```
+
+**شرح خطوةً بخطوة:**
+1. تحصر الوحدة الخاصة `sealed` تطبيق `BundleState` داخل الوحدة فقط فلا يمكن تزوير حالة إصدار خارجية.
+2. يحمل النوعان `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم، فتستحيل صناعتهما من خارج الوحدة.
+3. نضيف في الخطوة التالية دالة الترقية الوحيدة `attest` التي تتحقّق من تطابق السياسة قبل إتاحة `name()`.
+
+ثانيًا، ننفّذ انتقال `DraftBundle` ← `SignedBundle` عبر `attest` ونتحقّق من استخراج اسم الحزمة بعد المصادقة فقط:
+
 ```rust
 mod release_gate {
     use std::marker::PhantomData;
@@ -364,16 +398,17 @@ mod release_gate {
             let ok = self.name == pol.bundle_name
                 && self.digest == pol.expected_digest
                 && issuer == pol.trusted_issuer;
-            if ok { Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData }) }
-            else { Err("SLSA provenance mismatch") }
+            if ok {
+                Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData })
+            } else {
+                Err("SLSA provenance mismatch")
+            }
         }
     }
     impl ReleaseBundle<SignedBundle> { pub fn name(&self) -> &'static str { self.name } }
 }
 let pol = release_gate::BuildPolicy {
-    bundle_name: "edge-gw",
-    expected_digest: "e3b0c442",
-    trusted_issuer: "gha-slsa3",
+    bundle_name: "edge-gw", expected_digest: "e3b0c442", trusted_issuer: "gha-slsa3",
 };
 let raw = release_gate::ReleaseBundle::new("edge-gw", "e3b0c442");
 let signed = raw.attest(&pol, "gha-slsa3").unwrap();
@@ -381,8 +416,9 @@ assert_eq!(signed.name(), "edge-gw");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحصر `mod sealed` تنفيذ `BundleState` داخل `release_gate`، بينما تمنع علامتا `DraftBundle(())` و `SignedBundle(())` وحقول `ReleaseBundle` الخاصة اصطناع حالة موثّقة من الخارج.
-2. تستهلك `attest(self, pol, issuer)` المسودة وتتحقّق من تطابق `name` و `digest` و `issuer` مع سياسة الخادم `BuildPolicy` قبل إرجاع `ReleaseBundle<SignedBundle>`.
+1. تستهلك `attest(self, pol, issuer)` المسودة بالقيمة وتتحقّق من تطابق الاسم والبصمة والمُصدِر الموثوق مع `BuildPolicy`.
+2. لا تُتاح دالة `name(&self)` إلا على `ReleaseBundle<SignedBundle>`، فيستحيل نشر حزمة لم تجتز بوابة التحقق.
+3. يؤكّد السطر الأخير نجاح الترقية لحزمة `"edge-gw"` الموثَّقة من `"gha-slsa3"`.
 
 ---
 
