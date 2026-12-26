@@ -1,0 +1,178 @@
+use super::*;
+use ed25519_dalek::{Signer as _, SigningKey};
+use token_primitives::{
+    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience, JwtHeader, SignatureRequirement, sign_jws_compact,
+    split_jwt_parts,
+};
+
+fn sample_claims() -> JwtClaims {
+    JwtClaims {
+        sub: "user-jwks-1".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("orders-api"),
+        jti: Some("jti-jwks-1".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    }
+}
+
+fn sign_custom(key: &SigningKey, header: &JwtHeader, claims: &JwtClaims) -> String {
+    sign_jws_compact::<64, _, _>(header, claims, |signing_input| {
+        key.sign(signing_input).to_bytes()
+    })
+    .unwrap()
+    .as_str()
+    .to_string()
+}
+
+#[test]
+fn jwks_two_step_enforces_phase2_expected_typ_and_normalization() {
+    let sk = SigningKey::from_bytes(&[0x21u8; 32]);
+    let entry = JwkKeyMaterial {
+        alg: JwkAlgorithm::EdDsa,
+        verifying_key: CanonicalEd25519Key::try_from_verifying_key(sk.verifying_key()).unwrap(),
+    };
+    let claims = sample_claims();
+    let bootstrap_policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "orders-api",
+        None,
+        1_750_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+    let strict_at_policy = bootstrap_policy.with_expected_typ(Some("at+jwt"));
+
+    // 1. typ="JWT" passes bootstrap lookup but fails step-2 policy expecting "at+jwt".
+    let jwt_tok = sign_custom(
+        &sk,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: Some("kid-1".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let parts = split_jwt_parts(&jwt_tok, SignatureRequirement::Required).unwrap();
+    let proof = ValidatedJwtHeader::validate(
+        parts.header_b64(),
+        JwkAlgorithm::SUPPORTED_ALGORITHMS,
+        &bootstrap_policy,
+    )
+    .unwrap();
+    assert_eq!(proof.typ(), Some("JWT"));
+    assert_eq!(
+        JwksVerifier::<StaticJwksProvider>::verify_with_entry(
+            parts,
+            proof,
+            &entry,
+            &strict_at_policy,
+            None,
+        ),
+        Err(AuthError::Jwt(JwtError::InvalidTokenType {
+            expected: "at+jwt".into(),
+            actual: Some("JWT".into()),
+        }))
+    );
+
+    // 2. Missing typ fails step-2 policy expecting "at+jwt".
+    let untyped_tok = sign_custom(
+        &sk,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: None,
+            kid: Some("kid-1".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let untyped_parts = split_jwt_parts(&untyped_tok, SignatureRequirement::Required).unwrap();
+    let untyped_proof = ValidatedJwtHeader::validate(
+        untyped_parts.header_b64(),
+        JwkAlgorithm::SUPPORTED_ALGORITHMS,
+        &bootstrap_policy,
+    )
+    .unwrap();
+    assert_eq!(
+        JwksVerifier::<StaticJwksProvider>::verify_with_entry(
+            untyped_parts,
+            untyped_proof,
+            &entry,
+            &strict_at_policy,
+            None,
+        ),
+        Err(AuthError::Jwt(JwtError::InvalidTokenType {
+            expected: "at+jwt".into(),
+            actual: None,
+        }))
+    );
+
+    // 3. "application/at+jwt" passes step-2 policy expecting "at+jwt".
+    let at_tok = sign_custom(
+        &sk,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("application/at+jwt".to_string()),
+            kid: Some("kid-1".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let at_parts = split_jwt_parts(&at_tok, SignatureRequirement::Required).unwrap();
+    let at_proof = ValidatedJwtHeader::validate(
+        at_parts.header_b64(),
+        JwkAlgorithm::SUPPORTED_ALGORITHMS,
+        &bootstrap_policy,
+    )
+    .unwrap();
+    assert_eq!(at_proof.typ(), Some("application/at+jwt"));
+    assert_eq!(
+        JwksVerifier::<StaticJwksProvider>::verify_with_entry(
+            at_parts,
+            at_proof,
+            &entry,
+            &strict_at_policy,
+            None,
+        ),
+        Ok(claims.clone())
+    );
+
+    // 4. Oversized typ fails closed at step-1 validation.
+    let oversized_tok = sign_custom(
+        &sk,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("a".repeat(80)),
+            kid: Some("kid-1".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let oversized_parts = split_jwt_parts(&oversized_tok, SignatureRequirement::Required).unwrap();
+    assert!(matches!(
+        ValidatedJwtHeader::validate(
+            oversized_parts.header_b64(),
+            JwkAlgorithm::SUPPORTED_ALGORITHMS,
+            &bootstrap_policy,
+        ),
+        Err(JwtError::InvalidTokenType { .. })
+    ));
+}
+
+struct StaticJwksProvider;
+
+impl JwksProvider for StaticJwksProvider {
+    async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
+        Ok(Vec::new())
+    }
+}
