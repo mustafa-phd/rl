@@ -23,6 +23,49 @@ from .preauth_error_zero import (
 )
 
 
+def _verify_ex09_token_lifetime_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
+    ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
+    ex09_rel = ex09_src.relative_to(repo_root).as_posix()
+    ex09_text = _read_rs_tree_text(ex09_src)
+    if ex09_text is None:
+        errors.append(
+            f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_text]
+        if missing_lifetime:
+            joined = ", ".join(missing_lifetime)
+            errors.append(
+                f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
+                f"vector(s): {joined}"
+            )
+
+    ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
+    if ex09_tests.is_dir():
+        ex09_tests_rel = ex09_tests.relative_to(repo_root).as_posix()
+        ex09_tests_text = _read_rs_tree_text(ex09_tests)
+        if ex09_tests_text is None:
+            errors.append(
+                f"{ex09_tests_rel}: security-parity lint: required exercise tests directory "
+                "contains no `.rs` files"
+            )
+        else:
+            missing_test_lifetime = [
+                vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_text
+            ]
+            if missing_test_lifetime:
+                joined = ", ".join(missing_test_lifetime)
+                errors.append(
+                    f"{ex09_tests_rel}: security-parity lint: missing JWT token lifetime bound "
+                    f"parity vector(s) in tests/: {joined}"
+                )
+
+
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -30,7 +73,7 @@ def verify_exercise_security_parity(
     """Verify starter exercises keep parity with hardened companion-crate security vectors.
 
     Scans `exercises/ex-06-web-security/src`, `exercises/ex-05-web-db/src`,
-    `exercises/ex-09-constant-time/src`, and `exercises/ex-11-hardening/src` recursively
+    `exercises/ex-09-constant-time/{src,tests}`, and `exercises/ex-11-hardening/src` recursively
     and fails closed if any source directory is missing or contains no `.rs` files.
     """
     ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
@@ -81,22 +124,7 @@ def verify_exercise_security_parity(
                 f"vector(s): {joined}"
             )
 
-    ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
-    ex09_rel = ex09_src.relative_to(repo_root).as_posix()
-    ex09_text = _read_rs_tree_text(ex09_src)
-    if ex09_text is None:
-        errors.append(
-            f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_text]
-        if missing_lifetime:
-            joined = ", ".join(missing_lifetime)
-            errors.append(
-                f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
-                f"vector(s): {joined}"
-            )
+    _verify_ex09_token_lifetime_parity(repo_root, errors)
 
     ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
     ex10_rel = ex10_src.relative_to(repo_root).as_posix()

@@ -239,5 +239,110 @@ fn level_09_fuzz_allocation_budgets() {
     assert_framing_fuzz_steady_state_budgets();
     assert_aead_fuzz_steady_state_budgets();
     assert_tokens_fuzz_steady_state_bounded_allocs();
+    assert_paseto_into_stack_and_spillover_budgets();
     assert_fuzz_kms_zero_allocs();
+}
+
+fn assert_paseto_into_stack_and_spillover_budgets() {
+    use level_09_fuzz::tokens_paseto_into::{
+        PASETO_STACK_MAX_FOOTER_LEN, PASETO_STACK_MAX_PLAINTEXT_LEN,
+    };
+    use token_primitives::{
+        PASETO_V4_LOCAL_NONCE_LEN, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
+        open_paseto_v4_local_into, seal_paseto_v4_local_into,
+    };
+
+    let key = PasetoLocalKey::new([0x77u8; 32]);
+    let nonce = [0x21u8; PASETO_V4_LOCAL_NONCE_LEN];
+
+    // 1) مسار المكدس عند الحد الأقصى الدقيق (2048 B للجسم و 512 B للتذييل): صفر تخصيصات كومة
+    let stack_pt = [0x41u8; PASETO_STACK_MAX_PLAINTEXT_LEN];
+    let stack_footer = [0x42u8; PASETO_STACK_MAX_FOOTER_LEN];
+    let mut stack_tok_buf = [0u8; 4096];
+    let mut stack_pt_out = [0u8; PASETO_STACK_MAX_PLAINTEXT_LEN];
+    let mut stack_footer_out = [0u8; PASETO_STACK_MAX_FOOTER_LEN];
+
+    let tok_len = ALLOC
+        .assert_zero_allocs("seal_paseto_v4_local_into stack boundary", || {
+            seal_paseto_v4_local_into(
+                &key,
+                PasetoLocalOutboundNonce::from_bytes(nonce),
+                &stack_pt,
+                &stack_footer,
+                b"ctx",
+                &mut stack_tok_buf,
+            )
+        })
+        .expect("stack boundary seal must succeed")
+        .len();
+    let tok_str = std::str::from_utf8(&stack_tok_buf[..tok_len]).unwrap();
+
+    let (opened_pt, opened_footer) = ALLOC
+        .assert_zero_allocs("open_paseto_v4_local_into stack boundary", || {
+            open_paseto_v4_local_into(
+                &key,
+                tok_str,
+                b"ctx",
+                &mut stack_pt_out,
+                &mut stack_footer_out,
+            )
+        })
+        .expect("stack boundary open must succeed");
+    assert_eq!(opened_pt, stack_pt.as_slice());
+    assert_eq!(opened_footer, stack_footer.as_slice());
+
+    let bad = ALLOC.assert_zero_allocs("open_paseto_v4_local_into MAC failure", || {
+        open_paseto_v4_local_into(
+            &key,
+            tok_str,
+            b"wrong-ctx",
+            &mut stack_pt_out,
+            &mut stack_footer_out,
+        )
+    });
+    assert_eq!(bad, Err(PrimitiveError::PasetoDecryptionFailed));
+
+    // 2) مسار التراجع إلى الكومة (PasetoScratchBuf::Heap): تخصيصات محدودة بدقة دون realloc
+    let heap_pt = vec![0x51u8; PASETO_STACK_MAX_PLAINTEXT_LEN + 1];
+    let heap_footer = vec![0x52u8; PASETO_STACK_MAX_FOOTER_LEN + 1];
+    let mut heap_tok_buf = vec![0u8; 4096];
+    let mut heap_pt_out = vec![0u8; heap_pt.len()];
+    let mut heap_footer_out = vec![0u8; heap_footer.len()];
+
+    let heap_tok_len = ALLOC
+        .assert_max_allocs(
+            "seal_paseto_v4_local_into heap spillover",
+            AllocDelta::new(1, 0),
+            || {
+                seal_paseto_v4_local_into(
+                    &key,
+                    PasetoLocalOutboundNonce::from_bytes(nonce),
+                    &heap_pt,
+                    &heap_footer,
+                    b"ctx",
+                    &mut heap_tok_buf,
+                )
+            },
+        )
+        .expect("heap spillover seal must succeed")
+        .len();
+    let heap_tok_str = std::str::from_utf8(&heap_tok_buf[..heap_tok_len]).unwrap();
+
+    let (hp_pt, hp_footer) = ALLOC
+        .assert_max_allocs(
+            "open_paseto_v4_local_into heap spillover",
+            AllocDelta::new(2, 0),
+            || {
+                open_paseto_v4_local_into(
+                    &key,
+                    heap_tok_str,
+                    b"ctx",
+                    &mut heap_pt_out,
+                    &mut heap_footer_out,
+                )
+            },
+        )
+        .expect("heap spillover open must succeed");
+    assert_eq!(hp_pt, heap_pt.as_slice());
+    assert_eq!(hp_footer, heap_footer.as_slice());
 }

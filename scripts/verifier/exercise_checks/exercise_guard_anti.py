@@ -156,7 +156,7 @@ _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...]
     ("ex-06-web-security", ("assert_non_exhaustive", "assert_newtype_private")),
     ("ex-07-unsafe-ffi", ("assert_non_exhaustive", "assert_newtype_private")),
     ("ex-08-perf-swar", ("assert_non_exhaustive",)),
-    ("ex-09-constant-time", ("assert_non_exhaustive",)),
+    ("ex-09-constant-time", ("assert_non_exhaustive", "assert_newtype_private")),
     ("ex-10-nostd-mmio", ("assert_non_exhaustive", "assert_newtype_private")),
     ("ex-11-hardening", ("assert_non_exhaustive", "assert_newtype_private")),
     ("ex-12-invariants", ("assert_non_exhaustive", "assert_newtype_private")),

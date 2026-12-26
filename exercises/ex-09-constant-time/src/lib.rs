@@ -114,37 +114,35 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
 /// مخزن أسرار ثابت الحجم يحجب محتواه في `Debug` (يطبع `"SecretBuf([REDACTED])"`)
 /// ويصفّر ذاكرته تلقائيًا عند `Drop`.
 #[repr(transparent)]
-pub struct SecretBuf<const N: usize> {
-    bytes: [u8; N],
-}
+pub struct SecretBuf<const N: usize>([u8; N]);
 
 impl<const N: usize> SecretBuf<N> {
     pub fn new(bytes: [u8; N]) -> Self {
-        Self { bytes }
+        Self(bytes)
     }
 
     pub fn as_bytes(&self) -> &[u8; N] {
-        &self.bytes
+        &self.0
     }
 
     /// قارن سرّين بزمن ثابت باستخدام `ct_eq`.
     pub fn constant_time_eq(&self, other: &Self) -> bool {
-        ct_eq(&self.bytes, &other.bytes)
+        ct_eq(&self.0, &other.0)
     }
 }
 
 impl<const N: usize> fmt::Debug for SecretBuf<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
-        f.debug_tuple("SecretBuf").field(&self.bytes).finish()
+        // TODO: احجب محتوى السر بطباعة `"SecretBuf([REDACTED])"` دون قراءة `self.0`
+        f.write_str("SecretBuf(TODO)")
     }
 }
 
 impl<const N: usize> Drop for SecretBuf<N> {
     fn drop(&mut self) {
         // ثابت مكسور عمدًا: لا يصفّر البايتات!
-        // TODO: صفّر بايتات المخزن عبر zeroize_bytes(&mut self.bytes) عند انتهاء عمر SecretBuf
-        let _ = &mut self.bytes;
+        // TODO: صفّر بايتات المخزن عبر zeroize_bytes(&mut self.0) عند انتهاء عمر SecretBuf
+        let _ = &mut self.0;
     }
 }
 

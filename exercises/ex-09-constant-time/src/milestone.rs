@@ -200,7 +200,7 @@ pub fn compute_educational_gateway_tag(key: &SecretBuf<32>, transcript: &[u8]) -
 ///    `TAG_PKCE_DIGEST`, `TAG_COMMAND`) والاختيارية (`TAG_JWT_NBF`, `TAG_JWT_IAT`)؛
 ///    أعد `MissingField(tag)` عند غياب حقل إلزامي، و `MalformedField(tag)` عند فشل `UTF-8`
 ///    أو خطأ طول حقل ثابت (`32` بايت للوسوم/البصمات و `8` بايتات لأعداد `u64` بترتيب `Big-Endian`).
-/// 3. **سجل الربط الهجين `PQC`:** ابنِ دخل التجميع الهجين مفصول النطاق من `hybrid` (`GatewayError::Hybrid`).
+/// 3. **سجل الربط الهجين `PQC`:** ابنِ دخل التجميع الهجين مفصول النطاق من `hybrid` (`GatewayError::Hybrid`، بما يشمل رفض `[0u8; 32]` عبر `ZeroSharedSecret`).
 /// 4. **المصادقة المؤطَّرة بـ `PAE` وزمن ثابت:** ابنِ سجل المصادقة عبر `pae_encode` على القطع الـ `11`
 ///    بالترتيب القياسي التالي:
 ///    `[&hybrid_transcript, &header_wire, alg.as_bytes(), kid.as_bytes(), iss.as_bytes(), aud.as_bytes(), &exp.to_be_bytes(), nbf_bytes, iat_bytes, pkce_digest, command_payload]`
@@ -357,9 +357,7 @@ mod tests {
         ast.assert_non_exhaustive("src/milestone.rs", &["GatewayError"])
             .expect("حارس #[non_exhaustive] على GatewayError");
 
-        let classical = [0x11u8; 32];
-        let pqc = [0x22u8; 32];
-        let ct = b"mlkem768-ct-sample";
+        let (classical, pqc, ct) = ([0x11u8; 32], [0x22u8; 32], b"mlkem768-ct-sample");
         let key = SecretBuf::new([0x7Au8; 32]);
         let pkce = [0x42u8; 32];
 
@@ -393,54 +391,15 @@ mod tests {
 
     #[test]
     fn milestone_rejects_framing_tlv_and_hybrid_binding_violations() {
-        let classical = [0x11u8; 32];
-        let pqc = [0x22u8; 32];
-        let ct = b"mlkem768-ct-sample";
-        let key = SecretBuf::new([0x7Au8; 32]);
-        let pkce = [0x42u8; 32];
-
+        let (classical, pqc, ct) = ([0x11u8; 32], [0x22u8; 32], b"mlkem768-ct-sample");
+        let (key, pkce) = (SecretBuf::new([0x7Au8; 32]), [0x42u8; 32]);
         let hybrid = fixture_context(&classical, &pqc, ct, &key);
         let policy = fixture_policy(&pkce);
-
         // 1) إطار مقطوع وبايتات زائدة بعد الإطار
         assert_eq!(
             verify_gateway_packet(&[0x01, 0x00], &hybrid, &policy),
             Err(GatewayError::Frame(FrameError::Truncated))
         );
-        let mut with_trailing = build_valid_packet(
-            0x01,
-            "HS256",
-            "gw-key-2026.v1",
-            "https://idp.internal",
-            "pqc-gateway",
-            2_600,
-            None,
-            None,
-            &pkce,
-            b"ping",
-            &hybrid,
-        );
-        with_trailing.extend_from_slice(&[0xDE, 0xAD]);
-        assert_eq!(
-            verify_gateway_packet(&with_trailing, &hybrid, &policy),
-            Err(GatewayError::TrailingBytes(2))
-        );
-
-        // 2) تكرار وسم TLV (Parser Differential defense)
-        let mut dup_payload = Vec::new();
-        encode_tlv(&mut dup_payload, TAG_COMMAND, b"a");
-        encode_tlv(&mut dup_payload, TAG_COMMAND, b"b");
-        let dup_wire = encode_frame(PROTOCOL_VERSION, 0, &dup_payload);
-        assert_eq!(
-            verify_gateway_packet(&dup_wire, &hybrid, &policy),
-            Err(GatewayError::DuplicateTag(TAG_COMMAND))
-        );
-
-        // 3) سياق هجين غير صالح (نص مشفّر فارغ)
-        let empty_ct_hybrid = HybridSessionContext {
-            pqc_ciphertext: b"",
-            ..hybrid
-        };
         let valid_wire = build_valid_packet(
             0x01,
             "HS256",
@@ -454,10 +413,51 @@ mod tests {
             b"ping",
             &hybrid,
         );
+        let mut with_trailing = valid_wire.clone();
+        with_trailing.extend_from_slice(&[0xDE, 0xAD]);
         assert_eq!(
-            verify_gateway_packet(&valid_wire, &empty_ct_hybrid, &policy),
-            Err(GatewayError::Hybrid(HybridCombinerError::EmptyCiphertext))
+            verify_gateway_packet(&with_trailing, &hybrid, &policy),
+            Err(GatewayError::TrailingBytes(2))
         );
+        // 2) تكرار وسم TLV (Parser Differential defense)
+        let mut dup_payload = Vec::new();
+        encode_tlv(&mut dup_payload, TAG_COMMAND, b"a");
+        encode_tlv(&mut dup_payload, TAG_COMMAND, b"b");
+        let dup_wire = encode_frame(PROTOCOL_VERSION, 0, &dup_payload);
+        assert_eq!(
+            verify_gateway_packet(&dup_wire, &hybrid, &policy),
+            Err(GatewayError::DuplicateTag(TAG_COMMAND))
+        );
+        // 3) سياق هجين غير صالح (نص مشفّر فارغ أو سر مشترك صفري بالكامل [0u8; 32])
+        let zero_ss = [0u8; 32];
+        for (bad_hybrid, expected) in [
+            (
+                HybridSessionContext {
+                    pqc_ciphertext: b"",
+                    ..hybrid
+                },
+                HybridCombinerError::EmptyCiphertext,
+            ),
+            (
+                HybridSessionContext {
+                    classical_ss: &zero_ss,
+                    ..hybrid
+                },
+                HybridCombinerError::ZeroSharedSecret,
+            ),
+            (
+                HybridSessionContext {
+                    pqc_ss: &zero_ss,
+                    ..hybrid
+                },
+                HybridCombinerError::ZeroSharedSecret,
+            ),
+        ] {
+            assert_eq!(
+                verify_gateway_packet(&valid_wire, &bad_hybrid, &policy),
+                Err(GatewayError::Hybrid(expected))
+            );
+        }
     }
 
     #[test]

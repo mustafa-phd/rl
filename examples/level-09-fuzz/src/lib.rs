@@ -20,6 +20,7 @@ pub mod binary_vm;
 pub mod framing;
 pub mod pqc;
 pub mod tokens;
+pub mod tokens_paseto_into;
 
 pub use aead::{
     AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
@@ -38,6 +39,7 @@ pub use pqc::{
     fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_ml_kem_768_decapsulate, fuzz_pqc_kdf,
 };
 pub use tokens::fuzz_tokens;
+pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
 
 pub(crate) fn take_bounded_bytes<'a>(
     u: &mut Unstructured<'a>,

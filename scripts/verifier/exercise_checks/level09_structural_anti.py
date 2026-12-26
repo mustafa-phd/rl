@@ -22,13 +22,227 @@ from .embedded_drill_solutions import (
 )
 
 
+_L09_EXTRA_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\b(?:struct\s+(?:FrameHeader|BoundedFrame)|enum\s+FrameError|fn\s+parse_bounded_frame)\b"),
+        "mirrors exercises/ex-09-constant-time/src/framing.rs",
+    ),
+    (
+        re.compile(
+            r"\b(?:enum\s+(?:PqcScheme|HybridCombinerError)|struct\s+PqcParamSizes"
+            r"|fn\s+(?:build_hybrid_kdf_input|fips_param_sizes|hybrid_x25519_mlkem768_fits_mtu)"
+            r"|SUITE_X25519_MLKEM768)\b"
+        ),
+        "mirrors exercises/ex-09-constant-time/src/pqc.rs",
+    ),
+    (
+        re.compile(r"\b(?:MAX_TLV_RECORDS|struct\s+TlvRecord|enum\s+TlvError|fn\s+fuzz_parse_tlv)\b"),
+        "mirrors exercises/ex-09-constant-time/src/fuzzing.rs",
+    ),
+    (
+        re.compile(
+            r"\b(?:struct\s+(?:HybridSessionContext|GatewayPolicy|VerifiedGatewayRequest)"
+            r"|enum\s+GatewayError|fn\s+(?:verify_gateway_packet|compute_educational_gateway_tag))\b"
+        ),
+        "mirrors exercises/ex-09-constant-time/src/milestone.rs",
+    ),
+    (
+        re.compile(r"\b(?:struct\s+(?:OneShotNonce|NonceCounter)|fn\s+(?:seal_record|seal_two_records))\b"),
+        "mirrors exercises/ex-09-constant-time/drills/01_oneshot_nonce_move.rs",
+    ),
+    (
+        re.compile(
+            r"\b(?:mod\s+key_gate|struct\s+KeyEnvelope"
+            r"|fn\s+(?:decrypt_with_verified|verify_and_decrypt|verified_key_material))\b"
+        ),
+        "mirrors exercises/ex-09-constant-time/drills/02_sealed_key_typestate.rs",
+    ),
+)
+
+_L09_NONCE_TUPLE_12_RE = re.compile(
+    r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*12\s*\]\s*\)"
+)
+
+
+def _check_level09_drill_structural_mirrors(
+    rel_md: str,
+    line_no: int,
+    raw_body: str,
+    masked_body: str,
+    expectation: str,
+    errors: List[str],
+) -> None:
+    """Check one fenced Rust block for renamed structural mirrors of Level 9 drills."""
+    # Structural mirror of drills/01_oneshot_nonce_move.rs (tuple `[u8; 12]` nonce +
+    # `static_iv`/`next_seq`/`next_nonce` counter).
+    if _L09_NONCE_TUPLE_12_RE.search(masked_body) and all(
+        re.search(rf"\b{sym}\b", masked_body)
+        for sym in ("static_iv", "next_seq", "next_nonce")
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "mirrors exercises/ex-09-constant-time/drills/01_oneshot_nonce_move.rs "
+            "(tuple struct `[u8; 12]` with `static_iv`/`next_seq`/`next_nonce`); "
+            "keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural mirror of drills/02_sealed_key_typestate.rs (`verify_binding` +
+    # `binding_tag` transitioning `Unverified` -> `Verified`).
+    if all(
+        re.search(rf"\b{sym}\b", masked_body)
+        for sym in ("verify_binding", "binding_tag", "Unverified", "Verified")
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "mirrors exercises/ex-09-constant-time/drills/02_sealed_key_typestate.rs "
+            "(`Unverified` -> `Verified` typestate with `verify_binding`/`binding_tag`); "
+            "keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural mirror of drills/03_zero_copy_tlv_lifetime.rs (compile_fail returning
+    # borrowed slice from a local `.to_vec()` buffer).
+    if expectation == "compile_fail" and re.search(r"\.to_vec\s*\(\s*\)", masked_body):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: compile_fail Rust block "
+            "mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
+            "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array "
+            "example instead"
+        )
+
+    # Structural mirror of drills/04_secret_redaction_no_clone.rs (tuple struct wrapping
+    # `[u8; 32]` with manual `fmt::Debug` redacting `[REDACTED]`).
+    if (
+        _L09_SECRET_TUPLE_32_RE.search(masked_body)
+        and _L09_DEBUG_IMPL_RE.search(masked_body)
+        and "[REDACTED]" in raw_body
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
+            "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
+            "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
+        )
+
+
+def _check_level09_block_structural_mirrors(
+    rel_md: str,
+    line_no: int,
+    raw_body: str,
+    masked_body: str,
+    expectation: str,
+    errors: List[str],
+) -> None:
+    """Check one fenced Rust block for renamed structural mirrors of Level 9 exercises."""
+    # Structural fingerprint for renamed framing.rs bounded frame parser:
+    # mirrors FrameError variants (Truncated, UnsupportedVersion, PayloadTooLarge).
+    if all(
+        re.search(rf"\b{variant}\b", masked_body)
+        for variant in ("Truncated", "UnsupportedVersion", "PayloadTooLarge")
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/framing.rs "
+            "(error variants `Truncated`/`UnsupportedVersion`/`PayloadTooLarge`); "
+            "keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural fingerprint for renamed pqc.rs hybrid combiner:
+    # mirrors HybridCombinerError variants or (suite_label, classical_ss, pqc_ss, pqc_ciphertext).
+    if (
+        re.search(r"\bEmptySuiteLabel\b", masked_body)
+        and re.search(r"\bLabelTooLong\b", masked_body)
+        and any(
+            re.search(rf"\b{v}\b", masked_body)
+            for v in ("EmptyCiphertext", "CiphertextTooLarge", "ZeroSharedSecret")
+        )
+    ) or all(
+        re.search(rf"\b{field}\b", masked_body)
+        for field in ("suite_label", "classical_ss", "pqc_ss", "pqc_ciphertext")
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/pqc.rs "
+            "(hybrid combiner fields/errors); keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural fingerprint for renamed fuzzing.rs TLV parser:
+    # mirrors TlvError variants (Truncated, TooManyRecords) with big-endian u16 length decoding.
+    if (
+        re.search(r"\bTooManyRecords\b", masked_body)
+        and re.search(r"\bTruncated\b", masked_body)
+        and re.search(r"\bfrom_be_bytes\b", masked_body)
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/fuzzing.rs "
+            "(TLV `Truncated`/`TooManyRecords` with big-endian length decoding); "
+            "keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural fingerprint for renamed milestone.rs gateway verifier:
+    # mirrors TAG_MAC/TAG_JWT_ALG/TAG_PKCE_DIGEST or GatewayError variants.
+    if all(
+        re.search(rf"\b{sym}\b", masked_body)
+        for sym in ("TAG_MAC", "TAG_JWT_ALG", "TAG_PKCE_DIGEST")
+    ) or all(
+        re.search(rf"\b{sym}\b", masked_body)
+        for sym in ("AuthenticationFailed", "PkceMismatch", "TrailingBytes")
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/milestone.rs "
+            "(gateway TLV tags or error variants); keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural fingerprint for renamed tokens.rs claims validation:
+    # mirrors (iss, aud, exp, nbf, iat) + (leeway_secs, max_token_age_secs).
+    if (
+        all(
+            re.search(rf"\b{field}\b", masked_body)
+            for field in ("iss", "aud", "exp", "nbf", "iat")
+        )
+        and re.search(r"\bleeway_secs\b", masked_body)
+        and re.search(r"\bmax_token_age_secs\b", masked_body)
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/tokens.rs "
+            "(JWT claims fields `iss`/`aud`/`exp`/`nbf`/`iat` with `leeway_secs` and "
+            "`max_token_age_secs`); keep lesson examples in an orthogonal domain"
+        )
+
+    # Structural fingerprint for renamed binary_vm.rs ELF64 parser:
+    # mirrors ELF64 header fields (phoff, phentsize, phnum) with e_type or \x7fELF.
+    if (
+        all(
+            re.search(rf"\b{field}\b", masked_body)
+            for field in ("phoff", "phentsize", "phnum")
+        )
+        and (
+            re.search(r"\be_type\b", masked_body)
+            or r"\x7fELF" in raw_body
+            or re.search(r"\be_ehsize\b", masked_body)
+        )
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
+            "structurally mirrors exercises/ex-09-constant-time/src/binary_vm.rs "
+            "(ELF64 header fields/offsets `phoff`/`phentsize`/`phnum`); keep lesson "
+            "examples in an orthogonal domain"
+        )
+
+    _check_level09_drill_structural_mirrors(
+        rel_md, line_no, raw_body, masked_body, expectation, errors
+    )
+
+
 def verify_level09_structural_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Guard `level-09-networking-crypto-and-pqc/` lessons against structural mirrors
-    of `exercises/ex-09-constant-time/src/{tokens,binary_vm}.rs` and `drills/*.rs`,
-    even when functions or types are renamed."""
+    of `exercises/ex-09-constant-time/src/{framing,pqc,fuzzing,tokens,binary_vm,milestone}.rs`
+    and `drills/*.rs`, even when functions or types are renamed."""
     level09_dir = repo_root / "level-09-networking-crypto-and-pqc"
     if not level09_dir.is_dir():
         return
@@ -44,73 +258,16 @@ def verify_level09_structural_anti_spoilers(
             masked_body = _mask_rust_strings_and_comments(block.body)
             expectation, _ = classify_block(block)
 
-            for pattern, reason in _L09_ANTI_SPOILER_PATTERNS:
+            for pattern, reason in (*_L09_ANTI_SPOILER_PATTERNS, *_L09_EXTRA_ANTI_SPOILER_PATTERNS):
                 if pattern.search(masked_body):
                     errors.append(
                         f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
                         f"{reason}; keep lesson examples in an orthogonal domain"
                     )
 
-            # Structural fingerprint for renamed tokens.rs claims validation:
-            # mirrors (iss, aud, exp, nbf, iat) + (leeway_secs, max_token_age_secs).
-            if (
-                all(
-                    re.search(rf"\b{field}\b", masked_body)
-                    for field in ("iss", "aud", "exp", "nbf", "iat")
-                )
-                and re.search(r"\bleeway_secs\b", masked_body)
-                and re.search(r"\bmax_token_age_secs\b", masked_body)
-            ):
-                errors.append(
-                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
-                    "structurally mirrors exercises/ex-09-constant-time/src/tokens.rs "
-                    "(JWT claims fields `iss`/`aud`/`exp`/`nbf`/`iat` with `leeway_secs` and "
-                    "`max_token_age_secs`); keep lesson examples in an orthogonal domain"
-                )
-
-            # Structural fingerprint for renamed binary_vm.rs ELF64 parser:
-            # mirrors ELF64 header fields (phoff, phentsize, phnum) with e_type or \x7fELF.
-            if (
-                all(
-                    re.search(rf"\b{field}\b", masked_body)
-                    for field in ("phoff", "phentsize", "phnum")
-                )
-                and (
-                    re.search(r"\be_type\b", masked_body)
-                    or r"\x7fELF" in block.body
-                    or re.search(r"\be_ehsize\b", masked_body)
-                )
-            ):
-                errors.append(
-                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
-                    "structurally mirrors exercises/ex-09-constant-time/src/binary_vm.rs "
-                    "(ELF64 header fields/offsets `phoff`/`phentsize`/`phnum`); keep lesson "
-                    "examples in an orthogonal domain"
-                )
-
-            # Structural mirror of drills/03_zero_copy_tlv_lifetime.rs (compile_fail returning
-            # borrowed slice from a local `.to_vec()` buffer).
-            if expectation == "compile_fail" and re.search(r"\.to_vec\s*\(\s*\)", masked_body):
-                errors.append(
-                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: compile_fail Rust block "
-                    "mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
-                    "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array "
-                    "example instead"
-                )
-
-            # Structural mirror of drills/04_secret_redaction_no_clone.rs (tuple struct wrapping
-            # `[u8; 32]` with manual `fmt::Debug` redacting `[REDACTED]`).
-            if (
-                _L09_SECRET_TUPLE_32_RE.search(masked_body)
-                and _L09_DEBUG_IMPL_RE.search(masked_body)
-                and "[REDACTED]" in block.body
-            ):
-                errors.append(
-                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
-                    "mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
-                    "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
-                    "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
-                )
+            _check_level09_block_structural_mirrors(
+                rel_md, block.line_no, block.body, masked_body, expectation, errors
+            )
 
 
 def verify_exercise_readme_inventory(

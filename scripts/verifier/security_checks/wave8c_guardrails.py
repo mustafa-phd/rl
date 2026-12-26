@@ -18,6 +18,7 @@ from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 _CANONICAL_ED25519_TARGET_DIRS: Tuple[str, ...] = (
     "examples/token-primitives/src",
     "examples/level-05-web-db/src",
+    "examples/level-09-crypto-pqc/src",
     "examples/level-09-fuzz/src",
 )
 
@@ -96,8 +97,9 @@ def verify_canonical_ed25519_key_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ensure EdDSA verification functions in `token-primitives`, `level-05-web-db`, and
-    `level-09-fuzz` accept `&CanonicalEd25519Key` rather than raw `&VerifyingKey` or `&[u8; 32]`."""
+    """Ensure EdDSA verification functions in `token-primitives`, `level-05-web-db`,
+    `level-09-crypto-pqc`, and `level-09-fuzz` accept `&CanonicalEd25519Key` rather than
+    raw `&VerifyingKey` or `&[u8; 32]`."""
     for rel_src_dir in _CANONICAL_ED25519_TARGET_DIRS:
         src_dir = repo_root / rel_src_dir
         if not src_dir.is_dir():

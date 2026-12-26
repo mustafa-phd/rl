@@ -61,6 +61,9 @@ pub enum HybridCombinerError {
     EmptyCiphertext,
     /// النص المشفّر يتجاوز السقف الأمني [`MAX_PQC_CT_LEN`].
     CiphertextTooLarge,
+    /// أحد السرّين المشتركين (`classical_ss` أو `pqc_ss`) مكوَّن بالكامل من أصفار (`[0u8; 32]`)،
+    /// مثل ناتج نقطة رتبة صغيرة في `X25519` وفق RFC 7748 §6.1.
+    ZeroSharedSecret,
 }
 
 /// ابنِ دخل `KDF` حتميًا ومفصول النطاق لمُجمِّع مفاتيح هجين دون غموض لصق.
@@ -75,7 +78,10 @@ pub enum HybridCombinerError {
 /// 2. إذا تجاوز طول `suite_label` الحد الأقصى لترميز `u16` أعد `Err(HybridCombinerError::LabelTooLong)`.
 /// 3. إذا كان `pqc_ciphertext` فارغًا أعد `Err(HybridCombinerError::EmptyCiphertext)`.
 /// 4. إذا تجاوز طول `pqc_ciphertext` السقف [`MAX_PQC_CT_LEN`] أعد `Err(HybridCombinerError::CiphertextTooLarge)`.
-/// 5. ابنِ التخطيط الثنائي بالترتيب المحدد أعلاه (في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
+/// 5. افحص كلا السرّين المشتركين (`classical_ss` و `pqc_ss`) بفحص بتّي غير قصير الدائرة (تراكم `|=` عبر
+///    جميع البايتات الـ 32 دون خروج مبكر، اتساقًا مع درس 9.3 و RFC 7748 §6.1): إذا كان أحدهما أو كلاهما
+///    صفريًا بالكامل (`[0u8; 32]`) أعد `Err(HybridCombinerError::ZeroSharedSecret)`.
+/// 6. ابنِ التخطيط الثنائي بالترتيب المحدد أعلاه (في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn build_hybrid_kdf_input(
     suite_label: &[u8],
@@ -199,6 +205,18 @@ mod tests {
             build_hybrid_kdf_input(&huge_label, &s1, &s2, &huge_ct),
             Err(HybridCombinerError::LabelTooLong)
         );
+
+        // رفض الأسرار المشتركة الصفرية ([0u8; 32]) وفق RFC 7748 §6.1 وقبول أي بتّ غير صفري عند الأطراف
+        let z = [0u8; SHARED_SECRET_LEN];
+        for (c, p) in [(&z, &s2), (&s1, &z), (&z, &z)] {
+            assert_eq!(
+                build_hybrid_kdf_input(b"suite", c, p, b"ct"),
+                Err(HybridCombinerError::ZeroSharedSecret)
+            );
+        }
+        let (mut lo, mut hi) = ([0u8; SHARED_SECRET_LEN], [0u8; SHARED_SECRET_LEN]);
+        (lo[0], hi[SHARED_SECRET_LEN - 1]) = (0x01, 0x80);
+        assert!(build_hybrid_kdf_input(b"suite", &lo, &hi, b"ct").is_ok());
     }
 
     #[test]
