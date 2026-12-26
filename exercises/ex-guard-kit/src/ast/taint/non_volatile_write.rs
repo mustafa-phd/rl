@@ -1,17 +1,17 @@
 //! محلّل الكتابات غير المتطايرة على مخزن سرّي (`NonVolatileWritePolicy`).
 
-use std::ops::ControlFlow;
+use std::collections::HashSet;
 
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
+use syn::parse::{ParseStream, Parser};
+use syn::punctuated::Punctuated;
 use syn::{
     BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprMethodCall, FnArg, ImplItem, Item,
-    Signature, TraitItem,
+    Signature, Token, TraitItem,
 };
 
 use super::super::collect_pat_idents;
-use super::super::macros::{
-    MacroTokenItem, MacroWalkOptions, parse_macro_rules_arms_from_stream, walk_macro_tokens_owned,
-};
+use super::super::macros::parse_macro_rules_arms_from_stream;
 use super::super::walker::ScopeStack;
 use super::const_eval::{ConstBoolScope, expr_is_statically_empty_range};
 use super::expr_taint::{
@@ -35,47 +35,47 @@ struct NonVolatileWritePolicy<'a> {
     depth: usize,
 }
 
-fn rewrite_macro_metavars(tokens: TokenStream, param_names: &mut Vec<String>) -> TokenStream {
-    let trees: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut out = Vec::with_capacity(trees.len());
-    let mut idx = 0;
-    while idx < trees.len() {
-        match &trees[idx] {
-            TokenTree::Punct(p) if p.as_char() == '$' => match trees.get(idx + 1) {
-                Some(TokenTree::Ident(id)) => {
-                    let synth = format!("__macro_param_{id}");
-                    if !param_names.contains(&synth) {
-                        param_names.push(synth.clone());
+fn rewrite_macro_metavars(tokens: TokenStream, param_names: &mut HashSet<String>) -> TokenStream {
+    let mut out = Vec::new();
+    let mut iter = tokens.into_iter().peekable();
+    while let Some(tt) = iter.next() {
+        match tt {
+            TokenTree::Punct(p) if p.as_char() == '$' => match iter.peek() {
+                Some(TokenTree::Ident(_)) => {
+                    if let Some(TokenTree::Ident(id)) = iter.next() {
+                        let synth = format!("__macro_param_{id}");
+                        out.push(TokenTree::Ident(Ident::new(&synth, Span::call_site())));
+                        param_names.insert(synth);
                     }
-                    out.push(TokenTree::Ident(Ident::new(&synth, Span::call_site())));
-                    idx += 2;
-                    continue;
                 }
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
-                    out.extend(rewrite_macro_metavars(g.stream(), param_names));
-                    idx += 2;
-                    if matches!(trees.get(idx), Some(TokenTree::Punct(sep)) if !matches!(sep.as_char(), '*' | '+' | '?'))
-                    {
-                        idx += 1;
+                    if let Some(TokenTree::Group(g)) = iter.next() {
+                        out.extend(rewrite_macro_metavars(g.stream(), param_names));
+                        if matches!(
+                            iter.peek(),
+                            Some(TokenTree::Punct(sep))
+                                if !matches!(sep.as_char(), '*' | '+' | '?')
+                        ) {
+                            let _ = iter.next();
+                        }
+                        if matches!(
+                            iter.peek(),
+                            Some(TokenTree::Punct(rep))
+                                if matches!(rep.as_char(), '*' | '+' | '?')
+                        ) {
+                            let _ = iter.next();
+                        }
                     }
-                    if matches!(trees.get(idx), Some(TokenTree::Punct(rep)) if matches!(rep.as_char(), '*' | '+' | '?'))
-                    {
-                        idx += 1;
-                    }
-                    continue;
                 }
-                _ => {}
+                _ => out.push(TokenTree::Punct(p)),
             },
             TokenTree::Group(g) => {
+                let delim = g.delimiter();
                 let inner = rewrite_macro_metavars(g.stream(), param_names);
-                out.push(TokenTree::Group(Group::new(g.delimiter(), inner)));
-                idx += 1;
-                continue;
+                out.push(TokenTree::Group(Group::new(delim, inner)));
             }
-            _ => {}
+            other => out.push(other),
         }
-        out.push(trees[idx].clone());
-        idx += 1;
     }
     out.into_iter().collect()
 }
@@ -231,46 +231,46 @@ impl NonVolatileWritePolicy<'_> {
             return false;
         };
         for arm in arms {
-            let mut param_names = Vec::new();
+            let mut param_names = HashSet::new();
             let rewritten = rewrite_macro_metavars(arm.transcriber, &mut param_names);
-            let mut parsed_any = false;
+            if rewritten.is_empty() {
+                continue;
+            }
             let hit = env.with_child_scope(env.loop_depth, |mac_env| {
-                for name in &param_names {
-                    mac_env
-                        .taint
-                        .bind(name.clone(), Some(TaintKind::SecretSlice));
+                for name in param_names {
+                    mac_env.taint.bind(name, Some(TaintKind::SecretSlice));
                 }
-                walk_macro_tokens_owned(
-                    rewritten.clone(),
-                    MacroWalkOptions::EXPRS_AND_STMTS,
-                    0,
-                    &mut |item| {
-                        let matched = match item {
-                            MacroTokenItem::Expr(expr) => {
-                                parsed_any = true;
-                                walk_expr(self, mac_env, expr)
-                            }
-                            MacroTokenItem::Stmt(stmt) => {
-                                parsed_any = true;
-                                walk_stmt(self, mac_env, &stmt)
-                            }
-                            MacroTokenItem::Block(_)
-                            | MacroTokenItem::File(_)
-                            | MacroTokenItem::TokenTrees(_) => false,
-                        };
-                        if matched {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
+                let mut matched = false;
+                let _ = Parser::parse2(
+                    |input: ParseStream<'_>| {
+                        let expr_fork = input.fork();
+                        if let Ok(exprs) =
+                            Punctuated::<Expr, Token![,]>::parse_terminated(&expr_fork)
+                            && expr_fork.is_empty()
+                            && !exprs.is_empty()
+                        {
+                            matched = exprs.iter().any(|expr| walk_expr(self, mac_env, expr));
+                            let _ = input.parse::<TokenStream>();
+                            return Ok(());
                         }
+                        let stmt_fork = input.fork();
+                        if let Ok(stmts) = Block::parse_within(&stmt_fork)
+                            && stmt_fork.is_empty()
+                            && !stmts.is_empty()
+                        {
+                            matched = stmts.iter().any(|stmt| walk_stmt(self, mac_env, stmt));
+                            let _ = input.parse::<TokenStream>();
+                            return Ok(());
+                        }
+                        let remaining: TokenStream = input.parse()?;
+                        matched = tokens_fallback_has_non_volatile_write(remaining, self.zero_only);
+                        Ok(())
                     },
-                )
-                .is_break()
+                    rewritten,
+                );
+                matched
             });
-            if hit
-                || (!parsed_any
-                    && tokens_fallback_has_non_volatile_write(rewritten, self.zero_only))
-            {
+            if hit {
                 return true;
             }
         }

@@ -1,6 +1,7 @@
 //! التقييم الساكن للقيم المنطقية والصحيحة مع تتبّع المتغيّرات المنطقية المحلية غير المتغيّرة
 //! (`ConstBoolScope`) وتحديد العبارات المُنهية للتدفق دون شرط.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use syn::parse::{Parse, ParseStream};
@@ -8,6 +9,7 @@ use syn::{BinOp, Block, Expr, Item, Pat, Stmt, Token};
 
 use super::super::{collect_pat_idents, unwrap_transparent_expr};
 use super::const_eval_mut::{collect_mutated_idents_in_block, collect_mutated_idents_in_expr};
+use super::const_pat::ConstVal;
 use super::expr_taint::expr_call_last_ident_in;
 pub(super) use super::non_volatile_ptr::block_has_non_volatile_ptr_access_in_unsafe_with_sig;
 
@@ -15,8 +17,19 @@ pub(super) use super::non_volatile_ptr::block_has_non_volatile_ptr_access_in_uns
 /// أو `let mut flag = false;` غير المُعدَّلة) بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
 #[derive(Clone, Default)]
 pub struct ConstBoolScope {
-    entries: Vec<(String, Option<bool>)>,
+    entries: RefCell<Vec<(String, Option<bool>)>>,
     mutated_idents: Option<HashSet<String>>,
+}
+
+struct ScopeCheckpoint<'a> {
+    scope: &'a ConstBoolScope,
+    checkpoint: usize,
+}
+
+impl Drop for ScopeCheckpoint<'_> {
+    fn drop(&mut self) {
+        self.scope.leave_scope_shared(self.checkpoint);
+    }
 }
 
 impl ConstBoolScope {
@@ -28,7 +41,7 @@ impl ConstBoolScope {
     #[must_use]
     pub fn for_block(block: &Block) -> Self {
         Self {
-            entries: Vec::new(),
+            entries: RefCell::new(Vec::new()),
             mutated_idents: Some(collect_mutated_idents_in_block(block)),
         }
     }
@@ -36,22 +49,37 @@ impl ConstBoolScope {
     #[must_use]
     pub fn for_expr(expr: &Expr) -> Self {
         Self {
-            entries: Vec::new(),
+            entries: RefCell::new(Vec::new()),
             mutated_idents: Some(collect_mutated_idents_in_expr(expr)),
         }
     }
 
     #[must_use]
     pub fn enter_scope(&self) -> usize {
-        self.entries.len()
+        self.entries.borrow().len()
     }
 
     pub fn leave_scope(&mut self, checkpoint: usize) {
-        self.entries.truncate(checkpoint);
+        self.entries.get_mut().truncate(checkpoint);
+    }
+
+    fn leave_scope_shared(&self, checkpoint: usize) {
+        self.entries.borrow_mut().truncate(checkpoint);
+    }
+
+    fn scoped(&self) -> ScopeCheckpoint<'_> {
+        ScopeCheckpoint {
+            scope: self,
+            checkpoint: self.enter_scope(),
+        }
     }
 
     pub fn bind(&mut self, name: String, value: Option<bool>) {
-        self.entries.push((name, value));
+        self.entries.get_mut().push((name, value));
+    }
+
+    fn bind_shared(&self, name: String, value: Option<bool>) {
+        self.entries.borrow_mut().push((name, value));
     }
 
     #[must_use]
@@ -65,7 +93,7 @@ impl ConstBoolScope {
         if let Some(mutated) = self.mutated_idents.as_mut() {
             mutated.insert(name.to_string());
         }
-        for (entry_name, value) in self.entries.iter_mut().rev() {
+        for (entry_name, value) in self.entries.get_mut().iter_mut().rev() {
             if entry_name == name {
                 *value = None;
                 break;
@@ -75,7 +103,7 @@ impl ConstBoolScope {
 
     #[must_use]
     pub fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
-        for (entry_name, value) in self.entries.iter().rev() {
+        for (entry_name, value) in self.entries.borrow().iter().rev() {
             if ident == entry_name {
                 return Some(*value);
             }
@@ -168,7 +196,7 @@ fn pat_single_ident(mut pat: &Pat) -> Option<(&syn::Ident, bool)> {
     }
 }
 
-pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+fn bind_local_const_bool_shared(env: &ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
     if let Some((ident, is_mut)) = pat_single_ident(pat) {
         let name = ident.to_string();
         let val = if is_mut && !env.is_unmutated_binding(&name) {
@@ -176,19 +204,97 @@ pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Opt
         } else {
             init_expr.and_then(|e| expr_const_bool_in(e, env))
         };
-        env.bind(name, val);
+        env.bind_shared(name, val);
     } else {
         let mut names = Vec::new();
         collect_pat_idents(pat, &mut names);
         for name in names {
-            env.bind(name, None);
+            env.bind_shared(name, None);
         }
     }
 }
 
-pub fn bind_const_item_bool(env: &mut ConstBoolScope, item: &syn::ItemConst) {
+pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+    bind_local_const_bool_shared(env, pat, init_expr);
+}
+
+fn bind_const_item_bool_shared(env: &ConstBoolScope, item: &syn::ItemConst) {
     let val = expr_const_bool_in(&item.expr, env);
-    env.bind(item.ident.to_string(), val);
+    env.bind_shared(item.ident.to_string(), val);
+}
+
+pub fn bind_const_item_bool(env: &mut ConstBoolScope, item: &syn::ItemConst) {
+    bind_const_item_bool_shared(env, item);
+}
+
+fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &ConstVal) {
+    match pat {
+        Pat::Paren(p) => bind_pat_const_val_shared(env, &p.pat, val),
+        Pat::Reference(r) => bind_pat_const_val_shared(env, &r.pat, val),
+        Pat::Type(pt) => bind_pat_const_val_shared(env, &pt.pat, val),
+        Pat::Ident(pi) => {
+            if !(pi.ident == "None" && pi.by_ref.is_none() && pi.mutability.is_none()) {
+                let name = pi.ident.to_string();
+                let is_mut = pi.mutability.is_some();
+                let bool_val = if is_mut && !env.is_unmutated_binding(&name) {
+                    None
+                } else if let ConstVal::Bool(b) = val {
+                    Some(*b)
+                } else {
+                    None
+                };
+                env.bind_shared(name, bool_val);
+            }
+            if let Some((_, subpat)) = &pi.subpat {
+                bind_pat_const_val_shared(env, subpat, val);
+            }
+        }
+        Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
+            match (
+                ts.path
+                    .segments
+                    .last()
+                    .map(|s| s.ident.to_string())
+                    .as_deref(),
+                val,
+            ) {
+                (Some("Some"), ConstVal::Some(inner))
+                | (Some("Ok"), ConstVal::Ok(inner))
+                | (Some("Err"), ConstVal::Err(inner)) => {
+                    bind_pat_const_val_shared(env, &ts.elems[0], inner);
+                }
+                _ => {
+                    let mut names = Vec::new();
+                    collect_pat_idents(&ts.elems[0], &mut names);
+                    for name in names {
+                        env.bind_shared(name, None);
+                    }
+                }
+            }
+        }
+        Pat::Tuple(pt) => {
+            if let ConstVal::Tuple(vals) = val
+                && pt.elems.len() == vals.len()
+            {
+                for (p, v) in pt.elems.iter().zip(vals.iter()) {
+                    bind_pat_const_val_shared(env, p, v);
+                }
+            } else {
+                let mut names = Vec::new();
+                collect_pat_idents(pat, &mut names);
+                for name in names {
+                    env.bind_shared(name, None);
+                }
+            }
+        }
+        _ => {
+            let mut names = Vec::new();
+            collect_pat_idents(pat, &mut names);
+            for name in names {
+                env.bind_shared(name, None);
+            }
+        }
+    }
 }
 
 #[must_use]
@@ -227,25 +333,25 @@ fn eval_block_const_bool(block: &Block, env: &ConstBoolScope) -> Option<bool> {
     {
         return expr_const_bool_in(tail, env);
     }
-    let mut local_env = env.clone();
+    let _guard = env.scoped();
     let last_idx = block.stmts.len().checked_sub(1)?;
     for (idx, stmt) in block.stmts.iter().enumerate() {
         match stmt {
             Stmt::Local(local) => {
-                bind_local_const_bool(
-                    &mut local_env,
+                bind_local_const_bool_shared(
+                    env,
                     &local.pat,
                     local.init.as_ref().map(|i| i.expr.as_ref()),
                 );
             }
             Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(&mut local_env, ic);
+                bind_const_item_bool_shared(env, ic);
             }
             Stmt::Expr(e, None) if idx == last_idx => {
-                return expr_const_bool_in(e, &local_env);
+                return expr_const_bool_in(e, env);
             }
             Stmt::Expr(e, _) => {
-                if expr_is_unconditional_terminator_in(e, &mut local_env) {
+                if expr_is_unconditional_terminator_shared(e, env) {
                     return None;
                 }
             }
@@ -294,16 +400,16 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
                 .last()
                 .is_some_and(|s| s.ident == "matches") =>
         {
-            let args: MatchesMacroArgs = syn::parse2(em.mac.tokens.clone()).ok()?;
+            let args: MatchesMacroArgs = em.mac.parse_body().ok()?;
             let val = super::const_pat::expr_const_val_in(&args.expr, env)?;
             match super::const_pat::pat_matches_const_val(&args.pat, &val)? {
                 false => Some(false),
                 true => match args.guard {
                     None => Some(true),
                     Some(guard) => {
-                        let mut guard_env = env.clone();
-                        super::const_pat::bind_pat_const_val_in(&mut guard_env, &args.pat, &val);
-                        expr_const_bool_in(&guard, &guard_env)
+                        let _guard = env.scoped();
+                        bind_pat_const_val_shared(env, &args.pat, &val);
+                        expr_const_bool_in(&guard, env)
                     }
                 },
             }
@@ -366,60 +472,61 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
     }
 }
 
-fn block_is_unconditional_terminator_in(block: &Block, env: &mut ConstBoolScope) -> bool {
-    let cp = env.enter_scope();
-    let mut terminated = false;
+fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolScope) -> bool {
+    let _guard = env.scoped();
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(local) => {
-                bind_local_const_bool(
+                bind_local_const_bool_shared(
                     env,
                     &local.pat,
                     local.init.as_ref().map(|i| i.expr.as_ref()),
                 );
             }
             Stmt::Expr(expr, _) => {
-                if expr_is_unconditional_terminator_in(expr, env) {
-                    terminated = true;
-                    break;
+                if expr_is_unconditional_terminator_shared(expr, env) {
+                    return true;
                 }
             }
             Stmt::Item(Item::Const(ic)) => {
-                bind_const_item_bool(env, ic);
+                bind_const_item_bool_shared(env, ic);
             }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
-    env.leave_scope(cp);
-    terminated
+    false
 }
 
 pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
-    let mut scope = ConstBoolScope::for_expr(expr);
-    expr_is_unconditional_terminator_in(expr, &mut scope)
+    let scope = ConstBoolScope::for_expr(expr);
+    expr_is_unconditional_terminator_shared(expr, &scope)
 }
 
 pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBoolScope) -> bool {
+    expr_is_unconditional_terminator_shared(expr, env)
+}
+
+fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolScope) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Block(eb) => block_is_unconditional_terminator_in(&eb.block, env),
-        Expr::Unsafe(eu) => block_is_unconditional_terminator_in(&eu.block, env),
+        Expr::Block(eb) => block_is_unconditional_terminator_shared(&eb.block, env),
+        Expr::Unsafe(eu) => block_is_unconditional_terminator_shared(&eu.block, env),
         Expr::If(eif) => match expr_const_bool_in(&eif.cond, env) {
-            Some(true) => block_is_unconditional_terminator_in(&eif.then_branch, env),
+            Some(true) => block_is_unconditional_terminator_shared(&eif.then_branch, env),
             Some(false) => eif
                 .else_branch
                 .as_ref()
-                .is_some_and(|(_, eb)| expr_is_unconditional_terminator_in(eb, env)),
+                .is_some_and(|(_, eb)| expr_is_unconditional_terminator_shared(eb, env)),
             None => {
-                block_is_unconditional_terminator_in(&eif.then_branch, env)
+                block_is_unconditional_terminator_shared(&eif.then_branch, env)
                     && eif
                         .else_branch
                         .as_ref()
-                        .is_some_and(|(_, eb)| expr_is_unconditional_terminator_in(eb, env))
+                        .is_some_and(|(_, eb)| expr_is_unconditional_terminator_shared(eb, env))
             }
         },
         Expr::Match(em) => {
-            if expr_is_unconditional_terminator_in(&em.expr, env) {
+            if expr_is_unconditional_terminator_shared(&em.expr, env) {
                 return true;
             }
             let scrutinee_val = super::const_pat::expr_const_val_in(&em.expr, env);
@@ -430,30 +537,30 @@ pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBo
                 {
                     continue;
                 }
-                let cp = env.enter_scope();
+                let arm_guard = env.scoped();
                 if let Some(ref sv) = scrutinee_val {
-                    super::const_pat::bind_pat_const_val_in(env, &arm.pat, sv);
+                    bind_pat_const_val_shared(env, &arm.pat, sv);
                 } else {
                     let mut bound_names = Vec::new();
                     collect_pat_idents(&arm.pat, &mut bound_names);
                     for name in bound_names {
-                        env.bind(name, None);
+                        env.bind_shared(name, None);
                     }
                 }
                 if let Some((_, guard)) = &arm.guard {
-                    if expr_is_unconditional_terminator_in(guard, env) {
+                    if expr_is_unconditional_terminator_shared(guard, env) {
                         any_reachable = true;
-                        env.leave_scope(cp);
+                        drop(arm_guard);
                         continue;
                     }
                     if expr_const_bool_in(guard, env) == Some(false) {
-                        env.leave_scope(cp);
+                        drop(arm_guard);
                         continue;
                     }
                 }
                 any_reachable = true;
-                let arm_terminates = expr_is_unconditional_terminator_in(&arm.body, env);
-                env.leave_scope(cp);
+                let arm_terminates = expr_is_unconditional_terminator_shared(&arm.body, env);
+                drop(arm_guard);
                 if !arm_terminates {
                     return false;
                 }

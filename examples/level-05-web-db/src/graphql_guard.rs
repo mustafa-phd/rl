@@ -66,7 +66,8 @@ where
     }
 
     /// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) دون إعادة فحصه،
-    /// ويتجنّب التخصيص الوسيط `Vec<&K>` عندما تكون السعة المتبقية كافية لكل `tail`.
+    /// مع مخزن مكدس صفري التخصيص للدفعات الصغيرة (`<= LINEAR_MISSING_DEDUP_LIMIT`)
+    /// ومجموعة `HashSet` ذات كلفة O(1) للدفعات الأكبر ودون استنساخ أي مفتاح عند تجاوز السعة.
     fn collect_missing_keys(
         &self,
         tail: &[K],
@@ -77,57 +78,46 @@ where
         }
 
         let first_miss = &tail[0];
-        let rest = &tail[1..];
-
-        if tail.len() <= remaining_capacity {
-            let mut missing = Vec::with_capacity(tail.len());
-            missing.push(first_miss.clone());
-            let mut seen_missing = (tail.len() > LINEAR_MISSING_DEDUP_LIMIT).then(|| {
-                let mut set = HashSet::with_capacity(tail.len());
-                set.insert(first_miss);
-                set
-            });
-
-            for key in rest {
-                if self.cache.contains_key(key) {
-                    continue;
-                }
-                let is_new = match seen_missing.as_mut() {
-                    Some(seen) => seen.insert(key),
-                    None => !missing.contains(key),
-                };
-                if is_new {
-                    missing.push(key.clone());
-                }
-            }
-            return Ok(missing);
-        }
-
-        let mut missing_refs: Vec<&K> = Vec::with_capacity(remaining_capacity.min(tail.len()));
-        missing_refs.push(first_miss);
-        let mut seen_missing = (remaining_capacity >= LINEAR_MISSING_DEDUP_LIMIT).then(|| {
-            let mut set = HashSet::with_capacity(remaining_capacity.min(tail.len()));
+        let cap = tail.len().min(remaining_capacity);
+        let mut stack_refs = [first_miss; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_len = 1usize;
+        let mut heap_refs = (cap > LINEAR_MISSING_DEDUP_LIMIT).then(|| {
+            let mut v = Vec::with_capacity(cap);
+            v.push(first_miss);
+            v
+        });
+        let mut seen = (cap > LINEAR_MISSING_DEDUP_LIMIT).then(|| {
+            let mut set = HashSet::with_capacity(cap);
             set.insert(first_miss);
             set
         });
 
-        for key in rest {
+        for key in &tail[1..] {
             if self.cache.contains_key(key) {
                 continue;
             }
-            let is_new = match seen_missing.as_mut() {
-                Some(seen) => seen.insert(key),
-                None => !missing_refs.contains(&key),
-            };
-            if is_new {
-                if missing_refs.len() >= remaining_capacity {
+            if let (Some(refs), Some(set)) = (heap_refs.as_mut(), seen.as_mut()) {
+                if !set.insert(key) {
+                    continue;
+                }
+                if refs.len() >= remaining_capacity {
                     return Err(BatchLoaderError::CacheCapacityExceeded);
                 }
-                missing_refs.push(key);
+                refs.push(key);
+            } else {
+                if stack_refs[..stack_len].contains(&key) {
+                    continue;
+                }
+                if stack_len >= remaining_capacity {
+                    return Err(BatchLoaderError::CacheCapacityExceeded);
+                }
+                stack_refs[stack_len] = key;
+                stack_len += 1;
             }
         }
 
-        Ok(missing_refs.into_iter().cloned().collect())
+        let refs: &[&K] = heap_refs.as_deref().unwrap_or(&stack_refs[..stack_len]);
+        Ok(refs.iter().copied().cloned().collect())
     }
 
     /// يضمن تخزين المفاتيح المفقودة بدءًا من أول فهرس مفقود معروف (`first_miss_idx`)
