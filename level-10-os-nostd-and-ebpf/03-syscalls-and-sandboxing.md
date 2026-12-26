@@ -454,6 +454,10 @@ println!("aarch64 seccomp arch+allowlist guard verified");
 // aarch64 seccomp arch+allowlist guard verified
 ```
 
+**شرح خطوة بخطوة:**
+1. تفحص `check_aarch64_policy` المعمارية (`CpuArch::AArch64`) أولًا وتقتل العملية فورًا عند أي استدعاء توافقي (`Arm32Compat`) قبل فحص الرقم `nr`.
+2. تمرّر القائمة البيضاء الاستدعاءات المصرح بها فقط، وتُرجع `ENOSYS` لـ `clone3` للتراجع الآمن، بينما تُسقط التأكيدات الثلاثة محاولة `Arm32Compat` واستدعاء `execve` (`221`).
+
 ### 3. حدود `seccomp-bpf` ضد `TOCTOU` (`USER_NOTIF`) وتحصين المسارات النسبية
 
 - **لماذا يفشل فحص المسارات عبر `SECCOMP_RET_USER_NOTIF`؟** بنية `seccomp_data` تحوي قيم السجلات الخام فقط؛ وحتى لو قرأ مراقب خارجي المسار من ذاكرة العملية عبر `USER_NOTIF` ثم سمح بالاستدعاء، يستطيع خيط ثانٍ داخل العملية المخترَقة تبديل النص من `"/srv/pub/ok.txt"` إلى `"/etc/shadow"` قبل أن تنسخه النواة عبر `copy_from_user` (**ثغرة `TOCTOU`**). القاعدة الذهبية: `seccomp` لنوع الاستدعاء والوسائط العددية، و`Landlock`/`openat2` للمسارات داخل النواة.
