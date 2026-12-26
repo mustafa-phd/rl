@@ -4,6 +4,7 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::Serialize;
 use stack_buf_primitives::{INLINE_LABEL_CAP, StackScratch};
 
+use super::policy::validate_expected_typ;
 use super::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtClaims, JwtError,
     JwtHeaderPolicy, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SignatureRequirement,
@@ -26,6 +27,9 @@ pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTE
     + 1
     + DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES;
 
+/// السقف الأقصى بالبايتات لقيمة `typ` المخزَّنة على المكدس داخل [`ValidatedJwtHeader`].
+const MAX_VALIDATED_TYP_LEN: usize = 64;
+
 /// إثبات مختوم وقت الترجمة على اجتياز ترويسة `JWT` فحص الخوارزمية (`alg`) و`typ` و`kid`
 /// و`crit` و`jku`/`x5u` وهوامش الساعة وفق [`JwtValidationPolicy`].
 ///
@@ -36,6 +40,8 @@ pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTE
 /// let _forged = ValidatedJwtHeader {
 ///     header_b64: "eyJhbGciOiJub25lIn0",
 ///     alg: "EdDSA".into(),
+///     typ_buf: [0u8; 64],
+///     typ_len: 0,
 ///     kid_buf: [0u8; 128],
 ///     kid_len: 0,
 /// };
@@ -44,6 +50,8 @@ pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTE
 pub struct ValidatedJwtHeader<'a> {
     header_b64: &'a str,
     alg: InlineLabel,
+    typ_buf: [u8; MAX_VALIDATED_TYP_LEN],
+    typ_len: u8,
     kid_buf: [u8; 128],
     kid_len: u8,
 }
@@ -101,6 +109,23 @@ impl<'a> ValidatedJwtHeader<'a> {
             )));
         }
 
+        let mut typ_buf = [0u8; MAX_VALIDATED_TYP_LEN];
+        let typ_len = if let Some(typ) = header.typ() {
+            let bytes = typ.as_bytes();
+            if bytes.is_empty() || bytes.len() > typ_buf.len() {
+                return Err(JwtError::InvalidTokenType {
+                    expected: InlineLabel::from_str_trunc(
+                        policy.expected_typ().unwrap_or("valid RFC 7515/9068 typ"),
+                    ),
+                    actual: Some(InlineLabel::from_str_trunc(typ)),
+                });
+            }
+            typ_buf[..bytes.len()].copy_from_slice(bytes);
+            bytes.len() as u8
+        } else {
+            0
+        };
+
         let mut kid_buf = [0u8; 128];
         let kid_len = if let Some(kid) = header.kid() {
             let bytes = kid.as_bytes();
@@ -116,6 +141,8 @@ impl<'a> ValidatedJwtHeader<'a> {
         Ok(Self {
             header_b64,
             alg: InlineLabel::from_str_trunc(header.alg()),
+            typ_buf,
+            typ_len,
             kid_buf,
             kid_len,
         })
@@ -137,6 +164,15 @@ impl<'a> ValidatedJwtHeader<'a> {
     /// يعيد الخوارزمية المتحقَّق منها (`alg`).
     pub fn alg(&self) -> &str {
         self.alg.as_str()
+    }
+
+    /// يعيد نوع الرمز المتحقَّق منه (`typ`) إن وُجد.
+    pub fn typ(&self) -> Option<&str> {
+        if self.typ_len == 0 {
+            None
+        } else {
+            std::str::from_utf8(&self.typ_buf[..usize::from(self.typ_len)]).ok()
+        }
     }
 
     /// يعيد معرّف المفتاح المتحقَّق منه (`kid`) إن وُجد.
@@ -235,13 +271,13 @@ pub fn verify_jwt_eddsa(
 
     let parts = split_jwt_parts(token, SignatureRequirement::Required)?;
     validate_eddsa_segment_lengths(parts)?;
-    let validated_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)?;
-    verify_eddsa_signature_and_claims(parts, validated_header, verifying_key, policy)
+    let _validated_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)?;
+    verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
 }
 
 /// يتحقق بصرامة من حدود طول مقاطع `JWT EdDSA` وتوقيع `Ed25519` (`verify_strict`) ثم يفك ترميز
 /// المطالبات ويتحقق منها وفق [`JwtValidationPolicy`]، مع اشتراط إثبات [`ValidatedJwtHeader`] وقت الترجمة
-/// لمنع تجاوز فحص الترويسة.
+/// لمنع تجاوز فحص الترويسة وإعادة فرض سياسة الترويسة الكاملة في المرحلة الثانية (`typ` و`jku`/`x5u` و`pinned_kid`).
 pub fn verify_eddsa_signature_and_claims(
     parts: SplitJwtParts<'_>,
     validated_header: ValidatedJwtHeader<'_>,
@@ -256,16 +292,16 @@ pub fn verify_eddsa_signature_and_claims(
             validated_header.alg(),
         )));
     }
-    if let Some(pinned_kid) = policy.pinned_kid() {
-        let actual_kid = validated_header.kid().ok_or(JwtError::MissingKeyId)?;
-        if actual_kid != pinned_kid {
-            return Err(JwtError::UnpinnedKeyId {
-                expected: InlineLabel::from_str_trunc(pinned_kid),
-                actual: InlineLabel::from_str_trunc(actual_kid),
-            });
-        }
-        validate_safe_kid(actual_kid)?;
-    }
+    validate_expected_typ(validated_header.typ(), policy.expected_typ())?;
+    let _phase2_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)?;
+    verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
+}
+
+fn verify_eddsa_signature_and_claims_checked(
+    parts: SplitJwtParts<'_>,
+    verifying_key: &VerifyingKey,
+    policy: &JwtValidationPolicy<'_>,
+) -> Result<JwtClaims, JwtError> {
     validate_eddsa_segment_lengths(parts)?;
 
     let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64) {
@@ -543,6 +579,7 @@ mod tests {
         let parts_b =
             split_jwt_parts(wrong_kid_tok.as_str(), SignatureRequirement::Required).unwrap();
         let proof_a = ValidatedJwtHeader::validate_eddsa(parts_a.header_b64, &policy).unwrap();
+        assert_eq!(proof_a.typ(), Some("JWT"));
         assert_eq!(
             verify_eddsa_signature_and_claims(parts_b, proof_a, &vk, &policy),
             Err(JwtError::MalformedToken)

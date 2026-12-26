@@ -1228,12 +1228,22 @@ fn fuzz_token_primitives_jwt_and_temporal(
     }
 
     // 6) decode_and_validate_jwt_claims, validate_jwt_leeway, validate_jwt_temporal_claims, verify_jwt_hs256
+    let empty_iss_policy = policy.with_expected_iss("");
+    let empty_aud_policy = policy.with_expected_aud("");
     for claims_candidate in [text, raw_b64] {
         if let Ok(claims) =
             token_primitives::decode_and_validate_jwt_claims(claims_candidate, policy)
         {
             assert_verified_jwt_claims(&claims, policy);
         }
+        assert!(matches!(
+            token_primitives::decode_and_validate_jwt_claims(claims_candidate, &empty_iss_policy),
+            Err(token_primitives::JwtError::InvalidIssuer { .. })
+        ));
+        assert!(matches!(
+            token_primitives::decode_and_validate_jwt_claims(claims_candidate, &empty_aud_policy),
+            Err(token_primitives::JwtError::InvalidAudience { .. })
+        ));
     }
     let mut u = Unstructured::new(data);
     if let (Ok(now), Ok(exp), Ok(exp_nbf_leeway), Ok(iat_leeway)) = (
@@ -1377,6 +1387,13 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
         token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &wrong_typ_policy),
         Err(token_primitives::JwtError::InvalidTokenType { .. })
     ));
+    fuzz_eddsa_split_step_cross_policy(
+        &signing_key,
+        &verifying_key,
+        &rt_claims,
+        &eddsa_policy,
+        parts,
+    );
     let mut tampered = tok.as_str().as_bytes().to_vec();
     let sig_start = tok.as_str().rfind('.').map_or(0, |i| i + 1);
     if sig_start < tampered.len() {
@@ -1414,6 +1431,69 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
     assert_eq!(
         fuzzed_kid_res.is_ok(),
         token_primitives::validate_safe_kid(&fuzzed_kid).is_ok()
+    );
+}
+
+fn fuzz_eddsa_split_step_cross_policy(
+    signing_key: &ed25519_dalek::SigningKey,
+    verifying_key: &ed25519_dalek::VerifyingKey,
+    rt_claims: &tokens::JwtClaims,
+    eddsa_policy: &tokens::JwtValidationPolicy<'_>,
+    parts: token_primitives::SplitJwtParts<'_>,
+) {
+    let wrong_typ_policy = eddsa_policy.with_expected_typ(Some("at+jwt"));
+    let bootstrap_policy = eddsa_policy.with_expected_typ(None);
+    let bootstrap_proof =
+        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64, &bootstrap_policy)
+            .expect("bootstrap header validation must succeed");
+    assert_eq!(bootstrap_proof.typ(), Some("JWT"));
+    assert!(matches!(
+        token_primitives::verify_eddsa_signature_and_claims(
+            parts,
+            bootstrap_proof,
+            verifying_key,
+            &wrong_typ_policy,
+        ),
+        Err(token_primitives::JwtError::InvalidTokenType { .. })
+    ));
+
+    let allowed_jku = [
+        token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+            "auth.example.internal",
+        )
+        .expect("static authority parses"),
+    ];
+    let jku_header = token_primitives::JwtHeader {
+        alg: "EdDSA".to_string(),
+        typ: Some("JWT".to_string()),
+        kid: None,
+        jku: Some("https://auth.example.internal/jwks.json".to_string()),
+        x5u: None,
+        crit: None,
+    };
+    let jku_tok = token_primitives::sign_jws_compact::<64, _, _>(&jku_header, rt_claims, |inp| {
+        ed25519_dalek::Signer::sign(signing_key, inp).to_bytes()
+    })
+    .expect("sign_jws_compact with jku header must succeed");
+    let jku_parts = token_primitives::split_jwt_parts(
+        jku_tok.as_str(),
+        token_primitives::SignatureRequirement::Required,
+    )
+    .expect("jku token must split cleanly");
+    let jku_phase1_policy = eddsa_policy.with_allowed_jku_hosts(&allowed_jku);
+    let jku_proof = token_primitives::ValidatedJwtHeader::validate_eddsa(
+        jku_parts.header_b64,
+        &jku_phase1_policy,
+    )
+    .expect("phase-1 jku header must validate");
+    assert_eq!(
+        token_primitives::verify_eddsa_signature_and_claims(
+            jku_parts,
+            jku_proof,
+            verifying_key,
+            eddsa_policy,
+        ),
+        Err(token_primitives::JwtError::UntrustedKeyUrl)
     );
 }
 

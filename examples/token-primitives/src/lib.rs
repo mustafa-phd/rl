@@ -69,7 +69,8 @@ pub use keys::{
 };
 pub use paseto::{
     DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES, DEFAULT_MAX_PASETO_TOKEN_BYTES,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, open_paseto_v4_local, seal_paseto_v4_local,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, open_paseto_v4_local,
+    open_paseto_v4_local_into, seal_paseto_v4_local, seal_paseto_v4_local_into,
 };
 pub use pkce::{
     PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, derive_pkce_s256_challenge,

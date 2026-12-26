@@ -215,6 +215,23 @@ fn invalid_typ_error(expected: &str, actual: Option<&str>) -> JwtError {
     }
 }
 
+pub(crate) fn validate_expected_typ(
+    actual: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), JwtError> {
+    if let Some(expected_typ) = expected {
+        let matched = match (actual, normalize_jwt_typ(expected_typ)) {
+            (Some(actual_typ), Some(norm_expected)) => normalize_jwt_typ(actual_typ)
+                .is_some_and(|norm_actual| norm_actual.eq_ignore_ascii_case(norm_expected)),
+            _ => false,
+        };
+        if !matched {
+            return Err(invalid_typ_error(expected_typ, actual));
+        }
+    }
+    Ok(())
+}
+
 fn validate_jwt_header_fields(
     alg: &str,
     typ: Option<&str>,
@@ -253,16 +270,7 @@ fn validate_jwt_header_fields(
         }
     }
 
-    if let Some(expected_typ) = policy.expected_typ {
-        let matched = match (typ, normalize_jwt_typ(expected_typ)) {
-            (Some(actual), Some(norm_expected)) => normalize_jwt_typ(actual)
-                .is_some_and(|norm_actual| norm_actual.eq_ignore_ascii_case(norm_expected)),
-            _ => false,
-        };
-        if !matched {
-            return Err(invalid_typ_error(expected_typ, typ));
-        }
-    }
+    validate_expected_typ(typ, policy.expected_typ)?;
 
     Ok(())
 }

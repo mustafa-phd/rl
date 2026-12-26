@@ -23,6 +23,8 @@ pub enum PrimitiveError {
     PasetoDecryptionFailed,
     #[error("PAE encoded length overflow")]
     PaeLengthOverflow,
+    #[error("output buffer too small: required {required} bytes, got {actual}")]
+    OutputBufferTooSmall { required: usize, actual: usize },
     #[error(
         "PKCE verifier length {0} outside RFC 7636 bounds ({PKCE_MIN_VERIFIER_LEN}..={PKCE_MAX_VERIFIER_LEN})"
     )]

@@ -176,18 +176,7 @@ impl<'a> JwtValidationPolicy<'a> {
         leeway_secs: u64,
         max_token_age_secs: Option<u64>,
     ) -> Result<Self, JwtError> {
-        if expected_iss.is_empty() {
-            return Err(JwtError::InvalidIssuer {
-                expected: InlineLabel::from_str_trunc("non-empty issuer"),
-                actual: InlineLabel::from_str_trunc(expected_iss),
-            });
-        }
-        if expected_aud.is_empty() {
-            return Err(JwtError::InvalidAudience {
-                expected: InlineLabel::from_str_trunc("non-empty audience"),
-                actual: InlineLabel::from_str_trunc(expected_aud),
-            });
-        }
+        validate_expected_iss_aud(expected_iss, expected_aud)?;
         if let Some(typ) = expected_typ
             && normalize_jwt_typ(typ).is_none()
         {
@@ -334,7 +323,21 @@ impl<'a> JwtValidationPolicy<'a> {
     }
 }
 
-/// يتحقق من أن السقف الأقصى لعمر الرمز `max_token_age_secs` ضمن النطاق الآمن (`1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+fn validate_expected_iss_aud(expected_iss: &str, expected_aud: &str) -> Result<(), JwtError> {
+    if expected_iss.is_empty() {
+        return Err(JwtError::InvalidIssuer {
+            expected: InlineLabel::from_str_trunc("non-empty issuer"),
+            actual: InlineLabel::from_str_trunc(expected_iss),
+        });
+    }
+    if expected_aud.is_empty() {
+        return Err(JwtError::InvalidAudience {
+            expected: InlineLabel::from_str_trunc("non-empty audience"),
+            actual: InlineLabel::from_str_trunc(expected_aud),
+        });
+    }
+    Ok(())
+}
 fn validate_max_token_age(max_token_age_secs: Option<u64>) -> Result<(), JwtError> {
     match max_token_age_secs {
         Some(0) => Err(JwtError::InvalidMaxTokenAge),
@@ -545,6 +548,7 @@ pub fn decode_and_validate_jwt_claims(
     claims_b64: &str,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
+    validate_expected_iss_aud(policy.expected_iss, policy.expected_aud)?;
     if claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
         return Err(JwtError::TokenTooLarge {
             actual: claims_b64.len(),
