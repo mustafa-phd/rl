@@ -48,6 +48,13 @@ fn main() {
         "يجب رفض الرمز ذي jti الفارغ"
     );
 
+    let valid_email = drill_01::auth_gate::AuthToken::from_raw("alice@example.com", "jti-email-01");
+    assert_eq!(
+        drill_01::authorize_and_bill(valid_email, &revoked),
+        Ok("billing:alice@example.com".to_string()),
+        "يجب قبول أسماء المستخدمين بصيغة البريد الإلكتروني المحتوية على @"
+    );
+
     let verified_direct = drill_01::auth_gate::AuthToken::from_raw("svc-direct", "jti-ok")
         .verify(&[])
         .expect("يجب أن ينجح التحقق لرمز سليم");

@@ -1,15 +1,17 @@
 //! # مشروع المرحلة غير المحلول (المستوى 5): بوابة خدمة API ومعاملات محصَّنة (`HardenedGateway`)
 //!
 //! ادمج مهارات المستوى 5 كاملةً في بوابة خدمة إنتاجية خالية من `unsafe` وبصفر تبعيات خارجية:
-//! 1. **تهيئة قاعدة البيانات بفشل مغلق:** التحقق من تسلسل `PRAGMA` (`busy_timeout > 0` قبل `WAL` + `foreign_keys = ON`).
-//! 2. **عزل مسابير السحابة:** `/healthz` (200 دائمًا) و `/readyz` (200/503 حسب الجاهزية) دون المرور ببوابة المصادقة أو التكافؤ.
-//! 3. **المصادقة الصارمة:** إما مفتاح API عبر تحقق **MAC-First** ثابت الزمن (`ApiKeyStore`)،
-//!    أو رمز حامل عبر `Typestate` مختوم (`AuthToken<Unverified>` -> `AuthToken<Verified>`) مع فحص `JtiRevocationStore`.
-//! 4. **حراسة الحمولة قبل الحجز أو القفل:** فحص استعلام `GraphQL` (`validate_selection_tree`)
-//!    أو تأطير `gRPC-Web` (`GrpcWebContentType::parse` + `decode_grpc_web_frames`).
-//! 5. **التكافؤ المعزول بالمستأجر والكتابة الذرّية:** حجز `IdempotencyStore` مع `IdempotencyLease`،
-//!    ثم حجز قفل `BEGIN IMMEDIATE` في `LockCoordinator`، ثم كتابة ذرّية في `AcidKvLog::insert_batch_atomic`،
-//!    مع تحرير القفل دائمًا وإبطال تذكرة التكافؤ (`abort`) عند أي فشل قاعدة بيانات أو انشغال القفل!
+//! - **تهيئة قاعدة البيانات بفشل مغلق:** التحقق من تسلسل `PRAGMA` (`busy_timeout > 0` قبل `WAL` + `foreign_keys = ON`).
+//! - **عزل مسابير السحابة:** `/healthz` (200 دائمًا) و`/readyz` (200/503 حسب الجاهزية) دون المرور ببوابة المصادقة أو التكافؤ.
+//! - **المصادقة التشفيرية الصارمة:** إما مفتاح API عبر تحقق **MAC-First** ثابت الزمن (`ApiKeyStore`)،
+//!   أو رمز حامل موقَّع عبر `Typestate` مختوم (`SignedAuthToken<Unverified>` -> `SignedAuthToken<Verified>`)
+//!   بمفتاح توقيع سري مملوك للبوابة، مع رفض التواقيع المزوَّرة أو المفاتيح الخاطئة أو العبث بالمطالبات
+//!   أو انتهاء الصلاحية أو إلغاء `jti` (`JtiRevocationStore`).
+//! - **حراسة الحمولة قبل الحجز أو القفل:** فحص استعلام `GraphQL` (`validate_selection_tree`)
+//!   أو تأطير `gRPC-Web` (`GrpcWebContentType::parse` + `decode_grpc_web_frames`).
+//! - **التكافؤ المعزول بالمستأجر والكتابة الذرّية:** حجز `IdempotencyStore` مع `IdempotencyLease`،
+//!   ثم حجز قفل `BEGIN IMMEDIATE` في `LockCoordinator`، ثم كتابة ذرّية في `AcidKvLog::insert_batch_atomic`،
+//!   مع تحرير القفل دائمًا وإبطال تذكرة التكافؤ (`abort`) عند أي فشل قاعدة بيانات أو تزاحم على القفل.
 //!
 //! شغّل اختبارات مشروع المرحلة:
 //! ```text
@@ -17,6 +19,8 @@
 //! ```
 
 #![forbid(unsafe_code)]
+
+use std::fmt;
 
 use crate::api_keys::{ApiKeyError, ApiKeyStore};
 use crate::db_tx::{
@@ -33,7 +37,8 @@ use crate::rest_patterns::{
     CachedResponse, IdempotencyDecision, IdempotencyStore, RestPatternError,
 };
 use crate::{
-    AuthToken, DEFAULT_JWT_MAX_LEEWAY_SECS, JtiRevocationError, JtiRevocationStore, probe_status,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, JtiRevocationStore, SignedAuthToken, SignedTokenError,
+    TokenClaims, probe_status,
 };
 
 /// أخطاء بوابة الخدمة المحصَّنة.
@@ -44,8 +49,8 @@ pub enum GatewayError {
     Db(DbTxError),
     /// فشل مصادقة مفتاح API (`MAC-First` / نطاق / إلغاء / انتهاء).
     ApiKey(ApiKeyError),
-    /// فشل تحقق `jti` أو هامش الإلغاء للرمز الحامل.
-    Bearer(JtiRevocationError),
+    /// فشل التحقق التشفيري من الرمز الحامل (`InvalidMac` / `Expired` / `Revoked`).
+    Bearer(SignedTokenError),
     /// رفض استعلام `GraphQL` من الحارس الساكن.
     Graphql(GraphqlGuardError),
     /// رفض ترويسة `Content-Type` أو إطارات `gRPC-Web`.
@@ -81,15 +86,37 @@ impl Default for GatewayConfig {
 }
 
 /// طريقة المصادقة المرفقة بالطلب.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// يحجب `Debug` كلًا من `raw_key` و`mac` لمنع تسريب الأسرار أو التواقيع في السجلات.
+#[derive(Clone, PartialEq, Eq)]
 pub enum GatewayAuth {
     /// مفتاح API ثلاثي (`sk_live_<key_id>_<secret>`) مع النطاق المطلوب.
     ApiKey {
         raw_key: String,
         required_scope: String,
     },
-    /// رمز حامل يُمرَّر عبر `AuthToken<Unverified>::from_raw(...).verify(...)`.
-    BearerToken { subject: String, jti: String },
+    /// رمز حامل موقَّع تشفيريًا يُتحقَّق منه عبر [`SignedAuthToken`] ومفتاح البوابة السري.
+    BearerToken { claims: TokenClaims, mac: [u8; 32] },
+}
+
+impl fmt::Debug for GatewayAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ApiKey {
+                raw_key: _,
+                required_scope,
+            } => f
+                .debug_struct("ApiKey")
+                .field("raw_key", &"[REDACTED]")
+                .field("required_scope", required_scope)
+                .finish(),
+            Self::BearerToken { claims, mac: _ } => f
+                .debug_struct("BearerToken")
+                .field("claims", claims)
+                .field("mac", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// نوع حمولة الطلب الخاضع للحراسة قبل الحجز أو الكتابة.
@@ -97,7 +124,7 @@ pub enum GatewayAuth {
 pub enum GatewayPayload {
     /// شجرة اختيار `GraphQL` تُفحَص بـ `validate_selection_tree`.
     Graphql { roots: Vec<SelectionNode<'static>> },
-    /// إطارات `gRPC-Web` سلكية تُفحَص عبر `GrpcWebContentType::parse` و `decode_grpc_web_frames`.
+    /// إطارات `gRPC-Web` سلكية تُفحَص عبر `GrpcWebContentType::parse` و`decode_grpc_web_frames`.
     GrpcWeb {
         content_type: String,
         wire_bytes: Vec<u8>,
@@ -131,6 +158,7 @@ pub enum GatewayOutcome {
 pub struct HardenedGateway {
     config: GatewayConfig,
     api_keys: ApiKeyStore,
+    token_signing_key: [u8; 32],
     revocations: JtiRevocationStore,
     idempotency: IdempotencyStore,
     locks: LockCoordinator,
@@ -139,15 +167,24 @@ pub struct HardenedGateway {
     db_ready: bool,
 }
 
+impl Drop for HardenedGateway {
+    fn drop(&mut self) {
+        self.token_signing_key.fill(0);
+        std::hint::black_box(&self.token_signing_key);
+    }
+}
+
 impl HardenedGateway {
-    /// ينشئ بوابة محصَّنة بعد التحقق الإلزامي من تسلسل `startup_pragmas` بفشل مغلق.
+    /// ينشئ بوابة محصَّنة بفشل مغلق بعد التحقق من سلامة تسلسل `startup_pragmas`.
     ///
-    /// - يجب أن يجتاز `startup_pragmas` فحص [`validate_startup_pragmas`]، وإلا أعد `Err(GatewayError::Db(err))`.
-    /// - يهيّئ `ApiKeyStore::new(api_key_pepper)` و `JtiRevocationStore::new()` و `IdempotencyStore`
-    ///   و `LockCoordinator::new(config.busy_timeout_ms)` و `AcidKvLog::new()` و `db_ready = true`.
+    /// **العقد والثوابت:**
+    /// - أي مخالفة في `startup_pragmas` تُرفَض فورًا بخطأ `GatewayError::Db`.
+    /// - تبدأ البوابة بحالة قاعدة بيانات جاهزة (`db_ready = true`) وبمخازن فارغة مضبوطة وفق `config`
+    ///   ومفتاحي `api_key_pepper` و`token_signing_key`.
     pub fn try_new(
         _config: GatewayConfig,
         _api_key_pepper: [u8; 32],
+        _token_signing_key: [u8; 32],
         _startup_pragmas: &[PragmaCmd],
     ) -> Result<Self, GatewayError> {
         let _ = validate_startup_pragmas;
@@ -159,7 +196,7 @@ impl HardenedGateway {
         self.db_ready = ready;
     }
 
-    /// يقيّم مسابير السحابة (`/healthz` و `/readyz`) مباشرةً دون المرور ببوابة المصادقة أو التكافؤ.
+    /// يقيّم مسابير السحابة (`/healthz` و`/readyz`) مباشرةً دون المرور ببوابة المصادقة أو التكافؤ.
     pub fn handle_probe(&self, _path: &str) -> u16 {
         let _ = (self.db_ready, probe_status);
         todo!("قيّم مسبار السحابة بناءً على المسار وجاهزية قاعدة البيانات")
@@ -185,28 +222,25 @@ impl HardenedGateway {
         &self.kv_log
     }
 
-    /// ينفّذ طلبًا معاملاتيًا عبر خط الأنابيب المحصَّن بالترتيب الإلزامي:
+    /// ينفّذ طلبًا معاملاتيًا وفق ثوابت الأمن والتكافؤ والذرّية التالية:
     ///
-    /// 1. **المصادقة أولًا:**
-    ///    - `GatewayAuth::ApiKey`: تحقّق عبر `ApiKeyStore` (`MAC-First`) وحوّل الأخطاء إلى `GatewayError::ApiKey`.
-    ///    - `GatewayAuth::BearerToken`: أنشئ رمزًا غير مُتحقَّق منه وانتقل به إلى الحالة المُتحقَّق منها عبر
-    ///      مخزن إلغاء `jti` وهامش السياسة، وحوّل الأخطاء إلى `GatewayError::Bearer`.
-    /// 2. **حراسة الحمولة قبل حجز التكافؤ أو القفل:**
-    ///    - `GatewayPayload::Graphql`: افحص شجرة الاختيار بإعدادات `GraphQL` وحوّل الأخطاء إلى `GatewayError::Graphql`.
-    ///    - `GatewayPayload::GrpcWeb`: افحص `Content-Type` ثم فكّ الإطارات السلكية بالحدود المضبوطة
-    ///      وحوّل الأخطاء إلى `GatewayError::GrpcWeb`.
-    /// 3. **بصمة الحمولة المعيارية وحجز التكافؤ (`IdempotencyStore`):**
-    ///    - ابنِ جسمًا حتميًا يمثّل جميع أزواج `req.writes` بحيث يميّز أي اختلاف في المفاتيح أو القيم.
-    ///    - ابدأ حجز التكافؤ للمستأجر والمفتاح والطريقة والمسار والوقت (الأخطاء -> `GatewayError::Idempotency`).
-    ///    - عند قرار الإعادة (`Replay`) أعد `GatewayOutcome::Replayed` فورًا دون لمس القفل أو قاعدة البيانات.
-    /// 4. **حجز قفل `BEGIN IMMEDIATE` وتنفيذ الكتابة الذرّية:**
-    ///    - خصّص معرّف معاملة فريدًا واطلب قفل كتابة فوريًا (`TxBehavior::Immediate`):
-    ///      - إذا لم يُمنح القفل فورًا (اصطفاف أو خطأ): حرّر المعرّف من منسّق الأقفال، وأبطل تذكرة التكافؤ،
-    ///        وأعد `GatewayError::WriteLockContended`.
-    ///    - نفّذ الإدراج الدفعي الذرّي في `AcidKvLog` وحرّر قفل المعاملة دائمًا بعد المحاولة:
-    ///      - عند فشل الكتابة: أبطل تذكرة التكافؤ وأعد `GatewayError::Db`.
-    ///      - عند النجاح: أنشئ استجابة مخبّأة بحالة `201` وجسم نصي `"committed:<writes_count>"`،
-    ///        وأتمّ تذكرة التكافؤ، وأعد `GatewayOutcome::Executed`.
+    /// **العقد السلوكي والثوابت الأمنية:**
+    /// - **المصادقة قبل أي أثر جانبي:** يجب اجتياز المصادقة قبل فحص الحمولة أو حجز التكافؤ أو لمس الأقفال/القاعدة:
+    ///   - `GatewayAuth::ApiKey`: تحقق **MAC-First** ثابت الزمن عبر `ApiKeyStore` (`GatewayError::ApiKey`).
+    ///   - `GatewayAuth::BearerToken`: تحقق تشفيري إلزامي عبر `SignedAuthToken` باستخدام مفتاح التوقيع
+    ///     الداخلي للبوابة ومخزن إلغاء `jti` وهامش السياسة (`GatewayError::Bearer`)؛ تُرفَض الرموز المزوَّرة
+    ///     أو غير الموقَّعة أو الموقَّعة بمفتاح مختلف أو المعدَّلة مطالباتها أو المنتهية أو الملغاة،
+    ///     بينما تُقبَل الهويات الصالحة بما فيها عناوين البريد الإلكتروني التي تحوي `@` (مثل `alice@example.com`).
+    /// - **حراسة الحمولة قبل التكافؤ والقفل:** رفض استعلامات `GraphQL` غير الآمنة (`GatewayError::Graphql`)
+    ///   وإطارات/ترويسات `gRPC-Web` المخالفة (`GatewayError::GrpcWeb`) قبل حجز `Idempotency-Key`.
+    /// - **التكافؤ المعزول بالمستأجر:** يجب أن تعكس البصمة المعيارية للطلب جميع أزواج `req.writes`
+    ///   بحيث يكشف المخزن أي تغيير في المفاتيح أو القيم (`RestPatternError::PayloadMismatch`)،
+    ///   ويعيد الطلبات المتطابقة عبر `GatewayOutcome::Replayed` دون لمس القفل أو قاعدة البيانات.
+    /// - **الذرّية وتنظيف الموارد عند الفشل:** تتطلب الكتابة قفل `TxBehavior::Immediate` فوريًا؛
+    ///   إذا لم يُمنح القفل فورًا يجب تنظيف المعاملة وإبطال تذكرة التكافؤ وإرجاع `GatewayError::WriteLockContended`.
+    ///   عند فشل الكتابة الذرّية في `AcidKvLog` يجب تحرير القفل وإبطال تذكرة التكافؤ وإرجاع `GatewayError::Db`.
+    ///   عند النجاح تُحرَّر المعاملة وتُعتمَد استجابة مخبّأة بحالة `201` وجسم `"committed:<writes_count>"`
+    ///   عبر `GatewayOutcome::Executed`.
     pub fn execute_transactional(
         &mut self,
         _req: &GatewayRequest,
@@ -214,6 +248,7 @@ impl HardenedGateway {
         let _ = (
             &self.config,
             &self.api_keys,
+            &self.token_signing_key,
             &self.revocations,
             &self.idempotency,
             &self.locks,
@@ -226,291 +261,17 @@ impl HardenedGateway {
                 status: 200,
                 body: Vec::new(),
             }),
-            AuthToken::from_raw,
+            SignedAuthToken::from_signed_parts,
             validate_selection_tree,
             GrpcWebContentType::parse,
             decode_grpc_web_frames,
         );
         todo!(
-            "نفّذ خط الأنابيب المحصَّن: المصادقة -> حراسة الحمولة -> التكافؤ -> قفل IMMEDIATE -> الكتابة الذرّية"
+            "نفّذ خط الأنابيب المحصَّن: المصادقة التشفيرية -> حراسة الحمولة -> التكافؤ -> قفل IMMEDIATE -> الكتابة الذرّية"
         )
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::grpc_web::{GrpcWebFrame, encode_grpc_web_frames};
-
-    const VALID_SECRET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-    fn valid_pragmas() -> [PragmaCmd; 4] {
-        [
-            PragmaCmd::BusyTimeout(5_000),
-            PragmaCmd::ForeignKeys(true),
-            PragmaCmd::SynchronousNormal,
-            PragmaCmd::JournalModeWal,
-        ]
-    }
-
-    fn build_gateway() -> (HardenedGateway, String) {
-        let mut gw =
-            HardenedGateway::try_new(GatewayConfig::default(), [0x42; 32], &valid_pragmas())
-                .expect("valid startup pragmas must construct HardenedGateway");
-        let api_key = gw
-            .api_keys_mut()
-            .issue(
-                "sk_live",
-                "k01",
-                "tenant-a",
-                VALID_SECRET,
-                &["orders:write"],
-                None,
-            )
-            .expect("issuing valid API key must succeed");
-        (gw, api_key)
-    }
-
-    #[test]
-    fn gateway_try_new_rejects_unsafe_startup_pragmas() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
-            .expect("milestone.rs must parse cleanly");
-        ast.assert_non_exhaustive("src/milestone.rs", &["GatewayError"])
-            .expect("حارس #[non_exhaustive] على GatewayError");
-
-        let wal_first = [
-            PragmaCmd::JournalModeWal,
-            PragmaCmd::BusyTimeout(5_000),
-            PragmaCmd::ForeignKeys(true),
-        ];
-        assert_eq!(
-            HardenedGateway::try_new(GatewayConfig::default(), [0x11; 32], &wal_first).err(),
-            Some(GatewayError::Db(DbTxError::MissingBusyTimeoutBeforeWal))
-        );
-
-        let no_fk = [PragmaCmd::BusyTimeout(5_000), PragmaCmd::JournalModeWal];
-        assert_eq!(
-            HardenedGateway::try_new(GatewayConfig::default(), [0x11; 32], &no_fk).err(),
-            Some(GatewayError::Db(DbTxError::MissingForeignKeys))
-        );
-    }
-
-    #[test]
-    fn gateway_probes_bypass_auth_and_reflect_readiness() {
-        let (mut gw, _) = build_gateway();
-        assert_eq!(gw.handle_probe("/healthz"), 200);
-        assert_eq!(gw.handle_probe("/readyz"), 200);
-        assert_eq!(gw.handle_probe("/unknown"), 404);
-
-        gw.set_db_ready(false);
-        assert_eq!(gw.handle_probe("/healthz"), 200);
-        assert_eq!(gw.handle_probe("/readyz"), 503);
-    }
-
-    #[test]
-    fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
-        let (mut gw, api_key) = build_gateway();
-        gw.revocations_mut().revoke_until("jti-revoked", 2_000);
-
-        let base_req = |auth: GatewayAuth, payload: GatewayPayload| GatewayRequest {
-            tenant_id: "tenant-a".into(),
-            idempotency_key: "idem-auth-1".into(),
-            method: "POST".into(),
-            path: "/graphql".into(),
-            auth,
-            payload,
-            writes: vec![("ord:1".into(), "pending".into())],
-            now_unix: 1_500,
-        };
-        let api_auth = |scope: &str| GatewayAuth::ApiKey {
-            raw_key: api_key.as_str().into(),
-            required_scope: scope.into(),
-        };
-        let gql_order = || GatewayPayload::Graphql {
-            roots: vec![SelectionNode::field("createOrder", 5)],
-        };
-
-        // 1) رفض رمز حامل ملغًى قبل لمس التكافؤ أو قاعدة البيانات
-        let revoked_req = base_req(
-            GatewayAuth::BearerToken {
-                subject: "alice".into(),
-                jti: "jti-revoked".into(),
-            },
-            gql_order(),
-        );
-        assert_eq!(
-            gw.execute_transactional(&revoked_req),
-            Err(GatewayError::Bearer(JtiRevocationError::Revoked))
-        );
-        assert!(gw.kv_log().is_empty());
-
-        // 2) رفض مفتاح API بنطاق ناقص قبل الحراسة والكتابة
-        let bad_scope_req = base_req(api_auth("admin:delete"), gql_order());
-        assert_eq!(
-            gw.execute_transactional(&bad_scope_req),
-            Err(GatewayError::ApiKey(ApiKeyError::MissingScope))
-        );
-        assert!(gw.kv_log().is_empty());
-
-        // 3) رفض Introspection في GraphQL قبل حجز التكافؤ أو الكتابة
-        let introspection_req = base_req(
-            api_auth("orders:write"),
-            GatewayPayload::Graphql {
-                roots: vec![SelectionNode::field("__schema", 1)],
-            },
-        );
-        assert_eq!(
-            gw.execute_transactional(&introspection_req),
-            Err(GatewayError::Graphql(
-                GraphqlGuardError::IntrospectionDisabled
-            ))
-        );
-        assert!(gw.kv_log().is_empty());
-
-        // 4) رفض gRPC-Web بـ Content-Type غير صالح قبل حجز التكافؤ أو الكتابة
-        let bad_grpc_req = base_req(
-            api_auth("orders:write"),
-            GatewayPayload::GrpcWeb {
-                content_type: "application/json".into(),
-                wire_bytes: Vec::new(),
-            },
-        );
-        assert!(matches!(
-            gw.execute_transactional(&bad_grpc_req),
-            Err(GatewayError::GrpcWeb(GrpcWebError::UnsupportedContentType(
-                _
-            )))
-        ));
-        assert!(gw.kv_log().is_empty());
-    }
-
-    #[test]
-    fn gateway_executes_idempotent_tx_replays_and_detects_payload_mismatch() {
-        let (mut gw, api_key) = build_gateway();
-
-        let wire = encode_grpc_web_frames(&[
-            GrpcWebFrame::Data(vec![0x08, 0x01]),
-            GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]),
-        ])
-        .expect("encoding valid gRPC-Web frames must succeed");
-
-        let req = GatewayRequest {
-            tenant_id: "tenant-a".into(),
-            idempotency_key: "idem-pay-1".into(),
-            method: "POST".into(),
-            path: "/orders.Service/Create".into(),
-            auth: GatewayAuth::ApiKey {
-                raw_key: api_key,
-                required_scope: "orders:write".into(),
-            },
-            payload: GatewayPayload::GrpcWeb {
-                content_type: "application/grpc-web+proto".into(),
-                wire_bytes: wire,
-            },
-            writes: vec![
-                ("order:100".into(), "paid".into()),
-                ("audit:100".into(), "ok".into()),
-            ],
-            now_unix: 1_000,
-        };
-
-        let expected_resp = || CachedResponse {
-            status: 201,
-            body: b"committed:2".to_vec(),
-        };
-        assert_eq!(
-            gw.execute_transactional(&req),
-            Ok(GatewayOutcome::Executed(expected_resp()))
-        );
-        assert_eq!(gw.kv_log().len(), 2);
-        assert_eq!(gw.kv_log().get("order:100"), Some("paid"));
-        assert_eq!(gw.locks_mut().reserved_writer(), None);
-
-        // إعادة نفس الطلب بنفس المفتاح والحمولة تُعيد الاستجابة المخزّنة دون خطأ DuplicateKey
-        assert_eq!(
-            gw.execute_transactional(&req),
-            Ok(GatewayOutcome::Replayed(expected_resp()))
-        );
-        assert_eq!(gw.kv_log().len(), 2);
-
-        // إعادة نفس مفتاح التكافؤ بحمولة كتابة مختلفة تُرفض بـ PayloadMismatch
-        let mut tampered = req;
-        tampered.writes = vec![("order:100".into(), "tampered".into())];
-        assert_eq!(
-            gw.execute_transactional(&tampered),
-            Err(GatewayError::Idempotency(RestPatternError::PayloadMismatch))
-        );
-    }
-
-    #[test]
-    fn gateway_rolls_back_db_and_aborts_idempotency_lease_on_duplicate_key_or_busy_lock() {
-        let (mut gw, _) = build_gateway();
-
-        let make_req = |idem_key: &str, writes: Vec<(String, String)>| GatewayRequest {
-            tenant_id: "tenant-a".into(),
-            idempotency_key: idem_key.into(),
-            method: "POST".into(),
-            path: "/graphql".into(),
-            auth: GatewayAuth::BearerToken {
-                subject: "svc-orders".into(),
-                jti: "jti-live-1".into(),
-            },
-            payload: GatewayPayload::Graphql {
-                roots: vec![SelectionNode::field("createBatch", 4)],
-            },
-            writes,
-            now_unix: 2_000,
-        };
-
-        // 1) زرع مفتاح أولي بنجاح
-        let seed_req = make_req("idem-seed", vec![("k1".into(), "v1".into())]);
-        assert!(matches!(
-            gw.execute_transactional(&seed_req),
-            Ok(GatewayOutcome::Executed(_))
-        ));
-
-        // 2) دفعة تفشل في العنصر الثاني بـ DuplicateKey -> تراجع ذرّي + تحرير القفل + إبطال التذكرة
-        let dup_req = make_req(
-            "idem-dup",
-            vec![
-                ("k2".into(), "temp".into()),
-                ("k1".into(), "conflict".into()),
-            ],
-        );
-        assert_eq!(
-            gw.execute_transactional(&dup_req),
-            Err(GatewayError::Db(DbTxError::DuplicateKey("k1".into())))
-        );
-        assert_eq!(gw.kv_log().get("k2"), None);
-        assert_eq!(gw.kv_log().rolled_back_count(), 1);
-        assert_eq!(gw.locks_mut().reserved_writer(), None);
-
-        // لأن التذكرة أُبطلت عند الفشل، يمكن إعادة استخدام نفس المفتاح "idem-dup" بحمولة سليمة!
-        let retry_ok = make_req("idem-dup", vec![("k2".into(), "clean".into())]);
-        assert!(matches!(
-            gw.execute_transactional(&retry_ok),
-            Ok(GatewayOutcome::Executed(_))
-        ));
-        assert_eq!(gw.kv_log().get("k2"), Some("clean"));
-
-        // 3) عند انشغال قفل الكتابة BEGIN IMMEDIATE بكَاتب خارجي: رفض بـ WriteLockContended + إبطال التذكرة
-        assert_eq!(
-            gw.locks_mut().begin(9_999, TxBehavior::Immediate),
-            Ok(WriterLockOutcome::Acquired)
-        );
-        let contended_req = make_req("idem-busy", vec![("k3".into(), "v3".into())]);
-        assert_eq!(
-            gw.execute_transactional(&contended_req),
-            Err(GatewayError::WriteLockContended)
-        );
-        assert_eq!(gw.kv_log().get("k3"), None);
-
-        // تحرير الكاتب الخارجي ثم إعادة المحاولة بنفس مفتاح التكافؤ تنجح فورًا
-        gw.locks_mut().release(9_999);
-        assert!(matches!(
-            gw.execute_transactional(&contended_req),
-            Ok(GatewayOutcome::Executed(_))
-        ));
-        assert_eq!(gw.kv_log().get("k3"), Some("v3"));
-    }
-}
+#[path = "milestone_tests.rs"]
+mod tests;

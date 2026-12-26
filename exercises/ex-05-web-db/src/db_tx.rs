@@ -101,15 +101,10 @@ impl LibsqlPositionalQuery {
         todo!("implement LibsqlPositionalQuery::bind_null")
     }
 
-    /// تحقّق أن جميع العناصر النائبة الموضعية (`?1`، `?2`، ...) في `self.sql`
-    /// تتطابق مع عدد المعاملات المربوطة `self.params.len()`:
+    /// يتحقق من سلامة العناصر النائبة الموضعية (`?1`, `?2`, ...) في `self.sql` وتطابقها مع `self.params.len()`.
     ///
-    /// - استخرج كل رقم يلي الحرف `'?'` مباشرةً (`?1` -> `1`، `?2` -> `2`، ...).
-    /// - إذا وُجد فهرس يساوي `0` (مثل `?0`)، أعد `Err(DbTxError::PlaceholderMismatch { expected: 0, provided: self.params.len() })`.
-    /// - ليكن `max_idx` أعلى رقم موضع ظهر في الاستعلام (أو `0` إن لم يوجد أي عنصر نائب).
-    /// - تحقّق أن كل فهرس من `1..=max_idx` قد ظهر فعلًا (لا فجوات مثل `?1` و `?3` دون `?2`)،
-    ///   وأن `max_idx == self.params.len()`؛ وإلا أعد
-    ///   `Err(DbTxError::PlaceholderMismatch { expected: max_idx, provided: self.params.len() })`.
+    /// **العقد وحالات الحافة:** يُرفَض الفهرس الصفري (`?0`) وأي فجوة في الترقيم (مثل `?1` و`?3` دون `?2`)
+    /// وأي اختلاف بين أعلى فهرس وعدد المعاملات المربوطة بخطأ `DbTxError::PlaceholderMismatch`.
     pub fn validate_placeholders(&self) -> Result<(), DbTxError> {
         todo!("implement LibsqlPositionalQuery::validate_placeholders")
     }
@@ -139,16 +134,10 @@ pub enum PragmaCmd {
     JournalModeWal,
 }
 
-/// تحقّق من صحة تسلسل أوامر `PRAGMA` عند فتح اتصال SQLite / `libsql`:
+/// يتحقق من صحة تسلسل أوامر `PRAGMA` عند فتح اتصال SQLite / `libsql`.
 ///
-/// 1. إذا ظهر `PragmaCmd::BusyTimeout(0)` أعد `Err(DbTxError::ZeroBusyTimeout)`.
-/// 2. إذا ظهر `PragmaCmd::JournalModeWal` قبل أي `PragmaCmd::BusyTimeout(ms)` حيث `ms > 0`،
-///    أعد `Err(DbTxError::MissingBusyTimeoutBeforeWal)`.
-/// 3. يجب أن يتضمّن التسلسل `PragmaCmd::ForeignKeys(true)` (وألّا ينتهي بتعطيلها عبر `ForeignKeys(false)`)،
-///    وإلا أعد `Err(DbTxError::MissingForeignKeys)`.
-///
-/// لماذا؟ كل اتصال جديد يبدأ بـ `busy_timeout = 0`؛ تشغيل `PRAGMA journal_mode = WAL` أولًا
-/// ينهار فورًا بـ `SQLITE_BUSY` إذا كان هناك كاتب نشط آخر.
+/// **الثوابت الأمنية:** يجب أن يسبق `BusyTimeout(ms > 0)` أي `JournalModeWal` (`MissingBusyTimeoutBeforeWal`)،
+/// وتُرفَض المهلة الصفرية (`ZeroBusyTimeout`)، ويجب أن ينتهي التسلسل بتفعيل `ForeignKeys(true)` (`MissingForeignKeys`).
 pub fn validate_startup_pragmas(_cmds: &[PragmaCmd]) -> Result<(), DbTxError> {
     todo!("implement validate_startup_pragmas")
 }
@@ -244,19 +233,11 @@ impl LockCoordinator {
         todo!("implement LockCoordinator::begin")
     }
 
-    /// حاول ترقية معاملة `BEGIN DEFERRED` نشطة من قفل `SHARED` إلى قفل الكتابة `RESERVED`:
+    /// يحاول ترقية معاملة `BEGIN DEFERRED` نشطة من `SHARED` إلى قفل الكتابة `RESERVED`.
     ///
-    /// - إذا لم تكن `tx_id` موجودة في `self.tx_locks` (غير معروفة أو مُحرَّرة أو ما زالت في `writer_queue`):
-    ///   أعد `Err(DbTxError::UnknownTransaction(tx_id))`.
-    /// - إذا كانت المعاملة تملك `RESERVED` بالفعل (`TxLockState::UpgradedReserved` أو `TxLockState::ImmediateReserved`):
-    ///   أعد `Ok(WriterLockOutcome::Acquired)`.
-    /// - إذا كانت المعاملة في حالة `TxLockState::Shared`:
-    ///   - إذا كان `self.reserved_writer.is_some()` (معاملة أخرى تحجز `RESERVED` بالفعل):
-    ///     أعد `Err(DbTxError::WriteUpgradeDeadlock)` فورًا حتى لو كان `self.busy_timeout_ms > 0`
-    ///     (لأن SQLite لا ينتظر في اختناق الترقية!).
-    ///   - وإلا (`self.reserved_writer` يساوي `None` حتى مع وجود قراء `SHARED` آخرين):
-    ///     اضبط `self.reserved_writer = Some(tx_id)` وحدّث حالتها إلى `TxLockState::UpgradedReserved`
-    ///     وأعد `Ok(WriterLockOutcome::Acquired)`.
+    /// **العقد وحالات الحافة:** المعاملة غير النشطة أو المنتظِرة تُرفَض بـ `UnknownTransaction`؛
+    /// المالكة لـ `RESERVED` أصلًا تعيد `Acquired`؛ وإذا كانت معاملة أخرى تملك `RESERVED` يُعاد
+    /// `WriteUpgradeDeadlock` فورًا حتى عند `busy_timeout_ms > 0`، وإلا تُرقَّى المعاملة إلى `UpgradedReserved`.
     pub fn upgrade_to_write(&mut self, _tx_id: u64) -> Result<WriterLockOutcome, DbTxError> {
         todo!("implement LockCoordinator::upgrade_to_write")
     }

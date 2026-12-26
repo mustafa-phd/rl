@@ -1,13 +1,10 @@
-//! تدريب 3 (درس 5.1 — تذكرة التكافؤ أحادية الاستهلاك `Move-Only IdempotencyLease`):
+//! تدريب 3 (درس 5.1 — تذكرة التكافؤ أحادية الاستهلاك `Move-Only IdempotencyLease`، رمز خطأ المترجم `E0382`):
 //!
-//! الخطأ المقصود (`E0382`):
-//! تذكرة الملكية `IdempotencyLease` لا تطبّق `Copy` ولا `Clone` عمدًا كي يستحيل
-//! استدعاء `complete` ثم `abort` (أو إكمال الحجز مرتين) بنفس التذكرة.
-//!
-//! المطلوب إصلاحه:
-//! - لا تُضف `Copy` أو `Clone` إلى `IdempotencyLease`.
-//! - أصلح `process_payment` بحيث تستهلك التذكرة في مسار واحد فقط (`complete` عند النجاح
-//!   أو `abort` عند الفشل العابر)، ولا تعيد استخدامها بعد النقل.
+//! **العقد وثوابت الملكية:**
+//! - يجب أن تبقى `IdempotencyLease` غير قابلة للنسخ أو الاستنساخ (`!Copy` و`!Clone`)
+//!   وأن تستهلك كل من `complete` و`abort` التذكرة بالملكية.
+//! - تسجّل `process_payment` كل محاولة دفع في `completed` عند `succeeded == true`
+//!   أو في `aborted` عند `succeeded == false` حصريًا دون استهلاك مزدوج.
 //!
 //! للتحقق عبر حارس التدريبات:
 //! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`

@@ -96,7 +96,7 @@ impl<'a> Borrow<dyn ScopedKeyLookup + 'a> for ScopedIdempotencyKey {
 
 /// دالة تجزئة `SHA-256` متدفقة نقية بـ `std` فقط (بصفر تخصيصات كومة وبصفر تبعيات خارجية)
 /// لحساب بصمة طلب ثابتة الطول (`[u8; 32]`) دون نسخ جسم الطلب إلى `Vec<u8>`.
-pub(super) struct StreamingSha256 {
+pub(crate) struct StreamingSha256 {
     state: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
@@ -182,7 +182,7 @@ impl StreamingSha256 {
         0xc671_78f2,
     ];
 
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Self::H0,
             buf: [0u8; 64],
@@ -243,7 +243,7 @@ impl StreamingSha256 {
         state[7] = state[7].wrapping_add(h);
     }
 
-    pub(super) fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -272,7 +272,7 @@ impl StreamingSha256 {
         self.update(part);
     }
 
-    pub(super) fn finalize(mut self) -> [u8; 32] {
+    pub(crate) fn finalize(mut self) -> [u8; 32] {
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
         if self.buf_len > 56 {
@@ -386,17 +386,15 @@ impl IdempotencyStore {
         hasher.finalize()
     }
 
-    /// يحجز `Idempotency-Key` معزولًا بـ `tenant_id` أو يعيد الاستجابة المخزّنة:
+    /// يحجز `Idempotency-Key` معزولًا بـ `tenant_id` أو يعيد الاستجابة المخزّنة.
     ///
-    /// 1. ارفض `tenant_id` الفارغ أو المسافات فقط بـ `EmptyTenantId`، ومفتاح التكافؤ الفارغ بـ `EmptyIdempotencyKey`.
-    /// 2. قلّم جميع السجلات المنتهية (`expires_at_unix <= now_unix`) قبل البحث أو فحص السعة.
-    /// 3. ابحث بالمفتاح المركّب المستعار `(&tenant, &key)` عبر `ScopedKeyLookup` دون تخصيص:
-    ///    - إن وُجد سجل واختلفت بصمة الطلب (`request_fingerprint`) -> `PayloadMismatch`.
-    ///    - إن كانت حالته `InFlight` -> `InFlightConflict`.
-    ///    - إن كانت حالته `Completed` -> أعد الاستجابة المخزّنة داخل `IdempotencyDecision::Replay`.
-    /// 4. إن لم يوجد سجل وبلغ المخزن السقف الأقصى -> `CapacityExceeded`.
-    /// 5. أنشئ مفتاحًا واحدًا مشتركًا `ScopedIdempotencyKey::new(tenant, key)` واحجز سجلًا جديدًا بحالة `InFlight`
-    ///    وجيل فريد متزايد ووقت انتهاء `now_unix + ttl_secs` بحساب مشبَع، وأعد تذكرة الملكية داخل `IdempotencyDecision::Proceed`.
+    /// **العقد والثوابت:**
+    /// - يرفض `tenant_id` أو `key` الفارغ/المسافات فقط (`EmptyTenantId` ثم `EmptyIdempotencyKey`).
+    /// - تُقلَّم السجلات المنتهية (`expires_at_unix <= now_unix`) قبل التحقق من التكرار أو السعة.
+    /// - لكل زوج `(tenant_id, key)` نشط: اختلاف بصمة الطلب (`method`/`path`/`body`) يُرفَض بـ `PayloadMismatch`،
+    ///   والطلب الجاري يُرفَض بـ `InFlightConflict`، والطلب المكتمل يُعاد عبر `IdempotencyDecision::Replay`.
+    /// - عند غياب السجل: بلوغ السعة `max_entries` يُرفَض بـ `CapacityExceeded`، وإلا يُحجَز سجل جديد
+    ///   بجيل فريد وتنتهي صلاحيته عند `now_unix + ttl_secs` (بحساب مشبَع) وتُعاد تذكرة أحادية النقل عبر `Proceed`.
     pub fn begin(
         &mut self,
         _tenant_id: &str,

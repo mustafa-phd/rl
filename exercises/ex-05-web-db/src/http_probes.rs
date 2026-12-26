@@ -17,20 +17,12 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
     todo!("implement parse_user_id")
 }
 
-/// قرّر رمز حالة HTTP لطلب وارد مع عزل فحص الصحة (`GET /health`) قبل حد التزامن (`Backpressure`).
+/// يقرّر رمز حالة HTTP لطلب وارد مع عزل مسبار الصحة (`GET /health`) عن الضغط العكسي (`Backpressure`).
 ///
-/// لماذا يسبق `GET /health` فحص السعة؟ لأن رفض مسبار الصحة بـ `503` تحت التشبع يدفع
-/// Kubernetes لإعادة تشغيل حاوية حيّة لكنها مشغولة، فيُطلق عاصفة `CrashLoopBackOff`
-/// (انظر عزل المسابير عبر `Router::merge` في `examples/level-05-web-db/src/web.rs`).
-///
-/// ترتيب الفحص:
-/// 1. **فحص الصحة المعزول:** إذا كان الطلب `("GET", "/health")`، أعد `200` فورًا دون فحص السعة
-///    (حتى لو كان `in_flight >= max_concurrent` أو `max_concurrent == 0`).
-/// 2. **الضغط العكسي لبقية المسارات:** إذا كان `in_flight >= max_concurrent` (بما في ذلك `max_concurrent == 0`)،
-///    ارفض فورًا بـ `503` — يشمل ذلك مسارات العمل والمسارات المجهولة وطلبات غير `GET` على `"/health"`.
-/// 3. **توجيه المستخدمين:** إذا كان `method == "GET"` وبدأ `path` بـ `"/users/"`، فاعتمد على `parse_user_id(path)`:
-///    أعد `200` عند `Ok(_)` أو رمز الخطأ (`400`) عند `Err(code)`.
-/// 4. **غير ذلك:** أي طريقة أو مسار آخر (مثل `POST /health` دون تشبع) يعيد `404`.
+/// **العقد والأولوية:**
+/// - `("GET", "/health")` معزول عن حدود السعة ويعيد `200` دائمًا (حتى عند التشبع أو `max_concurrent == 0`) لتفادي `CrashLoopBackOff`.
+/// - أي طلب آخر عند بلوغ السعة (`in_flight >= max_concurrent`) يُرفَض فورًا بـ `503`.
+/// - عند توفر السعة: `GET /users/<id>` يُقيَّم عبر `parse_user_id` (`200` أو `400`)، وغير ذلك يعيد `404`.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
     todo!("implement admit_request")
 }

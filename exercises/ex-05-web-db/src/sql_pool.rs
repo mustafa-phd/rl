@@ -85,12 +85,9 @@ pub struct JoinedOrderRecord {
     pub amount_cents: u64,
 }
 
-/// ينفّذ `INNER JOIN` خاليًا من التبعيات بأسلوب **Hash Join** (`O(N + M)` وفق CMU 15-445)
-/// بدل حلقة متداخلة `O(N * M)`:
+/// ينفّذ `INNER JOIN` بين `orders` و`customers` على `customer_id == id` بزمن خطي متوسّط `O(N + M)` (Hash Join).
 ///
-/// 1. **طور البناء (Build Phase):** ابنِ فهرسًا مؤقتًا (`HashMap<u64, &str>`) يربط `customer.id -> customer.name`.
-/// 2. **طور الفحص (Probe Phase):** مرّ على `orders` بالترتيب نفسه؛ لكل طلب له عميل مطابق في الفهرس
-///    أضف [`JoinedOrderRecord`]، وتجاهل الطلبات التي لا يطابقها عميل (`INNER JOIN`).
+/// **العقد:** يحافظ المخرج على ترتيب `orders` ويستبعد الطلبات التي لا يطابقها عميل في `customers`.
 pub fn hash_inner_join_orders(
     _customers: &[CustomerRecord],
     _orders: &[OrderRecord],

@@ -14,6 +14,8 @@ pub use etag_cursor::{
     CursorPage, EntityTag, KeysetCursor, TimelineEvent, enforce_if_match, is_not_modified,
     paginate_keyset,
 };
+#[allow(unused_imports)]
+pub(crate) use idempotency::StreamingSha256;
 pub use idempotency::{CachedResponse, IdempotencyDecision, IdempotencyLease, IdempotencyStore};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key` و`ETag` وترقيم المؤشر).
