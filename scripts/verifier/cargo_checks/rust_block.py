@@ -381,6 +381,9 @@ def _collect_declared_examples_deps(repo_root: pathlib.Path) -> Set[str]:
         m_path = examples_dir / member / "Cargo.toml"
         if m_path.is_file():
             manifests.append(m_path)
+    harness_manifest = repo_root / "tools" / "rl-snippet-externs" / "Cargo.toml"
+    if harness_manifest.is_file():
+        manifests.append(harness_manifest)
     for manifest in manifests:
         try:
             data = tomllib.loads(snapshot_read_text(manifest))

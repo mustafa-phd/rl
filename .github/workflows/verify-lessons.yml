@@ -32,6 +32,9 @@ jobs:
       - name: Pre-fetch exercises workspace dependencies
         run: cargo fetch --locked --manifest-path exercises/Cargo.toml
 
+      - name: Pre-fetch isolated rl-snippet-externs workspace dependencies
+        run: cargo fetch --locked --manifest-path tools/rl-snippet-externs/Cargo.toml
+
       - name: Run course verifier unit tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
@@ -43,6 +46,9 @@ jobs:
 
       - name: Check exercises workspace formatting
         run: cargo fmt --manifest-path exercises/Cargo.toml --all -- --check
+
+      - name: Check isolated rl-snippet-externs workspace formatting
+        run: cargo fmt --manifest-path tools/rl-snippet-externs/Cargo.toml --all -- --check
 
       - name: Run Cargo workspace tests
         run: cargo test --locked --manifest-path examples/Cargo.toml --workspace
@@ -67,6 +73,12 @@ jobs:
 
       - name: Run Clippy on examples workspace
         run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings
+
+      - name: Check isolated rl-snippet-externs workspace
+        run: cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml
+
+      - name: Run Clippy on isolated rl-snippet-externs workspace
+        run: cargo clippy --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --all-targets -- -D warnings
 
       - name: Run level-01-log-scanner milestone binary
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner

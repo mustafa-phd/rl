@@ -12,7 +12,7 @@ default = []
 audit-tags = []
 
 [dependencies]
-ex-03-proc-macro = { path = "ex-03-proc-macro" }
+ex-03-proc-macro = { workspace = true }
 
 [dev-dependencies]
 ex-guard-kit.workspace = true

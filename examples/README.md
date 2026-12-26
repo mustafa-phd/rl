@@ -2,11 +2,11 @@
 
 مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md).
 
-يوضّح الجدول أدناه الحزم الـ 29 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-snippet-externs` و`rl-test-utils`) وأمر التحقق لكل منها.
+يوضّح الجدول أدناه الحزم الـ 28 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (8 مختبرات بـ `[dependencies]` فارغ، و3 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (29 حزمة)
+## محتوى مساحة العمل (28 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -37,12 +37,11 @@
 | **`ttl-store`** | مشترك (المستويان 5 و 6) | مخزن TTL محصور السعة أحادي النسخة للمفاتيح (`hashbrown::HashTable<usize>`) تحت `#![forbid(unsafe_code)]`: `BoundedTtlStore<K, V>` وسياسات الامتلاء `OverflowPolicy::{RejectOnFull, EvictSoonest}`، مع ميزة `keyed` الاختيارية (`KeyedTtlStore` و`KeyBlinder` و`BlindedKey` و`KeyDomain`) لتخزين مفاتيح التكافؤ وإلغاء الرموز ومحدّدات المعدل ومضادات إعادة تشغيل Webhooks | `cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store --all-features` |
 | **`graphql-guard-primitives`** | مشترك (المستويان 5 و 6) | حارس أمان `GraphQL` تحت `#![forbid(unsafe_code)]` بلا محلّل خارجي: `SelectionNode<'a>` بـ `Cow<'a, str>` واجتياز `validate_selection_tree` التكراري الآمن للمكدس، `validate_fragment_graph`، `validate_graphql_document`، وسياق `ActorContext` المختوم عبر `AuthIssuer`/`SessionVerifier` مع `FieldAuthzPolicy`، و`sanitize_graphql_error` بصفر تخصيص | `cargo test --locked --manifest-path examples/Cargo.toml -p graphql-guard-primitives` |
 | **`rl-alloc-counter`** | مشترك (`dev-dependencies` فقط) | حزمة معزولة بصفر تبعيات خارجية للتنفيذ الوحيد المدقَّق لـ `GlobalAlloc` عبر `CountingAllocator` و `AllocStats` و `AllocDelta` و `measure_allocs` و `assert_zero_allocs` | `cargo test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter` |
-| **`rl-snippet-externs`** | داخلي (مدقّق مقاطع Rust 2024) | حزمة تحقق داخلية تعزل التبعيات الخارجية القابلة للترجمة على المضيف للتحقق من مقاطع الدروس بـ `--locked` دون تلويث الحزم التعليمية أو كسر `#![no_std]` في `level-10-nostd` | `cargo check --locked --manifest-path examples/Cargo.toml -p rl-snippet-externs` |
 | **`rl-test-utils`** | مشترك (اختبارات + `SplitMix64` في L4/L12) | حزمة `#![no_std]` و`#![forbid(unsafe_code)]` بصفر تبعيات إلزامية: `assert_copy` و`assert_send` و`assert_send_future` و`assert_send_sync` و`assert_send_sync_static` و`assert_copy_error` ومولّد `SplitMix64`، إضافةً إلى `assert_zeroize_on_drop` تحت ميزة `zeroize` | `cargo test --locked --manifest-path examples/Cargo.toml -p rl-test-utils --all-features` |
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 29 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 28 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc

@@ -1,15 +1,18 @@
+[workspace]
+resolver = "3"
+
 [package]
 name = "rl-snippet-externs"
 version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
 
 # Dedicated host-only verifier harness crate for compiling external-crate
 # lesson snippets verbatim under `rustc --edition 2024 --emit=metadata` with
 # `--locked` workspace resolution. Keeps `examples/level-10-nostd` strictly
-# `#![no_std]` and isolates snippet-only external dependencies from teaching crates.
+# `#![no_std]` and isolates snippet-only external dependencies from `examples/`.
 [dependencies]
 # Level 10 host-compilable external crates
 aya = "0.13"
@@ -21,30 +24,32 @@ landlock = "0.4"
 rustix = { version = "1", features = ["stdio"] }
 seccompiler = "0.5"
 stm32f4 = { version = "0.16", features = ["stm32f407"] }
-tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
 # Host-compilable external crates referenced in Levels 3-11 snippets
 argon2 = "0.5"
 async-graphql = { version = "7", default-features = false, features = ["dataloader"] }
 async-graphql-axum = "7"
-axum = { workspace = true }
+axum = "0.8"
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
 color-eyre = "0.6"
 compact_str = "0.9"
 cryptoki = "0.12"
 diesel = { version = "2", default-features = false, features = ["postgres"] }
+hmac = { version = "0.13", features = ["zeroize"] }
 pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"] }
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 miette = { version = "7", features = ["fancy"] }
 opentelemetry_sdk = "0.28"
-prost = { workspace = true }
+prost = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false }
+sha2 = { version = "0.11", features = ["zeroize"] }
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "macros", "runtime-tokio"] }
-tonic = { workspace = true, features = ["transport", "codegen", "prost"] }
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
 tonic-build = { version = "0.12", default-features = false, features = ["transport", "prost"] }
-tower = { workspace = true }
-tower-http = { workspace = true, features = ["trace"] }
+tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"] }
+tower-http = { version = "0.6", features = ["cors", "limit", "timeout", "trace"] }
 tracing-opentelemetry = "0.29"
 turmoil = "0.6"
 url = "2"
@@ -52,5 +57,11 @@ url = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio-uring = "0.5"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev.build-override]
+debug = 0

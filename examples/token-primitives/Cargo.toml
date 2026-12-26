@@ -12,9 +12,9 @@ test-vectors = ["secret-primitives/test-vectors"]
 
 [dependencies]
 authority-primitives = { workspace = true }
-base64ct = { version = "1.8", features = ["alloc"] }
-blake2 = { version = "0.11", features = ["zeroize"] }
-chacha20 = { version = "0.9", features = ["zeroize"] }
+base64ct = { workspace = true }
+blake2 = { workspace = true }
+chacha20 = { workspace = true }
 ed25519-dalek = { workspace = true }
 hmac = { workspace = true }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }

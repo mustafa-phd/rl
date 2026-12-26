@@ -9,8 +9,8 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
-level-03-core-lib = { path = "../level-03-core-lib", features = ["serde"] }
-level-03-derive = { path = "../level-03-derive" }
+level-03-core-lib = { workspace = true, features = ["serde"] }
+level-03-derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
