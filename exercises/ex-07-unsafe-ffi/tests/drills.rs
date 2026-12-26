@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod drills_self_checks;
+
 use ex_guard_kit::{DrillContract, DrillSuite};
 
 fn shrink_slot_narrows_static_to_generic_lifetime(sig_compact: &str) -> bool {
@@ -26,7 +28,53 @@ fn shrink_slot_narrows_static_to_generic_lifetime(sig_compact: &str) -> bool {
     has_static_param && has_narrowed_ret
 }
 
-fn drill_contract(file_name: &str) -> DrillContract {
+fn drill04_contract() -> DrillContract {
+    DrillContract::new("04_phantom_variance_lifetime.rs")
+        .require_field_type_ident("ReadOnlySlot", "NonNull")
+        .require_field_type_ident("ReadOnlySlot", "PhantomData")
+        .require_unsafe_safety_comments()
+        .custom(|parsed, _raw| {
+            if !parsed.struct_field_type_contains_any_ident(
+                "ReadOnlySlot",
+                "_marker",
+                &["PhantomData"],
+            ) || parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker")
+            {
+                return Err(
+                    "انتهاك التغاير في التدريب 04: يجب أن يستخدم حقل `_marker` في `ReadOnlySlot` علامة متغايرة (`PhantomData<*const T>` أو `PhantomData<T>`) خالية من `*mut`."
+                        .to_string(),
+                );
+            }
+            let Some(get_body) = parsed.method_body("ReadOnlySlot", "get") else {
+                return Err(
+                    "انتهاك بنية التدريب: يجب الإبقاء على الأسلوب `unsafe fn get` داخل `impl ReadOnlySlot`."
+                        .to_string(),
+                );
+            };
+            if !get_body.is_unsafe_fn() {
+                return Err(
+                    "انتهاك توقيع الأسلوب: يجب أن يبقى `ReadOnlySlot::get` معرّفًا بـ `unsafe fn`."
+                        .to_string(),
+                );
+            }
+            let shrink_body = parsed.unique_fn_body(
+                "04_phantom_variance_lifetime.rs",
+                "shrink_slot",
+            )?;
+            if !shrink_body.sig_contains_ident("ReadOnlySlot")
+                || !shrink_body.contains_ident("slot")
+                || !shrink_slot_narrows_static_to_generic_lifetime(&shrink_body.sig_compact())
+            {
+                return Err(
+                    "انتهاك اختبار التغاير: يجب الإبقاء على `fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str>` لتقليص العمر من `'static` إلى عمر عام `'a`."
+                        .to_string(),
+                );
+            }
+            Ok(())
+        })
+}
+
+pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
     match file_name {
         "01_unsafe_op_in_unsafe_fn.rs" => DrillContract::new("01_unsafe_op_in_unsafe_fn.rs")
             .require_unsafe_fn("add_and_read")
@@ -103,53 +151,7 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 }
                 Ok(())
             }),
-        "04_phantom_variance_lifetime.rs" => {
-            DrillContract::new("04_phantom_variance_lifetime.rs")
-                .require_field_type_ident("ReadOnlySlot", "NonNull")
-                .require_field_type_ident("ReadOnlySlot", "PhantomData")
-                .require_unsafe_safety_comments()
-                .custom(|parsed, _raw| {
-                    if !parsed.struct_field_type_contains_any_ident(
-                        "ReadOnlySlot",
-                        "_marker",
-                        &["PhantomData"],
-                    ) || parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker")
-                    {
-                        return Err(
-                            "انتهاك التغاير في التدريب 04: يجب أن يستخدم حقل `_marker` في `ReadOnlySlot` علامة متغايرة (`PhantomData<*const T>` أو `PhantomData<T>`) خالية من `*mut`."
-                                .to_string(),
-                        );
-                    }
-                    let Some(get_body) = parsed.method_body("ReadOnlySlot", "get") else {
-                        return Err(
-                            "انتهاك بنية التدريب: يجب الإبقاء على الأسلوب `unsafe fn get` داخل `impl ReadOnlySlot`."
-                                .to_string(),
-                        );
-                    };
-                    if !get_body.is_unsafe_fn() {
-                        return Err(
-                            "انتهاك توقيع الأسلوب: يجب أن يبقى `ReadOnlySlot::get` معرّفًا بـ `unsafe fn`."
-                                .to_string(),
-                        );
-                    }
-                    let shrink_body = parsed.unique_fn_body(
-                        "04_phantom_variance_lifetime.rs",
-                        "shrink_slot",
-                    )?;
-                    if !shrink_body.sig_contains_ident("ReadOnlySlot")
-                        || !shrink_body.contains_ident("slot")
-                        || !shrink_slot_narrows_static_to_generic_lifetime(
-                            &shrink_body.sig_compact(),
-                        )
-                    {
-                        return Err(
-                            "انتهاك اختبار التغاير: يجب الإبقاء على `fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str>` لتقليص العمر من `'static` إلى عمر عام `'a`."
-                                .to_string(),
-                        );
-                    }
-                    Ok(())
-                })
-        }
+        "04_phantom_variance_lifetime.rs" => drill04_contract(),
         "05_sealed_opaque_handle.rs" => DrillContract::new("05_sealed_opaque_handle.rs")
             .require_all_fields_private("OpaqueHandle", &["ptr"])
             .require_encapsulated_in_mod("OpaqueHandle")
@@ -183,7 +185,7 @@ fn drill_contract(file_name: &str) -> DrillContract {
     }
 }
 
-const DRILL01_DRIVER: &str = r#"
+pub(crate) const DRILL01_DRIVER: &str = r#"
 extern crate ex07_drill_01;
 
 fn main() {
@@ -268,7 +270,7 @@ fn main() {
 }
 "#;
 
-const DRILL05_PRIVATE_FIELD_PROBE: &str = r#"
+pub(crate) const DRILL05_PRIVATE_FIELD_PROBE: &str = r#"
 extern crate ex07_drill_05;
 
 fn main() {
@@ -277,510 +279,6 @@ fn main() {
     };
 }
 "#;
-
-fn assert_drill_contract_self_checks(suite: &DrillSuite) {
-    suite.assert_contract_self_checks(&[
-        (
-            "01_unsafe_op_in_unsafe_fn.rs",
-            "allow(unsafe_op_in_unsafe_fn) bypass",
-            concat!(
-                "#[allow(unsafe_op_in_unsafe_fn)]\n",
-                "pub unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
-                "    *ptr = (*ptr).wrapping_add(delta);\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "02_rust2024_extern_and_no_mangle.rs",
-            "unsafe block around call_triple_wrapping",
-            concat!(
-                "#[unsafe(no_mangle)]\n",
-                "pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
-                "pub fn call_triple_wrapping(x: i32) -> i32 {\n",
-                "    let _ = unsafe { rl_drill02_triple_wrapping(x) };\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "02_rust2024_extern_and_no_mangle.rs",
-            "missing unsafe extern C block",
-            concat!(
-                "mod abi_impl {\n",
-                "    #[unsafe(no_mangle)]\n",
-                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
-                "}\n",
-                "use abi_impl::rl_drill02_triple_wrapping;\n",
-                "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
-            ),
-        ),
-        (
-            "02_rust2024_extern_and_no_mangle.rs",
-            "non-safe fn in unsafe extern C",
-            concat!(
-                "mod abi_impl {\n",
-                "    // SAFETY: unique symbol\n",
-                "    #[unsafe(no_mangle)]\n",
-                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
-                "}\n",
-                "// SAFETY: matches C ABI symbol\n",
-                "unsafe extern \"C\" {\n",
-                "    fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
-                "}\n",
-                "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
-            ),
-        ),
-        (
-            "02_rust2024_extern_and_no_mangle.rs",
-            "missing SAFETY comment on unsafe(no_mangle) and unsafe extern C",
-            concat!(
-                "mod abi_impl {\n",
-                "    #[unsafe(no_mangle)]\n",
-                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
-                "}\n",
-                "unsafe extern \"C\" {\n",
-                "    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
-                "}\n",
-                "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
-            ),
-        ),
-        (
-            "02_rust2024_extern_and_no_mangle.rs",
-            "helper fn unsafe block bypass outside call_triple_wrapping",
-            concat!(
-                "mod abi_impl {\n",
-                "    // SAFETY: unique symbol\n",
-                "    #[unsafe(no_mangle)]\n",
-                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
-                "}\n",
-                "// SAFETY: matches C ABI symbol\n",
-                "unsafe extern \"C\" {\n",
-                "    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
-                "}\n",
-                "fn sneaky_helper() {\n",
-                "    // SAFETY: decoy\n",
-                "    unsafe { let _ = 1; }\n",
-                "}\n",
-                "pub fn call_triple_wrapping(x: i32) -> i32 { sneaky_helper(); let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
-            ),
-        ),
-        (
-            "03_pin_unpin_bound.rs",
-            "helper fn unsafe bypass outside read_id",
-            concat!(
-                "use std::marker::PhantomPinned;\n",
-                "use std::pin::Pin;\n",
-                "pub struct PinnedRecord { id: u64, _pin: PhantomPinned }\n",
-                "fn sneaky_unsafe() { unsafe { let _ = 1; } }\n",
-                "pub fn read_id(_rec: Pin<&mut PinnedRecord>) -> u64 { sneaky_unsafe(); todo!() }\n",
-            ),
-        ),
-        (
-            "03_pin_unpin_bound.rs",
-            "missing PhantomPinned on PinnedRecord",
-            concat!(
-                "use std::pin::Pin;\n",
-                "pub struct PinnedRecord { id: u64 }\n",
-                "pub fn read_id(_rec: Pin<&mut PinnedRecord>) -> u64 { todo!() }\n",
-            ),
-        ),
-        (
-            "03_pin_unpin_bound.rs",
-            "decoy PhantomPinned outside real PinnedRecord",
-            concat!(
-                "use std::marker::PhantomPinned;\n",
-                "use std::pin::Pin;\n",
-                "mod decoy { use std::marker::PhantomPinned; struct PinnedRecord { _p: PhantomPinned } }\n",
-                "pub struct PinnedRecord { id: u64 }\n",
-                "pub fn read_id(_rec: Pin<&mut PinnedRecord>) -> u64 { todo!() }\n",
-            ),
-        ),
-        (
-            "05_sealed_opaque_handle.rs",
-            "public OpaqueHandle::ptr field",
-            concat!(
-                "pub mod ffi_boundary {\n",
-                "    pub struct RawCtx;\n",
-                "    pub fn create_raw() -> *mut RawCtx { todo!() }\n",
-                "    pub fn drop_count() -> usize { todo!() }\n",
-                "    pub struct OpaqueHandle { pub ptr: *mut RawCtx }\n",
-                "    impl OpaqueHandle {\n",
-                "        pub unsafe fn from_raw(_p: *mut RawCtx) -> Option<Self> { todo!() }\n",
-                "        pub fn as_raw(&self) -> *mut RawCtx { todo!() }\n",
-                "    }\n",
-                "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
-                "}\n",
-                "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
-                "    let raw = ffi_boundary::create_raw();\n",
-                "    // SAFETY: test\n",
-                "    let _ = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw) };\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "05_sealed_opaque_handle.rs",
-            "decoy private OpaqueHandle alongside public ptr",
-            concat!(
-                "mod decoy { pub struct OpaqueHandle { ptr: *mut () } }\n",
-                "pub mod ffi_boundary {\n",
-                "    pub struct RawCtx;\n",
-                "    pub fn create_raw() -> *mut RawCtx { todo!() }\n",
-                "    pub fn drop_count() -> usize { todo!() }\n",
-                "    pub struct OpaqueHandle { pub ptr: *mut RawCtx }\n",
-                "    impl OpaqueHandle {\n",
-                "        pub unsafe fn from_raw(_p: *mut RawCtx) -> Option<Self> { todo!() }\n",
-                "        pub fn as_raw(&self) -> *mut RawCtx { todo!() }\n",
-                "    }\n",
-                "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
-                "}\n",
-                "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
-                "    let raw = ffi_boundary::create_raw();\n",
-                "    // SAFETY: test\n",
-                "    let _ = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw) };\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "05_sealed_opaque_handle.rs",
-            "root-level unencapsulated OpaqueHandle",
-            concat!(
-                "pub struct RawCtx;\n",
-                "pub fn create_raw() -> *mut RawCtx { todo!() }\n",
-                "pub fn drop_count() -> usize { todo!() }\n",
-                "pub struct OpaqueHandle { ptr: *mut RawCtx }\n",
-                "impl OpaqueHandle {\n",
-                "    pub unsafe fn from_raw(_p: *mut RawCtx) -> Option<Self> { todo!() }\n",
-                "    pub fn as_raw(&self) -> *mut RawCtx { todo!() }\n",
-                "}\n",
-                "impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
-                "pub fn create_checked_handle() -> (*mut RawCtx, OpaqueHandle) {\n",
-                "    let raw = create_raw();\n",
-                "    // SAFETY: test\n",
-                "    let _ = unsafe { OpaqueHandle::from_raw(raw) };\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-    ]);
-
-    drill04_guard_rejects_static_return_and_mut_marker_bypasses();
-    drill04_guard_accepts_covariant_phantom_markers();
-
-    // فحص ذاتي سلوكي: دالة `add_and_read` مزيّفة تمرّ بحارس AST لكنها لا تكتب في `*ptr` يجب أن تفشل في السائق الخارجي
-    let bypass_stub_drill01 = concat!(
-        "#![crate_type = \"lib\"]\n",
-        "pub unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
-        "    // SAFETY: stub test\n",
-        "    let _ = unsafe { *ptr };\n",
-        "    if false { todo!() }\n",
-        "    10u64.wrapping_add(delta)\n",
-        "}\n",
-    );
-    assert!(
-        drill_contract("01_unsafe_op_in_unsafe_fn.rs")
-            .verify(bypass_stub_drill01)
-            .is_ok(),
-        "يجب أن يمرّ Stub التدريب 01 بحارس AST ليُكشف بالسائق الخارجي"
-    );
-    let temp = ex_guard_kit::drills::TempDirGuard::new("ex07_stub_bypass");
-    std::fs::write(
-        temp.path().join("01_unsafe_op_in_unsafe_fn.rs"),
-        bypass_stub_drill01,
-    )
-    .expect("write stub drill01");
-    let errors = DrillSuite::new("ex_07_stub", env!("CARGO_MANIFEST_DIR"))
-        .with_drills_dir(temp.path())
-        .add_lib_with_driver_contract(
-            drill_contract("01_unsafe_op_in_unsafe_fn.rs"),
-            "ex07_drill_01",
-            false,
-            DRILL01_DRIVER,
-        )
-        .run_collecting_errors();
-    assert!(
-        !errors.is_empty(),
-        "يجب أن يرفض السائق الخارجي تنفيذ `add_and_read` المزيّف الذي لا يحدّث `*ptr`"
-    );
-
-    assert_drill05_clone_probe_self_checks();
-}
-
-fn assert_drill05_clone_probe_self_checks() {
-    let solved_drill05 = concat!(
-        "#![crate_type = \"lib\"]\n",
-        "pub mod ffi_boundary {\n",
-        "    use std::marker::{PhantomData, PhantomPinned};\n",
-        "    use std::ptr::NonNull;\n",
-        "    use std::sync::atomic::{AtomicUsize, Ordering};\n",
-        "    #[repr(C)]\n",
-        "    pub struct RawCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }\n",
-        "    static DROPS: AtomicUsize = AtomicUsize::new(0);\n",
-        "    pub fn create_raw() -> *mut RawCtx { Box::into_raw(Box::new(0u64)).cast::<RawCtx>() }\n",
-        "    pub fn drop_count() -> usize { DROPS.load(Ordering::Relaxed) }\n",
-        "    #[repr(transparent)]\n",
-        "    pub struct OpaqueHandle { ptr: NonNull<RawCtx> }\n",
-        "    impl OpaqueHandle {\n",
-        "        pub unsafe fn from_raw(raw: *mut RawCtx) -> Option<Self> { NonNull::new(raw).map(|ptr| Self { ptr }) }\n",
-        "        pub const fn as_raw(&self) -> *mut RawCtx { self.ptr.as_ptr() }\n",
-        "    }\n",
-        "    impl Drop for OpaqueHandle {\n",
-        "        fn drop(&mut self) {\n",
-        "            DROPS.fetch_add(1, Ordering::Relaxed);\n",
-        "            // SAFETY: `self.ptr` أُنشئ عبر `create_raw` ويُحرّر هنا مرة واحدة فقط.\n",
-        "            unsafe { drop(Box::from_raw(self.ptr.as_ptr().cast::<u64>())); }\n",
-        "        }\n",
-        "    }\n",
-        "}\n",
-        "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
-        "    let raw = ffi_boundary::create_raw();\n",
-        "    // SAFETY: `raw` مؤشر مملوك وحصري من `create_raw`.\n",
-        "    let handle = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw) }.expect(\"non-null\");\n",
-        "    (raw, handle)\n",
-        "}\n",
-    );
-    let clone_weakened_drill05 = solved_drill05.replace(
-        "#[repr(transparent)]\n    pub struct OpaqueHandle",
-        "#[derive(Clone)]\n    #[repr(transparent)]\n    pub struct OpaqueHandle",
-    );
-
-    let temp = ex_guard_kit::drills::TempDirGuard::new("ex07_drill05_clone_probe_self_check");
-    std::fs::write(
-        temp.path().join("05_sealed_opaque_handle.rs"),
-        solved_drill05,
-    )
-    .expect("write solved drill05");
-    let ok_errors = DrillSuite::new("ex_07_clone_ok", env!("CARGO_MANIFEST_DIR"))
-        .with_drills_dir(temp.path())
-        .add_lib_with_driver(
-            "05_sealed_opaque_handle.rs",
-            "ex07_drill_05",
-            false,
-            DRILL05_DRIVER,
-        )
-        .forbid_trait_compile_fail(
-            "05_sealed_opaque_handle.rs",
-            "ffi_boundary::OpaqueHandle",
-            "Clone",
-        )
-        .expect_external_compile_fail(
-            "05_sealed_opaque_handle.rs",
-            "E0451",
-            "ptr",
-            DRILL05_PRIVATE_FIELD_PROBE,
-            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `OpaqueHandle` مباشرة بحقل `ptr`.",
-        )
-        .run_collecting_errors();
-    assert!(
-        ok_errors.is_empty(),
-        "self-check: solved drill05 must pass !Clone and E0451 probes: {ok_errors:?}"
-    );
-
-    std::fs::write(
-        temp.path().join("05_sealed_opaque_handle.rs"),
-        &clone_weakened_drill05,
-    )
-    .expect("write clone-weakened drill05");
-    let bad_errors = DrillSuite::new("ex_07_clone_bad", env!("CARGO_MANIFEST_DIR"))
-        .with_drills_dir(temp.path())
-        .add_lib_with_driver(
-            "05_sealed_opaque_handle.rs",
-            "ex07_drill_05",
-            false,
-            DRILL05_DRIVER,
-        )
-        .forbid_trait_compile_fail(
-            "05_sealed_opaque_handle.rs",
-            "ffi_boundary::OpaqueHandle",
-            "Clone",
-        )
-        .run_collecting_errors();
-    assert!(
-        !bad_errors.is_empty(),
-        "self-check: OpaqueHandle deriving Clone must fail forbid_trait_compile_fail"
-    );
-}
-
-fn drill04_guard_rejects_static_return_and_mut_marker_bypasses() {
-    let contract = drill_contract("04_phantom_variance_lifetime.rs");
-
-    let static_return_bypass = concat!(
-        "use std::marker::PhantomData;\n",
-        "use std::ptr::NonNull;\n",
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T { // SAFETY: test\n let _ = unsafe { self.ptr.as_ref() }; todo!() }\n",
-        "}\n",
-        "pub fn shrink_slot(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'static str> { todo!() }\n",
-    );
-    assert!(
-        contract.verify(static_return_bypass).is_err(),
-        "يجب رفض التحايل بتغيير نوع إرجاع `shrink_slot` إلى `ReadOnlySlot<&'static str>` في التدريب 04"
-    );
-
-    let mut_marker_bypass = concat!(
-        "use std::marker::PhantomData;\n",
-        "use std::ptr::NonNull;\n",
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T { // SAFETY: test\n let _ = unsafe { self.ptr.as_ref() }; todo!() }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
-    );
-    assert!(
-        contract.verify(mut_marker_bypass).is_err(),
-        "يجب رفض إبقاء `PhantomData<*mut T>` في `ReadOnlySlot::_marker` في التدريب 04"
-    );
-
-    let block_comment_in_str_bypass = concat!(
-        "const FAKE: &str = \"/*\";\n",
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
-    );
-    let err = contract.verify(block_comment_in_str_bypass).expect_err(
-        "يجب رفض `PhantomData<*mut T>` حتى عند وجود `/*` داخل نص قبل `struct ReadOnlySlot`",
-    );
-    assert!(err.contains("*mut"), "unexpected error: {err}");
-
-    let line_comment_in_str_bypass = concat!(
-        "const FAKE: &str = \"//\";\n",
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
-    );
-    let err = contract.verify(line_comment_in_str_bypass).expect_err(
-        "يجب رفض `PhantomData<*mut T>` حتى عند وجود `//` داخل نص قبل `struct ReadOnlySlot`",
-    );
-    assert!(err.contains("*mut"), "unexpected error: {err}");
-
-    let nested_tuple_mut_bypass = concat!(
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<(*mut T,)> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
-    );
-    let err = contract
-        .verify(nested_tuple_mut_bypass)
-        .expect_err("يجب رفض `*mut T` المتداخل داخل `PhantomData<(*mut T,)>` في التدريب 04");
-    assert!(err.contains("*mut"), "unexpected error: {err}");
-
-    let nested_fn_mut_bypass = concat!(
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<fn() -> *mut T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
-    );
-    let err = contract
-        .verify(nested_fn_mut_bypass)
-        .expect_err("يجب رفض `*mut T` المتداخل داخل `PhantomData<fn() -> *mut T>` في التدريب 04");
-    assert!(err.contains("*mut"), "unexpected error: {err}");
-}
-
-fn drill04_guard_accepts_covariant_phantom_markers() {
-    let contract = drill_contract("04_phantom_variance_lifetime.rs");
-
-    let covariant_const_ptr_fragment = concat!(
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
-    );
-    assert_eq!(
-        contract.verify(covariant_const_ptr_fragment),
-        Ok(()),
-        "يجب قبول العلامة المتغايرة `PhantomData<*const T>` في التدريب 04"
-    );
-
-    let covariant_t_custom_lt_fragment = concat!(
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { let _ = slot; todo!() }\n",
-    );
-    assert_eq!(
-        contract.verify(covariant_t_custom_lt_fragment),
-        Ok(()),
-        "يجب قبول العلامة المتغايرة `PhantomData<T>` مع أي اسم عمر عام مثل `'lt` في التدريب 04"
-    );
-
-    // رفض وضع NonNull كمعرّف تمويهي خارج حقول ReadOnlySlot
-    let decoy_nonnull_bypass = concat!(
-        "pub struct ReadOnlySlot<T> { ptr: *const T, _marker: PhantomData<*const T> }\n",
-        "fn _decoy() { let _ = NonNull::<u8>::dangling(); }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T { // SAFETY: stub\n let _ = unsafe { self.ptr.as_ref() }; todo!() }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
-    );
-    assert!(
-        contract.verify(decoy_nonnull_bypass).is_err(),
-        "يجب رفض غياب NonNull من حقول ReadOnlySlot حتى عند ذكره في دالة تمويهية"
-    );
-
-    // قبول العلامة المتغايرة حتى عند وجود نص تمويهي يحتوي على PhantomData<*mut T>
-    let decoy_str_with_covariant = concat!(
-        "const DOC_HINT: &str = \"struct ReadOnlySlot<T> { _marker: PhantomData<*mut T> }\";\n",
-        "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
-        "impl<T> ReadOnlySlot<T> {\n",
-        "    pub fn from_ref(_v: &T) -> Self { todo!() }\n",
-        "    pub unsafe fn get(&self) -> &T {\n",
-        "        // SAFETY: stub\n",
-        "        let _ = unsafe { self.ptr.as_ref() };\n",
-        "        todo!()\n",
-        "    }\n",
-        "}\n",
-        "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
-    );
-    assert_eq!(
-        contract.verify(decoy_str_with_covariant),
-        Ok(()),
-        "يجب عدم الرفض الكاذب بسبب وجود `PhantomData<*mut T>` داخل سلسلة نصية مع علامة متغايرة صالحة"
-    );
-}
 
 fn assert_all_src_modules_forbid_unbounded_unsafe_lifetimes() {
     let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -858,6 +356,7 @@ fn drills_compile_and_pass() {
             "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `OpaqueHandle` مباشرة بحقل `ptr`.",
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
-    assert_drill_contract_self_checks(&suite);
+    suite.assert_contract_self_checks(&drills_self_checks::negative_ast_cases());
+    drills_self_checks::assert_extra_self_checks();
     suite.run();
 }
