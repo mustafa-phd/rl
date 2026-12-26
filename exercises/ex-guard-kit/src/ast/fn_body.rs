@@ -21,17 +21,19 @@ use super::pat_expr::{
 };
 use super::source::ParsedSource;
 use super::taint::{
-    block_contains_all_reachable_calls_in_same_loop, block_contains_reachable_call,
+    ReachableEvent, block_contains_all_reachable_calls_in_same_loop, block_contains_reachable_call,
     block_contains_reachable_call_with_source, block_has_call_with_secret_arg,
     block_has_call_with_tainted_arg, block_has_loop_ptr_call_with_tainted_arg,
     block_has_non_volatile_write_to_buf, block_has_only_diverging_preconditions,
     block_has_only_diverging_preconditions_in_source, block_has_unsafe_call_with_all_tainted_args,
-    block_has_unsafe_call_with_all_tainted_args_in_source, has_short_circuit_on_secret_bindings,
-    has_short_circuit_on_tainted_bindings,
+    block_has_unsafe_call_with_all_tainted_args_in_source_with_sig,
+    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
+    walk_reachable_block,
 };
 use super::walker::{
-    AstEvent, any_in_block, any_in_signature, count_calls_in_block, expr_contains_ident,
-    has_call_in_unsafe_block, has_call_in_unsafe_block_with_aliases, has_loop_early_exit_in_block,
+    AstEvent, WalkAction, any_in_block, any_in_signature, count_calls_in_block,
+    expr_contains_ident, has_call_in_unsafe_block, has_call_in_unsafe_block_with_aliases,
+    has_loop_early_exit_in_block,
 };
 
 /// تمثيل مستعار خالٍ من النسخ لجسم دالة أو أسلوب داخل شجرة الـ AST.
@@ -318,6 +320,33 @@ impl<'a> FnBody<'a> {
                         .is_some_and(|seg| seg.ident == method_name)
             } else {
                 path_ends_with(&ep.path, &[type_name, method_name])
+            }
+        })
+    }
+
+    /// نسخة واعية بالفروع الميتة من [`Self::contains_associated_call`] عبر `walk_reachable_block`.
+    pub fn contains_reachable_associated_call(&self, type_name: &str, method_name: &str) -> bool {
+        walk_reachable_block(self.block, 0, |ev, _| {
+            let ReachableEvent::Expr(Expr::Call(call)) = ev else {
+                return WalkAction::Continue;
+            };
+            let Expr::Path(ep) = unwrap_transparent_expr(&call.func) else {
+                return WalkAction::Continue;
+            };
+            let matched = if let Some(qself) = &ep.qself {
+                type_root_ident(&qself.ty).as_deref() == Some(type_name)
+                    && ep
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == method_name)
+            } else {
+                path_ends_with(&ep.path, &[type_name, method_name])
+            };
+            if matched {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
             }
         })
     }

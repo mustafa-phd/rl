@@ -10,7 +10,8 @@ use super::super::{
     ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
 };
 use super::const_eval::{
-    ConstBoolScope, bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
+    ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
+    expr_const_bool_in, expr_is_unconditional_terminator_in,
 };
 use super::expr_taint::{
     MAX_HELPER_DEPTH, expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
@@ -338,6 +339,15 @@ fn expr_invokes_param_reachably(
                     )
                 })
         }
+        Expr::Binary(eb) => {
+            if expr_invokes_param_reachably(&eb.left, param_names, false, local_fns, ctx) {
+                return true;
+            }
+            if binary_rhs_is_dead(&ctx.const_bools, eb) {
+                return false;
+            }
+            expr_invokes_param_reachably(&eb.right, param_names, false, local_fns, ctx)
+        }
         Expr::Closure(_) => false,
         _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
             AstEvent::Expr(child) => {
@@ -433,6 +443,9 @@ fn block_invokes_param_reachably(
                     break;
                 }
             }
+            Stmt::Item(Item::Const(ic)) => {
+                bind_const_item_bool(&mut ctx.const_bools, ic);
+            }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
@@ -502,96 +515,4 @@ pub(super) fn call_invokes_closure_arg(
             .into_iter()
             .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx)),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn expr_call_contains_reachable_call(
-    ec: &ExprCall,
-    callee: &str,
-    require_active_loop: bool,
-    loop_depth: usize,
-    iter_consumed: bool,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    use super::reachability::expr_contains_reachable_call;
-    let loop_ok = !require_active_loop || loop_depth > 0;
-    if loop_ok && expr_call_matches_callee(ec, callee, ctx.file_source) {
-        return true;
-    }
-    if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
-        return ec.args.iter().any(|arg| {
-            expr_contains_reachable_call(
-                arg,
-                callee,
-                require_active_loop,
-                loop_depth,
-                false,
-                local_fns,
-                ctx,
-            )
-        }) || expr_contains_reachable_call(
-            &closure.body,
-            callee,
-            require_active_loop,
-            loop_depth,
-            false,
-            local_fns,
-            ctx,
-        );
-    }
-    let is_consumed_repeat_with = iter_consumed
-        && ec.args.len() == 1
-        && expr_call_matches_callee(ec, "repeat_with", ctx.file_source);
-    let allow_primitive = !require_active_loop
-        && (expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
-            || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS)));
-    if expr_contains_reachable_call(
-        &ec.func,
-        callee,
-        require_active_loop,
-        loop_depth,
-        false,
-        local_fns,
-        ctx,
-    ) {
-        return true;
-    }
-    for (arg_idx, arg) in ec.args.iter().enumerate() {
-        if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg) {
-            let helper = call_invokes_closure_arg(ec, arg_idx, local_fns, ctx);
-            let next_depth = if is_consumed_repeat_with && arg_idx == 0 && helper.is_none() {
-                Some(loop_depth + 1)
-            } else if !require_active_loop && helper.unwrap_or(allow_primitive) {
-                Some(loop_depth)
-            } else {
-                None
-            };
-            if let Some(d) = next_depth
-                && expr_contains_reachable_call(
-                    &closure.body,
-                    callee,
-                    require_active_loop,
-                    d,
-                    false,
-                    local_fns,
-                    ctx,
-                )
-            {
-                return true;
-            }
-        }
-        if expr_contains_reachable_call(
-            arg,
-            callee,
-            require_active_loop,
-            loop_depth,
-            false,
-            local_fns,
-            ctx,
-        ) {
-            return true;
-        }
-    }
-    false
 }

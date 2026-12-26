@@ -183,3 +183,68 @@ pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
         _ => None,
     }
 }
+
+/// يربط المعرّفات داخل نمط (`Pat`) بقيمها المنطقية الثابتة المعروفة في `ConstBoolScope`
+/// (أو `None` لتظليل المعرّفات الخارجية) حتى تُقيَّم حرّاس `match` بدقة.
+pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal) {
+    match pat {
+        Pat::Paren(p) => bind_pat_const_val_in(env, &p.pat, val),
+        Pat::Reference(r) => bind_pat_const_val_in(env, &r.pat, val),
+        Pat::Type(pt) => bind_pat_const_val_in(env, &pt.pat, val),
+        Pat::Ident(pi) => {
+            if !(pi.ident == "None" && pi.by_ref.is_none() && pi.mutability.is_none()) {
+                let name = pi.ident.to_string();
+                let is_mut = pi.mutability.is_some();
+                let bool_val = if is_mut && !env.is_unmutated_binding(&name) {
+                    None
+                } else if let ConstVal::Bool(b) = val {
+                    Some(*b)
+                } else {
+                    None
+                };
+                env.bind(name, bool_val);
+            }
+            if let Some((_, subpat)) = &pi.subpat {
+                bind_pat_const_val_in(env, subpat, val);
+            }
+        }
+        Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
+            match (path_last_ident(&ts.path).as_deref(), val) {
+                (Some("Some"), ConstVal::Some(inner))
+                | (Some("Ok"), ConstVal::Ok(inner))
+                | (Some("Err"), ConstVal::Err(inner)) => {
+                    bind_pat_const_val_in(env, &ts.elems[0], inner);
+                }
+                _ => {
+                    let mut names = Vec::new();
+                    super::super::collect_pat_idents(&ts.elems[0], &mut names);
+                    for name in names {
+                        env.bind(name, None);
+                    }
+                }
+            }
+        }
+        Pat::Tuple(pt) => {
+            if let ConstVal::Tuple(vals) = val
+                && pt.elems.len() == vals.len()
+            {
+                for (p, v) in pt.elems.iter().zip(vals.iter()) {
+                    bind_pat_const_val_in(env, p, v);
+                }
+            } else {
+                let mut names = Vec::new();
+                super::super::collect_pat_idents(pat, &mut names);
+                for name in names {
+                    env.bind(name, None);
+                }
+            }
+        }
+        _ => {
+            let mut names = Vec::new();
+            super::super::collect_pat_idents(pat, &mut names);
+            for name in names {
+                env.bind(name, None);
+            }
+        }
+    }
+}

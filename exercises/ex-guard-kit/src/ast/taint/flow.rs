@@ -7,7 +7,7 @@ use syn::{BinOp, Block, Expr, ExprBinary, ExprCall, ExprMethodCall};
 
 use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
 use super::super::{ParsedSource, unwrap_transparent_expr};
-use super::const_eval::block_has_non_volatile_ptr_access_in_unsafe;
+use super::const_eval::{ConstBoolScope, block_has_non_volatile_ptr_access_in_unsafe_with_sig};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
     expr_is_len_call, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
@@ -184,17 +184,12 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     }
 
     fn on_unsafe_block(&mut self, env: &mut WalkEnv<'_>, block: &Block) -> bool {
-        let mut inner_taint = env.taint.push_scope();
-        let mut inner_aux = env.aux.push_scope();
-        let mut inner_env = WalkEnv {
-            taint: &mut inner_taint,
-            aux: &mut inner_aux,
-            loop_depth: env.loop_depth,
-        };
-        self.unsafe_depth += 1;
-        let hit = self.walk_block(&mut inner_env, block);
-        self.unsafe_depth -= 1;
-        hit
+        env.with_child_scope(env.loop_depth, |inner_env| {
+            self.unsafe_depth += 1;
+            let hit = self.walk_block(inner_env, block);
+            self.unsafe_depth -= 1;
+            hit
+        })
     }
 
     fn on_closure_body(&mut self, _env: &mut WalkEnv<'_>, _body: &Expr) -> bool {
@@ -271,17 +266,12 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                         .and_then(|arg| self.classify_taint(arg, env.taint))
                 })
                 .collect();
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
-            for (pat, arg_taint) in closure.inputs.iter().zip(arg_taints) {
-                bind_pat_taint(&mut closure_taint, pat, arg_taint, self.source_fields);
-            }
-            let mut closure_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: env.loop_depth,
-            };
-            return self.walk_invoked_closure_body(&mut closure_env, &closure.body);
+            return env.with_child_scope(env.loop_depth, |closure_env| {
+                for (pat, arg_taint) in closure.inputs.iter().zip(arg_taints) {
+                    bind_pat_taint(closure_env.taint, pat, arg_taint, self.source_fields);
+                }
+                self.walk_invoked_closure_body(closure_env, &closure.body)
+            });
         }
         walk_expr(self, env, &ec.func) || ec.args.iter().any(|arg| walk_expr(self, env, arg))
     }
@@ -336,17 +326,12 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
             let param_taint = self
                 .expr_is_secret(&mc.receiver, env.taint)
                 .then_some(TaintKind::SecretSlice);
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
-            for pat in &closure.inputs {
-                bind_pat_taint(&mut closure_taint, pat, param_taint, self.source_fields);
-            }
-            let mut closure_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: env.loop_depth + 1,
-            };
-            return self.walk_invoked_closure_body(&mut closure_env, &closure.body);
+            return env.with_child_scope(env.loop_depth + 1, |closure_env| {
+                for pat in &closure.inputs {
+                    bind_pat_taint(closure_env.taint, pat, param_taint, self.source_fields);
+                }
+                self.walk_invoked_closure_body(closure_env, &closure.body)
+            });
         }
         if (mc.method == "and_then"
             || mc.method == "or_else"
@@ -366,17 +351,12 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
             let param_taint = (mc.method == "and_then")
                 .then(|| self.classify_taint(&mc.receiver, env.taint))
                 .flatten();
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
-            for pat in &closure.inputs {
-                bind_pat_taint(&mut closure_taint, pat, param_taint, self.source_fields);
-            }
-            let mut closure_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: env.loop_depth,
-            };
-            return self.walk_invoked_closure_body(&mut closure_env, &closure.body);
+            return env.with_child_scope(env.loop_depth, |closure_env| {
+                for pat in &closure.inputs {
+                    bind_pat_taint(closure_env.taint, pat, param_taint, self.source_fields);
+                }
+                self.walk_invoked_closure_body(closure_env, &closure.body)
+            });
         }
         walk_expr(self, env, &mc.receiver) || mc.args.iter().any(|arg| walk_expr(self, env, arg))
     }
@@ -408,9 +388,11 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         unsafe_depth: 0,
         matched_call_slots: None,
     };
+    let mut const_bools = ConstBoolScope::for_block(block);
     let mut env = WalkEnv {
         taint: &mut secret_locals,
         aux: &mut len_locals,
+        const_bools: &mut const_bools,
         loop_depth: 0,
     };
     analyzer.walk_block(&mut env, block)
@@ -440,9 +422,11 @@ pub(in crate::ast) fn block_has_loop_ptr_call_with_tainted_arg(
         unsafe_depth: 0,
         matched_call_slots: None,
     };
+    let mut const_bools = ConstBoolScope::for_block(block);
     let mut env = WalkEnv {
         taint: &mut secret_locals,
         aux: &mut len_locals,
+        const_bools: &mut const_bools,
         loop_depth: 0,
     };
     analyzer.walk_block(&mut env, block)
@@ -500,10 +484,26 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source(
     target_calls: &[&str],
     required_seed_groups: &[&[&str]],
 ) -> bool {
+    block_has_unsafe_call_with_all_tainted_args_in_source_with_sig(
+        block,
+        None,
+        file_source,
+        target_calls,
+        required_seed_groups,
+    )
+}
+
+pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source_with_sig(
+    block: &Block,
+    sig: Option<&syn::Signature>,
+    file_source: Option<&ParsedSource>,
+    target_calls: &[&str],
+    required_seed_groups: &[&[&str]],
+) -> bool {
     if required_seed_groups.is_empty() || required_seed_groups.iter().any(|g| g.is_empty()) {
         return false;
     }
-    if block_has_non_volatile_ptr_access_in_unsafe(block, false, file_source) {
+    if block_has_non_volatile_ptr_access_in_unsafe_with_sig(block, false, sig, file_source) {
         return false;
     }
 
@@ -528,9 +528,11 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source(
             unsafe_depth: 0,
             matched_call_slots: Some(HashMap::new()),
         };
+        let mut const_bools = ConstBoolScope::for_block(block);
         let mut env = WalkEnv {
             taint: &mut secret_locals,
             aux: &mut len_locals,
+            const_bools: &mut const_bools,
             loop_depth: 0,
         };
         let _ = analyzer.walk_block(&mut env, block);

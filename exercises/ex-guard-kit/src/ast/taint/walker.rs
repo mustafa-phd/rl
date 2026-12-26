@@ -1,5 +1,5 @@
 //! محرّك اجتياز التعبيرات والعبارات بوعي النطاقات الموحّد (`ScopedExprPolicy` / `ScopedExprWalker`).
-//! يوحّد الهبوط البنيوي وإدارة نطاقات `TaintScope` و`ScopeStack` و`ScopedExprDescender`
+//! يوحّد الهبوط البنيوي وإدارة نطاقات `TaintScope` و`ScopeStack` و`ConstBoolScope`
 //! بين محلّل المقارنات قصيرة الدائرة ومحلّل تدفّق الأسرار ومحلّل الكتابات غير المتطايرة.
 
 use std::ops::ControlFlow;
@@ -13,16 +13,52 @@ use super::super::collect_pat_idents;
 use super::super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_children_prunable};
-use super::const_eval::{ConstBoolScope, expr_const_bool_in};
+use super::const_eval::{
+    ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
+    expr_const_bool_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+};
+use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, collect_assign_lhs_idents,
 };
 
-/// بيئة النطاق المشتركة أثناء الاجتياز (نطاق التلوّث، نطاق مساعد اختياري، وعمق الحلقات).
+/// بيئة النطاق المشتركة أثناء الاجتياز (نطاق التلوّث، نطاق مساعد اختياري،
+/// نطاق الثوابت المنطقية الحي، وعمق الحلقات).
 pub(super) struct WalkEnv<'a> {
     pub(super) taint: &'a mut TaintScope,
     pub(super) aux: &'a mut ScopeStack<bool>,
+    pub(super) const_bools: &'a mut ConstBoolScope,
     pub(super) loop_depth: usize,
+}
+
+impl WalkEnv<'_> {
+    pub(super) fn with_child_scope<R>(
+        &mut self,
+        loop_depth: usize,
+        f: impl FnOnce(&mut WalkEnv<'_>) -> R,
+    ) -> R {
+        let mut inner_taint = self.taint.push_scope();
+        let mut inner_aux = self.aux.push_scope();
+        let cp = self.const_bools.enter_scope();
+        let mut inner_env = WalkEnv {
+            taint: &mut inner_taint,
+            aux: &mut inner_aux,
+            const_bools: self.const_bools,
+            loop_depth,
+        };
+        let res = f(&mut inner_env);
+        self.const_bools.leave_scope(cp);
+        res
+    }
+}
+
+fn macro_is_unconditional_terminator(mac: &syn::Macro) -> bool {
+    mac.path.segments.last().is_some_and(|s| {
+        matches!(
+            s.ident.to_string().as_str(),
+            "panic" | "unreachable" | "todo" | "unimplemented"
+        )
+    })
 }
 
 /// سياسة قابلة للتخصيص تحدّد سلوك محلّل التلوّث فوق محرّك الاجتياز الموحّد [`ScopedExprWalker`].
@@ -71,14 +107,7 @@ pub(super) trait ScopedExprPolicy: Sized {
     }
 
     fn on_unsafe_block(&mut self, env: &mut WalkEnv<'_>, block: &Block) -> bool {
-        let mut inner_taint = env.taint.push_scope();
-        let mut inner_aux = env.aux.push_scope();
-        let mut inner_env = WalkEnv {
-            taint: &mut inner_taint,
-            aux: &mut inner_aux,
-            loop_depth: env.loop_depth,
-        };
-        self.walk_block(&mut inner_env, block)
+        env.with_child_scope(env.loop_depth, |inner| self.walk_block(inner, block))
     }
 
     fn on_closure_body(&mut self, env: &mut WalkEnv<'_>, body: &Expr) -> bool {
@@ -168,6 +197,8 @@ pub(super) trait ScopedExprPolicy: Sized {
     fn on_index_pre(&self, _ei: &ExprIndex, _taint: &TaintScope, _loop_depth: usize) -> bool {
         false
     }
+
+    fn on_local_post(&mut self, _env: &mut WalkEnv<'_>, _local: &syn::Local) {}
 }
 
 pub(super) fn walk_block_default<P: ScopedExprPolicy>(
@@ -175,12 +206,26 @@ pub(super) fn walk_block_default<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     block: &Block,
 ) -> bool {
+    let cp = env.const_bools.enter_scope();
+    let mut hit = false;
     for stmt in &block.stmts {
         if walk_stmt(policy, env, stmt) {
-            return true;
+            hit = true;
+            break;
+        }
+        if policy.prune_dead_branches() {
+            let term = match stmt {
+                Stmt::Expr(e, _) => expr_is_unconditional_terminator_in(e, env.const_bools),
+                Stmt::Macro(sm) => macro_is_unconditional_terminator(&sm.mac),
+                _ => false,
+            };
+            if term {
+                break;
+            }
         }
     }
-    false
+    env.const_bools.leave_scope(cp);
+    hit
 }
 
 pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
@@ -188,28 +233,23 @@ pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     mac: &syn::Macro,
 ) -> bool {
-    let mut macro_taint = env.taint.push_scope();
-    let mut macro_aux = env.aux.push_scope();
-    let mut inner_env = WalkEnv {
-        taint: &mut macro_taint,
-        aux: &mut macro_aux,
-        loop_depth: env.loop_depth,
-    };
-    walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
-        let matched = match item {
-            MacroTokenItem::Expr(expr) => walk_expr(policy, &mut inner_env, expr),
-            MacroTokenItem::Stmt(stmt) => walk_stmt(policy, &mut inner_env, &stmt),
-            MacroTokenItem::Block(_) | MacroTokenItem::File(_) | MacroTokenItem::TokenTrees(_) => {
-                false
+    env.with_child_scope(env.loop_depth, |inner_env| {
+        walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
+            let matched = match item {
+                MacroTokenItem::Expr(expr) => walk_expr(policy, inner_env, expr),
+                MacroTokenItem::Stmt(stmt) => walk_stmt(policy, inner_env, &stmt),
+                MacroTokenItem::Block(_)
+                | MacroTokenItem::File(_)
+                | MacroTokenItem::TokenTrees(_) => false,
+            };
+            if matched {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
             }
-        };
-        if matched {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
+        })
+        .is_break()
     })
-    .is_break()
 }
 
 pub(super) fn walk_stmt<P: ScopedExprPolicy>(
@@ -227,14 +267,9 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
                     if policy.on_local_diverge(init, env.taint) {
                         return true;
                     }
-                    let mut diverge_taint = env.taint.push_scope();
-                    let mut diverge_aux = env.aux.push_scope();
-                    let mut diverge_env = WalkEnv {
-                        taint: &mut diverge_taint,
-                        aux: &mut diverge_aux,
-                        loop_depth: env.loop_depth,
-                    };
-                    if walk_expr(policy, &mut diverge_env, diverge) {
+                    if env.with_child_scope(env.loop_depth, |diverge_env| {
+                        walk_expr(policy, diverge_env, diverge)
+                    }) {
                         return true;
                     }
                 }
@@ -249,6 +284,7 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
                     .as_ref()
                     .is_some_and(|init| policy.classify_aux(&init.expr, env.taint, env.aux));
             bind_pat_taint(env.taint, &local.pat, kind, policy.source_fields());
+            policy.on_local_post(env, local);
             if policy.tracks_aux() {
                 let mut bound_names = Vec::new();
                 collect_pat_idents(&local.pat, &mut bound_names);
@@ -256,11 +292,21 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
                     env.aux.bind(name, aux_val);
                 }
             }
+            bind_local_const_bool(
+                env.const_bools,
+                &local.pat,
+                local.init.as_ref().map(|i| i.expr.as_ref()),
+            );
             false
         }
         Stmt::Expr(expr, _) => walk_expr(policy, env, expr),
         Stmt::Macro(m) => walk_macro_tokens_scoped(policy, env, &m.mac),
-        Stmt::Item(item) => policy.on_item(env, item),
+        Stmt::Item(item) => {
+            if let Item::Const(ic) = item {
+                bind_const_item_bool(env.const_bools, ic);
+            }
+            policy.on_item(env, item)
+        }
     }
 }
 
@@ -270,36 +316,24 @@ fn walk_expr_if<P: ScopedExprPolicy>(
     eif: &syn::ExprIf,
 ) -> bool {
     let cond_const = if policy.prune_dead_branches() {
-        expr_const_bool_in(&eif.cond, &ConstBoolScope::new())
+        expr_const_bool_in(&eif.cond, env.const_bools)
     } else {
         None
     };
-    {
-        let mut cond_taint = env.taint.push_scope();
-        let mut cond_aux = env.aux.push_scope();
-        let mut cond_env = WalkEnv {
-            taint: &mut cond_taint,
-            aux: &mut cond_aux,
-            loop_depth: env.loop_depth,
-        };
-        if policy.on_if_cond(&eif.cond, cond_env.taint, cond_env.loop_depth)
-            || walk_expr(policy, &mut cond_env, &eif.cond)
-            || (cond_const != Some(false) && policy.walk_block(&mut cond_env, &eif.then_branch))
-        {
-            return true;
-        }
+    let then_hit = env.with_child_scope(env.loop_depth, |cond_env| {
+        policy.on_if_cond(&eif.cond, cond_env.taint, cond_env.loop_depth)
+            || walk_expr(policy, cond_env, &eif.cond)
+            || (cond_const != Some(false) && policy.walk_block(cond_env, &eif.then_branch))
+    });
+    if then_hit {
+        return true;
     }
     if cond_const != Some(true)
         && let Some((_, else_branch)) = &eif.else_branch
     {
-        let mut else_taint = env.taint.push_scope();
-        let mut else_aux = env.aux.push_scope();
-        let mut else_env = WalkEnv {
-            taint: &mut else_taint,
-            aux: &mut else_aux,
-            loop_depth: env.loop_depth,
-        };
-        return walk_expr(policy, &mut else_env, else_branch);
+        return env.with_child_scope(env.loop_depth, |else_env| {
+            walk_expr(policy, else_env, else_branch)
+        });
     }
     false
 }
@@ -317,35 +351,59 @@ fn walk_expr_match<P: ScopedExprPolicy>(
     let scrutinee_kind = policy.classify_taint(&em.expr, env.taint);
     let aux_val =
         policy.tracks_aux_on_let_match() && policy.classify_aux(&em.expr, env.taint, env.aux);
+    let prune = policy.prune_dead_branches();
+    let scrutinee_val = prune
+        .then(|| expr_const_val_in(&em.expr, env.const_bools))
+        .flatten();
     for arm in &em.arms {
-        let mut arm_taint = env.taint.push_scope();
-        let mut arm_aux = env.aux.push_scope();
-        bind_pat_taint(
-            &mut arm_taint,
-            &arm.pat,
-            scrutinee_kind,
-            policy.source_fields(),
-        );
-        if policy.tracks_aux_on_let_match() {
-            let mut bound_names = Vec::new();
-            collect_pat_idents(&arm.pat, &mut bound_names);
-            for name in bound_names {
-                arm_aux.bind(name, aux_val);
-            }
-        }
-        let mut arm_env = WalkEnv {
-            taint: &mut arm_taint,
-            aux: &mut arm_aux,
-            loop_depth: env.loop_depth,
-        };
-        if let Some((_, guard)) = &arm.guard
-            && (policy.on_match_guard(guard, arm_env.taint, arm_env.loop_depth)
-                || walk_expr(policy, &mut arm_env, guard))
+        if let Some(ref sv) = scrutinee_val
+            && pat_matches_const_val(&arm.pat, sv) == Some(false)
         {
+            continue;
+        }
+        let arm_hit = env.with_child_scope(env.loop_depth, |arm_env| {
+            bind_pat_taint(
+                arm_env.taint,
+                &arm.pat,
+                scrutinee_kind,
+                policy.source_fields(),
+            );
+            if policy.tracks_aux_on_let_match() {
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut bound_names);
+                for name in bound_names {
+                    arm_env.aux.bind(name, aux_val);
+                }
+            }
+            if let Some(ref sv) = scrutinee_val {
+                bind_pat_const_val_in(arm_env.const_bools, &arm.pat, sv);
+            } else {
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut bound_names);
+                for name in bound_names {
+                    arm_env.const_bools.bind(name, None);
+                }
+            }
+            if let Some((_, guard)) = &arm.guard {
+                if policy.on_match_guard(guard, arm_env.taint, arm_env.loop_depth)
+                    || walk_expr(policy, arm_env, guard)
+                {
+                    return true;
+                }
+                if prune && expr_const_bool_in(guard, arm_env.const_bools) == Some(false) {
+                    return false;
+                }
+            }
+            walk_expr(policy, arm_env, &arm.body)
+        });
+        if arm_hit {
             return true;
         }
-        if walk_expr(policy, &mut arm_env, &arm.body) {
-            return true;
+        if let Some(ref sv) = scrutinee_val
+            && arm.guard.is_none()
+            && pat_matches_const_val(&arm.pat, sv) == Some(true)
+        {
+            break;
         }
     }
     false
@@ -381,20 +439,15 @@ fn walk_expr_while<P: ScopedExprPolicy>(
     ew: &syn::ExprWhile,
 ) -> bool {
     let cond_is_false = policy.prune_dead_branches()
-        && expr_const_bool_in(&ew.cond, &ConstBoolScope::new()) == Some(false);
-    let mut cond_taint = env.taint.push_scope();
-    let mut cond_aux = env.aux.push_scope();
-    if policy.on_while_cond(&ew.cond, &cond_taint, env.loop_depth) {
+        && expr_const_bool_in(&ew.cond, env.const_bools) == Some(false);
+    if policy.on_while_cond(&ew.cond, env.taint, env.loop_depth) {
         return true;
     }
-    let next_depth = policy.next_depth_while(&ew.cond, &cond_taint, &cond_aux, env.loop_depth);
-    let mut cond_env = WalkEnv {
-        taint: &mut cond_taint,
-        aux: &mut cond_aux,
-        loop_depth: next_depth,
-    };
-    walk_expr(policy, &mut cond_env, &ew.cond)
-        || (!cond_is_false && policy.walk_block(&mut cond_env, &ew.body))
+    let next_depth = policy.next_depth_while(&ew.cond, env.taint, env.aux, env.loop_depth);
+    env.with_child_scope(next_depth, |cond_env| {
+        walk_expr(policy, cond_env, &ew.cond)
+            || (!cond_is_false && policy.walk_block(cond_env, &ew.body))
+    })
 }
 
 fn walk_expr_for_loop<P: ScopedExprPolicy>(
@@ -405,17 +458,15 @@ fn walk_expr_for_loop<P: ScopedExprPolicy>(
     if policy.on_for_iter(&ef.expr, env.taint, env.loop_depth) || walk_expr(policy, env, &ef.expr) {
         return true;
     }
+    if policy.prune_dead_branches() && expr_is_statically_empty_range(&ef.expr) {
+        return false;
+    }
     let iter_kind = policy.classify_taint(&ef.expr, env.taint);
     let next_depth = policy.next_depth_for(&ef.expr, env.taint, env.aux, env.loop_depth);
-    let mut body_taint = env.taint.push_scope();
-    let mut body_aux = env.aux.push_scope();
-    bind_pat_taint(&mut body_taint, &ef.pat, iter_kind, policy.source_fields());
-    let mut body_env = WalkEnv {
-        taint: &mut body_taint,
-        aux: &mut body_aux,
-        loop_depth: next_depth,
-    };
-    policy.walk_block(&mut body_env, &ef.body)
+    env.with_child_scope(next_depth, |body_env| {
+        bind_pat_taint(body_env.taint, &ef.pat, iter_kind, policy.source_fields());
+        policy.walk_block(body_env, &ef.body)
+    })
 }
 
 fn walk_scoped_block<P: ScopedExprPolicy>(
@@ -423,14 +474,9 @@ fn walk_scoped_block<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     block: &Block,
 ) -> bool {
-    let mut inner_taint = env.taint.push_scope();
-    let mut inner_aux = env.aux.push_scope();
-    let mut inner_env = WalkEnv {
-        taint: &mut inner_taint,
-        aux: &mut inner_aux,
-        loop_depth: env.loop_depth,
-    };
-    policy.walk_block(&mut inner_env, block)
+    env.with_child_scope(env.loop_depth, |inner_env| {
+        policy.walk_block(inner_env, block)
+    })
 }
 
 pub(super) fn walk_expr<P: ScopedExprPolicy>(
@@ -473,39 +519,27 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
         }
         Expr::Match(em) => walk_expr_match(policy, env, em),
         Expr::Loop(el) => {
-            let mut loop_taint = env.taint.push_scope();
-            let mut loop_aux = env.aux.push_scope();
-            let next_depth =
-                policy.next_depth_loop(&el.body, &loop_taint, &loop_aux, env.loop_depth);
-            let mut loop_env = WalkEnv {
-                taint: &mut loop_taint,
-                aux: &mut loop_aux,
-                loop_depth: next_depth,
-            };
-            policy.walk_block(&mut loop_env, &el.body)
+            let next_depth = policy.next_depth_loop(&el.body, env.taint, env.aux, env.loop_depth);
+            env.with_child_scope(next_depth, |loop_env| policy.walk_block(loop_env, &el.body))
         }
         Expr::While(ew) => walk_expr_while(policy, env, ew),
         Expr::ForLoop(ef) => walk_expr_for_loop(policy, env, ef),
-        Expr::Closure(ec) => {
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
+        Expr::Closure(ec) => env.with_child_scope(env.loop_depth, |closure_env| {
             let fields = policy.closure_param_source_fields();
             for pat in &ec.inputs {
-                bind_pat_taint(&mut closure_taint, pat, None, fields);
+                bind_pat_taint(closure_env.taint, pat, None, fields);
             }
-            let mut closure_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: env.loop_depth,
-            };
-            policy.on_closure_body(&mut closure_env, &ec.body)
-        }
+            policy.on_closure_body(closure_env, &ec.body)
+        }),
         Expr::Assign(assign) => walk_expr_assign(policy, env, assign),
         Expr::Binary(bin) => {
             if policy.on_binary_pre(bin, env.taint, env.loop_depth)
                 || walk_expr(policy, env, &bin.left)
-                || walk_expr(policy, env, &bin.right)
             {
+                return true;
+            }
+            let rhs_dead = policy.prune_dead_branches() && binary_rhs_is_dead(env.const_bools, bin);
+            if !rhs_dead && walk_expr(policy, env, &bin.right) {
                 return true;
             }
             policy.on_binary_post(bin, env.taint, env.loop_depth);
@@ -523,49 +557,20 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
         }
         Expr::Macro(em) => walk_macro_tokens_scoped(policy, env, &em.mac),
         _ => walk_expr_children_prunable(expr, false, |ev, _| match ev {
-            AstEvent::Expr(node) => {
-                if walk_expr(policy, env, node) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Block(node) => {
-                let mut inner_taint = env.taint.push_scope();
-                let mut inner_aux = env.aux.push_scope();
-                let mut inner_env = WalkEnv {
-                    taint: &mut inner_taint,
-                    aux: &mut inner_aux,
-                    loop_depth: env.loop_depth,
-                };
-                if policy.walk_block(&mut inner_env, node) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Stmt(node) => {
-                if walk_stmt(policy, env, node) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Item(node) => {
-                if policy.on_item(env, node) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Macro(node) => {
-                if walk_macro_tokens_scoped(policy, env, node) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
+            AstEvent::Expr(n) => hit_action(walk_expr(policy, env, n)),
+            AstEvent::Block(n) => hit_action(walk_scoped_block(policy, env, n)),
+            AstEvent::Stmt(n) => hit_action(walk_stmt(policy, env, n)),
+            AstEvent::Item(n) => hit_action(policy.on_item(env, n)),
+            AstEvent::Macro(n) => hit_action(walk_macro_tokens_scoped(policy, env, n)),
             _ => WalkAction::Continue,
         }),
+    }
+}
+
+const fn hit_action(hit: bool) -> WalkAction {
+    if hit {
+        WalkAction::Break
+    } else {
+        WalkAction::SkipChildren
     }
 }

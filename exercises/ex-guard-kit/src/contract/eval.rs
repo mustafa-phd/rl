@@ -440,7 +440,7 @@ fn eval_fn_body_rule(
             method_name,
         } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
-            if !body.contains_associated_call(type_name, method_name) {
+            if !body.contains_reachable_associated_call(type_name, method_name) {
                 return Err(format!(
                     "انتهاك استدعاء الدالة المرتبطة في `{label}`: يجب الإبقاء على استدعاء `{type_name}::{method_name}(...)` أو `<{type_name} as ...>::{method_name}(...)` داخل `{fn_name}`."
                 ));
@@ -467,7 +467,7 @@ fn eval_fn_body_rule(
         ContractRule::RequireFnMacroCalls { fn_name, macros } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
             for &mac in macros {
-                if !body.contains_macro_call(mac) {
+                if !body.contains_reachable_macro_call(mac) {
                     return Err(format!(
                         "انتهاك تأكيدات `{fn_name}` في `{label}`: يجب الإبقاء على استدعاء الماكرو `{mac}!` داخل `{fn_name}`."
                     ));
@@ -492,7 +492,7 @@ fn eval_fn_body_rule(
         }
         ContractRule::RequireUnsafeBlockInFn { fn_name } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
-            if !body.has_unsafe_block() {
+            if !body.has_reachable_unsafe_block() {
                 return Err(format!(
                     "انتهاك كتلة الأمان في `{label}`: يجب أن تحتوي الدالة `{fn_name}` كتلة `unsafe {{ ... }}` صريحة."
                 ));

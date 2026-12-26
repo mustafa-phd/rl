@@ -7,6 +7,7 @@ use syn::{Block, Expr, Item, Stmt};
 
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::super::{collect_pat_idents, unwrap_transparent_expr};
+use super::const_eval::ConstBoolScope;
 use super::expr_taint::{
     MAX_HELPER_DEPTH, TaintKind, TaintScope, bind_pat_taint, collect_assign_lhs_idents,
     collect_expr_closures,
@@ -143,23 +144,19 @@ fn stmt_invokes_local_closure_with_taint<'ast>(
                                 if !seen_ptrs.insert(ptr) {
                                     continue;
                                 }
-                                let mut closure_taint = env.taint.push_scope();
-                                let mut closure_aux = env.aux.push_scope();
-                                for (idx, pat) in closure.inputs.iter().enumerate() {
-                                    let kind = arg_kinds.get(idx).copied().flatten();
-                                    bind_pat_taint(
-                                        &mut closure_taint,
-                                        pat,
-                                        kind,
-                                        analyzer.source_fields,
-                                    );
-                                }
-                                let mut closure_env = WalkEnv {
-                                    taint: &mut closure_taint,
-                                    aux: &mut closure_aux,
-                                    loop_depth: env.loop_depth,
-                                };
-                                if walk_expr(analyzer, &mut closure_env, &closure.body) {
+                                let hit_closure = env.with_child_scope(env.loop_depth, |c_env| {
+                                    for (idx, pat) in closure.inputs.iter().enumerate() {
+                                        let kind = arg_kinds.get(idx).copied().flatten();
+                                        bind_pat_taint(
+                                            c_env.taint,
+                                            pat,
+                                            kind,
+                                            analyzer.source_fields,
+                                        );
+                                    }
+                                    walk_expr(analyzer, c_env, &closure.body)
+                                });
+                                if hit_closure {
                                     hit = true;
                                     return WalkAction::Break;
                                 }
@@ -193,29 +190,26 @@ fn check_nested_fn_block(
     sig: &syn::Signature,
     block: &Block,
 ) -> bool {
-    let mut fn_taint = env.taint.push_scope();
-    let mut fn_aux = env.aux.push_scope();
-    for input in &sig.inputs {
-        match input {
-            syn::FnArg::Receiver(_) => {
-                fn_taint.bind("self".to_string(), Some(TaintKind::SecretSlice));
-            }
-            syn::FnArg::Typed(pat_ty) => {
-                bind_pat_taint(
-                    &mut fn_taint,
-                    &pat_ty.pat,
-                    Some(TaintKind::SecretSlice),
-                    analyzer.source_fields,
-                );
+    env.with_child_scope(env.loop_depth, |fn_env| {
+        for input in &sig.inputs {
+            match input {
+                syn::FnArg::Receiver(_) => {
+                    fn_env
+                        .taint
+                        .bind("self".to_string(), Some(TaintKind::SecretSlice));
+                }
+                syn::FnArg::Typed(pat_ty) => {
+                    bind_pat_taint(
+                        fn_env.taint,
+                        &pat_ty.pat,
+                        Some(TaintKind::SecretSlice),
+                        analyzer.source_fields,
+                    );
+                }
             }
         }
-    }
-    let mut fn_env = WalkEnv {
-        taint: &mut fn_taint,
-        aux: &mut fn_aux,
-        loop_depth: env.loop_depth,
-    };
-    analyzer.walk_block(&mut fn_env, block)
+        analyzer.walk_block(fn_env, block)
+    })
 }
 
 pub(super) fn item_has_short_circuit(
@@ -330,9 +324,11 @@ pub(super) fn same_file_helper_has_short_circuit(
                 }
             }
             analyzer.helper_depth += 1;
+            let mut helper_bools = ConstBoolScope::for_block(helper_body.block);
             let mut helper_env = WalkEnv {
                 taint: &mut helper_scope,
                 aux: &mut helper_fns,
+                const_bools: &mut helper_bools,
                 loop_depth: 0,
             };
             let hit = analyzer.walk_block(&mut helper_env, helper_body.block);

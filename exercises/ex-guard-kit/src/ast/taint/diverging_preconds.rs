@@ -1,10 +1,14 @@
 //! التحقّق من أن التفرّعات داخل دالة تقتصر على حراس شرطيّين مُتباعدين (diverging preconditions)
 //! لا تُخفي الاستدعاء المستهدف (`callee`) داخل فرع شرطي.
 
-use syn::{Block, Expr, Stmt};
+use syn::{Block, Expr, Item, Stmt};
 
-use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
+use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable, walk_expr_prunable};
 use super::super::{ParsedSource, unwrap_transparent_expr};
+use super::const_eval::{
+    ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
+};
+use super::const_pat::{expr_const_val_in, pat_matches_const_val};
 use super::reachability_helpers::expr_call_matches_callee;
 
 fn macro_is_diverging(mac: &syn::Macro) -> bool {
@@ -47,7 +51,7 @@ fn block_mentions_callee(block: &Block, file_source: Option<&ParsedSource>, call
 }
 
 fn expr_mentions_callee(expr: &Expr, file_source: Option<&ParsedSource>, callee: &str) -> bool {
-    walk_expr_children_prunable(expr, true, |ev, _| match ev {
+    walk_expr_prunable(expr, true, |ev, _| match ev {
         AstEvent::ExprCall(ec) if expr_call_matches_callee(ec, callee, file_source) => {
             WalkAction::Break
         }
@@ -61,31 +65,111 @@ fn expr_has_only_diverging_preconditions(
     expr: &Expr,
     file_source: Option<&ParsedSource>,
     callee: &str,
+    const_bools: &mut ConstBoolScope,
 ) -> bool {
     match unwrap_transparent_expr(expr) {
+        Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => false,
         Expr::If(eif) => {
-            eif.else_branch.is_none()
-                && expr_has_only_diverging_preconditions(&eif.cond, file_source, callee)
-                && block_is_diverging_guard(&eif.then_branch)
-                && !block_mentions_callee(&eif.then_branch, file_source, callee)
+            if !expr_has_only_diverging_preconditions(&eif.cond, file_source, callee, const_bools) {
+                return false;
+            }
+            let cond_val = expr_const_bool_in(&eif.cond, const_bools);
+            let Some((_, else_expr)) = &eif.else_branch else {
+                if cond_val == Some(true) {
+                    return false;
+                }
+                return block_is_diverging_guard(&eif.then_branch)
+                    && !block_mentions_callee(&eif.then_branch, file_source, callee);
+            };
+            if block_mentions_callee(&eif.then_branch, file_source, callee)
+                || expr_mentions_callee(else_expr, file_source, callee)
+            {
+                return false;
+            }
+            let then_div = block_is_diverging_guard(&eif.then_branch);
+            let else_div = expr_is_diverging_guard(else_expr);
+            if then_div == else_div {
+                return false;
+            }
+            if (cond_val == Some(true) && then_div) || (cond_val == Some(false) && else_div) {
+                return false;
+            }
+            if !then_div {
+                block_has_only_diverging_preconditions_in_env(
+                    &eif.then_branch,
+                    file_source,
+                    callee,
+                    const_bools,
+                )
+            } else {
+                expr_has_only_diverging_preconditions(else_expr, file_source, callee, const_bools)
+            }
         }
-        Expr::Match(_) => false,
-        Expr::Block(eb) => {
-            block_has_only_diverging_preconditions_in_source(&eb.block, file_source, callee)
+        Expr::Match(em) => {
+            if !expr_has_only_diverging_preconditions(&em.expr, file_source, callee, const_bools) {
+                return false;
+            }
+            let scrutinee_val = expr_const_val_in(&em.expr, const_bools);
+            let mut non_diverging_arm: Option<&syn::Arm> = None;
+            for arm in &em.arms {
+                if expr_mentions_callee(&arm.body, file_source, callee)
+                    || arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|(_, g)| expr_mentions_callee(g, file_source, callee))
+                {
+                    return false;
+                }
+                if expr_is_diverging_guard(&arm.body) {
+                    continue;
+                }
+                if non_diverging_arm.is_some() {
+                    return false;
+                }
+                non_diverging_arm = Some(arm);
+            }
+            let Some(arm) = non_diverging_arm else {
+                return false;
+            };
+            if let Some(ref sv) = scrutinee_val
+                && pat_matches_const_val(&arm.pat, sv) == Some(false)
+            {
+                return false;
+            }
+            if let Some((_, g)) = &arm.guard
+                && !expr_has_only_diverging_preconditions(g, file_source, callee, const_bools)
+            {
+                return false;
+            }
+            expr_has_only_diverging_preconditions(&arm.body, file_source, callee, const_bools)
         }
-        Expr::Unsafe(eu) => {
-            block_has_only_diverging_preconditions_in_source(&eu.block, file_source, callee)
-        }
+        Expr::Block(eb) => block_has_only_diverging_preconditions_in_env(
+            &eb.block,
+            file_source,
+            callee,
+            const_bools,
+        ),
+        Expr::Unsafe(eu) => block_has_only_diverging_preconditions_in_env(
+            &eu.block,
+            file_source,
+            callee,
+            const_bools,
+        ),
         _ => !walk_expr_children_prunable(expr, true, |ev, _| match ev {
             AstEvent::Expr(child) => {
-                if expr_has_only_diverging_preconditions(child, file_source, callee) {
+                if expr_has_only_diverging_preconditions(child, file_source, callee, const_bools) {
                     WalkAction::SkipChildren
                 } else {
                     WalkAction::Break
                 }
             }
             AstEvent::Block(b) => {
-                if block_has_only_diverging_preconditions_in_source(b, file_source, callee) {
+                if block_has_only_diverging_preconditions_in_env(
+                    b,
+                    file_source,
+                    callee,
+                    const_bools,
+                ) {
                     WalkAction::SkipChildren
                 } else {
                     WalkAction::Break
@@ -109,27 +193,56 @@ pub(in crate::ast) fn block_has_only_diverging_preconditions_in_source(
     file_source: Option<&ParsedSource>,
     callee: &str,
 ) -> bool {
+    let mut const_bools = ConstBoolScope::for_block(block);
+    block_has_only_diverging_preconditions_in_env(block, file_source, callee, &mut const_bools)
+}
+
+fn block_has_only_diverging_preconditions_in_env(
+    block: &Block,
+    file_source: Option<&ParsedSource>,
+    callee: &str,
+    const_bools: &mut ConstBoolScope,
+) -> bool {
+    let cp = const_bools.enter_scope();
+    let mut ok = true;
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
-                    if !expr_has_only_diverging_preconditions(&init.expr, file_source, callee) {
-                        return false;
+                    if !expr_has_only_diverging_preconditions(
+                        &init.expr,
+                        file_source,
+                        callee,
+                        const_bools,
+                    ) {
+                        ok = false;
+                        break;
                     }
                     if let Some((_, diverge)) = &init.diverge
                         && expr_mentions_callee(diverge, file_source, callee)
                     {
-                        return false;
+                        ok = false;
+                        break;
                     }
                 }
+                bind_local_const_bool(
+                    const_bools,
+                    &local.pat,
+                    local.init.as_ref().map(|i| i.expr.as_ref()),
+                );
             }
             Stmt::Expr(expr, _) => {
-                if !expr_has_only_diverging_preconditions(expr, file_source, callee) {
-                    return false;
+                if !expr_has_only_diverging_preconditions(expr, file_source, callee, const_bools) {
+                    ok = false;
+                    break;
                 }
+            }
+            Stmt::Item(Item::Const(ic)) => {
+                bind_const_item_bool(const_bools, ic);
             }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
-    true
+    const_bools.leave_scope(cp);
+    ok
 }

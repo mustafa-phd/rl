@@ -1,14 +1,15 @@
 //! فحص الوصول غير المتطاير داخل `unsafe`، التقييم الساكن للشروط و`Option`/`Result`،
 //! وفحص تزامن الاستدعاءات داخل نفس الحلقة النشطة.
 
-use syn::{Block, Expr, Stmt};
+use syn::{Block, Expr, Item, Stmt};
 
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
-use super::super::{ParsedSource, unwrap_transparent_expr};
+use super::super::{ParsedSource, collect_pat_idents, unwrap_transparent_expr};
 use super::const_eval::{
-    bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
+    binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
+    expr_is_unconditional_terminator_in,
 };
-use super::const_pat::{expr_const_val_in, pat_matches_const_val};
+use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::unwrap_expr_and_single_tail_block;
 use super::flow::expr_is_statically_empty_range;
 use super::reachability::{block_contains_reachable_call_inner, expr_contains_reachable_call};
@@ -352,15 +353,29 @@ impl LoopSearch<'_, '_> {
             {
                 continue;
             }
+            let cp = self.ctx.const_bools.enter_scope();
+            if let Some(ref sv) = scrutinee_val {
+                bind_pat_const_val_in(&mut self.ctx.const_bools, &arm.pat, sv);
+            } else {
+                let mut names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut names);
+                for name in names {
+                    self.ctx.const_bools.bind(name, None);
+                }
+            }
             if let Some((_, guard)) = &arm.guard {
                 if self.expr(guard) {
+                    self.ctx.const_bools.leave_scope(cp);
                     return true;
                 }
                 if expr_const_bool_in(guard, &self.ctx.const_bools) == Some(false) {
+                    self.ctx.const_bools.leave_scope(cp);
                     continue;
                 }
             }
-            if self.expr(&arm.body) {
+            let hit = self.expr(&arm.body);
+            self.ctx.const_bools.leave_scope(cp);
+            if hit {
                 return true;
             }
             if let Some(ref sv) = scrutinee_val
@@ -400,6 +415,15 @@ impl LoopSearch<'_, '_> {
             Expr::Block(eb) => self.block(&eb.block),
             Expr::Unsafe(eu) => self.block(&eu.block),
             Expr::Match(em) => self.match_expr(em),
+            Expr::Binary(eb) => {
+                if self.expr(&eb.left) {
+                    return true;
+                }
+                if binary_rhs_is_dead(&self.ctx.const_bools, eb) {
+                    return false;
+                }
+                self.expr(&eb.right)
+            }
             Expr::Closure(_) => false,
             _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
                 AstEvent::Expr(child) if self.expr(child) => WalkAction::Break,
@@ -453,6 +477,9 @@ impl LoopSearch<'_, '_> {
                     if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools) {
                         break;
                     }
+                }
+                Stmt::Item(Item::Const(ic)) => {
+                    bind_const_item_bool(&mut inner.ctx.const_bools, ic);
                 }
                 Stmt::Item(_) | Stmt::Macro(_) => {}
             }

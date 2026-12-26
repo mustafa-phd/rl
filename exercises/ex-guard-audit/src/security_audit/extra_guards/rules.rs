@@ -1,50 +1,103 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
-use super::*;
+use std::collections::HashMap;
 
-fn is_u8_type(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => is_u8_type(&g.elem),
-        Type::Paren(p) => is_u8_type(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().is_some_and(|s| s.ident == "u8"),
-        _ => false,
-    }
+use super::*;
+use ex_guard_kit::ast::{ItemWalkOptions, alias_resolves_to, walk_expanded_items};
+
+fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
+    ident == target || alias_resolves_to(ident, target, aliases)
 }
 
-fn is_raw_secret_type(ty: &Type) -> bool {
+fn is_u8_type(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+    type_aliases: &HashMap<String, Type>,
+    visited: &mut HashSet<String>,
+) -> bool {
     match ty {
-        Type::Group(g) => is_raw_secret_type(&g.elem),
-        Type::Paren(p) => is_raw_secret_type(&p.elem),
-        Type::Reference(r) => is_raw_secret_type(&r.elem),
-        Type::Array(arr) => is_u8_type(&arr.elem),
-        Type::Slice(s) => is_u8_type(&s.elem),
+        Type::Group(g) => is_u8_type(&g.elem, aliases, type_aliases, visited),
+        Type::Paren(p) => is_u8_type(&p.elem, aliases, type_aliases, visited),
         Type::Path(tp) => {
             let Some(last) = tp.path.segments.last() else {
                 return false;
             };
             let ident = last.ident.to_string();
-            match ident.as_str() {
-                "String" | "str" => true,
-                "Vec" => {
-                    if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
-                        ab.args.iter().any(|arg| {
-                            matches!(arg, syn::GenericArgument::Type(inner) if is_u8_type(inner))
-                        })
-                    } else {
-                        false
-                    }
-                }
-                "Arc" | "Box" | "Option" | "RwLock" | "Mutex" => {
-                    if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
-                        ab.args.iter().any(|arg| {
-                            matches!(arg, syn::GenericArgument::Type(inner) if is_raw_secret_type(inner))
-                        })
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
+            if ident_is_or_aliases(&ident, "u8", aliases) {
+                return true;
             }
+            if let Some(aliased) = type_aliases.get(&ident)
+                && visited.insert(ident.clone())
+            {
+                let hit = is_u8_type(aliased, aliases, type_aliases, visited);
+                visited.remove(&ident);
+                return hit;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_raw_secret_type(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+    type_aliases: &HashMap<String, Type>,
+    visited: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        Type::Group(g) => is_raw_secret_type(&g.elem, aliases, type_aliases, visited),
+        Type::Paren(p) => is_raw_secret_type(&p.elem, aliases, type_aliases, visited),
+        Type::Reference(r) => is_raw_secret_type(&r.elem, aliases, type_aliases, visited),
+        Type::Array(arr) => is_u8_type(&arr.elem, aliases, type_aliases, visited),
+        Type::Slice(s) => is_u8_type(&s.elem, aliases, type_aliases, visited),
+        Type::Path(tp) => {
+            let Some(last) = tp.path.segments.last() else {
+                return false;
+            };
+            let ident = last.ident.to_string();
+            if ident_is_or_aliases(&ident, "String", aliases)
+                || ident_is_or_aliases(&ident, "str", aliases)
+            {
+                return true;
+            }
+            if ident_is_or_aliases(&ident, "Vec", aliases) {
+                return if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+                    ab.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            syn::GenericArgument::Type(inner)
+                                if is_u8_type(inner, aliases, type_aliases, visited)
+                        )
+                    })
+                } else {
+                    false
+                };
+            }
+            if ["Arc", "Box", "Option", "RwLock", "Mutex"]
+                .iter()
+                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
+            {
+                return if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+                    ab.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            syn::GenericArgument::Type(inner)
+                                if is_raw_secret_type(inner, aliases, type_aliases, visited)
+                        )
+                    })
+                } else {
+                    false
+                };
+            }
+            if let Some(aliased) = type_aliases.get(&ident)
+                && visited.insert(ident.clone())
+            {
+                let hit = is_raw_secret_type(aliased, aliases, type_aliases, visited);
+                visited.remove(&ident);
+                return hit;
+            }
+            false
         }
         _ => false,
     }
@@ -54,8 +107,15 @@ fn is_raw_secret_type(ty: &Type) -> bool {
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
+    let mut type_aliases: HashMap<String, Type> = HashMap::new();
 
-    walk_items_prod(&parsed.file().items, &mut |item| {
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+        if let Item::Type(ty_item) = item {
+            type_aliases.insert(ty_item.ident.to_string(), (*ty_item.ty).clone());
+        }
+    });
+
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
         if let Item::Struct(node) = item {
             let name = node.ident.to_string();
             if name == "AppState" || name.ends_with("AppState") {
@@ -77,7 +137,10 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                         ]
                         .iter()
                         .any(|kw| fname.contains(kw));
-                        if is_secret_name && is_raw_secret_type(&f.ty) {
+                        let mut visited = HashSet::new();
+                        if is_secret_name
+                            && is_raw_secret_type(&f.ty, ctx.aliases, &type_aliases, &mut visited)
+                        {
                             let ty_str = f.ty.to_token_stream().to_string();
                             findings.push(SecurityAuditFinding {
                                 line: line_of(f.span()),
@@ -397,38 +460,6 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
             }
         }
         _ => {}
-    });
-    findings
-}
-
-/// 5) فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`).
-#[must_use]
-pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
-    walk_prod_nodes(&parsed.file().items, &mut |node| {
-        if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-            && mc.method == "fill"
-            && mc.args.len() == 1
-            && let Expr::Lit(lit) = &mc.args[0]
-            && let syn::Lit::Int(li) = &lit.lit
-            && li.base10_digits() == "0"
-        {
-            let recv = mc.receiver.to_token_stream().to_string();
-            if [
-                "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
-            ]
-            .iter()
-            .any(|kw| recv.contains(kw))
-            {
-                findings.push(SecurityAuditFinding {
-                        line: line_of(mc.method.span()),
-                        kind: "non_volatile_fill_zero",
-                        item_name: recv,
-                        detail: "secret buffer cleared with `.fill(0)` instead of `Zeroizing` / volatile zeroize".to_owned(),
-                        audit: "stack_buf_zeroize",
-                    });
-            }
-        }
     });
     findings
 }

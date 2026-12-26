@@ -32,7 +32,8 @@ const SAFE_PTR_CAST_METHODS: &[&str] = &[
     "as_non_null_ptr",
 ];
 
-const SAFE_PTR_FREE_ACCESSORS: &[&str] = &["get", "as_ptr", "as_mut_ptr", "as_non_null_ptr"];
+const SAFE_PTR_FREE_ACCESSORS: &[&str] =
+    &["get", "raw_get", "as_ptr", "as_mut_ptr", "as_non_null_ptr"];
 const SAFE_PTR_FREE_REF_CONSTRUCTORS: &[&str] = &["from_ref", "from_mut"];
 
 fn is_pointer_cast_type(mut ty: &syn::Type) -> bool {

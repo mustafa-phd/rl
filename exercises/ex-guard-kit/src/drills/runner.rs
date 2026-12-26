@@ -61,3 +61,82 @@ pub(super) fn run_lib_with_driver_drill(
 
     Ok(())
 }
+
+pub(super) fn verify_negative_trait_proof_impl(
+    out_dir: &Path,
+    probe_name: &str,
+    raw_src: &str,
+    type_path: &str,
+    trait_path: &str,
+) -> Result<(), String> {
+    let canonical_trait = match trait_path {
+        "Copy" => "::core::marker::Copy",
+        "Clone" => "::core::clone::Clone",
+        "Debug" => "::core::fmt::Debug",
+        "Unpin" => "::core::marker::Unpin",
+        other => other,
+    };
+    let probe_src = format!(
+        "{raw_src}\n\n#[allow(dead_code)]\nfn __ex_guard_kit_negative_trait_proof() {{\n    fn __require_trait<T: {canonical_trait} + ?Sized>() {{}}\n    __require_trait::<{type_path}>();\n}}\n"
+    );
+    let probe_path = out_dir.join(format!("{probe_name}.rs"));
+    let rmeta_path = out_dir.join(format!("{probe_name}.rmeta"));
+    fs::write(&probe_path, probe_src)
+        .map_err(|err| format!("فشل كتابة إثبات حظر السمة المؤقت: {err}"))?;
+
+    let compile = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--emit=metadata",
+        ])
+        .arg(&probe_path)
+        .arg("-o")
+        .arg(&rmeta_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لإثبات حظر السمة: {err}"))?;
+
+    if compile.status.success() {
+        return Err(format!(
+            "انتهاك إثبات المترجم (`compile_fail`): النوع `{type_path}` يطبّق السمة المحظورة `{trait_path}`، وهذا مرفوض بغضّ النظر عن الصياغة أو الماكرو."
+        ));
+    }
+
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    if !stderr.contains("error[E0277]") {
+        return Err(format!(
+            "فشل إثبات حظر السمة `{trait_path}` على `{type_path}` لسبب غير `E0277`:\n{stderr}"
+        ));
+    }
+
+    Ok(())
+}
+
+pub(super) struct ExternalCompileFailProbe {
+    pub(super) file_name: &'static str,
+    pub(super) expected_error_code: &'static str,
+    pub(super) expected_symbol: &'static str,
+    pub(super) probe_src: &'static str,
+    pub(super) unexpected_success_msg: &'static str,
+}
+
+pub(super) fn run_external_compile_fail_probe(
+    out_dir: &Path,
+    crate_name: &str,
+    probe_name: &str,
+    probe: &ExternalCompileFailProbe,
+) -> Result<(), String> {
+    let rlib_path = out_dir.join(format!("lib{crate_name}.rlib"));
+    let extern_arg = format!("{crate_name}={}", rlib_path.display());
+    DrillSuite::compile_expect_error(
+        out_dir,
+        probe_name,
+        probe.probe_src,
+        &["--extern", &extern_arg],
+        probe.expected_error_code,
+        probe.expected_symbol,
+        probe.unexpected_success_msg,
+    )
+}

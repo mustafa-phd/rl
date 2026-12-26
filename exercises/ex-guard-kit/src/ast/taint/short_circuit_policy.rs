@@ -7,6 +7,7 @@ use syn::{
 
 use super::super::ParsedSource;
 use super::super::walker::{ScopeStack, expr_contains_ident};
+use super::const_eval::ConstBoolScope;
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
     expr_contains_bitwise_accum_op, expr_target_plain_ident, is_short_circuit_method_ident,
@@ -157,18 +158,13 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
                 .iter()
                 .map(|arg| self.classify_expr(arg, env.taint))
                 .collect();
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
-            for (idx, pat) in closure.inputs.iter().enumerate() {
-                let kind = arg_kinds.get(idx).copied().flatten();
-                bind_pat_taint(&mut closure_taint, pat, kind, self.source_fields);
-            }
-            let mut closure_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: env.loop_depth,
-            };
-            return walk_expr(self, &mut closure_env, &closure.body);
+            return env.with_child_scope(env.loop_depth, |closure_env| {
+                for (idx, pat) in closure.inputs.iter().enumerate() {
+                    let kind = arg_kinds.get(idx).copied().flatten();
+                    bind_pat_taint(closure_env.taint, pat, kind, self.source_fields);
+                }
+                walk_expr(self, closure_env, &closure.body)
+            });
         }
         if walk_expr(self, env, &ec.func) {
             return true;
@@ -297,9 +293,11 @@ pub(in crate::ast) fn has_short_circuit_on_tainted_bindings_with_source(
         file_source,
         block,
     );
+    let mut const_bools = ConstBoolScope::for_block(block);
     let mut env = WalkEnv {
         taint: &mut secret_locals,
         aux: &mut short_circuit_fns,
+        const_bools: &mut const_bools,
         loop_depth: 0,
     };
     analyzer.walk_block(&mut env, block)

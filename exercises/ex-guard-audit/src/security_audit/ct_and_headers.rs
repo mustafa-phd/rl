@@ -8,13 +8,10 @@ use std::collections::{HashMap, HashSet};
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 
 use super::{SecurityAuditFinding, impl_is_from_request_parts, visit_impls};
-use ex_guard_kit::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_block_prunable, walk_expr_prod_prunable,
-};
+use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_guard_kit::ast::{
-    ConstBoolScope, ItemWalkOptions, ParsedSource, alias_resolves_to, bind_local_const_bool,
-    expr_const_bool_in, expr_const_val_in, pat_binds_ident, pat_matches_const_val,
-    walk_expanded_items,
+    ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, attrs_is_false_in_prod,
+    attrs_is_test_only, pat_binds_ident, walk_expanded_items, walk_reachable_block,
 };
 use ex_guard_kit::shared::{attrs_have_test_fn_attr, last_type_ident};
 
@@ -67,101 +64,57 @@ struct CtBodySignals {
     direct_ct_calls: Vec<&'static str>,
 }
 
-fn handle_ct_event(
-    ev: AstEvent<'_>,
-    aliases: &HashMap<String, Vec<String>>,
-    const_bools: &mut ConstBoolScope,
-    sig: &mut CtBodySignals,
-) -> WalkAction {
-    match ev {
-        // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper,
-        // but detect local items that shadow `black_box`.
-        AstEvent::Stmt(Stmt::Item(item)) => {
+fn is_skipped_prod_attrs(attrs: &[Attribute]) -> bool {
+    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs)
+}
+
+fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
+    let _ = walk_reachable_block(block, 0, |ev, _| match ev {
+        // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened
+        // outer helper, but detect local items that shadow `black_box` and allow `Item::Const`
+        // so `walk_reachable_block` binds local const booleans.
+        ReachableEvent::Stmt(Stmt::Item(item)) => {
+            if is_skipped_prod_attrs(ex_guard_kit::shared::item_attrs(item)) {
+                return WalkAction::SkipChildren;
+            }
             if item_shadows_black_box(item) {
                 sig.local_black_box_shadowed = true;
             }
-            WalkAction::SkipChildren
+            if matches!(item, Item::Const(_)) {
+                WalkAction::Continue
+            } else {
+                WalkAction::SkipChildren
+            }
         }
-        AstEvent::Local(loc) => {
+        ReachableEvent::Stmt(Stmt::Local(loc)) => {
+            if is_skipped_prod_attrs(&loc.attrs) {
+                return WalkAction::SkipChildren;
+            }
             if pat_binds_ident(&loc.pat, "black_box") {
                 sig.local_black_box_shadowed = true;
             }
-            if let Some(init) = &loc.init {
-                scan_ct_expr(&init.expr, aliases, const_bools, sig);
-                if let Some((_, diverge)) = &init.diverge {
-                    scan_ct_expr(diverge, aliases, const_bools, sig);
-                }
-            }
-            bind_local_const_bool(
-                const_bools,
-                &loc.pat,
-                loc.init.as_ref().map(|i| i.expr.as_ref()),
-            );
-            WalkAction::SkipChildren
+            WalkAction::Continue
         }
-        AstEvent::Expr(Expr::If(eif)) => {
-            scan_ct_expr(&eif.cond, aliases, const_bools, sig);
-            match expr_const_bool_in(&eif.cond, const_bools) {
-                Some(true) => scan_ct_block(&eif.then_branch, aliases, const_bools, sig),
-                Some(false) => {
-                    if let Some((_, eb)) = &eif.else_branch {
-                        scan_ct_expr(eb, aliases, const_bools, sig);
-                    }
-                }
-                None => {
-                    scan_ct_block(&eif.then_branch, aliases, const_bools, sig);
-                    if let Some((_, eb)) = &eif.else_branch {
-                        scan_ct_expr(eb, aliases, const_bools, sig);
-                    }
-                }
+        ReachableEvent::Stmt(Stmt::Macro(sm)) => {
+            if is_skipped_prod_attrs(&sm.attrs) {
+                WalkAction::SkipChildren
+            } else {
+                WalkAction::Continue
             }
-            WalkAction::SkipChildren
         }
-        AstEvent::Expr(Expr::While(ew)) => {
-            scan_ct_expr(&ew.cond, aliases, const_bools, sig);
-            if expr_const_bool_in(&ew.cond, const_bools) != Some(false) {
-                scan_ct_block(&ew.body, aliases, const_bools, sig);
-            }
-            WalkAction::SkipChildren
-        }
-        AstEvent::Expr(Expr::Match(em)) => {
-            scan_ct_expr(&em.expr, aliases, const_bools, sig);
-            let scrutinee_val = expr_const_val_in(&em.expr, const_bools);
-            for arm in &em.arms {
-                if let Some(ref sv) = scrutinee_val
-                    && pat_matches_const_val(&arm.pat, sv) == Some(false)
-                {
-                    continue;
-                }
-                if let Some((_, guard)) = &arm.guard {
-                    scan_ct_expr(guard, aliases, const_bools, sig);
-                    if expr_const_bool_in(guard, const_bools) == Some(false) {
-                        continue;
-                    }
-                }
-                scan_ct_expr(&arm.body, aliases, const_bools, sig);
-                if let Some(ref sv) = scrutinee_val
-                    && arm.guard.is_none()
-                    && pat_matches_const_val(&arm.pat, sv) == Some(true)
-                {
-                    break;
-                }
-            }
-            WalkAction::SkipChildren
-        }
-        AstEvent::ExprBinary(b) => {
+        ReachableEvent::Expr(Expr::Binary(b)) => {
             if matches!(b.op, BinOp::BitXor(_) | BinOp::BitXorAssign(_)) {
                 sig.has_xor = true;
             }
             WalkAction::Continue
         }
-        AstEvent::ExprCall(c) => {
+        ReachableEvent::Expr(Expr::Call(c)) => {
             if let Expr::Path(ep) = c.func.as_ref() {
                 classify_ct_call_path(&ep.path, aliases, sig);
             }
             WalkAction::Continue
         }
-        AstEvent::ExprMethodCall(mc) => {
+        ReachableEvent::Expr(Expr::MethodCall(mc)) => {
             let mname = mc.method.to_string();
             if mname == "ct_eq" {
                 sig.has_method_ct_eq = true;
@@ -170,7 +123,7 @@ fn handle_ct_event(
             }
             WalkAction::Continue
         }
-        AstEvent::ExprPath(ep) => {
+        ReachableEvent::Expr(Expr::Path(ep)) => {
             let segs: Vec<String> = ep
                 .path
                 .segments
@@ -191,33 +144,7 @@ fn handle_ct_event(
             WalkAction::Continue
         }
         _ => WalkAction::Continue,
-    }
-}
-
-fn scan_ct_block(
-    block: &Block,
-    aliases: &HashMap<String, Vec<String>>,
-    const_bools: &mut ConstBoolScope,
-    sig: &mut CtBodySignals,
-) {
-    let cp = const_bools.enter_scope();
-    let _ = walk_block_prod_prunable(block, true, |ev, _| {
-        handle_ct_event(ev, aliases, const_bools, sig)
     });
-    const_bools.leave_scope(cp);
-}
-
-fn scan_ct_expr(
-    expr: &Expr,
-    aliases: &HashMap<String, Vec<String>>,
-    const_bools: &mut ConstBoolScope,
-    sig: &mut CtBodySignals,
-) {
-    let cp = const_bools.enter_scope();
-    let _ = walk_expr_prod_prunable(expr, true, |ev, _| {
-        handle_ct_event(ev, aliases, const_bools, sig)
-    });
-    const_bools.leave_scope(cp);
 }
 
 fn classify_ct_call_path(
@@ -285,8 +212,7 @@ fn check_ct_fn(
         return;
     }
     let mut sig = CtBodySignals::default();
-    let mut const_bools = ConstBoolScope::new();
-    scan_ct_block(block, aliases, &mut const_bools, &mut sig);
+    scan_ct_block(block, aliases, &mut sig);
     if sig.is_stub {
         return;
     }
@@ -525,6 +451,7 @@ fn scan_from_request_parts_block(
     found_headers: &mut HashSet<&'static str>,
     has_auth_call: &mut bool,
 ) {
+    // 1) مسح محافظ لاكتشاف أي قراءة محتملة لترويسات الهوية الخام.
     let _ = walk_block_prunable(block, false, |ev, _| match ev {
         AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
         AstEvent::Macro(m)
@@ -557,7 +484,22 @@ fn scan_from_request_parts_block(
             }
             WalkAction::Continue
         }
-        AstEvent::ExprPath(ep) => {
+        _ => WalkAction::Continue,
+    });
+
+    // 2) لا يُقبل `Actor::authenticate` / `AuthIssuer` إلا عبر مسار قابل للوصول فعليًا.
+    if *has_auth_call {
+        return;
+    }
+    let _ = walk_reachable_block(block, 0, |ev, _| match ev {
+        ReachableEvent::Stmt(Stmt::Item(item)) => {
+            if matches!(item, Item::Const(_)) {
+                WalkAction::Continue
+            } else {
+                WalkAction::SkipChildren
+            }
+        }
+        ReachableEvent::Expr(Expr::Path(ep)) => {
             let len = ep.path.segments.len();
             if len >= 2 {
                 let prev = ep.path.segments[len - 2].ident.to_string();
@@ -570,13 +512,15 @@ fn scan_from_request_parts_block(
                 if (is_actor && (last == "authenticate" || last == "authenticate_at")) || is_issuer
                 {
                     *has_auth_call = true;
+                    return WalkAction::Break;
                 }
             }
             WalkAction::Continue
         }
-        AstEvent::ExprMethodCall(mc) => {
+        ReachableEvent::Expr(Expr::MethodCall(mc)) => {
             if mc.method == "authenticate" || mc.method == "authenticate_at" {
                 *has_auth_call = true;
+                return WalkAction::Break;
             }
             WalkAction::Continue
         }

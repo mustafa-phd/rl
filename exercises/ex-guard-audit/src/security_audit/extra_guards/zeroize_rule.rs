@@ -1,0 +1,170 @@
+//! فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
+
+use super::*;
+use ex_guard_kit::ast::{
+    ItemWalkOptions, block_has_non_volatile_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals, walk_expanded_items,
+};
+
+fn is_zeroize_fn_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "drop"
+        || ["zeroize", "wipe", "scrub", "zero_out", "burn_secret"]
+            .iter()
+            .any(|kw| lower.contains(kw))
+}
+
+fn type_is_byte_buf(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_byte_buf(&g.elem),
+        Type::Paren(p) => type_is_byte_buf(&p.elem),
+        Type::Reference(r) => type_is_byte_buf(&r.elem),
+        Type::Array(a) => matches!(&*a.elem, Type::Path(p) if p.path.is_ident("u8")),
+        Type::Slice(s) => matches!(&*s.elem, Type::Path(p) if p.path.is_ident("u8")),
+        Type::Path(tp) => tp.path.segments.last().is_some_and(|s| {
+            let id = s.ident.to_string();
+            id == "Vec" || id == "String" || id == "str"
+        }),
+        _ => false,
+    }
+}
+
+fn expr_init_is_byte_array(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => expr_init_is_byte_array(&p.expr),
+        Expr::Group(g) => expr_init_is_byte_array(&g.expr),
+        Expr::Repeat(rep) => matches!(
+            &*rep.expr,
+            Expr::Lit(el) if matches!(&el.lit, syn::Lit::Int(_) | syn::Lit::Byte(_))
+        ),
+        Expr::Array(arr) => {
+            !arr.elems.is_empty()
+                && arr.elems.iter().all(|e| {
+                    matches!(e, Expr::Lit(el) if matches!(&el.lit, syn::Lit::Int(_) | syn::Lit::Byte(_)))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn collect_buf_seed_idents(
+    sig: &syn::Signature,
+    block: &Block,
+    is_drop_or_zeroize: bool,
+) -> Vec<String> {
+    let mut seeds = Vec::new();
+    for input in &sig.inputs {
+        match input {
+            syn::FnArg::Receiver(r) if is_drop_or_zeroize && r.mutability.is_some() => {
+                seeds.push("self".to_owned());
+            }
+            syn::FnArg::Typed(pt) => {
+                if let syn::Pat::Ident(pi) = pt.pat.as_ref()
+                    && (is_drop_or_zeroize || type_is_byte_buf(&pt.ty))
+                {
+                    seeds.push(pi.ident.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    for stmt in &block.stmts {
+        if let Stmt::Local(loc) = stmt {
+            let (ident, has_buf_ty) = match &loc.pat {
+                syn::Pat::Ident(pi) => (Some(pi.ident.to_string()), false),
+                syn::Pat::Type(pt) => {
+                    let id = match pt.pat.as_ref() {
+                        syn::Pat::Ident(pi) => Some(pi.ident.to_string()),
+                        _ => None,
+                    };
+                    (id, type_is_byte_buf(&pt.ty))
+                }
+                _ => (None, false),
+            };
+            if let Some(name) = ident {
+                let init_buf = loc
+                    .init
+                    .as_ref()
+                    .is_some_and(|i| expr_init_is_byte_array(&i.expr));
+                let secret_named = [
+                    "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
+                ]
+                .iter()
+                .any(|kw| name.contains(kw));
+                if is_drop_or_zeroize || has_buf_ty || init_buf || secret_named {
+                    seeds.push(name);
+                }
+            }
+        }
+    }
+    seeds
+}
+
+fn check_fn_stack_buf_zeroize(
+    sig: &syn::Signature,
+    block: &Block,
+    in_drop_impl: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let fn_name = sig.ident.to_string();
+    let is_drop_or_zeroize = in_drop_impl || is_zeroize_fn_name(&fn_name);
+    let seeds = collect_buf_seed_idents(sig, block, is_drop_or_zeroize);
+    if seeds.is_empty() {
+        return;
+    }
+    let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
+    let flagged = if is_drop_or_zeroize {
+        block_has_non_volatile_write_to_locals(block, &seed_refs)
+    } else {
+        block_has_non_volatile_zero_write_to_locals(block, &seed_refs)
+    };
+    if flagged {
+        findings.push(SecurityAuditFinding {
+            line: line_of(sig.ident.span()),
+            kind: "non_volatile_fill_zero",
+            item_name: fn_name,
+            detail: "secret buffer cleared with non-volatile write instead of `Zeroizing` / volatile zeroize".to_owned(),
+            audit: "stack_buf_zeroize",
+        });
+    }
+}
+
+/// 5) فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
+#[must_use]
+pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default(),
+        &mut |item, _ctx| match item {
+            Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
+                check_fn_stack_buf_zeroize(&func.sig, &func.block, false, &mut findings);
+            }
+            Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
+                let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
+                    path.segments.last().is_some_and(|s| s.ident == "Drop")
+                });
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii
+                        && !is_skipped_prod_attrs(&m.attrs)
+                    {
+                        let in_drop = is_drop_impl && m.sig.ident == "drop";
+                        check_fn_stack_buf_zeroize(&m.sig, &m.block, in_drop, &mut findings);
+                    }
+                }
+            }
+            Item::Trait(tr) if !is_skipped_prod_attrs(&tr.attrs) => {
+                for ti in &tr.items {
+                    if let TraitItem::Fn(m) = ti
+                        && !is_skipped_prod_attrs(&m.attrs)
+                        && let Some(block) = &m.default
+                    {
+                        check_fn_stack_buf_zeroize(&m.sig, block, false, &mut findings);
+                    }
+                }
+            }
+            _ => {}
+        },
+    );
+    findings
+}

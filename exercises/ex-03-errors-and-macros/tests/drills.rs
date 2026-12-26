@@ -53,6 +53,12 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .require_trait_impl_for("Display", "PortError")
             .require_fn_calls("load_port", &["parse"])
             .custom(|parsed, _raw| {
+                if !parsed.type_has_non_exhaustive("PortError") {
+                    return Err(
+                        "انتهاك قابلية التطور في التدريب 03: يجب أن يحمل `PortError` السمة `#[non_exhaustive]`."
+                            .to_string(),
+                    );
+                }
                 let load_fn =
                     parsed.unique_fn_body("03_error_source_and_from.rs", "load_port")?;
                 if !load_fn.has_try_operator() {
@@ -185,6 +191,18 @@ fn main() {
 }
 "#;
 
+const DRILL03_NON_EXHAUSTIVE_PROBE: &str = r#"
+extern crate ex03_drill_03;
+
+fn main() {
+    let err = ex03_drill_03::load_port("PORT", "bad").unwrap_err();
+    match err {
+        ex03_drill_03::PortError::Empty(_) => {}
+        ex03_drill_03::PortError::Parse(_) => {}
+    }
+}
+"#;
+
 const DRILL04_DRIVER: &str = r#"
 extern crate ex03_drill_04;
 
@@ -244,6 +262,11 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "02_tt_muncher_order.rs",
             "empty @munch arm with stringify in catchall",
             "#[macro_export] macro_rules! cron_tasks { (@munch $out:ident;) => {}; ($($tokens:tt)*) => {{ let _ = stringify!(bootstrap); vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; } pub fn sample_schedule() -> Vec<(&'static str, u64)> { let _ = cron_tasks! { once bootstrap; }; todo!() }",
+        ),
+        (
+            "03_error_source_and_from.rs",
+            "missing #[non_exhaustive] on PortError",
+            "#[derive(Debug)] pub enum PortError { Empty(String), Parse(ParseIntError) } impl From<ParseIntError> for PortError { fn from(_: ParseIntError) -> Self { todo!() } } impl Display for PortError { fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult { todo!() } } impl Error for PortError {} pub fn load_port(_: &str, r: &str) -> Result<u16, PortError> { let _: u16 = r.parse()?; todo!() }",
         ),
         (
             "03_error_source_and_from.rs",
@@ -397,6 +420,13 @@ fn drills_compile_and_pass() {
             "ex03_drill_05",
             true,
             DRILL05_DRIVER,
+        )
+        .expect_external_compile_fail(
+            "03_error_source_and_from.rs",
+            "E0004",
+            "PortError",
+            DRILL03_NON_EXHAUSTIVE_PROBE,
+            "انتهاك `#[non_exhaustive]`: نجحت المطابقة الشاملة خارجيًا على `PortError` بدون ذراع `_ =>`.",
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
 

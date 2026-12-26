@@ -59,9 +59,12 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .require_field_type_ident("LocalOnly", "Rc")
             .require_field_type_ident("Ticket", "PhantomData")
             .custom(|parsed, _raw| {
-                if parsed.has_trait_impl_for("Send", "Ticket") {
+                if parsed.has_any_unsafe_code()
+                    || parsed.has_any_unsafe_impl()
+                    || parsed.has_trait_impl_for("Send", "Ticket")
+                {
                     return Err(
-                        "انتهاك ثابت الأمان في التدريب 03: يُمنع كتابة `unsafe impl Send for Ticket`؛ استخدم `PhantomData<fn() -> State>`."
+                        "انتهاك ثابت الأمان في التدريب 03: يُمنع استخدام `unsafe` أو `unsafe impl Send` (بما في ذلك عبر نوع غلافي)؛ استخدم `PhantomData<fn() -> State>`."
                             .to_string(),
                     );
                 }
@@ -137,6 +140,11 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "03_phantom_unused_and_send.rs",
             "unsafe impl Send for Ticket bypass",
             "pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {}",
+        ),
+        (
+            "03_phantom_unused_and_send.rs",
+            "wrapper unsafe impl Send bypass",
+            "pub struct LocalOnly(pub Rc<u8>); struct Wrap<S>(PhantomData<S>); unsafe impl<S> Send for Wrap<S> {} pub struct Ticket<S> { id: u64, _w: Wrap<S>, _m: PhantomData<u8> }",
         ),
         (
             "03_phantom_unused_and_send.rs",
