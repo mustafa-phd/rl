@@ -285,30 +285,29 @@ pub(crate) fn substitute_arm_tokens(
     transcriber: &TokenStream,
     call_tokens: &TokenStream,
 ) -> TokenStream {
-    let Some((params, sep)) = extract_simple_param_names(matcher) else {
-        return transcriber.clone();
+    let owned = transcriber.clone();
+    let Some((params, sep)) = extract_simple_param_names(matcher).filter(|(p, _)| !p.is_empty())
+    else {
+        return owned;
     };
-    if params.is_empty() {
-        return transcriber.clone();
-    }
     let args = split_top_level_args(call_tokens, sep);
     if args.len() != params.len() {
-        return transcriber.clone();
+        return owned;
     }
     let map: HashMap<&str, &TokenStream> = params
         .iter()
         .zip(args.iter())
         .map(|(k, v)| (k.as_str(), v))
         .collect();
-    replace_metavars_in_stream(transcriber, &map)
+    replace_metavars_in_stream(owned, &map)
 }
 
 fn replace_metavars_in_stream(
-    stream: &TokenStream,
+    stream: TokenStream,
     map: &HashMap<&str, &TokenStream>,
 ) -> TokenStream {
     let mut out: Vec<TokenTree> = Vec::new();
-    let mut iter = stream.clone().into_iter().peekable();
+    let mut iter = stream.into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(ref p) if p.as_char() == '$' => {
@@ -323,7 +322,7 @@ fn replace_metavars_in_stream(
                 out.push(tt);
             }
             TokenTree::Group(g) => {
-                let inner = replace_metavars_in_stream(&g.stream(), map);
+                let inner = replace_metavars_in_stream(g.stream(), map);
                 let mut rebuilt = Group::new(g.delimiter(), inner);
                 rebuilt.set_span(g.span());
                 out.push(TokenTree::Group(rebuilt));
@@ -337,12 +336,12 @@ fn replace_metavars_in_stream(
 /// يستخرج استدعاءات الماكرو البسيطة (`ident!(...)`) من تيار رموز مُوسَّع لدعم التوسيع المتداخل.
 fn collect_nested_macro_calls(stream: &TokenStream) -> Vec<(String, TokenStream)> {
     let mut out = Vec::new();
-    collect_nested_macro_calls_inner(stream, &mut out);
+    collect_nested_macro_calls_inner(stream.clone(), &mut out);
     out
 }
 
-fn collect_nested_macro_calls_inner(stream: &TokenStream, out: &mut Vec<(String, TokenStream)>) {
-    let mut iter = stream.clone().into_iter().peekable();
+fn collect_nested_macro_calls_inner(stream: TokenStream, out: &mut Vec<(String, TokenStream)>) {
+    let mut iter = stream.into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Ident(id) => {
@@ -357,7 +356,7 @@ fn collect_nested_macro_calls_inner(stream: &TokenStream, out: &mut Vec<(String,
                 }
             }
             TokenTree::Group(g) => {
-                collect_nested_macro_calls_inner(&g.stream(), out);
+                collect_nested_macro_calls_inner(g.stream(), out);
             }
             _ => {}
         }
