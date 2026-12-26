@@ -1,5 +1,6 @@
 //! الاختبارات الذاتية لعقود تدريبات المستوى 4 (`ex-04-atomics`).
 
+pub(crate) mod crate_probes;
 pub(crate) mod drivers;
 
 use ex_guard_kit::{BypassCase, BypassMutator};
@@ -129,6 +130,7 @@ where
 pub(crate) fn assert_extra_self_checks() {
     assert_drill04_diagnostics();
     assert_valid_drill_fragments();
+    crate_probes::assert_crate_encapsulation_and_compile_fail_probes();
 }
 
 fn assert_drill04_diagnostics() {

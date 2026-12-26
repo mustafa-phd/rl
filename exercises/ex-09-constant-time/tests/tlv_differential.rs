@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use ex_09_constant_time::{MAX_TLV_RECORDS, TlvError, fuzz_parse_tlv};
-use ex_guard_kit::DrillContract;
+use ex_guard_kit::{DrillContract, DrillSuite};
 use std::fs;
 use std::path::Path;
 
@@ -133,6 +133,7 @@ fn lib_contract() -> DrillContract {
         .forbid_trait_on_type("SecretBuf", "Copy")
         .forbid_trait_on_type("SecretBuf", "PartialEq")
         .forbid_trait_on_type("SecretBuf", "Eq")
+        .require_all_fields_private("SecretBuf", &["0"])
         .custom(|parsed, _| parsed.assert_newtype_private("src/lib.rs", "SecretBuf"))
 }
 
@@ -143,11 +144,22 @@ fn tokens_contract() -> DrillContract {
 }
 
 fn milestone_contract() -> DrillContract {
-    DrillContract::new("src/milestone.rs").require_gateway_ct_flows(
-        "verify_gateway_packet",
-        "compute_educational_gateway_tag",
-        "expected_pkce_digest",
-    )
+    DrillContract::new("src/milestone.rs")
+        .require_all_fields_private(
+            "VerifiedGatewayRequest",
+            &[
+                "flags",
+                "kid",
+                "issuer",
+                "command_payload",
+                "hybrid_transcript_len",
+            ],
+        )
+        .require_gateway_ct_flows(
+            "verify_gateway_packet",
+            "compute_educational_gateway_tag",
+            "expected_pkce_digest",
+        )
 }
 
 fn assert_contract_self_checks() {
@@ -312,6 +324,13 @@ fn assert_secret_buf_guard_self_checks(lib: &DrillContract, valid_lib: &str) {
 fn assert_gateway_contract_self_checks() {
     let contract = milestone_contract();
     let valid_field_access = r#"
+pub struct VerifiedGatewayRequest<'a> {
+    flags: u8,
+    kid: &'a str,
+    issuer: &'a str,
+    command_payload: &'a [u8],
+    hybrid_transcript_len: usize,
+}
 pub fn verify_gateway_packet() {
     for rec in records {
         if rec.tag == TAG_MAC || TAG_MAC == rec.tag || rec.tag.eq(&TAG_MAC) {
@@ -337,6 +356,13 @@ pub fn verify_gateway_packet() {
     );
 
     let valid_pre_decl = r#"
+pub struct VerifiedGatewayRequest<'a> {
+    flags: u8,
+    kid: &'a str,
+    issuer: &'a str,
+    command_payload: &'a [u8],
+    hybrid_transcript_len: usize,
+}
 pub fn verify_gateway_packet() {
     let tag = rec.tag;
     if tag == TAG_MAC || tag.eq(&TAG_MAC) {
@@ -358,8 +384,17 @@ pub fn verify_gateway_packet() {
 
     contract.assert_self_checks(&[
         (
+            "exposed pub field on VerifiedGatewayRequest",
+            &valid_pre_decl.replace("flags: u8,", "pub flags: u8,"),
+        ),
+        (
+            "exposed pub command_payload on VerifiedGatewayRequest",
+            &valid_pre_decl.replace("command_payload: &'a [u8],", "pub command_payload: &'a [u8],"),
+        ),
+        (
             "short-circuit tag == mac",
             r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 pub fn verify_gateway_packet() {
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
     if tag == mac { return Ok(req); }
@@ -370,6 +405,7 @@ pub fn verify_gateway_packet() {
         (
             "short-circuit policy.expected_pkce_digest == pkce",
             r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 pub fn verify_gateway_packet() {
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
     if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
@@ -380,6 +416,7 @@ pub fn verify_gateway_packet() {
         (
             "decoy ct_eq calls without secret flows",
             r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 pub fn verify_gateway_packet() {
     let _tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
     let _ = ct_eq(&[0u8; 32], &[0u8; 32]);
@@ -390,6 +427,7 @@ pub fn verify_gateway_packet() {
         (
             "helper fn short-circuiting secret tag",
             r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 fn helper(x: &[u8], y: &[u8]) -> bool { x == y }
 pub fn verify_gateway_packet() {
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
@@ -401,6 +439,108 @@ pub fn verify_gateway_packet() {
     ]);
 }
 
+const VERIFIED_GATEWAY_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::milestone::VerifiedGatewayRequest;
+
+pub fn forge_gateway_request() {
+    let _forged = VerifiedGatewayRequest {
+        flags: 0,
+        kid: "forged-kid",
+        issuer: "https://evil.example",
+        command_payload: b"cmd",
+        hybrid_transcript_len: 0,
+    };
+}
+"#;
+
+const SECRET_BUF_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::SecretBuf;
+
+pub fn forge_secret_buf() {
+    let _forged = SecretBuf { 0: [0xAA; 4] };
+}
+"#;
+
+fn crate_privacy_probe_suite() -> DrillSuite {
+    DrillSuite::new("ex_09_crate_privacy", env!("CARGO_MANIFEST_DIR"))
+        .expect_external_compile_fail(
+            "src/milestone.rs",
+            "error[E0451]",
+            "flags",
+            VERIFIED_GATEWAY_PRIVACY_PROBE,
+            "انتهاك تغليف VerifiedGatewayRequest (فشل فحص E0451): يجب أن تبقى جميع حقول VerifiedGatewayRequest خاصة لمنع التزوير الخارجي.",
+        )
+        .expect_external_compile_fail(
+            "src/lib.rs",
+            "error[E0451]",
+            "SecretBuf",
+            SECRET_BUF_PRIVACY_PROBE,
+            "انتهاك تغليف SecretBuf (فشل فحص E0451): يجب أن يبقى الحقل الداخلي في SecretBuf خاصًا لمنع كشف البايتات مباشرة.",
+        )
+}
+
+fn assert_crate_compile_fail_probes() {
+    let suite = crate_privacy_probe_suite();
+    let live_errs = suite.run_crate_probes("ex_09_constant_time", None);
+    assert!(
+        live_errs.is_empty(),
+        "فشلت مسابر الخصوصية الخارجية لحزمة ex_09_constant_time:\n{}",
+        live_errs.join("\n")
+    );
+
+    // فحص ذاتي سلبي: فتح حقول VerifiedGatewayRequest أو SecretBuf بـ `pub` يجب أن يُفشل المسابر.
+    let valid_stub = r#"
+pub struct SecretBuf<const N: usize>([u8; N]);
+impl<const N: usize> SecretBuf<N> {
+    pub fn new(bytes: [u8; N]) -> Self { Self(bytes) }
+}
+pub mod milestone {
+    pub struct VerifiedGatewayRequest<'a> {
+        flags: u8,
+        kid: &'a str,
+        issuer: &'a str,
+        command_payload: &'a [u8],
+        hybrid_transcript_len: usize,
+    }
+}
+"#;
+    assert!(
+        suite
+            .run_crate_probes("ex_09_constant_time", Some(valid_stub))
+            .is_empty(),
+        "self-check: private ex_09 stub must pass E0451 probes"
+    );
+
+    let exposed_gateway = valid_stub
+        .replace("flags: u8,", "pub flags: u8,")
+        .replace("kid: &'a str,", "pub kid: &'a str,")
+        .replace("issuer: &'a str,", "pub issuer: &'a str,")
+        .replace(
+            "command_payload: &'a [u8],",
+            "pub command_payload: &'a [u8],",
+        )
+        .replace(
+            "hybrid_transcript_len: usize,",
+            "pub hybrid_transcript_len: usize,",
+        );
+    assert!(
+        !suite
+            .run_crate_probes("ex_09_constant_time", Some(&exposed_gateway))
+            .is_empty(),
+        "self-check: exposing VerifiedGatewayRequest fields as pub must fail E0451 probe"
+    );
+
+    let exposed_secret = valid_stub.replace("([u8; N])", "(pub [u8; N])");
+    assert!(
+        !suite
+            .run_crate_probes("ex_09_constant_time", Some(&exposed_secret))
+            .is_empty(),
+        "self-check: exposing SecretBuf inner field as pub must fail E0451 probe"
+    );
+}
+
 #[test]
 fn tlv_differential_matches_reference_oracle() {
     assert_fuzz_parse_tlv_matches_reference_oracle();
@@ -409,6 +549,7 @@ fn tlv_differential_matches_reference_oracle() {
 #[test]
 fn anti_shortcut_invariants_hold() {
     assert_contract_self_checks();
+    assert_crate_compile_fail_probes();
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lib_raw = fs::read_to_string(manifest_dir.join("src/lib.rs"))
