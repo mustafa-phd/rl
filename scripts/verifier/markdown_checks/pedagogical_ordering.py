@@ -270,7 +270,7 @@ _L1_1_PREMATURE_CARGO_RE = re.compile(
 
 
 _L1_1_CARGO_CLOSING_HEADING_RE = re.compile(
-    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل|Cargo)", re.I
+    r"^##\s+(?:الخطوة الأخيرة:\s*)?كيف تشغ[ّ]?ل", re.I
 )
 
 
