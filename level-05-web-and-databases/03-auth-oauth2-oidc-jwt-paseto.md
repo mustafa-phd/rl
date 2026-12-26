@@ -387,11 +387,7 @@ fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {
     if granted.is_empty() {
         return Err(401);
     }
-    if granted.contains(&required) {
-        Ok(())
-    } else {
-        Err(403)
-    }
+    granted.contains(&required).then_some(()).ok_or(403)
 }
 
 assert_eq!(check_scope(&[], "orders:write"), Err(401));

@@ -70,9 +70,9 @@ Response => HelloReply { message: "Hello, Nadia!" }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `MyGreeter` سمة `Greeter` المولَّدة ويستخرج `name` عبر `r.into_inner().name`.
-2. يربط `Server::builder().add_service(svc)` الخدمة بالمنفذ `50051` فوق `HTTP/2`.
-3. يتصل `GreeterClient::connect` بالخادم ويمرّر `HelloRequest` فيتلقّى `HelloReply` مقيّدًا بالأنواع.
+1. يطبّق `MyGreeter` سمة `Greeter` المولَّدة، فيستخرج `name` عبر `r.into_inner().name` ويعيد `HelloReply` داخل `Response::new`.
+2. يفتح العميل قناة `HTTP/2` نحو المنفذ `50051` عبر `Endpoint::from_static(...).connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
+3. يرسل `grpc.unary` الطلب `HelloRequest` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد `HelloReply` مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
 
 لكن من أين جاءت هياكل `HelloRequest` و `HelloReply` وسمة `Greeter`؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
 
@@ -289,23 +289,16 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
 use tonic::{body::BoxBody, codegen::http, server::NamedService, transport::{Error, Server}};
 use tower::{limit::ConcurrencyLimitLayer, Service, ServiceBuilder};
-use tower_http::trace::TraceLayer;
-
-async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error>
-where
+async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
     S: NamedService + Clone + Send + 'static
         + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
     S::Future: Send + 'static,
 {
     let layers = ServiceBuilder::new()
-        .layer(TraceLayer::new_for_grpc())
+        .layer(tower_http::trace::TraceLayer::new_for_grpc())
         .layer(ConcurrencyLimitLayer::new(64));
-    Server::builder()
-        .timeout(Duration::from_secs(3))
-        .layer(layers)
-        .add_service(svc)
-        .serve(addr)
-        .await
+    Server::builder().timeout(Duration::from_secs(3))
+        .layer(layers).add_service(svc).serve(addr).await
 }
 ```
 
