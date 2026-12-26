@@ -3,11 +3,10 @@
 mod runner;
 use runner::*;
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, process::Command};
 
 use crate::ast::ParsedSource;
 use crate::contract::{BypassCase, DrillContract};
@@ -15,8 +14,7 @@ use crate::verifier_audit::audit_parsed_verifiers;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// قائمة التحذيرات الشاملة أو الحرجة في Rust 2024 التي يُحظر كتمها بـ `allow`/`expect`
-/// (بما في ذلك عبر `cfg_attr`) في جميع ملفات التدريبات.
+/// قائمة التحذيرات الشاملة أو الحرجة في Rust 2024 التي يُحظر كتمها بـ `allow`/`expect`.
 const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
     "warnings",
     "rust_2024_compatibility",
@@ -24,19 +22,13 @@ const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
     "unsafe_op_in_unsafe_fn",
 ];
 
-/// أعلام `rustc` الموحّدة لتدريبات Rust 2024: تفرض `-F warnings` وتحذيرات أمان Rust 2024 الحرجة
-/// لمنع أي كتم للتحذيرات عبر `#[allow(...)]` أو `#[expect(...)]` حتى لو حُقن عبر `macro_rules!`.
+/// أعلام `rustc` الموحّدة لتدريبات Rust 2024 (`-F warnings` وتحذيرات أمان Rust 2024).
 const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
-    "--edition",
-    "2024",
-    "-F",
-    "warnings",
-    "-F",
-    "forbidden_lint_groups",
-    "-F",
-    "unsafe_op_in_unsafe_fn",
-    "-F",
-    "rust_2024_compatibility",
+    "--edition=2024",
+    "-Fwarnings",
+    "-Fforbidden_lint_groups",
+    "-Funsafe_op_in_unsafe_fn",
+    "-Frust_2024_compatibility",
 ];
 
 pub(crate) fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result<(), String> {
@@ -51,9 +43,9 @@ pub(crate) fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result
 }
 
 pub(crate) fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<(), String> {
-    if let Some(directive) = parsed.forbidden_file_inclusion_directive() {
+    if let Some(d) = parsed.forbidden_file_inclusion_directive() {
         return Err(format!(
-            "انتهاك حارس تضمين الملفات: يُمنع استخدام `{directive}` داخل ملفات التدريب لمنع تهريب شيفرة خارجية خارج نطاق الفحص البنيوي."
+            "انتهاك حارس تضمين الملفات: يُمنع استخدام `{d}` داخل ملفات التدريب لمنع تهريب شيفرة خارجية خارج نطاق الفحص البنيوي."
         ));
     }
     Ok(())
@@ -64,12 +56,14 @@ fn check_verifier_sealing_audit(parsed: &ParsedSource) -> Result<(), String> {
     if findings.is_empty() {
         return Ok(());
     }
-    let summary = findings
+    let s: Vec<_> = findings
         .iter()
         .map(|f| format!("- [{}] {}", f.item_name, f.detail))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Err(format!("انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{summary}"))
+        .collect();
+    Err(format!(
+        "انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{}",
+        s.join("\n")
+    ))
 }
 
 /// حارس RAII ينشئ مجلدًا مؤقتًا ويحذفه حتميًا عند الخروج حتى في حالة الذعر (`panic!`).
@@ -85,7 +79,7 @@ impl TempDirGuard {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path =
-            std::env::temp_dir().join(format!("{prefix}_{}_{}_{}", std::process::id(), nanos, seq));
+            std::env::temp_dir().join(format!("{prefix}_{}_{nanos}_{seq}", std::process::id()));
         fs::create_dir_all(&path).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
         Self { path }
     }
@@ -107,30 +101,23 @@ type SourceGuardFn = Box<dyn Fn(&str, &str) -> Result<(), String>>;
 
 /// نمط تشغيل تدريب واحد داخل `DrillSuite`.
 pub enum DrillKind {
-    /// ترجمة الملف كمكتبة (`--crate-type lib` مع خيار `-F unsafe_code`) ثم ترجمة وتشغيل سائق خارجي مرتبط بـ `--extern`.
+    /// ترجمة الملف كمكتبة مع سائق اختبار خارجي مرتبط بـ `--extern`.
     LibWithDriver {
-        /// اسم المكتبة الممرّر إلى `--crate-name` و`--extern`.
         crate_name: &'static str,
-        /// تفعيل `-F unsafe_code` أثناء ترجمة مكتبة التدريب.
         forbid_unsafe: bool,
-        /// الشيفرة المصدرية لسائق الاختبار الخارجي الذي يتحقق من عقود الأنواع والسلوك.
         driver_src: &'static str,
     },
-    /// دالة تحقق مخصصة تستلم `(drills_dir, out_dir)` (مثل اختبارات الكناري ثنائية المرور `E0004`).
+    /// دالة تحقق مخصصة تستلم `(drills_dir, out_dir)`.
     Custom(CustomDrillFn),
 }
 
 /// توصيف تدريب واحد داخل مجموعة التدريبات.
 pub struct DrillSpec {
-    /// اسم الملف داخل مجلد `drills/`.
     pub file_name: &'static str,
-    /// نمط ترجمة وتشغيل التدريب.
     pub kind: DrillKind,
 }
 
-/// حارس مصدري خفيف (بلا إعادة تحليل `syn`) للمجموعات التي سجّلت عقودها عبر [`DrillContract`]
-/// داخل [`DrillSuite`]: يتحقق من عدم فراغ الملف المصدري ويترك التحقق البنيوي لمرور
-/// `ParsedSource` الوحيد داخل `DrillSuite`.
+/// حارس مصدري خفيف للمجموعات المسجّلة بعقود [`DrillContract`] (بلا إعادة تحليل `syn`).
 pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<(), String> {
     if raw_src.trim().is_empty() {
         return Err(format!(
@@ -140,15 +127,11 @@ pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<()
     Ok(())
 }
 
-/// إثبات سلبي بـ `rustc` (`compile_fail`, `E0277`) يؤكّد أن نوعًا محدّدًا لا يطبّق سمةً محظورة
-/// (مثل `Copy` أو `Clone` أو `Debug`) بغضّ النظر عن الأسماء المستعارة أو توسعة الماكرو.
-struct NegativeTraitProof {
-    file_name: &'static str,
-    type_path: &'static str,
-    trait_path: &'static str,
-}
+/// إثبات سلبي (`compile_fail`, `E0277`) يؤكّد عدم تطبيق سمة محظورة على نوع محدّد.
+struct NegativeTraitProof(&'static str, &'static str, &'static str);
 
 /// مشغّل موحّد لتدريبات `drills/` على إصدار Rust 2024 مع `-F warnings` وتنظيف RAII للملفات المؤقتة.
+#[derive(Default)]
 pub struct DrillSuite {
     crate_label: String,
     drills_dir: PathBuf,
@@ -166,17 +149,11 @@ impl DrillSuite {
         Self {
             crate_label: crate_label.into(),
             drills_dir: manifest_dir.as_ref().join("drills"),
-            specs: Vec::new(),
-            contracts: Vec::new(),
-            source_guard: None,
-            allow_cfg_not_test: false,
-            negative_trait_proofs: Vec::new(),
-            external_compile_fail_probes: Vec::new(),
+            ..Self::default()
         }
     }
 
-    /// يسمح بتحليل تدريبات سائق الاختبار (`--cfg test`) التي تتضمن `#[cfg(not(test))]`
-    /// عبر [`ParsedSource::parse_for_test_harness_drill`].
+    /// يسمح بتحليل تدريبات سائق الاختبار (`--cfg test`) التي تتضمن `#[cfg(not(test))]`.
     pub fn allow_cfg_not_test_drills(mut self) -> Self {
         self.allow_cfg_not_test = true;
         self
@@ -196,47 +173,33 @@ impl DrillSuite {
         forbid_unsafe: bool,
         driver_src: &'static str,
     ) -> Self {
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::LibWithDriver {
-                crate_name,
-                forbid_unsafe,
-                driver_src,
-            },
-        });
+        let kind = DrillKind::LibWithDriver {
+            crate_name,
+            forbid_unsafe,
+            driver_src,
+        };
+        self.specs.push(DrillSpec { file_name, kind });
         self
     }
 
     /// يضيف تدريب مكتبة مع سائق اختبار خارجي وعقد [`DrillContract`] تصريحي بمرور تحليل واحد.
     pub fn add_lib_with_driver_contract(
-        mut self,
+        self,
         contract: DrillContract,
         crate_name: &'static str,
         forbid_unsafe: bool,
         driver_src: &'static str,
     ) -> Self {
-        let file_name = contract.file_label();
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::LibWithDriver {
-                crate_name,
-                forbid_unsafe,
-                driver_src,
-            },
-        });
-        self.contracts.push(contract);
-        self
+        let f = contract.file_label();
+        self.add_lib_with_driver(f, crate_name, forbid_unsafe, driver_src)
+            .with_contract(contract)
     }
 
     /// يضيف تدريبًا بدالة تحقق مخصصة مع عقده التصريحي [`DrillContract`] بمرور تحليل واحد.
     pub fn add_custom_contract(mut self, contract: DrillContract, check: CustomDrillFn) -> Self {
-        let file_name = contract.file_label();
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::Custom(check),
-        });
-        self.contracts.push(contract);
-        self
+        let (file_name, kind) = (contract.file_label(), DrillKind::Custom(check));
+        self.specs.push(DrillSpec { file_name, kind });
+        self.with_contract(contract)
     }
 
     /// يرفق عقد [`DrillContract`] بتدريب مُضاف مسبقًا يطابق اسمه `contract.file_label()`.
@@ -246,32 +209,27 @@ impl DrillSuite {
     }
 
     /// يضيف حارس ثوابت مصدري يُنفَّذ قبل ترجمة كل تدريب `(file_name, raw_src)`.
-    pub fn with_source_guard<F>(mut self, guard: F) -> Self
-    where
-        F: Fn(&str, &str) -> Result<(), String> + 'static,
-    {
+    pub fn with_source_guard<F: Fn(&str, &str) -> Result<(), String> + 'static>(
+        mut self,
+        guard: F,
+    ) -> Self {
         self.source_guard = Some(Box::new(guard));
         self
     }
 
-    /// يضيف إثباتًا سلبيًا (`compile_fail` بـ `E0277`) عبر `rustc` يؤكّد أن `type_path`
-    /// داخل `file_name` لا يطبّق السمة `trait_path` (مثل `"Copy"` أو `"Clone"` أو `"Debug"`).
+    /// يضيف إثباتًا سلبيًا (`compile_fail` بـ `E0277`) يؤكّد أن `type_path` لا يطبّق `trait_path`.
     pub fn forbid_trait_compile_fail(
         mut self,
         file_name: &'static str,
         type_path: &'static str,
         trait_path: &'static str,
     ) -> Self {
-        self.negative_trait_proofs.push(NegativeTraitProof {
-            file_name,
-            type_path,
-            trait_path,
-        });
+        self.negative_trait_proofs
+            .push(NegativeTraitProof(file_name, type_path, trait_path));
         self
     }
 
-    /// يضيف مسبار فشل ترجمة خارجي (`rustc` مرتبط بـ `--extern`) يتوقّع رمز خطأ محددًا
-    /// (مثل `E0004` لـ `#[non_exhaustive]` أو `E0451` لخصوصية الحقول) ضد مكتبة التدريب.
+    /// يضيف مسبار فشل ترجمة خارجي (`rustc --extern`) يتوقّع رمز خطأ محددًا ضد مكتبة التدريب.
     pub fn expect_external_compile_fail(
         mut self,
         file_name: &'static str,
@@ -296,75 +254,47 @@ impl DrillSuite {
         let temp = TempDirGuard::new(&format!("{}_drills", self.crate_label));
         let out_dir = temp.path();
         let mut failures = Vec::new();
-
         for spec in &self.specs {
-            let file_name = spec.file_name;
-            let src_path = self.drills_dir.join(file_name);
-
-            let raw_src = match fs::read_to_string(&src_path) {
-                Ok(s) => s,
-                Err(err) => {
-                    failures.push(format!(
-                        "[{file_name}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته: {err}"
-                    ));
-                    continue;
-                }
+            let f = spec.file_name;
+            let src_path = self.drills_dir.join(f);
+            let Ok(raw) = fs::read_to_string(&src_path) else {
+                failures.push(format!("[{f}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته."));
+                continue;
             };
-
-            let parse_res = if self.allow_cfg_not_test {
-                ParsedSource::parse_for_test_harness_drill(&raw_src)
+            let parsed = if self.allow_cfg_not_test {
+                ParsedSource::parse_for_test_harness_drill(&raw)
             } else {
-                ParsedSource::parse(&raw_src)
+                ParsedSource::parse(&raw)
             };
-
-            let matching_contracts: Vec<&DrillContract> = self
-                .contracts
-                .iter()
-                .filter(|c| c.file_label() == file_name)
-                .collect();
-
-            match parse_res {
-                Ok(parsed) => {
-                    if let Err(msg) = check_forbidden_lint_suppressions(&parsed) {
-                        failures.push(format!("[{file_name}] {msg}"));
-                        continue;
-                    }
-
-                    if let Err(msg) = check_forbidden_drill_directives(&parsed) {
-                        failures.push(format!("[{file_name}] {msg}"));
-                        continue;
-                    }
-
-                    if let Err(msg) = check_verifier_sealing_audit(&parsed) {
-                        failures.push(format!("[{file_name}] {msg}"));
-                        continue;
-                    }
-
-                    let mut contract_failed = false;
-                    for contract in matching_contracts {
-                        if let Err(msg) = contract.verify_parsed(&raw_src, &parsed) {
-                            failures.push(format!("[{file_name}] {msg}"));
-                            contract_failed = true;
-                            break;
-                        }
-                    }
-                    if contract_failed {
-                        continue;
-                    }
-                }
-                Err(parse_err) => {
-                    failures.push(format!("[{file_name}] {parse_err}"));
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    failures.push(format!("[{f}] {e}"));
                     continue;
                 }
-            }
-
-            if let Some(guard) = &self.source_guard
-                && let Err(msg) = guard(file_name, &raw_src)
+            };
+            if let Err(msg) = check_forbidden_lint_suppressions(&parsed)
+                .and_then(|()| check_forbidden_drill_directives(&parsed))
+                .and_then(|()| check_verifier_sealing_audit(&parsed))
             {
-                failures.push(format!("[{file_name}] {msg}"));
+                failures.push(format!("[{f}] {msg}"));
                 continue;
             }
-
+            if let Some(msg) = self
+                .contracts
+                .iter()
+                .filter(|c| c.file_label() == f)
+                .find_map(|c| c.verify_parsed(&raw, &parsed).err())
+            {
+                failures.push(format!("[{f}] {msg}"));
+                continue;
+            }
+            if let Some(g) = &self.source_guard
+                && let Err(msg) = g(f, &raw)
+            {
+                failures.push(format!("[{f}] {msg}"));
+                continue;
+            }
             let res = match &spec.kind {
                 DrillKind::LibWithDriver {
                     crate_name,
@@ -379,151 +309,119 @@ impl DrillSuite {
                 ),
                 DrillKind::Custom(check) => check(&self.drills_dir, out_dir),
             };
-
             if let Err(msg) = res {
-                failures.push(format!("[{file_name}] {msg}"));
+                failures.push(format!("[{f}] {msg}"));
                 continue;
             }
-
-            for (idx, proof) in self
+            let stem = f.trim_end_matches(".rs");
+            for (i, p) in self
                 .negative_trait_proofs
                 .iter()
-                .filter(|p| p.file_name == file_name)
+                .filter(|p| p.0 == f)
                 .enumerate()
             {
-                let probe_name = format!("{}_neg_trait_{idx}", file_name.trim_end_matches(".rs"));
-                if let Err(msg) = Self::verify_negative_trait_proof(
-                    out_dir,
-                    &probe_name,
-                    &raw_src,
-                    proof.type_path,
-                    proof.trait_path,
-                ) {
-                    failures.push(format!("[{file_name}] {msg}"));
+                let name = format!("{stem}_neg_trait_{i}");
+                if let Err(m) = Self::verify_negative_trait_proof(out_dir, &name, &raw, p.1, p.2) {
+                    failures.push(format!("[{f}] {m}"));
                 }
             }
             if let DrillKind::LibWithDriver { crate_name, .. } = &spec.kind {
-                for (idx, probe) in self
+                for (i, p) in self
                     .external_compile_fail_probes
                     .iter()
-                    .filter(|p| p.file_name == file_name)
+                    .filter(|p| p.file_name == f)
                     .enumerate()
                 {
-                    let probe_name =
-                        format!("{}_ext_probe_{idx}", file_name.trim_end_matches(".rs"));
-                    if let Err(msg) =
-                        run_external_compile_fail_probe(out_dir, crate_name, &probe_name, probe)
-                    {
-                        failures.push(format!("[{file_name}] {msg}"));
+                    let name = format!("{stem}_ext_probe_{i}");
+                    if let Err(m) = run_external_compile_fail_probe(out_dir, crate_name, &name, p) {
+                        failures.push(format!("[{f}] {m}"));
                     }
                 }
             }
         }
-
         failures
     }
 
-    fn assert_single_contract_bypass(&self, file_name: &str, desc: &str, mutated_src: &str) {
-        let matching: Vec<&DrillContract> = self
-            .contracts
-            .iter()
-            .filter(|c| c.file_label() == file_name)
-            .collect();
+    fn assert_single_contract_bypass(&self, f: &str, desc: &str, src: &str) {
+        let mut any = false;
+        let mut rejected = false;
+        for c in self.contracts.iter().filter(|c| c.file_label() == f) {
+            any = true;
+            rejected |= if self.allow_cfg_not_test {
+                c.verify_for_test_harness(src).is_err()
+            } else {
+                c.verify(src).is_err()
+            };
+        }
         assert!(
-            !matching.is_empty(),
-            "فشل الفحص الذاتي لمجموعة `{}`: لا يوجد عقد `DrillContract` مسجّل للملف `{file_name}` عند فحص ({desc}).",
+            any,
+            "فشل الفحص الذاتي لمجموعة `{}`: لا يوجد عقد `DrillContract` مسجّل للملف `{f}` عند فحص ({desc}).",
             self.crate_label
         );
-
-        let rejected = matching.iter().any(|contract| {
-            if self.allow_cfg_not_test {
-                contract.verify_for_test_harness(mutated_src).is_err()
-            } else {
-                contract.verify(mutated_src).is_err()
-            }
-        });
         assert!(
             rejected,
-            "فشل الفحص الذاتي للعقد `{file_name}` في مجموعة `{}`: كان يجب رفض محاولة التحايل ({desc}).",
+            "فشل الفحص الذاتي للعقد `{f}` في مجموعة `{}`: كان يجب رفض محاولة التحايل ({desc}).",
             self.crate_label
         );
     }
 
-    /// ينفّذ الفحوص الذاتية الموحّدة لجميع عقود [`DrillContract`] المسجّلة داخل المجموعة:
-    /// يتحقق تلقائيًا من مصفوفة التحايلات القياسية (`assert_baseline_bypasses`) لكل عقد مسجّل،
-    /// ثم يتحقق من جميع طفرات التحايل الخاصة بالمختبر `(file_name, description, mutated_src)`.
+    /// ينفّذ الفحوص الذاتية الموحّدة لجميع عقود [`DrillContract`] المسجّلة داخل المجموعة.
     pub fn assert_contract_self_checks(&self, extra_bypasses: &[(&str, &str, &str)]) {
         assert!(
             !self.contracts.is_empty(),
             "فشل الفحص الذاتي لمجموعة `{}`: لم يُسجَّل أي عقد `DrillContract` داخل `DrillSuite`.",
             self.crate_label
         );
-
-        for contract in &self.contracts {
-            contract.assert_baseline_bypasses_with_policy(self.allow_cfg_not_test);
+        for c in &self.contracts {
+            c.assert_baseline_bypasses_with_policy(self.allow_cfg_not_test);
         }
-
-        for &(file_name, desc, mutated_src) in extra_bypasses {
-            self.assert_single_contract_bypass(file_name, desc, mutated_src);
+        for &(f, desc, src) in extra_bypasses {
+            self.assert_single_contract_bypass(f, desc, src);
         }
     }
 
-    /// يتحقق من رفض جميع حالات التحايل المولَّدة عبر [`BypassCase`] / [`crate::BypassMutator`]
-    /// مقابل عقود [`DrillContract`] المسجّلة في المجموعة.
+    /// يتحقق من رفض جميع حالات التحايل المولَّدة عبر [`BypassCase`] / [`crate::BypassMutator`].
     pub fn assert_contract_bypasses(&self, cases: &[BypassCase]) {
-        for case in cases {
-            self.assert_single_contract_bypass(
-                case.file_name,
-                &case.description,
-                &case.mutated_src,
-            );
+        for c in cases {
+            self.assert_single_contract_bypass(c.file_name, &c.description, &c.mutated_src);
         }
     }
 
     /// ينفّذ جميع التدريبات ويذعر برسالة عربية واضحة إذا بقي أي تدريب غير مُصلَح.
     pub fn run(&self) {
-        let failures = self.run_collecting_errors();
+        let f = self.run_collecting_errors();
         assert!(
-            failures.is_empty(),
+            f.is_empty(),
             "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
-            failures.join("\n---\n")
+            f.join("\n---\n")
         );
     }
 
-    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `DRILL_RUSTC_LINT_FLAGS` (`--edition 2024 -F warnings`) وتشغيله.
+    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `DRILL_RUSTC_LINT_FLAGS` وتشغيله.
     pub fn compile_and_run_driver(
         out_dir: &Path,
         driver_name: &str,
         driver_source: &str,
         extra_args: &[&str],
     ) -> Result<(), String> {
-        let driver_path = out_dir.join(format!("{driver_name}.rs"));
-        let bin_path = out_dir.join(driver_name);
-        fs::write(&driver_path, driver_source)
-            .map_err(|err| format!("فشل كتابة حارس الترجمة المؤقت: {err}"))?;
-
-        let compile = Command::new("rustc")
-            .args(DRILL_RUSTC_LINT_FLAGS)
-            .args(extra_args)
-            .arg(&driver_path)
-            .arg("-o")
-            .arg(&bin_path)
-            .output()
-            .map_err(|err| format!("فشل تشغيل rustc: {err}"))?;
-
-        if !compile.status.success() {
-            let stderr = String::from_utf8_lossy(&compile.stderr);
-            return Err(format!("فشل الترجمة:\n{stderr}"));
+        let mut flags = DRILL_RUSTC_LINT_FLAGS.to_vec();
+        flags.extend_from_slice(extra_args);
+        let c = invoke_rustc(out_dir, driver_name, driver_source, &flags)?;
+        if !c.status.success() {
+            return Err(format!(
+                "فشل الترجمة:\n{}",
+                String::from_utf8_lossy(&c.stderr)
+            ));
         }
-
-        let run = Command::new(&bin_path)
+        let r = Command::new(out_dir.join(driver_name))
             .output()
-            .map_err(|err| format!("فشل تشغيل الملف الثنائي: {err}"))?;
-        if !run.status.success() {
-            let stderr = String::from_utf8_lossy(&run.stderr);
-            return Err(format!("فشل التشغيل:\n{stderr}"));
+            .map_err(|e| format!("فشل تشغيل الملف الثنائي: {e}"))?;
+        if !r.status.success() {
+            return Err(format!(
+                "فشل التشغيل:\n{}",
+                String::from_utf8_lossy(&r.stderr)
+            ));
         }
-
         Ok(())
     }
 
@@ -537,37 +435,22 @@ impl DrillSuite {
         expected_symbol: &str,
         unexpected_success_msg: &str,
     ) -> Result<(), String> {
-        let driver_path = out_dir.join(format!("{driver_name}.rs"));
-        let bin_path = out_dir.join(driver_name);
-        fs::write(&driver_path, driver_source)
-            .map_err(|err| format!("فشل كتابة اختبار الكناري: {err}"))?;
-
-        let compile = Command::new("rustc")
-            .args(["--edition", "2024", "-D", "warnings"])
-            .args(extra_args)
-            .arg(&driver_path)
-            .arg("-o")
-            .arg(&bin_path)
-            .output()
-            .map_err(|err| format!("فشل تشغيل rustc لاختبار الكناري: {err}"))?;
-
-        if compile.status.success() {
+        let mut flags = vec!["--edition=2024", "-Dwarnings"];
+        flags.extend_from_slice(extra_args);
+        let c = invoke_rustc(out_dir, driver_name, driver_source, &flags)?;
+        if c.status.success() {
             return Err(unexpected_success_msg.to_string());
         }
-
-        let stderr = String::from_utf8_lossy(&compile.stderr);
+        let stderr = String::from_utf8_lossy(&c.stderr);
         if !stderr.contains(expected_error_code) || !stderr.contains(expected_symbol) {
             return Err(format!(
                 "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `{expected_error_code}` على `{expected_symbol}`):\n{stderr}"
             ));
         }
-
         Ok(())
     }
 
-    /// إثبات سلبي على مستوى المترجم (`compile_fail` بـ `E0277`) يتحقق من أن النوع `type_path`
-    /// داخل الشيفرة المصدرية `raw_src` لا يطبّق السمة `trait_path` بأي وسيلة (سواءً اشتقاقًا مباشرًا
-    /// أو باسم مستعار `use ... as Alias` أو عبر `macro_rules!`).
+    /// إثبات سلبي (`compile_fail` بـ `E0277`) يؤكّد أن `type_path` لا يطبّق `trait_path`.
     pub fn verify_negative_trait_proof(
         out_dir: &Path,
         probe_name: &str,
@@ -577,4 +460,133 @@ impl DrillSuite {
     ) -> Result<(), String> {
         verify_negative_trait_proof_impl(out_dir, probe_name, raw_src, type_path, trait_path)
     }
+
+    /// يشغّل مسابر `expect_external_compile_fail` و`forbid_trait_compile_fail` ضد حزمة مكتبة مترجمة.
+    pub fn run_crate_probes(&self, crate_name: &str, source_override: Option<&str>) -> Vec<String> {
+        let temp = TempDirGuard::new(&format!("{}_crate_probes", self.crate_label));
+        let (rlib, dep_dirs) = match source_override {
+            Some(raw) => {
+                let (name, cn) = (
+                    format!("lib{crate_name}.rlib"),
+                    format!("--crate-name={crate_name}"),
+                );
+                match invoke_rustc(
+                    temp.path(),
+                    &name,
+                    raw,
+                    &["--edition=2024", "--crate-type=lib", &cn],
+                ) {
+                    Ok(o) if o.status.success() => {
+                        (temp.path().join(name), vec![temp.path().to_path_buf()])
+                    }
+                    Ok(o) => {
+                        return vec![format!(
+                            "فشل ترجمة الحزمة المؤقتة:\n{}",
+                            String::from_utf8_lossy(&o.stderr)
+                        )];
+                    }
+                    Err(e) => return vec![e],
+                }
+            }
+            None => match locate_crate_rlib(crate_name) {
+                Ok(pair) => pair,
+                Err(e) => return vec![e],
+            },
+        };
+        let mut owned: Vec<String> = dep_dirs
+            .iter()
+            .map(|d| format!("-Ldependency={}", d.display()))
+            .collect();
+        owned.push(format!("--extern={crate_name}={}", rlib.display()));
+        let mut args = vec!["--crate-type=lib", "--emit=metadata"];
+        args.extend(owned.iter().map(String::as_str));
+        let (mut errs, mut idx) = (Vec::new(), 0usize);
+        let mut run = |f, src: &str, code, sym, msg: &str| {
+            let k = format!("p_{idx}");
+            idx += 1;
+            if let Err(e) = Self::compile_expect_error(temp.path(), &k, src, &args, code, sym, msg)
+            {
+                errs.push(format!("[{f}] {e}"));
+            }
+        };
+        for p in &self.external_compile_fail_probes {
+            run(
+                p.file_name,
+                p.probe_src,
+                p.expected_error_code,
+                p.expected_symbol,
+                p.unexpected_success_msg,
+            );
+        }
+        for p in &self.negative_trait_proofs {
+            let tr = match p.2 {
+                "Copy" => "::core::marker::Copy",
+                "Clone" => "::core::clone::Clone",
+                "Debug" => "::core::fmt::Debug",
+                "Unpin" => "::core::marker::Unpin",
+                o => o,
+            };
+            let src = format!(
+                "extern crate {crate_name};\n#[allow(dead_code)]\nfn __p() {{ fn __r<T: {tr} + ?Sized>() {{}} __r::<{crate_name}::{}>(); }}\n",
+                p.1
+            );
+            let msg = format!("انتهاك إثبات المترجم (`E0277`): `{}` يطبّق `{}`.", p.1, p.2);
+            run(p.0, &src, "error[E0277]", p.2, &msg);
+        }
+        errs
+    }
+}
+
+fn invoke_rustc(
+    dir: &Path,
+    name: &str,
+    src: &str,
+    flags: &[&str],
+) -> Result<std::process::Output, String> {
+    let src_path = dir.join(format!("{name}.rs"));
+    fs::write(&src_path, src).map_err(|e| format!("فشل كتابة الملف المؤقت: {e}"))?;
+    Command::new("rustc")
+        .args(flags)
+        .args([
+            src_path.as_os_str(),
+            "-o".as_ref(),
+            dir.join(name).as_os_str(),
+        ])
+        .output()
+        .map_err(|e| format!("فشل تشغيل rustc: {e}"))
+}
+
+fn locate_crate_rlib(crate_name: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("تعذّر تحديد مسار الاختبار: {e}"))?;
+    let rd = |p: &Path| {
+        fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+    };
+    let dirs: Vec<PathBuf> = if let Some(b) = exe
+        .ancestors()
+        .find(|a| a.file_name() == Some("build".as_ref()))
+    {
+        rd(b)
+            .flat_map(|p| rd(&p))
+            .map(|h| h.join("out"))
+            .filter(|o| o.is_dir())
+            .collect()
+    } else {
+        exe.parent().map(Path::to_path_buf).into_iter().collect()
+    };
+    let (exact, prefix) = (format!("lib{crate_name}.rlib"), format!("lib{crate_name}-"));
+    let best = dirs
+        .iter()
+        .flat_map(|d| rd(d))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n == exact || (n.starts_with(&prefix) && n.ends_with(".rlib")))
+        })
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .ok_or_else(|| format!("لم يُعثر على lib{crate_name}*.rlib داخل مخرجات Cargo"))?;
+    Ok((best, dirs))
 }

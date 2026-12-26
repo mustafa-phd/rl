@@ -336,11 +336,15 @@ def _normalize_rust_attr(raw_attr: str) -> str:
 
 _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-02-typestate", 3, 0),
+    ("ex-03-errors-and-macros", 4, 0),
+    ("ex-04-atomics", 4, 2),
     ("ex-05-web-db", 4, 2),
     ("ex-06-web-security", 8, 0),
-    ("ex-09-constant-time", 0, 4),
+    ("ex-07-unsafe-ffi", 2, 4),
+    ("ex-09-constant-time", 2, 4),
     ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
+    ("ex-12-invariants", 9, 2),
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")
@@ -351,8 +355,7 @@ def verify_exercise_compile_fail_probe_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ensure `ex-02-typestate`, `ex-05-web-db`, `ex-06-web-security`, `ex-09-constant-time`,
-    `ex-10-nostd-mmio`, and `ex-11-hardening` retain their negative `rustc` compile-fail probes in `tests/`."""
+    """Ensure all 10 guarded exercise crates retain their negative `rustc` compile-fail probes in `tests/`."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
