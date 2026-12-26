@@ -338,6 +338,7 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-02-typestate", 3, 0),
     ("ex-05-web-db", 4, 2),
     ("ex-06-web-security", 8, 0),
+    ("ex-09-constant-time", 0, 4),
     ("ex-11-hardening", 4, 2),
 )
 

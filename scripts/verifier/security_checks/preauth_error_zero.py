@@ -179,12 +179,26 @@ def verify_policy_struct_encapsulation_guardrails(
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject `pub` fields on security `*Policy` and `*Limits` structs in security/primitive crates.
+    """Reject `pub` fields on security `*Policy` and `*Limits` structs in security/primitive crates,
+    and enforce `ex-guard-audit`'s `primitive_policy_enums` AST rules.
 
     Ignores `#[cfg(test)]` structs and non-policy data structs (e.g. `JwtTemporalClaims`, `GraphQlStats`).
     """
     if not rel_posix.startswith(_SECURITY_POLICY_STRUCT_CRATE_PREFIXES):
         return
+    for finding in audit_ast_checks_via_audit(
+        filtered_raw, ["primitive_policy_enums"], skip_cfg_test=True
+    ):
+        item_name = str(finding.get("item_name", ""))
+        # `HttpsIssuer` in `authority-primitives` is a parsed public URL value object, not a signing issuer.
+        if item_name == "HttpsIssuer":
+            continue
+        detail = str(finding.get("detail", ""))
+        line_no = int(finding.get("line", 0) or 1)
+        if detail:
+            errors.append(
+                f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: {detail}"
+            )
     if "struct" not in filtered_raw or "pub" not in filtered_raw:
         return
     sym_idx = symbol_index_via_audit(filtered_raw)

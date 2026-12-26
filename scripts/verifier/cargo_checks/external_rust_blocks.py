@@ -116,6 +116,7 @@ def verify_external_rust_blocks(
     base_env = dict(os.environ)
     base_env.setdefault("CARGO_PKG_VERSION", "0.1.0")
     base_env.setdefault("CARGO_PKG_NAME", "snippet")
+    base_env["CARGO_TARGET_DIR"] = str((tmp_dir / "cargo-target").resolve())
     if (harness_dir / ".sqlx").is_dir():
         base_env.setdefault("SQLX_OFFLINE", "true")
         base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))

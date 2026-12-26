@@ -479,12 +479,19 @@ def _strip_rust_file_exemptions(
 
 _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
     {
+        "ActionTicket",
         "AuthSession",
+        "CsrfTokenManager",
+        "OAuthMixUpGuard",
         "PinnedWebhookTarget",
+        "RememberMeStore",
         "ScopedToken",
+        "ShippedOrder",
         "SplitJwtParts",
         "StoredPasskey",
         "TenantScoped",
+        "TotpReplayGuard",
+        "WebhookVerifier",
     }
 )
 

@@ -37,6 +37,10 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
                 f"`pub const {const_name}: usize = {const_val};` in `xdp.rs`"
             )
     if "#[cfg(test)]" not in xdp_masked:
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing `#[cfg(test)]` "
+            "unit-test module in `xdp.rs`"
+        )
         return
     if not re.search(r"ARP_MIN_HLEN\s*-\s*1", xdp_masked):
         errors.append(
@@ -311,7 +315,12 @@ def verify_ex10_nostd_mmio_parity(
                 "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` "
                 "must define the `ControlChar` variant"
             )
-        if "#[cfg(test)]" in sb_masked and "PathError::ControlChar" not in sb_masked:
+        if "#[cfg(test)]" not in sb_masked:
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
+                "`#[cfg(test)]` unit-test module in `sandbox.rs`"
+            )
+        elif "PathError::ControlChar" not in sb_masked:
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
                 "`PathError::ControlChar` test coverage in `sandbox.rs`"

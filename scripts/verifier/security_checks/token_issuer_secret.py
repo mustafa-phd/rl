@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Set
 from verifier.core import (
     _find_matching_paren_end, classify_block,
     collect_markdown_files, extract_fenced_blocks,
@@ -109,6 +109,18 @@ def verify_ttl_store_consumer_hygiene(
                 masked = lex_rust2024_via_audit(raw).masked_code
                 cfg_test_spans = list(get_cfg_test_spans_via_audit(raw))
 
+                reported_ast_lines: Set[int] = set()
+                for finding in audit_ast_checks_via_audit(
+                    raw, ["ttl_store_hygiene"], skip_cfg_test=True
+                ):
+                    line_no = int(finding.get("line", 0) or 1)
+                    detail = str(finding.get("detail", ""))
+                    if detail:
+                        reported_ast_lines.add(line_no)
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: {detail}"
+                        )
+
                 def _in_cfg_test(pos: int) -> bool:
                     return any(start <= pos < end for start, end in cfg_test_spans)
 
@@ -123,6 +135,8 @@ def verify_ttl_store_consumer_hygiene(
                     chain = _TTL_STORE_PANIC_CHAIN_RE.match(masked[close_end:])
                     if chain:
                         line_no = raw.count("\n", 0, pos) + 1
+                        if line_no in reported_ast_lines:
+                            continue
                         errors.append(
                             f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
                             f"non-test code calls `.{chain.group(1)}(...)` on "
@@ -146,6 +160,8 @@ def verify_ttl_store_consumer_hygiene(
                     type_name = match.group(1)
                     if type_name not in manual_drop_types:
                         line_no = raw.count("\n", 0, pos) + 1
+                        if line_no in reported_ast_lines:
+                            continue
                         errors.append(
                             f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
                             f"empty manual `impl ZeroizeOnDrop for {type_name} {{}}` without "
@@ -185,6 +201,8 @@ def verify_ttl_store_consumer_hygiene(
                     for param_match in _HASHED_KEY_INTO_STRING_PARAM_RE.finditer(params_text):
                         param_pos = i + 1 + param_match.start()
                         line_no = raw.count("\n", 0, param_pos) + 1
+                        if line_no in reported_ast_lines:
+                            continue
                         errors.append(
                             f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
                             f"public function `{fn_name}` takes hashed key parameter "

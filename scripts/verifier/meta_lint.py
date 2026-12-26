@@ -400,13 +400,102 @@ def _check_python_ast_size_limits(
                 )
 
 
+_EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset(
+    {"lex", "exercise_inspect", "symbol_index"}
+)
+
+
+def _extract_str_sequence_constants(node: ast.AST) -> List[str]:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        out: List[str] = []
+        for elt in node.elts:
+            val = _extract_constant_str(elt)
+            if val is not None:
+                out.append(val)
+        return out
+    return []
+
+
+def _check_ex_guard_consumer_parity(
+    parsed_trees: Dict[pathlib.Path, ast.Module],
+    verifier_py_files: List[pathlib.Path],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every AST audit check computed by `ex-guard-audit` in `crate_id_for.py`
+    has at least one active consumer in `scripts/verifier/**`."""
+    crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
+    declared_checks: Set[str] = set()
+    for py_file in verifier_py_files:
+        if py_file.relative_to(repo_root).as_posix() != crate_id_rel:
+            continue
+        tree = parsed_trees.get(py_file)
+        if tree is None:
+            continue
+        for stmt in tree.body:
+            target_name: Optional[str] = None
+            value_node: Optional[ast.AST] = None
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                target_name = stmt.targets[0].id
+                value_node = stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                target_name = stmt.target.id
+                value_node = stmt.value
+            if target_name in ("_RS_BATCH_CHECKS", "_SNIPPET_SECURITY_CHECKS") and value_node is not None:
+                for chk in _extract_str_sequence_constants(value_node):
+                    if chk not in _EX_GUARD_STRUCTURAL_CHECKS:
+                        declared_checks.add(chk)
+    if not declared_checks:
+        return
+
+    consumed_checks: Set[str] = set()
+    for py_file in verifier_py_files:
+        rel_posix = py_file.relative_to(repo_root).as_posix()
+        if rel_posix.startswith("scripts/verifier/rust_audit/") or py_file.name == "meta_lint.py":
+            continue
+        tree = parsed_trees.get(py_file)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            )
+            if fn_name == "audit_ast_checks_via_audit":
+                if len(node.args) >= 2:
+                    consumed_checks.update(_extract_str_sequence_constants(node.args[1]))
+                for kw in node.keywords:
+                    if kw.arg == "checks":
+                        consumed_checks.update(_extract_str_sequence_constants(kw.value))
+            elif fn_name == "run_ex_guard_audit_files":
+                mode_val = "all"
+                for kw in node.keywords:
+                    if kw.arg == "mode":
+                        extracted = _extract_constant_str(kw.value)
+                        if extracted is not None:
+                            mode_val = extracted
+                if mode_val == "all":
+                    consumed_checks.update({"safety", "verifier"})
+                elif mode_val in ("safety", "verifier"):
+                    consumed_checks.add(mode_val)
+
+    for unconsumed in sorted(declared_checks - consumed_checks):
+        errors.append(
+            f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check "
+            f"`{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`"
+        )
+
+
 def verify_verifier_meta_lint(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Enforce zero unused `re.compile` bindings, zero Python `#[cfg(test)]` brace scanners,
-    zero new `_mask_rust_strings_and_comments` callers, and strict Python AST module/function
-    size caps across `scripts/verifier/`."""
+    zero new `_mask_rust_strings_and_comments` callers, strict Python AST module/function
+    size caps, and `ex-guard-audit` consumer parity across `scripts/verifier/`."""
     scripts_dir = repo_root / "scripts"
     verifier_dir = scripts_dir / "verifier"
     if not verifier_dir.is_dir():
@@ -430,6 +519,7 @@ def verify_verifier_meta_lint(
                 )
 
     global_refs = _collect_global_refs(parsed_trees)
+    _check_ex_guard_consumer_parity(parsed_trees, verifier_py_files, repo_root, errors)
 
     for py_file in verifier_py_files:
         tree = parsed_trees.get(py_file)
