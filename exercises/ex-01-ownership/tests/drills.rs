@@ -263,11 +263,6 @@ mod strict {
             ),
             (
                 "02_split_borrow.rs",
-                "helper fn unsafe bypass outside adjust_scores",
-                "fn sneaky_split(s: &mut [i32; 4]) { unsafe { *s.as_mut_ptr() += 5; } } pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let (l, r) = scores.split_at_mut(2); let _ = (l, r); sneaky_split(&mut scores); todo!() }",
-            ),
-            (
-                "02_split_borrow.rs",
                 "whole-array overwrite bypass",
                 "pub fn adjust_scores(scores: &mut [i32; 4]) { *scores = [15, 25, 28, 38]; todo!() }",
             ),
@@ -328,6 +323,19 @@ mod strict {
             ),
         ]);
 
+        let drill02_mutated = ex_guard_kit::BypassMutator::new(
+            "02_split_borrow.rs",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let (l, r) = scores.split_at_mut(2); let _ = (l, r); todo!() }",
+        )
+        .inject_unsafe_helper("todo!()", "sneaky_split")
+        .build();
+        suite.assert_contract_bypasses(&drill02_mutated);
+
+        assert_positive_drill_fragments();
+        assert_drill01_stub_bypass();
+    }
+
+    fn assert_positive_drill_fragments() {
         for lifetime_fn_fragment in [
             "pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() } pub fn take_prefix<'a>(_input: &mut &'a str, _sep: char) -> &'a str { todo!() }",
             "pub fn pick_longer<'s>(_a: &'s str, _b: &'s str) -> &'s str { todo!() } pub fn take_prefix<'a, 'b>(_input: &'b mut &'a str, _sep: char) -> &'a str { todo!() }",
@@ -386,7 +394,9 @@ mod strict {
                 "self-check: valid safe Rust 2024 disjoint mutable borrow idiom must be accepted: {idiom}"
             );
         }
+    }
 
+    fn assert_drill01_stub_bypass() {
         let bypass_stub_drill01 = concat!(
             "#![crate_type = \"lib\"]\n",
             "pub fn count_bytes(_msg: &str) -> usize { if false { todo!() } 13 }\n",

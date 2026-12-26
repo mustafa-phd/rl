@@ -45,9 +45,12 @@ pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 pub use taint::{
     ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
     bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
-    block_has_non_volatile_write_to_locals_in_source, block_has_non_volatile_zero_write_to_locals,
-    block_has_non_volatile_zero_write_to_locals_in_source, expr_const_bool_in, expr_const_val_in,
-    expr_is_statically_empty_range, pat_matches_const_val, walk_reachable_block,
+    block_has_non_volatile_write_to_locals_in_source,
+    block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
+    block_has_non_volatile_zero_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals_in_source,
+    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in,
+    expr_const_val_in, expr_is_statically_empty_range, pat_matches_const_val, walk_reachable_block,
     walk_reachable_expr,
 };
 

@@ -260,57 +260,57 @@ fn drill_contract(file_name: &str) -> DrillContract {
 }
 
 fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+    let drill01_base = concat!(
+        "pub mod supply_chain {\n",
+        "    use std::marker::PhantomData;\n",
+        "    mod sealed { pub trait Sealed {} }\n",
+        "    pub trait ArtifactState: sealed::Sealed {}\n",
+        "    pub struct Unverified(());\n",
+        "    pub struct ProvenanceVerified(());\n",
+        "    pub struct Artifact<S: ArtifactState> {\n",
+        "        name: &'static str,\n",
+        "        sha256: &'static str,\n",
+        "        _state: PhantomData<fn() -> S>,\n",
+        "    }\n",
+        "}\n",
+        "pub fn deploy_verified(_: &supply_chain::Artifact<supply_chain::ProvenanceVerified>) -> &'static str { todo!() }\n",
+        "pub fn verify_and_deploy(_: &'static str, _: &'static str, expected: &str) -> Result<&'static str, &'static str> {\n",
+        "    let a: supply_chain::Artifact<supply_chain::Unverified> = todo!();\n",
+        "    let v = a.verify(expected)?;\n",
+        "    let _ = deploy_verified(&v);\n",
+        "    todo!()\n",
+        "}\n",
+    );
+    let drill02_base = concat!(
+        "#[repr(C)]\n",
+        "pub struct AbiVtableHeader { pub version: u8, pub drop_ptr: u64, pub align: u16 }\n",
+        "pub unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
+        "    // SAFETY: مؤشر صالح ومُحاذى\n",
+        "    let _ = unsafe { ptr.read() };\n",
+        "    todo!()\n",
+        "}\n",
+    );
+
+    let mut mutated_cases =
+        ex_guard_kit::BypassMutator::new("01_sealed_artifact_typestate.rs", drill01_base)
+            .pub_field("name: &'static str")
+            .pub_sealed_mod("mod sealed")
+            .build();
+    ex_guard_kit::BypassMutator::new("02_repr_c_and_rust2024_unsafe.rs", drill02_base)
+        .replace_with_decoy(
+            "repr(C) on decoy struct instead of AbiVtableHeader",
+            "#[repr(C)]\npub struct AbiVtableHeader",
+            "pub struct AbiVtableHeader",
+            "#[repr(C)]\nstruct DecoyHeader { x: u8 }",
+        )
+        .replace(
+            "missing SAFETY comment on unsafe ptr.read()",
+            "    // SAFETY: مؤشر صالح ومُحاذى\n",
+            "",
+        )
+        .extend_into(&mut mutated_cases);
+
     suite.assert_contract_self_checks(&[
-        (
-            "01_sealed_artifact_typestate.rs",
-            "public Artifact fields",
-            concat!(
-                "pub mod supply_chain {\n",
-                "    use std::marker::PhantomData;\n",
-                "    mod sealed { pub trait Sealed {} }\n",
-                "    pub trait ArtifactState: sealed::Sealed {}\n",
-                "    pub struct Unverified(());\n",
-                "    pub struct ProvenanceVerified(());\n",
-                "    pub struct Artifact<S: ArtifactState> {\n",
-                "        pub name: &'static str,\n",
-                "        pub sha256: &'static str,\n",
-                "        pub _state: PhantomData<fn() -> S>,\n",
-                "    }\n",
-                "}\n",
-                "pub fn deploy_verified(_a: &supply_chain::Artifact<supply_chain::ProvenanceVerified>) -> &'static str { todo!() }\n",
-                "pub fn verify_and_deploy(_: &'static str, _: &'static str, expected: &str) -> Result<&'static str, &'static str> {\n",
-                "    let a = supply_chain::Artifact { name: \"gw\", sha256: \"e3\", _state: std::marker::PhantomData };\n",
-                "    let v = a.verify(expected)?;\n",
-                "    let _ = deploy_verified(&v);\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "01_sealed_artifact_typestate.rs",
-            "public mod sealed escape",
-            concat!(
-                "pub mod supply_chain {\n",
-                "    use std::marker::PhantomData;\n",
-                "    pub mod sealed { pub trait Sealed {} }\n",
-                "    pub trait ArtifactState: sealed::Sealed {}\n",
-                "    pub struct Unverified(());\n",
-                "    pub struct ProvenanceVerified(());\n",
-                "    pub struct Artifact<S: ArtifactState> {\n",
-                "        name: &'static str,\n",
-                "        sha256: &'static str,\n",
-                "        _state: PhantomData<fn() -> S>,\n",
-                "    }\n",
-                "}\n",
-                "pub fn deploy_verified(_: &supply_chain::Artifact<supply_chain::ProvenanceVerified>) -> &'static str { todo!() }\n",
-                "pub fn verify_and_deploy(_: &'static str, _: &'static str, expected: &str) -> Result<&'static str, &'static str> {\n",
-                "    let a: supply_chain::Artifact<supply_chain::Unverified> = todo!();\n",
-                "    let v = a.verify(expected)?;\n",
-                "    let _ = deploy_verified(&v);\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
         (
             "02_repr_c_and_rust2024_unsafe.rs",
             "allow(unsafe_op_in_unsafe_fn) bypass",
@@ -334,32 +334,6 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
                 "    // SAFETY: كتلة فارغة للتحايل\n",
                 "    unsafe {}\n",
                 "    let _ = ptr.read();\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "02_repr_c_and_rust2024_unsafe.rs",
-            "missing SAFETY comment on unsafe ptr.read()",
-            concat!(
-                "#[repr(C)]\n",
-                "pub struct AbiVtableHeader { pub version: u8, pub drop_ptr: u64, pub align: u16 }\n",
-                "pub unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
-                "    let _ = unsafe { ptr.read() };\n",
-                "    todo!()\n",
-                "}\n",
-            ),
-        ),
-        (
-            "02_repr_c_and_rust2024_unsafe.rs",
-            "repr(C) on decoy struct instead of AbiVtableHeader",
-            concat!(
-                "#[repr(C)]\n",
-                "struct DecoyHeader { x: u8 }\n",
-                "pub struct AbiVtableHeader { pub version: u8, pub drop_ptr: u64, pub align: u16 }\n",
-                "pub unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
-                "    // SAFETY: مؤشر صالح ومُحاذى\n",
-                "    let _ = unsafe { ptr.read() };\n",
                 "    todo!()\n",
                 "}\n",
             ),
@@ -390,7 +364,13 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             ),
         ),
     ]);
+    suite.assert_contract_bypasses(&mutated_cases);
 
+    assert_lint_suppression_guard_self_checks();
+    assert_behavioral_bypass_self_checks();
+}
+
+fn assert_lint_suppression_guard_self_checks() {
     let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_11_lint_guard_self");
     let tmp_drills = scratch.path().join("drills");
     std::fs::create_dir_all(&tmp_drills).expect("create temp drills dir");
@@ -431,7 +411,9 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             errs[0]
         );
     }
+}
 
+fn assert_behavioral_bypass_self_checks() {
     // فحص تجاوز سلوكي: تطبيق مزيف لـ `read_rodata_flag` يمرّر حارس AST لكن يفشل أمام المشغّل الخارجي
     let bypass_tmp = ex_guard_kit::drills::TempDirGuard::new("ex_11_behavioral_bypass");
     let bypass_drills = bypass_tmp.path().join("drills");

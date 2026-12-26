@@ -38,7 +38,11 @@ pub mod streaming;
 pub mod verifier_audit;
 
 pub use ast::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
-pub use contract::{DrillContract, assert_guard_rejects_bypasses};
+pub use contract::{
+    BypassCase, BypassMutator, DrillContract, assert_guard_rejects_bypasses,
+    mutate_inject_unsafe_helper, mutate_prepend_decoy, mutate_pub_crate_field, mutate_pub_field,
+    mutate_pub_sealed_mod,
+};
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use lifetime_audit::{
     UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,

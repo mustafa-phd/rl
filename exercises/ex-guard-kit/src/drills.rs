@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ast::ParsedSource;
-use crate::contract::DrillContract;
+use crate::contract::{BypassCase, DrillContract};
 use crate::verifier_audit::audit_parsed_verifiers;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -423,6 +423,32 @@ impl DrillSuite {
         failures
     }
 
+    fn assert_single_contract_bypass(&self, file_name: &str, desc: &str, mutated_src: &str) {
+        let matching: Vec<&DrillContract> = self
+            .contracts
+            .iter()
+            .filter(|c| c.file_label() == file_name)
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "فشل الفحص الذاتي لمجموعة `{}`: لا يوجد عقد `DrillContract` مسجّل للملف `{file_name}` عند فحص ({desc}).",
+            self.crate_label
+        );
+
+        let rejected = matching.iter().any(|contract| {
+            if self.allow_cfg_not_test {
+                contract.verify_for_test_harness(mutated_src).is_err()
+            } else {
+                contract.verify(mutated_src).is_err()
+            }
+        });
+        assert!(
+            rejected,
+            "فشل الفحص الذاتي للعقد `{file_name}` في مجموعة `{}`: كان يجب رفض محاولة التحايل ({desc}).",
+            self.crate_label
+        );
+    }
+
     /// ينفّذ الفحوص الذاتية الموحّدة لجميع عقود [`DrillContract`] المسجّلة داخل المجموعة:
     /// يتحقق تلقائيًا من مصفوفة التحايلات القياسية (`assert_baseline_bypasses`) لكل عقد مسجّل،
     /// ثم يتحقق من جميع طفرات التحايل الخاصة بالمختبر `(file_name, description, mutated_src)`.
@@ -438,28 +464,18 @@ impl DrillSuite {
         }
 
         for &(file_name, desc, mutated_src) in extra_bypasses {
-            let matching: Vec<&DrillContract> = self
-                .contracts
-                .iter()
-                .filter(|c| c.file_label() == file_name)
-                .collect();
-            assert!(
-                !matching.is_empty(),
-                "فشل الفحص الذاتي لمجموعة `{}`: لا يوجد عقد `DrillContract` مسجّل للملف `{file_name}` عند فحص ({desc}).",
-                self.crate_label
-            );
+            self.assert_single_contract_bypass(file_name, desc, mutated_src);
+        }
+    }
 
-            let rejected = matching.iter().any(|contract| {
-                if self.allow_cfg_not_test {
-                    contract.verify_for_test_harness(mutated_src).is_err()
-                } else {
-                    contract.verify(mutated_src).is_err()
-                }
-            });
-            assert!(
-                rejected,
-                "فشل الفحص الذاتي للعقد `{file_name}` في مجموعة `{}`: كان يجب رفض محاولة التحايل ({desc}).",
-                self.crate_label
+    /// يتحقق من رفض جميع حالات التحايل المولَّدة عبر [`BypassCase`] / [`crate::BypassMutator`]
+    /// مقابل عقود [`DrillContract`] المسجّلة في المجموعة.
+    pub fn assert_contract_bypasses(&self, cases: &[BypassCase]) {
+        for case in cases {
+            self.assert_single_contract_bypass(
+                case.file_name,
+                &case.description,
+                &case.mutated_src,
             );
         }
     }
