@@ -25,11 +25,14 @@ fn sample_hs256_claims() -> JwtClaims {
 fn split_jwt_parts_borrows_contiguous_signing_input_without_allocation() {
     let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig123";
     let parts = split_jwt_parts(token, SignatureRequirement::Required).unwrap();
-    assert_eq!(parts.header_b64, "eyJhbGciOiJIUzI1NiJ9");
-    assert_eq!(parts.claims_b64, "eyJzdWIiOiJ1MSJ9");
-    assert_eq!(parts.sig_b64, "sig123");
-    assert_eq!(parts.signing_input, "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9");
-    assert_eq!(parts.signing_input.as_ptr(), token.as_ptr());
+    assert_eq!(parts.header_b64(), "eyJhbGciOiJIUzI1NiJ9");
+    assert_eq!(parts.claims_b64(), "eyJzdWIiOiJ1MSJ9");
+    assert_eq!(parts.sig_b64(), "sig123");
+    assert_eq!(
+        parts.signing_input(),
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9"
+    );
+    assert_eq!(parts.signing_input().as_ptr(), token.as_ptr());
 
     // Empty signature allowed only with SignatureRequirement::AllowEmpty
     assert_eq!(
@@ -37,8 +40,8 @@ fn split_jwt_parts_borrows_contiguous_signing_input_without_allocation() {
         Err(JwtError::MalformedToken)
     );
     let empty_sig = split_jwt_parts("a.b.", SignatureRequirement::AllowEmpty).unwrap();
-    assert_eq!(empty_sig.sig_b64, "");
-    assert_eq!(empty_sig.signing_input, "a.b");
+    assert_eq!(empty_sig.sig_b64(), "");
+    assert_eq!(empty_sig.signing_input(), "a.b");
 
     // Reject malformed segment counts or empty header/claims
     for bad in ["", "a", "a.b", "a.b.c.d", ".b.c", "a..c", ".."] {
@@ -79,9 +82,9 @@ fn hs256_sign_and_verify_roundtrip_and_tamper_rejection() {
 
     // Tampered signature byte
     let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
-    let mut sig = base64url_decode(parts.sig_b64).unwrap();
+    let mut sig = base64url_decode(parts.sig_b64()).unwrap();
     sig[0] ^= 0x01;
-    let tampered_sig = format!("{}.{}", parts.signing_input, base64url_encode(&sig));
+    let tampered_sig = format!("{}.{}", parts.signing_input(), base64url_encode(&sig));
     assert_eq!(
         verify_jwt_hs256(&tampered_sig, &key, &policy),
         Err(JwtError::InvalidSignature)
@@ -91,7 +94,12 @@ fn hs256_sign_and_verify_roundtrip_and_tamper_rejection() {
     let mut escalated = claims;
     escalated.sub = "admin".to_string();
     let escalated_b64 = base64url_encode(&serde_json::to_vec(&escalated).unwrap());
-    let tampered_payload = format!("{}.{}.{}", parts.header_b64, escalated_b64, parts.sig_b64);
+    let tampered_payload = format!(
+        "{}.{}.{}",
+        parts.header_b64(),
+        escalated_b64,
+        parts.sig_b64()
+    );
     assert_eq!(
         verify_jwt_hs256(&tampered_payload, &key, &policy),
         Err(JwtError::InvalidSignature)
@@ -383,7 +391,7 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     let jwt_tok = sign_jwt_eddsa(&key, &claims).unwrap();
     let jwt_parts = split_jwt_parts(jwt_tok.as_str(), SignatureRequirement::Required).unwrap();
     let jwt_proof =
-        ValidatedJwtHeader::validate_eddsa(jwt_parts.header_b64, &bootstrap_policy).unwrap();
+        ValidatedJwtHeader::validate_eddsa(jwt_parts.header_b64(), &bootstrap_policy).unwrap();
     assert_eq!(jwt_proof.typ(), Some("JWT"));
     assert_eq!(
         verify_eddsa_signature_and_claims(jwt_parts, jwt_proof, &vk, &strict_at_policy),
@@ -409,7 +417,7 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     let untyped_parts =
         split_jwt_parts(untyped_tok.as_str(), SignatureRequirement::Required).unwrap();
     let untyped_proof =
-        ValidatedJwtHeader::validate_eddsa(untyped_parts.header_b64, &bootstrap_policy).unwrap();
+        ValidatedJwtHeader::validate_eddsa(untyped_parts.header_b64(), &bootstrap_policy).unwrap();
     assert_eq!(untyped_proof.typ(), None);
     assert_eq!(
         verify_eddsa_signature_and_claims(untyped_parts, untyped_proof, &vk, &strict_at_policy),
@@ -435,7 +443,7 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     let media_parts =
         split_jwt_parts(media_typ_tok.as_str(), SignatureRequirement::Required).unwrap();
     let media_proof =
-        ValidatedJwtHeader::validate_eddsa(media_parts.header_b64, &bootstrap_policy).unwrap();
+        ValidatedJwtHeader::validate_eddsa(media_parts.header_b64(), &bootstrap_policy).unwrap();
     assert_eq!(media_proof.typ(), Some("application/AT+JWT"));
     assert_eq!(
         verify_eddsa_signature_and_claims(media_parts, media_proof, &vk, &strict_at_policy),
@@ -458,7 +466,7 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
         );
         let bad_parts = split_jwt_parts(bad_tok.as_str(), SignatureRequirement::Required).unwrap();
         assert!(matches!(
-            ValidatedJwtHeader::validate_eddsa(bad_parts.header_b64, &bootstrap_policy),
+            ValidatedJwtHeader::validate_eddsa(bad_parts.header_b64(), &bootstrap_policy),
             Err(JwtError::InvalidTokenType { .. })
         ));
     }
@@ -481,9 +489,62 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     );
     let jku_parts = split_jwt_parts(jku_tok.as_str(), SignatureRequirement::Required).unwrap();
     let jku_proof =
-        ValidatedJwtHeader::validate_eddsa(jku_parts.header_b64, &phase1_jku_policy).unwrap();
+        ValidatedJwtHeader::validate_eddsa(jku_parts.header_b64(), &phase1_jku_policy).unwrap();
     assert_eq!(
         verify_eddsa_signature_and_claims(jku_parts, jku_proof, &vk, &bootstrap_policy),
         Err(JwtError::UntrustedKeyUrl)
+    );
+}
+
+#[test]
+fn eddsa_rejects_forged_claims_paired_with_valid_header_and_signature() {
+    use ed25519_dalek::SigningKey;
+    use token_primitives::{ValidatedJwtHeader, verify_eddsa_signature_and_claims};
+
+    let key = SigningKey::from_bytes(&[0x88u8; 32]);
+    let vk = key.verifying_key();
+    let original_claims = sample_hs256_claims();
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.test",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+
+    let valid_tok = sign_jwt_eddsa(&key, &original_claims).unwrap();
+    let valid_parts = split_jwt_parts(valid_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let valid_proof =
+        ValidatedJwtHeader::validate_eddsa(valid_parts.header_b64(), &policy).unwrap();
+
+    let mut forged_claims = original_claims;
+    forged_claims.sub = "admin".to_string();
+    let forged_claims_b64 = base64url_encode(&serde_json::to_vec(&forged_claims).unwrap());
+    let forged_tok = format!(
+        "{}.{forged_claims_b64}.{}",
+        valid_parts.header_b64(),
+        valid_parts.sig_b64()
+    );
+
+    assert_eq!(
+        verify_jwt_eddsa(&forged_tok, &vk, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+
+    let forged_parts = split_jwt_parts(&forged_tok, SignatureRequirement::Required).unwrap();
+    assert_eq!(
+        forged_parts.signing_input(),
+        format!("{}.{forged_claims_b64}", valid_parts.header_b64())
+    );
+    let forged_proof =
+        ValidatedJwtHeader::validate_eddsa(forged_parts.header_b64(), &policy).unwrap();
+    assert_eq!(
+        verify_eddsa_signature_and_claims(forged_parts, forged_proof, &vk, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+    assert_eq!(
+        verify_eddsa_signature_and_claims(forged_parts, valid_proof, &vk, &policy),
+        Err(JwtError::InvalidSignature)
     );
 }

@@ -179,6 +179,7 @@ const SECURITY_STRUCT_NAMES: &[&str] = &[
     "ScopedToken",
     "CanonicalEmail",
     "AdmittedRequest",
+    "SplitJwtParts",
 ];
 
 /// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية الحرجة.

@@ -30,12 +30,46 @@ pub enum SignatureRequirement {
 }
 
 /// الأجزاء المستعارة لرمز `JWT` مقسَّم دون أي تخصيص (`header.claims.sig`) مع شريحة مدخل التوقيع المتجاورة.
+///
+/// جميع الحقول خاصة لمنع تزوير أو تبديل المقاطع خارج [`split_jwt_parts`] وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use token_primitives::SplitJwtParts;
+///
+/// let _forged = SplitJwtParts {
+///     header_b64: "eyJhbGciOiJFZERTQSJ9",
+///     claims_b64: "eyJzdWIiOiJhZG1pbiJ9",
+///     sig_b64: "c2ln",
+///     signing_input: "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1c2VyIn0",
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SplitJwtParts<'a> {
-    pub header_b64: &'a str,
-    pub claims_b64: &'a str,
-    pub sig_b64: &'a str,
-    pub signing_input: &'a str,
+    header_b64: &'a str,
+    claims_b64: &'a str,
+    sig_b64: &'a str,
+    signing_input: &'a str,
+}
+
+impl<'a> SplitJwtParts<'a> {
+    /// يعيد مقطع الترويسة المرمَّز بـ `Base64url`.
+    pub const fn header_b64(&self) -> &'a str {
+        self.header_b64
+    }
+
+    /// يعيد مقطع المطالبات المرمَّز بـ `Base64url`.
+    pub const fn claims_b64(&self) -> &'a str {
+        self.claims_b64
+    }
+
+    /// يعيد مقطع التوقيع المرمَّز بـ `Base64url`.
+    pub const fn sig_b64(&self) -> &'a str {
+        self.sig_b64
+    }
+
+    /// يعيد شريحة مدخل التوقيع المتجاورة (`header_b64.claims_b64`).
+    pub const fn signing_input(&self) -> &'a str {
+        self.signing_input
+    }
 }
 
 /// يقسّم رمز `JWT` إلى أجزائه الثلاثة مع شريحة `signing_input` المستعارة مباشرةً عبر `rsplit_once('.')`.
@@ -291,42 +325,42 @@ pub fn verify_jwt_hs256(
     }
 
     let parts = split_jwt_parts(token, SignatureRequirement::Required)?;
-    if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+    if parts.header_b64().len() > DEFAULT_MAX_JWT_HEADER_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.header_b64.len(),
+            actual: parts.header_b64().len(),
             max: DEFAULT_MAX_JWT_HEADER_BYTES,
         });
     }
-    if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+    if parts.claims_b64().len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.claims_b64.len(),
+            actual: parts.claims_b64().len(),
             max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
         });
     }
-    if parts.sig_b64.len() > DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES {
+    if parts.sig_b64().len() > DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.sig_b64.len(),
+            actual: parts.sig_b64().len(),
             max: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES,
         });
     }
 
-    let sig_bytes = match base64url_decode_fixed::<32>(parts.sig_b64) {
+    let sig_bytes = match base64url_decode_fixed::<32>(parts.sig_b64()) {
         Ok(bytes) => bytes,
         Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
         Err(_) => return Err(JwtError::InvalidSignature),
     };
-    let expected_mac = compute_hs256_mac(key, parts.signing_input.as_bytes());
+    let expected_mac = compute_hs256_mac(key, parts.signing_input().as_bytes());
     if expected_mac != CtDigest32::new(sig_bytes) {
         return Err(JwtError::InvalidSignature);
     }
 
     let header_decoded_len =
-        base64url_decoded_len_exact(parts.header_b64.len()).ok_or(JwtError::InvalidBase64Url)?;
+        base64url_decoded_len_exact(parts.header_b64().len()).ok_or(JwtError::InvalidBase64Url)?;
     let mut header_scratch = StackScratch::<MAX_DECODED_JWT_HEADER_BYTES>::new();
     let header_buf = header_scratch
         .init_prefix_zeroed(header_decoded_len)
         .map_err(|_| JwtError::InvalidBase64Url)?;
-    let header = decode_jwt_header_into(parts.header_b64, header_buf)?;
+    let header = decode_jwt_header_into(parts.header_b64(), header_buf)?;
 
     let header_policy = JwtHeaderPolicy::for_validation_policy(&["HS256"], policy);
     validate_jwt_header_ref(&header, &header_policy)?;
@@ -342,7 +376,7 @@ pub fn verify_jwt_hs256(
         validate_safe_kid(actual_kid)?;
     }
 
-    decode_and_validate_jwt_claims(parts.claims_b64, policy)
+    decode_and_validate_jwt_claims(parts.claims_b64(), policy)
 }
 
 #[cfg(test)]
@@ -451,7 +485,7 @@ mod tests {
         let claims = sample_hs256_claims();
         let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xABu8; 64]).unwrap();
         let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
-        let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64).unwrap();
+        let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64()).unwrap();
         assert_eq!(decoded_sig, [0xABu8; 64]);
     }
 

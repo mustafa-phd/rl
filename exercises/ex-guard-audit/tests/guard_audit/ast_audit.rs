@@ -1201,6 +1201,7 @@ pub struct SessionIssuer { pub(crate) key: [u8; 32] }
 pub struct ElevatedSession { pub role: u8 }
 pub struct MfaSession { pub verified: bool }
 struct VerifiedToken { pub subject: String }
+pub struct SplitJwtParts<'a> { pub header_b64: &'a str, claims_b64: &'a str }
 "#;
     let parsed_bad_structs =
         ParsedSource::parse_preserving_tests(bad_structs_src).expect("parse bad security structs");
@@ -1214,6 +1215,7 @@ struct VerifiedToken { pub subject: String }
         "ElevatedSession",
         "MfaSession",
         "VerifiedToken",
+        "SplitJwtParts",
     ] {
         assert!(
             struct_findings
@@ -1232,6 +1234,7 @@ pub struct SessionIssuer { key: [u8; 32] }
 pub struct ElevatedSession { role: u8 }
 pub struct MfaSession { verified: bool }
 pub struct VerifiedToken { subject: String }
+pub struct SplitJwtParts<'a> { header_b64: &'a str, claims_b64: &'a str }
 "#;
     let parsed_good_structs = ParsedSource::parse_preserving_tests(good_structs_src)
         .expect("parse good security structs");
