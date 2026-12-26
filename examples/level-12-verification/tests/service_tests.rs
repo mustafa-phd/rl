@@ -526,3 +526,63 @@ async fn malformed_submit_after_shutdown_returns_shutting_down_without_mutating_
     assert_eq!(handle.snapshot(), report);
     assert_eq!(handle.snapshot().frames_rejected_protocol, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multi_producer_saturated_backpressure_completes_without_slot_starvation() {
+    const PRODUCERS: u32 = 16;
+    const FRAMES_PER_PRODUCER: u32 = 25;
+    const TOTAL_FRAMES: u64 = (PRODUCERS as u64) * (FRAMES_PER_PRODUCER as u64);
+
+    let seen = Arc::new(Mutex::new(Vec::<u32>::with_capacity(TOTAL_FRAMES as usize)));
+    let seen_sink = Arc::clone(&seen);
+
+    // سعة طابور ضيقة جدًا (N = 2) مع 16 منتجًا متزامنًا لاختبار الضغط العكسي المكثف ومنع التجويع.
+    let service = CapstoneService::<2>::spawn(
+        ServiceConfig {
+            backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(5)),
+        },
+        move |frame| {
+            let sink = Arc::clone(&seen_sink);
+            async move {
+                // إبطاء طفيف مقصود لإشباع الطابور باستمرار ودفع المنتجين إلى مسار الانتظار.
+                tokio::task::yield_now().await;
+                sink.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(frame.seq());
+            }
+        },
+    );
+
+    let mut producer_tasks = Vec::with_capacity(PRODUCERS as usize);
+    for producer_id in 0..PRODUCERS {
+        let handle = service.handle();
+        producer_tasks.push(tokio::spawn(async move {
+            for offset in 0..FRAMES_PER_PRODUCER {
+                let seq = producer_id * FRAMES_PER_PRODUCER + offset;
+                let wire = encode_test_frame(FrameKind::Telemetry, seq, &[producer_id as u8; 32]);
+                handle
+                    .submit_raw(&wire)
+                    .await
+                    .expect("producer must not time out or starve under saturated backpressure");
+            }
+        }));
+    }
+
+    for task in producer_tasks {
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("multi-producer stress task timed out (possible starvation)")
+            .expect("producer task must not panic");
+    }
+
+    let report = service.shutdown().await.expect("graceful shutdown");
+    assert_eq!(report.frames_accepted, TOTAL_FRAMES);
+    assert_eq!(report.frames_processed, TOTAL_FRAMES);
+    assert_eq!(report.frames_rejected_backpressure, 0);
+    assert_eq!(report.frames_rejected_protocol, 0);
+
+    let mut seqs = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    seqs.sort_unstable();
+    let expected: Vec<u32> = (0..TOTAL_FRAMES as u32).collect();
+    assert_eq!(seqs, expected);
+}

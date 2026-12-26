@@ -378,8 +378,8 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
         ))
     );
 
-    // End-to-end verify_jwt_hs256_with_revocation on a revoked token must not allocate beyond
-    // the 4 owned String fields of JwtClaims (0 extra allocations for TokenRevoked).
+    // End-to-end verify_jwt_hs256_with_revocation on a revoked token must reject on borrowed
+    // claims with zero heap allocations and zero reallocations.
     let hs_key = Hs256Key::new([0x5Au8; 32]);
     let revoked_claims = JwtClaims {
         jti: Some("jti-revoked-zero-alloc".to_string()),
@@ -390,13 +390,35 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
         &ALLOC,
         "verify_jwt_hs256_with_revocation (revoked JWT rejection)",
         AllocDelta {
-            allocs: 4,
+            allocs: 0,
             reallocs: 0,
         },
         || verify_jwt_hs256_with_revocation(revoked_tok.as_str(), &hs_key, &policy, &revocations),
     );
     assert_eq!(
         e2e_res,
+        Err(AuthError::Revocation(RevocationError::TokenRevoked(
+            "jti-revoked-zero-alloc".into()
+        )))
+    );
+
+    // End-to-end JwksVerifier::verify_jwt on a revoked EdDSA token must also reject with
+    // zero heap allocations and zero reallocations.
+    let revoked_eddsa_tok =
+        sign_jwt_eddsa_with_kid(&signing_key, "ed-k1", &revoked_claims).unwrap();
+    let eddsa_revoked_res = assert_zero_allocs(
+        &ALLOC,
+        "JwksVerifier::verify_jwt (revoked EdDSA JWT rejection)",
+        || {
+            rt.block_on(verifier.verify_jwt(
+                revoked_eddsa_tok.as_str(),
+                &policy,
+                Some(&revocations),
+            ))
+        },
+    );
+    assert_eq!(
+        eddsa_revoked_res,
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
             "jti-revoked-zero-alloc".into()
         )))

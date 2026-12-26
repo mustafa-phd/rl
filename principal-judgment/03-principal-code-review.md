@@ -19,7 +19,7 @@
 
 **السياق:** أضاف أحد الزملاء دالة مساعدة للحصول على مرجعين قابلين للتعديل لعنصرين داخل شريحة (`slice`) بغرض تبديلهما أو تحديثهما معًا دون نسخ. الشيفرة تُصرَّف بنجاح وتجتاز اختبارًا بسيطًا يمرّر `a = 0, b = 2`.
 
-```rust
+```rust,lib
 pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &mut T)> {
     if a >= slice.len() || b >= slice.len() {
         return None;
@@ -47,7 +47,7 @@ pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &m
 
 **السياق:** خدمة تحويل رصيد داخلية تستخدم `Mutex<u64>` لكل حساب لضمان عدم تضارب التعديلات المتزامنة. الاختبارات الأحادية التي تشغّل تحويلًا واحدًا تنجح كلها.
 
-```rust
+```rust,lib
 use std::sync::Mutex;
 
 pub struct Account {
@@ -79,7 +79,7 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 
 **السياق:** نقطة نهاية داخلية تقرأ مستندًا حساسًا بعد التحقق من رمز API ثابت ومعرّف المستند.
 
-```rust
+```rust,lib
 pub struct Actor {
     pub tenant_id: u64,
     pub api_token: String,

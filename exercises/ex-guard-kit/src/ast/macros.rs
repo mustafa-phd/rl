@@ -101,15 +101,12 @@ where
 }
 
 /// نسخة مقيّدة بعمق ابتدائي للمشّاءات التي تتداخل فيها الماكروات عبر عقد الـ AST.
-pub(crate) fn walk_macro_tokens_from_depth<F>(
+pub(crate) fn walk_macro_tokens_from_depth(
     mac: &syn::Macro,
     options: MacroWalkOptions,
     depth: usize,
-    visitor: &mut F,
-) -> ControlFlow<()>
-where
-    F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
-{
+    visitor: &mut dyn FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     if mac.tokens.is_empty() || depth >= MAX_MACRO_RECURSION_DEPTH {
         return ControlFlow::Continue(());
     }
@@ -121,15 +118,12 @@ where
     flow
 }
 
-pub(super) fn walk_macro_tokens_owned<F>(
+pub(super) fn walk_macro_tokens_owned(
     tokens: TokenStream,
     options: MacroWalkOptions,
     depth: usize,
-    visitor: &mut F,
-) -> ControlFlow<()>
-where
-    F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
-{
+    visitor: &mut dyn FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     if tokens.is_empty() || depth >= MAX_MACRO_RECURSION_DEPTH {
         return ControlFlow::Continue(());
     }
@@ -145,15 +139,12 @@ where
     flow
 }
 
-fn walk_macro_parse_stream<F>(
+fn walk_macro_parse_stream(
     input: ParseStream<'_>,
     options: MacroWalkOptions,
     depth: usize,
-    visitor: &mut F,
-) -> ControlFlow<()>
-where
-    F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
-{
+    visitor: &mut dyn FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let mut flow = ControlFlow::Continue(());
     if let Some(exprs) = try_fork_parse(input, Punctuated::<Expr, Token![,]>::parse_terminated) {
         for expr in &exprs {

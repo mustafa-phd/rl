@@ -20,12 +20,12 @@ fn bool_to_action(matched: bool) -> WalkAction {
 
 /// يجتاز ملفًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
 /// والإيقاف المبكر (`WalkAction::Break`).
-pub fn walk_file_prunable<F>(file: &File, skip_non_executing_macros: bool, predicate: F) -> bool
+pub fn walk_file_prunable<F>(file: &File, skip_non_executing_macros: bool, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker = AstWalker::new_prunable(
-        predicate,
+        &mut predicate,
         WalkContext::default(),
         true,
         skip_non_executing_macros,
@@ -53,13 +53,13 @@ pub fn walk_block_prunable_with_ctx<F>(
     block: &Block,
     initial_ctx: WalkContext,
     skip_non_executing_macros: bool,
-    predicate: F,
+    mut predicate: F,
 ) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker =
-        AstWalker::new_prunable(predicate, initial_ctx, true, skip_non_executing_macros);
+        AstWalker::new_prunable(&mut predicate, initial_ctx, true, skip_non_executing_macros);
     walker.visit_block(block);
     walker.matched
 }
@@ -69,13 +69,13 @@ where
 pub fn walk_block_prod_prunable<F>(
     block: &Block,
     skip_non_executing_macros: bool,
-    predicate: F,
+    mut predicate: F,
 ) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker = AstWalker::new_prunable(
-        predicate,
+        &mut predicate,
         WalkContext::default(),
         true,
         skip_non_executing_macros,
@@ -86,12 +86,12 @@ where
 }
 
 /// يجتاز تعبيرًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية والإيقاف المبكر.
-pub fn walk_expr_prunable<F>(expr: &Expr, skip_non_executing_macros: bool, predicate: F) -> bool
+pub fn walk_expr_prunable<F>(expr: &Expr, skip_non_executing_macros: bool, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker = AstWalker::new_prunable(
-        predicate,
+        &mut predicate,
         WalkContext::default(),
         true,
         skip_non_executing_macros,
@@ -105,13 +105,13 @@ where
 pub fn walk_expr_prod_prunable<F>(
     expr: &Expr,
     skip_non_executing_macros: bool,
-    predicate: F,
+    mut predicate: F,
 ) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker = AstWalker::new_prunable(
-        predicate,
+        &mut predicate,
         WalkContext::default(),
         true,
         skip_non_executing_macros,
@@ -126,13 +126,13 @@ where
 pub fn walk_expr_children_prunable<F>(
     expr: &Expr,
     skip_non_executing_macros: bool,
-    predicate: F,
+    mut predicate: F,
 ) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
     let mut walker = AstWalker::new_prunable(
-        predicate,
+        &mut predicate,
         WalkContext::default(),
         true,
         skip_non_executing_macros,
@@ -146,12 +146,8 @@ pub fn any_in_file<F>(file: &File, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_file(file);
     walker.matched
 }
@@ -160,12 +156,8 @@ pub(in crate::ast) fn any_in_file_ctx<F>(file: &File, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, ctx| bool_to_action(predicate(ev, ctx)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, ctx: WalkContext| bool_to_action(predicate(ev, ctx));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_file(file);
     walker.matched
 }
@@ -174,12 +166,8 @@ pub(in crate::ast) fn any_in_type<F>(ty: &Type, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_type(ty);
     walker.matched
 }
@@ -188,12 +176,8 @@ pub(in crate::ast) fn any_in_block<F>(block: &Block, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_block(block);
     walker.matched
 }
@@ -202,12 +186,8 @@ pub(in crate::ast) fn any_in_block_ctx<F>(block: &Block, mut predicate: F) -> bo
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, ctx| bool_to_action(predicate(ev, ctx)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, ctx: WalkContext| bool_to_action(predicate(ev, ctx));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_block(block);
     walker.matched
 }
@@ -216,12 +196,8 @@ pub(in crate::ast) fn any_in_impl<F>(item: &ItemImpl, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_item_impl(item);
     walker.matched
 }
@@ -230,12 +206,8 @@ pub(in crate::ast) fn any_in_signature<F>(sig: &Signature, mut predicate: F) -> 
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_signature(sig);
     walker.matched
 }
@@ -244,12 +216,8 @@ pub(in crate::ast) fn any_in_expr<F>(expr: &Expr, mut predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>) -> bool,
 {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(predicate(ev)),
-        WalkContext::default(),
-        true,
-        false,
-    );
+    let mut adapter = |ev: AstEvent<'_>, _: WalkContext| bool_to_action(predicate(ev));
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, false);
     walker.visit_expr(expr);
     walker.matched
 }
@@ -322,43 +290,36 @@ fn event_call_count(ev: AstEvent<'_>, callee: &str) -> usize {
 /// يحسب عدد استدعاءات `callee` (دالة أو أسلوب أو داخل ماكرو تنفيذي) داخل كتلة عبر `AstWalker`.
 pub(in crate::ast) fn count_calls_in_block(block: &Block, callee: &str) -> usize {
     let mut count = 0usize;
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| {
+    {
+        let mut adapter = |ev: AstEvent<'_>, _: WalkContext| {
             count += event_call_count(ev, callee);
             WalkAction::Continue
-        },
-        WalkContext::default(),
-        false,
-        true,
-    );
-    walker.visit_block(block);
+        };
+        let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), false, true);
+        walker.visit_block(block);
+    }
     count
 }
 
 /// يحسب عدد استدعاءات `callee` داخل ملف كامل عبر `AstWalker`.
 pub(in crate::ast) fn count_calls_in_file(file: &File, callee: &str) -> usize {
     let mut count = 0usize;
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| {
+    {
+        let mut adapter = |ev: AstEvent<'_>, _: WalkContext| {
             count += event_call_count(ev, callee);
             WalkAction::Continue
-        },
-        WalkContext::default(),
-        false,
-        true,
-    );
-    walker.visit_file(file);
+        };
+        let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), false, true);
+        walker.visit_file(file);
+    }
     count
 }
 
 /// يتحقق من وجود استدعاء لـ `callee` داخل كتلة `impl` عبر `AstWalker`.
 pub(in crate::ast) fn has_call_in_impl(item: &ItemImpl, callee: &str) -> bool {
-    let mut walker = AstWalker::new_prunable(
-        |ev, _| bool_to_action(event_call_count(ev, callee) > 0),
-        WalkContext::default(),
-        true,
-        true,
-    );
+    let mut adapter =
+        |ev: AstEvent<'_>, _: WalkContext| bool_to_action(event_call_count(ev, callee) > 0);
+    let mut walker = AstWalker::new_prunable(&mut adapter, WalkContext::default(), true, true);
     walker.visit_item_impl(item);
     walker.matched
 }

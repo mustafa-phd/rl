@@ -16,7 +16,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use super::AuthError;
 use super::jwt::{
     DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
-    verify_eddsa_signature_and_claims,
+    verify_eddsa_signature_and_claims_with_hook,
 };
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
@@ -370,25 +370,25 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             )));
         }
 
-        let claims = match entry.alg {
-            JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
+        match entry.alg {
+            JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims_with_hook(
                 parts,
                 validated_header,
                 &entry.verifying_key,
                 policy,
-            )?,
-        };
-
-        if let Some(store) = revocations {
-            enforce_jti_revocation(
-                claims.jti.as_deref().unwrap_or(""),
-                policy.now_unix(),
-                policy.exp_nbf_leeway_secs(),
-                store,
-            )?;
+                |claims| {
+                    if let Some(store) = revocations {
+                        enforce_jti_revocation(
+                            claims.jti().unwrap_or(""),
+                            policy.now_unix(),
+                            policy.exp_nbf_leeway_secs(),
+                            store,
+                        )?;
+                    }
+                    Ok(())
+                },
+            ),
         }
-
-        Ok(claims)
     }
 }
 

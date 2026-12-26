@@ -328,6 +328,62 @@ assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace 
 - تغليف السجلات بحقول خاصة (`compile_fail,E0451`) وتصفير الذاكرة (`ZeroizeOnDrop`) والمخزن محدود السعة (`KeyedTtlStore` + `BlindedKey` + `prune_expired`) والتدوير بلا توقف (`Dual-Active Window`).
 - التنفيذ المرجعي في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) والتمرين 10 في [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs).
 
+### تغليف المخزن محدود السعة (`MiniVault`) خلف دوال `issue` و`revoke` و`prune_expired`
+
+لحماية سقف الذاكرة ودورة حياة المفاتيح من أي تعديل مباشر على الخريطة الداخلية، نُغلق الحقل `records` داخل وحدة `mod vault` فلا تتبدّل الحالة إلا عبر دوال الواجهة العامة:
+
+```rust
+mod vault {
+    use std::collections::HashMap;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum KeyErr { CapacityExceeded }
+    #[derive(Clone, Copy)]
+    enum KeyStatus { Active { exp: Option<u64> }, Revoked }
+    pub struct MiniVault { max: usize, records: HashMap<&'static str, KeyStatus> }
+    impl MiniVault {
+        pub fn with_capacity(max: usize) -> Self { Self { max, records: HashMap::new() } }
+        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
+            if self.records.len() >= self.max {
+                return Err(KeyErr::CapacityExceeded);
+            }
+            self.records.insert(id, KeyStatus::Active { exp });
+            Ok(())
+        }
+        pub fn revoke(&mut self, id: &str) {
+            if let Some(st) = self.records.get_mut(id) {
+                *st = KeyStatus::Revoked;
+            }
+        }
+        pub fn prune_expired(&mut self, now: u64) -> usize {
+            let before = self.records.len();
+            self.records.retain(|_, st| {
+                !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e)
+            });
+            before - self.records.len()
+        }
+        pub fn is_revoked(&self, id: &str) -> bool {
+            matches!(self.records.get(id), Some(KeyStatus::Revoked))
+        }
+        pub fn len(&self) -> usize { self.records.len() }
+    }
+}
+use vault::{KeyErr, MiniVault};
+let mut store = MiniVault::with_capacity(2);
+assert_eq!(store.issue("k01", Some(1300)), Ok(()));
+assert_eq!(store.issue("k02", None), Ok(()));
+assert_eq!(store.issue("k03", None), Err(KeyErr::CapacityExceeded));
+assert_eq!(store.prune_expired(1300), 1);
+store.revoke("k02");
+assert!(store.is_revoked("k02") && store.len() == 1);
+println!("bounded MiniVault verified");
+// bounded MiniVault verified
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُبقي `mod vault` حقل `records` وتعداد `KeyStatus` خاصَّين داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف `max`.
+2. ترفض `issue` الإصدار الثالث عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded`، ثم تحذف `prune_expired` القيد المنتهي `k01` فقط.
+3. تحوّل `revoke` المفتاح `k02` إلى حالة الإلغاء، وتؤكد `is_revoked` و`len` سلامة المخزن قبل طباعة رسالة التأكيد.
+
 ---
 
 - اعتمد هيكلة مفاتيح API ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وأنواعًا محقَّقة (`EnvPrefix`/`ApiKeyId`/`OwnerId`)، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`.

@@ -33,41 +33,45 @@ pub fn attrs_is_test_only(attrs: &[Attribute]) -> bool {
     eval_attrs_cfg(attrs).is_ok_and(|outcome| outcome.is_test_only())
 }
 
-/// يتجوّل عبر جميع العناصر الإنتاجية في `items` (بما فيها الوحدات وأجسام الدوال) مع تخطّي `#[cfg(test)]`
-/// والعناصر الكاذبة في الإنتاج عبر `syn::visit::Visit` دون استنساخ `syn::File`.
-pub fn visit_prod_items(items: &[Item], f: &mut impl FnMut(&Item)) {
-    struct ProdItemVisitor<'a, F> {
-        f: &'a mut F,
+struct ProdItemVisitor<'a> {
+    f: &'a mut dyn FnMut(&Item),
+}
+
+impl<'ast> syn::visit::Visit<'ast> for ProdItemVisitor<'_> {
+    fn visit_item(&mut self, node: &'ast Item) {
+        if attrs_is_false_in_prod(item_attrs(node)) {
+            return;
+        }
+        (self.f)(node);
+        syn::visit::visit_item(self, node);
     }
 
-    impl<'ast, F: FnMut(&Item)> syn::visit::Visit<'ast> for ProdItemVisitor<'_, F> {
-        fn visit_item(&mut self, node: &'ast Item) {
-            if attrs_is_false_in_prod(item_attrs(node)) {
-                return;
-            }
-            (self.f)(node);
-            syn::visit::visit_item(self, node);
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if attrs_is_false_in_prod(&node.attrs) {
+            return;
         }
-
-        fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-            if attrs_is_false_in_prod(&node.attrs) {
-                return;
-            }
-            syn::visit::visit_impl_item_fn(self, node);
-        }
-
-        fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-            if attrs_is_false_in_prod(&node.attrs) {
-                return;
-            }
-            syn::visit::visit_trait_item_fn(self, node);
-        }
+        syn::visit::visit_impl_item_fn(self, node);
     }
 
+    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        if attrs_is_false_in_prod(&node.attrs) {
+            return;
+        }
+        syn::visit::visit_trait_item_fn(self, node);
+    }
+}
+
+fn visit_prod_items_dyn(items: &[Item], f: &mut dyn FnMut(&Item)) {
     let mut visitor = ProdItemVisitor { f };
     for item in items {
         syn::visit::Visit::visit_item(&mut visitor, item);
     }
+}
+
+/// يتجوّل عبر جميع العناصر الإنتاجية في `items` (بما فيها الوحدات وأجسام الدوال) مع تخطّي `#[cfg(test)]`
+/// والعناصر الكاذبة في الإنتاج عبر `syn::visit::Visit` دون استنساخ `syn::File`.
+pub fn visit_prod_items(items: &[Item], f: &mut impl FnMut(&Item)) {
+    visit_prod_items_dyn(items, f);
 }
 
 /// يتحقق من جميع شروط `#[cfg(...)]` و`#[cfg_attr(...)]` ومنع `#[cfg(not(test))]` ومنع تظليل

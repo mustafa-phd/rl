@@ -497,3 +497,64 @@ pub(crate) fn assert_sign_jwt_eddsa_constant_allocs() {
         })
     );
 }
+
+pub(crate) fn assert_borrowed_claims_hook_zero_alloc_rejections() {
+    #[derive(Debug, PartialEq, Eq)]
+    enum HookErr {
+        Jwt(JwtError),
+        Revoked(InlineLabel),
+    }
+
+    impl From<JwtError> for HookErr {
+        fn from(err: JwtError) -> Self {
+            Self::Jwt(err)
+        }
+    }
+
+    let policy = sample_policy();
+    let claims = sample_claims(Some("jti-revoked-hook"));
+
+    let hs_key = Hs256Key::new([0x5Au8; 32]);
+    let hs_tok = sign_jwt_hs256(&hs_key, Some("hs-k1"), Some("JWT"), &claims).unwrap();
+    let hs_res = assert_zero_allocs(&ALLOC, "verify_jwt_hs256_with_claims_hook rejected", || {
+        token_primitives::verify_jwt_hs256_with_claims_hook(
+            hs_tok.as_str(),
+            &hs_key,
+            &policy,
+            |borrowed| {
+                Err(HookErr::Revoked(InlineLabel::from_str_trunc(
+                    borrowed.jti().unwrap_or(""),
+                )))
+            },
+        )
+    });
+    assert_eq!(hs_res, Err(HookErr::Revoked("jti-revoked-hook".into())));
+
+    let ed_sk = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+    let ed_vk =
+        token_primitives::CanonicalEd25519Key::try_from_verifying_key(ed_sk.verifying_key())
+            .unwrap();
+    let ed_tok = token_primitives::sign_jwt_eddsa_with_kid(&ed_sk, "ed-k1", &claims).unwrap();
+    let parts = split_jwt_parts(ed_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let proof =
+        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
+
+    let ed_res = assert_zero_allocs(
+        &ALLOC,
+        "verify_eddsa_signature_and_claims_with_hook rejected",
+        || {
+            token_primitives::verify_eddsa_signature_and_claims_with_hook(
+                parts,
+                proof,
+                &ed_vk,
+                &policy,
+                |borrowed| {
+                    Err(HookErr::Revoked(InlineLabel::from_str_trunc(
+                        borrowed.jti().unwrap_or(""),
+                    )))
+                },
+            )
+        },
+    );
+    assert_eq!(ed_res, Err(HookErr::Revoked("jti-revoked-hook".into())));
+}

@@ -1,13 +1,11 @@
-//! حوض خانات إطارات مخصَّص مسبقًا على الكومة (`FramePool`) ومقبض استئجار تلقائي (`FrameLease`).
+//! خانات الإطارات المخصَّصة مسبقًا على الكومة (`FrameSlot` / `SlotHandle`) ومقبض الاستئجار التلقائي (`FrameLease`).
 //!
 //! يتيح هذا التصميم فصل تخزين الحمولة (`MAX_PAYLOAD_LEN` بايت) عن الطابور الحلقي `RingQueue`
-//! بحيث لا يُنقل داخل قفل الطابور سوى مقبض مضغوط بحجم 8 بايتات، وتُكتب بايتات الحمولة الفعلية
-//! فقط خارج القفل دون تصفير 1024 بايتًا على الإطارات القصيرة أو الفارغة.
+//! بحيث لا يُنقل داخل الطابور سوى مقبض مضغوط بحجم 8 بايتات، بينما تُدار قائمة الخانات الحرة
+//! والطابور الحلقي معًا تحت قفل حالة موحّد داخل `service::SharedState` دون قفل ثانٍ منفصل.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
-
-use tokio::sync::Notify;
+use std::sync::Arc;
 
 use crate::protocol::{Frame, FrameKind, FrameRef, MAX_PAYLOAD_LEN};
 
@@ -30,7 +28,7 @@ impl FrameSlot {
         })
     }
 
-    /// كتابة بيانات الإطار داخل الخانة بنسخ `frame_ref.payload().len()` بايتًا فقط خارج قفل الطابور.
+    /// كتابة بيانات الإطار داخل الخانة بنسخ `frame_ref.payload().len()` بايتًا فقط دون تصفير كامل المخزن.
     pub(crate) fn write_from(&mut self, frame_ref: FrameRef<'_>) {
         let src = frame_ref.payload();
         let copy_len = src.len().min(self.payload.len());
@@ -49,84 +47,49 @@ impl FrameSlot {
 pub(crate) struct SlotHandle(Box<FrameSlot>);
 
 impl SlotHandle {
-    fn new_boxed() -> Self {
+    pub(crate) fn new_boxed() -> Self {
         Self(FrameSlot::new_boxed())
     }
 
-    fn as_ref(&self) -> &FrameSlot {
+    pub(crate) fn as_ref(&self) -> &FrameSlot {
         &self.0
     }
 
-    fn as_mut(&mut self) -> &mut FrameSlot {
+    pub(crate) fn as_mut(&mut self) -> &mut FrameSlot {
         &mut self.0
     }
 }
 
-/// حوض خانات إطارات مخصَّص مسبقًا مرة واحدة على الكومة عند تشغيل الخدمة (`CapstoneService::spawn`).
-pub(crate) struct FramePool {
-    free_slots: Mutex<Vec<SlotHandle>>,
-    space_available: Arc<Notify>,
+/// تخصيص `slot_count` خانة قابلة لإعادة الاستخدام مرة واحدة على الكومة عند تشغيل الخدمة.
+pub(crate) fn allocate_slot_pool(slot_count: usize) -> Vec<SlotHandle> {
+    let mut free_slots = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
+        free_slots.push(SlotHandle::new_boxed());
+    }
+    free_slots
 }
 
-impl FramePool {
-    /// تخصيص `slot_count` خانة قابلة لإعادة الاستخدام مرة واحدة على الكومة.
-    pub(crate) fn new(slot_count: usize, space_available: Arc<Notify>) -> Self {
-        let mut free_slots = Vec::with_capacity(slot_count);
-        for _ in 0..slot_count {
-            free_slots.push(SlotHandle::new_boxed());
-        }
-        Self {
-            free_slots: Mutex::new(free_slots),
-            space_available,
-        }
-    }
-
-    pub(crate) fn try_acquire(&self) -> Option<SlotHandle> {
-        self.free_slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pop()
-    }
-
-    fn release(&self, slot: SlotHandle) {
-        {
-            let mut free = self
-                .free_slots
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            free.push(slot);
-        }
-        self.space_available.notify_one();
-    }
+/// سمة داخلية لإعادة الخانة إلى القفل الموحّد في `SharedState<N>` عند إسقاط `FrameLease`
+/// دون تقييد `FrameLease` بالمعامل الثابت `const N: usize`.
+pub(crate) trait SlotReleaser: Send + Sync {
+    fn release(&self, slot: SlotHandle);
 }
 
 /// مقبض استئجار تلقائي (RAII) لخانة إطار مخصَّصة مسبقًا على الكومة (`<= 32` بايتًا).
 ///
-/// يتيح للمعالج قراءة الإطار دون نسخ، ويعيد الخانة تلقائيًا إلى حوض الخانات الحرة عند إسقاطه (`Drop`)
-/// فور انتهاء `handler(frame).await` أو حتى عند حدوث `panic!`.
+/// يتيح للمعالج قراءة الإطار دون نسخ، ويعيد الخانة تلقائيًا إلى قائمة الخانات الحرة داخل القفل
+/// الموحّد عند إسقاطه (`Drop`) فور انتهاء `handler(frame).await` أو حتى عند حدوث `panic!`.
 pub struct FrameLease {
     slot: Option<SlotHandle>,
-    pool: Arc<FramePool>,
+    releaser: Arc<dyn SlotReleaser>,
 }
 
 impl FrameLease {
-    pub(crate) fn from_parts(slot: SlotHandle, pool: Arc<FramePool>) -> Self {
+    pub(crate) fn from_parts(slot: SlotHandle, releaser: Arc<dyn SlotReleaser>) -> Self {
         Self {
             slot: Some(slot),
-            pool,
+            releaser,
         }
-    }
-
-    pub(crate) fn empty(pool: Arc<FramePool>) -> Self {
-        Self { slot: None, pool }
-    }
-
-    pub(crate) fn slot_mut(&mut self) -> Option<&mut FrameSlot> {
-        self.slot.as_mut().map(SlotHandle::as_mut)
-    }
-
-    pub(crate) fn into_slot(mut self) -> Option<SlotHandle> {
-        self.slot.take()
     }
 
     /// نوع الإطار.
@@ -170,7 +133,7 @@ impl fmt::Debug for FrameLease {
 impl Drop for FrameLease {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
-            self.pool.release(slot);
+            self.releaser.release(slot);
         }
     }
 }

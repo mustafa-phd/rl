@@ -183,7 +183,7 @@ class TestWave7BLevel06SnippetSecurity(unittest.TestCase):
                 "```rust\n"
                 "fn is_public_ip(ip: IpAddr) -> bool { !ip.is_multicast() && !ip.is_documentation() && !matches!(ip.octets(), [100,64..=127,..]) && 0x2002 != 0x3fff }\n"
                 "fn is_safe_h2_pair(n: &str, v: &str) -> bool { let is_tchar = |b: u8| b.is_ascii_lowercase(); !matches!(n, \"keep-alive\" | \"proxy-connection\") && n.bytes().all(is_tchar) }\n"
-                "fn validate_h2_final(h: &[(&str, &str)], b: usize) -> Result<(), &'static str> { let _ = (\":authority\", parse_auth(\"a\"), \"proxy-connection\"); Ok(()) }\n"
+                "fn validate_h2_final(h: &[(&str, &str)], b: usize) -> Result<(), &'static str> { let _ = (\":authority\", parse_auth(\"a\"), \"proxy-connection\", \"CONNECT\", !ap, 127u8, b < 32); Ok(()) }\n"
                 "```\n"
             )
             good_errors: list[str] = []
@@ -215,8 +215,9 @@ class TestWave7BLevel06SnippetSecurity(unittest.TestCase):
                 "```rust\n"
                 "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
                 "fn preflight_depth(q: &str, a: usize, b: usize) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\'); Ok(1) }\n"
+                "trait MacVerifier { fn verify_hmac(&self, body: &[u8]) -> bool; }\n"
                 "struct WebhookGuard<M> { m: M }\n"
-                "impl<M> WebhookGuard<M> { fn verify_webhook(&mut self, now_unix: i64) { let _ = now_unix.saturating_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+                "impl<M: MacVerifier> WebhookGuard<M> { fn verify_webhook(&mut self, now_unix: i64, body: &[u8]) { let _ = (now_unix.saturating_add(60), self.m.verify_hmac(body)); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
                 "```\n"
             )
             good_errors: list[str] = []

@@ -177,7 +177,7 @@ pub(crate) fn eval_volatile_zeroize_fn(
             "{fn_name} في `{label}` يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"
         ));
     }
-    if body.has_non_volatile_write_to_buf(buf_param)
+    if body.has_non_volatile_write_to_buf_in_source(parsed, buf_param)
         || !body.has_volatile_zeroize_in_loop(buf_param)
         || !body.has_compiler_fence_seq_cst()
     {

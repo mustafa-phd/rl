@@ -9,11 +9,11 @@ use stack_buf_primitives::{INLINE_LABEL_CAP, StackScratch};
 
 use super::policy::validate_expected_typ;
 use super::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtClaims, JwtError,
-    JwtHeaderPolicy, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
-    SignatureRequirement, SplitJwtParts, decode_and_validate_jwt_claims, decode_jwt_header_into,
-    sign_jws_compact, split_jwt_parts, validate_jwt_header_ref, validate_jwt_leeway,
-    validate_safe_kid,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtClaims,
+    JwtClaimsRef, JwtError, JwtHeaderPolicy, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES,
+    SafeJwtHeader, SignatureRequirement, SplitJwtParts, decode_and_validate_jwt_claims,
+    decode_and_validate_jwt_claims_with_hook, decode_jwt_header_into, sign_jws_compact,
+    split_jwt_parts, validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_fixed, base64url_decoded_len_exact, base64url_encoded_len};
 use crate::{CanonicalEd25519Key, PrimitiveError, SecretString};
@@ -106,15 +106,24 @@ impl KeyUrlProvenance {
 /// يحفظ الإثبات مصدر سلطات `jku`/`x5u` على المكدس (`Copy`) حتى تتحقق المرحلة الثانية
 /// ([`verify_eddsa_signature_and_claims`]) من تشديد السياسة دون أي إعادة تحليل للترويسة.
 ///
-/// جميع الحقول خاصة لمنع تزوير الإثبات أو تجاوز فحص الترويسة وقت الترجمة (`E0616`):
-/// ```compile_fail,E0616
+/// جميع الحقول خاصة لمنع تزوير الإثبات أو تجاوز فحص الترويسة وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
 /// use token_primitives::ValidatedJwtHeader;
 ///
-/// fn touch_private(h: ValidatedJwtHeader<'_>) {
-///     let _ = h.header_b64;
-/// }
+/// let _forged = ValidatedJwtHeader {
+///     header_b64: "eyJhbGciOiJub25lIn0",
+///     alg: "EdDSA".into(),
+///     typ_buf: [0u8; 64],
+///     typ_len: 0,
+///     kid_buf: [0u8; 128],
+///     kid_len: 0,
+///     jku: None,
+///     x5u: None,
+/// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// عند إضافة أي حقل خاص جديد هنا، يجب إضافته أيضًا إلى مثال `compile_fail,E0451` أعلاه
+// حتى يستمر `rustc --edition 2024` بإصدار `E0451` بدل تشخيص غير مرمَّز.
 pub struct ValidatedJwtHeader<'a> {
     header_b64: &'a str,
     alg: InlineLabel,
@@ -426,6 +435,34 @@ pub fn verify_eddsa_signature_and_claims(
     verifying_key: &CanonicalEd25519Key,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
+    validate_eddsa_phase2_header_and_sig(parts, validated_header, verifying_key, policy)?;
+    decode_and_validate_jwt_claims(parts.claims_b64(), policy)
+}
+
+/// يتحقق بصرامة من توقيع `Ed25519` (`verify_strict`) وسياسة المرحلة الثانية، ثم يفك ترميز
+/// المطالبات كشرائح مستعارة ([`JwtClaimsRef`]) ويمرّرها إلى خطّاف `on_validated_claims`
+/// (مثل فحص إلغاء `jti`) **قبل** تخصيص سلاسل [`JwtClaims`] المملوكة على الكومة.
+pub fn verify_eddsa_signature_and_claims_with_hook<E, F>(
+    parts: SplitJwtParts<'_>,
+    validated_header: ValidatedJwtHeader<'_>,
+    verifying_key: &CanonicalEd25519Key,
+    policy: &JwtValidationPolicy<'_>,
+    on_validated_claims: F,
+) -> Result<JwtClaims, E>
+where
+    E: From<JwtError>,
+    F: FnOnce(&JwtClaimsRef<'_>) -> Result<(), E>,
+{
+    validate_eddsa_phase2_header_and_sig(parts, validated_header, verifying_key, policy)?;
+    decode_and_validate_jwt_claims_with_hook(parts.claims_b64(), policy, on_validated_claims)
+}
+
+fn validate_eddsa_phase2_header_and_sig(
+    parts: SplitJwtParts<'_>,
+    validated_header: ValidatedJwtHeader<'_>,
+    verifying_key: &CanonicalEd25519Key,
+    policy: &JwtValidationPolicy<'_>,
+) -> Result<(), JwtError> {
     validate_jwt_leeway(policy.exp_nbf_leeway_secs())?;
     validate_jwt_leeway(policy.iat_leeway_secs())?;
 
@@ -460,14 +497,13 @@ pub fn verify_eddsa_signature_and_claims(
         validate_safe_kid(actual_kid)?;
     }
 
-    verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
+    verify_eddsa_signature_only(parts, verifying_key)
 }
 
-fn verify_eddsa_signature_and_claims_checked(
+fn verify_eddsa_signature_only(
     parts: SplitJwtParts<'_>,
     verifying_key: &CanonicalEd25519Key,
-    policy: &JwtValidationPolicy<'_>,
-) -> Result<JwtClaims, JwtError> {
+) -> Result<(), JwtError> {
     validate_eddsa_segment_lengths(parts)?;
 
     let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64()) {
@@ -480,7 +516,14 @@ fn verify_eddsa_signature_and_claims_checked(
     verifying_key
         .verifying_key()
         .verify_strict(parts.signing_input().as_bytes(), &signature)
-        .map_err(|_| JwtError::InvalidSignature)?;
+        .map_err(|_| JwtError::InvalidSignature)
+}
 
+fn verify_eddsa_signature_and_claims_checked(
+    parts: SplitJwtParts<'_>,
+    verifying_key: &CanonicalEd25519Key,
+    policy: &JwtValidationPolicy<'_>,
+) -> Result<JwtClaims, JwtError> {
+    verify_eddsa_signature_only(parts, verifying_key)?;
     decode_and_validate_jwt_claims(parts.claims_b64(), policy)
 }

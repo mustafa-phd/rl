@@ -62,16 +62,13 @@ where
     walk_reachable_expr_in(expr, &mut const_bools, initial_unsafe_depth, false, &mut f)
 }
 
-fn walk_reachable_block_in<F>(
+fn walk_reachable_block_in(
     block: &Block,
     const_bools: &mut ConstBoolScope,
     unsafe_depth: usize,
     iter_consumed: bool,
-    f: &mut F,
-) -> bool
-where
-    F: FnMut(ReachableEvent<'_>, usize) -> WalkAction,
-{
+    f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
+) -> bool {
     let cp = const_bools.enter_scope();
     let last_idx = block.stmts.len().saturating_sub(1);
     let mut broken = false;
@@ -138,16 +135,13 @@ where
     broken
 }
 
-fn walk_reachable_call_in<F>(
+fn walk_reachable_call_in(
     ec: &syn::ExprCall,
     const_bools: &mut ConstBoolScope,
     unsafe_depth: usize,
     iter_consumed: bool,
-    f: &mut F,
-) -> bool
-where
-    F: FnMut(ReachableEvent<'_>, usize) -> WalkAction,
-{
+    f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
+) -> bool {
     if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
         if ec
             .args
@@ -177,16 +171,13 @@ where
     false
 }
 
-fn walk_reachable_method_call_in<F>(
+fn walk_reachable_method_call_in(
     mc: &syn::ExprMethodCall,
     const_bools: &mut ConstBoolScope,
     unsafe_depth: usize,
     iter_consumed: bool,
-    f: &mut F,
-) -> bool
-where
-    F: FnMut(ReachableEvent<'_>, usize) -> WalkAction,
-{
+    f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
+) -> bool {
     let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
     let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
     let receiver_consumed = (iter_consumed || is_consuming) && !receiver_empty;
@@ -250,16 +241,13 @@ where
     false
 }
 
-fn walk_reachable_match_in<F>(
+fn walk_reachable_match_in(
     em: &syn::ExprMatch,
     const_bools: &mut ConstBoolScope,
     unsafe_depth: usize,
     iter_consumed: bool,
-    f: &mut F,
-) -> bool
-where
-    F: FnMut(ReachableEvent<'_>, usize) -> WalkAction,
-{
+    f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
+) -> bool {
     if walk_reachable_expr_in(&em.expr, const_bools, unsafe_depth, false, f) {
         return true;
     }
@@ -305,16 +293,13 @@ where
     false
 }
 
-fn walk_reachable_expr_in<F>(
+fn walk_reachable_expr_in(
     expr: &Expr,
     const_bools: &mut ConstBoolScope,
     unsafe_depth: usize,
     iter_consumed: bool,
-    f: &mut F,
-) -> bool
-where
-    F: FnMut(ReachableEvent<'_>, usize) -> WalkAction,
-{
+    f: &mut dyn FnMut(ReachableEvent<'_>, usize) -> WalkAction,
+) -> bool {
     match f(ReachableEvent::Expr(expr), unsafe_depth) {
         WalkAction::Break => return true,
         WalkAction::SkipChildren => return false,

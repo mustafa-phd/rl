@@ -9,6 +9,7 @@ mod expr_taint;
 mod expr_taint_tables;
 mod flow;
 mod non_volatile_ptr;
+mod non_volatile_ptr_receiver;
 mod non_volatile_write;
 mod provenance;
 mod reachability;
@@ -21,6 +22,7 @@ mod short_circuit_policy;
 mod value_taint;
 mod value_taint_control;
 mod walker;
+mod zeroize_loop;
 
 pub use const_eval::{
     ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
@@ -32,10 +34,12 @@ pub(super) use diverging_preconds::{
 };
 pub(super) use flow::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
-    block_has_loop_ptr_call_with_tainted_arg, block_has_unsafe_call_with_all_tainted_args,
+    block_has_unsafe_call_with_all_tainted_args,
     block_has_unsafe_call_with_all_tainted_args_in_source_with_sig,
 };
-pub(super) use non_volatile_write::block_has_non_volatile_write_to_buf;
+pub(super) use non_volatile_write::{
+    block_has_non_volatile_write_to_buf, block_has_non_volatile_write_to_buf_in_source,
+};
 pub use non_volatile_write::{
     block_has_non_volatile_write_to_locals, block_has_non_volatile_write_to_locals_in_source,
     block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
@@ -52,3 +56,4 @@ pub(super) use short_circuit_policy::{
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
     has_short_circuit_on_tainted_bindings_with_source,
 };
+pub(super) use zeroize_loop::block_has_unconditional_volatile_zeroize_in_loop;

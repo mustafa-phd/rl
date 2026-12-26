@@ -261,7 +261,7 @@ fn read_bounded_frame(stream: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<(
     stream.read_exact(&mut hdr)?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]);
     if hdr[0] != 1 || len > 512 {
-        return Err(io::Error::new(ErrorKind::InvalidData, "invalid header"));
+        return Err(io::Error::from(ErrorKind::InvalidData));
     }
     buf.resize(usize::from(len), 0);
     stream.read_exact(buf)
@@ -273,7 +273,7 @@ assert_eq!(out, b"ok");
 
 **شرح خطوةً بخطوة:**
 1. تقرأ `read_exact(&mut hdr)` الترويسة كاملةً (`4` بايتات) حتى لو وصلت مجزّأة عبر الشبكة.
-2. نفحص الإصدار (`hdr[0] == 1`) وسقف الطول (`len <= 512`) **قبل** أي `buf.resize` لمنع استنزاف الذاكرة.
+2. نفحص الإصدار (`hdr[0] == 1`) وسقف الطول (`len <= 512`) **قبل** أي `buf.resize` ونرفض الترويسة الفاسدة عبر `io::Error::from(ErrorKind::InvalidData)` بصفر تخصيصات كومة (على عكس `io::Error::new` التي تغلّف الخطأ على الكومة).
 3. نقرأ الحمولة الكاملة في المخزن المعاد استخدامه (وفي الخوادم غير الحاجزة نستخدم `bytes::BytesMut` مع `advance(4)` و `split_to(len).freeze()` بتكلفة $O(1)$ بدل `Vec::drain`).
 
 ### خطأ قريب: `read` واحدة دون `read_exact`
@@ -630,7 +630,7 @@ fn remaining_budget(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
-        .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "frame deadline exceeded"))
+        .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))
 }
 
 let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
@@ -642,7 +642,7 @@ println!("deadline budget helper verified");
 **شرح خطوةً بخطوة:**
 1. تحسب `deadline.checked_duration_since(Instant::now())` المدة المتبقية بأمان دون انعكاس أو `panic!` إذا تجاوزت الساعة الموعد النهائي.
 2. تستبعد `.filter(|duration| !duration.is_zero())` المهلة الصفرية حتى لا تُمرَّر مهلة `0` إلى `set_read_timeout`.
-3. يحوّل `ok_or_else` انتهاء الميزانية مباشرةً إلى خطأ `io::Error` من نوع `ErrorKind::TimedOut`.
+3. يحوّل `ok_or_else` انتهاء الميزانية مباشرةً إلى `io::Error::from(ErrorKind::TimedOut)` بصفر تخصيصات كومة حتى لا يستنزف هجوم `Slowloris` مخصّص الذاكرة.
 
 ثم نطبّق هذه المهلة الإجمالية داخل حلقة القراءة الكاملة على `TcpStream` لصدّ هجمات `Slowloris`:
 
@@ -660,10 +660,10 @@ fn read_exact_with_deadline(
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "frame deadline exceeded"))?;
+            .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))?;
         stream.set_read_timeout(Some(remaining))?;
         match stream.read(dst) {
-            Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "peer closed")),
+            Ok(0) => return Err(io::Error::from(ErrorKind::UnexpectedEof)),
             Ok(n) => dst = &mut dst[n..],
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
@@ -676,7 +676,7 @@ let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exa
 
 **شرح خطوةً بخطوة:**
 1. تُحدّث الحلقة `stream.set_read_timeout(Some(remaining))` في كل دورة قراءة بالوقت المتبقي من المهلة الإجمالية، فلا يتمكّن المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
-2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا بـ `UnexpectedEof` إذا أغلق الطرف المقابل الاتصال قبل اكتمال الإطار.
+2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا عبر `io::Error::from(ErrorKind::UnexpectedEof)` أو `TimedOut` بصفر تخصيصات كومة عند انقطاع الاتصال أو انتهاء المهلة.
 3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي.
 
 ---

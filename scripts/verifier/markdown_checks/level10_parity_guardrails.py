@@ -19,8 +19,9 @@ from .let_underscore_drop import (
     _LEVEL_10_README_DOCTEST_COUNT_RE, _LEVEL_10_REQUIRED_BIDI_TOKENS,
 )
 from .level10_extra_guardrails import (
-    verify_level10_01_unsafe_count,
-    verify_level10_02b_real_hal_mocks,
+    verify_level10_01_qemu_workflow, verify_level10_01_unsafe_count,
+    verify_level10_02b_delay_ns_guards, verify_level10_02b_mock_driver_invocations,
+    verify_level10_02b_real_hal_mocks, verify_level10_04_xdp_operational_safety,
     verify_level10_common_code_hygiene,
 )
 
@@ -372,15 +373,19 @@ def verify_level10_parity_guardrails(
     if rel.name == "01-no-std-and-alloc.md":
         _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
         verify_level10_01_unsafe_count(text, rel_posix, errors)
+        verify_level10_01_qemu_workflow(text, rel_posix, errors)
     elif rel.name == "02-mmio-volatile-and-interrupts.md":
         _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "02b-embedded-hal-drivers.md":
         _verify_level10_02b_guardrails(file_path, text, rel_posix, errors)
         verify_level10_02b_real_hal_mocks(file_path, text, rel_posix, errors)
+        verify_level10_02b_delay_ns_guards(file_path, text, repo_root, rel_posix, errors)
+        verify_level10_02b_mock_driver_invocations(file_path, text, rel_posix, errors)
     elif rel.name == "03-syscalls-and-sandboxing.md":
         _verify_level10_03_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "04-ebpf-kernel-observability-aya.md":
         _verify_level10_04_guardrails(file_path, text, rel_posix, errors)
+        verify_level10_04_xdp_operational_safety(file_path, text, rel_posix, errors)
 
 
 _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})

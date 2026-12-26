@@ -705,7 +705,7 @@ impl Reg {{
             r#"
         while self.read() & mask == 0 {
             match mask == 0 {
-                true => continue,
+                true => break,
                 false => {}
             }
             core::hint::spin_loop();

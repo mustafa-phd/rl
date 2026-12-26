@@ -140,9 +140,9 @@ async fn snapshot_and_malformed_rejection_are_lock_free_while_queue_mutex_is_hel
     let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
     let handle = service.handle();
 
-    // احتجاز قفل الطابور صراحةً لإثبات أن snapshot ورفض الإطارات التالفة لا تلمس Mutex الطابور
+    // احتجاز قفل الحالة الموحّد صراحةً لإثبات أن snapshot ورفض الإطارات التالفة لا تلمس القفل
     {
-        let _held_queue_guard = service.shared.lock_queue();
+        let _held_state_guard = service.shared.lock_state();
         let snap_before = handle.snapshot();
         assert_eq!(snap_before.frames_rejected_protocol, 0);
 
@@ -192,10 +192,10 @@ async fn queued_len_is_lock_free_while_queue_mutex_is_held() {
     worker_started.notified().await;
     handle.submit_raw(&mk(2)).await.unwrap();
 
-    // احتجاز قفل الطابور صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
+    // احتجاز قفل الحالة الموحّد صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
     {
-        let guard = service.shared.lock_queue();
-        assert_eq!(guard.len(), 1);
+        let guard = service.shared.lock_state();
+        assert_eq!(guard.queue_len(), 1);
         assert_eq!(handle.queued_len(), 1);
     }
 
@@ -411,4 +411,95 @@ async fn lazy_enqueue_skips_frame_allocation_on_worker_exit() {
         assert_eq!(panic_allocs.load(Ordering::Relaxed), 0);
         assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
     }
+}
+
+#[tokio::test]
+async fn blocked_waiters_hold_no_pooled_slots_across_await() {
+    let mk_wire = mk_lazy_wire;
+    let worker_started = Arc::new(Notify::new());
+    let worker_release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&worker_started);
+    let release_clone = Arc::clone(&worker_release);
+
+    // السعة N = 2 -> إجمالي الخانات في الحوض N + 1 = 3 خانات.
+    let service = CapstoneService::<2>::spawn(
+        ServiceConfig {
+            backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(2)),
+        },
+        move |frame| {
+            let started = Arc::clone(&started_clone);
+            let release = Arc::clone(&release_clone);
+            async move {
+                if frame.seq() == 1 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+            }
+        },
+    );
+    let handle = service.handle();
+
+    // 1) الإطار 1 قيد المعالجة داخل العامل (خانة واحدة مستأجرة)، والإطاران 2 و 3 يملآن الطابور (خانتان).
+    handle.submit_raw(&mk_wire(1)).await.unwrap();
+    worker_started.notified().await;
+    handle.submit_raw(&mk_wire(2)).await.unwrap();
+    handle.submit_raw(&mk_wire(3)).await.unwrap();
+
+    // 2) إطلاق 8 منتجين متزامنين ينتظرون على WaitWithTimeout
+    let mut waiters = Vec::new();
+    for seq in 4..12u32 {
+        waiters.push(spawn_submit_raw(&service, mk_wire(seq)));
+    }
+    tokio::time::sleep(Duration::from_millis(15)).await;
+
+    // بينما ينتظر 8 منتجين عبر `.await`: الطابور ممتلئ (2) والعامل يحمل 1 -> 0 خانات مفقودة.
+    {
+        let guard = service.shared.lock_state();
+        assert_eq!(guard.queue_len(), 2);
+        assert_eq!(guard.free_slots_len(), 0);
+    }
+
+    // 3) عند تحرير العامل، يكمل جميع المنتجين الثمانية دون أي تجويع وتعود جميع الخانات الـ 3 للحوض.
+    worker_release.notify_one();
+    for waiter in waiters {
+        let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter must complete without slot starvation")
+            .expect("waiter task should not panic");
+        assert_eq!(res, Ok(()));
+    }
+
+    let report = service.shutdown().await.unwrap();
+    assert_eq!(report.frames_accepted, 11);
+    assert_eq!(report.frames_processed, 11);
+    assert_eq!(report.frames_rejected_backpressure, 0);
+
+    let guard = handle.shared.lock_state();
+    assert_eq!(guard.queue_len(), 0);
+    assert_eq!(guard.free_slots_len(), 3);
+}
+
+#[tokio::test]
+async fn panicking_handler_returns_frame_lease_slot_to_unified_pool() {
+    let mk_wire = mk_lazy_wire;
+    let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |frame| async move {
+        if frame.seq() == 1 {
+            panic!("simulated panic while holding FrameLease");
+        }
+    });
+    let handle = service.handle();
+
+    handle.submit_raw(&mk_wire(1)).await.unwrap();
+    while !service.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+        tokio::task::yield_now().await;
+    }
+
+    // رغم ذعر المعالج، أعاد FrameLease::drop الخانة إلى قائمة الخانات الحرة داخل القفل الموحّد.
+    {
+        let guard = service.shared.lock_state();
+        assert_eq!(guard.queue_len(), 0);
+        assert_eq!(guard.free_slots_len(), 3);
+    }
+
+    assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
 }

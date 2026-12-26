@@ -139,14 +139,14 @@ impl<'de> serde::de::Visitor<'de> for BorrowedCowStrVisitor {
     }
 }
 
-fn deserialize_borrowed_str<'de, D>(deserializer: D) -> Result<Cow<'de, str>, D::Error>
+pub(super) fn deserialize_borrowed_str<'de, D>(deserializer: D) -> Result<Cow<'de, str>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     deserializer.deserialize_str(BorrowedCowStrVisitor)
 }
 
-fn deserialize_non_null_borrowed_str<'de, D>(
+pub(super) fn deserialize_non_null_borrowed_str<'de, D>(
     deserializer: D,
 ) -> Result<Option<Cow<'de, str>>, D::Error>
 where

@@ -47,7 +47,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "tuples": re.compile(r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I),
             "turbofish": re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I),
             "cargo_run": re.compile(
-                r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل أول برنامج)", re.I
+                r"^##\s+(?:الخطوة الأخيرة:\s*)?كيف تشغ[ّ]?ل", re.I
             ),
         },
         section_orders=(
@@ -65,6 +65,11 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 "arrays",
                 "tuples",
                 "Tuples section must appear AFTER the Arrays section in Lesson 1.1",
+            ),
+            _PedagogySectionOrderRule(
+                "tuples",
+                "cargo_run",
+                "Cargo run section must appear AFTER the Tuples section in Lesson 1.1",
             ),
         ),
         forbidden_code=(
@@ -167,6 +172,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "named_blocks": re.compile(
                 r"^##\s+.*(?:الحلقات المُسمّاة|الكتل المُسمّاة)", re.I
             ),
+            "turbofish": re.compile(r"^#{2,3}\s+.*(?:Turbofish|::<)", re.I),
         },
         section_orders=(
             _PedagogySectionOrderRule(
@@ -230,6 +236,13 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 "option_result",
                 _PEDAGOGICAL_L1_2_OPTION_RESULT_RE,
                 "`{match}` used before the `Option`/`Result` section in Lesson 1.2",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "turbofish",
+                _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE,
+                "`{match}` used in Lesson 1.2 before a main-body Turbofish explanation heading",
                 check_code=True,
                 check_prose=False,
             ),
