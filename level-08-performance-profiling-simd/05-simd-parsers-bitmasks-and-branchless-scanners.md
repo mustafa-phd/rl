@@ -521,27 +521,7 @@ assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 
 ### 0. ماسح أسطر `HTTP/1.1` الكامل بـ SWAR ونواة تصنيف 64 بايت بـ `AVX2`
 
-يجمع هذا المقتطف الدالة الكاملة `scan_http_lines` التي تربط المرحلة 1 (ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid`) بالمرحلة 2 (`trailing_zeros`/`blsr`):
-
-نبدأ بنواة `byte_lane_mask_u64` التي تحوّل تطابقات أي بايت داخل كلمة `u64` إلى قناع `u8` بصفر تفرّع:
-
-```rust
-#![forbid(unsafe_code)]
-fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let x = w ^ (LO * u64::from(target));
-    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
-}
-let w = u64::from_le_bytes(*b"a\r\nb\r\nc!");
-assert_eq!(byte_lane_mask_u64(w, b'\r'), 0b0001_0010);
-assert_eq!(byte_lane_mask_u64(w, b'\n'), 0b0010_0100);
-```
-
-**شرح خطوةً بخطوة:** يحوّل `XOR` تطابقات البايت الهدف إلى أصفار، ثم يضغط الضرب السحري `0x0002_0408_1020_4081` بتّات التطابق العليا إلى قناع `u8`.
-
-وفوقها تبني `scan_http_lines` ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid` والقفز عبر `trailing_zeros()`:
+تجمع `scan_http_lines` ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid` والقفز بـ `trailing_zeros()`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -575,46 +555,66 @@ assert_eq!(res, vec![&b"Host: a"[..], &b"Accept: */*"[..]]);
 
 **شرح خطوةً بخطوة:** يُصفّر `valid` حشو الذيل ويلتقط `((cr << 1) | prev_cr)` تسلسل `\r\n` عبر حدود الكتل، ثم تقفز `trailing_zeros()` مع `crlf &= crlf - 1` مباشرةً لمواضع الأسطر.
 
-وهذه نواة `classify_struct_64_avx2` التي تبثّ كل جدول 16-بايت إلى نصفَي السجل بـ `_mm256_broadcastsi128_si256` وتدمج النصفين في قناع `u64`:
+### عزل `unsafe` في `simd_ops` وحماية الماسحات الأربعة بـ `#[forbid(unsafe_code)]`
+
+**المشكلة:** إذا وسّع ماكرو التوجيه `dispatch_simd!` كتلة `unsafe { $func(token, ...) }` مباشرةً داخل `scanner.rs` أو `gigatoken.rs`، فسيرفض المترجم وضع `#[forbid(unsafe_code)]` على هذه الوحدات، فيتسلّل `unsafe` بصمت إلى منطق التحليل.
+
+**التشبيه:** فكّر في `simd_ops.rs` كـ **غرفة تحكّم كهربائية مُغلقة** تحوي مفاتيح الجهد العالي (`load_u8x64`، `invoke_with_token_*`، `validate_utf8_to_str`)؛ تضغط الماسحات (`gigatoken`، `scanner`، `simdxml`، `utf8`) أزرارًا معزولة فقط بينما يمنع `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) أي سلك `unsafe` داخلها؛ ويتوقف التشبيه عند وجوب تطابق `#[target_feature]` مع نوع الرمز.
 
 ```rust
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
-    use std::arch::x86_64::*;
-    let lo_tbl = _mm256_broadcastsi128_si256(_mm_setr_epi8(
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-    ));
-    let hi_tbl = _mm256_broadcastsi128_si256(_mm_setr_epi8(
-        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-    ));
-    let (mask_0f, zero) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256());
-    let (halves, _) = block.as_chunks::<32>();
-    let lane = |src: &[u8; 32]| {
-        // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
-        let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
-        let lo = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v, mask_0f));
-        let hi = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f));
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero)) as u32 as u64
-    };
-    !(lane(&halves[0]) | (lane(&halves[1]) << 32))
+mod demo {
+    pub mod simd_ops {
+        use std::arch::x86_64::{__m256i, _mm256_loadu_si256};
+        pub struct Avx2Token(());
+        pub fn summon() -> Option<Avx2Token> {
+            std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
+        }
+        #[target_feature(enable = "avx2")]
+        pub fn load32(src: &[u8; 32]) -> __m256i {
+            // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
+            unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
+        }
+        #[inline(always)]
+        pub fn invoke_1<A, R>(t: Avx2Token, f: unsafe fn(Avx2Token, A) -> R, a: A) -> R {
+            // SAFETY: `t` يثبت دعم `avx2` وقت التشغيل ولا توجد شروط أخرى للنواة.
+            unsafe { f(t, a) }
+        }
+    }
+    #[forbid(unsafe_code)]
+    pub mod scanner_mod {
+        use super::simd_ops::{self, Avx2Token};
+        #[target_feature(enable = "avx2")]
+        fn eq_brace(_t: Avx2Token, block: &[u8; 64]) -> u64 {
+            use std::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_movemask_epi8, _mm256_set1_epi8};
+            let (h, _) = block.as_chunks::<32>();
+            let t = _mm256_set1_epi8(b'{' as i8);
+            let m0 = _mm256_cmpeq_epi8(simd_ops::load32(&h[0]), t);
+            let m1 = _mm256_cmpeq_epi8(simd_ops::load32(&h[1]), t);
+            let lo = _mm256_movemask_epi8(m0) as u32 as u64;
+            let hi = _mm256_movemask_epi8(m1) as u32 as u64;
+            lo | (hi << 32)
+        }
+        pub fn scan_brace(block: &[u8; 64]) -> Option<u64> {
+            simd_ops::summon().map(|t| simd_ops::invoke_1(t, eq_brace, block))
+        }
+    }
 }
 #[cfg(target_arch = "x86_64")]
-if std::arch::is_x86_feature_detected!("avx2") {
-    let mut block = [b'x'; 64];
-    block[0] = b'{';
-    // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
-    assert_eq!(unsafe { classify_struct_64_avx2(&block) }, 1);
+if let Some(mask) = demo::scanner_mod::scan_brace(&[b'{'; 64]) {
+    assert_eq!(mask, u64::MAX);
 }
 ```
 
-**شرح خطوةً بخطوة:** يبثّ `_mm256_broadcastsi128_si256` كل جدول 16-بايت في مسارَي 128-بت، ثم يقاطع النصف السفلي مع العلوي، ويمنع `as u32 as u64` التوسيع الإشاري قبل القلب `!`.
+**شرح خطوةً بخطوة:**
+1. تحصر `simd_ops` التحميل غير المحاذي `load32` ومغلف الاستدعاء `invoke_1` بـ `#[inline(always)]` دون توسيع أي `unsafe` في المستدعي.
+2. تعمل وحدة `scanner_mod` بالكامل تحت `#[forbid(unsafe_code)]` وتستدعي `eq_brace` عبر `invoke_1`، وهو النمط نفسه الذي تفوّض إليه `call_with_token!` و`dispatch_simd!` و`dispatch_simd_clmul!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
 قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**. أي بايت استمرار يتيم مثل `0x80` بعد رقم ASCII (`b"42\x80"`) سيلتصق داخل الرقم، كما تفتح **الترميزات مفرطة الطول (`Overlong`)** — تمثيل حرف قصير ببايتات أكثر من اللازم مثل `C0 80` للصفر — أو **بدائل UTF-16 (`Surrogates`)** في النطاق `U+D800..=U+DFFF` ثغرات تجاوز مرشّحات أو خرق ثوابت `&str`.
 
-لتحويل صلاحية UTF-8 إلى عقد يفرضه المترجم، يقدّم [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) رمز إثبات صفري الكلفة **`#[repr(transparent)] pub struct ValidatedUtf8<'a>(&'a [u8])`** حقله الداخلي خاص؛ لا يُبنى إلا عبر `validate_utf8_simd_checked` أو `ValidatedUtf8::from`، فترفض دوال `tokenize_*` الشرائح الخام وقت الترجمة.
+لتحويل صلاحية UTF-8 إلى عقد يفرضه المترجم، يقدّم [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) رمز إثبات صفري الكلفة **`#[repr(transparent)] pub struct ValidatedUtf8<'a>(&'a str)`** حقله الداخلي خاص؛ لا يُبنى إلا عبر `validate_utf8_simd_checked` (التي تفوّض التحويل الموثَّق إلى `simd_ops::validate_utf8_to_str`) أو `ValidatedUtf8::from`، فترفض دوال `tokenize_*` الشرائح الخام وقت الترجمة وتبقى `utf8.rs` خاليةً من `unsafe`.
 
 تعتمد خوارزمية **Keiser & Lemire** (في `simdjson` و `simdutf`) على أربع مراحل مترابطة تحقق أقل من تعليمة واحدة لكل بايت:
 
@@ -675,7 +675,7 @@ println!("swar_ascii_ok");
 
 **شرح خطوةً بخطوة:** تقسّم `as_chunks::<8>()` الشريحة إلى كلمات 8 بايت وذيل قصير، ويختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة للتأكد أنها ASCII خالص قبل فحص الذيل بـ `b < 0x80`.
 
-تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لرموز القدرات وبدائية `load_u8x64` المطبّعة (`&[u8; 64]`) فتبقى كل نوى المعالجة خاليةً من `unsafe`.
+تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلفات الإرسال الآمن (`invoke_with_token_*`) ورموز القدرات وبدائية `load_u8x64` المطبّعة، فتُجمَّع جميعها تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### 2. تحصين `simdxml` ضد `XXE` / `Billion-Laughs` والإنهاء المغلق على الفشل (`Fail-Closed EOF`)
 

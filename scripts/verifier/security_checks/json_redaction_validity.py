@@ -178,6 +178,77 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
     return audit_files
 
 
+ALLOWED_UNSAFE_SUBMODULES: Dict[str, frozenset[str]] = {
+    "examples/level-04-loom": frozenset(),
+    "examples/level-07-unsafe-miri": frozenset(
+        {"c_bridge", "cell", "ffi", "pinned", "raw_box", "tagged_ptr", "uninit"}
+    ),
+    "examples/level-08-performance": frozenset({"arena", "simd_ops"}),
+    "examples/level-10-nostd": frozenset({"mmio"}),
+    "examples/rl-alloc-counter": frozenset(),
+    "examples/stack-buf-primitives": frozenset(),
+    "exercises/ex-04-atomics": frozenset(),
+    "exercises/ex-07-unsafe-ffi": frozenset(
+        {"edition2024", "ffi", "memory", "milestone", "observability", "pointers"}
+    ),
+    "exercises/ex-08-perf-swar": frozenset({"simd"}),
+    "exercises/ex-09-constant-time": frozenset(),
+    "exercises/ex-10-nostd-mmio": frozenset({"mmio"}),
+}
+
+
+def _collect_crate_root_files(crate_dir: pathlib.Path) -> List[pathlib.Path]:
+    """Collect crate root `.rs` files (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`)."""
+    src_dir = crate_dir / "src"
+    root_files: List[pathlib.Path] = []
+    for candidate in (src_dir / "lib.rs", src_dir / "main.rs"):
+        if candidate.is_file():
+            root_files.append(candidate)
+    bin_dir = src_dir / "bin"
+    if bin_dir.is_dir():
+        root_files.extend(sorted(bin_dir.glob("*.rs")))
+    return root_files
+
+
+def _verify_allowed_unsafe_crate_submodules(
+    crate_dir: pathlib.Path,
+    crate_rel: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce `#[forbid(unsafe_code)]` on every non-allowlisted external submodule in an allowlisted crate."""
+    if crate_rel not in ALLOWED_UNSAFE_SUBMODULES:
+        errors.append(
+            f"{crate_rel}: unsafe-governance lint: crate in `ALLOWED_UNSAFE_CRATES` is missing "
+            "an entry in `ALLOWED_UNSAFE_SUBMODULES`"
+        )
+        return
+
+    allowed_submodules = ALLOWED_UNSAFE_SUBMODULES[crate_rel]
+    for root_file in _collect_crate_root_files(crate_dir):
+        root_rel = root_file.relative_to(repo_root).as_posix()
+        sym_idx = get_rust_symbol_index(root_file)
+        if not sym_idx.parse_ok:
+            errors.append(
+                f"{root_rel}: unsafe-governance lint: failed to parse crate root for "
+                "submodule `#[forbid(unsafe_code)]` verification"
+            )
+            continue
+        if sym_idx.crate_attrs.forbid_unsafe_code:
+            continue
+        for mod_sym in sym_idx.mods:
+            if mod_sym.in_cfg_test or mod_sym.in_fn_body or mod_sym.is_inline:
+                continue
+            if mod_sym.name in allowed_submodules:
+                continue
+            if not mod_sym.forbids_unsafe:
+                errors.append(
+                    f"{root_rel}:{mod_sym.start_line}: unsafe-governance lint: safe submodule "
+                    f"`{mod_sym.name}` in allowlisted crate `{crate_rel}` must declare "
+                    "'#[forbid(unsafe_code)]'"
+                )
+
+
 def verify_unsafe_code_governance(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -203,17 +274,12 @@ def verify_unsafe_code_governance(
         for crate_dir in crate_dirs:
             crate_rel = crate_dir.relative_to(repo_root).as_posix()
             if crate_rel in ALLOWED_UNSAFE_CRATES:
+                _verify_allowed_unsafe_crate_submodules(
+                    crate_dir, crate_rel, repo_root, errors
+                )
                 continue
-            src_dir = crate_dir / "src"
-            root_files: List[pathlib.Path] = []
-            for candidate in (src_dir / "lib.rs", src_dir / "main.rs"):
-                if candidate.is_file():
-                    root_files.append(candidate)
-            bin_dir = src_dir / "bin"
-            if bin_dir.is_dir():
-                root_files.extend(sorted(bin_dir.glob("*.rs")))
 
-            for root_file in root_files:
+            for root_file in _collect_crate_root_files(crate_dir):
                 sym_idx = get_rust_symbol_index(root_file)
                 has_forbid = (
                     sym_idx.crate_attrs.forbid_unsafe_code
