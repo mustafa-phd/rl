@@ -491,7 +491,28 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     };
     let alice_mac = compute_claims_mac(&signing_key, &alice_claims());
 
-    // 1) نجاح التحقق لرمز سليم مع ربط Verified مباشرةً بمطالبات alice فقط
+    // 1) نجاح التحقق لرمز سليم (بما فيه هوية بريد إلكتروني تحتوي `@`) وربط Verified بالحمولة
+    let email_claims = TokenClaims {
+        sub: "alice@example.com".into(),
+        jti: "jti-email-1".into(),
+        roles: vec!["reader".into()],
+        exp: 2_000,
+    };
+    let email_mac = compute_claims_mac(&signing_key, &email_claims);
+    assert!(
+        !email_mac.windows(4).any(|w| w == b"alic" || w == b"@exa"),
+        "claims MAC must not leak plaintext subject bytes"
+    );
+    let email_verified = SignedAuthToken::issue(&signing_key, email_claims)
+        .verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        )
+        .expect("valid signed token with email subject must verify");
+    assert_eq!(email_verified.sub(), "alice@example.com");
+
     let alice_verified = SignedAuthToken::issue(&signing_key, alice_claims())
         .verify(
             &signing_key,
@@ -508,71 +529,38 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     assert!(!alice_verified.has_role("admin"));
     assert!(format!("{alice_verified:?}").contains("[REDACTED]"));
 
-    // 2) رفض العبث بالأدوار (Role Tampering): إضافة "admin" مع MAC رمز alice الأصلي
+    // 2) رفض العبث بالأدوار (Role Tampering) والهوية (sub) والانتهاء (exp) ومفتاح التوقيع
     let mut role_tampered = alice_claims();
     role_tampered.roles.push("admin".into());
-    assert_eq!(
-        SignedAuthToken::from_signed_parts(role_tampered, alice_mac).verify(
-            &signing_key,
-            &store,
-            injected_now_unix,
-            DEFAULT_JWT_MAX_LEEWAY_SECS,
-        ),
-        Err(SignedTokenError::InvalidMac)
-    );
-
-    // 3) رفض العبث بالهوية (sub) أو تاريخ الانتهاء (exp) أو مفتاح التوقيع
     let mut sub_tampered = alice_claims();
     sub_tampered.sub = "admin".into();
-    assert_eq!(
-        SignedAuthToken::from_signed_parts(sub_tampered, alice_mac).verify(
-            &signing_key,
-            &store,
-            injected_now_unix,
-            DEFAULT_JWT_MAX_LEEWAY_SECS,
-        ),
-        Err(SignedTokenError::InvalidMac)
-    );
     let mut exp_tampered = alice_claims();
     exp_tampered.exp = 9_999;
-    assert_eq!(
-        SignedAuthToken::from_signed_parts(exp_tampered, alice_mac).verify(
-            &signing_key,
-            &store,
-            injected_now_unix,
-            DEFAULT_JWT_MAX_LEEWAY_SECS,
-        ),
-        Err(SignedTokenError::InvalidMac)
-    );
-    assert_eq!(
-        SignedAuthToken::from_signed_parts(alice_claims(), alice_mac).verify(
-            &wrong_key,
-            &store,
-            injected_now_unix,
-            DEFAULT_JWT_MAX_LEEWAY_SECS,
-        ),
-        Err(SignedTokenError::InvalidMac)
-    );
-
-    // 4) رفض تبديل المطالبات عبر الرموز (Cross-Token Claim Substitution):
-    //    لا يمكن استخدام MAC رمز alice الصالح مع مطالبات رمز admin غير موقَّع
     let unsigned_admin_claims = TokenClaims {
         sub: "admin".into(),
         jti: "jti-admin-forged".into(),
         roles: vec!["admin".into()],
         exp: 2_000,
     };
-    assert_eq!(
-        SignedAuthToken::from_signed_parts(unsigned_admin_claims, alice_mac).verify(
-            &signing_key,
-            &store,
-            injected_now_unix,
-            DEFAULT_JWT_MAX_LEEWAY_SECS,
-        ),
-        Err(SignedTokenError::InvalidMac)
-    );
+    for (bad_claims, key_ref) in [
+        (role_tampered, &signing_key),
+        (sub_tampered, &signing_key),
+        (exp_tampered, &signing_key),
+        (alice_claims(), &wrong_key),
+        (unsigned_admin_claims, &signing_key),
+    ] {
+        assert_eq!(
+            SignedAuthToken::from_signed_parts(bad_claims, alice_mac).verify(
+                key_ref,
+                &store,
+                injected_now_unix,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
+            Err(SignedTokenError::InvalidMac)
+        );
+    }
 
-    // 5) رفض الرمز المنتهي الصلاحية (now_unix >= exp) والملغى في قائمة jti
+    // 3) رفض الرمز المنتهي الصلاحية (now_unix >= exp) والملغى في قائمة jti
     assert_eq!(
         SignedAuthToken::issue(&signing_key, alice_claims()).verify(
             &signing_key,

@@ -16,12 +16,12 @@ pub enum JwtHeaderError {
     InvalidKeyId,
 }
 
-/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و `alg: none` وحقن `kid`:
+/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و`alg: none` وحقن `kid`.
 ///
-/// 1. ارفض `"none"` بأي حالة أحرف وبعد قصّ المسافات المحيطة بخطأ `AlgNoneRejected`.
-/// 2. ارفض أي خوارزمية لا تطابق `pinned_alg` حرفيًا بخطأ `AlgorithmMismatch`.
-/// 3. ارفض غياب `kid` أو فشله في قواعد الأمان ([`validate_safe_kid`]) أو عدم وجوده ضمن `allowed_kids` بخطأ `InvalidKeyId`.
-/// 4. وإلا أعد `Ok(())`.
+/// **العقد والأولوية:**
+/// - تُرفَض `"none"` بأي حالة أحرف أو مسافات محيطة بـ `AlgNoneRejected`.
+/// - أي خوارزمية لا تطابق `pinned_alg` حرفيًا تُرفَض بـ `AlgorithmMismatch`.
+/// - غياب `kid` أو عدم أمانه (`validate_safe_kid`) أو عدم إدراجه في `allowed_kids` يُرفَض بـ `InvalidKeyId`.
 pub fn guard_jwt_header(
     _alg: &str,
     _pinned_alg: &str,
@@ -80,13 +80,12 @@ impl RefreshTokenStore {
         todo!("implement RefreshTokenStore::is_revoked")
     }
 
-    /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` مع كشف إعادة الاستخدام:
+    /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` مع كشف إعادة الاستخدام.
     ///
-    /// 1. إذا لم يكن `presented_jti` مسجّلًا في `jti_to_family`، أعد `Err(RotationError::UnknownToken)`.
-    /// 2. إذا كان `presented_jti` ملغًى صراحةً أو كانت عائلته ضمن `revoked_families`، أعد `Err(RotationError::Revoked)`.
-    /// 3. إذا لم يطابق `presented_jti` الرمز النشط حاليًا لتلك العائلة (`active_by_family`), فهذه محاولة
-    ///    إعادة استخدام (`Reuse`): أضف العائلة إلى `revoked_families` وأعد `Err(RotationError::TokenReuseDetected)`.
-    /// 4. وإلا حدّث الرمز النشط للعائلة إلى `next_jti`، وسجّل `next_jti -> family_id`، وأعد `Ok(())`.
+    /// **العقد والثوابت:**
+    /// - الرمز غير المسجَّل يُرفَض بـ `UnknownToken`، والرمز الملغى (أو المنتمي لعائلة ملغاة) يُرفَض بـ `Revoked`.
+    /// - تقديم رمز قديم غير نشط من عائلة صالحة يكشف إعادة الاستخدام (`TokenReuseDetected`) ويلغي العائلة بالكامل فورًا.
+    /// - عند النجاح يصبح `next_jti` هو الرمز النشط الوحيد للعائلة ويُسجَّل ضمنها.
     pub fn rotate(&mut self, _presented_jti: &str, _next_jti: &str) -> Result<(), RotationError> {
         let _ = (
             &self.active_by_family,
@@ -176,14 +175,12 @@ impl JtiRevocationStore {
         todo!("implement JtiRevocationStore::revoke_until")
     }
 
-    /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة هامش ساعة `policy_leeway_secs` بفشل مغلق (`Fail-Closed`):
+    /// يتحقق بفشل مغلق (`Fail-Closed`) مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة `policy_leeway_secs`.
     ///
-    /// 1. إذا كان هامش الاحتفاظ في المخزن أصغر من `policy_leeway_secs`، أعد فورًا `LeewayMismatch`
-    ///    **قبل** فحص `jti` أو الاستعلام في المخزن.
-    /// 2. إذا كان `jti` فارغًا أو مسافات بيضاء فقط، أعد `MissingJti`.
-    /// 3. أزِح الوقت الحالي للخلف بمقدار `policy_leeway_secs` بحساب مشبَع دون فيضان سالب؛
-    ///    إذا وُجد قيد للـ `jti` ولم ينقضِ موعد احتفاظه بعد، أعد `Revoked`.
-    /// 4. وإلا أعد `Ok(())`.
+    /// **العقد وحالات الحافة:**
+    /// - إذا كان هامش احتفاظ المخزن أصغر من `policy_leeway_secs` يُرفَض الطلب فورًا بـ `LeewayMismatch` قبل أي فحص آخر.
+    /// - `jti` الفارغ أو المسافات فقط يُرفَض بـ `MissingJti`.
+    /// - يبقى أي `jti` ملغى مرفوضًا بـ `Revoked` طوال نافذة احتفاظه مع أخذ الإزاحة الخلفية للهامش بالحسبان دون فيضان سالب.
     pub fn check_allowed(
         &self,
         _jti: &str,
@@ -267,23 +264,15 @@ impl JwksCache {
         Self::try_new(initial_keys, cooldown_secs)
     }
 
-    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`:
+    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`.
     ///
-    /// 1. **حارس ما قبل الكاش (`Pre-Lookup Gate`):** قبل أي بحث في الكاش أو استدعاء `refresh`
-    ///    أو تحديث طابع آخر تحديث:
-    ///    - ارفض أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` بـ `UnsupportedAlgorithm`.
-    ///    - تحقّق من أمان `kid` عبر [`validate_safe_kid`] (`EmptyKeyId` أو `UnsafeKeyId`).
-    /// 2. **المسار السريع:** إن وُجد `kid` في الكاش، طابق `header_alg` مع الخوارزمية المثبّتة
-    ///    (وإلا `AlgorithmMismatch`) دون استدعاء `refresh`.
-    /// 3. **المسار البطيء (عند غياب `kid`):**
-    ///    - إذا لم تنقضِ فترة التبريد `cooldown_secs` منذ آخر تحديث (بحساب مشبَع)، لا تستدعِ `refresh`
-    ///      وأعد فورًا `UnknownKeyId`.
-    ///    - وإلا استدعِ `refresh` مرة واحدة، وسجّل وقت التحديث الجديد **فور عودتها**
-    ///      قبل فحص الفشل أو صحة الحمولة حتى يظل التبريد فعّالًا بعد الفشل أو الحمولة المشوَّهة:
-    ///      - عند غياب النتيجة (`None`) أعد `RefreshFailed` مع الحفاظ على الكاش الحالي.
-    ///      - عند عودة قائمة فارغة أعد `EmptyJwks` دون مسح الكاش الحالي.
-    ///      - تحقّق من كل مدخل جديد (أمان `kid`، دعم الخوارزمية، عدم تكرار `kid`) قبل استبدال الكاش الحالي.
-    ///      - بعد نجاح جميع الفحوصات فقط استبدل الكاش وأعد البحث عن `kid` ومطابقة الخوارزمية.
+    /// **الثوابت الأمنية والعقد:**
+    /// - **حارس ما قبل الكاش والتبريد:** أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`)
+    ///   أو `kid` غير آمن (`EmptyKeyId`/`UnsafeKeyId`) يُرفَض قبل البحث في الكاش أو استدعاء `refresh` أو استهلاك التبريد.
+    /// - **المسار السريع:** `kid` الموجود في الكاش لا يستدعي `refresh` ويُفحَص ضد خوارزميته المثبّتة (`AlgorithmMismatch`).
+    /// - **المسار البطيء والتبريد:** عند غياب `kid` لا يُستدعى `refresh` ما لم تنقضِ `cooldown_secs` منذ آخر محاولة
+    ///   (`UnknownKeyId`). كل استدعاء لـ `refresh` يختم طابع التبريد حتى عند الفشل (`RefreshFailed`) أو الحمولة الفارغة
+    ///   (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`) دون المساس بالكاش السليم.
     pub fn resolve_and_pin_alg<F>(
         &mut self,
         _kid: &str,
@@ -428,11 +417,14 @@ pub enum SignedTokenError {
     Revoked(JtiRevocationError),
 }
 
-/// يحسب بصمة MAC تعليمية (32 بايت) بصفر تبعيات خارجية تغطي **جميع** مطالبات [`TokenClaims`]
-/// (`sub`, `jti`, عدد الأدوار وكل دور في `roles`, و`exp`) بترميز مسبوق الطول (`PAE`) ومربوط بالمفتاح `key`
-/// بحيث يكشف التحقق أي عبث بالهوية أو الأدوار أو تاريخ الانتهاء أو تبديل مطالبات بين رمزين.
+/// يحسب بصمة MAC تشفيرية أحادية الاتجاه (32 بايت) بصفر تبعيات خارجية (يمكن الاستعانة بـ
+/// `crate::rest_patterns::StreamingSha256`) تغطي **جميع** مطالبات [`TokenClaims`]
+/// (`sub`, `jti`, جميع عناصر `roles`، و`exp`) بترميز مسبوق الطول (`PAE`) ومربوطة بالمفتاح `key`.
 ///
-/// > **ملاحظة أمنية:** للتمرين الخالي من التبعيات فقط؛ في الإنتاج استخدم `HMAC-SHA256` أو `Ed25519`/`PASETO v4`.
+/// **الثوابت الأمنية:** أي تعديل على الهوية (بما فيها عناوين البريد مثل `alice@example.com`) أو `jti`
+/// أو الأدوار أو `exp` أو المفتاح يجب أن يُنتج بصمة مختلفة كليًا دون تسريب بايتات المطالبات أو المفتاح.
+///
+/// > **ملاحظة إنتاجية:** للتمرين الخالي من التبعيات فقط؛ في الإنتاج استخدم `HMAC-SHA256` أو `Ed25519`/`PASETO v4`.
 pub fn compute_claims_mac(_key: &[u8; 32], _claims: &TokenClaims) -> [u8; 32] {
     todo!(
         "implement compute_claims_mac covering sub, jti, roles, and exp with PAE length-prefixing"
@@ -513,16 +505,13 @@ impl SignedAuthToken<Unverified> {
         Self::from_signed_parts(claims, mac)
     }
 
-    /// يتحقق أفينيًا من الرمز بالترتيب الصارم قبل الانتقال إلى `SignedAuthToken<Verified>`:
+    /// يتحقق أفينيًا من الرمز قبل الانتقال إلى `SignedAuthToken<Verified>`.
     ///
-    /// 1. أعد حساب MAC فوق جميع المطالبات (`sub`, `jti`, `roles`, `exp`) عبر [`compute_claims_mac`]
-    ///    وقارنها بزمن ثابت (`crate::api_keys::ct_digest_eq`)؛ عند الفشل أعد `Err(SignedTokenError::InvalidMac)`.
-    /// 2. تحقّق من الانتهاء مقابل الساعة المحقونة `now_unix`: إذا كان `now_unix >= self.claims.exp`
-    ///    أعد `Err(SignedTokenError::Expired)`.
-    /// 3. تحقّق من قائمة الإلغاء عبر `revocations.check_allowed(&self.claims.jti, now_unix, policy_leeway_secs)`
-    ///    وحوّل أي خطأ إلى `Err(SignedTokenError::Revoked(err))`.
-    /// 4. انقل `self.claims` و`self.mac` مباشرةً إلى `SignedAuthToken<Verified>` بحيث ترتبط الحالة
-    ///    الموثَّقة حصريًا بالحمولة التي اجتازت التحقق التشفيري.
+    /// **الأولوية والثوابت الأمنية:**
+    /// - التحقق من بصمة MAC فوق جميع المطالبات بمقارنة ثابتة الزمن أولًا (`InvalidMac`).
+    /// - التحقق من عدم انتهاء الصلاحية (`now_unix >= claims.exp` -> `Expired`).
+    /// - التحقق من قائمة إلغاء `jti` وهامش السياسة (`Revoked`).
+    /// - عند النجاح تُنقل المطالبات المتحقَّق منها مباشرةً إلى `SignedAuthToken<Verified>`.
     pub fn verify(
         self,
         _key: &[u8; 32],

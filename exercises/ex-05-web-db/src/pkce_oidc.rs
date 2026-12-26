@@ -168,25 +168,18 @@ pub enum OidcError {
     TokenLifetimeExceeded,
 }
 
-/// تحقّق من ثوابت رد نداء `OIDC` وفق OIDC Core 1.0 §3.1.3.7 و`token-primitives` بالترتيب التالي:
+/// يتحقق من ثوابت رد نداء `OIDC` ومطالبات الهوية وفق OIDC Core 1.0 §3.1.3.7.
 ///
-/// 1. ارفض `state` الفارغ أو غير المطابق (`policy.expected_state != received_state`) بـ `Err(OidcError::StateMismatch)`.
-/// 2. ارفض `nonce` الفارغ أو غير المطابق (`policy.expected_nonce != claims.nonce`) بـ `Err(OidcError::NonceMismatch)`.
-/// 3. ارفض `claims.iss != policy.expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
-/// 4. ارفض `!claims.aud.contains(policy.expected_aud)` بـ `Err(OidcError::AudienceMismatch)`.
-/// 5. **الطرف المفوَّض `azp` (OIDC Core §3.1.3.7):** حدّد `effective_azp = policy.expected_azp.unwrap_or(policy.expected_aud)`:
-///    - إذا كان `claims.aud.len() > 1`: يجب وجود `claims.azp` (وإلا `MissingAuthorizedParty`) ومطابقته لـ `effective_azp` (وإلا `InvalidAuthorizedParty`).
-///    - إذا كان `claims.aud.len() <= 1` ووُجد `claims.azp = Some(azp)`: يجب مطابقته لـ `effective_azp` (وإلا `InvalidAuthorizedParty`).
-/// 6. **الحدود الزمنية وسقف العمر الثلاثي (بحسابات مشبعة دون فيضان):**
-///    - ارفض `policy.leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` بـ `Err(OidcError::ExcessiveLeeway)`.
-///    - إذا وُجد `claims.nbf = Some(nbf)` وكان `nbf >= claims.exp`، أعد `Err(OidcError::InvalidTimeWindow)`.
-///    - إذا وُجد `claims.iat = Some(iat)` وكان `iat >= claims.exp || iat > policy.now_unix.saturating_add(policy.leeway_secs)`، أعد `Err(OidcError::InvalidIssuedAt)`.
-///    - ارفض `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` بـ `Err(OidcError::Expired)`.
-///    - إذا وُجد `claims.nbf = Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`، أعد `Err(OidcError::NotYetValid)`.
-///    - افرض سقف العمر `policy.max_token_age_secs` (افتراضيًا `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`):
-///      - عند `claims.iat = Some(iat)`: ارفض `claims.exp.saturating_sub(iat) > policy.max_token_age_secs` أو
-///        `policy.now_unix.saturating_sub(iat) > policy.max_token_age_secs` بـ `Err(OidcError::TokenLifetimeExceeded)`.
-///      - عند `claims.iat = None`: ارفض `claims.exp.saturating_sub(policy.now_unix) > policy.max_token_age_secs` بـ `Err(OidcError::TokenLifetimeExceeded)`.
+/// **الأولوية والثوابت الأمنية:**
+/// - **ربط الجلسة والهوية:** رفض `state` الفارغ/غير المطابق (`StateMismatch`)، ثم `nonce` الفارغ/غير المطابق
+///   (`NonceMismatch`)، ثم عدم تطابق `iss` (`IssuerMismatch`)، ثم غياب `expected_aud` من `claims.aud` (`AudienceMismatch`).
+/// - **الطرف المفوَّض (`azp`):** القيمة المتوقّعة هي `expected_azp` وإلا `expected_aud`؛ يجب حضور `azp` ومطابقته
+///   عند تعدد الجماهير (`MissingAuthorizedParty` / `InvalidAuthorizedParty`)، ومطابقته إن حضر مع جمهور مفرد.
+/// - **الحدود الزمنية وسقف العمر (بحسابات مشبَعة دون فيضان):**
+///   - رفض `leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` (`ExcessiveLeeway`).
+///   - رفض النوافذ الفارغة/المعكوسة (`nbf >= exp` -> `InvalidTimeWindow`) و`iat` غير الصالح أو المستقبلي (`InvalidIssuedAt`).
+///   - رفض الرموز المنتهية (`Expired`) أو غير الصالحة بعد (`NotYetValid`) مع مراعاة `leeway_secs`.
+///   - فرض سقف العمر `max_token_age_secs` على مدة الصلاحية الكلية أو المتبقية (`TokenLifetimeExceeded`).
 pub fn validate_oidc_callback(
     _received_state: &str,
     _claims: &OidcClaims,

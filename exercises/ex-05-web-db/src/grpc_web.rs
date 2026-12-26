@@ -113,36 +113,27 @@ pub enum GrpcWebFrame {
     Trailers(Vec<(String, String)>),
 }
 
-/// يرمّز سلسلة إطارات `gRPC-Web` بالصيغة السلكية: `[1-byte flag][4-byte big-endian length][payload]`
-/// مع فرض قواعد التذييل الطرفي والدفاع ضد حقن التذييلات:
+/// يرمّز سلسلة إطارات `gRPC-Web` بالصيغة السلكية `[1-byte flag][4-byte big-endian length][payload]`.
 ///
-/// 1. **إطار `Data(payload)`:** إن كان إطار `Trailers` قد سبق، أعد `FrameAfterTrailers`.
-///    تحقّق أن طول الحمولة يسع داخل `u32` (وإلا `FrameLengthOverflow`)،
-///    ثم اكتب العلم `0x00` والطول بـ 4 بايت `Big-Endian` متبوعًا بالحمولة.
-/// 2. **إطار `Trailers(headers)`:** إن كان إطار `Trailers` قد سبق، أعد `DuplicateTrailers`.
-///    لكل زوج `(k, v)`:
-///    - تحقّق أن `k` غير فارغ وجميع بايتاته ضمن محارف **RFC 9110 `tchar`** (`A-Z`, `a-z`, `0-9`,
-///      `! # $ % & ' * + - . ^ _ \` | ~`)؛ وإلا أعد `InvalidTrailerKey`.
-///    - تحقّق أن `v` خالٍ من `\r` و`\n` و`\0` و`0x7F` ومحارف التحكم `< 0x20` (باستثناء `\t`)؛
-///      وإلا أعد `InvalidTrailerValue` باسم المفتاح بأحرف صغيرة.
-///    - اجمع كل سطر بصيغة `"<lowercase-key>: <value>\r\n"`، تحقّق من سعة الطول في `u32` (`FrameLengthOverflow`)،
-///      ثم اكتبه بعلم `0x80` وطول 4 بايت `Big-Endian`.
+/// **العقد والثوابت الأمنية:**
+/// - إطار `Trailers` (`0x80`) طرفي ووحيد: أي إطار `Data` (`0x00`) بعده يُرفَض بـ `FrameAfterTrailers`،
+///   وتكراره يُرفَض بـ `DuplicateTrailers`.
+/// - طول كل حمولة يجب أن يسع `u32` (`FrameLengthOverflow` عند التجاوز).
+/// - مفاتيح التذييلات يجب أن تكون غير فارغة ومطابقة لـ RFC 9110 `tchar` (`InvalidTrailerKey`) وتُطبَّع لأحرف صغيرة؛
+///   وقيمها يجب أن تخلو من `\r` و`\n` و`\0` و`0x7F` ومحارف التحكم `< 0x20` عدا `\t` (`InvalidTrailerValue`)،
+///   وتُرمَّز كل سطر بصيغة `"<lowercase-key>: <value>\r\n"`.
 pub fn encode_grpc_web_frames(_frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
     todo!("implement encode_grpc_web_frames")
 }
 
-/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية:
+/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية.
 ///
-/// 1. **قبل أي تخصيص:** إذا تجاوز الطول الإجمالي للمدخل `max_total_bytes`، أعد فورًا `TotalBytesExceeded`.
-/// 2. عند بلوغ عدد الإطارات المفكّكة سقف `max_frames`، أعد `TooManyFrames`.
-/// 3. اقرأ ترويسة 5 بايت (علم 1 بايت + طول `Big-Endian` من 4 بايت؛ وإلا `TruncatedHeader`).
-/// 4. إذا تجاوز الطول المعلن `max_frame_bytes` أعد `FrameTooLarge`؛ وإذا نقصت الحمولة أعد `TruncatedPayload`.
-/// 5. لعلم `0x00`: ارفض وجوده بعد إطار تذييلات (`FrameAfterTrailers`)، وإلا أضف إطار بيانات.
-/// 6. لعلم `0x80`: ارفض تكرار التذييلات (`DuplicateTrailers`)، تحقّق من صحة `UTF-8` (`InvalidTrailersUtf8`)،
-///    اقطع `"\r\n"` الختامية الاختيارية وقسّم الأسطر على `"\r\n"`؛ ارفض الأسطر الفارغة أو المحتوية على `\r`/`\n` منفرد
-///    أو الفاقدة لـ `':'` بـ `MalformedTrailerLine`، وتحقق من `tchar` للمفتاح (`InvalidTrailerKey`)
-///    وسلامة القيمة بعد قصّ المسافات/الجدولة (`InvalidTrailerValue`) مع تطبيع المفتاح لأحرف صغيرة.
-/// 7. أي علم آخر -> `UnsupportedFlag`.
+/// **العقد وحالات الحافة:**
+/// - تُفرَض حدود الموارد قبل التخصيص أو المتابعة: `TotalBytesExceeded`، `TooManyFrames`، `FrameTooLarge`،
+///   وتُرفَض الترويسات/الحمولات الناقصة (`TruncatedHeader` / `TruncatedPayload`) والأعلام غير المدعومة (`UnsupportedFlag`).
+/// - إطار التذييلات `0x80` طرفي ووحيد (`FrameAfterTrailers` / `DuplicateTrailers`)، ويجب أن يكون نص `UTF-8` صالحًا
+///   (`InvalidTrailersUtf8`) مقسَّمًا بـ `"\r\n"` دون أسطر فارغة أو `\r`/`\n` منفردة أو غياب `':'` (`MalformedTrailerLine`)،
+///   مع فحص `tchar` للمفتاح (`InvalidTrailerKey`) وسلامة القيمة (`InvalidTrailerValue`) وتطبيع المفتاح لأحرف صغيرة.
 pub fn decode_grpc_web_frames(
     _input: &[u8],
     _limits: GrpcWebDecodeLimits,
@@ -221,22 +212,16 @@ impl GrpcWebCorsPolicy {
     }
 }
 
-/// يتحقق من سلامة سياسة `CORS` لـ `gRPC-Web`:
+/// يتحقق من سلامة سياسة `CORS` لـ `gRPC-Web` بفشل مغلق.
 ///
-/// 1. تحقّق من `allow_origin` بشكل صارم (مطابق لعقد `authority-primitives`):
-///    - إذا احتوى على محارف تحكم (`\r`, `\n`, `\0`, ...) أو كان فارغًا/مسافات فقط -> `Err(GrpcWebError::InvalidAllowOrigin(...))`.
-///    - إذا كان `allow_credentials == true` و `allow_origin.trim() == "*"` -> `Err(GrpcWebError::WildcardWithCredentials)`.
-///    - القيمة `"*"` الحرفية مسموحة فقط عند `allow_credentials == false`.
-///    - أي قيمة أخرى يجب أن تكون أصل `http://` أو `https://` مجردًا وصالحًا (مضيف DNS أو IPv6 مع منفذ صارم اختياري)،
-///      مع رفض `"null"` (دون حساسية لحالة الأحرف) ومخطط `javascript:` و`userinfo` (`@`) والمسارات (`/`, `?`, `#`)
-///      والقوائم متعددة الأصول المفصولة بفواصل أو مسافات -> `Err(GrpcWebError::InvalidAllowOrigin(...))`.
-/// 2. يجب أن تتضمن `allow_methods` الطريقة `"POST"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
-///    وإلا أعد `Err(GrpcWebError::MissingAllowedMethod("POST"))`.
-/// 3. إذا كان `allow_credentials == true` وتضمّنت `allow_headers` العنصر `"*"` (بعد `trim()`) -> `Err(GrpcWebError::WildcardAllowHeaderWithCredentials)`.
-/// 4. يجب أن تتضمن `allow_headers` كلا الترويستين `"x-grpc-web"` و `"content-type"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
-///    وإلا أعد `Err(GrpcWebError::MissingAllowedHeader(missing))`.
-/// 5. يجب أن تتضمن `expose_headers` كلا الترويستين `"grpc-status"` و `"grpc-message"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
-///    وإلا أعد `Err(GrpcWebError::MissingExposedHeader(missing))`.
+/// **الثوابت الأمنية والعقد:**
+/// - **`allow_origin`:** يجب أن يكون أصل `http://` أو `https://` مجردًا وصالحًا (أو `"*"` فقط عند `allow_credentials == false`)؛
+///   يُرفَض `"*"` مع بيانات الاعتماد (`WildcardWithCredentials`)، وتُرفَض القيم الفارغة أو `"null"` أو `javascript:`
+///   أو محارف التحكم أو `userinfo` (`@`) أو المسارات/الاستعلامات أو القوائم متعددة الأصول (`InvalidAllowOrigin`).
+/// - **الطرق والترويسات (دون حساسية لحالة الأحرف وبعد قصّ المسافات):** يجب أن تتضمن `allow_methods` الطريقة `"POST"`
+///   (`MissingAllowedMethod`)، وأن تتضمن `allow_headers` كلًا من `"x-grpc-web"` و`"content-type"` (`MissingAllowedHeader`)
+///   مع رفض `"*"` عند تفعيل بيانات الاعتماد (`WildcardAllowHeaderWithCredentials`)،
+///   وأن تتضمن `expose_headers` كلًا من `"grpc-status"` و`"grpc-message"` (`MissingExposedHeader`).
 pub fn validate_grpc_web_cors(_policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebError> {
     todo!("implement validate_grpc_web_cors")
 }

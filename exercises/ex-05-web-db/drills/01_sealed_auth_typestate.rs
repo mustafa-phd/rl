@@ -1,13 +1,10 @@
-//! تدريب 1 (درس 5.3 — `Sealed Typestate` للمصادقة):
+//! تدريب 1 (درس 5.3 — `Sealed Typestate` للمصادقة، رمز خطأ المترجم `E0308`):
 //!
-//! الخطأ المقصود (`E0308` / ختم السمة):
-//! تمرير `AuthToken<Unverified>` مباشرةً إلى معالج محمي يشترط `&AuthToken<Verified>`
-//! دون المرور عبر بوابة التحقق الأفينية.
-//!
-//! المطلوب إصلاحه:
-//! - لا تعدّل وحدة `auth_gate` ولا توقيع `protected_billing_handler`.
-//! - أصلح `authorize_and_bill` بحيث يمرّ الرمز بمسار التحقق الشرعي (`.verify(revoked)?`)
-//!   قبل تمريره إلى `protected_billing_handler`، ليُرفَض أي رمز مُلغى أو فارغ الـ `jti`.
+//! **العقد والثوابت الأمنية:**
+//! - لا يجوز تعديل وحدة `auth_gate` ولا توقيع `protected_billing_handler`.
+//! - يجب ألّا يصل أي رمز غير مُتحقَّق منه أو ملغًى أو ذي `jti` فارغ إلى `protected_billing_handler`.
+//! - عند صلاحية الرمز تُعيد `authorize_and_bill` مخرج `protected_billing_handler` للرمز الموثَّق
+//!   (بما يشمل الهويات بصيغة بريد إلكتروني مثل `alice@example.com`).
 //!
 //! للتحقق عبر حارس التدريبات:
 //! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`

@@ -119,21 +119,77 @@ fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
     );
 }
 
+fn count_differing_bytes_and_bits(a: &[u8; 32], b: &[u8; 32]) -> (usize, u32) {
+    let mut diff_bytes = 0usize;
+    let mut diff_bits = 0u32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let d = x ^ y;
+        if d != 0 {
+            diff_bytes += 1;
+            diff_bits += d.count_ones();
+        }
+    }
+    (diff_bytes, diff_bits)
+}
+
 #[test]
 fn pae_digest_binds_env_prefix_and_prevents_concatenation_ambiguity() {
     let pepper = [0x42; 32];
     let other_pepper = [0x43; 32];
+    let distinct_secret = "S3cr3t_API_Key_Material_0123456789_ABCDEFGHIJ";
+    let d1 = educational_keyed_digest(&pepper, "sk_live", "k01", distinct_secret);
+    let d1_repeat = educational_keyed_digest(&pepper, "sk_live", "k01", distinct_secret);
+    assert_eq!(d1, d1_repeat, "digest must be deterministic");
+
+    // 1) ربط الفلفل وبادئة البيئة ومنع تصادم الحدود (PAE)
     assert_ne!(
-        educational_keyed_digest(&pepper, "sk_live", "k01", SECRET_V1),
-        educational_keyed_digest(&other_pepper, "sk_live", "k01", SECRET_V1)
+        d1,
+        educational_keyed_digest(&other_pepper, "sk_live", "k01", distinct_secret)
     );
     assert_ne!(
-        educational_keyed_digest(&pepper, "sk_live", "k01", SECRET_V1),
-        educational_keyed_digest(&pepper, "sk_test", "k01", SECRET_V1)
+        d1,
+        educational_keyed_digest(&pepper, "sk_test", "k01", distinct_secret)
     );
     assert_ne!(
         educational_keyed_digest(&pepper, "sk_live", "ab", "c"),
         educational_keyed_digest(&pepper, "sk_live", "a", "bc")
+    );
+
+    // 2) أحادية الاتجاه: لا يجوز تسريب السرّ الخام أو الفلفل أو XOR بسيط داخل البصمة
+    assert_ne!(d1, [0u8; 32], "digest must not be all-zero");
+    assert!(d1[..16].iter().any(|&b| b != 0) && d1[16..].iter().any(|&b| b != 0));
+    let secret_bytes = distinct_secret.as_bytes();
+    for win in secret_bytes.windows(4) {
+        assert!(
+            !d1.windows(4).any(|w| w == win),
+            "API key fingerprint must never leak plaintext secret bytes"
+        );
+    }
+    let mut xor_bypass = [0u8; 32];
+    for i in 0..32 {
+        xor_bypass[i] = secret_bytes[i] ^ pepper[i];
+    }
+    assert_ne!(
+        d1, xor_bypass,
+        "trivial XOR with pepper is not a one-way cryptographic digest"
+    );
+
+    // 3) أثر الانهيار (Avalanche): تغيير بت واحد في السرّ أو الفلفل يغيّر عددًا كبيرًا من البايتات والبتات
+    let flipped_secret = "S3cr3t_API_Key_Material_0123456789_ABCDEFGHIK";
+    let d_flipped_secret = educational_keyed_digest(&pepper, "sk_live", "k01", flipped_secret);
+    let (s_bytes, s_bits) = count_differing_bytes_and_bits(&d1, &d_flipped_secret);
+    assert!(
+        s_bytes >= 16 && s_bits >= 64,
+        "1-char secret change must trigger cryptographic avalanche (got {s_bytes} bytes, {s_bits} bits)"
+    );
+    let mut flipped_pepper = pepper;
+    flipped_pepper[31] ^= 0x01;
+    let d_flipped_pepper =
+        educational_keyed_digest(&flipped_pepper, "sk_live", "k01", distinct_secret);
+    let (p_bytes, p_bits) = count_differing_bytes_and_bits(&d1, &d_flipped_pepper);
+    assert!(
+        p_bytes >= 16 && p_bits >= 64,
+        "1-bit pepper change must trigger cryptographic avalanche (got {p_bytes} bytes, {p_bits} bits)"
     );
 }
 
