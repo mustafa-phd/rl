@@ -4,7 +4,7 @@
 
 كما يعتمد على **المقارنة ثابتة الزمن** لبصمات **مفتاح إثبات لتبادل الشيفرة (`PKCE S256` — Proof Key for Code Exchange)** والتوقيعات، والتحقق الإلزامي من المطالبات الزمنية (`exp` للانتهاء، `nbf` لبداية الصلاحية، و `iat` لوقت الإصدار).
 
-**خريطة الدرس:** تشغيل مثال `PASETO v4.local` (رموز أمنية مستقلة عن المنصة) ← صيغة النقل لـ `JOSE` وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` بـ `JWT` ← `PKCE S256` ورموز `OIDC` المقيَّدة بالمرسل ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل مثال `PASETO v4.local` (رموز أمنية مستقلة عن المنصة) ← صيغة النقل لـ `JOSE` وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` بـ `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt` ← ملحق التحصين الإنتاجي.
 
 ## برنامجك الأول: ختم رمز `PASETO v4.local` وفتحه ورفض التلاعب
 
@@ -224,13 +224,11 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 
 ---
 
-## 4. `PKCE S256` وبصمات `OIDC` والرموز المقيَّدة بالمرسل
+## 4. حماية تبادل الشيفرة عبر `PKCE S256` وبصمات `OIDC`
 
-**المشكلة:** شيفرة التفويض (`authorization_code`) أو رمز `Bearer` المسروق يمكن استخدامهما من أي جهاز ما لم نربط الشيفرة ببصمة `PKCE S256` بزمن ثابت ونقيّد الرمز الحساس بمفتاح المرسل.
+**المشكلة:** شيفرة التفويض (`authorization_code`) يمكن اعتراضها واستبدالها برمز وصول من جهاز آخر ما لم يربط العميل الشيفرة ببصمة **`PKCE S256`** ويتحقّق الخادم من البصمات بزمن ثابت.
 
-**التشبيه:** **`PKCE S256`** يشبه **إيصال أمانات مشفَّر**: يُسلّم العميل بصمة `SHA-256` لكلمة سرّ عابرة عند بدء الطلب، ولا يُصرف له الرمز إلا إذا قدّم الكلمة الأصلية التي تطابق البصمة بزمن ثابت.
-
-أما **إثبات الحيازة على مستوى التطبيق (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`)** و**المصادقة المتبادلة بـ TLS (`mTLS` — Mutual TLS، `RFC 8705`)** فيربطان الرمز بمفتاح لا يغادر الجهاز؛ ويتوقف التشبيه لأن `PKCE` لا يمنع سرقة `access_token` بعد صرفه عند وجود **حقن شيفرة عبر المواقع (`XSS` — Cross-Site Scripting)**.
+**التشبيه:** **`PKCE S256`** يشبه **إيصال أمانات مشفَّر**: يُسلّم العميل بصمة `SHA-256` لكلمة سرّ عابرة (`code_verifier`) عند بدء الطلب، ولا يُصرف له الرمز إلا إذا قدّم الكلمة الأصلية التي تطابق البصمة بزمن ثابت؛ ويتوقف التشبيه لأن `PKCE` يحمي تبادل الشيفرة فقط ولا يمنع سرقة `access_token` بعد صرفه عند وجود **حقن شيفرة عبر المواقع (`XSS` — Cross-Site Scripting)**.
 
 ```rust
 fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
@@ -245,9 +243,43 @@ println!("128-bit digest constant-time check passed");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقارن الدالة بصمة 16 بايتًا (مثل النصف الأيسر 128-بت لـ `at_hash`/`c_hash` في `OIDC`) دون خروج مبكر (وفي الإنتاج نستخدم `subtle::ConstantTimeEq`).
-2. في `PKCE S256` (`RFC 7636`) نحسب `BASE64URL-UNPADDED(SHA256(ASCII(code_verifier)))` داخل `Zeroizing` ونرفض طريقة `plain` نهائيًا.
-3. للرموز الحساسة، نطبّق `DPoP` (`cnf.jkt`) أو `mTLS` (`cnf.x5t#S256`، راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md)) مع ملف `at+jwt` (`RFC 9068`) لمنع خلط أنواع الرموز. (للتدفق التشغيلي وتدوير `JWKS` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).
+1. تقارن الدالة بصمة 16 بايتًا (مثل النصف الأيسر `128-bit` لبصمات `at_hash` و `c_hash` في `OIDC`) عبر جميع البايتات دون خروج مبكر.
+2. في الإنتاج نستبدل هذه المحاكاة التعليمية بـ `subtle::ConstantTimeEq` لمنع المحسّن من تحويلها إلى تفرّع شرطي.
+3. في `PKCE S256` (`RFC 7636`) نحسب `BASE64URL-UNPADDED(SHA256(ASCII(code_verifier)))` داخل `Zeroizing` ونرفض طريقة `plain` نهائيًا.
+
+---
+
+## 5. الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt`
+
+**المشكلة:** حتى بعد حماية تبادل الشيفرة بـ `PKCE`، يظل رمز `Bearer` المسروق قابلًا لإعادة الاستخدام من أي جهاز، كما يتيح قبول رموز غير محدّدة النوع خلط رمز هوية (`ID Token`) برمز وصول (`Access Token`).
+
+**التشبيه:** تقييد الرمز بالمرسل يشبه **بطاقة صعود طائرة مربوطة بصورة جواز السفر ومختومة بوضوح «بطاقة صعود»**: يربط **إثبات الحيازة على مستوى التطبيق (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`)** الرمز ببصمة مفتاح (`cnf.jkt`)، وتربطه **المصادقة المتبادلة بـ TLS (`mTLS` — Mutual TLS، `RFC 8705`)** ببصمة شهادة (`cnf.x5t#S256`)، بينما يمنع ملف **`at+jwt`** (`RFC 9068`) خلط أنواع الرموز.
+
+ويتوقف التشبيه لأن التقييد يضيف تكلفة تحقق في كل طلب ولا يغني عن `TLS` أو حفظ المفتاح داخل بيئة آمنة (راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) لتفاصيل `mTLS` و[الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) لتدوير `JWKS`).
+
+```rust
+fn normalize_typ(raw: &str) -> &str {
+    raw.strip_prefix("application/").unwrap_or(raw)
+}
+
+fn verify_sender_bound(typ: &str, cnf_jkt: &[u8], proof_jkt: &[u8]) -> bool {
+    let valid_typ = normalize_typ(typ).eq_ignore_ascii_case("at+jwt");
+    let same_len = cnf_jkt.len() == proof_jkt.len() && !cnf_jkt.is_empty();
+    let diff = cnf_jkt.iter().zip(proof_jkt).fold(0u8, |a, (&x, &y)| a | (x ^ y));
+    valid_typ && same_len && diff == 0
+}
+
+assert!(verify_sender_bound("application/at+jwt", b"jkt-abc", b"jkt-abc"));
+assert!(!verify_sender_bound("JWT", b"jkt-abc", b"jkt-abc"));
+assert!(!verify_sender_bound("at+jwt", b"jkt-abc", b"jkt-xyz"));
+println!("sender-constrained at+jwt check ok");
+// sender-constrained at+jwt check ok
+```
+
+**شرح خطوةً بخطوة:**
+1. تطبّع `normalize_typ` ترويسة `typ` بإزالة البادئة الاختيارية `application/` وفق `RFC 9068` ثم تتحقّق من مطابقتها لـ `at+jwt` بلا حساسية لحالة الأحرف.
+2. ترفض الدالة أي رمز وصول يحمل نوعًا عامًا مثل `"JWT"` لمنع تمرير `ID Token` بدل `Access Token`.
+3. تُطابق بصمة مفتاح الإثبات `proof_jkt` مع بصمة الربط `cnf_jkt` (وبالمثل مع `cnf.x5t#S256` في `mTLS`، مع استخدام `subtle::ConstantTimeEq` في الإنتاج).
 
 ---
 
