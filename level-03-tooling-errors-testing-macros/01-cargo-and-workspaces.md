@@ -153,6 +153,7 @@ println!("cargo::rerun-if-changed=build.rs");
 println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
 // cargo::rerun-if-env-changed=BUILD_PROFILE_TAG
 println!("cargo::rustc-check-cfg=cfg(strict_audit)");
+// cargo::rustc-check-cfg=cfg(strict_audit)
 let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
 if tag.trim().is_empty() {
     println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
