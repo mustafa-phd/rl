@@ -9,7 +9,7 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// السقف الأمني الأقصى لطول الحمولة بالبايتات (يُفحص قبل أي اقتطاع أو تخصيص).
 pub const MAX_PAYLOAD: u16 = 1024;
 
-/// ترويسة إطار ثنائي مؤطَّر بالطول على السلك (`4` بايتات):
+/// ترويسة إطار ثنائي مؤطَّر بالطول بصيغة النقل (`Wire Format` — `4` بايتات):
 /// `[version: u8][flags: u8][len: u16 Big-Endian]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {

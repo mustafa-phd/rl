@@ -1,9 +1,9 @@
-//! # درس 4.4: داخليات `Future`، `Pin<&mut Self>`، ومنفّذ استطلاع ومفاعل آمن
+//! # درس 4.4: داخليات `Future`، `Pin<&mut Self>`، ومنفّذ استطلاع و `Reactor` آمن
 //!
 //! - `SumFuture`: آلة حالات يدوية تطبّق `Future::poll` عبر `Pin<&mut Self>` وتجمع `n + (n-1) + ... + 1`.
 //! - `poll_to_ready`: منفّذ استطلاع تعليمي بصفر `unsafe` يعتمد على `std::task::Waker::noop()` وتثبيت `std::pin::pin!`.
 //! - `TwoStageStateMachine`: آلة حالات `enum` تحاكي تفكيك `rustc` مع عقد الذعر (`panic!`) بعد حالة `Done`.
-//! - `block_on_reactor`: منفّذ مفاعل بصفر `unsafe` وبصفر دوران نشط يعتمد على `std::task::Wake` و `std::sync::mpsc`.
+//! - `block_on_reactor`: منفّذ `Reactor` بصفر `unsafe` وبصفر دوران نشط يعتمد على `std::task::Wake` و `std::sync::mpsc`.
 //!
 //! شغّل اختبارات هذه الوحدة:
 //! ```text
@@ -53,7 +53,7 @@ impl Future for SumFuture {
 /// شغّل `Future` محليًا حتى يُعيد `Poll::Ready` بصفر `unsafe` وبصفر تبعيات خارجية.
 ///
 /// **حدّ تعليمي:** هذا المنفّذ بالاستطلاع المحلي مخصّص لاختبار الـ `Future`s المحلية،
-/// وليس بديلًا عن مفاعل I/O غير حاجب.
+/// وليس بديلًا عن `I/O Reactor` غير حاجب.
 pub fn poll_to_ready<F: Future>(_fut: F) -> F::Output {
     todo!("ثبّت الـ Future واستطلعه محليًا بصفر unsafe حتى Poll::Ready")
 }
@@ -89,7 +89,7 @@ impl Future for TwoStageStateMachine {
     }
 }
 
-/// شغّل `Future` حتى `Poll::Ready` عبر منفّذ مفاعل بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء الانتظار).
+/// شغّل `Future` حتى `Poll::Ready` عبر منفّذ `Reactor` بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء الانتظار).
 ///
 /// المتطلبات:
 /// - عند `Poll::Pending` يجب أن ينام الخيط على بدائية تزامن نظامية حتى يُوقظه الـ `Waker`
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(dup_out, "woken-by-reactor");
         assert_eq!(dup_polls.load(Ordering::Acquire), 2);
 
-        // 4) تشغيل آلة الحالات من مرحلتين عبر المفاعل
+        // 4) تشغيل آلة الحالات من مرحلتين عبر Reactor
         assert_eq!(block_on_reactor(TwoStageStateMachine::new(5)), 50);
     }
 }

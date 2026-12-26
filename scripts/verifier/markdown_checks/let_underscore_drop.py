@@ -120,31 +120,6 @@ def _check_arabic_terminology_text(
         )
 
 
-# Pre-existing `.rs` comment sites in `examples/` and `exercises/` discovered when
-# extending `verify_arabic_terminology_hygiene` to `.rs` files under a verifier-only
-# file lock. Any new `.rs` comment violation anywhere else is strictly rejected.
-_PREEXISTING_RS_ARABIC_TERMINOLOGY_SITES: frozenset[Tuple[str, int]] = frozenset(
-    {
-        ("examples/level-04-tokio/examples/async_internals_and_cancel_safety.rs", 14),
-        ("examples/level-04-tokio/src/async_internals.rs", 4),
-        ("examples/level-05-web-db/src/api_keys.rs", 1),
-        ("examples/level-09-crypto-pqc/src/framing.rs", 169),
-        ("examples/level-09-crypto-pqc/src/framing.rs", 253),
-        ("examples/level-12-verification/src/protocol.rs", 3),
-        ("examples/level-12-verification/src/protocol.rs", 45),
-        ("exercises/ex-04-atomics/src/futures.rs", 1),
-        ("exercises/ex-04-atomics/src/futures.rs", 6),
-        ("exercises/ex-04-atomics/src/futures.rs", 55),
-        ("exercises/ex-04-atomics/src/futures.rs", 92),
-        ("exercises/ex-04-atomics/src/futures.rs", 388),
-        ("exercises/ex-04-atomics/src/lib.rs", 12),
-        ("exercises/ex-09-constant-time/src/framing.rs", 12),
-        ("exercises/ex-09-constant-time/src/lib.rs", 8),
-        ("exercises/ex-09-constant-time/src/milestone.rs", 621),
-    }
-)
-
-
 def verify_arabic_terminology_hygiene(
     file_path: pathlib.Path,
     text: str,
@@ -172,8 +147,6 @@ def verify_arabic_terminology_hygiene(
         for unit_line_no, unit_text in _iter_rust_comment_units(
             text.splitlines(), start_line_no=1
         ):
-            if (rel_posix, unit_line_no) in _PREEXISTING_RS_ARABIC_TERMINOLOGY_SITES:
-                continue
             _check_arabic_terminology_text(
                 rel_posix, unit_line_no, unit_text, errors, in_rust_comment=True
             )

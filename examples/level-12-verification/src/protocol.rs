@@ -1,6 +1,6 @@
 //! بروتوكول ثنائي مؤطَّر بترتيب Big-Endian مع تحقق صارم من الحدود والسلامة دون أي `panic!`.
 //!
-//! تخطيط الإطار على السلك (`HEADER_LEN = 12` بايت + `payload`):
+//! تخطيط الإطار بصيغة النقل (`Wire Format` — `HEADER_LEN = 12` بايت + `payload`):
 //! - `[0..2]`: رقم سحري `MAGIC = *b"RL"` (`0x524C`)
 //! - `[2]`: إصدار البروتوكول `PROTOCOL_VERSION = 1`
 //! - `[3]`: نوع الإطار `FrameKind` (`1 = Telemetry`, `2 = Command`, `3 = Heartbeat`)
@@ -42,7 +42,7 @@ impl FrameKind {
         }
     }
 
-    /// تمثيل البايت على السلك.
+    /// تمثيل البايت بصيغة النقل (`Wire Format`).
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
