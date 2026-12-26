@@ -1,0 +1,298 @@
+"""Per-file Markdown and fenced-block verification phase for the CLI."""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+from typing import Dict, List, Optional, Set
+
+from verifier.cargo_checks import (
+    CrateSymbolIndex,
+    WorkspaceCargoCatalog,
+    verify_all_features_flag_usage,
+    verify_example_link_symbol_parity,
+    verify_miri_block,
+    verify_root_manifest_paths,
+    verify_starter_lab_symbol_parity,
+    verify_toml_block_split_debuginfo,
+    verify_workspace_cargo_commands,
+)
+from verifier.core import (
+    REQUIRED_WORKSPACE_EDITION,
+    CodeBlock,
+    Stats,
+    extract_fenced_blocks,
+    find_disallowed_block_editions,
+    find_redundant_block_editions,
+)
+from verifier.markdown_checks import (
+    verify_adjacent_fenced_blocks,
+    verify_arabic_terminology_hygiene,
+    verify_bincode_ban_markdown,
+    verify_blockquote_length,
+    verify_clippy_lint_group_accuracy,
+    verify_closing_takeaway_length,
+    verify_companion_crate_links,
+    verify_concept_first_opening,
+    verify_consecutive_rust_block_walls,
+    verify_core_snippet_line_cap,
+    verify_course_exclusions,
+    verify_curriculum_pedagogy,
+    verify_excluded_platform_domains,
+    verify_external_snippet_hygiene,
+    verify_heading_table_spacing,
+    verify_l10_l12_no_typestate_allow_pragmas,
+    verify_len_structure,
+    verify_lesson_bullet_length,
+    verify_lesson_code_block_governance,
+    verify_lesson_prose_length,
+    verify_lesson_readme_backlink,
+    verify_lesson_rust_line_lengths,
+    verify_lesson_table_row_length,
+    verify_let_underscore_drop_myth,
+    verify_level09_crate_symbol_parity,
+    verify_level09_structure_and_anti_stub_guardrails,
+    verify_level10_parity_guardrails,
+    verify_level10_prose_function_parity,
+    verify_list_block_limits,
+    verify_main_body_table_lead_ins,
+    verify_markdown_bold_delimiters,
+    verify_pedagogical_ordering,
+    verify_per_section_four_step_flow,
+    verify_post_code_walkthroughs,
+    verify_post_table_duplication,
+    verify_readme_table_row_length,
+    verify_relative_links,
+    verify_rust_block_length,
+    verify_scientific_claims,
+    verify_standalone_framing,
+    verify_starter_lab_no_facade_links,
+    verify_toolchain_policy_prose,
+)
+from verifier.security_checks import (
+    verify_concurrency_limit_per_route_guardrail,
+    verify_cve_factual_guardrails,
+    verify_duplicate_ct_eq_definitions,
+    verify_no_hardcoded_past_clock_timestamps,
+    verify_security_drift_guardrails,
+    verify_typestate_compliance,
+)
+from verifier.snapshot import snapshot_read_text
+
+
+def _run_common_markdown_checks(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    stats: Stats,
+    errors: List[str],
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    ws_cargo_catalog: WorkspaceCargoCatalog,
+    crate_features_map: Dict[str, Set[str]],
+) -> None:
+    verify_relative_links(
+        md_file, text, repo_root, stats, errors, heading_cache=heading_cache
+    )
+    verify_course_exclusions(md_file, text, repo_root, errors)
+    verify_excluded_platform_domains(md_file, text, repo_root, errors)
+    verify_bincode_ban_markdown(md_file, text, repo_root, errors)
+    verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
+    verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
+    verify_arabic_terminology_hygiene(md_file, text, repo_root, errors)
+    verify_scientific_claims(md_file, text, repo_root, errors)
+    verify_cve_factual_guardrails(md_file, text, repo_root, errors)
+    verify_standalone_framing(md_file, text, repo_root, errors)
+    verify_toolchain_policy_prose(md_file, text, repo_root, errors)
+    verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
+    verify_heading_table_spacing(md_file, text, repo_root, errors)
+    verify_root_manifest_paths(md_file, text, repo_root, errors)
+    verify_workspace_cargo_commands(
+        md_file, text, repo_root, ws_cargo_catalog, errors
+    )
+    verify_all_features_flag_usage(
+        md_file, text, repo_root, crate_features_map, errors
+    )
+    verify_lesson_bullet_length(
+        md_file, text, repo_root, errors, max_chars=args.max_lesson_bullet_chars
+    )
+    verify_list_block_limits(
+        md_file,
+        text,
+        repo_root,
+        errors,
+        max_chars=args.max_list_block_chars,
+        max_items=args.max_list_block_items,
+    )
+    verify_lesson_prose_length(
+        md_file, text, repo_root, errors, max_chars=args.max_lesson_prose_chars
+    )
+    verify_blockquote_length(
+        md_file,
+        text,
+        repo_root,
+        errors,
+        max_line_chars=args.max_blockquote_line_chars,
+        max_bullet_chars=args.max_lesson_bullet_chars,
+        max_block_chars=args.max_blockquote_block_chars,
+    )
+    verify_pedagogical_ordering(md_file, text, repo_root, errors)
+
+
+def _run_lesson_or_readme_checks(
+    md_file: pathlib.Path,
+    text: str,
+    is_lesson: bool,
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    source_url_levels: Set[str],
+    errors: List[str],
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+) -> None:
+    if is_lesson:
+        verify_lesson_readme_backlink(md_file, text, repo_root, errors)
+        verify_curriculum_pedagogy(
+            md_file, text, repo_root, errors, strict_all=args.strict_pedagogy_all
+        )
+        verify_level10_prose_function_parity(md_file, text, repo_root, errors)
+        verify_l10_l12_no_typestate_allow_pragmas(md_file, text, repo_root, errors)
+        verify_len_structure(
+            md_file,
+            text,
+            repo_root,
+            errors,
+            strict_source_urls=args.strict_source_urls,
+            source_url_levels=source_url_levels,
+        )
+        verify_companion_crate_links(md_file, text, repo_root, errors)
+        verify_starter_lab_no_facade_links(md_file, text, repo_root, errors)
+        verify_starter_lab_symbol_parity(
+            md_file, text, repo_root, errors, crate_symbols_cache=exercise_symbol_cache
+        )
+        verify_example_link_symbol_parity(
+            md_file,
+            text,
+            repo_root,
+            errors,
+            example_symbols_cache=example_symbol_cache,
+            exercise_symbols_cache=exercise_symbol_cache,
+        )
+        verify_level09_crate_symbol_parity(
+            md_file, text, repo_root, errors, example_symbols_cache=example_symbol_cache
+        )
+        verify_level09_structure_and_anti_stub_guardrails(md_file, text, repo_root, errors)
+        verify_level10_parity_guardrails(md_file, text, repo_root, errors)
+        verify_lesson_table_row_length(
+            md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
+        )
+        verify_closing_takeaway_length(
+            md_file, text, repo_root, errors, max_chars=args.max_closing_takeaway_chars
+        )
+        verify_post_table_duplication(
+            md_file, text, repo_root, errors, enabled=args.check_post_table_duplication
+        )
+        verify_core_snippet_line_cap(md_file, text, repo_root, errors)
+        verify_per_section_four_step_flow(md_file, text, repo_root, errors)
+        verify_post_code_walkthroughs(md_file, text, repo_root, errors)
+        verify_main_body_table_lead_ins(md_file, text, repo_root, errors)
+    else:
+        verify_concept_first_opening(md_file, text, repo_root, errors)
+        verify_readme_table_row_length(
+            md_file, text, repo_root, errors, max_chars=args.max_readme_table_row_chars
+        )
+        verify_level10_parity_guardrails(md_file, text, repo_root, errors)
+        verify_lesson_table_row_length(
+            md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
+        )
+
+
+def run_markdown_files_phase(
+    all_files: List[pathlib.Path],
+    lesson_set: Set[pathlib.Path],
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    run_standard: bool,
+    run_miri: bool,
+    miri_crate_dir: Optional[pathlib.Path],
+    source_url_levels: Set[str],
+    stats: Stats,
+    errors: List[str],
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    ws_cargo_catalog: WorkspaceCargoCatalog,
+    crate_features_map: Dict[str, Set[str]],
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+) -> List[CodeBlock]:
+    pending_rust_blocks: List[CodeBlock] = []
+    for md_file in all_files:
+        text = snapshot_read_text(md_file)
+        is_lesson = md_file in lesson_set
+        if run_standard:
+            _run_common_markdown_checks(
+                md_file, text, repo_root, args, stats, errors,
+                heading_cache, ws_cargo_catalog, crate_features_map,
+            )
+            _run_lesson_or_readme_checks(
+                md_file, text, is_lesson, repo_root, args, source_url_levels,
+                errors, exercise_symbol_cache, example_symbol_cache,
+            )
+
+        all_blocks = extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root)
+        rust_blocks: List[CodeBlock] = []
+        for block in all_blocks:
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            rust_blocks.append(block)
+            if run_standard:
+                if not args.skip_compile:
+                    pending_rust_blocks.append(block)
+                else:
+                    block_loc = f"{block.file_path.relative_to(repo_root)}:{block.line_no}"
+                    disallowed = find_disallowed_block_editions(block)
+                    if disallowed:
+                        errors.append(
+                            f"{block_loc}: disallowed legacy Rust edition fence tag(s) "
+                            f"{disallowed}; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+                        )
+                    redundant = find_redundant_block_editions(block)
+                    if redundant:
+                        errors.append(
+                            f"{block_loc}: redundant Rust edition fence tag(s) "
+                            f"{redundant}; use plain ```rust fences because "
+                            f"Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
+                        )
+                if is_lesson:
+                    verify_rust_block_length(
+                        block, repo_root, errors, max_lines=args.max_rust_block_lines
+                    )
+                    verify_typestate_compliance(block, repo_root, errors)
+                    verify_security_drift_guardrails(block, repo_root, errors)
+                    verify_no_hardcoded_past_clock_timestamps(block, repo_root, errors)
+                    verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
+                else:
+                    rel_md = md_file.relative_to(repo_root)
+                    if rel_md.parts and rel_md.parts[0].startswith("level-"):
+                        verify_security_drift_guardrails(block, repo_root, errors)
+            if run_miri and miri_crate_dir is not None:
+                verify_miri_block(
+                    block, repo_root, miri_crate_dir, stats, errors, args.verbose
+                )
+
+        if run_standard:
+            verify_external_snippet_hygiene(md_file, rust_blocks, repo_root, errors)
+            verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors)
+        if run_standard and is_lesson:
+            verify_lesson_code_block_governance(md_file, text, rust_blocks, repo_root, errors)
+            verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors)
+            verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors)
+            verify_consecutive_rust_block_walls(
+                md_file, text, rust_blocks, repo_root, errors,
+                max_lines=args.max_consecutive_rust_lines,
+                min_prose_lines=args.min_interleaved_prose_lines,
+            )
+            verify_lesson_rust_line_lengths(
+                md_file, rust_blocks, repo_root, errors, max_chars=args.max_rust_line_chars
+            )
+    return pending_rust_blocks

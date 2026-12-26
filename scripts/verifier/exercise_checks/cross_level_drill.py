@@ -1,0 +1,442 @@
+"""Submodule `cross_level_drill` for `verifier.exercise_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+from verifier.cargo_checks import (
+    _NON_CRATE_RUST_SYMBOLS, _STARTER_LAB_MARKER_RE, _extract_linked_exercise_crates,
+)
+from verifier.core import (
+    ACTIVE_NO_STD_RE, BLOCKQUOTE_PREFIX_RE, CARGO_TOML_PACKAGE_NAME_RE,
+    HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
+    _mask_rust_strings_and_comments, classify_block, extract_fenced_blocks,
+)
+from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
+from .extract_challenge_requested import (
+    _collect_unified_drill_symbols, _extract_top_level_rust_symbols,
+)
+
+
+def verify_cross_level_drill_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+) -> None:
+    """Unified 12-level drill anti-spoiler gate.
+
+    Dynamically extracts top-level drill symbols (`fn`, `struct`, `enum`, `trait`) from
+    every level's `exercises/ex-*/drills/*.rs` (and any `exercises/ex-*/src/*drill*.rs`
+    modules) and fails if any compilable (non-`compile_fail`/non-`runtime_fail`) Rust
+    block in that level's lessons defines a colliding drill symbol.
+    """
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, []
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        crate_dir = (repo_root / exercise_src_rel).parent
+        if not level_dir.is_dir() or not crate_dir.is_dir():
+            continue
+
+        drill_symbols = _collect_unified_drill_symbols(crate_dir, repo_root)
+        if not drill_symbols:
+            continue
+
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                block_symbols = _extract_top_level_rust_symbols(block.body)
+                if not block_symbols:
+                    continue
+                matched = sorted(block_symbols & drill_symbols.keys())
+                if not matched:
+                    continue
+                by_drill: Dict[str, List[str]] = {}
+                for sym in matched:
+                    by_drill.setdefault(drill_symbols[sym], []).append(sym)
+                for rel_drill, syms in sorted(by_drill.items()):
+                    syms_str = ", ".join(f"`{s}`" for s in syms)
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: cross-level drill anti-spoiler lint: "
+                        f"compilable Rust block defines drill symbol(s) {syms_str} "
+                        f"from {rel_drill}; refactor lesson example to an orthogonal domain"
+                    )
+
+
+_DRILL_HARNESS_DRIVER_RE = re.compile(
+    r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|compile_and_run_driver)\s*\("
+)
+
+
+_DRILL_LEGACY_BINARY_RE = re.compile(
+    r"\b(?:add_binary_contract|add_binary|binary_drills)\s*\(|\bDrillKind\s*::\s*Binary\b"
+)
+
+
+def verify_drill_harness_guard_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every `exercises/ex-*` crate with `drills/*.rs` isolates behavioral assertions
+    in an immutable crate-owned driver (`add_lib_with_driver(...)`,
+    `add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`) and rejects
+    legacy self-hosted binary drill APIs (`add_binary_contract`, `add_binary`,
+    `binary_drills`, `DrillKind::Binary`) with zero exemptions."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        drills_dir = crate_dir / "drills"
+        if not drills_dir.is_dir():
+            continue
+        drill_files = [p for p in drills_dir.glob("*.rs") if p.is_file()]
+        if not drill_files:
+            continue
+
+        has_driver_guard = False
+        legacy_binary_hits: List[str] = []
+
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_file in snapshot_iter_rs_files(subdir):
+                if not rs_file.is_file():
+                    continue
+                masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+                if _DRILL_HARNESS_DRIVER_RE.search(masked):
+                    has_driver_guard = True
+                match = _DRILL_LEGACY_BINARY_RE.search(masked)
+                if match:
+                    rel_path = rs_file.relative_to(repo_root).as_posix()
+                    legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
+
+        if not has_driver_guard:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
+                "without wiring a driver-isolated harness (`add_lib_with_driver(...)`, "
+                "`add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`); "
+                "`with_source_guard(...)` alone does not prevent behavioral assertion tampering"
+            )
+
+        for hit in legacy_binary_hits:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-binary-harness lint: legacy binary drill API "
+                f"found in {hit}; migrate drills to `add_lib_with_driver_contract(...)` so "
+                "behavioral assertions live in an immutable crate-owned driver"
+            )
+
+
+_EXERCISE_TEST_FALLBACK_RE = re.compile(
+    r"(?:\bmod\s+standalone_fallback\b|\bstandalone_fallback\s*::|#\s*\[\s*cfg\s*\(\s*not\s*\(\s*test\s*\)\s*\)\s*\])"
+)
+
+
+def verify_no_exercise_test_fallback_engines(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        tests_dir = crate_dir / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(tests_dir):
+            if not rs_file.is_file():
+                continue
+            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+            m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
+            if m is not None:
+                rel = rs_file.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel}: exercise-test-fallback lint: forbidden `{m.group(0).strip()}` "
+                    "dual/fallback test engine branch in `exercises/ex-*/tests/`; use a single "
+                    "`ex_guard_kit::ParsedSource` verifier unconditionally"
+                )
+
+
+_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
+
+
+def verify_drill_stub_rejection(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Copy `exercises/` to a temp dir, pre-build test binaries once into a shared
+    `--target-dir`, then stub ONE `drills/*.rs` file at a time (`fn main() {}` or
+    `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
+    drills_compile_and_pass` rejects that specific stubbed drill."""
+    exercises_dir = repo_root / "exercises"
+    if not (exercises_dir / "Cargo.toml").is_file():
+        return
+
+    with tempfile.TemporaryDirectory(prefix="verify_drill_stub_rejection_") as tmp:
+        tmp_root = pathlib.Path(tmp)
+        tmp_exercises = tmp_root / "exercises"
+        shutil.copytree(
+            exercises_dir,
+            tmp_exercises,
+            ignore=shutil.ignore_patterns("target"),
+        )
+        shared_target_dir = tmp_root / "target"
+        tmp_manifest = tmp_exercises / "Cargo.toml"
+        has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
+
+        crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
+        for crate_dir in sorted(tmp_exercises.iterdir()):
+            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                continue
+            drills_dir = crate_dir / "drills"
+            if not drills_dir.is_dir():
+                continue
+            drill_files = sorted(p for p in drills_dir.glob("*.rs") if p.is_file())
+            if not drill_files:
+                continue
+
+            pkg_name = crate_dir.name
+            crate_manifest = crate_dir / "Cargo.toml"
+            if crate_manifest.is_file():
+                m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
+                if m:
+                    pkg_name = m.group(1)
+
+            crates_with_drills.append((crate_dir.name, pkg_name, drill_files))
+
+        if not crates_with_drills:
+            return
+
+        # Pre-build workspace test binaries once into the shared target-dir so the
+        # per-drill stub loop only executes already-compiled test binaries.
+        prebuild_cmd = ["cargo", "test"]
+        if has_lockfile:
+            prebuild_cmd.append("--locked")
+        prebuild_cmd.extend(
+            [
+                "--manifest-path",
+                str(tmp_manifest),
+                "--target-dir",
+                str(shared_target_dir),
+                "--workspace",
+                "--no-run",
+            ]
+        )
+        try:
+            subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            errors.append(
+                "exercises: drill-stub-rejection lint: pre-building workspace test binaries "
+                "with `cargo test --workspace --no-run` timed out after 600s"
+            )
+            return
+
+        for crate_dir_name, pkg_name, drill_files in crates_with_drills:
+            cmd = ["cargo", "test"]
+            if has_lockfile:
+                cmd.append("--locked")
+            cmd.extend(
+                [
+                    "--manifest-path",
+                    str(tmp_manifest),
+                    "--target-dir",
+                    str(shared_target_dir),
+                    "-p",
+                    pkg_name,
+                    "drills_compile_and_pass",
+                ]
+            )
+            for df in drill_files:
+                original = snapshot_read_text(df)
+                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
+                try:
+                    df.write_text(stub, encoding="utf-8")
+                    try:
+                        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                    except subprocess.TimeoutExpired:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            "`cargo test drills_compile_and_pass` timed out after 300s"
+                        )
+                        continue
+
+                    if comp.returncode == 0:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
+                            "replaced with an empty stub"
+                        )
+                        continue
+
+                    combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
+                    reported_failed = set(_DRILL_SUITE_FAILED_FILE_RE.findall(combined_out))
+                    if reported_failed and df.name not in reported_failed:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"unguarded sibling drill `{df.name}` was not rejected when replaced "
+                            f"with an empty stub (only {sorted(reported_failed)} failed)"
+                        )
+                    elif verbose:
+                        print(
+                            f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
+                            f"({pkg_name}): empty stub rejected as expected"
+                        )
+                finally:
+                    df.write_text(original, encoding="utf-8")
+
+
+_PROSE_DRIFT_PUB_TYPE_RE = re.compile(
+    r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+
+
+_PROSE_DRIFT_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+_PROSE_DRIFT_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+_PROSE_DRIFT_LAB_MENTION_RE = re.compile(
+    r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)",
+    re.IGNORECASE,
+)
+
+
+_PROSE_DRIFT_NAV_LINE_RE = re.compile(r"^\*\*المصادر:\*\*")
+
+
+_PROSE_DRIFT_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحد[يٍ]")
+
+
+_PROSE_DRIFT_DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+
+
+_PROSE_DRIFT_DETAILS_CLOSE_RE = re.compile(r"</details>", re.IGNORECASE)
+
+
+# Generic stdlib, trait, or common English/domain names that should never be
+# flagged as crate-specific starter-lab symbols in lesson prose or diagrams.
+PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        "OutputPin",
+        "SpiDevice",
+        "Write",
+        "Error",
+        "Pool",
+        "Secret",
+        "Token",
+        "Unauthenticated",
+        "Committed",
+        "Endianness",
+    }
+)
+
+
+def _collect_exercise_public_types(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, str]:
+    """Return `{TypeName: rel_path}` for `pub struct` / `pub enum` definitions in an
+    exercise crate's `src/` tree, excluding generic stdlib/trait names and `*Error` types."""
+    if not exercise_src_dir.is_dir():
+        return {}
+    exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    result: Dict[str, str] = {}
+    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
+        if not rs_file.is_file():
+            continue
+        source = snapshot_read_text(rs_file)
+        if repo_root is not None:
+            try:
+                rel_src = rs_file.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_src = rs_file.as_posix()
+        else:
+            rel_src = rs_file.as_posix()
+        masked_source = lex_rust2024_via_audit(source).masked_code
+        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(masked_source):
+            type_name = match.group(1)
+            if type_name in exempt or type_name.endswith("Error"):
+                continue
+            result.setdefault(type_name, rel_src)
+    return result
+
+
+def _collect_prose_drift_exempt_lines(
+    text: str,
+    md_file: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Set[int]:
+    """Return 1-indexed line numbers that are explicit `exercises/` or `examples/`
+    callouts (including multi-line `Starter Lab` callouts and immediately continuing
+    callout bullets) or lesson navigation/source footers."""
+    raw_lines = text.splitlines()
+    n = len(raw_lines)
+    exempt_lines: Set[int] = set()
+    for idx, line in enumerate(raw_lines):
+        ex_crates, has_examples = _extract_linked_exercise_crates(line, md_file, repo_root)
+        is_lab_callout = bool(
+            ex_crates or has_examples or _STARTER_LAB_MARKER_RE.search(line)
+        )
+        if (
+            is_lab_callout
+            or _PROSE_DRIFT_LAB_MENTION_RE.search(line)
+            or _PROSE_DRIFT_NAV_LINE_RE.match(line.strip())
+        ):
+            exempt_lines.add(idx + 1)
+            if is_lab_callout:
+                saw_continuation = False
+                j = idx + 1
+                while j < n:
+                    sub_line = raw_lines[j]
+                    sub_stripped = sub_line.strip()
+                    if not sub_stripped:
+                        if saw_continuation:
+                            break
+                        j += 1
+                        continue
+                    if (
+                        MARKDOWN_HEADING_RE.match(sub_stripped)
+                        or MARKDOWN_HR_RE.match(sub_stripped)
+                        or HTML_DETAILS_SUMMARY_RE.match(sub_stripped)
+                    ):
+                        break
+                    if not (
+                        MARKDOWN_LIST_ITEM_RE.match(sub_line)
+                        or BLOCKQUOTE_PREFIX_RE.match(sub_line)
+                    ):
+                        break
+                    saw_continuation = True
+                    exempt_lines.add(j + 1)
+                    j += 1
+    return exempt_lines

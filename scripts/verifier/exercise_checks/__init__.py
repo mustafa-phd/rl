@@ -1,0 +1,168 @@
+"""Exercise drills, starter-fail, anti-spoiler, and guard anti-regression checks."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from verifier.cargo_checks import (
+    CrateSymbolIndex, _NON_CRATE_RUST_SYMBOLS, _STARTER_LAB_MARKER_RE,
+    _extract_linked_exercise_crates, collect_crate_features_map,
+    discover_helper_exercise_crates, discover_loom_exercise_crates,
+    extract_compile_fail_doctests,
+)
+from verifier.core import (
+    ACTIVE_NO_STD_RE, ADDITIVE_AFTER_COUNT_RE, ADDITIVE_CLAUSE_LINE_RE,
+    ALL_MILESTONE_COVERAGE_RE, ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_RE,
+    ARABIC_EXERCISE_COUNT_RE, BLOCKQUOTE_PREFIX_RE, CARGO_TOML_PACKAGE_NAME_RE,
+    CompileFailDoctest, EX_CRATE_LEVEL_RE, EX_CRATE_NAME_RE, HTML_DETAILS_SUMMARY_RE,
+    LEVEL_DIR_NUM_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
+    REQUIRED_WORKSPACE_EDITION, RUSTC_EMITTED_ERROR_CODE_RE, RUSTC_ERROR_CODE_RE, Stats,
+    TEST_ATTR_LINE_RE, ZERO_DEPENDENCY_CLAIM_RE, ZERO_DEP_DEFAULT_SCOPE_RE,
+    ZERO_DEP_RUNTIME_SCOPE_RE, _WAVE2_STATE_BOUND_RE, _crate_package_name,
+    _extract_fn_body_spans, _find_matching_angle, _find_matching_paren_end, _is_fence_close,
+    _is_ident_char, _mask_rust_literals, _mask_rust_strings_and_comments, _parse_fence_open,
+    _parse_workspace_members, _rustc_worker_count, classify_block, collect_markdown_files,
+    extract_fenced_blocks, first_diagnostic_line, strip_fenced_blocks_for_links,
+    strip_line_comments,
+)
+from verifier.parsers import (
+    CargoWorkspaceResolver, FeatureActivation, YamlParseError,
+    collect_all_declared_dep_extra_features, expand_feature_activations,
+    extract_markdown_http_link_urls, is_rust_fence_info, parse_fence_info_tokens,
+    parse_yaml_workflow,
+)
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, count_inline_cfg_test_lines_via_audit,
+    get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
+    lex_rust2024_via_audit, symbol_index_via_audit,
+)
+from verifier.snapshot import (
+    RepoSnapshot, get_active_snapshot, snapshot_iter_manifests, snapshot_iter_rs_files,
+    snapshot_iter_sh_files, snapshot_read_text, use_snapshot,
+)
+
+from .part_01 import (
+    CFG_TEST_PATH_MOD_RE, CHECKLIST_TOTAL_COUNT_RE, FILE_TEST_SUBCOUNT_CLAIM_RE,
+    INLINE_CONTAINS_TOTAL_RE, INLINE_SUM_TOTAL_RE, PAREN_DRILLS_TERM_RE,
+    PAREN_SUBCOUNT_TERM_RE, PAREN_SUM_PREFIX_RE, UNIT_INTEGRATION_SUBCOUNT_RE, _SCRIPTS_DIR,
+    _check_exercises_readme_count_row, _check_level_readme_exercise_counts,
+    _count_crate_test_functions, _count_crate_test_functions_by_file,
+    _extract_parenthetical_groups, _parse_plus_subcount_terms,
+    _resolve_effective_file_test_counts,
+)
+from .exercise_test_counts import (
+    CARGO_COMPILE_ERROR_RE, CARGO_TEST_PASSING_LINE_RE, CARGO_TEST_SUMMARY_RE,
+    CargoTestSummary, _verify_loom_per_test_fallback, _verify_loom_starter_tests_fail,
+    parse_cargo_test_output, verify_exercise_test_counts,
+)
+from .starter_tests_fail import (
+    _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
+    _WAVE2_DRILL_REPR_ATTR_RE, _WAVE2_DRILL_UNSAFE_ATTR_RE, _WAVE2_GENERIC_STRUCT_HEAD_RE,
+    _WAVE2_SAFETY_COMMENT_RE, _WAVE2_SAFETY_DOC_HEADING_RE, _WAVE2_SEALED_MOD_RE,
+    _WAVE2_SEALED_TRAIT_RE, _extract_typestate_symbols_in_source, _normalize_rust_attr,
+    verify_exercise_typestate_compile_fail_coverage, verify_starter_tests_fail,
+)
+from .drill_comment_spoilers import (
+    _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,
+    collect_exercise_todo_impl_methods, collect_exercise_todo_trait_methods,
+    discover_anti_spoiler_level_mappings, extract_free_fn_definitions,
+    extract_impl_method_definitions, extract_trait_method_definitions,
+    verify_drill_comment_spoilers, verify_ex05_module_readme_parity,
+)
+from .lesson_exercise_anti import (
+    _CHALLENGE_BACKTICK_RE, _CHALLENGE_BARE_IDENT_CREATE_RE, _CHALLENGE_BARE_PREFIX_RE,
+    _CHALLENGE_CREATE_FN_BEFORE_RE, _CHALLENGE_DETAILS_OPEN_RE, _CHALLENGE_FN_PREFIX_RE,
+    _CHALLENGE_HEADING_RE, _CHALLENGE_HELPER_BEFORE_RE, _CHALLENGE_IMPL_HEADER_RE,
+    _CHALLENGE_NEXT_SECTION_RE, _CHALLENGE_QUALIFIED_PREFIX_RE, _CHALLENGE_SELF_PARAM_RE,
+    _CHALLENGE_TRAIT_CTX_BEFORE_RE, _CHALLENGE_TRAIT_INLINE_RE, _CHALLENGE_TYPED_PARAM_RE,
+    _CHALLENGE_TYPE_CTX_AFTER_RE, _CHALLENGE_TYPE_CTX_BEFORE_RE, _CHALLENGE_TYPE_IDENT_RE,
+    _collect_drill_target_symbols, _extract_challenge_line_ranges, _split_balanced_parens,
+    extract_lesson_challenge_prompt, verify_lesson_exercise_anti_spoilers,
+)
+from .extract_challenge_requested import (
+    _CROSS_LEVEL_DRILL_IGNORED_FNS, _CROSS_LEVEL_DRILL_IGNORED_TRAITS,
+    _UNIFIED_DRILL_IGNORED_SYMBOLS, _collect_all_exercise_todo_free_fns,
+    _collect_unified_drill_symbols, _extract_lesson_challenge_spans,
+    _extract_top_level_rust_symbols, extract_challenge_requested_symbols,
+    verify_cross_level_challenge_anti_spoilers, verify_lesson_challenge_self_spoilers,
+)
+from .cross_level_drill import (
+    PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS, _DRILL_HARNESS_DRIVER_RE, _DRILL_LEGACY_BINARY_RE,
+    _DRILL_SUITE_FAILED_FILE_RE, _EXERCISE_TEST_FALLBACK_RE, _PROSE_DRIFT_BACKTICK_SPAN_RE,
+    _PROSE_DRIFT_CHALLENGE_HEADING_RE, _PROSE_DRIFT_DETAILS_CLOSE_RE,
+    _PROSE_DRIFT_DETAILS_OPEN_RE, _PROSE_DRIFT_IDENT_RE, _PROSE_DRIFT_LAB_MENTION_RE,
+    _PROSE_DRIFT_NAV_LINE_RE, _PROSE_DRIFT_PUB_TYPE_RE, _collect_exercise_public_types,
+    _collect_prose_drift_exempt_lines, verify_cross_level_drill_anti_spoilers,
+    verify_drill_harness_guard_coverage, verify_drill_stub_rejection,
+    verify_no_exercise_test_fallback_engines,
+)
+from .lesson_prose_symbol import (
+    _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_SYMBOL_IGNORED_NAMES,
+    _EMBEDDED_DRILL_SOLUTION_RE, _L05_ANTI_SPOILER_PATTERNS, _L08_ANTI_SPOILER_PATTERNS,
+    _NEGATIVE_FIXTURE_BINDING_RE, _RAW_DRILL_FN_MAIN_RE, _collect_crate_drill_functions,
+    _collect_crate_drill_metadata, _collect_crate_src_todo_functions,
+    _extract_drill_string_candidates, verify_lesson_prose_symbol_drift,
+    verify_level08_abi_and_anti_spoilers,
+)
+from .embedded_drill_solutions import (
+    _L09_ANTI_SPOILER_PATTERNS, _L09_DEBUG_IMPL_RE, _L09_SECRET_TUPLE_32_RE,
+    _collect_drill_string_probes_for_file, _collect_src_todo_probes_for_file,
+    verify_embedded_drill_solutions_and_l05_anti_spoilers,
+)
+from .level09_structural_anti import (
+    _classify_exercise_external_deps, _crate_external_dependency_names,
+    _lockfile_has_external_packages, verify_exercise_readme_inventory,
+    verify_level09_structural_anti_spoilers,
+)
+from .exercise_zero_dependency import (
+    _BLOCK_COMMENT_RE, _CONST_INCLUDE_STR_BINDING_RE, _DRILL_HEADER_LITERAL_HINT_PATTERNS,
+    _DRILL_SUITE_GUARD_CALL_RE, _DRILL_SUITE_SELF_CHECK_CALL_RE,
+    _EX02_DRILL_HEADER_BARE_HRTB_RE, _FETCH_UPDATE_GUARD_LITERAL_RE,
+    _FORBIDDEN_BODY_COMPACT_RE, _FORBIDDEN_LEARNER_LIB_DRILL_SYMBOL_RE,
+    _GUARD_CALLBACK_IDENT_RE, _INCLUDE_STR_CALL_RE, _LET_INCLUDE_STR_BINDING_RE,
+    _PARSED_SOURCE_PARSE_CALL_RE, _SIMPLE_IDENT_ARG_RE, _TRY_UPDATE_GUARD_LITERAL_RE,
+    _UNCACHED_PARSED_SOURCE_CALL_RE, _VERIFIER_AUDIT_CALL_RE, _extract_include_str_target_at,
+    _extract_rust_string_literal, _verify_drill_header_literal_hints,
+    collect_exercise_drill_files, extract_drill_header_error_codes, verify_drill_file,
+    verify_exercise_drills, verify_exercise_zero_dependency_claims,
+)
+from .part_12 import (
+    _API_KEY_ENCAPSULATED_STRUCTS, _API_KEY_ENCAPSULATED_TARGETS,
+    _check_api_key_struct_encapsulation, _check_deprecated_fetch_update_guards,
+    _check_guarded_crate_harness_isolation, _check_repeated_uncached_include_str_parses,
+)
+from .exercise_guard_anti import (
+    _EX01_CLOSURE_RE, _EX01_FN_GENERIC_HEAD_RE, _EX01_FORBIDDEN_SYNTAX_PATTERNS,
+    _EX03_MUTATION_LAB_REQUIRED_SYMBOLS, _EX03_REQUIRED_PATHS,
+    _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS, _extract_balanced_angle_body,
+    _split_top_level_generic_params, verify_ex01_level1_syntax_only,
+    verify_exercise_guard_anti_regression,
+)
+from .exercise_structural_and import (
+    _EX10_BUILDER_FN_RE, _EX10_CLEAR_ZEROIZE_CALL_RE, _EX10_INLINE_GUARD_BYPASS_TEST_RE,
+    _EX10_LIB_REQUIRED_XDP_REEXPORTS, _EX10_NON_EXHAUSTIVE_ATTR_RE,
+    _EX10_PARSED_SOURCE_LITERAL_RE, _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS,
+    _EX10_REQUIRED_XDP_CONSTS, _EX10_VLAN_ETHERTYPE_RE, _extract_be16_slice_write_value,
+    _extract_braced_fn_body, _extract_cfg_test_for_ex10, _has_ex10_lib_xdp_reexport,
+    _has_nonzero_be16_slice_write, _mask_cfg_test_for_ex10,
+    _preceding_attr_block_has_non_exhaustive, _resolve_ex10_builder_l3_offset,
+    _verify_ex10_milestone_builders, verify_exercise_newtype_privacy,
+    verify_exercise_structural_and_level3_parity,
+)
+from .ex10_nostd_mmio import (
+    _verify_ex10_src_enums_and_guards, _verify_ex10_xdp_module, verify_ex10_nostd_mmio_parity,
+)
+from .sloc_and_inline import (
+    _EX04_MULTI_SEED_RE, _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES, _L04_EXAMPLES_COUNT_RE,
+    _L04_README_TOKIO_COUNT_RE, _L04_TOKIO_TEST_ATTR_RE, _MAX_INLINE_CFG_TEST_RATIO_PCT,
+    _MAX_NON_TEST_FN_LINES, _MAX_SRC_FILE_SLOC_BUDGET, _SLOC_GUARDED_SRC_DIRS,
+    _is_dedicated_test_submodule_file, verify_ex04_concurrency_completeness,
+    verify_level04_readme_parity, verify_sloc_and_inline_test_guardrails,
+)

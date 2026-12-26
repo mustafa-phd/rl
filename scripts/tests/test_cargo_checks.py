@@ -4220,5 +4220,125 @@ class TestWave2DVerifierHardening(unittest.TestCase):
         )
 
 
+class TestWave3BSeat2CargoHardening(unittest.TestCase):
+    def test_ast_crate_root_detection_avoids_submodule_and_local_var_false_positives(self) -> None:
+        from verifier.cargo_checks import _has_unavailable_external_crate
+
+        # Workspace submodule paths (aead::*, hkdf::Prk) must not be treated as unavailable crates
+        ws_submod = (
+            "use level_09_crypto_pqc::{aead::*, hkdf::Prk};\n"
+            "fn demo() { let _ = 1; }\n"
+        )
+        self.assertFalse(
+            _has_unavailable_external_crate(
+                ws_submod, available_externs={"level_09_crypto_pqc"}
+            )
+        )
+
+        # Local identifier named `cookie` must not trigger external-crate skipping
+        local_var = "fn demo() { let cookie = 1; let _ = cookie; }\n"
+        self.assertFalse(
+            _has_unavailable_external_crate(local_var, available_externs=set())
+        )
+
+        # Dynamic `tokio_uring`: skipped when absent, compiled when available
+        uring_code = "use tokio_uring::fs::File;\nfn demo() {}\n"
+        self.assertTrue(
+            _has_unavailable_external_crate(uring_code, available_externs=set())
+        )
+        self.assertFalse(
+            _has_unavailable_external_crate(
+                uring_code, available_externs={"tokio_uring"}
+            )
+        )
+
+        # Host-impossible crates are always skipped
+        ebpf_code = "use aya_ebpf::macros::xdp;\nfn demo() {}\n"
+        self.assertTrue(
+            _has_unavailable_external_crate(ebpf_code, available_externs={"aya_ebpf"})
+        )
+
+    def test_external_compile_fail_requires_error_code_unless_uncoded_marker_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-06-web-and-application-security" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = []\n', encoding="utf-8"
+            )
+            tmp_dir = root / "build"
+            tmp_dir.mkdir()
+
+            uncoded_no_marker = verify_course.CodeBlock(
+                file_path=md,
+                line_no=10,
+                end_line=15,
+                fence_len=3,
+                info="rust",
+                body=(
+                    '// [خارجي: يتطلب serde = "1"]\n'
+                    "// ❌ يجب أن يفشل في وقت الترجمة\n"
+                    "fn demo() { let x: i32 = \"bad\"; }\n"
+                ),
+            )
+            uncoded_with_marker = verify_course.CodeBlock(
+                file_path=md,
+                line_no=20,
+                end_line=26,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "<!-- verify: uncoded-compile-fail -->\n"
+                    '// [خارجي: يتطلب serde = "1"]\n'
+                    "// ❌ يجب أن يفشل في وقت الترجمة\n"
+                    "fn demo() { let x: i32 = \"bad\"; }\n"
+                ),
+            )
+            stats = verify_course.Stats(skipped=2)
+            errors: list[str] = []
+            with mock.patch.object(
+                verify_course._cargo_checks,
+                "resolve_examples_workspace_externs",
+                return_value=({"serde": root / "libserde.rlib"}, []),
+            ):
+                verify_course.verify_external_rust_blocks(
+                    [uncoded_no_marker, uncoded_with_marker],
+                    root,
+                    tmp_dir,
+                    stats,
+                    errors,
+                )
+            self.assertTrue(
+                any("01-demo.md:10" in e and "E0xxx" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("01-demo.md:20" in e for e in errors), errors)
+
+    def test_level07_miri_pure_stdlib_ub_demo_compiles_positive_norun(self) -> None:
+        md = pathlib.Path("level-07-unsafe-ffi-and-memory-model/04-custom-allocators-and-miri.md")
+        block = verify_course.CodeBlock(
+            file_path=md,
+            line_no=12,
+            end_line=20,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [أداة: يتطلب Miri (cargo +nightly miri run)]\n"
+                "fn main() {\n"
+                "    // ❌ UB يكتشفه Miri عند التشغيل\n"
+                "    let mut x = 10;\n"
+                "    let p: *mut i32 = &mut x;\n"
+                "    unsafe { *p = 20; }\n"
+                "}\n"
+            ),
+        )
+        self.assertTrue(verify_course.is_miri_compile_only_tool_block(block))
+        self.assertFalse(verify_course.should_skip_block(block))
+        expectation, crate_kind = verify_course.classify_block(block)
+        self.assertEqual(expectation, "positive_norun")
+        self.assertEqual(crate_kind, "bin")
+
+
 if __name__ == "__main__":
     unittest.main()

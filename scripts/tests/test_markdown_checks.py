@@ -603,11 +603,13 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "```rust\n"
                 "let _intro = 1;\n"
                 "```\n\n"
+                "نلاحظ أن المتغير `_intro` يوضّح البنية الأساسية.\n\n"
                 "### مثال مطوّل\n\n"
                 "فقرة أولى توضيحية.\n"
                 "فقرة ثانية توضيحية.\n"
                 "فقرة ثالثة توضيحية.\n\n"
                 f"```rust\n{big_external}\n```\n\n"
+                "شرح مختصر للمثال المطوّل قبل الخطأ القريب.\n\n"
                 "### خطأ قريب\n\n"
                 "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
                 "## خطأ شائع\n\n"
@@ -765,14 +767,17 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                     "```rust\n"
                     "let _intro = 1;\n"
                     "```\n\n"
+                    "يبيّن هذا السطر التهيئة الأساسية.\n\n"
                     "### مثال مطوّل\n\n"
                     "سطر تمهيدي أول.\n"
                     "سطر تمهيدي ثانٍ.\n"
                     "سطر تمهيدي ثالث.\n\n"
                     f"```rust\n{ext_a}\n```\n\n"
+                    "شرح قصير لما ينفّذه الجزء الأول.\n\n"
                     "### متابعة\n\n"
                     "سطر واحد.\n\n"
-                    f"```rust\n{ext_b}\n```"
+                    f"```rust\n{ext_b}\n```\n\n"
+                    "شرح قصير لما ينفّذه الجزء الثاني."
                 ),
                 encoding="utf-8",
             )
@@ -1611,6 +1616,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
             "// [خارجي: مثال]\n"
             "fn demo() {}\n"
             "```\n\n"
+            "نلاحظ في هذا المثال بنية الدالة الفارغة.\n\n"
             "### خطأ قريب\n\n"
             "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
             "## خطأ شائع\n\n"
@@ -3597,6 +3603,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "    assert_eq!(x, 1);\n"
             "}\n"
             "```\n\n"
+            "يتحقّق هذا المثال من قيمة `x` مباشرةً.\n\n"
             "### خطأ قريب\n\n"
             "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
             "## خطأ شائع\n\n"
@@ -4552,9 +4559,12 @@ class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
             verify_course.verify_arabic_terminology_hygiene(
                 non_level, non_level_text, root, non_level_errors
             )
-            self.assertEqual(len(non_level_errors), 2, non_level_errors)
+            self.assertEqual(len(non_level_errors), 4, non_level_errors)
             self.assertTrue(any("مُعشوائي" in e for e in non_level_errors), non_level_errors)
             self.assertTrue(any("مفاعل" in e for e in non_level_errors), non_level_errors)
+            self.assertTrue(
+                any("(in Rust comment)" in e for e in non_level_errors), non_level_errors
+            )
 
     def test_real_repo_levels_pass_arabic_terminology_hygiene(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -6739,6 +6749,137 @@ class TestWave2DPermanentRatchets(unittest.TestCase):
             self.assertTrue(any("`#[unsafe(...)]` attribute" in e for e in gov_errs), gov_errs)
             self.assertTrue(any("`unsafe extern` block" in e for e in gov_errs), gov_errs)
             self.assertFalse(any("`unsafe {`" in e for e in gov_errs), gov_errs)
+
+
+class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
+    def test_wave2c_opening_bypass_helpers_deleted(self) -> None:
+        from verifier import markdown_checks
+
+        self.assertFalse(hasattr(markdown_checks, "_DEFERRED_WAVE2C_OPENING_CRATES_RE"))
+        self.assertFalse(hasattr(markdown_checks, "is_deferred_l05_extern"))
+
+    def test_tightened_has_pre_opening_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-05-web-and-databases" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            # Only heading + HTML comment + horizontal rule before first Rust block -> fails
+            weak = (
+                "# 5.1\n\n"
+                "<!-- comment -->\n"
+                "---\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل.\n"
+            )
+            weak_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(md, weak, root, weak_errs)
+            self.assertTrue(
+                any("opening-prose" in e or "Arabic prose" in e for e in weak_errs),
+                weak_errs,
+            )
+
+            # Genuine Arabic prose sentence before first Rust block -> passes
+            good = (
+                "# 5.1\n\n"
+                "يشرح هذا المثال كيف تحجز Rust الذاكرة بأمان قبل تشغيل البرنامج.\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل.\n"
+            )
+            good_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(md, good, root, good_errs)
+            self.assertEqual(good_errs, [])
+
+    def test_core_snippet_line_cap_enforces_main_body_and_exempts_appendix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-02-ownership-and-borrowing" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            long_snippet = "\n".join(f"let v{i} = {i};" for i in range(18))
+            text = (
+                "# 2.1\n\n"
+                "## افتتاح\n\n"
+                "شرح تمهيدي قبل الكود الأول.\n\n"
+                "```rust\nlet a = 1;\n```\n\n"
+                "شرح بعد الكود الأول.\n\n"
+                "## قسم أساسي\n\n"
+                "شرح تمهيدي قبل الكود الثاني.\n\n"
+                f"```rust\n{long_snippet}\n```\n\n"
+                "شرح بعد الكود الثاني.\n\n"
+                "## ملحق: تفاصيل متقدمة\n\n"
+                "شرح في الملحق.\n\n"
+                f"```rust\n{long_snippet}\n```\n"
+            )
+            md.write_text(text, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_core_snippet_line_cap(md, text, root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("core-snippet-cap lint", errs[0])
+
+    def test_post_code_walkthroughs_and_main_body_table_lead_ins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-03-types-and-traits" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            bad_text = (
+                "# 3.1\n\n"
+                "## القسم الأول\n\n"
+                "شرح تمهيدي قبل الكود.\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "## جدول المقارنة\n\n"
+                "| أ | ب |\n"
+                "|---|---|\n"
+                "| 1 | 2 |\n"
+            )
+            md.write_text(bad_text, encoding="utf-8")
+            walk_errs: list[str] = []
+            verify_course.verify_post_code_walkthroughs(md, bad_text, root, walk_errs)
+            self.assertEqual(len(walk_errs), 1, walk_errs)
+            self.assertIn("post-code-walkthrough lint", walk_errs[0])
+
+            table_errs: list[str] = []
+            verify_course.verify_main_body_table_lead_ins(md, bad_text, root, table_errs)
+            self.assertEqual(len(table_errs), 1, table_errs)
+            self.assertIn("table-lead-in lint", table_errs[0])
+
+            good_text = (
+                "# 3.1\n\n"
+                "## القسم الأول\n\n"
+                "شرح تمهيدي قبل الكود.\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "يوضّح هذا الكود تعريف المتغير `x`.\n\n"
+                "## جدول المقارنة\n\n"
+                "يُلخّص الجدول التالي الفروقات الأساسية:\n\n"
+                "| أ | ب |\n"
+                "|---|---|\n"
+                "| 1 | 2 |\n"
+            )
+            ok_walk: list[str] = []
+            ok_table: list[str] = []
+            verify_course.verify_post_code_walkthroughs(md, good_text, root, ok_walk)
+            verify_course.verify_main_body_table_lead_ins(md, good_text, root, ok_table)
+            self.assertEqual(ok_walk, [])
+            self.assertEqual(ok_table, [])
+
+    def test_arabic_calque_lexicon_scans_prose_and_rust_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            text = (
+                "# 9.1\n\n"
+                "نرسل البيانات على السلك دون تشفير.\n\n"
+                "```rust\n"
+                "// نرسل الإطار على السلك هنا\n"
+                "let _ = 1;\n"
+                "```\n"
+            )
+            md.write_text(text, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(md, text, root, errs)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("(in Rust comment)" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

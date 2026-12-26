@@ -1,0 +1,306 @@
+"""Submodule `sloc_and_inline` for `verifier.exercise_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List, Tuple
+from verifier.rust_audit import (
+    count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+)
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+
+# ---------------------------------------------------------------------------
+# Permanent SLOC & Inline `#[cfg(test)]` Anti-Regression Guardrails (Req 6)
+# ---------------------------------------------------------------------------
+
+_INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES: Tuple[str, ...] = (
+    "examples/level-08-performance",
+    "examples/level-09-crypto-pqc",
+    "examples/level-09-fuzz",
+    "examples/level-10-nostd",
+    "examples/level-12-verification",
+)
+
+
+_MAX_INLINE_CFG_TEST_RATIO_PCT: int = 15
+
+
+_MAX_SRC_FILE_SLOC_BUDGET: int = 600
+
+
+_MAX_NON_TEST_FN_LINES: int = 150
+
+
+_SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
+    "exercises/ex-05-web-db/src",
+    "exercises/ex-06-web-security/src",
+    "exercises/ex-guard-kit/src",
+    "examples/authority-primitives/src",
+    "examples/token-primitives/src",
+    "examples/ttl-store/src",
+)
+
+
+def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
+    """Return True for dedicated sibling test submodule files (`*_tests.rs`, `tests_*.rs`, `tests.rs`)."""
+    name = rs_path.name
+    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
+
+
+def verify_sloc_and_inline_test_guardrails(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails:
+
+    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC across each of
+       the 5 upper-level example crates (`level-08-performance`, `level-09-crypto-pqc`,
+       `level-09-fuzz`, `level-10-nostd`, `level-12-verification`).
+    2. Maximum `<= 600` SLOC per `src/**/*.rs` file in `exercises/ex-05-web-db/src/`,
+       `exercises/ex-06-web-security/src/`, `exercises/ex-guard-kit/src/`,
+       `examples/authority-primitives/src/`, `examples/token-primitives/src/`, and
+       `examples/ttl-store/src/`.
+    3. AST-backed `<= 150` lines per non-test Rust function across `examples/` and
+       `exercises/` (enforced uniformly with zero ratchet exemptions).
+    """
+    for crate_rel in _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES:
+        src_dir = repo_root / crate_rel / "src"
+        if not src_dir.is_dir():
+            continue
+        total_prod_sloc = 0
+        inline_cfg_test_sloc = 0
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
+                continue
+            raw = snapshot_read_text(rs_file)
+            total_prod_sloc += len(raw.splitlines())
+            inline_cfg_test_sloc += count_inline_cfg_test_lines_via_audit(raw)
+
+        if (
+            total_prod_sloc > 0
+            and inline_cfg_test_sloc * 100 >= total_prod_sloc * _MAX_INLINE_CFG_TEST_RATIO_PCT
+        ):
+            pct = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
+            errors.append(
+                f"{crate_rel}/src: inline-cfg-test-budget lint: inline #[cfg(test)] accounts for "
+                f"{inline_cfg_test_sloc}/{total_prod_sloc} SLOC ({pct:.1f}%), which meets or exceeds "
+                f"the strictly < {_MAX_INLINE_CFG_TEST_RATIO_PCT}% budget; extract black-box tests "
+                "into `tests/` or private-helper tests into sibling `*_tests.rs` modules"
+            )
+
+    for dir_rel in _SLOC_GUARDED_SRC_DIRS:
+        src_dir = repo_root / dir_rel
+        if not src_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file():
+                continue
+            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            line_count = len(snapshot_read_text(rs_file).splitlines())
+            if line_count > _MAX_SRC_FILE_SLOC_BUDGET:
+                errors.append(
+                    f"{rel_posix}:1: src-sloc-budget lint: file has {line_count} SLOC "
+                    f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused submodules"
+                )
+
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(ws_dir):
+            if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
+                continue
+            rel_ws = rs_file.relative_to(ws_dir)
+            if "tests" in rel_ws.parts:
+                continue
+            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            sym_idx = get_rust_symbol_index(rs_file)
+            for fn in sym_idx.functions:
+                if fn.in_cfg_test or fn.is_test or not fn.has_body:
+                    continue
+                fn_lines = fn.end_line - fn.start_line + 1
+                if fn_lines > _MAX_NON_TEST_FN_LINES:
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: fn-sloc-budget lint: non-test function "
+                        f"`{fn.name}` has {fn_lines} lines (max <= {_MAX_NON_TEST_FN_LINES}); "
+                        "split into focused helpers"
+                    )
+
+
+_EX04_MULTI_SEED_RE = re.compile(
+    r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+(?:0\s*\.\.=?|1\s*\.\.=?)\s*(?:[1-9]\d+(?:u\d+|usize)?|SEEDS|NUM_SEEDS)\b"
+)
+
+
+def verify_ex04_concurrency_completeness(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Guard Level 4 (`exercises/ex-04-atomics/`) MIT 6.5840 & Rust Atomics and Locks invariants:
+    1. `src/milestone.rs`: `loom` check-then-act test for `BoundedPermitPool`.
+    2. `src/lock_free.rs`: lock-free data structure (`compare_exchange_weak`/`LockFreeRingQueue`) + `loom::model`.
+    3. `src/raft.rs`: hands-on `RaftNode` + `RaftStorage`/`PersistentState` + multi-seed fault-injection DST.
+    4. `src/tokio_patterns.rs` & `drills/06_borrowed_permit_across_spawn.rs`: Tokio cancellation/permit drills.
+    """
+    ex04_dir = repo_root / "exercises" / "ex-04-atomics"
+    if not ex04_dir.is_dir():
+        return
+
+    # 1. milestone.rs: loom check-then-act test
+    milestone_rs = ex04_dir / "src" / "milestone.rs"
+    if not milestone_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/milestone.rs: ex04-completeness lint: missing `src/milestone.rs`"
+        )
+    else:
+        m_text = snapshot_read_text(milestone_rs)
+        m_masked = lex_rust2024_via_audit(m_text).masked_code
+        if "loom::model" not in m_masked or "BoundedPermitPool" not in m_masked:
+            errors.append(
+                "exercises/ex-04-atomics/src/milestone.rs: ex04-completeness lint: missing `loom::model` "
+                "check-then-act race test for `BoundedPermitPool`"
+            )
+
+    # 2. lock_free.rs: lock-free structure + loom::model
+    lock_free_rs = ex04_dir / "src" / "lock_free.rs"
+    if not lock_free_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/lock_free.rs: ex04-completeness lint: missing `src/lock_free.rs` "
+            "(lock-free data structure + loom coverage)"
+        )
+    else:
+        lf_text = snapshot_read_text(lock_free_rs)
+        lf_masked = lex_rust2024_via_audit(lf_text).masked_code
+        if "LockFreeRingQueue" not in lf_masked or "loom::model" not in lf_masked:
+            errors.append(
+                "exercises/ex-04-atomics/src/lock_free.rs: ex04-completeness lint: must retain "
+                "`LockFreeRingQueue` and `loom::model` tests"
+            )
+
+    # 3. raft.rs: hands-on Raft with persistence + multi-seed fault-injection DST
+    raft_rs = ex04_dir / "src" / "raft.rs"
+    if not raft_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/raft.rs: ex04-completeness lint: missing `src/raft.rs` "
+            "(hands-on Raft with persistence + multi-seed DST)"
+        )
+    else:
+        r_text = snapshot_read_text(raft_rs)
+        r_masked = lex_rust2024_via_audit(r_text).masked_code
+        missing_raft = [
+            sym
+            for sym in ("RaftNode", "RaftStorage", "PersistentState")
+            if sym not in r_masked
+        ]
+        if missing_raft or not _EX04_MULTI_SEED_RE.search(r_masked):
+            detail = (
+                f"missing {', '.join(missing_raft)}"
+                if missing_raft
+                else "missing multi-seed fault-injection DST loop"
+            )
+            errors.append(
+                f"exercises/ex-04-atomics/src/raft.rs: ex04-completeness lint: {detail}"
+            )
+
+    # 4. tokio_patterns.rs + drills/06_borrowed_permit_across_spawn.rs
+    tokio_rs = ex04_dir / "src" / "tokio_patterns.rs"
+    if not tokio_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/tokio_patterns.rs: ex04-completeness lint: missing "
+            "`src/tokio_patterns.rs` (Tokio cancellation/permit/shutdown drills)"
+        )
+    else:
+        t_text = snapshot_read_text(tokio_rs)
+        t_masked = lex_rust2024_via_audit(t_text).masked_code
+        if (
+            "select_frame_or_interrupt" not in t_masked
+            or "BoundedBlockingExecutor" not in t_masked
+            or "run_bounded_workers" not in t_masked
+        ):
+            errors.append(
+                "exercises/ex-04-atomics/src/tokio_patterns.rs: ex04-completeness lint: must retain "
+                "`select_frame_or_interrupt`, `BoundedBlockingExecutor`, and `run_bounded_workers`"
+            )
+
+    drill06 = ex04_dir / "drills" / "06_borrowed_permit_across_spawn.rs"
+    if not drill06.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs: ex04-completeness lint: "
+            "missing borrowed-permit-across-spawn drill"
+        )
+
+    verify_level04_readme_parity(repo_root, errors)
+
+
+_L04_EXAMPLES_COUNT_RE = re.compile(r"(\d+)\s+اختبارًا.*?(?:ضمن|في)\s+(\d+)\s+ملف(?:ًا)?\s+Rust")
+
+
+_L04_TOKIO_TEST_ATTR_RE = re.compile(r"#\[\s*tokio::test(?:\s*\([^)]*\))?\s*\]")
+
+
+_L04_README_TOKIO_COUNT_RE = re.compile(
+    r"(\d+)\s+(?:اختبارات\s+)?`#\[tokio::test\]`"
+)
+
+
+def verify_level04_readme_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `level-04-concurrency-and-tokio/README.md` test counts and `src/durable_queue.rs`
+    documentation stay in sync with `examples/level-04-tokio` and `exercises/ex-04-atomics`."""
+    readme = repo_root / "level-04-concurrency-and-tokio" / "README.md"
+    if not readme.is_file():
+        return
+    text = snapshot_read_text(readme)
+    rel_readme = "level-04-concurrency-and-tokio/README.md"
+
+    l4_examples_dir = repo_root / "examples" / "level-04-tokio"
+    if l4_examples_dir.is_dir():
+        rs_files = [
+            p
+            for p in snapshot_iter_rs_files(l4_examples_dir)
+            if "target" not in p.relative_to(l4_examples_dir).parts
+        ]
+        actual_tests = sum(
+            sum(1 for fn in get_rust_symbol_index(p).functions if fn.is_test)
+            for p in rs_files
+        )
+        actual_files = len(rs_files)
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if "examples/level-04-tokio" not in line:
+                continue
+            m = _L04_EXAMPLES_COUNT_RE.search(line)
+            if m:
+                stated_tests = int(m.group(1))
+                stated_files = int(m.group(2))
+                if stated_tests != actual_tests or stated_files != actual_files:
+                    errors.append(
+                        f"{rel_readme}:{line_no}: level04-readme-parity lint: README states "
+                        f"{stated_tests} tests across {stated_files} Rust files in "
+                        f"`examples/level-04-tokio`, but crate has {actual_tests} tests across "
+                        f"{actual_files} Rust files"
+                    )
+
+    ex04_src = repo_root / "exercises" / "ex-04-atomics" / "src"
+    if ex04_src.is_dir():
+        if (ex04_src / "durable_queue.rs").is_file() and "src/durable_queue.rs" not in text:
+            errors.append(
+                f"{rel_readme}:1: level04-readme-parity lint: `exercises/ex-04-atomics/src/durable_queue.rs` "
+                "exists but is not documented in `level-04-concurrency-and-tokio/README.md`"
+            )
+        actual_tokio = 0
+        for rs_path in snapshot_iter_rs_files(ex04_src):
+            masked = lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code
+            actual_tokio += len(_L04_TOKIO_TEST_ATTR_RE.findall(masked))
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for m in _L04_README_TOKIO_COUNT_RE.finditer(line):
+                stated_tokio = int(m.group(1))
+                if stated_tokio != actual_tokio:
+                    errors.append(
+                        f"{rel_readme}:{line_no}: level04-readme-parity lint: README states "
+                        f"{stated_tokio} `#[tokio::test]` in `exercises/ex-04-atomics`, "
+                        f"but crate has {actual_tokio}"
+                    )

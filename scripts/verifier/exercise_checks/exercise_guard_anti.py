@@ -1,0 +1,310 @@
+"""Submodule `exercise_guard_anti` for `verifier.exercise_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import Dict, List, Optional, Tuple
+from verifier.core import (
+    _extract_fn_body_spans, _find_matching_paren_end, _mask_rust_strings_and_comments,
+)
+from verifier.rust_audit import (
+    get_cfg_test_spans_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+)
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+from .exercise_zero_dependency import (
+    _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
+    _PARSED_SOURCE_PARSE_CALL_RE, _VERIFIER_AUDIT_CALL_RE,
+)
+from .part_12 import (
+    _check_api_key_struct_encapsulation, _check_deprecated_fetch_update_guards,
+    _check_guarded_crate_harness_isolation, _check_repeated_uncached_include_str_parses,
+)
+from .sloc_and_inline import verify_sloc_and_inline_test_guardrails
+
+
+def verify_exercise_guard_anti_regression(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce semantic AST guardrails across `exercises/`:
+
+    1. Forbid any reference to the removed `body_compact` text-scanning helper.
+    2. Forbid raw comment strippers / hand-rolled string AST parsers (e.g. `strip_rust_comments`,
+       `enum_decl_has_variants`) in exercise crates.
+    3. Forbid direct `ParsedSource::parse*` calls inside `DrillSuite` guard callbacks across
+       learner exercise crates (excluding `ex-guard-kit`), enforcing single-pass parsing via
+       `with_parsed_guard` or `ex_guard_kit::contract_backed_source_guard`.
+    4. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
+       (DrillSuite runtime execution) and `tests/guard_kit_tests.rs` (workspace audit).
+    5. Reject repeated uncached `ParsedSource::parse*` calls on the same `include_str!` target
+       across `exercises/ex-*/src/**` and `exercises/ex-*/tests/**` (excluding `ex-guard-kit`).
+    6. Reject drill-guard contracts and self-test blocks inside learner `src/lib.rs` and require
+       every guarded crate (`ex-01`..`ex-12` except `ex-04`) to maintain its `tests/` harness and
+       invoke `DrillSuite::assert_contract_self_checks`.
+    7. Block public secret, digest, revocation, or metadata fields on Level 5 API key structs
+       and guard against unbounded `ApiKeyStore` regressions.
+    """
+    _check_api_key_struct_encapsulation(repo_root, errors)
+    verify_sloc_and_inline_test_guardrails(repo_root, errors)
+
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for rs_path in snapshot_iter_rs_files(exercises_dir):
+        rel_parts = rs_path.relative_to(exercises_dir).parts
+        if "target" in rel_parts or ".git" in rel_parts:
+            continue
+        rel = rs_path.relative_to(repo_root).as_posix()
+        try:
+            raw_text = snapshot_read_text(rs_path)
+        except OSError as exc:
+            errors.append(f"{rel}: unable to read Rust file for guard anti-regression check: {exc}")
+            continue
+
+        masked = _mask_rust_strings_and_comments(raw_text)
+        if _FORBIDDEN_BODY_COMPACT_RE.search(masked):
+            errors.append(
+                f"{rel}: forbidden `body_compact` text-scanning reference detected; "
+                "use semantic `syn` AST predicates on `ex_guard_kit::FnBody` instead"
+            )
+        sym_idx = get_rust_symbol_index(rs_path)
+        for fn in sym_idx.functions:
+            if fn.name in (
+                "strip_rust_comments",
+                "strip_comments",
+                "strip_line_comments",
+                "enum_decl_has_variants",
+            ):
+                errors.append(
+                    f"{rel}: forbidden raw comment stripper or string-based parser `fn {fn.name}` detected; "
+                    "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
+                )
+
+        if rel_parts and rel_parts[0] != "ex-guard-kit":
+            fn_bodies_by_name: Optional[Dict[str, List[str]]] = None
+            for gm in _DRILL_SUITE_GUARD_CALL_RE.finditer(masked):
+                method_name = gm.group(1)
+                open_paren_idx = gm.end() - 1
+                close_end = _find_matching_paren_end(masked, open_paren_idx)
+                if close_end is None:
+                    continue
+                arg_text = masked[open_paren_idx + 1 : close_end - 1]
+                if _PARSED_SOURCE_PARSE_CALL_RE.search(arg_text):
+                    errors.append(
+                        f"{rel}: DrillSuite `.{method_name}(...)` callback calls "
+                        "`ParsedSource::parse*` directly; use `.with_parsed_guard(|_, _, parsed| ...)` "
+                        "or `ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                    )
+                    continue
+                ident_m = _GUARD_CALLBACK_IDENT_RE.match(arg_text)
+                if ident_m:
+                    cb_name = ident_m.group(1)
+                    if fn_bodies_by_name is None:
+                        fn_bodies_by_name = {}
+                        for fn_name, body_start, body_end in _extract_fn_body_spans(masked):
+                            fn_bodies_by_name.setdefault(fn_name, []).append(
+                                masked[body_start:body_end]
+                            )
+                    if any(
+                        _PARSED_SOURCE_PARSE_CALL_RE.search(body)
+                        for body in fn_bodies_by_name.get(cb_name, ())
+                    ):
+                        errors.append(
+                            f"{rel}: DrillSuite `.{method_name}({cb_name})` callback helper "
+                            f"`fn {cb_name}` calls `ParsedSource::parse*` directly; use "
+                            "`.with_parsed_guard(|_, _, parsed| ...)` or "
+                            "`ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                        )
+
+    guard_kit_dir = exercises_dir / "ex-guard-kit"
+    if guard_kit_dir.is_dir():
+        required_wiring_files = [
+            (
+                guard_kit_dir / "src" / "drills.rs",
+                "DrillSuite must wire `audit_parsed_verifiers` from `verifier_audit`",
+            ),
+            (
+                guard_kit_dir / "tests" / "guard_kit_tests.rs",
+                "ex-guard-kit test suite must execute `audit_parsed_verifiers` workspace audit",
+            ),
+        ]
+        for target_path, reason in required_wiring_files:
+            rel = target_path.relative_to(repo_root).as_posix()
+            if not target_path.is_file():
+                errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
+                continue
+            masked = _mask_rust_strings_and_comments(snapshot_read_text(target_path))
+            if not _VERIFIER_AUDIT_CALL_RE.search(masked):
+                errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
+
+    _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, errors)
+    _check_guarded_crate_harness_isolation(exercises_dir, repo_root, errors)
+    _check_deprecated_fetch_update_guards(exercises_dir, repo_root, errors)
+
+
+_EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("ex-02-typestate", ("assert_non_exhaustive", "assert_newtype_private")),
+    (
+        "ex-03-errors-and-macros",
+        ("assert_non_exhaustive", "assert_newtype_private", "StreamingBudgetReader"),
+    ),
+    ("ex-04-atomics", ("assert_non_exhaustive",)),
+    ("ex-05-web-db", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-06-web-security", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-07-unsafe-ffi", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-08-perf-swar", ("assert_non_exhaustive",)),
+    ("ex-09-constant-time", ("assert_non_exhaustive",)),
+    ("ex-10-nostd-mmio", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-11-hardening", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-12-invariants", ("assert_non_exhaustive", "assert_newtype_private")),
+)
+
+
+_EX01_FORBIDDEN_SYNTAX_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("struct", re.compile(r"\bstruct\b")),
+    ("enum", re.compile(r"\benum\b")),
+    ("impl", re.compile(r"\bimpl\b")),
+    ("trait", re.compile(r"\btrait\b")),
+    ("RefCell", re.compile(r"\bRefCell\b")),
+    ("Cell", re.compile(r"\bCell\b")),
+)
+
+
+_EX01_FN_GENERIC_HEAD_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*<")
+
+
+_EX01_CLOSURE_RE = re.compile(
+    r"\bmove\s*\|"
+    r"|(?:[=(,;{\[]|\breturn\b)\s*\|\s*\|"
+    r"|(?:[=(,;{\[]|\breturn\b)\s*\|\s*(?:mut\s+)?(?:[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))"
+    r"(?:\s*:\s*[^|,]+)?(?:\s*,\s*(?:mut\s+)?(?:[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))"
+    r"(?:\s*:\s*[^|,]+)?)*\s*,?\s*\|"
+)
+
+
+def _split_top_level_generic_params(param_list: str) -> List[str]:
+    parts: List[str] = []
+    depth_angle = 0
+    depth_paren = 0
+    depth_bracket = 0
+    start = 0
+    for idx, ch in enumerate(param_list):
+        if ch == "<":
+            depth_angle += 1
+        elif ch == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif ch == "," and depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
+            part = param_list[start:idx].strip()
+            if part:
+                parts.append(part)
+            start = idx + 1
+    tail = param_list[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced_angle_body(text: str, open_idx: int) -> Optional[str]:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx]
+    return None
+
+
+def verify_ex01_level1_syntax_only(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 1 syntax-only gate on `exercises/ex-01-ownership/{src,drills}` via `ex-guard-audit`.
+
+    Forbids `struct`, `enum`, `impl`, `trait`, non-lifetime generic parameters on functions,
+    closures, `RefCell`, and `Cell` outside `#[cfg(test)]`, comments, and string literals.
+    """
+    ex01_dir = repo_root / "exercises" / "ex-01-ownership"
+    if not ex01_dir.is_dir():
+        return
+
+    target_files: List[pathlib.Path] = []
+    for sub in ("src", "drills"):
+        sub_dir = ex01_dir / sub
+        if sub_dir.is_dir():
+            target_files.extend(snapshot_iter_rs_files(sub_dir))
+
+    for rs_path in target_files:
+        raw = snapshot_read_text(rs_path)
+        lex = lex_rust2024_via_audit(raw)
+        chars = list(lex.masked_code)
+        n = len(chars)
+        for lit_start, lit_end in lex.literal_spans:
+            for k in range(max(0, lit_start), min(lit_end, n)):
+                if chars[k] != "\n":
+                    chars[k] = "0"
+        cfg_spans = get_cfg_test_spans_via_audit(raw)
+        for start, end in cfg_spans:
+            for k in range(max(0, start), min(end, n)):
+                if chars[k] != "\n":
+                    chars[k] = " "
+        non_test = "".join(chars)
+
+        rel = rs_path.relative_to(repo_root).as_posix()
+        for label, pattern in _EX01_FORBIDDEN_SYNTAX_PATTERNS:
+            m = pattern.search(non_test)
+            if m:
+                line_no = non_test.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line_no}: level1-syntax-gate: forbidden Level 2+ construct "
+                    f"`{label}` in `ex-01-ownership`"
+                )
+
+        for m in _EX01_FN_GENERIC_HEAD_RE.finditer(non_test):
+            fn_name = m.group(1)
+            body = _extract_balanced_angle_body(non_test, m.end() - 1)
+            if body is None:
+                continue
+            for param in _split_top_level_generic_params(body):
+                if not param.startswith("'"):
+                    line_no = non_test.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"{rel}:{line_no}: level1-syntax-gate: forbidden generic type/const "
+                        f"parameter `{param}` on `fn {fn_name}` in `ex-01-ownership`"
+                    )
+                    break
+
+        cm = _EX01_CLOSURE_RE.search(non_test)
+        if cm:
+            line_no = non_test.count("\n", 0, cm.start()) + 1
+            errors.append(
+                f"{rel}:{line_no}: level1-syntax-gate: forbidden closure syntax "
+                f"in `ex-01-ownership`"
+            )
+
+
+_EX03_REQUIRED_PATHS: Tuple[Tuple[str, str], ...] = (
+    ("build.rs", "Level 3 build-script mastery lab (`build.rs`)"),
+    ("ex-03-proc-macro/Cargo.toml", "Level 3 proc-macro companion crate manifest"),
+    ("ex-03-proc-macro/src/lib.rs", "Level 3 proc-macro implementation"),
+    ("src/mutation_lab.rs", "Level 3 mutation-testing lab module"),
+)
+
+
+_EX03_MUTATION_LAB_REQUIRED_SYMBOLS: Tuple[str, ...] = (
+    "MUTANT_PARSERS",
+    "assert_fault_catching_suite_kills_all_mutants",
+)

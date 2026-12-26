@@ -6214,5 +6214,63 @@ class TestWave2B1ExerciseGuardrails(unittest.TestCase):
             self.assertTrue(any("examples/README.md:1:" in e for e in errors), errors)
 
 
+class TestWave3BSeat2ExerciseHardening(unittest.TestCase):
+    def test_max_non_test_fn_lines_ratchet_is_deleted(self) -> None:
+        from verifier import exercise_checks
+
+        self.assertFalse(hasattr(exercise_checks, "_MAX_NON_TEST_FN_LINES_RATCHET"))
+
+    def test_ex11_hardening_expects_assert_newtype_private(self) -> None:
+        from verifier import exercise_checks
+
+        expected_map = dict(exercise_checks._EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS)
+        self.assertIn("assert_newtype_private", expected_map["ex-11-hardening"])
+
+    def test_verify_exercise_newtype_privacy_rejects_public_tuple_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-11-hardening" / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "lib.rs").write_text(
+                "pub struct ExposedToken(pub String);\n"
+                "pub struct SealedToken(String);\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_newtype_privacy(root, errors)
+            self.assertTrue(
+                any("ExposedToken" in e and "newtype-privacy lint" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("SealedToken" in e for e in errors), errors)
+
+    def test_verify_level04_readme_parity_checks_durable_queue_and_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l4 = root / "level-04-concurrency-and-tokio"
+            l4.mkdir(parents=True)
+            ex04_src = root / "exercises" / "ex-04-atomics" / "src"
+            ex04_src.mkdir(parents=True)
+            (ex04_src / "durable_queue.rs").write_text("pub struct Queue;\n", encoding="utf-8")
+
+            # Missing src/durable_queue.rs documentation
+            (l4 / "README.md").write_text("# المستوى 4\n\n- [4.1](01-threads.md)\n", encoding="utf-8")
+            bad_errs: list[str] = []
+            verify_course.verify_level04_readme_parity(root, bad_errs)
+            self.assertTrue(
+                any("durable_queue.rs" in e and "level04-readme-parity lint" in e for e in bad_errs),
+                bad_errs,
+            )
+
+            # Documenting src/durable_queue.rs passes
+            (l4 / "README.md").write_text(
+                "# المستوى 4\n\n- `exercises/ex-04-atomics/src/durable_queue.rs`\n",
+                encoding="utf-8",
+            )
+            ok_errs: list[str] = []
+            verify_course.verify_level04_readme_parity(root, ok_errs)
+            self.assertEqual(ok_errs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

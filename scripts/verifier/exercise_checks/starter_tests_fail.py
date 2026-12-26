@@ -1,0 +1,334 @@
+"""Submodule `starter_tests_fail` for `verifier.exercise_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import subprocess
+from typing import Dict, List, Set, Tuple
+from verifier.cargo_checks import (
+    discover_helper_exercise_crates, discover_loom_exercise_crates,
+    extract_compile_fail_doctests,
+)
+from verifier.core import (
+    CompileFailDoctest, Stats, _WAVE2_STATE_BOUND_RE, _find_matching_angle,
+    first_diagnostic_line,
+)
+from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.snapshot import snapshot_read_text
+
+from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
+
+
+def verify_starter_tests_fail(
+    repo_root: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests,
+    while running helper crates (`[package.metadata.rl] role = "helper"`) directly expecting exit 0."""
+    exercises_dir = repo_root / "exercises"
+    exercises_manifest = exercises_dir / "Cargo.toml"
+    if not exercises_manifest.is_file():
+        return
+
+    helper_crates = discover_helper_exercise_crates(repo_root)
+    has_lockfile = (exercises_dir / "Cargo.lock").is_file()
+
+    for helper_pkg, _helper_manifest in helper_crates:
+        helper_cmd = ["cargo", "test"]
+        if has_lockfile:
+            helper_cmd.append("--locked")
+        helper_cmd.extend(
+            [
+                "--manifest-path",
+                str(exercises_manifest),
+                "-p",
+                helper_pkg,
+            ]
+        )
+        try:
+            helper_comp = subprocess.run(
+                helper_cmd, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                "cargo test timed out after 300s"
+            )
+            continue
+        if helper_comp.returncode != 0:
+            detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
+            )
+        elif verbose:
+            print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
+
+    cmd = ["cargo", "test"]
+    if has_lockfile:
+        cmd.append("--locked")
+    cmd.extend(
+        [
+            "--manifest-path",
+            str(exercises_manifest),
+            "--workspace",
+            "--all-features",
+            "--tests",
+            "--no-fail-fast",
+        ]
+    )
+    for helper_pkg, _helper_manifest in helper_crates:
+        cmd.extend(["--exclude", helper_pkg])
+
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test timed out after 300s"
+        )
+        return
+
+    summary = parse_cargo_test_output(comp.stdout, comp.stderr)
+    if summary.compile_error:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: starter test compilation failed ({detail})"
+        )
+        return
+
+    if summary.summaries_found == 0 or (summary.passed + summary.failed) == 0:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: zero starter tests discovered "
+            f"({detail})"
+        )
+        return
+
+    if summary.passed > 0 or summary.passing_tests:
+        preview = ", ".join(summary.passing_tests[:10])
+        if len(summary.passing_tests) > 10:
+            preview += f", ... (+{len(summary.passing_tests) - 10} more)"
+        names_note = f" [{preview}]" if preview else ""
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: expected 0 passing starter tests, "
+            f"but {summary.passed} passed{names_note}"
+        )
+        return
+
+    if comp.returncode == 0:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test unexpectedly exited with "
+            "status 0 (expected all starter tests to fail)"
+        )
+        return
+
+    stats.starter_tests_failed = summary.failed
+    if verbose:
+        print(
+            f"  [OK starter-fail] exercises/Cargo.toml: "
+            f"0 passed, {summary.failed} failed across {summary.summaries_found} test target(s)"
+        )
+
+    loom_crates = discover_loom_exercise_crates(repo_root)
+    if loom_crates:
+        _verify_loom_starter_tests_fail(
+            exercises_dir, exercises_manifest, loom_crates, stats, errors, verbose
+        )
+
+
+# ---------------------------------------------------------------------------
+# Wave 2 Permanent Anti-Regression Guardrails
+# ---------------------------------------------------------------------------
+
+_WAVE2_SEALED_MOD_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
+
+
+_WAVE2_SEALED_TRAIT_RE = re.compile(
+    r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>{;]*>)?\s*:[^{;]*\bSealed\b"
+)
+
+
+_WAVE2_GENERIC_STRUCT_HEAD_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*<"
+)
+
+
+def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
+    """Return sorted typestate trait/struct names defined in `masked_code`.
+
+    Detects:
+      1. Sealed typestate / capability traits (`mod sealed`/`mod private` +
+         `pub trait ...: ...Sealed`).
+      2. Generic typestate state-machine structs (`struct Foo<..., S: ...State>`
+         or `struct Foo<..., S: sealed::Sealed>` including `where`-clause bounds).
+    """
+    symbols: Set[str] = set()
+    has_sealed_mod = bool(_WAVE2_SEALED_MOD_RE.search(masked_code))
+    if has_sealed_mod:
+        for m in _WAVE2_SEALED_TRAIT_RE.finditer(masked_code):
+            symbols.add(m.group(1))
+
+    for m in _WAVE2_GENERIC_STRUCT_HEAD_RE.finditer(masked_code):
+        struct_name = m.group(1)
+        lt_idx = m.end() - 1
+        gt_idx = _find_matching_angle(masked_code, lt_idx)
+        if gt_idx is None:
+            continue
+        generic_params = masked_code[lt_idx + 1 : gt_idx]
+        # Scan up to the struct body delimiter (`{`, `;`, or `(`) to capture optional `where` clauses.
+        tail_end = len(masked_code)
+        for delim in ("{", ";", "("):
+            idx = masked_code.find(delim, gt_idx + 1)
+            if idx != -1 and idx < tail_end:
+                tail_end = idx
+        where_tail = masked_code[gt_idx + 1 : tail_end]
+        if _WAVE2_STATE_BOUND_RE.search(generic_params) or _WAVE2_STATE_BOUND_RE.search(
+            where_tail
+        ):
+            symbols.add(struct_name)
+
+    return sorted(symbols)
+
+
+def verify_exercise_typestate_compile_fail_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require pinned `compile_fail,E####` doctests for every exercise typestate source file.
+
+    Automatically discovers every `exercises/ex-*/src/**/*.rs` file defining a sealed
+    typestate / capability trait (`mod sealed`/`mod private` + `pub trait ...: ...Sealed`)
+    or generic typestate state-machine struct (`struct Foo<S: ...State>`), and verifies
+    that the file (or its parent exercise crate's `src/lib.rs` public docs referencing
+    the detected symbol) contains at least one pinned `compile_fail,E####` doctest.
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    lib_doctest_cache: Dict[pathlib.Path, List[CompileFailDoctest]] = {}
+
+    for rs_file in sorted(exercises_dir.glob("ex-*/src/**/*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = rs_file.relative_to(repo_root)
+        if any(part in ("target", ".git") for part in rel.parts):
+            continue
+
+        text = snapshot_read_text(rs_file)
+        masked = lex_rust2024_via_audit(text).masked_code
+        typestate_symbols = _extract_typestate_symbols_in_source(masked)
+        if not typestate_symbols:
+            continue
+
+        file_coded = [
+            dt for dt in extract_compile_fail_doctests(rs_file, text) if dt.expected_codes
+        ]
+        if file_coded:
+            continue
+
+        # Fallback: check parent exercise crate's `src/lib.rs` public docs for a pinned
+        # `compile_fail,E####` doctest that references at least one detected symbol.
+        crate_dir = repo_root / rel.parts[0] / rel.parts[1]
+        lib_rs = crate_dir / "src" / "lib.rs"
+        covered_in_lib = False
+        if lib_rs.is_file() and lib_rs.resolve() != rs_file.resolve():
+            if lib_rs not in lib_doctest_cache:
+                lib_text = snapshot_read_text(lib_rs)
+                lib_doctest_cache[lib_rs] = [
+                    dt
+                    for dt in extract_compile_fail_doctests(lib_rs, lib_text)
+                    if dt.expected_codes
+                ]
+            sym_re = re.compile(
+                r"\b(?:" + "|".join(re.escape(sym) for sym in typestate_symbols) + r")\b"
+            )
+            for dt in lib_doctest_cache[lib_rs]:
+                if sym_re.search(dt.body):
+                    covered_in_lib = True
+                    break
+
+        if not covered_in_lib:
+            syms_fmt = ", ".join(f"`{sym}`" for sym in typestate_symbols)
+            errors.append(
+                f"{rel.as_posix()}:1: exercise-typestate-compile-fail lint: defines sealed "
+                f"typestate/capability symbol(s) {syms_fmt} without any pinned "
+                "`/// ```compile_fail,E####` doctest in this file (or referencing it in "
+                "the crate's `src/lib.rs` docs); add at least one pinned `compile_fail,E####` "
+                "doctest proving invalid transitions (`E0599`), encapsulation (`E0451`/`E0423`), "
+                "or trait sealing (`E0277`)"
+            )
+
+
+_WAVE2_DRILL_GIVEAWAY_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"خطأ\s+مقصود|مقصود\s*:"),
+        "explicit Arabic intentional-error giveaway marker (`خطأ مقصود` / `مقصود:`)",
+    ),
+    (
+        re.compile(r"\b(?:TODO|FIXME)\s*:"),
+        "explicit `TODO:` / `FIXME:` fix recipe marker",
+    ),
+)
+
+
+_WAVE2_DRILL_FIX_SYNTAX_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        "verbatim Rust fix syntax `where Self: Sized`",
+    ),
+    (
+        re.compile(r"\bPhantomData\s*<\s*fn\s*\("),
+        "verbatim Rust fix syntax `PhantomData<fn(...)>`",
+    ),
+    (
+        re.compile(r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*"),
+        "verbatim HRTB fix syntax `for<'...>`",
+    ),
+    (
+        re.compile(r"\bimpl\s+Iterator\b"),
+        "verbatim Rust fix syntax `impl Iterator`",
+    ),
+    (
+        re.compile(r"\bCow::Borrowed\b"),
+        "verbatim Rust fix syntax `Cow::Borrowed`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?thread::scope\b"),
+        "verbatim Rust fix syntax `thread::scope`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?pin::pin!\b"),
+        "verbatim Rust fix syntax `pin::pin!`",
+    ),
+    (
+        re.compile(r"\bread_unaligned\b|\baddr_of!\b"),
+        "verbatim Rust fix syntax `read_unaligned` / `addr_of!`",
+    ),
+    (
+        re.compile(r"\bimpl\s+From\s*<|\bFrom\s*<\s*ParseIntError\s*>"),
+        "verbatim Rust fix syntax `impl From<...>`",
+    ),
+)
+
+
+_WAVE2_DRILL_REPR_ATTR_RE = re.compile(r"#\[\s*repr\s*\([^)\]]*\)\s*\]|#\[\s*repr\s*\(")
+
+
+_WAVE2_DRILL_UNSAFE_ATTR_RE = re.compile(r"#\[\s*unsafe\s*\([^)\]]*\)\s*\]|#\[\s*unsafe\s*\(")
+
+
+_WAVE2_SAFETY_COMMENT_RE = re.compile(r"^//\s*SAFETY\s*:", re.IGNORECASE)
+
+
+_WAVE2_SAFETY_DOC_HEADING_RE = re.compile(r"^///\s*#\s*Safety\b", re.IGNORECASE)
+
+
+_WAVE2_DOC_HEADING_RE = re.compile(r"^///\s*#")
+
+
+def _normalize_rust_attr(raw_attr: str) -> str:
+    return re.sub(r"\s+", " ", raw_attr).strip()

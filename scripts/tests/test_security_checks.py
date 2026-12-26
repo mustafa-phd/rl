@@ -5609,8 +5609,10 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
         shim_text = shim_path.read_text(encoding="utf-8")
         self.assertLess(len(shim_text.splitlines()), 120)
         self.assertNotIn("_has_preceding_safety_comment", shim_text)
-        sec_path = pathlib.Path(__file__).resolve().parents[1] / "verifier" / "security_checks.py"
-        sec_text = sec_path.read_text(encoding="utf-8")
+        sec_dir = pathlib.Path(__file__).resolve().parents[1] / "verifier" / "security_checks"
+        sec_text = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(sec_dir.rglob("*.py"))
+        )
         self.assertNotIn("def _has_preceding_safety_comment", sec_text)
         self.assertNotIn("def _mask_cfg_test_items", sec_text)
 
@@ -7893,6 +7895,69 @@ class TestWave2B1SecurityGuardrails(unittest.TestCase):
             ),
             errors,
         )
+
+
+class TestWave3BSeat2SecurityHardening(unittest.TestCase):
+    def test_preauth_zero_alloc_covers_ex06_and_expanded_heap_containers(self) -> None:
+        from verifier.security_checks import _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES
+
+        self.assertIn(
+            "exercises/ex-06-web-security/src/",
+            _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES,
+        )
+        containers = (
+            "Box<str>",
+            "Vec<u8>",
+            "Arc<str>",
+            "Rc<str>",
+            "CString",
+            "OsString",
+            "PathBuf",
+            "HashMap<u8, u8>",
+            "BTreeMap<u8, u8>",
+        )
+        for ty in containers:
+            with self.subTest(container=ty):
+                code = f"pub enum AuthError {{ Bad({ty}) }}\n"
+                errs: list[str] = []
+                verify_course.verify_preauth_error_zero_alloc_guardrails(
+                    code, "exercises/ex-06-web-security/src/auth.rs", errs
+                )
+                self.assertTrue(
+                    any("AuthError" in e for e in errs),
+                    f"Expected heap payload error for {ty}, got {errs}",
+                )
+
+    def test_policy_struct_encapsulation_rejects_pub_fields_and_ignores_cfg_test_and_data_structs(
+        self,
+    ) -> None:
+        bad_code = (
+            "pub struct RateLimits {\n"
+            "    pub max_rpm: u32,\n"
+            "}\n"
+            "pub struct CorsPolicy {\n"
+            "    max_age: u32,\n"
+            "}\n"
+            "pub struct JwtTemporalClaims {\n"
+            "    pub exp: u64,\n"
+            "}\n"
+            "pub struct GraphQlStats {\n"
+            "    pub depth: usize,\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    pub struct TestPolicy {\n"
+            "        pub allow_all: bool,\n"
+            "    }\n"
+            "}\n"
+        )
+        errs: list[str] = []
+        verify_course.verify_policy_struct_encapsulation_guardrails(
+            bad_code, "exercises/ex-06-web-security/src/policy.rs", errs
+        )
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("RateLimits", errs[0])
+        self.assertIn("policy-struct-encapsulation lint", errs[0])
 
 
 if __name__ == "__main__":

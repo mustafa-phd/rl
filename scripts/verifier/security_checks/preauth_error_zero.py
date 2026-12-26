@@ -1,0 +1,340 @@
+"""Submodule `preauth_error_zero` for `verifier.security_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List, Optional, Tuple
+from verifier.core import (
+    RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
+    _mask_rust_strings_and_comments, _mask_spans,
+)
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
+)
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+from .typestate_compliance import _verify_security_drift_code
+from .constant_time_helper import (
+    _strip_rust_file_exemptions, verify_blocking_in_async_guardrails,
+    verify_constant_time_helper_guardrails, verify_ssrf_numeric_ip_pinning_guardrails,
+)
+from .auth_extractor_encapsulation import (
+    _POST_AUTH_STORAGE_ERROR_ENUMS, _PREAUTH_ERROR_ENUM_SUFFIXES, _PREAUTH_GENERIC_HEAP_TYPES,
+    _PREAUTH_HEAP_PAYLOAD_TYPES, _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES,
+    _SECURITY_POLICY_STRUCT_CRATE_PREFIXES, _SECURITY_POLICY_STRUCT_SUFFIXES,
+    _STRUCT_PUB_FIELD_RE, _match_generic_arg, verify_app_state_and_order_by_guardrails,
+    verify_auth_extractor_encapsulation_guardrails,
+    verify_no_self_attesting_provenance_structs,
+    verify_primitive_security_policy_enums_and_issuer_guardrails,
+    verify_session_auth_security_drift_guardrails,
+)
+from .from_request_parts import (
+    verify_from_request_parts_raw_header_guardrails, verify_level04_tokio_no_production_panics,
+    verify_level12_verification_no_production_expect,
+)
+from .shared_primitive_deduplication import verify_shared_primitive_deduplication
+
+
+def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str]]:
+    """Return `(offset, type_label)` of the first heap-allocated payload (`String`, `Box<str>`,
+    `Cow`, `Vec<u8>`) inside an enum's variant payloads."""
+    n = len(enum_code)
+    idx = 0
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    body_open = -1
+    while idx < n:
+        ch = enum_code[idx]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
+            if not (idx > 0 and enum_code[idx - 1] == "-") and angle_depth > 0:
+                angle_depth -= 1
+        elif ch == "{" and paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+            body_open = idx
+            break
+        idx += 1
+    if body_open == -1:
+        return None
+
+    brace_depth = 1
+    paren_depth = 0
+    idx = body_open + 1
+    while idx < n and brace_depth > 0:
+        ch = enum_code[idx]
+        if ch == "{":
+            brace_depth += 1
+            idx += 1
+        elif ch == "}":
+            brace_depth -= 1
+            idx += 1
+        elif ch == "(":
+            paren_depth += 1
+            idx += 1
+        elif ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            idx += 1
+        elif ch.isalpha() or ch == "_":
+            ident_start = idx
+            idx += 1
+            while idx < n and (enum_code[idx].isalnum() or enum_code[idx] == "_"):
+                idx += 1
+            in_variant_payload = paren_depth >= 1 or brace_depth >= 2
+            if in_variant_payload:
+                ident = enum_code[ident_start:idx]
+                look = idx
+                while look < n and enum_code[look].isspace():
+                    look += 1
+                is_struct_field_name = (
+                    brace_depth >= 2
+                    and paren_depth == 0
+                    and look < n
+                    and enum_code[look] == ":"
+                    and not (look + 1 < n and enum_code[look + 1] == ":")
+                )
+                if not is_struct_field_name:
+                    if ident == "Box":
+                        if _match_generic_arg(enum_code, idx, "str"):
+                            return (ident_start, "Box<str>")
+                        return (ident_start, "Box<...>")
+                    if ident == "Vec":
+                        if _match_generic_arg(enum_code, idx, "u8"):
+                            return (ident_start, "Vec<u8>")
+                        return (ident_start, "Vec<...>")
+                    if ident in _PREAUTH_GENERIC_HEAP_TYPES:
+                        return (ident_start, f"{ident}<...>")
+                    if ident in _PREAUTH_HEAP_PAYLOAD_TYPES:
+                        return (ident_start, ident)
+        else:
+            idx += 1
+    return None
+
+
+def verify_preauth_error_zero_alloc_guardrails(
+    filtered_raw: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject heap-allocated payloads (`String`, `Box<str>`, `Cow`, `Vec<u8>`) in pre-auth/untrusted-input
+    `*Error`, `*Rejection`, and `*Violation` enums.
+
+    Uses `ex-guard-audit` (`symbol_index_via_audit` + `lex_rust2024_via_audit`) so
+    `#[cfg(test)]` enums, comments, string literals, and `#[error(...)]` attributes
+    never produce false positives.
+    """
+    if not rel_posix.startswith(_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES):
+        return
+    if "enum" not in filtered_raw or not any(
+        tok in filtered_raw for tok in _PREAUTH_HEAP_PAYLOAD_TYPES
+    ):
+        return
+
+    sym_idx = symbol_index_via_audit(filtered_raw)
+    candidate_enums = [
+        en
+        for en in sym_idx.enums
+        if not en.in_cfg_test
+        and not en.in_fn_body
+        and en.name.endswith(_PREAUTH_ERROR_ENUM_SUFFIXES)
+        and (rel_posix, en.name) not in _POST_AUTH_STORAGE_ERROR_ENUMS
+    ]
+    if not candidate_enums:
+        return
+
+    lex = lex_rust2024_via_audit(filtered_raw)
+    code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+    line_ranges = lex.line_ranges
+    num_lines = len(line_ranges)
+
+    for en in candidate_enums:
+        if en.start_line < 1 or en.end_line > num_lines or en.start_line > en.end_line:
+            continue
+        enum_start_off = line_ranges[en.start_line - 1][0]
+        enum_end_off = line_ranges[en.end_line - 1][1]
+        enum_slice = code_no_attrs[enum_start_off:enum_end_off]
+        hit = _find_heap_payload_offset_in_enum(enum_slice)
+        if hit is not None:
+            rel_hit, payload_ty = hit
+            line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
+                f"error enum `{en.name}` must not carry heap-allocated `{payload_ty}` payloads in "
+                "variants; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
+            )
+
+
+def verify_policy_struct_encapsulation_guardrails(
+    filtered_raw: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject `pub` fields on security `*Policy` and `*Limits` structs in security/primitive crates.
+
+    Ignores `#[cfg(test)]` structs and non-policy data structs (e.g. `JwtTemporalClaims`, `GraphQlStats`).
+    """
+    if not rel_posix.startswith(_SECURITY_POLICY_STRUCT_CRATE_PREFIXES):
+        return
+    if "struct" not in filtered_raw or "pub" not in filtered_raw:
+        return
+    sym_idx = symbol_index_via_audit(filtered_raw)
+    candidates = [
+        st
+        for st in sym_idx.structs
+        if not st.in_cfg_test
+        and not st.in_fn_body
+        and st.name.endswith(_SECURITY_POLICY_STRUCT_SUFFIXES)
+    ]
+    if not candidates:
+        return
+    lex = lex_rust2024_via_audit(filtered_raw)
+    code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+    line_ranges = lex.line_ranges
+    num_lines = len(line_ranges)
+    for st in candidates:
+        if st.start_line < 1 or st.end_line > num_lines or st.start_line > st.end_line:
+            continue
+        st_start = line_ranges[st.start_line - 1][0]
+        st_end = line_ranges[st.end_line - 1][1]
+        st_slice = code_no_attrs[st_start:st_end]
+        brace_idx = st_slice.find("{")
+        if brace_idx == -1:
+            continue
+        body_slice = st_slice[brace_idx + 1 :]
+        m = _STRUCT_PUB_FIELD_RE.search(body_slice)
+        if m is not None:
+            line_no = filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security policy/limits "
+                f"struct `{st.name}` exposes `pub` field(s); make fields private and validate "
+                "bounds in a constructor"
+            )
+
+
+def verify_rust_file_security_drift_guardrails(
+    rs_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Run security-drift guardrails on `.rs` files under `examples/` and `exercises/`.
+
+    Preserves deliberate negative-test exemptions: `tests/ui/` trybuild compile-fail
+    fixtures, `// security-drift-lint: allow-file`, `///`/`//!` `compile_fail` doctests,
+    and lines tagged with `// ❌` or `// security-drift-lint: allow`.
+    """
+    rel = rs_file.relative_to(repo_root)
+    if "tests" in rel.parts and "ui" in rel.parts:
+        return
+    if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(text):
+        return
+    filtered_raw = _strip_rust_file_exemptions(text)
+    code = _mask_rust_strings_and_comments(filtered_raw)
+    if rel.parts and rel.parts[0] in ("examples", "exercises"):
+        for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(code):
+            line_no = code.count("\n", 0, match.start()) + 1
+            macro_name = re.sub(r"\s+", "", match.group(0))
+            errors.append(
+                f"{rel.as_posix()}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
+                f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
+            )
+    _verify_security_drift_code(
+        filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
+    )
+    verify_constant_time_helper_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_auth_extractor_encapsulation_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_session_auth_security_drift_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_app_state_and_order_by_guardrails(filtered_raw, code, rel.as_posix(), errors)
+    if rel.parts and rel.parts[0] == "examples":
+        verify_from_request_parts_raw_header_guardrails(
+            filtered_raw, code, rel.as_posix(), errors
+        )
+        verify_no_self_attesting_provenance_structs(filtered_raw, rel.as_posix(), errors)
+        verify_blocking_in_async_guardrails(
+            filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
+        )
+        verify_ssrf_numeric_ip_pinning_guardrails(
+            filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
+        )
+        if rel.as_posix().startswith("examples/level-04-tokio/src/"):
+            verify_level04_tokio_no_production_panics(
+                filtered_raw, code, rel.as_posix(), errors
+            )
+        if rel.as_posix().startswith("examples/level-12-verification/src/"):
+            verify_level12_verification_no_production_expect(
+                filtered_raw, code, rel.as_posix(), errors
+            )
+        verify_shared_primitive_deduplication(
+            filtered_raw, code, rel.as_posix(), errors
+        )
+    if rel.parts and rel.parts[0] in ("examples", "exercises"):
+        verify_primitive_security_policy_enums_and_issuer_guardrails(
+            code, rel.as_posix(), errors
+        )
+        verify_preauth_error_zero_alloc_guardrails(
+            filtered_raw, rel.as_posix(), errors
+        )
+
+
+def verify_jwt_claims_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject single-string `aud` (`String`, `&str`, `&'a str`, or qualified `std::string::String`) and `usize` timestamps on JWT Claims structs."""
+    for finding in audit_ast_checks_via_audit(code, ["jwt"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
+
+
+def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:
+    """Read and concatenate all `*.rs` files recursively under `src_dir`, or return None if missing/empty."""
+    if not src_dir.is_dir():
+        return None
+    rs_files = [
+        p
+        for p in snapshot_iter_rs_files(src_dir)
+        if p.is_file() and not any(part in ("target", ".git") for part in p.parts)
+    ]
+    if not rs_files:
+        return None
+    return "\n".join(snapshot_read_text(p) for p in rs_files)
+
+
+_EX10_HARDENED_XDP_PARITY_VECTORS: Tuple[str, ...] = (
+    "ETH_P_QINQ1",
+    "0x9100",
+    "ETH_P_ARP",
+    "0x8847",
+    "0x8864",
+    "TCP_MIN_HLEN",
+    "UDP_MIN_HLEN",
+    "ICMP_MIN_HLEN",
+    "ARP_MIN_HLEN",
+    "PathError::ControlChar",
+)
+
+
+_EX10_FN_CALL_VECTORS: frozenset[str] = frozenset({"try_as_str"})
+
+
+_EX10_MMIO_REQUIRED_GUARD_CALLS: Tuple[str, ...] = (
+    "verify_volatile_read_write_guard",
+    "verify_volatile_wait_ready_guard",
+)
+
+
+def _has_rust_fn_call_site(masked_code: str, fn_name: str) -> bool:
+    """Return True if `masked_code` invokes `fn_name(...)` outside a `fn <fn_name>(` declaration."""
+    return bool(re.search(rf"(?<!\bfn\s)\b{re.escape(fn_name)}\s*\(", masked_code))

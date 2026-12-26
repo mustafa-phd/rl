@@ -1,0 +1,436 @@
+"""Submodule `pedagogical_ordering` for `verifier.markdown_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+from typing import Dict, List, Optional, Sequence, Tuple
+from verifier.core import _is_fence_close, _mask_rust_strings_and_comments, _parse_fence_open
+from verifier.parsers import is_rust_fence_info
+
+from .rust_block_length import _HTML_COMMENT_INLINE_RE
+from .bincode_ban_markdown import (
+    _PEDAGOGICAL_L1_1_PRINTLN_RE, _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE,
+    _PEDAGOGICAL_SHORT_FN_MAIN_RE, _PREDICT_OUTPUT_HEADING_RE,
+)
+from .part_11 import PEDAGOGY_TABLES
+
+
+def _scan_pedagogical_document(
+    lines: Sequence[str],
+    spec: Optional[LessonPedagogySpec],
+) -> Tuple[
+    List[Tuple[int, str, bool]],
+    List[Tuple[int, str]],
+    Dict[str, Optional[int]],
+    Optional[int],
+]:
+    """Scan a lesson into Rust code blocks, prose lines, heading line map, and println prose line."""
+    heading_lines: Dict[str, Optional[int]] = {k: None for k in (spec.headings if spec else {})}
+    println_prose_line: Optional[int] = None
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_rust = False
+    fence_start_line = 0
+    fence_body: List[str] = []
+    rust_blocks: List[Tuple[int, str, bool]] = []
+    prose_lines: List[Tuple[int, str]] = []
+    in_predict_section = False
+
+    for line_no, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
+                in_fence = True
+                fence_is_rust = is_rust_fence_info(info)
+                fence_start_line = line_no
+                fence_body = []
+                continue
+            if spec is not None:
+                if line.startswith("##"):
+                    if _PREDICT_OUTPUT_HEADING_RE.match(line):
+                        in_predict_section = True
+                    elif line.startswith("## "):
+                        in_predict_section = False
+                if (
+                    spec.require_println_prose_before_code
+                    and println_prose_line is None
+                    and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
+                ):
+                    println_prose_line = line_no
+                for key, pattern in spec.headings.items():
+                    if heading_lines[key] is None and pattern.match(line):
+                        heading_lines[key] = line_no
+                prose_lines.append((line_no, line))
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                if fence_is_rust:
+                    rust_blocks.append(
+                        (fence_start_line, "\n".join(fence_body), in_predict_section)
+                    )
+                in_fence = False
+                fence_is_rust = False
+                fence_body = []
+                continue
+            fence_body.append(line)
+
+    return rust_blocks, prose_lines, heading_lines, println_prose_line
+
+
+def _check_pedagogical_rust_blocks(
+    rel_posix: str,
+    spec: LessonPedagogySpec,
+    rust_blocks: Sequence[Tuple[int, str, bool]],
+    heading_lines: Dict[str, Optional[int]],
+    println_prose_line: Optional[int],
+    errors: List[str],
+) -> None:
+    """Run per-block Rust pedagogical checks with comments and string literals masked."""
+    for block_start, body, block_in_predict in rust_blocks:
+        masked_body = _mask_rust_strings_and_comments(body)
+        masked_lines = masked_body.splitlines()
+        block_has_println = False
+        is_error_block = "// ❌" in body
+        non_empty_count = sum(1 for ln in body.splitlines() if ln.strip())
+
+        if (
+            spec.ban_short_fn_main_max_lines is not None
+            and non_empty_count <= spec.ban_short_fn_main_max_lines
+            and _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body)
+        ):
+            errors.append(
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Rust "
+                f"snippet ({non_empty_count} non-empty lines) wraps code in `fn main()`; "
+                "omit `fn main()` boilerplate and rely on background auto-wrapping"
+            )
+
+        for offset, code_line in enumerate(masked_lines, 1):
+            abs_line = block_start + offset
+            for rule in spec.forbidden_code:
+                for m in rule.pattern.finditer(code_line):
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: "
+                        + rule.message_template.format(match=m.group(0).strip())
+                    )
+            for g_rule in spec.gated_rules:
+                if not g_rule.check_code:
+                    continue
+                gate_line = heading_lines.get(g_rule.heading_key)
+                if gate_line is None or abs_line < gate_line:
+                    for m in g_rule.pattern.finditer(code_line):
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: "
+                            + g_rule.message_template.format(match=m.group(0).strip())
+                        )
+            if _PEDAGOGICAL_L1_1_PRINTLN_RE.search(code_line):
+                block_has_println = True
+                if spec.require_println_prose_before_code:
+                    if println_prose_line is None or abs_line < println_prose_line:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `println!` used "
+                            "in code before being explained in prose in Lesson 1.1"
+                        )
+
+        if (
+            spec.require_println_output_comments
+            and block_has_println
+            and not is_error_block
+            and not block_in_predict
+            and not sys.modules["verifier.markdown_checks"]._has_println_output_comment(body)
+        ):
+            errors.append(
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: Lesson 1.1 `println!` "
+                "Rust block must end with trailing `// ...` expected output comment(s)"
+            )
+
+
+def verify_pedagogical_ordering(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_first_block_lines: Optional[int] = None,
+) -> None:
+    """Enforce unified curriculum-ordered pedagogical checks across registered levels (Levels 1 & 2)."""
+    from verifier.concept_manifest import extract_level_number, verify_cross_level_concepts
+
+    rel_posix = md_file.relative_to(repo_root).as_posix()
+    spec = PEDAGOGY_TABLES.get(rel_posix)
+    level_num = extract_level_number(rel_posix)
+    is_level_lesson = level_num is not None and not rel_posix.endswith("/README.md")
+    if spec is None and not is_level_lesson:
+        return
+
+    rust_blocks, prose_lines, heading_lines, println_prose_line = _scan_pedagogical_document(
+        text.splitlines(), spec
+    )
+
+    if is_level_lesson:
+        verify_cross_level_concepts(
+            rel_posix,
+            [(start, body) for start, body, _ in rust_blocks],
+            _mask_rust_strings_and_comments,
+            errors,
+        )
+
+    if spec is None:
+        return
+
+    for order_rule in spec.section_orders:
+        before_ln = heading_lines.get(order_rule.before_key)
+        after_ln = heading_lines.get(order_rule.after_key)
+        if before_ln is not None and after_ln is not None and before_ln > after_ln:
+            errors.append(
+                f"{rel_posix}:{after_ln}: pedagogical-ordering lint: {order_rule.message}"
+            )
+
+    for line_no, line in prose_lines:
+        if spec.ban_cheat_sheet_headings and _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE.match(
+            line
+        ):
+            errors.append(
+                f"{rel_posix}:{line_no}: pedagogical-ordering lint: upfront patch cheat-sheet "
+                f"heading `{line.strip()}` is forbidden in Level 1; teach concepts organically without forward-reference cheat sheets"
+            )
+        for rule in spec.forbidden_prose:
+            for m in rule.pattern.finditer(line):
+                errors.append(
+                    f"{rel_posix}:{line_no}: pedagogical-ordering lint: "
+                    + rule.message_template.format(match=m.group(0).strip())
+                )
+        if line_no > 1:
+            for g_rule in spec.gated_rules:
+                if not g_rule.check_prose:
+                    continue
+                gate_line = heading_lines.get(g_rule.heading_key)
+                if gate_line is None or line_no < gate_line:
+                    for m in g_rule.pattern.finditer(line):
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: "
+                            + g_rule.message_template.format(match=m.group(0).strip())
+                        )
+
+    first_limit = (
+        max_first_block_lines
+        if max_first_block_lines is not None
+        else spec.max_first_block_lines
+    )
+    if rust_blocks and first_limit is not None:
+        first_start, first_body, _ = rust_blocks[0]
+        non_empty = [ln for ln in first_body.splitlines() if ln.strip()]
+        if len(non_empty) > first_limit:
+            errors.append(
+                f"{rel_posix}:{first_start}: pedagogical-ordering lint: first Rust block "
+                f"has {len(non_empty)} non-empty lines (exceeds limit of {first_limit}); "
+                "keep the opening example tiny and focused"
+            )
+        first_masked = _mask_rust_strings_and_comments(first_body)
+        for fb_rule in spec.first_block_forbidden:
+            m = fb_rule.pattern.search(first_masked)
+            if m:
+                errors.append(
+                    f"{rel_posix}:{first_start}: pedagogical-ordering lint: "
+                    + fb_rule.message_template.format(match=m.group(0).strip())
+                )
+
+    _check_pedagogical_rust_blocks(
+        rel_posix, spec, rust_blocks, heading_lines, println_prose_line, errors
+    )
+
+
+_POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
+    r"^#{2,3}\s+(?:\d+\.\s+)?(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
+)
+
+
+_FNV1A_BAN_RE = re.compile(
+    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|\bfnv64\b|0xcbf29ce484222325|0x100000001b3|0x811c9dc5|0x01000193)",
+    re.I,
+)
+
+
+_LEVEL_06_FNV1A_BAN_RE = _FNV1A_BAN_RE
+
+
+_FNV1A_BENIGN_ALLOWLIST = frozenset(
+    {
+        "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
+    }
+)
+
+
+_L1_1_PREMATURE_CARGO_RE = re.compile(
+    r"(?:\bCargo\.toml\b|\bcargo\s+(?:new|run|build|check|clippy|doc|fmt|test)\b)",
+    re.I,
+)
+
+
+_L1_1_CARGO_CLOSING_HEADING_RE = re.compile(
+    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل|Cargo)", re.I
+)
+
+
+_L1_1_CLEAN_CAST_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:ما هو تحويل الأنواع|تحويل الأنواع)", re.I
+)
+
+
+_L1_1_CAST_PITFALL_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:فخاخ\s+`?as`?|Truncation|اقتطاع)", re.I
+)
+
+
+DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 45
+
+
+_SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
+
+
+_ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))
+
+
+_L10_L12_LEVEL_PREFIXES = _ALL_LEVEL_PREFIXES
+
+
+_LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES
+
+
+_TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+
+
+_SECURITY_DRIFT_ALLOW_PRAGMA_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b", re.I)
+
+
+# Verified educational vulnerable demo (intentional unsealed typestate bypass in L2.6b).
+_TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST = frozenset(
+    {
+        "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+    }
+)
+
+
+_PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")
+
+
+_PREDICT_SECTION_HEADING_RE = re.compile(r"^#{2,3}\s+.*توقّع النتيجة")
+
+
+_JAMMED_MULTI_FN_RE = re.compile(
+    r"\}\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?"
+    r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\b"
+)
+
+
+# Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
+# (concept-first opening + expanded post-code breakdown headings + short `fn main()`
+# wrappers <= 15 non-empty lines). Empty by default so all 77/77 lessons across
+# Levels 1–12 enforce a strict 0-violation limit immediately. Both growth (> baseline)
+# and stale baselines (< baseline) fail verification so debt can only ratchet downward to 0.
+CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
+
+
+_LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"
+
+
+_ARABIC_PROSE_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+_L10_RUST_IDENT_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
+
+
+_L10_PROSE_BACKTICK_FN_RE = re.compile(
+    r"`([a-z][a-z0-9_]*)\(\)`|`([a-z][a-z0-9_]*(?:_[a-z0-9]+)+)`"
+)
+
+
+_L10_CRATE_SRC_DIRS: Tuple[str, ...] = (
+    "examples/level-10-nostd/src",
+    "exercises/ex-10-nostd-mmio/src",
+    "examples/stack-buf-primitives/src",
+)
+
+
+# Standard library, Rust built-ins, Linux kernel / DMA / seccomp / Landlock / eBPF /
+# embedded-hal / hardware / protocol identifiers legitimately discussed in Level 10 prose
+# without being defined locally in the lesson's Rust snippets or Level 10 crates.
+_L10_EXTERNAL_AND_KERNEL_SYMBOLS: frozenset[str] = frozenset(
+    {
+        # Rust core / std / attributes
+        "main",
+        "unwrap",
+        "write_volatile",
+        "read_volatile",
+        "compare_exchange",
+        "fetch_add",
+        "no_std",
+        "panic_handler",
+        "no_mangle",
+        "export_name",
+        "link_section",
+        "unsafe_code",
+        # embedded-hal trait methods / SPI control concepts
+        "write_read",
+        "delay_ms",
+        "delay_ns",
+        "delay_us",
+        "cs_low",
+        "cs_high",
+        # Linux DMA, syscalls, seccomp, Landlock, seccompiler
+        "dma_rmb",
+        "dma_wmb",
+        "dma_alloc_coherent",
+        "dma_sync_single_for_device",
+        "io_uring",
+        "pivot_root",
+        "clock_gettime",
+        "linux_raw",
+        "instruction_pointer",
+        "siginfo_t",
+        "seccomp_data",
+        "copy_from_user",
+        "rt_sigreturn",
+        "handled_access_fs",
+        "landlock_create_ruleset",
+        "landlock_add_rule",
+        "landlock_restrict_self",
+        "memfd_create",
+        "execve",
+        "exit_group",
+        "apply_filter_all_threads",
+        # Linux eBPF / XDP / kernel structs / fields / architectures
+        "bpf_get_current_pid_tgid",
+        "bpf_loop",
+        "linux_binprm",
+        "payload_length",
+        "total_length",
+        "sched_ext",
+        "scx_lavd",
+        "scx_rusty",
+        "sk_buff",
+        "sys_enter_openat",
+        "task_struct",
+        "virtio_net",
+        "x86_64",
+        "xdp_exception",
+        "xdp_md",
+    }
+)
+
+
+def _strip_html_comment_state(line: str, in_html_comment: bool) -> Tuple[Optional[str], bool]:
+    """Strip HTML comments from a Markdown line while tracking multiline comment state."""
+    if in_html_comment:
+        if "-->" in line:
+            line = line.split("-->", 1)[1]
+            in_html_comment = False
+        else:
+            return None, True
+    visible_line = _HTML_COMMENT_INLINE_RE.sub("", line)
+    if "<!--" in visible_line:
+        visible_line = visible_line.split("<!--", 1)[0]
+        in_html_comment = True
+    return visible_line, in_html_comment

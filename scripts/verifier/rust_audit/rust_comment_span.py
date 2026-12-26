@@ -1,0 +1,392 @@
+"""Submodule `rust_comment_span` for `verifier.rust_audit`."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+import subprocess
+import weakref
+from typing import Dict, List, Optional, Tuple
+from verifier.snapshot import get_active_snapshot
+
+
+_EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
+
+
+_REAL_SUBPROCESS_RUN = subprocess.run
+
+
+_REAL_SUBPROCESS_POPEN = subprocess.Popen
+
+
+_EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
+
+
+_SNAPSHOT_AUDIT_BIN_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, str], pathlib.Path]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+_DEFAULT_REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
+@dataclasses.dataclass(frozen=True)
+class RustCommentSpan:
+    """Single Rust comment (`// ...` or nested `/* ... */`) with char-index offsets."""
+
+    start: int
+    end: int
+    line_no: int
+    col_start: int
+    end_line_no: int
+    col_end: int
+    text: str
+    is_block: bool
+    in_attr: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustLexResult:
+    """Immutable Rust 2024 lexical analysis produced by `ex-guard-audit`."""
+
+    source: str
+    masked_code: str
+    comment_spans: Tuple[RustCommentSpan, ...]
+    literal_spans: Tuple[Tuple[int, int], ...]
+    attr_spans: Tuple[Tuple[int, int], ...]
+    line_ranges: Tuple[Tuple[int, int], ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class RustCrateAttrs:
+    """Crate-level inner attributes (`#![...]`) extracted from `syn` 2 AST."""
+
+    forbid_unsafe_code: bool = False
+    cfg_attr_forbid_unsafe_code: Tuple[str, ...] = ()
+    no_std: bool = False
+    cfg_attr_no_std: bool = False
+    forbid: Tuple[str, ...] = ()
+    deny: Tuple[str, ...] = ()
+    allow: Tuple[str, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class RustFnSymbol:
+    """Function or method (`fn`) AST fact extracted by `ex-guard-audit`."""
+
+    name: str
+    kind: str
+    owner: Optional[str]
+    in_trait_impl: bool
+    visibility: str
+    start_line: int
+    end_line: int
+    is_unsafe: bool
+    is_async: bool
+    is_const: bool
+    is_extern: bool
+    abi: Optional[str]
+    has_body: bool
+    is_empty_body: bool
+    has_todo_or_unimplemented: bool
+    is_stub_body: bool
+    has_hrtb: bool
+    generics: Tuple[str, ...]
+    is_test: bool
+    is_proc_macro: bool
+    is_deprecated: bool
+    has_target_feature: bool
+    has_deny_improper_ctypes: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustStructField:
+    """Named or tuple struct field fact."""
+
+    name: Optional[str]
+    visibility: str
+    ty: str
+
+
+@dataclasses.dataclass(frozen=True)
+class RustStructSymbol:
+    """Struct declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    kind: str
+    fields: Tuple[RustStructField, ...]
+    derives: Tuple[str, ...]
+    serde_attrs: Tuple[str, ...]
+    reprs: Tuple[str, ...]
+    is_non_exhaustive: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustEnumSymbol:
+    """Enum declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    variants: Tuple[str, ...]
+    is_non_exhaustive: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustTraitSymbol:
+    """Trait declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_unsafe: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustImplSymbol:
+    """`impl` block AST fact."""
+
+    self_ty: str
+    trait_name: Optional[str]
+    is_unsafe: bool
+    start_line: int
+    end_line: int
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustTypeAliasSymbol:
+    """`type` alias AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+    in_trait_or_trait_impl: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustConstSymbol:
+    """`const` or `static` item AST fact."""
+
+    name: str
+    kind: str
+    visibility: str
+    ty: str
+    expr: str
+    start_line: int
+    end_line: int
+    is_deprecated: bool
+    has_global_allocator: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+    in_trait_or_trait_impl: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustModSymbol:
+    """`mod` declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_inline: bool
+    forbids_unsafe: bool
+    path_attr: Optional[str]
+    has_cfg_not_test: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustUseSymbol:
+    """`use` import AST fact."""
+
+    visibility: str
+    start_line: int
+    end_line: int
+    tree: str
+    imported_names: Tuple[str, ...]
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustMacroSymbol:
+    """`macro_rules!` definition AST fact."""
+
+    name: str
+    start_line: int
+    end_line: int
+    is_exported: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustSymbolIndex:
+    """Structured `syn` 2 AST symbol and attribute index for a single Rust file or snippet."""
+
+    parse_ok: bool = False
+    crate_attrs: RustCrateAttrs = RustCrateAttrs()
+    functions: Tuple[RustFnSymbol, ...] = ()
+    structs: Tuple[RustStructSymbol, ...] = ()
+    enums: Tuple[RustEnumSymbol, ...] = ()
+    traits: Tuple[RustTraitSymbol, ...] = ()
+    impls: Tuple[RustImplSymbol, ...] = ()
+    type_aliases: Tuple[RustTypeAliasSymbol, ...] = ()
+    consts: Tuple[RustConstSymbol, ...] = ()
+    mods: Tuple[RustModSymbol, ...] = ()
+    uses: Tuple[RustUseSymbol, ...] = ()
+    macros: Tuple[RustMacroSymbol, ...] = ()
+
+
+_EMPTY_SYMBOL_INDEX = RustSymbolIndex()
+
+
+def compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
+    """Compute `(start_offset, end_offset)` (excluding trailing `\\r`/`\\n`) for each line."""
+    ranges: List[Tuple[int, int]] = []
+    n = len(code)
+    start = 0
+    while True:
+        nl = code.find("\n", start)
+        if nl == -1:
+            end = n - 1 if n > start and code[n - 1] == "\r" else n
+            ranges.append((start, end))
+            break
+        end = nl - 1 if nl > start and code[nl - 1] == "\r" else nl
+        ranges.append((start, end))
+        start = nl + 1
+    return tuple(ranges)
+
+
+def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path:
+    """Locate the `exercises/` workspace containing `ex-guard-audit`."""
+    candidate = repo_root / "exercises"
+    if (candidate / "ex-guard-audit" / "Cargo.toml").is_file():
+        return candidate
+    fallback = _DEFAULT_REPO_ROOT / "exercises"
+    if (fallback / "ex-guard-audit" / "Cargo.toml").is_file():
+        return fallback
+    raise RuntimeError(
+        f"ex-guard-audit crate not found under {candidate} or {fallback}; "
+        "cannot run ex-guard-audit"
+    )
+
+
+def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path) -> bool:
+    if not bin_path.is_file():
+        return False
+    try:
+        bin_mtime = bin_path.stat().st_mtime
+    except OSError:
+        return False
+    tracked = [exercises_dir / "Cargo.toml"]
+    for crate_name in ("ex-guard-kit", "ex-guard-audit"):
+        crate_dir = exercises_dir / crate_name
+        tracked.append(crate_dir / "Cargo.toml")
+        src_dir = crate_dir / "src"
+        if src_dir.is_dir():
+            for dp, _, fnames in os.walk(src_dir):
+                for fn in fnames:
+                    if fn.endswith(".rs"):
+                        tracked.append(pathlib.Path(dp) / fn)
+    for src_file in tracked:
+        try:
+            if src_file.is_file() and src_file.stat().st_mtime > bin_mtime:
+                return False
+        except OSError:
+            continue
+    return True
+
+
+def resolve_ex_guard_audit_bin(
+    repo_root: Optional[pathlib.Path] = None,
+) -> pathlib.Path:
+    """Return path to an up-to-date `ex-guard-audit` binary, building it if missing or stale."""
+    snap = get_active_snapshot(repo_root)
+    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    snap_cache_key: Optional[Tuple[pathlib.Path, str]] = None
+    if snap is not None:
+        snap_cache_key = (snap.resolved_root, env_override)
+        cached_snap_bin = _SNAPSHOT_AUDIT_BIN_CACHE.get(snap, {}).get(snap_cache_key)
+        if cached_snap_bin is not None:
+            return cached_snap_bin
+
+    base_root = (
+        snap.resolved_root
+        if (snap is not None and repo_root is None)
+        else (repo_root if repo_root is not None else _DEFAULT_REPO_ROOT)
+    )
+    exercises_dir = _find_exercises_workspace_for_audit(base_root).resolve()
+
+    resolved_bin: Optional[pathlib.Path] = None
+    if env_override:
+        override_path = pathlib.Path(env_override).expanduser()
+        if _is_ex_guard_audit_fresh(override_path, exercises_dir):
+            resolved_bin = override_path
+
+    if resolved_bin is None:
+        cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
+        if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
+            resolved_bin = cached
+
+    if resolved_bin is None:
+        exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
+        bin_path = exercises_dir / "target" / "release" / exe_name
+        if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
+            manifest = exercises_dir / "Cargo.toml"
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--manifest-path",
+                    str(manifest),
+                    "-p",
+                    "ex-guard-audit",
+                    "--bin",
+                    "ex-guard-audit",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not bin_path.is_file():
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
+                )
+
+        _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
+        resolved_bin = bin_path
+
+    if snap is not None and snap_cache_key is not None:
+        _SNAPSHOT_AUDIT_BIN_CACHE.setdefault(snap, {})[snap_cache_key] = resolved_bin
+    return resolved_bin

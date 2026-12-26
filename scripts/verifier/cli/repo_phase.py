@@ -1,0 +1,283 @@
+"""Repository-wide compilation, exercise, security, and CI parity phases for the CLI."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import pathlib
+import sys
+from typing import Dict, List, Tuple
+
+from verifier.cargo_checks import (
+    CrateSymbolIndex,
+    verify_authority_primitives_boundaries,
+    verify_bincode_ban_manifests,
+    verify_canonical_auth_ownership,
+    verify_canonical_transport_hsm_ownership,
+    verify_ci_example_parity,
+    verify_ci_exercise_loom_parity,
+    verify_ci_shared_crate_parity,
+    verify_compile_fail_doctests,
+    verify_examples_readme_inventory,
+    verify_examples_readme_symbol_parity,
+    verify_exercise_readme_symbol_parity,
+    verify_manifest_split_debuginfo,
+    verify_protocol_struct_encapsulation,
+    verify_rust_block,
+    verify_workflow_policy,
+    verify_workspace_formatting,
+    verify_workspace_manifest_hygiene,
+    verify_workspace_primitive_coverage,
+)
+from verifier.core import CodeBlock, Stats, _rustc_worker_count
+from verifier.exercise_checks import (
+    verify_cross_level_challenge_anti_spoilers,
+    verify_cross_level_drill_anti_spoilers,
+    verify_drill_comment_spoilers,
+    verify_drill_harness_guard_coverage,
+    verify_drill_stub_rejection,
+    verify_embedded_drill_solutions_and_l05_anti_spoilers,
+    verify_ex04_concurrency_completeness,
+    verify_ex10_nostd_mmio_parity,
+    verify_exercise_drills,
+    verify_exercise_guard_anti_regression,
+    verify_exercise_readme_inventory,
+    verify_exercise_structural_and_level3_parity,
+    verify_exercise_test_counts,
+    verify_exercise_typestate_compile_fail_coverage,
+    verify_exercise_zero_dependency_claims,
+    verify_lesson_challenge_self_spoilers,
+    verify_lesson_exercise_anti_spoilers,
+    verify_lesson_prose_symbol_drift,
+    verify_level08_abi_and_anti_spoilers,
+    verify_level09_structural_anti_spoilers,
+    verify_no_exercise_test_fallback_engines,
+    verify_starter_tests_fail,
+)
+from verifier.markdown_checks import (
+    verify_bibliography_parity,
+    verify_course_exclusions,
+    verify_excluded_platform_domains,
+    verify_index_and_manifest_parity,
+    verify_let_underscore_drop_myth,
+    verify_no_duplicate_compile_fail_blocks,
+    verify_no_near_duplicate_positive_blocks,
+)
+from verifier.meta_lint import verify_verifier_meta_lint
+from verifier.security_checks import (
+    verify_bft_no_hardcoded_safety_preserved,
+    verify_canonical_encoder_no_panics,
+    verify_durable_persistent_honesty,
+    verify_examples_target_feature_safety,
+    verify_exercise_security_parity,
+    verify_invariant_secret_zeroize_guard,
+    verify_json_redaction_validity,
+    verify_level05_pedagogical_security_parity,
+    verify_level1_redaction_hardening,
+    verify_no_option_unwrap_or_default_in_typestate_builders,
+    verify_no_verifier_wildcard_imports,
+    verify_policy_struct_encapsulation_guardrails,
+    verify_rust_file_security_drift_guardrails,
+    verify_rust_file_typestate_compliance,
+    verify_single_global_alloc_harness,
+    verify_stack_buf_and_zeroization_guardrails,
+    verify_token_issuer_secret_string_returns,
+    verify_ttl_store_consumer_hygiene,
+    verify_unsafe_code_governance,
+    verify_verifier_sealing_and_secret_derives,
+)
+from verifier.snapshot import snapshot_read_text
+
+
+def run_rust_compile_phase(
+    pending_rust_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    args: argparse.Namespace,
+    stats: Stats,
+    errors: List[str],
+) -> None:
+    if args.skip_compile or not pending_rust_blocks:
+        return
+
+    def _run_rust_block(task: Tuple[int, CodeBlock]) -> Tuple[Stats, List[str]]:
+        idx, block = task
+        block_tmp = tmp_dir / f"snippet_{idx}"
+        block_tmp.mkdir(parents=True, exist_ok=True)
+        local_stats = Stats()
+        local_errors: List[str] = []
+        verify_rust_block(block, repo_root, block_tmp, local_stats, local_errors, args.verbose)
+        return local_stats, local_errors
+
+    workers = min(_rustc_worker_count(), len(pending_rust_blocks))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for local_stats, local_errors in executor.map(
+            _run_rust_block, enumerate(pending_rust_blocks)
+        ):
+            stats.merge(local_stats)
+            errors.extend(local_errors)
+
+    if not args.skip_external_compile:
+        import verifier.cli as _cli_pkg
+
+        _cli_pkg.verify_external_rust_blocks(
+            pending_rust_blocks, repo_root, tmp_dir, stats, errors, verbose=args.verbose
+        )
+
+
+def _run_exercises_phase(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    args: argparse.Namespace,
+    stats: Stats,
+    errors: List[str],
+) -> None:
+    if not (repo_root / "exercises").is_dir():
+        return
+    verify_exercise_security_parity(repo_root, errors)
+    verify_exercise_guard_anti_regression(repo_root, errors)
+    verify_exercise_structural_and_level3_parity(repo_root, errors)
+    verify_ex04_concurrency_completeness(repo_root, errors)
+    verify_ex10_nostd_mmio_parity(repo_root, errors)
+    verify_lesson_exercise_anti_spoilers(repo_root, errors)
+    verify_cross_level_challenge_anti_spoilers(repo_root, errors)
+    verify_cross_level_drill_anti_spoilers(repo_root, errors)
+    verify_drill_harness_guard_coverage(repo_root, errors)
+    verify_drill_comment_spoilers(repo_root, errors)
+    verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
+    verify_no_exercise_test_fallback_engines(repo_root, errors)
+    verify_embedded_drill_solutions_and_l05_anti_spoilers(
+        repo_root, errors, tmp_dir=tmp_dir, skip_compile=args.skip_compile
+    )
+    verify_level08_abi_and_anti_spoilers(repo_root, errors)
+    verify_level09_structural_anti_spoilers(repo_root, errors)
+    verify_lesson_prose_symbol_drift(repo_root, errors)
+    if not args.skip_compile:
+        verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+        if args.check_starter_fail:
+            verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
+    if args.check_drill_stub_rejection:
+        verify_drill_stub_rejection(repo_root, errors, verbose=args.verbose)
+
+
+def run_repo_wide_phase(
+    policy_extra_files: List[pathlib.Path],
+    lesson_files: List[pathlib.Path],
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    args: argparse.Namespace,
+    stats: Stats,
+    errors: List[str],
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+) -> None:
+    for extra_file in policy_extra_files:
+        extra_text = snapshot_read_text(extra_file)
+        verify_course_exclusions(extra_file, extra_text, repo_root, errors)
+        verify_excluded_platform_domains(extra_file, extra_text, repo_root, errors)
+        if extra_file.suffix == ".rs":
+            verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors)
+            verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
+            verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
+            rel_extra = extra_file.relative_to(repo_root)
+            if rel_extra.parts and rel_extra.parts[0] in ("examples", "exercises"):
+                verify_policy_struct_encapsulation_guardrails(
+                    extra_text, rel_extra.as_posix(), errors
+                )
+            verify_json_redaction_validity(extra_file, extra_text, repo_root, errors)
+    verify_level1_redaction_hardening(repo_root, errors)
+    verify_level05_pedagogical_security_parity(repo_root, errors)
+    verify_lesson_challenge_self_spoilers(repo_root, errors)
+    _run_exercises_phase(repo_root, tmp_dir, args, stats, errors)
+    if not args.skip_compile:
+        verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+        verify_workspace_formatting(repo_root, errors)
+    verify_index_and_manifest_parity(repo_root, errors)
+    verify_bibliography_parity(repo_root, errors)
+    verify_exercise_test_counts(repo_root, errors)
+    verify_exercise_readme_inventory(repo_root, errors)
+    verify_exercise_readme_symbol_parity(
+        repo_root, errors, crate_symbols_cache=exercise_symbol_cache
+    )
+    verify_examples_readme_inventory(repo_root, errors)
+    verify_examples_readme_symbol_parity(
+        repo_root, errors, example_symbols_cache=example_symbol_cache
+    )
+    verify_workspace_primitive_coverage(repo_root, errors)
+    verify_authority_primitives_boundaries(repo_root, errors)
+    verify_canonical_auth_ownership(repo_root, errors)
+    verify_canonical_transport_hsm_ownership(repo_root, errors)
+    verify_exercise_zero_dependency_claims(repo_root, errors)
+    verify_workspace_manifest_hygiene(repo_root, errors)
+    verify_bincode_ban_manifests(repo_root, errors)
+    verify_manifest_split_debuginfo(repo_root, errors)
+    verify_unsafe_code_governance(repo_root, errors)
+    verify_verifier_sealing_and_secret_derives(repo_root, errors)
+    verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
+    verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
+    verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
+    verify_examples_target_feature_safety(repo_root, errors)
+    verify_single_global_alloc_harness(repo_root, errors)
+    verify_token_issuer_secret_string_returns(repo_root, errors)
+    verify_ttl_store_consumer_hygiene(repo_root, errors)
+    verify_invariant_secret_zeroize_guard(repo_root, errors)
+    verify_no_verifier_wildcard_imports(repo_root, errors)
+    verify_verifier_meta_lint(repo_root, errors)
+    verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
+    verify_protocol_struct_encapsulation(repo_root, errors)
+    verify_canonical_encoder_no_panics(repo_root, errors)
+    verify_durable_persistent_honesty(repo_root, errors)
+    verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
+    verify_ci_example_parity(repo_root, errors)
+    verify_ci_exercise_loom_parity(repo_root, errors)
+    verify_ci_shared_crate_parity(repo_root, errors)
+    verify_workflow_policy(repo_root, errors)
+
+
+def print_summary_and_exit(
+    stats: Stats,
+    lesson_count: int,
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    run_standard: bool,
+    run_miri: bool,
+    errors: List[str],
+) -> int:
+    print("=== Course Verification Summary ===")
+    print(f"Files scanned     : {stats.files_checked} ({lesson_count} lessons)")
+    if run_standard:
+        print(
+            f"Policy scanned    : {stats.policy_files_checked} files "
+            "(Markdown + مصادر.txt + Cargo.toml + .rs + .sh + workflows)"
+        )
+        print(f"Positive blocks   : {stats.positive_ok} passed")
+        print(f"External blocks   : {stats.external_ok} passed")
+        print(f"Test blocks       : {stats.test_ok} passed")
+        print(f"no_std lib blocks : {stats.nostd_lib_ok} passed")
+        print(f"Near-miss blocks  : {stats.nearmiss_ok} failed as expected")
+        print(f"Skipped blocks    : {stats.skipped} (external/tool/nightly/bare-metal)")
+        print(f"Relative links    : {stats.links_checked} verified")
+        print(f"Exercise drills   : {stats.drills_ok} verified")
+        print(f"Doctest codes     : {stats.compile_fail_doctests_ok} verified")
+        if (
+            args.check_starter_fail
+            and not args.skip_compile
+            and (repo_root / "exercises" / "Cargo.toml").is_file()
+        ):
+            print(
+                f"Starter tests     : 0 passed, {stats.starter_tests_failed} failed as expected"
+            )
+            if stats.starter_loom_tests_failed > 0:
+                print(
+                    f"Loom starter tests: 0 passed, {stats.starter_loom_tests_failed} "
+                    "failed as expected"
+                )
+    if run_miri:
+        print(f"Miri unsafe blocks: {stats.miri_ok} passed ({stats.miri_skipped} skipped)")
+    if errors:
+        print(f"\nFAILED with {len(errors)} error(s):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    print("PASSED: all course checks succeeded.")
+    return 0

@@ -1,0 +1,116 @@
+"""Submodule `run_ex_guard` for `verifier.rust_audit`."""
+
+from __future__ import annotations
+
+import sys
+
+import pathlib
+from typing import Dict, List, Sequence
+from verifier.snapshot import get_active_snapshot
+
+from .close_snapshot_audit import run_ex_guard_audit_batch
+from .crate_id_for import (
+    _SNAPSHOT_AST_FINDINGS_CACHE, _canonical_cache_key, _ensure_snapshot_rs_batch,
+)
+from .lex_rust2024_via import _filter_cached_findings
+
+
+def run_ex_guard_audit_files(
+    repo_root: pathlib.Path,
+    files: Sequence[pathlib.Path],
+    *,
+    mode: str = "all",
+) -> Dict[str, object]:
+    """Run `safety` / `verifier` audits over `files` via unified `--batch-stdin` (reusing `RepoSnapshot` cache)."""
+    if not files:
+        return {"schema_version": 1, "files_audited": 0, "findings": []}
+    if mode == "all":
+        checks = ["safety", "verifier"]
+    elif mode in ("safety", "verifier"):
+        checks = [mode]
+    else:
+        raise ValueError(f"unknown ex-guard-audit mode: {mode!r}")
+
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap, {})
+        all_findings: List[Dict[str, object]] = []
+        uncached_requests: List[Dict[str, object]] = []
+        base_root = snap.resolved_root
+        for fpath in sorted(set(files)):
+            rel_posix = snap._rel_posix(fpath)
+            if rel_posix is None:
+                try:
+                    rel_posix = fpath.relative_to(base_root).as_posix()
+                except ValueError:
+                    rel_posix = fpath.relative_to(repo_root).as_posix()
+            try:
+                text = snap.read_text(fpath)
+            except OSError:
+                uncached_requests.append(
+                    {"id": rel_posix, "path": str(fpath), "checks": checks}
+                )
+                continue
+            cached = sec_cache.get((_canonical_cache_key(text), False, True, True, None))
+            if cached is not None:
+                for finding in _filter_cached_findings(cached, checks):
+                    copied = dict(finding)
+                    copied["file"] = rel_posix
+                    all_findings.append(copied)
+            else:
+                uncached_requests.append(
+                    {"id": rel_posix, "source": text, "checks": checks}
+                )
+        if uncached_requests:
+            batch_res = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(uncached_requests, repo_root=base_root)
+            for req in uncached_requests:
+                item = batch_res.get(str(req["id"]), {})
+                for finding in item.get("findings", []):
+                    if isinstance(finding, dict):
+                        all_findings.append(finding)
+        all_findings.sort(
+            key=lambda f: (
+                str(f.get("file", "")),
+                int(f.get("line", 0)),
+                str(f.get("kind", "")),
+                str(f.get("item_name", "")),
+                str(f.get("audit", "")),
+            )
+        )
+        return {
+            "schema_version": 1,
+            "files_audited": len(set(files)),
+            "findings": all_findings,
+        }
+
+    unique_files = sorted(set(files))
+    requests = []
+    for fpath in unique_files:
+        try:
+            rel_posix = fpath.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_posix = fpath.as_posix()
+        requests.append({"id": rel_posix, "path": str(fpath), "checks": checks})
+
+    batch_res = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(requests, repo_root=repo_root)
+    all_findings = []
+    for req in requests:
+        item = batch_res.get(str(req["id"]), {})
+        for finding in item.get("findings", []):
+            if isinstance(finding, dict):
+                all_findings.append(finding)
+    all_findings.sort(
+        key=lambda f: (
+            str(f.get("file", "")),
+            int(f.get("line", 0)),
+            str(f.get("kind", "")),
+            str(f.get("item_name", "")),
+            str(f.get("audit", "")),
+        )
+    )
+    return {
+        "schema_version": 1,
+        "files_audited": len(unique_files),
+        "findings": all_findings,
+    }

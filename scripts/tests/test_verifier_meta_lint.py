@@ -126,9 +126,11 @@ class VerifierMetaLintTests(unittest.TestCase):
             vdir = root / "scripts" / "verifier"
             vdir.mkdir(parents=True)
             # `verify_exercise_security_parity` is listed in `_FROZEN_MASK_RUST_CALLERS`
-            # for `scripts/verifier/security_checks.py`, so omitting any reference to
-            # `_mask_rust_strings_and_comments` must trigger a stale allowlist error.
-            (vdir / "security_checks.py").write_text(
+            # for `scripts/verifier/security_checks/exercise_security_parity.py`, so omitting
+            # any reference to `_mask_rust_strings_and_comments` must trigger a stale allowlist error.
+            sc_dir = vdir / "security_checks"
+            sc_dir.mkdir(parents=True)
+            (sc_dir / "exercise_security_parity.py").write_text(
                 "def verify_exercise_security_parity() -> None:\n"
                 "    return None\n",
                 encoding="utf-8",
@@ -143,6 +145,47 @@ class VerifierMetaLintTests(unittest.TestCase):
                 ),
                 errors,
             )
+
+    def test_rejects_oversized_verifier_module_and_function_via_ast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            # 1) Module > 600 lines
+            (vdir / "huge_mod.py").write_text(
+                "\n".join(f"X_{i} = {i}" for i in range(605)) + "\n",
+                encoding="utf-8",
+            )
+            # 2) Sync and async functions > 150 lines
+            big_fn_body = "\n".join(f"    v_{i} = {i}" for i in range(152))
+            (vdir / "big_fn.py").write_text(
+                f"def too_big() -> int:\n{big_fn_body}\n    return 0\n\n"
+                f"async def async_too_big() -> int:\n{big_fn_body}\n    return 0\n",
+                encoding="utf-8",
+            )
+            # 3) Clean module <= 600 lines with small function <= 150 lines
+            (vdir / "clean_mod.py").write_text(
+                "def ok() -> int:\n    return 1\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertTrue(
+                any("huge_mod.py" in e and "exceeds max 600" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("big_fn.py" in e and "`too_big`" in e and "exceeds max 150" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "big_fn.py" in e and "`async_too_big`" in e and "exceeds max 150" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertFalse(any("clean_mod.py" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

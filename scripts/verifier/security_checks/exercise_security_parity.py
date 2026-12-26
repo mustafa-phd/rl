@@ -1,0 +1,327 @@
+"""Submodule `exercise_security_parity` for `verifier.security_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List, Optional, Sequence
+from verifier.core import (
+    CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS,
+    EX05_JWKS_COOLDOWN_VECTORS, EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS,
+    EX10_NOSTD_PARITY_VECTORS, EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE,
+    TYPESTATE_LINT_ALLOW_RE, _mask_rust_strings_and_comments, classify_block,
+    extract_fenced_blocks, should_skip_block,
+)
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+)
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+from .preauth_error_zero import (
+    _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
+    _has_rust_fn_call_site, _read_rs_tree_text,
+)
+
+
+def verify_exercise_security_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify starter exercises keep parity with hardened companion-crate security vectors.
+
+    Scans `exercises/ex-06-web-security/src`, `exercises/ex-05-web-db/src`,
+    `exercises/ex-09-constant-time/src`, and `exercises/ex-11-hardening/src` recursively
+    and fails closed if any source directory is missing or contains no `.rs` files.
+    """
+    ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
+    ex06_rel = ex06_src.relative_to(repo_root).as_posix()
+    ex06_text = _read_rs_tree_text(ex06_src)
+    if ex06_text is None:
+        errors.append(
+            f"{ex06_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in ex06_text]
+        if missing:
+            joined = ", ".join(missing)
+            errors.append(
+                f"{ex06_rel}: security-parity lint: missing canonical decimal port rejection test "
+                f"vector(s): {joined}"
+            )
+
+    ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
+    ex05_rel = ex05_src.relative_to(repo_root).as_posix()
+    ex05_text = _read_rs_tree_text(ex05_src)
+    if ex05_text is None:
+        errors.append(
+            f"{ex05_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in ex05_text]
+        if missing_cooldown:
+            joined = ", ".join(missing_cooldown)
+            errors.append(
+                f"{ex05_rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
+                f"protection vector(s): {joined}"
+            )
+        missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in ex05_text]
+        if missing_alg_none:
+            joined = ", ".join(missing_alg_none)
+            errors.append(
+                f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
+                f"vector(s): {joined}"
+            )
+        missing_oidc = [vec for vec in EX05_OIDC_AZP_TEMPORAL_VECTORS if vec not in ex05_text]
+        if missing_oidc:
+            joined = ", ".join(missing_oidc)
+            errors.append(
+                f"{ex05_rel}: security-parity lint: missing OIDC `azp` / temporal bound parity "
+                f"vector(s): {joined}"
+            )
+
+    ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
+    ex09_rel = ex09_src.relative_to(repo_root).as_posix()
+    ex09_text = _read_rs_tree_text(ex09_src)
+    if ex09_text is None:
+        errors.append(
+            f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_text]
+        if missing_lifetime:
+            joined = ", ".join(missing_lifetime)
+            errors.append(
+                f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
+                f"vector(s): {joined}"
+            )
+
+    ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
+    ex10_rel = ex10_src.relative_to(repo_root).as_posix()
+    ex10_text = _read_rs_tree_text(ex10_src)
+    if ex10_text is None:
+        errors.append(
+            f"{ex10_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        ex10_code = _mask_rust_strings_and_comments(ex10_text)
+        ex10_lex = lex_rust2024_via_audit(ex10_text)
+        ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
+        required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
+        missing_ex10: List[str] = []
+        for vec in required_ex10:
+            if vec.startswith("'") and vec.endswith("'"):
+                if vec not in ex10_literals:
+                    missing_ex10.append(vec)
+            elif vec in _EX10_FN_CALL_VECTORS:
+                if not re.search(rf"\b{re.escape(vec)}\s*\(", ex10_code):
+                    missing_ex10.append(vec)
+            elif vec not in ex10_code:
+                missing_ex10.append(vec)
+        if missing_ex10:
+            joined = ", ".join(missing_ex10)
+            errors.append(
+                f"{ex10_rel}: security-parity lint: missing Level 10 no_std/MMIO/XDP parity "
+                f"vector(s): {joined}"
+            )
+        ex10_mmio = ex10_src / "mmio.rs"
+        if ex10_mmio.is_file():
+            mmio_code = _mask_rust_strings_and_comments(snapshot_read_text(ex10_mmio))
+            missing_guards = [
+                guard
+                for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS
+                if not _has_rust_fn_call_site(mmio_code, guard)
+            ]
+            if missing_guards:
+                joined = ", ".join(f"{g}(...)" for g in missing_guards)
+                errors.append(
+                    f"{ex10_rel}/mmio.rs: security-parity lint: missing invoked MMIO guard "
+                    f"call(s): {joined}"
+                )
+
+    ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
+    ex11_rel = ex11_src.relative_to(repo_root).as_posix()
+    ex11_text = _read_rs_tree_text(ex11_src)
+    if ex11_text is None:
+        errors.append(
+            f"{ex11_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_ex11 = [vec for vec in EX11_HARDENING_PARITY_VECTORS if vec not in ex11_text]
+        if missing_ex11:
+            joined = ", ".join(missing_ex11)
+            errors.append(
+                f"{ex11_rel}: security-parity lint: missing Level 11 hardening parity "
+                f"vector(s): {joined}"
+            )
+
+
+_DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")
+
+
+def _check_typestate_builder_option_antipattern(
+    code: str,
+    loc_path: str,
+    errors: List[str],
+    line_offset: int = 0,
+) -> None:
+    """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
+    if TYPESTATE_LINT_ALLOW_RE.search(code) or TYPESTATE_LINT_ALLOW_FILE_RE.search(code):
+        return
+    if "Builder" not in code or "unwrap_or_default" not in code:
+        return
+    for finding in audit_ast_checks_via_audit(code, ["typestate_builder_option"]):
+        detail = str(finding.get("detail", ""))
+        if not detail:
+            continue
+        uod_line = line_offset + int(finding.get("line", 1))
+        if line_offset > 0:
+            detail = _DEFINED_AT_LINE_RE.sub(
+                lambda m: f"(defined at line {int(m.group(1)) + line_offset})",
+                detail,
+            )
+        errors.append(f"{loc_path}:{uod_line}: {detail}")
+
+
+def verify_no_option_unwrap_or_default_in_typestate_builders(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Reject `Option<...>` + `fn build` `.unwrap_or_default()` in generic Typestate Builders.
+
+    Scans all `examples/**/*.rs`, `exercises/**/*.rs`, and compiled Rust code blocks in
+    `level-*/**/*.md`.
+    """
+    for root_name in ("examples", "exercises"):
+        code_root = repo_root / root_name
+        if not code_root.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(code_root):
+            if not rs_file.is_file():
+                continue
+            rel = rs_file.relative_to(repo_root)
+            if any(part in ("target", ".git") for part in rel.parts):
+                continue
+            if "tests" in rel.parts and "ui" in rel.parts:
+                continue
+            text = snapshot_read_text(rs_file)
+            _check_typestate_builder_option_antipattern(text, rel.as_posix(), errors)
+
+    if lesson_files is None:
+        md_files = sorted(
+            path
+            for path in repo_root.glob("level-*/**/*.md")
+            if path.is_file()
+        )
+    else:
+        md_files = list(lesson_files)
+
+    for md_file in md_files:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = snapshot_read_text(md_file)
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation in ("compile_fail", "runtime_fail"):
+                continue
+            _check_typestate_builder_option_antipattern(
+                block.body,
+                rel,
+                errors,
+                line_offset=block.line_no,
+            )
+
+
+def verify_examples_target_feature_safety(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject `#[target_feature(...)]` combined with `unsafe fn` across `examples/` under Rust 2024."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for rs_file in snapshot_iter_rs_files(examples_dir):
+        rel_path = rs_file.relative_to(repo_root)
+        if any(part in (".git", "target") for part in rel_path.parts):
+            continue
+        sym_idx = get_rust_symbol_index(rs_file)
+        for fn in sym_idx.functions:
+            if fn.has_target_feature and fn.is_unsafe:
+                errors.append(
+                    f"{rel_path.as_posix()}:{fn.start_line}: target-feature-safety lint: "
+                    f"`#[target_feature(...)]` function `{fn.name}` must be a safe `fn` under "
+                    "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
+                    "instead of `unsafe fn`)"
+                )
+
+
+ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
+
+
+_RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
+
+
+def verify_single_global_alloc_harness(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce single `GlobalAlloc` implementation and single-test dev-dependency harness hygiene in `examples/`."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for rs_file in snapshot_iter_rs_files(examples_dir):
+        rel_path = rs_file.relative_to(repo_root)
+        if any(part in (".git", "target") for part in rel_path.parts):
+            continue
+        rel_posix = rel_path.as_posix()
+        if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
+            continue
+        sym_idx = get_rust_symbol_index(rs_file)
+        for imp in sym_idx.impls:
+            if imp.is_unsafe and imp.trait_name == "GlobalAlloc":
+                errors.append(
+                    f"{rel_posix}:{imp.start_line}: global-alloc-harness lint: "
+                    f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
+                    f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
+                )
+
+        is_example_integration_test = (
+            len(rel_path.parts) >= 4
+            and rel_path.parts[0] == "examples"
+            and rel_path.parts[2] == "tests"
+        )
+        has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
+        if is_example_integration_test and has_global_alloc:
+            if rel_path.parts[1] != "rl-alloc-counter":
+                test_fns = [fn for fn in sym_idx.functions if fn.is_test]
+                if len(test_fns) > 1:
+                    errors.append(
+                        f"{rel_posix}:{test_fns[1].start_line}: global-alloc-harness lint: "
+                        f"`#[global_allocator]` integration test binary defines {len(test_fns)} "
+                        "`#[test]` functions; combine all allocation-budget checks into a single "
+                        "sequential `#[test]` function so lock-free `CountingAllocator` counters "
+                        "cannot race under parallel `cargo test`"
+                    )
+            for mod in sym_idx.mods:
+                if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
+                    errors.append(
+                        f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: "
+                        "`#[global_allocator]` integration test must import `rl-alloc-counter` "
+                        "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
+                    )
+
+
+_PUB_FN_START_RE = re.compile(
+    r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
