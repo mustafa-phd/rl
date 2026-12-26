@@ -812,8 +812,7 @@ fn assert_safe_jwt_header_try_from_owned_zero_allocs() {
 }
 
 fn assert_jwt_preauth_error_rejections_zero_allocs() {
-    fn assert_copy_error<E: Copy + Send + Sync + std::error::Error + 'static>() {}
-    assert_copy_error::<JwtError>();
+    rl_test_utils::assert_copy_error::<JwtError>();
 
     let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
     let mut stack_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
@@ -958,6 +957,28 @@ fn assert_jwt_preauth_error_rejections_zero_allocs() {
     );
 }
 
+fn assert_sign_jwt_eddsa_constant_allocs() {
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+    let claims = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some("jti-eddsa-budget".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+
+    let (token, delta) = measure_allocs(|| token_primitives::sign_jwt_eddsa(&signing_key, &claims));
+    let token = token.expect("sign_jwt_eddsa should succeed");
+    assert!(!token.as_str().is_empty());
+    assert_eq!(
+        delta,
+        AllocDelta::new(1, 0),
+        "sign_jwt_eddsa should allocate only the final SecretString output (1 alloc, 0 reallocs): {delta:?}"
+    );
+}
+
 /// Runs all token-primitives allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -967,6 +988,7 @@ fn token_primitives_allocation_budgets() {
     assert_paseto_v4_local_constant_allocs();
     assert_open_paseto_v4_local_pre_auth_zero_allocs();
     assert_sign_jwt_hs256_constant_allocs();
+    assert_sign_jwt_eddsa_constant_allocs();
     assert_sign_jws_compact_single_output_alloc();
     assert_oversized_tokens_reject_with_zero_allocs();
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();

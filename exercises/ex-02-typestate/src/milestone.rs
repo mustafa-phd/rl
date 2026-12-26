@@ -372,7 +372,7 @@ mod tests {
         impl sealed::Sealed for NonSendNonDebug {}
         impl TicketState for NonSendNonDebug {}
 
-        fn assert_send<T: Send>() {}
+        use rl_test_utils::assert_send;
         fn assert_debug<T: fmt::Debug>() {}
         assert_send::<DeployTicket<NonSendNonDebug>>();
         assert_debug::<DeployTicket<NonSendNonDebug>>();

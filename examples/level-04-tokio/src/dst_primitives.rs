@@ -1,35 +1,9 @@
 //! أوليّات مشتركة لمحاكيات الإجماع الحتمي (`DST`): مولّد [`SplitMix64`] ومجموعة العقد المضغوطة [`NodeSet`].
 //!
 //! تُشارك هذه الوحدة بين [`crate::raft_dst`] و[`crate::bft_dst`] و[`crate::durable_queue`]
-//! بصفر تبعيات إضافية وصفر تخصيص كومة (`Copy` + عمليات بتّية `O(1)`).
+//! بصفر تبعيات خارجية وصفر تخصيص كومة (`Copy` + عمليات بتّية `O(1)`).
 
-/// مولّد أرقام شبه عشوائية حتمي `SplitMix64`: نفس البذرة تُنتج السلسلة نفسها بتًّا لبت دائمًا.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
-    const MUL_1: u64 = 0xBF58_476D_1CE4_E5B9;
-    const MUL_2: u64 = 0x94D0_49BB_1331_11EB;
-
-    /// يُنشئ مولّدًا حتميًا من بذرة `seed`.
-    pub const fn new(seed: u64) -> Self {
-        Self {
-            state: seed ^ Self::GAMMA,
-        }
-    }
-
-    /// يُنتج القيمة التالية (`u64`) بخطوة خلط SplitMix64 القياسية.
-    pub const fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(Self::GAMMA);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(Self::MUL_1);
-        z = (z ^ (z >> 27)).wrapping_mul(Self::MUL_2);
-        z ^ (z >> 31)
-    }
-}
+pub use rl_test_utils::SplitMix64;
 
 /// مجموعة عقد/موقّعين مضغوطة ومشتقّة من `Copy` مدعومة بقناع بتّات `u128` (حتى 128 عقدة).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

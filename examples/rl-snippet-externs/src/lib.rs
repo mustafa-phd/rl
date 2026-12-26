@@ -36,6 +36,8 @@ use seccompiler as _;
 use sqlx as _;
 use stm32f4 as _;
 use tokio as _;
+#[cfg(target_os = "linux")]
+use tokio_uring as _;
 use tonic as _;
 use tonic_build as _;
 use tower as _;

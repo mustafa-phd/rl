@@ -882,7 +882,7 @@ mod tests {
 
     #[test]
     fn connection_is_send_and_debug_even_with_non_send_non_debug_state() {
-        fn assert_send<T: Send>() {}
+        use rl_test_utils::assert_send;
         fn assert_debug<T: fmt::Debug>() {}
 
         assert_send::<Connection<Disconnected>>();

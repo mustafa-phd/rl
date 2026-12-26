@@ -933,9 +933,8 @@ impl TaskRepository for TaskIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_test_utils::assert_copy;
     use secret_primitives::constant_time_eq;
-
-    fn assert_copy<T: Copy>() {}
 
     #[test]
     fn normalize_label_borrows_when_clean_and_allocates_only_when_needed() {

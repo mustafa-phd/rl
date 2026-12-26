@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-stack-buf-primitives = { path = "../../examples/stack-buf-primitives" }
+stack-buf-primitives = { workspace = true }
 
 [dev-dependencies]
 ex-guard-kit.workspace = true

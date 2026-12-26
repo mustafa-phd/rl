@@ -26,13 +26,12 @@ zeroize = { workspace = true }
 ammonia = "4"
 axum = { workspace = true }
 hmac = { workspace = true }
-http-body-util = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { workspace = true, features = ["limit", "util"] }
-tower-http = { version = "0.6", features = ["cors", "limit", "timeout"] }
+tower-http = { workspace = true, features = ["cors", "limit", "timeout"] }
 
 [lints]
 workspace = true

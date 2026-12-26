@@ -219,13 +219,10 @@ where
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+    use rl_test_utils::assert_send_future;
     use std::sync::atomic::AtomicUsize;
     use std::task::Waker;
     use std::thread;
-
-    fn assert_send<F: Future + Send>(fut: F) -> F {
-        fut
-    }
 
     #[derive(Default)]
     struct YieldOnce {
@@ -348,7 +345,7 @@ mod tests {
         let mut cx = Context::from_waker(Waker::noop());
 
         {
-            let mut first_fut = std::pin::pin!(assert_send(submit_fenced_async(
+            let mut first_fut = std::pin::pin!(assert_send_future(submit_fenced_async(
                 Arc::clone(&coord),
                 2,
                 3,
@@ -378,7 +375,7 @@ mod tests {
         }
 
         {
-            let mut dup_fut = std::pin::pin!(assert_send(submit_fenced_async(
+            let mut dup_fut = std::pin::pin!(assert_send_future(submit_fenced_async(
                 Arc::clone(&coord),
                 2,
                 3,

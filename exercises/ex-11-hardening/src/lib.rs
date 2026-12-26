@@ -1159,7 +1159,7 @@ mod tests {
 
     #[test]
     fn traceparent_parses_w3c_header_and_propagates_child_span() {
-        fn assert_copy<T: Copy>() {}
+        use rl_test_utils::assert_copy;
         assert_copy::<TraceContext>();
         assert_copy::<TraceparentHeader>();
 

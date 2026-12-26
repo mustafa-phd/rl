@@ -403,12 +403,11 @@ mod tests {
 
     #[tokio::test]
     async fn tokio_mutex_guard_is_send_across_await() {
-        fn assert_send<F: Future + Send>(f: F) -> F {
-            f
-        }
-
         let shared = Arc::new(TokioMutex::new(vec![1u32, 2]));
-        let fut = assert_send(push_with_tokio_mutex_across_await(Arc::clone(&shared), 3));
+        let fut = rl_test_utils::assert_send_future(push_with_tokio_mutex_across_await(
+            Arc::clone(&shared),
+            3,
+        ));
         assert_eq!(fut.await, 3);
         assert_eq!(*shared.lock().await, vec![1, 2, 3]);
     }
@@ -494,12 +493,8 @@ mod tests {
 
     #[tokio::test]
     async fn std_mutex_local_binding_before_await_remains_send() {
-        fn assert_send<F: Future + Send>(f: F) -> F {
-            f
-        }
-
         let shared = Arc::new(StdMutex::new(Some(42u32)));
-        let fut = assert_send(async move {
+        let fut = rl_test_utils::assert_send_future(async move {
             // نسخ القيمة في متغير محلي يُسقط std::sync::MutexGuard قبل if let وقبل .await
             let maybe_val = *shared.lock().expect("shared mutex poisoned");
             if let Some(val) = maybe_val {

@@ -434,7 +434,7 @@ println!("ct_eq verified");
 
 ### 2. تدوير `JWKS` الديناميكي (`Single-Flight` و `Cancel-Safety`)
 
-عند التحقق من `JWT` عبر مفاتيح **`JWKS`** العامة (`Ed25519` فقط — بلا `HS256`)، يُبنى التحقق الإنتاجي على ثلاث طبقات لمنع هجمات الإغراق على مزوّد الهوية:
+عند التحقق من `JWT` عبر مفاتيح **`JWKS`** العامة (Ed25519 فقط — بلا HS256)، تتولّى [`token-primitives`](../examples/token-primitives/src/jwt/eddsa.rs) توقيع EdDSA والتحقق الصارم من التوقيع والمطالبات (`sign_jwt_eddsa` و`verify_eddsa_signature_and_claims`)، بينما يبني [`jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) فوقها ثلاث طبقات لمنع إغراق مزوّد الهوية:
 1. **بوابة الفحص المسبقة (`Pre-Lookup Gate`):** ارفض `alg: none` وأي خوارزمية غير `EdDSA` وروابط `jku`/`x5u` ومعرّف `kid` غير الآمن قبل لمس الكاش أو الشبكة حتى لا يحرق المهاجم نافذة التبريد؛ ويعيد `JwksError` (من نوع `Copy`) معرّفات الرفض داخل **`InlineLabel`** على المكدس بصفر تخصيص كومة.
 2. **المسار السريع بلا أقفال:** اقرأ أحدث لقطة `Arc<HashMap<String, JwkEntry>>` عبر **`tokio::sync::watch`** دون حجب القراء أثناء التحديث الشبكي.
 3. **المسار البطيء (`Single-Flight` + `Cancel-Safety`):** سلسِل التحديث خلف `tokio::sync::Mutex<Option<Instant>>` بساعة رتيبة (`Instant` ضد قفزات NTP). لا تختم `last_refresh` قبل `.await` (لتحقيق **`Cancel-Safety`** إذا أُسقط الطلب تحت `TimeoutLayer`)، بل اختمه **فور عودة `.await`** قبل فحص الخطأ أو الحمولة، وارفض القوائم الفارغة أو المكررة قبل `send_replace`.

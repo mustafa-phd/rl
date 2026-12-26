@@ -50,6 +50,7 @@ getrandom = "0.4"
 graphql-guard-primitives = { path = "graphql-guard-primitives" }
 hmac = { version = "0.13", features = ["zeroize"] }
 http-body-util = "0.1"
+prost = "0.13"
 quote = "1"
 redact-primitives = { path = "redact-primitives" }
 rl-alloc-counter = { path = "rl-alloc-counter" }
@@ -64,7 +65,9 @@ syn = { version = "2", features = ["derive"] }
 thiserror = "2"
 token-primitives = { path = "token-primitives" }
 tokio = "1"
+tonic = { version = "0.12", default-features = false }
 tower = "0.5"
+tower-http = "0.6"
 tracing = "0.1"
 trybuild = "1"
 ttl-store = { path = "ttl-store" }

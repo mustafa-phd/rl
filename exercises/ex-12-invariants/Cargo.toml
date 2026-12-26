@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-secret-primitives = { path = "../../examples/secret-primitives", features = ["hmac-framing"] }
+secret-primitives = { workspace = true, features = ["hmac-framing"] }
 
 [dev-dependencies]
 ex-guard-kit.workspace = true

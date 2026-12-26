@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rl-test-utils = { workspace = true }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
 stack-buf-primitives = { workspace = true }
 thiserror = { workspace = true }
