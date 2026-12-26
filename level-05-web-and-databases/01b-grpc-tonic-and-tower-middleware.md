@@ -106,20 +106,34 @@ message HelloReply {
 }
 ```
 
-ولتحويل هذا الملف إلى شيفرة Rust تلقائيًا عند كل `cargo build`، نضع حزمة **`tonic-build`** تحت `[build-dependencies]` ونستدعيها داخل ملف **`build.rs`** في جذر المشروع:
+ولتحويل ملف `.proto` إلى شيفرة Rust عند كل `cargo build`، توجد طريقتان بحسب إصدار `tonic` ومتطلبات بيئة البناء:
+
+- **في مساحة عمل هذه الدورة (`tonic = "0.12"` و `prost = "0.13"` في `examples/Cargo.toml`):** نبني الرسائل مباشرةً عبر `#[derive(prost::Message)]` في Rust نقي دون الحاجة إلى تثبيت `protoc` (كما في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)).
+- **توليد الشيفرة من `.proto`:** على `tonic 0.12` تُستخدم `tonic-build = "0.12"`، أما بدءًا من **`tonic 0.13+` / `0.14`** فقد فُصل توليد `prost` إلى حزمة مستقلة هي **`tonic-prost-build`**.
 
 ```rust
-// [خارجي: ملف build.rs يتطلب tonic-build = "0.12" في build-dependencies]
-fn compile_protos() -> Result<(), Box<dyn std::error::Error>> {
-    tonic_build::compile_protos("proto/greeter.proto")?;
+// [خارجي: يتطلب prost = "0.13" — مطابقة لإصدار examples/Cargo.toml دون protoc]
+use prost::Message;
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct HelloRequest {
+    #[prost(string, tag = "1")]
+    name: String,
+}
+
+fn main() -> Result<(), prost::DecodeError> {
+    let encoded = HelloRequest { name: "Nadia".into() }.encode_to_vec();
+    let decoded = HelloRequest::decode(encoded.as_slice())?;
+    println!("bytes={} name={}", encoded.len(), decoded.name);
+    // bytes=7 name=Nadia
     Ok(())
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يشغّل `Cargo` ملف `build.rs` قبل ترجمة مشروعك، فيقرأ `tonic-build` ملف `proto/greeter.proto`.
-2. يولّد في مجلد البناء المؤقت هياكل `HelloRequest`/`HelloReply` وسمة `Greeter` وعميل `GreeterClient`.
-3. أي تعديل في حقل داخل `.proto` يوقف الترجمة فورًا إذا لم تحدّث الخادم والعميل معًا.
+1. يولّد `#[derive(prost::Message)]` ترميز `Protobuf` الثنائي المطابق لملف `.proto` (وسم الحقل `tag = "1"`) دون الاعتماد على أداة `protoc` الخارجية.
+2. يُرمّز `encode_to_vec()` الرسالة في `7` بايتات فقط (بايت الوسم + بايت الطول + `5` بايتات للاسم `"Nadia"`).
+3. يعيد `HelloRequest::decode` فكّ البايتات إلى هيكل Rust مقيّد بالأنواع؛ وعند استخدام ملفات `.proto` مشتركة بين لغات متعددة، شغّل `tonic-build` (`0.12`) أو `tonic-prost-build` (`0.13+`) داخل `build.rs`.
 
 لكن قوّة `gRPC` لا تتوقف عند طلب واحد ورد واحد؛ فبفضل `HTTP/2` يدعم البث المتواصل في الاتجاهين بسلاسة. لنرَ كيف.
 
@@ -290,17 +304,20 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
 
 الآن بعد أن بنينا طبقة وسيط حقيقية، ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات معًا بترتيب مقروء؟ هنا يأتي دور `ServiceBuilder`.
 
-## 5. تركيب الطبقات بـ `tower::ServiceBuilder`
+## 5. تركيب الطبقات بـ `tower::ServiceBuilder` وترتيب المهلة مع حدّ التزامن
 
-**المشكلة:** إذا لففت ثلاث طبقات وسيط يدويًا (`LayerA.layer(LayerB.layer(LayerC.layer(svc)))`) انعكس الترتيب البصري عن مسار الطلب وصعب تتبّع أي طبقة تنفّذ أولًا؛ لذلك توفّر `tower` أداة **`ServiceBuilder`** لكتابة الطبقات **من الأعلى إلى الأسفل** بترتيب مرور الطلب نفسه.
+**المشكلة:** إذا لففت ثلاث طبقات وسيط يدويًا انعكس الترتيب البصري عن مسار الطلب؛ والأخطر أن وضع `TimeoutLayer` **داخل** `ConcurrencyLimitLayer` لا يحسب زمن انتظار الطلب في الطابور ضمن المهلة الكلية!
 
-**التشبيه:** فكّر في `ServiceBuilder` كـ **نقاط التفتيش المتتابعة في المطار**: يمرّ المسافر بالتسجيل أولًا، ثم بوابة العدد الأقصى، ثم الفحص الموقّت. *(حدود التشبيه: على عكس نقاط التفتيش أحادية الاتجاه، تعود الاستجابة عبر الطبقات نفسها بالاتجاه المعاكس لتسجيل زمن التنفيذ أو تحويل الأخطاء).*
+**التشبيه:** فكّر في `ServiceBuilder` كـ **نقاط التفتيش المتتابعة في المطار**: إذا بدأت عدّاد التأخير (`TimeoutLayer`) **قبل** طابور الجوازات (`ConcurrencyLimitLayer`) فإنه يحسب زمن الانتظار في الطابور وزمن الفحص معًا؛ أما إذا شغلته بعد الطابور فقد ينتظر المسافر ساعة كاملة دون أن يرنّ المنبّه! *(حدود التشبيه: على عكس نقاط التفتيش أحادية الاتجاه، تعود الاستجابة عبر الطبقات نفسها بالاتجاه المعاكس).*
+
+نقطة تقنية حاسمة في `tower`: الطبقة **`tower::limit::ConcurrencyLimitLayer`** **تُصفّ الطلبات الزائدة في طابور انتظار** (تنتظر تصريح `Semaphore` في `poll_ready`) ولا ترفضها تلقائيًا! لذلك:
+- لكي تشمل المهلة الزمنية **الزمن الكلي** (الانتظار في الطابور + التنفيذ)، ضع **`TimeoutLayer` خارج `ConcurrencyLimitLayer`** (أو أضف **`LoadShedLayer`** خارج `ConcurrencyLimitLayer` لإسقاط الفائض فورًا برمز `503` بدل الانتظار في الطابور).
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
 use tonic::{body::BoxBody, codegen::http, server::NamedService, transport::{Error, Server}};
-use tower::{limit::ConcurrencyLimitLayer, Service, ServiceBuilder};
+use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, Service, ServiceBuilder};
 async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
     S: NamedService + Clone + Send + 'static
         + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
@@ -308,16 +325,16 @@ async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
 {
     let layers = ServiceBuilder::new()
         .layer(tower_http::trace::TraceLayer::new_for_grpc())
+        .layer(TimeoutLayer::new(Duration::from_secs(3)))
         .layer(ConcurrencyLimitLayer::new(64));
-    Server::builder().timeout(Duration::from_secs(3))
-        .layer(layers).add_service(svc).serve(addr).await
+    Server::builder().layer(layers).add_service(svc).serve(addr).await
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يرى `TraceLayer` كل طلب أولًا وآخر من يرى الرد، فيسجّل حتى الطلبات المرفوضة أو المنتهية مهلتها.
-2. يفرض `ConcurrencyLimitLayer::new(64)` سقفًا للتزامن قبل أن يبدأ مؤقّت `timeout` البالغ `3` ثوانٍ.
-3. يمرّر `Server::builder().layer(layers)` الطبقة الموحّدة حول خدمة `gRPC` كاملة.
+1. يرى `TraceLayer` كل طلب أولًا وآخر من يرى الرد، فيسجّل حتى الطلبات المنتهية مهلتها.
+2. يلتف `TimeoutLayer` (`3` ثوانٍ) **خارج** `ConcurrencyLimitLayer(64)` بحيث يحسب المؤقّت زمن الانتظار في طابور التصاريح مع زمن التنفيذ الفعلي معًا.
+3. يمرّر `Server::builder().layer(layers)` السلسلة المرتّبة حول خدمة `gRPC` كاملة.
 
 الآن وقد فهمنا كيف تلفّ الطبقاتُ الخدماتِ، هناك فخّ معماري شهير في `Axum` يقع فيه حتى المبرمجون ذوو الخبرة عند استخدام `ConcurrencyLimitLayer` — ولن تنساه أبدًا بمجرد أن ترى الرسمة التالية.
 
@@ -340,20 +357,22 @@ async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
 ```
 
 - **في الحالة الأولى (`router.layer(...)`):** يحصل `/a` على بوابة بسعة `1` و `/b` على بوابة منفصلة بسعة `1`، فيمرّ طلبان بالتوازي (`2 > 1`).
-- **في الحالة الثانية (على مستوى الخادم كاملًا):** تلفّ **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router)` وتمرّره إلى `axum::serve` عبر `ServiceExt::<Request>::into_make_service(app)`:
+- **في الحالة الثانية (على مستوى الخادم كاملًا):** تلفّ **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(TimeoutLayer::new(...)).layer(ConcurrencyLimitLayer::new(1)).service(router)` بحيث يقيّد الحدّ المسارين معًا وتُحسب مهلة الانتظار في الطابور أيضًا:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
 use axum::{extract::Request, routing::get, Router};
-use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
+use std::time::Duration;
+use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder};
 
 async fn route_a() -> &'static str { "a" }
 async fn route_b() -> &'static str { "b" }
 
 fn build_server_wide_app() -> impl tower::Service<Request> {
     let router = Router::new().route("/a", get(route_a)).route("/b", get(route_b));
-    // ✅ تغليف الـ Router كاملًا من الخارج: حدّ التزامن = 1 يشمل /a و /b معًا!
+    // ✅ تغليف الـ Router كاملًا: TimeoutLayer خارج ConcurrencyLimitLayer يشمل /a و /b معًا!
     ServiceBuilder::new()
+        .layer(TimeoutLayer::new(Duration::from_secs(5)))
         .layer(ConcurrencyLimitLayer::new(1))
         .service(router)
 }
@@ -364,19 +383,19 @@ fn build_server_wide_app() -> impl tower::Service<Request> {
 ```rust
 struct Gate { active: usize, max: usize }
 impl Gate {
-    fn try_enter(&mut self) -> bool {
-        if self.active >= self.max { return false; }
+    fn new() -> Self { Self { active: 0, max: 1 } }
+    fn enter(&mut self) -> usize {
+        if self.active >= self.max { return 0; }
         self.active += 1;
-        true
+        1
     }
 }
-
-let (mut ga, mut gb) = (Gate { active: 0, max: 1 }, Gate { active: 0, max: 1 });
-let per_route = usize::from(ga.try_enter()) + usize::from(gb.try_enter());
-let mut server = Gate { active: 0, max: 1 };
-let server_wide = usize::from(server.try_enter()) + usize::from(server.try_enter());
-println!("per_route={per_route} | server_wide={server_wide}");
-// per_route=2 | server_wide=1
+fn main() -> Result<(), &'static str> {
+    let (mut ga, mut gb, mut srv) = (Gate::new(), Gate::new(), Gate::new());
+    println!("per_route={} | server_wide={}", ga.enter() + gb.enter(), srv.enter() + srv.enter());
+    // per_route=2 | server_wide=1
+    Ok(())
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -514,155 +533,17 @@ println!("budget ok");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد أن أتقنت بناء خدمات `tonic` وطبقات `tower`، يتناول هذا الملحق التفاصيل العميقة التي ستحتاجها عند كتابة طبقة `tower` غير متزامنة مخصّصة، أو ربط خادم `gRPC` بمتصفح ويب عبر `gRPC-Web`، أو توحيد المصادقة ومنع **ثغرة تفويض الكائنات المكسور (`BOLA` — Broken Object Level Authorization)** في الإنتاج.
+نُقلت تفاصيل التحصين العميقة لخدمات `tonic` وطبقات `tower` إلى الدليل الموحّد: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
 
-### أ) الضغط العكسي (`poll_ready`)، تفادي التغليف المزدوج (`Double-Boxing`)، و `HandleErrorLayer`
-
-لماذا تفصل `tower::Service` بين `poll_ready` و `call`؟ تخيّل خدمة تتصل بقاعدة بيانات ممتلئة: بدل أن تستقبل الطلب وتحجز له ذاكرة ثم ترميه في طابور طويل، تقول `poll_ready` للمتصل أولًا: «انتظر (`Poll::Pending`)، لستُ جاهزة بعد». هذا هو **الضغط العكسي (`Backpressure`)** الذي يمنع اختناق الذاكرة.
-
-عند كتابة خادم `tower::Service` يدويًا فوق `tonic`، يقع كثير من المطورين في فخّين مكلفين في الأداء والأمان:
-- **التغليف المزدوج (`Double-Boxing`):** إذا غلّفت `ItemsServer::call` الاستدعاء بـ `Box::pin(...)` ثم غلّفت الخدمة الأحادية الداخلية (`GetItemUnarySvc::call`) النداء بـ `Box::pin(...)` ثانيةً مع استنساخ ثانٍ لـ `Arc`، فأنت تدفع تخصيصين على الكومة وزيادتين ذريّتين لعدّاد المراجع في كل طلب أحادي دون فائدة.
-- **عكس المسار غير الموثوق (`Untrusted Path Reflection`):** إذا رفضت المسار المجهول بـ `format!("unknown gRPC path: {path}")` داخل `Box::pin`، فأي مهاجم يرسل مسارات عشوائية طويلة يجبر الخادم على تخصيص `String` وصندوق `Box` لكل طلب مرفوض ويعكس مدخلاته في رسالة الخطأ.
-
-**الحل الجذري في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs):** نستبدل المستقبل المعبّأ عشوائيًا (`Pin<Box<dyn Future>>`) بمستقبلات ملموسة خالية من `Box::pin` ومُدقَّقة بميزانية تخصيص عبر `rl-alloc-counter` في [`tests/allocation_budgets.rs`](../examples/level-05-web-db/tests/allocation_budgets.rs):
-- **`ItemsServerFuture`:** مسار `Ready` بصفر تخصيص لرفض المسارات المجهولة والمصادقة الفاشلة برسائل ساكنة، ومسار `Unary` بصندوق واحد فقط دون تغليف مزدوج.
-- **`GrpcStatusErrorFuture<F>`:** يستبدل `Pin<Box<dyn Future>>` في `GrpcStatusError::call` بمستقبل ملموس يطوي أخطاء `poll_ready` وأخطاء الخدمة الداخلية إلى `tonic::Status` بصفر تخصيص على الكومة (`AllocDelta::ZERO`) مع الحفاظ على `#![forbid(unsafe_code)]`.
-- **الحجز المحدود القابل للفشل في `PrefixService::call`:** يحسب طول `PathAndQuery` عبر `checked_add` ويتحقّق من سقف **`MAX_REWRITTEN_URI_LEN`** (`8 KiB`) قبل حجز مخزن واحد عبر `Vec::try_reserve_exact` وتحويله بـ `PathAndQuery::from_maybe_shared` (`<= 1` تخصيص للمسار الصالح)، ويردّ بـ `PrefixFuture` الملموس (`400 Bad Request`) بصفر تخصيص عند الفشل أو تجاوز السقف.
-
-أما عند تركيب الطبقات القابلة للفشل (`TimeoutLayer` و `LoadShedLayer`)، فتوحّد `tower` أخطاءها في **`BoxError`** (`Box<dyn Error + Send + Sync + 'static>`) كي تفحصها بـ `err.is::<T>()`، ثم تحوّلها إلى استجابات لا تفشل (`Error = Infallible`) عبر `HandleErrorLayer` في `Axum` أو `GrpcStatusErrorLayer` في `tonic` (مع تغليف `.rate_limit(...)` بـ `.buffer(1024)` لأن محدّد المعدّل لا يطبّق `Clone`).
-
-يُظهر الخطأ القريب التالي لماذا يرفض المترجم تركيب خدمة قابلة للفشل على موجّه يشترط `Error = Infallible` (`E0271`):
-
-```rust
-use std::convert::Infallible;
-trait Svc { type Error; }
-struct TimeoutSvc;
-impl Svc for TimeoutSvc { type Error = &'static str; }
-
-fn mount_on_router<S: Svc<Error = Infallible>>(_svc: S) {}
-
-// ❌ تركيب TimeoutLayer/LoadShedLayer على Router دون تحويل الخطأ بـ HandleErrorLayer
-mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallible`
-```
-
-**شرح خطوةً بخطوة:**
-1. يطبّق `TimeoutSvc` سمة `Svc` بنوع خطأ قابل للوقوع (`type Error = &'static str`).
-2. تشترط `mount_on_router` القيد `S: Svc<Error = Infallible>` لضمان أن أي خطأ قد تحوّل مسبقًا إلى استجابة صالحة.
-3. يرفض المترجم تمرير `TimeoutSvc` مباشرةً بخطأ عدم تطابق النوع المرتبط `E0271`، وهو ما تعالجه `HandleErrorLayer` أو `GrpcStatusErrorLayer`.
-
-### ب) صيغة النقل لـ `Protobuf` وبروتوكول `gRPC-Web` وسياسة `CORS`
-
-على المستوى السلكي، لا يرسل `Protobuf` أسماء الحقول بل وسمًا مضغوطًا (`tag = (field_number << 3) | wire_type`) يتبعه ترميز **`Varint`** للأعداد (يخزّن الأرقام الصغيرة في بايت واحد: 7 بتات للبيانات والبت الأعلى `0x80` كإشارة للاستمرار).
-
-ولأن متصفحات الويب لا تكشف تذييلات `HTTP/2` (`grpc-status`) لـ JavaScript، يضع **`gRPC-Web`** (`tonic-web`) الرسائل والتذييلات داخل جسم الرد نفسه بترويسة من 5 بايتات `[1-byte flag][4-byte big-endian length][payload]`:
-
-- **`0x00` لإطارات البيانات** (صفر أو أكثر) يليها **`0x80` لإطار التذييلات الختامي** (واحد على الأكثر في النهاية فقط، مع رفض أي `\r` أو `\n` داخل القيم ضد حقن التذييلات، وفرض حدود `max_frame_bytes` و `max_frames` و `max_total_bytes`).
-- **سياسة مشاركة الموارد عبر الأصول (`CORS` — Cross-Origin Resource Sharing) الإلزامية:** اسمح بطريقة `POST` والترويسات `x-grpc-web, content-type, grpc-timeout`، واكشف `Access-Control-Expose-Headers: grpc-status, grpc-message` وإلا سيحجب المتصفح قراءة رموز أخطاء `gRPC`.
-  - للتحقق الصارم من أصول `CORS` وتأطير `gRPC-Web` راجع [`examples/authority-primitives/`](../examples/authority-primitives/) و [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) (حيث يقبل `GrpcWebCorsPolicy::try_new` تعداد `CorsCredentialsMode` الصريح مع شرائح مستعارة `&[&str]` لرفض السياسة غير الآمنة قبل أي حجز ذاكرة) والمختبر في [`exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs).
-- **أخطاء ما قبل المصادقة بصفر تخصيص والترميز ثنائي المرور (`encode_grpc_web_frames`):** يطبّق [`GrpcWebError`](../examples/level-05-web-db/src/grpc_web.rs) سمة `Copy` ويخزّن الملصقات في **`InlineLabel`** على المكدس لمنع **حجب الخدمة (DoS — Denial of Service)** عبر تضخيم الذاكرة. وتتحقّق `encode_grpc_web_frames` أولًا من ترتيب التذييلات وصحتها وسقف `u32` عبر `checked_add` قبل `Vec::try_reserve_exact`، فترفض الفاسد بصفر تخصيص وتُبقي الترميز الصالح عند تخصيص واحد.
-
-```rust
-fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(5 + payload.len());
-    frame.push(flag);
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    frame.extend_from_slice(payload);
-    frame
-}
-
-let mut wire = encode_grpc_web_frame(0x00, &[0x08, 0x96, 0x01]);
-wire.extend_from_slice(&encode_grpc_web_frame(0x80, b"grpc-status: 0\r\n"));
-assert_eq!((wire[0], wire[8]), (0x00, 0x80));
-println!("grpc-web frame bytes={}", wire.len());
-// grpc-web frame bytes=29
-```
-
-**شرح خطوةً بخطوة:**
-1. تكتب `encode_grpc_web_frame` بايت العلم (`0x00` للبيانات أو `0x80` للتذييلات) متبوعًا بطول الحمولة بأربعة بايتات `big-endian` ثم البايتات الخام.
-2. يُدمج إطار البيانات (8 بايتات) مع إطار التذييل الختامي (21 بايتًا) في دفق واحد بطول `29` بايتًا.
-3. يتحقق `assert_eq!` من موقعي العلمين عند الفهرسين `0` و`8` قبل الطباعة.
-
-### ج) حدّ المصادقة وقت الترجمة في `ItemsServer` وتكافؤ عزل الملكية (`BOLA`)
-
-عندما تشترك واجهة `Axum` وخدمة `tonic` في قاعدة البيانات نفسها، لا يكفي أن يستدعي كل معالج `gRPC` محقّق `BearerAuthenticator` يدويًا «بالاتفاق العُرفي»؛ لأن أي تنفيذ جديد لسمة الخدمة (أو خدمة اختبارية) قد ينسى فحص الرمز فينجح الترجمة وتنفتح ثغرة تجاوز مصادقة أو `BOLA` بصمت.
-
-قارن بين النهجين:
-- **المصادقة العُرفية داخل الخدمة:** تقبل `ItemsService::get_item` طلبًا خامًا فقط؛ فيبقى التحقق مسؤولية كل مطوّر يضيف تنفيذًا جديدًا، ويتكرر حقل `BearerAuthenticator` داخل طبقة البيانات (`LibsqlItemsService`).
-- **حدّ المصادقة المملوك للخادم (`ItemsServer`):** يشترط `ItemsServer::new(inner, auth)` محقّق `Arc<BearerAuthenticator>` صراحةً، ويتحقق من ترويسة `"authorization"` داخل `ItemsServer::call` **قبل** فك ترميز الرسالة أو استدعاء منطق الخدمة، ثم يمرّر **`user: AuthenticatedUser`** إلى `ItemsService::get_item(&self, user, request)`.
-  - **حماية وقت الترجمة:** لأن الحقل الداخلي لـ `AuthenticatedUser` خاص داخل [`bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs)، يستحيل تزويره أو تشغيل معالج `gRPC` غير مصادق عليه — تمامًا كمستخرج `FromRequestParts` في `Axum`.
-
-يوضّح النموذج التالي كيف يفرض حدّ الخادم توثيق الهوية ورفض المسار المجهول برسالة ساكنة قبل لمس الخدمة الداخلية:
-
-أولًا، نُنشئ وحدة `auth_boundary` التي تُبقي حقل `AuthenticatedUser` خاصًا فلا يبنيه إلا محقّق `verify_bearer`:
-
-```rust
-mod auth_boundary {
-    pub struct AuthenticatedUser(String);
-    impl AuthenticatedUser {
-        pub fn subject(&self) -> &str {
-            &self.0
-        }
-    }
-    pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
-        let token = hdr?.strip_prefix("Bearer ")?;
-        (token == "valid-jwt").then(|| AuthenticatedUser("alice".into()))
-    }
-}
-
-assert!(auth_boundary::verify_bearer(None).is_none());
-assert_eq!(auth_boundary::verify_bearer(Some("Bearer valid-jwt")).unwrap().subject(), "alice");
-```
-
-**شرح خطوةً بخطوة:**
-1. يمنع الحقل الخاص داخل `AuthenticatedUser(String)` أي شيفرة خارج الوحدة من تزوير هوية مستخدم دون المرور بـ `verify_bearer`.
-2. تتحقق `verify_bearer` من بادئة `"Bearer "` ومطابقة الرمز قبل إصدار قيمة الهوية الموثَّقة.
-3. يثبت الاختباران رفض الترويسة الغائبة وقبول الرمز الصالح لصالح `"alice"`.
-
-ثانيًا، نربط حدّ المصادقة بعقد الخدمة `ItemsSvc` بحيث تفحص `dispatch` المسار والمصادقة قبل لمس الخدمة الداخلية:
-
-```rust
-struct AuthenticatedUser(&'static str);
-
-trait ItemsSvc {
-    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String;
-}
-struct StaticItems;
-impl ItemsSvc for StaticItems {
-    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String {
-        format!("owner={} item={id}", user.0)
-    }
-}
-
-fn dispatch<T: ItemsSvc>(
-    svc: &T, path: &str, auth: Option<&str>, id: i64,
-) -> Result<String, &'static str> {
-    if path != "/level05.Items/GetItem" { return Err("unimplemented gRPC method"); }
-    let user = (auth == Some("Bearer valid-jwt"))
-        .then_some(AuthenticatedUser("alice"))
-        .ok_or("unauthenticated")?;
-    Ok(svc.get_item(user, id))
-}
-
-assert_eq!(dispatch(&StaticItems, "/evil/Probe", None, 1), Err("unimplemented gRPC method"));
-assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", None, 1), Err("unauthenticated"));
-let ok = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
-println!("{ok}");
-// owner=alice item=7
-```
-
-**شرح خطوةً بخطوة:**
-1. تفحص `dispatch` اسم المسار أولًا فترفض أي مسار مجهول برسالة ساكنة (`"unimplemented gRPC method"`) دون تخصيص.
-2. لا تُستدعى `svc.get_item` إلا بعد بناء `AuthenticatedUser` عبر فحص المصادقة، وإلا يُرفَض الطلب بـ `"unauthenticated"`.
-3. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح.
-
-مع تثبيت هذا الحدّ، استكمل ضوابط الإنتاج التالية:
-- **منع تعداد المعرّفات (`BOLA`):** أرجع **`Code::Unauthenticated`** برسالة ساكنة `"unauthenticated"` عند فشل المصادقة، وأرجع **`Code::NotFound`** الموحّدة لكلٍ من السجل غير الموجود والسجل المملوك لمستخدم آخر (إرجاع `Code::PermissionDenied` يكشف للمهاجم أن المعرّف موجود فعلًا لعميل آخر).
-- **ضوابط الخادم الإنتاجي:** شدّد `.max_decoding_message_size(64 * 1024)` (بدل الافتراضي `4 MiB`)، فعّل **أمان طبقة النقل المتبادل (`mTLS` — Mutual TLS)** بين الخدمات الداخلية، عطّل `Server Reflection` في الإنتاج، ولا تُرجع `Status::internal(err.to_string())` للعميل أبدًا بل سجّل الخطأ داخليًا بـ `tracing::error!` وأعد `Status::internal("internal error")`.
+يغطي ذلك القسم ثلاث ركائز إنتاجية متكاملة:
+- **الضغط العكسي (`poll_ready`) وتفادي التغليف المزدوج (`Double-Boxing`):** تعريف التغليف المزدوج من المبادئ الأولى (تغليف `Future` بـ `Box::pin` مرتين عبر الطبقة الخارجية والداخلية)، وكيفية استبداله بمستقبلات `enum` ملموسة بصفر تخصيص، مع تحويل أخطاء `BoxError` عبر `HandleErrorLayer`.
+- **تأطير `gRPC-Web` وسياسة `CORS`:** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
+- **حدّ المصادقة وقت الترجمة في `ItemsServer` ومنع `BOLA`:** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات.
 
 ---
 
-- ابدأ دائمًا بعقد **`.proto`** واضح يولّد أنواع Rust عبر **`tonic-build`**، واحجز أرقام الحقول المحذوفة بـ `reserved`.
-- توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و `tonic`؛ وتذكّر تغليف **`Router` كاملًا من الخارج** لفرض `ConcurrencyLimitLayer` على مستوى الخادم لا لكل مسار على حدة.
-- في الإنتاج، انقل `BearerAuthenticator` إلى حدّ **`ItemsServer`** وافرض **`AuthenticatedUser`** في توقيع الخدمة، واستبدل التغليف المزدوج بمستقبل `enum` ملموس يرفض المسارات المجهولة والمصادقة الفاشلة برسائل ساكنة وبصفر تخصيص مع `Code::NotFound` الموحّدة لعزل `BOLA`.
+- ابدأ دائمًا بعقد **`.proto`** واضح أو هياكل **`prost::Message`** متوافقة مع إصدار `tonic` في مشروعك، واحجز أرقام الحقول المحذوفة بـ `reserved`.
+- توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و `tonic`؛ وضع **`TimeoutLayer` خارج `ConcurrencyLimitLayer`** مع تغليف **`Router` كاملًا من الخارج**.
+- راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لتفادي التغليف المزدوج وتأطير `gRPC-Web` وفرض حدّ المصادقة في `ItemsServer`.
 
 **المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic)، [`docs.rs/tonic-web`](https://docs.rs/tonic-web)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [`docs.rs/axum`](https://docs.rs/axum)، [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/)، [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)، [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **الدليل:** [دليل المستوى](./README.md)

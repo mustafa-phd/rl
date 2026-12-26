@@ -1,0 +1,261 @@
+# 5.4 القوالب ورفع الملفات والجلسات في الويب
+
+تبني تطبيقات الويب الحقيقية صفحات `HTML` ديناميكية، وتستقبل ملفات من المستخدمين، وتحفظ حالة تسجيل الدخول بين الطلبات. لكن كل واحدة من هذه المزايا الثلاث تفتح بابًا مباشرًا لثغرة شهيرة إن كُتبت بسذاجة: حقن الشيفرة عبر **البرمجة النصية عبر المواقع (`XSS` — Cross-Site Scripting)** في القوالب، أو تجاوز المسار وتنفيذ ملفات خبيثة في الرفع، أو **تثبيت الجلسة (`Session Fixation`)** وسرقة الكعكات في الجلسات.
+
+**خريطة الدرس:** خادم `Axum` يُصيّر `HTML` مُهرَّبًا بأمان ← القوالب الخادمية والترميز التلقائي و`ammonia` ← رفع الملفات الآمن (التدفق، السقف، البايتات السحرية، التسمية العشوائية) ← الجلسات الخادمية وكعكات الأمان وتدوير المعرّف عند الدخول ← مثال عملي متكامل ← ملحق التحصين المتقدّم للإنتاج.
+
+## خادمك الأول الذي يعرض `HTML` محميًا ضد `XSS` في `Axum`
+
+**المشكلة:** كيف يُصيّر خادم `Axum` نصًا قادمًا من المستخدم داخل صفحة `HTML` دون أن يُنفّذه المتصفح كوسم `<script>` خبيث؟
+
+**التشبيه:** تهريب `HTML` (`HTML Escaping`) يشبه **وضع رسالة زائر خلف زجاج عرض شفاف في متحف**: يستطيع الجميع قراءة كل حرف فيها (`<script>`) كنص عادي، لكن لا يمكن للرسالة أن تلمس أزرار القاعة أو تشغّل أوامر داخل المتصفح؛ ويتوقف التشبيه عندما تسمح للمستخدم بكتابة تنسيق غني مقصود (مثل `<b>` و`<p>`)، فعندها تحتاج إلى مُعقِّم صارم مثل `ammonia` بدل التهريب البسيط وحده.
+
+في الشيفرة التالية، نستقبل اسم المستخدم من الاستعلام ونمرّره عبر دالة `escape_html` قبل وضعه داخل استجابة `axum::response::Html`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{extract::Query, response::Html, routing::get, Router};
+use std::collections::HashMap;
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&#x27;")
+}
+async fn greet(Query(q): Query<HashMap<String, String>>) -> Html<String> {
+    let name = escape_html(q.get("name").map_or("ضيف", String::as_str));
+    Html(format!("<h1>مرحبًا {name}</h1>"))
+}
+#[tokio::main] async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/greet", get(greet));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+عند إرسال مدخل هجومي عبر `curl`، يظهر النص مُهرَّبًا بالكامل فلا يُنفّذ المتصفح أي شيفرة:
+
+```bash
+curl -sG --data-urlencode 'name=<script>alert(1)</script>' http://127.0.0.1:3000/greet
+# <h1>مرحبًا &lt;script&gt;alert(1)&lt;/script&gt;</h1>
+```
+
+**ما يحدث خطوة خطوة:**
+1. يستخرج المعالج `greet` معامل `name` من سلسلة الاستعلام عبر `Query<HashMap<String, String>>` ويوفّر قيمة افتراضية `"ضيف"`.
+2. تحوّل `escape_html` المحارف الخمسة الحساسة (`&` و`<` و`>` و`"` و`'`) إلى كيانات `HTML` آمنة، بدءًا من `&` حتى لا تُهرَّب الكيانات مرتين.
+3. يضبط النوع `Html<String>` ترويسة `Content-Type: text/html; charset=utf-8` ويعرض الصفحة بأمان دون تنفيذ أي وسوم حقن.
+
+---
+
+## 1. القوالب الخادمية والترميز التلقائي وتعقيم `HTML` بـ `ammonia`
+
+**المشكلة:** دمج النصوص يدويًا بـ `format!` يسهّل نسيان التهريب في حقل واحد، كما أن السماح بتعليقات منسّقة يفتح باب وسوم `<img onerror=...>` أو روابط `javascript:` الخطرة.
+
+**التشبيه:** الفرق بين التهريب التلقائي والتعقيم يشبه الفرق بين **طباعة نص على ورقة غير قابلة للتعديل** (كل شيء يُعرض كنص خام فقط) وبين **مراقب بريد يفحص الطرود ويُخرج منها أي أدوات خطرة قبل تسليمها** (`ammonia`)؛ ويتوقف التشبيه لأنك تحتاج دائمًا إلى ترويسة **سياسة أمان المحتوى (`CSP` — Content-Security-Policy)** كطبقة دفاع ثانية في المتصفح.
+
+في التطبيقات الخادمية (`SSR` — *Server-Side Rendering*) نطبّق قاعدتين واضحتين:
+- **القاعدة الافتراضية (النص العادي):** هرّب كل قيمة ديناميكية تلقائيًا قبل إدراجها في قالب `HTML` (الوسوم والخصائص).
+- **الاستثناء المضبوط (النص المنسّق الغني):** إذا احتجت لعرض `HTML` كتبه مستخدم (مثل وصف منتج)، عقّمه عبر حزمة **`ammonia`** التي تعتمد قائمة بيضاء صارمة فتحذف `<script>` ومعالجات `onerror`/`onclick` وروابط `javascript:`:
+
+```rust
+// [خارجي: يتطلب ammonia = "4"]
+fn main() -> Result<(), &'static str> {
+    let raw = r#"<p>مرحبا <b>سارة</b></p><script>x()</script><a href="javascript:y()">رابط</a>"#;
+    println!("clean={}", ammonia::clean(raw));
+    // clean=<p>مرحبا <b>سارة</b></p><a rel="noopener noreferrer">رابط</a>
+    Ok(())
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. يستقبل `ammonia::clean` نصًا يمزج وسومًا مسموحة (`<p>` و`<b>`) مع وسم `<script>` ورابط `javascript:` خبيث.
+2. يحذف المُعقِّم وسم `<script>` بالكامل ويجرّد الرابط من مخطط `javascript:` ويضيف `rel="noopener noreferrer"`.
+3. تُنتج الدالة نص `HTML` آمنًا يمكن إدراجه مباشرةً داخل الصفحة دون تنفيذ شيفرة المهاجم.
+
+---
+
+## 2. رفع الملفات الآمن: التدفق، السقف، البايتات السحرية، والتسمية العشوائية
+
+**المشكلة:** قراءة ملف مرفوع كاملًا إلى الذاكرة بلا حدّ تُسقط الخادم (**استنزاف الذاكرة `OOM`**)، والوثوق باسم الملف (`../../etc/passwd`) يفتح ثغرة **تجاوز المسار (`Path Traversal`)**، والوثوق بامتداد `.png` أو ترويسة `Content-Type` يسمح برفع ملفات `HTML`/`SVG` خبيثة.
+
+**التشبيه:** استقبال ملف مرفوع من الإنترنت يشبه **فحص طرد دولي عند الجمارك**: تزن الطرد أولًا قبل إدخاله المستودع (سقف الحجم عبر التدفق)، وتفتحه بالأشعة للتأكد من محتواه الحقيقي لا الملصق الخارجي (**البايتات السحرية `Magic Bytes`**)، ثم تضع عليه رقم تتبّع داخليًا جديدًا بدل الاسم المكتوب بخط المرسل.
+
+*(حدود التشبيه: يجب أيضًا خدمة الملفات المرفوعة لاحقًا من نطاق معزول أو بترويسة `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`).*
+
+عند استقبال ملف عبر مستخرج **`Multipart`** المتدفق في `Axum` (يقرأ القطع بالتدفق دون تحميل ملفات ضخمة في الذاكرة دفعة واحدة)، نفرض أربع بوابات متتالية:
+1. **سقف الحجم الصارم (`MAX_UPLOAD_BYTES`):** رفض أي ملف يتجاوز السقف فورًا أثناء التدفق بـ `413 Payload Too Large`.
+2. **فحص البايتات السحرية (`Magic Bytes`) ومطابقتها مع `Content-Type`:** ملف `PNG` يبدأ دائمًا بالبايتات الثمانية `89 50 4E 47 0D 0A 1A 0A`، وملف `JPEG` يبدأ بـ `FF D8 FF`.
+3. **تجاهل اسم الملف القادم من العميل:** توليد اسم عشوائي جديد (`upload_<random_id>.<ext>`) وتخزين الاسم الأصلي كبيانات وصفية فقط في قاعدة البيانات.
+4. **عزل التخزين:** حفظ الملف خارج مجلد الشيفرة التنفيذية ومنع تنفيذ الملفات عليه.
+
+```rust
+const MAX_UPLOAD: usize = 2 * 1024 * 1024;
+fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
+    if b.is_empty() || b.len() > MAX_UPLOAD { return Err("invalid size"); }
+    let (want_ct, ext) = if b.starts_with(b"\x89PNG\r\n\x1a\n") { ("image/png", "png") }
+        else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { ("image/jpeg", "jpg") }
+        else { return Err("unknown magic bytes"); };
+    if ct != want_ct { return Err("content-type mismatch"); }
+    Ok(format!("uploads/{id}.{ext}"))
+}
+fn main() -> Result<(), &'static str> {
+    let ok = validate_upload("image/png", b"\x89PNG\r\n\x1a\nbody", "9f8e")?;
+    println!("ok={ok} | bad={:?}", validate_upload("image/png", b"<svg>", "11aa"));
+    // ok=uploads/9f8e.png | bad=Err("unknown magic bytes")
+    Ok(())
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `validate_upload` الملف الفارغ أو الذي يتجاوز `MAX_UPLOAD_BYTES` قبل فحص محتواه.
+2. تفحص البايتات السحرية الفعلية لتحديد نوع الصورة (`PNG` أو `JPEG`) ثم تطابقه مع ترويسة `Content-Type`، فترفض ملف `<svg>` المتنكّر بهيئة `image/png`.
+3. تبني مسار التخزين من معرّف عشوائي يولّده الخادم وامتداد مُثبَّت (`uploads/9f8e7d6c.png`) دون لمس اسم الملف الذي أرسله المستخدم.
+
+---
+
+## 3. الجلسات الخادمية وكعكات الأمان وتدوير المعرّف عند الدخول
+
+**المشكلة:** حفظ بيانات الجلسة أو صلاحياتها داخل كعكة قابلة للقراءة من `JavaScript` يفتحها لسرقة `XSS`، وإبقاء معرّف الجلسة نفسه قبل تسجيل الدخول وبعده يسمح بهجوم **تثبيت الجلسة (`Session Fixation`)**.
+
+**التشبيه:** **معرّف الجلسة المعتم (`Opaque Session ID`)** يشبه **تذكرة إيداع معطف برقم عشوائي طويل**: التذكرة نفسها لا تحتوي اسمك ولا أغراضك (التي تبقى بأمان داخل الخزانة الخادمية)، وعند ترقيتك من زائر إلى عضو مسجَّل يستبدل الموظّف تذكرتك القديمة بتذكرة جديدة تمامًا ويمزّق القديمة فورًا؛ ويتوقف التشبيه لأن كعكة المتصفح تُرسَل تلقائيًا مع الطلبات، فتحتاج إلى سمات حماية صارمة ضد `XSS` و**تزوير الطلبات عبر المواقع (`CSRF`)**.
+
+لبناء جلسات خادمية آمنة نطبّق أربع قواعد ثابتة:
+1. **معرّف عشوائي معتم بـ `256-bit`:** يُولَّد من مولّد نظام التشغيل التشفيري (`OsRng` / `getrandom`) ولا يحمل أي بيانات داخلية؛ تُحفَظ بيانات المستخدم (`user_id` و`role` و`expires_at`) في مخزن الخادم (قاعدة بيانات أو Redis).
+2. **سمات الكعكة الإلزامية (`Set-Cookie`):**
+   - **`HttpOnly`:** يمنع `document.cookie` في `JavaScript` من قراءة الكعكة عند وقوع `XSS`.
+   - **`Secure`:** يمنع إرسال الكعكة إلا عبر `HTTPS` المشفّر.
+   - **`SameSite=Lax` (أو `Strict`):** يمنع إرسال الكعكة مع طلبات التعديل العابرة للمواقع (`POST` من موقع خارجي) فيصدّ معظم هجمات `CSRF`.
+3. **تدوير المعرّف عند تسجيل الدخول (`Session Rotation`):** فور نجاح المصادقة، احذف معرّف الجلسة القديم من المخزن وأصدر معرّفًا عشوائيًا جديدًا؛ بذلك تفشل محاولة المهاجم الذي زرع معرّفًا مسبقًا في متصفح الضحية.
+4. **إلغاء فوري عند الخروج:** حذف القيد من المخزن الخادمي يبطل الجلسة في اللحظة نفسها، بخلاف الرموز عديمة الحالة.
+
+```rust
+use std::collections::HashMap;
+fn rotate_on_login(s: &mut HashMap<String, String>, old: &str, new: &str, user: &str) {
+    s.remove(old);
+    s.insert(new.into(), user.into());
+}
+fn cookie_header(sid: &str) -> String {
+    format!("sid={sid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600")
+}
+fn main() -> Result<(), &'static str> {
+    let mut s = HashMap::from([("pre_a1".into(), "guest".into())]);
+    rotate_on_login(&mut s, "pre_a1", "post_b9", "sara");
+    println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_header("post_b9"));
+    // old=None new=Some("sara") | sid=post_b9; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
+    Ok(())
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تبدأ الجلسة بمعرّف زائر `pre_login_sid_a1` قبل تسجيل الدخول.
+2. عند تسجيل دخول `"sara"`، تحذف `rotate_on_login` المعرّف القديم فورًا وتُسجّل المعرّف الجديد `post_login_256bit_b9`، فيعود البحث عن المعرّف القديم بـ `None` وتُسقَط محاولة تثبيت الجلسة.
+3. تُولّد `cookie_header` ترويسة `Set-Cookie` كاملة بالسمات `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`.
+
+---
+
+## مثال عملي: بوابة رفع صورة ملف شخصي مع جلسة مُدوَّرة وعرض `HTML` آمن
+
+لنجمع المسارات الثلاثة معًا: يتحقّق الخادم من الجلسة النشطة، ثم يفحص الصورة المرفوعة بالبايتات السحرية ويحفظها باسم عشوائي، ثم يُصيّر بطاقة تأكيد `HTML` مُهرَّبة بالكامل:
+
+```rust
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+fn save_avatar(user: Option<&str>, b: &[u8], id: &str) -> Result<String, &'static str> {
+    let who = user.ok_or("401")?;
+    if !b.starts_with(b"\x89PNG\r\n\x1a\n") { return Err("415"); }
+    Ok(format!("<p>{} -> uploads/{}.png</p>", esc(who), esc(id)))
+}
+fn main() -> Result<(), &'static str> {
+    let png = b"\x89PNG\r\n\x1a\npx";
+    println!("{} | {:?}", save_avatar(Some("سارة <x>"), png, "c7")?, save_avatar(None, png, "c7"));
+    // <p>سارة &lt;x&gt; -> uploads/c7.png</p> | Err("401")
+    Ok(())
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `save_avatar` أي طلب بلا جلسة مصادَقة (`None`) بخطأ `"401 unauthenticated"`.
+2. تتحقّق من البايتات السحرية لصورة `PNG` قبل توليد المسار العشوائي `uploads/c7e2.png`.
+3. تمرّر اسم المستخدم والمسار عبر `escape_html` قبل بناء وسم `<p>`، فتتحوّل `<admin>` إلى `&lt;admin&gt;` بأمان.
+
+### خطأ قريب (Near-Miss): بناء مسار التخزين من اسم الملف القادم من العميل
+
+انظر ما يحدث عندما ندمج اسم الملف المرسل من المستخدم مباشرةً داخل مجلد الرفع: يستطيع المهاجم تمرير `"../../etc/cron.d/pwn"` للخروج من مجلد الرفع بالكامل!
+
+```rust
+// ❌ [runtime] الوثوق باسم الملف القادم من العميل يفتح ثغرة تجاوز المسار (Path Traversal)!
+fn bad_path(client_filename: &str) -> String {
+    format!("/var/app/uploads/{client_filename}")
+}
+
+let p = bad_path("../../etc/passwd");
+assert!(!p.contains(".."), "Path Traversal escaped uploads directory: {p}");
+```
+
+**لماذا يفشل؟** لأن السلسلة `"../../etc/passwd"` تخرج من `/var/app/uploads/` إلى ملفات النظام الحساسة؛ الحل الصحيح هو تجاهل اسم العميل نهائيًا وتوليد معرّف عشوائي جديد على الخادم مع امتداد مُثبَّت من البايتات السحرية.
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا نفضّل الجلسات الخادمية المعتمة (`Opaque Sessions`) لتطبيقات `SSR` على `JWT` في `localStorage`؟** لأن الكعكة المعلَّمة بـ `HttpOnly; Secure; SameSite=Lax` غير مرئية لـ `JavaScript` (حماية ضد سرقة الرمز عند `XSS`) وتمنحك إلغاءً فوريًا للجلسة عند الخروج أو الاشتباه في اختراق.
+- **أين يتوقف `SameSite=Lax` وحده؟** يحمي `SameSite=Lax` طلبات `POST` العابرة للمواقع في المتصفحات الحديثة، لكنه لا يغني عن التحقّق من ترويسة `Origin` أو رمز `CSRF` مضاد للعمليات الحساسة جدًا، ولا يحمي إذا وُجد مسار يغيّر الحالة عبر `GET` (وهو خطأ تصميمي في `HTTP`).
+
+## خطأ شائع
+
+- **الخطأ:** الاعتماد على امتداد الملف (`.png`) أو ترويسة `Content-Type` وحدها عند رفع الملفات، أو نسيان تدوير معرّف الجلسة بعد تسجيل الدخول، أو حقن مدخلات المستخدم في `HTML` بـ `format!` دون تهريب.
+- **التصحيح:** افحص البايتات السحرية وسقف الحجم أثناء التدفق واستخدم أسماء عشوائية خادمية، ودوّر معرّف الجلسة فور تسجيل الدخول مع `HttpOnly; Secure; SameSite=Lax`، وهرّب كل نص ديناميكي أو عقّمه بـ `ammonia`.
+
+## توقّع النتيجة
+
+ماذا يطبع البرنامج التالي عند محاولة التحقّق من جلسة مسروقة قبل تسجيل الدخول وبعده؟
+
+```rust
+use std::collections::HashMap;
+let mut s = HashMap::from([("sid_old", "guest")]);
+s.remove("sid_old");
+s.insert("sid_new", "ali");
+println!("old={:?} | new={:?}", s.get("sid_old"), s.get("sid_new"));
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`old=None | new=Some("ali")`**؛ لأن حذف معرّف ما قبل الدخول (`sid_old`) وإصدار معرّف جديد (`sid_new`) يُسقطان هجوم تثبيت الجلسة (`Session Fixation`) فورًا.
+</details>
+
+## تحدي
+
+اكتب دالة `is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str>` تقبل فقط ملفات `PDF` التي لا يتجاوز حجمها `max`، وتبدأ بالبايتات السحرية `b"%PDF-"`، وتحمل نوع المحتوى `"application/pdf"`. اختبر حالة صالحة وحالة حجم زائد وحالة بايتات مزوّرة.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+fn is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str> {
+    if bytes.is_empty() || bytes.len() > max { return Err("size"); }
+    if !bytes.starts_with(b"%PDF-") { return Err("magic"); }
+    if ct != "application/pdf" { return Err("content-type"); }
+    Ok(())
+}
+
+assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7\nbody", 1024), Ok(()));
+assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4), Err("size"));
+assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("magic"));
+println!("pdf upload guard ok");
+// pdf upload guard ok
+```
+
+</details>
+
+---
+
+## ملحق: التحصين المتقدّم للإنتاج
+
+لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
+
+كما يمكنك مراجعة التنفيذ المرجعي لخادم `Axum` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) وتمارين [`exercises/ex-05-web-db/src/http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs).
+
+---
+
+- هرّب كل مدخل مستخدم في قوالب `HTML` تلقائيًا، واستخدم `ammonia` فقط عند الحاجة إلى `HTML` منسّق مقصود.
+- حصّن رفع الملفات بأربع بوابات: تدفق محدود الحجم، فحص البايتات السحرية ومطابقة `Content-Type`، تسمية عشوائية خادمية، وعزل التخزين مع `nosniff`.
+- احمِ الجلسات الخادمية بمعرّفات عشوائية معتمة بـ `256-bit`، وكعكات `HttpOnly; Secure; SameSite=Lax`، وتدوير إلزامي للمعرّف عند تسجيل الدخول.
+
+**المصادر:** [OWASP XSS Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)، [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)، [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/ammonia`](https://docs.rs/ammonia/)، [`docs.rs/axum`](https://docs.rs/axum/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) | **الدليل:** [دليل المستوى](./README.md)
