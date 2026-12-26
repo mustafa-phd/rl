@@ -8,13 +8,7 @@
 
 mod drill_engine;
 
-#[test]
-fn drills_compile_and_pass() {
-    let drill_specs: &[(&str, &str, &str)] = &[
-        (
-            "01_sealed_auth_typestate.rs",
-            "drill_01",
-            r#"
+const DRILL01_DRIVER: &str = r#"
 fn main() {
     let revoked = ["jti-stolen-99", "jti-expired-77"];
 
@@ -62,12 +56,39 @@ fn main() {
         "billing:svc-direct"
     );
 }
-"#,
-        ),
-        (
-            "02_send_sync_app_state.rs",
-            "drill_02",
-            r#"
+"#;
+
+const DRILL01_PRIVATE_FIELD_PROBE: &str = r#"
+extern crate drill_01;
+
+fn main() {
+    let _forged = drill_01::auth_gate::AuthToken::<drill_01::auth_gate::Verified> {
+        subject: String::from("mallory"),
+        jti: String::from("jti-forged"),
+        _state: std::marker::PhantomData,
+    };
+}
+"#;
+
+const DRILL01_SEALED_TRAIT_PROBE: &str = r#"
+extern crate drill_01;
+
+struct ForgedState;
+impl drill_01::auth_gate::TokenState for ForgedState {}
+
+fn main() {}
+"#;
+
+const DRILL01_UNVERIFIED_HANDOFF_PROBE: &str = r#"
+extern crate drill_01;
+
+fn main() {
+    let raw = drill_01::auth_gate::AuthToken::from_raw("mallory", "jti-raw");
+    let _ = drill_01::protected_billing_handler(&raw);
+}
+"#;
+
+const DRILL02_DRIVER: &str = r#"
 use std::sync::Arc;
 use std::thread;
 
@@ -99,12 +120,9 @@ fn main() {
         "يجب أن تتراكم جميع زيادات الخيوط الأربعة (2 + 4 * 250 = 1002) دون فقدان"
     );
 }
-"#,
-        ),
-        (
-            "03_oneshot_idempotency_lease.rs",
-            "drill_03",
-            r#"
+"#;
+
+const DRILL03_DRIVER: &str = r#"
 fn main() {
     let mut store = drill_03::MiniIdemStore::default();
 
@@ -138,12 +156,20 @@ fn main() {
     assert_eq!(store.completed.last(), Some(&("manual-ok".to_string(), 7)));
     assert_eq!(store.aborted.last(), Some(&("manual-err".to_string(), 8)));
 }
-"#,
-        ),
-        (
-            "04_hrtb_from_row_lifetime.rs",
-            "drill_04",
-            r#"
+"#;
+
+const DRILL03_DOUBLE_USE_PROBE: &str = r#"
+extern crate drill_03;
+
+fn main() {
+    let mut store = drill_03::MiniIdemStore::default();
+    let lease = store.begin("idem-double", 1);
+    store.complete(lease);
+    store.abort(lease);
+}
+"#;
+
+const DRILL04_DRIVER: &str = r#"
 #[derive(Debug, PartialEq, Eq)]
 struct DriverRow(usize);
 
@@ -184,8 +210,19 @@ fn main() {
     );
     assert_eq!(drill_04::fetch_one::<DriverRow>(b"id:not-a-number"), None);
 }
-"#,
+"#;
+
+#[test]
+fn drills_compile_and_pass() {
+    let drill_specs: &[(&str, &str, &str)] = &[
+        ("01_sealed_auth_typestate.rs", "drill_01", DRILL01_DRIVER),
+        ("02_send_sync_app_state.rs", "drill_02", DRILL02_DRIVER),
+        (
+            "03_oneshot_idempotency_lease.rs",
+            "drill_03",
+            DRILL03_DRIVER,
         ),
+        ("04_hrtb_from_row_lifetime.rs", "drill_04", DRILL04_DRIVER),
     ];
 
     let mut suite = ex_guard_kit::DrillSuite::new("ex05_web_db", env!("CARGO_MANIFEST_DIR"));
@@ -197,6 +234,41 @@ fn main() {
             driver_src,
         );
     }
+    suite = suite
+        .expect_external_compile_fail(
+            "01_sealed_auth_typestate.rs",
+            "E0451",
+            "subject",
+            DRILL01_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `AuthToken<Verified>` مباشرة بحقل `subject`.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_auth_typestate.rs",
+            "E0277",
+            "Sealed",
+            DRILL01_SEALED_TRAIT_PROBE,
+            "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `TokenState` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_auth_typestate.rs",
+            "E0308",
+            "Verified",
+            DRILL01_UNVERIFIED_HANDOFF_PROBE,
+            "انتهاك بوابة التحقق: تمكّن السائق الخارجي من تمرير `AuthToken<Unverified>` إلى `protected_billing_handler`.",
+        )
+        .forbid_trait_compile_fail("03_oneshot_idempotency_lease.rs", "IdempotencyLease", "Copy")
+        .forbid_trait_compile_fail(
+            "03_oneshot_idempotency_lease.rs",
+            "IdempotencyLease",
+            "Clone",
+        )
+        .expect_external_compile_fail(
+            "03_oneshot_idempotency_lease.rs",
+            "E0382",
+            "lease",
+            DRILL03_DOUBLE_USE_PROBE,
+            "انتهاك أحادية الاستهلاك: تمكّن السائق الخارجي من إعادة استخدام `IdempotencyLease` بعد نقله.",
+        );
     drill_engine::assert_drill_contract_self_checks(&suite);
     suite.run();
 }

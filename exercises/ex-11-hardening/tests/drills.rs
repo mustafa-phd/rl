@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod drill_probes;
+
 use ex_guard_kit::{DrillContract, DrillSuite};
 
 const DRILL01_DRIVER: &str = r#"
@@ -527,6 +529,36 @@ fn drills_compile_and_pass() {
             "drill",
             true,
             DRILL05_DRIVER,
+        )
+        .expect_external_compile_fail(
+            "01_sealed_artifact_typestate.rs",
+            "E0451",
+            "name",
+            drill_probes::DRILL01_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `Artifact<ProvenanceVerified>` مباشرة بحقل `name`.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_artifact_typestate.rs",
+            "E0277",
+            "Sealed",
+            drill_probes::DRILL01_SEALED_TRAIT_PROBE,
+            "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `ArtifactState` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_artifact_typestate.rs",
+            "E0308",
+            "ProvenanceVerified",
+            drill_probes::DRILL01_UNVERIFIED_DEPLOY_PROBE,
+            "انتهاك بوابة النشر: تمكّن السائق الخارجي من تمرير `Artifact<Unverified>` إلى `deploy_verified`.",
+        )
+        .forbid_trait_compile_fail("04_non_cloneable_hsm_handle.rs", "HsmKeyHandle", "Copy")
+        .forbid_trait_compile_fail("04_non_cloneable_hsm_handle.rs", "HsmKeyHandle", "Clone")
+        .expect_external_compile_fail(
+            "04_non_cloneable_hsm_handle.rs",
+            "E0382",
+            "handle",
+            drill_probes::DRILL04_DOUBLE_USE_PROBE,
+            "انتهاك أحادية الملكية: تمكّن السائق الخارجي من إعادة استخدام `HsmKeyHandle` بعد نقله.",
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
     assert_drill_contract_self_checks(&suite);
