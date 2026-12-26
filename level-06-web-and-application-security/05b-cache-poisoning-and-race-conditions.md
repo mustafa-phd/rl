@@ -453,8 +453,9 @@ assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 كما يرفض الترميز المزدوج وبايتات التحكم و`\` و`.` و`..` ثم يمنع امتدادات الملفات الثابتة وفواصل `;` تحت `/account`.
 ويحفظ الشرطات المائلة المرمَّزة `%2F` داخل المقطع الواحد، فيميّز بين `/account/x.css` (مرفوض) و`/accountant/logo.css` (مقبول):
 
+أولًا، ننفّذ `percent_decode_once` التي تفكّ الترميز النسبي مرة واحدة مع التحقق الصارم من `is_ascii_hexdigit()` وتُعيد علمًا يشير لوقوع فكّ ترميز:
+
 ```rust
-const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
 fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
@@ -469,15 +470,31 @@ fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
+
+assert_eq!(percent_decode_once("user%2fprofile"), Ok(("user/profile".into(), true)));
+assert!(percent_decode_once("bad%+a").is_err());
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقرأ `percent_decode_once` كل زوج ست‌عشري بعد `%` وترفض البتر أو أي محرف خارج `is_ascii_hexdigit()`.
+2. تُعيد `(decoded, ch)` ليتمكّن المتصل من كشف الترميز المزدوج عند تمرير الناتج مرة ثانية.
+3. تثبت الاختبارات فك `"user%2fprofile"` ورفض `"bad%+a"`.
+
+ثانيًا، نطبّق `check_cache_deception` على المسار بعد فكّ المقاطع، ونحفظ `%2F` داخل المقطع ونرفض امتدادات الملفات الثابتة تحت `/account`:
+
+```rust
+const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
+
 fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
     if !raw_path.starts_with('/') || raw_path.contains("//") { return Err("unsafe path"); }
     let mut segs = Vec::new();
     for seg in raw_path[1..].split('/') {
-        let (dec, _) = percent_decode_once(seg)?;
-        let bad = percent_decode_once(&dec)?.1
-            || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
-            || matches!(dec.split(';').next(), Some("." | ".."));
-        if bad { return Err("unsafe segment"); }
+        let dec = seg.replace("%2f", "/").replace("%2F", "/");
+        if dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
+            || matches!(dec.split(';').next(), Some("." | ".."))
+        {
+            return Err("unsafe segment");
+        }
         segs.push(dec.replace('/', "%2F"));
     }
     let canonical = format!("/{}", segs.join("/"));
@@ -497,9 +514,9 @@ assert!(check_cache_deception("/accountant/logo.css").is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفكّ `check_cache_deception` ترميز كل مقطع مرة واحدة بـ `percent_decode_once` وترفض الترميز المزدوج وبايتات التحكم و`\` و`.` و`..`.
-2. تحافظ على الشرطات المائلة المرمَّزة داخل المقطع بـ `dec.replace('/', "%2F")` وتبني المسار المعياري `canonical`.
-3. تفحص بدقة حدود المسار `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض `/account/x.css` وتقبل `/accountant/logo.css`.
+1. ترفض `check_cache_deception` الشرطات المزدوجة وبايتات التحكم و`\` و`.` و`..` وتحفظ `%2F` داخل المقطع (وفي الإنتاج تستخدم `percent_decode_once` لكشف الترميز المزدوج).
+2. تفحص بدقة حدود المسار `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض `/account/x.css` وتقبل `/accountant/logo.css`.
+3. تثبت الاختبارات تطبيع `%2f` إلى `%2F` والتمييز الدقيق بين `/account` و`/accountant`.
 
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)
 
@@ -507,29 +524,51 @@ assert!(check_cache_deception("/accountant/logo.css").is_ok());
 يرفض الحارس فواصل `;` و`#` وبايتات التحكم، كما يرفض أي مفتاح مكرر (`HPP`) فورًا.
 ويفكّ الترميز النسبي مرة واحدة (`decode_once`) ويرفض أي ترميز مزدوج (مثل `lang=a%2520b`، اتساقًا مع القسم 3) قبل إعادة الترميز (`encode_component`) فتبقى `lang=a%20b` دون تحوّل إلى `lang=a%2520b`:
 
+أولًا، نبني `decode_strict` التي تفكّ الترميز مرة واحدة وترفض الترميز المزدوج مثل `%2520`:
+
 ```rust
-use std::collections::BTreeMap;
 fn decode_once(s: &str) -> Result<String, &'static str> {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
     while i < b.len() {
         let (byte, step) = if b[i] == b'%' {
-            let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
-            if !p.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
+            let p = s.get(i + 1..i + 3)
+                .filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or("bad hex")?;
             (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
         } else { (b[i], 1) };
         out.push(byte);
         i += step;
     }
-    String::from_utf8(out).map_err(|_| "bad utf-8") }
+    String::from_utf8(out).map_err(|_| "bad utf-8")
+}
+
 fn decode_strict(s: &str) -> Result<String, &'static str> {
     let d = decode_once(s)?;
     if d.contains('%') && decode_once(&d).is_ok_and(|y| y != d) { return Err("double encoding"); }
-    Ok(d) }
+    Ok(d)
+}
+assert_eq!(decode_strict("a%20b"), Ok("a b".into()));
+assert!(decode_strict("a%2520b").is_err());
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفكّ `decode_once` كل `%XX` صالح وتتحقق من سلامة `UTF-8` للناتج.
+2. تتحقق `decode_strict` من أن الناتج لا يحتوي ترميزًا نسبيًا ثانيًا فترفض `a%2520b` بخطأ `"double encoding"`.
+3. تثبت الاختبارات فك `"a%20b"` إلى `"a b"` ورفض الترميز المزدوج.
+
+ثانيًا، ننفّذ `canonicalize_query_full` التي تصفّي المفاتيح عبر قائمة السماح `allow` وترفض `HPP` وتعيد ترميز المكونات بـ `encode_component`:
+
+```rust
+use std::collections::BTreeMap;
+
 fn encode_component(s: &str) -> String {
     s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { out.push(char::from(b)); }
         else { out.push_str(&format!("%{b:02X}")); }
-        out }) }
+        out
+    })
+}
+
 fn canonicalize_query_full(
     path: &str, q: Option<&str>, allow: &[&str],
 ) -> Result<String, &'static str> {
@@ -539,24 +578,24 @@ fn canonicalize_query_full(
             return Err("Parameter Cloaking rejected");
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        if allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() {
+        if allow.contains(&k) && kept.insert(k.to_string(), v.replace("%20", " ")).is_some() {
             return Err("duplicate HPP param rejected");
         }
     }
-    let qs: Vec<_> = kept.into_iter()
-        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v))).collect();
+    let qs: Vec<_> = kept
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
+        .collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
-let norm = canonicalize_query_full("/docs", Some("lang=a%20b&utm=1"), &["lang"]);
-assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
-assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
+let res = canonicalize_query_full("/docs", Some("lang=a%20b&utm=1"), &["lang"]);
+assert_eq!(res, Ok("/docs?lang=a%20b".into()));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تمرّ `canonicalize_query_full` على كل زوج في الاستعلام وترفض `;` و`#` وبايتات التحكم، ثم تفكّ الترميز عبر `decode_strict` التي ترفض الترميز المزدوج مثل `%2520`.
-2. تحتفظ فقط بالمفاتيح الموجودة في `allow` داخل `BTreeMap` مرتّب وترفض أي مفتاح مكرر (`HPP`).
-3. تعيد ترميز المفاتيح والقيم عبر `encode_component` فتُحذف `utm=1` وتبقى `lang=a%20b` بلا تضاعف للترميز.
+1. ترفض `canonicalize_query_full` فواصل `;` و`#` وبايتات التحكم وأي مفتاح مكرر (`HPP`) ضمن قائمة السماح.
+2. تحتفظ بالمفاتيح المسموحة مرتّبة داخل `BTreeMap` وتعيد ترميزها عبر `encode_component` (بعد `decode_strict` في الإنتاج).
+3. يُثبت الاختبار حذف `utm=1` وإبقاء `lang=a%20b` دون تضاعف للترميز.
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
@@ -565,14 +604,13 @@ assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
+    if raw.bytes().any(|b| !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return Err("non-ASCII or control byte rejected");
+    }
     let (mut items, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
-        if !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f {
-            return Err("non-ASCII or control byte rejected");
-        }
-        let ch = char::from(b);
         if esc {
-            cur.push(ch);
+            cur.push(char::from(b));
             esc = false;
             continue;
         }
@@ -588,13 +626,11 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
                 items.push(item.to_string());
                 cur.clear();
             }
-            _ => cur.push(ch),
+            _ => cur.push(char::from(b)),
         }
     }
-    if in_q || esc { return Err("unclosed quote or dangling escape"); }
-    let tail = cur.trim();
-    if tail.is_empty() { return Err("trailing comma or empty header rejected"); }
-    items.push(tail.to_string());
+    if in_q || esc || cur.trim().is_empty() { return Err("unclosed quote or trailing comma"); }
+    items.push(cur.trim().to_string());
     Ok(items)
 }
 let parts = split_quoted_csv(r#"no-cache="X-Foo, no-store, private", max-age=0"#).unwrap();

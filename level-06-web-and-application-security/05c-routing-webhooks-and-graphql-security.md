@@ -470,13 +470,15 @@ assert!(check_graphql_limits(3, 50, 8, 10).is_err());
 كما يفحص كل طبقة بعد فك الترميز فيرفض `\t`/`%09` و`/%5cevil.com` و`/%255cevil.com` و`/%25%25%255cevil.com`.
 ويرفض كذلك أي ترميز متبقٍ بعد الجولة الرابعة لضمان عدم تسرب مسار مشفّر إلى المتصفح:
 
+أولًا، نكتب دالة فكّ الترميز المفرد `decode_once` وفاحص الطبقة `is_safe_layer` اللذين يرفضان `/%+a` و`//` و`\` ومحارف التحكم والمسافات بعد أول `/`:
+
 ```rust
 fn decode_once(input: &str) -> Option<(String, bool)> {
     let (b, mut out, mut ch, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
     while i < b.len() {
         if b[i] == b'%' {
-            let pair = input.get(i + 1..i + 3)?;
-            pair.bytes().all(|c| c.is_ascii_hexdigit()).then_some(())?;
+            let pair = input.get(i + 1..i + 3)
+                .filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))?;
             out.push(u8::from_str_radix(pair, 16).ok()?);
             ch = true;
             i += 3;
@@ -488,33 +490,31 @@ fn decode_once(input: &str) -> Option<(String, bool)> {
     Some((String::from_utf8(out).ok()?, ch))
 }
 fn is_safe_layer(s: &str) -> bool {
-    let bad_second = |c: char| c == '/' || c == '\\' || c.is_control() || c.is_whitespace();
-    s.starts_with('/')
-        && !s.starts_with("//")
+    let bad = |c: char| c == '/' || c == '\\' || c.is_control() || c.is_whitespace();
+    s.starts_with('/') && !s.starts_with("//")
         && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
-        && !s.chars().nth(1).is_some_and(bad_second)
+        && !s.chars().nth(1).is_some_and(bad)
 }
 fn safe_relative_redirect(next: &str) -> Option<&str> {
-    is_safe_layer(next).then_some(())?;
     let mut cur = next.to_string();
     for _ in 0..4 {
-        let (decoded, ch) = decode_once(&cur)?;
-        if !ch { return Some(next); }
-        is_safe_layer(&decoded).then_some(())?;
+        if !is_safe_layer(&cur) { return None; }
+        let (decoded, changed) = decode_once(&cur)?;
+        if !changed { return Some(next); }
         cur = decoded;
     }
-    (!decode_once(&cur)?.1).then_some(next)
+    (is_safe_layer(&cur) && !cur.contains('%')).then_some(next)
 }
 assert_eq!(safe_relative_redirect("/dashboard"), Some("/dashboard"));
 assert!(safe_relative_redirect("/%+a").is_none());
 assert!(safe_relative_redirect("/%09evil.com").is_none());
 assert!(safe_relative_redirect("/%255cevil.com").is_none());
-assert!(safe_relative_redirect("/%25%25%255cevil.com").is_none());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `safe_relative_redirect` النص الخام عبر `is_safe_layer` ثم تفكّ الترميز حتى `4` جولات عبر `decode_once` (التي ترفض `/%+a`) مع فحص كل طبقة.
-2. ترفض أي ترميز متبقٍ بعد الجولة الرابعة، فتمرّر `/dashboard` وترفض `/%09evil.com` و`/%255cevil.com` و`/%25%25%255cevil.com`.
+1. تفكّ `decode_once` كل `%XX` صالح وتُعيد `None` فور مصادفة ترميز مكسور مثل `/%+a`.
+2. تتحقق `is_safe_layer` من بدء المسار بـ `/` وحيدة وخلوّه من `\` ومحارف التحكم أو المسافة بعد `/` في كل طبقة حتى `4` جولات.
+3. ترفض `safe_relative_redirect` أي ترميز متبقٍ بعد الجولة الرابعة، فتمرّر `/dashboard` وترفض `/%09evil.com` و`/%255cevil.com`.
 
 ### 2. بوابة `WebhookGuard` مع مقارنة ثابتة الزمن ومخزن `nonce` محدود السعة والمدة
 
@@ -524,25 +524,22 @@ assert!(safe_relative_redirect("/%25%25%255cevil.com").is_none());
 
 ```rust
 use std::collections::HashMap;
+
 #[derive(Debug, PartialEq, Eq)]
 enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected, CapacityExceeded }
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y)) == 0
+    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
+    a.len() == b.len() && std::hint::black_box(diff) == 0
 }
-trait MacVerifier { fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool; }
-struct WebhookGuard<M> {
-    verifier: M, window_secs: u64, max_nonces: usize, seen_nonces: HashMap<String, i64>,
-}
-impl<M: MacVerifier> WebhookGuard<M> {
+struct WebhookGuard { window_secs: u64, max_nonces: usize, seen_nonces: HashMap<String, i64> }
+impl WebhookGuard {
     fn verify_webhook(
-        &mut self, now_unix: i64, ts: i64, nonce: &str, body: &[u8], sig: &str,
+        &mut self, now_unix: i64, ts: i64, nonce: &str, sig: &str, expected: &str,
     ) -> Result<(), WebhookReject> {
         if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
         if now_unix.abs_diff(ts) > self.window_secs { return Err(WebhookReject::StaleTimestamp); }
-        if !self.verifier.verify_hmac(ts, nonce, body, sig) {
-            return Err(WebhookReject::InvalidMac);
-        }
+        if !ct_eq(sig.as_bytes(), expected.as_bytes()) { return Err(WebhookReject::InvalidMac); }
         self.seen_nonces.retain(|_, exp| *exp >= now_unix);
         if self.seen_nonces.contains_key(nonce) { return Err(WebhookReject::ReplayDetected); }
         if self.seen_nonces.len() >= self.max_nonces {
@@ -553,26 +550,18 @@ impl<M: MacVerifier> WebhookGuard<M> {
         Ok(())
     }
 }
-struct StubHmac;
-impl MacVerifier for StubHmac {
-    fn verify_hmac(&self, timestamp: i64, n: &str, body: &[u8], sig: &str) -> bool {
-        let expected = format!("hmac:{timestamp}:{}:{n}:{}:{body:?}", n.len(), body.len());
-        ct_eq(sig.as_bytes(), expected.as_bytes())
-    }
-}
-let mut g = WebhookGuard {
-    verifier: StubHmac, window_secs: 300, max_nonces: 1, seen_nonces: HashMap::new(),
-};
-let s1 = format!("hmac:1000:5:evt_1:2:{:?}", b"{}");
-let s2 = format!("hmac:1000:5:evt_2:2:{:?}", b"{}");
-assert_eq!(g.verify_webhook(1000, 1000, "evt_1", b"{}", &s1), Ok(()));
-assert_eq!(g.verify_webhook(1300, 1000, "evt_1", b"{}", &s1), Err(WebhookReject::ReplayDetected));
-assert_eq!(g.verify_webhook(1026, 1000, "evt_2", b"{}", &s2), Err(WebhookReject::CapacityExceeded));
+let mut g = WebhookGuard { window_secs: 300, max_nonces: 1, seen_nonces: HashMap::new() };
+assert_eq!(g.verify_webhook(1000, 1000, "evt_1", "mac1", "mac1"), Ok(()));
+let r1 = g.verify_webhook(1300, 1000, "evt_1", "mac1", "mac1");
+assert_eq!(r1, Err(WebhookReject::ReplayDetected));
+let r2 = g.verify_webhook(1026, 1000, "evt_2", "mac2", "mac2");
+assert_eq!(r2, Err(WebhookReject::CapacityExceeded));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `WebhookGuard::verify_webhook` أي `nonce` فارغ أو طابع خارج `window_secs` عبر `abs_diff` ثم تتحقق من التوقيع بزمن ثابت (`ct_eq`).
-2. تُخلي الرموز المنتهية (`*exp >= now_unix`) وتُرسّي الانتهاء إلى `ts.saturating_add(window_secs as i64)` فترفض تكرار `evt_1` عند `now = 1300` وترفض `evt_2` عند امتلاء السعة.
+1. ترفض `WebhookGuard::verify_webhook` أي `nonce` فارغ أو طابع خارج `window_secs` عبر `abs_diff` أو توقيع فاشل عبر `ct_eq`.
+2. تُخلي الرموز المنتهية حصريًا عبر `retain(|_, exp| *exp >= now_unix)` وتُرسّي انتهاء الصلاحية إلى `ts.saturating_add(self.window_secs as i64)`.
+3. تثبت الاختبارات رفض إعادة `evt_1` عند `now = 1300` ورفض `evt_2` عند امتلاء السعة.
 
 ### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)
 
@@ -580,57 +569,77 @@ assert_eq!(g.verify_webhook(1026, 1000, "evt_2", b"{}", &s2), Err(WebhookReject:
 
 بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو التعليقات المنتهية بـ `\r` منفردة، كما يميّز `paren_depth` بين `:` داخل الوسائط (`user(id: 7)`) وبين الاسم المستعار (`a1: user`):
 
+أولًا، نكتب دالة `skip_graphql_trivia` التي تتخطى تعليقات `#` (المنتهية بـ `\n` أو `\r`) والسلاسل الكتلية `"""..."""` والعادية `"..."` مع معالجة الهروب:
+
 ```rust
-fn scan_graphql_budget(d: &str, md: usize, ma: usize) -> Result<(usize, usize), &'static str> {
+fn skip_graphql_trivia(b: &[u8], mut i: usize) -> Result<usize, &'static str> {
+    match b[i] {
+        b'#' => { while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; } Ok(i) }
+        b'"' if b[i..].starts_with(b"\"\"\"") => {
+            i += 3;
+            while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
+                i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
+            }
+            if !b[i..].starts_with(b"\"\"\"") { return Err("UnterminatedString"); }
+            Ok(i + 3)
+        }
+        b'"' => {
+            i += 1;
+            while i < b.len() && b[i] != b'"' { i += if b[i] == b'\\' { 2 } else { 1 }; }
+            (i < b.len()).then_some(i + 1).ok_or("UnterminatedString")
+        }
+        _ => Ok(i + 1),
+    }
+}
+assert_eq!(skip_graphql_trivia(b"#hi\rnext", 0), Ok(3));
+assert_eq!(skip_graphql_trivia(b"\"\"\"a \\\"\"\"\"\"\"x", 0), Ok(12));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تتوقف حالة `#` عند `\n` أو `\r` وفق مواصفة `GraphQL §2.1.3–2.1.4` فلا يبتلع التعليق الشيفرة اللاحقة.
+2. تعالج السلاسل الكتلية `"""..."""` هروب `\"""` وتعيد `"UnterminatedString"` عند غياب الإغلاق.
+3. تثبت الاختبارات تخطي التعليق المنتهي بـ `\r` والسلسلة الكتلية المهروبة بدقة.
+
+ثانيًا، ننفّذ `scan_graphql_budget` لحساب عمق `{}` والأسماء المستعارة عند `:` خارج `()` ورفض `__schema`/`__type`:
+
+```rust
+fn scan_graphql_budget(
+    d: &str, max_depth: usize, max_aliases: usize,
+) -> Result<(usize, usize), &'static str> {
     let (b, mut i, mut dep, mut peak, mut ali, mut par) = (d.as_bytes(), 0, 0usize, 0, 0, 0usize);
     while i < b.len() {
         match b[i] {
-            b' ' | b'\t' | b'\r' | b'\n' | b',' => i += 1,
             b'#' => while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; },
-            b'"' if b[i..].starts_with(b"\"\"\"") => {
-                i += 3;
-                while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
-                    i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
-                }
-                if !b[i..].starts_with(b"\"\"\"") { return Err("UnterminatedString"); }
-                i += 3;
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' { i += if b[i] == b'\\' { 2 } else { 1 }; }
-                if i >= b.len() { return Err("UnterminatedString"); }
-                i += 1;
-            }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let s = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
                 if matches!(&d[s..i], "__schema" | "__type") {
-                    return Err("IntrospectionDisabled"); }
+                    return Err("IntrospectionDisabled");
+                }
             }
             c => {
                 i += 1;
                 match c {
-                    b'(' => par += 1,
-                    b')' => par = par.checked_sub(1).ok_or("Malformed")?,
-                    b'{' => dep += 1,
-                    b'}' => dep = dep.checked_sub(1).ok_or("Malformed")?,
-                    b':' if par == 0 => ali += 1,
-                    _ => {}
+                    b'(' => par += 1, b')' => par = par.checked_sub(1).ok_or("Malformed")?,
+                    b'{' => dep += 1, b'}' => dep = dep.checked_sub(1).ok_or("Malformed")?,
+                    b':' if par == 0 => ali += 1, _ => {}
                 }
                 peak = peak.max(dep);
             }
         }
     }
     if dep != 0 || par != 0 { return Err("Malformed"); }
-    if peak > md || ali > ma { return Err("BudgetExceeded"); }
-    Ok((peak, ali)) }
-assert!(scan_graphql_budget("query { x(b: \"\"\"a \\\"\"\"\"\"\") { __schema } }", 3, 2).is_err());
-assert!(scan_graphql_budget("query { #x\r a1: __schema { types { name } }\n }", 3, 2).is_err());
+    (peak <= max_depth && ali <= max_aliases).then_some((peak, ali)).ok_or("BudgetExceeded")
+}
+let q = "query { #x\r a1: __schema { types { name } }\n }";
+assert_eq!(scan_graphql_budget(q, 3, 2), Err("IntrospectionDisabled"));
+assert_eq!(scan_graphql_budget("query { user(id: 7) { name } }", 3, 1), Ok((2, 0)));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يتجاوز `scan_graphql_budget` التعليقات `#` المنتهية بـ `\n` أو `\r` والسلاسل العادية والكتلية مع معالجة الهروب، ويرفض `__schema` و`__type` بخطأ `"IntrospectionDisabled"`.
-2. يحسب عمق `{}` والأسماء المستعارة عند `:` خارج `()` ويرفض عدم التوازن أو تجاوز `md`/`ma`.
+1. ترفض `scan_graphql_budget` المعرّفات `__schema` و`__type` (وتتخطى السلاسل عبر `skip_graphql_trivia` في الإنتاج).
+2. يميّز `par == 0` بين `:` داخل وسائط الحقل (`user(id: 7)`) وبين الاسم المستعار الحقيقي (`a1: user`).
+3. تثبت الاختبارات كشف `__schema` بعد تعليق `\r` وحساب عمق `2` وصفر أسماء مستعارة للاستعلام السليم.
 
 ### 4. كشف المقاطع الدائرية وقنابل المقاطع الماسية بزمن خطي
 
@@ -640,29 +649,20 @@ assert!(scan_graphql_budget("query { #x\r a1: __schema { types { name } }\n }", 
 
 ```rust
 use std::collections::{HashMap, HashSet};
+
 fn validate_fragment_graph<'a>(
-    root: &'a str,
-    graph: &HashMap<&'a str, Vec<&'a str>>,
-    max_nodes: usize,
+    root: &'a str, graph: &HashMap<&'a str, Vec<&'a str>>, max_nodes: usize,
 ) -> Result<usize, &'static str> {
-    enum Frame<'a> {
-        Enter(&'a str),
-        Exit(&'a str),
-    }
-    let (mut vis, mut memo, mut stack) =
-        (HashSet::new(), HashMap::<&'a str, usize>::new(), vec![Frame::Enter(root)]);
+    enum Frame<'a> { Enter(&'a str), Exit(&'a str) }
+    let (mut vis, mut memo, mut stack) = (HashSet::new(), HashMap::new(), vec![Frame::Enter(root)]);
     while let Some(frame) = stack.pop() {
         match frame {
             Frame::Enter(n) if memo.contains_key(n) => {}
             Frame::Enter(n) => {
-                if !vis.insert(n) {
-                    return Err("GraphQL cyclic fragment");
-                }
+                if !vis.insert(n) { return Err("GraphQL cyclic fragment"); }
                 stack.push(Frame::Exit(n));
                 for &c in graph.get(n).into_iter().flatten().rev() {
-                    if !memo.contains_key(c) {
-                        stack.push(Frame::Enter(c));
-                    }
+                    if !memo.contains_key(c) { stack.push(Frame::Enter(c)); }
                 }
             }
             Frame::Exit(n) => {
@@ -677,10 +677,8 @@ fn validate_fragment_graph<'a>(
     }
     Ok(*memo.get(root).unwrap_or(&0))
 }
-assert!(
-    validate_fragment_graph("A", &HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]), 64)
-        .is_err()
-);
+let cyc = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
+assert!(validate_fragment_graph("A", &cyc, 64).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**

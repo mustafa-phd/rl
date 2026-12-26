@@ -421,19 +421,18 @@ println!("hybrid downgrade-resistant policy verified");
 
 يجمع المقطع التالي تغليف `ML-KEM-768` مع سرّ `X25519` داخل `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت، ثم ينفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) لاستخلاص **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)**، تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لتوسيع مفتاح الجلسة مع ربط السياق والنص المغلّف:
 
+نبدأ أولًا بمرحلة تغليف `ML-KEM-768` وفك تغليفه ورفض الأسرار الصفرية بزمن ثابت لجمع **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>`:
+
 ```rust
-// [خارجي: يتطلب ml-kem (0.3) و hmac (0.13) و sha2 (0.11) و subtle و zeroize و secret-primitives]
-use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+// [خارجي: يتطلب ml-kem (0.3) و subtle و zeroize و secret-primitives]
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
 use secret_primitives::SecretKeyBytes;
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-fn derive_hybrid_session_key(
+fn build_hybrid_ikm(
     classical_shared: &SecretKeyBytes<32>,
-    context: &[u8],
-) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
+) -> Result<(Vec<u8>, Zeroizing<[u8; 64]>), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
@@ -448,10 +447,28 @@ fn derive_hybrid_session_key(
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(classical_shared.as_bytes());
     ikm[32..].copy_from_slice(pqc.as_bytes());
+    Ok((ct.as_slice().to_vec(), ikm))
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تولّد `build_hybrid_ikm` زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`.
+2. تجمع فحصَي السرّ الصفري بـ `|` غير المختصر فوق `subtle::Choice` لرفض أي سرّ كلاسيكي أو ما بعد كمّي صفري بلا تسريب توقيت.
+3. تدمج السرَّين (`ss_classical || ss_pqc`) داخل مخزن `Zeroizing<[u8; 64]>` يُصفَّر تلقائيًا عند الخروج من النطاق.
+
+بعد تجهيز `ikm`، ننفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة والسياق والنص المغلّف:
+
+```rust
+// [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize]
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8]) -> Zeroizing<[u8; 32]> {
     // 1) HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-SHA256(salt, IKM)
     let mut prk = Zeroizing::new([0u8; 32]);
     let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
-    ext.update(&ikm[..]);
+    ext.update(ikm);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
     // 2) HKDF-Expand (RFC 5869 §2.3, كتلة وحيدة T(1)): OKM = HMAC-SHA256(PRK, info || 0x01)
     let mut session_key = Zeroizing::new([0u8; 32]);
@@ -459,17 +476,17 @@ fn derive_hybrid_session_key(
     exp.update(&(0x11ECu16).to_be_bytes());
     exp.update(&(context.len() as u64).to_be_bytes());
     exp.update(context);
-    exp.update(ct.as_slice());
+    exp.update(ct);
     exp.update(&[0x01]);
     FixedOutput::finalize_into(exp, (&mut *session_key).into());
-    Ok((ct.as_slice().to_vec(), session_key))
+    session_key
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تولّد الدالة زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`، ثم تجمع فحصَي السرّ الصفري بـ `|` غير المختصر فوق `subtle::Choice` لرفض أي سرّ صفري بلا تسريب توقيت.
-2. تنفّذ مرحلة **`HKDF-Extract`** (`HMAC-SHA256(salt, IKM)`) لتركيز الإنتروبيا من `ikm` (`ss_classical || ss_pqc`) مع ملح فصل النطاق `b"X25519-MLKEM768-v1"` في مفتاح وسيط `prk` بطول `32` بايتًا داخل `Zeroizing`.
-3. تنفّذ مرحلة **`HKDF-Expand`** لكتلة وحيدة `T(1)` (`HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة `0x11EC` والسياق المؤطَّر بالطول والنص المغلّف `ct` مع بايت العدّاد الإلزامي `0x01` وإنتاج مفتاح الجلسة النهائي (`32` بايتًا) مطابقًا لما تنفّذه [`hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
+1. تنفّذ مرحلة **`HKDF-Extract`** (`HMAC-SHA256(salt, IKM)`) لتركيز الإنتروبيا من `ikm` مع ملح فصل النطاق `b"X25519-MLKEM768-v1"` في مفتاح وسيط `prk` بطول `32` بايتًا داخل `Zeroizing`.
+2. تنفّذ مرحلة **`HKDF-Expand`** لكتلة وحيدة `T(1)` (`HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة `0x11EC` والسياق المؤطَّر بالطول والنص المغلّف `ct` مع بايت العدّاد الإلزامي `0x01`.
+3. تنتج الدالة مفتاح الجلسة النهائي (`32` بايتًا) داخل `Zeroizing` مطابقًا تمامًا لما تنفّذه [`hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 
 ### 2. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
 

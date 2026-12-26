@@ -550,7 +550,7 @@ mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallib
 2. تشترط `mount_on_router` القيد `S: Svc<Error = Infallible>` لضمان أن أي خطأ قد تحوّل مسبقًا إلى استجابة صالحة.
 3. يرفض المترجم تمرير `TimeoutSvc` مباشرةً بخطأ عدم تطابق النوع المرتبط `E0271`، وهو ما تعالجه `HandleErrorLayer` أو `GrpcStatusErrorLayer`.
 
-### ب) الصيغة السلكية لـ `Protobuf` وبروتوكول `gRPC-Web` وسياسة `CORS`
+### ب) صيغة النقل لـ `Protobuf` وبروتوكول `gRPC-Web` وسياسة `CORS`
 
 على المستوى السلكي، لا يرسل `Protobuf` أسماء الحقول بل وسمًا مضغوطًا (`tag = (field_number << 3) | wire_type`) يتبعه ترميز **`Varint`** للأعداد (يخزّن الأرقام الصغيرة في بايت واحد: 7 بتات للبيانات والبت الأعلى `0x80` كإشارة للاستمرار).
 
@@ -593,11 +593,15 @@ println!("grpc-web frame bytes={}", wire.len());
 
 يوضّح النموذج التالي كيف يفرض حدّ الخادم توثيق الهوية ورفض المسار المجهول برسالة ساكنة قبل لمس الخدمة الداخلية:
 
+أولًا، نُنشئ وحدة `auth_boundary` التي تُبقي حقل `AuthenticatedUser` خاصًا فلا يبنيه إلا محقّق `verify_bearer`:
+
 ```rust
 mod auth_boundary {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
-        pub fn subject(&self) -> &str { &self.0 }
+        pub fn subject(&self) -> &str {
+            &self.0
+        }
     }
     pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
         let token = hdr?.strip_prefix("Bearer ")?;
@@ -605,43 +609,51 @@ mod auth_boundary {
     }
 }
 
-use auth_boundary::{AuthenticatedUser, verify_bearer};
+assert!(auth_boundary::verify_bearer(None).is_none());
+assert_eq!(auth_boundary::verify_bearer(Some("Bearer valid-jwt")).unwrap().subject(), "alice");
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنع الحقل الخاص داخل `AuthenticatedUser(String)` أي شيفرة خارج الوحدة من تزوير هوية مستخدم دون المرور بـ `verify_bearer`.
+2. تتحقق `verify_bearer` من بادئة `"Bearer "` ومطابقة الرمز قبل إصدار قيمة الهوية الموثَّقة.
+3. يثبت الاختباران رفض الترويسة الغائبة وقبول الرمز الصالح لصالح `"alice"`.
+
+ثانيًا، نربط حدّ المصادقة بعقد الخدمة `ItemsSvc` بحيث تفحص `dispatch` المسار والمصادقة قبل لمس الخدمة الداخلية:
+
+```rust
+struct AuthenticatedUser(&'static str);
 
 trait ItemsSvc {
     fn get_item(&self, user: AuthenticatedUser, id: i64) -> String;
 }
-
 struct StaticItems;
 impl ItemsSvc for StaticItems {
     fn get_item(&self, user: AuthenticatedUser, id: i64) -> String {
-        format!("owner={} item={id}", user.subject())
+        format!("owner={} item={id}", user.0)
     }
 }
 
 fn dispatch<T: ItemsSvc>(
-    svc: &T,
-    path: &str,
-    auth: Option<&str>,
-    id: i64,
+    svc: &T, path: &str, auth: Option<&str>, id: i64,
 ) -> Result<String, &'static str> {
-    if path != "/level05.Items/GetItem" {
-        return Err("unimplemented gRPC method");
-    }
-    let user = verify_bearer(auth).ok_or("unauthenticated")?;
+    if path != "/level05.Items/GetItem" { return Err("unimplemented gRPC method"); }
+    let user = (auth == Some("Bearer valid-jwt"))
+        .then_some(AuthenticatedUser("alice"))
+        .ok_or("unauthenticated")?;
     Ok(svc.get_item(user, id))
 }
 
 assert_eq!(dispatch(&StaticItems, "/evil/Probe", None, 1), Err("unimplemented gRPC method"));
 assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", None, 1), Err("unauthenticated"));
-let reply = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
-println!("{reply}");
+let ok = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
+println!("{ok}");
 // owner=alice item=7
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُبقي `mod auth_boundary` حقل `AuthenticatedUser` خاصًا فلا يمكن لأي شيفرة خارجية إنشاؤه إلا عبر `verify_bearer`.
-2. تفحص `dispatch` اسم المسار أولًا فترفض أي مسار مجهول برسالة ساكنة دون تخصيص، ثم تستدعي `verify_bearer` قبل لمس `svc.get_item`.
-3. تثبت اختبارات `assert_eq!` رفض المسار المجهول والطلب غير المصادَق ونجاح الطلب المصادَق بعبارة `owner=alice item=7`.
+1. تفحص `dispatch` اسم المسار أولًا فترفض أي مسار مجهول برسالة ساكنة (`"unimplemented gRPC method"`) دون تخصيص.
+2. لا تُستدعى `svc.get_item` إلا بعد بناء `AuthenticatedUser` عبر فحص المصادقة، وإلا يُرفَض الطلب بـ `"unauthenticated"`.
+3. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح.
 
 مع تثبيت هذا الحدّ، استكمل ضوابط الإنتاج التالية:
 - **منع تعداد المعرّفات (`BOLA`):** أرجع **`Code::Unauthenticated`** برسالة ساكنة `"unauthenticated"` عند فشل المصادقة، وأرجع **`Code::NotFound`** الموحّدة لكلٍ من السجل غير الموجود والسجل المملوك لمستخدم آخر (إرجاع `Code::PermissionDenied` يكشف للمهاجم أن المعرّف موجود فعلًا لعميل آخر).

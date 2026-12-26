@@ -185,7 +185,7 @@ let _ = parse_handshake_nonce();
 
 **التشبيه:** الفرق يشبه **تعبئة طرود بريدية**: إما أن تكتب عدد الصفحات على غلاف الطرد (`Length-Prefixed`)، أو تضع لكل غرض بطاقة `[نوع، طول، محتوى]` (**`TLV` — Type-Length-Value**)، أو تبحث عن فاصل نصي بين الرسائل (`Delimiter`) مع خطر ظهور الفاصل داخل النص نفسه؛ ويتوقف التشبيه عند الحاجة لتخطّي حقول مجهولة، وهنا يتفوّق `TLV`.
 
-| النمط | الشكل على السلك | سرعة التحليل | القابلية للتوسّع | خطر التهريب/الغموض | متى تختاره؟ |
+| النمط | الشكل عبر الشبكة | سرعة التحليل | القابلية للتوسّع | خطر التهريب/الغموض | متى تختاره؟ |
 | --- | --- | --- | --- | --- | --- |
 | **مسبوق بالطول** | `[ver][flags][len][payload]` | **الأعلى ($O(1)$)** | متوسطة (`version`/`flags`) | منخفض جدًا مع `MAX_PAYLOAD` | بروتوكولات **استدعاء الإجراءات عن بُعد (`RPC` — Remote Procedure Call)**، أنفاق مشفّرة |
 | **النوع-الطول-القيمة (`TLV`)** | `[tag][len][value]...` | عالية (قفز بـ `len`) | **ممتازة** (تخطّي المجهول) | منخفض إن مُنع التكرار | ترويسات متغيّرة، `TLS`، و**الترميز القياسي الحتمي للشهادات (`ASN.1/DER`)** |
@@ -420,33 +420,48 @@ fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
     let width = 1usize << (first >> 6); // 1, 2, 4, أو 8 بايتات (Big-Endian)
     let (raw, rest) = input.split_at_checked(width)?;
     let mut val = u64::from(raw[0] & 0x3F);
-    for &b in &raw[1..] {
-        val = (val << 8) | u64::from(b);
+    for &byte in &raw[1..] {
+        val = (val << 8) | u64::from(byte);
     }
     Some((val, rest)) // RFC 9000 §16: يقبل الترميزات غير الدنيا للأعداد العامة
 }
 
-fn decode_quic_frame_type(input: &[u8]) -> Option<(u64, &[u8])> {
-    let &first = input.first()?;
-    let min_val = match first >> 6 { 0 => 0, 1 => 0x40, 2 => 0x4000, _ => 0x4000_0000 };
-    let (val, rest) = decode_quic_varint(input)?;
-    if val < min_val {
-        return None; // RFC 9000 §12.4: حقل نوع الإطار يشترط أقصر تمثيل قياسي
-    }
-    Some((val, rest))
-}
-
 assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
-assert_eq!(decode_quic_varint(&[0x40, 0x25]), Some((37, &[][..]))); // 0x4025 مقبول عامًا
-assert_eq!(decode_quic_frame_type(&[0x25]), Some((37, &[][..])));
-assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع إطار غير أدنى
-println!("RFC 9000 varint & frame-type ok");
-// RFC 9000 varint & frame-type ok
+assert_eq!(decode_quic_varint(&[0x40, 0x25]), Some((37, &[][..])));
+println!("RFC 9000 varint ok");
+// RFC 9000 varint ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستخرج `decode_quic_varint` العرض (`1`/`2`/`4`/`8` بايتات) من البتّين الأعليين `first >> 6` وتجمّع القيمة بترتيب `Big-Endian`، فتقبل `[0x40, 0x25]` بوصفه تمثيلًا صالحًا للقيمة `37` وفق نص `RFC 9000 §16`.
-2. تبني `decode_quic_frame_type` فوق المحلّل العام نفسه وتتحقّق من `val < min_val` لرفض أي تمثيل غير أدنى (مثل `0x4025`) في حقول نوع الإطار حيث يشترط المعيار أقصر تمثيل.
+1. تستخرج `decode_quic_varint` عرض العدد (`1`/`2`/`4`/`8` بايتات) من البتّين الأعليين `first >> 6` وتقتطع الشريحة بأمان عبر `split_at_checked`.
+2. تُقنّع البتّين الأعليين بـ `0x3F` وتجمّع البايتات المتبقية بترتيب `Big-Endian` للحصول على القيمة الصحيحة.
+3. تقبل الدالة `[0x40, 0x25]` بوصفه تمثيلًا صالحًا للقيمة `37` وفق نص `RFC 9000 §16` للأعداد المتغيّرة العامة.
+
+أما لحقل **نوع الإطار (`Frame Type`)** حيث يشترط `RFC 9000 §12.4` أقصر تمثيل قياسي، فنضيف فحص الحد الأدنى `min_val` فوق المحلّل العام:
+
+```rust
+fn decode_quic_frame_type(input: &[u8]) -> Option<(u64, &[u8])> {
+    let &first = input.first()?;
+    let (width, min_val) = match first >> 6 {
+        0 => (1, 0),
+        1 => (2, 0x40),
+        2 => (4, 0x4000),
+        _ => (8, 0x4000_0000),
+    };
+    let (raw, rest) = input.split_at_checked(width)?;
+    let val = raw[1..].iter().fold(u64::from(raw[0] & 0x3F), |acc, &b| (acc << 8) | u64::from(b));
+    (val >= min_val).then_some((val, rest))
+}
+
+assert_eq!(decode_quic_frame_type(&[0x25]), Some((37, &[][..])));
+assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع إطار غير أدنى
+println!("RFC 9000 frame-type ok");
+// RFC 9000 frame-type ok
+```
+
+**شرح خطوةً بخطوة:**
+1. تربط `decode_quic_frame_type` كل عرض (`1`/`2`/`4`/`8` بايتات) بأدنى قيمة مسموح بتمثيلها بهذا العرض (`0`، `0x40`، `0x4000`، `0x4000_0000`).
+2. ترفض الدالة `[0x40, 0x25]` بإعادة `None` لأن القيمة `37` أصغر من `0x40` ولا تمثّل أقصر ترميز قياسي لنوع الإطار.
 3. يطابق هذا الفصل الصريح تنفيذ `decode_quic_varint` و `decode_quic_frame_type` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ويمنع كسر التوافق الشبكي مع نظراء QUIC.
 
 ### 2. التأطير غير الحاجز عبر `bytes::BytesMut`
@@ -468,7 +483,7 @@ fn try_decode_zero_copy(
         buf.clear();
         return Err("invalid version or reserved flags");
     }
-    let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    let len = usize::from(u16::from_be_bytes([buf[2], buf[3]]));
     if len > max_payload {
         buf.clear();
         return Err("payload too large");
@@ -476,8 +491,8 @@ fn try_decode_zero_copy(
     if buf.len() < 4 + len {
         return Ok(None);
     }
-    buf.advance(4);                      // O(1): تخطّي الترويسة بلا memmove
-    Ok(Some(buf.split_to(len).freeze())) // O(1): استخراج شريحة مملوكة بلا نسخ
+    buf.advance(4); // O(1): تخطّي الترويسة بلا memmove
+    Ok(Some(buf.split_to(len).freeze()))
 }
 ```
 
@@ -490,17 +505,18 @@ fn try_decode_zero_copy(
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`:
+وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ بتعريف حالة التسمّم ودالتي `poison` و `finish`:
 
 ```rust
-const MAX_PAYLOAD: usize = 1024;
 #[derive(Debug, PartialEq)]
-enum DecodeErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood, Truncated, Poisoned }
+enum DecodeErr { Truncated, Poisoned }
 #[derive(Default, PartialEq)]
 enum DecoderState { #[default] ReadingHeader, Poisoned }
+
 #[derive(Default)]
-struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, state: DecoderState }
-impl FrameExtractor {
+struct PoisonableBuffer { buf: Vec<u8>, pos: usize, state: DecoderState }
+
+impl PoisonableBuffer {
     fn poison(&mut self, err: DecodeErr) -> DecodeErr {
         self.buf.clear();
         self.pos = 0;
@@ -514,36 +530,69 @@ impl FrameExtractor {
             (DecoderState::ReadingHeader, false) => Err(self.poison(DecodeErr::Truncated)),
         }
     }
-    fn next_frame(&mut self) -> Result<Option<(u8, u8, &[u8])>, DecodeErr> {
-        if self.state == DecoderState::Poisoned {
-            return Err(DecodeErr::Poisoned);
-        }
-        let Some((h, body)) = self.buf[self.pos..].split_at_checked(4) else { return Ok(None); };
-        let len = usize::from(u16::from_be_bytes([h[2], h[3]]));
-        match (h[0], h[1] & !0x0F, len) {
-            (v, _, _) if v != 1 => return Err(self.poison(DecodeErr::BadVersion(v))),
-            (_, f, _) if f != 0 => return Err(self.poison(DecodeErr::BadFlags(h[1]))),
-            (_, _, l) if l > MAX_PAYLOAD => return Err(self.poison(DecodeErr::TooLarge(l))),
-            _ if body.len() < len => return Ok(None),
-            _ => {}
-        }
-        self.empty_run = if len == 0 { self.empty_run + 1 } else { 0 };
-        if self.empty_run > 8 {
-            return Err(self.poison(DecodeErr::EmptyFlood));
-        }
-        self.pos += 4 + len;
-        Ok(Some((h[0], h[1], &self.buf[self.pos - len..self.pos])))
-    }
 }
-let mut d = FrameExtractor { buf: vec![1, 1, 0, 2, b'h', b'i'], ..Default::default() };
-assert_eq!(d.next_frame(), Ok(Some((1, 1, &b"hi"[..]))));
-assert_eq!(d.finish(), Ok(()));
+let mut partial = PoisonableBuffer { buf: vec![1], ..Default::default() };
+assert_eq!(partial.finish(), Err(DecodeErr::Truncated));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحجز الدالة المساعدة `poison` مسار الإغلاق الدائم: تفرّغ المخزن وتنقل `self.state` من `DecoderState::ReadingHeader` إلى الحالة الطرفية `DecoderState::Poisoned` بحيث ترفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`.
-2. تفحص `next_frame` الحالة المسمّمة أولًا، ثم تتحقّق من الإصدار والأعلام وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`) قبل تقديم المؤشّر `self.pos`.
-3. تضمن `finish` عند نهاية التدفق أن الآلة ليست في `DecoderState::Poisoned` وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`)، وإلا تسمّم الحالة وتعيد `DecodeErr::Truncated`.
+1. تفرّغ الدالة المساعدة `poison` المخزن وتنقل `self.state` من `DecoderState::ReadingHeader` إلى الحالة الطرفية `DecoderState::Poisoned` بحيث تُرفض كل الاستدعاءات اللاحقة.
+2. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست مسمّمة وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
+3. عند وجود بايتات مبتورة، تسمّم `finish` الحالة فورًا وتعيد `DecodeErr::Truncated` بدل قبول تدفق ناقص بصمت.
+
+وفوق حالة التسمّم هذه، تفحص دالة `next_frame` الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
+
+```rust
+const MAX_PAYLOAD: usize = 1024;
+#[derive(Debug, PartialEq)]
+enum FrameErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood, Poisoned }
+
+struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
+
+impl FrameExtractor {
+    fn poison(&mut self, err: FrameErr) -> FrameErr {
+        self.buf.clear();
+        self.poisoned = true;
+        err
+    }
+    fn next_frame(&mut self) -> Result<Option<(u8, u8, &[u8])>, FrameErr> {
+        if self.poisoned {
+            return Err(FrameErr::Poisoned);
+        }
+        let Some((hdr, body)) = self.buf[self.pos..].split_at_checked(4) else {
+            return Ok(None);
+        };
+        let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+        if hdr[0] != 1 {
+            return Err(self.poison(FrameErr::BadVersion(hdr[0])));
+        }
+        if (hdr[1] & !0x0F) != 0 {
+            return Err(self.poison(FrameErr::BadFlags(hdr[1])));
+        }
+        if len > MAX_PAYLOAD {
+            return Err(self.poison(FrameErr::TooLarge(len)));
+        }
+        if body.len() < len {
+            return Ok(None);
+        }
+        self.empty_run = if len == 0 { self.empty_run + 1 } else { 0 };
+        if self.empty_run > 8 {
+            return Err(self.poison(FrameErr::EmptyFlood));
+        }
+        self.pos += 4 + len;
+        Ok(Some((hdr[0], hdr[1], &self.buf[self.pos - len..self.pos])))
+    }
+}
+let mut dec = FrameExtractor {
+    buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0, poisoned: false,
+};
+assert_eq!(dec.next_frame(), Ok(Some((1, 1, &b"hi"[..]))));
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `next_frame` علم التسمّم أولًا، ثم تقتطع الترويسة (`4` بايتات) بـ `split_at_checked` وتقرأ الطول بترتيب `Big-Endian`.
+2. ترفض وتسمّم المحلّل فورًا عند مخالفة الإصدار (`hdr[0] != 1`) أو الأعلام المحجوزة أو تجاوز `MAX_PAYLOAD`، بينما تعيد `Ok(None)` فقط عند عدم اكتمال الحمولة بعد.
+3. يلاحق `empty_run` عدد الإطارات الفارغة المتتالية ويسمّم الجلسة بـ `FrameErr::EmptyFlood` فور تجاوز `8` إطارات فارغة متتابعة.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
@@ -554,13 +603,41 @@ assert_eq!(d.finish(), Ok(()));
 | **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`DecoderState::Poisoned`) |
 | **إغراق الإطارات الفارغة** | ضخّ آلاف إطارات `len == 0` دون تجاوز `MAX_PAYLOAD` | سقف `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES` + تقييد معدل الإطارات |
 
+نبدأ بحساب الميزانية الزمنية المتبقية حتى الموعد النهائي `deadline` عبر دالة مساعدة ترفض أي مهلة منتهية بـ `ErrorKind::TimedOut`:
+
+```rust
+use std::io::{self, ErrorKind};
+use std::time::{Duration, Instant};
+
+fn remaining_budget(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "frame deadline exceeded"))
+}
+
+let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+assert_eq!(remaining_budget(past).unwrap_err().kind(), ErrorKind::TimedOut);
+println!("deadline budget helper verified");
+// deadline budget helper verified
+```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `deadline.checked_duration_since(Instant::now())` المدة المتبقية بأمان دون انعكاس أو `panic!` إذا تجاوزت الساعة الموعد النهائي.
+2. تستبعد `.filter(|duration| !duration.is_zero())` المهلة الصفرية حتى لا تُمرَّر مهلة `0` إلى `set_read_timeout`.
+3. يحوّل `ok_or_else` انتهاء الميزانية مباشرةً إلى خطأ `io::Error` من نوع `ErrorKind::TimedOut`.
+
+ثم نطبّق هذه المهلة الإجمالية داخل حلقة القراءة الكاملة على `TcpStream` لصدّ هجمات `Slowloris`:
+
 ```rust
 use std::io::{self, ErrorKind, Read};
 use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn read_exact_with_deadline(
-    stream: &mut TcpStream, mut dst: &mut [u8], deadline: Instant,
+    stream: &mut TcpStream,
+    mut dst: &mut [u8],
+    deadline: Instant,
 ) -> io::Result<()> {
     while !dst.is_empty() {
         let remaining = deadline
@@ -570,30 +647,20 @@ fn read_exact_with_deadline(
         stream.set_read_timeout(Some(remaining))?;
         match stream.read(dst) {
             Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "peer closed")),
-            Ok(n) => {
-                dst = &mut dst[n..];
-                if !dst.is_empty() && Instant::now() > deadline {
-                    return Err(io::Error::new(ErrorKind::TimedOut, "frame deadline exceeded"));
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Ok(n) => dst = &mut dst[n..],
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         }
     }
     Ok(())
 }
-
-let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
-assert!(past.checked_duration_since(Instant::now()).is_none());
 let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
-println!("slowloris deadline helper verified");
-// slowloris deadline helper verified
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `deadline.checked_duration_since(Instant::now())` الوقت المتبقي من المهلة الإجمالية في كل دورة قراءة، وتعيد `ErrorKind::TimedOut` فور انتهائها.
-2. تمرّر الوقت المتبقي إلى `stream.set_read_timeout(Some(remaining))` فتمنع المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
-3. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا بـ `UnexpectedEof` إذا أغلق الطرف المقابل الاتصال قبل اكتمال الإطار.
+1. تُحدّث الحلقة `stream.set_read_timeout(Some(remaining))` في كل دورة قراءة بالوقت المتبقي من المهلة الإجمالية، فلا يتمكّن المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
+2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا بـ `UnexpectedEof` إذا أغلق الطرف المقابل الاتصال قبل اكتمال الإطار.
+3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي.
 
 ---
 

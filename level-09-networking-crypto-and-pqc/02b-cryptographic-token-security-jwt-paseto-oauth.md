@@ -357,24 +357,53 @@ println!("frame_aad_envelope len={}", m1.len());
 
 ولأن بنية الترويسة في المكتبة لا تعرض حقل `crit`، تفكّ الحزمة المرافقة في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً فقط على المكدس عبر `ValidatedJwtHeader::validate_eddsa` وترفض أي `crit` بفشل مغلق، ثم تتحقّق `verify_eddsa_signature_and_claims` من التوقيع والمطالبات بالاعتماد على ذلك الإثبات المختوم مباشرةً دون إعادة تحليل الترويسة في المرحلة الثانية:
 
+نبدأ أولًا بفحص الترويسة المفكّكة (`jku`/`jwk`/`x5u`/`x5c` وتطبيع `typ` إلى `at+jwt` وسلامة محارف `kid`):
+
+```rust
+// [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs)]
+use jsonwebtoken::{errors::{Error, ErrorKind}, Header};
+
+fn is_safe_kid(kid: &str) -> bool {
+    (1..=128).contains(&kid.len())
+        && kid != "."
+        && !kid.contains("..")
+        && kid.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
+    let typ_ok = hdr.typ.as_deref()
+        .map(|t| t.strip_prefix("application/").unwrap_or(t))
+        .is_some_and(|t| t.eq_ignore_ascii_case("at+jwt"));
+    if hdr.jku.is_some() || hdr.jwk.is_some() || hdr.x5u.is_some() || hdr.x5c.is_some()
+        || !typ_ok || hdr.kid.as_deref().is_some_and(|k| !is_safe_kid(k))
+    {
+        return Err(Error::from(ErrorKind::InvalidToken));
+    }
+    Ok(())
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تقبل `is_safe_kid` معرّفات المفاتيح بطول `1..=128` من محارف `ASCII` الآمنة فقط وترفض `"."` أو `".."` لمنع اختراق المسار.
+2. تطبّع `validate_eddsa_header` حقل `typ` بإزالة بادئة `application/` وتفرض مطابقته لـ `at+jwt` وفق `RFC 9068`.
+3. ترفض الدالة فورًا وجود أي معلمة ترويسة خطرة (`jku`/`jwk`/`x5u`/`x5c`) أو `kid` غير آمن بخطأ `ErrorKind::InvalidToken`.
+
+ثم نثبّت `Algorithm::EdDSA` على الخادم ونتحقّق من التوقيع والمطالبات وبوابات الزمن المشبَعة (`MAX_SESSION_TTL_SECS`):
+
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
 use std::time::{SystemTime, UNIX_EPOCH};
-use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, errors::{Error, ErrorKind}, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
+
 const MAX_SESSION_TTL_SECS: u64 = 3_600;
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Audience { One(String), Many(Vec<String>) }
 #[derive(Debug, Deserialize)]
 struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
-fn is_safe_kid(k: &str) -> bool {
-    (1..=128).contains(&k.len()) && k != "." && !k.contains("..")
-        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-fn verify_eddsa_jwt(
-    token: &str, ed25519_der_pub: &[u8],
-) -> Result<Claims, jsonwebtoken::errors::Error> {
+
+fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, Error> {
     let mut val = Validation::new(Algorithm::EdDSA); // يرفض alg: none و HS256 و RS256
     val.set_issuer(&["https://auth.example.internal"]);
     val.set_audience(&["payments-api"]);
@@ -382,23 +411,16 @@ fn verify_eddsa_jwt(
     val.validate_nbf = true;
     val.leeway = 30;
     let data = decode::<Claims>(token, &DecodingKey::from_ed_der(ed25519_der_pub), &val)?;
-    let hdr = &data.header;
-    let typ_ok = hdr.typ.as_deref()
-        .map(|t| t.strip_prefix("application/").unwrap_or(t))
-        .is_some_and(|t| t.eq_ignore_ascii_case("at+jwt"));
-    if hdr.jku.is_some() || hdr.jwk.is_some() || hdr.x5u.is_some() || hdr.x5c.is_some()
-        || !typ_ok || hdr.kid.as_deref().is_some_and(|k| !is_safe_kid(k))
-    {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-    }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?.as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::from(ErrorKind::InvalidToken))?
+        .as_secs();
     if data.claims.nbf >= data.claims.exp || data.claims.iat >= data.claims.exp
         || data.claims.iat > now.saturating_add(val.leeway)
         || data.claims.exp.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
         || now.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
     {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+        return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(data.claims)
 }
@@ -406,14 +428,12 @@ fn verify_eddsa_jwt(
 
 **شرح خطوةً بخطوة:**
 1. يثبّت `Validation::new(Algorithm::EdDSA)` خوارزمية التحقق على الخادم ويفرض المُصدِر والجمهور والمطالبات الإلزامية مع هامش انحراف ساعة `leeway = 30` ثانية.
-2. يفحص المقطع `data.header` صراحةً لرفض `jku`/`jwk`/`x5u`/`x5c`، والتحقّق من تطبيع `typ` إلى `at+jwt` وسلامة محارف `kid` عبر `is_safe_kid`.
-3. تفرض البوابات الزمنية في النهاية عدم انقلاب النافذة (`nbf < exp` و `iat < exp`) وتقييد **مدة الصلاحية القصوى (`TTL` — Time To Live)** بـ `MAX_SESSION_TTL_SECS` بحساب مشبَع (`saturating_sub`/`saturating_add`).
+2. يفكّ `decode::<Claims>` التوقيع والمطالبات بمفتاح `Ed25519` الموثوق، ثم يُمرَّر `data.header` إلى `validate_eddsa_header` السابقة.
+3. تفرض البوابات الزمنية عدم انقلاب النافذة (`nbf < exp` و `iat < exp`) وتقييد **مدة الصلاحية القصوى (`TTL` — Time To Live)** بـ `MAX_SESSION_TTL_SECS` بحساب مشبَع (`saturating_sub`/`saturating_add`).
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
 
-عند إصدار رموز `EdDSA`، يمنع المنشئ **`SafeJwtHeader::eddsa()`** (إلى جانب `SafeJwtHeader::hs256()`) تمرير ترويسة خام قابلة لحمل `alg: "none"` أو `jku`/`x5u`/`crit`، إذ يثبّت `alg = "EdDSA"` وقت الإنشاء ولا يقبل إلا `typ` و `kid` المفحوصَين.
-
-وفي التحقق ثنائي المراحل (عند جلب المفتاح العام عبر `kid` ثم التحقق من التوقيع)، يفكّ **`ValidatedJwtHeader`** الترويسة **مرةً واحدةً فقط** على المكدس ويحفظ `header_b64` و `alg` و `typ` و `kid` في حقول خاصة، فتفحص المرحلة الثانية الإثبات المختوم مباشرةً بصفر إعادة فك `Base64url` وصفر إعادة تحليل `JSON`:
+عند إصدار رموز `EdDSA`، يثبّت المنشئ **`SafeJwtHeader::eddsa()`** الخوارزمية وقت الإنشاء ويمنع تمرير `alg: "none"` أو `jku`/`x5u`/`crit`. وفي التحقق ثنائي المراحل، يفكّ **`ValidatedJwtHeader`** الترويسة مرةً واحدةً فقط في المرحلة الأولى ويُمرَّر إثباته المختوم إلى المرحلة الثانية بصفر إعادة تحليل `Base64url`/`JSON`:
 
 ```rust
 struct SafeJwtHeader {
@@ -430,31 +450,32 @@ impl SafeJwtHeader {
         self
     }
 }
-struct ValidatedJwtHeader<'a> {
-    header_b64: &'a str,
-    alg: &'static str,
-    kid: Option<&'a str>,
-}
+
+struct ValidatedJwtHeader<'a> { header_b64: &'a str, alg: &'static str, kid: Option<&'a str> }
 impl<'a> ValidatedJwtHeader<'a> {
     fn validate_eddsa(header_b64: &'a str, alg: &str, kid: Option<&'a str>) -> Option<Self> {
         (alg == "EdDSA").then_some(Self { header_b64, alg: "EdDSA", kid })
     }
 }
+
 fn phase2_verify(token_hdr_b64: &str, proof: &ValidatedJwtHeader<'_>, pinned: &str) -> bool {
     proof.header_b64 == token_hdr_b64 && proof.alg == "EdDSA" && proof.kid == Some(pinned)
 }
+
 let hdr = SafeJwtHeader::eddsa().with_kid("ed-2026");
-let proof = ValidatedJwtHeader::validate_eddsa("eyJhbGciOiJFZERTQSJ9", hdr.alg, hdr.kid).unwrap();
-assert!(phase2_verify("eyJhbGciOiJFZERTQSJ9", &proof, "ed-2026"));
+assert_eq!((hdr.alg, hdr.typ, hdr.kid), ("EdDSA", None, Some("ed-2026")));
+let b64 = "eyJhbGciOiJFZERTQSJ9";
+let proof = ValidatedJwtHeader::validate_eddsa(b64, hdr.alg, hdr.kid).unwrap();
+assert!(phase2_verify(b64, &proof, "ed-2026"));
 assert!(!phase2_verify("forged_header_b64", &proof, "ed-2026"));
-println!("single-parse eddsa proof verified: alg={} typ={:?}", hdr.alg, hdr.typ);
-// single-parse eddsa proof verified: alg=EdDSA typ=None
+println!("single-parse eddsa proof verified");
+// single-parse eddsa proof verified
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `SafeJwtHeader::eddsa()` الخوارزمية `"EdDSA"` في نوع مغلق خالٍ من حقول `jku`/`x5u`/`crit`، مما يمنع بناء ترويسة غير آمنة عند الإصدار.
-2. يُنشئ `ValidatedJwtHeader::validate_eddsa` إثباتًا مختومًا يربط `header_b64` بالخوارزمية ومعرّف المفتاح `kid` بعد تحليل وحيد في المرحلة الأولى.
-3. تتحقّق `phase2_verify` مباشرةً من تطابق `proof.header_b64` مع مقطع الترويسة ومن `alg` و `pinned` دون أي إعادة تحليل `JSON` في المرحلة الثانية، فترفض فورًا أي تبديل لمقطع الترويسة (`forged_header_b64`).
+1. يثبّت `SafeJwtHeader::eddsa()` الخوارزمية `"EdDSA"` في نوع مغلق خالٍ من حقول `jku`/`x5u`/`crit`، وتسمح `with_kid` بإرفاق معرّف المفتاح المصرَّح به فقط.
+2. يُنشئ `ValidatedJwtHeader::validate_eddsa` إثباتًا مختومًا يربط `header_b64` بالخوارزمية و `kid` بعد تحليل وحيد في المرحلة الأولى.
+3. تتحقّق `phase2_verify` مباشرةً من تطابق `proof.header_b64` و `alg` و `pinned` فترفض فورًا أي تبديل لمقطع الترويسة (`forged_header_b64`) دون إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 
@@ -462,6 +483,8 @@ println!("single-parse eddsa proof verified: alg={} typ={:?}", hdr.alg, hdr.typ)
 - **فشل `crit` المغلق وتطبيع `typ`:** ارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`)، وارفض `crit: []` أو أي امتداد `crit` غير مدعوم بفشل مغلق وفق `RFC 7515 §4.1.11`، وطبّع `header.typ` بإزالة بادئة `application/` وفق `RFC 9068`.
 - **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و `DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) وطول `base64url_decoded_len_exact`، ثم تستخدم مسارًا سريعًا على المكدس (`StackScratch`) بسعة `2 KiB` للجسم و `512 B` للتذييل مع تراجع محدود إلى `Zeroizing<Vec<u8>>` على الكومة (`try_reserve_exact`) قبل التحقق ثابت الزمن من وسم المصادقة (MAC).
 - **عزل المفاتيح وأخطاء المكدس:** يحمل `JwtError` (`Copy`) تسميات الرفض داخل `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`.
+
+وتفرض الدالة التالية بوابات الزمن الخمس (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع بصفر تخصيص إضافي:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -471,47 +494,48 @@ struct LeaseWindow<'a> {
 }
 struct TimePolicy { current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64 }
 #[derive(Debug, PartialEq, Eq)]
-enum TimeError { InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded }
-fn verify_lease_window<'a>(lease: &LeaseWindow<'a>, p: &TimePolicy) -> Result<&'a str, TimeError> {
+enum LeaseError { InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded }
+
+fn validate_lease<'a>(lease: &LeaseWindow<'a>, p: &TimePolicy) -> Result<&'a str, LeaseError> {
+    let cutoff = p.current_epoch.saturating_add(p.skew_budget_secs);
     if lease.activates_at.is_some_and(|s| s >= lease.expires_at)
         || lease.granted_at >= lease.expires_at
     {
-        return Err(TimeError::InvertedWindow);
+        return Err(LeaseError::InvertedWindow);
     }
-    let cutoff = p.current_epoch.saturating_add(p.skew_budget_secs);
     if lease.granted_at > cutoff {
-        return Err(TimeError::FutureGrant);
+        return Err(LeaseError::FutureGrant);
     }
     if p.current_epoch >= lease.expires_at.saturating_add(p.skew_budget_secs) {
-        return Err(TimeError::LeaseExpired);
+        return Err(LeaseError::LeaseExpired);
     }
-    if lease.activates_at.is_some_and(|s| cutoff < s) {
-        return Err(TimeError::LeaseInactive);
+    if lease.activates_at.is_some_and(|start| cutoff < start) {
+        return Err(LeaseError::LeaseInactive);
     }
     if lease.expires_at.saturating_sub(lease.granted_at) > p.ttl_cap_secs
         || p.current_epoch.saturating_sub(lease.granted_at) > p.ttl_cap_secs
     {
-        return Err(TimeError::TtlCapExceeded);
+        return Err(LeaseError::TtlCapExceeded);
     }
     Ok(lease.principal)
 }
-let pol = TimePolicy { current_epoch: 200, skew_budget_secs: 15, ttl_cap_secs: 900 };
+let p = TimePolicy { current_epoch: 200, skew_budget_secs: 15, ttl_cap_secs: 900 };
 let ok = LeaseWindow {
     principal: "spiffe://w", granted_at: 100, activates_at: Some(100), expires_at: 700,
 };
-assert_eq!(verify_lease_window(&ok, &pol), Ok(ok.principal));
+assert_eq!(validate_lease(&ok, &p), Ok("spiffe://w"));
 let inv = LeaseWindow { granted_at: 700, ..ok };
-assert_eq!(verify_lease_window(&inv, &pol), Err(TimeError::InvertedWindow));
-let exp = LeaseWindow { expires_at: 185, ..ok };
-assert_eq!(verify_lease_window(&exp, &pol), Err(TimeError::LeaseExpired));
+assert_eq!(validate_lease(&inv, &p), Err(LeaseError::InvertedWindow));
+let inactive = LeaseWindow { activates_at: Some(500), ..ok };
+assert_eq!(validate_lease(&inactive, &p), Err(LeaseError::LeaseInactive));
 println!("5-gate temporal lease validation passed");
 // 5-gate temporal lease validation passed
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص البوابة الأولى سلامة النافذة الزمنية فترفض النافذة المنقلبة (`TimeError::InvertedWindow`) عند `activates_at >= expires_at` أو `granted_at >= expires_at`، ثم ترفض البوابة الثانية الإصدار المستقبلي (`TimeError::FutureGrant`) عند `granted_at > cutoff`.
-2. تتحقّق البوابتان التاليتان من الصلاحية الحالية مع هامش انحراف الساعة `skew_budget_secs` بحساب مشبَع (`LeaseExpired` و `LeaseInactive`).
-3. تفرض البوابة الخامسة سقف `ttl_cap_secs` على عمر العقد الكلي والمنقضي عبر `saturating_sub` قبل إرجاع هوية `lease.principal`.
+1. ترفض البوابات الثلاث الأولى النافذة المنقلبة (`InvertedWindow`) والإصدار المستقبلي (`FutureGrant`) وانتهاء الصلاحية (`LeaseExpired`) بحساب مشبَع (`saturating_add`).
+2. ترفض البوابتان الرابعة والخامسة الرمز قبل وقت تفعيله (`LeaseInactive`) أو المتجاوز لسقف `ttl_cap_secs` (`TtlCapExceeded`) عبر `saturating_sub`.
+3. بعد اجتياز البوابات الخمس جميعها، تعيد الدالة هوية `principal` المستعارة بصفر تخصيص إضافي.
 
 ---
 

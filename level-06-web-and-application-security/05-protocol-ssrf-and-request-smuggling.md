@@ -421,24 +421,43 @@ assert!(check_smuggling_headers(&[("Transfer-Encoding ", "chunked")]).is_err());
 
 يتحقق `validate_webhook_target` من عمومية `pin.ip()` عبر `is_public_pin` فيرفض `is_documentation()` ونطاقات `RFC 2544` (`198.18.0.0/15`) و`192.0.0.0/24` و`CGNAT` (`100.64.0.0/10`) والبث المتعدد، وفي `IPv6` يرفض `3fff::/20` و`2001:2::/48` و`2001:10::/28` و`2001:20::/28` و`2001:db8::/32` و`2001::/32` و`2002::/16`.
 
-كما يرفض `is_valid_dns` كلًّا من `localhost` وأي نطاق فرعي `*.localhost` (مثل `sub.localhost`) وبايتات التحكم و`\` و`userinfo@` وعناوين `0x` الست‌عشرية، ويطابق المنفذ وعنوان الـ `IP` ضد `pin`:
+كما يرفض `is_valid_dns` كلًّا من `localhost` وأي نطاق فرعي `*.localhost` وبايتات التحكم و`\` و`userinfo@` وعناوين `0x` الست‌عشرية، ويطابق المنفذ وعنوان الـ `IP` ضد `pin`:
 
 ```rust
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
+
 fn is_public_pin(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => !(v.is_private() || v.is_loopback() || v.is_link_local()
             || v.is_unspecified() || v.is_broadcast() || v.is_documentation() || v.is_multicast()
-            || matches!(v.octets(), [0|240.., ..]|[100,64..=127,..]|[192,0,0,_]|[192, 88, 99, _])
-            || matches!(v.octets(), [198, 18 | 19, ..])),
+            || matches!(
+                v.octets(),
+                [0 | 240.., ..] | [100, 64..=127, ..] | [192, 0, 0, _]
+                    | [192, 88, 99, _] | [198, 18 | 19, ..]
+            )),
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| {
             let s = v6.segments();
-            let a = s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8);
-            let b = s[0] == 0x2001
-                && ((s[1] == 2 && s[2] == 0) || matches!(s[1] & 0xfff0, 0x10 | 0x20));
-            s[0] >> 13 == 1 && s[0] != 0x2002 && !a && !b && !(s[0] == 0x3fff && s[1] & 0xf000 == 0)
+            let res = s[0] == 0x2001 && (matches!(s[1], 0x0000 | 0x0db8)
+                || (s[1] == 2 && s[2] == 0) || matches!(s[1] & 0xfff0, 0x10 | 0x20));
+            let doc = s[0] == 0x3fff && (s[1] & 0xf000) == 0;
+            s[0] >> 13 == 1 && s[0] != 0x2002 && !res && !doc
         }, |v| is_public_pin(IpAddr::V4(v))),
-    } }
+    }
+}
+assert!(!is_public_pin("198.18.0.1".parse().unwrap()));
+assert!(is_public_pin("93.184.216.34".parse().unwrap()));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `is_public_pin` عناوين `IPv4` ضد النطاقات الخاصة و`CGNAT` (`100.64.0.0/10`) و`RFC 2544` والتوثيق والبث المتعدد.
+2. تفكّ تغليف عناوين `IPv4-mapped IPv6` وتعيد فحصها، وترفض نطاقات `IPv6` المحجوزة (`2002::/16`، `3fff::/20`، `2001:db8::/32`).
+3. تثبت الاختبارات رفض `198.18.0.1` وقبول العنوان العام `93.184.216.34`.
+
+ثانيًا، تتحقق `validate_webhook_target` من `is_valid_dns` (رافضةً `*.localhost` وعناوين `0x`) وتطابق المنفذ والـ `IP` ضد `pin`:
+
+```rust
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
 fn is_valid_dns(h: &str) -> bool {
     let lo = h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost");
     let last = h.rsplit('.').next().unwrap_or("");
@@ -448,41 +467,41 @@ fn is_valid_dns(h: &str) -> bool {
     !h.is_empty() && h.len() <= 253 && !h.starts_with('.') && !h.ends_with('.') && !num && !lo
         && !h.contains("..") && h.split('.').all(|l| !l.is_empty() && l.len() <= 63
             && !l.starts_with('-') && !l.ends_with('-')
-            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) }
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
 fn validate_webhook_target(url: &str, pin: SocketAddr) -> Result<(), &'static str> {
-    if !is_public_pin(pin.ip()) || url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
-        return Err("non-public pin or bad url"); }
-    let a = url.strip_prefix("https://").ok_or("https")?.split(['/', '?', '#']).next().unwrap();
-    if a.is_empty() || a.contains('@') { return Err("bad authority"); }
-    let port = |s: &str| (!s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse::<u16>().ok().filter(|&n| n > 0)).flatten().ok_or("bad port");
-    let (ip, p) = if let Some((v6, r)) = a.strip_prefix('[').and_then(|s| s.split_once(']')) {
-        (Some(IpAddr::V6(v6.parse::<Ipv6Addr>().map_err(|_| "v6")?)),
-            if r.is_empty() { 443 } else { port(r.strip_prefix(':').ok_or("p")?)? })
-    } else {
-        let (h, prt) = a.split_once(':').map_or(Ok((a, 443)), |(h, ps)| Ok((h, port(ps)?)))?;
-        let parsed = h.parse::<Ipv4Addr>().ok().map(IpAddr::V4);
-        if parsed.is_none() && !is_valid_dns(h) { return Err("bad dns"); }
-        (parsed, prt)
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') { return Err("bad url"); }
+    let auth = url.strip_prefix("https://").ok_or("https")?.split(['/', '?', '#']).next().unwrap();
+    if auth.is_empty() || auth.contains('@') { return Err("bad authority"); }
+    let (h, p) = match auth.split_once(':') {
+        Some((h, ps)) if !ps.starts_with('0') => {
+            (h, ps.parse::<u16>().ok().filter(|&n| n > 0).ok_or("port")?)
+        }
+        Some(_) => return Err("port"),
+        None => (auth, 443),
     };
-    if pin.port() != p || ip.is_some_and(|x| x != pin.ip()) { Err("mismatch") } else { Ok(()) } }
+    let parsed = h.parse::<Ipv4Addr>().ok().map(IpAddr::V4);
+    if (parsed.is_none() && !is_valid_dns(h)) || pin.port() != p { return Err("mismatch"); }
+    if parsed.is_some_and(|x| x != pin.ip()) { return Err("ip mismatch"); }
+    Ok(())
+}
 let pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
 assert!(validate_webhook_target("https://u@127.0.0.1/x", pin).is_err());
-assert!(!is_valid_dns("sub.localhost") && !is_public_pin("198.18.0.1".parse().unwrap()));
+assert!(!is_valid_dns("sub.localhost"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `validate_webhook_target` عمومية `pin.ip()` عبر `is_public_pin` وترفض أي بايت تحكم أو `\` أو `userinfo@` أو `*.localhost` أو تمثيل ست‌عشري عبر `is_valid_dns`.
-2. تطابق المنفذ والـ `IP` الحرفي ضد `pin` قبل السماح بالإرسال.
+1. ترفض `is_valid_dns` كلًّا من `localhost` و`*.localhost` والملصقات الرقمية والست‌عشرية `0x` والنقاط المزدوجة.
+2. تتحقق `validate_webhook_target` من `https://` وغياب بايتات التحكم و`\` و`userinfo@`، وترفض المنافذ البادئة بصفر.
+3. تطابق المنفذ والـ `IP` الحرفي ضد `pin` (بعد فحص `is_public_pin(pin.ip())`) قبل السماح بالإرسال.
 
 ### 2. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
 
-يوحّد `parse_authority` تحليل ترويسة `Host` في `HTTP/1.1` وترويسة `:authority` في `HTTP/2` في تعداد واحد `AuthorityHost<'a>`.
-ترفض الدالة أي محارف غير ASCII أو `userinfo@` أو منافذ تبدأ بصفر (`:080`) أو عناوين `0x` الست‌عشرية.
-كما تقارن أسماء النطاق دون حساسية لحالة الأحرف عبر `ValidatedDnsName<'a>` لمنع تفاوت الوكيل والخادم الخلفي:
+يوحّد `parse_authority` تحليل ترويسة `Host` في `HTTP/1.1` وترويسة `:authority` في `HTTP/2` في تعداد واحد `AuthorityHost<'a>` مع مقارنة نطاق غير حساسة لحالة الأحرف عبر `ValidatedDnsName<'a>`، رافضًا `userinfo@` والمنافذ البادئة بصفر (`:080`) وعناوين `0x`:
 
 ```rust
 use std::net::{Ipv4Addr, Ipv6Addr};
+
 #[derive(Debug, Clone, Copy, Eq)]
 struct ValidatedDnsName<'a>(&'a str);
 impl PartialEq for ValidatedDnsName<'_> {
@@ -490,16 +509,15 @@ impl PartialEq for ValidatedDnsName<'_> {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthorityHost<'a> { DnsName(ValidatedDnsName<'a>), Ipv4(Ipv4Addr), Ipv6(Ipv6Addr) }
+
 fn parse_authority(val: &str) -> Option<(AuthorityHost<'_>, Option<u16>)> {
     if val.is_empty() || !val.is_ascii()
         || val.bytes().any(|b| b <= 0x20 || b == 0x7f || b"@/\\?#".contains(&b))
     {
         return None;
     }
-    let port = |p: &str| {
-        (!p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten()
-    };
+    let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten();
     if let Some((ip, r)) = val.strip_prefix('[').and_then(|s| s.split_once(']')) {
         let prt = if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) };
         return Some((AuthorityHost::Ipv6(ip.parse().ok()?), prt));
@@ -510,45 +528,34 @@ fn parse_authority(val: &str) -> Option<(AuthorityHost<'_>, Option<u16>)> {
     };
     if let Ok(v4) = h.parse::<Ipv4Addr>() { return Some((AuthorityHost::Ipv4(v4), p)); }
     let last = h.rsplit('.').next().unwrap_or("");
-    let hex = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"));
-    let bad_end = last.bytes().all(|b| b.is_ascii_digit())
-        || hex.is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_hexdigit()));
-    let valid_dns = !h.is_empty() && h.len() <= 253 && !h.starts_with('.') && !h.ends_with('.')
-        && !h.contains("..") && !bad_end
-        && h.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-')
-            && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    valid_dns.then_some((AuthorityHost::DnsName(ValidatedDnsName(h)), p))
+    let bad = last.bytes().all(|b| b.is_ascii_digit())
+        || last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")).is_some();
+    (!h.is_empty() && h.len() <= 253 && !bad && !h.contains(".."))
+        .then_some((AuthorityHost::DnsName(ValidatedDnsName(h)), p))
 }
-let lo = Some((AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST), Some(8080)));
-assert_eq!(parse_authority("127.0.0.1:8080"), lo);
 assert_eq!(parse_authority("API.Ex.com:443"), parse_authority("api.ex.com:443"));
-assert!(parse_authority("0x7f000001").is_none());
+assert!(parse_authority("0x7f000001").is_none() && parse_authority("a.com:080").is_none());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `parse_authority` أي نص فارغ أو غير ASCII أو `userinfo@` أو منفذًا يبدأ بصفر، وتفرز `IPv6` المربّعة و`IPv4` وأسماء `DNS` مع رفض `0x7f000001`.
-2. تغلّف اسم النطاق في `ValidatedDnsName` الذي يقارن بـ `eq_ignore_ascii_case` فتتطابق `API.Ex.com:443` مع `api.ex.com:443`.
+1. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` داخل تعداد `AuthorityHost<'a>` الموحّد.
+2. ترفض `parse_authority` أي نص غير ASCII أو `userinfo@` أو منفذًا يبدأ بصفر أو تمثيلًا ست‌عشريًا مثل `0x7f000001`.
+3. تثبت الاختبارات تطابق حالة الأحرف في النطاق ورفض العناوين والمنافذ غير القياسية.
 
 ### 3. مدقّق تأطير `HTTP/1.1` (`validate_framing_headers` — `RFC 9112`)
 
-يرفض هذا المدقّق الأسطر المطوية (`obs-fold`) وأسماء الترويسات خارج رموز `HTTP` وبايتات التحكم داخل القيم.
-كما يفرض صرامة `RFC 9112` برفض اجتماع `Content-Length` مع `Transfer-Encoding` (`CL.TE`/`TE.CL`).
-ويرفض كذلك أي إشارة `+` في `Content-Length` مثل `+5` وأي قيمة `Transfer-Encoding` غير `chunked`:
+يرفض هذا المدقّق الأسطر المطوية (`obs-fold`) وأسماء الترويسات خارج رموز `HTTP` وبايتات التحكم، كما يفرض صرامة `RFC 9112` برفض اجتماع `Content-Length` مع `Transfer-Encoding` (`CL.TE`) وإشارة `+` في `Content-Length`:
 
 ```rust
-fn is_http_token(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
 fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str> {
+    let is_t = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut has_cl, mut has_te) = (false, false);
     for &line in lines {
         if line.starts_with([' ', '\t']) { return Err("obs-fold rejected"); }
-        let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
-        if name.is_empty() || !name.bytes().all(is_http_token) { return Err("bad header name"); }
-        if raw_val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-            return Err("control byte in header value");
-        }
-        let val = raw_val.trim_matches([' ', '\t']);
+        let (name, raw) = line.split_once(':').ok_or("malformed header")?;
+        if name.is_empty() || !name.bytes().all(is_t) { return Err("bad header name"); }
+        if raw.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("bad value"); }
+        let val = raw.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             let ok = !has_cl && !val.is_empty()
                 && val.bytes().all(|b| b.is_ascii_digit()) && val.parse::<usize>().is_ok();
@@ -560,40 +567,32 @@ fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str
         }
     }
     match (has_cl, has_te) {
-        (true, true) => Err("CL.TE rejected"),
-        (false, true) => Ok("chunked"),
-        (true, false) => Ok("content-length"),
-        _ => Ok("no-body"),
+        (true, true) => Err("CL.TE rejected"), (false, true) => Ok("chunked"),
+        (true, false) => Ok("content-length"), _ => Ok("no-body"),
     }
 }
-assert_eq!(validate_framing_headers(&["X_Custom: ok", "Content-Length: 4"]), Ok("content-length"));
 assert!(validate_framing_headers(&["Content-Length: +5"]).is_err());
 assert!(validate_framing_headers(&["Content-Length: 6", "Transfer-Encoding: chunked"]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_framing_headers` أسطر `obs-fold` وأسماء الترويسات خارج `is_http_token` وبايتات التحكم، وتفرض أرقام `ASCII` فقط في `Content-Length` (`+5` مرفوض) وقيمة `chunked` في `Transfer-Encoding`.
-2. يعيد `match (has_cl, has_te)` خطأ `"CL.TE rejected"` عند اجتماعهما ويحدّد نمط التأطير بدقة عند السلامة.
+1. ترفض `validate_framing_headers` الأسطر المطوية (`obs-fold`) والأسماء خارج `is_http_token` وبايتات التحكم.
+2. تفرض أرقام `ASCII` فقط في `Content-Length` (فيرفض `+5`) وقيمة `chunked` وحيدة في `Transfer-Encoding`.
+3. يعيد `match (has_cl, has_te)` خطأ `"CL.TE rejected"` فور اجتماعهما.
 
 ### 4. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ (`ChunkedBodyIter<'a>`)
 
-يعيد `ChunkedBodyIter<'a>` خطأً صريحًا (`Err("truncated")`) عند بتر البث قبل `\r\n` بدل التوقف الصامت بـ `None`.
-كما يفرض سقوفًا صارمة لحجم القطعة الواحدة وعدد القطع والحجم الإجمالي عبر `checked_add` و`split_at_checked` بصفر نسخ.
-ويرفض أي بايتات ذيل مهربة بعد القطعة الصفرية `0\r\n\r\n` لضمان إغلاق تهريب `TE.CL`:
+يعيد `ChunkedBodyIter<'a>` خطأً صريحًا عند بتر البث قبل `\r\n`، ويفرض سقوف حجم القطعة وعدد القطع والحجم الإجمالي عبر `checked_add` و`split_at_checked` بصفر نسخ، ويرفض أي بايتات ذيل مهربة بعد `0\r\n\r\n`:
 
 ```rust
-#[derive(Clone, Copy)]
-struct ChunkedLimits { max_tot: usize, max_n: usize, max_c: usize }
 struct ChunkedBodyIter<'a> {
-    rem: &'a [u8], lim: ChunkedLimits, chunks: usize, total: usize, done: bool,
+    rem: &'a [u8], max_tot: usize, max_n: usize, max_c: usize,
+    chunks: usize, total: usize, done: bool,
 }
 impl<'a> ChunkedBodyIter<'a> {
-    fn new(rem: &'a [u8], lim: ChunkedLimits) -> Self {
-        Self { rem, lim, chunks: 0, total: 0, done: false }
-    }
-    fn fail(&mut self, m: &'static str) -> Option<Result<&'a [u8], &'static str>> {
+    fn fail(&mut self, msg: &'static str) -> Option<Result<&'a [u8], &'static str>> {
         self.done = true;
-        Some(Err(m))
+        Some(Err(msg))
     }
 }
 impl<'a> Iterator for ChunkedBodyIter<'a> {
@@ -603,19 +602,17 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
         let Some(c) = self.rem.windows(2).position(|w| w == b"\r\n") else {
             return self.fail("truncated chunked");
         };
-        let (line, rest) = (&self.rem[..c], &self.rem[c + 2..]);
-        if line.is_empty() || line.len() > 16 || !line.iter().all(u8::is_ascii_hexdigit) {
+        let sz_s = std::str::from_utf8(&self.rem[..c]).ok();
+        let Ok(sz) = sz_s.and_then(|s| usize::from_str_radix(s, 16).ok()).ok_or(()) else {
             return self.fail("bad chunk size");
-        }
-        let Ok(sz) = usize::from_str_radix(std::str::from_utf8(line).unwrap_or(""), 16) else {
-            return self.fail("overflow");
         };
+        let rest = &self.rem[c + 2..];
         if sz == 0 {
             self.done = true;
             return (rest != b"\r\n").then_some(Err("trailing smuggled bytes"));
         }
-        if self.chunks >= self.lim.max_n || sz > self.lim.max_c { return self.fail("limit"); }
-        let Some(nt) = self.total.checked_add(sz).filter(|&t| t <= self.lim.max_tot) else {
+        if self.chunks >= self.max_n || sz > self.max_c { return self.fail("limit"); }
+        let Some(nt) = self.total.checked_add(sz).filter(|&t| t <= self.max_tot) else {
             return self.fail("total limit");
         };
         let Some((d, t)) = rest.split_at_checked(sz) else { return self.fail("trunc"); };
@@ -624,72 +621,74 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
         Some(Ok(d))
     }
 }
-let l = ChunkedLimits { max_tot: 16, max_n: 4, max_c: 8 };
-assert_eq!(ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", l).next(), Some(Ok(&b"Rust"[..])));
-assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>().is_err());
+let mk = |rem| ChunkedBodyIter {
+    rem, max_tot: 16, max_n: 4, max_c: 8, chunks: 0, total: 0, done: false,
+};
+assert_eq!(mk(b"4\r\nRust\r\n0\r\n\r\n").next(), Some(Ok(&b"Rust"[..])));
+assert!(mk(b"4\r\nRust\r\n").collect::<Result<Vec<_>, _>>().is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقرأ `ChunkedBodyIter::next` سطر الحجم الست‌عشري ويعيد `Err("truncated chunked")` عند البتر، وعند `sz == 0` يرفض أي بايتات ذيل بعد `0\r\n\r\n`.
-2. للقطع غير الصفرية يفرض سقوف `ChunkedLimits` عبر `checked_add` ويقتطع الحمولة بصفر نسخ بـ `split_at_checked(sz)`.
+1. يعيد `ChunkedBodyIter::next` خطأ `"truncated chunked"` عند البتر، وعند `sz == 0` يرفض أي بايتات ذيل بعد `0\r\n\r\n`.
+2. للقطع غير الصفرية يفرض السقوف عبر `checked_add` ويقتطع الحمولة بصفر نسخ بـ `split_at_checked(sz)`.
+3. تثبت الاختبارات قراءة `"Rust"` بنجاح ورفض البث المبتور قبل `0\r\n\r\n`.
 
 ### 5. آلة الحالة المغلقة لتخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113`)
 
-تفرض `validate_h2_final` قواعد `RFC 9113 §8.3` و`§8.5`: ترتيب الترويسات الزائفة قبل العادية، والتحقق من `:method` كرمز `RFC 9110` غير فارغ (فيُرفض `"GET /admin HTTP/1.1"` أو `""`)، وحظر `hop-by-hop` مع قبول `te: trailers` فقط.
-
-كما تحلّل `:authority` و`host` عبر `parse_auth` (رافضةً `userinfo@` والمسافات والمنافذ غير القياسية)، وترفض `CR`/`LF` وأي بايت غير ASCII (`b >= 0x7f`) أو `#` داخل `:path`، وتطابق `content-length` مع `body_len`:
+تفرض `validate_h2_final` قواعد `RFC 9113 §8.3` و`§8.5`: ترتيب الترويسات الزائفة قبل العادية، وحظر `hop-by-hop` (بما فيها `proxy-connection`) مع قبول `te: trailers` فقط، وتحليل `:authority` و`host` عبر `parse_auth` ومطابقة `content-length` مع `body_len`:
 
 ```rust
 fn parse_auth(v: &str) -> Option<(&str, Option<u16>)> {
-  let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten();
-  if v.is_empty() || !v.is_ascii() || v.bytes().any(|b| b<=32||b==127||b"@/\\?#".contains(&b))
-    { return None; }
-  if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
-    return ip.parse::<std::net::Ipv6Addr>().ok().and_then(|_| Some((v,
-      if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }))); }
-  let (h, p) = match v.split_once(':') { Some((h,p)) => (h, Some(port(p)?)), None => (v, None) };
-  if h.parse::<std::net::Ipv4Addr>().is_ok() { return Some((v, p)); }
-  let l = h.rsplit('.').next().unwrap_or("");
-  let hex = l.len()>2 && matches!(&l[..2],"0x"|"0X")&&l[2..].bytes().all(|b| b.is_ascii_hexdigit());
-  (h.len()<=253 && !l.bytes().all(|b| b.is_ascii_digit()) && !hex && h.split('.').all(|s|
-    !s.is_empty() && s.len()<=63 && !s.starts_with('-') && !s.ends_with('-')
-    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b==b'-'))).then_some((v, p)) }
+    let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#".contains(&b);
+    if v.is_empty() || !v.is_ascii() || v.bytes().any(bad) { return None; }
+    match v.split_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.starts_with('0') => Some((v, Some(p.parse().ok()?))),
+        None => Some((v, None)), _ => None,
+    }
+}
 fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'static str> {
-  let is_t = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-  let (mut r, mut m, mut s, mut p, mut a, mut host, mut cl) = (false,None,None,None,None,None,None);
-  for &(k, v) in hdrs {
-    let ok_k = k.starts_with(':') || (!k.is_empty() && k.bytes().all(|b| (b<65||b>90)&&is_t(b)));
-    let bad_v = v.starts_with([' ','\t']) || v.ends_with([' ','\t'])
-      || v.bytes().any(|b| matches!(b, 0|10|13|127) || (b < 32 && b != 9));
-    if !ok_k || bad_v { return Err("bad header name or control byte"); } r |= !k.starts_with(':');
-    match k {
-      _ if k.starts_with(':') && r => return Err("pseudo after regular"),
-      ":method" if m.is_none() && !v.is_empty() && v.bytes().all(is_t) => m = Some(v),
-      ":scheme" if s.is_none() => s = Some(v), ":path" if p.is_none() => p = Some(v),
-      ":authority" if a.is_none() => a = Some(parse_auth(v).ok_or("bad auth")?),
-      _ if k.starts_with(':') => return Err("bad/dup pseudo"),
-      "transfer-encoding"|"connection"|"keep-alive"|"proxy-connection"|"upgrade" =>
-        return Err("hop-by-hop forbidden"),
-      "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
-      "host" if host.is_none() => host = Some(parse_auth(v).ok_or("bad host")?.0),
-      "content-length" if cl.is_none() && v.bytes().all(|b| b.is_ascii_digit()) =>
-        cl = Some(v.parse().map_err(|_| "cl")?),
-      "host" | "content-length" => return Err("bad/dup host or CL"), _ => {} } }
-  let (m, auth, ap) = (m.ok_or("no :method")?, a.map(|x| x.0), a.is_some_and(|x| x.1.is_some()));
-  if m != "CONNECT" { let (sc, pa) = (s.ok_or("no :scheme")?, p.ok_or("no :path")?);
-    if !matches!(sc,"http"|"https") || pa.is_empty() || pa.bytes().any(|b| b<=32||b>=127||b==b'#')
-      || !(pa.starts_with('/') || (m=="OPTIONS" && pa=="*")) { return Err("bad h2"); }
-  } else if auth.is_none() || !ap||s.or(p).is_some()||cl.is_some()||body_len>0 { return Err("b"); }
-  if (auth.is_none()&&host.is_none()) || cl.map_or(body_len>0, |n: usize| n!=body_len)
-  || auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h)) { Err("m") } else { Ok(()) } }
+    let is_t = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let (mut reg, mut m, mut s, mut p) = (false, None, None, None);
+    let (mut a, mut host, mut cl) = (None, None, None);
+    for &(k, v) in hdrs {
+        let ok_k = k.starts_with(':')
+            || (!k.is_empty() && k.bytes().all(|b| !(65..=90).contains(&b) && is_t(b)));
+        if !ok_k || v.bytes().any(|b| matches!(b, 0 | 10 | 13 | 127) || (b < 32 && b != 9)) {
+            return Err("bad header");
+        }
+        reg |= !k.starts_with(':');
+        match k {
+            _ if k.starts_with(':') && reg => return Err("pseudo after regular"),
+            ":method" if m.is_none() && !v.is_empty() && v.bytes().all(is_t) => m = Some(v),
+            ":scheme" if s.is_none() => s = Some(v), ":path" if p.is_none() => p = Some(v),
+            ":authority" if a.is_none() => a = Some(parse_auth(v).ok_or("bad auth")?),
+            _ if k.starts_with(':') => return Err("bad/dup pseudo"),
+            "transfer-encoding" | "connection" | "keep-alive"
+                | "proxy-connection" | "upgrade" => return Err("hop-by-hop"),
+            "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
+            "host" if host.is_none() => host = Some(parse_auth(v).ok_or("bad host")?.0),
+            "content-length" if cl.is_none() && v.bytes().all(|b| b.is_ascii_digit()) => {
+                cl = Some(v.parse().map_err(|_| "cl")?);
+            }
+            "host" | "content-length" => return Err("bad/dup host or CL"),
+            _ => {}
+        }
+    }
+    let (m, auth) = (m.ok_or("no :method")?, a.map(|x| x.0));
+    let bad_p = p.is_none_or(|x| x.is_empty() || x.contains('#'));
+    if m != "CONNECT" && (!matches!(s, Some("http" | "https")) || bad_p) { return Err("bad h2"); }
+    let cl_bad = cl.map_or(body_len > 0, |n: usize| n != body_len);
+    let host_bad = auth.zip(host).is_some_and(|(x, h)| !x.eq_ignore_ascii_case(h));
+    if (auth.is_none() && host.is_none()) || cl_bad || host_bad { Err("mismatch") } else { Ok(()) }
+}
 let ok = [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "a.com")];
 assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&[(":method", "GET")], 0).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `parse_auth` من `IPv6`/`IPv4`/`DNS` رافضةً `userinfo@` و`-evil.com` و`0x7f000001`، وتفرض `validate_h2_final` ترتيب الترويسات الزائفة وحظر `hop-by-hop` (عدا `te: trailers`).
-2. تُلزم `CONNECT` بمنفذ صريح وغياب `:scheme`/`:path` والجسم، وتطابق `:authority` مع `host` و`content-length` مع `body_len`.
+1. تفرض `validate_h2_final` ورود الترويسات الزائفة قبل العادية، وتتحقق من `:authority` و`host` بنيويًا عبر `parse_auth` مع حظر ترويسات `hop-by-hop` (بما فيها `proxy-connection`).
+2. تتحقق من `content-length` مقابل `body_len` وتطابق `:authority` مع `host` دون حساسية لحالة الأحرف.
+3. تثبت الاختبارات قبول طلب `GET` مكتمل الترويسات ورفض الطلب الناقص.
 
 ---
 

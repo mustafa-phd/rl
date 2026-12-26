@@ -491,9 +491,9 @@ println!("ct_eq verified");
 
 يوضّح النموذج التالي بـ `std` فقط آليتي نقل الترويسة بلا `.clone()` واستعارة الجمهور عبر `Cow<'_, str>` مع خطأ رفض مضمَّن على المكدس (`Copy`):
 
-```rust
-use std::borrow::Cow;
+أولًا، نبني خطأ الرفض المضمَّن على المكدس (`StackLabel`) وننقل الترويسة `RawHdr` إلى `SafeHdr` بالملكية دون `.clone()`:
 
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StackLabel { buf: [u8; 16], len: usize }
 impl StackLabel {
@@ -512,12 +512,26 @@ struct SafeHdr { kid: Option<String> }
 impl TryFrom<RawHdr> for SafeHdr {
     type Error = StackLabel;
     fn try_from(h: RawHdr) -> Result<Self, Self::Error> {
-        if h.alg != "HS256" {
-            return Err(StackLabel::from_trunc(&h.alg));
-        }
+        if h.alg != "HS256" { return Err(StackLabel::from_trunc(&h.alg)); }
         Ok(Self { kid: h.kid }) // نقل بالملكية بلا .clone()
     }
 }
+
+let bad = SafeHdr::try_from(RawHdr { alg: "none".into(), kid: None }).unwrap_err();
+let ok = SafeHdr::try_from(RawHdr { alg: "HS256".into(), kid: Some("k1".into()) }).unwrap();
+println!("rejected={} kid={:?}", bad.as_str(), ok.kid);
+// rejected=none kid=Some("k1")
+```
+
+**شرح خطوةً بخطوة:**
+1. يخزّن `StackLabel` اسم الخوارزمية المرفوضة داخل مصفوفة مكدس (`[u8; 16]`) مع بتر آمن لحدود `UTF-8` عبر `floor_char_boundary` بصفر تخصيص كومة.
+2. تستهلك `TryFrom<RawHdr> for SafeHdr` الترويسة بالملكية فتنقل `h.kid` مباشرةً دون `.clone()` بعد تثبيت `"HS256"`.
+3. يثبت السطر الأخير رفض `"none"` على المكدس وقبول `"HS256"` مع الاحتفاظ بمعرّف المفتاح `Some("k1")`.
+
+ثانيًا، نعرض الجمهور (`Aud`) عبر `Cow<'_, str>` لاستعارة الجمهور المفرد بصفر تخصيص وتجنّب بناء `String` إلا عند دمج عدة جماهير:
+
+```rust
+use std::borrow::Cow;
 
 enum Aud { Single(String), Multi(Vec<String>) }
 impl Aud {
@@ -529,20 +543,18 @@ impl Aud {
     }
 }
 
-let bad = SafeHdr::try_from(RawHdr { alg: "none".into(), kid: None }).unwrap_err();
-let ok = SafeHdr::try_from(RawHdr { alg: "HS256".into(), kid: Some("k1".into()) }).unwrap();
 let single = Aud::Single("api".into());
 let multi = Aud::Multi(vec!["api".into(), "web".into()]);
 assert!(matches!(single.as_display(), Cow::Borrowed("api")));
 assert_eq!(multi.as_display(), "api,web");
-println!("rejected={} kid={:?} aud={}", bad.as_str(), ok.kid, single.as_display());
-// rejected=none kid=Some("k1") aud=api
+println!("aud={}", single.as_display());
+// aud=api
 ```
 
 **شرح خطوةً بخطوة:**
-1. يخزّن `StackLabel` اسم الخوارزمية المرفوضة على المكدس (`[u8; 16]`) مع بتر آمن لحدود `UTF-8` عبر `floor_char_boundary` بصفر تخصيص كومة.
-2. تستهلك `TryFrom<RawHdr> for SafeHdr` الترويسة بالملكية وتنقل `h.kid` مباشرةً دون `.clone()` بعد تثبيت الخوارزمية.
-3. تُعيد `Aud::as_display` قيمة `Cow::Borrowed` للجمهور المفرد دون تخصيص، ولا تبني `String` إلا عند دمج عدة جماهير.
+1. تُعيد `Aud::as_display` قيمة `Cow::Borrowed` للجمهور المفرد فتستعير النص مباشرةً دون أي تخصيص جديد.
+2. لا تبني `Cow::Owned` عبر `v.join(",")` إلا عندما يحمل الرمز مصفوفة جماهير متعددة.
+3. يتحقق `assert!` و `assert_eq!` من المسارين مع طباعة `aud=api`.
 
 ### 4. الربط بالمُرسِل (`DPoP` / `mTLS`) ومستخرجات `Axum`
 

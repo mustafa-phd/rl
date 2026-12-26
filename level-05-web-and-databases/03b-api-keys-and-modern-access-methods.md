@@ -331,9 +331,9 @@ assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace 
 
 كما نعرّف **`ApiKeyError::MissingScope`** كمتغيّر وحدة (`1` بايت، صفر تخصيص كومة) بدل `MissingScope(String)` لمنع تضخيم الكومة تحت هجمات فحص الصلاحيات:
 
-```rust
-use std::hint::black_box;
+أولًا، نبني دالة التأطير المسبوق بالطول `pae_api_key` التي تمنع تصادم حدود الحقول بين `key_id` و `secret`:
 
+```rust
 fn pae_api_key(env: &str, id: &str, secret: &str) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&3u64.to_le_bytes());
@@ -344,13 +344,27 @@ fn pae_api_key(env: &str, id: &str, secret: &str) -> Vec<u8> {
     out
 }
 
+let a = pae_api_key("sk_live", "k01", "sec_v1");
+let b = pae_api_key("sk_live", "k0", "1sec_v1");
+assert_ne!(a, b);
+```
+
+**شرح خطوةً بخطوة:**
+1. تكتب `pae_api_key` عدد القطع (`3`) بصيغة `u64` صغيرة الطرف (`to_le_bytes`) في مقدّمة المخزن.
+2. تسبق كل قطعة بطولها الصريح كـ `u64` قبل بايتاتها، فتختلف بايتات `"k01" + "sec_v1"` كليًا عن `"k0" + "1sec_v1"`.
+3. يثبت `assert_ne!(a, b)` استحالة تصادم حدود الحقول بعد التأطير.
+
+ثانيًا، نقارن بصمات `PAE` بزمن ثابت عبر `ApiKeyMacVerifier` دون خروج مبكر لإغلاق قناة التوقيت:
+
+```rust
+use std::hint::black_box;
+
 trait ApiKeyMacVerifier {
     fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool;
 }
 
 // في الإنتاج: HMAC-SHA256 فوق PAE (api_keys.rs) + subtle::ConstantTimeEq
 struct CanonicalPaeVerifier;
-
 impl ApiKeyMacVerifier for CanonicalPaeVerifier {
     fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool {
         let diff = pae.iter().zip(stored).fold(0u8, |d, (&x, &y)| d | black_box(x ^ y));
@@ -358,18 +372,16 @@ impl ApiKeyMacVerifier for CanonicalPaeVerifier {
     }
 }
 
-let a = pae_api_key("sk_live", "k01", "sec_v1");
-let b = pae_api_key("sk_live", "k0", "1sec_v1");
-assert!(CanonicalPaeVerifier.verify_pae_mac(&a, &a));
-assert!(!CanonicalPaeVerifier.verify_pae_mac(&a, &b));
+assert!(CanonicalPaeVerifier.verify_pae_mac(b"tag-a", b"tag-a"));
+assert!(!CanonicalPaeVerifier.verify_pae_mac(b"tag-a", b"tag-b"));
 println!("PAE constant-time MAC verifier ok");
 // PAE constant-time MAC verifier ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تكتب `pae_api_key` عدد الحقول (`3`) ثم طول كل حقل بصيغة `u64` صغيرة الطرف (`to_le_bytes`) متبوعًا ببايتاته لمنع تصادم `"k01"+"sec_v1"` مع `"k0"+"1sec_v1"`.
-2. تقارن `verify_pae_mac` جميع البايتات عبر `XOR` داخل `black_box` دون خروج مبكر لإغلاق قناة التوقيت.
-3. يثبت الاختباران تطابق التغليف لنفس المفتاح واختلافه التام عند إزاحة محرف واحد بين `key_id` و`secret`.
+1. تمرّ `verify_pae_mac` على جميع البايتات وتراكم الفروق بعملية `XOR` داخل `black_box` حتى لا يحوّلها المحسّن إلى خروج مبكر.
+2. تتحقق في النهاية من تطابق الطولين ومن تساوي الفرق المتراكم بالصفر معًا.
+3. تثبت اختبارات `assert!` قبول الوسم المطابق ورفض الوسم المختلف وطباعة رسالة التأكيد.
 
 ### 2. تغليف السجلات والأنواع المحقَّقة وتصفير الذاكرة (`ZeroizeOnDrop`)
 
@@ -386,56 +398,69 @@ println!("PAE constant-time MAC verifier ok");
 
 يُخفي المخزن كل `key_id` بتعتيم تشفيري على المكدس عبر **`BlindedKey<ApiKeyDomain>`** بصفر تخصيص، ويقلّم المفاتيح المنتهية عبر **`prune_expired(now_unix)`** بزمن $O(k \log n)$. وفي النموذج المصغّر التالي نحاكي السقف والتقليم بـ `std` فقط:
 
+أولًا، نبني `MiniVault` بحدّ سعة صارم وتعداد حالة مغلق (`KeyStatus`) يرفض الإدراج الزائد بـ `CapacityExceeded`:
+
 ```rust
-mod vault {
-    use std::collections::HashMap;
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum KeyErr { CapacityExceeded }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-    struct KeyRecord { status: KeyStatus }
-    pub struct MiniVault { max_entries: usize, records: HashMap<&'static str, KeyRecord> }
-    impl MiniVault {
-        pub fn with_capacity(max_entries: usize) -> Self {
-            Self { max_entries, records: HashMap::new() }
-        }
-        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-            if self.records.len() >= self.max_entries {
-                return Err(KeyErr::CapacityExceeded);
-            }
-            self.records.insert(id, KeyRecord { status: KeyStatus::Active { exp } });
-            Ok(())
-        }
-        pub fn revoke(&mut self, id: &str) {
-            if let Some(rec) = self.records.get_mut(id) { rec.status = KeyStatus::Revoked; }
-        }
-        pub fn prune_expired(&mut self, now: u64) -> usize {
-            let before = self.records.len();
-            self.records.retain(|_, r| {
-                !matches!(r.status, KeyStatus::Active { exp: Some(e) } if now >= e)
-            });
-            before - self.records.len()
-        }
-        pub fn len(&self) -> usize { self.records.len() }
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyErr { CapacityExceeded }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyStatus { Active { exp: Option<u64> }, Revoked }
+
+struct MiniVault { max_entries: usize, records: HashMap<&'static str, KeyStatus> }
+impl MiniVault {
+    fn with_capacity(max_entries: usize) -> Self { Self { max_entries, records: HashMap::new() } }
+    fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
+        if self.records.len() >= self.max_entries { return Err(KeyErr::CapacityExceeded); }
+        self.records.insert(id, KeyStatus::Active { exp });
+        Ok(())
     }
 }
 
-use vault::{KeyErr, MiniVault};
 let mut store = MiniVault::with_capacity(2);
 assert_eq!(store.issue("k01", Some(1300)), Ok(()));
 assert_eq!(store.issue("k02", None), Ok(()));
 assert_eq!(store.issue("k03", None), Err(KeyErr::CapacityExceeded));
-assert_eq!(store.prune_expired(1300), 1);
-store.revoke("k02");
-assert_eq!(store.len(), 1);
+store.records.insert("k02", KeyStatus::Revoked);
+assert_eq!(store.records.get("k02"), Some(&KeyStatus::Revoked));
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنع `KeyStatus` كونه تعدادًا مغلقًا أن يكون المفتاح نشطًا وملغًى في اللحظة نفسها.
+2. تفحص `issue` امتلاء السعة قبل الإدراج فتعيد `KeyErr::CapacityExceeded` عند بلوغ السقف `2`.
+3. تحمي هذه البوابة الخادم من استنزاف الذاكرة (`Memory DoS`) تحت هجمات إصدار المفاتيح المتكررة.
+
+ثانيًا، نضيف تقليم المفاتيح المنتهية (`prune_expired`) وإلغاءها الصريح (`revoke`) لتحرير السعة دون المساس بالمفاتيح الصالحة:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+enum KeyStatus { Active { exp: Option<u64> }, Revoked }
+
+fn prune_expired(records: &mut HashMap<&'static str, KeyStatus>, now: u64) -> usize {
+    let before = records.len();
+    records.retain(|_, st| !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e));
+    before - records.len()
+}
+
+let mut records = HashMap::from([
+    ("k01", KeyStatus::Active { exp: Some(1300) }),
+    ("k02", KeyStatus::Active { exp: None }),
+]);
+assert_eq!(prune_expired(&mut records, 1300), 1);
+if let Some(st) = records.get_mut("k02") { *st = KeyStatus::Revoked; }
+assert_eq!(records.len(), 1);
 println!("bounded MiniVault verified");
 // bounded MiniVault verified
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحمي `MiniVault::issue` المخزن من استنزاف الذاكرة برفض الإدراج الثالث عبر `KeyErr::CapacityExceeded` عند بلوغ السقف `2`.
-2. تحذف `prune_expired(1300)` المفتاح المنتهي `k01` فقط وتبقي المفاتيح غير المنتهية أو الدائمة.
-3. تحوّل `revoke("k02")` حالة المفتاح داخل تعداد `KeyStatus` المغلق فلا يمكن أن يكون نشطًا وملغًى في آنٍ واحد.
+1. تحذف `prune_expired` القيود النشطة التي بلغت وقت انتهائها (`now >= e`) فقط، وتُبقي المفاتيح الدائمة أو غير المنتهية.
+2. يحوّل التحديث المباشر حالة `k02` إلى `KeyStatus::Revoked` دون ترك أي حالة متناقضة.
+3. يثبت الاختبار حذف قيد واحد وبقاء قيد واحد مع طباعة `bounded MiniVault verified`.
 
 ### 4. التدوير بلا توقف (`Zero-Downtime Key Rotation` — `Dual-Active Window`)
 
