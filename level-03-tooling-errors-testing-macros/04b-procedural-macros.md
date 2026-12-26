@@ -227,29 +227,35 @@ fn build_route_arm(entry: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> 
 }
 ```
 
-بعد التحقق من المسار، يجمع الماكرو `route_table!` قواعد التوجيه داخل إغلاق `match` (للمشروع الكامل راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+**ما يحدث خطوة خطوة:**
+1. تفحص `build_route_arm` اسم الطريقة (`GET` | `POST` | `PUT` | `DELETE`) وتتحقّق أن المسار يبدأ بـ `'/'`، وإلا تُعيد `syn::Error::new_spanned` مرتبطًا بالرمز المخالف بالضبط.
+2. عند نجاح الفحص، تُعيد ذراع `match` جاهزةً داخل `proc_macro2::TokenStream` لدمجها في التوجيه النهائي.
+
+الآن نربط محلّل جدول المسارات من الخطوة الأولى بدالة التحقق داخل الماكرو `route_table!` لتوليد إغلاق `match` كامل (للمشروع الكامل راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse::{ParseStream, Parser}, Ident, LitStr, Token};
 
 #[proc_macro]
 pub fn route_table(input: TokenStream) -> TokenStream {
-    let p = |i: ParseStream<'_>| -> syn::Result<(String, LitStr, Ident)> {
-        let (m, path): (Ident, LitStr) = (i.parse()?, i.parse()?);
-        i.parse::<Token![=>]>()?;
-        Ok((m.to_string(), path, i.parse()?))
+    let table = match syn::parse::<RouteTable>(input) {
+        Ok(t) => t,
+        Err(err) => return err.to_compile_error().into(),
     };
-    let Ok((m, path, h)) = p.parse(input) else { return quote! { compile_error!("bad") }.into() };
-    quote! { |m: &str, p: &str| if (m, p) == (#m, #path) { Some(#h) } else { None } }.into()
+    let arms: Vec<_> = match table.0.iter().map(build_route_arm).collect() {
+        Ok(a) => a,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    quote! { |m: &str, p: &str| match (m, p) { #(#arms)* _ => None } }.into()
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `build_route_arm` كل بند وتُعيد ذراع `match` أو خطأً محدد الموضع عبر `syn::Error::new_spanned`.
-2. يحلّل `route_table!` الدخل عبر `Parser::parse`، وعند أي خطأ يُعيد `.to_compile_error().into()`، وإلا يولّد إغلاق التوجيه بـ `quote!`.
+1. يحلّل `syn::parse::<RouteTable>(input)` قائمة المسارات؛ وعند أي خطأ نحوي يُعيد `err.to_compile_error().into()` فورًا بدل الذعر.
+2. يمرّر كل بند في `table.0` إلى `build_route_arm` ويجمع الأذرع في `Vec<_>`، فإذا فشل التحقق الدلالي يعيد خطأ `syn::Error` في موضع الرمز المخالف نفسه.
+3. يولّد `quote!` إغلاق التوجيه `|m: &str, p: &str| match (m, p) { #(#arms)* _ => None }` ويكرّر جميع الأذرع الصالحة عبر `#(#arms)*`.
 
 ---
 

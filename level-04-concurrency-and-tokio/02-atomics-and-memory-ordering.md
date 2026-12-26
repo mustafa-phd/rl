@@ -190,7 +190,9 @@ assert!(rx.recv().is_err());
 
 ### ج) اختبار التداخلات المحدودة بـ `loom` (ما يتحقّق منه وما لا يتحقّق منه)
 
-على معالجات `x86-64` نادرًا ما تظهر أخطاء `Relaxed` في اختبارات `std::thread` العادية. تساعد أداة [`loom`](https://docs.rs/loom/latest/loom/) بمحاكاة نموذج ذاكرة ضعيف واستكشاف **تداخلات محدودة حتميًا** للأقفال والقنوات وذرّيات `Acquire`/`Release` و `Relaxed`:
+على معالجات `x86-64` نادرًا ما تظهر أخطاء `Relaxed` في اختبارات `std::thread` العادية. تساعد أداة [`loom`](https://docs.rs/loom/latest/loom/) بمحاكاة نموذج ذاكرة ضعيف واستكشاف **تداخلات محدودة حتميًا** للأقفال والقنوات وذرّيات `Acquire`/`Release` و `Relaxed`.
+
+أولًا، نكتب دالة مساعدة تستبدل أنواع `std::sync` بنظيرات `loom::sync` وتُشغّل خيطًا منتِجًا ينشر البيانات بـ `Relaxed` الخاطئ:
 
 ```rust
 // [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
@@ -200,24 +202,37 @@ use loom::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 use loom::thread;
 
 #[cfg(loom)]
+fn run_relaxed_pub() {
+    let (data, ready) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let (d, r) = (Arc::clone(&data), Arc::clone(&ready));
+    let producer = thread::spawn(move || {
+        d.store(42, Ordering::Relaxed);
+        r.store(true, Ordering::Relaxed); // ❌ لا ينشئ Happens-Before
+    });
+    if ready.load(Ordering::Relaxed) { assert_eq!(data.load(Ordering::Relaxed), 42); }
+    producer.join().unwrap();
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تستورد السطور الأولى `Arc` والذرّيات و `thread` من `loom` تحت العلم الشرطي `#[cfg(loom)]` حتى تتتبّع الأداة كل قراءة وكتابة.
+2. يكتب الخيط المنتِج `42` ثم يرفع `ready = true` بترتيب `Relaxed`، فيفحص الخيط الرئيسي القيمة دون أي علاقة `Happens-Before`.
+
+ثانيًا، نغلّف الدالة داخل `loom::model(...)` مع `#[should_panic]` حتى تستكشف الأداة التداخلات وتصطاد حالة `ready == true` مع `data == 0`:
+
+```rust
+// [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
+#[cfg(loom)]
 #[test]
 #[should_panic]
 fn loom_catches_relaxed_publication_bug() {
-    loom::model(|| {
-        let data = Arc::new(AtomicU64::new(0));
-        let ready = Arc::new(AtomicBool::new(false));
-        let (d, r) = (Arc::clone(&data), Arc::clone(&ready));
-        let producer = thread::spawn(move || {
-            d.store(42, Ordering::Relaxed);
-            r.store(true, Ordering::Relaxed); // ❌ لا ينشئ Happens-Before
-        });
-        if ready.load(Ordering::Relaxed) {
-            assert_eq!(data.load(Ordering::Relaxed), 42);
-        }
-        producer.join().unwrap();
-    });
+    loom::model(run_relaxed_pub);
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تعيد `loom::model` تشغيل `run_relaxed_pub` على جميع التداخلات المحدودة الممكنة وتُعيد ترتيب قراءات `Relaxed` كما يفعل المعالج الضعيف.
+2. فور اكتشاف مسار يرى فيه المستهلك `ready == true` و `data == 0`، يفشل `assert_eq!` فينجح اختبار `#[should_panic]` ويثبت وجود الخلل.
 
 > **حدود `loom` بدقة (لا تبالغ في الثقة به):** لا يستكشف `loom` *جميع* التداخلات الممكنة تحت مواصفة C++20/Rust؛ بل يفحص فضاء حالات محدودًا (لعدد صغير من الخيوط والخطوات)، كما **ينمذج `Ordering::SeqCst` بشكل أضعف من مواصفة C++20/Rust**، ما يعني أنه قد يرفض برامج `SeqCst` صحيحة وقد يفوّت عللًا في برامج `SeqCst` خاطئة. اعتمد عليه لاختبار تزامن `Acquire`/`Release` والأقفال والقنوات، لا كبرهان رياضي كامل على `SeqCst`.
 
