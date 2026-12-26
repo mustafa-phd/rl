@@ -862,3 +862,30 @@ fn fuzz_tokens_covers_extended_token_primitives_apis() {
     temporal_seed.extend_from_slice(&[0u8; 16]); // None for iat/nbf/max_age
     fuzz_tokens(&temporal_seed);
 }
+
+#[test]
+fn fuzz_tokens_covers_eddsa_roundtrips_tampering_and_bounded_temporal_policies() {
+    // 1) >= 36-byte seeds exercise fuzz_eddsa_jwt_roundtrips (sign_jwt_eddsa, sign_jwt_eddsa_with_kid,
+    //    verify_jwt_eddsa, split-step ValidatedJwtHeader, tampering, and fuzzed kid validation)
+    //    as well as bounded 0..=35 leeways and fallible JwtTemporalPolicy / JwtValidationPolicy builders.
+    for byte in [0u8, 1u8, 30u8, 31u8, 35u8, 0x7Fu8, 0xFFu8] {
+        let mut seed = vec![byte; 48];
+        seed[32..36].copy_from_slice(&[4, b'u', b's', b'e']);
+        seed[36..44].copy_from_slice(&[7, b'.', b'.', b'/', b'e', b't', b'c', b'0']);
+        fuzz_tokens(&seed);
+    }
+
+    // 2) Signed EdDSA token fed directly into the raw text surface fuzzer
+    let key = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+    let claims = tokens::JwtClaims {
+        sub: "eddsa-surface".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: tokens::JwtAudience::Single("billing-api".to_string()),
+        jti: Some("jti-surface".to_string()),
+        iat: Some(1_750_000_050),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+    let signed = token_primitives::sign_jwt_eddsa_with_kid(&key, PINNED_KID, &claims).unwrap();
+    fuzz_tokens(signed.as_str().as_bytes());
+}

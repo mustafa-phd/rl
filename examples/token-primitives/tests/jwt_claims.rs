@@ -3,8 +3,8 @@
 use serde::Deserialize;
 use token_primitives::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience, JwtError,
-    JwtTemporalClaims, JwtTemporalPolicy, deserialize_non_null_u64, revocation_retain_until_unix,
-    validate_jwt_leeway, validate_jwt_temporal_claims,
+    JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, deserialize_non_null_u64,
+    revocation_retain_until_unix, validate_jwt_leeway, validate_jwt_temporal_claims,
 };
 
 #[test]
@@ -468,4 +468,76 @@ fn validate_jwt_temporal_claims_enforces_max_token_age_bounds_and_saturation() {
         validate_jwt_temporal_claims(&near_max_claims, &near_max_policy),
         Ok(())
     );
+}
+
+#[test]
+fn policy_constructors_unify_max_token_age_cap_between_1_and_3600() {
+    let now = 1_750_000_100;
+    let over_cap = DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1;
+    let expected_exceeded = JwtError::TokenLifetimeExceeded {
+        lifetime_secs: over_cap,
+        max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    };
+
+    // JwtTemporalPolicy::new
+    assert_eq!(
+        JwtTemporalPolicy::new(now, 0, 0, Some(0)),
+        Err(JwtError::InvalidMaxTokenAge)
+    );
+    assert_eq!(
+        JwtTemporalPolicy::new(now, 0, 0, Some(over_cap)),
+        Err(expected_exceeded)
+    );
+    assert!(JwtTemporalPolicy::new(now, 0, 0, Some(1)).is_ok());
+    assert!(JwtTemporalPolicy::new(now, 0, 0, Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS)).is_ok());
+    assert!(JwtTemporalPolicy::new(now, 0, 0, None).is_ok());
+
+    // JwtTemporalPolicy::with_max_token_age
+    let base_temporal = JwtTemporalPolicy::with_uniform_leeway(now, 10).unwrap();
+    assert_eq!(
+        base_temporal.with_max_token_age(Some(0)),
+        Err(JwtError::InvalidMaxTokenAge)
+    );
+    assert_eq!(
+        base_temporal.with_max_token_age(Some(over_cap)),
+        Err(expected_exceeded)
+    );
+    assert!(
+        base_temporal
+            .with_max_token_age(Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS))
+            .is_ok()
+    );
+    assert!(base_temporal.with_max_token_age(None).is_ok());
+
+    // JwtValidationPolicy::try_strict
+    assert_eq!(
+        JwtValidationPolicy::try_strict("iss", "aud", Some("JWT"), now, 0, Some(0)),
+        Err(JwtError::InvalidMaxTokenAge)
+    );
+    assert_eq!(
+        JwtValidationPolicy::try_strict("iss", "aud", Some("JWT"), now, 0, Some(over_cap)),
+        Err(expected_exceeded)
+    );
+    let base_validation = JwtValidationPolicy::try_strict(
+        "iss",
+        "aud",
+        Some("JWT"),
+        now,
+        10,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    )
+    .unwrap();
+    assert!(JwtValidationPolicy::try_strict("iss", "aud", Some("JWT"), now, 0, None).is_ok());
+
+    // JwtValidationPolicy::try_with_max_token_age
+    assert_eq!(
+        base_validation.try_with_max_token_age(Some(0)),
+        Err(JwtError::InvalidMaxTokenAge)
+    );
+    assert_eq!(
+        base_validation.try_with_max_token_age(Some(over_cap)),
+        Err(expected_exceeded)
+    );
+    assert!(base_validation.try_with_max_token_age(Some(1)).is_ok());
+    assert!(base_validation.try_with_max_token_age(None).is_ok());
 }
