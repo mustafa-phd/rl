@@ -148,19 +148,6 @@ _TITLE_LEADING_NUM_RE = re.compile(r"^(?:الدرس\s+)?\d+(?:\.\d+)?[أبجده
 
 _TITLE_PUNCT_SEP_RE = re.compile(r"[\s/،,:&()—–-]+")
 
-_LEGACY_LEVEL_README_TITLE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        (
-            "level-02-domain-and-abstractions/README.md",
-            "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
-        ),
-        (
-            "level-10-os-nostd-and-ebpf/README.md",
-            "level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md",
-        ),
-    }
-)
-
 
 def _normalize_lesson_title_tokens(raw: str) -> List[str]:
     """Normalize a lesson H1 heading or README link label into comparable content tokens."""
@@ -211,8 +198,6 @@ def _verify_readme_lesson_title_parity(
             except ValueError:
                 continue
             if target_rel not in lesson_h1_tokens:
-                continue
-            if (readme_rel, target_rel) in _LEGACY_LEVEL_README_TITLE_ALLOWLIST:
                 continue
             h1_raw, h1_tok_set = lesson_h1_tokens[target_rel]
             link_tokens = _normalize_lesson_title_tokens(link_text)
@@ -341,16 +326,6 @@ def _untrusted_mirror_domain(url: str) -> Optional[str]:
     return None
 
 
-# Lesson 4.5 still contains a stale `docs.rs/smol` citation line while locked
-# from edits in Wave 7B Seat 3 (where `مصادر.txt` removed `docs.rs/smol`).
-_LOCKED_STALE_LESSON_CITATION_URLS: frozenset[tuple[str, str]] = frozenset({
-    (
-        "level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md",
-        "https://docs.rs/smol",
-    ),
-})
-
-
 def verify_bibliography_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -393,11 +368,7 @@ def verify_bibliography_parity(
                             f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
                         )
                     norm_url = normalize_source_url(raw_url)
-                    if (
-                        has_sources_file
-                        and norm_url not in bib_urls
-                        and (rel, norm_url) not in _LOCKED_STALE_LESSON_CITATION_URLS
-                    ):
+                    if has_sources_file and norm_url not in bib_urls:
                         errors.append(
                             f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
                             f"'{raw_url}' is missing from مصادر.txt"

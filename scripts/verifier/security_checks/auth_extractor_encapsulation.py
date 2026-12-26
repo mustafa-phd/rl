@@ -140,20 +140,31 @@ def verify_app_state_and_order_by_guardrails(
 ) -> None:
     """Reject `pub auth_key` fields on `AppState` structs and `format!(\"ORDER BY ...\")`
     allocations in security modules outside `#[cfg(test)]`."""
+    ast_reported_kinds: Set[str] = set()
+    for finding in audit_ast_checks_via_audit(
+        filtered_raw, ["app_state_and_order_by"], skip_cfg_test=True
+    ):
+        kind = str(finding.get("kind", ""))
+        detail = str(finding.get("detail", ""))
+        if detail:
+            ast_reported_kinds.add(kind)
+            errors.append(f"{loc}: security-drift lint: {detail}")
+
     masked_no_test = _mask_cfg_test_using_audit(filtered_raw, masked_code)
 
-    for struct_match in _APP_STATE_STRUCT_RE.finditer(masked_no_test):
-        open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
-        if open_brace is None:
-            continue
-        body = _extract_brace_body(masked_no_test, open_brace)
-        if body is None:
-            continue
-        if _PUB_AUTH_KEY_FIELD_RE.search(body):
-            errors.append(
-                f"{loc}: security-drift lint: `struct AppState` exposes `pub auth_key` directly; "
-                "keep signing keys private on `AppState` and expose only non-secret read-only accessors"
-            )
+    if "app_state_pub_secret_field" not in ast_reported_kinds:
+        for struct_match in _APP_STATE_STRUCT_RE.finditer(masked_no_test):
+            open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(masked_no_test, open_brace)
+            if body is None:
+                continue
+            if _PUB_AUTH_KEY_FIELD_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct AppState` exposes `pub auth_key` directly; "
+                    "keep signing keys private on `AppState` and expose only non-secret read-only accessors"
+                )
 
     is_security_module = (
         loc.startswith(
@@ -165,7 +176,7 @@ def verify_app_state_and_order_by_guardrails(
         or "injection" in loc
         or "OrderByClause" in masked_no_test
     )
-    if is_security_module:
+    if is_security_module and "format_order_by" not in ast_reported_kinds:
         for fmt_match in _FORMAT_ORDER_BY_RE.finditer(filtered_raw):
             start = fmt_match.start()
             if masked_no_test[start : start + 7] == "format!":

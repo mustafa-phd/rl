@@ -56,8 +56,9 @@ class TtlStoreConsumerHygieneTests(unittest.TestCase):
             )
             errors: list[str] = []
             verify_course.verify_ttl_store_consumer_hygiene(root, errors)
-            self.assertEqual(len(errors), 5, errors)
+            self.assertEqual(len(errors), 6, errors)
             joined = "\n".join(errors)
+            self.assertIn("holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`", joined)
             self.assertIn("`KeyedTtlStore::try_new(...)`", joined)
             self.assertIn("`KeyBlinder::try_new(...)`", joined)
             self.assertIn("empty manual `impl ZeroizeOnDrop for BadStore {}`", joined)

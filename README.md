@@ -71,7 +71,7 @@
 | --- | --- |
 | **CS50** | بناء النماذج الذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
 | **The Odin Project** | التعلّم القائم على البناء عبر **مشاريع مراحل عملية متكاملة (Milestone Projects)** قابلة للبناء والتشغيل والاختبار الآلي (`examples/level-*`) بمعيار تحقق قابل للقياس. |
-| **CompTIA A+** | الربط المباشر بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
+| **CompTIA A+** | الربط المباشر بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
 | **AWS Certified Cloud Practitioner** | جاهزية وأمن السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
 ---
@@ -214,6 +214,24 @@
 5. [12.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات الاثني عشر في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 12](level-12-formal-verification-and-capstone/README.md) · المشروع المرجعي: [`examples/level-12-verification/`](examples/level-12-verification/) (وسكربت [`verify_formal.sh`](examples/level-12-verification/verify_formal.sh)) · مختبر البداية: [`exercises/ex-12-invariants/`](exercises/ex-12-invariants/)
+
+### حزم البدائيات المشتركة في مساحة العمل (11 حزمة مشتركة)
+
+توفّر مساحة عمل [`examples/`](examples/README.md) **11 حزمة بدائيات مشتركة** تُعيد استخدامها المستويات والمختبرات لمنع التكرار وتوحيد ضمانات الأمان (`#![forbid(unsafe_code)]` أو حدود `unsafe` مدقّقة بـ `Miri`):
+
+| الحزمة المشتركة | النطاق والوظيفة الأساسية |
+| --- | --- |
+| [`authority-primitives`](examples/authority-primitives/) | تحليل والتحقق صفري النسخ من المضيفين والسلطات (`AuthorityHost`، `AuthorityPolicy` المختومة، `ValidatedAuthority`، و`HttpsIssuer`) |
+| [`bounded-io-primitives`](examples/bounded-io-primitives/) | قراءة الأسطر المقيَّدة الحجم عبر `BufRead` (`for_each_bounded_line` و`DEFAULT_MAX_LINE_BYTES`) لمنع `OOM DoS` |
+| [`checksum-primitives`](examples/checksum-primitives/) | مجاميع تدقيق `CRC-32` (`IEEE 802.3`) تحت `#![no_std]` بصفر تبعيات (`crc32_ieee` و`Crc32Ieee`) |
+| [`redact-primitives`](examples/redact-primitives/) | حجب الأسرار وتحليل السجلات صفري النسخ بـ `Cow<'a, str>` (`redact_secrets` و`safe_utf8_prefix` و`LogLevel`) |
+| [`secret-primitives`](examples/secret-primitives/) | نظافة الأسرار وتصفير الذاكرة والمقارنة ثابتة الزمن (`Secret<T>`، `SecretKeyBytes<N>`، `CtDigest32`، و`AesGcmNonceCounter`) |
+| [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لـ DSE والمدقّق بـ Miri) |
+| [`token-primitives`](examples/token-primitives/) | بدائيات الرموز التشفيرية (`Base64url`، `CanonicalEd25519Key`، `SecretKey32<Domain>`، `PASETO v4.local`، `PKCE S256`، و`jwt`) |
+| [`ttl-store`](examples/ttl-store/) | مخزن `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
+| [`graphql-guard-primitives`](examples/graphql-guard-primitives/) | حارس أمان `GraphQL` (`validate_selection_tree`، `validate_fragment_graph`، `ActorContext` المختوم، و`FieldAuthzPolicy`) |
+| [`rl-alloc-counter`](examples/rl-alloc-counter/) | تنفيذ `GlobalAlloc` المعزول لاختبارات التخصيص الصفري (`CountingAllocator` و`assert_zero_allocs`) |
+| [`rl-test-utils`](examples/rl-test-utils/) | مساعدات الاختبار في `#![no_std]` (`assert_send_sync`، `assert_copy`، `assert_zeroize_on_drop`، ومولّد `SplitMix64`) |
 
 ---
 

@@ -18,6 +18,11 @@ from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
     _LEVEL_10_README_DOCTEST_COUNT_RE, _LEVEL_10_REQUIRED_BIDI_TOKENS,
 )
+from .level10_extra_guardrails import (
+    verify_level10_01_unsafe_count,
+    verify_level10_02b_real_hal_mocks,
+    verify_level10_common_code_hygiene,
+)
 
 
 def _verify_level10_01_guardrails(
@@ -363,12 +368,15 @@ def verify_level10_parity_guardrails(
                     f"list omits {', '.join(missing_bidi)}"
                 )
 
+    verify_level10_common_code_hygiene(file_path, text, rel_posix, errors)
     if rel.name == "01-no-std-and-alloc.md":
         _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
+        verify_level10_01_unsafe_count(text, rel_posix, errors)
     elif rel.name == "02-mmio-volatile-and-interrupts.md":
         _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "02b-embedded-hal-drivers.md":
         _verify_level10_02b_guardrails(file_path, text, rel_posix, errors)
+        verify_level10_02b_real_hal_mocks(file_path, text, rel_posix, errors)
     elif rel.name == "03-syscalls-and-sandboxing.md":
         _verify_level10_03_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "04-ebpf-kernel-observability-aya.md":
@@ -458,6 +466,9 @@ def verify_excluded_platform_domains(
         )
 
         for m_win in LESSON_FORBIDDEN_WINDOWS_PE_RE.finditer(line):
+            matched_win = m_win.group(0).strip("`").lower()
+            if allow_readme_out_of_scope_disclaimer and matched_win == "windows internals":
+                continue
             errors.append(
                 f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden Windows "
                 f"PE/COFF or MSVC reference `{m_win.group(0)}` in {rel_posix}; keep binary analysis "

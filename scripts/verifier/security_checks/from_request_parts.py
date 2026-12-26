@@ -6,7 +6,7 @@ import ast
 import os
 import pathlib
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
     SECURITY_DRIFT_LINT_ALLOW_FILE_RE, _collect_rust_literal_ranges,
     _extract_fn_decl_and_body_spans, _find_matching_paren_end, _has_test_attribute,
@@ -175,6 +175,27 @@ def verify_stack_buf_and_zeroization_guardrails(
                     ):
                         continue
 
+                    ast_zeroize_reported_lines: Set[int] = set()
+                    if crate_dir.name != "stack-buf-primitives":
+                        prod_raw = _mask_cfg_test_using_audit(filtered, filtered)
+                        for finding in audit_ast_checks_via_audit(
+                            prod_raw, ["stack_buf_zeroize"], skip_cfg_test=True
+                        ):
+                            item_name = str(finding.get("item_name", ""))
+                            if not any(
+                                kw in item_name.lower()
+                                for kw in ("zeroize", "wipe", "scrub", "zero_out", "burn_secret")
+                            ):
+                                continue
+                            line_no = int(finding.get("line", 0) or 1)
+                            detail = str(finding.get("detail", ""))
+                            if detail:
+                                ast_zeroize_reported_lines.add(line_no)
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: stack-buf-zeroize lint: "
+                                    f"production zeroization function `fn {item_name}`: {detail}"
+                                )
+
                     if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
                         literal_ranges = _collect_rust_literal_ranges(prod_masked)
                         for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(
@@ -188,6 +209,9 @@ def verify_stack_buf_and_zeroization_guardrails(
                             for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):
                                 abs_pos = body_start + fm.start()
                                 line_no = filtered.count("\n", 0, abs_pos) + 1
+                                fn_decl_line = filtered.count("\n", 0, decl_start) + 1
+                                if line_no in ast_zeroize_reported_lines or fn_decl_line in ast_zeroize_reported_lines:
+                                    continue
                                 errors.append(
                                     f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
                                     f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "

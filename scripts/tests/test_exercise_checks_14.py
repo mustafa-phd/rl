@@ -96,7 +96,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             (ex10_src / "sandbox.rs").write_text(
                 "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
                 "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
-                "impl core::error::Error for PathError {}\n",
+                "impl core::error::Error for PathError {}\n"
+                "#[cfg(test)] mod tests { fn t() { let _ = PathError::ControlChar; } }\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
@@ -219,7 +220,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
         (ex10_src / "sandbox.rs").write_text(
             "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
             "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
-            "impl core::error::Error for PathError {}\n",
+            "impl core::error::Error for PathError {}\n"
+            "#[cfg(test)] mod tests { fn t() { let _ = PathError::ControlChar; } }\n",
             encoding="utf-8",
         )
         (ex10_src / "hal.rs").write_text(
