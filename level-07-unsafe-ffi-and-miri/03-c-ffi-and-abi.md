@@ -181,41 +181,41 @@ println!("digits={digits}");
 **شرح خطوةً بخطوة:**
 1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونلتزم باتفاقية `pub unsafe extern "C" fn` مع عقد `# Safety`.
 2. نتحقق أولًا من `ptr.is_null()` ونعيد `-1` فورًا قبل أي تفكيك.
-3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز **ASCII** فيطبع `digits=5`.
+3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**) فيطبع `digits=5`.
 
-### ب. حجز الذعر (`panic!`) على حدود FFI بـ `catch_unwind`
+### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
-**المشكلة:** إذا أطلقت دالة Rust مصدَّرة إلى C ذعرًا (`panic!`)، فإن عبوره حدّ `extern "C"` يُجهض العملية فورًا؛ فكيف نحجزه ونحوّله إلى كود خطأ رقمي؟
+**المشكلة:** في **Rust 2024** تحمل الواجهة **`extern "C"`** سلوك عدم التفريغ (`nounwind`)؛ أي أنّ أي `panic!` يحاول عبورها يُجهض العملية فورًا بإشارة الإجهاض (**`SIGABRT`**) قبل أن يتمكّن **`catch_unwind`** في المستدعي من اعتراضه. كيف نستدعي إذن دالة ردّ نداء (`Callback`) قابلة للذعر ونحوّل ذعرها إلى كود الخطأ **`FFI_ERR_PANIC`** (`-2`) قبل العودة إلى C؟
 
-**التشبيه:** الدالة **`catch_unwind`** تعمل كـ **جدار حريق على الحدود**: أي استثناء يندلع داخل Rust يُحتوى داخل الجدار ويُترجم إلى رمز خطأ `-2` يفهمه C؛ ويتوقف التشبيه عند البناء بـ `panic = "abort"` حيث يُجهض البرنامج فورًا قبل الوصول إلى الجدار.
+**التشبيه:** تخيّل حدود C كـ **بوابة مطار** ودالة ردّ النداء كـ **قاعة داخلية**: الواجهة **`extern "C"`** باب طوارئ يُجهض العملية (`abort`) فور وصول أي ذعر إليه، بينما تعمل **`extern "C-unwind"`** كممرّ تفريغ يسمح لذعر `FfiCallback` ببلوغ جدار الحريق `catch_unwind` داخل `ffi_invoke_callback` ليُترجم إلى `FFI_ERR_PANIC` قبل البوابة؛ **ويتوقف التشبيه** عند البناء بـ **`panic = "abort"`** إذ يُجهض البرنامج فورًا ولا يعترضه `catch_unwind`.
 
 ```rust
-use std::ffi::c_int;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-// SAFETY: اسم الرمز `rust_safe_div` فريد ولا يتصادم مع رموز الرابط.
+use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_NULL: c_int = -1;
+const FFI_ERR_PANIC: c_int = -2;
+type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
+// SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_safe_div(a: c_int, b: c_int) -> c_int {
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        assert!(b != 0, "قسمة على صفر");
-        a / b
-    }));
-    res.unwrap_or(-2)
+pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
+    let Some(func) = cb else { return FFI_ERR_NULL; };
+    catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
 }
-assert_eq!(rust_safe_div(42, 6), 7);
-assert_eq!(rust_safe_div(42, 0), -2);
-println!("ok={}, caught={}", rust_safe_div(42, 6), rust_safe_div(42, 0));
-// ok=7, caught=-2
+extern "C-unwind" fn double_ok(x: c_int) -> c_int { x.saturating_mul(2) }
+extern "C-unwind" fn panic_cb(_: c_int) -> c_int { panic!("callback failure") }
+println!("ok={}, panic={}", ffi_invoke_callback(Some(double_ok), 21),
+    ffi_invoke_callback(Some(panic_cb), 21));
+// ok=42, panic=-2
 ```
 
 **شرح خطوةً بخطوة:**
-1. نغلّف منطق الدالة داخل `catch_unwind(AssertUnwindSafe(|| ...))` لالتقاط أي تفريغ ذعر قبل خروجه عبر `extern "C"`.
-2. يحوّل `res.unwrap_or(-2)` أي `Err` ناتج عن الذعر إلى كود خطأ C صريح `-2`.
-3. ينجح المسار السليم (`7`) ويُحتوى مسار القسمة على صفر بأمان (`-2`) دون إجهاض العملية. *(وللحصول على مساعدات سلامة FFI الكاملة، راجع [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
+1. يعرّف `FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>` دالة ردّ نداء قابلة للفراغ (`None` ← `FFI_ERR_NULL`) وتسمح بالتفريغ عبر حدّها، بخلاف `extern "C"` (`nounwind`) التي تجهض العملية قبل وصول الذعر إلى `catch_unwind`.
+2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(value)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
+3. ينجح المسار السليم عبر `double_ok` (`42`) ويُحتوى ذعر `panic_cb` بأمان (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
 - **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
-- **مثال حدود C FFI المعزول (`libc::abs` وجسر C المُترجَم `csrc/ffi_demo.c` و`src/c_bridge.rs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` (ولردود النداء الإنتاجية استخدم `checked_mul` أو `wrapping_mul` لتجنّب فيضان الضرب داخل `extern "C"`).
+- **مثال حدود C FFI المعزول (`libc::abs` وجسر C المُترجَم `csrc/ffi_demo.c` و`src/c_bridge.rs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` (ولردود النداء الإنتاجية استخدم `checked_mul` أو `wrapping_mul` لتجنّب الذعر حتى مع `extern "C-unwind"` تحسّبًا لملفات `panic = "abort"`).
 
 ### خطأ قريب (Near-Miss): استدعاء دالة `extern "C"` بلا `unsafe`
 
@@ -353,11 +353,12 @@ println!("flag={}", 2u8 != 0);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحوّل `CodecMode::try_from` أي رقم `c_int` قادم من C بأمان ويرفض القيم غير المعرّفة بدل قبول `enum` مباشرةً.
-2. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا ثم `is_null()` والمحاذاة وفيضان `checked_mul`، وتُمرّر الشريحة لإغلاق `for<'a>` كي لا تتسرّب خارج عمرها.
+1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `CodecMode::Fast` (`0`) أو `CodecMode::Verified` (`1`) ويرفض أي قيمة أخرى بـ `Err(other)` بدل قبول `enum` مباشرةً.
+2. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا ثم `ptr.is_null()` و`ptr.is_aligned()` وفيضان `count.checked_mul(size_of::<u16>())`، ثم تبني الشريحة بـ `slice::from_raw_parts` وتمرّرها إلى إغلاق `for<'a>` كي لا تتسرّب خارج عمرها.
+3. يؤكّد `2u8 != 0` تحويل بايت C إلى `bool` بأمان فيطبع `flag=true`.
 
 4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
-5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`):** تطابق مؤشّر دالة C قابل للفراغ عبر **NPO** (`NULL` ↔ `None`).
+5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
 6. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 
 ```rust
@@ -409,8 +410,9 @@ println!("cb={}", cb.map_or(-1, |f| f(21)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمنع `OpaqueTimer` النسخ والمشاركة والنقل (`PhantomData<(*mut u8, PhantomPinned)>`)، بينما يغلّفه `TimerGuard(NonNull<OpaqueTimer>)` بسمة `#[repr(transparent)]` ليطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO) ويُغلق تلقائيًا عبر `Drop`.
-2. يطابق النوع `NullableCb = Option<extern "C" fn(c_int) -> c_int>` مؤشّر دالة C قابلًا للفراغ؛ وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب، فيطبع `cb=42`.
+1. يمنع `OpaqueTimer` النسخ والمشاركة والنقل (`PhantomData<(*mut u8, PhantomPinned)>`)، وتحاكي `sim_timer_open` و`sim_timer_close` دالتَي إنشاء وتحرير C على الكومة.
+2. يغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO)، وترفض `TimerGuard::adopt(null_mut())` الفراغ بـ `None` بينما يُغلق `_timer` تلقائيًا عبر `Drop`.
+3. يطابق `NullableCb` مؤشّر دالة C قابلًا للفراغ، وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب مع حمل الحرف `_ch` بنوع `c_char` المحمول، فيطبع `cb=42`.
 
 ### 2. توليد الروابط آليًا (`bindgen` و`cbindgen`)
 
@@ -443,6 +445,11 @@ fn generate_bindings() {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تُبلّغ `generate_bindings` أداة Cargo بإعادة البناء عند تعديل `wrapper.h` (`cargo::rerun-if-changed`) وبربط المكتبة `mylib` (`cargo::rustc-link-lib`).
+2. يقيّد `bindgen::Builder` التوليد بالدوال المطابقة لـ `mylib_.*` والنوع المعتم `MyLibCtx` (`allowlist_function`/`allowlist_type`/`opaque_type`) مع تسجيل `bindgen::CargoCallbacks` لتتبّع الترويسات المضمَّنة.
+3. تُكتب النتيجة في `$OUT_DIR/bindings.rs` عبر `write_to_file` لتُضمَّن لاحقًا في `src/lib.rs` بـ `include!`.
+
 ولتوليد ترويسة C عبر `cbindgen`:
 
 ```bash
@@ -464,7 +471,7 @@ cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 
 ---
 
-- واجهة FFI السليمة تجمع: `#[repr(C)]` + `unsafe extern "C"` مع `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
+- واجهة FFI السليمة تجمع: `#[repr(C)]` + `unsafe extern "C"` مع `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + احتواء الذعر بـ `catch_unwind` و`extern "C-unwind"` لردود النداء.
 - أغلق مدد الصلاحية غير المقيّدة بإغلاق الرتبة العليا **`for<'a> FnOnce(&'a [u8]) -> R`**، وغلّف المقابض المعتمة بـ **`#[repr(transparent)]`** حول `NonNull` مع `Drop` وNPO.
 - حرّر كل ذاكرة في الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، وولّد التواقيع آليًا بـ `bindgen`/`cbindgen`.
 

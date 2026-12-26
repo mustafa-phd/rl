@@ -373,6 +373,10 @@ assert_eq!(update_and_read(&mut x, &y), 2);
 assert_eq!(x, 42);
 ```
 
+**شرح خطوةً بخطوة:**
+1. تستقبل `update_and_read` مرجعًا حصريًا `a: &mut u64` ومرجعًا مشتركًا `b: &u64`، فتكتب `42` في `*a` ثم تعيد `*b` مباشرةً.
+2. عند استدعائها على `x` و`y` يضمن مدقّق الاستعارة عدم تداخل المرجعين، فيتحقق `assert_eq!` من عودة `2` وتحديث `x` إلى `42`.
+
 ويولّد لها تمثيل LLVM IR التالي حرفيًا:
 
 ```llvm
@@ -443,6 +447,11 @@ println!("peak_sample={}", cloned.as_ref().peak());
 // peak_sample=47
 ```
 
+**شرح خطوةً بخطوة:**
+1. يجمع `PinnedSensorFrame` العيّنات داخل `samples: UnsafeCell<[i32; 4]>`، ومؤشّرًا داخليًا `peak_ptr: Cell<Option<NonNull<i32>>>`، وعلامة `_pin: PhantomPinned` لإسقاط `Unpin`.
+2. تحسب `new` موضع القمة `peak_idx` وتثبّت الكائن في الكومة عبر `Rc::pin`، ثم تشتق `peak_raw` من `shared.samples.get()` وتخزّنه داخل `shared.peak_ptr`.
+3. تستنسخ `cloned = frame.clone()` عدّاد المراجع دون تحريك الكائن المثبّت، وتقرأ `peak(self: Pin<&Self>)` القيمة `47` بأمان عبر `p.as_ptr()`.
+
 ومحاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` تُرفض وقت الترجمة (`E0599`) لأن `Rc<T>` لا يطبّق `DerefMut`:
 
 ```rust
@@ -500,8 +509,8 @@ impl IntrusiveNode {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يغلّف الحقل `value: UnsafePinned<u64>` القيمة لإسقاط `Unpin` وتعطيل سمة `noalias` عن `&mut` و`Pin<&mut Self>` صراحةً دون الاعتماد على الحلّ المؤقت.
-2. تستخرج `self.get_unchecked_mut()` المرجع الداخلي دون نقل `Self`، ثم تعيد `this.value.get_mut_unchecked()` مؤشّرًا خامًا `*mut u64` قابلًا للترادف الآمن في القوائم المتداخلة.
+1. يغلّف الهيكل `IntrusiveNode` حقله `value: UnsafePinned<u64>` لإسقاط `Unpin` وتعطيل سمة `noalias` عن `&mut` و`Pin<&mut Self>` صراحةً دون الاعتماد على الحلّ المؤقت.
+2. تستخرج الدالة `get_mut_raw` المرجع الداخلي `this` عبر `self.get_unchecked_mut()` دون نقل `Self`، ثم تعيد `this.value.get_mut_unchecked()` مؤشّرًا خامًا `*mut u64` قابلًا للترادف الآمن في القوائم المتداخلة.
 
 ### 4. التنفيذ الكامل لـ `TaggedRef<'a, T>` (`Strict Provenance` الآمن + `T: Sync`)
 
@@ -554,9 +563,9 @@ println!("send={t1:?}, sync={t2:?}");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `from_ref` أن الوسم يقع ضمن البتّات الصفرية لمحاذاة `T`، ثم تدمجه عبر `NonNull::from(target).map_addr(|a| a | tag)` دون أي `unsafe` وبحفظ `Provenance`.
-2. تمسح `get` بتّات الوسم عبر `map_addr(|a| a & !mask)` وتستعيد `&'a T` المقيّد بعمر `PhantomData<&'a T>`، مع تقييد `Send` و`Sync` بشرط `T: Sync` فقط.
-3. يثبت `thread::scope` سلامة النقل (`move ||`) والمشاركة (`||`) عبر الخيوط فيطبع `send=(5, 42), sync=(5, 42)`.
+1. يغلّف `TaggedPtr<T>` المؤشّر `NonNull<T>`، ويربط `TaggedRef<'a, T>` بين `inner` و`_marker: PhantomData<&'a T>`، وتفحص `from_ref` سعة الوسم ثم تدمجه عبر `NonNull::from(target).map_addr(|a| a | tag)` دون `unsafe`.
+2. تستخرج `tag` بتّات الوسم بـ `addr()`، بينما تمسحها `get` عبر `map_addr(|a| a & !mask)` لاستعادة `&'a T` مع تقييد `Send` و`Sync` بشرط `T: Sync` فقط.
+3. يبني البرنامج `tagged` فوق `value = 42` ويثبت داخل `thread::scope` سلامة النقل (`t1` عبر `move ||`) والمشاركة (`t2` عبر `||`) فيطبع `send=(5, 42), sync=(5, 42)`.
 
 ---
 

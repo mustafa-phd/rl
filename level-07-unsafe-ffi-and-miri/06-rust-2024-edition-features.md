@@ -154,7 +154,7 @@ let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 
 ### خطأ قريب 2: استدعاء `std::env::set_var` بلا `unsafe` (`E0133`)
 
-على أنظمة **POSIX** (مثل Linux وUnix) يقرأ كل من `getenv` (في C/FFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل؛ لذلك أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn` في Rust 2024:
+على أنظمة واجهة التشغيل القياسية (**POSIX** مثل Linux وUnix) يقرأ كل من `getenv` (في C/FFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل؛ لذلك أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn` في Rust 2024:
 
 ```rust
 // ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn
@@ -287,6 +287,11 @@ let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() }
 println!("port={port}, label={label}, zeroed={zeroed_u32}");
 // port=8080, label=gateway, zeroed=0
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعيد الدالة `abort_protocol(code: i32) -> !` النوع المتباعد `!` لأنها تُطلق `panic!` ولا تعود أبدًا.
+2. يتحوّل `!` تلقائيًا إلى `u16` في ذراع `Err` داخل `parse_port` وإلى `&str` داخل `parse_label` فتُستخرَج القيمتان `port = 8080` و`label = "gateway"`.
+3. نثبّت معامل النوع صراحةً بـ `MaybeUninit::<u32>::zeroed().assume_init()` لإنتاج `zeroed_u32 = 0` دون السماح بارتداد ضمني إلى `!`.
 
 **لماذا يهمّ هذا في `unsafe` داخل Rust 2024؟** في **Rust 2024** ترتدّ التعبيرات المتباعدة غير المقيّدة إلى **`!`** بدل `()`. فإذا استدعيت دالة خطرة معمّمة مثل `std::mem::zeroed()` أو `ptr.read()` في فرع غير مقيّد النوع يرتدّ إلى `!`، فإن تصنيع قيمة من `!` يُعدّ **UB فوريًا** (أو ذعرًا في `zeroed::<!>()`). راجع تحذير `never_type_fallback_flowing_into_unsafe` عند الترقية وثبّت معامل النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
 
