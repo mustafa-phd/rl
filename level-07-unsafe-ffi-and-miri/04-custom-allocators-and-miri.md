@@ -307,6 +307,11 @@ drop(SafeSlot::new(()));
 drop(SafeSlot::new(42u64));
 ```
 
+**شرح خطوةً بخطوة:**
+1. يحرّر `DeallocGuard<T>` الكتلة المخصّصة عبر `dealloc` بالمحاذاة `align_of::<T>().max(64)` فقط عندما يكون `size_of::<T>() > 0`، بينما يضيف `SafeSlot<T>` الحقل `_marker: PhantomData<T>` لإبلاغ `dropck` بملكية `T`.
+2. تعيد `SafeSlot::new` المؤشّر `NonNull::dangling()` للأنواع صفرية الحجم (`ZST`) وإلا تخصّص عبر `alloc` مع `handle_alloc_error` عند الفشل وتكتب القيمة عبر `ptr.as_ptr().write(v)`.
+3. في `SafeSlot::drop` نُنشئ `_guard = DeallocGuard(self.ptr)` قبل `ptr::drop_in_place` لضمان التحرير حتى عند الذعر، ثم نختبر إسقاط `SafeSlot::new(())` و`SafeSlot::new(42u64)`.
+
 وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
 - يُنشأ الحارس `_guard` قبل استدعاء `ptr::drop_in_place` فيُدفَع في مكدّس التفكيك أولًا.
 - إذا اندلع ذعر داخل `PanicOnDrop::drop`، يستمر تفريغ المكدّس فيُنفَّذ `DeallocGuard::drop` ويستدعي `dealloc` بلا تسريب ذاكرة.
@@ -358,8 +363,8 @@ println!("safe_slot_drops={}", drops.get());
 ```
 
 **شرح خطوةً بخطوة:**
-1. نخصّص `PanicOnDrop` على الكومة ثم نُنشئ `_guard = DeallocGuard(ptr)` **قبل** استدعاء `ptr::drop_in_place(ptr.as_ptr())`.
-2. عندما يُطلق `PanicOnDrop::drop` ذعرًا، يستمر تفريغ المكدّس ليُشغّل `DeallocGuard::drop` ويحرّر الكومة بلا تسريب، فيلتقط `catch_unwind` الذعر ويطبع `safe_slot_drops=1`.
+1. يخصّص الإغلاق داخل `catch_unwind` مساحة لـ `PanicOnDrop(&drops)` مع `handle_alloc_error` عند الفشل، ثم يكتب القيمة وينشئ `_guard = DeallocGuard(ptr)` **قبل** استدعاء `ptr::drop_in_place(ptr.as_ptr())`.
+2. عندما يُطلق `PanicOnDrop::drop` ذعرًا بعد زيادة `drops`، يستمر تفريغ المكدّس ليُشغّل `DeallocGuard::drop` ويحرّر الكومة بلا تسريب، فتؤكّد `res.is_err() && drops.get() == 1` احتواء الذعر وتطبع `safe_slot_drops=1`.
 
 ### 3. عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
 
@@ -403,8 +408,8 @@ println!("unwind_drops={}", drops.get());
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُسجّل `StageGuard(&mut first)` القيمة المهيّأة `DropCount(&drops)` قبل تنفيذ المرحلة الثانية `b()` التي تطلق ذعرًا متعمّدًا.
-2. يُنفّذ `StageGuard::drop` تلقائيًا أثناء التفريغ ليُسقط `first` عبر `assume_init_drop()` مرة واحدة فقط (`unwind_drops=1`) دون الوصول إلى `mem::forget(guard)`.
+1. تُهيّئ `init_pair` القيمة `first` عبر `a()` (`DropCount(&drops)`) وتُنشئ الحارس `StageGuard(&mut first)` قبل تنفيذ المرحلة الثانية `b()` التي تطلق ذعرًا متعمّدًا.
+2. يُنفّذ `StageGuard::drop` تلقائيًا أثناء التفريغ ليُسقط `first` عبر `assume_init_drop()` دون الوصول إلى `mem::forget(guard)`، فتؤكّد `failed.is_err() && drops.get() == 1` وتطبع `unwind_drops=1`.
 
 وبعد ضبط حراس التفكيك للتهيئة والتحرير، التزم بأربعة شروط صارمة عند تنفيذ `unsafe impl GlobalAlloc`:
 
