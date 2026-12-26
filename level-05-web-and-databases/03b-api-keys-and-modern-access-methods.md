@@ -196,7 +196,7 @@ let err = bad_verify(0xDEAD_BEEF, true, 0x0000_0000).unwrap_err();
 assert_eq!(err, "invalid key", "State Oracle leaked 'revoked' to unauthenticated attacker!");
 ```
 
-**لماذا يفشل؟** لأن `bad_verify` فحصت `rec.revoked` قبل مطابقة `candidate_digest`، فأعادت `"revoked"` لسرّ مزوّر؛ التحقق **`MAC-First`** يرفض فورًا بـ `"invalid key"` قبل لمس أي حقل حالة.
+**لماذا يفشل؟** لأن `bad_verify` فحصت `revoked` قبل مطابقة `candidate`، فأعادت `"revoked"` لسرّ مزوّر؛ التحقق **`MAC-First`** يرفض فورًا بـ `"invalid key"` قبل لمس أي حقل حالة.
 
 ### خطأ قريب (Near-Miss): محاولة بناء سجل مفتاح مغلَّف من خارج وحدته (`E0451`)
 

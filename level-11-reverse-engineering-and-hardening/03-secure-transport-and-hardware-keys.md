@@ -146,7 +146,7 @@ impl MockVault {
 let vault = MockVault { secret: 0xCAFE_BABE_1337_0001 };
 let key_ref = VaultKeyRef { slot_id: 1, label: "tls-server-ed25519" };
 println!("slot={} sig={:02X?}", key_ref.slot_id, vault.attest(&key_ref, &[0x42; 4]).unwrap());
-// slot=1 sig=[BF, 41, 7B, E5, 9F, 6B, 85, FE]
+// slot=1 sig=[AB, E1, 33, 70, 00, 2C, AF, E9]
 ```
 
 **شرح خطوةً بخطوة:**
