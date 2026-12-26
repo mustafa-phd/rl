@@ -176,25 +176,24 @@ def verify_stack_buf_and_zeroization_guardrails(
                         continue
 
                     ast_zeroize_reported_lines: Set[int] = set()
-                    if crate_dir.name != "stack-buf-primitives":
-                        prod_raw = _mask_cfg_test_using_audit(filtered, filtered)
-                        for finding in audit_ast_checks_via_audit(
-                            prod_raw, ["stack_buf_zeroize"], skip_cfg_test=True
+                    prod_raw = _mask_cfg_test_using_audit(filtered, filtered)
+                    for finding in audit_ast_checks_via_audit(
+                        prod_raw, ["stack_buf_zeroize"], skip_cfg_test=True
+                    ):
+                        item_name = str(finding.get("item_name", ""))
+                        if not any(
+                            kw in item_name.lower()
+                            for kw in ("zeroize", "wipe", "scrub", "zero_out", "burn_secret")
                         ):
-                            item_name = str(finding.get("item_name", ""))
-                            if not any(
-                                kw in item_name.lower()
-                                for kw in ("zeroize", "wipe", "scrub", "zero_out", "burn_secret")
-                            ):
-                                continue
-                            line_no = int(finding.get("line", 0) or 1)
-                            detail = str(finding.get("detail", ""))
-                            if detail:
-                                ast_zeroize_reported_lines.add(line_no)
-                                errors.append(
-                                    f"{rel_posix}:{line_no}: stack-buf-zeroize lint: "
-                                    f"production zeroization function `fn {item_name}`: {detail}"
-                                )
+                            continue
+                        line_no = int(finding.get("line", 0) or 1)
+                        detail = str(finding.get("detail", ""))
+                        if detail:
+                            ast_zeroize_reported_lines.add(line_no)
+                            errors.append(
+                                f"{rel_posix}:{line_no}: stack-buf-zeroize lint: "
+                                f"production zeroization function `fn {item_name}`: {detail}"
+                            )
 
                     if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
                         literal_ranges = _collect_rust_literal_ranges(prod_masked)

@@ -79,13 +79,39 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
         re.compile(r"صندوق\s+رمل"),
         "awkward calque `صندوق رمل`; use `بيئة معزولة` (`Sandbox`)",
     ),
+    (
+        re.compile(r"على\s+السلك"),
+        "awkward calque `على السلك`; use `عبر الشبكة` / `صيغة النقل (Wire Format)`",
+    ),
+    (
+        re.compile(r"سكر\s+نحوي"),
+        "awkward calque `سكر نحوي`; use `اختصار نحوي` (`Syntactic Sugar`)",
+    ),
+    (
+        re.compile(r"مسموم"),
+        "awkward calque `مسموم`; use `في حالة خطأ غير متسقة` / `قفل متضرّر (Poisoned)`",
+    ),
+    (
+        re.compile(r"عناوين\s+سحرية"),
+        "awkward calque `عناوين سحرية`; use `عناوين ثابتة معروفة مسبقًا` / `عناوين مرمّزة مباشرة`",
+    ),
+    (
+        re.compile(r"تسميم\s+BTB"),
+        "awkward calque `تسميم BTB`; use `حقن أهداف خاطئة في مخزن التفرّع (BTB Injection)`",
+    ),
+    (
+        re.compile(r"استبدال\s+نصوص\s+أعمى"),
+        "awkward calque `استبدال نصوص أعمى`; use `استبدال نصي مباشر دون تحليل البنية`",
+    ),
+    (
+        re.compile(r"بالوقت\s+الحقيقي"),
+        "awkward calque `بالوقت الحقيقي`; use `فوريًا` / `لحظيًا` / `في الزمن الحقيقي (Real-Time)`",
+    ),
+    (
+        re.compile(r"بشكل\s+أعمى"),
+        "awkward calque `بشكل أعمى`; use `دون تحقق` / `تلقائيًا دون فحص`",
+    ),
 )
-
-
-_ARABIC_ON_THE_WIRE_RE = re.compile(r"على\s+السلك")
-
-
-_ARABIC_WIRE_GLOSSED_RE = re.compile(r"(?:Wire|صيغة\s+النقل|\|\s*النمط)")
 
 
 def _check_arabic_terminology_text(
@@ -115,13 +141,6 @@ def _check_arabic_terminology_text(
             errors.append(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
             )
-    if _ARABIC_ON_THE_WIRE_RE.search(text) and (
-        in_rust_comment or not _ARABIC_WIRE_GLOSSED_RE.search(text)
-    ):
-        errors.append(
-            f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: unglossed calque "
-            "`على السلك`; use `عبر الشبكة` / `صيغة النقل (Wire Format)`"
-        )
 
 
 def verify_arabic_terminology_hygiene(

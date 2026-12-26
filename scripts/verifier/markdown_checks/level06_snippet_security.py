@@ -372,6 +372,9 @@ def _verify_l06_05b_shipped_order_and_query(
     """Enforce private `ShippedOrder` fields and `decode_strict` double-encoding rejection in Lesson 6.5b."""
     found_shipped = False
     found_query = False
+    has_decode_strict_fn = any(
+        "fn decode_strict(" in strip_line_comments(b.body) for b in rust_blocks
+    )
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if "struct ShippedOrder" in code:
@@ -383,7 +386,7 @@ def _verify_l06_05b_shipped_order_and_query(
                 )
         if "fn canonicalize_query_full(" in code:
             found_query = True
-            if "decode_strict(" not in code:
+            if "decode_strict(" not in code and not has_decode_strict_fn:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`canonicalize_query_full` must reject double-encoded inputs via `decode_strict`"

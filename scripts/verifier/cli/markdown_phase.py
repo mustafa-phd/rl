@@ -28,6 +28,7 @@ from verifier.core import (
 )
 from verifier.markdown_checks import (
     verify_adjacent_fenced_blocks,
+    verify_appendix_snippet_guardrails,
     verify_arabic_terminology_hygiene,
     verify_axum_curl_response_parity,
     verify_bincode_ban_markdown,
@@ -212,6 +213,9 @@ def _run_lesson_or_readme_checks(
             md_file, text, repo_root, errors, enabled=args.check_post_table_duplication
         )
         verify_core_snippet_line_cap(md_file, text, repo_root, errors)
+        verify_appendix_snippet_guardrails(
+            md_file, text, repo_root, errors, max_lines=args.max_rust_block_lines
+        )
         verify_per_section_four_step_flow(md_file, text, repo_root, errors)
         verify_post_code_walkthroughs(md_file, text, repo_root, errors)
         verify_l5_l6_l11_analogy_and_walkthrough_guards(md_file, text, repo_root, errors)

@@ -1,0 +1,261 @@
+"""Unit tests for Wave 8C Seat 3B final verifier ratchet and repo-wide 0-error cleanup."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from verifier.exercise_checks.ex10_nostd_mmio import verify_ex10_nostd_mmio_parity  # noqa: E402
+from verifier.exercise_checks.sloc_and_inline import (  # noqa: E402
+    check_sloc_ceilings_zero_slack,
+    verify_sloc_and_inline_test_guardrails,
+)
+from verifier.exercise_checks.sloc_ceilings import (  # noqa: E402
+    EXAMPLE_TEST_HELPER_FN_CEILINGS,
+    TEST_FN_SLOC_CEILINGS,
+)
+from verifier.markdown_checks.core_snippet_line import (  # noqa: E402
+    verify_appendix_snippet_guardrails,
+)
+from verifier.markdown_checks.let_underscore_drop import (  # noqa: E402
+    verify_arabic_terminology_hygiene,
+)
+from verifier.markdown_checks.level06_snippet_security import (  # noqa: E402
+    verify_level06_snippet_security_guards,
+)
+from verifier.security_checks.from_request_parts import (  # noqa: E402
+    verify_stack_buf_and_zeroization_guardrails,
+)
+from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
+    verify_ffi_foreign_mod_guardrails,
+)
+from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
+
+
+class TestWave8CSeat3BSlocRatchet(unittest.TestCase):
+    """Zero-slack SLOC ratchet and `#[test]` / `exercises/*/tests/**` <= 150L enforcement."""
+
+    def test_sloc_ceilings_have_zero_unnecessary_slack_on_head(self) -> None:
+        self.assertEqual(EXAMPLE_TEST_HELPER_FN_CEILINGS, {})
+        for rel_posix, _fn_name in TEST_FN_SLOC_CEILINGS:
+            self.assertFalse(
+                rel_posix.startswith("exercises/ex-")
+                and "/tests/" in rel_posix
+                and not rel_posix.startswith(("exercises/ex-guard-kit/", "exercises/ex-guard-audit/")),
+                f"student exercise test suite should have 0 ceiling entries: {rel_posix}",
+            )
+        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
+            issues = check_sloc_ceilings_zero_slack(REPO_ROOT)
+        self.assertEqual(issues, [], f"SLOC ceilings have slack/stale entries: {issues}")
+
+    def test_enforces_150_line_budget_on_test_fns_and_exercise_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-99-demo" / "src"
+            tests_dir = root / "exercises" / "ex-99-demo" / "tests"
+            src_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (src_dir / "lib.rs").write_text("pub fn ok() -> u32 { 1 }\n", encoding="utf-8")
+
+            # Positive: <= 150 lines in #[test] and exercises/*/tests/*.rs
+            short_body = "\n".join(f"    let _v{i} = {i};" for i in range(20))
+            (tests_dir / "drills.rs").write_text(
+                f"#[test]\nfn short_test() {{\n{short_body}\n}}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_sloc_and_inline_test_guardrails(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative: > 150 lines in exercises/*/tests/drills.rs #[test] function
+            long_body = "\n".join(f"    let _v{i} = {i};" for i in range(155))
+            (tests_dir / "drills.rs").write_text(
+                f"#[test]\nfn bloated_test() {{\n{long_body}\n}}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_sloc_and_inline_test_guardrails(root, bad_errors)
+            self.assertTrue(
+                any("fn-sloc-budget" in e and "bloated_test" in e for e in bad_errors),
+                bad_errors,
+            )
+
+
+class TestWave8CSeat3BEx10AndZeroize(unittest.TestCase):
+    """External `tests/xdp_tests.rs` parity and `stack-buf-primitives` zeroize enforcement."""
+
+    def test_ex10_recognizes_external_xdp_tests_and_fails_closed_when_missing(self) -> None:
+        real_errors: list[str] = []
+        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
+            verify_ex10_nostd_mmio_parity(REPO_ROOT, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_tests = root / "exercises" / "ex-10-nostd-mmio" / "tests"
+            ex10_src.mkdir(parents=True)
+            ex10_tests.mkdir(parents=True)
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ETH_HLEN: usize = 14;\n"
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
+                "pub const ICMP_MIN_HLEN: usize = 8;\n"
+                "pub const IPV6_FRAG_HLEN: usize = 8;\n",
+                encoding="utf-8",
+            )
+            # Negative: neither src/xdp.rs #[cfg(test)] nor tests/xdp_tests.rs exists
+            missing_errs: list[str] = []
+            verify_ex10_nostd_mmio_parity(root, missing_errs)
+            self.assertTrue(
+                any("xdp.rs" in e and "#[cfg(test)]" in e for e in missing_errs),
+                missing_errs,
+            )
+
+            # Negative: external tests/xdp_tests.rs exists but omits RFC edge-case tests
+            (ex10_tests / "xdp_tests.rs").write_text(
+                "#[test]\nfn minimal_xdp() { assert_eq!(1, 1); }\n",
+                encoding="utf-8",
+            )
+            incomplete_errs: list[str] = []
+            verify_ex10_nostd_mmio_parity(root, incomplete_errs)
+            self.assertTrue(
+                any("ARP_MIN_HLEN - 1" in e for e in incomplete_errs),
+                incomplete_errs,
+            )
+
+    def test_stack_buf_primitives_zeroize_enforced_not_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sb_src = root / "examples" / "stack-buf-primitives" / "src"
+            sb_src.mkdir(parents=True)
+            (sb_src / "lib.rs").write_text(
+                "pub fn wipe_secret_buf(buf: &mut [u8; 32]) {\n"
+                "    for b in buf.iter_mut() { *b = 0; }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errs: list[str] = []
+            verify_stack_buf_and_zeroization_guardrails(root, bad_errs)
+            self.assertTrue(
+                any("stack-buf-zeroize" in e and "wipe_secret_buf" in e for e in bad_errs),
+                bad_errs,
+            )
+
+
+class TestWave8CSeat3BMarkdownAndFfiGuards(unittest.TestCase):
+    """Appendix snippet cap/de-golf, Arabic calque lexicon, L6.5b split, and bare-metal FFI."""
+
+    def test_appendix_snippet_cap_and_degolf_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lvl = root / "level-05-web-and-databases"
+            lvl.mkdir(parents=True)
+            md = lvl / "01-demo.md"
+
+            good_lines = "\n".join(f"let x{i} = {i};" for i in range(20))
+            good_md = (
+                "## ملحق: التحصين الإنتاجي\n\n"
+                f"```rust\n{good_lines}\n```\n\n"
+                "شرح خطوة بخطوة.\n"
+            )
+            ok_errs: list[str] = []
+            verify_appendix_snippet_guardrails(md, good_md, root, ok_errs)
+            self.assertEqual(ok_errs, [])
+
+            over_cap_lines = "\n".join(f"let x{i} = {i};" for i in range(47))
+            bad_cap_md = f"## ملحق: التحصين الإنتاجي\n\n```rust\n{over_cap_lines}\n```\n"
+            cap_errs: list[str] = []
+            verify_appendix_snippet_guardrails(md, bad_cap_md, root, cap_errs)
+            self.assertTrue(any("appendix-snippet-cap" in e for e in cap_errs), cap_errs)
+
+            bad_golf_md = (
+                "## ملحق: التحصين الإنتاجي\n\n"
+                "```rust\nlet a = 1; let b = 2;\n```\n"
+            )
+            golf_errs: list[str] = []
+            verify_appendix_snippet_guardrails(md, bad_golf_md, root, golf_errs)
+            self.assertTrue(any("appendix-degolf" in e for e in golf_errs), golf_errs)
+
+    def test_arabic_calque_lexicon_bans_all_eight_eliminated_calques(self) -> None:
+        banned_terms = [
+            "سكر نحوي",
+            "مسموم",
+            "عناوين سحرية",
+            "تسميم BTB",
+            "استبدال نصوص أعمى",
+            "على السلك",
+            "بالوقت الحقيقي",
+            "بشكل أعمى",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-01-foundations" / "01-demo.md"
+            md.parent.mkdir(parents=True)
+            for term in banned_terms:
+                errs: list[str] = []
+                verify_arabic_terminology_hygiene(md, f"هذا نص يحتوي على {term} هنا.\n", root, errs)
+                self.assertTrue(
+                    any("arabic-terminology lint" in e for e in errs),
+                    f"expected calque {term!r} to be flagged, got {errs}",
+                )
+            clean_errs: list[str] = []
+            verify_arabic_terminology_hygiene(
+                md,
+                "نستخدم اختصارًا نحويًا عبر الشبكة مع فحص صريح فوريًا.\n",
+                root,
+                clean_errs,
+            )
+            self.assertEqual(clean_errs, [])
+
+    def test_level06_05b_split_decode_strict_and_nostd_bare_metal_ffi(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p5b = root / "level-06-web-and-application-security" / "05b-cache-poisoning-and-race-conditions.md"
+            p5b.parent.mkdir(parents=True)
+            split_ok = (
+                "## ملحق\n\n"
+                "```rust\npub struct ShippedOrder(u64);\n```\n\n"
+                "```rust\nfn decode_strict(s: &str) -> Result<String, &'static str> { Ok(s.into()) }\n```\n\n"
+                "```rust\nfn canonicalize_query_full(q: &str) -> Result<String, &'static str> { Ok(q.into()) }\n```\n"
+            )
+            errs_ok: list[str] = []
+            verify_level06_snippet_security_guards(p5b, split_ok, root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+        bare_metal_nostd = (
+            "#![no_std]\n"
+            "unsafe extern \"C\" {\n"
+            "    static mut _sdata: u8;\n"
+            "    static mut _edata: u8;\n"
+            "}\n"
+        )
+        ok_ffi: list[str] = []
+        verify_ffi_foreign_mod_guardrails(
+            bare_metal_nostd,
+            "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md:436",
+            ok_ffi,
+            allow_bare_metal_linker_statics=True,
+        )
+        self.assertEqual(ok_ffi, [])
+
+        bad_ffi: list[str] = []
+        verify_ffi_foreign_mod_guardrails(
+            "unsafe extern \"C\" { static mut global_counter: u32; }\n",
+            "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md:10",
+            bad_ffi,
+            allow_bare_metal_linker_statics=True,
+        )
+        self.assertTrue(any("global_counter" in e for e in bad_ffi), bad_ffi)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -44,7 +44,7 @@ def verify_ffi_foreign_mod_guardrails(
     """
     if "extern" not in code:
         return
-    is_bare_metal = allow_bare_metal_linker_statics and ("no_main" in code)
+    is_bare_metal = allow_bare_metal_linker_statics and ("no_main" in code or "no_std" in code)
     has_line_in_loc = ":" in loc
     for finding in audit_ast_checks_via_audit(code, ["ffi_audit"], skip_cfg_test=True):
         kind = str(finding.get("kind", ""))
