@@ -32,7 +32,7 @@ println!("ok={ok:?}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mu
 
 ## 1. طبقة البروتوكول (`protocol`): فكّ الترميز صفري النسخ بلا `panic!`
 
-**المشكلة:** فهرسة بايتات الشبكة مباشرةً (`raw[..len]`) تحوّل أي حزمة مبتورة من مهاجم إلى `panic!` يُسقط الخدمة (`DoS`)، بينما نسخ كل حمولة إلى `Vec` جديد يهدر الذاكرة والأداء.
+**المشكلة:** فهرسة بايتات الشبكة مباشرةً (`raw[..len]`) تحوّل أي حزمة مبتورة من مهاجم إلى `panic!` يُسقط الخدمة (**حجب الخدمة `DoS`**)، بينما نسخ كل حمولة إلى `Vec` جديد يهدر الذاكرة والأداء.
 
 **التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا. **حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا يحوّل نظام التخرج الإطار إلى `FixedBuf` مملوك عند إرساله عبر المهام.
 
@@ -82,7 +82,7 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 **المشكلة:** استخدام قناة غير محدودة (`unbounded_channel`) يسمح لمنتِج سريع بتكديس ملايين الرسائل عند بطء المستهلك حتى تنفد الذاكرة (`OOM` — *Out of Memory*) وتنهار الخدمة.
 
-**التشبيه:** يشبه الطابور المحدود رفّ تسليم في مطعم يتسع لصينيتين فقط؛ عندما يمتلئ الرف يُعيد الصينية الثالثة للنادل صراحةً (**ضغط عكسي — `Backpressure`**) بدل تكديس الصواني حتى تنهار الطاولة. **حدود التشبيه:** يوضّح `BoundedStack` أدناه الفكرة بترتيب LIFO، بينما يستخدم نظام التخرج (`examples/level-12-verification`) طابورًا حلقيًا بترتيب FIFO.
+**التشبيه:** يشبه الطابور المحدود رفّ تسليم في مطعم يتسع لصينيتين فقط؛ عندما يمتلئ الرف يُعيد الصينية الثالثة للنادل صراحةً (**ضغط عكسي — `Backpressure`**) بدل تكديس الصواني حتى تنهار الطاولة. **حدود التشبيه:** يوضّح `BoundedStack` أدناه الفكرة بترتيب **الداخل أخيرًا يخرج أولًا (`LIFO`)**، بينما يستخدم نظام التخرج (`examples/level-12-verification`) طابورًا حلقيًا بترتيب **الداخل أولًا يخرج أولًا (`FIFO`)**.
 
 نحجز المخزن على المكدس عبر `const N: usize` ونبنيه بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما الإطارات الإنتاجية (`String` أو `FixedBuf`) ليست `Copy`:
 
@@ -171,7 +171,7 @@ assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::St
 - البروتوكول المؤطَّر بحمولة مكدّسة `FixedBuf<MAX_PAYLOAD_LEN>` (من `stack-buf-primitives`) ومجموع `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
 - خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم وصفر تخصيص كومة داخل قفل `submit_raw`: [`src/service.rs`](../examples/level-12-verification/src/service.rs) و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
-- نواة الحساب وضغط RLE وآلة الحالة `VerifiedTx` وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
+- نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
 - محرك الـ Fuzzing الحتمي (باستخدام مولّد `SplitMix64` المشترك من `rl-test-utils`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
 - مواصفات التحقق الاستنتاجي وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
@@ -308,7 +308,7 @@ println!("capstone admission invariants verified");
 | **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير غير عابر لـ `.await` بصفر تخصيص كومة داخل `submit_raw` مع `Notify` وضغط عكسي وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
 | **L7–L8 السلامة والأداء** | `RingQueue<T, N>` (`examples/level-12-verification`) و `encode_into` | تخزين ثابت السعة على المكدس تحت `#![forbid(unsafe_code)]` |
-| **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ AEAD/PQC في الإنتاج |
+| **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ `AEAD` و**التشفير ما بعد الكمّي (`PQC`)** في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي، Oracle للطابور، وبرهان صوري محدود |
 
 ### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
@@ -331,6 +331,10 @@ fn spawn_contract<Frame, ServiceConfig, F, Fut>(
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يقيّد التوقيع `spawn_contract` المعالج `F` بـ `Send + 'static` حتى يمكن نقله بأمان إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر.
+2. يشترط القيد `Fut: Future<Output = ()> + Send` أن يبقى المستقبل الناتج عن المعالج قابلًا للنقل بين خيوط المجدول عبر نقاط `.await`.
+
 - **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير الـ `Mutex` لمنع ضياع الإشعار:
 
 ```rust
@@ -342,6 +346,10 @@ async fn wait_for_space(space_available: &tokio::sync::Notify) {
     notified.await;
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تنشئ `space_available.notified()` مستقبل الانتظار `notified` ثم تثبّته `tokio::pin!(notified)` على المكدس لمنع تحريك عنوانه في الذاكرة.
+2. يسجّل الاستدعاء `notified.as_mut().enable()` المهمة في قائمة الإشعار قبل تحرير القفل، ثم تنتظر `notified.await` استيقاظها دون خطر ضياع الإشعار (`Lost Wakeup`).
 
 - **حزمة برهان Kani لمحلّل البروتوكول (`decode_frame`):** تثبت عدم وقوع `panic!` لأي شريحة مشوّهة حتى 24 بايتًا (بحدّ `#[kani::unwind(26)]` يغطّي 22 بايتًا كحد أقصى في `fletcher16` زائد هامش الخروج):
 

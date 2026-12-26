@@ -147,7 +147,7 @@ fn prove_header_mtu() {
 **شرح خطوةً بخطوة:**
 1. تحصر `impl kani::Arbitrary` ثوابت `PacketHeader` (`version` يساوي 1 أو 2 و `payload_len <= 1400`) في موضع واحد مركزي.
 2. تستدعي أي حزمة برهان لاحقة `let hdr: PacketHeader = kani::any();` فتحصل على ترويسة رمزية صالحة دون تكرار شروط `assume`.
-3. يبرهن `assert!` أن مجموع الحمولة والترويسة (20 بايتًا) لا يتجاوز سقف الـ MTU (`1500`) لأي ترويسة صالحة.
+3. يبرهن `assert!` أن مجموع الحمولة والترويسة (20 بايتًا) لا يتجاوز سقف **وحدة الإرسال القصوى (`MTU`)** (`1500`) لأي ترويسة صالحة.
 
 ---
 
@@ -263,7 +263,7 @@ println!("snap_to_step properties verified");
 
 ### 2. التجريد بـ `#[kani::stub]` مقابل العقود المُبرهَنة `#[kani::stub_verified]`
 
-عندما تستدعي دالتك شفرة ثقيلة على محرك SAT (مثل `SHA-256` أو `getrandom` أو FFI)، استخدم **`#[kani::stub(original, replacement)]`** لاستبدالها بدالة بديلة (**Stub**) تمثّل **تقريبًا فوقيًا (`Over-approximation`)** لسلوك الأصل (مثل إرجاع `kani::any()` لا ثابت `0` حتى لا تخفي أخطاءً حقيقية):
+عندما تستدعي دالتك شفرة ثقيلة على محرك SAT (مثل التجزئة `SHA-256` أو `getrandom` أو **واجهة الدوال الأجنبية `FFI`**)، استخدم **`#[kani::stub(original, replacement)]`** لاستبدالها بدالة بديلة (**Stub**) تمثّل **تقريبًا فوقيًا (`Over-approximation`)** لسلوك الأصل (مثل إرجاع `kani::any()` لا ثابت `0` حتى لا تخفي أخطاءً حقيقية):
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z stubbing`]
@@ -283,6 +283,11 @@ fn prove_nonce_framing() {
     assert_eq!(tag ^ 0x5A5A_5A5A_5A5A_5A5A, nonce);
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تستبدل السمة `#[kani::stub(fetch_entropy_from_os, symbolic_entropy_stub)]` الدالة الأصلية بـ `symbolic_entropy_stub` أثناء التحقق فقط.
+2. تُعيد `symbolic_entropy_stub` القيمة الرمزية `kani::any()` كتقريب فوقي يغطي جميع قيم `u64` بدل قيمة ثابتة قد تُخفي أخطاءً حقيقية.
+3. تبرهن `prove_nonce_framing` أن تطبيق `XOR` مرتين بالقناع `0x5A5A_5A5A_5A5A_5A5A` يعيد `nonce` الأصلي لكل القيم الممكنة.
 
 أما لتقسيم البرهان دون أي افتراضات غير مبرهَنة (**Modular Verification**)، فاستخدم **عقود الدوال (`Function Contracts`)**: تبرهن الدالة الفرعية مرة واحدة بـ `#[kani::proof_for_contract(callee)]` ثم تستبدلها بعقدها في الدالة الكبرى بـ **`#[kani::stub_verified(callee)]`**:
 

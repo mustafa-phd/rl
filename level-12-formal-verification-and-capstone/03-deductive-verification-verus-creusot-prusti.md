@@ -227,7 +227,7 @@ println!("max={m} contract verified");
 ### 1. الموارد الشبحية (`Ghost<T>` مقابل `Tracked<T>`) وبرهان الطابور الحلقي في Verus
 
 كلا النوعين **صفري الحجم ويُمحى قبل كود الآلة**، لكن:
-- **`Ghost<T>`:** يحمل قيمة رياضية (`spec`) قابلة للنسخ بحرية (مثل نموذج FIFO `Seq<u64>`).
+- **`Ghost<T>`:** يحمل قيمة رياضية (`spec`) قابلة للنسخ بحرية (مثل نموذج **الداخل أولًا يخرج أولًا `FIFO`** `Seq<u64>`).
 - **`Tracked<T>`:** يحمل **إذنًا خطيًا (`Linear Ghost Resource`)** يخضع لمدقّق الاستعارة في Rust! يُستخدم لتمثيل أذونات الذاكرة أو أذونات الكتابة الحصرية (مثل `WritePermit` المقترن بمورد فريد `GhostVarAuth::new(())` يمنع التزوير).
 
 في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، يحوّل المعامل **`@`** مخزن `Vec<u64>` إلى تسلسل `Seq<u64>`، وتُخفي دوال **`pub closed spec fn`** الحقول الخاصة خلف التغليف:
@@ -272,6 +272,11 @@ pub mod ring_buffer {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `model: Ghost<Seq<u64>>` وسلطة الإذن الخطّي `auth: Tracked<GhostVarAuth<()>>`.
+2. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + offset) % (self.cap as int)`، وتربط `well_formed` كل عنصر حي في `self.model@[i]` بخانته المقابلة في `self.buf@`.
+3. تخفي دوال `pub closed spec fn` (`view`, `cap_spec`, `id_spec`, `next_seq_spec`, و`WritePermit::id`) الحقول الخاصة خلف التغليف البرهاني.
+
 بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة أعلاه، ننتقل إلى تأسيس هذا الثابت عند البناء.
 
 يخصّص المُنشئ `new(cap)` مخزن المصفوفة بطول `cap` دقيقًا مع إثبات التوقف عبر `decreases cap - i`.
@@ -311,6 +316,11 @@ impl BoundedRingBuffer {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تشترط `BoundedRingBuffer::new(cap)` أن يكون `cap > 0`، وتملأ `buf` بأصفار عبر حلقة `while i < cap` مثبَتة الثابت (`buf@.len() == i as int`) والتوقف (`decreases cap - i`).
+2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا لضمان ربط إذن الكتابة `WritePermit` بهذه النسخة وحدها.
+3. يضمن العقد اللاحق `ensures` تحقق `well_formed()` وفراغ `view()` وتطابق معرّف الإذن `res.1@.id() == res.0.id_spec()`.
+
 عند إدراج عنصر جديد في الطابور الحلقي، يحتاج محرّك Z3 إلى دليل رياضي يثبت أن خانة الذيل لا تصطدم بأي خانة حيّة ما دام `len < cap`.
 
 لأن الحساب المعياري `% cap` غير خطّي على محرّكات SMT، نفكّكه إلى ثلاث حالات منفصلة داخل لمّة البرهان `lemma_tail_distinct_from_live_slots`.
@@ -346,6 +356,11 @@ impl BoundedRingBuffer {
 }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تشترط اللمّة `lemma_tail_distinct_from_live_slots` تحقق `well_formed()` وبقاء متّسع (`len < cap`) وكون `i` فهرسًا حيًا (`0 <= i < len`)، لتثبت أن `slot_index(i) != slot_index(len)`.
+2. تقسّم اللمّة موضعَي `h + i` و `h + l` نسبةً إلى السعة `c` إلى ثلاث حالات صريحة تتعامل مع الالتفاف حول نهاية المصفوفة.
+3. يغلق التلميح `by (nonlinear_arith)` حساب باقي القسمة `% c` في كل حالة بسرعة وحتمية أمام محرّك Z3.
 
 بعد برهان عدم التصادم في اللمّة السابقة، ننتقل إلى الدالة التنفيذية `allocate_seq` التي تخصّص رقم تسلسل رتيبًا (`next_seq`).
 
@@ -447,6 +462,11 @@ impl BoundedCounter {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يُعرّف الهيكل `BoundedCounter` الحقلين الخاصين `used` و `limit` لتمثيل الاستهلاك والسقف.
+2. تكشف الدالتان المنطقيتان `used_spec` و `limit_spec` قيمتَي الحقلين كأعداد صحيحة رياضية (`Int`) عبر المعامل `@` داخل كتلة `pearlite!`.
+3. تثبّت الدالة `invariant` شرط السلامة الأساسي `0 <= self.used_spec() <= self.limit_spec()` لاستخدامه في عقود الدوال التالية.
+
 بعد تعريف الهيكل `BoundedCounter` ودوال المواصفات المغلقة، نطبّق الآن نبوءة Pearlite (`^src` و `^dst`) على دالة التحويل `transfer_usage`.
 
 بفضل منع الترادف بين المرجعين الحصريين `&mut src` و `&mut dst` في Rust، يبرهن Creusot حفظ المجموع الكلي وثبات السقفين دون أي فرضية إضافية:
@@ -478,6 +498,11 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يشترط `#[requires]` تحقق `invariant()` على قيمتَي الدخول `(*src)` و `(*dst)`، وتضمن عقود `#[ensures]` بقاء الثابت وثبات `limit_spec()` على القيمتين النهائيتين `(^src)` و `(^dst)`.
+2. يفحص الشرطان الأولان كفاية رصيد `src.used` والمتاح `dst.limit - dst.used`، فيعيدان `false` دون أي تعديل عند تعذّر التحويل.
+3. عند النجاح، تنقص `src.used` وتزيد `dst.used` بمقدار `amount`، ويبرهن Creusot حفظ المجموع الكلي `(^src).used_spec() + (^dst).used_spec()` بفضل حصرية المرجعين.
+
 أما **Prusti** (فوق **Viper / Silicon**) فيوفّر عقودًا قريبة جدًا من Rust الآمن عبر `#[pure]` و `body_invariant!`:
 
 ```rust
@@ -506,9 +531,9 @@ pub fn double_checked(n: u32) -> u32 {
 
 ### 4. مصفوفة اختيار أداة التحقق وأوامر التشغيل الموحّدة (`verify_formal.sh`)
 
-| المعيار | **Kani** (`BMC`) | **Verus** | **Creusot** | **Prusti** |
+| المعيار | **Kani** (فحص النماذج المحدود `BMC`) | **Verus** | **Creusot** | **Prusti** |
 | --- | --- | --- | --- | --- |
-| **المحرك** | `CBMC` (SAT/SMT) | **Z3** + `Ghost`/`Tracked` | **Why3** + **Prophecy (`^x`)** | **Viper / Silicon** |
+| **المحرك** | محرّك **`CBMC`** (`SAT`/`SMT`) | **Z3** + `Ghost`/`Tracked` | **Why3** + **Prophecy (`^x`)** | **Viper / Silicon** |
 | **نطاق الحلقات** | محدود بـ `unwind(N)` | **غير محدود** (استقراء) | **غير محدود** (استقراء) | **غير محدود** (استقراء) |
 | **الأتمتة** | الأعلى (Harness فقط) | يتطلب `invariant`/`#[trigger]` | عقود Pearlite و `#[invariant]` | عقود قريبة من Rust الآمن |
 | **الأمثل لـ** | محلّلات بروتوكول و CI اليومي | نوى OS، التزامن، أذونات خطّية | خوارزميات `&mut` والسمات | مكتبات Rust آمنة صغيرة |

@@ -96,7 +96,7 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 ## 2. تخزين البصمة التشفيرية (`HMAC-SHA256` + `Pepper`) بدل النص الخام أو `Argon2id`
 
-**المشكلة:** حفظ السرّ خامًا في قاعدة البيانات يكشف كل المفاتيح عند أي تسريب، بينما استخدام `Argon2id` البطيء على كل طلب `API` يفتح ثغرة استنزاف المعالج (`CPU DoS`).
+**المشكلة:** حفظ السرّ خامًا في قاعدة البيانات يكشف كل المفاتيح عند أي تسريب، بينما استخدام `Argon2id` البطيء على كل طلب `API` يفتح ثغرة **حجب الخدمة باستنزاف المعالج (`CPU DoS` — Denial of Service)**.
 
 **التشبيه:** **`Argon2id`** يشبه **قفلًا حديديًا ثقيلًا وبطيئًا عمدًا** لإبطاء تخمين كلمات المرور البشرية الضعيفة، بينما **`HMAC-SHA256`** (*Hash-based Message Authentication Code*) فوق مفتاح عشوائي بإنتروبيا `256-bit` يشبه **فحصًا فوريًا لبطاقة تحمل رمزًا من $2^{256}$ احتمالًا** لا يمكن تخمينه أصلًا؛ ويتوقف التشبيه إذا خفضت طول السرّ إلى أقل من 128 بت أو اشتققت المفتاح من نص بشري.
 
@@ -228,8 +228,8 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 قبل قراءة الجدول، إليك تعريفًا سريعًا بالأساليب الإضافية التي ستظهر فيه:
 - **توقيع الطلبات (`HMAC Request Signing`):** بدل إرسال السرّ نفسه، يوقّع العميل تفاصيل الطلب (المسار والجسم والوقت) بالسرّ المشترك ويرسل التوقيع فقط (كما في `AWS SigV4`).
-- **الربط بالمُرسِل (`DPoP` — `RFC 9449`):** يربط رمز `OAuth` بمفتاح خاص موجود لدى العميل، فلا يعمل الرمز إذا سُرق لجهاز آخر.
-- **`mTLS` / `SPIFFE`:** مصادقة متبادلة بشهادات رقمية (`X.509`) يثبت فيها الخادم والعميل هويتهما على مستوى طبقة النقل `TLS` نفسها.
+- **الربط بالمُرسِل عبر إثبات حيازة المفتاح (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`):** يربط رمز `OAuth` بمفتاح خاص موجود لدى العميل، فلا يعمل الرمز إذا سُرق لجهاز آخر.
+- **أمان طبقة النقل المتبادل (`mTLS`) وإطار هوية أعباء العمل (`SPIFFE`/`SPIRE`):** مصادقة متبادلة بشهادات رقمية قياسية (`X.509`) يثبت فيها الخادم والعميل هويتهما على مستوى طبقة النقل `TLS` نفسها.
 - **مفاتيح المرور (`Passkeys` / `WebAuthn`):** تسجيل دخول بشري بلا كلمات مرور باستخدام مفتاح عتادي مربوط بنطاق الموقع، فيمنع التصيّد (`Phishing`).
 - **تواقيع `Webhooks`:** بصمة `HMAC` يرفقها مزوّد خارجي (مثل Stripe أو GitHub) مع الإشعارات الواردة ليتأكد خادمك أنها أصلية ولم يُعَد إرسالها (`Replay`).
 
@@ -241,8 +241,8 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 | **2. HMAC Request Signing** | توقيع الطلب `(method, path, body_hash, ts, nonce)` | هجين (كاش `nonce` قصير) | **عالية جدًا** (يربط بالحمولة والوقت) | APIs حساسة (AWS SigV4) | `hmac` + `sha2` + `subtle` | نسيان توقيع Query/Body أو غياب نافذة زمنية |
 | **3. `JWT` مقابل `PASETO v4`** | رمز موقَّع/مشفّر يحمل المطالبات (`exp`/`aud`/`jti`) | Stateless (مع `jti` اختياري) | متوسطة (قابل للاستخدام حتى `exp`) | `OIDC` (`JWT`) أو داخلي (`PASETO`) | `jsonwebtoken` / `pasetors` / `token-primitives` | قبول `alg: none` أو خلط `EdDSA → HS256` |
 | **4. `OAuth 2.0`/`OIDC` + `DPoP`** | `Auth Code + PKCE S256` + ربط المفتاح (`RFC 9449`) | هجين (`Refresh` خادمي) | **عالية جدًا مع `DPoP`** | الويب (SPA/SSR) والجوال | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh` في `localStorage` |
-| **5. Mutual TLS (`mTLS`/`SPIFFE`)** | مصادقة متبادلة بشهادات X.509 (`RFC 8705`) | Stateless في النقل | **قصوى** (المفتاح الخاص لا يغادر العميل) | خدمات مصغّرة (`gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير أو فحص SAN |
-| **6. Passkeys / `WebAuthn`** | توقيع تحدّي بمفتاح مربوط بـ `RP ID` (`FIDO2`) | Stateful (`challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** | تسجيل دخول البشر | `webauthn-rs` | إغفال فحص `origin`/`rpId` أو إعادة `challenge` |
+| **5. Mutual TLS (`mTLS`/`SPIFFE`)** | مصادقة متبادلة بشهادات X.509 (`RFC 8705`) | Stateless في النقل | **قصوى** (المفتاح الخاص لا يغادر العميل) | خدمات مصغّرة (`gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير أو فحص الاسم البديل (`SAN`) |
+| **6. Passkeys / `WebAuthn`** | توقيع تحدّي بمفتاح مربوط بمعرّف الطرف المعتمِد (`RP ID` / `FIDO2`) | Stateful (`challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** | تسجيل دخول البشر | `webauthn-rs` | إغفال فحص `origin`/`rpId` أو إعادة `challenge` |
 | **7. Webhook Signatures** | `HMAC-SHA256` مسبوق الطول `(ts, nonce, raw_body)` | Stateless + كاش `nonce` | عالية ضد التزوير و `Replay` | أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` + `hmac` + `subtle` | نسيان ربط `nonce` أو تحليل JSON قبل التحقق |
 
 ---
@@ -289,7 +289,7 @@ println!("{active:?} | {revoked:?}");
 
 اكتب دالة `extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str>` تحقق الشروط التالية:
 
-- **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض أي فراغات في التوكن (المسافات، علامات الجدولة `\t`، والأسطر الجديدة `\n`) أو الحقول الفارغة أو السرّ القصير.
+- **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض أي فراغات في الرمز (المسافات، علامات الجدولة `\t`، والأسطر الجديدة `\n`) أو الحقول الفارغة أو السرّ القصير.
 - **التنقيح الآمن للسجلات:** تعيد نصًا منقّحًا بصيغة `<env_prefix>_<key_id>_***` دون كشف `<secret>` أبدًا.
 - **حدود الملكية (دفاع إعادة تشغيل Webhooks):** لبناء مدقّق Webhooks هجومي كامل (`HMAC-SHA256` المسبوق بالطول، نافذة الطابع الزمني، ومخزن `nonce` المحدود)، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) والتنفيذ الإنتاجي `WebhookVerifier` في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs).
 
@@ -457,7 +457,7 @@ Zero-Downtime Rotation Timeline:
 - **التنفيذ الإنتاجي المرافق:** افحص [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ApiKeyStore` و `ParsedApiKey` و `ApiKeyRecord` و `VerifiedApiKey` و `ApiKeyId` و `OwnerId`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 - **التمرين العملي (التمرين 10):** طبّق [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) وتحقق عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys`.
 - **التكامل مع دروس المصادقة والتشفير:** يُكمِّل هذا الدرس [الدرس 5.3](03-auth-oauth2-oidc-jwt-paseto.md)، وللتفصيل التشفيري الكامل لتأطير `PAE` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
-- **أمن هويات `M2M` والمؤسسات:** لاستغلال هويات `M2M` ومزالق الاسترداد (`SCIM` و `RFC 9207` و `ScopedToken`) راجع [الدرس 6.1ج](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md) بجانب [الدرس 6.1ب](../level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md) (`WebAuthn`/`MFA`).
+- **أمن هويات `M2M` والمؤسسات:** لاستغلال هويات `M2M` ومزالق الاسترداد (**بروتوكول إدارة الهويات عبر النطاقات `SCIM`** و `RFC 9207` و `ScopedToken`) راجع [الدرس 6.1ج](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md) بجانب [الدرس 6.1ب](../level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md) (`WebAuthn` و**المصادقة متعددة العوامل `MFA`**).
 
 ---
 
