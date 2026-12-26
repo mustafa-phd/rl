@@ -136,12 +136,12 @@ pub(super) fn eval_match_taint(
     let mut live_results: Vec<Option<TaintKind>> = Vec::new();
 
     for arm in &em.arms {
-        let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr, &cfg.const_bools);
+        let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr, cfg.const_bools);
         if pat_match == Some(false) {
             continue;
         }
         if let Some((_, guard)) = &arm.guard
-            && expr_const_bool_in(guard, &cfg.const_bools) == Some(false)
+            && expr_const_bool_in(guard, cfg.const_bools) == Some(false)
         {
             continue;
         }
@@ -224,7 +224,7 @@ fn collect_expr_loop_breaks(
                 out,
             );
         }
-        Expr::If(eif) => match expr_const_bool_in(&eif.cond, &cfg.const_bools) {
+        Expr::If(eif) => match expr_const_bool_in(&eif.cond, cfg.const_bools) {
             Some(true) => collect_block_loop_breaks(
                 &eif.then_branch,
                 loop_label,
@@ -265,13 +265,12 @@ fn collect_expr_loop_breaks(
         Expr::Match(em) => {
             let scrutinee_kind = find_expr_referenced_taint_in(&em.expr, locals, cfg);
             for arm in &em.arms {
-                let pat_match =
-                    pat_static_match_for_scrutinee(&arm.pat, &em.expr, &cfg.const_bools);
+                let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr, cfg.const_bools);
                 if pat_match == Some(false) {
                     continue;
                 }
                 if let Some((_, guard)) = &arm.guard
-                    && expr_const_bool_in(guard, &cfg.const_bools) == Some(false)
+                    && expr_const_bool_in(guard, cfg.const_bools) == Some(false)
                 {
                     continue;
                 }
@@ -298,7 +297,7 @@ fn collect_expr_loop_breaks(
                 out,
             );
         }
-        Expr::While(ew) if expr_const_bool_in(&ew.cond, &cfg.const_bools) != Some(false) => {
+        Expr::While(ew) if expr_const_bool_in(&ew.cond, cfg.const_bools) != Some(false) => {
             collect_block_loop_breaks(
                 &ew.body,
                 loop_label,

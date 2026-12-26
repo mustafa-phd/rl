@@ -181,75 +181,48 @@ impl TypeAliasScope {
     }
 }
 
+struct IssuerAliasCtx<'a> {
+    scope_id: usize,
+    use_aliases: &'a HashMap<String, Vec<String>>,
+    type_aliases: &'a TypeAliasScope,
+    crate_aliases: Option<&'a CrateStringAliasContext>,
+}
+
 fn lookup_type_alias<'a>(
     name: &str,
     is_single_segment: bool,
-    scope_id: usize,
-    type_aliases: &'a TypeAliasScope,
-    crate_aliases: Option<&'a CrateStringAliasContext>,
+    ctx: &IssuerAliasCtx<'a>,
 ) -> Option<(&'a str, &'a Type)> {
-    if is_single_segment && let Some(hit) = type_aliases.get(scope_id, name) {
+    if is_single_segment && let Some(hit) = ctx.type_aliases.get(ctx.scope_id, name) {
         return Some(hit);
     }
-    crate_aliases.and_then(|ctx| ctx.get(name))
+    ctx.crate_aliases.and_then(|c| c.get(name))
 }
 
 fn unwrap_result_ok_type<'a>(
     ty: &'a Type,
-    scope_id: usize,
-    aliases: &HashMap<String, Vec<String>>,
-    type_aliases: &'a TypeAliasScope,
-    crate_aliases: Option<&'a CrateStringAliasContext>,
+    ctx: &IssuerAliasCtx<'a>,
     visiting: &mut HashSet<&'a str>,
 ) -> &'a Type {
     match ty {
-        Type::Group(g) => unwrap_result_ok_type(
-            &g.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Paren(p) => unwrap_result_ok_type(
-            &p.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
+        Type::Group(g) => unwrap_result_ok_type(&g.elem, ctx, visiting),
+        Type::Paren(p) => unwrap_result_ok_type(&p.elem, ctx, visiting),
         Type::Path(tp) => {
             if let Some(last) = tp.path.segments.last() {
                 let name = last.ident.to_string();
                 let is_single = tp.path.segments.len() == 1;
-                let is_result =
-                    name == "Result" || (is_single && alias_resolves_to(&name, "Result", aliases));
+                let is_result = name == "Result"
+                    || (is_single && alias_resolves_to(&name, "Result", ctx.use_aliases));
                 if is_result
                     && let PathArguments::AngleBracketed(ab) = &last.arguments
                     && let Some(GenericArgument::Type(ok_ty)) = ab.args.first()
                 {
-                    return unwrap_result_ok_type(
-                        ok_ty,
-                        scope_id,
-                        aliases,
-                        type_aliases,
-                        crate_aliases,
-                        visiting,
-                    );
+                    return unwrap_result_ok_type(ok_ty, ctx, visiting);
                 }
-                if let Some((alias_key, target)) =
-                    lookup_type_alias(&name, is_single, scope_id, type_aliases, crate_aliases)
+                if let Some((alias_key, target)) = lookup_type_alias(&name, is_single, ctx)
                     && visiting.insert(alias_key)
                 {
-                    let res = unwrap_result_ok_type(
-                        target,
-                        scope_id,
-                        aliases,
-                        type_aliases,
-                        crate_aliases,
-                        visiting,
-                    );
+                    let res = unwrap_result_ok_type(target, ctx, visiting);
                     visiting.remove(alias_key);
                     return res;
                 }
@@ -262,75 +235,32 @@ fn unwrap_result_ok_type<'a>(
 
 fn type_contains_raw_string<'a>(
     ty: &'a Type,
-    scope_id: usize,
-    aliases: &HashMap<String, Vec<String>>,
-    type_aliases: &'a TypeAliasScope,
-    crate_aliases: Option<&'a CrateStringAliasContext>,
+    ctx: &IssuerAliasCtx<'a>,
     visiting: &mut HashSet<&'a str>,
 ) -> bool {
     match ty {
-        Type::Group(g) => type_contains_raw_string(
-            &g.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Paren(p) => type_contains_raw_string(
-            &p.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Reference(r) => type_contains_raw_string(
-            &r.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Slice(s) => type_contains_raw_string(
-            &s.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Array(a) => type_contains_raw_string(
-            &a.elem,
-            scope_id,
-            aliases,
-            type_aliases,
-            crate_aliases,
-            visiting,
-        ),
-        Type::Tuple(t) => t.elems.iter().any(|e| {
-            type_contains_raw_string(e, scope_id, aliases, type_aliases, crate_aliases, visiting)
-        }),
+        Type::Group(g) => type_contains_raw_string(&g.elem, ctx, visiting),
+        Type::Paren(p) => type_contains_raw_string(&p.elem, ctx, visiting),
+        Type::Reference(r) => type_contains_raw_string(&r.elem, ctx, visiting),
+        Type::Slice(s) => type_contains_raw_string(&s.elem, ctx, visiting),
+        Type::Array(a) => type_contains_raw_string(&a.elem, ctx, visiting),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| type_contains_raw_string(e, ctx, visiting)),
         Type::Path(tp) => {
             if let Some(last) = tp.path.segments.last() {
                 let name = last.ident.to_string();
                 let is_single = tp.path.segments.len() == 1;
-                if name == "String" || (is_single && alias_resolves_to(&name, "String", aliases)) {
+                if name == "String"
+                    || (is_single && alias_resolves_to(&name, "String", ctx.use_aliases))
+                {
                     return true;
                 }
-                if let Some((alias_key, target)) =
-                    lookup_type_alias(&name, is_single, scope_id, type_aliases, crate_aliases)
+                if let Some((alias_key, target)) = lookup_type_alias(&name, is_single, ctx)
                     && visiting.insert(alias_key)
                 {
-                    let hit = type_contains_raw_string(
-                        target,
-                        scope_id,
-                        aliases,
-                        type_aliases,
-                        crate_aliases,
-                        visiting,
-                    );
+                    let hit = type_contains_raw_string(target, ctx, visiting);
                     visiting.remove(alias_key);
                     if hit {
                         return true;
@@ -338,7 +268,11 @@ fn type_contains_raw_string<'a>(
                 }
                 if let PathArguments::AngleBracketed(ab) = &last.arguments {
                     return ab.args.iter().any(|arg| {
-                        matches!(arg, GenericArgument::Type(inner) if type_contains_raw_string(inner, scope_id, aliases, type_aliases, crate_aliases, visiting))
+                        matches!(
+                            arg,
+                            GenericArgument::Type(inner)
+                                if type_contains_raw_string(inner, ctx, visiting)
+                        )
                     });
                 }
             }
@@ -356,13 +290,6 @@ fn compact_type_display(ty: &Type) -> String {
         .replace(" :: ", "::")
         .replace("( ", "(")
         .replace(" )", ")")
-}
-
-struct IssuerAliasCtx<'a> {
-    scope_id: usize,
-    use_aliases: &'a HashMap<String, Vec<String>>,
-    type_aliases: &'a TypeAliasScope,
-    crate_aliases: Option<&'a CrateStringAliasContext>,
 }
 
 fn name_matches_issuer_impl_type(name: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
@@ -396,23 +323,9 @@ fn check_issuer_fn(
         return;
     };
     let mut unwrap_visiting = HashSet::new();
-    let ok_ty = unwrap_result_ok_type(
-        ret_ty,
-        ctx.scope_id,
-        ctx.use_aliases,
-        ctx.type_aliases,
-        ctx.crate_aliases,
-        &mut unwrap_visiting,
-    );
+    let ok_ty = unwrap_result_ok_type(ret_ty, ctx, &mut unwrap_visiting);
     let mut check_visiting = HashSet::new();
-    if type_contains_raw_string(
-        ok_ty,
-        ctx.scope_id,
-        ctx.use_aliases,
-        ctx.type_aliases,
-        ctx.crate_aliases,
-        &mut check_visiting,
-    ) {
+    if type_contains_raw_string(ok_ty, ctx, &mut check_visiting) {
         let qual_name = match enclosing_impl.or(enclosing_trait) {
             Some(ty) => format!("{ty}::{fn_name}"),
             None => fn_name,

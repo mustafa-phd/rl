@@ -252,13 +252,14 @@ pub(super) fn audit_ttl_consumer_hygiene(
             && let Some(tname) = type_root_ident_str(&imp.self_ty)
             && !manual_drop_types.contains(&tname)
         {
+            let detail = format!(
+                "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
+            );
             findings.push(SecurityAuditFinding {
                 line: line_of(imp.impl_token.span),
                 kind: "ttl_empty_zeroize_on_drop_without_drop",
-                item_name: tname.clone(),
-                detail: format!(
-                    "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
-                ),
+                item_name: tname,
+                detail,
                 audit: "ttl_store_hygiene",
             });
         }
