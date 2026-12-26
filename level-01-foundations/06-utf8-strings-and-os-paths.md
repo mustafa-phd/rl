@@ -172,7 +172,7 @@ assert!(safe_path(Path::new("/srv"), Path::new("app.txt")).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُظهر السطر الأول فخ `join`: استُبدل `/srv/static` بـ `/etc/passwd` صامتًا!
+1. يُظهر السطر الأول فخ `join`: استُبدل `/srv` بـ `/etc/passwd` صامتًا!
 2. تفحص `safe_path` كل مقطع: تقبل `Normal` وتتجاهل `.` (`CurDir`) وترفض `RootDir` و`Prefix` و`ParentDir` (`..`).
 
 **كود قصير (دمج الفحص مع قراءة الملف عبر `Result` و`?`):**
