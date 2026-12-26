@@ -7,8 +7,29 @@ fn mutate_bytes(base: &[u8], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     buf
 }
 
-#[test]
-fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
+#[allow(clippy::too_many_arguments)]
+fn write_le_phdr(
+    buf: &mut [u8],
+    idx: usize,
+    p_type: u32,
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+) {
+    let base = 64 + idx * 56;
+    buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+    buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+    buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+    buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+    buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+    buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+    buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+}
+
+fn build_multi_phdr_elf() -> Vec<u8> {
     let mut elf = vec![0u8; 4096];
     elf[0..4].copy_from_slice(b"\x7fELF");
     elf[4] = 2;
@@ -22,27 +43,8 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
     elf[54..56].copy_from_slice(&56u16.to_le_bytes());
     elf[56..58].copy_from_slice(&3u16.to_le_bytes());
 
-    let write_phdr = |buf: &mut [u8],
-                      idx: usize,
-                      p_type: u32,
-                      p_flags: u32,
-                      p_offset: u64,
-                      p_vaddr: u64,
-                      p_filesz: u64,
-                      p_memsz: u64,
-                      p_align: u64| {
-        let base = 64 + idx * 56;
-        buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
-        buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
-        buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
-        buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
-        buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
-        buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
-        buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
-    };
-
     // عينة صالحة متعددة الشرائح: PT_LOAD (R+X)، PT_LOAD (R+W)، PT_GNU_STACK (R+W)
-    write_phdr(
+    write_le_phdr(
         &mut elf,
         0,
         binary_vm::PT_LOAD,
@@ -53,7 +55,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         64,
         0x1000,
     );
-    write_phdr(
+    write_le_phdr(
         &mut elf,
         1,
         binary_vm::PT_LOAD,
@@ -64,7 +66,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         128,
         0x1000,
     );
-    write_phdr(
+    write_le_phdr(
         &mut elf,
         2,
         binary_vm::PT_GNU_STACK,
@@ -75,6 +77,12 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         0,
         0,
     );
+    elf
+}
+
+#[test]
+fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
+    let elf = build_multi_phdr_elf();
     let hdr = binary_vm::parse_elf64_header(&elf).unwrap();
     assert_eq!(
         binary_vm::parse_elf64_program_headers(&elf, &hdr)
@@ -86,7 +94,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
 
     // عينة PT_GNU_STACK قابلة للتنفيذ فقط (PF_X) تُرفض بلا panic
     fuzz_parse_binary(&mutate_bytes(&elf, |buf| {
-        write_phdr(
+        write_le_phdr(
             buf,
             2,
             binary_vm::PT_GNU_STACK,
@@ -101,7 +109,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
 
     // عينة شرائح PT_LOAD متداخلة بالبايت تُرفض بلا panic
     fuzz_parse_binary(&mutate_bytes(&elf, |buf| {
-        write_phdr(
+        write_le_phdr(
             buf,
             1,
             binary_vm::PT_LOAD,
@@ -118,7 +126,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
     let mut two_mib_elf = vec![0u8; 0x3000];
     two_mib_elf[..64].copy_from_slice(&elf[..64]);
     two_mib_elf[56..58].copy_from_slice(&2u16.to_le_bytes());
-    write_phdr(
+    write_le_phdr(
         &mut two_mib_elf,
         0,
         binary_vm::PT_LOAD,
@@ -129,7 +137,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         0x1000,
         0x20_0000,
     );
-    write_phdr(
+    write_le_phdr(
         &mut two_mib_elf,
         1,
         binary_vm::PT_LOAD,
@@ -151,7 +159,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
 
     // عينة شريحتين PT_LOAD منفصلتين بالبايت لكن على نفس صفحة 4 KiB (R+X و R+W) تُرفض بلا panic
     let mut same_page_wx = elf;
-    write_phdr(
+    write_le_phdr(
         &mut same_page_wx,
         1,
         binary_vm::PT_LOAD,

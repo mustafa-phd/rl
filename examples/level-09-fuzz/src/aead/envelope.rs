@@ -1,0 +1,264 @@
+//! أهداف الاختبار العشوائي للتشفير المغلَّف (`Envelope Encryption`) وطفرات المغلَّف.
+
+use super::scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch, FuzzKms};
+use crate::take_bounded_bytes;
+use arbitrary::{Arbitrary, Unstructured};
+use level_09_crypto_pqc::aead::{self, KekHandle};
+
+/// طفرة مهيكَلة لتمرين التشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// وكسر جدار وسم GCM بطول 128 بت لاختبار الالتزام الكامل `key_commitment` (CMT-4 حقيقي
+/// فوق `(DEK, nonce, slot_id, key_version, record_id, wrapped_dek)` عبر `Hmac<Sha256>`)
+/// وربط `wrapped_dek` و`slot_id` و`key_version` و`record_id`.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeMutation {
+    None,
+    FlipCiphertext(u16),
+    FlipTag(u8),
+    FlipNonce(u8),
+    FlipKeyCommitment(u8),
+    FlipWrappedDek(u8),
+    WrongRecordId,
+    WrongSlotId,
+    WrongKeyVersion,
+    TruncateMaxPlaintext,
+    KmsWrapFailure,
+    KmsUnwrapFailure,
+}
+
+fn apply_envelope_mutation_and_assert(
+    kms: &FuzzKms,
+    kek: &aead::KekHandle,
+    record_id: &[u8],
+    plaintext: &[u8],
+    env: aead::SealedEnvelope,
+    mutation: EnvelopeMutation,
+    alt_record_id: &mut Vec<u8>,
+) {
+    let assert_auth_failed = |mutated: &aead::SealedEnvelope, rec_id: &[u8]| {
+        assert_eq!(
+            aead::open_record(kms, kek, rec_id, mutated, plaintext.len()).unwrap_err(),
+            aead::EnvelopeError::AuthenticationFailed
+        );
+    };
+    match mutation {
+        EnvelopeMutation::None | EnvelopeMutation::KmsWrapFailure => {}
+        EnvelopeMutation::FlipCiphertext(idx) => {
+            let mut mutated = env;
+            let pos = if plaintext.is_empty() {
+                0
+            } else {
+                usize::from(idx) % plaintext.len()
+            };
+            mutated.ciphertext[pos] ^= 0x01;
+            assert_auth_failed(&mutated, record_id);
+        }
+        EnvelopeMutation::FlipTag(idx) => {
+            let mut mutated = env;
+            mutated.ciphertext[plaintext.len() + (usize::from(idx) % 16)] ^= 0x80;
+            assert_auth_failed(&mutated, record_id);
+        }
+        EnvelopeMutation::FlipNonce(idx) => {
+            let mut mutated = env;
+            mutated.nonce[usize::from(idx) % 12] ^= 0x01;
+            assert_auth_failed(&mutated, record_id);
+        }
+        EnvelopeMutation::FlipKeyCommitment(idx) => {
+            let mut mutated = env;
+            mutated.key_commitment[usize::from(idx) % 32] ^= 0x01;
+            assert_auth_failed(&mutated, record_id);
+        }
+        EnvelopeMutation::FlipWrappedDek(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % mutated.wrapped_dek.len();
+            mutated.wrapped_dek[pos] ^= 0x01;
+            assert!(matches!(
+                aead::open_record(kms, kek, record_id, &mutated, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_) | aead::EnvelopeError::AuthenticationFailed)
+            ));
+        }
+        EnvelopeMutation::WrongRecordId => {
+            alt_record_id.clear();
+            alt_record_id.extend_from_slice(record_id);
+            alt_record_id.push(0xFF);
+            assert_auth_failed(&env, alt_record_id);
+        }
+        EnvelopeMutation::WrongSlotId => {
+            let kek = KekHandle::new(env.slot_id.wrapping_add(1).max(1), env.key_version).unwrap();
+            assert_eq!(
+                aead::open_record(kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::SlotIdMismatch {
+                    kek_slot: kek.slot_id(),
+                    envelope_slot: env.slot_id,
+                }
+            );
+        }
+        EnvelopeMutation::WrongKeyVersion => {
+            let kek = KekHandle::new(env.slot_id, env.key_version.wrapping_add(1).max(1)).unwrap();
+            assert_eq!(
+                aead::open_record(kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::KeyVersionMismatch {
+                    kek_version: kek.key_version(),
+                    envelope_version: env.key_version,
+                }
+            );
+        }
+        EnvelopeMutation::TruncateMaxPlaintext => {
+            if let Some(smaller) = plaintext.len().checked_sub(1) {
+                assert_eq!(
+                    aead::open_record(kms, kek, record_id, &env, smaller).unwrap_err(),
+                    aead::EnvelopeError::CiphertextTooLarge {
+                        ciphertext_len: env.ciphertext.len(),
+                        max_ciphertext_len: smaller.saturating_add(16),
+                    }
+                );
+            }
+        }
+        EnvelopeMutation::KmsUnwrapFailure => {
+            let failing_kms = FuzzKms::new(kms.master_secret, false, true);
+            assert!(matches!(
+                aead::open_record(&failing_kms, kek, record_id, &env, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_))
+            ));
+        }
+    }
+}
+
+fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuzzScratch) {
+    // تمرير مظروف SealedEnvelope خام غير موثوق مبني مباشرةً من Unstructured للتحقق من
+    // رفض الأطوال والبيانات الوصفية التالفة مغلقًا على الفشل دون أي panic!
+    let mut u_raw = Unstructured::new(data);
+    let (
+        Ok([raw_slot, raw_ver, kek_slot, kek_ver]),
+        Ok(raw_nonce),
+        Ok(raw_commit),
+        Ok(wrapped_mode),
+        Ok(raw_max_pt),
+    ) = (
+        u_raw.arbitrary::<[u32; 4]>(),
+        u_raw.arbitrary::<[u8; 12]>(),
+        u_raw.arbitrary::<[u8; 32]>(),
+        u_raw.arbitrary::<u8>(),
+        u_raw.arbitrary::<u16>(),
+    )
+    else {
+        return;
+    };
+
+    let mut raw_wrapped_dek = std::mem::take(&mut scratch.raw_wrapped_dek);
+    raw_wrapped_dek.clear();
+    match wrapped_mode % 4 {
+        0 => {}
+        1 => raw_wrapped_dek.resize(aead::DEFAULT_MAX_WRAPPED_DEK_LEN + 1, 0xAAu8),
+        _ => raw_wrapped_dek.extend_from_slice(take_bounded_bytes(&mut u_raw, 128).unwrap_or(&[])),
+    }
+    let mut raw_ct = std::mem::take(&mut scratch.raw_ct);
+    raw_ct.clear();
+    raw_ct.extend_from_slice(take_bounded_bytes(&mut u_raw, 256).unwrap_or(&[]));
+    let raw_rec_id = take_bounded_bytes(&mut u_raw, 64).unwrap_or(&[]);
+    let raw_env = aead::SealedEnvelope {
+        slot_id: raw_slot,
+        key_version: raw_ver,
+        nonce: raw_nonce,
+        key_commitment: raw_commit,
+        wrapped_dek: raw_wrapped_dek,
+        ciphertext: raw_ct,
+    };
+    let raw_kek = aead::KekHandle::new(kek_slot.max(1), kek_ver.max(1)).unwrap();
+    let max_pt = usize::from(raw_max_pt);
+    let res = aead::open_record(kms, &raw_kek, raw_rec_id, &raw_env, max_pt);
+    let expected_err = if raw_kek.slot_id() != raw_slot {
+        Some(aead::EnvelopeError::SlotIdMismatch {
+            kek_slot: raw_kek.slot_id(),
+            envelope_slot: raw_slot,
+        })
+    } else if raw_kek.key_version() != raw_ver {
+        Some(aead::EnvelopeError::KeyVersionMismatch {
+            kek_version: raw_kek.key_version(),
+            envelope_version: raw_ver,
+        })
+    } else if raw_env.wrapped_dek.is_empty() {
+        Some(aead::EnvelopeError::EmptyWrappedDek)
+    } else if raw_env.wrapped_dek.len() > aead::DEFAULT_MAX_WRAPPED_DEK_LEN {
+        Some(aead::EnvelopeError::WrappedDekTooLarge {
+            wrapped_dek_len: raw_env.wrapped_dek.len(),
+            max_wrapped_dek_len: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
+        })
+    } else if raw_env.ciphertext.len() < aead::AES_GCM_TAG_LEN {
+        Some(aead::EnvelopeError::CiphertextTooShort {
+            ciphertext_len: raw_env.ciphertext.len(),
+            min_ciphertext_len: aead::AES_GCM_TAG_LEN,
+        })
+    } else if raw_env.ciphertext.len() > max_pt.saturating_add(aead::AES_GCM_TAG_LEN) {
+        Some(aead::EnvelopeError::CiphertextTooLarge {
+            ciphertext_len: raw_env.ciphertext.len(),
+            max_ciphertext_len: max_pt.saturating_add(aead::AES_GCM_TAG_LEN),
+        })
+    } else {
+        None
+    };
+    if let Some(expected) = expected_err {
+        assert_eq!(res.unwrap_err(), expected);
+    }
+    scratch.raw_wrapped_dek = raw_env.wrapped_dek;
+    scratch.raw_ct = raw_env.ciphertext;
+}
+
+/// هدف اختبار عشوائي واعي بالبنية للتشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// يتحقق من دورة الختم والفتح (Wrap-Before-Encrypt) ومن رفض كل طفرات العبث بالمظروف أو `KMS`.
+pub fn fuzz_envelope_encryption(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let (
+        Ok(master_secret),
+        Ok(slot_id),
+        Ok(key_version),
+        Ok(mutation),
+        Ok(record_id),
+        Ok(plaintext),
+    ) = (
+        u.arbitrary::<[u8; 32]>(),
+        u.arbitrary::<u32>(),
+        u.arbitrary::<u32>(),
+        u.arbitrary::<EnvelopeMutation>(),
+        take_bounded_bytes(&mut u, 128),
+        take_bounded_bytes(&mut u, 512),
+    )
+    else {
+        return;
+    };
+
+    let kek = aead::KekHandle::new(slot_id.max(1), key_version.max(1)).unwrap();
+    if mutation == EnvelopeMutation::KmsWrapFailure {
+        let failing_kms = FuzzKms::new(master_secret, true, false);
+        assert!(matches!(
+            aead::seal_record(&failing_kms, &kek, record_id, plaintext),
+            Err(aead::EnvelopeError::KmsFailed(_))
+        ));
+        return;
+    }
+
+    let kms = FuzzKms::new(master_secret, false, false);
+    let env = aead::seal_record(&kms, &kek, record_id, plaintext)
+        .expect("valid seal_record must succeed");
+    assert_eq!(env.slot_id, kek.slot_id());
+    assert_eq!(env.key_version, kek.key_version());
+    assert_eq!(env.ciphertext.len(), plaintext.len() + 16);
+
+    // الفتح السليم يعيد النص الواضح مطابقًا تمامًا
+    let opened = aead::open_record(&kms, &kek, record_id, &env, plaintext.len())
+        .expect("unmutated sealed envelope must open");
+    assert_eq!(opened.as_slice(), plaintext);
+
+    AEAD_FUZZ_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        apply_envelope_mutation_and_assert(
+            &kms,
+            &kek,
+            record_id,
+            plaintext,
+            env,
+            mutation,
+            &mut scratch.alt_record_id,
+        );
+        fuzz_raw_untrusted_envelope(&kms, data, &mut scratch);
+    });
+}
