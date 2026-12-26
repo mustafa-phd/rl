@@ -1,7 +1,7 @@
 //! مثال تشغيل متكامل لمشروع تخرج المستوى 12 (`capstone_system`).
 //!
 //! يوضح التدفق الكامل:
-//! `protocol (Big-Endian) -> FramePool + RingQueue<slot, 4> -> Tokio CapstoneService(FrameLease) -> Graceful Shutdown + Zero-Alloc Fuzz`
+//! `protocol (Big-Endian) -> ServiceQueueState(free_slots + RingQueue<slot, 4>) -> Tokio CapstoneService(FrameLease) -> Graceful Shutdown + Zero-Alloc Fuzz`
 //!
 //! التشغيل:
 //! ```text
