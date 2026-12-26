@@ -15,7 +15,7 @@
 
 *(حدود التشبيه: على عكس مكتب البريد الحقيقي الذي يعالج زبونًا تلو الآخر، يعمل خادم `Axum` بشكل غير متزامن فوق `Tokio` ليخدم آلاف الطلبات المتزامنة معًا دون أن يجمّد أحدها الآخر).*
 
-**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و `Query` ← تبادل `JSON` بـ `serde` ← مشاركة الحالة عبر `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ← دور `hyper` تحت الغطاء ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و `Query` ← تبادل `JSON` بـ `serde` ← مشاركة الحالة عبر `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ← دور `hyper` في الطبقة السفلى ← ملحق التحصين الإنتاجي.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) أساسيات خدمات `HTTP` باستخدام `Axum` و `reqwest` و `hyper` فوق أساسيات `async`/`await` في Rust.
 
@@ -298,27 +298,27 @@ struct ItemReply { id: u64, title: String }
 async fn fetch_item(client: &reqwest::Client) -> Result<ItemReply, reqwest::Error> {
     let resp = client.get("http://127.0.0.1:3000/items/1").send().await?;
     println!("status={}", resp.status());
+    // status=200 OK
     resp.json::<ItemReply>().await
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يبني `build_http_client()` عميلًا واحدًا بمهلة `3` ثوانٍ ويُشارَك عبر `State<Arc<...>>` طوال عمر التطبيق.
-2. تستعير `fetch_item` العميل الجاهز، فترسل طلب `GET` وتستلم رمز الحالة (`200 OK`) في أول `.await`.
-3. تفكّ `.json::<ItemReply>().await` جسم `JSON` مباشرةً إلى هيكل `ItemReply` (مثل `ItemReply { id: 1, title: "Learn Axum" }`).
+2. تستعير `fetch_item` العميل الجاهز، فترسل طلب `GET` وتستلم رمز الحالة وتطبع `status=200 OK` بعد أول `.await`.
+3. تفكّ `.json::<ItemReply>().await` جسم `JSON` وتُرجِع قيمة `ItemReply { id: 1, title: "Learn Axum" }` إلى المستدعي (دون طباعة سطر ثانٍ داخل الدالة).
 
-عند استدعاء `fetch_item(&client).await?` أمام خادم يردّ بـ `{"id":1,"title":"Learn Axum"}`، يطبع المخرج الفعلي:
+عند استدعاء `fetch_item(&client).await?` أمام خادم يردّ بـ `{"id":1,"title":"Learn Axum"}`، تطبع الدالة سطر الحالة فقط وتُعيد الهيكل `ItemReply { id: 1, title: "Learn Axum" }` كقيمة إرجاع:
 
 ```text
 status=200 OK
-fetched: #1 Learn Axum
 ```
 
 **قاعدة ذهبية مع `reqwest`:** لا تضع `reqwest::Client::new()` داخل معالج طلب أو داخل حلقة تكرار؛ أنشئ عميلًا واحدًا بمهلة واضحة وشاركه عبر `State<Arc<...>>` لتستفيد من `Connection Pooling` وتحافظ على سرعة خادمك.
 
 الآن رأينا `Axum` للخوادم و `reqwest` للعملاء، لكن بقي سؤال مهم يربط الصورة كلها: أين يقع **`hyper`** بينهما، ولماذا تفصل منظومة Rust بين هذه الحزم الثلاث بدل جمعها في إطار واحد ضخم؟
 
-## 6. ما الذي يعمل تحت الغطاء؟ النموذج الذهني لـ `hyper`
+## 6. كيف يعمل `hyper` في الطبقة السفلى؟ النموذج الذهني لمكدّس الويب
 
 **المشكلة:** إعادة كتابة محلّل بروتوكول `HTTP/1.1` و `HTTP/2` في كل إطار ويب ومكتبة عميل يضاعف الجهد ويفتح ثغرات أمنية دقيقة في تحليل الإطارات.
 
@@ -533,6 +533,11 @@ async fn serve_gracefully(listener: tokio::net::TcpListener, app: Router) -> std
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تحوّل `map_tower_err` أخطاء `tower` القابلة للفشل (`Overloaded` و`Elapsed`) إلى رموز `HTTP` صريحة (`503` و`408`) حتى يقبل `Router` سلسلة الطبقات (`Error = Infallible`).
+2. تفصل `probes.merge(api)` مسارَي `/healthz` و`/readyz` عن حوض `LoadShedLayer` و`ConcurrencyLimitLayer(256)` و`DefaultBodyLimit(64 KiB)` فتبقى مسابير الصحة مستجيبة تحت الذروة.
+3. تمنح `with_graceful_shutdown` الطلبات النشطة فرصة الإتمام عند وصول إشارة الإيقاف قبل إغلاق الخادم.
+
 ### ج) أنماط `REST` الإنتاجية (`Idempotency-Key` و `ETag` و `Keyset` و `RFC 9457`)
 
 عند تصميم واجهات `REST` حقيقية (خاصة المالية منها)، لا يكفي إرجاع `JSON`؛ بل تحلّ أربعة أنماط معيارية (وفق **RFC 9110** و **RFC 9457**) أعقد مشكلات الشبكات غير الموثوقة:
@@ -574,6 +579,11 @@ let secret = EnvSecret::parse("APP_KEY", Ok("sk_live_injected_token".into())).un
 println!("env_secret_len={}", secret.len());
 // env_secret_len=22
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحوّل `EnvSecret::parse` غياب متغير البيئة إلى `SecretError::Missing` وترفض القيم الفارغة أو المملوءة بالمسافات بـ `SecretError::Empty` وفق مبدأ الفشل المغلق (`Fail-Closed`).
+2. لا يُبنى `EnvSecret` إلا بعد اجتياز التحقق، فيستحيل تشغيل الخادم بقيمة افتراضية مكشوفة (`CWE-798`).
+3. يُثبت الاختبار رفض القيمة الفارغة وقبول المفتاح المحقون بطول `22` بايتًا.
 
 ---
 

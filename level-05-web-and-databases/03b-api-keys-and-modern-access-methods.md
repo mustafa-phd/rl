@@ -364,6 +364,11 @@ println!("PAE constant-time MAC verifier ok");
 // PAE constant-time MAC verifier ok
 ```
 
+**شرح خطوةً بخطوة:**
+1. تكتب `pae_api_key` عدد الحقول (`3`) ثم طول كل حقل بصيغة `u64` صغيرة الطرف (`to_le_bytes`) متبوعًا ببايتاته لمنع تصادم `"k01"+"sec_v1"` مع `"k0"+"1sec_v1"`.
+2. تقارن `verify_pae_mac` جميع البايتات عبر `XOR` داخل `black_box` دون خروج مبكر لإغلاق قناة التوقيت.
+3. يثبت الاختباران تطابق التغليف لنفس المفتاح واختلافه التام عند إزاحة محرف واحد بين `key_id` و`secret`.
+
 ### 2. تغليف السجلات والأنواع المحقَّقة وتصفير الذاكرة (`ZeroizeOnDrop`)
 
 في التنفيذ الإنتاجي، نغلق باب القيم الفارغة أو المتناقضة عبر بوابة الأنواع:
@@ -424,6 +429,11 @@ assert_eq!(store.len(), 1);
 println!("bounded MiniVault verified");
 // bounded MiniVault verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحمي `MiniVault::issue` المخزن من استنزاف الذاكرة برفض الإدراج الثالث عبر `KeyErr::CapacityExceeded` عند بلوغ السقف `2`.
+2. تحذف `prune_expired(1300)` المفتاح المنتهي `k01` فقط وتبقي المفاتيح غير المنتهية أو الدائمة.
+3. تحوّل `revoke("k02")` حالة المفتاح داخل تعداد `KeyStatus` المغلق فلا يمكن أن يكون نشطًا وملغًى في آنٍ واحد.
 
 ### 4. التدوير بلا توقف (`Zero-Downtime Key Rotation` — `Dual-Active Window`)
 
