@@ -937,7 +937,7 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
 
 /// يتحقق دون تخصيص من صياغة ترويسة `Vary` وفق قواعد RFC 9110 Section 12.5.5:
 /// `Vary = #( "*" / field-name )`
-/// مع رفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة وفق RFC 9110 Section 5.6.2.
+/// مع رفض بايتات التحكم والعناصر الفارغة والمحارف غير الصالحة في أسماء الحقول (`token`) وفق RFC 9110 Section 5.6.2.
 /// يعيد `Ok(true)` إذا تضمّنت الترويسة الرمز الشامل `*`.
 fn validate_vary_syntax(raw: &str) -> Result<bool, CacheError> {
     if raw.bytes().any(is_forbidden_cache_control_ctl) {

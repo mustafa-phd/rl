@@ -1464,6 +1464,15 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         "validate_chunked_body must pre-allocate in <=1 allocation with 0 reallocs: {decoded_delta:?}"
     );
 
+    let multi_chunk_limits = ChunkedDecodeLimits::try_new(64, 8, 16).unwrap();
+    let (decoded_limits, decoded_limits_delta) =
+        measure_allocs(|| validate_chunked_body_with_limits(valid_chunked, multi_chunk_limits));
+    assert_eq!(decoded_limits, Ok(b"hello world".to_vec()));
+    assert!(
+        decoded_limits_delta.allocs <= 1 && decoded_limits_delta.reallocs == 0,
+        "validate_chunked_body_with_limits (valid multi-chunk) must use <=1 allocation with 0 reallocs: {decoded_limits_delta:?}"
+    );
+
     let (empty_res, empty_delta) = measure_allocs(|| validate_chunked_body(b"0\r\n\r\n"));
     assert_eq!(empty_res, Ok(Vec::new()));
     assert_eq!(
@@ -1481,6 +1490,24 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         AllocDelta::ZERO,
         "validate_chunked_body_with_limits rejected on first chunk must perform zero allocations: {rejected_delta:?}"
     );
+
+    let mut valid_first_chunk_malformed_tail = b"1\r\na\r\n".to_vec();
+    valid_first_chunk_malformed_tail.extend_from_slice(&[b'Z'; 4096]);
+    for bad_after_first_chunk in [
+        b"1\r\na\r\nZZZ\r\n".as_slice(),
+        b"1\r\na\r\n0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n".as_slice(),
+        valid_first_chunk_malformed_tail.as_slice(),
+    ] {
+        let (late_err, late_delta) = measure_allocs(|| {
+            validate_chunked_body_with_limits(bad_after_first_chunk, ChunkedDecodeLimits::default())
+        });
+        assert_eq!(late_err, Err(SmugglingError::MalformedChunkedBody));
+        assert_eq!(
+            late_delta,
+            AllocDelta::ZERO,
+            "validate_chunked_body_with_limits rejected after valid first chunk must perform zero allocations: {late_delta:?}"
+        );
+    }
 
     // 4. Constant-bound rejection of 4 MiB CRLF-less bodies with zero allocations.
     let crlf_less_4mib = vec![b'a'; 4 * 1024 * 1024];
@@ -1513,6 +1540,8 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         "GET / HTTP/1.1\nHost: api.example.com\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\nGET /admin HTTP/1.1\r\n\r\n",
         "GET /\0 HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        "GET /admin/\u{00e9} HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        "GET /admin#frag HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
     ] {
         let (h1_err, h1_err_delta) = measure_allocs(|| parse_http1_framing(bad_http1));
         assert_eq!(h1_err, Err(SmugglingError::HttpSmugglingRejected));

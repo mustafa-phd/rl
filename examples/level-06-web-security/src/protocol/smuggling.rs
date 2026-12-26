@@ -31,6 +31,10 @@ pub(super) fn is_valid_http_token_byte(b: u8) -> bool {
     )
 }
 
+const fn is_disallowed_request_target_byte(b: u8) -> bool {
+    b <= 0x20 || b >= 0x7f || b == b'#'
+}
+
 /// يستخرج السطر التالي المنتهي بـ `\r\n` من `raw_head` في مسحة بايتية واحدة، مع رفض فوري
 /// لبايتات NUL (`\0`) و`\n` العاري و`\r` العاري وغياب `\r\n`.
 fn next_crlf_line<'a>(raw_head: &'a str, pos: &mut usize) -> Result<&'a str, SmugglingError> {
@@ -74,7 +78,7 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
         || method.is_empty()
         || !method.bytes().all(is_valid_http_token_byte)
         || target.is_empty()
-        || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || target.bytes().any(is_disallowed_request_target_byte)
         || (version != "HTTP/1.1" && version != "HTTP/1.0")
     {
         return Err(SmugglingError::HttpSmugglingRejected);
@@ -353,18 +357,23 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
 impl std::iter::FusedIterator for ChunkedBodyIter<'_> {}
 
 /// يحلّل جسم `Transfer-Encoding: chunked` بحدود صريحة ([`ChunkedDecodeLimits`]) عبر [`ChunkedBodyIter`]
-/// ويجمّع القطع داخل متجه مسبق التخصيص ضمن السعة المحدودة.
+/// في تمريرة تحقق صفرية التخصيص أولًا، ثم يخصّص متجهًا واحدًا بسعة إجمالية دقيقة للقطع الصالحة فقط.
 pub fn validate_chunked_body_with_limits(
     raw_body: &[u8],
     limits: ChunkedDecodeLimits,
 ) -> Result<Vec<u8>, SmugglingError> {
-    let mut out = Vec::new();
+    let mut total_len = 0usize;
     for chunk in ChunkedBodyIter::new(raw_body, limits) {
-        let chunk_data = chunk?;
-        if out.is_empty() {
-            out.reserve_exact(raw_body.len().min(limits.max_total_bytes));
-        }
-        out.extend_from_slice(chunk_data);
+        total_len += chunk?.len();
+    }
+
+    if total_len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::with_capacity(total_len);
+    for chunk in ChunkedBodyIter::new(raw_body, limits) {
+        out.extend_from_slice(chunk?);
     }
     Ok(out)
 }
@@ -439,7 +448,7 @@ fn process_h2_pseudo_header<'a>(
             // RFC 9112/9113: رفض القيمة الفارغة وأحرف التحكم والمسافات و`#` والبايتات غير ASCII
             if state.path.is_some()
                 || val.is_empty()
-                || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#')
+                || val.bytes().any(is_disallowed_request_target_byte)
             {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
@@ -645,6 +654,20 @@ mod tests {
             "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nGET /admin HTTP/1.1\r\n\r\n",
             "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n\r\n",
             "GET / HTTP/1.1\r\n\r\nHost: example.com\r\n\r\n",
+        ] {
+            assert_eq!(
+                parse_http1_framing(bad),
+                Err(SmugglingError::HttpSmugglingRejected),
+                "expected HttpSmugglingRejected for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_http1_framing_rejects_non_ascii_and_fragment_targets() {
+        for bad in [
+            "GET /admin/\u{00e9} HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "GET /admin#frag HTTP/1.1\r\nHost: example.com\r\n\r\n",
         ] {
             assert_eq!(
                 parse_http1_framing(bad),
