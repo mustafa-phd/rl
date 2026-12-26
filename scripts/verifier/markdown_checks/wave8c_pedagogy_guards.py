@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
-from typing import List, Optional, Sequence, Tuple
+import tomllib
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import (
     CodeBlock,
@@ -56,6 +58,12 @@ _SHARED_PRIMITIVE_COUNT_RE = re.compile(r"(\d+)\s+حزمة\s+بدائيات\s+م
 _EXAMPLE_PRIMITIVE_REF_RE = re.compile(
     r"examples/([a-z0-9-]+-primitives|ttl-store|rl-alloc-counter|rl-test-utils)(?:[/`)\s]|$)"
 )
+
+_LEVEL_PREFIX_RE = re.compile(r"^(level-\d+)-")
+
+_SHARED_PRIMITIVE_SET: frozenset[str] = frozenset(SHARED_PRIMITIVE_CRATES)
+
+_EXCLUDED_TEST_RS_NAMES: frozenset[str] = frozenset({"tests.rs", "unit_tests.rs"})
 
 
 def _count_walkthrough_steps(lines: Sequence[str], marker_line_1based: int) -> int:
@@ -319,4 +327,140 @@ def verify_shared_primitive_crates_parity(
                     errors.append(
                         f"{rel_posix}:{line_no}: shared-primitive-parity lint: referenced "
                         f"shared primitive crate `examples/{ref_crate}` does not exist under `examples/`"
+                    )
+
+    level_prose = _collect_level_lesson_prose(repo_root)
+    _verify_level_cargo_shared_crate_parity(examples_dir, level_prose, errors)
+    verify_workspace_production_module_parity(repo_root, errors, _level_prose=level_prose)
+
+
+def _extract_level_key(dir_name: str) -> Optional[str]:
+    m = _LEVEL_PREFIX_RE.match(dir_name)
+    return m.group(1) if m else None
+
+
+def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:
+    """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`."""
+    level_prose: Dict[str, Tuple[str, str]] = {}
+    for level_dir in sorted(repo_root.glob("level-*")):
+        if not level_dir.is_dir():
+            continue
+        lvl_key = _extract_level_key(level_dir.name)
+        if not lvl_key:
+            continue
+        chunks: List[str] = []
+        for md_file in sorted(level_dir.glob("*.md")):
+            if (
+                not md_file.is_file()
+                or md_file.name == "README.md"
+                or md_file.name in _SYNTHETIC_FIXTURE_NAMES
+            ):
+                continue
+            raw_text = snapshot_read_text(md_file)
+            chunks.append("\n".join(line for _, line in strip_fenced_blocks_for_links(raw_text)))
+        level_prose[lvl_key] = (level_dir.name, "\n".join(chunks))
+    return level_prose
+
+
+def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
+    """Return shared primitive crates declared in `[dependencies]` or `[dev-dependencies]`."""
+    try:
+        parsed = tomllib.loads(snapshot_read_text(manifest_path))
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    found: Set[str] = set()
+    for section in ("dependencies", "dev-dependencies"):
+        table = parsed.get(section)
+        if not isinstance(table, dict):
+            continue
+        for dep_key, dep_spec in table.items():
+            pkg_name = (
+                dep_spec.get("package", dep_key) if isinstance(dep_spec, dict) else dep_key
+            )
+            if pkg_name in _SHARED_PRIMITIVE_SET:
+                found.add(pkg_name)
+            elif dep_key in _SHARED_PRIMITIVE_SET:
+                found.add(dep_key)
+    return found
+
+
+def _verify_level_cargo_shared_crate_parity(
+    examples_dir: pathlib.Path,
+    level_prose: Dict[str, Tuple[str, str]],
+    errors: List[str],
+) -> None:
+    """Require each level's lessons to reference every shared primitive crate its examples depend on."""
+    required_by_level: Dict[str, Dict[str, List[str]]] = {}
+    for ex_dir in sorted(examples_dir.glob("level-*")):
+        if not ex_dir.is_dir():
+            continue
+        manifest = ex_dir / "Cargo.toml"
+        lvl_key = _extract_level_key(ex_dir.name)
+        if not manifest.is_file() or not lvl_key:
+            continue
+        for shared_crate in sorted(_parse_cargo_shared_deps(manifest)):
+            required_by_level.setdefault(lvl_key, {}).setdefault(shared_crate, []).append(
+                ex_dir.name
+            )
+
+    for lvl_key, crate_map in sorted(required_by_level.items()):
+        lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
+        for shared_crate, ex_crates in sorted(crate_map.items()):
+            if f"examples/{shared_crate}" not in prose:
+                dep_list = ", ".join(ex_crates)
+                errors.append(
+                    f"{lvl_name}/: shared-primitive-parity lint: `{dep_list}` depends on "
+                    f"shared crate `{shared_crate}`, but no lesson in `{lvl_name}/` references "
+                    f"`examples/{shared_crate}`"
+                )
+
+
+def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
+    """Return True for test-only Rust files under `examples/level-*/src/`."""
+    if "tests" in rel_src_parts:
+        return True
+    return (
+        filename in _EXCLUDED_TEST_RS_NAMES
+        or filename.endswith("_tests.rs")
+        or filename.startswith("tests_")
+    )
+
+
+def verify_workspace_production_module_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    _level_prose: Optional[Dict[str, Tuple[str, str]]] = None,
+) -> None:
+    """Require every non-test production `.rs` module under `examples/level-*/src/` to be
+    referenced in at least one lesson of its owning level."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+
+    level_prose = (
+        _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
+    )
+    for ex_dir in sorted(examples_dir.glob("level-*")):
+        if not ex_dir.is_dir():
+            continue
+        src_dir = ex_dir / "src"
+        lvl_key = _extract_level_key(ex_dir.name)
+        if not src_dir.is_dir() or not lvl_key:
+            continue
+        lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
+        for dirpath, dirnames, filenames in os.walk(src_dir):
+            dirnames[:] = sorted(d for d in dirnames if d != "tests")
+            for fname in sorted(filenames):
+                if not fname.endswith(".rs"):
+                    continue
+                rs_path = pathlib.Path(dirpath) / fname
+                rel_src_parts = rs_path.relative_to(src_dir).parts
+                if _is_excluded_test_rs(rel_src_parts, fname):
+                    continue
+                rel_posix = rs_path.relative_to(repo_root).as_posix()
+                if rel_posix not in prose:
+                    errors.append(
+                        f"{rel_posix}: workspace-module-parity lint: non-test production module "
+                        f"`{rel_posix}` is not referenced in any lesson under `{lvl_name}/`"
                     )

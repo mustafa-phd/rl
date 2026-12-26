@@ -677,7 +677,7 @@ let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exa
 **شرح خطوةً بخطوة:**
 1. تُحدّث الحلقة `stream.set_read_timeout(Some(remaining))` في كل دورة قراءة بالوقت المتبقي من المهلة الإجمالية، فلا يتمكّن المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
 2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا عبر `io::Error::from(ErrorKind::UnexpectedEof)` أو `TimedOut` بصفر تخصيصات كومة عند انقطاع الاتصال أو انتهاء المهلة.
-3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي.
+3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي، كما ينفّذ [`examples/level-09-crypto-pqc/src/framing/quic_varint.rs`](../examples/level-09-crypto-pqc/src/framing/quic_varint.rs) (`encode_quic_varint` و`decode_quic_varint` و`EncodedQuicVarint` و`QuicVarintError`) تأطير `QUIC Varint` دون تخصيص كومة.
 
 ---
 

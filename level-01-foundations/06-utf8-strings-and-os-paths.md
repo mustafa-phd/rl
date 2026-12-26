@@ -281,7 +281,9 @@ println!("head='{}' | tail='{}'", pair.0, pair.1);
 
 </details>
 
-> **تطبيق عملي:** جرّب فحص `UTF-8` و`Cow<'a, str>` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs))، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+**تطبيق عملي:**
+- جرّب `UTF-8` و`Cow<'a, str>` في [`examples/level-01-basics/src/bin/lifetimes_and_utf8.rs`](../examples/level-01-basics/src/bin/lifetimes_and_utf8.rs) وفي [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs)).
+- راجع تنقيح السجلات في [`examples/level-01-log-scanner/src/lib.rs`](../examples/level-01-log-scanner/src/lib.rs) (`LogRecord::parse_and_redact` و`RedactedPreview`) وأداة [`main.rs`](../examples/level-01-log-scanner/src/main.rs) مع مختبر [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 ---
 

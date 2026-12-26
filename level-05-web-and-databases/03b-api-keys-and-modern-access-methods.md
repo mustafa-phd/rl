@@ -383,6 +383,9 @@ println!("bounded MiniVault verified");
 2. ترفض `issue` الإصدار الثالث عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded`، ثم تحذف `prune_expired` القيد المنتهي `k01` فقط.
 3. تحوّل `revoke` المفتاح `k02` إلى حالة الإلغاء، وتؤكد `is_revoked` و`len` سلامة المخزن قبل طباعة رسالة التأكيد.
 
+- **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
+- **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
+
 ---
 
 - اعتمد هيكلة مفاتيح API ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وأنواعًا محقَّقة (`EnvPrefix`/`ApiKeyId`/`OwnerId`)، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`.

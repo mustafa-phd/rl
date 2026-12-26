@@ -611,6 +611,8 @@ assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, c
 
 - **تدافع الكاش (`Cache Stampede`) وتخزين `Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`) و`Stale-While-Revalidate`، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
 - **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` أو `Redis SET NX EX`، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
+- **بوابة البروتوكولات وتطبيع المفتاح والمسار:** تجمع [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) دفاعات البروتوكولات، فتفحص [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) رأس الطلب وتجميع المفتاح، وتطبّع [`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs) المسار ضد خداع الكاش.
+- **تطبيع الاستعلام وترويسات الاستجابة:** تطبّع [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) معاملات الاستعلام لمنع إخفاء المعاملات، وتفحص [`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs) (`CacheVisibility` و`validate_cache_response_headers`) ترويسات الاستجابة القابلة للتخزين.
 
 ---
 

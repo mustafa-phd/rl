@@ -1,0 +1,130 @@
+"""Unit tests for dynamic Cargo-graph shared-crate and production-module parity checks."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
+    SHARED_PRIMITIVE_CRATES,
+    verify_shared_primitive_crates_parity,
+    verify_workspace_production_module_parity,
+)
+
+
+def _seed_minimal_workspace(root: pathlib.Path) -> pathlib.Path:
+    """Create a minimal synthetic repo with all 11 shared crates and root README."""
+    ex_dir = root / "examples"
+    ex_dir.mkdir()
+    for crate in SHARED_PRIMITIVE_CRATES:
+        cdir = ex_dir / crate
+        cdir.mkdir()
+        (cdir / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
+    members_toml = ", ".join(f'"{c}"' for c in SHARED_PRIMITIVE_CRATES)
+    (ex_dir / "Cargo.toml").write_text(
+        f"[workspace]\nmembers = [{members_toml}]\n", encoding="utf-8"
+    )
+    readme_lines = [
+        "توفّر مساحة عمل `examples/` **11 حزمة بدائيات مشتركة**:",
+        *[f"- [`{c}`](examples/{c}/)" for c in SHARED_PRIMITIVE_CRATES],
+    ]
+    (root / "README.md").write_text("\n".join(readme_lines) + "\n", encoding="utf-8")
+    return ex_dir
+
+
+class CargoGraphModuleParityTests(unittest.TestCase):
+    def test_unreferenced_shared_crate_dependency_fails_and_referenced_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = _seed_minimal_workspace(root)
+
+            lvl_ex = ex_dir / "level-05-web-db"
+            (lvl_ex / "src").mkdir(parents=True)
+            (lvl_ex / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (lvl_ex / "Cargo.toml").write_text(
+                '[package]\nname = "level-05-web-db"\n'
+                '[dependencies]\nttl-store = { path = "../ttl-store" }\n'
+                '[dev-dependencies]\nrl-alloc-counter = { path = "../rl-alloc-counter" }\n',
+                encoding="utf-8",
+            )
+
+            lvl_dir = root / "level-05-web-and-databases"
+            lvl_dir.mkdir()
+            lesson = lvl_dir / "01-intro.md"
+            lesson.write_text(
+                "# الدرس\nراجع [`lib.rs`](../examples/level-05-web-db/src/lib.rs).\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_shared_primitive_crates_parity(root, errs)
+            self.assertTrue(any("ttl-store" in e for e in errs), errs)
+            self.assertTrue(any("rl-alloc-counter" in e for e in errs), errs)
+
+            lesson.write_text(
+                "# الدرس\n"
+                "راجع [`lib.rs`](../examples/level-05-web-db/src/lib.rs) "
+                "و[`ttl-store`](../examples/ttl-store/src/lib.rs) "
+                "و[`rl-alloc-counter`](../examples/rl-alloc-counter/src/lib.rs).\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_shared_primitive_crates_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_unreferenced_production_module_fails_while_test_files_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = _seed_minimal_workspace(root)
+
+            lvl_ex = ex_dir / "level-02-auth-fsm"
+            src = lvl_ex / "src"
+            (src / "sub").mkdir(parents=True)
+            (src / "tests").mkdir(parents=True)
+            (lvl_ex / "Cargo.toml").write_text(
+                '[package]\nname = "level-02-auth-fsm"\n', encoding="utf-8"
+            )
+            (src / "lib.rs").write_text("pub mod sub;\n", encoding="utf-8")
+            (src / "sub" / "session.rs").write_text("pub struct Session;\n", encoding="utf-8")
+            # Test-only files that must be excluded from mandatory lesson coverage
+            (src / "session_tests.rs").write_text("#[test] fn t1() {}\n", encoding="utf-8")
+            (src / "tests_extra.rs").write_text("#[test] fn t2() {}\n", encoding="utf-8")
+            (src / "tests.rs").write_text("#[test] fn t3() {}\n", encoding="utf-8")
+            (src / "unit_tests.rs").write_text("#[test] fn t4() {}\n", encoding="utf-8")
+            (src / "tests" / "helper.rs").write_text("pub fn helper() {}\n", encoding="utf-8")
+
+            lvl_dir = root / "level-02-domain-and-abstractions"
+            lvl_dir.mkdir()
+            lesson = lvl_dir / "06-typestate.md"
+            lesson.write_text(
+                "# الدرس\nراجع [`lib.rs`](../examples/level-02-auth-fsm/src/lib.rs).\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_workspace_production_module_parity(root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("examples/level-02-auth-fsm/src/sub/session.rs", errs[0])
+
+            lesson.write_text(
+                "# الدرس\nراجع [`lib.rs`](../examples/level-02-auth-fsm/src/lib.rs) "
+                "و[`session.rs`](../examples/level-02-auth-fsm/src/sub/session.rs).\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_workspace_production_module_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_real_repo_passes_with_zero_violations(self) -> None:
+        errs: list[str] = []
+        verify_shared_primitive_crates_parity(REPO_ROOT, errs)
+        self.assertEqual(errs, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -420,6 +420,10 @@ assert_eq!(signed.name(), "edge-gw");
 2. لا تُتاح دالة `name(&self)` إلا على `ReleaseBundle<SignedBundle>`، فيستحيل نشر حزمة لم تجتز بوابة التحقق.
 3. يؤكّد السطر الأخير نجاح الترقية لحزمة `"edge-gw"` الموثَّقة من `"gha-slsa3"`.
 
+- **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
+- **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).
+- **التحقق الكامل وبدائيات التوثيق:** ينفّذ [`provenance/verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs) (`verify_artifact_provenance` و`compute_sha256_hex`) التحقق بالاعتماد على بدائيات التوثيق المشتركة في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs).
+
 ---
 
 - ضمّن شجرة التبعيات في `.dep-v0` بـ **`cargo-auditable`** لفحص ما بعد النشر (`cargo audit bin`)، وأرفق **SBOM** (`CycloneDX`/`VEX` للأمن أو `SPDX` للتراخيص).

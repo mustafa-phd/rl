@@ -678,7 +678,8 @@ assert!(validate_fragment_graph("A", &cyc, 64).is_err());
 1. يدفع `validate_fragment_graph` إطارات `Frame::Enter`/`Exit` على مكدس صريح ليكتشف أي دورة فور تكرار عقدة في `vis` دون فيضان مكدس.
 2. عند الخروج يجمع تكلفة الأبناء المحفوظة في `memo` عبر `saturating_add` ويرفض الرسم البياني فور تجاوز `max_nodes` بزمن `O(V + E)`.
 
-- **سياق الفاعل المختوم (`AuthIssuer::try_new`) والوحدات الإنتاجية:** في [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) يُصدَر `ActorContext` عبر `ttl_store::AuthIssuer::try_new()` وسمة `SessionVerifier` المختومة، بينما يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق الإنتاجي `WebhookVerifier` فوق `MinLenSecret<32>` و`subtle::ConstantTimeEq`.
+- **سياق الفاعل المختوم (`AuthIssuer::try_new`):** تُصدر [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) سياق `ActorContext` عبر `ttl_store::AuthIssuer::try_new()`، وتعيد تصديره [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs).
+- **المدقّق الإنتاجي للخطافات:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier` فوق `MinLenSecret<32>` و`subtle::ConstantTimeEq`.
 
 ---
 

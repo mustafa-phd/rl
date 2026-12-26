@@ -650,7 +650,8 @@ assert!(validate_upload("p.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is
 
 ### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
 
-- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF` وتضمين الملفات المحلي (`LFI`) وتنفيذ الشيفرة عن بُعد (`RCE`)؛ فضّل حزم Rust النقية (`image`, `lopdf`) أو شغّل الأداة في حاوية معزولة بلا شبكة (`network: none`) ومقيّدة بـ `seccomp`/`Landlock`.
+- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF`/`LFI`/`RCE`؛ فضّل Rust النقية أو العزل بـ `seccomp`/`Landlock`.
+- **تجريد بيانات صور JPEG الوصفية:** تفحص وتجرّد [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) (`has_jpeg_exif_metadata` و`strip_jpeg_exif_metadata`) مقاطع البيانات الوصفية من ملفات الصور قبل حفظها.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 
 ```rust

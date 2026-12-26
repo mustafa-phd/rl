@@ -253,6 +253,15 @@ println!("{:?}", pipe::Pipeline::new("edge-api"));
 - **قاعدة "حلّل ولا تتحقق فقط" (`Parse, don't validate`):** أنشئ `ValidPort` مرة واحدة عند مدخل النظام؛ بعدها كل دالة تضمن صحته دون تكرار `if`. وبدمج `PhantomData<fn() -> State>` مع استهلاك `self` يفرض المترجم تسلسل الانتقالات بصفر تكلفة.
 - **متى يتوقف؟** عندما تتحدد الحالة **ديناميكيًا وقت التشغيل** (مثل مصفوفة جلسات مختلطة من حالات مختلفة في `Vec`)؛ عندها غلّف حالات `Typestate` داخل `enum` واحد عند الحدود الديناميكية.
 
+### خريطة وحدات `level-02-auth-fsm` وأدوات التحقق المشتركة
+
+لتطبيق هذه الثوابت في نظام مصادقة ومهام واقعي دون تضخم ملف واحد، تنقسم حزمة `examples/level-02-auth-fsm/` إلى خمس وحدات إنتاجية متكاملة:
+
+- **نموذج النطاق والهويات:** يعرّف [`examples/level-02-auth-fsm/src/domain.rs`](../examples/level-02-auth-fsm/src/domain.rs) معرّفات `Newtype` (`UserId` و`TaskId`) والأنواع الجبرية (`Role` و`TaskStatus`)، بينما يدير [`examples/level-02-auth-fsm/src/auth.rs`](../examples/level-02-auth-fsm/src/auth.rs) سجل الهويات `AuthStore` مع التسجيل (`register`) والتحقق ثابت الزمن (`verify`).
+- **آلة الحالة المختومة (`session.rs`):** يفرض [`examples/level-02-auth-fsm/src/session.rs`](../examples/level-02-auth-fsm/src/session.rs) انتقالات `Session<Unauthenticated>` إلى `Session<Authenticated>` ثم `Session<Revoked>` عبر السمة المختومة `SessionState`.
+- **المهام والتدقيق:** يجمع [`examples/level-02-auth-fsm/src/task.rs`](../examples/level-02-auth-fsm/src/task.rs) بين `Task` و`TaskRepository` و`TaskIndex`، بينما يوثّق [`examples/level-02-auth-fsm/src/audit.rs`](../examples/level-02-auth-fsm/src/audit.rs) الأحداث عبر `AuditEvent` و`AuditSink` و`AuditLog`.
+- **أدوات الاختبار والقياس المشتركة (`[dev-dependencies]`):** تعتمد اختبارات الحزمة على [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) للتحقق السكوني من سمات التزامن والأخطاء (`assert_send_sync` و`assert_copy_error`)، وعلى [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) لإثبات أن انتقالات `Typestate` لا تفرض تخصيصات كومة إضافية.
+
 ## خطأ شائع
 
 > **الخطأ:** استخدام `type UserId = u64;` ظنًا أنه يمنع خلطه مع `OrderId`، أو كتابة `PhantomData<State>` تلقائيًا لكل `Typestate`.

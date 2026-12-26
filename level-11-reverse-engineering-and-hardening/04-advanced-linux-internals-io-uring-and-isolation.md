@@ -394,7 +394,10 @@ println!("pre-allocation syscall bounds verified");
 **شرح خطوةً بخطوة:**
 1. تفحص `collect_bounded_syscalls` الشرط `out.len() >= MAX_ALLOWED_SYSCALLS` قبل استدعاء `name.to_owned()`، فتتوقف عند العنصر الزائد دون تخصيص أي نص إضافي على الكومة.
 2. تتحقّق `is_valid_syscall_name` من الطول ومن النمط `[a-z_][a-z0-9_]*` على شريحة `&[u8]` مباشرةً بصفر تخصيص قبل إدراج أي اسم.
-3. يطبّق `BoundedSyscallSet::visit_seq` المبدأ نفسه تدفّقيًا أثناء فك تسلسل `JSON` عبر `de::IgnoredAny`، وتؤكد اختبارات `rl-alloc-counter` بقاء التخصيصات وإعادات التخصيص ضمن سقف عددي صريح حتى مع مدخلات متضخمة.
+3. يطبّق `BoundedSyscallSet::visit_seq` المبدأ نفسه تدفّقيًا أثناء فك تسلسل `JSON` عبر `de::IgnoredAny` ليتجاهل العناصر الزائدة دون تخصيص.
+
+- **حصص الذاكرة والعمليات في `cgroup.rs`:** يضبط [`examples/level-11-security/src/cgroup.rs`](../examples/level-11-security/src/cgroup.rs) (`CgroupV2` و`CgroupError` و`try_admit`) قبول العمليات بتراجع ذرّي عند تجاوز السقف.
+- **التحقق من التخصيص ومخازن المكدس:** تؤكّد [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync`) مع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) بقاء التخصيصات ضمن سقف صريح.
 
 ---
 

@@ -324,6 +324,17 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 - **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر `UBSan` على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
+### 3. خريطة وحدات حزمة الاختبار العشوائي `level-09-fuzz` وميزانيات التخصيص
+
+لتفادي تكرار التخصيص في ملايين التكرارات وتغطية كل سطح هجوم في المستوى 9، تنظّم [`examples/level-09-fuzz/src/lib.rs`](../examples/level-09-fuzz/src/lib.rs) (`take_bounded_bytes` و`take_bounded_string`) أهداف الفحص العشوائي في أربعة محاور إنتاجية، وتؤكد اختبارات [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) بقاء مخازن المسودة صفرية التخصيص:
+
+- **أهداف التشفير المصادَق (`aead`):** تنسّق [`examples/level-09-fuzz/src/aead.rs`](../examples/level-09-fuzz/src/aead.rs) (`fuzz_aead_open` و`fuzz_nonce_sequence`) طفرات التشفير المغلَّف في [`aead/envelope.rs`](../examples/level-09-fuzz/src/aead/envelope.rs) (`EnvelopeMutation` و`fuzz_envelope_encryption`).
+- **تدوير جلسات AEAD ومخازن المسودة:** يفحص [`aead/rekey_session.rs`](../examples/level-09-fuzz/src/aead/rekey_session.rs) (`AeadMutation` و`fuzz_aead_roundtrip_mutation`) تدوير المفاتيح باستخدام المخازن القابلة لإعادة الاستخدام في [`aead_scratch.rs`](../examples/level-09-fuzz/src/aead_scratch.rs) (`AeadFuzzScratch` و`FuzzKms`).
+- **أهداف التشفير ما بعد الكمّي (`pqc`):** تدير [`examples/level-09-fuzz/src/pqc.rs`](../examples/level-09-fuzz/src/pqc.rs) (`fuzz_pqc_kdf` و`fuzz_ml_kem_768_decapsulate`) فحص `ML-DSA-65` و`HKDF-SHA256` وتأطير HMAC في [`pqc/dsa_and_kdf.rs`](../examples/level-09-fuzz/src/pqc/dsa_and_kdf.rs) (`fuzz_ml_dsa_65` و`fuzz_hkdf_sha256` و`fuzz_hmac_framing`) وثوابت منحنى `NIST P-256` في [`pqc/secp256r1.rs`](../examples/level-09-fuzz/src/pqc/secp256r1.rs).
+- **أهداف أمن الرموز (`tokens`):** تجمع [`examples/level-09-fuzz/src/tokens.rs`](../examples/level-09-fuzz/src/tokens.rs) (`fuzz_tokens`) فحص `JWS`/`PASETO` في [`tokens/jws_paseto.rs`](../examples/level-09-fuzz/src/tokens/jws_paseto.rs) وتوقيع وترميز الترويسات في [`tokens/signing_and_encoding.rs`](../examples/level-09-fuzz/src/tokens/signing_and_encoding.rs).
+- **بدائيات الرموز ومسارات المكدس:** تغطّي [`tokens/primitives_fuzz.rs`](../examples/level-09-fuzz/src/tokens/primitives_fuzz.rs) بدائيات EdDSA، وتؤكّد [`tokens_paseto_into.rs`](../examples/level-09-fuzz/src/tokens_paseto_into.rs) (`fuzz_paseto_into_stack_path`) والمخازن المستعارة في [`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) (`TokenFuzzScratch` و`BorrowedJwtClaims`) مسارات صفرية التخصيص.
+- **أهداف `ELF64` وآلة البايت كود (`binary_vm`):** تربط [`examples/level-09-fuzz/src/binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) بين مولّد صور `ELF64` المهيكَل في [`binary_vm/elf64_builder.rs`](../examples/level-09-fuzz/src/binary_vm/elf64_builder.rs) والاختبار التفاضلي للمحلّل وآلة البايت كود.
+
 ---
 
 - اجمع بين أهداف **`&[u8]`** و **`#[derive(Arbitrary)]`** و **الاختبار التفاضلي** مع `-dict=` و `ASan` و `overflow-checks = true`، ثم قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى اختبار تراجع دائم.

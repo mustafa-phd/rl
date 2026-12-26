@@ -232,10 +232,16 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 ### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore`
 
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
-- **بنية المخزن المرجعي:** قُسّم [`examples/level-04-tokio/src/durable_queue/`](../examples/level-04-tokio/src/durable_queue/mod.rs) إلى `types.rs` و `state.rs` و `wal.rs` و `checkpoint.rs` و `store.rs` و `worker.rs` و [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs)؛ يعتمد تدقيق IEEE CRC32 (`0xEDB8_8320`) وإلحاقًا عبر `spawn_blocking` مع مزامنة الدليل الأب `dir.sync_all()` عند إنشاء `.wal` جديد وحذفه بعد الضغط (بما في ذلك المسارات العارية عبر `.`).
 - **الاسترداد المقيَّد وسقوف الموارد (`Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
 - **استخراج اللقطات بلا نسخ نصّي تحت القفل:** يُخزَّن `last_error` داخل `JobStatus::DeadLetter` كـ `Arc<str>` (مثل `idempotency_key` و `payload`) حتى لا ينسخ استخراج لقطة الضغط تحت قفل `Mutex` أي سلاسل نصية على الكومة.
+
+### ج) خريطة وحدات `durable_queue` وميزانية التخصيص
+
+- **بوابة الحزمة والحالة وسجل `WAL`:** تجمع [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs) وحدات المستوى 4، وتفصل [`durable_queue/mod.rs`](../examples/level-04-tokio/src/durable_queue/mod.rs) آلة الحالة في [`state.rs`](../examples/level-04-tokio/src/durable_queue/state.rs) وسجل الإلحاق في [`wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs).
+- **نقاط التحقّق والاسترداد:** ينفّذ [`checkpoint.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint.rs) الضغط الذرّي، بينما يعيد [`checkpoint/replay.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint/replay.rs) تشغيل `WAL` مع بتر الذيل الممزّق.
+- **الواجهة ومسارات القرص:** توفّر [`store.rs`](../examples/level-04-tokio/src/durable_queue/store.rs) واجهة `DurableJobStore`، وتدير [`store/persistence.rs`](../examples/level-04-tokio/src/durable_queue/store/persistence.rs) عمليات الحفظ والضغط على القرص.
+- **العمّال والاختبارات وميزانية الكومة:** يدير [`worker.rs`](../examples/level-04-tokio/src/durable_queue/worker.rs) `run_bounded_worker_pool` و`full_jitter_backoff`، مع [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs) ومخصّص `CountingAllocator` في [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق أنماط مجمّع العمّال المحدود والعزل غير المحجوب والتسييج في حزمة [`exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 

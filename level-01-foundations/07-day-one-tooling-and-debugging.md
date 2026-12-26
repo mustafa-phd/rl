@@ -191,6 +191,7 @@ fn main() -> ExitCode {
 
 - أضف `debug = "line-tables-only"` تحت `[profile.release]` في `Cargo.toml` للحصول على أرقام الأسطر في Backtraces و`perf` و`lldb` دون إبطاء الأداء.
 - لتجاوز `dbg!`: استخدم **Miri** لكشف السلوك غير المعرّف (`UB`) في `unsafe` (المستوى 7)، وفاحصات الذاكرة والخيوط (**Sanitizers**: `ASan` للذاكرة و`TSan` للسباقات) عند ربط اللغات الأجنبية (**FFI** — *Foreign Function Interface*)، و **`rr`** للتنقيح العكسي، و **`perf`** / **`cargo-show-asm`** لتحليل الأداء والتجميع.
+- للتحقق الحتمي من عدم تسرب تخصيصات خفية على الكومة أثناء اختبارات أمثلة المستوى 1 (`level-01-basics` و`level-01-borrow-lab` و`level-01-log-scanner`)، تعتمد حزم المستوى في `[dev-dependencies]` على الحزمة المشتركة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) التي توفّر مخصّص العدّ `CountingAllocator` ودوال `assert_zero_allocs` و`assert_max_allocs` بقياس معزول لكل خيط.
 
 ---
 
