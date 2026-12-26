@@ -51,6 +51,7 @@ from verifier.markdown_checks import (
     verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
     verify_let_underscore_drop_myth,
+    verify_level07_regression_guards,
     verify_level09_crate_symbol_parity,
     verify_level09_pedagogy_and_parity_guards,
     verify_level09_structure_and_anti_stub_guardrails,
@@ -181,6 +182,7 @@ def _run_lesson_or_readme_checks(
             example_symbols_cache=example_symbol_cache,
             exercise_symbols_cache=exercise_symbol_cache,
         )
+        verify_level07_regression_guards(md_file, text, repo_root, errors)
         verify_level09_crate_symbol_parity(
             md_file, text, repo_root, errors, example_symbols_cache=example_symbol_cache
         )

@@ -2906,6 +2906,7 @@ dependencies = [
 name = "level-07-unsafe-miri"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rl-alloc-counter",
  "rl-test-utils",
  "tracing",

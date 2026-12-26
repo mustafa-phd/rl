@@ -12,10 +12,12 @@ use std::mem;
 use std::ptr;
 
 use level_07_unsafe_miri::{
-    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,
-    OpaqueCContext, OpaqueHandle, PacketStat, ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create,
-    ffi_ctx_destroy, ffi_ctx_destroy_count, ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback,
-    is_valid_ffi_slice_len, with_ffi_bytes,
+    CFrameHeader, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback,
+    FfiSliceError, FfiStatus, OpaqueCContext, OpaqueHandle, PacketStat, RustFrameHeader,
+    c_frame_header_offset_flags, c_frame_header_offset_length, c_frame_header_size,
+    ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count,
+    ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback, frame_header_checksum_via_c,
+    is_valid_ffi_slice_len, sum_bytes_via_c, with_ffi_bytes,
 };
 
 // إعلان دالة من مكتبة C القياسية (libc) بصيغة Rust 2024 الصريحة `unsafe extern "C"`.
@@ -26,6 +28,30 @@ unsafe extern "C" {
 
 extern "C" fn double_val(x: c_int) -> c_int {
     x * 2
+}
+
+fn verify_real_c_bridge(payload: &[u8]) -> (i32, i32) {
+    assert_eq!(mem::size_of::<CFrameHeader>(), c_frame_header_size());
+    assert_eq!(
+        mem::offset_of!(CFrameHeader, length),
+        c_frame_header_offset_length()
+    );
+    assert_eq!(
+        mem::offset_of!(CFrameHeader, flags),
+        c_frame_header_offset_flags()
+    );
+    assert_eq!(mem::size_of::<CFrameHeader>(), 12);
+    assert_eq!(mem::size_of::<RustFrameHeader>(), 8);
+    let hdr = CFrameHeader {
+        tag: 7,
+        length: 1024,
+        flags: 0x0010,
+    };
+    let c_hdr_checksum = frame_header_checksum_via_c(&hdr);
+    assert_eq!(c_hdr_checksum, 7 + 1024 + 16);
+    let c_bytes_sum = sum_bytes_via_c(payload);
+    assert_eq!(c_bytes_sum, 100);
+    (c_hdr_checksum, c_bytes_sum)
 }
 
 fn main() {
@@ -155,6 +181,9 @@ fn main() {
     assert_eq!(cb_some, 42);
     assert_eq!(cb_none, FFI_ERR_NULL);
 
+    // 10) ربط ملف C حقيقي (`csrc/ffi_demo.c` عبر `build.rs`) ومقارنة `#[repr(C)]` مع `#[repr(Rust)]`
+    let (c_hdr_checksum, c_bytes_sum) = verify_real_c_bridge(&payload);
+
     let (valid_len, valid_sum) = valid_summary.expect("شريحة صالحة");
     println!(
         "=== التحقق من حدود C FFI ===\n\
@@ -163,9 +192,12 @@ fn main() {
          ffi_bool_from_u8: 0=>{bool_zero}, 1=>{bool_one}, 42=>{bool_nonzero}\n\
          with_ffi_bytes: (null,0)=>{empty_len:?}, (null,4)=>{null_slice_err:?}, valid_len={valid_len}, valid_sum={valid_sum}\n\
          OpaqueHandle (RAII+NPO): null.is_none()={}, valid_non_null={valid_non_null}, destroys={}\n\
-         ffi_invoke_callback: Some(21)={cb_some}, None(21)={cb_none}",
+         ffi_invoke_callback: Some(21)={cb_some}, None(21)={cb_none}\n\
+         real C (csrc/ffi_demo.c): sizeof(CFrameHeader)={} vs RustFrameHeader={}, checksum={c_hdr_checksum}, sum_bytes={c_bytes_sum}",
         stat.len,
         null_handle.is_none(),
         ffi_ctx_destroy_count() - drops_before,
+        c_frame_header_size(),
+        mem::size_of::<RustFrameHeader>(),
     );
 }

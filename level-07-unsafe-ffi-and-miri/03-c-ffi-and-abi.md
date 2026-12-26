@@ -2,7 +2,7 @@
 
 للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** لأن تفريغ الذعر عبر `extern "C"` يجهض العملية (وتفريغ C الأجنبي يسبّب **سلوكًا غير معرّفًا (`UB`)**).
 
-**خريطة الدرس:** برنامج عملي قصير يمرّر هيكل `#[repr(C)]` ونص `CStr` ← الفروق الثنائية بين Rust وC ← `#[repr(C)]` و`CString`/`CStr` ← `unsafe extern "C"` و`catch_unwind` ← مثال عملي جامع مع `libc::abs` ← ملحق التحصين (`#[repr(transparent)]` و`for<'a>` و`bindgen`/`cbindgen` والأفخاخ الخمسة).
+**خريطة الدرس:** برنامج عملي قصير يمرّر هيكل `#[repr(C)]` ونص `CStr` ← الفروق الثنائية بين Rust وC ← ترجمة وربط ملف C حقيقي عبر `build.rs` ومقارنة `#[repr(C)]` ← `CString`/`CStr` و`unsafe extern "C"` ← مثال عملي مع فحص `null` و`catch_unwind` ← ملحق التحصين (`#[repr(transparent)]` و`for<'a>` و`bindgen`/`cbindgen` والأفخاخ الخمسة).
 
 ## برنامجك الأول: هيكل `#[repr(C)]` ورحلة ذهاب وإياب مع `CStr`
 
@@ -44,7 +44,70 @@ println!("status={}, text={text}", meta.status);
 
 ---
 
-## 2. توحيد التخطيط بـ `#[repr(C)]` وبناء نصوص C عبر `CString`
+## 2. ترجمة وربط ملف C حقيقي عبر `build.rs` ومقارنة تخطيط `#[repr(C)]`
+
+**المشكلة:** كيف يترجم Cargo ملف `.c` حقيقيًا ويربطه ببرنامج Rust، وكيف نتحقّق عمليًا أن تخطيط `#[repr(C)]` يطابق `sizeof` و`offsetof` في مترجم C بينما يختلف تخطيط Rust الافتراضي؟
+
+**التشبيه:** ملف **`build.rs`** يعمل كـ **ورشة تجهيز قبل التجميع**: يستدعي مترجم C (`gcc`/`clang`) عبر حزمة `cc` لبناء مكتبة ساكنة (`libffi_demo.a`) ويخبر الرابط بربطها تلقائيًا؛ ويتوقف التشبيه هنا لأن أي اختلاف في ترتيب الحقول أو حشو المحاذاة بين `.h` وRust يسبّب قراءة بايتات خاطئة (**UB فوري**) دون أي تحذير من الرابط.
+
+في [`csrc/ffi_demo.c`](../examples/level-07-unsafe-miri/csrc/ffi_demo.c) نعرّف هيكل C حقيقيًا ودوال تعيد الحجم والإزاحات وتقرأ الحقول الممرَّرة من Rust:
+
+```c
+#include "ffi_demo.h"
+
+size_t c_frame_header_size(void) { return sizeof(CFrameHeader); }
+size_t c_frame_header_offset_length(void) { return offsetof(CFrameHeader, length); }
+size_t c_frame_header_offset_flags(void) { return offsetof(CFrameHeader, flags); }
+
+int32_t c_frame_header_checksum(const CFrameHeader *hdr) {
+    if (hdr == NULL) return -1;
+    uint32_t acc = (uint32_t)hdr->tag + hdr->length + (uint32_t)hdr->flags;
+    return (int32_t)(acc & 0x7FFFFFFFu);
+}
+```
+
+ثم نترجمه ونربطه تلقائيًا داخل [`build.rs`](../examples/level-07-unsafe-miri/build.rs) عبر حزمة البناء (cc):
+
+```rust,ignore
+// [أداة: ملف build.rs في examples/level-07-unsafe-miri/build.rs — يُنفّذه Cargo تلقائيًا]
+fn main() {
+    println!("cargo::rerun-if-changed=csrc/ffi_demo.c");
+    println!("cargo::rerun-if-changed=csrc/ffi_demo.h");
+    cc::Build::new()
+        .file("csrc/ffi_demo.c")
+        .include("csrc")
+        .warnings(true)
+        .compile("ffi_demo");
+}
+```
+
+**لماذا `#[repr(C)]` إلزامي هنا؟** قارن حجم وإزاحات نفس الحقول الثلاثة (`u8`، `u32`، `u16`) بين `#[repr(C)]` وتخطيط Rust الافتراضي (`#[repr(Rust)]`):
+
+```rust
+use std::mem::{offset_of, size_of};
+
+#[repr(C)]
+struct CFrameHeader { tag: u8, length: u32, flags: u16 }
+struct RustFrameHeader { _tag: u8, _length: u32, _flags: u16 }
+
+let hdr = CFrameHeader { tag: 7, length: 1024, flags: 16 };
+println!(
+    "tag={} | repr(C)={}B (len@{}, flags@{}) | repr(Rust)={}B",
+    hdr.tag, size_of::<CFrameHeader>(),
+    offset_of!(CFrameHeader, length), offset_of!(CFrameHeader, flags),
+    size_of::<RustFrameHeader>(),
+);
+// tag=7 | repr(C)=12B (len@4, flags@8) | repr(Rust)=8B
+```
+
+**شرح خطوةً بخطوة:**
+1. في `CFrameHeader` (`#[repr(C)]`) يحافظ المترجم على الترتيب الحرفي: `tag` عند `0` (+ 3 بايتات حشو) ثم `length` عند `4` ثم `flags` عند `8` (+ 2 بايت حشو نهائي) = **12 بايتًا** تطابق `c_frame_header_size()` في C.
+2. في `RustFrameHeader` يعيد Rust ترتيب الحقول (`length` ثم `flags` ثم `tag`) ليقلّص الحجم إلى **8 بايتات** — تمرير هذا الهيكل إلى C يفسد الذاكرة فورًا!
+3. في [`src/c_bridge.rs`](../examples/level-07-unsafe-miri/src/c_bridge.rs) نعلن دوال `ffi_demo.c` داخل `unsafe extern "C"` ونثبت تطابق الحجم والإزاحات مع مترجم C الحقيقي عبر `c_frame_header_size` و`c_frame_header_offset_length`.
+
+---
+
+## 3. بناء نصوص C عبر `CString` واستيراد دوال `unsafe extern "C"`
 
 **المشكلة:** نصوص Rust (`&str`) تحفظ الطول منفصلًا ولا تنتهي ببايت صفري `\0`، فكيف نمرّر نصًا إلى C دون أن يقرأ خارج حدود الذاكرة؟
 
@@ -66,13 +129,7 @@ println!("len={}", borrowed.to_bytes().len());
 2. تقرأ `CStr::from_ptr(owned.as_ptr())` النص كشريحة مستعارة داخل `unsafe` مع ضمان بقاء `owned` حيًا.
 3. تُعيد `borrowed.to_bytes()` البايتات دون `\0` فيطبع `len=7`.
 
----
-
-## 3. استيراد دوال C (`unsafe extern "C"`) وتصدير دوال Rust (`#[unsafe(no_mangle)]`)
-
-**المشكلة:** كيف نستدعي دالة مكتوبة بلغة C (مثل `libc::abs`) مع جعل مخاطر تطابق الـ ABI مرئية بوضوح للمترجم وللمدقّق؟
-
-**التشبيه:** كتلة **`unsafe extern "C"`** تشبه **معبرًا حدوديًا معلَّمًا بلافتة تفتيش**: التوقيع الذي تكتبه فيها هو «تعهد جمركي» بأن الطرف الآخر يطابق الأنواع تمامًا، وأي خطأ فيه يسبّب UB؛ ويتوقف التشبيه لأن دوال C المشروطة مثل `abs` تظل `unsafe` عند كل استدعاء (لأن `abs(c_int::MIN)` يسبّب فيضانًا موقّعًا).
+وعند استيراد دالة من مكتبة C القياسية (`libc::abs`) في **Rust 2024** نكتبها داخل كتلة **`unsafe extern "C"`** لتوثيق صحة توقيع الـ ABI صراحةً (وتبقى `abs` دالة `unsafe` لأن `abs(c_int::MIN)` يسبّب فيضانًا موقّعًا):
 
 ```rust
 use std::ffi::c_int;

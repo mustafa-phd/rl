@@ -2,38 +2,211 @@
 
 بينما يفحص **Miri** كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **عبر حدود واجهة الدوال الأجنبية (`FFI`)**؛ وفي الإنتاج يوفّر **`tracing`** تتبّعًا مهيكَلًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة لحظة الانهيار.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**7.5**) هو المرجع الأساسي لمعقّمات LLVM عبر FFI، وتأسيس `tracing` (`Span`/`Event`)، وتحليل تفريغات النواة. لدمج المعقّمات مع `cargo-fuzz`/`AFL++` راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير `tracing` عبر `OpenTelemetry`/`OTLP` راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+> **حدود الملكية:** هذا الدرس (**7.5**) هو المرجع الأساسي لحلقات `ASan`/`TSan`/`Miri` عبر FFI، وتأسيس `tracing` (`Span`/`Event`)، وتحليل تفريغات النواة. لدمج المعقّمات مع `cargo-fuzz`/`AFL++` راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير `tracing` عبر `OpenTelemetry`/`OTLP` راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
-**خريطة الدرس:** برنامج عملي قصير يجمع حارس حدود FFI مع سجل `Span` مهيكَل ← منع التفاف الحدود بـ `checked_add?` ← سياق التتبّع المهيكَل `tracing` وحجب الأسرار ← إشارات الانهيار وخط التشخيص الرباعي ← خطأ قريب (`RefCell` عبر الخيوط) ← ملحق التحصين (مصفوفة المعقّمات وأعلام `UBSan` الليلية وسياسة `split-debuginfo` و`Core Dumps`).
+**خريطة الدرس:** برنامج `tracing` كامل قابل للتشغيل ← حلقة `Miri` (الترادف في Rust النقي) ← حلقة `ASan` الكاملة (فيضان الكومة ← التقرير الحقيقي ← الإصلاح) ← حلقة `TSan` الكاملة (سباق البيانات ← التقرير الحقيقي ← الإصلاح) ← مثال عملي لفحص حدود FFI بلا فيضان وخطأ قريب (`RefCell`) ← إشارات الانهيار ← ملحق المعقّمات و`Core Dumps`.
 
-## برنامجك الأول: حارس حدود FFI مع سجل `Span` مهيكَل
+## برنامجك الأول: تتبّع مهيكَل حقيقي بـ `tracing` و`tracing-subscriber`
 
-قبل أي جداول مقارنة أو مخططات، لنشغّل برنامجًا قصيرًا يتحقق من نطاق حزمة `[0x10, 0x20, 0x30, 0x40]` عند الإزاحة `1` والطول `2` دون فيضان، ثم يطبع سجلًا مهيكَلًا مربوطًا بمعرّف الطلب `9042`:
+في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يربط الحدث بمعرّف الطلب، وقد يُسرّب طباعة الوسائط أسرارًا حساسة. شغّل هذا البرنامج باستخدام حزمتَي **`tracing`** و **`tracing-subscriber`** بصيغة JSON مع حجب `secret_key` عبر `skip(...)`:
 
 ```rust
-fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
-    offset.checked_add(len).filter(|&end| end <= cap)
+// [خارجي: يتطلب tracing = "0.1" و tracing-subscriber بخصائص env-filter و json]
+#[tracing::instrument(skip(secret_key), fields(req_id = %id))]
+fn handle_request(id: u64, payload: &[u8], secret_key: &[u8]) {
+    tracing::info!(
+        bytes = payload.len(),
+        secret_len = secret_key.len(),
+        "request verified"
+    );
 }
-struct Span<'a> { name: &'a str, req_id: u64 }
-impl<'a> Span<'a> {
-    fn info(&self, msg: &str, range: std::ops::Range<usize>) {
-        println!("[INFO] span={} req_id={} msg=\"{msg}\" range={range:?}", self.name, self.req_id);
-        // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
-    }
-}
-let packet = [0x10u8, 0x20, 0x30, 0x40];
-if let Some(end) = checked_ffi_extent(packet.len(), 1, 2) {
-    Span { name: "ffi_decode", req_id: 9042 }.info("extent verified", 1..end);
+
+fn main() -> std::process::ExitCode {
+    tracing_subscriber::fmt().json().with_env_filter("info").init();
+    handle_request(9042, &[0x10, 0x20, 0x30, 0x40], b"TOP-SECRET-KEY");
+    std::process::ExitCode::SUCCESS
 }
 ```
 
-بهذه الأسطر القليلة أغلقنا ثغرة القراءة خارج الحدود التي يصيدها `ASan` وربطنا السجل بسياق الطلب بدل نص مبعثر. الآن نفصّل كل آلية وحدها.
+عند تشغيله يخرج سجل JSON مهيكَل حقيقي يربط الحدث بالـ `Span` دون تسريب بايت واحد من `secret_key`:
+
+```text
+{"timestamp":"...Z","level":"INFO","fields":{"message":"request verified","bytes":4,"secret_len":14},
+ "target":"tracing_spans","span":{"id":9042,"req_id":"9042","name":"handle_request"}}
+```
+
+**شرح خطوةً بخطوة:**
+1. يولّد **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** مدى زمنيًا (`Span`) يحمل `req_id` عبر `Display` (`%`) ويحجب `secret_key` تمامًا.
+2. يُسجّل `tracing::info!` حقولًا مهيكَلة (`bytes` و`secret_len`) قابلة للفرز والفهرسة بدل نص مبعثر.
+3. يهيّئ `tracing_subscriber::fmt().json()` مخرج JSON، وللمثال الكامل القابل للتشغيل مع `fn main()` راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
+   `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
 ---
 
-## 1. فحص حدود FFI بلا فيضان (`checked_add?` و`then_some`)
+## 1. حلقة التحقق الكاملة لكل أداة (`كود معطوب ← تقرير حقيقي ← إصلاح`)
 
-**المشكلة:** عند تمرير إزاحة `offset` وطول `len` إلى دالة C، قد يلتفّ الجمع العادي `offset + len` في وضع `--release` ليبدو أصغر من السعة `cap` فيفتح ثغرة قراءة خارج الحدود.
+تعلّم أدوات التحليل الديناميكي لا يكتمل بقراءة أسمائها؛ يجب أن ترى **خطأً حقيقيًا**، ثم تتدرّب على **قراءة تقرير الأداة الحقيقي**، ثم تتحقّق من **الإصلاح بصفر أخطاء**.
+
+### أ. Miri — الترادف والذاكرة في Rust النقي
+
+رأينا في [7.2](02-aliasing-and-stacked-borrows.md) الحلقة الكاملة لـ **`cargo +nightly miri run`** (الكتابة المباشرة `x = 20;` بعد اشتقاق `p: *mut i32` تطرد الوسم `<519>`، فيصدر Miri تقرير `attempting a write access using <519> at alloc212[0x0]` مع سطري الإنشاء والإبطال، ثم يختفي الخطأ بعد ترتيب الوصول). تذكّر حدّ Miri الجوهري: **لا ينفّذ دوال C الخارجية**؛ وهنا ننتقل إلى معقّمات LLVM.
+
+---
+
+### ب. ASan (`-Zsanitizer=address`) — كشف فيضان الكومة (`heap-buffer-overflow`)
+
+**المشكلة:** عند الحساب المؤشّري اليدوي في `unsafe` أو عبر حدود C FFI، قد تكتب بايتًا واحدًا بعد نهاية تخصيص على الكومة؛ يمرّ الكود أحيانًا بلا انهيار فوري لكنه يفسد ذاكرة مجاورة ويفتح ثغرة استغلال.
+
+**التشبيه:** يحيط **AddressSanitizer (`ASan`)** كل تخصيص كومة بـ **«مناطق حمراء مسمّمة» (`Redzones`)** ويسجّل خريطة حالة في ذاكرة ظلّية (`Shadow Memory`)؛ مجرد لمس بايت واحد داخل المنطقة الحمراء يوقف البرنامج فورًا بالتقرير الكامل، ويتوقف التشبيه هنا لأن ASan يبطّئ التنفيذ بنحو `~2×` فيُستخدم في الاختبارات والـ Fuzzing لا الإنتاج.
+
+#### 1) كود معطوب (يكتب بايتًا واحدًا بعد نهاية `Vec` بطول 4)
+
+في المقتطف التالي نُخصّص `Vec` بطول 4 بايتات ثم نكتب عمدًا عند الإزاحة `4` خارج حدود التخصيص (`[0..4)`):
+
+```rust
+// [أداة: مثال heap-buffer-overflow للتحقق بـ ASan — لا يصحّ تشغيله]
+let mut buf = vec![10u8, 20, 30, 40];
+let ptr = buf.as_mut_ptr();
+// SAFETY: (غير متحقق عمدًا — كتابة 1 بايت خارج حدود [0..4) لتجربة ASan)
+unsafe {
+    *ptr.add(4) = 0xFF; // ❌ فيضان كومة بمقدار بايت واحد
+}
+println!("{buf:?}");
+```
+
+نفّذه على `nightly` بالأمر القابل للتكرار:
+
+```bash
+RUSTFLAGS="-Zsanitizer=address" cargo +nightly run --target x86_64-unknown-linux-gnu
+```
+
+#### 2) تقرير ASan الحقيقي وكيف تقرأه؟
+
+بمجرد تنفيذ الكتابة عند الإزاحة `4` يوقف ASan العملية فورًا ويطبع التقرير الحقيقي التالي:
+
+```text
+=================================================================
+==6283==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x7b8088be0014
+WRITE of size 1 at 0x7b8088be0014 thread T0
+    #0 0x555653eb1f3c  (demo+0x109f3c)
+0x7b8088be0014 is located 0 bytes after 4-byte region [0x7b8088be0010,0x7b8088be0014)
+allocated by thread T0 here:
+    #0 0x555653e834d4  (demo+0xdb4d4)
+SUMMARY: AddressSanitizer: heap-buffer-overflow (demo+0x109f3c)
+Shadow bytes around the buggy address:
+=>0x7b8088be0000: fa fa[04]fa fa fa fa fa fa fa fa fa fa fa fa fa
+  Partially addressable: 01 02 03 04 05 06 07 | Heap left redzone: fa
+```
+
+**كيف تقرأ تقرير ASan في 3 سطور؟**
+- **نوع الخطأ والعملية (`heap-buffer-overflow` + `WRITE of size 1`):** كتابة بايت واحد في عنوان غير مملوك داخل الكومة بواسطة الخيط `T0`.
+- **موقع الخطأ (`0 bytes after 4-byte region [0x...10, 0x...14)`):** يثبت بدقة وجود خطأ «تجاوز بمقدار واحد» (`off-by-one`) عند الإزاحة `4` مباشرةً بعد `Vec` بطول 4 بايتات.
+- **خريطة الظل (`fa fa[04]fa`):** الرمز `[04]` يعني 4 بايتات صالحة فقط في هذا المقطع من 8 بايتات، محاطة بـ `fa` (المنطقة الحمراء المسمّمة على الكومة).
+
+#### 3) الإصلاح السليم (يجتاز ASan بصفر أخطاء)
+
+استبدل التفكيك الخام بفحص حدود آمن عبر `get_mut` (أو فحص `offset + len <= cap` قبل استدعاء C):
+
+```rust
+let mut buf = vec![10u8, 20, 30, 40];
+if let Some(slot) = buf.get_mut(3) {
+    *slot = 0xFF;
+}
+println!("{buf:?}");
+// [10, 20, 30, 255]
+```
+
+هنا يضمن `get_mut(3)` بقاء الكتابة داخل النطاق `[0..4)`، فيجتاز البرنامج فحص `ASan` بصفر أخطاء وبمخرج `[10, 20, 30, 255]`.
+
+---
+
+### ج. TSan (`-Zsanitizer=thread`) — كشف سباق البيانات (`data race`)
+
+**المشكلة:** إذا شاركتَ مؤشّرًا خامًا `*mut u64` بين خيطين عبر `unsafe impl Send` دون قفل أو ذرّية، يقع **سباق بيانات (`Data Race = UB`)** وتُفقَد تحديثات عشوائيًا دون أي خطأ ترجمة.
+
+**التشبيه:** يعمل **ThreadSanitizer (`TSan`)** كـ **مراقب حركة طيران يسجّل لكل موقع ذاكرة آخر خيط قرأه أو كتبه ورتبته الزمنية (`Happens-Before`)**؛ بمجرد وصول خيطين لنفس العنوان مع وجود كتابة بلا مزامنة، يرفع إنذار `data race` بمكدّسي الخيطين معًا، ويتوقف التشبيه عند الأداء لأن TSan يبطّئ البرنامج `5×–15×` ويتطلب `-Zbuild-std`.
+
+#### 1) كود معطوب (كتابة متزامنة غير متزامنة عبر خيطين)
+
+في المقتطف التالي نمرّر نفس المؤشّر الخام `*mut u64` إلى خيطين يجمعان فيه `10_000` مرة بلا أي قفل أو عملية ذرّية:
+
+```rust
+// [أداة: مثال data race للتحقق بـ TSan — لا يصحّ تشغيله]
+#[derive(Clone, Copy)]
+struct RawCounter(*mut u64);
+// SAFETY: (غير متحقق عمدًا — سباق بيانات متعمّد لتجربة TSan)
+unsafe impl Send for RawCounter {}
+
+fn bump(p: RawCounter) {
+    // SAFETY: (غير متحقق عمدًا — كتابة متزامنة بلا مزامنة لتجربة TSan)
+    unsafe { for _ in 0..10_000 { *p.0 += 1; } }
+}
+
+let mut val = Box::new(0u64);
+let p = RawCounter(&raw mut *val);
+let (t1, t2) = (std::thread::spawn(move || bump(p)), std::thread::spawn(move || bump(p)));
+t1.join().unwrap();
+t2.join().unwrap();
+println!("val={}", *val); // مثال فعلي فاسد: val=15951 بدل 20000!
+```
+
+نفّذه على `nightly` مع إعادة بناء `std` عبر `-Zbuild-std` (يتطلب مكوّن `rust-src`):
+
+```bash
+RUSTFLAGS="-Zsanitizer=thread" cargo +nightly run -Zbuild-std --target x86_64-unknown-linux-gnu
+```
+
+#### 2) تقرير TSan الحقيقي وكيف تقرأه؟
+
+عند التنفيذ يطبع البرنامج قيمة فاسدة (مثل `val=15951`) ويصدر TSan التقرير الحقيقي التالي:
+
+```text
+==================
+WARNING: ThreadSanitizer: data race (pid=6391)
+  Read of size 8 at 0x720400000000 by thread T2:
+    #0 demo::main::{closure#1} src/main.rs:20 (demo+0x19d648)
+  Previous write of size 8 at 0x720400000000 by thread T1:
+    #0 demo::main::{closure#0} src/main.rs:14 (demo+0x19d54c)
+  Location is heap block of size 8 at 0x720400000000 allocated by main thread:
+    #0 malloc ??:? (demo+0x10e950)
+    #9 main src/main.rs:9 (demo+0x1a2190)
+SUMMARY: ThreadSanitizer: data race src/main.rs:20 in demo::main::{closure#1}
+==================
+```
+
+**كيف تقرأ تقرير TSan في 3 سطور؟**
+- **الوصول المتعارض الأول (`Read of size 8 ... by thread T2`):** الخيط `T2` يقرأ 8 بايتات عند السطر `20` من نفس العنوان `0x720400000000`.
+- **الوصول المتعارض السابق (`Previous write of size 8 ... by thread T1`):** الخيط `T1` كتب في نفس العنوان عند السطر `14` دون أي علاقة `Happens-Before` (لا قفل ولا ذرّية).
+- **مصدر التخصيص (`Location is heap block of size 8 ... allocated by main thread`):** يربط العنوان المتنازَع عليه مباشرةً بـ `Box::new(0u64)` في السطر `9`.
+
+#### 3) الإصلاح السليم (يجتاز TSan بصفر تحذيرات ويطبع `val=20000`)
+
+استبدل المؤشّر الخام بـ **`Arc<AtomicU64>`** و`fetch_add` الآمن، فيجتاز البرنامج TSan بصفر تحذيرات وبنتيجة حتمية `val=20000`:
+
+```rust
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+
+let counter = Arc::new(AtomicU64::new(0));
+let (c1, c2) = (Arc::clone(&counter), Arc::clone(&counter));
+let t1 = std::thread::spawn(move || {
+    for _ in 0..10_000 { c1.fetch_add(1, Ordering::Relaxed); }
+});
+let t2 = std::thread::spawn(move || {
+    for _ in 0..10_000 { c2.fetch_add(1, Ordering::Relaxed); }
+});
+t1.join().unwrap();
+t2.join().unwrap();
+println!("val={}", counter.load(Ordering::Relaxed));
+// val=20000
+```
+
+هنا تزيل العملية الذرّية `fetch_add` سباق البيانات نهائيًا، فيكتمل التنفيذ تحت `TSan` بصفر تحذيرات وتُطبع النتيجة الحتمية `val=20000`.
+
+---
+
+## مثال عملي: فحص حدود FFI بلا فيضان (`checked_add?`) وخطأ قريب (`RefCell`)
+
+**المشكلة:** عند تمرير إزاحة `offset` وطول `len` إلى دالة C، قد يلتفّ الجمع العادي `offset + len` في وضع `--release` ليبدو أصغر من السعة `cap` فيفتح ثغرة فيضان مخزن يصيدها `ASan`.
 
 **التشبيه:** فكّر في عدّاد مسافات سيارة قديم يعود إلى الصفر بعد `999,999`: إذا أضفتَ `1` إلى `usize::MAX` بالجمع العادي، يلتفّ إلى `0 <= cap` ويخدع الفحص؛ أما **`checked_add`** فتُعيد `None` فورًا كـ **جرس إنذار فيضان**، ويتوقف التشبيه هنا لأن `checked_add` لا يُطلق `panic!` بل يترك لك معالجة `Option` بأمان عبر `?` و`then_some`.
 
@@ -53,65 +226,6 @@ println!("valid={:?}, overflow={:?}", check_range(4, 1, 2), check_range(4, usize
 1. يحسب `offset.checked_add(len)?` نهاية النطاق ويعيد `None` فورًا إذا وقع فيضان عددي.
 2. يتحقق `(end <= cap).then_some(end)` أن النهاية لا تتجاوز سعة الحزمة `cap`.
 3. ينجح النطاق `1..3` داخل سعة `4` ويُرفض `(usize::MAX, 1)` فورًا بلا `panic!`.
-
----
-
-## 2. التتبّع المهيكَل (`tracing`: `Span` و`Event` وحجب الأسرار)
-
-**المشكلة:** في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) أنتج الخطأ، وقد يُسرّب طباعة الوسائط أسرارًا حساسة.
-
-**التشبيه:** **`Span`** يشبه **ملف قضية برقم تسلسلي (`req_id`)** ينتقل مع الطلب عبر كل مكتب (خيط)، وكل **`Event`** هو مذكرة مؤرخة داخل ذلك الملف؛ بينما **`skip(secret_key)`** تشبه **شريط طمس أسود** يمنع طباعة المفتاح السري، ويتوقف التشبيه لأن `tracing` يصفّر تكلفة الأحداث المعطّلة عند الفلترة.
-
-يولّد الماكرو **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** هذا السياق تلقائيًا، حيث تستخدم **`%`** سمة `Display` وتستخدم **`?`** سمة `Debug`:
-
-```rust
-// [خارجي: يتطلب tracing = "0.1" و tracing-subscriber بخصائص env-filter و json]
-#[tracing::instrument(skip(secret_key), fields(req_id = %id))]
-async fn handle_request(id: u64, secret_key: &[u8]) {
-    tracing::info!(bytes = secret_key.len(), "processing authenticated request");
-}
-// في main:
-// tracing_subscriber::fmt().json().with_env_filter("info,my_crate=debug").init();
-```
-
-**شرح خطوةً بخطوة:**
-1. ينشئ `#[tracing::instrument(...)]` مدى زمنيًا (`Span`) لكل استدعاء ويربطه بحقل `req_id` عبر `Display` (`%id`).
-2. تستبعد `skip(secret_key)` بايتات المفتاح السري من التسجيل التلقائي وتكتفي بطولها `bytes = secret_key.len()`.
-3. يخرج `tracing_subscriber::fmt().json()` السجلات بصيغة JSON مهيكَلة جاهزة للبحث والفرز.
-
-> **تطبيق عملي قابل للتشغيل:** نفّذ مثال `tracing` الكامل بصيغة JSON مع حجب `secret_key` مباشرة من [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
-> `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
-
----
-
-## مثال عملي: تتبّع مسارَي القبول والرفض لحارس حدود FFI
-
-**المشكلة:** كيف نسجّل حقولًا مهيكَلة مختلفة لحدث القبول (`range=...`) وحدث الرفض (`offset=... len=...`) عبر دالة `Span::event` واحدة بلا تخصيص غير ضروري؟
-
-**التشبيه:** المعامل المعمّم **`impl fmt::Display`** يعمل كـ **منفذ طباعة موحّد**: يقبل نصًا ثابتًا `&str` في مسار الرفض أو نصًا منسّقًا `String` في مسار القبول دون إجبار المسار السريع على تخصيص ذاكرة؛ ويتوقف التشبيه عند الإنتاج الحقيقي حيث نستخدم `tracing-subscriber` لمنع حقن JSON.
-
-```rust
-use std::fmt;
-
-struct Span<'a> { name: &'a str, req_id: u64 }
-impl<'a> Span<'a> {
-    fn event(&self, lvl: &str, msg: &str, fields: impl fmt::Display) {
-        println!("[{lvl}] span={} req_id={} msg=\"{msg}\" {fields}", self.name, self.req_id);
-        // [ERROR] span=ffi_decode req_id=9043 msg="out of bounds rejected" offset=3 len=4
-    }
-}
-let span = Span { name: "ffi_decode", req_id: 9043 };
-let packet = [0x10u8, 0x20, 0x30, 0x40];
-match 3usize.checked_add(4).filter(|&end| end <= packet.len()) {
-    Some(end) => span.event("INFO", "extent verified", format!("range=3..{end}")),
-    None => span.event("ERROR", "out of bounds rejected", "offset=3 len=4"),
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تقبل `Span::event` أي قيمة تطبّق `fmt::Display` في `fields`، فتطبعها مرتبطةً باسم `span` ومعرّف `req_id`.
-2. يفحص `3usize.checked_add(4).filter(|&end| end <= packet.len())` حدود الحزمة بطول `4` فيعيد `None`.
-3. يتفرّع `match` إلى مسار الرفض ويطبع سجل `[ERROR]` مهيكَلًا يحمل سبب الرفض دون لمس ذاكرة خارج الحزمة.
 
 ### خطأ قريب (Near-Miss): مشاركة `RefCell` عبر الخيوط (`E0277`)
 
@@ -163,13 +277,13 @@ thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `tracing` بدل `log` في `async`؟** لأن `Span` ينتقل مع المهمة عبر `.instrument(span)` مهما تنقّلت بين الخيوط، بينما تفقد السجلات النصية البسيطة سياق الطلب.
-- **حدود المعقّمات:** لا يمكن تفعيل `ASan` و`TSan` معًا في بناء واحد؛ شغّل لكل معقّم وظيفة CI مستقلة. ويمرَّر `--target` لعزل `RUSTFLAGS` عن `build.rs` والماكرو الإجرائية، بينما يتطلب `MSan` و`TSan` إعادة بناء `std` عبر `-Z build-std` وتثبيت `rust-src`.
+- **حدود المعقّمات:** لا يمكن تفعيل `ASan` و`TSan` معًا في بناء واحد؛ شغّل لكل معقّم وظيفة CI مستقلة. ويمرَّر `--target` لعزل `RUSTFLAGS` عن `build.rs` والماكرو الإجرائية، بينما يتطلب `MSan` و`TSan` إعادة بناء `std` عبر `-Zbuild-std` وتثبيت `rust-src`.
 - **حماية الأسرار في السجلات والتفريغات:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` مع `skip(...)` للأسرار، ولا ترفع ملفات `Core Dump` غير منقّحة إلى تخزين مشترك لأنها تكشف الذاكرة الخام والمفاتيح العابرة.
 
 ## خطأ شائع
 
-> **الخطأ:** وضع `#[tracing::instrument]` فوق دالة تستقبل كلمة مرور أو مفتاح تشفير دون `skip(...)`.
-> **التصحيح:** الماكرو يطبع **جميع معاملات الدالة تلقائيًا**؛ استخدم دائمًا `#[tracing::instrument(skip(password, key))]` أو `skip_all`.
+> **الخطأ:** وضع `#[tracing::instrument]` فوق دالة تستقبل كلمة مرور أو مفتاح تشفير دون `skip(...)`، أو الاكتفاء بـ Miri على شيفرة تستدعي مكتبة C.
+> **التصحيح:** استخدم دائمًا `#[tracing::instrument(skip(password, key))]`، وأضف `ASan` و`TSan` لفحص حدود C FFI والخيوط الحقيقية.
 
 ## توقّع النتيجة
 
@@ -190,27 +304,22 @@ println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 
 ## تحدي
 
-اكتب هيكلًا `AuditSpan<'a> { op: &'a str, id: u64 }` مع دالة `record(&self, ok: bool, detail: &str) -> String` تُعيد سجل JSON مهيكَلًا (`{"op":"...","id":...,"ok":...,"detail":"..."}`) واختبرها لعملية ناجحة وأخرى فاشلة.
+اكتب دالة آمنة `checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]>` تمنع فيضان الجمع وتعيد `None` عند تجاوز الحدود دون `panic!`، واختبرها مع `(1, 2)` و`(usize::MAX, 1)`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-struct AuditSpan<'a> { op: &'a str, id: u64 }
-impl<'a> AuditSpan<'a> {
-    fn record(&self, ok: bool, detail: &str) -> String {
-        let (op, id) = (self.op, self.id);
-        // للتبسيط التعليمي فقط؛ في الإنتاج استخدم `serde_json` أو `tracing-subscriber`.
-        format!("{{\"op\":\"{op}\",\"id\":{id},\"ok\":{ok},\"detail\":\"{detail}\"}}")
-    }
+fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {
+    let end = offset.checked_add(len)?;
+    buf.get(offset..end)
 }
-let span = AuditSpan { op: "verify_sig", id: 77 };
-let (ok_log, err_log) = (span.record(true, "valid"), span.record(false, "bad_mac"));
-assert!(ok_log.contains("\"ok\":true") && err_log.contains("\"ok\":false"));
-println!("{ok_log}");
-// {"op":"verify_sig","id":77,"ok":true,"detail":"valid"}
-println!("{err_log}");
-// {"op":"verify_sig","id":77,"ok":false,"detail":"bad_mac"}
+
+let pkt = [0x10u8, 0x20, 0x30, 0x40];
+assert_eq!(checked_slice(&pkt, 1, 2), Some(&[0x20, 0x30][..]));
+assert_eq!(checked_slice(&pkt, usize::MAX, 1), None);
+println!("ok={:?}, oob={:?}", checked_slice(&pkt, 1, 2), checked_slice(&pkt, usize::MAX, 1));
+// ok=Some([32, 48]), oob=None
 ```
 
 </details>
@@ -254,7 +363,8 @@ CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
 
 # 3) وعلى nightly نضيف -Z ub-checks=on لفحوص السلوك غير المعرّف في Rust:
 CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
-  RUSTFLAGS="-C debug-assertions=on -C overflow-checks=on -Z ub-checks=on -C link-arg=-fsanitize=undefined" \
+  RUSTFLAGS="-C debug-assertions=on -C overflow-checks=on -Z ub-checks=on \
+  -C link-arg=-fsanitize=undefined" \
   cargo +nightly test --target x86_64-unknown-linux-gnu
 ```
 
@@ -280,8 +390,8 @@ ulimit -c 0                                    # وبرمجيًا: prctl(PR_SET_
 
 ---
 
-- اجمع **Miri** (لـ Rust النقي) مع **ASan/LSan/HWASan/TSan/MSan/UBSan** (لحدود C FFI واختبارات التزامن والتسريب على x86_64 وARM64 Linux).
-- استخدم **`tracing`** بـ Spans وحقول JSON مهيكَلة بدل السجلات النصية، وتذكّر `skip(...)` للأسرار.
+- اجمع **Miri** (لـ Rust النقي) مع **ASan/LSan/HWASan/TSan/MSan/UBSan** (لحدود C FFI واختبارات التزامن والتسريب)، وتدرّب على قراءة تقاريرها الحقيقية قبل الإصلاح.
+- استخدم **`tracing`** و`tracing-subscriber` بـ Spans وحقول JSON مهيكَلة بدل السجلات النصية، وتذكّر `skip(...)` للأسرار.
 - افصل رموز التنقيح بـ **`split-debuginfo=packed`** لتحليل **Core Dumps** عبر `coredumpctl`/`rust-gdb`/`rust-lldb`، وعطّل التفريغ للخدمات الحساسة بـ `ulimit -c 0` و`prctl(PR_SET_DUMPABLE, 0)`.
 
 **المصادر:** [The Rust Unstable Book (Sanitizers)](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)، [توثيق `tracing`](https://docs.rs/tracing/) و[`tracing-subscriber`](https://docs.rs/tracing-subscriber/)، [Linux `core(5)` Manual](https://man7.org/linux/man-pages/man5/core.5.html) | **السابق:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md) | **التالي:** [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](06-rust-2024-edition-features.md) | **الدليل:** [دليل المستوى](./README.md)
