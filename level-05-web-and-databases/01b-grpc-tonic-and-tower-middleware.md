@@ -540,6 +540,57 @@ println!("budget ok");
 - **تأطير `gRPC-Web` وسياسة `CORS`:** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
 - **حدّ المصادقة وقت الترجمة في `ItemsServer` ومنع `BOLA`:** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات.
 
+### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`
+
+حتى لا تتمكّن أي شيفرة خارجية من إنشاء `AuthenticatedUser` مزوَّر وتجاوز فحص الترويسة، نُبقي حقله خاصًا داخل وحدة `mod auth` فلا يُبنى إلا عبر `verify_bearer`، ثم نمرّره إلى `dispatch` قبل لمس `ItemsSvc`:
+
+```rust
+mod auth {
+    pub struct AuthenticatedUser(String);
+    impl AuthenticatedUser {
+        pub fn subject(&self) -> &str {
+            &self.0
+        }
+    }
+    pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
+        let token = hdr?.strip_prefix("Bearer ")?;
+        (token == "valid-jwt").then(|| AuthenticatedUser("alice".into()))
+    }
+}
+use auth::{AuthenticatedUser, verify_bearer};
+trait ItemsSvc {
+    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String;
+}
+struct StaticItems;
+impl ItemsSvc for StaticItems {
+    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String {
+        format!("owner={} item={id}", user.subject())
+    }
+}
+fn dispatch<T: ItemsSvc>(
+    svc: &T,
+    path: &str,
+    auth_hdr: Option<&str>,
+    id: i64,
+) -> Result<String, &'static str> {
+    if path != "/level05.Items/GetItem" {
+        return Err("unimplemented gRPC method");
+    }
+    let user = verify_bearer(auth_hdr).ok_or("unauthenticated")?;
+    Ok(svc.get_item(user, id))
+}
+assert_eq!(dispatch(&StaticItems, "/evil/Probe", None, 1), Err("unimplemented gRPC method"));
+assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", None, 1), Err("unauthenticated"));
+let ok = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
+println!("{ok}");
+// owner=alice item=7
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُغلق `mod auth` حقل `AuthenticatedUser` الخاص فلا يستطيع أي مستدعٍ خارج الوحدة إنشاء هوية موثَّقة إلا عبر `verify_bearer`.
+2. تفحص `dispatch` اسم المسار أولًا فترفض المسار المجهول برسالة ساكنة دون تخصيص، ثم تستدعي `verify_bearer` قبل الوصول إلى `svc.get_item`.
+3. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح.
+
 ---
 
 - ابدأ دائمًا بعقد **`.proto`** واضح أو هياكل **`prost::Message`** متوافقة مع إصدار `tonic` في مشروعك، واحجز أرقام الحقول المحذوفة بـ `reserved`.

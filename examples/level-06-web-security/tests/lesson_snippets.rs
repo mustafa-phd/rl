@@ -3990,3 +3990,125 @@ fn lesson_6_pr1082_all_eight_bypass_classes_fail_closed() {
         "#,
     );
 }
+
+fn assert_l06_std_snippet_compile_fails(tag: &str, snippet: &str, extra_forged: &str) {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("rl_l06_cf_{}_{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("main.rs");
+    let bin = dir.join("runner");
+    let wrapped = format!("fn main() {{\n{snippet}\n{extra_forged}\n}}\n");
+    std::fs::write(&src, wrapped).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("rustc must run");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !compile.status.success(),
+        "snippet `{tag}` unexpectedly compiled forged bypass!"
+    );
+}
+
+#[test]
+fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let l5_dir = root.join("level-05-web-and-databases");
+    let l6_dir = root.join("level-06-web-and-application-security");
+
+    // 1) Lesson 5.1b: AuthenticatedUser must remain sealed inside `mod auth` for `dispatch`
+    let l5_01b =
+        std::fs::read_to_string(l5_dir.join("01b-grpc-tonic-and-tower-middleware.md")).unwrap();
+    assert!(
+        !l5_01b.contains("struct AuthenticatedUser(&'static str)"),
+        "Lesson 5.1b must not define an unsealed AuthenticatedUser outside mod auth"
+    );
+    let b5_01b = extract_l06_rust_block(&l5_01b, "fn dispatch<T: ItemsSvc>");
+    assert!(
+        b5_01b.contains("mod auth") && b5_01b.contains("pub struct AuthenticatedUser("),
+        "Lesson 5.1b dispatch snippet must seal AuthenticatedUser inside mod auth"
+    );
+    compile_and_run_l06_std_snippet(
+        "l5_01b_sealed_auth",
+        &b5_01b,
+        r#"
+        assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer bad"), 9), Err("unauthenticated"));
+        assert_eq!(
+            dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 9),
+            Ok("owner=alice item=9".to_string())
+        );
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "l5_01b_forge_user",
+        &b5_01b,
+        r#"
+        let _forged = AuthenticatedUser("mallory".into());
+        "#,
+    );
+
+    // 2) Lesson 5.3b: MiniVault::records must stay private behind issue/revoke/prune_expired
+    let l5_03b =
+        std::fs::read_to_string(l5_dir.join("03b-api-keys-and-modern-access-methods.md")).unwrap();
+    assert!(
+        !l5_03b.contains("store.records.insert"),
+        "Lesson 5.3b must not bypass MiniVault::issue via direct store.records.insert"
+    );
+    let b5_03b = extract_l06_rust_block(&l5_03b, "struct MiniVault");
+    assert!(
+        b5_03b.contains("mod vault")
+            && b5_03b.contains("pub fn issue(")
+            && b5_03b.contains("pub fn revoke(")
+            && b5_03b.contains("pub fn prune_expired("),
+        "Lesson 5.3b MiniVault must keep records private inside mod vault behind issue/revoke/prune_expired"
+    );
+    compile_and_run_l06_std_snippet(
+        "l5_03b_sealed_vault",
+        &b5_03b,
+        r#"
+        let mut v = MiniVault::with_capacity(1);
+        assert_eq!(v.issue("a", Some(10)), Ok(()));
+        assert_eq!(v.issue("b", None), Err(KeyErr::CapacityExceeded));
+        assert_eq!(v.prune_expired(10), 1);
+        assert_eq!(v.issue("b", None), Ok(()));
+        v.revoke("b");
+        assert!(v.is_revoked("b"));
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "l5_03b_bypass_records",
+        &b5_03b,
+        r#"
+        store.records.clear();
+        "#,
+    );
+
+    // 3) Lesson 6.1c: DeviceTokenVault::rotate_or_revoke enforces RFC 6265 ok_part on &str inputs
+    let l6_01c =
+        std::fs::read_to_string(l6_dir.join("01c-account-recovery-and-enterprise-identity.md"))
+            .unwrap();
+    let b6_01c = extract_l06_rust_block(&l6_01c, "fn rotate_or_revoke(");
+    assert!(
+        b6_01c.contains("fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str)")
+            && b6_01c.contains("if !ok_part(sel) || !ok_part(val) || !ok_part(next)")
+            && b6_01c.contains("self.digest(val)"),
+        "Lesson 6.1c rotate_or_revoke must accept &str, call ok_part, and hash internally"
+    );
+    compile_and_run_l06_std_snippet(
+        "l6_01c_device_vault",
+        &b6_01c,
+        r#"
+        let mut vault = DeviceTokenVault::new();
+        assert!(vault.register_device(7, "sel-1", "val-1").is_ok());
+        assert_eq!(vault.rotate_or_revoke("sel-1", "val-1", "bad val"), RotateResult::Invalid);
+        assert_eq!(vault.rotate_or_revoke("sel-1", "val-1", "val-1"), RotateResult::ValidatorReused);
+        assert_eq!(vault.rotate_or_revoke("sel-1", "val-1", "val-2"), RotateResult::Authenticated(7));
+        assert_eq!(vault.rotate_or_revoke("sel-1", "val-1", "val-3"), RotateResult::TheftDetected(7));
+        "#,
+    );
+}
