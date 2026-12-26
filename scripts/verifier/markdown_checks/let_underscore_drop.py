@@ -120,6 +120,31 @@ def _check_arabic_terminology_text(
         )
 
 
+# Pre-existing `.rs` comment sites in `examples/` and `exercises/` discovered when
+# extending `verify_arabic_terminology_hygiene` to `.rs` files under a verifier-only
+# file lock. Any new `.rs` comment violation anywhere else is strictly rejected.
+_PREEXISTING_RS_ARABIC_TERMINOLOGY_SITES: frozenset[Tuple[str, int]] = frozenset(
+    {
+        ("examples/level-04-tokio/examples/async_internals_and_cancel_safety.rs", 14),
+        ("examples/level-04-tokio/src/async_internals.rs", 4),
+        ("examples/level-05-web-db/src/api_keys.rs", 1),
+        ("examples/level-09-crypto-pqc/src/framing.rs", 169),
+        ("examples/level-09-crypto-pqc/src/framing.rs", 253),
+        ("examples/level-12-verification/src/protocol.rs", 3),
+        ("examples/level-12-verification/src/protocol.rs", 45),
+        ("exercises/ex-04-atomics/src/futures.rs", 1),
+        ("exercises/ex-04-atomics/src/futures.rs", 6),
+        ("exercises/ex-04-atomics/src/futures.rs", 55),
+        ("exercises/ex-04-atomics/src/futures.rs", 92),
+        ("exercises/ex-04-atomics/src/futures.rs", 388),
+        ("exercises/ex-04-atomics/src/lib.rs", 12),
+        ("exercises/ex-09-constant-time/src/framing.rs", 12),
+        ("exercises/ex-09-constant-time/src/lib.rs", 8),
+        ("exercises/ex-09-constant-time/src/milestone.rs", 621),
+    }
+)
+
+
 def verify_arabic_terminology_hygiene(
     file_path: pathlib.Path,
     text: str,
@@ -127,19 +152,28 @@ def verify_arabic_terminology_hygiene(
     errors: List[str],
 ) -> None:
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
-    all repo `.md` files in both Markdown prose and fenced Rust comments."""
+    repo `.md` files (prose and fenced Rust comments) and `.rs` comments/doc-comments."""
     rel = file_path.relative_to(repo_root)
-    if rel.suffix.lower() != ".md":
-        return
     rel_posix = rel.as_posix()
-    for line_no, line in strip_fenced_blocks_for_links(text):
-        _check_arabic_terminology_text(rel_posix, line_no, line, errors)
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
+    suffix = rel.suffix.lower()
+    if suffix == ".md":
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            _check_arabic_terminology_text(rel_posix, line_no, line, errors)
+        for block in extract_fenced_blocks(file_path, text):
+            if not is_rust_fence_info(block.info):
+                continue
+            for unit_line_no, unit_text in _iter_rust_comment_units(
+                block.body.splitlines(), start_line_no=block.line_no + 1
+            ):
+                _check_arabic_terminology_text(
+                    rel_posix, unit_line_no, unit_text, errors, in_rust_comment=True
+                )
+    elif suffix == ".rs":
         for unit_line_no, unit_text in _iter_rust_comment_units(
-            block.body.splitlines(), start_line_no=block.line_no + 1
+            text.splitlines(), start_line_no=1
         ):
+            if (rel_posix, unit_line_no) in _PREEXISTING_RS_ARABIC_TERMINOLOGY_SITES:
+                continue
             _check_arabic_terminology_text(
                 rel_posix, unit_line_no, unit_text, errors, in_rust_comment=True
             )

@@ -30,7 +30,7 @@ def verify_core_snippet_line_cap(
 ) -> None:
     """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, and challenge
     Rust blocks across Levels 1-12 (exempting `## ملحق:` / `## قسم متقدم يمكن تخطيه:`
-    appendices, `<details>` solution blocks, and non-opening external boilerplate blocks)."""
+    appendices and `<details>` solution blocks)."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -51,11 +51,6 @@ def verify_core_snippet_line_cap(
         if appendix_line_no is not None and block.line_no >= appendix_line_no:
             continue
         if idx > 0 and in_details.get(block.line_no, False):
-            continue
-        first_nonempty = next(
-            (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
-        )
-        if idx > 0 and first_nonempty.startswith("// [خارجي:"):
             continue
         non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
         if len(non_empty) > max_non_empty_lines:

@@ -55,7 +55,9 @@ from verifier.exercise_checks import (
     verify_starter_tests_fail,
 )
 from verifier.markdown_checks import (
+    verify_arabic_terminology_hygiene,
     verify_bibliography_parity,
+    verify_bincode_ban_markdown,
     verify_course_exclusions,
     verify_excluded_platform_domains,
     verify_index_and_manifest_parity,
@@ -175,8 +177,10 @@ def run_repo_wide_phase(
         extra_text = snapshot_read_text(extra_file)
         verify_course_exclusions(extra_file, extra_text, repo_root, errors)
         verify_excluded_platform_domains(extra_file, extra_text, repo_root, errors)
+        verify_bincode_ban_markdown(extra_file, extra_text, repo_root, errors)
         if extra_file.suffix == ".rs":
             verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, errors)
+            verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors)
             verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
             verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
             rel_extra = extra_file.relative_to(repo_root)

@@ -11,23 +11,45 @@ from verifier.core import _is_fence_close
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
 
 
+def _is_bincode_ban_target(rel: pathlib.Path) -> bool:
+    """Return True if `rel` is subject to the repository-wide `bincode` recommendation ban."""
+    if rel == pathlib.Path("README.md") or rel == pathlib.Path("مصادر.txt"):
+        return True
+    suffix = rel.suffix.lower()
+    if suffix == ".sh":
+        return True
+    parts = rel.parts
+    if not parts:
+        return False
+    if parts[0].startswith("level-") and suffix == ".md":
+        return True
+    if parts[0] in ("examples", "exercises") and rel.name == "README.md":
+        return True
+    if (
+        len(parts) == 3
+        and parts[0] == ".github"
+        and parts[1] == "workflows"
+        and suffix in (".yml", ".yaml")
+    ):
+        return True
+    return False
+
+
 def verify_bincode_ban_markdown(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ban recommendations of archived/sunset `bincode` in `README.md` and `level-*/**/*.md`.
+    """Ban recommendations of archived/sunset `bincode` across repo READMEs, lessons,
+    `مصادر.txt`, shell scripts (`*.sh`), and `.github/workflows/`.
 
     Mentions in explicit advisory/warning contexts (e.g., citing `RUSTSEC-2025-0141`,
     deprecated/abandoned, or `لا تستخدم`/`تجنّب`) or inside explicit anti-pattern blocks
     (`// ❌` / `# ❌`) are allowed.
     """
     rel = file_path.relative_to(repo_root)
-    is_target = rel == pathlib.Path("README.md") or (
-        bool(rel.parts) and rel.parts[0].startswith("level-") and rel.suffix == ".md"
-    )
-    if not is_target:
+    if not _is_bincode_ban_target(rel):
         return
     if not _BINCODE_WORD_RE.search(text):
         return
@@ -61,7 +83,12 @@ def verify_bincode_ban_markdown(
                 fence_is_antipattern = False
                 fence_lines = []
                 continue
-            if _BINCODE_WORD_RE.search(line) and not _BINCODE_ADVISORY_RE.search(line):
+            if (
+                _BINCODE_WORD_RE.search(line)
+                and not _BINCODE_ADVISORY_RE.search(line)
+                and "// ❌" not in line
+                and "# ❌" not in line
+            ):
                 errors.append(
                     f"{rel}:{line_no}: sunset-crate lint: `bincode` is archived/unmaintained "
                     "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "

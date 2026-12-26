@@ -3706,7 +3706,7 @@ class TestExternalCrateCompilation(unittest.TestCase):
 
     def test_non_workspace_crates_and_ignored_blocks_cleanly_skipped(self) -> None:
         skipped_samples = [
-            ('// [خارجي: يتطلب tokio-uring]\nuse tokio_uring::fs::File;\nasync fn f(_f: File) {}\n', "rust"),
+            ('// [خارجي: يتطلب sled]\nuse sled::Db;\nfn f(_db: Db) {}\n', "rust"),
             ('// [خارجي: يتطلب aya-ebpf]\nuse aya_ebpf::programs::XdpContext;\nfn f(_c: XdpContext) {}\n', "rust"),
             ('// [أداة: kani]\n#[kani::proof]\nfn p() {}\n', "rust"),
             ('// [أداة: verus]\nuse vstd::prelude::*;\nfn v() {}\n', "rust"),
@@ -4535,6 +4535,55 @@ class TestWave3BSeat2CargoHardening(unittest.TestCase):
         expectation, crate_kind = verify_course.classify_block(block)
         self.assertEqual(expectation, "positive_norun")
         self.assertEqual(crate_kind, "bin")
+
+    def test_external_rust_blocks_pass1_includes_optional_non_workspace_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "02-demo.md"
+            md.parent.mkdir(parents=True)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = []\n', encoding="utf-8"
+            )
+            tmp_dir = root / "build"
+            tmp_dir.mkdir()
+
+            hkdf_block = verify_course.CodeBlock(
+                file_path=md,
+                line_no=10,
+                end_line=15,
+                fence_len=3,
+                info="rust",
+                body=(
+                    '// [خارجي: يتطلب hkdf = "0.12"]\n'
+                    "use hkdf::Hkdf;\n"
+                    "pub fn demo() { let _ = core::mem::size_of::<Hkdf<u8>>(); }\n"
+                ),
+            )
+            stats = verify_course.Stats(skipped=1)
+            errors: list[str] = []
+            with (
+                mock.patch.object(
+                    verify_course._cargo_checks,
+                    "resolve_examples_workspace_externs",
+                    return_value=({"hkdf": str(root / "libhkdf.rlib")}, ()),
+                ) as mock_resolve,
+                mock.patch(
+                    "verifier.cargo_checks.external_rust_blocks._compile_one_external_block",
+                    return_value=(1, None, None),
+                ) as mock_compile,
+            ):
+                verify_course.verify_external_rust_blocks(
+                    [hkdf_block],
+                    root,
+                    tmp_dir,
+                    stats,
+                    errors,
+                )
+            self.assertEqual(errors, [])
+            self.assertTrue(mock_resolve.called)
+            self.assertTrue(mock_compile.called)
+            self.assertEqual(stats.external_ok, 1)
 
 
 if __name__ == "__main__":

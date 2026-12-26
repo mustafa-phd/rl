@@ -205,3 +205,7 @@ from .level10_parity_guardrails import (
     verify_level05_03_regression_guards, verify_level10_parity_guardrails,
 )
 from .level08_regression_guards import verify_level08_regression_guards
+from .web_and_level09_guards import (
+    verify_axum_curl_response_parity, verify_level09_pedagogy_and_parity_guards,
+    verify_opening_walkthrough_symbol_parity,
+)
