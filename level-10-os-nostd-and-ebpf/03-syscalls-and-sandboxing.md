@@ -36,7 +36,7 @@ println!("Read={can_read} | Execve={can_exec}");
 
 المشكلة في جملة واحدة: لماذا لا يكفي أمان الذاكرة في Rust وحدها لحماية خادم شبكي من الاستغلال؟
 
-**تشبيه ملموس وحدوده:** أمان الذاكرة في Rust كجدران فولاذية تمنع كسر الحائط، لكنه لا يمنع موظفًا مخدوعًا من تسليم `/etc/shadow` بسبب ثغرة منطقية (**اجتياز المسار `Path Traversal`**) أو ثغرة في مكتبة C عبر **واجهة الدوال الخارجية (`FFI` — Foreign Function Interface)** التي قد تشغّل **قشرة أوامر (`Shell`)** عبر `execve`.
+**تشبيه ملموس وحدوده:** أمان الذاكرة في Rust كجدران فولاذية تمنع كسر الحائط، لكنه لا يمنع موظفًا مخدوعًا من تسليم `/etc/shadow` بسبب ثغرة منطقية (**اجتياز المسار `Path Traversal`** — الخروج من المجلد المصرّح به عبر `../` للوصول إلى ملفات حسّاسة) أو ثغرة في مكتبة C عبر **واجهة الدوال الخارجية (`FFI` — Foreign Function Interface)** التي قد تشغّل **قشرة أوامر (`Shell`)** عبر `execve`.
 
 **أين ينكسر التشبيه؟** يقسم المعالج الصلاحيات عتاديًا بين حلقة المستخدم غير الموثوقة (`Ring 3` على `x86_64` أو `EL0` على `ARM64`) وحلقة النواة (`Ring 0` / `EL1`)، فيفرض **العزل الأمني (`Sandboxing`)** داخل النواة نفسها.
 
@@ -153,7 +153,7 @@ println!("Read={:?} | Execve={:?}", check(Syscall::Read), check(Syscall::Execve)
 
 **تشبيه ملموس وحدوده:** تفعيل `seccomp-bpf` كإغلاق قفل أحادي الاتجاه داخل النواة: بمجرد غلقه لا توجد أداة لفتحه مجددًا، ويُورَّث القفل تلقائيًا لكل عملية ابن (`fork`/`clone`/`execve`).
 
-**أين ينكسر التشبيه؟** لحماية البرامج المميزة ذات بتّات رفع الامتياز (**`SUID`/`SGID`** مثل `sudo`)، تشترط النواة للعمليات غير المميزة تفعيل **`PR_SET_NO_NEW_PRIVS`** أولًا قبل تحميل المرشّح (`cBPF`) الذي يفحص البنية **`struct seccomp_data`** (`nr`، `arch`، `instruction_pointer`، `args[6]`).
+**أين ينكسر التشبيه؟** لحماية البرامج المميزة ذات بتّات رفع الامتياز (**`SUID`/`SGID`** مثل `sudo`)، تشترط النواة للعمليات غير المميزة تفعيل **`PR_SET_NO_NEW_PRIVS`** أولًا قبل تحميل المرشّح (**`cBPF`** — مرشّح حزم بيركلي الكلاسيكي Classic Berkeley Packet Filter، وهو برنامج بايت-كود مصغّر تنفّذه النواة) الذي يفحص البنية **`struct seccomp_data`** (`nr`، `arch`، `instruction_pointer`، `args[6]`).
 
 تتيح النواة أربعة إجراءات عند مطابقة قاعدة في `seccomp-bpf` (بما فيها التعامل مع استدعاءات مكتبة C القياسية **`glibc`**):
 
@@ -245,7 +245,7 @@ fn announce_sandbox() -> Result<(), Errno> { write_all(stdout(), b"sandboxed\n")
                         └─ داخل المجلد المصرّح به ───────> OwnedFd آمن
 ```
 
-تقيّد الدالة التالية العملية بالقراءة داخل مجلد `pub_dir` فقط عبر حزمة **`landlock`** (منذ Linux 5.13):
+تقيّد الدالة التالية العملية بالقراءة داخل مجلد `pub_dir` فقط عبر حزمة **`landlock`** (منذ Linux 5.13)، مع تحديد إصدار **الواجهة الثنائية للتطبيق (`ABI` — Application Binary Interface، أي العقد الثنائي بين برنامجك والنواة)** عبر `ABI::V5`:
 
 ```rust
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
@@ -360,7 +360,7 @@ println!("{ok:?} | {bad:?}");
 
 ## تحدي
 
-لضمان استحالة استخدام صلاحيات الإقلاع بعد التحوّل إلى عامل معزول، طبّق نمط **`Typestate`** بانتقال أحادي الاتجاه يستهلك الملكية بالقيمة (`self`) بنوعَين منفصلَين: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) و`WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط).
+لضمان استحالة استخدام صلاحيات الإقلاع بعد التحوّل إلى عامل معزول، طبّق نمط **`Typestate`** بانتقال أحادي الاتجاه يستهلك الملكية بالقيمة (`self`) داخل وحدة مغلّفة **`mod sandbox`** تحوي نوعَين بحقول خاصة: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) و`WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط) بحيث يستحيل على المستدعي تزوير `WorkerPolicy` مباشرةً من الخارج.
 
 أضف دالة `drop_privileges(self) -> WorkerPolicy` ودالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إليها، ثم اختبر الانتقال مباشرةً.
 
@@ -368,21 +368,21 @@ println!("{ok:?} | {bad:?}");
 <summary>الحل المقترح</summary>
 
 ```rust
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Syscall { Read, Write, Exit, OpenAt, Socket }
-use Syscall::*;
-struct BootstrapPolicy(&'static [Syscall]);
-struct WorkerPolicy(&'static [Syscall]);
-impl BootstrapPolicy {
-    fn new() -> Self { Self(&[OpenAt, Socket, Read, Write, Exit]) }
-    fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) }
-    fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) }
-}
-impl WorkerPolicy { fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } }
+mod sandbox {
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
+    use Syscall::*;
+    pub struct BootstrapPolicy(&'static [Syscall]);
+    pub struct WorkerPolicy(&'static [Syscall]);
+    impl BootstrapPolicy {
+        pub fn new() -> Self { Self(&[OpenAt, Socket, Read, Write, Exit]) }
+        pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) }
+        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) } }
+    impl WorkerPolicy { pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } } }
+use sandbox::{BootstrapPolicy, Syscall::{OpenAt, Read}, WorkerPolicy};
 fn run_worker(p: &WorkerPolicy) { assert!(!p.is_allowed(OpenAt) && p.is_allowed(Read)); }
 let b = BootstrapPolicy::new();
 assert!(b.is_allowed(OpenAt));
-run_worker(&b.drop_privileges()); // انتقال Typestate أحادي الاتجاه
+run_worker(&b.drop_privileges());
 ```
 
 </details>

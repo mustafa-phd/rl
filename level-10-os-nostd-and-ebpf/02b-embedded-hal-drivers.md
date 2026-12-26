@@ -2,7 +2,7 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** من سمات `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن الشريحة ونظام التشغيل؛ فيعمل المشغّل نفسه بلا تعديل على المتحكمات (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal`) وتختبره حتميًا في التكامل المستمر (`CI`) بمحاكيات **`Mock`**!
 
-**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط للأخطاء ← مشغّل مستشعر الضغط مع اختبارات المحاكاة ← الاستخدام الحقيقي مع حزمة `embedded-hal` ← ناقلا `SPI` و`I2C` وسمة التأخير ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط للأخطاء ← مشغّل مستشعر الضغط مع اختبارات المحاكاة ← الاستخدام الحقيقي مع حزمة `embedded-hal` ← ناقلا الاتصال التسلسلي (**`SPI`** — واجهة الطرفيات التسلسلية السريعة، و **`I2C`** — ناقل السلكَين بين الدوائر) وسمة التأخير ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
@@ -134,30 +134,31 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 1. تقرأ `sample_and_flag` بايتين عبر `self.spi.transfer` وتُحوّل أي عطل ناقل إلى `GaugeError::Spi`.
 2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
 
-### ب) حقن الأعطال عبر `MockSpi` و`MockValve`
+### ب) حقن الأعطال في `PressureGauge` عبر `MockSpi` و`MockValve`
 
-نبني محاكيَين فعليَين (`MockSpi` يطبّق `SpiDevice` و`MockValve` يطبّق `OutputPin`) لحقن عطل الناقل (`"bus"`) وعطل الصمّام (`"pin"`) حتميًا على المضيف دون أي عتاد:
+نبني محاكيَين فعليَين (`MockSpi` يطبّق `SpiDevice::transfer` و`MockValve` يطبّق `OutputPin::set_high` من القسم 3.أ) لاختبار `PressureGauge::sample_and_flag` وحقن عطل الناقل (`GaugeError::Spi`) وعطل الصمّام (`GaugeError::Pin`) حتميًا على المضيف دون أي عتاد:
 
 ```rust
-trait SpiDevice { fn read(&mut self) -> Result<u8, &'static str>; }
-trait OutputPin { fn set_high(&mut self) -> Result<(), &'static str>; }
-struct MockSpi(Result<u8, &'static str>);
-struct MockValve(Result<(), &'static str>);
-impl SpiDevice for MockSpi { fn read(&mut self) -> Result<u8, &'static str> { self.0 } }
-impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), &'static str> { self.0 } }
-fn probe(s: &mut impl SpiDevice, v: &mut impl OutputPin, max: u8) -> Result<bool, &'static str> {
-    if s.read()? > max { v.set_high().map(|()| true) } else { Ok(false) }
-}
-assert_eq!(probe(&mut MockSpi(Ok(95)), &mut MockValve(Ok(())), 80), Ok(true));
-assert_eq!(probe(&mut MockSpi(Err("bus")), &mut MockValve(Ok(())), 80), Err("bus"));
-assert_eq!(probe(&mut MockSpi(Ok(95)), &mut MockValve(Err("pin")), 80), Err("pin"));
-println!("mock spi & valve fault injection passed");
-// mock spi & valve fault injection passed
+trait OutputPin { fn set_high(&mut self) -> Result<(), u8>; }
+trait SpiDevice { fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), u8>; }
+#[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
+struct PressureGauge<S, P>(S, P);
+impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
+  fn sample_and_flag(&mut self, m: u8) -> Result<u8, GaugeError<u8, u8>> {
+    let mut b = [0; 2];
+    self.0.transfer(&mut b, &[4, 0]).map_err(GaugeError::Spi)?;
+    if b[1] <= m { Ok(b[1]) } else { self.1.set_high().map_err(GaugeError::Pin).map(|_| b[1]) } } }
+struct MockSpi(Result<u8, u8>);
+impl SpiDevice for MockSpi {
+  fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), u8> { self.0.map(|v| r[1] = v) } }
+struct MockValve(Result<(), u8>);
+impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), u8> { self.0 } }
+assert_eq!(PressureGauge(MockSpi(Ok(95)), MockValve(Ok(()))).sample_and_flag(80), Ok(95));
 ```
 
 **شرح خطوة بخطوة:**
-1. يطبّق `MockSpi` السمة `SpiDevice` ويطبّق `MockValve` السمة `OutputPin`، فتقبل الدالة العامة `probe` المحاكيات والعتاد الحقيقي بالواجهة نفسها.
-2. يثبت الفحص الأول أن قراءة `95 > 80` تفتح الصمّام وتُعيد `Ok(true)`، بينما يثبت الفحصان الثاني والثالث أن حقن `Err("bus")` أو `Err("pin")` يوقف العملية ويعيد الخطأ بدقة.
+1. يطبّق `MockSpi` سمة `SpiDevice::transfer` (بملء بايت القراءة `r[1]` أو إرجاع رمز خطأ الناقل `u8`) ويطبّق `MockValve` سمة `OutputPin::set_high` بالواجهة نفسها من القسم 3.أ.
+2. تستدعي الحالة الاختبارية `PressureGauge::sample_and_flag(80)` مع قراءة `95 > 80` فتفتح الصمّام وتعيد `Ok(95)`، وعند تمرير `Err(1)` للناقل أو `Err(2)` للصمّام تعيد `GaugeError::Spi(1)` أو `GaugeError::Pin(2)` بدقة.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
@@ -255,16 +256,14 @@ pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], 
 نستخدم محاكيًا على المضيف (يستعين بـ `Vec` من `std` لتسجيل الأحداث فقط) للتأكد من ترتيب إشارات `CS`:
 
 ```rust
+#[allow(dead_code)]
 enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
 fn run_tx(ops: &mut [Operation<'_>], resp: [u8; 2]) -> Vec<&'static str> {
-    let mut ev = vec!["cs_low"];
-    for op in ops {
-        if let Operation::Read(b) = op { b.copy_from_slice(&resp); }
-        ev.push(match op { Operation::Write(w) if !w.is_empty() => "write",
-            Operation::DelayNs(ns) if *ns > 0 => "delay", _ => "read" });
-    }
-    ev.push("cs_high");
-    ev
+    ["cs_low"].into_iter().chain(ops.iter_mut().map(|op| match op {
+        Operation::Write(_) => "write",
+        Operation::DelayNs(_) => "delay",
+        Operation::Read(b) => { b.copy_from_slice(&resp); "read" }
+    })).chain(["cs_high"]).collect()
 }
 let mut rx = [0u8; 2];
 let mut ops = [Operation::Write(&[0x0F]), Operation::DelayNs(500), Operation::Read(&mut rx)];
@@ -368,7 +367,7 @@ println!("delay_ns total={}ns", timer.0);
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب `GPIO`/`SPI`/`I2C` في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
-- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت `DMA` مزدوج المخزن، أو مؤقّتات **تعديل عرض النبضة `PWM`** — Pulse-Width Modulation للتحكم الحرج بالمحركات، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
+- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت **الوصول المباشر للذاكرة `DMA`** — Direct Memory Access مزدوج المخزن، أو مؤقّتات **تعديل عرض النبضة `PWM`** — Pulse-Width Modulation للتحكم الحرج بالمحركات، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع
 

@@ -112,23 +112,23 @@ impl<T: Copy> HwReg<T> {
 use core::{cell::UnsafeCell, ptr};
 #[repr(transparent)] struct HwReg<T>(UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
-    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `self.0.get()` محاذٍ وصالح.
-        let cur = unsafe { ptr::read_volatile(self.0.get()) };
-        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة في السجل.
-        unsafe { ptr::write_volatile(self.0.get(), f(cur)) };
-    }
+    fn load(&self) -> T {
+        // SAFETY: مؤشّر `UnsafeCell<T>` محاذٍ وصالح لقراءة `T: Copy` متطايرة.
+        unsafe { ptr::read_volatile(self.0.get()) } }
+    fn store(&mut self, val: T) {
+        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة في `UnsafeCell<T>`.
+        unsafe { ptr::write_volatile(self.0.get(), val) } }
+    fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())) }
 }
 let mut ctrl = HwReg(UnsafeCell::new(0b0001u32));
-ctrl.update(|v| v | 0b0110);
-ctrl.update(|v| v & !0b0010);
-println!("hw_reg = {:#06b}", ctrl.0.into_inner());
+ctrl.update(|v| (v | 0b0110) & !0b0010);
+println!("hw_reg = {:#06b}", ctrl.load());
 // hw_reg = 0b0101
 ```
 
 **شرح خطوة بخطوة:**
-1. تقرأ `update` القيمة الحالية عبر `ptr::read_volatile`، وتمرّرها إلى الدالة المغلقة `f`، ثم تكتب النتيجة عبر `ptr::write_volatile`.
-2. يفعّل السطر الأول البتّين `1` و`2` (`0b0111`)، ثم يُطفئ السطر الثاني البت `1` فقط عبر `& !0b0010` لتبقى النتيجة `0b0101`.
+1. تقرأ `update` القيمة الحالية عبر `self.load()`، وتمرّرها إلى الدالة المغلقة `f`، ثم تكتب النتيجة عبر `self.store(...)`.
+2. يفعّل القناع `(v | 0b0110) & !0b0010` البتّين `1` و`2` ثم يُطفئ البت `1` فقط، وأخيرًا نطبع القيمة النهائية عبر `ctrl.load()` لتظهر `0b0101`.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -270,7 +270,11 @@ println!("empty={:?}", rx.pop_in_main());
 
 ## 7. مقارنة: `volatile` مقابل `Atomic` والمقاطعات
 
-قبل مقارنة الآليات الثلاث، لاحظ مكونَين عتاديين يظهران عند نقل البيانات السريع: **وحدة الوصول المباشر للذاكرة (`DMA` — Direct Memory Access)** التي تنقل البيانات مباشرةً بين الطرفيات و`RAM` دون تدخّل نواة المعالج، و**كاش البيانات (`D-Cache` — Data Cache)** وهي الذاكرة المخبّأة السريعة داخل المعالج التي قد تحتفظ بنسخة محلية لم تصل بعد إلى `RAM`. يوضّح الجدول التالي حدود كل آلية بدقة:
+المشكلة في جملة واحدة: كثيرًا ما يخلط المبرمجون بين `volatile` و`Atomic*` وتعطيل المقاطعات؛ فكيف تختار الآلية الصحيحة للعتاد أو للخيوط أو لمعالج المقاطعة (`ISR`) دون الوقوع في سباق بيانات أو جمود؟
+
+**تشبيه ملموس وحدوده:** تخيّل ثلاث أدوات أمان في المصنع: `volatile` ككاميرا تُجبر العامل (`LLVM`) على الضغط على الزر الفعلي دون اختصار، و`Atomic*` كإشارة مرور ذرّية تنسّق العبور بين عدة نوى، والقسم الحرج كإيقاف جرس المقاطعة مؤقتًا حتى ينهي العامل تعديل اللوحة.
+
+**أين ينكسر التشبيه؟** لا تغني أي أداة منها عن الأخرى؛ إذ تبقى مكونات عتادية خارج النواة مثل **وحدة الوصول المباشر للذاكرة (`DMA` — Direct Memory Access)** التي تنقل البيانات مباشرةً بين الطرفيات و`RAM`، و**كاش البيانات (`D-Cache` — Data Cache)** التي قد تحتفظ بنسخة محلية لم تصل بعد إلى `RAM`. يوضّح الجدول التالي حدود كل آلية بدقة:
 
 | الآلية | ماذا تمنع؟ | ماذا **لا** تمنع؟ |
 | --- | --- | --- |
@@ -344,7 +348,7 @@ assert_eq!((r.len(), r.drain_to(&mut out), &out, r.len()), (4, 4, b"CDEF", 0));
 
 ## ملحق: التحصين المتقدّم للإنتاج
 
-### 0. الطابور الحلقي الكامل `BatchRing<const N: usize>` مع `push` والتفريغ الدفعي
+### 1. الطابور الحلقي الكامل `BatchRing<const N: usize>` مع `push` والتفريغ الدفعي
 
 يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `push(&self, byte: u8)` لإتمام دورة المنتج والمستهلِك الكاملة عبر حدود الالتفاف:
 
@@ -390,7 +394,7 @@ assert_eq!(ring.drain_to(&mut wrapped), 4);
 assert_eq!((&first, &wrapped, ring.len()), (b"AB", b"CDEF", 0));
 ```
 
-### 1. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
+### 2. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
 
 بناء مرجع عادي (`&T` أو `&mut T`) مباشرةً على **عنوان `MMIO` فيزيائي حقيقي** يُعدّ **سلوكًا غير معرّف (`UB`)**؛ لأن قواعد **تشارك المؤشرات (`Aliasing`)** في Rust/`LLVM` (**`noalias`** و **`dereferenceable`**) تفترض أن الذاكرة خلف `&T` ثابتة لا تتغيّر خارجيًا وخلف `&mut T` حصرية للبرنامج وحده، ما يبيح للمحسّن القراءة التخمينية فوق سجل عتادي قد تُمسح حالته بمجرد قراءته (**Clear-on-Read**).
 
@@ -450,7 +454,7 @@ impl<T: MmioWord> MmioReg<T> {
 
 - **أغلفة الصلاحيات المقيّدة بالأنواع (`ReadOnly` / `WriteOnly` / `ReadWrite`):** توفّر حزم **tock-registers** و**volatile** (ومثال [`mmio.rs`](../examples/level-10-nostd/src/mmio.rs)) أوضاع وصول مختومة لمنع الكتابة في سجل قراءة-فقط أو قراءة سجل كتابة-فقط أو **Clear-on-Read** / **W1C (Write-1-to-Clear)** وقت الترجمة.
 
-### 2. أوضاع الوصول المختومة وقت الترجمة (`HwCell<T, M>` و `mod sealed`)
+### 3. أوضاع الوصول المختومة وقت الترجمة (`HwCell<T, M>` و `mod sealed`)
 
 لتطوير غلاف `HwReg<T>` البسيط إلى غلاف يمنع الكتابة في سجل قراءة-فقط (`RoCell`) أو قراءة سجل كتابة-فقط (`WoCell`) **وقت الترجمة بصفر بايت إضافي**، نغلق أوضاع الوصول خلف وحدة خاصة **`mod sealed`** ونربط الوضع بالهيكل عبر `PhantomData<fn() -> M>`:
 
@@ -500,7 +504,7 @@ pub mod hw {
 }
 ```
 
-### 3. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
+### 4. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
 
 على معالجات ARM Cortex-M، يعتمد تنفيذ الأقسام الحرجة والذرّيات على تفاصيل معمارية المعالج الدقيقة:
 
@@ -508,7 +512,7 @@ pub mod hw {
 - **`BASEPRI` / أولويات متحكم المقاطعات `NVIC`:** يحجب فقط المقاطعات التي تساوي أو تقل أولويتها عن عتبة محددة، فيُبقي المقاطعات فائقة الحساسية للزمن الحقيقي تعمل بزمن استجابة صفري. *(يتوفر `BASEPRI` على ARMv7-M وARMv8-M Mainline مثل Cortex-M3/M4/M7/M33، ولا يوجد على Cortex-M0/M0+/M23 التي تعتمد على `PRIMASK`.)*
 - **قيد `Cortex-M0`/`M0+` (`thumbv6m-none-eabi`):** تفتقر ARMv6-M إلى تعليمات الحصر العتادي **`LDREX`/`STREX`** (فلا تدعم `CAS` أو `fetch_add` عتاديًا)، لكنها تدعم `load` و`store` الذرّيتين مباشرةً — ولذلك يعمل طابور `SpscRing` أعلاه بكفاءة وأمان كاملين على `Cortex-M0`/`M0+`.
 
-### 4. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
+### 5. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 
 تنقل وحدة `DMA` البيانات مباشرةً بين المحيطيات و`RAM` — وغالبًا **دون المرور بـ `D-Cache`** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش:
 
