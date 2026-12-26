@@ -195,8 +195,7 @@ fn parse_entry(line: &str) -> Result<(&str, u16), &str> {
         "WARN" => "warn",
         _ => return Err("unknown_level"),
     };
-    let Ok(port) = port_str.parse::<u16>() else { return Err("invalid_port") };
-    Ok((level, port))
+    match port_str.parse::<u16>() { Ok(port) => Ok((level, port)), Err(_) => Err("invalid_port") }
 }
 
 assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
@@ -207,7 +206,7 @@ assert!(matches!(u8::try_from(300u16), Err(_)));
 
 **ما يحدث خطوة خطوة:**
 1. تقسم `split_once(':')` النص عند أول `:` وتعيد `Option`؛ ثم تحوّله `.ok_or(...)` إلى `Result` ويمرّر `?` الخطأ فورًا إن غاب الفاصل.
-2. تُطابق `tag` عبر `match`، وتُحوَّل `port_str` عبر `parse::<u16>()` (باستخدام Turbofish).
+2. تُطابق `tag` عبر `match`، ثم تُحوَّل `port_str` عبر `parse::<u16>()` (باستخدام Turbofish) وتُفحص نتيجتها بـ `match` لإرجاع `Ok((level, port))` عند النجاح أو `Err("invalid_port")` عند فشل التحويل.
 3. في السطرين الأخيرين نرى الجمع المفحوص `checked_add` والتحويل المفحوص `u8::try_from` دون أي `panic!`.
 
 ---
