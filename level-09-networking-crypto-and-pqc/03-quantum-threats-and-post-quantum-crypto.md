@@ -57,9 +57,9 @@ fn main() -> Result<(), &'static str> {
 
 | نوع العملية التشفيرية | هل تتأثر بـ `HNDL` بأثر رجعي؟ | الأولوية الهندسية | السبب الدقيق |
 | --- | --- | --- | --- |
-| **تبادل المفاتيح (`KEM` / `TLS` / `VPN`)** | **نعم — فورًا** | **عاجلة اليوم (`P0`)** | حركة الشبكة المسجَّلة اليوم يمكن فكّها عند توفر `CRQC` |
+| **تبادل المفاتيح (`KEM` / `TLS` / الشبكات الخاصة الافتراضية `VPN`)** | **نعم — فورًا** | **عاجلة اليوم (`P0`)** | حركة الشبكة المسجَّلة اليوم يمكن فكّها عند توفر `CRQC` |
 | **التوقيعات قصيرة العمر (`TLS Leaf` / `JWT`)** | **لا (بأثر رجعي)** | **متوسطة (`P1`)** | لا يمكن تزوير مصافحة ماضية إلا بامتلاك `CRQC` أثناءها |
-| **توقيعات البنية طويلة العمر (`Root CA` / `Firmware`)** | **تتأثر بطول دورة التحديث** | **عالية (`P0`/`P1`)** | الأجهزة المدمجة وجذور الشهادات تعيش 10–20 سنة دون استبدال سهل |
+| **توقيعات البنية طويلة العمر (هيئات الشهادات الجذرية `Root CA` / `Firmware`)** | **تتأثر بطول دورة التحديث** | **عالية (`P0`/`P1`)** | الأجهزة المدمجة وجذور الشهادات تعيش 10–20 سنة دون استبدال سهل |
 
 ```rust
 fn hndl_urgent_today(shelf_life_yrs: u16, migration_yrs: u16, crqc_eta_yrs: u16) -> bool {
@@ -179,7 +179,7 @@ println!("client_share={client_share}B server_share={server_share}B");
 
 **شرح خطوةً بخطوة:**
 1. يجمع `ClientKeyShare` الهجين مفتاح `ML-KEM-768` العام (`1,184 B`) مع مفتاح `X25519` (`32 B`) بإجمالي `1,216 B`.
-2. رغم بقائه أقل من `TCP MSS` (`1,460 B`) وحده، فإن إضافة بقية ترويسات وامتدادات `TLS ClientHello` (~`300 B`) تتجاوز مقطع `TCP` واحدًا.
+2. رغم بقائه أقل من أقصى حجم مقطع **`TCP MSS`** (*Maximum Segment Size*، `1,460 B`) وحده، فإن إضافة بقية ترويسات وامتدادات `TLS ClientHello` (~`300 B`) تتجاوز مقطع `TCP` واحدًا.
 3. لذلك تخطّط البروتوكولات الحديثة لميزانية حزمتين عند نشر المصافحة الهجينة على `TCP` و `QUIC`.
 
 ---
@@ -230,20 +230,21 @@ fn is_all_zero(bytes: &[u8; 32]) -> bool {
     bytes.iter().fold(0u8, |acc, &b| acc | std::hint::black_box(b)) == 0
 }
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
-    (!is_all_zero(ss_x25519) && !is_all_zero(ss_mlkem)).then_some(())?;
+    let any_zero = is_all_zero(ss_x25519) | is_all_zero(ss_mlkem);
+    (!any_zero).then_some(())?;
     let mut ikm = [0u8; 64]; // في الإنتاج: Zeroizing::new([0u8; 64]) قبل HKDF-SHA256
     ikm[..32].copy_from_slice(ss_x25519);
     ikm[32..].copy_from_slice(ss_mlkem);
     Some(ikm)
 }
 assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
-let ikm = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]).unwrap();
-println!("hybrid_ikm_len={}", ikm.len());
+assert!(assemble_hybrid_ikm(&[0x11; 32], &[0u8; 32]).is_none());
+println!("hybrid_ikm_len={}", assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]).unwrap().len());
 // hybrid_ikm_len=64
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `is_all_zero` أي سرّ مشترك صفري بالكامل (مثل ناتج نقطة رتبة منخفضة في `X25519`) قبل دمجه في `IKM`.
+1. تفحص `assemble_hybrid_ikm` كلا السرَّين غير مشروطًا بـ `is_all_zero(ss_x25519) | is_all_zero(ss_mlkem)` عبر معامل البتّات غير المختصر `|` (مثل `subtle::Choice` مع `|` في `kem_hybrid.rs` والملحق). أما المعامل المختصر `&&` فغير آمن لأنه يتخطّى فحص `ss_mlkem` فور كون `ss_x25519` صفريًا، مما يسرّب عبر زمن التنفيذ أيّ السرَّين فشل.
 2. تدمج `assemble_hybrid_ikm` السرَّين بترتيب ثابت (`ss_x25519 || ss_mlkem`) داخل مصفوفة `64` بايتًا لتمريرها إلى `HKDF-SHA256` داخل `Zeroizing<[u8; 64]>`.
 3. في `TLS 1.3` تربط **تجزئة سجل المصافحة (`Transcript Hash`)** كل حقول المصافحة، بينما يستخدم **`X-Wing`** (مُجمِّع `KEM` هجين قياسي يدمج `X25519` و `ML-KEM-768`) الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
 
@@ -438,6 +439,11 @@ fn extract_hybrid_prk(
     Ok((ct.as_slice().to_vec(), prk))
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تولّد الدالة زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`.
+2. تجمع فحصَي السرّ الصفري للسرّ الكلاسيكي وسرّ `PQC` بمعامل البتّات غير المختصر `|` فوق قيم `subtle::Choice` لرفض أي سرّ صفري بلا تسريب توقيت.
+3. تدمج السرَّين داخل `Zeroizing<[u8; 64]>` وتستخلص `PRK` عبر `Hmac<Sha256>` مع ملح فصل النطاق `b"X25519-MLKEM768-v1"`.
 
 ### 2. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
 

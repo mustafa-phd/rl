@@ -316,20 +316,24 @@ fn effective_mss(mtu: u16, ip_hdr: u16, tcp_hdr: u16) -> Option<u16> {
     mtu.checked_sub(ip_hdr)?.checked_sub(tcp_hdr)
 }
 
-fn valid_quic_initial(pkt_len: u16, path_mtu: u16) -> bool {
-    (1200..=path_mtu).contains(&pkt_len)
+fn valid_quic_initial(udp_payload: u16, path_mtu: u16, ip_hdr: u16, udp_hdr: u16) -> bool {
+    path_mtu
+        .checked_sub(ip_hdr)
+        .and_then(|n| n.checked_sub(udp_hdr))
+        .is_some_and(|max_udp| (1200..=max_udp).contains(&udp_payload))
 }
 
-assert_eq!(effective_mss(1500, 20, 20), Some(1460)); // IPv4
-assert_eq!(effective_mss(1500, 40, 20), Some(1440)); // IPv6
-assert!(valid_quic_initial(1200, 1500) && !valid_quic_initial(1199, 1500));
-println!("ipv4_mss={} ipv6_mss={}", effective_mss(1500, 20, 20).unwrap(), 1440);
-// ipv4_mss=1460 ipv6_mss=1440
+assert_eq!((effective_mss(1500, 20, 20), effective_mss(1500, 40, 20)), (Some(1460), Some(1440)));
+assert!(valid_quic_initial(1472, 1500, 20, 8) && !valid_quic_initial(1473, 1500, 20, 8));
+assert!(valid_quic_initial(1452, 1500, 40, 8) && !valid_quic_initial(1453, 1500, 40, 8));
+assert!(valid_quic_initial(1200, 1500, 40, 8) && !valid_quic_initial(1199, 1500, 40, 8));
+println!("ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)");
+// ipv4_mss=1460 ipv6_mss=1440 quic_max_udp=(1472, 1452)
 ```
 
 **شرح خطوةً بخطوة:**
 1. تطرح `effective_mss` ترويسة `IP` (`20` بايتًا لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `TCP` (`20` بايتًا) عبر `checked_sub` لإرجاع `None` بدل الالتفاف إن كان `MTU` أصغر من الترويسات.
-2. تتحقّق `valid_quic_initial` من وقوع رزمة `QUIC` الابتدائية ضمن النطاق `1200..=path_mtu` لتفادي الرفض أو التجزئة على المسار.
+2. تطرح `valid_quic_initial` ترويسة `IP` (`20` بايتًا لـ `IPv4` أو `40` لـ `IPv6`) وترويسة `UDP` (`8` بايتات) من `path_mtu` عبر `checked_sub` لحساب السقف الأقصى لحمولة `UDP` (`1472` بايتًا على `IPv4` و `1452` بايتًا على `IPv6` عند `MTU = 1500`)، ثم تتحقّق وفق `RFC 9000 §14.1` من بقاء حمولة رزمة `QUIC` الابتدائية ضمن `1200..=max_udp` لتلبية الحد الأدنى دون التسبب في تجزئة `IP` على المسار.
 3. **حدّ طبقة التأطير وجسر النقل الآمن:** يبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` على `TCP`، أو `QUIC` مع بتّ عدم التجزئة `DF`). أما التشريح الكامل لـ `TLS 1.3` (`rustls`) و `QUIC` (`quinn`) و `Noise` (`snow`) فيغطّيه مرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ---
@@ -406,7 +410,7 @@ println!("tlv zero-copy parser ok");
 ### 1. أولوية الترويسة (`Header-First Priority`)، `QUIC Varint` القياسي، وحالات `TLV` العدوانية
 
 - **أولوية الترويسة (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs`)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات `Truncated` بحتمية موحّدة.
-- **`QUIC Varint` (`RFC 9000 §16`) و `LEB128`:** قبول الترميزات غير الدنيا (**`Overlong Encodings`**) يخلق تمثيلات متعددة للرقم نفسه، ما يكسر التوقيعات وجدران الحماية. في `QUIC Varint` يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات `Big-Endian`).
+- **`QUIC Varint` (`RFC 9000 §16`) وترميز الأعداد متغيّر الطول `LEB128` (*Little-Endian Base 128*):** قبول الترميزات غير الدنيا (**`Overlong Encodings`**) يخلق تمثيلات متعددة للرقم نفسه، ما يكسر التوقيعات وجدران الحماية. في `QUIC Varint` يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات `Big-Endian`).
 - **حالات `TLV` العدوانية:** امنع الوسوم الأحادية المكرّرة بـ `seen_mask`، وافرض سقف تداخل **`MAX_DEPTH`** (مثل `8`)، وارفض أي وسم حرج مجهول (`Critical Bit`) فورًا.
 
 ```rust
@@ -429,6 +433,11 @@ assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز بباي�
 println!("canonical QUIC varint ok");
 // canonical QUIC varint ok
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقرأ `input.first()?` البايت الأول وتستخرج العرض `width` (`1` أو `2` أو `4` أو `8` بايتات) من البتّين الأعليين (`first >> 6`) ثم تقتطع `raw` عبر `split_at_checked`.
+2. تُجمّع الحلقة قيمة العدد من البتّات الستة الدنيا في `raw[0] & 0x3F` متبوعةً بباقي البايتات بترتيب `Big-Endian`.
+3. ترفض الدالة أي ترميز غير أدنى (`val < min_val`) مثل `[0x40, 0x00]` للرقم `0` لمنع التمثيلات المتعددة.
 
 ### 2. التأطير غير الحاجز عبر `bytes::BytesMut`
 
@@ -461,6 +470,11 @@ fn try_decode_zero_copy(
     Ok(Some(buf.split_to(len).freeze())) // O(1): استخراج شريحة مملوكة بلا نسخ
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعيد الدالة `Ok(None)` بأمان إذا لم تكتمل الترويسة (`buf.len() < 4`) أو لم تصل الحمولة كاملةً (`buf.len() < 4 + len`).
+2. عند فشل فحص الإصدار أو الأعلام المحجوزة أو سقف `max_payload`، تفرّغ `buf.clear()` المخزن وتعيد خطأً لإغلاق الاتصال فورًا (`Fail-Closed`).
+3. تتخطّى `buf.advance(4)` الترويسة وتقتطع `buf.split_to(len).freeze()` شريحة `Bytes` مملوكة بزمن $O(1)$ دون نسخ.
 
 ### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`State::Poisoned`)، وصدّ `EmptyFrameFlood`
 
@@ -515,6 +529,11 @@ assert_eq!(d.next_frame(), Ok(Some((1, 1, &b"hi"[..]))));
 assert_eq!(d.finish(), Ok(()));
 ```
 
+**شرح خطوةً بخطوة:**
+1. تحجز الدالة المساعدة `poison` مسار الإغلاق الدائم: تفرّغ المخزن وتضبط `poisoned = true` بحيث ترفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`.
+2. تفحص `next_frame` الإصدار والأعلام وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`) قبل تقديم المؤشّر `self.pos`.
+3. تضمن `finish` عند نهاية التدفق عدم بقاء بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
+
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
 | الهجوم | الآلية العدوانية | الدفاع الهندسي الإلزامي |
@@ -559,6 +578,11 @@ let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exa
 println!("slowloris deadline helper verified");
 // slowloris deadline helper verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `deadline.checked_duration_since(Instant::now())` الوقت المتبقي من المهلة الإجمالية في كل دورة قراءة، وتعيد `ErrorKind::TimedOut` فور انتهائها.
+2. تمرّر الوقت المتبقي إلى `stream.set_read_timeout(Some(remaining))` فتمنع المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
+3. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا بـ `UnexpectedEof` إذا أغلق الطرف المقابل الاتصال قبل اكتمال الإطار.
 
 ---
 

@@ -250,7 +250,7 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 **شرح خطوةً بخطوة:**
 1. تفرض `verify_pkce_s256` قيود `RFC 7636 §4.1` على `code_verifier`: طولًا بين `43..=128` بايتًا وأحرف `ASCII` غير محجوزة فقط (`[A-Za-z0-9._~-]`)، وترفض طريقة `plain` نهائيًا.
 2. تحسب الدالة بصمة `SHA-256` وترميز Base64URL غير المبطَّن على المكدس داخل `Zeroizing` لمسحهما تلقائيًا، ثم تقارن النتيجة بـ `challenge` بزمن ثابت عبر `subtle::ConstantTimeEq` (طابق `verify_pkce_s256` في [`examples/token-primitives/src/pkce.rs`](../examples/token-primitives/src/pkce.rs)).
-3. وبالمثل في `OIDC` نقارن بصمتَي **`at_hash`** (بصمة رمز الوصول — *Access Token Hash*) و **`c_hash`** (بصمة شيفرة التفويض — *Code Hash*) — وهما النصف الأيسر `128-bit` من `SHA-256` — بزمن ثابت دائمًا عبر `subtle::ConstantTimeEq`.
+3. وبالمثل في `OIDC` (وفق *OpenID Connect Core 1.0* القسمين `3.1.3.6` و `3.3.2.11`)، تعتمد خوارزمية التجزئة وطول النصف الأيسر لبصمتَي **`at_hash`** (بصمة رمز الوصول — *Access Token Hash*) و **`c_hash`** (بصمة شيفرة التفويض — *Code Hash*) على ترويسة `alg` في `ID Token`: النصف الأيسر `128-bit` من `SHA-256` لخوارزميات `*256`، و `192-bit` من `SHA-384` لـ `*384`، و `256-bit` من `SHA-512` لـ `*512` و `EdDSA`/`Ed25519`، مع مقارنتهما بزمن ثابت دائمًا عبر `subtle::ConstantTimeEq`.
 
 ---
 
@@ -404,11 +404,16 @@ fn verify_eddsa_jwt(
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يثبّت `Validation::new(Algorithm::EdDSA)` خوارزمية التحقق على الخادم ويفرض المُصدِر والجمهور والمطالبات الإلزامية مع هامش انحراف ساعة `leeway = 30` ثانية.
+2. يفحص المقطع `data.header` صراحةً لرفض `jku`/`jwk`/`x5u`/`x5c`، والتحقّق من تطبيع `typ` إلى `at+jwt` وسلامة محارف `kid` عبر `is_safe_kid`.
+3. تفرض البوابات الزمنية في النهاية عدم انقلاب النافذة (`nbf < exp` و `iat < exp`) وتقييد **مدة الصلاحية القصوى (`TTL` — Time To Live)** بـ `MAX_SESSION_TTL_SECS` بحساب مشبَع (`saturating_sub`/`saturating_add`).
+
 ### 2. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 
 - **المفاتيح المكررة (`Duplicate JSON Keys`):** ترفض هياكل `#[derive(Deserialize)]` الصريحة التكرار تلقائيًا، بينما تقبل `serde_json::Value` والخرائط و `#[serde(flatten)]` آخر مفتاح بصمت (`Last-Wins`). طبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** دون `JwtClaims`.
 - **فشل `crit` المغلق وتطبيع `typ`:** ارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`)، وارفض `crit: []` أو أي امتداد `crit` غير مدعوم بفشل مغلق وفق `RFC 7515 §4.1.11`، وطبّع `header.typ` بإزالة بادئة `application/` وفق `RFC 9068`.
-- **سقوف `PASETO` بصفر تخصيص قبل المصادقة:** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و `DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) وطول `base64url_decoded_len_exact` داخل `StackScratch` (`51 KiB`).
+- **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و `DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) وطول `base64url_decoded_len_exact`، ثم تستخدم مسارًا سريعًا على المكدس (`StackScratch`) بسعة `2 KiB` للجسم و `512 B` للتذييل مع تراجع محدود إلى `Zeroizing<Vec<u8>>` على الكومة (`try_reserve_exact`) قبل التحقق ثابت الزمن من وسم المصادقة (MAC).
 - **عزل المفاتيح وأخطاء المكدس:** يحمل `JwtError` (`Copy`) تسميات الرفض داخل `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`.
 
 ```rust
@@ -453,6 +458,11 @@ assert_eq!(
 println!("5-gate temporal lease validation passed");
 // 5-gate temporal lease validation passed
 ```
+
+**شرح خطوةً بخطوة:**
+1. تفحص البوابتان الأوليان سلامة ترتيب الأوقات: رفض النافذة المنقلبة (`activates_at >= expires_at`) ورفض الإصدار المستقبلي (`granted_at > cutoff`).
+2. تتحقّق البوابتان التاليتان من الصلاحية الحالية مع هامش انحراف الساعة `skew_budget_secs` بحساب مشبَع (`LeaseExpired` و `LeaseInactive`).
+3. تفرض البوابة الخامسة سقف `ttl_cap_secs` على عمر العقد الكلي والمنقضي عبر `saturating_sub` قبل إرجاع هوية `lease.principal`.
 
 ---
 
