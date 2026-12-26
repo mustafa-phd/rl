@@ -74,7 +74,7 @@ println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
 
 ---
 
-## 2. لماذا يسبّب `Future::drop` ثغرة `UAF` وكيف تحلّها `tokio-uring`؟
+## 2. لماذا يسبّب `Future::drop` ثغرة الاستخدام بعد التحرير (`UAF`) وكيف تحلّها `tokio-uring`؟
 
 **المشكلة:** إذا أُلغي `Future` في `io_uring` (بسبب `timeout` أو `select!`) وحُرّر مخزن مكدس `&mut [u8]`، تواصل النواة الكتابة عبر `DMA` في ذاكرة محرّرة (`Use-After-Free`).
 
@@ -121,7 +121,7 @@ fn read_with_uring() -> std::io::Result<()> {
 | **`PID`** | شجرة العمليات (`PID 1`) | تمنع رؤية أو إرسال إشارات (`kill`) لعمليات المضيف |
 | **`NET`** | بطاقات الشبكة والمنافذ | تعزل الشبكة تمامًا حتى يُربط جسر/`veth` |
 | **`MNT`** | شجرة نقاط التركيب | أساس فصل جذر الحاوية عن المضيف عبر `pivot_root` |
-| **`IPC`** | الذاكرة المشتركة والطوابير | تمنع التنصّت على ذاكرة `System V` / `POSIX IPC` |
+| **`IPC`** | الذاكرة المشتركة وطوابير التواصل بين العمليات | تمنع التنصّت على ذاكرة `System V` وواجهة `POSIX IPC` |
 | **`UTS`** | اسم المضيف والنطاق | تعزل الهوية الشبكية للحاوية |
 | **`CGROUP`** | رؤية `/proc/self/cgroup` | تخفي بنية `Cgroups` للمضيف |
 | **`TIME`** | إزاحات `CLOCK_MONOTONIC` و`BOOTTIME` | تمنع كشف مدة تشغيل المضيف (منذ Linux 5.6؛ لا تغيّر `CLOCK_REALTIME`) |
@@ -141,7 +141,7 @@ fn read_with_uring() -> std::io::Result<()> {
 تفرض **`Cgroups v2`** (`/sys/fs/cgroup/`) السقوف التالية بشجرة هرمية موحّدة:
 
 - **`cgroup.subtree_control`:** يفوّض المتحكمات (`+memory +pids`) من الأعلى للأسفل؛ ووفق قاعدة منع العمليات الداخلية (`No Internal Processes`) يفشل بـ `EBUSY` إن حوت مجموعة أب غير جذرية عمليات في `cgroup.procs`.
-- **`memory.max` و`memory.high` و`memory.oom.group`:** يحدّد `memory.max` السقف الصارم بـ **البايت** (`67108864` لـ `64 MiB`) وتجاوزه يفعّل `OOM Killer` داخل المجموعة فقط (و`memory.oom.group = 1` ينهي كل عمليات المجموعة ذرّيًا)، بينما `memory.high` سقف ضغط ناعم للاسترداد المبكر.
+- **`memory.max` و`memory.high` و`memory.oom.group`:** يحدّد `memory.max` السقف الصارم بـ **البايت** (`67108864` لـ `64 MiB`) وتجاوزه يفعّل **قاتل نفاد الذاكرة (`OOM Killer`)** داخل المجموعة فقط (و`memory.oom.group = 1` ينهي عمليات المجموعة ذرّيًا)، بينما `memory.high` سقف ضغط ناعم للاسترداد المبكر.
 - **`pids.max` و`cpu.max` و`io.max`:** يوقف `pids.max` قنابل التفرّع بـ `EAGAIN`، ويضبط `cpu.max` حصة المعالج بالميكروثانية (`50000 100000` = 50%)، ويقيّد `io.max` سرعة القرص (`rbps`/`wbps`/`riops`/`wiops`).
 - **إسقاط `Capabilities` + `PR_SET_NO_NEW_PRIVS` + جذر القراءة فقط:** جزّأت Linux صلاحيات `root` (مثل `CAP_NET_BIND_SERVICE` للمنافذ `< 1024` مقابل `CAP_SYS_ADMIN` المكافئة لـ `root` كامل!). أسقط جميع الصلاحيات (`drop_all_caps = true`) مع `PR_SET_NO_NEW_PRIVS` ونظام ملفات جذري للقراءة فقط (`tmpfs` بـ `noexec,nosuid,nodev` للمؤقتات).
 
@@ -327,7 +327,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 | الطبقة | الآلية في نواة Linux | ماذا تعزل أو تقيّد؟ |
 | --- | --- | --- |
-| **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` + `Fixed Buffers` + `SQPOLL` | تقلّل تبديلات السياق بنموذج Proactor |
+| **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` + `Fixed Buffers` + استطلاع النواة (`SQPOLL`) | تقلّل تبديلات السياق بنموذج Proactor |
 | **`Namespaces` (8)** + `pivot_root` | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا وتمنع هروب `chroot` |
 | **`Cgroups v2`** | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة وFork Bombs وتفرض حصص CPU/IO |
 | **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + `RO rootfs` | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |

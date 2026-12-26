@@ -227,7 +227,7 @@ proptest! {
 | --- | --- | --- |
 | **Roundtrip (الرحلة الكاملة)** | `decode(encode(x)) == x` | المحلّلات، التشفير، الضغط، التسلسل (`serde`) |
 | **Idempotence (عدم التغيّر بالتكرار)** | `f(f(x)) == f(x)` | التطبيع، الترتيب (`sort`)، تنسيق النصوص |
-| **Oracle / Model (المرجع القياسي)** | `fast_impl(x) == naive_model(x)` | مقارنة `RingBuffer` أو SIMD بنسخة بسيطة (`VecDeque`) |
+| **Oracle / Model (المرجع القياسي)** | `fast_impl(x) == naive_model(x)` | مقارنة `RingBuffer` أو **المعالجة المتجهية (`SIMD`)** بنسخة بسيطة (`VecDeque`) |
 | **Invariant Preservation (حفظ الثوابت)** | `len(sorted(v)) == len(v)` و `is_sorted` | الأشجار، الطوابير الحلقية، المخصّصات |
 
 ### خطأ قريب (Near-Miss)
@@ -336,7 +336,7 @@ println!("delta roundtrip & length invariants ok");
 | التوقيع | آلية التوجيه والتكلفة | متى تستخدمه؟ |
 | --- | --- | --- |
 | **`impl Strategy<Value = T>`** | توجيه ساكن (`Static Dispatch`) بلا `Heap` وقابل للتضمين | الخيار الافتراضي عندما ترجع جميع الفروع نفس النوع الملموس |
-| **`BoxedStrategy<T>`** (`.boxed()`) | محو نوع (`Arc<dyn Strategy<...>>`) بلا `Send + Sync` | عند تفرّع `if`/`match` بأنواع مختلفة أو **الاستراتيجيات العودية** (AST/JSON) |
+| **`BoxedStrategy<T>`** (`.boxed()`) | محو نوع (`Arc<dyn Strategy<...>>`) بلا `Send + Sync` | عند تفرّع `if`/`match` بأنواع مختلفة أو **الاستراتيجيات العودية** (شجرة النحو المجردة `AST` / `JSON`) |
 | **`SBoxedStrategy<T>`** (`.sboxed()`) | مثل `BoxedStrategy<T>` مع قيد `Send + Sync` | عندما تحتاج تمرير الاستراتيجية عبر الخيوط |
 
 ```rust

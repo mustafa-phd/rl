@@ -444,7 +444,7 @@ let _ = retry_once(NonCloneReq("pay".into()), |_| false); // E0277: `NonCloneReq
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق منظومة `tonic` + `tower` بين الخدمات الداخلية؟** لأن عقد `.proto` يمنع اختلاف الحقول وقت الترجمة، وترميز `Protobuf` أصغر وأسرع من `JSON`، وتوحيد `tower::Service` يسمح بكتابة طبقة وسيط واحدة وتشغيلها على `Axum` و `tonic` معًا.
-- **متى لا يكون `gRPC` الخام كافيًا؟** عندما يتصل **متصفح الويب** مباشرةً بالخدمة؛ لأن واجهات `fetch` في المتصفح لا تكشف تذييلات `HTTP/2` (`grpc-status`)، فتحتاج إما إلى `REST`/`GraphQL` أو إلى جسر **`gRPC-Web`** المشروح في الملحق أدناه.
+- **متى لا يكون `gRPC` الخام كافيًا؟** عندما يتصل **متصفح الويب** مباشرةً بالخدمة؛ لأن واجهات `fetch` في المتصفح لا تكشف تذييلات `HTTP/2` (`grpc-status`)، فتحتاج إما إلى واجهات **نقل الحالة التمثيلية (`REST`)** أو **`GraphQL`**، أو إلى جسر **`gRPC-Web`** المشروح في الملحق أدناه.
 
 ## خطأ شائع
 
@@ -504,7 +504,7 @@ println!("budget ok");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد أن أتقنت بناء خدمات `tonic` وطبقات `tower`، يتناول هذا الملحق التفاصيل العميقة التي ستحتاجها عند كتابة طبقة `tower` غير متزامنة مخصّصة، أو ربط خادم `gRPC` بمتصفح ويب عبر `gRPC-Web`، أو توحيد المصادقة وعزل الملكية (`BOLA`) في الإنتاج.
+بعد أن أتقنت بناء خدمات `tonic` وطبقات `tower`، يتناول هذا الملحق التفاصيل العميقة التي ستحتاجها عند كتابة طبقة `tower` غير متزامنة مخصّصة، أو ربط خادم `gRPC` بمتصفح ويب عبر `gRPC-Web`، أو توحيد المصادقة ومنع **ثغرة تفويض الكائنات المكسور (`BOLA` — Broken Object Level Authorization)** في الإنتاج.
 
 ### أ) الضغط العكسي (`poll_ready`)، تفادي التغليف المزدوج (`Double-Boxing`)، و `HandleErrorLayer`
 
@@ -535,6 +535,11 @@ fn mount_on_router<S: Svc<Error = Infallible>>(_svc: S) {}
 mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallible`
 ```
 
+**شرح خطوةً بخطوة:**
+1. يطبّق `TimeoutSvc` سمة `Svc` بنوع خطأ قابل للوقوع (`type Error = &'static str`).
+2. تشترط `mount_on_router` القيد `S: Svc<Error = Infallible>` لضمان أن أي خطأ قد تحوّل مسبقًا إلى استجابة صالحة.
+3. يرفض المترجم تمرير `TimeoutSvc` مباشرةً بخطأ عدم تطابق النوع المرتبط `E0271`، وهو ما تعالجه `HandleErrorLayer` أو `GrpcStatusErrorLayer`.
+
 ### ب) الصيغة السلكية لـ `Protobuf` وبروتوكول `gRPC-Web` وسياسة `CORS`
 
 على المستوى السلكي، لا يرسل `Protobuf` أسماء الحقول بل وسمًا مضغوطًا (`tag = (field_number << 3) | wire_type`) يتبعه ترميز **`Varint`** للأعداد (يخزّن الأرقام الصغيرة في بايت واحد: 7 بتات للبيانات والبت الأعلى `0x80` كإشارة للاستمرار).
@@ -542,9 +547,9 @@ mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallib
 ولأن متصفحات الويب لا تكشف تذييلات `HTTP/2` (`grpc-status`) لـ JavaScript، يضع **`gRPC-Web`** (`tonic-web`) الرسائل والتذييلات داخل جسم الرد نفسه بترويسة من 5 بايتات `[1-byte flag][4-byte big-endian length][payload]`:
 
 - **`0x00` لإطارات البيانات** (صفر أو أكثر) يليها **`0x80` لإطار التذييلات الختامي** (واحد على الأكثر في النهاية فقط، مع رفض أي `\r` أو `\n` داخل القيم ضد حقن التذييلات، وفرض حدود `max_frame_bytes` و `max_frames` و `max_total_bytes`).
-- **سياسة `CORS` الإلزامية:** اسمح بطريقة `POST` والترويسات `x-grpc-web, content-type, grpc-timeout`، واكشف `Access-Control-Expose-Headers: grpc-status, grpc-message` وإلا سيحجب المتصفح قراءة رموز أخطاء `gRPC`.
+- **سياسة مشاركة الموارد عبر الأصول (`CORS` — Cross-Origin Resource Sharing) الإلزامية:** اسمح بطريقة `POST` والترويسات `x-grpc-web, content-type, grpc-timeout`، واكشف `Access-Control-Expose-Headers: grpc-status, grpc-message` وإلا سيحجب المتصفح قراءة رموز أخطاء `gRPC`.
   - للتحقق الصارم من أصول `CORS` وتأطير `gRPC-Web` راجع [`examples/authority-primitives/`](../examples/authority-primitives/) و [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) (حيث يقبل `GrpcWebCorsPolicy::try_new` تعداد `CorsCredentialsMode` الصريح مع شرائح مستعارة `&[&str]` لرفض السياسة غير الآمنة قبل أي حجز ذاكرة) والمختبر في [`exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs).
-- **أخطاء ما قبل المصادقة بصفر تخصيص والترميز ثنائي المرور (`encode_grpc_web_frames`):** يطبّق [`GrpcWebError`](../examples/level-05-web-db/src/grpc_web.rs) سمة `Copy` ويخزّن الملصقات في **`InlineLabel`** على المكدس لمنع تضخيم الذاكرة (DoS). وتتحقّق `encode_grpc_web_frames` في مرور أول كامل من ترتيب التذييلات وصحتها وسقف `u32` والمجموع عبر `checked_add` قبل `Vec::try_reserve_exact`، فترفض الإدخال الفاسد بصفر تخصيص أو تُعيد `AllocationFailed` وتبقي الترميز الصالح عند تخصيص واحد.
+- **أخطاء ما قبل المصادقة بصفر تخصيص والترميز ثنائي المرور (`encode_grpc_web_frames`):** يطبّق [`GrpcWebError`](../examples/level-05-web-db/src/grpc_web.rs) سمة `Copy` ويخزّن الملصقات في **`InlineLabel`** على المكدس لمنع **حجب الخدمة (DoS — Denial of Service)** عبر تضخيم الذاكرة. وتتحقّق `encode_grpc_web_frames` أولًا من ترتيب التذييلات وصحتها وسقف `u32` عبر `checked_add` قبل `Vec::try_reserve_exact`، فترفض الفاسد بصفر تخصيص وتُبقي الترميز الصالح عند تخصيص واحد.
 
 ```rust
 fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {
@@ -630,7 +635,7 @@ println!("{reply}");
 
 مع تثبيت هذا الحدّ، استكمل ضوابط الإنتاج التالية:
 - **منع تعداد المعرّفات (`BOLA`):** أرجع **`Code::Unauthenticated`** برسالة ساكنة `"unauthenticated"` عند فشل المصادقة، وأرجع **`Code::NotFound`** الموحّدة لكلٍ من السجل غير الموجود والسجل المملوك لمستخدم آخر (إرجاع `Code::PermissionDenied` يكشف للمهاجم أن المعرّف موجود فعلًا لعميل آخر).
-- **ضوابط الخادم الإنتاجي:** شدّد `.max_decoding_message_size(64 * 1024)` (بدل الافتراضي `4 MiB`)، فعّل `mTLS` بين الخدمات الداخلية، عطّل `Server Reflection` في الإنتاج، ولا تُرجع `Status::internal(err.to_string())` للعميل أبدًا بل سجّل الخطأ داخليًا بـ `tracing::error!` وأعد `Status::internal("internal error")`.
+- **ضوابط الخادم الإنتاجي:** شدّد `.max_decoding_message_size(64 * 1024)` (بدل الافتراضي `4 MiB`)، فعّل **أمان طبقة النقل المتبادل (`mTLS` — Mutual TLS)** بين الخدمات الداخلية، عطّل `Server Reflection` في الإنتاج، ولا تُرجع `Status::internal(err.to_string())` للعميل أبدًا بل سجّل الخطأ داخليًا بـ `tracing::error!` وأعد `Status::internal("internal error")`.
 
 ---
 
