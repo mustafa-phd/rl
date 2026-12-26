@@ -406,7 +406,7 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, u16), ()> {
     let ip_end = 14usize.checked_add(tot).ok_or(())?;
     ptr_at::<[u8; 0]>(ctx, ip_end)?;
     let rem = ip_end.checked_sub(l4_off).ok_or(())?;
-    if mf && (rem == 0 || rem % 8 != 0) { return Err(()); }
+    if mf && (rem == 0 || !rem.is_multiple_of(8)) { return Err(()); }
     let port = match ip[9] {
         6 => {
             (rem >= 20).then_some(()).ok_or(())?;
@@ -500,59 +500,142 @@ pub async fn watch_drop_events(
   - **`UDP` و`TCP`:** نُلزم `UDP` بـ `UDP_MIN_HLEN = 8` بايت وحظر منافذ التضخيم `[19, 11211]`، مع فحص `udp_len` بوعي الشظايا وفق `RFC 768` (`udp_len > remaining` عند `is_more_fragments = true` وإلا `8 <= udp_len <= remaining`)؛ ونُلزم `TCP` بـ `TCP_MIN_HLEN = 20` بايت وصحة `Data Offset` (`>= 5` و`* 4 <= remaining`).
   - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى الكامل لترويسة `ICMP` (`ICMP_MIN_HLEN = 8` بايت وفق RFC 792 وRFC 4443: النوع والرمز ومجموع التدقيق و4 بايتات بقية الترويسة)، فتُسقَط حزم `ICMP` ذات 4 بايتات فورًا.
 
-يجمع المرشّح الموحّد **`xdp_guard_udp_amp`** التالي في `#![no_std]` تقشير `VLAN`/`QinQ` وفحص `ARP`، ثم **يُفوِّض مباشرةً إلى `parse_ipv4` و`parse_ipv6`** حفاظًا على فحوصات `seen_fragment` و`is_more_fragments` و`ICMP_MIN_HLEN = 8` وتتبّع امتدادات `IPv6` الأربعة دون تكرار:
+نبدأ بمحلّل ترويسة `IPv4` في `#![no_std]`؛ حيث يفحص الإصدار وطول الترويسة `hdr_len` والطول الكلي `total_len`، ويرفض الشظايا غير الأولية، ويشترط عند `MF = 1` أن يكون المتبقي مضاعفًا موجبًا لـ `8` بايت عبر `is_multiple_of(8)`:
+
+```rust
+#![no_std]
+
+fn read_be16(pkt: &[u8], off: usize) -> Option<u16> {
+    let bytes = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
+    let hdr = pkt.get(off..off.checked_add(20)?)?;
+    let version = hdr[0] >> 4;
+    let hdr_len = usize::from(hdr[0] & 0x0F) * 4;
+    let total_len = usize::from(read_be16(hdr, 2)?);
+    if version != 4 || hdr_len < 20 || total_len < hdr_len {
+        return None;
+    }
+    let ip_slice = pkt.get(off..off.checked_add(total_len)?)?;
+    let frag_field = read_be16(hdr, 6)?;
+    let is_more_fragments = (frag_field & 0x2000) != 0;
+    let remaining = ip_slice.len().checked_sub(hdr_len)?;
+    if (frag_field & 0x1FFF) != 0 {
+        return None;
+    }
+    if is_more_fragments && (remaining == 0 || !remaining.is_multiple_of(8)) {
+        return None;
+    }
+    Some((ip_slice.get(hdr_len..)?, hdr[9], is_more_fragments))
+}
+```
+
+**شرح خطوة بخطوة:**
+1. تقصّ `pkt.get(off..off.checked_add(total_len)?)` شريحة `IPv4` عند `total_len` بالضبط فتُسقِط أي حشو `Ethernet` صفري لاحق.
+2. يتحقّق الشرطان الأخيران من رفض الشظايا غير الأولية ومن محاذاة الشظية الأولية لمضاعف `8` بايت بـ `remaining.is_multiple_of(8)`.
+
+ننتقل الآن إلى محلّل `IPv6` الذي يمشي عبر سلسلة امتدادات محدودة بسقف `4` ترويسات (`RFC 8200`) مع تتبّع `seen_fragment` وفحص `is_multiple_of(8)` نفسه:
+
+```rust
+#![no_std]
+fn read_be16(pkt: &[u8], off: usize) -> Option<u16> {
+    let b = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
+    let hdr = pkt.get(off..off.checked_add(40)?)?;
+    if hdr[0] >> 4 != 6 { return None; }
+    let payload_len = usize::from(read_be16(hdr, 4)?);
+    let end = off.checked_add(40)?.checked_add(payload_len)?;
+    let ip_slice = pkt.get(off..end)?;
+    let (mut cursor, mut next_hdr, mut seen_fragment) = (40usize, hdr[6], None);
+    for ext_idx in 0..4 {
+        if matches!(next_hdr, 50 | 51) || (next_hdr == 0 && ext_idx != 0) {
+            return None;
+        }
+        if matches!(next_hdr, 0 | 43 | 60) {
+            let min_len = if next_hdr == 43 { 4 } else { 2 };
+            let ext = ip_slice.get(cursor..cursor.checked_add(min_len)?)?;
+            if next_hdr == 43 && ext[3] != 0 { return None; }
+            let ext_len = (usize::from(ext[1]) + 1) * 8;
+            cursor = cursor.checked_add(ext_len).filter(|&n| n <= ip_slice.len())?;
+            next_hdr = ext[0];
+        } else if next_hdr == 44 {
+            let next_cur = cursor.checked_add(8)?;
+            if seen_fragment.is_some() || next_cur > ip_slice.len() { return None; }
+            let frag_field = read_be16(ip_slice, cursor + 2)?;
+            let remaining = ip_slice.len() - next_cur;
+            let more = (frag_field & 1) != 0;
+            let bad_align = more && (remaining == 0 || !remaining.is_multiple_of(8));
+            if (frag_field & 0xFFF8) != 0 || bad_align { return None; }
+            seen_fragment = Some(more);
+            next_hdr = ip_slice[cursor];
+            cursor = next_cur;
+        } else {
+            return Some((ip_slice.get(cursor..)?, next_hdr, seen_fragment == Some(true)));
+        }
+    }
+    let is_ext = matches!(next_hdr, 0 | 43 | 44 | 50 | 51 | 60);
+    (!is_ext).then_some((ip_slice.get(cursor..)?, next_hdr, seen_fragment == Some(true)))
+}
+```
+
+**شرح خطوة بخطوة:**
+1. يفرض `ext_idx != 0` قاعدة `RFC 8200 §4.1` لـ `Hop-by-Hop`، ويرفض `ext[3] != 0` ترويسة التوجيه `Routing = 43` عندما يكون `segments_left > 0`.
+2. يمنع `seen_fragment` تكديس أكثر من ترويسة `Fragment = 44` واحدة ويُوحّد فحص محاذاة `8` بايت بـ `remaining.is_multiple_of(8)`.
+
+أخيرًا يجمع المرشّح **`xdp_guard_udp_amp`** تقشير `VLAN`/`QinQ` وفحص `ARP` وتدقيق ترويسات `L4` (`TCP`/`UDP`/`ICMP`) عبر دالة مساعدة مسمّاة `inspect_l2_l4` بدل إغلاق فوري مجهول:
 
 ```rust
 #![no_std]
 pub const ICMP_MIN_HLEN: usize = 8;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum XdpVerdict { Pass, Drop }
-fn be16(p: &[u8], o: usize) -> Option<u16> {
-    p.get(o..o.checked_add(2)?).map(|b| u16::from_be_bytes([b[0], b[1]])) }
-pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
-    let h = pkt.get(off..off.checked_add(20)?)?;
-    let (hl, tot) = (usize::from(h[0] & 15) * 4, usize::from(be16(h, 2)?));
-    if h[0] >> 4 != 4 || hl < 20 || tot < hl { return None; }
-    let ip = pkt.get(off..off.checked_add(tot)?)?;
-    let (f, r) = (be16(h, 6)?, ip.len().checked_sub(hl)?);
-    let ok = (f & 0x1FFF) == 0 && ((f & 0x2000) == 0 || (r > 0 && r.is_multiple_of(8)));
-    ok.then_some((ip.get(hl..)?, h[9], (f & 0x2000) != 0)) }
-pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
-    let h = pkt.get(off..off.checked_add(40)?)?;
-    let end = (h[0] >> 4 == 6).then_some(off + 40)?.checked_add(usize::from(be16(h, 4)?))?;
-    let (ip, mut cur, mut nh, mut seen_fragment) = (pkt.get(off..end)?, 40usize, h[6], None);
-    for idx in 0..4 {
-        if matches!(nh, 50 | 51) || (nh == 0 && idx != 0) { return None; }
-        if matches!(nh, 0 | 43 | 60) {
-            let p = ip.get(cur..cur.checked_add(if nh == 43 { 4 } else { 2 })?)?;
-            let len = (nh != 43 || p[3] == 0).then_some((usize::from(p[1]) + 1) * 8)?;
-            (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip.len())?, p[0]);
-        } else if nh == 44 {
-            let nx = cur.checked_add(8).filter(|&n| seen_fragment.is_none() && n <= ip.len())?;
-            let (f, r) = (be16(ip, cur + 2)?, ip.len() - nx);
-            if (f & 0xFFF8) != 0 || (f & 1 != 0 && (r == 0 || r % 8 != 0)) { return None; }
-            (seen_fragment, nh, cur) = (Some((f & 1) != 0), ip[cur], nx);
-        } else { return Some((ip.get(cur..)?, nh, seen_fragment == Some(true))); }
-    }
-    (!matches!(nh, 0|43|44|50|51|60)).then_some((ip.get(cur..)?, nh, seen_fragment == Some(true))) }
-pub fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict { (|| -> Option<()> {
-    let (mut et, mut off) = (be16(pkt, 12)?, 14usize);
-    for _ in 0..2 { if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-        (et, off) = (be16(pkt, off + 2)?, off.checked_add(4).filter(|&n| n <= pkt.len())?); }
-    let (l4, p, is_more_fragments) = match et {
-        0x0806 => return (off + 28 <= pkt.len()).then_some(()),
-        0x0800 => parse_ipv4(pkt, off)?, 0x86DD => parse_ipv6(pkt, off)?, _ => return None };
-    match p {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XdpVerdict { Pass, Drop }
+type L3Parser = fn(&[u8], usize, u16) -> Option<(&[u8], u8, bool)>;
+fn read_be16(pkt: &[u8], off: usize) -> Option<u16> {
+    let b = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, is_more_fragments: bool) -> bool {
+    match proto {
         6 => l4.len() >= 20 && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
-        17 => l4.len() >= 8 && ![19, 11211].contains(&be16(l4, 2)?) && match usize::from(
-            be16(l4, 4)?) { udp_len if is_more_fragments => udp_len > l4.len(),
-            udp_len => (8..=l4.len()).contains(&udp_len) },
-        1 | 58 => (p == 1) == (et == 0x0800) && l4.len() >= ICMP_MIN_HLEN, _ => false,
-    }.then_some(()) })().map_or(XdpVerdict::Drop, |()| XdpVerdict::Pass) }
+        17 => {
+            let Some(dst_port) = read_be16(l4, 2) else { return false };
+            let Some(udp_len) = read_be16(l4, 4).map(usize::from) else { return false };
+            let len_ok = if is_more_fragments {
+                udp_len > l4.len()
+            } else {
+                (8..=l4.len()).contains(&udp_len)
+            };
+            l4.len() >= 8 && ![19, 11211].contains(&dst_port) && len_ok
+        }
+        1 | 58 => (proto == 1) == (ethertype == 0x0800) && l4.len() >= ICMP_MIN_HLEN,
+        _ => false,
+    }
+}
+fn inspect_l2_l4(pkt: &[u8], parse_l3: L3Parser) -> Option<()> {
+    let (mut ethertype, mut off) = (read_be16(pkt, 12)?, 14usize);
+    for _ in 0..2 {
+        if !matches!(ethertype, 0x8100 | 0x88A8 | 0x9100) { break; }
+        ethertype = read_be16(pkt, off + 2)?;
+        off = off.checked_add(4).filter(|&n| n <= pkt.len())?;
+    }
+    if ethertype == 0x0806 {
+        return off.checked_add(28).is_some_and(|n| n <= pkt.len()).then_some(());
+    }
+    let (l4, proto, is_more_fragments) = parse_l3(pkt, off, ethertype)?;
+    validate_l4(l4, proto, ethertype, is_more_fragments).then_some(())
+}
+pub fn xdp_guard_udp_amp(pkt: &[u8], parse_l3: L3Parser) -> XdpVerdict {
+    inspect_l2_l4(pkt, parse_l3).map_or(XdpVerdict::Drop, |()| XdpVerdict::Pass)
+}
 ```
 
 **شرح خطوة بخطوة:**
-1. تقشّر `xdp_guard_udp_amp` حتى وسمَي `VLAN`/`QinQ` وتقبل `ARP` المكتمل (28 بايت) فقط، ثم تفوّض `IPv4` إلى `parse_ipv4` و `IPv6` إلى `parse_ipv6` مع تتبّع امتدادات `IPv6` الأربعة و `seen_fragment`.
-2. تتحقّق من ترويسة `TCP` أو `UDP` (مع حظر منفذَي التضخيم `19` و `11211` وفحص `udp_len` بوعي الشظايا) أو `ICMP` بحدّ `ICMP_MIN_HLEN = 8`، وتُسقط أي حزمة مخالفة بسياسة `Fail-Closed`.
+1. تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ` وتقبل `ARP` المكتمل (28 بايت) فقط، ثم تفوّض `L3` إلى `parse_ipv4` أو `parse_ipv6` عبر `parse_l3`.
+2. تتحقّق `validate_l4` من ترويسة `TCP` أو `UDP` (مع حظر منفذَي التضخيم `19` و `11211` وفحص `udp_len` بوعي الشظايا) أو `ICMP` بحدّ `ICMP_MIN_HLEN = 8`، وتُسقط `xdp_guard_udp_amp` أي حزمة مخالفة بسياسة `Fail-Closed`.
 
 > **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` و`xdp_filter_packet` مع `ARP_MIN_HLEN` و`MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 

@@ -218,23 +218,43 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 نحجز المصفوفة في `.bss` عبر `[const { AtomicU8::new(0) }; N]`، ويكتب `ISR` البايت أولًا ثم ينشر `tail` بترتيب `Release`:
 
+<details open>
+<summary>هيكل SpscRing ودالة الدفع push_from_isr</summary>
+
 ```rust
 #![no_std]
-use core::sync::atomic::{AtomicU8, AtomicUsize as Au, Ordering as Ord};
-pub struct SpscRing<const N: usize> { buf: [AtomicU8; N], head: Au, tail: Au }
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+pub struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
 impl<const N: usize> SpscRing<N> {
     pub const fn new() -> Self {
         assert!(N.is_power_of_two());
-        Self { buf: [const { AtomicU8::new(0) }; N], head: Au::new(0), tail: Au::new(0) }
+        Self {
+            buf: [const { AtomicU8::new(0) }; N],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
     }
+
     pub fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
-        let (t, h) = (self.tail.load(Ord::Relaxed), self.head.load(Ord::Acquire));
-        if t.wrapping_sub(h) == N { return Err(byte); }
-        self.buf[t & (N - 1)].store(byte, Ord::Relaxed);
-        Ok(self.tail.store(t.wrapping_add(1), Ord::Release))
+        let t = self.tail.load(Ordering::Relaxed);
+        let h = self.head.load(Ordering::Acquire);
+        if t.wrapping_sub(h) == N {
+            return Err(byte);
+        }
+        self.buf[t & (N - 1)].store(byte, Ordering::Relaxed);
+        self.tail.store(t.wrapping_add(1), Ordering::Release);
+        Ok(())
     }
 }
 ```
+
+</details>
 
 **شرح خطوة بخطوة:**
 1. يثبت `assert!(N.is_power_of_two())` وقت الترجمة صلاحية القناع `& (N - 1)` بدل القسمة العتادية.
@@ -245,18 +265,19 @@ impl<const N: usize> SpscRing<N> {
 تقرأ الحلقة الرئيسية `tail` بترتيب **`Acquire`** (لتضمن رؤية البايت الذي نشره `ISR`)، ثم تسحب البايت وتنشر `head` بـ **`Release`**:
 
 ```rust
-use core::sync::atomic::{AtomicU8 as A8, AtomicUsize as Au, Ordering as Ord};
-struct SpscRing<const N: usize> { buf: [A8; N], head: Au, tail: Au }
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+struct SpscRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
 impl<const N: usize> SpscRing<N> {
     fn pop_in_main(&self) -> Option<u8> {
-        let (h, t) = (self.head.load(Ord::Relaxed), self.tail.load(Ord::Acquire));
+        let (h, t) = (self.head.load(Ordering::Relaxed), self.tail.load(Ordering::Acquire));
         if h == t { return None; }
-        let b = self.buf[h & (N - 1)].load(Ord::Relaxed);
-        self.head.store(h.wrapping_add(1), Ord::Release);
-        Some(b)
+        let byte = self.buf[h & (N - 1)].load(Ordering::Relaxed);
+        self.head.store(h.wrapping_add(1), Ordering::Release);
+        Some(byte)
     }
 }
-let rx = SpscRing { buf: [const { A8::new(0) }; 4], head: Au::new(0), tail: Au::new(0) };
+let rx = SpscRing { buf: [const { AtomicU8::new(0) }; 4],
+    head: AtomicUsize::new(0), tail: AtomicUsize::new(0) };
 println!("empty={:?}", rx.pop_in_main());
 // empty=None
 ```

@@ -29,7 +29,7 @@
 | 10.1 | [البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](./01-no-std-and-alloc.md) | يبدأ ببرنامج تنسيق نص بلا `Heap`، ثم يفصل `core`/`alloc`/`std` و`StackLog<N>` و`#[panic_handler]` و`heapless`، مع ملحق تحصين للإقلاع (`memory.x`) ومخصّص `BumpAlloc` و`SecureFrame`. |
 | 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | يبدأ ببرنامج `UART` متطاير، ثم يشرح `HwReg<T>` و`PAC` (`svd2rust`) والأقسام الحرجة وطابور `SPSC`، مع ملحق تحصين لتشارك المؤشرات (`Aliasing`) و`MmioReg`/`HwCell<T, M>` وتماسك `DMA` وحواجز الكاش. |
 | 10.2ب | [طبقة تجريد العتاد المحمولة (`embedded-hal`)](./02b-embedded-hal-drivers.md) | يبدأ بمشغّل دبوس محمول، ثم يشرح الطبقات الأربع و`PressureGauge` بـ `Mock` و`SpiDevice`/`I2c`/`DelayNs`، مع ملحق تحصين لـ `ErrorType` وتعافي `I2C` و`embassy` و`embedded-hal-mock`. |
-| 10.3 | [استدعاءات النظام والعزل الأمني](./03-syscalls-and-sandboxing.md) | يبدأ بقائمة بيضاء `Default-Deny`، ثم يبني `OwnedFd` و`seccomp-bpf` و`Landlock`/`openat2` وفصل الامتيازات، مع ملحق تحصين لعبور `MSR_LSTAR`/`KPTI` وثغرات `Compat-ABI`/`TOCTOU`. |
+| 10.3 | [استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)](./03-syscalls-and-sandboxing.md) | يبدأ بقائمة بيضاء `Default-Deny`، ثم يبني `OwnedFd` و`seccomp-bpf` و`Landlock`/`openat2` وفصل الامتيازات، مع ملحق تحصين لعبور `MSR_LSTAR`/`KPTI` وثغرات `Compat-ABI`/`TOCTOU`. |
 | 10.4 | [تقنية `eBPF` ومراقبة النواة والشبكة بلغة Rust (`aya`)](./04-ebpf-kernel-observability-aya.md) | يبدأ بقراءة حزمة بلا `panic!`، ثم يشرح بنية آلة `eBPF` ومدقّق النواة و`XDP`/الخرائط و`aya`/`EDR`، مع ملحق تحصين لمعايير RFC وتتبّع امتدادات `IPv6` ونموذج التهديد. |
 
 ---
