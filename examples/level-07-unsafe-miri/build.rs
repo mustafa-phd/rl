@@ -6,5 +6,6 @@ fn main() {
         .file("csrc/ffi_demo.c")
         .include("csrc")
         .warnings(true)
+        .warnings_into_errors(true)
         .compile("ffi_demo");
 }

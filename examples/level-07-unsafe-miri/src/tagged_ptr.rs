@@ -157,15 +157,16 @@ impl<T> TaggedPtr<T> {
 
     /// تحديث بتّات الوسم دون ذعر مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
     ///
-    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
+    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `new_tag` القناع [`Self::tag_mask`]،
+    /// أو [`TaggedPtrError::UnalignedPointer`] إذا تعذّر تشكيل عنوان غير صفري بعد مسح بتّات الوسم.
     pub fn try_with_tag(self, new_tag: usize) -> Result<Self, TaggedPtrError> {
         let mask = Self::tag_mask();
         if new_tag > mask {
             return Err(TaggedPtrError::TagOverflow);
         }
         let base_addr = self.ptr.addr().get() & !mask;
-        let updated = NonZeroUsize::new(base_addr | new_tag)
-            .expect("aligned NonNull base address is always non-zero");
+        let updated =
+            NonZeroUsize::new(base_addr | new_tag).ok_or(TaggedPtrError::UnalignedPointer)?;
         Ok(Self {
             ptr: self.ptr.with_addr(updated),
         })
@@ -176,11 +177,15 @@ impl<T> TaggedPtr<T> {
     /// # Panics
     /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
     pub fn with_tag(self, new_tag: usize) -> Self {
-        self.try_with_tag(new_tag).unwrap_or_else(|_| {
-            panic!(
+        self.try_with_tag(new_tag).unwrap_or_else(|err| match err {
+            TaggedPtrError::TagOverflow => panic!(
                 "tag ({new_tag:#x}) exceeds available alignment bits ({:#x})",
                 Self::tag_mask()
-            )
+            ),
+            TaggedPtrError::UnalignedPointer => panic!(
+                "tagged pointer base address must be non-zero and aligned to {} bytes",
+                mem::align_of::<T>()
+            ),
         })
     }
 

@@ -376,7 +376,8 @@ static FFI_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
 // SAFETY: اسم الرمز `ffi_ctx_create` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub extern "C" fn ffi_ctx_create() -> *mut OpaqueCContext {
-    Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
+    catch_unwind(|| Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// محاكاة آمنة تحت Miri لدالة C تحرّر سياقًا معتمًا أُنشئ عبر [`ffi_ctx_create`].
@@ -389,14 +390,16 @@ pub extern "C" fn ffi_ctx_create() -> *mut OpaqueCContext {
 // SAFETY: اسم الرمز `ffi_ctx_destroy` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_ctx_destroy(raw: *mut OpaqueCContext) {
-    if !raw.is_null() {
-        FFI_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `ffi_ctx_create`
-        // ويُحرّر هنا مرة واحدة فقط وفق عقد `# Safety`.
-        unsafe {
-            drop(Box::from_raw(raw.cast::<u64>()));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !raw.is_null() {
+            FFI_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `ffi_ctx_create`
+            // ويُحرّر هنا مرة واحدة فقط وفق عقد `# Safety`.
+            unsafe {
+                drop(Box::from_raw(raw.cast::<u64>()));
+            }
         }
-    }
+    }));
 }
 
 /// إرجاع العدد التراكمي لمرات تحرير سياقات [`OpaqueCContext`] عبر [`ffi_ctx_destroy`].
@@ -477,13 +480,14 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 ///
 /// ```
 /// use std::ffi::c_int;
-/// use level_07_unsafe_miri::{ffi_invoke_callback, FFI_ERR_NULL};
+/// use level_07_unsafe_miri::{ffi_invoke_callback, FFI_ERR_NULL, FFI_ERR_OVERFLOW};
 ///
 /// extern "C" fn double_val(x: c_int) -> c_int {
-///     x * 2
+///     x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
 /// }
 ///
 /// assert_eq!(ffi_invoke_callback(Some(double_val), 21), 42);
+/// assert_eq!(ffi_invoke_callback(Some(double_val), c_int::MAX), FFI_ERR_OVERFLOW);
 /// assert_eq!(ffi_invoke_callback(None, 21), FFI_ERR_NULL);
 /// ```
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
@@ -492,7 +496,7 @@ pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
     let Some(func) = cb else {
         return FFI_ERR_NULL;
     };
-    func(value)
+    catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
 }
 
 #[cfg(test)]
@@ -745,16 +749,31 @@ mod tests {
     #[test]
     fn ffi_invoke_callback_supports_null_npo_and_valid_callbacks() {
         extern "C" fn add_ten(x: c_int) -> c_int {
-            x + 10
+            x.checked_add(10).unwrap_or(FFI_ERR_OVERFLOW)
         }
 
         extern "C" fn negate(x: c_int) -> c_int {
-            -x
+            x.checked_neg().unwrap_or(FFI_ERR_OVERFLOW)
+        }
+
+        extern "C" fn double_val(x: c_int) -> c_int {
+            x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
         }
 
         assert_eq!(mem::size_of::<FfiCallback>(), mem::size_of::<usize>());
         assert_eq!(ffi_invoke_callback(Some(add_ten), 32), 42);
         assert_eq!(ffi_invoke_callback(Some(negate), 7), -7);
+        assert_eq!(ffi_invoke_callback(Some(double_val), 21), 42);
+        assert_eq!(ffi_invoke_callback(Some(double_val), -21), -42);
+        assert_eq!(ffi_invoke_callback(Some(double_val), 0), 0);
+        assert_eq!(
+            ffi_invoke_callback(Some(double_val), c_int::MAX),
+            FFI_ERR_OVERFLOW
+        );
+        assert_eq!(
+            ffi_invoke_callback(Some(double_val), c_int::MIN),
+            FFI_ERR_OVERFLOW
+        );
         assert_eq!(ffi_invoke_callback(None, 32), FFI_ERR_NULL);
     }
 }

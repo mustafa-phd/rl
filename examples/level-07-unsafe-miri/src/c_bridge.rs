@@ -8,8 +8,6 @@
 //! > ملاحظة: دوال C المربوطة هنا لا تُنفَّذ داخل Miri (لأن Miri لا يفسّر شيفرة C مترجَمة)،
 //! > لذا تُختبَر تلقائيًا عند `#[cfg(not(miri))]` وفي المثال `c_ffi_boundary`.
 
-use std::ffi::c_int;
-
 /// هيكل متوافق ثنائيًا مع `CFrameHeader` في `csrc/ffi_demo.h` عبر `#[repr(C)]`.
 ///
 /// التخطيط على `x86_64` Linux (محاذاة 4 بايت، حجم 12 بايت):
@@ -33,7 +31,9 @@ pub struct RustFrameHeader {
     pub flags: u16,
 }
 
-// SAFETY: التوقيعات تطابق تمامًا `csrc/ffi_demo.h` وتُربَط عبر `build.rs` (`libffi_demo.a`).
+// SAFETY: التوقيعات تطابق تمامًا `csrc/ffi_demo.h` وتُربَط عبر `build.rs` (`libffi_demo.a`):
+// `size_t` يطابق `usize`، و`int32_t` ثابت العرض من `<stdint.h>` يطابق `i32` على جميع المنصات
+// دون افتراض تساوي `c_int` مع `int32_t`، و`CFrameHeader` مضبوط عبر `#[repr(C)]`.
 unsafe extern "C" {
     /// يعيد `sizeof(CFrameHeader)` كما حسبه مترجم C.
     pub safe fn c_frame_header_size() -> usize;
@@ -42,9 +42,9 @@ unsafe extern "C" {
     /// يعيد `offsetof(CFrameHeader, flags)` كما حسبه مترجم C.
     pub safe fn c_frame_header_offset_flags() -> usize;
     /// يحسب مجموع تحقق الحقول داخل C (يعيد `-1` إذا كان `hdr == NULL`).
-    pub unsafe fn c_frame_header_checksum(hdr: *const CFrameHeader) -> c_int;
+    pub unsafe fn c_frame_header_checksum(hdr: *const CFrameHeader) -> i32;
     /// يجمع بايتات شريحة قادمة من Rust داخل حلقة C (يعيد `-1` عند `ptr == NULL && len > 0`).
-    pub unsafe fn c_sum_bytes(ptr: *const u8, len: usize) -> c_int;
+    pub unsafe fn c_sum_bytes(ptr: *const u8, len: usize) -> i32;
 }
 
 /// غلاف Rust آمن يستدعي `c_frame_header_checksum` الحقيقية في `csrc/ffi_demo.c`.
