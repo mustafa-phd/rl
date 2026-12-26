@@ -173,29 +173,29 @@ PAE (Injective, LE64 length-prefixed):
 
 في **`PASETO`** (*Platform-Agnostic Security Tokens*) تُلغى مرونة التفاوض الخوارزمي جذريًا: `v4.local` للتشفير المتماثل (`XChaCha20` + `BLAKE2b-256` بمفتاحَي التشفير والمصادقة فوق `PAE`)، و `v4.public` لتوقيع Ed25519 فوق `PAE`.
 
-يبرهن المثال التالي مبدأ التباين (عدم التصادم) بـ `encode_kv_transcript`، بينما يرمّز `pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs) بـ `u64` Little-Endian:
+يبرهن المثال التالي ترميز `encode_pae` القياسي بـ `u64` (`Little-Endian`) مع فحص الفيضان (`checked_mul`/`checked_add`)، مطابقًا للمخطط أعلاه ولتنفيذ `pae_encode` في الحزمة المرافقة [`examples/token-primitives/src/hmac.rs`](../examples/token-primitives/src/hmac.rs):
 
 ```rust
-fn encode_kv_transcript(entries: &[(&[u8], &[u8])]) -> Option<Vec<u8>> {
-    let mut wire = Vec::new();
-    for &(k, v) in entries {
-        wire.extend_from_slice(&u16::try_from(k.len()).ok()?.to_be_bytes());
-        wire.extend_from_slice(k);
-        wire.extend_from_slice(&u16::try_from(v.len()).ok()?.to_be_bytes());
-        wire.extend_from_slice(v);
+fn encode_pae(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
+    let total = pieces.iter().try_fold(header_len, |acc, p| acc.checked_add(p.len()))?;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+    for p in pieces {
+        out.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        out.extend_from_slice(p);
     }
-    Some(wire)
+    Some(out)
 }
-let a = encode_kv_transcript(&[(b"ab", b"c")]).unwrap();
-let b = encode_kv_transcript(&[(b"a", b"bc")]).unwrap();
-assert_ne!(a, b);
-println!("injective PAE framing verified: len={}", a.len());
-// injective PAE framing verified: len=7
+let a = encode_pae(&[b"ab", b"c"]).unwrap();
+assert_ne!(a, encode_pae(&[b"a", b"bc"]).unwrap());
+println!("injective LE64 PAE framing verified: len={}", a.len());
+// injective LE64 PAE framing verified: len=27
 ```
 
 **شرح خطوةً بخطوة:**
-1. يسبق كل مفتاح وقيمة طوله الدقيق بـ `u16::try_from(...).to_be_bytes()`، فلا يمكن خلط حدود القطع.
-2. تقسيم `("ab", "c")` ينتج `[0, 2, 'a', 'b', 0, 1, 'c']`، بينما `("a", "bc")` ينتج `[0, 1, 'a', 0, 2, 'b', 'c']`.
+1. تكتب الدالة أولًا عدد القطع `pieces.len()` بصيغة `u64` (`Little-Endian` — `8` بايتات)، ثم تسبق كل قطعة بطولها كـ `u64` (`LE64`) قبل بايتاتها مباشرةً.
+2. يُنتج `encode_pae(&[b"ab", b"c"])` طولًا قدره `8 + (8+2) + (8+1) = 27` بايتًا مختلفًا تمامًا عن `encode_pae(&[b"a", b"bc"])`، مع حماية ضد فيضان الطول عبر `checked_mul` و `checked_add`.
 3. بالمقابل، يسبّب اللصق الساذج تصادمًا فوريًا كما في الخطأ القريب أدناه:
 
 ```rust
@@ -219,7 +219,7 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 | **مرونة الخوارزمية** | يعلن `alg` داخل ترويسة غير موثوقة؛ يفتح `alg: none` و `RS256 → HS256` ما لم تثبّتها خارجيًا | **مُلغاة تصميميًا:** `v4.local` (`XChaCha20` + `BLAKE2b-256`) و `v4.public` (`Ed25519`) |
 | **السرية مقابل التوقيع العام** | `JWS` مكشوف؛ إخفاء المطالبات يتطلب `JWE` منفصلًا أكثر تعقيدًا | `v4.local` للتشفير المصادَق (`AEAD`) و `v4.public` للتوقيع العام |
 | **التأطير وربط السياق** | لصق بنقطة `.`؛ أي ربط بمستأجر يتطلب وضعه داخل الحمولة المكشوفة | تأطير **`PAE`** (`LE64`) + **`Implicit Assertion`** لربط السياق دون إرساله عبر الشبكة |
-| **سطح هجوم الترويسة** | معلمات خطرة (`jku`، `x5u`، `jwk`، `crit`، `kid`) تتطلب رفضًا وتدقيقًا صريحين | لا توجد ترويسة `JSON` متفاوَض عليها؛ `Footer` اختياري ويُصادَق ضمن `PAE` |
+| **سطح هجوم الترويسة** | معلمات خطرة (`jku` رابط مجموعة المفاتيح، `x5u` رابط سلسلة الشهادات، `jwk` مفتاح مضمَّن، `crit` امتدادات حرجة، `kid`) تتطلب رفضًا وتدقيقًا صريحين | لا توجد ترويسة `JSON` متفاوَض عليها؛ `Footer` اختياري ويُصادَق ضمن `PAE` |
 | **متى تختاره؟** | إلزامي للتكامل الخارجي مع **OpenID Connect (`OIDC`)** ومزوّدي الهوية (`IdPs` — Identity Providers) | الخيار الأنظف والأكثر أمانًا للرموز الداخلية (`First-Party`) |
 
 ---
@@ -231,21 +231,26 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 **التشبيه:** **`PKCE S256`** يشبه **إيصال أمانات مشفَّر**: يُسلّم العميل بصمة `SHA-256` لكلمة سرّ عابرة (`code_verifier`) عند بدء الطلب، ولا يُصرف له الرمز إلا إذا قدّم الكلمة الأصلية التي تطابق البصمة بزمن ثابت؛ ويتوقف التشبيه لأن `PKCE` يحمي تبادل الشيفرة فقط ولا يمنع سرقة `access_token` بعد صرفه عند وجود **حقن شيفرة عبر المواقع (`XSS` — Cross-Site Scripting)**.
 
 ```rust
-fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
-    expected.iter().zip(actual.iter())
-        .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
-}
+// [خارجي: يتطلب sha2 و subtle و zeroize و token-primitives في مساحة العمل]
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use token_primitives::base64url_encode_into;
+use zeroize::Zeroizing;
 
-assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
-assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
-println!("128-bit digest constant-time check passed");
-// 128-bit digest constant-time check passed
+fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
+    let valid = (43..=128).contains(&verifier.len())
+        && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b));
+    let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
+    let mut enc = Zeroizing::new([0u8; 43]);
+    valid && base64url_encode_into(digest.as_slice(), &mut *enc)
+        .is_ok_and(|got| bool::from(got.as_bytes().ct_eq(challenge.as_bytes())))
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقارن الدالة بصمة 16 بايتًا (مثل النصف الأيسر `128-bit` لبصمات `at_hash` و `c_hash` في `OIDC`) عبر جميع البايتات دون خروج مبكر.
-2. في الإنتاج نستبدل هذه المحاكاة التعليمية بـ `subtle::ConstantTimeEq` لمنع المحسّن من تحويلها إلى تفرّع شرطي.
-3. في `PKCE S256` (`RFC 7636`) نحسب `BASE64URL-UNPADDED(SHA256(ASCII(code_verifier)))` داخل `Zeroizing` ونرفض طريقة `plain` نهائيًا.
+1. تفرض `verify_pkce_s256` قيود `RFC 7636 §4.1` على `code_verifier`: طولًا بين `43..=128` بايتًا وأحرف `ASCII` غير محجوزة فقط (`[A-Za-z0-9._~-]`)، وترفض طريقة `plain` نهائيًا.
+2. تحسب الدالة بصمة `SHA-256` وترميز Base64URL غير المبطَّن على المكدس داخل `Zeroizing` لمسحهما تلقائيًا، ثم تقارن النتيجة بـ `challenge` بزمن ثابت عبر `subtle::ConstantTimeEq` (طابق `verify_pkce_s256` في [`examples/token-primitives/src/pkce.rs`](../examples/token-primitives/src/pkce.rs)).
+3. وبالمثل في `OIDC` نقارن بصمتَي **`at_hash`** (بصمة رمز الوصول — *Access Token Hash*) و **`c_hash`** (بصمة شيفرة التفويض — *Code Hash*) — وهما النصف الأيسر `128-bit` من `SHA-256` — بزمن ثابت دائمًا عبر `subtle::ConstantTimeEq`.
 
 ---
 
@@ -286,7 +291,7 @@ println!("sender-constrained at+jwt check ok");
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا يكفي `JWS` لحماية البيانات الحساسة؟** لأن `JWS` يرمّز الحمولة بـ `Base64URL` فقط دون تشفير؛ للبيانات الحساسة استخدم `JWE` أو `PASETO v4.local`.
-- **متى تتوقف الرموز عديمة الحالة؟** الرمز الموقَّع يظل صالحًا حتى `exp`؛ لذا قَصِّر عمر رمز الوصول إلى 5–15 دقيقة مع تدوير `Refresh Token` أو قائمة إلغاء `jti`.
+- **متى تتوقف الرموز عديمة الحالة؟** الرمز الموقَّع يظل صالحًا حتى `exp`؛ لذا قَصِّر عمر رمز الوصول إلى 5–15 دقيقة مع تدوير `Refresh Token` أو قائمة إلغاء عبر معرّف الرمز الفريد (**`jti`** — *JWT ID*).
 - **حدود `PKCE`:** يحمي من اعتراض `authorization_code` لكنه لا يحلّ محل `TLS` ولا يمنع سرقة `access_token` عند وجود `XSS`.
 
 ## خطأ شائع
@@ -348,7 +353,9 @@ println!("frame_aad_envelope len={}", m1.len());
 
 ### 1. التحقق الصارم بـ `jsonwebtoken` (`v10+`) مع `Audience` المتعدد وفحوصات الزمن
 
-نثبّت هنا `Algorithm::EdDSA` مع إلزام مطالبات الزمن والجهة المصدرة والجمهور وتطبيق الفحوصات المشبّعة ضد فيضان `u64`:
+نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` صراحةً لرفض معلمات `jku` و `jwk` و `x5u` و `x5c`، وفرض نوع الرمز المطبَّع `at+jwt` (`RFC 9068`)، والتحقّق من أمان محارف `kid` عند وجوده، إلى جانب فحوصات الزمن المشبّعة ضد فيضان `u64`.
+
+ولأن بنية الترويسة في المكتبة لا تعرض حقل `crit`، تفكّ الحزمة المرافقة في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مسبقًا عبر `ValidatedJwtHeader::validate_eddsa` وترفض أي `crit` بفشل مغلق:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
@@ -361,7 +368,10 @@ const MAX_SESSION_TTL_SECS: u64 = 3_600;
 enum Audience { One(String), Many(Vec<String>) }
 #[derive(Debug, Deserialize)]
 struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
-
+fn is_safe_kid(k: &str) -> bool {
+    (1..=128).contains(&k.len()) && k != "." && !k.contains("..")
+        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
 fn verify_eddsa_jwt(
     token: &str, ed25519_der_pub: &[u8],
 ) -> Result<Claims, jsonwebtoken::errors::Error> {
@@ -372,6 +382,15 @@ fn verify_eddsa_jwt(
     val.validate_nbf = true;
     val.leeway = 30;
     let data = decode::<Claims>(token, &DecodingKey::from_ed_der(ed25519_der_pub), &val)?;
+    let hdr = &data.header;
+    let typ_ok = hdr.typ.as_deref()
+        .map(|t| t.strip_prefix("application/").unwrap_or(t))
+        .is_some_and(|t| t.eq_ignore_ascii_case("at+jwt"));
+    if hdr.jku.is_some() || hdr.jwk.is_some() || hdr.x5u.is_some() || hdr.x5c.is_some()
+        || !typ_ok || hdr.kid.as_deref().is_some_and(|k| !is_safe_kid(k))
+    {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?.as_secs();
     if data.claims.nbf >= data.claims.exp || data.claims.iat >= data.claims.exp

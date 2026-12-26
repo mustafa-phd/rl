@@ -68,7 +68,7 @@ fuzz_target!(|data: &[u8]| {
 
 ## 2. الاختبار الواعي بالبنية (`Structure-Aware Fuzzing` بـ `Arbitrary`)
 
-**المشكلة:** في البروتوكولات المعقدة (شجرة نحو **`AST` — Abstract Syntax Tree** أو آلات حالة `TCP`/`TLS`)، يضيع `99%` من وقت الفاحص الخام في بايتات ترفضها أول طبقة (`Magic Bytes` أو `Flags`).
+**المشكلة:** في البروتوكولات المعقدة (شجرة نحو **`AST` — Abstract Syntax Tree** أو آلات حالة `TCP`/`TLS`)، يضيع `99%` من وقت الفاحص الخام في بايتات ترفضها أول طبقة مثل **بايتات التوقيع السحري (`Magic Bytes`)** في بداية الترويسة أو **بتّات الأعلام (`Flags`)**.
 
 **التشبيه:** حزمة **`arbitrary`** تشبه **مترجمًا يحوّل تيار البايتات العشوائية إلى استمارات مكتملة الحقول (`struct`/`enum`)**: فيصل الفاحص مباشرةً إلى أعماق آلة الحالة بدل التوقف عند بوابة الاستقبال؛ ويتوقف التشبيه لأنك تظل بحاجة لهدف `&[u8]` خام مستقل لاختبار محلّل البايتات نفسه.
 
@@ -131,7 +131,7 @@ println!("differential oracle matched 5 boundary samples");
 | **الميزة الفارقة** | يختبر كل بايت في التحليل وفك التشفير مباشرة | يحوّل البايتات إلى أنواع Rust صالحة لمنطق آلات الحالة | يقارن تنفيذين لكشف الأخطاء المنطقية الصامتة بلا `panic!` |
 | **متى يتوقف عن النفع؟** | يتعثر عند `Checksum` دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام | يعجز أمام أخطاء فهم المواصفة المشتركة (`Common-Mode`) |
 
-- **تطبيق عملي في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** استعرض أهداف `framing.rs` و `aead.rs` (`AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **تطبيق عملي في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** استعرض أهداف `framing.rs` و `aead.rs` (بمقياس **`AllocDelta::ZERO`** الذي يثبت صفر تخصيصات كومة في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `fuzz_parse_tlv` في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---

@@ -4,7 +4,7 @@
 
 ونحصّن **آلة البايت كود (`Bytecode VM`)** بستة سدود حتمية: **سقف وقود (`fuel`)**، **مكدس وذاكرة خطية ومخزن مخرجات محدود السقف**، **استدعاءات مضيف قائمة على الصلاحيات (`Capability-Based Hostcalls`)**، **تصنيف أخطاء مهيكل بلا `panic!` مع حسابات `checked_*`**، **شرط انعدام الانهيارات (`0 Panics`)**، و**التحقق السكوني لأهداف القفز المحفوظ في نوع صفري النسخ (`VerifiedProgram<'a>`)**.
 
-**خريطة الدرس:** تحليل ترويسة `ELF64` في 14 سطرًا ← تشريح `ELF64` ورؤية المحمّل مقابل الرابط ← اقتطاع جدول المقاطع بحساب مفحوص ← معمارية آلة البايت كود والسدود الستة ← التحقق السكوني لأهداف القفز وفخ `i64::MIN / -1` ← خطوة القسمة المقيَّدة بالوقود ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** تحليل ترويسة `ELF64` في 14 سطرًا ← تشريح `ELF64` ورؤية المحمّل مقابل الرابط ← اقتطاع جدول ترويسات البرنامج بحساب مفحوص ← معمارية آلة البايت كود والسدود الستة ← التحقق السكوني لأهداف القفز وفخ `i64::MIN / -1` ← خطوة القسمة المقيَّدة بالوقود ← ملحق التحصين الإنتاجي الاختياري.
 
 ## نظرة أولى عملية: تحليل ترويسة `ELF64` في 14 سطرًا
 
@@ -89,19 +89,19 @@ println!("phdr_rx_ok={}", phdr_wx_and_nx_ok(&load_rx));
 
 ---
 
-## 2. اقتطاع جدول المقاطع بحساب مفحوص (`checked_mul`/`checked_add`/`usize::try_from`)
+## 2. اقتطاع جدول ترويسات البرنامج (`Program Headers`) بحساب مفحوص (`checked_mul`/`checked_add`/`usize::try_from`)
 
-**المشكلة:** حساب نهاية جدول مقاطع بـ `off as usize + (desc_size * count) as usize` يسبّب اقتطاع أعداد (`Integer Truncation`) على الأنظمة 32-bit أو التفافًا صامتًا في وضع `--release` يسمح بقراءة خارج الحدود أو تداخل مع الترويسة.
+**المشكلة:** حساب نهاية **جدول ترويسات البرنامج (`Program Headers`)** بـ `off as usize + (desc_size * count) as usize` يسبّب اقتطاع أعداد (`Integer Truncation`) على الأنظمة 32-bit أو التفافًا صامتًا في وضع `--release` يسمح بقراءة خارج الحدود أو تداخل مع الترويسة.
 
 **التشبيه:** الحساب المفحوص يشبه **مهندس جسور يتحقق من الوزن الأقصى قبل السماح للشاحنة بالعبور**: بدل انتظار الانهيار أو الالتفاف، يُعيد `checked_mul` و `checked_add` و `usize::try_from` خطأً مهيكلًا فور أي فيضان؛ ويتوقف التشبيه لأن فحص الحدود وحده لا يكفي دون منع تداخل الجدول مع الترويسة (`off < HEADER_LEN`).
 
 ```rust
 #![forbid(unsafe_code)]
-fn slice_table(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Option<&[u8]> {
+fn slice_phdrs(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Option<&[u8]> {
     if count == 0 {
         return Some(&[]);
     }
-    if off < 64 || desc_size < 56 {
+    if off < 64 || desc_size != 56 {
         return None;
     }
     let bytes = u64::from(desc_size).checked_mul(u64::from(count))?;
@@ -109,14 +109,14 @@ fn slice_table(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Option<&[u8]
     raw.get(usize::try_from(off).ok()?..usize::try_from(end).ok()?)
 }
 let img = [0u8; 176];
-assert_eq!(slice_table(&img, 64, 56, 2).map(<[u8]>::len), Some(112));
-assert_eq!(slice_table(&img, u64::MAX, 56, 2), None);
+assert_eq!(slice_phdrs(&img, 64, 56, 2).map(<[u8]>::len), Some(112));
+assert!([(64, 64), (u64::MAX, 56)].iter().all(|&(o, s)| slice_phdrs(&img, o, s, 2).is_none()));
 ```
 
 **شرح خطوةً بخطوة:**
-1. نرفض فورًا تداخل جدول `Program Headers` مع ترويسة `ELF64` (`off < 64`) أو حجم مدخل أصغر من حجم `Elf64_Phdr` القياسي (`desc_size < 56`).
+1. نرفض فورًا تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو أي حجم مدخل لا يساوي `56` بايتًا بالضبط (`desc_size != 56`)، وهو حجم بنية `Elf64_Phdr` القياسية.
 2. نحسب طول الجدول ونهايته بـ `checked_mul` و `checked_add`، ثم نحول إلى `usize` عبر `usize::try_from` بدل `as usize`.
-3. نقتطع الشريحة بأمان عبر `raw.get(s..e)` فتعود `None` عند أي تجاوز دون `panic!`.
+3. نقتطع الشريحة بأمان عبر `raw.get(s..e)` فتعود `None` عند أي تجاوز دون `panic!` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
 
 ### خطأ قريب (Near-Miss): الفهرسة المباشرة بـ `u64` بدل `usize::try_from`
 
