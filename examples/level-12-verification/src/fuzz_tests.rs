@@ -22,7 +22,7 @@ async fn fuzz_arbitrary_streams_through_async_service() {
     );
     let handle = service.handle();
 
-    let mut rng = SplitMix64(0x0011_2026_F00D);
+    let mut rng = SplitMix64::from_state(0x0011_2026_F00D);
     let mut valid_submitted = 0u64;
     let mut garbage = Vec::with_capacity(48);
 

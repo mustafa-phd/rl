@@ -18,6 +18,7 @@
 //!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
 mod claims;
+mod eddsa;
 mod header;
 mod policy;
 mod verify;
@@ -26,6 +27,10 @@ pub use claims::{
     JwtAudience, JwtClaims, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
     decode_and_validate_jwt_claims, revocation_retain_until_unix, validate_jwt_leeway,
     validate_jwt_temporal_claims,
+};
+pub use eddsa::{
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, sign_jwt_eddsa,
+    sign_jwt_eddsa_with_kid, verify_eddsa_signature_and_claims,
 };
 pub use header::{
     JwtHeader, JwtHeaderRef, SafeJwtHeader, decode_jwt_header, decode_jwt_header_into,

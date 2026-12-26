@@ -88,7 +88,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 
 > **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs` ووحداتها `auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs`، `api_keys.rs`، `libsql_store.rs`، و `redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
 
-- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (التحقق الموحَّد من أصول `CORS` عبر `CorsAllowOrigin` و `ValidatedAuthority`) و [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و [`ttl-store`](../examples/ttl-store/) (مخزن TTL بمفاتيح معماة `KeyedTtlStore`) و [`secret-primitives`](../examples/secret-primitives/) و [`token-primitives`](../examples/token-primitives/).
+- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (أصول `CORS`) و[`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و[`ttl-store`](../examples/ttl-store/) (`KeyedTtlStore`) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) (توقيع والتحقق من `JWT HS256` و`EdDSA` و`PASETO v4.local` و`PKCE S256`).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-05-web-db

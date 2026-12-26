@@ -22,6 +22,7 @@
 
 use crate::protocol::{Frame, FrameKind, HEADER_LEN, decode_exact, decode_frame, encode_frame};
 use crate::queue::RingQueue;
+use rl_test_utils::SplitMix64;
 
 /// ملخص إحصائي لتشغيل هدف الـ Fuzzing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,23 +103,6 @@ pub fn fuzz_target_bytes(data: &[u8]) -> FuzzReport {
     report
 }
 
-/// مولّد حتمي خفيف (`SplitMix64`) بصفر تبعيات خارجية لضمان قابلية إعادة إنتاج أي خلل.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn next_byte(&mut self) -> u8 {
-        (self.next_u64() & 0xFF) as u8
-    }
-}
-
 /// بناء مجموعة بذور حدّية معروفة (فارغة، مقطوعة، إطارات صالحة متتالية، إطارات مشوّهة).
 fn edge_case_seeds() -> Vec<Vec<u8>> {
     let mut seeds = vec![
@@ -158,7 +142,7 @@ pub fn run_deterministic_fuzz_corpus(iterations: usize, seed: u64) -> FuzzReport
         total.merge(fuzz_target_bytes(sample));
     }
 
-    let mut rng = SplitMix64(seed);
+    let mut rng = SplitMix64::from_state(seed);
     let mut scratch = Vec::with_capacity(128);
 
     for i in 0..iterations {

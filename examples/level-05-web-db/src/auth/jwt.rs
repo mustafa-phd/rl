@@ -1,28 +1,17 @@
-//! توقيع والتحقق الصارم من رموز `JWT HS256` (مفوَّض إلى `token-primitives`) و`Ed25519`/`EdDSA`.
+//! توقيع والتحقق الصارم من رموز `JWT HS256` و`Ed25519`/`EdDSA` (مفوَّض إلى `token-primitives`).
 
-use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
-use serde::Serialize;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use token_primitives::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key, JwtClaims, JwtError,
-    JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
-    PrimitiveError, SecretString, SplitJwtParts, base64url_decode_fixed, base64url_encoded_len,
+    Hs256Key, JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims,
+    JwtTemporalPolicy, JwtValidationPolicy, SecretString, SplitJwtParts,
 };
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
-/// السقف الأقصى الافتراضي لطول توقيع `JWT EdDSA` (`Ed25519`) المرمَّز بـ `Base64url` (64 بايت = 86 حرفًا).
-pub const DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES: usize = match base64url_encoded_len(64) {
-    Some(len) => len,
-    None => panic!("64-byte Ed25519 signature Base64url length fits in usize"),
+pub use token_primitives::{
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
 };
-
-/// السقف الأقصى الافتراضي لطول رمز `JWT EdDSA` (`Ed25519`) كاملًا قبل التقسيم (`header.claims.sig`).
-pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
-    + 1
-    + DEFAULT_MAX_JWT_CLAIMS_BYTES
-    + 1
-    + DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES;
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<SecretString, JwtError> {
@@ -70,46 +59,18 @@ pub(super) fn validate_temporal_and_max_ttl(
     Ok(())
 }
 
-#[derive(Serialize)]
-struct BorrowedEdDsaHeader<'a> {
-    alg: &'a str,
-    typ: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kid: Option<&'a str>,
-}
-
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة ويعيد الرمز داخل [`SecretString`].
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<SecretString, JwtError> {
-    sign_jwt_eddsa_internal(key, None, claims)
+    token_primitives::sign_jwt_eddsa(key, claims)
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة ويعيد الرمز داخل [`SecretString`].
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة عبر `token-primitives`.
 pub fn sign_jwt_eddsa_with_kid(
     key: &SigningKey,
     kid: impl AsRef<str>,
     claims: &JwtClaims,
 ) -> Result<SecretString, JwtError> {
-    sign_jwt_eddsa_internal(key, Some(kid.as_ref()), claims)
-}
-
-fn sign_jwt_eddsa_internal(
-    key: &SigningKey,
-    kid: Option<&str>,
-    claims: &JwtClaims,
-) -> Result<SecretString, JwtError> {
-    if let Some(kid) = kid {
-        token_primitives::validate_safe_kid(kid)?;
-    }
-
-    let header = BorrowedEdDsaHeader {
-        alg: "EdDSA",
-        typ: "JWT",
-        kid,
-    };
-
-    token_primitives::sign_jws_compact::<64, _, _>(&header, claims, |signing_input| {
-        key.sign(signing_input).to_bytes()
-    })
+    token_primitives::sign_jwt_eddsa_with_kid(key, kid, claims)
 }
 
 pub(super) fn verify_eddsa_signature_and_claims(
@@ -117,37 +78,7 @@ pub(super) fn verify_eddsa_signature_and_claims(
     verifying_key: &VerifyingKey,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
-        return Err(JwtError::TokenTooLarge {
-            actual: parts.header_b64.len(),
-            max: DEFAULT_MAX_JWT_HEADER_BYTES,
-        });
-    }
-    if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
-        return Err(JwtError::TokenTooLarge {
-            actual: parts.claims_b64.len(),
-            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
-        });
-    }
-    if parts.sig_b64.len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
-        return Err(JwtError::TokenTooLarge {
-            actual: parts.sig_b64.len(),
-            max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
-        });
-    }
-
-    let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64) {
-        Ok(bytes) => bytes,
-        Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
-        Err(_) => return Err(JwtError::InvalidSignature),
-    };
-    let signature = Ed25519Signature::from_bytes(&sig_array);
-
-    verifying_key
-        .verify_strict(parts.signing_input.as_bytes(), &signature)
-        .map_err(|_| JwtError::InvalidSignature)?;
-
-    token_primitives::decode_and_validate_jwt_claims(parts.claims_b64, policy)
+    token_primitives::verify_eddsa_signature_and_claims(parts, verifying_key, policy)
 }
 
 /// يتحقق بصرامة من رمز `JWT HS256` عبر التفويض المباشر إلى `token-primitives`.

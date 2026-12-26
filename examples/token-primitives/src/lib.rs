@@ -49,7 +49,8 @@ pub use hmac::{
 pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtAudience,
     JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims,
@@ -58,9 +59,10 @@ pub use jwt::{
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
     is_allowed_https_url, is_allowed_https_url_with_ports, parse_strict_port,
-    revocation_retain_until_unix, sign_jws_compact, sign_jwt_hs256, sign_jwt_hs256_with_header,
-    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, validate_jwt_leeway,
-    validate_jwt_temporal_claims, validate_safe_kid, verify_jwt_hs256,
+    revocation_retain_until_unix, sign_jws_compact, sign_jwt_eddsa, sign_jwt_eddsa_with_kid,
+    sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts, validate_jwt_header,
+    validate_jwt_header_ref, validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid,
+    verify_eddsa_signature_and_claims, verify_jwt_hs256,
 };
 pub use keys::{
     ApiKeyPepper, HmacKey, Hs256Domain, Hs256Key, KeyDomain, PasetoLocalKey, SecretKey32,

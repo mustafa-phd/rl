@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn graphql_guard_error_is_copy_and_classifies_domains() {
-        fn assert_copy<T: Copy>() {}
+        use rl_test_utils::assert_copy;
         assert_copy::<GraphQlGuardError>();
         assert_copy::<InlineLabel>();
 

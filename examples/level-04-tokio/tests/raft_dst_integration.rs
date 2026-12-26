@@ -581,8 +581,7 @@ fn rng_gen_range_inclusive_panics_when_low_exceeds_high() {
 fn public_consensus_scalar_types_implement_copy() {
     use level_04_tokio::bft_dst::{EquivocationEvidence, Vote};
     use level_04_tokio::dst_primitives::SplitMix64;
-
-    fn assert_copy<T: Copy>() {}
+    use rl_test_utils::assert_copy;
 
     assert_copy::<SplitMix64>();
     assert_copy::<NodeSet>();

@@ -611,8 +611,7 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
 
 #[test]
 fn vote_request_payloads_are_copy_and_raft_types_are_send_sync() {
-    use rl_test_utils::assert_send_sync;
-    fn assert_copy<T: Copy>() {}
+    use rl_test_utils::{assert_copy, assert_send_sync};
 
     assert_copy::<NodeId>();
     assert_copy::<PreVoteRequest>();

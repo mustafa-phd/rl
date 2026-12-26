@@ -575,8 +575,7 @@ fn delayed_older_view_prepare_qc_cannot_form_commit_quorum_after_higher_lock() {
 
 #[test]
 fn bft_value_types_implement_copy_and_send_sync() {
-    use rl_test_utils::assert_send_sync;
-    fn assert_copy<T: Copy>() {}
+    use rl_test_utils::{assert_copy, assert_send_sync};
 
     assert_copy::<ReplicaId>();
     assert_copy::<View>();

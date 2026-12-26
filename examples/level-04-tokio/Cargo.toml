@@ -10,13 +10,13 @@ publish.workspace = true
 bounded-io-primitives = { workspace = true }
 bytes = "1"
 checksum-primitives = { workspace = true }
+rl-test-utils = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
-rl-test-utils = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

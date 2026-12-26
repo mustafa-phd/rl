@@ -11,6 +11,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", 
 
 [dev-dependencies]
 ex-guard-kit.workspace = true
+rl-test-utils = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"

@@ -705,6 +705,5 @@ fn envelope_record_id_boundary_and_oversize_rejected_without_calling_kms() {
 
 #[test]
 fn kek_provider_trait_object_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<std::sync::Arc<dyn KekProvider>>();
+    rl_test_utils::assert_send_sync::<std::sync::Arc<dyn KekProvider>>();
 }

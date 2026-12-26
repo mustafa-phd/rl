@@ -12,7 +12,7 @@ axum = { workspace = true }
 ed25519-dalek = { workspace = true }
 graphql-guard-primitives = { workspace = true }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
-prost = "0.13"
+prost = { workspace = true }
 redb = "2"
 secret-primitives = { workspace = true }
 serde = { workspace = true }
@@ -21,7 +21,7 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
-tonic = { version = "0.12", default-features = false, features = ["codegen", "prost"] }
+tonic = { workspace = true, features = ["codegen", "prost"] }
 tower = { workspace = true, features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"] }
 tracing = { workspace = true }
 ttl-store = { workspace = true, features = ["keyed"] }

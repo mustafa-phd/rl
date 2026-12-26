@@ -97,6 +97,7 @@ name = "ex-02-typestate"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-test-utils",
 ]
 
 [[package]]
@@ -119,6 +120,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "loom",
+ "rl-test-utils",
  "tokio",
 ]
 

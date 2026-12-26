@@ -131,12 +131,9 @@ impl Future for CancelSafeFrameFuture<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_test_utils::assert_send_future;
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
-
-    fn assert_send<F: Future + Send>(fut: F) -> F {
-        fut
-    }
 
     #[derive(Default)]
     struct YieldOnce {
@@ -161,7 +158,7 @@ mod tests {
     fn push_and_len_send_releases_mutex_guard_before_await() {
         let data = Arc::new(Mutex::new(vec![10, 20]));
         let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = std::pin::pin!(assert_send(push_and_len_send(
+        let mut fut = std::pin::pin!(assert_send_future(push_and_len_send(
             Arc::clone(&data),
             99,
             YieldOnce::default(),

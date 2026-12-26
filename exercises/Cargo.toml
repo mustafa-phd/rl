@@ -29,6 +29,8 @@ ex-guard-kit = { path = "ex-guard-kit" }
 proc-macro2 = "1"
 quote = "1"
 rl-test-utils = { path = "../examples/rl-test-utils" }
+secret-primitives = { path = "../examples/secret-primitives" }
+stack-buf-primitives = { path = "../examples/stack-buf-primitives" }
 syn = "2"
 trybuild = "1"
 

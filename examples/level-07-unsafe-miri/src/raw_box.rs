@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn raw_box_send_and_sync_across_threads() {
-        fn assert_send<T: Send>() {}
+        use rl_test_utils::assert_send;
         fn assert_sync<T: Sync>() {}
 
         assert_send::<RawBox<String>>();

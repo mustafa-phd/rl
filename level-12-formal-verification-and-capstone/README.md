@@ -43,7 +43,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-12-invariants` (التمارين وملفات `drills/` وتحدي الإنجاز `src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- نظام التحقق والتخرج رباعي الوحدات (`protocol`، `queue` (`RingQueue`)، `service`، `fuzz`) مع حزم برهان `Kani`، والمقارنة ثابتة الزمن عبر `secret-primitives` لمدقّق التوقيع المختوم، وملفات `Verus` (`formal/verus_ring_buffer.rs`) و `Creusot` (`formal/creusot_bounded_counter.rs`) — مرجع مقارنة: [`../examples/level-12-verification/`](../examples/level-12-verification/)
+- نظام التحقق والتخرج رباعي الوحدات (`protocol`، `queue` (`RingQueue`)، `service`، `fuzz`) مع حزم برهان `Kani`، ومخازن المكدّس من `stack-buf-primitives`، والمقارنة ثابتة الزمن من `secret-primitives`، ومولّد `SplitMix64` الحتمي من `rl-test-utils` في `fuzz`، وملفات `Verus` (`formal/verus_ring_buffer.rs`) و`Creusot` (`formal/creusot_bounded_counter.rs`): [`../examples/level-12-verification/`](../examples/level-12-verification/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification

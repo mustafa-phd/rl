@@ -1371,7 +1371,7 @@ fn assert_prefix_service_bounded_single_buffer_allocs() {
 }
 
 fn assert_preauth_error_rejections_zero_allocs() {
-    fn assert_copy_error<E: Copy + Send + Sync + std::error::Error + 'static>() {}
+    use rl_test_utils::assert_copy_error;
     assert_copy_error::<GrpcWebError>();
     assert_copy_error::<JwksError>();
     assert_copy_error::<RevocationError>();

@@ -346,12 +346,8 @@ mod tests {
 
     #[tokio::test]
     async fn mutex_dropped_before_await_is_send() {
-        fn assert_send<F: std::future::Future + Send>(f: F) -> F {
-            f
-        }
-
         let shared = Arc::new(Mutex::new(vec![10]));
-        let fut = assert_send(append_without_holding_lock_across_await(
+        let fut = rl_test_utils::assert_send_future(append_without_holding_lock_across_await(
             Arc::clone(&shared),
             20,
         ));
