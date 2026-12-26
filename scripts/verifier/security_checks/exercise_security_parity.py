@@ -9,7 +9,7 @@ from verifier.core import (
     CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS,
     EX05_JWKS_COOLDOWN_VECTORS, EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS,
     EX10_NOSTD_PARITY_VECTORS, EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE,
-    TYPESTATE_LINT_ALLOW_RE, _mask_rust_strings_and_comments, classify_block,
+    TYPESTATE_LINT_ALLOW_RE, classify_block,
     extract_fenced_blocks, should_skip_block,
 )
 from verifier.rust_audit import (
@@ -107,8 +107,8 @@ def verify_exercise_security_parity(
             "or contains no `.rs` files"
         )
     else:
-        ex10_code = _mask_rust_strings_and_comments(ex10_text)
         ex10_lex = lex_rust2024_via_audit(ex10_text)
+        ex10_code = ex10_lex.masked_code
         ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
         required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
         missing_ex10: List[str] = []
@@ -129,7 +129,7 @@ def verify_exercise_security_parity(
             )
         ex10_mmio = ex10_src / "mmio.rs"
         if ex10_mmio.is_file():
-            mmio_code = _mask_rust_strings_and_comments(snapshot_read_text(ex10_mmio))
+            mmio_code = lex_rust2024_via_audit(snapshot_read_text(ex10_mmio)).masked_code
             missing_guards = [
                 guard
                 for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS

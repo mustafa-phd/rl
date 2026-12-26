@@ -1,0 +1,121 @@
+"""Non-increasing upper-bound SLOC, inline-test, and test-helper ceilings anchored to HEAD.
+
+All workspace crates and files not listed here are enforced at the strict default budgets
+(`< 15%` inline `#[cfg(test)]`, `<= 600` SLOC per `src/**/*.rs` file, `<= 150` lines per
+non-test helper function). Listed entries fail if they exceed their ceiling and pass
+cleanly when improved below their ceiling.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, Tuple
+
+# Upper-bound percentage ceilings for crates currently >= 15% inline #[cfg(test)].
+INLINE_CFG_TEST_RATIO_CEILINGS_PCT: Dict[str, float] = {
+    "examples/bounded-io-primitives": 56.6,
+    "examples/checksum-primitives": 47.5,
+    "examples/graphql-guard-primitives": 24.2,
+    "examples/level-01-borrow-lab": 43.6,
+    "examples/level-01-log-scanner": 47.7,
+    "examples/level-02-auth-fsm": 28.5,
+    "examples/level-03-cli": 61.4,
+    "examples/level-03-core-lib": 53.8,
+    "examples/level-04-loom": 53.1,
+    "examples/level-04-tokio": 18.2,
+    "examples/level-05-web-db": 47.1,
+    "examples/level-06-web-security": 27.8,
+    "examples/level-07-unsafe-miri": 38.0,
+    "examples/level-11-security": 29.4,
+    "examples/redact-primitives": 30.8,
+    "examples/rl-test-utils": 33.4,
+    "examples/secret-primitives": 26.9,
+    "examples/stack-buf-primitives": 30.6,
+    "examples/token-primitives": 17.4,
+    "exercises/ex-01-ownership": 69.5,
+    "exercises/ex-02-typestate": 43.7,
+    "exercises/ex-03-errors-and-macros": 54.9,
+    "exercises/ex-04-atomics": 63.7,
+    "exercises/ex-05-web-db": 20.6,
+    "exercises/ex-07-unsafe-ffi": 54.8,
+    "exercises/ex-08-perf-swar": 68.1,
+    "exercises/ex-09-constant-time": 73.5,
+    "exercises/ex-10-nostd-mmio": 63.6,
+    "exercises/ex-11-hardening": 47.5,
+    "exercises/ex-12-invariants": 46.9,
+}
+
+# Upper-bound SLOC ceilings for src/**/*.rs files currently > 600 SLOC.
+SRC_FILE_SLOC_CEILINGS: Dict[str, int] = {
+    "examples/graphql-guard-primitives/src/authz.rs": 840,
+    "examples/graphql-guard-primitives/src/document/parser.rs": 630,
+    "examples/graphql-guard-primitives/src/policy.rs": 686,
+    "examples/level-01-log-scanner/src/main.rs": 752,
+    "examples/level-02-auth-fsm/src/lib.rs": 1280,
+    "examples/level-04-loom/src/lib.rs": 622,
+    "examples/level-04-tokio/src/bft_dst.rs": 1060,
+    "examples/level-04-tokio/src/bft_dst_tests.rs": 918,
+    "examples/level-04-tokio/src/blocking_isolation.rs": 776,
+    "examples/level-04-tokio/src/durable_queue/checkpoint.rs": 869,
+    "examples/level-04-tokio/src/durable_queue/store.rs": 631,
+    "examples/level-04-tokio/src/durable_queue/unit_tests.rs": 993,
+    "examples/level-04-tokio/src/lib.rs": 751,
+    "examples/level-04-tokio/src/raft_dst/cluster.rs": 734,
+    "examples/level-04-tokio/src/raft_dst/node.rs": 1157,
+    "examples/level-04-tokio/src/raft_dst/node_tests.rs": 686,
+    "examples/level-05-web-db/src/api_keys.rs": 1289,
+    "examples/level-05-web-db/src/graphql_guard.rs": 641,
+    "examples/level-05-web-db/src/grpc.rs": 1150,
+    "examples/level-05-web-db/src/grpc_web.rs": 1307,
+    "examples/level-05-web-db/src/libsql_store.rs": 1416,
+    "examples/level-05-web-db/src/rest_patterns.rs": 1180,
+    "examples/level-05-web-db/src/web.rs": 1884,
+    "examples/level-06-web-security/src/access.rs": 693,
+    "examples/level-06-web-security/src/csrf.rs": 940,
+    "examples/level-06-web-security/src/injection.rs": 1223,
+    "examples/level-06-web-security/src/modern_auth/webauthn.rs": 610,
+    "examples/level-06-web-security/src/protocol/cache.rs": 1448,
+    "examples/level-06-web-security/src/protocol/smuggling.rs": 656,
+    "examples/level-07-unsafe-miri/src/ffi.rs": 779,
+    "examples/level-08-performance/src/lib.rs": 636,
+    "examples/level-08-performance/src/scanner.rs": 765,
+    "examples/level-08-performance/src/simd_ops.rs": 787,
+    "examples/level-08-performance/src/simdxml.rs": 1089,
+    "examples/level-09-crypto-pqc/src/aead/envelope_tests.rs": 709,
+    "examples/level-09-crypto-pqc/src/aead/session.rs": 654,
+    "examples/level-09-crypto-pqc/src/framing.rs": 652,
+    "examples/level-09-crypto-pqc/src/pqc/kem_hybrid_tests.rs": 695,
+    "examples/level-09-fuzz/src/aead.rs": 1090,
+    "examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs": 708,
+    "examples/level-09-fuzz/src/pqc.rs": 767,
+    "examples/level-09-fuzz/src/tokens.rs": 1558,
+    "examples/level-09-fuzz/src/tokens_tests.rs": 891,
+    "examples/level-11-security/src/policy/isolation.rs": 710,
+    "examples/redact-primitives/src/lib.rs": 937,
+    "examples/secret-primitives/src/lib.rs": 1222,
+    "examples/stack-buf-primitives/src/lib.rs": 904,
+    "exercises/ex-01-ownership/src/lib.rs": 820,
+    "exercises/ex-02-typestate/src/lib.rs": 1030,
+    "exercises/ex-03-errors-and-macros/src/lib.rs": 1192,
+    "exercises/ex-04-atomics/src/raft.rs": 867,
+    "exercises/ex-09-constant-time/src/milestone.rs": 990,
+    "exercises/ex-09-constant-time/src/tokens.rs": 1086,
+    "exercises/ex-10-nostd-mmio/src/milestone.rs": 631,
+    "exercises/ex-10-nostd-mmio/src/xdp.rs": 1022,
+    "exercises/ex-11-hardening/src/lib.rs": 1263,
+    "exercises/ex-12-invariants/src/lib.rs": 1152,
+    "exercises/ex-12-invariants/src/milestone.rs": 731,
+}
+
+# Upper-bound line ceilings for pre-existing non-#[test] helpers > 150 lines in examples/*/tests/*.rs.
+EXAMPLE_TEST_HELPER_FN_CEILINGS: Dict[Tuple[str, str], int] = {
+    ("examples/level-05-web-db/tests/allocation_budgets.rs", "assert_etag_cursor_and_api_key_zero_allocs"): 151,
+    ("examples/level-05-web-db/tests/allocation_budgets.rs", "assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch"): 180,
+    ("examples/level-05-web-db/tests/allocation_budgets.rs", "assert_prefix_service_bounded_single_buffer_allocs"): 166,
+    ("examples/level-05-web-db/tests/allocation_budgets.rs", "assert_preauth_error_rejections_zero_allocs"): 176,
+    ("examples/level-06-web-security/tests/allocation_budgets.rs", "assert_canonicalize_cache_key_budget"): 250,
+    ("examples/level-06-web-security/tests/allocation_budgets.rs", "assert_graphql_zero_per_identifier_allocs"): 322,
+    ("examples/level-06-web-security/tests/allocation_budgets.rs", "assert_h2_downgrade_and_chunked_budgets"): 164,
+    ("examples/level-09-crypto-pqc/tests/allocation_budgets.rs", "assert_aead_in_place_zero_allocs"): 192,
+    ("examples/level-11-security/tests/allocation_budgets.rs", "assert_policy_zero_allocs"): 324,
+    ("examples/token-primitives/tests/allocation_budgets.rs", "assert_paseto_v4_local_constant_allocs"): 178,
+}

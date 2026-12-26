@@ -80,7 +80,7 @@
 2. [4.2 الذرّيات وترتيب الذاكرة](level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md) — `Atomic*`، و `Relaxed` / `Acquire` / `Release` / `SeqCst`
 3. [4.3 الأنماط الخالية من الأقفال (Lock-Free)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — `compare_exchange_weak`، `try_update`، Spinlock، ومشكلة ABA
 4. [4.4 داخليات `async`/`Future`، `Pin`، والضغط العكسي (Backpressure)](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
-5. [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — `Tokio` vs `smol` vs `async-std`، Work-Stealing و`LocalSet`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، Backpressure، وعزل `spawn_blocking`/`rayon`
+5. [4.5 وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — جدولة Work-Stealing و`LocalSet`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، الضغط العكسي (Backpressure)، وعزل المهام الحاجبة عبر `spawn_blocking`/`rayon`
 6. [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md) — `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite WAL`)، عقود الإيجار والتسييج و`DLQ`، مجمّع `JoinSet`، وسجلّ `WAL` في `DurableJobStore`
 7. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — انتخاب متعدد الدورات، نسخ السجلات (`AppendEntries`)، تسييج القراءة، والساعات والشبكات المُحاكاة ببذرة حتمية
 

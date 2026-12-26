@@ -7,7 +7,7 @@ import re
 from typing import Dict, List, Optional
 from verifier.core import (
     CodeBlock, SECURITY_DRIFT_LINT_ALLOW_FILE_RE, _extract_brace_body,
-    _mask_rust_strings_and_comments, _skip_balanced_delims,
+    _skip_balanced_delims,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -260,7 +260,7 @@ def verify_level09_security_parity(
         return
 
     loc = f"{rel_posix}:{block.line_no}"
-    masked = _mask_rust_strings_and_comments(block.body)
+    masked = lex_rust2024_via_audit(block.body).masked_code
 
     if rel_posix == _L09_VM_LESSON_REL:
         for fn_match in _L09_VM_FN_RE.finditer(masked):

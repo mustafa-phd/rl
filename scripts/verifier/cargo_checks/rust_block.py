@@ -211,24 +211,7 @@ HOST_IMPOSSIBLE_EXTERNAL_CRATES: frozenset[str] = frozenset(
 
 # Optional external crates not guaranteed to be present in `examples/Cargo.toml` on all hosts.
 # When `available_externs` is supplied, these are checked dynamically against `available_externs`.
-_OPTIONAL_NON_WORKSPACE_CRATES: frozenset[str] = frozenset(
-    {
-        "tokio_uring",
-        "quinn",
-        "tss_esapi",
-        "pasetors",
-        "rusty_paseto",
-        "oauth2",
-        "openidconnect",
-        "tower_cookies",
-        "axum_extra",
-        "sled",
-        "cookie",
-        "ipnet",
-        "x25519_dalek",
-        "hkdf",
-    }
-)
+_OPTIONAL_NON_WORKSPACE_CRATES: frozenset[str] = frozenset({"tokio_uring"})
 
 
 # Backward-compatible compiled pattern of host-impossible external crates (plus `tokio_uring`

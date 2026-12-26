@@ -7,7 +7,7 @@ import re
 from typing import List, Optional, Tuple
 from verifier.core import (
     RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
-    _mask_rust_strings_and_comments, _mask_spans,
+    _mask_spans,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -239,7 +239,7 @@ def verify_rust_file_security_drift_guardrails(
     if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(text):
         return
     filtered_raw = _strip_rust_file_exemptions(text)
-    code = _mask_rust_strings_and_comments(filtered_raw)
+    code = lex_rust2024_via_audit(filtered_raw).masked_code
     if rel.parts and rel.parts[0] in ("examples", "exercises"):
         for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(code):
             line_no = code.count("\n", 0, match.start()) + 1

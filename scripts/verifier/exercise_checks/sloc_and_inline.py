@@ -10,6 +10,12 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
+from .sloc_ceilings import (
+    EXAMPLE_TEST_HELPER_FN_CEILINGS,
+    INLINE_CFG_TEST_RATIO_CEILINGS_PCT,
+    SRC_FILE_SLOC_CEILINGS,
+)
+
 
 # ---------------------------------------------------------------------------
 # Permanent SLOC & Inline `#[cfg(test)]` Anti-Regression Guardrails (Req 6)
@@ -49,60 +55,71 @@ def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
     return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
 
 
+def _iter_workspace_crates(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
+    """Yield `(rel_posix, crate_dir)` for all workspace crates under `examples/` and `exercises/`."""
+    crates: List[Tuple[str, pathlib.Path]] = []
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for entry in sorted(ws_dir.iterdir()):
+            if entry.is_dir() and (entry / "src").is_dir():
+                crates.append((f"{ws_name}/{entry.name}", entry))
+    return crates
+
+
 def verify_sloc_and_inline_test_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails:
+    """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails
+    across all workspace crates under `examples/` and `exercises/`:
 
-    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC across each of
-       the 5 upper-level example crates (`level-08-performance`, `level-09-crypto-pqc`,
-       `level-09-fuzz`, `level-10-nostd`, `level-12-verification`).
-    2. Maximum `<= 600` SLOC per `src/**/*.rs` file in `exercises/ex-05-web-db/src/`,
-       `exercises/ex-06-web-security/src/`, `exercises/ex-guard-kit/src/`,
-       `examples/authority-primitives/src/`, `examples/token-primitives/src/`, and
-       `examples/ttl-store/src/`.
-    3. AST-backed `<= 150` lines per non-test Rust function across `examples/` and
-       `exercises/` (enforced uniformly with zero ratchet exemptions).
+    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC (or
+       `<= HEAD ceiling` for legacy crates not yet below 15%).
+    2. Maximum `<= 600` SLOC per `src/**/*.rs` file (or `<= HEAD ceiling` for legacy files
+       not yet split below 600 SLOC).
+    3. AST-backed `<= 150` lines per non-test Rust function across `examples/` (including
+       non-`#[test]` helpers in `examples/*/tests/*.rs`, with HEAD ceilings for pre-existing
+       oversized helpers) and `exercises/` non-`tests/` files.
     """
-    for crate_rel in _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES:
-        src_dir = repo_root / crate_rel / "src"
-        if not src_dir.is_dir():
-            continue
+    for crate_rel, crate_dir in _iter_workspace_crates(repo_root):
+        src_dir = crate_dir / "src"
         total_prod_sloc = 0
         inline_cfg_test_sloc = 0
-        for rs_file in snapshot_iter_rs_files(src_dir):
-            if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
-                continue
-            raw = snapshot_read_text(rs_file)
-            total_prod_sloc += len(raw.splitlines())
-            inline_cfg_test_sloc += count_inline_cfg_test_lines_via_audit(raw)
-
-        if (
-            total_prod_sloc > 0
-            and inline_cfg_test_sloc * 100 >= total_prod_sloc * _MAX_INLINE_CFG_TEST_RATIO_PCT
-        ):
-            pct = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
-            errors.append(
-                f"{crate_rel}/src: inline-cfg-test-budget lint: inline #[cfg(test)] accounts for "
-                f"{inline_cfg_test_sloc}/{total_prod_sloc} SLOC ({pct:.1f}%), which meets or exceeds "
-                f"the strictly < {_MAX_INLINE_CFG_TEST_RATIO_PCT}% budget; extract black-box tests "
-                "into `tests/` or private-helper tests into sibling `*_tests.rs` modules"
-            )
-
-    for dir_rel in _SLOC_GUARDED_SRC_DIRS:
-        src_dir = repo_root / dir_rel
-        if not src_dir.is_dir():
-            continue
         for rs_file in snapshot_iter_rs_files(src_dir):
             if not rs_file.is_file():
                 continue
             rel_posix = rs_file.relative_to(repo_root).as_posix()
-            line_count = len(snapshot_read_text(rs_file).splitlines())
-            if line_count > _MAX_SRC_FILE_SLOC_BUDGET:
+            raw = snapshot_read_text(rs_file)
+            line_count = len(raw.splitlines())
+            max_sloc = SRC_FILE_SLOC_CEILINGS.get(rel_posix, _MAX_SRC_FILE_SLOC_BUDGET)
+            if line_count > max_sloc:
                 errors.append(
                     f"{rel_posix}:1: src-sloc-budget lint: file has {line_count} SLOC "
-                    f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused submodules"
+                    f"(max <= {max_sloc}); split into focused submodules"
+                )
+            if not _is_dedicated_test_submodule_file(rs_file):
+                total_prod_sloc += line_count
+                inline_cfg_test_sloc += count_inline_cfg_test_lines_via_audit(raw)
+
+        if total_prod_sloc > 0:
+            pct = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
+            ceiling_pct = INLINE_CFG_TEST_RATIO_CEILINGS_PCT.get(crate_rel)
+            if ceiling_pct is None:
+                if inline_cfg_test_sloc * 100 >= total_prod_sloc * _MAX_INLINE_CFG_TEST_RATIO_PCT:
+                    errors.append(
+                        f"{crate_rel}/src: inline-cfg-test-budget lint: inline #[cfg(test)] accounts for "
+                        f"{inline_cfg_test_sloc}/{total_prod_sloc} SLOC ({pct:.1f}%), which meets or exceeds "
+                        f"the strictly < {_MAX_INLINE_CFG_TEST_RATIO_PCT}% budget; extract black-box tests "
+                        "into `tests/` or private-helper tests into sibling `*_tests.rs` modules"
+                    )
+            elif pct > ceiling_pct + 1e-9:
+                errors.append(
+                    f"{crate_rel}/src: inline-cfg-test-budget lint: inline #[cfg(test)] accounts for "
+                    f"{inline_cfg_test_sloc}/{total_prod_sloc} SLOC ({pct:.1f}%), exceeding "
+                    f"the non-increasing ceiling <= {ceiling_pct:.1f}%; extract tests into `tests/` "
+                    "or sibling `*_tests.rs` modules"
                 )
 
     for ws_name in ("examples", "exercises"):
@@ -113,7 +130,8 @@ def verify_sloc_and_inline_test_guardrails(
             if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
                 continue
             rel_ws = rs_file.relative_to(ws_dir)
-            if "tests" in rel_ws.parts:
+            in_tests_dir = "tests" in rel_ws.parts
+            if in_tests_dir and ws_name == "exercises":
                 continue
             rel_posix = rs_file.relative_to(repo_root).as_posix()
             sym_idx = get_rust_symbol_index(rs_file)
@@ -121,10 +139,15 @@ def verify_sloc_and_inline_test_guardrails(
                 if fn.in_cfg_test or fn.is_test or not fn.has_body:
                     continue
                 fn_lines = fn.end_line - fn.start_line + 1
-                if fn_lines > _MAX_NON_TEST_FN_LINES:
+                max_fn_lines = (
+                    EXAMPLE_TEST_HELPER_FN_CEILINGS.get((rel_posix, fn.name), _MAX_NON_TEST_FN_LINES)
+                    if in_tests_dir
+                    else _MAX_NON_TEST_FN_LINES
+                )
+                if fn_lines > max_fn_lines:
                     errors.append(
                         f"{rel_posix}:{fn.start_line}: fn-sloc-budget lint: non-test function "
-                        f"`{fn.name}` has {fn_lines} lines (max <= {_MAX_NON_TEST_FN_LINES}); "
+                        f"`{fn.name}` has {fn_lines} lines (max <= {max_fn_lines}); "
                         "split into focused helpers"
                     )
 

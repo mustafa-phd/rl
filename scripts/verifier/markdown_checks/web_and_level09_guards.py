@@ -47,14 +47,29 @@ _WALKTHROUGH_CODE_EXPR_RE = re.compile(
 )
 
 
+_WALKTHROUGH_ERROR_CODE_RE = re.compile(r"^E\d{4}$")
+
+
+_WALKTHROUGH_FILE_EXT_RE = re.compile(
+    r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt)$",
+    re.I,
+)
+
+
 _WALKTHROUGH_IGNORED_IDENTS: frozenset[str] = frozenset(
     {
-        # Rust keywords, builtins, and common std/primitive types
+        # Rust keywords, builtins, and common std/primitive types & traits
         "self", "Self", "await", "async", "fn", "let", "mut", "ref", "pub", "use",
         "impl", "struct", "enum", "trait", "type", "mod", "const", "static", "true",
         "false", "Ok", "Err", "Some", "None", "Option", "Result", "String", "Vec",
         "Box", "Arc", "str", "bool", "char", "usize", "isize", "u8", "u16", "u32",
         "u64", "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
+        "Drop", "Copy", "Clone", "Default", "Debug", "Display", "From", "TryFrom",
+        "FromStr", "Ord", "PartialOrd", "Eq", "PartialEq", "Hash", "Send", "Sync",
+        "Unpin", "Sized", "Fn", "FnMut", "FnOnce", "Read", "Write", "Error",
+        "Iterator", "Future", "Pin", "Rc", "RefCell", "Mutex", "RwLock", "Cell",
+        "OnceLock", "Span", "Tuples", "Metavariable", "drop", "panicking", "thread",
+        "ident", "to_string",
         # Prose / framework / protocol names frequently backticked in Arabic walkthroughs
         "Axum", "Tokio", "Tower", "Tonic", "Hyper", "Reqwest", "Diesel", "GraphQL",
         "Rust", "Cargo", "HTTP", "HTTPS", "JSON", "SQL", "TCP", "TLS", "gRPC",
@@ -103,6 +118,12 @@ _LEVEL_09_TOKEN_QUOTE_ALLOW_RE = re.compile(
 )
 
 
+_TOKEN_LOANWORD_LEGACY_CEILINGS: dict[str, int] = {
+    # Non-increasing upper-bound ceiling for pre-existing locked lesson hit (cleaned in parallel PR).
+    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 1,
+}
+
+
 _OPEN_RECORD_FN_RE = re.compile(r"\bfn\s+open_record\b")
 
 
@@ -110,6 +131,8 @@ def _extract_walkthrough_candidate_symbols(span: str) -> List[str]:
     """Extract concrete Rust identifier/method symbols from an inline backtick span."""
     s = span.strip()
     if not s or any(ch in s for ch in ('"', "'", "/", "?", "=", "-", "\n")):
+        return []
+    if _WALKTHROUGH_FILE_EXT_RE.search(s):
         return []
     m_attr = _WALKTHROUGH_ATTR_RE.match(s)
     if m_attr:
@@ -124,7 +147,11 @@ def _extract_walkthrough_candidate_symbols(span: str) -> List[str]:
     no_args = re.sub(r"\([^)]*\)", "", cleaned)
     out: List[str] = []
     for ident in _RUST_IDENT_RE.findall(no_args):
-        if len(ident) <= 1 or ident in _WALKTHROUGH_IGNORED_IDENTS:
+        if (
+            len(ident) <= 1
+            or ident in _WALKTHROUGH_IGNORED_IDENTS
+            or _WALKTHROUGH_ERROR_CODE_RE.match(ident)
+        ):
             continue
         if ident not in out:
             out.append(ident)
@@ -137,11 +164,11 @@ def verify_opening_walkthrough_symbol_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify backticked Rust symbols in L5/L6 opening walkthroughs exist in the opening Rust snippet(s)."""
+    """Verify backticked Rust symbols in opening walkthroughs across all 12 levels exist in the opening Rust snippet(s)."""
     rel = file_path.relative_to(repo_root)
     if (
         len(rel.parts) != 2
-        or rel.parts[0] not in _WEB_PARITY_LEVELS
+        or not rel.parts[0].startswith("level-")
         or not re.match(r"^0\d", rel.name)
         or rel.suffix != ".md"
     ):
@@ -292,34 +319,43 @@ def verify_level09_pedagogy_and_parity_guards(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce Level 9 anti-regression guards:
-    1. Every numbered core section (`## N.`) has a positive compiling/command snippet and walkthrough.
-    2. Ban the loanword `توكن` outside explicit anti-pattern/advisory quotes.
+    """Enforce 12-level `توكن` terminology hygiene and Level 9 anti-regression guards:
+    1. Ban the loanword `توكن` outside explicit anti-pattern/advisory quotes across all 12 levels.
+    2. Every Level 9 numbered core section (`## N.`) has a positive compiling/command snippet and walkthrough.
     3. Verify `RecordIdTooLarge` is enforced in Lesson 9.2 appendix `open_record`.
     """
     rel = file_path.relative_to(repo_root)
     if (
         len(rel.parts) != 2
-        or rel.parts[0] != _LEVEL_09_DIR_NAME
+        or not rel.parts[0].startswith("level-")
         or not re.match(r"^0\d", rel.name)
         or rel.suffix != ".md"
     ):
         return
 
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
     prose_lines = list(strip_fenced_blocks_for_links(text))
-    blocks = extract_fenced_blocks(file_path, text)
 
-    # 1. Ban loanword `توكن` in Level 9 prose outside explicit anti-pattern/advisory quotes.
-    for line_no, raw_line in prose_lines:
-        if _LEVEL_09_TOKEN_LOANWORD_RE.search(raw_line) and not _LEVEL_09_TOKEN_QUOTE_ALLOW_RE.search(
-            raw_line
-        ):
+    # 1. Ban loanword `توكن` across all 12 levels outside explicit anti-pattern/advisory quotes.
+    token_hits = [
+        line_no
+        for line_no, raw_line in prose_lines
+        if _LEVEL_09_TOKEN_LOANWORD_RE.search(raw_line)
+        and not _LEVEL_09_TOKEN_QUOTE_ALLOW_RE.search(raw_line)
+    ]
+    ceiling = _TOKEN_LOANWORD_LEGACY_CEILINGS.get(rel_posix, 0)
+    if len(token_hits) > ceiling:
+        for line_no in token_hits[ceiling:]:
             errors.append(
                 f"{rel_posix}:{line_no}: level09-terminology lint: loanword `توكن` is "
-                "forbidden in Level 9 lessons; use `رمز المصادقة` / `رمز` (`Token`) instead"
+                "forbidden in course lessons; use `رمز المصادقة` / `رمز` (`Token`) instead"
             )
+
+    if rel.parts[0] != _LEVEL_09_DIR_NAME:
+        return
+
+    lines = text.splitlines()
+    blocks = extract_fenced_blocks(file_path, text)
 
     # 2. Every numbered core section (`## N.`) before appendix must have a positive snippet/command + walkthrough.
     appendix_line_no = next(

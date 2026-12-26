@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 import weakref
 from typing import List, Optional, Sequence, Set, Tuple
@@ -276,12 +277,29 @@ def _find_fn_params_open_paren(sig: str) -> int:
     return -1
 
 
+_WEBHOOK_GUARD_STRUCT_RE = re.compile(r"\bstruct\s+WebhookGuard\b[^{;]*\{")
+_UNBOUNDED_SEEN_NONCES_HASHSET_RE = re.compile(
+    r"\bseen_nonces\s*:\s*(?:(?:std|core)::collections::)?HashSet\s*<\s*String\s*>"
+)
+
+
 def _verify_webhook_nonce_mac_binding(
     code: str,
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject positive `fn verify_webhook` accepting `nonce` when its MAC call omits `nonce`."""
+    """Reject positive `fn verify_webhook` accepting `nonce` when its MAC call omits `nonce`,
+    and reject unbounded `seen_nonces: HashSet<String>` in `struct WebhookGuard`."""
+    if "WebhookGuard" in code:
+        for sm in _WEBHOOK_GUARD_STRUCT_RE.finditer(code):
+            body = _extract_brace_body(code, sm.end() - 1)
+            if body is not None and _UNBOUNDED_SEEN_NONCES_HASHSET_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct WebhookGuard` stores `seen_nonces` "
+                    "in an unbounded `HashSet<String>`; use a bounded capacity / TTL replay "
+                    "cache (e.g., `HashMap<String, i64>` with `max_nonces` and expiry eviction "
+                    "or `BoundedTtlStore`)"
+                )
     if "verify_webhook" not in code:
         return
     for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(code):

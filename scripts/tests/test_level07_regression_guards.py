@@ -29,9 +29,17 @@ class TestLevel07RegressionGuards(unittest.TestCase):
             self.assertTrue(any("build.rs" in e for e in errors))
             self.assertTrue(any(".c" in e for e in errors))
 
-            (crate / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (crate / "build.rs").write_text(
+                'fn main() { cc::Build::new().file("csrc/demo.c").warnings_into_errors(true).compile("demo"); }\n',
+                encoding="utf-8",
+            )
             (crate / "csrc").mkdir()
             (crate / "csrc" / "demo.c").write_text("int f(void) { return 1; }\n", encoding="utf-8")
+            (crate / "src").mkdir()
+            (crate / "src" / "lib.rs").write_text(
+                'unsafe extern "C" { fn f() -> i32; }\n',
+                encoding="utf-8",
+            )
             errors.clear()
             verify_ffi_c_interop_crates(root, errors)
             self.assertEqual(errors, [])
