@@ -250,6 +250,100 @@ fn test_foreign_mod_ffi_audit() {
     );
 }
 
+fn test_outbound_extern_c_ffi_audit() {
+    let bad = r#"
+        struct RustLayout { x: u8, y: u32 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn bad_export(
+            arg: RustLayout,
+            s: String,
+            opt: Option<i32>,
+        ) -> Result<i32, i32> {
+            let _ = (arg, s, opt);
+            panic!("escapes across C ABI")
+        }
+        pub extern "C-unwind" fn undocumented_unwind(x: i32) -> i32 {
+            x / 0
+        }
+    "#;
+    let parsed_bad = ParsedSource::parse(bad).expect("parse bad outbound");
+    let findings = audit_foreign_mod_ffi(&parsed_bad);
+    let kinds: Vec<&str> = findings.iter().map(|f| f.kind).collect();
+    assert!(
+        kinds.contains(&"ffi_missing_catch_unwind"),
+        "must flag missing catch_unwind: {findings:?}"
+    );
+    assert!(
+        kinds.contains(&"ffi_non_repr_c_type"),
+        "must flag non-repr(C) / String / Result / Option<i32>: {findings:?}"
+    );
+    assert!(
+        kinds.contains(&"ffi_unsafe_fn_missing_safety_doc"),
+        "must flag unsafe extern C fn missing # Safety doc: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.item_name == "undocumented_unwind" && f.kind == "ffi_missing_catch_unwind"),
+        "must flag undocumented extern C-unwind fn with fallible body: {findings:?}"
+    );
+
+    let clean = r#"
+        use std::ffi::{c_char, c_int};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::ptr::NonNull;
+
+        #[repr(C)]
+        pub struct PacketStat { pub code: c_int, pub len: usize }
+
+        #[repr(transparent)]
+        pub struct Handle(NonNull<u8>);
+
+        pub type Callback = Option<extern "C-unwind" fn(c_int) -> c_int>;
+
+        /// # Safety
+        /// `ptr` must be null or point to a valid NUL-terminated C string.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn good_export(
+            ptr: *const c_char,
+            cb: Callback,
+            _h: Handle,
+        ) -> PacketStat {
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = (ptr, cb);
+                PacketStat { code: 0, len: 0 }
+            }))
+            .unwrap_or(PacketStat { code: -2, len: 0 })
+        }
+
+        /// Explicitly unwinds across `extern "C-unwind"` into caller's `catch_unwind`.
+        pub extern "C-unwind" fn documented_cb(x: c_int) -> c_int {
+            x / 2
+        }
+
+        #[cfg(test)]
+        extern "C" fn test_only_helper(s: String) -> String {
+            panic!("ignored in cfg(test): {s}")
+        }
+    "#;
+    let parsed_clean = ParsedSource::parse(clean).expect("parse clean outbound");
+    let clean_findings = audit_foreign_mod_ffi(&parsed_clean);
+    assert!(
+        clean_findings.is_empty(),
+        "clean outbound exports + cfg(test) helper must produce 0 findings, got {clean_findings:?}"
+    );
+
+    let ffi_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/level-07-unsafe-miri/src/ffi.rs");
+    let ffi_src = std::fs::read_to_string(&ffi_path).expect("read level-07-unsafe-miri/src/ffi.rs");
+    let parsed_ffi = ParsedSource::parse(&ffi_src).expect("parse level-07-unsafe-miri/src/ffi.rs");
+    let ffi_findings = audit_foreign_mod_ffi(&parsed_ffi);
+    assert!(
+        ffi_findings.is_empty(),
+        "examples/level-07-unsafe-miri/src/ffi.rs must pass ffi_audit cleanly, got {ffi_findings:?}"
+    );
+}
+
 fn test_zeroize_rule_scalar_len_vs_secret_buf() {
     // 1. Valid Drop / zeroize implementations resetting scalar length/index fields after volatile zeroize
     for (label, src) in [
@@ -386,4 +480,5 @@ pub fn run() {
     test_mac_verifier_ct_rule();
     test_cross_module_pub_type_string_alias();
     test_foreign_mod_ffi_audit();
+    test_outbound_extern_c_ffi_audit();
 }

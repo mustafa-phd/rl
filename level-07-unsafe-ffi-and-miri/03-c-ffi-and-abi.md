@@ -103,7 +103,7 @@ println!(
 
 **شرح خطوةً بخطوة:**
 1. في `CFrameHeader` (`#[repr(C)]`) يحافظ المترجم على الترتيب الحرفي: `tag` عند `0` (+ 3 بايتات حشو) ثم `length` عند `4` ثم `flags` عند `8` (+ 2 بايت حشو نهائي) = **12 بايتًا** تطابق `c_frame_header_size()` في C.
-2. في `RustFrameHeader` يعيد Rust ترتيب الحقول (`length` ثم `flags` ثم `tag`) ليقلّص الحجم إلى **8 بايتات** — تمرير هذا الهيكل إلى C يفسد الذاكرة فورًا!
+2. في `RustFrameHeader` يعيد Rust ترتيب الحقول (`length` ثم `flags` ثم `tag`) ليقلّص الحجم إلى **8 بايتات** — تمرير هذا الهيكل أو أي نوع Rust غير مضمون التخطيط (`String`، `Vec`، `Result`، أو `struct` عادي) عبر `extern "C" fn` يفسد الذاكرة فورًا، ولذلك يقتصر التوقيع المصدَّر على الأوليّات والمؤشرات الخام و`Option<extern "C" fn(...)>` والأنواع الموسومة بـ `#[repr(C)]` أو `#[repr(transparent)]`.
 3. في [`src/c_bridge.rs`](../examples/level-07-unsafe-miri/src/c_bridge.rs) نعلن دوال `ffi_demo.c` داخل `unsafe extern "C"` ونثبت تطابق الحجم والإزاحات مع مترجم C الحقيقي عبر `c_frame_header_size` و`c_frame_header_offset_length`.
 
 ---
@@ -154,56 +154,56 @@ println!("abs={positive}");
 
 ## مثال عملي: حدود C FFI محمية بفحص `null` والمحاذاة و`catch_unwind`
 
-### أ. تصدير دالة C محمية بفحص `ptr.is_null()`
+### أ. تصدير دالة `extern "C"` آمنة: `#[unsafe(no_mangle)]`، `#[repr(C)]`، `catch_unwind`، وعقد `# Safety`
 
-**المشكلة:** عندما يستدعي كود C دالة مصدَّرة من Rust، قد يمرّر مؤشّرًا صفريًا `NULL`؛ فكيف نرفضه بأمان قبل استدعاء `CStr::from_ptr`؟
+**المشكلة:** عندما يستدعي كود C دالة مصدَّرة من Rust، تواجه ثلاثة أخطار فورية عند الحدود: قد يمرّر المستدعي مؤشّرًا صفريًا `NULL`، أو قد ينفلت `panic!` داخل Rust فيُجهض العملية عبر `extern "C"`، أو قد يعود هيكل غير موسوم بـ `#[repr(C)]` بتخطيط ذاكرة غير متوافق. كيف نغلق الأخطار الثلاثة معًا في دالة تصدير واحدة؟
 
-**التشبيه:** فحص `ptr.is_null()` هو **بوابة أمنية عند المدخل**: نعيد كود خطأ `-1` فورًا قبل لمس الذاكرة، وتمنع سمة **`#[unsafe(no_mangle)]`** تغيير اسم الدالة ليجده الرابط في C؛ ويتوقف التشبيه هنا لأن الفحص وحده لا يكشف المؤشّر المعلّق، لذا تبقى الدالة `unsafe extern "C" fn` بعقد `# Safety`.
+**التشبيه:** الدالة المصدَّرة تعمل كـ **منفذ جمركي بثلاث بوابات**: تفحص `ptr.is_null()` لرفض الفراغ، وتثبّت التخطيط بـ `#[repr(C)]`، وتحتجز أي ذعر بـ `catch_unwind` لتحويله إلى رمز خطأ؛ **ويتوقف التشبيه** لأن الفحص لا يكشف المؤشّر المعلّق، لذا تبقى `unsafe extern "C" fn` بعقد `/// # Safety` و`// SAFETY:` (وهي القواعد التي يدقّقها `ex-guard-audit` آليًا).
 
 ```rust
-use std::ffi::{CStr, CString, c_char, c_int};
-/// # Safety: إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
+use std::{ffi::{CStr, CString, c_char, c_int}, panic::{AssertUnwindSafe, catch_unwind}};
+/// # Safety: إن لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
     if ptr.is_null() { return -1; }
-    // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
-    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
-    bytes.iter().filter(|b| b.is_ascii_digit()).count() as c_int
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
+        unsafe { CStr::from_ptr(ptr) }.to_bytes().iter().filter(|b| b.is_ascii_digit()).count()
+    })).map_or(-2, |n| n as c_int)
 }
 let tag = CString::new("node-2024-v7").unwrap();
 // SAFETY: `tag` حيّ و`as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
-let digits = unsafe { rust_count_digits(tag.as_ptr()) };
-println!("digits={digits}");
+println!("digits={}", unsafe { rust_count_digits(tag.as_ptr()) });
 // digits=5
 ```
 
 **شرح خطوةً بخطوة:**
-1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونلتزم باتفاقية `pub unsafe extern "C" fn` مع عقد `# Safety`.
-2. نتحقق أولًا من `ptr.is_null()` ونعيد `-1` فورًا قبل أي تفكيك.
+1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونستخدم أنواع C المحمولة (`*const c_char` و`c_int`) مع عقد `/// # Safety` وتعليق `// SAFETY:` الصريحَين.
+2. نفحص `ptr.is_null()` أولًا لنعيد `-1` فورًا قبل لمس الذاكرة، ثم نغلّف القراءة والحساب داخل `catch_unwind` لتحويل أي `panic!` محتمل إلى `-2`.
 3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**) فيطبع `digits=5`.
 
 ### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
 **المشكلة:** في **Rust 2024** تحمل الواجهة **`extern "C"`** سلوك عدم التفريغ (`nounwind`)؛ أي أنّ أي `panic!` يحاول عبورها يُجهض العملية فورًا بإشارة الإجهاض (**`SIGABRT`**) قبل أن يتمكّن **`catch_unwind`** في المستدعي من اعتراضه. كيف نستدعي إذن دالة ردّ نداء (`Callback`) قابلة للذعر ونحوّل ذعرها إلى كود الخطأ **`FFI_ERR_PANIC`** (`-2`) قبل العودة إلى C؟
 
-**التشبيه:** تخيّل حدود C كـ **بوابة مطار** ودالة ردّ النداء كـ **قاعة داخلية**: الواجهة **`extern "C"`** باب طوارئ يُجهض العملية (`abort`) فور وصول أي ذعر إليه، بينما تعمل **`extern "C-unwind"`** كممرّ تفريغ يسمح لذعر `FfiCallback` ببلوغ جدار الحريق `catch_unwind` داخل `ffi_invoke_callback` ليُترجم إلى `FFI_ERR_PANIC` قبل البوابة؛ **ويتوقف التشبيه** عند البناء بـ **`panic = "abort"`** إذ يُجهض البرنامج فورًا ولا يعترضه `catch_unwind`.
+**التشبيه:** تخيّل حدود C كـ **بوابة مطار** ودالة ردّ النداء كـ **قاعة داخلية**: الواجهة **`extern "C"`** باب طوارئ يُجهض العملية (`abort`) فور وصول أي ذعر إليه، بينما تعمل **`extern "C-unwind"`** كممرّ تفريغ موثَّق يسمح لذعر `FfiCallback` ببلوغ جدار الحريق `catch_unwind` داخل `ffi_invoke_callback` ليُترجم إلى `FFI_ERR_PANIC` قبل البوابة؛ **ويتوقف التشبيه** عند البناء بـ **`panic = "abort"`** إذ يُجهض البرنامج فورًا ولا يعترضه `catch_unwind`.
 
 ```rust
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
-const FFI_ERR_NULL: c_int = -1;
 const FFI_ERR_PANIC: c_int = -2;
 type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط.
 #[unsafe(no_mangle)]
 pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
-    let Some(func) = cb else { return FFI_ERR_NULL; };
+    let Some(func) = cb else { return -1; };
     catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
 }
 extern "C-unwind" fn double_ok(x: c_int) -> c_int { x.saturating_mul(2) }
+/// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind`.
 extern "C-unwind" fn panic_cb(_: c_int) -> c_int { panic!("callback failure") }
-println!("ok={}, panic={}", ffi_invoke_callback(Some(double_ok), 21),
-    ffi_invoke_callback(Some(panic_cb), 21));
+let (ok, err) = (ffi_invoke_callback(Some(double_ok), 21), ffi_invoke_callback(Some(panic_cb), 21));
+println!("ok={ok}, panic={err}");
 // ok=42, panic=-2
 ```
 
@@ -300,16 +300,22 @@ println!("{:?}", CString::new("abc\0def").is_err());
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::ffi::c_int;
+use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() || !out.is_aligned() { return if out.is_null() { -1 } else { -4 }; }
-    let Some(sum) = a.checked_add(b) else { return -3; };
-    // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
-    unsafe { out.write(sum) };
-    0
+    if out.is_null() { return -1; }
+    if !out.is_aligned() { return -4; }
+    catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
+        Some(sum) => {
+            // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
+            unsafe { out.write(sum) };
+            0
+        }
+        None => -3,
+    }))
+    .unwrap_or(-2)
 }
 let mut res: c_int = 0;
 // SAFETY: `&raw mut res` مؤشّر صالح ومحاذٍ لـ `c_int` حيّ.
@@ -406,7 +412,12 @@ assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
 نطبّق أولًا غلاف المقبض المعتم **`TimerGuard`** بـ `#[repr(transparent)]` و`Drop`:
 
 ```rust
-use std::{marker::{PhantomData, PhantomPinned}, mem::size_of, ptr::{self, NonNull}};
+use std::{
+    marker::{PhantomData, PhantomPinned},
+    mem::size_of,
+    panic::catch_unwind,
+    ptr::{self, NonNull},
+};
 
 #[repr(C)]
 struct OpaqueTimer {
@@ -414,7 +425,7 @@ struct OpaqueTimer {
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
-    Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()
+    catch_unwind(|| Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()).unwrap_or(ptr::null_mut())
 }
 #[repr(transparent)]
 struct TimerGuard(NonNull<OpaqueTimer>);
