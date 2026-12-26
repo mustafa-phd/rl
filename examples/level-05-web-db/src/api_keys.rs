@@ -4,7 +4,6 @@
 //! التحقق بزمن ثابت (`subtle::ConstantTimeEq`)، صلاحيات بأقل امتياز (`Scopes`) بصفر تخصيص
 //! عند الرفض، انتهاء الصلاحية وتقليم `O(k log n)` والإلغاء، وتدوير المفاتيح بلا توقف عبر نافذة المفتاحين النشطين.
 
-use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -12,7 +11,6 @@ use std::sync::Arc;
 pub use secret_primitives::CtDigest32;
 use secret_primitives::SecretString;
 use subtle::ConstantTimeEq;
-use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
 use token_primitives::{
     base64url_decoded_len_validated, base64url_encode, compute_hs256_mac_pae,
@@ -30,21 +28,9 @@ pub const MIN_API_KEY_SECRET_BYTES: usize = 32;
 /// السقف الافتراضي لعدد مفاتيح API النشطة المخزّنة في [`ApiKeyStore`].
 pub const DEFAULT_MAX_API_KEYS: usize = 10_000;
 
-/// يتحقق من أن `key_id` غير فارغ ويحتوي فقط على أحرف ASCII أبجدية رقمية أو `-`.
-fn is_valid_key_id(key_id: &str) -> bool {
-    !key_id.is_empty()
-        && key_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// يتحقق من أن `owner_id` غير فارغ ولا يحتوي على مسافات بيضاء أو محارف تحكّم ASCII.
-fn is_valid_owner_id(owner_id: &str) -> bool {
-    !owner_id.is_empty()
-        && !owner_id
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-}
+mod types;
+use types::is_valid_key_id;
+pub use types::{ApiKeyError, ApiKeyId, IssuedApiKey, OwnerId};
 
 /// يحسب بصمة `HMAC-SHA256` لمفتاح API بالتدفق المباشر فوق `PAE([env_prefix, key_id, secret])` دون أي تخصيص كومة.
 pub fn compute_api_key_mac(
@@ -57,191 +43,6 @@ pub fn compute_api_key_mac(
         pepper,
         &[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()],
     )
-}
-
-/// أخطاء تحليل والتحقق وإدارة مفاتيح API بصفر تخصيص كومة.
-#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
-pub enum ApiKeyError {
-    #[error("malformed API key format (expected '<env_prefix>_<key_id>_<secret>')")]
-    MalformedFormat,
-    #[error("API key secret entropy is too short")]
-    WeakSecret,
-    #[error("invalid API key")]
-    InvalidKey,
-    #[error("duplicate API key ID")]
-    DuplicateKeyId,
-    #[error("unknown API key ID")]
-    UnknownKeyId,
-    #[error("API key has been revoked")]
-    Revoked,
-    #[error("API key has expired")]
-    Expired,
-    #[error("API key missing required scope")]
-    MissingScope,
-    #[error("API key store capacity exceeded")]
-    CapacityExceeded,
-    #[error("OS CSPRNG unavailable while initializing API key store")]
-    RngUnavailable,
-}
-
-/// معرّف مفتاح API محقَّق الصحة (`[A-Za-z0-9-]+` وغير فارغ) بنوع جديد يمنع تمرير `&str` خام غير مفحوص.
-///
-/// الحقل الداخلي خاص لمنع بناء [`ApiKeyId`] غير مفحوص من خارج الوحدة:
-///
-/// ```compile_fail,E0423
-/// use std::sync::Arc;
-/// use level_05_web_db::api_keys::ApiKeyId;
-///
-/// // ❌ خطأ ترجمة E0423: الحقل الداخلي خاص ولا يمكن تجاوز ApiKeyId::parse
-/// let _forged = ApiKeyId(Arc::from("bad:id"));
-/// ```
-pub struct ApiKeyId(Arc<str>);
-
-impl Clone for ApiKeyId {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl PartialEq for ApiKeyId {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl Eq for ApiKeyId {}
-
-impl std::hash::Hash for ApiKeyId {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-
-impl fmt::Debug for ApiKeyId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ApiKeyId").field(&self.0).finish()
-    }
-}
-
-impl ApiKeyId {
-    /// يحلّل ويتحقق من صحة `key_id` (غير فارغ ومحصور بـ ASCII أبجدية رقمية أو `'-'`).
-    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
-        if !is_valid_key_id(raw) {
-            return Err(ApiKeyError::MalformedFormat);
-        }
-        Ok(Self(Arc::from(raw)))
-    }
-
-    /// يعيد شريحة النص المستعارة لمعرّف المفتاح.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn as_arc(&self) -> Arc<str> {
-        Arc::clone(&self.0)
-    }
-}
-
-impl fmt::Display for ApiKeyId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for ApiKeyId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for ApiKeyId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<&str> for ApiKeyId {
-    type Error = ApiKeyError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Self::parse(value)
-    }
-}
-
-/// معرّف مالك مفتاح API محقَّق الصحة (غير فارغ وخالٍ من محارف التحكّم والمسافات) بنوع جديد مغلَّف.
-///
-/// الحقل الداخلي خاص لمنع بناء [`OwnerId`] غير مفحوص من خارج الوحدة:
-///
-/// ```compile_fail,E0423
-/// use std::sync::Arc;
-/// use level_05_web_db::api_keys::OwnerId;
-///
-/// // ❌ خطأ ترجمة E0423: الحقل الداخلي خاص ولا يمكن تجاوز OwnerId::parse
-/// let _forged = OwnerId(Arc::from(""));
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct OwnerId(Arc<str>);
-
-impl OwnerId {
-    /// يحلّل ويتحقق من صحة معرّف المالك (`owner_id`).
-    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
-        if !is_valid_owner_id(raw) {
-            return Err(ApiKeyError::MalformedFormat);
-        }
-        Ok(Self(Arc::from(raw)))
-    }
-
-    /// يعيد شريحة النص المستعارة لمعرّف المالك.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn as_arc(&self) -> Arc<str> {
-        Arc::clone(&self.0)
-    }
-}
-
-impl fmt::Display for OwnerId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for OwnerId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for OwnerId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<&str> for OwnerId {
-    type Error = ApiKeyError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Self::parse(value)
-    }
-}
-
-/// مفتاح API خام يُسلَّم للمستخدم مرة واحدة فقط عند الإنشاء ولا يُخزَّن أبدًا في قاعدة البيانات.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct IssuedApiKey(SecretString);
-
-impl IssuedApiKey {
-    /// يعرض النص الخام للمفتاح عند لحظة الإصدار فقط.
-    pub fn expose_once(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl fmt::Debug for IssuedApiKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("IssuedApiKey([REDACTED])")
-    }
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
@@ -588,7 +389,7 @@ impl ApiKeyStore {
             },
         }
 
-        Ok(IssuedApiKey(SecretString::new(format!(
+        Ok(IssuedApiKey::from_secret(SecretString::new(format!(
             "{env_str}_{key_id_str}_{}",
             secret_b64.as_str()
         ))))

@@ -128,54 +128,108 @@ fn elf64_shn_xindex_validates_shdr0_bounds_and_extended_fields_for_le_and_be() {
     }
 }
 
+fn put_u16_endian(buf: &mut [u8], off: usize, v: u16, is_le: bool) {
+    let b = if is_le {
+        v.to_le_bytes()
+    } else {
+        v.to_be_bytes()
+    };
+    buf[off..off + 2].copy_from_slice(&b);
+}
+
+fn put_u32_endian(buf: &mut [u8], off: usize, v: u32, is_le: bool) {
+    let b = if is_le {
+        v.to_le_bytes()
+    } else {
+        v.to_be_bytes()
+    };
+    buf[off..off + 4].copy_from_slice(&b);
+}
+
+fn put_u64_endian(buf: &mut [u8], off: usize, v: u64, is_le: bool) {
+    let b = if is_le {
+        v.to_le_bytes()
+    } else {
+        v.to_be_bytes()
+    };
+    buf[off..off + 8].copy_from_slice(&b);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_phdr_endian(
+    buf: &mut [u8],
+    base: usize,
+    is_le: bool,
+    p_type: u32,
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+) {
+    put_u32_endian(buf, base, p_type, is_le);
+    put_u32_endian(buf, base + 4, p_flags, is_le);
+    put_u64_endian(buf, base + 8, p_offset, is_le);
+    put_u64_endian(buf, base + 16, p_vaddr, is_le);
+    put_u64_endian(buf, base + 32, p_filesz, is_le);
+    put_u64_endian(buf, base + 40, p_memsz, is_le);
+    put_u64_endian(buf, base + 48, p_align, is_le);
+}
+
+fn build_pn_xnum_elf(is_le: bool) -> Vec<u8> {
+    let mut elf = vec![0u8; 0x3000];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = if is_le { 1 } else { 2 };
+    elf[6] = 1;
+    put_u16_endian(&mut elf, 16, 3, is_le);
+    put_u16_endian(&mut elf, 18, if is_le { 0x3E } else { 0x16 }, is_le);
+    put_u32_endian(&mut elf, 20, 1, is_le);
+    put_u64_endian(&mut elf, 32, 64, is_le); // e_phoff = 64
+    put_u64_endian(&mut elf, 40, 0x2000, is_le); // e_shoff = 0x2000
+    put_u16_endian(&mut elf, 52, ELF64_HEADER_LEN as u16, is_le);
+    put_u16_endian(&mut elf, 54, ELF64_PHDR_MIN_SIZE, is_le);
+    put_u16_endian(&mut elf, 56, PN_XNUM, is_le);
+    put_u16_endian(&mut elf, 58, ELF64_SHDR_MIN_SIZE, is_le);
+    put_u16_endian(&mut elf, 60, 0, is_le); // e_shnum = 0
+    put_u16_endian(&mut elf, 62, 1, is_le); // direct e_shstrndx = 1
+    // shdr[0] عند 0x2000: sh_size = 2, sh_link = 0, sh_info = 2 (عدد Program Headers)
+    put_u64_endian(&mut elf, 0x2000 + 32, 2, is_le);
+    put_u32_endian(&mut elf, 0x2000 + 44, 2, is_le);
+    write_phdr_endian(
+        &mut elf,
+        64,
+        is_le,
+        PT_LOAD,
+        PF_R | PF_X,
+        0x1000,
+        0x40_1000,
+        64,
+        64,
+        0x1000,
+    );
+    write_phdr_endian(
+        &mut elf,
+        64 + 56,
+        is_le,
+        PT_LOAD,
+        PF_R | PF_W,
+        0x1800,
+        0x40_2800,
+        64,
+        64,
+        0x1000,
+    );
+    elf
+}
+
 #[test]
 fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
     for is_le in [true, false] {
-        let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 2].copy_from_slice(&b);
-        };
-        let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 4].copy_from_slice(&b);
-        };
-        let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 8].copy_from_slice(&b);
-        };
-        let write_phdr = |buf: &mut [u8],
-                          base: usize,
-                          p_type: u32,
-                          p_flags: u32,
-                          p_offset: u64,
-                          p_vaddr: u64,
-                          p_filesz: u64,
-                          p_memsz: u64,
-                          p_align: u64| {
-            put_u32(buf, base, p_type);
-            put_u32(buf, base + 4, p_flags);
-            put_u64(buf, base + 8, p_offset);
-            put_u64(buf, base + 16, p_vaddr);
-            put_u64(buf, base + 32, p_filesz);
-            put_u64(buf, base + 40, p_memsz);
-            put_u64(buf, base + 48, p_align);
-        };
-
         // 1) e_shnum == 0 مع فهرس e_shstrndx مباشر (1 < shdr[0].sh_size == 2) يُقبل ويقتطع جدول المقاطع
         let mut direct_shstrndx = build_xindex_elf(is_le, 64, 64, 2, 0, 64 + 128);
-        put_u16(&mut direct_shstrndx, 62, 1);
+        put_u16_endian(&mut direct_shstrndx, 62, 1, is_le);
         let hdr = parse_elf64_header(&direct_shstrndx).unwrap();
         assert_eq!(
             hdr.resolve_table_counts(&direct_shstrndx),
@@ -188,7 +242,7 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
         assert_eq!(hdr.section_table(&direct_shstrndx).unwrap().len(), 128);
 
         // فهرس مباشر >= shdr[0].sh_size يُرفض بـ InvalidSectionStringIndex
-        let bad_direct = mutate_bytes(&direct_shstrndx, |buf| put_u16(buf, 62, 2));
+        let bad_direct = mutate_bytes(&direct_shstrndx, |buf| put_u16_endian(buf, 62, 2, is_le));
         assert_eq!(
             parse_elf64_header(&bad_direct),
             Err(BinaryParseError::InvalidSectionStringIndex {
@@ -199,48 +253,7 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 
         // 2) PN_XNUM (e_phnum == 0xFFFF) يقرأ عدد ترويسات البرنامج من shdr[0].sh_info
         //    ويفحص W^X والمحاذاة وعزل الصفحات دون تخصيص 65,535 مدخلًا
-        let mut pn_xnum_elf = vec![0u8; 0x3000];
-        pn_xnum_elf[0..4].copy_from_slice(b"\x7fELF");
-        pn_xnum_elf[4] = 2;
-        pn_xnum_elf[5] = if is_le { 1 } else { 2 };
-        pn_xnum_elf[6] = 1;
-        put_u16(&mut pn_xnum_elf, 16, 3);
-        put_u16(&mut pn_xnum_elf, 18, if is_le { 0x3E } else { 0x16 });
-        put_u32(&mut pn_xnum_elf, 20, 1);
-        put_u64(&mut pn_xnum_elf, 32, 64); // e_phoff = 64
-        put_u64(&mut pn_xnum_elf, 40, 0x2000); // e_shoff = 0x2000
-        put_u16(&mut pn_xnum_elf, 52, ELF64_HEADER_LEN as u16);
-        put_u16(&mut pn_xnum_elf, 54, ELF64_PHDR_MIN_SIZE);
-        put_u16(&mut pn_xnum_elf, 56, PN_XNUM);
-        put_u16(&mut pn_xnum_elf, 58, ELF64_SHDR_MIN_SIZE);
-        put_u16(&mut pn_xnum_elf, 60, 0); // e_shnum = 0
-        put_u16(&mut pn_xnum_elf, 62, 1); // direct e_shstrndx = 1
-        // shdr[0] عند 0x2000: sh_size = 2, sh_link = 0, sh_info = 2 (عدد Program Headers)
-        put_u64(&mut pn_xnum_elf, 0x2000 + 32, 2);
-        put_u32(&mut pn_xnum_elf, 0x2000 + 44, 2);
-        write_phdr(
-            &mut pn_xnum_elf,
-            64,
-            PT_LOAD,
-            PF_R | PF_X,
-            0x1000,
-            0x40_1000,
-            64,
-            64,
-            0x1000,
-        );
-        write_phdr(
-            &mut pn_xnum_elf,
-            64 + 56,
-            PT_LOAD,
-            PF_R | PF_W,
-            0x1800,
-            0x40_2800,
-            64,
-            64,
-            0x1000,
-        );
-
+        let pn_xnum_elf = build_pn_xnum_elf(is_le);
         let hdr_pn = parse_elf64_header(&pn_xnum_elf).unwrap();
         assert_eq!(hdr_pn.e_phnum, PN_XNUM);
         assert_eq!(
@@ -261,7 +274,7 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 
         // انتهاك W^X داخل جدول PN_XNUM يُرفض
         let pn_rwx = mutate_bytes(&pn_xnum_elf, |buf| {
-            put_u32(buf, 64 + 4, PF_R | PF_W | PF_X);
+            put_u32_endian(buf, 64 + 4, PF_R | PF_W | PF_X, is_le);
         });
         assert_eq!(
             parse_elf64_program_headers(&pn_rwx, &hdr_pn),
@@ -273,9 +286,9 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 
         // shdr[0].sh_info == 0 يعيد جدول ترويسات برنامج فارغًا حتى لو كان e_phoff == 0
         let pn_zero_info = mutate_bytes(&pn_xnum_elf, |buf| {
-            put_u64(buf, 32, 0);
-            put_u16(buf, 54, 0);
-            put_u32(buf, 0x2000 + 44, 0);
+            put_u64_endian(buf, 32, 0, is_le);
+            put_u16_endian(buf, 54, 0, is_le);
+            put_u32_endian(buf, 0x2000 + 44, 0, is_le);
         });
         let hdr_zero_info = parse_elf64_header(&pn_zero_info).unwrap();
         assert_eq!(hdr_zero_info.program_table(&pn_zero_info), Ok(&[][..]));
@@ -287,8 +300,8 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 
         // PN_XNUM دون shdr[0] صالح (e_shoff == 0 أو < 64 أو مبتور) يُرفض
         let pn_no_shdr0 = mutate_bytes(&pn_xnum_elf, |buf| {
-            put_u64(buf, 40, 0);
-            put_u16(buf, 62, 0);
+            put_u64_endian(buf, 40, 0, is_le);
+            put_u16_endian(buf, 62, 0, is_le);
         });
         assert_eq!(
             parse_elf64_header(&pn_no_shdr0),
