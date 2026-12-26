@@ -193,7 +193,22 @@ class TestWave8CObjective3CanonicalEd25519Key(unittest.TestCase):
 
 
 class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
-    """Objective 4: Strict L5/L6/L11 grounded analogies and multi-step walkthroughs."""
+    """Objective 4: Course-wide 12-level grounded analogies and multi-step walkthroughs."""
+
+    _ALL_12_LEVELS = (
+        "level-01-foundations",
+        "level-02-domain-and-abstractions",
+        "level-03-tooling-errors-testing-macros",
+        "level-04-concurrency-and-tokio",
+        "level-05-web-and-databases",
+        "level-06-web-and-application-security",
+        "level-07-unsafe-ffi-and-miri",
+        "level-08-performance-profiling-simd",
+        "level-09-networking-crypto-and-pqc",
+        "level-10-os-nostd-and-ebpf",
+        "level-11-reverse-engineering-and-hardening",
+        "level-12-formal-verification-and-capstone",
+    )
 
     def _valid_lesson(self) -> str:
         return (
@@ -221,14 +236,10 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
             "2. نطبع القيمة `4` للتحقق.\n"
         )
 
-    def test_valid_l5_l6_l11_lesson_passes(self) -> None:
+    def test_valid_lesson_passes_across_all_12_levels(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            for lvl in (
-                "level-05-web-and-databases",
-                "level-06-web-and-application-security",
-                "level-11-reverse-engineering-and-hardening",
-            ):
+            for lvl in self._ALL_12_LEVELS:
                 p = root / lvl / "01-demo.md"
                 p.parent.mkdir(parents=True)
                 text = self._valid_lesson()
@@ -237,27 +248,107 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                 verify_l5_l6_l11_analogy_and_walkthrough_guards(p, text, root, errs)
                 self.assertEqual(errs, [], f"{lvl}: {errs}")
 
-    def test_catches_missing_analogy_and_single_line_stub_walkthrough(self) -> None:
+    def test_catches_missing_analogy_and_single_line_stub_walkthrough_across_levels(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            p = root / "level-11-reverse-engineering-and-hardening" / "01-demo.md"
+            for lvl in (
+                "level-01-foundations",
+                "level-07-unsafe-ffi-and-miri",
+                "level-08-performance-profiling-simd",
+                "level-11-reverse-engineering-and-hardening",
+                "level-12-formal-verification-and-capstone",
+            ):
+                p = root / lvl / "01-demo.md"
+                p.parent.mkdir(parents=True)
+                bad_text = (
+                    "# درس ناقص\n\n"
+                    "## الافتتاحية\n\n"
+                    "مقدمة بلا تشبيه.\n\n"
+                    "```rust\n"
+                    "let x = 1;\n"
+                    'println!("{x}");\n'
+                    "```\n\n"
+                    "**شرح خطوةً بخطوة:**\n"
+                    "1. خطوة وحيدة فقط.\n"
+                )
+                p.write_text(bad_text, encoding="utf-8")
+                errs: list[str] = []
+                verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
+                self.assertTrue(any("**التشبيه:**" in e for e in errs), f"{lvl}: {errs}")
+                self.assertTrue(any("single-line stub" in e for e in errs), f"{lvl}: {errs}")
+
+    def test_catches_inline_prose_stub_walkthrough_even_before_unrelated_bullets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / "level-08-performance-profiling-simd" / "05-demo.md"
             p.parent.mkdir(parents=True)
             bad_text = (
-                "# درس ناقص\n\n"
+                "# درس اختباري\n\n"
                 "## الافتتاحية\n\n"
-                "مقدمة بلا تشبيه.\n\n"
+                "**المشكلة:** اختبار كشف الشرح السطري.\n\n"
+                "**التشبيه:** فكّر في القناع كصف مصابيح يضيء عند التطابق فقط، ويتوقف التشبيه عند الذيل.\n\n"
                 "```rust\n"
                 "let x = 1;\n"
                 'println!("{x}");\n'
                 "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. خطوة وحيدة فقط.\n"
+                "**شرح خطوةً بخطوة:** جملة واحدة مختصرة على السطر نفسه.\n\n"
+                "- نقطة منفصلة أولى ليست ضمن الشرح.\n"
+                "- نقطة منفصلة ثانية ليست ضمن الشرح.\n"
             )
             p.write_text(bad_text, encoding="utf-8")
             errs: list[str] = []
             verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
-            self.assertTrue(any("**التشبيه:**" in e for e in errs), errs)
             self.assertTrue(any("single-line stub" in e for e in errs), errs)
+
+    def test_catches_missing_core_section_walkthrough_in_l7_l8_l12(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for lvl in (
+                "level-07-unsafe-ffi-and-miri",
+                "level-08-performance-profiling-simd",
+                "level-12-formal-verification-and-capstone",
+            ):
+                p = root / lvl / "02-demo.md"
+                p.parent.mkdir(parents=True)
+                bad_text = (
+                    "# درس اختباري\n\n"
+                    "## الافتتاحية\n\n"
+                    "**المشكلة:** مشكلة قصيرة.\n\n"
+                    "**التشبيه:** تشبيه ملموس واضح يكفي لتجاوز الحد الأدنى لطول التشبيه، ويتوقف عند الحد.\n\n"
+                    "```rust\n"
+                    "let a = 1;\n"
+                    'println!("{a}");\n'
+                    "```\n\n"
+                    "**شرح خطوةً بخطوة:**\n"
+                    "1. نعرّف `a` بالقيمة `1`.\n"
+                    "2. نطبع القيمة على الشاشة.\n\n"
+                    "## 1. قسم أساسي بلا شرح\n\n"
+                    "نص تمهيدي قبل الكود.\n\n"
+                    "```rust\n"
+                    "let b = 2;\n"
+                    'println!("{b}");\n'
+                    "```\n\n"
+                    "خاتمة عامة بلا خطوات مرقّمة.\n"
+                )
+                p.write_text(bad_text, encoding="utf-8")
+                errs: list[str] = []
+                verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
+                self.assertTrue(
+                    any("core teaching section" in e for e in errs), f"{lvl}: {errs}"
+                )
+
+    def test_live_repo_all_12_levels_pass_global_pedagogy_guards(self) -> None:
+        errs: list[str] = []
+        for level_dir in sorted(REPO_ROOT.glob("level-*")):
+            if not level_dir.is_dir():
+                continue
+            for md_file in sorted(level_dir.glob("*.md")):
+                if md_file.name == "README.md":
+                    continue
+                verify_l5_l6_l11_analogy_and_walkthrough_guards(
+                    md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errs
+                )
+        self.assertEqual(errs, [])
 
 
 class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCase):
