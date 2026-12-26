@@ -5,8 +5,8 @@ use token_primitives::{
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtValidationPolicy,
     SignatureRequirement, base64url_decode, base64url_encode, compute_hs256_mac,
-    decode_and_validate_jwt_claims, decode_jwt_header, sign_jwt_hs256, split_jwt_parts,
-    verify_jwt_hs256,
+    decode_and_validate_jwt_claims, decode_jwt_header, sign_jwt_eddsa, sign_jwt_hs256,
+    split_jwt_parts, verify_jwt_eddsa, verify_jwt_hs256,
 };
 
 fn sample_hs256_claims() -> JwtClaims {
@@ -276,5 +276,214 @@ fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
             actual: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES + 1,
             max: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES,
         })
+    );
+}
+
+#[test]
+fn verifiers_reject_empty_expected_iss_and_aud_even_when_claims_match() {
+    let hs256_key = Hs256Key::new([0x5Au8; 32]);
+    let eddsa_key = ed25519_dalek::SigningKey::from_bytes(&[0x66u8; 32]);
+    let eddsa_vk = eddsa_key.verifying_key();
+
+    // 1. Empty issuer in both claims and const-built policy must fail closed.
+    let mut empty_iss_claims = sample_hs256_claims();
+    empty_iss_claims.iss = String::new();
+    let empty_iss_b64 = base64url_encode(&serde_json::to_vec(&empty_iss_claims).unwrap());
+    let empty_iss_policy = JwtValidationPolicy::strict(
+        "",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+    let expected_iss_err = Err(JwtError::InvalidIssuer {
+        expected: "non-empty issuer".into(),
+        actual: "".into(),
+    });
+    assert_eq!(
+        decode_and_validate_jwt_claims(&empty_iss_b64, &empty_iss_policy),
+        expected_iss_err
+    );
+    let hs256_empty_iss_tok =
+        sign_jwt_hs256(&hs256_key, None, Some("JWT"), &empty_iss_claims).unwrap();
+    assert_eq!(
+        verify_jwt_hs256(hs256_empty_iss_tok.as_str(), &hs256_key, &empty_iss_policy),
+        expected_iss_err
+    );
+    let eddsa_empty_iss_tok = sign_jwt_eddsa(&eddsa_key, &empty_iss_claims).unwrap();
+    assert_eq!(
+        verify_jwt_eddsa(eddsa_empty_iss_tok.as_str(), &eddsa_vk, &empty_iss_policy),
+        expected_iss_err
+    );
+
+    // 2. Empty audience in both claims and const-built policy (including via with_expected_aud) must fail closed.
+    let mut empty_aud_claims = sample_hs256_claims();
+    empty_aud_claims.aud = JwtAudience::from("");
+    let empty_aud_b64 = base64url_encode(&serde_json::to_vec(&empty_aud_claims).unwrap());
+    let empty_aud_policy = JwtValidationPolicy::strict(
+        "https://auth.example.test",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    )
+    .with_expected_aud("");
+    let expected_aud_err = Err(JwtError::InvalidAudience {
+        expected: "non-empty audience".into(),
+        actual: "".into(),
+    });
+    assert_eq!(
+        decode_and_validate_jwt_claims(&empty_aud_b64, &empty_aud_policy),
+        expected_aud_err
+    );
+    let hs256_empty_aud_tok =
+        sign_jwt_hs256(&hs256_key, None, Some("JWT"), &empty_aud_claims).unwrap();
+    assert_eq!(
+        verify_jwt_hs256(hs256_empty_aud_tok.as_str(), &hs256_key, &empty_aud_policy),
+        expected_aud_err
+    );
+    let eddsa_empty_aud_tok = sign_jwt_eddsa(&eddsa_key, &empty_aud_claims).unwrap();
+    assert_eq!(
+        verify_jwt_eddsa(eddsa_empty_aud_tok.as_str(), &eddsa_vk, &empty_aud_policy),
+        expected_aud_err
+    );
+}
+
+#[test]
+fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use token_primitives::{
+        HttpsUrl, JwtHeader, ValidatedAuthority, ValidatedJwtHeader, sign_jws_compact,
+        verify_eddsa_signature_and_claims,
+    };
+
+    let sign_custom = |key: &SigningKey, header: &JwtHeader, claims: &JwtClaims| {
+        sign_jws_compact::<64, _, _>(header, claims, |signing_input| {
+            key.sign(signing_input).to_bytes()
+        })
+        .unwrap()
+    };
+
+    let key = SigningKey::from_bytes(&[0x77u8; 32]);
+    let vk = key.verifying_key();
+    let claims = sample_hs256_claims();
+    let bootstrap_policy = JwtValidationPolicy::strict(
+        "https://auth.example.test",
+        "api.example.test",
+        None,
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+    let strict_at_policy = bootstrap_policy.with_expected_typ(Some("at+jwt"));
+
+    // 1. typ="JWT" validated in step 1 with expected_typ=None fails step 2 expecting "at+jwt".
+    let jwt_tok = sign_jwt_eddsa(&key, &claims).unwrap();
+    let jwt_parts = split_jwt_parts(jwt_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let jwt_proof =
+        ValidatedJwtHeader::validate_eddsa(jwt_parts.header_b64, &bootstrap_policy).unwrap();
+    assert_eq!(jwt_proof.typ(), Some("JWT"));
+    assert_eq!(
+        verify_eddsa_signature_and_claims(jwt_parts, jwt_proof, &vk, &strict_at_policy),
+        Err(JwtError::InvalidTokenType {
+            expected: "at+jwt".into(),
+            actual: Some("JWT".into()),
+        })
+    );
+
+    // 2. Missing typ fails step 2 when expected_typ=Some("at+jwt").
+    let untyped_tok = sign_custom(
+        &key,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: None,
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let untyped_parts =
+        split_jwt_parts(untyped_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let untyped_proof =
+        ValidatedJwtHeader::validate_eddsa(untyped_parts.header_b64, &bootstrap_policy).unwrap();
+    assert_eq!(untyped_proof.typ(), None);
+    assert_eq!(
+        verify_eddsa_signature_and_claims(untyped_parts, untyped_proof, &vk, &strict_at_policy),
+        Err(JwtError::InvalidTokenType {
+            expected: "at+jwt".into(),
+            actual: None,
+        })
+    );
+
+    // 3. typ="application/AT+JWT" passes step 2 expecting "at+jwt".
+    let media_typ_tok = sign_custom(
+        &key,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("application/AT+JWT".to_string()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let media_parts =
+        split_jwt_parts(media_typ_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let media_proof =
+        ValidatedJwtHeader::validate_eddsa(media_parts.header_b64, &bootstrap_policy).unwrap();
+    assert_eq!(media_proof.typ(), Some("application/AT+JWT"));
+    assert_eq!(
+        verify_eddsa_signature_and_claims(media_parts, media_proof, &vk, &strict_at_policy),
+        Ok(claims.clone())
+    );
+
+    // 4. Oversized or empty typ fails closed during ValidatedJwtHeader::validate.
+    for bad_typ in ["a".repeat(65), String::new()] {
+        let bad_tok = sign_custom(
+            &key,
+            &JwtHeader {
+                alg: "EdDSA".to_string(),
+                typ: Some(bad_typ),
+                kid: None,
+                jku: None,
+                x5u: None,
+                crit: None,
+            },
+            &claims,
+        );
+        let bad_parts = split_jwt_parts(bad_tok.as_str(), SignatureRequirement::Required).unwrap();
+        assert!(matches!(
+            ValidatedJwtHeader::validate_eddsa(bad_parts.header_b64, &bootstrap_policy),
+            Err(JwtError::InvalidTokenType { .. })
+        ));
+    }
+
+    // 5. Phase 2 tightening allowed_jku_hosts rejects a jku permitted in Phase 1.
+    let allowed_hosts =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("auth.example.test").unwrap()];
+    let phase1_jku_policy = bootstrap_policy.with_allowed_jku_hosts(&allowed_hosts);
+    let jku_tok = sign_custom(
+        &key,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: None,
+            jku: Some("https://auth.example.test/jwks.json".to_string()),
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    let jku_parts = split_jwt_parts(jku_tok.as_str(), SignatureRequirement::Required).unwrap();
+    let jku_proof =
+        ValidatedJwtHeader::validate_eddsa(jku_parts.header_b64, &phase1_jku_policy).unwrap();
+    assert_eq!(
+        verify_eddsa_signature_and_claims(jku_parts, jku_proof, &vk, &bootstrap_policy),
+        Err(JwtError::UntrustedKeyUrl)
     );
 }

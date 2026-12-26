@@ -12,9 +12,10 @@ use token_primitives::{
     compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
-    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jws_compact,
-    sign_jwt_hs256, split_jwt_parts, validate_jwt_header, validate_jwt_header_ref,
-    verify_jwt_hs256, verify_pkce_s256,
+    is_allowed_https_url_with_ports, open_paseto_v4_local, open_paseto_v4_local_into,
+    seal_paseto_v4_local, seal_paseto_v4_local_into, sign_jws_compact, sign_jwt_hs256,
+    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, verify_jwt_hs256,
+    verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -204,6 +205,110 @@ fn assert_paseto_v4_local_constant_allocs() {
         },
         "open_paseto_v4_local with footer should use 2 allocations: {open_with_footer_delta:?}"
     );
+
+    // Caller-buffered `_into` APIs must achieve AllocDelta::ZERO for session tokens with & without footer.
+    let mut tok_buf_no_footer = [0u8; 512];
+    let (sealed_no_footer_len, seal_into_no_footer_delta) = measure_allocs(|| {
+        seal_paseto_v4_local_into(
+            &key,
+            token_primitives::PasetoLocalOutboundNonce::from_bytes(nonce),
+            payload,
+            b"",
+            implicit,
+            &mut tok_buf_no_footer,
+        )
+        .map(str::len)
+    });
+    let sealed_no_footer_len =
+        sealed_no_footer_len.expect("seal_paseto_v4_local_into without footer should succeed");
+    assert_eq!(
+        seal_into_no_footer_delta,
+        AllocDelta::ZERO,
+        "seal_paseto_v4_local_into without footer must allocate 0 bytes: {seal_into_no_footer_delta:?}"
+    );
+    let sealed_no_footer_str =
+        std::str::from_utf8(&tok_buf_no_footer[..sealed_no_footer_len]).unwrap();
+    assert_eq!(sealed_no_footer_str, tok_no_footer.as_str());
+
+    let mut tok_buf_with_footer = [0u8; 512];
+    let (sealed_with_footer_len, seal_into_with_footer_delta) = measure_allocs(|| {
+        seal_paseto_v4_local_into(
+            &key,
+            token_primitives::PasetoLocalOutboundNonce::from_bytes(nonce),
+            payload,
+            footer,
+            implicit,
+            &mut tok_buf_with_footer,
+        )
+        .map(str::len)
+    });
+    let sealed_with_footer_len =
+        sealed_with_footer_len.expect("seal_paseto_v4_local_into with footer should succeed");
+    assert_eq!(
+        seal_into_with_footer_delta,
+        AllocDelta::ZERO,
+        "seal_paseto_v4_local_into with footer must allocate 0 bytes: {seal_into_with_footer_delta:?}"
+    );
+    let sealed_with_footer_str =
+        std::str::from_utf8(&tok_buf_with_footer[..sealed_with_footer_len]).unwrap();
+    assert_eq!(sealed_with_footer_str, tok_with_footer.as_str());
+
+    let mut pt_out = [0u8; 256];
+    let mut ft_out = [0u8; 128];
+    let (open_into_no_footer_lens, open_into_no_footer_delta) = measure_allocs(|| {
+        open_paseto_v4_local_into(
+            &key,
+            sealed_no_footer_str,
+            implicit,
+            &mut pt_out,
+            &mut ft_out,
+        )
+        .map(|(pt, ft)| (pt.len(), ft.len()))
+    });
+    let (pt_len, ft_len) =
+        open_into_no_footer_lens.expect("open_paseto_v4_local_into without footer should succeed");
+    assert_eq!(&pt_out[..pt_len], payload);
+    assert_eq!(ft_len, 0);
+    assert_eq!(
+        open_into_no_footer_delta,
+        AllocDelta::ZERO,
+        "open_paseto_v4_local_into without footer must allocate 0 bytes: {open_into_no_footer_delta:?}"
+    );
+
+    let (open_into_with_footer_lens, open_into_with_footer_delta) = measure_allocs(|| {
+        open_paseto_v4_local_into(
+            &key,
+            sealed_with_footer_str,
+            implicit,
+            &mut pt_out,
+            &mut ft_out,
+        )
+        .map(|(pt, ft)| (pt.len(), ft.len()))
+    });
+    let (pt_len, ft_len) =
+        open_into_with_footer_lens.expect("open_paseto_v4_local_into with footer should succeed");
+    assert_eq!(&pt_out[..pt_len], payload);
+    assert_eq!(&ft_out[..ft_len], footer);
+    assert_eq!(
+        open_into_with_footer_delta,
+        AllocDelta::ZERO,
+        "open_paseto_v4_local_into with footer must allocate 0 bytes: {open_into_with_footer_delta:?}"
+    );
+
+    // Pre-auth rejection on open_paseto_v4_local_into must also allocate 0 bytes.
+    let wrong_key = PasetoLocalKey::new([0x88u8; 32]);
+    let (bad_into_res, bad_into_delta) = measure_allocs(|| {
+        open_paseto_v4_local_into(
+            &wrong_key,
+            sealed_with_footer_str,
+            implicit,
+            &mut pt_out,
+            &mut ft_out,
+        )
+        .map(|(pt, ft)| (pt.len(), ft.len()))
+    });
+    assert_eq!(bad_into_res, Err(PrimitiveError::PasetoDecryptionFailed));
+    assert_eq!(bad_into_delta, AllocDelta::ZERO);
 }
 
 fn assert_open_paseto_v4_local_pre_auth_zero_allocs() {
@@ -718,7 +823,31 @@ fn assert_decode_and_validate_jwt_claims_stack_decode_budget() {
         Some(3_600),
     );
 
-    // 1. Invalid base64url and invalid JSON must reject on the stack with ZERO heap allocations.
+    // 1. Invalid base64url, empty expected_iss/aud, and invalid JSON must reject on the stack with ZERO heap allocations.
+    let empty_iss_policy = policy.with_expected_iss("");
+    let (empty_iss_res, empty_iss_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims("not!valid!b64", &empty_iss_policy));
+    assert_eq!(
+        empty_iss_res,
+        Err(JwtError::InvalidIssuer {
+            expected: "non-empty issuer".into(),
+            actual: "".into(),
+        })
+    );
+    assert_eq!(empty_iss_delta, AllocDelta::ZERO);
+
+    let empty_aud_policy = policy.with_expected_aud("");
+    let (empty_aud_res, empty_aud_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims("not!valid!b64", &empty_aud_policy));
+    assert_eq!(
+        empty_aud_res,
+        Err(JwtError::InvalidAudience {
+            expected: "non-empty audience".into(),
+            actual: "".into(),
+        })
+    );
+    assert_eq!(empty_aud_delta, AllocDelta::ZERO);
+
     let (bad_b64_res, bad_b64_delta) =
         measure_allocs(|| decode_and_validate_jwt_claims("not!valid!b64", &policy));
     assert_eq!(bad_b64_res, Err(JwtError::InvalidBase64Url));
