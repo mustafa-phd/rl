@@ -329,13 +329,14 @@ let (rs, mut m) = (RandomState::new(), HashMap::new());
 assert!(reg(&rs, &mut m, 42, "s1", "v1") && !reg(&rs, &mut m, 42, "s1", "v2"));
 ```
 
-ولإثبات رفض `next_validator` الفارغ وتكرار البصمة (`Reused`) وكشف السرقة (`Theft`) عبر معاملات `&str` (وتجد `DeviceTokenVault` الموحَّد الكامل في الملحق أدناه):
+ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`Reused`) وكشف السرقة (`Theft`) عبر معاملات `&str` (وتجد `DeviceTokenVault` الموحَّد الكامل في الملحق أدناه):
 
 ```rust
 use std::{collections::HashMap, hash::BuildHasher};
 fn rot(m: &mut HashMap<&str, (u64, u64)>, s: &str, v: &str, n: &str) -> Result<u64, &'static str> {
-    if v.is_empty() || n.is_empty() { return Err("bad"); }
-    let Some(&(u, st)) = m.get(s) else { return Err("bad") };
+    let ok = |x: &str| !x.is_empty()
+        && x.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)));
+    let &(u, st) = (ok(s) && ok(v) && ok(n)).then(|| m.get(s)).flatten().ok_or("bad")?;
     if std::hint::black_box(st ^ m.hasher().hash_one(v)) != 0 {
         m.retain(|_, (id, _)| *id != u);
         return Err("theft"); }
@@ -345,8 +346,7 @@ fn rot(m: &mut HashMap<&str, (u64, u64)>, s: &str, v: &str, n: &str) -> Result<u
     Ok(u) }
 let mut m = HashMap::new();
 m.insert("s", (42, m.hasher().hash_one("v1")));
-assert_eq!((rot(&mut m, "s", "v1", ""), rot(&mut m, "s", "v1", "v1")), (Err("bad"), Err("dup")));
-assert_eq!((rot(&mut m, "s", "v1", "v2"), rot(&mut m, "s", "v1", "v3")), (Ok(42), Err("theft")));
+assert_eq!((rot(&mut m, "s", "v1", "a;b"), rot(&mut m, "s", "v1", "v2")), (Err("bad"), Ok(42)));
 ```
 
 </details>

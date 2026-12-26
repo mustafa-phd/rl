@@ -274,7 +274,7 @@ assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 
 **تشبيه حسي واضح:** `high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق كل الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نضيف سقف ذاكرة وانتهاء صلاحية للخريطة (`KeyedTtlStore`).
 
-**كود قصير:** نحصر `slot` داخل `[now - skew, now + skew]` عبر الجمع والطرح المشبَعين ثم نشترط `slot > prev` (وانظر التطبيق الكامل `TotpReplayGuard::accept_step` و`record_totp_slot` في [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
+**كود قصير:** نحصر `slot` داخل `[now - skew, now + skew]` عبر الجمع والطرح المشبَعين ثم نشترط `slot > prev` (وانظر التطبيق الكامل `TotpReplayGuard::accept_step` في [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
 
 ```rust
 use std::collections::HashMap;

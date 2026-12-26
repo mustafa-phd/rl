@@ -99,7 +99,7 @@ curl -i http://127.0.0.1:3000/items/desc
 **كود قصير:** استعلام معلَّم حقيقي بـ **`libsql`** يمرّر `raw_email` عبر `params!` كبيانات خام:
 
 ```rust
-// [خارجي: يتطلب libsql = "0.9"]
+// [خارجي: يتطلب libsql = "0.10"]
 use libsql::{Connection, params};
 
 async fn find_role_by_email(conn: &Connection, raw_email: &str) -> libsql::Result<Option<String>> {
@@ -393,18 +393,18 @@ fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
         if matches!(m, 0xDA | 0xD9) { break; }
-        let l = match m { 0x01 | 0xD0..=0xD7 => 0, _ => be(b.get(p..p+2).ok_or("eof")?) as usize };
-        i = p.checked_add(l).filter(|&e| (l == 0 || l >= 2) && e <= b.len()).ok_or("len")?;
+        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
+            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
+        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
         if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
-    }
-    Err("missing SOF")
-}
+    } Err("missing SOF") }
 assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
 
-**ما يحدث خطوة خطوة:** بعد تخطّي بايتات الحشو `0xFF`، نعيد فحص حدود الشريحة عبر `b.get(p..p + 2)` لمنع أي `panic!`، ونتخطّى علامات الاستعادة المستقلة (`0x01` و`0xD0..=0xD7`)، ونتوقف قبل البيانات الخام (`0xDA`/`0xD9`) حتى نعثر على أي علامة `SOF` فنستخرج `(width, height)`.
+**ما يحدث خطوة خطوة:** بعد تخطّي بايتات الحشو `0xFF`، يرفض الماسح العلامتين غير الصالحتين `0x00` و`0xD8` فورًا، ويتخطّى فقط العلامات المستقلة (`0x01` و`0xD0..=0xD7`) قبل قراءة حقل الطول، ثم يفرض `l >= 2` على كل مقطع متغير الطول ويقرأ الحدود بأمان عبر `b.get(p..p + 2)` حتى يعثر على أي علامة `SOF` قبل `0xDA`/`0xD9` فيستخرج `(width, height)`.
 
 > **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
 
@@ -487,14 +487,14 @@ fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
         if matches!(m, 0xDA | 0xD9) { break; }
-        let l = match m { 0x01 | 0xD0..=0xD7 => 0, _ => be(b.get(p..p+2).ok_or("eof")?) as usize };
-        i = p.checked_add(l).filter(|&e| (l == 0 || l >= 2) && e <= b.len()).ok_or("len")?;
+        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
+            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
+        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
         if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
-    }
-    Err("no SOF")
-}
+    } Err("no SOF") }
 assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
 
@@ -518,6 +518,7 @@ fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let m = *b.get(i).ok_or("eof")?;
         i += 1;
+        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
         if matches!(m, 0x01 | 0xD0..=0xD7) { continue; }
         if matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
         let hdr = b.get(i..i + 2).ok_or("eof")?;

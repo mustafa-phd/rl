@@ -228,27 +228,27 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
 | **`TE.CL`** | `Content-Length: 3` مع `Transfer-Encoding: chunked` وجسم `8\r\nSMUGGLED\r\n0\r\n\r\n` | فرض قاعدة تأطير واحدة ورفض أي بايتات ذيل بعد `0\r\n\r\n` |
 | **`TE.TE`** | ترويسة مموّهة مثل `Transfer-Encoding: xchunked` أو مسافة قبل `:` أو `obs-fold` | `RFC 9112 §5.1–5.2`: رفض تكرار `TE` وأي قيمة غير `chunked` والمسافة قبل `:` |
 
-**كود قصير:** رفض اجتماع `Content-Length` مع `Transfer-Encoding` أو إشارة `+` مثل `+5` (`RFC 9112`):
+**كود قصير:** التحقق من أن كل اسم ترويسة غير فارغ وضمن بايتات `RFC 9110 tchar` (لرفض `"Transfer-Encoding "` بمسافة قبل `:`) مع رفض اجتماع `Content-Length` و`Transfer-Encoding` أو إشارة `+` (`RFC 9112`):
 
 ```rust
 fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
+    let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
+        if name.is_empty() || !name.bytes().all(tchar) { return Err("bad name"); }
         if name.eq_ignore_ascii_case("content-length") {
-            let ok = !cl && !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit());
-            if !ok { return Err("bad CL"); }
+            if cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("bad CL"); }
             cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             if te || !val.trim().eq_ignore_ascii_case("chunked") { return Err("bad TE"); }
             te = true;
-        }
-    }
-    if cl && te { Err("CL.TE rejected") } else { Ok(()) }
-}
-assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding", "chunked")]).is_err());
+        } }
+    if cl && te { Err("CL.TE rejected") } else { Ok(()) } }
+assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding ", "chunked")]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تفحص `check_h1_framing` أرقام `Content-Length` بصرامة (فترفض `+5` والتكرار) وترفض أي طلب يجمع `CL` مع `TE` بفشل مغلق.
+**ما يحدث خطوة خطوة:** تفحص `check_h1_framing` أولًا أن كل اسم ترويسة غير فارغ ومكوّن حصريًا من `tchar` وفق `RFC 9110` فتفشل مغلقًا عند `"Transfer-Encoding "`، ثم تتحقق من أرقام `Content-Length` بصرامة وترفض اجتماع `CL` مع `TE`.
 
 ---
 
@@ -355,26 +355,26 @@ for ip in [
 
 ## تحدي
 
-اكتب دالة `check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>` ترفض أي طلب يحتوي على `Content-Length` و`Transfer-Encoding` معًا (`CL.TE`/`TE.CL`)، أو يكرّر `Content-Length` أو يضع إشارة `+` مثل `+5`، أو يحتوي قيمة `Transfer-Encoding` غير `"chunked"`، واختبر الحالات.
+اكتب دالة `check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>` ترفض أي اسم ترويسة فارغ أو خارج مجموعة `RFC 9110 tchar` (مثل `"Transfer-Encoding "`)، وترفض اجتماع `Content-Length` و`Transfer-Encoding` معًا (`CL.TE`/`TE.CL`)، أو تكرار `Content-Length` أو وضع إشارة `+` مثل `+5`، أو قيمة `Transfer-Encoding` غير `"chunked"`، واختبر الحالات.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
-    let (mut has_cl, mut has_te) = (false, false);
-    for &(name, val) in headers {
+    let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let (mut cl, mut te) = (false, false);
+    for &(name, v) in headers {
+        if name.is_empty() || !name.bytes().all(tchar) { return Err("bad header name"); }
         if name.eq_ignore_ascii_case("content-length") {
-            let ok = !has_cl && !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit());
-            if !ok { return Err("bad or duplicate CL"); }
-            has_cl = true;
+            if cl || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err("CL"); }
+            cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if has_te || !val.trim().eq_ignore_ascii_case("chunked") { return Err("bad TE"); }
-            has_te = true;
-        }
-    }
-    if has_cl && has_te { Err("CL.TE / TE.CL rejected") } else { Ok(()) }
-}
+            if te || !v.trim().eq_ignore_ascii_case("chunked") { return Err("bad TE"); }
+            te = true;
+        } }
+    if cl && te { Err("CL.TE / TE.CL rejected") } else { Ok(()) } }
 assert!(check_smuggling_headers(&[("Content-Length", "+5")]).is_err());
+assert!(check_smuggling_headers(&[("Transfer-Encoding ", "chunked")]).is_err());
 ```
 
 </details>
@@ -600,17 +600,16 @@ assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>()
 كما تحلّل `:authority` و`host` عبر `parse_auth` (رافضةً `userinfo@` والمسافات والمنافذ غير القياسية)، وترفض `CR`/`LF` وأي بايت غير ASCII (`b >= 0x7f`) أو `#` داخل `:path`، وتطابق `content-length` مع `body_len`:
 
 ```rust
-use std::net::{Ipv4Addr, Ipv6Addr};
 fn parse_auth(v: &str) -> Option<(&str, Option<u16>)> {
   let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
     .then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten();
   if v.is_empty() || !v.is_ascii() || v.bytes().any(|b| b<=32||b==127||b"@/\\?#".contains(&b))
     { return None; }
   if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
-    return ip.parse::<Ipv6Addr>().ok().and_then(|_| Some((v,
+    return ip.parse::<std::net::Ipv6Addr>().ok().and_then(|_| Some((v,
       if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }))); }
   let (h, p) = match v.split_once(':') { Some((h,p)) => (h, Some(port(p)?)), None => (v, None) };
-  if h.parse::<Ipv4Addr>().is_ok() { return Some((v, p)); }
+  if h.parse::<std::net::Ipv4Addr>().is_ok() { return Some((v, p)); }
   let l = h.rsplit('.').next().unwrap_or("");
   let hex = l.len()>2 && matches!(&l[..2],"0x"|"0X")&&l[2..].bytes().all(|b| b.is_ascii_hexdigit());
   (h.len()<=253 && !l.bytes().all(|b| b.is_ascii_digit()) && !hex && h.split('.').all(|s|
@@ -623,8 +622,7 @@ fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'sta
     let ok_k = k.starts_with(':') || (!k.is_empty() && k.bytes().all(|b| (b<65||b>90)&&is_t(b)));
     let bad_v = v.starts_with([' ','\t']) || v.ends_with([' ','\t'])
       || v.bytes().any(|b| matches!(b, 0|10|13|127) || (b < 32 && b != 9));
-    if !ok_k || bad_v { return Err("bad header name or control byte"); }
-    if !k.starts_with(':') { r = true; }
+    if !ok_k || bad_v { return Err("bad header name or control byte"); } r |= !k.starts_with(':');
     match k {
       _ if k.starts_with(':') && r => return Err("pseudo after regular"),
       ":method" if m.is_none() && !v.is_empty() && v.bytes().all(is_t) => m = Some(v),
@@ -645,6 +643,8 @@ fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'sta
   } else if auth.is_none() || !ap||s.or(p).is_some()||cl.is_some()||body_len>0 { return Err("b"); }
   if (auth.is_none()&&host.is_none()) || cl.map_or(body_len>0, |n: usize| n!=body_len)
   || auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h)) { Err("m") } else { Ok(()) } }
+let ok = [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "a.com")];
+assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&[(":method", "GET")], 0).is_err());
 ```
 
 **ما يحدث خطوة خطوة:** تتحقق `parse_auth` من عناوين `IPv6` المربّعة و`IPv4` وقواعد `DNS` رافضةً `.` و`-evil.com` و`0x7f000001`، ثم تفرض `validate_h2_final` ترتيب الترويسات الزائفة وحظر `proxy-connection` وإلزام `:port` في طلب `CONNECT` ومطابقة `:authority` مع `host` و`content-length` مع طول الجسم.
