@@ -21,10 +21,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ins = "INSERT INTO users (name, role) VALUES (?1, ?2)";
     conn.execute(ins, libsql::params!["Sara", "member"]).await?;
     let q = "SELECT id, name, role FROM users WHERE name = ?1";
-    let mut rows = conn.query(q, libsql::params!["Sara"]).await?;
-    if let Some(r) = rows.next().await? {
+    if let Some(r) = conn.query(q, libsql::params!["Sara"]).await?.next().await? {
         let (id, name, role): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         println!("id={id}, name={name}, role={role}");
+        // id=1, name=Sara, role=member
     }
     Ok(())
 }
@@ -265,13 +265,13 @@ COMMIT; -- لو حدث خطأ قبل هذا السطر ننفّذ ROLLBACK في�
 ### الظواهر التزامنية الثلاث ومستويات العزل الأربعة في SQL
 
 عندما تعمل عدة معاملات في الوقت نفسه، قد تظهر ثلاث مشاكل تزامن دقيقة يجب فهمها قبل اختيار مستوى العزل:
-1. **القراءة الوسخة (`Dirty Read`):** معاملة `B` تقرأ تعديلًا كتبته معاملة `A` ولم تُثبّته بـ `COMMIT` بعد؛ ثم تتراجع `A` بـ `ROLLBACK` فتكون `B` قد بَنَت قرارها على بيانات لم توجد أصلًا!
+1. **قراءة البيانات غير المثبّتة (`Dirty Read`):** معاملة `B` تقرأ تعديلًا كتبته معاملة `A` ولم تُثبّته بـ `COMMIT` بعد؛ ثم تتراجع `A` بـ `ROLLBACK` فتكون `B` قد بَنَت قرارها على بيانات لم توجد أصلًا!
 2. **القراءة غير القابلة للتكرار (`Non-Repeatable Read`):** معاملة `B` تقرأ رصيد `Sara` مرتين داخل المعاملة نفسها، وبين القراءتين تعدّله معاملة `A` وتُثبّته، فتجد `B` رقمين مختلفين للصف نفسه.
 3. **الصفوف الشبحية (`Phantom Read`):** معاملة `B` تعدّ الطلبات التي تتجاوز 100 ريال مرتين، وبين المرتين تُدرج معاملة `A` طلبًا جديدًا وتُثبّته، فيظهر صف "شبحي" جديد لم يكن موجودًا في القراءة الأولى.
 
 كلما رفعت **مستوى العزل (`Isolation Level`)** زادت الحماية ضد هذه الظواهر مقابل كلفة أعلى للأقفال أو إعادة المحاولة:
 
-| مستوى العزل (`Isolation Level`) | القراءة الوسخة (`Dirty Read`) | القراءة غير القابلة للتكرار (`Non-Repeatable Read`) | الصفوف الشبحية (`Phantom Read`) |
+| مستوى العزل (`Isolation Level`) | قراءة البيانات غير المثبّتة (`Dirty Read`) | القراءة غير القابلة للتكرار (`Non-Repeatable Read`) | الصفوف الشبحية (`Phantom Read`) |
 | --- | --- | --- | --- |
 | **`Read Uncommitted`** | ممكنة | ممكنة | ممكنة |
 | **`Read Committed`** *(افتراضي PostgreSQL)* | ممنوعة | ممكنة | ممكنة |
@@ -544,6 +544,11 @@ assert_eq!(size_of::<TableDef<'static, u64, &str>>(), size_of::<&str>());
 assert_eq!(insert_kv(AUDIT_TABLE, 1u64, "user.created"), "inserted");
 ```
 
+**شرح خطوةً بخطوة:**
+1. يحمل `TableDef<'a, K, V>` اسم الجدول `&'a str` وعلامة `PhantomData<fn() -> (K, V)>` صفرية الحجم، فيتطابق حجمه تمامًا مع `&str` وقت التشغيل.
+2. تُنشئ `const fn new` تعريف الجدول `AUDIT_TABLE` وقت الترجمة وتقيّد دالة `insert_kv` بنوعي المفتاح `u64` والقيمة `&str`.
+3. يثبت الاختباران أن الصيغة صفرية الكلفة وأن الإدراج بالنوع المطابق ينجح فورًا.
+
 إذا حاولت تمرير مفتاح نصي `&str` بدل `u64` إلى `AUDIT_TABLE`، يرفض المترجم الشيفرة فورًا بخطأ `E0308`:
 
 ```rust
@@ -578,6 +583,11 @@ fn decode_header<T: for<'r> DecodeHeader<'r>>(wire_bytes: &[u8]) -> Option<T> {
 assert_eq!(decode_header::<TenantHeader>(b"x-tenant:acme"), Some(TenantHeader("acme".into())));
 ```
 
+**شرح خطوةً بخطوة:**
+1. يفرض القيد عالي الرتبة `T: for<'r> DecodeHeader<'r>` أن يقبل النوع `T` أي عمر مؤقت `'r` ينشأ داخل الدالة لا عمرًا يختاره المستدعي.
+2. يُنشئ `decode_header` النص المحلي `local_buf` من البايتات الواردة ثم يمرّر مرجعًا له إلى `T::decode(&local_buf)` بأمان.
+3. تفصل `TenantHeader::decode` البادئة `"x-tenant:"` وتُعيد القيمة المملوكة `"acme"` بعد انتهاء عمر المخزن المحلي.
+
 ومقابلها الفاشل عند استبدال `for<'r>` بعمر `'a` يختاره المتصل (`E0597`):
 
 ```rust
@@ -609,7 +619,7 @@ let _ = bad_decode::<Entry>(b"x");
 | --- | --- | --- | --- |
 | **مدمج محليًا (`redb`)** | ملف `ACID` محلي بلا نسخ شبكي | تشفير القرص/التطبيق | القرص، النسخ الاحتياطي، التشفير، ومتانة `sync_all` |
 | **Postgres مُدار (`sqlx`)** | نسخ Multi-AZ ونسخ احتياطي مُدار | TLS + تشفير KMS | المخطط (`Expand-and-Contract`)، المعاملات المربوطة، وأقل صلاحية |
-| **طرفي متزامن (`libsql` / Turso)** | قراءة محلية (`Embedded Replicas`) ومزامنة | TLS + تشفير سحابي | `WAL`، `BEGIN IMMEDIATE`، توكنات بأقل صلاحية، وسياسة `db.sync()` |
+| **طرفي متزامن (`libsql` / Turso)** | قراءة محلية (`Embedded Replicas`) ومزامنة | TLS + تشفير سحابي | `WAL`، `BEGIN IMMEDIATE`، رموز وصول بأقل صلاحية، وسياسة `db.sync()` |
 
 تذكّر في التخزين المحلي على POSIX أن `write_all()` ينقل البايتات إلى ذاكرة النواة (`Page Cache`) فقط؛ لتحقيق استبدال ملف مقاوم لانقطاع الكهرباء، اكتب في ملف مؤقت ← استدعِ `tmp.sync_all()` (`fsync`) ← نفّذ `fs::rename(tmp, dst)` ← استدعِ `File::open(parent)?.sync_all()` لتثبيت مدخل الدليل.
 

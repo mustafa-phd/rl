@@ -133,39 +133,17 @@ criterion_main!(benches);
 2. يمرّر `black_box(&data)` المدخل عبر حاجز تحسين مبهم في كل دورة قياس.
 3. يربط ماكرو `criterion_group!` و`criterion_main!` الدالة بـ `cargo bench` لإصدار تقرير إحصائي كامل.
 
-وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص أوامر Linux التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة:
+وبعد تثبيت القياس الميكروي عبر `criterion`، ابدأ في Linux بأمرين أساسيين لتحديد الدالة الأثقل وقياس عدّادات العتاد (`cargo flamegraph` و`perf stat`) بعد تفعيل رموز التصحيح في ملف `profiling` (أما أوامر التحليل المتقدمة مثل `TopdownL1` و`force-frame-pointers` و`cargo asm` و`llvm-mca` و`samply` و`cachegrind` فستجدها مفصّلةً في الملحق أدناه):
 
 ```bash
-# تفعيل رموز التصحيح داخل release (debug = true) وفصلها في أرشيف .dwp مستقل دون تضخيم الثنائي:
-# [profile.profiling]
-# inherits = "release"
-# debug = true
-# split-debuginfo = "packed"
-
-# توليد خريطة اللهب (Flamegraph) وتتبّع عدّادات العتاد بـ perf على Linux:
+# في Cargo.toml: [profile.profiling] inherits="release", debug=true, split-debuginfo="packed"
+# 1) توليد خريطة اللهب (Flamegraph) لكشف الدوال الأثقل على المعالج:
 cargo flamegraph --profile profiling --bin my-service
+
+# 2) قياس عدّادات العتاد (الدورات، التعليمات، التفرعات، إخفاقات الكاش و dTLB):
 perf stat \
   -e cycles,instructions,branches,branch-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses \
   ./target/profiling/my-service
-
-# على معالجات Intel الحديثة على Linux: فرز Top-Down المستوى الأول مباشرة:
-perf stat -M TopdownL1 ./target/profiling/my-service
-
-# للتحليل المستمر في الإنتاج (Continuous Profiling) بدون DWARF ثقيل، أبقِ مؤشر الإطار (Frame Pointer):
-RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
-
-# فحص تعليمات التجميع المولّدة لدالة محددة (للتحقق من Inlining أو SIMD):
-cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares
-
-# تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية) دون تشغيل المعالج الهدف:
-cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares \
-  | llvm-mca -mcpu=znver4
-
-# بديل حديث لـ cargo-flamegraph على Linux يفتح العينات تفاعليًا في واجهة Firefox Profiler:
-samply record ./target/profiling/my-service
-
-# محاكاة حتمية لإخفاقات الكاش والتعليمات (مناسبة لبوابات CI على Linux الخالية من ضوضاء العتاد):
-valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب قياسات `criterion` الجاهزة في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs)، وشغّل مثال التحليل [`profiling_workload.rs`](../examples/level-08-performance/examples/profiling_workload.rs):
@@ -282,9 +260,38 @@ println!("mean={mean} ns, p99={p99} ns");
 
 ## ملحق التحصين الإنتاجي: التحليل المعماري الدقيق (`PEBS`/`LBR`، `Off-CPU`، `PGO`/`BOLT`، و `dudect`)
 
-بعد إتقان القياس بـ `criterion` والتحليل الأساسي بـ `perf`، يغطي هذا الملحق تقنيات التشخيص والتحسين المتقدمة لخدمات Linux الإنتاجية.
+بعد إتقان القياس بـ `criterion` والتحليل الأساسي بـ `perf`، يغطي هذا الملحق أوامر التحليل المتقدمة وتقنيات التشخيص والتحسين لخدمات Linux الإنتاجية.
 
-### 1. التحليل خارج المعالج (`Off-CPU Profiling`)
+### 1. أوامر التحليل المتقدمة على Linux: `TopdownL1`، التجميع، `samply`، و`cachegrind`
+
+عند الحاجة لتحليل مستمر في الإنتاج (`Continuous Profiling`) أو فرز `Top-Down` المباشر أو تتبّع تفاعلي عبر المتصفح، استخدم الأوامر التالية:
+
+```bash
+# فرز Top-Down المستوى الأول مباشرةً على معالجات Intel الحديثة على Linux:
+perf stat -M TopdownL1 ./target/profiling/my-service
+
+# إبقاء مؤشر الإطار (Frame Pointer) للتحليل المستمر بلا فك DWARF ثقيل:
+RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
+
+# بديل حديث لـ cargo-flamegraph على Linux يفتح العينات تفاعليًا في Firefox Profiler:
+samply record ./target/profiling/my-service
+```
+
+وللتحقق الساكن من تعليمات التجميع وضغط المنافذ أو تشغيل بوابة قياس حتمية في `CI` خالية من ضوضاء العتاد:
+
+```bash
+# فحص تعليمات التجميع المولّدة لدالة محددة (للتحقق من Inlining أو SIMD):
+cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares
+
+# تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية):
+cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares \
+  | llvm-mca -mcpu=znver4
+
+# محاكاة حتمية لإخفاقات الكاش والتعليمات لبوابات CI على Linux:
+valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
+```
+
+### 2. التحليل خارج المعالج (`Off-CPU Profiling`)
 
 محلّل On-CPU التقليدي لا يأخذ عينات إلا من الخيوط الجارية على نواة؛ إذا توقّفت خدمة عن الاستجابة بسبب تنازع قفل (`futex` / `Mutex`) أو انتظار إدخال/إخراج (`epoll`/`read`) أو طابور المجدوِل فستظهر Flamegraph شبه فارغة:
 
@@ -297,7 +304,7 @@ sudo perf sched record -p $(pgrep my-service) -- sleep 10
 sudo perf sched latency
 ```
 
-### 2. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
+### 3. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
 
 في أخذ العينات العادي يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الكاش للسطر التالي خطأً. فعّل **PEBS** (`:pp` أو `:ppp`) و **LBR** (`--call-graph lbr`) لإسناد الإخفاقات بدقة التعليمة:
 
@@ -309,7 +316,7 @@ perf record -e cycles:ppp,LLC-load-misses:pp --call-graph lbr ./target/profiling
 perf annotate --stdio -s sum_squares
 ```
 
-### 3. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
+### 4. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
 
 لمعرفة عدد التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ `dhat` خلف ميزة اختيارية (`--features dhat-heap`)، ثم أنشئ حارس التنميط `dhat::Profiler::new_heap()` ليكتب `dhat-heap.json` تلقائيًا عند سقوطه (`Drop`):
 
@@ -331,14 +338,19 @@ fn profile_heap_allocations() {
 }
 ```
 
-### 4. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
+**شرح خطوةً بخطوة:**
+1. يفعّل `#[cfg(feature = "dhat-heap")]` المخصّص `dhat::Alloc` وحارس `Profiler::new_heap()` أثناء جلسات التنميط فقط بلا أي عبء على ثنائي الإنتاج.
+2. يسجّل `dhat` كل تخصيص ناتج عن `format!("req-{i}")` مع مكدّس الاستدعاء وذروة الذاكرة اللحظية، ثم يحفظ التقرير في `dhat-heap.json` تلقائيًا عند `Drop`.
+3. يمنع `black_box(&out)` المحسّن من حذف المتجه قبل انتهاء الدالة.
+
+### 5. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
 
 في الخوادم الإنتاجية، متوسط الزمن (`Mean`) عديم الفائدة: إذا كان 99% من الطلبات يستغرق `1ms` و 1% يستغرق `500ms` فالمتوسط يبدو مقبولًا (`~6ms`) بينما `p99 = 500ms` يدمّر تجربة المستخدم.
 
 - **فخّ الإغفال المنسّق (`Coordinated Omission`):** يحدث عندما يستخدم مولّد الحمل حلقة مغلقة (`Closed-Loop`) لا تُرسل الطلب التالي إلا بعد وصول رد الطلب السابق؛ فإذا تجمّد الخادم لثانية واحدة، يسجّل مولّد الحمل طلبًا واحدًا بطيئًا فقط بدل مئات الطلبات التي كانت ستنتظر في الطابور!
 - **الحل الهندسي:** استخدم جدول وصول مفتوح الحلقة (`Open-Loop Arrival Schedule`) يقيس زمن الاستجابة بدءًا من موعد الإرسال المجدوَل، وسجّل التوزيع داخل **`HdrHistogram`** لحساب `p50`/`p99`/`p999`/`p9999` بدقة ثابتة وذاكرة محدودة.
 
-### 5. التحسين الموجَّه بالملف الشخصي (`PGO`) وإعادة التخطيط بعد الربط (`BOLT`)
+### 6. التحسين الموجَّه بالملف الشخصي (`PGO`) وإعادة التخطيط بعد الربط (`BOLT`)
 
 بعد استنفاد تحسينات الخوارزميات والذاكرة، يرفع **`PGO`** و **`BOLT`** أداء الثنائيات الضخمة (المحلّلات، المترجمات، قواعد البيانات) بنسبة **10%–25%** عبر تحسين `L1 I-Cache` و `iTLB` ومتنبّئ التفرعات:
 
@@ -357,14 +369,14 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
   -data=/tmp/perf.fdata -reorder-blocks=ext-tsp -reorder-functions=hfsort -split-functions
 ```
 
-### 6. الجسر الأمني: من القياس الإحصائي إلى كشف تسريب التوقيت التشفيري (`dudect`)
+### 7. الجسر الأمني: من القياس الإحصائي إلى كشف تسريب التوقيت التشفيري (`dudect`)
 
 نفس الانضباط الإحصائي الذي نطبّقه لعزل ضوضاء القياس في `criterion` هو الأساس الذي تبني عليه أداة **`dudect`** (وحزمة `dudect-bencher` في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
 
 - **الآلية:** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
 - **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (`p < 0.001%`) وجود تسرّب توقيت يعتمد على السر بسبب تفرّع خفي أو إخفاق كاش أو تحويل LLVM لقناع إلى فرع. راجع [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 
-### 7. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
+### 8. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
 
 عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
 
