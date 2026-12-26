@@ -2,35 +2,20 @@
 
 from __future__ import annotations
 
-import math
 import pathlib
 import re
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
-from .sloc_ceilings import (
-    EXAMPLE_TEST_HELPER_FN_CEILINGS,
-    INLINE_CFG_TEST_RATIO_CEILINGS_PCT,
-    SRC_FILE_SLOC_CEILINGS,
-    TEST_FN_SLOC_CEILINGS,
-)
+from . import sloc_ceilings
 
 
 # ---------------------------------------------------------------------------
 # Permanent SLOC & Inline `#[cfg(test)]` Anti-Regression Guardrails (Req 6)
 # ---------------------------------------------------------------------------
-
-_INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES: Tuple[str, ...] = (
-    "examples/level-08-performance",
-    "examples/level-09-crypto-pqc",
-    "examples/level-09-fuzz",
-    "examples/level-10-nostd",
-    "examples/level-12-verification",
-)
-
 
 _MAX_INLINE_CFG_TEST_RATIO_PCT: int = 15
 
@@ -39,16 +24,6 @@ _MAX_SRC_FILE_SLOC_BUDGET: int = 600
 
 
 _MAX_NON_TEST_FN_LINES: int = 150
-
-
-_SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
-    "exercises/ex-05-web-db/src",
-    "exercises/ex-06-web-security/src",
-    "exercises/ex-guard-kit/src",
-    "examples/authority-primitives/src",
-    "examples/token-primitives/src",
-    "examples/ttl-store/src",
-)
 
 
 def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
@@ -77,14 +52,11 @@ def verify_sloc_and_inline_test_guardrails(
     """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails
     across all workspace crates under `examples/` and `exercises/`:
 
-    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC (or
-       `<= HEAD ceiling` for legacy crates not yet below 15%).
-    2. Maximum `<= 600` SLOC per `src/**/*.rs` file (or `<= HEAD ceiling` for legacy files
-       not yet split below 600 SLOC).
+    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC.
+    2. Maximum `<= 600` SLOC per `src/**/*.rs` and `tests/**/*.rs` file.
     3. AST-backed `<= 150` lines per Rust function across all `examples/` and `exercises/`
        files, including `#[test]` functions, `#[cfg(test)]` modules, dedicated `*_tests.rs`
-       submodules, and `exercises/*/tests/**` suites (with exact zero-slack HEAD ceilings
-       in `TEST_FN_SLOC_CEILINGS` for pre-existing legacy test functions).
+       submodules, and `tests/**` suites.
     """
     for crate_rel, crate_dir in _iter_workspace_crates(repo_root):
         src_dir = crate_dir / "src"
@@ -96,7 +68,9 @@ def verify_sloc_and_inline_test_guardrails(
             rel_posix = rs_file.relative_to(repo_root).as_posix()
             raw = snapshot_read_text(rs_file)
             line_count = len(raw.splitlines())
-            max_sloc = SRC_FILE_SLOC_CEILINGS.get(rel_posix, _MAX_SRC_FILE_SLOC_BUDGET)
+            max_sloc = sloc_ceilings.SRC_FILE_SLOC_CEILINGS.get(
+                rel_posix, _MAX_SRC_FILE_SLOC_BUDGET
+            )
             if line_count > max_sloc:
                 errors.append(
                     f"{rel_posix}:1: src-sloc-budget lint: file has {line_count} SLOC "
@@ -108,7 +82,7 @@ def verify_sloc_and_inline_test_guardrails(
 
         if total_prod_sloc > 0:
             pct = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
-            ceiling_pct = INLINE_CFG_TEST_RATIO_CEILINGS_PCT.get(crate_rel)
+            ceiling_pct = sloc_ceilings.INLINE_CFG_TEST_RATIO_CEILINGS_PCT.get(crate_rel)
             if ceiling_pct is None:
                 if inline_cfg_test_sloc * 100 >= total_prod_sloc * _MAX_INLINE_CFG_TEST_RATIO_PCT:
                     errors.append(
@@ -136,6 +110,13 @@ def verify_sloc_and_inline_test_guardrails(
             in_tests_dir = "tests" in rel_ws.parts
             is_test_file = in_tests_dir or _is_dedicated_test_submodule_file(rs_file)
             rel_posix = rs_file.relative_to(repo_root).as_posix()
+            if in_tests_dir and "src" not in rel_ws.parts:
+                test_line_count = len(snapshot_read_text(rs_file).splitlines())
+                if test_line_count > _MAX_SRC_FILE_SLOC_BUDGET:
+                    errors.append(
+                        f"{rel_posix}:1: test-sloc-budget lint: file has {test_line_count} SLOC "
+                        f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused test modules"
+                    )
             sym_idx = get_rust_symbol_index(rs_file)
             for fn in sym_idx.functions:
                 if not fn.has_body:
@@ -143,9 +124,9 @@ def verify_sloc_and_inline_test_guardrails(
                 fn_lines = fn.end_line - fn.start_line + 1
                 is_test_fn = fn.in_cfg_test or fn.is_test or is_test_file
                 if is_test_fn:
-                    max_fn_lines = TEST_FN_SLOC_CEILINGS.get(
+                    max_fn_lines = sloc_ceilings.TEST_FN_SLOC_CEILINGS.get(
                         (rel_posix, fn.name),
-                        EXAMPLE_TEST_HELPER_FN_CEILINGS.get(
+                        sloc_ceilings.EXAMPLE_TEST_HELPER_FN_CEILINGS.get(
                             (rel_posix, fn.name), _MAX_NON_TEST_FN_LINES
                         ),
                     )
@@ -161,93 +142,19 @@ def verify_sloc_and_inline_test_guardrails(
 
 
 def check_sloc_ceilings_zero_slack(repo_root: pathlib.Path) -> List[str]:
-    """Self-check verifying that `sloc_ceilings.py` has zero unnecessary slack above current HEAD."""
+    """Self-check verifying that all four ceiling dictionaries in `sloc_ceilings.py` remain empty."""
+    _ = repo_root
     issues: List[str] = []
-    if EXAMPLE_TEST_HELPER_FN_CEILINGS:
-        issues.append(
-            "EXAMPLE_TEST_HELPER_FN_CEILINGS must remain empty "
-            f"(found {len(EXAMPLE_TEST_HELPER_FN_CEILINGS)} entries)"
-        )
-
-    actual_ratios: Dict[str, float] = {}
-    actual_src_sloc: Dict[str, int] = {}
-    for crate_rel, crate_dir in _iter_workspace_crates(repo_root):
-        total_prod_sloc = 0
-        inline_cfg_test_sloc = 0
-        for rs_file in snapshot_iter_rs_files(crate_dir / "src"):
-            if not rs_file.is_file():
-                continue
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
-            raw = snapshot_read_text(rs_file)
-            line_count = len(raw.splitlines())
-            actual_src_sloc[rel_posix] = line_count
-            if not _is_dedicated_test_submodule_file(rs_file):
-                total_prod_sloc += line_count
-                inline_cfg_test_sloc += count_inline_cfg_test_lines_via_audit(raw)
-        if total_prod_sloc > 0:
-            actual_ratios[crate_rel] = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
-
-    for crate_rel, ceiling_pct in sorted(INLINE_CFG_TEST_RATIO_CEILINGS_PCT.items()):
-        actual = actual_ratios.get(crate_rel)
-        if actual is None:
-            issues.append(f"stale INLINE_CFG_TEST_RATIO_CEILINGS_PCT entry: {crate_rel}")
-            continue
-        if actual < _MAX_INLINE_CFG_TEST_RATIO_PCT:
+    for name, mapping in (
+        ("INLINE_CFG_TEST_RATIO_CEILINGS_PCT", sloc_ceilings.INLINE_CFG_TEST_RATIO_CEILINGS_PCT),
+        ("SRC_FILE_SLOC_CEILINGS", sloc_ceilings.SRC_FILE_SLOC_CEILINGS),
+        ("EXAMPLE_TEST_HELPER_FN_CEILINGS", sloc_ceilings.EXAMPLE_TEST_HELPER_FN_CEILINGS),
+        ("TEST_FN_SLOC_CEILINGS", sloc_ceilings.TEST_FN_SLOC_CEILINGS),
+    ):
+        if mapping:
             issues.append(
-                f"stale INLINE_CFG_TEST_RATIO_CEILINGS_PCT entry {crate_rel}: "
-                f"actual {actual:.1f}% is now < {_MAX_INLINE_CFG_TEST_RATIO_PCT}%"
-            )
-            continue
-        tight = math.ceil(actual * 10.0 - 1e-12) / 10.0
-        if ceiling_pct > tight + 1e-9:
-            issues.append(
-                f"loose INLINE_CFG_TEST_RATIO_CEILINGS_PCT for {crate_rel}: "
-                f"ceiling {ceiling_pct:.1f}% > tight HEAD {tight:.1f}%"
-            )
-
-    for rel_posix, ceiling_sloc in sorted(SRC_FILE_SLOC_CEILINGS.items()):
-        actual_sloc = actual_src_sloc.get(rel_posix)
-        if actual_sloc is None:
-            issues.append(f"stale SRC_FILE_SLOC_CEILINGS entry: {rel_posix}")
-        elif actual_sloc <= _MAX_SRC_FILE_SLOC_BUDGET:
-            issues.append(
-                f"stale SRC_FILE_SLOC_CEILINGS entry {rel_posix}: "
-                f"actual {actual_sloc} <= {_MAX_SRC_FILE_SLOC_BUDGET}"
-            )
-        elif ceiling_sloc != actual_sloc:
-            issues.append(
-                f"loose/mismatched SRC_FILE_SLOC_CEILINGS for {rel_posix}: "
-                f"ceiling {ceiling_sloc} != actual {actual_sloc}"
-            )
-
-    actual_fn_lines: Dict[Tuple[str, str], int] = {}
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            if not rs_file.is_file():
-                continue
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
-            for fn in get_rust_symbol_index(rs_file).functions:
-                if fn.has_body:
-                    key = (rel_posix, fn.name)
-                    fn_len = fn.end_line - fn.start_line + 1
-                    actual_fn_lines[key] = max(actual_fn_lines.get(key, 0), fn_len)
-
-    for (rel_posix, fn_name), ceiling_len in sorted(TEST_FN_SLOC_CEILINGS.items()):
-        actual_len = actual_fn_lines.get((rel_posix, fn_name))
-        if actual_len is None:
-            issues.append(f"stale TEST_FN_SLOC_CEILINGS entry: {rel_posix}::{fn_name}")
-        elif actual_len <= _MAX_NON_TEST_FN_LINES:
-            issues.append(
-                f"stale TEST_FN_SLOC_CEILINGS entry {rel_posix}::{fn_name}: "
-                f"actual {actual_len} <= {_MAX_NON_TEST_FN_LINES}"
-            )
-        elif ceiling_len != actual_len:
-            issues.append(
-                f"loose/mismatched TEST_FN_SLOC_CEILINGS for {rel_posix}::{fn_name}: "
-                f"ceiling {ceiling_len} != actual {actual_len}"
+                f"scripts/verifier/exercise_checks/sloc_ceilings.py:1: sloc-ceilings-zero-slack lint: "
+                f"{name} must remain empty (found {len(mapping)} grandfathered entries)"
             )
     return issues
 
