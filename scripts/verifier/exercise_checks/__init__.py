@@ -161,9 +161,9 @@ from .ex10_nostd_mmio import (
     _verify_ex10_src_enums_and_guards, _verify_ex10_xdp_module, verify_ex10_nostd_mmio_parity,
 )
 from .sloc_and_inline import (
-    _EX04_MULTI_SEED_RE, _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES, _L04_EXAMPLES_COUNT_RE,
-    _L04_README_TOKIO_COUNT_RE, _L04_TOKIO_TEST_ATTR_RE, _MAX_INLINE_CFG_TEST_RATIO_PCT,
-    _MAX_NON_TEST_FN_LINES, _MAX_SRC_FILE_SLOC_BUDGET, _SLOC_GUARDED_SRC_DIRS,
-    _is_dedicated_test_submodule_file, verify_ex04_concurrency_completeness,
+    _EX04_MULTI_SEED_RE, _L04_EXAMPLES_COUNT_RE, _L04_README_TOKIO_COUNT_RE,
+    _L04_TOKIO_TEST_ATTR_RE, _MAX_INLINE_CFG_TEST_RATIO_PCT, _MAX_NON_TEST_FN_LINES,
+    _MAX_SRC_FILE_SLOC_BUDGET, _is_dedicated_test_submodule_file,
+    check_sloc_ceilings_zero_slack, verify_ex04_concurrency_completeness,
     verify_level04_readme_parity, verify_sloc_and_inline_test_guardrails,
 )

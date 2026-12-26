@@ -32,6 +32,7 @@ from verifier.cargo_checks import (
 )
 from verifier.core import CodeBlock, Stats, _rustc_worker_count
 from verifier.exercise_checks import (
+    check_sloc_ceilings_zero_slack,
     verify_cross_level_challenge_anti_spoilers,
     verify_cross_level_drill_anti_spoilers,
     verify_drill_comment_spoilers,
@@ -142,6 +143,7 @@ def _run_exercises_phase(
         return
     verify_exercise_security_parity(repo_root, errors)
     verify_exercise_guard_anti_regression(repo_root, errors)
+    errors.extend(check_sloc_ceilings_zero_slack(repo_root))
     verify_exercise_structural_and_level3_parity(repo_root, errors)
     verify_ex04_concurrency_completeness(repo_root, errors)
     verify_ex10_nostd_mmio_parity(repo_root, errors)

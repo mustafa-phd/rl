@@ -1,150 +1,24 @@
 """Non-increasing upper-bound SLOC, inline-test, and test-function ceilings anchored to HEAD.
 
-All workspace crates, `src/**/*.rs` files, and Rust functions (including `#[test]` and
-`exercises/*/tests/**`) not listed here are enforced at the strict default budgets
-(`< 15%` inline `#[cfg(test)]`, `<= 600` SLOC per `src/**/*.rs` file, `<= 150` lines per
-function). Listed entries fail if they exceed their ceiling and pass cleanly when improved
-below their ceiling.
+All workspace crates, `src/**/*.rs` and `tests/**/*.rs` files, and Rust functions (including
+`#[test]` and `exercises/*/tests/**`) are enforced at the strict default budgets:
+`< 15%` inline `#[cfg(test)]`, `<= 600` SLOC per `src/**/*.rs` and `tests/**/*.rs` file,
+and `<= 150` lines per function. All four grandfathering dictionaries are permanently empty
+and guarded by `check_sloc_ceilings_zero_slack`.
 """
 
 from __future__ import annotations
 
 from typing import Dict, Tuple
 
-# Upper-bound percentage ceilings for crates currently >= 15% inline #[cfg(test)] (exact HEAD ceil to 0.1%).
-INLINE_CFG_TEST_RATIO_CEILINGS_PCT: Dict[str, float] = {
-    "examples/bounded-io-primitives": 42.6,
-    "examples/checksum-primitives": 47.5,
-    "examples/graphql-guard-primitives": 24.2,
-    "examples/level-01-borrow-lab": 43.4,
-    "examples/level-01-log-scanner": 47.6,
-    "examples/level-03-cli": 61.4,
-    "examples/level-03-core-lib": 53.8,
-    "examples/level-04-loom": 53.1,
-    "examples/level-04-tokio": 18.2,
-    "examples/level-06-web-security": 23.7,
-    "examples/redact-primitives": 30.8,
-    "examples/rl-test-utils": 33.4,
-    "examples/stack-buf-primitives": 30.6,
-    "exercises/ex-01-ownership": 62.1,
-    "exercises/ex-02-typestate": 43.7,
-    "exercises/ex-03-errors-and-macros": 54.9,
-    "exercises/ex-04-atomics": 63.7,
-    "exercises/ex-05-web-db": 15.7,
-    "exercises/ex-07-unsafe-ffi": 54.6,
-    "exercises/ex-08-perf-swar": 68.1,
-    "exercises/ex-09-constant-time": 64.0,
-    "exercises/ex-10-nostd-mmio": 49.0,
-    "exercises/ex-11-hardening": 47.5,
-    "exercises/ex-12-invariants": 46.9,
-}
+# Empty: all workspace crates are strictly < 15% inline #[cfg(test)].
+INLINE_CFG_TEST_RATIO_CEILINGS_PCT: Dict[str, float] = {}
 
-# Upper-bound SLOC ceilings for src/**/*.rs files currently > 600 SLOC (exact zero-slack HEAD).
-SRC_FILE_SLOC_CEILINGS: Dict[str, int] = {
-    "examples/graphql-guard-primitives/src/authz.rs": 840,
-    "examples/graphql-guard-primitives/src/document/parser.rs": 630,
-    "examples/graphql-guard-primitives/src/policy.rs": 686,
-    "examples/level-01-log-scanner/src/main.rs": 752,
-    "examples/level-04-loom/src/lib.rs": 622,
-    "examples/level-04-tokio/src/bft_dst.rs": 1060,
-    "examples/level-04-tokio/src/bft_dst_tests.rs": 918,
-    "examples/level-04-tokio/src/blocking_isolation.rs": 776,
-    "examples/level-04-tokio/src/durable_queue/checkpoint.rs": 869,
-    "examples/level-04-tokio/src/durable_queue/store.rs": 631,
-    "examples/level-04-tokio/src/durable_queue/unit_tests.rs": 993,
-    "examples/level-04-tokio/src/lib.rs": 751,
-    "examples/level-04-tokio/src/raft_dst/cluster.rs": 734,
-    "examples/level-04-tokio/src/raft_dst/node.rs": 1157,
-    "examples/level-04-tokio/src/raft_dst/node_tests.rs": 686,
-    "examples/level-05-web-db/src/api_keys.rs": 738,
-    "examples/level-05-web-db/src/grpc_web.rs": 762,
-    "examples/level-05-web-db/src/libsql_store.rs": 659,
-    "examples/level-05-web-db/src/rest_patterns.rs": 637,
-    "examples/level-06-web-security/src/access.rs": 693,
-    "examples/level-06-web-security/src/csrf.rs": 940,
-    "examples/level-06-web-security/src/injection.rs": 1223,
-    "examples/level-06-web-security/src/modern_auth/webauthn.rs": 610,
-    "examples/level-08-performance/src/lib.rs": 615,
-    "examples/level-08-performance/src/scanner.rs": 765,
-    "examples/level-08-performance/src/simdxml.rs": 1089,
-    "examples/level-09-crypto-pqc/src/aead/envelope_tests.rs": 709,
-    "examples/level-09-crypto-pqc/src/aead/session.rs": 654,
-    "examples/level-09-crypto-pqc/src/framing.rs": 642,
-    "examples/level-09-crypto-pqc/src/pqc/kem_hybrid_tests.rs": 695,
-    "examples/level-09-fuzz/src/aead.rs": 1069,
-    "examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs": 708,
-    "examples/level-09-fuzz/src/pqc.rs": 767,
-    "examples/level-09-fuzz/src/tokens.rs": 1531,
-    "examples/level-09-fuzz/src/tokens_tests.rs": 891,
-    "examples/redact-primitives/src/lib.rs": 937,
-    "examples/stack-buf-primitives/src/lib.rs": 904,
-    "exercises/ex-01-ownership/src/lib.rs": 819,
-    "exercises/ex-02-typestate/src/lib.rs": 1030,
-    "exercises/ex-03-errors-and-macros/src/lib.rs": 1192,
-    "exercises/ex-04-atomics/src/raft.rs": 867,
-    "exercises/ex-09-constant-time/src/milestone.rs": 990,
-    "exercises/ex-10-nostd-mmio/src/milestone.rs": 631,
-    "exercises/ex-11-hardening/src/lib.rs": 1263,
-    "exercises/ex-12-invariants/src/lib.rs": 1152,
-    "exercises/ex-12-invariants/src/milestone.rs": 731,
-}
+# Empty: all src/**/*.rs files across examples/ and exercises/ are <= 600 SLOC.
+SRC_FILE_SLOC_CEILINGS: Dict[str, int] = {}
 
-# Empty: all non-#[test] helpers in examples/*/tests/*.rs are now <= 150 lines.
+# Empty: all non-#[test] helpers in examples/*/tests/*.rs are <= 150 lines.
 EXAMPLE_TEST_HELPER_FN_CEILINGS: Dict[Tuple[str, str], int] = {}
 
-# Upper-bound line ceilings for pre-existing legacy test functions > 150 lines (exact zero-slack HEAD).
-# All 12 student exercise `exercises/ex-01..12-*/tests/**` suites have 0 entries (strict <= 150 lines).
-TEST_FN_SLOC_CEILINGS: Dict[Tuple[str, str], int] = {
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "lesson_6_5_ssrf_and_http_framing_redteam_parity"): 306,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "lesson_6_5b_cache_csv_and_checkout_redteam_parity"): 177,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity"): 175,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "level_06_wave5_l61_to_l67_anti_regression_invariants"): 360,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "level_06_hardening_regression_guards"): 363,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "lesson_6_5_parse_auth_and_validate_h2_final_parity"): 168,
-    ("examples/level-06-web-security/tests/lesson_snippets.rs", "lesson_6_red_team_regression_guards_all_seven_bypass_classes"): 433,
-    ("examples/level-06-web-security/tests/modern_auth_integration.rs", "webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challenges"): 182,
-    ("examples/level-06-web-security/tests/protocol_integration.rs", "cache_key_canonicalizer_and_headers_block_poisoning_and_deception"): 330,
-    ("examples/level-06-web-security/tests/protocol_integration.rs", "graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthorized_fields"): 167,
-    ("examples/level-06-web-security/tests/protocol_integration.rs", "h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parity"): 510,
-    ("examples/level-06-web-security/tests/protocol_integration.rs", "graphql_pagination_cost_multiplication_rejects_amplified_queries"): 153,
-    ("examples/level-09-crypto-pqc/tests/binary_vm.rs", "elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap"): 347,
-    ("examples/level-09-crypto-pqc/tests/binary_vm_elf64_tests.rs", "elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be"): 174,
-    ("examples/level-09-fuzz/tests/fuzz_elf64_tests.rs", "fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus"): 165,
-    ("examples/level-10-nostd/tests/xdp_tests.rs", "fail_closed_on_truncated_vlan_ipv4_ipv6_and_l4_headers"): 207,
-    ("examples/level-10-nostd/tests/xdp_tests.rs", "validates_tcp_data_offset_and_udp_length_per_rfc9293_and_rfc768"): 161,
-    ("exercises/ex-04-atomics/src/consensus.rs", "seeded_dst_election_trace_is_deterministic_and_preserves_election_safety"): 203,
-    ("exercises/ex-05-web-db/src/pkce_oidc_tests.rs", "oidc_callback_validates_state_nonce_and_time_claims"): 317,
-    ("exercises/ex-06-web-security/src/modern_auth/tests_session.rs", "assert_modern_auth_constant_time_ast_guard_self_tests"): 154,
-    ("exercises/ex-06-web-security/src/modern_auth/tests_tokens.rs", "webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys"): 301,
-    ("exercises/ex-06-web-security/src/protocol_dos/tests_cache.rs", "test_canonicalize_cache_key"): 218,
-    ("exercises/ex-06-web-security/src/protocol_dos/tests_cache.rs", "test_validate_cache_response_headers"): 173,
-    ("exercises/ex-12-invariants/src/milestone.rs", "milestone_ledger_conserves_supply_and_enforces_monotonic_sealed_transfers"): 157,
-    ("exercises/ex-guard-audit/tests/guard_audit/ast_audit.rs", "test_unwrapped_snippet_typestate_and_batch_verifier_audits"): 158,
-    ("exercises/ex-guard-audit/tests/guard_audit/ast_audit.rs", "test_migrated_four_security_ast_checks_and_single_parse"): 156,
-    ("exercises/ex-guard-audit/tests/guard_audit/ast_audit.rs", "test_crate_aware_typestate_and_security_bypass_fixes"): 278,
-    ("exercises/ex-guard-audit/tests/guard_audit/symbol_index.rs", "test_complex_rust2024_symbol_index_facts"): 222,
-    ("exercises/ex-guard-kit/tests/guard_kit/ast_basic.rs", "test_hardened_ast_primitives"): 215,
-    ("exercises/ex-guard-kit/tests/guard_kit/ast_basic.rs", "test_l1_l3_structural_ast_helpers"): 234,
-    ("exercises/ex-guard-kit/tests/guard_kit/cfg_and_safety.rs", "test_part2_cfg_spoofing_use_aliases_and_negative_trait_proof"): 164,
-    ("exercises/ex-guard-kit/tests/guard_kit/cfg_and_safety.rs", "test_kleene_cfg_and_polarity_cfg_attr_normalization"): 496,
-    ("exercises/ex-guard-kit/tests/guard_kit/cfg_and_safety.rs", "test_unified_visit_taint_shadowing_sealed_reexport_and_cfg_agnostic_safety"): 379,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_blanket_lint_guard_and_scoped_unsafe_calls"): 327,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_drill_contract_and_verifier_sealing_audit"): 273,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_part1_forbid_warnings_custom_drills_includes_and_macro_rules"): 198,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_single_pass_parse_sealed_mod_and_hardened_contracts"): 318,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening"): 167,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_non_exhaustive_newtype_privacy_and_streaming_budget_guards"): 161,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_parsed_source_thread_local_cache_and_baseline_bypass_self_checks"): 231,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_manual_secret_trait_impl_auditing_and_cli_json"): 367,
-    ("exercises/ex-guard-kit/tests/guard_kit/contracts_and_drills.rs", "test_declarative_drill_contract_builders_and_bypasses"): 238,
-    ("exercises/ex-guard-kit/tests/guard_kit/hardening_regressions.rs", "test_nested_and_sibling_unsafe_helpers_and_local_bool_reachability"): 156,
-    ("exercises/ex-guard-kit/tests/guard_kit/rust2024_and_l10_regressions.rs", "test_l10_swapped_slot_provenance_and_atomic_from_ptr"): 158,
-    ("exercises/ex-guard-kit/tests/guard_kit/rust2024_and_l10_regressions.rs", "test_wave5_l10_contract_hardening_regressions"): 188,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_nested_secret_shadowing_and_early_return_rollback"): 234,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_unified_ct_taint_analysis_and_branchless_select"): 297,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_typed_taint_loop_branches_select_combinators_and_secret_flow"): 331,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce"): 167,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_branchless_select_allowlist_and_depth_independent_taint"): 259,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_hardened_cfg_attr_indirect_taint_zeroize_where_sealed_and_ufcs_len"): 394,
-    ("exercises/ex-guard-kit/tests/guard_kit/taint_and_branchless.rs", "test_unsafe_call_with_all_tainted_args"): 194,
-}
+# Empty: all #[test] and test-suite functions across examples/ and exercises/ are <= 150 lines.
+TEST_FN_SLOC_CEILINGS: Dict[Tuple[str, str], int] = {}

@@ -122,7 +122,13 @@ mod serde_signature64 {
         deserializer.deserialize_str(SigVisitor)
     }
 
-    pub struct Signature64(pub [u8; 64]);
+    pub(super) struct Signature64([u8; 64]);
+
+    impl Signature64 {
+        pub(super) fn into_bytes(self) -> [u8; 64] {
+            self.0
+        }
+    }
 
     impl<'de> serde::Deserialize<'de> for Signature64 {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -203,7 +209,7 @@ impl<'de> Deserialize<'de> for SignedSlsaProvenance {
         let wire = SignedSlsaProvenanceWire::deserialize(deserializer)?;
         Ok(Self {
             payload_bytes: wire.payload_bytes.0,
-            signature: wire.signature.0,
+            signature: wire.signature.into_bytes(),
         })
     }
 }
