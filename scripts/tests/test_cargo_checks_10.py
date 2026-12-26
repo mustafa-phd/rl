@@ -319,10 +319,19 @@ class TestWave3BSeat2CargoHardening(unittest.TestCase):
             )
         )
 
-        # Host-impossible crates are always skipped
+        # Host-verified Level 10 `aya_ebpf`: compiled when available in harness, skipped when absent
         ebpf_code = "use aya_ebpf::macros::xdp;\nfn demo() {}\n"
-        self.assertTrue(
+        self.assertFalse(
             _has_unavailable_external_crate(ebpf_code, available_externs={"aya_ebpf"})
+        )
+        self.assertTrue(
+            _has_unavailable_external_crate(ebpf_code, available_externs=set())
+        )
+
+        # Host-impossible crates are always skipped
+        kani_code = "use kani::any;\nfn demo() {}\n"
+        self.assertTrue(
+            _has_unavailable_external_crate(kani_code, available_externs={"kani"})
         )
 
     def test_external_compile_fail_requires_error_code_unless_uncoded_marker_present(self) -> None:

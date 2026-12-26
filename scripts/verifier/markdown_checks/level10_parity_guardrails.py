@@ -19,7 +19,7 @@ from .let_underscore_drop import (
     _LEVEL_10_README_DOCTEST_COUNT_RE, _LEVEL_10_REQUIRED_BIDI_TOKENS,
 )
 from .level10_extra_guardrails import (
-    verify_level10_01_qemu_workflow, verify_level10_01_unsafe_count,
+    _verify_level10_04_guardrails, verify_level10_01_qemu_workflow, verify_level10_01_unsafe_count,
     verify_level10_02b_delay_ns_guards, verify_level10_02b_mock_driver_invocations,
     verify_level10_02b_real_hal_mocks, verify_level10_04_xdp_operational_safety,
     verify_level10_common_code_hygiene,
@@ -72,11 +72,14 @@ def _verify_level10_02_guardrails(
     errors: List[str],
 ) -> None:
     """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, Section 7 structure, and 1-based appendix numbering."""
+    has_h2 = bool(re.search(r"^##\s+", text, re.M))
+    found_hwreg_update = False
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
         if "struct HwReg" in code and "fn update" in code:
+            found_hwreg_update = True
             if ".into_inner()" in code:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
@@ -93,13 +96,22 @@ def _verify_level10_02_guardrails(
                         f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
                         f"`HwReg` `update` snippet is missing {desc}"
                     )
+    if has_h2 and not found_hwreg_update:
+        errors.append(
+            f"{rel_posix}:1: level10-hwreg-parity lint: Lesson 10.2 is missing required "
+            "`struct HwReg` with `fn update` snippet"
+        )
 
     prose_lines = list(strip_fenced_blocks_for_links(text))
     sec7_start = next(
         (ln for ln, raw in prose_lines if re.match(r"^##\s+7\.\s+", raw.strip())),
         None,
     )
-    if sec7_start is not None:
+    if sec7_start is None and has_h2:
+        errors.append(
+            f"{rel_posix}:1: level10-sec7-structure lint: Lesson 10.2 is missing Section 7 (`## 7.`) anchor"
+        )
+    elif sec7_start is not None:
         sec7_end = next(
             (ln for ln, raw in prose_lines if ln > sec7_start and raw.strip().startswith("## ")),
             len(text.splitlines()) + 1,
@@ -120,7 +132,11 @@ def _verify_level10_02_guardrails(
         (ln for ln, raw in prose_lines if raw.strip().startswith("## ملحق:")),
         None,
     )
-    if appendix_start is not None:
+    if appendix_start is None and has_h2:
+        errors.append(
+            f"{rel_posix}:1: level10-appendix-numbering lint: Lesson 10.2 is missing hardening appendix (`## ملحق:`) anchor"
+        )
+    elif appendix_start is not None:
         expected_h3 = 1
         for ln, raw in prose_lines:
             if ln <= appendix_start:
@@ -191,8 +207,8 @@ def _verify_level10_02b_guardrails(
                     f"{rel_posix}:{sec3b_start}: level10-hal-mock-parity lint: "
                     "Section 3.ب has no Rust mock block for `PressureGauge`"
                 )
-            for block in sec3b_blocks:
-                code = strip_line_comments(block.body)
+            else:
+                sec3b_combined = "\n".join(strip_line_comments(b.body) for b in sec3b_blocks)
                 for req_tok in (
                     "PressureGauge",
                     "GaugeError",
@@ -201,12 +217,13 @@ def _verify_level10_02b_guardrails(
                     "MockValve",
                     "fn transfer(",
                 ):
-                    if req_tok not in code:
+                    if req_tok not in sec3b_combined:
                         errors.append(
-                            f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
+                            f"{rel_posix}:{sec3b_blocks[0].line_no}: level10-hal-mock-parity lint: "
                             f"Section 3.ب mock block is missing `{req_tok}` continuity with Section 3.أ"
                         )
-                if "fn probe(" in code:
+            for block in sec3b_blocks:
+                if "fn probe(" in strip_line_comments(block.body):
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
                         "Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`"
@@ -225,10 +242,14 @@ def _verify_level10_02b_guardrails(
                 "missing Section 3.ج (`### ج)`) fault-injection subsection for `PressureGauge`"
             )
         else:
+            sec3c_end = next(
+                (ln for ln, raw in prose_lines if sec3c_start < ln < sec3_end and raw.strip().startswith("### ")),
+                sec3_end,
+            )
             sec3c_blocks = [
                 b
                 for b in extract_fenced_blocks(file_path, text)
-                if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3_end
+                if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end
             ]
             if not sec3c_blocks or not any(
                 "GaugeError::Spi" in b.body and "GaugeError::Pin" in b.body
@@ -239,11 +260,17 @@ def _verify_level10_02b_guardrails(
                     "Section 3.ج must test both `GaugeError::Spi` and `GaugeError::Pin` fault paths"
                 )
 
+    has_sec5 = any(re.match(r"^##\s+5\.\s+", raw.strip()) for _, raw in prose_lines)
+    found_spi_tx_anchor = False
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
-        if "fn run_tx(" in code:
+        if "fn run_tx(" in code or "fn transaction(" in code:
+            found_spi_tx_anchor = True
+        if "fn run_tx(" in code or (
+            "fn transaction(" in code and ("match op" in code or "Operation::" in code)
+        ):
             if re.search(r"_\s*=>\s*\"read\"", code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-hal-run-tx lint: "
@@ -255,6 +282,11 @@ def _verify_level10_02b_guardrails(
                         f"{rel_posix}:{block.line_no}: level10-hal-run-tx lint: "
                         f"`run_tx` is missing explicit `{arm_tok}` match arm"
                     )
+    if has_sec5 and not found_spi_tx_anchor:
+        errors.append(
+            f"{rel_posix}:1: level10-hal-run-tx lint: Section 5 is missing explicit "
+            "`Operation::Write`/`DelayNs`/`Read` handler (`fn transaction(` or `fn run_tx(`)"
+        )
 
 
 def _verify_level10_03_guardrails(
@@ -264,11 +296,14 @@ def _verify_level10_03_guardrails(
     errors: List[str],
 ) -> None:
     """Enforce Lesson 10.3 `mod sandbox` typestate encapsulation around `BootstrapPolicy`/`WorkerPolicy`."""
+    has_h2 = bool(re.search(r"^##\s+", text, re.M))
+    found_policy_block = False
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
         code = strip_line_comments(block.body)
         if "BootstrapPolicy" in code and "WorkerPolicy" in code:
+            found_policy_block = True
             if not re.search(r"\bmod\s+sandbox\s*\{", code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
@@ -279,50 +314,11 @@ def _verify_level10_03_guardrails(
                     f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
                     "`BootstrapPolicy`/`WorkerPolicy` fields must remain private so callers cannot forge policies"
                 )
-
-
-def _verify_level10_04_guardrails(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
-) -> None:
-    """Enforce Lesson 10.4 XDP parity and RFC 791 IPv4 `MF=1` 8-byte alignment in `parse_l2_l3`."""
-    if "ICMP_MIN_HLEN = 8" not in text and "ICMP_MIN_HLEN: usize = 8" not in text:
+    if has_h2 and not found_policy_block:
         errors.append(
-            f"{rel_posix}:1: level10-xdp-parity lint: missing `ICMP_MIN_HLEN = 8` parity"
+            f"{rel_posix}:1: level10-sandbox-typestate lint: Lesson 10.3 is missing required "
+            "`BootstrapPolicy`/`WorkerPolicy` typestate block"
         )
-    if "seen_fragment" not in text:
-        errors.append(
-            f"{rel_posix}:1: level10-xdp-parity lint: missing `seen_fragment` duplicate-fragment guard"
-        )
-    if "is_more_fragments" not in text:
-        errors.append(
-            f"{rel_posix}:1: level10-xdp-parity lint: missing `is_more_fragments` UDP length guard"
-        )
-    for stale, label in (
-        ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
-        ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
-        ("l4.len() >= 4", "stale `l4.len() >= 4` ICMP check"),
-    ):
-        if stale in text:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-parity lint: contains {label} (expected 8 bytes)"
-            )
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
-        code = strip_line_comments(block.body)
-        if "fn parse_l2_l3(" in code:
-            has_mf_align = (
-                bool(re.search(r"\brem\s*%\s*8\s*!=\s*0\b", code))
-                or "rem.is_multiple_of(8)" in code
-            )
-            if not has_mf_align:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: "
-                    "`parse_l2_l3` is missing RFC 791 IPv4 `MF=1` 8-byte payload alignment check (`rem % 8 != 0`)"
-                )
 
 
 def verify_level10_parity_guardrails(

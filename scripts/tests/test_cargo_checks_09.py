@@ -106,7 +106,6 @@ class TestExternalCrateCompilationPart1(unittest.TestCase):
     def test_non_workspace_crates_and_ignored_blocks_cleanly_skipped(self) -> None:
         skipped_samples = [
             ('// [خارجي: يتطلب cortex-m]\nuse cortex_m::asm;\nfn f() { asm::nop(); }\n', "rust"),
-            ('// [خارجي: يتطلب aya-ebpf]\nuse aya_ebpf::programs::XdpContext;\nfn f(_c: XdpContext) {}\n', "rust"),
             ('// [أداة: kani]\n#[kani::proof]\nfn p() {}\n', "rust"),
             ('// [أداة: verus]\nuse vstd::prelude::*;\nfn v() {}\n', "rust"),
             ('// [ليلي: nightly]\n#![feature(never_type)]\nfn f() {}\n', "rust"),
@@ -136,13 +135,13 @@ class TestExternalCrateCompilationPart1(unittest.TestCase):
             "diesel",
             "bindgen",
             "cryptoki",
+            "aya_ebpf",
         ):
             self.assertIsNone(
                 NON_WORKSPACE_EXTERNAL_CRATE_RE.search(enabled_crate),
                 f"{enabled_crate} should not be excluded by NON_WORKSPACE_EXTERNAL_CRATE_RE",
             )
         for excluded_crate in (
-            "aya_ebpf",
             "tokio_uring",
             "kani",
             "verus",
