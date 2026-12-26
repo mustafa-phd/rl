@@ -319,6 +319,37 @@ fn main() {
 }
 "#;
 
+const DRILL01_PRIVATE_FIELD_PROBE: &str = r#"
+extern crate ex02_drill_01;
+
+fn main() {
+    let _forged = ex02_drill_01::auth::Session::<ex02_drill_01::auth::Authenticated> {
+        user: String::from("mallory"),
+        _state: std::marker::PhantomData,
+    };
+}
+"#;
+
+const DRILL01_SEALED_TRAIT_PROBE: &str = r#"
+extern crate ex02_drill_01;
+
+struct ForgedState;
+impl ex02_drill_01::auth::SessionState for ForgedState {}
+
+fn main() {}
+"#;
+
+const DRILL01_UNAUTH_BYPASS_PROBE: &str = r#"
+extern crate ex02_drill_01;
+
+fn require_authed(_s: &ex02_drill_01::auth::Session<ex02_drill_01::auth::Authenticated>) {}
+
+fn main() {
+    let raw = ex02_drill_01::auth::Session::new("mallory");
+    require_authed(&raw);
+}
+"#;
+
 const DRILL02_DRIVER: &str = r#"
 extern crate drill_02;
 use drill_02::{Counter, Gauge, Metric, sum_all};
@@ -448,6 +479,28 @@ fn drills_compile_and_pass() {
             driver_src,
         );
     }
+    suite = suite
+        .expect_external_compile_fail(
+            "01_sealed_typestate_private_field.rs",
+            "E0451",
+            "user",
+            DRILL01_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `Session<Authenticated>` مباشرة بحقل `user`.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_typestate_private_field.rs",
+            "E0277",
+            "Sealed",
+            DRILL01_SEALED_TRAIT_PROBE,
+            "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `SessionState` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "01_sealed_typestate_private_field.rs",
+            "E0308",
+            "Authenticated",
+            DRILL01_UNAUTH_BYPASS_PROBE,
+            "انتهاك آلة الحالة: تمكّن السائق الخارجي من تمرير `Session<Unauthenticated>` كـ `Session<Authenticated>`.",
+        );
 
     assert_drill_contract_self_checks(&suite);
     suite.run();
