@@ -140,3 +140,7 @@ from .no_hardcoded_past import (
     verify_no_hardcoded_past_clock_timestamps,
 )
 from .bft_no_hardcoded import verify_bft_no_hardcoded_safety_preserved
+from .wave8c_guardrails import (
+    verify_canonical_ed25519_key_guardrails,
+    verify_ffi_foreign_mod_guardrails,
+)

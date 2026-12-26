@@ -34,6 +34,7 @@ from .from_request_parts import (
     verify_level12_verification_no_production_expect,
 )
 from .shared_primitive_deduplication import verify_shared_primitive_deduplication
+from .wave8c_guardrails import verify_ffi_foreign_mod_guardrails
 
 
 def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str]]:
@@ -292,6 +293,8 @@ def verify_rust_file_security_drift_guardrails(
             filtered_raw, code, rel.as_posix(), errors
         )
     if rel.parts and rel.parts[0] in ("examples", "exercises"):
+        if "tests" not in rel.parts and "drills" not in rel.parts:
+            verify_ffi_foreign_mod_guardrails(filtered_raw, rel.as_posix(), errors)
         verify_primitive_security_policy_enums_and_issuer_guardrails(
             code, rel.as_posix(), errors
         )

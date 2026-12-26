@@ -66,10 +66,12 @@ from verifier.markdown_checks import (
     verify_let_underscore_drop_myth,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
+    verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.security_checks import (
     verify_bft_no_hardcoded_safety_preserved,
+    verify_canonical_ed25519_key_guardrails,
     verify_canonical_encoder_no_panics,
     verify_durable_persistent_honesty,
     verify_examples_target_feature_safety,
@@ -200,6 +202,7 @@ def run_repo_wide_phase(
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         verify_workspace_formatting(repo_root, errors)
     verify_index_and_manifest_parity(repo_root, errors)
+    verify_shared_primitive_crates_parity(repo_root, errors)
     verify_bibliography_parity(repo_root, errors)
     verify_exercise_test_counts(repo_root, errors)
     verify_exercise_readme_inventory(repo_root, errors)
@@ -226,6 +229,7 @@ def run_repo_wide_phase(
     verify_examples_target_feature_safety(repo_root, errors)
     verify_single_global_alloc_harness(repo_root, errors)
     verify_token_issuer_secret_string_returns(repo_root, errors)
+    verify_canonical_ed25519_key_guardrails(repo_root, errors)
     verify_ttl_store_consumer_hygiene(repo_root, errors)
     verify_invariant_secret_zeroize_guard(repo_root, errors)
     verify_no_verifier_wildcard_imports(repo_root, errors)

@@ -23,11 +23,16 @@ from .typestate_compliance import (
 )
 
 
-_VERIFY_MAC_FN_NAMES: frozenset[str] = frozenset({"verify_hmac", "verify_signature"})
-_CT_PRIMITIVE_IN_MAC_RE = re.compile(
-    r"\b(?:ct_eq|constant_time_eq|black_box|subtle|verify_slice|verify_mac|ConstantTimeEq)\b"
+_MAC_VERIFIER_SUBSTRINGS: Tuple[str, ...] = (
+    "verify_hmac",
+    "verify_signature",
+    "verify_mac",
+    "verify_tag",
 )
-_SHORT_CIRCUIT_EQ_RE = re.compile(r"(?:==|!=)")
+
+_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX = (
+    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md:"
+)
 
 
 def verify_constant_time_helper_guardrails(
@@ -37,25 +42,24 @@ def verify_constant_time_helper_guardrails(
 ) -> None:
     """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*`
     without `black_box` or `subtle`, and reject short-circuiting `==`/`!=` in positive
-    `fn verify_hmac` / `fn verify_signature` bodies without constant-time delegation."""
+    `verify_hmac*`/`verify_signature*`/`verify_mac*`/`verify_tag*` bodies via `ex-guard-audit`."""
     if any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
         for finding in audit_ast_checks_via_audit(code, ["ct_helpers"]):
             detail = str(finding.get("detail", ""))
             if detail:
                 errors.append(f"{loc}: {detail}")
 
-    if "verify_hmac" in code or "verify_signature" in code:
-        masked = lex_rust2024_via_audit(code).masked_code
-        for fn_name, _decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(masked):
-            if fn_name not in _VERIFY_MAC_FN_NAMES:
+    if any(tok in code for tok in _MAC_VERIFIER_SUBSTRINGS):
+        for finding in audit_ast_checks_via_audit(code, ["mac_verifier_ct"]):
+            if (
+                loc.startswith(_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX)
+                and finding.get("item_name") == "verify_mac"
+                and "KeyStore" in code
+            ):
                 continue
-            fn_body = masked[body_start:body_end]
-            if _SHORT_CIRCUIT_EQ_RE.search(fn_body) and not _CT_PRIMITIVE_IN_MAC_RE.search(fn_body):
-                errors.append(
-                    f"{loc}: security-drift lint: positive `fn {fn_name}` compares MAC/signature "
-                    "with short-circuiting `==`/`!=` without delegating to a constant-time "
-                    "primitive (`ct_eq`, `subtle`, `black_box`, or `verify_slice`)"
-                )
+            detail = str(finding.get("detail", ""))
+            if detail:
+                errors.append(f"{loc}: {detail}")
 
 
 def verify_duplicate_ct_eq_definitions(
@@ -376,6 +380,9 @@ def verify_security_drift_guardrails(
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
     verify_constant_time_helper_guardrails(block.body, loc, errors)
+    sys.modules["verifier.security_checks"].verify_ffi_foreign_mod_guardrails(
+        block.body, loc, errors, allow_bare_metal_linker_statics=True
+    )
     sys.modules["verifier.security_checks"].verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
     sys.modules["verifier.security_checks"].verify_session_auth_security_drift_guardrails(block.body, loc, errors)
     verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)

@@ -339,6 +339,7 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-05-web-db", 4, 2),
     ("ex-06-web-security", 8, 0),
     ("ex-09-constant-time", 0, 4),
+    ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
 )
 
@@ -350,8 +351,8 @@ def verify_exercise_compile_fail_probe_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ensure `ex-02-typestate`, `ex-05-web-db`, `ex-06-web-security`, and `ex-11-hardening`
-    retain their negative `rustc` compile-fail probes in `tests/`."""
+    """Ensure `ex-02-typestate`, `ex-05-web-db`, `ex-06-web-security`, `ex-09-constant-time`,
+    `ex-10-nostd-mmio`, and `ex-11-hardening` retain their negative `rustc` compile-fail probes in `tests/`."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
