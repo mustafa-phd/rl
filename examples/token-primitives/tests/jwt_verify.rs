@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
 use token_primitives::{
-    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    CanonicalEd25519Key, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtValidationPolicy,
-    SignatureRequirement, base64url_decode, base64url_encode, compute_hs256_mac,
-    decode_and_validate_jwt_claims, decode_jwt_header, sign_jwt_eddsa, sign_jwt_hs256,
-    split_jwt_parts, verify_jwt_eddsa, verify_jwt_hs256,
+    SafeJwtHeader, SecretString, SignatureRequirement, ValidatedJwtHeader, base64url_decode,
+    base64url_encode, compute_hs256_mac, decode_and_validate_jwt_claims, decode_jwt_header,
+    sign_jwt_eddsa, sign_jwt_eddsa_with_header, sign_jwt_eddsa_with_kid, sign_jwt_hs256,
+    sign_jwt_hs256_with_header, split_jwt_parts, verify_eddsa_signature_and_claims,
+    verify_jwt_eddsa, verify_jwt_hs256,
 };
 
 fn sample_hs256_claims() -> JwtClaims {
@@ -291,7 +294,7 @@ fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
 fn verifiers_reject_empty_expected_iss_and_aud_even_when_claims_match() {
     let hs256_key = Hs256Key::new([0x5Au8; 32]);
     let eddsa_key = ed25519_dalek::SigningKey::from_bytes(&[0x66u8; 32]);
-    let eddsa_vk = eddsa_key.verifying_key();
+    let eddsa_vk = CanonicalEd25519Key::try_from_verifying_key(eddsa_key.verifying_key()).unwrap();
 
     // 1. Empty issuer in both claims and const-built policy must fail closed.
     let mut empty_iss_claims = sample_hs256_claims();
@@ -375,7 +378,7 @@ fn two_step_eddsa_enforces_stricter_phase2_typ_and_jku_policies() {
     };
 
     let key = SigningKey::from_bytes(&[0x77u8; 32]);
-    let vk = key.verifying_key();
+    let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
     let claims = sample_hs256_claims();
     let bootstrap_policy = JwtValidationPolicy::strict(
         "https://auth.example.test",
@@ -502,7 +505,7 @@ fn eddsa_rejects_forged_claims_paired_with_valid_header_and_signature() {
     use token_primitives::{ValidatedJwtHeader, verify_eddsa_signature_and_claims};
 
     let key = SigningKey::from_bytes(&[0x88u8; 32]);
-    let vk = key.verifying_key();
+    let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
     let original_claims = sample_hs256_claims();
     let policy = JwtValidationPolicy::strict(
         "https://auth.example.test",
@@ -546,5 +549,158 @@ fn eddsa_rejects_forged_claims_paired_with_valid_header_and_signature() {
     assert_eq!(
         verify_eddsa_signature_and_claims(forged_parts, valid_proof, &vk, &policy),
         Err(JwtError::InvalidSignature)
+    );
+}
+
+#[test]
+fn sign_and_verify_jwt_eddsa_roundtrip_and_safe_header() {
+    use ed25519_dalek::SigningKey;
+    use rl_test_utils::assert_zeroize_on_drop;
+
+    let key = SigningKey::from_bytes(&[0x33u8; 32]);
+    let verifying_key = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
+    let hs256_key = Hs256Key::new([0x44u8; 32]);
+    let claims = sample_hs256_claims();
+    assert_zeroize_on_drop::<SecretString>();
+
+    let token = sign_jwt_eddsa(&key, &claims).unwrap();
+    assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+    assert!(!format!("{token:?}").contains(token.as_str()));
+
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.test",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+    assert_eq!(
+        verify_jwt_eddsa(token.as_str(), &verifying_key, &policy).unwrap(),
+        claims
+    );
+
+    let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
+    let validated_hdr = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
+    assert_eq!(validated_hdr.alg(), "EdDSA");
+    assert_eq!(validated_hdr.kid(), None);
+    let verified =
+        verify_eddsa_signature_and_claims(parts, validated_hdr, &verifying_key, &policy).unwrap();
+    assert_eq!(verified, claims);
+
+    // SafeJwtHeader::eddsa() + sign_jwt_eddsa_with_header roundtrip
+    let safe_eddsa = SafeJwtHeader::eddsa()
+        .with_typ("at+jwt")
+        .unwrap()
+        .with_kid("kid-eddsa-1")
+        .unwrap();
+    assert_eq!(safe_eddsa.alg(), "EdDSA");
+    let header_tok = sign_jwt_eddsa_with_header(&key, &safe_eddsa, &claims).unwrap();
+    let at_pinned_policy = policy
+        .with_expected_typ(Some("at+jwt"))
+        .with_pinned_kid("kid-eddsa-1");
+    assert_eq!(
+        verify_jwt_eddsa(header_tok.as_str(), &verifying_key, &at_pinned_policy).unwrap(),
+        claims
+    );
+
+    // Cross-algorithm SafeJwtHeader rejection prevents HS256/EdDSA confusion
+    let safe_hs256 = SafeJwtHeader::hs256().with_typ("JWT").unwrap();
+    assert_eq!(
+        sign_jwt_eddsa_with_header(&key, &safe_hs256, &claims).unwrap_err(),
+        JwtError::DisallowedAlgorithm("HS256".into())
+    );
+    assert_eq!(
+        sign_jwt_hs256_with_header(&hs256_key, &safe_eddsa, &claims).unwrap_err(),
+        JwtError::DisallowedAlgorithm("EdDSA".into())
+    );
+
+    // sign_jwt_eddsa_with_kid roundtrip + unsafe kid rejection
+    assert_eq!(
+        sign_jwt_eddsa_with_kid(&key, "../etc/passwd", &claims).unwrap_err(),
+        JwtError::UnsafeKid
+    );
+    let token_with_kid = sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
+    let pinned_policy = policy.with_pinned_kid("kid-eddsa-1");
+    assert_eq!(
+        verify_jwt_eddsa(token_with_kid.as_str(), &verifying_key, &pinned_policy).unwrap(),
+        claims
+    );
+
+    let oversized_sig = "A".repeat(DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES + 1);
+    let oversized_tok = format!("{}.{oversized_sig}", parts.signing_input());
+    let oversized_parts = split_jwt_parts(&oversized_tok, SignatureRequirement::Required).unwrap();
+    assert_eq!(
+        verify_eddsa_signature_and_claims(oversized_parts, validated_hdr, &verifying_key, &policy),
+        Err(JwtError::TokenTooLarge {
+            actual: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES + 1,
+            max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+        })
+    );
+}
+
+#[test]
+fn phase2_eddsa_enforces_x5u_ipv6_provenance_and_pinned_kid_without_reparse() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use token_primitives::{HttpsUrl, JwtHeader, ValidatedAuthority, sign_jws_compact};
+
+    let key = SigningKey::from_bytes(&[0x99u8; 32]);
+    let vk = CanonicalEd25519Key::try_from_verifying_key(key.verifying_key()).unwrap();
+    let claims = sample_hs256_claims();
+    let allowed_ipv6 =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("[2001:db8::1]:8443").unwrap()];
+    let allowed_other_port =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("[2001:db8::1]:443").unwrap()];
+
+    let hdr = JwtHeader {
+        alg: "EdDSA".to_string(),
+        typ: Some("JWT".to_string()),
+        kid: Some("kid-v1".to_string()),
+        jku: None,
+        x5u: Some("https://[2001:0db8::1]:8443/certs/chain.pem".to_string()),
+        crit: None,
+    };
+    let tok = sign_jws_compact::<64, _, _>(&hdr, &claims, |inp| key.sign(inp).to_bytes()).unwrap();
+    let parts = split_jwt_parts(tok.as_str(), SignatureRequirement::Required).unwrap();
+
+    let base_policy = JwtValidationPolicy::strict(
+        "https://auth.example.test",
+        "api.example.test",
+        Some("JWT"),
+        1_700_000_100,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    );
+    let phase1_policy = base_policy.with_allowed_jku_hosts(&allowed_ipv6);
+    let proof = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &phase1_policy).unwrap();
+
+    // Same IPv6 host + port passes Phase 2
+    assert_eq!(
+        verify_eddsa_signature_and_claims(parts, proof, &vk, &phase1_policy),
+        Ok(claims.clone())
+    );
+    // Different port fails Phase 2
+    let wrong_port_policy = base_policy.with_allowed_jku_hosts(&allowed_other_port);
+    assert_eq!(
+        verify_eddsa_signature_and_claims(parts, proof, &vk, &wrong_port_policy),
+        Err(JwtError::UntrustedKeyUrl)
+    );
+    // Phase 2 pinned_kid tightening rejects mismatched kid
+    let wrong_pin = phase1_policy.with_pinned_kid("kid-v2");
+    assert_eq!(
+        verify_eddsa_signature_and_claims(parts, proof, &vk, &wrong_pin),
+        Err(JwtError::UnpinnedKeyId {
+            expected: "kid-v2".into(),
+            actual: "kid-v1".into(),
+        })
+    );
+    // Phase 2 excessive leeway fails closed
+    let bad_leeway = phase1_policy.with_separate_leeways(31, 0);
+    assert_eq!(
+        verify_eddsa_signature_and_claims(parts, proof, &vk, &bad_leeway),
+        Err(JwtError::ExcessiveLeeway {
+            leeway_secs: 31,
+            max_leeway_secs: 30,
+        })
     );
 }

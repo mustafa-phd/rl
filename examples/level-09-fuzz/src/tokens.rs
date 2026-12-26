@@ -3,9 +3,15 @@
 use crate::{take_bounded_bytes, take_bounded_string};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
-use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::OnceLock;
+
+#[path = "tokens_scratch.rs"]
+mod scratch;
+use scratch::{
+    FuzzedJwsHeaderPresence, TOKEN_FUZZ_SCRATCH, TokenFuzzScratch, encode_base64url_into_buf,
+    populate_fuzzed_jws_claims, set_str, sign_fuzzed_jws_into_scratch, take_bounded_str_into,
+    utf8_lossy_into,
+};
 
 static ALLOWED_HOSTS: OnceLock<
     [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4],
@@ -29,99 +35,6 @@ fn allowed_hosts()
 
 fn take_str(u: &mut Unstructured<'_>, max_len: usize) -> String {
     take_bounded_string(u, max_len).unwrap_or_default()
-}
-
-struct TokenFuzzScratch {
-    text: String,
-    raw_b64: Vec<u8>,
-    header_json: Vec<u8>,
-    claims_bytes: Vec<u8>,
-    header_b64: Vec<u8>,
-    claims_b64: Vec<u8>,
-    signing_input: String,
-    sig_b64: Vec<u8>,
-    signed_token: String,
-    tampered_assertion: Vec<u8>,
-    paseto_body: Vec<u8>,
-    paseto_body_b64: Vec<u8>,
-    paseto_footer: Vec<u8>,
-    paseto_footer_b64: Vec<u8>,
-    paseto_mutated_token: String,
-}
-
-impl TokenFuzzScratch {
-    const fn new() -> Self {
-        Self {
-            text: String::new(),
-            raw_b64: Vec::new(),
-            header_json: Vec::new(),
-            claims_bytes: Vec::new(),
-            header_b64: Vec::new(),
-            claims_b64: Vec::new(),
-            signing_input: String::new(),
-            sig_b64: Vec::new(),
-            signed_token: String::new(),
-            tampered_assertion: Vec::new(),
-            paseto_body: Vec::new(),
-            paseto_body_b64: Vec::new(),
-            paseto_footer: Vec::new(),
-            paseto_footer_b64: Vec::new(),
-            paseto_mutated_token: String::new(),
-        }
-    }
-}
-
-thread_local! {
-    static TOKEN_FUZZ_SCRATCH: RefCell<TokenFuzzScratch> =
-        const { RefCell::new(TokenFuzzScratch::new()) };
-}
-
-fn utf8_lossy_into(data: &[u8], out: &mut String) {
-    out.clear();
-    out.reserve(data.len());
-    for chunk in data.utf8_chunks() {
-        out.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            out.push('\u{FFFD}');
-        }
-    }
-}
-
-fn encode_base64url_into_buf<'a>(input: &[u8], buf: &'a mut Vec<u8>) -> &'a str {
-    let encoded_len = token_primitives::base64url_encoded_len(input.len())
-        .expect("fuzz input base64url length fits in usize");
-    buf.resize(encoded_len, 0);
-    token_primitives::base64url_encode_into(input, buf)
-        .expect("resized buffer fits base64url output")
-}
-
-fn write_jws_header_json(
-    out: &mut Vec<u8>,
-    alg: &str,
-    kid: Option<&str>,
-    typ: Option<&str>,
-    jku: Option<&str>,
-    x5u: Option<&str>,
-    crit: Option<&str>,
-) -> serde_json::Result<()> {
-    out.clear();
-    out.extend_from_slice(br#"{"alg":"#);
-    serde_json::to_writer(&mut *out, alg)?;
-    for (field, val) in [("kid", kid), ("typ", typ), ("jku", jku), ("x5u", x5u)] {
-        if let Some(v) = val {
-            out.extend_from_slice(b",\"");
-            out.extend_from_slice(field.as_bytes());
-            out.extend_from_slice(b"\":");
-            serde_json::to_writer(&mut *out, v)?;
-        }
-    }
-    if let Some(item) = crit {
-        out.extend_from_slice(br#","crit":["#);
-        serde_json::to_writer(&mut *out, item)?;
-        out.push(b']');
-    }
-    out.push(b'}');
-    Ok(())
 }
 
 fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
@@ -289,20 +202,12 @@ fn assert_jws_roundtrip(
     );
 }
 
-struct FuzzedJwsHeader {
-    alg: Cow<'static, str>,
-    kid: Option<Cow<'static, str>>,
-    typ: Option<Cow<'static, str>>,
-    jku: Option<Cow<'static, str>>,
-    x5u: Option<Cow<'static, str>>,
-    crit: Option<String>,
-}
-
 fn build_fuzzed_jws_header_and_policy<'a>(
     u: &mut Unstructured<'_>,
     policy: &tokens::JwtValidationPolicy<'a>,
+    scratch: &mut TokenFuzzScratch,
 ) -> Option<(
-    FuzzedJwsHeader,
+    FuzzedJwsHeaderPresence,
     tokens::JwtValidationPolicy<'a>,
     Option<&'static str>,
     bool,
@@ -350,40 +255,101 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         return None;
     };
 
-    let header = FuzzedJwsHeader {
-        alg: match alg_sel % 4 {
-            0 | 1 => Cow::Borrowed("HS256"),
-            2 => Cow::Borrowed("none"),
-            _ => Cow::Owned(take_str(u, 16)),
-        },
-        kid: match kid_sel % 5 {
-            0 => None,
-            1 | 2 => Some(Cow::Borrowed(PINNED_KID)),
-            3 => Some(Cow::Borrowed("../../etc/passwd")),
-            _ => Some(Cow::Owned(take_str(u, 32))),
-        },
-        typ: match typ_sel % 4 {
-            0 => None,
-            1 => Some(Cow::Borrowed("at+jwt")),
-            2 => Some(Cow::Borrowed("JWT")),
-            _ => Some(Cow::Owned(take_str(u, 24))),
-        },
-        jku: match jku_sel % 8 {
-            0..=2 => None,
-            3 => Some(Cow::Borrowed("https://auth.example.com/jwks.json")),
-            4 => Some(Cow::Borrowed("https://[2001:db8::1]:8443/jwks.json")),
-            5 => Some(Cow::Borrowed("https://169.254.169.254/latest/meta-data/")),
-            6 => Some(Cow::Borrowed("http://auth.example.com/jwks.json")),
-            _ => Some(Cow::Owned(take_str(u, 64))),
-        },
-        x5u: match x5u_sel % 7 {
-            0..=2 => None,
-            3 => Some(Cow::Borrowed("https://auth.example.com:8443/cert.pem")),
-            4 => Some(Cow::Borrowed("https://[2001:db8::1]/cert.pem")),
-            5 => Some(Cow::Borrowed("https://evil.example/cert.pem")),
-            _ => Some(Cow::Owned(take_str(u, 64))),
-        },
-        crit: (crit_sel % 4 == 3).then(|| take_str(u, 16)),
+    match alg_sel % 4 {
+        0 | 1 => set_str(&mut scratch.hdr_alg, "HS256"),
+        2 => set_str(&mut scratch.hdr_alg, "none"),
+        _ => take_bounded_str_into(u, 16, &mut scratch.hdr_alg),
+    }
+    let has_kid = match kid_sel % 5 {
+        0 => false,
+        1 | 2 => {
+            set_str(&mut scratch.hdr_kid, PINNED_KID);
+            true
+        }
+        3 => {
+            set_str(&mut scratch.hdr_kid, "../../etc/passwd");
+            true
+        }
+        _ => {
+            take_bounded_str_into(u, 32, &mut scratch.hdr_kid);
+            true
+        }
+    };
+    let has_typ = match typ_sel % 4 {
+        0 => false,
+        1 => {
+            set_str(&mut scratch.hdr_typ, "at+jwt");
+            true
+        }
+        2 => {
+            set_str(&mut scratch.hdr_typ, "JWT");
+            true
+        }
+        _ => {
+            take_bounded_str_into(u, 24, &mut scratch.hdr_typ);
+            true
+        }
+    };
+    let has_jku = match jku_sel % 8 {
+        0..=2 => false,
+        3 => {
+            set_str(&mut scratch.hdr_jku, "https://auth.example.com/jwks.json");
+            true
+        }
+        4 => {
+            set_str(&mut scratch.hdr_jku, "https://[2001:db8::1]:8443/jwks.json");
+            true
+        }
+        5 => {
+            set_str(
+                &mut scratch.hdr_jku,
+                "https://169.254.169.254/latest/meta-data/",
+            );
+            true
+        }
+        6 => {
+            set_str(&mut scratch.hdr_jku, "http://auth.example.com/jwks.json");
+            true
+        }
+        _ => {
+            take_bounded_str_into(u, 64, &mut scratch.hdr_jku);
+            true
+        }
+    };
+    let has_x5u = match x5u_sel % 7 {
+        0..=2 => false,
+        3 => {
+            set_str(
+                &mut scratch.hdr_x5u,
+                "https://auth.example.com:8443/cert.pem",
+            );
+            true
+        }
+        4 => {
+            set_str(&mut scratch.hdr_x5u, "https://[2001:db8::1]/cert.pem");
+            true
+        }
+        5 => {
+            set_str(&mut scratch.hdr_x5u, "https://evil.example/cert.pem");
+            true
+        }
+        _ => {
+            take_bounded_str_into(u, 64, &mut scratch.hdr_x5u);
+            true
+        }
+    };
+    let has_crit = if crit_sel % 4 == 3 {
+        take_bounded_str_into(u, 16, &mut scratch.hdr_crit);
+        true
+    } else {
+        false
+    };
+    let presence = FuzzedJwsHeaderPresence {
+        has_kid,
+        has_typ,
+        has_jku,
+        has_x5u,
+        has_crit,
     };
 
     let expected_typ = [None, Some("at+jwt"), Some("JWT")][usize::from(expected_typ_sel % 3)];
@@ -420,89 +386,7 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     if use_separate_leeways {
         fuzzed_policy = fuzzed_policy.with_separate_leeways(leeway_secs, iat_leeway_secs);
     }
-    Some((header, fuzzed_policy, expected_typ, use_structured_claims))
-}
-
-fn populate_fuzzed_jws_claims(
-    u: &mut Unstructured<'_>,
-    fuzzed_policy: &tokens::JwtValidationPolicy<'_>,
-    use_structured_claims: bool,
-    claims_bytes: &mut Vec<u8>,
-) {
-    claims_bytes.clear();
-    if use_structured_claims {
-        let iss = if u.arbitrary::<bool>().unwrap_or(true) {
-            fuzzed_policy.expected_iss().to_string()
-        } else {
-            take_str(u, 32)
-        };
-        let aud = match u.arbitrary::<u8>().unwrap_or(0) % 4 {
-            0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud().to_string()),
-            1 => tokens::JwtAudience::Multiple(vec![
-                take_str(u, 16),
-                fuzzed_policy.expected_aud().to_string(),
-            ]),
-            2 => tokens::JwtAudience::Multiple(Vec::new()),
-            _ => tokens::JwtAudience::Single(take_str(u, 32)),
-        };
-        let sub = take_str(u, 32);
-        let iat = u
-            .arbitrary::<bool>()
-            .unwrap_or(true)
-            .then(|| u.arbitrary::<u64>().unwrap_or(0));
-        let exp = u.arbitrary::<u64>().unwrap_or(0);
-        let nbf = u
-            .arbitrary::<bool>()
-            .unwrap_or(false)
-            .then(|| u.arbitrary::<u64>().unwrap_or(0));
-        let jti = u
-            .arbitrary::<bool>()
-            .unwrap_or(false)
-            .then(|| take_str(u, 32));
-        let claims = tokens::JwtClaims {
-            sub,
-            iss,
-            aud,
-            iat,
-            exp,
-            nbf,
-            jti,
-        };
-        let _ = serde_json::to_writer(claims_bytes, &claims);
-    } else {
-        claims_bytes.extend_from_slice(take_bounded_bytes(u, 512).unwrap_or(&[]));
-    }
-}
-
-fn sign_fuzzed_jws_into_scratch(
-    jws_key: &tokens::Hs256Key,
-    header: &FuzzedJwsHeader,
-    scratch: &mut TokenFuzzScratch,
-) -> Option<()> {
-    write_jws_header_json(
-        &mut scratch.header_json,
-        header.alg.as_ref(),
-        header.kid.as_deref(),
-        header.typ.as_deref(),
-        header.jku.as_deref(),
-        header.x5u.as_deref(),
-        header.crit.as_deref(),
-    )
-    .ok()?;
-
-    let header_b64 = encode_base64url_into_buf(&scratch.header_json, &mut scratch.header_b64);
-    let claims_b64 = encode_base64url_into_buf(&scratch.claims_bytes, &mut scratch.claims_b64);
-    scratch.signing_input.clear();
-    scratch.signing_input.push_str(header_b64);
-    scratch.signing_input.push('.');
-    scratch.signing_input.push_str(claims_b64);
-    let mac = tokens::compute_hs256_mac(jws_key, scratch.signing_input.as_bytes());
-    let sig_b64 = encode_base64url_into_buf(mac.as_slice(), &mut scratch.sig_b64);
-    scratch.signed_token.clear();
-    scratch.signed_token.push_str(&scratch.signing_input);
-    scratch.signed_token.push('.');
-    scratch.signed_token.push_str(sig_b64);
-    Some(())
+    Some((presence, fuzzed_policy, expected_typ, use_structured_claims))
 }
 
 fn fuzz_structured_jws(
@@ -515,15 +399,10 @@ fn fuzz_structured_jws(
     // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
     // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs: None و with_separate_leeways).
     let mut u = Unstructured::new(data);
-    let (header, fuzzed_policy, expected_typ, use_structured_claims) =
-        build_fuzzed_jws_header_and_policy(&mut u, policy)?;
-    populate_fuzzed_jws_claims(
-        &mut u,
-        &fuzzed_policy,
-        use_structured_claims,
-        &mut scratch.claims_bytes,
-    );
-    sign_fuzzed_jws_into_scratch(jws_key, &header, scratch)?;
+    let (presence, fuzzed_policy, expected_typ, use_structured_claims) =
+        build_fuzzed_jws_header_and_policy(&mut u, policy, scratch)?;
+    populate_fuzzed_jws_claims(&mut u, &fuzzed_policy, use_structured_claims, scratch);
+    sign_fuzzed_jws_into_scratch(jws_key, presence, scratch)?;
 
     let outcome = tokens::verify_jws_hs256_with_typ(
         &scratch.signed_token,
@@ -535,9 +414,9 @@ fn fuzz_structured_jws(
         assert!(fuzzed_policy.exp_nbf_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
         assert!(fuzzed_policy.iat_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
         if let Some(pinned) = fuzzed_policy.pinned_kid() {
-            assert_eq!(header.kid.as_deref(), Some(pinned));
+            assert_eq!(scratch.hdr_kid(presence), Some(pinned));
         }
-        for url in [header.jku.as_deref(), header.x5u.as_deref()]
+        for url in [scratch.hdr_jku(presence), scratch.hdr_x5u(presence)]
             .into_iter()
             .flatten()
         {
@@ -932,24 +811,34 @@ fn fuzz_encoding_and_safe_header(data: &[u8], text: &str) {
     let fuzzed_kid = take_str(&mut u_hdr, 64);
 
     let typ_res = tokens::SafeJwtHeader::hs256().with_typ(fuzzed_typ.as_str());
+    let eddsa_typ_res = tokens::SafeJwtHeader::eddsa().with_typ(fuzzed_typ.as_str());
     if token_primitives::jwt::normalize_jwt_typ(&fuzzed_typ).is_some() {
         assert_eq!(typ_res.unwrap().typ(), Some(fuzzed_typ.as_str()));
+        assert_eq!(eddsa_typ_res.unwrap().typ(), Some(fuzzed_typ.as_str()));
     } else {
         assert!(matches!(
             typ_res.unwrap_err(),
             tokens::JwtError::InvalidTokenType { .. }
         ));
+        assert!(matches!(
+            eddsa_typ_res.unwrap_err(),
+            tokens::JwtError::InvalidTokenType { .. }
+        ));
     }
 
     let kid_res = tokens::SafeJwtHeader::hs256().with_kid(fuzzed_kid.as_str());
+    let eddsa_kid_res = tokens::SafeJwtHeader::eddsa().with_kid(fuzzed_kid.as_str());
     if token_primitives::validate_safe_kid(&fuzzed_kid).is_ok() {
         assert_eq!(kid_res.unwrap().kid(), Some(fuzzed_kid.as_str()));
+        assert_eq!(eddsa_kid_res.unwrap().kid(), Some(fuzzed_kid.as_str()));
     } else {
         assert_eq!(kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        assert_eq!(eddsa_kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
     }
 
-    let alg = match alg_sel % 4 {
-        0 | 1 => "HS256".to_string(),
+    let alg = match alg_sel % 5 {
+        0 => "HS256".to_string(),
+        1 => "EdDSA".to_string(),
         2 => "none".to_string(),
         _ => take_str(&mut u_hdr, 16),
     };
@@ -963,7 +852,7 @@ fn fuzz_encoding_and_safe_header(data: &[u8], text: &str) {
     };
     let no_forbidden_fields = hdr.jku.is_none() && hdr.x5u.is_none() && hdr.crit.is_none();
     if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {
-        assert_eq!(safe.alg(), "HS256");
+        assert!(matches!(safe.alg(), "HS256" | "EdDSA"));
         assert!(no_forbidden_fields);
         if let Some(k) = safe.kid() {
             assert!(token_primitives::validate_safe_kid(k).is_ok());
@@ -1077,20 +966,23 @@ fn fuzz_tokens_with_scratch(
                 assert!(hdr.crit.is_none());
             }
             if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {
-                assert_eq!(safe.alg(), "HS256");
+                assert!(matches!(safe.alg(), "HS256" | "EdDSA"));
             }
         }
     }
 
     fuzz_encoding_and_safe_header(data, text);
     fuzz_token_primitives_extended(
-        data,
-        text,
-        raw_b64,
-        first_part,
+        TokenFuzzInputs {
+            data,
+            text,
+            raw_b64,
+            first_part,
+        },
         &jws_key,
         &policy,
         &allowlist_policy,
+        &mut scratch.tampered_eddsa,
     );
     let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
     fuzz_structured_paseto(data, &paseto_key, scratch);
@@ -1099,29 +991,35 @@ fn fuzz_tokens_with_scratch(
     structured_jws_outcome
 }
 
+struct TokenFuzzInputs<'a> {
+    data: &'a [u8],
+    text: &'a str,
+    raw_b64: &'a str,
+    first_part: Option<&'a str>,
+}
+
 fn fuzz_token_primitives_extended(
-    data: &[u8],
-    text: &str,
-    raw_b64: &str,
-    first_part: Option<&str>,
+    inputs: TokenFuzzInputs<'_>,
     jws_key: &tokens::Hs256Key,
     policy: &tokens::JwtValidationPolicy<'_>,
     allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+    tampered_eddsa: &mut Vec<u8>,
 ) {
-    let bounded = &data[..data.len().min(64)];
-    let (pae_mac, pae_sha, pieces) = fuzz_token_primitives_zero_alloc(data, text, bounded, jws_key);
+    let bounded = &inputs.data[..inputs.data.len().min(64)];
+    let (pae_mac, pae_sha, pieces) =
+        fuzz_token_primitives_zero_alloc(inputs.data, inputs.text, bounded, jws_key);
     fuzz_token_primitives_jwt_and_temporal(
-        data,
-        text,
-        raw_b64,
-        first_part,
+        inputs.data,
+        inputs.text,
+        inputs.raw_b64,
+        inputs.first_part,
         jws_key,
         policy,
         allowlist_policy,
     );
-    if data.len() >= 36 {
+    if inputs.data.len() >= 36 {
         fuzz_token_primitives_roundtrips(bounded, &pieces, pae_mac, pae_sha, jws_key, policy);
-        fuzz_eddsa_jwt_roundtrips(data, policy);
+        fuzz_eddsa_jwt_roundtrips(inputs.data, policy, tampered_eddsa);
     }
 }
 
@@ -1301,7 +1199,10 @@ fn fuzz_token_primitives_jwt_and_temporal(
     }
 
     // 7) Zero-allocation EdDSA surface fuzzing on raw text (one-shot and split-step proof paths)
-    let surface_key = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key();
+    let surface_key = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
+        ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key(),
+    )
+    .expect("fixed Ed25519 test key is canonical");
     if let Ok(claims) = token_primitives::verify_jwt_eddsa(text, &surface_key, policy) {
         assert_verified_jwt_claims(&claims, policy);
     }
@@ -1316,17 +1217,28 @@ fn fuzz_token_primitives_jwt_and_temporal(
     }
 }
 
-fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'_>) {
+fn fuzz_eddsa_jwt_roundtrips(
+    data: &[u8],
+    policy: &tokens::JwtValidationPolicy<'_>,
+    tampered_buf: &mut Vec<u8>,
+) {
     let mut u = Unstructured::new(data);
     let Ok(sk_bytes) = u.arbitrary::<[u8; 32]>() else {
         return;
     };
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&sk_bytes);
-    let verifying_key = signing_key.verifying_key();
+    let Ok(verifying_key) =
+        token_primitives::CanonicalEd25519Key::try_from_verifying_key(signing_key.verifying_key())
+    else {
+        return;
+    };
     let mut wrong_sk_bytes = sk_bytes;
     wrong_sk_bytes[0] ^= 0x01;
-    let wrong_verifying_key =
-        ed25519_dalek::SigningKey::from_bytes(&wrong_sk_bytes).verifying_key();
+    let Ok(wrong_verifying_key) = token_primitives::CanonicalEd25519Key::try_from_verifying_key(
+        ed25519_dalek::SigningKey::from_bytes(&wrong_sk_bytes).verifying_key(),
+    ) else {
+        return;
+    };
 
     let sub = take_str(&mut u, 32);
     let fuzzed_kid = take_str(&mut u, 24);
@@ -1394,12 +1306,17 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
         &eddsa_policy,
         parts,
     );
-    let mut tampered = tok.as_str().as_bytes().to_vec();
+    tampered_buf.clear();
+    tampered_buf.extend_from_slice(tok.as_str().as_bytes());
     let sig_start = tok.as_str().rfind('.').map_or(0, |i| i + 1);
-    if sig_start < tampered.len() {
-        let pos = sig_start + (flip_idx % (tampered.len() - sig_start));
-        tampered[pos] = if tampered[pos] == b'A' { b'B' } else { b'A' };
-        if let Ok(tampered_str) = std::str::from_utf8(&tampered) {
+    if sig_start < tampered_buf.len() {
+        let pos = sig_start + (flip_idx % (tampered_buf.len() - sig_start));
+        tampered_buf[pos] = if tampered_buf[pos] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
+        if let Ok(tampered_str) = std::str::from_utf8(tampered_buf) {
             assert!(
                 token_primitives::verify_jwt_eddsa(tampered_str, &verifying_key, &eddsa_policy)
                     .is_err()
@@ -1407,7 +1324,7 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
         }
     }
 
-    // 3) sign_jwt_eddsa_with_kid roundtrip + pinned_kid enforcement + fuzzed kid validation
+    // 3) sign_jwt_eddsa_with_kid + sign_jwt_eddsa_with_header(SafeJwtHeader::eddsa()) + cross-alg rejection
     let kid_tok = token_primitives::sign_jwt_eddsa_with_kid(&signing_key, PINNED_KID, &rt_claims)
         .expect("sign_jwt_eddsa_with_kid must succeed for safe kid");
     let pinned_policy = eddsa_policy.with_pinned_kid(PINNED_KID);
@@ -1416,6 +1333,31 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
             .expect("verify_jwt_eddsa must accept pinned kid"),
         rt_claims
     );
+    let safe_eddsa_hdr = tokens::SafeJwtHeader::eddsa()
+        .with_kid(PINNED_KID)
+        .expect("pinned kid is valid")
+        .with_typ("at+jwt")
+        .expect("at+jwt is valid typ");
+    let hdr_tok =
+        token_primitives::sign_jwt_eddsa_with_header(&signing_key, &safe_eddsa_hdr, &rt_claims)
+            .expect("sign_jwt_eddsa_with_header must succeed for SafeJwtHeader::eddsa()");
+    assert_eq!(
+        token_primitives::verify_jwt_eddsa(
+            hdr_tok.as_str(),
+            &verifying_key,
+            &pinned_policy.with_expected_typ(Some("at+jwt")),
+        )
+        .expect("verify_jwt_eddsa must accept SafeJwtHeader::eddsa() token"),
+        rt_claims
+    );
+    assert!(matches!(
+        token_primitives::sign_jwt_eddsa_with_header(
+            &signing_key,
+            &tokens::SafeJwtHeader::hs256(),
+            &rt_claims,
+        ),
+        Err(token_primitives::JwtError::DisallowedAlgorithm(_))
+    ));
     assert_eq!(
         token_primitives::verify_jwt_eddsa(tok.as_str(), &verifying_key, &pinned_policy),
         Err(token_primitives::JwtError::MissingKeyId)
@@ -1436,7 +1378,7 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
 
 fn fuzz_eddsa_split_step_cross_policy(
     signing_key: &ed25519_dalek::SigningKey,
-    verifying_key: &ed25519_dalek::VerifyingKey,
+    verifying_key: &token_primitives::CanonicalEd25519Key,
     rt_claims: &tokens::JwtClaims,
     eddsa_policy: &tokens::JwtValidationPolicy<'_>,
     parts: token_primitives::SplitJwtParts<'_>,

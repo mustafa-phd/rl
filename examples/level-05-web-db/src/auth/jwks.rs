@@ -374,7 +374,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
                 parts,
                 validated_header,
-                entry.verifying_key.verifying_key(),
+                &entry.verifying_key,
                 policy,
             )?,
         };

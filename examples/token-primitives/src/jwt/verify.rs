@@ -261,6 +261,11 @@ pub fn sign_jwt_hs256_with_header(
     header: &SafeJwtHeader,
     claims: &JwtClaims,
 ) -> Result<SecretString, JwtError> {
+    if header.alg() != "HS256" {
+        return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+            header.alg(),
+        )));
+    }
     sign_jwt_hs256_serializable_header(key, header, claims)
 }
 
