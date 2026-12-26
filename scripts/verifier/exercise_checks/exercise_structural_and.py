@@ -90,19 +90,30 @@ def verify_exercise_newtype_privacy(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Audit `exercises/ex-*/src/**/*.rs` via `ex-guard-audit` (`newtype_privacy`) so no
-    public single-field tuple Newtype exposes its inner field."""
+    """Audit `exercises/ex-*/src/**/*.rs` and `examples/*/src/**/*.rs` via `ex-guard-audit`
+    (`newtype_privacy`) so no public single-field tuple Newtype exposes its inner field."""
+    crate_src_dirs: List[pathlib.Path] = []
     exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
-        return
-    for crate_dir in sorted(exercises_dir.iterdir()):
-        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
-            continue
-        if crate_dir.name.startswith("ex-guard-"):
-            continue
-        src_dir = crate_dir / "src"
-        if not src_dir.is_dir():
-            continue
+    if exercises_dir.is_dir():
+        for crate_dir in sorted(exercises_dir.iterdir()):
+            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                continue
+            if crate_dir.name.startswith("ex-guard-"):
+                continue
+            src_dir = crate_dir / "src"
+            if src_dir.is_dir():
+                crate_src_dirs.append(src_dir)
+
+    examples_dir = repo_root / "examples"
+    if examples_dir.is_dir():
+        for crate_dir in sorted(examples_dir.iterdir()):
+            if not crate_dir.is_dir():
+                continue
+            src_dir = crate_dir / "src"
+            if src_dir.is_dir():
+                crate_src_dirs.append(src_dir)
+
+    for src_dir in crate_src_dirs:
         for rs_path in snapshot_iter_rs_files(src_dir):
             if not rs_path.is_file():
                 continue

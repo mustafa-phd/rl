@@ -99,15 +99,110 @@ impl NonZeroDuration {
     }
 }
 
+/// السقف الأعلى المسموح به لعدد سجلات WAL قبل الضغط التلقائي.
+pub const MAX_COMPACTION_WAL_ENTRIES: usize = 1_000_000;
+
+/// السقف الأعلى المسموح به لحجم ملف WAL بالبايت قبل الضغط التلقائي (128 ميجابايت).
+pub const MAX_COMPACTION_WAL_BYTES: u64 = 128 * 1024 * 1024;
+
+/// السقف الأعلى المسموح به لعدد السجلات النهائية المحتفظ بها بعد الضغط.
+pub const MAX_RETAINED_TERMINAL_JOBS_LIMIT: usize = 1_000_000;
+
+/// أخطاء التحقق عند بناء [`CompactionPolicy`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CompactionPolicyError {
+    #[error("max_wal_entries must be greater than zero")]
+    ZeroMaxWalEntries,
+    #[error("max_wal_bytes must be greater than zero")]
+    ZeroMaxWalBytes,
+    #[error("max_wal_entries ({value}) exceeds maximum allowed ({max})")]
+    MaxWalEntriesTooLarge { value: usize, max: usize },
+    #[error("max_wal_bytes ({value}) exceeds maximum allowed ({max})")]
+    MaxWalBytesTooLarge { value: u64, max: u64 },
+    #[error("max_retained_terminal_jobs ({value}) exceeds maximum allowed ({max})")]
+    MaxRetainedTerminalJobsTooLarge { value: usize, max: usize },
+}
+
 /// سياسة ضغط نقاط التحقّق (`Checkpoint Compaction`) والاحتفاظ المحدود بالسجلات النهائية.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`CompactionPolicy::new`] لمنع الحدود الصفرية أو
+/// غير المحدودة (`usize::MAX` / `u64::MAX`) التي تعطّل الضغط أو تستنزف الذاكرة:
+///
+/// ```compile_fail,E0451
+/// use level_04_tokio::durable_queue::CompactionPolicy;
+///
+/// // ❌ خطأ ترجمة E0451: حقول CompactionPolicy خاصة ولا يمكن بناؤها مباشرة دون المرور عبر new
+/// let _forged = CompactionPolicy {
+///     max_wal_entries: 0,
+///     max_wal_bytes: 0,
+///     max_retained_terminal_jobs: usize::MAX,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompactionPolicy {
     /// عدد سجلات WAL قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
-    pub max_wal_entries: usize,
+    max_wal_entries: usize,
     /// حجم ملف WAL بالبايت قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
-    pub max_wal_bytes: u64,
+    max_wal_bytes: u64,
     /// الحد الأقصى لعدد السجلات النهائية (`Completed` و `DeadLetter`) المحتفظ بها بعد الضغط.
-    pub max_retained_terminal_jobs: usize,
+    max_retained_terminal_jobs: usize,
+}
+
+impl CompactionPolicy {
+    /// ينشئ سياسة ضغط نقاط تحقّق صالحة مع التحقق من عدم كون عتبات WAL صفرية
+    /// وعدم تجاوز السقوف العليا ([`MAX_COMPACTION_WAL_ENTRIES`]، [`MAX_COMPACTION_WAL_BYTES`]،
+    /// [`MAX_RETAINED_TERMINAL_JOBS_LIMIT`]).
+    pub const fn new(
+        max_wal_entries: usize,
+        max_wal_bytes: u64,
+        max_retained_terminal_jobs: usize,
+    ) -> Result<Self, CompactionPolicyError> {
+        if max_wal_entries == 0 {
+            return Err(CompactionPolicyError::ZeroMaxWalEntries);
+        }
+        if max_wal_entries > MAX_COMPACTION_WAL_ENTRIES {
+            return Err(CompactionPolicyError::MaxWalEntriesTooLarge {
+                value: max_wal_entries,
+                max: MAX_COMPACTION_WAL_ENTRIES,
+            });
+        }
+        if max_wal_bytes == 0 {
+            return Err(CompactionPolicyError::ZeroMaxWalBytes);
+        }
+        if max_wal_bytes > MAX_COMPACTION_WAL_BYTES {
+            return Err(CompactionPolicyError::MaxWalBytesTooLarge {
+                value: max_wal_bytes,
+                max: MAX_COMPACTION_WAL_BYTES,
+            });
+        }
+        if max_retained_terminal_jobs > MAX_RETAINED_TERMINAL_JOBS_LIMIT {
+            return Err(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge {
+                value: max_retained_terminal_jobs,
+                max: MAX_RETAINED_TERMINAL_JOBS_LIMIT,
+            });
+        }
+        Ok(Self {
+            max_wal_entries,
+            max_wal_bytes,
+            max_retained_terminal_jobs,
+        })
+    }
+
+    /// يعيد عدد سجلات WAL قبل تشغيل الضغط التلقائي.
+    pub const fn max_wal_entries(&self) -> usize {
+        self.max_wal_entries
+    }
+
+    /// يعيد حجم ملف WAL بالبايت قبل تشغيل الضغط التلقائي.
+    pub const fn max_wal_bytes(&self) -> u64 {
+        self.max_wal_bytes
+    }
+
+    /// يعيد الحد الأقصى لعدد السجلات النهائية المحتفظ بها بعد الضغط.
+    pub const fn max_retained_terminal_jobs(&self) -> usize {
+        self.max_retained_terminal_jobs
+    }
 }
 
 impl Default for CompactionPolicy {

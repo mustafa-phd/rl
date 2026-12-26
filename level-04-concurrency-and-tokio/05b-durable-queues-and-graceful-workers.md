@@ -137,6 +137,35 @@ assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
 2. تستخرج رقم التسلسل `seq` ولا تعيد تطبيق إلا الإطارات الأحدث من آخر نقطة تحقّق `ckpt_seq`.
 3. فور مصادفة ذيل ناقص (`[99, 0]`) تتوقف الحلقة وتعيد آخر إزاحة سليمة `off` لبتر الملف عندها (وفي الإنتاج يُضاف فحص `CRC32` على كل إطار).
 
+### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
+
+**المشكلة في جملة:** ترك حقول `CompactionPolicy` عامة (`pub`) يسمح للمستدعي بتمرير عتبات صفرية أو `usize::MAX` عبر قالب الهيكل المباشر، فيعطّل الضغط أو يترك السجلات النهائية تنمو بلا سقف.
+
+**تشبيه حسي واضح:** تغليف السياسة يشبه **صمام أمان مختومًا في المصنع** لا يقبل سوى قراءات ضمن النطاق الآمن ويمنع تعديلها يدويًا من الخارج؛ ويتوقف التشبيه عند وقت التشغيل لأن الباني يضبط السقوف عند التركيب فقط، بينما يراقب المخزن استهلاك القرص الفعلي عند كل كتابة.
+
+```rust
+mod policy {
+    pub struct CompactionPolicy { max_entries: usize, max_bytes: u64 }
+    impl CompactionPolicy {
+        pub const fn new(max_entries: usize, max_bytes: u64) -> Result<Self, &'static str> {
+            match (max_entries, max_bytes) {
+                (0, _) | (_, 0) => Err("wal threshold must be > 0"),
+                (e, b) if e > 1_000_000 || b > 128 << 20 => Err("limit too large"),
+                _ => Ok(Self { max_entries, max_bytes }),
+            }
+        }
+        pub const fn bounds(&self) -> (usize, u64) { (self.max_entries, self.max_bytes) }
+    }
+}
+assert!(policy::CompactionPolicy::new(0, 1024).is_err());
+assert_eq!(policy::CompactionPolicy::new(256, 262_144).unwrap().bounds(), (256, 262_144));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تُبقي وحدة `mod policy` جميع حقول `CompactionPolicy` خاصة، فيمنع المترجم بناءها بقالب هيكل مباشر (`E0451`) ويجبر المستدعي على المرور عبر `new`.
+2. يرفض الباني `CompactionPolicy::new` القيم الصفرية لـ `WAL` والحدود الفلكية مثل `usize::MAX` بخطأ واضح دون أي `panic!`، ويعيد دوال وصول للقراءة فقط.
+3. راجع التنفيذ الإنتاجي الكامل مع نوع الخطأ المهيكل `CompactionPolicyError` في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
+
 ---
 
 ## 5. حزمة مساحة العمل المشتركة: بدائية مجموع التدقيق (`checksum-primitives`)

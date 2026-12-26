@@ -1577,11 +1577,11 @@ async fn disk_backed_worker_pool_keeps_single_tokio_worker_responsive() {
     );
 }
 
-const NO_COMPACTION_POLICY: CompactionPolicy = CompactionPolicy {
-    max_wal_entries: 1_000,
-    max_wal_bytes: 10 * 1024 * 1024,
-    max_retained_terminal_jobs: 100,
-};
+const NO_COMPACTION_POLICY: CompactionPolicy =
+    match CompactionPolicy::new(1_000, 10 * 1024 * 1024, 100) {
+        Ok(p) => p,
+        Err(_) => panic!("valid constant compaction policy"),
+    };
 
 #[tokio::test]
 async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
@@ -1776,15 +1776,49 @@ async fn torn_wal_tail_is_deterministically_truncated_on_recovery() {
 
 #[tokio::test]
 async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_preserves_invariants() {
+    use level_04_tokio::durable_queue::{
+        CompactionPolicyError, MAX_COMPACTION_WAL_BYTES, MAX_COMPACTION_WAL_ENTRIES,
+        MAX_RETAINED_TERMINAL_JOBS_LIMIT,
+    };
+
+    assert_eq!(
+        CompactionPolicy::new(0, 1024, 16),
+        Err(CompactionPolicyError::ZeroMaxWalEntries)
+    );
+    assert_eq!(
+        CompactionPolicy::new(16, 0, 16),
+        Err(CompactionPolicyError::ZeroMaxWalBytes)
+    );
+    assert_eq!(
+        CompactionPolicy::new(usize::MAX, 1024, 16),
+        Err(CompactionPolicyError::MaxWalEntriesTooLarge {
+            value: usize::MAX,
+            max: MAX_COMPACTION_WAL_ENTRIES,
+        })
+    );
+    assert_eq!(
+        CompactionPolicy::new(16, u64::MAX, 16),
+        Err(CompactionPolicyError::MaxWalBytesTooLarge {
+            value: u64::MAX,
+            max: MAX_COMPACTION_WAL_BYTES,
+        })
+    );
+    assert_eq!(
+        CompactionPolicy::new(16, 1024, usize::MAX),
+        Err(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge {
+            value: usize::MAX,
+            max: MAX_RETAINED_TERMINAL_JOBS_LIMIT,
+        })
+    );
+
     let dir = TempDirGuard::new("wal_compaction");
     let db_path = dir.join("jobs.snapshot");
     let wal_path = wal_path_for(&db_path);
     let now = Instant::now();
-    let policy = CompactionPolicy {
-        max_wal_entries: 6,
-        max_wal_bytes: 64 * 1024,
-        max_retained_terminal_jobs: 2,
-    };
+    let policy = CompactionPolicy::new(6, 64 * 1024, 2).unwrap();
+    assert_eq!(policy.max_wal_entries(), 6);
+    assert_eq!(policy.max_wal_bytes(), 64 * 1024);
+    assert_eq!(policy.max_retained_terminal_jobs(), 2);
 
     let (j1, j2, j3, j4, j5_dlq, j6_leased, j7_queued, j6_token) = {
         let store = DurableJobStore::open_with_policy(&db_path, policy)

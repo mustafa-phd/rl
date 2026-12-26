@@ -527,11 +527,7 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
     let db_path = dir.join("jobs.snapshot");
     let wal_path = wal_path_for(&db_path);
     let now = Instant::now();
-    let policy = CompactionPolicy {
-        max_wal_entries: 100,
-        max_wal_bytes: 1024 * 1024,
-        max_retained_terminal_jobs: 1,
-    };
+    let policy = CompactionPolicy::new(100, 1024 * 1024, 1).unwrap();
 
     let store = DurableJobStore::open_with_policy(&db_path, policy)
         .await

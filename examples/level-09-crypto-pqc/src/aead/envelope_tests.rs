@@ -72,7 +72,7 @@ impl KekProvider for MockKms {
 #[test]
 fn envelope_seal_and_open_roundtrip_succeeds() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(1, 7);
+    let kek = KekHandle::new(1, 7).unwrap();
     let record_id = b"tenant-9/invoice-42";
     let plaintext = b"envelope-protected billing secret";
 
@@ -98,8 +98,8 @@ fn envelope_seal_and_open_roundtrip_succeeds() {
 #[test]
 fn envelope_open_rejects_key_version_mismatch_without_calling_kms() {
     let kms = MockKms::new();
-    let kek_v1 = KekHandle::new(1, 1);
-    let kek_v2 = KekHandle::new(1, 2);
+    let kek_v1 = KekHandle::new(1, 1).unwrap();
+    let kek_v2 = KekHandle::new(1, 2).unwrap();
 
     let env = seal_record(&kms, &kek_v1, b"rec-1", b"payload").unwrap();
     let err = open_record(&kms, &kek_v2, b"rec-1", &env, 64).unwrap_err();
@@ -116,7 +116,7 @@ fn envelope_open_rejects_key_version_mismatch_without_calling_kms() {
 #[test]
 fn envelope_open_rejects_ciphertext_over_max_plaintext_without_calling_kms() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(2, 3);
+    let kek = KekHandle::new(2, 3).unwrap();
     let plaintext = [0xABu8; 32];
 
     let env = seal_record(&kms, &kek, b"rec-size", &plaintext).unwrap();
@@ -141,7 +141,7 @@ fn envelope_open_rejects_ciphertext_over_max_plaintext_without_calling_kms() {
 #[test]
 fn envelope_open_rejects_truncated_ciphertext_and_invalid_wrapped_dek_without_calling_kms() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(2, 4);
+    let kek = KekHandle::new(2, 4).unwrap();
     let check = |mutate: &dyn Fn(&mut SealedEnvelope), expected: EnvelopeError| {
         let mut env = seal_record(&kms, &kek, b"rec-bounds", b"hello").unwrap();
         mutate(&mut env);
@@ -182,7 +182,7 @@ fn envelope_open_rejects_truncated_ciphertext_and_invalid_wrapped_dek_without_ca
 #[test]
 fn envelope_open_rejects_tampered_aad_ciphertext_nonce_and_wrapped_dek() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(3, 5);
+    let kek = KekHandle::new(3, 5).unwrap();
     let record_id = b"acct-100";
     let plaintext = b"wire-transfer-order";
 
@@ -212,8 +212,8 @@ fn envelope_open_rejects_tampered_aad_ciphertext_nonce_and_wrapped_dek() {
 #[test]
 fn envelope_open_rejects_cross_slot_swap_without_calling_kms() {
     let kms = MockKms::new();
-    let kek_slot_1 = KekHandle::new(1, 7);
-    let kek_slot_2 = KekHandle::new(2, 7);
+    let kek_slot_1 = KekHandle::new(1, 7).unwrap();
+    let kek_slot_2 = KekHandle::new(2, 7).unwrap();
 
     let env = seal_record(&kms, &kek_slot_1, b"rec-slot", b"tenant-secret").unwrap();
     let err = open_record(&kms, &kek_slot_2, b"rec-slot", &env, 64).unwrap_err();
@@ -258,9 +258,9 @@ fn envelope_aad_authenticates_slot_id_key_version_and_wrapped_dek_even_with_perm
     }
 
     let kms = PermissiveKms;
-    let kek_slot_1 = KekHandle::new(1, 5);
-    let kek_slot_2 = KekHandle::new(2, 5);
-    let kek_ver_6 = KekHandle::new(1, 6);
+    let kek_slot_1 = KekHandle::new(1, 5).unwrap();
+    let kek_slot_2 = KekHandle::new(2, 5).unwrap();
+    let kek_ver_6 = KekHandle::new(1, 6).unwrap();
     let record_id = b"tenant-a/doc-1";
 
     // 1-3) تزوير slot_id أو key_version أو إلحاق بايتات بـ wrapped_dek يفشل في مصادقة AAD
@@ -283,7 +283,7 @@ fn envelope_aad_authenticates_slot_id_key_version_and_wrapped_dek_even_with_perm
 #[test]
 fn envelope_aad_stack_boundary_and_oversized_record_id_fallback_match_wire_format() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(4, 9);
+    let kek = KekHandle::new(4, 9).unwrap();
     let plaintext = b"oversized-aad-fallback-payload";
 
     // 75 ثابتة (domain 19 + slot 4 + ver 4 + key_commitment 32 + rec_len 8 + wrapped_len 8) + wrapped_dek 32 = 107
@@ -333,7 +333,7 @@ fn envelope_aad_stack_boundary_and_oversized_record_id_fallback_match_wire_forma
 #[test]
 fn envelope_open_rejects_tampered_key_commitment() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(5, 2);
+    let kek = KekHandle::new(5, 2).unwrap();
     let record_id = b"tenant-cmt4/rec-1";
     let plaintext = b"cmt4-commitment-tamper-payload";
 
@@ -385,7 +385,7 @@ fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
     let kms = SwappingKms {
         override_dek: std::sync::Mutex::new(None),
     };
-    let kek = KekHandle::new(6, 1);
+    let kek = KekHandle::new(6, 1).unwrap();
     let record_id = b"tenant-multi-key/doc-7";
     let plaintext = b"must-commit-to-single-dek";
 
@@ -495,7 +495,7 @@ fn envelope_cmt4_rejects_gf128_ghash_record_id_collision_that_raw_aes_gcm_accept
     use aes_gcm::aes::{Aes256, cipher::BlockCipherEncrypt};
 
     let kms = MockKms::new();
-    let kek = KekHandle::new(9, 4);
+    let kek = KekHandle::new(9, 4).unwrap();
     let plaintext = b"cmt4-blocks-linear-ghash-aad-collision";
 
     // يبدأ حقل `record_id` في `with_envelope_aad` عند الإزاحة 67 بايت:
@@ -641,7 +641,7 @@ fn envelope_propagates_structured_kms_errors_for_matching() {
         }
     }
 
-    let kek = KekHandle::new(8, 2);
+    let kek = KekHandle::new(8, 2).unwrap();
     let seal_err = seal_record(&FailingKms, &kek, b"rec-kms", b"secret").unwrap_err();
     assert_eq!(
         seal_err,
@@ -671,7 +671,7 @@ fn envelope_propagates_structured_kms_errors_for_matching() {
 #[test]
 fn envelope_record_id_boundary_and_oversize_rejected_without_calling_kms() {
     let kms = MockKms::new();
-    let kek = KekHandle::new(9, 1);
+    let kek = KekHandle::new(9, 1).unwrap();
     let plaintext = b"bounded-record-id-payload";
 
     // الحد الأعلى المسموح تمامًا (DEFAULT_MAX_RECORD_ID_LEN) ينجح ذهابًا وإيابًا

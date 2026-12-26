@@ -5,7 +5,6 @@ pub use authority_primitives::CorsCredentialsMode;
 use authority_primitives::{AuthorityError, CorsAllowOrigin, HttpOrigin, ValidatedAuthority};
 use thiserror::Error;
 use token_primitives::InlineLabel;
-use token_primitives::{base64_decode_into, base64_encode};
 
 /// علم إطار البيانات غير المضغوطة في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
@@ -13,25 +12,99 @@ pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
 /// علم إطار التذييلات (`Trailers`) غير المضغوطة في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_TRAILER_FLAG: u8 = 0x80;
 
+/// السقف الأعلى المسموح به لطول حمولة إطار `gRPC-Web` واحد (64 ميجابايت).
+pub const MAX_ALLOWED_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// السقف الأعلى المسموح به لعدد الإطارات في تدفق `gRPC-Web` واحد.
+pub const MAX_ALLOWED_FRAMES: usize = 100_000;
+
+/// السقف الأعلى المسموح به لإجمالي البايتات السلكية المفكّكة في تدفق `gRPC-Web` واحد (256 ميجابايت).
+pub const MAX_ALLOWED_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
 /// حدود فك ترميز إطارات `gRPC-Web` لمنع استنزاف الذاكرة أو المعالج عبر إغراق الإطارات الصغيرة.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`GrpcWebDecodeLimits::new`] لمنع تمرير حدود صفرية
+/// أو قيم غير محدودة مثل `usize::MAX` عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use level_05_web_db::grpc_web::GrpcWebDecodeLimits;
+///
+/// // ❌ خطأ ترجمة E0451: حقول GrpcWebDecodeLimits خاصة ولا يمكن بناؤها مباشرة دون المرور عبر new
+/// let _forged = GrpcWebDecodeLimits {
+///     max_frame_bytes: usize::MAX,
+///     max_frames: usize::MAX,
+///     max_total_bytes: usize::MAX,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrpcWebDecodeLimits {
     /// الحد الأقصى لطول حمولة إطار واحد بالبايت.
-    pub max_frame_bytes: usize,
+    max_frame_bytes: usize,
     /// الحد الأقصى لعدد الإطارات في تدفق واحد.
-    pub max_frames: usize,
+    max_frames: usize,
     /// الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
-    pub max_total_bytes: usize,
+    max_total_bytes: usize,
 }
 
 impl GrpcWebDecodeLimits {
-    /// يُنشئ حدودًا صريحة لفك ترميز إطارات `gRPC-Web`.
-    pub const fn new(max_frame_bytes: usize, max_frames: usize, max_total_bytes: usize) -> Self {
-        Self {
+    /// يُنشئ حدودًا صريحة ومحقَّقة لفك ترميز إطارات `gRPC-Web` مع رفض القيم الصفرية
+    /// أو التي تتجاوز السقوف الأمنية العليا ([`MAX_ALLOWED_FRAME_BYTES`]، [`MAX_ALLOWED_FRAMES`]،
+    /// [`MAX_ALLOWED_TOTAL_BYTES`]).
+    pub const fn new(
+        max_frame_bytes: usize,
+        max_frames: usize,
+        max_total_bytes: usize,
+    ) -> Result<Self, GrpcWebError> {
+        if max_frame_bytes == 0 {
+            return Err(GrpcWebError::ZeroMaxFrameBytes);
+        }
+        if max_frame_bytes > MAX_ALLOWED_FRAME_BYTES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_frame_bytes",
+                value: max_frame_bytes,
+                max: MAX_ALLOWED_FRAME_BYTES,
+            });
+        }
+        if max_frames == 0 {
+            return Err(GrpcWebError::ZeroMaxFrames);
+        }
+        if max_frames > MAX_ALLOWED_FRAMES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_frames",
+                value: max_frames,
+                max: MAX_ALLOWED_FRAMES,
+            });
+        }
+        if max_total_bytes == 0 {
+            return Err(GrpcWebError::ZeroMaxTotalBytes);
+        }
+        if max_total_bytes > MAX_ALLOWED_TOTAL_BYTES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_total_bytes",
+                value: max_total_bytes,
+                max: MAX_ALLOWED_TOTAL_BYTES,
+            });
+        }
+        Ok(Self {
             max_frame_bytes,
             max_frames,
             max_total_bytes,
-        }
+        })
+    }
+
+    /// يعيد الحد الأقصى لطول حمولة إطار واحد بالبايت.
+    pub const fn max_frame_bytes(&self) -> usize {
+        self.max_frame_bytes
+    }
+
+    /// يعيد الحد الأقصى لعدد الإطارات في تدفق واحد.
+    pub const fn max_frames(&self) -> usize {
+        self.max_frames
+    }
+
+    /// يعيد الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
+    pub const fn max_total_bytes(&self) -> usize {
+        self.max_total_bytes
     }
 }
 
@@ -92,6 +165,18 @@ pub enum GrpcWebError {
     WildcardAllowHeaderWithCredentials,
     #[error("output buffer reservation failed due to memory exhaustion")]
     AllocationFailed,
+    #[error("gRPC-Web max_frame_bytes must be greater than zero")]
+    ZeroMaxFrameBytes,
+    #[error("gRPC-Web max_frames must be greater than zero")]
+    ZeroMaxFrames,
+    #[error("gRPC-Web max_total_bytes must be greater than zero")]
+    ZeroMaxTotalBytes,
+    #[error("gRPC-Web decode limit '{field}' ({value}) exceeds maximum allowed ({max})")]
+    DecodeLimitTooLarge {
+        field: &'static str,
+        value: usize,
+        max: usize,
+    },
 }
 
 /// نوع المحتوى السلكي المدعوم في `gRPC-Web`.
@@ -449,151 +534,11 @@ pub fn decode_grpc_web_frames(
     Ok(frames)
 }
 
-/// يرمّز الإطارات لوضع `application/grpc-web-text` عبر Base64 القياسي المبطَّن (RFC 4648).
-pub fn encode_grpc_web_text_demo(frames: &[GrpcWebFrame]) -> Result<String, GrpcWebError> {
-    let raw = encode_grpc_web_frames(frames)?;
-    Ok(base64_encode(&raw))
-}
-
-/// يحسب الطول الدقيق بالبايتات الناتج عن فك كتلة Base64 قياسية مبطَّنة في زمن `O(1)`
-/// دون أي تخصيص، مع رفض أنماط الحشو غير الصالحة مثل `====` أو `AA=A`.
-fn exact_base64_decoded_len(block: &[u8]) -> Result<usize, GrpcWebError> {
-    if !block.len().is_multiple_of(4) {
-        return Err(GrpcWebError::InvalidBase64);
-    }
-    if block.is_empty() {
-        return Ok(0);
-    }
-
-    let last = &block[block.len() - 4..];
-    let padding = match (
-        last[0] == b'=',
-        last[1] == b'=',
-        last[2] == b'=',
-        last[3] == b'=',
-    ) {
-        (false, false, false, false) => 0,
-        (false, false, false, true) => 1,
-        (false, false, true, true) => 2,
-        _ => return Err(GrpcWebError::InvalidBase64),
-    };
-
-    Ok((block.len() / 4) * 3 - padding)
-}
-
-/// يحسب الطول الكلي المفكّك لجميع كتل Base64 المبطَّنة المتلاصقة ويتحقق من حد `max_total_bytes`
-/// قبل أي تخصيص أو تغيير حجم للمخزن.
-fn exact_grpc_web_text_decoded_len(
-    bytes: &[u8],
-    max_total_bytes: usize,
-) -> Result<usize, GrpcWebError> {
-    let mut total_decoded = 0usize;
-    let mut block_start = 0usize;
-
-    for i in (0..bytes.len()).step_by(4) {
-        if bytes[i..i + 4].contains(&b'=') {
-            let decoded_len = exact_base64_decoded_len(&bytes[block_start..i + 4])?;
-            total_decoded = total_decoded.saturating_add(decoded_len);
-            if total_decoded > max_total_bytes {
-                return Err(GrpcWebError::TotalBytesExceeded {
-                    total: total_decoded,
-                    max: max_total_bytes,
-                });
-            }
-            block_start = i + 4;
-        }
-    }
-
-    if block_start < bytes.len() {
-        let decoded_len = exact_base64_decoded_len(&bytes[block_start..])?;
-        total_decoded = total_decoded.saturating_add(decoded_len);
-        if total_decoded > max_total_bytes {
-            return Err(GrpcWebError::TotalBytesExceeded {
-                total: total_decoded,
-                max: max_total_bytes,
-            });
-        }
-    }
-
-    Ok(total_decoded)
-}
-
-/// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
-/// مباشرةً داخل مخزن المستدعي `buf` بعد حساب الطول الكلي مسبقًا (دون إعادة تخصيص لكل كتلة)،
-/// ويعيد مكرّر [`GrpcWebFrameIter`] صفري النسخ فوق إطارات [`GrpcWebFrameRef`] المستعارة من `buf`.
-pub fn decode_grpc_web_text_into<'a>(
-    encoded: &str,
-    limits: GrpcWebDecodeLimits,
-    buf: &'a mut Vec<u8>,
-) -> Result<GrpcWebFrameIter<'a>, GrpcWebError> {
-    buf.clear();
-    if !encoded.is_ascii() || !encoded.len().is_multiple_of(4) {
-        return Err(GrpcWebError::InvalidBase64);
-    }
-
-    // كل مجموعة 4 محارف Base64 مبطَّنة تفك إلى بايت واحد على الأقل؛ رفض سريع O(1) للمدخلات العملاقة.
-    let min_decoded_bytes = encoded.len() / 4;
-    if min_decoded_bytes > limits.max_total_bytes {
-        return Err(GrpcWebError::TotalBytesExceeded {
-            total: min_decoded_bytes,
-            max: limits.max_total_bytes,
-        });
-    }
-
-    let bytes = encoded.as_bytes();
-    let total_decoded = exact_grpc_web_text_decoded_len(bytes, limits.max_total_bytes)?;
-    if total_decoded > 0 {
-        buf.resize(total_decoded, 0);
-    }
-
-    let mut block_start = 0usize;
-    let mut write_offset = 0usize;
-    for i in (0..bytes.len()).step_by(4) {
-        if bytes[i..i + 4].contains(&b'=') {
-            let block = &bytes[block_start..i + 4];
-            let decoded_len = exact_base64_decoded_len(block)?;
-            let Ok(decoded) =
-                base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
-            else {
-                buf.clear();
-                return Err(GrpcWebError::InvalidBase64);
-            };
-            debug_assert_eq!(decoded.len(), decoded_len);
-            write_offset += decoded_len;
-            block_start = i + 4;
-        }
-    }
-
-    if block_start < bytes.len() {
-        let block = &bytes[block_start..];
-        let decoded_len = exact_base64_decoded_len(block)?;
-        let Ok(decoded) =
-            base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
-        else {
-            buf.clear();
-            return Err(GrpcWebError::InvalidBase64);
-        };
-        debug_assert_eq!(decoded.len(), decoded_len);
-        write_offset += decoded_len;
-    }
-
-    debug_assert_eq!(write_offset, total_decoded);
-    GrpcWebFrameIter::new(buf.as_slice(), limits)
-}
-
-/// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
-/// مع تطبيق حدود فك الترميز الصريحة.
-pub fn decode_grpc_web_text_demo(
-    encoded: &str,
-    limits: GrpcWebDecodeLimits,
-) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
-    let mut raw = Vec::new();
-    let mut frames = Vec::new();
-    for frame in decode_grpc_web_text_into(encoded, limits, &mut raw)? {
-        frames.push(frame?.to_owned_frame());
-    }
-    Ok(frames)
-}
+#[path = "grpc_web_text.rs"]
+mod text;
+#[cfg(test)]
+use text::exact_base64_decoded_len;
+pub use text::{decode_grpc_web_text_demo, decode_grpc_web_text_into, encode_grpc_web_text_demo};
 
 /// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (Preflight + Expose-Headers).
 ///
