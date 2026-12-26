@@ -427,21 +427,19 @@ impl std::error::Error for Utf8Error {}
 /// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValidatedUtf8<'a>(&'a [u8]);
+pub struct ValidatedUtf8<'a>(&'a str);
 
 impl<'a> ValidatedUtf8<'a> {
     /// يعيد شريحة البايتات المحقَّقة بزمن `O(1)` دون نسخ.
     #[inline]
     pub const fn as_bytes(&self) -> &'a [u8] {
-        self.0
+        self.0.as_bytes()
     }
 
     /// يعيد الشريحة كـ `&'a str` بزمن `O(1)` دون إعادة مسح، استنادًا إلى إثبات صلاحية `UTF-8`.
     #[inline]
-    pub fn as_str(&self) -> &'a str {
-        // SAFETY: الحقل الداخلي `self.0` خاص تمامًا، ولا يمكن إنشاء `ValidatedUtf8` إلا من `&str`
-        // أو بعد نجاح `validate_utf8_simd(input)` (خوارزمية Keiser-Lemire 3-LUT المطابقة لـ `std::str::from_utf8`).
-        unsafe { std::str::from_utf8_unchecked(self.0) }
+    pub const fn as_str(&self) -> &'a str {
+        self.0
     }
 
     /// طول الشريحة بالبايت.
@@ -460,14 +458,14 @@ impl<'a> ValidatedUtf8<'a> {
 impl<'a> From<&'a str> for ValidatedUtf8<'a> {
     #[inline]
     fn from(value: &'a str) -> Self {
-        Self(value.as_bytes())
+        Self(value)
     }
 }
 
 impl<'a> AsRef<[u8]> for ValidatedUtf8<'a> {
     #[inline]
     fn as_ref(&self) -> &[u8] {
-        self.0
+        self.0.as_bytes()
     }
 }
 
@@ -502,11 +500,9 @@ pub fn validate_utf8_simd(input: &[u8]) -> bool {
 /// ```
 #[inline]
 pub fn validate_utf8_simd_checked<'a>(input: &'a [u8]) -> Result<ValidatedUtf8<'a>, Utf8Error> {
-    if validate_utf8_simd(input) {
-        Ok(ValidatedUtf8(input))
-    } else {
-        Err(Utf8Error)
-    }
+    crate::simd_ops::validate_utf8_to_str(input)
+        .map(ValidatedUtf8)
+        .ok_or(Utf8Error)
 }
 
 #[cfg(test)]

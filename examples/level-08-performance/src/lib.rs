@@ -2,10 +2,14 @@
 //! المعالجة المتجهية (`wide::f32x8` و`std::arch`)، وماسحات SWAR/AVX2 (`scanner`، `gigatoken`، `simdxml`، `utf8`).
 
 pub mod arena;
+#[forbid(unsafe_code)]
 pub mod gigatoken;
+#[forbid(unsafe_code)]
 pub mod scanner;
 pub(crate) mod simd_ops;
+#[forbid(unsafe_code)]
 pub mod simdxml;
+#[forbid(unsafe_code)]
 pub mod utf8;
 pub use arena::BumpArena;
 
@@ -564,15 +568,7 @@ pub fn count_unique_cache_sets(
     const STACK_WORDS: usize = 64;
     const STACK_MAX_SETS: usize = STACK_WORDS * 64;
 
-    #[inline(always)]
-    fn mark_and_count(
-        seen: &mut [u64],
-        base_offset: usize,
-        stride_bytes: usize,
-        steps: usize,
-        line_bytes: usize,
-        num_sets: usize,
-    ) -> usize {
+    let mark_and_count = |seen: &mut [u64]| -> usize {
         let mut unique = 0usize;
         for step in 0..steps {
             let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
@@ -585,28 +581,14 @@ pub fn count_unique_cache_sets(
             }
         }
         unique
-    }
+    };
 
     if num_sets <= STACK_MAX_SETS {
         let mut stack_seen = [0u64; STACK_WORDS];
-        mark_and_count(
-            &mut stack_seen,
-            base_offset,
-            stride_bytes,
-            steps,
-            line_bytes,
-            num_sets,
-        )
+        mark_and_count(&mut stack_seen)
     } else {
         let mut heap_seen = vec![0u64; num_sets.div_ceil(64)];
-        mark_and_count(
-            &mut heap_seen,
-            base_offset,
-            stride_bytes,
-            steps,
-            line_bytes,
-            num_sets,
-        )
+        mark_and_count(&mut heap_seen)
     }
 }
 
