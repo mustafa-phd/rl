@@ -200,7 +200,7 @@ assert_eq!(checked_vm_div(&mut fuel, 10, 2), Err(ArithErr::OutOfFuel));
 **شرح خطوةً بخطوة:**
 1. يخصم `fuel.checked_sub(1)` وحدة وقود قبل أي عملية ويعيد `OutOfFuel` عند النفاد.
 2. يفصل فحص `b == 0` حالة القسمة على صفر (`DivisionByZero`) عن حالة فيضان `i64::MIN / -1` التي يعيد فيها `checked_div` القيمة `None` (`IntOverflow`).
-3. راجع التنفيذ الكامل لـ `VerifiedProgram<'a>` و `run_sandbox` في الملحق الاختياري أدناه وفي [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
+3. راجع التنفيذ الإنتاجي الكامل لـ `VerifiedProgram<'a>` و `run_vm` في [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)، والنموذج المبسّط `run_sandbox` في الملحق الاختياري أدناه.
 
 - **تطبيق عملي قابل للتشغيل:** استعرض محلّل `ELF64` وآلة البايت كود في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **أهداف الاختبار العشوائي (`level-09-fuzz`):** راجع [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و [`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs) و [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
@@ -278,7 +278,7 @@ println!("PT_LOAD W^X & bounds check ok");
 
 ## ملحق التحصين الإنتاجي: `VerifiedProgram<'a>`، `run_sandbox`، وفحوصات `ELF64` المتقدّمة (اختياري ويمكن تخطيه في القراءة الأولى)
 
-> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الست، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الأربع (`Halt`/`Push`/`Emit`/`Jnz`)، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
 
 ### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) ومحلّل التعليمات الموحَّد
 
@@ -369,14 +369,14 @@ assert_eq!(VerifiedProgram::verify(&[1, 42, 0]).unwrap().0.len(), 3);
 ```rust
 #![forbid(unsafe_code)]
 #[derive(Debug, PartialEq, Eq)]
-enum VerifyErr { BadOpcode, BadJump }
-enum Instr { Halt, Push, Emit, Jnz(u8) }
+enum VerifyErr { CodeTooLarge, BadOpcode, BadJump }
+enum Instr { Halt, Push(u8), Emit, Jnz(u8) }
 
 fn decode_instr(code: &[u8], ip: usize) -> Result<(Instr, usize), VerifyErr> {
     let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(VerifyErr::BadOpcode);
     match *code.get(ip).ok_or(VerifyErr::BadOpcode)? {
         0 => Ok((Instr::Halt, ip + 1)),
-        1 => arg().map(|_| (Instr::Push, ip + 2)),
+        1 => Ok((Instr::Push(arg()?), ip + 2)),
         9 => Ok((Instr::Emit, ip + 1)),
         11 => Ok((Instr::Jnz(arg()?), ip + 2)),
         _ => Err(VerifyErr::BadOpcode),
@@ -384,8 +384,11 @@ fn decode_instr(code: &[u8], ip: usize) -> Result<(Instr, usize), VerifyErr> {
 }
 struct VerifiedProgram<'a>(&'a [u8]);
 fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, VerifyErr> {
+    if code.len() > 128 {
+        return Err(VerifyErr::CodeTooLarge);
+    }
     let (mut valid, mut targets, mut ip) = (0u128, 0u128, 0usize);
-    while ip < code.len() && ip < 128 {
+    while ip < code.len() {
         valid |= 1u128 << ip;
         let (instr, next) = decode_instr(code, ip)?;
         if let Instr::Jnz(target) = instr {
@@ -395,61 +398,70 @@ fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, VerifyErr> {
     }
     ((targets & !valid) == 0).then_some(VerifiedProgram(code)).ok_or(VerifyErr::BadJump)
 }
+assert_eq!(verify_program(&[0u8; 129]).err(), Some(VerifyErr::CodeTooLarge));
 assert_eq!(verify_program(&[1, 1, 11, 5, 1, 9, 0]).err(), Some(VerifyErr::BadJump));
 assert_eq!(verify_program(&[1, 42, 0]).unwrap().0.len(), 3);
 ```
 
 **شرح خطوةً بخطوة:**
-1. تسمّي `VerifyErr` و `VmError` كل حالة فشل باسمها الهندسي الكامل (`BadOpcode`، `BadJump`، ثم `OutOfFuel` و `StackOverflow` و `MissingCap` في حلقة التشغيل) بدل الاختصارات الغامضة.
-2. تستخدم `verify_program` دالة `decode_instr` نفسها لتسجيل حدود التعليمات وأهداف `Instr::Jnz` في خريطتَي بتّات `u128`.
-3. يُثبت التأكيد الأخير رفض محاولة القفز (`Jnz 5`) إلى بايت `9` (`Emit`) المخفي داخل معامل `Push` عند الفهرس `4` بخطأ `VerifyErr::BadJump`.
+1. ترفض `verify_program` صراحةً أي برنامج يتجاوز `128` بايتًا بخطأ `VerifyErr::CodeTooLarge` بدل إيقاف الحلقة صمتًا وترك بايتات خلفية غير مدقَّقة.
+2. تستخدم `verify_program` المفكّك الموحَّد `decode_instr` لتسجيل حدود التعليمات وأهداف `Instr::Jnz` في خريطتَي بتّات `u128`.
+3. يُثبت التأكيد الثاني رفض محاولة القفز (`Jnz 5`) إلى بايت `9` (`Emit`) المخفي داخل معامل `Push` عند الفهرس `4` بخطأ `VerifyErr::BadJump`.
 
-وبعد بناء الإثبات المختوم `VerifiedProgram<'_>`، تنفّذ حلقة `run_sandbox` الشيفرة تحت سقف الوقود والمكدس وصلاحيات الاستدعاء:
+وبعد الحصول على الإثبات المختوم عبر `verify_program` (لا عبر بناء `VerifiedProgram` مباشرةً)، تنفّذ حلقة `run_sandbox` الشيفرة عبر المفكّك الموحَّد `decode_instr` ومكدس ثابت السعة على المكدس `VmStack` تحت سقف الوقود وصلاحيات الاستدعاء:
 
 ```rust
-#![forbid(unsafe_code)]
-#[derive(Debug, PartialEq, Eq)]
-enum VmError { OutOfFuel, StackOverflow, StackUnderflow, MissingCap, BadOpcode, MissingHalt }
+#[derive(Debug, PartialEq, Eq)] enum VmError { CodeTooLarge, BadOpcode, BadJump, OutOfFuel,
+    StackOverflow, StackUnderflow, MissingCap, MissingHalt }
+enum Instr { Halt, Push(u8), Emit, Jnz(u8) }
+use {Instr::*, VmError::*};
+struct VmStack { slots: [i64; 4], len: usize }
+impl VmStack {
+    fn push(&mut self, v: i64) -> Result<(), VmError> {
+        *self.slots.get_mut(self.len).ok_or(StackOverflow)? = v;
+        Ok(self.len += 1)
+    }
+    fn pop(&mut self) -> Result<i64, VmError> {
+        self.len = self.len.checked_sub(1).ok_or(StackUnderflow)?;
+        Ok(self.slots[self.len])
+    }
+}
+fn decode_instr(c: &[u8], ip: usize) -> Result<(Instr, usize), VmError> {
+    match (c.get(ip), c.get(ip + 1)) {
+        (Some(0), _) => Ok((Halt, ip + 1)), (Some(1), Some(&v)) => Ok((Push(v), ip + 2)),
+        (Some(9), _) => Ok((Emit, ip + 1)), (Some(11), Some(&t)) => Ok((Jnz(t), ip + 2)),
+        _ => Err(BadOpcode),
+    }
+}
 struct VerifiedProgram<'a>(&'a [u8]);
-
-fn run_sandbox(
-    prog: &VerifiedProgram<'_>,
-    mut fuel: u32,
-    caps: u32,
-) -> Result<(i64, usize), VmError> {
-    let (mut stack, mut emitted, mut ip) = (Vec::with_capacity(4), 0usize, 0usize);
-    while ip < prog.0.len() {
-        fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?;
-        match prog.0[ip] {
-            0 => return stack.pop().map(|v| (v, emitted)).ok_or(VmError::StackUnderflow),
-            1 if stack.len() >= 4 => return Err(VmError::StackOverflow),
-            1 => {
-                let val = *prog.0.get(ip + 1).ok_or(VmError::BadOpcode)?;
-                stack.push(i64::from(val));
-                ip += 2;
-            }
-            9 if caps & 1 == 0 => return Err(VmError::MissingCap),
-            9 => {
-                stack.pop().ok_or(VmError::StackUnderflow)?;
-                emitted += 1;
-                ip += 1;
-            }
-            11 => {
-                let target = usize::from(*prog.0.get(ip + 1).ok_or(VmError::BadOpcode)?);
-                ip = if stack.pop().ok_or(VmError::StackUnderflow)? != 0 { target } else { ip + 2 };
-            }
-            _ => return Err(VmError::BadOpcode),
+fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, VmError> {
+    let (mut v, mut t, mut ip) = (code.len() <= 128).then_some((0u128, 0, 0)).ok_or(CodeTooLarge)?;
+    while ip < code.len() {
+        let (instr, next) = decode_instr(code, ip)?;
+        (v, ip) = (v | (1u128 << ip), next);
+        if let Jnz(dst) = instr { t |= 1u128.checked_shl(dst.into()).ok_or(BadJump)?; }
+    }
+    ((t & !v) == 0).then_some(VerifiedProgram(code)).ok_or(BadJump)
+}
+fn run_sandbox(p: &VerifiedProgram<'_>, mut fuel: u32, caps: u32) -> Result<(i64, usize), VmError> {
+    let (mut s, mut out, mut ip) = (VmStack { slots: [0; 4], len: 0 }, 0usize, 0usize);
+    while let Ok((instr, next)) = decode_instr(p.0, ip) {
+        (fuel, ip) = (fuel.checked_sub(1).ok_or(OutOfFuel)?, next);
+        match instr {
+            Halt => return Ok((s.pop()?, out)), Push(val) => s.push(i64::from(val))?,
+            Emit if caps & 1 == 0 => return Err(MissingCap), Emit => out += s.pop().map(|_| 1)?,
+            Jnz(dst) => if s.pop()? != 0 { ip = usize::from(dst) },
         }
     }
-    Err(VmError::MissingHalt)
+    Err(MissingHalt)
 }
-assert_eq!(run_sandbox(&VerifiedProgram(&[1, 42, 1, 7, 9, 0]), 50, 1), Ok((42, 1)));
+assert_eq!(run_sandbox(&verify_program(&[1, 42, 1, 7, 9, 0]).unwrap(), 50, 1), Ok((42, 1)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يستحيل استدعاء `run_sandbox` بشريحة `&[u8]` غير مدقَّقة؛ إذ يفرض التوقيع تمرير `&VerifiedProgram<'_>` بعد اجتياز التحقق السكوني.
-2. تخصم الحلقة وحدة وقود عبر `fuel.checked_sub(1)` قبل كل تعليمة، وتفرض سقف المكدس (`4`) وصلاحية الإخراج (`caps & 1`) قبل تنفيذ `Emit`.
-3. تعيد الدالة `VmError::MissingHalt` إذا انتهى البايت كود دون تعليمة `Halt`، وتنجح على البرنامج `[1, 42, 1, 7, 9, 0]` بإعادة `Ok((42, 1))`.
+1. نمرّر البايت كود أولًا إلى `verify_program` لبناء `VerifiedProgram<'_>` بعد رفض أي طول يتجاوز `128` بايتًا أو قفز غير صالح، فلا يُبنى `VerifiedProgram` مباشرةً أبدًا.
+2. تستخدم `run_sandbox` المفكّك الموحَّد `decode_instr` نفسه الذي استخدمه المدقّق ومكدس `VmStack` ثابت السعة على المكدس (`[i64; 4]`) بصفر تخصيصات كومة، مع خصم الوقود وفحص صلاحية `Emit`.
+3. تعيد الدالة `VmError::MissingHalt` إذا انتهى البايت كود دون `Halt`، وتنجح على البرنامج `[1, 42, 1, 7, 9, 0]` بإعادة `Ok((42, 1))`.
 
 ### 3. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
 

@@ -213,7 +213,7 @@ from .web_and_level09_guards import (
 )
 from .level09_and_toolchain_guards import (
     verify_deny_toml_blocks, verify_level09_quic_varint_and_vm_guards,
-    verify_no_rustc_ubsan_recommendation,
+    verify_level09_security_helper_and_vm_invariants, verify_no_rustc_ubsan_recommendation,
 )
 from .wave8c_pedagogy_guards import (
     SHARED_PRIMITIVE_CRATES,

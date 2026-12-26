@@ -54,7 +54,7 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     // يضخ libFuzzer ملايين البايتات الموجَّهة بالتغطية لاختبار محلّل الصيغة نفسه
-    // أي panic! أو OOM أو timeout يُحفظ فورًا تحت fuzz/artifacts/ كملف Crash
+    // أي panic! أو OOM (نفاد الذاكرة) أو timeout (مهلة) يُحفظ تحت fuzz/artifacts/ كعطل
     let _ = my_crate::parse_tlv_fast(data);
 });
 ```
@@ -131,7 +131,7 @@ println!("differential oracle matched 5 boundary samples");
 | **الميزة الفارقة** | يختبر كل بايت في التحليل وفك التشفير مباشرة | يحوّل البايتات إلى أنواع Rust صالحة لمنطق آلات الحالة | يقارن تنفيذين لكشف الأخطاء المنطقية الصامتة بلا `panic!` |
 | **متى يتوقف عن النفع؟** | يتعثر عند `Checksum` دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام | يعجز أمام أخطاء فهم المواصفة المشتركة (`Common-Mode`) |
 
-- **تطبيق عملي في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** استعرض أهداف `framing.rs` و `aead.rs` (بمقياس **`AllocDelta::ZERO`** الذي يثبت صفر تخصيصات كومة في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **تطبيق في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** راجع `framing.rs` و `aead.rs` (تحقّق `fuzz_nonce_sequence` و `fuzz_aead_open` **`AllocDelta::ZERO`** بينما يلتزم `fuzz_aead_roundtrip_mutation` و `fuzz_directional_and_in_place_aead` بـ **`AllocDelta::new(2, 0)`** في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `fuzz_parse_tlv` في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---
@@ -155,7 +155,7 @@ println!("differential oracle matched 5 boundary samples");
 | **`Cargo.lock` + `--locked`** | ترقية صامتة لتبعية مخترَقة بين التطوير والإنتاج | احفظ `Cargo.lock` في Git وألزم `CI` بـ `cargo build --locked` (أو `--frozen`). |
 | **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل طلب دمج (`PR`) ويوميًا. |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة | 4 بوابات إلزامية (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
-| **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض سجلّ تدقيق بشريًا (`supply-chain/audits.toml`) أو استيرادًا موثوقًا لكل تبعية وفرق إصدار (`cargo vet diff`/`certify`). |
+| **`cargo-vet`** | هجمات **يوم الصفر (`Zero-Day` — ثغرات غير معروفة بعد)** قبل تسجيل أي `CVE` | يفرض سجلّ تدقيق بشريًا (`supply-chain/audits.toml`) أو استيرادًا موثوقًا لكل تبعية وفرق إصدار (`cargo vet diff`/`certify`). |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في التبعيات. |
 
 تجمع الأوامر التالية بوابات سلسلة التوريد الأربع التي يجب تشغيلها في كل طلب دمج (`PR`) قبل بناء الثنائي:

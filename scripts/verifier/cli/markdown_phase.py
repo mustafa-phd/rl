@@ -60,6 +60,7 @@ from verifier.markdown_checks import (
     verify_level09_crate_symbol_parity,
     verify_level09_pedagogy_and_parity_guards,
     verify_level09_quic_varint_and_vm_guards,
+    verify_level09_security_helper_and_vm_invariants,
     verify_level09_structure_and_anti_stub_guardrails,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
@@ -200,6 +201,7 @@ def _run_lesson_or_readme_checks(
         verify_level09_structure_and_anti_stub_guardrails(md_file, text, repo_root, errors)
         verify_level09_pedagogy_and_parity_guards(md_file, text, repo_root, errors)
         verify_level09_quic_varint_and_vm_guards(md_file, text, repo_root, errors)
+        verify_level09_security_helper_and_vm_invariants(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)

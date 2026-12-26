@@ -578,105 +578,64 @@ pub trait KekProvider: Send + Sync {
 2. يحمل `KekHandle` رقم الفتحة `slot_id` وإصدار المفتاح `key_version` فقط دون أي بايتات سرية، وتُوسَّم `KmsError` بـ `#[non_exhaustive]` لتوسيع الأخطاء مستقبلًا بأمان.
 3. تقيّد السمة `KekProvider: Send + Sync` تغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf` لتعمل بأمان عبر `Arc<dyn KekProvider>`.
 
-قبل أي نداء `KMS`، تفحص الدالة التالية جميع القيود المحلية بأخطاء مهيكلة: سقف طول `record_id` (`DEFAULT_MAX_RECORD_ID_LEN` عبر `EnvelopeError::RecordIdTooLarge`) والفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD`:
-
-```rust
-// [خارجي: يتطلب level-09-crypto-pqc]
-use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN as TAG, DEFAULT_MAX_RECORD_ID_LEN as MAX_RID,
-    DEFAULT_MAX_WRAPPED_DEK_LEN as MAX_DEK, EnvelopeError as E, KekHandle, SealedEnvelope,
-};
-pub fn validate_envelope_pre_kms(
-    kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope, max_plaintext: usize,
-) -> Result<(), E> {
-    let (rlen, wlen, clen) = (record_id.len(), env.wrapped_dek.len(), env.ciphertext.len());
-    if rlen > MAX_RID {
-        return Err(E::RecordIdTooLarge { record_id_len: rlen, max_record_id_len: MAX_RID });
-    }
-    if kek.slot_id != env.slot_id {
-        return Err(E::SlotIdMismatch { kek_slot: kek.slot_id, envelope_slot: env.slot_id });
-    }
-    if kek.key_version != env.key_version {
-        return Err(E::KeyVersionMismatch {
-            kek_version: kek.key_version, envelope_version: env.key_version,
-        });
-    }
-    if wlen == 0 {
-        return Err(E::EmptyWrappedDek);
-    }
-    if wlen > MAX_DEK {
-        return Err(E::WrappedDekTooLarge { wrapped_dek_len: wlen, max_wrapped_dek_len: MAX_DEK });
-    }
-    if clen < TAG {
-        return Err(E::CiphertextTooShort { ciphertext_len: clen, min_ciphertext_len: TAG });
-    }
-    let max_c = max_plaintext.saturating_add(TAG);
-    if clen > max_c {
-        return Err(E::CiphertextTooLarge { ciphertext_len: clen, max_ciphertext_len: max_c });
-    }
-    75usize.checked_add(rlen).and_then(|n| n.checked_add(wlen)).ok_or(E::AadLengthOverflow)?;
-    Ok(())
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. ترفض `validate_envelope_pre_kms` أي سجل يتجاوز `DEFAULT_MAX_RECORD_ID_LEN` (`RecordIdTooLarge`) أو يختلف في `slot_id` أو `key_version` قبل إجراء أي نداء شبكة إلى `KMS`.
-2. تتحقّق من أن `wrapped_dek` غير فارغ وضمن `DEFAULT_MAX_WRAPPED_DEK_LEN`، ومن وقوع `ciphertext.len()` بين `AES_GCM_TAG_LEN` و `max_plaintext + AES_GCM_TAG_LEN`.
-3. تحسب طول ترويسة `AAD` (`75` بايتًا ثابتًا + `record_id` + `wrapped_dek`) بحساب مفحوص `checked_add` لإرجاع `AadLengthOverflow` عند أي فيضان.
-
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من ترويسة ثابتة بطول **75 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment` + `8` لطول `record_id` + `8` لطول `wrapped_dek`) متبوعةً ببايتات `record_id` و `wrapped_dek`.
 
-بعد فكّ تغليف `dek`، تشتق `open_record` مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً لـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
+قبل أي نداء `KMS`، تستدعي `open_record` دالة `validate_envelope_pre_kms` للتحقق من جميع السقوف المحلية (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext` نسبةً إلى `max_plaintext`، وفيضان طول `AAD`).
+
+بعد اجتياز السقوف المحلية وفكّ تغليف مفتاح البيانات، تشتق `open_record` مفتاح التشفير ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt`، مطابقةً لـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11) و subtle و zeroize و level-09-crypto-pqc (test-vectors)]
-use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
-use level_09_crypto_pqc::{aead::*, hkdf::Prk};
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
-pub fn open_record(
-    kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope,
-) -> Result<SecretBuffer, EnvelopeError> {
-    use EnvelopeError::{AuthenticationFailed as Auth, KmsFailed, RecordIdTooLarge};
-    let max_rid = DEFAULT_MAX_RECORD_ID_LEN;
-    if record_id.len() > max_rid {
-        return Err(RecordIdTooLarge { record_id_len: record_id.len(), max_record_id_len: max_rid });
+use {aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce}, subtle::ConstantTimeEq};
+use {level_09_crypto_pqc::{aead::*, hkdf::Prk}, zeroize::Zeroizing};
+pub fn validate_envelope_pre_kms(kek: &KekHandle, rid: &[u8], env: &SealedEnvelope, max_pt: usize)
+-> Result<(), EnvelopeError> {
+    use EnvelopeError::{self as E, AadLengthOverflow as AadOv};
+    let (r, w, c) = (rid.len(), env.wrapped_dek.len(), env.ciphertext.len());
+    let (mr, mw, t) = (DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, AES_GCM_TAG_LEN);
+    let (ks, kv, es, ev) = (kek.slot_id, kek.key_version, env.slot_id, env.key_version);
+    let mc = max_pt.saturating_add(t);
+    match () {
+        _ if r > mr => Err(E::RecordIdTooLarge { record_id_len: r, max_record_id_len: mr }),
+        _ if ks != es => Err(E::SlotIdMismatch { kek_slot: ks, envelope_slot: es }),
+        _ if kv != ev => Err(E::KeyVersionMismatch { kek_version: kv, envelope_version: ev }),
+        _ if w == 0 => Err(E::EmptyWrappedDek),
+        _ if w > mw => Err(E::WrappedDekTooLarge { wrapped_dek_len: w, max_wrapped_dek_len: mw }),
+        _ if c < t => Err(E::CiphertextTooShort { ciphertext_len: c, min_ciphertext_len: t }),
+        _ if c > mc => Err(E::CiphertextTooLarge { ciphertext_len: c, max_ciphertext_len: mc }),
+        _ => 75usize.checked_add(r).and_then(|n| n.checked_add(w)).ok_or(AadOv).map(|_| ()),
     }
-    let wrapped = env.wrapped_dek.as_slice();
-    let dek = kms.unwrap_dek(kek, wrapped).map_err(KmsFailed)?;
-    let nonce = AesGcmInboundNonce::from_bytes(env.nonce);
-    let prk = Prk::extract(b"rl-envelope-cmt4-v2", &[dek.as_bytes(), nonce.as_bytes()])
-        .map_err(|_| Auth)?;
-    let enc_key = SecretKey::try_from_writer(|out| {
-        prk.expand_into(&[b"rl-envelope-enc-key-v2"], out)
-    }).map_err(|_| Auth)?;
+}
+pub fn open_record(kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8],
+    env: &SealedEnvelope, max_plaintext: usize) -> Result<SecretBuffer, EnvelopeError> {
+    use EnvelopeError::{AuthenticationFailed as Auth, KmsFailed};
+    validate_envelope_pre_kms(kek, record_id, env, max_plaintext)?;
+    let (r, w) = (record_id, env.wrapped_dek.as_slice());
+    let dek = kms.unwrap_dek(kek, w).map_err(KmsFailed)?;
+    let n = AesGcmInboundNonce::from_bytes(env.nonce);
+    let prk = Prk::extract(b"rl-envelope-cmt4-v2", &[dek.as_bytes(), n.as_bytes()]);
+    let prk = prk.map_err(|_| Auth)?;
+    let enc = SecretKey::try_from_writer(|o| prk.expand_into(&[b"rl-envelope-enc-key-v2"], o));
+    let enc = enc.map_err(|_| Auth)?;
     let (slot, ver) = (env.slot_id.to_be_bytes(), env.key_version.to_be_bytes());
-    let u64_be = |n: usize| (n as u64).to_be_bytes();
-    let (rlen, wlen) = (u64_be(record_id.len()), u64_be(wrapped.len()));
-    let mut commit = Zeroizing::new([0u8; 32]);
-    let cmt_parts = [
-        b"rl-envelope-commit-v2".as_slice(), &slot, &ver, &rlen, record_id, &wlen, wrapped,
-    ];
-    prk.expand_into(&cmt_parts, &mut commit).map_err(|_| Auth)?;
-    if !bool::from(CtDigest32::new(*commit).ct_eq(&CtDigest32::new(env.key_commitment))) {
-        return Err(Auth);
-    }
-    let aad_parts = [
-        b"rl-envelope-aead-v2".as_slice(), &slot, &ver,
-        &env.key_commitment, &rlen, record_id, &wlen, wrapped,
-    ];
-    let aad: Vec<u8> = aad_parts.into_iter().flatten().copied().collect();
-    let payload = Payload { msg: &env.ciphertext, aad: &aad };
-    Aes256Gcm::new(enc_key.as_bytes().into())
-        .decrypt(&Nonce::from(*nonce.as_bytes()), payload)
+    let (rl, wl) = ((r.len() as u64).to_be_bytes(), (w.len() as u64).to_be_bytes());
+    let mut cmt = Zeroizing::new([0u8; 32]);
+    let info = [b"rl-envelope-commit-v2".as_slice(), &slot, &ver, &rl, r, &wl, w];
+    prk.expand_into(&info, &mut cmt).map_err(|_| Auth)?;
+    let eq = CtDigest32::new(*cmt).ct_eq(&CtDigest32::new(env.key_commitment));
+    bool::from(eq).then_some(()).ok_or(Auth)?;
+    let ap = [b"rl-envelope-aead-v2".as_slice(), &slot, &ver, &env.key_commitment, &rl, r, &wl, w];
+    let aad: Vec<u8> = ap.into_iter().flatten().copied().collect();
+    let p = Payload { msg: &env.ciphertext, aad: &aad };
+    Aes256Gcm::new(enc.as_bytes().into()).decrypt(&Nonce::from(*n.as_bytes()), p)
         .map(SecretBuffer::new).map_err(|_| Auth)
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `open_record` من سقف `RecordIdTooLarge` قبل استدعاء `kms.unwrap_dek` (إلى جانب بقية فحوصات `validate_envelope_pre_kms` المسبقة).
-2. تشتق الدالة مفتاح التشفير `enc_key` ووسم الالتزام الرباعي `commit` عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) بربط الفتحة والإصدار و `record_id` و `wrapped_dek`.
-3. تقارن `commit` بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
+1. تستدعي `open_record` دالة `validate_envelope_pre_kms(kek, record_id, env, max_plaintext)?` أولًا لرفض أي سجل يتجاوز `RecordIdTooLarge` أو يختلف في الفتحة والإصدار أو يتعدّى سقوف `wrapped_dek` و `ciphertext` أو يسبب فيضان `AAD` **قبل** أي نداء `kms.unwrap_dek`.
+2. بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير `enc` ووسم الالتزام الرباعي `cmt` عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) بربط الفتحة والإصدار و `record_id` و `wrapped_dek`.
+3. تقارن `cmt` بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
 
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 
