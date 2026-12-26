@@ -335,7 +335,7 @@ impl<'a> FnBody<'a> {
         )
     }
 
-    pub(in crate::ast) fn has_receiver_param(&self) -> bool {
+    pub(crate) fn has_receiver_param(&self) -> bool {
         self.sig.is_some_and(|sig| {
             sig.inputs
                 .iter()

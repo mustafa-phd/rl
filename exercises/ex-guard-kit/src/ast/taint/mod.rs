@@ -24,7 +24,7 @@ mod walker;
 
 pub use const_eval::{
     ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
-    expr_const_bool_in,
+    expr_const_bool_in, expr_is_statically_empty_range,
 };
 pub use const_pat::{ConstVal, bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 pub(super) use diverging_preconds::{

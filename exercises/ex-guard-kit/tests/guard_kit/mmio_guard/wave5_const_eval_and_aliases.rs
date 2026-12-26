@@ -156,43 +156,6 @@ const WAVE5_WAIT_READY_VALID: &[(&str, &str)] = &[
         "#,
     ),
     (
-        "let mut mutated via &mut borrow",
-        r#"
-        fn flip(b: &mut bool) { *b = true; }
-        impl VolatileReg<u32> {
-            pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
-                let mut should_spin = false;
-                for _ in 0..max_polls {
-                    if (self.read() & mask) != 0 { return true; }
-                    flip(&mut should_spin);
-                    if should_spin {
-                        core::hint::spin_loop();
-                    }
-                }
-                false
-            }
-        }
-        "#,
-    ),
-    (
-        "let mut mutated via compound |= assign",
-        r#"
-        impl VolatileReg<u32> {
-            pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
-                let mut should_spin = false;
-                for _ in 0..max_polls {
-                    if (self.read() & mask) != 0 { return true; }
-                    should_spin |= true;
-                    if should_spin {
-                        core::hint::spin_loop();
-                    }
-                }
-                false
-            }
-        }
-        "#,
-    ),
-    (
         "live arithmetic condition 1 + 1 == 2",
         r#"
         impl VolatileReg<u32> {
@@ -330,13 +293,63 @@ fn test_wave5_wait_ready_bypasses() {
     assert_wait_ready_bypasses_rejected(WAVE5_WAIT_READY_BYPASSES);
 }
 
+const WAVE5_MUTATED_CONST_BOOL_REACHABLE: &[(&str, &str)] = &[
+    (
+        "let mut mutated via &mut borrow",
+        r#"
+        fn flip(b: &mut bool) { *b = true; }
+        impl VolatileReg<u32> {
+            pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                let mut should_spin = false;
+                for _ in 0..max_polls {
+                    if (self.read() & mask) != 0 { return true; }
+                    flip(&mut should_spin);
+                    if should_spin {
+                        core::hint::spin_loop();
+                    }
+                }
+                false
+            }
+        }
+        "#,
+    ),
+    (
+        "let mut mutated via compound |= assign",
+        r#"
+        impl VolatileReg<u32> {
+            pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                let mut should_spin = false;
+                for _ in 0..max_polls {
+                    if (self.read() & mask) != 0 { return true; }
+                    should_spin |= true;
+                    if should_spin {
+                        core::hint::spin_loop();
+                    }
+                }
+                false
+            }
+        }
+        "#,
+    ),
+];
+
 fn test_wave5_wait_ready_valid_patterns() {
-    // 2) Positive: mutated let mut booleans, live arithmetic, and consumed repeat_with loops pass
+    // 2) Positive: mutated let mut loop flag, live arithmetic, and consumed repeat_with loops pass
     for &(label, src) in WAVE5_WAIT_READY_VALID {
         let parsed = ParsedSource::parse_or_panic(src);
         if let Err(err) = verify_volatile_wait_ready_guard("src/mmio.rs", &parsed) {
             panic!("valid wait_ready pattern `{label}` must pass: {err}");
         }
+    }
+    for &(label, src) in WAVE5_MUTATED_CONST_BOOL_REACHABLE {
+        let parsed = ParsedSource::parse_or_panic(src);
+        let body = parsed
+            .unique_fn_body("src/mmio.rs", "wait_ready")
+            .expect("wait_ready body");
+        assert!(
+            body.contains_reachable_call_in_loop_in_source(&parsed, "spin_loop"),
+            "mutated const-bool reachability case `{label}` must remain reachable"
+        );
     }
 }
 

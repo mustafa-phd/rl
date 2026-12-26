@@ -114,7 +114,7 @@ pub(super) fn expr_const_int(expr: &Expr) -> Option<i128> {
     }
 }
 
-pub(super) fn expr_is_statically_empty_range(expr: &Expr) -> bool {
+pub fn expr_is_statically_empty_range(expr: &Expr) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Range(range) => {
             if let (Some(start), Some(end)) = (

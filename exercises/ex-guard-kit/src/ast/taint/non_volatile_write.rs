@@ -1,18 +1,28 @@
 //! محلّل الكتابات غير المتطايرة على مخزن سرّي (`NonVolatileWritePolicy`).
 
-use syn::{BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprMethodCall};
+use std::ops::ControlFlow;
+
+use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
+use syn::{
+    BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprMethodCall, FnArg, ImplItem, Item,
+    Signature, TraitItem,
+};
 
 use super::super::collect_pat_idents;
+use super::super::macros::{
+    MacroTokenItem, MacroWalkOptions, parse_macro_rules_arms_from_stream, walk_macro_tokens_owned,
+};
 use super::super::walker::ScopeStack;
 use super::const_eval::{ConstBoolScope, expr_is_statically_empty_range};
 use super::expr_taint::{
-    NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, bind_pat_taint, expr_call_last_ident_in,
-    expr_is_len_call, expr_referenced_taint, unwrap_expr_and_single_tail_block,
+    MAX_HELPER_DEPTH, NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, bind_pat_taint,
+    expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint,
+    unwrap_expr_and_single_tail_block,
 };
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, LAZY_ITER_ADAPTERS, iter_loop_closure_arg,
 };
-use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
+use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr, walk_macro_tokens_scoped, walk_stmt};
 
 // ============================================================================
 // محلّل الكتابات غير المتطايرة على مخزن سرّي (`NonVolatileWritePolicy`)
@@ -22,6 +32,97 @@ struct NonVolatileWritePolicy<'a> {
     iter_consumed: bool,
     zero_only: bool,
     local_seeds: &'a [&'a str],
+    depth: usize,
+}
+
+fn rewrite_macro_metavars(tokens: TokenStream, param_names: &mut Vec<String>) -> TokenStream {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = Vec::with_capacity(trees.len());
+    let mut idx = 0;
+    while idx < trees.len() {
+        match &trees[idx] {
+            TokenTree::Punct(p) if p.as_char() == '$' => match trees.get(idx + 1) {
+                Some(TokenTree::Ident(id)) => {
+                    let synth = format!("__macro_param_{id}");
+                    if !param_names.contains(&synth) {
+                        param_names.push(synth.clone());
+                    }
+                    out.push(TokenTree::Ident(Ident::new(&synth, Span::call_site())));
+                    idx += 2;
+                    continue;
+                }
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
+                    out.extend(rewrite_macro_metavars(g.stream(), param_names));
+                    idx += 2;
+                    if matches!(trees.get(idx), Some(TokenTree::Punct(sep)) if !matches!(sep.as_char(), '*' | '+' | '?'))
+                    {
+                        idx += 1;
+                    }
+                    if matches!(trees.get(idx), Some(TokenTree::Punct(rep)) if matches!(rep.as_char(), '*' | '+' | '?'))
+                    {
+                        idx += 1;
+                    }
+                    continue;
+                }
+                _ => {}
+            },
+            TokenTree::Group(g) => {
+                let inner = rewrite_macro_metavars(g.stream(), param_names);
+                out.push(TokenTree::Group(Group::new(g.delimiter(), inner)));
+                idx += 1;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(trees[idx].clone());
+        idx += 1;
+    }
+    out.into_iter().collect()
+}
+
+fn tokens_fallback_has_non_volatile_write(tokens: TokenStream, zero_only: bool) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    for (idx, tt) in trees.iter().enumerate() {
+        match tt {
+            TokenTree::Group(g) => {
+                if tokens_fallback_has_non_volatile_write(g.stream(), zero_only) {
+                    return true;
+                }
+            }
+            TokenTree::Ident(id) => {
+                let name = id.to_string();
+                let is_write_call = if zero_only {
+                    matches!(name.as_str(), "fill" | "write_bytes")
+                } else {
+                    NON_VOLATILE_WRITE_CALLS.iter().any(|&c| c == name)
+                };
+                if is_write_call
+                    && matches!(
+                        trees.get(idx + 1),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                    )
+                {
+                    return true;
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == '=' => {
+                let prev_is_punct = idx > 0
+                    && matches!(
+                        &trees[idx - 1],
+                        TokenTree::Punct(prev) if matches!(prev.as_char(), '=' | '!' | '<' | '>')
+                    );
+                let next_is_eq_or_gt = matches!(
+                    trees.get(idx + 1),
+                    Some(TokenTree::Punct(next)) if matches!(next.as_char(), '=' | '>')
+                );
+                if !prev_is_punct && !next_is_eq_or_gt {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn expr_is_zero_value(expr: &Expr) -> bool {
@@ -101,9 +202,118 @@ impl NonVolatileWritePolicy<'_> {
             walk_expr(self, closure_env, &closure.body)
         })
     }
+    fn walk_nested_fn(&mut self, env: &mut WalkEnv<'_>, sig: &Signature, block: &Block) -> bool {
+        if self.depth >= MAX_HELPER_DEPTH {
+            return false;
+        }
+        self.depth += 1;
+        let hit = env.with_child_scope(env.loop_depth, |fn_env| {
+            for input in &sig.inputs {
+                match input {
+                    FnArg::Receiver(_) => {
+                        fn_env
+                            .taint
+                            .bind("self".to_string(), Some(TaintKind::SecretSlice));
+                    }
+                    FnArg::Typed(pt) => {
+                        bind_pat_taint(fn_env.taint, &pt.pat, Some(TaintKind::SecretSlice), &[]);
+                    }
+                }
+            }
+            self.walk_block(fn_env, block)
+        });
+        self.depth -= 1;
+        hit
+    }
+
+    fn walk_macro_rules_item(&mut self, env: &mut WalkEnv<'_>, im: &syn::ItemMacro) -> bool {
+        let Ok(arms) = im.mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
+            return false;
+        };
+        for arm in arms {
+            let mut param_names = Vec::new();
+            let rewritten = rewrite_macro_metavars(arm.transcriber, &mut param_names);
+            let mut parsed_any = false;
+            let hit = env.with_child_scope(env.loop_depth, |mac_env| {
+                for name in &param_names {
+                    mac_env
+                        .taint
+                        .bind(name.clone(), Some(TaintKind::SecretSlice));
+                }
+                walk_macro_tokens_owned(
+                    rewritten.clone(),
+                    MacroWalkOptions::EXPRS_AND_STMTS,
+                    0,
+                    &mut |item| {
+                        let matched = match item {
+                            MacroTokenItem::Expr(expr) => {
+                                parsed_any = true;
+                                walk_expr(self, mac_env, expr)
+                            }
+                            MacroTokenItem::Stmt(stmt) => {
+                                parsed_any = true;
+                                walk_stmt(self, mac_env, &stmt)
+                            }
+                            MacroTokenItem::Block(_)
+                            | MacroTokenItem::File(_)
+                            | MacroTokenItem::TokenTrees(_) => false,
+                        };
+                        if matched {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    },
+                )
+                .is_break()
+            });
+            if hit
+                || (!parsed_any
+                    && tokens_fallback_has_non_volatile_write(rewritten, self.zero_only))
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
+    fn on_item(&mut self, env: &mut WalkEnv<'_>, item: &Item) -> bool {
+        if self.depth >= MAX_HELPER_DEPTH {
+            return false;
+        }
+        match item {
+            Item::Macro(im) => {
+                if im.mac.path.is_ident("macro_rules") {
+                    self.walk_macro_rules_item(env, im)
+                } else {
+                    walk_macro_tokens_scoped(self, env, &im.mac)
+                }
+            }
+            Item::Fn(item_fn) => self.walk_nested_fn(env, &item_fn.sig, item_fn.block.as_ref()),
+            Item::Mod(m) => {
+                let Some((_, sub)) = &m.content else {
+                    return false;
+                };
+                self.depth += 1;
+                let hit = sub.iter().any(|sub_item| self.on_item(env, sub_item));
+                self.depth -= 1;
+                hit
+            }
+            Item::Impl(imp) => imp.items.iter().any(|ii| {
+                matches!(ii, ImplItem::Fn(m) if self.walk_nested_fn(env, &m.sig, &m.block))
+            }),
+            Item::Trait(tr) => tr.items.iter().any(|ti| {
+                matches!(
+                    ti,
+                    TraitItem::Fn(m) if m.default.as_ref().is_some_and(|b| self.walk_nested_fn(env, &m.sig, b))
+                )
+            }),
+            _ => false,
+        }
+    }
+
     fn on_local_post(&mut self, env: &mut WalkEnv<'_>, local: &syn::Local) {
         if self.local_seeds.is_empty() {
             return;
@@ -252,6 +462,7 @@ fn run_non_volatile_write_check(
         iter_consumed: false,
         zero_only,
         local_seeds,
+        depth: 0,
     };
     let mut env = WalkEnv {
         taint: &mut buf_locals,

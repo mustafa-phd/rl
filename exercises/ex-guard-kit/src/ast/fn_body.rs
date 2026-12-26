@@ -61,6 +61,11 @@ impl<'a> FnBody<'a> {
         matches!(self.vis, Some(Visibility::Public(_)))
     }
 
+    /// يعيد ما إذا كانت الدالة خاصة (بلا محدّد رؤية صريح).
+    pub(crate) fn is_private(&self) -> bool {
+        matches!(self.vis, Some(Visibility::Inherited))
+    }
+
     /// يعيد ما إذا كانت الدالة معرّفة بـ `extern "<abi>"`.
     pub fn has_extern_abi(&self, abi: &str) -> bool {
         self.sig

@@ -8,6 +8,7 @@ mod value_flow_blocks_and_if;
 mod value_flow_match_and_iterators;
 mod wait_ready_bypasses;
 mod wave5_const_eval_and_aliases;
+mod wave7_hardening_and_helpers;
 
 use ex_guard_kit::{
     ParsedSource, assert_guard_rejects_bypasses, verify_volatile_read_write_guard,
@@ -44,4 +45,5 @@ pub fn run() {
     value_flow_match_and_iterators::run();
     provenance_and_colocated::run();
     wave5_const_eval_and_aliases::run();
+    wave7_hardening_and_helpers::run();
 }
