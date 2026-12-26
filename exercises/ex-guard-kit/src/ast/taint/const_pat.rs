@@ -83,7 +83,9 @@ pub fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> 
             }
             Some(ConstVal::Tuple(elems))
         }
-        _ => expr_const_bool_in(expr, env).map(ConstVal::Bool),
+        _ => expr_const_bool_in(expr, env)
+            .map(ConstVal::Bool)
+            .or_else(|| super::const_eval::expr_const_int(expr).map(ConstVal::Int)),
     }
 }
 

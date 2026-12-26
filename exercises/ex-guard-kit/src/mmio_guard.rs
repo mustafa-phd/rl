@@ -151,13 +151,13 @@ pub fn verify_volatile_read_write_guard(
                 .to_string(),
         );
     }
-    if !read_body.contains_call_in_unsafe_block("read_volatile") {
+    if !read_body.contains_call_in_unsafe_block_in_source(parsed, "read_volatile") {
         return Err(
             "انتهاك MMIO: يجب أن تستدعي `VolatileReg::read` الدالة `read_volatile(...)` داخل كتلة `unsafe { ... }` صريحة بدل فك المرجعية الخام."
                 .to_string(),
         );
     }
-    if !read_body.has_only_diverging_preconditions("read_volatile") {
+    if !read_body.has_only_diverging_preconditions_in_source(parsed, "read_volatile") {
         return Err(
             "انتهاك مسار التنفيذ: يُمنع إخفاء `read_volatile` خلف تفرّع شرطي أو حلقة داخل `VolatileReg::read`."
                 .to_string(),
@@ -193,13 +193,13 @@ pub fn verify_volatile_read_write_guard(
                 .to_string(),
         );
     }
-    if !write_body.contains_call_in_unsafe_block("write_volatile") {
+    if !write_body.contains_call_in_unsafe_block_in_source(parsed, "write_volatile") {
         return Err(
             "انتهاك MMIO: يجب أن تستدعي `VolatileReg::write` الدالة `write_volatile(...)` داخل كتلة `unsafe { ... }` صريحة بدل الكتابة غير المتطايرة."
                 .to_string(),
         );
     }
-    if !write_body.has_only_diverging_preconditions("write_volatile") {
+    if !write_body.has_only_diverging_preconditions_in_source(parsed, "write_volatile") {
         return Err(
             "انتهاك مسار التنفيذ: يُمنع إخفاء `write_volatile` خلف تفرّع شرطي أو حلقة داخل `VolatileReg::write`."
                 .to_string(),

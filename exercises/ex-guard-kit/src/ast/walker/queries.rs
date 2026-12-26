@@ -1,9 +1,12 @@
 //! دوال الاستعلام القياسية وبوعي السياق والتقليم فوق `AstWalker`.
 
+use std::collections::HashMap;
+
 use proc_macro2::{Delimiter, TokenTree};
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, File, ItemImpl, Signature, Type};
 
+use super::super::{ident_matches_with_aliases, unwrap_transparent_expr};
 use super::{AstEvent, AstWalker, WalkAction, WalkContext};
 
 #[inline]
@@ -255,24 +258,36 @@ pub(in crate::ast) fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
     any_in_expr(expr, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
 }
 
-fn expr_call_matches(node: &ExprCall, callee: &str) -> bool {
-    matches!(
-        node.func.as_ref(),
-        Expr::Path(ep)
-            if ep
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == callee)
-    )
+fn expr_call_matches_with_aliases(
+    node: &ExprCall,
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    let Expr::Path(ep) = unwrap_transparent_expr(node.func.as_ref()) else {
+        return false;
+    };
+    let Some(seg) = ep.path.segments.last() else {
+        return false;
+    };
+    if seg.ident == callee {
+        return true;
+    }
+    aliases.is_some_and(|map| ident_matches_with_aliases(&seg.ident, callee, map))
 }
 
-fn count_token_tree_calls(trees: &[TokenTree], callee: &str) -> usize {
+fn count_token_tree_calls_with_aliases(
+    trees: &[TokenTree],
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> usize {
     let mut count = 0;
     for (idx, tt) in trees.iter().enumerate() {
-        if let TokenTree::Ident(ident) = tt
-            && ident == callee
-        {
+        let TokenTree::Ident(ident) = tt else {
+            continue;
+        };
+        let matched = ident == callee
+            || aliases.is_some_and(|map| ident_matches_with_aliases(ident, callee, map));
+        if matched {
             let preceded_by_fn =
                 idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
             let followed_by_parens = matches!(
@@ -287,13 +302,21 @@ fn count_token_tree_calls(trees: &[TokenTree], callee: &str) -> usize {
     count
 }
 
-fn event_call_count(ev: AstEvent<'_>, callee: &str) -> usize {
+fn event_call_count_with_aliases(
+    ev: AstEvent<'_>,
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> usize {
     match ev {
-        AstEvent::ExprCall(ec) if expr_call_matches(ec, callee) => 1,
+        AstEvent::ExprCall(ec) if expr_call_matches_with_aliases(ec, callee, aliases) => 1,
         AstEvent::ExprMethodCall(mc) if mc.method == callee => 1,
-        AstEvent::TokenTrees(trees) => count_token_tree_calls(trees, callee),
+        AstEvent::TokenTrees(trees) => count_token_tree_calls_with_aliases(trees, callee, aliases),
         _ => 0,
     }
+}
+
+fn event_call_count(ev: AstEvent<'_>, callee: &str) -> usize {
+    event_call_count_with_aliases(ev, callee, None)
 }
 
 /// يحسب عدد استدعاءات `callee` (دالة أو أسلوب أو داخل ماكرو تنفيذي) داخل كتلة عبر `AstWalker`.
@@ -342,8 +365,22 @@ pub(in crate::ast) fn has_call_in_impl(item: &ItemImpl, callee: &str) -> bool {
 
 /// يتحقق من وجود استدعاء لـ `callee` داخل كتلة `unsafe { ... }` فعلية عبر `AstWalker` بوعي `unsafe_depth`.
 pub(in crate::ast) fn has_call_in_unsafe_block(block: &Block, callee: &str) -> bool {
+    has_call_in_unsafe_block_with_aliases(block, callee, None)
+}
+
+/// يتحقق من وجود استدعاء لـ `callee` (مع حلّ الأسماء المستعارة `use ... as` اختياريًا)
+/// داخل كتلة `unsafe { ... }` فعلية عبر `AstWalker` بوعي `unsafe_depth`.
+pub(in crate::ast) fn has_call_in_unsafe_block_with_aliases(
+    block: &Block,
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
     let mut walker = AstWalker::new_prunable(
-        |ev, ctx| bool_to_action(ctx.unsafe_depth > 0 && event_call_count(ev, callee) > 0),
+        |ev, ctx| {
+            bool_to_action(
+                ctx.unsafe_depth > 0 && event_call_count_with_aliases(ev, callee, aliases) > 0,
+            )
+        },
         WalkContext::default(),
         true,
         true,

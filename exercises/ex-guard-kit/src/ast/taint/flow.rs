@@ -28,58 +28,12 @@ struct SecretArgFlowAnalyzer<'a> {
     require_unsafe: bool,
     strict_pointer_provenance: bool,
     seed_idents: &'a [&'a str],
+    use_aliases: Option<&'a HashMap<String, Vec<String>>>,
     unsafe_depth: usize,
     matched_call_slots: Option<HashMap<usize, Vec<usize>>>,
 }
 
-fn expr_int_lit_u128(expr: &Expr) -> Option<u128> {
-    let Expr::Lit(el) = unwrap_transparent_expr(expr) else {
-        return None;
-    };
-    let syn::Lit::Int(li) = &el.lit else {
-        return None;
-    };
-    li.base10_parse::<u128>().ok()
-}
-
-pub(super) fn expr_is_statically_empty_range(expr: &Expr) -> bool {
-    let unwrapped = unwrap_transparent_expr(expr);
-    match unwrapped {
-        Expr::Range(range) => {
-            if let (Some(start), Some(end)) = (
-                range.start.as_deref().and_then(expr_int_lit_u128),
-                range.end.as_deref().and_then(expr_int_lit_u128),
-            ) {
-                match range.limits {
-                    syn::RangeLimits::HalfOpen(_) => start >= end,
-                    syn::RangeLimits::Closed(_) => start > end,
-                }
-            } else {
-                false
-            }
-        }
-        Expr::Array(arr) => arr.elems.is_empty(),
-        Expr::Repeat(rep) => expr_int_lit_u128(&rep.len) == Some(0),
-        Expr::Call(ec) => ec.args.is_empty() && expr_call_last_ident_in(ec, &["empty"]),
-        Expr::Path(ep)
-            if ep.qself.is_none()
-                && ep.path.segments.last().is_some_and(|s| s.ident == "None")
-                && (ep.path.segments.len() == 1
-                    || ep
-                        .path
-                        .segments
-                        .iter()
-                        .rev()
-                        .nth(1)
-                        .is_some_and(|s| s.ident == "Option")) =>
-        {
-            true
-        }
-        Expr::Reference(er) => expr_is_statically_empty_range(&er.expr),
-        Expr::MethodCall(mc) => expr_is_statically_empty_range(&mc.receiver),
-        _ => false,
-    }
-}
+pub(super) use super::const_eval::expr_is_statically_empty_range;
 
 fn expr_references_buf_or_len(
     expr: &Expr,
@@ -128,6 +82,21 @@ impl SecretArgFlowAnalyzer<'_> {
             self.source_fields,
             &[],
         ) == Some(TaintKind::SecretSlice)
+    }
+
+    fn expr_call_matches_targets(&self, ec: &ExprCall) -> bool {
+        expr_call_last_ident_in(ec, self.target_calls)
+            || self.use_aliases.is_some_and(|aliases| {
+                matches!(
+                    unwrap_transparent_expr(&ec.func),
+                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| {
+                        let name = seg.ident.to_string();
+                        self.target_calls
+                            .iter()
+                            .any(|&target| crate::ast::alias_resolves_to(&name, target, aliases))
+                    })
+                )
+            })
     }
 
     fn walk_invoked_closure_body(&mut self, env: &mut WalkEnv<'_>, body: &Expr) -> bool {
@@ -250,7 +219,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     fn on_call(&mut self, env: &mut WalkEnv<'_>, ec: &ExprCall) -> bool {
         let loop_ok = !self.require_loop || env.loop_depth > 0;
         let unsafe_ok = !self.require_unsafe || self.unsafe_depth > 0;
-        if loop_ok && unsafe_ok && expr_call_last_ident_in(ec, self.target_calls) {
+        if loop_ok && unsafe_ok && self.expr_call_matches_targets(ec) {
             if self.matched_call_slots.is_some() {
                 let mut slots = Vec::new();
                 if self.first_arg_or_receiver_only {
@@ -435,6 +404,7 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         require_unsafe: false,
         strict_pointer_provenance: false,
         seed_idents: &[],
+        use_aliases: None,
         unsafe_depth: 0,
         matched_call_slots: None,
     };
@@ -466,6 +436,7 @@ pub(in crate::ast) fn block_has_loop_ptr_call_with_tainted_arg(
         require_unsafe: false,
         strict_pointer_provenance: false,
         seed_idents: &[],
+        use_aliases: None,
         unsafe_depth: 0,
         matched_call_slots: None,
     };
@@ -553,6 +524,7 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source(
             require_unsafe: true,
             strict_pointer_provenance: group_idx == 0,
             seed_idents: seeds,
+            use_aliases: file_source.map(ParsedSource::use_aliases),
             unsafe_depth: 0,
             matched_call_slots: Some(HashMap::new()),
         };
