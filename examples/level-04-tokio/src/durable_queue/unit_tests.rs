@@ -4,9 +4,10 @@
 
 use super::DurableJobStore;
 use super::checkpoint::{
-    MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_JOBS, SNAPSHOT_CHECKSUM_LEN, SNAPSHOT_MAGIC, TMP_FILE_COUNTER,
-    checkpoint_encode_capacity, decode_snapshot, decode_snapshot_with_limits, encode_snapshot,
-    extract_checkpoint_data, open_store_blocking_with_limits,
+    CheckpointScratch, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_JOBS, SNAPSHOT_CHECKSUM_LEN,
+    SNAPSHOT_MAGIC, TMP_FILE_COUNTER, checkpoint_encode_capacity, decode_snapshot,
+    decode_snapshot_with_limits, encode_checkpoint_data_into, encode_snapshot,
+    extract_checkpoint_data_into, open_store_blocking_with_limits,
 };
 use super::state::StoreInner;
 use super::types::{
@@ -19,6 +20,7 @@ use super::wal::{
     parent_dir_or_current, remove_wal_after_checkpoint, wal_parent_dir_sync_count, wal_path_for,
     wal_remove_parent_dir_sync_count,
 };
+use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,9 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use tokio::time::Instant;
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
 
 const ATTEMPTS_2: NonZeroU32 = NonZeroU32::new(2).unwrap();
 const ATTEMPTS_3: NonZeroU32 = NonZeroU32::new(3).unwrap();
@@ -561,6 +566,8 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
         assert_eq!(s.get_job(j2).unwrap().status, JobStatus::Completed);
         assert_eq!(s.get_job(j3_active).unwrap().status, JobStatus::Queued);
     }
+
+    assert_post_rename_scratch_parity(&store, &db_path, &wal_path, policy, j1, j2, j3_active).await;
 }
 
 #[test]
@@ -721,32 +728,266 @@ async fn extract_checkpoint_data_shares_dead_letter_last_error_arc() {
         .unwrap();
     assert_eq!(outcome, DeadLetterOutcome::MovedToDlq);
 
-    let inner = store.inner.lock().unwrap();
-    let checkpoint = extract_checkpoint_data(&inner, 16);
-    let stored_rec = inner.jobs.get(&job_id).expect("stored dead-letter job");
-    let cloned_rec = checkpoint
-        .jobs
-        .iter()
-        .find(|rec| rec.id == job_id)
-        .expect("checkpoint dead-letter job");
+    {
+        let inner = store.inner.lock().unwrap();
+        let mut scratch = CheckpointScratch::default();
+        let _header = extract_checkpoint_data_into(&inner, 16, &mut scratch);
+        let stored_rec = inner.jobs.get(&job_id).expect("stored dead-letter job");
+        let cloned_rec = scratch
+            .jobs
+            .iter()
+            .find(|rec| rec.id == job_id)
+            .expect("checkpoint dead-letter job");
 
-    let (
-        JobStatus::DeadLetter {
-            last_error: stored_err,
-        },
-        JobStatus::DeadLetter {
-            last_error: cloned_err,
-        },
-    ) = (&stored_rec.status, &cloned_rec.status)
-    else {
-        panic!("expected DeadLetter status in both store and checkpoint");
+        let (
+            JobStatus::DeadLetter {
+                last_error: stored_err,
+            },
+            JobStatus::DeadLetter {
+                last_error: cloned_err,
+            },
+        ) = (&stored_rec.status, &cloned_rec.status)
+        else {
+            panic!("expected DeadLetter status in both store and checkpoint");
+        };
+        assert!(
+            Arc::ptr_eq(&err_arc, stored_err),
+            "store must retain original Arc<str> without reallocating"
+        );
+        assert!(
+            Arc::ptr_eq(stored_err, cloned_err),
+            "extract_checkpoint_data_into must share DeadLetter last_error via Arc::clone"
+        );
+    }
+
+    assert_extract_excess_zero_cold_single_alloc_and_warm_zero_allocs().await;
+    assert_extract_excess_nonzero_prunes_and_warm_zero_allocs().await;
+    assert_encode_reuses_encoded_buffer_with_zero_warm_allocs().await;
+    assert_scratch_shrinks_oversized_buffers_after_spike_subsides().await;
+}
+
+async fn build_store_with_jobs(completed: usize, active_queued: usize) -> DurableJobStore {
+    let store = DurableJobStore::new();
+    let now = Instant::now();
+    for i in 0..completed {
+        enqueue_claim_ack(
+            &store,
+            &format!("done:{i}"),
+            "payload-done",
+            ATTEMPTS_2,
+            now,
+        )
+        .await;
+    }
+    for i in 0..active_queued {
+        enqueue_fresh(
+            &store,
+            &format!("active:{i}"),
+            "payload-active",
+            ATTEMPTS_2,
+            now,
+        )
+        .await;
+    }
+    store
+}
+
+async fn assert_extract_excess_zero_cold_single_alloc_and_warm_zero_allocs() {
+    const RETAINED_JOBS: usize = 1_024;
+    let store = build_store_with_jobs(RETAINED_JOBS, 0).await;
+    let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut scratch = CheckpointScratch::default();
+
+    // البداية الباردة: تخصيص واحد فقط لمخزن `jobs` وصفر تخصيصات لـ `pruned_set` أو `pruned_terminal_ids`
+    let (cold_header, cold_delta) =
+        ALLOC.measure_allocs(|| extract_checkpoint_data_into(&inner, RETAINED_JOBS, &mut scratch));
+    assert_eq!(cold_header.next_id, inner.next_id);
+    assert_eq!(cold_header.next_lease_token, inner.next_lease_token);
+    assert_eq!(cold_header.checkpoint_wal_seq, inner.wal_seq);
+    assert_eq!(scratch.jobs.len(), RETAINED_JOBS);
+    assert!(scratch.pruned_terminal_ids.is_empty());
+    assert_eq!(
+        scratch.pruned_set.capacity(),
+        0,
+        "excess == 0 must not allocate pruned_set"
+    );
+    assert_eq!(
+        cold_delta,
+        AllocDelta::new(1, 0),
+        "cold start for 1,024 retained jobs must perform at most 1 allocation and 0 reallocs"
+    );
+
+    // الحالة المستقرة الدافئة: صفر تخصيصات كومة تحت القفل
+    let (warm_header, warm_delta) =
+        ALLOC.measure_allocs(|| extract_checkpoint_data_into(&inner, RETAINED_JOBS, &mut scratch));
+    assert_eq!(warm_header, cold_header);
+    assert_eq!(scratch.jobs.len(), RETAINED_JOBS);
+    assert!(scratch.pruned_terminal_ids.is_empty());
+    assert_eq!(scratch.pruned_set.capacity(), 0);
+    assert_eq!(
+        warm_delta,
+        AllocDelta::ZERO,
+        "warm extract_checkpoint_data_into with excess == 0 must perform zero heap allocations"
+    );
+}
+
+async fn assert_extract_excess_nonzero_prunes_and_warm_zero_allocs() {
+    let store = build_store_with_jobs(128, 16).await;
+    let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut scratch = CheckpointScratch::default();
+
+    let header = extract_checkpoint_data_into(&inner, 64, &mut scratch);
+    assert_eq!(header.next_id, inner.next_id);
+    assert_eq!(scratch.pruned_terminal_ids.len(), 64);
+    assert_eq!(scratch.jobs.len(), 80);
+    for pruned_id in &scratch.pruned_terminal_ids {
+        assert!(
+            scratch.jobs.iter().all(|rec| rec.id != *pruned_id),
+            "pruned job {pruned_id} must be excluded from retained checkpoint jobs"
+        );
+    }
+
+    // تسخين الحالة المستقرة مع `excess > 0`: يجب أن يُنجز بصفر تخصيصات كومة
+    let (warm_header, warm_delta) =
+        ALLOC.measure_allocs(|| extract_checkpoint_data_into(&inner, 64, &mut scratch));
+    assert_eq!(warm_header, header);
+    assert_eq!(scratch.pruned_terminal_ids.len(), 64);
+    assert_eq!(scratch.jobs.len(), 80);
+    assert_eq!(
+        warm_delta,
+        AllocDelta::ZERO,
+        "warm extract_checkpoint_data_into with excess > 0 must perform zero heap allocations"
+    );
+}
+
+async fn assert_encode_reuses_encoded_buffer_with_zero_warm_allocs() {
+    let store = build_store_with_jobs(32, 16).await;
+    let now = Instant::now();
+    let now_ms = now_epoch_ms();
+    let mut scratch = CheckpointScratch::default();
+
+    let header = {
+        let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        extract_checkpoint_data_into(&inner, 64, &mut scratch)
     };
+    encode_checkpoint_data_into(header, &mut scratch, now, now_ms);
+    let first_len = scratch.encoded.len();
+    assert!(first_len > SNAPSHOT_MAGIC.len() + SNAPSHOT_CHECKSUM_LEN);
+
+    let ((), warm_delta) =
+        ALLOC.measure_allocs(|| encode_checkpoint_data_into(header, &mut scratch, now, now_ms));
+    assert_eq!(
+        warm_delta,
+        AllocDelta::ZERO,
+        "warm encode_checkpoint_data_into must reuse scratch.encoded with zero heap allocations"
+    );
+    assert_eq!(scratch.encoded.len(), first_len);
+
+    let decoded = decode_snapshot(&scratch.encoded, now, now_ms).expect("valid DJOB0003 snapshot");
+    assert_eq!(decoded.jobs.len(), 48);
+}
+
+async fn assert_scratch_shrinks_oversized_buffers_after_spike_subsides() {
+    let spike_store = build_store_with_jobs(2_048, 0).await;
+    let small_store = build_store_with_jobs(8, 0).await;
+    let now = Instant::now();
+    let now_ms = now_epoch_ms();
+    let mut scratch = CheckpointScratch::default();
+
+    // 1) ذروة حمل مع تقليم 1,024 مهمة نهائية لتوسيع جميع المخازن الأربعة
+    {
+        let inner = spike_store
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let header = extract_checkpoint_data_into(&inner, 1_024, &mut scratch);
+        encode_checkpoint_data_into(header, &mut scratch, now, now_ms);
+    }
+    assert!(scratch.jobs.capacity() >= 1_024);
+    assert!(scratch.pruned_terminal_ids.capacity() >= 1_024);
+    assert!(scratch.pruned_set.capacity() >= 1_024);
+    assert!(scratch.encoded.capacity() >= 64 * 1024);
+
+    // بعد الذروة مباشرةً تبقى السعات دافئة لأنها تطابق حجم العمل الحالي
+    scratch.finish_compaction();
+    assert!(scratch.jobs.is_empty());
+    assert!(scratch.pruned_terminal_ids.is_empty());
+    assert!(scratch.pruned_set.is_empty());
+    assert!(scratch.encoded.is_empty());
+    assert!(scratch.jobs.capacity() >= 1_024);
+
+    // 2) بعد انحسار الذروة إلى 8 مهام و excess == 0 تتقلص السعات المتضخّمة إلى سقف محدود
+    {
+        let inner = small_store
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let header = extract_checkpoint_data_into(&inner, 1_024, &mut scratch);
+        encode_checkpoint_data_into(header, &mut scratch, now, now_ms);
+    }
+    scratch.finish_compaction();
+
+    assert!(scratch.jobs.is_empty());
+    assert!(scratch.pruned_terminal_ids.is_empty());
+    assert!(scratch.pruned_set.is_empty());
+    assert!(scratch.encoded.is_empty());
     assert!(
-        Arc::ptr_eq(&err_arc, stored_err),
-        "store must retain original Arc<str> without reallocating"
+        scratch.jobs.capacity() <= 128,
+        "oversized jobs scratch buffer must shrink after spike subsides (got {})",
+        scratch.jobs.capacity()
     );
     assert!(
-        Arc::ptr_eq(stored_err, cloned_err),
-        "extract_checkpoint_data must share DeadLetter last_error via Arc::clone"
+        scratch.pruned_terminal_ids.capacity() <= 128,
+        "oversized pruned_terminal_ids scratch buffer must shrink after spike subsides (got {})",
+        scratch.pruned_terminal_ids.capacity()
+    );
+    assert!(
+        scratch.pruned_set.capacity() < 1_024,
+        "oversized pruned_set scratch buffer must shrink after spike subsides (got {})",
+        scratch.pruned_set.capacity()
+    );
+    assert!(
+        scratch.encoded.capacity() <= 8 * 1024,
+        "oversized encoded scratch buffer must shrink after spike subsides (got {})",
+        scratch.encoded.capacity()
+    );
+}
+
+async fn assert_post_rename_scratch_parity(
+    store: &DurableJobStore,
+    db_path: &Path,
+    wal_path: &Path,
+    policy: CompactionPolicy,
+    pruned_job: JobId,
+    retained_done: JobId,
+    active_job: JobId,
+) {
+    // بعد فشل `PostRenameDirSync` يجب أن تكون مخازن scratch مفرَّغة من المراجع مع بقاء السعة دافئة
+    let stats_after_err = store.disk_scratch_stats().await.unwrap();
+    assert_eq!(stats_after_err.jobs_len, 0);
+    assert_eq!(stats_after_err.pruned_ids_len, 0);
+    assert_eq!(stats_after_err.pruned_set_len, 0);
+    assert_eq!(stats_after_err.encoded_len, 0);
+    assert!(stats_after_err.jobs_cap >= 2);
+    assert!(stats_after_err.pruned_ids_cap >= 1);
+    assert!(stats_after_err.pruned_set_cap >= 1);
+    assert!(stats_after_err.encoded_cap > 0);
+
+    // الضغط اللاحق ينجح ويعيد استخدام المخازن ويزيل ملف WAL المتبقي
+    store.sync_to_disk().await.unwrap();
+    assert!(!wal_path.exists());
+    assert_eq!(store.disk_commit_stats().await, Some((0, 0)));
+
+    let reopened = DurableJobStore::open_with_policy(db_path, policy)
+        .await
+        .unwrap();
+    assert!(reopened.get_job(pruned_job).is_none());
+    assert_eq!(
+        reopened.get_job(retained_done).unwrap().status,
+        JobStatus::Completed
+    );
+    assert_eq!(
+        reopened.get_job(active_job).unwrap().status,
+        JobStatus::Queued
     );
 }

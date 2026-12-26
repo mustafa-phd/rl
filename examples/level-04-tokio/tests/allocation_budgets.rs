@@ -149,6 +149,14 @@ fn overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations() {
     assert_raft_and_bft_invariant_checks_zero_allocs();
 }
 
+fn poll_ready_allocs<F: Future>(fut: F) -> (Poll<F::Output>, AllocDelta) {
+    measure_allocs(|| {
+        let mut fut = std::pin::pin!(fut);
+        let mut cx = Context::from_waker(Waker::noop());
+        fut.as_mut().poll(&mut cx)
+    })
+}
+
 /// يثبت عبر `rl-alloc-counter` أن استطلاعات `claim_next` الخاملة، وإدراجات `enqueue` المكرّرة،
 /// وفحوص العقود المنتهية/القديمة على مخزن [`DurableJobStore`] المدعوم بالقرص (والذاكرة)
 /// تُنجز بصفر تخصيصات كومة (`AllocDelta::ZERO`) وصفر كتابات قرص.
@@ -174,255 +182,219 @@ fn assert_durable_job_store_disk_and_memory_noops_zero_allocs() {
         let t0 = Instant::now();
 
         for (label, store) in [("disk", &disk_store), ("memory", &mem_store)] {
-            // 1) تهيئة مخزن غير فارغ بمهمة مؤجَّلة ومهمة مستأجَرة
-            let EnqueueOutcome::Enqueued(dup_id) = store
-                .enqueue(
-                    "order:dup-key",
-                    "payload-1",
-                    attempts,
-                    t0 + Duration::from_secs(60),
-                )
-                .await
-                .expect("enqueue delayed job")
-            else {
-                panic!("expected fresh enqueue");
-            };
-            let EnqueueOutcome::Enqueued(leased_id) = store
-                .enqueue("order:leased", "payload-2", attempts, t0)
-                .await
-                .expect("enqueue ready job")
-            else {
-                panic!("expected fresh enqueue");
-            };
-            let leased = store
-                .claim_next("worker-1", Duration::from_secs(60), t0)
-                .await
-                .expect("claim job")
-                .expect("leased job");
-            assert_eq!(leased.id, leased_id);
-
-            let stale_token = LeaseToken::new(leased.lease_token.get() + 99).unwrap();
-            let missing_id = JobId::new(99_999).unwrap();
-
-            // 2) سحب خامل (لا مهام جاهزة ولا عقود منتهية): يجب أن يكون AllocDelta::ZERO
-            let (idle_res, idle_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.claim_next(
-                    "worker-idle",
-                    Duration::from_secs(10),
-                    t0 + Duration::from_secs(1),
-                ));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(idle_res, Poll::Ready(Ok(None)));
-            assert_eq!(
-                idle_delta,
-                AllocDelta::ZERO,
-                "{label}: idle claim_next must perform zero heap allocations"
-            );
-
-            // 3) إدراج مكرّر بنفس مفتاح عدم التكرار: يجب أن يكون AllocDelta::ZERO
-            let (dup_res, dup_delta) = measure_allocs(|| {
-                let mut fut =
-                    std::pin::pin!(
-                        store.enqueue("order:dup-key", "ignored-payload", attempts, t0,)
-                    );
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(dup_res, Poll::Ready(Ok(EnqueueOutcome::Duplicate(dup_id))));
-            assert_eq!(
-                dup_delta,
-                AllocDelta::ZERO,
-                "{label}: duplicate enqueue must perform zero heap allocations"
-            );
-
-            // 4) انتقالات عقود قديمة/غير مطابقة (renew, ack, fail_or_dlq, dead_letter, release): AllocDelta::ZERO
-            let (renew_res, renew_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.renew_lease(
-                    leased_id,
-                    stale_token,
-                    Duration::from_secs(10),
-                    t0,
-                ));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(renew_res, Poll::Ready(Ok(false)));
-            assert_eq!(renew_delta, AllocDelta::ZERO);
-
-            let (ack_res, ack_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.ack_completed(missing_id, stale_token));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(ack_res, Poll::Ready(Ok(false)));
-            assert_eq!(ack_delta, AllocDelta::ZERO);
-
-            let (fail_res, fail_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.fail_or_dlq(
-                    leased_id,
-                    stale_token,
-                    "stale error must not allocate",
-                    Duration::from_secs(5),
-                    t0,
-                ));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(fail_res, Poll::Ready(Ok(FailOutcome::StaleLeaseIgnored)));
-            assert_eq!(fail_delta, AllocDelta::ZERO);
-
-            let (dlq_res, dlq_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.dead_letter(
-                    leased_id,
-                    stale_token,
-                    "stale permanent error must not allocate",
-                ));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(
-                dlq_res,
-                Poll::Ready(Ok(DeadLetterOutcome::StaleLeaseIgnored))
-            );
-            assert_eq!(dlq_delta, AllocDelta::ZERO);
-
-            let (rel_res, rel_delta) = measure_allocs(|| {
-                let mut fut = std::pin::pin!(store.release_lease(leased_id, stale_token, t0));
-                let mut cx = Context::from_waker(Waker::noop());
-                fut.as_mut().poll(&mut cx)
-            });
-            assert_eq!(rel_res, Poll::Ready(Ok(false)));
-            assert_eq!(rel_delta, AllocDelta::ZERO);
+            assert_durable_store_noop_and_stale_lease_zero_allocs(label, store, attempts, t0).await;
         }
 
-        // 5) إثبات 0 تخصيصات كومة على المسار الساخن لسحب/استرداد/تمديد/تحرير/تأكيد المهام في الذاكرة
-        //    (يثبت أن `apply_wal_entry(WalEntry::Claim)` لا ينسخ `JobStatus` ولا يخصّص على الكومة)
-        let hot_store = DurableJobStore::new();
-        let worker_id: Arc<str> = Arc::from("worker-hot");
-        let t_hot = Instant::now();
-        // تسخين فهارس BTreeSet و VecDeque بمهام تمهيدية حتى لا تخصّص العقد الجذرية أثناء القياس
-        let EnqueueOutcome::Enqueued(warm_done) = hot_store
-            .enqueue("hot:warm-done", "p", attempts, t_hot)
-            .await
-            .expect("enqueue warm_done")
-        else {
-            panic!("expected fresh enqueue");
-        };
-        let warm_leased = hot_store
-            .claim_next(Arc::clone(&worker_id), Duration::from_secs(60), t_hot)
-            .await
-            .expect("claim warm_done")
-            .expect("warm_done leased");
-        assert_eq!(warm_leased.id, warm_done);
-        assert!(
-            hot_store
-                .ack_completed(warm_leased.id, warm_leased.lease_token)
-                .await
-                .expect("ack warm_done")
-        );
-
-        // إبقاء مهمة مستأجَرة وأخرى مؤجّلة في الفهارس للحفاظ على العقد الجذرية مخصّصة مسبقًا
-        hot_store
-            .enqueue("hot:anchor-leased", "p", attempts, t_hot)
-            .await
-            .expect("enqueue anchor leased");
-        let _anchor_leased = hot_store
-            .claim_next(Arc::clone(&worker_id), Duration::from_secs(600), t_hot)
-            .await
-            .expect("claim anchor leased")
-            .expect("anchor leased");
-        hot_store
-            .enqueue(
-                "hot:anchor-queued",
-                "p",
-                attempts,
-                t_hot + Duration::from_secs(600),
-            )
-            .await
-            .expect("enqueue anchor queued");
-
-        let EnqueueOutcome::Enqueued(target_id) = hot_store
-            .enqueue("hot:target", "payload-hot", attempts, t_hot)
-            .await
-            .expect("enqueue target")
-        else {
-            panic!("expected fresh enqueue");
-        };
-
-        let (claim_res, claim_delta) = measure_allocs(|| {
-            let mut fut = std::pin::pin!(hot_store.claim_next(
-                Arc::clone(&worker_id),
-                Duration::from_secs(10),
-                t_hot,
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            fut.as_mut().poll(&mut cx)
-        });
-        let leased = match claim_res {
-            Poll::Ready(Ok(Some(job))) => job,
-            other => panic!("expected claimed target job, got {other:?}"),
-        };
-        assert_eq!(leased.id, target_id);
-        assert_eq!(
-            claim_delta,
-            AllocDelta::ZERO,
-            "hot-path claim_next / apply_wal_entry(Claim) must perform zero heap allocations"
-        );
-
-        let (renew_ok_res, renew_ok_delta) = measure_allocs(|| {
-            let mut fut = std::pin::pin!(hot_store.renew_lease(
-                leased.id,
-                leased.lease_token,
-                Duration::from_secs(10),
-                t_hot + Duration::from_secs(1),
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            fut.as_mut().poll(&mut cx)
-        });
-        assert_eq!(renew_ok_res, Poll::Ready(Ok(true)));
-        assert_eq!(
-            renew_ok_delta,
-            AllocDelta::ZERO,
-            "hot-path renew_lease must perform zero heap allocations"
-        );
-
-        let (reclaim_res, reclaim_delta) = measure_allocs(|| {
-            let mut fut = std::pin::pin!(hot_store.claim_next(
-                Arc::clone(&worker_id),
-                Duration::from_secs(10),
-                t_hot + Duration::from_secs(20),
-            ));
-            let mut cx = Context::from_waker(Waker::noop());
-            fut.as_mut().poll(&mut cx)
-        });
-        let reclaimed = match reclaim_res {
-            Poll::Ready(Ok(Some(job))) => job,
-            other => panic!("expected reclaimed target job, got {other:?}"),
-        };
-        assert_eq!(reclaimed.id, target_id);
-        assert_eq!(
-            reclaim_delta,
-            AllocDelta::ZERO,
-            "hot-path expired-lease reclaim must perform zero heap allocations"
-        );
-
-        let (ack_ok_res, ack_ok_delta) = measure_allocs(|| {
-            let mut fut =
-                std::pin::pin!(hot_store.ack_completed(reclaimed.id, reclaimed.lease_token));
-            let mut cx = Context::from_waker(Waker::noop());
-            fut.as_mut().poll(&mut cx)
-        });
-        assert_eq!(ack_ok_res, Poll::Ready(Ok(true)));
-        assert_eq!(
-            ack_ok_delta,
-            AllocDelta::ZERO,
-            "hot-path ack_completed must perform zero heap allocations"
-        );
+        assert_durable_store_memory_hot_path_zero_allocs(attempts).await;
     });
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+async fn assert_durable_store_noop_and_stale_lease_zero_allocs(
+    label: &str,
+    store: &DurableJobStore,
+    attempts: NonZeroU32,
+    t0: Instant,
+) {
+    // 1) تهيئة مخزن غير فارغ بمهمة مؤجَّلة ومهمة مستأجَرة
+    let EnqueueOutcome::Enqueued(dup_id) = store
+        .enqueue(
+            "order:dup-key",
+            "payload-1",
+            attempts,
+            t0 + Duration::from_secs(60),
+        )
+        .await
+        .expect("enqueue delayed job")
+    else {
+        panic!("expected fresh enqueue");
+    };
+    let EnqueueOutcome::Enqueued(leased_id) = store
+        .enqueue("order:leased", "payload-2", attempts, t0)
+        .await
+        .expect("enqueue ready job")
+    else {
+        panic!("expected fresh enqueue");
+    };
+    let leased = store
+        .claim_next("worker-1", Duration::from_secs(60), t0)
+        .await
+        .expect("claim job")
+        .expect("leased job");
+    assert_eq!(leased.id, leased_id);
+
+    let stale_token = LeaseToken::new(leased.lease_token.get() + 99).unwrap();
+    let missing_id = JobId::new(99_999).unwrap();
+
+    // 2) سحب خامل (لا مهام جاهزة ولا عقود منتهية): يجب أن يكون AllocDelta::ZERO
+    let (idle_res, idle_delta) = poll_ready_allocs(store.claim_next(
+        "worker-idle",
+        Duration::from_secs(10),
+        t0 + Duration::from_secs(1),
+    ));
+    assert_eq!(idle_res, Poll::Ready(Ok(None)));
+    assert_eq!(
+        idle_delta,
+        AllocDelta::ZERO,
+        "{label}: idle claim_next must perform zero heap allocations"
+    );
+
+    // 3) إدراج مكرّر بنفس مفتاح عدم التكرار: يجب أن يكون AllocDelta::ZERO
+    let (dup_res, dup_delta) =
+        poll_ready_allocs(store.enqueue("order:dup-key", "ignored-payload", attempts, t0));
+    assert_eq!(dup_res, Poll::Ready(Ok(EnqueueOutcome::Duplicate(dup_id))));
+    assert_eq!(
+        dup_delta,
+        AllocDelta::ZERO,
+        "{label}: duplicate enqueue must perform zero heap allocations"
+    );
+
+    // 4) انتقالات عقود قديمة/غير مطابقة (renew, ack, fail_or_dlq, dead_letter, release): AllocDelta::ZERO
+    let (renew_res, renew_delta) =
+        poll_ready_allocs(store.renew_lease(leased_id, stale_token, Duration::from_secs(10), t0));
+    assert_eq!(renew_res, Poll::Ready(Ok(false)));
+    assert_eq!(renew_delta, AllocDelta::ZERO);
+
+    let (ack_res, ack_delta) = poll_ready_allocs(store.ack_completed(missing_id, stale_token));
+    assert_eq!(ack_res, Poll::Ready(Ok(false)));
+    assert_eq!(ack_delta, AllocDelta::ZERO);
+
+    let (fail_res, fail_delta) = poll_ready_allocs(store.fail_or_dlq(
+        leased_id,
+        stale_token,
+        "stale error must not allocate",
+        Duration::from_secs(5),
+        t0,
+    ));
+    assert_eq!(fail_res, Poll::Ready(Ok(FailOutcome::StaleLeaseIgnored)));
+    assert_eq!(fail_delta, AllocDelta::ZERO);
+
+    let (dlq_res, dlq_delta) = poll_ready_allocs(store.dead_letter(
+        leased_id,
+        stale_token,
+        "stale permanent error must not allocate",
+    ));
+    assert_eq!(
+        dlq_res,
+        Poll::Ready(Ok(DeadLetterOutcome::StaleLeaseIgnored))
+    );
+    assert_eq!(dlq_delta, AllocDelta::ZERO);
+
+    let (rel_res, rel_delta) = poll_ready_allocs(store.release_lease(leased_id, stale_token, t0));
+    assert_eq!(rel_res, Poll::Ready(Ok(false)));
+    assert_eq!(rel_delta, AllocDelta::ZERO);
+}
+
+/// يثبت 0 تخصيصات كومة على المسار الساخن لسحب/استرداد/تمديد/تأكيد المهام في الذاكرة
+/// (يثبت أن `apply_wal_entry(WalEntry::Claim)` لا ينسخ `JobStatus` ولا يخصّص على الكومة).
+async fn assert_durable_store_memory_hot_path_zero_allocs(attempts: NonZeroU32) {
+    let hot_store = DurableJobStore::new();
+    let worker_id: Arc<str> = Arc::from("worker-hot");
+    let t_hot = Instant::now();
+
+    // تسخين فهارس BTreeSet و VecDeque بمهام تمهيدية حتى لا تخصّص العقد الجذرية أثناء القياس
+    let EnqueueOutcome::Enqueued(warm_done) = hot_store
+        .enqueue("hot:warm-done", "p", attempts, t_hot)
+        .await
+        .expect("enqueue warm_done")
+    else {
+        panic!("expected fresh enqueue");
+    };
+    let warm_leased = hot_store
+        .claim_next(Arc::clone(&worker_id), Duration::from_secs(60), t_hot)
+        .await
+        .expect("claim warm_done")
+        .expect("warm_done leased");
+    assert_eq!(warm_leased.id, warm_done);
+    assert!(
+        hot_store
+            .ack_completed(warm_leased.id, warm_leased.lease_token)
+            .await
+            .expect("ack warm_done")
+    );
+
+    // إبقاء مهمة مستأجَرة وأخرى مؤجّلة في الفهارس للحفاظ على العقد الجذرية مخصّصة مسبقًا
+    hot_store
+        .enqueue("hot:anchor-leased", "p", attempts, t_hot)
+        .await
+        .expect("enqueue anchor leased");
+    let _anchor_leased = hot_store
+        .claim_next(Arc::clone(&worker_id), Duration::from_secs(600), t_hot)
+        .await
+        .expect("claim anchor leased")
+        .expect("anchor leased");
+    hot_store
+        .enqueue(
+            "hot:anchor-queued",
+            "p",
+            attempts,
+            t_hot + Duration::from_secs(600),
+        )
+        .await
+        .expect("enqueue anchor queued");
+
+    let EnqueueOutcome::Enqueued(target_id) = hot_store
+        .enqueue("hot:target", "payload-hot", attempts, t_hot)
+        .await
+        .expect("enqueue target")
+    else {
+        panic!("expected fresh enqueue");
+    };
+
+    let (claim_res, claim_delta) = poll_ready_allocs(hot_store.claim_next(
+        Arc::clone(&worker_id),
+        Duration::from_secs(10),
+        t_hot,
+    ));
+    let leased = match claim_res {
+        Poll::Ready(Ok(Some(job))) => job,
+        other => panic!("expected claimed target job, got {other:?}"),
+    };
+    assert_eq!(leased.id, target_id);
+    assert_eq!(
+        claim_delta,
+        AllocDelta::ZERO,
+        "hot-path claim_next / apply_wal_entry(Claim) must perform zero heap allocations"
+    );
+
+    let (renew_ok_res, renew_ok_delta) = poll_ready_allocs(hot_store.renew_lease(
+        leased.id,
+        leased.lease_token,
+        Duration::from_secs(10),
+        t_hot + Duration::from_secs(1),
+    ));
+    assert_eq!(renew_ok_res, Poll::Ready(Ok(true)));
+    assert_eq!(
+        renew_ok_delta,
+        AllocDelta::ZERO,
+        "hot-path renew_lease must perform zero heap allocations"
+    );
+
+    let (reclaim_res, reclaim_delta) = poll_ready_allocs(hot_store.claim_next(
+        Arc::clone(&worker_id),
+        Duration::from_secs(10),
+        t_hot + Duration::from_secs(20),
+    ));
+    let reclaimed = match reclaim_res {
+        Poll::Ready(Ok(Some(job))) => job,
+        other => panic!("expected reclaimed target job, got {other:?}"),
+    };
+    assert_eq!(reclaimed.id, target_id);
+    assert_eq!(
+        reclaim_delta,
+        AllocDelta::ZERO,
+        "hot-path expired-lease reclaim must perform zero heap allocations"
+    );
+
+    let (ack_ok_res, ack_ok_delta) =
+        poll_ready_allocs(hot_store.ack_completed(reclaimed.id, reclaimed.lease_token));
+    assert_eq!(ack_ok_res, Poll::Ready(Ok(true)));
+    assert_eq!(
+        ack_ok_delta,
+        AllocDelta::ZERO,
+        "hot-path ack_completed must perform zero heap allocations"
+    );
 }
 
 /// يثبت عبر `rl-alloc-counter` أن فحوص ثوابت الأمان في [`SimCluster::verify_invariants`]
@@ -430,8 +402,14 @@ fn assert_durable_job_store_disk_and_memory_noops_zero_allocs() {
 /// تُنجَز بصفر تخصيصات كومة (`AllocDelta::ZERO`)، وأن نسخ اللاحقة عبر أقران متعددين لا يخصّص
 /// أي `BTreeMap` على الكومة.
 fn assert_raft_and_bft_invariant_checks_zero_allocs() {
-    // 1) تسخين عنقود Raft من 5 عقد (انتخاب + التزام أوامر + ضغط سجل + ReadIndex)
-    //    ثم قياس `SimCluster::verify_invariants` بصفر تخصيصات كومة.
+    assert_raft_invariants_zero_allocs();
+    assert_bft_safety_and_warm_view_zero_allocs();
+    assert_raft_broadcast_append_entries_alloc_budget();
+}
+
+/// يسخّن عنقود Raft من 5 عقد (انتخاب + التزام أوامر + ضغط سجل + ReadIndex)
+/// ثم يقيس `SimCluster::verify_invariants` بصفر تخصيصات كومة.
+fn assert_raft_invariants_zero_allocs() {
     let faults = FaultConfig {
         drop_percent: 0,
         min_delay: 1,
@@ -458,8 +436,11 @@ fn assert_raft_and_bft_invariant_checks_zero_allocs() {
         AllocDelta::ZERO,
         "SimCluster::verify_invariants must perform zero heap allocations on valid clusters"
     );
+}
 
-    // 2) تسخين عنقود BFT عبر عدة جولات صادقة وجولة ازدواجية ثم قياس `BftCluster::check_safety`.
+/// يسخّن عنقود BFT عبر عدة جولات صادقة وجولة ازدواجية ثم يقيس `BftCluster::check_safety`
+/// وإعادة تشغيل جولة صادقة دافئة عبر `InlineQcs` بصفر تخصيصات كومة.
+fn assert_bft_safety_and_warm_view_zero_allocs() {
     let byzantine = BTreeSet::from([ReplicaId::new(3)]);
     let mut bft_cluster =
         BftCluster::try_with_standard_quorum(4, byzantine).expect("valid 4-node BFT cluster");
@@ -519,11 +500,13 @@ fn assert_raft_and_bft_invariant_checks_zero_allocs() {
         AllocDelta::ZERO,
         "warm BftCluster::run_honest_view must perform zero heap allocations via InlineQcs"
     );
+}
 
-    // 3) قياس المسار الدافئ في `RaftNode::broadcast_append_entries`:
-    //    - بث النبضات للأقران المواكبين: AllocDelta::ZERO.
-    //    - بث لاحقة مشتركة إلى 4 أقران بنفس next_index: تخصيص واحد فقط لشريحة `Arc<[LogEntry]>`
-    //      بلا أي تخصيص `BTreeMap` على الكومة.
+/// يقيس المسار الدافئ في `RaftNode::broadcast_append_entries`:
+/// - بث النبضات للأقران المواكبين: `AllocDelta::ZERO`.
+/// - بث لاحقة مشتركة إلى 4 أقران بنفس `next_index`: تخصيص واحد فقط لشريحة `Arc<[LogEntry]>`
+///   بلا أي تخصيص `BTreeMap` على الكومة.
+fn assert_raft_broadcast_append_entries_alloc_budget() {
     struct PreallocatedNet {
         sent: Vec<(NodeId, Rpc)>,
     }
@@ -556,6 +539,7 @@ fn assert_raft_and_bft_invariant_checks_zero_allocs() {
         );
     }
     assert_eq!(node.role(), Role::Leader);
+
     // مزامنة جميع الأقران الأربعة مع مدخل NoOp الابتدائي
     let last_idx = node.last_log_index();
     for peer in 1..=4 {
@@ -573,6 +557,7 @@ fn assert_raft_and_bft_invariant_checks_zero_allocs() {
             &mut trace,
         );
     }
+
     // تسخين نبضة أولى لتهيئة `EMPTY_LOG_ENTRIES` وسعة `VecDeque` مرة واحدة
     let first_hb = node.heartbeat_deadline().expect("leader heartbeat");
     clock.advance(first_hb - clock.now());
