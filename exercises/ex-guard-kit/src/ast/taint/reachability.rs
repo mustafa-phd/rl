@@ -36,7 +36,8 @@ fn expr_method_call_contains_reachable_call(
     if loop_ok && mc.method == callee {
         return true;
     }
-    let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
+    let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m)
+        && !(require_active_loop && loop_depth == 0 && mc.method == "next");
     let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
     let receiver_consumed = (iter_consumed || is_consuming) && !receiver_empty;
     if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {

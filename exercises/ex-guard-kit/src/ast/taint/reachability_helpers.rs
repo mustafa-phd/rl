@@ -56,7 +56,7 @@ impl<'src> ReachabilityCtx<'src> {
             file_source,
             visited,
             helper_depth: 0,
-            const_bools: ConstBoolScope::new(),
+            const_bools: ConstBoolScope::for_block(root_block),
         }
     }
 }
@@ -458,7 +458,7 @@ fn helper_body_invokes_param_at(
         return false;
     }
     ctx.helper_depth += 1;
-    let saved_bools = std::mem::take(&mut ctx.const_bools);
+    let saved_bools = std::mem::replace(&mut ctx.const_bools, ConstBoolScope::for_block(block));
     let invoked =
         block_invokes_param_reachably(block, &param_names, false, &LocalFnScope::Empty, ctx);
     ctx.const_bools = saved_bools;
@@ -540,7 +540,10 @@ pub(super) fn expr_call_contains_reachable_call(
             ctx,
         );
     }
-    let allow_primitive_closures = !require_active_loop
+    let is_consumed_repeat_with = iter_consumed
+        && ec.args.len() == 1
+        && expr_call_matches_callee(ec, "repeat_with", ctx.file_source);
+    let allow_primitive = !require_active_loop
         && (expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
             || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS)));
     if expr_contains_reachable_call(
@@ -555,23 +558,28 @@ pub(super) fn expr_call_contains_reachable_call(
         return true;
     }
     for (arg_idx, arg) in ec.args.iter().enumerate() {
-        if !require_active_loop
-            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-            && match call_invokes_closure_arg(ec, arg_idx, local_fns, ctx) {
-                Some(invoked) => invoked,
-                None => allow_primitive_closures,
+        if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg) {
+            let helper = call_invokes_closure_arg(ec, arg_idx, local_fns, ctx);
+            let next_depth = if is_consumed_repeat_with && arg_idx == 0 && helper.is_none() {
+                Some(loop_depth + 1)
+            } else if !require_active_loop && helper.unwrap_or(allow_primitive) {
+                Some(loop_depth)
+            } else {
+                None
+            };
+            if let Some(d) = next_depth
+                && expr_contains_reachable_call(
+                    &closure.body,
+                    callee,
+                    require_active_loop,
+                    d,
+                    false,
+                    local_fns,
+                    ctx,
+                )
+            {
+                return true;
             }
-            && expr_contains_reachable_call(
-                &closure.body,
-                callee,
-                require_active_loop,
-                loop_depth,
-                false,
-                local_fns,
-                ctx,
-            )
-        {
-            return true;
         }
         if expr_contains_reachable_call(
             arg,

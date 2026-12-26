@@ -136,6 +136,18 @@ impl<'a> FnBody<'a> {
         block_has_only_diverging_preconditions(self.block, callee)
     }
 
+    /// نسخة واعية بالأسماء المستعارة (`use ... as`) من [`Self::has_only_diverging_preconditions`].
+    pub fn has_only_diverging_preconditions_in_source(
+        &self,
+        source: &ParsedSource,
+        callee: &str,
+    ) -> bool {
+        if self.has_loop() {
+            return false;
+        }
+        block_has_only_diverging_preconditions_in_source(self.block, Some(source), callee)
+    }
+
     /// يتحقق وفق قائمة سماح صارمة من أن جسم الدالة يقتصر على حسابات أعداد صحيحة بلا تفرّع.
     pub fn is_branchless_integer_select(&self) -> bool {
         is_branchless_select_block(self.block, None)
@@ -203,6 +215,16 @@ impl<'a> FnBody<'a> {
     /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` داخل كتلة `unsafe { ... }` صريحة.
     pub fn contains_call_in_unsafe_block(&self, callee: &str) -> bool {
         has_call_in_unsafe_block(self.block, callee)
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` (مع حلّ الأسماء المستعارة `use ... as` من `source`)
+    /// داخل كتلة `unsafe { ... }` صريحة.
+    pub fn contains_call_in_unsafe_block_in_source(
+        &self,
+        source: &ParsedSource,
+        callee: &str,
+    ) -> bool {
+        has_call_in_unsafe_block_with_aliases(self.block, callee, Some(source.use_aliases()))
     }
 
     /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` خارج الفروع الميتة ساكنًا

@@ -500,7 +500,7 @@ fn eval_fn_body_rule(
         }
         ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
-            if !body.contains_call_in_unsafe_block(callee) {
+            if !body.contains_call_in_unsafe_block_in_source(parsed, callee) {
                 return Err(format!(
                     "انتهاك حصر `unsafe` في `{label}`: يجب استدعاء `{callee}` فعليًا داخل كتلة `unsafe {{ ... }}` صريحة في الدالة `{fn_name}` (لا يكفي وجود كتلة `unsafe {{}}` تمويهية منفصلة)."
                 ));

@@ -34,7 +34,12 @@ pub(crate) fn eval_volatile_mmio_fn(
             "انتهاك مسار الوصول المتطاير في `{label}`: يجب أن تستدعي `{fn_name}` الدالة `core::ptr::{intrinsic}` أو أسلوب المؤشر `.{intrinsic}()`."
         ));
     }
-    if !body.has_only_diverging_preconditions(intrinsic) {
+    if !body.contains_call_in_unsafe_block_in_source(parsed, intrinsic) {
+        return Err(format!(
+            "انتهاك MMIO في `{label}`: يجب أن تستدعي `{fn_name}` الدالة `{intrinsic}(...)` داخل كتلة `unsafe {{ ... }}` صريحة."
+        ));
+    }
+    if !body.has_only_diverging_preconditions_in_source(parsed, intrinsic) {
         return Err(format!(
             "انتهاك مسار التنفيذ في `{label}`: يُمنع إخفاء `{intrinsic}` خلف تفرّع شرطي أو حلقة داخل `{fn_name}`."
         ));

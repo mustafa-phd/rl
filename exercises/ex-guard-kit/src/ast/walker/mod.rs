@@ -31,7 +31,7 @@ pub(super) use super::walker_queries::{
 pub(in crate::ast) use queries::{
     any_in_block, any_in_expr, any_in_file_ctx, any_in_impl, any_in_signature, any_in_type,
     count_calls_in_block, count_calls_in_file, expr_contains_ident, has_call_in_impl,
-    has_call_in_unsafe_block, has_loop_early_exit_in_block,
+    has_call_in_unsafe_block, has_call_in_unsafe_block_with_aliases, has_loop_early_exit_in_block,
 };
 pub use queries::{
     any_in_file, walk_block_prod_prunable, walk_block_prunable, walk_block_prunable_with_ctx,

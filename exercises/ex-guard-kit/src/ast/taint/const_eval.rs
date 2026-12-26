@@ -10,19 +10,37 @@ use super::super::walker::{AstEvent, WalkAction, WalkContext, walk_block_prunabl
 use super::super::{
     ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
 };
+use super::const_eval_mut::{collect_mutated_idents_in_block, collect_mutated_idents_in_expr};
 use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
 
-/// مكدس خفيف لتتبّع الارتباطات المنطقية المحلية غير المتغيّرة (`let flag = false;`)
-/// بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
+/// مكدس خفيف لتتبّع الارتباطات المنطقية المحلية غير المتغيّرة (`let flag = false;`
+/// أو `let mut flag = false;` غير المُعدَّلة) بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
 #[derive(Default)]
 pub struct ConstBoolScope {
     entries: Vec<(String, Option<bool>)>,
+    mutated_idents: Option<HashSet<String>>,
 }
 
 impl ConstBoolScope {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub fn for_block(block: &Block) -> Self {
+        Self {
+            entries: Vec::new(),
+            mutated_idents: Some(collect_mutated_idents_in_block(block)),
+        }
+    }
+
+    #[must_use]
+    pub fn for_expr(expr: &Expr) -> Self {
+        Self {
+            entries: Vec::new(),
+            mutated_idents: Some(collect_mutated_idents_in_expr(expr)),
+        }
     }
 
     #[must_use]
@@ -39,6 +57,25 @@ impl ConstBoolScope {
     }
 
     #[must_use]
+    pub fn is_unmutated_binding(&self, name: &str) -> bool {
+        self.mutated_idents
+            .as_ref()
+            .is_some_and(|mutated| !mutated.contains(name))
+    }
+
+    pub fn invalidate(&mut self, name: &str) {
+        if let Some(mutated) = self.mutated_idents.as_mut() {
+            mutated.insert(name.to_string());
+        }
+        for (entry_name, value) in self.entries.iter_mut().rev() {
+            if entry_name == name {
+                *value = None;
+                break;
+            }
+        }
+    }
+
+    #[must_use]
     pub fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
         for (entry_name, value) in self.entries.iter().rev() {
             if ident == entry_name {
@@ -52,6 +89,7 @@ impl ConstBoolScope {
 const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
     "read",
     "write",
+    "write_bytes",
     "read_unaligned",
     "write_unaligned",
     "copy",
@@ -71,6 +109,7 @@ const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
 const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "read",
     "write",
+    "write_bytes",
     "read_unaligned",
     "write_unaligned",
     "copy_to",
@@ -94,17 +133,75 @@ pub(super) fn expr_const_int(expr: &Expr) -> Option<i128> {
         Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Neg(_)) => {
             expr_const_int(&eu.expr).and_then(i128::checked_neg)
         }
+        Expr::Binary(eb) => {
+            let l = expr_const_int(&eb.left)?;
+            let r = expr_const_int(&eb.right)?;
+            match eb.op {
+                BinOp::Add(_) => l.checked_add(r),
+                BinOp::Sub(_) => l.checked_sub(r),
+                BinOp::Mul(_) => l.checked_mul(r),
+                BinOp::Div(_) => l.checked_div(r),
+                BinOp::Rem(_) => l.checked_rem(r),
+                BinOp::BitAnd(_) => Some(l & r),
+                BinOp::BitOr(_) => Some(l | r),
+                BinOp::BitXor(_) => Some(l ^ r),
+                BinOp::Shl(_) => u32::try_from(r).ok().and_then(|s| l.checked_shl(s)),
+                BinOp::Shr(_) => u32::try_from(r).ok().and_then(|s| l.checked_shr(s)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
-fn pat_immutable_single_ident(mut pat: &Pat) -> Option<&syn::Ident> {
+pub(super) fn expr_is_statically_empty_range(expr: &Expr) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::Range(range) => {
+            if let (Some(start), Some(end)) = (
+                range.start.as_deref().and_then(expr_const_int),
+                range.end.as_deref().and_then(expr_const_int),
+            ) {
+                match range.limits {
+                    syn::RangeLimits::HalfOpen(_) => start >= end,
+                    syn::RangeLimits::Closed(_) => start > end,
+                }
+            } else {
+                false
+            }
+        }
+        Expr::Array(arr) => arr.elems.is_empty(),
+        Expr::Repeat(rep) => expr_const_int(&rep.len) == Some(0),
+        Expr::Call(ec) => ec.args.is_empty() && expr_call_last_ident_in(ec, &["empty"]),
+        Expr::Path(ep)
+            if ep.qself.is_none()
+                && ep.path.segments.last().is_some_and(|s| s.ident == "None")
+                && (ep.path.segments.len() == 1
+                    || ep
+                        .path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|s| s.ident == "Option")) =>
+        {
+            true
+        }
+        Expr::Reference(er) => expr_is_statically_empty_range(&er.expr),
+        Expr::MethodCall(mc) => {
+            (mc.method == "take" && mc.args.len() == 1 && expr_const_int(&mc.args[0]) == Some(0))
+                || expr_is_statically_empty_range(&mc.receiver)
+        }
+        _ => false,
+    }
+}
+
+fn pat_single_ident(mut pat: &Pat) -> Option<(&syn::Ident, bool)> {
     loop {
         match pat {
             Pat::Type(pt) => pat = &pt.pat,
             Pat::Paren(pp) => pat = &pp.pat,
-            Pat::Ident(pi) if pi.mutability.is_none() && pi.subpat.is_none() => {
-                return Some(&pi.ident);
+            Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
+                return Some((&pi.ident, pi.mutability.is_some()));
             }
             _ => return None,
         }
@@ -112,9 +209,14 @@ fn pat_immutable_single_ident(mut pat: &Pat) -> Option<&syn::Ident> {
 }
 
 pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
-    if let Some(ident) = pat_immutable_single_ident(pat) {
-        let val = init_expr.and_then(|e| expr_const_bool_in(e, env));
-        env.bind(ident.to_string(), val);
+    if let Some((ident, is_mut)) = pat_single_ident(pat) {
+        let name = ident.to_string();
+        let val = if is_mut && !env.is_unmutated_binding(&name) {
+            None
+        } else {
+            init_expr.and_then(|e| expr_const_bool_in(e, env))
+        };
+        env.bind(name, val);
     } else {
         let mut names = Vec::new();
         collect_pat_idents(pat, &mut names);
@@ -231,8 +333,8 @@ fn block_is_unconditional_terminator_in(block: &Block, env: &mut ConstBoolScope)
 }
 
 pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
-    let mut empty = ConstBoolScope::new();
-    expr_is_unconditional_terminator_in(expr, &mut empty)
+    let mut scope = ConstBoolScope::for_expr(expr);
+    expr_is_unconditional_terminator_in(expr, &mut scope)
 }
 
 pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBoolScope) -> bool {

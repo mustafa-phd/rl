@@ -1811,6 +1811,369 @@ fn test_part3_mmio_provenance_and_colocated_loop_guards() {
     );
 }
 
+fn test_wave5_const_eval_aliases_write_bytes_and_repeat_with() {
+    // 1) Arithmetic dead branches & unmutated let mut booleans rejected in wait_ready
+    assert_guard_rejects_bypasses(
+        "src/mmio.rs",
+        |file_label, src| {
+            let parsed = ParsedSource::parse(src)?;
+            verify_volatile_wait_ready_guard(file_label, &parsed)
+        },
+        &[
+            (
+                "arithmetic dead branch 1 + 1 == 3",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            if 1 + 1 == 3 {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "bitwise/shift dead branch (1 << 2) == 5",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            if (1 << 2) == 5 || (0b1010 & 0b0101) != 0 {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "unmutated let mut never = false dead branch",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        let mut never = false;
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            if never {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "unconsumed repeat_with iterator",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        let _it = core::iter::repeat_with(|| {
+                            if (self.read() & mask) != 0 {
+                                true
+                            } else {
+                                core::hint::spin_loop();
+                                false
+                            }
+                        })
+                        .take(max_polls);
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "repeat_with with statically empty .take(0)",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32) -> bool {
+                        core::iter::repeat_with(|| {
+                            if (self.read() & mask) != 0 {
+                                true
+                            } else {
+                                core::hint::spin_loop();
+                                false
+                            }
+                        })
+                        .take(0)
+                        .any(|ready| ready)
+                    }
+                }
+                "#,
+            ),
+            (
+                "repeat_with with folded empty .take(1 - 1)",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32) -> bool {
+                        core::iter::repeat_with(|| {
+                            if (self.read() & mask) != 0 {
+                                true
+                            } else {
+                                core::hint::spin_loop();
+                                false
+                            }
+                        })
+                        .take(1 - 1)
+                        .any(|ready| ready)
+                    }
+                }
+                "#,
+            ),
+            (
+                "repeat_with single-step .next() outside loop",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32) -> bool {
+                        core::iter::repeat_with(|| {
+                            if (self.read() & mask) != 0 {
+                                true
+                            } else {
+                                core::hint::spin_loop();
+                                false
+                            }
+                        })
+                        .next()
+                        .unwrap_or(false)
+                    }
+                }
+                "#,
+            ),
+        ],
+    );
+
+    // 2) Positive: mutated let mut booleans, live arithmetic, and consumed repeat_with loops pass
+    for (label, src) in [
+        (
+            "mutated let mut loop flag",
+            r#"
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    let mut done = false;
+                    let mut polls = 0usize;
+                    while !done && polls < max_polls {
+                        if (self.read() & mask) != 0 {
+                            done = true;
+                        } else {
+                            core::hint::spin_loop();
+                        }
+                        polls += 1;
+                    }
+                    done
+                }
+            }
+            "#,
+        ),
+        (
+            "let mut mutated via &mut borrow",
+            r#"
+            fn flip(b: &mut bool) { *b = true; }
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    let mut should_spin = false;
+                    for _ in 0..max_polls {
+                        if (self.read() & mask) != 0 { return true; }
+                        flip(&mut should_spin);
+                        if should_spin {
+                            core::hint::spin_loop();
+                        }
+                    }
+                    false
+                }
+            }
+            "#,
+        ),
+        (
+            "let mut mutated via compound |= assign",
+            r#"
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    let mut should_spin = false;
+                    for _ in 0..max_polls {
+                        if (self.read() & mask) != 0 { return true; }
+                        should_spin |= true;
+                        if should_spin {
+                            core::hint::spin_loop();
+                        }
+                    }
+                    false
+                }
+            }
+            "#,
+        ),
+        (
+            "live arithmetic condition 1 + 1 == 2",
+            r#"
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    for _ in 0..max_polls {
+                        if (self.read() & mask) != 0 { return true; }
+                        if 1 + 1 == 2 {
+                            core::hint::spin_loop();
+                        }
+                    }
+                    false
+                }
+            }
+            "#,
+        ),
+        (
+            "consumed core::iter::repeat_with().take(max_polls).any(...)",
+            r#"
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    core::iter::repeat_with(|| {
+                        if (self.read() & mask) != 0 {
+                            true
+                        } else {
+                            core::hint::spin_loop();
+                            false
+                        }
+                    })
+                    .take(max_polls)
+                    .any(|ready| ready)
+                }
+            }
+            "#,
+        ),
+        (
+            "consumed repeat_with(read) + .any(spin_loop)",
+            r#"
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    core::iter::repeat_with(|| self.read())
+                        .take(max_polls)
+                        .any(|val| {
+                            if (val & mask) != 0 {
+                                true
+                            } else {
+                                core::hint::spin_loop();
+                                false
+                            }
+                        })
+                }
+            }
+            "#,
+        ),
+        (
+            "aliased repeat_with consumed by for loop",
+            r#"
+            use core::iter::repeat_with as rw;
+            impl VolatileReg<u32> {
+                pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                    for ready in rw(|| {
+                        if (self.read() & mask) != 0 {
+                            true
+                        } else {
+                            core::hint::spin_loop();
+                            false
+                        }
+                    })
+                    .take(max_polls)
+                    {
+                        if ready {
+                            return true;
+                        }
+                    }
+                    false
+                }
+            }
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse_or_panic(src);
+        if let Err(err) = verify_volatile_wait_ready_guard("src/mmio.rs", &parsed) {
+            panic!("valid wait_ready pattern `{label}` must pass: {err}");
+        }
+    }
+
+    // 3) write_bytes rejected in verify_volatile_read_write_guard
+    assert_guard_rejects_bypasses(
+        "src/mmio.rs",
+        |file_label, src| {
+            let parsed = ParsedSource::parse(src)?;
+            verify_volatile_read_write_guard(file_label, &parsed)
+        },
+        &[
+            (
+                "pointer .write_bytes() method inside unsafe",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe {
+                            self.inner.get().write_bytes(0, 1);
+                            core::ptr::write_volatile(self.inner.get(), val);
+                        }
+                    }
+                }
+                "#,
+            ),
+            (
+                "core::ptr::write_bytes free call inside unsafe",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe {
+                            core::ptr::write_bytes(self.inner.get(), 0, 1);
+                            core::ptr::write_volatile(self.inner.get(), val);
+                        }
+                    }
+                }
+                "#,
+            ),
+            (
+                "aliased core::ptr::write_bytes as wb inside unsafe",
+                r#"
+                use core::ptr::write_bytes as wb;
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe {
+                            wb(self.inner.get(), 0, 1);
+                            core::ptr::write_volatile(self.inner.get(), val);
+                        }
+                    }
+                }
+                "#,
+            ),
+        ],
+    );
+
+    // 4) Aliased read_volatile / write_volatile imports accepted in verify_volatile_read_write_guard
+    let aliased_rw = ParsedSource::parse_or_panic(
+        r#"
+        use core::ptr::{read_volatile as rv, write_volatile as wv};
+        impl<T: Copy> VolatileReg<T> {
+            pub fn read(&self) -> T {
+                // SAFETY: valid aligned pointer from UnsafeCell
+                unsafe { rv(self.inner.get()) }
+            }
+            pub fn write(&mut self, val: T) {
+                // SAFETY: exclusive valid aligned pointer from UnsafeCell
+                unsafe { wv(self.inner.get(), val) }
+            }
+        }
+        "#,
+    );
+    if let Err(err) = verify_volatile_read_write_guard("src/mmio.rs", &aliased_rw) {
+        panic!("aliased read_volatile/write_volatile imports must pass: {err}");
+    }
+}
+
 pub fn run() {
     test_mmio_source_guards_reject_bypasses();
     test_reachable_call_rejects_dead_branches();
@@ -1818,4 +2181,5 @@ pub fn run() {
     test_value_flow_block_dead_if_and_map_addr_taint();
     test_part2_value_flow_lazy_iterators_and_local_first_helpers();
     test_part3_mmio_provenance_and_colocated_loop_guards();
+    test_wave5_const_eval_aliases_write_bytes_and_repeat_with();
 }
