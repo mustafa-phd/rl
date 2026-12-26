@@ -5,13 +5,14 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 from verifier.core import (
     CT_EQ_HELPER_NAME_RE, CodeBlock, SECURITY_DRIFT_LINT_ALLOW_RE,
     _collect_rust_literal_ranges, _extract_fn_decl_and_body_spans, _has_test_attribute,
     _is_fence_close, _mask_spans, _parse_fence_open,
     strip_line_comments,
 )
+from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
     strip_cfg_test_via_audit,
@@ -44,13 +45,23 @@ def verify_constant_time_helper_guardrails(
     without `black_box` or `subtle`, and reject short-circuiting `==`/`!=` in positive
     `verify_hmac*`/`verify_signature*`/`verify_mac*`/`verify_tag*` bodies via `ex-guard-audit`."""
     if any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
-        for finding in audit_ast_checks_via_audit(code, ["ct_helpers"]):
+        ct_code = (
+            _strip_rust_file_exemptions(code, rule="ct_helpers")
+            if "security-drift-lint:" in code
+            else code
+        )
+        for finding in audit_ast_checks_via_audit(ct_code, ["ct_helpers"]):
             detail = str(finding.get("detail", ""))
             if detail:
                 errors.append(f"{loc}: {detail}")
 
     if any(tok in code for tok in _MAC_VERIFIER_SUBSTRINGS):
-        for finding in audit_ast_checks_via_audit(code, ["mac_verifier_ct"]):
+        mac_code = (
+            _strip_rust_file_exemptions(code, rule="mac_verifier_ct")
+            if "security-drift-lint:" in code
+            else code
+        )
+        for finding in audit_ast_checks_via_audit(mac_code, ["mac_verifier_ct"]):
             if (
                 loc.startswith(_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX)
                 and finding.get("item_name") == "verify_mac"
@@ -405,16 +416,29 @@ def verify_security_drift_guardrails(
             )
 
 
+def _parse_allow_rules_on_line(line: str) -> Optional[Set[str]]:
+    """Return the set of rule names from `// security-drift-lint: allow(<r1>, <r2>)` on `line`,
+    or None if no rule-scoped `allow(...)` directive appears on `line`."""
+    match = SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(line)
+    if match is None:
+        return None
+    rules = {tok.strip() for tok in match.group(1).split(",") if tok.strip()}
+    return rules or None
+
+
 def _strip_rust_file_exemptions(
     text: str,
     *,
     allow_re: re.Pattern[str] = SECURITY_DRIFT_LINT_ALLOW_RE,
+    rule: Optional[str] = None,
 ) -> str:
-    """Remove intentional negative-test exemptions from a `.rs` file before lint scanning.
+    """Remove intentional negative-test and scoped exemptions from a `.rs` file before lint scanning.
 
     Strips:
     - Fenced `compile_fail` doctest blocks inside `///` or `//!` doc comments.
-    - Individual lines tagged with `// ❌` or matching `allow_re`.
+    - Individual lines tagged with `// ❌` or unscoped `allow_re`.
+    - When `rule` is provided, lines or immediately following items tagged with
+      `// security-drift-lint: allow(<rule>)` (leaving other rules intact).
     """
     if (
         "compile_fail" not in text
@@ -431,6 +455,9 @@ def _strip_rust_file_exemptions(
     doc_fence_char = ""
     doc_fence_len = 0
     skip_brace_depth = 0
+    pending_item_skip = False
+    pending_paren_depth = 0
+    pending_bracket_depth = 0
 
     for idx, line in enumerate(raw_lines):
         masked_line = masked_lines[idx] if idx < len(masked_lines) else line
@@ -443,6 +470,24 @@ def _strip_rust_file_exemptions(
             continue
 
         stripped = line.lstrip()
+        if pending_item_skip:
+            stripped_any = True
+            out_lines.append("")
+            if masked_line.strip() == "" or stripped.startswith("#["):
+                continue
+            pending_paren_depth += masked_line.count("(") - masked_line.count(")")
+            pending_bracket_depth += masked_line.count("[") - masked_line.count("]")
+            open_b = masked_line.count("{")
+            close_b = masked_line.count("}")
+            if open_b > close_b:
+                pending_item_skip = False
+                skip_brace_depth = open_b - close_b
+            elif open_b > 0 and open_b == close_b:
+                pending_item_skip = False
+            elif pending_paren_depth <= 0 and pending_bracket_depth <= 0 and ";" in masked_line:
+                pending_item_skip = False
+            continue
+
         doc_match = re.match(r"^(///|//!)(.*)$", stripped)
         if in_compile_fail_doc:
             stripped_any = True
@@ -471,6 +516,23 @@ def _strip_rust_file_exemptions(
                     stripped_any = True
                     out_lines.append("")
                     continue
+
+        scoped_rules = _parse_allow_rules_on_line(line)
+        if scoped_rules is not None:
+            if rule is not None and rule in scoped_rules:
+                stripped_any = True
+                if masked_line.strip() == "":
+                    pending_item_skip = True
+                    pending_paren_depth = 0
+                    pending_bracket_depth = 0
+                else:
+                    brace_delta = masked_line.count("{") - masked_line.count("}")
+                    if brace_delta > 0:
+                        skip_brace_depth = brace_delta
+                out_lines.append("")
+                continue
+            out_lines.append(line)
+            continue
 
         if "// ❌" in line or allow_re.search(line):
             stripped_any = True
