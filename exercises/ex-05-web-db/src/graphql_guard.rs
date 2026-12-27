@@ -35,6 +35,14 @@ pub enum GraphqlGuardError {
     },
     /// المصادقة مطلوبة أو بيانات الجلسة/النطاق غير صالحة (فشل مغلق).
     Unauthenticated,
+    /// أحد حدود إعدادات الحارس (`max_depth`/`max_aliases`/`max_complexity`) يساوي صفرًا.
+    ZeroGuardLimit(&'static str),
+    /// أحد حدود إعدادات الحارس يتجاوز السقف الأمني الأعلى المسموح.
+    GuardLimitTooLarge {
+        field: &'static str,
+        value: usize,
+        max: usize,
+    },
 }
 
 mod sealed {
@@ -253,13 +261,105 @@ impl<'a> ActorContext<'a> {
     }
 }
 
+/// السقف الأعلى المسموح به لعمق شجرة الاختيار في [`QueryGuardConfig`].
+pub const MAX_ALLOWED_DEPTH: usize = 65_536;
+
+/// السقف الأعلى المسموح به لعدد الأسماء المستعارة (`Aliases`) في [`QueryGuardConfig`].
+pub const MAX_ALLOWED_ALIASES: usize = 10_000;
+
+/// السقف الأعلى المسموح به لميزانية التعقيد الموزون في [`QueryGuardConfig`].
+pub const MAX_ALLOWED_COMPLEXITY: usize = 1_000_000;
+
 /// إعدادات حارس `GraphQL` الإنتاجية.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`QueryGuardConfig::try_new`] لمنع تمرير حدود صفرية
+/// أو غير محدودة عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::graphql_guard::QueryGuardConfig;
+///
+/// // ❌ خطأ ترجمة E0451: حقول QueryGuardConfig خاصة ولا يمكن بناؤها مباشرة دون المرور عبر try_new
+/// let _forged = QueryGuardConfig {
+///     max_depth: 0,
+///     max_aliases: usize::MAX,
+///     max_complexity: usize::MAX,
+///     allow_introspection: true,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryGuardConfig {
-    pub max_depth: usize,
-    pub max_aliases: usize,
-    pub max_complexity: usize,
-    pub allow_introspection: bool,
+    max_depth: usize,
+    max_aliases: usize,
+    max_complexity: usize,
+    allow_introspection: bool,
+}
+
+impl QueryGuardConfig {
+    /// ينشئ إعدادات حارس `GraphQL` محقَّقة مع رفض القيم الصفرية أو التي تتجاوز السقوف العليا
+    /// ([`MAX_ALLOWED_DEPTH`]، [`MAX_ALLOWED_ALIASES`]، [`MAX_ALLOWED_COMPLEXITY`]).
+    pub const fn try_new(
+        max_depth: usize,
+        max_aliases: usize,
+        max_complexity: usize,
+        allow_introspection: bool,
+    ) -> Result<Self, GraphqlGuardError> {
+        if max_depth == 0 {
+            return Err(GraphqlGuardError::ZeroGuardLimit("max_depth"));
+        }
+        if max_depth > MAX_ALLOWED_DEPTH {
+            return Err(GraphqlGuardError::GuardLimitTooLarge {
+                field: "max_depth",
+                value: max_depth,
+                max: MAX_ALLOWED_DEPTH,
+            });
+        }
+        if max_aliases == 0 {
+            return Err(GraphqlGuardError::ZeroGuardLimit("max_aliases"));
+        }
+        if max_aliases > MAX_ALLOWED_ALIASES {
+            return Err(GraphqlGuardError::GuardLimitTooLarge {
+                field: "max_aliases",
+                value: max_aliases,
+                max: MAX_ALLOWED_ALIASES,
+            });
+        }
+        if max_complexity == 0 {
+            return Err(GraphqlGuardError::ZeroGuardLimit("max_complexity"));
+        }
+        if max_complexity > MAX_ALLOWED_COMPLEXITY {
+            return Err(GraphqlGuardError::GuardLimitTooLarge {
+                field: "max_complexity",
+                value: max_complexity,
+                max: MAX_ALLOWED_COMPLEXITY,
+            });
+        }
+        Ok(Self {
+            max_depth,
+            max_aliases,
+            max_complexity,
+            allow_introspection,
+        })
+    }
+
+    /// يعيد السقف الأقصى لعمق التداخل.
+    pub const fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+
+    /// يعيد السقف الأقصى لعدد الأسماء المستعارة (`Aliases`).
+    pub const fn max_aliases(&self) -> usize {
+        self.max_aliases
+    }
+
+    /// يعيد الميزانية القصوى للتعقيد الموزون.
+    pub const fn max_complexity(&self) -> usize {
+        self.max_complexity
+    }
+
+    /// يعيد ما إذا كان استكشاف المخطط (`Introspection`) مسموحًا به.
+    pub const fn allow_introspection(&self) -> bool {
+        self.allow_introspection
+    }
 }
 
 impl Default for QueryGuardConfig {

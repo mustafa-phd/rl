@@ -10,25 +10,105 @@ pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
 /// علم إطار التذييلات (`Trailers`) الطرفي غير المضغوط في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_TRAILER_FLAG: u8 = 0x80;
 
+/// السقف الأعلى المسموح به لطول حمولة إطار `gRPC-Web` واحد (64 ميجابايت).
+pub const MAX_ALLOWED_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// السقف الأعلى المسموح به لعدد الإطارات في تدفق `gRPC-Web` واحد.
+pub const MAX_ALLOWED_FRAMES: usize = 100_000;
+
+/// السقف الأعلى المسموح به لإجمالي البايتات السلكية المفكّكة في تدفق `gRPC-Web` واحد (256 ميجابايت).
+pub const MAX_ALLOWED_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
 /// حدود فك ترميز إطارات `gRPC-Web` لمنع استنزاف الذاكرة أو المعالج عبر إغراق الإطارات الصغيرة.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`GrpcWebDecodeLimits::new`] لمنع تمرير حدود صفرية
+/// أو معكوسة أو غير محدودة عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::grpc_web::GrpcWebDecodeLimits;
+///
+/// // ❌ خطأ ترجمة E0451: حقول GrpcWebDecodeLimits خاصة ولا يمكن بناؤها مباشرة دون المرور عبر new
+/// let _forged = GrpcWebDecodeLimits {
+///     max_frame_bytes: usize::MAX,
+///     max_frames: usize::MAX,
+///     max_total_bytes: usize::MAX,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrpcWebDecodeLimits {
     /// الحد الأقصى لطول حمولة إطار واحد بالبايت.
-    pub max_frame_bytes: usize,
+    max_frame_bytes: usize,
     /// الحد الأقصى لعدد الإطارات في تدفق واحد.
-    pub max_frames: usize,
+    max_frames: usize,
     /// الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
-    pub max_total_bytes: usize,
+    max_total_bytes: usize,
 }
 
 impl GrpcWebDecodeLimits {
-    /// يُنشئ حدودًا صريحة لفك ترميز إطارات `gRPC-Web`.
-    pub const fn new(max_frame_bytes: usize, max_frames: usize, max_total_bytes: usize) -> Self {
-        Self {
+    /// يُنشئ حدودًا صريحة ومحقَّقة لفك ترميز إطارات `gRPC-Web` مع رفض القيم الصفرية
+    /// أو المعكوسة (`max_frame_bytes > max_total_bytes`) أو التي تتجاوز السقوف الأمنية العليا
+    /// ([`MAX_ALLOWED_FRAME_BYTES`]، [`MAX_ALLOWED_FRAMES`]، [`MAX_ALLOWED_TOTAL_BYTES`]).
+    pub const fn new(
+        max_frame_bytes: usize,
+        max_frames: usize,
+        max_total_bytes: usize,
+    ) -> Result<Self, GrpcWebError> {
+        if max_frame_bytes == 0 {
+            return Err(GrpcWebError::ZeroMaxFrameBytes);
+        }
+        if max_frame_bytes > MAX_ALLOWED_FRAME_BYTES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_frame_bytes",
+                value: max_frame_bytes,
+                max: MAX_ALLOWED_FRAME_BYTES,
+            });
+        }
+        if max_frames == 0 {
+            return Err(GrpcWebError::ZeroMaxFrames);
+        }
+        if max_frames > MAX_ALLOWED_FRAMES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_frames",
+                value: max_frames,
+                max: MAX_ALLOWED_FRAMES,
+            });
+        }
+        if max_total_bytes == 0 {
+            return Err(GrpcWebError::ZeroMaxTotalBytes);
+        }
+        if max_total_bytes > MAX_ALLOWED_TOTAL_BYTES {
+            return Err(GrpcWebError::DecodeLimitTooLarge {
+                field: "max_total_bytes",
+                value: max_total_bytes,
+                max: MAX_ALLOWED_TOTAL_BYTES,
+            });
+        }
+        if max_frame_bytes > max_total_bytes {
+            return Err(GrpcWebError::FrameLimitExceedsTotal {
+                max_frame_bytes,
+                max_total_bytes,
+            });
+        }
+        Ok(Self {
             max_frame_bytes,
             max_frames,
             max_total_bytes,
-        }
+        })
+    }
+
+    /// يعيد الحد الأقصى لطول حمولة إطار واحد بالبايت.
+    pub const fn max_frame_bytes(&self) -> usize {
+        self.max_frame_bytes
+    }
+
+    /// يعيد الحد الأقصى لعدد الإطارات في تدفق واحد.
+    pub const fn max_frames(&self) -> usize {
+        self.max_frames
+    }
+
+    /// يعيد الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
+    pub const fn max_total_bytes(&self) -> usize {
+        self.max_total_bytes
     }
 }
 
@@ -86,6 +166,23 @@ pub enum GrpcWebError {
     InvalidAllowOrigin(String),
     /// استخدام `Access-Control-Allow-Headers: *` مع `allow_credentials == true`.
     WildcardAllowHeaderWithCredentials,
+    /// الحد الأقصى لحجم الإطار (`max_frame_bytes`) يساوي صفرًا.
+    ZeroMaxFrameBytes,
+    /// الحد الأقصى لعدد الإطارات (`max_frames`) يساوي صفرًا.
+    ZeroMaxFrames,
+    /// الحد الأقصى لإجمالي البايتات (`max_total_bytes`) يساوي صفرًا.
+    ZeroMaxTotalBytes,
+    /// حد حجم الإطار المفرد يتجاوز الحد الإجمالي للتدفق (`max_frame_bytes > max_total_bytes`).
+    FrameLimitExceedsTotal {
+        max_frame_bytes: usize,
+        max_total_bytes: usize,
+    },
+    /// أحد حدود فك الترميز يتجاوز السقف الأمني الأعلى المسموح.
+    DecodeLimitTooLarge {
+        field: &'static str,
+        value: usize,
+        max: usize,
+    },
 }
 
 /// نوع المحتوى السلكي المدعوم في `gRPC-Web`.

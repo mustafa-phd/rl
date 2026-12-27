@@ -27,6 +27,54 @@ fn pkce_verifier_rules_and_constant_time_challenge_comparison() {
     assert!(!verify_pkce_challenge_ct("", ""));
 }
 
+#[test]
+fn oidc_validation_policy_rejects_empty_and_unbounded_inputs() {
+    assert_eq!(
+        OidcValidationPolicy::new("  ", "n", "https://idp.test", "client-1", 1_500),
+        Err(OidcError::EmptyState)
+    );
+    assert_eq!(
+        OidcValidationPolicy::new("s", "", "https://idp.test", "client-1", 1_500),
+        Err(OidcError::EmptyNonce)
+    );
+    assert_eq!(
+        OidcValidationPolicy::new("s", "n", " ", "client-1", 1_500),
+        Err(OidcError::EmptyIssuer)
+    );
+    assert_eq!(
+        OidcValidationPolicy::new("s", "n", "https://idp.test", "", 1_500),
+        Err(OidcError::EmptyAudience)
+    );
+
+    let base = OidcValidationPolicy::new("s", "n", "https://idp.test", "client-1", 1_500)
+        .expect("valid base OIDC policy");
+    assert_eq!(base.expected_state(), "s");
+    assert_eq!(base.expected_nonce(), "n");
+    assert_eq!(base.expected_iss(), "https://idp.test");
+    assert_eq!(base.expected_aud(), "client-1");
+    assert_eq!(base.expected_azp(), None);
+    assert_eq!(base.now_unix(), 1_500);
+    assert_eq!(base.leeway_secs(), 0);
+    assert_eq!(base.max_token_age_secs(), DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
+
+    assert_eq!(
+        base.with_expected_azp("   "),
+        Err(OidcError::EmptyAuthorizedParty)
+    );
+    assert_eq!(
+        base.with_leeway_secs(DEFAULT_JWT_MAX_LEEWAY_SECS + 1),
+        Err(OidcError::ExcessiveLeeway)
+    );
+    assert_eq!(
+        base.with_max_token_age_secs(0),
+        Err(OidcError::InvalidMaxTokenAge)
+    );
+    assert_eq!(
+        base.with_max_token_age_secs(MAX_OIDC_TOKEN_AGE_SECS + 1),
+        Err(OidcError::InvalidMaxTokenAge)
+    );
+}
+
 fn base_oidc_claims() -> OidcClaims {
     OidcClaims {
         iss: "https://idp.example.test".to_string(),
@@ -58,10 +106,14 @@ fn assert_oidc_identity_and_azp_checks(claims: &OidcClaims, policy: &OidcValidat
         validate_oidc_callback(
             "state-ok",
             claims,
-            &OidcValidationPolicy {
-                expected_nonce: "nonce-other",
-                ..*policy
-            },
+            &OidcValidationPolicy::new(
+                policy.expected_state(),
+                "nonce-other",
+                policy.expected_iss(),
+                policy.expected_aud(),
+                policy.now_unix(),
+            )
+            .unwrap(),
         ),
         Err(OidcError::NonceMismatch)
     );
@@ -69,10 +121,14 @@ fn assert_oidc_identity_and_azp_checks(claims: &OidcClaims, policy: &OidcValidat
         validate_oidc_callback(
             "state-ok",
             claims,
-            &OidcValidationPolicy {
-                expected_iss: "https://other.example.test",
-                ..*policy
-            },
+            &OidcValidationPolicy::new(
+                policy.expected_state(),
+                policy.expected_nonce(),
+                "https://other.example.test",
+                policy.expected_aud(),
+                policy.now_unix(),
+            )
+            .unwrap(),
         ),
         Err(OidcError::IssuerMismatch)
     );
@@ -80,10 +136,14 @@ fn assert_oidc_identity_and_azp_checks(claims: &OidcClaims, policy: &OidcValidat
         validate_oidc_callback(
             "state-ok",
             claims,
-            &OidcValidationPolicy {
-                expected_aud: "client-2",
-                ..*policy
-            },
+            &OidcValidationPolicy::new(
+                policy.expected_state(),
+                policy.expected_nonce(),
+                policy.expected_iss(),
+                "client-2",
+                policy.now_unix(),
+            )
+            .unwrap(),
         ),
         Err(OidcError::AudienceMismatch)
     );
@@ -113,10 +173,7 @@ fn assert_oidc_identity_and_azp_checks(claims: &OidcClaims, policy: &OidcValidat
         validate_oidc_callback("state-ok", &multi_aud_bad_azp, policy),
         Err(OidcError::InvalidAuthorizedParty)
     );
-    let custom_azp_policy = OidcValidationPolicy {
-        expected_azp: Some("client-other"),
-        ..*policy
-    };
+    let custom_azp_policy = policy.with_expected_azp("client-other").unwrap();
     assert_eq!(
         validate_oidc_callback("state-ok", &multi_aud_bad_azp, &custom_azp_policy),
         Ok(())
@@ -141,14 +198,7 @@ fn assert_oidc_identity_and_azp_checks(claims: &OidcClaims, policy: &OidcValidat
 
 fn assert_oidc_time_window_and_ttl_checks(claims: &OidcClaims, policy: &OidcValidationPolicy<'_>) {
     assert_eq!(
-        validate_oidc_callback(
-            "state-ok",
-            claims,
-            &OidcValidationPolicy {
-                leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
-                ..*policy
-            },
-        ),
+        policy.with_leeway_secs(DEFAULT_JWT_MAX_LEEWAY_SECS + 1),
         Err(OidcError::ExcessiveLeeway)
     );
     for bad_nbf in [2_000, 2_500] {
@@ -180,34 +230,17 @@ fn assert_oidc_time_window_and_ttl_checks(claims: &OidcClaims, policy: &OidcVali
         validate_oidc_callback(
             "state-ok",
             &future_iat,
-            &OidcValidationPolicy {
-                leeway_secs: 30,
-                ..*policy
-            },
+            &policy.with_leeway_secs(30).unwrap(),
         ),
         Err(OidcError::InvalidIssuedAt)
     );
     assert_eq!(
-        validate_oidc_callback(
-            "state-ok",
-            claims,
-            &OidcValidationPolicy {
-                now_unix: 1_999,
-                ..*policy
-            },
-        ),
+        validate_oidc_callback("state-ok", claims, &policy.with_now_unix(1_999)),
         Ok(())
     );
     for expired_now in [2_000, 2_001] {
         assert_eq!(
-            validate_oidc_callback(
-                "state-ok",
-                claims,
-                &OidcValidationPolicy {
-                    now_unix: expired_now,
-                    ..*policy
-                },
-            ),
+            validate_oidc_callback("state-ok", claims, &policy.with_now_unix(expired_now)),
             Err(OidcError::Expired)
         );
     }
@@ -220,10 +253,7 @@ fn assert_oidc_time_window_and_ttl_checks(claims: &OidcClaims, policy: &OidcVali
         validate_oidc_callback(
             "state-ok",
             &not_yet_valid_claims,
-            &OidcValidationPolicy {
-                now_unix: 999,
-                ..*policy
-            },
+            &policy.with_now_unix(999),
         ),
         Err(OidcError::NotYetValid)
     );
@@ -239,8 +269,9 @@ fn oidc_callback_validates_state_nonce_and_time_claims() {
         "https://idp.example.test",
         "client-1",
         injected_now_unix,
-    );
-    assert_eq!(policy.max_token_age_secs, DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
+    )
+    .expect("valid OidcValidationPolicy");
+    assert_eq!(policy.max_token_age_secs(), DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
     assert_eq!(claims.aud.len(), 1);
     assert!(!claims.aud.is_empty());
 
@@ -268,11 +299,10 @@ fn oidc_callback_validates_state_nonce_and_time_claims() {
         validate_oidc_callback(
             "state-ok",
             &exact_max_ttl_claims,
-            &OidcValidationPolicy {
-                now_unix: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 10,
-                leeway_secs: 30,
-                ..policy
-            },
+            &policy
+                .with_now_unix(1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 10)
+                .with_leeway_secs(30)
+                .unwrap(),
         ),
         Err(OidcError::TokenLifetimeExceeded)
     );
@@ -306,10 +336,7 @@ fn oidc_callback_validates_state_nonce_and_time_claims() {
         validate_oidc_callback(
             "state-ok",
             &max_exp_claims,
-            &OidcValidationPolicy {
-                leeway_secs: 30,
-                ..policy
-            },
+            &policy.with_leeway_secs(30).unwrap(),
         ),
         Err(OidcError::TokenLifetimeExceeded)
     );

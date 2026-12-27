@@ -108,17 +108,44 @@ pub(super) fn fixture_context<'a>(
 }
 
 pub(super) fn fixture_policy(pkce: &[u8; 32]) -> GatewayPolicy<'_> {
-    GatewayPolicy {
-        pinned_kid: "gw-key-2026.v1",
-        jwt_policy: JwtPolicy {
-            expected_iss: "https://idp.internal",
-            expected_aud: "pqc-gateway",
-            now_unix: 2_000,
-            leeway_secs: 30,
-            max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
-        },
-        expected_pkce_digest: pkce,
+    let jwt_policy = JwtPolicy::try_new(
+        "https://idp.internal",
+        "pqc-gateway",
+        2_000,
+        30,
+        DEFAULT_MAX_TOKEN_AGE_SECS,
+    )
+    .expect("valid fixture JwtPolicy");
+    GatewayPolicy::try_new("gw-key-2026.v1", jwt_policy, pkce).expect("valid fixture GatewayPolicy")
+}
+
+#[test]
+fn gateway_policy_try_new_rejects_unsafe_kid_and_zero_pkce_digest() {
+    let jwt_policy = JwtPolicy::try_new(
+        "https://idp.internal",
+        "pqc-gateway",
+        2_000,
+        30,
+        DEFAULT_MAX_TOKEN_AGE_SECS,
+    )
+    .expect("valid JwtPolicy");
+    let pkce = [0x42u8; 32];
+
+    for bad_kid in ["", ".", "../etc", "bad/kid", "bad kid"] {
+        assert_eq!(
+            GatewayPolicy::try_new(bad_kid, jwt_policy, &pkce),
+            Err(GatewayError::Token(TokenValidationError::UnsafeKid))
+        );
     }
+    assert_eq!(
+        GatewayPolicy::try_new("gw-key-2026.v1", jwt_policy, &[0u8; 32]),
+        Err(GatewayError::ZeroPkceDigest)
+    );
+
+    let policy = GatewayPolicy::try_new("gw-key-2026.v1", jwt_policy, &pkce).expect("valid policy");
+    assert_eq!(policy.pinned_kid(), "gw-key-2026.v1");
+    assert_eq!(policy.jwt_policy(), &jwt_policy);
+    assert_eq!(policy.expected_pkce_digest(), &pkce);
 }
 
 #[test]

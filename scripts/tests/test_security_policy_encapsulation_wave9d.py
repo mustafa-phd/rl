@@ -224,6 +224,47 @@ class TestSecurityPolicyEncapsulationWave9D(unittest.TestCase):
             )
             self.assertEqual(errs_allowed, [])
 
+    def test_starter_policy_allowlist_contains_no_learner_exercise_policy_structs(self) -> None:
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            _STARTER_POLICY_STRUCT_ALLOWLIST,
+        )
+
+        # Only audited non-security simulator/verifier config structs may remain.
+        audited_non_security = {
+            ("examples/level-04-tokio/src/raft_dst/sim_kernel.rs", "FaultConfig"),
+            ("examples/level-12-verification/src/service.rs", "ServiceConfig"),
+            ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
+        }
+        unexpected_exercise_entries = sorted(
+            entry
+            for entry in _STARTER_POLICY_STRUCT_ALLOWLIST
+            if entry[0].startswith("exercises/ex-") and entry not in audited_non_security
+        )
+        self.assertEqual(
+            unexpected_exercise_entries,
+            [],
+            f"unexpected exercises/ex-* entries in _STARTER_POLICY_STRUCT_ALLOWLIST: "
+            f"{unexpected_exercise_entries}",
+        )
+
+    def test_repo_exercise_policy_files_pass_policy_encapsulation(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        targets = (
+            "exercises/ex-05-web-db/src/grpc_web.rs",
+            "exercises/ex-05-web-db/src/graphql_guard.rs",
+            "exercises/ex-05-web-db/src/milestone.rs",
+            "exercises/ex-05-web-db/src/pkce_oidc.rs",
+            "exercises/ex-09-constant-time/src/milestone.rs",
+            "exercises/ex-09-constant-time/src/tokens.rs",
+        )
+        errors: list[str] = []
+        for rel_posix in targets:
+            text = (repo_root / rel_posix).read_text(encoding="utf-8")
+            verify_course.verify_policy_struct_encapsulation_guardrails(
+                text, rel_posix, errors
+            )
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

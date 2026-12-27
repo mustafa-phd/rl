@@ -55,15 +55,121 @@ pub const MAX_LEEWAY_SECS: u64 = 30;
 /// السقف الأقصى الافتراضي المسموح به لعمر رمز `JWT` بالثواني (`3_600` ثانية = ساعة واحدة).
 pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
+/// السقف الأعلى المطلق المسموح به لعمر رمز `JWT` بالثواني (`86_400` ثانية = 24 ساعة).
+pub const MAX_ALLOWED_TOKEN_AGE_SECS: u64 = 86_400;
+
 /// سياسة التحقق الحتمية من مطالبات `JWT`.
+///
+/// جميع الحقول خاصة ومحقَّقة عند البناء عبر [`JwtPolicy::try_new`] لمنع تمرير مُصدِر أو جمهور
+/// فارغ أو هامش ساعة مفرط أو سقف عمر صفري/غير محدود عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_09_constant_time::tokens::JwtPolicy;
+///
+/// // ❌ خطأ ترجمة E0451: حقول JwtPolicy خاصة ولا يمكن بناؤها مباشرة دون المرور عبر try_new
+/// let _forged = JwtPolicy {
+///     expected_iss: "",
+///     expected_aud: "",
+///     now_unix: 0,
+///     leeway_secs: u64::MAX,
+///     max_token_age_secs: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtPolicy<'a> {
-    pub expected_iss: &'a str,
-    pub expected_aud: &'a str,
-    pub now_unix: u64,
-    pub leeway_secs: u64,
+    expected_iss: &'a str,
+    expected_aud: &'a str,
+    now_unix: u64,
+    leeway_secs: u64,
     /// السقف الأقصى لعمر الرمز بالثواني (`exp - iat` و`now_unix - iat` عند وجود `iat`، أو `exp - now_unix` عند غيابه).
-    pub max_token_age_secs: u64,
+    max_token_age_secs: u64,
+}
+
+impl<'a> JwtPolicy<'a> {
+    /// ينشئ سياسة تحقق `JWT` محقَّقة مع رفض المُصدِر/الجمهور الفارغ، وهامش الساعة فوق
+    /// [`MAX_LEEWAY_SECS`]، وسقف العمر الصفري أو الذي يتجاوز [`MAX_ALLOWED_TOKEN_AGE_SECS`].
+    pub fn try_new(
+        expected_iss: &'a str,
+        expected_aud: &'a str,
+        now_unix: u64,
+        leeway_secs: u64,
+        max_token_age_secs: u64,
+    ) -> Result<Self, TokenValidationError> {
+        if expected_iss.trim().is_empty() {
+            return Err(TokenValidationError::EmptyIssuer);
+        }
+        if expected_aud.trim().is_empty() {
+            return Err(TokenValidationError::EmptyAudience);
+        }
+        if leeway_secs > MAX_LEEWAY_SECS {
+            return Err(TokenValidationError::ExcessiveLeeway);
+        }
+        if max_token_age_secs == 0 || max_token_age_secs > MAX_ALLOWED_TOKEN_AGE_SECS {
+            return Err(TokenValidationError::InvalidMaxTokenAge);
+        }
+        Ok(Self {
+            expected_iss,
+            expected_aud,
+            now_unix,
+            leeway_secs,
+            max_token_age_secs,
+        })
+    }
+
+    /// يعيد نسخة من السياسة بطابع زمني حالي محدَّث (`now_unix`).
+    pub const fn with_now_unix(mut self, now_unix: u64) -> Self {
+        self.now_unix = now_unix;
+        self
+    }
+
+    /// يضبط هامش السماح مع رفض أي قيمة تتجاوز [`MAX_LEEWAY_SECS`].
+    pub const fn with_leeway_secs(
+        mut self,
+        leeway_secs: u64,
+    ) -> Result<Self, TokenValidationError> {
+        if leeway_secs > MAX_LEEWAY_SECS {
+            return Err(TokenValidationError::ExcessiveLeeway);
+        }
+        self.leeway_secs = leeway_secs;
+        Ok(self)
+    }
+
+    /// يضبط السقف الأقصى لعمر الرمز مع رفض القيمة الصفرية أو ما يتجاوز [`MAX_ALLOWED_TOKEN_AGE_SECS`].
+    pub const fn with_max_token_age_secs(
+        mut self,
+        max_token_age_secs: u64,
+    ) -> Result<Self, TokenValidationError> {
+        if max_token_age_secs == 0 || max_token_age_secs > MAX_ALLOWED_TOKEN_AGE_SECS {
+            return Err(TokenValidationError::InvalidMaxTokenAge);
+        }
+        self.max_token_age_secs = max_token_age_secs;
+        Ok(self)
+    }
+
+    /// يعيد المُصدِر المتوقَّع (`expected_iss`) للقراءة فقط.
+    pub const fn expected_iss(&self) -> &'a str {
+        self.expected_iss
+    }
+
+    /// يعيد الجمهور المتوقَّع (`expected_aud`) للقراءة فقط.
+    pub const fn expected_aud(&self) -> &'a str {
+        self.expected_aud
+    }
+
+    /// يعيد الطابع الزمني الحالي (`now_unix`) للقراءة فقط.
+    pub const fn now_unix(&self) -> u64 {
+        self.now_unix
+    }
+
+    /// يعيد هامش انحراف الساعة المسموح به بالثواني.
+    pub const fn leeway_secs(&self) -> u64 {
+        self.leeway_secs
+    }
+
+    /// يعيد السقف الأقصى لعمر الرمز بالثواني.
+    pub const fn max_token_age_secs(&self) -> u64 {
+        self.max_token_age_secs
+    }
 }
 
 /// أخطاء التحقق الصارم من ترويسات ومطالبات `JWT`.
@@ -76,8 +182,14 @@ pub enum TokenValidationError {
     UnpinnedKeyId,
     /// معرّف المفتاح `kid` غير آمن (فارغ، أو يتجاوز 128 بايت، أو يحتوي على اجتياز مسار أو أحرف غير مسموح بها).
     UnsafeKid,
+    /// المُصدِر المتوقَّع في السياسة فارغ أو مكوّن من مسافات فقط.
+    EmptyIssuer,
+    /// الجمهور المتوقَّع في السياسة فارغ أو مكوّن من مسافات فقط.
+    EmptyAudience,
     /// هامش السماح `leeway_secs` يتجاوز السقف الأمني [`MAX_LEEWAY_SECS`].
     ExcessiveLeeway,
+    /// سقف عمر الرمز `max_token_age_secs` صفري أو يتجاوز [`MAX_ALLOWED_TOKEN_AGE_SECS`].
+    InvalidMaxTokenAge,
     /// المُصدر `iss` لا يطابق القيمة المتوقَّعة.
     InvalidIssuer,
     /// الجمهور `aud` لا يطابق الخدمة المستهدفة.
