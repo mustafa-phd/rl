@@ -196,13 +196,13 @@ println!("digits={}", unsafe { rust_count_digits(tag.as_ptr()) });
 
 ```rust
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_NULL: c_int = -1;
 const FFI_ERR_PANIC: c_int = -2;
 type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط.
-#[unsafe(no_mangle)]
-pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
-    let Some(func) = cb else { return -1; };
-    catch_unwind(AssertUnwindSafe(|| func(value))).unwrap_or(FFI_ERR_PANIC)
+#[unsafe(no_mangle)] pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
+    let Some(func) = cb else { return FFI_ERR_NULL; };
+    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(FFI_ERR_PANIC)
 }
 extern "C-unwind" fn double_ok(x: c_int) -> c_int { x.saturating_mul(2) }
 /// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind`.
@@ -225,18 +225,19 @@ println!("ok={ok}, panic={err}");
 
 ```rust
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_NULL: c_int = -1;
+const FFI_ERR_PANIC: c_int = -2;
 const FFI_ERR_UNALIGNED: c_int = -4;
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() { return -1; }
+    if out.is_null() { return FFI_ERR_NULL; }
     if !out.is_aligned() { return FFI_ERR_UNALIGNED; }
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
-    catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(-2, |()| 0)
+    catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(FFI_ERR_PANIC, |()| 0)
 }
 let mut buf = [0u64; 1];
 // SAFETY: `+1` داخل `buf` غير محاذٍ لـ `c_int` فترفضه الدالة قبل أي كتابة.
-let bad = unsafe { guarded_add(1, 2, buf.as_mut_ptr().cast::<u8>().add(1).cast()) };
-println!("bad={bad}");
+println!("bad={}", unsafe { guarded_add(1, 2, buf.as_mut_ptr().cast::<u8>().add(1).cast()) });
 // bad=-4
 ```
 

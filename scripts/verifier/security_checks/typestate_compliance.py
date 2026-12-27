@@ -35,69 +35,156 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 
 def _verify_typestate_code(
-    code: str,
-    loc: str,
-    errors: List[str],
-    *,
-    require_inline_mod: bool = True,
-    check_sealed_unit_markers: bool = False,
-    crate_id: Optional[str] = None,
-    crate_siblings: Optional[Sequence[Tuple[str, str]]] = None,
-    repo_root: Optional[pathlib.Path] = None,
+    code: str, loc: str, errors: List[str], *, require_inline_mod: bool = True,
+    check_sealed_unit_markers: bool = False, crate_id: Optional[str] = None,
+    crate_siblings: Optional[Sequence[Tuple[str, str]]] = None, repo_root: Optional[pathlib.Path] = None,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     findings = audit_ast_checks_via_audit(
-        code,
-        ["typestate"],
-        require_inline_mod=require_inline_mod,
-        check_sealed_unit_markers=check_sealed_unit_markers,
-        repo_root=repo_root,
-        crate_id=crate_id,
-        crate_siblings=crate_siblings,
+        code, ["typestate"], require_inline_mod=require_inline_mod,
+        check_sealed_unit_markers=check_sealed_unit_markers, repo_root=repo_root,
+        crate_id=crate_id, crate_siblings=crate_siblings,
     )
     for finding in findings:
-        detail = str(finding.get("detail", ""))
-        if detail:
+        if detail := str(finding.get("detail", "")):
             errors.append(f"{loc}: {detail}")
 
 
-def verify_typestate_compliance(
-    block: CodeBlock,
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Enforce typestate hardening rules on non-skipped lesson Rust blocks.
+_SEALED_MOD_DECL_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
+_ANY_MOD_BLOCK_RE = re.compile(r"\bmod\s+[A-Za-z_]\w*\s*\{")
+_GENERIC_BUILDER_STRUCT_RE = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Builder\s*<([^>]+)>")
+_PUBLIC_UNIT_UNSET_RE = re.compile(
+    r"\bpub\s+struct\s+Unset\s*(?:;|\(\s*\)\s*;|\{\s*\}|\(\s*pub(?:\s*\([^)]*\))?\s*\(\s*\)\s*\)\s*;)"
+)
+_PUB_GENERIC_STRUCT_RE = re.compile(r"\bpub\s+struct\s+([A-Za-z_]\w*)\s*<")
+_PRIVATE_BOUND_PATH_RE = re.compile(r"\b(?:sealed|private)::[A-Za-z_]\w*")
+_DERIVE_DEFAULT_STRUCT_RE = re.compile(
+    r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)\s*<([^>]+)>", re.S
+)
+_DERIVE_ATTR_RE = re.compile(r"#\[\s*derive\s*\(([^)]*)\)\s*\]", re.S)
 
-    Checks generic PhantomData typestate structs and non-generic affine
-    struct-to-struct typestate transitions for:
-      - Encapsulation inside a `mod` boundary (no top-level state structs).
-      - Private struct fields (no `pub` fields on typestate structs).
-      - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
-      - `mod sealed` and a trait-bounded state parameter for generic typestates.
-      - Private-field zero-byte tuple markers (`pub struct Name(());`) instead of
-        publicly constructible marker structs (`pub struct Name;`, `pub struct Name {}`,
-        `pub struct Name();`, `pub struct Name(pub ());`) for `sealed::Sealed` /
-        `private::Sealed` typestate markers.
 
-    Intentional vulnerability or variance anti-pattern demos can opt out with
-    `// typestate-lint: allow`. Blocks tagged with `compile_fail` (which
-    intentionally demonstrate invalid typestate usage rejected by `rustc`) are
-    skipped automatically.
-    """
-    if TYPESTATE_LINT_ALLOW_RE.search(block.body):
+def _split_top_level_commas(text: str) -> List[str]:
+    parts, depth, start = [], 0, 0
+    for idx, ch in enumerate(text):
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            if part := text[start:idx].strip():
+                parts.append(part)
+            start = idx + 1
+    if tail := text[start:].strip():
+        parts.append(tail)
+    return parts
+
+
+def _extract_angle_group(code: str, open_idx: int) -> Optional[Tuple[str, int]]:
+    if open_idx >= len(code) or code[open_idx] != "<":
+        return None
+    depth = 0
+    for idx in range(open_idx, len(code)):
+        ch = code[idx]
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and not (idx > 0 and code[idx - 1] == "-"):
+            depth -= 1
+            if depth == 0:
+                return code[open_idx + 1 : idx], idx + 1
+    return None
+
+
+def _extract_struct_header_and_body(code: str, after_generics_idx: int) -> Tuple[str, str]:
+    idx = after_generics_idx
+    while idx < len(code) and code[idx] not in "{(;":
+        idx += 1
+    tail = code[after_generics_idx:idx]
+    if idx >= len(code) or code[idx] == ";":
+        return tail, ""
+    if code[idx] == "{":
+        return tail, _extract_brace_body(code, idx) or ""
+    return tail, (_extract_paren_args(code, idx) or "") if code[idx] == "(" else ""
+
+
+def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> None:
+    """Enforce Wave 10C typestate guards: unsealed Builder, private_bounds, and derive(Default)."""
+    masked = lex_rust2024_via_audit(code).masked_code
+    has_sealed_mod = _SEALED_MOD_DECL_RE.search(masked) is not None
+    has_mod_boundary = _ANY_MOD_BLOCK_RE.search(masked) is not None
+    for bm in _GENERIC_BUILDER_STRUCT_RE.finditer(masked):
+        type_params = [
+            p for p in _split_top_level_commas(bm.group(1))
+            if not p.startswith("'") and not p.startswith("const ")
+        ]
+        if not type_params:
+            continue
+        header_tail, _ = _extract_struct_header_and_body(masked, bm.end())
+        if not has_mod_boundary:
+            errors.append(
+                f"{loc}: typestate builder 'Builder' must be encapsulated inside a `mod` boundary "
+                "(or tag intentional demos with `// typestate-lint: allow`)"
+            )
+        if not has_sealed_mod:
+            errors.append(
+                f"{loc}: typestate builder 'Builder' must seal its state parameters via `mod sealed` "
+                "and a public `sealed::Sealed` supertrait (or tag intentional demos with `// typestate-lint: allow`)"
+            )
+        else:
+            unbounded = [
+                p.split("=")[0].strip() for p in type_params
+                if ":" not in p and not re.search(rf"\bwhere\b[^;{{(]*\b{re.escape(p.split('=')[0].strip())}\s*:", header_tail)
+            ]
+            if unbounded:
+                errors.append(
+                    f"{loc}: typestate builder 'Builder' has unbounded state parameter(s) "
+                    f"({', '.join(unbounded)}); bind them to a `mod sealed` trait "
+                    "(or tag intentional demos with `// typestate-lint: allow`)"
+                )
+        if _PUBLIC_UNIT_UNSET_RE.search(masked):
+            errors.append(
+                f"{loc}: typestate builder marker 'Unset' must use a private-field zero-byte tuple "
+                "`pub struct Unset(());` instead of a publicly constructible marker"
+            )
+    for sm in _PUB_GENERIC_STRUCT_RE.finditer(masked):
+        extracted = _extract_angle_group(masked, sm.end() - 1)
+        if extracted is None:
+            continue
+        generics_inner, after_idx = extracted
+        header_tail, _ = _extract_struct_header_and_body(masked, after_idx)
+        pb = _PRIVATE_BOUND_PATH_RE.search(f"{generics_inner} {header_tail}")
+        if pb is not None:
+            errors.append(
+                f"{loc}: `pub struct {sm.group(1)}` bounds a generic parameter directly on private "
+                f"trait `{pb.group(0)}` (`private_bounds`); expose a public sealed supertrait "
+                "`pub trait State: sealed::Sealed {}` instead"
+            )
+    for dm in _DERIVE_DEFAULT_STRUCT_RE.finditer(masked):
+        attrs_text, struct_name, generics_inner = dm.group(1), dm.group(2), dm.group(3)
+        if not any(re.search(r"\bDefault\b", am.group(1)) for am in _DERIVE_ATTR_RE.finditer(attrs_text)):
+            continue
+        type_params = [
+            p for p in _split_top_level_commas(generics_inner)
+            if not p.startswith("'") and not p.startswith("const ")
+        ]
+        if not type_params:
+            continue
+        _, body = _extract_struct_header_and_body(masked, dm.end())
+        if "PhantomData" in body or (has_sealed_mod and any(":" in p for p in type_params)):
+            errors.append(
+                f"{loc}: affine typestate handle '{struct_name}' must not derive `Default`; "
+                "provide an explicit constructor (e.g., `new()`) on the initial state instead "
+                "(or tag intentional demos with `// typestate-lint: allow`)"
+            )
+
+
+def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Enforce typestate hardening rules on non-skipped lesson Rust blocks (respecting `compile_fail` and `// typestate-lint: allow`)."""
+    if TYPESTATE_LINT_ALLOW_RE.search(block.body) or "compile_fail" in {tok.lower() for tok in block.info_tokens}:
         return
-    if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
-        return
-
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
-    _verify_typestate_code(
-        block.body,
-        loc,
-        errors,
-        require_inline_mod=True,
-        check_sealed_unit_markers=True,
-    )
+    loc = f"{block.file_path.relative_to(repo_root)}:{block.line_no}"
+    _verify_typestate_code(block.body, loc, errors, require_inline_mod=True, check_sealed_unit_markers=True)
+    _verify_typestate_wave10c_rules(block.body, loc, errors)
 
 
 _SNAPSHOT_CRATE_TYPESTATE_SOURCES_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Tuple[Tuple[str, str], ...]]]" = (
@@ -106,9 +193,7 @@ _SNAPSHOT_CRATE_TYPESTATE_SOURCES_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot
 
 
 def _collect_crate_typestate_siblings(
-    rs_file: pathlib.Path,
-    crate_id: str,
-    repo_root: pathlib.Path,
+    rs_file: pathlib.Path, crate_id: str, repo_root: pathlib.Path,
 ) -> List[Tuple[str, str]]:
     """Collect sibling `.rs` sources in the same crate for standalone/filtered typestate audits."""
     snap = get_active_snapshot(repo_root)
@@ -117,23 +202,15 @@ def _collect_crate_typestate_siblings(
         crate_entries = crate_cache.get(crate_id)
         if crate_entries is None:
             crate_src = snap.resolved_root / crate_id / "src"
-            if not crate_src.is_dir():
-                crate_entries = ()
-            else:
-                built: List[Tuple[str, str]] = []
-                for sib in snap.rs_files_under(crate_src):
-                    rel_sib = snap._rel_posix(sib) or sib.name
-                    built.append((rel_sib, snapshot_read_text(sib)))
-                crate_entries = tuple(built)
+            crate_entries = () if not crate_src.is_dir() else tuple(
+                (snap._rel_posix(sib) or sib.name, snapshot_read_text(sib))
+                for sib in snap.rs_files_under(crate_src)
+            )
             crate_cache[crate_id] = crate_entries
         if not crate_entries:
             return []
         target_rel = snap._rel_posix(rs_file)
-        return [
-            (rel_sib, text)
-            for rel_sib, text in crate_entries
-            if rel_sib != target_rel
-        ]
+        return [(rel_sib, text) for rel_sib, text in crate_entries if rel_sib != target_rel]
 
     crate_src = repo_root / crate_id / "src"
     if not crate_src.is_dir():
@@ -247,25 +324,12 @@ def _mask_lines_preserve_newlines(text: str, exempt_lines: Set[int]) -> str:
 
 
 def verify_rust_file_typestate_compliance(
-    rs_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
+    rs_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
 ) -> None:
-    """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`.
-
-    Treats each crate `.rs` file as an existing module boundary while enforcing
-    private fields, `PhantomData<fn() -> ...>`, `mod sealed` state trait
-    bounds, and private-field zero-byte tuple markers (`pub struct Name(());`)
-    for sealed typestate markers. Preserves exemptions for `tests/ui/`
-    fixtures, `compile_fail` doctests, `// typestate-lint: allow`, and
-    `// typestate-lint: allow-file`.
-    """
+    """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`."""
     rel_posix = snapshot_rel_posix(rs_file, repo_root)
     rel_parts = rel_posix.split("/")
-    if "tests" in rel_parts and "ui" in rel_parts:
-        return
-    if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
+    if ("tests" in rel_parts and "ui" in rel_parts) or TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
     exempt_lines, code_lines_exempted = _compute_exempted_lines(
         text, lex_rust2024_via_audit(text), allow_re=TYPESTATE_LINT_ALLOW_RE
@@ -273,61 +337,40 @@ def verify_rust_file_typestate_compliance(
     cid = crate_id_for_rs_path(rs_file, repo_root)
     snap = get_active_snapshot(repo_root)
     siblings: Optional[List[Tuple[str, str]]] = (
-        _collect_crate_typestate_siblings(rs_file, cid, repo_root)
-        if cid is not None and snap is None
-        else None
+        _collect_crate_typestate_siblings(rs_file, cid, repo_root) if cid is not None and snap is None else None
     )
     findings = audit_ast_checks_via_audit(
-        text,
-        ["typestate"],
-        require_inline_mod=False,
-        check_sealed_unit_markers=True,
-        repo_root=repo_root,
-        crate_id=cid,
-        crate_siblings=siblings,
+        text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True,
+        repo_root=repo_root, crate_id=cid, crate_siblings=siblings,
     )
     if not exempt_lines:
         for finding in findings:
-            detail = str(finding.get("detail", ""))
-            if detail:
+            if detail := str(finding.get("detail", "")):
                 errors.append(f"{rel_posix}: {detail}")
         return
     remaining = [f for f in findings if int(f.get("line", 0) or 0) not in exempt_lines]
     if not code_lines_exempted or not remaining:
         for finding in remaining:
-            detail = str(finding.get("detail", ""))
-            if detail:
+            if detail := str(finding.get("detail", "")):
                 errors.append(f"{rel_posix}: {detail}")
         return
     filtered_raw = _mask_lines_preserve_newlines(text, exempt_lines)
     if cid is not None and siblings is None:
         siblings = _collect_crate_typestate_siblings(rs_file, cid, repo_root)
     _verify_typestate_code(
-        filtered_raw,
-        rel_posix,
-        errors,
-        require_inline_mod=False,
-        check_sealed_unit_markers=True,
-        crate_id=cid,
-        crate_siblings=siblings,
-        repo_root=repo_root,
+        filtered_raw, rel_posix, errors, require_inline_mod=False, check_sealed_unit_markers=True,
+        crate_id=cid, crate_siblings=siblings, repo_root=repo_root,
     )
 
 
-def _check_jwt_validation_scope(
-    scope_code: str,
-    loc: str,
-    errors: List[str],
-    fn_name: Optional[str] = None,
-) -> None:
+def _check_jwt_validation_scope(scope_code: str, loc: str, errors: List[str], fn_name: Optional[str] = None) -> None:
     """Validate JWT `Validation::new` guardrails within a single function or top-level scope."""
     scope_suffix = f" (in `fn {fn_name}`)" if fn_name else ""
     leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(scope_code))
     if not leeway_matches:
         errors.append(
             f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must explicitly set "
-            f"`.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s "
-            "(jsonwebtoken defaults to 60s)"
+            f"`.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s (jsonwebtoken defaults to 60s)"
         )
     else:
         for lm in leeway_matches:
@@ -339,20 +382,17 @@ def _check_jwt_validation_scope(
                 )
     if not JWT_VALIDATE_NBF_RE.search(scope_code):
         errors.append(
-            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enable "
-            "`.validate_nbf = true`"
+            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enable `.validate_nbf = true`"
         )
     if not JWT_NBF_EXP_WINDOW_GUARD_RE.search(scope_code):
         errors.append(
             f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must reject inverted or empty "
-            "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, "
-            "`exp <= nbf`, or `validate_jwt_temporal_claims`)"
+            "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, `exp <= nbf`, or `validate_jwt_temporal_claims`)"
         )
     if not JWT_LIFETIME_BOUND_GUARD_RE.search(scope_code):
         errors.append(
             f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enforce a bounded token "
-            "lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, "
-            "`exp - iat > ...`, or `validate_jwt_temporal_claims`)"
+            "lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, `exp - iat > ...`, or `validate_jwt_temporal_claims`)"
         )
 
 
@@ -470,13 +510,8 @@ def _verify_webhook_nonce_mac_binding(
 
 
 def _verify_security_drift_code(
-    raw_text: str,
-    code: str,
-    loc: str,
-    errors: List[str],
-    *,
-    check_external_serde: bool = False,
-    ast_raw: Optional[str] = None,
+    raw_text: str, code: str, loc: str, errors: List[str], *,
+    check_external_serde: bool = False, ast_raw: Optional[str] = None,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code))
@@ -485,12 +520,9 @@ def _verify_security_drift_code(
         checked_fn_spans: Set[Tuple[int, int]] = set()
         has_top_level_validation = False
         for vm in val_matches:
-            enclosing = [
-                span for span in fn_spans if span[1] <= vm.start() < span[2]
-            ]
+            enclosing = [span for span in fn_spans if span[1] <= vm.start() < span[2]]
             if enclosing:
-                innermost = min(enclosing, key=lambda s: s[2] - s[1])
-                f_name, f_start, f_end = innermost
+                f_name, f_start, f_end = min(enclosing, key=lambda s: s[2] - s[1])
                 span_key = (f_start, f_end)
                 if span_key not in checked_fn_spans:
                     checked_fn_spans.add(span_key)
@@ -499,61 +531,41 @@ def _verify_security_drift_code(
                         for _, c_start, c_end in fn_spans
                         if f_start < c_start and c_end <= f_end
                     ]
-                    scope_code = _mask_spans(code[f_start:f_end], child_spans)
-                    _check_jwt_validation_scope(
-                        scope_code,
-                        loc,
-                        errors,
-                        fn_name=f_name,
-                    )
+                    _check_jwt_validation_scope(_mask_spans(code[f_start:f_end], child_spans), loc, errors, fn_name=f_name)
             else:
                 has_top_level_validation = True
 
         if has_top_level_validation:
-            # Mask out function bodies so compliant functions cannot satisfy bare top-level snippets.
-            top_level_code = _mask_spans(
-                code, [(start, end) for _, start, end in fn_spans]
-            )
+            top_level_code = _mask_spans(code, [(start, end) for _, start, end in fn_spans])
             _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
     if '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
         errors.append(
             f'{loc}: security-drift lint: header.typ must not be compared case-sensitively '
-            'against "at+jwt"; normalize optional "application/" prefix and compare with '
-            "`eq_ignore_ascii_case`"
+            'against "at+jwt"; normalize optional "application/" prefix and compare with `eq_ignore_ascii_case`'
         )
-
     if GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE.search(code) and GRAPHQL_RECURSIVE_DFS_RE.search(code):
         errors.append(
             f"{loc}: security-drift lint: `validate_fragment_graph` must not define recursive "
             "`fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames"
         )
-
     if CHECKED_ARITH_OPTION_ORD_RE.search(raw_text):
         errors.append(
-            f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/"
-            "`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` "
-            "(`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
+            f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/`checked_sub`) must not be "
+            "compared with `<` or `<=` against `Some(...)` (`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
         )
-
     if PASETORS_IMPLICIT_ASSERTION_RE.search(code):
         errors.append(
             f"{loc}: security-drift lint: `pasetors::ImplicitAssertion` does not exist in "
             "`pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly"
         )
-
     if check_external_serde:
         first_nonempty = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
-        if (
-            first_nonempty.startswith("// [خارجي:")
-            and SERDE_DERIVE_RE.search(code)
-            and not EXTERNAL_HEADER_SERDE_RE.search(first_nonempty)
-        ):
+        if first_nonempty.startswith("// [خارجي:") and SERDE_DERIVE_RE.search(code) and not EXTERNAL_HEADER_SERDE_RE.search(first_nonempty):
             errors.append(
                 f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
                 "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
             )
-
     for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
         body = _extract_brace_body(code, tm.end() - 1)
         if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
@@ -561,26 +573,12 @@ def _verify_security_drift_code(
                 f"{loc}: security-drift lint: `trait RevocationStore` must declare "
                 "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
             )
-
-    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(
-        raw_text if ast_raw is None else ast_raw, loc, errors
-    )
+    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(raw_text if ast_raw is None else ast_raw, loc, errors)
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 
 
 _CT_HELPER_SUBSTRINGS: Tuple[str, ...] = (
-    "ct_eq",
-    "constant_time_eq",
-    "verify_pinned_fingerprint",
-    "ct_select",
-    "ct_swap",
-    "ct_lookup",
-    "array_index_mask_nospec",
+    "ct_eq", "constant_time_eq", "verify_pinned_fingerprint",
+    "ct_select", "ct_swap", "ct_lookup", "array_index_mask_nospec",
 )
-
-
-_CT_EQ_HELPER_SUBSTRINGS: Tuple[str, ...] = (
-    "ct_eq",
-    "constant_time_eq",
-    "verify_pinned_fingerprint",
-)
+_CT_EQ_HELPER_SUBSTRINGS: Tuple[str, ...] = ("ct_eq", "constant_time_eq", "verify_pinned_fingerprint")

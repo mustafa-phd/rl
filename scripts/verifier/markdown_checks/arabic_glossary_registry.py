@@ -7,8 +7,13 @@ from dataclasses import dataclass
 from typing import Literal, Tuple
 
 
-CalqueRuleScope = Literal["markdown_prose", "markdown_and_rust_comments"]
+CalqueRuleScope = Literal[
+    "markdown_prose",
+    "markdown_and_fenced_blocks",
+    "markdown_and_rust_comments",
+]
 SCOPE_MARKDOWN_PROSE: CalqueRuleScope = "markdown_prose"
+SCOPE_MARKDOWN_AND_FENCED_BLOCKS: CalqueRuleScope = "markdown_and_fenced_blocks"
 SCOPE_MARKDOWN_AND_RUST_COMMENTS: CalqueRuleScope = "markdown_and_rust_comments"
 
 
@@ -38,6 +43,12 @@ ARABIC_TERM_QUOTE_ALLOW_RE = re.compile(
     r"(?://\s*❌|#\s*❌|بدلًا?\s+من|ممنوع\s+استخدام|لا\s+تقل|لا\s+تكتب)"
 )
 
+# Advisory-only quote markers (excludes generic `// ❌` code-demo markers so fenced anti-pattern
+# comments cannot leak transliterated loanwords like `كاش`).
+ARABIC_PROSE_QUOTE_ALLOW_RE = re.compile(
+    r"(?:بدلًا?\s+من|ممنوع\s+استخدام|لا\s+تقل|لا\s+تكتب)"
+)
+
 
 # Word-bounded transliterated cache and cookie loanwords (preserves valid roots like `كاشف`/`الكاشفة`).
 CACHE_LOANWORD_RE = re.compile(
@@ -63,8 +74,8 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             "transliterated loanword `كاش`; use natural Arabic "
             "`ذاكرة التخزين المؤقت` / `التخزين المؤقت` (`Cache`)"
         ),
-        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
-        scope=SCOPE_MARKDOWN_PROSE,
+        allow_context=ARABIC_PROSE_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
     ),
     ContextAwareCalqueRule(
         name="cookie-loanword",

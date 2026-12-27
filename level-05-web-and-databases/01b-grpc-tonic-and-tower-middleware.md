@@ -230,12 +230,11 @@ println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/`:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
-struct PrefixLayer { prefix: String }
-
+#[derive(Debug, PartialEq, Eq)] enum PrefixError { ParentDirSegment }
+#[derive(Debug, PartialEq, Eq)] struct PrefixLayer { prefix: String }
 impl PrefixLayer {
-    fn try_new(raw: &str) -> Result<Self, &'static str> {
-        if raw.split('/').any(|s| s == "..") { return Err("traversal"); }
+    fn try_new(raw: &str) -> Result<Self, PrefixError> {
+        if raw.split('/').any(|s| s == "..") { return Err(PrefixError::ParentDirSegment); }
         let trimmed = raw.trim_end_matches('/');
         let prefix = if trimmed.is_empty() { String::new() }
             else if trimmed.starts_with('/') { trimmed.into() }
