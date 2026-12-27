@@ -15,12 +15,12 @@
 | --- | --- | --- |
 | [`migrations/0001_initial_schema.sql`](migrations/0001_initial_schema.sql)، [`migrations/0002_users_media_audit.sql`](migrations/0002_users_media_audit.sql) | 1 | مخطط الجداول والفهارس (`contents`، `content_revisions`، `slug_redirects`، `taxonomies`، `users`، `media_assets`، `audit_logs`) |
 | [`src/db/mod.rs`](src/db/mod.rs)، [`src/db/models.rs`](src/db/models.rs)، [`src/db/content.rs`](src/db/content.rs)، [`src/db/users_media.rs`](src/db/users_media.rs) | 1 | مخزن `libsql` غير المتزامن (كاتب تسلسلي + مسبح قراء سجل الكتابة المسبقة (`WAL`) محدود)، نوع `Slug` المُتحقَّق منه، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، ولقطة النشر الذرية |
-| [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`DomainHmacVerifier` + `BoundedTtlStore` + `SecretString`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` |
+| [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`DomainHmacVerifier` + `KeyedTtlStore` بمفاتيح معمّاة على المكدس + `SecretString`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` مع دعم ترويسات `Cookie` المقسّمة في HTTP/2 |
 | [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) بـ `nonce` لكل طلب عبر `token-primitives` |
-| [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP` من `JPEG`/`PNG`/`WebP`، والتخزين المعزول |
-| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد المعدل وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `KeyedTtlStore`، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
-| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` |
-| [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs) | 1–5 | اختبارات تكامل مرحلية تتحقق فعليًا من السلوك وثوابت الأمان في كل مرحلة |
+| [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP`/`iCCP` من `JPEG`/`PNG`/`WebP`، والتحقق من مقطعي `IHDR` و`IEND`، والتخزين المعزول بحارس `TempFileGuard` |
+| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `KeyedTtlStore`، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
+| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` مع إيقاف سلس يحمي الخادم عند فشل تسجيل `SIGINT` |
+| [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs)، [`tests/stage_05_hardening.rs`](tests/stage_05_hardening.rs)، [`tests/allocation_budgets.rs`](tests/allocation_budgets.rs) | 1–5 | اختبارات تكامل مرحلية، واختبارات التحصين الإنتاجي، واختبارات ميزانيات التخصيص الصفري على المسارات الساخنة |
 
 ---
 
@@ -165,7 +165,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 2. **فحص البايتات السحرية (`Magic Bytes`):** تحقق من توقيع الملف الفعلي (`PNG`، `JPEG`، `WebP`) وارفض أي صيغة غير مدرجة في قائمة السماح الصريحة.
 3. **التعامل الحذر مع `SVG`:** ملفات `SVG` هي مستندات `XML` قادرة على تنفيذ `JavaScript` (`Stored XSS`)؛ إما ارفضها في المرحلة الأولى أو قدّمها فقط كتحميل (`Content-Disposition: attachment`) من نطاق منفصل.
 4. **تجريد بيانات `EXIF` وإعادة الترميز:** أعد ترميز الصورة أو جرّد بيانات `EXIF` لإزالة الإحداثيات الجغرافية والبيانات الوصفية الحساسة.
-5. **عزل التخزين والتسمية:** احفظ الملف باسم مولَّد عشوائيًا (`UUID v4`) خارج مجلد الكود والقوالب (أو في دلو تخزين كائنات معزول) دون استخدام اسم الملف الأصلي في مسار القرص.
+5. **عزل التخزين والتسمية:** احفظ الملف بمفتاح تخزين عشوائي من **32 محرفًا ست عشريًا صغيرًا** (`16` بايت من مولّد النظام العشوائي المشفَّر `getrandom`) متبوعًا بالامتداد القانوني (مثل `<32-hex>.png`) خارج مجلد الكود والقوالب دون استخدام اسم الملف الأصلي في مسار القرص.
 6. **ترويسات التقديم الآمن:** قدّم الوسائط بترويسة `X-Content-Type-Options: nosniff` و`Content-Security-Policy: default-src 'none'; sandbox` ويفضّل من نطاق فرعي معزول (`media.example.com`) لا يشارك ملفات تعريف ارتباط الجلسة.
 
 - **مراجعة الدرس المقابل:** [6.4 الحقن ورفع الملفات](../../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md).
@@ -188,8 +188,8 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 
 | السطح | المصادقة والتفويض | التخزين المؤقت والحدود | الحماية الإلزامية |
 | --- | --- | --- | --- |
-| **الواجهة العامة (`GET`)** | غير مطلوبة (محتوى منشور فقط) | `ETag` + `Cache-Control: public` + `Keyset Pagination` | منع تسريب المسودات + حد معدل لكل IP |
-| **لوحة الإدارة (متصفح)** | ملف تعريف ارتباط للجلسة (`HttpOnly; Secure; SameSite=Lax`) + `RBAC`/`ABAC` | `Cache-Control: no-store` | رمز تزوير الطلبات عبر المواقع (`CSRF`) مربوط بالجلسة + `Fetch Metadata` |
+| **الواجهة العامة (`GET`)** | غير مطلوبة (محتوى منشور فقط) | `ETag` + `Cache-Control: public, max-age=60` + سقف ثابت حتى `50` سجلًا في القوائم (`LIMIT 50`) | منع تسريب المسودات + حد معدل محصور حسب نطاق المسار (`RateLimiter` عبر `KeyedTtlStore`) |
+| **لوحة الإدارة (متصفح)** | ملف تعريف ارتباط للجلسة (`HttpOnly; Secure; SameSite=Lax`) + `RBAC`/`ABAC` | `Cache-Control: no-store` + حد معدل معزول لتسجيل الدخول وحصة رفع لكل مستخدم (`actor.user_id`) | رمز تزوير الطلبات عبر المواقع (`CSRF`) مربوط بالجلسة + قفل تفاؤلي (`If-Match`) |
 | **التكامل الآلي (`M2M`)** | مفتاح API محدود الصلاحية (تحقق `MAC-First` ثابت الزمن) | `Idempotency-Key` على عمليات النشر والرفع | حد معدل لكل مفتاح + تدوير بلا توقف |
 
 - **سجل التدقيق (`audit_logs`):** كل عملية حساسة (نشر مقال، تغيير دور مستخدم، حذف وسائط، فشل مصادقة متكرر) تُكتب في جدول إضافي فقط يتضمّن `actor_id` و`action` و`target_id` و`request_id` و`created_at` دون تسجيل الأسرار أو رموز الجلسات.
@@ -208,6 +208,8 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 | **المرحلة 3 (القوالب و`XSS`)** | قوالب `Askama` + مسار `pulldown-cmark -> ammonia` لتجريد `<script>` و`onerror` و`javascript:` مع ترويسة `CSP` بـ `nonce` | `cargo test --test stage_03_templates_xss` |
 | **المرحلة 4 (الوسائط و`EXIF`)** | سقف الحجم، فحص `Magic Bytes`، رفض `HTML`/`SVG` المقنَّعة بـ `.png`، منع اجتياز المسار، تجريد `EXIF`/`tEXt`، والتخزين المعزول | `cargo test --test stage_04_media_uploads` |
 | **المرحلة 5 (المسارات والتحصين والخطافات)** | فصل المسارات العامة عن `/admin/api/v1`، `CSRF`، `Idempotency-Key`، `RateLimiter` (`429`)، `audit_logs`، `/healthz` و`/readyz`، وسمة التوسعة الأصيلة `ContentHook` | `cargo test --test stage_05_routes_security_hooks` |
+| **التحصين الإنتاجي (`Hardening`)** | عزل محدّد معدل تسجيل الدخول، حصص الرفع لكل مستخدم، ترويسات `Cookie` المقسّمة في HTTP/2، عقود `IdempotencyLease` الذرّية، ترحيل `Argon2id` دون تجويع `/healthz`، القراءة المحدودة، وتنظيف الملفات عند فشل قاعدة البيانات | `cargo test --test stage_05_hardening` |
+| **ميزانيات التخصيص (`Allocation Budgets`)** | التحقّق عبر `rl-alloc-counter` من صفر تخصيصات على الكومة في `CmsAppState::clone` و`RateLimiter::check`/`check_parts` و`parse_if_match_version` وإعادة تشغيل `IdempotencyStore` و`can_perform` | `cargo test --test allocation_budgets` |
 
 - **حدّ التوسعة الأصيل (`Native Trait Boundary`):** توفّر [`src/hooks.rs`](src/hooks.rs) السمة `ContentHook: Send + Sync` (`on_before_publish` / `on_after_publish`) كحدّ توسعة أصيل وآمن بالأنواع في Rust دون تحميل شيفرات ديناميكية غير موثوقة.
 - **التحقق الشامل من حزمة البداية (قبل الحل) والحل المرجعي (للمقارنة):**

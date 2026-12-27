@@ -128,7 +128,7 @@ pub fn validate_filename(filename: &str) -> Result<&str, CmsError> {
 }
 
 /// Strips EXIF / text / ICC metadata segments from JPEG (`APP1`/`APP2`/`APP13`/`COM`),
-/// PNG (`eXIf`/`tEXt`/`zTXt`/`iTXt`), and WebP (`EXIF`/`XMP `/`ICCP` + `VP8X` flags).
+/// PNG (`eXIf`/`tEXt`/`zTXt`/`iTXt`/`iCCP`), and WebP (`EXIF`/`XMP `/`ICCP` + `VP8X` flags).
 pub fn strip_image_metadata(mime: AllowedImageMime, bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
     let _ = (mime, bytes);
     todo!("Stage 4: dispatch to PNG/JPEG/WebP pure-Rust metadata strippers")

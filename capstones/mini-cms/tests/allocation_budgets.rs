@@ -14,13 +14,15 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::http::HeaderValue;
+use axum::http::header::IF_MATCH;
+use axum::http::{HeaderMap, HeaderValue};
 use mini_cms::CmsAppState;
 use mini_cms::auth::{Action, Role, can_perform};
 use mini_cms::db::CmsStore;
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::media::{AllowedImageMime, validate_filename};
+use mini_cms::routes::parse_if_match_version;
 use mini_cms::security::{
     CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore, RateLimiter,
 };
@@ -35,6 +37,7 @@ fn hot_path_allocation_budgets() {
     assert_auth_and_error_zero_allocs();
     assert_media_validation_zero_allocs();
     assert_rate_limiter_warm_zero_allocs();
+    assert_if_match_parse_zero_allocs();
     assert_idempotency_replay_zero_allocs();
     assert_cms_app_state_clone_zero_allocs();
 }
@@ -91,6 +94,39 @@ fn assert_rate_limiter_warm_zero_allocs() {
         limiter.check("public:media").unwrap();
         let err = limiter.check("public:media").unwrap_err();
         assert!(matches!(black_box(err), CmsError::RateLimited));
+    });
+
+    let parts_limiter = RateLimiter::try_new(3, 60, 64).unwrap();
+    parts_limiter
+        .check_parts(&[b"admin:media:upload", b"usr_alice"])
+        .unwrap();
+
+    ALLOC.assert_zero_allocs("RateLimiter::check_parts warm hit and rejection", || {
+        parts_limiter
+            .check_parts(&[b"admin:media:upload", b"usr_alice"])
+            .unwrap();
+        parts_limiter
+            .check_parts(&[b"admin:media:upload", b"usr_alice"])
+            .unwrap();
+        let err = parts_limiter
+            .check_parts(&[b"admin:media:upload", b"usr_alice"])
+            .unwrap_err();
+        assert!(matches!(black_box(err), CmsError::RateLimited));
+    });
+}
+
+fn assert_if_match_parse_zero_allocs() {
+    let mut headers = HeaderMap::new();
+    headers.insert(IF_MATCH, HeaderValue::from_static("\"cms-cnt_42-v7\""));
+
+    ALLOC.assert_zero_allocs("parse_if_match_version valid and mismatched ETags", || {
+        let version = parse_if_match_version(&headers, "cnt_42").unwrap();
+        assert_eq!(black_box(version), 7);
+        let mismatch = parse_if_match_version(&headers, "cnt_99").unwrap_err();
+        assert!(matches!(
+            black_box(mismatch),
+            CmsError::VersionConflict { .. }
+        ));
     });
 }
 

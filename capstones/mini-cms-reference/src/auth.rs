@@ -8,13 +8,15 @@ use std::sync::{Arc, RwLock};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::extract::{FromRef, FromRequestParts};
+use axum::http::HeaderMap;
 use axum::http::header::COOKIE;
 use axum::http::request::Parts;
 use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, current_unix_secs};
+use ttl_store::keyed::KeyedTtlStore;
+use ttl_store::{OverflowPolicy, current_unix_secs};
 use zeroize::Zeroizing;
 
 use crate::db::CmsStore;
@@ -31,6 +33,10 @@ pub const MIN_PASSWORD_LEN: usize = 10;
 
 /// Domain separation label for session cookie MAC computation.
 const SESSION_MAC_DOMAIN: &[u8] = b"mini-cms:session-cookie:v1";
+
+ttl_store::define_key_domains! {
+    SessionDomain => b"mini-cms.session.v1",
+}
 
 /// User roles in ascending privilege order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -172,12 +178,12 @@ struct StoredSession {
 }
 
 /// Signed server-side session manager with constant-time `DomainHmacVerifier` checks,
-/// `O(k log n)` bounded TTL eviction via `BoundedTtlStore`, session rotation, and revocation.
+/// `O(k log n)` bounded TTL eviction via blinded-key `KeyedTtlStore`, session rotation, and revocation.
 #[derive(Debug)]
 pub struct SessionManager {
     verifier: DomainHmacVerifier,
     ttl_secs: u64,
-    sessions: RwLock<BoundedTtlStore<Arc<str>, StoredSession>>,
+    sessions: RwLock<KeyedTtlStore<SessionDomain, StoredSession>>,
 }
 
 impl SessionManager {
@@ -191,13 +197,13 @@ impl SessionManager {
         let mut key = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *key)
             .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        let sessions =
+            KeyedTtlStore::try_new(DEFAULT_MAX_SESSIONS, OverflowPolicy::RejectOnFull)
+                .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
         Ok(Self {
             verifier: DomainHmacVerifier::new(SESSION_MAC_DOMAIN, "SessionManager", *key),
             ttl_secs: ttl_secs as u64,
-            sessions: RwLock::new(BoundedTtlStore::new(
-                DEFAULT_MAX_SESSIONS,
-                OverflowPolicy::RejectOnFull,
-            )),
+            sessions: RwLock::new(sessions),
         })
     }
 
@@ -206,9 +212,8 @@ impl SessionManager {
         let mut id_bytes = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *id_bytes)
             .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-        let session_id_str = base64url_encode(&*id_bytes);
-        let session_key: Arc<str> = Arc::from(session_id_str.as_str());
-        let signed = self.sign_session_id(&session_id_str);
+        let session_id = SecretString::new(base64url_encode(&*id_bytes));
+        let signed = self.sign_session_id(session_id.as_str());
 
         let now = current_unix_secs()
             .map_err(|err| CmsError::Internal(format!("system clock unavailable: {err}")))?;
@@ -221,7 +226,7 @@ impl SessionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .insert(
-                session_key,
+                session_id.as_str(),
                 StoredSession {
                     user_id: Arc::from(user_id),
                     expires_at,
@@ -232,7 +237,7 @@ impl SessionManager {
             .map_err(|_| CmsError::Internal("session capacity exceeded".to_string()))?;
         drop(guard);
 
-        Ok((SecretString::new(session_id_str), signed))
+        Ok((session_id, signed))
     }
 
     /// Rotates a session (revokes the old session ID if present and issues a fresh one)
@@ -329,6 +334,19 @@ pub fn extract_session_cookie_value(cookie_header: &str) -> Option<&str> {
     None
 }
 
+/// Extracts the value of [`SESSION_COOKIE_NAME`] across all `Cookie` headers
+/// (supporting HTTP/2 split `Cookie` header frames per RFC 9113 §8.2.3).
+pub fn extract_session_cookie_from_headers(headers: &HeaderMap) -> Option<&str> {
+    for header_val in headers.get_all(COOKIE) {
+        if let Ok(raw) = header_val.to_str()
+            && let Some(cookie) = extract_session_cookie_value(raw)
+        {
+            return Some(cookie);
+        }
+    }
+    None
+}
+
 /// Verified authenticated actor derived strictly from a signed server-side session cookie
 /// and a live database user lookup (private fields prevent caller-forged roles/identities).
 pub struct AuthenticatedActor {
@@ -394,13 +412,8 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let auth = AuthContext::from_ref(state);
-        let cookie_header = parts
-            .headers
-            .get(COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .ok_or(CmsError::Unauthorized)?;
         let cookie_val =
-            extract_session_cookie_value(cookie_header).ok_or(CmsError::Unauthorized)?;
+            extract_session_cookie_from_headers(&parts.headers).ok_or(CmsError::Unauthorized)?;
         let session = auth.sessions.verify_session_cookie(cookie_val)?;
         let user = auth
             .store

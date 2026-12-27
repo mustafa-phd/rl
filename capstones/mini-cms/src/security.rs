@@ -79,6 +79,13 @@ impl RateLimiter {
         todo!("Stage 5: enforce per-key fixed-window rate limit using std::sync::Mutex")
     }
 
+    /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
+    /// with zero heap allocation by blinding the key parts directly on the stack.
+    pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
+        let _ = parts;
+        todo!("Stage 5: blind multi-part key on the stack via KeyedTtlStore with zero allocations")
+    }
+
     /// Returns the number of currently tracked rate-limit keys.
     pub fn len(&self) -> usize {
         todo!("Stage 5: return tracked rate-limit bucket count")

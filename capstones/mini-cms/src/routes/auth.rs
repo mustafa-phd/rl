@@ -34,11 +34,8 @@ pub(super) async fn login_handler(
 
 pub(super) async fn logout_handler(
     State(state): State<CmsAppState>,
-    actor: CsrfActor,
-    headers: HeaderMap,
+    csrf_actor: CsrfActor,
 ) -> Result<Response, CmsError> {
-    let _ = (state, actor, headers);
-    todo!(
-        "Stage 5: revoke session cookie, audit auth:logout, and return 204 No Content with cleared cookie"
-    )
+    let _ = (state, csrf_actor);
+    todo!("Stage 5: revoke session cookie and return 204 No Content with cleared cookie")
 }

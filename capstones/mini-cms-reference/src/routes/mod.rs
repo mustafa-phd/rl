@@ -22,6 +22,7 @@ use crate::CmsAppState;
 use crate::db::{ContentKind, ContentRecord, RevisionRecord, generate_random_id};
 use crate::error::CmsError;
 
+pub use self::admin::parse_if_match_version;
 pub use self::auth::dummy_login_verification_count;
 pub use self::extractors::{
     AuthorizedActor, CanCreatePost, CanEditPost, CanPublishPost, CanReadAuditLogs, CanUploadMedia,

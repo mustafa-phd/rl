@@ -1,17 +1,10 @@
 //! Public SSR HTML, Headless JSON API, and sandboxed media serving handlers — Stage 5 stubs.
 
-use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
+use axum::extract::{Path, State};
 use axum::response::Response;
-use serde::Deserialize;
 
 use crate::CmsAppState;
 use crate::error::CmsError;
-
-#[derive(Debug, Deserialize)]
-pub(super) struct PaginationQuery {
-    pub(super) limit: Option<i64>,
-}
 
 pub(super) async fn healthz() -> Response {
     todo!("Stage 5: return 200 OK JSON health response")
@@ -39,19 +32,17 @@ pub(super) async fn get_public_post_html(
 
 pub(super) async fn list_public_contents_json(
     State(state): State<CmsAppState>,
-    Query(query): Query<PaginationQuery>,
 ) -> Result<Response, CmsError> {
-    let _ = (state, query.limit);
-    todo!("Stage 5: rate-limit public API and return published contents JSON")
+    let _ = state;
+    todo!("Stage 5: rate-limit public API and return up to 50 published contents as JSON")
 }
 
 pub(super) async fn get_public_content_json(
     State(state): State<CmsAppState>,
     Path(slug): Path<String>,
-    headers: HeaderMap,
 ) -> Result<Response, CmsError> {
-    let _ = (state, slug, headers);
-    todo!("Stage 5: resolve slug with ETag/If-None-Match 304 support and 301 redirect")
+    let _ = (state, slug);
+    todo!("Stage 5: resolve slug with ETag header or 301 redirect")
 }
 
 pub(super) async fn serve_media_asset(

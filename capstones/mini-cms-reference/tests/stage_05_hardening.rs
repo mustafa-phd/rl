@@ -32,6 +32,9 @@ use serde_json::Value;
 use tempfile::tempdir;
 use tower::ServiceExt;
 
+#[path = "stage_05_hardening/isolation_and_lifecycle.rs"]
+mod isolation_and_lifecycle;
+
 const TEST_PW: &str = "Strong-Passphrase-2026!";
 
 async fn read_body_string(body: Body) -> String {

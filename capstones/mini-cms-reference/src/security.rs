@@ -104,6 +104,12 @@ impl RateLimiter {
 
     /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
+        self.check_parts(&[key.as_bytes()])
+    }
+
+    /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
+    /// with zero heap allocation by blinding the key parts directly on the stack.
+    pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let now = current_unix_secs()
             .map_err(|err| CmsError::Internal(format!("system clock unavailable: {err}")))?;
         let mut guard = self
@@ -112,10 +118,11 @@ impl RateLimiter {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.prune_expired(now);
 
-        if let Some(entry) = guard.get_mut(key) {
+        let blinded = guard.blinder().blind_parts(parts);
+        if let Some(entry) = guard.get_mut(&blinded) {
             if now.saturating_sub(entry.0) >= self.window_secs {
                 *entry = (now, 1);
-                let _ = guard.update_expiry(key, Some(now.saturating_add(self.window_secs)));
+                let _ = guard.update_expiry(&blinded, Some(now.saturating_add(self.window_secs)));
                 return Ok(());
             }
             if entry.1 >= self.max_requests {
@@ -126,7 +133,7 @@ impl RateLimiter {
         }
 
         let expires_at = now.saturating_add(self.window_secs);
-        let _ = guard.insert(key, (now, 1), expires_at, now);
+        let _ = guard.insert(&blinded, (now, 1), expires_at, now);
         Ok(())
     }
 
@@ -201,9 +208,9 @@ pub struct IdempotencyLease<'a> {
 }
 
 impl IdempotencyLease<'_> {
-    /// Transitions the `InFlight` lease into a `Completed` cached response.
+    /// Transitions the `InFlight` lease into a `Completed` cached response if this lease
+    /// still owns the live `InFlight` entry.
     pub fn complete(mut self, response: CachedIdempotentResponse) {
-        self.completed = true;
         let Ok(now) = current_unix_secs() else {
             return;
         };
@@ -212,6 +219,14 @@ impl IdempotencyLease<'_> {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owns_lease = matches!(
+            guard.get_live(&self.blinded_key, now),
+            Some(IdempotencyEntry::InFlight { lease_id, .. }) if *lease_id == self.lease_id
+        );
+        self.completed = true;
+        if !owns_lease {
+            return;
+        }
         let expires_at = now.saturating_add(self.store.ttl_secs);
         let _ = guard.insert(
             &self.blinded_key,
@@ -352,5 +367,70 @@ impl IdempotencyStore {
     /// Returns `true` if no idempotency entries are stored.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Bytes;
+
+    use super::{CachedIdempotentResponse, IdempotencyReservation, IdempotencyStore};
+
+    #[test]
+    fn expired_lease_complete_cannot_overwrite_newer_active_lease() {
+        let store = IdempotencyStore::try_new(8).unwrap();
+        let digest = [0x11u8; 32];
+
+        let IdempotencyReservation::Acquired(stale_lease) = store
+            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .unwrap()
+        else {
+            panic!("expected initial lease");
+        };
+
+        // Simulate lease expiry by moving the entry's expiry into the past.
+        {
+            let mut guard = store.entries.lock().unwrap();
+            let _ = guard.update_expiry(&stale_lease.blinded_key, Some(1));
+        }
+
+        // A newer request acquires a fresh lease with a higher lease_id.
+        let IdempotencyReservation::Acquired(fresh_lease) = store
+            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .unwrap()
+        else {
+            panic!("expected fresh lease after expiry");
+        };
+
+        // The stale lease attempts to complete — must NOT overwrite the active fresh lease.
+        stale_lease.complete(CachedIdempotentResponse {
+            status_code: 201,
+            body_json: Bytes::from_static(b"{\"stale\":true}"),
+            etag: None,
+        });
+
+        assert!(matches!(
+            store
+                .reserve_or_get("alice", "admin:create", "race-key", digest)
+                .unwrap(),
+            IdempotencyReservation::InFlight
+        ));
+
+        // Completing the fresh lease succeeds and replays the fresh payload.
+        fresh_lease.complete(CachedIdempotentResponse {
+            status_code: 201,
+            body_json: Bytes::from_static(b"{\"fresh\":true}"),
+            etag: None,
+        });
+
+        match store
+            .reserve_or_get("alice", "admin:create", "race-key", digest)
+            .unwrap()
+        {
+            IdempotencyReservation::Replay(cached) => {
+                assert_eq!(cached.body_json.as_ref(), b"{\"fresh\":true}");
+            }
+            other => panic!("expected Replay of fresh lease, got {other:?}"),
+        }
     }
 }

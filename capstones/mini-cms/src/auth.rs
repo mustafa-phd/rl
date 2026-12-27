@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::extract::{FromRef, FromRequestParts};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use secret_primitives::SecretString;
 use serde::Serialize;
@@ -120,7 +121,7 @@ impl fmt::Debug for SessionRecord {
 /// Signed server-side session manager (Stage 2).
 ///
 /// Use `secret_primitives::DomainHmacVerifier`, `token_primitives::base64url_*`,
-/// and `ttl_store::BoundedTtlStore` with `std::sync::RwLock`.
+/// and `ttl_store::keyed::KeyedTtlStore` with `std::sync::RwLock`.
 #[derive(Debug)]
 pub struct SessionManager {
     _private: (),
@@ -130,14 +131,14 @@ impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
         let _ = ttl_secs;
-        todo!("Stage 2: initialize DomainHmacVerifier and BoundedTtlStore with positive TTL")
+        todo!("Stage 2: initialize DomainHmacVerifier and KeyedTtlStore with positive TTL")
     }
 
     /// Creates a new signed session returning `(session_id, signed_cookie_value)`.
     pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
         let _ = user_id;
         todo!(
-            "Stage 2: generate CSPRNG session_id, store in BoundedTtlStore, and sign with DomainHmacVerifier"
+            "Stage 2: generate CSPRNG session_id, store in KeyedTtlStore, and sign with DomainHmacVerifier"
         )
     }
 
@@ -154,13 +155,13 @@ impl SessionManager {
     /// Verifies a signed session cookie in constant time and checks server-side presence and expiry.
     pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
         let _ = signed_value;
-        todo!("Stage 2: verify domain-framed HMAC and validate live session in BoundedTtlStore")
+        todo!("Stage 2: verify domain-framed HMAC and validate live session in KeyedTtlStore")
     }
 
     /// Immediately revokes a session by its `session_id`.
     pub fn revoke_session(&self, session_id: &str) {
         let _ = session_id;
-        todo!("Stage 2: remove session_id from BoundedTtlStore")
+        todo!("Stage 2: remove session_id from KeyedTtlStore")
     }
 
     /// Formats a hardened `Set-Cookie` header value.
@@ -179,6 +180,13 @@ impl SessionManager {
 pub fn extract_session_cookie_value(cookie_header: &str) -> Option<&str> {
     let _ = cookie_header;
     todo!("Stage 2: parse __Host-session cookie value from Cookie header")
+}
+
+/// Extracts the value of [`SESSION_COOKIE_NAME`] across all `Cookie` headers
+/// (supporting HTTP/2 split `Cookie` header frames per RFC 9113 §8.2.3).
+pub fn extract_session_cookie_from_headers(headers: &HeaderMap) -> Option<&str> {
+    let _ = headers;
+    todo!("Stage 2: iterate headers.get_all(COOKIE) and extract __Host-session value")
 }
 
 /// Verified authenticated actor derived strictly from a signed server-side session cookie
