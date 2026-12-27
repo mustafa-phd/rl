@@ -129,11 +129,11 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let r = matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..]
         | [192, 0, 0, _] | [192, 88, 99, _] | [198, 18 | 19, ..]);
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
-        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || r)
-}
+        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || r) }
 fn is_public_ip(ip: IpAddr) -> bool {
     let IpAddr::V6(v6) = ip else { return matches!(ip, IpAddr::V4(v) if is_public_ipv4(v)); };
-    let None = v6.to_ipv4_mapped() else { return is_public_ipv4(v6.to_ipv4_mapped().unwrap()); };
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_public_ipv4(mapped); }
     let s = v6.segments();
     let r = s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8 | 0x10..=0x2f) || s[1] == 2 && s[2] == 0);
     (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
@@ -287,14 +287,14 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad name")?;
+        if name.is_empty() || !name.bytes().all(tchar) {
+            return Err("bad name"); }
         (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("bad CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
-        }
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?; }
     }
     (!cl || !te).then_some(()).ok_or("CL.TE rejected") }
 assert!(check_h1_framing(&[("Content-Length", "5")]).is_ok());
@@ -425,14 +425,14 @@ fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad header name")?;
+        if name.is_empty() || !name.bytes().all(tchar) {
+            return Err("bad header name"); }
         (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
-        }
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?; }
     }
     (!cl || !te).then_some(()).ok_or("CL.TE / TE.CL rejected") }
 assert!(check_smuggling_headers(&[("Content-Length", "5")]).is_ok());

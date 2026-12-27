@@ -186,21 +186,40 @@ assert_eq!(supply_proof::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(
 **كود قصير:** جمع البراهين المختومة `TenantId` و`Sha256Digest<'a>` و`NonRootContainer` (المُبرهَن بـ `RootFsPolicy::ReadOnly`) داخل `HardenedRelease::approve`:
 
 ```rust,lib
-pub enum RootFsPolicy {
-    ReadOnly,
-    Writable,
+pub mod container_proof {
+    pub enum RootFsPolicy {
+        ReadOnly, Writable }
+    pub struct TenantId { _v: u64 }
+    pub struct Sha256Digest<'a> { _v: &'a str }
+    pub struct NonRootContainer { _v: u32 }
+    pub fn verify_proofs<'a>(t: u64, s: &'a str, u: u32, f: RootFsPolicy)
+        -> Option<(TenantId, Sha256Digest<'a>, NonRootContainer)> {
+        let ok = t > 0 && u != 0 && matches!(f, RootFsPolicy::ReadOnly) && s.len() == 64;
+        (ok && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some((
+            TenantId { _v: t }, Sha256Digest { _v: s }, NonRootContainer { _v: u },
+        ))
+    }
 }
-pub struct TenantId(u64);
-pub struct Sha256Digest<'a>(&'a str);
-pub struct NonRootContainer(u32);
-pub struct HardenedRelease(());
-pub fn verify_proofs<'a>(t: u64, s: &'a str, u: u32, f: RootFsPolicy)
-    -> Option<(TenantId, Sha256Digest<'a>, NonRootContainer)> {
-    let ok = matches!(f, RootFsPolicy::ReadOnly) && s.len() == 64;
-    (t > 0 && u != 0 && ok && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some((TenantId(t), Sha256Digest(s), NonRootContainer(u))) }
-pub fn unseal(t: TenantId, s: Sha256Digest<'_>, c: NonRootContainer, r: HardenedRelease) {
-    let _ = (t.0, s.0, c.0, r.0); }
+```
+
+**ما يحدث خطوة خطوة:**
+1. تُبقي وحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` خاصة تمامًا فلا يمكن صكّ أي برهان من خارج الوحدة.
+2. تتحقق `verify_proofs` من أن `t > 0` و`u != 0` و`RootFsPolicy::ReadOnly` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية صالحة قبل إصدار البراهين الثلاثة.
+
+ثم تشترط بوابة `HardenedRelease::approve` داخل `mod container_proof` تمرير البراهين الثلاثة المختومة وقت الترجمة:
+
+```rust,lib
+pub mod container_proof {
+    pub struct TenantId { _v: u64 }
+    pub struct Sha256Digest<'a> { _v: &'a str }
+    pub struct NonRootContainer { _v: u32 }
+    pub struct HardenedRelease { _p: () }
+    impl HardenedRelease {
+        pub fn approve(_: TenantId, _: Sha256Digest<'_>, _: NonRootContainer) -> Self {
+            Self { _p: () }
+        }
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**

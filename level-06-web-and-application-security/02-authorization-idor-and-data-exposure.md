@@ -104,19 +104,18 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 **كود قصير:** أولًا نُبقي حقول **`Actor`** خاصة داخل `mod auth` بتعداد دور صريح (`Role::{Member, Admin}`) لا `bool` خامًا (وتجد `SessionVerifier` المختوم الكامل في الملحق):
 
 ```rust,lib
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Member,
-    Admin,
-}
-pub struct Actor {
-    tid: u64,
-    uid: u64,
-    role: Role,
-}
-impl Actor {
-    pub const fn ids(&self) -> (u64, u64, Role) {
-        (self.tid, self.uid, self.role)
+pub mod auth {
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role {
+        Member, Admin }
+    pub struct Actor { _p: ((u64, u64), Role) }
+    impl Actor {
+        pub fn verify(t: &str) -> Result<Self, &'static str> {
+            match t {
+                "a" => Ok(Self { _p: ((1, 1), Role::Admin) }),
+                "m" => Ok(Self { _p: ((1, 2), Role::Member) }),
+                _ => Err("invalid token"),
+            }
+        }
     }
 }
 ```
@@ -127,27 +126,26 @@ impl Actor {
 
 ثم نتحقق من أن `Actor::verify("a")` يعيد دور المدير `Role::Admin` ويرفض أي رمز غير مسجّل بفشل مغلق:
 
-```rust,lib
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Member,
-    Admin,
-}
-pub struct Actor((u64, u64), Role);
-impl Actor {
-    pub fn verify(t: &str) -> Result<Self, &'static str> {
-        if t == "a" { Ok(Self((1, 1), Role::Admin)) }
-        else if t == "m" { Ok(Self((1, 2), Role::Member)) } else { Err("bad") }
-    }
-    pub const fn claims(&self) -> (u64, u64, Role) {
-        (self.0.0, self.0.1, self.1)
+```rust
+mod auth {
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role {
+        Member, Admin }
+    pub struct Actor((u64, u64), Role);
+    impl Actor {
+        pub const fn ids(&self) -> (u64, u64, Role) {
+            (self.0.0, self.0.1, self.1) }
+        pub fn verify(t: &str) -> Result<Self, &'static str> {
+            let a = (t == "a").then_some(Self((1, 1), Role::Admin));
+            a.or_else(|| (t == "m").then_some(Self((1, 2), Role::Member))).ok_or("invalid token") }
     }
 }
+let a = auth::Actor::verify("a").unwrap();
+assert!(a.ids() == (1, 1, auth::Role::Admin) && auth::Actor::verify("forged").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبقي وحدة `mod auth` حقول `Actor` (`tid`, `uid`, `role`) خاصة وتستبدل أي `bool` خام بتعداد `Role::{Member, Admin}`.
-2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تُرجع `Err("bad")` لأي رمز غير مسجّل.
+2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تعيد `(1, 1, auth::Role::Admin)` للرمز `"a"` وترفض أي رمز غير مسجّل بـ `Err("invalid token")`.
 
 ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
 
@@ -219,19 +217,19 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 **كود قصير:** أولًا نُغلق حقول `Actor { tid, role }` وتعداد `Role::{Member, Admin}` و`AuthIssuer(())` داخل وحدة `mod vault` بحيث لا يُبنى المُصدِر إلا عبر `AuthIssuer::from_store()` ولا تُصدر الهوية إلا عبر `verify(&self, t)`:
 
 ```rust,lib
-pub enum Role {
-    Member,
-    Admin,
-}
-pub struct Actor(u64, Role);
-pub struct AuthIssuer(());
-impl AuthIssuer {
-    pub fn from_store() -> Self {
-        Self(())
-    }
-    pub fn verify(&self, t: &str) -> Option<Actor> {
-        let a = Actor(1, if t == "a" { Role::Admin } else { (t == "m").then_some(Role::Member)? });
-        (self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member)).then_some(a)
+pub mod vault {
+    pub enum Role {
+        Member, Admin }
+    pub struct Actor(u64, Role);
+    pub struct AuthIssuer(());
+    impl AuthIssuer {
+        pub fn from_store() -> Self {
+            Self(()) }
+        pub fn verify(&self, t: &str) -> Option<Actor> {
+            let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
+            let a = Actor(1, r);
+            let ok = self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member);
+            ok.then_some(a) }
     }
 }
 ```
@@ -516,19 +514,19 @@ println!("PageLimit verified");
 أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** بمستقبِل `&self` ويُصدر `Actor` بحقل خاص وتعداد `Role::{Member, Admin}` صريح (بلا `admin: bool` خام):
 
 ```rust,lib
-mod sealed { pub trait Sealed {} }
-pub trait SessionVerifier: sealed::Sealed {
-    fn verify(&self, t: &str) -> Option<Actor>;
-}
-pub enum Role {
-    Member,
-    Admin,
-}
-pub struct Actor(Role);
-pub struct StaticIssuer(());
-impl sealed::Sealed for StaticIssuer {}
-pub fn read_sealed<'a>(a: &'a Actor, s: &StaticIssuer) -> (&'a Role, ()) {
-    (&a.0, s.0)
+pub mod vault {
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionVerifier: sealed::Sealed {
+        fn verify(&self, t: &str) -> Option<Actor>;
+    }
+    pub enum Role {
+        Member, Admin,
+    }
+    pub struct Actor(Role);
+    pub struct StaticIssuer(());
+    impl sealed::Sealed for StaticIssuer {}
+    pub fn read_sealed<'a>(a: &'a Actor, s: &StaticIssuer) -> (&'a Role, ()) {
+        (&a.0, s.0) }
 }
 ```
 
