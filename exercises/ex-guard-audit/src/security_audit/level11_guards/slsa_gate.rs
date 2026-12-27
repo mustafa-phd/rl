@@ -1,11 +1,13 @@
 //! مدقّق بوابات SLSA/provenance المحصَّن ضد تجاوزات الـ AST (المسارات الوهمية، `match`/`matches!`،
 //! `.eq()`/`.starts_with()`، التعبيرات المنطقية المركّبة، ومعاملات `&bool`/`r#`).
 
-use ex_ast_core::ast::ParsedSource;
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use ex_ast_core::ast::{ParsedSource, ReachableEvent, walk_reachable_block};
 use ex_ast_core::shared::{extract_type_ident, last_type_ident, strip_raw_ident_str};
 use syn::spanned::Spanned;
-use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, UnOp};
+use syn::{
+    BinOp, Block, Expr, GenericArgument, ImplItem, Item, Lit, PathArguments, ReturnType, Type, UnOp,
+};
 
 use super::super::{
     expr_last_ident, line_of, pat_ident, unwrap_expr, walk_all_fn_bodies, walk_items_cfg,
@@ -189,6 +191,63 @@ fn has_slsa_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
     found
 }
 
+const SLSA_GATE_MARKERS: &[&str] = &["Signed", "Attested", "Verified", "Admitted"];
+
+fn type_has_slsa_gate_marker(ty: &Type) -> bool {
+    match ty {
+        Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+            let id = seg.ident.to_string();
+            let clean = strip_raw_ident_str(&id);
+            if SLSA_GATE_MARKERS.contains(&clean) {
+                return true;
+            }
+            if let PathArguments::AngleBracketed(ab) = &seg.arguments {
+                if clean == "Result"
+                    && matches!(
+                        ab.args.first(),
+                        Some(GenericArgument::Type(Type::Tuple(t))) if t.elems.is_empty()
+                    )
+                {
+                    return true;
+                }
+                return ab.args.iter().any(|arg| match arg {
+                    GenericArgument::Type(t) => type_has_slsa_gate_marker(t),
+                    GenericArgument::AssocType(at) => type_has_slsa_gate_marker(&at.ty),
+                    _ => false,
+                });
+            }
+            false
+        }),
+        Type::Reference(r) => type_has_slsa_gate_marker(&r.elem),
+        Type::Paren(p) => type_has_slsa_gate_marker(&p.elem),
+        Type::Group(g) => type_has_slsa_gate_marker(&g.elem),
+        Type::Tuple(t) => t.elems.iter().any(type_has_slsa_gate_marker),
+        Type::Slice(s) => type_has_slsa_gate_marker(&s.elem),
+        Type::Array(a) => type_has_slsa_gate_marker(&a.elem),
+        _ => false,
+    }
+}
+
+fn block_has_slsa_gate_marker(block: &Block) -> bool {
+    walk_block_prunable(block, true, |ev, _| {
+        let hit =
+            match ev {
+                AstEvent::Expr(Expr::Path(ep)) => ep.path.segments.iter().any(|s| {
+                    SLSA_GATE_MARKERS.contains(&strip_raw_ident_str(&s.ident.to_string()))
+                }),
+                AstEvent::Expr(Expr::Struct(es)) => es.path.segments.iter().any(|s| {
+                    SLSA_GATE_MARKERS.contains(&strip_raw_ident_str(&s.ident.to_string()))
+                }),
+                _ => false,
+            };
+        if hit {
+            WalkAction::Break
+        } else {
+            WalkAction::Continue
+        }
+    })
+}
+
 fn is_slsa_gate_fn(sig: &syn::Signature, block: &Block) -> bool {
     let name = sig.ident.to_string();
     if SLSA_GATE_FN_NAMES.contains(&name.as_str()) {
@@ -197,16 +256,8 @@ fn is_slsa_gate_fn(sig: &syn::Signature, block: &Block) -> bool {
     if !matches!(name.as_str(), "verify" | "admit" | "promote") {
         return false;
     }
-    let sig_str = quote::ToTokens::to_token_stream(&sig.output).to_string();
-    let body_str = quote::ToTokens::to_token_stream(block).to_string();
-    ["Signed", "Attested", "Verified", "Admitted"]
-        .iter()
-        .any(|t| sig_str.contains(t) || body_str.contains(t))
-        || sig_str.contains("Result < ()")
-}
-
-fn expr_is_bool_lit(expr: &Expr, expected: bool) -> bool {
-    matches!(unwrap_expr(expr), Expr::Lit(el) if matches!(&el.lit, Lit::Bool(lb) if lb.value == expected))
+    matches!(&sig.output, ReturnType::Type(_, ty) if type_has_slsa_gate_marker(ty))
+        || block_has_slsa_gate_marker(block)
 }
 
 fn path_has_slsa_verifier_ident(ep: &syn::ExprPath) -> bool {
@@ -216,53 +267,26 @@ fn path_has_slsa_verifier_ident(ep: &syn::ExprPath) -> bool {
         .any(|s| SLSA_CRYPTO_VERIFIERS.contains(&strip_raw_ident_str(&s.ident.to_string())))
 }
 
-/// يتطلب استدعاء دالة أو أسلوب تحقق تشفيري فعلي (`Expr::Call`/`Expr::MethodCall`)
-/// ويرفض المسارات الوهمية غير المُستدعاة (`let _ = Sha256;`) والفروع الميتة (`if false { ... }`).
+/// يتطلب استدعاء دالة أو أسلوب تحقق تشفيري فعلي قابل للوصول (`Expr::Call`/`Expr::MethodCall`)
+/// ويرفض المسارات الوهمية غير المُستدعاة (`let _ = Sha256;`) والفروع الميتة (`if !true`, `if 1 == 2`)
+/// والإغلاقات غير المُستدعاة (`let _ = || { verify_signature(...); };`).
 fn block_has_slsa_crypto_verifier(block: &Block) -> bool {
-    let mut found = false;
-    let _ = walk_block_prunable(block, true, |ev, _| {
-        if found {
-            return WalkAction::SkipChildren;
+    walk_reachable_block(block, 0, |ev, _| match ev {
+        ReachableEvent::Expr(Expr::Closure(_)) => WalkAction::SkipChildren,
+        ReachableEvent::Expr(Expr::Call(ec)) => {
+            if matches!(unwrap_expr(&ec.func), Expr::Path(ep) if path_has_slsa_verifier_ident(ep)) {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
+            }
         }
-        match ev {
-            AstEvent::Expr(Expr::If(eif)) if expr_is_bool_lit(&eif.cond, false) => {
-                if let Some((_, else_expr)) = &eif.else_branch {
-                    let _ = walk_expr_prunable(else_expr, true, |inner_ev, _| {
-                        if let AstEvent::Expr(Expr::Call(ec)) = inner_ev
-                            && matches!(unwrap_expr(&ec.func), Expr::Path(ep) if path_has_slsa_verifier_ident(ep))
-                        {
-                            found = true;
-                        } else if let AstEvent::Expr(Expr::MethodCall(mc)) = inner_ev
-                            && SLSA_CRYPTO_VERIFIERS
-                                .contains(&strip_raw_ident_str(&mc.method.to_string()))
-                        {
-                            found = true;
-                        }
-                        if found {
-                            WalkAction::SkipChildren
-                        } else {
-                            WalkAction::Continue
-                        }
-                    });
-                }
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::Expr(Expr::Call(ec)) => {
-                if matches!(unwrap_expr(&ec.func), Expr::Path(ep) if path_has_slsa_verifier_ident(ep))
-                {
-                    found = true;
-                }
-            }
-            AstEvent::Expr(Expr::MethodCall(mc))
-                if SLSA_CRYPTO_VERIFIERS.contains(&strip_raw_ident_str(&mc.method.to_string())) =>
-            {
-                found = true;
-            }
-            _ => {}
+        ReachableEvent::Expr(Expr::MethodCall(mc))
+            if SLSA_CRYPTO_VERIFIERS.contains(&strip_raw_ident_str(&mc.method.to_string())) =>
+        {
+            WalkAction::Break
         }
-        WalkAction::Continue
-    });
-    found
+        _ => WalkAction::Continue,
+    })
 }
 
 fn expr_is_slsa_identity(expr: &Expr) -> bool {
@@ -350,9 +374,6 @@ pub fn audit_level11_slsa_gate(
     let slsa_ctx = has_slsa_context(parsed, skip_cfg_test);
     let mut findings = Vec::new();
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        if block_has_slsa_crypto_verifier(block) {
-            return;
-        }
         let fn_name = sig.ident.to_string();
         if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig) {
             let detail = format!(
@@ -365,6 +386,9 @@ pub fn audit_level11_slsa_gate(
                 item_name: fn_name,
                 detail,
             });
+            return;
+        }
+        if block_has_slsa_crypto_verifier(block) {
             return;
         }
         if !slsa_ctx || !is_slsa_gate_fn(sig, block) {

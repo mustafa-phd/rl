@@ -28,10 +28,15 @@ pub(super) fn analyze_spin_composite_expr(
                 acc
             }
         }
-        Expr::MethodCall(mc) => mc
-            .args
-            .iter()
-            .fold(sub(&mc.receiver), |a, arg| a.seq(sub(arg))),
+        Expr::MethodCall(mc) => {
+            let mut out = mc
+                .args
+                .iter()
+                .fold(sub(&mc.receiver), |a, arg| a.seq(sub(arg)));
+            out.may_clear_mask |=
+                mut_borrowed_exit_flag_mask(&mc.receiver, exit_flags, shadowed_exit_mask);
+            out
+        }
         Expr::Reference(er) => {
             let mut out = sub(&er.expr);
             if er.mutability.is_some() {

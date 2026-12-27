@@ -118,22 +118,7 @@ pub(crate) fn body_has_ufcs_ptr_volatile_call(
     })
 }
 
-pub(super) fn unwrap_transparent(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Block(eb) if eb.attrs.is_empty() && eb.label.is_none() => {
-                if let [syn::Stmt::Expr(inner, None)] = eb.block.stmts.as_slice() {
-                    expr = inner;
-                } else {
-                    return expr;
-                }
-            }
-            _ => return expr,
-        }
-    }
-}
+pub(super) use ex_ast_core::shared::unwrap_expr_transparent_block as unwrap_transparent;
 
 pub(super) fn expr_is_self_ident(expr: &Expr) -> bool {
     matches!(

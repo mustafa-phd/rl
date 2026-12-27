@@ -22,8 +22,9 @@ use syn::{
 };
 use type_layout::is_ffi_safe_type;
 use unwind::{
-    UnwindShadow, is_genuine_catch_unwind, stmt_adds_any_shadow, stmt_shadow_update, unwrap_pg,
-    use_tree_shadows_catch_unwind, use_tree_shadows_panic, use_tree_shadows_std,
+    UnwindShadow, call_is_safe_helper, is_genuine_catch_unwind, stmt_adds_any_shadow,
+    stmt_shadow_update, unwrap_pg, use_tree_shadows_catch_unwind, use_tree_shadows_panic,
+    use_tree_shadows_std,
 };
 
 use crate::security_audit::SecurityAuditFinding;
@@ -90,6 +91,7 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
 #[must_use]
 pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut ctx = FileFfiContext {
+        parsed: Some(parsed),
         is_no_std: attrs_match(&parsed.file().attrs, "", &["no_std"], true),
         ..FileFfiContext::default()
     };
@@ -241,6 +243,7 @@ fn audit_foreign_mod_item(
 
 #[derive(Default)]
 struct FileFfiContext<'a> {
+    parsed: Option<&'a ParsedSource>,
     is_no_std: bool,
     local_types: HashMap<String, (bool, Vec<&'a Type>)>,
     local_aliases: HashMap<String, &'a Type>,
@@ -507,20 +510,6 @@ fn attrs_doc_matches(attrs: &[Attribute], needles: &[&str]) -> bool {
     })
 }
 
-fn call_is_safe_helper(ec: &syn::ExprCall, ctx: &FileFfiContext<'_>) -> bool {
-    #[rustfmt::skip]
-    const SAFE: &[&str] = &["Ok", "Err", "Some", "AssertUnwindSafe", "null", "null_mut", "size_of", "align_of"];
-    let Expr::Path(ep) = unwrap_pg(&ec.func) else {
-        return false;
-    };
-    ep.qself.is_none()
-        && ep.path.segments.last().is_some_and(|s| {
-            let n = s.ident.to_string();
-            SAFE.contains(&n.as_str())
-                || (ep.path.segments.len() == 1 && ctx.local_infallible_fns.contains(&n))
-        })
-}
-
 fn catch_unwind_wraps_closure(arg: &Expr) -> bool {
     let mut inner = unwrap_pg(arg);
     if let Expr::Call(w) = inner
@@ -576,7 +565,7 @@ fn unwind_event_action(
                 catch_unwind_wraps_closure(&ec.args[0]),
                 WalkAction::Continue,
             ),
-            Expr::Call(ec) if call_is_safe_helper(ec, ctx) => WalkAction::Continue,
+            Expr::Call(ec) if call_is_safe_helper(ec, ctx, &[]) => WalkAction::Continue,
             Expr::MethodCall(mc) if method_name_is_infallible(mc) => WalkAction::Continue,
             e if is_infallible_expr(e) => WalkAction::Continue,
             _ => WalkAction::Break,

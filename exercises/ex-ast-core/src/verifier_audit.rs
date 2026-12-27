@@ -103,10 +103,14 @@ pub struct VerifierAuditFinding {
     pub detail: String,
 }
 
-/// يفحص شجرة [`ParsedSource`] ويعيد جميع مخالفات ختم `*Verifier` واشتقاقات الأسرار المحظورة.
+/// يفحص شجرة [`ParsedSource`] ويعيد جميع مخالفات ختم `*Verifier` واشتقاقات الأسرار المحظورة (مخبّأة عبر `OnceLock`).
 #[must_use]
 pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding> {
-    audit_filtered_verifiers(&FilteredAstView::from_normalized(parsed))
+    parsed
+        .cached_verifier_findings(|| {
+            audit_filtered_verifiers(&FilteredAstView::from_normalized(parsed))
+        })
+        .to_vec()
 }
 
 /// يفحص عرضًا قرائيًا صفري النسخ ([`FilteredAstView`]) ويعيد جميع مخالفات ختم `*Verifier`
@@ -114,7 +118,11 @@ pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding
 #[must_use]
 pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAuditFinding> {
     let verifier_impl_structs = collect_verifier_impl_structs(view.file());
-    let guarded_structs = collect_guarded_structs(view.file(), &verifier_impl_structs);
+    let guarded_structs = collect_guarded_structs_with_resolver(
+        view.file(),
+        &verifier_impl_structs,
+        view.local_type_resolver(),
+    );
     let drop_audit = audit_drop_scrubbing(view.file(), &guarded_structs, view.use_aliases());
     let safe_partial_eq_structs =
         collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());

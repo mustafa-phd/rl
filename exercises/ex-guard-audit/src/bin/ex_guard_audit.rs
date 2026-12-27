@@ -26,18 +26,18 @@ use std::rc::Rc;
 use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_audit::{
     CrateStringAliasContext, CrateTypestateContext, ExerciseInspection, ParsedSource,
-    RustLexExport, SecurityAuditFinding, SymbolIndex, VerifierAuditKind, audit_api_guard_calls,
-    audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
-    audit_filtered_verifiers, audit_foreign_mod_ffi, audit_from_request_parts_raw_headers,
-    audit_invariant_zeroize_guard, audit_jwt_claims, audit_level11_empty_signer,
-    audit_level11_slsa_gate, audit_level11_traceparent, audit_level11_vault_xor,
-    audit_mac_verifier_ct, audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
-    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
-    audit_safety_comments_for_parsed, audit_session_auth_drift, audit_stack_buf_zeroize,
-    audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
-    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
-    inspect_exercise_ast,
+    RustLexExport, SecurityAuditFinding, SymbolIndex, VerifierAuditKind, audit_anti_golfing,
+    audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
+    audit_blocking_in_async, audit_canonical_ed25519_key, audit_constant_time_helpers,
+    audit_contains_key_before_insert, audit_filtered_verifiers, audit_foreign_mod_ffi,
+    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
+    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
+    audit_level11_vault_xor, audit_mac_verifier_ct, audit_newtype_privacy,
+    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_safety_comments_for_parsed,
+    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret_with_context,
+    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_with_context,
+    extract_symbol_index, inspect_exercise_ast,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,6 +173,7 @@ const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
         audit_contains_key_before_insert,
     ),
     ("api_guard_calls", audit_api_guard_calls),
+    ("anti_golfing", audit_anti_golfing),
 ];
 
 const AST_CHECKS: &[&str] = &[
@@ -205,6 +206,7 @@ const AST_CHECKS: &[&str] = &[
     "safe_unsafe_fn_trampoline",
     "contains_key_before_insert",
     "api_guard_calls",
+    "anti_golfing",
     "exercise_inspect",
     "symbol_index",
     "safety",

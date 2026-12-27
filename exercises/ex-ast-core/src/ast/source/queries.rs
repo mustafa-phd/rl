@@ -488,3 +488,47 @@ impl ParsedSource {
         );
     }
 }
+
+pub(crate) fn item_use_reexports_sealed(
+    item_use: &syn::ItemUse,
+    mod_name: &str,
+    trait_name: &str,
+) -> bool {
+    fn tree_reexports(
+        tree: &syn::UseTree,
+        mod_name: &str,
+        trait_name: &str,
+        under_mod: bool,
+    ) -> bool {
+        match tree {
+            syn::UseTree::Path(p) => tree_reexports(
+                &p.tree,
+                mod_name,
+                trait_name,
+                under_mod || ident_eq(&p.ident, mod_name),
+            ),
+            syn::UseTree::Name(n) => {
+                if under_mod {
+                    ident_eq(&n.ident, trait_name) || n.ident == "self"
+                } else {
+                    ident_eq(&n.ident, mod_name)
+                }
+            }
+            syn::UseTree::Rename(r) => {
+                if under_mod {
+                    ident_eq(&r.ident, trait_name) || r.ident == "self"
+                } else {
+                    ident_eq(&r.ident, mod_name)
+                }
+            }
+            syn::UseTree::Glob(_) => under_mod,
+            syn::UseTree::Group(g) => g
+                .items
+                .iter()
+                .any(|sub| tree_reexports(sub, mod_name, trait_name, under_mod)),
+        }
+    }
+
+    !matches!(item_use.vis, Visibility::Inherited)
+        && tree_reexports(&item_use.tree, mod_name, trait_name, false)
+}

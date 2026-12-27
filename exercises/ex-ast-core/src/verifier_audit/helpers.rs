@@ -4,11 +4,19 @@ use super::*;
 
 type FieldTypeRefs = Vec<(String, Vec<(String, bool)>)>;
 
-pub(super) fn collect_guarded_structs(
+pub(super) fn collect_guarded_structs_with_resolver(
     file: &syn::File,
     verifier_impl_structs: &HashSet<String>,
+    cached_resolver: Option<&LocalTypeResolver<'_>>,
 ) -> HashMap<String, GuardedStructInfo> {
-    let resolver = LocalTypeResolver::from_file(file);
+    let owned_resolver;
+    let resolver = match cached_resolver {
+        Some(r) => r,
+        None => {
+            owned_resolver = LocalTypeResolver::from_file(file);
+            &owned_resolver
+        }
+    };
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
     let mut infos: Vec<GuardedStructInfo> = Vec::new();
     let mut raw_refs: Vec<(usize, FieldTypeRefs)> = Vec::new();
@@ -16,16 +24,16 @@ pub(super) fn collect_guarded_structs(
         let (name, info, refs) = match item {
             Item::Struct(node) => {
                 let n = node.ident.to_string();
-                let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n), &resolver);
-                (n, i, collect_field_type_refs(&node.fields, &resolver))
+                let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n), resolver);
+                (n, i, collect_field_type_refs(&node.fields, resolver))
             }
             Item::Enum(node) => {
                 let n = node.ident.to_string();
-                let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n), &resolver);
+                let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n), resolver);
                 let r = node
                     .variants
                     .iter()
-                    .flat_map(|v| collect_field_type_refs(&v.fields, &resolver))
+                    .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
                     .collect();
                 (n, i, r)
             }
@@ -433,7 +441,9 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
     })
 }
 
-use crate::shared::{LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident};
+use crate::shared::{
+    LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident, type_is_option,
+};
 
 fn name_looks_secret(name: &str) -> bool {
     SECRET_STRUCT_KEYWORDS
@@ -582,9 +592,4 @@ pub(super) fn classify_raw_secret_type(
 }
 pub(super) fn type_is_phantom_data(ty: &Type) -> bool {
     matches!(unwrap_type(ty), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData"))
-}
-fn type_is_option(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
-    resolver.type_matches_resolved(ty, &mut HashSet::new(), &mut |t, _| {
-        matches!(t, Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Option"))
-    })
 }

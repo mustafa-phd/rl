@@ -1,14 +1,25 @@
 #![forbid(unsafe_code)]
 
 use ex_guard_audit::{
-    ParsedSource, audit_foreign_mod_ffi, audit_safe_raw_ptr_write, audit_ttl_store_hygiene,
+    CrateTypestateContext, ParsedSource, SecurityAuditFinding, audit_anti_golfing,
+    audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
+    audit_blocking_in_async, audit_canonical_ed25519_key, audit_constant_time_helpers,
+    audit_contains_key_before_insert, audit_foreign_mod_ffi, audit_from_request_parts_raw_headers,
+    audit_invariant_zeroize_guard, audit_jwt_claims, audit_level11_empty_signer,
+    audit_level11_slsa_gate, audit_level11_traceparent, audit_level11_vault_xor,
+    audit_mac_verifier_ct, audit_newtype_privacy, audit_parsed_verifiers,
+    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_session_auth_drift,
+    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_store_hygiene,
+    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
+    inspect_exercise_ast,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
 
-fn main() {
+fn check_core_audits() -> ParsedSource {
     let ffi_src = ParsedSource::parse(
         r#"
         #[repr(C)]
@@ -74,5 +85,222 @@ fn main() {
         "unexpected ttl findings: {ttl_findings:?}"
     );
 
+    let ttl_findings_warm = ALLOC.assert_max_allocs(
+        "audit_ttl_store_hygiene_warm",
+        AllocDelta::new(96, 16),
+        || audit_ttl_store_hygiene(&ttl_src),
+    );
+    assert!(ttl_findings_warm.is_empty());
+
+    ptr_src
+}
+
+fn check_simple_audits(clean_src: &ParsedSource) {
+    type SimpleAudit = (
+        &'static str,
+        fn(&ParsedSource) -> Vec<SecurityAuditFinding>,
+        usize,
+        usize,
+    );
+    let simple_audits: &[SimpleAudit] = &[
+        ("audit_jwt_claims", audit_jwt_claims, 256, 32),
+        (
+            "audit_constant_time_helpers",
+            audit_constant_time_helpers,
+            128,
+            16,
+        ),
+        ("audit_mac_verifier_ct", audit_mac_verifier_ct, 128, 16),
+        (
+            "audit_auth_extractor_encapsulation",
+            audit_auth_extractor_encapsulation,
+            128,
+            16,
+        ),
+        (
+            "audit_session_auth_drift",
+            audit_session_auth_drift,
+            128,
+            16,
+        ),
+        (
+            "audit_provenance_structs",
+            audit_provenance_structs,
+            128,
+            16,
+        ),
+        (
+            "audit_from_request_parts_raw_headers",
+            audit_from_request_parts_raw_headers,
+            128,
+            16,
+        ),
+        (
+            "audit_typestate_builder_option",
+            audit_typestate_builder_option,
+            128,
+            16,
+        ),
+        (
+            "audit_app_state_and_order_by",
+            audit_app_state_and_order_by,
+            256,
+            32,
+        ),
+        (
+            "audit_primitive_policy_enums",
+            audit_primitive_policy_enums,
+            256,
+            32,
+        ),
+        ("audit_prod_panics", audit_prod_panics, 128, 16),
+        ("audit_stack_buf_zeroize", audit_stack_buf_zeroize, 128, 16),
+        ("audit_newtype_privacy", audit_newtype_privacy, 128, 16),
+        (
+            "audit_canonical_ed25519_key",
+            audit_canonical_ed25519_key,
+            128,
+            16,
+        ),
+        (
+            "audit_safe_unsafe_fn_trampoline",
+            audit_safe_unsafe_fn_trampoline,
+            128,
+            16,
+        ),
+        (
+            "audit_contains_key_before_insert",
+            audit_contains_key_before_insert,
+            128,
+            16,
+        ),
+        ("audit_api_guard_calls", audit_api_guard_calls, 256, 32),
+        (
+            "audit_token_issuer_secret",
+            audit_token_issuer_secret,
+            128,
+            16,
+        ),
+        ("audit_anti_golfing", audit_anti_golfing, 128, 16),
+    ];
+
+    for &(name, audit_fn, max_allocs, max_reallocs) in simple_audits {
+        let findings =
+            ALLOC.assert_max_allocs(name, AllocDelta::new(max_allocs, max_reallocs), || {
+                audit_fn(clean_src)
+            });
+        assert!(
+            findings.is_empty(),
+            "unexpected findings in {name}: {findings:?}"
+        );
+    }
+}
+
+fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src: &ParsedSource) {
+    type CfgAudit = (
+        &'static str,
+        fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>,
+        usize,
+        usize,
+    );
+    let cfg_audits: &[CfgAudit] = &[
+        ("audit_blocking_in_async", audit_blocking_in_async, 128, 16),
+        (
+            "audit_invariant_zeroize_guard",
+            audit_invariant_zeroize_guard,
+            128,
+            16,
+        ),
+        (
+            "audit_level11_traceparent",
+            audit_level11_traceparent,
+            128,
+            16,
+        ),
+        (
+            "audit_level11_empty_signer",
+            audit_level11_empty_signer,
+            128,
+            16,
+        ),
+        ("audit_level11_vault_xor", audit_level11_vault_xor, 128, 16),
+        ("audit_level11_slsa_gate", audit_level11_slsa_gate, 128, 16),
+    ];
+
+    for &(name, audit_fn, max_allocs, max_reallocs) in cfg_audits {
+        let findings =
+            ALLOC.assert_max_allocs(name, AllocDelta::new(max_allocs, max_reallocs), || {
+                audit_fn(clean_src, true)
+            });
+        assert!(
+            findings.is_empty(),
+            "unexpected findings in {name}: {findings:?}"
+        );
+    }
+
+    let ts_ctx = CrateTypestateContext::default();
+    let ts_findings = ALLOC.assert_max_allocs(
+        "audit_typestate_with_context",
+        AllocDelta::new(256, 32),
+        || audit_typestate_with_context(clean_src, false, false, Some(&ts_ctx)),
+    );
+    assert!(
+        ts_findings.is_empty(),
+        "unexpected typestate findings: {ts_findings:?}"
+    );
+
+    let sym = ALLOC.assert_max_allocs("extract_symbol_index", AllocDelta::new(256, 32), || {
+        extract_symbol_index(clean_src, 0)
+    });
+    assert!(!sym.structs.is_empty());
+
+    let insp = ALLOC.assert_max_allocs("inspect_exercise_ast", AllocDelta::new(256, 32), || {
+        inspect_exercise_ast(clean_raw, clean_src)
+    });
+    assert!(insp.todo_free_fns.is_empty());
+
+    let ver_cold = ALLOC.assert_max_allocs(
+        "audit_parsed_verifiers_cold",
+        AllocDelta::new(256, 32),
+        || audit_parsed_verifiers(ptr_src),
+    );
+    assert!(
+        ver_cold.is_empty(),
+        "unexpected verifier findings: {ver_cold:?}"
+    );
+    let ver_warm =
+        ALLOC.assert_max_allocs("audit_parsed_verifiers_warm", AllocDelta::new(8, 2), || {
+            audit_parsed_verifiers(ptr_src)
+        });
+    assert!(ver_warm.is_empty());
+}
+
+fn main() {
+    let ptr_src = check_core_audits();
+    let clean_raw = r#"
+        pub struct Token(String);
+
+        pub enum Audience {
+            Single(String),
+            Multiple(Vec<String>),
+        }
+
+        pub struct JwtClaims {
+            pub sub: String,
+            pub aud: Audience,
+            pub exp: u64,
+        }
+
+        pub fn compute(a: u64, b: u64) -> u64 {
+            a.wrapping_add(b)
+        }
+
+        pub async fn handle_req(x: u32) -> u32 {
+            x.saturating_add(1)
+        }
+    "#;
+    let clean_src = ParsedSource::parse(clean_raw).expect("parse clean sample");
+    check_simple_audits(&clean_src);
+    check_cfg_and_index_audits(clean_raw, &clean_src, &ptr_src);
     println!("ex-guard-audit allocation_budgets: all checks passed.");
 }

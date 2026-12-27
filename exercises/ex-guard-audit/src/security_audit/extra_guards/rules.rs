@@ -178,6 +178,70 @@ pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditF
     findings
 }
 
+fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) -> bool {
+    match tree {
+        syn::UseTree::Path(p) => {
+            let is_ttl = p.ident == "ttl_store";
+            let hit_keyed = under_ttl_store && p.ident == "keyed";
+            hit_keyed
+                || p.ident == "KeyedTtlStore"
+                || p.ident == "KeyBlinder"
+                || use_tree_mentions_ttl_consumer(&p.tree, is_ttl)
+        }
+        syn::UseTree::Name(n) => {
+            n.ident == "KeyedTtlStore"
+                || n.ident == "KeyBlinder"
+                || (under_ttl_store && n.ident == "keyed")
+        }
+        syn::UseTree::Rename(r) => {
+            r.ident == "KeyedTtlStore"
+                || r.ident == "KeyBlinder"
+                || r.rename == "KeyedTtlStore"
+                || r.rename == "KeyBlinder"
+                || (under_ttl_store && r.ident == "keyed")
+        }
+        syn::UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|it| use_tree_mentions_ttl_consumer(it, under_ttl_store)),
+        syn::UseTree::Glob(_) => false,
+    }
+}
+
+fn type_mentions_any_ident(ty: &syn::Type, targets: &[&str]) -> bool {
+    match ty {
+        syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+            targets.iter().any(|&t| seg.ident == t)
+                || match &seg.arguments {
+                    syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => {
+                            type_mentions_any_ident(inner, targets)
+                        }
+                        syn::GenericArgument::AssocType(at) => {
+                            type_mentions_any_ident(&at.ty, targets)
+                        }
+                        _ => false,
+                    }),
+                    syn::PathArguments::Parenthesized(p) => {
+                        p.inputs.iter().any(|i| type_mentions_any_ident(i, targets))
+                            || matches!(
+                                &p.output,
+                                syn::ReturnType::Type(_, r) if type_mentions_any_ident(r, targets)
+                            )
+                    }
+                    syn::PathArguments::None => false,
+                }
+        }),
+        syn::Type::Reference(r) => type_mentions_any_ident(&r.elem, targets),
+        syn::Type::Slice(s) => type_mentions_any_ident(&s.elem, targets),
+        syn::Type::Array(a) => type_mentions_any_ident(&a.elem, targets),
+        syn::Type::Tuple(t) => t.elems.iter().any(|e| type_mentions_any_ident(e, targets)),
+        syn::Type::Paren(p) => type_mentions_any_ident(&p.elem, targets),
+        syn::Type::Group(g) => type_mentions_any_ident(&g.elem, targets),
+        _ => false,
+    }
+}
+
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
 #[must_use]
 pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
@@ -197,19 +261,17 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                 }
             }
             Item::Use(u) => {
-                let s = u.to_token_stream().to_string();
-                if s.contains("KeyedTtlStore")
-                    || s.contains("KeyBlinder")
-                    || s.contains("ttl_store :: keyed")
-                {
+                if !is_consumer && use_tree_mentions_ttl_consumer(&u.tree, false) {
                     is_consumer = true;
                 }
             }
-            Item::Struct(st) => {
-                let s = st.to_token_stream().to_string();
-                if s.contains("KeyedTtlStore") || s.contains("KeyBlinder") {
-                    is_consumer = true;
-                }
+            Item::Struct(st)
+                if !is_consumer
+                    && st.fields.iter().any(|f| {
+                        type_mentions_any_ident(&f.ty, &["KeyedTtlStore", "KeyBlinder"])
+                    }) =>
+            {
+                is_consumer = true;
             }
             _ => {}
         },
@@ -243,8 +305,8 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                 syn::Fields::Unit => Vec::new(),
             };
             for (fname, f) in fields_iter {
-                let ty_str = f.ty.to_token_stream().to_string();
-                if ty_str.contains("KeyBlinder") && !has_zeroize_on_drop {
+                let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"]);
+                if has_blinder && !has_zeroize_on_drop {
                     findings.push(SecurityAuditFinding {
                         line: line_of(f.span()),
                         kind: "ttl_key_blinder_missing_zeroize_on_drop",
@@ -256,7 +318,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                     });
                 }
                 if matches!(f.vis, syn::Visibility::Public(_))
-                    && (ty_str.contains("KeyedTtlStore") || ty_str.contains("KeyBlinder"))
+                    && (has_blinder || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"]))
                 {
                     findings.push(SecurityAuditFinding {
                         line: line_of(f.span()),

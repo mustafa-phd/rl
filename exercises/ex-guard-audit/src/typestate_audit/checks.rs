@@ -144,26 +144,8 @@ pub(super) fn impl_has_concrete_arg_for(
     false
 }
 
-pub(super) fn items_instantiate_struct_with_zst(
-    parsed: &ParsedSource,
-    struct_name: &str,
-    zst_structs: &HashSet<String>,
-) -> bool {
-    if zst_structs.is_empty() {
-        return false;
-    }
-    let mut found = false;
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
-        if found || matches!(item, Item::Mod(_)) {
-            return;
-        }
-        let ts = item.to_token_stream().to_string();
-        if ts.contains(struct_name) && zst_structs.iter().any(|z| ts.contains(z.as_str())) {
-            found = true;
-        }
-    });
-    found
-}
+mod zst_scan;
+pub(super) use zst_scan::items_instantiate_struct_with_zst;
 
 pub(super) struct BoundPathSummary {
     pub(super) direct_mod: Option<&'static str>,

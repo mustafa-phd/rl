@@ -1,6 +1,9 @@
 //! اختبارات الانحدار للموجة 11 في `ex-guard-audit`:
 //! سياسة `ZeroizeOnDrop` المغلقة، تظليل `catch_unwind` في FFI، وتصنيف `bail!`/`ensure!` في `main`.
 
+#[path = "wave11_audit_guards/wave24_soundness.rs"]
+mod wave24_soundness;
+
 use ex_guard_audit::{
     ParsedSource, audit_foreign_mod_ffi, audit_primitive_policy_enums, audit_safe_raw_ptr_write,
     audit_ttl_store_hygiene, extract_symbol_index,

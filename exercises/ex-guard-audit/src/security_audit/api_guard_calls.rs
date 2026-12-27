@@ -4,20 +4,94 @@
 use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::strip_raw_ident;
-use syn::{Block, Expr, ImplItem, Item, Lit, Pat, Stmt, TraitItem};
+use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren};
+use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, Pat, Stmt, TraitItem};
 
 use crate::security_audit::SecurityAuditFinding;
 
-fn unwrap_ref_paren(mut expr: &Expr) -> &Expr {
+fn expr_bool_lit(expr: &Expr) -> Option<bool> {
+    match unwrap_ref_paren(expr) {
+        Expr::Lit(el) => match &el.lit {
+            Lit::Bool(lb) => Some(lb.value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn unwrap_pat_transparent(mut pat: &Pat) -> &Pat {
     loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Reference(r) => expr = &r.expr,
-            _ => return expr,
+        match pat {
+            Pat::Type(pt) => pat = &pt.pat,
+            Pat::Paren(pp) => pat = &pp.pat,
+            Pat::Reference(pr) => pat = &pr.pat,
+            _ => return pat,
         }
     }
+}
+
+fn unwrap_iter_receiver(mut expr: &Expr) -> &Expr {
+    loop {
+        let cur = unwrap_ref_paren(expr);
+        if let Expr::MethodCall(mc) = cur
+            && mc.args.is_empty()
+            && matches!(
+                strip_raw_ident(&mc.method).as_str(),
+                "iter" | "into_iter" | "copied" | "cloned"
+            )
+        {
+            expr = &mc.receiver;
+            continue;
+        }
+        return cur;
+    }
+}
+
+fn pat_is_err_variant(pat: &Pat) -> bool {
+    match unwrap_pat_transparent(pat) {
+        Pat::TupleStruct(pts) => pts
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| strip_raw_ident(&s.ident) == "Err"),
+        Pat::Or(po) => po.cases.iter().any(pat_is_err_variant),
+        _ => false,
+    }
+}
+
+fn expr_is_panic_or_diverging(expr: &Expr) -> bool {
+    match unwrap_ref_paren(expr) {
+        Expr::Macro(em) => em.mac.path.segments.last().is_some_and(|s| {
+            matches!(
+                strip_raw_ident(&s.ident).as_str(),
+                "panic" | "unreachable" | "todo" | "unimplemented"
+            )
+        }),
+        Expr::Block(eb) => eb.block.stmts.iter().any(|s| match s {
+            Stmt::Expr(e, _) => expr_is_panic_or_diverging(e),
+            Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|s| {
+                matches!(
+                    strip_raw_ident(&s.ident).as_str(),
+                    "panic" | "unreachable" | "todo" | "unimplemented"
+                )
+            }),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn match_expects_err(em: &syn::ExprMatch) -> bool {
+    let has_non_panicking_err = em
+        .arms
+        .iter()
+        .any(|a| pat_is_err_variant(&a.pat) && !expr_is_panic_or_diverging(&a.body));
+    let all_non_err_panic = em
+        .arms
+        .iter()
+        .filter(|a| !pat_is_err_variant(&a.pat))
+        .all(|a| expr_is_panic_or_diverging(&a.body));
+    has_non_panicking_err && all_non_err_panic
 }
 
 fn extract_str_lit(expr: &Expr) -> Option<String> {
@@ -84,14 +158,14 @@ impl GuardCallCollector {
     }
 
     fn bind_for_pat(&mut self, pat: &Pat, iter_expr: &Expr) {
-        match pat {
+        match unwrap_pat_transparent(pat) {
             Pat::Ident(pi) => self.bind_local(&pi.ident, iter_expr),
-            Pat::Reference(pr) => self.bind_for_pat(&pr.pat, iter_expr),
-            Pat::Paren(pp) => self.bind_for_pat(&pp.pat, iter_expr),
             Pat::Tuple(pt) => {
-                if let Expr::Array(arr) = unwrap_ref_paren(iter_expr) {
+                if let Expr::Array(arr) = unwrap_iter_receiver(iter_expr) {
                     for (idx, sub_pat) in pt.elems.iter().enumerate() {
-                        let Pat::Ident(pi) = sub_pat else { continue };
+                        let Pat::Ident(pi) = unwrap_pat_transparent(sub_pat) else {
+                            continue;
+                        };
                         let vals: Vec<String> = arr
                             .elems
                             .iter()
@@ -134,7 +208,7 @@ impl GuardCallCollector {
                 Stmt::Local(loc) => {
                     if let Some(init) = &loc.init {
                         self.visit_expr(&init.expr, false);
-                        if let Pat::Ident(pi) = &loc.pat {
+                        if let Pat::Ident(pi) = unwrap_pat_transparent(&loc.pat) {
                             self.bind_local(&pi.ident, &init.expr);
                         }
                         if let Some((_, div)) = &init.diverge {
@@ -143,25 +217,69 @@ impl GuardCallCollector {
                     }
                 }
                 Stmt::Expr(expr, _) => self.visit_expr(expr, false),
-                Stmt::Macro(sm) => {
-                    if let Ok(args) = sm.mac.parse_body_with(
-                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-                    ) {
-                        for arg in args {
-                            self.visit_expr(&arg, false);
-                        }
-                    }
-                }
+                Stmt::Macro(sm) => self.visit_macro(&sm.mac, false),
                 _ => {}
             }
         }
         self.locals.truncate(mark);
     }
 
+    fn visit_macro(&mut self, mac: &syn::Macro, negated: bool) {
+        let mname = mac
+            .path
+            .segments
+            .last()
+            .map(|s| strip_raw_ident(&s.ident))
+            .unwrap_or_default();
+        if mname == "matches" {
+            let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(Expr, Pat)> {
+                let expr: Expr = input.parse()?;
+                let _comma: syn::Token![,] = input.parse()?;
+                let pat = Pat::parse_multi_with_leading_vert(input)?;
+                let _ = input.step(|cursor| {
+                    let mut rest = *cursor;
+                    while let Some((_, next)) = rest.token_tree() {
+                        rest = next;
+                    }
+                    Ok(((), rest))
+                });
+                Ok((expr, pat))
+            };
+            if let Ok((expr, pat)) = syn::parse::Parser::parse2(parser, mac.tokens.clone()) {
+                self.visit_expr(&expr, negated || pat_is_err_variant(&pat));
+            }
+            return;
+        }
+        let Ok(args) = mac
+            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        else {
+            return;
+        };
+        let is_eq = matches!(mname.as_str(), "assert_eq" | "debug_assert_eq");
+        let is_ne = matches!(mname.as_str(), "assert_ne" | "debug_assert_ne");
+        if (is_eq || is_ne) && args.len() >= 2 {
+            let a0 = &args[0];
+            let a1 = &args[1];
+            let flip = (is_eq
+                && (expr_bool_lit(a0) == Some(false) || expr_bool_lit(a1) == Some(false)))
+                || (is_ne && (expr_bool_lit(a0) == Some(true) || expr_bool_lit(a1) == Some(true)));
+            let pol = if flip { !negated } else { negated };
+            self.visit_expr(a0, pol);
+            self.visit_expr(a1, pol);
+            for extra in args.iter().skip(2) {
+                self.visit_expr(extra, false);
+            }
+            return;
+        }
+        for arg in args {
+            self.visit_expr(&arg, negated);
+        }
+    }
+
     fn visit_expr(&mut self, expr: &Expr, negated: bool) {
         match expr {
             Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
-                self.visit_expr(&eu.expr, true);
+                self.visit_expr(&eu.expr, !negated);
             }
             Expr::MethodCall(mc) => {
                 let mname = strip_raw_ident(&mc.method);
@@ -204,7 +322,8 @@ impl GuardCallCollector {
                 }
             }
             Expr::Match(em) => {
-                self.visit_expr(&em.expr, false);
+                let err_match = match_expects_err(em);
+                self.visit_expr(&em.expr, negated || err_match);
                 for arm in &em.arms {
                     if let Some((_, g)) = &arm.guard {
                         self.visit_expr(g, false);
@@ -229,18 +348,24 @@ impl GuardCallCollector {
             Expr::Try(et) => self.visit_expr(&et.expr, negated),
             Expr::Reference(er) => self.visit_expr(&er.expr, negated),
             Expr::Binary(eb) => {
-                self.visit_expr(&eb.left, false);
-                self.visit_expr(&eb.right, false);
-            }
-            Expr::Macro(em) => {
-                if let Ok(args) = em.mac.parse_body_with(
-                    syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-                ) {
-                    for arg in args {
-                        self.visit_expr(&arg, false);
-                    }
+                let is_eq = matches!(eb.op, BinOp::Eq(_));
+                let is_ne = matches!(eb.op, BinOp::Ne(_));
+                if is_eq || is_ne {
+                    let flip = (is_eq
+                        && (expr_bool_lit(&eb.left) == Some(false)
+                            || expr_bool_lit(&eb.right) == Some(false)))
+                        || (is_ne
+                            && (expr_bool_lit(&eb.left) == Some(true)
+                                || expr_bool_lit(&eb.right) == Some(true)));
+                    let pol = if flip { !negated } else { negated };
+                    self.visit_expr(&eb.left, pol);
+                    self.visit_expr(&eb.right, pol);
+                } else {
+                    self.visit_expr(&eb.left, false);
+                    self.visit_expr(&eb.right, false);
                 }
             }
+            Expr::Macro(em) => self.visit_macro(&em.mac, negated),
             _ => {}
         }
     }

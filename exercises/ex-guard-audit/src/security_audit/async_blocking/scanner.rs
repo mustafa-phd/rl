@@ -29,15 +29,7 @@ pub(super) fn scan_block_blocking(
     );
 }
 
-fn unwrap_transparent_arg(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            _ => return expr,
-        }
-    }
-}
+use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_transparent_arg;
 
 fn scan_spawn_blocking_arg(
     arg: &Expr,
@@ -455,20 +447,7 @@ pub fn audit_blocking_in_async(
 // 8. Generic `*Builder<...>` with `Option<...>` + `fn build` `.unwrap_or_default()`
 // ---------------------------------------------------------------------------
 
-pub(super) fn type_is_option(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
-    match ty {
-        Type::Group(g) => type_is_option(&g.elem, aliases),
-        Type::Paren(p) => type_is_option(&p.elem, aliases),
-        Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let ident = seg.ident.to_string();
-            let is_option = ident == "Option"
-                || (tp.path.segments.len() == 1
-                    && ex_ast_core::ast::alias_resolves_to(&ident, "Option", aliases));
-            is_option && matches!(seg.arguments, PathArguments::AngleBracketed(_))
-        }),
-        _ => false,
-    }
-}
+use ex_ast_core::shared::type_is_option_with_aliases as type_is_option;
 
 pub(super) fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usize> {
     let mut found = None;

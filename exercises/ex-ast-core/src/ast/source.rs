@@ -4,12 +4,13 @@
 mod queries;
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syn::{Block, File, ForeignItem, ImplItem, Item, Meta, Visibility};
@@ -127,7 +128,23 @@ fn hash_source(raw_src: &str) -> u64 {
 struct ParsedAst {
     file: File,
     use_aliases: HashMap<String, Vec<String>>,
-    macro_index: OnceCell<MacroIndex>,
+    macro_index: OnceLock<MacroIndex>,
+    local_type_resolver: OnceLock<crate::shared::LocalTypeResolver<'static>>,
+    #[cfg(feature = "verifier-audit")]
+    verifier_findings: OnceLock<Vec<crate::verifier_audit::VerifierAuditFinding>>,
+}
+
+impl ParsedAst {
+    fn new(file: File, use_aliases: HashMap<String, Vec<String>>) -> Self {
+        Self {
+            file,
+            use_aliases,
+            macro_index: OnceLock::new(),
+            local_type_resolver: OnceLock::new(),
+            #[cfg(feature = "verifier-audit")]
+            verifier_findings: OnceLock::new(),
+        }
+    }
 }
 
 fn infer_crate_root_from_canonical(canonical: &Path) -> Option<PathBuf> {
@@ -158,6 +175,8 @@ pub struct FilteredAstView<'a> {
     file: &'a File,
     #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
     use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
+    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
+    cached_resolver: Option<&'a crate::shared::LocalTypeResolver<'static>>,
 }
 
 impl<'a> FilteredAstView<'a> {
@@ -167,7 +186,13 @@ impl<'a> FilteredAstView<'a> {
         Self {
             file: parsed.file(),
             use_aliases: Cow::Borrowed(parsed.use_aliases()),
+            cached_resolver: Some(parsed.local_type_resolver()),
         }
+    }
+
+    #[cfg(feature = "verifier-audit")]
+    pub(crate) fn local_type_resolver(&self) -> Option<&crate::shared::LocalTypeResolver<'static>> {
+        self.cached_resolver
     }
 
     /// يعيد مرجعًا إلى عقدة `syn::File` الأصلية دون نسخ.
@@ -240,49 +265,7 @@ impl<'a> FilteredAstView<'a> {
     }
 }
 
-pub(super) fn item_use_reexports_sealed(
-    item_use: &syn::ItemUse,
-    mod_name: &str,
-    trait_name: &str,
-) -> bool {
-    fn tree_reexports(
-        tree: &syn::UseTree,
-        mod_name: &str,
-        trait_name: &str,
-        under_mod: bool,
-    ) -> bool {
-        match tree {
-            syn::UseTree::Path(p) => tree_reexports(
-                &p.tree,
-                mod_name,
-                trait_name,
-                under_mod || ident_eq(&p.ident, mod_name),
-            ),
-            syn::UseTree::Name(n) => {
-                if under_mod {
-                    ident_eq(&n.ident, trait_name) || n.ident == "self"
-                } else {
-                    ident_eq(&n.ident, mod_name)
-                }
-            }
-            syn::UseTree::Rename(r) => {
-                if under_mod {
-                    ident_eq(&r.ident, trait_name) || r.ident == "self"
-                } else {
-                    ident_eq(&r.ident, mod_name)
-                }
-            }
-            syn::UseTree::Glob(_) => under_mod,
-            syn::UseTree::Group(g) => g
-                .items
-                .iter()
-                .any(|item| tree_reexports(item, mod_name, trait_name, under_mod)),
-        }
-    }
-
-    matches!(item_use.vis, Visibility::Public(_))
-        && tree_reexports(&item_use.tree, mod_name, trait_name, false)
-}
+pub(crate) use queries::item_use_reexports_sealed;
 
 /// غلاف مالك لمقطع جمل أو كتلة `{ ... }` مستقلة (مفيد للاختبارات الذاتية للعيّنات الجزئية).
 pub struct ParsedBlock {
@@ -375,11 +358,7 @@ impl ParsedSource {
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst {
-                file,
-                use_aliases,
-                macro_index: OnceCell::new(),
-            }),
+            ast: Rc::new(ParsedAst::new(file, use_aliases)),
             source_path: None,
             crate_root: None,
         })
@@ -434,6 +413,7 @@ impl ParsedSource {
         Ok(FilteredAstView {
             file: &self.ast.file,
             use_aliases: Cow::Owned(use_aliases),
+            cached_resolver: Some(self.local_type_resolver()),
         })
     }
 
@@ -444,11 +424,7 @@ impl ParsedSource {
         normalize_file_cfg(&mut file, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst {
-                file,
-                use_aliases,
-                macro_index: OnceCell::new(),
-            }),
+            ast: Rc::new(ParsedAst::new(file, use_aliases)),
             source_path: None,
             crate_root: None,
         })
@@ -491,6 +467,22 @@ impl ParsedSource {
         self.ast
             .macro_index
             .get_or_init(|| MacroIndex::from_file(&self.ast.file))
+    }
+
+    /// يعيد محلّل الأنواع المحلية المبني كسولًا لمرة واحدة والمخبّأ عبر `OnceLock`.
+    #[must_use]
+    pub fn local_type_resolver(&self) -> &crate::shared::LocalTypeResolver<'static> {
+        self.ast.local_type_resolver.get_or_init(|| {
+            crate::shared::LocalTypeResolver::from_file(&self.ast.file).into_owned()
+        })
+    }
+
+    #[cfg(feature = "verifier-audit")]
+    pub(crate) fn cached_verifier_findings(
+        &self,
+        init: impl FnOnce() -> Vec<crate::verifier_audit::VerifierAuditFinding>,
+    ) -> &[crate::verifier_audit::VerifierAuditFinding] {
+        self.ast.verifier_findings.get_or_init(init)
     }
 
     pub(crate) fn source_path(&self) -> Option<&Path> {

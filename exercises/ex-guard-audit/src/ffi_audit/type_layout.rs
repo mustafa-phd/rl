@@ -44,7 +44,8 @@ fn is_ffi_safe_type_inner(
         return false;
     }
     match ty {
-        Type::Never(_) | Type::Ptr(_) => true,
+        Type::Never(_) => true,
+        Type::Ptr(p) => is_sized_ffi_pointee(&p.elem, ctx, visiting, d + 1),
         Type::Tuple(t) => t.elems.is_empty(),
         Type::Array(a) => is_ffi_safe_type_inner(&a.elem, ctx, visiting, d + 1),
         Type::Paren(p) => is_ffi_safe_type_inner(&p.elem, ctx, visiting, d + 1),
@@ -223,6 +224,9 @@ fn is_sized_ffi_pointee(
                 return false;
             };
             let id = strip_raw_ident(&last.ident);
+            if visiting.iter().any(|v| v == &id) && ctx.local_types.contains_key(&id) {
+                return true;
+            }
             if let Some(&aliased) = ctx.local_aliases.get(&id) {
                 return with_visit_guard(visiting, id, |v| {
                     is_sized_ffi_pointee(aliased, ctx, v, d + 1)

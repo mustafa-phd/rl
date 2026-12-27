@@ -9,7 +9,6 @@ use checks::*;
 
 use std::collections::{HashMap, HashSet};
 
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
     Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, Path,

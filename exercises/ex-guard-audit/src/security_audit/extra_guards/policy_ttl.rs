@@ -137,7 +137,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     parsed: &ParsedSource,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let resolver = LocalTypeResolver::from_file(parsed.file());
+    let resolver = parsed.local_type_resolver();
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default(),
@@ -146,7 +146,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                 let name = st.ident.to_string();
                 if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {
                     for f in &st.fields {
-                        if type_is_raw_bool(&f.ty, &resolver) {
+                        if type_is_raw_bool(&f.ty, resolver) {
                             let fname = f
                                 .ident
                                 .as_ref()
@@ -167,7 +167,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
             Item::Fn(func) => {
                 let name = func.sig.ident.to_string();
                 if BOOL_FORBIDDEN_POLICY_FNS.contains(&name.as_str()) {
-                    check_sig_raw_bool_params(&func.sig, &name, &resolver, findings);
+                    check_sig_raw_bool_params(&func.sig, &name, resolver, findings);
                 }
             }
             Item::Impl(imp) => {
@@ -184,7 +184,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                 check_sig_raw_bool_params(
                                     &m.sig,
                                     &format!("CorsAllowOrigin::{mname}"),
-                                    &resolver,
+                                    resolver,
                                     findings,
                                 );
                             }
@@ -387,18 +387,13 @@ fn collect_pure_wrapper_types(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
 ) -> HashSet<String> {
-    let resolver = LocalTypeResolver::from_file(parsed.file());
+    let resolver = parsed.local_type_resolver();
     let mut wrappers = HashSet::new();
     walk_items_prod(&parsed.file().items, &mut |item| match item {
         Item::Struct(s) if !s.fields.is_empty() => {
             let mut visiting = HashSet::from([strip_raw_ident(&s.ident)]);
             if s.fields.iter().all(|f| {
-                type_is_known_zeroizing_or_scalar(
-                    &f.ty,
-                    &resolver,
-                    manual_drop_types,
-                    &mut visiting,
-                )
+                type_is_known_zeroizing_or_scalar(&f.ty, resolver, manual_drop_types, &mut visiting)
             }) {
                 wrappers.extend(visiting);
             }
@@ -409,7 +404,7 @@ fn collect_pure_wrapper_types(
                 v.fields.iter().all(|f| {
                     type_is_known_zeroizing_or_scalar(
                         &f.ty,
-                        &resolver,
+                        resolver,
                         manual_drop_types,
                         &mut visiting,
                     )
@@ -429,16 +424,7 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
     is_ttl_consumer: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let pure_wrappers = if is_ttl_consumer {
-        HashSet::new()
-    } else {
-        collect_pure_wrapper_types(parsed, manual_drop_types)
-    };
-    let unscrubbed_drop_types: HashSet<String> = ex_ast_core::audit_parsed_verifiers(parsed)
-        .into_iter()
-        .filter(|f| f.kind == ex_ast_core::VerifierAuditKind::MissingSecretDropScrubbing)
-        .map(|f| f.item_name)
-        .collect();
+    let mut empty_impls: Vec<(String, usize)> = Vec::new();
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default().with_skip_cfg_test(true),
@@ -453,28 +439,46 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
                     .is_some_and(|s| s.ident == "ZeroizeOnDrop")
                 && imp.items.is_empty()
                 && let Some(tname) = type_root_ident_str(&imp.self_ty)
-                && (!manual_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&tname))
-                && (is_ttl_consumer || !pure_wrappers.contains(&tname))
             {
-                let detail = if manual_drop_types.contains(&tname) {
-                    format!(
-                        "empty manual `impl ZeroizeOnDrop for {tname} {{}}` paired with non-scrubbing `impl Drop for {tname}`"
-                    )
-                } else {
-                    format!(
-                        "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
-                    )
-                };
-                findings.push(SecurityAuditFinding {
-                    line: line_of(imp.impl_token.span),
-                    kind: "ttl_empty_zeroize_on_drop_without_drop",
-                    item_name: tname,
-                    detail,
-                    audit: "ttl_store_hygiene",
-                });
+                empty_impls.push((tname, line_of(imp.impl_token.span)));
             }
         },
     );
+    if empty_impls.is_empty() {
+        return;
+    }
+    let pure_wrappers = if is_ttl_consumer {
+        HashSet::new()
+    } else {
+        collect_pure_wrapper_types(parsed, manual_drop_types)
+    };
+    let unscrubbed_drop_types: HashSet<String> = ex_ast_core::audit_parsed_verifiers(parsed)
+        .into_iter()
+        .filter(|f| f.kind == ex_ast_core::VerifierAuditKind::MissingSecretDropScrubbing)
+        .map(|f| f.item_name)
+        .collect();
+    for (tname, line) in empty_impls {
+        if (!manual_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&tname))
+            && (is_ttl_consumer || !pure_wrappers.contains(&tname))
+        {
+            let detail = if manual_drop_types.contains(&tname) {
+                format!(
+                    "empty manual `impl ZeroizeOnDrop for {tname} {{}}` paired with non-scrubbing `impl Drop for {tname}`"
+                )
+            } else {
+                format!(
+                    "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
+                )
+            };
+            findings.push(SecurityAuditFinding {
+                line,
+                kind: "ttl_empty_zeroize_on_drop_without_drop",
+                item_name: tname,
+                detail,
+                audit: "ttl_store_hygiene",
+            });
+        }
+    }
 }
 
 pub(super) fn audit_ttl_consumer_hygiene(
@@ -490,7 +494,7 @@ pub(super) fn audit_ttl_consumer_hygiene(
     scan_empty_zeroize_on_drop_without_drop(parsed, manual_drop_types, true, findings);
 
     // 3) Reject public methods taking `impl Into<String>` or generic `S: Into<String>` for hashed key params.
-    let resolver = LocalTypeResolver::from_file(parsed.file());
+    let resolver = parsed.local_type_resolver();
     walk_items_prod(&parsed.file().items, &mut |item| {
         let Item::Impl(imp) = item else {
             return;
@@ -513,7 +517,7 @@ pub(super) fn audit_ttl_consumer_hygiene(
                                 &pt.ty,
                                 &m.sig.generics,
                                 &imp.generics,
-                                &resolver,
+                                resolver,
                             )
                         {
                             findings.push(SecurityAuditFinding {
