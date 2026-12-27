@@ -224,10 +224,16 @@ def _verify_level10_02b_guardrails(
                             f"Section 3.ب mock block is missing `{req_tok}` continuity with Section 3.أ"
                         )
             for block in sec3b_blocks:
-                if "fn probe(" in strip_line_comments(block.body):
+                blk_code = strip_line_comments(block.body)
+                if "fn probe(" in blk_code:
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
                         "Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`"
+                    )
+                if re.search(r"\bfn\s+sample_and_flag\s*\([^)]*PressureGauge\s*<\s*Mock", blk_code):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
+                        "Section 3.ب must keep `sample_and_flag` as a generic method on `impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P>`, not a concrete-type free function"
                     )
         sec3c_start = next(
             (
