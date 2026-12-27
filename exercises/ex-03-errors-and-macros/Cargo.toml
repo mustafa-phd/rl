@@ -16,6 +16,7 @@ ex-03-proc-macro = { workspace = true }
 
 [dev-dependencies]
 ex-guard-kit = { workspace = true, features = ["streaming"] }
+rl-alloc-counter.workspace = true
 rl-test-utils = { workspace = true }
 trybuild.workspace = true
 

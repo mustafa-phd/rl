@@ -3,6 +3,7 @@
 //! مُفوَّضًا إلى حزمة مساحة العمل المشتركة [`graphql_guard_primitives`]، بالإضافة إلى
 //! مساعد تجميع وتخزين مؤقت بنمط **`DataLoader`** المحلي للمستوى 5 لحل مشكلة `N+1`.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
@@ -320,11 +321,20 @@ where
     }
 
     fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
-        if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
-            return Err(BatchLoaderError::CacheCapacityExceeded);
+        let current_len = self.entries.len();
+        match self.entries.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                occupied.insert(value);
+                Ok(())
+            }
+            Entry::Vacant(vacant) => {
+                if current_len >= self.max_entries {
+                    return Err(BatchLoaderError::CacheCapacityExceeded);
+                }
+                vacant.insert(value);
+                Ok(())
+            }
         }
-        self.entries.insert(key, value);
-        Ok(())
     }
 
     fn reserve(&mut self, additional: usize) {

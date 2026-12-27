@@ -7,8 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use secret_primitives::{CtDigest32, SecretKeyBytes};
 
@@ -219,7 +221,7 @@ pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
 /// };
 /// ```
 pub struct ApiKeyRecord {
-    key_id: String,
+    key_id: Arc<str>,
     owner_id: String,
     env_prefix: EnvPrefix,
     digest: CtDigest32,
@@ -322,7 +324,7 @@ impl VerifiedApiKey {
 /// مخزن مفاتيح API محدود السعة يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي وتدوير المفاتيح بلا توقف.
 pub struct ApiKeyStore {
     pepper: SecretKeyBytes<32>,
-    records: HashMap<String, ApiKeyRecord>,
+    records: HashMap<Arc<str>, ApiKeyRecord>,
     max_entries: usize,
 }
 
@@ -390,32 +392,32 @@ impl ApiKeyStore {
         if secret.len() < MIN_SECRET_CHARS {
             return Err(ApiKeyError::WeakSecret);
         }
-        if self.records.contains_key(key_id) {
-            return Err(ApiKeyError::DuplicateKeyId);
+        let current_len = self.records.len();
+        let shared_key_id: Arc<str> = Arc::from(key_id);
+        match self.records.entry(Arc::clone(&shared_key_id)) {
+            Entry::Occupied(_) => Err(ApiKeyError::DuplicateKeyId),
+            Entry::Vacant(vacant) => {
+                if current_len >= self.max_entries {
+                    return Err(ApiKeyError::CapacityExceeded);
+                }
+                let env_str = env_prefix.as_str();
+                let digest = CtDigest32::new(educational_keyed_digest(
+                    self.pepper.as_bytes(),
+                    env_str,
+                    key_id,
+                    secret,
+                ));
+                vacant.insert(ApiKeyRecord {
+                    key_id: shared_key_id,
+                    owner_id: owner_id.to_string(),
+                    env_prefix,
+                    digest,
+                    scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+                    status: ApiKeyStatus::Active { expires_at_unix },
+                });
+                Ok(format!("{env_str}_{key_id}_{secret}"))
+            }
         }
-        if self.records.len() >= self.max_entries {
-            return Err(ApiKeyError::CapacityExceeded);
-        }
-
-        let env_str = env_prefix.as_str();
-        let digest = CtDigest32::new(educational_keyed_digest(
-            self.pepper.as_bytes(),
-            env_str,
-            key_id,
-            secret,
-        ));
-        self.records.insert(
-            key_id.to_string(),
-            ApiKeyRecord {
-                key_id: key_id.to_string(),
-                owner_id: owner_id.to_string(),
-                env_prefix,
-                digest,
-                scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
-                status: ApiKeyStatus::Active { expires_at_unix },
-            },
-        );
-        Ok(format!("{env_str}_{key_id}_{secret}"))
     }
 
     /// يتحقق من مفتاح API وفق ترتيب **MAC-first** لمنع تسريب حالة المفتاح لمهاجم لا يملك السرّ.

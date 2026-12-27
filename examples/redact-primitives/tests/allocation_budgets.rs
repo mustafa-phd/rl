@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use redact_primitives::{
-    LogLevel, escape_html, is_sensitive_key, redact_secrets, safe_utf8_prefix,
+    LogLevel, escape_html, is_sensitive_key, redact_secrets, redact_secrets_into, safe_utf8_prefix,
 };
 use rl_alloc_counter::CountingAllocator;
 
@@ -54,4 +54,21 @@ fn clean_redaction_and_helpers_perform_zero_heap_allocations() {
         escaped_dirty,
         "&lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;pwnd&#x27;)&lt;/script&gt;"
     );
+
+    let mut stack_buf = [0u8; 128];
+    let redacted_len = ALLOC.assert_zero_allocs("redact_secrets_into(secret)", || {
+        redact_secrets_into("token=super_secret_999 user=alice", &mut stack_buf).len()
+    });
+    assert_eq!(
+        std::str::from_utf8(&stack_buf[..redacted_len]).unwrap(),
+        "token=[REDACTED] user=alice"
+    );
+
+    let mut trunc_buf = [0u8; 12];
+    let trunc_len = ALLOC.assert_zero_allocs("redact_secrets_into(utf8 truncation)", || {
+        redact_secrets_into("سلام token=secret_123", &mut trunc_buf).len()
+    });
+    let trunc_str = std::str::from_utf8(&trunc_buf[..trunc_len]).unwrap();
+    assert!(trunc_str.len() <= trunc_buf.len());
+    assert!(!trunc_str.contains("secret_123"));
 }

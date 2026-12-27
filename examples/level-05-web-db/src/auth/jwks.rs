@@ -1,6 +1,7 @@
 //! محقّق `JWKS` غير متماثل (`Ed25519`/`EdDSA`) بلقطات قراءة حرة من القفل وتحديث غير حاجب.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -193,16 +194,19 @@ fn build_validated_jwks_map(
     }
     let mut keys = HashMap::with_capacity(entries.len());
     for entry in entries {
-        if keys.contains_key(&entry.kid) {
-            return Err(JwksError::DuplicateKeyId(InlineLabel::from_str_trunc(
-                &entry.kid,
-            )));
+        match keys.entry(entry.kid) {
+            Entry::Occupied(occupied) => {
+                return Err(JwksError::DuplicateKeyId(InlineLabel::from_str_trunc(
+                    occupied.key(),
+                )));
+            }
+            Entry::Vacant(vacant) => {
+                vacant.insert(JwkKeyMaterial {
+                    alg: entry.alg,
+                    verifying_key: entry.verifying_key,
+                });
+            }
         }
-        let material = JwkKeyMaterial {
-            alg: entry.alg,
-            verifying_key: entry.verifying_key,
-        };
-        keys.insert(entry.kid, material);
     }
     Ok(keys)
 }

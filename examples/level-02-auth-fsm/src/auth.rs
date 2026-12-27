@@ -3,6 +3,7 @@
 use crate::domain::{AuthError, Role, UserId, normalize_label};
 use secret_primitives::{Choice, SecretString, constant_time_eq_choice};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 #[derive(Debug)]
 struct StoredIdentity {
@@ -53,18 +54,17 @@ impl AuthStore {
         if secret_token.trim().is_empty() {
             return Err(AuthError::EmptyInput("token"));
         }
-        if self.identities.contains_key(&user_id) {
-            return Err(AuthError::DuplicateUser(user_id));
+        match self.identities.entry(user_id) {
+            Entry::Occupied(_) => Err(AuthError::DuplicateUser(user_id)),
+            Entry::Vacant(vacant) => {
+                vacant.insert(StoredIdentity {
+                    username: normalized.into_owned(),
+                    role,
+                    token_verifier: SecretString::new(secret_token),
+                });
+                Ok(())
+            }
         }
-        self.identities.insert(
-            user_id,
-            StoredIdentity {
-                username: normalized.into_owned(),
-                role,
-                token_verifier: SecretString::new(secret_token),
-            },
-        );
-        Ok(())
     }
 
     /// يتحقّق من الهوية والرمز بزمن ثابت ودون تفريع مبكر على غياب `user_id`،

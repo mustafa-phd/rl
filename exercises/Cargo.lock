@@ -90,6 +90,7 @@ name = "ex-01-ownership"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
 ]
 
 [[package]]
@@ -97,6 +98,7 @@ name = "ex-02-typestate"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
  "rl-test-utils",
 ]
 
@@ -106,6 +108,7 @@ version = "0.1.0"
 dependencies = [
  "ex-03-proc-macro",
  "ex-guard-kit",
+ "rl-alloc-counter",
  "rl-test-utils",
  "trybuild",
 ]
@@ -120,6 +123,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "loom",
+ "rl-alloc-counter",
  "rl-test-utils",
  "tokio",
 ]
@@ -180,6 +184,7 @@ name = "ex-11-hardening"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
  "stack-buf-primitives",
@@ -190,6 +195,7 @@ name = "ex-12-invariants"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
 ]

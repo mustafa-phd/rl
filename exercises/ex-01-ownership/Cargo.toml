@@ -13,5 +13,8 @@ strict-guards = ["dep:ex-guard-kit"]
 [dependencies]
 ex-guard-kit = { workspace = true, optional = true }
 
+[dev-dependencies]
+rl-alloc-counter.workspace = true
+
 [lints]
 workspace = true
