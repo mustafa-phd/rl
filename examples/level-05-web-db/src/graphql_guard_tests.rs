@@ -344,39 +344,39 @@ fn request_batch_loader_supports_non_clone_values_and_large_miss_spill() {
     assert_eq!(loader.batch_calls(), 1);
 }
 
+#[derive(Debug)]
+struct HashCountedKey {
+    id: u64,
+    hashes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+impl PartialEq for HashCountedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl Eq for HashCountedKey {}
+impl Clone for HashCountedKey {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            hashes: std::sync::Arc::clone(&self.hashes),
+        }
+    }
+}
+impl Hash for HashCountedKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hashes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.id.hash(state);
+    }
+}
+
 #[test]
 fn request_batch_loader_single_pass_load_many_into_avoids_repeated_hashing() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-
-    #[derive(Debug)]
-    struct HashCountedKey {
-        id: u64,
-        hashes: Arc<AtomicUsize>,
-    }
-
-    impl PartialEq for HashCountedKey {
-        fn eq(&self, other: &Self) -> bool {
-            self.id == other.id
-        }
-    }
-    impl Eq for HashCountedKey {}
-    impl Clone for HashCountedKey {
-        fn clone(&self) -> Self {
-            Self {
-                id: self.id,
-                hashes: Arc::clone(&self.hashes),
-            }
-        }
-    }
-    impl Hash for HashCountedKey {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            self.hashes.fetch_add(1, Ordering::Relaxed);
-            self.id.hash(state);
-        }
-    }
 
     let hashes = Arc::new(AtomicUsize::new(0));
     let mk = |id| HashCountedKey {
@@ -438,4 +438,140 @@ fn dataloader_with_cache_executes_only_one_batch_load_for_duplicate_key() {
     assert_eq!(uncached_loader.load_one(7).unwrap(), Some("Alice"));
     assert_eq!(uncached_loader.load_one(7).unwrap(), Some("Alice"));
     assert_eq!(uncached_loader.batch_calls(), 2);
+}
+
+#[derive(Debug)]
+struct CountedVal(u64, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Clone for CountedVal {
+    fn clone(&self) -> Self {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(self.0, std::sync::Arc::clone(&self.1))
+    }
+}
+
+#[test]
+fn dataloader_nocache_load_many_and_zero_clone_load_one() {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering::Relaxed};
+
+    let db: HashMap<u64, &'static str> = HashMap::from([(7, "Alice"), (8, "Bob")]);
+    let mut batches: Vec<Vec<u64>> = Vec::new();
+    let mut loader = DataLoader::new(|ids: &[u64]| {
+        batches.push(ids.to_vec());
+        ids.iter()
+            .filter_map(|i| db.get(i).map(|&n| (*i, n)))
+            .collect()
+    });
+    let res = loader.load_many(&[7, 8, 7, 99]).unwrap();
+    assert_eq!(res, vec![Some("Alice"), Some("Bob"), Some("Alice"), None]);
+    assert_eq!(loader.batch_calls(), 1);
+    assert_eq!(loader.cached_len::<u64, &str>(), 0);
+
+    let mut out = vec![Some("stale")];
+    loader.load_many_into(&[8, 99], &mut out).unwrap();
+    assert_eq!(out, vec![Some("Bob"), None]);
+    loader.load_many_into(&[], &mut out).unwrap();
+    assert!(out.is_empty() && loader.batch_calls() == 2);
+    assert_eq!(batches, vec![vec![7, 8, 99], vec![8, 99]]);
+
+    let clones = Arc::new(AtomicUsize::new(0));
+    let bc = Arc::clone(&clones);
+    let mut cl = DataLoader::new(move |ids: &[u64]| {
+        ids.iter()
+            .filter(|&&i| i < 10)
+            .map(|&i| (i, CountedVal(i, Arc::clone(&bc))))
+            .collect()
+    });
+    assert_eq!(cl.load_one(7).unwrap().unwrap().0, 7);
+    assert!(cl.load_one(99).unwrap().is_none());
+    let uniq = cl.load_many(&[1, 2, 99]).unwrap();
+    assert_eq!(uniq[0].as_ref().map(|v| v.0), Some(1));
+    assert!(uniq[2].is_none() && clones.load(Relaxed) == 0);
+    assert_eq!(cl.load_many(&[1, 1, 2]).unwrap().len(), 3);
+    assert_eq!(clones.load(Relaxed), 3);
+}
+
+#[test]
+fn dataloader_hashmap_cache_single_pass_hits_and_spill_budgets() {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering::Relaxed};
+
+    let hit_h = Arc::new(AtomicUsize::new(0));
+    let miss_h = Arc::new(AtomicUsize::new(0));
+    let vc = Arc::new(AtomicUsize::new(0));
+    let mk_h = |id| HashCountedKey {
+        id,
+        hashes: Arc::clone(&hit_h),
+    };
+    let mk_m = |id| HashCountedKey {
+        id,
+        hashes: Arc::clone(&miss_h),
+    };
+    let bc = Arc::clone(&vc);
+    let mut loader = DataLoader::with_cache(
+        move |m: &[HashCountedKey]| {
+            m.iter()
+                .filter(|k| k.id != 99)
+                .map(|k| (k.clone(), CountedVal(k.id, Arc::clone(&bc))))
+                .collect()
+        },
+        HashMapCache::default(),
+    );
+    loader.load_many(&[mk_m(1), mk_m(2), mk_m(99)]).unwrap();
+    assert_eq!((loader.batch_calls(), loader.cached_len()), (1, 3));
+
+    hit_h.store(0, Relaxed);
+    vc.store(0, Relaxed);
+    let mut out = Vec::with_capacity(4);
+    let hit_keys = [mk_h(1), mk_h(99), mk_h(2), mk_h(1)];
+    loader.load_many_into(&hit_keys, &mut out).unwrap();
+    assert_eq!((hit_h.load(Relaxed), vc.load(Relaxed)), (4, 3));
+
+    hit_h.store(0, Relaxed);
+    vc.store(0, Relaxed);
+    let mix_keys = [mk_h(1), mk_m(3), mk_h(2), mk_m(3), mk_h(99), mk_m(4)];
+    let mix = loader.load_many(&mix_keys).unwrap();
+    let ids: Vec<_> = mix.iter().map(|v| v.as_ref().map(|x| x.0)).collect();
+    assert_eq!(ids, vec![Some(1), Some(3), Some(2), Some(3), None, Some(4)]);
+    assert_eq!(
+        (loader.batch_calls(), hit_h.load(Relaxed), vc.load(Relaxed)),
+        (2, 3, 5)
+    );
+
+    assert!(!<NoCache as DataLoaderCache<u64, &str>>::is_enabled(
+        &NoCache
+    ));
+    assert!(!<NoCache as DataLoaderCache<u64, &str>>::contains_key(
+        &NoCache, &1
+    ));
+    let mut hm = HashMapCache::with_max_entries(2);
+    hm.insert(1, Some("a")).unwrap();
+    hm.insert(2, None).unwrap();
+    assert_eq!(hm.get_ref(&1), Some(Some(&"a")));
+    assert_eq!(hm.get(&2), Some(None));
+    assert_eq!(
+        hm.insert(3, Some("c")),
+        Err(BatchLoaderError::CacheCapacityExceeded)
+    );
+
+    let mut cap = DataLoader::with_cache(
+        |ids: &[u64]| ids.iter().map(|&i| (i, i * 10)).collect(),
+        HashMapCache::with_max_entries(2),
+    );
+    let mut cap_out = vec![Some(9)];
+    let err = cap.load_many_into(&[1, 2, 3], &mut cap_out);
+    assert_eq!(err, Err(BatchLoaderError::CacheCapacityExceeded));
+    assert!(cap_out.is_empty());
+
+    let large: Vec<u64> = (0..24).chain(0..8).collect();
+    let even = |ids: &[u64]| {
+        ids.iter()
+            .filter(|&&i| i % 2 == 0)
+            .map(|&i| (i, i * 10))
+            .collect()
+    };
+    let mut nc_l = DataLoader::new(even);
+    let mut hm_l = DataLoader::with_cache(even, HashMapCache::default());
+    let nc_res = nc_l.load_many(&large).unwrap();
+    assert_eq!(hm_l.load_many(&large).unwrap(), nc_res);
+    assert_eq!((nc_res.len(), nc_res[0], nc_res[1]), (32, Some(0), None));
+    assert_eq!((nc_l.batch_calls(), hm_l.cached_len()), (1, 24));
 }

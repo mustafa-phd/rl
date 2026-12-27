@@ -4,8 +4,8 @@ use level_05_web_db::api_keys::{
     ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
 };
 use level_05_web_db::graphql_guard::{
-    GraphQlGuardError, GraphQlGuardPolicy, RequestBatchLoader, SelectionNode,
-    validate_graphql_document_with_variables, validate_selection_tree,
+    DataLoader, GraphQlGuardError, GraphQlGuardPolicy, HashMapCache, RequestBatchLoader,
+    SelectionNode, validate_graphql_document_with_variables, validate_selection_tree,
 };
 use level_05_web_db::rest_patterns::{
     CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
@@ -234,6 +234,103 @@ pub(crate) fn assert_request_batch_loader_hit_first_zero_clone_budget() {
         },
     );
     assert_eq!(owned_buf, vec![Some(30), Some(10), Some(20), Some(10)]);
+
+    assert_dataloader_nocache_and_hashmap_cache_budgets();
+}
+
+fn assert_dataloader_nocache_and_hashmap_cache_budgets() {
+    // NoCache: zero allocs on load_one and empty load_many_into; 1 alloc (unique Vec<K>) on small batch.
+    let mut nc = DataLoader::new(|_ids: &[u64]| HashMap::<u64, u64>::new());
+    assert_eq!(
+        assert_zero_allocs(&ALLOC, "DataLoader(NoCache)::load_one", || nc
+            .load_one(7)
+            .unwrap()),
+        None
+    );
+    let mut buf: Vec<Option<u64>> = Vec::with_capacity(8);
+    assert_zero_allocs(
+        &ALLOC,
+        "DataLoader(NoCache)::load_many_into (empty)",
+        || nc.load_many_into(&[], &mut buf).unwrap(),
+    );
+    assert_exact_allocs(
+        &ALLOC,
+        "DataLoader(NoCache)::load_many_into (small batch)",
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        || nc.load_many_into(&[7, 8, 7, 99], &mut buf).unwrap(),
+    );
+    assert_eq!((buf.len(), nc.batch_calls()), (4, 2));
+
+    // HashMapCache: 0 allocs on 100%-hit load_one / load_many_into / empty; 1 alloc on load_many.
+    let mut hm = DataLoader::with_cache(
+        |ids: &[u64]| {
+            ids.iter()
+                .filter(|&&i| i != 99)
+                .map(|&i| (i, i * 10))
+                .collect::<HashMap<_, _>>()
+        },
+        HashMapCache::default(),
+    );
+    hm.load_many_into(&[1, 2, 3, 99], &mut buf).unwrap();
+    assert_eq!(
+        assert_zero_allocs(&ALLOC, "DataLoader(HashMapCache)::load_one (hit)", || hm
+            .load_one(2)
+            .unwrap()),
+        Some(20)
+    );
+    let hit_keys = [3u64, 1, 99, 2, 1, 3];
+    assert_zero_allocs(
+        &ALLOC,
+        "DataLoader(HashMapCache)::load_many_into (hit)",
+        || hm.load_many_into(&hit_keys, &mut buf).unwrap(),
+    );
+    let hit_vec = assert_exact_allocs(
+        &ALLOC,
+        "DataLoader(HashMapCache)::load_many (hit)",
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        || hm.load_many(&hit_keys).unwrap(),
+    );
+    assert_eq!(
+        hit_vec,
+        vec![Some(30), Some(10), None, Some(20), Some(10), Some(30)]
+    );
+    assert!(
+        assert_zero_allocs(
+            &ALLOC,
+            "DataLoader(HashMapCache)::load_many (empty)",
+            || hm.load_many(&[]).unwrap()
+        )
+        .is_empty()
+    );
+
+    // HashMapCache small miss batch: at most missing Vec<K> + HashMapCache table growth (0 reallocs).
+    let mut fresh = DataLoader::with_cache(
+        |_ids: &[u64]| HashMap::<u64, u64>::new(),
+        HashMapCache::default(),
+    );
+    assert_max_allocs(
+        &ALLOC,
+        "DataLoader(HashMapCache)::load_many_into (small miss batch)",
+        AllocDelta {
+            allocs: 2,
+            reallocs: 0,
+        },
+        || {
+            fresh
+                .load_many_into(&[10, 20, 10, 30, 20, 40], &mut buf)
+                .unwrap()
+        },
+    );
+    assert_eq!(
+        (buf.len(), fresh.batch_calls(), fresh.cached_len()),
+        (6, 1, 4)
+    );
 }
 
 pub(crate) fn assert_graphql_nested_variable_document_budget() {
