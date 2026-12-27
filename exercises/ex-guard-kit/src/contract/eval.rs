@@ -97,6 +97,7 @@ fn eval_contract_rule(
         | ContractRule::RequirePkceCtFn { .. }
         | ContractRule::RequirePaeOverflowGuard { .. }
         | ContractRule::RequireGatewayCtFlows { .. }
+        | ContractRule::RequirePositionalSecretCtAccum { .. }
         | ContractRule::Custom(_) => eval_security_and_custom_rule(rule, label, raw_src, parsed),
     }
 }
@@ -561,6 +562,15 @@ fn eval_security_and_custom_rule(
         } => {
             security_rules::eval_gateway_ct_flows(parsed, label, fn_name, mac_producer, pkce_field)
         }
+        ContractRule::RequirePositionalSecretCtAccum {
+            fn_name,
+            secret_param_indices,
+        } => security_rules::eval_positional_secret_ct_accum(
+            parsed,
+            label,
+            fn_name,
+            secret_param_indices,
+        ),
         ContractRule::Custom(check) => check(parsed, raw_src),
         _ => unreachable!(),
     }

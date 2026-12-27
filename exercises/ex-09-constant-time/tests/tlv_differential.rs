@@ -163,28 +163,8 @@ fn milestone_contract() -> DrillContract {
 }
 
 fn pqc_contract() -> DrillContract {
-    DrillContract::new("src/pqc.rs").custom(|parsed, label| {
-        let body = parsed.unique_fn_body(label, "build_hybrid_kdf_input")?;
-        if parsed.fn_has_short_circuit_with_helpers(
-            &body,
-            &["classical_ss", "pqc_ss"],
-            &[],
-            &[],
-            &[],
-        ) {
-            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع المقارنة قصيرة الدائرة على `classical_ss`/`pqc_ss`"));
-        }
-        if ["all", "any", "position", "find"].iter().any(|m| body.contains_method_call(m)) {
-            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع أساليب التكرار قصيرة الدائرة لفحص الأسرار الصفرية"));
-        }
-        if body.has_loop_early_exit() {
-            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع الخروج المبكر داخل حلقة فحص الأسرار المشتركة"));
-        }
-        if !(body.has_bitwise_op_or_trait_fn("|=") || body.has_bitwise_op_or_trait_fn("|")) {
-            return Err(format!("build_hybrid_kdf_input في `{label}` يتطلب تراكمًا بتّيًا (`|=`) عبر جميع بايتات السرّين"));
-        }
-        Ok(())
-    })
+    DrillContract::new("src/pqc.rs")
+        .require_positional_secret_ct_accum("build_hybrid_kdf_input", &[1, 2])
 }
 
 fn assert_contract_self_checks() {
@@ -307,10 +287,19 @@ fn assert_pqc_contract_self_checks() {
         pqc.verify(valid_pqc).is_ok(),
         "valid pqc.rs |= accumulation must satisfy pqc_contract"
     );
+    let valid_renamed_pqc = "pub fn build_hybrid_kdf_input(s: &[u8], c: &[u8; 32], p: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() { return Err(()); } let (mut ca, mut pa) = (0u8, 0u8); for &b in c { ca |= b; } for &b in p { pa |= b; } if ca == 0 || pa == 0 { return Err(()); } Ok(Vec::new()) }";
+    assert!(
+        pqc.verify(valid_renamed_pqc).is_ok(),
+        "valid renamed-parameter CT implementation must satisfy pqc_contract"
+    );
     pqc.assert_self_checks(&[
         ("short-circuit == &[0u8; 32] in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if classical_ss == &[0u8; 32] || pqc_ss == &[0u8; 32] { return Err(()); } Ok(Vec::new()) }"),
         ("short-circuit .iter().all(...) in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if classical_ss.iter().all(|&b| b == 0) || pqc_ss.iter().all(|&b| b == 0) { return Err(()); } Ok(Vec::new()) }"),
         ("early-exit loop in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut a = 0u8; for &b in classical_ss { a |= b; if a != 0 { break; } } for &b in pqc_ss { a |= b; } Ok(Vec::new()) }"),
+        ("renamed secret params with decoy 0u8 | 1u8 and == in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], c: &[u8; 32], p: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let _ = 0u8 | 1u8; if c == &[0u8; 32] || p == &[0u8; 32] { return Err(()); } Ok(Vec::new()) }"),
+        ("wildcard secret param at index 1 in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], _: &[u8; 32], p: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut pa = 0u8; for &b in p { pa |= b; } if pa == 0 { return Err(()); } Ok(Vec::new()) }"),
+        ("destructured secret param at index 2 in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], c: &[u8; 32], [first, ..]: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut ca = *first; for &b in c { ca |= b; } if ca == 0 { return Err(()); } Ok(Vec::new()) }"),
+        ("single-secret accumulation ignoring pqc_ss in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let _ = pqc_ss.len(); let mut ca = 0u8; for &b in classical_ss { ca |= b; } if ca == 0 { return Err(()); } Ok(Vec::new()) }"),
     ]);
 }
 

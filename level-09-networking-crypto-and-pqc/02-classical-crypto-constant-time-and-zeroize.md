@@ -545,7 +545,7 @@ pub trait KekProvider: Send + Sync {
 1. يغلّف `SecretKey` مصفوفة `SecretKeyBytes<32>` تحت `Zeroize` و `ZeroizeOnDrop` دون اشتقاق `Debug` أو `Clone`، ويحمل `KekHandle` رقم الفتحة `slot_id` وإصدار المفتاح `key_version` فقط، وتُوسَّم `KmsError` بـ `#[non_exhaustive]`.
 2. تقيّد السمة `KekProvider: Send + Sync` تغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf` لتعمل بأمان عبر `Arc<dyn KekProvider>`.
 
-يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من ترويسة ثابتة بطول **75 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment` + `8` لطول `record_id` + `8` لطول `wrapped_dek`) متبوعةً ببايتات `record_id` و `wrapped_dek`.
+يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان متداخلا الطول والبيانات: طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
 قبل أي نداء `KMS`، تتحقّق `open_record` من جميع السقوف المحلية (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext` نسبةً إلى `max_plaintext`، وفيضان طول `AAD`).
 

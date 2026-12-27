@@ -197,6 +197,10 @@ pub(crate) enum ContractRule {
         mac_producer: &'static str,
         pkce_field: &'static str,
     },
+    RequirePositionalSecretCtAccum {
+        fn_name: &'static str,
+        secret_param_indices: Vec<usize>,
+    },
     Custom(CustomRuleFn),
 }
 
