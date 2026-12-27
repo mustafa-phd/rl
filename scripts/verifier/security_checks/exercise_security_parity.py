@@ -341,17 +341,88 @@ def verify_examples_target_feature_safety(
 ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
 
 REQUIRED_ALLOC_BUDGET_EXERCISES = (
+    "ex-01-ownership",
+    "ex-02-typestate",
+    "ex-03-errors-and-macros",
+    "ex-04-atomics",
     "ex-05-web-db",
     "ex-06-web-security",
     "ex-07-unsafe-ffi",
     "ex-08-perf-swar",
     "ex-09-constant-time",
     "ex-10-nostd-mmio",
+    "ex-11-hardening",
+    "ex-12-invariants",
 )
 
 
 _RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
 _COUNTING_ALLOCATOR_REF_RE = re.compile(r"\b(?:CountingAllocator|rl_alloc_counter)\b")
+_CONTAINS_KEY_CALL_RE = re.compile(
+    r"\bif\s+!?\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)"
+    r"\s*\.\s*contains_key\s*\(([^()]+)\)"
+)
+_KEY_CONVERSION_SUFFIX_RE = re.compile(
+    r"(?:\s*\.\s*(?:to_string|to_owned|into|clone|as_str|as_ref)\s*\(\s*\))+$"
+)
+_NEXT_FN_DECL_RE = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+def _normalize_map_key_expr(expr: str) -> str:
+    """Normalize a map key argument (stripping leading `&` and `.to_string()`/`.clone()`/`.into()`)."""
+    norm = re.sub(r"\s+", "", expr.strip())
+    if norm.startswith("&mut"):
+        norm = norm[4:]
+    elif norm.startswith("&"):
+        norm = norm[1:]
+    norm = _KEY_CONVERSION_SUFFIX_RE.sub("", norm)
+    return norm
+
+
+def verify_no_contains_key_before_insert(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)` on the same map/key in `src/`."""
+    for root_name in ("examples", "exercises"):
+        workspace_dir = repo_root / root_name
+        if not workspace_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(workspace_dir):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target", "tests", "drills") for part in rel_path.parts):
+                continue
+            if "src" not in rel_path.parts or rs_file.name.endswith("_tests.rs"):
+                continue
+            text = snapshot_read_text(rs_file)
+            if "contains_key" not in text or ".insert(" not in text:
+                continue
+            masked = lex_rust2024_via_audit(text).masked_code
+            rel_posix = rel_path.as_posix()
+            for match in _CONTAINS_KEY_CALL_RE.finditer(masked):
+                receiver_raw = match.group(1)
+                receiver = re.sub(r"\s+", "", receiver_raw)
+                key_norm = _normalize_map_key_expr(match.group(2))
+                if not key_norm:
+                    continue
+                window = masked[match.end() : match.end() + 700]
+                next_fn = _NEXT_FN_DECL_RE.search(window)
+                if next_fn is not None:
+                    window = window[: next_fn.start()]
+                receiver_pat = r"\s*\.\s*".join(re.escape(part) for part in receiver.split("."))
+                insert_re = re.compile(
+                    rf"\b{receiver_pat}\s*\.\s*insert\s*\(\s*([^,]+?)\s*,"
+                )
+                for ins_match in insert_re.finditer(window):
+                    ins_key_norm = _normalize_map_key_expr(ins_match.group(1))
+                    if ins_key_norm == key_norm:
+                        line_no = masked[: match.start()].count("\n") + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: map-entry-lookup lint: "
+                            f"`{receiver}.contains_key(...)` followed by `{receiver}.insert(...)` "
+                            f"on the same key `{key_norm}`; use `HashMap::entry` for a single probe"
+                        )
+                        break
 
 
 def verify_single_global_alloc_harness(
@@ -359,7 +430,8 @@ def verify_single_global_alloc_harness(
     errors: List[str],
 ) -> None:
     """Enforce single `GlobalAlloc` implementation, single-test dev-dependency harness hygiene,
-    and allocation-budget integration test coverage across `examples/` and targeted `exercises/`."""
+    allocation-budget integration test coverage across `examples/` and all 12 learner `exercises/`,
+    and single-probe `HashMap::entry` lookups."""
     crates_with_alloc_budget_test: set[tuple[str, str]] = set()
 
     for root_name in ("examples", "exercises"):
@@ -434,6 +506,8 @@ def verify_single_global_alloc_harness(
                     f"exercises/{member}: global-alloc-harness lint: missing `rl-alloc-counter` "
                     "`#[global_allocator]` allocation-budget integration test under `tests/*.rs`"
                 )
+
+    verify_no_contains_key_before_insert(repo_root, errors)
 
 
 _PUB_FN_START_RE = re.compile(

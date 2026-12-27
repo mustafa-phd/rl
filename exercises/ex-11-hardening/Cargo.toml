@@ -12,6 +12,7 @@ stack-buf-primitives = { workspace = true }
 
 [dev-dependencies]
 ex-guard-kit = { workspace = true, features = ["safety", "taint"] }
+rl-alloc-counter.workspace = true
 rl-test-utils = { workspace = true }
 
 [lints]

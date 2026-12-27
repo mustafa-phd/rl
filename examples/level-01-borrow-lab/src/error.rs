@@ -3,20 +3,30 @@
 use std::error::Error;
 use std::fmt;
 
-use redact_primitives::{redact_secrets, safe_utf8_prefix};
+use redact_primitives::{redact_secrets_into, safe_utf8_prefix};
 
 /// الحد الأقصى لطول رمز المستوى غير المعروف بالبايتات في رسائل الخطأ.
 pub const MAX_UNKNOWN_LEVEL_BYTES: usize = 32;
 
+const _: () = assert!(MAX_UNKNOWN_LEVEL_BYTES <= u8::MAX as usize);
+
 /// نافذة المسح القصوى قبل الحجب لمنع استنزاف الذاكرة أو المعالج على المدخلات الضخمة.
 const MAX_UNKNOWN_LEVEL_SCAN_BYTES: usize = 256;
 
-/// رمز مستوى غير معروف مُعقَّم ومحصور الطول للاستخدام الآمن داخل [`ParseErrorKind::UnknownLevel`].
+/// سعة مخزن المكدّس الوسيط لاحتواء تمدد الحجب (`[REDACTED]`) قبل إزالة أحرف التحكم والاقتطاع النهائي.
+const SANITIZE_SCRATCH_BYTES: usize = MAX_UNKNOWN_LEVEL_SCAN_BYTES * 3;
+
+/// رمز مستوى غير معروف مُعقَّم ومحصور الطول ومُخزَّن مضمَّنًا على المكدّس (`Copy`) بصفر تخصيصات كومة
+/// للاستخدام الآمن داخل [`ParseErrorKind::UnknownLevel`].
 ///
 /// يمرّ البناء عبر [`SanitizedLevelToken::from_raw`] (المحصور داخل الحزمة) الذي يحجب الأسرار
-/// عبر `redact_primitives::redact_secrets` ويزيل أحرف التحكم ويقتطع الناتج على حدّ `UTF-8` آمن
+/// عبر `redact_primitives::redact_secrets_into` ويزيل أحرف التحكم ويقتطع الناتج على حدّ `UTF-8` آمن
 /// لا يتجاوز [`MAX_UNKNOWN_LEVEL_BYTES`].
-pub struct SanitizedLevelToken(String);
+#[derive(Clone, Copy)]
+pub struct SanitizedLevelToken {
+    buf: [u8; MAX_UNKNOWN_LEVEL_BYTES],
+    len: u8,
+}
 
 impl fmt::Debug for SanitizedLevelToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -26,50 +36,58 @@ impl fmt::Debug for SanitizedLevelToken {
     }
 }
 
-impl Clone for SanitizedLevelToken {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
 impl PartialEq for SanitizedLevelToken {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        self.as_str() == other.as_str()
     }
 }
 
 impl Eq for SanitizedLevelToken {}
 
 impl SanitizedLevelToken {
-    /// ينشئ رمز مستوى مُعقَّمًا ومحصور الطول من نص خام غير موثوق.
+    /// ينشئ رمز مستوى مُعقَّمًا ومحصور الطول من نص خام غير موثوق بصفر تخصيصات كومة.
     pub(crate) fn from_raw(raw: &str) -> Self {
         let bounded = safe_utf8_prefix(raw, MAX_UNKNOWN_LEVEL_SCAN_BYTES);
-        let first_pass = redact_secrets(bounded);
 
-        let mut stripped =
-            String::with_capacity(first_pass.len().min(MAX_UNKNOWN_LEVEL_SCAN_BYTES));
+        let mut first_buf = [0u8; SANITIZE_SCRATCH_BYTES];
+        let first_pass = redact_secrets_into(bounded, &mut first_buf);
+
+        let mut stripped_buf = [0u8; SANITIZE_SCRATCH_BYTES];
+        let mut stripped_len = 0usize;
         let mut had_control = false;
         for ch in first_pass.chars() {
             if ch.is_control() {
                 had_control = true;
             } else {
-                stripped.push(ch);
+                let mut enc = [0u8; 4];
+                let encoded = ch.encode_utf8(&mut enc).as_bytes();
+                if stripped_len + encoded.len() <= stripped_buf.len() {
+                    stripped_buf[stripped_len..stripped_len + encoded.len()]
+                        .copy_from_slice(encoded);
+                    stripped_len += encoded.len();
+                }
             }
         }
+        let stripped = std::str::from_utf8(&stripped_buf[..stripped_len]).unwrap_or("");
 
-        let sanitized = if had_control {
-            let second_pass = redact_secrets(&stripped);
-            safe_utf8_prefix(second_pass.as_ref(), MAX_UNKNOWN_LEVEL_BYTES).to_owned()
+        let mut token_buf = [0u8; MAX_UNKNOWN_LEVEL_BYTES];
+        let final_len = if had_control {
+            redact_secrets_into(stripped, &mut token_buf).len()
         } else {
-            safe_utf8_prefix(&stripped, MAX_UNKNOWN_LEVEL_BYTES).to_owned()
+            let prefix = safe_utf8_prefix(stripped, MAX_UNKNOWN_LEVEL_BYTES);
+            token_buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            prefix.len()
         };
 
-        Self(sanitized)
+        Self {
+            buf: token_buf,
+            len: final_len as u8,
+        }
     }
 
     /// يعيد شريحة النص المُعقَّم والمحصور.
     pub fn as_str(&self) -> &str {
-        &self.0
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
     }
 }
 

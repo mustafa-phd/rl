@@ -309,51 +309,75 @@ fn scan_unquoted_value_end(input: &str, val_start: usize, is_json_context: bool)
     input.len()
 }
 
-struct RedactionWriter<'a> {
+enum RedactionTarget<'out> {
+    Heap(Option<String>),
+    Stack(&'out mut [u8], usize, bool),
+}
+
+struct RedactionWriter<'a, 'out> {
     input: &'a str,
-    out: Option<String>,
+    target: RedactionTarget<'out>,
     last_copied: usize,
 }
 
-impl<'a> RedactionWriter<'a> {
+impl<'a, 'out> RedactionWriter<'a, 'out> {
     #[inline]
-    const fn new(input: &'a str) -> Self {
-        Self {
-            input,
-            out: None,
-            last_copied: 0,
+    fn push_str(&mut self, s: &str) {
+        match &mut self.target {
+            RedactionTarget::Heap(out) => {
+                out.get_or_insert_with(|| String::with_capacity(self.input.len()))
+                    .push_str(s);
+            }
+            RedactionTarget::Stack(out, len, truncated) => {
+                if *truncated || s.is_empty() {
+                    return;
+                }
+                let rem = out.len() - *len;
+                let fit = if s.len() <= rem {
+                    s.len()
+                } else {
+                    *truncated = true;
+                    s.floor_char_boundary(rem)
+                };
+                out[*len..*len + fit].copy_from_slice(&s.as_bytes()[..fit]);
+                *len += fit;
+            }
         }
     }
 
     #[inline]
     fn emit(&mut self, copy_until: usize, val_end: usize, replacement: &str) {
-        let buf = self
-            .out
-            .get_or_insert_with(|| String::with_capacity(self.input.len()));
-        buf.push_str(&self.input[self.last_copied..copy_until]);
-        buf.push_str(replacement);
+        self.push_str(&self.input[self.last_copied..copy_until]);
+        self.push_str(replacement);
         self.last_copied = val_end;
     }
 
     #[inline]
     fn emit_compact_sep(&mut self, key_end: usize, sep: u8, val_end: usize, replacement: &str) {
-        let buf = self
-            .out
-            .get_or_insert_with(|| String::with_capacity(self.input.len()));
-        buf.push_str(&self.input[self.last_copied..key_end]);
-        buf.push(sep as char);
-        buf.push_str(replacement);
+        self.push_str(&self.input[self.last_copied..key_end]);
+        let mut sep_buf = [0u8; 4];
+        self.push_str((sep as char).encode_utf8(&mut sep_buf));
+        self.push_str(replacement);
         self.last_copied = val_end;
     }
 
     #[inline]
-    fn finish(self) -> Cow<'a, str> {
-        match self.out {
-            None => Cow::Borrowed(self.input),
-            Some(mut buf) => {
+    fn finish_cow(self) -> Cow<'a, str> {
+        match self.target {
+            RedactionTarget::Heap(Some(mut buf)) => {
                 buf.push_str(&self.input[self.last_copied..]);
                 Cow::Owned(buf)
             }
+            _ => Cow::Borrowed(self.input),
+        }
+    }
+
+    #[inline]
+    fn finish_stack(mut self) -> &'out str {
+        self.push_str(&self.input[self.last_copied..]);
+        match self.target {
+            RedactionTarget::Stack(out, len, _) => core::str::from_utf8(&out[..len]).unwrap_or(""),
+            RedactionTarget::Heap(_) => "",
         }
     }
 }
@@ -383,7 +407,7 @@ fn scan_quoted_or_unquoted_value(input: &str, val_start: usize) -> (usize, &'sta
 fn try_redact_quoted_key(
     input: &str,
     idx: usize,
-    writer: &mut RedactionWriter<'_>,
+    writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
     let bytes = input.as_bytes();
     let quote = bytes[idx];
@@ -431,7 +455,7 @@ fn try_redact_standalone_auth(
     input: &str,
     key: &str,
     key_start: usize,
-    writer: &mut RedactionWriter<'_>,
+    writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
     let bytes = input.as_bytes();
     let (scheme, cred_start) = match_auth_scheme(input, key_start)?;
@@ -451,7 +475,7 @@ fn try_redact_standalone_auth(
 fn try_redact_unquoted_key(
     input: &str,
     key_end: usize,
-    writer: &mut RedactionWriter<'_>,
+    writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
     let bytes = input.as_bytes();
     let sep_pos = skip_horizontal_ws(input, key_end);
@@ -479,23 +503,15 @@ fn try_redact_unquoted_key(
     Some(val_end)
 }
 
-/// يحجب جميع الأسرار في `input` عبر ماسح معجمي صفري النسخ (`Cow<'a, str>`).
-///
-/// يعيد `Cow::Borrowed(input)` دون أي تخصيص على الكومة إذا لم يُكتشف أي سر.
-pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
+fn scan_and_redact(input: &str, writer: &mut RedactionWriter<'_, '_>) {
     let bytes = input.as_bytes();
-    if bytes.is_empty() {
-        return Cow::Borrowed(input);
-    }
-
-    let mut writer = RedactionWriter::new(input);
     let mut idx = 0usize;
 
     while idx < bytes.len() {
         let b = bytes[idx];
 
         if b == b'"' || b == b'\'' {
-            if let Some(next_idx) = try_redact_quoted_key(input, idx, &mut writer) {
+            if let Some(next_idx) = try_redact_quoted_key(input, idx, writer) {
                 idx = next_idx;
             } else {
                 // ليس مفتاحًا حساسًا: نتقدّم بايتًا واحدًا لمسح المفاتيح الداخلية.
@@ -512,10 +528,10 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
             let key_end = idx;
             let key = &input[key_start..key_end];
 
-            if let Some(next_idx) = try_redact_standalone_auth(input, key, key_start, &mut writer) {
+            if let Some(next_idx) = try_redact_standalone_auth(input, key, key_start, writer) {
                 idx = next_idx;
             } else if is_sensitive_key(key)
-                && let Some(next_idx) = try_redact_unquoted_key(input, key_end, &mut writer)
+                && let Some(next_idx) = try_redact_unquoted_key(input, key_end, writer)
             {
                 idx = next_idx;
             }
@@ -526,8 +542,39 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
         let ch_len = input[idx..].chars().next().map_or(1, char::len_utf8);
         idx += ch_len;
     }
+}
 
-    writer.finish()
+/// يحجب جميع الأسرار في `input` عبر ماسح معجمي صفري النسخ (`Cow<'a, str>`).
+///
+/// يعيد `Cow::Borrowed(input)` دون أي تخصيص على الكومة إذا لم يُكتشف أي سر.
+pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
+    if input.is_empty() {
+        return Cow::Borrowed(input);
+    }
+
+    let mut writer = RedactionWriter {
+        input,
+        target: RedactionTarget::Heap(None),
+        last_copied: 0,
+    };
+    scan_and_redact(input, &mut writer);
+    writer.finish_cow()
+}
+
+/// يحجب جميع الأسرار في `input` ويكتب الناتج مباشرةً داخل مخزن مكدّس ثابت `out`
+/// بصفر تخصيصات كومة وبقصّ آمن على حدود `UTF-8` عند امتلاء المخزن.
+pub fn redact_secrets_into<'out>(input: &str, out: &'out mut [u8]) -> &'out str {
+    if input.is_empty() || out.is_empty() {
+        return "";
+    }
+
+    let mut writer = RedactionWriter {
+        input,
+        target: RedactionTarget::Stack(out, 0, false),
+        last_copied: 0,
+    };
+    scan_and_redact(input, &mut writer);
+    writer.finish_stack()
 }
 
 #[cfg(test)]
