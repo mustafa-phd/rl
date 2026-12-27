@@ -97,7 +97,7 @@ fn extract_l06_rust_block(md: &str, needle: &str) -> String {
     let mut cur = String::new();
     for line in md.lines() {
         if !in_rust {
-            if line.trim() == "```rust" {
+            if matches!(line.trim(), "```rust" | "```rust,lib") {
                 in_rust = true;
                 cur.clear();
             }

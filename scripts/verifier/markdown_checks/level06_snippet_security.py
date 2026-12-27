@@ -10,15 +10,10 @@ from verifier.core import CodeBlock, classify_block, extract_fenced_blocks, stri
 from verifier.parsers import is_rust_fence_info
 
 from .level06_appendix_guards import (
-    validate_upload_uses_sof_result,
-    verify_l06_01_auth_machine,
-    verify_l06_01b_passkey_status,
-    verify_l06_01c_cookie_octet,
-    verify_l06_01c_rotate_ok_part,
-    verify_l06_02_actor_no_raw_admin,
-    verify_l06_02_tsv_breakout,
-    verify_l06_06_classify_route_decode,
-    verify_l06_07_owasp_proofs,
+    validate_upload_uses_sof_result, verify_l06_01_auth_machine, verify_l06_01b_passkey_status,
+    verify_l06_01c_cookie_octet, verify_l06_01c_rotate_ok_part, verify_l06_02_actor_no_raw_admin,
+    verify_l06_02_tsv_breakout, verify_l06_04_upload_anti_regressions,
+    verify_l06_06_classify_route_decode, verify_l06_07_owasp_proofs,
 )
 from .level06_wave10a_guards import (
     is_l05_black_box_target,
@@ -57,7 +52,7 @@ _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
 _JPEG_ZERO_LEN_BYPASS_RE = re.compile(r"\bl\s*==\s*0\s*\|\|\s*l\s*>=\s*2\b")
 _SHIPPED_ORDER_PUB_FIELD_RE = re.compile(
-    r"\bpub\s+struct\s+ShippedOrder\s*(?:\([^)]*\bpub\b|\{[^}]*\bpub\b)"
+    r"\bpub\s+struct\s+(?:PaidOrder|ShippedOrder)\s*(?:\([^)]*\bpub\b|\{[^}]*\bpub\b)"
 )
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
@@ -395,6 +390,7 @@ def _verify_l06_04_jpeg_sof_markers(
                 )
         if "fn validate_upload(" in code:
             found_validate_upload = True
+            verify_l06_04_upload_anti_regressions(rel_posix, block.line_no, code, errors)
             if not validate_upload_uses_sof_result(code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -535,7 +531,7 @@ def _verify_l06_common_cross_lesson_guards(
         if _SHIPPED_ORDER_PUB_FIELD_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`ShippedOrder` must not expose `pub` tuple fields"
+                "`PaidOrder` / `ShippedOrder` must not expose `pub` tuple or struct fields"
             )
         if "fn verify_csrf(" in code and not _EMPTY_SESSION_CHECK_RE.search(code):
             errors.append(

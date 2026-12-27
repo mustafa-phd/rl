@@ -342,11 +342,11 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 **كود قصير:** أولًا نختم سمة `SessionVerifier: sealed::S` ونُخفي حقول `ActorContext(u64, Role)` و`Issuer(())` داخل وحدة `mod authz` بحيث يستمد `verify(&self, t)` الهوية والدور `Role::{Member, Admin}` من الرمز فقط (بلا `id: u64` من المستدعي وبلا `admin: bool` خام):
 
-```rust
-mod authz {
+```rust,lib
+pub mod authz {
   mod sealed { pub trait S {} }
-  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-  pub struct ActorContext(u64, Role);
+  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
+  pub struct ActorContext { _data: (u64, Role) }
   pub struct Issuer(());
   impl sealed::S for Issuer {}
   pub trait SessionVerifier: sealed::S {
@@ -355,7 +355,7 @@ mod authz {
   impl SessionVerifier for Issuer {
     fn verify(&self, t: &str) -> Option<ActorContext> {
       [("adm", 1, Role::Admin), ("mem", 9, Role::Member)].into_iter()
-        .find(|x| x.0 == t).map(|x| ActorContext(x.1, x.2)) }
+        .find(|x| x.0 == t).map(|x| ActorContext { _data: (x.1, x.2) }) }
   }
 }
 ```
@@ -366,8 +366,8 @@ mod authz {
 
 ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.1 == Role::Admin`:
 
-```rust
-mod authz {
+```rust,lib
+pub mod authz {
   #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
   #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
   pub struct ActorContext(u64, Role);

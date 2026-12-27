@@ -186,6 +186,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "(default: level-01 through level-12)."
         ),
     )
+    parser.add_argument(
+        "--only-level",
+        default=None,
+        help=(
+            "Comma-separated level prefixes or numbers (e.g. '6' or 'level-06') to scope "
+            "Markdown lint and full Rust snippet compilation (standard + external) to those "
+            "levels without weakening -D warnings or dead_code."
+        ),
+    )
     _add_formatting_limit_args(parser)
     parser.add_argument(
         "--check-post-table-duplication",

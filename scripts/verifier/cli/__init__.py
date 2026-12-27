@@ -29,6 +29,16 @@ from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.snapshot import RepoSnapshot, snapshot_read_text, use_snapshot
 
 
+def _matches_only_levels(
+    file_path: pathlib.Path, repo_root: pathlib.Path, only_levels: Set[str]
+) -> bool:
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) < 2:
+        return False
+    top = rel.parts[0].lower()
+    return any(top == lv or top.startswith(lv + "-") for lv in only_levels)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_cli_args(argv)
     repo_root = args.root.resolve()
@@ -38,6 +48,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         doc_files = list(snapshot.doc_files)
         lesson_files = list(snapshot.lesson_files)
         policy_extra_files = list(snapshot.policy_extra_files)
+        only_levels = parse_source_url_levels(args.only_level) if args.only_level else set()
+        if only_levels:
+            doc_files = [p for p in doc_files if _matches_only_levels(p, repo_root, only_levels)]
+            lesson_files = [
+                p for p in lesson_files if _matches_only_levels(p, repo_root, only_levels)
+            ]
+            policy_extra_files = []
 
         if not lesson_files and not doc_files:
             print(
@@ -93,10 +110,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 run_rust_compile_phase(
                     pending_rust_blocks, repo_root, tmp_dir, args, stats, errors
                 )
-                run_repo_wide_phase(
-                    policy_extra_files, lesson_files, repo_root, tmp_dir, args,
-                    stats, errors, exercise_symbol_cache, example_symbol_cache,
-                )
+                if not only_levels:
+                    run_repo_wide_phase(
+                        policy_extra_files, lesson_files, repo_root, tmp_dir, args,
+                        stats, errors, exercise_symbol_cache, example_symbol_cache,
+                    )
 
     return print_summary_and_exit(
         stats, len(lesson_files), repo_root, args, run_standard, run_miri, errors
