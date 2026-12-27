@@ -89,6 +89,67 @@ class ReadmeSymbolLocationTests(unittest.TestCase):
             verify_level_readme_symbol_locations(root, errs)
             self.assertEqual(errs, [])
 
+    def test_nested_parens_attributions_are_audited_and_unbalanced_handled_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = _seed_level11_split_crate(root)
+            readme.write_text(
+                "# المستوى 11\n"
+                "- في [`src/symbol_and_vtable.rs`](../exercises/ex-11-hardening/src/symbol_and_vtable.rs) "
+                "(`rotl32()`، `NonExistentFn()`، `FakeSymbol`) "
+                "وفي [`src/cgroup.rs`](../exercises/ex-11-hardening/src/cgroup.rs) "
+                "(`CgroupV2::try_admit()`).\n"
+                "- سطر غير متوازن [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`spectre_safe_get(\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_level_readme_symbol_locations(root, errs)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("`NonExistentFn`" in e for e in errs), errs)
+            self.assertTrue(any("`FakeSymbol`" in e for e in errs), errs)
+            self.assertFalse(any("`rotl32`" in e for e in errs), errs)
+            self.assertFalse(any("`CgroupV2::try_admit`" in e for e in errs), errs)
+
+    def test_associated_consts_and_types_in_impl_blocks_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = _seed_level11_split_crate(root)
+            (root / "exercises" / "ex-11-hardening" / "src" / "assoc.rs").write_text(
+                "pub struct Foo;\n"
+                "impl Foo {\n"
+                "    pub const BAR: usize = 42;\n"
+                "}\n"
+                "pub trait HasItem { type Item; }\n"
+                "impl HasItem for Foo {\n"
+                "    type Item = u32;\n"
+                "}\n"
+                "pub struct GenericFoo<T>(core::marker::PhantomData<T>);\n"
+                "impl<T> GenericFoo<T> {\n"
+                "    pub const LIMIT: usize = 8;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            readme.write_text(
+                "# المستوى 11\n"
+                "- في [`src/assoc.rs`](../exercises/ex-11-hardening/src/assoc.rs) "
+                "(`Foo::BAR`، `Foo::Item`، `GenericFoo::LIMIT`).\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_level_readme_symbol_locations(root, errs)
+            self.assertEqual(errs, [])
+
+            readme.write_text(
+                "# المستوى 11\n"
+                "- في [`src/assoc.rs`](../exercises/ex-11-hardening/src/assoc.rs) "
+                "(`Foo::BAR`، `Foo::MISSING`).\n",
+                encoding="utf-8",
+            )
+            errs_missing: list[str] = []
+            verify_level_readme_symbol_locations(root, errs_missing)
+            self.assertEqual(len(errs_missing), 1, errs_missing)
+            self.assertIn("`Foo::MISSING`", errs_missing[0])
+
     def test_real_repo_level_readmes_pass(self) -> None:
         errs: list[str] = []
         verify_level_readme_symbol_locations(REPO_ROOT, errs)

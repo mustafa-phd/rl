@@ -102,9 +102,20 @@ def _is_first_use_glossed(
     """Check whether a tracked acronym has an inline Arabic gloss in its sentence or adjacent clause."""
     raw = prose_lines[idx][1]
     window = raw
-    # If introduced in a heading or short intro line, also inspect the immediately following prose line.
-    if raw.lstrip().startswith("#") and idx + 1 < len(prose_lines):
-        window = f"{window} {prose_lines[idx + 1][1]}"
+    # If introduced in a heading, also inspect the first non-empty prose line immediately following it
+    # (skipping blank lines, but stopping on any line-number gap from a fenced block or on another heading).
+    if raw.lstrip().startswith("#"):
+        j = idx + 1
+        while j < len(prose_lines) and prose_lines[j][0] == prose_lines[j - 1][0] + 1:
+            candidate = prose_lines[j][1]
+            stripped = candidate.lstrip()
+            if not stripped:
+                j += 1
+                continue
+            if stripped.startswith("#"):
+                break
+            window = f"{window} {candidate}"
+            break
     normalized_window = normalize_arabic_diacritics(window)
     return any(normalize_arabic_diacritics(stem) in normalized_window for stem in gloss_stems)
 

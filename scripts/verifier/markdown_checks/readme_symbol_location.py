@@ -19,9 +19,39 @@ from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import snapshot_read_text, snapshot_resolved_root
 
 
-_FILE_SYMBOL_ATTR_RE = re.compile(
-    r"(?:\[[^\]]*\]\(([^)]+\.rs)\)|`([^`\s]+\.rs)`)\s*\(([^()]+)\)"
+_FILE_SYMBOL_ATTR_PREFIX_RE = re.compile(
+    r"(?:\[[^\]]*\]\(([^)]+\.rs)\)|`([^`\s]+\.rs)`)\s*\("
 )
+
+
+def _iter_file_symbol_attributions(line: str) -> List[Tuple[str, str]]:
+    """Return `(raw_path, paren_text)` pairs for `.rs` file attributions with balanced `(...)`."""
+    results: List[Tuple[str, str]] = []
+    pos = 0
+    n = len(line)
+    while pos < n:
+        m = _FILE_SYMBOL_ATTR_PREFIX_RE.search(line, pos)
+        if m is None:
+            break
+        raw_path = m.group(1) or m.group(2)
+        open_idx = m.end() - 1
+        depth = 0
+        close_idx = -1
+        for idx in range(open_idx, n):
+            ch = line[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    close_idx = idx
+                    break
+        if close_idx == -1:
+            pos = open_idx + 1
+            continue
+        results.append((raw_path, line[open_idx + 1 : close_idx]))
+        pos = close_idx + 1
+    return results
 
 _LEVEL_NUM_RE = re.compile(r"^level-(\d+)-")
 
@@ -73,12 +103,28 @@ def _get_file_defined_symbols(
     for tr in idx.traits:
         if not tr.in_cfg_test and not tr.in_fn_body:
             names.add(tr.name)
+    active_impls = [
+        imp
+        for imp in idx.impls
+        if not imp.in_cfg_test and not imp.in_fn_body and imp.self_ty
+    ]
     for ta in idx.type_aliases:
         if not ta.in_cfg_test and not ta.in_fn_body:
             names.add(ta.name)
+            for imp in active_impls:
+                if imp.start_line <= ta.start_line and ta.end_line <= imp.end_line:
+                    owner_base = imp.self_ty.split("<", 1)[0].strip()
+                    if owner_base:
+                        qualified.add(f"{owner_base}::{ta.name}")
     for co in idx.consts:
         if not co.in_cfg_test and not co.in_fn_body:
             names.add(co.name)
+            if co.kind == "const":
+                for imp in active_impls:
+                    if imp.start_line <= co.start_line and co.end_line <= imp.end_line:
+                        owner_base = imp.self_ty.split("<", 1)[0].strip()
+                        if owner_base:
+                            qualified.add(f"{owner_base}::{co.name}")
     for ma in idx.macros:
         if not ma.in_cfg_test and not ma.in_fn_body:
             names.add(f"{ma.name}!")
@@ -188,9 +234,7 @@ def verify_level_readme_symbol_locations(
         for line_no, raw_line in strip_fenced_blocks_for_links(text):
             if ".rs" not in raw_line or "(" not in raw_line:
                 continue
-            for m in _FILE_SYMBOL_ATTR_RE.finditer(raw_line):
-                raw_path = m.group(1) or m.group(2)
-                paren_text = m.group(3)
+            for raw_path, paren_text in _iter_file_symbol_attributions(raw_line):
                 rs_path = _resolve_attributed_rs_path(
                     raw_path, readme.parent, repo_root, resolved_root, owning_ex_dir
                 )

@@ -13,6 +13,19 @@ REPO_ROOT = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from verifier.exercise_checks.ex10_nostd_mmio import (  # noqa: E402
+    _EX10_XDP_TRUNC_ARP_RE,
+    _body_has_pattern_with_drop,
+    verify_ex10_nostd_mmio_parity,
+)
+from verifier.exercise_checks.exercise_structural_and import (  # noqa: E402
+    _extract_braced_fn_body,
+    _extract_ex10_reachable_test_fns,
+)
+from verifier.markdown_checks.level10_extra_guardrails import (  # noqa: E402
+    _extract_fn_body,
+    _has_unsafe_get_ptr,
+)
 from verifier.markdown_checks.level10_parity_guardrails import (  # noqa: E402
     verify_level10_parity_guardrails,
 )
@@ -465,6 +478,153 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
                 md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errors
             )
             self.assertEqual(errors, [], f"Unexpected errors in {md_file.name}: {errors}")
+
+    # 6. Hardened Level 10 Verifier Regressions (#[ignore], assert_ne!, nested unsafe get_ptr, comment/trait hijacks)
+    def test_ignored_tests_and_bodyless_declarations_are_excluded_from_ex10_coverage(self) -> None:
+        masked = (
+            "trait Runner { fn helper(&self, buf: [u8; 4]); }\n"
+            "#[test]\n"
+            "#[ignore]\n"
+            "fn ignored_plain() { let _ = ARP_MIN_HLEN - 1; assert_eq!(res, XdpAction::Drop); }\n"
+            "#[ignore =         ]\n"
+            "#[test]\n"
+            "fn ignored_with_reason() { let _ = TCP_MIN_HLEN - 1; assert_eq!(res, XdpAction::Drop); }\n"
+            "#[test] #[ignore] fn ignored_same_line() { let _ = UDP_MIN_HLEN - 1; assert_eq!(res, XdpAction::Drop); }\n"
+            "#[test]\n"
+            "fn active_test(buf: [u8; 16]) {\n"
+            "    helper_called();\n"
+            "}\n"
+            "fn helper_called() { assert_eq!(res, XdpAction::Drop); }\n"
+            "fn unused_helper() { assert_eq!(res, XdpAction::Drop); }\n"
+        )
+        direct_count, reachable = _extract_ex10_reachable_test_fns(masked)
+        self.assertEqual(direct_count, 1)
+        reachable_names = [name for name, _ in reachable]
+        self.assertEqual(reachable_names, ["active_test", "helper_called"])
+
+        # Bodyless declaration with ';' before '{' must return None, while array type '[u8; 16]' in signature must succeed.
+        decl_idx = masked.index("fn helper(")
+        self.assertIsNone(_extract_braced_fn_body(masked, decl_idx))
+        active_idx = masked.index("fn active_test(")
+        active_body = _extract_braced_fn_body(masked, active_idx)
+        self.assertIsNotNone(active_body)
+        self.assertIn("helper_called()", active_body or "")
+
+    def test_verify_ex10_nostd_mmio_parity_rejects_ignored_xdp_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10 = root / "exercises" / "ex-10-nostd-mmio"
+            src = ex10 / "src"
+            cases = ex10 / "tests" / "xdp_cases"
+            src.mkdir(parents=True)
+            cases.mkdir(parents=True)
+            (src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n",
+                encoding="utf-8",
+            )
+            (cases / "ipv4_and_vlan.rs").write_text(
+                "#[test]\n"
+                "#[ignore]\n"
+                "fn t_all_ignored() {\n"
+                "    assert_eq!(xdp_filter_packet(&arp[..14 + ARP_MIN_HLEN - 1]), XdpAction::Drop);\n"
+                "    let p = 443; let f = 0x2000u16; assert_eq!(res, XdpAction::Drop);\n"
+                "    let h = IPPROTO_FRAGMENT; let p2 = 443; assert_eq!(res, XdpAction::Drop);\n"
+                "    let rh = [0u8, 0, 2, 1]; let next = IPPROTO_ROUTING; assert_eq!(res, XdpAction::Drop);\n"
+                "    let rh2 = [0u8, 0, 2, 0]; let next2 = IPPROTO_ROUTING; assert_eq!(res, XdpAction::Pass);\n"
+                "    let _ = [(IPPROTO_DSTOPTS, 0), (IPPROTO_HOPOPTS, 0)];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_ex10_nostd_mmio_parity(root, errs)
+            self.assertTrue(
+                any("missing `#[test]` functions in `tests/xdp_cases/`" in e for e in errs),
+                errs,
+            )
+
+            # Even with one unrelated active #[test], RFC checks must NOT match code inside #[ignore] tests.
+            (cases / "ipv6_extensions.rs").write_text(
+                "#[test]\n"
+                "fn unrelated_active_test() { assert_eq!(1, 1); }\n",
+                encoding="utf-8",
+            )
+            errs2: list[str] = []
+            verify_ex10_nostd_mmio_parity(root, errs2)
+            self.assertTrue(any("RFC 791" in e for e in errs2), errs2)
+            self.assertTrue(any("RFC 8200 §4.5" in e for e in errs2), errs2)
+            self.assertTrue(any("RFC 8200 §4.4 active" in e for e in errs2), errs2)
+            self.assertTrue(any("RFC 8200 §4.4 inactive" in e for e in errs2), errs2)
+            self.assertTrue(any("IPPROTO_HOPOPTS" in e for e in errs2), errs2)
+
+    def test_body_has_pattern_with_drop_rejects_negated_assertions(self) -> None:
+        self.assertFalse(
+            _body_has_pattern_with_drop(
+                "{ assert_ne!(xdp_filter_packet(&arp[..14 + ARP_MIN_HLEN - 1]), XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertFalse(
+            _body_has_pattern_with_drop(
+                "{ let n = ARP_MIN_HLEN - 1; assert_ne!(res, XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertFalse(
+            _body_has_pattern_with_drop(
+                "{ let n = ARP_MIN_HLEN - 1; assert!(res != XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertTrue(
+            _body_has_pattern_with_drop(
+                "{ assert_eq!(xdp_filter_packet(&arp[..14 + ARP_MIN_HLEN - 1]), XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertTrue(
+            _body_has_pattern_with_drop(
+                "{ let n = ARP_MIN_HLEN - 1; assert!(res == XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+
+    def test_nested_unsafe_get_ptr_and_fn_body_comment_trait_hijacks(self) -> None:
+        nested_unsafe_md = (
+            "# 10.4\n\n"
+            "## 5. XDP\n\n"
+            "```rust\n"
+            "fn demo(map: &HashMap<u32, u32>, key: u32) {\n"
+            "    unsafe {\n"
+            "        if true { let _ = 1; }\n"
+            "        let _ = map.get_ptr(&key);\n"
+            "    }\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("04-ebpf-kernel-observability-aya.md", nested_unsafe_md)
+        self.assertTrue(any("level10-xdp-safety lint" in e and "get_ptr" in e for e in errs), errs)
+        self.assertTrue(
+            _has_unsafe_get_ptr("unsafe { if true { let _ = 1; } let _ = map.get_ptr(&key); }")
+        )
+        self.assertFalse(
+            _has_unsafe_get_ptr("unsafe { let _ = 1; } let _ = map.get_ptr(&key);")
+        )
+
+        hijack_code = (
+            "// fn parse_ipv4_tcp_udp(pkt: &[u8]) { return fake_comment_body; }\n"
+            "const S: &str = \"fn parse_ipv4_tcp_udp() { return fake_str_body; }\";\n"
+            "trait Parser { fn parse_ipv4_tcp_udp(&self, buf: [u8; 4]) -> Option<u16>; }\n"
+            "fn parse_ipv4_tcp_udp(buf: &[u8; 20]) -> Option<u16> {\n"
+            "    Some(real_body_marker(buf))\n"
+            "}\n"
+        )
+        body = _extract_fn_body(hijack_code, "parse_ipv4_tcp_udp")
+        self.assertIsNotNone(body)
+        self.assertIn("real_body_marker", body or "")
+        self.assertNotIn("fake_comment_body", body or "")
+        self.assertNotIn("fake_str_body", body or "")
 
 
 if __name__ == "__main__":
