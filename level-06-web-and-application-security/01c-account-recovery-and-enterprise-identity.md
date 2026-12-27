@@ -151,7 +151,7 @@ assert_eq!(ticket_auth::issue_invite(7).account_id(), 7);
 **ما يحدث خطوة خطوة:**
 1. يربط `ActionTicket<K: TicketKind>` معرّف الحساب `u64` بنوع الغرض عبر علامة صفرية الحجم `PhantomData<fn() -> K>` مع إبقاء الحقول خاصة.
 2. تمنع السمة المختومة `TicketKind: sealed::Sealed` أي وحدة خارجية من اختراع نوع غرض مزوّر.
-3. لا تُصدر التذكرة إلا عبر دالة موثَّقة مثل `issue_invite(7)`، وتُقرأ الهوية بأمان عبر `invite.account_id()`.
+3. لا تُصدر التذكرة إلا عبر دالة موثَّقة مثل `issue_invite(7)`، وتُقرأ الهوية بأمان عبر `ticket_auth::issue_invite(7).account_id()`.
 
 ### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
