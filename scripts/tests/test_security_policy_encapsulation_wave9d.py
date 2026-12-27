@@ -132,6 +132,98 @@ class TestSecurityPolicyEncapsulationWave9D(unittest.TestCase):
             )
         self.assertEqual(errors, [])
 
+    def test_rejects_public_fields_on_tuple_policy_limits_handle_structs(self) -> None:
+        bad = (
+            "pub struct TupleRatePolicy(pub usize);\n"
+            "pub struct TupleDecodeLimits(pub(crate) u64);\n"
+            "pub struct TupleSessionHandle(u32, pub u64);\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_policy_struct_encapsulation_guardrails(
+            bad, "examples/level-06-web-security/src/policy.rs", errors
+        )
+        for name in ("TupleRatePolicy", "TupleDecodeLimits", "TupleSessionHandle"):
+            self.assertTrue(
+                any(name in err and "policy-struct-encapsulation lint" in err for err in errors),
+                f"expected tuple policy encapsulation error for {name}, got: {errors}",
+            )
+
+        good = (
+            "pub struct TupleRatePolicy(usize);\n"
+            "pub struct TupleDecodeLimits(u64);\n"
+            "pub struct TupleSessionHandle(u32, u64);\n"
+        )
+        good_errors: list[str] = []
+        verify_course.verify_policy_struct_encapsulation_guardrails(
+            good, "examples/level-06-web-security/src/policy.rs", good_errors
+        )
+        self.assertEqual(good_errors, [])
+
+    def test_preauth_error_zero_alloc_inspects_error_structs_with_exact_identifiers(self) -> None:
+        bad_braced = "pub struct HeaderParseError {\n    pub msg: String,\n}\n"
+        errs_braced: list[str] = []
+        verify_course.verify_preauth_error_zero_alloc_guardrails(
+            bad_braced, "examples/level-06-web-security/src/parser.rs", errs_braced
+        )
+        self.assertTrue(
+            any("HeaderParseError" in e and "`String`" in e for e in errs_braced),
+            errs_braced,
+        )
+
+        bad_tuple = "pub struct FrameViolation(Vec<u8>);\n"
+        errs_tuple: list[str] = []
+        verify_course.verify_preauth_error_zero_alloc_guardrails(
+            bad_tuple, "examples/level-06-web-security/src/parser.rs", errs_tuple
+        )
+        self.assertTrue(
+            any("FrameViolation" in e and "`Vec<u8>`" in e for e in errs_tuple),
+            errs_tuple,
+        )
+
+        # Exact-identifier matching must not false-positive on `BoxError` (e.g. level-05 grpc.rs).
+        ok_box_error = "pub struct GrpcStatusError {\n    source: Option<BoxError>,\n}\n"
+        errs_ok: list[str] = []
+        verify_course.verify_preauth_error_zero_alloc_guardrails(
+            ok_box_error, "examples/level-05-web-db/src/grpc.rs", errs_ok
+        )
+        self.assertEqual(errs_ok, [])
+
+    def test_rust_file_drift_guardrails_enforce_h2_downgrade_on_non_test_src(self) -> None:
+        bad_h2 = (
+            "pub fn validate_h2_downgrade(hdrs: &[(&str, &str)]) -> Result<(), &'static str> {\n"
+            "    for &(k, v) in hdrs {\n"
+            "        if k == \":method\" && v.is_empty() { return Err(\"m\"); }\n"
+            "        if k == \":authority\" && v.is_empty() { return Err(\"a\"); }\n"
+            "    }\n"
+            "    Ok(())\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_rs = root / "examples" / "level-06-web-security" / "src" / "h2_bad.rs"
+            src_rs.parent.mkdir(parents=True)
+            src_rs.write_text(bad_h2, encoding="utf-8")
+
+            errs_src: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(src_rs, bad_h2, root, errs_src)
+            self.assertTrue(any("HTTP/2 downgrade validator" in e for e in errs_src), errs_src)
+
+            # Test files under tests/ must be skipped so fixtures do not false-positive.
+            test_rs = root / "examples" / "level-06-web-security" / "tests" / "h2_fixture.rs"
+            test_rs.parent.mkdir(parents=True)
+            test_rs.write_text(bad_h2, encoding="utf-8")
+            errs_test: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(test_rs, bad_h2, root, errs_test)
+            self.assertEqual(errs_test, [])
+
+            # Rule-scoped allow(h2_downgrade) must exempt the annotated item.
+            allowed_h2 = "// security-drift-lint: allow(h2_downgrade)\n" + bad_h2
+            errs_allowed: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                src_rs, allowed_h2, root, errs_allowed
+            )
+            self.assertEqual(errs_allowed, [])
+
 
 if __name__ == "__main__":
     unittest.main()

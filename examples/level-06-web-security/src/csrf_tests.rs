@@ -37,6 +37,31 @@ fn csrf_issuers_return_redacted_zeroize_on_drop_secret_string() {
 }
 
 #[test]
+fn csrf_rejects_empty_whitespace_and_control_session_ids() {
+    let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+    let valid_token = mgr.issue_token("sess-valid").unwrap();
+
+    for bad_sid in ["", "   ", "\t\n", "sess\r\n", "sess\0id", "sess\x7fid"] {
+        assert_eq!(
+            mgr.issue_token(bad_sid).err(),
+            Some(CsrfError::InvalidSessionId),
+            "issue_token must reject {bad_sid:?}"
+        );
+        let nonce = CsrfOutboundNonce::from_bytes([0x11; 16]);
+        assert_eq!(
+            mgr.issue_token_with_nonce(bad_sid, nonce).err(),
+            Some(CsrfError::InvalidSessionId),
+            "issue_token_with_nonce must reject {bad_sid:?}"
+        );
+        assert_eq!(
+            mgr.verify_double_submit(bad_sid, valid_token.as_str(), valid_token.as_str()),
+            Err(CsrfError::InvalidSessionId),
+            "verify_double_submit must reject {bad_sid:?}"
+        );
+    }
+}
+
+#[test]
 fn fetch_metadata_blocks_cross_site_mutations() {
     assert!(verify_fetch_metadata("POST", Some("same-origin"), Some("cors")).is_ok());
     assert!(verify_fetch_metadata("GET", Some("cross-site"), Some("navigate")).is_ok());

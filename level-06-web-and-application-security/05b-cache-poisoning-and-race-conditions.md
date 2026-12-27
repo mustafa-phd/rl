@@ -500,16 +500,16 @@ assert_eq!(check_cache_deception("/accountant/logo.css", |s| Ok((s.into(), false
 يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ويحتفظ فقط بالمفاتيح المسموحة داخل `BTreeMap` مرتّب:
 
 ```rust
-use std::collections::BTreeMap;
 fn canonicalize_query_full(
-    p: &str, q: Option<&str>, ok: &[&str], decode_strict: fn(&str) -> Result<String, &'static str>,
+    p: &str, q: Option<&str>, allow: &[&str],
+    decode_strict: fn(&str) -> Result<String, &'static str>,
 ) -> Result<String, &'static str> {
-    let mut kept = BTreeMap::new();
+    let mut kept = std::collections::BTreeMap::new();
     for kv in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
         if kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b)) { return Err("!"); }
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        if ok.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() { return Err("hpp"); }
+        if allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() { return Err("hpp"); }
     }
     let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
     Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })

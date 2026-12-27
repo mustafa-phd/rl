@@ -472,7 +472,7 @@ fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
+        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
     } Err("missing SOF") }
 assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
@@ -572,7 +572,7 @@ fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
+        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
     } Err("no SOF") }
 assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
@@ -599,7 +599,7 @@ fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
         if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
         let end = (i + 2).checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof && len >= 7 { return Ok((u(i + 7), u(i + 5))); }
+        if sof { return if len < 7 { Err("bad SOF") } else { Ok((u(i + 7), u(i + 5))) }; }
         i = end;
     }
     Err("missing SOF")

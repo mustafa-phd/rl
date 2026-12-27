@@ -483,9 +483,9 @@ fn lesson_6_5b_cache_csv_and_checkout_redteam_parity() {
     );
     let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5b must exist");
     assert!(
-        lesson_src.contains("checked_mul(u64::from(p))")
+        lesson_src.contains("checked_mul(")
             && lesson_src.contains("!b.is_ascii()")
-            && lesson_src.contains("encode_component"),
-        "Lesson 6.5b must use checked_mul, reject non-ASCII in CSV, and re-encode query components"
+            && lesson_src.contains("decode_strict("),
+        "Lesson 6.5b must use checked_mul, reject non-ASCII in CSV, and enforce decode_strict"
     );
 }

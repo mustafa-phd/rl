@@ -199,6 +199,10 @@ fn verify_otp_ct_checks_equality_in_constant_time() {
 }
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تستدعي `verify_otp_ct` التحقق من تساوي الطول `expected.len() == provided.len()` أولًا ثم تقارن البايتات عبر `expected.ct_eq(provided)` من حزمة `subtle` بزمن ثابت مقاوم لتحسينات المترجم.
+2. يحوّل `bool::from(...)` نتيجة `subtle::Choice` إلى قيمة منطقية في النهاية فقط، وتؤكد دالة الاختبار قبول الرمز المطابق `b"482910"` ورفض الرمز المختلف بآخر رقم `b"482911"`.
+
 الآن وقد أحكمنا المقارنة نفسها، كيف نحمي معرّفات الجلسة والأسرار من التسرّب العرضي إلى السجلات (`Logs`)؟
 
 ---
@@ -333,18 +337,18 @@ mod sess {
     impl Tier for Primary {}
     pub struct Session<T: Tier> { _token: String, _tier: PhantomData<fn() -> T> }
     fn rotate<T: Tier>(old: &str, n: String) -> Option<Session<T>> {
-        (!n.trim().is_empty() && n != old)
-            .then(|| Session { _token: n, _tier: PhantomData })
-    }
-    pub fn issue_primary(n: String) -> Option<Session<Primary>> { rotate("", n) }
+        (!n.trim().is_empty() && n != old).then(|| Session { _token: n, _tier: PhantomData }) }
+    pub fn issue_primary(pw: &[u8], n: String) -> Option<Session<Primary>> {
+        let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+        (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate("", n)).flatten() }
 }
-assert!(sess::issue_primary("sess-1".into()).is_some());
+assert!(sess::issue_primary(b"s3cr3t", "sess-1".into()).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تحفظ `Session<T: Tier>` حالة الثقة في علامة صفرية الحجم `PhantomData<fn() -> T>` وتُبقي `_token` خاصًا دون أي دالة `token(&self)` تكشفه.
 2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!n.trim().is_empty() && n != old`).
-3. لا تتيح الوحدة للخارج سوى `issue_primary` لإصدار `Session<Primary>`، ما يمنع تزوير `Session<StepUp>` مباشرةً.
+3. تشترط `issue_primary(pw, n)` التحقق من كلمة المرور بمقارنة ثابتة الزمن (`black_box`) قبل استدعاء `rotate` وإصدار `Session<Primary>`، فترفض أي استدعاء غير مصادَق عليه.
 
 الآن نضيف خطوة التحقق من رمز `OTP` بمقارنة ثابتة الزمن مع اشتراط تدوير المعرّف (`next != old`) عبر `verify_and_rotate` — وتجد النسخة الموحدة الكاملة التي تربط `PrimaryVerifier` و`StepUpVerifier` بالانتقال من `Session<Primary>` إلى `Session<StepUp>` في الملحق:
 

@@ -284,30 +284,30 @@ assert_ne!(frame_webhook_payload(1_760_000_000, "ab", b"c"),
 
 **تشبيه حسي واضح:** الماسح الواعي بالرموز يشبه قارئ نص يفهم علامات التنصيص والتعليقات؛ فإذا كتب مستخدم داخل سلسلة نصية `"hello { __schema }"` لا يُنذر بالخطر، لكنه يرفض `__schema` الحقيقي أو القوس غير المغلق فورًا. **حدّ التشبيه:** في الإنتاج نُعطّل الاستكشاف عبر **`IntrospectionPolicy`** ونحجب تلميحات الحقول عبر **`FieldSuggestionPolicy`**، وتُغلق قنابل المقاطع الماسية بتحليل الطوبولوجيا الخطي (في الملحق).
 
-**كود قصير:** فحص سقف الحجم وعمق الأقواس قبل التحليل مع تجاهل الأقواس داخل السلاسل النصية:
+**كود قصير:** فحص سقف الحجم وعمق الأقواس قبل التحليل مع تتبّع التعليقات `#` والسلاسل النصية العادية والكتلية (`"""..."""`):
 
 ```rust
-fn preflight_depth(q: &str, max_bytes: usize, max_depth: usize) -> Result<usize, &'static str> {
-    if q.len() > max_bytes { return Err("too large"); }
-    let (mut d, mut peak, mut s, mut esc, mut cmt) = (0usize, 0usize, false, false, false);
-    for b in q.bytes() {
-        if cmt { cmt = !matches!(b, b'\n' | b'\r'); }
-        else if s { (s, esc) = (esc || b != b'"', !esc && b == b'\\'); }
-        else if b == b'#' { cmt = true; }
-        else if b == b'"' { s = true; }
-        else if b == b'{' { if d == max_depth { return Err("depth"); } d += 1; }
-        else if b == b'}' { d = d.checked_sub(1).ok_or("unbalanced")?; }
-        peak = peak.max(d);
-    }
-    if s || d != 0 { Err("malformed") } else { Ok(peak) } }
-assert_eq!(preflight_depth(r#"query { u(n: "{a}") { id } }"#, 256, 3), Ok(2));
-assert!(preflight_depth("#x\r{a{b}}\n", 256, 1).is_err());
+fn preflight_depth(q: &str, max_b: usize, max_d: usize) -> Result<usize, &'static str> {
+    if q.len() > max_b { return Err("too large"); }
+    let (b, mut i, mut d, mut peak) = (q.as_bytes(), 0, 0usize, 0usize);
+    while i < b.len() {
+        if b[i] == b'#' { while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; } }
+        else if b[i..].starts_with(b"\"\"\"") { i += 3;
+            while !b[i..].starts_with(b"\"\"\"") { b.get(i).ok_or("unterminated")?;
+                i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 }; } i += 3;
+        } else if b[i] == b'"' { i += 1;
+            while b.get(i) != Some(&b'"') {
+                i += if *b.get(i).ok_or("unterminated")? == b'\\' { 2 } else { 1 }; } i += 1;
+        } else { if b[i] == b'{' { d = (d < max_d).then_some(d + 1).ok_or("depth")?; }
+            else if b[i] == b'}' { d = d.checked_sub(1).ok_or("unbalanced")?; }
+            (peak, i) = (peak.max(d), i + 1); } } if d != 0 { Err("bad") } else { Ok(peak) } }
+assert_eq!(preflight_depth(r#"query { a(s: """ " """) { b } }"#, 256, 2), Ok(2));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `preflight_depth` النص المتجاوز لـ `max_bytes` ثم تمسح البايتات مع تتبّع التعليقات `#` المنتهية بـ `\n` أو `\r` (وفق `GraphQL §2.1.3–2.1.4`).
-2. تتخطى الأقواس داخل السلاسل النصية مع معالجة الهروب `\"` و`\\`، وتزيد العمق `d` عند `{` مع رفض تجاوز `max_depth` أو عدم التوازن عند `}`.
-3. ترفض أي سلسلة غير مغلقة أو عمق نهائي غير صفري، وتثبت التأكيدات حساب العمق `2` فقط ورفض التعليق المنتهي بـ `\r` منفردة.
+1. ترفض `preflight_depth` النص المتجاوز لـ `max_b` ثم تمسح البايتات مع تتبّع التعليقات `#` المنتهية بـ `\n` أو `\r` (وفق `GraphQL §2.1.3–2.1.4`).
+2. تتخطى السلاسل الكتلية (`"""..."""` وفق `GraphQL §2.9.4`) بما فيها تسلسل الهروب `\"""` والسلاسل العادية (`"..."` مع `\"` و`\\`)، وترفض فورًا أي سلسلة غير مغلقة بـ `Err("unterminated")`.
+3. تزيد العمق `d` عند `{` مع رفض تجاوز `max_d` أو عدم التوازن عند `}` أو في النهاية (`d != 0`)، فلا ينفذ أي استعلام عميق خلف علامة اقتباس مفردة داخل سلسلة كتلية.
 
 ```graphql
 # 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة، نص يحوي قوسًا لا يُحسب عمقًا):

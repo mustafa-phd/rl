@@ -175,32 +175,32 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 **تشبيه حسي واضح:** `TenantScoped<T>` مثل خزنة أمانات في فندق لا تُفتح إلا ببطاقة الغرفة المطابقة لرقم الطابق (`tenant_id`)؛ حتى مدير الطابق لا يفتح خزائن طابق آخر. **حدّ التشبيه:** في قاعدة البيانات نُردف هذا العزل بسياسة **أمن مستوى الصفوف في PostgreSQL (`RLS` — Row-Level Security)**.
 
-**كود قصير:** لاحظ معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>`: يضمن أن المرجع المعاد لا يعيش أطول من `db` بصفر نسخ. هنا نستخدم `TenantScoped<Invoice>` و`Actor` مختومًا بتعداد `Role` (وتجد وحدة `mod vault` كاملةً مع `fetch_invoice` في الملحق):
+**كود قصير:** نُغلق حقول `Actor` و`AuthIssuer` و`TenantScoped<T>` داخل وحدة `mod vault` بحيث لا تُبنى الهوية إلا عبر `AuthIssuer::verify`، ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.tid`:
 
 ```rust
 mod vault {
-    pub enum Role { Member, Admin }
+    #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
     pub struct Actor { tid: u64, role: Role }
-    pub struct AuthIssuer;
-    impl AuthIssuer { pub fn verify(&self, t: &str) -> Option<Actor> {
-        let role = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
-        Some(Actor { tid: 1, role }) } }
+    impl Actor { pub fn is_admin(&self) -> bool { self.role == Role::Admin } }
+    pub struct AuthIssuer(());
+    impl AuthIssuer {
+        pub fn from_store() -> Self { Self(()) }
+        pub fn verify(&self, t: &str) -> Option<Actor> {
+            let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
+            Some(Actor { tid: 1, role: r }) } }
     pub struct TenantScoped<T>(u64, T);
-    impl<T> TenantScoped<T> {
-        pub fn new(t: u64, v: T) -> Self { Self(t, v) }
-        pub fn get(&self, a: &Actor) -> Option<&T> {
-            (self.0 == a.tid && matches!(a.role, Role::Admin)).then_some(&self.1) } }
-}
-let (i, s) = (vault::AuthIssuer, vault::TenantScoped::new(1, 9));
-assert!(s.get(&i.verify("a").unwrap()) == Some(&9) && i.verify("x").is_none());
+    impl<T> TenantScoped<T> { pub fn new(t: u64, v: T) -> Self { Self(t, v) }
+        pub fn get(&self, a: &Actor) -> Option<&T> { (self.0 == a.tid).then_some(&self.1) } } }
+let (i, s) = (vault::AuthIssuer::from_store(), vault::TenantScoped::new(1, 9));
+assert!(s.get(&i.verify("m").unwrap()) == Some(&9) && i.verify("a").unwrap().is_admin());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod vault` حقول `Actor` و`TenantScoped<T>` بحيث لا تُبنى الهوية إلا عبر `AuthIssuer::verify`.
-2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.tid` مع دور `Role::Admin` قبل إرجاع `Some(&self.1)`.
-3. تؤكد التأكيدات أن الرمز `"a"` يصل للقيمة `9` بينما يُرفض الرمز المجهول `"x"` بـ `None`.
+1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقول `Actor` و`TenantScoped<T>` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو `Actor` مباشرةً.
+2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.tid` فيصل `Role::Member` إلى سجلات مستأجره نفسه بينما يُمنع الوصول عبر المستأجرين.
+3. تؤكد التأكيدات وصول العضو `"m"` إلى سجل مستأجره (`Some(&9)`) وتحقّق `is_admin()` للمدير `"a"`، مع رفض الرموز المجهولة بـ `None`.
 
-الآن نمرّر شريحة **`&'a [TenantScoped<Invoice>]`** إلى **`fetch_invoice`** بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
+الآن نطبّق معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>` لضمان عدم عيش المرجع المعاد أطول من `db` بصفر نسخ، بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -450,24 +450,24 @@ println!("PageLimit verified");
 ```rust
 mod vault {
     mod sealed { pub trait Sealed {} }
-    pub trait Verifier: sealed::Sealed { fn verify(&self, t: &str) -> Option<Actor>; }
+    pub trait SessionVerifier: sealed::Sealed { fn verify(&self, t: &str) -> Option<Actor>; }
     #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
     pub struct Actor { role: Role }
-    pub struct Issuer;
-    impl sealed::Sealed for Issuer {}
-    impl Verifier for Issuer { fn verify(&self, t: &str) -> Option<Actor> {
+    pub struct StaticIssuer(());
+    impl sealed::Sealed for StaticIssuer {}
+    impl StaticIssuer { pub fn from_env() -> Self { Self(()) } }
+    impl SessionVerifier for StaticIssuer { fn verify(&self, t: &str) -> Option<Actor> {
         let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
-        Some(Actor { role: r })
-    } }
+        Some(Actor { role: r }) } }
     impl Actor { pub fn is_admin(&self) -> bool { self.role == Role::Admin } }
 }
-use vault::{Issuer, Verifier};
-assert!(Issuer.verify("adm").unwrap().is_admin() && !Issuer.verify("mem").unwrap().is_admin());
+let iss = vault::StaticIssuer::from_env();
+assert!(vault::SessionVerifier::verify(&iss, "adm").unwrap().is_admin());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` فلا يمكن لأي وحدة خارجية تنفيذها أو تزوير `Actor`.
-2. تُصدر `Issuer.verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
+1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` ويُخفي حقل `StaticIssuer(())` الخاص فلا يمكن لأي وحدة خارجية تزويره أو بناء `Actor`.
+2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
 
 ثانيًا، يعزل `TenantScoped<Invoice>` السجلات حسب المستأجر أولًا ثم تفحص `fetch_invoice` الملكية أو دور المدير داخل المستأجر نفسه فقط:
 

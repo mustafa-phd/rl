@@ -17,7 +17,8 @@ from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 from .typestate_compliance import _verify_security_drift_code
 from .constant_time_helper import (
     _strip_rust_file_exemptions, verify_blocking_in_async_guardrails,
-    verify_constant_time_helper_guardrails, verify_ssrf_numeric_ip_pinning_guardrails,
+    verify_constant_time_helper_guardrails, verify_h2_downgrade_guardrails,
+    verify_ssrf_numeric_ip_pinning_guardrails,
 )
 from .auth_extractor_encapsulation import (
     _POST_AUTH_STORAGE_ERROR_ENUMS, _PREAUTH_ERROR_ENUM_SUFFIXES, _PREAUTH_GENERIC_HEAP_TYPES,
@@ -125,21 +126,44 @@ def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str
     return None
 
 
+_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_TUPLE_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?!struct\b)")
+
+
+def _find_heap_payload_type_in_type_str(type_str: str) -> Optional[str]:
+    """Return heap payload type label if `type_str` contains an exact-identifier match in `_PREAUTH_HEAP_PAYLOAD_TYPES`."""
+    for m in _IDENT_RE.finditer(type_str):
+        ident = m.group(1)
+        if ident == "Box":
+            if _match_generic_arg(type_str, m.end(), "str"):
+                return "Box<str>"
+            return "Box<...>"
+        if ident == "Vec":
+            if _match_generic_arg(type_str, m.end(), "u8"):
+                return "Vec<u8>"
+            return "Vec<...>"
+        if ident in _PREAUTH_GENERIC_HEAP_TYPES:
+            return f"{ident}<...>"
+        if ident in _PREAUTH_HEAP_PAYLOAD_TYPES:
+            return ident
+    return None
+
+
 def verify_preauth_error_zero_alloc_guardrails(
     filtered_raw: str,
     rel_posix: str,
     errors: List[str],
 ) -> None:
     """Reject heap-allocated payloads (`String`, `Box<str>`, `Cow`, `Vec<u8>`) in pre-auth/untrusted-input
-    `*Error`, `*Rejection`, and `*Violation` enums.
+    `*Error`, `*Rejection`, and `*Violation` enums and structs.
 
     Uses `ex-guard-audit` (`symbol_index_via_audit` + `lex_rust2024_via_audit`) so
-    `#[cfg(test)]` enums, comments, string literals, and `#[error(...)]` attributes
+    `#[cfg(test)]` items, comments, string literals, and `#[error(...)]` attributes
     never produce false positives.
     """
     if not rel_posix.startswith(_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES):
         return
-    if "enum" not in filtered_raw or not any(
+    if ("enum" not in filtered_raw and "struct" not in filtered_raw) or not any(
         tok in filtered_raw for tok in _PREAUTH_HEAP_PAYLOAD_TYPES
     ):
         return
@@ -153,29 +177,49 @@ def verify_preauth_error_zero_alloc_guardrails(
         and en.name.endswith(_PREAUTH_ERROR_ENUM_SUFFIXES)
         and (rel_posix, en.name) not in _POST_AUTH_STORAGE_ERROR_ENUMS
     ]
-    if not candidate_enums:
+    candidate_structs = [
+        st
+        for st in sym_idx.structs
+        if not st.in_cfg_test
+        and not st.in_fn_body
+        and st.name.endswith(_PREAUTH_ERROR_ENUM_SUFFIXES)
+        and (rel_posix, st.name) not in _POST_AUTH_STORAGE_ERROR_ENUMS
+    ]
+    if not candidate_enums and not candidate_structs:
         return
 
-    lex = lex_rust2024_via_audit(filtered_raw)
-    code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
-    line_ranges = lex.line_ranges
-    num_lines = len(line_ranges)
+    if candidate_enums:
+        lex = lex_rust2024_via_audit(filtered_raw)
+        code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+        line_ranges = lex.line_ranges
+        num_lines = len(line_ranges)
 
-    for en in candidate_enums:
-        if en.start_line < 1 or en.end_line > num_lines or en.start_line > en.end_line:
-            continue
-        enum_start_off = line_ranges[en.start_line - 1][0]
-        enum_end_off = line_ranges[en.end_line - 1][1]
-        enum_slice = code_no_attrs[enum_start_off:enum_end_off]
-        hit = _find_heap_payload_offset_in_enum(enum_slice)
-        if hit is not None:
-            rel_hit, payload_ty = hit
-            line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
-            errors.append(
-                f"{rel_posix}:{line_no}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
-                f"error enum `{en.name}` must not carry heap-allocated `{payload_ty}` payloads in "
-                "variants; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
-            )
+        for en in candidate_enums:
+            if en.start_line < 1 or en.end_line > num_lines or en.start_line > en.end_line:
+                continue
+            enum_start_off = line_ranges[en.start_line - 1][0]
+            enum_end_off = line_ranges[en.end_line - 1][1]
+            enum_slice = code_no_attrs[enum_start_off:enum_end_off]
+            hit = _find_heap_payload_offset_in_enum(enum_slice)
+            if hit is not None:
+                rel_hit, payload_ty = hit
+                line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
+                errors.append(
+                    f"{rel_posix}:{line_no}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
+                    f"error enum `{en.name}` must not carry heap-allocated `{payload_ty}` payloads in "
+                    "variants; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
+                )
+
+    for st in candidate_structs:
+        for field in st.fields:
+            payload_ty = _find_heap_payload_type_in_type_str(field.ty)
+            if payload_ty is not None:
+                errors.append(
+                    f"{rel_posix}:{st.start_line}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
+                    f"error struct `{st.name}` must not carry heap-allocated `{payload_ty}` payloads in "
+                    "fields; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
+                )
+                break
 
 
 def verify_policy_struct_encapsulation_guardrails(
@@ -235,12 +279,24 @@ def verify_policy_struct_encapsulation_guardrails(
         st_end = line_ranges[st.end_line - 1][1]
         st_slice = code_no_attrs[st_start:st_end]
         brace_idx = st_slice.find("{")
-        if brace_idx == -1:
+        if brace_idx != -1:
+            body_slice = st_slice[brace_idx + 1 :]
+            m = _STRUCT_PUB_FIELD_RE.search(body_slice)
+            if m is not None:
+                line_no = filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
+                errors.append(
+                    f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security "
+                    f"policy/limits/handle struct `{st.name}` exposes `pub` field(s); make fields "
+                    "private and validate bounds in a constructor"
+                )
             continue
-        body_slice = st_slice[brace_idx + 1 :]
-        m = _STRUCT_PUB_FIELD_RE.search(body_slice)
-        if m is not None:
-            line_no = filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
+        if any(f.visibility != "private" for f in st.fields):
+            paren_idx = st_slice.find("(")
+            line_no = st.start_line
+            if paren_idx != -1:
+                m_tup = _TUPLE_PUB_FIELD_RE.search(st_slice[paren_idx + 1 :])
+                if m_tup is not None:
+                    line_no = filtered_raw.count("\n", 0, st_start + paren_idx + 1 + m_tup.start()) + 1
             errors.append(
                 f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security "
                 f"policy/limits/handle struct `{st.name}` exposes `pub` field(s); make fields "
@@ -339,6 +395,9 @@ def verify_rust_file_security_drift_guardrails(
         if "tests" not in rel.parts and "drills" not in rel.parts:
             verify_ffi_foreign_mod_guardrails(
                 _for_rule("ffi_audit"), rel_posix, errors
+            )
+            verify_h2_downgrade_guardrails(
+                _for_rule("h2_downgrade"), rel_posix, errors, skip_cfg_test=True
             )
             is_test_submod = (
                 rs_file.name == "tests.rs"

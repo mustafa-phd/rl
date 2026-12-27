@@ -46,6 +46,15 @@ pub enum CsrfError {
     InsecureCorsWildcardWithCredentials,
     #[error("Content-Type must be application/json")]
     InvalidContentType,
+    #[error("CSRF session_id must be non-empty and contain no control characters")]
+    InvalidSessionId,
+}
+
+fn validate_session_id(session_id: &str) -> Result<(), CsrfError> {
+    if session_id.trim().is_empty() || session_id.chars().any(char::is_control) {
+        return Err(CsrfError::InvalidSessionId);
+    }
+    Ok(())
 }
 
 /// مدير رموز CSRF بنمط HMAC-Signed Session-Bound Double-Submit Cookie.
@@ -76,6 +85,7 @@ impl CsrfTokenManager {
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG
     /// ويعيده داخل [`SecretString`].
     pub fn issue_token(&self, session_id: &str) -> Result<SecretString, CsrfError> {
+        validate_session_id(session_id)?;
         let nonce = CsrfOutboundNonce::generate().map_err(|_| CsrfError::RngFailed)?;
         self.issue_token_with_nonce(session_id, nonce)
     }
@@ -99,6 +109,7 @@ impl CsrfTokenManager {
         session_id: &str,
         nonce: CsrfOutboundNonce,
     ) -> Result<SecretString, CsrfError> {
+        validate_session_id(session_id)?;
         nonce.consume_with(|nonce_bytes| {
             let mut buf = Zeroizing::new([0u8; 97]);
             let nonce_hex = hex_encode_into(nonce_bytes, &mut buf[..32])
@@ -119,6 +130,7 @@ impl CsrfTokenManager {
         cookie_token: &str,
         header_token: &str,
     ) -> Result<(), CsrfError> {
+        validate_session_id(session_id)?;
         let same: bool = cookie_token
             .as_bytes()
             .ct_eq(header_token.as_bytes())

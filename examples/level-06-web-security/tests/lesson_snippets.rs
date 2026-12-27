@@ -185,3 +185,5 @@ mod seven_bypass_guards;
 mod snippet_compile_guards;
 #[path = "lesson_snippets/wave5_invariants.rs"]
 mod wave5_invariants;
+#[path = "lesson_snippets/wave9i_hardening_guards.rs"]
+mod wave9i_hardening_guards;

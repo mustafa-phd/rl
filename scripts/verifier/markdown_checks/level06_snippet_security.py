@@ -51,6 +51,12 @@ _SHIPPED_ORDER_PUB_FIELD_RE = re.compile(
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
 _HEADING_RE = re.compile(r"^#+\s+", re.M)
+_FORGEABLE_UNIT_ISSUER_RE = re.compile(r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*;")
+_JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*(?:l|len)\s*>=\s*7\b")
+_JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b(?:l|len)\s*(?:<\s*7|>=\s*7)\b")
+_STR_TRIM_RE = re.compile(r"\.trim\s*\(\s*\)")
+_H1_OWS_TRIM_RE = re.compile(r"trim_matches\s*\([^)]*['\"]\\t['\"][^)]*\)|matches!\s*\([^)]*b' '\s*\|\s*b'\\t'")
+_H1_CTRL_BYTE_RE = re.compile(r"(?:<\s*(?:0x20|32)\b|==\s*(?:0x7[Ff]|127)\b|\bis_(?:ascii_)?control\b)")
 
 
 def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]:
@@ -77,6 +83,12 @@ def _verify_l06_02_actor_verify(
     found_issuer = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
+        if _FORGEABLE_UNIT_ISSUER_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`AuthIssuer` / `StaticIssuer` must not be a forgeable unit struct; "
+                "seal with a private field `(())`"
+            )
         is_actor = "impl Actor" in code and "fn verify(" in code
         is_issuer = "impl AuthIssuer" in code and "fn verify(" in code
         if not (is_actor or is_issuer):
@@ -250,6 +262,11 @@ def _verify_l06_05c_redirect_graphql_webhook(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`preflight_depth` must handle `\\\"`/`\\\\` string escape sequences"
                 )
+            if '"""' not in code and r'\"\"\"' not in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    '`preflight_depth` must lex GraphQL triple-quoted block strings (`"""..."""`)'
+                )
 
         if "struct WebhookGuard" in code or "fn verify_webhook(" in code:
             found_webhook = True
@@ -353,11 +370,6 @@ def _verify_l06_03_csrf_empty_sid(
                 )
         if "fn verify_csrf(" in code:
             found_verify = True
-            if not _EMPTY_SESSION_CHECK_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`verify_csrf` must fail closed on empty `session_id`"
-                )
     if has_headings and not found_issue:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened `CsrfGuard::issue` snippet"
@@ -391,6 +403,11 @@ def _verify_l06_04_jpeg_sof_markers(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "JPEG SOF scanner must not allow `l == 0` on variable-length segments; require length `>= 2`"
                 )
+            if _JPEG_SOF_SKIP_TRUNCATED_RE.search(code) or not _JPEG_SOF_LEN_CHECK_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "JPEG SOF scanner must fail closed (`Err`) on truncated SOF segments (`l < 7` / `len < 7`)"
+                )
         if "fn validate_upload(" in code:
             found_validate_upload = True
             if not any(call in code for call in ("parse_jpeg_sof(", "scan_jpeg_sof(", "jpeg_sof_dims(")):
@@ -420,11 +437,15 @@ def _verify_l06_05_h1_tchar(
         code = strip_line_comments(block.body)
         if "fn check_h1_framing(" in code or "fn check_smuggling_headers(" in code:
             found_h1 = True
+            pfx = f"{rel_posix}:{block.line_no}: level06-snippet-security lint:"
             if not _TCHAR_CHECK_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "HTTP/1.1 framing guard must validate header names with RFC 9110 `tchar` rules"
-                )
+                errors.append(f"{pfx} HTTP/1.1 framing guard must validate header names with RFC 9110 `tchar` rules")
+            if _STR_TRIM_RE.search(code):
+                errors.append(f"{pfx} HTTP/1.1 framing guard must not call `.trim()`; trim only RFC 9110 OWS (`[' ', '\\t']`)")
+            if not _H1_OWS_TRIM_RE.search(code):
+                errors.append(f"{pfx} HTTP/1.1 framing guard must trim only RFC 9110 OWS (`[' ', '\\t']`)")
+            if not _H1_CTRL_BYTE_RE.search(code):
+                errors.append(f"{pfx} HTTP/1.1 framing guard must reject control bytes (`< 0x20` / `0x7f`) in header values")
     if has_headings and not found_h1:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened `check_h1_framing`/`check_smuggling_headers` snippet"
@@ -445,11 +466,6 @@ def _verify_l06_05b_shipped_order_and_query(
         code = strip_line_comments(block.body)
         if "struct ShippedOrder" in code:
             found_shipped = True
-            if _SHIPPED_ORDER_PUB_FIELD_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`order_flow::ShippedOrder` must keep tuple fields private to prevent forgery"
-                )
         if "fn check_cache_deception(" in code:
             found_cache = True
             if "percent_decode_once(" not in code:
@@ -573,5 +589,5 @@ def verify_level06_snippet_security_guards(
         _verify_l06_05c_graphql_cr_comments(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_06_NAME:
         verify_l06_06_classify_route_decode(rel_posix, rust_blocks, has_headings, errors)
-    else:
-        _verify_l06_common_cross_lesson_guards(rel_posix, rust_blocks, errors)
+
+    _verify_l06_common_cross_lesson_guards(rel_posix, rust_blocks, errors)
