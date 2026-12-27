@@ -307,7 +307,7 @@ println!("dataloader_db_queries={q}");
 3. يخدم النداء الثاني المفتاح `1` مباشرةً من `cache` فيبقى `dataloader_db_queries=1`.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
-1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** الدالة `DataLoader::new(loader, spawner)` تستخدم **`NoCache`** افتراضيًا (تُجمّع الدفعة الواحدة فقط، لكن تكرار المفتاح في مراحل لاحقة من الطلب نفسه يُعيد الاستعلام من قاعدة البيانات!). لتفعيل **التخزين المؤقت داخل الطلب (`Per-Request Cache`)** استخدم صراحةً **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
+1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا؛ فتُزيل التكرار داخل الدفعة الواحدة وتُعيد النتائج دون تخزين مؤقت عبر النداءات ودون استنساخ مهدر، لكن تكرار المفتاح لاحقًا يُعيد الاستعلام. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** بقراءات مستعارة (`get_ref`) في تمريرة واحدة فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
 2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
@@ -330,7 +330,7 @@ async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -
 
 **ما يحدث خطوة خطوة:**
 1. يستخرج `graphql_handler` المخطط المشترك عبر `State(schema): State<AppSchema>` ويستقبل طلب العميل في `GraphQLRequest`.
-2. يُنشئ المعالج مثيلًا جديدًا بـ `DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())` لتفعيل التخزين المؤقت على نطاق هذا الطلب وحده (على عكس `DataLoader::new` الذي يستخدم `NoCache`).
+2. يُنشئ المعالج مثيلًا جديدًا بـ `DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())` لتفعيل التخزين المؤقت على نطاق هذا الطلب وحده (فبعكس `DataLoader::new` ذي سياسة `NoCache` الذي يكتفي بإزالة التكرار داخل الدفعة الواحدة بلا ذاكرة عبر النداءات، يحتفظ `HashMapCache` بالإصابات لبقية الطلب دون إعادة الاستعلام).
 3. يحقن المثيل في سياق التنفيذ عبر `req.into_inner().data(loader)` ثم ينفّذ `schema.execute(...).await` فيُسقط التخزين المؤقت تلقائيًا فور إرجاع `GraphQLResponse`.
 
 ### خطأ قريب (Near-Miss): مشاركة ذاكرة التخزين المؤقت لـ `DataLoader` عبر جميع الطلبات (تسريب بين المستأجرين!)

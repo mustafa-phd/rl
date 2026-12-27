@@ -221,11 +221,32 @@ where
 
 /// سياسة تخزين مؤقت قابلة للتبديل لـ [`DataLoader`] على غرار `async_graphql::dataloader::CacheFactory`.
 pub trait DataLoaderCache<K, V> {
-    /// يسترجع قيمة مخزّنة مسبقًا (بما في ذلك التخزين السلبي `Some(None)`).
-    fn get(&self, key: &K) -> Option<Option<V>>;
+    /// يسترجع مرجعًا مستعارًا إلى قيمة مخزّنة مسبقًا دون استنساخ (بما في ذلك التخزين السلبي `Some(None)`).
+    fn get_ref(&self, key: &K) -> Option<Option<&V>>;
+
+    /// يفحص وجود المفتاح في الكاش دون استنساخ القيمة.
+    fn contains_key(&self, key: &K) -> bool {
+        self.get_ref(key).is_some()
+    }
+
+    /// يعيد `true` إذا كان التخزين المؤقت مفعّلًا؛ وتُعيد [`NoCache`] القيمة `false` لتفادي الاستنساخ غير المجدي.
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    /// يسترجع نسخة مملوكة من قيمة مخزّنة مسبقًا (بما في ذلك التخزين السلبي `Some(None)`).
+    fn get(&self, key: &K) -> Option<Option<V>>
+    where
+        V: Clone,
+    {
+        self.get_ref(key).map(|entry| entry.cloned())
+    }
 
     /// يخزّن نتيجة مفتاح في الكاش مع احترام سقف السعة إن وُجد.
     fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError>;
+
+    /// يحجز سعة مسبقة اختياريًا لتقليل إعادة التخصيص عند إدراج دفعة مفاتيح.
+    fn reserve(&mut self, _additional: usize) {}
 
     /// يعيد عدد المفاتيح المخزّنة حاليًا في الكاش.
     fn len(&self) -> usize;
@@ -236,13 +257,22 @@ pub trait DataLoaderCache<K, V> {
     }
 }
 
-/// سياسة بلا تخزين مؤقت (الافتراضي في `DataLoader::new`) لتوضيح سبب الحاجة إلى [`DataLoader::with_cache`].
+/// سياسة بلا تخزين مؤقت (الافتراضي في [`DataLoader::new`]): تزيل التكرار داخل الدفعة الواحدة
+/// دون تخزين عبر النداءات ودون استنساخ غير ضروري للقيم، وتوضّح سبب الحاجة إلى [`DataLoader::with_cache`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoCache;
 
 impl<K, V> DataLoaderCache<K, V> for NoCache {
-    fn get(&self, _key: &K) -> Option<Option<V>> {
+    fn get_ref(&self, _key: &K) -> Option<Option<&V>> {
         None
+    }
+
+    fn contains_key(&self, _key: &K) -> bool {
+        false
+    }
+
+    fn is_enabled(&self) -> bool {
+        false
     }
 
     fn insert(&mut self, _key: K, _value: Option<V>) -> Result<(), BatchLoaderError> {
@@ -280,10 +310,13 @@ impl<K, V> HashMapCache<K, V> {
 impl<K, V> DataLoaderCache<K, V> for HashMapCache<K, V>
 where
     K: Eq + Hash,
-    V: Clone,
 {
-    fn get(&self, key: &K) -> Option<Option<V>> {
-        self.entries.get(key).cloned()
+    fn get_ref(&self, key: &K) -> Option<Option<&V>> {
+        self.entries.get(key).map(Option::as_ref)
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
     }
 
     fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
@@ -294,13 +327,19 @@ where
         Ok(())
     }
 
+    fn reserve(&mut self, additional: usize) {
+        let remaining = self.max_entries.saturating_sub(self.entries.len());
+        self.entries.reserve(additional.min(remaining));
+    }
+
     fn len(&self) -> usize {
         self.entries.len()
     }
 }
 
-/// محمّل دفعات `DataLoader` يفصل بين وضع [`NoCache`] الافتراضي ووضع [`DataLoader::with_cache`]
-/// (مع [`HashMapCache`]) تمامًا كما في `async_graphql::dataloader::DataLoader::with_cache`.
+/// محمّل دفعات `DataLoader` يفصل بين وضع [`NoCache`] الافتراضي (تجميع دفعة واحدة بلا كاش عبر النداءات)
+/// ووضع [`DataLoader::with_cache`] (مع [`HashMapCache`] لكاش مقيّد على نطاق الطلب بقراءات مستعارة في تمريرة واحدة)
+/// تمامًا كما في `async_graphql::dataloader::DataLoader::with_cache`.
 pub struct DataLoader<F, C = NoCache> {
     batch_fn: F,
     cache: C,
@@ -308,14 +347,15 @@ pub struct DataLoader<F, C = NoCache> {
 }
 
 impl<F> DataLoader<F, NoCache> {
-    /// ينشئ `DataLoader` دون كاش (`NoCache`) — لتفعيل الكاش داخل الطلب استخدم [`DataLoader::with_cache`].
+    /// ينشئ `DataLoader` دون كاش عبر النداءات ([`NoCache`]): يزيل تكرار المفاتيح داخل الدفعة الواحدة
+    /// دون استنساخ مهدر، ولتفعيل الكاش عبر نداءات الطلب نفسه استخدم [`DataLoader::with_cache`].
     pub fn new(batch_fn: F) -> Self {
         Self::with_cache(batch_fn, NoCache)
     }
 }
 
 impl<F, C> DataLoader<F, C> {
-    /// ينشئ `DataLoader` بكاش صريح مثل [`HashMapCache::default()`] لمنع تكرار الاستعلام لنفس المفتاح.
+    /// ينشئ `DataLoader` بكاش صريح مثل [`HashMapCache::default()`] لمنع تكرار الاستعلام لنفس المفتاح داخل الطلب.
     pub fn with_cache(batch_fn: F, cache: C) -> Self {
         Self {
             batch_fn,
@@ -324,7 +364,8 @@ impl<F, C> DataLoader<F, C> {
         }
     }
 
-    /// يحمّل مفتاحًا واحدًا؛ يعيده من الكاش إن وُجد، وإلا ينفّذ استعلام دفعة واحدًا ويخزّن النتيجة.
+    /// يحمّل مفتاحًا واحدًا؛ في وضع الكاش المفعّل يقرأ الإصابة عبر مرجع مستعار (`get_ref`) ويخزّن المفقود،
+    /// بينما في وضع [`NoCache`] يتخطى الكاش والاستنساخ بالكامل ويعيد القيمة مباشرةً من استدعاء دفعة واحد.
     pub fn load_one<K, V>(&mut self, key: K) -> Result<Option<V>, BatchLoaderError>
     where
         K: Eq + Hash + Clone,
@@ -332,17 +373,130 @@ impl<F, C> DataLoader<F, C> {
         F: FnMut(&[K]) -> HashMap<K, V>,
         C: DataLoaderCache<K, V>,
     {
-        if let Some(hit) = self.cache.get(&key) {
-            return Ok(hit);
+        if self.cache.is_enabled()
+            && let Some(hit) = self.cache.get_ref(&key)
+        {
+            return Ok(hit.cloned());
         }
         self.batch_calls += 1;
         let mut loaded = (self.batch_fn)(std::slice::from_ref(&key));
         let value = loaded.remove(&key);
-        self.cache.insert(key, value.clone())?;
+        if self.cache.is_enabled() {
+            self.cache.insert(key, value.clone())?;
+        }
         Ok(value)
     }
 
-    /// يحمّل مجموعة مفاتيح مع تجميع المفقودة وإزالة التكرار وتحديث الكاش.
+    /// يحمّل مجموعة مفاتيح داخل مخزن المستدعي `out`:
+    /// - في وضع [`NoCache`]: يزيل تكرار المفاتيح وينفّذ `batch_fn` مرة واحدة ويعيد النتائج بترتيب الإدخال مباشرةً.
+    /// - في وضع الكاش المفعّل (مثل [`HashMapCache`]): يحل الإصابات في تمريرة واحدة عبر `get_ref` دون إعادة تجزئة
+    ///   أو استنساخ مزدوج، ثم يجلب المفاتيح المفقودة الفريدة في دفعة واحدة ويملأ الخانات المفقودة فقط.
+    pub fn load_many_into<K, V>(
+        &mut self,
+        keys: &[K],
+        out: &mut Vec<Option<V>>,
+    ) -> Result<(), BatchLoaderError>
+    where
+        K: Eq + Hash + Clone,
+        V: Clone,
+        F: FnMut(&[K]) -> HashMap<K, V>,
+        C: DataLoaderCache<K, V>,
+    {
+        out.clear();
+        if keys.is_empty() {
+            return Ok(());
+        }
+
+        if !self.cache.is_enabled() {
+            let unique = dedup_keys(keys);
+            self.batch_calls += 1;
+            let mut loaded = (self.batch_fn)(&unique);
+            out.reserve(keys.len());
+            if unique.len() == keys.len() {
+                for key in keys {
+                    out.push(loaded.remove(key));
+                }
+            } else {
+                for key in keys {
+                    out.push(loaded.get(key).cloned());
+                }
+            }
+            return Ok(());
+        }
+
+        out.reserve(keys.len());
+        let use_stack = keys.len() <= LINEAR_MISSING_DEDUP_LIMIT;
+        let mut stack_slots = [0usize; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_slots_len = 0usize;
+        let mut stack_refs = [&keys[0]; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_refs_len = 0usize;
+
+        let mut heap_slots: Option<Vec<usize>> = None;
+        let mut heap_refs: Option<Vec<&K>> = None;
+        let mut seen: Option<HashSet<&K>> = None;
+
+        for (idx, key) in keys.iter().enumerate() {
+            if let Some(hit) = self.cache.get_ref(key) {
+                out.push(hit.cloned());
+                continue;
+            }
+            out.push(None);
+            if use_stack {
+                stack_slots[stack_slots_len] = idx;
+                stack_slots_len += 1;
+                if !stack_refs[..stack_refs_len].contains(&key) {
+                    stack_refs[stack_refs_len] = key;
+                    stack_refs_len += 1;
+                }
+            } else {
+                let remaining = keys.len() - idx;
+                let slots = heap_slots.get_or_insert_with(|| Vec::with_capacity(remaining));
+                slots.push(idx);
+                let set = seen.get_or_insert_with(|| HashSet::with_capacity(remaining));
+                if set.insert(key) {
+                    let refs = heap_refs.get_or_insert_with(|| Vec::with_capacity(remaining));
+                    refs.push(key);
+                }
+            }
+        }
+
+        let missing_refs: &[&K] = if use_stack {
+            &stack_refs[..stack_refs_len]
+        } else {
+            heap_refs.as_deref().unwrap_or(&[])
+        };
+        if missing_refs.is_empty() {
+            return Ok(());
+        }
+
+        let missing: Vec<K> = missing_refs.iter().copied().cloned().collect();
+        self.batch_calls += 1;
+        let mut loaded = (self.batch_fn)(&missing);
+        self.cache.reserve(missing.len());
+        for key in missing {
+            let value = loaded.remove(&key);
+            if let Err(err) = self.cache.insert(key, value) {
+                out.clear();
+                return Err(err);
+            }
+        }
+
+        let missing_slots: &[usize] = if use_stack {
+            &stack_slots[..stack_slots_len]
+        } else {
+            heap_slots.as_deref().unwrap_or(&[])
+        };
+        for &slot_idx in missing_slots {
+            out[slot_idx] = self
+                .cache
+                .get_ref(&keys[slot_idx])
+                .and_then(|entry| entry.cloned());
+        }
+        Ok(())
+    }
+
+    /// يحمّل مجموعة مفاتيح بترتيب الإدخال مع إزالة التكرار؛ في وضع [`NoCache`] ينفّذ دفعة واحدة
+    /// دون كاش عبر النداءات، وفي وضع [`HashMapCache`] يقرأ الإصابات بتمريرة واحدة عبر `get_ref`.
     pub fn load_many<K, V>(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError>
     where
         K: Eq + Hash + Clone,
@@ -350,22 +504,9 @@ impl<F, C> DataLoader<F, C> {
         F: FnMut(&[K]) -> HashMap<K, V>,
         C: DataLoaderCache<K, V>,
     {
-        let mut missing = Vec::new();
-        let mut seen = HashSet::new();
-        for key in keys {
-            if self.cache.get(key).is_none() && seen.insert(key) {
-                missing.push(key.clone());
-            }
-        }
-        if !missing.is_empty() {
-            self.batch_calls += 1;
-            let mut loaded = (self.batch_fn)(&missing);
-            for key in missing {
-                let value = loaded.remove(&key);
-                self.cache.insert(key, value)?;
-            }
-        }
-        Ok(keys.iter().map(|k| self.cache.get(k).flatten()).collect())
+        let mut out = Vec::new();
+        self.load_many_into(keys, &mut out)?;
+        Ok(out)
     }
 
     /// عدد استدعاءات الدفعات الفعلية المنفَّذة ضد مصدر البيانات.
@@ -380,6 +521,33 @@ impl<F, C> DataLoader<F, C> {
     {
         self.cache.len()
     }
+}
+
+/// يزيل تكرار المفاتيح مع الحفاظ على ترتيب الظهور الأول باستخدام مكدس صفري التخصيص للدفعات الصغيرة
+/// و`HashSet` ذات كلفة O(1) للدفعات الأكبر.
+fn dedup_keys<K: Eq + Hash + Clone>(keys: &[K]) -> Vec<K> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    if keys.len() <= LINEAR_MISSING_DEDUP_LIMIT {
+        let mut stack_refs = [&keys[0]; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_len = 1usize;
+        for key in &keys[1..] {
+            if !stack_refs[..stack_len].contains(&key) {
+                stack_refs[stack_len] = key;
+                stack_len += 1;
+            }
+        }
+        return stack_refs[..stack_len].iter().copied().cloned().collect();
+    }
+    let mut seen = HashSet::with_capacity(keys.len());
+    let mut unique = Vec::with_capacity(keys.len());
+    for key in keys {
+        if seen.insert(key) {
+            unique.push(key.clone());
+        }
+    }
+    unique
 }
 
 #[cfg(test)]
