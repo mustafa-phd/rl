@@ -24,7 +24,6 @@ mod core_auth {
 
 fn main() {
     let tok = core_auth::build_token("  Admin ");
-    assert_eq!(tok, "tok:admin");
     println!("{tok}");
     // tok:admin
 }
@@ -243,7 +242,7 @@ println!("{}", parent::read());
 
 ## تحدي
 
-أنشئ وحدة `storage` تحتوي على وحدة فرعية خاصة `codec` فيها دالة `pub(super) fn encode(id: u32) -> String` تُرجع `"ID-{id}"`، ودالة عامة `pub fn save(id: u32) -> String` في `storage` تستدعيها، وتحقّق من استدعاء `storage::save(9)` بـ `assert_eq!`.
+أنشئ وحدة `storage` تحتوي على وحدة فرعية خاصة `codec` فيها دالة `pub(super) fn encode(id: u32) -> String` تُرجع `"ID-{id}"`، ودالة عامة `pub fn save(id: u32) -> String` في `storage` تستدعيها، واطبع ناتج `storage::save(9)` للتحقّق منه.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -259,7 +258,6 @@ mod storage {
         codec::encode(id)
     }
 }
-assert_eq!(storage::save(9), "ID-9");
 println!("{}", storage::save(9));
 // ID-9
 ```

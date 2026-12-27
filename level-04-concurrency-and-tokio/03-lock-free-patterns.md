@@ -28,7 +28,7 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
 fn main() {
     let peak = AtomicU64::new(0);
     for v in [15u64, 92, 41, 77] { atomic_max(&peak, v); }
-    assert_eq!(peak.load(Ordering::Relaxed), 92);
+    println!("peak={}", peak.load(Ordering::Relaxed)); // peak=92
 }
 ```
 

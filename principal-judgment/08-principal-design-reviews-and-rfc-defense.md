@@ -20,9 +20,11 @@
 fn main() {
     let serial_3 = 0.999_f64.powi(3); // 3 خدمات متوالية كل منها 99.9%
     let parallel_2 = 1.0 - (1.0 - 0.99_f64).powi(2); // عقدتان مستقلتان 99%
-    println!("serial_3={:.4}% (downtime ~{:.0}m/mo)", serial_3 * 100.0, (1.0 - serial_3) * 43_200.0);
+    let (s_pct, s_min) = (serial_3 * 100.0, (1.0 - serial_3) * 43_200.0);
+    let (p_pct, p_min) = (parallel_2 * 100.0, (1.0 - parallel_2) * 43_200.0);
+    println!("serial_3={s_pct:.4}% (downtime ~{s_min:.0}m/mo)");
     // serial_3=99.7003% (downtime ~129m/mo)
-    println!("parallel_2={:.4}% (downtime ~{:.1}m/mo)", parallel_2 * 100.0, (1.0 - parallel_2) * 43_200.0);
+    println!("parallel_2={p_pct:.4}% (downtime ~{p_min:.1}m/mo)");
     // parallel_2=99.9900% (downtime ~4.3m/mo)
 }
 ```

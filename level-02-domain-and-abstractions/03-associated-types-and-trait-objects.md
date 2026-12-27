@@ -113,8 +113,8 @@ println!("{} | {}", Token(7).encode(), <Token as TextCodec>::encode(&Token(7)));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `Token` سمتين تحملان دالةً بالاسم نفسه `encode`.
-2. تفصل الصيغة `<Token as RawCodec>::encode(&t)` و`<Token as TextCodec>::encode(&t)` بين الاستدعاءين بلا التباس.
+1. يملك `Token` دالةً ملازمة `Token::encode(&self) -> u16` ويطبّق في الوقت نفسه سمة `TextCodec` بدالة تحمل الاسم نفسه `encode`.
+2. يستدعي `Token(7).encode()` الدالة الملازمة (`7`)، بينما تفصل صيغة التحديد الكامل `<Token as TextCodec>::encode(&Token(7))` استدعاء السمة (`T7`) بلا التباس.
 
 ---
 

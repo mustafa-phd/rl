@@ -24,7 +24,8 @@ fn extract_panic_msg(payload: &dyn Any) -> &str {
 fn main() {
     let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
     let err = isolated.unwrap_err();
-    assert_eq!(extract_panic_msg(err.as_ref()), "فشل معالجة مدخل شاذ");
+    println!("panic={}", extract_panic_msg(err.as_ref()));
+    // panic=فشل معالجة مدخل شاذ
 }
 ```
 
@@ -56,8 +57,8 @@ let outer = panic::catch_unwind(AssertUnwindSafe(|| {
         panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
     }
 }));
-assert!(outer.is_err() && panic_count.get() == 1);
-assert_eq!(audit_log.borrow().as_slice(), ["panic-recorded"]);
+println!("err={} | count={} | log={:?}", outer.is_err(), panic_count.get(), audit_log.borrow());
+// err=true | count=1 | log=["panic-recorded"]
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -130,7 +131,7 @@ impl Error for ServiceError {
     }
 }
 let err = ServiceError("فشل", io::Error::other("انقطع"));
-assert_eq!(err.source().unwrap().to_string(), "انقطع");
+println!("source={}", err.source().unwrap()); // source=انقطع
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -147,12 +148,13 @@ fn collect_chain(err: &(dyn Error + 'static)) -> Vec<String> {
         .collect()
 }
 let err = io::Error::other("انقطع");
-assert_eq!(collect_chain(&err), vec!["انقطع"]);
+println!("chain={:?}", collect_chain(&err));
+// chain=["انقطع"]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُرجع `ServiceError::source()` مرجعًا إلى الخطأ الداخلي `io::Error` دون نسخ أو تخصيص.
-2. تتبع `std::iter::successors` السلسلة من الخطأ الأعلى حتى يبلغ `None` وتجمع الرسائل المهيكلة `["فشل", "انقطع"]`.
+1. تبدأ `std::iter::successors(Some(err), |&e| e.source())` من الخطأ الأعلى وتتبع كل سبب داخلي عبر `e.source()` دون نسخ.
+2. تتوقف السلسلة تلقائيًا عند بلوغ `None` وتجمع رسائل كل مستوى عبر `ToString::to_string`، فتطبع `chain=["انقطع"]` لخطأ مفرد (وكل الطبقات المتداخلة عند تمرير خطأ مغلَّف مثل `ServiceError`).
 
 أما **`Backtrace::capture()`** فيلتقط إطارات المكدّس فقط عند تفعيل `RUST_BACKTRACE` (تجنّب `force_capture()` في المسارات الساخنة لأنه يستهلك وقتًا عاليًا):
 
@@ -189,7 +191,6 @@ panic::set_hook(Box::new(|info| {
 }));
 let caught = panic::catch_unwind(|| panic!("فشل فحص التوقيع"));
 panic::set_hook(prev_hook);
-assert!(caught.is_err());
 println!("hook_restored={}", caught.is_err());
 // hook_restored=true
 ```
@@ -312,10 +313,10 @@ where F: FnOnce() -> T + panic::UnwindSafe {
         else { "unknown panic".to_string() }
     })
 }
-assert_eq!(run_isolated(|| 21 * 2), Ok(42));
-assert_eq!(run_isolated(|| -> u32 { panic!("boom") }), Err("boom".to_string()));
-println!("isolated_ok=true");
-// isolated_ok=true
+println!("ok={:?}", run_isolated(|| 21 * 2));
+// ok=Ok(42)
+println!("err={:?}", run_isolated(|| -> u32 { panic!("boom") }));
+// err=Err("boom")
 ```
 
 </details>

@@ -105,7 +105,12 @@ fn origin_rps(total_rps: f64, hit_rate: f64) -> f64 {
 let total = 100_000.0;
 let healthy = origin_rps(total, 0.99);
 let degraded = origin_rps(total, 0.90);
-println!("origin_99={:.0} rps, origin_90={:.0} rps ({:.0}x)", healthy, degraded, degraded / healthy);
+println!(
+    "origin_99={:.0} rps, origin_90={:.0} rps ({:.0}x)",
+    healthy,
+    degraded,
+    degraded / healthy,
+);
 // origin_99=1000 rps, origin_90=10000 rps (10x)
 ```
 
