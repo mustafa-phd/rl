@@ -2,7 +2,7 @@
 
 use super::types::{JobId, JobRecord, JobStatus, LeaseToken, LeasedJob, StoreError};
 use super::wal::{SequencedWalEntry, WalBatch, WalEntry, epoch_ms_to_instant, instant_to_epoch_ms};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
@@ -327,21 +327,22 @@ impl StoreInner {
 
     /// تقليم السجلات النهائية (`Completed`/`DeadLetter`) الأقدم التي استُبعدت في نقطة التحقّق المضغوطة.
     pub(super) fn prune_terminal_ids(&mut self, pruned_ids: &[JobId]) {
-        if pruned_ids.is_empty() {
-            return;
-        }
         for &id in pruned_ids {
-            if let Some(rec) = self.jobs.get(&id)
+            if let Entry::Occupied(entry) = self.jobs.entry(id)
                 && matches!(
-                    rec.status,
+                    entry.get().status,
                     JobStatus::Completed | JobStatus::DeadLetter { .. }
                 )
-                && let Some(removed) = self.jobs.remove(&id)
             {
-                self.by_idempotency_key.remove(&removed.idempotency_key);
+                self.by_idempotency_key
+                    .remove(&entry.remove().idempotency_key);
             }
         }
-        self.terminal_order.retain(|id| self.jobs.contains_key(id));
+        while let Some(&id) = self.terminal_order.front()
+            && !self.jobs.contains_key(&id)
+        {
+            self.terminal_order.pop_front();
+        }
     }
 }
 

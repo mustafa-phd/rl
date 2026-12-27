@@ -426,14 +426,15 @@ fn check_safe_fn(
     }
     if block_has_raw_ptr_op(block, false, imports, resolver) {
         let name = sig.ident.to_string();
+        let detail = format!(
+            "safe-raw-ptr-write lint: safe `fn {name}` accepts a caller-supplied raw pointer (`*const T` / `*mut T` / `NonNull<T>`) and performs raw-pointer dereference/write/copy/offset inside `unsafe {{ ... }}`; either mark the function `unsafe fn` with a `# Safety` contract or accept a safe slice/reference (e.g. `&mut [MaybeUninit<u8>]`)"
+        );
         findings.push(SecurityAuditFinding {
             audit: "safe_raw_ptr_write",
             kind: "safe_raw_ptr_write",
             line: sig.ident.span().start().line.max(1),
-            item_name: name.clone(),
-            detail: format!(
-                "safe-raw-ptr-write lint: safe `fn {name}` accepts a caller-supplied raw pointer (`*const T` / `*mut T` / `NonNull<T>`) and performs raw-pointer dereference/write/copy/offset inside `unsafe {{ ... }}`; either mark the function `unsafe fn` with a `# Safety` contract or accept a safe slice/reference (e.g. `&mut [MaybeUninit<u8>]`)"
-            ),
+            item_name: name,
+            detail,
         });
     }
 }

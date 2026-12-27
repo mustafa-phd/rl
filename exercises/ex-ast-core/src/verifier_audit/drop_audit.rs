@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Stmt};
 
 use super::{
-    GuardedStructInfo, debug_impl_reads_secret_field, expr_root_ident, extend_pat_idents,
-    extract_type_ident, partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
+    GuardedStructInfo, debug_impl_reads_secret_field, expr_root_ident, extract_type_ident,
+    partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
 };
 use crate::ast::{collect_pat_idents, ident_matches_with_aliases, visit_prod_items};
 use crate::shared::strip_raw_ident;
@@ -92,8 +92,7 @@ pub(super) fn audit_drop_scrubbing(
             && let Some(name) = extract_type_ident(&node.self_ty)
             && ident_matches_with_aliases(&last.ident, "ZeroizeOnDrop", aliases)
         {
-            zod_types.insert(name.clone());
-            result.scrubbed.insert(name);
+            zod_types.insert(name);
         }
     });
 
@@ -115,14 +114,15 @@ pub(super) fn audit_drop_scrubbing(
             }
             let missing = drop_impl_unscrubbed_fields(node, info, aliases);
             if missing.is_empty() {
-                result.scrubbed.insert(name.clone());
                 result.unscrubbed_by_type.remove(&name);
+                result.scrubbed.insert(name);
             } else {
                 result.unscrubbed_by_type.insert(name, missing);
             }
         }
     });
 
+    result.scrubbed.extend(zod_types);
     result
 }
 
@@ -149,7 +149,7 @@ fn drop_impl_unscrubbed_fields(
     let mut missing: Vec<String> = info
         .unwrapped_owned_secret_fields
         .iter()
-        .filter(|f| !effective_scrubbed.contains(*f))
+        .filter(|f| !effective_scrubbed.contains(f.as_str()))
         .cloned()
         .collect();
     missing.sort();
@@ -162,19 +162,19 @@ fn sorted_fields(fields: &HashSet<String>) -> Vec<String> {
     out
 }
 
-#[derive(Clone, Default)]
-struct DropOutcome {
+#[derive(Default)]
+struct DropOutcome<'a> {
     /// الحقول التي وصلت بلا شرط إلى مصرف تصفير مكتمل (`zeroize` / `zeroize_slice` / `volatile_zeroize`).
-    scrubbed: HashSet<String>,
+    scrubbed: HashSet<&'a str>,
     /// الحقول التي كُتبت بـ `write_volatile` بلا شرط (تكتمل عند اقترانها بـ `compiler_fence`).
-    volatile_written: HashSet<String>,
+    volatile_written: HashSet<&'a str>,
     /// هل وصل المسار بلا شرط إلى `compiler_fence(...)`.
     has_fence: bool,
     /// هل ينتهي هذا التعبير بإنهاء مبكر (`return`)؟
     exits_early: bool,
 }
 
-impl DropOutcome {
+impl DropOutcome<'_> {
     fn seq(mut self, next: Self) -> Self {
         if self.exits_early {
             return self;
@@ -196,12 +196,12 @@ impl DropOutcome {
         let scrubbed = self
             .scrubbed
             .intersection(&other.scrubbed)
-            .cloned()
+            .copied()
             .collect();
         let volatile_written = self
             .volatile_written
             .intersection(&other.volatile_written)
-            .cloned()
+            .copied()
             .collect();
         Self {
             scrubbed,
@@ -215,10 +215,10 @@ impl DropOutcome {
 struct DropEnv<'a> {
     info: &'a GuardedStructInfo,
     aliases: &'a HashMap<String, Vec<String>>,
-    /// أسماء متغيرات تشير إلى `self`.
-    self_aliases: HashSet<String>,
+    /// أسماء متغيرات تشير إلى `self` (كدس نطاقات يُقتطع عند الخروج).
+    self_aliases: Vec<String>,
     /// ربط اسم متغير محلي بحقل سري مملوك (عبر `let p = &mut self.secret` أو التفكيك).
-    field_bindings: HashMap<String, String>,
+    field_bindings: Vec<(String, &'a str)>,
 }
 
 impl<'a> DropEnv<'a> {
@@ -226,22 +226,37 @@ impl<'a> DropEnv<'a> {
         Self {
             info,
             aliases,
-            self_aliases: HashSet::from(["self".to_owned()]),
-            field_bindings: HashMap::new(),
+            self_aliases: vec!["self".to_owned()],
+            field_bindings: Vec::new(),
         }
     }
 
-    fn clone_scope(&self) -> Self {
-        Self {
-            info: self.info,
-            aliases: self.aliases,
-            self_aliases: self.self_aliases.clone(),
-            field_bindings: self.field_bindings.clone(),
-        }
+    fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let alias_mark = self.self_aliases.len();
+        let binding_mark = self.field_bindings.len();
+        let out = f(self);
+        self.self_aliases.truncate(alias_mark);
+        self.field_bindings.truncate(binding_mark);
+        out
     }
 
-    fn is_owned_secret_field(&self, field: &str) -> bool {
-        self.info.unwrapped_owned_secret_fields.contains(field)
+    fn owned_secret_field(&self, field: &str) -> Option<&'a str> {
+        self.info
+            .unwrapped_owned_secret_fields
+            .get(field)
+            .map(String::as_str)
+    }
+
+    fn is_self_alias(&self, id: &str) -> bool {
+        self.self_aliases.iter().any(|alias| alias == id)
+    }
+
+    fn bind_pat_to_field(&mut self, pat: &Pat, field: &'a str) {
+        let mut names = Vec::new();
+        collect_pat_idents(pat, &mut names);
+        for name in names {
+            self.field_bindings.push((name, field));
+        }
     }
 
     fn bind_destructured_pat(&mut self, pat: &Pat) {
@@ -258,12 +273,8 @@ impl<'a> DropEnv<'a> {
                 for fp in &ps.fields {
                     if let Member::Named(id) = &fp.member {
                         let key = strip_raw_ident(id);
-                        if self.is_owned_secret_field(&key) {
-                            let mut names = Vec::new();
-                            collect_pat_idents(&fp.pat, &mut names);
-                            for name in names {
-                                self.field_bindings.insert(name, key.clone());
-                            }
+                        if let Some(field) = self.owned_secret_field(&key) {
+                            self.bind_pat_to_field(&fp.pat, field);
                         }
                     }
                 }
@@ -271,12 +282,8 @@ impl<'a> DropEnv<'a> {
             Pat::TupleStruct(pts) => {
                 for (i, elem) in pts.elems.iter().enumerate() {
                     let key = i.to_string();
-                    if self.is_owned_secret_field(&key) {
-                        let mut names = Vec::new();
-                        collect_pat_idents(elem, &mut names);
-                        for name in names {
-                            self.field_bindings.insert(name, key.clone());
-                        }
+                    if let Some(field) = self.owned_secret_field(&key) {
+                        self.bind_pat_to_field(elem, field);
                     }
                 }
             }
@@ -285,11 +292,11 @@ impl<'a> DropEnv<'a> {
     }
 
     /// يعيد اسم الحقل السري الخام الذي يشير إليه التعبير (مباشرةً أو عبر تحويلات مؤشر/شريحة).
-    fn expr_secret_field(&self, expr: &Expr) -> Option<String> {
+    fn expr_secret_field(&self, expr: &Expr) -> Option<&'a str> {
         match unwrap_expr(expr) {
             Expr::Field(ef) => {
                 let base_is_self =
-                    expr_root_ident(&ef.base).is_some_and(|id| self.self_aliases.contains(&id));
+                    expr_root_ident(&ef.base).is_some_and(|id| self.is_self_alias(&id));
                 if !base_is_self {
                     return None;
                 }
@@ -297,11 +304,14 @@ impl<'a> DropEnv<'a> {
                     Member::Named(id) => strip_raw_ident(id),
                     Member::Unnamed(idx) => idx.index.to_string(),
                 };
-                self.is_owned_secret_field(&key).then_some(key)
+                self.owned_secret_field(&key)
             }
             Expr::Path(ep) if ep.qself.is_none() => {
                 let id = ep.path.get_ident()?.to_string();
-                self.field_bindings.get(&id).cloned()
+                self.field_bindings
+                    .iter()
+                    .rev()
+                    .find_map(|(k, v)| (k == &id).then_some(*v))
             }
             Expr::MethodCall(mc) => {
                 let m = mc.method.to_string();
@@ -346,7 +356,7 @@ impl<'a> DropEnv<'a> {
     }
 
     fn expr_is_self(&self, expr: &Expr) -> bool {
-        expr_root_ident(expr).is_some_and(|id| self.self_aliases.contains(&id))
+        expr_root_ident(expr).is_some_and(|id| self.is_self_alias(&id))
     }
 
     fn path_matches(&self, path: &syn::Path, target: &str) -> bool {
@@ -356,7 +366,7 @@ impl<'a> DropEnv<'a> {
     }
 }
 
-fn analyze_block(block: &Block, env: &mut DropEnv<'_>) -> DropOutcome {
+fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     let mut acc = DropOutcome::default();
     for stmt in &block.stmts {
         let so = match stmt {
@@ -365,14 +375,10 @@ fn analyze_block(block: &Block, env: &mut DropEnv<'_>) -> DropOutcome {
                 if let Some(init) = &local.init {
                     init_out = analyze_expr(&init.expr, env);
                     if env.expr_is_self(&init.expr) {
-                        extend_pat_idents(&local.pat, &mut env.self_aliases);
+                        collect_pat_idents(&local.pat, &mut env.self_aliases);
                         env.bind_destructured_pat(&local.pat);
                     } else if let Some(field) = env.expr_secret_field(&init.expr) {
-                        let mut names = Vec::new();
-                        collect_pat_idents(&local.pat, &mut names);
-                        for name in names {
-                            env.field_bindings.insert(name, field.clone());
-                        }
+                        env.bind_pat_to_field(&local.pat, field);
                     }
                     if let Some((_, div)) = &init.diverge {
                         let _ = analyze_expr(div, env);
@@ -391,28 +397,21 @@ fn analyze_block(block: &Block, env: &mut DropEnv<'_>) -> DropOutcome {
     acc
 }
 
-fn analyze_expr(expr: &Expr, env: &mut DropEnv<'_>) -> DropOutcome {
+fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     match unwrap_expr(expr) {
         Expr::Return(_) => DropOutcome {
             exits_early: true,
             ..DropOutcome::default()
         },
-        Expr::Block(eb) => {
-            let mut sub = env.clone_scope();
-            analyze_block(&eb.block, &mut sub)
-        }
-        Expr::Unsafe(eu) => {
-            let mut sub = env.clone_scope();
-            analyze_block(&eu.block, &mut sub)
-        }
+        Expr::Block(eb) => env.in_scope(|sub| analyze_block(&eb.block, sub)),
+        Expr::Unsafe(eu) => env.in_scope(|sub| analyze_block(&eu.block, sub)),
         Expr::MethodCall(mc) => analyze_method_call(mc, env),
         Expr::Call(ec) => analyze_call(ec, env),
         Expr::ForLoop(ef) => analyze_for_loop(ef, env),
         Expr::While(ew) => {
             // حلقة `while` قد لا تنفّذ إلا إذا ربطت مؤشرًا، لكن نسمح بـ `write_volatile` داخلها
             // عندما يمسح الشرط نفس الحقل عبر `i < self.field.len()` مثل حلقات `for`.
-            let mut sub = env.clone_scope();
-            let body_out = analyze_block(&ew.body, &mut sub);
+            let body_out = env.in_scope(|sub| analyze_block(&ew.body, sub));
             DropOutcome {
                 volatile_written: body_out.volatile_written,
                 ..DropOutcome::default()
@@ -424,7 +423,7 @@ fn analyze_expr(expr: &Expr, env: &mut DropEnv<'_>) -> DropOutcome {
     }
 }
 
-fn analyze_method_call(mc: &syn::ExprMethodCall, env: &mut DropEnv<'_>) -> DropOutcome {
+fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     let mut out = analyze_expr(&mc.receiver, env);
     for arg in &mc.args {
         out = out.seq(analyze_expr(arg, env));
@@ -434,8 +433,12 @@ fn analyze_method_call(mc: &syn::ExprMethodCall, env: &mut DropEnv<'_>) -> DropO
         if let Some(field) = env.expr_secret_field(&mc.receiver) {
             out.scrubbed.insert(field);
         } else if env.expr_is_self(&mc.receiver) && m == "zeroize" {
-            out.scrubbed
-                .extend(env.info.unwrapped_owned_secret_fields.iter().cloned());
+            out.scrubbed.extend(
+                env.info
+                    .unwrapped_owned_secret_fields
+                    .iter()
+                    .map(String::as_str),
+            );
         }
     } else if m == "write_volatile"
         && let Some(field) = env.expr_secret_field(&mc.receiver)
@@ -445,7 +448,7 @@ fn analyze_method_call(mc: &syn::ExprMethodCall, env: &mut DropEnv<'_>) -> DropO
     out
 }
 
-fn analyze_call(ec: &syn::ExprCall, env: &mut DropEnv<'_>) -> DropOutcome {
+fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
     let mut out = DropOutcome::default();
     for arg in &ec.args {
         out = out.seq(analyze_expr(arg, env));
@@ -466,8 +469,12 @@ fn analyze_call(ec: &syn::ExprCall, env: &mut DropEnv<'_>) -> DropOutcome {
             if let Some(field) = env.expr_secret_field(first) {
                 out.scrubbed.insert(field);
             } else if env.expr_is_self(first) && env.path_matches(&ep.path, "zeroize") {
-                out.scrubbed
-                    .extend(env.info.unwrapped_owned_secret_fields.iter().cloned());
+                out.scrubbed.extend(
+                    env.info
+                        .unwrapped_owned_secret_fields
+                        .iter()
+                        .map(String::as_str),
+                );
             }
         }
         return out;
@@ -481,16 +488,14 @@ fn analyze_call(ec: &syn::ExprCall, env: &mut DropEnv<'_>) -> DropOutcome {
     out
 }
 
-fn analyze_for_loop(ef: &syn::ExprForLoop, env: &mut DropEnv<'_>) -> DropOutcome {
-    let mut sub = env.clone_scope();
-    if let Some(field) = env.expr_secret_field(&ef.expr) {
-        let mut names = Vec::new();
-        collect_pat_idents(&ef.pat, &mut names);
-        for name in names {
-            sub.field_bindings.insert(name, field.clone());
+fn analyze_for_loop<'a>(ef: &syn::ExprForLoop, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
+    let field = env.expr_secret_field(&ef.expr);
+    let body_out = env.in_scope(|sub| {
+        if let Some(field) = field {
+            sub.bind_pat_to_field(&ef.pat, field);
         }
-    }
-    let body_out = analyze_block(&ef.body, &mut sub);
+        analyze_block(&ef.body, sub)
+    });
     DropOutcome {
         scrubbed: body_out.scrubbed,
         volatile_written: body_out.volatile_written,
