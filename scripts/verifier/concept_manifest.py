@@ -36,6 +36,29 @@ class IntraLevelConceptRule:
 
 INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
     IntraLevelConceptRule(
+        name="level-02-cow",
+        level=2,
+        introducing_lesson_file="04-smart-pointers-and-interior-mutability.md",
+        pattern=re.compile(r"\bCow\b"),
+        description="`Cow` smart pointer `{match}`",
+    ),
+    IntraLevelConceptRule(
+        name="level-02-iterator-adapters",
+        level=2,
+        introducing_lesson_file="05-iterators-and-closures.md",
+        pattern=re.compile(
+            r"\.(?:iter|into_iter|iter_mut|enumerate|map|filter|fold|collect|any|all|find)\s*\("
+        ),
+        description="iterator adapter `{match}`",
+    ),
+    IntraLevelConceptRule(
+        name="level-02-closures",
+        level=2,
+        introducing_lesson_file="05-iterators-and-closures.md",
+        pattern=re.compile(r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)"),
+        description="closure syntax `{match}`",
+    ),
+    IntraLevelConceptRule(
         name="level-04-tokio-runtime",
         level=4,
         introducing_lesson_file="05-tokio-runtime-patterns-and-pitfalls.md",
@@ -46,6 +69,70 @@ INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
 
 
 CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
+    ConceptRule(
+        name="option-result",
+        introducing_level=2,
+        pattern=re.compile(
+            r"\b(?:Option|Result|Some|None|Ok|Err)\b|\.(?:unwrap_or|ok_or)\s*\("
+        ),
+        description="`Option`/`Result` construct `{match}`",
+    ),
+    ConceptRule(
+        name="try-operator",
+        introducing_level=2,
+        pattern=re.compile(r"\?"),
+        description="`?` error-propagation operator `{match}`",
+    ),
+    ConceptRule(
+        name="cow-smart-pointer",
+        introducing_level=2,
+        pattern=re.compile(r"\bCow\b"),
+        description="`Cow` smart pointer `{match}`",
+    ),
+    ConceptRule(
+        name="iterator-adapters",
+        introducing_level=2,
+        pattern=re.compile(
+            r"\.(?:iter|into_iter|iter_mut|enumerate|map|filter|fold|collect)\s*\("
+        ),
+        description="iterator adapter `{match}`",
+    ),
+    ConceptRule(
+        name="use-imports",
+        introducing_level=2,
+        pattern=re.compile(r"\buse\s+[a-zA-Z_:]"),
+        description="`use` import `{match}`",
+    ),
+    ConceptRule(
+        name="pub-visibility",
+        introducing_level=2,
+        pattern=re.compile(r"\bpub\b"),
+        description="`pub` visibility modifier `{match}`",
+    ),
+    ConceptRule(
+        name="assert-macros",
+        introducing_level=2,
+        pattern=re.compile(r"\bassert(?:_eq|_ne)?!"),
+        description="assertion macro `{match}`",
+    ),
+    ConceptRule(
+        name="mod-declarations",
+        introducing_level=3,
+        pattern=re.compile(r"\bmod\s+\w+"),
+        description="module declaration `{match}`",
+    ),
+    ConceptRule(
+        name="test-attributes",
+        introducing_level=3,
+        pattern=re.compile(r"#\[\s*test\s*\]"),
+        description="test attribute `{match}`",
+    ),
+    ConceptRule(
+        name="std-io-fs-process",
+        introducing_level=3,
+        pattern=re.compile(r"\bstd::(?:io|fs|process)::"),
+        description="`std::io`/`std::fs`/`std::process` API `{match}`",
+    ),
     ConceptRule(
         name="serde-macros",
         introducing_level=3,

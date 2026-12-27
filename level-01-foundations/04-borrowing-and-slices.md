@@ -114,7 +114,6 @@ for p in &ports {
 for p in &mut ports {
     *p += 1;
 }
-assert_eq!((count, ports), (2, [81, 444, 8081]));
 println!("count={count}, ports={ports:?}");
 // count=2, ports=[81, 444, 8081]
 ```
@@ -137,8 +136,9 @@ println!("count={count}, ports={ports:?}");
 
 ```rust
 fn first_word(text: &str) -> &str {
-    for (i, &byte) in text.as_bytes().iter().enumerate() {
-        if byte == b' ' {
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b' ' {
             return &text[..i]; // شريحة صفرية النسخ (Zero-copy)
         }
     }
@@ -146,29 +146,28 @@ fn first_word(text: &str) -> &str {
 }
 
 let title = String::from("Rust Systems");
-assert_eq!(first_word(&title), "Rust");
 println!("الأولى: {}", first_word(&title));
 // الأولى: Rust
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تعرض `.as_bytes().iter().enumerate()` كل بايت مع فهرسه `i`؛ والنمط `&byte` يفكّ المرجع إلى `u8`.
+1. تعيد `text.as_bytes()` شريحة بايتات `&[u8]`، ونمرّ على فهارسها `0..bytes.len()` بحثًا عن أول مسافة `b' '`.
 2. لأن بايتات الاستمرار في UTF-8 تقع في `0x80..=0xBF`، يستحيل ظهور المسافة `b' '` (`0x20`) وسط حرف متعدد البايتات، فيكون `&text[..i]` آمنًا دائمًا.
 
 **كود قصير (مقارنة أحجام المؤشرات والترويسات على 64-بت):**
 
 ```rust
-use std::mem::size_of;
+let thin = std::mem::size_of::<&u8>();
+let arr_ref = std::mem::size_of::<&[u8; 4]>();
+let str_slice = std::mem::size_of::<&str>();
+let byte_slice = std::mem::size_of::<&[u8]>();
+let owned_str = std::mem::size_of::<String>();
+let owned_vec = std::mem::size_of::<Vec<u8>>();
 
-let thin = size_of::<&u8>();           // 8 بايت: (ptr)
-let str_slice = size_of::<&str>();     // 16 بايت: (ptr, len)
-let byte_slice = size_of::<&[u8]>();   // 16 بايت: (ptr, len)
-let owned_str = size_of::<String>();   // 24 بايت: (ptr, len, cap)
-
-assert_eq!((size_of::<&[u8; 4]>(), str_slice, byte_slice), (thin, 2 * thin, 2 * thin));
-assert_eq!((owned_str, size_of::<Vec<u8>>()), (3 * thin, 3 * thin));
-println!("&u8={thin}B, &str={str_slice}B, String={owned_str}B");
-// &u8=8B, &str=16B, String=24B
+println!("&u8={thin}B, &[u8;4]={arr_ref}B, &str={str_slice}B, &[u8]={byte_slice}B");
+// &u8=8B, &[u8;4]=8B, &str=16B, &[u8]=16B
+println!("String={owned_str}B, Vec<u8>={owned_vec}B");
+// String=24B, Vec<u8>=24B
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -198,7 +197,6 @@ let (head, body) = frame.split_at_mut(2);
 head[0] += body[1];
 body[0] += head[1];
 
-assert_eq!((metrics, frame), ((15, 30), [5, 2, 5, 4]));
 println!("metrics={metrics:?}, frame={frame:?}");
 // metrics=(15, 30), frame=[5, 2, 5, 4]
 ```
@@ -235,7 +233,6 @@ let r = &mut v;
 let ro: &Vec<usize> = &*r; // إعادة استعارة صريحة للقراءة
 let current = ro.len();
 r.push(current);           // انتهى عمر ro → عاد r نشطًا
-assert_eq!(v, [6, 20, 2, 3]);
 println!("v={v:?}");
 // v=[6, 20, 2, 3]
 ```
@@ -246,16 +243,16 @@ println!("v={v:?}");
 
 ### خطأ قريب (Near-Miss): استعارة متغيرة ثانية أثناء تقييم المعاملات (`E0499`)
 
-يسمح طور الحجز في الاستعارات ثنائية الطور بقراءات `&v` فقط أثناء تقييم الوسائط، ويرفض استعارة تعديل ثانية `&mut v` مثل `v.pop()`:
+يسمح طور الحجز في الاستعارات ثنائية الطور بقراءات `&v` فقط أثناء تقييم الوسائط، ويرفض استعارة تعديل ثانية `&mut v` مثل `v.remove(0)`:
 
 ```rust
 // ❌ Two-Phase Borrows لا تسمح باستعارة &mut ثانية أثناء تقييم المعاملات
 let mut v = vec![1usize, 2];
 // خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
-v.push(v.pop().unwrap_or(0));
+v.push(v.remove(0));
 ```
 
-**لماذا يفشل؟** طور الحجز يقبل قراءات `&v` فقط؛ أما `v.pop()` فيطلب `&mut v` ثانيةً. افصلها إلى `let last = v.pop().unwrap_or(0); v.push(last);`.
+**لماذا يفشل؟** طور الحجز يقبل قراءات `&v` فقط؛ أما `v.remove(0)` فيطلب `&mut v` ثانيةً. افصلها إلى سطرين: `let first = v.remove(0); v.push(first);`.
 
 ### ب) كيف يستفيد محرّك التحسين `LLVM` من ضمان `noalias`؟
 
@@ -305,7 +302,7 @@ println!("بعد: {nums:?}");
 
 ## تحدي
 
-اكتب دالة `trim_bearer(s: &str) -> &str` تعيد شريحة من `s` دون البادئة `"Bearer "` إن وُجدت (باستخدام `strip_prefix("Bearer ")` مع `unwrap_or(s)`) دون أي تخصيص Heap. اختبرها مع `String::from("Bearer token123")`، وتحقق عبر `assert_eq!` أن `size_of::<&str>() == 2 * size_of::<&u8>()`.
+اكتب دالة `trim_bearer(s: &str) -> &str` تعيد شريحة من `s` دون البادئة `"Bearer "` إن وُجدت (باستخدام `s.starts_with("Bearer ")` والاقتطاع `&s["Bearer ".len()..]`) دون أي تخصيص Heap. اختبرها مع `String::from("Bearer token123")`، واطبع طول الرمز ومقارنة `std::mem::size_of::<&str>()` مع `2 * std::mem::size_of::<&u8>()`.
 
 > **تنبيه أمني ومعياري (`RFC 9110`):** مخطط `Bearer` في بروتوكول نقل النص التشعبي (**HTTP**) غير حساس لحالة الأحرف (`eq_ignore_ascii_case("bearer ")` في الإنتاج)، ولا تطبع أبدًا الرمز الخام في السجلات — اكتفِ بطوله فقط.
 
@@ -314,15 +311,15 @@ println!("بعد: {nums:?}");
 
 ```rust
 fn trim_bearer(s: &str) -> &str {
-    s.strip_prefix("Bearer ").unwrap_or(s)
+    let prefix = "Bearer ";
+    if s.starts_with(prefix) { &s[prefix.len()..] } else { s }
 }
 
 let header = String::from("Bearer token123");
 let token = trim_bearer(&header);
-assert_eq!(token, "token123");
-assert_eq!(std::mem::size_of::<&str>(), 2 * std::mem::size_of::<&u8>());
-println!("token_len={}", token.len());
-// token_len=8
+let double_width = std::mem::size_of::<&str>() == 2 * std::mem::size_of::<&u8>();
+println!("token_len={}, double_width={double_width}", token.len());
+// token_len=8, double_width=true
 ```
 
 </details>

@@ -92,20 +92,21 @@ println!("المخرج المستقل: {res}");
 **كود قصير (معامل مرجعي واحد دون كتابة `'a`):**
 
 ```rust
-fn packet_header(raw: &[u8], len: usize) -> Option<&[u8]> {
-    raw.get(..len)
+fn packet_header(raw: &[u8], len: usize) -> &[u8] {
+    let clamped = if len < raw.len() { len } else { raw.len() };
+    &raw[..clamped]
 }
 
 let raw = [0xDE, 0xAD, 0xBE, 0xEF];
-assert_eq!(packet_header(&raw, 2), Some(&[0xDE, 0xAD][..]));
-assert_eq!(packet_header(&raw, 64), None);
 println!("الترويسة: {:X?}", packet_header(&raw, 2));
-// الترويسة: Some([DE, AD])
+// الترويسة: [DE, AD]
+println!("المقيدة: {:X?}", packet_header(&raw, 64));
+// المقيدة: [DE, AD, BE, EF]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. لأن `raw: &[u8]` هو المرجع المُدخَل الوحيد، يستنتج المترجم `fn packet_header<'a>(raw: &'a [u8], len: usize) -> Option<&'a [u8]>` تلقائيًا.
-2. تعيد `raw.get(..len)` شريحةً آمنةً أو `None` عند تجاوز الطول، ويعرض `{:X?}` البايتات بالست عشري الكبير.
+1. لأن `raw: &[u8]` هو المرجع المُدخَل الوحيد، يستنتج المترجم `fn packet_header<'a>(raw: &'a [u8], len: usize) -> &'a [u8]` تلقائيًا.
+2. يقيّد `clamped` الطول بسقف `raw.len()` فتعود شريحة آمنة دائمًا دون تجاوز الحدود، ويعرض `{:X?}` البايتات بالست عشري الكبير.
 
 ---
 
@@ -119,23 +120,25 @@ println!("الترويسة: {:X?}", packet_header(&raw, 2));
 
 ```rust
 fn take_word<'a>(input: &mut &'a str) -> &'a str {
-    let trimmed = input.trim_start();
-    let (word, rest) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
-    *input = rest;
-    word
+    let s = input.trim_start();
+    let mut i = 0;
+    while i < s.len() && s.as_bytes()[i] != b' ' {
+        i += 1;
+    }
+    *input = if i < s.len() { &s[i + 1..] } else { "" };
+    &s[..i]
 }
 
-let line = String::from("GET /health HTTP/1.1");
-let mut rest = line.as_str();
-let method = take_word(&mut rest); // تنتهي استعارة &mut rest فورًا
-let path = take_word(&mut rest);   // ✅ نستطيع التقدّم بينما method حيّة!
+let mut rest = "GET /health HTTP/1.1";
+let method = take_word(&mut rest);
+let path = take_word(&mut rest);
 println!("method={method} | path={path} | rest={rest}");
 // method=GET | path=/health | rest=HTTP/1.1
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يربط التوقيع `&mut &'a str -> &'a str` الكلمة المُعادة بعمر النص الأصلي `'a` لا بعمر الاستعارة `&mut`.
-2. تزيل `trim_start()` المسافات البادئة وتقسم `split_once(' ')` النص عند أول مسافة دون نسخ.
+2. تزيل `trim_start()` المسافات البادئة، ثم نبحث بحلقة فهارس عن أول مسافة `b' '` لنحدّث `*input` بالجزء المتبقي ونعيد الكلمة دون أي نسخ.
 3. تتحرّر `&mut rest` فور عودة `take_word`، فنستدعيها مجددًا للحصول على `path` بينما `method` ما زالت صالحةً.
 
 ---
@@ -277,7 +280,6 @@ fn pick_first<'a>(a: &'a str, b: &'a str) -> &'a str {
 let primary = String::from("");
 let fallback = String::from("prod");
 let active = pick_first(&primary, &fallback);
-assert_eq!(active, "prod");
 println!("env={active}");
 // env=prod
 ```

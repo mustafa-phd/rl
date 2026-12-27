@@ -32,6 +32,31 @@ println!("{tok}");
 2. الدالة `build_token` هي الواجهة العامة المستقرة (`pub`).
 3. لحصر دالة في الوحدة الأب المباشرة فقط نستخدم **`pub(super)`**.
 
+### تحصين آلات الحالة بحدود الوحدة (`mod sealed` والحقول الخاصة)
+
+في [الدرس 2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[الدرس 2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md) بنينا آلات الحالة `Typestate`؛ والآن بعد تعلّم `mod` و `pub` يمكننا إغلاق سمة الحالة داخل وحدة خاصة **`mod sealed`** وإبقاء حقول الهيكل خاصة، فيستحيل على أي مستهلك خارجي تنفيذ السمة لنوع مزوّر (**`E0277`**) أو بناء حالة معتمدة حرفيًا (**`E0451`**):
+
+```rust
+mod release_gate {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Pending(());
+    pub struct Approved(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Approved {}
+    pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn approve(g: Gate<Pending>) -> Gate<Approved> {
+        Gate(g.0, Default::default())
+    }
+}
+let _ = release_gate::approve;
+```
+
+**ما يحدث خطوة خطوة:**
+1. لأن `mod sealed` خاصة داخل `release_gate`، يعجز أي كود خارجي عن تنفيذ `State` لنوع مزوّر (`E0277`).
+2. لأن حقول `Gate` وعلامتَي `Pending(())`/`Approved(())` خاصة، يُرفض البناء الحرفي من الخارج بـ `E0451` ويبقى `approve` المسار الشرعي الوحيد.
+
 ## مثال عملي: تهيئة مساحة عمل حديثة (`Cargo.toml` الجذر + وراثة التبعيات + الميزات الإضافية)
 
 **المشكلة في جملة:** تكرار إصدارات التبعيات وإعدادات البناء في كل حزمة داخل مشروع متعدد الحزم يسبّب تضارب الإصدارات وبطء إعادة الترجمة.

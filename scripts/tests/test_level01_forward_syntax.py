@@ -25,8 +25,20 @@ from verifier.markdown_checks.short_fn_main import (  # noqa: E402
 )
 
 REPO_ROOT = SCRIPTS_DIR.parent
+L1_README_REL = "level-01-foundations/README.md"
+L1_1_REL = "level-01-foundations/01-cargo-variables-and-types.md"
 L1_2_REL = "level-01-foundations/02-functions-and-control-flow.md"
 L1_3_REL = "level-01-foundations/03-memory-model-and-ownership.md"
+L1_ALL_LESSONS = (
+    L1_1_REL,
+    L1_2_REL,
+    L1_3_REL,
+    "level-01-foundations/04-borrowing-and-slices.md",
+    "level-01-foundations/05-lifetimes.md",
+    "level-01-foundations/06-utf8-strings-and-os-paths.md",
+    "level-01-foundations/07-day-one-tooling-and-debugging.md",
+    "level-01-foundations/08-lifetime-variance.md",
+)
 
 
 class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
@@ -88,7 +100,8 @@ class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
             "شرح الحلقة.\n\n"
             "```rust\n"
             "let x = loop { break 1u8; };\n"
-            "assert_eq!(x, 1);\n"
+            'println!("x={x}");\n'
+            "// x=1\n"
             "```\n"
         )
         self.assertEqual(self._run_pedagogy(L1_2_REL, good_order), [])
@@ -178,7 +191,7 @@ class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
             "```rust\n"
             "let mut services = vec![String::from(\"auth\")];\n"
             "services.push(String::from(\"billing\"));\n"
-            "let mut last = services.pop().unwrap_or(String::from(\"none\"));\n"
+            "let mut last = services.remove(services.len() - 1);\n"
             "last.push_str(\"-v1\");\n"
             "std::mem::drop(last);\n"
             "println!(\"remaining={}\", services.len());\n"
@@ -187,8 +200,37 @@ class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
         )
         self.assertEqual(self._run_pedagogy(L1_3_REL, good_l1_3), [])
 
-    def test_live_lessons_1_2_and_1_3_pass_all_guards_and_15_line_cap(self) -> None:
-        for rel in (L1_2_REL, L1_3_REL):
+    def test_l1_readme_parity_and_l1_1_stale_pointer_guards(self) -> None:
+        bad_readme = (
+            "# المستوى 1\n\n"
+            "| 1.2 | الدوال و`Option` و`Result` و`?` و`HashMap` و`Cow` |\n"
+        )
+        readme_errs = self._run_pedagogy(L1_README_REL, bad_readme)
+        for token in ("`Option`", "`Result`", "`?`", "`HashMap`", "`Cow`"):
+            self.assertTrue(
+                any(token in e for e in readme_errs),
+                f"Expected README parity error for {token}, got: {readme_errs}",
+            )
+
+        bad_l1_1 = (
+            "# 1.1 المتغيرات\n\n"
+            "العمليات المفحوصة `checked_add` تُشرح في الدرس 1.2.\n"
+        )
+        l1_1_errs = self._run_pedagogy(L1_1_REL, bad_l1_1)
+        self.assertTrue(
+            any("Lesson 2.1" in e for e in l1_1_errs),
+            f"Expected stale pointer error pointing to Lesson 2.1, got: {l1_1_errs}",
+        )
+
+    def test_live_level_01_all_lessons_pass_guards_and_15_line_cap(self) -> None:
+        readme_file = REPO_ROOT / L1_README_REL
+        readme_errs: list[str] = []
+        verify_pedagogical_ordering(
+            readme_file, readme_file.read_text(encoding="utf-8"), REPO_ROOT, readme_errs
+        )
+        self.assertEqual(readme_errs, [], f"{L1_README_REL} failed checks: {readme_errs}")
+
+        for rel in L1_ALL_LESSONS:
             md_file = REPO_ROOT / rel
             text = md_file.read_text(encoding="utf-8")
             errs: list[str] = []

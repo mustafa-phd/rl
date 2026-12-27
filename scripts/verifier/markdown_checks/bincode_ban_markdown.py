@@ -319,6 +319,18 @@ _PEDAGOGICAL_LEVEL_01_README_CHEAT_SHEET_RE = re.compile(
 )
 
 
+_PEDAGOGICAL_LEVEL_01_README_DEFERRED_CONSTRUCT_RE = re.compile(
+    r"`(?:Option|Result|HashMap|Cow|mod|pub|#\[test\]|\?)`"
+)
+
+
+_PEDAGOGICAL_L1_1_STALE_POINTER_RE = re.compile(
+    r"(?:(?:checked_|overflowing_|saturating_|wrapping_|Checked).*?(?:الدرس\s*1\.2|02-functions-and-control-flow\.md)"
+    r"|(?:الدرس\s*1\.2|02-functions-and-control-flow\.md).*?(?:checked_|overflowing_|saturating_|wrapping_|Option|Result))",
+    re.I,
+)
+
+
 _PREDICT_OUTPUT_HEADING_RE = re.compile(r"^##\s+.*توق[ّ]?ع النتيجة")
 
 
@@ -366,6 +378,6 @@ _LEVEL_01_LATER_LESSON_FORBIDDEN_CODE: Tuple[_PedagogyConstructRule, ...] = (
     ),
     _PedagogyConstructRule(
         _PEDAGOGICAL_L1_2_CLOSURE_RE,
-        "closure syntax `{match}` must not be used in Level 1 before Closures (2.4)",
+        "closure syntax `{match}` must not be used in Level 1 before Closures (2.5)",
     ),
 )
