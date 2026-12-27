@@ -9,7 +9,7 @@ from typing import List, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
-from verifier.snapshot import iter_rust_workspace_roots, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import iter_rust_workspace_roots, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from . import sloc_ceilings
 
@@ -71,7 +71,7 @@ def verify_sloc_and_inline_test_guardrails(
         for rs_file in snapshot_iter_rs_files(src_dir):
             if not rs_file.is_file():
                 continue
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             raw = snapshot_read_text(rs_file)
             line_count = len(raw.splitlines())
             max_sloc = sloc_ceilings.SRC_FILE_SLOC_CEILINGS.get(
@@ -109,10 +109,10 @@ def verify_sloc_and_inline_test_guardrails(
         for rs_file in snapshot_iter_rs_files(ws_dir):
             if not rs_file.is_file():
                 continue
-            rel_ws = rs_file.relative_to(ws_dir)
+            rel_ws = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, ws_dir))
             in_tests_dir = "tests" in rel_ws.parts
             is_test_file = in_tests_dir or _is_dedicated_test_submodule_file(rs_file)
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             if in_tests_dir and "src" not in rel_ws.parts:
                 test_raw = snapshot_read_text(rs_file)
                 test_line_count = len(test_raw.splitlines())
@@ -298,7 +298,7 @@ def verify_level04_readme_parity(
         rs_files = [
             p
             for p in snapshot_iter_rs_files(l4_examples_dir)
-            if "target" not in p.relative_to(l4_examples_dir).parts
+            if "target" not in pathlib.PurePosixPath(snapshot_rel_posix(p, l4_examples_dir)).parts
         ]
         actual_tests = sum(
             sum(1 for fn in get_rust_symbol_index(p).functions if fn.is_test)

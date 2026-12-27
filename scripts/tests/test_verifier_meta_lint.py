@@ -392,6 +392,29 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("DETAILS_OPEN_TAG_RE", joined)
             self.assertIn("duplicate `_flush_block` helper", joined)
 
+    def test_rejects_raw_relative_to_and_wildcard_imports_outside_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mc_dir = root / "scripts" / "verifier" / "markdown_checks"
+            mc_dir.mkdir(parents=True)
+            (mc_dir / "bad_rel_and_star.py").write_text(
+                "import pathlib\n"
+                "from verifier.core import *\n\n"
+                "def bad_rel(p: pathlib.Path, r: pathlib.Path) -> str:\n"
+                "    return p.relative_to(r).as_posix()\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.bad_rel_and_star import bad_rel\n"
+                "bad_rel(None, None)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("relative_to(", joined)
+            self.assertIn("wildcard import", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

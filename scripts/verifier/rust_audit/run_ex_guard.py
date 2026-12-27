@@ -6,7 +6,7 @@ import sys
 
 import pathlib
 from typing import Dict, List, Sequence
-from verifier.snapshot import get_active_snapshot
+from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
 
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
@@ -41,12 +41,12 @@ def run_ex_guard_audit_files(
         uncached_requests: List[Dict[str, object]] = []
         base_root = snap.resolved_root
         for fpath in sorted(set(files)):
-            rel_posix = snap._rel_posix(fpath)
+            rel_posix = snap.rel_posix(fpath)
             if rel_posix is None:
                 try:
-                    rel_posix = fpath.relative_to(base_root).as_posix()
+                    rel_posix = snapshot_rel_posix(fpath, base_root)
                 except ValueError:
-                    rel_posix = fpath.relative_to(repo_root).as_posix()
+                    rel_posix = snapshot_rel_posix(fpath, repo_root)
             try:
                 text = snap.read_text(fpath)
             except OSError:
@@ -90,7 +90,7 @@ def run_ex_guard_audit_files(
     requests = []
     for fpath in unique_files:
         try:
-            rel_posix = fpath.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(fpath, repo_root)
         except ValueError:
             rel_posix = fpath.as_posix()
         requests.append({"id": rel_posix, "path": str(fpath), "checks": checks})

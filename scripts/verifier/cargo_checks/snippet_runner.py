@@ -17,6 +17,7 @@ from verifier.core import (
     find_disallowed_block_editions,
     find_redundant_block_editions,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 
 def validate_snippet_block_editions(
@@ -29,7 +30,7 @@ def validate_snippet_block_editions(
     Returns the formatted `rel:line_no` location string when valid, or `None` after
     appending a diagnostic message to `errors`.
     """
-    rel = block.file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
     loc = f"{rel}:{block.line_no}"
 
     disallowed_editions = find_disallowed_block_editions(block)

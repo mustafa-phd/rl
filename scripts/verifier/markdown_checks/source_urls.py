@@ -17,7 +17,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import is_course_lesson_path, is_course_track_readme
+from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
 
 from .cross_level_topic import format_level_label
 
@@ -30,7 +30,7 @@ def verify_source_urls(
     strict_all: bool = False,
     enforced_levels: Optional[Set[str]] = None,
 ) -> None:
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     if not strict_all:
@@ -67,27 +67,13 @@ def describe_exclusion_scope(rel: pathlib.Path) -> str:
     return str(rel)
 
 
-_COURSE_EXCLUSION_SUBSTRINGS = (
-    "wasm", "wasi", "webassembly",
-    "bevy", "wgpu", "ggez", "macroquad", "fyrox",
-    "tauri", "gtk", "relm", "iced", "egui", "eframe", "slint", "fltk", "dioxus-desktop",
-    "rusqlite",
-    "windows", "ntdll", "ntoskrnl", "winapi", "image_dos_header", "image_nt_headers", "pe_parser",
-    "macos", "xnu", "mach_msg", "iokit", "kext", "apple-darwin",
-)
-_COURSE_EXCLUSIONS_PREFILTER_RE = re.compile(
-    "|".join(
-        f"(?:{p.pattern})"
-        for p in (
-            COURSE_FORBIDDEN_WASM_RE,
-            COURSE_FORBIDDEN_GAMEDEV_RE,
-            COURSE_FORBIDDEN_GUI_RE,
-            COURSE_FORBIDDEN_RUSQLITE_RE,
-            COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE,
-            COURSE_FORBIDDEN_MACOS_XNU_RE,
-        )
-    ),
-    re.I,
+_COURSE_EXCLUSION_GROUPS = (
+    (("wasm", "wasi", "webassembly"), COURSE_FORBIDDEN_WASM_RE),
+    (("bevy", "wgpu", "ggez", "macroquad", "fyrox"), COURSE_FORBIDDEN_GAMEDEV_RE),
+    (("tauri", "gtk", "relm", "iced", "egui", "eframe", "slint", "fltk", "dioxus-desktop"), COURSE_FORBIDDEN_GUI_RE),
+    (("rusqlite",), COURSE_FORBIDDEN_RUSQLITE_RE),
+    (("windows", "ntdll", "ntoskrnl", "winapi", "image_dos_header", "image_nt_headers", "pe_parser"), COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE),
+    (("macos", "xnu", "mach_msg", "iokit", "kext", "apple-darwin"), COURSE_FORBIDDEN_MACOS_XNU_RE),
 )
 
 
@@ -98,11 +84,12 @@ def verify_course_exclusions(
     errors: List[str],
 ) -> None:
     low = text.lower()
-    if not any(tok in low for tok in _COURSE_EXCLUSION_SUBSTRINGS):
+    if not any(
+        any(tok in low for tok in toks) and pat.search(text)
+        for toks, pat in _COURSE_EXCLUSION_GROUPS
+    ):
         return
-    if not _COURSE_EXCLUSIONS_PREFILTER_RE.search(text):
-        return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     scope_label = describe_exclusion_scope(rel)
     is_root_readme = rel == pathlib.Path("README.md")
 
@@ -155,7 +142,7 @@ def verify_standalone_framing(
     errors: List[str],
 ) -> None:
     """Reject roadmap-only or non-standalone framing phrases in lessons and READMEs."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     scope_label = describe_exclusion_scope(rel)
     for line_no, line in strip_fenced_blocks_for_links(text):
         for m in COURSE_FORBIDDEN_ROADMAP_FRAMING_RE.finditer(line):
@@ -174,7 +161,7 @@ def verify_toolchain_policy_prose(
     stale rustc 1.8x+/1.9x+ toolchain pins, and leaked prompt-meta labels across
     Markdown prose and fenced code comments.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     scope_label = describe_exclusion_scope(rel)
     for line_no, line in enumerate(text.splitlines(), start=1):
         for pattern, reason in TOOLCHAIN_POLICY_PROSE_RULES:
@@ -194,7 +181,7 @@ def verify_companion_crate_links(
     at least one valid relative Markdown link outside fenced code blocks whose
     resolved path exists inside examples/ or exercises/.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -216,7 +203,7 @@ def verify_companion_crate_links(
             if not resolved.exists():
                 continue
             try:
-                resolved_rel = resolved.relative_to(resolved_root)
+                resolved_rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root))
             except ValueError:
                 continue
             if resolved_rel.parts and (
@@ -250,7 +237,7 @@ def verify_starter_lab_no_facade_links(
     bullet/blockquote continuations) across all 12 levels. Explicitly allows `drills/*.rs`
     and any `exercises/.../src/.../*.rs` file that contains at least one `todo!()` stub.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -287,7 +274,7 @@ def verify_starter_lab_no_facade_links(
             if not resolved.is_file():
                 continue
             try:
-                resolved_rel = resolved.relative_to(resolved_root)
+                resolved_rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root))
             except ValueError:
                 continue
             parts = resolved_rel.parts

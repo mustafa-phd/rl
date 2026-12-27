@@ -8,7 +8,7 @@ import pathlib
 import sys
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot, snapshot_rel_posix
 
 from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
@@ -37,7 +37,6 @@ def _adapt_lex_result(cached: RustLexResult, code: str) -> RustLexResult:
         comment_spans=cached.comment_spans,
         literal_spans=cached.literal_spans,
         attr_spans=cached.attr_spans,
-        line_ranges=compute_line_ranges(code),
     )
 
 
@@ -56,7 +55,7 @@ def crate_id_for_rs_path(
         cache = _SNAPSHOT_CRATE_ID_CACHE.setdefault(snap, {})
         if rs_path in cache:
             return cache[rs_path]
-        rel_posix = snap._rel_posix(rs_path)
+        rel_posix = snap.rel_posix(rs_path)
         if rel_posix is None:
             cache[rs_path] = None
             return None
@@ -76,7 +75,7 @@ def crate_id_for_rs_path(
     try:
         resolved_root = repo_root.resolve()
         resolved_file = rs_path.resolve()
-        rel = resolved_file.relative_to(resolved_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(resolved_file, resolved_root))
     except ValueError:
         return None
     if len(rel.parts) < 3 or rel.parts[0] not in RUST_WORKSPACE_ROOTS:
@@ -84,7 +83,7 @@ def crate_id_for_rs_path(
     cur = resolved_file.parent
     while cur != resolved_root and cur.parent != cur:
         if (cur / "Cargo.toml").is_file():
-            rel_dir = cur.relative_to(resolved_root)
+            rel_dir = pathlib.PurePosixPath(snapshot_rel_posix(cur, resolved_root))
             if len(rel_dir.parts) >= 2:
                 return rel_dir.as_posix()
         cur = cur.parent
@@ -143,7 +142,7 @@ def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
         comment_spans=(),
         literal_spans=(),
         attr_spans=lex_res.attr_spans,
-        line_ranges=lex_res.line_ranges,
+        _line_ranges=lex_res._line_ranges,
     )
 
 
@@ -199,7 +198,7 @@ def _populate_cfg_test_stripped_cache(
                 ats for ats in decoded_lex.attr_spans
                 if all(ats[1] <= s or ats[0] >= e for s, e in spans)
             ),
-            line_ranges=decoded_lex.line_ranges,
+            _line_ranges=decoded_lex._line_ranges,
         )
         lex_by_text.setdefault(stripped_canon, stripped_lex)
         lex_by_text.setdefault(
@@ -275,7 +274,7 @@ def _strip_doc_only_exemptions(
     )
     shifted_literals = tuple((ns, ne) for s, e in decoded_lex.literal_spans for ns, ne in ((shift(s), shift(e)),) if ne > ns)
     shifted_attrs = tuple((ns, ne) for s, e in decoded_lex.attr_spans for ns, ne in ((shift(s), shift(e)),) if ne > ns)
-    doc_lex = RustLexResult(doc_text, doc_masked, shifted_comments, shifted_literals, shifted_attrs, compute_line_ranges(doc_text))
+    doc_lex = RustLexResult(doc_text, doc_masked, shifted_comments, shifted_literals, shifted_attrs)
     return doc_text, doc_lex, removed_ranges
 
 
@@ -356,7 +355,6 @@ def _populate_comment_stripped_lex_cache(
         comment_spans=(),
         literal_spans=shifted_literals,
         attr_spans=shifted_attrs,
-        line_ranges=compute_line_ranges(stripped_text),
     )
     lex_by_text.setdefault(stripped_canon, stripped_lex)
     lex_by_text.setdefault(
@@ -595,5 +593,4 @@ def _lex_rust2024_standalone(code: str) -> RustLexResult:
         comment_spans=(),
         literal_spans=(),
         attr_spans=(),
-        line_ranges=compute_line_ranges(code),
     )

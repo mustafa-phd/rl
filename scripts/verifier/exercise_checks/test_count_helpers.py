@@ -14,7 +14,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import mask_rust_literals, strip_line_comments
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -41,7 +41,7 @@ def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, in
                 continue
             rs_text = snapshot_read_text(rs_file)
             cleaned = mask_rust_literals(strip_line_comments(rs_text))
-            rel = rs_file.relative_to(crate_dir).as_posix()
+            rel = snapshot_rel_posix(rs_file, crate_dir)
             counts[rel] = len(TEST_ATTR_LINE_RE.findall(cleaned))
     return counts
 
@@ -63,7 +63,7 @@ def _resolve_effective_file_test_counts(
         for m in CFG_TEST_PATH_MOD_RE.finditer(rs_text):
             target_path = (rs_file.parent / m.group(1)).resolve()
             try:
-                target_rel = target_path.relative_to(crate_dir.resolve()).as_posix()
+                target_rel = snapshot_rel_posix(target_path, crate_dir.resolve())
             except ValueError:
                 continue
             delegated_total += per_file_counts.get(target_rel, 0)

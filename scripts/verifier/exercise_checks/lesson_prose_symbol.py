@@ -6,12 +6,12 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
-from verifier.core import FN_MAIN_RE, extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import (DETAILS_CLOSE_TAG_RE, FN_MAIN_RE, RUST_IDENT_WORD_RE, extract_fenced_blocks, strip_fenced_blocks_for_links)
 from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     collect_exercise_todo_free_fns, discover_anti_spoiler_level_mappings,
@@ -19,7 +19,7 @@ from .drill_comment_spoilers import (
 from .cross_level_drill import (
     PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS, _PROSE_DRIFT_BACKTICK_SPAN_RE,
     _PROSE_DRIFT_CHALLENGE_HEADING_RE, _PROSE_DRIFT_DETAILS_CLOSE_RE,
-    _PROSE_DRIFT_DETAILS_OPEN_RE, _PROSE_DRIFT_IDENT_RE, _PROSE_DRIFT_LAB_MENTION_RE,
+    _PROSE_DRIFT_DETAILS_OPEN_RE, _PROSE_DRIFT_LAB_MENTION_RE,
     _collect_exercise_public_types, _collect_prose_drift_exempt_lines,
 )
 
@@ -64,7 +64,7 @@ def verify_lesson_prose_symbol_drift(
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = md_file.relative_to(repo_root).as_posix()
+            rel_md = snapshot_rel_posix(md_file, repo_root)
             blocks = extract_fenced_blocks(md_file, text)
 
             challenge_start_line: Optional[int] = None
@@ -86,7 +86,7 @@ def verify_lesson_prose_symbol_drift(
             challenge_rust_idents: Set[str] = set()
             for block in blocks:
                 if block.info_tokens and block.info_tokens[0] == "rust":
-                    idents = _PROSE_DRIFT_IDENT_RE.findall(block.body)
+                    idents = RUST_IDENT_WORD_RE.findall(block.body)
                     if (
                         challenge_start_line is not None
                         and block.line_no >= challenge_start_line
@@ -109,7 +109,7 @@ def verify_lesson_prose_symbol_drift(
                 active_idents = _active_rust_idents(line_no)
                 seen_on_line: Set[str] = set()
                 for span in _PROSE_DRIFT_BACKTICK_SPAN_RE.findall(line):
-                    for ident in _PROSE_DRIFT_IDENT_RE.findall(span):
+                    for ident in RUST_IDENT_WORD_RE.findall(span):
                         if (
                             ident in seen_on_line
                             or ident not in watched
@@ -136,7 +136,7 @@ def verify_lesson_prose_symbol_drift(
                     if _PROSE_DRIFT_LAB_MENTION_RE.search(bline):
                         continue
                     seen_on_line = set()
-                    for ident in _PROSE_DRIFT_IDENT_RE.findall(bline):
+                    for ident in RUST_IDENT_WORD_RE.findall(bline):
                         if (
                             ident in seen_on_line
                             or ident not in watched
@@ -206,7 +206,7 @@ def verify_level08_abi_and_anti_spoilers(
         masked_src = lex_rust2024_via_audit(src).masked_code
         cfg_spans = get_cfg_test_spans_via_audit(src)
         test_src = masked_src[cfg_spans[0][0] :] if cfg_spans else ""
-        rel_layout = layout_rs.relative_to(repo_root).as_posix()
+        rel_layout = snapshot_rel_posix(layout_rs, repo_root)
         layout_sym = get_rust_symbol_index(layout_rs)
 
         repr_c_structs = [
@@ -254,7 +254,7 @@ def verify_level08_abi_and_anti_spoilers(
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
@@ -330,7 +330,7 @@ def _collect_crate_drill_metadata(
     for drill_file in sorted(drills_dir.glob("*.rs")):
         if not drill_file.is_file():
             continue
-        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        rel_drill = snapshot_rel_posix(drill_file, repo_root)
         sym_idx = get_rust_symbol_index(drill_file)
         if not any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
             lib_drills.add(rel_drill)
@@ -359,7 +359,7 @@ def _collect_crate_drill_functions(
     for drill_file in sorted(drills_dir.glob("*.rs")):
         if not drill_file.is_file():
             continue
-        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        rel_drill = snapshot_rel_posix(drill_file, repo_root)
         sym_idx = get_rust_symbol_index(drill_file)
         for fn in sym_idx.functions:
             if fn.has_body and fn.name not in _DRILL_SYMBOL_IGNORED_NAMES:
@@ -379,7 +379,7 @@ def _collect_crate_src_todo_functions(
     for rs_file in snapshot_iter_rs_files(src_dir):
         if not rs_file.is_file():
             continue
-        rel_src = rs_file.relative_to(repo_root).as_posix()
+        rel_src = snapshot_rel_posix(rs_file, repo_root)
         sym_idx = get_rust_symbol_index(rs_file)
         for fn in sym_idx.functions:
             if (

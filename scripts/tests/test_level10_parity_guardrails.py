@@ -741,6 +741,93 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         errs_strobe = self._run_l10("02b-embedded-hal-drivers.md", bad_strobe)
         self.assertTrue(any("strobe_latch" in e for e in errs_strobe), errs_strobe)
 
+    def test_level10_hardened_fail_open_guardrails_and_block_comment_masking(self) -> None:
+        # 1. `try_xdp_firewall` returning `Ok(1)` must NOT skip checks
+        bad_ok1 = (
+            "# 10.4\n\n## 5. XDP\n\n```rust\n"
+            "fn try_xdp_firewall(_ctx: &XdpContext) -> Result<u32, ()> { Ok(1) }\n"
+            "```\n"
+        )
+        errs_ok1 = self._run_l10("04-ebpf-kernel-observability-aya.md", bad_ok1)
+        self.assertTrue(any("try_xdp_firewall" in e for e in errs_ok1), errs_ok1)
+
+        # 2. MMIO bitmask `+` with local `let` binding & trailing `// ❌` must still fail
+        from verifier.markdown_checks.level10_xdp_mmio_guardrails import verify_level10_mmio_bitmask_add_guard
+
+        bad_mmio = (
+            "# 10.2\n\n## 2. MMIO\n\n```rust\n"
+            "fn set_bits(reg: *mut u32) {\n"
+            "    let flags = BIT_ENABLE + BIT_READY;\n"
+            "    unsafe { core::ptr::write_volatile(reg, flags); }\n"
+            "}\n```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp_mmio:
+            root_mmio = pathlib.Path(tmp_mmio)
+            md_mmio = root_mmio / "level-10-os-nostd-and-ebpf" / "02-mmio-volatile-and-interrupts.md"
+            md_mmio.parent.mkdir(parents=True)
+            md_mmio.write_text(bad_mmio, encoding="utf-8")
+            errs_mmio: list[str] = []
+            verify_level10_mmio_bitmask_add_guard(md_mmio, bad_mmio, root_mmio, errs_mmio)
+        self.assertTrue(any("level10-mmio-bitmask-add" in e for e in errs_mmio), errs_mmio)
+
+        # 3. `#[repr(align(N))]` without `C` on multi-field struct must be flagged
+        bad_align = (
+            "# 10.2\n\n## 2. MMIO\n\n```rust\n"
+            "#[repr(align(8))]\n"
+            "struct BadDesc { a: u8, b: u32 }\n"
+            "```\n"
+        )
+        errs_align = self._run_l10("02-mmio-volatile-and-interrupts.md", bad_align)
+        self.assertTrue(any("repr(C, align" in e or "level10-repr-align-layout" in e for e in errs_align), errs_align)
+
+        # 4. Lesson 10.1 multi-section lesson missing `struct BumpSlab` must fail
+        missing_bump = (
+            "# 10.1\n\n## 1. المقدمة\n\n## 2. المخصص\n\n"
+            "```rust\nstruct FixedVec<const N: usize> { items: [u16; N] }\n"
+            "impl<const N: usize> FixedVec<N> { fn push(&mut self, _v: u16) -> Result<(), u16> { Ok(()) } }\n```\n"
+        )
+        errs_bump = self._run_l10("01-no-std-and-alloc.md", missing_bump)
+        self.assertTrue(any("BumpSlab" in e for e in errs_bump), errs_bump)
+
+        # 5. Lesson 10.3 `compile_fail` block must NOT satisfy `SandboxPolicy::WORKER_STRICT.check(...)`
+        cf_only_103 = (
+            "# 10.3\n\n## 1. السياسة\n\n"
+            "```rust,compile_fail\n"
+            "let _ = SandboxPolicy::WORKER_STRICT.check(0);\n"
+            "```\n"
+        )
+        errs_103 = self._run_l10("03-syscalls-and-sandboxing.md", cf_only_103)
+        self.assertTrue(any("WORKER_STRICT" in e for e in errs_103), errs_103)
+
+        # 6. Block-commented `/* fn read_sensor_reg ... */` must not satisfy real-driver invocation
+        commented_mock = (
+            self._minimal_valid_sec3_02b()
+            + "## 5. سمة `SpiDevice`\n\n### ب) اختبار المشغّل بمحاكٍ\n\n"
+            "```rust\n"
+            "/* fn read_sensor_reg<S>(s: &mut S) { let _ = s; } read_sensor_reg(&mut spi); */\n"
+            "fn dummy() {}\n"
+            "```\n"
+        )
+        errs_mock = self._run_l10("02b-embedded-hal-drivers.md", commented_mock)
+        self.assertTrue(any("read_sensor_reg" in e or "5.ب" in e or "SpiDevice" in e for e in errs_mock), errs_mock)
+
+        # 7. `ex10_nostd_mmio` rejects commented-out `v6_telnet[18..20]` inside doc-comment doctest
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True)
+            ex_lib = root / "examples" / "level-10-nostd" / "src" / "lib.rs"
+            ex_lib.parent.mkdir(parents=True)
+            ex_lib.write_text(
+                "//! ```rust\n"
+                "//! let mut v6_telnet = [0u8; 74];\n"
+                "//! // v6_telnet[18..20].copy_from_slice(&23u16.to_be_bytes());\n"
+                "//! ```\n",
+                encoding="utf-8",
+            )
+            errs_v6: list[str] = []
+            verify_ex10_nostd_mmio_parity(root, errs_v6)
+            self.assertTrue(any("v6_telnet" in e for e in errs_v6), errs_v6)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ from verifier.core import (
     miri_manifest_text,
     first_diagnostic_line,
     resolve_block_edition,
+    BACKTICK_SLUG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.parsers import CargoWorkspaceResolver
 from verifier.rust_audit import (
@@ -24,7 +25,7 @@ from verifier.rust_audit import (
     prepare_rust_block_source,
     symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .ci_shared_crate import is_miri_eligible
 from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
@@ -81,7 +82,6 @@ def verify_miri_block(
             print(f"  [MIRI OK] {loc}")
 
 
-_RUST_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 
 _RUST_MACRO_DEF_RE = re.compile(r"\bmacro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -93,7 +93,6 @@ STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
 _EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
 
 
-_EXAMPLE_README_ROW_CRATE_RE = re.compile(r"`([a-z][a-z0-9-]+)`")
 
 
 _LEVEL_PREFIX_RE = re.compile(r"^level-(\d{2})-")
@@ -280,12 +279,12 @@ def _iter_local_workspace_path_deps(
             if not dep_dir.is_dir() or dep_dir in seen:
                 continue
             if snap is not None:
-                dep_rel = snap._rel_posix(dep_dir)
+                dep_rel = snap.rel_posix(dep_dir)
                 if not dep_rel or not (dep_rel == "examples" or dep_rel.startswith("examples/")):
                     continue
             else:
                 try:
-                    dep_dir.relative_to(examples_root)
+                    pathlib.PurePosixPath(snapshot_rel_posix(dep_dir, examples_root))
                 except ValueError:
                     continue
             seen.add(dep_dir)
@@ -324,7 +323,7 @@ def _index_rust_source_into(
 ) -> None:
     """Populate `CrateSymbolIndex` from Rust source via `ex-guard-audit` lexer and AST `symbol_index`."""
     lexed = lex_rust2024_via_audit(source)
-    index.all_tokens.update(_RUST_IDENT_TOKEN_RE.findall(lexed.masked_code))
+    index.all_tokens.update(RUST_IDENT_WORD_RE.findall(lexed.masked_code))
 
     sym_idx = symbol_index_via_audit(source)
     for mac in sym_idx.macros:

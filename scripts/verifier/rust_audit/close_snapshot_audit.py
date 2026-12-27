@@ -310,7 +310,6 @@ def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResul
         comment_spans=tuple(comment_spans),
         literal_spans=literal_spans,
         attr_spans=attr_spans,
-        line_ranges=compute_line_ranges(code),
     )
 
 

@@ -15,6 +15,7 @@ from verifier.core import (
     is_fence_close,
     parse_fence_open,
     extract_fenced_blocks,
+    DETAILS_CLOSE_TAG_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
@@ -23,7 +24,7 @@ from verifier.rust_audit import (
     strip_line_comments,
     symbol_index_via_audit,
 )
-from verifier.snapshot import is_course_lesson_path
+from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
 from .level01_02_pedagogy_tables import (
@@ -108,7 +109,7 @@ def verify_short_fn_main_wrappers(
       closing Cargo section in Lesson 1.1 and keeping all mid-lesson snippets unwrapped,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if not is_course_lesson_path(rel):
         return
@@ -234,7 +235,7 @@ def verify_opening_fn_main_guard(
     Uses `resolve_opening_runnable_rust_block` to bound selection to the opening section, and
     rejects empty `fn main() {}` stubs via AST `is_empty_body` metadata.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     if rel.parts[0] not in REBUILT_WORKING_OPENING_LEVELS:
@@ -454,7 +455,7 @@ def verify_level_quality_guardrails(
     2. Near-Miss Rust blocks must not contain an empty `fn main() {}` stub.
     3. Rust code blocks must not jam multiple statements or items onto a single line.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -534,7 +535,7 @@ def verify_rebuilt_non_rust_line_lengths(
     """Enforce strict `<= 110`-char line width on non-Rust fenced blocks across all 12 levels."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
     if rel.parts[0] not in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
@@ -576,7 +577,6 @@ def _is_substantive_prose_line(raw_line: str) -> bool:
 _DETAILS_OPEN_ATTR_RE = re.compile(
     r"(?:^|\s)open(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))?(?=\s|$)", re.I
 )
-_DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.I)
 
 
 def _compute_details_line_flags(lines: Sequence[str]) -> Dict[int, bool]:
@@ -587,7 +587,7 @@ def _compute_details_line_flags(lines: Sequence[str]) -> Dict[int, bool]:
         for m in DETAILS_OPEN_TAG_RE.finditer(line):
             stack.append(not bool(_DETAILS_OPEN_ATTR_RE.search(m.group(1))))
         flags[idx] = any(stack)
-        for _ in _DETAILS_CLOSE_TAG_RE.finditer(line):
+        for _ in DETAILS_CLOSE_TAG_RE.finditer(line):
             if stack:
                 stack.pop()
     return flags

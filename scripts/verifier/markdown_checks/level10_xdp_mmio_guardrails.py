@@ -6,16 +6,24 @@ import pathlib
 import re
 from typing import List
 
-from verifier.core import extract_fenced_blocks, split_top_level_commas
+from verifier.core import (
+    H2_HEADING_PREFIX_RE,
+    extract_all_fn_bodies,
+    extract_braced_span,
+    extract_fenced_blocks,
+    extract_fn_sig_and_body,
+    has_leading_vulnerable_marker,
+    skip_balanced,
+    split_top_level_commas,
+)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
     classify_block,
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
-_H2_HEADING_RE = re.compile(r"^##\s+", re.M)
 _XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
 _XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
 _NON_IPV4_FAIL_CLOSED_RE = re.compile(r"!=\s*0x0800\s*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S)
@@ -66,66 +74,8 @@ _BITMASK_CONST_OR_FLAG_RE = re.compile(
     r"(?:\b[A-Z][A-Z0-9_]{2,}\b|\b(?:flag|flags|mask|bit|bits|irq|enable_\w+|ctrl_bit|status_bit)\b|1\s*<<|0b[01_]+|0x[0-9a-fA-F_]+)"
 )
 _ADD_OP_RE = re.compile(r"(?<!\+)\+(?![+=])")
-
-
-def _extract_braced(text: str, start: int) -> str | None:
-    brace_open = text.find("{", start)
-    if brace_open == -1:
-        return None
-    depth = 0
-    for idx in range(brace_open, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace_open : idx + 1]
-    return None
-
-
-def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
-    depth = 0
-    for idx in range(pos, len(text)):
-        ch = text[idx]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch and not (close_ch == ">" and idx > 0 and text[idx - 1] == "-"):
-            depth -= 1
-            if depth == 0:
-                return idx + 1
-    return -1
-
-
-def _extract_fn_sig_and_body(masked: str, fn_end: int) -> tuple[str | None, str | None]:
-    n, idx = len(masked), fn_end
-    while idx < n and masked[idx].isspace():
-        idx += 1
-    if idx < n and masked[idx] == "<":
-        if (idx := _skip_balanced(masked, idx, "<", ">")) == -1:
-            return None, None
-        while idx < n and masked[idx].isspace():
-            idx += 1
-    if idx >= n or masked[idx] != "(" or (p_end := _skip_balanced(masked, idx, "(", ")")) == -1:
-        return None, None
-    params, p_d, b_d, a_d = masked[idx + 1 : p_end - 1], 0, 0, 0
-    for cur in range(p_end, n):
-        ch = masked[cur]
-        if ch in "([<":
-            p_d, b_d, a_d = p_d + (ch == "("), b_d + (ch == "["), a_d + (ch == "<")
-        elif ch in ")]>" and not (ch == ">" and cur > 0 and masked[cur - 1] == "-"):
-            p_d, b_d, a_d = max(0, p_d - (ch == ")")), max(0, b_d - (ch == "]")), max(0, a_d - (ch == ">"))
-        elif p_d == 0 and b_d == 0 and a_d == 0 and ch in ";{":
-            return params, (_extract_braced(masked, cur) if ch == "{" else None)
-    return params, None
-
-
-def _extract_all_fn_bodies(masked: str, fn_name: str) -> List[str]:
-    return [
-        b
-        for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", masked)
-        if (b := _extract_fn_sig_and_body(masked, m.end())[1]) is not None
-    ]
+_LET_BINDING_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)(?:\s*:[^=;]+)?\s*=\s*([^;]+);")
+_IDENT_ONLY_RE = re.compile(r"^[A-Za-z_]\w*$")
 
 
 def _preceding_attr_lines(masked: str, pos: int) -> str:
@@ -148,7 +98,7 @@ def _preceding_attr_lines(masked: str, pos: int) -> str:
 
 def _has_unsafe_get_ptr(masked_code: str) -> bool:
     return any(
-        (blk := _extract_braced(masked_code, m.start())) is not None
+        (blk := extract_braced_span(masked_code, m.start())) is not None
         and bool(_GET_PTR_CALL_RE.search(blk))
         for m in _UNSAFE_BLOCK_RE.finditer(masked_code)
     )
@@ -160,7 +110,7 @@ def _check_try_xdp_firewall(
     """Validate `try_xdp_firewall` operational safety; return True if a real handler was found."""
     found = False
     for try_m in re.finditer(r"\bfn\s+try_xdp_firewall\b", code):
-        try_params, try_body = _extract_fn_sig_and_body(code, try_m.end())
+        try_params, try_body = extract_fn_sig_and_body(code, try_m.end())
         if try_params is None or try_body is None:
             continue
         first_param = try_params.split(",", 1)[0].strip()
@@ -168,8 +118,6 @@ def _check_try_xdp_firewall(
             errors.append(
                 f"{rel_posix}:{line_no}: level10-xdp-safety lint: `try_xdp_firewall` must inspect `ctx` instead of acting as a hardcoded stub"
             )
-        if not ("0x0800" in try_body or "XDP_" in try_body or "match" in try_body or "ip[" in try_body):
-            continue
         found = True
         if _NON_IPV4_FAIL_CLOSED_RE.search(try_body) or not _NON_IPV4_XDP_PASS_RE.search(try_body):
             errors.append(
@@ -217,7 +165,7 @@ def verify_level10_04_xdp_operational_safety(
 ) -> None:
     """Enforce Lesson 10.4 XDP fail-open (`ARP`/`IPv6`/`ICMP`), fail-closed IPv4/TCP bounds,
     fragment and protocol ordering checks, `DropEvent._pad`, safe `get_ptr`, and `veth`/`bpf-linker`."""
-    has_h2 = bool(_H2_HEADING_RE.search(text))
+    has_h2 = bool(H2_HEADING_PREFIX_RE.search(text))
     found_try_xdp = found_parse_l4 = found_xdp_entry = False
     found_inspect_l2_l4 = found_parse_l2_l3 = False
     shell_bodies: List[str] = []
@@ -243,13 +191,13 @@ def verify_level10_04_xdp_operational_safety(
                         f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `fn {helper_m.group(1)}` packet-bounds helper must be annotated with `#[inline(always)]` for the eBPF verifier"
                     )
             for de_m in _DROP_EVENT_STRUCT_RE.finditer(code):
-                de_body = _extract_braced(code, de_m.start())
+                de_body = extract_braced_span(code, de_m.start())
                 if de_body is not None and not _DROP_EVENT_PAD_FIELD_RE.search(de_body):
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `struct DropEvent` must include an explicit `_pad` field to prevent uninitialized padding leaks across eBPF ringbuf/perfbuf"
                     )
 
-        for xdp_entry_body in _extract_all_fn_bodies(code, "xdp_firewall"):
+        for xdp_entry_body in extract_all_fn_bodies(code, "xdp_firewall"):
             if "#[xdp]" in code:
                 found_xdp_entry = True
             if not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
@@ -260,17 +208,17 @@ def verify_level10_04_xdp_operational_safety(
         if _check_try_xdp_firewall(code, rel_posix, block.line_no, errors):
             found_try_xdp = True
 
-        for inspect_body in _extract_all_fn_bodies(code, "inspect_l2_l4"):
+        for inspect_body in extract_all_fn_bodies(code, "inspect_l2_l4"):
             found_inspect_l2_l4 = True
             for_m = re.search(r"\bfor\b", inspect_body)
-            loop_blk = _extract_braced(inspect_body, for_m.start()) if for_m is not None else None
+            loop_blk = extract_braced_span(inspect_body, for_m.start()) if for_m is not None else None
             post_loop = inspect_body[inspect_body.find(loop_blk, for_m.start()) + len(loop_blk) :] if (for_m and loop_blk) else ""
             if not re.search(r"(?:is_vlan\s*\(|0x8100)[^{;]*\{[^}]*\bDrop\b", post_loop, re.S):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `inspect_l2_l4` must fail closed (`Drop`) on a third stacked VLAN tag after the 2-tag loop"
                 )
 
-        for l2_body in _extract_all_fn_bodies(code, "parse_l2_l3"):
+        for l2_body in extract_all_fn_bodies(code, "parse_l2_l3"):
             found_parse_l2_l3 = True
             if "0x0800" in l2_body or has_h2:
                 if _NON_IPV4_FAIL_CLOSED_RE.search(l2_body) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(l2_body):
@@ -278,7 +226,7 @@ def verify_level10_04_xdp_operational_safety(
                         f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)"
                     )
 
-        for l4_body in _extract_all_fn_bodies(code, "parse_l4_port"):
+        for l4_body in extract_all_fn_bodies(code, "parse_l4_port"):
             found_parse_l4 = True
             if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(l4_body) or not _WILDCARD_PROTO_OK_NONE_OR_PASS_RE.search(l4_body):
                 errors.append(
@@ -324,27 +272,35 @@ def verify_level10_mmio_bitmask_add_guard(
     value argument of `ptr::write_volatile(dst, val)` (use bitwise OR `|` instead)."""
     if "write_volatile" not in text:
         return
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        if classify_block(block)[0] == "compile_fail" or "// ❌" in block.body:
+        if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
             continue
         if "write_volatile" not in block.body:
             continue
         masked = lex_rust2024_via_audit(block.body).masked_code
+        local_bindings = {
+            bm.group(1): bm.group(2)
+            for bm in _LET_BINDING_RE.finditer(masked)
+        }
         for m in _WRITE_VOLATILE_CALL_RE.finditer(masked):
             open_paren = m.end() - 1
-            close_end = _skip_balanced(masked, open_paren, "(", ")")
+            close_end = skip_balanced(masked, open_paren, "(", ")")
             if close_end == -1:
                 continue
             args = split_top_level_commas(masked[open_paren + 1 : close_end - 1])
             if len(args) < 2:
                 continue
-            val_arg = args[1]
-            if not _ADD_OP_RE.search(val_arg):
-                continue
-            if _BITMASK_CONST_OR_FLAG_RE.search(val_arg):
+            val_arg = args[1].strip()
+            candidate_exprs = [val_arg]
+            if _IDENT_ONLY_RE.match(val_arg) and val_arg in local_bindings:
+                candidate_exprs.append(local_bindings[val_arg])
+            if any(
+                _ADD_OP_RE.search(expr) and _BITMASK_CONST_OR_FLAG_RE.search(expr)
+                for expr in candidate_exprs
+            ):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-mmio-bitmask-add lint: "
                     "`ptr::write_volatile` value argument combines bitmask/flag operand with arithmetic `+`; "
@@ -365,7 +321,7 @@ def verify_level10_repr_align_layout_guard(
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        if classify_block(block)[0] == "compile_fail" or "// ❌" in block.body:
+        if classify_block(block)[0] == "compile_fail" or has_leading_vulnerable_marker(block.body):
             continue
         if "align(" not in block.body:
             continue
@@ -394,9 +350,18 @@ def verify_level10_parity_extensions(
     """Additional Level 10.1 (`BumpSlab`), 10.2 (`BatchRing::drain_to`), and 10.3 (`SandboxPolicy::WORKER_STRICT.check`) checks."""
     rust_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)]
     if lesson_name == "01-no-std-and-alloc.md":
+        require_bumpslab = (
+            len(H2_HEADING_PREFIX_RE.findall(text)) >= 2
+            or "BumpSlab" in text
+            or "GlobalAlloc" in text
+        )
+        found_bumpslab = False
         for block in rust_blocks:
+            if classify_block(block)[0] == "compile_fail":
+                continue
             code = lex_rust2024_via_audit(block.body).masked_code
             if "struct BumpSlab" in code:
+                found_bumpslab = True
                 if "is_power_of_two" not in code:
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-01-bumpslab lint: `BumpSlab` must validate `align.is_power_of_two()`"
@@ -405,11 +370,15 @@ def verify_level10_parity_extensions(
                     errors.append(
                         f"{rel_posix}:{block.line_no}: level10-01-bumpslab lint: `BumpSlab` must compute aligned offset/end with overflow-safe `checked_add`"
                     )
+        if require_bumpslab and not found_bumpslab:
+            errors.append(
+                f"{rel_posix}:1: level10-01-bumpslab lint: Lesson 10.1 must include `struct BumpSlab` validating `is_power_of_two()` and `checked_add`"
+            )
     elif lesson_name == "02-mmio-volatile-and-interrupts.md":
         found_drain_to = False
         for block in rust_blocks:
             code = lex_rust2024_via_audit(block.body).masked_code
-            for body in _extract_all_fn_bodies(code, "drain_to"):
+            for body in extract_all_fn_bodies(code, "drain_to"):
                 found_drain_to = True
                 if "Release" not in body:
                     errors.append(
@@ -420,9 +389,11 @@ def verify_level10_parity_extensions(
                 f"{rel_posix}:1: level10-02-batchring lint: Lesson 10.2 must include `BatchRing::drain_to` publishing `head` with `Release`"
             )
     elif lesson_name == "03-syscalls-and-sandboxing.md":
-        has_h2 = bool(_H2_HEADING_RE.search(text))
+        has_h2 = bool(H2_HEADING_PREFIX_RE.search(text))
         found_worker_strict_check = False
         for block in rust_blocks:
+            if classify_block(block)[0] == "compile_fail":
+                continue
             code = lex_rust2024_via_audit(block.body).masked_code
             if "WORKER_STRICT" in code and (".check(" in code or "fn check(" in code):
                 found_worker_strict_check = True

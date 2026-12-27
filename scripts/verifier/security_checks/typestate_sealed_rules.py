@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import List
 
+from verifier.core import block_hash_prefix, find_struct_pub_fields
 from verifier.rust_audit import extract_brace_body
 
 _MOD_OPEN_RE = re.compile(r"\bmod\s+([A-Za-z_]\w*)\s*\{")
-_PUB_TUPLE_STRUCT_RE = re.compile(r"\bpub\s+struct\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;")
-_PUB_FIELD_IN_TUPLE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?!crate\b|super\b|self\b|in\b)")
 _ATTESTED_TYPESTATE_NAME_RE = re.compile(
     r"^(?:Signed|Verified|Authenticated|Authorized|Validated|Approved|Attested|"
     r"Sealed|Committed|Settled|Trusted|Checked|Certified|Sanitized|Confirmed|"
@@ -37,10 +35,6 @@ _PREEXISTING_UNSEALED_CAN_RW_PIN = frozenset(
 )
 
 
-def _block_hash_prefix(raw_code: str) -> str:
-    return hashlib.sha256(raw_code.strip().encode("utf-8")).hexdigest()[:12]
-
-
 def _loc_rel_posix(loc: str) -> str:
     return loc.rsplit(":", 1)[0] if ":" in loc else loc
 
@@ -64,21 +58,21 @@ def verify_sealed_typestate_extra_rules(
         mod_body = extract_brace_body(masked, mod_m.end() - 1)
         if not mod_body:
             continue
-        for st_m in _PUB_TUPLE_STRUCT_RE.finditer(mod_body):
-            name, fields = st_m.group(1), st_m.group(2)
+        for name, _kind, inner in find_struct_pub_fields(mod_body, tuple_only=True):
             if _UNVALIDATED_INPUT_PREFIX_RE.match(name):
                 continue
             if not _ATTESTED_TYPESTATE_NAME_RE.match(name):
                 continue
-            if _PUB_FIELD_IN_TUPLE_RE.search(fields):
-                errors.append(
-                    f"{loc}: sealed-typestate lint: attested tuple struct "
-                    f"`pub struct {name}(pub ...)` inside `mod {mod_m.group(1)}` exposes a `pub` "
-                    "inner field allowing callers to forge attested state; keep inner fields private"
-                )
+            if re.fullmatch(r"pub(?:\s*\([^)]*\))?\s*\(\s*\)", inner.strip()):
+                continue
+            errors.append(
+                f"{loc}: sealed-typestate lint: attested tuple struct "
+                f"`pub struct {name}(pub ...)` inside `mod {mod_m.group(1)}` exposes a `pub` "
+                "inner field allowing callers to forge attested state; keep inner fields private"
+            )
 
     rel_posix = _loc_rel_posix(loc)
-    code_hash = _block_hash_prefix(raw_code)
+    code_hash = block_hash_prefix(raw_code, strip=True)
     for tr_m in _UNSEALED_CAN_RW_TRAIT_RE.finditer(masked):
         trait_name, bounds_tail = tr_m.group(1), tr_m.group(2)
         if _SEALED_SUPERTRAIT_RE.search(bounds_tail):

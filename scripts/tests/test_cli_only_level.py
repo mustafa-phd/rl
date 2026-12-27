@@ -218,6 +218,60 @@ class TestCliOnlyLevel(unittest.TestCase):
             mock_stub.assert_called_once()
             self.assertEqual([p.name for p in mock_stub.call_args.args[1]], ["ex-01-ownership"])
 
+    def test_only_level_full_slug_normalizes_and_runs_examples_doctests_and_ex10_parity(self) -> None:
+        from verifier.cli.args import parse_cli_args
+        from verifier.cli.repo_phase import _matching_exercise_crate_dirs, run_scoped_level_phase
+        from verifier.core import Stats, normalize_level_prefixes
+
+        self.assertEqual(
+            normalize_level_prefixes({"10", "level-10", "level-10-os-nostd-and-ebpf"}),
+            {"level-10"},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True)
+            (repo / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n", encoding="utf-8"
+            )
+            (repo / "examples" / "level-10-nostd" / "src").mkdir(parents=True)
+            (repo / "examples" / "level-10-nostd" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n", encoding="utf-8"
+            )
+
+            matched = _matching_exercise_crate_dirs(repo, {"level-10-os-nostd-and-ebpf"})
+            self.assertEqual([p.name for p in matched], ["ex-10-nostd-mmio"])
+
+            args = parse_cli_args(["--root", str(repo), "--only-level", "level-10-os-nostd-and-ebpf"])
+            errors: list[str] = []
+            stats = Stats()
+            with (
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_static_guards") as mock_ex_static,
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_drills"),
+                mock.patch("verifier.cli.repo_phase.verify_starter_tests_fail") as mock_starter,
+                mock.patch("verifier.cli.repo_phase._run_scoped_drill_stub_rejection"),
+                mock.patch("verifier.cli.repo_phase.verify_compile_fail_doctests") as mock_doctests,
+                mock.patch("verifier.cli.repo_phase.verify_ex10_nostd_mmio_parity") as mock_ex10,
+                mock.patch("verifier.cli.repo_phase.verify_workspace_formatting"),
+            ):
+                run_scoped_level_phase(
+                    [],
+                    repo,
+                    args,
+                    errors,
+                    tmp_dir=repo,
+                    stats=stats,
+                    only_levels={"level-10-os-nostd-and-ebpf"},
+                )
+
+            self.assertGreaterEqual(mock_ex_static.call_count, 1)
+            passed_names = [p.name for c in mock_ex_static.call_args_list for p in c.args[1]]
+            self.assertIn("ex-10-nostd-mmio", passed_names)
+            self.assertIn("level-10-nostd", passed_names)
+            mock_starter.assert_called_once()
+            mock_doctests.assert_called_once()
+            self.assertEqual(mock_doctests.call_args.kwargs["only_levels"], {"level-10"})
+            mock_ex10.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@ from verifier.parsers import (
     expand_feature_activations, get_shared_workspace_resolver,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .embedded_drill_solutions import (
     _L09_ANTI_SPOILER_PATTERNS, _L09_DEBUG_IMPL_RE, _L09_SECRET_TUPLE_32_RE,
@@ -253,7 +253,7 @@ def verify_level09_structural_anti_spoilers(
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
@@ -453,7 +453,7 @@ def _crate_external_dependency_names(
                     continue
                 if repo_root is not None:
                     try:
-                        dep_manifest.relative_to(repo_root.resolve())
+                        pathlib.PurePosixPath(snapshot_rel_posix(dep_manifest, repo_root.resolve()))
                     except ValueError:
                         ext.add(dep_name)
                         continue

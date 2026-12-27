@@ -26,6 +26,7 @@ from verifier.security_checks import (
     is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 # --- 1. W3C traceparent non-zero spec prose guard ---
 
@@ -95,7 +96,7 @@ def verify_w3c_traceparent_spec_guard(
     non-zero, and reject non-vulnerable Rust blocks that reject `version == "00"` or `flags == "00"`."""
     if not _TRACEPARENT_PROSE_RE.search(text) and "trace_flags" not in text:
         return
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
 
     heading_has_traceparent = False
     para_has_traceparent = False
@@ -147,7 +148,7 @@ def verify_double_negation_sync_send_guard(
     """Reject Arabic/English double-negation errors like `ليست !Sync` or `is not !Send`."""
     if "!Sync" not in text and "!Send" not in text:
         return
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     for line_no, line in strip_fenced_blocks_for_links(text):
         match = _DOUBLE_NEGATION_SYNC_SEND_RE.search(line)
         if match and not _CONTRASTIVE_AR_SYNC_SEND_RE.search(line):
@@ -166,7 +167,7 @@ def verify_level11_re_lab_regression_guard(
 ) -> None:
     """Verify Lesson 11.1 retains real verbatim `objdump` disassembly (`fast_xor`), the
     stripped-binary lab reference (`re_vault_target`), and both companion example files."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     if rel != _L11_01_REL:
         return
 

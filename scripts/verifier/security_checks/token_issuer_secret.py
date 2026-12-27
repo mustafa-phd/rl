@@ -13,7 +13,7 @@ from verifier.rust_audit import (
     get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_security_parity import _PUB_FN_START_RE
 from .typestate_compliance import _collect_crate_typestate_siblings
@@ -35,7 +35,7 @@ def verify_token_issuer_secret_string_returns(
         if not src_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(src_dir):
-            rel_path = rs_file.relative_to(repo_root)
+            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in (".git", "target") for part in rel_path.parts):
                 continue
             rel_posix = rel_path.as_posix()
@@ -115,7 +115,7 @@ def verify_ttl_store_consumer_hygiene(
         scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
         for scan_dir in scan_dirs:
             for rs_file in snapshot_iter_rs_files(scan_dir):
-                rel_path = rs_file.relative_to(repo_root)
+                rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
                 if any(part in (".git", "target") for part in rel_path.parts):
                     continue
                 rel_posix = rel_path.as_posix()
@@ -247,7 +247,7 @@ def verify_invariant_secret_zeroize_guard(
             scan_dirs = [d for d in (crate_dir / s for s in subdirs) if d.is_dir()]
             for scan_dir in scan_dirs:
                 for rs_file in snapshot_iter_rs_files(scan_dir):
-                    rel_path = rs_file.relative_to(repo_root)
+                    rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
                     if any(part in (".git", "target") for part in rel_path.parts):
                         continue
                     rel_posix = rel_path.as_posix()
@@ -268,7 +268,7 @@ def verify_invariant_secret_zeroize_guard(
     for md_file in lesson_files:
         if not md_file.is_file():
             continue
-        rel_posix = md_file.relative_to(repo_root).as_posix()
+        rel_posix = snapshot_rel_posix(md_file, repo_root)
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens

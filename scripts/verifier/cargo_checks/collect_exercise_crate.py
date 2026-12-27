@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import INLINE_CODE_RE, LINK_RE
 from verifier.snapshot import (
     RepoSnapshot, get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text,
-    snapshot_resolved_root,
+    snapshot_resolved_root, snapshot_rel_posix
 )
 
 from .miri_block import (
@@ -37,7 +37,7 @@ def _index_rust_file_symbols(
     """
     snap = get_active_snapshot()
     if snap is not None:
-        rel_posix = snap._rel_posix(rs_file)
+        rel_posix = snap.rel_posix(rs_file)
         if rel_posix is not None:
             cached_text = snap.text_by_rel.get(rel_posix)
             if cached_text is not None:
@@ -289,7 +289,7 @@ def _resolve_markdown_link_target(
         if key in cache:
             return cache[key]
         resolved = (parent_dir / target_path).resolve()
-        rel_posix = snap._rel_posix(resolved)
+        rel_posix = snap.rel_posix(resolved)
         entry: Optional[Tuple[pathlib.Path, Tuple[str, ...]]] = (
             (resolved, tuple(rel_posix.split("/")))
             if rel_posix and rel_posix != "."
@@ -299,7 +299,7 @@ def _resolve_markdown_link_target(
         return entry
     resolved = (parent_dir / target_path).resolve()
     try:
-        rel_parts = resolved.relative_to(resolved_root).parts
+        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(resolved, resolved_root)).parts
     except ValueError:
         return None
     return (resolved, rel_parts) if rel_parts else None

@@ -7,12 +7,13 @@ import re
 from typing import Dict, List, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, parse_workspace_members, strip_fenced_blocks_for_links,
+    BACKTICK_SLUG_RE,
 )
 from verifier.rust_audit import symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .miri_block import (
-    _EXAMPLE_README_ROW_CRATE_RE, _EXERCISE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
+    _EXERCISE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
 )
 
 _LESSON_FILE_NUM_RE = re.compile(r"^(\d{2})([a-z])?-")
@@ -125,7 +126,7 @@ def verify_examples_reverse_pub_mod_coverage(
         if stripped.startswith("|") and not MARKDOWN_TABLE_SEP_RE.match(stripped):
             cells = [c.strip() for c in stripped.strip("|").split("|")]
             if len(cells) >= 3:
-                cm = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+                cm = BACKTICK_SLUG_RE.search(cells[0])
                 if cm is not None:
                     row_map[cm.group(1)] = (line_no, cells[1], cells[2])
 
@@ -168,7 +169,7 @@ def verify_examples_reverse_pub_mod_coverage(
         lvl_readme = level_dir / "README.md" if level_dir is not None else None
         if lvl_readme is not None and lvl_readme.is_file():
             lvl_text = snapshot_read_text(lvl_readme)
-            lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
+            lvl_rel = snapshot_rel_posix(lvl_readme, repo_root)
             for mod_name in sorted(pub_mods):
                 if not re.search(rf"\b{re.escape(mod_name)}\b", lvl_text):
                     errors.append(
@@ -228,7 +229,7 @@ def verify_examples_lesson_range_parity(
         cells = [c.strip() for c in stripped.strip("|").split("|")]
         if len(cells) < 3:
             continue
-        cm = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+        cm = BACKTICK_SLUG_RE.search(cells[0])
         if cm is None:
             continue
         crate_name = cm.group(1)

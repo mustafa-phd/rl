@@ -15,7 +15,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, strip_line_comments
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
@@ -24,12 +24,48 @@ from .lesson_readme_backlink import (
 from .level06_wave10a_guards import has_local_black_box_disclaimer
 
 
+_TOPIC_PROSE_STEMS: Dict[str, Tuple[str, ...]] = {
+    "GraphQL server architecture & DataLoader": ("dataloader", "async-graphql", "batchloader", "مشكلة"),
+    "GraphQL fragment bombs, depth/complexity/alias abuse & field-level authorization": (
+        "fragment", "alias", "field", "introspectionpolicy", "fieldsuggestionpolicy",
+        "max_expanded", "depth", "complexity", "graphql",
+    ),
+    "Supply-chain build-time hygiene (`cargo-deny`/`cargo-audit`/`cargo-vet`/`cargo-fuzz`)": (
+        "cargo-deny", "cargo-vet", "deny.toml", "audits.toml", "cargo-fuzz",
+    ),
+    "Post-build supply-chain attestation (`SBOM`/`SLSA`/`Sigstore`/`cargo-auditable`)": (
+        "sbom", "slsa", "sigstore", "cosign", "cargo-auditable", "cyclonedx", "spdx", "rekor", "fulcio", "dsse",
+    ),
+    "Linux syscall & filesystem sandboxing (`seccomp-bpf` & `Landlock`)": ("seccomp", "landlock"),
+    "Linux container isolation & async I/O (`io_uring`, `Namespaces`, `Cgroups v2`)": (
+        "io_uring", "tokio-uring", "cgroup", "pivot_root", "unshare", "clone_new",
+    ),
+    "Web auth flows & dynamic `JWKS` rotation": ("jwks", "single-flight", "cancel-safety", "pre-lookup"),
+    "Web authentication ATO attack/defense matrix": ("credential", "account", "session", "password"),
+    "Cryptographic token wire framing & `PAE` encoding": ("pre-authentication", "paseto", "v4.public.", "v4.local."),
+    "Sealed trait pattern (`mod sealed` / `pub trait Sealed`)": ("المختومة", "sealed"),
+    "Hardware key isolation, TPM 2.0 sealing, PKCS#11 session pooling & HSM/KMS lifecycle": (
+        "pkcs#11", "cka_", "tpm2_", "pcr", "signing", "c_initialize", "session", "cryptoki", "hsm", "kms",
+    ),
+    "Secure transport protocols (`TLS 1.3`/`rustls`, `QUIC`/`quinn`, `Noise`/`snow`)": (
+        "rustls", "quinn", "noise_", "transcript", "snow::", "clientconfig::",
+    ),
+    "AEAD key-committing `CMT-4` derivation & `NonceSequence` construction": (
+        "cmt-4", "noncesequence", "aes-gcm-siv", "aeadsealer", "key-committing",
+    ),
+}
+
+
 def _check_domain_topic_ownership(
     rel: str,
     level_num: int,
     sections: Sequence[Tuple[int, int, str, List[Tuple[int, str]]]],
     rule: CrossLevelTopicOwnershipRule,
     errors: List[str],
+    *,
+    non_fenced_text: Optional[str] = None,
+    headings_text: Optional[str] = None,
+    non_fenced_lower: Optional[str] = None,
 ) -> None:
     if (
         level_num < rule.min_enforced_level
@@ -37,6 +73,17 @@ def _check_domain_topic_ownership(
         or rel in rule.allowed_bridge_files
     ):
         return
+    if non_fenced_text is not None:
+        has_heading = bool(
+            rule.heading_pattern.search(headings_text if headings_text is not None else non_fenced_text)
+        )
+        if not has_heading:
+            stems = _TOPIC_PROSE_STEMS.get(rule.display_name)
+            low = non_fenced_lower if non_fenced_lower is not None else non_fenced_text.lower()
+            if stems is not None and not any(s in low for s in stems):
+                return
+            if not rule.prose_signal_pattern.search(non_fenced_text):
+                return
 
     owners_desc = _format_topic_owners(rule.canonical_owners, rule.owner_labels)
     for heading_line, heading_level, heading_text, body_lines in sections:
@@ -96,7 +143,7 @@ def verify_cross_level_topic_ownership(
     for md_file in resolved_lessons:
         if not md_file.is_file():
             continue
-        rel_path = md_file.relative_to(repo_root)
+        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if len(rel_path.parts) != 2 or rel_path.name == "README.md":
             continue
         lvl_m = LEVEL_DIR_NUM_RE.match(rel_path.parts[0])
@@ -106,7 +153,12 @@ def verify_cross_level_topic_ownership(
         rel = rel_path.as_posix()
         text = snapshot_read_text(md_file)
         non_fenced = strip_fenced_blocks_for_links(text)
+        non_fenced_text = "\n".join(raw_line for _, raw_line in non_fenced)
+        non_fenced_lower = non_fenced_text.lower()
         sections = _split_non_fenced_sections(non_fenced)
+        headings_text = "\n".join(
+            heading_text for _, heading_level, heading_text, _ in sections if heading_level >= 2
+        )
 
         for syntax_rule in BASIC_SYNTAX_RETEACH_RULES:
             _check_basic_syntax_reteach(rel, level_num, sections, syntax_rule, errors)
@@ -118,7 +170,16 @@ def verify_cross_level_topic_ownership(
             else CROSS_LEVEL_TOPIC_OWNERS
         )
         for domain_rule in topic_owners:
-            _check_domain_topic_ownership(rel, level_num, sections, domain_rule, errors)
+            _check_domain_topic_ownership(
+                rel,
+                level_num,
+                sections,
+                domain_rule,
+                errors,
+                non_fenced_text=non_fenced_text,
+                headings_text=headings_text,
+                non_fenced_lower=non_fenced_lower,
+            )
 
 
 _HASH_DOS_LOOKUP_O_N2_RE = re.compile(
@@ -184,7 +245,7 @@ def verify_scientific_claims(
        stating that exact niche discriminants are unspecified by Rust layout guarantees.
     3. Claims that `std::hint::black_box` provides constant-time or timing-attack guarantees
        without an explicit non-cryptographic disclaimer."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     if exempt_files and rel in exempt_files:
         return
 
@@ -307,7 +368,7 @@ def verify_relative_links(
     errors: List[str],
     heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
 ) -> None:
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     cache = heading_cache if heading_cache is not None else {}
     for line_no, line in strip_fenced_blocks_for_links(text):
         cleaned = INLINE_CODE_RE.sub("", line)

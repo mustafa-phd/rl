@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-import hashlib
 import pathlib
 import re
 from typing import List
 
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import (
+    H2_HEADING_PREFIX_RE,
+    block_hash_prefix,
+    extract_all_fn_bodies,
+    extract_braced_span,
+    extract_fenced_blocks,
+    extract_fn_sig_and_body,
+    skip_balanced,
+    strip_fenced_blocks_for_links,
+)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import snapshot_read_text
@@ -39,7 +47,6 @@ _STALE_SINGLE_UNSAFE_RE = re.compile(r"بحدّ\s*`?unsafe`?\s*واحد")
 _EXACT_FIVE_UNSAFE_RE = re.compile(r"\b5\s+كتل\s+`?unsafe`?")
 _IMPL_SPIDEVICE_MOCKSPI_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+MockSpi\b")
 _IMPL_OUTPUTPIN_MOCKVALVE_RE = re.compile(r"\bimpl\s+OutputPin\s+for\s+MockValve\b")
-_H2_HEADING_RE = re.compile(r"^##\s+", re.M)
 _DELAY_METHOD_DEF_RE = re.compile(r"\bfn\s+(delay_us|delay_ms)\s*\(")
 _DELAY_MS_10K_CALL_RE = re.compile(r"\.delay_ms\s*\(\s*10_000\s*\)")
 _EX10_HAL_10K_TEST_RE = re.compile(
@@ -59,75 +66,10 @@ _PREEXISTING_L10_2B_MOCKSPITX_PIN = frozenset({
 })
 
 
-def _block_hash_prefix(body: str) -> str:
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
-
-
-def _extract_braced_item(text: str, start: int) -> str | None:
-    """Return the brace-balanced `{ ... }` block starting at or after `start`, or None."""
-    brace_open = text.find("{", start)
-    if brace_open == -1:
-        return None
-    depth = 0
-    for idx in range(brace_open, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace_open : idx + 1]
-    return None
-
-
-def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
-    """Return index after matching `close_ch` starting at `pos` (`text[pos] == open_ch`), or -1."""
-    depth = 0
-    for idx in range(pos, len(text)):
-        ch = text[idx]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch and not (close_ch == ">" and idx > 0 and text[idx - 1] == "-"):
-            depth -= 1
-            if depth == 0:
-                return idx + 1
-    return -1
-
-
-def _extract_fn_sig_and_body(masked: str, fn_end: int) -> tuple[str | None, str | None]:
-    """From end of `fn <name>`, skip optional `<...>` generics, return `(params, body_or_None)`."""
-    n, idx = len(masked), fn_end
-    while idx < n and masked[idx].isspace():
-        idx += 1
-    if idx < n and masked[idx] == "<":
-        if (idx := _skip_balanced(masked, idx, "<", ">")) == -1:
-            return None, None
-        while idx < n and masked[idx].isspace():
-            idx += 1
-    if idx >= n or masked[idx] != "(" or (p_end := _skip_balanced(masked, idx, "(", ")")) == -1:
-        return None, None
-    params, p_d, b_d, a_d = masked[idx + 1 : p_end - 1], 0, 0, 0
-    for cur in range(p_end, n):
-        ch = masked[cur]
-        if ch in "([<":
-            p_d, b_d, a_d = p_d + (ch == "("), b_d + (ch == "["), a_d + (ch == "<")
-        elif ch in ")]>" and not (ch == ">" and cur > 0 and masked[cur - 1] == "-"):
-            p_d, b_d, a_d = max(0, p_d - (ch == ")")), max(0, b_d - (ch == "]")), max(0, a_d - (ch == ">"))
-        elif p_d == 0 and b_d == 0 and a_d == 0 and ch in ";{":
-            return params, (_extract_braced_item(masked, cur) if ch == "{" else None)
-    return params, None
-
-
-def _extract_all_fn_bodies(code: str, fn_name: str, *, already_masked: bool = False) -> List[str]:
-    """Extract all `{ ... }` bodies of `fn <fn_name>(...)`, skipping bodyless `;` declarations."""
-    masked = code if already_masked else lex_rust2024_via_audit(code).masked_code
-    return [b for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", masked) if (b := _extract_fn_sig_and_body(masked, m.end())[1]) is not None]
-
-
 def _has_i2c_nack_assert(code: str) -> bool:
     """Return True if an `assert!`/`assert_eq!` expression (excluding format msg args) tests `nack`/`Nack`."""
     for m in _I2C_NACK_ASSERT_RE.finditer(code):
-        if (end := _skip_balanced(code, m.end() - 1, "(", ")")) == -1:
+        if (end := skip_balanced(code, m.end() - 1, "(", ")")) == -1:
             continue
         inner, max_args = code[m.end() : end - 1], (2 if m.group(1) == "assert_eq" else 1)
         args, depth, in_str, start = [], 0, False, 0
@@ -152,7 +94,7 @@ def verify_level10_common_code_hygiene(
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if _ORDERING_SHADOW_ALIAS_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level10-alias-shadowing lint: avoid aliasing `Ordering as Ord` or compact atomic aliases (`Au`/`A8`); use canonical `Ordering` / `AtomicUsize` / `AtomicU8` names")
         if _JAMMED_CLOSING_BRACES_RE.search(code):
@@ -182,7 +124,7 @@ def verify_level10_04_parse_ipv6_parity(
         errors.append(f"{rel_posix}:{line_no}: level10-xdp-parity lint: `parse_ipv6` must not unconditionally drop `next_hdr == 44` instead of calling `parse_ipv6_frag`")
     for_m = re.search(r"\bfor\b", body)
     if for_m is not None:
-        loop_blk = _extract_braced_item(body, for_m.start())
+        loop_blk = extract_braced_span(body, for_m.start())
         post_loop = body[body.find(loop_blk, for_m.start()) + len(loop_blk) :] if loop_blk else ""
         if not re.search(r"(?:matches!\s*\([^)]*(?:0\s*\|\s*43|43\s*\|\s*44)|IPPROTO_HOPOPTS)[^{;]*\{[^}]*\bNone\b", post_loop, re.S):
             errors.append(f"{rel_posix}:{line_no}: level10-xdp-parity lint: `parse_ipv6` must reject trailing IPv6 extension headers with `None` after the 4-iteration loop")
@@ -192,7 +134,7 @@ def _verify_level10_04_guardrails(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
 ) -> None:
     """Enforce Lesson 10.4 XDP parity, RFC 791 IPv4 `MF=1` alignment, `parse_ipv6` fragment/post-loop parity, and `validate_l4` port parity."""
-    has_h2 = bool(_H2_HEADING_RE.search(text))
+    has_h2 = bool(H2_HEADING_PREFIX_RE.search(text))
     for stale, label in (
         ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
         ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
@@ -208,15 +150,15 @@ def _verify_level10_04_guardrails(
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
         rust_masked_blocks.append(code)
-        for l2_l3_body in _extract_all_fn_bodies(code, "parse_l2_l3", already_masked=True):
+        for l2_l3_body in extract_all_fn_bodies(code, "parse_l2_l3"):
             found_parse_l2_l3 = True
             if not (re.search(r"\brem\s*%\s*8\s*!=\s*0\b", l2_l3_body) or "rem.is_multiple_of(8)" in l2_l3_body):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `parse_l2_l3` is missing RFC 791 IPv4 `MF=1` 8-byte payload alignment check (`rem % 8 != 0`)")
-        for _ in _extract_all_fn_bodies(code, "parse_ipv6", already_masked=True):
+        for _ in extract_all_fn_bodies(code, "parse_ipv6"):
             found_parse_ipv6 = True
             verify_level10_04_parse_ipv6_parity(code, rel_posix, block.line_no, errors)
             break
-        for val_l4_body in _extract_all_fn_bodies(code, "validate_l4", already_masked=True):
+        for val_l4_body in extract_all_fn_bodies(code, "validate_l4"):
             if _STALE_AMP_PORTS_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `validate_l4` uses stale `[19, 11211]` ports; align with `BLOCKED_PORTS = [23, 2323]`")
             if not (_BLOCKED_23_2323_RE.search(code) and "BLOCKED_PORTS" in val_l4_body):
@@ -279,7 +221,7 @@ def verify_level10_02b_real_hal_mocks(
                 errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()`")
             for b3c in sec3c_blocks:
                 b3c_masked = lex_rust2024_via_audit(b3c.body).masked_code
-                if _FN_MUT_BOUND_RE.search(b3c_masked) and (rel_posix, _block_hash_prefix(b3c.body)) not in _PREEXISTING_L10_2B_FNMUT_PIN:
+                if _FN_MUT_BOUND_RE.search(b3c_masked) and (rel_posix, block_hash_prefix(b3c.body)) not in _PREEXISTING_L10_2B_FNMUT_PIN:
                     errors.append(
                         f"{rel_posix}:{b3c.line_no}: level10-hal-mock-trait lint: Section 3.ج must not substitute `FnMut` closures for real `SpiDevice`/`OutputPin` trait mocks"
                     )
@@ -294,7 +236,7 @@ def verify_level10_01_qemu_workflow(
     text: str, rel_posix: str, errors: List[str], file_path: pathlib.Path | None = None,
 ) -> None:
     """Ensure Lesson 10.1 retains reproducible bare-metal QEMU build & run commands in fenced shell/toml blocks."""
-    if not _H2_HEADING_RE.search(text) and "QEMU" not in text and "qemu-system-arm" not in text:
+    if not H2_HEADING_PREFIX_RE.search(text) and "QEMU" not in text and "qemu-system-arm" not in text:
         return
     src_path = file_path or pathlib.Path(rel_posix)
     fenced_cmd = "\n".join(
@@ -316,7 +258,7 @@ def _check_delay_ns_chunked_impl(
 ) -> None:
     """Verify `trait DelayNs { ... }` defines chunked `delay_us` and `delay_ms` without `saturating_mul`."""
     trait_m = re.search(r"\btrait\s+DelayNs\b", code)
-    trait_body = _extract_braced_item(code, trait_m.start()) if trait_m is not None else None
+    trait_body = extract_braced_span(code, trait_m.start()) if trait_m is not None else None
     if trait_body is None:
         errors.append(f"{source_label}:{line_no}: level10-delay-ns-overflow lint: missing `trait DelayNs` definition")
         return
@@ -327,7 +269,7 @@ def _check_delay_ns_chunked_impl(
             errors.append(f"{source_label}:{line_no}: level10-delay-ns-overflow lint: `trait DelayNs` is missing `{req_method}` implementation")
     for m in matches:
         method_name = m.group(1)
-        _, body_opt = _extract_fn_sig_and_body(trait_body, m.end() - 1)
+        _, body_opt = extract_fn_sig_and_body(trait_body, m.end() - 1)
         body = body_opt or ""
         if "saturating_mul" in body:
             errors.append(f"{source_label}:{line_no}: level10-delay-ns-overflow lint: `DelayNs::{method_name}` uses `saturating_mul` truncation on `u32` (silently caps `10_000` ms at ~4.29s); use a chunked `while` loop")
@@ -354,19 +296,33 @@ def verify_level10_02b_delay_ns_guards(
         errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Section 7 of Lesson 10.2b must include a `trait DelayNs` implementation with chunked `while` loops")
     if (has_sec7 or found_delay_block) and not found_10k_in_lesson:
         errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Lesson 10.2b must test `delay_ms(10_000)` to prove delays above `u32::MAX` ns are not truncated")
-    for crate_rel in ("examples/level-10-nostd/src/hal.rs", "exercises/ex-10-nostd-mmio/src/hal.rs"):
+    has_examples_dir = (repo_root / "examples").is_dir()
+    has_exercises_dir = (repo_root / "exercises").is_dir()
+    for crate_rel, has_ws in (
+        ("examples/level-10-nostd/src/hal.rs", has_examples_dir),
+        ("exercises/ex-10-nostd-mmio/src/hal.rs", has_exercises_dir),
+    ):
         rs_path = repo_root / crate_rel
         if rs_path.is_file():
             _check_delay_ns_chunked_impl(lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code, crate_rel, 1, errors)
+        elif has_ws:
+            errors.append(f"{crate_rel}:1: level10-delay-ns-overflow lint: missing required HAL source file `{crate_rel}`")
     hal_tests_rel = "examples/level-10-nostd/tests/hal_tests.rs"
     if (repo_root / hal_tests_rel).is_file():
         if not _DELAY_MS_10K_CALL_RE.search(lex_rust2024_via_audit(snapshot_read_text(repo_root / hal_tests_rel)).masked_code):
             errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: `{hal_tests_rel}` must test `delay_ms(10_000)`")
+    elif has_examples_dir:
+        errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: missing required HAL test file `{hal_tests_rel}`")
     ex10_cands = [repo_root / r for r in ("exercises/ex-10-nostd-mmio/tests/hal_tests.rs", "exercises/ex-10-nostd-mmio/src/hal_tests.rs") if (repo_root / r).is_file()]
     if ex10_cands:
         ex10_code = "\n".join(lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in ex10_cands)
         if not _EX10_HAL_10K_TEST_RE.search(ex10_code):
             errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: `ex-10-nostd-mmio` HAL tests must test a `10_000` ms delay (`delay_ms(10_000)` or `pulse_reset_with_delay(..., 10_000)`)")
+    elif (
+        (repo_root / "exercises" / "ex-10-nostd-mmio" / "tests").is_dir()
+        or (repo_root / "exercises" / "ex-10-nostd-mmio" / "Cargo.toml").is_file()
+    ):
+        errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: missing required `ex-10-nostd-mmio` HAL test file")
 
 
 def _has_function_call(code: str, fn_name: str) -> bool:
@@ -412,23 +368,23 @@ def verify_level10_02b_mock_driver_invocations(
         if not blocks_5b:
             errors.append(f"{rel_posix}:{sec5b[0]}: level10-hal-real-driver-mock lint: Section 5.ب has no Rust mock block invoking `read_sensor_reg`")
         for block in blocks_5b:
-            code = strip_line_comments(block.body)
+            code = lex_rust2024_via_audit(block.body).masked_code
             if not re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `impl SpiDeviceTx for <Mock>`")
             if not _has_function_call(code, "read_sensor_reg"):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver")
             if "fn run_tx(" in code:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`")
-            if "MockSpiTx" not in code and (rel_posix, _block_hash_prefix(block.body)) not in _PREEXISTING_L10_2B_MOCKSPITX_PIN:
+            if "MockSpiTx" not in code and (rel_posix, block_hash_prefix(block.body)) not in _PREEXISTING_L10_2B_MOCKSPITX_PIN:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must define and use `MockSpiTx`")
             if not _SPI_TX_FN_SIG_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `fn transaction(...)`")
             if not _ASSERT_MACRO_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must include assertions (`assert!`/`assert_eq!`) verifying the transaction")
             impl_spi_m = re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code)
-            impl_spi_body = _extract_braced_item(code, impl_spi_m.start()) if impl_spi_m is not None else None
+            impl_spi_body = extract_braced_span(code, impl_spi_m.start()) if impl_spi_m is not None else None
             tx_m = _SPI_TX_FN_SIG_RE.search(impl_spi_body) if impl_spi_body is not None else None
-            tx_params, tx_body = _extract_fn_sig_and_body(lex_rust2024_via_audit(impl_spi_body).masked_code, tx_m.end()) if (impl_spi_body and tx_m) else (None, None)
+            tx_params, tx_body = extract_fn_sig_and_body(impl_spi_body, tx_m.end()) if (impl_spi_body and tx_m) else (None, None)
             if tx_params is not None and tx_body is not None:
                 if re.search(r",\s*_\w*\s*:", tx_params) or not _SPI_TX_OPS_ITER_RE.search(tx_body):
                     errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب `MockSpiTx::transaction` must iterate over `ops` rather than ignoring `ops` or hardcoding logs")

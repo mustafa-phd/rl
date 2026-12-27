@@ -9,6 +9,7 @@ from typing import List, Sequence, Set, Tuple
 from verifier.core import CodeBlock, extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
+from verifier.snapshot import snapshot_rel_posix
 
 _LHS_BINDING_SPAN_RE = re.compile(r"^(?:let\s+(?:mut\s+)?)?([a-z][a-z0-9_]{1,})\s*=\s*(?!=)")
 _ASSERT_CLAIM_RE = re.compile(
@@ -135,7 +136,7 @@ def verify_no_lines_map_while_result_ok(
     silently discards I/O errors instead of propagating them."""
     if "map_while" not in text:
         return
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue

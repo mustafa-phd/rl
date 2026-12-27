@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pathlib
-from verifier.snapshot import TOMLDecodeError, load_toml_text
+from verifier.snapshot import TOMLDecodeError, load_toml_text, snapshot_rel_posix
 import re
 from typing import List
 
-from verifier.core import CodeBlock, is_fence_close, parse_fence_open, extract_fenced_blocks
+from verifier.core import (CodeBlock, UNWRAP_DEK_CALL_RE, extract_fenced_blocks, is_fence_close, parse_fence_open)
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
@@ -33,7 +33,6 @@ _FN_VERIFY_EDDSA_JWT_RE = re.compile(r"\bfn\s+verify_eddsa_jwt\s*\(")
 _FN_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"\bfn\s+validate_envelope_pre_kms\s*\(")
 _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"(?<!fn\s)\bvalidate_envelope_pre_kms\s*\(")
 _FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\s*\(")
-_CALL_UNWRAP_DEK_RE = re.compile(r"\bunwrap_dek\s*\(")
 _UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&\s*ip\s*<\s*\d+\b")
 _EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
 _FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(verify_program|verify)\s*\(")
@@ -93,7 +92,7 @@ def verify_no_rustc_ubsan_recommendation(
     errors: List[str],
 ) -> None:
     """Ban recommending UBSan (`-Z sanitizer=undefined`) as a rustc sanitizer across all levels."""
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     doc_clarifies_no_rustc_ubsan = bool(_DOC_RUSTC_NO_UBSAN_RE.search(text))
     in_fence = False
     fence_char = ""
@@ -144,7 +143,7 @@ def verify_deny_toml_blocks(
     errors: List[str],
 ) -> None:
     """Validate fenced `deny.toml` TOML blocks and reject removed `version = 2` key."""
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     for block in extract_fenced_blocks(md_file, text, repo_root=repo_root):
         if not block.info_tokens or block.info_tokens[0].lower() != "toml":
             continue
@@ -177,7 +176,7 @@ def verify_level09_quic_varint_and_vm_guards(
     errors: List[str],
 ) -> None:
     """Guard RFC 9000 §16 QUIC varint accuracy in 9.1 and VerifiedProgram run_sandbox in 9.5."""
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     if rel == _L09_01_REL:
         if "0x4025" not in text and "[0x40, 0x25]" not in text:
             errors.append(
@@ -343,7 +342,7 @@ def verify_level09_security_helper_and_vm_invariants(
     Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, false `hkdf`/`ZeroizeOnDrop`
     claims, incomplete `validate_lease` gates, public `KekHandle` fields, and case-sensitive
     `application/` prefix stripping."""
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     _check_hkdf_zeroize_claims(rel, text, errors)
     _check_zeroize_on_drop_prose(rel, text, errors)
 
@@ -388,7 +387,7 @@ def verify_level09_security_helper_and_vm_invariants(
             for match in _FN_OPEN_RECORD_RE.finditer(masked):
                 body = extract_fn_body(masked, match.end(), already_masked=True)
                 call_m = _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(body)
-                unwrap_m = _CALL_UNWRAP_DEK_RE.search(body)
+                unwrap_m = UNWRAP_DEK_CALL_RE.search(body)
                 if call_m is None or (unwrap_m is not None and call_m.start() > unwrap_m.start()):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-security-helper lint: "

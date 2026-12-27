@@ -13,10 +13,11 @@ from verifier.cargo_checks import (
 from verifier.core import (
     EX_CRATE_LEVEL_RE,
     CompileFailDoctest, Stats, WAVE2_STATE_BOUND_RE, find_matching_angle,
-    first_diagnostic_line, parse_workspace_members,
+    first_diagnostic_line, normalize_level_prefixes, parse_workspace_members,
+    MOD_SEALED_OR_PRIVATE_RE,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
 
@@ -40,6 +41,7 @@ def verify_starter_tests_fail(
 
     scoped_packages: Optional[List[str]] = None
     if only_levels is not None:
+        norm_levels = normalize_level_prefixes(only_levels)
         members = parse_workspace_members(exercises_manifest) or []
         helper_names = {pkg for pkg, _ in helper_crates}
         scoped_packages = []
@@ -47,7 +49,7 @@ def verify_starter_tests_fail(
             if "/" in member or member in helper_names:
                 continue
             m = EX_CRATE_LEVEL_RE.match(member)
-            if m and f"level-{int(m.group(1)):02d}" in only_levels:
+            if m and f"level-{int(m.group(1)):02d}" in norm_levels:
                 scoped_packages.append(member)
         if not scoped_packages:
             return
@@ -160,7 +162,6 @@ def verify_starter_tests_fail(
 # Wave 2 Permanent Anti-Regression Guardrails
 # ---------------------------------------------------------------------------
 
-_WAVE2_SEALED_MOD_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
 
 
 _WAVE2_SEALED_TRAIT_RE = re.compile(
@@ -183,7 +184,7 @@ def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
          or `struct Foo<..., S: sealed::Sealed>` including `where`-clause bounds).
     """
     symbols: Set[str] = set()
-    has_sealed_mod = bool(_WAVE2_SEALED_MOD_RE.search(masked_code))
+    has_sealed_mod = bool(MOD_SEALED_OR_PRIVATE_RE.search(masked_code))
     if has_sealed_mod:
         for m in _WAVE2_SEALED_TRAIT_RE.finditer(masked_code):
             symbols.add(m.group(1))
@@ -231,7 +232,7 @@ def verify_exercise_typestate_compile_fail_coverage(
     for rs_file in sorted(exercises_dir.glob("ex-*/src/**/*.rs")):
         if not rs_file.is_file():
             continue
-        rel = rs_file.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
         if any(part in ("target", ".git") for part in rel.parts):
             continue
 

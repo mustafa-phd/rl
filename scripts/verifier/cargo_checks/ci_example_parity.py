@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import crate_package_name
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .workspace_cargo_commands import _verify_counting_allocator_miri_steps
 
@@ -76,7 +76,7 @@ def verify_ci_example_parity(
     for pkg_name, main_rs in binaries:
         pkg_re = re.compile(rf"\bcargo\s+run\b[^\n]*?(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
         if not any(pkg_re.search(line) and not re.search(r"--(?:example|bin)\s+", line) for line in active_lines):
-            rel = main_rs.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(main_rs, repo_root)
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name}` step for {rel}"
             )
@@ -85,7 +85,7 @@ def verify_ci_example_parity(
         pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
         bin_re = re.compile(rf"--bin\s+{re.escape(bin_name)}(?:\s|$)")
         if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and bin_re.search(line) for line in active_lines):
-            rel = bin_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(bin_file, repo_root)
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
                 f"--bin {bin_name}` step for {rel}"
@@ -95,7 +95,7 @@ def verify_ci_example_parity(
         pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
         ex_re = re.compile(rf"--example\s+{re.escape(ex_name)}(?:\s|$)")
         if not any(re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and ex_re.search(line) for line in active_lines):
-            rel = ex_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(ex_file, repo_root)
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
                 f"--example {ex_name}` step for {rel}"
@@ -111,7 +111,7 @@ def verify_ci_example_parity(
             and (bench_all_re.search(line) or bench_one_re.search(line))
             for line in active_lines
         ):
-            rel = bench_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(bench_file, repo_root)
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo test ... -p {pkg_name} --benches` "
                 f"(or `--bench {bench_name}`) step for {rel}"

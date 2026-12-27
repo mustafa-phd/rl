@@ -9,6 +9,7 @@ import tempfile
 from typing import List, Sequence
 
 from verifier.core import CodeBlock, LINK_RE, first_diagnostic_line
+from verifier.snapshot import snapshot_rel_posix
 
 _C_LINK_EXTS = (".c", ".h")
 
@@ -70,7 +71,7 @@ def verify_fenced_c_blocks(
         return 0
 
     include_dirs = _resolve_c_include_dirs(md_file, text, repo_root)
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     passed = 0
 
     with tempfile.TemporaryDirectory(prefix="rl_c_snippet_") as tmp:

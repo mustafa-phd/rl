@@ -13,7 +13,7 @@ from verifier.core import (
     RUSTC_EMITTED_ERROR_CODE_RE, UNCODED_COMPILE_FAIL_MARKER_RE, is_fence_close,
     parse_fence_open, first_diagnostic_line,
 )
-from verifier.snapshot import load_manifest, snapshot_read_text
+from verifier.snapshot import load_manifest, snapshot_read_text, snapshot_rel_posix
 
 
 def extract_compile_fail_doctests(
@@ -362,7 +362,7 @@ def _execute_compile_fail_doctest_task(
 ) -> Tuple[int, List[str], Optional[str], bool]:
     """Run `rustc` on one `compile_fail` doctest task and verify expected error codes."""
     item_idx, (dt, owner) = task
-    rel = dt.file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(dt.file_path, repo_root)
     local_errors: List[str] = []
     suffix = "_mir" if emit_mir else ""
     src_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}{suffix}.rs"

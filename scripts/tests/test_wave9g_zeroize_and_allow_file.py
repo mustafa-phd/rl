@@ -136,7 +136,7 @@ class TestWave9GAllowFileRemovalAndScopedAllow(unittest.TestCase):
     def test_allow_regex_never_matches_allow_file(self) -> None:
         self.assertIsNone(SECURITY_DRIFT_LINT_ALLOW_RE.search("// security-drift-lint: allow-file"))
         self.assertIsNotNone(SECURITY_DRIFT_LINT_ALLOW_RE.search("// security-drift-lint: allow"))
-        self.assertIsNotNone(
+        self.assertIsNone(
             SECURITY_DRIFT_LINT_ALLOW_RE.search("// security-drift-lint: allow(ct_helpers)")
         )
 

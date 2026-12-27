@@ -9,7 +9,7 @@ import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import parse_workspace_members, strip_fenced_blocks_for_links
 from verifier.parsers import extract_markdown_http_link_urls
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -194,7 +194,7 @@ def _verify_readme_lesson_title_parity(
                 continue
             resolved = (readme_dir / target_raw).resolve()
             try:
-                target_rel = resolved.relative_to(repo_root.resolve()).as_posix()
+                target_rel = snapshot_rel_posix(resolved, repo_root.resolve())
             except ValueError:
                 continue
             if target_rel not in lesson_h1_tokens:
@@ -234,7 +234,7 @@ def verify_index_and_manifest_parity(
         lessons_by_level[ldir] = lvl_lessons
         all_lessons.extend(lvl_lessons)
         for lesson in lvl_lessons:
-            rel_posix = lesson.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(lesson, repo_root)
             h1_raw = _extract_lesson_h1(lesson)
             lesson_h1_tokens[rel_posix] = (
                 h1_raw,
@@ -245,7 +245,7 @@ def verify_index_and_manifest_parity(
     if all_lessons and root_readme.is_file():
         root_text = snapshot_read_text(root_readme)
         for lesson in all_lessons:
-            rel_posix = lesson.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(lesson, repo_root)
             if rel_posix not in root_text:
                 errors.append(
                     f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
@@ -266,7 +266,7 @@ def verify_index_and_manifest_parity(
         level_readme = ldir / "README.md"
         if not lvl_lessons or not level_readme.is_file():
             continue
-        lvl_rel = level_readme.relative_to(repo_root).as_posix()
+        lvl_rel = snapshot_rel_posix(level_readme, repo_root)
         lvl_text = snapshot_read_text(level_readme)
         for lesson in lvl_lessons:
             if lesson.name not in lvl_text:
@@ -358,7 +358,7 @@ def verify_bibliography_parity(
         for md_file in sorted(level_dir.glob("*.md")):
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
-            rel = md_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(md_file, repo_root)
             text = snapshot_read_text(md_file)
             for line_no, line in strip_fenced_blocks_for_links(text):
                 if "**المصادر:**" not in line:

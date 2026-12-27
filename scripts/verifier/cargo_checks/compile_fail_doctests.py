@@ -5,14 +5,14 @@ from __future__ import annotations
 import concurrent.futures
 import pathlib
 import re
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CompileFailDoctest, REQUIRED_WORKSPACE_EDITION, Stats, miri_manifest_text,
-    rustc_worker_count,
+    CompileFailDoctest, EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, REQUIRED_WORKSPACE_EDITION,
+    Stats, miri_manifest_text, normalize_level_prefixes, rustc_worker_count,
 )
 from verifier.snapshot import (
     TOMLDecodeError, load_toml_text,
-    snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text,
+    snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 )
 
 from .extract_compile_fail import (
@@ -46,7 +46,7 @@ def _run_doctest_batch_for_workspace(
             manifest_path, pkg_names, target_dir, require_mir=emit_mir
         )
         if build_err is not None:
-            rel_manifest = manifest_path.relative_to(repo_root).as_posix()
+            rel_manifest = snapshot_rel_posix(manifest_path, repo_root)
             kind = "library rlib artifacts for MIR" if emit_mir else "library metadata for"
             errors.append(
                 f"{rel_manifest}: failed to build {kind} compile_fail doctests ({build_err})"
@@ -87,17 +87,27 @@ def verify_compile_fail_doctests(
     stats: Stats,
     errors: List[str],
     verbose: bool = False,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
     """Verify `compile_fail,E....` doctests in `examples/` and `exercises/` with `rustc --edition 2024`."""
+    norm_levels = normalize_level_prefixes(only_levels) if only_levels is not None else None
     doctests: List[CompileFailDoctest] = []
     for root_name in ("examples", "exercises"):
         code_root = repo_root / root_name
         if not code_root.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(code_root):
-            rel = rs_file.relative_to(repo_root)
+            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in ("target", ".git", "drills") for part in rel.parts):
                 continue
+            if norm_levels is not None:
+                if len(rel.parts) < 2:
+                    continue
+                crate_dir_name = rel.parts[1]
+                lvl_re = LEVEL_DIR_NUM_RE if root_name == "examples" else EX_CRATE_LEVEL_RE
+                m_lvl = lvl_re.match(crate_dir_name)
+                if not m_lvl or f"level-{int(m_lvl.group(1)):02d}" not in norm_levels:
+                    continue
             doctests.extend(extract_compile_fail_doctests(rs_file, snapshot_read_text(rs_file)))
 
     if not doctests:
@@ -105,7 +115,7 @@ def verify_compile_fail_doctests(
 
     runnable_doctests: List[CompileFailDoctest] = []
     for dt in doctests:
-        rel = dt.file_path.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(dt.file_path, repo_root)
         if not dt.expected_codes and not dt.allow_uncoded:
             errors.append(
                 f"{rel}:{dt.line_no}: bare `compile_fail` doctest without pinned E#### error code; "
@@ -194,7 +204,7 @@ def verify_bincode_ban_manifests(
         if not ws_dir.is_dir():
             continue
         for manifest in snapshot_iter_manifests(ws_dir):
-            rel = manifest.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(manifest, repo_root)
             text = snapshot_read_text(manifest)
             if "bincode" not in text.lower():
                 continue

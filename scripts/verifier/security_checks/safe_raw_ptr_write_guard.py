@@ -14,7 +14,7 @@ from typing import List
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import audit_ast_checks_via_audit, classify_block
-from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import is_vulnerable_demo_block
 
@@ -53,7 +53,7 @@ def verify_safe_raw_ptr_write_markdown_guard(
 ) -> None:
     """Scan positive Rust code blocks across all 12 levels (`level-*/**/*.md`) for unsound
     safe functions dereferencing or writing caller-supplied raw pointers."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not rel.parts or not is_course_track_dir(rel.parts[0]):
         return
     if "unsafe" not in text:
@@ -87,7 +87,7 @@ def verify_safe_raw_ptr_write_repo_guard(
         if not root_sub.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(root_sub):
-            rel = rs_file.relative_to(repo_root)
+            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             rel_posix = rel.as_posix()
             if (
                 "tests" in rel.parts

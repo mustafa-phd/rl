@@ -24,6 +24,7 @@ from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments,
 from .lesson_readme_backlink import _append_lesson_safety_finding
 from .source_urls import verify_source_urls
 from .blockquote_length import _is_commonmark_punctuation, _is_commonmark_whitespace
+from verifier.snapshot import snapshot_rel_posix
 
 
 def verify_markdown_bold_delimiters(
@@ -39,7 +40,7 @@ def verify_markdown_bold_delimiters(
     whitespace or punctuation. Gluing a letter directly before `**` (e.g. Arabic `و**`
     before `` `code` ``) prevents strong emphasis from opening and renders literal `**`.
     """
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     for line_no, line in strip_fenced_blocks_for_links(text):
         n = len(line)
         i = 0
@@ -122,7 +123,7 @@ def verify_len_structure(
     strict_source_urls: bool = False,
     source_url_levels: Optional[Set[str]] = None,
 ) -> None:
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
@@ -201,7 +202,7 @@ def verify_lesson_line_count(
     """Flag single lesson files that exceed the bounded line-count ceiling without splitting."""
     if max_lines <= 0:
         return
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     if rel.endswith("/README.md") or not LEVEL_DIR_NUM_RE.match(rel):
         return
     effective_max = (

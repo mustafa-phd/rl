@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Set, Tuple
+from typing import Dict, List, Set, Tuple
 from verifier.core import (
     CodeBlock, INLINE_CODE_RE, extract_fenced_blocks, is_non_core_teaching_h2,
     strip_fenced_blocks_for_links,
+    BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .walkthrough_extra_checks import (
     check_walkthrough_assertion_claim_parity,
@@ -22,12 +23,9 @@ from .walkthrough_extra_checks import (
 _WALKTHROUGH_HEADING_RE = re.compile(
     r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
 )
-_STEP_LIST_ITEM_RE = re.compile(r"^\s*\d+\.\s+")
 
 
-_IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _COMPANION_PATH_RE = re.compile(r"(?:\.\./)?((?:examples|exercises)/[A-Za-z0-9_./-]+)")
-_BACKTICK_CRATE_NAME_RE = re.compile(r"`([a-z][a-z0-9-]+)`")
 _QUALIFIED_PATH_SPAN_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\([^)]*\))?$"
 )
@@ -75,7 +73,6 @@ _IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
         "RUST_BACKTRACE", "RUST_LOG", "RUST_LIB_BACKTRACE",
     }
 )
-_ERROR_CODE_RE = re.compile(r"^E\d{4}$")
 _FILE_EXT_RE = re.compile(
     r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt|py|sql|html|css|js|ts|so|a|o)$",
     re.IGNORECASE,
@@ -167,7 +164,7 @@ def _extract_walkthrough_identifiers(span: str) -> List[str]:
     if not (is_qualified or _SNAKE_IDENT_SPAN_RE.match(cleaned)):
         return []
     no_args = re.sub(r"\([^)]*\)", "", cleaned)
-    tokens = _IDENT_TOKEN_RE.findall(no_args)
+    tokens = RUST_IDENT_CAPTURE_RE.findall(no_args)
     if is_qualified and tokens and tokens[0] in _STD_OR_EXTERNAL_PATH_ROOTS:
         return []
     out: List[str] = []
@@ -175,7 +172,7 @@ def _extract_walkthrough_identifiers(span: str) -> List[str]:
         if (
             len(ident) <= 1
             or ident in _IGNORED_WALKTHROUGH_IDENTS
-            or _ERROR_CODE_RE.match(ident)
+            or EXACT_ERROR_CODE_RE.match(ident)
         ):
             continue
         if ident not in out:
@@ -183,18 +180,40 @@ def _extract_walkthrough_identifiers(span: str) -> List[str]:
     return out
 
 
+_COMPANION_IDENTS_CACHE: Dict[Tuple[int, pathlib.Path], Set[str]] = {}
+
+
+def _read_rs_idents_cached(rs_file: pathlib.Path, snap_id: int) -> Set[str]:
+    if snap_id:
+        key = (snap_id, rs_file)
+        cached = _COMPANION_IDENTS_CACHE.get(key)
+        if cached is not None:
+            return cached
+        if len(_COMPANION_IDENTS_CACHE) > 4096:
+            _COMPANION_IDENTS_CACHE.clear()
+    try:
+        idents = set(RUST_IDENT_CAPTURE_RE.findall(snapshot_read_text(rs_file)))
+    except OSError:
+        idents = set()
+    if snap_id:
+        _COMPANION_IDENTS_CACHE[(snap_id, rs_file)] = idents
+    return idents
+
+
 def _collect_lesson_companion_idents(
     text: str,
     repo_root: pathlib.Path,
 ) -> Set[str]:
     """Collect identifiers from companion `.rs` files or crate directories referenced in `text`."""
+    snap = get_active_snapshot(repo_root)
+    snap_id = id(snap) if snap is not None else 0
     idents: Set[str] = set()
     seen_targets: Set[pathlib.Path] = set()
     candidate_targets: List[pathlib.Path] = []
     for m in _COMPANION_PATH_RE.finditer(text):
         rel_str = m.group(1).rstrip(").,;:`'\"")
         candidate_targets.append(repo_root / rel_str)
-    for m in _BACKTICK_CRATE_NAME_RE.finditer(text):
+    for m in BACKTICK_SLUG_RE.finditer(text):
         crate_dir = repo_root / "examples" / m.group(1)
         if crate_dir.is_dir():
             candidate_targets.append(crate_dir)
@@ -203,16 +222,10 @@ def _collect_lesson_companion_idents(
             continue
         seen_targets.add(target)
         if target.is_file() and target.suffix == ".rs":
-            try:
-                idents.update(_IDENT_TOKEN_RE.findall(snapshot_read_text(target)))
-            except OSError:
-                continue
+            idents.update(_read_rs_idents_cached(target, snap_id))
         elif target.is_dir():
             for rs_file in snapshot_iter_rs_files(target):
-                try:
-                    idents.update(_IDENT_TOKEN_RE.findall(snapshot_read_text(rs_file)))
-                except OSError:
-                    continue
+                idents.update(_read_rs_idents_cached(rs_file, snap_id))
     return idents
 
 
@@ -230,7 +243,7 @@ def _find_walkthrough_ranges(lines: List[str]) -> List[Tuple[int, int]]:
                 if not raw.strip():
                     j += 1
                     continue
-                if _STEP_LIST_ITEM_RE.match(raw):
+                if NUMBERED_LIST_LINE_RE.match(raw):
                     j += 1
                     continue
                 break
@@ -306,7 +319,7 @@ def _check_call_and_receiver_local_parity(
                     f"walkthrough cites `{s}` whose receiver `{recv}` is absent from the "
                     "immediately preceding Rust snippet"
                 )
-            for arg_tok in _IDENT_TOKEN_RE.findall(args):
+            for arg_tok in RUST_IDENT_CAPTURE_RE.findall(args):
                 if (
                     len(arg_tok) >= 3
                     and arg_tok.islower()
@@ -456,7 +469,7 @@ def verify_walkthrough_identifier_parity(
 ) -> None:
     """Flag backticked code identifiers in step-by-step walkthroughs absent from the
     preceding Rust snippet(s), lesson code blocks, or referenced companion `.rs` files."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -477,7 +490,7 @@ def verify_walkthrough_identifier_parity(
 
     lesson_code_idents: Set[str] = set()
     for blk in blocks:
-        lesson_code_idents.update(_IDENT_TOKEN_RE.findall(blk.body))
+        lesson_code_idents.update(RUST_IDENT_CAPTURE_RE.findall(blk.body))
     companion_idents = _collect_lesson_companion_idents(text, repo_root)
     lesson_and_companion_idents = lesson_code_idents | companion_idents
     is_level09 = rel.parts[0] == "level-09-networking-crypto-and-pqc"
@@ -510,20 +523,20 @@ def verify_walkthrough_identifier_parity(
             preceding_all = [b for b in blocks if h2_start_ln <= b.line_no < wt_header_ln]
         preceding_body = "\n".join(b.body for b in preceding_all)
         preceding_idents: Set[str] = set(
-            _IDENT_TOKEN_RE.findall("\n".join(b.body for b in preceding_rust))
+            RUST_IDENT_CAPTURE_RE.findall("\n".join(b.body for b in preceding_rust))
         )
         preceding_lower: Set[str] = {tok.lower() for tok in preceding_idents}
         last_rust_body = preceding_rust[-1].body
-        last_rust_idents: Set[str] = set(_IDENT_TOKEN_RE.findall(last_rust_body))
+        last_rust_idents: Set[str] = set(RUST_IDENT_CAPTURE_RE.findall(last_rust_body))
         wt_has_comp_ref = any(
             bool(_EXPLICIT_COMPANION_REF_RE.search(lines[ln - 1]))
             for ln in range(wt_header_ln + 1, wt_end_ln)
-            if _STEP_LIST_ITEM_RE.match(lines[ln - 1])
+            if NUMBERED_LIST_LINE_RE.match(lines[ln - 1])
         )
 
         for ln_no in range(wt_header_ln + 1, wt_end_ln):
             raw = lines[ln_no - 1]
-            if not _STEP_LIST_ITEM_RE.match(raw):
+            if not NUMBERED_LIST_LINE_RE.match(raw):
                 continue
             has_comp_ref = bool(_EXPLICIT_COMPANION_REF_RE.search(raw))
             check_walkthrough_assertion_claim_parity(

@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import is_fence_close, parse_fence_open
+from verifier.core import (ARABIC_CHAR_RE, is_fence_close, parse_fence_open)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 
@@ -19,6 +19,7 @@ from .bincode_ban_markdown import (
 from .level01_02_pedagogy_tables import (
     OPENING_FN_MAIN_MAX_LINES, PEDAGOGY_TABLES,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 
 def _scan_pedagogical_document(
@@ -173,7 +174,7 @@ def verify_pedagogical_ordering(
     """Enforce unified curriculum-ordered pedagogical checks across registered levels (Levels 1 & 2)."""
     from verifier.concept_manifest import extract_level_number, verify_cross_level_concepts
 
-    rel_posix = md_file.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(md_file, repo_root)
     spec = PEDAGOGY_TABLES.get(rel_posix)
     level_num = extract_level_number(rel_posix)
     is_level_lesson = level_num is not None and not rel_posix.endswith("/README.md")
@@ -347,7 +348,6 @@ CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
 _LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"
 
 
-_ARABIC_PROSE_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 
 
 _L10_RUST_IDENT_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")

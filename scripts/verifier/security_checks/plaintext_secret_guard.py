@@ -64,34 +64,47 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     """Reject stored API key/token fingerprint formats that leak raw secrets in plaintext
     or use key-length-only forgeable signatures across non-vulnerable lesson snippets and
     non-test Rust source files."""
+    has_secret_key_tok = "sk_live" in raw_code or "sk_test" in raw_code
+    has_digest_tok = (
+        "digest" in raw_code
+        or "fingerprint" in raw_code
+        or "secret_hash" in raw_code
+        or "token_hash" in raw_code
+    )
+    has_format_braces = "format!" in raw_code and "{}" in raw_code
+    has_len_bytes = ".len()" in raw_code and ("_bytes" in raw_code or "fn " in raw_code or has_format_braces)
+    if not (has_secret_key_tok or has_digest_tok or has_format_braces or has_len_bytes):
+        return
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     code = strip_line_comments(effective)
 
-    if _PLAINTEXT_LEN_PREFIXED_KEY_RE.search(code) or _FORMAT_LEN_PREFIXED_SECRET_RE.search(code):
+    if (has_secret_key_tok and _PLAINTEXT_LEN_PREFIXED_KEY_RE.search(code)) or (
+        has_format_braces and _FORMAT_LEN_PREFIXED_SECRET_RE.search(code)
+    ):
         errors.append(
             f"{loc}: plaintext-secret-fingerprint lint: stored API key/token fingerprint "
             "embeds raw secret bytes in plaintext (e.g. `7:sk_live:3:k01:6:sec_v1`); "
             "store a keyed cryptographic MAC such as `HMAC-SHA256(pepper, PAE(...))` instead"
         )
 
-    if _PLAINTEXT_DIGEST_FIELD_LITERAL_RE.search(code):
+    if has_digest_tok and _PLAINTEXT_DIGEST_FIELD_LITERAL_RE.search(code):
         errors.append(
             f"{loc}: plaintext-secret-fingerprint lint: `digest`/`fingerprint` field stores a "
             'raw plaintext secret literal (e.g. `digest: "sec_v1"`); store a cryptographic '
             "HMAC-SHA256/PAE digest instead"
         )
 
-    if _PLAINTEXT_SECRET_DIGEST_CMP_RE.search(code):
+    if has_digest_tok and "secret" in code and _PLAINTEXT_SECRET_DIGEST_CMP_RE.search(code):
         errors.append(
             f"{loc}: plaintext-secret-fingerprint lint: direct plaintext comparison between "
             "`secret` and stored `digest`/`fingerprint`; hash/MAC the candidate secret with a "
             "server pepper and compare digests in constant time (`subtle::ConstantTimeEq`)"
         )
 
-    if (
-        _FORGEABLE_LEN_ONLY_SIG_FORMAT_RE.search(code)
-        or _FORGEABLE_LEN_ONLY_BYTES_RE.search(code)
-        or _FORGEABLE_LEN_ONLY_FN_BODY_RE.search(code)
+    if has_len_bytes and (
+        (has_format_braces and _FORGEABLE_LEN_ONLY_SIG_FORMAT_RE.search(code))
+        or ("_bytes" in code and _FORGEABLE_LEN_ONLY_BYTES_RE.search(code))
+        or ("fn " in code and _FORGEABLE_LEN_ONLY_FN_BODY_RE.search(code))
     ):
         errors.append(
             f"{loc}: forgeable-fingerprint lint: key-length-only signature/MAC/digest is "

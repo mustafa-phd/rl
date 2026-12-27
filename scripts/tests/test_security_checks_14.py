@@ -87,8 +87,8 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
         # Positive: real repo has zero wildcard imports under scripts/verifier/
         real_root = pathlib.Path(__file__).resolve().parents[2]
         real_errors: list[str] = []
-        verify_course.verify_no_verifier_wildcard_imports(real_root, real_errors)
-        self.assertEqual(real_errors, [])
+        verify_course.verify_verifier_meta_lint(real_root, real_errors)
+        self.assertEqual([e for e in real_errors if "wildcard-import lint" in e], [])
 
         # Negative & positive synthetic repos
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,18 +100,18 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
                 encoding="utf-8",
             )
             errors: list[str] = []
-            verify_course.verify_no_verifier_wildcard_imports(root, errors)
-            self.assertEqual(errors, [])
+            verify_course.verify_verifier_meta_lint(root, errors)
+            self.assertEqual([e for e in errors if "wildcard-import lint" in e], [])
 
             (vdir / "bad.py").write_text(
                 "from verifier.core import *\n",
                 encoding="utf-8",
             )
             errors = []
-            verify_course.verify_no_verifier_wildcard_imports(root, errors)
-            self.assertEqual(len(errors), 1, errors)
-            self.assertIn("wildcard-import lint", errors[0])
-            self.assertIn("scripts/verifier/bad.py:1", errors[0])
+            verify_course.verify_verifier_meta_lint(root, errors)
+            wc_errors = [e for e in errors if "wildcard-import lint" in e]
+            self.assertEqual(len(wc_errors), 1, wc_errors)
+            self.assertIn("scripts/verifier/bad.py:1", wc_errors[0])
 
     def test_stack_buf_and_zeroization_guardrails_catch_non_volatile_fill_and_utf8_panics(
         self,

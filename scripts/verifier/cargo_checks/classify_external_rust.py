@@ -22,7 +22,7 @@ from verifier.rust_audit import (
     should_skip_block,
     symbol_index_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
@@ -465,7 +465,7 @@ def _compile_one_external_block(
     harness_ctx: Optional[Tuple[Sequence[str], Dict[str, str]]] = None,
 ) -> Tuple[int, Optional[str], Optional[str]]:
     """Compile (and execute if runnable) one workspace-eligible external-crate Rust snippet."""
-    rel = block.file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
     rel_posix = rel.as_posix()
     loc = f"{rel}:{block.line_no}"
     block_tmp = tmp_dir / f"ext_snippet_{idx}"

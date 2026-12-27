@@ -12,6 +12,7 @@ from .level10_parity_guardrails import (
     _L08_02_MACOS_PROFILER_RE, _L08_02_REL_POSIX, _L08_04_ADD_AVX2_FN_RE, _L08_04_NEXT_FN_RE,
     _L08_04_REL_POSIX, _L08_04_TAIL_HANDLING_RE,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 
 def verify_level08_regression_guards(
@@ -24,7 +25,7 @@ def verify_level08_regression_guards(
     1. L8.2 (`02-profiling-and-benchmarking.md`): no macOS/Apple profiler references.
     2. L8.4 (`04-simd-vectorization-and-intrinsics.md`): no broken `add_avx2` tail-skip pattern.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
 
     if rel_posix == _L08_02_REL_POSIX:

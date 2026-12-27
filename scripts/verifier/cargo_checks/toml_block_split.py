@@ -22,7 +22,7 @@ from verifier.snapshot import (
     iter_rust_workspace_roots,
     load_manifest,
     snapshot_iter_manifests,
-    snapshot_read_text,
+    snapshot_read_text, snapshot_rel_posix
 )
 
 from .compile_fail_doctests import _check_profile_release_split_debuginfo
@@ -35,7 +35,7 @@ def verify_toml_block_split_debuginfo(
     errors: List[str],
 ) -> None:
     """Scan `toml` blocks in `level-*/**/*.md` for `[profile.release]` `split-debuginfo` without `debug`."""
-    rel = md_file.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
     if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
         return
     for block in all_blocks:
@@ -58,7 +58,7 @@ def verify_manifest_split_debuginfo(
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         manifests.extend(snapshot_iter_manifests(ws_dir))
     for manifest in manifests:
-        rel = manifest.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(manifest, repo_root)
         _check_profile_release_split_debuginfo(snapshot_read_text(manifest), rel, errors)
 
 
@@ -215,7 +215,7 @@ def verify_capstone_manifest_hygiene(
     for manifest in snapshot_iter_manifests(capstones_dir):
         if any(part in (".git", "target") for part in manifest.parts):
             continue
-        rel = manifest.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(manifest, repo_root)
         try:
             data = load_manifest(manifest)
         except TOMLDecodeError as exc:

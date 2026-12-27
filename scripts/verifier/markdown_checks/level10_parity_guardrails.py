@@ -14,19 +14,20 @@ from verifier.core import (
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
     is_fence_close,
     parse_fence_open,
-    extract_fenced_blocks,
+    extract_braced_span, extract_fenced_blocks,
     strip_fenced_blocks_for_links,
+    NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .let_underscore_drop import (
     _LEVEL_10_BIDI_RANGE_RE, _LEVEL_10_COMPILE_FAIL_DOC_RE, _LEVEL_10_DIR_NAME,
     _LEVEL_10_README_DOCTEST_COUNT_RE, _LEVEL_10_REQUIRED_BIDI_TOKENS,
 )
 from .level10_extra_guardrails import (
-    _extract_braced_item, _verify_level10_04_guardrails, verify_level10_01_qemu_workflow,
+    _verify_level10_04_guardrails, verify_level10_01_qemu_workflow,
     verify_level10_01_unsafe_count, verify_level10_02b_delay_ns_guards,
     verify_level10_02b_mock_driver_invocations, verify_level10_02b_real_hal_mocks,
     verify_level10_common_code_hygiene,
@@ -325,7 +326,7 @@ def _verify_level10_03_guardrails(
         if "BootstrapPolicy" in code and "WorkerPolicy" in code:
             found_policy_block = True
             mod_m = re.search(r"\bmod\s+sandbox\s*\{", code)
-            sandbox_body = _extract_braced_item(code, mod_m.start()) if mod_m is not None else None
+            sandbox_body = extract_braced_span(code, mod_m.start()) if mod_m is not None else None
             if sandbox_body is None or not (
                 re.search(r"\bstruct\s+BootstrapPolicy\b", sandbox_body)
                 and re.search(r"\bstruct\s+WorkerPolicy\b", sandbox_body)
@@ -358,7 +359,7 @@ def verify_level10_parity_guardrails(
 ) -> None:
     """Enforce Level 10 Bidi list parity, XDP parity, lesson-specific anti-regression guards,
     and `level-10-os-nostd-and-ebpf/README.md` doc-test count parity."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_10_DIR_NAME or rel.suffix != ".md":
         return
@@ -419,7 +420,6 @@ _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})
 _L05_03_REL_POSIX = "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
 _L08_02_REL_POSIX = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
 _L08_04_REL_POSIX = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
-_NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
 _UNIX_TS_TOKEN_RE = re.compile(r"\b1(?:_?\d){9}\b")
 _EXPIRED_2023_2024_TS_MIN = 1_672_531_200
 _EXPIRED_2023_2024_TS_MAX = 1_735_689_599
@@ -434,17 +434,11 @@ _L08_04_NEXT_FN_RE = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*(?:<[^>]*>)?\s*\(")
 _L08_04_TAIL_HANDLING_RE = re.compile(r"\b(?:ar|a_rem|rem|tail|add_slices_i32_scalar)\b")
 
 
-_EXCLUDED_PLATFORM_PE_WORD_RE = re.compile(r"\bpe\b")
-_EXCLUDED_PLATFORM_SUBSTRINGS = (
-    "windows", "image_dos_header", "image_nt_headers", "pe_parser", "msvc", "apple-darwin", "xnu",
-    "mach_header", "lc_segment", "fat_header", "macos", "kqueue", "mach-o", "wordpress", "wp-", "woocommerce",
-)
-_EXCLUDED_PLATFORM_DOMAINS_PREFILTER_RE = re.compile(
-    "|".join(f"(?:{p.pattern})" for p in (
-        LESSON_FORBIDDEN_WINDOWS_PE_RE, LESSON_FORBIDDEN_MACOS_DARWIN_RE,
-        LESSON_MACHO_TERM_RE, COURSE_FORBIDDEN_WORDPRESS_RE,
-    )),
-    re.I,
+_EXCLUDED_PLATFORM_GROUPS = (
+    (("windows", "image_dos_header", "image_nt_headers", "pe_parser", "msvc", "pe/", "/pe", "`pe`", "pe ", " pe"), LESSON_FORBIDDEN_WINDOWS_PE_RE),
+    (("apple-darwin", "xnu", "mach_header", "lc_segment", "fat_header", "macos", "kqueue"), LESSON_FORBIDDEN_MACOS_DARWIN_RE),
+    (("mach-o",), LESSON_MACHO_TERM_RE),
+    (("wordpress", "wp-", "woocommerce"), COURSE_FORBIDDEN_WORDPRESS_RE),
 )
 
 
@@ -456,11 +450,12 @@ def verify_excluded_platform_domains(
 ) -> None:
     """Reject excluded Windows PE/COFF & MSVC, macOS/XNU/apple-darwin/Mach-O, and WordPress terms across lessons, READMEs, and مصادر.txt."""
     low = text.lower()
-    if not (any(tok in low for tok in _EXCLUDED_PLATFORM_SUBSTRINGS) or _EXCLUDED_PLATFORM_PE_WORD_RE.search(low)):
+    if not any(
+        any(tok in low for tok in toks) and pat.search(text)
+        for toks, pat in _EXCLUDED_PLATFORM_GROUPS
+    ):
         return
-    if not _EXCLUDED_PLATFORM_DOMAINS_PREFILTER_RE.search(text):
-        return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     is_root_readme = rel == pathlib.Path("README.md")
 
@@ -478,6 +473,9 @@ def verify_excluded_platform_domains(
             in_fence = False
             continue
 
+        line_low = line.lower()
+        if not any(any(tok in line_low for tok in toks) for toks, _ in _EXCLUDED_PLATFORM_GROUPS):
+            continue
         allow_readme_out_of_scope_disclaimer = is_root_readme and bool(
             README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
         )
@@ -536,7 +534,7 @@ def verify_level05_03_regression_guards(
     2. No hardcoded expired 2023/2024 Unix timestamps in non-test token examples.
     3. No tautological assertions or tautological SQLi string-containment assertions.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if rel_posix != _L05_03_REL_POSIX:
         return
@@ -544,7 +542,7 @@ def verify_level05_03_regression_guards(
     # 1. Sequential numbered H2 headings (no skipped numbers)
     expected_num = 1
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
-        m_h2 = _NUMBERED_H2_RE.match(raw_line.strip())
+        m_h2 = NUMBERED_H2_PREFIX_RE.match(raw_line.strip())
         if not m_h2:
             continue
         actual_num = int(m_h2.group(1))

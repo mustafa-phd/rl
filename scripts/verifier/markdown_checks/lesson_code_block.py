@@ -15,7 +15,7 @@ from verifier.rust_audit import (
     should_skip_block,
     symbol_index_via_audit,
 )
-from verifier.snapshot import is_course_track_dir
+from verifier.snapshot import is_course_track_dir, snapshot_rel_posix
 
 from .lesson_readme_backlink import (
     _append_lesson_safety_finding, _has_lesson_uncoded_compile_fail_marker,
@@ -34,7 +34,7 @@ def verify_lesson_code_block_governance(
     errors: List[str],
 ) -> None:
     """Enforce lesson Rust code block governance across all lessons."""
-    rel = md_file.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(md_file, repo_root)
     text_lines = text.splitlines()
 
     for block in rust_blocks:
@@ -303,7 +303,7 @@ def verify_external_snippet_hygiene(
        (only matching/contiguous `الجزء N/M` chunk groups share sibling definitions, and
        `::prelude::*` imports contribute only explicitly allowlisted prelude helper symbols).
     """
-    rel = md_file.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
     if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
 

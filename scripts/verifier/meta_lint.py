@@ -23,7 +23,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 _FROZEN_LEGACY_UNUSED_REGEXES: Dict[str, frozenset[str]] = {}
 _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {}
@@ -249,6 +249,9 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         self._check_import_boundaries(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if self.is_verifier and any(alias.name == "*" for alias in node.names):
+            mod_pfx = "." * node.level + (node.module or "")
+            self.errors.append(f"{self.rel_posix}:{node.lineno}: wildcard-import lint: forbidden wildcard import `from {mod_pfx} import *` in `scripts/verifier/`; use explicit named imports instead")
         self._check_import_boundaries(node)
         if self._collect_refs:
             for alias in node.names:
@@ -349,6 +352,8 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if self.is_verifier and not self.is_meta_lint:
+            if self.rel_posix != "scripts/verifier/snapshot.py" and isinstance(node.func, ast.Attribute) and node.func.attr == "relative_to":
+                self.errors.append(f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `.relative_to(...)` call outside `scripts/verifier/snapshot.py`; use `snapshot_rel_posix` or `RepoSnapshot.rel_posix`")
             if _is_re_pattern_call(node) and node.args:
                 pat = _extract_constant_str(node.args[0])
                 if pat is not None and _pattern_matches_cfg_test_attr(pat):
@@ -534,7 +539,7 @@ def verify_verifier_meta_lint(
     crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
 
     for py_file in prod_script_files:
-        rel_posix = py_file.relative_to(repo_root).as_posix()
+        rel_posix = snapshot_rel_posix(py_file, repo_root)
         is_verifier = py_file in verifier_file_set
         try:
             source = snapshot_read_text(py_file)

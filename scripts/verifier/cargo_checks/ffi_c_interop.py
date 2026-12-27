@@ -8,7 +8,7 @@ import re
 from typing import List, Set
 
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 _CC_BUILD_CALL_RE = re.compile(r"\bcc\s*::\s*Build\s*::\s*new\s*\(")
 _WARNINGS_INTO_ERRORS_RE = re.compile(r"\.\s*warnings_into_errors\s*\(\s*true\s*\)")
@@ -116,7 +116,7 @@ def verify_ffi_c_interop_crates(
         for entry in sorted(examples_dir.iterdir()):
             if not entry.is_dir() or not (entry / "examples" / "c_ffi_boundary.rs").is_file():
                 continue
-            rel_crate = entry.relative_to(repo_root).as_posix()
+            rel_crate = snapshot_rel_posix(entry, repo_root)
             build_rs = entry / "build.rs"
             if not build_rs.is_file():
                 errors.append(

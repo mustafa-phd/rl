@@ -18,6 +18,7 @@ from verifier.core import (
 )
 
 from .adjacent_fenced_blocks import _course_doc_label, _is_lesson_file
+from verifier.snapshot import snapshot_rel_posix
 
 
 def verify_blockquote_length(
@@ -32,7 +33,7 @@ def verify_blockquote_length(
     """Enforce len ceilings on blockquote lines, quoted bullets, and contiguous blocks."""
     if max_line_chars <= 0 and max_bullet_chars <= 0 and max_block_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -143,7 +144,7 @@ def verify_closing_takeaway_length(
     """Enforce the len closing-takeaway ceiling on bullets between the final `---` and `**المصادر:**`."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
@@ -192,7 +193,7 @@ def verify_post_table_duplication(
     """Flag bullets within `lookahead_lines` below a Markdown table that duplicate table rows."""
     if not enabled:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
@@ -259,7 +260,7 @@ def verify_heading_table_spacing(
     errors: List[str],
 ) -> None:
     """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     in_fence = False
     fence_char = ""
     fence_len = 0

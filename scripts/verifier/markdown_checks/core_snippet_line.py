@@ -15,7 +15,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path
+from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
 
 from .short_fn_main import (
     _HORIZONTAL_RULE_LINE_RE, _LEVEL06_CURL_STEP_HEADING_RE, _OPTIONAL_APPENDIX_HEADING_RE,
@@ -38,7 +38,7 @@ def verify_core_snippet_line_cap(
     """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, challenge,
     and `<details>` / `<details open>` Rust blocks across all course tracks (appendix blocks
     are enforced at the same `<= 15` cap by `verify_appendix_snippet_guardrails`)."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -77,7 +77,7 @@ def verify_per_section_four_step_flow(
 ) -> None:
     """Verify every main-body `## ` teaching section across all course tracks introduces concept
     prose before its first Rust snippet (rejecting divider/comment/blockquote-only headers)."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -127,7 +127,7 @@ def verify_post_code_walkthroughs(
 ) -> None:
     """Require a post-code Arabic walkthrough after every positive main-body and appendix Rust block
     instead of jumping directly to the next Markdown heading or fenced code block."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -176,7 +176,7 @@ def verify_main_body_table_lead_ins(
     errors: List[str],
 ) -> None:
     """Require an Arabic framing lead-in sentence between headings and main-body Markdown tables."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -212,7 +212,7 @@ def verify_rebuilt_level_guardrails(
     Scoped to `REBUILT_WORKING_OPENING_LEVELS`, `REBUILT_APPENDIX_LEVELS`, and
     `REBUILT_STRICT_NON_RUST_LINE_LEVELS` across rebuilt applied levels.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
@@ -352,7 +352,7 @@ def verify_appendix_snippet_guardrails(
 ) -> None:
     """Enforce permanent appendix Rust block line cap (`<= 15` non-empty lines, including
     `<details>` blocks) and anti-golfing (zero jammed multi-statement lines) across all course tracks."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()

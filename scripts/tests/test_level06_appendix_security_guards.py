@@ -537,6 +537,86 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         errs = _check("01c-account-recovery-and-enterprise-identity.md", bad)
         self.assertTrue(any("cookie-octet" in e for e in errs), errs)
 
+    def test_l06_bypasses_closed_trailing_marker_tuple_scanner_ssrf_exercises_and_snippets(self) -> None:
+        from verifier.security_checks import (
+            verify_constant_time_helper_guardrails,
+            verify_rust_file_security_drift_guardrails,
+        )
+        from verifier.security_checks.typestate_sealed_rules import verify_sealed_typestate_extra_rules
+
+        # Bypass 2: trailing `// ❌` or `"// ❌"` string literal must NOT exempt CT helper
+        errs_ct: list[str] = []
+        verify_constant_time_helper_guardrails(
+            'pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { let _ = "// ❌"; a == b } // ❌\n',
+            "demo.rs:1",
+            errs_ct,
+        )
+        self.assertTrue(any("ct_eq" in e for e in errs_ct), errs_ct)
+
+        # Bypass 4: balanced-delimiter tuple-struct scanner catches pub(crate), generics, nested tuples, arrays
+        for snippet in (
+            "mod auth { pub struct Signed(pub(crate) u64); }",
+            "mod auth { pub struct Signed<T>(pub (u8, T)); }",
+            "mod auth { pub struct Signed(pub(crate) [u8; 32]); }",
+        ):
+            errs_ts: list[str] = []
+            verify_sealed_typestate_extra_rules(snippet, snippet, "demo.rs:1", errs_ts)
+            self.assertTrue(any("Signed" in e for e in errs_ts), f"missed {snippet}: {errs_ts}")
+
+        # Bypass 5: SSRF numeric-IP pinning enforced on exercises/*/src/
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_rs = root / "exercises" / "ex-06-web-security" / "src" / "ssrf.rs"
+            ex_rs.parent.mkdir(parents=True)
+            bad_ssrf = (
+                "pub fn fetch_webhook_safely(url: &str, client: &Client) -> String {\n"
+                "    client.get(url).send()\n"
+                "}\n"
+            )
+            ex_rs.write_text(bad_ssrf, encoding="utf-8")
+            errs_ssrf: list[str] = []
+            verify_rust_file_security_drift_guardrails(ex_rs, bad_ssrf, root, errs_ssrf)
+            self.assertTrue(any("SSRF" in e or "pin" in e.lower() for e in errs_ssrf), errs_ssrf)
+
+        # Bypass 7a: parse_authority must check is_ascii_digit inside parse_authority itself
+        bad_auth_md = (
+            "```rust\n"
+            "fn unrelated_check(s: &str) -> bool { s.bytes().all(|b| b.is_ascii_digit()) }\n"
+            "fn parse_authority(raw: &str) -> Result<u16, ()> {\n"
+            "    raw.parse::<u16>().map_err(|_| ())\n"
+            "}\n```\n"
+        )
+        errs_auth = _check("05-ssrf-csrf-and-http-smuggling.md", bad_auth_md)
+        self.assertTrue(any("parse_authority" in e for e in errs_auth), errs_auth)
+
+        # Bypass 7b: Option<bool> / &bool params caught by login/step_up guard
+        bad_opt_bool = (
+            "## ملحق\n\n```rust\n"
+            "mod auth_machine {\n"
+            "    pub trait PrimaryVerifier {}\n"
+            "    pub trait StepUpVerifier {}\n"
+            "    pub fn login(mfa_ok: Option<bool>) -> Option<()> { mfa_ok.and(Some(())) }\n"
+            "    pub fn step_up(otp_ok: &bool) -> Option<()> { otp_ok.then_some(()) }\n"
+            "}\n```\n"
+        )
+        errs_opt = _check("01-authentication-identity-and-ato.md", bad_opt_bool)
+        self.assertTrue(any("raw `bool` gates" in e for e in errs_opt), errs_opt)
+
+        # Bypass 7c: generalized JPEG zero-len identifier/order variants caught
+        bad_jpeg = (
+            "```rust\n"
+            "fn parse_jpeg_sof(buf: &[u8], i: usize) -> Result<usize, ()> {\n"
+            "    let m = buf[i];\n"
+            "    if matches!(m, 0x00 | 0xD8) { return Err(()); }\n"
+            "    let seg_len = u16::from_be_bytes([buf[i], buf[i + 1]]) as usize;\n"
+            "    if !(seg_len >= 2 || seg_len == 0) { return Err(()); }\n"
+            "    if seg_len < 7 { return Err(()); }\n"
+            "    Ok(i + seg_len)\n"
+            "}\n```\n"
+        )
+        errs_jpeg = _check("04-injection-xss-file-upload-and-parsing.md", bad_jpeg)
+        self.assertTrue(any("l == 0" in e or ">= 2" in e for e in errs_jpeg), errs_jpeg)
+
 
 if __name__ == "__main__":
     unittest.main()

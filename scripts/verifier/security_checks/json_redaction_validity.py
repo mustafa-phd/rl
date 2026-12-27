@@ -34,7 +34,7 @@ def verify_json_redaction_validity(
 ) -> None:
     """Scan Rust sources in `examples/` and `exercises/` to ensure JSON format strings never emit
     unquoted `[REDACTED]` as a JSON value (e.g., `":[REDACTED]"` instead of `":"[REDACTED]"`)."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     if not any(rel.startswith(f"{root}/") for root in RUST_WORKSPACE_ROOTS):
         return
     if file_path.suffix != ".rs":
@@ -107,7 +107,7 @@ def verify_level1_redaction_hardening(
         if not src_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(src_dir):
-            rel = rs_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(rs_file, repo_root)
             text = snapshot_read_text(rs_file)
             if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(text):
                 errors.append(
@@ -306,7 +306,7 @@ def _verify_mod_tree_forbid_unsafe(
         return
     visited.add(resolved)
 
-    mod_rel = mod_file.relative_to(repo_root).as_posix()
+    mod_rel = snapshot_rel_posix(mod_file, repo_root)
     sym_idx = get_rust_symbol_index(mod_file)
     if not sym_idx.parse_ok:
         errors.append(
@@ -357,7 +357,7 @@ def _check_crate_root_forbid(
     errors: List[str],
 ) -> None:
     """Verify a standalone Cargo crate root declares `#![forbid(unsafe_code)]`."""
-    root_rel = root_file.relative_to(repo_root).as_posix()
+    root_rel = snapshot_rel_posix(root_file, repo_root)
     if root_rel in ALLOWED_UNSAFE_TARGETS:
         return
     sym_idx = get_rust_symbol_index(root_file)
@@ -396,7 +396,7 @@ def _verify_allowed_unsafe_crate_submodules(
             _check_crate_root_forbid(root_file, repo_root, errors)
             continue
 
-        root_rel = root_file.relative_to(repo_root).as_posix()
+        root_rel = snapshot_rel_posix(root_file, repo_root)
         sym_idx = get_rust_symbol_index(root_file)
         if not sym_idx.parse_ok:
             errors.append(
@@ -433,7 +433,7 @@ def verify_unsafe_code_governance(
             ]
 
         for crate_dir in crate_dirs:
-            crate_rel = crate_dir.relative_to(repo_root).as_posix()
+            crate_rel = snapshot_rel_posix(crate_dir, repo_root)
             if crate_rel in ALLOWED_UNSAFE_CRATES:
                 _verify_allowed_unsafe_crate_submodules(
                     crate_dir, crate_rel, repo_root, errors

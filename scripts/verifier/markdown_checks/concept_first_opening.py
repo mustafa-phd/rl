@@ -9,14 +9,15 @@ from typing import List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS,
     extract_fenced_blocks, is_non_core_teaching_h2, strip_fenced_blocks_for_links,
+    ARABIC_CHAR_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files
+from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_rel_posix
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
 from .pedagogical_ordering import (
-    _ARABIC_PROSE_CHAR_RE, _FNV1A_BAN_RE, _FNV1A_BENIGN_ALLOWLIST, _L10_CRATE_SRC_DIRS,
+    _FNV1A_BAN_RE, _FNV1A_BENIGN_ALLOWLIST, _L10_CRATE_SRC_DIRS,
     _L10_EXTERNAL_AND_KERNEL_SYMBOLS, _L10_PROSE_BACKTICK_FN_RE, _L10_RUST_IDENT_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _L1_1_CAST_PITFALL_HEADING_RE, _L1_1_CLEAN_CAST_HEADING_RE,
     _L1_1_PREMATURE_CARGO_RE, _POST_CODE_SYNTAX_BREAKDOWN_RE, _strip_html_comment_state,
@@ -242,7 +243,7 @@ def verify_concept_first_opening(
     errors: List[str],
 ) -> None:
     """Enforce concept-first lesson openings and per-core-H2 four-step clarity across all 12 levels."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.suffix != ".md":
         return
@@ -348,7 +349,7 @@ def verify_concept_first_opening(
                     cast_pitfall_line, errors,
                 )
             )
-        elif stripped and _ARABIC_PROSE_CHAR_RE.search(stripped):
+        elif stripped and ARABIC_CHAR_RE.search(stripped):
             arabic_prose_since_heading += 1
             if enforce_step1_problem:
                 if _STEP1_PROBLEM_LINE_RE.match(stripped):
@@ -414,7 +415,7 @@ def verify_level10_prose_function_parity(
     the lesson's masked Rust code blocks or referenced Level 10 crate modules, while ignoring
     well-known stdlib, Linux kernel, eBPF, and `embedded-hal` external APIs.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2

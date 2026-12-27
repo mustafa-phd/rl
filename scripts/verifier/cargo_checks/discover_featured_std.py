@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import crate_package_name, parse_workspace_members
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _cargo_command_matches_helper_test,
@@ -246,7 +246,7 @@ def _verify_ci_per_crate_matrix_parity(
 ) -> None:
     """Validate per-crate minimal-features, helper, Miri, and no_std CI coverage."""
     for pkg_name, manifest in featured_std_crates:
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = snapshot_rel_posix(manifest, repo_root)
         if not any(
             _cargo_command_matches_no_default_features_test(cargo_args, pkg_name)
             for _cmd_env, cargo_args in all_cargo_commands
@@ -258,7 +258,7 @@ def _verify_ci_per_crate_matrix_parity(
             )
 
     for pkg_name, manifest in featured_std_exercise_crates:
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = snapshot_rel_posix(manifest, repo_root)
         if not any(
             _cargo_command_matches_exercise_no_default_features(cargo_args, pkg_name, "no_run")
             for _cmd_env, cargo_args in all_cargo_commands
@@ -288,7 +288,7 @@ def _verify_ci_per_crate_matrix_parity(
             )
 
     for pkg_name, manifest in helper_crates:
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = snapshot_rel_posix(manifest, repo_root)
         if not any(
             _cargo_command_matches_helper_test(cargo_args, pkg_name)
             for _cmd_env, cargo_args in all_cargo_commands
@@ -299,7 +299,7 @@ def _verify_ci_per_crate_matrix_parity(
             )
 
     for pkg_name, manifest in miri_crates:
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = snapshot_rel_posix(manifest, repo_root)
         if not any(
             _cargo_command_matches_miri_test(cmd_env, cargo_args, pkg_name, False)
             for cmd_env, cargo_args in all_cargo_commands
@@ -320,7 +320,7 @@ def _verify_ci_per_crate_matrix_parity(
             )
 
     for ws_name, pkg_name, lib_rs, has_features in nostd_crates:
-        rel_lib = lib_rs.relative_to(repo_root).as_posix()
+        rel_lib = snapshot_rel_posix(lib_rs, repo_root)
         if not any(
             _cargo_command_matches_nostd_check(cargo_args, ws_name, pkg_name, has_features)
             for _cmd_env, cargo_args in all_cargo_commands

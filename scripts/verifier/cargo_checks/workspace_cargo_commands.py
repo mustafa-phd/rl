@@ -14,7 +14,7 @@ from verifier.core import (
 )
 from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_manifests, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
 from .cargo_command_validation import _validate_cargo_command_line
@@ -33,7 +33,7 @@ def verify_workspace_cargo_commands(
     if "cargo" not in text:
         return
 
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     lines = text.splitlines()
     in_fence = False
     fence_char = ""
@@ -128,7 +128,7 @@ def _verify_level12_docker_pin_hygiene(
     for fpath in (l12_readme, l12_script):
         if not fpath.is_file():
             continue
-        rel = fpath.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(fpath, repo_root)
         text = snapshot_read_text(fpath)
         matches = list(RUST_BOOKWORM_IMAGE_RE.finditer(text))
         if not matches:
@@ -253,7 +253,7 @@ def _verify_no_adhoc_auth_system_time(
     if not examples_dir.is_dir():
         return
     for rs_path in sorted(examples_dir.glob("*/src/**/*.rs")):
-        rel_posix = rs_path.relative_to(repo_root).as_posix()
+        rel_posix = snapshot_rel_posix(rs_path, repo_root)
         if rel_posix in _ALLOWED_SYSTEM_TIME_UNIX_EPOCH_FILES:
             continue
         raw_src = snapshot_read_text(rs_path)
@@ -468,7 +468,7 @@ def verify_workspace_manifest_hygiene(
             continue
         if extra_manifest.resolve() in checked_manifests:
             continue
-        extra_rel = extra_manifest.relative_to(repo_root).as_posix()
+        extra_rel = snapshot_rel_posix(extra_manifest, repo_root)
         try:
             edata = load_manifest(extra_manifest)
         except TOMLDecodeError as exc:
@@ -519,7 +519,7 @@ def _verify_exercises_alloc_budget_coverage(
         manifest = crate_dir / "Cargo.toml"
         if not manifest.is_file():
             continue
-        rel = manifest.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(manifest, repo_root)
         try:
             mdata = load_manifest(manifest)
         except TOMLDecodeError:
