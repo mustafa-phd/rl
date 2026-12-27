@@ -479,6 +479,12 @@ fn expr_is_ok_unit(expr: &Expr) -> bool {
     }
 }
 
+fn macro_path_is_fallible(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|s| s.ident == "bail" || s.ident == "ensure")
+}
+
 pub(super) fn fn_is_infallible_result_main(
     sig: &Signature,
     block: Option<&Block>,
@@ -515,6 +521,18 @@ pub(super) fn fn_is_infallible_result_main(
                 ex_guard_kit::ast::walker::WalkAction::SkipChildren
             }
             ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Try(_)) => {
+                fallible = true;
+                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+            }
+            ex_guard_kit::ast::walker::AstEvent::Stmt(Stmt::Macro(sm))
+                if macro_path_is_fallible(&sm.mac.path) =>
+            {
+                fallible = true;
+                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+            }
+            ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Macro(em))
+                if macro_path_is_fallible(&em.mac.path) =>
+            {
                 fallible = true;
                 ex_guard_kit::ast::walker::WalkAction::SkipChildren
             }

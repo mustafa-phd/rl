@@ -1,5 +1,7 @@
 //! وضع فحص كتل FFI (`Item::ForeignMod`) ودوال التصدير (`extern "C" fn`) عبر `syn` 2 AST لـ Rust 2024.
 
+mod unwind;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -12,7 +14,10 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
     Attribute, BinOp, Block, Expr, FnArg, ForeignItem, GenericArgument, Item, ItemFn, Lit, Meta,
-    PathArguments, ReturnType, Stmt, Type, UnOp, UseTree,
+    PathArguments, ReturnType, Stmt, Type, UnOp,
+};
+use unwind::{
+    is_genuine_catch_unwind, stmt_shadows_catch_unwind, unwrap_pg, use_tree_shadows_catch_unwind,
 };
 
 use crate::security_audit::SecurityAuditFinding;
@@ -199,7 +204,7 @@ impl<'a> FileFfiContext<'a> {
                 }
                 Item::Const(c) if c.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
                 Item::Static(s) if s.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
-                Item::Use(u) if use_tree_shadows_catch_unwind(&u.tree, false) => {
+                Item::Use(u) if use_tree_shadows_catch_unwind(&u.tree) => {
                     self.shadowed_catch_unwind = true;
                 }
                 Item::Mod(m) => {
@@ -452,50 +457,6 @@ fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext<'_>, d: usi
     }
 }
 
-fn use_tree_shadows_catch_unwind(tree: &UseTree, seen_panic: bool) -> bool {
-    match tree {
-        UseTree::Path(p) => {
-            use_tree_shadows_catch_unwind(&p.tree, p.ident == "panic" && !seen_panic)
-        }
-        UseTree::Name(n) => n.ident == "catch_unwind" && !seen_panic,
-        UseTree::Rename(r) => {
-            r.rename == "catch_unwind" && !(seen_panic && r.ident == "catch_unwind")
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|t| use_tree_shadows_catch_unwind(t, seen_panic)),
-        UseTree::Glob(_) => false,
-    }
-}
-
-fn unwrap_pg(mut expr: &Expr) -> &Expr {
-    while let Expr::Paren(p) = expr {
-        expr = &p.expr;
-    }
-    if let Expr::Group(g) = expr {
-        unwrap_pg(&g.expr)
-    } else {
-        expr
-    }
-}
-
-fn is_genuine_catch_unwind(ec: &syn::ExprCall, ctx: &FileFfiContext<'_>, sh: bool) -> bool {
-    let (1, Expr::Path(ep)) = (ec.args.len(), unwrap_pg(&ec.func)) else {
-        return false;
-    };
-    if ep.qself.is_some() {
-        return false;
-    }
-    let mut rev = ep.path.segments.iter().rev().map(|s| &s.ident);
-    match (rev.next(), rev.next(), rev.next()) {
-        (Some(a), None, _) if a == "catch_unwind" => !sh && !ctx.shadowed_catch_unwind,
-        (Some(a), Some(b), None) if a == "catch_unwind" && b == "panic" => !ctx.local_panic_mod,
-        (Some(a), Some(b), Some(c)) if a == "catch_unwind" && b == "panic" && c == "std" => true,
-        _ => false,
-    }
-}
-
 fn call_is_safe_helper(ec: &syn::ExprCall, ctx: &FileFfiContext<'_>) -> bool {
     #[rustfmt::skip]
     const SAFE: &[&str] = &["Ok", "Err", "Some", "AssertUnwindSafe", "null", "null_mut", "size_of", "align_of"];
@@ -580,13 +541,6 @@ fn is_infallible_expr(e: &Expr) -> bool {
             | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
             | Expr::ForLoop(_) | Expr::Match(_)),
     }
-}
-
-fn stmt_shadows_catch_unwind(s: &Stmt) -> bool {
-    matches!(s, Stmt::Item(Item::Fn(f)) if f.sig.ident == "catch_unwind")
-        || matches!(s, Stmt::Item(Item::Const(c)) if c.ident == "catch_unwind")
-        || matches!(s, Stmt::Item(Item::Static(s)) if s.ident == "catch_unwind")
-        || matches!(s, Stmt::Item(Item::Use(u)) if use_tree_shadows_catch_unwind(&u.tree, false))
 }
 
 fn method_name_is_infallible(mc: &syn::ExprMethodCall) -> bool {

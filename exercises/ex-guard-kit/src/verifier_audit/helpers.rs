@@ -18,6 +18,7 @@ pub(super) fn collect_guarded_structs(
     file: &syn::File,
     verifier_impl_structs: &HashSet<String>,
 ) -> HashMap<String, GuardedStructInfo> {
+    let resolver = LocalTypeResolver::from_file(file);
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
     let mut infos: Vec<GuardedStructInfo> = Vec::new();
     let mut raw_refs: Vec<(usize, FieldTypeRefs)> = Vec::new();
@@ -25,16 +26,16 @@ pub(super) fn collect_guarded_structs(
         let (name, info, refs) = match item {
             Item::Struct(node) => {
                 let n = node.ident.to_string();
-                let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n));
-                (n, i, collect_field_type_refs(&node.fields))
+                let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n), &resolver);
+                (n, i, collect_field_type_refs(&node.fields, &resolver))
             }
             Item::Enum(node) => {
                 let n = node.ident.to_string();
-                let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n));
+                let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n), &resolver);
                 let r = node
                     .variants
                     .iter()
-                    .flat_map(|v| collect_field_type_refs(&v.fields))
+                    .flat_map(|v| collect_field_type_refs(&v.fields, &resolver))
                     .collect();
                 (n, i, r)
             }
@@ -102,16 +103,16 @@ pub(super) fn collect_guarded_structs(
         .collect()
 }
 
-fn collect_field_type_refs(fields: &Fields) -> Vec<(String, Vec<(String, bool)>)> {
+fn collect_field_type_refs(fields: &Fields, resolver: &LocalTypeResolver<'_>) -> FieldTypeRefs {
     fields
         .iter()
         .enumerate()
-        .filter(|(_, f)| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty))
+        .filter(|(_, f)| !type_is_phantom_data(&f.ty) && !is_redacted(&f.ty, resolver))
         .map(|(i, f)| {
             let key = f
                 .ident
                 .as_ref()
-                .map_or_else(|| i.to_string(), ToString::to_string);
+                .map_or_else(|| i.to_string(), strip_raw_ident);
             let mut refs = Vec::new();
             collect_type_idents(&f.ty, false, &mut refs);
             (key, refs)
@@ -215,7 +216,7 @@ pub(super) fn field_access_is_secret(
         .is_none_or(|bases| expr_root_ident(&ef.base).is_some_and(|id| bases.contains(&id)));
     base_ok
         && match &ef.member {
-            Member::Named(id) => info.secret_fields.contains(&id.to_string()),
+            Member::Named(id) => info.secret_fields.contains(&strip_raw_ident(id)),
             Member::Unnamed(idx) => info.secret_fields.contains(&idx.index.to_string()),
         }
 }
@@ -314,7 +315,7 @@ impl SecretBodyScan<'_> {
                 let hit = matches!(self.mode, ScanMode::DebugRead(_))
                     && match pat {
                         Pat::Struct(ps) => ps.fields.iter().any(|fp| {
-                            matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains(&id.to_string()))
+                            matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains(&strip_raw_ident(id)))
                                 && !matches!(fp.pat.as_ref(), Pat::Wild(_))
                         }),
                         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
@@ -364,22 +365,22 @@ impl SecretBodyScan<'_> {
         }
     }
 
-    fn run_block(info: &GuardedStructInfo, mode: ScanMode<'_>, block: &syn::Block) -> bool {
-        let mut s = SecretBodyScan {
+    fn new<'a>(info: &'a GuardedStructInfo, mode: ScanMode<'a>) -> SecretBodyScan<'a> {
+        SecretBodyScan {
             info,
             mode,
             found: false,
-        };
+        }
+    }
+
+    fn run_block(info: &GuardedStructInfo, mode: ScanMode<'_>, block: &syn::Block) -> bool {
+        let mut s = SecretBodyScan::new(info, mode);
         let _ = walk_block_prunable(block, false, |ev, _| s.handle_event(ev));
         s.found
     }
 
     fn run_expr(info: &GuardedStructInfo, mode: ScanMode<'_>, expr: &Expr) -> bool {
-        let mut s = SecretBodyScan {
-            info,
-            mode,
-            found: false,
-        };
+        let mut s = SecretBodyScan::new(info, mode);
         let _ = walk_expr_prunable(expr, false, |ev, _| s.handle_event(ev));
         s.found
     }
@@ -414,7 +415,7 @@ pub(super) fn collect_destructured_secret_idents(
             .iter()
             .for_each(|e| collect_destructured_secret_idents(e, info, out)),
         Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
-            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains(&id.to_string()))
+            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains(&strip_raw_ident(id)))
             {
                 extend_pat_idents(&fp.pat, out);
             }
@@ -448,7 +449,7 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
     })
 }
 
-use crate::shared::contains_ascii_case_insensitive;
+use crate::shared::{LocalTypeResolver, contains_ascii_case_insensitive, strip_raw_ident};
 
 fn name_looks_secret(name: &str) -> bool {
     SECRET_STRUCT_KEYWORDS
@@ -457,23 +458,27 @@ fn name_looks_secret(name: &str) -> bool {
         && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
+fn is_redacted(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
+    resolver.type_matches_any_wrapper(ty, REDACTED_SECRET_WRAPPERS, &mut HashSet::new())
+}
+
 fn scan_fields_raw_secrets(
     fields: &Fields,
     unnamed_looks_secret: bool,
+    resolver: &LocalTypeResolver<'_>,
     info: &mut GuardedStructInfo,
 ) {
-    let is_plain =
-        |f: &syn::Field| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty);
+    let is_plain = |f: &syn::Field| !type_is_phantom_data(&f.ty) && !is_redacted(&f.ty, resolver);
     for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
         let check = field.ident.as_ref().map_or(unnamed_looks_secret, |id| {
-            let id_str = id.to_string();
+            let id_str = strip_raw_ident(id);
             RAW_SECRET_FIELD_NAMES
                 .iter()
                 .any(|kw| id_str.eq_ignore_ascii_case(kw))
         });
         let mut fk = RawSecretKind::default();
         if check {
-            classify_raw_secret_type(&field.ty, false, &mut fk);
+            classify_raw_secret_type(&field.ty, false, resolver, &mut HashSet::new(), &mut fk);
         }
         if fk.is_guarded() {
             info.secret_kind.has_owned |= fk.has_owned;
@@ -482,7 +487,7 @@ fn scan_fields_raw_secrets(
             let key = field
                 .ident
                 .as_ref()
-                .map_or_else(|| idx.to_string(), ToString::to_string);
+                .map_or_else(|| idx.to_string(), strip_raw_ident);
             info.secret_fields.insert(key);
         }
     }
@@ -491,15 +496,16 @@ fn scan_fields_raw_secrets(
 pub(super) fn struct_raw_secret_info(
     node: &ItemStruct,
     is_verifier_impl: bool,
+    resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
     let looks_secret = name_looks_secret(&node.ident.to_string());
     let mut info = GuardedStructInfo::default();
-    scan_fields_raw_secrets(&node.fields, looks_secret, &mut info);
+    scan_fields_raw_secrets(&node.fields, looks_secret, resolver, &mut info);
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
             info.secret_fields.extend(
-                collect_field_type_refs(&node.fields)
+                collect_field_type_refs(&node.fields, resolver)
                     .into_iter()
                     .map(|(k, _)| k),
             );
@@ -508,7 +514,11 @@ pub(super) fn struct_raw_secret_info(
     info
 }
 
-pub(super) fn enum_raw_secret_info(node: &ItemEnum, is_verifier_impl: bool) -> GuardedStructInfo {
+pub(super) fn enum_raw_secret_info(
+    node: &ItemEnum,
+    is_verifier_impl: bool,
+    resolver: &LocalTypeResolver<'_>,
+) -> GuardedStructInfo {
     let enum_name = node.ident.to_string();
     let is_non_secret = NON_SECRET_STRUCT_SUFFIXES
         .iter()
@@ -518,14 +528,14 @@ pub(super) fn enum_raw_secret_info(node: &ItemEnum, is_verifier_impl: bool) -> G
     for variant in &node.variants {
         let variant_looks_secret =
             !is_non_secret && (enum_looks_secret || name_looks_secret(&variant.ident.to_string()));
-        scan_fields_raw_secrets(&variant.fields, variant_looks_secret, &mut info);
+        scan_fields_raw_secrets(&variant.fields, variant_looks_secret, resolver, &mut info);
     }
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
             info.secret_fields
                 .extend(node.variants.iter().flat_map(|v| {
-                    collect_field_type_refs(&v.fields)
+                    collect_field_type_refs(&v.fields, resolver)
                         .into_iter()
                         .map(|(k, _)| k)
                 }));
@@ -534,62 +544,54 @@ pub(super) fn enum_raw_secret_info(node: &ItemEnum, is_verifier_impl: bool) -> G
     info
 }
 
-pub(super) fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut RawSecretKind) {
-    match unwrap_type(ty) {
-        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, out),
-        Type::Slice(ts) if type_is_u8(&ts.elem) => out.record(under_ref),
-        Type::Array(ta) if type_is_u8(&ta.elem) => out.record(under_ref),
+pub(super) fn classify_raw_secret_type(
+    ty: &Type,
+    under_ref: bool,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<String>,
+    out: &mut RawSecretKind,
+) {
+    let inner_ty = unwrap_type(ty);
+    if let Some((alias, target)) = resolver.resolve_alias_path(inner_ty, visiting) {
+        classify_raw_secret_type(target, under_ref, resolver, visiting, out);
+        visiting.remove(&alias);
+        return;
+    }
+    match inner_ty {
+        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, resolver, visiting, out),
+        Type::Tuple(tt) => tt
+            .elems
+            .iter()
+            .for_each(|e| classify_raw_secret_type(e, under_ref, resolver, visiting, out)),
+        Type::Slice(ts) if resolver.type_is_ident_resolved(&ts.elem, "u8", visiting) => {
+            out.record(under_ref);
+        }
+        Type::Array(ta) if resolver.type_is_ident_resolved(&ta.elem, "u8", visiting) => {
+            out.record(under_ref);
+        }
         Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            match last.ident.to_string().as_str() {
-                "str" | "String" => out.record(under_ref),
-                "Vec" => {
-                    if let PathArguments::AngleBracketed(ab) = &last.arguments
-                        && ab
-                            .args
-                            .iter()
-                            .any(|a| matches!(a, GenericArgument::Type(i) if type_is_u8(i)))
-                    {
+            let id = last.ident.to_string();
+            if matches!(id.as_str(), "str" | "String") {
+                out.record(under_ref);
+            } else if matches!(id.as_str(), "Vec" | "Option" | "Box" | "Arc" | "Rc")
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                for a in &ab.args {
+                    let GenericArgument::Type(i) = a else {
+                        continue;
+                    };
+                    if id == "Vec" && resolver.type_is_ident_resolved(i, "u8", visiting) {
                         out.record(under_ref);
+                    } else {
+                        classify_raw_secret_type(i, under_ref, resolver, visiting, out);
                     }
                 }
-                "Option" | "Box" | "Arc" | "Rc" => {
-                    if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                        ab.args.iter().for_each(|a| {
-                            if let GenericArgument::Type(inner) = a {
-                                classify_raw_secret_type(inner, under_ref, out);
-                            }
-                        });
-                    }
-                }
-                _ => {}
             }
         }
         _ => {}
     }
 }
 
-pub(super) fn type_is_u8(ty: &Type) -> bool {
-    matches!(unwrap_type(ty), Type::Path(tp) if tp.path.is_ident("u8"))
-}
-
 pub(super) fn type_is_phantom_data(ty: &Type) -> bool {
     matches!(unwrap_type(ty), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData"))
-}
-
-pub(super) fn type_is_redacted_wrapper(ty: &Type) -> bool {
-    match unwrap_type(ty) {
-        Type::Reference(tr) => type_is_redacted_wrapper(&tr.elem),
-        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            REDACTED_SECRET_WRAPPERS.iter().any(|&w| last.ident == w)
-                || (matches!(
-                    last.ident.to_string().as_str(),
-                    "Option" | "Box" | "Arc" | "Rc"
-                ) && matches!(
-                    &last.arguments,
-                    PathArguments::AngleBracketed(ab)
-                        if ab.args.iter().any(|a| matches!(a, GenericArgument::Type(i) if type_is_redacted_wrapper(i)))
-                ))
-        }
-        _ => false,
-    }
 }
