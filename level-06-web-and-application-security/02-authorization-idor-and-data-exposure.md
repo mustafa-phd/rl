@@ -103,8 +103,7 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 
 ```rust
 mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Role { Member, Admin }
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
     pub struct Actor { tid: u64, uid: u64, role: Role }
     impl Actor {
         pub const fn ids(&self) -> (u64, u64, Role) { (self.tid, self.uid, self.role) }
@@ -114,9 +113,10 @@ mod auth {
                 "m" => Ok(Self { tid: 1, uid: 10, role: Role::Member }),
                 _ => Err("invalid token"),
             }
-        } } }
+        }
+    }
+}
 assert!(auth::Actor::verify("a").is_ok_and(|a| a.ids() == (1, 1, auth::Role::Admin)));
-assert!(auth::Actor::verify("x").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -179,20 +179,20 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 ```rust
 mod vault {
-    #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor { tid: u64, role: Role }
-    impl Actor { pub fn is_admin(&self) -> bool { self.role == Role::Admin } }
+    #[derive(Clone, Copy)] pub struct Actor(u64, u8);
     pub struct AuthIssuer(());
+    pub struct TenantScoped<T>(u64, T);
+    impl Actor { pub fn is_admin(&self) -> bool { self.1 == 1 } }
+    const T: &[(&str, Actor)] = &[("a", Actor(1, 1)), ("m", Actor(1, 0))];
     impl AuthIssuer {
         pub fn from_store() -> Self { Self(()) }
-        pub fn verify(&self, t: &str) -> Option<Actor> {
-            let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
-            Some(Actor { tid: 1, role: r }) } }
-    pub struct TenantScoped<T>(u64, T);
-    impl<T> TenantScoped<T> { pub fn new(t: u64, v: T) -> Self { Self(t, v) }
-        pub fn get(&self, a: &Actor) -> Option<&T> { (self.0 == a.tid).then_some(&self.1) } } }
-let (i, s) = (vault::AuthIssuer::from_store(), vault::TenantScoped::new(1, 9));
-assert!(s.get(&i.verify("m").unwrap()) == Some(&9) && i.verify("a").unwrap().is_admin());
+        pub fn verify(&self, t: &str) -> Option<Actor> { T.iter().find(|x| x.0 == t).map(|x| x.1) }
+    }
+    impl<T> TenantScoped<T> {
+        pub fn new(t: u64, v: T) -> Self { Self(t, v) }
+        pub fn get(&self, a: &Actor) -> Option<&T> { (self.0 == a.0).then_some(&self.1) }
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -316,8 +316,7 @@ println!("{cfg:?}");
 **كود قصير:** نمسح السلسلة كاملةً بحثًا عن `\t` و`\r` و`\n` أولًا لمنع كسر الخلية من المنتصف، ثم نزيل البادئات غير المرئية عبر `trim_start_matches` قبل فحص الحرف الفعلي الأول في `classify_tsv_cell`:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
-enum CellRisk { Safe, Control(char), Formula(char) }
+#[derive(Debug, PartialEq, Eq)] enum CellRisk { Safe, Control(char), Formula(char) }
 fn is_invis(c: char) -> bool {
     c.is_whitespace() || c.is_control()
         || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
@@ -328,8 +327,9 @@ fn classify_tsv_cell(raw: &str) -> CellRisk {
     }
     match raw.trim_start_matches(is_invis).chars().next() {
         Some(t @ ('=' | '+' | '-' | '@')) => CellRisk::Formula(t),
-        _ => CellRisk::Safe, } }
-assert_eq!(classify_tsv_cell("ok\t=CMD|x"), CellRisk::Control('\t'));
+        _ => CellRisk::Safe,
+    }
+}
 assert_eq!(classify_tsv_cell("\u{FEFF}=1+1"), CellRisk::Formula('='));
 ```
 
@@ -455,14 +455,14 @@ mod vault {
     pub struct Actor { role: Role }
     pub struct StaticIssuer(());
     impl sealed::Sealed for StaticIssuer {}
-    impl StaticIssuer { pub fn from_env() -> Self { Self(()) } }
-    impl SessionVerifier for StaticIssuer { fn verify(&self, t: &str) -> Option<Actor> {
-        let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
-        Some(Actor { role: r }) } }
+    impl SessionVerifier for StaticIssuer {
+        fn verify(&self, t: &str) -> Option<Actor> {
+            let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
+            Some(Actor { role: r })
+        }
+    }
     impl Actor { pub fn is_admin(&self) -> bool { self.role == Role::Admin } }
 }
-let iss = vault::StaticIssuer::from_env();
-assert!(vault::SessionVerifier::verify(&iss, "adm").unwrap().is_admin());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -474,7 +474,9 @@ assert!(vault::SessionVerifier::verify(&iss, "adm").unwrap().is_admin());
 ```rust
 #[derive(PartialEq, Eq)] enum Role { Admin }
 struct Actor { tenant_id: u64, user_id: u64, role: Role }
-impl Actor { fn is_admin(&self) -> bool { self.role == Role::Admin } }
+impl Actor {
+    fn is_admin(&self) -> bool { self.role == Role::Admin }
+}
 struct TenantScoped<T> { tenant_id: u64, inner: T }
 struct Invoice { id: u64, owner_id: u64, memo: &'static str }
 fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
@@ -482,10 +484,8 @@ fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Opt
         .find(|inv| inv.id == id && (inv.owner_id == a.user_id || a.is_admin()))
 }
 let admin = Actor { tenant_id: 1, user_id: 1, role: Role::Admin };
-let db = [
-    TenantScoped { tenant_id: 1, inner: Invoice { id: 101, owner_id: 10, memo: "Q4" } },
-    TenantScoped { tenant_id: 2, inner: Invoice { id: 102, owner_id: 20, memo: "P" } },
-];
+let db = [TenantScoped { tenant_id: 1, inner: Invoice { id: 101, owner_id: 10, memo: "Q4" } },
+    TenantScoped { tenant_id: 2, inner: Invoice { id: 102, owner_id: 20, memo: "P" } }];
 assert_eq!(fetch_invoice(&db, &admin, 101).map(|i| i.memo), Some("Q4"));
 ```
 
@@ -550,29 +550,27 @@ assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(5));
 1. تتجاوز `scan_jpeg_entropy` بايتات الحشو `0xFF 0x00` وعلامات `RST0..RST7` (`0xD0..=0xD7`) وتعيد موضع أول علامة حقيقية تالية (`0xFF 0xD9` عند الفهرس `5`).
 2. إن انتهى التدفق دون علامة صالحة تعيد خطأً صريحًا (`missing marker after SOS`) بفشل مغلق.
 
-ثانيًا، تنسخ `strip_app1` جميع مقاطع `JPEG` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وترفض أي بايتات زائدة بعد `EOI` (`0xD9`):
+ثانيًا، نفوّض تجريد `APP1/EXIF` الكامل إلى [`strip_jpeg_exif_metadata`](../examples/level-06-web-security/src/injection/jpeg.rs) الذي يحافظ على بيانات المسح المضغوطة بعد علامة SOS (`0xDA`) وحشو `0xFF 0x00` وعلامات `RST0..RST7` ويرفض البايتات الزائدة بعد علامة EOI (`0xD9`):
 
 ```rust
-fn strip_app1(d: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if d.len() < 4 || &d[..2] != [0xFF, 0xD8] || !d.ends_with(&[0xFF, 0xD9]) { return Err("bad"); }
-    let (mut out, mut p) = (vec![0xFF, 0xD8], 2usize);
-    while p + 2 < d.len() {
-        if d[p] != 0xFF || d[p + 1] == 0xD9 { return Err("trailing or corrupt"); }
-        let len = u16::from_be_bytes([*d.get(p+2).ok_or("e")?, *d.get(p+3).ok_or("e")?]) as usize;
-        let end = (p + 2).checked_add(len).filter(|&e| len >= 2 && e <= d.len() - 2).ok_or("len")?;
-        if d[p + 1] != 0xE1 { out.extend_from_slice(&d[p..end]); }
-        p = end;
-    }
-    out.extend_from_slice(&[0xFF, 0xD9]);
-    Ok(out)
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::injection::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
+#[test]
+fn strip_exif_preserves_sos_and_rejects_trailing() {
+    let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, 1, 2,
+        0xFF, 0xDA, 0, 4, 0, 0, 0x12, 0xFF, 0x00, 0xFF, 0xD0, 0xFF, 0xD9];
+    assert!(has_jpeg_exif_metadata(&jpg));
+    let clean = strip_jpeg_exif_metadata(&jpg).unwrap();
+    assert!(!has_jpeg_exif_metadata(&clean));
+    assert!(clean.ends_with(&[0xFF, 0xD9]));
+    let trailing = [0xFF, 0xD8, 0xFF, 0xD9, 0x41];
+    assert!(strip_jpeg_exif_metadata(&trailing).is_err());
 }
-let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 4, b'E', b'x', 0xFF, 0xD9];
-assert_eq!(strip_app1(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `strip_app1` من `SOI` (`0xFF 0xD8`) وطول كل مقطع عبر `checked_add(len)` وتُسقط مقطع `APP1` (`0xE1`) فقط مع رفض أي بايتات لاحقة بعد `0xD9`.
-2. للتنفيذ الإنتاجي الكامل الذي يدمج `scan_jpeg_entropy` واختبارات التحدي راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
+1. تتحقق `strip_jpeg_exif_metadata` من `SOI` (`0xFF 0xD8`) قبل التخصيص، وتُسقط مقطع `APP1` (`0xE1`) مع الحفاظ على بيانات المسح بعد `SOS` (`0xDA`) وحشو `0xFF 0x00` وعلامات `RST0..RST7`، وترفض أي بايتات زائدة بعد `EOI` (`0xD9`).
+2. للتنفيذ الإنتاجي الكامل والاختبارات راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 

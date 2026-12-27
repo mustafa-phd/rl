@@ -97,9 +97,9 @@ fn lesson_6_5c_webhook_guard_rejects_boundary_and_future_skew_replay() {
     ))
     .expect("Lesson 6.5c must exist");
     assert!(
-        l65c.contains("retain(|_, exp| *exp >= now_unix)")
-            && l65c.contains("ts.saturating_add("),
-        "Lesson 6.5c WebhookGuard must anchor expiry to ts and retain *exp >= now_unix"
+        l65c.contains("level_06_web_security::protocol::{WebhookError, WebhookVerifier}")
+            && l65c.contains("ReplayedNonce"),
+        "Lesson 6.5c WebhookGuard must delegate to level_06_web_security::protocol::WebhookVerifier"
     );
 }
 
@@ -179,7 +179,8 @@ fn lesson_6_5c_preflight_depth_and_redirect_reject_bypass_vectors() {
     ))
     .expect("Lesson 6.5c must exist");
     assert!(
-        l65c.contains("\"%0a\", \"%0d\"") && l65c.contains("b'#' =>"),
+        l65c.contains("\"%0a\", \"%0d\"")
+            && (l65c.contains("b'#' =>") || l65c.contains("b[i] == b'#'")),
         "Lesson 6.5c must block %0a/%0d in safe_redirect_path and skip # comments in preflight_depth"
     );
 }
@@ -376,10 +377,8 @@ fn lesson_6_5_parse_auth_and_validate_h2_final_parity() {
     ))
     .expect("Lesson 6.5 must exist");
     assert!(
-        l65.contains("proxy-connection")
-            && l65.contains("meth == \"CONNECT\" && !ap")
-            && l65.contains("Ipv6Addr"),
-        "Lesson 6.5 must block proxy-connection, require :port on CONNECT, and accept bracketed IPv6"
+        l65.contains("validate_h2_downgrade_headers") && l65.contains("Ipv6Addr"),
+        "Lesson 6.5 must delegate HTTP/2 downgrade validation to validate_h2_downgrade_headers and accept bracketed IPv6"
     );
 }
 

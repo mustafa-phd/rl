@@ -15,7 +15,56 @@ _COOKIE_OCTET_GUARD_RE = re.compile(
     r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]"
 )
 _COOKIE_OCTET_BROAD_RANGE_RE = re.compile(r"0x21\s*\.\.=\s*0x7[Ee]")
+_TSV_FULL_SCAN_RE = re.compile(r"\.chars\(\)\.find\s*\(")
 _RFC6265_FORBIDDEN_OCTET_LITERALS = (":", '"', ",", ";", "\\")
+
+
+def verify_l06_01c_cookie_octet(
+    rel_posix: str,
+    rust_blocks: Sequence[CodeBlock],
+    has_headings: bool,
+    errors: List[str],
+) -> None:
+    """Enforce RFC 6265 `cookie-octet` allowlist (excluding `:`) in Lesson 6.1c `rot`."""
+    found_rot = False
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        if "fn rot(" not in code:
+            continue
+        found_rot = True
+        if not _COOKIE_OCTET_BROAD_RANGE_RE.search(code) or ":" not in code:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, excluding `:`)"
+            )
+    if has_headings and not found_rot:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rot(` snippet"
+        )
+
+
+def verify_l06_02_tsv_breakout(
+    rel_posix: str,
+    rust_blocks: Sequence[CodeBlock],
+    has_headings: bool,
+    errors: List[str],
+) -> None:
+    """Enforce full-string mid-cell `\\t`/`\\r`/`\\n` breakout scan in Lesson 6.2 `classify_tsv_cell`."""
+    found_tsv = False
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        if "fn classify_tsv_cell(" not in code:
+            continue
+        found_tsv = True
+        if not _TSV_FULL_SCAN_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`classify_tsv_cell` must scan the entire cell via `.chars().find(...)` for mid-cell `\\t`/`\\r`/`\\n` breakout"
+            )
+    if has_headings and not found_tsv:
+        errors.append(
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_tsv_cell` snippet"
+        )
 
 
 def _has_strict_cookie_octet_guard(code: str) -> bool:
@@ -96,10 +145,13 @@ def verify_l06_01c_rotate_ok_part(
     has_headings: bool,
     errors: List[str],
 ) -> None:
-    """Require `rotate_or_revoke` to validate RFC 6265 cookie-octets via `ok_part` and hash validators."""
+    """Require `rotate_or_revoke` to validate RFC 6265 cookie-octets via `ok_part` and hash validators, or delegate to `RememberMeStore`."""
     found_rotate = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
+        if "level_06_web_security::modern_auth" in code and "RememberMeStore" in code:
+            found_rotate = True
+            continue
         if "fn rotate_or_revoke(" not in code:
             continue
         found_rotate = True
@@ -116,7 +168,7 @@ def verify_l06_01c_rotate_ok_part(
             )
     if has_headings and not found_rotate:
         errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `rotate_or_revoke` snippet"
+            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `rotate_or_revoke` or `RememberMeStore` snippet"
         )
 
 

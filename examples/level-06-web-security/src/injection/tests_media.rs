@@ -307,3 +307,25 @@ fn png_framing_verifies_crc32_on_all_chunks_and_blocks_extended_html_polyglots()
         );
     }
 }
+
+#[test]
+fn strip_jpeg_exif_metadata_rejects_short_and_non_soi_before_allocating() {
+    for invalid in [
+        &[][..],
+        &[0xFF][..],
+        &[0xFF, 0xD8][..],
+        &[0xFF, 0xD8, 0xFF][..],
+        b"NOT_A_JPEG_PAYLOAD",
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..],
+    ] {
+        assert_eq!(
+            strip_jpeg_exif_metadata(invalid),
+            Err(InjectionError::MalformedJpeg)
+        );
+    }
+    let big_non_jpeg = vec![b'A'; 1_048_576];
+    assert_eq!(
+        strip_jpeg_exif_metadata(&big_non_jpeg),
+        Err(InjectionError::MalformedJpeg)
+    );
+}

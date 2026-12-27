@@ -14,7 +14,6 @@ use crate::verifier_audit::audit_parsed_verifiers;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// قائمة التحذيرات الشاملة أو الحرجة في Rust 2024 التي يُحظر كتمها بـ `allow`/`expect`.
 const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
     "warnings",
     "rust_2024_compatibility",
@@ -22,7 +21,6 @@ const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
     "unsafe_op_in_unsafe_fn",
 ];
 
-/// أعلام `rustc` الموحّدة لتدريبات Rust 2024 (`-F warnings` وتحذيرات أمان Rust 2024).
 const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
     "--edition=2024",
     "-Fwarnings",
@@ -66,58 +64,42 @@ fn check_verifier_sealing_audit(parsed: &ParsedSource) -> Result<(), String> {
     ))
 }
 
-/// حارس RAII ينشئ مجلدًا مؤقتًا ويحذفه حتميًا عند الخروج حتى في حالة الذعر (`panic!`).
 pub struct TempDirGuard {
     path: PathBuf,
 }
-
 impl TempDirGuard {
-    /// ينشئ مجلدًا مؤقتًا فريدًا ببادئة محددة داخل مجلد النظام المؤقت.
     pub fn new(prefix: &str) -> Self {
         let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
+        let ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("{prefix}_{}_{nanos}_{seq}", std::process::id()));
-        fs::create_dir_all(&path).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-        Self { path }
+        let p = std::env::temp_dir().join(format!("{prefix}_{}_{ns}_{seq}", std::process::id()));
+        fs::create_dir_all(&p).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+        Self { path: p }
     }
-
-    /// يعيد مسار المجلد المؤقت.
     pub fn path(&self) -> &Path {
         &self.path
     }
 }
-
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
-
 type CustomDrillFn = fn(&Path, &Path) -> Result<(), String>;
 type SourceGuardFn = Box<dyn Fn(&str, &str) -> Result<(), String>>;
-
-/// نمط تشغيل تدريب واحد داخل `DrillSuite`.
 pub enum DrillKind {
-    /// ترجمة الملف كمكتبة مع سائق اختبار خارجي مرتبط بـ `--extern`.
     LibWithDriver {
         crate_name: &'static str,
         forbid_unsafe: bool,
         driver_src: &'static str,
     },
-    /// دالة تحقق مخصصة تستلم `(drills_dir, out_dir)`.
     Custom(CustomDrillFn),
 }
-
-/// توصيف تدريب واحد داخل مجموعة التدريبات.
 pub struct DrillSpec {
     pub file_name: &'static str,
     pub kind: DrillKind,
 }
-
-/// حارس مصدري خفيف للمجموعات المسجّلة بعقود [`DrillContract`] (بلا إعادة تحليل `syn`).
 pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<(), String> {
     if raw_src.trim().is_empty() {
         return Err(format!(
@@ -126,8 +108,6 @@ pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<()
     }
     Ok(())
 }
-
-/// إثبات سلبي (`compile_fail`, `E0277`) يؤكّد عدم تطبيق سمة محظورة على نوع محدّد.
 struct NegativeTraitProof(&'static str, &'static str, &'static str);
 
 /// مشغّل موحّد لتدريبات `drills/` على إصدار Rust 2024 مع `-F warnings` وتنظيف RAII للملفات المؤقتة.
@@ -144,7 +124,6 @@ pub struct DrillSuite {
 }
 
 impl DrillSuite {
-    /// يُنشئ مشغّل تدريبات لمختبر محدّد انطلاقًا من `env!("CARGO_MANIFEST_DIR")`.
     pub fn new(crate_label: impl Into<String>, manifest_dir: impl AsRef<Path>) -> Self {
         Self {
             crate_label: crate_label.into(),
@@ -152,84 +131,69 @@ impl DrillSuite {
             ..Self::default()
         }
     }
-
-    /// يسمح بتحليل تدريبات سائق الاختبار (`--cfg test`) التي تتضمن `#[cfg(not(test))]`.
     pub fn allow_cfg_not_test_drills(mut self) -> Self {
         self.allow_cfg_not_test = true;
         self
     }
-
-    /// يضبط مسار مجلد التدريبات صراحةً (مفيد للاختبارات الذاتية على مجلدات مؤقتة).
-    pub fn with_drills_dir(mut self, drills_dir: impl Into<PathBuf>) -> Self {
-        self.drills_dir = drills_dir.into();
+    pub fn with_drills_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.drills_dir = dir.into();
         self
     }
-
-    /// يضيف تدريبًا يُترجم كمكتبة مع سائق اختبار خارجي للتحقق من عقود الأنواع والسلوك.
     pub fn add_lib_with_driver(
         mut self,
-        file_name: &'static str,
-        crate_name: &'static str,
-        forbid_unsafe: bool,
-        driver_src: &'static str,
+        f: &'static str,
+        c: &'static str,
+        u: bool,
+        d: &'static str,
     ) -> Self {
-        let kind = DrillKind::LibWithDriver {
-            crate_name,
-            forbid_unsafe,
-            driver_src,
-        };
-        self.specs.push(DrillSpec { file_name, kind });
+        self.specs.push(DrillSpec {
+            file_name: f,
+            kind: DrillKind::LibWithDriver {
+                crate_name: c,
+                forbid_unsafe: u,
+                driver_src: d,
+            },
+        });
         self
     }
-
-    /// يضيف تدريب مكتبة مع سائق اختبار خارجي وعقد [`DrillContract`] تصريحي بمرور تحليل واحد.
     pub fn add_lib_with_driver_contract(
         self,
         contract: DrillContract,
-        crate_name: &'static str,
-        forbid_unsafe: bool,
-        driver_src: &'static str,
+        c: &'static str,
+        u: bool,
+        d: &'static str,
     ) -> Self {
         let f = contract.file_label();
-        self.add_lib_with_driver(f, crate_name, forbid_unsafe, driver_src)
-            .with_contract(contract)
+        self.add_lib_with_driver(f, c, u, d).with_contract(contract)
     }
-
-    /// يضيف تدريبًا بدالة تحقق مخصصة مع عقده التصريحي [`DrillContract`] بمرور تحليل واحد.
     pub fn add_custom_contract(mut self, contract: DrillContract, check: CustomDrillFn) -> Self {
-        let (file_name, kind) = (contract.file_label(), DrillKind::Custom(check));
-        self.specs.push(DrillSpec { file_name, kind });
+        self.specs.push(DrillSpec {
+            file_name: contract.file_label(),
+            kind: DrillKind::Custom(check),
+        });
         self.with_contract(contract)
     }
-
-    /// يرفق عقد [`DrillContract`] بتدريب مُضاف مسبقًا يطابق اسمه `contract.file_label()`.
     pub fn with_contract(mut self, contract: DrillContract) -> Self {
         self.contracts.push(contract);
         self
     }
-
-    /// يضيف حارس ثوابت مصدري يُنفَّذ قبل ترجمة كل تدريب `(file_name, raw_src)`.
     pub fn with_source_guard<F: Fn(&str, &str) -> Result<(), String> + 'static>(
         mut self,
-        guard: F,
+        g: F,
     ) -> Self {
-        self.source_guard = Some(Box::new(guard));
+        self.source_guard = Some(Box::new(g));
         self
     }
-
-    /// يضيف إثباتًا سلبيًا (`compile_fail` بـ `E0277`) يؤكّد أن `type_path` لا يطبّق `trait_path`.
     pub fn forbid_trait_compile_fail(
         mut self,
-        file_name: &'static str,
-        type_path: &'static str,
-        trait_path: &'static str,
+        f: &'static str,
+        ty: &'static str,
+        tr: &'static str,
     ) -> Self {
         self.negative_trait_proofs
-            .push(NegativeTraitProof(file_name, type_path, trait_path));
+            .push(NegativeTraitProof(f, ty, tr));
         self
     }
-
-    /// يضيف مسبار فشل ترجمة خارجي (`rustc --extern`) يتوقّع رمز خطأ محددًا ضد مكتبة التدريب.
     pub fn expect_external_compile_fail(
         mut self,
         file_name: &'static str,
@@ -261,38 +225,29 @@ impl DrillSuite {
                 failures.push(format!("[{f}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته."));
                 continue;
             };
-            let parsed = if self.allow_cfg_not_test {
+            let parsed = match if self.allow_cfg_not_test {
                 ParsedSource::parse_for_test_harness_drill(&raw)
             } else {
                 ParsedSource::parse(&raw)
-            };
-            let parsed = match parsed {
+            } {
                 Ok(p) => p,
                 Err(e) => {
                     failures.push(format!("[{f}] {e}"));
                     continue;
                 }
             };
-            if let Err(msg) = check_forbidden_lint_suppressions(&parsed)
+            if let Err(m) = check_forbidden_lint_suppressions(&parsed)
                 .and_then(|()| check_forbidden_drill_directives(&parsed))
                 .and_then(|()| check_verifier_sealing_audit(&parsed))
+                .and_then(|()| {
+                    self.contracts
+                        .iter()
+                        .filter(|c| c.file_label() == f)
+                        .try_for_each(|c| c.verify_parsed(&raw, &parsed))
+                })
+                .and_then(|()| self.source_guard.as_ref().map_or(Ok(()), |g| g(f, &raw)))
             {
-                failures.push(format!("[{f}] {msg}"));
-                continue;
-            }
-            if let Some(msg) = self
-                .contracts
-                .iter()
-                .filter(|c| c.file_label() == f)
-                .find_map(|c| c.verify_parsed(&raw, &parsed).err())
-            {
-                failures.push(format!("[{f}] {msg}"));
-                continue;
-            }
-            if let Some(g) = &self.source_guard
-                && let Err(msg) = g(f, &raw)
-            {
-                failures.push(format!("[{f}] {msg}"));
+                failures.push(format!("[{f}] {m}"));
                 continue;
             }
             let res = match &spec.kind {
@@ -320,8 +275,8 @@ impl DrillSuite {
                 .filter(|p| p.0 == f)
                 .enumerate()
             {
-                let name = format!("{stem}_neg_trait_{i}");
-                if let Err(m) = Self::verify_negative_trait_proof(out_dir, &name, &raw, p.1, p.2) {
+                let n = format!("{stem}_neg_trait_{i}");
+                if let Err(m) = Self::verify_negative_trait_proof(out_dir, &n, &raw, p.1, p.2) {
                     failures.push(format!("[{f}] {m}"));
                 }
             }
@@ -332,8 +287,8 @@ impl DrillSuite {
                     .filter(|p| p.file_name == f)
                     .enumerate()
                 {
-                    let name = format!("{stem}_ext_probe_{i}");
-                    if let Err(m) = run_external_compile_fail_probe(out_dir, crate_name, &name, p) {
+                    let n = format!("{stem}_ext_probe_{i}");
+                    if let Err(m) = run_external_compile_fail_probe(out_dir, crate_name, &n, p) {
                         failures.push(format!("[{f}] {m}"));
                     }
                 }
@@ -343,8 +298,7 @@ impl DrillSuite {
     }
 
     fn assert_single_contract_bypass(&self, f: &str, desc: &str, src: &str) {
-        let mut any = false;
-        let mut rejected = false;
+        let (mut any, mut rejected) = (false, false);
         for c in self.contracts.iter().filter(|c| c.file_label() == f) {
             any = true;
             rejected |= if self.allow_cfg_not_test {
@@ -365,7 +319,6 @@ impl DrillSuite {
         );
     }
 
-    /// ينفّذ الفحوص الذاتية الموحّدة لجميع عقود [`DrillContract`] المسجّلة داخل المجموعة.
     pub fn assert_contract_self_checks(&self, extra_bypasses: &[(&str, &str, &str)]) {
         assert!(
             !self.contracts.is_empty(),
@@ -380,14 +333,12 @@ impl DrillSuite {
         }
     }
 
-    /// يتحقق من رفض جميع حالات التحايل المولَّدة عبر [`BypassCase`] / [`crate::BypassMutator`].
     pub fn assert_contract_bypasses(&self, cases: &[BypassCase]) {
         for c in cases {
             self.assert_single_contract_bypass(c.file_name, &c.description, &c.mutated_src);
         }
     }
 
-    /// ينفّذ جميع التدريبات ويذعر برسالة عربية واضحة إذا بقي أي تدريب غير مُصلَح.
     pub fn run(&self) {
         let f = self.run_collecting_errors();
         assert!(
@@ -397,23 +348,22 @@ impl DrillSuite {
         );
     }
 
-    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `DRILL_RUSTC_LINT_FLAGS` وتشغيله.
     pub fn compile_and_run_driver(
-        out_dir: &Path,
-        driver_name: &str,
-        driver_source: &str,
-        extra_args: &[&str],
+        out: &Path,
+        name: &str,
+        src: &str,
+        args: &[&str],
     ) -> Result<(), String> {
         let mut flags = DRILL_RUSTC_LINT_FLAGS.to_vec();
-        flags.extend_from_slice(extra_args);
-        let c = invoke_rustc(out_dir, driver_name, driver_source, &flags)?;
+        flags.extend_from_slice(args);
+        let c = invoke_rustc(out, name, src, &flags)?;
         if !c.status.success() {
             return Err(format!(
                 "فشل الترجمة:\n{}",
                 String::from_utf8_lossy(&c.stderr)
             ));
         }
-        let r = Command::new(out_dir.join(driver_name))
+        let r = Command::new(out.join(name))
             .output()
             .map_err(|e| format!("فشل تشغيل الملف الثنائي: {e}"))?;
         if !r.status.success() {
@@ -427,24 +377,63 @@ impl DrillSuite {
 
     /// مساعد لاختبارات الكناري: يتحقق من فشل الترجمة برسالة خطأ متوقعة (مثل `error[E0004]`).
     pub fn compile_expect_error(
-        out_dir: &Path,
-        driver_name: &str,
-        driver_source: &str,
-        extra_args: &[&str],
-        expected_error_code: &str,
-        expected_symbol: &str,
-        unexpected_success_msg: &str,
+        out: &Path,
+        name: &str,
+        src: &str,
+        args: &[&str],
+        code: &str,
+        sym: &str,
+        ok_msg: &str,
     ) -> Result<(), String> {
         let mut flags = vec!["--edition=2024", "-Dwarnings"];
-        flags.extend_from_slice(extra_args);
-        let c = invoke_rustc(out_dir, driver_name, driver_source, &flags)?;
+        flags.extend_from_slice(args);
+        let c = invoke_rustc(out, name, src, &flags)?;
         if c.status.success() {
-            return Err(unexpected_success_msg.to_string());
+            return Err(ok_msg.to_string());
         }
         let stderr = String::from_utf8_lossy(&c.stderr);
-        if !stderr.contains(expected_error_code) || !stderr.contains(expected_symbol) {
+        if !stderr.contains(code) || !stderr.contains(sym) {
             return Err(format!(
-                "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `{expected_error_code}` على `{expected_symbol}`):\n{stderr}"
+                "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `{code}` على `{sym}`):\n{stderr}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// مساعد لاختبارات الكناري المربوطة بنطاق دالة محدّدة عبر `--error-format=json` لمنع التحايل بدالة طُعم.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_expect_error_in_fn(
+        out: &Path,
+        name: &str,
+        src: &str,
+        args: &[&str],
+        target_fn: &str,
+        code: &str,
+        sym: &str,
+        ok_msg: &str,
+    ) -> Result<(), String> {
+        let parsed = ParsedSource::parse(src)?;
+        let body = parsed.unique_fn_body(name, target_fn)?;
+        let start = body.sig().map_or_else(
+            || body.block().brace_token.span.open().start().line,
+            |s| syn::spanned::Spanned::span(s).start().line,
+        );
+        let end = body.block().brace_token.span.close().end().line;
+        let mut flags = vec!["--edition=2024", "-Dwarnings", "--error-format=json"];
+        flags.extend_from_slice(args);
+        let c = invoke_rustc(out, name, src, &flags)?;
+        if c.status.success() {
+            return Err(ok_msg.to_string());
+        }
+        let stderr = String::from_utf8_lossy(&c.stderr);
+        let code = code.trim_start_matches("error[").trim_end_matches(']');
+        let (cn, fn_need) = (format!("\"code\":\"{code}\""), format!("{name}.rs\""));
+        let ok = stderr
+            .lines()
+            .any(|l| l.contains(&cn) && l.contains(sym) && json_span_in(l, &fn_need, start, end));
+        if !ok {
+            return Err(format!(
+                "فشل اختبار الكناري المربوط بالدالة `{target_fn}` (الأسطر {start}..={end}): لم يُصدر المترجم `{code}` لـ `{sym}` داخل نطاق `{target_fn}`.\n{stderr}"
             ));
         }
         Ok(())
@@ -461,7 +450,6 @@ impl DrillSuite {
         verify_negative_trait_proof_impl(out_dir, probe_name, raw_src, type_path, trait_path)
     }
 
-    /// يشغّل مسابر `expect_external_compile_fail` و`forbid_trait_compile_fail` ضد حزمة مكتبة مترجمة.
     pub fn run_crate_probes(&self, crate_name: &str, source_override: Option<&str>) -> Vec<String> {
         let temp = TempDirGuard::new(&format!("{}_crate_probes", self.crate_label));
         let (rlib, dep_dirs) = match source_override {
@@ -470,12 +458,8 @@ impl DrillSuite {
                     format!("lib{crate_name}.rlib"),
                     format!("--crate-name={crate_name}"),
                 );
-                match invoke_rustc(
-                    temp.path(),
-                    &name,
-                    raw,
-                    &["--edition=2024", "--crate-type=lib", &cn],
-                ) {
+                let flags = ["--edition=2024", "--crate-type=lib", &cn];
+                match invoke_rustc(temp.path(), &name, raw, &flags) {
                     Ok(o) if o.status.success() => {
                         (temp.path().join(name), vec![temp.path().to_path_buf()])
                     }
@@ -493,7 +477,7 @@ impl DrillSuite {
                 Err(e) => return vec![e],
             },
         };
-        let mut owned: Vec<String> = dep_dirs
+        let mut owned: Vec<_> = dep_dirs
             .iter()
             .map(|d| format!("-Ldependency={}", d.display()))
             .collect();
@@ -537,26 +521,42 @@ impl DrillSuite {
     }
 }
 
+fn json_u(s: &str, key: &str) -> Option<usize> {
+    let rest = s.split_once(key)?.1;
+    let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+    rest[..end].parse().ok()
+}
+
+fn json_span_in(line: &str, file: &str, start: usize, end: usize) -> bool {
+    let Some((_, after)) = line.split_once("\"spans\":[") else {
+        return false;
+    };
+    let spans = after.split_once("],\"children\":[").map_or(after, |p| p.0);
+    spans.split("\"file_name\":\"").skip(1).any(|seg| {
+        seg.contains(file)
+            && seg.contains("\"is_primary\":true")
+            && json_u(seg, "\"line_start\":").is_some_and(|v| v >= start)
+            && json_u(seg, "\"line_end\":").is_some_and(|v| v <= end)
+    })
+}
+
 fn invoke_rustc(
     dir: &Path,
     name: &str,
     src: &str,
     flags: &[&str],
 ) -> Result<std::process::Output, String> {
-    let src_path = dir.join(format!("{name}.rs"));
-    fs::write(&src_path, src).map_err(|e| format!("فشل كتابة الملف المؤقت: {e}"))?;
+    let p = dir.join(format!("{name}.rs"));
+    fs::write(&p, src).map_err(|e| format!("فشل كتابة الملف المؤقت: {e}"))?;
+    let out = dir.join(name);
     Command::new("rustc")
         .args(flags)
-        .args([
-            src_path.as_os_str(),
-            "-o".as_ref(),
-            dir.join(name).as_os_str(),
-        ])
+        .args([p.as_os_str(), "-o".as_ref(), out.as_os_str()])
         .output()
         .map_err(|e| format!("فشل تشغيل rustc: {e}"))
 }
 
-fn locate_crate_rlib(crate_name: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+fn locate_crate_rlib(c: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let exe = std::env::current_exe().map_err(|e| format!("تعذّر تحديد مسار الاختبار: {e}"))?;
     let rd = |p: &Path| {
         fs::read_dir(p)
@@ -565,7 +565,7 @@ fn locate_crate_rlib(crate_name: &str) -> Result<(PathBuf, Vec<PathBuf>), String
             .flatten()
             .map(|e| e.path())
     };
-    let dirs: Vec<PathBuf> = if let Some(b) = exe
+    let dirs: Vec<_> = if let Some(b) = exe
         .ancestors()
         .find(|a| a.file_name() == Some("build".as_ref()))
     {
@@ -577,16 +577,19 @@ fn locate_crate_rlib(crate_name: &str) -> Result<(PathBuf, Vec<PathBuf>), String
     } else {
         exe.parent().map(Path::to_path_buf).into_iter().collect()
     };
-    let (exact, prefix) = (format!("lib{crate_name}.rlib"), format!("lib{crate_name}-"));
+    let (exact, pfx) = (format!("lib{c}.rlib"), format!("lib{c}-"));
+    let ok = |p: &PathBuf| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n == exact || (n.starts_with(&pfx) && n.ends_with(".rlib")))
+    };
     let best = dirs
         .iter()
         .flat_map(|d| rd(d))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|n| n == exact || (n.starts_with(&prefix) && n.ends_with(".rlib")))
-        })
-        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
-        .ok_or_else(|| format!("لم يُعثر على lib{crate_name}*.rlib داخل مخرجات Cargo"))?;
-    Ok((best, dirs))
+        .filter(ok)
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+    Ok((
+        best.ok_or_else(|| format!("لم يُعثر على lib{c}*.rlib داخل مخرجات Cargo"))?,
+        dirs,
+    ))
 }

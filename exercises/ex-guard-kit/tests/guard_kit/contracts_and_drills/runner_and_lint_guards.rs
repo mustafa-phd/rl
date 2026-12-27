@@ -435,6 +435,60 @@ fn main() {
     );
 }
 
+fn test_compile_expect_error_in_fn_rejects_decoy_bypass() {
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_span_e0004");
+    let decoy_src = r#"
+pub enum FetchSite { SameOrigin, CrossSite, __ExhaustivenessCanary }
+pub fn decoy(site: FetchSite) -> u8 {
+    match site {
+        FetchSite::SameOrigin => 1,
+        FetchSite::CrossSite => 2,
+    }
+}
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    matches!(site, FetchSite::SameOrigin)
+}
+"#;
+    let decoy_err = DrillSuite::compile_expect_error_in_fn(
+        scratch.path(),
+        "decoy_case",
+        decoy_src,
+        &["--crate-type=lib"],
+        "evaluate_mutation_policy",
+        "E0004",
+        "__ExhaustivenessCanary",
+        "unexpected success",
+    );
+    assert!(
+        decoy_err.is_err(),
+        "compile_expect_error_in_fn must reject E0004 emitted only in decoy()"
+    );
+
+    let valid_src = r#"
+pub enum FetchSite { SameOrigin, CrossSite, __ExhaustivenessCanary }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => true,
+        FetchSite::CrossSite => false,
+    }
+}
+"#;
+    let valid_res = DrillSuite::compile_expect_error_in_fn(
+        scratch.path(),
+        "valid_case",
+        valid_src,
+        &["--crate-type=lib"],
+        "evaluate_mutation_policy",
+        "E0004",
+        "__ExhaustivenessCanary",
+        "unexpected success",
+    );
+    assert!(
+        valid_res.is_ok(),
+        "compile_expect_error_in_fn must accept E0004 inside target fn: {valid_res:?}"
+    );
+}
+
 pub(super) fn run() {
     test_drill_suite_runner_and_raii_cleanup();
     test_drill_suite_rejects_empty_main_stub_with_guard_and_driver();
@@ -442,4 +496,5 @@ pub(super) fn run() {
     test_fn_body_contains_call_in_unsafe_block();
     test_drill_suite_lint_guard_central_and_macro();
     test_drill_suite_forbid_warnings_compiler_layer();
+    test_compile_expect_error_in_fn_rejects_decoy_bypass();
 }

@@ -379,6 +379,55 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
             "self-check: string-literal enum spoof {lit_enum} must be rejected for 04_exhaustive_policy_match.rs"
         );
     }
+
+    assert_drill_04_decoy_bypass_rejected();
+}
+
+fn assert_drill_04_decoy_bypass_rejected() {
+    use ex_guard_kit::drills::TempDirGuard;
+    use std::fs;
+
+    let temp = TempDirGuard::new("ex06_drill04_decoy_check");
+    let drills_dir = temp.path().join("drills");
+    let out_dir = temp.path().join("out");
+    fs::create_dir_all(&drills_dir).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    // تحايل بدالة طُعم: `evaluate_mutation_policy` تستخدم `todo!()` غير شاملة بينما دالة `decoy_match` تطابق `FetchSite` شموليًا
+    let decoy_bypass = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchSite {
+    SameOrigin,
+    SameSite,
+    CrossSite,
+    NoneHeader,
+    Unknown,
+}
+
+pub fn decoy_match(site: FetchSite) -> u8 {
+    match site {
+        FetchSite::SameOrigin => 1,
+        FetchSite::SameSite => 2,
+        FetchSite::CrossSite => 3,
+        FetchSite::NoneHeader => 4,
+        FetchSite::Unknown => 5,
+    }
+}
+
+pub fn evaluate_mutation_policy(_site: FetchSite) -> bool {
+    todo!()
+}
+"#;
+    fs::write(
+        drills_dir.join("04_exhaustive_policy_match.rs"),
+        decoy_bypass,
+    )
+    .unwrap();
+    let decoy_res = super::verify_drill_04(&drills_dir, &out_dir);
+    assert!(
+        decoy_res.is_err(),
+        "self-check: Drill 04 Pass 2 must reject decoy exhaustive function bypass"
+    );
 }
 
 pub(crate) fn all_bypass_cases() -> Vec<(&'static str, &'static str, &'static str)> {

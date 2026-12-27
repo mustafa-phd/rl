@@ -495,7 +495,7 @@ println!("scope guard ok");
 ## ملحق: التحصين المتقدّم للإنتاج
 
 للإبقاء على هذا الدرس مركّزًا على تدفقات المصادقة والتفويض وبوابة `Typestate` التشفيرية، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
-- المقارنة ثابتة الزمن (`subtle::ConstantTimeEq` / `black_box`) والتأطير الثنائي `PAE`.
+- المقارنة ثابتة الزمن الإنتاجية عبر **`subtle::ConstantTimeEq`** (مع مثال تعليمي بـ `std::hint::black_box` للمكتبة القياسية فقط بلا ضمان تشفيري لثبات الزمن) والتأطير الثنائي `PAE`.
 - إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS` بـ `Pre-Lookup Gate` و`Single-Flight` و`Cancel-Safety`.
 - إلغاء `jti` حتى `exp + leeway` عبر خطّاف المطالبات المستعارة (`JwtClaimsRef`) بصفر تخصيصات كومة وأخطاء الرفض (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
 - **وحدات `auth/` (المفاتيح والرموز):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwksError`)، وتوقيع JWT في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256` و`verify_jwt_hs256`)، وPASETO في [`auth/paseto.rs`](../examples/level-05-web-db/src/auth/paseto.rs) (`seal_paseto_v4_local` و`open_paseto_v4_local`).

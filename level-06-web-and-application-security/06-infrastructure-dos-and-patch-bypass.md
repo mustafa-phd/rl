@@ -330,7 +330,7 @@ fn hardened_router() -> Router {
 
 ## خطأ شائع
 
-> **الخطأ:** حظر `%2e%2e` دون `%2e`، أو فحص كلمة `"metrics"` قبل فك الترميز النِّسبي (فيمرّ `/%6detrics` و`/ｍｅｔｒｉｃｓ` إلى `RouteDecision::Public`!)، أو استبدال `HashMap` بـ `FxHashMap` على مدخلات غير موثوقة.
+> **الخطأ:** حظر `%2e%2e` دون `%2e`، أو فحص كلمة `"metrics"` قبل فك الترميز النِّسبي (فيمرّ `/%6detrics` و`/ｍｅｔｒｉｃｓ` إلى `Route::Public`!)، أو استبدال `HashMap` بـ `FxHashMap` على مدخلات غير موثوقة.
 > **التصحيح:** ارفض غير ASCII وفكّ الترميز النِّسبي كاملًا قبل مطابقة قائمة السماح القانونية للمسارات، وأبقِ `SipHash` ضد `HashDoS`.
 
 ## توقّع النتيجة
@@ -467,6 +467,6 @@ assert!(!is_ca_authorized("le.org", &[CaaRecord { flags: 0, tag: "issue", value:
 
 - امنع **Subdomain Takeover** بحذف سجلات `DNS` قبل الموارد السحابية، وأغلق **تعداد `IIS Tilde (~1)`** بتعطيل أسماء `8.3`، وقيّد إصدار الشهادات بسجلات **`DNS CAA` (`RFC 8659`)** مع الرفض المغلق عند `flags & 0x80 != 0`.
 - حصّن التوافر ضد **DoS**: لا `unwrap()` ولا فهرسة غير مفحوصة، أبقِ `SipHash` ضد `HashDoS`، وافرض `StreamingInflationGuard` وطبقات `tower_http` وحدّث `h2` (`CVE-2024-28182` / `RUSTSEC-2024-0332`).
-- اهزم **Patch Bypass** برفض غير ASCII وفك الترميز النِّسبي الكامل وحظر `%2e` و`..` حتى لا يمرّ `/%6detrics` أو `/ｍｅｔｒｉｃｓ` إلى `RouteDecision::Public`.
+- اهزم **Patch Bypass** برفض غير ASCII وفك الترميز النِّسبي الكامل وحظر `%2e` و`..` حتى لا يمرّ `/%6detrics` أو `/ｍｅｔｒｉｃｓ` إلى `Route::Public`.
 
 **المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)، [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover)، [RFC 8659 (DNS CAA Resource Record)](https://www.rfc-editor.org/rfc/rfc8659)، [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)، [RustSec Advisory Database (`RUSTSEC-2024-0332` / `CVE-2024-28182`)](https://rustsec.org/)، [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)، [`docs.rs/tower-http`](https://docs.rs/tower-http/) | **السابق:** [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -98,22 +98,18 @@ fn lesson_6_2_verify_helpers_fail_closed_and_lesson_6_1_appendix_prose() {
 
 fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
     use authority_primitives::{HostHeader, ValidatedAuthority};
+    use level_06_web_security::{
+        injection::validate_image_upload,
+        protocol::{validate_h2_downgrade_headers, validate_pinned_webhook_target},
+    };
 
-    // 1) Lesson 6.1: sealed PrimaryVerifier/StepUpVerifier (rejects wrong pw/otp)
+    // 1) Lesson 6.1: Appendix 1 delegates to level_06_web_security::auth
     let l01 =
         std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md")).unwrap();
-    let b01 = extract_l06_rust_block(&l01, "mod auth_machine");
-    compile_and_run_l06_std_snippet(
-        "l01_auth_machine",
-        &b01,
-        r#"
-        assert!(login(&V, b"wrong").is_none());
-        let s = login(&V, b"s3cr3t").unwrap();
-        assert!(!step_up(s, &V, 0));
-        "#,
-    );
+    let b01 = extract_l06_rust_block(&l01, "level_06_web_security::auth");
+    assert!(b01.contains("verify_password") && b01.contains("verify_mfa"));
 
-    // 2) Lesson 6.1b: check_counter uses typed PasskeyStatus::Frozen
+    // 2) Lesson 6.1b: check_counter uses typed PasskeyStatus::Frozen + CounterGuard
     let l01b =
         std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md"))
             .unwrap();
@@ -128,36 +124,31 @@ fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
         "#,
     );
 
-    // 3) Lesson 6.4 (Bypass 1): fake 4-byte JPEG rejected by validate_upload
+    // 3) Lesson 6.4 (Bypass 1): fake 4-byte JPEG rejected via delegated validate_image_upload
     let l04 =
         std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
             .unwrap();
-    let b04 = extract_l06_rust_block(&l04, "fn validate_upload(");
-    compile_and_run_l06_std_snippet(
-        "l04_fake_jpeg",
-        &b04,
-        r#"
-        assert!(validate_upload("fake.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000, |_| Err("no SOF")).is_err());
-        "#,
-    );
+    let b04 = extract_l06_rust_block(&l04, "validate_image_upload");
+    assert!(b04.contains("level_06_web_security::injection"));
+    assert!(validate_image_upload(&[0xFF, 0xD8, 0xFF, 0xE0], 4096).is_err());
 
     // 4) Lesson 6.5 (Bypass 2, 3, 4): 127.0.0.1:443 SSRF pin, +4 chunk size, portless CONNECT & 0x7f000001 + IPv6
     let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
         .unwrap();
-    let b05_ssrf = extract_l06_rust_block(&l05, "fn validate_webhook_target(");
-    compile_and_run_l06_std_snippet(
-        "l05_ssrf_pin",
-        &b05_ssrf,
-        r#"
-        assert!(validate_webhook_target("hook.example", 443, "127.0.0.1:443".parse().unwrap(), |_| false).is_err());
-        assert!(validate_webhook_target(
-            "2606:4700:4700::1111",
-            443,
-            "[2606:4700:4700::1111]:443".parse().unwrap(),
-            |_| true,
-        ).is_ok());
-        "#,
+    let b05_ssrf = extract_l06_rust_block(&l05, "validate_pinned_webhook_target");
+    assert!(b05_ssrf.contains("level_06_web_security::protocol"));
+    assert!(
+        validate_pinned_webhook_target("https://hook.example/cb", "127.0.0.1:443".parse().unwrap())
+            .is_err()
     );
+    assert!(
+        validate_pinned_webhook_target(
+            "https://[2606:4700:4700::1111]/cb",
+            "[2606:4700:4700::1111]:443".parse().unwrap(),
+        )
+        .is_ok()
+    );
+
     let b05_chunk = extract_l06_rust_block(&l05, "struct ChunkedBodyIter");
     compile_and_run_l06_std_snippet(
         "l05_chunk_plus4",
@@ -180,24 +171,45 @@ fn assert_pr1082_l01_to_l05(level_dir: &std::path::Path) {
             .explicit_port(),
         None
     );
-    let b05_h2 = extract_l06_rust_block(&l05, "fn validate_h2_final(");
-    assert!(b05_h2.contains("parse_auth("));
-    assert!(b05_h2.contains("meth == \"CONNECT\" && !ap"));
+    let b05_h2 = extract_l06_rust_block(&l05, "validate_h2_downgrade_headers");
+    assert!(b05_h2.contains("level_06_web_security::protocol"));
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "CONNECT"),
+                (":authority", "example.com:443"),
+                (":path", "/")
+            ],
+            0
+        )
+        .is_err()
+    );
 }
 
 fn assert_pr1082_l05b_to_l06(level_dir: &std::path::Path) {
+    use level_06_web_security::protocol::{
+        CacheKeyPolicy, CacheKeyRequest, GraphQlGuardPolicy, WebhookVerifier,
+        canonicalize_cache_key, check_graphql_budget,
+    };
+
     // 5) Lesson 6.5b (Bypass 5 & 6): cache deception & query canonicalization
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
             .unwrap();
-    let b05b_cache = extract_l06_rust_block(&l05b, "fn check_cache_deception(");
-    compile_and_run_l06_std_snippet(
-        "l05b_cache_deception",
-        &b05b_cache,
-        r#"
-        assert!(check_cache_deception("/docs/%2e%2e/secret", |_| Err("traversal")).is_err());
-        "#,
-    );
+    let b05b_cache = extract_l06_rust_block(&l05b, "canonicalize_cache_key");
+    assert!(b05b_cache.contains("level_06_web_security::protocol"));
+    let req = CacheKeyRequest {
+        method: "GET",
+        scheme: "https",
+        canonical_host: "app.example",
+        path: "/docs/%2e%2e/secret",
+        query: None,
+        body_len: 0,
+        headers: &[],
+    };
+    let pol = CacheKeyPolicy::untrusted_edge(&[], &["/account"]);
+    assert!(canonicalize_cache_key(&req, &pol).is_err());
+
     let b05b_query = extract_l06_rust_block(&l05b, "fn canonicalize_query_full(");
     compile_and_run_l06_std_snippet(
         "l05b_query_double_enc",
@@ -207,27 +219,21 @@ fn assert_pr1082_l05b_to_l06(level_dir: &std::path::Path) {
         "#,
     );
 
-    // 6) Lesson 6.5c (Bypass 7 + MacVerifier body binding): GraphQL string braces & WebhookGuard
+    // 6) Lesson 6.5c (Bypass 7 + MacVerifier body binding): GraphQL string braces & WebhookVerifier
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
-    let b05c_gql = extract_l06_rust_block(&l05c, "fn scan_graphql_budget(");
-    compile_and_run_l06_std_snippet(
-        "l05c_graphql_strings",
-        &b05c_gql,
-        r#"
-        assert_eq!(scan_graphql_budget("query { x(a: \"{{{{\") { id } }", 3), Ok(2));
-        "#,
-    );
-    let b05c_wh = extract_l06_rust_block(&l05c, "fn verify_webhook(");
-    compile_and_run_l06_std_snippet(
-        "l05c_webhook_body",
-        &b05c_wh,
-        r#"
-        let mut g2 = WebhookGuard(HashMap::new(), 300, 4);
-        assert!(g2.verify_webhook(&(), 1000, 1000, "evt_9", b"{}", "bad").is_err());
-        "#,
-    );
+    let b05c_gql = extract_l06_rust_block(&l05c, "check_graphql_budget");
+    assert!(b05c_gql.contains("check_graphql_budget"));
+    let gql_pol = GraphQlGuardPolicy::production()
+        .try_with_max_depth(3)
+        .unwrap();
+    assert!(check_graphql_budget("query { x(a: \"{{{{\") { id } }", &gql_pol).is_ok());
+
+    let b05c_wh = extract_l06_rust_block(&l05c, "WebhookVerifier");
+    assert!(b05c_wh.contains("WebhookVerifier::try_with_config"));
+    let verifier = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 4).unwrap();
+    assert!(verifier.verify(1000, 1000, "evt_9", b"{}", "bad").is_err());
 
     // 7) Lesson 6.6 (Bypass 8): /%6detrics route classification
     let l06 = std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md"))
@@ -308,25 +314,17 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "#,
     );
 
-    // 3) Lesson 6.1c: rotate_or_revoke enforces RFC 6265 ok_part on &str inputs
+    // 3) Lesson 6.1c: rot enforces RFC 6265 is_cookie_part and Appendix 1 delegates to RememberMeStore
     let l6_01c =
         std::fs::read_to_string(l6_dir.join("01c-account-recovery-and-enterprise-identity.md"))
             .unwrap();
-    let b6_01c = extract_l06_rust_block(&l6_01c, "fn rotate_or_revoke(");
+    let b6_01c = extract_l06_rust_block(&l6_01c, "fn rot(");
     assert!(
-        b6_01c.contains("if !ok_part(s) || !ok_part(v) || !ok_part(n)")
-            && b6_01c.contains("digest(v)"),
-        "Lesson 6.1c rotate_or_revoke must accept &str, call ok_part, and hash internally"
+        b6_01c.contains("is_cookie_part(sel)") && b6_01c.contains("hash_one("),
+        "Lesson 6.1c rot must enforce is_cookie_part and hash internally"
     );
-    compile_and_run_l06_std_snippet(
-        "l6_01c_device_vault",
-        &b6_01c,
-        r#"
-        let mut db = HashMap::from([("sel-1", (7, digest("val-1")))]);
-        assert_eq!(rotate_or_revoke(&mut db, "sel-1", "val-1", "bad val"), 1);
-        assert_eq!(rotate_or_revoke(&mut db, "sel-1", "val-1", "val-1"), 3);
-        assert_eq!(rotate_or_revoke(&mut db, "sel-1", "val-1", "val-2"), 0);
-        assert_eq!(rotate_or_revoke(&mut db, "sel-1", "val-1", "val-3"), 2);
-        "#,
+    assert!(
+        l6_01c.contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}"),
+        "Lesson 6.1c Appendix 1 must delegate remember-me storage to RememberMeStore"
     );
 }

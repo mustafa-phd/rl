@@ -232,7 +232,7 @@ fn assert_hardening_l65_h2_and_l65c_graphql(level_dir: &Path) {
             && l65.contains("0x2002")
             && l65.contains("0x0db8")
             && l65.contains("is_tchar")
-            && l65.contains("host_str()"),
+            && (l65.contains("host_str()") || l65.contains("validate_pinned_webhook_target")),
         "Lesson 6.5 must include special-use IPv4/IPv6 SSRF blocks, pinned URL validation, and H2 tchar/OWS guards"
     );
 

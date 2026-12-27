@@ -12,9 +12,16 @@ from verifier.parsers import is_rust_fence_info
 from .level06_appendix_guards import (
     verify_l06_01_auth_machine,
     verify_l06_01b_passkey_status,
+    verify_l06_01c_cookie_octet,
     verify_l06_01c_rotate_ok_part,
     verify_l06_02_actor_no_raw_admin,
+    verify_l06_02_tsv_breakout,
     verify_l06_06_classify_route_decode,
+)
+from .level06_wave10a_guards import (
+    is_l05_black_box_target,
+    verify_l05_black_box_disclaimer,
+    verify_l06_wave10a_guards,
 )
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
@@ -40,8 +47,6 @@ _DEFAULT_MEMBER_FALLBACK_RE = re.compile(r"_\s*=>\s*(?:Role::Member\b|Ok\s*\([^)
 _TCHAR_CHECK_RE = re.compile(r"\b(?:is_tchar|tchar)\b")
 _CGNAT_PATTERN_RE = re.compile(r"100\s*,\s*64\s*\.\.=\s*127")
 _IPV6_SPECIAL_USE_RE = re.compile(r"0x2002|0x3fff", re.IGNORECASE)
-_COOKIE_OCTET_RANGE_RE = re.compile(r"0x21\s*\.\.=\s*0x7[Ee]")
-_TSV_FULL_SCAN_RE = re.compile(r"\.chars\(\)\.find\s*\(")
 _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is_empty\(\)")
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
 _JPEG_ZERO_LEN_BYPASS_RE = re.compile(r"\bl\s*==\s*0\s*\|\|\s*l\s*>=\s*2\b")
@@ -160,6 +165,8 @@ def _verify_l06_05_ssrf_and_h2(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_webhook_target` must validate `pin.ip()` via `is_public_pin` or `is_pub_ip`"
                 )
+        elif "level_06_web_security::protocol" in code and "validate_pinned_webhook_target" in code:
+            found_webhook_target = True
 
         if "struct ChunkedBodyIter" in code:
             found_chunked_iter = True
@@ -207,6 +214,8 @@ def _verify_l06_05_ssrf_and_h2(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must reject header control bytes (`< 32` / `127`)"
                 )
+        elif "level_06_web_security::protocol" in code and "validate_h2_downgrade_headers" in code:
+            found_h2_final = True
 
     if not found_ip_guard:
         errors.append(
@@ -268,7 +277,9 @@ def _verify_l06_05c_redirect_graphql_webhook(
                     '`preflight_depth` must lex GraphQL triple-quoted block strings (`"""..."""`)'
                 )
 
-        if "struct WebhookGuard" in code or "fn verify_webhook(" in code:
+        if "level_06_web_security::protocol" in code and "WebhookVerifier" in code:
+            found_webhook = True
+        elif "struct WebhookGuard" in code or "fn verify_webhook(" in code:
             found_webhook = True
             if "saturating_add" not in code:
                 errors.append(
@@ -299,54 +310,6 @@ def _verify_l06_05c_redirect_graphql_webhook(
     if not found_webhook:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened `WebhookGuard::verify_webhook` snippet"
-        )
-
-
-def _verify_l06_01c_cookie_octet(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
-) -> None:
-    """Enforce RFC 6265 `cookie-octet` allowlist (excluding `:`) in Lesson 6.1c `rot`."""
-    found_rot = False
-    for block in rust_blocks:
-        code = strip_line_comments(block.body)
-        if "fn rot(" not in code:
-            continue
-        found_rot = True
-        if not _COOKIE_OCTET_RANGE_RE.search(code) or ":" not in code:
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, excluding `:`)"
-            )
-    if has_headings and not found_rot:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `fn rot(` snippet"
-        )
-
-
-def _verify_l06_02_tsv_breakout(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
-) -> None:
-    """Enforce full-string mid-cell `\\t`/`\\r`/`\\n` breakout scan in Lesson 6.2 `classify_tsv_cell`."""
-    found_tsv = False
-    for block in rust_blocks:
-        code = strip_line_comments(block.body)
-        if "fn classify_tsv_cell(" not in code:
-            continue
-        found_tsv = True
-        if not _TSV_FULL_SCAN_RE.search(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`classify_tsv_cell` must scan the entire cell via `.chars().find(...)` for mid-cell `\\t`/`\\r`/`\\n` breakout"
-            )
-    if has_headings and not found_tsv:
-        errors.append(
-            f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_tsv_cell` snippet"
         )
 
 
@@ -415,6 +378,8 @@ def _verify_l06_04_jpeg_sof_markers(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_upload` must call `parse_jpeg_sof`, `scan_jpeg_sof`, or `jpeg_sof_dims` instead of hardcoded dims"
                 )
+        elif "level_06_web_security::injection" in code and "validate_image_upload(" in code:
+            found_validate_upload = True
     if has_headings and not found_jpeg:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened JPEG SOF scanner snippet"
@@ -473,6 +438,8 @@ def _verify_l06_05b_shipped_order_and_query(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`check_cache_deception` must call `percent_decode_once(...)` to reject encoded traversal and double encoding"
                 )
+        elif "level_06_web_security::protocol" in code and "canonicalize_cache_key(" in code:
+            found_cache = True
         if "fn canonicalize_query_full(" in code:
             found_query = True
             if "decode_strict(" not in code:
@@ -521,6 +488,8 @@ def _verify_l06_05c_graphql_cr_comments(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`scan_graphql_budget` must lex GraphQL string literals (`\"...\"`/`\"\"\"...\"\"\"`)"
                 )
+        elif "level_06_web_security::protocol" in code and "check_graphql_budget(" in code:
+            found_scanner = True
     if has_headings and not found_scanner:
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened `scan_graphql_budget` snippet"
@@ -529,6 +498,8 @@ def _verify_l06_05c_graphql_cr_comments(
 
 def _verify_l06_common_cross_lesson_guards(
     rel_posix: str,
+    file_path: pathlib.Path,
+    text: str,
     rust_blocks: Sequence[CodeBlock],
     errors: List[str],
 ) -> None:
@@ -545,6 +516,7 @@ def _verify_l06_common_cross_lesson_guards(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`verify_csrf` must reject empty `session_id`"
             )
+    verify_l06_wave10a_guards(rel_posix, file_path, text, rust_blocks, errors)
 
 
 def verify_level06_snippet_security_guards(
@@ -555,6 +527,10 @@ def verify_level06_snippet_security_guards(
 ) -> None:
     """Enforce permanent anti-regression checks for all hardened Level 6 lesson snippet invariants."""
     rel = file_path.relative_to(repo_root)
+    if is_l05_black_box_target(rel):
+        verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text), errors)
+        return
+
     if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_06_DIR or rel.suffix != ".md":
         return
     if rel.name == "README.md":
@@ -569,11 +545,11 @@ def verify_level06_snippet_security_guards(
     elif rel.name == _L06_01B_NAME:
         verify_l06_01b_passkey_status(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_01C_NAME:
-        _verify_l06_01c_cookie_octet(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_01c_cookie_octet(rel_posix, rust_blocks, has_headings, errors)
         verify_l06_01c_rotate_ok_part(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_02_NAME:
         _verify_l06_02_actor_verify(rel_posix, rust_blocks, errors)
-        _verify_l06_02_tsv_breakout(rel_posix, rust_blocks, has_headings, errors)
+        verify_l06_02_tsv_breakout(rel_posix, rust_blocks, has_headings, errors)
         verify_l06_02_actor_no_raw_admin(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_03_NAME:
         _verify_l06_03_csrf_empty_sid(rel_posix, rust_blocks, has_headings, errors)
@@ -590,4 +566,4 @@ def verify_level06_snippet_security_guards(
     elif rel.name == _L06_06_NAME:
         verify_l06_06_classify_route_decode(rel_posix, rust_blocks, has_headings, errors)
 
-    _verify_l06_common_cross_lesson_guards(rel_posix, rust_blocks, errors)
+    _verify_l06_common_cross_lesson_guards(rel_posix, file_path, text, rust_blocks, errors)

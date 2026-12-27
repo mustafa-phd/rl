@@ -142,16 +142,12 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
         "Lesson 6.5c must point learners to WebhookVerifier"
     );
     assert!(
-        lesson_src.contains("nonce.is_empty()") || lesson_src.contains("n.is_empty()"),
-        "Lesson 6.5c verify_webhook must reject empty nonces"
+        lesson_src.contains("level_06_web_security::protocol::{WebhookError, WebhookVerifier}"),
+        "Lesson 6.5c must delegate webhook verification to level_06_web_security::protocol::WebhookVerifier"
     );
     assert!(
-        lesson_src.contains("now_unix.abs_diff("),
-        "Lesson 6.5c must use abs_diff for timestamp freshness window"
-    );
-    assert!(
-        lesson_src.contains("let nonce_len = (nonce.len() as u64).to_be_bytes();"),
-        "Lesson 6.5c must length-prefix nonce in big-endian bytes"
+        lesson_src.contains("WebhookError::ReplayedNonce"),
+        "Lesson 6.5c must test WebhookError::ReplayedNonce against WebhookVerifier"
     );
 }
 

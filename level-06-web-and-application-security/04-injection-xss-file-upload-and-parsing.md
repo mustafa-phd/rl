@@ -587,7 +587,7 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 
 ### 1. التنفيذ الموحد الكامل لـ `validate_upload` مع مسح `JPEG` (`APP0` + `SOF`) و`PNG IHDR`
 
-أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً `APP0`) حتى أول علامة `SOF` حقيقية وترفض الترويسة المبتورة:
+أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً بايتات الحشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0`) حتى أول علامة `SOF` حقيقية وترفض الترويسة المبتورة:
 
 ```rust
 fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
@@ -608,30 +608,29 @@ assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `parse_jpeg_sof` من `SOI` وترفض العلامات غير الصالحة (`0x00 | 0xD8`) أو نهاية الصورة قبل إيجاد `SOF`.
-2. تتخطى `APP0` بـ `checked_add(len)` مع اشتراط `len >= 2` ثم تقرأ الأبعاد `(w, h)` من أول علامة `SOF` حقيقية.
+1. تتحقق `parse_jpeg_sof` من `SOI` وتتخطى بايتات الحشو المتكررة `0xFF` وعلامات `RST0..RST7`/`TEM` المستقلة وترفض العلامات غير الصالحة (`0x00 | 0xD8`) أو نهاية الصورة قبل إيجاد `SOF`.
+2. تتخطى `APP0` بـ `checked_add(len)` مع اشتراط `len >= 2` ثم تقرأ الأبعاد `(w, h)` من أول علامة `SOF` حقيقية وترفض أي `SOF` مبتور (`len < 7`).
 
-ثانيًا، تفحص `validate_upload` سلامة اسم الملف والبايتات السحرية لـ `JPEG` (عبر `parse_jpeg_sof`) و`PNG IHDR` وسقف البكسلات عبر `saturating_mul`:
+ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:
 
 ```rust
-fn validate_upload(name: &str, b: &[u8], max_b: usize, max_px: u64,
-    parse_jpeg_sof: fn(&[u8]) -> Result<(u32, u32), &'static str>) -> Result<bool, &'static str> {
-    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\']);
-    if b.is_empty() || b.len() > max_b || bad || name.chars().any(char::is_control) {
-        return Err("bad");
-    }
-    let (w, h) = if b.starts_with(&[0xFF, 0xD8]) { parse_jpeg_sof(b)? }
-    else if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() >= 33 && &b[12..16] == b"IHDR" {
-        (u32::from_be_bytes(b[16..20].try_into().unwrap()),
-         u32::from_be_bytes(b[20..24].try_into().unwrap()))
-    } else { return Err("magic"); };
-    (w > 0 && h > 0 && (w as u64).saturating_mul(h as u64) <= max_px).then_some(true).ok_or("px")
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::injection::{ImageFormat, InjectionError, validate_image_upload};
+#[test]
+fn validate_upload_enforces_png_crc_and_jpeg_sof() {
+    let mut bad_crc = [0u8; 33];
+    bad_crc[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bad_crc[8..16].copy_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    bad_crc[19] = 1;
+    bad_crc[23] = 1; // 1x1 مع CRC-32 صفري مزوّر
+    assert_eq!(validate_image_upload(&bad_crc, 4096), Err(InjectionError::UnsupportedImageFormat));
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xFF, 0xD9];
+    assert_eq!(validate_image_upload(&jpeg, 4096), Ok(ImageFormat::Jpeg));
 }
-assert!(validate_upload("../x.png", b"\x89PNG", 4096, 25_000_000, |_| Err("x")).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` أسماء المسارات الخطرة (`..`، `/`, `\`, محارف التحكم) وتستدعي `parse_jpeg_sof` أو تفحص `IHDR` لحجب `Pixel Flood` عبر `saturating_mul`.
+1. ترفض `validate_image_upload` أي ترويسة `PNG IHDR` بطول خاطئ أو `CRC-32` مزوّر (`UnsupportedImageFormat`) كما تفحص تأطير `JPEG SOF` وأبعاده ضد `Pixel Flood` والـ `Polyglots`.
 2. للتنفيذ الموحد الكامل لرفع صور JPEG وPNG راجع [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
 ### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة

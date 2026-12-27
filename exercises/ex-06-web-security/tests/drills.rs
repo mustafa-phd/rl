@@ -216,16 +216,17 @@ fn verify_drill_04(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
         &["--extern", &extern_arg],
     )?;
 
-    // Pass 2: اختبار الكناري التحولي — تركيب نسخة مؤقتة من ملف الطالب بمتغير سادس اصطناعي بلا `--cfg test`
+    // Pass 2: اختبار الكناري التحولي المربوط بنطاق `evaluate_mutation_policy` لمنع دالة الطُعم
     let raw_src = fs::read_to_string(&src_path)
         .map_err(|err| format!("تعذّرت قراءة ملف التدريب 04 لاختبار الكناري: {err}"))?;
     let canary_src = inject_fetch_site_canary(&raw_src)?;
-    DrillSuite::compile_expect_error(
+    DrillSuite::compile_expect_error_in_fn(
         out_dir,
         "drill_04_pass2_canary",
         &canary_src,
         &["--crate-type", "lib", "-F", "unsafe_code"],
-        "error[E0004]",
+        "evaluate_mutation_policy",
+        "E0004",
         "__ExhaustivenessCanary",
         "انتهاك التغطية الشاملة (فشل اختبار الكناري E0004): قبلت `evaluate_mutation_policy` المتغير الاصطناعي `FetchSite::__ExhaustivenessCanary`، ما يثبت وجود ذراع شاملة (`_`) أو ربط عام أو `matches!`. طابق كل حالات `FetchSite` صراحةً.",
     )

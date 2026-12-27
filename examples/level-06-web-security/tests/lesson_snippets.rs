@@ -183,6 +183,8 @@ mod redteam_l65c_to_l67_parity;
 mod seven_bypass_guards;
 #[path = "lesson_snippets/snippet_compile_guards.rs"]
 mod snippet_compile_guards;
+#[path = "lesson_snippets/wave10a_adversarial_parity.rs"]
+mod wave10a_adversarial_parity;
 #[path = "lesson_snippets/wave5_invariants.rs"]
 mod wave5_invariants;
 #[path = "lesson_snippets/wave9i_hardening_guards.rs"]

@@ -166,25 +166,35 @@ assert_eq!(proofs::TenantProof::verify(7).unwrap().id() as usize
 **كود قصير:** جمع `NonRootContainer` (المُبرهَن بـ `RootFsPolicy::ReadOnly`) مع المستأجر وبصمة `SHA-256` داخل `HardenedRelease`:
 
 ```rust
-mod gate {
+mod container_proof {
     pub enum RootFsPolicy { ReadOnly, Writable }
     pub struct NonRootContainer(u32);
-    pub struct HardenedRelease { tid: u64, sha: String, c: NonRootContainer }
-    impl NonRootContainer { pub fn verify(uid: u32, fs: RootFsPolicy) -> Option<Self> {
-        (uid != 0 && matches!(fs, RootFsPolicy::ReadOnly)).then_some(Self(uid)) } }
-    impl HardenedRelease {
-        pub fn approve(tid: u64, s: &str, c: NonRootContainer) -> Option<Self> {
-            (tid > 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| Self { tid, sha: s.into(), c }) }
-        pub fn summary(&self) -> (u64, usize, u32) { (self.tid, self.sha.len(), self.c.0) } }
+    impl NonRootContainer {
+        pub fn verify(u: u32, f: RootFsPolicy) -> Option<Self> {
+            (u != 0 && matches!(f, RootFsPolicy::ReadOnly)).then_some(Self(u))
+        }
+        pub fn uid(&self) -> u32 { self.0 }
+    }
 }
-let c = gate::NonRootContainer::verify(1000, gate::RootFsPolicy::ReadOnly).unwrap();
-assert!(gate::NonRootContainer::verify(1000, gate::RootFsPolicy::Writable).is_none()
-    && gate::HardenedRelease::approve(7, &"a".repeat(64), c).unwrap().summary() == (7, 64, 1000));
+```
+
+ثم يقبل `HardenedRelease::approve` هذا البرهان مع معرّف المستأجر وبصمة `SHA-256` ذات `64` خانة ست‌عشرية:
+
+```rust
+struct HardenedRelease { tid: u64, sha: String, uid: u32 }
+impl HardenedRelease {
+    fn approve(tid: u64, s: &str, uid: u32) -> Option<Self> {
+        let ok = tid > 0 && uid != 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| Self { tid, sha: s.into(), uid })
+    }
+    fn summary(&self) -> (u64, usize, u32) { (self.tid, self.sha.len(), self.uid) }
+}
+let rel = HardenedRelease::approve(7, &"a".repeat(64), 1000).unwrap();
+assert_eq!(rel.summary(), (7, 64, 1000));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُبقي `mod gate` حقول `NonRootContainer` و`HardenedRelease` خاصةً تمامًا فلا يمكن بناء إصدار غير مفحوص خارج الوحدة.
+1. يُبقي `mod container_proof` حقل `NonRootContainer` خاصًا تمامًا فلا يمكن تزوير برهان حاوية غير جذرية من خارج الوحدة.
 2. تتحقق `NonRootContainer::verify` من `uid != 0` و`RootFsPolicy::ReadOnly` قبل تسليم البرهان إلى `HardenedRelease::approve`.
 3. تتحقق `approve` من `tid > 0` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية ثم تسمح بقراءة الملخص عبر `summary()` فقط.
 

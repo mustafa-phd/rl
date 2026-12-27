@@ -396,7 +396,11 @@ fn assert_seven_bypass_markdown_parity() {
     let l01c =
         std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
             .unwrap();
-    assert!(l01c.contains("(ok(s) && ok(v) && ok(n))"));
+    assert!(
+        l01c.contains("is_cookie_part(sel)")
+            && l01c.contains("is_cookie_part(cur)")
+            && l01c.contains("is_cookie_part(next)")
+    );
 
     let l02 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
         .unwrap();
@@ -421,7 +425,7 @@ fn assert_seven_bypass_markdown_parity() {
             .count()
             >= 2
     );
-    assert!(l05.contains("validate_h2_final("));
+    assert!(l05.contains("validate_h2_downgrade_headers"));
 
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))

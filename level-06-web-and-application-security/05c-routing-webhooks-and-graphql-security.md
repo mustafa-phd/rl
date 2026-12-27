@@ -288,20 +288,20 @@ assert_ne!(frame_webhook_payload(1_760_000_000, "ab", b"c"),
 
 ```rust
 fn preflight_depth(q: &str, max_b: usize, max_d: usize) -> Result<usize, &'static str> {
-    if q.len() > max_b { return Err("too large"); }
-    let (b, mut i, mut d, mut peak) = (q.as_bytes(), 0, 0usize, 0usize);
-    while i < b.len() {
-        if b[i] == b'#' { while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; } }
-        else if b[i..].starts_with(b"\"\"\"") { i += 3;
-            while !b[i..].starts_with(b"\"\"\"") { b.get(i).ok_or("unterminated")?;
-                i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 }; } i += 3;
-        } else if b[i] == b'"' { i += 1;
-            while b.get(i) != Some(&b'"') {
-                i += if *b.get(i).ok_or("unterminated")? == b'\\' { 2 } else { 1 }; } i += 1;
-        } else { if b[i] == b'{' { d = (d < max_d).then_some(d + 1).ok_or("depth")?; }
-            else if b[i] == b'}' { d = d.checked_sub(1).ok_or("unbalanced")?; }
-            (peak, i) = (peak.max(d), i + 1); } } if d != 0 { Err("bad") } else { Ok(peak) } }
-assert_eq!(preflight_depth(r#"query { a(s: """ " """) { b } }"#, 256, 2), Ok(2));
+  let (b, mut i, mut d, mut p) = (q.as_bytes(), 0, 0i64, 0);
+  while i < b.len() && b.len() <= max_b {
+    if b[i] == b'#' { while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; } }
+    else if b[i] == b'"' {
+      let (e, mut q) = b[i..].strip_prefix(b"\"\"\"").map_or((1, &b[i + 1..]), |t| (3, t));
+      while q.strip_prefix(&b"\"\"\""[..e]).map(|t| i = b.len() - t.len() - 1).is_none() {
+        let esc = q.first() == Some(&b'\\') && (e == 1 || q.starts_with(b"\\\"\"\""));
+        q = q.get(if esc { e + 1 } else { 1 }..).ok_or("eof")?;
+      }
+    } else if b[i] == b'{' || b[i] == b'}' { d += if b[i] == b'{' { 1 } else { -1 }; }
+    (p, i) = ((d >= 0 && d as usize <= max_d).then_some(p.max(d)).ok_or("depth")?, i + 1);
+  }
+  (d == 0 && b.len() <= max_b).then_some(p as usize).ok_or("unbalanced")
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -337,20 +337,34 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust
 mod authz {
-    mod sealed { pub trait S {} impl S for super::Issuer {} }
+    mod sealed { pub trait S {} }
     #[derive(Clone, Copy)] pub enum Role { Member, Admin }
-    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
     pub struct ActorContext { id: u64, role: Role }
-    pub struct Issuer;
+    pub struct Issuer(());
+    impl sealed::S for Issuer {}
     pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
-    impl SessionVerifier for Issuer { fn verify(id: u64, t: &str) -> Option<ActorContext> {
-        let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
-        Some(ActorContext { id, role: r }) } }
-    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
-        matches!(p, Some(FieldAuthzPolicy::Public)) || matches!((p, a.role), (Some(_), Role::Admin))
-            || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && a.id == own) } }
-use authz::{FieldAuthzPolicy::*, Issuer as I, SessionVerifier, can_read as f};
-for p in [Public, OwnerOrAdmin, AdminOnly] { assert!(f(&I::verify(1, "adm").unwrap(), Some(p), 1)) }
+    impl SessionVerifier for Issuer {
+        fn verify(id: u64, t: &str) -> Option<ActorContext> {
+            let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
+            Some(ActorContext { id, role: r })
+        }
+    }
+    impl ActorContext { pub fn parts(&self) -> (u64, Role) { (self.id, self.role) } }
+}
+```
+
+ثم تفحص دالة `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) اعتمادًا على الهوية المختومة:
+
+```rust
+#[derive(Clone, Copy)] enum Role { Member, Admin }
+#[derive(Clone, Copy)] enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
+fn can_read(id: u64, role: Role, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
+    matches!(p, Some(FieldAuthzPolicy::Public))
+        || matches!((p, role), (Some(_), Role::Admin))
+        || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && id == own)
+}
+assert!(can_read(1, Role::Admin, Some(FieldAuthzPolicy::AdminOnly), 9));
+assert!(!can_read(1, Role::Member, None, 1));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -483,57 +497,53 @@ assert!(!is_safe_layer("//evil.com") && !is_safe_layer("/\\evil.com") && !is_saf
 1. ترفض `is_safe_layer` المسارات المزدوجة `//` والشرطة المائلة العكسية `\` ومحارف التحكم (`\t`) وأي مسافة تلي `/` مباشرة.
 2. للتنفيذ التكراري الكامل حتى 4 طبقات مع فحص الست‌عشري ورفض `/%+a` و`/%255cevil.com` راجع [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security redirect`.
 
-### 2. بوابة `WebhookGuard` مع مقارنة ثابتة الزمن ومخزن `nonce` محدود السعة والمدة
+### 2. بوابة `WebhookVerifier` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل
 
-ترفض البوابة أي `nonce` فارغ أو طابع خارج النافذة (`abs_diff > window`)، وتتحقق من التوقيع عبر `MacVerifier` على `body: &[u8]`، ثم تُخلي الرموز المنتهية حصريًا (`*exp >= now_unix`):
+نفوّض التحقق من توقيعات خطافات الويب إلى [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) الذي يربط `(timestamp, nonce, raw_body)` بـ `HMAC-SHA256` مسبوق بالطول ومقارنة `subtle::ConstantTimeEq` ومخزن `nonce` محدود السعة (يرفض أي توقيع مزوَّر أو إعادة تشغيل أو طابع خارج النافذة):
 
 ```rust
-use std::collections::HashMap;
-trait MacVerifier { fn ok(&self, b: &[u8], sig: &str) -> bool; }
-impl MacVerifier for () { fn ok(&self, _: &[u8], s: &str) -> bool { s == "ok" } }
-struct WebhookGuard(HashMap<String, i64>, u64, usize);
-impl WebhookGuard {
-    fn verify_webhook(&mut self, v: &impl MacVerifier, now_unix: i64, ts: i64, n: &str,
-        body: &[u8], sig: &str) -> Result<(), &'static str> {
-        if n.is_empty() || now_unix.abs_diff(ts) > self.1 || !v.ok(body, sig) { return Err("x"); }
-        self.0.retain(|_, exp| *exp >= now_unix);
-        if self.0.contains_key(n) || self.0.len() >= self.2 { return Err("replay"); }
-        self.0.insert(n.into(), ts.saturating_add(self.1 as i64));
-        Ok(())
-    }
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
+#[test]
+fn webhook_verifier_enforces_hmac_and_replay() {
+    let v = WebhookVerifier::try_with_config(vec![0xAB; 32], 300, 16).unwrap();
+    let body = br#"{"event":"paid"}"#;
+    let sig = v.sign(1_000, "n1", body).unwrap();
+    assert!(v.verify(1_050, 1_000, "n1", body, &sig).is_ok());
+    assert_eq!(v.verify(1_050, 1_000, "n1", body, &sig).unwrap_err(), WebhookError::ReplayedNonce);
+    let bad_sig = v.verify(1_050, 1_000, "n2", body, "ok").unwrap_err();
+    assert_eq!(bad_sig, WebhookError::MalformedSignature);
+    assert_eq!(v.verify(2_000, 1_000, "n3", body, &sig).unwrap_err(), WebhookError::StaleTimestamp);
 }
-assert!(WebhookGuard(HashMap::new(), 300, 1).verify_webhook(&(), 1, 1, "e", b"{}", "ok").is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `WebhookGuard::verify_webhook` من التوقيع عبر `MacVerifier` على `body: &[u8]` وتُخلي الرموز المنتهية بـ `*exp >= now_unix` وتُرسّي الانتهاء بـ `saturating_add`.
-2. للمدقّق الإنتاجي الكامل (`WebhookVerifier` مع `HMAC-SHA256` و`subtle::ConstantTimeEq`) راجع [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webhook`.
+1. يوقّع `WebhookVerifier::sign` الحمولة `body` مع `timestamp` و`nonce` بـ `HMAC-SHA256`، وترفض `verify` إعادة التشغيل (`ReplayedNonce`) والتوقيعات المزوَّرة مثل `"ok"` (`MalformedSignature`) والطلبات المتأخرة (`StaleTimestamp`).
+2. للمدقّق الإنتاجي الكامل راجع [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webhook`.
 
-### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)
+### 3. ماسح `GraphQL` الواعي بالرموز (`check_graphql_budget`)
 
-يحسب `scan_graphql_budget` عمق الأقواس `{}` وعدد الأسماء المستعارة `:` خارج الأقواس `()` مع تخطي السلاسل النصية `"..."` وتعليقات `#` المنتهية بـ `\n` أو `\r`:
+نفوّض حساب العمق والأسماء المستعارة وحجب استكشاف المخطط إلى [`check_graphql_budget`](../examples/level-06-web-security/src/protocol/graphql.rs) الذي يدعم السلاسل المقتبسة مع الهروب `\"` والسلاسل الكتلية `"""..."""` وتعليقات `#` المنتهية بـ `\n` أو `\r`:
 
 ```rust
-fn scan_graphql_budget(d: &str, max_d: usize) -> Result<usize, &'static str> {
-    let (b, mut i, mut dep, mut peak) = (d.as_bytes(), 0, 0usize, 0usize);
-    while i < b.len() {
-        match b[i] {
-            b'#' => while i < b.len() && b[i] != b'\n' && b[i] != b'\r' { i += 1; },
-            b'"' => i = b[i + 1..].iter().position(|&c| c == b'"').map_or(b.len(), |k| i + 1 + k),
-            b'{' => dep += 1,
-            b'}' => dep = dep.checked_sub(1).ok_or("bad")?,
-            _ => {}
-        }
-        (peak, i) = (peak.max(dep), i + 1);
-    }
-    (dep == 0 && peak <= max_d).then_some(peak).ok_or("budget")
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::{GraphQlGuardPolicy, check_graphql_budget};
+#[test]
+fn graphql_budget_handles_escapes_block_strings_and_aliases() {
+    let pol = GraphQlGuardPolicy::production()
+        .try_with_max_depth(3).unwrap()
+        .try_with_max_aliases(1).unwrap();
+    let ok = r#"query { u(s: "a\"b", b: """ " """) { id } # }
+}"#;
+    assert_eq!(check_graphql_budget(ok, &pol).unwrap().max_depth_seen, 2);
+    assert!(check_graphql_budget("query { a: u { id } b: u { id } }", &pol).is_err());
+    assert!(check_graphql_budget("query { __schema { types { name } } }", &pol).is_err());
 }
-assert_eq!(scan_graphql_budget("query { u(id: \"{\") { id } # }\r}", 3), Ok(2));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يتخطى `scan_graphql_budget` تعليقات `#` المنتهية بـ `\n` أو `\r` والسلاسل المقتبسة `b'"'`، ويحسب عمق الأقواس `{}` مع رفض عدم التوازن وتجاوز `max_d`.
-2. للماسح الكامل الذي يحسب الأسماء المستعارة ويدعم السلاسل الكتلية ويحظر الاستبطان راجع [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security graphql`.
+1. يتخطى `check_graphql_budget` الهروب `\"` والسلاسل الكتلية `"""..."""` وتعليقات `#` (المنتهية بـ `\n` أو `\r`)، ويحسب عمق الأقواس والأسماء المستعارة بدقة مع حجب `__schema`.
+2. للماسح الكامل الذي يكتشف المقاطع الدائرية والماسية راجع [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security graphql`.
 
 ### 4. كشف المقاطع الدائرية وقنابل المقاطع الماسية بزمن خطي
 
