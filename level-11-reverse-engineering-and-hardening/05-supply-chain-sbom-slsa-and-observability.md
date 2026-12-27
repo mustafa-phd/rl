@@ -97,25 +97,28 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 *(تذكير سريع: شرحنا تأسيس `Typestate` و `mod sealed` في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)، وتطبيقه على الرموز في [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).*
 
-هنا نركّز على **ثوابت سلسلة التوريد**: تثبيت `BuildPolicy` على الخادم، وحذف `Deserialize` عن أنواع الإثبات الموثّقة:
+هنا نركّز على **ثوابت سلسلة التوريد**: التحقق عبر **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) أو **خوارزمية التوقيع الرقمي بالمنحنى الإهليلجي (`Ed25519`)** بمفتاح مثبّت على الخادم، وحذف `Deserialize` عن أنواع الإثبات الموثّقة لمنع تمرير حزمة مزوّرة مثل `"backdoor"`:
 
 ```rust
-struct BuildPolicy { name: &'static str, digest: &'static str, issuer: &'static str }
-struct ImageDigest { name: &'static str, digest: &'static str }
-fn verify_policy(img: &ImageDigest, p: &BuildPolicy, issuer: &str) -> bool {
-    img.name == p.name && img.digest == p.digest && issuer == p.issuer
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
+fn slsa_mac(key: &[u8], name: &str, digest: &str, issuer: &str) -> Hmac<sha2::Sha256> {
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).expect("key");
+    m.update(format!("{name}\0{digest}\0{issuer}").as_bytes());
+    m
 }
-let pol = BuildPolicy { name: "edge-gw", digest: "e3b0c442", issuer: "gha-slsa3" };
-let img = ImageDigest { name: "edge-gw", digest: "e3b0c442" };
-assert!(!verify_policy(&img, &pol, "untrusted-ci"));
-println!("policy_ok={}", verify_policy(&img, &pol, "gha-slsa3"));
-// policy_ok=true
+#[test]
+fn slsa_rejects_forged_backdoor() {
+    let sig: [u8; 32] = slsa_mac(b"root", "edge-gw", "e3b0", "gha").finalize().into_bytes().into();
+    assert!(slsa_mac(b"root", "edge-gw", "e3b0", "gha").verify_slice(&sig).is_ok());
+    assert!(slsa_mac(b"root", "backdoor", "e3b0", "gha").verify_slice(&sig).is_err());
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تبقى `BuildPolicy` مثبَّتة على الخادم وتقارن **الثلاثي معًا** (`name` و`digest` و`issuer`) لمنع استبدال إثبات ثنائي قديم بآخر جديد.
-2. لا يشتق نوع الإثبات الموثَّق `Deserialize` أبدًا، فلا يستطيع JSON قادم من الشبكة تجاوز بوابة التحقق.
-3. تشغل علامة الحالة `PhantomData<fn() -> S>` صفر بايت (`0B`) وتفصل الحالة عن `Drop Check`.
+1. يربط وسم `HMAC-SHA256` **الثلاثي معًا** (`name` و`digest` و`issuer`) بمفتاح التحقق المثبَّت على الخادم (`pinned-key`) فلا تكفي مقارنة السلاسل وحدها.
+2. عند محاولة تمرير حزمة مزوّرة باسم `"backdoor"` بالتوقيع نفسه، تفشل `verify_slice` بزمن ثابت فورًا.
+3. لا يشتق نوع الإثبات الموثَّق `Deserialize` أبدًا، وتشغل علامة الحالة `PhantomData<fn() -> S>` صفر بايت (`0B`).
 
 ---
 
@@ -125,7 +128,7 @@ println!("policy_ok={}", verify_policy(&img, &pol, "gha-slsa3"));
 
 **التشبيه:** ترويسة **`W3C traceparent`** تشبه **رقم تتبّع شحنة ثابتًا (`trace-id`) يرافق الطرد عبر كل محطة، مع رقم وصل محلي جديد (`parent-id`) في كل مستودع**؛ ويتوقف التشبيه لأن المراقبة الإنتاجية تتطلب أيضًا حجب الأسرار من المنبع عبر `#[instrument(skip(secret))]`.
 
-تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`00-<trace-id>-<parent-id>-<trace-flags>`، بـ 4 أجزاء ست عشرية صغيرة غير صفرية) وترويسة `tracestate` (حتى 32 زوج `vendor=value`):
+تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`<version>-<trace-id>-<parent-id>-<trace-flags>`، مثل `00-...-00` أو `00-...-01`) وترويسة `tracestate` (حتى 32 زوج `vendor=value`): وفق معيار W3C، يُسمح أن يكون الإصدار `version` صفريًا (`00`) ورايات التتبّع `trace-flags` صفرية (`00` لغير المُعيَّن)، بينما يجب **فقط** ألّا يكون `trace-id` (`32` محرفًا ست عشريًا صغيرًا) أو `parent-id` (`16` محرفًا) صفريًا بالكامل:
 
 ```rust
 struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
@@ -168,34 +171,34 @@ fn deploy_release(name: &str, secret: &str) {
 
 ---
 
-## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` المختومة
+## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` وتوقيع `HMAC-SHA256`
 
-**المشكلة:** نريد بوابة نشر داخل وحدة خاصة (`mod gate`) تستهلك `gate::Draft` وتعيد `gate::Signed` فقط عند تطابق الجهة المصدِّرة (`iss`) مع الجهة المتوقَّعة المثبّتة على الخادم (`exp`).
+**المشكلة:** نريد بوابة نشر داخل وحدة خاصة (`mod gate`) تستهلك `gate::Draft` وتعيد `gate::Signed` فقط بعد التحقق من توقيع تشفيري حقيقي بمفتاح مثبّت على الخادم، وترفض أي حزمة مزوّرة.
 
-**التشبيه:** تشبه **ختم عبور أحادي الاتجاه**: بمجرد دخول مسودة الحزمة `gate::Draft` إلى `attest` تُستهلك بالقيمة (`self`) وتخرج حزمة موثّقة `gate::Signed` فقط إذا تحقق `iss == exp`؛ وتجد النسخة المختومة الكاملة بـ `mod sealed` في الملحق.
+**التشبيه:** تشبه **ختم عبور تشفيريًا أحادي الاتجاه**: بمجرد دخول مسودة الحزمة `gate::Draft` إلى `attest` تُستهلك بالقيمة (`self`) وتخرج حزمة موثّقة `gate::Signed` فقط إذا صحّ وسم `HMAC-SHA256` (أو توقيع `Ed25519` في الإنتاج).
 
 ```rust
+// [خارجي: يتطلب حزمتي hmac و sha2]
 mod gate {
+    use hmac::{digest::KeyInit, Hmac, Mac};
     pub struct Draft(&'static str);
     pub struct Signed(&'static str);
     impl Draft {
         pub fn new(name: &'static str) -> Self { Self(name) }
-        pub fn attest(self, iss: &str, exp: &str) -> Result<Signed, &'static str> {
-            (iss == exp).then_some(Signed(self.0)).ok_or("SLSA mismatch")
+        pub fn attest(self, key: &[u8], sig: &[u8]) -> Result<Signed, &'static str> {
+            let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
+            m.update(self.0.as_bytes());
+            m.verify_slice(sig).map(|()| Signed(self.0)).map_err(|_| "invalid SLSA sig")
         }
     }
     impl Signed { pub fn name(&self) -> &'static str { self.0 } }
 }
-let raw = gate::Draft::new("edge-gw");
-let signed = raw.attest("gha-slsa3", "gha-slsa3").unwrap();
-println!("SLSA attested bundle={}", signed.name());
-// SLSA attested bundle=edge-gw
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُنشئ `gate::Draft::new("edge-gw")` مسودةً بحقل خاص داخل `mod gate`، وتستهلك `attest(self, iss, exp)` المسودة بالقيمة (`self`) فلا يمكن إعادة استخدام `raw` بعد الترقية.
-2. يقارن التعبير `(iss == exp)` الجهة المصدِّرة القادمة مع الجهة المتوقَّعة المثبَّتة على الخادم؛ وعند عدم التطابق يعيد `Err("SLSA mismatch")`.
-3. عند التطابق فقط يعيد `Ok(Signed(self.0))` فتنفتح دالة `signed.name()` للطباعة (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
+1. تُنشئ `gate::Draft::new("edge-gw")` مسودةً بحقل خاص داخل `mod gate`، وتستهلك `attest(self, key, sig)` المسودة بالقيمة (`self`) فلا يمكن إعادة استخدامها بعد الترقية.
+2. تتحقّق `m.verify_slice(sig)` من توقيع `HMAC-SHA256` بزمن ثابت؛ فأي حزمة مزوّرة مثل `"backdoor"` تُرفض فورًا بخطأ `"invalid SLSA sig"`.
+3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(self.0))` فتنفتح `signed.name()` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -232,10 +235,10 @@ gate::publish(&p); // E0308: mismatched types
 
 ## توقّع النتيجة
 
-في ترويسة **W3C `traceparent`** (`00-<trace-id>-<parent-id>-01`) بين خدمتين، ما الذي يتطابق وما الذي يتغير؟
+في ترويسة **W3C `traceparent`** (`00-<trace-id>-<parent-id>-00` أو `-01`) بين خدمتين، ما الذي يتطابق وما الذي يتغير، ولماذا تُقبل القيمة `00` في `version` و`trace-flags`؟
 
 ```rust
-let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
 let child = format!(
     "00-{}-{}-01",
     "4bf92f3577b34da6a3ce929d0e0e4736",
@@ -246,7 +249,7 @@ println!("{parent}\n{child}");
 
 <details><summary>تحقق من توقعك</summary>
 
-يتطابق **`trace-id`** (`4bf92f3577b34da6a3ce929d0e0e4736`، `32` محرفًا ست عشريًا صغيرًا) لربط الرحلة كاملة، بينما يتغير **`parent-id`** (`00f067aa0ba902b7` ← `b7ad6b7169203331`، `16` محرفًا) لتمييز كل خطوة فرعية.
+يتطابق **`trace-id`** (`4bf92f3577b34da6a3ce929d0e0e4736`، `32` محرفًا ست عشريًا صغيرًا غير صفري) لربط الرحلة كاملة، بينما يتغير **`parent-id`** (`00f067aa0ba902b7` ← `b7ad6b7169203331`، `16` محرفًا غير صفري)؛ أما `version` (`00`) و`trace-flags` (`00` غير مسجَّل أو `01` مسجَّل) فقيَم صفرية صالحة تمامًا في معيار W3C.
 
 </details>
 
@@ -361,29 +364,29 @@ pub mod release_types {
 2. يحمل النوعان `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`)، فتستحيل صناعتهما من خارج الوحدة.
 3. نفحص في الخطوة التالية شرط سياسة البناء `BuildPolicy` قبل ترقية الحزمة عبر بوابة المصادقة.
 
-ثانيًا، ننفّذ التحقّق من سياسة البناء `BuildPolicy` التي تغذّي بوابة الانتقال من `DraftBundle` إلى `SignedBundle` (والتنفيذ المختوم الكامل لـ `Artifact` في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-security`):
+ثانيًا، ننفّذ التحقّق التشفيري في `BuildPolicy` ضد مفتاح مثبَّت لرفض أي حزمة مزوّرة مثل `"backdoor"` (والتنفيذ المختوم الكامل لـ `Artifact` بتوقيع Ed25519 في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) واختبار HMAC-SHA256 في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)):
 
 ```rust
-struct BuildPolicy {
-    bundle_name: &'static str,
-    expected_digest: &'static str,
-    trusted_issuer: &'static str,
-}
-impl BuildPolicy {
-    fn verify(&self, name: &str, digest: &str, issuer: &str) -> Result<(), &'static str> {
-        let ok = name == self.bundle_name
-            && digest == self.expected_digest
-            && issuer == self.trusted_issuer;
-        ok.then_some(()).ok_or("SLSA provenance mismatch")
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
+struct BuildPolicy<'a> { trusted_issuer: &'a str, key: &'a [u8] }
+impl BuildPolicy<'_> {
+    fn verify(&self, name: &str, iss: &str, sig: &[u8]) -> Result<(), &'static str> {
+        if iss != self.trusted_issuer { return Err("untrusted issuer"); }
+        let m = Hmac::<sha2::Sha256>::new_from_slice(self.key).map_err(|_| "key")?;
+        m.chain_update(format!("{name}\0{iss}")).verify_slice(sig).map_err(|_| "forged SLSA")
     }
 }
-let pol = BuildPolicy { bundle_name: "edge-gw", expected_digest: "e3b0", trusted_issuer: "gha" };
-assert!(pol.verify("edge-gw", "e3b0", "gha").is_ok());
+fn demo_policy() {
+    let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
+    let (sig, p) = (m.finalize().into_bytes(), BuildPolicy { trusted_issuer: "gha", key: b"root" });
+    assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `BuildPolicy::verify` من تطابق اسم الحزمة وبصمتها والمُصدِر الموثوق قبل السماح بالترقية إلى حالة موقّعة.
-2. تُعيد الدالة خطأ `"SLSA provenance mismatch"` عند أي انحراف، وتؤكّد `assert!` نجاح التحقّق لحزمة `"edge-gw"` الموثَّقة.
+1. تتحقّق `BuildPolicy::verify` من تطابق `trusted_issuer` ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت على الخادم وتفحصه عبر `verify_slice` بزمن ثابت.
+2. تُقبل الحزمة الموقّعة `"edge-gw"` وتُرفض الحزمة المزوّرة `"backdoor"` فورًا بخطأ `"forged SLSA attestation"`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
 - **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).

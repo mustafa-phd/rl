@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 ed25519-dalek = { workspace = true }
-secret-primitives = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+secret-primitives = { workspace = true, features = ["hmac-framing"] }
 serde = { workspace = true }
 sha2 = { workspace = true }
 snow = { workspace = true }
@@ -19,9 +21,11 @@ token-primitives = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-test-utils = { workspace = true, features = ["zeroize"] }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

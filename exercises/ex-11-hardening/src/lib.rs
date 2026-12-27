@@ -45,7 +45,8 @@ mod symbol_and_vtable;
 
 pub use cgroup::CgroupV2;
 pub use symbol_and_vtable::{
-    ManglingScheme, VtableHeader, classify_rust_symbol, parse_vtable_header, rotl32,
+    ManglingScheme, VtableHeader, classify_rust_symbol, parse_vtable_header,
+    recover_stripped_vault_key, rotl32,
 };
 
 // ============================================================================
@@ -401,24 +402,41 @@ impl sealed::Sealed for ProvenanceVerified {}
 impl ArtifactState for Unverified {}
 impl ArtifactState for ProvenanceVerified {}
 
+/// بادئة فصل النطاق لتوقيع إثبات مصدر `SLSA` بـ `HMAC-SHA256`.
+pub const SLSA_HMAC_DOMAIN: &[u8] = b"ex-11-hardening/slsa-attestation/v1";
+
 /// خطأ التحقق من إثبات مصدر `SLSA`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProvenanceError {
-    /// اسم الثنائي لا يطابق الاسم المثبَّت في إثبات المصدر (منع استبدال الإثبات `Provenance Substitution`).
+    InvalidSignature,
     ArtifactNameMismatch,
-    /// الباني (Builder) لا يطابق الهوية الموثوقة في الإثبات أو أن الهوية الموثوقة فارغة.
     UntrustedBuilder,
-    /// بصمة الثنائي لا تطابق البصمة المتوقعة أو أنها فارغة.
     DigestMismatch,
 }
 
-/// إثبات مصدر بناء مبسّط (`SLSA Attestation`).
+/// إثبات مصدر بناء موقَّع تشفيريًا (`SLSA Attestation`) عبر `HMAC-SHA256`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlsaAttestation {
     pub artifact_name: &'static str,
     pub expected_sha256: &'static str,
-    pub trusted_builder: &'static str,
+    pub builder_id: &'static str,
+    pub signature_mac: [u8; 32],
+}
+
+/// يحسب توقيع `HMAC-SHA256` القانوني لإثبات مصدر `SLSA` فوق الحقول المؤطَّرة بالطول.
+pub fn sign_slsa_attestation(
+    key: &[u8; 32],
+    artifact_name: &str,
+    builder_id: &str,
+    expected_sha256: &str,
+) -> [u8; 32] {
+    let f = [
+        artifact_name.as_bytes(),
+        builder_id.as_bytes(),
+        expected_sha256.as_bytes(),
+    ];
+    *secret_primitives::hmac_framing::compute_hs256_mac_framed(key, SLSA_HMAC_DOMAIN, &f).as_bytes()
 }
 
 /// ثنائي محروس بنمط `Typestate` مختوم يمنع نشره قبل اجتياز التحقق من `SLSA`.
@@ -447,14 +465,19 @@ impl Artifact<Unverified> {
         }
     }
 
-    /// تحقّق من تطابق اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة الثنائي (غير الفارغة وبزمن ثابت)
-    /// بالترتيب، للانتقال إلى `Artifact<ProvenanceVerified>`.
+    /// تحقّق أولًا من التوقيع التشفيري `HMAC-SHA256` باستخدام مفتاح التحقق المثبَّت (`verifying_key`)
+    /// عبر [`sign_slsa_attestation`] و[`verify_pinned_fingerprint`] (`Verify-Before-Trust`)، ثم
+    /// تحقّق بالترتيب من اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة الثنائي (غير الفارغة وبزمن ثابت)،
+    /// للانتقال إلى `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
         _att: &SlsaAttestation,
-        _builder: &str,
+        _trusted_builder: &str,
+        _verifying_key: &[u8; 32],
     ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-        todo!("تحقق من ثوابت SLSA بالترتيب وانتقل إلى Artifact<ProvenanceVerified>")
+        todo!(
+            "تحقق من التوقيع التشفيري HMAC-SHA256 ثم ثوابت SLSA بالترتيب وانتقل إلى ProvenanceVerified"
+        )
     }
 }
 

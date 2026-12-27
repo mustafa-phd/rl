@@ -173,6 +173,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "rl-test-utils",
+ "secret-primitives",
  "stack-buf-primitives",
 ]
 

@@ -117,3 +117,15 @@ pub fn parse_vtable_header(bytes: &[u8]) -> Option<VtableHeader> {
         align,
     })
 }
+
+/// يعكس تحويل هدف الهندسة العكسية (`re_vault_target`) لاستعادة المفتاح الخام (8 بايت)
+/// من البصمة المشفّرة المستخرجة عبر `objdump -d`.
+pub fn recover_re_vault_key(encoded: &[u8; 8]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut prev = 0x5Au8;
+    for (&byte, dst) in encoded.iter().zip(out.iter_mut()) {
+        *dst = byte.wrapping_sub(0x1D).rotate_right(3) ^ prev;
+        prev = byte;
+    }
+    out
+}

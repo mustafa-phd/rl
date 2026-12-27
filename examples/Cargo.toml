@@ -71,10 +71,13 @@ ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 proptest = "1"
 prost = "0.13"
 quote = "1"
+rcgen = "0.13"
 redact-primitives = { path = "redact-primitives" }
 redb = "2"
 rl-alloc-counter = { path = "rl-alloc-counter" }
 rl-test-utils = { path = "rl-test-utils" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 secret-primitives = { path = "secret-primitives" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

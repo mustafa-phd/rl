@@ -9,11 +9,22 @@ fn valid_vtable_bytes(align: u64) -> [u8; 24] {
     raw
 }
 
+const TRUSTED_SLSA_KEY: [u8; 32] = [0x42u8; 32];
+
 fn sample_attestation() -> SlsaAttestation {
+    let artifact_name = "edge-gw";
+    let expected_sha256 = "e3b0c44298fc1c149afbf4c8996fb924";
+    let builder_id = "github-actions-slsa3";
     SlsaAttestation {
-        artifact_name: "edge-gw",
-        expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
-        trusted_builder: "github-actions-slsa3",
+        artifact_name,
+        expected_sha256,
+        builder_id,
+        signature_mac: crate::sign_slsa_attestation(
+            &TRUSTED_SLSA_KEY,
+            artifact_name,
+            builder_id,
+            expected_sha256,
+        ),
     }
 }
 
@@ -38,6 +49,7 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
         .attest(
             &att,
             "github-actions-slsa3",
+            &TRUSTED_SLSA_KEY,
             &vtable,
             trace,
             "b7ad6b7169203331",
@@ -78,13 +90,34 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
 #[test]
 fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
     let att = sample_attestation();
+    let wrong_key = [0x99u8; 32];
     let good_vtable = valid_vtable_bytes(16);
     let bad_vtable = valid_vtable_bytes(6);
     let good_trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     assert_eq!(
+        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+            .attest(
+                &att,
+                "github-actions-slsa3",
+                &wrong_key,
+                &good_vtable,
+                good_trace,
+                "b7ad6b7169203331"
+            )
+            .unwrap_err(),
+        GateError::Provenance(ProvenanceError::InvalidSignature)
+    );
+    assert_eq!(
         HardenedReleaseGate::new("wrong-svc", att.expected_sha256)
-            .attest(&att, "github-actions-slsa3", &bad_vtable, "bad", "bad")
+            .attest(
+                &att,
+                "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
+                &bad_vtable,
+                "bad",
+                "bad"
+            )
             .unwrap_err(),
         GateError::Provenance(ProvenanceError::ArtifactNameMismatch)
     );
@@ -93,6 +126,7 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
             .attest(
                 &att,
                 "untrusted",
+                &TRUSTED_SLSA_KEY,
                 &good_vtable,
                 good_trace,
                 "b7ad6b7169203331"
@@ -105,6 +139,7 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
             .attest(
                 &att,
                 "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
                 &good_vtable,
                 good_trace,
                 "b7ad6b7169203331"
@@ -117,6 +152,7 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
             .attest(
                 &att,
                 "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
                 &bad_vtable,
                 good_trace,
                 "b7ad6b7169203331"
@@ -129,6 +165,7 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
             .attest(
                 &att,
                 "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
                 &good_vtable,
                 "invalid-header",
                 "b7ad6b7169203331"
@@ -141,6 +178,7 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
             .attest(
                 &att,
                 "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
                 &good_vtable,
                 good_trace,
                 "0000000000000000"
@@ -161,6 +199,7 @@ fn milestone_admit_rejects_isolation_and_cgroup_failures_without_partial_mutatio
             .attest(
                 &att,
                 "github-actions-slsa3",
+                &TRUSTED_SLSA_KEY,
                 &vtable,
                 trace,
                 "b7ad6b7169203331",
@@ -220,6 +259,7 @@ fn milestone_spectre_lookup_and_rejected_token_still_zeroizes_buffer() {
         .attest(
             &att,
             "github-actions-slsa3",
+            &TRUSTED_SLSA_KEY,
             &vtable,
             trace,
             "1122334455667788",

@@ -26,11 +26,11 @@
 
 | # | الدرس | الخلاصة الهندسية ومسار التعلّم |
 | --- | --- | --- |
-| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `extern "C"` ومؤشر `&dyn` عريض ← اتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ← ملحق التحصين (`v0` mangling و`strip`/`cargo asm`/`objdump`). |
-| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ضد `DSE` ← ملحق التحصين (`PIE`/`NX`/`RELRO`/`CFI`/`KCFI`/`CET`/`PAC+BTI` و`readelf`/`checksec`). |
-| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بمقبض مفتاح عتادي معتم بلا تصدير للذاكرة ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` (`Noise_XX`/`IK`/`NK`) ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Session Pool` و`Signing Oracle`). |
+| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `fast_xor` على شريحة بايتات ← تفكيك `objdump -dC` الحقيقي سطرًا بسطر واتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ومختبر الثنائي المجرَّد (`re_vault_target`) ← ملحق التحصين (`v0` mangling و`readelf` و`strip`). |
+| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ضد `DSE` ← ملحق التحصين (افتراضيات Linux و`Full RELRO`/`CFI`/`KCFI`/`CET`/`PAC+BTI` و`readelf`/`checksec`). |
+| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بخزنة `HMAC-SHA256` ومقبض مفتاح عتادي معتم بلا تصدير للذاكرة ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` (`Noise_XX`/`IK`/`NK`) ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Session Pool` و`Signing Oracle` ومصافحة `TLS 1.3`). |
 | 11.4 | [داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](./04-advanced-linux-internals-io-uring-and-isolation.md) | يبدأ بنقل ملكية مخزن `io_uring` ← حلقات `SQ`/`CQ` و`tokio-uring` ومساحات الأسماء الثمانية و`pivot_root` و`Cgroups v2` ← ملحق التحصين (`Fixed Buffers`/`SQPOLL` و`unshare` وزائر `BoundedSyscallSet` و`deny_unknown_fields`). |
-| 11.5 | [أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](./05-supply-chain-sbom-slsa-and-observability.md) | يبدأ بقاعدة التحقق قبل التحليل (`Verify-Before-Parse`) ← `SBOM`/`cargo-auditable` و`SLSA v1.2`/`Sigstore` وبوابة `Typestate` و`OTLP`/`traceparent` ← ملحق التحصين (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent` و`cosign` و`Tail Sampling`). |
+| 11.5 | [أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](./05-supply-chain-sbom-slsa-and-observability.md) | يبدأ بقاعدة التحقق قبل التحليل (`Verify-Before-Parse`) ← `SBOM`/`cargo-auditable` و`SLSA v1.2`/`Sigstore` وبوابة `Typestate` بتحقق تشفيري و`OTLP`/`traceparent` ← ملحق التحصين (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent` و`cosign` و`Tail Sampling`). |
 
 ---
 
@@ -42,16 +42,16 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بحل مختبر البداية `ex-11-hardening` وتدريبات `drills/` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
 
-- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع سقف `MAX_PROVENANCE_PAYLOAD_BYTES` وتوقيع `Ed25519` عبر `SignedSlsaProvenance` و `compile_fail`، ومحلّل `W3C traceparent`؛ وتعتمد على [`secret-primitives`](../examples/secret-primitives/) و [`stack-buf-primitives`](../examples/stack-buf-primitives/) — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
+- حزمة التحصين الشاملة (`abi` مع مثالَي `fast_xor_demo` و`re_vault_target`، التحصين ضد `Spectre`، خزنة `HmacVault`/`RateLimitedVault` في `vault`، مُوقّع `rustls` الحقيقي `VaultEd25519Key` مع مصافحة `TLS 1.3` كاملة في `tls_signer`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` وتوقيع `Ed25519` عبر `SignedSlsaProvenance`، ومحلّل `W3C traceparent` — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-11-security
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 22 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (15 وحدة و7 تكامل) بصفر تبعيات خارجية من `crates.io` وقت التشغيل (تفوّض التصفير المتطاير إلى الحزمة المحلية `stack-buf-primitives`، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
-  - **11 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **23 اختبارًا فاشلًا عمدًا** (16 وحدة و7 تكامل) وتعتمد محليًا على `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing` (مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
+  - **12 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `recover_stripped_vault_key`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify` بالتحقق التشفيري بـ `HMAC-SHA256`، و `parse_traceparent`/`child_traceparent`).
   - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها اختبار التكامل `drills_compile_and_pass` في [`exercises/ex-11-hardening/tests/drills.rs`](../exercises/ex-11-hardening/tests/drills.rs) عبر `rustc --edition 2024 -D warnings`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
   - **6 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) (تُكمّلها `drills_compile_and_pass` بإجمالي 7 تكامل) تفرض الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` والتصفير أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
@@ -65,7 +65,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
 - **المخرج العملي (Standalone Milestone):** نفّذ بوابة النشر والعزل غير المحلولة في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate` بآلة حالة مختومة `Pending -> Attested -> Admitted` + `SLSA` + `VtableHeader` + `traceparent` + `IsolationPolicy` + `CgroupV2` + `spectre_safe_get` + `SecretBuf`).
-- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 12، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 22 (15 وحدة تشمل التمارين الـ 11 واختبارات `milestone.rs` الأربعة، بالإضافة إلى 7 اختبارات تكامل تشمل `drills_compile_and_pass` واختبارات `tests/hardening_structural.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
+- [ ] تجتاز جميع الاختبارات الـ 23 (16 وحدة تشمل التمارين الـ 12 واختبارات `milestone.rs` الأربعة، بالإضافة إلى 7 اختبارات تكامل تشمل `drills_compile_and_pass` واختبارات `tests/hardening_structural.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
 - [ ] تحلّل بصمات رموز Rust وتخطيط `vtable` وتفسّر أثر `CFI` و `PIE` على استغلال الثغرات.
 - [ ] تشرح كيف يمنع `array_index_mask_nospec` تسريب الذاكرة عبر التنفيذ التخميني (`Spectre v1`).

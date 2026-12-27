@@ -71,5 +71,7 @@ pub mod hardening;
 pub mod noise_transport;
 pub mod policy;
 pub mod telemetry;
+pub mod tls_signer;
+pub mod vault;
 
 pub use secret_primitives::SecretBuffer;

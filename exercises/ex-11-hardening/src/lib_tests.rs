@@ -264,3 +264,24 @@ fn secret_buf_redacts_debug_and_zeroizes_on_drop() {
         assert_eq!(format!("{secret:?}"), "SecretBuf([REDACTED])");
     }
 }
+
+#[test]
+fn stripped_vault_key_matches_target_digest() {
+    // التحقق يتم عبر بصمة HMAC-SHA256 فقط حتى لا يظهر المفتاح الخام كنص صريح داخل الاختبار.
+    const EXPECTED_KEY_MAC: [u8; 32] = [
+        0xB5, 0x1C, 0xB8, 0xE2, 0x6B, 0xF6, 0x40, 0x67, 0x84, 0x48, 0x69, 0x2F, 0xDF, 0x97, 0x0D,
+        0x94, 0xA1, 0x51, 0xBE, 0x4B, 0xE1, 0x2E, 0xC9, 0xC1, 0x78, 0x5A, 0x42, 0x32, 0x72, 0x6B,
+        0xDC, 0x12,
+    ];
+    let recovered = recover_stripped_vault_key();
+    let mac = secret_primitives::hmac_framing::compute_hs256_mac_framed(
+        b"ex-11-re-vault-verify",
+        b"v1",
+        &[&recovered],
+    );
+    assert_eq!(
+        mac.as_bytes(),
+        &EXPECTED_KEY_MAC,
+        "المفتاح المستخرج لا يطابق هدف الثنائي المجرَّد re_vault_target"
+    );
+}
