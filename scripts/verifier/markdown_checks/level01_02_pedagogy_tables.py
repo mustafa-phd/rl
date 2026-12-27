@@ -1,4 +1,4 @@
-"""Submodule `part_11` for `verifier.markdown_checks`."""
+"""Submodule `level01_02_pedagogy_tables` for `verifier.markdown_checks`."""
 
 from __future__ import annotations
 

@@ -177,8 +177,64 @@ class TestWave3BSeat2PedagogyAndHygieneHardening(unittest.TestCase):
             md.write_text(text, encoding="utf-8")
             errs: list[str] = []
             verify_course.verify_core_snippet_line_cap(md, text, root, errs)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("core-snippet-cap lint", errs[0])
+            # Both main-body block and <details> block are now enforced at <= 15 non-empty lines.
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(all("core-snippet-cap lint" in e for e in errs), errs)
+
+            # Appendix block is enforced by verify_appendix_snippet_guardrails at <= 15 non-empty lines.
+            app_errs: list[str] = []
+            verify_course.verify_appendix_snippet_guardrails(md, text, root, app_errs)
+            self.assertEqual(len(app_errs), 1, app_errs)
+            self.assertIn("appendix-snippet-cap lint", app_errs[0])
+            self.assertIn("<= 15", app_errs[0])
+
+            # Non-positive max_lines is rejected AND the 15-line cap still fires.
+            zero_errs: list[str] = []
+            verify_course.verify_appendix_snippet_guardrails(md, text, root, zero_errs, max_lines=0)
+            self.assertEqual(len(zero_errs), 2, zero_errs)
+            self.assertTrue(any("invalid max_lines=0" in e for e in zero_errs), zero_errs)
+            self.assertTrue(any("16 non-empty lines" in e for e in zero_errs), zero_errs)
+
+    def test_wave9j_paired_inline_match_arms_and_appendix_walkthroughs(self) -> None:
+        from verifier.markdown_checks.short_fn_main import _is_jammed_multi_statement_line
+
+        self.assertTrue(
+            _is_jammed_multi_statement_line("match res { Ok(x) => x, Err(_) => 0 }")
+        )
+        self.assertTrue(
+            _is_jammed_multi_statement_line("Ok(x) => println!(\"{x}\"), Err(e) => eprintln!(\"{e}\"),")
+        )
+        # Macro rules / invocations with `=>` inside parens, brackets, or `ident! { ... }` are allowed.
+        self.assertFalse(
+            _is_jammed_multi_statement_line('let m = str_map! { "a" => 1, "b" => 2 };')
+        )
+        self.assertFalse(
+            _is_jammed_multi_statement_line("let s = prop_oneof![1 => Just(1), 2 => Just(2)];")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-03-types-and-traits" / "02-demo.md"
+            md.parent.mkdir(parents=True)
+            bad_appendix = (
+                "# 3.2\n\n"
+                "## القسم الأول\n\n"
+                "شرح تمهيدي.\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "يوضّح هذا الكود المتغير `x`.\n\n"
+                "## ملحق: تفاصيل متقدمة\n\n"
+                "شرح قبل كود الملحق.\n\n"
+                "```rust\nlet a = 1;\n```\n\n"
+                "```rust\nlet b = 2;\n```\n\n"
+                "### عنوان تالٍ في الملحق\n"
+            )
+            md.write_text(bad_appendix, encoding="utf-8")
+            walk_errs: list[str] = []
+            verify_course.verify_post_code_walkthroughs(md, bad_appendix, root, walk_errs)
+            # Both appendix blocks lack an immediate walkthrough (first jumps to next code fence,
+            # second jumps to next heading).
+            self.assertEqual(len(walk_errs), 2, walk_errs)
+            self.assertTrue(all("post-code-walkthrough lint" in e for e in walk_errs), walk_errs)
 
     def test_bincode_ban_covers_repo_wide_readmes_sources_scripts_and_workflows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

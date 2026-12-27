@@ -6,11 +6,12 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE, _mask_rust_strings_and_comments,
-    classify_block, extract_block_expected_error_codes, is_miri_compile_only_tool_block,
-    should_skip_block,
+    CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE, classify_block,
+    extract_block_expected_error_codes, is_miri_compile_only_tool_block, should_skip_block,
 )
-from verifier.rust_audit import audit_ast_checks_via_audit, symbol_index_via_audit
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
+)
 
 from .lesson_readme_backlink import (
     _append_lesson_safety_finding, _has_lesson_uncoded_compile_fail_marker,
@@ -39,7 +40,7 @@ def verify_lesson_code_block_governance(
 
         expectation, _ = classify_block(block)
         if expectation != "compile_fail":
-            masked_body = _mask_rust_strings_and_comments(block.body)
+            masked_body = lex_rust2024_via_audit(block.body).masked_code
             for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(masked_body):
                 inner_line = masked_body.count("\n", 0, match.start()) + 1
                 macro_name = re.sub(r"\s+", "", match.group(0))
@@ -302,7 +303,7 @@ def verify_external_snippet_hygiene(
     if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
         return
 
-    masked_blocks = [_mask_rust_strings_and_comments(blk.body) for blk in rust_blocks]
+    masked_blocks = [lex_rust2024_via_audit(blk.body).masked_code for blk in rust_blocks]
     block_fn_defs_list = [
         _extract_block_fn_defs(blk.body, masked_blk)
         for blk, masked_blk in zip(rust_blocks, masked_blocks)

@@ -139,7 +139,7 @@ from .bincode_ban_markdown import (
     _PedagogyGatedRule, _PedagogySectionOrderRule, verify_bincode_ban_markdown,
     verify_clippy_lint_group_accuracy,
 )
-from .part_11 import (
+from .level01_02_pedagogy_tables import (
     DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES, LEVEL_01_PEDAGOGY_TABLE, LEVEL_02_PEDAGOGY_TABLE,
     PEDAGOGY_TABLES, _L2_01_REL, _L2_02_REL, _L2_03_REL, _L2_04_REL, _L2_05_REL, _L2_06B_REL,
     _L2_06_REL, _L2_07_REL, _L2_FORBID_DYN, _L2_FORBID_PHANTOM, _L2_FORBID_SMART_PTR,

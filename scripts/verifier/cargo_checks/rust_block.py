@@ -372,15 +372,6 @@ HOST_IMPOSSIBLE_EXTERNAL_CRATES: frozenset[str] = frozenset(
 _OPTIONAL_NON_WORKSPACE_CRATES: frozenset[str] = frozenset({"tokio_uring"})
 
 
-# Backward-compatible compiled pattern of host-impossible external crates (plus `tokio_uring`
-# which is handled dynamically when present in `available_externs`).
-NON_WORKSPACE_EXTERNAL_CRATE_RE = re.compile(
-    r"\b(?:"
-    + "|".join(sorted(HOST_IMPOSSIBLE_EXTERNAL_CRATES | {"tokio_uring"}))
-    + r")\b"
-)
-
-
 _RUST_NON_CRATE_ROOT_KEYWORDS: frozenset[str] = frozenset(
     {"self", "super", "crate", "std", "core", "alloc", "pub", "as", "in"}
 )

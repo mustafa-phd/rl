@@ -348,8 +348,8 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
             )
             errs: list[str] = []
             verify_core_snippet_line_cap(md, doc, root, errs)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("core-snippet-cap lint", errs[0])
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(all("core-snippet-cap lint" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

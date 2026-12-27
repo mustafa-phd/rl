@@ -61,7 +61,7 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 22 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) وتضم **22 اختبارًا فاشلًا عمدًا** (21 اختبارًا للمتعلّم + اختبار `drills_compile_and_pass`) في بناء `#![no_std]` نقي بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`):
+- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) وتضم **22 اختبارًا فاشلًا عمدًا** (**13 اختبار وحدة** و**9 اختبارات تكامل**: 6 في `tests/xdp_tests.rs` و2 في `tests/hal_tests.rs` و1 `drills_compile_and_pass`) في بناء `#![no_std]` نقي بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`):
   - **17 تمرينًا أساسيًا** عبر 5 وحدات: [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs)، [`mmio`](../exercises/ex-10-nostd-mmio/src/mmio.rs) (الوحدة الوحيدة المسموح لها بـ `unsafe`)، [`hal`](../exercises/ex-10-nostd-mmio/src/hal.rs)، [`sandbox`](../exercises/ex-10-nostd-mmio/src/sandbox.rs)، و [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate`).
   - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-10-nostd-mmio/drills/`](../exercises/ex-10-nostd-mmio/drills/) (يختبرها `drills_compile_and_pass`).

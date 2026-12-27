@@ -10,9 +10,9 @@ from verifier.core import (
     DEFAULT_MAX_RUST_LINE_CHARS, DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES, HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE, MARKDOWN_TABLE_SEP_RE, REBUILT_STRICT_RUST_LINE_LEVELS,
-    STRICT_MAX_RUST_LINE_CHARS, _is_fence_close, _mask_rust_strings_and_comments,
-    _parse_fence_open,
+    STRICT_MAX_RUST_LINE_CHARS, _is_fence_close, _parse_fence_open,
 )
+from verifier.rust_audit import lex_rust2024_via_audit
 
 
 def verify_rust_block_length(
@@ -22,14 +22,19 @@ def verify_rust_block_length(
     max_lines: int = DEFAULT_MAX_RUST_BLOCK_LINES,
 ) -> None:
     """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
-    if max_lines <= 0:
-        return
     rel = block.file_path.relative_to(repo_root)
-    line_count = len(block.body.splitlines())
-    if line_count > max_lines:
+    effective_max = max_lines
+    if max_lines <= 0:
+        errors.append(
+            f"{rel}:{block.line_no}: rust-block-length lint: invalid max_lines={max_lines} "
+            "(must be >= 1; disabling the cap is disallowed)"
+        )
+        effective_max = DEFAULT_MAX_RUST_BLOCK_LINES
+    line_count = sum(1 for ln in block.body.splitlines() if ln.strip())
+    if line_count > effective_max:
         errors.append(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
-            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
+            f"(exceeds len guardrail limit of {effective_max} lines); split into smaller "
             "progressive chunks interleaved with explanations"
         )
 
@@ -111,7 +116,7 @@ def verify_rust_block_line_length(
         else 0
     )
     raw_lines = block.body.splitlines()
-    masked_lines = _mask_rust_strings_and_comments(block.body).splitlines()
+    masked_lines = lex_rust2024_via_audit(block.body).masked_code.splitlines()
     for offset, raw_line in enumerate(raw_lines, start=1):
         code = _strip_trailing_rust_line_comment(raw_line)
         line_no = block.line_no + offset

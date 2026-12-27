@@ -6,15 +6,16 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import _is_fence_close, _mask_rust_strings_and_comments, _parse_fence_open
+from verifier.core import _is_fence_close, _parse_fence_open
 from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import lex_rust2024_via_audit
 
 from .rust_block_length import _HTML_COMMENT_INLINE_RE
 from .bincode_ban_markdown import (
     _PEDAGOGICAL_L1_1_PRINTLN_RE, _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE,
     _PEDAGOGICAL_SHORT_FN_MAIN_RE, _PREDICT_OUTPUT_HEADING_RE,
 )
-from .part_11 import PEDAGOGY_TABLES
+from .level01_02_pedagogy_tables import PEDAGOGY_TABLES
 
 
 def _scan_pedagogical_document(
@@ -90,7 +91,7 @@ def _check_pedagogical_rust_blocks(
 ) -> None:
     """Run per-block Rust pedagogical checks with comments and string literals masked."""
     for block_start, body, block_in_predict in rust_blocks:
-        masked_body = _mask_rust_strings_and_comments(body)
+        masked_body = lex_rust2024_via_audit(body).masked_code
         masked_lines = masked_body.splitlines()
         block_has_println = False
         is_error_block = "// ❌" in body
@@ -173,7 +174,7 @@ def verify_pedagogical_ordering(
         verify_cross_level_concepts(
             rel_posix,
             [(start, body) for start, body, _ in rust_blocks],
-            _mask_rust_strings_and_comments,
+            lambda code: lex_rust2024_via_audit(code).masked_code,
             errors,
         )
 
@@ -228,7 +229,7 @@ def verify_pedagogical_ordering(
                 f"has {len(non_empty)} non-empty lines (exceeds limit of {first_limit}); "
                 "keep the opening example tiny and focused"
             )
-        first_masked = _mask_rust_strings_and_comments(first_body)
+        first_masked = lex_rust2024_via_audit(first_body).masked_code
         for fb_rule in spec.first_block_forbidden:
             m = fb_rule.pattern.search(first_masked)
             if m:

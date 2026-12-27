@@ -121,13 +121,14 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertNotIn("_USED_ALIASED_RE", errors[0])
 
     def test_rejects_stale_frozen_mask_rust_caller_allowlist_entry(self) -> None:
+        from unittest import mock
+        from verifier import meta_lint
+
+        self.assertEqual(meta_lint._FROZEN_MASK_RUST_CALLERS, {})
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             vdir = root / "scripts" / "verifier"
             vdir.mkdir(parents=True)
-            # `verify_level10_prose_function_parity` is listed in `_FROZEN_MASK_RUST_CALLERS`
-            # for `scripts/verifier/markdown_checks/concept_first_opening.py`, so omitting
-            # any reference to `_mask_rust_strings_and_comments` must trigger a stale allowlist error.
             mc_dir = vdir / "markdown_checks"
             mc_dir.mkdir(parents=True)
             (mc_dir / "concept_first_opening.py").write_text(
@@ -136,7 +137,16 @@ class VerifierMetaLintTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errors: list[str] = []
-            verify_verifier_meta_lint(root, errors)
+            with mock.patch.dict(
+                meta_lint._FROZEN_MASK_RUST_CALLERS,
+                {
+                    "scripts/verifier/markdown_checks/concept_first_opening.py": frozenset(
+                        {"verify_level10_prose_function_parity"}
+                    )
+                },
+                clear=True,
+            ):
+                verify_verifier_meta_lint(root, errors)
             self.assertTrue(
                 any(
                     "stale `_FROZEN_MASK_RUST_CALLERS` entry" in e

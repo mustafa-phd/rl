@@ -161,7 +161,7 @@ class TestWave8CSeat3BMarkdownAndFfiGuards(unittest.TestCase):
             lvl.mkdir(parents=True)
             md = lvl / "01-demo.md"
 
-            good_lines = "\n".join(f"let x{i} = {i};" for i in range(20))
+            good_lines = "\n".join(f"let x{i} = {i};" for i in range(15))
             good_md = (
                 "## ملحق: التحصين الإنتاجي\n\n"
                 f"```rust\n{good_lines}\n```\n\n"
@@ -171,7 +171,7 @@ class TestWave8CSeat3BMarkdownAndFfiGuards(unittest.TestCase):
             verify_appendix_snippet_guardrails(md, good_md, root, ok_errs)
             self.assertEqual(ok_errs, [])
 
-            over_cap_lines = "\n".join(f"let x{i} = {i};" for i in range(47))
+            over_cap_lines = "\n".join(f"let x{i} = {i};" for i in range(16))
             bad_cap_md = f"## ملحق: التحصين الإنتاجي\n\n```rust\n{over_cap_lines}\n```\n"
             cap_errs: list[str] = []
             verify_appendix_snippet_guardrails(md, bad_cap_md, root, cap_errs)

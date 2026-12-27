@@ -7,11 +7,10 @@ import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS, _is_fence_close,
-    _mask_rust_strings_and_comments, _parse_fence_open, extract_fenced_blocks,
-    strip_fenced_blocks_for_links,
+    _parse_fence_open, extract_fenced_blocks, strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import get_rust_symbol_index
+from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
@@ -259,7 +258,7 @@ def verify_level10_prose_function_parity(
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        masked_body = _mask_rust_strings_and_comments(block.body)
+        masked_body = lex_rust2024_via_audit(block.body).masked_code
         code_idents.update(_L10_RUST_IDENT_RE.findall(masked_body))
 
     crate_fns = (

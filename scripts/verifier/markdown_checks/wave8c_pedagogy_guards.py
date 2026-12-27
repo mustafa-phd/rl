@@ -21,8 +21,6 @@ from verifier.snapshot import snapshot_read_text
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
 
-_SYNTHETIC_FIXTURE_NAMES: frozenset[str] = frozenset({"99-demo.md", "99-ext-typestate.md"})
-
 _ANALOGY_MARKER_RE = re.compile(
     r"\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
 )
@@ -158,7 +156,6 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
         len(rel.parts) != 2
         or rel.name == "README.md"
         or rel.suffix != ".md"
-        or rel.name in _SYNTHETIC_FIXTURE_NAMES
         or not rel.parts[0].startswith("level-")
     ):
         return
@@ -240,7 +237,6 @@ def verify_no_uncompiled_ignore_or_no_run_regressions(
         len(rel.parts) != 2
         or rel.name == "README.md"
         or rel.suffix != ".md"
-        or rel.name in _SYNTHETIC_FIXTURE_NAMES
         or not rel.parts[0].startswith("level-")
     ):
         return
@@ -350,11 +346,7 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
             continue
         chunks: List[str] = []
         for md_file in sorted(level_dir.glob("*.md")):
-            if (
-                not md_file.is_file()
-                or md_file.name == "README.md"
-                or md_file.name in _SYNTHETIC_FIXTURE_NAMES
-            ):
+            if not md_file.is_file() or md_file.name == "README.md":
                 continue
             raw_text = snapshot_read_text(md_file)
             chunks.append("\n".join(line for _, line in strip_fenced_blocks_for_links(raw_text)))
