@@ -5,10 +5,12 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import crate_package_name, parse_workspace_members
+from verifier.snapshot import snapshot_read_text
 
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _cargo_command_matches_helper_test,
-    _cargo_command_matches_miri_test, _crate_declares_features, discover_nostd_crates,
+    _cargo_command_matches_miri_test, _crate_declares_features,
+    _iter_step_cargo_commands_with_env, discover_nostd_crates,
 )
 
 
@@ -329,3 +331,102 @@ def _verify_ci_per_crate_matrix_parity(
                 f"`cargo check ... --manifest-path {ws_name}/Cargo.toml -p {pkg_name}{extra_flag}` "
                 f"for {rel_lib}"
             )
+
+
+def _cargo_command_matches_exercises_workspace_no_run(
+    cargo_args: List[str],
+    *,
+    all_features: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "test":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if "--no-run" not in sub_args or "--doc" in sub_args or "--workspace" not in sub_args:
+        return False
+    if not _cargo_args_has_option_value(sub_args, ("--manifest-path",), "exercises/Cargo.toml"):
+        return False
+    if all_features:
+        return "--all-features" in sub_args
+    return (
+        "--all-features" not in sub_args
+        and "--no-default-features" not in sub_args
+        and not any(a == "--features" or a.startswith("--features=") for a in sub_args)
+    )
+
+
+def _verify_workspace_feature_matrix_ci_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `.github/workflows/verify-lessons.yml` covers default-features + `--all-features` matrix."""
+    workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
+    if not workflow_path.is_file():
+        return
+    workflow_rel = ".github/workflows/verify-lessons.yml"
+    cargo_cmds: List[List[str]] = []
+    for raw_line in snapshot_read_text(workflow_path).splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "cargo" not in stripped:
+            continue
+        if stripped.startswith("- "):
+            stripped = stripped[2:].strip()
+        if stripped.startswith("run:"):
+            stripped = stripped[4:].strip()
+        for _env, args in _iter_step_cargo_commands_with_env({}, stripped):
+            cargo_cmds.append(args)
+
+    if (repo_root / "examples" / "Cargo.toml").is_file():
+        checks = [
+            (
+                _cargo_command_matches_examples_workspace_test,
+                False,
+                "default-features examples workspace test (`cargo test --locked --manifest-path examples/Cargo.toml --workspace`)",
+            ),
+            (
+                _cargo_command_matches_examples_workspace_test,
+                True,
+                "all-features examples workspace test (`cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features`)",
+            ),
+        ]
+        for matcher, all_feat, desc in checks:
+            if not any(matcher(args, all_features=all_feat) for args in cargo_cmds):
+                errors.append(f"{workflow_rel}: feature-matrix lint: missing {desc}")
+        for all_feat, label in ((False, "default-features"), (True, "all-features")):
+            if not any(
+                _cargo_command_matches_workspace_clippy(args, "examples", all_features=all_feat)
+                for args in cargo_cmds
+            ):
+                flag = " --all-features" if all_feat else ""
+                errors.append(
+                    f"{workflow_rel}: feature-matrix lint: missing {label} examples Clippy "
+                    f"(`cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets{flag} -- -D warnings`)"
+                )
+
+    if (repo_root / "exercises" / "Cargo.toml").is_file():
+        for all_feat, label in ((False, "default-features"), (True, "all-features")):
+            flag = " --all-features" if all_feat else ""
+            if not any(
+                _cargo_command_matches_exercises_workspace_no_run(args, all_features=all_feat)
+                for args in cargo_cmds
+            ):
+                errors.append(
+                    f"{workflow_rel}: feature-matrix lint: missing {label} exercises compile "
+                    f"(`cargo test --locked --manifest-path exercises/Cargo.toml --workspace{flag} --no-run`)"
+                )
+            if not any(
+                _cargo_command_matches_exercises_workspace_doc(args, all_features=all_feat)
+                for args in cargo_cmds
+            ):
+                errors.append(
+                    f"{workflow_rel}: feature-matrix lint: missing {label} exercises doctest "
+                    f"(`cargo test --locked --manifest-path exercises/Cargo.toml --workspace{flag} --doc`)"
+                )
+            if not any(
+                _cargo_command_matches_workspace_clippy(args, "exercises", all_features=all_feat)
+                for args in cargo_cmds
+            ):
+                errors.append(
+                    f"{workflow_rel}: feature-matrix lint: missing {label} exercises Clippy "
+                    f"(`cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets{flag} -- -D warnings`)"
+                )

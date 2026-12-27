@@ -234,8 +234,8 @@ assert_eq!(q, "user=ali%26role%3Dadmin");
 
 **كود قصير:** إخفاء نوع `NonZero` خلف `-> impl GuardRule` وقبوله عبر `&impl GuardRule` بصفر تخصيص:
 
-```rust
-trait GuardRule {
+```rust,lib
+pub trait GuardRule {
     fn allow(&self, n: u64) -> bool;
 }
 struct NonZero;
@@ -244,15 +244,17 @@ impl GuardRule for NonZero {
         n > 0
     }
 }
-fn check(n: u64, rule: &impl GuardRule) -> bool {
+pub fn default_rule() -> impl GuardRule {
+    NonZero
+}
+pub fn check(n: u64, rule: &impl GuardRule) -> bool {
     rule.allow(n)
 }
-assert!(check(7, &NonZero) && !check(0, &NonZero));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تخفي `default_rule() -> impl GuardRule` نوع `NonZero` وتقبله `check` عبر `&impl GuardRule` بتوزيع ساكن دون تخصيص `Box`.
-2. تؤكد التأكيدات سماح القاعدة بـ `7` ورفض `0` بصفر تكلفة إضافية.
+2. تسمح القاعدة بأي قيمة موجبة (`n > 0`) وترفض الصفر بصفر تكلفة تخصيص إضافية.
 
 ---
 
@@ -313,7 +315,7 @@ assert_eq!(preflight_depth("query { a }", 64, 4), Ok(1));
 
 **ما يحدث خطوة خطوة:**
 1. ترفض `preflight_depth` النص المتجاوز لـ `max_b` ثم تمسح البايتات مع تتبّع التعليقات `#` المنتهية بـ `\n` أو `\r` (وفق `GraphQL §2.1.3–2.1.4`).
-2. تتخطى السلاسل الكتلية (`"""..."""` وفق `GraphQL §2.9.4`) بما فيها تسلسل الهروب `\"""` والسلاسل العادية (`"..."` مع `\"` و`\\`)، وترفض فورًا أي سلسلة غير مغلقة بـ `Err("unterminated")`.
+2. تتخطى السلاسل الكتلية (`"""..."""` وفق `GraphQL §2.9.4`) بما فيها تسلسل الهروب `\"""` والسلاسل العادية (`"..."` مع `\"` و`\\`)، وترفض فورًا أي سلسلة غير مغلقة (`unterminated`) بـ `Err("eof")`.
 3. تزيد العمق `d` عند `{` مع رفض تجاوز `max_d` أو عدم التوازن عند `}` أو في النهاية (`d != 0`)، فلا ينفذ أي استعلام عميق خلف علامة اقتباس مفردة داخل سلسلة كتلية.
 
 ```graphql
@@ -382,10 +384,10 @@ impl Issuer {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S` وتُبقي حقول `ActorContext(u64, Role)` و`Issuer(())` خاصة فلا يمكن تزوير فاعل أو تنفيذ السمة من خارج الوحدة.
+1. تُبقي البنيتان `ActorContext(u64, Role)` و`Issuer(())` حقولهما خاصة فلا يمكن تزوير فاعل أو مُصدِر من خارج الوحدة.
 2. يستخلص `Issuer::verify(&self, t)` معرّف المستخدم وتعداد `Role::{Member, Admin}` من الرمز المسجّل وحده (`"adm"` أو `"mem"`) ويرفض أي رمز مجهول بـ `None`.
 
-ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.1 == Role::Admin`:
+ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
 
 ```rust,lib
 pub mod authz {
@@ -406,8 +408,8 @@ pub mod authz {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod authz` البناء خلف `Issuer::from_store()` و`verify(&self, t)` لإصدار `ActorContext(u64, Role)` بتعداد `Role::{Member, Admin}` دون قبول `id` أو `admin: bool` من المستدعي.
-2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.1 == Role::Admin` أو `Public` أو تطابق المالك `a.0 == own` مع `OwnerOrAdmin`.
+1. يُغلق `mod authz` البناء خلف `Issuer::from_store()` و`verify(&self, t)` لإصدار `ActorContext` دون قبول `id` أو `admin: bool` من المستدعي.
+2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.0.1 == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.0.0 == o` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 

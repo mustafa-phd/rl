@@ -433,3 +433,36 @@ fn fuzz_parse_elf64_program_headers_matches_into_on_valid_and_invalid_images() {
     });
     fuzz_parse_elf64_program_headers_parity(&rwx_stack_elf);
 }
+
+#[test]
+fn fuzz_slice_checked_region_covers_u128_overflow_oob_and_valid_boundaries() {
+    let build_seed = |offset: u64, count: u64, entry_size: u64, rest: &[u8]| {
+        let mut seed = Vec::with_capacity(24 + rest.len());
+        seed.extend_from_slice(&offset.to_le_bytes());
+        seed.extend_from_slice(&count.to_le_bytes());
+        seed.extend_from_slice(&entry_size.to_le_bytes());
+        seed.extend_from_slice(rest);
+        seed
+    };
+
+    // المدخلات القصيرة (< 24 بايت) لا تسبب panic
+    fuzz_slice_checked_region(&[]);
+    fuzz_slice_checked_region(&[0u8; 23]);
+
+    // 1) فيضان ضرب count * entry_size > u64::MAX
+    fuzz_slice_checked_region(&build_seed(0, u64::MAX, 2, b"abcd"));
+    fuzz_slice_checked_region(&build_seed(0, 1u64 << 33, 1u64 << 32, b"abcd"));
+
+    // 2) فيضان جمع offset + byte_len > usize::MAX
+    fuzz_slice_checked_region(&build_seed(u64::MAX, 1, 1, b"abcd"));
+    fuzz_slice_checked_region(&build_seed(u64::MAX - 3, 2, 2, b"abcd"));
+
+    // 3) OutOfBounds عند تجاوز نهاية الشريحة ببايت واحد
+    fuzz_slice_checked_region(&build_seed(2, 1, 3, b"abcd"));
+    fuzz_slice_checked_region(&build_seed(5, 0, 10, b"abcd"));
+
+    // 4) شرائح صالحة عند الحواف (كاملة، جزئية، صفرية الطول عند النهاية)
+    fuzz_slice_checked_region(&build_seed(0, 2, 2, b"abcd"));
+    fuzz_slice_checked_region(&build_seed(1, 1, 2, b"abcd"));
+    fuzz_slice_checked_region(&build_seed(4, 0, 8, b"abcd"));
+}

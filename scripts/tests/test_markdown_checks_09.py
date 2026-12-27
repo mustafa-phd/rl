@@ -511,22 +511,33 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             self.assertIn("single-line `if ... { return ... }`", l5_errors[0])
 
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
+        from verifier import rust_audit
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
         self.assertFalse(
             hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),
             "JAMMED_RUST_LINE_RATCHET must be deleted once all 77 lessons have zero jammed lines",
         )
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         errors: list[str] = []
-        for md in sorted(repo_root.glob("level-*/*.md")):
-            if md.name == "README.md":
-                continue
-            text = md.read_text(encoding="utf-8")
-            rust_blocks = [
-                b
-                for b in verify_course.extract_fenced_blocks(md, text)
-                if b.info_tokens and b.info_tokens[0] == "rust"
-            ]
-            verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, repo_root, errors)
+        snap = RepoSnapshot.build(repo_root)
+        with use_snapshot(snap):
+            lesson_blocks: list[tuple[pathlib.Path, list[verify_course.CodeBlock]]] = []
+            all_bodies: list[str] = []
+            for md in sorted(repo_root.glob("level-*/*.md")):
+                if md.name == "README.md":
+                    continue
+                text = snap.read_text(md)
+                rust_blocks = [
+                    b
+                    for b in verify_course.extract_fenced_blocks(md, text)
+                    if b.info_tokens and b.info_tokens[0] == "rust"
+                ]
+                lesson_blocks.append((md, rust_blocks))
+                all_bodies.extend(b.body for b in rust_blocks)
+            rust_audit.prewarm_snapshot_snippets(snap, all_bodies, include_security_checks=False)
+            for md, rust_blocks in lesson_blocks:
+                verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, repo_root, errors)
         self.assertEqual(errors, [])
 
     def test_prewarm_snapshot_snippets_normalizes_trailing_newlines_and_preserves_lex_len(

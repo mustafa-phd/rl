@@ -28,43 +28,44 @@
 - **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `NotFound` أو `Unavailable`.
 
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
-use tonic::{Request, Response, Status};
-#[derive(Clone, prost::Message)] struct HelloRequest { #[prost(string, tag = "1")] name: String }
-#[derive(Clone, prost::Message)] struct HelloReply { #[prost(string, tag = "1")] message: String }
-async fn say_hello(r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
-    Ok(Response::new(HelloReply { message: format!("Hello, {}!", r.into_inner().name) }))
+// [خارجي: يتطلب tonic = "0.12" و prost = "0.13"]
+use tonic::{Request, Response};
+#[derive(Clone, prost::Message)]
+struct HelloRequest {
+    #[prost(string, tag = "1")] name: String,
 }
-#[tokio::main]
-async fn main() -> Result<(), Status> {
+#[derive(Clone, prost::Message)]
+struct HelloReply {
+    #[prost(string, tag = "1")] message: String,
+}
+fn main() {
     let req = Request::new(HelloRequest { name: "Nadia".into() });
-    let reply = say_hello(req).await?.into_inner();
-    println!("reply={}", reply.message);
-    // reply=Hello, Nadia!
-    Ok(())
+    let out = Response::new(HelloReply { message: format!("Hello, {}!", req.into_inner().name) });
+    println!("reply={}", out.into_inner().message); // reply=Hello, Nadia!
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تعرّف `#[derive(Clone, prost::Message)]` رسالتَي `HelloRequest` و`HelloReply` بوسم الحقل `tag = "1"` للترميز الثنائي.
-2. تستقبل دالة `say_hello` الطلب المغلّف `Request<HelloRequest>`، فتستخرج `name` عبر `r.into_inner().name` وتعيد `HelloReply` داخل `Response::new`.
-3. تنشئ `main` طلبًا حقيقيًا وتستدعي `say_hello(req).await?` ثم تطبع `reply=Hello, Nadia!`.
+2. تغلّف `Request::new` الطلب، ثم تستخرج `req.into_inner().name` وتبني الرد داخل `Response::new`.
+3. يفكّ `out.into_inner().message` تغليف الاستجابة ويطبع `reply=Hello, Nadia!`.
 
 وفي جهة العميل عبر الشبكة، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` داخليًا):
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
 use tonic::{client::Grpc, codec::ProstCodec, transport::Endpoint, Request};
-#[derive(Clone, prost::Message)] struct HelloRequest { #[prost(string, tag = "1")] name: String }
-#[derive(Clone, prost::Message)] struct HelloReply { #[prost(string, tag = "1")] message: String }
-
-async fn call_greeter(name: &str) -> Result<HelloReply, Box<dyn std::error::Error>> {
-    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
-    let mut grpc = Grpc::new(channel);
+#[derive(Clone, prost::Message)]
+struct HelloMsg {
+    #[prost(string, tag = "1")] text: String,
+}
+async fn call_greeter(name: &str) -> Result<HelloMsg, Box<dyn std::error::Error>> {
+    let ch = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let mut grpc = Grpc::new(ch);
     grpc.ready().await?;
     let path = tonic::codegen::http::uri::PathAndQuery::from_static("/greeter.Greeter/SayHello");
-    let req = Request::new(HelloRequest { name: name.into() });
-    let resp = grpc.unary(req, path, ProstCodec::<HelloRequest, HelloReply>::default()).await?;
+    let req = Request::new(HelloMsg { text: name.into() });
+    let resp = grpc.unary(req, path, ProstCodec::<HelloMsg, HelloMsg>::default()).await?;
     Ok(resp.into_inner())
 }
 ```
@@ -241,25 +242,25 @@ println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 
 ```rust
 #[derive(Debug, PartialEq, Eq)] enum PrefixError { ParentDirSegment }
-#[derive(Debug, PartialEq, Eq)] struct PrefixLayer { prefix: String }
+struct PrefixLayer {
+    prefix: String,
+}
 impl PrefixLayer {
     fn try_new(raw: &str) -> Result<Self, PrefixError> {
         (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError::ParentDirSegment)?;
-        let trimmed = raw.trim_end_matches('/');
-        let prefix = if trimmed.is_empty() { String::new() }
-            else if trimmed.starts_with('/') { trimmed.into() }
-            else { format!("/{trimmed}") };
+        let t = raw.trim_end_matches('/');
+        let prefix = if t.is_empty() { String::new() }
+            else if t.starts_with('/') { t.into() }
+            else { format!("/{t}") };
         Ok(Self { prefix })
     }
 }
-println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix));
-// ok=Ok("/api/v1")
+println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix)); // ok=Ok("/api/v1")
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `validate_raw_prefix` كل بايت عبر `is_ascii_control()` و`matches!` لرفض محارف التحكم و`?` و`#` و`\` بخطأ `PrefixError::InvalidByte`.
-2. تقطّع `raw.split('/')` المسار للتحقق من غياب مقطع `..` وإلا تُعيد `PrefixError::ParentDirSegment` قبل إقلاع الخادم أصلًا.
-3. تُزيل `PrefixLayer::try_new` الشرطات الطرفية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` بلا تكرار `//`.
+1. تقطّع `raw.split('/')` المسار للتحقق من غياب مقطع `..` وإلا تُعيد `Err(PrefixError::ParentDirSegment)` قبل إقلاع الخادم أصلًا.
+2. تُزيل `PrefixLayer::try_new` الشرطات الطرفية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` بلا تكرار `//`.
 
 ### 4.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
 
@@ -307,9 +308,8 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.1);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `rewrite_path` أي مسار لا يبدأ بـ `/` عبر `starts_with('/')` فتعيد `None` فورًا لطلب مثل `"example.com:443"`.
-2. للمسار الصالح، تحجز `String::with_capacity(prefix.len() + uri.len())` سعة واحدة وتدمج البادئة مع إبقاء الاستعلام `?lang=rust`.
-3. في `PrefixService::handle`، يُرفَض الطلب غير الصالح بـ `Err(400)` قبل زيادة العدّاد `self.1`، فيبقى `calls=1` ولا تُستدعى الخدمة الداخلية للطلب الفاسد.
+1. تفحص `PrefixService::handle` بداية `uri` عبر `starts_with('/')` وترفض أي مسار غير صالح مثل `"example.com:443"` فورًا بـ `Err(400)`.
+2. عند نجاح الفحص فقط يرتفع العدّاد `self.1` ويُدمَج المسار مع البادئة `self.0`، فيبقى `calls=1` ولا تُستدعى الخدمة الداخلية للطلب الفاسد.
 
 ### 4.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
 
@@ -417,7 +417,7 @@ println!("per_route={per_route} | server_wide={server_wide}"); // per_route=2 | 
 **ما يحدث خطوة خطوة:**
 1. يحتفظ الهيكل `Gate` بعدّاد الطلبات النشطة والسقف الأقصى (`max=1`)، وترفض `Gate::enter` الدخول (`0`) عند بلوغ الحد وإلا ترفع العدّاد وتُعيد `1`.
 2. في محاكاة `Gate::enter`، تنجح البوابتان المنفصلتان `ga` و`gb` معًا فيسجّل `per_route=2` رغم أن السقف `1`.
-3. أما البوابة المشتركة `srv` فتسمح بدخول الطلب الأول وترفض الثاني فورًا (`server_wide=1`)، تمامًا كما تلفّ `build_server_wide_app` كامل `router` ببوابة `ConcurrencyLimitLayer::new(1)` واحدة.
+3. أما البوابة المشتركة `srv` فتسمح بدخول الطلب الأول وترفض الثاني فورًا (`server_wide=1`)، مما يثبت ضرورة وضع بوابة التزامن على مستوى الخادم كله لا على كل مسار منفرد.
 
 ## مثال عملي: طبقة وسيط تجمع تحديد المعدّل والتتبّع وإعادة المحاولة
 
@@ -444,6 +444,10 @@ let mut tokens = 2;
 assert_eq!(admit_rpc(&mut tokens, "/pay", 80), GrpcStatus::Ok("/pay"));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تفحص `admit_rpc` رصيد `tokens` أولًا فتعيد `GrpcStatus::ResourceExhausted` عند النفاد، وإلا تخصم رصيدًا واحدًا.
+2. تتحقق بعد ذلك أن `budget_ms >= 50` وإلا تعيد `GrpcStatus::DeadlineExceeded`، وإلا تسمح بالنداء عبر `GrpcStatus::Ok(method)`.
+
 ثانيًا، **إعادة المحاولة للأخطاء المؤقتة (`Unavailable`) فقط** مع تسجيل أثر كل محاولة في `traces`:
 
 ```rust
@@ -465,9 +469,8 @@ assert_eq!(call_with_retry(&mut true, 2), (CallRes::Ok, 2));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `admit_rpc` رصيد `tokens` أولًا فتعيد `GrpcStatus::ResourceExhausted` عند النفاد، وإلا تخصم رصيدًا واحدًا وتتحقق أن `budget_ms >= 50` وإلا تعيد `GrpcStatus::DeadlineExceeded`.
-2. في الشريحة الثانية، تكرّر `call_with_retry` المحاولة حتى `max_retries` وتزيد عدّاد التتبّع `traces` في كل مرة.
-3. تفشل المحاولة الأولى لأن `*fail_once` صائبة فتقلبها إلى `false`، ثم تنجح المحاولة الثانية وتُعيد `(CallRes::Ok, 2)`.
+1. تكرّر `call_with_retry` المحاولة حتى `max_retries + 1` وتزيد عدّاد التتبّع `traces` في كل دورة.
+2. تفشل المحاولة الأولى لأن `*fail_once` صائبة فتقلبها إلى `false`، ثم تنجح المحاولة الثانية وتُعيد `(CallRes::Ok, 2)`.
 
 > **حزمة عملية:** راجع التنفيذ الإنتاجي الكامل لـ `tonic` و `tower` و `gRPC-Web` في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) و[`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs).
 
@@ -583,9 +586,9 @@ assert!(grpc_limits::new(0, 4096).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تخفي وحدة `mod grpc_limits` الحقلين (`max_frame` و `max_total`) خلف خصوصية الوحدة فلا يستطيع المستدعي بناء حدود مزوّرة بقالب هيكل مباشر (`E0451`).
-2. يرفض الباني `GrpcWebDecodeLimits::new` القيم الصفرية وأي سقف يتجاوز الحدود العليا مثل `usize::MAX` بخطأ مهيكل دون أي `panic!`.
-3. تُقرأ القيم المحقَّقة عبر دالة الوصول `limits()` (`const fn`)؛ وراجع التنفيذ المرجعي الكامل مع `GrpcWebError` في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db`.
+1. تخفي وحدة `mod grpc_limits` الحقلين (`max_frame` و `max_total`) خلف خصوصية الوحدة فلا يستطيع المستدعي بناء `GrpcWebDecodeLimits` بقالب هيكل مباشر (`E0451`).
+2. يرفض الباني `grpc_limits::new` القيم الصفرية وأي سقف يتجاوز الحدود العليا (`64 << 20` و `256 << 20`) بخطأ واضح دون أي `panic!`.
+3. تُقرأ القيم المحقَّقة عبر دالة الوصول `grpc_limits::limits` (`const fn`)؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db`.
 
 ### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`
 

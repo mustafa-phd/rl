@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (13 مستوى — 84 درسًا) + مسار الحكم الهندسي ومشروع mini-cms
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (13 مستوى — 90 درسًا) + مسار الحكم الهندسي ومشروع mini-cms
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -357,6 +357,20 @@
 - RFC 4033 (DNS Security Introduction and Requirements — DNSSEC) — https://datatracker.ietf.org/doc/html/rfc4033
 - RFC 9111 (HTTP Caching) — https://datatracker.ietf.org/doc/html/rfc9111
 - RFC 5861 (HTTP Cache-Control Extensions for Stale Content) — https://datatracker.ietf.org/doc/html/rfc5861
+- RFC 9293 (Transmission Control Protocol — TCP) — https://datatracker.ietf.org/doc/html/rfc9293
+- RFC 768 (User Datagram Protocol — UDP) — https://datatracker.ietf.org/doc/html/rfc768
+- RFC 8470 (Using Early Data in HTTP — 0-RTT) — https://datatracker.ietf.org/doc/html/rfc8470
+- RFC 7239 (Forwarded HTTP Extension) — https://datatracker.ietf.org/doc/html/rfc7239
+- RFC 4303 (IP Encapsulating Security Payload — IPsec ESP) — https://datatracker.ietf.org/doc/html/rfc4303
+- RFC 7296 (Internet Key Exchange Protocol Version 2 — IKEv2) — https://datatracker.ietf.org/doc/html/rfc7296
+- RFC 9298 (Proxying UDP in HTTP — MASQUE) — https://datatracker.ietf.org/doc/html/rfc9298
+- NIST SP 800-207 (Zero Trust Architecture) — https://csrc.nist.gov/pubs/sp/800/207/final
+- OWASP Top Ten Web Application Security Risks — https://owasp.org/www-project-top-ten/
+- gRPC Core Concepts — https://grpc.io/docs/what-is-grpc/core-concepts/
+- MQTT Version 5.0 OASIS Standard — https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html
+- AWS Signature Version 4 (SigV4) Signing Process — https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv4.html
+- Amazon S3 Objects and Keys — https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingObjects.html
+- Amazon S3 Block Public Access — https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html
 
 ## مسار تصميم الأنظمة والحكم الهندسي (`principal-judgment/`)
 - Google SRE Book (Site Reliability Engineering) — https://sre.google/sre-book/table-of-contents/

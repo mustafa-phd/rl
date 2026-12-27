@@ -16,26 +16,26 @@
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-fn filter_log<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize> {
-    let mut count = 0;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains(needle) { continue; }
-        writeln!(writer, "{line}")?;
-        count += 1;
+fn filter_log<R: BufRead, W: Write>(r: R, mut w: W, pat: &str) -> io::Result<usize> {
+    let mut n = 0;
+    for line in r.lines() {
+        let line = line?;
+        if !line.contains(pat) { continue; }
+        writeln!(w, "{line}")?;
+        n += 1;
     }
-    writer.flush()?; // مهم مع BufWriter لالتقاط أخطاء الكتابة المتبقية
-    Ok(count)
+    w.flush().map(|()| n)
 }
 fn main() {
-    let (inp, mut out) = (b"INFO ok\nERR disk\nERR net\n", Vec::new());
-    assert_eq!(filter_log(BufReader::new(&inp[..]), BufWriter::new(&mut out), "ERR").unwrap(), 2);
+    let r = BufReader::new(&b"INFO ok\nERR disk\nERR net\n"[..]);
+    println!("n={}", filter_log(r, BufWriter::new(Vec::new()), "ERR").unwrap()); // n=2
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. **`io::Result<usize>`** هو اسم بديل لـ `Result<usize, io::Error>` يسمح بنشر أخطاء القراءة والكتابة عبر `?`.
-2. **`&input[..]`** يحوّل مرجع المصفوفة `&[u8; N]` إلى شريحة `&[u8]` تطبّق `Read`، فيغلّفها `BufReader::new`.
-3. **`writer.flush()?`** يفرّغ مخزن `BufWriter` قبل الخروج ويلتقط أي خطأ كتابة بدل تجاهله الصامت في `Drop`.
+1. **`io::Result<usize>`** هو اسم بديل لـ `Result<usize, io::Error>` يسمح بنشر أخطاء القراءة عبر `let line = line?;` وأخطاء الكتابة عبر `writeln!` دون إسقاط أي خطأ بصمت.
+2. **`&b"..."[..]`** يحوّل مرجع المصفوفة `&[u8; N]` إلى شريحة `&[u8]` تطبّق `Read`، فيغلّفها `BufReader::new`.
+3. **`w.flush().map(|()| n)`** يفرّغ مخزن `BufWriter` قبل الخروج ويلتقط أي خطأ كتابة بدل تجاهله الصامت في `Drop`.
 
 ### خطأ قريب: تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
 
@@ -81,9 +81,10 @@ assert_eq!(filter_zero_alloc(&b"ERROR ok\r\n"[..], Vec::new(), "ERROR").unwrap()
 ```
 
 **ما يحدث خطوة خطوة:**
-1. **`strip_suffix('\n')` ثم `strip_suffix('\r')`** يجرّد نهاية سطر واحدة بدقة (سواء كانت فاصل السطر `\n` المعروف بـ `LF` في Unix أو `\r\n` المعروف بـ `CRLF` في Windows) بدل `trim_end_matches` التي تبتلع `\r\r\n` بصمت وتفتح باب `Log Injection`.
+1. **`strip_suffix('\n')` ثم `strip_suffix('\r')`** يجرّد نهاية سطر واحدة بدقة (سواء كانت `\n` في Unix أو `\r\n` في Windows) دون ابتلاع فواصل إضافية تفتح باب `Log Injection`.
 2. **`buf.clear()`** يصفّر الطول مع إبقاء السعة محجوزة، فتتوقف التخصيصات تمامًا بعد أطول سطر.
-3. للسجلات الخام غير الموثوقة (لمنع هجمات حجب الخدمة باستنزاف الذاكرة `OOM DoS`)، قيّد القراءة بـ `(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf)` (الزيادة `+ 2` تسمح بـ `\r\n` في سطر بطول `max` بالضبط):
+
+وللسجلات الخام غير الموثوقة (لمنع هجمات حجب الخدمة باستنزاف الذاكرة `OOM DoS`)، قيّد القراءة بـ `(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf)` (الزيادة `+ 2` تسمح بـ `\r\n` في سطر بطول `max` بالضبط):
 
 ```rust
 use std::io::{BufRead, BufReader, Read};

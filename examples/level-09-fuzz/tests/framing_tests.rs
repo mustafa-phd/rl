@@ -138,3 +138,18 @@ fn fuzz_frame_decoder_covers_capacity_limit_exceeded_and_buffer_overflow() {
         Err(framing::DecodeError::BufferOverflow)
     );
 }
+
+#[test]
+fn fuzz_frame_decoder_covers_all_capacity_buckets_and_continues_after_over_limit() {
+    let valid_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x05, b"bucket-ok").unwrap();
+    for bucket in 0u8..4u8 {
+        // 1-byte non-empty input still enters the structured loop for every bucket
+        fuzz_frame_decoder(&[bucket]);
+
+        // Full structured seed: bucket + delta(u16) + empty_limit(u8) + chunk_len + valid frame
+        let mut seed = vec![bucket, 0x10, 0x00, 0x03];
+        seed.push(valid_frame.len() as u8);
+        seed.extend_from_slice(&valid_frame);
+        fuzz_frame_decoder(&seed);
+    }
+}

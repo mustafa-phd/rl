@@ -180,12 +180,25 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
 }
 
 /// يجرّد مقاطع البيانات الوصفية (`Exif`/`XMP` في `APP1`، `IPTC` في `APP13`، وتعليقات `COM`)
-/// من صورة JPEG دون أي `panic!` مع دعم بايتات الحشو `0xFF` والعلامات المستقلة.
+/// من صورة JPEG عبر تمريرتين: تمريرة أولى للتحقق الصارم وحساب الطول النهائي دون أي حجز ذاكرة،
+/// وتمريرة ثانية تحجز السعة الدقيقة مرة واحدة فقط للمدخلات الصالحة.
 pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return Err(InjectionError::MalformedJpeg);
-    }
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out_len = 2usize;
+    scan_jpeg_markers(bytes, MAX_IMAGE_PIXELS, |part| match part {
+        JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
+            out_len += raw.len();
+        }
+        JpegPart::Segment {
+            marker,
+            raw,
+            payload,
+        } if !is_jpeg_metadata_segment(marker, payload) => {
+            out_len += raw.len();
+        }
+        JpegPart::Segment { .. } => {}
+    })?;
+
+    let mut out = Vec::with_capacity(out_len);
     out.extend_from_slice(&bytes[..2]);
     scan_jpeg_markers(bytes, MAX_IMAGE_PIXELS, |part| match part {
         JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
@@ -195,11 +208,10 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
             marker,
             raw,
             payload,
-        } => {
-            if !is_jpeg_metadata_segment(marker, payload) {
-                out.extend_from_slice(raw);
-            }
+        } if !is_jpeg_metadata_segment(marker, payload) => {
+            out.extend_from_slice(raw);
         }
+        JpegPart::Segment { .. } => {}
     })?;
     Ok(out)
 }

@@ -11,6 +11,7 @@ pub mod ast;
 pub mod lifetime_audit;
 #[cfg(feature = "safety")]
 pub mod safety;
+pub mod secret_taxonomy;
 pub mod shared;
 #[cfg(feature = "verifier-audit")]
 pub mod verifier_audit;

@@ -77,6 +77,48 @@ class GuardDedupAndAllocGatesTest(unittest.TestCase):
             self.assertTrue(any("rl-alloc-counter" in e and "ex-missing" in e for e in errors))
             self.assertTrue(any("CountingAllocator" in e and "ex-missing" in e for e in errors))
 
+    def test_workspace_feature_matrix_ci_parity_requires_default_and_all_features(self) -> None:
+        from verifier.cargo_checks.discover_featured_std import (
+            _verify_workspace_feature_matrix_ci_parity,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir()
+            (root / "exercises").mkdir()
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+            (root / "exercises" / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True)
+            # Only --all-features steps -> missing default-features matrix entries
+            wf.write_text(
+                "jobs:\n  verify:\n    steps:\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features\n"
+                "      - run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings\n"
+                "      - run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run\n"
+                "      - run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --doc\n"
+                "      - run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            _verify_workspace_feature_matrix_ci_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 5, bad_errors)
+            self.assertTrue(all("default-features" in e for e in bad_errors), bad_errors)
+
+            # Adding default-features steps -> 0 errors
+            wf.write_text(
+                wf.read_text(encoding="utf-8")
+                + "      - run: cargo test --locked --manifest-path examples/Cargo.toml --workspace\n"
+                + "      - run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets -- -D warnings\n"
+                + "      - run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run\n"
+                + "      - run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --doc\n"
+                + "      - run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets -- -D warnings\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            _verify_workspace_feature_matrix_ci_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

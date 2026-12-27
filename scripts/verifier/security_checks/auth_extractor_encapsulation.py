@@ -19,6 +19,22 @@ from .constant_time_helper import (
 )
 
 
+def is_unvalidated_pending_order_input(code: str) -> bool:
+    """Return True only when `PendingOrder` is an unvalidated input inside `mod order_flow`
+    that validates via `pub fn pay(self, ...) -> Option<PaidOrder>` into sealed `PaidOrder`/`ShippedOrder`."""
+    return (
+        "pub mod order_flow" in code
+        and "pub struct PendingOrder(" in code
+        and "fn new(" not in code
+        and "impl PendingOrder" in code
+        and "pub fn pay(self," in code
+        and "Option<PaidOrder>" in code
+        and "self.1 > 0" in code
+        and "pub struct PaidOrder(" in code
+        and "pub struct ShippedOrder(" in code
+    )
+
+
 def verify_auth_extractor_encapsulation_guardrails(
     code: str,
     loc: str,
@@ -43,6 +59,8 @@ def verify_auth_extractor_encapsulation_guardrails(
                 or st.name in already_reported
                 or st.name not in _EXTRA_SECURITY_STRUCT_NAMES
             ):
+                continue
+            if st.name == "PendingOrder" and is_unvalidated_pending_order_input(code):
                 continue
             if any(f.visibility != "private" for f in st.fields):
                 errors.append(

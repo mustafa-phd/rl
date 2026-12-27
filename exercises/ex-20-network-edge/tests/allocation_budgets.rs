@@ -44,4 +44,49 @@ fn ex_20_network_edge_allocation_budgets() {
         evaluate_cdn_cache_action(30, 60, 120, false)
     });
     assert_eq!(action, CacheAction::ServeFresh);
+
+    let varint = ALLOC.assert_zero_allocs("parse_quic_varint", || {
+        ex_20_network_edge::transport::parse_quic_varint(&[0x7B, 0xBD])
+    });
+    assert_eq!(varint, Ok((15_293, 2)));
+
+    let framing = ALLOC.assert_zero_allocs("validate_http1_framing", || {
+        ex_20_network_edge::http_edge::validate_http1_framing(&[("Content-Length", "64")])
+    });
+    assert_eq!(
+        framing,
+        Ok(ex_20_network_edge::http_edge::Http1Framing::ContentLength(
+            64
+        ))
+    );
+
+    let inner_mtu = ALLOC.assert_zero_allocs("compute_tunnel_inner_mtu", || {
+        ex_20_network_edge::tls_pqc_tunnels::compute_tunnel_inner_mtu(
+            1500,
+            ex_20_network_edge::tls_pqc_tunnels::TunnelKind::WireGuard,
+        )
+    });
+    assert_eq!(inner_mtu, Ok(1440));
+
+    let gw_ok = ALLOC.assert_zero_allocs("allow_gateway_egress", || {
+        ex_20_network_edge::zero_trust_security::allow_gateway_egress(
+            "api.corp.example",
+            443,
+            &["evil.example"],
+        )
+    });
+    assert!(gw_ok);
+
+    let pb_varint = ALLOC.assert_zero_allocs("decode_proto_varint", || {
+        ex_20_network_edge::rpc_mqtt::decode_proto_varint(&[0xAC, 0x02])
+    });
+    assert_eq!(pb_varint, Ok((300, 2)));
+
+    let disp = ALLOC.assert_zero_allocs("decide_queue_disposition", || {
+        ex_20_network_edge::cloud_primitives::decide_queue_disposition(1, 3, 50, 50)
+    });
+    assert_eq!(
+        disp,
+        ex_20_network_edge::cloud_primitives::QueueDisposition::LeaseNow
+    );
 }

@@ -14,8 +14,38 @@ use super::shadow::{
 };
 use crate::ParsedSource;
 use ex_ast_core::ast::{
-    ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in, ident_name,
+    ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in, ident_eq,
+    ident_name,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IterExitKind {
+    None,
+    Bool(bool),
+    TryBreak,
+}
+
+fn path_is_try_break_none(ep: &syn::ExprPath) -> bool {
+    ep.qself.is_none()
+        && ep
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| ident_eq(&s.ident, "None"))
+}
+
+fn call_is_try_break_exit(ec: &syn::ExprCall) -> bool {
+    matches!(
+        unwrap_transparent(&ec.func),
+        Expr::Path(ep)
+            if ep.qself.is_none()
+                && ep
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| ident_eq(&s.ident, "Break") || ident_eq(&s.ident, "Err"))
+    )
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct SpinOutcome {
@@ -158,7 +188,7 @@ impl SpinOutcome {
 pub(super) fn analyze_spin_expr(
     expr: &Expr,
     exit_flags: &[(String, bool)],
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
 ) -> SpinOutcome {
@@ -167,7 +197,7 @@ pub(super) fn analyze_spin_expr(
         expr,
         exit_flags,
         0,
-        bool_exit_val,
+        exit_kind,
         parsed,
         const_bools,
         &mut block_labels,
@@ -178,7 +208,7 @@ fn analyze_spin_expr_ctx(
     expr: &Expr,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
@@ -191,7 +221,7 @@ fn analyze_spin_expr_ctx(
                     e,
                     exit_flags,
                     shadowed_exit_mask,
-                    None,
+                    IterExitKind::None,
                     parsed,
                     const_bools,
                     block_labels,
@@ -211,7 +241,7 @@ fn analyze_spin_expr_ctx(
         Expr::Macro(em) if macro_is_diverging(&em.mac) => SpinOutcome::exits(),
         Expr::Macro(_) => SpinOutcome::no_spin().union(SpinOutcome::continues_no_spin()),
         Expr::Lit(el) => {
-            if let Some(exit_b) = bool_exit_val
+            if let IterExitKind::Bool(exit_b) = exit_kind
                 && matches!(&el.lit, Lit::Bool(lb) if lb.value == exit_b)
             {
                 SpinOutcome::exits()
@@ -219,12 +249,29 @@ fn analyze_spin_expr_ctx(
                 SpinOutcome::no_spin()
             }
         }
+        Expr::Path(ep) if exit_kind == IterExitKind::TryBreak && path_is_try_break_none(ep) => {
+            SpinOutcome::exits()
+        }
+        Expr::Call(ec) if exit_kind == IterExitKind::TryBreak && call_is_try_break_exit(ec) => {
+            let args_out = ec.args.iter().fold(SpinOutcome::no_spin(), |a, arg| {
+                a.seq(analyze_spin_expr_ctx(
+                    arg,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    IterExitKind::None,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                ))
+            });
+            args_out.seq(SpinOutcome::exits())
+        }
         Expr::Assign(ea) => {
             let pre = analyze_spin_expr_ctx(
                 &ea.right,
                 exit_flags,
                 shadowed_exit_mask,
-                None,
+                IterExitKind::None,
                 parsed,
                 const_bools,
                 block_labels,
@@ -233,7 +280,7 @@ fn analyze_spin_expr_ctx(
                 &ea.left,
                 exit_flags,
                 shadowed_exit_mask,
-                None,
+                IterExitKind::None,
                 parsed,
                 const_bools,
                 block_labels,
@@ -249,7 +296,7 @@ fn analyze_spin_expr_ctx(
             eb,
             exit_flags,
             shadowed_exit_mask,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -258,7 +305,7 @@ fn analyze_spin_expr_ctx(
             &eu.block,
             exit_flags,
             shadowed_exit_mask,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -267,7 +314,7 @@ fn analyze_spin_expr_ctx(
             eif,
             exit_flags,
             shadowed_exit_mask,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -276,7 +323,7 @@ fn analyze_spin_expr_ctx(
             em,
             exit_flags,
             shadowed_exit_mask,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -285,7 +332,7 @@ fn analyze_spin_expr_ctx(
             &et.expr,
             exit_flags,
             shadowed_exit_mask,
-            None,
+            IterExitKind::None,
             parsed,
             const_bools,
             block_labels,
@@ -306,7 +353,7 @@ fn analyze_spin_expr_ctx(
                     e,
                     exit_flags,
                     shadowed_exit_mask,
-                    None,
+                    IterExitKind::None,
                     parsed,
                     const_bools,
                     block_labels,
@@ -320,7 +367,7 @@ fn analyze_spin_expr_block(
     eb: &syn::ExprBlock,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
@@ -330,7 +377,7 @@ fn analyze_spin_expr_block(
             &eb.block,
             exit_flags,
             shadowed_exit_mask,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -342,7 +389,7 @@ fn analyze_spin_expr_block(
         &eb.block,
         exit_flags,
         shadowed_exit_mask,
-        bool_exit_val,
+        exit_kind,
         parsed,
         const_bools,
         block_labels,
@@ -366,7 +413,7 @@ fn analyze_spin_if(
     eif: &syn::ExprIf,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
@@ -375,7 +422,7 @@ fn analyze_spin_if(
         &eif.cond,
         exit_flags,
         shadowed_exit_mask,
-        None,
+        IterExitKind::None,
         parsed,
         const_bools,
         block_labels,
@@ -386,7 +433,7 @@ fn analyze_spin_if(
             &eif.then_branch,
             exit_flags,
             then_shadowed,
-            bool_exit_val,
+            exit_kind,
             parsed,
             const_bools,
             block_labels,
@@ -399,7 +446,7 @@ fn analyze_spin_if(
                     eb,
                     exit_flags,
                     shadowed_exit_mask,
-                    bool_exit_val,
+                    exit_kind,
                     parsed,
                     const_bools,
                     block_labels,
@@ -410,7 +457,7 @@ fn analyze_spin_if(
                 &eif.then_branch,
                 exit_flags,
                 then_shadowed,
-                bool_exit_val,
+                exit_kind,
                 parsed,
                 const_bools,
                 block_labels,
@@ -423,7 +470,7 @@ fn analyze_spin_if(
                         eb,
                         exit_flags,
                         shadowed_exit_mask,
-                        bool_exit_val,
+                        exit_kind,
                         parsed,
                         const_bools,
                         block_labels,
@@ -438,7 +485,7 @@ fn analyze_spin_if(
 pub(super) fn analyze_spin_block(
     block: &Block,
     exit_flags: &[(String, bool)],
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
 ) -> SpinOutcome {
@@ -447,7 +494,7 @@ pub(super) fn analyze_spin_block(
         block,
         exit_flags,
         0,
-        bool_exit_val,
+        exit_kind,
         parsed,
         const_bools,
         &mut block_labels,
@@ -458,7 +505,7 @@ pub(super) fn analyze_spin_block_ctx(
     block: &Block,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
@@ -476,7 +523,7 @@ pub(super) fn analyze_spin_block_ctx(
                         &init.expr,
                         exit_flags,
                         block_shadowed,
-                        None,
+                        IterExitKind::None,
                         parsed,
                         const_bools,
                         block_labels,
@@ -486,7 +533,7 @@ pub(super) fn analyze_spin_block_ctx(
                             diverge,
                             exit_flags,
                             block_shadowed,
-                            None,
+                            IterExitKind::None,
                             parsed,
                             const_bools,
                             block_labels,
@@ -506,9 +553,9 @@ pub(super) fn analyze_spin_block_ctx(
             }
             Stmt::Expr(expr, semi) => {
                 let tail_exit = if is_tail && semi.is_none() {
-                    bool_exit_val
+                    exit_kind
                 } else {
-                    None
+                    IterExitKind::None
                 };
                 analyze_spin_expr_ctx(
                     expr,

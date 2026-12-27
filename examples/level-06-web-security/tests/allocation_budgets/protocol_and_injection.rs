@@ -5,7 +5,7 @@ use std::str::FromStr;
 use level_06_web_security::access::sanitize_csv_cell;
 use level_06_web_security::injection::{
     ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,
-    validate_image_upload,
+    strip_jpeg_exif_metadata, validate_image_upload,
 };
 use level_06_web_security::protocol::{
     ChunkedBodyIter, ChunkedDecodeLimits, Http1Framing, SmugglingError, SsrfError,
@@ -117,6 +117,68 @@ pub(crate) fn assert_injection_and_csv_zero_allocs() {
         || validate_image_upload(b"<svg onload=alert(1)></svg>", 1024),
     );
     assert_eq!(non_img_res, Err(InjectionError::UnsupportedImageFormat));
+
+    assert_strip_jpeg_exif_alloc_budgets();
+}
+
+fn assert_strip_jpeg_exif_alloc_budgets() {
+    // JPEG مقطوع بعد SOI وعلامة APP1 غير مكتملة (MalformedJpeg)
+    let truncated_jpeg = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x20, b'E', b'x'];
+    let trunc_res = assert_zero_allocs(
+        &ALLOC,
+        "strip_jpeg_exif_metadata (truncated malformed JPEG)",
+        || strip_jpeg_exif_metadata(&truncated_jpeg),
+    );
+    assert_eq!(trunc_res, Err(InjectionError::MalformedJpeg));
+
+    // JPEG صالح حتى EOI لكنه يحتوي بايتات ذيلية بعد EOI (MalformedJpeg)
+    let trailing_jpeg = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+        0x00, // SOF0 1x1
+        0xFF, 0xD9, // EOI
+        0x00, 0x01, // trailing garbage
+    ];
+    let trailing_res = assert_zero_allocs(
+        &ALLOC,
+        "strip_jpeg_exif_metadata (trailing bytes after EOI)",
+        || strip_jpeg_exif_metadata(&trailing_jpeg),
+    );
+    assert_eq!(trailing_res, Err(InjectionError::MalformedJpeg));
+
+    // قنبلة بكسلات 65535x65535 في مقطع SOF0 (ImageDimensionsExceeded)
+    let pixel_bomb_jpeg = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x01, 0x11,
+        0x00, // SOF0 65535x65535
+        0xFF, 0xD9, // EOI
+    ];
+    let bomb_res = assert_zero_allocs(
+        &ALLOC,
+        "strip_jpeg_exif_metadata (oversized 65535x65535 SOF)",
+        || strip_jpeg_exif_metadata(&pixel_bomb_jpeg),
+    );
+    assert_eq!(bomb_res, Err(InjectionError::ImageDimensionsExceeded));
+
+    // JPEG صالح مع مقطع EXIF: حجز واحد بالضبط بسعة الإخراج النهائي دون إعادة حجز
+    let valid_exif_jpeg = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0x00, 0x00, 0x01, 0x02, // APP1 Exif
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+        0x00, // SOF0 1x1
+        0xFF, 0xD9, // EOI
+    ];
+    let stripped = assert_max_allocs(
+        &ALLOC,
+        "strip_jpeg_exif_metadata (valid JPEG with EXIF)",
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        || strip_jpeg_exif_metadata(&valid_exif_jpeg).unwrap(),
+    );
+    assert_eq!(stripped.len(), 17);
+    assert_eq!(stripped.capacity(), 17);
 }
 
 fn assert_h2_downgrade_zero_allocs() {

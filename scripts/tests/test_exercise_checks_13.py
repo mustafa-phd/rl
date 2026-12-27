@@ -190,39 +190,7 @@ class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            (ex10_src / "xdp.rs").write_text(
-                "pub const ARP_MIN_HLEN: usize = 28;\n"
-                "pub const TCP_MIN_HLEN: usize = 20;\n"
-                "pub const UDP_MIN_HLEN: usize = 8;\n"
-                "#[cfg(test)]\nmod tests {\n"
-                "    #[test] fn t() {\n"
-                "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
-                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
-                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
-                "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
-                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
-                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
-                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
-                "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
-                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
-                "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Drop);\n"
-                "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
-                "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
-                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
-                "        let _ = (IPPROTO_ROUTING, rh0);\n"
-                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
-                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
-                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
-                "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
-                "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
-                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
-                "    }\n"
-                "}\n",
-                encoding="utf-8",
-            )
+            (ex10_src / "xdp.rs").write_text(self._sample_ex10_xdp_rs(), encoding="utf-8")
             (ex10_src / "hal.rs").write_text(
                 "#[non_exhaustive]\n#[derive(Debug)]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
                 "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
@@ -291,6 +259,42 @@ class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
                 errors,
             )
 
+    @staticmethod
+    def _sample_ex10_xdp_rs() -> str:
+        return (
+            "pub const ARP_MIN_HLEN: usize = 28;\n"
+            "pub const TCP_MIN_HLEN: usize = 20;\n"
+            "pub const UDP_MIN_HLEN: usize = 8;\n"
+            "#[cfg(test)]\nmod tests {\n"
+            "    #[test] fn t() {\n"
+            "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
+            "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
+            "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
+            "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
+            "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+            "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
+            "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+            "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+            "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
+            "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Drop);\n"
+            "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
+            "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
+            "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
+            "        let _ = (IPPROTO_ROUTING, rh0);\n"
+            "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
+            "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
+            "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
+            "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
+            "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
+            "        let (po, lo) = build_ipv6_with_exts(&[(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&po[..lo]), XdpAction::Drop);\n"
+            "    }\n"
+            "}\n"
+        )
+
     def test_ex10_nostd_mmio_packet_builder_lengths_and_no_inline_guard_selftests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -317,39 +321,7 @@ class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
                 "pub use xdp::{ARP_MIN_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
                 encoding="utf-8",
             )
-            (ex10_src / "xdp.rs").write_text(
-                "pub const ARP_MIN_HLEN: usize = 28;\n"
-                "pub const TCP_MIN_HLEN: usize = 20;\n"
-                "pub const UDP_MIN_HLEN: usize = 8;\n"
-                "#[cfg(test)]\nmod tests {\n"
-                "    #[test] fn t() {\n"
-                "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
-                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
-                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
-                "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
-                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
-                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
-                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
-                "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
-                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
-                "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Drop);\n"
-                "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
-                "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
-                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
-                "        let _ = (IPPROTO_ROUTING, rh0);\n"
-                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
-                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
-                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
-                "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
-                "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
-                "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
-                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
-                "    }\n"
-                "}\n",
-                encoding="utf-8",
-            )
+            (ex10_src / "xdp.rs").write_text(self._sample_ex10_xdp_rs(), encoding="utf-8")
             (ex10_src / "fixed_buf.rs").write_text(
                 "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
                 "impl FixedStr { pub fn clear_zeroize(&mut self) { todo!() } }\n"

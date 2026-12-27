@@ -294,6 +294,24 @@ LESSON_EXERCISE_COVERAGE: Dict[str, Tuple[str, ...]] = {
     "level-20-network-edge-and-protocols/02-routing-dns-and-edge.md": (
         "exercises/ex-20-network-edge/src/routing_dns_edge.rs",
     ),
+    "level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md": (
+        "exercises/ex-20-network-edge/src/transport.rs",
+    ),
+    "level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md": (
+        "exercises/ex-20-network-edge/src/http_edge.rs",
+    ),
+    "level-20-network-edge-and-protocols/05-tls-pqc-and-tunnels.md": (
+        "exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs",
+    ),
+    "level-20-network-edge-and-protocols/06-zero-trust-firewall-waf-and-gateway.md": (
+        "exercises/ex-20-network-edge/src/zero_trust_security.rs",
+    ),
+    "level-20-network-edge-and-protocols/07-rpc-grpc-xmlrpc-and-mqtt.md": (
+        "exercises/ex-20-network-edge/src/rpc_mqtt.rs",
+    ),
+    "level-20-network-edge-and-protocols/08-cloud-edge-queues-workflows-and-s3.md": (
+        "exercises/ex-20-network-edge/src/cloud_primitives.rs",
+    ),
 }
 
 

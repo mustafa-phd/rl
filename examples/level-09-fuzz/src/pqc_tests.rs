@@ -239,3 +239,74 @@ fn fuzz_hmac_framing_covers_domain_hmac_verifier_oracle_and_rejections() {
         fuzz_hmac_framing(&case);
     }
 }
+
+#[test]
+fn fuzz_x25519_and_shared_secret_boundary_mutators_cover_all_selectors_and_try_from_bytes() {
+    // 1) جميع نقاط الرتبة المنخفضة السبعة في RFC 7748 مع بت 255 صفري ومضبوط، وقلب بت واحد، وأطوال خاطئة
+    for selector in 0u8..4u8 {
+        for point_idx in 0u8..7u8 {
+            for bit_pos in [0u8, 1, 7, 128, 254, 255] {
+                let bytes = [selector, point_idx, bit_pos, 1, 5, 1, 2, 3, 4, 5];
+                let mut u = Unstructured::new(&bytes);
+                x25519::fuzz_x25519_boundary_mutator(&mut u);
+            }
+        }
+    }
+
+    // 2) تطابق X25519PublicKey::try_from_array و try_from_bytes على جميع النقاط الـ 14 والأطوال الخاطئة
+    for pt in &x25519::X25519_LOW_ORDER_POINTS {
+        let mut clear = *pt;
+        clear[31] &= 0x7F;
+        assert_eq!(
+            x25519::assert_x25519_32_parity(&clear).unwrap_err(),
+            pqc::PqcError::InvalidX25519PublicKey
+        );
+        let mut set = *pt;
+        set[31] |= 0x80;
+        assert_eq!(
+            x25519::assert_x25519_32_parity(&set).unwrap_err(),
+            pqc::PqcError::InvalidX25519PublicKey
+        );
+    }
+    let valid_x25519 = [0x42u8; 32];
+    let pk = x25519::assert_x25519_32_parity(&valid_x25519).expect("valid X25519 key");
+    assert_eq!(pk.as_bytes(), &valid_x25519);
+    for bad_len in [0usize, 1, 31, 33, 64] {
+        let buf = vec![0x42u8; bad_len];
+        assert_eq!(
+            pqc::X25519PublicKey::try_from_bytes(&buf).unwrap_err(),
+            pqc::PqcError::InvalidX25519PublicKey
+        );
+    }
+
+    // 3) جميع فروع مولّد طفرات الأسرار المشتركة (كلاسيكي صفري، PQC صفري، كلاهما صفري، بت واحد غير صفري)
+    let valid_ct = [0xABu8; pqc::ML_KEM_768_CIPHERTEXT_LEN];
+    let typed_ct = pqc::MlKem768Ciphertext::from_array(&valid_ct);
+    let init_x = [0xA1u8; 32];
+    let resp_x = [0xB2u8; 32];
+    let (p256_init_buf, p256_resp_buf) = build_p256_key_buffers(false);
+    let x_binding = pqc::HybridKeyBinding::X25519MlKem768 {
+        initiator_public: pqc::X25519PublicKey::try_from_array(&init_x).unwrap(),
+        responder_public: pqc::X25519PublicKey::try_from_array(&resp_x).unwrap(),
+        kem_ciphertext: typed_ct,
+        transcript_context: b"ctx",
+    };
+    let p_binding = pqc::HybridKeyBinding::SecP256r1MlKem768 {
+        initiator_public: pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_buf).unwrap(),
+        responder_public: pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_buf).unwrap(),
+        kem_ciphertext: typed_ct,
+        transcript_context: b"ctx",
+    };
+    for selector in 0u8..4u8 {
+        let seed = [selector, 17];
+        let mut u = Unstructured::new(&seed);
+        fuzz_shared_secret_boundary_mutator(
+            &mut u,
+            &[0x11u8; 32],
+            &[0x22u8; 32],
+            b"pqc-v1",
+            x_binding,
+            p_binding,
+        );
+    }
+}

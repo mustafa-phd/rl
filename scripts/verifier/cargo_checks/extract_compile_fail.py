@@ -406,26 +406,40 @@ def _execute_compile_fail_doctest_task(
     if comp.returncode == 0:
         if not emit_mir:
             return 0, [], None, True
-        local_errors.append(
-            f"{rel}:{dt.line_no}: compile_fail doctest declaring "
-            f"{','.join(dt.expected_codes)} unexpectedly compiled cleanly"
-        )
+        if dt.expected_codes:
+            local_errors.append(
+                f"{rel}:{dt.line_no}: compile_fail doctest declaring "
+                f"{','.join(dt.expected_codes)} unexpectedly compiled cleanly"
+            )
+        else:
+            local_errors.append(
+                f"{rel}:{dt.line_no}: uncoded compile_fail doctest unexpectedly compiled cleanly"
+            )
         return 0, local_errors, None, False
 
     emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
     emitted_set = set(emitted)
     failed = False
-    for expected_code in dt.expected_codes:
-        if expected_code not in emitted_set:
-            observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+    if not dt.expected_codes:
+        if "E0463" in emitted_set or "can't find crate" in comp.stderr:
             local_errors.append(
-                f"{rel}:{dt.line_no}: compile_fail doctest declares {expected_code}, but "
-                f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
+                f"{rel}:{dt.line_no}: uncoded compile_fail doctest hit crate-resolution error "
                 f"({first_diagnostic_line(comp.stderr)})"
             )
             failed = True
+    else:
+        for expected_code in dt.expected_codes:
+            if expected_code not in emitted_set:
+                observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+                local_errors.append(
+                    f"{rel}:{dt.line_no}: compile_fail doctest declares {expected_code}, but "
+                    f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
+                    f"({first_diagnostic_line(comp.stderr)})"
+                )
+                failed = True
 
     if not failed:
-        msg = f"  [OK compile_fail doctest] {rel}:{dt.line_no}" if verbose else None
+        kind = "compile_fail doctest" if dt.expected_codes else "uncoded compile_fail doctest"
+        msg = f"  [OK {kind}] {rel}:{dt.line_no}" if verbose else None
         return 1, local_errors, msg, False
     return 0, local_errors, None, False

@@ -421,18 +421,20 @@ pub fn fuzz_slice_checked_region(data: &[u8]) {
     let rest = u.bytes(u.len()).unwrap_or(&[]);
     let actual = binary_vm::slice_checked_region(rest, offset, count, entry_size);
 
-    let byte_len_u64 = count.checked_mul(entry_size);
-    let expected = match byte_len_u64 {
-        None => Err(binary_vm::BinaryParseError::OffsetOverflow),
-        Some(len_u64) => match (usize::try_from(offset), usize::try_from(len_u64)) {
-            (Ok(start), Ok(len)) => match start.checked_add(len) {
-                None => Err(binary_vm::BinaryParseError::OffsetOverflow),
-                Some(end) => rest
-                    .get(start..end)
-                    .ok_or(binary_vm::BinaryParseError::OutOfBounds),
-            },
-            _ => Err(binary_vm::BinaryParseError::OffsetOverflow),
-        },
+    let byte_len = u128::from(count) * u128::from(entry_size);
+    let end = u128::from(offset) + byte_len;
+    let max_u64 = u128::from(u64::MAX);
+    let max_usize = usize::MAX as u128;
+    let expected = if byte_len > max_u64
+        || u128::from(offset) > max_usize
+        || byte_len > max_usize
+        || end > max_usize
+    {
+        Err(binary_vm::BinaryParseError::OffsetOverflow)
+    } else if end > rest.len() as u128 {
+        Err(binary_vm::BinaryParseError::OutOfBounds)
+    } else {
+        Ok(&rest[offset as usize..end as usize])
     };
     assert_eq!(actual, expected);
 }

@@ -102,6 +102,85 @@ fn test_verifier_audit_checks() {
             && f.kind == VerifierAuditKind::MissingSecretDropScrubbing
             && f.detail.contains("expected_code")
     }));
+
+    // Track 2: compositional secret taxonomy catches password_hash, csrf_token, session_id, session_token
+    let web_src = r#"
+        #[derive(Debug, Clone)]
+        pub struct UserRecord { pub id: u64, pub password_hash: String }
+        #[derive(Debug, Clone)]
+        pub struct SessionRecord { pub session_id: String, pub csrf_token: String }
+        #[derive(Debug, Clone)]
+        pub struct LoginResponse { pub session_token: String }
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct PublicMeta {
+            pub public_key: String,
+            pub key_id: String,
+            pub token_type: String,
+            pub token_count: usize,
+            pub hash_alg: String,
+            pub session_ttl: u64,
+            pub signature_mac: [u8; 32],
+        }
+    "#;
+    let web_findings = audit_verifier_sealing(web_src).expect("parse web_src");
+    let has_web = |n: &str, k: VerifierAuditKind| {
+        web_findings.iter().any(|f| f.item_name == n && f.kind == k)
+    };
+    for name in ["UserRecord", "SessionRecord", "LoginResponse"] {
+        assert!(
+            has_web(name, VerifierAuditKind::ForbiddenSecretDerive),
+            "{name} must trigger ForbiddenSecretDerive"
+        );
+        assert!(
+            has_web(name, VerifierAuditKind::MissingSecretDropScrubbing),
+            "{name} must trigger MissingSecretDropScrubbing"
+        );
+    }
+    assert!(
+        !web_findings.iter().any(|f| f.item_name == "PublicMeta"),
+        "PublicMeta must not be falsely flagged: {web_findings:?}"
+    );
+}
+
+fn test_secret_taxonomy_classifier() {
+    use ex_ast_core::secret_taxonomy::{
+        is_secret_field_name, is_token_issuer_fn_name, is_token_issuer_impl_type,
+        is_token_issuer_method_name,
+    };
+    for secret in [
+        "password_hash",
+        "csrf_token",
+        "session_id",
+        "session_token",
+        "reset_token",
+        "api_key",
+        "hmac_key",
+        "expected_mac",
+    ] {
+        assert!(
+            is_secret_field_name(secret),
+            "expected secret field: {secret}"
+        );
+    }
+    for non_secret in [
+        "public_key",
+        "key_id",
+        "token_type",
+        "token_count",
+        "hash_alg",
+        "session_ttl",
+        "signature_mac",
+        "expected_pkce_digest",
+    ] {
+        assert!(
+            !is_secret_field_name(non_secret),
+            "unexpected secret classification for non-secret field: {non_secret}"
+        );
+    }
+    assert!(is_token_issuer_fn_name("create_session"));
+    assert!(!is_token_issuer_fn_name("create_user"));
+    assert!(is_token_issuer_impl_type("SessionManager"));
+    assert!(is_token_issuer_method_name("create_session"));
 }
 
 fn test_hygiene() {
@@ -178,10 +257,123 @@ fn test_diverging_preconds() {
             .expect("fn")
             .has_only_diverging_preconditions_in_source(&parsed_ok, "write_volatile")
     );
+
+    // Track 1: lazy &&/|| RHS containing required callee must be rejected
+    let lazy_and = r#"
+        fn write_reg(reg: *mut u32, val: u32, ready: bool) -> bool {
+            ready && { unsafe { core::ptr::write_volatile(reg, val); } true }
+        }
+    "#;
+    let parsed_and = ParsedSource::parse(lazy_and).expect("parse lazy_and");
+    assert!(
+        !parsed_and
+            .fn_body("write_reg")
+            .expect("fn")
+            .has_only_diverging_preconditions_in_source(&parsed_and, "write_volatile"),
+        "lazy && RHS volatile write must be rejected"
+    );
+
+    let lazy_or = r#"
+        fn write_reg(reg: *mut u32, val: u32, skip: bool) -> bool {
+            skip || { unsafe { core::ptr::write_volatile(reg, val); } true }
+        }
+    "#;
+    let parsed_or = ParsedSource::parse(lazy_or).expect("parse lazy_or");
+    assert!(
+        !parsed_or
+            .fn_body("write_reg")
+            .expect("fn")
+            .has_only_diverging_preconditions_in_source(&parsed_or, "write_volatile"),
+        "lazy || RHS volatile write must be rejected"
+    );
+
+    // Track 1: non-error value return / bare return / Ok / Some must NOT count as diverging guards
+    for (label, src) in [
+        (
+            "value_return",
+            r#"
+            fn f(worker_id: u64, reg: *mut u32, val: u32) -> u64 {
+                if worker_id <= u16::MAX as u64 { return worker_id; }
+                unsafe { core::ptr::write_volatile(reg, val); }
+                worker_id
+            }
+            "#,
+        ),
+        (
+            "bare_return",
+            r#"
+            fn f(skip: bool, reg: *mut u32, val: u32) {
+                if skip { return; }
+                unsafe { core::ptr::write_volatile(reg, val); }
+            }
+            "#,
+        ),
+        (
+            "return_ok",
+            r#"
+            fn f(skip: bool, reg: *mut u32, val: u32) -> Result<(), &'static str> {
+                if skip { return Ok(()); }
+                unsafe { core::ptr::write_volatile(reg, val); }
+                Ok(())
+            }
+            "#,
+        ),
+        (
+            "return_some",
+            r#"
+            fn f(skip: bool, reg: *mut u32, val: u32) -> Option<u32> {
+                if skip { return Some(0); }
+                unsafe { core::ptr::write_volatile(reg, val); }
+                Some(val)
+            }
+            "#,
+        ),
+    ] {
+        let p = ParsedSource::parse(src).expect("parse non-error return");
+        assert!(
+            !p.fn_body("f")
+                .expect("fn")
+                .has_only_diverging_preconditions_in_source(&p, "write_volatile"),
+            "{label} must be rejected as non-diverging guard"
+        );
+    }
+
+    // Track 1: Err(...) and None returns remain valid diverging error guards
+    for (label, src) in [
+        (
+            "return_err",
+            r#"
+            fn f(reg: *mut u32, val: u32) -> Result<(), &'static str> {
+                if reg.is_null() { return Err("null"); }
+                unsafe { core::ptr::write_volatile(reg, val); }
+                Ok(())
+            }
+            "#,
+        ),
+        (
+            "return_none",
+            r#"
+            fn f(reg: *mut u32, val: u32) -> Option<()> {
+                if reg.is_null() { return None; }
+                unsafe { core::ptr::write_volatile(reg, val); }
+                Some(())
+            }
+            "#,
+        ),
+    ] {
+        let p = ParsedSource::parse(src).expect("parse err/none return");
+        assert!(
+            p.fn_body("f")
+                .expect("fn")
+                .has_only_diverging_preconditions_in_source(&p, "write_volatile"),
+            "{label} must be accepted as valid diverging error guard"
+        );
+    }
 }
 
 fn main() {
     test_core_parse_and_verifier_audit();
+    test_secret_taxonomy_classifier();
     #[cfg(feature = "verifier-audit")]
     wave21_drop_audit_bypasses::run();
     #[cfg(feature = "taint")]

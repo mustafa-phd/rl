@@ -122,6 +122,40 @@ class ExamplesReadmeCatalogParityTests(unittest.TestCase):
             verify_examples_reverse_pub_mod_coverage(root, errs_ok)
             self.assertEqual(errs_ok, [])
 
+    def test_level04_tokio_undocumented_modules_fail_reverse_pub_mod_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_src = root / "examples" / "level-04-tokio" / "src"
+            crate_src.mkdir(parents=True)
+            (crate_src / "lib.rs").write_text(
+                "//! `async_internals`, `bft_dst`, `blocking_isolation`, `dst_primitives`, `durable_queue`, `raft_dst`.\n"
+                "pub mod async_internals;\n"
+                "pub mod bft_dst;\n"
+                "pub mod blocking_isolation;\n"
+                "pub mod dst_primitives;\n"
+                "pub mod durable_queue;\n"
+                "pub mod raft_dst;\n",
+                encoding="utf-8",
+            )
+            lvl4 = root / "level-04-concurrency-and-tokio"
+            lvl4.mkdir()
+            (lvl4 / "README.md").write_text(
+                "# Level 4\nMentions `dst_primitives` and `durable_queue` only.\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-04-tokio`** | المستوى 4 (4.4–4.6) | `async_internals`, `bft_dst`, `blocking_isolation`, `dst_primitives`, `durable_queue`, `raft_dst` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_examples_reverse_pub_mod_coverage(root, errs)
+            joined = "\n".join(errs)
+            for mod_name in ("async_internals", "bft_dst", "blocking_isolation", "raft_dst"):
+                self.assertIn(mod_name, joined, errs)
+
     def test_lesson_range_parity_discovers_non_numeric_h1_headings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

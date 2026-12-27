@@ -312,9 +312,9 @@ pub mod order_flow {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي وحدة `mod order_flow` حقول `PendingOrder` و`PaidOrder` و`ShippedOrder` خاصةً فلا يمكن تزوير طلب مشحون من الخارج.
-2. تستهلك `pay(self, r)` الطلب المعلّق ولا تُنتج `PaidOrder` إلا لمبلغ موجب وإيصال غير فارغ.
-3. تستهلك `ship(self)` الطلب المدفوع وتُنتج `ShippedOrder` بقراءة فقط عبر `info()`, فيغدو شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
+1. تُبقي وحدة `mod order_flow` حقول `PaidOrder` و`ShippedOrder` خاصةً فلا يمكن تزوير طلب مدفوع أو مشحون من الخارج، بينما يقبل `PendingOrder(id, cents)` بيانات الطلب الأولية قبل التحقق منها في `pay`.
+2. تستهلك `pay(self, r)` الطلب المعلّق ولا تُنتج `PaidOrder` إلا لمبلغ موجب (`self.1 > 0`) وإيصال غير فارغ.
+3. تستهلك `ship(self)` الطلب المدفوع وتُنتج `ShippedOrder` بقراءة فقط عبر `info()`، فيغدو شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
 
 ---
 
@@ -345,9 +345,9 @@ assert!(quote(it, q, Currency::Eur).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفرض `quote` تطابق عملة المنتج `unit.currency` مع العملة المتوقعة `exp` وترفض أي خلط بين `Usd` و`Eur`.
+1. تفرض `quote` تطابق عملة المنتج `unit.1` مع العملة المتوقعة `exp` وترفض أي خلط بين `Usd` و`Eur`.
 2. يضمن النوع `NonZeroU32` استحالة تمرير كمية صفرية أو سالبة قبل دخول الدالة.
-3. تحسب `unit.cents.checked_mul(u64::from(qty.get()))` الإجمالي مع رفض الفيضان بـ `Err("overflow")`.
+3. تحسب `unit.0.checked_mul(u64::from(qty.get()))` الإجمالي مع رفض الفيضان بـ `Err("overflow")`.
 
 ---
 
@@ -396,7 +396,7 @@ assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 80 && d.paya
 
 ## توقّع النتيجة
 
-إذا انطلقت 8 خيوط متزامنة عبر `Barrier` لسحب `40` من رصيد ابتدائي `100` باستخدام `debit` (`compare_exchange_weak`)، كم خيطًا سينجح وما الرصيد النهائي؟
+إذا انطلقت 8 خيوط متزامنة عبر `Barrier` لسحب `40` من رصيد ابتدائي `100` باستخدام `debit` (`try_update`)، كم خيطًا سينجح وما الرصيد النهائي؟
 
 ```rust
 use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering::{AcqRel, Acquire}}};

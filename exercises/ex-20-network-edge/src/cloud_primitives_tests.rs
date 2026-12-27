@@ -1,0 +1,51 @@
+use super::*;
+
+#[test]
+fn queue_disposition_handles_visibility_timeout_and_dlq_cap() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("cloud_primitives.rs"))
+        .expect("cloud_primitives.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/cloud_primitives.rs", &["CloudDrillError"])
+        .expect("حارس #[non_exhaustive] على CloudDrillError");
+
+    assert_eq!(
+        decide_queue_disposition(1, 3, 50, 20),
+        QueueDisposition::StillHidden
+    );
+    assert_eq!(
+        decide_queue_disposition(1, 3, 50, 50),
+        QueueDisposition::LeaseNow
+    );
+    assert_eq!(
+        decide_queue_disposition(3, 3, 50, 50),
+        QueueDisposition::MoveToDlq
+    );
+}
+
+#[test]
+fn saga_compensation_plan_reverses_completed_steps() {
+    let plan = build_saga_compensation_plan(&["release_stock", "refund_card", "cancel_label"]);
+    assert_eq!(plan, vec!["cancel_label", "refund_card", "release_stock"]);
+    assert!(build_saga_compensation_plan(&[]).is_empty());
+}
+
+#[test]
+fn s3_presigned_scope_enforces_expiry_and_exact_method_key() {
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 999
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 1_000
+        ),
+        Err(CloudDrillError::PresignedExpired)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET", "docs", "a/b.pdf", 1_000, "PUT", "docs", "a/b.pdf", 500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+}

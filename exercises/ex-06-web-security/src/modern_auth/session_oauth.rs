@@ -1,4 +1,5 @@
 use super::ModernAuthError;
+use secret_primitives::SecretString;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -84,12 +85,21 @@ impl RememberMeStore {
 // التمرين 5 (درس 6.1ج): حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
 // ============================================================================
 
-#[derive(Clone, PartialEq, Eq)]
+fn zeroize(s: &mut String) {
+    drop(SecretString::new(std::mem::take(s)));
+}
+
 pub(super) struct PendingOAuthState {
     #[allow(dead_code)]
     pub(super) session_id: String,
     #[allow(dead_code)]
     pub(super) expected_issuer: String,
+}
+
+impl Drop for PendingOAuthState {
+    fn drop(&mut self) {
+        zeroize(&mut self.session_id);
+    }
 }
 
 impl fmt::Debug for PendingOAuthState {

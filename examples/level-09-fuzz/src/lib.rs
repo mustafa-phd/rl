@@ -31,8 +31,8 @@ pub mod tokens;
 pub mod tokens_paseto_into;
 
 pub use aead::{
-    AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
-    fuzz_directional_and_in_place_aead, fuzz_envelope_encryption,
+    AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_allocating_session_parity, fuzz_aead_open,
+    fuzz_aead_roundtrip_mutation, fuzz_directional_and_in_place_aead, fuzz_envelope_encryption,
     fuzz_inbound_nonce_try_from_slice, fuzz_nonce_sequence,
     fuzz_raw_untrusted_envelope_with_outcome,
 };

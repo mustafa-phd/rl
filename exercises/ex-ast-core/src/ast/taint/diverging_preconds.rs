@@ -51,12 +51,35 @@ fn block_contains_non_diagnostic_macro(block: &Block) -> bool {
     })
 }
 
+fn expr_is_err_or_none_variant(expr: &Expr) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::Path(ep) => {
+            ep.qself.is_none()
+                && ep
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| ident_eq(&s.ident, "None"))
+        }
+        Expr::Call(ec) => matches!(
+            unwrap_transparent_expr(&ec.func),
+            Expr::Path(ep)
+                if ep.qself.is_none()
+                    && ep
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| ident_eq(&s.ident, "Err"))
+        ),
+        _ => false,
+    }
+}
+
 fn expr_is_diverging_guard(expr: &Expr, block_labels: &mut Vec<String>) -> bool {
     match unwrap_transparent_expr(expr) {
-        Expr::Return(ret) => ret
-            .expr
-            .as_deref()
-            .is_none_or(|e| !expr_contains_non_diagnostic_macro(e)),
+        Expr::Return(ret) => ret.expr.as_deref().is_some_and(|e| {
+            expr_is_err_or_none_variant(e) && !expr_contains_non_diagnostic_macro(e)
+        }),
         Expr::Break(brk) => {
             if let Some(lt) = &brk.label {
                 let target = ident_name(&lt.ident);
@@ -226,6 +249,25 @@ fn expr_has_only_diverging_preconditions_depth(
 ) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => false,
+        Expr::Binary(eb) if matches!(eb.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+            !expr_mentions_callee(&eb.right, file_source, callee)
+                && expr_has_only_diverging_preconditions_depth(
+                    &eb.left,
+                    file_source,
+                    callee,
+                    const_bools,
+                    block_labels,
+                    depth,
+                )
+                && expr_has_only_diverging_preconditions_depth(
+                    &eb.right,
+                    file_source,
+                    callee,
+                    const_bools,
+                    block_labels,
+                    depth,
+                )
+        }
         Expr::Macro(em) => macro_has_only_diverging_preconditions(
             &em.mac,
             file_source,

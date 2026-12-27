@@ -116,8 +116,8 @@ println!("rules={},{}", rules[0].name(), rules[1].name());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يغلف `Box::new(...)` نوعين مختلفين (`AllowAll` و`DenyRoot`) خلف عقد السمة الموحّد `Box<dyn Rule>`.
-2. يستدعي `rules[i].name()` التنفيذ المناسب لكل عنصر وقت التشغيل عبر جدول الدوال.
+1. يغلف `Box::new(...)` قيم `Policy("allow")` و `Policy("deny-root")` خلف عقد السمة الموحّد `Box<dyn Rule>` داخل `Vec` واحد.
+2. يستدعي `rules[0].name()` و `rules[1].name()` التنفيذ المناسب لكل عنصر وقت التشغيل عبر جدول الدوال، فتطبع `rules=allow,deny-root`.
 
 ---
 
@@ -168,8 +168,8 @@ drop(first);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يتيح `Deref`/`DerefMut` استدعاء `second.push('!')` و `second.len()` مباشرةً على الغلاف `Guard` دون الوصول اليدوي إلى الحقل `self.1`.
-2. يحرّر `drop(first)` القيمة الأولى مبكرًا فيطبع `drop first`، ثم بعد طباعة `second=ok! (len=3)` يُستدعى `Drop` تلقائيًا لـ `second` فيطبع `drop second`.
+1. يحرّر `drop(first)` القيمة `Guard("first")` مبكرًا قبل نهاية النطاق، فيُشغَّل `Drop::drop` ويطبع `drop first`.
+2. عند خروج `_second` من النطاق يُشغَّل `Drop::drop` تلقائيًا لـ `Guard("second")` فيطبع `drop second`.
 
 ---
 
@@ -379,7 +379,7 @@ println!("3) {}", std::rc::Rc::strong_count(&a));
 اكتب دالة `sanitize_log_line(line: &str) -> Cow<'_, str>` تمنع حقن السطور (**Log Injection**) في سجلات الخادم:
 - تعيد `Cow::Borrowed(line)` بصفر تخصيص على Heap إذا خلا السطر من أي محرف تحكّم ASCII (`0x00..=0x1F` أو `0x7F` مثل `\r` و `\n` و `\x1b`).
 - وتعيد `Cow::Owned` بمرور خطي واحد `O(n)` يستبدل كل محرف تحكّم ASCII بمسافة `' '` عند وجوده.
-- تحقّق بتأكيدات `assert!` أن السطر النظيف يُعاد داخل `Cow::Borrowed` وأن السطر الملوّث يُعاد داخل `Cow::Owned` بالقيمة المعقّمة المتوقّعة.
+- اطبع النتيجة لتتحقّق أن السطر النظيف يُعاد داخل `Cow::Borrowed` وأن السطر الملوّث يُعاد داخل `Cow::Owned` بالقيمة المعقّمة المتوقّعة.
 
 <details>
 <summary>الحل المقترح</summary>
