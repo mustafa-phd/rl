@@ -1,7 +1,59 @@
 use super::*;
 
 fn default_test_limits() -> GrpcWebDecodeLimits {
-    GrpcWebDecodeLimits::new(1024, 16, 4096)
+    GrpcWebDecodeLimits::new(1024, 16, 4096).expect("valid test decode limits")
+}
+
+#[test]
+fn grpc_web_decode_limits_rejects_invalid_and_inverted_bounds() {
+    assert_eq!(
+        GrpcWebDecodeLimits::new(0, 16, 4096),
+        Err(GrpcWebError::ZeroMaxFrameBytes)
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(1024, 0, 4096),
+        Err(GrpcWebError::ZeroMaxFrames)
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(1024, 16, 0),
+        Err(GrpcWebError::ZeroMaxTotalBytes)
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(4096, 16, 1024),
+        Err(GrpcWebError::FrameLimitExceedsTotal {
+            max_frame_bytes: 4096,
+            max_total_bytes: 1024,
+        })
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(MAX_ALLOWED_FRAME_BYTES + 1, 16, MAX_ALLOWED_TOTAL_BYTES),
+        Err(GrpcWebError::DecodeLimitTooLarge {
+            field: "max_frame_bytes",
+            value: MAX_ALLOWED_FRAME_BYTES + 1,
+            max: MAX_ALLOWED_FRAME_BYTES,
+        })
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(1024, MAX_ALLOWED_FRAMES + 1, 4096),
+        Err(GrpcWebError::DecodeLimitTooLarge {
+            field: "max_frames",
+            value: MAX_ALLOWED_FRAMES + 1,
+            max: MAX_ALLOWED_FRAMES,
+        })
+    );
+    assert_eq!(
+        GrpcWebDecodeLimits::new(1024, 16, MAX_ALLOWED_TOTAL_BYTES + 1),
+        Err(GrpcWebError::DecodeLimitTooLarge {
+            field: "max_total_bytes",
+            value: MAX_ALLOWED_TOTAL_BYTES + 1,
+            max: MAX_ALLOWED_TOTAL_BYTES,
+        })
+    );
+
+    let limits = GrpcWebDecodeLimits::new(1024, 16, 4096).expect("valid limits");
+    assert_eq!(limits.max_frame_bytes(), 1024);
+    assert_eq!(limits.max_frames(), 16);
+    assert_eq!(limits.max_total_bytes(), 4096);
 }
 
 #[test]
@@ -87,14 +139,14 @@ fn grpc_web_decoder_enforces_max_frame_size_flags_and_trailer_validation() {
     // 1) تجاوز السقف الأقصى لحجم الإطار
     let oversized = encode_grpc_web_frames(&[GrpcWebFrame::Data(vec![0u8; 128])]).unwrap();
     assert_eq!(
-        decode_grpc_web_frames(&oversized, GrpcWebDecodeLimits::new(64, 16, 1024)),
+        decode_grpc_web_frames(&oversized, GrpcWebDecodeLimits::new(64, 16, 1024).unwrap()),
         Err(GrpcWebError::FrameTooLarge { len: 128, max: 64 })
     );
 
     // 2) علم غير مدعوم
     let bad_flag = [0x01, 0x00, 0x00, 0x00, 0x00];
     assert_eq!(
-        decode_grpc_web_frames(&bad_flag, GrpcWebDecodeLimits::new(64, 16, 1024)),
+        decode_grpc_web_frames(&bad_flag, GrpcWebDecodeLimits::new(64, 16, 1024).unwrap()),
         Err(GrpcWebError::UnsupportedFlag(0x01))
     );
 
@@ -102,13 +154,13 @@ fn grpc_web_decoder_enforces_max_frame_size_flags_and_trailer_validation() {
     let many_small = vec![GrpcWebFrame::Data(vec![1]); 5];
     let flood_wire = encode_grpc_web_frames(&many_small).unwrap();
     assert_eq!(
-        decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(64, 4, 1024)),
+        decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(64, 4, 1024).unwrap()),
         Err(GrpcWebError::TooManyFrames { max: 4 })
     );
 
     // 4) تجاوز الميزانية الكلية max_total_bytes
     assert_eq!(
-        decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(64, 16, 16)),
+        decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(16, 16, 16).unwrap()),
         Err(GrpcWebError::TotalBytesExceeded {
             total: flood_wire.len(),
             max: 16,

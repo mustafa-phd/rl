@@ -1,5 +1,5 @@
 use ex_09_constant_time::{
-    DEFAULT_MAX_TOKEN_AGE_SECS, JwtAudienceView, JwtClaimsView, JwtPolicy, MAX_LEEWAY_SECS,
+    DEFAULT_MAX_TOKEN_AGE_SECS, JwtAudienceView, JwtClaimsView, MAX_LEEWAY_SECS,
     TokenValidationError, validate_jwt_claims,
 };
 
@@ -16,38 +16,17 @@ fn check_leeway_ceiling_and_zero_leeway() {
     let policy = default_policy();
     let ok_claims = default_claims();
 
-    // الحد الأقصى المسموح به لهامش السماح (30 ثانية) مقبول، بينما 31 ثانية تُرفض قبل حساب exp/nbf
-    let max_leeway_policy = JwtPolicy {
-        leeway_secs: MAX_LEEWAY_SECS,
-        ..policy
-    };
+    // الحد الأقصى المسموح به لهامش السماح (30 ثانية) مقبول، بينما 31 ثانية تُرفض عند بناء السياسة
+    let max_leeway_policy = policy.with_leeway_secs(MAX_LEEWAY_SECS).unwrap();
     assert_eq!(validate_jwt_claims(&ok_claims, &max_leeway_policy), Ok(()));
 
-    let excessive_leeway_policy = JwtPolicy {
-        leeway_secs: MAX_LEEWAY_SECS + 1,
-        ..policy
-    };
     assert_eq!(
-        validate_jwt_claims(&ok_claims, &excessive_leeway_policy),
-        Err(TokenValidationError::ExcessiveLeeway)
-    );
-    // حتى لو كان الرمز منتهيًا ضمن 31 ثانية، يجب رفض السياسة بـ ExcessiveLeeway لا قبوله
-    assert_eq!(
-        validate_jwt_claims(
-            &JwtClaimsView {
-                exp: 1_970,
-                ..ok_claims
-            },
-            &excessive_leeway_policy
-        ),
+        policy.with_leeway_secs(MAX_LEEWAY_SECS + 1),
         Err(TokenValidationError::ExcessiveLeeway)
     );
 
     // حدود دقيقة عند leeway_secs == 0 (دون أي هامش انحراف ساعة)
-    let zero_leeway_policy = JwtPolicy {
-        leeway_secs: 0,
-        ..policy
-    };
+    let zero_leeway_policy = policy.with_leeway_secs(0).unwrap();
     assert_eq!(
         validate_jwt_claims(
             &JwtClaimsView {
@@ -129,16 +108,11 @@ fn check_invalid_time_windows() {
         Err(TokenValidationError::InvalidTimeWindow)
     );
 
-    let near_max_policy = JwtPolicy {
-        now_unix: u64::MAX - 10,
-        leeway_secs: 30,
-        ..policy
-    };
-    let max_now_policy = JwtPolicy {
-        now_unix: u64::MAX,
-        leeway_secs: 30,
-        ..policy
-    };
+    let near_max_policy = policy
+        .with_now_unix(u64::MAX - 10)
+        .with_leeway_secs(30)
+        .unwrap();
+    let max_now_policy = policy.with_now_unix(u64::MAX).with_leeway_secs(30).unwrap();
     for max_policy in [&near_max_policy, &max_now_policy] {
         assert_eq!(
             validate_jwt_claims(
@@ -216,20 +190,9 @@ fn check_invalid_iat_and_window_precedence() {
         Err(TokenValidationError::InvalidIssuedAt)
     );
 
-    // أولوية الأخطاء: ExcessiveLeeway قبل InvalidTimeWindow
-    let excessive_leeway_policy = JwtPolicy {
-        leeway_secs: MAX_LEEWAY_SECS + 1,
-        ..policy
-    };
+    // أولوية الأخطاء: ExcessiveLeeway يُرفض مبكرًا عند بناء السياسة
     assert_eq!(
-        validate_jwt_claims(
-            &JwtClaimsView {
-                exp: 1_971,
-                nbf: Some(2_030),
-                ..ok_claims
-            },
-            &excessive_leeway_policy
-        ),
+        policy.with_leeway_secs(MAX_LEEWAY_SECS + 1),
         Err(TokenValidationError::ExcessiveLeeway)
     );
 
@@ -309,12 +272,12 @@ fn check_max_token_age_bounds() {
     );
 
     // مع iat: Some(_): قبول الحد الدقيق now_unix - iat == max_token_age_secs ورفض تجاوز عمر الرمز
-    let short_age_policy = JwtPolicy {
-        now_unix: 2_000,
-        leeway_secs: 30,
-        max_token_age_secs: 100,
-        ..policy
-    };
+    let short_age_policy = policy
+        .with_now_unix(2_000)
+        .with_leeway_secs(30)
+        .unwrap()
+        .with_max_token_age_secs(100)
+        .unwrap();
     assert_eq!(
         validate_jwt_claims(
             &JwtClaimsView {
@@ -396,12 +359,12 @@ fn check_max_token_age_bounds() {
 fn check_full_error_precedence_chain() {
     let policy = default_policy();
     let base_claims = default_claims();
-    let short_age_policy = JwtPolicy {
-        now_unix: 2_000,
-        leeway_secs: 30,
-        max_token_age_secs: 100,
-        ..policy
-    };
+    let short_age_policy = policy
+        .with_now_unix(2_000)
+        .with_leeway_secs(30)
+        .unwrap()
+        .with_max_token_age_secs(100)
+        .unwrap();
 
     // أولوية الأخطاء: TokenExpired و TokenNotYetValid و InvalidIssuedAt قبل TokenLifetimeExceeded
     assert_eq!(
@@ -442,22 +405,9 @@ fn check_full_error_precedence_chain() {
     );
 
     // أولوية الأخطاء متعددة الأعطال عبر سلسلة التحقق الكاملة:
-    // ExcessiveLeeway -> InvalidIssuer -> InvalidAudience -> InvalidTimeWindow -> InvalidIssuedAt -> TokenExpired
-    let excessive_leeway_policy = JwtPolicy {
-        leeway_secs: MAX_LEEWAY_SECS + 1,
-        ..policy
-    };
+    // ExcessiveLeeway (عند بناء السياسة) -> InvalidIssuer -> InvalidAudience -> InvalidTimeWindow -> InvalidIssuedAt -> TokenExpired
     assert_eq!(
-        validate_jwt_claims(
-            &JwtClaimsView {
-                iss: "https://evil.example",
-                aud: JwtAudienceView::Single("other-api"),
-                exp: 1_900,
-                nbf: Some(2_100),
-                iat: Some(2_200),
-            },
-            &excessive_leeway_policy
-        ),
+        policy.with_leeway_secs(MAX_LEEWAY_SECS + 1),
         Err(TokenValidationError::ExcessiveLeeway)
     );
     assert_eq!(

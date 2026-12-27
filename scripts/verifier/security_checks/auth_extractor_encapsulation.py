@@ -411,20 +411,13 @@ _SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = (
 _SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits", "Handle", "Config")
 
 
-# Audited narrow allowlist for pre-existing unsolved starter stubs in `exercises/`
-# and non-security simulator/verifier config structs.
-# Never skips an entire crate: any other `*Policy`/`*Limits`/`*Handle`/`*Config` struct in
-# these crates still fails policy-struct-encapsulation verification.
+# Audited narrow allowlist for non-security simulator and verifier config structs.
+# Never skips an entire crate: any `*Policy`/`*Limits`/`*Handle`/`*Config` struct in
+# `examples/` or `exercises/` still fails policy-struct-encapsulation verification.
 _STARTER_POLICY_STRUCT_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
     {
         ("examples/level-04-tokio/src/raft_dst/sim_kernel.rs", "FaultConfig"),
         ("examples/level-12-verification/src/service.rs", "ServiceConfig"),
-        ("exercises/ex-05-web-db/src/graphql_guard.rs", "QueryGuardConfig"),
-        ("exercises/ex-05-web-db/src/grpc_web.rs", "GrpcWebDecodeLimits"),
-        ("exercises/ex-05-web-db/src/milestone.rs", "GatewayConfig"),
-        ("exercises/ex-05-web-db/src/pkce_oidc.rs", "OidcValidationPolicy"),
-        ("exercises/ex-09-constant-time/src/milestone.rs", "GatewayPolicy"),
-        ("exercises/ex-09-constant-time/src/tokens.rs", "JwtPolicy"),
         ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
     }
 )

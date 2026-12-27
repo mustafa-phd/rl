@@ -1,5 +1,5 @@
 use ex_09_constant_time::{
-    JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy, TokenValidationError,
+    JwtAudienceView, JwtClaimsView, JwtHeaderView, TokenValidationError,
     ct_verify_pkce_s256_digest, pae_encode, pae_encoded_len, validate_jwt_claims,
     validate_jwt_header,
 };
@@ -270,11 +270,10 @@ fn check_jwt_claims_near_u64_max() {
     );
 
     // فرض saturating_add على now_unix + leeway_secs عند الاقتراب من u64::MAX على نافذة صالحة غير فارغة
-    let near_max_policy = JwtPolicy {
-        now_unix: u64::MAX - 10,
-        leeway_secs: 30,
-        ..policy
-    };
+    let near_max_policy = policy
+        .with_now_unix(u64::MAX - 10)
+        .with_leeway_secs(30)
+        .unwrap();
     assert_eq!(
         validate_jwt_claims(
             &JwtClaimsView {
@@ -303,11 +302,7 @@ fn check_jwt_claims_near_u64_max() {
     );
 
     // عند now_unix == u64::MAX مع leeway_secs > 0 يجب ألا يفيض الحساب ويعيد TokenExpired على نافذة صالحة
-    let max_now_policy = JwtPolicy {
-        now_unix: u64::MAX,
-        leeway_secs: 30,
-        ..policy
-    };
+    let max_now_policy = policy.with_now_unix(u64::MAX).with_leeway_secs(30).unwrap();
     assert_eq!(
         validate_jwt_claims(
             &JwtClaimsView {

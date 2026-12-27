@@ -45,10 +45,78 @@ pub struct HybridSessionContext<'a> {
 }
 
 /// سياسة التحقق الأمنية للبوابة.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`GatewayPolicy::try_new`] لمنع تمرير معرّف مفتاح غير آمن
+/// أو بصمة `PKCE` صفرية عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_09_constant_time::milestone::GatewayPolicy;
+/// use ex_09_constant_time::tokens::{DEFAULT_MAX_TOKEN_AGE_SECS, JwtPolicy};
+///
+/// let jwt_policy = JwtPolicy::try_new(
+///     "https://idp.internal",
+///     "pqc-gateway",
+///     2_000,
+///     30,
+///     DEFAULT_MAX_TOKEN_AGE_SECS,
+/// )
+/// .unwrap();
+///
+/// // ❌ خطأ ترجمة E0451: حقول GatewayPolicy خاصة ولا يمكن بناؤها مباشرة دون المرور عبر try_new
+/// let _forged = GatewayPolicy {
+///     pinned_kid: "",
+///     jwt_policy,
+///     expected_pkce_digest: &[0u8; 32],
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayPolicy<'a> {
-    pub pinned_kid: &'a str,
-    pub jwt_policy: JwtPolicy<'a>,
-    pub expected_pkce_digest: &'a [u8; 32],
+    pinned_kid: &'a str,
+    jwt_policy: JwtPolicy<'a>,
+    expected_pkce_digest: &'a [u8; 32],
+}
+
+impl<'a> GatewayPolicy<'a> {
+    /// ينشئ سياسة بوابة محقَّقة مع رفض معرّف المفتاح غير الآمن (`UnsafeKid`) وبصمة `PKCE` الصفرية (`ZeroPkceDigest`).
+    pub fn try_new(
+        pinned_kid: &'a str,
+        jwt_policy: JwtPolicy<'a>,
+        expected_pkce_digest: &'a [u8; 32],
+    ) -> Result<Self, GatewayError> {
+        if pinned_kid.is_empty()
+            || pinned_kid.len() > 128
+            || pinned_kid == "."
+            || pinned_kid.contains("..")
+            || !pinned_kid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(GatewayError::Token(TokenValidationError::UnsafeKid));
+        }
+        if expected_pkce_digest.iter().all(|&b| b == 0) {
+            return Err(GatewayError::ZeroPkceDigest);
+        }
+        Ok(Self {
+            pinned_kid,
+            jwt_policy,
+            expected_pkce_digest,
+        })
+    }
+
+    /// يعيد معرّف المفتاح المثبّت (`pinned_kid`) للقراءة فقط.
+    pub const fn pinned_kid(&self) -> &'a str {
+        self.pinned_kid
+    }
+
+    /// يعيد سياسة التحقق من مطالبات `JWT` للقراءة فقط.
+    pub const fn jwt_policy(&self) -> &JwtPolicy<'a> {
+        &self.jwt_policy
+    }
+
+    /// يعيد بصمة تحدي `PKCE S256` المتوقّعة للقراءة فقط.
+    pub const fn expected_pkce_digest(&self) -> &'a [u8; 32] {
+        self.expected_pkce_digest
+    }
 }
 
 /// نتيجة التحقق الناجح للبوابة (تستعير الحقول وحمولة الأمر صفرية النسخ من الحزمة الواردة).
@@ -118,6 +186,7 @@ pub enum GatewayError {
     TranscriptEncodingFailed,
     AuthenticationFailed,
     PkceMismatch,
+    ZeroPkceDigest,
     Token(TokenValidationError),
 }
 
@@ -135,6 +204,7 @@ impl fmt::Display for GatewayError {
             Self::TranscriptEncodingFailed => f.write_str("فشل ترميز سجل المصادقة بـ PAE"),
             Self::AuthenticationFailed => f.write_str("فشل التحقق من وسم المصادقة"),
             Self::PkceMismatch => f.write_str("عدم تطابق بصمة PKCE S256"),
+            Self::ZeroPkceDigest => f.write_str("بصمة PKCE S256 المتوقَّعة في السياسة صفرية"),
             Self::Token(_) => f.write_str("فشل التحقق من ترويسة أو مطالبات JWT"),
         }
     }

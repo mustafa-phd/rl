@@ -70,6 +70,65 @@ fn base_graphql_req(
 }
 
 #[test]
+fn gateway_config_try_new_rejects_zero_and_excessive_limits() {
+    let gql = QueryGuardConfig::default();
+    let grpc = GrpcWebDecodeLimits::default();
+
+    assert_eq!(
+        GatewayConfig::try_new(0, 64, 5_000, 30, gql, grpc),
+        Err(GatewayError::ZeroConfigLimit("idempotency_ttl_secs"))
+    );
+    assert_eq!(
+        GatewayConfig::try_new(600, 0, 5_000, 30, gql, grpc),
+        Err(GatewayError::ZeroConfigLimit("idempotency_max_entries"))
+    );
+    assert_eq!(
+        GatewayConfig::try_new(600, 64, 0, 30, gql, grpc),
+        Err(GatewayError::ZeroConfigLimit("busy_timeout_ms"))
+    );
+    assert_eq!(
+        GatewayConfig::try_new(MAX_IDEMPOTENCY_TTL_SECS + 1, 64, 5_000, 30, gql, grpc),
+        Err(GatewayError::ConfigLimitExceeded {
+            field: "idempotency_ttl_secs",
+            value: MAX_IDEMPOTENCY_TTL_SECS + 1,
+            max: MAX_IDEMPOTENCY_TTL_SECS,
+        })
+    );
+    assert_eq!(
+        GatewayConfig::try_new(600, MAX_IDEMPOTENCY_ENTRIES + 1, 5_000, 30, gql, grpc),
+        Err(GatewayError::ConfigLimitExceeded {
+            field: "idempotency_max_entries",
+            value: (MAX_IDEMPOTENCY_ENTRIES + 1) as u64,
+            max: MAX_IDEMPOTENCY_ENTRIES as u64,
+        })
+    );
+    assert_eq!(
+        GatewayConfig::try_new(600, 64, MAX_BUSY_TIMEOUT_MS + 1, 30, gql, grpc),
+        Err(GatewayError::ConfigLimitExceeded {
+            field: "busy_timeout_ms",
+            value: MAX_BUSY_TIMEOUT_MS + 1,
+            max: MAX_BUSY_TIMEOUT_MS,
+        })
+    );
+    assert_eq!(
+        GatewayConfig::try_new(600, 64, 5_000, DEFAULT_JWT_MAX_LEEWAY_SECS + 1, gql, grpc),
+        Err(GatewayError::ConfigLimitExceeded {
+            field: "policy_leeway_secs",
+            value: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            max: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        })
+    );
+
+    let cfg = GatewayConfig::try_new(600, 64, 5_000, 15, gql, grpc).expect("valid GatewayConfig");
+    assert_eq!(cfg.idempotency_ttl_secs(), 600);
+    assert_eq!(cfg.idempotency_max_entries(), 64);
+    assert_eq!(cfg.busy_timeout_ms(), 5_000);
+    assert_eq!(cfg.policy_leeway_secs(), 15);
+    assert_eq!(cfg.graphql(), gql);
+    assert_eq!(cfg.grpc_web(), grpc);
+}
+
+#[test]
 fn gateway_try_new_rejects_unsafe_startup_pragmas() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
         .expect("milestone.rs must parse cleanly");

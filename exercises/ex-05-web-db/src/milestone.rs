@@ -61,17 +61,142 @@ pub enum GatewayError {
     Idempotency(RestPatternError),
     /// قفل الكتابة `BEGIN IMMEDIATE` مشغول حاليًا (أو اصطُفّت المعاملة بدل التنفيذ الفوري).
     WriteLockContended,
+    /// أحد حدود إعدادات البوابة يساوي صفرًا.
+    ZeroConfigLimit(&'static str),
+    /// أحد حدود إعدادات البوابة يتجاوز السقف الأمني الأعلى المسموح.
+    ConfigLimitExceeded {
+        field: &'static str,
+        value: u64,
+        max: u64,
+    },
 }
 
+/// السقف الأعلى المسموح به لمدة احتفاظ سجل التكافؤ بالثواني (24 ساعة).
+pub const MAX_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
+
+/// السقف الأعلى المسموح به لعدد مدخلات مخزن التكافؤ.
+pub const MAX_IDEMPOTENCY_ENTRIES: usize = 100_000;
+
+/// السقف الأعلى المسموح به لمهلة انتظار قفل قاعدة البيانات بالملي ثانية (60 ثانية).
+pub const MAX_BUSY_TIMEOUT_MS: u64 = 60_000;
+
 /// إعدادات تشغيل `HardenedGateway`.
+///
+/// الحقول خاصة ومحقَّقة عند البناء عبر [`GatewayConfig::try_new`] لمنع تمرير حدود صفرية
+/// أو هوامش ساعة غير محدودة عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::milestone::GatewayConfig;
+/// use ex_05_web_db::{GrpcWebDecodeLimits, QueryGuardConfig};
+///
+/// // ❌ خطأ ترجمة E0451: حقول GatewayConfig خاصة ولا يمكن بناؤها مباشرة دون المرور عبر try_new
+/// let _forged = GatewayConfig {
+///     idempotency_ttl_secs: 0,
+///     idempotency_max_entries: 0,
+///     busy_timeout_ms: 0,
+///     policy_leeway_secs: u64::MAX,
+///     graphql: QueryGuardConfig::default(),
+///     grpc_web: GrpcWebDecodeLimits::default(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatewayConfig {
-    pub idempotency_ttl_secs: u64,
-    pub idempotency_max_entries: usize,
-    pub busy_timeout_ms: u64,
-    pub policy_leeway_secs: u64,
-    pub graphql: QueryGuardConfig,
-    pub grpc_web: GrpcWebDecodeLimits,
+    idempotency_ttl_secs: u64,
+    idempotency_max_entries: usize,
+    busy_timeout_ms: u64,
+    policy_leeway_secs: u64,
+    graphql: QueryGuardConfig,
+    grpc_web: GrpcWebDecodeLimits,
+}
+
+impl GatewayConfig {
+    /// ينشئ إعدادات تشغيل محقَّقة لـ `HardenedGateway` مع رفض القيم الصفرية
+    /// أو التي تتجاوز السقوف العليا ([`MAX_IDEMPOTENCY_TTL_SECS`]، [`MAX_IDEMPOTENCY_ENTRIES`]،
+    /// [`MAX_BUSY_TIMEOUT_MS`]، [`DEFAULT_JWT_MAX_LEEWAY_SECS`]).
+    pub const fn try_new(
+        idempotency_ttl_secs: u64,
+        idempotency_max_entries: usize,
+        busy_timeout_ms: u64,
+        policy_leeway_secs: u64,
+        graphql: QueryGuardConfig,
+        grpc_web: GrpcWebDecodeLimits,
+    ) -> Result<Self, GatewayError> {
+        if idempotency_ttl_secs == 0 {
+            return Err(GatewayError::ZeroConfigLimit("idempotency_ttl_secs"));
+        }
+        if idempotency_ttl_secs > MAX_IDEMPOTENCY_TTL_SECS {
+            return Err(GatewayError::ConfigLimitExceeded {
+                field: "idempotency_ttl_secs",
+                value: idempotency_ttl_secs,
+                max: MAX_IDEMPOTENCY_TTL_SECS,
+            });
+        }
+        if idempotency_max_entries == 0 {
+            return Err(GatewayError::ZeroConfigLimit("idempotency_max_entries"));
+        }
+        if idempotency_max_entries > MAX_IDEMPOTENCY_ENTRIES {
+            return Err(GatewayError::ConfigLimitExceeded {
+                field: "idempotency_max_entries",
+                value: idempotency_max_entries as u64,
+                max: MAX_IDEMPOTENCY_ENTRIES as u64,
+            });
+        }
+        if busy_timeout_ms == 0 {
+            return Err(GatewayError::ZeroConfigLimit("busy_timeout_ms"));
+        }
+        if busy_timeout_ms > MAX_BUSY_TIMEOUT_MS {
+            return Err(GatewayError::ConfigLimitExceeded {
+                field: "busy_timeout_ms",
+                value: busy_timeout_ms,
+                max: MAX_BUSY_TIMEOUT_MS,
+            });
+        }
+        if policy_leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS {
+            return Err(GatewayError::ConfigLimitExceeded {
+                field: "policy_leeway_secs",
+                value: policy_leeway_secs,
+                max: DEFAULT_JWT_MAX_LEEWAY_SECS,
+            });
+        }
+        Ok(Self {
+            idempotency_ttl_secs,
+            idempotency_max_entries,
+            busy_timeout_ms,
+            policy_leeway_secs,
+            graphql,
+            grpc_web,
+        })
+    }
+
+    /// يعيد مدة احتفاظ مخزن التكافؤ بالثواني.
+    pub const fn idempotency_ttl_secs(&self) -> u64 {
+        self.idempotency_ttl_secs
+    }
+
+    /// يعيد السعة القصوى لمخزن التكافؤ.
+    pub const fn idempotency_max_entries(&self) -> usize {
+        self.idempotency_max_entries
+    }
+
+    /// يعيد مهلة انتظار قفل قاعدة البيانات بالملي ثانية.
+    pub const fn busy_timeout_ms(&self) -> u64 {
+        self.busy_timeout_ms
+    }
+
+    /// يعيد هامش انحراف الساعة المسموح به للرموز بالثواني.
+    pub const fn policy_leeway_secs(&self) -> u64 {
+        self.policy_leeway_secs
+    }
+
+    /// يعيد إعدادات حارس `GraphQL`.
+    pub const fn graphql(&self) -> QueryGuardConfig {
+        self.graphql
+    }
+
+    /// يعيد حدود فك ترميز إطارات `gRPC-Web`.
+    pub const fn grpc_web(&self) -> GrpcWebDecodeLimits {
+        self.grpc_web
+    }
 }
 
 impl Default for GatewayConfig {

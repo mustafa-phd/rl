@@ -1,18 +1,59 @@
 use super::*;
 
 #[test]
+fn query_guard_config_rejects_zero_and_unbounded_limits() {
+    assert_eq!(
+        QueryGuardConfig::try_new(0, 10, 100, false),
+        Err(GraphqlGuardError::ZeroGuardLimit("max_depth"))
+    );
+    assert_eq!(
+        QueryGuardConfig::try_new(6, 0, 100, false),
+        Err(GraphqlGuardError::ZeroGuardLimit("max_aliases"))
+    );
+    assert_eq!(
+        QueryGuardConfig::try_new(6, 10, 0, false),
+        Err(GraphqlGuardError::ZeroGuardLimit("max_complexity"))
+    );
+    assert_eq!(
+        QueryGuardConfig::try_new(MAX_ALLOWED_DEPTH + 1, 10, 100, false),
+        Err(GraphqlGuardError::GuardLimitTooLarge {
+            field: "max_depth",
+            value: MAX_ALLOWED_DEPTH + 1,
+            max: MAX_ALLOWED_DEPTH,
+        })
+    );
+    assert_eq!(
+        QueryGuardConfig::try_new(6, MAX_ALLOWED_ALIASES + 1, 100, false),
+        Err(GraphqlGuardError::GuardLimitTooLarge {
+            field: "max_aliases",
+            value: MAX_ALLOWED_ALIASES + 1,
+            max: MAX_ALLOWED_ALIASES,
+        })
+    );
+    assert_eq!(
+        QueryGuardConfig::try_new(6, 10, MAX_ALLOWED_COMPLEXITY + 1, false),
+        Err(GraphqlGuardError::GuardLimitTooLarge {
+            field: "max_complexity",
+            value: MAX_ALLOWED_COMPLEXITY + 1,
+            max: MAX_ALLOWED_COMPLEXITY,
+        })
+    );
+
+    let cfg = QueryGuardConfig::try_new(3, 2, 50, false).expect("valid config");
+    assert_eq!(cfg.max_depth(), 3);
+    assert_eq!(cfg.max_aliases(), 2);
+    assert_eq!(cfg.max_complexity(), 50);
+    assert!(!cfg.allow_introspection());
+}
+
+#[test]
 fn guard_enforces_introspection_typename_depth_aliases_and_scalar_list_complexity() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("graphql_guard.rs"))
         .expect("graphql_guard.rs must parse cleanly");
     ast.assert_non_exhaustive("src/graphql_guard.rs", &["GraphqlGuardError"])
         .expect("حارس #[non_exhaustive] على GraphqlGuardError");
 
-    let cfg = QueryGuardConfig {
-        max_depth: 3,
-        max_aliases: 2,
-        max_complexity: 50,
-        allow_introspection: false,
-    };
+    let cfg = QueryGuardConfig::try_new(3, 2, 50, false).expect("valid QueryGuardConfig");
 
     // 1) حجب __schema و __type بينما يُسمح بـ __typename (GraphQL Spec §4.1)
     assert_eq!(
@@ -281,12 +322,8 @@ fn deep_linear_fragment_chain_is_stack_safe_on_small_thread_stack() {
             for _ in 1..CHAIN_LEN {
                 node = SelectionNode::field("nested", 1).with_children(vec![node]);
             }
-            let reject_cfg = QueryGuardConfig {
-                max_depth: CHAIN_LEN - 1,
-                max_aliases: 10,
-                max_complexity: 100_000,
-                allow_introspection: false,
-            };
+            let reject_cfg = QueryGuardConfig::try_new(CHAIN_LEN - 1, 10, 100_000, false)
+                .expect("valid deep-chain QueryGuardConfig");
             assert_eq!(
                 validate_selection_tree(std::slice::from_ref(&node), &reject_cfg),
                 Err(GraphqlGuardError::DepthExceeded {
