@@ -26,6 +26,32 @@ from .lesson_prose_symbol import (
 )
 
 
+def _is_pure_canary_enum_fixture(
+    lit_sym: object,
+    subdir_name: str,
+    has_main: bool,
+    matched_syms: Sequence[str],
+    crate_drill_symbols: Dict[str, str],
+    crate_drill_fns: Dict[str, str],
+) -> bool:
+    """Return True for pure enum-only AST/canary test fixtures in `tests/` that define no
+    functions, structs, traits, or impls and only match drills that define functions."""
+    if subdir_name != "tests" or has_main or not getattr(lit_sym, "parse_ok", False):
+        return False
+    if (
+        getattr(lit_sym, "functions", ())
+        or getattr(lit_sym, "structs", ())
+        or getattr(lit_sym, "traits", ())
+        or getattr(lit_sym, "impls", ())
+    ):
+        return False
+    if not getattr(lit_sym, "enums", ()):
+        return False
+    drills_with_fns = set(crate_drill_fns.values())
+    matched_drills = {crate_drill_symbols[s] for s in matched_syms}
+    return bool(matched_drills) and matched_drills.issubset(drills_with_fns)
+
+
 def _collect_drill_string_probes_for_file(
     rel_rs: str,
     subdir_name: str,
@@ -100,6 +126,15 @@ def _collect_drill_string_probes_for_file(
         if not matched_syms:
             if non_stub_err is not None:
                 errors.append(non_stub_err)
+            continue
+        if _is_pure_canary_enum_fixture(
+            lit_sym,
+            subdir_name,
+            has_main,
+            matched_syms,
+            crate_drill_symbols,
+            crate_drill_fns,
+        ):
             continue
         if not has_main and subdir_name != "tests":
             matched_drills = {crate_drill_symbols[s] for s in matched_syms}

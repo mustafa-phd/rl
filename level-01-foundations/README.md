@@ -68,14 +68,14 @@ cargo --version
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 22 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
+### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 23 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
 
-- **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات). فُصلت الحزمة إلى وحدات متدرّجة الصعوبة حتى تتقن كل قاعدة ذاكرة على حدة قبل دمجها في ماسح سجلات كامل (**22 اختبارًا فاشلًا عمدًا**):
+- **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات). فُصلت الحزمة إلى وحدات متدرّجة الصعوبة حتى تتقن كل قاعدة ذاكرة على حدة قبل دمجها في ماسح سجلات كامل (**23 اختبارًا فاشلًا عمدًا**):
   1. **تثبيت الأساسيات لكل درس (`1.1–1.4` — 4 تدريبات):** عُزلت التمارين التمهيدية المبكرة في [`src/lesson_drills.rs`](../exercises/ex-01-ownership/src/lesson_drills.rs) حتى تتدرّب على التمرير والملكية دون تعقيد الماسح النهائي.
   2. **تشخيص أخطاء المترجم (5 تدريبات):** ملفات قصيرة في [`drills/`](../exercises/ex-01-ownership/drills/) (14–26 سطرًا لكل ملف — مثالية بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
   3. **سلم حجب الأسرار المتدرّج (4 مراحل):** فُصلت خطوات الحجب في [`src/redaction.rs`](../exercises/ex-01-ownership/src/redaction.rs) لتمهّد تدريجيًا لكتابة `redact_secret_cow` بأقل تخصيص ممكن.
   4. **التمارين الأساسية (11 اختبارًا):** تجمع [`src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs) 16 دالة تمرين في الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` و`safe_join` وحجب الأسرار بـ `Cow<'a, str>`.
-  5. **مشروع نهاية المستوى (اختباران):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارات المستوى كاملةً في ماسح سجلات عملي مستقل.
+  5. **مشروع نهاية المستوى وميزانية التخصيص (3 اختبارات):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارتَي الماسح في اختبارين، ويتحقّق [`tests/allocation_budgets.rs`](../exercises/ex-01-ownership/tests/allocation_budgets.rs) من التزام المسارات الحرجة بميزانية التخصيص الصفرية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -123,7 +123,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 22 في `ex-01-ownership` (11 في `src/lib.rs`، و4 في `src/lesson_drills.rs`، و4 في `src/redaction.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 23 في `ex-01-ownership` (11 في `src/lib.rs`، و4 في `src/lesson_drills.rs`، و4 في `src/redaction.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`، واختبار ميزانية التخصيص في `tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع التمييز بوضوح بين ترويسة `String`/`Vec` على المكدّس ومخزنها على الكومة، وشرح سبب منع `&mut` المزدوج وسبب ثبات `&'a mut T` في `T`.
 - [ ] تكتب دوال قصّ `UTF-8` وفحص مسارات بـ `Path::components()` دون `panic!` أو `Path Traversal`.

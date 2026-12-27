@@ -292,7 +292,10 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             "level-11-reverse-engineering-and-hardening",
             "level-12-formal-verification-and-capstone",
         }
-        self.assertEqual(set(verify_course.REBUILT_WORKING_OPENING_LEVELS), expected_applied)
+        self.assertEqual(
+            set(verify_course.REBUILT_WORKING_OPENING_LEVELS),
+            expected_applied | {"principal-judgment"},
+        )
         self.assertEqual(set(verify_course.REBUILT_APPENDIX_LEVELS), expected_applied)
         expected_all_12 = {
             "level-01-foundations",

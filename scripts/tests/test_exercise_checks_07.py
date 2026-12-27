@@ -205,10 +205,70 @@ fn main() {
         )
         self.assertEqual(drift_errors, [])
 
+    def test_canary_enum_fixture_allowed_while_real_drill_solution_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-06-demo" / "drills"
+            tests_dir = root / "exercises" / "ex-06-demo" / "tests"
+            drills_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (drills_dir / "04_exhaustive_policy_match.rs").write_text(
+                "#![crate_type = \"lib\"]\n"
+                "pub enum FetchSite { SameOrigin, SameSite, CrossSite }\n"
+                "pub fn evaluate_mutation_policy(site: FetchSite) -> bool {\n"
+                "    match site { FetchSite::SameOrigin => true }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 1) Pure canary enum fixtures in tests/ must pass without false positives.
+            (tests_dir / "drills.rs").write_text(
+                "fn assert_canary_injector_edge_cases() {\n"
+                "    let with_noise = concat!(\n"
+                '        "/* enum FetchSite { InBlockComment } */\\r\\n",\n'
+                '        "const S: &str = \\"enum FetchSite { InString }\\";\\r\\n",\n'
+                '        "pub enum\\r\\n    FetchSite\\r\\n{\\r\\n    SameOrigin,\\r\\n}\\r\\n",\n'
+                "    );\n"
+                '    let decoy = "#[cfg(test)] enum FetchSite { Decoy }";\n'
+                "    let _ = (with_noise, decoy);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # 2) Real compilable drill solution defining FetchSite + evaluate_mutation_policy must fail.
+            (tests_dir / "drills.rs").write_text(
+                "fn leaked() {\n"
+                '    let sol = r#"\n'
+                "pub enum FetchSite { SameOrigin, SameSite, CrossSite }\n"
+                "pub fn evaluate_mutation_policy(site: FetchSite) -> bool {\n"
+                "    matches!(site, FetchSite::SameOrigin)\n"
+                "}\n"
+                '"#;\n'
+                "    let _ = sol;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, bad_errors)
+            self.assertTrue(
+                any("embedded-drill-solution lint" in e and "evaluate_mutation_policy" in e for e in bad_errors),
+                bad_errors,
+            )
+
     def _write_driver_lockfile(self, repo_root: pathlib.Path, driver_pkg: pathlib.Path) -> None:
         ws_lock_path = repo_root / "exercises" / "Cargo.lock"
         self.assertTrue(ws_lock_path.is_file(), f"missing lockfile at {ws_lock_path}")
         ws_lock_data = verify_course.tomllib.loads(ws_lock_path.read_text(encoding="utf-8"))
+        guard_kit_manifest = verify_course.tomllib.loads(
+            (repo_root / "exercises" / "ex-guard-kit" / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        disabled_guard_kit_opt_deps = {
+            dep_name
+            for dep_name, spec in guard_kit_manifest.get("dependencies", {}).items()
+            if isinstance(spec, dict) and spec.get("optional") is True
+        }
         pkgs_by_key: dict[tuple[str, str], dict] = {}
         pkgs_by_name: dict[str, list[dict]] = {}
         for pkg in ws_lock_data.get("package", []):
@@ -222,9 +282,15 @@ fn main() {
             key = stack.pop()
             if key in reachable or key not in pkgs_by_key:
                 continue
-            pkg_entry = pkgs_by_key[key]
+            pkg_entry = dict(pkgs_by_key[key])
+            raw_deps = list(pkg_entry.get("dependencies", []))
+            if pkg_entry["name"] == "ex-guard-kit" and disabled_guard_kit_opt_deps:
+                raw_deps = [
+                    d for d in raw_deps if d.split()[0] not in disabled_guard_kit_opt_deps
+                ]
+                pkg_entry["dependencies"] = raw_deps
             reachable[key] = pkg_entry
-            for dep in pkg_entry.get("dependencies", []):
+            for dep in raw_deps:
                 parts = dep.split()
                 dep_name = parts[0]
                 if len(parts) >= 2:
