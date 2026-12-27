@@ -132,6 +132,101 @@ impl AntiGolfingCollector {
         }
     }
 
+    fn check_impl_item(&mut self, imp: &syn::ItemImpl) {
+        let name =
+            last_type_ident(&imp.self_ty).map_or_else(|| "impl".to_owned(), ToString::to_string);
+        if !imp.items.is_empty() && is_single_line(imp.span()) {
+            self.push(
+                "anti_golfing_compressed_impl_trait",
+                imp.impl_token.span.start().line,
+                &name,
+                format!(
+                    "anti-golfing lint: `impl` block for `{name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
+                    imp.items.len()
+                ),
+            );
+        }
+        for ii in &imp.items {
+            match ii {
+                ImplItem::Fn(m) => {
+                    if attrs_is_false_in_prod(&m.attrs) {
+                        continue;
+                    }
+                    let mname = m.sig.ident.to_string();
+                    if m.block.stmts.len() >= 2 && is_single_line(m.span()) {
+                        self.push(
+                            "anti_golfing_compressed_item",
+                            m.sig.ident.span().start().line,
+                            &mname,
+                            format!(
+                                "anti-golfing lint: method `{mname}` packs {} statements onto a single line; format across multiple lines",
+                                m.block.stmts.len()
+                            ),
+                        );
+                    }
+                    self.scan_block(&m.block, &mname);
+                }
+                ImplItem::Const(c) => {
+                    if attrs_is_false_in_prod(&c.attrs) {
+                        continue;
+                    }
+                    let cname = c.ident.to_string();
+                    self.scan_expr(&c.expr, &cname);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_trait_item(&mut self, tr: &syn::ItemTrait) {
+        let name = tr.ident.to_string();
+        if !tr.items.is_empty() && is_single_line(tr.span()) {
+            self.push(
+                "anti_golfing_compressed_impl_trait",
+                tr.ident.span().start().line,
+                &name,
+                format!(
+                    "anti-golfing lint: `trait {name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
+                    tr.items.len()
+                ),
+            );
+        }
+        for ti in &tr.items {
+            match ti {
+                TraitItem::Fn(m) => {
+                    if attrs_is_false_in_prod(&m.attrs) {
+                        continue;
+                    }
+                    if let Some(blk) = &m.default {
+                        let mname = m.sig.ident.to_string();
+                        if blk.stmts.len() >= 2 && is_single_line(m.span()) {
+                            self.push(
+                                "anti_golfing_compressed_item",
+                                m.sig.ident.span().start().line,
+                                &mname,
+                                format!(
+                                    "anti-golfing lint: default trait method `{mname}` packs {} statements onto a single line; format across multiple lines",
+                                    blk.stmts.len()
+                                ),
+                            );
+                        }
+                        self.scan_block(blk, &mname);
+                    }
+                }
+                TraitItem::Const(c) => {
+                    if attrs_is_false_in_prod(&c.attrs) {
+                        continue;
+                    }
+                    if let Some((_, expr)) = &c.default {
+                        let cname = c.ident.to_string();
+                        self.scan_expr(expr, &cname);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn check_item(&mut self, item: &Item) {
         if attrs_is_false_in_prod(ex_ast_core::shared::item_attrs(item)) {
             return;
@@ -152,99 +247,8 @@ impl AntiGolfingCollector {
                 }
                 self.scan_block(&f.block, &name);
             }
-            Item::Impl(imp) => {
-                let name = last_type_ident(&imp.self_ty)
-                    .map_or_else(|| "impl".to_owned(), ToString::to_string);
-                if !imp.items.is_empty() && is_single_line(imp.span()) {
-                    self.push(
-                        "anti_golfing_compressed_impl_trait",
-                        imp.impl_token.span.start().line,
-                        &name,
-                        format!(
-                            "anti-golfing lint: `impl` block for `{name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
-                            imp.items.len()
-                        ),
-                    );
-                }
-                for ii in &imp.items {
-                    match ii {
-                        ImplItem::Fn(m) => {
-                            if attrs_is_false_in_prod(&m.attrs) {
-                                continue;
-                            }
-                            let mname = m.sig.ident.to_string();
-                            if m.block.stmts.len() >= 2 && is_single_line(m.span()) {
-                                self.push(
-                                    "anti_golfing_compressed_item",
-                                    m.sig.ident.span().start().line,
-                                    &mname,
-                                    format!(
-                                        "anti-golfing lint: method `{mname}` packs {} statements onto a single line; format across multiple lines",
-                                        m.block.stmts.len()
-                                    ),
-                                );
-                            }
-                            self.scan_block(&m.block, &mname);
-                        }
-                        ImplItem::Const(c) => {
-                            if attrs_is_false_in_prod(&c.attrs) {
-                                continue;
-                            }
-                            let cname = c.ident.to_string();
-                            self.scan_expr(&c.expr, &cname);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                let name = tr.ident.to_string();
-                if !tr.items.is_empty() && is_single_line(tr.span()) {
-                    self.push(
-                        "anti_golfing_compressed_impl_trait",
-                        tr.ident.span().start().line,
-                        &name,
-                        format!(
-                            "anti-golfing lint: `trait {name}` with {} item(s) is compressed onto a single line; expand across multiple lines",
-                            tr.items.len()
-                        ),
-                    );
-                }
-                for ti in &tr.items {
-                    match ti {
-                        TraitItem::Fn(m) => {
-                            if attrs_is_false_in_prod(&m.attrs) {
-                                continue;
-                            }
-                            if let Some(blk) = &m.default {
-                                let mname = m.sig.ident.to_string();
-                                if blk.stmts.len() >= 2 && is_single_line(m.span()) {
-                                    self.push(
-                                        "anti_golfing_compressed_item",
-                                        m.sig.ident.span().start().line,
-                                        &mname,
-                                        format!(
-                                            "anti-golfing lint: default trait method `{mname}` packs {} statements onto a single line; format across multiple lines",
-                                            blk.stmts.len()
-                                        ),
-                                    );
-                                }
-                                self.scan_block(blk, &mname);
-                            }
-                        }
-                        TraitItem::Const(c) => {
-                            if attrs_is_false_in_prod(&c.attrs) {
-                                continue;
-                            }
-                            if let Some((_, expr)) = &c.default {
-                                let cname = c.ident.to_string();
-                                self.scan_expr(expr, &cname);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            Item::Impl(imp) => self.check_impl_item(imp),
+            Item::Trait(tr) => self.check_trait_item(tr),
             Item::Struct(st) => {
                 if let Fields::Named(named) = &st.fields
                     && named.named.len() >= 3
