@@ -281,7 +281,7 @@ println!("PT_LOAD W^X & bounds check ok");
 
 ## ملحق التحصين الإنتاجي: `VerifiedProgram<'a>`، `run_sandbox`، وفحوصات `ELF64` المتقدّمة (اختياري ويمكن تخطيه في القراءة الأولى)
 
-> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الأربع (`Halt`/`Push`/`Emit`/`Jnz`)، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع التنفيذ الكامل لمدقّق أهداف القفز `VerifiedProgram<'a>`، وحلقة `run_sandbox` ذات التعليمات الخمس (`Halt`/`Push`/`Jmp`/`Emit`/`Jnz`)، وملخّص `ELF64 PT_LOAD` مع فحص `e_version == 1`، والضمانات الخمس العميقة في `binary_vm/`.
 
 ### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) ومحلّل التعليمات الموحَّد
 
@@ -405,7 +405,7 @@ let _ = run_sandbox;
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقبل `run_sandbox` برهان `&VerifiedProgram<'_>` فقط وتخصص `VmStack` ثابتًا على المكدس بدل `Vec`، وتنفّذ كل دورة عبر `step` بعدما يتحقّق المدقّق في الحزمة المرافقة من وجود `Halt` (فيرفض غيابه بخطأ `"missing-halt"`).
+1. تقبل `run_sandbox` برهان `&VerifiedProgram<'_>` فقط وتخصّص `VmStack` ثابتًا على المكدس بدل `Vec` لتنفيذ كل دورة عبر `step`؛ وفي الحزمة المرافقة تتحقّق `VerifiedProgram::verify` سكونيًا من طول البرنامج وفكّ الترميز وفتحات الذاكرة وأهداف القفز، بينما تُعيد `VerifiedProgram::execute` الخطأ `Err(VmError::MissingHalt)` وقت التشغيل إذا بلغ التنفيذ نهاية الشيفرة دون `OP_HALT`.
 2. تخصم الحلقة وحدة وقود في كل خطوة وتعيد `"out-of-fuel"` عند نفاد `fuel`؛ وفي [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 
 ```rust

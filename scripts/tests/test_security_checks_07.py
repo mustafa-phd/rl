@@ -105,7 +105,7 @@ class TestSecurityDriftGuardrailsPart5(unittest.TestCase):
     def test_constant_time_helper_hint_mod_and_subtle_glob_imports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            rs_file = root / "examples" / "demo" / "src" / "imports.rs"
+            rs_file = root / "examples" / "secret-primitives" / "src" / "imports.rs"
             rs_file.parent.mkdir(parents=True, exist_ok=True)
 
             valid_cases = [

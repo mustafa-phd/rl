@@ -1,5 +1,7 @@
 //! استعلامات قابلية الوصول وتدفّق التلوّث والمعاملات البتّية على `FnBody`.
 
+mod positional_ct;
+
 use super::*;
 
 impl<'a> FnBody<'a> {

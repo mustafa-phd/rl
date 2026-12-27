@@ -7,6 +7,7 @@ mod hardening_regressions;
 mod hygiene;
 mod lifetime_audit;
 mod mmio_guard;
+mod positional_secret_ct;
 mod rust2024_and_l10_regressions;
 mod taint_and_branchless;
 mod wave3a_regressions;
@@ -23,6 +24,7 @@ pub fn run_all() {
     hardening_regressions::run();
     lifetime_audit::run();
     mmio_guard::run();
+    positional_secret_ct::run();
     rust2024_and_l10_regressions::run();
     taint_and_branchless::run();
     wave3a_regressions::run();

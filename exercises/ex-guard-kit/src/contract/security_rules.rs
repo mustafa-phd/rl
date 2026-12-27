@@ -297,3 +297,43 @@ pub(crate) fn eval_gateway_ct_flows(
     }
     Ok(())
 }
+
+pub(crate) fn eval_positional_secret_ct_accum(
+    parsed: &ParsedSource,
+    label: &str,
+    fn_name: &str,
+    secret_param_indices: &[usize],
+) -> Result<(), String> {
+    let body = parsed.unique_fn_body(label, fn_name)?;
+    let secret_names = body
+        .resolve_positional_param_idents(secret_param_indices)
+        .map_err(|reason| format!("{fn_name} في `{label}`: {reason}"))?;
+    let secret_refs: Vec<&str> = secret_names.iter().map(String::as_str).collect();
+    if parsed.fn_has_short_circuit_with_helpers(&body, &secret_refs, &[], &[], &[]) {
+        return Err(format!(
+            "{fn_name} في `{label}` يمنع المقارنة قصيرة الدائرة على المعاملات السرية ({})",
+            secret_refs.join("، ")
+        ));
+    }
+    if ["all", "any", "position", "find"]
+        .iter()
+        .any(|m| body.contains_method_call(m))
+    {
+        return Err(format!(
+            "{fn_name} في `{label}` يمنع أساليب التكرار قصيرة الدائرة (`all`/`any`/`position`/`find`) لفحص الأسرار"
+        ));
+    }
+    if body.has_loop_early_exit() {
+        return Err(format!(
+            "{fn_name} في `{label}` يمنع الخروج المبكر داخل حلقة فحص الأسرار"
+        ));
+    }
+    for secret in &secret_refs {
+        if !body.has_reachable_bitwise_accum_from(secret) {
+            return Err(format!(
+                "{fn_name} في `{label}` يتطلب تدفّق المعامل السري `{secret}` إلى عملية تراكم بتّي قابلة للوصول (`|`/`|=`/`^`/`^=`)"
+            ));
+        }
+    }
+    Ok(())
+}

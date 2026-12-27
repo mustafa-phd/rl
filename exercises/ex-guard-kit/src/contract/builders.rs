@@ -302,6 +302,22 @@ impl DrillContract {
         self
     }
 
+    /// يفرض فحصًا ثابت الزمن بتراكم بتّي (`|`/`|=`/`^`/`^=`) على المعاملات السرية المحدّدة بالموضع
+    /// دون مقارنات قصيرة الدائرة أو أساليب تكرار قصيرة الدائرة أو خروج مبكر من الحلقات.
+    #[must_use]
+    pub fn require_positional_secret_ct_accum(
+        mut self,
+        fn_name: &'static str,
+        secret_param_indices: &[usize],
+    ) -> Self {
+        self.rules
+            .push(ContractRule::RequirePositionalSecretCtAccum {
+                fn_name,
+                secret_param_indices: secret_param_indices.to_vec(),
+            });
+        self
+    }
+
     /// يضيف قاعدة تحقق مخصصة تستلم `(&ParsedSource, raw_src)`.
     #[must_use]
     pub fn custom<F>(mut self, rule: F) -> Self
