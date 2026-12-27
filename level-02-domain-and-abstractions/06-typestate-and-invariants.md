@@ -309,53 +309,71 @@ println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of
 
 <details><summary>الحل المقترح</summary>
 
-أولًا: نغلّف `FileHandle<S>` داخل `mod fs_handle` مع `mod sealed` وعلامة `Open(())` لفتح المقبض والكتابة إليه:
+أولًا، نغلّف `FileHandle<S: State>` داخل `pub mod fs_handle` مع `mod sealed` وعلامتَي `Closed(())` و`Open(())` لانتقال `open` من `Closed` إلى `Open`:
 
-```rust
-mod fs_handle {
+```rust,lib
+pub mod fs_handle {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Closed(());
     pub struct Open(());
+    impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
-    impl State for Open {}
     pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn open() -> FileHandle<Open> {
-        FileHandle(String::new(), std::marker::PhantomData)
+    pub fn open(h: FileHandle<Closed>) -> FileHandle<Open> {
+        FileHandle(h.0, std::marker::PhantomData)
     }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تقفل `mod fs_handle` و`mod sealed` السمة `State` وعلامتَي `Closed(())` و`Open(())` بحقل خاص فلا يمكن تزوير حالة خارج الوحدة.
+2. تستهلك `open` المقبض المغلق `FileHandle<Closed>` بالقيمة لتعيد `FileHandle<Open>`.
+
+ثانيًا، نتيح الكتابة `write` حصريًا على `FileHandle<Open>`:
+
+```rust,lib
+pub mod fs_handle {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Closed(());
+    pub struct Open(());
+    impl sealed::Sealed for Closed {}
+    impl sealed::Sealed for Open {}
+    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
     pub fn write(h: &mut FileHandle<Open>, msg: &str) {
         h.0.push_str(msg);
     }
 }
-fs_handle::write(&mut fs_handle::open(), "log");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُغلق `mod fs_handle` و`mod sealed` السمة `State` وعلامة `Open(())` بحيث لا يُنشأ `FileHandle<Open>` إلا عبر `open()`.
-2. تقبل `write` حصريًا `&mut FileHandle<Open>` وتُلحق `"log"` بالمخزن الداخلي `h.0`.
+1. لا تقبل `write` إلا `&mut FileHandle<Open>`، فيستحيل الكتابة إلى مقبض مغلق وقت الترجمة.
+2. تُلحق `h.0.push_str(msg)` النص بالمخزن الداخلي الخاص داخل الوحدة.
 
-ثانيًا: نغلق المقبض بإرجاع `FileHandle<Closed>` وقراءة محتواه عبر `data`:
+ثالثًا، نغلق المقبض استهلاكيًا عبر `close` للعودة من `FileHandle<Open>` إلى `FileHandle<Closed>`:
 
-```rust
-mod fs_handle {
+```rust,lib
+pub mod fs_handle {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
     pub struct Closed(());
+    pub struct Open(());
     impl sealed::Sealed for Closed {}
-    impl State for Closed {}
+    impl sealed::Sealed for Open {}
     pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn close(buf: String) -> FileHandle<Closed> {
-        FileHandle(buf, std::marker::PhantomData)
-    }
-    pub fn data(h: &FileHandle<Closed>) -> &str {
-        &h.0
+    pub fn close(h: FileHandle<Open>) -> FileHandle<Closed> {
+        FileHandle(h.0, std::marker::PhantomData)
     }
 }
-println!("closed={}", fs_handle::data(&fs_handle::close("log".into()))); // closed=log
 ```
 
 **شرح خطوةً بخطوة:**
-1. تعيد `close` مقبضًا مغلقًا `FileHandle<Closed>` مختومًا عبر `mod sealed` مع إبقاء المخزن الداخلي خاصًا.
-2. تتيح `data` قراءة `&h.0` حصريًا بعد الإغلاق وتطبع `closed=log`.
+1. تستهلك `close` المقبض المفتوح `FileHandle<Open>` بالقيمة لتعيد `FileHandle<Closed>` دون اشتقاق `Default`.
+2. أي محاولة للكتابة بعد الإغلاق يرفضها المترجم فورًا (`E0382`).
 
 </details>
 

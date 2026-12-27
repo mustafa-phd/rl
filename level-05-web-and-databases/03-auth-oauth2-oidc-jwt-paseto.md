@@ -148,7 +148,7 @@ println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 1. **وسم المصادقة التشفيري (`MAC` — Message Authentication Code / `HMAC` — Hash-based MAC):** يحسب الخادم بصمة بمفتاح سري تغطي نص المطالبات المؤطَّر كاملًا (`sub` و `role` و `exp` و `iss` و `aud`)؛ فأي تعديل في بايت واحد يُسقط التوقيع فورًا.
 2. **نمط `Typestate` المختوم (`TokenEnvelope<Raw>` ← `TokenEnvelope<Checked>`):** بدل أن يعتمد أمانك على تذكّر استدعاء `verify()`، نجعل **مترجم Rust** يفرض ذلك قسرًا:
    - **`mod sealed`:** وحدة خاصة تمنع أي شيفرة خارجية من اختراع حالة جديدة لسمة `Stage`.
-   - **`pub struct Raw(())` و `pub struct Checked(())` داخل `mod auth`:** علامتا حالة بحقل خاص يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `Token<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع.
+   - **`pub struct Raw(())` و `pub struct Checked(())` داخل `mod auth`:** علامتا حالة بحقل خاص يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع.
    - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
 
 أولًا، نوقّع المطالبات فعليًا برمز مصادقة الرسالة **`HMAC-SHA256`** فوق تأطير **`PAE`** عبر `token-primitives` (يدعم أسماء المستخدمين التي تحتوي على `@` مثل البريد الإلكتروني) ونتحقّق منها بمقارنة ثابتة الزمن وساعة النظام الحية **`SystemTime::now()`**:
@@ -180,7 +180,7 @@ fn demo() {
 ```rust
 // [خارجي: يتطلب token-primitives]
 mod auth {
-    use token_primitives::{Hs256Key as Key, compute_hs256_mac as mac, constant_time_eq as eq};
+    use token_primitives::{Hs256Key as K, compute_hs256_mac as mac, constant_time_eq as eq};
     mod sealed { pub trait Sealed {} }
     pub trait Stage: sealed::Sealed {}
     impl<T: sealed::Sealed> Stage for T {}
@@ -188,16 +188,16 @@ mod auth {
     pub struct Checked(());
     impl sealed::Sealed for Raw {}
     impl sealed::Sealed for Checked {}
-    pub struct Token<S: Stage>(std::marker::PhantomData<fn() -> S>);
-    pub fn verify(_: Token<Raw>, k: &Key, m: &[u8], s: &[u8]) -> Option<Token<Checked>> {
-        eq(s, mac(k, m).as_slice()).then_some(Token(Default::default()))
+    pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
+    pub fn verify(_: TokenEnvelope<Raw>, p: (&K, &[u8], &[u8])) -> Option<TokenEnvelope<Checked>> {
+        eq(p.2, mac(p.0, p.1).as_slice()).then_some(TokenEnvelope(Default::default()))
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة فلا يمكن تزوير حالة جديدة من خارج الوحدة.
-2. لا يتحوّل `Token<Raw>` إلى `Token<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` والمقارنة ثابتة الزمن `constant_time_eq`، فيُرفَض أي توقيع مزوّر فورًا قبل الوصول إلى المعالج المحمي.
+2. لا يتحوّل `TokenEnvelope<Raw>` إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` والمقارنة ثابتة الزمن `constant_time_eq`، فيُرفَض أي توقيع مزوّر فورًا قبل الوصول إلى المعالج المحمي.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 

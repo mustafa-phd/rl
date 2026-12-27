@@ -492,6 +492,8 @@ println!("{} | {}", Plain.label(), Custom.label());
 <details>
 <summary>الحل المقترح</summary>
 
+أولًا، نعرّف السمة `Scorable` مع الدالة الافتراضية `passed` ونختبرها على `Exam(75)`:
+
 ```rust
 trait Scorable {
     fn raw(&self) -> u32;
@@ -512,29 +514,54 @@ println!("score={} pass={}", e.raw(), e.passed());
 
 **ما يحدث خطوة خطوة:**
 1. يطبّق `Exam` الدالة المطلوبة `raw(&self)` فقط دون إعادة كتابة المنطق الافتراضي.
-2. يرث `Exam` دالة `passed(&self)` تلقائيًا من التنفيذ الافتراضي للسمة `Scorable` فتُطبع `score=75 pass=true`.
+2. يرث `Exam` دالة `passed(&self)` تلقائيًا من السمة `Scorable` فتُطبع `score=75 pass=true`.
 
-وبإضافة تطبيق شامل `impl<T: Scorable> Report for T` يحصل `Exam` تلقائيًا على `summary()` دون كتابة `impl Report for Exam`:
+ثانيًا، نضيف السمة `Report` والتنفيذ الشامل `impl<T: Scorable> Report for T` بحيث يحصل أي نوع يطبّق `Scorable` على `summary()` تلقائيًا:
+
+```rust
+trait Scorable {
+    fn raw(&self) -> u32 {
+        75
+    }
+}
+trait Report {
+    fn summary(&self) -> String;
+}
+impl<T: Scorable> Report for T {
+    fn summary(&self) -> String {
+        format!("score={} pass={}", self.raw(), self.raw() >= 50)
+    }
+}
+impl Scorable for () {}
+println!("{}", ().summary()); // score=75 pass=true
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنح التنفيذ الشامل `impl<T: Scorable> Report for T` دالة `summary()` لكل نوع يطبّق `Scorable` تلقائيًا دون كتابة `impl Report` لكل نوع.
+2. نطبع `().summary()` فتظهر `score=75 pass=true` عبر التنفيذ الشامل نفسه.
+
+ثالثًا، نمرّر `Exam(75)` إلى دالة `print_report<T>(x: &T) where T: Report`:
 
 ```rust
 trait Report {
     fn summary(&self) -> String;
 }
-impl<T: std::fmt::Display> Report for T {
+struct Exam(u32);
+impl Report for Exam {
     fn summary(&self) -> String {
-        format!("score={self}")
+        format!("score={} pass={}", self.0, self.0 >= 50)
     }
 }
-fn print_report<T: Report>(x: &T) {
+fn print_report<T>(x: &T) where T: Report {
     println!("{}", x.summary());
 }
-print_report(&75u32);
-// score=75
+print_report(&Exam(75));
+// score=75 pass=true
 ```
 
 **شرح خطوةً بخطوة:**
-1. يطبّق التنفيذ الشامل `impl<T: std::fmt::Display> Report for T` دالة `summary` لكل نوع يطبّق `Display`.
-2. تستقبل `print_report<T: Report>` المرجع `&75u32` وتستدعي `summary()` تلقائيًا فتطبع `score=75`.
+1. تقبل `print_report<T>(x: &T) where T: Report` أي مرجع يطبّق `Report` عبر عبارة `where`.
+2. عند استدعاء `print_report(&Exam(75))` يُطبع `score=75 pass=true`.
 
 </details>
 

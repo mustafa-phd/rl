@@ -158,8 +158,7 @@ assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".p
 ```rust
 use std::net::{IpAddr, Ipv6Addr as V6, SocketAddr};
 fn valid_host(h: &str) -> bool {
-    if h.starts_with('[') && h.ends_with(']') { h[1..h.len() - 1].parse::<V6>().is_ok() }
-    else {
+    if h.starts_with('[') && h.ends_with(']') { h[1..h.len() - 1].parse::<V6>().is_ok() } else {
         let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
         !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
     }
@@ -169,14 +168,15 @@ impl PinnedPublicEndpoint {
     fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self>
         { (valid_host(h) && ok(a.ip())).then(|| Self(h.into(), a)) }
 }
-let ep = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).unwrap();
-assert_eq!((ep.0.as_str(), ep.1.port()), ("[::1]", 443));
+let a: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+let ep = PinnedPublicEndpoint::new("[2001:db8::1]", a, |ip| !ip.is_loopback()).unwrap();
+assert_eq!((ep.0.as_str(), ep.1.port()), ("[2001:db8::1]", 443));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تتحقق `valid_host` من عناوين `IPv6` المحاطة بـ `[...]` عبر `Ipv6Addr`، وترفض لأسماء النطاقات أي بايت تحكم أو `@` أو `\` أو `?` أو `#`.
 2. لا يُنشئ `PinnedPublicEndpoint::new` المثيل إلا عند نجاح `valid_host(h)` ومؤشر دالة الفحص `ok(a.ip())`.
-3. يثبت التأكيد قبول `"[::1]"` مع المنفذ `443` وتخزين العنوان المثبّت داخل `PinnedPublicEndpoint`.
+3. يثبت التأكيد قبول عنوان التوثيق غير المحلّي `"[2001:db8::1]"` مع المنفذ `443` بعد اجتياز شرط `!ip.is_loopback()` وتخزينه داخل `PinnedPublicEndpoint`.
 
 ### خطأ قريب (`Near-Miss`): تمرير رابط نصي خام بدل `PinnedPublicEndpoint`
 

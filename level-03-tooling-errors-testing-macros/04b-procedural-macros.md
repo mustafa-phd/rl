@@ -277,31 +277,7 @@ pub fn build_route_arm(e: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> 
 1. تفحص `build_route_arm` اسم الطريقة (`GET` | `POST` | `PUT` | `DELETE`) وتتحقّق أن المسار يبدأ بـ `'/'`، وإلا تُعيد `syn::Error::new_spanned` مرتبطًا بالرمز المخالف بالضبط.
 2. عند نجاح الفحص، تُعيد ذراع `match` جاهزةً داخل `proc_macro2::TokenStream` لدمجها في التوجيه النهائي.
 
-الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يترجم بمفرده (وللنسخة الكاملة متعددة الدوال مع التحقق الدلالي راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
-
-```rust
-// [خارجي: proc-macro = true مع syn ("full") و quote]
-use syn::{parse::{Parse, ParseStream}, Ident, LitStr, Token};
-
-struct RouteEntry {
-    method: String,
-    path: LitStr,
-    handler: Ident,
-}
-impl Parse for RouteEntry {
-    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
-        let (method, path) = (i.parse::<Ident>()?.to_string(), i.parse()?);
-        i.parse::<Token![=>]>()?;
-        Ok(Self { method, path, handler: i.parse()? })
-    }
-}
-```
-
-**ما يحدث خطوة خطوة:**
-1. يقرأ `RouteEntry::parse` اسم الطريقة (`Ident`) ثم المسار (`LitStr`) ثم الفاصل `=>` عبر `Token![=>]` وأخيرًا معرّف المعالج `handler`.
-2. تُبقي الحقول المسماة (`method`, `path`, `handler`) دلالة كل عنصر واضحة بدل الفهارس الموضعية.
-
-ثم يجمع الماكرو `route_table!` البنود المحلَّلة عبر `Punctuated::parse_terminated` ويولّد إغلاق التوجيه بـ `quote::quote!`:
+الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يقرأ `METHOD "/path" => handler` عبر `Punctuated::parse_terminated_with` ويولّد ذراع `match` لكل بند بـ `quote::quote!` (وللنسخة الكاملة متعددة الدوال مع التحقق الدلالي راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]

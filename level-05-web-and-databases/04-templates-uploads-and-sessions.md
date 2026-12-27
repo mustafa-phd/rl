@@ -151,30 +151,29 @@ println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_hea
 لنجمع المسارات الثلاثة معًا في دالة متماسكة تفحص الجلسة ثم البايتات السحرية ثم تُصيّر بطاقة `HTML` مُهرَّبة بالكامل:
 
 ```rust
-fn esc(s: &str) -> String {
+fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 fn save_avatar(user: Option<&str>, b: &[u8], id: &str) -> Result<String, &'static str> {
-    let who = user.ok_or("401")?;
+    let who = user.ok_or("401 unauthenticated")?;
     b.starts_with(b"\x89PNG\r\n\x1a\n").then_some(()).ok_or("415")?;
-    Ok(format!("<p>{} -> uploads/{}.png</p>", esc(who), esc(id)))
+    Ok(format!("<p>{} -> uploads/{}.png</p>", escape_markup(who), escape_markup(id)))
 }
-fn main() -> Result<(), &'static str> {
-    let png = b"\x89PNG\r\n\x1a\npx";
-    println!("{} | {:?}", save_avatar(Some("سارة <x>"), png, "c7")?, save_avatar(None, png, "c7"));
-    // <p>سارة &lt;x&gt; -> uploads/c7.png</p> | Err("401")
-    Ok(())
-}
+let png = b"\x89PNG\r\n\x1a\npx";
+let ok = save_avatar(Some("سارة <admin>"), png, "c7").unwrap();
+let err = save_avatar(None, png, "c7");
+println!("{ok} | {err:?}");
+// <p>سارة &lt;admin&gt; -> uploads/c7.png</p> | Err("401 unauthenticated")
 ```
 
 **ما يحدث خطوة خطوة:**
 1. ترفض `save_avatar` أي طلب بلا جلسة مصادَقة (`None`) بخطأ `"401 unauthenticated"`.
-2. تتحقّق من البايتات السحرية لصورة `PNG` قبل توليد المسار العشوائي `uploads/c7e2.png`.
-3. تمرّر اسم المستخدم والمسار عبر `escape_html` قبل بناء وسم `<p>`، فتتحوّل `<admin>` إلى `&lt;admin&gt;` بأمان.
+2. تتحقّق من البايتات السحرية لصورة `PNG` قبل توليد المسار `uploads/c7.png`.
+3. تمرّر اسم المستخدم والمعرّف عبر `escape_markup` قبل بناء وسم `<p>`، فتتحوّل `<admin>` إلى `&lt;admin&gt;` بأمان.
 
 ### خطأ قريب (Near-Miss): بناء مسار التخزين من اسم الملف القادم من العميل
 
-انظر ما يحدث عندما ندمج اسم الملف المرسل من المستخدم مباشرةً داخل مجلد الرفع: يستطيع المهاجم تمرير `"../../etc/cron.d/pwn"` للخروج من مجلد الرفع بالكامل!
+انظر ما يحدث عندما ندمج اسم الملف المرسل من المستخدم مباشرةً داخل مجلد الرفع: يستطيع المهاجم تمرير `"../../etc/passwd"` للخروج من مجلد الرفع بالكامل!
 
 ```rust
 // ❌ [runtime] الوثوق باسم الملف القادم من العميل يفتح ثغرة تجاوز المسار (Path Traversal)!

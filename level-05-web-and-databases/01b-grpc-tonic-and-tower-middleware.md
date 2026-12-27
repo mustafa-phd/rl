@@ -16,11 +16,13 @@
 
 > **حدود الملكية والترابط المنهجي:** يكمّل هذا الدرس (**5.1ب**) أساسيات `HTTP` و `Axum` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) ببناء خدمات `gRPC` وطبقات `tower`، ويعتمد فقط على أساسيات `async`/`await` في Rust (قراءة اختيارية: [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)).
 
-## أول خادم وعميل `gRPC` يعملان فعليًا بـ `tonic`
+## أول رسالة `tonic` محلية واستدعاء عميل `gRPC` فوق `HTTP/2`
 
 **المشكلة:** كيف تتخاطب خدمتان داخليتان عبر الشبكة بدوال مقيّدة بالأنواع ورسائل ثنائية مضغوطة دون بناء روابط `HTTP` أو تحليل نصوص `JSON` يدويًا؟
 
-**التشبيه:** الاتصال عبر `gRPC` يشبه **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة؛ ويتوقف التشبيه لأن `gRPC` يحمل مئات المكالمات المتزامنة فوق اتصال `HTTP/2` واحد وبعقد ثنائي صارم (`Protobuf`). قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف يبدو خادم وعميل `tonic` يعملان فعليًا على المنفذ `50051`.
+**التشبيه:** الاتصال عبر `gRPC` يشبه **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة؛ ويتوقف التشبيه لأن `gRPC` يحمل مئات المكالمات المتزامنة فوق اتصال `HTTP/2` واحد وبعقد ثنائي صارم (`Protobuf`).
+
+قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف تعمل أغلفة رسائل `tonic` محليًا ثم كيف يرسل العميل استدعاءً نحو المنفذ `50051` (وللخادم الكامل المرتبط بمنفذ شبكة راجع الحزمة المرافقة [`examples/level-05-web-db/`](../examples/level-05-web-db/)).
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة فيها:
 - **`prost::Message` (`HelloMsg`):** في المشروع الحقيقي يولّده `tonic-build` وتستورده بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكله المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
@@ -45,7 +47,7 @@ fn main() {
 
 **ما يحدث خطوة خطوة:**
 1. تعرّف `#[derive(Clone, prost::Message)]` رسالة `HelloMsg` بوسم الحقل `tag = "1"` للترميز الثنائي.
-2. تغلّف `Request::new` الطلب، ثم تستخرج `req.into_inner().text` وتبني الرد داخل `Response::new`.
+2. تغلّف `Request::new` الطلب محليًا، ثم تستخرج `req.into_inner().text` وتبني الرد داخل `Response::new`.
 3. يفكّ `out.into_inner().text` تغليف الاستجابة ويطبع `reply=Hello, Nadia!`.
 
 وفي جهة العميل عبر الشبكة، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloMsg` عبر قناة `HTTP/2` وتستقبل الرد مقيّدًا بالأنواع (وهو ما يولّده غلاف العميل داخليًا):
@@ -59,16 +61,16 @@ struct HelloMsg {
     text: String,
 }
 async fn call_greeter(name: &str) -> Result<HelloMsg, Box<dyn std::error::Error>> {
-    let mut grpc = Grpc::new(Endpoint::from_static("http://127.0.0.1:50051").connect().await?);
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let mut grpc = Grpc::new(channel);
     grpc.ready().await?;
     let path = tonic::codegen::http::uri::PathAndQuery::from_static("/greeter.Greeter/SayHello");
     let req = Request::new(HelloMsg { text: name.into() });
-    let resp = grpc.unary(req, path, ProstCodec::<HelloMsg, HelloMsg>::default()).await?;
-    Ok(resp.into_inner())
+    Ok(grpc.unary(req, path, ProstCodec::<HelloMsg, HelloMsg>::default()).await?.into_inner())
 }
 ```
 
-عند تشغيل الخادم ثم استدعاء `call_greeter("Nadia").await?`، يُرمَّز الطلب بـ `Protobuf` فوق `HTTP/2` ويردّ الخادم فورًا:
+عند تشغيل خادم `gRPC` على المنفذ `50051` ثم استدعاء `call_greeter("Nadia").await?`، يُرمَّز الطلب بـ `Protobuf` فوق `HTTP/2` ويردّ الخادم فورًا:
 
 ```text
 Request  => HelloMsg { text: "Nadia" }
@@ -76,10 +78,10 @@ Response => HelloMsg { text: "Hello, Nadia!" }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يفتح العميل قناة `HTTP/2` نحو المنفذ `50051` عبر `Endpoint::from_static(...).connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
-2. يرسل `grpc.unary` الطلب `HelloMsg` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد الرد مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
+1. يفتح العميل قناة `channel` عبر `Endpoint::from_static("http://127.0.0.1:50051").connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
+2. يرسل `grpc.unary` الطلب `HelloMsg` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد الرد مقيّدًا بالأنواع بعد فك تغليفه بـ `.into_inner()`.
 
-لكن من أين جاءت هياكل `HelloRequest` و `HelloReply` وسمة `Greeter`؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
+في المثالين السابقين عرّفنا `HelloMsg` يدويًا لتبسيط الفكرة؛ لكن في المشاريع الحقيقية كيف نولّد هياكل الطلب والاستجابة (`HelloRequest` و `HelloReply`) وسمة الخدمة `Greeter` تلقائيًا؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
 
 ## 1. عقد الخدمة في ملف `.proto` وتوليد الأنواع بـ `tonic-build`
 
