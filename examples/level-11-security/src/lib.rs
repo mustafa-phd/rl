@@ -13,6 +13,10 @@
 //!   في `examples/level-09-crypto-pqc`.
 //! - [`noise_transport`] (الدرس 11.3): مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` في الذاكرة
 //!   ونقل رسائل مشفّرة ومصادَق عليها عبر `snow` دون الحاجة إلى شبكة أو HSM عتادي.
+//! - [`vault`] (الدرس 11.3): محاكاة وحدة أمن العتاد (`HSM`) عبر `HMAC-SHA256` ومقبض مفتاح معتم
+//!   (`HmacVault` و`RateLimitedVault`) مع تصفير تلقائي عبر `ZeroizeOnDrop`.
+//! - [`tls_signer`] (الدرس 11.3): مُوقِّع `rustls` مخصّص حقيقي (`SigningKey` + `Signer`) يوقّع
+//!   مصافحة `TLS 1.3` (`CertificateVerify`) بخوارزمية `Ed25519` دون تصدير المفتاح الخام.
 //! - [`cgroup`] (الدرس 11.4): نموذج `CgroupV2::try_admit` لضبط `memory.max` و `pids.max`
 //!   عبر `checked_add` وتراجع ذرّي عند تجاوز أي سقف.
 //! - [`policy`] (درسا 11.4 و 11.5): التحقق من سياسة عزل Linux (`IsolationPolicy`: قائمة

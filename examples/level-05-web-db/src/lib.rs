@@ -36,6 +36,12 @@
 //!   واستعلامات معلَّمة (`params![]`) تثبت مقاومة حقن SQL (`SQL Injection`).
 //! - [`kv_store`] (الدرس 5.2): مخزن مفاتيح-قيم B-Tree بـ Rust نقي ومعاملات ACID عبر
 //!   `redb` (`TableDefinition`، `begin_write`/`commit`، `begin_read`).
+//! - [`templates`] (الدرس 5.4): القوالب الآمنة (`HTML Auto-Escaping`) لترميز محارف HTML الخاصة
+//!   تلقائيًا (`&`, `<`, `>`, `"`, `'`) ومنع حقن السكربتات (`XSS`).
+//! - [`uploads`] (الدرس 5.4): رفع الملفات المحدود والآمن (`Bounded File Uploads`) بسقف حجم صارم،
+//!   وكشف النوع عبر البايتات السحرية (`Magic Bytes`)، وتعقيم اسم الملف ضد اجتياز المسار (`Path Traversal`).
+//! - [`sessions`] (الدرس 5.4): الجلسات الخادمية والموقَّعة (`Signed Server-Side Sessions`) بسمات
+//!   `HttpOnly`/`SameSite`/`Secure` وتوقيع `HMAC-SHA256` فوق `PAE` ومخزن `KeyedTtlStore` وتدوير الجلسة.
 //!
 //! ```
 //! use level_05_web_db::libsql_store::LibsqlStore;

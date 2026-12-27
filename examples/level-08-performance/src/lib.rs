@@ -1,5 +1,5 @@
-//! أمثلة واختبارات عملية للمستوى 8: محلية ذاكرة التخزين المؤقت (`AoS`/`SoA`)، المسارات الصفرية التخصيص (`BumpArena`)،
-//! المعالجة المتجهية (`wide::f32x8` و`std::arch`)، وماسحات SWAR/AVX2 (`scanner`، `gigatoken`، `simdxml`، `utf8`).
+//! أمثلة واختبارات عملية للمستوى 8: محلية ذاكرة التخزين المؤقت (`AoS`/`SoA`)، المسارات الصفرية التخصيص (`BumpArena` في [`arena`])،
+//! المعالجة المتجهية (`wide::f32x8` و`std::arch`)، وماسحات SWAR/AVX2 ([`scanner`]، [`gigatoken`]، [`simdxml`]، [`utf8`]).
 
 pub mod arena;
 #[forbid(unsafe_code)]
