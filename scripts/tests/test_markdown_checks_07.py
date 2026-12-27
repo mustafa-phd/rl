@@ -158,9 +158,33 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         self.assertTrue(any("uses `as` casting" in e for e in errors), errors)
 
     def test_l1_2_enforces_order_and_bans_lifetimes_borrows_deref_and_closures(self) -> None:
-        from tests._fixtures import build_l1_2_good_lesson
-
-        good_l1_2 = build_l1_2_good_lesson()
+        good_l1_2 = (
+            "# 1.2 الدوال\n\n"
+            "## العوامل الأساسية\n\n"
+            "```rust\n"
+            "let mut x = 2u16;\n"
+            "let prod = x * 3;\n"
+            "let ok = (prod == 6) || (prod == 0);\n"
+            "let bits = 0b01u8 | 0b10u8;\n"
+            "x += 1;\n"
+            'println!("{ok} {bits} {x}");\n'
+            "// true 3 3\n"
+            "```\n\n"
+            "## مطابقة الأنماط بـ `match`\n\n"
+            "```rust\n"
+            "let p = 443u16;\n"
+            "let ok = matches!(p, 80 | 443);\n"
+            'let s = match p { 443 => "HTTPS", _ => "other" };\n'
+            'println!("{ok} {s}");\n'
+            "// true HTTPS\n"
+            "```\n\n"
+            "## الحلقات المُسمّاة والكتل المُسمّاة\n\n"
+            "```rust\n"
+            "let res: u8 = 'blk: { break 'blk 7; };\n"
+            'println!("{res}");\n'
+            "// 7\n"
+            "```\n"
+        )
         self.assertEqual(
             self._run_check(good_l1_2, "level-01-foundations/02-functions-and-control-flow.md"),
             [],
@@ -257,10 +281,8 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         good_l1_7 = (
             "# 1.7 أدوات اليوم الأول\n\n"
             "```rust\n"
-            "use std::process::ExitCode;\n"
-            "fn main() -> ExitCode {\n"
-            "    ExitCode::SUCCESS\n"
-            "}\n"
+            "let port = 8080u16;\n"
+            'eprintln!("port={port}");\n'
             "```\n"
         )
         self.assertEqual(
@@ -277,8 +299,11 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
             "    let local = String::from(\"ok\");\n"
             "    f(&local)\n"
             "}\n"
-            "fn byte_len(s: &str) -> usize { s.len() }\n"
-            "assert_eq!(call_on_local(byte_len), 2);\n"
+            "fn byte_len(s: &str) -> usize {\n"
+            "    s.len()\n"
+            "}\n"
+            'println!("{}", call_on_local(byte_len));\n'
+            "// 2\n"
             "```\n"
         )
         self.assertEqual(

@@ -248,17 +248,17 @@ class TestTypestateComplianceLintPart2(unittest.TestCase):
 
             compliant_body = (
                 "mod auth {\n"
-                "    use std::marker::PhantomData;\n"
                 "    mod sealed { pub trait Sealed {} }\n"
                 "    pub trait State: sealed::Sealed {}\n"
-                "    pub struct Unauthenticated(());\n"
                 "    pub struct Authenticated(());\n"
-                "    impl sealed::Sealed for Unauthenticated {}\n"
                 "    impl sealed::Sealed for Authenticated {}\n"
-                "    impl State for Unauthenticated {}\n"
                 "    impl State for Authenticated {}\n"
-                "    pub struct Session<S: State> { user: String, _s: PhantomData<fn() -> S> }\n"
-                "    impl Session<Authenticated> { pub fn secret(&self) -> &str { &self.user } }\n"
+                "    pub struct Session<S: State> { _s: std::marker::PhantomData<fn() -> S> }\n"
+                "    impl Session<Authenticated> {\n"
+                "        pub fn ok(&self) -> bool {\n"
+                "            true\n"
+                "        }\n"
+                "    }\n"
                 "}\n"
             )
             write_lesson(compliant_body)

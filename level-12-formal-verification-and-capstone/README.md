@@ -65,10 +65,10 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification 
 ./examples/level-12-verification/verify_formal.sh --only creusot --strict
 ```
 
-### مختبر البداية العملي ومشروع التخرج غير المحلول (`exercises` — 16 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع التخرج غير المحلول (`exercises` — 17 اختبارًا فاشلًا عمدًا)
 
-- **الحزمة والنواة (`ex-12-invariants` — 16 تمرينًا فاشلًا عمدًا):** [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم تمارين النواة (`rle_encode`/`rle_decode` المغلق على الفشل عبر `RleDecodeError`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
-- **التشخيص ومشروع التخرج:** تضم أيضًا **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`.
+- **الحزمة والنواة (`ex-12-invariants` — 17 اختبارًا فاشلًا عمدًا):** [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم تمارين النواة (`rle_encode`/`rle_decode` المغلق على الفشل عبر `RleDecodeError`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
+- **التشخيص ومشروع التخرج وميزانية التخصيص:** تضم أيضًا **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`، واختبار ميزانية التخصيص في [`exercises/ex-12-invariants/tests/allocation_budgets.rs`](../exercises/ex-12-invariants/tests/allocation_budgets.rs).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
@@ -91,7 +91,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 16 في `ex-12-invariants` (التمارين الأساسية + `drills_compile_and_pass` + `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 17 في `ex-12-invariants` (التمارين الأساسية + `drills_compile_and_pass` + `milestone::tests::*` + `tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-12-invariants/drills/` وتفهم سبب كل خطأ (`E0603`/`E0599`/`E0308`/`E0382`).
 - [ ] تميّز بدقة بين ضمانات `proptest` (عشوائي)، `Kani` (محدود)، و `Verus`/`Creusot` (استنتاجي غير محدود).
 - [ ] تفصل النواة المنطقية النقية عن طبقة I/O وتفرض الثوابت عبر `Sealed Typestate` و `DrainQueue` بصفر تحذيرات `clippy -D warnings`.
