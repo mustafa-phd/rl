@@ -156,18 +156,18 @@ assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".p
 ```rust
 use std::net::{IpAddr, Ipv6Addr as V6, SocketAddr};
 fn valid_host(h: &str) -> bool {
-  if h.starts_with('[') && h.ends_with(']') { return h[1..h.len()-1].parse::<V6>().is_ok(); }
-  let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
-  !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
+    if h.starts_with('[') && h.ends_with(']') { return h[1..h.len() - 1].parse::<V6>().is_ok(); }
+    let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
+    !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
 }
-struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
+struct PinnedPublicEndpoint(String, SocketAddr);
 impl PinnedPublicEndpoint {
     fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self> {
-        (valid_host(h) && ok(a.ip())).then(|| Self { host: h.into(), addr: a })
+        (valid_host(h) && ok(a.ip())).then(|| Self(h.into(), a))
     }
 }
 let ep = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).unwrap();
-assert_eq!((ep.host.as_str(), ep.addr.port()), ("[::1]", 443));
+assert_eq!((ep.0.as_str(), ep.1.port()), ("[::1]", 443));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -181,7 +181,9 @@ assert_eq!((ep.host.as_str(), ep.addr.port()), ("[::1]", 443));
 
 ```rust
 struct PinnedPublicEndpoint(std::net::SocketAddr);
-fn dispatch_webhook(_ep: PinnedPublicEndpoint) {}
+fn dispatch_webhook(ep: PinnedPublicEndpoint) {
+    let _ = ep;
+}
 let user_url = "http://169.254.169.254/latest/meta-data/";
 // ❌ تمرير رابط المستخدم النصي مباشرة دون Resolve-Once + IP Check
 dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&str`
@@ -470,21 +472,20 @@ fn webhook_target_rejects_legacy_ip_and_localhost() {
 يوحّد `AuthorityHost<'a>` تحليل `Host` و`:authority` مع مقارنة نطاق غير حساسة لحالة الأحرف عبر `ValidatedDnsName<'a>`، رافضًا `userinfo@` و`0x` والمنافذ البادئة بصفر:
 
 ```rust
-#[derive(Eq)] struct ValidatedDnsName<'a>(&'a str);
-impl PartialEq for ValidatedDnsName<'_> {
-    fn eq(&self, o: &Self) -> bool { self.0.eq_ignore_ascii_case(o.0) }
-}
-fn parse_authority(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
+#[derive(PartialEq, Eq)] struct ValidatedDnsName(String);
+fn parse_authority(val: &str) -> Option<(ValidatedDnsName, Option<u16>)> {
     let (h, q) = val.split_once(':').map_or((val, None), |(h, q)| (h, Some(q)));
-    let p = q.map(|q| q.bytes().all(|b| b.is_ascii_digit()).then(|| q.parse().ok())
-        .flatten().filter(|&n| n > 0 && !q.starts_with('0')).ok_or(())).transpose().ok()?;
-    let lbl = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+    let p = q.map(|q| (q.bytes().all(|b| b.is_ascii_digit()) && !q.starts_with('0'))
+        .then(|| q.parse().ok()).flatten().filter(|&n| n > 0).ok_or(())).transpose().ok()?;
+    let lbl = |l: &str| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-')
         && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let t = h.rsplit('.').next().unwrap_or("");
-    let num = t.bytes().all(|b| b.is_ascii_digit()) || (t.starts_with('0') && t.len() > 1);
-    let ok = !h.is_empty() && h.len() <= 253 && h.split('.').all(lbl) && !num;
-    ok.then_some((ValidatedDnsName(h), p)) }
-assert!(parse_authority("Example.COM:443") == Some((ValidatedDnsName("example.com"), Some(443))));
+    let ok = !h.is_empty() && h.len() <= 253 && h.split('.').all(lbl)
+        && !(t.bytes().all(|b| b.is_ascii_digit()) || (t.starts_with('0') && t.len() > 1));
+    ok.then(|| (ValidatedDnsName(h.to_ascii_lowercase()), p))
+}
+let ok = parse_authority("Example.COM:443");
+assert!(ok == Some((ValidatedDnsName("example.com".into()), Some(443))));
 ```
 
 **ما يحدث خطوة خطوة:**

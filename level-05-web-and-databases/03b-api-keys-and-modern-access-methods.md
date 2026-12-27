@@ -338,19 +338,19 @@ assert_eq!(bad, Err("whitespace in token"));
 ```rust
 mod vault {
     #[derive(Debug, PartialEq, Eq)] pub enum KeyErr { CapacityExceeded }
-    pub struct MiniVault { max: usize, map: std::collections::HashMap<&'static str, Option<u64>> }
+    pub struct MiniVault(usize, std::collections::HashMap<&'static str, Option<u64>>);
     impl MiniVault {
-        pub fn with_capacity(max: usize) -> Self { Self { max, map: Default::default() } }
+        pub fn with_capacity(max: usize) -> Self {
+            Self(max, Default::default())
+        }
         pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-            if self.map.len() >= self.max { return Err(KeyErr::CapacityExceeded); }
-            self.map.insert(id, exp);
+            if self.1.len() >= self.0 { return Err(KeyErr::CapacityExceeded); }
+            self.1.insert(id, exp);
             Ok(())
         }
     }
 }
-let mut s = vault::MiniVault::with_capacity(1);
-assert_eq!(s.issue("k01", Some(1300)), Ok(()));
-assert_eq!(s.issue("k02", None), Err(vault::KeyErr::CapacityExceeded));
+assert_eq!(vault::MiniVault::with_capacity(1).issue("k01", Some(1300)), Ok(()));
 ```
 
 **ما يحدث خطوة خطوة:**

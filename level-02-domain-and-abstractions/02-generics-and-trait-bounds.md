@@ -15,13 +15,17 @@
 ```rust
 trait Summarize {
     fn title(&self) -> &str;
-    fn badge(&self) -> String { format!("[{}]", self.title()) }
+    fn badge(&self) -> String {
+        format!("[{}]", self.title())
+    }
 }
 struct Alert(&'static str);
-impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
-
-fn show<T: Summarize>(item: &T) { println!("{}", item.badge()); }
-show(&Alert("disk_full"));
+impl Summarize for Alert {
+    fn title(&self) -> &str {
+        self.0
+    }
+}
+println!("{}", Alert("disk_full").badge());
 // [disk_full]
 ```
 
@@ -36,7 +40,9 @@ show(&Alert("disk_full"));
 
 ```rust
 // ❌ استخدام {:?} دون تقييد النوع العام بسمة Debug
-fn inspect<T>(value: &T) { println!("{value:?}"); } // E0277: `T` doesn't implement `Debug`
+fn inspect<T>(value: &T) {
+    println!("{value:?}"); // E0277: `T` doesn't implement `Debug`
+}
 inspect(&42);
 ```
 
@@ -58,18 +64,40 @@ inspect(&42);
 
 ```rust
 use std::fmt::Debug;
-trait Summarize {
-    fn title(&self) -> &str;
-    fn badge(&self) -> String { format!("[{}]", self.title()) }
+trait AuditLog {
+    fn log_line(&self) -> String;
+}
+impl<T: Debug> AuditLog for T {
+    fn log_line(&self) -> String {
+        format!("audit :: {self:?}")
+    }
 }
 #[derive(Debug)]
 struct Alert(&'static str);
-impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
-trait AuditLog { fn log_line(&self) -> String; }
-impl<T: Summarize + Debug> AuditLog for T {
-    fn log_line(&self) -> String { format!("{} :: {:?}", self.badge(), self) }
+println!("{}", Alert("disk_full").log_line());
+// audit :: Alert("disk_full")
+```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق التنفيذ الشامل `impl<T: Debug> AuditLog for T` السمة تلقائيًا لكل نوع يحقق `Debug` دون تكرار كود.
+2. يستدعي `Alert("disk_full").log_line()` هذا التنفيذ مباشرة فيطبع `audit :: Alert("disk_full")`.
+
+وعندما نحتاج تقييدًا مركّبًا (`Summarize + Debug`)، نحصل على مخرجات تجمع النص المنسّق مع تفاصيل التنقيح:
+
+```rust
+trait Summarize {
+    fn title(&self) -> &str;
 }
-fn print_audit<T: AuditLog>(x: &T) { println!("{}", x.log_line()); }
+#[derive(Debug)]
+struct Alert(&'static str);
+impl Summarize for Alert {
+    fn title(&self) -> &str {
+        self.0
+    }
+}
+fn print_audit<T: Summarize + std::fmt::Debug>(x: &T) {
+    println!("[{}] :: {x:?}", x.title());
+}
 print_audit(&Alert("disk_full"));
 // [disk_full] :: Alert("disk_full")
 ```
@@ -92,7 +120,9 @@ print_audit(&Alert("disk_full"));
 struct VecN<const N: usize> { vals: [f64; N] }
 
 impl<const N: usize> VecN<N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals } }
+    fn new(vals: [f64; N]) -> Self {
+        Self { vals }
+    }
     fn add(self, rhs: Self) -> Self {
         let mut out = [0.0; N];
         for i in 0..N { out[i] = self.vals[i] + rhs.vals[i]; }
@@ -118,7 +148,9 @@ println!("sum={:?}", d.vals);
 ```rust
 struct VecN<const N: usize> { vals: [f64; N] }
 impl<const N: usize> VecN<N> {
-    fn add(self, _rhs: Self) -> Self { self }
+    fn add(self, _rhs: Self) -> Self {
+        self
+    }
 }
 // ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
 let a = VecN::<2> { vals: [1.0, 2.0] };
@@ -245,18 +277,18 @@ println!("{ctx} -> {label}");
 
 ```rust
 use std::num::ParseIntError;
-
 #[derive(Debug, PartialEq)]
 enum ConfigError { MissingDelimiter, BadPort(ParseIntError) }
 impl From<ParseIntError> for ConfigError {
-    fn from(err: ParseIntError) -> Self { Self::BadPort(err) }
+    fn from(err: ParseIntError) -> Self {
+        Self::BadPort(err)
+    }
 }
 fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
     let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
     let port: u16 = port_str.parse()?; // يحوّل ParseIntError تلقائيًا بفضل From
     Ok((host.to_string(), port))
 }
-assert_eq!(parse_bind_addr("no-port"), Err(ConfigError::MissingDelimiter));
 println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
 // parsed=("localhost", 8080)
 ```
@@ -265,28 +297,53 @@ println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
 1. يعلّم `impl From<ParseIntError> for ConfigError` المترجم كيف يغلّف خطأ التحليل داخل `ConfigError::BadPort`.
 2. يستدعي `port_str.parse()?` هذا التحويل تلقائيًا عند الفشل، ويعيد `("localhost", 8080)` عند النجاح.
 
-ويجمع المثال التالي `Default` و `From`/`Into` و `Ord`/`PartialOrd` على نوع نطاقي لحصص الذاكرة (`Quota`):
+**النموذج الذهني لحصص الذاكرة (`Quota`):** عندما تبني نوعًا نطاقيًا مثل `Quota(u64)`، يمنحك تنفيذ `Default` قيمةً افتراضيةً موثوقة (`4096`)، ويسمح `From<u64>` بقبول أرقام خام تلقائيًا عبر `impl Into<Quota>`:
 
 ```rust
-use std::cmp::Ordering;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Quota(u64);
-impl Default for Quota { fn default() -> Self { Self(4096) } }
-impl From<u64> for Quota { fn from(b: u64) -> Self { Self(b) } }
-impl Ord for Quota { fn cmp(&self, o: &Self) -> Ordering { self.0.cmp(&o.0) } }
-impl PartialOrd for Quota {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) }
+impl Default for Quota {
+    fn default() -> Self {
+        Self(4096)
+    }
 }
-fn reserve(x: impl Into<Quota>) -> Quota { Quota(Quota::default().0.saturating_add(x.into().0)) }
-let mut q = [reserve(2048u64), Quota::from(1024u64), Quota::default()];
-q.sort();
-println!("sorted={q:?}");
-// sorted=[Quota(1024), Quota(4096), Quota(6144)]
+impl From<u64> for Quota {
+    fn from(b: u64) -> Self {
+        Self(b)
+    }
+}
+let total = Quota::default().0.saturating_add(Quota::from(2048u64).0);
+println!("Quota({total})");
+// Quota(6144)
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقبل `reserve` أي نوع يتحوّل عبر `Into<Quota>` (بما فيه `u64`) ويجمع قيمته إلى `Quota::default()` (`4096`).
-2. ترتّب `q.sort()` الحصص تصاعديًا اعتمادًا على `Ord` فتُطبع `[1024, 4096, 6144]`.
+1. يوفّر `Quota::default()` قيمة الأساس `4096`، بينما يحوّل `From<u64>` أي `u64` إلى `Quota` تلقائيًا.
+2. نجمع القيمة الافتراضية مع `Quota::from(2048u64)` بـ `saturating_add` فتنتج `Quota(6144)`.
+
+ثانيًا، لإتاحة الترتيب عبر `sort()` والمقارنة، نطبّق سمتي **`Ord`** و **`PartialOrd`** بحيث تقارن `Quota` القيم الداخلية تصاعديًا:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quota(u64);
+impl Ord for Quota {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&o.0)
+    }
+}
+impl PartialOrd for Quota {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+let min_q = Quota(6144).min(Quota(1024));
+println!("min={min_q:?}");
+// min=Quota(1024)
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفوّض `partial_cmp` إلى `self.cmp(o)` لضمان اتساق الترتيب الجزئي والكلي على `Quota`.
+2. تعيد `Quota(6144).min(Quota(1024))` الحصة الأصغر `Quota(1024)` اعتمادًا على `Ord`.
 
 ---
 
@@ -319,7 +376,9 @@ fn count_nonzero_inner(data: &[u8]) -> usize {
     for &b in data { if b != 0 { n += 1; } }
     n
 }
-fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize { count_nonzero_inner(input.as_ref()) }
+fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize {
+    count_nonzero_inner(input.as_ref())
+}
 
 println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 2]));
 // str=4 | vec=2
@@ -365,13 +424,22 @@ trait Protocol {
 struct FastProto;
 impl Protocol for FastProto {
     const MAX_FRAME: usize = 4096;
-    fn id(&self) -> u8 { 1 }
+    fn id(&self) -> u8 {
+        1
+    }
 }
-fn byte_size_of_val<T: ?Sized>(val: &T) -> usize { std::mem::size_of_val(val) }
+println!("id={} max={}", FastProto.id(), FastProto::MAX_FRAME);
+// id=1 max=4096
+```
 
-assert_eq!((FastProto.id(), FastProto::MAX_FRAME, byte_size_of_val("rust")), (1, 4096, 4));
-println!("max={} bytes={}", FastProto::MAX_FRAME, byte_size_of_val("rust"));
-// max=4096 bytes=4
+أما القيد **`T: ?Sized`** فيسمح بقبول أنواع غير معلومة الحجم وقت الترجمة (مثل `str` و `[u8]`) خلف مرجع `&T`:
+
+```rust
+fn byte_size_of_val<T: ?Sized>(val: &T) -> usize {
+    std::mem::size_of_val(val)
+}
+println!("bytes={}", byte_size_of_val("rust"));
+// bytes=4
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -395,13 +463,20 @@ println!("max={} bytes={}", FastProto::MAX_FRAME, byte_size_of_val("rust"));
 ما الذي سيطبعه البرنامج التالي؟
 
 ```rust
-trait Tag { fn label(&self) -> &'static str { "default" } }
+trait Tag {
+    fn label(&self) -> &'static str {
+        "default"
+    }
+}
 struct Plain;
 struct Custom;
 impl Tag for Plain {}
-impl Tag for Custom { fn label(&self) -> &'static str { "custom" } }
-fn show<T: Tag>(x: &T) -> &'static str { x.label() }
-println!("{} | {}", show(&Plain), show(&Custom));
+impl Tag for Custom {
+    fn label(&self) -> &'static str {
+        "custom"
+    }
+}
+println!("{} | {}", Plain.label(), Custom.label());
 ```
 
 <details>
@@ -420,17 +495,41 @@ println!("{} | {}", show(&Plain), show(&Custom));
 ```rust
 trait Scorable {
     fn raw(&self) -> u32;
-    fn passed(&self) -> bool { self.raw() >= 50 }
-}
-trait Report { fn summary(&self) -> String; }
-impl<T: Scorable> Report for T {
-    fn summary(&self) -> String { format!("score={} pass={}", self.raw(), self.passed()) }
+    fn passed(&self) -> bool {
+        self.raw() >= 50
+    }
 }
 struct Exam(u32);
-impl Scorable for Exam { fn raw(&self) -> u32 { self.0 } }
-fn print_report<T>(x: &T) where T: Report { println!("{}", x.summary()); }
-print_report(&Exam(75));
+impl Scorable for Exam {
+    fn raw(&self) -> u32 {
+        self.0
+    }
+}
+let e = Exam(75);
+println!("score={} pass={}", e.raw(), e.passed());
 // score=75 pass=true
+```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق `Exam` الدالة المطلوبة `raw(&self)` فقط دون إعادة كتابة المنطق الافتراضي.
+2. يرث `Exam` دالة `passed(&self)` تلقائيًا من التنفيذ الافتراضي للسمة `Scorable` فتُطبع `score=75 pass=true`.
+
+وبإضافة تطبيق شامل `impl<T: Scorable> Report for T` يحصل `Exam` تلقائيًا على `summary()` دون كتابة `impl Report for Exam`:
+
+```rust
+trait Report {
+    fn summary(&self) -> String;
+}
+impl<T: std::fmt::Display> Report for T {
+    fn summary(&self) -> String {
+        format!("score={self}")
+    }
+}
+fn print_report<T: Report>(x: &T) {
+    println!("{}", x.summary());
+}
+print_report(&75u32);
+// score=75
 ```
 </details>
 

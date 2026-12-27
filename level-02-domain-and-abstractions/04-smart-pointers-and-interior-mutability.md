@@ -94,13 +94,16 @@ println!("Box<[u8]>={}B | Vec<u8>={}B | len={}",
 ولملكية كائنات سمات مختلفة داخل `Vec` واحد على الكومة، نستخدم **`Box<dyn Trait>`** (التي تُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، أي أن النوع المختبئ لا يحمل مراجع مؤقتة):
 
 ```rust
-trait Rule { fn name(&self) -> &'static str; }
-struct AllowAll;
-struct DenyRoot;
-impl Rule for AllowAll { fn name(&self) -> &'static str { "allow" } }
-impl Rule for DenyRoot { fn name(&self) -> &'static str { "deny-root" } }
-
-let rules: Vec<Box<dyn Rule>> = vec![Box::new(AllowAll), Box::new(DenyRoot)];
+trait Rule {
+    fn name(&self) -> &'static str;
+}
+struct Policy(&'static str);
+impl Rule for Policy {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+let rules: Vec<Box<dyn Rule>> = vec![Box::new(Policy("allow")), Box::new(Policy("deny-root"))];
 println!("rules={},{}", rules[0].name(), rules[1].name());
 // rules=allow,deny-root
 ```
@@ -120,20 +123,40 @@ println!("rules={},{}", rules[0].name(), rules[1].name());
 تطبّق المؤشرات الذكية سمة **`Deref`** ليحوّل المترجم `&String` تلقائيًا إلى `&str` و `&Box<T>` إلى `&T` بصفر تكلفة زمنية (وكذلك `&mut T` إلى `&mut U` عبر `DerefMut`، ويُمنع العكس من `&T` إلى `&mut U`):
 
 ```rust
-struct Guard(&'static str, String);
+struct Guard(String);
 impl std::ops::Deref for Guard {
     type Target = String;
-    fn deref(&self) -> &String { &self.1 }
+    fn deref(&self) -> &String {
+        &self.0
+    }
 }
-impl std::ops::DerefMut for Guard { fn deref_mut(&mut self) -> &mut String { &mut self.1 } }
-impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.0); } }
-let first = Guard("first", String::from("rust"));
-let mut second = Guard("second", String::from("ok"));
-second.push('!');
+impl std::ops::DerefMut for Guard {
+    fn deref_mut(&mut self) -> &mut String {
+        &mut self.0
+    }
+}
+let mut g = Guard(String::from("ok"));
+g.push('!');
+assert_eq!(g.len(), 3);
+```
+
+**ما يحدث خطوة خطوة:**
+1. يوفّر تنفيذ `Deref` و `DerefMut` على `Guard` تحويلًا تلقائيًا إلى `String` دون استدعاء `.0` يدويًا.
+2. بفضل هذا التحويل، يعمل `g.push('!')` ثم `g.len()` مباشرة على `Guard` وتتحقق `assert_eq!(g.len(), 3)`.
+
+أما سمة **`Drop`** فتُشغَّل تلقائيًا عند خروج القيمة من النطاق (أو مبكرًا عند استدعاء `drop(first)`):
+
+```rust
+struct Guard(&'static str);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+let first = Guard("first");
+let _second = Guard("second");
 drop(first);
 // drop first
-println!("second={} (len={})", &*second, second.len());
-// second=ok! (len=3)
 // drop second
 ```
 
@@ -228,21 +251,20 @@ println!("up={}", child.parent.borrow().upgrade().unwrap().name);
 ```rust
 use std::cell::{LazyCell, OnceCell};
 
-fn build_banner() -> String { format!("sys-v{}", 2) }
-fn compute_once() -> String { String::from("computed-once") }
-fn compute_ignored() -> String { String::from("ignored") }
-
+fn build_banner() -> String {
+    format!("sys-v{}", 2)
+}
 let banner: LazyCell<String> = LazyCell::new(build_banner);
 let cached: OnceCell<String> = OnceCell::new();
-let v1 = cached.get_or_init(compute_once);
-let v2 = cached.get_or_init(compute_ignored); // لا يُعاد التقييم
+let v1 = cached.get_or_init(|| String::from("computed-once"));
+let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
 assert_eq!(v1, v2);
 println!("once={v1} | lazy={}", *banner);
 // once=computed-once | lazy=sys-v2
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني دالة `compute_ignored`.
+1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني الإغلاق الثاني دون إعادة تقييم لتبقى `v1 == v2`.
 2. تُقيّم `LazyCell` الدالة `build_banner` تلقائيًا عند أول فكّ مرجع `*banner`.
 
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
@@ -294,11 +316,11 @@ println!("borrowed={} | clamped={clamped:?}", matches!(clean, Cow::Borrowed(_)))
 
 ```rust
 use std::cell::Cell;
-struct RetryBudget { remaining: Cell<u32>, last_reason: Cell<String> }
+struct RetryBudget {
+    remaining: Cell<u32>,
+    last_reason: Cell<String>,
+}
 impl RetryBudget {
-    fn new(limit: u32) -> Self {
-        Self { remaining: Cell::new(limit), last_reason: Cell::new(String::new()) }
-    }
     fn record(&self, reason: &str) -> u32 {
         let next = self.remaining.get().saturating_sub(1);
         self.remaining.set(next);
@@ -306,7 +328,7 @@ impl RetryBudget {
         next
     }
 }
-let b = RetryBudget::new(3);
+let b = RetryBudget { remaining: Cell::new(3), last_reason: Cell::new(String::new()) };
 assert_eq!((b.record("timeout"), b.last_reason.take()), (2, String::from("timeout")));
 ```
 

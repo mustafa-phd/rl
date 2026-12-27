@@ -22,21 +22,34 @@ fn print_two<'a>(a: &'a str, b: &'a str) {
     println!("{a} | {b}");
     // Rust | Variance
 }
+
 let local = String::from("Variance");
 print_two("Rust", &local); // تقصير &'static str إلى &'a str (طردي)
-
-fn use_with_static<'a>(g: fn(&'a str)) {
-    let h: fn(&'static str) = g; // تباين عكسي: تقبل أعمّ وتُستدعى بـ 'static
-    h("ثابت");
-}
-fn show(s: &str) { println!("قبول عام: {s}"); }
-// قبول عام: ثابت
-use_with_static(show);
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تقبَل `print_two` النص الثابت `"Rust"` مع `&local` لأن `&'a T` طردي في `'a` فيُقصَّر `'static` بأمان، وتطبع `Rust | Variance`.
-2. تمرّر `use_with_static(show)` الدالة العامة `show` (التي تقبل أي `&'a str`)، فيُحوَّل `g: fn(&'a str)` عكسيًا إلى `h: fn(&'static str)` وتُستدعى `h("ثابت")` بنجاح.
+2. يبقى كلا المرجعين صالحَين للقراءة فقط طوال استدعاء الدالة دون أي تعديل.
+
+أما مؤشّرات الدوال فتسلك اتجاهًا **عكسيًا (`Contravariant`)** في مدخلاتها: الدالة التي تقبل أي مرجع `&'a str` يمكن تمريرها حيث يُطلَب مرجع `&'static str` فقط:
+
+```rust
+fn use_with_static<'a>(g: fn(&'a str)) {
+    let h: fn(&'static str) = g; // تباين عكسي: تقبل أعمّ وتُستدعى بـ 'static
+    h("ثابت");
+}
+
+fn show(s: &str) {
+    println!("قبول عام: {s}");
+    // قبول عام: ثابت
+}
+
+use_with_static(show);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تمرّر `use_with_static(show)` الدالة العامة `show` التي تقبل أي `&'a str`.
+2. يُحوَّل `g: fn(&'a str)` عكسيًا إلى `h: fn(&'static str)` وتُستدعى `h("ثابت")` بنجاح فتطبع `قبول عام: ثابت`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` و`reborrow_and_append` و`measure_transformed_local` في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -95,7 +108,9 @@ fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {
     f(&local) // ✅ تختار الدالة 'a مساوية لعمر local الداخلي
 }
 
-fn byte_len(s: &str) -> usize { s.len() }
+fn byte_len(s: &str) -> usize {
+    s.len()
+}
 
 let n = call_on_local(byte_len);
 assert_eq!(n, 10);
@@ -117,7 +132,9 @@ fn call_fixed<'a>(f: fn(&'a str) -> usize) -> usize {
     let local = String::from("temp");
     f(&local) // خطأ ترجمة E0597: `local` does not live long enough
 }
-fn byte_len(s: &str) -> usize { s.len() }
+fn byte_len(s: &str) -> usize {
+    s.len()
+}
 println!("{}", call_fixed(byte_len));
 ```
 
@@ -134,7 +151,9 @@ println!("{}", call_fixed(byte_len));
 **كود قصير:**
 
 ```rust
-fn append_tag(buf: &mut String) { buf.push_str("-v1"); }
+fn append_tag(buf: &mut String) {
+    buf.push_str("-v1");
+}
 
 let mut text = String::from("release");
 let r: &mut String = &mut text;

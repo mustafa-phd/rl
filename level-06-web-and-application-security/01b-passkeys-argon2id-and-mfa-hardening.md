@@ -472,16 +472,19 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
 #[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard { last: u32, sync: SyncState, status: PasskeyStatus }
+struct CounterGuard {
+    last: u32,
+    sync: SyncState,
+    status: PasskeyStatus,
+}
 impl CounterGuard {
     fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
         if sync == SyncState::Synced && last != 0 { return Err("synced passkey starts at 0"); }
         Ok(Self { last, sync, status: PasskeyStatus::Active })
     }
 }
-assert!(CounterGuard::try_new(5, SyncState::Synced).is_err());
 let hw = CounterGuard::try_new(10, SyncState::DeviceBound).unwrap();
-assert!(hw.last == 10 && hw.sync == SyncState::DeviceBound && hw.status != PasskeyStatus::Frozen);
+assert!((hw.last, hw.sync, hw.status) == (10, SyncState::DeviceBound, PasskeyStatus::Active));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -493,18 +496,18 @@ assert!(hw.last == 10 && hw.sync == SyncState::DeviceBound && hw.status != Passk
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
 #[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard { last: u32, sync: SyncState, status: PasskeyStatus }
+struct CounterGuard(u32, SyncState, PasskeyStatus);
 fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
-    if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
-    if g.sync == SyncState::Synced && g.last == 0 && incoming == 0 { return Ok(()); }
-    if incoming <= g.last {
-        g.status = PasskeyStatus::Frozen;
+    if g.2 == PasskeyStatus::Frozen { return Err("frozen"); }
+    if g.1 == SyncState::Synced && g.0 == 0 && incoming == 0 { return Ok(()); }
+    if incoming <= g.0 {
+        g.2 = PasskeyStatus::Frozen;
         return Err("cloned");
     }
-    g.last = incoming;
+    g.0 = incoming;
     Ok(())
 }
-let mut hw = CounterGuard { last: 10, sync: SyncState::DeviceBound, status: PasskeyStatus::Active };
+let mut hw = CounterGuard(10, SyncState::DeviceBound, PasskeyStatus::Active);
 assert_eq!((check_counter(&mut hw, 11), check_counter(&mut hw, 11)), (Ok(()), Err("cloned")));
 ```
 

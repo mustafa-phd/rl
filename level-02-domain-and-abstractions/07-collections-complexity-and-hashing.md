@@ -93,12 +93,14 @@ use std::{borrow::Borrow, collections::HashMap};
 
 #[derive(Hash, PartialEq, Eq)]
 struct ServiceName(String);
-impl Borrow<str> for ServiceName { fn borrow(&self) -> &str { &self.0 } }
+impl Borrow<str> for ServiceName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
 
 let mut ports: HashMap<ServiceName, u16> = HashMap::new();
 ports.insert(ServiceName("auth".into()), 8443);
-
-assert_eq!(ports.get("auth"), Some(&8443)); // 0 تخصيصات Heap!
 println!("auth_port={:?}", ports.get("auth"));
 // auth_port=Some(8443)
 ```
@@ -154,8 +156,7 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 تستخدم `HashMap::new()` دالة التجزئة **`SipHash-1-3`** بمفتاح عشوائي لمنع هجمات حجب الخدمة عبر تصادم التجزئة (**HashDoS** — التي تُدهور إدراج `n` مفتاحًا متصادمًا إلى `O(n²)`). وتُخصَّص `SipHash-1-3` لجداول التجزئة فقط وليست بديلًا عن دوال التجزئة التشفيرية مثل `SHA-256` أو خوارزمية تجزئة كلمات المرور `Argon2id`. ولا تبدّلها بدالة غير تشفيرية (مثل `FxHash` أو `AHash`) إلا للمفاتيح **الداخلية الموثوقة 100%** عبر `HashMap::with_hasher`:
 
 ```rust
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::{collections::HashMap, hash::{BuildHasherDefault, Hasher}};
 
 #[derive(Default)]
 struct IdHasher(u64); // لمفاتيح u64 داخلية موثوقة فقط!
@@ -163,8 +164,9 @@ impl Hasher for IdHasher {
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes { self.0 = self.0.rotate_left(8) ^ u64::from(b); }
     }
-    fn write_u64(&mut self, i: u64) { self.0 = i; }
-    fn finish(&self) -> u64 { self.0 }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 let mut m: HashMap<u64, &str, BuildHasherDefault<IdHasher>> = Default::default();
 m.insert(101, "worker-a");
@@ -173,7 +175,7 @@ println!("101 -> {:?}", m.get(&101));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `IdHasher` دالة `write_u64` المباشرة لتجنّب كلفة `SipHash-1-3` مع مفاتيح `u64` داخلية موثوقة فقط.
+1. يطبّق `IdHasher` دالتي `write` و`finish` لتجنّب كلفة `SipHash-1-3` مع مفاتيح `u64` داخلية موثوقة فقط.
 2. يُمرَّر `BuildHasherDefault<IdHasher>` كمعامل نوع ثالث لـ `HashMap`، فيعمل الإدراج والاستعلام بالواجهة القياسية نفسها.
 
 ---

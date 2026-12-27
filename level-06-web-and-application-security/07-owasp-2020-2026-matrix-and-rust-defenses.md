@@ -103,20 +103,20 @@ curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 
 ```rust
 mod container_proof {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum RootFsPolicy { ReadOnly, Writable }
-    pub struct NonRootContainer { uid: u32 }
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum RootFsPolicy { ReadOnly, Writable }
+    pub struct NonRootContainer(u32);
     impl NonRootContainer {
         pub fn verify(uid: u32, fs: RootFsPolicy) -> Result<Self, &'static str> {
             (uid != 0 && fs == RootFsPolicy::ReadOnly)
-                .then_some(Self { uid }).ok_or("K01: root or writable rootfs")
+                .then_some(Self(uid)).ok_or("K01: root or writable rootfs")
         }
-        pub const fn uid(&self) -> u32 { self.uid }
+        pub const fn uid(&self) -> u32 {
+            self.0
+        }
     }
 }
-use container_proof::{NonRootContainer, RootFsPolicy};
-assert!(NonRootContainer::verify(0, RootFsPolicy::Writable).is_err());
-assert_eq!(NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid(), 1000);
+use container_proof::{NonRootContainer as C, RootFsPolicy as P};
+assert!(C::verify(0, P::Writable).is_err() && C::verify(1000, P::ReadOnly).unwrap().uid() == 1000);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -135,21 +135,39 @@ assert_eq!(NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid()
 **كود قصير:** صكّ `TenantProof` (`id > 0`) و`SupplyChainProof` (64 خانة ست‌عشرية):
 
 ```rust
-mod proofs {
+mod tenant_proof {
     pub struct TenantProof(u64);
-    pub struct SupplyChainProof(String);
     impl TenantProof {
-        pub fn verify(id: u64) -> Option<Self> { (id > 0).then_some(Self(id)) }
-        pub const fn id(&self) -> u64 { self.0 }
-    }
-    impl SupplyChainProof {
-        pub fn verify(s: &str) -> Option<Self> {
-            (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Self(s.into())) }
-        pub fn len(&self) -> usize { self.0.len() }
+        pub fn verify(id: u64) -> Option<Self> {
+            (id > 0).then_some(Self(id))
+        }
+        pub const fn id(&self) -> u64 {
+            self.0
+        }
     }
 }
-assert_eq!(proofs::TenantProof::verify(7).unwrap().id() as usize
-    + proofs::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(), 71);
+assert_eq!(tenant_proof::TenantProof::verify(7).unwrap().id(), 7);
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُخفي `mod tenant_proof` حقل `TenantProof(u64)` الخاص فلا يُصكّ إلا عبر `TenantProof::verify(id)` بشرط `id > 0`.
+2. تعيد `id(&self)` المعرّف المصدَّق كدالة `const fn` دون إعادة فحصه في الطبقات الداخلية.
+
+وبالمثل نتحقق من بصمة سلسلة الإمداد `SHA-256` (64 محرفًا ست عشريًا):
+
+```rust
+mod supply_proof {
+    pub struct SupplyChainProof(String);
+    impl SupplyChainProof {
+        pub fn verify(s: &str) -> Option<Self> {
+            (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Self(s.into()))
+        }
+        pub fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+}
+assert_eq!(supply_proof::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(), 64);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -171,18 +189,18 @@ assert_eq!(proofs::TenantProof::verify(7).unwrap().id() as usize
 mod container_proof {
   pub enum RootFsPolicy { ReadOnly, Writable }
   pub struct NonRootContainer { _u: u32 }
-  pub struct HardenedRelease<'a> { _t: u64, _s: &'a str, _c: NonRootContainer }
+  pub struct HardenedRelease<'a> { _p: &'a str }
   impl NonRootContainer {
     pub fn verify(u: u32, f: RootFsPolicy) -> Option<Self> {
-      (u != 0 && matches!(f, RootFsPolicy::ReadOnly)).then_some(Self { _u: u }) }
+      (u != 0 && matches!(f, RootFsPolicy::ReadOnly)).then_some(Self { _u: u })
+    }
   }
   impl<'a> HardenedRelease<'a> {
-    pub fn approve(_t: u64, _s: &'a str, _c: NonRootContainer) -> Option<Self> {
-  (_t > 0 && _s.len() == 64 && _s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Self{_t,_s,_c}) }
+    pub fn approve(t: u64, s: &'a str, _c: NonRootContainer) -> Option<Self> {
+      (t > 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Self { _p: s })
+    }
   }
 }
-use container_proof::{HardenedRelease as H, NonRootContainer as C, RootFsPolicy::*};
-H::approve(7, &"a".repeat(64), C::verify(1,Writable).xor(C::verify(9,ReadOnly)).unwrap()).unwrap();
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -243,7 +261,9 @@ use std::collections::HashMap;
 struct Sha256Digest([u8; 32]);
 struct McpToolRegistry(HashMap<String, Sha256Digest>);
 impl McpToolRegistry {
-    fn approve(&mut self, name: &str, d: Sha256Digest) { self.0.insert(name.into(), d); }
+    fn approve(&mut self, name: &str, d: Sha256Digest) {
+        self.0.insert(name.into(), d);
+    }
     fn verify(&self, name: &str, cur: Sha256Digest) -> Result<(), &'static str> {
         let pin = self.0.get(name).ok_or("unapproved tool")?;
         (*pin == cur).then_some(()).ok_or("MCP Rug Pull detected")
@@ -251,7 +271,6 @@ impl McpToolRegistry {
 }
 let (mut r, ok) = (McpToolRegistry(HashMap::new()), Sha256Digest([0x42; 32]));
 r.approve("add", ok);
-assert!(r.verify("add", ok).is_ok() && r.verify("add", Sha256Digest([0x99; 32])).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**

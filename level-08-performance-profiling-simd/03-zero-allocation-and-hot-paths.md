@@ -164,20 +164,18 @@ for i in 0..3 {
 
 ```rust
 #![forbid(unsafe_code)]
-struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
+struct StackBuf<const N: usize>([u8; N], usize);
 impl<const N: usize> StackBuf<N> {
-    fn new() -> Self { Self { buf: [0; N], len: 0 } }
     fn push_str(&mut self, s: &str) -> bool {
         let b = s.as_bytes();
-        if self.len + b.len() > N { return false; }
-        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
-        self.len += b.len();
+        if self.1 + b.len() > N { return false; }
+        self.0[self.1..self.1 + b.len()].copy_from_slice(b);
+        self.1 += b.len();
         true
     }
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
 }
-let mut key = StackBuf::<32>::new();
-assert!(key.push_str("req:42:ok") && key.as_str() == "req:42:ok");
+let mut key = StackBuf([0u8; 32], 0);
+assert!(key.push_str("req:42:ok") && &key.0[..key.1] == b"req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
@@ -471,19 +469,19 @@ assert_eq!(sum_u64_ilp4(&data), 5050);
 ```rust
 #![forbid(unsafe_code)]
 use std::fmt::{self, Write};
-struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
+struct StackBuf<const N: usize>([u8; N], usize);
 impl<const N: usize> Write for StackBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
-        if self.len + bytes.len() > N { return Err(fmt::Error); }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        if self.1 + bytes.len() > N { return Err(fmt::Error); }
+        self.0[self.1..self.1 + bytes.len()].copy_from_slice(bytes);
+        self.1 += bytes.len();
         Ok(())
     }
 }
-let mut key = StackBuf { buf: [0u8; 32], len: 0 };
+let mut key = StackBuf([0u8; 32], 0);
 write!(&mut key, "req:{}:ok", 42).unwrap();
-assert_eq!(std::str::from_utf8(&key.buf[..key.len]).unwrap(), "req:42:ok");
+assert_eq!(std::str::from_utf8(&key.0[..key.1]).unwrap(), "req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
@@ -546,10 +544,10 @@ println!("a={a}, b={b}");
 وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
 
 ```rust
-use std::{alloc::{Layout, alloc, dealloc}, cell::Cell, ptr::NonNull};
-struct OwnedArena { ptr: NonNull<u8>, layout: Layout, cursor: Cell<usize> }
-impl OwnedArena {
-    fn reset(&mut self) { *self.cursor.get_mut() = 0; }
+use std::{alloc::{Layout, alloc, dealloc}, ptr::NonNull};
+struct OwnedArena {
+    ptr: NonNull<u8>,
+    layout: Layout,
 }
 impl Drop for OwnedArena {
     fn drop(&mut self) {
@@ -560,7 +558,24 @@ impl Drop for OwnedArena {
 let layout = Layout::array::<u8>(64).unwrap();
 // SAFETY: الحجم 64 > 0 ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
 let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
-OwnedArena { ptr, layout, cursor: Cell::new(0) }.reset();
+let _arena = OwnedArena { ptr, layout };
+```
+
+وعند إضافة مؤشّر موضع `cursor: Cell<usize>`، تضمن دالة `reset(&mut self)` بمرجعها الحصري انتهاء أي استعارة سابقة قبل تصفير المؤشّر:
+
+```rust
+use std::cell::Cell;
+struct ArenaCursor {
+    cursor: Cell<usize>,
+}
+impl ArenaCursor {
+    fn reset(&mut self) {
+        *self.cursor.get_mut() = 0;
+    }
+}
+let mut c = ArenaCursor { cursor: Cell::new(24) };
+c.reset();
+assert_eq!(c.cursor.get(), 0);
 ```
 
 **شرح خطوةً بخطوة:**

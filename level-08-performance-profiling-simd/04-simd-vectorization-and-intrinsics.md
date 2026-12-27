@@ -150,21 +150,21 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 **التشبيه:** **`#[target_feature(enable = "avx2")]`** تعلن في Rust 2024 أن النواة آمنة *داخل* معالج يدعم `AVX2`، و **`Avx2Token(())`** رمز صفري الحجم (`ZST` — `0` بايت) لا يُصدَر إلا عبر `summon()`. بدل بوابة عامة تقبل أي مؤشر `unsafe fn`، تُنشئ `simd_ops` **واجهة تغليف مربوطة بنواة واحدة بالاسم** (`define_avx2_kernel!`) تشبه **مفتاح قفل مخصّص لباب واحد**؛ ويتوقف التشبيه عند وجوب مراجعة تطابق سمة النواة مع الماكرو المولِّد.
 
 ```rust
-#[cfg(target_arch = "x86_64")]
-mod ops {
+#[cfg(target_arch = "x86_64")] mod ops {
     pub struct Avx2Token(());
     pub fn summon() -> Option<Avx2Token> {
         std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
     }
     #[target_feature(enable = "avx2")]
-    fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 { v.into_iter().sum() }
+    fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 {
+        v.into_iter().sum()
+    }
     #[inline(always)] pub fn sum4(t: Avx2Token, v: [i32; 4]) -> i32 {
         // SAFETY: `t: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
         unsafe { sum4_inner(t, v) }
     }
 }
-#[cfg(target_arch = "x86_64")]
-if let Some(t) = ops::summon() { assert_eq!(ops::sum4(t, [1, 2, 3, 4]), 10); }
+#[cfg(target_arch = "x86_64")] let _ = ops::summon().map(|t| ops::sum4(t, [1, 2, 3, 4]));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -217,7 +217,8 @@ println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
 // ❌ استدعاء دالة #[target_feature] الآمنة من مستدعٍ عادي دون كتلة unsafe (قد تسبب SIGILL!)
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn fast_op() {}
+fn fast_op() {
+}
 
 #[cfg(target_arch = "x86_64")]
 fast_op(); // خطأ ترجمة E0133: call to function `fast_op` with `#[target_feature]` is unsafe

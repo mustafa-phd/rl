@@ -131,7 +131,12 @@ fn slsa_rejects_forged_backdoor() {
 تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`<version>-<trace-id>-<parent-id>-<trace-flags>`، مثل `00-...-00` أو `00-...-01`) وترويسة `tracestate` (حتى 32 زوج `vendor=value`): وفق معيار W3C، يُسمح أن يكون الإصدار `version` صفريًا (`00`) ورايات التتبّع `trace-flags` صفرية (`00` لغير المُعيَّن)، بينما يجب **فقط** ألّا يكون `trace-id` (`32` محرفًا ست عشريًا صغيرًا) أو `parent-id` (`16` محرفًا) صفريًا بالكامل:
 
 ```rust
-struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
+struct OtelSpan {
+    trace_id: u128,
+    span_id: u64,
+    parent_id: Option<u64>,
+    op: &'static str,
+}
 fn child_span(op: &'static str, p: &OtelSpan) -> OtelSpan {
     OtelSpan { trace_id: p.trace_id, span_id: p.span_id + 1, parent_id: Some(p.span_id), op }
 }
@@ -181,17 +186,14 @@ fn deploy_release(name: &str, secret: &str) {
 // [خارجي: يتطلب حزمتي hmac و sha2]
 mod gate {
     use hmac::{digest::KeyInit, Hmac, Mac};
-    pub struct Draft(&'static str);
-    pub struct Signed(&'static str);
+    pub struct Draft(pub &'static str);
+    pub struct Signed(pub &'static str);
     impl Draft {
-        pub fn new(name: &'static str) -> Self { Self(name) }
         pub fn attest(self, key: &[u8], sig: &[u8]) -> Result<Signed, &'static str> {
-            let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
-            m.update(self.0.as_bytes());
-            m.verify_slice(sig).map(|()| Signed(self.0)).map_err(|_| "invalid SLSA sig")
+            let m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
+            m.chain_update(self.0).verify_slice(sig).map(|()| Signed(self.0)).map_err(|_| "bad")
         }
     }
-    impl Signed { pub fn name(&self) -> &'static str { self.0 } }
 }
 ```
 
@@ -210,8 +212,11 @@ mod gate {
 mod gate {
     pub struct Pending(());
     pub struct Signed(());
-    pub fn pending() -> Pending { Pending(()) }
-    pub fn publish(_: &Signed) {}
+    pub fn pending() -> Pending {
+        Pending(())
+    }
+    pub fn publish(_: &Signed) {
+    }
 }
 let p = gate::pending();
 // ❌ محاولة نشر حزمة لم تجتَز التحقق من إثبات مصدر SLSA بعد!
@@ -342,19 +347,19 @@ cosign verify-blob-attestation \
 أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
 
 ```rust
-#![no_std]
 pub mod release_types {
-    use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait BundleState: sealed::Sealed {}
+    impl<T: sealed::Sealed> BundleState for T {}
     pub struct DraftBundle(());
     pub struct SignedBundle(());
-    macro_rules! seal { ($t:ty) => { impl sealed::Sealed for $t {} impl BundleState for $t {} }; }
-    seal!(DraftBundle);
-    seal!(SignedBundle);
-    pub struct ReleaseBundle<S: BundleState> { name: &'static str, _s: PhantomData<fn() -> S> }
+    impl sealed::Sealed for DraftBundle {}
+    impl sealed::Sealed for SignedBundle {}
+    pub struct ReleaseBundle<S: BundleState>(&'static str, core::marker::PhantomData<fn() -> S>);
     impl ReleaseBundle<SignedBundle> {
-        pub const fn name(&self) -> &'static str { self.name }
+        pub const fn name(&self) -> &'static str {
+            self.0
+        }
     }
 }
 ```
@@ -369,23 +374,23 @@ pub mod release_types {
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct BuildPolicy<'a> { trusted_issuer: &'a str, key: &'a [u8] }
+struct BuildPolicy<'a>(&'a str, &'a [u8]);
 impl BuildPolicy<'_> {
     fn verify(&self, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
-        if i != self.trusted_issuer { return Err("untrusted issuer"); }
-        let m = Hmac::<sha2::Sha256>::new_from_slice(self.key).map_err(|_| "key")?;
+        if i != self.0 { return Err("untrusted issuer"); }
+        let m = Hmac::<sha2::Sha256>::new_from_slice(self.1).map_err(|_| "key")?;
         m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
     }
 }
 #[test] fn demo_policy() {
     let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
-    let (sig, p) = (m.finalize().into_bytes(), BuildPolicy { trusted_issuer: "gha", key: b"root" });
+    let (sig, p) = (m.finalize().into_bytes(), BuildPolicy("gha", b"root"));
     assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `BuildPolicy::verify` من تطابق `trusted_issuer` ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت على الخادم وتفحصه عبر `verify_slice` بزمن ثابت.
+1. تتحقّق `BuildPolicy::verify` من تطابق المُصدِر `self.0` ثم تحسب وسم `HMAC-SHA256` بالمفتاح المثبَّت `self.1` وتفحصه عبر `verify_slice` بزمن ثابت.
 2. تُقبل الحزمة الموقّعة `"edge-gw"` وتُرفض الحزمة المزوّرة `"backdoor"` فورًا بخطأ `"forged SLSA attestation"`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).

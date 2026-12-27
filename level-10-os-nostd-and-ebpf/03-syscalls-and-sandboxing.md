@@ -204,9 +204,7 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة `rustix`]
 use std::os::fd::AsFd;
-use rustix::io::{retry_on_intr, write, Errno};
-use rustix::stdio::stdout;
-
+use rustix::{io::{retry_on_intr, write, Errno}, stdio::stdout};
 fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
     while !buf.is_empty() {
         match retry_on_intr(|| write(fd.as_fd(), buf))? {
@@ -216,7 +214,9 @@ fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
     }
     Ok(())
 }
-fn announce_sandbox() -> Result<(), Errno> { write_all(stdout(), b"sandboxed\n") }
+fn announce_sandbox() -> Result<(), Errno> {
+    write_all(stdout(), b"sandboxed\n")
+}
 ```
 
 **شرح خطوة بخطوة:**
@@ -372,20 +372,20 @@ println!("{ok:?} | {bad:?}");
 
 ```rust
 mod sandbox {
-    #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
-    use Syscall::*;
-    pub struct BootstrapPolicy { _allowed: &'static [Syscall] }
+    #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt }
+    pub struct BootstrapPolicy(());
     pub struct WorkerPolicy(&'static [Syscall]);
+    pub const BOOT: BootstrapPolicy = BootstrapPolicy(());
     impl BootstrapPolicy {
-        pub fn new() -> Self { Self { _allowed: &[OpenAt, Socket, Read, Write, Exit] } }
-        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) }
+        pub fn drop_privileges(self) -> WorkerPolicy {
+            WorkerPolicy(&[Syscall::Read, Syscall::Write, Syscall::Exit])
+        }
     }
-    impl WorkerPolicy { pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } }
+    pub fn run_worker(p: &WorkerPolicy) -> bool {
+        p.0.contains(&Syscall::Read) && !p.0.contains(&Syscall::OpenAt)
+    }
 }
-fn run_worker(p: &sandbox::WorkerPolicy) {
-    assert!(p.is_allowed(sandbox::Syscall::Read) && !p.is_allowed(sandbox::Syscall::OpenAt));
-}
-run_worker(&sandbox::BootstrapPolicy::new().drop_privileges());
+assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
 ```
 
 **شرح خطوةً بخطوة:**

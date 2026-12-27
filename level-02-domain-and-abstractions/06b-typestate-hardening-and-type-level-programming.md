@@ -20,9 +20,10 @@ mod gate {
     impl sealed::Sealed for Pending {}
     impl ReleaseState for Pending {}
 }
-fn takes_state<S: gate::ReleaseState>() {}
+fn takes_state<S: gate::ReleaseState>() {
+    println!("size={}B", std::mem::size_of::<S>());
+}
 takes_state::<gate::Pending>();
-println!("size={}B", std::mem::size_of::<gate::Pending>());
 // size=0B
 ```
 
@@ -37,24 +38,43 @@ println!("size={}B", std::mem::size_of::<gate::Pending>());
 
 **تشبيه حسي واضح:** مثل خزنة بمفتاحين معًا: السمة المختومة (`mod sealed`) تمنع صنع نوع حالة مزوّر، والحقول الخاصة تمنع تجميع `Gate<Approved>` يدويًا من الخارج — وحدود هذا التشبيه أن الحماية تسري على حدود الوحدة `mod`، لذا يبقى الكود داخل `release_gate` نفسه موثوقًا ويُراجع بعناية.
 
-**كود قصير:** نجمع طبقات التحصين الثلاث داخل وحدة `release_gate` مع بوابة الترقية الحصرية `approve(self)`:
+**كود قصير:** نبني أولًا بوابة الترقية الاستهلاكية من `Pending` إلى `Approved` داخل وحدة `release_gate` المختومة:
 
 ```rust
 mod release_gate {
-  mod sealed { pub trait Sealed {} }
-  pub trait State: sealed::Sealed {}
-  impl<T: sealed::Sealed> State for T {}
-  pub struct Pending(());
-  pub struct Approved(());
-  impl sealed::Sealed for Pending {}
-  impl sealed::Sealed for Approved {}
-  pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
-  pub fn pending(s: &str) -> Gate<Pending> { Gate(s.into(), Default::default()) }
-  impl Gate<Pending> {
-    pub fn approve(self) -> Gate<Approved> { Gate(self.0, Default::default()) } }
-  impl Gate<Approved> { pub fn manifest(&self) -> String { format!("rel:{}", self.0) } } }
-println!("{}", release_gate::pending("edge-api").approve().manifest());
-// rel:edge-api
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Pending(());
+    pub struct Approved(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Approved {}
+    pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn approve(g: Gate<Pending>) -> Gate<Approved> {
+        Gate(g.0, Default::default())
+    }
+}
+let _ = release_gate::approve;
+```
+
+وبعد استلام `Gate<Approved>`، تصبح دالة قراءة البيان `manifest` متاحةً وحدها:
+
+```rust
+mod release_gate {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Approved(());
+    impl sealed::Sealed for Approved {}
+    pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn approved(s: &str) -> Gate<Approved> {
+        Gate(s.into(), Default::default())
+    }
+    pub fn manifest(g: &Gate<Approved>) -> String {
+        format!("rel:{}", g.0)
+    }
+}
+assert_eq!(release_gate::manifest(&release_gate::approved("edge-api")), "rel:edge-api");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -89,12 +109,13 @@ mod release_gate {
     impl<T: sealed::Sealed> State for T {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
-    pub struct Gate<S: State> { svc: String, _s: PhantomData<fn() -> S> }
+    pub struct Gate<S: State> {
+        svc: String,
+        _s: PhantomData<fn() -> S>,
+    }
 }
-// ❌ محاولة بناء Gate<Approved> حرفيًا متجاوزًا approve(...)
 let _forged = release_gate::Gate::<release_gate::Approved> {
-    svc: "prod-db".into(),         // خطأ ترجمة E0451: الحقل خاص!
-    _s: std::marker::PhantomData,  // خطأ ترجمة E0451: الحقل خاص!
+    svc: "prod-db".into(), _s: std::marker::PhantomData, // ❌ E0451: الحقول خاصة!
 };
 ```
 
@@ -112,20 +133,43 @@ let _forged = release_gate::Gate::<release_gate::Approved> {
 
 ```rust
 mod tls {
-  mod sealed { pub trait Sealed {} }
-  pub trait Slot: sealed::Sealed {}
-  impl<T: sealed::Sealed> Slot for T {}
-  pub struct Unset(());
-  pub struct Set<T>(T);
-  impl sealed::Sealed for Unset {}
-  impl<T> sealed::Sealed for Set<T> {}
-  pub struct Builder<H: Slot>(H);
-  impl Builder<Unset> {
-    pub fn new() -> Self { Self(Unset(())) }
-    pub fn host(self, h: &str) -> Builder<Set<String>> { Builder(Set(h.into())) }
-  }
-  impl Builder<Set<String>> { pub fn build(self) -> String { self.0.0 } } }
-assert_eq!(tls::Builder::new().host("api.internal").build(), "api.internal");
+    mod sealed { pub trait Sealed {} }
+    pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    pub struct Builder<H: Slot>(H);
+    pub fn host(_: Builder<Unset>, h: &str) -> Builder<Set<String>> {
+        Builder(Set(h.into()))
+    }
+}
+let _ = tls::host;
+```
+
+**ما يحدث خطوة خطوة:**
+1. تختم الوحدة الخاصة `sealed` السمة `Slot` وتسمح فقط لـ `Unset` و `Set<T>` بتنفيذها، مما يمنع أي نوع خارجي من تزوير حالة الباني.
+2. تنقل دالة `tls::host` الباني من الحالة `Builder<Unset>` إلى `Builder<Set<String>>` بتكلفة صفرية وقت التشغيل.
+
+وبعد ملء خانة المضيف (`Builder<Set<String>>`)، نستخرج القيمة النهائية عبر `build`:
+
+```rust
+mod tls {
+    mod sealed { pub trait Sealed {} }
+    pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Set<T>(T);
+    impl<T> sealed::Sealed for Set<T> {}
+    pub struct Builder<H: Slot>(H);
+    pub fn ready(h: &str) -> Builder<Set<String>> {
+        Builder(Set(h.into()))
+    }
+    pub fn build(b: Builder<Set<String>>) -> String {
+        b.0.0
+    }
+}
+assert_eq!(tls::build(tls::ready("api.internal")), "api.internal");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -135,20 +179,19 @@ assert_eq!(tls::Builder::new().host("api.internal").build(), "api.internal");
 
 ```rust
 mod tls {
-  mod sealed { pub trait Sealed {} }
-  pub trait Slot: sealed::Sealed {}
-  impl<T: sealed::Sealed> Slot for T {}
-  pub struct Unset(());
-  pub struct Set<T>(T);
-  impl sealed::Sealed for Unset {}
-  impl<T> sealed::Sealed for Set<T> {}
-  pub struct Builder<H: Slot, P: Slot>(H, P);
-  impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset(()), Unset(())) } }
-  impl<P: Slot> Builder<Unset, P> {
-    pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) } }
-  impl Builder<Set<String>, Set<u16>> { pub fn build(self) -> String { self.0.0 } }
+    mod sealed { pub trait Sealed {} }
+    pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    pub struct Builder<H: Slot, P: Slot>(H, P);
+    pub fn with_host(h: &str) -> Builder<Set<String>, Unset> {
+        Builder(Set(h.into()), Unset(()))
+    }
 }
-let _cfg = tls::Builder::new().host("api.internal").build(); // ❌ E0599!
+let _cfg = tls::with_host("api.internal").build(); // ❌ E0599: المنفذ ما زال Unset!
 ```
 
 **لماذا يفشل؟** لأن `build()` غير معرّفة إلا على `Builder<Set<String>, Set<u16>>`، وبما أن المنفذ ما زال `Unset` يتوقف المترجم بالخطأ **`E0599`** قبل التشغيل.
@@ -263,20 +306,19 @@ println!(
 
 ```rust
 mod audit_builder {
-  mod sealed { pub trait Sealed {} }
-  pub trait Slot: sealed::Sealed {}
-  impl<T: sealed::Sealed> Slot for T {}
-  pub struct Unset(());
-  pub struct Set<T>(T);
-  impl sealed::Sealed for Unset {}
-  impl<T> sealed::Sealed for Set<T> {}
-  pub struct Builder<H: Slot>(H);
-  pub fn new() -> Builder<Unset> { Builder(Unset(())) }
-  impl Builder<Unset> {
-    pub fn host(self, h: &str) -> Result<Builder<Set<String>>, &'static str> {
-      if h.trim().is_empty() { Err("empty") } else { Ok(Builder(Set(h.into()))) } } }
-  impl Builder<Set<String>> { pub fn build(self) -> String { self.0.0 } } }
-assert_eq!(audit_builder::new().host("api").unwrap().build(), "api");
+    mod sealed { pub trait Sealed {} }
+    pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    pub struct Builder<H: Slot>(H);
+    pub fn host(_: Builder<Unset>, h: &str) -> Result<Builder<Set<String>>, &'static str> {
+        if h.trim().is_empty() { Err("empty") } else { Ok(Builder(Set(h.into()))) }
+    }
+}
+let _ = audit_builder::host;
 ```
 </details>
 

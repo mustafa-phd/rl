@@ -321,23 +321,23 @@ drop_slot(NonNull::<()>::dangling(), Layout::new::<()>());
 use std::{cell::Cell, panic::{AssertUnwindSafe, catch_unwind}};
 struct CleanupFlag<'a>(&'a Cell<usize>);
 impl Drop for CleanupFlag<'_> {
-    fn drop(&mut self) { self.0.set(self.0.get() + 1); }
-}
-struct PanicOnDrop;
-impl Drop for PanicOnDrop {
-    fn drop(&mut self) { panic!("ذعر متعمد"); }
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
 }
 let freed = Cell::new(0usize);
 let res = catch_unwind(AssertUnwindSafe(|| {
     let _guard = CleanupFlag(&freed);
-    let _bomb = PanicOnDrop;
+    panic!("ذعر متعمد");
 }));
 assert!(res.is_err() && freed.get() == 1);
+println!("freed={}", freed.get());
+// freed=1
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُنشأ الحارس `_guard` قبل `_bomb` فيُفكَّك المكدّس بترتيب `LIFO` عند نهاية النطاق.
-2. يندلع الذعر في `PanicOnDrop::drop` أولًا ثم يستمر التفريغ ليُشغّل `CleanupFlag::drop` ويؤكّد `freed.get() == 1`.
+1. يُنشأ الحارس `_guard` قبل اندلاع الذعر فيُدفع في مكدّس التفكيك بترتيب `LIFO`.
+2. عند وقوع الذعر يستمر تفريغ المكدّس ليُشغّل `CleanupFlag::drop` ويؤكّد `freed.get() == 1`.
 
 ### 3. عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
 

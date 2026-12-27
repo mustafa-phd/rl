@@ -515,17 +515,17 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 ```rust
 #[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
 #[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
-struct PoisonableBuffer { buf: Vec<u8>, pos: usize, state: DecoderState }
+struct PoisonableBuffer(Vec<u8>, usize, DecoderState);
 impl PoisonableBuffer {
     fn poison(&mut self) -> DecodeErr {
-        (self.buf.clear(), self.state = DecoderState::Poisoned, DecodeErr::Truncated).2
+        (self.0.clear(), self.2 = DecoderState::Poisoned, DecodeErr::Truncated).2
     }
     fn finish(&mut self) -> Result<(), DecodeErr> {
-        (self.state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
-        (self.pos == self.buf.len()).then_some(()).ok_or_else(|| self.poison())
+        (self.2 != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
+        (self.1 == self.0.len()).then_some(()).ok_or_else(|| self.poison())
     }
 }
-let mut p = PoisonableBuffer { buf: vec![1], pos: 0, state: DecoderState::ReadingHeader };
+let mut p = PoisonableBuffer(vec![1], 0, DecoderState::ReadingHeader);
 assert_eq!((p.finish(), p.finish()), (Err(DecodeErr::Truncated), Err(DecodeErr::Poisoned)));
 ```
 

@@ -228,7 +228,9 @@ assert_eq!(telemetry.lock().unwrap()[0], "فشل فحص التوقيع");
 ```rust
 use std::cell::RefCell;
 
-fn assert_send<T: Send>() {}
+fn assert_send<T: Send>() {
+    let _ = std::mem::size_of::<T>();
+}
 
 assert_send::<RefCell<i32>>();
 println!("تم التحقق بنجاح");

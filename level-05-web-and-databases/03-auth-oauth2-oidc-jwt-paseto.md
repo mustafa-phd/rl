@@ -18,19 +18,40 @@
 نخزّن أوقات انتهاء الرموز داخل هيكل واضح من حقلين اسمه **`AuthConfig`** (`ok_exp` لرمز حيّ ينتهي بعد 10 دقائق، و `old_exp` لرمز منتهٍ مضى وقته) ونمرّره كحالة للخادم (`State<AuthConfig>`). عند وصول طلب إلى `/me`، يفحص المعالج الشرط **`now_unix() < exp`** ليعيد `200 OK` للرمز الصالح، أو `401 Unauthorized` للرمز المنتهي والمزوّر:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, Router};
-#[derive(Clone)] struct AuthConfig { ok_exp: u64, old_exp: u64 }
-fn now_unix() -> u64 { std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) }
+// [خارجي: يتطلب axum = "0.8"]
+use axum::{extract::State, http::{header, HeaderMap, StatusCode}};
+#[derive(Clone)]
+struct AuthConfig(u64, u64);
+fn now_unix() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
 async fn me(State(c): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
     let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let exp = if tok == Some("Bearer tok_live_sara") { c.ok_exp }
-        else if tok == Some("Bearer tok_old_sara") { c.old_exp } else { 0 };
+    let exp = if tok == Some("Bearer tok_live_sara") { c.0 }
+        else if tok == Some("Bearer tok_old_sara") { c.1 } else { 0 };
     if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
 }
-#[tokio::main] async fn main() -> std::io::Result<()> {
-    let cfg = AuthConfig { ok_exp: now_unix() + 600, old_exp: now_unix().saturating_sub(10) };
-    let app = Router::new().route("/me", get(me)).with_state(cfg);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقرأ `now_unix()` توقيت النظام الحالي بالثواني، ويحمل `AuthConfig` وقتَي الانتهاء الصالح والمنتهي.
+2. يتحقّق المعالج `me` من ترويسة `header::AUTHORIZATION` ويقارن `now_unix() < exp` قبل السماح بالمرور.
+
+ثم نربط المعالج `me` بخادم `Axum` مع حقن وقت الانتهاء في الحالة المشتركة `State`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, Router};
+fn now_unix() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+async fn me(State(exp): State<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let ok = h.get(header::AUTHORIZATION).is_some_and(|v| v == "Bearer tok_live_sara");
+    (ok && now_unix() < exp).then_some("authenticated user: sara").ok_or(StatusCode::UNAUTHORIZED)
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/me", get(me)).with_state(now_unix() + 600);
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
@@ -53,9 +74,9 @@ curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحسب `main` وقتَي `ok_exp` (بعد 600 ثانية) و`old_exp` (قبل 10 ثوانٍ) عبر `now_unix()` وتضعهما داخل `AuthConfig` المشترك في `.with_state(cfg)`.
-2. يقرأ المعالج `me` ترويسة `header::AUTHORIZATION` من `HeaderMap` ويطابقها لاستخراج وقت الانتهاء `exp` (أو `0` لأي رمز مفقود أو غير معروف).
-3. يقارن الشرط `now_unix() < exp` الساعة الحية بالانتهاء، فيُعيد `200 OK` لـ `tok_live_sara` ويطرد `tok_old_sara` و`wrong_token` فورًا بـ `StatusCode::UNAUTHORIZED` (`401`).
+1. تحسب `main` وقت الانتهاء `now_unix() + 600` وتحقنه في المسار `/me` عبر `.with_state(...)`.
+2. يقرأ المعالج `me` ترويسة `header::AUTHORIZATION` من `HeaderMap` ويتحقّق من تطابق الرمز الحيّ `Bearer tok_live_sara` وكون `now_unix() < exp`.
+3. يعيد الخادم `200 OK` مع `authenticated user: sara` للرمز الصالح، ويطرد أي رمز منتهٍ أو مزوّر فورًا بـ `StatusCode::UNAUTHORIZED` (`401`).
 
 **حدود الملكية في مسار المصادقة والرموز:**
 - **هذا الدرس (`5.3`):** يمتلك **تدفقات مصادقة الويب ودورة حياة الرموز**: تفويض `OAuth 2.0` مع **إثبات المفتاح لتبادل الشيفرة (`PKCE` — Proof Key for Code Exchange)**، وطبقة الهوية `OIDC` (*OpenID Connect*)، وتدوير **مجموعة مفاتيح الويب (`JWKS` — JSON Web Key Set)**، وإلغاء `jti` في `Axum`.
@@ -192,11 +213,11 @@ mod auth {
     pub struct Checked(());
     impl sealed::Sealed for Raw {}
     impl sealed::Sealed for Checked {}
-    pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
-    impl TokenEnvelope<Raw> {
-        pub fn from_raw() -> Self { Self(Default::default()) }
-        pub fn verify(self, k: &Key, m: &[u8], s: &[u8]) -> Option<TokenEnvelope<Checked>> {
-            eq(s, mac(k, m).as_slice()).then_some(TokenEnvelope(Default::default())) } } }
+    pub struct Token<S: Stage>(std::marker::PhantomData<fn() -> S>);
+    pub fn verify(_: Token<Raw>, k: &Key, m: &[u8], s: &[u8]) -> Option<Token<Checked>> {
+        eq(s, mac(k, m).as_slice()).then_some(Token(Default::default()))
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -218,12 +239,12 @@ mod auth {
     impl sealed::Sealed for Raw {}
     impl sealed::Sealed for Checked {}
     pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
-    impl TokenEnvelope<Raw> { pub fn parse() -> Self { Self(std::marker::PhantomData) } }
-    pub fn delete_user(_tok: &TokenEnvelope<Checked>) {}
+    pub fn delete_user(tok: &TokenEnvelope<Checked>) {
+        let _ = tok;
+    }
 }
-let raw = auth::TokenEnvelope::parse();
-// ❌ تمرير رمز خام مباشرة دون المرور بدالة التحقق
-auth::delete_user(&raw); // E0308: expected &TokenEnvelope<Checked>, found &TokenEnvelope<Raw>
+let raw: auth::TokenEnvelope<auth::Raw> = todo!();
+auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &TokenEnvelope<Raw>
 ```
 
 **لماذا يفشل؟** لأن `TokenEnvelope<Raw>` و `TokenEnvelope<Checked>` نوعان مختلفان تمامًا وقت الترجمة بصفر كلفة تشغيلية؛ وهكذا يتحوّل نسيان التحقق من ثغرة أمنية خطيرة إلى خطأ ترجمة لا يمرّ أبدًا.
@@ -269,20 +290,20 @@ auth::delete_user(&raw); // E0308: expected &TokenEnvelope<Checked>, found &Toke
 بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
 
 ```rust
-struct ClaimsRef<'a> { sub: &'a str, jti: &'a str }
-struct Claims { sub: String, jti: String }
+struct ClaimsRef<'a>(&'a str, &'a str);
+struct Claims(String, String);
 
 fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
-    if c.jti == denied {
+    if c.1 == denied {
         return Err("revoked");
     }
-    Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
+    Ok(Claims(c.0.to_owned(), c.1.to_owned()))
 }
 
-let c = ClaimsRef { sub: "usr_42", jti: "jti-9" };
+let c = ClaimsRef("usr_42", "jti-9");
 assert!(check_revoked(c, "jti-9").is_err());
-let ok = check_revoked(ClaimsRef { sub: "usr_42", jti: "jti-10" }, "jti-9").unwrap();
-println!("{} {}", ok.sub, ok.jti);
+let ok = check_revoked(ClaimsRef("usr_42", "jti-10"), "jti-9").unwrap();
+println!("{} {}", ok.0, ok.1);
 // usr_42 jti-10
 ```
 
@@ -395,16 +416,16 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 
 ```rust
 mod oidc {
-    pub struct OidcValidationPolicy<'a> { iss: &'a str, leeway: u64, ttl: u64 }
+    pub struct OidcValidationPolicy<'a>(&'a str, u64, u64);
     impl<'a> OidcValidationPolicy<'a> {
         pub fn strict(iss: &'a str, leeway: u64, ttl: u64) -> Result<Self, &'static str> {
-            match (iss.trim().is_empty(), leeway > 30, ttl == 0) {
-                (true, _, _) => Err("empty issuer"),
-                (_, true, _) | (_, _, true) => Err("invalid time bounds"),
-                _ => Ok(Self { iss, leeway, ttl }),
-            }
+            if iss.trim().is_empty() { return Err("empty issuer"); }
+            if leeway > 30 || ttl == 0 { return Err("invalid time bounds"); }
+            Ok(Self(iss, leeway, ttl))
         }
-        pub const fn summary(&self) -> (&'a str, u64, u64) { (self.iss, self.leeway, self.ttl) }
+        pub const fn summary(&self) -> (&'a str, u64, u64) {
+            (self.0, self.1, self.2)
+        }
     }
 }
 assert!(oidc::OidcValidationPolicy::strict("", 5, 900).is_err());

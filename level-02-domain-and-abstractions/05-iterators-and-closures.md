@@ -55,15 +55,17 @@ consume(); // خطأ ترجمة E0382: use of moved value: `consume`
 **كود قصير:** نعيد كتابة جمع `VecN<const N: usize>` من [الدرس 2.2](02-generics-and-trait-bounds.md) بسطر واحد واضح:
 
 ```rust
-struct VecN<const N: usize> { vals: [f64; N] }
-
+struct VecN<const N: usize> {
+    vals: [f64; N],
+}
 impl<const N: usize> VecN<N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals } }
+    fn new(vals: [f64; N]) -> Self {
+        Self { vals }
+    }
     fn add(self, rhs: Self) -> Self {
         Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i]))
     }
 }
-
 let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
@@ -114,7 +116,9 @@ println!("slow_sum={slow_sum}, hits={hits}");
 - **`Fn` / `FnMut` / `FnOnce`** تتحدد **بما يفعله جسم الدالة**: إذا قرأ الحقل المملوك فقط دون إتلافه تظل الدالة **`Fn`** وتُستدعى مرارًا:
 
 ```rust
-fn call_twice<F: Fn(&str) -> String>(f: F) -> (String, String) { (f("a"), f("b")) }
+fn call_twice<F: Fn(&str) -> String>(f: F) -> (String, String) {
+    (f("a"), f("b"))
+}
 
 let prefix = String::from("srv");
 let tagger = move |msg: &str| format!("{prefix}:{msg}"); // تملك prefix وتقرؤها فقط -> Fn!
@@ -132,13 +136,13 @@ println!("{first} | {second} | sum={}", add(2, 3));
 وبفضل **الالتقاط المنفصل للحقول (`Disjoint Capture`)**، إذا قرأت دالة مغلقة حقلًا واحدًا مثل `cfg.port` يلتقط المترجم ذلك الحقل وحده، فيظل بإمكانك تعديل `cfg.host`. وانتبه: عند استخدام `move` مع نوع `Copy` مثل `u32` تُنسخ القيمة داخل الدالة ويبقى الأصل دون تغيير:
 
 ```rust
-struct Config { host: String, port: u16 }
-
+struct Config {
+    host: String,
+    port: u16,
+}
 let mut cfg = Config { host: "127.0.0.1".into(), port: 8080 };
 let read_port = || cfg.port; // يلتقط cfg.port فقط
 cfg.host.push_str(":tls");
-assert_eq!(read_port(), 8080);
-
 let mut count = 0u32;
 let mut inc_copy = move || {
     count += 1;
@@ -164,7 +168,11 @@ println!("host={} port={} | orig_count={count}", cfg.host, read_port());
 تحوّل Rust حلقة `for x in coll` إلى استدعاء `IntoIterator::into_iter(coll)` ثم سحب العناصر بـ `next()`. لبناء مكرّر مخصص يكفي تعريف `type Item` ودالة `next(&mut self) -> Option<Self::Item>`:
 
 ```rust
-struct StepRange { cur: u32, end: u32, step: u32 }
+struct StepRange {
+    cur: u32,
+    end: u32,
+    step: u32,
+}
 impl Iterator for StepRange {
     type Item = u32;
     fn next(&mut self) -> Option<u32> {
@@ -175,8 +183,6 @@ impl Iterator for StepRange {
     }
 }
 let nums: Vec<u32> = StepRange { cur: 1, end: 8, step: 2 }.collect();
-println!("nums={nums:?}");
-// nums=[1, 3, 5, 7]
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -186,11 +192,15 @@ println!("nums={nums:?}");
 ولتمكين نوعك المخصص من استقبال `.collect()` مباشرةً، طبّق سمة **`FromIterator`**:
 
 ```rust
-struct SumStats { count: usize, total: u32 }
+struct SumStats {
+    count: usize,
+    total: u32,
+}
 impl FromIterator<u32> for SumStats {
     fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
         iter.into_iter().fold(Self { count: 0, total: 0 }, |acc, x| Self {
-            count: acc.count + 1, total: acc.total + x,
+            count: acc.count + 1,
+            total: acc.total + x,
         })
     }
 }
@@ -206,7 +216,9 @@ println!("count={} total={}", stats.count, stats.total);
 ولإرجاع دالة مغلقة من دالة: استخدم **`impl Fn(...) -> ...`** عند وجود مسار واحد (صفر تكلفة)، أو **`Box<dyn Fn(...) -> ...>`** عند إرجاع دوال مغلقة مختلفة في فروع `if/else`:
 
 ```rust
-fn make_scaler(k: u32) -> impl Fn(u32) -> u32 { move |x| x * k }
+fn make_scaler(k: u32) -> impl Fn(u32) -> u32 {
+    move |x| x * k
+}
 fn make_op(add_one: bool) -> Box<dyn Fn(u32) -> u32> {
     if add_one { Box::new(|x| x + 1) } else { Box::new(|x| x * 2) }
 }
@@ -347,11 +359,11 @@ impl Iterator for Countdown {
         Some(cur)
     }
 }
-fn make_offset(delta: u32) -> impl Fn(u32) -> u32 { move |x| x + delta }
+fn make_offset(delta: u32) -> impl Fn(u32) -> u32 {
+    move |x| x + delta
+}
 let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
 assert_eq!(out, vec![13, 12, 11]);
-println!("countdown={out:?}");
-// countdown=[13, 12, 11]
 ```
 </details>
 

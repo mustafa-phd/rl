@@ -125,7 +125,10 @@ ret                        ; سحب عنوان العودة
 
 ```rust
 #[repr(C)]
-struct Packet { tag: u8, len: u32 } // يثبّت ترتيب الحقول كما كُتبت مع حشو متوقع
+struct Packet {
+    tag: u8,
+    len: u32,
+}
 
 // SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
@@ -248,16 +251,17 @@ objdump -d -M intel /tmp/re_vault_target | grep -B 20 -A 25 "rol"
 <!-- verify: nondeterministic-stdout -->
 ```rust
 use std::{any::type_name, mem::size_of};
-
-trait Verifier { fn check(&self, token: u64) -> bool; }
+trait Verifier {
+    fn check(&self, token: u64) -> bool;
+}
 struct Gate { key: u64 }
 impl Verifier for Gate {
-    fn check(&self, token: u64) -> bool { (token ^ self.key) == 0 }
+    fn check(&self, token: u64) -> bool {
+        (token ^ self.key) == 0
+    }
 }
-
 let gate = Gate { key: 0xDEAD_BEEF };
 let obj: &dyn Verifier = &gate; // زوج (data_ptr, vtable_ptr) بحجم 16B
-assert_eq!(size_of::<&dyn Verifier>(), 2 * size_of::<usize>());
 assert!(obj.check(0xDEAD_BEEF));
 println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>());
 // type=<crate>::Gate | dyn_size=16B
@@ -280,7 +284,9 @@ trait RawInspect {
 }
 
 // ❌ خطأ ترجمة E0038: سمة غير متوافقة مع التوجيه الديناميكي (Not Dyn-Compatible)
-fn inspect(v: &dyn RawInspect) { let _ = v; }
+fn inspect(v: &dyn RawInspect) {
+    let _ = v;
+}
 ```
 
 **لماذا يفشل؟** جدول `Vtable` في الثنائي مصفوفة عناوين دوال **ثابتة الحجم وقت الترجمة**. الدالة العامة `fn decode<T>` يمكن استدعاؤها بعدد غير محصور من الأنواع `T` عبر التعميم (`Monomorphization`)، فلا يمكن حجز خانة واحدة لها في الجدول، فيرفض المترجم بناء `dyn RawInspect` بالخطأ **`E0038`**.

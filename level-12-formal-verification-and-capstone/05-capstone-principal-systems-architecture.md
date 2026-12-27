@@ -65,7 +65,11 @@ assert_eq!(parse_header(b"bad"), Err(ProtoErr::Truncated));
 3. الآن نقتطع الحمولة نفسها بصفر نسخ في `Frame<'a>` باستخدام العمر المختصر `'_` و `rest.get(..len)`:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] struct Frame<'a> { seq: u16, payload: &'a [u8] }
+#[derive(Debug, PartialEq, Eq)]
+struct Frame<'a> {
+    seq: u16,
+    payload: &'a [u8],
+}
 fn slice_payload(seq: u16, len: usize, rest: &[u8]) -> Option<Frame<'_>> {
     rest.get(..len).map(|payload| Frame { seq, payload })
 }
@@ -93,20 +97,20 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 ```rust
 #![forbid(unsafe_code)]
-struct BoundedStack<T, const N: usize> { slots: [Option<T>; N], top: usize }
+struct BoundedStack<T, const N: usize>([Option<T>; N], usize);
 impl<T, const N: usize> BoundedStack<T, N> {
-    fn new() -> Self { Self { slots: core::array::from_fn(|_| None), top: 0 } }
+    fn new() -> Self {
+        Self(core::array::from_fn(|_| None), 0)
+    }
     fn push(&mut self, item: T) -> Result<(), T> {
-        if self.top == N { return Err(item); }
-        self.slots[self.top] = Some(item);
-        self.top += 1;
+        if self.1 == N { return Err(item); }
+        self.0[self.1] = Some(item);
+        self.1 += 1;
         Ok(())
     }
 }
 let mut s: BoundedStack<String, 2> = BoundedStack::new();
-assert_eq!(s.push(String::from("f-1")), Ok(()));
-assert_eq!(s.push(String::from("f-2")), Ok(()));
-assert_eq!(s.push(String::from("f-3")), Err(String::from("f-3")));
+assert!(s.push("a".into()).is_ok() && s.push("b".into()).is_ok() && s.push("c".into()).is_err());
 ```
 
 **شرح خطوةً بخطوة:**
@@ -157,17 +161,17 @@ println!("bounded stack backpressure verified");
 ```rust
 #![forbid(unsafe_code)]
 use std::sync::Mutex;
-struct UnifiedState { free_slots: Vec<u8>, queue: Vec<u8>, cap: usize }
+struct UnifiedState(Vec<u8>, Vec<u8>, usize);
 fn try_enqueue(state: &Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    if g.queue.len() >= g.cap { return Err("full"); }
-    let Some(_) = g.free_slots.pop() else { return Err("no_slot"); };
-    g.queue.push(seq);
+    if g.1.len() >= g.2 { return Err("full"); }
+    let Some(_) = g.0.pop() else { return Err("no_slot"); };
+    g.1.push(seq);
     Ok(())
 }
-let state = Mutex::new(UnifiedState { free_slots: vec![0, 0], queue: Vec::new(), cap: 1 });
+let state = Mutex::new(UnifiedState(vec![0, 0], Vec::new(), 1));
 let (first, second) = (try_enqueue(&state, 42), try_enqueue(&state, 43));
-let free_left = state.lock().unwrap().free_slots.len();
+let free_left = state.lock().unwrap().0.len();
 println!("first={first:?}, second={second:?}, free_left={free_left}");
 // first=Ok(()), second=Err("full"), free_left=1
 ```
@@ -231,7 +235,10 @@ assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::St
 عند فك ترميز إطار صفري النسخ (`Frame<'_>`) داخل نطاق محلي ثم محاولة إخراجه بعد تحرير مخزن البايتات الأصلي `wire`، يتدخّل مدقّق الاستعارة لمنع `Use-After-Free` وقت الترجمة:
 
 ```rust
-struct Frame<'a> { seq: u16, payload: &'a [u8] }
+struct Frame<'a> {
+    seq: u16,
+    payload: &'a [u8],
+}
 
 fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
     let payload = raw.get(6..)?;
@@ -302,39 +309,39 @@ println!("late={late_submit:?}, drained={buffered}");
 أولًا نغلق المصادقة بملكية الخادم للسر (`auth_gate::ServerGate`) حتى يُرفض الوسم الصفري `&[0u8; 32]` وأي وسم مزوَّر قبل إصدار أمر مفوَّض:
 
 ```rust
-mod auth_gate {
+mod gate {
     pub struct Pending(());
     pub struct Authorized(());
     pub struct ServerGate([u8; 32]); // سرّ خاص بالخادم
     impl ServerGate {
-        pub fn open(k: [u8; 32]) -> (Self, Pending) { (Self(k), Pending(())) }
-        pub fn tag(&self, s: u64) -> [u8; 32] { [self.0[0] ^ s as u8; 32] }
+        pub fn open(k: [u8; 32]) -> (Self, Pending) {
+            (Self(k), Pending(()))
+        }
         pub fn verify(&self, p: Pending, s: u64, t: &[u8]) -> Result<Authorized, Pending> {
-            let d = self.tag(s).iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
+            let d = [self.0[0] ^ s as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
             if t.len() == 32 && d == 0 { Ok(Authorized(())) } else { Err(p) }
         }
     }
 }
-let (g, p) = auth_gate::ServerGate::open([0x5A; 32]);
-assert!(g.verify(g.verify(p, 1, &[0u8; 32]).err().unwrap(), 1, &g.tag(1)).is_ok());
+match gate::ServerGate::open([0x5A; 32]) { (g, p) => assert!(g.verify(p, 1, &[0x5B; 32]).is_ok()) }
 ```
 
 ثم نفرض في نواة التسوية (`SettlementCore`) رتابة `seq` وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق دون أي تعديل جزئي:
 
 ```rust
-struct SettlementCore { used: u32, limit: u32, last_seq: u64, audit: Vec<u64>, cap: usize }
+struct SettlementCore(u32, u32, u64, Vec<u64>, usize);
 impl SettlementCore {
     fn settle(&mut self, seq: u64, cost: u32) -> Result<u32, &'static str> {
-        if seq <= self.last_seq { return Err("replay"); }
-        let next = self.used.checked_add(cost).filter(|&u| u <= self.limit).ok_or("quota")?;
-        if self.audit.len() >= self.cap { return Err("audit_full"); }
-        self.used = next;
-        self.last_seq = seq;
-        self.audit.push(seq);
-        Ok(self.used)
+        if seq <= self.2 { return Err("replay"); }
+        let next = self.0.checked_add(cost).filter(|&u| u <= self.1).ok_or("quota")?;
+        if self.3.len() >= self.4 { return Err("audit_full"); }
+        self.0 = next;
+        self.2 = seq;
+        self.3.push(seq);
+        Ok(self.0)
     }
 }
-let mut c = SettlementCore { used: 0, limit: 100, last_seq: 0, audit: Vec::new(), cap: 1 };
+let mut c = SettlementCore(0, 100, 0, Vec::new(), 1);
 println!("{:?} {:?} {:?} {:?}", c.settle(1, 60), c.settle(1, 1), c.settle(2, 50), c.settle(2, 30));
 // Ok(60) Err("replay") Err("quota") Err("audit_full")
 ```

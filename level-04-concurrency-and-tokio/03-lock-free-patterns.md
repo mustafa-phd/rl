@@ -71,7 +71,9 @@ assert_eq!(peak.load(Ordering::Relaxed), 92);
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const fn pack(ver: u32, val: u32) -> u64 { ((ver as u64) << 32) | (val as u64) }
+const fn pack(ver: u32, val: u32) -> u64 {
+    ((ver as u64) << 32) | (val as u64)
+}
 
 fn cas_versioned(slot: &AtomicU64, expected: u64, new_val: u32) -> Result<u64, u64> {
     let next_ver = ((expected >> 32) as u32).wrapping_add(1);
@@ -99,7 +101,9 @@ assert_eq!(v2, pack(1, 10));
 ```rust
 use std::cell::Cell;
 
-fn require_sync<T: Sync>(_: &T) {}
+fn require_sync<T: Sync>(_: &T) {
+    let _ = std::mem::size_of::<T>();
+}
 
 // ❌ Cell<u64> يتيح تعديلًا داخليًا غير ذرّي؛ لذا فهو !Sync
 let shared = Cell::new(0u64);
@@ -201,19 +205,19 @@ assert_eq!(total.load(Acquire), 225);
 use std::sync::{Mutex, atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}, fence}};
 
 #[derive(Default)]
-struct SeqPoint { seq: AtomicU64, wlock: Mutex<()>, x: AtomicU64, y: AtomicU64 }
+struct SeqPoint(AtomicU64, Mutex<()>, AtomicU64, AtomicU64);
 fn write_point(pt: &SeqPoint, x: u64, y: u64) {
-    let _guard = pt.wlock.lock().unwrap();
-    let s = pt.seq.load(Relaxed);
-    pt.seq.store(s.wrapping_add(1), Relaxed);
+    let _guard = pt.1.lock().unwrap();
+    let s = pt.0.load(Relaxed);
+    pt.0.store(s.wrapping_add(1), Relaxed);
     fence(Release);
-    pt.x.store(x, Relaxed);
-    pt.y.store(y, Relaxed);
-    pt.seq.store(s.wrapping_add(2), Release);
+    pt.2.store(x, Relaxed);
+    pt.3.store(y, Relaxed);
+    pt.0.store(s.wrapping_add(2), Release);
 }
 let pt = SeqPoint::default();
 write_point(&pt, 50, 500);
-assert_eq!((pt.seq.load(Acquire), pt.x.load(Relaxed)), (2, 50));
+assert_eq!((pt.0.load(Acquire), pt.2.load(Relaxed)), (2, 50));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -225,19 +229,19 @@ assert_eq!((pt.seq.load(Acquire), pt.x.load(Relaxed)), (2, 50));
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
 
-struct SeqPoint { seq: AtomicU64, x: AtomicU64, y: AtomicU64 }
+struct SeqPoint(AtomicU64, AtomicU64, AtomicU64);
 fn read_point(pt: &SeqPoint) -> (u64, u64) {
     loop {
-        let s1 = pt.seq.load(Acquire);
+        let s1 = pt.0.load(Acquire);
         if s1 & 1 == 0 {
-            let (x, y) = (pt.x.load(Relaxed), pt.y.load(Relaxed));
+            let (x, y) = (pt.1.load(Relaxed), pt.2.load(Relaxed));
             fence(Acquire);
-            if pt.seq.load(Relaxed) == s1 { return (x, y); }
+            if pt.0.load(Relaxed) == s1 { return (x, y); }
         }
         std::hint::spin_loop();
     }
 }
-let pt = SeqPoint { seq: AtomicU64::new(2), x: AtomicU64::new(50), y: AtomicU64::new(500) };
+let pt = SeqPoint(AtomicU64::new(2), AtomicU64::new(50), AtomicU64::new(500));
 assert_eq!(read_point(&pt), (50, 500));
 ```
 

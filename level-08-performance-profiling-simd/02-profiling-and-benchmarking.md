@@ -124,7 +124,9 @@ assert!(med < 10_000_000);
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 
-fn sum_squares(xs: &[u64]) -> u64 { xs.iter().map(|&x| x.saturating_mul(x)).sum() }
+fn sum_squares(xs: &[u64]) -> u64 {
+    xs.iter().map(|&x| x.saturating_mul(x)).sum()
+}
 
 fn bench_sum(c: &mut Criterion) {
     let data: Vec<u64> = (1..=10_000).collect();
@@ -220,7 +222,9 @@ record(145);
 ```rust
 use std::hint::black_box;
 
-fn compute(x: u64) -> u64 { x.wrapping_mul(3).wrapping_add(1) }
+fn compute(x: u64) -> u64 {
+    x.wrapping_mul(3).wrapping_add(1)
+}
 
 // بدون black_box يمكن للمترجم حذف الحلقة تمامًا؛ مع black_box يُجبر على تنفيذها
 let mut acc = 0u64;

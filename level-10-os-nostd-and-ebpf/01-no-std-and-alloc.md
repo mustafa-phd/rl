@@ -14,26 +14,26 @@
 
 ```rust
 use core::fmt::{self, Write};
-struct LineBuf { buf: [u8; 16], used: usize }
+struct LineBuf([u8; 16], usize);
 impl Write for LineBuf {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let b = s.as_bytes();
-        if b.len() > self.buf.len() - self.used { return Err(fmt::Error); }
-        self.buf[self.used..self.used + b.len()].copy_from_slice(b);
-        self.used += b.len();
+        if b.len() > self.0.len() - self.1 { return Err(fmt::Error); }
+        self.0[self.1..self.1 + b.len()].copy_from_slice(b);
+        self.1 += b.len();
         Ok(())
     }
 }
-let mut line = LineBuf { buf: [0; 16], used: 0 };
+let mut line = LineBuf([0; 16], 0);
 write!(&mut line, "boot: cpu={}", 0).unwrap();
-println!("{}", core::str::from_utf8(&line.buf[..line.used]).unwrap());
+println!("{}", core::str::from_utf8(&line.0[..line.1]).unwrap());
 // boot: cpu=0
 ```
 
 **شرح خطوة بخطوة:**
 1. يستورد السطر الأول `core::fmt::Write` من نواة اللغة `core` دون لمس `std`.
-2. يفحص `write_str` المساحة المتبقية `self.buf.len() - self.used` أولًا؛ فإذا لم تكفِ أعاد `Err(fmt::Error)` بأمان بدل تجاوز المصفوفة.
-3. ينسخ `copy_from_slice` البايتات داخل المصفوفة ويحدّث العداد `self.used`، ثم ينسّق الماكرو `write!` النص `"boot: cpu=0"` بالكامل على المكدّس.
+2. يفحص `write_str` المساحة المتبقية `self.0.len() - self.1` أولًا؛ فإذا لم تكفِ أعاد `Err(fmt::Error)` بأمان بدل تجاوز المصفوفة.
+3. ينسخ `copy_from_slice` البايتات داخل المصفوفة ويحدّث العداد `self.1`، ثم ينسّق الماكرو `write!` النص `"boot: cpu=0"` بالكامل على المكدّس.
 
 ---
 
@@ -75,7 +75,10 @@ println!("{}", core::str::from_utf8(&line.buf[..line.used]).unwrap());
 نجمع **`<const N: usize>`** مع **`const fn`** (دالة تُنفَّذ وقت الترجمة نفسه لتهيئة المتغيرات الساكنة قبل أول تعليمة إقلاع):
 
 ```rust
-struct FixedBytes<const N: usize> { buf: [u8; N], used: usize }
+struct FixedBytes<const N: usize> {
+    buf: [u8; N],
+    used: usize,
+}
 
 impl<const N: usize> FixedBytes<N> {
     const fn new() -> Self {
@@ -112,14 +115,16 @@ println!("used={}", f.used);
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub struct StackLog<const N: usize> { buf: [u8; N], used: usize }
+pub struct StackLog<const N: usize>([u8; N], usize);
 
 impl<const N: usize> StackLog<N> {
-    pub const fn new() -> Self { Self { buf: [0; N], used: 0 } }
+    pub const fn new() -> Self {
+        Self([0; N], 0)
+    }
     pub fn append_u8(&mut self, byte: u8) -> Result<(), ()> {
-        if self.used >= N { return Err(()); }
-        self.buf[self.used] = byte;
-        self.used += 1;
+        if self.1 >= N { return Err(()); }
+        self.0[self.1] = byte;
+        self.1 += 1;
         Ok(())
     }
 }
@@ -135,17 +140,31 @@ impl<const N: usize> StackLog<N> {
 
 ```rust
 #![no_std]
-use core::{fmt::{self, Write}, str::{self, Utf8Error}};
-pub struct StackLog<const N: usize> { buf: [u8; N], used: usize }
+use core::str::{self, Utf8Error};
+pub struct StackLog<const N: usize>([u8; N], usize);
 impl<const N: usize> StackLog<N> {
-    pub fn try_as_str(&self) -> Result<&str, Utf8Error> { str::from_utf8(&self.buf[..self.used]) }
+    pub fn try_as_str(&self) -> Result<&str, Utf8Error> {
+        str::from_utf8(&self.0[..self.1])
+    }
 }
+```
+
+**شرح خطوة بخطوة:**
+1. يقتطع `try_as_str` الجزء المستخدم فقط `&self.0[..self.1]` من المخزن الثابت على المكدس.
+2. يتحقّق `str::from_utf8` من صلاحية الترميز ويعيد `Result<&str, Utf8Error>` بصفر تخصيص.
+
+ثم ننفّذ سمة **`core::fmt::Write`** لنفس المخزن لتمكين تنسيق النصوص عبر `write!` بصفر تخصيص:
+
+```rust
+#![no_std]
+use core::fmt::{self, Write};
+pub struct StackLog<const N: usize>([u8; N], usize);
 impl<const N: usize> Write for StackLog<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let b = s.as_bytes();
-        if b.len() > N - self.used { return Err(fmt::Error); }
-        self.buf[self.used..self.used + b.len()].copy_from_slice(b);
-        self.used += b.len();
+        if b.len() > N - self.1 { return Err(fmt::Error); }
+        self.0[self.1..self.1 + b.len()].copy_from_slice(b);
+        self.1 += b.len();
         Ok(())
     }
 }
@@ -351,21 +370,21 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 يوضّح الهيكل التالي (`FixedVec<N>`) الآلية الداخلية نفسها التي تعتمدها `heapless::Vec<T, N>` فوق مصفوفة مكدّس ثابتة السعة مع إرجاع `Err(value)` عند الامتلاء دون أي تخصيص كومة:
 
 ```rust
-struct FixedVec<const N: usize> { items: [u16; N], len: usize }
+struct FixedVec<const N: usize>([u16; N], usize);
 impl<const N: usize> FixedVec<N> {
-    const fn new() -> Self { Self { items: [0; N], len: 0 } }
     fn push(&mut self, value: u16) -> Result<(), u16> {
-        if self.len == N { return Err(value); }
-        self.items[self.len] = value;
-        self.len += 1;
+        if self.1 == N { return Err(value); }
+        self.0[self.1] = value;
+        self.1 += 1;
         Ok(())
     }
-    fn as_slice(&self) -> &[u16] { &self.items[..self.len] }
+    fn as_slice(&self) -> &[u16] {
+        &self.0[..self.1]
+    }
 }
-let mut readings = FixedVec::<2>::new();
+let mut readings = FixedVec([0; 2], 0);
 assert_eq!((readings.push(42), readings.push(99), readings.push(7)), (Ok(()), Ok(()), Err(7)));
-println!("readings={:?}", readings.as_slice());
-// readings=[42, 99]
+assert_eq!(readings.as_slice(), &[42, 99]);
 ```
 
 **شرح خطوة بخطوة:**
@@ -417,21 +436,20 @@ println!("x={x}");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct BumpSlab<const N: usize> { mem: [u8; N], cursor: usize }
+struct BumpSlab<const N: usize>([u8; N], usize);
 impl<const N: usize> BumpSlab<N> {
-    const fn new() -> Self { Self { mem: [0; N], cursor: 0 } }
     fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]> {
         if !align.is_power_of_two() { return None; }
-        let start = self.cursor.checked_add(align - 1)? & !(align - 1);
+        let start = self.1.checked_add(align - 1)? & !(align - 1);
         let end = start.checked_add(len).filter(|&e| e <= N)?;
-        self.cursor = end;
-        Some(&mut self.mem[start..end])
+        self.1 = end;
+        Some(&mut self.0[start..end])
     }
 }
-let mut s = BumpSlab::<16>::new();
+let mut s = BumpSlab([0; 16], 0);
 assert!(s.alloc_aligned(1, 3).is_none() && s.alloc_aligned(1, 1).is_some());
 assert!(s.alloc_aligned(4, 4).is_some() && s.alloc_aligned(10, 8).is_none());
-assert!(s.alloc_aligned(8, 8).is_some() && s.cursor == 16);
+assert!(s.alloc_aligned(8, 8).is_some() && s.1 == 16);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -541,26 +559,26 @@ pub fn next_aligned_slot(
 وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويطبّق معادلة `next_aligned_slot` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `bp.add(o)`:
 
 ```rust
-#![no_std]
-use core::{alloc::{GlobalAlloc, Layout}, cell::UnsafeCell, ptr};
-use core::sync::atomic::{AtomicUsize, Ordering::{AcqRel, Relaxed}};
-#[repr(align(16))] pub struct BumpAlloc { heap: UnsafeCell<[u8; 512]>, next: AtomicUsize }
-// SAFETY: التحديث الذرّي لـ next عبر try_update يمنع تداخل الشرائح.
+use core::{alloc::*, cell::UnsafeCell, ptr, sync::atomic::{AtomicUsize, Ordering::*}};
+#[repr(align(16))] pub struct BumpAlloc(UnsafeCell<[u8; 512]>, AtomicUsize);
+// SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
 unsafe impl Sync for BumpAlloc {}
-// SAFETY: يعيد alloc شرائح محاذاة غير متداخلة ضمن 512 بايتًا أو null_mut.
-unsafe impl GlobalAlloc for BumpAlloc { unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-    debug_assert!(l.size() > 0, "GlobalAlloc::alloc forbids ZST (UB)");
-    let (bp, m, sz) = (self.heap.get().cast::<u8>(), l.align() - 1, l.size());
-    let off = |c| Some(((bp as usize).checked_add(c)?.checked_add(m)? & !m) - bp as usize);
-    let r = self.next.try_update(AcqRel, Relaxed, |c| off(c)?.checked_add(sz).filter(|&n| n < 513));
-    // SAFETY: الشريحة المحجوزة ضمن 512 ومحاذاة وفق l.align().
-    r.ok().and_then(off).map_or(ptr::null_mut(), |o| unsafe { bp.add(o) }) }
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {} }
+// SAFETY: يعيد alloc شرائح محاذية (حتى 16B) ضمن 512B أو null_mut.
+unsafe impl GlobalAlloc for BumpAlloc {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let f = |c: usize| (l.align() < 17).then(|| (c + l.align() - 1) & !(l.align() - 1));
+        self.1.try_update(AcqRel, Relaxed, |c| f(c)?.checked_add(l.size()).filter(|&n| n < 513))
+        // SAFETY: الشريحة المحجوزة ضمن 512B ومحاذاة وفق l.align() (<= 16B).
+        .ok().and_then(f).map_or(ptr::null_mut(), |o| unsafe { self.0.get().cast::<u8>().add(o) })
+    }
+    unsafe fn dealloc(&self, _p: *mut u8, _l: Layout) {
+    }
+}
 ```
 
 **شرح خطوةً بخطوة:**
 1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع حماية `debug_assert!(l.size() > 0)` وحساب محاذاة بلا فيضان عبر `checked_add`.
-2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `bp.add(o)` المأخوذ من `self.heap.get()` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
+2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `self.0.get().cast::<u8>().add(o)` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -619,11 +637,11 @@ pub mod frame {
     pub struct Unverified(());
     pub struct Verified(());
     s!(Unverified, Verified);
-    pub struct SecureFrame<'a, S: FrameState> { data: &'a [u8], _s: PhantomData<fn() -> S> }
+    pub struct SecureFrame<'a, S: FrameState>(&'a [u8], PhantomData<fn() -> S>);
     impl<'a> SecureFrame<'a, Unverified> {
         pub fn verify(self, xor: u8) -> Option<SecureFrame<'a, Verified>> {
-            let ok = self.data.iter().fold(0, |a, &b| a ^ b) == xor;
-            ok.then_some(SecureFrame { data: self.data, _s: PhantomData }) } }
+            let ok = self.0.iter().fold(0, |a, &b| a ^ b) == xor;
+            ok.then_some(SecureFrame(self.0, PhantomData)) } }
 }
 ```
 

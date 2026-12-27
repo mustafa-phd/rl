@@ -101,19 +101,20 @@ println!("guest_read={}", allow("guest", "read")); // guest_read=true
 **كود قصير:**
 
 ```rust
-pub fn tag_value(v: u32) -> String { format!("v={v}") }
-
+pub fn tag_value(v: u32) -> String {
+    format!("v={v}")
+}
 #[macro_export]
-macro_rules! tagged {
-    ($x:expr) => { $crate::tag_value($x) };
-}
-
+macro_rules! tagged { ($x:expr) => { $crate::tag_value($x) }; }
 mod caller {
-    pub fn run() -> String { tagged!(42) }
+    pub fn run() -> String {
+        tagged!(42)
+    }
 }
-
 #[test]
-fn tagged_resolves_via_crate_path() { assert_eq!(caller::run(), "v=42"); }
+fn tagged_resolves_via_crate_path() {
+    assert_eq!(caller::run(), "v=42");
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -127,7 +128,9 @@ fn tagged_resolves_via_crate_path() { assert_eq!(caller::run(), "v=42"); }
 
 ```rust
 // ❌ خطأ قريب (غياب `$crate::`): الاعتماد على مسار نسبي يفشل عند الاستدعاء من وحدة لا تستورد الدالة
-pub fn tag_value(v: u32) -> String { format!("v={v}") }
+pub fn tag_value(v: u32) -> String {
+    format!("v={v}")
+}
 
 macro_rules! broken_tagged {
     ($x:expr) => { tag_value($x) }; // ينقصها `$crate::tag_value($x)`!

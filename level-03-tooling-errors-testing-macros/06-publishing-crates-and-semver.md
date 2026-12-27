@@ -105,14 +105,18 @@ let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 ```rust
 mod crypto_api {
     mod private { pub trait Sealed {} }
-    pub trait HashAlg: private::Sealed { fn alg_name(&self) -> &'static str; }
+    pub trait HashAlg: private::Sealed {
+        fn alg_name(&self) -> &'static str;
+    }
     pub struct Sha256;
     impl private::Sealed for Sha256 {}
-    impl HashAlg for Sha256 { fn alg_name(&self) -> &'static str { "SHA-256" } }
+    impl HashAlg for Sha256 {
+        fn alg_name(&self) -> &'static str {
+            "SHA-256"
+        }
+    }
 }
-fn describe_alg<A: crypto_api::HashAlg>(alg: &A) -> &'static str { alg.alg_name() }
-assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
-println!("alg={}", describe_alg(&crypto_api::Sha256));
+println!("alg={}", crypto_api::HashAlg::alg_name(&crypto_api::Sha256));
 // alg=SHA-256
 ```
 
@@ -123,19 +127,18 @@ println!("alg={}", describe_alg(&crypto_api::Sha256));
 في المقابل، يرفض المترجم محاولة تطبيق `HashAlg` من خارج الوحدة بالخطأ `E0277`:
 
 ```rust
-// ❌ خطأ قريب (السمة المختومة): محاولة تنفيذ `HashAlg` من خارج الوحدة تفشل وقت الترجمة
 mod crypto_api {
-    mod private {
-        pub trait Sealed {}
-    }
+    mod private { pub trait Sealed {} }
     pub trait HashAlg: private::Sealed {
         fn alg_name(&self) -> &'static str;
     }
 }
 struct CustomAlg;
 impl crypto_api::HashAlg for CustomAlg {
-    // خطأ ترجمة E0277: the trait bound `CustomAlg: crypto_api::private::Sealed` is not satisfied
-    fn alg_name(&self) -> &'static str { "custom" }
+    // ❌ E0277: the trait bound `CustomAlg: crypto_api::private::Sealed` is not satisfied
+    fn alg_name(&self) -> &'static str {
+        "custom"
+    }
 }
 ```
 
@@ -157,7 +160,9 @@ pub struct RequestId {
     _raw: u64, // حقل خاص يحقق Copy + Clone
 }
 // حارس وقت ترجمة يثبّت عقد Copy + Clone في CI ضد التراجع الصامت
-fn assert_copy_clone<T: Copy + Clone>() {}
+fn assert_copy_clone<T: Copy + Clone>() {
+    let _ = std::mem::size_of::<T>();
+}
 
 assert_copy_clone::<RequestId>();
 println!("trait SemVer contract verified");
@@ -174,7 +179,9 @@ println!("trait SemVer contract verified");
 pub struct BrokenRequestId {
     _tag: String, // حقل خاص لا يحقق Copy، فينكسر عقد الواجهة العامة
 }
-fn assert_copy_clone<T: Copy + Clone>() {}
+fn assert_copy_clone<T: Copy + Clone>() {
+    let _ = std::mem::size_of::<T>();
+}
 // خطأ ترجمة E0277: the trait bound `BrokenRequestId: Copy` is not satisfied
 assert_copy_clone::<BrokenRequestId>();
 ```

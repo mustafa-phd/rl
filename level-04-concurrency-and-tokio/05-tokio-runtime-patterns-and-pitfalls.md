@@ -57,7 +57,9 @@ async fn graceful_worker(mut rx: Rx<String>, cancel: tokio_util::sync::Cancellat
 ```rust
 use std::rc::Rc;
 
-fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
+fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {
+    drop(f);
+}
 
 let shared = Rc::new(10); // Rc هو !Send
 spawn_like(async move {
@@ -76,7 +78,9 @@ spawn_like(async move {
 ```rust
 use std::sync::{Arc, Mutex};
 
-fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
+fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {
+    drop(f);
+}
 
 let counter = Arc::new(Mutex::new(0u32));
 spawn_like(async move {
@@ -232,7 +236,9 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 ```rust
 use std::sync::{Arc, Mutex};
 
-fn assert_send<F: std::future::Future + Send>(_f: F) {}
+fn assert_send<F: std::future::Future + Send>(f: F) {
+    drop(f);
+}
 
 let counter = Arc::new(Mutex::new(0u32));
 let c = Arc::clone(&counter);
@@ -261,19 +267,19 @@ println!("Send future verified");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct RingSubscriber { capacity: u64, next_seq: u64 }
+struct RingSubscriber(u64, u64);
 impl RingSubscriber {
     fn poll_event(&mut self, written: u64) -> Option<Result<u64, u64>> {
-        if self.next_seq >= written { return None; }
-        let oldest = written.saturating_sub(self.capacity);
-        if self.next_seq < oldest {
-            return Some(Err(oldest - std::mem::replace(&mut self.next_seq, oldest)));
+        if self.1 >= written { return None; }
+        let oldest = written.saturating_sub(self.0);
+        if self.1 < oldest {
+            return Some(Err(oldest - std::mem::replace(&mut self.1, oldest)));
         }
-        let next = self.next_seq + 1;
-        Some(Ok(std::mem::replace(&mut self.next_seq, next)))
+        let next = self.1 + 1;
+        Some(Ok(std::mem::replace(&mut self.1, next)))
     }
 }
-let mut s = RingSubscriber { capacity: 2, next_seq: 0 };
+let mut s = RingSubscriber(2, 0);
 assert_eq!([s.poll_event(5), s.poll_event(5), s.poll_event(5), s.poll_event(5)],
     [Some(Err(3)), Some(Ok(3)), Some(Ok(4)), None]);
 ```

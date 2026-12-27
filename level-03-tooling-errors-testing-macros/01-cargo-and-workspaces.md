@@ -14,10 +14,13 @@
 
 ```rust
 mod core_auth {
-    pub(crate) fn normalize_user(name: &str) -> String { name.trim().to_ascii_lowercase() }
-    pub fn build_token(user: &str) -> String { format!("tok:{}", normalize_user(user)) }
+    pub(crate) fn normalize_user(name: &str) -> String {
+        name.trim().to_ascii_lowercase()
+    }
+    pub fn build_token(user: &str) -> String {
+        format!("tok:{}", normalize_user(user))
+    }
 }
-
 let tok = core_auth::build_token("  Admin ");
 assert_eq!(tok, "tok:admin");
 println!("{tok}");
@@ -191,11 +194,14 @@ fs::write(out.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?
 ```rust
 mod parent {
     mod child {
-        pub(super) fn secret() -> u32 { 7 }
+        pub(super) fn secret() -> u32 {
+            7
+        }
     }
-    pub fn read() -> u32 { child::secret() }
+    pub fn read() -> u32 {
+        child::secret()
+    }
 }
-
 println!("{}", parent::read());
 ```
 
@@ -216,11 +222,14 @@ println!("{}", parent::read());
 ```rust
 mod storage {
     mod codec {
-        pub(super) fn encode(id: u32) -> String { format!("ID-{id}") }
+        pub(super) fn encode(id: u32) -> String {
+            format!("ID-{id}")
+        }
     }
-    pub fn save(id: u32) -> String { codec::encode(id) }
+    pub fn save(id: u32) -> String {
+        codec::encode(id)
+    }
 }
-
 assert_eq!(storage::save(9), "ID-9");
 println!("{}", storage::save(9));
 // ID-9

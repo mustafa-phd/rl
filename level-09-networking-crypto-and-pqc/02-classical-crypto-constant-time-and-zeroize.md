@@ -153,7 +153,11 @@ println!("secret word active={} (will zeroize on drop)", word.0 != 0);
 
 ```rust
 // ❌ عدم اشتقاق Debug لهيكل يحوي مادة مفتاح لمنع تسريب السر في السجلات
-struct TlsClientConfig { server_name: &'static str, ticket_key: [u8; 16], alpn_port: u16 }
+struct TlsClientConfig {
+    server_name: &'static str,
+    ticket_key: [u8; 16],
+    alpn_port: u16,
+}
 
 let cfg = TlsClientConfig {
     server_name: "vault.internal", ticket_key: [0x55; 16], alpn_port: 8443,
@@ -314,20 +318,19 @@ pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>
 
 ```rust
 mod kms {
-    pub struct KekHandle { slot_id: u32, key_version: u32 } // لا يحمل أي بايتات سرية
+    pub struct KekHandle(u32, u32); // لا يحمل أي بايتات سرية
     impl KekHandle {
         pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, &'static str> {
-            match (slot_id, key_version) {
-                (0, _) | (_, 0) => Err("slot and version must be > 0"),
-                _ => Ok(Self { slot_id, key_version }),
-            }
+            if slot_id == 0 || key_version == 0 { Err("slot and version must be > 0") }
+            else { Ok(Self(slot_id, key_version)) }
         }
-        pub const fn slot_id(&self) -> u32 { self.slot_id }
-        pub const fn key_version(&self) -> u32 { self.key_version }
+        pub const fn parts(&self) -> (u32, u32) {
+            (self.0, self.1)
+        }
     }
 }
 assert!(kms::KekHandle::new(0, 5).is_err());
-assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if (k.slot_id(), k.key_version()) == (2, 5)));
+assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if k.parts() == (2, 5)));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -354,19 +357,17 @@ assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if (k.slot_id(), k.key_version
 
 ```rust
 use std::fmt;
-struct GatewayConfig { endpoint: &'static str, timeout_ms: u16, bearer_secret: String }
+struct GatewayConfig(&'static str, u16, String);
 impl fmt::Debug for GatewayConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GatewayConfig")
-            .field("endpoint", &self.endpoint)
-            .field("timeout_ms", &self.timeout_ms)
+            .field("endpoint", &self.0)
+            .field("timeout_ms", &self.1)
             .finish_non_exhaustive()
     }
 }
-let cfg = GatewayConfig {
-    endpoint: "https://api.internal", timeout_ms: 2_500, bearer_secret: "sk_live_999".into(),
-};
-assert!(!cfg.bearer_secret.is_empty());
+let cfg = GatewayConfig("https://api.internal", 2_500, "sk_live_999".into());
+assert!(!cfg.2.is_empty());
 println!("{cfg:?}");
 ```
 
@@ -499,23 +500,23 @@ win.accept(10);
 use {aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce}, secret_primitives::SecretKeyBytes};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 const AES_GCM_TAG_LEN: usize = 16;
-pub struct AeadOpener { c: Aes256Gcm, static_iv: SecretKeyBytes<12>, highest_seq: Option<u64> }
+pub struct AeadOpener(Aes256Gcm, SecretKeyBytes<12>, Option<u64>);
 impl ZeroizeOnDrop for AeadOpener {}
 impl AeadOpener {
     pub fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &str> {
-        (self.highest_seq < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
-        let mut nonce = Zeroizing::new(*self.static_iv.as_bytes());
+        (self.2 < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
+        let mut nonce = Zeroizing::new(*self.1.as_bytes());
         for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
-        self.c.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
-        Ok(self.highest_seq = Some(seq))
+        self.0.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
+        Ok(self.2 = Some(seq))
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. ترفض `open_in_place` الحزم المكررة أو الأقصر من `AES_GCM_TAG_LEN` قبل لمس الـ `Nonce` أو محرك التشفير.
-2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `static_iv` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `decrypt_in_place`.
-3. لا تُحدّث `self.highest_seq` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
+2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `self.1.as_bytes()` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `decrypt_in_place`.
+3. لا تُحدّث `self.2` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
@@ -528,7 +529,7 @@ impl AeadOpener {
 use {secret_primitives::SecretKeyBytes, stack_buf_primitives::FixedBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 #[derive(Zeroize, ZeroizeOnDrop)] pub struct SecretKey(SecretKeyBytes<32>);
-pub struct KekHandle { slot_id: u32, key_version: u32 }
+pub struct KekHandle(u32, u32);
 #[non_exhaustive] #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsError {
     KeyUnavailable { slot_id: u32, key_version: u32 }, InvalidWrappedDek,

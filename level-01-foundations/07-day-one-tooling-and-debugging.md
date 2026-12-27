@@ -123,7 +123,9 @@ println!("dispatched=42");
 #![deny(unfulfilled_lint_expectations)]
 
 #[expect(dead_code, reason = "كانت غير مستخدمة سابقًا")]
-fn active_helper() -> i32 { 7 }
+fn active_helper() -> i32 {
+    7
+}
 
 println!("{}", active_helper());
 ```

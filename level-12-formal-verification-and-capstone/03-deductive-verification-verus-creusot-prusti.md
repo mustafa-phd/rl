@@ -435,16 +435,15 @@ verus! {
 ```rust
 // [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]
 use creusot_std::prelude::*;
-
-pub struct BoundedCounter { used: u64, limit: u64 }
-
+pub struct BoundedCounter(u64, u64);
 impl BoundedCounter {
-    #[logic(open(self))]
-    pub fn used_spec(self) -> Int { pearlite! { self.used@ } }
-    #[logic(open(self))]
-    pub fn limit_spec(self) -> Int { pearlite! { self.limit@ } }
-    #[logic(open)]
-    pub fn invariant(self) -> bool {
+    #[logic(open(self))] pub fn used_spec(self) -> Int {
+        pearlite! { self.0@ }
+    }
+    #[logic(open(self))] pub fn limit_spec(self) -> Int {
+        pearlite! { self.1@ }
+    }
+    #[logic(open)] pub fn invariant(self) -> bool {
         pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }
 }
@@ -487,12 +486,10 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 ```rust
 // [أداة: يتطلب مدقّق Prusti (prusti_contracts) فوق محرك Viper/Silicon]
 use prusti_contracts::*;
-
-#[pure]
-fn is_even(n: u32) -> bool { n % 2 == 0 }
-
-#[requires(n <= 10_000)]
-#[ensures(result == n * 2 && is_even(result))]
+#[pure] fn is_even(n: u32) -> bool {
+    n % 2 == 0
+}
+#[requires(n <= 10_000)] #[ensures(result == n * 2 && is_even(result))]
 pub fn double_checked(n: u32) -> u32 {
     let (mut acc, mut i) = (0u32, 0u32);
     while i < n {

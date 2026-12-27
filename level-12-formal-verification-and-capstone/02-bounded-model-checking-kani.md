@@ -135,19 +135,19 @@ fn prove_discount_with_reachability() {
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
-#[derive(Clone, Copy)] struct PacketHeader { version: u8, payload_len: u16 }
+#[derive(Clone, Copy)] struct PacketHeader(u8, u16);
 #[cfg(kani)]
 impl kani::Arbitrary for PacketHeader {
     fn any() -> Self {
         let (version, payload_len): (u8, u16) = (kani::any(), kani::any());
         kani::assume((version == 1 || version == 2) && payload_len <= 1400);
-        Self { version, payload_len }
+        Self(version, payload_len)
     }
 }
 #[cfg(kani)] #[kani::proof]
 fn prove_header_mtu() {
     let hdr: PacketHeader = kani::any();
-    assert!(usize::from(hdr.payload_len) + 20 <= 1500);
+    assert!(usize::from(hdr.1) + 20 <= 1500);
 }
 ```
 
@@ -278,15 +278,14 @@ println!("snap_to_step properties verified");
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z stubbing`]
-fn fetch_entropy_from_os() -> u64 { 0xDEAD_BEEF }
-
+fn fetch_entropy_from_os() -> u64 {
+    0xDEAD_BEEF
+}
 #[cfg(kani)]
 fn symbolic_entropy_stub() -> u64 {
     kani::any() // تقريب فوقي: يمثّل أي قيمة u64 ممكنة!
 }
-
-#[cfg(kani)]
-#[kani::proof]
+#[cfg(kani)] #[kani::proof]
 #[kani::stub(fetch_entropy_from_os, symbolic_entropy_stub)]
 fn prove_nonce_framing() {
     let nonce = fetch_entropy_from_os();

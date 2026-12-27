@@ -12,15 +12,17 @@
 
 ```rust
 #[derive(Copy, Clone)]
-struct StackLabel { buf: [u8; 16], len: usize }
+struct StackLabel([u8; 16], usize);
 impl StackLabel {
     fn from_trunc(s: &str) -> Self {
         let mut buf = [0u8; 16];
         let len = s.floor_char_boundary(s.len().min(16));
         buf[..len].copy_from_slice(&s.as_bytes()[..len]);
-        Self { buf, len }
+        Self(buf, len)
     }
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0[..self.1]).unwrap()
+    }
 }
 println!("label={}", StackLabel::from_trunc("alg:none_attack").as_str());
 // label=alg:none_attack

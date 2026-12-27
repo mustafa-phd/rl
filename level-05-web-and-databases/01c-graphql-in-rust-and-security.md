@@ -31,15 +31,33 @@
 - **`Schema::new(QueryRoot, EmptyMutation, EmptySubscription)`:** يجمع المخطط الكامل (بدون تعديلات أو اشتراكات حاليًا) ويربطه بمسار واحد `/graphql` في `Axum`.
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema, SimpleObject};
+// [خارجي: يتطلب async-graphql = "7"]
+use async_graphql::{Object, SimpleObject};
+
 #[derive(SimpleObject)]
-struct User { id: String, name: String }
+struct User {
+    id: String,
+    name: String,
+}
 struct QueryRoot;
 #[Object]
 impl QueryRoot {
-    async fn user(&self, id: String) -> User { User { id, name: "Nadia".into() } }
+    async fn user(&self, id: String) -> User {
+        User { id, name: "Nadia".into() }
+    }
 }
+```
+
+**ما يحدث خطوة خطوة:**
+1. يحوّل `#[derive(SimpleObject)]` هيكل `User` تلقائيًا إلى كائن `GraphQL` بحقلَي `id` و `name`.
+2. يُسجّل `#[Object]` دالة `user(&self, id)` كمحلّل جذري يعيد كائن `User` لكل استعلام صالح.
+
+ثم نربط المخطط (`Schema`) بخادم `Axum` على المسار `/graphql`:
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
+use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Schema};
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let gql = async_graphql_axum::GraphQL::new(Schema::new(QueryRoot, EM, ES));
@@ -118,16 +136,37 @@ query {
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::{Object, SimpleObject};
+use async_graphql::SimpleObject;
 
 #[derive(SimpleObject)]
-struct Post { id: u64, title: String }
-struct UserNode { id: String, name: String }
+struct Post {
+    id: u64,
+    title: String,
+}
+struct UserNode {
+    id: String,
+    name: String,
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. يعرّف `#[derive(SimpleObject)]` هيكل `Post` كنوع مخرج مباشر بحقلَي `id` و `title`.
+2. يحتفظ هيكل `UserNode` بالبيانات الأساسية (`id` و `name`) لربطها لاحقًا بمحلّلات `#[Object]`.
+
+ثم نطبّق `#[Object]` على `UserNode` لعرض حقوله وحقله المتداخل `posts`:
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" ويستخدم Post و UserNode أعلاه]
+use async_graphql::Object;
 
 #[Object]
 impl UserNode {
-    async fn id(&self) -> &str { &self.id }
-    async fn name(&self) -> &str { &self.name }
+    async fn id(&self) -> &str {
+        &self.id
+    }
+    async fn name(&self) -> &str {
+        &self.name
+    }
     async fn posts(&self) -> Vec<Post> {
         vec![Post { id: 10, title: format!("Welcome, {}", self.name) }]
     }
@@ -149,14 +188,30 @@ impl UserNode {
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::{InputObject, Object, SimpleObject};
+use async_graphql::{InputObject, SimpleObject};
 
 #[derive(InputObject)]
-struct CreateUserInput { name: String }
+struct CreateUserInput {
+    name: String,
+}
 #[derive(SimpleObject)]
-struct CreatedUser { id: String, name: String }
-struct MutationRoot;
+struct CreatedUser {
+    id: String,
+    name: String,
+}
+```
 
+**ما يحدث خطوة خطوة:**
+1. يحصر `#[derive(InputObject)]` مدخلات العميل في هيكل `CreateUserInput` بالنوع المحدّد `name: String`.
+2. يعرّف `#[derive(SimpleObject)]` شكل المخرج `CreatedUser` الذي يعيده الخادم بعد الإنشاء.
+
+ونربطهما بدالة التعديل داخل `MutationRoot`:
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" ويستخدم CreateUserInput و CreatedUser أعلاه]
+use async_graphql::Object;
+
+struct MutationRoot;
 #[Object]
 impl MutationRoot {
     async fn create_user(&self, input: CreateUserInput) -> CreatedUser {
@@ -311,17 +366,28 @@ println!("dataloader_db_queries={q}");
 2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
+// [خارجي: يتطلب async-graphql = "7"]
+use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+
+struct QueryRoot;
+#[Object]
+impl QueryRoot {
+    async fn ping(&self) -> bool {
+        true
+    }
+}
+type AppSchema = Schema<QueryRoot, EM, ES>;
+```
+
+ثم ننشئ `DataLoader` جديدًا لكل طلب داخل معالج Axum حتى لا تتسرب البيانات بين المستخدمين:
+
+```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{
-    dataloader::{DataLoader, HashMapCache}, EmptyMutation as EM, EmptySubscription as ES,
-    Object, Schema,
-};
+use async_graphql::dataloader::{DataLoader, HashMapCache};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::State;
-struct QueryRoot;
-#[Object] impl QueryRoot { async fn ping(&self) -> bool { true } }
+
 struct AuthorLoader;
-type AppSchema = Schema<QueryRoot, EM, ES>;
 async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -> GraphQLResponse {
     let loader = DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default());
     schema.execute(req.into_inner().data(loader)).await.into()
