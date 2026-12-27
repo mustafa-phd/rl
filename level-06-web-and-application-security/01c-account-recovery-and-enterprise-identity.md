@@ -364,21 +364,24 @@ println!(
 
 نبنِ الحل على مرحلتين موجزتين (وتجد هيكل `DeviceTokenVault` الموحد الكامل في الملحق أدناه). أولًا، بوابة التسجيل `register_device` التي ترفض المحارف غير الصالحة وتكرار `selector`:
 
+> **تنبيه تشفيري:** يستخدم `RandomState` خوارزمية `SipHash-1-3` غير التشفيرية للتوضيح بالمكتبة القياسية فقط، وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه.
+
 ```rust
-use std::collections::{HashMap, hash_map::RandomState};
-use std::hash::{BuildHasher, Hasher};
-fn ok(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
+use std::{collections::{HashMap, hash_map::RandomState}, hash::{BuildHasher, Hasher}};
+fn ok(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
 }
-fn reg(rs: &RandomState, m: &mut HashMap<String, (u64, u64)>, u: u64, s: &str, v: &str) -> bool {
-    if !ok(s) || !ok(v) || m.contains_key(s) { return false; }
-    let mut h = rs.build_hasher();
-    h.write(v.as_bytes());
-    m.insert(s.into(), (u, h.finish()));
-    true
+fn reg(
+    hasher_state: &RandomState, store: &mut HashMap<String, (u64, u64)>,
+    user_id: u64, selector: &str, validator: &str,
+) -> bool {
+    if !ok(selector) || !ok(validator) || store.contains_key(selector) { return false; }
+    let mut hasher = hasher_state.build_hasher();
+    hasher.write(validator.as_bytes());
+    store.insert(selector.into(), (user_id, hasher.finish())).is_none()
 }
-let (rs, mut m) = (RandomState::new(), HashMap::new());
-assert!(reg(&rs, &mut m, 42, "s1", "v1") && !reg(&rs, &mut m, 42, "s1", "v2"));
+let (state, mut store) = (RandomState::new(), HashMap::new());
+assert!(reg(&state, &mut store, 42, "s1", "v1") && !reg(&state, &mut store, 42, "s1", "v2"));
 ```
 
 ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`dup`) وكشف السرقة (`theft`) عبر معاملات `&str` (تنبيه تشفيري: دالة `hash_one` هنا تستخدم `SipHash-1-3` غير التشفيري للتوضيح فقط وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه):

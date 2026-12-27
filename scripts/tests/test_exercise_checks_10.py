@@ -405,6 +405,50 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             )
             self.assertEqual(good_errors, [])
 
+    def test_verify_scientific_claims_black_box_constant_time_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_md = root / "level-05-web-and-databases" / "bad_bb.md"
+            bad_md.parent.mkdir(parents=True)
+            bad_md.write_text(
+                "# Demo\n"
+                "- نقارن البصمة بزمن ثابت عبر `black_box` (وفي الإنتاج `subtle::ConstantTimeEq`).\n"
+                "- تقارن `black_box(diff) == 0` بزمن ثابت يمنع هجمات التوقيت.\n"
+                "- تراكم `std::hint::black_box(a ^ b)` مع منع المترجم من اختصار الحلقة.\n"
+                "- Compare digests in constant-time using `std::hint::black_box` to prevent timing attacks.\n"
+                "- `black_box` stops the compiler from short-circuiting the secret comparison.\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_scientific_claims(
+                bad_md, bad_md.read_text(encoding="utf-8"), root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 5, bad_errors)
+            self.assertTrue(
+                all("inaccurate `black_box` constant-time" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            good_md = root / "level-08-performance-profiling-simd" / "good_bb.md"
+            good_md.parent.mkdir(parents=True)
+            good_md.write_text(
+                "# Good\n"
+                "- توثّق `rustc 1.100.1` أن `std::hint::black_box` أداة قياس أداء تعليمية بلا ضمان تشفيري لثبات الزمن؛ الإنتاج يتطلب `subtle::ConstantTimeEq`.\n"
+                "- تراكم فروق البايتات داخل `black_box` كتوضيح تعليمي بالمكتبة القياسية فقط (دون ضمان تشفيري لثبات الزمن).\n"
+                "- `std::hint::black_box` provides no cryptographic constant-time guarantee; use `subtle::ConstantTimeEq` in production.\n"
+                "- استخدم `criterion` مع `std::hint::black_box` لمنع حذف الشيفرة الميتة (Dead-Code Elimination) أثناء القياس.\n"
+                "```rust\n"
+                "// constant-time comment inside fenced code with black_box is ignored\n"
+                "let _ = std::hint::black_box(1u8);\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            good_errors: list[str] = []
+            verify_course.verify_scientific_claims(
+                good_md, good_md.read_text(encoding="utf-8"), root, good_errors
+            )
+            self.assertEqual(good_errors, [])
+
     def test_verify_json_redaction_validity_pass_and_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

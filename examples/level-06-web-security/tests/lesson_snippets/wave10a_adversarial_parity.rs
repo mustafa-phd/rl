@@ -74,7 +74,12 @@ fn assert_wave10a_auth_and_media_regressions(level_dir: &Path) {
         &b_sof,
         r#"
         let valid = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20];
+        let fill_rst = [0xFF, 0xD8, 0xFF, 0xFF, 0xD0, 0xFF, 0x01, 0xFF, 0xFF, 0xC2, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20];
+        let app0_sof0 = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20];
         assert_eq!(parse_jpeg_sof(&valid), Ok((32, 16)));
+        assert_eq!(parse_jpeg_sof(&fill_rst), Ok((32, 16)));
+        assert_eq!(parse_jpeg_sof(&app0_sof0), Ok((32, 16)));
+        assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0x00, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20]).is_err());
         assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0x00, 0x00, 0x02]).is_err());
         assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x05, 0, 0, 0]).is_err());
         "#,
@@ -209,7 +214,7 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
     let level_dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
 
-    // 1) Lesson 6.5c: can_read requires sealed &authz::ActorContext (rejects forged ActorContext & raw Role)
+    // 1) Lesson 6.5c: can_read requires sealed Issuer::from_store() + &authz::ActorContext
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
@@ -218,9 +223,11 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "reseal_l05c_can_read_runtime",
         &b_can_read,
         r#"
-        let adm = authz::Issuer::verify(1, "adm").unwrap();
-        let mem = authz::Issuer::verify(9, "mem").unwrap();
-        assert!(authz::Issuer::verify(1, "forged").is_none());
+        let issuer = authz::Issuer::from_store();
+        let adm = issuer.verify("adm").unwrap();
+        let mem = issuer.verify("mem").unwrap();
+        assert!(issuer.verify("forged").is_none());
+        assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::Public), 8));
         assert!(authz::can_read(&adm, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
         assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
         assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 9));
@@ -229,17 +236,22 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "#,
     );
     assert_l06_std_snippet_compile_fails(
+        "reseal_l05c_forge_issuer",
+        &b_can_read,
+        r#"let _forged = authz::Issuer(());"#,
+    );
+    assert_l06_std_snippet_compile_fails(
         "reseal_l05c_forge_actor_context",
         &b_can_read,
-        r#"let _forged = authz::ActorContext { id: 1, admin: true };"#,
+        r#"let _forged = authz::ActorContext(1, authz::Role::Admin);"#,
     );
     assert_l06_std_snippet_compile_fails(
         "reseal_l05c_raw_role_bypass",
         &b_can_read,
-        r#"let _ = authz::can_read(1, Role::Admin, Some(authz::FieldAuthzPolicy::AdminOnly), 9);"#,
+        r#"let _ = authz::can_read(1, authz::Role::Admin, Some(authz::FieldAuthzPolicy::AdminOnly), 9);"#,
     );
 
-    // 2) Lesson 6.7: HardenedRelease sealed in mod container_proof (rejects raw uid, Writable, direct struct)
+    // 2) Lesson 6.7: HardenedRelease sealed in mod container_proof with typed TenantId, Sha256Digest, NonRootContainer
     let l07 =
         std::fs::read_to_string(level_dir.join("07-owasp-2020-2026-matrix-and-rust-defenses.md"))
             .unwrap();
@@ -248,28 +260,31 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "reseal_l07_hardened_release_runtime",
         &b_release,
         r#"
-        assert!(container_proof::NonRootContainer::verify(0, container_proof::RootFsPolicy::ReadOnly).is_none());
-        assert!(container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::Writable).is_none());
-        let ok_c = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
-        assert!(container_proof::HardenedRelease::approve(0, &"a".repeat(64), ok_c).is_none());
-        let ok_c2 = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
-        assert!(container_proof::HardenedRelease::approve(7, "short", ok_c2).is_none());
+        let hex64 = "a".repeat(64);
+        assert!(container_proof::verify_proofs(0, &hex64, 1000, container_proof::RootFsPolicy::ReadOnly).is_none());
+        assert!(container_proof::verify_proofs(7, "short", 1000, container_proof::RootFsPolicy::ReadOnly).is_none());
+        assert!(container_proof::verify_proofs(7, &hex64, 0, container_proof::RootFsPolicy::ReadOnly).is_none());
+        assert!(container_proof::verify_proofs(7, &hex64, 1000, container_proof::RootFsPolicy::Writable).is_none());
+        let ok_proofs = container_proof::verify_proofs(7, &hex64, 1000, container_proof::RootFsPolicy::ReadOnly);
+        assert!(ok_proofs.is_some());
+        let (t, s, c) = ok_proofs.unwrap();
+        let _rel = container_proof::HardenedRelease::approve(t, s, c);
         "#,
     );
     assert_l06_std_snippet_compile_fails(
         "reseal_l07_forge_hardened_release",
         &b_release,
-        r#"
-        let c = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
-        let _forged = container_proof::HardenedRelease { _t: 0, _s: "bad", _c: c };
-        "#,
+        r#"let _forged = container_proof::HardenedRelease(());"#,
     );
     assert_l06_std_snippet_compile_fails(
-        "reseal_l07_raw_uid_bypass",
+        "reseal_l07_raw_primitives_bypass",
         &b_release,
-        r#"let _ = container_proof::HardenedRelease::approve(7, &"a".repeat(64), 1000u32);"#,
+        r#"let _ = container_proof::HardenedRelease::approve(7u64, &"a".repeat(64), 1000u32);"#,
     );
+    assert_wave10a_resealed_l05_to_l05b(&level_dir);
+}
 
+fn assert_wave10a_resealed_l05_to_l05b(level_dir: &Path) {
     // 3) Lesson 6.5: parse_authority rejects leading '+' and non-digit ports
     let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
         .unwrap();
@@ -336,19 +351,21 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "#,
     );
 
-    // 6) Lesson 6.5b: Checkout::payable uses checked_mul without arithmetic drift
+    // 6) Lesson 6.5b: Checkout::payable uses u128 widening without overflow or dropping discount to 0
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
             .unwrap();
     let b_checkout = extract_l06_rust_block(&l05b, "struct Checkout");
-    assert!(b_checkout.contains("checked_mul") && !b_checkout.contains("saturating_mul("));
+    assert!(b_checkout.contains("u128::from") && !b_checkout.contains("saturating_mul("));
     compile_and_run_l06_std_snippet(
-        "reseal_l05b_checkout_checked_mul",
+        "reseal_l05b_checkout_u128_widening",
         &b_checkout,
         r#"
         let mut big = Checkout(u64::MAX, None);
         assert!(big.apply(AppliedDiscount::Pct(50)).is_ok());
-        assert_eq!(big.payable(), u64::MAX);
+        let expected = u64::MAX - ((u128::from(u64::MAX) * 50) / 100) as u64;
+        assert_eq!(big.payable(), expected);
+        assert!(big.payable() < u64::MAX);
         "#,
     );
 }

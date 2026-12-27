@@ -156,13 +156,46 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
                 0xFF, 0xC0, 0x00, 0x04, 0x08, 0x00,
                 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
             ];
+            let fill_and_rst = [
+                0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xD0,
+                0xFF, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            let app0_then_sof2 = [
+                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+                0xFF, 0xC2, 0x00, 0x07, 0x08, 0x00, 0x05, 0x00, 0x08,
+            ];
+            let forged_non_ff = [0xFF, 0xD8, 0x00, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06];
             assert!({fn_name}(&truncated_then_valid).is_err());
+            assert!({fn_name}(&forged_non_ff).is_err());
             assert_eq!({fn_name}(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
+            assert_eq!({fn_name}(&fill_and_rst), Ok((6, 4)));
+            assert_eq!({fn_name}(&app0_then_sof2), Ok((8, 5)));
             "#
         );
         compile_and_run_l06_std_snippet(tag, &block, &asserts);
     }
+    let b_validate_upload = extract_l06_rust_block(&l04, "fn validate_upload(");
+    compile_and_run_l06_std_snippet(
+        "wave9i_l04_validate_upload_paths_and_formats",
+        &b_validate_upload,
+        r#"
+        let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1];
+        assert!(validate_upload("a/b.jpg", &jpg, 64, 4).is_err());
+        assert!(validate_upload(r"a\b.jpg", &jpg, 64, 4).is_err());
+        assert!(validate_upload("../a.jpg", &jpg, 64, 4).is_err());
+        assert_eq!(validate_upload("ok.jpg", &jpg, 64, 4), Ok(("image/jpeg", "attachment", "nosniff")));
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A,
+            0, 0, 0, 13, b'I', b'H', b'D', b'R',
+            0, 0, 0, 2, 0, 0, 0, 2,
+        ];
+        assert_eq!(validate_upload("ok.png", &png, 64, 4), Ok(("image/png", "attachment", "nosniff")));
+        "#,
+    );
+    assert_wave9i_l01c_to_l06_parity_guards(level_dir);
+}
 
+fn assert_wave9i_l01c_to_l06_parity_guards(level_dir: &Path) {
     // 7) Lesson 6.1c, 6.5b, 6.6 parity checks
     let l01c =
         std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))

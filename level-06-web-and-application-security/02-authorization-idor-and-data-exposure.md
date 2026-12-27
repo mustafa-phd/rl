@@ -217,37 +217,37 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 **تشبيه حسي واضح:** `TenantScoped<T>` مثل خزنة أمانات في فندق لا تُفتح إلا ببطاقة الغرفة المطابقة لرقم الطابق (`tenant_id`)؛ حتى مدير الطابق لا يفتح خزائن طابق آخر. **حدّ التشبيه:** في قاعدة البيانات نُردف هذا العزل بسياسة **أمن مستوى الصفوف في PostgreSQL (`RLS` — Row-Level Security)**.
 
-**كود قصير:** أولًا نُغلق حقول `Actor` و`AuthIssuer(())` داخل وحدة `mod vault` بحيث لا يُبنى المُصدِر إلا عبر `AuthIssuer::from_store()` ولا تُصدر الهوية إلا عبر `verify(&self, t)`:
+**كود قصير:** أولًا نُغلق حقول `Actor { tid, role }` وتعداد `Role::{Member, Admin}` و`AuthIssuer(())` داخل وحدة `mod vault` بحيث لا يُبنى المُصدِر إلا عبر `AuthIssuer::from_store()` ولا تُصدر الهوية إلا عبر `verify(&self, t)`:
 
 ```rust
 mod vault {
-    #[derive(PartialEq, Eq)]
-    pub struct Actor(u8);
-    pub struct AuthIssuer(());
-    impl AuthIssuer {
-        pub fn from_store() -> Self {
-            Self(())
-        }
-        pub fn verify(&self, t: &str) -> Option<Actor> {
-            if t == "a" { Some(Actor(1)) } else if t == "m" { Some(Actor(0)) } else { None }
-        }
-    }
+  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
+  #[derive(PartialEq, Eq)] pub struct Actor { tid: u64,
+    role: Role }
+  pub struct AuthIssuer(());
+  impl AuthIssuer {
+    pub fn from_store() -> Self {
+      Self(()) }
+    pub fn verify(&self, t: &str) -> Option<Actor> {
+      let r = if t == "a" { Role::Admin } else if t == "m" { Role::Member } else { return None };
+      Some(Actor { tid: 1, role: r }) }
+  }
 }
-let issuer = vault::AuthIssuer::from_store();
-assert!(issuer.verify("a") != issuer.verify("m") && issuer.verify("forged").is_none());
+let i = vault::AuthIssuer::from_store();
+assert!(i.verify("a") != i.verify("m") && i.verify("forged").is_none());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقول `Actor` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو `Actor` مباشرةً.
-2. تتحقق `verify(&self, t)` من الرموز المسجّلة (`"a"` للمدير و`"m"` للعضو) وترفض أي رمز مجهول بـ `None`.
+1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقلي `Actor { tid, role }` مع تعداد `Role::{Member, Admin}` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو تزوير `Actor` مباشرةً.
+2. تتحقق `AuthIssuer::from_store()` ثم `verify(&self, t)` من الرموز المسجّلة (`"a"` لـ `Role::Admin` و`"m"` لـ `Role::Member` ضمن المستأجر `tid: 1`) وترفض أي رمز مجهول مثل `"forged"` بـ `None`.
 
-ثانيًا، نُضيف غلاف **`TenantScoped<T>`** داخل `mod tenant_vault` بحيث تبقى حقول `Actor` خاصة ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.0`:
+ثانيًا، نُضيف غلاف **`TenantScoped<T>`** داخل `mod tenant_vault` بحيث يبقى حقل `Actor { tid }` خاصًا ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.tid`:
 
 ```rust
 mod tenant_vault {
-    pub struct Actor(u64);
-    pub fn actor(t: u64) -> Actor {
-        Actor(t)
+    pub struct Actor { tid: u64 }
+    pub fn actor(tid: u64) -> Actor {
+        Actor { tid }
     }
     pub struct TenantScoped<T>(u64, T);
     impl<T> TenantScoped<T> {
@@ -255,15 +255,15 @@ mod tenant_vault {
             Self(t, v)
         }
         pub fn get(&self, a: &Actor) -> Option<&T> {
-            (self.0 == a.0).then_some(&self.1)
+            (self.0 == a.tid).then_some(&self.1)
         }
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُبقي `mod tenant_vault` حقل `Actor(u64)` خاصًا ويفرض بناءه عبر `tenant_vault::actor` فقط.
-2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.0` فيصل العضو إلى سجلات مستأجره نفسه بينما يُمنع الوصول عبر المستأجرين.
+1. يُبقي `mod tenant_vault` حقل `Actor { tid }` خاصًا ويفرض بناءه عبر `tenant_vault::actor(tid)` فقط.
+2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.tid` فيصل العضو إلى سجلات مستأجره نفسه بينما يُمنع الوصول عبر المستأجرين.
 
 الآن نطبّق معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>` لضمان عدم عيش المرجع المعاد أطول من `db` بصفر نسخ، بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
 
@@ -512,53 +512,53 @@ println!("PageLimit verified");
 
 ### 1. التنفيذ الموحد لـ `TenantScoped<Invoice>` مع `SessionVerifier` المختوم وتعداد `Role`
 
-أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** ويُصدر `Actor` بحقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام):
+أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** بمستقبِل `&self` ويُصدر `Actor` بحقل خاص وتعداد `Role::{Member, Admin}` صريح (بلا `admin: bool` خام):
 
 ```rust
 mod vault {
-    mod sealed { pub trait Sealed {} }
-    pub trait SessionVerifier: sealed::Sealed {
-        fn verify(t: &str) -> Option<Actor>;
-    }
-    pub enum Role { Admin }
-    pub struct Actor { role: Role }
-    pub struct StaticIssuer(());
-    impl sealed::Sealed for StaticIssuer {}
-    impl SessionVerifier for StaticIssuer {
-        fn verify(t: &str) -> Option<Actor> {
-            (Self(()), t == "adm").1.then_some(Actor { role: Role::Admin })
-        }
-    }
+  mod sealed { pub trait Sealed {} }
+  pub trait SessionVerifier: sealed::Sealed {
+    fn verify(&self, t: &str) -> Option<Actor>;
+  }
+  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
+  pub struct Actor { role: Role }
+  pub struct StaticIssuer(());
+  impl sealed::Sealed for StaticIssuer {}
+  impl SessionVerifier for StaticIssuer {
+    fn verify(&self, t: &str) -> Option<Actor> {
+    let r = if t == "adm" { Role::Admin } else if t == "mem" { Role::Member } else { return None };
+    Some(Actor { role: r }) }
+  }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` ويُخفي حقل `StaticIssuer(())` الخاص فلا يمكن لأي وحدة خارجية تزويره أو بناء `Actor`.
-2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
+1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` بمستقبِل `&self` ويُخفي حقل `StaticIssuer(())` الخاص فلا يمكن لأي وحدة خارجية تزويره أو بناء `Actor`.
+2. تُصدر `StaticIssuer::verify(&self, t)` كائن `Actor` بتعداد `Role::Admin` لـ `"adm"` و`Role::Member` لـ `"mem"` وترفض الرموز المجهولة بـ `None`.
 
-ثانيًا، نعرّف الهياكل `Actor` و`TenantScoped<T>` و`Invoice` بحقول صريحة متعددة الأسطر:
+ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بفحص الصلاحية المغلق `is_admin(&self)` (`self.role == Role::Admin`):
 
 ```rust
-enum Role { Admin }
-struct Actor {
-    tenant_id: u64,
-    user_id: u64,
-    role: Role,
+#[derive(PartialEq, Eq)] enum Role { Member, Admin }
+struct Actor { role: Role }
+impl Actor {
+  fn is_admin(&self) -> bool {
+    self.role == Role::Admin }
 }
-struct TenantScoped<T> {
-    tenant_id: u64,
-    inner: T,
+struct StaticIssuer(());
+impl StaticIssuer {
+  fn from_store() -> Self {
+    Self(()) }
+  fn verify(&self, t: &str) -> Option<Actor> {
+    let r = if t == "adm" { Role::Admin } else if t == "mem" { Role::Member } else { return None };
+    Some(Actor { role: r }) }
 }
-struct Invoice {
-    id: u64,
-    owner_id: u64,
-    memo: &'static str,
-}
+assert!(StaticIssuer::from_store().verify("adm").unwrap().is_admin());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يربط `TenantScoped<T>` كل قيمة `inner` بمعرّف المستأجر `tenant_id` في البنية نفسها.
-2. يفصل `Actor` بين `tenant_id` و`user_id` وتعداد `Role` الصريح بدل أي علم `bool` خام.
+1. يبني `StaticIssuer::from_store()` المُصدِر المختوم ويصدر `Actor` للرمزين `"adm"` و`"mem"` ويرفض أي رمز مجهول بـ `None`.
+2. يفحص `is_admin(&self)` الشرط المغلق `self.role == Role::Admin` (لا نفي `!= Role::Member` المفتوح)، فيُعيد `true` للمدير فقط و`false` للعضو.
 
 ثم تعزل `fetch_invoice` السجلات حسب المستأجر أولًا ثم تفحص الملكية أو دور المدير داخل المستأجر نفسه فقط:
 

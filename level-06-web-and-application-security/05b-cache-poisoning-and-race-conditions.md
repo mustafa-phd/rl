@@ -375,7 +375,7 @@ assert!(quote(it, q, Currency::Eur).is_err());
 
 **المشكلة في جملة:** تخزين الخصومات في `Vec<AppliedDiscount>` يسمح للمهاجم بتطبيق عدة قسائم معًا لتخفيض السعر إلى الصفر (**`Coupon Stacking`**).
 
-**تشبيه حسي واضح:** تمثيل الخصم بـ `Option<AppliedDiscount>` يشبه خانة قسيمة واحدة فقط على إيصال المتجر؛ إن كانت ممتلئة (`Some`) تُرفض أي قسيمة ثانية تلقائيًا. **حدّ التشبيه:** يجب أيضًا فرض سقف للنسبة المئوية (`p <= 50`) وحساب الصافي بـ `checked_mul`/`saturating_sub`.
+**تشبيه حسي واضح:** تمثيل الخصم بـ `Option<AppliedDiscount>` يشبه خانة قسيمة واحدة فقط على إيصال المتجر؛ إن كانت ممتلئة (`Some`) تُرفض أي قسيمة ثانية تلقائيًا. **حدّ التشبيه:** يجب أيضًا فرض سقف للنسبة المئوية (`p <= 50`) وحساب الصافي بتوسيع إلى `u128` و`saturating_sub` حتى لا يفيض الضرب عند المبالغ الكبيرة.
 
 **كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
@@ -389,7 +389,7 @@ impl Checkout {
     }
     fn payable(&self) -> u64 {
         self.1.map_or(self.0, |d| match d {
-            AppliedDiscount::Pct(p) => self.0 - self.0.checked_mul(p.into()).map_or(0, |v| v / 100),
+            AppliedDiscount::Pct(p) => self.0 - ((u128::from(self.0) * u128::from(p)) / 100) as u64,
             AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
         })
     }
@@ -400,7 +400,7 @@ let _ = (Checkout(9, None).apply(AppliedDiscount::LoyaltyCents(1)), Checkout(9, 
 **ما يحدث خطوة خطوة:**
 1. يمثّل الحقل الثاني `self.1` في `Checkout` الخصم بـ `Option<AppliedDiscount>`، فترفض `apply` أي قسيمة ثانية بـ `Err("stacking")` متى كان `is_some()`.
 2. تفرض `apply` سقف `50%` على `AppliedDiscount::Pct(p)` لرفض نسب الخصم المفرطة.
-3. تحسب `payable` الصافي بـ `checked_mul` للنسبة و`saturating_sub` لمبلغ الولاء دون فيضان أو رصيد سالب.
+3. تحسب `payable` خصم النسبة بتوسيع `self.0` و`p` إلى `u128` (`(u128::from(self.0) * u128::from(p)) / 100`) حتى لا يفيض الضرب أو يسقط الخصم إلى صفر عند `u64::MAX`، وتستخدم `saturating_sub` لمبلغ الولاء دون رصيد سالب.
 
 ---
 

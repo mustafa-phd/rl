@@ -404,8 +404,26 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         "Lesson 6.1 must not expose public fields on PwdCheck or OtpCheck"
     );
     assert!(
-        l61.contains("OtpStore") && l61.contains("StepUpStore") && l61.contains("next != old"),
-        "Lesson 6.1 must seal verifiers behind store lookup and enforce strict token rotation"
+        l61.contains("verifiers::lookup_verifiers")
+            && l61.contains("StepUpStore")
+            && l61.contains("next != old"),
+        "Lesson 6.1 must seal verifiers behind verifiers::lookup_verifiers and enforce strict token rotation"
+    );
+    let b_verifiers = extract_l06_rust_block(&l61, "mod verifiers");
+    compile_and_run_l06_std_snippet(
+        "redteam_l61_verifiers_lookup",
+        &b_verifiers,
+        r#"
+        let chk = verifiers::lookup_verifiers("alice").unwrap();
+        assert!(chk.verify(b"482910"));
+        assert!(!chk.verify(b"000000"));
+        assert!(verifiers::lookup_verifiers("mallory").is_none());
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "redteam_l61_forge_otp_check",
+        &b_verifiers,
+        r#"let _forged = verifiers::OtpCheck(*b"482910");"#,
     );
     assert!(
         l61.contains("#[test]\nfn verify_otp_ct_checks_equality_in_constant_time()"),

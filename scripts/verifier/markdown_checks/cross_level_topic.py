@@ -139,6 +139,35 @@ _NICHE_UNSPECIFIED_DISCLAIMER_RE = re.compile(
 )
 
 
+_BLACK_BOX_TOKEN_RE = re.compile(r"\bblack_box\b", re.I)
+
+
+_BLACK_BOX_CT_CLAIM_RE = re.compile(
+    r"(?:"
+    r"بزمن\s+ثابت|ثابت(?:ة)?\s+الزمن|ثبات\s+الزمن|هجمات\s+التوقيت|هجمة\s+توقيت|"
+    r"منع\s+المترجم\s+من\s+اختصار|"
+    r"constant[\s-]*time|timing[\s-]*attack|timing\s+side[\s-]*channel|"
+    r"stops?\s+the\s+compiler\s+from\s+short[\s-]*circuit"
+    r")",
+    re.I,
+)
+
+
+_BLACK_BOX_NON_CRYPTO_DISCLAIMER_RE = re.compile(
+    r"(?:"
+    r"بلا\s+ضمان|دون\s+ضمان|لا\s+يضمن|لا\s+يمنح[^\n]{0,25}ضمان|ليس(?:ت)?\s+ضمان|"
+    r"لا\s+يقد[ّ]?م\s+ضمان|لا\s+كضمان|غير\s+تشفير|للتوضيح\s+التعليمي|"
+    r"توضيح\s+تعليمي|وسيلة\s+إيضاح|يوض[ّ]?ح\s+مبدأ|تعليمي(?:ة)?\s+بالمكتبة\s+القياسية|"
+    r"لا\s+`?black_box`?|قد\s+يحذفها\s+المحس[ّ]?ن|"
+    r"no\s+(?:(?:cryptographic|compiler|constant[\s-]*time)\s+)+guarantee|"
+    r"not\s+(?:a\s+)?(?:(?:cryptographic|compiler|constant[\s-]*time)\s+)+guarantee|"
+    r"non[\s-]*cryptographic|pedagogical(?:\s+illustration|\s+only)?|"
+    r"does\s+not\s+(?:guarantee|provide)\s+constant[\s-]*time"
+    r")",
+    re.I,
+)
+
+
 def verify_scientific_claims(
     file_path: pathlib.Path,
     text: str,
@@ -146,10 +175,12 @@ def verify_scientific_claims(
     errors: List[str],
     exempt_files: Optional[frozenset[str]] = None,
 ) -> None:
-    """Reject scientifically inaccurate complexity and Rust layout claims in Markdown prose:
+    """Reject scientifically inaccurate complexity, Rust layout, and `black_box` timing claims in Markdown prose:
     1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
     2. Unverified hardcoded nested niche discriminant claims for `Option<Option<bool>>` without
-       stating that exact niche discriminants are unspecified by Rust layout guarantees."""
+       stating that exact niche discriminants are unspecified by Rust layout guarantees.
+    3. Claims that `std::hint::black_box` provides constant-time or timing-attack guarantees
+       without an explicit non-cryptographic disclaimer."""
     rel = file_path.relative_to(repo_root).as_posix()
     if exempt_files and rel in exempt_files:
         return
@@ -168,6 +199,17 @@ def verify_scientific_claims(
                 f"{rel}:{line_no}: scientific-accuracy lint: unverified hardcoded nested niche "
                 "discriminant claim for Option<Option<bool>>; state that exact niche "
                 "discriminants are unspecified by Rust layout guarantees"
+            )
+        if (
+            _BLACK_BOX_TOKEN_RE.search(line)
+            and _BLACK_BOX_CT_CLAIM_RE.search(line)
+            and not _BLACK_BOX_NON_CRYPTO_DISCLAIMER_RE.search(line)
+        ):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: inaccurate `black_box` constant-time "
+                "claim; `std::hint::black_box` provides no cryptographic or compiler constant-time "
+                "guarantee — add an explicit non-cryptographic disclaimer and point production "
+                "code to `subtle::ConstantTimeEq`"
             )
 
 
