@@ -1,4 +1,5 @@
-use std::net::{IpAddr, Ipv4Addr};
+use authority_primitives::is_safe_ssrf_ip;
+use std::net::IpAddr;
 use std::path::Path;
 
 fn assert_hardening_l64_jpeg_sof(level_dir: &Path) {
@@ -72,42 +73,6 @@ fn assert_hardening_l64_jpeg_sof(level_dir: &Path) {
 
 fn assert_hardening_l65_ssrf_and_pinned() {
     // 2) Lesson 6.5: SSRF special-use IP ranges + pinned host validation
-    fn is_public_ipv4(v: Ipv4Addr) -> bool {
-        let [a, b, c, _] = v.octets();
-        !(v.is_private()
-            || v.is_loopback()
-            || v.is_link_local()
-            || v.is_unspecified()
-            || v.is_multicast()
-            || v.is_broadcast()
-            || a == 0
-            || (a == 100 && (64..=127).contains(&b))
-            || (a == 192 && b == 88 && c == 99)
-            || (a == 198 && (18..=19).contains(&b))
-            || (a == 192 && b == 0 && (c == 0 || c == 2))
-            || (a == 198 && b == 51 && c == 100)
-            || (a == 203 && b == 0 && c == 113)
-            || a >= 240)
-    }
-    fn is_public_pin(ip: IpAddr) -> bool {
-        match ip {
-            IpAddr::V4(v) => is_public_ipv4(v),
-            IpAddr::V6(v) => {
-                if let Some(m) = v.to_ipv4_mapped() {
-                    return is_public_ipv4(m);
-                }
-                let s = v.segments();
-                !(v.is_loopback()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || (s[0] & 0xfe00) == 0xfc00
-                    || (s[0] & 0xffc0) == 0xfe80
-                    || s[0] == 0x2002
-                    || (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
-                    || (s[0] == 0x0064 && s[1] == 0xff9b))
-            }
-        }
-    }
     for blocked in [
         "192.88.99.1",
         "2002::1",
@@ -120,10 +85,10 @@ fn assert_hardening_l65_ssrf_and_pinned() {
         "::ffff:192.88.99.1",
     ] {
         let ip: IpAddr = blocked.parse().unwrap();
-        assert!(!is_public_pin(ip), "SSRF guard must block {blocked}");
+        assert!(!is_safe_ssrf_ip(ip), "SSRF guard must block {blocked}");
     }
-    assert!(is_public_pin("93.184.216.34".parse().unwrap()));
-    assert!(is_public_pin("2606:2800:220:1::1".parse().unwrap()));
+    assert!(is_safe_ssrf_ip("93.184.216.34".parse().unwrap()));
+    assert!(is_safe_ssrf_ip("2606:2800:220:1::1".parse().unwrap()));
 
     fn validate_pinned_target(host: &str, pinned: IpAddr, url: &str) -> Result<(), &'static str> {
         let rest = url.strip_prefix("https://").ok_or("url")?;
@@ -136,7 +101,7 @@ fn assert_hardening_l65_ssrf_and_pinned() {
             || ip_lit.parse::<IpAddr>().is_ok()
             || host.starts_with("0x")
             || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            || !is_public_pin(pinned)
+            || !is_safe_ssrf_ip(pinned)
         {
             return Err("ssrf");
         }

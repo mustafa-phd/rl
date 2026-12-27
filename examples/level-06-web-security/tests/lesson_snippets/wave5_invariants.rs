@@ -151,43 +151,22 @@ mod wave5_k8s_policy {
 }
 
 fn assert_wave5_l65_ssrf_and_h2(level_dir: &std::path::Path) {
+    use authority_primitives::is_safe_ssrf_ip;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    fn is_pub_v4(ip: Ipv4Addr) -> bool {
-        !(ip.is_private()
-            || ip.is_loopback()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || ip.is_documentation()
-            || ip.is_multicast()
-            || matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..]))
-    }
-    fn is_public_pin(ip: IpAddr) -> bool {
-        match ip {
-            IpAddr::V4(v) => is_pub_v4(v),
-            IpAddr::V6(v6) => {
-                if let Some(m) = v6.to_ipv4_mapped() {
-                    return is_pub_v4(m);
-                }
-                let s = v6.segments();
-                (s[0] & 0xe000) == 0x2000
-                    && s[0] != 0x2002
-                    && !(s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
-            }
-        }
-    }
-    assert!(!is_pub_v4(Ipv4Addr::new(224, 0, 0, 1)));
-    assert!(!is_pub_v4(Ipv4Addr::new(100, 64, 0, 1)));
-    assert!(!is_pub_v4(Ipv4Addr::new(169, 254, 169, 254)));
-    assert!(is_pub_v4(Ipv4Addr::new(93, 184, 216, 34)));
-    assert!(!is_public_pin("224.0.0.1".parse().unwrap()));
-    assert!(!is_public_pin(IpAddr::V6(Ipv6Addr::new(
+    assert!(!is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+    assert!(!is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))));
+    assert!(!is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(
+        169, 254, 169, 254
+    ))));
+    assert!(is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
+    assert!(!is_safe_ssrf_ip("224.0.0.1".parse().unwrap()));
+    assert!(!is_safe_ssrf_ip(IpAddr::V6(Ipv6Addr::new(
         0, 0, 0, 0, 0, 0xffff, 0x6440, 1
     ))));
-    assert!(!is_public_pin("2002::1".parse().unwrap()));
-    assert!(!is_public_pin("2001::1".parse().unwrap()));
-    assert!(is_public_pin("2606:4700:4700::1111".parse().unwrap()));
+    assert!(!is_safe_ssrf_ip("2002::1".parse().unwrap()));
+    assert!(!is_safe_ssrf_ip("2001::1".parse().unwrap()));
+    assert!(is_safe_ssrf_ip("2606:4700:4700::1111".parse().unwrap()));
 
     fn validate_h2_name_and_cl(hdrs: &[(&str, &str)]) -> Result<(), &'static str> {
         for &(k, v) in hdrs {

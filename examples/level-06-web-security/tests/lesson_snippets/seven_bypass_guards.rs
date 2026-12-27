@@ -217,21 +217,15 @@ fn assert_bypass_02_to_05_order_h1_tsv_csrf() {
     assert_eq!(classify_tsv_cell("\u{200F}مرحبا"), CellRisk::Safe);
 
     // 5) CSRF empty session_id rejection (Lesson 6.3)
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        let d = a
-            .iter()
-            .zip(b)
-            .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
-        a.len() == b.len() && std::hint::black_box(d) == 0
-    }
     fn verify_csrf(sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String) -> bool {
-        if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes()) {
+        if sid.is_empty() || !secret_primitives::constant_time_eq(ck.as_bytes(), hdr.as_bytes()) {
             return false;
         }
         let Some((nonce, tag)) = hdr.split_once('.') else {
             return false;
         };
-        !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
+        !nonce.is_empty()
+            && secret_primitives::constant_time_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
     }
     let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
     let empty_tok = format!("n1.{}", sign("", "n1"));

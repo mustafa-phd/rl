@@ -1,40 +1,8 @@
+use authority_primitives::is_safe_ssrf_ip as canonical_is_safe_ssrf_ip;
 use level_06_web_security::protocol::{is_safe_ssrf_ip, validate_h2_downgrade_headers};
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-
-fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    let reserved = a == 0
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (b == 18 || b == 19))
-        || a >= 240;
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || reserved)
-}
-
-fn is_public_ipv6(v6: Ipv6Addr) -> bool {
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return is_public_ipv4(mapped);
-    }
-    let s = v6.segments();
-    if (s[0] & 0xe000) != 0x2000 {
-        return false;
-    }
-    let reserved = (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
-        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
-        || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020))
-        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
-        || s[0] == 0x2002;
-    !reserved
-}
 
 struct PinnedPublicEndpoint {
     _host: String,
@@ -43,11 +11,7 @@ struct PinnedPublicEndpoint {
 
 impl PinnedPublicEndpoint {
     fn from_resolved(host: &str, resolved: SocketAddr) -> Result<Self, &'static str> {
-        let ok = match resolved.ip() {
-            IpAddr::V4(v4) => is_public_ipv4(v4),
-            IpAddr::V6(v6) => is_public_ipv6(v6),
-        };
-        if !ok {
+        if !canonical_is_safe_ssrf_ip(resolved.ip()) {
             return Err("SSRF blocked");
         }
         Ok(Self {

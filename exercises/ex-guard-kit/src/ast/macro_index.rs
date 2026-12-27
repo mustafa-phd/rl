@@ -342,11 +342,11 @@ pub(crate) fn substitute_arm_tokens(
     transcriber: &TokenStream,
     call_vec: &[TokenTree],
 ) -> Option<TokenStream> {
-    let owned = transcriber.clone();
     let Some(elems) = parse_matcher_elems(matcher) else {
-        return Some(owned);
+        return Some(transcriber.clone());
     };
     let bindings = match_arm_tokens(&elems, call_vec)?;
+    let owned = transcriber.clone();
     if bindings.is_empty() {
         Some(owned)
     } else {

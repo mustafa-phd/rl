@@ -282,10 +282,9 @@ fn service_field_secrets_are_redacted_and_counted_in_metrics() {
 
 #[test]
 fn phantom_data_unpin_and_nonnull_covariance_rules() {
+    use rl_test_utils::assert_unpin;
     use std::marker::PhantomData;
     use std::ptr::NonNull;
-
-    fn assert_unpin<T: Unpin>() {}
 
     // `PhantomData<*mut T>` يبقى `Unpin` لأن `*mut T: Unpin`.
     assert_unpin::<PhantomData<*mut u8>>();

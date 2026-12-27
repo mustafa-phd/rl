@@ -54,7 +54,7 @@ struct SourceCacheKey {
 
 struct SourceCacheEntry {
     raw_src: Rc<str>,
-    parsed: ParsedSource,
+    parsed: Rc<ParsedSource>,
 }
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ struct BoundedSourceCache {
 }
 
 impl BoundedSourceCache {
-    fn get(&self, key: SourceCacheKey, raw_src: &str) -> Option<ParsedSource> {
+    fn get(&self, key: SourceCacheKey, raw_src: &str) -> Option<Rc<ParsedSource>> {
         self.entries
             .get(&key)
             .and_then(|bucket| {
@@ -73,10 +73,10 @@ impl BoundedSourceCache {
                     .iter()
                     .find(|entry| entry.raw_src.as_ref() == raw_src)
             })
-            .map(|entry| entry.parsed.clone())
+            .map(|entry| Rc::clone(&entry.parsed))
     }
 
-    fn insert(&mut self, key: SourceCacheKey, raw_src: &str, parsed: ParsedSource) {
+    fn insert(&mut self, key: SourceCacheKey, raw_src: &str, parsed: Rc<ParsedSource>) {
         while self.len >= MAX_CACHED_SOURCES {
             let Some(oldest_key) = self.order.pop_front() else {
                 break;
@@ -328,10 +328,9 @@ impl ParsedSource {
     /// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
     pub const MAX_CACHED_SOURCES: usize = MAX_CACHED_SOURCES;
 
-    /// يحلّل شيفرة Rust 2024 مع ذاكرة تخبئة محدودة محلية للخيط (`thread_local` + `Rc`)
-    /// مفهرسة ببصمة المحتوى ومطابقة المصدر الحرفية وبسعة قصوى [`Self::MAX_CACHED_SOURCES`]
-    /// مع إخلاء حتمي بزمن ثابت `O(1)` عبر `VecDeque` + `HashMap`.
-    pub fn parse_cached(raw_src: &str) -> Result<Self, String> {
+    /// يحلّل شيفرة Rust 2024 ويعيد مقبضًا مشتركًا `Rc<ParsedSource>` من الذاكرة المخبّأة المحلية
+    /// للخيط دون استنساخ `Option<PathBuf>` عند الإصابة.
+    pub fn parse_cached_rc(raw_src: &str) -> Result<Rc<Self>, String> {
         let key = SourceCacheKey {
             content_hash: hash_source(raw_src),
             len: raw_src.len(),
@@ -341,11 +340,23 @@ impl ParsedSource {
             return Ok(hit);
         }
 
-        let parsed = Self::parse_with_cfg_policy(raw_src, false)?;
+        let parsed = Rc::new(Self::parse_with_cfg_policy(raw_src, false)?);
         PARSED_SOURCE_CACHE.with(|cache| {
-            cache.borrow_mut().insert(key, raw_src, parsed.clone());
+            cache.borrow_mut().insert(key, raw_src, Rc::clone(&parsed));
         });
         Ok(parsed)
+    }
+
+    /// يحلّل شيفرة Rust 2024 مع ذاكرة تخبئة محدودة محلية للخيط (`thread_local` + `Rc`)
+    /// مفهرسة ببصمة المحتوى ومطابقة المصدر الحرفية وبسعة قصوى [`Self::MAX_CACHED_SOURCES`]
+    /// مع إخلاء حتمي بزمن ثابت `O(1)` عبر `VecDeque` + `HashMap`.
+    pub fn parse_cached(raw_src: &str) -> Result<Self, String> {
+        let cached = Self::parse_cached_rc(raw_src)?;
+        Ok(Self {
+            ast: Rc::clone(&cached.ast),
+            source_path: None,
+            crate_root: None,
+        })
     }
 
     /// يحلّل شيفرة Rust 2024 عبر الذاكرة المخبّأة للخيط أو يذعر برسالة واضحة عند فشل التحليل.
