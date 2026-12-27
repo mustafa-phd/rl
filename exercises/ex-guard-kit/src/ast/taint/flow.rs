@@ -28,6 +28,7 @@ struct SecretArgFlowAnalyzer<'a> {
     require_unsafe: bool,
     strict_pointer_provenance: bool,
     seed_idents: &'a [&'a str],
+    file_source: Option<&'a ParsedSource>,
     use_aliases: Option<&'a HashMap<String, Vec<String>>>,
     unsafe_depth: usize,
     matched_call_slots: Option<HashMap<usize, Vec<usize>>>,
@@ -82,6 +83,7 @@ impl SecretArgFlowAnalyzer<'_> {
                 secret_locals,
                 self.seed_idents,
                 const_bools,
+                self.file_source,
             ) == Some(TaintKind::SecretSlice);
         }
         expr_referenced_taint_must(
@@ -100,7 +102,7 @@ impl SecretArgFlowAnalyzer<'_> {
                 matches!(
                     unwrap_transparent_expr(&ec.func),
                     Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| {
-                        let name = seg.ident.to_string();
+                        let name = crate::ast::ident_name(&seg.ident);
                         self.target_calls
                             .iter()
                             .any(|&target| crate::ast::alias_resolves_to(&name, target, aliases))
@@ -301,7 +303,13 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     fn on_method_call(&mut self, env: &mut WalkEnv<'_>, mc: &ExprMethodCall) -> bool {
         let loop_ok = !self.require_loop || env.loop_depth > 0;
         let unsafe_ok = !self.require_unsafe || self.unsafe_depth > 0;
-        if loop_ok && unsafe_ok && self.target_calls.iter().any(|&c| mc.method == c) {
+        if loop_ok
+            && unsafe_ok
+            && self
+                .target_calls
+                .iter()
+                .any(|&c| crate::ast::ident_eq(&mc.method, c))
+        {
             if self.matched_call_slots.is_some() {
                 let mut slots = Vec::new();
                 if self.expr_is_secret(&mc.receiver, env.taint, env.const_bools) {
@@ -406,6 +414,7 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         require_unsafe: false,
         strict_pointer_provenance: false,
         seed_idents: &[],
+        file_source: None,
         use_aliases: None,
         unsafe_depth: 0,
         matched_call_slots: None,
@@ -512,6 +521,7 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source_with
             require_unsafe: true,
             strict_pointer_provenance: group_idx == 0,
             seed_idents: seeds,
+            file_source,
             use_aliases: file_source.map(ParsedSource::use_aliases),
             unsafe_depth: 0,
             matched_call_slots: Some(HashMap::new()),

@@ -8,6 +8,8 @@ use syn::{
     PathArguments, Type, UnOp,
 };
 
+use super::{ident_eq, ident_name};
+
 pub(super) fn unwrap_transparent_type(mut ty: &Type) -> &Type {
     loop {
         match ty {
@@ -56,7 +58,7 @@ pub(super) fn type_contains_reference_to(ty: &Type, type_name: &str, inside_ref:
 
 pub(super) fn type_root_ident(ty: &Type) -> Option<String> {
     if let Type::Path(tp) = unwrap_transparent_type(ty) {
-        tp.path.segments.last().map(|seg| seg.ident.to_string())
+        tp.path.segments.last().map(|seg| ident_name(&seg.ident))
     } else {
         None
     }
@@ -67,7 +69,7 @@ pub(super) fn type_root_ident(ty: &Type) -> Option<String> {
 pub(crate) fn collect_pat_idents(pat: &Pat, out: &mut Vec<String>) {
     match pat {
         Pat::Ident(pi) => {
-            let s = pi.ident.to_string();
+            let s = ident_name(&pi.ident);
             if s != "_" && !out.contains(&s) {
                 out.push(s);
             }
@@ -116,7 +118,7 @@ pub(super) fn path_ends_with(path: &Path, segments: &[&str]) -> bool {
         .iter()
         .skip(start)
         .zip(segments.iter())
-        .all(|(seg, expected)| seg.ident == expected)
+        .all(|(seg, expected)| ident_eq(&seg.ident, expected))
 }
 
 pub(super) fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
@@ -126,14 +128,14 @@ pub(super) fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
     path.segments
         .iter()
         .zip(prefix.iter())
-        .all(|(seg, expected)| seg.ident == expected)
+        .all(|(seg, expected)| ident_eq(&seg.ident, expected))
 }
 
 #[must_use]
 pub fn pat_binds_ident(pat: &Pat, name: &str) -> bool {
     match pat {
         Pat::Ident(pi) => {
-            pi.ident == name
+            ident_eq(&pi.ident, name)
                 || pi
                     .subpat
                     .as_ref()
@@ -193,7 +195,7 @@ pub(super) fn expr_plain_ident(expr: &Expr) -> Option<&proc_macro2::Ident> {
 }
 
 pub(super) fn expr_is_plain_ident(expr: &Expr, ident: &str) -> bool {
-    expr_plain_ident(expr).is_some_and(|id| id == ident)
+    expr_plain_ident(expr).is_some_and(|id| ident_eq(id, ident))
 }
 
 pub(super) fn unwrap_parens_and_groups(mut expr: &Expr) -> &Expr {
@@ -242,7 +244,7 @@ pub(super) fn path_args_have_const_int(args: &PathArguments, value: u128) -> boo
 pub(super) fn pat_has_mut_binding(pat: &Pat, ident: &str) -> bool {
     match pat {
         Pat::Ident(pi) => {
-            (pi.mutability.is_some() && pi.ident == ident)
+            (pi.mutability.is_some() && ident_eq(&pi.ident, ident))
                 || pi
                     .subpat
                     .as_ref()

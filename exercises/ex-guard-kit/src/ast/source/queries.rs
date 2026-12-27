@@ -127,7 +127,7 @@ impl ParsedSource {
         };
         self.file().items.iter().any(|item| {
             if let Item::Mod(m) = item
-                && m.ident == mod_name
+                && ident_eq(&m.ident, mod_name)
             {
                 m.attrs
                     .iter()
@@ -149,7 +149,10 @@ impl ParsedSource {
                 return false;
             };
             node.mac.path.is_ident("macro_rules")
-                && node.ident.as_ref().is_some_and(|id| id == macro_name)
+                && node
+                    .ident
+                    .as_ref()
+                    .is_some_and(|id| ident_eq(id, macro_name))
                 && token_stream_contains_sequence(&node.mac, expected_tokens)
         })
     }
@@ -170,7 +173,10 @@ impl ParsedSource {
                 return false;
             };
             if !node.mac.path.is_ident("macro_rules")
-                || !node.ident.as_ref().is_some_and(|id| id == macro_name)
+                || !node
+                    .ident
+                    .as_ref()
+                    .is_some_and(|id| ident_eq(id, macro_name))
             {
                 return false;
             }
@@ -196,8 +202,8 @@ impl ParsedSource {
     /// (بما في ذلك داخل الوحدات المتداخلة وأجسام الدوال).
     pub fn has_const_or_static_item(&self, name: &str) -> bool {
         any_in_file(self.file(), |ev| match ev {
-            AstEvent::ItemConst(node) => node.ident == name,
-            AstEvent::ItemStatic(node) => node.ident == name,
+            AstEvent::ItemConst(node) => ident_eq(&node.ident, name),
+            AstEvent::ItemStatic(node) => ident_eq(&node.ident, name),
             _ => false,
         })
     }
@@ -215,7 +221,7 @@ impl ParsedSource {
                 .as_ref()
                 .and_then(|a| a.name.as_ref())
                 .is_some_and(|lit| lit.value() == abi);
-            vis_ok && abi_ok && node.sig.ident == fn_name
+            vis_ok && abi_ok && ident_eq(&node.sig.ident, fn_name)
         })
     }
 
@@ -299,7 +305,7 @@ impl ParsedSource {
     pub fn contains_ident(&self, ident: &str) -> bool {
         any_in_file(
             self.file(),
-            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+            |ev| matches!(ev, AstEvent::Ident(id) if ident_eq(id, ident)),
         )
     }
 
@@ -346,7 +352,7 @@ impl ParsedSource {
     pub fn has_extern_crate(&self, crate_name: &str) -> bool {
         any_in_file(
             self.file(),
-            |ev| matches!(ev, AstEvent::ItemExternCrate(node) if node.ident == crate_name),
+            |ev| matches!(ev, AstEvent::ItemExternCrate(node) if ident_eq(&node.ident, crate_name)),
         )
     }
 

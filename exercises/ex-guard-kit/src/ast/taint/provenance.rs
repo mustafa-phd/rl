@@ -35,6 +35,55 @@ const SAFE_PTR_CAST_METHODS: &[&str] = &[
 const SAFE_PTR_FREE_ACCESSORS: &[&str] =
     &["get", "raw_get", "as_ptr", "as_mut_ptr", "as_non_null_ptr"];
 const SAFE_PTR_FREE_REF_CONSTRUCTORS: &[&str] = &["from_ref", "from_mut"];
+const STDLIB_PTR_ACCESSOR_PARENTS: &[&str] = &[
+    "UnsafeCell",
+    "Cell",
+    "NonNull",
+    "RefCell",
+    "Box",
+    "Vec",
+    "String",
+    "MaybeUninit",
+    "ManuallyDrop",
+    "ptr",
+    "slice",
+];
+
+fn free_accessor_is_shadowed_or_user_defined(
+    ec: &syn::ExprCall,
+    locals: &TaintLookup<'_>,
+    cfg: &TaintQueryConfig<'_>,
+) -> bool {
+    let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func) else {
+        return true;
+    };
+    let Some(last) = ep.path.segments.last() else {
+        return true;
+    };
+    let name = crate::ast::ident_name(&last.ident);
+    let is_unqualified = ep.qself.is_none() && ep.path.segments.len() == 1;
+    if is_unqualified && locals.lookup(&last.ident).is_some() {
+        return true;
+    }
+    let Some(src) = cfg.file_source else {
+        return false;
+    };
+    if !is_unqualified
+        && ep.qself.is_none()
+        && ep.path.segments.len() >= 2
+        && let Some(parent) = ep.path.segments.get(ep.path.segments.len() - 2)
+    {
+        let parent_name = crate::ast::ident_name(&parent.ident);
+        if STDLIB_PTR_ACCESSOR_PARENTS.contains(&parent_name.as_str())
+            && !src.use_aliases().contains_key(&parent_name)
+        {
+            return false;
+        }
+    }
+    !src.fn_bodies(&name).is_empty()
+        || src.use_aliases().contains_key(&name)
+        || src.has_const_or_static_item(&name)
+}
 
 fn is_pointer_cast_type(mut ty: &syn::Type) -> bool {
     loop {
@@ -166,11 +215,15 @@ pub(super) fn eval_strict_pointer_provenance(
             {
                 return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
             }
-            if ec.args.len() == 1 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_ACCESSORS) {
+            if ec.args.len() == 1
+                && expr_call_last_ident_in(ec, SAFE_PTR_FREE_ACCESSORS)
+                && !free_accessor_is_shadowed_or_user_defined(ec, locals, cfg)
+            {
                 return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
             }
             if ec.args.len() == 1
                 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_REF_CONSTRUCTORS)
+                && !free_accessor_is_shadowed_or_user_defined(ec, locals, cfg)
                 && expr_root_is_seed_ident(&ec.args[0], cfg.seed_idents)
             {
                 return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);

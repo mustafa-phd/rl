@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use syn::{Block, File, ForeignItem, ImplItem, Item, Meta, Visibility};
 
 use super::aliases::{
-    collect_prod_use_aliases, collect_use_aliases, collect_use_tree_aliases_for_path,
+    collect_prod_use_aliases, collect_use_aliases, collect_use_tree_aliases_for_path, ident_eq,
     ident_matches_with_aliases, use_tree_imports_forbidden_file_inclusion, walk_use_tree_glob,
     walk_use_tree_prefix,
 };
@@ -201,7 +201,7 @@ impl<'a> FilteredAstView<'a> {
                     }
                     Item::Mod(m) if !attrs_is_false_in_prod(&m.attrs) => {
                         if let Some((_, sub)) = &m.content {
-                            if m.ident == mod_name {
+                            if ident_eq(&m.ident, mod_name) {
                                 if !matches!(m.vis, Visibility::Inherited) {
                                     return (false, true);
                                 }
@@ -210,7 +210,7 @@ impl<'a> FilteredAstView<'a> {
                                         i,
                                         Item::Trait(tr)
                                             if !attrs_is_false_in_prod(&tr.attrs)
-                                                && tr.ident == trait_name
+                                                && ident_eq(&tr.ident, trait_name)
                                                 && matches!(tr.vis, Visibility::Public(_))
                                     )
                                 });
@@ -253,20 +253,20 @@ pub(super) fn item_use_reexports_sealed(
                 &p.tree,
                 mod_name,
                 trait_name,
-                under_mod || p.ident == mod_name,
+                under_mod || ident_eq(&p.ident, mod_name),
             ),
             syn::UseTree::Name(n) => {
                 if under_mod {
-                    n.ident == trait_name || n.ident == "self"
+                    ident_eq(&n.ident, trait_name) || n.ident == "self"
                 } else {
-                    n.ident == mod_name
+                    ident_eq(&n.ident, mod_name)
                 }
             }
             syn::UseTree::Rename(r) => {
                 if under_mod {
-                    r.ident == trait_name || r.ident == "self"
+                    ident_eq(&r.ident, trait_name) || r.ident == "self"
                 } else {
-                    r.ident == mod_name
+                    ident_eq(&r.ident, mod_name)
                 }
             }
             syn::UseTree::Glob(_) => under_mod,
@@ -534,7 +534,7 @@ impl ParsedSource {
         for imp in self.inherent_impls(type_name) {
             for item in &imp.item.items {
                 if let ImplItem::Fn(m) = item
-                    && m.sig.ident == method_name
+                    && ident_eq(&m.sig.ident, method_name)
                 {
                     out.push(FnBody {
                         vis: Some(&m.vis),

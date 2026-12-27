@@ -5,8 +5,8 @@ use syn::{BinOp, Block, Expr, ExprAssign, ExprCall, Item, Lit, Stmt, UnOp};
 use crate::ParsedSource;
 use crate::ast::{
     ConstBoolScope, alias_resolves_to, bind_const_item_bool, bind_local_const_bool,
-    bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in, expr_const_val_in,
-    pat_matches_const_val,
+    bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in, expr_const_val_in, ident_eq,
+    ident_name, pat_matches_const_val,
 };
 
 pub(super) fn unwrap_transparent(mut expr: &Expr) -> &Expr {
@@ -33,14 +33,14 @@ pub(super) fn call_matches_name(ec: &ExprCall, target: &str, parsed: &ParsedSour
     let Some(seg) = ep.path.segments.last() else {
         return false;
     };
-    let name = seg.ident.to_string();
+    let name = ident_name(&seg.ident);
     name == target || alias_resolves_to(&name, target, parsed.use_aliases())
 }
 
 pub(super) fn macro_is_diverging(mac: &syn::Macro) -> bool {
     mac.path.segments.last().is_some_and(|seg| {
         matches!(
-            seg.ident.to_string().as_str(),
+            ident_name(&seg.ident).as_str(),
             "panic" | "unreachable" | "todo" | "unimplemented"
         )
     })
@@ -57,37 +57,61 @@ pub(super) fn collect_while_exit_flags(cond: &Expr, out: &mut Vec<(String, bool)
                 && ep.qself.is_none()
                 && let Some(id) = ep.path.get_ident()
             {
-                out.push((id.to_string(), true));
+                out.push((ident_name(id), true));
             }
         }
         Expr::Path(ep) if ep.qself.is_none() => {
             if let Some(id) = ep.path.get_ident() {
-                out.push((id.to_string(), false));
+                out.push((ident_name(id), false));
             }
         }
         _ => {}
     }
 }
 
-fn assign_triggers_exit_flag(assign: &ExprAssign, exit_flags: &[(String, bool)]) -> bool {
+enum ExitFlagAssign {
+    Triggers(u32),
+    Clears(u32),
+}
+
+fn assign_exit_flag_effect(
+    assign: &ExprAssign,
+    exit_flags: &[(String, bool)],
+) -> Option<ExitFlagAssign> {
     let Expr::Path(lhs) = unwrap_transparent(&assign.left) else {
-        return false;
+        return None;
     };
     if lhs.qself.is_some() {
-        return false;
+        return None;
     }
-    let Some(id) = lhs.path.get_ident() else {
-        return false;
+    let id = lhs.path.get_ident()?;
+    let mut trigger_mask = 0u32;
+    let mut clear_mask = 0u32;
+    let rhs_bool = match unwrap_transparent(&assign.right) {
+        Expr::Lit(rhs) => match &rhs.lit {
+            Lit::Bool(lb) => Some(lb.value),
+            _ => None,
+        },
+        _ => None,
     };
-    let Expr::Lit(rhs) = unwrap_transparent(&assign.right) else {
-        return false;
-    };
-    let Lit::Bool(lb) = &rhs.lit else {
-        return false;
-    };
-    exit_flags
-        .iter()
-        .any(|(name, exit_val)| id == name && lb.value == *exit_val)
+    for (idx, (name, exit_val)) in exit_flags.iter().enumerate() {
+        if idx >= 32 || !ident_eq(id, name) {
+            continue;
+        }
+        let bit = 1u32 << idx;
+        if rhs_bool == Some(*exit_val) {
+            trigger_mask |= bit;
+        } else {
+            clear_mask |= bit;
+        }
+    }
+    if trigger_mask != 0 && clear_mask == 0 {
+        Some(ExitFlagAssign::Triggers(trigger_mask))
+    } else if clear_mask != 0 {
+        Some(ExitFlagAssign::Clears(clear_mask))
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -96,6 +120,10 @@ pub(super) struct SpinOutcome {
     fallthrough_with_spin: bool,
     continue_no_spin: bool,
     continue_with_spin: bool,
+    /// قناع أعلام الخروج المضمون تفعيلها على مسار الهبوط بلا `spin_loop` ما لم يُعَد تعيينها لاحقًا.
+    fallthrough_exit_mask: u32,
+    /// قناع أعلام الخروج التي قد يُبطِلها هذا التعبير/الكتلة بإعادة تعيين غير مُخرِجة.
+    may_clear_mask: u32,
 }
 
 impl SpinOutcome {
@@ -105,6 +133,8 @@ impl SpinOutcome {
             fallthrough_with_spin: false,
             continue_no_spin: false,
             continue_with_spin: false,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: 0,
         }
     }
 
@@ -114,6 +144,8 @@ impl SpinOutcome {
             fallthrough_with_spin: true,
             continue_no_spin: false,
             continue_with_spin: false,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: 0,
         }
     }
 
@@ -123,6 +155,30 @@ impl SpinOutcome {
             fallthrough_with_spin: false,
             continue_no_spin: false,
             continue_with_spin: false,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: 0,
+        }
+    }
+
+    const fn exit_flag_triggered(mask: u32) -> Self {
+        Self {
+            fallthrough_no_spin: false,
+            fallthrough_with_spin: false,
+            continue_no_spin: false,
+            continue_with_spin: false,
+            fallthrough_exit_mask: mask,
+            may_clear_mask: 0,
+        }
+    }
+
+    const fn exit_flag_cleared(mask: u32) -> Self {
+        Self {
+            fallthrough_no_spin: true,
+            fallthrough_with_spin: false,
+            continue_no_spin: false,
+            continue_with_spin: false,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: mask,
         }
     }
 
@@ -132,6 +188,8 @@ impl SpinOutcome {
             fallthrough_with_spin: false,
             continue_no_spin: true,
             continue_with_spin: false,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: 0,
         }
     }
 
@@ -141,26 +199,57 @@ impl SpinOutcome {
             fallthrough_with_spin: false,
             continue_no_spin: self.continue_no_spin,
             continue_with_spin: self.continue_with_spin,
+            fallthrough_exit_mask: 0,
+            may_clear_mask: self.may_clear_mask,
         };
         if self.fallthrough_no_spin {
             out.fallthrough_no_spin |= next.fallthrough_no_spin;
             out.fallthrough_with_spin |= next.fallthrough_with_spin;
             out.continue_no_spin |= next.continue_no_spin;
             out.continue_with_spin |= next.continue_with_spin;
+            out.fallthrough_exit_mask |= next.fallthrough_exit_mask;
+            out.may_clear_mask |= next.may_clear_mask;
+        }
+        if self.fallthrough_exit_mask != 0 {
+            let rem = self.fallthrough_exit_mask & !next.may_clear_mask;
+            out.may_clear_mask |= next.may_clear_mask;
+            if rem == 0 {
+                out.fallthrough_no_spin |= next.fallthrough_no_spin;
+                out.fallthrough_with_spin |= next.fallthrough_with_spin;
+                out.continue_no_spin |= next.continue_no_spin;
+                out.continue_with_spin |= next.continue_with_spin;
+                out.fallthrough_exit_mask |= next.fallthrough_exit_mask;
+            } else {
+                out.fallthrough_with_spin |= next.fallthrough_with_spin;
+                out.continue_with_spin |= next.continue_with_spin;
+                if next.fallthrough_no_spin || next.fallthrough_exit_mask != 0 {
+                    out.fallthrough_exit_mask |= rem | next.fallthrough_exit_mask;
+                }
+            }
         }
         if self.fallthrough_with_spin {
-            out.fallthrough_with_spin |= next.fallthrough_no_spin || next.fallthrough_with_spin;
+            out.fallthrough_with_spin |= next.fallthrough_no_spin
+                || next.fallthrough_with_spin
+                || next.fallthrough_exit_mask != 0;
             out.continue_with_spin |= next.continue_no_spin || next.continue_with_spin;
+            out.may_clear_mask |= next.may_clear_mask;
         }
         out
     }
 
     const fn union(self, other: Self) -> Self {
+        let exit_mask = if self.fallthrough_exit_mask != 0 && other.fallthrough_exit_mask != 0 {
+            self.fallthrough_exit_mask & other.fallthrough_exit_mask
+        } else {
+            self.fallthrough_exit_mask | other.fallthrough_exit_mask
+        };
         Self {
             fallthrough_no_spin: self.fallthrough_no_spin || other.fallthrough_no_spin,
             fallthrough_with_spin: self.fallthrough_with_spin || other.fallthrough_with_spin,
             continue_no_spin: self.continue_no_spin || other.continue_no_spin,
             continue_with_spin: self.continue_with_spin || other.continue_with_spin,
+            fallthrough_exit_mask: exit_mask,
+            may_clear_mask: self.may_clear_mask | other.may_clear_mask,
         }
     }
 
@@ -192,7 +281,11 @@ pub(super) fn analyze_spin_expr(
                 SpinOutcome::no_spin()
             }
         }
-        Expr::Assign(ea) if assign_triggers_exit_flag(ea, exit_flags) => SpinOutcome::exits(),
+        Expr::Assign(ea) => match assign_exit_flag_effect(ea, exit_flags) {
+            Some(ExitFlagAssign::Triggers(mask)) => SpinOutcome::exit_flag_triggered(mask),
+            Some(ExitFlagAssign::Clears(mask)) => SpinOutcome::exit_flag_cleared(mask),
+            None => SpinOutcome::no_spin(),
+        },
         Expr::Block(eb) => {
             analyze_spin_block(&eb.block, exit_flags, bool_exit_val, parsed, const_bools)
         }
@@ -342,7 +435,8 @@ pub(super) fn analyze_spin_block(
             Stmt::Item(_) | Stmt::Macro(_) => SpinOutcome::no_spin(),
         };
         acc = acc.seq(stmt_out);
-        if !acc.fallthrough_no_spin && !acc.fallthrough_with_spin {
+        if !acc.fallthrough_no_spin && !acc.fallthrough_with_spin && acc.fallthrough_exit_mask == 0
+        {
             break;
         }
     }
