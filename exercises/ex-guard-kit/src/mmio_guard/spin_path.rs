@@ -6,12 +6,11 @@ mod helpers;
 use syn::{Block, Expr, Item, Lit, Stmt};
 
 use self::helpers::{
-    analyze_spin_break, analyze_spin_composite_expr, analyze_spin_match,
-    analyze_spin_nested_or_closure, cond_let_exit_flag_mask, pat_exit_flag_mask,
+    analyze_spin_assign, analyze_spin_break, analyze_spin_composite_expr, analyze_spin_match,
+    analyze_spin_nested_or_closure, analyze_spin_return, analyze_spin_try_break_call,
+    cond_let_exit_flag_mask, pat_exit_flag_mask,
 };
-use super::shadow::{
-    ExitFlagAssign, assign_exit_flag_effect, macro_is_diverging, unwrap_transparent,
-};
+use super::shadow::{macro_is_diverging, unwrap_transparent};
 use crate::ParsedSource;
 use ex_ast_core::ast::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in, ident_eq,
@@ -215,20 +214,14 @@ fn analyze_spin_expr_ctx(
 ) -> SpinOutcome {
     let inner = unwrap_transparent(expr);
     match inner {
-        Expr::Return(ret) => {
-            let expr_out = ret.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
-                analyze_spin_expr_ctx(
-                    e,
-                    exit_flags,
-                    shadowed_exit_mask,
-                    IterExitKind::None,
-                    parsed,
-                    const_bools,
-                    block_labels,
-                )
-            });
-            expr_out.seq(SpinOutcome::exits())
-        }
+        Expr::Return(ret) => analyze_spin_return(
+            ret,
+            exit_flags,
+            shadowed_exit_mask,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
         Expr::Break(brk) => analyze_spin_break(
             brk,
             exit_flags,
@@ -253,45 +246,23 @@ fn analyze_spin_expr_ctx(
             SpinOutcome::exits()
         }
         Expr::Call(ec) if exit_kind == IterExitKind::TryBreak && call_is_try_break_exit(ec) => {
-            let args_out = ec.args.iter().fold(SpinOutcome::no_spin(), |a, arg| {
-                a.seq(analyze_spin_expr_ctx(
-                    arg,
-                    exit_flags,
-                    shadowed_exit_mask,
-                    IterExitKind::None,
-                    parsed,
-                    const_bools,
-                    block_labels,
-                ))
-            });
-            args_out.seq(SpinOutcome::exits())
-        }
-        Expr::Assign(ea) => {
-            let pre = analyze_spin_expr_ctx(
-                &ea.right,
+            analyze_spin_try_break_call(
+                ec,
                 exit_flags,
                 shadowed_exit_mask,
-                IterExitKind::None,
                 parsed,
                 const_bools,
                 block_labels,
             )
-            .seq(analyze_spin_expr_ctx(
-                &ea.left,
-                exit_flags,
-                shadowed_exit_mask,
-                IterExitKind::None,
-                parsed,
-                const_bools,
-                block_labels,
-            ));
-            let eff = match assign_exit_flag_effect(ea, exit_flags, shadowed_exit_mask) {
-                Some(ExitFlagAssign::Triggers(mask)) => SpinOutcome::exit_flag_triggered(mask),
-                Some(ExitFlagAssign::Clears(mask)) => SpinOutcome::exit_flag_cleared(mask),
-                None => SpinOutcome::no_spin(),
-            };
-            pre.seq(eff)
         }
+        Expr::Assign(ea) => analyze_spin_assign(
+            ea,
+            exit_flags,
+            shadowed_exit_mask,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
         Expr::Block(eb) => analyze_spin_expr_block(
             eb,
             exit_flags,

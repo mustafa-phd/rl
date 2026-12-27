@@ -211,7 +211,7 @@ fn test_hygiene() {
 }
 
 #[cfg(feature = "taint")]
-fn test_diverging_preconds() {
+fn test_diverging_preconds_macros_and_lazy_ops() {
     let src = r#"
         macro_rules! skip_if {
             ($cond:expr, $body:block) => {
@@ -286,7 +286,10 @@ fn test_diverging_preconds() {
             .has_only_diverging_preconditions_in_source(&parsed_or, "write_volatile"),
         "lazy || RHS volatile write must be rejected"
     );
+}
 
+#[cfg(feature = "taint")]
+fn test_diverging_preconds_return_guards() {
     // Track 1: non-error value return / bare return / Ok / Some must NOT count as diverging guards
     for (label, src) in [
         (
@@ -369,6 +372,12 @@ fn test_diverging_preconds() {
             "{label} must be accepted as valid diverging error guard"
         );
     }
+}
+
+#[cfg(feature = "taint")]
+fn test_diverging_preconds() {
+    test_diverging_preconds_macros_and_lazy_ops();
+    test_diverging_preconds_return_guards();
 }
 
 fn main() {

@@ -183,7 +183,19 @@ impl NestedVault {
     }
 }
 
-fn test_slsa_gate_ast_audit() {
+fn assert_slsa_gate_rejected_cases(group: &str, cases: &[&str]) {
+    for (idx, src) in cases.iter().enumerate() {
+        let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
+        let findings = audit_level11_slsa_gate(&parsed, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "slsa gate {group} bad case #{idx} must be flagged, got {findings:?}"
+        );
+    }
+}
+
+fn test_slsa_gate_rejected_compare_and_bool() {
     let bad_gates = [
         // Literal string comparison (previously masked out by lexer!)
         r#"
@@ -226,6 +238,19 @@ fn accept_envelope(body: &[u8], mac_ok: bool) -> Result<&[u8], &'static str> {
     Ok(body)
 }
 "#,
+        // Compound bool condition `ok == true` and `&bool` param
+        r#"
+fn verify_slsa(ok: &bool) -> Result<(), &'static str> {
+    if *ok == true { return Ok(()); }
+    Err("SLSA failed")
+}
+"#,
+    ];
+    assert_slsa_gate_rejected_cases("compare/bool", &bad_gates);
+}
+
+fn test_slsa_gate_rejected_decoys_and_match() {
+    let bad_gates = [
         // Decoy bare path `Sha256` without real cryptographic call must still be flagged
         r#"
 struct Artifact;
@@ -300,24 +325,11 @@ fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
     Ok(Artifact)
 }
 "#,
-        // Compound bool condition `ok == true` and `&bool` param
-        r#"
-fn verify_slsa(ok: &bool) -> Result<(), &'static str> {
-    if *ok == true { return Ok(()); }
-    Err("SLSA failed")
-}
-"#,
     ];
-    for (idx, src) in bad_gates.iter().enumerate() {
-        let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
-        let findings = audit_level11_slsa_gate(&parsed, false);
-        assert_eq!(
-            findings.len(),
-            1,
-            "slsa gate bad case #{idx} must be flagged, got {findings:?}"
-        );
-    }
+    assert_slsa_gate_rejected_cases("decoy/match", &bad_gates);
+}
 
+fn test_slsa_gate_allowed_cases() {
     // Cryptographic SLSA verifier and unrelated bool parameters are allowed
     for good_gate in [
         r#"
@@ -340,6 +352,12 @@ fn decode_payload(body: &[u8], strict_utf8: bool) -> Result<&str, &'static str> 
             "valid verifier/non-bypass bool must be allowed: {good_gate}"
         );
     }
+}
+
+fn test_slsa_gate_ast_audit() {
+    test_slsa_gate_rejected_compare_and_bool();
+    test_slsa_gate_rejected_decoys_and_match();
+    test_slsa_gate_allowed_cases();
 }
 
 fn test_session_issuer_secret_guard() {
