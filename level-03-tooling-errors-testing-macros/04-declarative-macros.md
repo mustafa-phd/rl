@@ -108,15 +108,16 @@ pub fn tag_value(v: u32) -> String {
     format!("v={v}")
 }
 #[macro_export]
-macro_rules! tagged { ($x:expr) => { $crate::tag_value($x) }; }
-mod caller {
-    pub fn run() -> String {
-        tagged!(42)
-    }
+macro_rules! tagged {
+    ($x:expr) => {
+        $crate::tag_value($x)
+    };
 }
-#[test]
-fn tagged_resolves_via_crate_path() {
-    assert_eq!(caller::run(), "v=42");
+mod caller {
+    #[test]
+    fn tagged_resolves_via_crate_path() {
+        assert_eq!(tagged!(42), "v=42");
+    }
 }
 ```
 
@@ -190,7 +191,7 @@ macro_rules! flag_spec {
         flags
     }};
 }
-let flags = flag_spec! { flag tls; };
+let flags = flag_spec!(flag tls;);
 assert_eq!(flags, vec!["tls"]);
 ```
 
@@ -293,7 +294,11 @@ make_fn!(hello);
 كم مرة تُقيَّم الدالة `inc()` عند تمريرها إلى هذا الماكرو؟
 
 ```rust
-macro_rules! twice_sum { ($x:expr) => { $x + $x }; }
+macro_rules! twice_sum {
+    ($x:expr) => {
+        $x + $x
+    };
+}
 let mut n = 0;
 let mut inc = || {
     n += 1;
@@ -332,6 +337,10 @@ assert_eq!(sum_all!(u64::MAX, 1), None);
 println!("sum={:?}", sum_all!(1, 2, 3, 4));
 // sum=Some(10)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعيد القاعدة الفارغة `()` القيمة `Some(0u64)`، بينما تجمع القاعدة المتكررة `$( $x:expr ),+` كل تعبير مرة واحدة عبر `checked_add($x)?` داخل إغلاق فوري لمنع الفيضان والتقييم المزدوج.
+2. تؤكد التأكيدات حالة الفراغ والجمع العادي والفيضان (`u64::MAX + 1 -> None`) ثم نطبع `sum=Some(10)`.
 
 </details>
 

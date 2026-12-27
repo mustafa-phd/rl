@@ -111,7 +111,9 @@ println!("{first}");      // لو سُمح به لأصبح first مؤشرًا م
 let mut ports: [u16; 3] = [80, 443, 8080];
 let mut count = 0usize;
 for p in &ports {
-    if *p >= 443 { count += 1; }
+    if *p >= 443 {
+        count += 1;
+    }
 }
 for p in &mut ports {
     *p += 1;
@@ -190,7 +192,8 @@ println!("String={owned_str}B, Vec<u8>={owned_vec}B");
 
 ```rust
 let mut metrics: (u64, u64) = (10, 20);
-let (rx_ref, tx_ref) = (&mut metrics.0, &mut metrics.1);
+let rx_ref = &mut metrics.0;
+let tx_ref = &mut metrics.1;
 *rx_ref += 5;
 *tx_ref += 10;
 
@@ -314,7 +317,11 @@ println!("بعد: {nums:?}");
 ```rust
 fn trim_bearer(s: &str) -> &str {
     let prefix = "Bearer ";
-    if s.starts_with(prefix) { &s[prefix.len()..] } else { s }
+    if s.starts_with(prefix) {
+        &s[prefix.len()..]
+    } else {
+        s
+    }
 }
 
 let header = String::from("Bearer token123");
@@ -323,6 +330,11 @@ let double_width = std::mem::size_of::<&str>() == 2 * std::mem::size_of::<&u8>()
 println!("token_len={}, double_width={double_width}", token.len());
 // token_len=8, double_width=true
 ```
+
+**شرح خطوةً بخطوة:**
+1. تتحقق `trim_bearer` من وجود البادئة `"Bearer "` عبر `starts_with` وتعيد شريحةً من `&s[prefix.len()..]` دون أي تخصيص جديد.
+2. نستدعي الدالة على `&header` ثم نقارن `size_of::<&str>()` بضعف `size_of::<&u8>()` لإثبات أن `&str` مؤشر عريض.
+3. نطبع طول `token` وقيمة `double_width` دون كشف الرمز الخام في السجل.
 
 </details>
 

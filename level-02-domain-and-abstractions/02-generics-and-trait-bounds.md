@@ -368,13 +368,16 @@ println!("min={min_q:?}");
 ```rust
 fn count_nonzero_inner(data: &[u8]) -> usize {
     let mut n = 0;
-    for &b in data { if b != 0 { n += 1; } }
+    for &b in data {
+        if b != 0 {
+            n += 1;
+        }
+    }
     n
 }
 fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize {
     count_nonzero_inner(input.as_ref())
 }
-
 println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 2]));
 // str=4 | vec=2
 ```
@@ -528,6 +531,11 @@ fn print_report<T: Report>(x: &T) {
 print_report(&75u32);
 // score=75
 ```
+
+**شرح خطوةً بخطوة:**
+1. يطبّق التنفيذ الشامل `impl<T: std::fmt::Display> Report for T` دالة `summary` لكل نوع يطبّق `Display`.
+2. تستقبل `print_report<T: Report>` المرجع `&75u32` وتستدعي `summary()` تلقائيًا فتطبع `score=75`.
+
 </details>
 
 ---

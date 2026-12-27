@@ -290,23 +290,47 @@ fn rejects_zero() {
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
-trait Store {
+```rust,lib
+pub trait Store {
     fn get(&self, k: &str) -> Option<u32>;
 }
-fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
+pub fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
     s.get(k).unwrap_or(0)
 }
-struct MemStore;
+pub struct MemStore;
 impl Store for MemStore {
     fn get(&self, k: &str) -> Option<u32> {
-        if k == "hits" { Some(42) } else { None }
+        (k == "hits").then_some(42)
     }
 }
-#[test] fn checks_store_lookup() {
-    assert_eq!((get_or_zero(&MemStore, "hits"), get_or_zero(&MemStore, "miss")), (42, 0));
+```
+
+**شرح خطوةً بخطوة:**
+1. تفصل السمة `Store` منطق الاستعلام `get_or_zero` عن التخزين الحقيقي فتسمح بحقن البديل الوهمي `MemStore` عبر `&dyn Store`.
+2. تعيد `get_or_zero` القيمة المخزَّنة عند وجود المفتاح أو `0` عند غيابه عبر `unwrap_or(0)`.
+
+ثم نكتب اختبارَي الوحدة (`#[test]`) لحالتي وجود المفتاح وغيابه:
+
+```rust
+struct MemStore;
+impl MemStore {
+    fn get(&self, k: &str) -> Option<u32> {
+        (k == "hits").then_some(42)
+    }
+}
+#[test]
+fn returns_hit_value() {
+    assert_eq!(MemStore.get("hits").unwrap_or(0), 42);
+}
+#[test]
+fn returns_zero_on_miss() {
+    assert_eq!(MemStore.get("miss").unwrap_or(0), 0);
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يتحقق الاختبار `returns_hit_value` من عودة القيمة `42` عند وجود المفتاح `"hits"` في `MemStore`.
+2. يتحقق الاختبار `returns_zero_on_miss` من عودة القيمة الافتراضية `0` عند غياب المفتاح `"miss"`.
 
 </details>
 

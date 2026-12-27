@@ -18,7 +18,7 @@ fn main() {
     let is_slow = |x: u32| x > threshold; // Fn: يستعير threshold للقراءة فقط
 
     let mut hits = 0u32;
-    let mut count_hit = |x: u32| { if x > threshold { hits += 1; } }; // FnMut: يعدّل hits
+    let mut count_hit = |x: u32| hits += u32::from(x > threshold); // FnMut: يعدّل hits
     count_hit(45);
     count_hit(12);
     count_hit(30);
@@ -88,16 +88,15 @@ println!("sum={:?}", d.vals);
 ```rust
 let latencies_ms = [12u32, 45, 8, 120, 30, 5];
 let threshold = 20;
-
-let slow_sum: u32 = latencies_ms
-    .iter().copied()
+let slow_sum: u32 = latencies_ms.iter().copied()
     .filter(|&x| x > threshold)
     .map(|x| x - threshold)
     .sum();
-
 let mut hits = 0u32;
-let mut count_hit = |x: u32| { if x > threshold { hits += 1; } };
-for &x in &latencies_ms { count_hit(x); }
+let mut count_hit = |x: u32| hits += u32::from(x > threshold);
+for &x in &latencies_ms {
+    count_hit(x);
+}
 println!("slow_sum={slow_sum}, hits={hits}");
 // slow_sum=135, hits=3
 ```
@@ -366,6 +365,11 @@ let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
 println!("out={out:?}");
 // out=[13, 12, 11]
 ```
+
+**شرح خطوةً بخطوة:**
+1. يطبّق `Countdown` السمة `Iterator` بإرجاع القيمة الحالية وتنقيص `self.0` حتى الصفر ثم إرجاع `None`.
+2. تعيد `make_offset` دالة مغلقة تلتقط `delta` بالملكية عبر `move`، فتضيف `10` لكل عنصر داخل `.map(...)` وتجمع `[13, 12, 11]`.
+
 </details>
 
 ---

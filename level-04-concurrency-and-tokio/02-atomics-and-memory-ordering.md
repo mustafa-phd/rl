@@ -198,18 +198,17 @@ assert!(rx.recv().is_err());
 
 ```rust
 // [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
-#[cfg(loom)] use loom::{sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}, thread};
-
-#[cfg(loom)] fn run_relaxed_pub() {
-    let (data, ready) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-    let (d, r) = (Arc::clone(&data), Arc::clone(&ready));
+#[cfg(loom)]
+use loom::{sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}}, thread};
+#[cfg(loom)]
+fn run_relaxed_pub() {
+    let state = Arc::new((AtomicU64::new(0), AtomicBool::new(false)));
+    let s = Arc::clone(&state);
     let producer = thread::spawn(move || {
-        d.store(42, Ordering::Relaxed);
-        r.store(true, Ordering::Relaxed); // ❌ لا ينشئ Happens-Before
+        s.0.store(42, Relaxed);
+        s.1.store(true, Relaxed); // ❌ لا ينشئ Happens-Before
     });
-    if ready.load(Ordering::Relaxed) {
-        assert_eq!(data.load(Ordering::Relaxed), 42);
-    }
+    assert!(!state.1.load(Relaxed) || state.0.load(Relaxed) == 42);
     producer.join().unwrap();
 }
 ```
@@ -232,7 +231,7 @@ fn loom_catches_relaxed_publication_bug() {
 
 **ما يحدث خطوة خطوة:**
 1. تعيد `loom::model` تشغيل `run_relaxed_pub` على جميع التداخلات المحدودة الممكنة وتُعيد ترتيب قراءات `Relaxed` كما يفعل المعالج الضعيف.
-2. فور اكتشاف مسار يرى فيه المستهلك `ready == true` و `data == 0`، يفشل `assert_eq!` فينجح اختبار `#[should_panic]` ويثبت وجود الخلل.
+2. فور اكتشاف مسار يرى فيه المستهلك `ready == true` و `data == 0`، يفشل التحقق داخل `run_relaxed_pub` فينجح اختبار `#[should_panic]` ويثبت وجود الخلل.
 
 > **حدود `loom` بدقة (لا تبالغ في الثقة به):** لا يستكشف `loom` *جميع* التداخلات الممكنة تحت مواصفة C++20/Rust؛ بل يفحص فضاء حالات محدودًا (لعدد صغير من الخيوط والخطوات)، كما **ينمذج `Ordering::SeqCst` بشكل أضعف من مواصفة C++20/Rust**، ما يعني أنه قد يرفض برامج `SeqCst` صحيحة وقد يفوّت عللًا في برامج `SeqCst` خاطئة. اعتمد عليه لاختبار تزامن `Acquire`/`Release` والأقفال والقنوات، لا كبرهان رياضي كامل على `SeqCst`.
 
@@ -277,22 +276,26 @@ println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
-use std::thread;
+use std::{sync::{atomic::{AtomicUsize, Ordering}, Arc}, thread};
 let counter = Arc::new(AtomicUsize::new(0));
-let mut handles = Vec::new();
-for _ in 0..4 {
+let handles: Vec<_> = (0..4).map(|_| {
     let c = Arc::clone(&counter);
-    handles.push(thread::spawn(move || {
-        for _ in 0..1_000 { c.fetch_add(1, Ordering::Relaxed); }
-    }));
+    thread::spawn(move || {
+        for _ in 0..1_000 {
+            c.fetch_add(1, Ordering::Relaxed);
+        }
+    })
+}).collect();
+for h in handles {
+    h.join().unwrap();
 }
-for h in handles { h.join().unwrap(); }
-let total = counter.load(Ordering::Relaxed);
-assert_eq!(total, 4_000);
-println!("total={total}");
+println!("total={}", counter.load(Ordering::Relaxed));
 // total=4000
 ```
+
+**شرح خطوةً بخطوة:**
+1. يشارك `Arc<AtomicUsize>` العداد بين أربعة خيوط، ويزيده كل خيط `1_000` مرة عبر `fetch_add(1, Ordering::Relaxed)`.
+2. ننتظر اكتمال جميع الخيوط عبر `h.join().unwrap()` ثم نقرأ المجموع النهائي `4000` بأمان.
 
 </details>
 

@@ -203,15 +203,16 @@ struct Packet {
     id: u16,
     payload: String,
 }
-
 let mut pkt = Packet { id: 404, payload: String::from("not-found") };
 match pkt {
     Packet { id: code @ 400..=499, ref payload } => println!("client {code}: {payload}"),
-    // client 404: not-found
     Packet { id, ref payload } => println!("ok {id}: {payload}"),
 }
-if let Packet { id: 404, ref mut payload } = pkt { payload.push_str("!"); }
+if let Packet { id: 404, ref mut payload } = pkt {
+    payload.push_str("!");
+}
 println!("updated={}", pkt.payload);
+// client 404: not-found
 // updated=not-found!
 ```
 
@@ -343,7 +344,8 @@ fn port_or_default(line: &str) -> u16 {
     raw.parse().unwrap_or(8080)
 }
 let weights = [10u8, 20];
-let (mut idx, mut total) = (0usize, 0u8);
+let mut idx = 0usize;
+let mut total = 0u8;
 while let Some(&v) = weights.get(idx) {
     total += v;
     idx += 1;
@@ -519,6 +521,12 @@ let cmd = Command::Set { key: String::from("ttl"), value: 60 };
 println!("{} | {} | {}", execute(&Command::Ping), execute(&cmd), execute(&Command::Quit));
 // PONG | SET ttl=60 | BYE
 ```
+
+**شرح خطوةً بخطوة:**
+1. يعرّف التعداد `Command` ثلاث حالات متنافية تشمل حالة هيكلية `Set { key, value }`.
+2. تفكّك `execute` المرجع `&Command` عبر `match` الشامل لتعيد نصًا وصفيًا لكل أمر دون نقل الملكية.
+3. نختبر الأوامر الثلاثة معًا في `println!` لنؤكد مطابقة `Ping` و`Set` و`Quit`.
+
 </details>
 
 ---

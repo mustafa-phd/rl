@@ -252,6 +252,10 @@ println!("first={first:?}, second={second:?}, task={task_name}");
 // first=(true, 3), second=(false, 3), task=sync-job
 ```
 
+**شرح خطوةً بخطوة:**
+1. تتحقق `next_retry` من بلوغ `*retries >= 3` فتُعيد `(false, *retries)` فورًا دون تعديل.
+2. عند السماح بالمحاولة تزيد `*retries` وتفحص `(task_name, &*retries)` عبر `dbg!` دون نقل الملكية، ثم نطبع نتيجتي الاستدعاءين `first` و`second`.
+
 </details>
 
 ---

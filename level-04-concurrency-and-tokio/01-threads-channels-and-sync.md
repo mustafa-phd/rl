@@ -274,6 +274,10 @@ println!("errors={total_errors}");
 // errors=3
 ```
 
+**شرح خطوةً بخطوة:**
+1. تقسم `logs.split_at(logs.len() / 2)` المصفوفة إلى شريحتين مستقلتين يستعيرهما `thread::scope` مباشرةً دون `Arc` أو نسخ.
+2. يحصي كل خيط السطور البادئة بـ `"ERROR"` ثم يجمع `h1.join().unwrap() + h2.join().unwrap()` المجموع النهائي `3`.
+
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `scoped_parallel_max` و `bounded_try_send_and_drain` في [`ex-04-atomics/src/threads.rs`](../exercises/ex-04-atomics/src/threads.rs)، وأصلح تدريبات تشخيص المترجم (`01`–`03`) في [`ex-04-atomics/drills/`](../exercises/ex-04-atomics/drills/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.

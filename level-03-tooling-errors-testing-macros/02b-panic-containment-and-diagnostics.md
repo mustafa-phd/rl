@@ -47,13 +47,14 @@ fn main() {
 ```rust
 use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
-
 let panic_count = Cell::new(0usize);
 let audit_log = RefCell::new(Vec::<&'static str>::new());
 let outer = panic::catch_unwind(AssertUnwindSafe(|| {
-    if let Err(payload) = panic::catch_unwind(|| { if true { panic!("خطأ معالج طلب"); } }) {
+    if let Err(payload) = panic::catch_unwind(|| -> () { panic!("خطأ معالج طلب") }) {
         panic_count.set(panic_count.get() + 1);
-        if let Ok(mut log) = audit_log.try_borrow_mut() { log.push("panic-recorded"); }
+        if let Ok(mut log) = audit_log.try_borrow_mut() {
+            log.push("panic-recorded");
+        }
         panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
     }
 }));
@@ -95,12 +96,13 @@ struct Ledger {
     total: u64,
 }
 let mut ledger = Ledger { from_bal: 100, to_bal: 50, total: 150 };
-let res = panic::catch_unwind(AssertUnwindSafe(|| {
+let _ = panic::catch_unwind(AssertUnwindSafe(|| {
     ledger.from_bal -= 40; // الخطوة 1: خُصم المبلغ
-    if true { panic!("انقطاع قبل الإيداع"); } // ذعر قبل الخطوة 2!
-    ledger.to_bal += 40;
+    panic!("انقطاع قبل الإيداع"); // ذعر قبل الخطوة 2!
 }));
-if res.is_err() && ledger.from_bal + ledger.to_bal != ledger.total { panic!("اختلّ الثابت!"); }
+if ledger.from_bal + ledger.to_bal != ledger.total {
+    panic!("اختلّ الثابت!");
+}
 ```
 
 **لماذا يفشل وقت التشغيل؟** خُصم `40` دون إضافته؛ بعد `Err` من `catch_unwind(AssertUnwindSafe(...))` أتلف الكائن أو أعد بناءه من لقطة متسقة.
@@ -230,8 +232,10 @@ use thiserror::Error;
 #[error("منفذ غير صالح في ملف السياسة")]
 #[diagnostic(code(policy::invalid_port), help("استخدم منفذًا ضمن 1024..=65535"))]
 struct PolicyPortError {
-    #[source_code] src: NamedSource<String>,
-    #[label("القيمة هنا خارج النطاق المسموح")] bad_span: SourceSpan,
+    #[source_code]
+    src: NamedSource<String>,
+    #[label("القيمة هنا خارج النطاق المسموح")]
+    bad_span: SourceSpan,
 }
 ```
 
@@ -304,13 +308,13 @@ println!("ok={:?}", result.ok());
 
 ```rust
 use std::panic;
-
 fn run_isolated<F, T>(task: F) -> Result<T, String>
 where F: FnOnce() -> T + panic::UnwindSafe {
     panic::catch_unwind(task).map_err(|p| {
-        if let Some(s) = p.downcast_ref::<&str>() { (*s).to_string() }
-        else if let Some(s) = p.downcast_ref::<String>() { s.clone() }
-        else { "unknown panic".to_string() }
+        p.downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string())
     })
 }
 println!("ok={:?}", run_isolated(|| 21 * 2));
@@ -318,6 +322,10 @@ println!("ok={:?}", run_isolated(|| 21 * 2));
 println!("err={:?}", run_isolated(|| -> u32 { panic!("boom") }));
 // err=Err("boom")
 ```
+
+**شرح خطوةً بخطوة:**
+1. تلتقط `panic::catch_unwind(task)` أي ذعر وتحوّل حمولته عبر `downcast_ref` إلى `String` سواء كانت `&str` أم `String` أم قيمة مجهولة.
+2. نختبرها بحالة ناجحة تعيد `Ok(42)` وحالة ذعر تعيد `Err("boom")` دون إنهاء العملية.
 
 </details>
 

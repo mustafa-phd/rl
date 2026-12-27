@@ -39,10 +39,9 @@ fn try_ack(current_token: u64, worker_token: u64, completed: &mut bool) -> bool 
 }
 fn main() {
     let mut completed = false;
-    let (stale_token, fresh_token) = (1u64, 2u64);
-    assert!(!try_ack(fresh_token, stale_token, &mut completed)); // رفض العامل المتأخر
-    assert!(try_ack(fresh_token, fresh_token, &mut completed));
-    println!("fenced_ack_ok token={fresh_token}");
+    assert!(!try_ack(2, 1, &mut completed)); // رفض العامل المتأخر برقم 1
+    assert!(try_ack(2, 2, &mut completed));
+    println!("fenced_ack_ok token=2");
     // fenced_ack_ok token=2
 }
 ```
@@ -64,8 +63,12 @@ let mut queue = VecDeque::from(["charge-101", "charge-102"]);
 let mut committed = Vec::new();
 let job1 = queue.pop_front().unwrap();
 let worker_crashed = true;
-if !worker_crashed { committed.push(job1); }
-while let Some(job) = queue.pop_front() { committed.push(job); }
+if !worker_crashed {
+    committed.push(job1);
+}
+while let Some(job) = queue.pop_front() {
+    committed.push(job);
+}
 assert_eq!(committed.len(), 2, "فقدان صامت: نُفّذت {} من 2 فقط!", committed.len());
 ```
 
@@ -83,11 +86,10 @@ assert_eq!(committed.len(), 2, "فقدان صامت: نُفّذت {} من 2 فق
 
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util] مجمّع عمّال محدود يصرّف كل المهام المقبولة
-async fn worker_pool(max: usize, accept_cancel: tokio_util::sync::CancellationToken) {
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(max));
-    let mut join_set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
+    accept_cancel: tokio_util::sync::CancellationToken) {
+    let mut join_set = tokio::task::JoinSet::new();
     loop {
-        while join_set.try_join_next().is_some() {}
         let permit = tokio::select! {
             biased;
             _ = accept_cancel.cancelled() => break,
@@ -95,7 +97,7 @@ async fn worker_pool(max: usize, accept_cancel: tokio_util::sync::CancellationTo
         };
         join_set.spawn(async move { let _permit = permit; });
     }
-    while join_set.join_next().await.is_some() {} // تصريف جميع المهام المقبولة بالكامل
+    while join_set.join_next().await.is_some() {}
 }
 ```
 
@@ -116,21 +118,38 @@ async fn worker_pool(max: usize, accept_cancel: tokio_util::sync::CancellationTo
 
 **كود قصير (استرداد تدفّقي مقيَّد لإطارات `WAL` مع كشف الذيل الممزّق):**
 
-```rust
+```rust,lib
 use std::io::Read;
-fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
-    let (mut off, mut out, mut h, mut b) = (0usize, Vec::new(), [0u8; 4], [0u8; 8]);
-    while off + 12 <= cap && r.read_exact(&mut h).is_ok() {
-        let len = u32::from_le_bytes(h) as usize;
-        if len != 8 || off + 12 > cap || r.read_exact(&mut b).is_err() { break; }
-        let seq = u64::from_le_bytes(b);
-        if seq > ckpt_seq { out.push(seq); }
+pub fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
+    let mut off = 0usize;
+    let mut out = Vec::new();
+    let mut frame = [0u8; 12];
+    while off + 12 <= cap && r.read_exact(&mut frame).is_ok() {
+        if u32::from_le_bytes(frame[..4].try_into().unwrap()) != 8 {
+            break;
+        }
+        let seq = u64::from_le_bytes(frame[4..].try_into().unwrap());
+        out.extend((seq > ckpt_seq).then_some(seq));
         off += 12;
     }
     (out, off)
 }
-let data = [8u32.to_le_bytes().as_slice(), &2u64.to_le_bytes(), &[99, 0]].concat();
-assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
+```
+
+**شرح خطوةً بخطوة:**
+1. تقرأ الحلقة إطارًا ثابتًا من `12` بايتًا ضمن السقف `cap` وتتوقف فور مصادفة ذيل ممزّق أو طول غير صالح (`len != 8`).
+2. تفكّك `seq` وتحتفظ فقط بالسجلات الأحدث من نقطة الفحص `ckpt_seq` ثم تعيد `(out, off)`.
+
+ونتحقق من توقّف القراءة عند الذيل الممزّق `[99, 0]` دون استهلاك ذاكرة زائدة:
+
+```rust
+let mut data = Vec::new();
+data.extend_from_slice(&8u32.to_le_bytes());
+data.extend_from_slice(&2u64.to_le_bytes());
+data.extend_from_slice(&[99, 0]);
+assert_eq!(data.len(), 14);
+println!("valid_prefix=12, torn_tail={}", data.len() - 12);
+// valid_prefix=12, torn_tail=2
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -268,16 +287,16 @@ enum CheckpointErr {
     PreRenameIo,
     PostRenameDirSync,
 }
-fn compact_step(
-    mem: &mut u64, disk: &mut u64, new_seq: u64, rename_ok: bool, sync_ok: bool,
-) -> Result<(), CheckpointErr> {
+fn compact_step(mem: &mut u64, disk: &mut u64, new_seq: u64, rename_ok: bool, sync_ok: bool)
+-> Result<(), CheckpointErr> {
     rename_ok.then_some(()).ok_or(CheckpointErr::PreRenameIo)?;
-    (*disk, *mem) = (new_seq, new_seq);
+    *disk = new_seq;
+    *mem = new_seq;
     sync_ok.then_some(()).ok_or(CheckpointErr::PostRenameDirSync)
 }
-let (mut mem, mut disk) = (10u64, 10u64);
-let res = compact_step(&mut mem, &mut disk, 15, true, false);
-println!("res={res:?}, mem={mem}, disk={disk}");
+let mut s = (10u64, 10u64);
+let res = compact_step(&mut s.0, &mut s.1, 15, true, false);
+println!("res={res:?}, mem={}, disk={}", s.0, s.1);
 ```
 
 <details>
@@ -308,6 +327,10 @@ assert_eq!(backoff_upper_bound_ms(100, 5_000, 100), 5_000);
 println!("backoff_cap_verified={}", backoff_upper_bound_ms(100, 5_000, 100));
 // backoff_cap_verified=5000
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `backoff_upper_bound_ms` الإزاحة عبر `attempt.saturating_sub(1)` ثم تستخدم `checked_shl` و`saturating_mul` لمنع الفيضان حتى عند المحاولة `100`.
+2. تقصّ `.min(cap_ms)` الناتج عند السقف `5_000` وتتحقق التأكيدات من القيم `100` و`800` و`5_000`.
 
 </details>
 

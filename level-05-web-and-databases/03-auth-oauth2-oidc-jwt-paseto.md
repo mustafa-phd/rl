@@ -163,13 +163,17 @@ fn check(k: &Hs256Key, s: &CtDigest32, sub: &str, exp: u64, now: u64) -> bool {
     constant_time_eq(s.as_slice(), sign(k, sub, exp).as_slice()) && now < exp
 }
 fn demo() {
-    let (k, u) = (Hs256Key::new(*b"0123456789abcdef0123456789abcdef"), "sara@example.com");
+    let k = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
+    let u = "sara@example.com";
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let s = sign(&k, u, t + 300);
     println!("{} | {}", check(&k, &s, u, t + 300, t), check(&k, &s, u, t - 1, t));
-    // true | false
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `sign` وسم `HMAC-SHA256` فوق حقول المطالبات المؤطّرة بـ `PAE` وتقارن `check` الوسم بزمن ثابت مع فحص `now < exp`.
+2. في `demo` نستخدم ساعة النظام الحية `SystemTime::now()` فينجح الرمز الصالح (`t + 300`) ويُرفض المنتهي (`t - 1`).
 
 ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** عبر سمة عامة مختومة **`pub trait Stage: sealed::Sealed`** وعلامتَي حالة بحقل خاص **`Raw(())`** و **`Checked(())`** (لتفادي تحذير `private_bounds` ومنع تزوير الحالة)، بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256`:
 
@@ -487,6 +491,10 @@ assert_eq!(check_scope(&["orders:read", "orders:write"], "orders:write"), Ok(())
 println!("scope guard ok");
 // scope guard ok
 ```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `check_scope` أولًا فراغ `granted` فتعيد `Err(401)` للجلسة غير المصادَقة.
+2. تبحث بعدها عن `required` عبر `granted.contains(&required)` فتعيد `Ok(())` عند وجودها أو `Err(403)` عند غياب الصلاحية.
 
 </details>
 

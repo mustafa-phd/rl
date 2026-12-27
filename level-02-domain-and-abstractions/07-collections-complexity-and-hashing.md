@@ -153,7 +153,7 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 struct IdHasher(u64); // لمفاتيح u64 داخلية موثوقة فقط!
 impl std::hash::Hasher for IdHasher {
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes { self.0 = self.0.rotate_left(8) ^ u64::from(b); }
+        self.0 = bytes.iter().fold(self.0, |acc, &b| acc.rotate_left(8) ^ u64::from(b));
     }
     fn finish(&self) -> u64 {
         self.0
@@ -211,21 +211,24 @@ println!();
 
 ```rust
 fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
-    if k == 0 || k > nums.len() {
-        return None;
-    }
-    let (mut win, mut sum, mut best) = (std::collections::VecDeque::with_capacity(k), 0u32, 0u32);
-    for &x in nums {
+    let mut win: std::collections::VecDeque<u32> = nums.get(..k)?.iter().copied().collect();
+    let mut sum: u32 = win.iter().sum();
+    let mut best = sum;
+    for &x in &nums[k..] {
+        sum = sum + x - win.pop_front().unwrap_or(0);
         win.push_back(x);
-        sum += x;
-        if win.len() > k { sum -= win.pop_front().unwrap(); }
-        if win.len() == k && sum > best { best = sum; }
+        best = best.max(sum);
     }
-    Some(best)
+    (k > 0).then_some(best)
 }
 println!("max={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
 // max=Some(19)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تتحقق `nums.get(..k)?` من كفاية طول الشريحة وتملأ طابور `VecDeque` بأول `k` عناصر لحساب المجموع الابتدائي `sum`.
+2. تمرّ الحلقة على بقية العناصر فتضيف العنصر الجديد وتطرح أقدم عنصر عبر `pop_front` بزمن `O(1)` لتحديث `best` وإرجاع `Some(19)`.
+
 </details>
 
 ---

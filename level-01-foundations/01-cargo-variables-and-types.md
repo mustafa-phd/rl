@@ -373,6 +373,11 @@ println!("app={service}, attempts={attempts:?}, total={total}ms");
 // app=edge-gw, attempts=[1, 2, 3], total=4500ms
 ```
 
+**شرح خطوةً بخطوة:**
+1. نعرّف الثابت المضمّن `TIMEOUT_MS` والثابت الساكن `APP_NAME` قبل استخدامهما في الحساب والعرض.
+2. ننشئ المصفوفة `attempts` ونبني الصفّ `meta` من `APP_NAME` والعنصر الأخير `attempts[2]` ثم نفكّكه إلى `service` و`retries_u8`.
+3. نوسّع `retries_u8` إلى `u32` عبر `as` ونضربه في `TIMEOUT_MS` لنحسب `total` ونطبعه مع `attempts` باستخدام `{:?}`.
+
 </details>
 
 ## قسم متقدم يمكن تخطيه: تفاصيل الذاكرة والتمثيل العتادي (`size_of`، `align_of`، و `::<T>` — Turbofish)

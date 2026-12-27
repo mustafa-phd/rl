@@ -139,10 +139,11 @@ println!("live={:?}", parse_key("sk_live_k01_sec99"));
 // [خارجي: يتطلب token-primitives]
 use token_primitives as tp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MacErr { InvalidKey }
-fn verify_mac(
-    p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str,
-) -> Result<(), MacErr> {
+enum MacErr {
+    InvalidKey,
+}
+fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str)
+-> Result<(), MacErr> {
     let (id, s) = raw.strip_prefix("sk_live_")
         .and_then(|r| r.split_once('_')).ok_or(MacErr::InvalidKey)?;
     let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
@@ -151,6 +152,10 @@ fn verify_mac(
     ok.then_some(()).ok_or(MacErr::InvalidKey)
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقتطع `verify_mac` بادئة `sk_live_` وتفصل المعرّف `id` عن السر `s` ثم تحسب وسم `HMAC-SHA256` المؤطّر بـ `PAE`.
+2. تقارن المعرّف والوسم بزمن ثابت عبر `constant_time_eq` وتعيد خطأً معتمًا واحدًا `MacErr::InvalidKey` عند أي فشل.
 
 ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
 
@@ -317,6 +322,10 @@ let bad = extract_and_redact_bearer("Bearer sk_live_k01_a\tb", "sk_live");
 assert_eq!(bad, Err("whitespace in token"));
 ```
 
+**شرح خطوةً بخطوة:**
+1. تنزع `extract_and_redact_bearer` بادئة `Bearer ` ثم ترفض أي محرف فراغ عبر `char::is_whitespace` قبل التحقق من البيئة وطول السر.
+2. تُخفي الجزء السري بـ `***` وتؤكد الاختبارات قبول المفتاح السليم ورفض المفتاح المحتوي على علامة جدولة `\t`.
+
 </details>
 
 ---
@@ -334,29 +343,29 @@ assert_eq!(bad, Err("whitespace in token"));
 
 لحماية سقف الذاكرة ودورة حياة المفاتيح من أي تعديل مباشر على الخريطة الداخلية، نُغلق الحقل `records` داخل وحدة `mod vault` فلا تتبدّل الحالة إلا عبر دوال الواجهة العامة:
 
-أولًا، نُغلق الخريطة الداخلية `map` داخل وحدة `mod vault` بحيث ترفض `issue` أي إصدار يتجاوز سقف `max` بخطأ `KeyErr::CapacityExceeded`:
+أولًا، نُغلق الخريطة الداخلية داخل وحدة `mod vault` بحيث ترفض `issue` أي إصدار يتجاوز سقف `max` بخطأ `CapErr`:
 
 ```rust
 mod vault {
-    #[derive(Debug, PartialEq, Eq)] pub enum KeyErr { CapacityExceeded }
+    pub struct CapErr;
     pub struct MiniVault(usize, std::collections::HashMap<&'static str, Option<u64>>);
     impl MiniVault {
         pub fn with_capacity(max: usize) -> Self {
             Self(max, Default::default())
         }
-        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-            (self.1.len() < self.0).then_some(()).ok_or(KeyErr::CapacityExceeded)?;
+        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
+            (self.1.len() < self.0).then_some(()).ok_or(CapErr)?;
             self.1.insert(id, exp);
             Ok(())
         }
     }
 }
-assert_eq!(vault::MiniVault::with_capacity(1).issue("k01", Some(1300)), Ok(()));
+assert!(vault::MiniVault::with_capacity(1).issue("k01", Some(1300)).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُبقي `mod vault` حقل `map` خاصًا داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف الذاكرة `max`.
-2. تقبل `issue` المفتاح الأول `k01` ثم ترفض الثاني عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded` دون تخصيص غير محدود.
+1. يُبقي `mod vault` حقول `MiniVault` خاصةً داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف الذاكرة `max`.
+2. تقبل `issue` المفتاح الأول `k01` ثم ترفض الثاني عند بلوغ السقف بخطأ `CapErr` دون تخصيص غير محدود.
 
 ثانيًا، نميّز بين انتهاء الصلاحية الزمني والإلغاء الصريح في دورة حياة المفتاح عبر دالة تقييم صافية، بينما تُترك عملية تقليم السجلات المنتهية وإرجاع عدد المُزال منها (`prune_expired`) لتطبيقها عمليًا في مختبر المستوى:
 
