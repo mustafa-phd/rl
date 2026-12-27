@@ -537,6 +537,25 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
                 self.assertIn("`AEAD`", joined, rel)
                 self.assertIn("`TLB`", joined, rel)
 
+    def test_first_use_glossing_skips_html_comments_between_heading_and_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = root / "level-10-os-nostd-and-ebpf" / "01-demo.md"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            text = (
+                "# درس تجريبي\n\n"
+                "## 1. ذاكرة MMIO\n"
+                "<!-- تعليق سطري واحد -->\n"
+                "<!--\n"
+                "تعليق متعدد الأسطر\n"
+                "-->\n\n"
+                "يصل المعالج إلى العتاد عبر الإدخال والإخراج المعنون بالذاكرة مباشرةً.\n"
+            )
+            p.write_text(text, encoding="utf-8")
+            errs: list[str] = []
+            verify_first_use_term_glossing(p, text, root, errs)
+            self.assertEqual(errs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

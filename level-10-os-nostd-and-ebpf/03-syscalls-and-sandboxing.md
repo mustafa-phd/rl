@@ -136,11 +136,11 @@ impl SandboxPolicy {
         if self.allowed.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
     }
 }
-let p = SandboxPolicy::WORKER_STRICT;
-assert!(p.check(Syscall::Read).is_ok());
-assert!(p.check(Syscall::OpenAt).is_err() && p.check(Syscall::Socket).is_err());
-assert!(p.check(Syscall::Execve).is_err()); // يمنع تشغيل مُفسّر أوامر (Shell) — RCE محظور
-println!("Read={:?} | Execve={:?}", p.check(Syscall::Read), p.check(Syscall::Execve));
+let policy = SandboxPolicy::WORKER_STRICT;
+assert!(policy.check(Syscall::Read).is_ok());
+assert!(policy.check(Syscall::OpenAt).is_err() && policy.check(Syscall::Socket).is_err());
+assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل مُفسّر أوامر (Shell) — RCE محظور
+println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
 // Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
 ```
 
@@ -372,17 +372,17 @@ println!("{ok:?} | {bad:?}");
 
 ```rust
 mod sandbox {
-    #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt }
+    #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
     pub struct BootstrapPolicy(());
     pub struct WorkerPolicy(&'static [Syscall]);
     pub const BOOT: BootstrapPolicy = BootstrapPolicy(());
     impl BootstrapPolicy {
         pub fn drop_privileges(self) -> WorkerPolicy {
-            WorkerPolicy(&[Syscall::Read, Syscall::Write, Syscall::Exit])
-        }
+            WorkerPolicy(&[Syscall::Read, Syscall::Write, Syscall::Exit]) }
     }
-    pub fn run_worker(p: &WorkerPolicy) -> bool {
-        p.0.contains(&Syscall::Read) && !p.0.contains(&Syscall::OpenAt)
+    pub fn run_worker(policy: &WorkerPolicy) -> bool {
+        let ok = policy.0.contains(&Syscall::Read) && !policy.0.contains(&Syscall::OpenAt);
+        ok && !policy.0.contains(&Syscall::Socket)
     }
 }
 assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
@@ -390,7 +390,7 @@ assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
 
 **شرح خطوةً بخطوة:**
 1. تستهلك `drop_privileges(self)` كائن `BootstrapPolicy` بالقيمة وتُعيد `WorkerPolicy` ذي الحقل الخاص داخل `mod sandbox`.
-2. يمنع المترجم تمرير صلاحيات الإقلاع إلى `run_worker` فتتحقّق `assert!` من بقاء `Read` ورفض `OpenAt`.
+2. يمنع المترجم تمرير صلاحيات الإقلاع إلى `run_worker` فتتحقّق `assert!` من بقاء `Read` ورفض `OpenAt` و`Socket`.
 
 </details>
 
@@ -449,7 +449,7 @@ assert_eq!(check_aarch64_policy(CpuArch::AArch64, 221), FilterAction::KillProces
 - **لماذا يفشل فحص المسارات عبر `SECCOMP_RET_USER_NOTIF`؟** بنية `seccomp_data` تحوي قيم السجلات الخام فقط؛ وحتى لو قرأ مراقب خارجي المسار من ذاكرة العملية عبر `USER_NOTIF` ثم سمح بالاستدعاء، يستطيع خيط ثانٍ داخل العملية المخترَقة تبديل النص من `"/srv/pub/ok.txt"` إلى `"/etc/shadow"` قبل أن تنسخه النواة عبر `copy_from_user` (**ثغرة `TOCTOU`**). القاعدة الذهبية: `seccomp` لنوع الاستدعاء والوسائط العددية، و`Landlock`/`openat2` للمسارات داخل النواة.
 - **عقد `validate_landlock_rel_path` المحصَّن:** يرفض المدقّق في `examples/level-10-nostd/src/sandbox.rs` المسار الفارغ وبايتات `NUL` (`\0`) والمسارات المطلقة و`..` و`\` ومحارف التحكّم (`char::is_control()` و`U+0085`) وفواصل الأسطر (`U+2028`/`U+2029`) ومحارف عكس الاتجاه البصري (**Bidi**: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) كخط دفاع أول على Linux قبل `openat2(RESOLVE_BENEATH)` لا بديلًا عنه.
 
-### 4. تطوّر الواجهة الثنائية `Landlock ABI` (`V1`–`V10`) ونظافة الواصفات عبر `execve()`
+### 4. تطوّر الواجهة الثنائية `Landlock ABI` (`V1`–`V7` وما بعدها) ونظافة الواصفات عبر `execve()`
 
 يتطوّر `Landlock` بتوافق رجعي عبر الاستعلام عن `LANDLOCK_CREATE_RULESET_VERSION` والتراجع التدريجي (`Best-Effort Fallback`):
 
@@ -459,9 +459,8 @@ assert_eq!(check_aarch64_policy(CpuArch::AArch64, 221), FilterAction::KillProces
 | **`V5`** *(مثال الدرس)* | 6.10 | تقييد عمليات `ioctl` على ملفات الأجهزة (**`IOCTL_DEV`**) |
 | **`V6`** | 6.12 | عزل الاتصال بين العمليات (**IPC**: `ABSTRACT_UNIX_SOCKET` و`SIGNAL`) |
 | **`V7`** | 6.15 | التحكّم الدقيق في تسجيل أحداث التدقيق (**Audit Event Logging**) |
-| **`V8`** | 7.0 | العلم **`LANDLOCK_RESTRICT_SELF_TSYNC`** لمزامنة القواعد تلقائيًا عبر جميع خيوط العملية |
-| **`V9`** | 7.1 | تقييد حلّ مقابس Unix (**`RESOLVE_UNIX`**) |
-| **`V10`** | 7.2 | قواعد شبكة بروتوكول حزم البيانات الخفيف **`UDP`** (`bind` / `connect` / `send`) |
+
+- **الإصدارات الأحدث (`ABI V8+`):** تواصل أنوية Linux الأحدث توسيع `Landlock` بتوافق رجعي (بما في ذلك مزامنة القواعد عبر الخيوط وتقييد مقابس وبروتوكولات إضافية)؛ استعلم دائمًا عن أعلى إصدار تدعمه النواة المستهدفة عبر `LANDLOCK_CREATE_RULESET_VERSION` وتحقّق من توثيق نواة الإنتاج الرسمي قبل تفعيل أي علم جديد.
 
 - **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر `execve()`. تضبط `std` العلم `O_CLOEXEC` افتراضيًا، لكن استدعاءات النظام الخام ونداءات `FFI` لا تفعّله؛ لذا مرّر `O_CLOEXEC` لـ `openat`/`openat2` و`SOCK_CLOEXEC` لـ `socket`/`socketpair` واضبط `FD_CLOEXEC` ذرّيًا عند الاستلام عبر `MSG_CMSG_CLOEXEC` في `recvmsg`.
 - **مخازن المكدّس تحت `#![no_std]`:** تعتمد حزمة `level-10-nostd` على [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) لتوفير مخازن المكدّس المحدودة دون كومة.

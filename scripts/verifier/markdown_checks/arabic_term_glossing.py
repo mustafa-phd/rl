@@ -173,12 +173,33 @@ def _is_first_use_glossed(
     # (skipping blank lines, but stopping on any line-number gap from a fenced block or on another heading).
     if raw.lstrip().startswith("#"):
         j = idx + 1
+        in_html_comment = False
         while j < len(prose_lines) and prose_lines[j][0] == prose_lines[j - 1][0] + 1:
             candidate = prose_lines[j][1]
             stripped = candidate.lstrip()
+            if in_html_comment:
+                if "-->" in stripped:
+                    in_html_comment = False
+                    after = stripped.split("-->", 1)[1].strip()
+                    if after and not after.startswith("#"):
+                        window = f"{window} {after}"
+                        break
+                j += 1
+                continue
             if not stripped:
                 j += 1
                 continue
+            if stripped.startswith("<!--"):
+                if "-->" not in stripped:
+                    in_html_comment = True
+                    j += 1
+                    continue
+                after = stripped.split("-->", 1)[1].strip()
+                if not after:
+                    j += 1
+                    continue
+                candidate = after
+                stripped = after
             if stripped.startswith("#"):
                 break
             window = f"{window} {candidate}"

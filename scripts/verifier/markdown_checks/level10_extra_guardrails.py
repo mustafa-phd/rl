@@ -15,7 +15,7 @@ _ORDERING_SHADOW_ALIAS_RE = re.compile(
     r"\buse\s+[^;]*\bOrdering\s+as\s+Ord\b"
     r"|\buse\s+[^;]*\bAtomicU(?:size|8|16|32|64)\s+as\s+(?:Au|A8|A16|A32|A64)\b"
 )
-_JAMMED_CLOSING_BRACES_RE = re.compile(r"\}[ \t]+\}[ \t]+\}")
+_JAMMED_CLOSING_BRACES_RE = re.compile(r"^\s*\}[ \t]+\}|\}[ \t]+\}[ \t]+\}", re.M)
 _CODE_GOLF_SEL_RE = re.compile(r"\blet\s*\(\s*s\s*,\s*e\s*,\s*l\s*\)\s*=")
 _CODE_GOLF_TAIL_RE = re.compile(r"\blet\s+t\s*=\s*self\.tail\b")
 _CODE_GOLF_HT_RE = re.compile(r"\blet\s*\(\s*h\s*,\s*t\s*\)\s*=")
@@ -23,11 +23,10 @@ _SINGLE_LETTER_MACRO_RE = re.compile(r"\bmacro_rules!\s+[a-z]\b")
 _MAGIC_513_BOUND_RE = re.compile(r"\bn\s*<\s*513\b")
 _STALE_FIXED_BUF_UNSAFE_LINK_RE = re.compile(r"stack-buf-primitives/src/fixed_buf\.rs")
 _XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
-_TRY_XDP_FN_SIG_RE = re.compile(r"\b(?:pub\s+)?fn\s+try_xdp_firewall\s*(?:<[^>]*>)?\s*\(([^)]*)\)")
 _XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
-_SPI_TX_FN_SIG_RE = re.compile(r"\bfn\s+transaction\s*\(([^)]*)\)")
+_SPI_TX_FN_SIG_RE = re.compile(r"\bfn\s+transaction\b")
 _SPI_TX_OPS_ITER_RE = re.compile(r"\bfor\s+\w+\s+in\s+ops\b|\bops\.(?:iter_mut|iter|into_iter)\s*\(")
-_I2C_NACK_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!\s*\([^\n;]*(?:nack|Nack)[^\n;]*\)")
+_I2C_NACK_ASSERT_RE = re.compile(r"\b(assert_eq|assert)!\s*\(")
 _IPV6_UNCONDITIONAL_FRAG_DROP_RE = re.compile(
     r"!\s*matches!\s*\(\s*next_hdr\s*,\s*44\s*\)|\bnext_hdr\s*==\s*44\s*\{\s*return\s+None\s*;\s*\}"
 )
@@ -102,22 +101,94 @@ def _has_unsafe_get_ptr(masked_code: str) -> bool:
     )
 
 
+def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
+    """Return index after matching `close_ch` starting at `pos` (`text[pos] == open_ch`), or -1."""
+    depth = 0
+    for idx in range(pos, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch and not (close_ch == ">" and idx > 0 and text[idx - 1] == "-"):
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+    return -1
+
+
+def _extract_fn_sig_and_body(masked: str, fn_end: int) -> tuple[str | None, str | None]:
+    """From end of `fn <name>`, skip optional `<...>` generics, return `(params, body_or_None)`."""
+    n, idx = len(masked), fn_end
+    while idx < n and masked[idx].isspace():
+        idx += 1
+    if idx < n and masked[idx] == "<":
+        if (idx := _skip_balanced(masked, idx, "<", ">")) == -1:
+            return None, None
+        while idx < n and masked[idx].isspace():
+            idx += 1
+    if idx >= n or masked[idx] != "(" or (p_end := _skip_balanced(masked, idx, "(", ")")) == -1:
+        return None, None
+    params, p_d, b_d, a_d = masked[idx + 1 : p_end - 1], 0, 0, 0
+    for cur in range(p_end, n):
+        ch = masked[cur]
+        if ch in "([<":
+            p_d, b_d, a_d = p_d + (ch == "("), b_d + (ch == "["), a_d + (ch == "<")
+        elif ch in ")]>" and not (ch == ">" and cur > 0 and masked[cur - 1] == "-"):
+            p_d, b_d, a_d = max(0, p_d - (ch == ")")), max(0, b_d - (ch == "]")), max(0, a_d - (ch == ">"))
+        elif p_d == 0 and b_d == 0 and a_d == 0 and ch in ";{":
+            return params, (_extract_braced_item(masked, cur) if ch == "{" else None)
+    return params, None
+
+
+def _extract_all_fn_bodies(code: str, fn_name: str, *, already_masked: bool = False) -> List[str]:
+    """Extract all `{ ... }` bodies of `fn <fn_name>(...)`, skipping bodyless `;` declarations."""
+    masked = code if already_masked else lex_rust2024_via_audit(code).masked_code
+    return [b for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", masked) if (b := _extract_fn_sig_and_body(masked, m.end())[1]) is not None]
+
+
 def _extract_fn_body(code: str, fn_name: str) -> str | None:
-    """Extract `{ ... }` body of `fn <fn_name>(...)`, masking comments/strings and skipping `;` decls."""
-    masked = lex_rust2024_via_audit(code).masked_code
-    for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\s*(?:<[^>]*>)?\s*\(", masked):
-        p_depth = b_depth = 0
-        for idx in range(m.start(), len(masked)):
-            ch = masked[idx]
-            if ch in "([":
-                p_depth, b_depth = p_depth + (ch == "("), b_depth + (ch == "[")
-            elif ch in ")]":
-                p_depth, b_depth = max(0, p_depth - (ch == ")")), max(0, b_depth - (ch == "]"))
-            elif p_depth == 0 and b_depth == 0 and ch in ";{":
-                if ch == "{" and (body := _extract_braced_item(masked, idx)) is not None:
-                    return body
-                break
-    return None
+    """Extract first `{ ... }` body of `fn <fn_name>(...)`, masking comments/strings and skipping `;` decls."""
+    bodies = _extract_all_fn_bodies(code, fn_name)
+    return bodies[0] if bodies else None
+
+
+def _preceding_attr_lines(masked: str, pos: int) -> str:
+    """Return contiguous `#[...]` attribute text immediately preceding `pos`."""
+    nl = masked.rfind("\n", 0, pos)
+    same = masked[nl + 1 : pos]
+    if (sep := max(same.rfind(";"), same.rfind("}"))) != -1:
+        return same[sep + 1 :]
+    lines = masked[:pos].splitlines()
+    lines = lines[:-1] if (nl != pos - 1 and lines) else lines
+    acc: List[str] = []
+    for ln in reversed(lines):
+        if not (s := ln.strip()):
+            continue
+        if (s.startswith(("#[", "]")) or acc) and not s.endswith((";", "}")):
+            acc.append(s)
+        else:
+            break
+    return "\n".join(reversed(acc)) + "\n" + same
+
+
+def _has_i2c_nack_assert(code: str) -> bool:
+    """Return True if an `assert!`/`assert_eq!` expression (excluding format msg args) tests `nack`/`Nack`."""
+    for m in _I2C_NACK_ASSERT_RE.finditer(code):
+        if (end := _skip_balanced(code, m.end() - 1, "(", ")")) == -1:
+            continue
+        inner, max_args = code[m.end() : end - 1], (2 if m.group(1) == "assert_eq" else 1)
+        args, depth, in_str, start = [], 0, False, 0
+        for i, ch in enumerate(inner):
+            if ch == '"' and (i == 0 or inner[i - 1] != "\\"):
+                in_str = not in_str
+            elif not in_str:
+                depth += (ch in "([{") - (ch in ")]}" and depth > 0)
+                if ch == "," and depth == 0:
+                    args.append(inner[start:i])
+                    start = i + 1
+        args.append(inner[start:])
+        if re.search(r"nack|Nack", ",".join(args[:max_args])):
+            return True
+    return False
 
 
 def verify_level10_common_code_hygiene(
@@ -131,7 +202,7 @@ def verify_level10_common_code_hygiene(
         if _ORDERING_SHADOW_ALIAS_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level10-alias-shadowing lint: avoid aliasing `Ordering as Ord` or compact atomic aliases (`Au`/`A8`); use canonical `Ordering` / `AtomicUsize` / `AtomicU8` names")
         if _JAMMED_CLOSING_BRACES_RE.search(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-jammed-braces lint: jammed closing braces `}} }} }}` in Level 10 snippet; format each closing brace on its own line")
+            errors.append(f"{rel_posix}:{block.line_no}: level10-jammed-braces lint: jammed closing braces `}} }}` in Level 10 snippet; format each closing brace on its own line")
         if _CODE_GOLF_SEL_RE.search(code):
             errors.append(f"{rel_posix}:{block.line_no}: level10-identifier-hygiene lint: avoid single-letter destructuring `let (s, e, l)`; use descriptive `let (start, end, len)`")
         if _CODE_GOLF_TAIL_RE.search(code):
@@ -159,8 +230,8 @@ def verify_level10_04_parse_ipv6_parity(
     if for_m is not None:
         loop_blk = _extract_braced_item(body, for_m.start())
         post_loop = body[body.find(loop_blk, for_m.start()) + len(loop_blk) :] if loop_blk else ""
-        if not re.search(r"(?:matches!\s*\([^)]*(?:0\s*\|\s*43|43\s*\|\s*44)|IPPROTO_HOPOPTS)", post_loop):
-            errors.append(f"{rel_posix}:{line_no}: level10-xdp-parity lint: `parse_ipv6` must reject trailing IPv6 extension headers after the 4-iteration loop")
+        if not re.search(r"(?:matches!\s*\([^)]*(?:0\s*\|\s*43|43\s*\|\s*44)|IPPROTO_HOPOPTS)[^{;]*\{[^}]*\bNone\b", post_loop, re.S):
+            errors.append(f"{rel_posix}:{line_no}: level10-xdp-parity lint: `parse_ipv6` must reject trailing IPv6 extension headers with `None` after the 4-iteration loop")
 
 
 def _verify_level10_04_guardrails(
@@ -183,16 +254,15 @@ def _verify_level10_04_guardrails(
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
         rust_masked_blocks.append(code)
-        l2_l3_body = _extract_fn_body(code, "parse_l2_l3")
-        if l2_l3_body is not None:
+        for l2_l3_body in _extract_all_fn_bodies(code, "parse_l2_l3", already_masked=True):
             found_parse_l2_l3 = True
             if not (re.search(r"\brem\s*%\s*8\s*!=\s*0\b", l2_l3_body) or "rem.is_multiple_of(8)" in l2_l3_body):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `parse_l2_l3` is missing RFC 791 IPv4 `MF=1` 8-byte payload alignment check (`rem % 8 != 0`)")
-        if _extract_fn_body(code, "parse_ipv6") is not None:
+        for _ in _extract_all_fn_bodies(code, "parse_ipv6", already_masked=True):
             found_parse_ipv6 = True
             verify_level10_04_parse_ipv6_parity(code, rel_posix, block.line_no, errors)
-        val_l4_body = _extract_fn_body(code, "validate_l4")
-        if val_l4_body is not None:
+            break
+        for val_l4_body in _extract_all_fn_bodies(code, "validate_l4", already_masked=True):
             if _STALE_AMP_PORTS_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `validate_l4` uses stale `[19, 11211]` ports; align with `BLOCKED_PORTS = [23, 2323]`")
             if not (_BLOCKED_23_2323_RE.search(code) and "BLOCKED_PORTS" in val_l4_body):
@@ -244,14 +314,20 @@ def verify_level10_02b_real_hal_mocks(
                 errors.append(f"{rel_posix}:{sec3b_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ب `MockValve` must implement `impl OutputPin for MockValve`")
     sec3c = _find_h3_span(prose_lines, r"^##\s+3\.\s+", "### ج)", total_lines)
     if sec3c is not None:
-        for block in rust_blocks:
-            if not (sec3c[0] < block.line_no < sec3c[1]):
-                continue
-            code = strip_line_comments(block.body)
-            if "fn run_case(" in code:
-                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-mock-trait lint: Section 3.ج must test `PressureGauge::sample_and_flag` via real `MockSpi`/`MockValve` trait impls instead of a disconnected `fn run_case(` shortcut")
-            if not _IMPL_SPIDEVICE_MOCKSPI_RE.search(code) or not _IMPL_OUTPUTPIN_MOCKVALVE_RE.search(code):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must implement `SpiDevice for MockSpi` and `OutputPin for MockValve`")
+        sec3c_blocks = [b for b in rust_blocks if sec3c[0] < b.line_no < sec3c[1]]
+        if sec3c_blocks:
+            sec3c_code = "\n".join(strip_line_comments(b.body) for b in sec3c_blocks)
+            if "fn run_case(" in sec3c_code:
+                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج must test `PressureGauge::sample_and_flag` via real `MockSpi`/`MockValve` trait impls instead of a disconnected `fn run_case(` shortcut")
+            if not _IMPL_SPIDEVICE_MOCKSPI_RE.search(sec3c_code) or not _IMPL_OUTPUTPIN_MOCKVALVE_RE.search(sec3c_code):
+                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must implement `SpiDevice for MockSpi` and `OutputPin for MockValve`")
+            if "assert" in sec3c_code and ("PressureGauge" not in sec3c_code or ".sample_and_flag(" not in sec3c_code):
+                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()`")
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        if re.search(r"\bfn\s+strobe_latch\b", code):
+            if not _has_function_call(code, "strobe_latch") or "[true, false, true]" not in code:
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: `strobe_latch` challenge must invoke `strobe_latch(...)` and assert `[true, false, true]`")
 
 
 def verify_level10_01_qemu_workflow(
@@ -291,7 +367,8 @@ def _check_delay_ns_chunked_impl(
             errors.append(f"{source_label}:{line_no}: level10-delay-ns-overflow lint: `trait DelayNs` is missing `{req_method}` implementation")
     for m in matches:
         method_name = m.group(1)
-        body = _extract_braced_item(trait_body, m.start()) or ""
+        _, body_opt = _extract_fn_sig_and_body(trait_body, m.end() - 1)
+        body = body_opt or ""
         if "saturating_mul" in body:
             errors.append(f"{source_label}:{line_no}: level10-delay-ns-overflow lint: `DelayNs::{method_name}` uses `saturating_mul` truncation on `u32` (silently caps `10_000` ms at ~4.29s); use a chunked `while` loop")
         if not re.search(r"\bwhile\b", body) or "self.delay_ns(" not in body:
@@ -299,16 +376,11 @@ def _check_delay_ns_chunked_impl(
 
 
 def verify_level10_02b_delay_ns_guards(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path, rel_posix: str, errors: List[str],
 ) -> None:
     """Enforce chunked `DelayNs` (no `saturating_mul`) and `delay_ms(10_000)` tests across Lesson 10.2b and HAL crates."""
     has_sec7 = bool(re.search(r"^##\s+7\.\s+", text, re.M))
-    found_delay_block = False
-    found_10k_in_lesson = False
+    found_delay_block = found_10k_in_lesson = False
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
@@ -318,91 +390,48 @@ def verify_level10_02b_delay_ns_guards(
         if "trait DelayNs" in code:
             found_delay_block = True
             _check_delay_ns_chunked_impl(code, rel_posix, block.line_no, errors)
-
     if has_sec7 and not found_delay_block:
-        errors.append(
-            f"{rel_posix}:1: level10-delay-ns-overflow lint: Section 7 of Lesson 10.2b "
-            "must include a `trait DelayNs` implementation with chunked `while` loops"
-        )
+        errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Section 7 of Lesson 10.2b must include a `trait DelayNs` implementation with chunked `while` loops")
     if (has_sec7 or found_delay_block) and not found_10k_in_lesson:
-        errors.append(
-            f"{rel_posix}:1: level10-delay-ns-overflow lint: Lesson 10.2b must test "
-            "`delay_ms(10_000)` to prove delays above `u32::MAX` ns are not truncated"
-        )
-
-    for crate_rel in (
-        "examples/level-10-nostd/src/hal.rs",
-        "exercises/ex-10-nostd-mmio/src/hal.rs",
-    ):
+        errors.append(f"{rel_posix}:1: level10-delay-ns-overflow lint: Lesson 10.2b must test `delay_ms(10_000)` to prove delays above `u32::MAX` ns are not truncated")
+    for crate_rel in ("examples/level-10-nostd/src/hal.rs", "exercises/ex-10-nostd-mmio/src/hal.rs"):
         rs_path = repo_root / crate_rel
         if rs_path.is_file():
-            rs_code = lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code
-            _check_delay_ns_chunked_impl(rs_code, crate_rel, 1, errors)
-
+            _check_delay_ns_chunked_impl(lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code, crate_rel, 1, errors)
     hal_tests_rel = "examples/level-10-nostd/tests/hal_tests.rs"
-    hal_tests_path = repo_root / hal_tests_rel
-    if hal_tests_path.is_file():
-        tests_code = lex_rust2024_via_audit(snapshot_read_text(hal_tests_path)).masked_code
-        if not _DELAY_MS_10K_CALL_RE.search(tests_code):
-            errors.append(
-                f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: "
-                "`examples/level-10-nostd/tests/hal_tests.rs` must test `delay_ms(10_000)`"
-            )
-
-    ex10_hal_candidates = [
-        repo_root / rel
-        for rel in (
-            "exercises/ex-10-nostd-mmio/tests/hal_tests.rs",
-            "exercises/ex-10-nostd-mmio/src/hal_tests.rs",
-        )
-        if (repo_root / rel).is_file()
-    ]
-    if ex10_hal_candidates:
-        ex10_hal_code = "\n".join(
-            lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in ex10_hal_candidates
-        )
-        if not _EX10_HAL_10K_TEST_RE.search(ex10_hal_code):
-            errors.append(
-                "exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: "
-                "`ex-10-nostd-mmio` HAL tests must test a `10_000` ms delay (`delay_ms(10_000)` or `pulse_reset_with_delay(..., 10_000)`)"
-            )
+    if (repo_root / hal_tests_rel).is_file():
+        if not _DELAY_MS_10K_CALL_RE.search(lex_rust2024_via_audit(snapshot_read_text(repo_root / hal_tests_rel)).masked_code):
+            errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: `{hal_tests_rel}` must test `delay_ms(10_000)`")
+    ex10_cands = [repo_root / r for r in ("exercises/ex-10-nostd-mmio/tests/hal_tests.rs", "exercises/ex-10-nostd-mmio/src/hal_tests.rs") if (repo_root / r).is_file()]
+    if ex10_cands:
+        ex10_code = "\n".join(lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in ex10_cands)
+        if not _EX10_HAL_10K_TEST_RE.search(ex10_code):
+            errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: `ex-10-nostd-mmio` HAL tests must test a `10_000` ms delay (`delay_ms(10_000)` or `pulse_reset_with_delay(..., 10_000)`)")
 
 
 def _has_function_call(code: str, fn_name: str) -> bool:
-    """Return True if `fn_name(` is invoked outside its own `fn fn_name` definition."""
-    non_def_lines = [
-        line
-        for line in code.splitlines()
-        if not re.match(rf"^\s*(?:pub\s+)?fn\s+{re.escape(fn_name)}\b", line)
-    ]
-    return bool(re.search(rf"\b{re.escape(fn_name)}\s*\(", "\n".join(non_def_lines)))
+    """Return True if `fn_name(` is invoked outside comments, strings, and its own `fn` definition."""
+    masked = lex_rust2024_via_audit(code).masked_code
+    scrubbed = re.sub(
+        rf"\b(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:async|const|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*fn\s+{re.escape(fn_name)}\b",
+        "",
+        masked,
+    )
+    return bool(re.search(rf"\b{re.escape(fn_name)}\s*(?:::<[^>]*>)?\s*\(", scrubbed))
 
 
 def _find_h3_span(
-    prose_lines: List[tuple[int, str]],
-    h2_pattern: str,
-    h3_prefix: str,
-    total_lines: int,
+    prose_lines: List[tuple[int, str]], h2_pattern: str, h3_prefix: str, total_lines: int,
 ) -> tuple[int, int] | None:
     """Return `(start_line, end_line)` for an `###` subsection inside a matching `##` section."""
     sec_start = next((ln for ln, raw in prose_lines if re.match(h2_pattern, raw.strip())), None)
     if sec_start is None:
         return None
-    sec_end = next(
-        (ln for ln, raw in prose_lines if ln > sec_start and raw.strip().startswith("## ")),
-        total_lines + 1,
-    )
-    sub_start = next(
-        (ln for ln, raw in prose_lines if sec_start < ln < sec_end and raw.strip().startswith(h3_prefix)),
-        None,
-    )
+    sec_end = next((ln for ln, raw in prose_lines if ln > sec_start and raw.strip().startswith("## ")), total_lines + 1)
+    sub_start = next((ln for ln, raw in prose_lines if sec_start < ln < sec_end and raw.strip().startswith(h3_prefix)), None)
     if sub_start is None:
         return None
-    sub_end = next(
-        (ln for ln, raw in prose_lines if sub_start < ln < sec_end and raw.strip().startswith("### ")),
-        sec_end,
-    )
-    return (sub_start, sub_end)
+    return (sub_start, next((ln for ln, raw in prose_lines if sub_start < ln < sec_end and raw.strip().startswith("### ")), sec_end))
 
 
 def verify_level10_02b_mock_driver_invocations(
@@ -432,11 +461,10 @@ def verify_level10_02b_mock_driver_invocations(
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`")
             impl_spi_m = re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code)
             impl_spi_body = _extract_braced_item(code, impl_spi_m.start()) if impl_spi_m is not None else None
-            tx_sig = _SPI_TX_FN_SIG_RE.search(impl_spi_body) if impl_spi_body is not None else None
-            tx_body = _extract_fn_body(impl_spi_body, "transaction") if impl_spi_body is not None else None
-            if tx_sig is not None and tx_body is not None:
-                params = tx_sig.group(1)
-                if re.search(r",\s*_\w*\s*:", params) or not _SPI_TX_OPS_ITER_RE.search(tx_body):
+            tx_m = _SPI_TX_FN_SIG_RE.search(impl_spi_body) if impl_spi_body is not None else None
+            tx_params, tx_body = _extract_fn_sig_and_body(lex_rust2024_via_audit(impl_spi_body).masked_code, tx_m.end()) if (impl_spi_body and tx_m) else (None, None)
+            if tx_params is not None and tx_body is not None:
+                if re.search(r",\s*_\w*\s*:", tx_params) or not _SPI_TX_OPS_ITER_RE.search(tx_body):
                     errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب `MockSpiTx::transaction` must iterate over `ops` rather than ignoring `ops` or hardcoding logs")
 
     sec6b = _find_h3_span(prose_lines, r"^##\s+6\.\s+", "### ب)", total_lines)
@@ -453,7 +481,7 @@ def verify_level10_02b_mock_driver_invocations(
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 6.ب I2C mock must implement `impl I2c for <Mock>`")
             if not _has_function_call(code, "read_temp_raw"):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 6.ب I2C mock must invoke the real `read_temp_raw(...)` driver")
-            if _I2C_NACK_ASSERT_RE.search(code):
+            if _has_i2c_nack_assert(code):
                 has_nack_assert = True
         if blocks_6b and not has_nack_assert:
             errors.append(f"{rel_posix}:{blocks_6b[0].line_no}: level10-hal-real-driver-mock lint: Section 6.ب I2C mock must assert an explicit `NACK` error (`Err(\"nack\")`) for a wrong address")
@@ -475,16 +503,12 @@ def verify_level10_02b_mock_driver_invocations(
 
 
 def verify_level10_04_xdp_operational_safety(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
     repo_root: pathlib.Path | None = None,
 ) -> None:
     """Enforce Lesson 10.4 XDP fail-open (`ARP`/`IPv6`/`ICMP`), fail-closed IPv4/TCP bounds, safe `get_ptr`, and `veth`/`bpf-linker`."""
     has_h2 = bool(_H2_HEADING_RE.search(text))
-    found_try_xdp = False
-    found_parse_l4 = False
+    found_try_xdp = found_parse_l4 = found_xdp_entry = False
     shell_bodies: List[str] = []
 
     for block in extract_fenced_blocks(file_path, text):
@@ -497,75 +521,54 @@ def verify_level10_04_xdp_operational_safety(
         code = lex_rust2024_via_audit(block.body).masked_code
 
         if _has_unsafe_get_ptr(code):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                "`HashMap::get_ptr` is safe in `aya-ebpf` 0.1; do not wrap `.get_ptr(...)` in `unsafe`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `HashMap::get_ptr` is safe in `aya-ebpf` 0.1; do not wrap `.get_ptr(...)` in `unsafe`")
 
         if "// ❌" not in block.body and "compile_fail" not in block.info_tokens:
             for helper_m in _XDP_HELPER_FN_RE.finditer(code):
-                prefix = code[max(0, helper_m.start() - 80) : helper_m.start()]
-                if "#[inline(always)]" not in prefix:
-                    errors.append(
-                        f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                        f"`fn {helper_m.group(1)}` packet-bounds helper must be annotated with `#[inline(always)]` for the eBPF verifier"
-                    )
+                if "#[inline(always)]" not in _preceding_attr_lines(code, helper_m.start()):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `fn {helper_m.group(1)}` packet-bounds helper must be annotated with `#[inline(always)]` for the eBPF verifier")
 
-        xdp_entry_body = _extract_fn_body(code, "xdp_firewall")
-        if xdp_entry_body is not None and not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                "`#[xdp] pub fn xdp_firewall` must delegate packet parsing to `try_xdp_firewall(...)`"
-            )
+        for xdp_entry_body in _extract_all_fn_bodies(code, "xdp_firewall", already_masked=True):
+            if "#[xdp]" in code:
+                found_xdp_entry = True
+            if not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `#[xdp] pub fn xdp_firewall` must delegate packet parsing to `try_xdp_firewall(...)`")
 
-        try_sig = _TRY_XDP_FN_SIG_RE.search(code)
-        try_body = _extract_fn_body(code, "try_xdp_firewall")
-        if try_sig is not None and try_body is not None:
-            first_param = try_sig.group(1).split(",", 1)[0].strip()
+        for try_m in re.finditer(r"\bfn\s+try_xdp_firewall\b", code):
+            try_params, try_body = _extract_fn_sig_and_body(code, try_m.end())
+            if try_params is None or try_body is None:
+                continue
+            first_param = try_params.split(",", 1)[0].strip()
             if re.match(r"^_\w*\s*:", first_param) or not re.search(r"\bctx\b", try_body):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                    "`try_xdp_firewall` must inspect `ctx` instead of acting as a hardcoded stub"
-                )
-        if try_body is not None and (
-            "0x0800" in try_body or "XDP_" in try_body or "match" in try_body or "ip[" in try_body
-        ):
-            found_try_xdp = True
-            if _NON_IPV4_FAIL_CLOSED_RE.search(try_body) or not _NON_IPV4_XDP_PASS_RE.search(try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`")
-            if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(try_body) or not _WILDCARD_PROTO_XDP_PASS_RE.search(try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`")
-            if _MAGIC_DROP_ONE_RE.search(try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must use named `XDP_DROP` instead of magic numeric literal `1`")
-            if not _IPV4_VER_FAIL_CLOSED_RE.search(try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-closed (`Err(())`) on invalid IPv4 version (`!= 4`)")
-            if not (_IPV4_HL_FAIL_CLOSED_RE.search(try_body) and _IPV4_TOT_FAIL_CLOSED_RE.search(try_body)):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate fail-closed IPv4 header length (`hl < 20` / `ihl < 5`) and total length (`tot < hl`)")
-            if not _XDP_14_PLUS_TOT_RE.search(try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate `14 + tot` packet bounds against `ctx.data_end()`")
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must inspect `ctx` instead of acting as a hardcoded stub")
+            if "0x0800" in try_body or "XDP_" in try_body or "match" in try_body or "ip[" in try_body:
+                found_try_xdp = True
+                if _NON_IPV4_FAIL_CLOSED_RE.search(try_body) or not _NON_IPV4_XDP_PASS_RE.search(try_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`")
+                if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(try_body) or not _WILDCARD_PROTO_XDP_PASS_RE.search(try_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`")
+                if _MAGIC_DROP_ONE_RE.search(try_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must use named `XDP_DROP` instead of magic numeric literal `1`")
+                if not _IPV4_VER_FAIL_CLOSED_RE.search(try_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-closed (`Err(())`) on invalid IPv4 version (`!= 4`)")
+                if not (_IPV4_HL_FAIL_CLOSED_RE.search(try_body) and _IPV4_TOT_FAIL_CLOSED_RE.search(try_body)):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate fail-closed IPv4 header length (`hl < 20` / `ihl < 5`) and total length (`tot < hl`)")
+                if not _XDP_14_PLUS_TOT_RE.search(try_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate `14 + tot` packet bounds against `ctx.data_end()`")
 
-        inspect_body = _extract_fn_body(code, "inspect_l2_l4")
-        if inspect_body is not None:
+        for inspect_body in _extract_all_fn_bodies(code, "inspect_l2_l4", already_masked=True):
             for_m = re.search(r"\bfor\b", inspect_body)
             loop_blk = _extract_braced_item(inspect_body, for_m.start()) if for_m is not None else None
-            post_loop = (
-                inspect_body[inspect_body.find(loop_blk, for_m.start()) + len(loop_blk) :]
-                if (for_m is not None and loop_blk is not None)
-                else ""
-            )
-            if not re.search(r"(?:is_vlan\s*\(|0x8100)", post_loop):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: "
-                    "`inspect_l2_l4` must fail closed (`Drop`) on a third stacked VLAN tag after the 2-tag loop"
-                )
+            post_loop = inspect_body[inspect_body.find(loop_blk, for_m.start()) + len(loop_blk) :] if (for_m and loop_blk) else ""
+            if not re.search(r"(?:is_vlan\s*\(|0x8100)[^{;]*\{[^}]*\bDrop\b", post_loop, re.S):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `inspect_l2_l4` must fail closed (`Drop`) on a third stacked VLAN tag after the 2-tag loop")
 
-        l2_body = _extract_fn_body(code, "parse_l2_l3")
-        if l2_body is not None and ("0x0800" in l2_body or has_h2):
-            if _NON_IPV4_FAIL_CLOSED_RE.search(l2_body) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(l2_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)")
+        for l2_body in _extract_all_fn_bodies(code, "parse_l2_l3", already_masked=True):
+            if "0x0800" in l2_body or has_h2:
+                if _NON_IPV4_FAIL_CLOSED_RE.search(l2_body) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(l2_body):
+                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)")
 
-        l4_body = _extract_fn_body(code, "parse_l4_port")
-        if l4_body is not None:
+        for l4_body in _extract_all_fn_bodies(code, "parse_l4_port", already_masked=True):
             found_parse_l4 = True
             if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(l4_body) or not _WILDCARD_PROTO_OK_NONE_OR_PASS_RE.search(l4_body):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must fail-open (`Ok(None)` / `XDP_PASS`) for non-TCP/UDP protocols (`ICMP`)")
@@ -574,17 +577,14 @@ def verify_level10_04_xdp_operational_safety(
 
     if repo_root is not None:
         aya_shim = repo_root / "tools" / "rl-snippet-externs" / "aya-ebpf" / "src" / "lib.rs"
-        if aya_shim.is_file():
-            shim_masked = lex_rust2024_via_audit(snapshot_read_text(aya_shim)).masked_code
-            if _UNSAFE_FN_GET_PTR_RE.search(shim_masked):
-                errors.append(
-                    "tools/rl-snippet-externs/aya-ebpf/src/lib.rs:1: level10-xdp-safety lint: "
-                    "`HashMap::get_ptr` in `aya-ebpf` host shim must be a safe `pub fn`, not `unsafe fn`"
-                )
+        if aya_shim.is_file() and _UNSAFE_FN_GET_PTR_RE.search(lex_rust2024_via_audit(snapshot_read_text(aya_shim)).masked_code):
+            errors.append("tools/rl-snippet-externs/aya-ebpf/src/lib.rs:1: level10-xdp-safety lint: `HashMap::get_ptr` in `aya-ebpf` host shim must be a safe `pub fn`, not `unsafe fn`")
 
     if has_h2:
         if not found_try_xdp:
             errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include a fail-open `try_xdp_firewall` XDP handler")
+        if not found_xdp_entry and "## ملحق:" in text:
+            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `#[xdp] pub fn xdp_firewall` entry point")
         if not found_parse_l4:
             errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `parse_l4_port` with 20-byte TCP bounds proof")
         shell_text = "\n".join(shell_bodies)

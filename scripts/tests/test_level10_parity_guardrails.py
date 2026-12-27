@@ -626,6 +626,121 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         self.assertNotIn("fake_comment_body", body or "")
         self.assertNotIn("fake_str_body", body or "")
 
+    def test_hardened_xdp_assertions_disabled_tests_and_span_unique_ids(self) -> None:
+        from verifier.exercise_checks.ex10_nostd_mmio import (
+            _EX10_XDP_INACTIVE_NON_RH0_RE,
+            _body_has_pattern_with_action,
+        )
+        from verifier.exercise_checks.exercise_structural_and import (
+            _extract_ex10_reachable_test_fns,
+        )
+
+        # Reject unary negation and bare `==` without an assertion macro
+        self.assertFalse(
+            _body_has_pattern_with_drop(
+                "{ let n = ARP_MIN_HLEN - 1; assert!(!(res == XdpAction::Drop)); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertFalse(
+            _body_has_pattern_with_drop(
+                "{ let n = ARP_MIN_HLEN - 1; let _ = (res == XdpAction::Drop); }",
+                _EX10_XDP_TRUNC_ARP_RE,
+            )
+        )
+        self.assertTrue(
+            _body_has_pattern_with_action(
+                "{ let hdr = [0u8, 0, 2, 0]; let pkt = build(IPPROTO_ROUTING, hdr); assert_eq!(inspect(&pkt), XdpAction::Pass); }",
+                _EX10_XDP_INACTIVE_NON_RH0_RE,
+                "Pass",
+            )
+        )
+        self.assertFalse(
+            _body_has_pattern_with_action(
+                "{ let hdr = [0u8, 0, 2, 0]; let pkt = build(IPPROTO_ROUTING, hdr); assert_ne!(inspect(&pkt), XdpAction::Pass); }",
+                _EX10_XDP_INACTIVE_NON_RH0_RE,
+                "Pass",
+            )
+        )
+
+        # Reject #[cfg(false)], #[cfg(any())], #[cfg_attr(test, ignore)] and duplicate-name merging
+        src = (
+            "#[test]\n#[cfg(false)]\nfn t_false() { let _ = SECRET_A; }\n"
+            "#[test]\n#[cfg(any())]\nfn t_any() { let _ = SECRET_B; }\n"
+            "#[test]\n#[cfg_attr(test, ignore = \"skip\")]\nfn t_cfg_ignore() { let _ = SECRET_C; }\n"
+            "mod a { #[test] fn dup() { let _ = ACTIVE_OK; } }\n"
+            "mod b { #[test] #[ignore] fn dup() { let _ = IGNORED_LEAK; } }\n"
+        )
+        direct_count, reachable = _extract_ex10_reachable_test_fns(src)
+        self.assertEqual(direct_count, 1)
+        joined = "\n".join(body for _, body in reachable)
+        self.assertIn("ACTIVE_OK", joined)
+        for leak in ("SECRET_A", "SECRET_B", "SECRET_C", "IGNORED_LEAK"):
+            self.assertNotIn(leak, joined)
+
+    def test_hardened_level10_extra_guardrails_edge_cases(self) -> None:
+        from verifier.markdown_checks.level10_extra_guardrails import (
+            _check_delay_ns_chunked_impl,
+            _has_function_call,
+            _has_i2c_nack_assert,
+        )
+
+        # Bodyless delay_us; must not borrow delay_ms's chunked body
+        delay_errs: list[str] = []
+        _check_delay_ns_chunked_impl(
+            "trait DelayNs { fn delay_us(&mut self, us: u32); fn delay_ms(&mut self, mut ms: u32) { while ms > 0 { self.delay_ns(1); ms -= 1; } } }",
+            "test.rs",
+            1,
+            delay_errs,
+        )
+        self.assertTrue(any("delay_us" in e for e in delay_errs), delay_errs)
+
+        # Nested angle brackets in _extract_fn_body
+        nested_gen = "fn demo<T: Into<Option<u8>>>(x: T) -> Option<u8> { x.into() }\n"
+        self.assertIn("x.into()", _extract_fn_body(nested_gen, "demo") or "")
+
+        # _has_function_call ignores comments, strings, and pub(crate) async fn defs
+        self.assertFalse(_has_function_call("pub(crate) async fn foo() { /* foo() */ let _ = \"foo()\"; }", "foo"))
+        self.assertTrue(_has_function_call("pub(crate) async fn foo() {} fn bar() { foo(); }", "foo"))
+
+        # _has_i2c_nack_assert ignores format-message-only "nack"
+        self.assertFalse(_has_i2c_nack_assert('assert!(true, "expected nack");'))
+        self.assertTrue(_has_i2c_nack_assert('assert_eq!(read_temp_raw(&mut i2c, 0x50), Err("nack"));'))
+
+        # Jammed two-brace line, scoped #[inline(always)], and fail-closed post-loop checks
+        bad_xdp = (
+            "# 10.4\n\n## 5. XDP\n\n```rust\n"
+            "#[inline(always)]\nfn unrelated() {}\n"
+            "fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {\n"
+            "    if true {\n"
+            "        Err(())\n"
+            "    } }\n"
+            "fn inspect_l2_l4(pkt: &[u8]) -> XdpAction {\n"
+            "    for _ in 0..2 { let _ = pkt; }\n"
+            "    if et == 0x8100 { return XdpAction::Pass; }\n"
+            "    XdpAction::Pass\n"
+            "}\n"
+            "fn parse_ipv6(body: &[u8]) -> Option<u8> {\n"
+            "    let mut seen_fragment = false;\n"
+            "    for _ in 0..4 { let _ = parse_ipv6_frag(body, 0, &mut seen_fragment); }\n"
+            "    if matches!(nh, 0 | 43 | 44 | 60) { return Some(0); }\n"
+            "    Some(1)\n"
+            "}\n```\n\n## ملحق: التحصين\n"
+        )
+        errs_104 = self._run_l10("04-ebpf-kernel-observability-aya.md", bad_xdp)
+        self.assertTrue(any("level10-jammed-braces" in e for e in errs_104), errs_104)
+        self.assertTrue(any("inline(always)" in e for e in errs_104), errs_104)
+        self.assertTrue(any("inspect_l2_l4" in e for e in errs_104), errs_104)
+        self.assertTrue(any("parse_ipv6" in e and "None" in e for e in errs_104), errs_104)
+        self.assertTrue(any("xdp_firewall" in e for e in errs_104), errs_104)
+
+        # strobe_latch challenge must invoke strobe_latch and assert [true, false, true]
+        bad_strobe = self._minimal_valid_sec3_02b() + (
+            "```rust\nfn strobe_latch<P>(_: &mut P) {}\nassert_eq!([true], [true]);\n```\n"
+        )
+        errs_strobe = self._run_l10("02b-embedded-hal-drivers.md", bad_strobe)
+        self.assertTrue(any("strobe_latch" in e for e in errs_strobe), errs_strobe)
+
 
 if __name__ == "__main__":
     unittest.main()

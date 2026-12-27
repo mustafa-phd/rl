@@ -20,7 +20,7 @@ from verifier.snapshot import snapshot_read_text, snapshot_resolved_root
 
 
 _FILE_SYMBOL_ATTR_PREFIX_RE = re.compile(
-    r"(?:\[[^\]]*\]\(([^)]+\.rs)\)|`([^`\s]+\.rs)`)\s*\("
+    r"(?:\[[^\]]*\]\(([^)#]+\.rs(?:#[^)]*)?)\)|`([^`\s#]+\.rs(?:#[^`\s]*)?)`)\s*\("
 )
 
 
@@ -36,12 +36,15 @@ def _iter_file_symbol_attributions(line: str) -> List[Tuple[str, str]]:
         raw_path = m.group(1) or m.group(2)
         open_idx = m.end() - 1
         depth = 0
+        in_code = False
         close_idx = -1
         for idx in range(open_idx, n):
             ch = line[idx]
-            if ch == "(":
+            if ch == "`":
+                in_code = not in_code
+            elif not in_code and ch == "(":
                 depth += 1
-            elif ch == ")":
+            elif not in_code and ch == ")":
                 depth -= 1
                 if depth == 0:
                     close_idx = idx
@@ -65,6 +68,8 @@ _NON_LOCAL_README_TERMS: frozenset[str] = frozenset(
         "JWKS",
         "jti",
         "ETag",
+        "PAE",
+        "seccomp",
     }
 )
 
@@ -100,9 +105,9 @@ def _get_file_defined_symbols(
             names.add(en.name)
             for variant in en.variants:
                 qualified.add(f"{en.name}::{variant}")
-    for tr in idx.traits:
-        if not tr.in_cfg_test and not tr.in_fn_body:
-            names.add(tr.name)
+    active_traits = [tr for tr in idx.traits if not tr.in_cfg_test and not tr.in_fn_body]
+    for tr in active_traits:
+        names.add(tr.name)
     active_impls = [
         imp
         for imp in idx.impls
@@ -116,6 +121,9 @@ def _get_file_defined_symbols(
                     owner_base = imp.self_ty.split("<", 1)[0].strip()
                     if owner_base:
                         qualified.add(f"{owner_base}::{ta.name}")
+            for tr in active_traits:
+                if tr.start_line <= ta.start_line and ta.end_line <= tr.end_line:
+                    qualified.add(f"{tr.name}::{ta.name}")
     for co in idx.consts:
         if not co.in_cfg_test and not co.in_fn_body:
             names.add(co.name)
@@ -125,6 +133,9 @@ def _get_file_defined_symbols(
                         owner_base = imp.self_ty.split("<", 1)[0].strip()
                         if owner_base:
                             qualified.add(f"{owner_base}::{co.name}")
+                for tr in active_traits:
+                    if tr.start_line <= co.start_line and co.end_line <= tr.end_line:
+                        qualified.add(f"{tr.name}::{co.name}")
     for ma in idx.macros:
         if not ma.in_cfg_test and not ma.in_fn_body:
             names.add(f"{ma.name}!")
@@ -240,10 +251,12 @@ def verify_level_readme_symbol_locations(
                 )
                 if rs_path is None:
                     continue
+                crate_part = ""
                 if rs_path.name == "milestone.rs" and "+" in paren_text:
-                    paren_text = paren_text.split("+", 1)[0]
+                    paren_text, crate_part = paren_text.split("+", 1)
                 candidates = _extract_candidate_rust_symbols(paren_text)
-                if not candidates:
+                crate_candidates = _extract_candidate_rust_symbols(crate_part) if crate_part else []
+                if not candidates and not crate_candidates:
                     continue
                 defined = _get_file_defined_symbols(rs_path, file_cache)
                 rel_rs = rs_path.relative_to(resolved_root).as_posix()
@@ -258,4 +271,14 @@ def verify_level_readme_symbol_locations(
                         errors.append(
                             f"{rel_readme}:{line_no}: readme-symbol-location lint: "
                             f"`{sym}` attributed to `{rel_rs}` is not defined in that file{hint}"
+                        )
+                for sym in crate_candidates:
+                    if sym in _NON_LOCAL_README_TERMS:
+                        continue
+                    if not _symbol_defined_in_file(sym, defined) and (
+                        _find_actual_defining_sibling(sym, rs_path, resolved_root, file_cache) is None
+                    ):
+                        errors.append(
+                            f"{rel_readme}:{line_no}: readme-symbol-location lint: "
+                            f"`{sym}` referenced alongside `{rel_rs}` is not defined in that crate"
                         )
