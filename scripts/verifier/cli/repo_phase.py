@@ -180,6 +180,22 @@ def _run_exercises_phase(
         verify_drill_stub_rejection(repo_root, errors, verbose=args.verbose)
 
 
+def run_scoped_level_phase(
+    lesson_files: List[pathlib.Path],
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    errors: List[str],
+) -> None:
+    """Run level-scoped challenge parity, walkthrough, duplicate-block, and formatting checks."""
+    verify_lesson_challenge_self_spoilers(repo_root, errors, lesson_files=lesson_files)
+    verify_lesson_challenge_solution_parity(repo_root, errors, lesson_files=lesson_files)
+    verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)
+    verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
+    verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
+    if not args.skip_compile:
+        verify_workspace_formatting(repo_root, errors)
+
+
 def run_repo_wide_phase(
     policy_extra_files: List[pathlib.Path],
     lesson_files: List[pathlib.Path],

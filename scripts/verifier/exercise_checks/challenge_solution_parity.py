@@ -20,6 +20,7 @@ from verifier.snapshot import snapshot_read_text
 
 from .extract_challenge_requested import (
     _extract_lesson_challenge_spans,
+    _iter_lesson_files,
     _normalize_rust_type_str,
     extract_challenge_requested_signatures,
 )
@@ -367,94 +368,90 @@ def _collect_solution_ast_signatures(
 def verify_lesson_challenge_solution_parity(
     repo_root: pathlib.Path,
     errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
 ) -> None:
     """Verify via `ex-guard-audit` AST that every lesson's `<details>` challenge solution
     (including appendix-delegated solutions in `## ملحق`) defines all requested free functions,
     `impl` methods, `trait` methods, and explicit return types from its `## تحدي` prompt."""
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+    for md_file in _iter_lesson_files(repo_root, lesson_files):
+        text = snapshot_read_text(md_file)
+        challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
+        if challenge_line_no is None or not prompt.strip():
             continue
-        for md_file in sorted(entry.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
-                continue
-            text = snapshot_read_text(md_file)
-            challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
-            if challenge_line_no is None or not prompt.strip():
-                continue
-            req_free, req_impl, req_trait = extract_challenge_requested_signatures(prompt)
-            if not req_free and not req_impl and not req_trait:
-                continue
+        req_free, req_impl, req_trait = extract_challenge_requested_signatures(prompt)
+        if not req_free and not req_impl and not req_trait:
+            continue
 
-            challenge_spans = _extract_lesson_challenge_spans(text)
-            if not challenge_spans:
+        challenge_spans = _extract_lesson_challenge_spans(text)
+        if not challenge_spans:
+            continue
+        c_start, c_end = challenge_spans[0]
+        details_spans, details_prose = _extract_details_spans_in_range(text, c_start, c_end)
+        if not details_spans:
+            continue
+
+        delegates_to_appendix = bool(_APPENDIX_REF_RE.search(details_prose))
+        appendix_spans = _extract_appendix_spans(text) if delegates_to_appendix else []
+
+        solution_blocks = []
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
                 continue
-            c_start, c_end = challenge_spans[0]
-            details_spans, details_prose = _extract_details_spans_in_range(text, c_start, c_end)
-            if not details_spans:
+            expectation, _ = classify_block(block)
+            if expectation in ("compile_fail", "runtime_fail"):
                 continue
+            in_details = any(s <= block.line_no <= e for s, e in details_spans)
+            in_appendix = any(s <= block.line_no < e for s, e in appendix_spans)
+            if in_details or in_appendix:
+                solution_blocks.append(block)
 
-            delegates_to_appendix = bool(_APPENDIX_REF_RE.search(details_prose))
-            appendix_spans = _extract_appendix_spans(text) if delegates_to_appendix else []
+        if not solution_blocks:
+            continue
 
-            solution_blocks = []
-            for block in extract_fenced_blocks(md_file, text):
-                tokens = block.info_tokens
-                if not tokens or tokens[0] != "rust":
-                    continue
-                expectation, _ = classify_block(block)
-                if expectation in ("compile_fail", "runtime_fail"):
-                    continue
-                in_details = any(s <= block.line_no <= e for s, e in details_spans)
-                in_appendix = any(s <= block.line_no < e for s, e in appendix_spans)
-                if in_details or in_appendix:
-                    solution_blocks.append(block)
+        free_defs, impl_defs, trait_defs = _collect_solution_ast_signatures(solution_blocks)
+        req_free_p, req_impl_p, req_trait_p = _extract_challenge_requested_params(prompt)
+        rel_md = md_file.relative_to(repo_root).as_posix()
 
-            if not solution_blocks:
-                continue
-
-            free_defs, impl_defs, trait_defs = _collect_solution_ast_signatures(solution_blocks)
-            req_free_p, req_impl_p, req_trait_p = _extract_challenge_requested_params(prompt)
-            rel_md = md_file.relative_to(repo_root).as_posix()
-
-            for fn_name, exp_ret in sorted(req_free.items()):
-                actual_sigs = free_defs.get(fn_name) or [
-                    sig for (_, m_name), sigs in impl_defs.items() if m_name == fn_name for sig in sigs
-                ]
-                if not actual_sigs:
-                    errors.append(
-                        f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`<details>` solution is missing requested free function `fn {fn_name}`"
-                    )
-                    continue
-                _check_sig_parity(
-                    rel_md, challenge_line_no, f"fn {fn_name}", exp_ret, req_free_p.get(fn_name), actual_sigs, errors
+        for fn_name, exp_ret in sorted(req_free.items()):
+            actual_sigs = free_defs.get(fn_name) or [
+                sig for (_, m_name), sigs in impl_defs.items() if m_name == fn_name for sig in sigs
+            ]
+            if not actual_sigs:
+                errors.append(
+                    f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
+                    f"`<details>` solution is missing requested free function `fn {fn_name}`"
                 )
+                continue
+            _check_sig_parity(
+                rel_md, challenge_line_no, f"fn {fn_name}", exp_ret, req_free_p.get(fn_name), actual_sigs, errors
+            )
 
-            for (type_name, method_name), exp_ret in sorted(req_impl.items()):
-                actual_sigs = impl_defs.get((type_name, method_name))
-                if not actual_sigs:
-                    errors.append(
-                        f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`<details>` solution is missing requested impl method `{type_name}::{method_name}`"
-                    )
-                    continue
-                _check_sig_parity(
-                    rel_md, challenge_line_no, f"{type_name}::{method_name}", exp_ret,
-                    req_impl_p.get((type_name, method_name)), actual_sigs, errors, owner_type=type_name,
+        for (type_name, method_name), exp_ret in sorted(req_impl.items()):
+            actual_sigs = impl_defs.get((type_name, method_name))
+            if not actual_sigs:
+                errors.append(
+                    f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
+                    f"`<details>` solution is missing requested impl method `{type_name}::{method_name}`"
                 )
+                continue
+            _check_sig_parity(
+                rel_md, challenge_line_no, f"{type_name}::{method_name}", exp_ret,
+                req_impl_p.get((type_name, method_name)), actual_sigs, errors, owner_type=type_name,
+            )
 
-            for (trait_name, method_name), exp_ret in sorted(req_trait.items()):
-                actual_sigs = trait_defs.get((trait_name, method_name))
-                if not actual_sigs:
-                    errors.append(
-                        f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`<details>` solution is missing requested trait method `trait {trait_name}::{method_name}`"
-                    )
-                    continue
-                _check_sig_parity(
-                    rel_md, challenge_line_no, f"trait {trait_name}::{method_name}", exp_ret,
-                    req_trait_p.get((trait_name, method_name)), actual_sigs, errors,
+        for (trait_name, method_name), exp_ret in sorted(req_trait.items()):
+            actual_sigs = trait_defs.get((trait_name, method_name))
+            if not actual_sigs:
+                errors.append(
+                    f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
+                    f"`<details>` solution is missing requested trait method `trait {trait_name}::{method_name}`"
                 )
+                continue
+            _check_sig_parity(
+                rel_md, challenge_line_no, f"trait {trait_name}::{method_name}", exp_ret,
+                req_trait_p.get((trait_name, method_name)), actual_sigs, errors,
+            )
 
 
 def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
@@ -498,99 +495,95 @@ def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
 def verify_lesson_walkthrough_consistency(
     repo_root: pathlib.Path,
     errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
 ) -> None:
     """Use `ex-guard-audit` `RustStructSymbol.derives` and `RustImplSymbol` to reject:
     1. False `Copy` prose claims on local structs lacking `#[derive(Copy)]` or `impl Copy`.
     2. Undefined local multi-word PascalCase type names appearing only in walkthrough or
        `## خطأ شائع` sections and absent from all lesson code blocks and surrounding prose."""
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+    for md_file in _iter_lesson_files(repo_root, lesson_files):
+        text = snapshot_read_text(md_file)
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        blocks = extract_fenced_blocks(md_file, text)
+
+        struct_has_copy: Dict[str, bool] = {}
+        lesson_code_idents: Set[str] = set()
+
+        for block in blocks:
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            lex = lex_rust2024_via_audit(block.body)
+            lesson_code_idents.update(_RUST_IDENT_RE.findall(lex.masked_code))
+            expectation, _ = classify_block(block)
+            if expectation in ("compile_fail", "runtime_fail"):
+                continue
+            sym_idx = symbol_index_via_audit(block.body)
+            if not sym_idx.parse_ok:
+                continue
+            copy_impl_targets = {
+                imp.self_ty for imp in sym_idx.impls if imp.trait_name == "Copy"
+            }
+            for st in sym_idx.structs:
+                has_copy = ("Copy" in st.derives) or (st.name in copy_impl_targets)
+                struct_has_copy[st.name] = struct_has_copy.get(st.name, False) or has_copy
+
+        walkthrough_lines, non_fence_lines = _collect_walkthrough_lines(text)
+        if not walkthrough_lines:
             continue
-        for md_file in sorted(entry.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
+
+        other_prose_idents: Set[str] = set()
+        for ln, line in non_fence_lines.items():
+            if ln not in walkthrough_lines:
+                other_prose_idents.update(_RUST_IDENT_RE.findall(line))
+
+        for ln in sorted(walkthrough_lines):
+            line = non_fence_lines.get(ln, "")
+            if not line.strip():
                 continue
-            text = snapshot_read_text(md_file)
-            rel_md = md_file.relative_to(repo_root).as_posix()
-            blocks = extract_fenced_blocks(md_file, text)
-
-            struct_has_copy: Dict[str, bool] = {}
-            lesson_code_idents: Set[str] = set()
-
-            for block in blocks:
-                tokens = block.info_tokens
-                if not tokens or tokens[0] != "rust":
-                    continue
-                lex = lex_rust2024_via_audit(block.body)
-                lesson_code_idents.update(_RUST_IDENT_RE.findall(lex.masked_code))
-                expectation, _ = classify_block(block)
-                if expectation in ("compile_fail", "runtime_fail"):
-                    continue
-                sym_idx = symbol_index_via_audit(block.body)
-                if not sym_idx.parse_ok:
-                    continue
-                copy_impl_targets = {
-                    imp.self_ty for imp in sym_idx.impls if imp.trait_name == "Copy"
-                }
-                for st in sym_idx.structs:
-                    has_copy = ("Copy" in st.derives) or (st.name in copy_impl_targets)
-                    struct_has_copy[st.name] = struct_has_copy.get(st.name, False) or has_copy
-
-            walkthrough_lines, non_fence_lines = _collect_walkthrough_lines(text)
-            if not walkthrough_lines:
+            backtick_spans = _CHALLENGE_BACKTICK_RE.findall(line)
+            if not backtick_spans:
                 continue
 
-            other_prose_idents: Set[str] = set()
-            for ln, line in non_fence_lines.items():
-                if ln not in walkthrough_lines:
-                    other_prose_idents.update(_RUST_IDENT_RE.findall(line))
+            # 1. Check false `Copy` claims on locally defined structs.
+            if "`Copy`" in line and _COPY_CLAIM_RE.search(line) and not _COPY_NEGATION_RE.search(line):
+                for span in backtick_spans:
+                    ident = span.strip()
+                    if ident in struct_has_copy and not struct_has_copy[ident]:
+                        errors.append(
+                            f"{rel_md}:{ln}: walkthrough-consistency lint: prose claims "
+                            f"`{ident}` implements `Copy`, but `struct {ident}` has no "
+                            f"`#[derive(Copy)]` or `impl Copy` in lesson Rust blocks"
+                        )
 
-            for ln in sorted(walkthrough_lines):
-                line = non_fence_lines.get(ln, "")
-                if not line.strip():
-                    continue
-                backtick_spans = _CHALLENGE_BACKTICK_RE.findall(line)
-                if not backtick_spans:
-                    continue
-
-                # 1. Check false `Copy` claims on locally defined structs.
-                if "`Copy`" in line and _COPY_CLAIM_RE.search(line) and not _COPY_NEGATION_RE.search(line):
-                    for span in backtick_spans:
-                        ident = span.strip()
-                        if ident in struct_has_copy and not struct_has_copy[ident]:
-                            errors.append(
-                                f"{rel_md}:{ln}: walkthrough-consistency lint: prose claims "
-                                f"`{ident}` implements `Copy`, but `struct {ident}` has no "
-                                f"`#[derive(Copy)]` or `impl Copy` in lesson Rust blocks"
-                            )
-
-                # 2. Check undefined local multi-word PascalCase type names in walkthrough / common mistakes.
-                if (
-                    struct_has_copy
-                    and not line.lstrip().startswith(">")
-                    and "examples/" not in line
-                    and "exercises/" not in line
-                ):
-                    seen_undef: Set[str] = set()
-                    for span in backtick_spans:
-                        ident = span.strip()
-                        if (
-                            ident in seen_undef
-                            or not _MULTIWORD_PASCAL_RE.match(ident)
-                            or ident in lesson_code_idents
-                            or ident in other_prose_idents
-                            or ident in _NON_CRATE_RUST_SYMBOLS
-                        ):
-                            continue
-                        # Flag if it shares a suffix (e.g. `Label`, `Handle`, `Guard`, `Store`)
-                        # with a local struct defined in this lesson (classic rename/drift typo).
-                        local_suffixes = {
-                            m.group(0) for s_name in struct_has_copy
-                            for m in [re.search(r"[A-Z][a-z]+$", s_name)] if m is not None
-                        }
-                        m_suf = re.search(r"[A-Z][a-z]+$", ident)
-                        if m_suf is not None and m_suf.group(0) in local_suffixes:
-                            seen_undef.add(ident)
-                            errors.append(
-                                f"{rel_md}:{ln}: walkthrough-consistency lint: walkthrough/common-mistake "
-                                f"references undefined local type `{ident}` absent from all lesson Rust blocks"
-                            )
+            # 2. Check undefined local multi-word PascalCase type names in walkthrough / common mistakes.
+            if (
+                struct_has_copy
+                and not line.lstrip().startswith(">")
+                and "examples/" not in line
+                and "exercises/" not in line
+            ):
+                seen_undef: Set[str] = set()
+                for span in backtick_spans:
+                    ident = span.strip()
+                    if (
+                        ident in seen_undef
+                        or not _MULTIWORD_PASCAL_RE.match(ident)
+                        or ident in lesson_code_idents
+                        or ident in other_prose_idents
+                        or ident in _NON_CRATE_RUST_SYMBOLS
+                    ):
+                        continue
+                    # Flag if it shares a suffix (e.g. `Label`, `Handle`, `Guard`, `Store`)
+                    # with a local struct defined in this lesson (classic rename/drift typo).
+                    local_suffixes = {
+                        m.group(0) for s_name in struct_has_copy
+                        for m in [re.search(r"[A-Z][a-z]+$", s_name)] if m is not None
+                    }
+                    m_suf = re.search(r"[A-Z][a-z]+$", ident)
+                    if m_suf is not None and m_suf.group(0) in local_suffixes:
+                        seen_undef.add(ident)
+                        errors.append(
+                            f"{rel_md}:{ln}: walkthrough-consistency lint: walkthrough/common-mistake "
+                            f"references undefined local type `{ident}` absent from all lesson Rust blocks"
+                        )

@@ -191,8 +191,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Comma-separated level prefixes or numbers (e.g. '6' or 'level-06') to scope "
-            "Markdown lint and full Rust snippet compilation (standard + external) to those "
-            "levels without weakening -D warnings or dead_code."
+            "Markdown lint, full Rust snippet compilation (standard + external), and "
+            "level-scoped challenge parity, self-spoiler, walkthrough, duplicate-block, and "
+            "workspace formatting checks to those levels without weakening -D warnings or dead_code."
         ),
     )
     _add_formatting_limit_args(parser)

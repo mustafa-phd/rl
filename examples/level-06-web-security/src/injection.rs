@@ -213,16 +213,26 @@ pub fn validate_image_upload(
     bytes: &[u8],
     max_bytes: usize,
 ) -> Result<ImageFormat, InjectionError> {
+    validate_image_upload_with_limits(bytes, max_bytes, MAX_IMAGE_PIXELS)
+}
+
+/// يتحقق من رفع صورة عبر فحص البنية الثنائية لـ PNG/JPEG وسقف الحجم وسقف البكسلات المخصّص
+/// (`max_pixels`، مقيدًا بالسقف الأقصى العام `MAX_IMAGE_PIXELS`) ورفض حمولات HTML/SVG المتنكّرة.
+pub fn validate_image_upload_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_pixels: u64,
+) -> Result<ImageFormat, InjectionError> {
     if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(InjectionError::InvalidUploadSize);
     }
 
     // 1) التحقق من Magic Bytes وبنية التأطير والأبعاد أولًا قبل مسح الـ Polyglots
     let format = if bytes.starts_with(PNG_MAGIC) {
-        validate_png_framing(bytes)?;
+        validate_png_framing(bytes, max_pixels)?;
         ImageFormat::Png
     } else if bytes.starts_with(JPEG_MAGIC) {
-        validate_jpeg_framing(bytes)?;
+        validate_jpeg_framing(bytes, max_pixels)?;
         ImageFormat::Jpeg
     } else {
         return Err(InjectionError::UnsupportedImageFormat);
@@ -317,7 +327,7 @@ fn contains_html_polyglot(bytes: &[u8]) -> bool {
     false
 }
 
-fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
+fn validate_png_framing(bytes: &[u8], max_pixels: u64) -> Result<(), InjectionError> {
     if !bytes.starts_with(PNG_MAGIC) {
         return Err(InjectionError::UnsupportedImageFormat);
     }
@@ -374,9 +384,10 @@ fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
                 return Err(InjectionError::UnsupportedImageFormat);
             }
             let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+            let pixel_limit = max_pixels.min(MAX_IMAGE_PIXELS);
             if width > MAX_IMAGE_DIMENSION
                 || height > MAX_IMAGE_DIMENSION
-                || total_pixels > MAX_IMAGE_PIXELS
+                || total_pixels > pixel_limit
             {
                 return Err(InjectionError::ImageDimensionsExceeded);
             }

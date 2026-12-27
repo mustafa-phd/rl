@@ -329,3 +329,31 @@ fn strip_jpeg_exif_metadata_rejects_short_and_non_soi_before_allocating() {
         Err(InjectionError::MalformedJpeg)
     );
 }
+
+#[test]
+fn validate_image_upload_with_limits_enforces_custom_max_pixels() {
+    // 10x10 PNG = 100 pixels
+    let png_10x10 = build_png_with_dimensions(10, 10);
+    assert_eq!(
+        validate_image_upload_with_limits(&png_10x10, 1024, 100),
+        Ok(ImageFormat::Png)
+    );
+    assert_eq!(
+        validate_image_upload_with_limits(&png_10x10, 1024, 99),
+        Err(InjectionError::ImageDimensionsExceeded)
+    );
+
+    // 6x4 JPEG = 24 pixels
+    let jpeg_6x4 = [
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04,
+        0x00, 0x06, 0x01, 0xFF, 0xD9,
+    ];
+    assert_eq!(
+        validate_image_upload_with_limits(&jpeg_6x4, 1024, 24),
+        Ok(ImageFormat::Jpeg)
+    );
+    assert_eq!(
+        validate_image_upload_with_limits(&jpeg_6x4, 1024, 23),
+        Err(InjectionError::ImageDimensionsExceeded)
+    );
+}

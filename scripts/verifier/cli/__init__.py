@@ -21,6 +21,7 @@ from verifier.cli.repo_phase import (
     print_summary_and_exit,
     run_repo_wide_phase,
     run_rust_compile_phase,
+    run_scoped_level_phase,
 )
 from verifier.core import Stats, extract_fenced_blocks
 from verifier.markdown_checks import parse_source_url_levels
@@ -115,6 +116,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         policy_extra_files, lesson_files, repo_root, tmp_dir, args,
                         stats, errors, exercise_symbol_cache, example_symbol_cache,
                     )
+                else:
+                    run_scoped_level_phase(lesson_files, repo_root, args, errors)
 
     return print_summary_and_exit(
         stats, len(lesson_files), repo_root, args, run_standard, run_miri, errors

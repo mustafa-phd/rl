@@ -65,6 +65,7 @@ class TestCliOnlyLevel(unittest.TestCase):
                 mock.patch("verifier.cli.run_markdown_files_phase", side_effect=fake_md_phase),
                 mock.patch("verifier.cli.run_rust_compile_phase", side_effect=fake_rust_phase),
                 mock.patch("verifier.cli.run_repo_wide_phase") as mock_repo_wide,
+                mock.patch("verifier.cli.run_scoped_level_phase") as mock_scoped_phase,
                 mock.patch("verifier.cli.collect_crate_features_map", return_value={}),
                 mock.patch("verifier.cli.prewarm_snapshot_snippets"),
             ):
@@ -74,6 +75,77 @@ class TestCliOnlyLevel(unittest.TestCase):
             self.assertEqual([p.resolve() for p in captured_all_files], [l06_file.resolve()])
             self.assertEqual(rust_phase_called, [True])
             mock_repo_wide.assert_not_called()
+            mock_scoped_phase.assert_called_once()
+            scoped_lessons = mock_scoped_phase.call_args.args[0]
+            self.assertEqual([p.resolve() for p in scoped_lessons], [l06_file.resolve()])
+
+    def test_only_level_scoped_phase_catches_selected_level_parity_and_ignores_other_levels(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            l06_dir = repo / "level-06-web-and-application-security"
+            l10_dir = repo / "level-10-os-nostd-and-ebpf"
+            l06_dir.mkdir()
+            l10_dir.mkdir()
+
+            bad_challenge_md = (
+                "# Demo\n\n"
+                "## تحدي\n\n"
+                "اكتب دالة `check_item(a: &str, b: usize) -> bool`.\n\n"
+                "<details><summary>الحل المقترح</summary>\n\n"
+                "```rust\n"
+                "fn check_item(a: &str) -> bool { !a.is_empty() }\n"
+                "```\n\n"
+                "</details>\n"
+            )
+            good_challenge_md = (
+                "# Good\n\n"
+                "## تحدي\n\n"
+                "اكتب دالة `check_item(a: &str, b: usize) -> bool`.\n\n"
+                "<details><summary>الحل المقترح</summary>\n\n"
+                "```rust\n"
+                "fn check_item(a: &str, b: usize) -> bool { a.len() <= b }\n"
+                "```\n\n"
+                "</details>\n"
+            )
+            (l06_dir / "01-demo.md").write_text(bad_challenge_md, encoding="utf-8")
+            (l10_dir / "01-other.md").write_text(good_challenge_md, encoding="utf-8")
+
+            with (
+                mock.patch("verifier.cli.run_markdown_files_phase", return_value=[]),
+                mock.patch("verifier.cli.run_rust_compile_phase"),
+                mock.patch("verifier.cli.collect_crate_features_map", return_value={}),
+                mock.patch("verifier.cli.prewarm_snapshot_snippets"),
+            ):
+                rc_l06 = main(["--root", str(repo), "--only-level", "6", "--skip-compile"])
+                rc_l10 = main(["--root", str(repo), "--only-level", "10", "--skip-compile"])
+
+            self.assertEqual(rc_l06, 1)
+            self.assertEqual(rc_l10, 0)
+
+    def test_only_level_scoped_phase_runs_workspace_formatting_unless_skip_compile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            l06_dir = repo / "level-06-web-and-application-security"
+            l06_dir.mkdir()
+            (l06_dir / "01-demo.md").write_text("# Demo\n", encoding="utf-8")
+
+            with (
+                mock.patch("verifier.cli.run_markdown_files_phase", return_value=[]),
+                mock.patch("verifier.cli.run_rust_compile_phase"),
+                mock.patch("verifier.cli.collect_crate_features_map", return_value={}),
+                mock.patch("verifier.cli.prewarm_snapshot_snippets"),
+                mock.patch("verifier.cli.repo_phase.verify_workspace_formatting") as mock_fmt,
+            ):
+                rc_compile = main(["--root", str(repo), "--only-level", "6", "--skip-external-compile"])
+                self.assertEqual(rc_compile, 0)
+                mock_fmt.assert_called_once()
+
+                mock_fmt.reset_mock()
+                rc_skip = main(["--root", str(repo), "--only-level", "6", "--skip-compile"])
+                self.assertEqual(rc_skip, 0)
+                mock_fmt.assert_not_called()
 
     def test_only_level_with_no_matching_files_returns_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

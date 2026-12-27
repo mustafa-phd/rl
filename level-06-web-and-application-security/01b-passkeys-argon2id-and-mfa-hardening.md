@@ -467,51 +467,75 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 ### 1. البنية الكاملة لحارس عدّاد التوقيع (`CounterGuard::try_new`)
 
-أولًا، يرفض الباني `CounterGuard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
+أولًا، نغلق `CounterGuard` داخل وحدة `pub mod counter_guard` بحقول خاصة (`last` و`sync` و`status`) حتى لا يستطيع أي كود خارجي تصفير العدّاد أو فك التجميد؛ ويرفض الباني `counter_guard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
 ```rust,lib
-#[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
-#[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
-pub struct CounterGuard {
-    pub last: u32,
-    pub sync: SyncState,
-    pub status: PasskeyStatus,
-}
-impl CounterGuard {
-    pub fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
-        if sync == SyncState::Synced && last != 0 { return Err("synced passkey starts at 0"); }
-        Ok(Self { last, sync, status: PasskeyStatus::Active })
+pub mod counter_guard {
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
+    pub struct CounterGuard {
+        last: u32,
+        sync: SyncState,
+        status: PasskeyStatus,
+    }
+    pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
+        let g = CounterGuard { last, sync, status: PasskeyStatus::Active };
+        if g.sync == SyncState::Synced && g.last != 0 { return Err("synced != 0"); }
+        (g.status == PasskeyStatus::Active).then_some(g).ok_or("inactive")
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يمنع `CounterGuard::try_new` تخزين مفتاح `Synced` بعدّاد غير صفري (`5`) قبل دخوله قاعدة البيانات.
-2. يهيّئ الباني كل مفتاح مقبول بحالة `PasskeyStatus::Active` حتى يبدأ مسار التحقق من حالة نظيفة.
+1. تُبقي وحدة `counter_guard` حقول `CounterGuard` (`last` و`sync` و`status`) خاصة فلا يمكن تزوير بنائه أو قلب حالته من خارج الوحدة.
+2. يمنع `try_new` تخزين مفتاح `Synced` بعدّاد غير صفري قبل دخوله قاعدة البيانات ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active`.
 
-ثانيًا، تسمح `check_counter` للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع:
+ولتفحّص حالة الحارس من خارج الوحدة دون كشف حقول قابلة للتعديل، نوفّر مُطالِعًا للقراءة فقط (`CounterGuard::state`):
 
 ```rust,lib
-#[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
-#[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
-pub struct CounterGuard {
-    pub sign_count: u32,
-    pub sync: SyncState,
-    pub status: PasskeyStatus,
-}
-pub fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
-    if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
-    if g.sync == SyncState::Synced && g.sign_count == 0 && incoming == 0 { return Ok(()); }
-    if incoming <= g.sign_count { g.status = PasskeyStatus::Frozen; }
-    if g.status == PasskeyStatus::Frozen { return Err("cloned"); }
-    g.sign_count = incoming;
-    Ok(())
+pub mod counter_guard {
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
+    pub struct CounterGuard {
+        last: u32,
+        sync: SyncState,
+        status: PasskeyStatus,
+    }
+    impl CounterGuard {
+        pub fn state(&self) -> (u32, SyncState, PasskeyStatus) {
+            (self.last, self.sync, self.status)
+        }
+    }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) من `10` إلى `11`، وعند تكرار `11` تقلب حالته إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
-2. أي محاولة تالية على المفتاح المجمّد تُرفض فورًا بـ `Err("frozen")`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
+1. يستقبل `CounterGuard::state(&self)` مرجعًا مشتركًا غير قابل للتعديل ويعيد نسخةً من `(last, sync, status)` للقراءة فقط.
+2. تبقى الحقول الثلاثة محجوبة عن أي مستدعٍ خارج `counter_guard` فيرفض المترجم محاولة التعديل المباشر مثل `g.status = PasskeyStatus::Active`.
+
+ثانيًا، تسمح `counter_guard::check_counter` داخل الوحدة نفسها للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول `CounterGuard` (`sign_count` و`sync` و`status`) خاصة تمامًا:
+
+```rust,lib
+pub mod counter_guard {
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
+    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
+    pub struct CounterGuard {
+        sign_count: u32,
+        sync: SyncState,
+        status: PasskeyStatus,
+    }
+    pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
+        if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
+        let synced_zero = g.sync == SyncState::Synced && g.sign_count == 0 && n == 0;
+        if synced_zero || n > g.sign_count { return Ok(g.sign_count = n); }
+        Err("cloned").inspect_err(|_| g.status = PasskeyStatus::Frozen)
+    }
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) وتُحدّث `sign_count` داخليًا، وعند ثبات العدّاد أو تراجعه تقلب حالته الخاصة إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
+2. أي محاولة تالية على المفتاح المجمّد تُرفض فورًا بـ `Err("frozen")` دون قدرة أي مستدعٍ خارجي على تعديل `status`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
 

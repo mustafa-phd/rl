@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_RE, _is_fence_close,
     _parse_fence_open, classify_block, extract_fenced_blocks,
@@ -204,66 +204,82 @@ def extract_challenge_requested_symbols(
     return set(free_fns.keys()), set(impl_methods.keys()), set(trait_methods.keys())
 
 
+def _iter_lesson_files(
+    repo_root: pathlib.Path,
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> List[pathlib.Path]:
+    """Return sorted lesson Markdown files (excluding README.md), scoped if `lesson_files` is given."""
+    if lesson_files is not None:
+        return [
+            p for p in sorted(lesson_files) if p.is_file() and p.name != "README.md"
+        ]
+    found: List[pathlib.Path] = []
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+            continue
+        for md_file in sorted(entry.glob("*.md")):
+            if md_file.is_file() and md_file.name != "README.md":
+                found.append(md_file)
+    return found
+
+
 def verify_lesson_challenge_self_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
 ) -> None:
     """Fail if any earlier positive fenced `rust` block (before `## تحدي`) in a lesson
     already defines a free function, `impl` method, or `trait` method requested by that
     lesson's own `## تحدي` prompt.
 
-    Scans all lesson files (`level-NN-*/*.md`, excluding `README.md`) across all 12 levels.
+    Scans all lesson files (`level-NN-*/*.md`, excluding `README.md`) across all 12 levels,
+    or only `lesson_files` when provided.
     Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and blocks inside or after
     the `## تحدي` section (such as its `<details>` hidden solution).
     """
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+    for md_file in _iter_lesson_files(repo_root, lesson_files):
+        text = snapshot_read_text(md_file)
+        challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
+        if challenge_line_no is None or not prompt.strip():
             continue
-        for md_file in sorted(entry.glob("*.md")):
-            if not md_file.is_file() or md_file.name == "README.md":
+        req_free_fns, req_impl_methods, req_trait_methods = (
+            extract_challenge_requested_symbols(prompt)
+        )
+        if not req_free_fns and not req_impl_methods and not req_trait_methods:
+            continue
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if block.line_no >= challenge_line_no:
                 continue
-            text = snapshot_read_text(md_file)
-            challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
-            if challenge_line_no is None or not prompt.strip():
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
                 continue
-            req_free_fns, req_impl_methods, req_trait_methods = (
-                extract_challenge_requested_symbols(prompt)
-            )
-            if not req_free_fns and not req_impl_methods and not req_trait_methods:
+            expectation, _ = classify_block(block)
+            if expectation in ("compile_fail", "runtime_fail"):
                 continue
-            rel_md = md_file.relative_to(repo_root).as_posix()
-            for block in extract_fenced_blocks(md_file, text):
-                if block.line_no >= challenge_line_no:
-                    continue
-                tokens = block.info_tokens
-                if not tokens or tokens[0] != "rust":
-                    continue
-                expectation, _ = classify_block(block)
-                if expectation in ("compile_fail", "runtime_fail"):
-                    continue
-                if req_free_fns:
-                    defined_fns = extract_free_fn_definitions(block.body)
-                    for fn_name in sorted(defined_fns & req_free_fns):
-                        errors.append(
-                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
-                            f"block before '## تحدي' defines requested free function 'fn {fn_name}'"
-                        )
-                if req_impl_methods:
-                    defined_impls = extract_impl_method_definitions(block.body)
-                    for type_name, method_name in sorted(defined_impls & req_impl_methods):
-                        errors.append(
-                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
-                            f"block before '## تحدي' defines requested impl method "
-                            f"'impl {type_name}::{method_name}'"
-                        )
-                if req_trait_methods:
-                    defined_traits = extract_trait_method_definitions(block.body)
-                    for trait_name, method_name in sorted(defined_traits & req_trait_methods):
-                        errors.append(
-                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
-                            f"block before '## تحدي' defines requested trait method "
-                            f"'trait {trait_name}::{method_name}'"
-                        )
+            if req_free_fns:
+                defined_fns = extract_free_fn_definitions(block.body)
+                for fn_name in sorted(defined_fns & req_free_fns):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                        f"block before '## تحدي' defines requested free function 'fn {fn_name}'"
+                    )
+            if req_impl_methods:
+                defined_impls = extract_impl_method_definitions(block.body)
+                for type_name, method_name in sorted(defined_impls & req_impl_methods):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                        f"block before '## تحدي' defines requested impl method "
+                        f"'impl {type_name}::{method_name}'"
+                    )
+            if req_trait_methods:
+                defined_traits = extract_trait_method_definitions(block.body)
+                for trait_name, method_name in sorted(defined_traits & req_trait_methods):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                        f"block before '## تحدي' defines requested trait method "
+                        f"'trait {trait_name}::{method_name}'"
+                    )
 
 
 def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:

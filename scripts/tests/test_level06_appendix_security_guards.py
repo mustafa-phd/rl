@@ -445,6 +445,60 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         )
         self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good_subtle), [])
 
+    def test_l06_01b_rejects_pub_fields_on_counter_guard(self) -> None:
+        bad_braced = (
+            "## ملحق\n\n```rust\n"
+            "enum PasskeyStatus { Active, Frozen }\n"
+            "pub struct CounterGuard { pub sign_count: u32, pub status: PasskeyStatus }\n"
+            "pub fn check_counter(g: &mut CounterGuard, _x: u32) -> Result<(), &'static str> {\n"
+            "    g.status = PasskeyStatus::Frozen; Ok(())\n"
+            "}\n```\n"
+        )
+        errs_braced = _check("01b-passkeys-argon2id-and-mfa-hardening.md", bad_braced)
+        self.assertTrue(any("CounterGuard" in e and "`pub`" in e for e in errs_braced), errs_braced)
+
+        bad_tuple = (
+            "## ملحق\n\n```rust\n"
+            "enum PasskeyStatus { Active, Frozen }\n"
+            "pub struct CounterGuard(pub u32, pub(crate) PasskeyStatus);\n"
+            "pub fn check_counter(_g: &mut CounterGuard, _x: u32) -> Result<(), &'static str> {\n"
+            "    let _ = PasskeyStatus::Frozen; Ok(())\n"
+            "}\n```\n"
+        )
+        errs_tuple = _check("01b-passkeys-argon2id-and-mfa-hardening.md", bad_tuple)
+        self.assertTrue(any("CounterGuard" in e and "`pub`" in e for e in errs_tuple), errs_tuple)
+
+        good_sealed = (
+            "## ملحق\n\n```rust\n"
+            "pub mod counter_guard {\n"
+            "    pub enum PasskeyStatus { Active, Frozen }\n"
+            "    pub struct CounterGuard { sign_count: u32, status: PasskeyStatus }\n"
+            "    pub fn check_counter(g: &mut CounterGuard, _x: u32) -> Result<(), &'static str> {\n"
+            "        g.status = PasskeyStatus::Frozen; Ok(())\n"
+            "    }\n"
+            "}\n```\n"
+        )
+        self.assertEqual(_check("01b-passkeys-argon2id-and-mfa-hardening.md", good_sealed), [])
+
+    def test_l06_04_accepts_validate_image_upload_with_limits(self) -> None:
+        good_limits = (
+            "```rust\n"
+            "fn validate_upload(_n: &str, b: &[u8], max: usize, max_px: u64) -> Result<ImageFormat, &'static str> {\n"
+            '    level_06_web_security::injection::validate_image_upload_with_limits(b, max, max_px).map_err(|_| "bad")\n'
+            "}\n```\n"
+        )
+        self.assertEqual(_check("04-injection-xss-file-upload-and-parsing.md", good_limits), [])
+
+        bad_discard = (
+            "```rust\n"
+            "fn validate_upload(_n: &str, b: &[u8], max: usize, max_px: u64) -> Result<(), &'static str> {\n"
+            "    let _ = level_06_web_security::injection::validate_image_upload_with_limits(b, max, max_px);\n"
+            "    Ok(())\n"
+            "}\n```\n"
+        )
+        errs = _check("04-injection-xss-file-upload-and-parsing.md", bad_discard)
+        self.assertTrue(any("validate_upload" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

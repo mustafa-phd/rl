@@ -187,10 +187,10 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
     }
     let b_validate_upload = extract_l06_rust_block(&l04, "fn validate_upload(");
     assert!(
-        b_validate_upload.contains("validate_image_upload(")
+        b_validate_upload.contains("validate_image_upload_with_limits(")
             && !b_validate_upload.contains("let jpeg_sof_dims = |")
             && !b_validate_upload.contains(r#"b"\x89PNG""#),
-        "Lesson 6.4 validate_upload must delegate to validate_image_upload without closure shadowing or 4-byte PNG prefix"
+        "Lesson 6.4 validate_upload must delegate to validate_image_upload_with_limits without closure shadowing or 4-byte PNG prefix"
     );
     assert_wave9i_l01c_to_l06_parity_guards(level_dir);
 }
@@ -238,7 +238,9 @@ fn wave9i_all_six_level_06_bypass_classes_fail_closed_from_live_markdown() {
 
 #[test]
 fn level_06_security_regression_guards_for_remediated_snippets() {
-    use level_06_web_security::injection::{ImageFormat, validate_image_upload};
+    use level_06_web_security::injection::{
+        ImageFormat, InjectionError, validate_image_upload, validate_image_upload_with_limits,
+    };
 
     let level_dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
@@ -246,21 +248,25 @@ fn level_06_security_regression_guards_for_remediated_snippets() {
     // 1) Upload validation: reject 4-byte PNG prefix, bad IHDR, zero dims; accept valid JPEG APP0+SOF
     assert!(validate_image_upload(b"\x89PNG\x00\x00\x00\x00", 1024).is_err());
     let zero_dim_png = [
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A,
-        0, 0, 0, 13, b'I', b'H', b'D', b'R',
-        0, 0, 0, 0, 0, 0, 0, 1,
-        8, 2, 0, 0, 0, 0, 0, 0, 0,
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
+        0, 0, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0, 0, 0, 0,
     ];
     assert!(validate_image_upload(&zero_dim_png, 1024).is_err());
     let valid_jpeg_with_app0 = [
-        0xFF, 0xD8,
-        0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
-        0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04, 0x00, 0x06, 0x01,
-        0xFF, 0xD9,
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04,
+        0x00, 0x06, 0x01, 0xFF, 0xD9,
     ];
     assert_eq!(
         validate_image_upload(&valid_jpeg_with_app0, 1024),
         Ok(ImageFormat::Jpeg)
+    );
+    assert_eq!(
+        validate_image_upload_with_limits(&valid_jpeg_with_app0, 1024, 24),
+        Ok(ImageFormat::Jpeg)
+    );
+    assert_eq!(
+        validate_image_upload_with_limits(&valid_jpeg_with_app0, 1024, 23),
+        Err(InjectionError::ImageDimensionsExceeded)
     );
 
     // 2) Sealed PaidOrder in Lesson 6.5b: forging PaidOrder/ShippedOrder fails to compile; valid pay->ship succeeds
@@ -315,6 +321,53 @@ fn level_06_security_regression_guards_for_remediated_snippets() {
         assert!(sess::issue_primary("sid-1", b"s3cr3t", "   ".into()).is_none());
         assert!(sess::issue_primary("sid-1", b"wrong!", "sid-2".into()).is_none());
         assert!(sess::issue_primary("sid-1", b"s3cr3t", "sid-2".into()).is_some());
+        "#,
+    );
+
+    // 4) Sealed CounterGuard in Lesson 6.1b: external construction/mutation fails to compile; valid runtime checks pass
+    let l01b =
+        std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md"))
+            .unwrap();
+    let b_counter_new = extract_l06_rust_block(&l01b, "pub fn try_new(");
+    assert_l06_std_snippet_compile_fails(
+        "remediated_l01b_forge_counter_guard_new",
+        &b_counter_new,
+        r#"
+        let _forged = counter_guard::CounterGuard {
+            last: 0,
+            sync: counter_guard::SyncState::Synced,
+            status: counter_guard::PasskeyStatus::Active,
+        };
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "remediated_l01b_mutate_counter_guard_status",
+        &b_counter_new,
+        r#"
+        let mut g = counter_guard::try_new(1, counter_guard::SyncState::DeviceBound).unwrap();
+        g.status = counter_guard::PasskeyStatus::Active;
+        "#,
+    );
+    compile_and_run_l06_std_snippet(
+        "remediated_l01b_counter_guard_try_new_runtime",
+        &b_counter_new,
+        r#"
+        assert!(counter_guard::try_new(5, counter_guard::SyncState::Synced).is_err());
+        let _synced = counter_guard::try_new(0, counter_guard::SyncState::Synced).unwrap();
+        let _dev = counter_guard::try_new(10, counter_guard::SyncState::DeviceBound).unwrap();
+        let _frozen = counter_guard::PasskeyStatus::Frozen;
+        "#,
+    );
+    let b_counter_check = extract_l06_rust_block(&l01b, "pub fn check_counter(");
+    assert_l06_std_snippet_compile_fails(
+        "remediated_l01b_forge_counter_guard_check",
+        &b_counter_check,
+        r#"
+        let _forged = counter_guard::CounterGuard {
+            sign_count: 0,
+            sync: counter_guard::SyncState::DeviceBound,
+            status: counter_guard::PasskeyStatus::Active,
+        };
         "#,
     );
 }
