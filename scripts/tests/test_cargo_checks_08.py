@@ -169,7 +169,6 @@ class TestWorkspaceFormatting(unittest.TestCase):
                     "fmt",
                     "--manifest-path",
                     str(root / "examples" / "Cargo.toml"),
-                    "--all",
                     "--",
                     "--check",
                 ],
@@ -181,7 +180,6 @@ class TestWorkspaceFormatting(unittest.TestCase):
                     "fmt",
                     "--manifest-path",
                     str(root / "exercises" / "Cargo.toml"),
-                    "--all",
                     "--",
                     "--check",
                 ],
@@ -217,7 +215,41 @@ class TestWorkspaceFormatting(unittest.TestCase):
             self.assertIn("workspace-fmt lint", errors[0])
             self.assertIn("2 diff(s)", errors[0])
             self.assertIn("exercises/ex-guard-kit/src/lib.rs:59:", errors[0])
-            self.assertIn("cargo fmt --manifest-path exercises/Cargo.toml --all", errors[0])
+            self.assertIn("cargo fmt --manifest-path exercises/Cargo.toml", errors[0])
+            self.assertNotIn("--all", errors[0])
+
+    def test_verify_workspace_formatting_isolates_workspaces_without_all_flag(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for ws in ("examples", "exercises"):
+                manifest = root / ws / "Cargo.toml"
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                seen_cmds.append(cmd)
+                self.assertNotIn("--all", cmd)
+                if "examples/Cargo.toml" in cmd[3]:
+                    diff_out = (
+                        f"Diff in {root.resolve()}/examples/level-06-web-security/src/lib.rs:10:\n"
+                    )
+                    return subprocess.CompletedProcess(cmd, 1, stdout=diff_out, stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(root, errors)
+
+            self.assertEqual(len(seen_cmds), 2)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertTrue(errors[0].startswith("examples/Cargo.toml:"))
+            self.assertNotIn("exercises/Cargo.toml", errors[0])
+            self.assertIn("cargo fmt --manifest-path examples/Cargo.toml", errors[0])
+            self.assertNotIn("--all", errors[0])
 
     def test_verify_workspace_formatting_handles_timeout_and_skips_missing_manifests(
         self,

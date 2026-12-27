@@ -1,4 +1,4 @@
-//! التحقق من مطالبات `OIDC` (`state` / `nonce` / `iss` / `aud` / `azp` / `exp` / `nbf`).
+//! التحقق من مطالبات `OIDC` (`state` / `nonce` / `sub` / `iss` / `aud` / `azp` / `exp` / `nbf`).
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -42,6 +42,10 @@ pub enum OidcError {
     },
     #[error("OIDC max_ttl_secs must be greater than zero")]
     ZeroMaxTtl,
+    #[error("OIDC subject (sub) must not be empty")]
+    EmptySubject,
+    #[error("OIDC subject (sub) must be at most 255 ASCII characters")]
+    InvalidSubject,
 }
 
 /// مطالبات رمز الهوية `OIDC ID Token` الأساسية (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
@@ -203,7 +207,7 @@ pub fn verify_oidc_state(expected_state: &str, received_state: &str) -> Result<(
     }
 }
 
-/// يتحقق من جميع ثوابت `OIDC`: `state` و `nonce` (بزمن ثابت) و `iss` و `aud` و `exp` و `nbf`.
+/// يتحقق من جميع ثوابت `OIDC`: `state` و `nonce` (بزمن ثابت) و `sub` و `iss` و `aud` و `azp` و `exp` و `nbf`.
 pub fn validate_oidc_claims(
     received_state: &str,
     claims: &OidcIdClaims,
@@ -216,6 +220,13 @@ pub fn validate_oidc_claims(
     }
     if !constant_time_eq(policy.expected_nonce.as_bytes(), claims.nonce.as_bytes()) {
         return Err(OidcError::NonceMismatch);
+    }
+
+    if claims.sub.trim().is_empty() {
+        return Err(OidcError::EmptySubject);
+    }
+    if claims.sub.len() > 255 || !claims.sub.is_ascii() {
+        return Err(OidcError::InvalidSubject);
     }
 
     if claims.iss != policy.expected_iss {
