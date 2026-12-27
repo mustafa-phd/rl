@@ -43,6 +43,19 @@ impl<C: Clock + ?Sized> Clock for &C {
     }
 }
 
+/// سمة ساعة نبضات رتيبة غير قابلة للفشل (`Infallible Monotonic Tick Clock`) لمحاكاة الزمن الحتمية.
+pub trait TickClock {
+    /// يعيد رقم النبضة الحالي (`ticks`) دون إمكانية الفشل.
+    fn now(&self) -> u64;
+}
+
+impl<C: TickClock + ?Sized> TickClock for &C {
+    #[inline]
+    fn now(&self) -> u64 {
+        (**self).now()
+    }
+}
+
 /// يحوّل طابع [`SystemTime`] إلى ثوانٍ منذ `UNIX_EPOCH` بفشل مغلق ([`ClockError::BeforeUnixEpoch`])
 /// إذا كان الوقت يسبق عام 1970 دون `panic!` ودون السقوط إلى `0`.
 #[inline]
@@ -211,5 +224,26 @@ mod tests {
         let unavailable = FailingClock::unavailable();
         assert_eq!(unavailable.now_unix_secs(), Err(ClockError::Unavailable));
         assert!(ClockError::Unavailable.to_string().contains("unavailable"));
+    }
+
+    #[test]
+    fn tick_clock_supports_infallible_monotonic_reads_and_references() {
+        struct SimpleTickClock(u64);
+
+        impl TickClock for SimpleTickClock {
+            fn now(&self) -> u64 {
+                self.0
+            }
+        }
+
+        fn read_ticks(clock: &impl TickClock) -> u64 {
+            clock.now()
+        }
+
+        let clock = SimpleTickClock(42);
+        assert_eq!(clock.now(), 42);
+        assert_eq!(read_ticks(&clock), 42);
+        let clock_ref = &clock;
+        assert_eq!(read_ticks(&clock_ref), 42);
     }
 }

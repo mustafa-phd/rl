@@ -1,6 +1,6 @@
 //! آلة حالة `Typestate` للجلسة والمصادقة متعددة العوامل (`Unauthenticated` -> `PasswordVerified` -> `MfaVerified`).
 
-use secret_primitives::SecretString;
+use secret_primitives::{NonEmptySecretDomain, NonEmptySecretString};
 use std::fmt;
 use std::marker::PhantomData;
 use thiserror::Error;
@@ -24,73 +24,36 @@ pub enum SessionError {
     RngFailed,
 }
 
-/// غلاف سرّ نصي مُتحقَّق من عدم فراغه مبني على [`SecretString`] مع تصفير تلقائي عند الإسقاط
+/// وسم نطاق للأسرار النصية غير الفارغة ([`NonEmptySecret`]).
+pub struct SecretValueDomain(());
+
+impl NonEmptySecretDomain for SecretValueDomain {
+    type Error = SessionError;
+
+    fn empty_error() -> Self::Error {
+        SessionError::EmptySecret
+    }
+}
+
+/// غلاف سرّ نصي مُتحقَّق من عدم فراغه مبني على [`NonEmptySecretString`] مع تصفير تلقائي عند الإسقاط
 /// (`ZeroizeOnDrop`) وحجب كامل في `Debug` (`[REDACTED]`)، دون تنفيذ `PartialEq` لمنع
-/// المقارنة قصيرة الدائرة (`==`).
-///
-/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ السرّ إلى سلسلة فارغة وهو حيّ.
-#[derive(ZeroizeOnDrop)]
-pub struct NonEmptySecret {
-    inner: SecretString,
-}
+/// المقارنة قصيرة الدائرة (`==`) ودون `Zeroize` علني لمنع تفريغ السرّ وهو حيّ.
+pub type NonEmptySecret = NonEmptySecretString<SecretValueDomain>;
 
-impl NonEmptySecret {
-    /// ينشئ سرًّا غير فارغ، ويرفض النص الفارغ أو المكوَّن من مسافات بيضاء فقط بـ [`SessionError::EmptySecret`].
-    pub fn new(value: impl Into<String>) -> Result<Self, SessionError> {
-        let inner = SecretString::new(value);
-        if inner.as_str().trim().is_empty() {
-            return Err(SessionError::EmptySecret);
-        }
-        Ok(Self { inner })
-    }
+/// وسم نطاق لمعرّفات الجلسة غير الفارغة ([`SessionId`]).
+pub struct SessionIdDomain(());
 
-    /// يعير السرّ كشريحة `&str` للاستخدام المباشر داخل دوال التحقق ثابتة الزمن.
-    pub fn as_str(&self) -> &str {
-        self.inner.as_str()
-    }
+impl NonEmptySecretDomain for SessionIdDomain {
+    type Error = SessionError;
 
-    /// يعير بايتات السرّ للاستخدام المباشر داخل دوال التحقق ثابتة الزمن.
-    pub fn as_bytes(&self) -> &[u8] {
-        self.inner.as_bytes()
+    fn empty_error() -> Self::Error {
+        SessionError::EmptySessionId
     }
 }
 
-impl fmt::Debug for NonEmptySecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
-/// معرّف جلسة مُتحقَّق من عدم فراغه مبني على [`SecretString`] مع تصفير تلقائي عند الإسقاط
-/// (`ZeroizeOnDrop`) وحجب كامل في `Debug` (`[REDACTED]`).
-///
-/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ معرّف الجلسة إلى سلسلة فارغة وهو حيّ.
-#[derive(ZeroizeOnDrop)]
-pub struct SessionId {
-    inner: SecretString,
-}
-
-impl SessionId {
-    /// ينشئ معرّف جلسة غير فارغ، ويرفض النص الفارغ أو المكوَّن من مسافات بيضاء فقط بـ [`SessionError::EmptySessionId`].
-    pub fn new(value: impl Into<String>) -> Result<Self, SessionError> {
-        let inner = SecretString::new(value);
-        if inner.as_str().trim().is_empty() {
-            return Err(SessionError::EmptySessionId);
-        }
-        Ok(Self { inner })
-    }
-
-    /// يعير معرّف الجلسة كشريحة `&str`.
-    pub fn as_str(&self) -> &str {
-        self.inner.as_str()
-    }
-}
-
-impl fmt::Debug for SessionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
+/// معرّف جلسة مُتحقَّق من عدم فراغه مبني على [`NonEmptySecretString`] مع تصفير تلقائي عند الإسقاط
+/// (`ZeroizeOnDrop`) وحجب كامل في `Debug` (`[REDACTED]`) ودون `Zeroize` علني لمنع تفريغه وهو حيّ.
+pub type SessionId = NonEmptySecretString<SessionIdDomain>;
 
 /// يولّد معرّف جلسة جديدًا بطول 256 بت (32 بايت -> 64 محرفًا سداسيًا صغيرًا) من مولّد النظام
 /// التشفيري (`getrandom::fill`) داخل مخزن [`Zeroizing`] يُصفَّر تلقائيًا عند الإسقاط.

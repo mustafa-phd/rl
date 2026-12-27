@@ -9,7 +9,7 @@ use level_04_tokio::durable_queue::{
     DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobId, LeaseToken,
 };
 use level_04_tokio::raft_dst::{
-    Clock, FaultConfig, Network, NodeId, RaftNode, Role, Rpc, SimClock, SimCluster, SimRng,
+    FaultConfig, Network, NodeId, RaftNode, Role, Rpc, SimClock, SimCluster, SimRng, TickClock,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use std::collections::BTreeSet;

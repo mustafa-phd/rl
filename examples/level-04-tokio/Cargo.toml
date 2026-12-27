@@ -14,6 +14,7 @@ rl-test-utils = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true }
+ttl-store = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }

@@ -9,6 +9,7 @@ use std::io::{self, BufRead, Write};
 use std::num::ParseIntError;
 
 pub use bounded_io_primitives::DEFAULT_MAX_LINE_BYTES;
+pub use ttl_store::{Clock, ClockError, FixedClock};
 
 /// أخطاء تهيئة الخدمة المُنمَّطة للمكتبة (قابلة للمطابقة عبر `match`).
 #[derive(Debug, thiserror::Error)]
@@ -146,14 +147,13 @@ pub fn percent(part: u64, total: u64) -> Option<u64> {
     u64::try_from(p.checked_div(t)?).ok()
 }
 
-/// سمة لعزل مصدر الوقت في الاختبارات (Trait-based Mocking).
-pub trait Clock {
-    fn now_secs(&self) -> u64;
-}
-
-/// يتحقق من انتهاء صلاحية الرمز مقارنةً بالوقت الحالي من `Clock`.
+/// يتحقق من انتهاء صلاحية الرمز مقارنةً بالوقت الحالي من [`Clock`]، ويفشل مغلقًا (`true`)
+/// عند تعذّر قراءة الساعة ([`ClockError`]).
 pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
-    clock.now_secs() >= expires_at
+    match clock.now_unix_secs() {
+        Ok(now) => now >= expires_at,
+        Err(_) => true,
+    }
 }
 
 /// يصفّي الأسطر التي تحتوي `needle` من أي تدفق `BufRead` إلى أي `Write` بحدّ أقصى صارم لطول السطر

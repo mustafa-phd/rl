@@ -5,11 +5,15 @@ use std::sync::Arc;
 use crate::dst_primitives::NodeSet;
 
 use super::super::cluster::TraceEvent;
-use super::super::sim_kernel::{Clock, Network, NodeId, Rng};
+use super::super::sim_kernel::{Network, NodeId, Rng, TickClock};
 use super::{EMPTY_LOG_ENTRIES, HEARTBEAT_INTERVAL, LogEntry, RaftNode, RoleState, Rpc, RpcCtx};
 
 impl RaftNode {
-    pub(super) fn broadcast_append_entries(&mut self, clock: &impl Clock, net: &mut impl Network) {
+    pub(super) fn broadcast_append_entries(
+        &mut self,
+        clock: &impl TickClock,
+        net: &mut impl Network,
+    ) {
         let read_round = match &mut self.role_state {
             RoleState::Leader(leader) => {
                 leader.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
@@ -77,7 +81,7 @@ impl RaftNode {
         }
     }
 
-    pub(super) fn apply_committed(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
+    pub(super) fn apply_committed(&mut self, clock: &impl TickClock, trace: &mut Vec<TraceEvent>) {
         while self.last_applied < self.commit_index {
             let next_index = self.last_applied + 1;
             let Some(entry) = self.entry_at(next_index).cloned() else {
@@ -97,7 +101,7 @@ impl RaftNode {
 
     pub(super) fn advance_leader_commit(
         &mut self,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         trace: &mut Vec<TraceEvent>,
     ) {
         let RoleState::Leader(ref leader) = self.role_state else {
@@ -129,7 +133,7 @@ impl RaftNode {
 
     pub fn on_tick(
         &mut self,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
@@ -153,7 +157,7 @@ impl RaftNode {
         &mut self,
         from: NodeId,
         rpc: Rpc,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
@@ -257,7 +261,7 @@ impl RaftNode {
         );
     }
 
-    fn accept_leader_term<C: Clock, R: Rng, N: Network>(
+    fn accept_leader_term<C: TickClock, R: Rng, N: Network>(
         &mut self,
         term: u64,
         ctx: &mut RpcCtx<'_, C, R, N>,
@@ -274,7 +278,7 @@ impl RaftNode {
         true
     }
 
-    fn record_follower_match<C: Clock, R: Rng, N: Network>(
+    fn record_follower_match<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         match_index: usize,
@@ -291,7 +295,7 @@ impl RaftNode {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn handle_append_entries<C: Clock, R: Rng, N: Network>(
+    fn handle_append_entries<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,
@@ -354,7 +358,7 @@ impl RaftNode {
         self.send_append_entries_reply(from, true, last_new_index, read_round, ctx.net);
     }
 
-    fn handle_append_entries_reply<C: Clock, R: Rng, N: Network>(
+    fn handle_append_entries_reply<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,
@@ -398,7 +402,7 @@ impl RaftNode {
         }
     }
 
-    fn handle_install_snapshot<C: Clock, R: Rng, N: Network>(
+    fn handle_install_snapshot<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,
@@ -443,7 +447,7 @@ impl RaftNode {
         self.send_install_snapshot_reply(from, self.snapshot_index, ctx.net);
     }
 
-    fn handle_install_snapshot_reply<C: Clock, R: Rng, N: Network>(
+    fn handle_install_snapshot_reply<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,

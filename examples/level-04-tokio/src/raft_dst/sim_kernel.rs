@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 use std::fmt;
 
 use crate::dst_primitives::{NodeSet, NodeSetError, SplitMix64};
+pub use ttl_store::TickClock;
 
 use super::node::Rpc;
 
@@ -50,11 +51,6 @@ impl<const N: usize> TryFrom<[NodeId; N]> for NodeSet {
     }
 }
 
-/// سمة الساعة الافتراضية لعزل الزمن الحقيقي (`SystemTime`/`Instant`).
-pub trait Clock {
-    fn now(&self) -> u64;
-}
-
 /// سمة مولّد الأرقام شبه العشوائية الحتمي.
 pub trait Rng {
     fn next_u64(&mut self) -> u64;
@@ -97,7 +93,7 @@ impl SimClock {
     }
 }
 
-impl Clock for SimClock {
+impl TickClock for SimClock {
     fn now(&self) -> u64 {
         self.now
     }

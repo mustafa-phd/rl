@@ -3,20 +3,12 @@
 use std::io::{self, ErrorKind};
 
 use level_03_core_lib::{
-    Clock, ConfigError, filter_lines_bounded, is_expired, parse_port, percent,
+    ConfigError, FixedClock, filter_lines_bounded, is_expired, parse_port, percent,
 };
 use rl_alloc_counter::CountingAllocator;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
-
-struct FixedClock(u64);
-
-impl Clock for FixedClock {
-    fn now_secs(&self) -> u64 {
-        self.0
-    }
-}
 
 #[test]
 fn level_03_core_lib_zero_allocation_budgets() {
@@ -29,7 +21,7 @@ fn level_03_core_lib_zero_allocation_budgets() {
     let pct = ALLOC.assert_zero_allocs("percent", || percent(25, 100));
     assert_eq!(pct, Some(25));
 
-    let clock = FixedClock(1_750_000_100);
+    let clock = FixedClock::new(1_750_000_100);
     let expired = ALLOC.assert_zero_allocs("is_expired", || is_expired(1_750_000_000, &clock));
     assert!(expired);
 

@@ -1,6 +1,9 @@
 //! أنواع المفاتيح السرية المفصولة بالنطاق وسمات القدرات المختومة (`KeyDomain` و `HmacKey`).
 
 use secret_primitives::{DomainSecretKey, MinLenSecret, SecretKeyBytes, SecretKeyDomain};
+use std::fmt;
+use subtle::{Choice, ConstantTimeEq};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub(crate) mod sealed {
     pub trait SealedKeyDomain {}
@@ -90,13 +93,17 @@ mod sealed_domains {
 /// take_paseto(&hs_key);
 /// ```
 ///
-/// يمنع إنشاء `SecretKey32` بنوع نطاق غير مصادَق عليه:
+/// يمنع إنشاء `SecretKey32` بنوع نطاق غير مصادَق عليه حتى لو طبّق `SecretKeyDomain`:
 ///
 /// ```compile_fail,E0277
+/// use secret_primitives::SecretKeyDomain;
 /// use token_primitives::SecretKey32;
 ///
 /// struct UnsealedDomain;
-/// // ❌ خطأ ترجمة E0277: SecretKey32 يتطلب Domain: KeyDomain
+/// impl SecretKeyDomain for UnsealedDomain {
+///     const KEY_DEBUG_NAME: &'static str = "UnsealedKey";
+/// }
+/// // ❌ خطأ ترجمة E0277: SecretKey32 يتطلب Domain: KeyDomain المختومة حتى لو طُبّقت SecretKeyDomain
 /// let _k: SecretKey32<UnsealedDomain> = SecretKey32::new([0x11; 32]);
 /// ```
 ///
@@ -110,7 +117,78 @@ mod sealed_domains {
 /// // ❌ خطأ ترجمة E0369: SecretKey32 لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 /// let _ = a == b;
 /// ```
-pub type SecretKey32<Domain> = DomainSecretKey<32, Domain>;
+#[repr(transparent)]
+pub struct SecretKey32<Domain: KeyDomain>(DomainSecretKey<32, Domain>);
+
+impl<Domain: KeyDomain> SecretKey32<Domain> {
+    /// ينشئ مفتاحًا سريًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(DomainSecretKey::new(bytes))
+    }
+
+    /// يهيّئ `[0u8; 32]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
+        Self(DomainSecretKey::from_writer(fill))
+    }
+
+    /// يهيّئ `[0u8; 32]` في الموضع عبر دالة قد تفشل؛ وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا.
+    pub fn try_from_writer<E>(
+        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        Ok(Self(DomainSecretKey::try_from_writer(fill)?))
+    }
+
+    /// يعير مصفوفة البايتات الخام للاستخدام المباشر في بدائيات التشفير دون نسخ.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
+    /// يعير شريحة البايتات الخام.
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    /// يعير الغلاف الداخلي [`SecretKeyBytes<32>`] لتمريره إلى واجهات اشتقاق المفاتيح المحصَّنة دون نسخ.
+    pub const fn as_secret_bytes(&self) -> &SecretKeyBytes<32> {
+        self.0.as_secret_bytes()
+    }
+
+    /// يعيد الطول الثابت بالمقدار `32`.
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// يعيد `false` دائمًا لأن طول المفتاح ثابت (`32` بايت).
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<Domain: KeyDomain> ConstantTimeEq for SecretKey32<Domain> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.0.ct_eq(&other.0)
+    }
+}
+
+impl<Domain: KeyDomain> fmt::Debug for SecretKey32<Domain> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl<Domain: KeyDomain> Zeroize for SecretKey32<Domain> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<Domain: KeyDomain> Drop for SecretKey32<Domain> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<Domain: KeyDomain> ZeroizeOnDrop for SecretKey32<Domain> {}
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
 pub type Hs256Key = SecretKey32<Hs256Domain>;

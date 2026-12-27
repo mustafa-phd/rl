@@ -15,6 +15,7 @@ serde = ["dep:serde"]
 bounded-io-primitives = { workspace = true }
 serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
+ttl-store = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }

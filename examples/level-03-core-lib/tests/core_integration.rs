@@ -27,8 +27,8 @@ fn public_token_and_percent_api() {
 
 #[test]
 fn trait_based_clock_and_stream_filtering() {
-    assert!(!is_expired(200, &common::FixedClock(199)));
-    assert!(is_expired(200, &common::FixedClock(200)));
+    assert!(!is_expired(200, &common::FixedClock::new(199)));
+    assert!(is_expired(200, &common::FixedClock::new(200)));
 
     let mut out = Vec::new();
     let matched = filter_lines(

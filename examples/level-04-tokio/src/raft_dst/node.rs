@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock};
 
 use super::cluster::TraceEvent;
-use super::sim_kernel::{Clock, NodeId, Rng, SimConfigError};
+use super::sim_kernel::{NodeId, Rng, SimConfigError, TickClock};
 
 pub(super) const ELECTION_TIMEOUT_MIN: u64 = 20;
 pub(super) const ELECTION_TIMEOUT_MAX: u64 = 40;
@@ -47,7 +47,7 @@ impl RaftNode {
     pub fn try_new(
         id: NodeId,
         cluster_size: usize,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
     ) -> Result<Self, SimConfigError> {
         if !(1..=NodeSet::MAX_NODES).contains(&cluster_size) {

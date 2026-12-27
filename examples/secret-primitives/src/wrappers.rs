@@ -404,3 +404,111 @@ impl fmt::Debug for SecretString {
         f.write_str("SecretString([REDACTED])")
     }
 }
+
+/// وسم نطاق لسلسلة سرية نصية غير فارغة ([`NonEmptySecretString`]) يحدّد نوع الخطأ عند رفض
+/// النص الفارغ أو المكوَّن من مسافات بيضاء فقط، مع نص `Debug` محجوب افتراضي (`"[REDACTED]"`).
+pub trait NonEmptySecretDomain {
+    /// نوع الخطأ المُعاد عند رفض سلسلة فارغة أو مكوَّنة من مسافات بيضاء فقط.
+    type Error;
+
+    /// النص المعروض في خرج `Debug` المحجوب.
+    const DEBUG_REDACTED: &'static str = "[REDACTED]";
+
+    /// ينشئ خطأ الرفض المناسب للنطاق عند تمرير قيمة فارغة أو مسافات بيضاء فقط.
+    fn empty_error() -> Self::Error;
+}
+
+/// سلسلة نصية سرية غير فارغة مفصولة بالنطاق عبر `PhantomData<fn() -> D>` فوق [`SecretString`]،
+/// تُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`)، وتحجب محتواها في `Debug`، وتُقارن فقط بزمن ثابت
+/// عبر [`ConstantTimeEq`] (دون `PartialEq` قصير الدائرة).
+///
+/// لا يطبّق `Zeroize` علنًا عمدًا حتى لا يتمكّن المستدعي من تفريغ السلسلة إلى نص فارغ مع بقاء
+/// القيمة حيةً في النطاق (مما يكسر ثابت عدم الفراغ)؛ بدلًا من ذلك تُصفَّر تلقائيًا عند الإسقاط
+/// عبر `Drop` ووسم [`ZeroizeOnDrop`].
+///
+/// # منع استدعاء `zeroize()` وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::{NonEmptySecretDomain, NonEmptySecretString};
+/// use zeroize::Zeroize;
+///
+/// struct ApiTokenDomain;
+/// impl NonEmptySecretDomain for ApiTokenDomain {
+///     type Error = &'static str;
+///     fn empty_error() -> Self::Error {
+///         "empty"
+///     }
+/// }
+///
+/// let mut tok = NonEmptySecretString::<ApiTokenDomain>::new("secret-token").unwrap();
+/// // ❌ خطأ ترجمة E0599: NonEmptySecretString لا يطبّق Zeroize لمنع كسر ثابت عدم الفراغ وهو حي
+/// tok.zeroize();
+/// ```
+///
+/// # منع المقارنة قصيرة الدائرة (`==`) وقت الترجمة (`E0369`)
+///
+/// ```compile_fail,E0369
+/// use secret_primitives::{NonEmptySecretDomain, NonEmptySecretString};
+///
+/// struct ApiTokenDomain;
+/// impl NonEmptySecretDomain for ApiTokenDomain {
+///     type Error = &'static str;
+///     fn empty_error() -> Self::Error {
+///         "empty"
+///     }
+/// }
+///
+/// let a = NonEmptySecretString::<ApiTokenDomain>::new("secret-token").unwrap();
+/// let b = NonEmptySecretString::<ApiTokenDomain>::new("secret-token").unwrap();
+/// // ❌ خطأ ترجمة E0369: NonEmptySecretString لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+/// let _ = a == b;
+/// ```
+pub struct NonEmptySecretString<D: NonEmptySecretDomain> {
+    inner: SecretString,
+    _domain: PhantomData<fn() -> D>, // typestate-lint: allow
+}
+
+impl<D: NonEmptySecretDomain> Drop for NonEmptySecretString<D> {
+    fn drop(&mut self) {
+        self.inner.zeroize();
+    }
+}
+
+impl<D: NonEmptySecretDomain> ZeroizeOnDrop for NonEmptySecretString<D> {}
+
+impl<D: NonEmptySecretDomain> NonEmptySecretString<D> {
+    /// ينشئ سلسلة سرية غير فارغة، ويرفض النص الفارغ أو المكوَّن من مسافات بيضاء فقط بخطأ
+    /// [`NonEmptySecretDomain::empty_error`] مع تصفير السلسلة المرفوضة تلقائيًا عند الإسقاط.
+    pub fn new(value: impl Into<String>) -> Result<Self, D::Error> {
+        let inner = SecretString::new(value);
+        if inner.as_str().trim().is_empty() {
+            return Err(D::empty_error());
+        }
+        Ok(Self {
+            inner,
+            _domain: PhantomData,
+        })
+    }
+
+    /// يعير النص السري كشريحة `&str` دون استنساخ.
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+
+    /// يعير بايتات النص السري للاستخدام المباشر في دوال التحقق ثابتة الزمن.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.inner.as_bytes()
+    }
+}
+
+impl<D: NonEmptySecretDomain> ConstantTimeEq for NonEmptySecretString<D> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.inner.ct_eq(&other.inner)
+    }
+}
+
+impl<D: NonEmptySecretDomain> fmt::Debug for NonEmptySecretString<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(D::DEBUG_REDACTED)
+    }
+}
