@@ -166,7 +166,7 @@ impl SessionManager {
     /// Formats a hardened `Set-Cookie` header value.
     pub fn format_set_cookie(&self, signed_value: &str) -> String {
         let _ = signed_value;
-        todo!("Stage 2: format HttpOnly; SameSite=Lax; Path=/; Max-Age=... cookie")
+        todo!("Stage 2: format HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=... cookie")
     }
 
     /// Formats a `Set-Cookie` header that immediately clears the session cookie.

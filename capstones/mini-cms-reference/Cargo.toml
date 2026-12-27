@@ -25,7 +25,7 @@ serde_json = "1"
 sha2 = { version = "0.11", features = ["zeroize"] }
 thiserror = "2"
 token-primitives = { path = "../../examples/token-primitives" }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5", features = ["limit", "make", "timeout", "util"] }
 tower-http = { version = "0.6", features = ["limit", "timeout"] }
 tracing = "0.1"

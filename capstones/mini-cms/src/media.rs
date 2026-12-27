@@ -166,10 +166,12 @@ impl MediaStorage {
         todo!("Stage 4: create_dir_all and canonicalize isolated media storage directory")
     }
 
-    /// Writes validated [`PreparedMedia`] bytes under its generated storage key.
+    /// Atomically writes validated [`PreparedMedia`] bytes under its generated storage key.
     pub async fn save(&self, prepared: &PreparedMedia) -> Result<PathBuf, CmsError> {
         let _ = prepared;
-        todo!("Stage 4: resolve_safe_path and write cleaned_bytes inside root_dir")
+        todo!(
+            "Stage 4: write cleaned_bytes to sibling temp file, sync_all, atomically rename, sync parent dir, and clean up temp file on error"
+        )
     }
 
     /// Reads stored media bytes by `storage_key`, bounded by [`DEFAULT_MAX_MEDIA_BYTES`].
