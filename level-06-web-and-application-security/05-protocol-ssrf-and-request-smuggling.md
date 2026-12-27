@@ -68,6 +68,10 @@ fn is_pub_ip(a: IpAddr) -> bool {
 assert!(!is_pub_ip("100.64.0.1".parse().unwrap()) && is_pub_ip("93.184.216.34".parse().unwrap()));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تستبعد `is_pub_v4` عناوين `IPv4` الخاصة والمحلية والـ `Link-Local` والـ `Multicast` ونطاقات `CGNAT` (`100.64.0.0/10`) والمحجوزة.
+2. تفكّ `is_pub_ip` تغليف عناوين `IPv4-mapped IPv6` عبر `to_ipv4_mapped()` وتتحقق من عمومية `IPv6` (`2000::/3`) مع رفض أنفاق `6to4` و`Teredo`، فتُرفض `100.64.0.1` وتُقبل `93.184.216.34`.
+
 ثم نربط الحارس بمعالج `Axum` الذي يرفض أي عنوان داخلي بـ `StatusCode::FORBIDDEN`:
 
 ```rust

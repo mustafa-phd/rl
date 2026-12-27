@@ -30,6 +30,11 @@ from verifier.cargo_checks import (
     verify_workspace_manifest_hygiene,
     verify_workspace_primitive_coverage,
 )
+from verifier.cargo_checks.examples_readme_inventory import (
+    verify_examples_lesson_range_parity,
+    verify_examples_reverse_pub_mod_coverage,
+    verify_exercises_catalog_subcrate_parity,
+)
 from verifier.core import CodeBlock, Stats, _rustc_worker_count
 from verifier.exercise_checks import (
     check_sloc_ceilings_zero_slack,
@@ -215,10 +220,13 @@ def run_repo_wide_phase(
     verify_bibliography_parity(repo_root, errors)
     verify_exercise_test_counts(repo_root, errors)
     verify_exercise_readme_inventory(repo_root, errors)
+    verify_exercises_catalog_subcrate_parity(repo_root, errors)
     verify_exercise_readme_symbol_parity(
         repo_root, errors, crate_symbols_cache=exercise_symbol_cache
     )
     verify_examples_readme_inventory(repo_root, errors)
+    verify_examples_reverse_pub_mod_coverage(repo_root, errors)
+    verify_examples_lesson_range_parity(repo_root, errors)
     verify_examples_readme_symbol_parity(
         repo_root, errors, example_symbols_cache=example_symbol_cache
     )
