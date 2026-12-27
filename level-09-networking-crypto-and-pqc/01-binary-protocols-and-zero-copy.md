@@ -156,7 +156,7 @@ println!("v={v} f={f} payload={p:?} rem={rem:X?}");
 **شرح خطوةً بخطوة:**
 1. نفصل الترويسة الكاملة (`4` بايتات) أولًا، فيُعاد خطأ البتر الموحّد لأي حزمة أقصر من 4 بايتات.
 2. نتحقّق من الإصدار (`h[0] == 1`) والأعلام المحجوزة وسقف `1024` بايتًا قبل اقتطاع الحمولة.
-3. تفصل `split_at_checked(len)` الحمولة والبايتات المتبقية بلا نسخ. (التصميم الكامل لـ `FrameHeader` ذي الحقول الخاصة متاح في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) وفي الملحق الاختياري).
+3. تفصل `split_at_checked(len)` الحمولة والبايتات المتبقية بلا نسخ، ويمكنك مراجعة التصميم الكامل لـ `FrameHeader` ذي الحقول الخاصة في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
 
 ### خطأ قريب (Near-Miss): إرجاع شريحة من مصفوفة محلية
 
@@ -510,52 +510,52 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ بتعريف حالة التسمّم ودالتي `poison` و `finish`:
+وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ ببناء `PoisonableBuffer` الذي يفرّغ المخزن ويمرّر خطأ السبب الصريح عبر `poison`:
 
 ```rust
 #[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
 #[derive(Debug, PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
 struct PoisonableBuffer {
     buf: Vec<u8>,
-    pos: usize,
     state: DecoderState,
 }
 impl PoisonableBuffer {
-    fn poison(&mut self) -> DecodeErr {
+    fn poison(&mut self, err: DecodeErr) -> DecodeErr {
         self.buf.clear();
         self.state = DecoderState::Poisoned;
-        DecodeErr::Truncated
+        err
     }
 }
+let mut p = PoisonableBuffer { buf: vec![1, 2], state: DecoderState::ReadingHeader };
+assert!(p.poison(DecodeErr::Truncated) != DecodeErr::Poisoned && p.state == DecoderState::Poisoned);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يجمع `PoisonableBuffer` مخزن البايتات `buf` ومؤشّر القراءة `pos` مع الحالة الصريحة `DecoderState` بدل الاعتماد على أعلام متفرّقة.
-2. عند أي خطأ قاتل، تفرّغ `poison()` المخزن `self.buf.clear()` وتثبّت الحالة على `DecoderState::Poisoned` ثم تعيد `DecodeErr::Truncated` حتى لا يُعاد استخدام مخزن ملوّث.
+1. يجمع `PoisonableBuffer` مخزن البايتات `buf` مع الحالة الصريحة `DecoderState` بدل الاعتماد على أعلام متفرّقة.
+2. عند أي خطأ قاتل، تفرّغ `poison(err)` المخزن عبر `self.buf.clear()` وتثبّت `self.state` على `DecoderState::Poisoned` ثم تعيد الخطأ الممرَّر `err` بدل تثبيت نوع واحد قسرًا.
 
-وفوق حالة الخطأ هذه، تتحقّق الدالة `finish` عند نهاية التدفق من أن المخزن ليس في حالة خطأ غير متسقة (`Poisoned`) ومن تطابق المؤشّر `p.pos` مع طول `p.buf` قبل قبول النهاية:
+وفوق انتقال الحالة هذا، تتحقّق الدالة `finish` عند نهاية التدفق من أن الحالة ليست `DecoderState::Poisoned` ومن تطابق المؤشّر `pos` مع طول `buf` قبل قبول النهاية:
 
 ```rust
 #[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
-#[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
-struct PoisonableBuffer {
-    buf: Vec<u8>,
-    pos: usize,
-    state: DecoderState,
-}
-fn finish(p: &mut PoisonableBuffer) -> Result<(), DecodeErr> {
-    (p.state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
-    (p.pos == p.buf.len()).then_some(()).ok_or_else(|| {
-        p.buf.clear();
-        p.state = DecoderState::Poisoned;
+#[derive(Debug, PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
+fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), DecodeErr> {
+    (*state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
+    (pos == buf.len()).then_some(()).ok_or_else(|| {
+        buf.clear();
+        *state = DecoderState::Poisoned;
         DecodeErr::Truncated
     })
 }
+let (mut buf, mut state) = (vec![0x01, 0x02], DecoderState::ReadingHeader);
+assert_eq!(finish(&mut buf, 0, &mut state), Err(DecodeErr::Truncated));
+assert_eq!(finish(&mut buf, 0, &mut state), Err(DecodeErr::Poisoned));
+assert!(buf.is_empty() && state == DecoderState::Poisoned);
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`p.pos == p.buf.len()`).
-2. عند وجود بايتات مبتورة، تفرّغ المخزن `p.buf` وتنقل `p.state` نهائيًا إلى `Poisoned` فتعيد `Truncated` ثم `Poisoned` في أي استدعاء لاحق.
+1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`pos == buf.len()`).
+2. عند وجود بايتات مبتورة، تفرّغ المخزن `buf` وتنقل `state` نهائيًا إلى `DecoderState::Poisoned` فتعيد `DecodeErr::Truncated` أولًا ثم `DecodeErr::Poisoned` في أي استدعاء لاحق.
 
 وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
 

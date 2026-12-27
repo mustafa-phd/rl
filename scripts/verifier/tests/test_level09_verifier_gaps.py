@@ -435,5 +435,112 @@ class TestLevel09LexerGuardRegressions(unittest.TestCase):
         self.assertTrue(any("before `unwrap_dek`" in e for e in errors), errors)
 
 
+class TestLevel09SplitSnippetAndSecurityRegressions(unittest.TestCase):
+    """Regression tests for Level 9 split-snippet security invariants and prose accuracy."""
+
+    def _run_l9_guard(self, rel_path: str, md_content: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            md_path = root / rel_path
+            _write(md_path, md_content)
+            errors: list[str] = []
+            verify_level09_security_helper_and_vm_invariants(md_path, md_content, root, errors)
+            return errors
+
+    def test_validate_lease_missing_gates_is_rejected_and_full_five_gates_pass(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md"
+        bad = (
+            "```rust\n"
+            "fn validate_lease(iat: u64, exp: u64) -> Result<(), LeaseErr> {\n"
+            "    let _ = (iat < exp, exp.saturating_sub(iat));\n"
+            "    Err(LeaseErr::Inactive).or(Err(LeaseErr::TtlCap))\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l9_guard(rel, bad)
+        self.assertTrue(any("level09-lease-gates lint" in e for e in errors), errors)
+        self.assertTrue(any("Inverted" in e and "Future" in e and "Expired" in e for e in errors), errors)
+
+        good = (
+            "```rust\n"
+            "fn validate_lease(p: &str, iat: u64, nbf: Option<u64>, exp: u64, t: u64) -> Result<&str, LeaseErr> {\n"
+            "    let cut = t.saturating_add(15);\n"
+            "    (iat < exp && nbf.is_none_or(|n| n < exp)).then_some(()).ok_or(LeaseErr::Inverted)?;\n"
+            "    (iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;\n"
+            "    (t < exp.saturating_add(15)).then_some(()).ok_or(LeaseErr::Expired)?;\n"
+            "    (nbf.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;\n"
+            "    (exp.saturating_sub(iat) <= 900).then_some(p).ok_or(LeaseErr::TtlCap)\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_l9_guard(rel, good), [])
+
+    def test_public_kek_handle_fields_rejected_and_private_fields_pass(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
+        bad = (
+            "```rust\n"
+            "pub struct KekHandle {\n"
+            "    pub slot_id: u32,\n"
+            "    pub key_version: u32,\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l9_guard(rel, bad)
+        self.assertTrue(any("level09-kek-handle-privacy lint" in e for e in errors), errors)
+
+        good = (
+            "```rust\n"
+            "pub struct KekHandle {\n"
+            "    slot_id: u32,\n"
+            "    key_version: u32,\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_l9_guard(rel, good), [])
+
+    def test_false_zeroize_on_drop_wiping_claim_rejected_and_marker_trait_prose_passes(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
+        bad = "2. يضمن `impl ZeroizeOnDrop for AeadOpener` مسح مادة التشفير من الذاكرة تلقائيًا.\n"
+        errors = self._run_l9_guard(rel, bad)
+        self.assertTrue(any("level09-zeroize-on-drop-prose lint" in e for e in errors), errors)
+
+        good = (
+            "2. السمة `ZeroizeOnDrop` هي سمة علامية فارغة (`marker trait`) لا تولّد أي شيفرة `Drop` "
+            "عند كتابة `impl ZeroizeOnDrop for AeadOpener {}`، وإنما يحدث المسح عبر حقولها.\n"
+        )
+        self.assertEqual(self._run_l9_guard(rel, good), [])
+
+    def test_case_sensitive_application_prefix_rejected_and_case_insensitive_passes(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md"
+        bad = (
+            "```rust\n"
+            "fn normalize_typ(raw: &str) -> &str {\n"
+            '    raw.strip_prefix("application/").unwrap_or(raw)\n'
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l9_guard(rel, bad)
+        self.assertTrue(any("level09-typ-case-insensitive lint" in e for e in errors), errors)
+
+        good = (
+            "```rust\n"
+            "fn normalize_typ(raw: &str) -> &str {\n"
+            "    let Some((p, r)) = raw.split_once('/') else { return raw };\n"
+            '    if p.eq_ignore_ascii_case("application") { r } else { raw }\n'
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_l9_guard(rel, good), [])
+
+    def test_real_repo_level09_lessons_pass_all_semantic_guards(self) -> None:
+        l9_dir = REPO_ROOT / "level-09-networking-crypto-and-pqc"
+        errors: list[str] = []
+        for md_path in sorted(l9_dir.glob("*.md")):
+            verify_level09_security_helper_and_vm_invariants(
+                md_path, md_path.read_text(encoding="utf-8"), REPO_ROOT, errors
+            )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
