@@ -75,4 +75,20 @@ fn level_20_network_edge_zero_alloc_hot_paths() {
         )
     });
     assert_eq!(mtu.unwrap().inner_mtu, 1440);
+
+    let proto_bytes = [0xACu8, 0x02];
+    let varint_pb = ALLOC.assert_zero_allocs("decode_proto_varint", || {
+        level_20_network_edge::rpc_mqtt::decode_proto_varint(&proto_bytes)
+    });
+    assert_eq!(varint_pb, Ok((300, 2)));
+
+    let mqtt_ok = ALLOC.assert_zero_allocs("mqtt_topic_matches", || {
+        level_20_network_edge::rpc_mqtt::mqtt_topic_matches("sensors/+/temp", "sensors/r1/temp")
+    });
+    assert_eq!(mqtt_ok, Ok(true));
+
+    let backoff = ALLOC.assert_zero_allocs("compute_backoff_ms", || {
+        level_20_network_edge::cloud_primitives::compute_backoff_ms(3, 100, 2_000, 17)
+    });
+    assert!(backoff >= 800);
 }

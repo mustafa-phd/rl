@@ -7,18 +7,18 @@ fn quic_varint_decodes_rfc9000_vectors_and_rejects_truncated() {
     ast.assert_non_exhaustive("src/transport.rs", &["TransportDrillError"])
         .expect("حارس #[non_exhaustive] على TransportDrillError");
 
-    assert_eq!(decode_quic_varint(&[0x25]), Ok((37, 1)));
-    assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Ok((15_293, 2)));
+    assert_eq!(parse_quic_varint(&[0x25]), Ok((37, 1)));
+    assert_eq!(parse_quic_varint(&[0x7B, 0xBD]), Ok((15_293, 2)));
     assert_eq!(
-        decode_quic_varint(&[0x9D, 0x7F, 0x3E, 0x7D]),
+        parse_quic_varint(&[0x9D, 0x7F, 0x3E, 0x7D]),
         Ok((494_878_333, 4))
     );
     assert_eq!(
-        decode_quic_varint(&[0x7B]),
+        parse_quic_varint(&[0x7B]),
         Err(TransportDrillError::InvalidVarInt)
     );
     assert_eq!(
-        decode_quic_varint(&[]),
+        parse_quic_varint(&[]),
         Err(TransportDrillError::InvalidVarInt)
     );
 }

@@ -45,8 +45,8 @@ fn ex_20_network_edge_allocation_budgets() {
     });
     assert_eq!(action, CacheAction::ServeFresh);
 
-    let varint = ALLOC.assert_zero_allocs("decode_quic_varint", || {
-        ex_20_network_edge::transport::decode_quic_varint(&[0x7B, 0xBD])
+    let varint = ALLOC.assert_zero_allocs("parse_quic_varint", || {
+        ex_20_network_edge::transport::parse_quic_varint(&[0x7B, 0xBD])
     });
     assert_eq!(varint, Ok((15_293, 2)));
 
@@ -67,4 +67,26 @@ fn ex_20_network_edge_allocation_budgets() {
         )
     });
     assert_eq!(inner_mtu, Ok(1440));
+
+    let gw_ok = ALLOC.assert_zero_allocs("allow_gateway_egress", || {
+        ex_20_network_edge::zero_trust_security::allow_gateway_egress(
+            "api.corp.example",
+            443,
+            &["evil.example"],
+        )
+    });
+    assert!(gw_ok);
+
+    let pb_varint = ALLOC.assert_zero_allocs("decode_proto_varint", || {
+        ex_20_network_edge::rpc_mqtt::decode_proto_varint(&[0xAC, 0x02])
+    });
+    assert_eq!(pb_varint, Ok((300, 2)));
+
+    let disp = ALLOC.assert_zero_allocs("decide_queue_disposition", || {
+        ex_20_network_edge::cloud_primitives::decide_queue_disposition(1, 3, 50, 50)
+    });
+    assert_eq!(
+        disp,
+        ex_20_network_edge::cloud_primitives::QueueDisposition::LeaseNow
+    );
 }

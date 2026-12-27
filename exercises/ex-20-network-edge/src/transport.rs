@@ -31,7 +31,7 @@ impl core::error::Error for TransportDrillError {}
 /// - البتّان العلويان في البايت الأول يحدّدان الطول: `00 => 1`، `01 => 2`، `10 => 4`، `11 => 8` بايتات.
 /// - إذا كانت `buf` فارغة أو أقصر من الطول المطلوب أعد `Err(TransportDrillError::InvalidVarInt)`.
 /// - أعد `Ok((القيمة, الطول_بالبايتات))`.
-pub fn decode_quic_varint(_buf: &[u8]) -> Result<(u64, usize), TransportDrillError> {
+pub fn parse_quic_varint(_buf: &[u8]) -> Result<(u64, usize), TransportDrillError> {
     todo!("فك ترميز QUIC VarInt من 1 أو 2 أو 4 أو 8 بايتات بدون تخصيص")
 }
 

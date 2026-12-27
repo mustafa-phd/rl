@@ -229,8 +229,9 @@ impl<'a> SynCookieEngine<'a> {
         client_isn: u32,
         epoch_bucket: u32,
     ) -> [u8; 4] {
-        let mut mac =
-            HmacSha256::new_from_slice(self.secret).expect("HMAC accepts 32-byte secret key");
+        let Ok(mut mac) = HmacSha256::new_from_slice(self.secret) else {
+            return [0u8; 4];
+        };
         mac.update(b"level20-syn-cookie-v1");
         match client_addr {
             SocketAddr::V4(v4) => {
@@ -439,8 +440,9 @@ impl QuicConnection {
 
     /// يُنشئ رمز `Retry` مصادَقًا بـ `HMAC-SHA256` مربوطًا بعنوان العميل ونافذة الزمن.
     pub fn issue_retry_token(&self, peer_addr: SocketAddr, epoch_sec: u64) -> [u8; 32] {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.retry_secret).expect("HMAC accepts 32-byte key");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.retry_secret) else {
+            return [0u8; 32];
+        };
         mac.update(b"level20-quic-retry-v1");
         mac.update(&self.connection_id);
         match peer_addr {
