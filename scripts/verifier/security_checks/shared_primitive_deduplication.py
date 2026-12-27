@@ -14,7 +14,9 @@ from verifier.rust_audit import (
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
-from .from_request_parts import _CANONICAL_ENCODER_FILES, _TTL_STORE_DUP_HMAC_FNS
+from .from_request_parts import (
+    _CANONICAL_ENCODER_FILES, _CANONICAL_NO_PANIC_CRATE_SRC_DIRS, _TTL_STORE_DUP_HMAC_FNS,
+)
 
 
 def verify_shared_primitive_deduplication(
@@ -62,16 +64,96 @@ def verify_shared_primitive_deduplication(
                 )
 
 
+_CONST_ITEM_DECL_RE = re.compile(
+    r"^(?:pub(?:\s*\([^)]*\))?\s+)?const\s+[A-Z_][A-Z0-9_]*\s*:"
+)
+
+
+def _is_const_item_initializer(raw: str, line_no: int) -> bool:
+    """Return True if `line_no` (1-indexed) lies inside a compile-time `const` item initializer."""
+    lines = raw.splitlines()
+    if line_no < 1 or line_no > len(lines):
+        return False
+    idx = line_no - 1
+    stmt_parts: List[str] = []
+    while idx >= 0:
+        stripped = lines[idx].strip()
+        if stripped.startswith("//") or stripped.startswith("#["):
+            idx -= 1
+            continue
+        stmt_parts.append(stripped)
+        if idx < line_no - 1 and (stripped.endswith(";") or stripped.endswith("{") or stripped.endswith("}")):
+            stmt_parts.pop()
+            break
+        if _CONST_ITEM_DECL_RE.match(stripped):
+            return True
+        idx -= 1
+    stmt = " ".join(reversed(stmt_parts))
+    return bool(_CONST_ITEM_DECL_RE.match(stmt))
+
+
+def _is_test_only_rs_path(rel_posix: str) -> bool:
+    """Return True for dedicated test modules (`tests.rs`, `*_tests.rs`, `tests_*.rs`, `*_tests/`)."""
+    parts = rel_posix.split("/")
+    base = parts[-1]
+    if base == "tests.rs" or base.endswith("_tests.rs") or base.startswith("tests_"):
+        return True
+    return any(part.endswith("_tests") for part in parts[:-1])
+
+
 def verify_canonical_encoder_no_panics(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify L9/L11 canonical encoder modules contain zero `.expect()`/`.unwrap()` panic paths
-    outside `#[cfg(test)]`."""
+    """Verify L9/L11 canonical encoder and token-primitives production modules contain zero
+    `.expect()`/`.unwrap()` panic paths outside `#[cfg(test)]` (and compile-time `const` items),
+    failing closed if any tracked module or crate `src/` directory is missing."""
+    examples_dir = repo_root / "examples"
+    tracked_crate_roots = (
+        examples_dir / "level-11-security",
+        examples_dir / "level-09-crypto-pqc",
+        examples_dir / "token-primitives",
+    )
+    if not (examples_dir / "Cargo.toml").is_file() and not any(
+        p.is_dir() for p in tracked_crate_roots
+    ):
+        return
+
+    seen: set[str] = set()
+    files_to_check: List[tuple[str, pathlib.Path]] = []
+
     for rel_posix in _CANONICAL_ENCODER_FILES:
         rs_file = repo_root / rel_posix
         if not rs_file.is_file():
+            errors.append(
+                f"{rel_posix}: canonical-encoder-no-panic lint: tracked canonical module is missing"
+            )
             continue
+        seen.add(rel_posix)
+        files_to_check.append((rel_posix, rs_file))
+
+    for rel_dir in _CANONICAL_NO_PANIC_CRATE_SRC_DIRS:
+        src_dir = repo_root / rel_dir
+        if not src_dir.is_dir():
+            errors.append(
+                f"{rel_dir}: canonical-encoder-no-panic lint: required crate source directory is missing"
+            )
+            continue
+        rs_files = [p for p in snapshot_iter_rs_files(src_dir)]
+        if not rs_files:
+            errors.append(
+                f"{rel_dir}: canonical-encoder-no-panic lint: required crate source directory "
+                "contains no `.rs` files"
+            )
+            continue
+        for rs_file in rs_files:
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            if rel_posix in seen or _is_test_only_rs_path(rel_posix):
+                continue
+            seen.add(rel_posix)
+            files_to_check.append((rel_posix, rs_file))
+
+    for rel_posix, rs_file in files_to_check:
         raw = snapshot_read_text(rs_file)
         filtered = _strip_rust_file_exemptions(raw, rule="prod_panics")
         for finding in audit_ast_checks_via_audit(
@@ -80,8 +162,10 @@ def verify_canonical_encoder_no_panics(
             kind = str(finding.get("kind", ""))
             if kind not in ("prod_expect", "prod_unwrap"):
                 continue
-            method = str(finding.get("item_name", "expect" if kind == "prod_expect" else "unwrap"))
             line_no = int(finding.get("line", 1))
+            if _is_const_item_initializer(filtered, line_no):
+                continue
+            method = str(finding.get("item_name", "expect" if kind == "prod_expect" else "unwrap"))
             errors.append(
                 f"{rel_posix}:{line_no}: canonical-encoder-no-panic lint: production canonical "
                 f"encoder calls `.{method}(...)` outside `#[cfg(test)]`; propagate errors "

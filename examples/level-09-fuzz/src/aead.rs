@@ -10,7 +10,9 @@ mod rekey_session;
 #[path = "aead_scratch.rs"]
 mod scratch;
 
-pub use envelope::{EnvelopeMutation, fuzz_envelope_encryption};
+pub use envelope::{
+    EnvelopeMutation, fuzz_envelope_encryption, fuzz_raw_untrusted_envelope_with_outcome,
+};
 pub use rekey_session::{AeadMutation, fuzz_aead_roundtrip_mutation};
 pub use scratch::FuzzKms;
 use scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch};
@@ -36,6 +38,7 @@ fn assert_reseals_identically(
 /// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSealer`])
 /// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
 pub fn fuzz_aead_open(data: &[u8]) {
+    fuzz_inbound_nonce_try_from_slice(data);
     AEAD_FUZZ_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
         let fixed_key = aead::SecretKey::new([0x42u8; 32]);
@@ -324,4 +327,26 @@ pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
         aead::AeadError::EncryptionFailed
     );
     assert_eq!(short_by_one.as_bytes(), &exact_payload);
+}
+
+/// هدف اختبار عشوائي لـ [`aead::InboundNonce::try_from_slice`] على نطاقَي
+/// `AesGcmInboundNonce` (12 بايت) و`PasetoLocalInboundNonce` (32 بايت) بصفر تخصيصات.
+pub fn fuzz_inbound_nonce_try_from_slice(data: &[u8]) {
+    let aes_res = aead::AesGcmInboundNonce::try_from_slice(data);
+    assert_eq!(aes_res.is_some(), data.len() == 12);
+    if let Some(nonce) = aes_res {
+        assert_eq!(nonce.as_slice(), data);
+        assert_eq!(nonce.as_bytes().as_slice(), data);
+        assert_eq!(nonce.len(), 12);
+        assert!(!nonce.is_empty());
+    }
+
+    let paseto_res = token_primitives::PasetoLocalInboundNonce::try_from_slice(data);
+    assert_eq!(paseto_res.is_some(), data.len() == 32);
+    if let Some(nonce) = paseto_res {
+        assert_eq!(nonce.as_slice(), data);
+        assert_eq!(nonce.as_bytes().as_slice(), data);
+        assert_eq!(nonce.len(), 32);
+        assert!(!nonce.is_empty());
+    }
 }

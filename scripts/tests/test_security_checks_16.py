@@ -199,10 +199,13 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
 
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "lib.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_file.write_text(
-                "const C: &str = \"DEFAULT_MAX_TOKEN_AGE_SECS max_token_age_secs TokenLifetimeExceeded\";\n",
-                encoding="utf-8",
+            ex09_text = (
+                'const C: &str = "DEFAULT_MAX_TOKEN_AGE_SECS max_token_age_secs TokenLifetimeExceeded";\n'
             )
+            ex09_file.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
 
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)

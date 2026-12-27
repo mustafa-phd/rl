@@ -24,11 +24,14 @@ pub mod tokens_paseto_into;
 
 pub use aead::{
     AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
-    fuzz_directional_and_in_place_aead, fuzz_envelope_encryption, fuzz_nonce_sequence,
+    fuzz_directional_and_in_place_aead, fuzz_envelope_encryption,
+    fuzz_inbound_nonce_try_from_slice, fuzz_nonce_sequence,
+    fuzz_raw_untrusted_envelope_with_outcome,
 };
 pub use binary_vm::{
     Elf64PhdrMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
-    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_run_vm, fuzz_vm_structured,
+    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_run_vm, fuzz_slice_checked_region,
+    fuzz_vm_structured,
 };
 pub use framing::{
     BoundedFrameSpec, Opcode, ProtocolError, ProtocolMsg, fuzz_bounded_frame_spec,
@@ -38,7 +41,7 @@ pub use framing::{
 pub use pqc::{
     fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_ml_kem_768_decapsulate, fuzz_pqc_kdf,
 };
-pub use tokens::fuzz_tokens;
+pub use tokens::{fuzz_jwt_claims_hooks, fuzz_tokens};
 pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
 
 pub(crate) fn take_bounded_bytes<'a>(

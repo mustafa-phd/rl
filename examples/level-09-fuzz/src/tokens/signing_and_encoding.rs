@@ -6,6 +6,67 @@ use crate::take_bounded_bytes;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 
+fn assert_sign_jws_hs256_variants(
+    sign_key: &tokens::Hs256Key,
+    kid_str: &str,
+    opt_typ: Option<&str>,
+    claims: &tokens::JwtClaims,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    base_now: u64,
+) {
+    fn make_policy<'a>(
+        policy: &tokens::JwtValidationPolicy<'a>,
+        expected_typ: Option<&'a str>,
+        pinned_kid: Option<&'a str>,
+        base_now: u64,
+    ) -> tokens::JwtValidationPolicy<'a> {
+        let p = tokens::JwtValidationPolicy::strict(
+            policy.expected_iss(),
+            policy.expected_aud(),
+            expected_typ,
+            base_now,
+            30,
+            Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        );
+        match pinned_kid {
+            Some(k) => p.with_pinned_kid(k),
+            None => p,
+        }
+    }
+
+    let sign_jws_res = tokens::sign_jws_hs256(sign_key, kid_str, claims);
+    if token_primitives::validate_safe_kid(kid_str).is_ok() {
+        let signed = sign_jws_res.expect("sign_jws_hs256 must succeed for valid kid");
+        let jwt_policy = make_policy(policy, Some("JWT"), Some(kid_str), base_now);
+        assert_jws_roundtrip(signed.as_str(), sign_key, &jwt_policy, Some("JWT"), claims);
+    } else {
+        assert_eq!(
+            sign_jws_res.unwrap_err(),
+            tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)
+        );
+    }
+
+    let opt_typ_valid =
+        opt_typ.is_none_or(|t| token_primitives::jwt::normalize_jwt_typ(t).is_some());
+    let sign_with_typ_res = tokens::sign_jws_hs256_with_typ(sign_key, kid_str, opt_typ, claims);
+    if token_primitives::validate_safe_kid(kid_str).is_err() {
+        assert_eq!(
+            sign_with_typ_res.unwrap_err(),
+            tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)
+        );
+    } else if !opt_typ_valid {
+        assert!(matches!(
+            sign_with_typ_res.unwrap_err(),
+            tokens::TokenError::Jwt(tokens::JwtError::InvalidTokenType { .. })
+        ));
+    } else {
+        let signed =
+            sign_with_typ_res.expect("sign_jws_hs256_with_typ must succeed for valid kid and typ");
+        let typ_policy = make_policy(policy, opt_typ, Some(kid_str), base_now);
+        assert_jws_roundtrip(signed.as_str(), sign_key, &typ_policy, opt_typ, claims);
+    }
+}
+
 pub(super) fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValidationPolicy<'_>) {
     // 5) تمرين واجهات التوقيع sign_jws_hs256 و sign_jwt_hs256 و sign_jws_compact
     // مع دورة تحقق كاملة عبر verify_jws_hs256 / verify_jws_hs256_with_typ وفحص رفض kid و typ غير الصالحين.
@@ -83,24 +144,8 @@ pub(super) fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValida
         }
     };
 
-    // 5a) tokens::sign_jws_hs256 (يثبّت typ = "JWT" ويتطلب kid آمنًا)
-    let sign_jws_res = tokens::sign_jws_hs256(&sign_key, kid_str, &claims);
-    if token_primitives::validate_safe_kid(kid_str).is_ok() {
-        let signed = sign_jws_res.expect("sign_jws_hs256 must succeed for valid kid");
-        let jwt_policy = make_policy(Some("JWT"), Some(kid_str));
-        assert_jws_roundtrip(
-            signed.as_str(),
-            &sign_key,
-            &jwt_policy,
-            Some("JWT"),
-            &claims,
-        );
-    } else {
-        assert_eq!(
-            sign_jws_res.unwrap_err(),
-            tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)
-        );
-    }
+    // 5a) tokens::sign_jws_hs256 و tokens::sign_jws_hs256_with_typ
+    assert_sign_jws_hs256_variants(&sign_key, kid_str, opt_typ, &claims, policy, base_now);
 
     // 5b) tokens::sign_jwt_hs256 + token_primitives::sign_jws_compact
     let opt_kid_valid = opt_kid.is_none_or(|k| token_primitives::validate_safe_kid(k).is_ok());

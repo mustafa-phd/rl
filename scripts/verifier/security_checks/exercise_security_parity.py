@@ -74,24 +74,23 @@ def _verify_ex09_token_lifetime_parity(
             )
 
     ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
-    if ex09_tests.is_dir():
-        ex09_tests_rel = ex09_tests.relative_to(repo_root).as_posix()
-        ex09_tests_text = _read_rs_tree_text(ex09_tests)
-        if ex09_tests_text is None:
+    ex09_tests_rel = ex09_tests.relative_to(repo_root).as_posix()
+    ex09_tests_text = _read_rs_tree_text(ex09_tests)
+    if ex09_tests_text is None:
+        errors.append(
+            f"{ex09_tests_rel}: security-parity lint: required exercise tests directory "
+            "is missing or contains no `.rs` files"
+        )
+    else:
+        missing_test_lifetime = [
+            vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_text
+        ]
+        if missing_test_lifetime:
+            joined = ", ".join(missing_test_lifetime)
             errors.append(
-                f"{ex09_tests_rel}: security-parity lint: required exercise tests directory "
-                "contains no `.rs` files"
+                f"{ex09_tests_rel}: security-parity lint: missing JWT token lifetime bound "
+                f"parity vector(s) in tests/: {joined}"
             )
-        else:
-            missing_test_lifetime = [
-                vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_text
-            ]
-            if missing_test_lifetime:
-                joined = ", ".join(missing_test_lifetime)
-                errors.append(
-                    f"{ex09_tests_rel}: security-parity lint: missing JWT token lifetime bound "
-                    f"parity vector(s) in tests/: {joined}"
-                )
 
 
 def verify_exercise_security_parity(

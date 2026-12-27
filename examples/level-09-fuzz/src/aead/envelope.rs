@@ -123,25 +123,40 @@ fn apply_envelope_mutation_and_assert(
     }
 }
 
-fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuzzScratch) {
+fn fuzz_raw_untrusted_envelope(
+    kms: &FuzzKms,
+    data: &[u8],
+    scratch: &mut AeadFuzzScratch,
+) -> Option<Result<(), aead::EnvelopeError>> {
     // تمرير مظروف SealedEnvelope خام غير موثوق مبني مباشرةً من Unstructured للتحقق من
     // رفض الأطوال والبيانات الوصفية التالفة مغلقًا على الفشل دون أي panic!
     let mut u_raw = Unstructured::new(data);
     let (
-        Ok([raw_slot, raw_ver, kek_slot, kek_ver]),
+        Ok(match_mode),
+        Ok([kek_slot_raw, kek_ver_raw]),
         Ok(raw_nonce),
         Ok(raw_commit),
         Ok(wrapped_mode),
         Ok(raw_max_pt),
     ) = (
-        u_raw.arbitrary::<[u32; 4]>(),
+        u_raw.arbitrary::<u8>(),
+        u_raw.arbitrary::<[u32; 2]>(),
         u_raw.arbitrary::<[u8; 12]>(),
         u_raw.arbitrary::<[u8; 32]>(),
         u_raw.arbitrary::<u8>(),
         u_raw.arbitrary::<u16>(),
     )
     else {
-        return;
+        return None;
+    };
+
+    let kek_slot = kek_slot_raw.max(1);
+    let kek_ver = kek_ver_raw.max(1);
+    let raw_kek = aead::KekHandle::new(kek_slot, kek_ver).unwrap();
+    let (raw_slot, raw_ver) = match match_mode % 4 {
+        0 => (kek_slot.wrapping_add(1).max(1), kek_ver),
+        1 => (kek_slot, kek_ver.wrapping_add(1).max(1)),
+        _ => (kek_slot, kek_ver),
     };
 
     let mut raw_wrapped_dek = std::mem::take(&mut scratch.raw_wrapped_dek);
@@ -149,6 +164,14 @@ fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuz
     match wrapped_mode % 4 {
         0 => {}
         1 => raw_wrapped_dek.resize(aead::DEFAULT_MAX_WRAPPED_DEK_LEN + 1, 0xAAu8),
+        2 => {
+            use aead::KekProvider;
+            let dek = aead::SecretKey::new(raw_commit);
+            let mut wrapped_buf = aead::FixedBuf::<{ aead::DEFAULT_MAX_WRAPPED_DEK_LEN }>::new();
+            if kms.wrap_dek_into(&raw_kek, &dek, &mut wrapped_buf).is_ok() {
+                raw_wrapped_dek.extend_from_slice(wrapped_buf.as_bytes());
+            }
+        }
         _ => raw_wrapped_dek.extend_from_slice(take_bounded_bytes(&mut u_raw, 128).unwrap_or(&[])),
     }
     let mut raw_ct = std::mem::take(&mut scratch.raw_ct);
@@ -163,7 +186,6 @@ fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuz
         wrapped_dek: raw_wrapped_dek,
         ciphertext: raw_ct,
     };
-    let raw_kek = aead::KekHandle::new(kek_slot.max(1), kek_ver.max(1)).unwrap();
     let max_pt = usize::from(raw_max_pt);
     let res = aead::open_record(kms, &raw_kek, raw_rec_id, &raw_env, max_pt);
     let expected_err = if raw_kek.slot_id() != raw_slot {
@@ -197,10 +219,24 @@ fn fuzz_raw_untrusted_envelope(kms: &FuzzKms, data: &[u8], scratch: &mut AeadFuz
         None
     };
     if let Some(expected) = expected_err {
-        assert_eq!(res.unwrap_err(), expected);
+        assert_eq!(res.as_ref().unwrap_err(), &expected);
     }
     scratch.raw_wrapped_dek = raw_env.wrapped_dek;
     scratch.raw_ct = raw_env.ciphertext;
+    Some(res.map(|_| ()))
+}
+
+/// هدف اختبار عشوائي مباشر لمسار المظروف الخام غير الموثوق (`SealedEnvelope`) يعيد النتيجة
+/// للتحقق الحتمي من بلوغ كل فروع التحقق (مطابقة/اختلاف KEK، طول DEK المغلَّف، طول النص المشفَّر،
+/// فك تغليف KMS، والتحقق من التزام المفتاح CMT-4).
+pub fn fuzz_raw_untrusted_envelope_with_outcome(
+    data: &[u8],
+) -> Option<Result<(), aead::EnvelopeError>> {
+    let kms = FuzzKms::new([0x5Au8; 32], false, false);
+    AEAD_FUZZ_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        fuzz_raw_untrusted_envelope(&kms, data, &mut scratch)
+    })
 }
 
 /// هدف اختبار عشوائي واعي بالبنية للتشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])

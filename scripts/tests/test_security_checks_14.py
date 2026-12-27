@@ -343,8 +343,11 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            prov = root / "examples" / "level-11-security" / "src" / "policy" / "provenance.rs"
-            prov.parent.mkdir(parents=True)
+            for rel_posix in verify_course._CANONICAL_ENCODER_FILES:
+                f = root / rel_posix
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("pub fn ok() {}\n", encoding="utf-8")
+            prov = root / "examples" / "level-11-security" / "src" / "policy" / "provenance" / "pae.rs"
 
             # Negative: production .expect() and .unwrap()
             prov.write_text(

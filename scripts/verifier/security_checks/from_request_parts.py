@@ -238,11 +238,35 @@ def verify_stack_buf_and_zeroization_guardrails(
 
 
 _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
-    "examples/level-11-security/src/policy/provenance.rs",
+    "examples/level-11-security/src/policy/provenance/codec.rs",
+    "examples/level-11-security/src/policy/provenance/mod.rs",
+    "examples/level-11-security/src/policy/provenance/pae.rs",
+    "examples/level-11-security/src/policy/provenance/types.rs",
+    "examples/level-11-security/src/policy/provenance/verify.rs",
     "examples/level-09-crypto-pqc/src/framing.rs",
+    "examples/level-09-crypto-pqc/src/framing/quic_varint.rs",
     "examples/level-09-crypto-pqc/src/tokens.rs",
     "examples/level-09-crypto-pqc/src/aead/envelope.rs",
+    "examples/level-09-crypto-pqc/src/aead/session.rs",
+    "examples/level-09-crypto-pqc/src/aead/session/opener.rs",
+    "examples/level-09-crypto-pqc/src/binary_vm/bounds.rs",
+    "examples/level-09-crypto-pqc/src/binary_vm/elf64.rs",
+    "examples/level-09-crypto-pqc/src/binary_vm/vm.rs",
     "examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs",
+    "examples/token-primitives/src/encoding.rs",
+    "examples/token-primitives/src/hmac.rs",
+    "examples/token-primitives/src/paseto.rs",
+    "examples/token-primitives/src/jwt/claims.rs",
+    "examples/token-primitives/src/jwt/claims_ref.rs",
+    "examples/token-primitives/src/jwt/eddsa.rs",
+    "examples/token-primitives/src/jwt/header.rs",
+    "examples/token-primitives/src/jwt/policy.rs",
+    "examples/token-primitives/src/jwt/verify.rs",
+)
+
+_CANONICAL_NO_PANIC_CRATE_SRC_DIRS: Tuple[str, ...] = (
+    "examples/level-09-crypto-pqc/src",
+    "examples/token-primitives/src",
 )
 
 

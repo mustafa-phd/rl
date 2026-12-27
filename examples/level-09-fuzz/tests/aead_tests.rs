@@ -148,3 +148,135 @@ fn fuzz_aead_roundtrip_mutation_covers_rekey_and_rekey_with_limit_across_limits(
         fuzz_aead_roundtrip_mutation(&input);
     }
 }
+
+fn build_raw_untrusted_envelope_input(
+    match_mode: u8,
+    kek: (u32, u32),
+    wrapped_mode: u8,
+    raw_max_pt: u16,
+    extra_wrapped: Option<&[u8]>,
+    ct: &[u8],
+    rec_id: &[u8],
+) -> Vec<u8> {
+    let mut input = Vec::new();
+    input.push(match_mode);
+    input.extend_from_slice(&kek.0.to_le_bytes());
+    input.extend_from_slice(&kek.1.to_le_bytes());
+    input.extend_from_slice(&[0x11u8; 12]); // raw_nonce
+    input.extend_from_slice(&[0x22u8; 32]); // raw_commit
+    input.push(wrapped_mode);
+    input.extend_from_slice(&raw_max_pt.to_le_bytes());
+    if let Some(wrapped) = extra_wrapped {
+        input.push(wrapped.len() as u8);
+        input.extend_from_slice(wrapped);
+    }
+    input.push(ct.len() as u8);
+    input.extend_from_slice(ct);
+    input.push(rec_id.len() as u8);
+    input.extend_from_slice(rec_id);
+    input
+}
+
+#[test]
+fn fuzz_raw_untrusted_envelope_deterministically_reaches_every_branch() {
+    use level_09_crypto_pqc::aead::{
+        AES_GCM_TAG_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KmsError,
+    };
+
+    // Empty input deterministically exercises SlotIdMismatch without panicking
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&[]),
+        Some(Err(EnvelopeError::SlotIdMismatch {
+            kek_slot: 1,
+            envelope_slot: 2,
+        }))
+    );
+
+    // 1) Slot mismatch (match_mode % 4 == 0)
+    let slot_mismatch = build_raw_untrusted_envelope_input(0, (7, 3), 0, 64, None, &[], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&slot_mismatch),
+        Some(Err(EnvelopeError::SlotIdMismatch {
+            kek_slot: 7,
+            envelope_slot: 8,
+        }))
+    );
+
+    // 2) Version mismatch (match_mode % 4 == 1)
+    let ver_mismatch = build_raw_untrusted_envelope_input(1, (7, 3), 0, 64, None, &[], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&ver_mismatch),
+        Some(Err(EnvelopeError::KeyVersionMismatch {
+            kek_version: 3,
+            envelope_version: 4,
+        }))
+    );
+
+    // 3) EmptyWrappedDek (match_mode = 2, wrapped_mode = 0)
+    let empty_dek = build_raw_untrusted_envelope_input(2, (7, 3), 0, 64, None, &[0u8; 24], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&empty_dek),
+        Some(Err(EnvelopeError::EmptyWrappedDek))
+    );
+
+    // 4) WrappedDekTooLarge (match_mode = 2, wrapped_mode = 1)
+    let big_dek = build_raw_untrusted_envelope_input(2, (7, 3), 1, 64, None, &[0u8; 24], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&big_dek),
+        Some(Err(EnvelopeError::WrappedDekTooLarge {
+            wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN + 1,
+            max_wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN,
+        }))
+    );
+
+    // 5) CiphertextTooShort (match_mode = 2, wrapped_mode = 2, ct.len() = 8 < 16)
+    let short_ct = build_raw_untrusted_envelope_input(2, (7, 3), 2, 64, None, &[0u8; 8], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&short_ct),
+        Some(Err(EnvelopeError::CiphertextTooShort {
+            ciphertext_len: 8,
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        }))
+    );
+
+    // 6) CiphertextTooLarge (match_mode = 2, wrapped_mode = 2, raw_max_pt = 4 -> max_ct = 20, ct.len() = 24)
+    let large_ct = build_raw_untrusted_envelope_input(2, (7, 3), 2, 4, None, &[0u8; 24], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&large_ct),
+        Some(Err(EnvelopeError::CiphertextTooLarge {
+            ciphertext_len: 24,
+            max_ciphertext_len: 4 + AES_GCM_TAG_LEN,
+        }))
+    );
+
+    // 7) KMS unwrap failure (match_mode = 2, wrapped_mode = 3 with untrusted non-empty wrapped DEK)
+    let bad_kms_wrap = build_raw_untrusted_envelope_input(
+        2,
+        (7, 3),
+        3,
+        64,
+        Some(&[0xABu8; 32]),
+        &[0u8; 24],
+        b"r1",
+    );
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&bad_kms_wrap),
+        Some(Err(EnvelopeError::KmsFailed(KmsError::InvalidWrappedDek)))
+    );
+
+    // 8) Valid KMS unwrap -> reaches CMT-4 key commitment check -> AuthenticationFailed
+    let cmt4_mismatch =
+        build_raw_untrusted_envelope_input(2, (7, 3), 2, 64, None, &[0xCCu8; 24], b"r1");
+    assert_eq!(
+        fuzz_raw_untrusted_envelope_with_outcome(&cmt4_mismatch),
+        Some(Err(EnvelopeError::AuthenticationFailed))
+    );
+}
+
+#[test]
+fn fuzz_inbound_nonce_try_from_slice_covers_boundary_lengths() {
+    for len in [0usize, 11, 12, 13, 31, 32, 33] {
+        let bytes = vec![0xA5u8; len];
+        fuzz_inbound_nonce_try_from_slice(&bytes);
+    }
+}
