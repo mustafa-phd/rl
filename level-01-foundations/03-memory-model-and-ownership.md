@@ -2,7 +2,7 @@
 
 **تدير Rust الذاكرة بأمان وسرعة دون جامِع قمامة (`GC`) عبر قاعدة واحدة بسيطة: لكل قيمة في الذاكرة مالك واحد فقط، وبمجرد خروج المالك من نطاقه تُحرَّر الذاكرة تلقائيًا.** هذه القاعدة تمنع التحرير المزدوج وتسريب المؤشرات وقت الترجمة وبصفر تكلفة إضافية وقت التشغيل.
 
-**خريطة الدرس:** نبدأ بمخطط المكدّس (`Stack`) مقابل الكومة (`Heap`)، ثم نبني الفهم بأربع خطوات متدرجة: النسخ البسيط (`Copy`)، نقل الملكية (`Move`) والنسخ الصريح (`Clone`)، التحرير التلقائي والمبكّر (`Drop` و`std::mem::drop`)، والمجموعات الأساسية على الكومة (`Vec`, `String`, `HashMap`). ونختم بقسم متقدم اختياري حول قواعد لا يضمنها `Drop` وهرمية الذاكرة العتادية.
+**خريطة الدرس:** نبدأ بمخطط المكدّس (`Stack`) مقابل الكومة (`Heap`)، ثم نبني الفهم بأربع خطوات متدرجة: النسخ البسيط (`Copy`)، نقل الملكية (`Move`) والنسخ الصريح (`Clone`)، التحرير التلقائي والمبكّر (`Drop` و`std::mem::drop`)، والمجموعات الأساسية المملوكة على الكومة (`Vec` و`String`). ونختم بقسم متقدم اختياري حول قواعد لا يضمنها `Drop` وهرمية الذاكرة العتادية.
 
 ## مخطط الذاكرة: `Stack` مقابل `Heap` عند النقل (`Move`)
 
@@ -125,53 +125,50 @@ println!("ما زال حيًا: {local_1}");
 **ما يحدث خطوة خطوة:**
 1. يحجز `temp_buf` نصًا على الكومة عبر `String::from(...)`، ثم يُحرَّر فور استدعاء `std::mem::drop(temp_buf)` دون انتظار نهاية الدالة.
 2. داخل النطاق `{ ... }`، يُحرَّر `batch` قبل `pair` (ترتيب عكسي `LIFO` للمحليات)، لكن داخل `batch` يُحرَّر `[0]` قبل `[1]` وداخل `pair` يُحرَّر `.0` قبل `.1` (ترتيب التصريح `FIFO`).
-3. يستحيل أن يجمع نوع واحد بين `Copy` و`Drop` معًا لأن ذلك يسبّب تحريرًا مزدوجًا؛ وتذكّر أن `non-Copy` لا يعني وجود `Drop` (مثل `&mut T` في الدرس القادم).
+3. يستحيل أن يجمع نوع واحد بين `Copy` و`Drop` معًا لأن ذلك يسبّب تحريرًا مزدوجًا؛ فالأنواع المالكة للكومة مثل `String` و`Vec<u8>` هي غير `Copy` وتعتمد على النقل (`Move`) والتحرير التلقائي (`Drop`).
 
-### خطأ قريب (Near-Miss): استدعاء `Drop::drop` مباشرة (`E0040`)
+### خطأ قريب (Near-Miss): استخدام قيمة بعد تحريرها مبكرًا بـ `std::mem::drop` (`E0382`)
 
-استدعاء دالة الهدم `Drop::drop` مباشرةً على المتغير يتركه حيًا في النطاق، فيُعاد تحريره ثانيةً عند `}`؛ لذلك ترفضه Rust:
+لأن `std::mem::drop(buf)` تنقل ملكية القيمة وتحرّر ذاكرتها فورًا، يمنع المترجم أي استخدامٍ لاحقٍ للمتغير `buf` حتى لا يقع **Use-after-free**:
 
 ```rust
-// ❌ محاولة استدعاء دالة الهدم `Drop::drop` مباشرةً على القيمة
-let mut buf = String::from("session");
-std::ops::Drop::drop(&mut buf); // خطأ ترجمة E0040: explicit use of destructor method
+// ❌ استخدام قيمة بعد تحريرها مبكرًا بـ `std::mem::drop`
+let buf = String::from("session");
+std::mem::drop(buf);
+println!("{buf}"); // خطأ ترجمة E0382: borrow of moved value: `buf`
 ```
 
-**لماذا يفشل؟** لو سُمح بذلك لوقع **Double Free** حتمي؛ استخدم دائمًا `std::mem::drop(buf)` التي تنقل الملكية وتُبطِل `buf` فورًا.
+**لماذا يفشل؟** بمجرد نقل `buf` إلى `std::mem::drop(buf)` ينتهي عمره وتُحرَّر ذاكرته على الكومة؛ لذا يرفض المترجم قراءته لاحقًا لضمان استحالة الوصول لذاكرةٍ محرَّرةٍ أو تحريرها مرتين (**Double Free**).
 
 ---
 
-## 4. المجموعات الأساسية على الكومة: `Vec<T>` و`String` و`HashMap<K, V>`
+## 4. المجموعات الأساسية على الكومة: `Vec<T>` و`String`
 
-**المشكلة في جملة:** المصفوفات `[T; N]` ثابتة الطول وقت الترجمة؛ كيف نخزّن قوائم أو نصوصًا أو جداول مفاتيح تنمو ديناميكيًا مع ضمان تحريرها تلقائيًا؟
+**المشكلة في جملة:** المصفوفات `[T; N]` ثابتة الطول وقت الترجمة؛ كيف نخزّن قوائم أو نصوصًا تنمو ديناميكيًا على الكومة مع ضمان تحريرها تلقائيًا عند خروجها من النطاق؟
 
 **تشبيه حسي واضح:**
-- **`Vec<T>`** مثل صفّ مقاعد قابل للتمدّد (`.push`) على الكومة، وننشئه بسرعة بماكرو **`vec![...]`**.
-- **`String`** مثل `Vec<u8>` مضمون الصلاحية كنص `UTF-8` (يقبل `.push_str`).
-- **`HashMap<K, V>`** مثل خزائن ببطاقات مفاتيح تمنحك وصولًا متوسطه `O(1)` (نستورده بـ `use std::collections::HashMap;`). وعند البحث بـ `.get(...)` يعيد قيمة اختيارية من نوع **`Option<&V>`** (`Some(&v)` إن وُجد المفتاح أو `None` إن غاب)، فنحوّلها لـ `Option<usize>` عبر `.copied()` ثم نستبدل `None` بـ `0` عبر `.unwrap_or(0)`.
+- **`Vec<T>`** مثل صفّ مقاعد قابل للتمدّد على الكومة: ننشئه بماكرو **`vec![...]`** ونضيف له عناصر مملوكة عبر **`.push(...)`** أو نسحب آخر عنصر منه عبر **`.pop()`** (الذي يعيد `Option<T>`).
+- **`String`** في جوهره `Vec<u8>` مضمون الصلاحية كنص **`UTF-8`**، يملك حروفه على الكومة وينمو عبر **`.push_str(...)`**.
+- *(وسندرس خرائط المفاتيح **`HashMap<K, V>`** بعد الاستعارة والسمات بتفصيل عميق في [2.7](../level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md).)*
 
 **كود قصير:**
 
 ```rust
-use std::collections::HashMap;
-
-let services = vec![String::from("auth"), String::from("billing"), String::from("auth")];
+let mut services = vec![String::from("auth"), String::from("billing")];
+services.push(String::from("search"));
 let total = services.len();
 
-let mut counts: HashMap<String, usize> = HashMap::new();
-for svc in services {
-    let next = counts.get(svc.as_str()).copied().unwrap_or(0) + 1;
-    counts.insert(svc, next);
-}
+let mut last = services.pop().unwrap_or(String::from("none"));
+last.push_str("-v1");
 
-assert_eq!((counts.get("auth").copied(), counts.get("billing").copied()), (Some(2), Some(1)));
-println!("total={total}, auth={:?}", counts.get("auth"));
-// total=3, auth=Some(2)
+assert_eq!((total, services.len()), (3, 2));
+println!("total={total}, remaining={}, last={last}", services.len());
+// total=3, remaining=2, last=search-v1
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يبني `vec![...]` قائمة `services` على الكومة، وتستهلكها الحلقة بالقيمة فتنقل ملكية كل `String` مباشرةً إلى `counts.insert(svc, next)` دون نسخ.
-2. نستخدم `svc.as_str()` للاستعلام المؤقت قبل نقل `svc` إلى `insert`؛ فتعيد `counts.get(...)` قيمة `Option<&usize>` نحوّلها بـ `.copied()` إلى `Option<usize>` ثم نأخذ `0` عند غياب المفتاح بـ `.unwrap_or(0)`.
+1. يبني `vec![...]` قائمة `services` على الكومة وتضيف `.push(...)` عنصرًا ثالثًا مملوكًا (`"search"`).
+2. تسحب `services.pop()` ملكية آخر `String` داخل `Option<String>` وتفكّها `.unwrap_or(...)` بأمان، ثم تمدّد `.push_str("-v1")` النص في مكانه؛ وعند نهاية النطاق تُحرَّر ذاكرة `last` و`services` تلقائيًا.
 
 ---
 
@@ -181,7 +178,7 @@ println!("total={total}, auth={:?}", counts.get("auth"));
 
 | الآلية | متى تحدث؟ | التكلفة الدقيقة | هل يبقى الأصل صالحًا؟ |
 | --- | --- | --- | --- |
-| **`Move`** | افتراضيًا للأنواع غير `Copy` (`String`, `Vec`, `&mut T`) | نسخ بتّي بحجم `size_of::<T>()` على Stack (24 بايت لـ `String`/`Vec`، ومكلف لـ `[u8; 65536]`) | **لا** (يُبطَل وقت الترجمة) |
+| **`Move`** | افتراضيًا للأنواع غير `Copy` (`String`, `Vec<u8>`) | نسخ بتّي بحجم `size_of::<T>()` على Stack (24 بايت لـ `String`/`Vec`، ومكلف لـ `[u8; 65536]`) | **لا** (يُبطَل وقت الترجمة) |
 | **`Copy`** | ضمنيًا للأنواع التي تطبّق `Copy: Clone` (`i32`, `bool`, `[u8; 4]`) | نسخ بتّي بحجم `size_of::<T>()` | **نعم** |
 | **`Clone`** | صراحةً باستدعاء `.clone()` | يخصص Heap وينسخ البيانات (أو يزيد عدّادًا في `Arc`) | **نعم** |
 | **`Drop`** | تلقائيًا عند الخروج من النطاق أو عبر `std::mem::drop` | تحرير المورد (ذاكرة/ملف/قفل) | **لا** (ينتهي عمر القيمة) |
@@ -290,7 +287,7 @@ println!("{name}");
 
 - لكل قيمة مالك واحد؛ تُحرّر المتغيرات المحلية عكسيًا (**LIFO**) وتُحرّر حقول الهياكل وعناصر الصفوف والمصفوفات بترتيب التصريح (**FIFO**).
 - `Move` ينسخ `size_of::<T>()` بايت على Stack ويُبطِل الأصل؛ وللتحرير المبكّر استخدم `std::mem::drop(x)` لا `x.drop()` (`E0040`).
-- `Copy` و`Drop` متنافيان، و`non-Copy` لا يعني وجود `Drop` (مثل `&mut T`).
+- `Copy` و`Drop` متنافيان، والأنواع المالكة للكومة مثل `String` و`Vec<u8>` هي غير `Copy` وتنقل ملكيتها افتراضيًا عبر `Move`.
 - لا يضمن `Drop` منع التسريبات ولا يعمل مع `panic = "abort"` ولا يصفّر الأسرار (`zeroize`)؛ طبّق ذلك في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 4.1)](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)، [The Rust Reference (Destructors)](https://doc.rust-lang.org/reference/destructors.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **السابق:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md) | **التالي:** [1.4 الاستعارة والشرائح والسلاسل](04-borrowing-and-slices.md) | **الدليل:** [دليل المستوى](./README.md)
