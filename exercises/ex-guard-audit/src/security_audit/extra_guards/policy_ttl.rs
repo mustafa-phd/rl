@@ -5,8 +5,8 @@
 
 use std::collections::HashSet;
 
-use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_guard_kit::shared::{LocalTypeResolver, strip_raw_ident};
+use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
 

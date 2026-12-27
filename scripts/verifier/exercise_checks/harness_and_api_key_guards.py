@@ -35,7 +35,7 @@ def _check_repeated_uncached_include_str_parses(
         if (
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
-            or crate_dir.name == "ex-guard-kit"
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         for subdir_name in ("src", "tests"):
@@ -144,7 +144,7 @@ def _check_guarded_crate_harness_isolation(
         if (
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
-            or crate_dir.name == "ex-guard-kit"
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         drills_dir = crate_dir / "drills"
@@ -243,7 +243,7 @@ def _check_deprecated_fetch_update_guards(
         if (
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
-            or crate_dir.name == "ex-guard-kit"
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         tests_dir = crate_dir / "tests"

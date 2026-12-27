@@ -1,8 +1,8 @@
+use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{
     audit_app_state_and_order_by, audit_canonical_ed25519_key, audit_primitive_policy_enums,
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
-use ex_guard_kit::ast::ParsedSource;
 
 fn test_canonical_ed25519_key_ast_audit() {
     for (label, src, expected_kind) in [

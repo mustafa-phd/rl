@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use quote::ToTokens;
 use syn::{
     GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, TraitItem, Type,
     Visibility,
@@ -12,11 +11,11 @@ use syn::{
 
 use super::SecurityAuditFinding;
 use super::async_blocking::attrs_have_cfg_test;
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
     attrs_may_have_derive_with_aliases, collect_alias_candidates, walk_expanded_items,
 };
-use ex_guard_kit::shared::last_type_ident;
+use ex_ast_core::shared::last_type_ident;
 
 // ---------------------------------------------------------------------------
 // 9. Public token/cookie/CSRF issuers returning raw `String` (`token_issuer_secret`)
@@ -73,7 +72,7 @@ fn matches_ident_or_prefix(name: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-pub(crate) use ex_guard_kit::shared::contains_ascii_case_insensitive;
+pub(crate) use ex_ast_core::shared::contains_ascii_case_insensitive;
 
 fn is_token_issuer_fn_name(name: &str) -> bool {
     if let Some(rest) = name.strip_prefix("sign_") {
@@ -120,7 +119,7 @@ pub struct CrateStringAliasContext<'a> {
 
 fn collect_pub_type_aliases<'a>(items: &'a [Item], out: &mut HashMap<String, &'a Type>) {
     for item in items {
-        let attrs = ex_guard_kit::shared::item_attrs(item);
+        let attrs = ex_ast_core::shared::item_attrs(item);
         if attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) {
             continue;
         }
@@ -175,7 +174,7 @@ impl<'a> TypeAliasScope<'a> {
             .entry(scope_id)
             .or_insert_with(|| (parent_scope_id, HashMap::new()));
         for item in items {
-            let attrs = ex_guard_kit::shared::item_attrs(item);
+            let attrs = ex_ast_core::shared::item_attrs(item);
             if attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) {
                 continue;
             }
@@ -323,15 +322,7 @@ fn type_contains_raw_string<'a>(
     }
 }
 
-fn compact_type_display(ty: &Type) -> String {
-    let raw = ty.to_token_stream().to_string();
-    raw.replace(" < ", "<")
-        .replace(" >", ">")
-        .replace(" , ", ", ")
-        .replace(" :: ", "::")
-        .replace("( ", "(")
-        .replace(" )", ")")
-}
+use ex_ast_core::shared::compact_type_display;
 
 fn name_matches_issuer_impl_type(name: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
     collect_alias_candidates(name, aliases)

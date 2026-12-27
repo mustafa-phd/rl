@@ -6,7 +6,7 @@ use syn::{
     ReturnType, Signature, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
-use ex_guard_kit::ast::attrs_is_test_only;
+use ex_ast_core::ast::attrs_is_test_only;
 
 pub(super) fn adjust_line(line: usize, offset: usize) -> usize {
     line.saturating_sub(offset).max(1)
@@ -511,48 +511,48 @@ pub(super) fn fn_is_infallible_result_main(
         return false;
     }
     let mut fallible = false;
-    let _ = ex_guard_kit::ast::walker::walk_block_prunable(block, true, |ev, _| {
+    let _ = ex_ast_core::ast::walker::walk_block_prunable(block, true, |ev, _| {
         if fallible {
-            return ex_guard_kit::ast::walker::WalkAction::SkipChildren;
+            return ex_ast_core::ast::walker::WalkAction::SkipChildren;
         }
         match ev {
-            ex_guard_kit::ast::walker::AstEvent::Item(_)
-            | ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Closure(_) | Expr::Async(_)) => {
-                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+            ex_ast_core::ast::walker::AstEvent::Item(_)
+            | ex_ast_core::ast::walker::AstEvent::Expr(Expr::Closure(_) | Expr::Async(_)) => {
+                ex_ast_core::ast::walker::WalkAction::SkipChildren
             }
-            ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Try(_)) => {
+            ex_ast_core::ast::walker::AstEvent::Expr(Expr::Try(_)) => {
                 fallible = true;
-                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+                ex_ast_core::ast::walker::WalkAction::SkipChildren
             }
-            ex_guard_kit::ast::walker::AstEvent::Stmt(Stmt::Macro(sm))
+            ex_ast_core::ast::walker::AstEvent::Stmt(Stmt::Macro(sm))
                 if macro_path_is_fallible(&sm.mac.path) =>
             {
                 fallible = true;
-                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+                ex_ast_core::ast::walker::WalkAction::SkipChildren
             }
-            ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Macro(em))
+            ex_ast_core::ast::walker::AstEvent::Expr(Expr::Macro(em))
                 if macro_path_is_fallible(&em.mac.path) =>
             {
                 fallible = true;
-                ex_guard_kit::ast::walker::WalkAction::SkipChildren
+                ex_ast_core::ast::walker::WalkAction::SkipChildren
             }
-            ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Call(call)) => {
+            ex_ast_core::ast::walker::AstEvent::Expr(Expr::Call(call)) => {
                 if let Expr::Path(ep) = call.func.as_ref()
                     && ep.path.segments.last().is_some_and(|s| s.ident == "Err")
                 {
                     fallible = true;
-                    return ex_guard_kit::ast::walker::WalkAction::SkipChildren;
+                    return ex_ast_core::ast::walker::WalkAction::SkipChildren;
                 }
-                ex_guard_kit::ast::walker::WalkAction::Continue
+                ex_ast_core::ast::walker::WalkAction::Continue
             }
-            ex_guard_kit::ast::walker::AstEvent::Expr(Expr::Return(ret)) => {
+            ex_ast_core::ast::walker::AstEvent::Expr(Expr::Return(ret)) => {
                 if !ret.expr.as_deref().is_some_and(expr_is_ok_unit) {
                     fallible = true;
-                    return ex_guard_kit::ast::walker::WalkAction::SkipChildren;
+                    return ex_ast_core::ast::walker::WalkAction::SkipChildren;
                 }
-                ex_guard_kit::ast::walker::WalkAction::Continue
+                ex_ast_core::ast::walker::WalkAction::Continue
             }
-            _ => ex_guard_kit::ast::walker::WalkAction::Continue,
+            _ => ex_ast_core::ast::walker::WalkAction::Continue,
         }
     });
     !fallible

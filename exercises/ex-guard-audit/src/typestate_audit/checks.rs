@@ -61,13 +61,7 @@ pub(super) fn type_mentions_ident(ty: &Type, ident: &str) -> bool {
     }
 }
 
-pub(super) fn compact_type_display(ty: &Type) -> String {
-    let raw = ty.to_token_stream().to_string();
-    raw.replace(" < ", "<")
-        .replace(" >", ">")
-        .replace(" , ", ", ")
-        .replace(" :: ", "::")
-}
+pub(super) use ex_ast_core::shared::compact_type_display;
 
 pub(super) fn collect_zst_structs(parsed: &ParsedSource) -> HashSet<String> {
     let mut out = HashSet::new();
@@ -285,7 +279,7 @@ pub(super) fn extract_trait_bound_summaries(
             };
             let last_ident = last.ident.to_string();
             let alias_targets = if aliases.contains_key(&last_ident) {
-                ex_guard_kit::ast::collect_alias_candidates(&last_ident, aliases)
+                ex_ast_core::ast::collect_alias_candidates(&last_ident, aliases)
                     .into_iter()
                     .skip(1)
                     .map(str::to_owned)
@@ -350,7 +344,7 @@ pub(super) fn bounds_ref_any(
         extra_aliases.is_some_and(|aliases| {
             sealed_traits
                 .iter()
-                .any(|&st| ex_guard_kit::ast::alias_resolves_to(&b.last_ident, st, aliases))
+                .any(|&st| ex_ast_core::ast::alias_resolves_to(&b.last_ident, st, aliases))
         })
     })
 }
@@ -505,7 +499,7 @@ pub(super) fn has_sealed_trait_bound(
                     if sealed_traits.contains(lname.as_str())
                         || sealed_traits
                             .iter()
-                            .any(|&st| ex_guard_kit::ast::alias_resolves_to(&lname, st, aliases))
+                            .any(|&st| ex_ast_core::ast::alias_resolves_to(&lname, st, aliases))
                     {
                         return true;
                     }

@@ -1,11 +1,12 @@
 //! قواعد `DrillContract` التصريحية لأمان الوصول المتطاير (`MMIO`) والثبات الزمني والتصفير
 //! الآمن وحماية فيضان `PAE` وتدفق الأسرار في البوابة (`ex-09` و`ex-10`).
 
-use crate::ast::{FnBody, ParsedSource};
-use crate::mmio_guard::{
-    body_has_ufcs_ptr_volatile_call, check_fn_local_shadowing, check_mmio_symbol_shadowing,
-};
+#[cfg(feature = "mmio-guard")]
+use crate::mmio_guard::body_has_ufcs_ptr_volatile_call;
+use crate::symbol_shadow::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
+use ex_ast_core::ast::{FnBody, ParsedSource};
 
+#[cfg(feature = "mmio-guard")]
 pub(crate) fn eval_volatile_mmio_fn(
     parsed: &ParsedSource,
     label: &str,
@@ -68,7 +69,7 @@ pub(crate) fn eval_volatile_mmio_fn(
 
 // security-drift-lint: allow(ct_helpers)
 fn fn_has_ct_eq_impl(body: &FnBody<'_>) -> bool {
-    body.has_tainted_param_ct_eq_bitwise_ops()
+    body.has_tainted_param_ct_cmp_bitwise_ops()
         && body.has_call_with_tainted_param_arg(&["black_box"])
 }
 

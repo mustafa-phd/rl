@@ -1,0 +1,38 @@
+[package]
+name = "ex-ast-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.rl]
+role = "helper"
+
+[lib]
+# تُشغَّل اختبارات الحزمة الذاتية عبر `tests/ast_core_tests.rs` (`harness = false`)
+# حتى يظل فحص فشل المختبرات المبدئية (`--workspace --tests`) خاليًا من نتائج libtest ناجحة،
+# بينما ينفّذ `cargo test -p ex-ast-core` جميع اختبارات النواة بالكامل.
+test = false
+
+[[test]]
+name = "ast_core_tests"
+harness = false
+
+[[test]]
+name = "wave11_ast_resolver"
+required-features = ["safety"]
+
+[features]
+default = []
+taint = []
+safety = []
+lifetime-audit = []
+
+[dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
+syn = { workspace = true, features = ["full", "visit", "visit-mut", "extra-traits"] }
+
+[lints]
+workspace = true

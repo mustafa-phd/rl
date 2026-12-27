@@ -84,7 +84,7 @@ def verify_exercise_guard_anti_regression(
                     "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
                 )
 
-        if rel_parts and rel_parts[0] != "ex-guard-kit":
+        if rel_parts and rel_parts[0] not in ("ex-guard-kit", "ex-ast-core"):
             fn_bodies_by_name: Optional[Dict[str, List[str]]] = None
             for gm in _DRILL_SUITE_GUARD_CALL_RE.finditer(masked):
                 method_name = gm.group(1)
@@ -188,7 +188,7 @@ def _check_starter_guard_default_features(
         if (
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
-            or crate_dir.name in ("ex-guard-kit", "ex-guard-audit")
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         manifest = crate_dir / "Cargo.toml"
@@ -229,7 +229,7 @@ def _check_non_exhaustive_enum_guards(
         if (
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
-            or crate_dir.name in ("ex-guard-kit", "ex-guard-audit")
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
         ):
             continue
         src_dir = crate_dir / "src"

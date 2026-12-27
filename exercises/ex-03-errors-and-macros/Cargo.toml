@@ -15,7 +15,7 @@ audit-tags = []
 ex-03-proc-macro = { workspace = true }
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["streaming"] }
 rl-test-utils = { workspace = true }
 trybuild.workspace = true
 

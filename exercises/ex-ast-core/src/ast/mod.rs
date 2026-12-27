@@ -1,0 +1,56 @@
+//! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024
+//! بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء موحّد بوعي السياق (`AstWalker`).
+
+pub mod aliases;
+pub mod attrs;
+#[cfg(feature = "taint")]
+mod branchless;
+pub mod cfg;
+mod fn_body;
+mod generics;
+mod impl_query;
+pub mod item_walker;
+mod item_walker_helpers;
+mod macro_index;
+pub mod macros;
+mod pat_expr;
+#[cfg(feature = "taint")]
+mod scope;
+mod source;
+mod source_types;
+#[cfg(feature = "taint")]
+pub mod taint;
+pub mod walker;
+mod walker_queries;
+
+pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
+pub use aliases::{
+    alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name,
+};
+pub use attrs::attrs_may_have_derive_with_aliases;
+pub use cfg::{attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
+pub use fn_body::FnBody;
+pub use impl_query::ImplQuery;
+pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
+pub use macro_index::MacroIndex;
+pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_macro_tokens};
+pub use pat_expr::{collect_pat_idents, pat_binds_ident};
+#[cfg(feature = "taint")]
+use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
+#[cfg(not(feature = "taint"))]
+use pat_expr::{type_root_ident, unwrap_transparent_expr};
+pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
+#[cfg(feature = "taint")]
+pub use taint::{
+    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
+    bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
+    block_has_non_volatile_write_to_locals_in_source,
+    block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
+    block_has_non_volatile_zero_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals_in_source,
+    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in,
+    expr_const_val_in, expr_is_statically_empty_range,
+    has_reachable_short_circuit_on_tainted_bindings_with_source,
+    has_short_circuit_on_tainted_bindings_with_source, iter_chain_repeat_with_closure,
+    pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
+};

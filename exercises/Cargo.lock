@@ -195,10 +195,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex-ast-core"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "ex-guard-audit"
 version = "0.1.0"
 dependencies = [
- "ex-guard-kit",
+ "ex-ast-core",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -208,8 +217,8 @@ dependencies = [
 name = "ex-guard-kit"
 version = "0.1.0"
 dependencies = [
+ "ex-ast-core",
  "proc-macro2",
- "quote",
  "syn 2.0.119",
 ]
 

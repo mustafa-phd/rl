@@ -11,8 +11,8 @@ use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Visibil
 
 use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;
-use ex_guard_kit::ast::ParsedSource;
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 
 /// سلسلة نصية مستخرجة ومفكوكة التهريب من ملف تدريب أو اختبار.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,16 +275,18 @@ fn collect_block_items_and_strings(
             }
             Stmt::Expr(expr, _) => {
                 collect_expr_strings(expr, raw_src, None, string_candidates);
-                collect_nested_items_in_expr(
-                    expr,
-                    raw_src,
-                    free_fns,
-                    impl_methods,
-                    trait_methods,
-                    top_symbols,
-                    ct_eq_defs,
-                    string_candidates,
-                );
+                ex_ast_core::ast::walker::collect_nested_items_in_expr(expr, |it| {
+                    collect_recursive(
+                        std::slice::from_ref(it),
+                        raw_src,
+                        free_fns,
+                        impl_methods,
+                        trait_methods,
+                        top_symbols,
+                        ct_eq_defs,
+                        string_candidates,
+                    );
+                });
             }
             Stmt::Macro(m) => {
                 collect_macro_strings(&m.mac, raw_src, None, string_candidates);
@@ -303,35 +305,6 @@ fn collect_block_items_and_strings(
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_nested_items_in_expr(
-    expr: &Expr,
-    raw_src: &str,
-    free_fns: &mut BTreeSet<String>,
-    impl_methods: &mut BTreeSet<(String, String)>,
-    trait_methods: &mut BTreeSet<(String, String)>,
-    top_symbols: &mut BTreeSet<String>,
-    ct_eq_defs: &mut Vec<(String, usize)>,
-    string_candidates: &mut Vec<DrillStringCandidate>,
-) {
-    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
-        AstEvent::Stmt(Stmt::Item(it)) => {
-            collect_recursive(
-                std::slice::from_ref(it),
-                raw_src,
-                free_fns,
-                impl_methods,
-                trait_methods,
-                top_symbols,
-                ct_eq_defs,
-                string_candidates,
-            );
-            WalkAction::SkipChildren
-        }
-        _ => WalkAction::Continue,
-    });
 }
 
 fn collect_block_strings(

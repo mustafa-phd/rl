@@ -25,7 +25,7 @@ path = "src/bin/ex_guard_audit.rs"
 test = false
 
 [dependencies]
-ex-guard-kit.workspace = true
+ex-ast-core = { workspace = true, features = ["safety", "lifetime-audit", "taint"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
 syn = { workspace = true, features = ["full", "visit", "extra-traits"] }

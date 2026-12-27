@@ -17,8 +17,8 @@ use super::{
     while_cond_unconditionally_reads,
 };
 use crate::ParsedSource;
-use crate::ast::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
-use crate::ast::{
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
+use ex_ast_core::ast::{
     ConstBoolScope, FnBody, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
     bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in, expr_const_val_in,
     expr_is_statically_empty_range, ident_eq, ident_name, pat_matches_const_val,
@@ -47,32 +47,6 @@ const CONSUMING_LOOP_METHODS: &[&str] = &[
     "last",
     "nth",
 ];
-
-fn iter_chain_repeat_with_closure<'a>(
-    mut expr: &'a Expr,
-    parsed: &ParsedSource,
-) -> Option<&'a syn::ExprClosure> {
-    loop {
-        match unwrap_transparent(expr) {
-            Expr::MethodCall(mc) => {
-                if expr_is_statically_empty_range(expr) {
-                    return None;
-                }
-                expr = &mc.receiver;
-            }
-            Expr::Call(ec) => {
-                if ec.args.len() == 1
-                    && call_matches_name(ec, "repeat_with", parsed)
-                    && let Expr::Closure(closure) = unwrap_transparent(&ec.args[0])
-                {
-                    return Some(closure);
-                }
-                return None;
-            }
-            _ => return None,
-        }
-    }
-}
 
 fn iter_method_closure(mc: &ExprMethodCall) -> Option<(&syn::ExprClosure, Option<bool>)> {
     let method = ident_name(&mc.method);
@@ -117,7 +91,10 @@ impl WaitReadyLoopScan<'_> {
             .iter()
             .any(|&m| ident_eq(&mc.method, m));
         if is_consuming && !expr_is_statically_empty_range(&mc.receiver) {
-            let repeat = iter_chain_repeat_with_closure(&mc.receiver, self.parsed);
+            let parsed = self.parsed;
+            let repeat = ex_ast_core::ast::iter_chain_repeat_with_closure(&mc.receiver, |ec| {
+                call_matches_name(ec, "repeat_with", parsed)
+            });
             let iter_cl = iter_method_closure(mc);
             if repeat.is_some() || iter_cl.is_some() {
                 let reads = iter_cl.is_some_and(|(c, _)| {
@@ -244,7 +221,10 @@ impl WaitReadyLoopScan<'_> {
                 if expr_is_statically_empty_range(&ef.expr) {
                     return;
                 }
-                let repeat = iter_chain_repeat_with_closure(&ef.expr, self.parsed);
+                let parsed = self.parsed;
+                let repeat = ex_ast_core::ast::iter_chain_repeat_with_closure(&ef.expr, |ec| {
+                    call_matches_name(ec, "repeat_with", parsed)
+                });
                 let mut visited = HashSet::new();
                 let reads = block_unconditionally_reads_self(
                     &ef.body,
@@ -489,106 +469,5 @@ impl ReadOutcome {
     }
     pub(super) const fn is_unconditional_helper(self) -> bool {
         (self.ft_hit || self.exit_hit) && !self.ft_no && !self.exit_no
-    }
-}
-
-pub(super) fn analyze_fence_expr(
-    expr: &Expr,
-    source: Option<&ParsedSource>,
-    labels: &mut Vec<String>,
-) -> super::shadow::FenceOutcome {
-    use super::shadow::{FenceOutcome, call_is_compiler_fence_seq_cst};
-    match unwrap_transparent(expr) {
-        Expr::Call(c) => {
-            if call_is_compiler_fence_seq_cst(c, source) {
-                return FenceOutcome::hit();
-            }
-            c.args
-                .iter()
-                .fold(analyze_fence_expr(&c.func, source, labels), |a, arg| {
-                    a.seq(analyze_fence_expr(arg, source, labels))
-                })
-        }
-        Expr::MethodCall(mc) => {
-            let base = mc.args.iter().fold(
-                analyze_fence_expr(&mc.receiver, source, labels),
-                |a, arg| a.seq(analyze_fence_expr(arg, source, labels)),
-            );
-            if ident_eq(&mc.method, "for_each") {
-                base.seq(FenceOutcome::dirty())
-            } else {
-                base
-            }
-        }
-        Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => FenceOutcome::dirty(),
-        Expr::Return(er) => er.expr.as_deref().map_or(FenceOutcome::ret_no_hit(), |e| {
-            analyze_fence_expr(e, source, labels).seq(FenceOutcome::ret_no_hit())
-        }),
-        Expr::Break(eb) => {
-            if let Some(lbl) = &eb.label
-                && let Some(idx) = labels.iter().rposition(|l| l == &ident_name(&lbl.ident))
-                && idx < 32
-            {
-                let mut o = eb.expr.as_ref().map_or(FenceOutcome::no_hit(), |e| {
-                    analyze_fence_expr(e, source, labels)
-                });
-                let bit = 1u32 << idx;
-                o.brk_no |= if (o.ft & 1) != 0 { bit } else { 0 };
-                o.brk_dirty |= if (o.ft & 2) != 0 { bit } else { 0 };
-                o.brk_hit |= if (o.ft & 4) != 0 { bit } else { 0 };
-                o.ft &= !0b111;
-                return o;
-            }
-            FenceOutcome::exits()
-        }
-        Expr::Block(eb) => {
-            let Some(lbl) = &eb.label else {
-                return super::analyze_fence_block(&eb.block, source, labels);
-            };
-            let idx = labels.len();
-            labels.push(ident_name(&lbl.name.ident));
-            let mut o = super::analyze_fence_block(&eb.block, source, labels);
-            labels.pop();
-            if idx < 32 {
-                let bit = 1u32 << idx;
-                for (brk, flag) in [
-                    (&mut o.brk_no, 1),
-                    (&mut o.brk_dirty, 2),
-                    (&mut o.brk_hit, 4),
-                ] {
-                    if (*brk & bit) != 0 {
-                        o.ft |= flag;
-                        *brk &= !bit;
-                    }
-                }
-            }
-            o
-        }
-        Expr::Unsafe(eu) => super::analyze_fence_block(&eu.block, source, labels),
-        Expr::If(eif) => {
-            let co = analyze_fence_expr(&eif.cond, source, labels);
-            let else_f = |lbls: &mut Vec<String>| {
-                eif.else_branch
-                    .as_ref()
-                    .map_or(FenceOutcome::no_hit(), |(_, eb)| {
-                        analyze_fence_expr(eb, source, lbls)
-                    })
-            };
-            let bo = match expr_const_bool_in(&eif.cond, &ConstBoolScope::new()) {
-                Some(true) => super::analyze_fence_block(&eif.then_branch, source, labels),
-                Some(false) => else_f(labels),
-                None => {
-                    let t = super::analyze_fence_block(&eif.then_branch, source, labels);
-                    t.union(else_f(labels))
-                }
-            };
-            co.seq(bo)
-        }
-        Expr::Match(em) => analyze_fence_expr(&em.expr, source, labels).seq(
-            em.arms.iter().fold(FenceOutcome::exits(), |a, arm| {
-                a.union(analyze_fence_expr(&arm.body, source, labels))
-            }),
-        ),
-        _ => FenceOutcome::no_hit(),
     }
 }

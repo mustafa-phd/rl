@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا (5 بـ `[dependencies]` فارغ، و`ex-01-ownership` مع `strict-guards` (`ex-guard-kit`) مفعّلة افتراضيًا وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-guard-kit` و`ex-guard-audit`.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(16 حزمة)**: 12 مختبرًا (5 بـ `[dependencies]` فارغ، و`ex-01-ownership` مع `strict-guards` (`ex-guard-kit`) مفعّلة افتراضيًا وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -11,7 +11,7 @@
    - **`tests/drills.rs`:** `ex-01-ownership/tests/drills.rs`، `ex-02-typestate/tests/drills.rs`، `ex-03-errors-and-macros/tests/drills.rs`، `ex-04-atomics/tests/drills.rs`، `ex-06-web-security/tests/drills.rs`، `ex-07-unsafe-ffi/tests/drills.rs`، `ex-08-perf-swar/tests/drills.rs`، `ex-09-constant-time/tests/drills.rs`، `ex-10-nostd-mmio/tests/drills.rs`، `ex-11-hardening/tests/drills.rs`، `ex-12-invariants/tests/drills.rs`.
    - **اختبارات التكامل:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-03-errors-and-macros/tests/ui_diagnostics.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-05-web-db/tests/web_forms_structural.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-09-constant-time/tests/tokens_tests.rs`، `ex-10-nostd-mmio/tests/hal_tests.rs`، `ex-10-nostd-mmio/tests/xdp_tests.rs`، `ex-11-hardening/tests/hardening_structural.rs`.
    - **ميزانية التخصيص:** `ex-05-web-db/tests/allocation_budgets.rs`، `ex-06-web-security/tests/allocation_budgets.rs`، `ex-07-unsafe-ffi/tests/allocation_budgets.rs`، `ex-08-perf-swar/tests/allocation_budgets.rs`، `ex-09-constant-time/tests/allocation_budgets.rs`، `ex-10-nostd-mmio/tests/allocation_budgets.rs`.
-   - **أدوات الحراسة:** `ex-guard-kit/tests/guard_kit_tests.rs`، `ex-guard-kit/tests/level10_cfg_alias_hardening.rs`، `ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، `ex-guard-kit/tests/wave11_ast_resolver.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/wave11_audit_guards.rs`.
+   - **أدوات الحراسة:** `ex-ast-core/tests/ast_core_tests.rs`، `ex-ast-core/tests/wave11_ast_resolver.rs`، `ex-guard-kit/tests/guard_kit_tests.rs`، `ex-guard-kit/tests/level10_cfg_alias_hardening.rs`، `ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، `ex-guard-kit/tests/wave15_ct_taint_hardening.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/wave11_audit_guards.rs`.
 2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
 3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
 4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
 use syn::{GenericArgument, Item, PathArguments, Type};
 
 fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {

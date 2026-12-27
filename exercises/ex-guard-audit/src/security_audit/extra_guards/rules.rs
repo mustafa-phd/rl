@@ -6,7 +6,7 @@ use super::policy_ttl::{
 };
 use super::raw_secret::RawSecretTypeIndex;
 use super::*;
-use ex_guard_kit::ast::{ItemWalkOptions, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
@@ -113,7 +113,7 @@ fn audit_policy_enum_item(
         .iter()
         .any(|a| a.path().is_ident("non_exhaustive"));
     let derives_de =
-        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Deserialize", aliases);
+        ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Deserialize", aliases);
     let line = line_of(node.ident.span());
     if missing_ne {
         findings.push(SecurityAuditFinding {
@@ -145,9 +145,9 @@ fn audit_issuer_struct_item(
         return;
     }
     let derives_debug =
-        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Debug", aliases);
+        ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Debug", aliases);
     let derives_clone =
-        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Clone", aliases);
+        ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Clone", aliases);
     let line = line_of(node.ident.span());
     if derives_debug {
         findings.push(SecurityAuditFinding {
@@ -173,9 +173,9 @@ fn audit_issuer_struct_item(
 #[must_use]
 pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    ex_guard_kit::ast::walk_expanded_items(
+    ex_ast_core::ast::walk_expanded_items(
         parsed,
-        ex_guard_kit::ast::ItemWalkOptions::default(),
+        ex_ast_core::ast::ItemWalkOptions::default(),
         &mut |item, ctx| match item {
             Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
             Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),

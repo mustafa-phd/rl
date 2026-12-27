@@ -310,7 +310,7 @@ def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path
     except OSError:
         return False
     tracked = [exercises_dir / "Cargo.toml"]
-    for crate_name in ("ex-guard-kit", "ex-guard-audit"):
+    for crate_name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit"):
         crate_dir = exercises_dir / crate_name
         tracked.append(crate_dir / "Cargo.toml")
         src_dir = crate_dir / "src"

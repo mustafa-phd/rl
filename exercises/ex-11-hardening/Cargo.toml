@@ -11,7 +11,7 @@ secret-primitives = { workspace = true, features = ["hmac-framing"] }
 stack-buf-primitives = { workspace = true }
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["safety", "taint"] }
 rl-test-utils = { workspace = true }
 
 [lints]

@@ -1,7 +1,7 @@
 //! فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
 
 use super::*;
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     ItemWalkOptions, block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
     block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, walk_expanded_items,
 };

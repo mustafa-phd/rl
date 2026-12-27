@@ -12,7 +12,7 @@ use super::shadow::{
     ExitFlagAssign, assign_exit_flag_effect, macro_is_diverging, unwrap_transparent,
 };
 use crate::ParsedSource;
-use crate::ast::{
+use ex_ast_core::ast::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in, ident_name,
 };
 

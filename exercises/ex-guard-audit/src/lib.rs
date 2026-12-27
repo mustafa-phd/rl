@@ -13,7 +13,7 @@ pub mod security_audit;
 pub mod symbol_index;
 pub mod typestate_audit;
 
-pub use ex_guard_kit::{
+pub use ex_ast_core::{
     FilteredAstView, ParsedSource, SafetyAuditFinding, UnboundedLifetimeFinding,
     VerifierAuditFinding, VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers,
     audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,

@@ -13,9 +13,10 @@ pub use bypasses::{
     mutate_pub_crate_field, mutate_pub_field, mutate_pub_sealed_mod,
 };
 mod eval;
+#[cfg(feature = "taint")]
 mod security_rules;
 
-use crate::ast::ParsedSource;
+use ex_ast_core::ast::ParsedSource;
 
 pub(crate) type CustomRuleFn = Box<dyn Fn(&ParsedSource, &str) -> Result<(), String>>;
 
@@ -154,49 +155,61 @@ pub(crate) enum ContractRule {
         fn_name: &'static str,
         type_name: &'static str,
     },
+    #[cfg(all(feature = "safety", feature = "taint"))]
     RequireUnsafeBlockInFn {
         fn_name: &'static str,
     },
+    #[cfg(all(feature = "safety", feature = "taint"))]
     RequireCallInUnsafeBlock {
         fn_name: &'static str,
         callee: &'static str,
     },
+    #[cfg(feature = "mmio-guard")]
     RequireVolatileMmioFn {
         fn_name: &'static str,
         intrinsic: &'static str,
         required_tainted_params: usize,
     },
+    #[cfg(feature = "taint")]
     RequireCtEqFn {
         fn_name: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequireCtEqMethod {
         type_name: &'static str,
         method_name: &'static str,
         delegate_fn: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequireBranchlessCtSelect {
         fn_name: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequireVolatileZeroizeFn {
         fn_name: &'static str,
         buf_param: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequireZeroizeDropImpl {
         type_name: &'static str,
         zeroize_fn: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequirePkceCtFn {
         fn_name: &'static str,
         allowed_ct_helpers: Vec<&'static str>,
     },
+    #[cfg(feature = "taint")]
     RequirePaeOverflowGuard {
         fn_name: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequireGatewayCtFlows {
         fn_name: &'static str,
         mac_producer: &'static str,
         pkce_field: &'static str,
     },
+    #[cfg(feature = "taint")]
     RequirePositionalSecretCtAccum {
         fn_name: &'static str,
         secret_param_indices: Vec<usize>,
@@ -208,6 +221,7 @@ pub(crate) enum ContractRule {
 pub struct DrillContract {
     pub(crate) file_label: &'static str,
     pub(crate) rules: Vec<ContractRule>,
+    #[cfg(feature = "safety")]
     pub(crate) check_safety_comments: bool,
 }
 
@@ -218,6 +232,7 @@ impl DrillContract {
         Self {
             file_label,
             rules: Vec::new(),
+            #[cfg(feature = "safety")]
             check_safety_comments: false,
         }
     }

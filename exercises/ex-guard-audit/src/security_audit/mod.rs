@@ -31,10 +31,10 @@ pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
     is_ct_equality_helper_name, is_ct_select_swap_helper_name,
 };
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
-use ex_guard_kit::shared::last_type_ident;
+use ex_ast_core::shared::last_type_ident;
 pub use extra_guards::{
     audit_app_state_and_order_by, audit_primitive_policy_enums, audit_prod_panics,
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
@@ -504,8 +504,8 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 #[must_use]
 pub fn audit_newtype_privacy(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let opts = ex_guard_kit::ast::ItemWalkOptions::default().with_skip_cfg_test(true);
-    ex_guard_kit::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {
+    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(true);
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {
         let Item::Struct(st) = item else {
             return;
         };

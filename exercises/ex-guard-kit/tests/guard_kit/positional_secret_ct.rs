@@ -128,7 +128,7 @@ pub fn build_hybrid_kdf_input(
     );
 }
 
-fn test_rejects_decoys_dead_match_empty_iterables_and_recursive_helpers() {
+fn test_rejects_decoys_and_dead_match_arms() {
     let contract = hybrid_contract();
 
     contract.assert_self_checks(&[
@@ -204,6 +204,13 @@ pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 
 }
 "#,
         ),
+    ]);
+}
+
+fn test_rejects_empty_iterables_and_recursive_helpers() {
+    let contract = hybrid_contract();
+
+    contract.assert_self_checks(&[
         (
             "empty repeat array [0u8; 0] loop decoy",
             r#"
@@ -390,5 +397,6 @@ pub fn build_hybrid_kdf_input(_s: &[u8], c: &[u8; 32], p: &[u8; 32], _ct: &[u8])
 pub fn run() {
     test_accepts_valid_original_and_renamed_secret_ct_accumulations();
     test_rejects_renamed_decoy_wildcard_destructured_and_single_secret_bypasses();
-    test_rejects_decoys_dead_match_empty_iterables_and_recursive_helpers();
+    test_rejects_decoys_and_dead_match_arms();
+    test_rejects_empty_iterables_and_recursive_helpers();
 }

@@ -10,7 +10,7 @@ publish.workspace = true
 tokio = { workspace = true }
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["taint"] }
 rl-test-utils = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]

@@ -10,7 +10,7 @@ publish.workspace = true
 secret-primitives.workspace = true
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["taint"] }
 rl-alloc-counter.workspace = true
 rl-test-utils = { workspace = true }
 

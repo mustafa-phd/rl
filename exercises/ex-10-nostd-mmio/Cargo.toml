@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["mmio-guard", "safety"] }
 rl-alloc-counter.workspace = true
 
 [lints]

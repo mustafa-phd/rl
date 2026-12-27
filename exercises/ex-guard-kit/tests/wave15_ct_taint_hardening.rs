@@ -4,13 +4,13 @@
 
 use ex_guard_kit::DrillContract;
 
-fn ct_eq_contract() -> DrillContract {
+fn ct_cmp_contract() -> DrillContract {
     DrillContract::new("src/lib.rs").require_ct_eq_fn("ct_eq")
 }
 
 #[test]
 fn rejects_collection_and_ordering_short_circuit_bypasses_in_ct_eq() {
-    let contract = ct_eq_contract();
+    let contract = ct_cmp_contract();
 
     contract.assert_self_checks(&[
         (
@@ -155,7 +155,7 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[test]
 fn preserves_legitimate_ct_eq_length_check_and_non_map_from_collect() {
-    let contract = ct_eq_contract();
+    let contract = ct_cmp_contract();
 
     let valid = r#"
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {

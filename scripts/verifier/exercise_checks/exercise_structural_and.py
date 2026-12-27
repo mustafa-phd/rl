@@ -97,7 +97,7 @@ def verify_exercise_newtype_privacy(
         for crate_dir in sorted(exercises_dir.iterdir()):
             if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                 continue
-            if crate_dir.name.startswith("ex-guard-"):
+            if crate_dir.name.startswith("ex-guard-") or crate_dir.name == "ex-ast-core":
                 continue
             src_dir = crate_dir / "src"
             if src_dir.is_dir():

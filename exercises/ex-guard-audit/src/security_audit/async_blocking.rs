@@ -13,9 +13,9 @@ use syn::{
 };
 
 use super::SecurityAuditFinding;
-use ex_guard_kit::ast::ParsedSource;
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_guard_kit::shared::last_type_ident;
+use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_ast_core::shared::last_type_ident;
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
@@ -45,7 +45,7 @@ pub(super) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
 }
 
 pub(super) fn item_has_cfg_test(item: &Item) -> bool {
-    attrs_have_cfg_test(ex_guard_kit::shared::item_attrs(item))
+    attrs_have_cfg_test(ex_ast_core::shared::item_attrs(item))
 }
 
 // ---------------------------------------------------------------------------

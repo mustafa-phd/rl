@@ -7,8 +7,8 @@ mod unwind;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ex_guard_kit::ast::walker::WalkAction;
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::walker::WalkAction;
+use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, ReachableEvent, attrs_is_false_in_prod, attrs_is_test_only,
     pat_binds_ident, walk_expanded_items, walk_reachable_block, walk_reachable_expr,
 };
@@ -174,7 +174,7 @@ struct FileFfiContext<'a> {
 impl<'a> FileFfiContext<'a> {
     fn collect_items(&mut self, items: &'a [Item]) {
         for item in items {
-            let a = ex_guard_kit::shared::item_attrs(item);
+            let a = ex_ast_core::shared::item_attrs(item);
             if attrs_is_false_in_prod(a) || attrs_is_test_only(a) {
                 continue;
             }
