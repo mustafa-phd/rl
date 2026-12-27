@@ -450,6 +450,8 @@ println!("hybrid downgrade-resistant policy verified");
 // hybrid downgrade-resistant policy verified
 ```
 
+**شرح مختصر:** ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`HYBRID`) عند تفعيل `require_pqc` وتشترط نجاح `x25519_ok` دائمًا.
+
 </details>
 
 ---
@@ -467,61 +469,41 @@ println!("hybrid downgrade-resistant policy verified");
 ```rust
 // [خارجي: يتطلب ml-kem (0.3) و subtle و zeroize و secret-primitives]
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
-use secret_primitives::SecretKeyBytes;
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
-
-fn build_hybrid_ikm(
-    classical_shared: &SecretKeyBytes<32>,
-) -> Result<(Vec<u8>, Zeroizing<[u8; 64]>), &'static str> {
+use {secret_primitives::SecretKeyBytes, subtle::ConstantTimeEq, zeroize::Zeroizing};
+type HybridOut = (Vec<u8>, Zeroizing<[u8; 64]>);
+pub fn build_hybrid_ikm(cl: &SecretKeyBytes<32>) -> Result<HybridOut, &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
-    let (ct, sender_ss) = ek.encapsulate();
-    let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
-    if !bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice())) {
-        return Err("ML-KEM-768 decapsulation mismatch");
-    }
-    let pqc = SecretKeyBytes::<32>::from_writer(|out| out.copy_from_slice(s_ss.as_slice()));
-    let zero = [0u8; 32];
-    if bool::from(classical_shared.as_bytes().ct_eq(&zero) | pqc.as_bytes().ct_eq(&zero)) {
-        return Err("all-zero classical or PQC shared secret rejected");
-    }
+    let (ct, s_ss) = ek.encapsulate();
+    let (s_ss, r_ss) = (Zeroizing::new(s_ss), Zeroizing::new(dk.decapsulate(&ct)));
+    let ok = s_ss.as_slice().ct_eq(r_ss.as_slice())
+        & !(cl.as_bytes().ct_eq(&[0; 32]) | s_ss.as_slice().ct_eq(&[0; 32]));
+    bool::from(ok).then_some(()).ok_or("bad ML-KEM or zero secret")?;
     let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared.as_bytes());
-    ikm[32..].copy_from_slice(pqc.as_bytes());
+    (ikm[..32].copy_from_slice(cl.as_bytes()), ikm[32..].copy_from_slice(s_ss.as_slice()));
     Ok((ct.as_slice().to_vec(), ikm))
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تولّد `build_hybrid_ikm` زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين بزمن ثابت عبر `ct_eq`.
-2. تجمع فحصَي السرّ الصفري بـ `|` غير المختصر فوق `subtle::Choice` لرفض أي سرّ كلاسيكي أو ما بعد كمّي صفري بلا تسريب توقيت.
-3. تدمج السرَّين (`ss_classical || ss_pqc`) داخل مخزن `Zeroizing<[u8; 64]>` يُصفَّر تلقائيًا عند الخروج من النطاق.
+1. تولّد `build_hybrid_ikm` زوج `ML-KEM-768` وتغلّف ثم تفكّ التغليف داخل `Zeroizing`، وتتأكّد من تطابق السرَّين ورفض الأسرار الصفرية بزمن ثابت عبر `ct_eq` و`|` غير المختصر.
+2. تدمج السرَّين (`ss_classical || ss_pqc`) داخل مخزن `Zeroizing<[u8; 64]>` يُصفَّر تلقائيًا عند الخروج من النطاق.
 
 بعد تجهيز `ikm`، ننفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لربط معرّف المجموعة والسياق والنص المغلّف:
 
 ```rust
 // [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use zeroize::Zeroizing;
-
-fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8]) -> Zeroizing<[u8; 32]> {
-    // 1) HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-SHA256(salt, IKM)
-    let mut prk = Zeroizing::new([0u8; 32]);
-    let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
+use {sha2::Sha256, zeroize::Zeroizing};
+pub fn hkdf_extract_and_expand(ikm: &[u8; 64], ctx: &[u8], ct: &[u8]) -> Zeroizing<[u8; 32]> {
+    let (mut prk, mut okm) = (Zeroizing::new([0u8; 32]), Zeroizing::new([0u8; 32]));
+    let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("salt");
     ext.update(ikm);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
-    // 2) HKDF-Expand (RFC 5869 §2.3, كتلة وحيدة T(1)): OKM = HMAC-SHA256(PRK, info || 0x01)
-    let mut session_key = Zeroizing::new([0u8; 32]);
-    let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("32-byte PRK");
-    exp.update(&(0x11ECu16).to_be_bytes());
-    exp.update(&(context.len() as u64).to_be_bytes());
-    exp.update(context);
-    exp.update(&(ct.len() as u64).to_be_bytes());
-    exp.update(ct);
-    exp.update(&[0x01]);
-    FixedOutput::finalize_into(exp, (&mut *session_key).into());
-    session_key
+    let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("prk");
+    for part in [&0x11ECu16.to_be_bytes()[..], &(ctx.len() as u64).to_be_bytes(), ctx,
+        &(ct.len() as u64).to_be_bytes(), ct, &[0x01]] { exp.update(part); }
+    FixedOutput::finalize_into(exp, (&mut *okm).into());
+    okm
 }
 ```
 

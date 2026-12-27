@@ -262,6 +262,10 @@ println!("bswap_and_rotr64 ABI verified");
 // bswap_and_rotr64 ABI verified
 ```
 
+**شرح خطوةً بخطوة:**
+1. تصدّر `#[unsafe(no_mangle)] pub extern "C"` الرمز بواجهة C القياسية، وتعكس `swap_bytes()` البايتات قبل التدوير اليميني `rotate_right(n)`.
+2. تتحقّق عبارتا `assert_eq!` من عكس البايتات وحده (`n = 0`) ومن الجمع بين العكس والتدوير بمقدار `8` بتات يمينًا.
+
 </details>
 
 ---

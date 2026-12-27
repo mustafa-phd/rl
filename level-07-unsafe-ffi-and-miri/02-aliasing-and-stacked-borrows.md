@@ -354,6 +354,8 @@ println!("a={}, b={}", p.a, p.b);
 // a=9, b=1
 ```
 
+**شرح مختصر:** تشتق `swap_fields` مؤشّرًا خامًا واحدًا `base` ثم تستخدم `&raw mut` للوصول إلى الحقلين المتباعدين `a` و`b` وتبديلهما بأمان دون انتهاك الترادف.
+
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs):**
@@ -412,62 +414,39 @@ define noundef i64 @update_and_read(
 النوع ذو الإشارة الذاتية يحمل مؤشّرًا لحقل داخل نفسه؛ نقله بـ `mem::swap` يترك المؤشّر معلّقًا (**استخدام بعد التحرير — `UAF`**). إضافة **`PhantomPinned`** تُسقط سمة `Unpin` (`!Unpin`)، وإرجاع **`Pin<Rc<Self>>`** يمنع `DerefMut` (`&mut Self`) وإعادة وسم `Unique` الخاصة بـ `Box`:
 
 ```rust
-use std::cell::{Cell, UnsafeCell};
-use std::marker::PhantomPinned;
-use std::pin::Pin;
-use std::ptr::NonNull;
-use std::rc::Rc;
+use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, ptr::NonNull, rc::Rc};
 
 struct PinnedSensorFrame {
     samples: UnsafeCell<[i32; 4]>,
     peak_ptr: Cell<Option<NonNull<i32>>>,
     _pin: PhantomPinned,
 }
-impl PinnedSensorFrame {
-    fn new(samples: [i32; 4]) -> Pin<Rc<Self>> {
-        let pinned = Rc::pin(Self {
-            samples: UnsafeCell::new(samples), peak_ptr: Cell::new(None), _pin: PhantomPinned,
-        });
-        let raw = pinned.as_ref().samples.get().cast::<i32>().wrapping_add(1);
-        pinned.as_ref().peak_ptr.set(NonNull::new(raw));
-        pinned
-    }
-    fn peak(self: Pin<&Self>) -> i32 {
-        let p = self.peak_ptr.get().expect("initialized in new");
-        // SAFETY: `self` مثبّت داخل `Pin<Rc<Self>>` بلا `&mut Self` منذ `new()`.
-        unsafe { *p.as_ptr() }
-    }
-}
-let frame = PinnedSensorFrame::new([12, 47, 31, 19]);
-assert_eq!(frame.as_ref().peak(), 47);
+let frame = Rc::pin(PinnedSensorFrame {
+    samples: UnsafeCell::new([12, 47, 31, 19]), peak_ptr: Cell::new(None), _pin: PhantomPinned,
+});
+let raw = frame.as_ref().samples.get().cast::<i32>().wrapping_add(1);
+frame.as_ref().peak_ptr.set(NonNull::new(raw));
+let p = frame.as_ref().peak_ptr.get().expect("initialized");
+// SAFETY: `frame` مثبّت داخل `Pin<Rc<Self>>` بلا `&mut Self` منذ التثبيت.
+assert_eq!(unsafe { *p.as_ptr() }, 47);
 ```
 
 **شرح خطوةً بخطوة:**
 1. يجمع `PinnedSensorFrame` العيّنات داخل `UnsafeCell<[i32; 4]>` ومؤشّرًا داخليًا `peak_ptr` وعلامة `_pin: PhantomPinned` لإسقاط `Unpin`.
-2. تثبّت `new` الكائن في الكومة عبر `Rc::pin` ثم تشتق المؤشّر الداخلي `raw` من `samples.get()` بعد التثبيت، وتقرأ `peak(self: Pin<&Self>)` العنصر بأمان دون `&mut Self`.
+2. نثبّت الكائن في الكومة عبر `Rc::pin` ثم نشتق المؤشّر الداخلي `raw` من `samples.get()` بعد التثبيت ونقرأ القيمة `47` بأمان (التنفيذ المرجعي الكامل في [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).
 
-وعند تشغيله واستنساخ `Pin<Rc<Self>>` يبقى العنوان المثبّت على الكومة ثابتًا تمامًا:
+وعند استنساخ `Pin<Rc<Self>>` يبقى العنوان المثبّت على الكومة ثابتًا تمامًا:
 
 ```rust
-use std::cell::{Cell, UnsafeCell};
-use std::marker::PhantomPinned;
-use std::ptr::NonNull;
-use std::rc::Rc;
+use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, ptr::NonNull, rc::Rc};
 
-struct PinnedVal {
-    data: UnsafeCell<i32>,
-    self_ptr: Cell<Option<NonNull<i32>>>,
-    _pin: PhantomPinned,
-}
-
+struct PinnedVal { data: UnsafeCell<i32>, ptr: Cell<Option<NonNull<i32>>>, _p: PhantomPinned }
 let frame = Rc::pin(PinnedVal {
-    data: UnsafeCell::new(47),
-    self_ptr: Cell::new(None),
-    _pin: PhantomPinned,
+    data: UnsafeCell::new(47), ptr: Cell::new(None), _p: PhantomPinned,
 });
-frame.as_ref().self_ptr.set(NonNull::new(frame.as_ref().data.get()));
+frame.as_ref().ptr.set(NonNull::new(frame.as_ref().data.get()));
 let cloned = frame.clone();
-let p = cloned.as_ref().self_ptr.get().expect("initialized");
+let p = cloned.as_ref().ptr.get().expect("initialized");
 // SAFETY: `cloned` يشير لنفس التخصيص المثبّت في `Rc::pin` بلا نقل.
 let val = unsafe { *p.as_ptr() };
 println!("peak_sample={val}");
@@ -475,27 +454,21 @@ println!("peak_sample={val}");
 ```
 
 **شرح خطوةً بخطوة:**
-1. نثبّت `PinnedVal` على الكومة بـ `Rc::pin` ونربط `self_ptr` بعنوان `data.get()` بعد التثبيت مباشرةً.
+1. نثبّت `PinnedVal` على الكومة بـ `Rc::pin` ونربط `ptr` بعنوان `data.get()` بعد التثبيت مباشرةً.
 2. تستنسخ `frame.clone()` عدّاد المراجع فقط دون تحريك الكائن المثبّت، فتقرأ `*p.as_ptr()` القيمة `47` بأمان.
 
 ومحاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` تُرفض وقت الترجمة (`E0599`) لأن `Rc<T>` لا يطبّق `DerefMut`:
 
 ```rust
 // ❌ Rc<T> لا يطبّق DerefMut، فيُرفض Pin<Rc<SensorFrame>>::as_mut() بـ E0599
-use std::cell::{Cell, UnsafeCell};
-use std::marker::PhantomPinned;
-use std::pin::Pin;
-use std::rc::Rc;
+use std::{cell::UnsafeCell, marker::PhantomPinned, pin::Pin, rc::Rc};
 
 struct SensorFrame {
     _samples: UnsafeCell<[i32; 4]>,
-    _peak: Cell<Option<*const i32>>,
     _pin: PhantomPinned,
 }
-
 let mut frame: Pin<Rc<SensorFrame>> = Rc::pin(SensorFrame {
     _samples: UnsafeCell::new([1, 2, 3, 4]),
-    _peak: Cell::new(None),
     _pin: PhantomPinned,
 });
 let _mut_pin = frame.as_mut(); // خطأ ترجمة E0599: `Rc<SensorFrame>: DerefMut`
@@ -542,79 +515,53 @@ impl IntrusiveNode {
 
 يجمع هذا الملحق تطبيق `TaggedRef<'a, T>` كاملًا باستخدام واجهة **`NonNull::from(target).map_addr(|a| a | tag)`** الآمنة تمامًا دون أي حاجة إلى `unsafe { NonNull::new_unchecked(...) }`، مع اختبار النقل والمشاركة عبر الخيوط (التنفيذ المرجعي الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)):
 
-نبدأ ببناء **`TaggedRef<'a, T>`** بواجهات `Strict Provenance` الآمنة (`map_addr` و`addr`):
+نبدأ بدمج الوسم واستعادته عبر واجهات `Strict Provenance` الآمنة (`map_addr` و`addr`):
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull};
 
 #[derive(Clone, Copy)]
-struct TaggedRef<'a, T> {
-    ptr: NonNull<T>,
-    _marker: PhantomData<&'a T>,
-}
-impl<'a, T> TaggedRef<'a, T> {
-    fn from_ref(target: &'a T, tag: usize) -> Self {
-        let mask = align_of::<T>() - 1;
-        assert!(tag <= mask);
-        let ptr = NonNull::from(target).map_addr(|a| a | tag);
-        Self { ptr, _marker: PhantomData }
-    }
-    fn tag(self) -> usize {
-        self.ptr.as_ptr().addr() & (align_of::<T>() - 1)
-    }
-    fn get(self) -> &'a T {
-        let mask = align_of::<T>() - 1;
-        let clean = self.ptr.as_ptr().map_addr(|a| a & !mask);
-        // SAFETY: بُني من `&'a T` حيّ واستُعيد العنوان المحاذى مع Provenance.
-        unsafe { &*clean }
-    }
-}
+struct TaggedRef<'a, T>(NonNull<T>, PhantomData<&'a T>);
+
 let val = 42u64;
-let tr = TaggedRef::from_ref(&val, 0b101);
-assert_eq!((tr.tag(), *tr.get()), (5, 42));
+let mask = align_of::<u64>() - 1;
+let tag = 0b101usize;
+assert!(tag <= mask);
+let tr = TaggedRef(NonNull::from(&val).map_addr(|a| a | tag), PhantomData);
+let recovered_tag = tr.0.as_ptr().addr() & mask;
+let clean = tr.0.as_ptr().map_addr(|a| a & !mask);
+// SAFETY: بُني من `&val` الحيّ واستُعيد العنوان المحاذى مع Provenance.
+let target: &u64 = unsafe { &*clean };
+assert_eq!((recovered_tag, *target), (5, 42));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يربط `TaggedRef<'a, T>` بين `NonNull<T>` و`_marker: PhantomData<&'a T>`، وتدمج `from_ref` الوسم في بتّات المحاذاة الدنيا عبر `map_addr(|a| a | tag)` بلا `unsafe`.
-2. تستخرج `tag` الوسم عبر `addr()`، بينما تمسحه `get` عبر `map_addr(|a| a & !mask)` لاستعادة `&'a T` مع الحفاظ على `Provenance`.
+1. يربط `TaggedRef<'a, T>` بين `NonNull<T>` و`PhantomData<&'a T>`، ويدمج `map_addr(|a| a | tag)` الوسم في بتّات المحاذاة الدنيا بلا `unsafe`.
+2. يستخرج `addr() & mask` الوسم بينما يمسحه `map_addr(|a| a & !mask)` لاستعادة `&u64` مع الحفاظ على مصدر المؤشّر (Provenance؛ التنفيذ الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`).
 
 ولإتاحة النقل والمشاركة عبر الخيوط بأمان، نُعيد `Send` و`Sync` بشرط `T: Sync` فقط (تطابقًا مع `&'a T`) ونختبره داخل `thread::scope`:
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull, thread};
-
 #[derive(Clone, Copy)]
 struct SharedTag<'a, T>(NonNull<T>, PhantomData<&'a T>);
-impl<'a, T> SharedTag<'a, T> {
-    fn new(r: &'a T, tag: usize) -> Self {
-        Self(NonNull::from(r).map_addr(|a| a | tag), PhantomData)
-    }
-    fn parts(self) -> (usize, &'a T) {
-        let mask = align_of::<T>() - 1;
-        let clean = self.0.as_ptr().map_addr(|a| a & !mask);
-        // SAFETY: العنوان المحاذى مشتق من `&'a T` حيّ مع Provenance سليم.
-        (self.0.as_ptr().addr() & mask, unsafe { &*clean })
-    }
-}
-// SAFETY: يطابق `&'a T` (قراءة مشتركة مقيّدة بـ `'a`) فالنقل والمشاركة آمنان عند `T: Sync`.
+// SAFETY: يطابق `&'a T` (قراءة مشتركة مقيّدة بـ `'a`) فالنقل آمن عند `T: Sync`.
 unsafe impl<T: Sync> Send for SharedTag<'_, T> {}
-// SAFETY: مشاركة `&SharedTag` لا تمنح إلا `&T` وقراءة وسم ثابت بلا تعديل.
+// SAFETY: مشاركة `&SharedTag` لا تمنح إلا قراءة مشتركة `&T` بلا تعديل.
 unsafe impl<T: Sync> Sync for SharedTag<'_, T> {}
-
-let value: u64 = 42;
-let tagged = SharedTag::new(&value, 0b101);
+fn bits<T>(t: SharedTag<'_, T>) -> usize { t.0.as_ptr().addr() & 7 }
+let val = 42u64;
+let tag = SharedTag(NonNull::from(&val).map_addr(|a| a | 0b101), PhantomData);
 let (t1, t2) = thread::scope(|s| {
-    let a = s.spawn(move || tagged.parts());
-    let b = s.spawn(|| tagged.parts());
-    (a.join().unwrap(), b.join().unwrap())
+    (s.spawn(move || bits(tag)).join().unwrap(), s.spawn(|| bits(tag)).join().unwrap())
 });
-println!("send=({}, {}), sync=({}, {})", t1.0, *t1.1, t2.0, *t2.1);
-// send=(5, 42), sync=(5, 42)
+println!("send_tag={t1}, sync_tag={t2}");
+// send_tag=5, sync_tag=5
 ```
 
 **شرح خطوةً بخطوة:**
 1. نقيّد `Send` و`Sync` لـ `SharedTag<'_, T>` بشرط `T: Sync` لأن كلًا من النقل والمشاركة لا يمنح إلا قراءة مشتركة `&'a T` ووسمًا ثابتًا.
-2. يُثبت الاختبار داخل `thread::scope` سلامة النقل (`move ||`) والمشاركة (`||`) لـ `value = 42` والوسم `0b101` فيطبع `send=(5, 42), sync=(5, 42)`.
+2. يُثبت الاختبار داخل `thread::scope` سلامة النقل (`move ||`) والمشاركة (`||`) لـ `val = 42` والوسم `0b101` فيطبع `send_tag=5, sync_tag=5`.
 
 ---
 

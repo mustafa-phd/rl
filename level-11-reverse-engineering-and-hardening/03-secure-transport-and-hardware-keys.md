@@ -257,6 +257,10 @@ println!("rate-limited HSM verified");
 // rate-limited HSM verified
 ```
 
+**شرح خطوةً بخطوة:**
+1. ترفض `sign` أي عملية بعد بلوغ `max_ops` بإرجاع `Err("rate limit exceeded")`، مما يحدّ من استغلال الوحدة كـ `Signing Oracle`.
+2. تُثبت الاختبارات نجاح أول عمليتَي توقيع على `RateLimitedHsm` ثم رفض العملية الثالثة عند بلوغ السقف.
+
 </details>
 
 ---
@@ -304,12 +308,9 @@ println!("rate-limited HSM verified");
 use std::sync::{Arc, Mutex};
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
-use rustls::sign::Signer;
-use rustls::SignatureScheme;
-
+use rustls::{sign::Signer, SignatureScheme};
 #[derive(Debug)]
 struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
-
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let s = self.session.lock().map_err(|_| rustls::Error::General("lock".into()))?;
@@ -328,19 +329,9 @@ impl Signer for Pkcs11Key {
 ثانيًا، نطبّق سمة `SigningKey` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
 
 ```rust
-// [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use std::sync::{Arc, Mutex};
-use cryptoki::{object::ObjectHandle, session::Session};
-use rustls::sign::{Signer, SigningKey};
-use rustls::{SignatureAlgorithm, SignatureScheme};
-
-#[derive(Debug)]
-struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
-impl Signer for Pkcs11Key {
-    fn sign(&self, _msg: &[u8]) -> Result<Vec<u8>, rustls::Error> { Ok(Vec::new()) }
-    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
-}
-
+// [خارجي: تابع Pkcs11Key مع حزمتي rustls و cryptoki (PKCS#11)]
+use std::sync::Arc;
+use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
 impl SigningKey for Pkcs11Key {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
         offered.contains(&SignatureScheme::ED25519).then(|| {

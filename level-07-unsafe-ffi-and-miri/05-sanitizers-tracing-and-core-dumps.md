@@ -326,6 +326,8 @@ println!("ok={:?}, oob={:?}", checked_slice(&pkt, 1, 2), checked_slice(&pkt, usi
 // ok=Some([32, 48]), oob=None
 ```
 
+**شرح مختصر:** تمنع `checked_add` فيضان الجمع وتعيد `buf.get(offset..end)` النتيجة `None` بأمان عند تجاوز الحدود دون أي `panic!`.
+
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `checked_ffi_slice` و`AuditSpan::record_redacted` بصفر تبعيات في [`ex-07-unsafe-ffi/src/observability.rs`](../exercises/ex-07-unsafe-ffi/src/observability.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و`cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.

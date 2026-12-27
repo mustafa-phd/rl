@@ -249,6 +249,8 @@ println!("hardened frame parser + fuzz regressions ok");
 // hardened frame parser + fuzz regressions ok
 ```
 
+**شرح مختصر:** تفرض `parse_frame_safe` سقف `1024` بايت وتستخدم `split_at_checked` لرفض العيّنات المبتورة أو المتضخمة بـ `None` بلا أي `panic!`.
+
 </details>
 
 ---

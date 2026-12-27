@@ -415,6 +415,8 @@ println!("tlv zero-copy parser ok");
 // tlv zero-copy parser ok
 ```
 
+**شرح مختصر:** تقتطع `split_at_checked` الترويسة (`2` بايت) ثم الحمولة بطول `hdr[1]` دون نسخ أو `panic!`، وتعيد `None` فورًا عند بتر الدخل.
+
 </details>
 
 ---
@@ -468,11 +470,8 @@ fn decode_quic_frame_type(input: &[u8]) -> Option<(u64, &[u8])> {
     let val = raw[1..].iter().fold(u64::from(raw[0] & 0x3F), |acc, &b| (acc << 8) | u64::from(b));
     (val >= min_val).then_some((val, rest))
 }
-
 assert_eq!(decode_quic_frame_type(&[0x25]), Some((37, &[][..])));
 assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع إطار غير أدنى
-println!("RFC 9000 frame-type ok");
-// RFC 9000 frame-type ok
 ```
 
 **شرح خطوةً بخطوة:**
@@ -487,22 +486,12 @@ println!("RFC 9000 frame-type ok");
 ```rust
 // [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
 use bytes::{Buf, Bytes, BytesMut};
-
-fn try_decode_zero_copy(
-    buf: &mut BytesMut,
-    max_payload: usize,
-) -> Result<Option<Bytes>, &'static str> {
-    if buf.len() < 4 {
-        return Ok(None);
-    }
-    if buf[0] != 1 || (buf[1] & !0x0F) != 0 {
+fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>, &'static str> {
+    let Some(hdr) = buf.get(..4) else { return Ok(None); };
+    let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+    if hdr[0] != 1 || (hdr[1] & !0x0F) != 0 || len > max {
         buf.clear();
-        return Err("invalid version or reserved flags");
-    }
-    let len = usize::from(u16::from_be_bytes([buf[2], buf[3]]));
-    if len > max_payload {
-        buf.clear();
-        return Err("payload too large");
+        return Err("invalid header or payload too large");
     }
     if buf.len() < 4 + len {
         return Ok(None);
@@ -514,7 +503,7 @@ fn try_decode_zero_copy(
 
 **شرح خطوةً بخطوة:**
 1. تعيد الدالة `Ok(None)` بأمان إذا لم تكتمل الترويسة (`buf.len() < 4`) أو لم تصل الحمولة كاملةً (`buf.len() < 4 + len`).
-2. عند فشل فحص الإصدار أو الأعلام المحجوزة أو سقف `max_payload`، تفرّغ `buf.clear()` المخزن وتعيد خطأً لإغلاق الاتصال فورًا (`Fail-Closed`).
+2. عند فشل فحص الإصدار أو الأعلام المحجوزة أو سقف `max`، تفرّغ `buf.clear()` المخزن وتعيد خطأً لإغلاق الاتصال فورًا (`Fail-Closed`).
 3. تتخطّى `buf.advance(4)` الترويسة وتقتطع `buf.split_to(len).freeze()` شريحة `Bytes` مملوكة بزمن $O(1)$ دون نسخ.
 
 ### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`DecoderState::Poisoned`)، وصدّ `EmptyFrameFlood`
@@ -524,92 +513,49 @@ fn try_decode_zero_copy(
 وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ بتعريف حالة التسمّم ودالتي `poison` و `finish`:
 
 ```rust
-#[derive(Debug, PartialEq)]
-enum DecodeErr { Truncated, Poisoned }
-#[derive(Default, PartialEq)]
-enum DecoderState { #[default] ReadingHeader, Poisoned }
-
-#[derive(Default)]
+#[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
+#[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
 struct PoisonableBuffer { buf: Vec<u8>, pos: usize, state: DecoderState }
-
 impl PoisonableBuffer {
-    fn poison(&mut self, err: DecodeErr) -> DecodeErr {
-        self.buf.clear();
-        self.pos = 0;
-        self.state = DecoderState::Poisoned;
-        err
-    }
     fn finish(&mut self) -> Result<(), DecodeErr> {
-        match (&self.state, self.pos == self.buf.len()) {
-            (DecoderState::Poisoned, _) => Err(DecodeErr::Poisoned),
-            (DecoderState::ReadingHeader, true) => Ok(()),
-            (DecoderState::ReadingHeader, false) => Err(self.poison(DecodeErr::Truncated)),
+        (self.state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
+        if self.pos != self.buf.len() {
+            (self.buf.clear(), self.state = DecoderState::Poisoned);
+            return Err(DecodeErr::Truncated);
         }
+        Ok(())
     }
 }
-let mut partial = PoisonableBuffer { buf: vec![1], ..Default::default() };
-assert_eq!(partial.finish(), Err(DecodeErr::Truncated));
+let mut p = PoisonableBuffer { buf: vec![1], pos: 0, state: DecoderState::ReadingHeader };
+assert_eq!((p.finish(), p.finish()), (Err(DecodeErr::Truncated), Err(DecodeErr::Poisoned)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفرّغ الدالة المساعدة `poison` المخزن وتنقل `self.state` من `DecoderState::ReadingHeader` إلى الحالة الطرفية `DecoderState::Poisoned` بحيث تُرفض كل الاستدعاءات اللاحقة.
-2. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست مسمّمة وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
-3. عند وجود بايتات مبتورة، تسمّم `finish` الحالة فورًا وتعيد `DecodeErr::Truncated` بدل قبول تدفق ناقص بصمت.
+1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست مسمّمة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
+2. عند وجود بايتات مبتورة، تفرّغ المخزن وتنقل الحالة نهائيًا إلى `Poisoned` فتعيد `Truncated` ثم `Poisoned` في أي استدعاء لاحق.
 
-وفوق حالة التسمّم هذه، تفحص دالة `next_frame` الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
+وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
 
 ```rust
 const MAX_PAYLOAD: usize = 1024;
 #[derive(Debug, PartialEq)]
-enum FrameErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood, Poisoned }
-
-struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
-
-impl FrameExtractor {
-    fn poison(&mut self, err: FrameErr) -> FrameErr {
-        self.buf.clear();
-        self.pos = 0;
-        self.poisoned = true;
-        err
-    }
-    fn next_frame(&mut self) -> Result<Option<(u8, u8, &[u8])>, FrameErr> {
-        if self.poisoned {
-            return Err(FrameErr::Poisoned);
-        }
-        let Some((hdr, body)) = self.buf[self.pos..].split_at_checked(4) else {
-            return Ok(None);
-        };
-        let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
-        if hdr[0] != 1 {
-            return Err(self.poison(FrameErr::BadVersion(hdr[0])));
-        }
-        if (hdr[1] & !0x0F) != 0 {
-            return Err(self.poison(FrameErr::BadFlags(hdr[1])));
-        }
-        if len > MAX_PAYLOAD {
-            return Err(self.poison(FrameErr::TooLarge(len)));
-        }
-        if body.len() < len {
-            return Ok(None);
-        }
-        self.empty_run = if len == 0 { self.empty_run + 1 } else { 0 };
-        if self.empty_run > 8 {
-            return Err(self.poison(FrameErr::EmptyFlood));
-        }
-        self.pos += 4 + len;
-        Ok(Some((hdr[0], hdr[1], &self.buf[self.pos - len..self.pos])))
-    }
+enum FrameErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood }
+fn validate_header(hdr: [u8; 4], empty_run: &mut usize) -> Result<usize, FrameErr> {
+    let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+    (hdr[0] == 1).then_some(()).ok_or(FrameErr::BadVersion(hdr[0]))?;
+    ((hdr[1] & !0x0F) == 0).then_some(()).ok_or(FrameErr::BadFlags(hdr[1]))?;
+    (len <= MAX_PAYLOAD).then_some(()).ok_or(FrameErr::TooLarge(len))?;
+    *empty_run = if len == 0 { *empty_run + 1 } else { 0 };
+    (*empty_run <= 8).then_some(len).ok_or(FrameErr::EmptyFlood)
 }
-let mut dec = FrameExtractor {
-    buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0, poisoned: false,
-};
-assert_eq!(dec.next_frame(), Ok(Some((1, 1, &b"hi"[..]))));
+let mut empty_run = 0;
+assert_eq!(validate_header([1, 1, 0, 2], &mut empty_run), Ok(2));
+assert_eq!(validate_header([2, 0, 0, 0], &mut empty_run), Err(FrameErr::BadVersion(2)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `next_frame` علم التسمّم أولًا، ثم تقتطع الترويسة (`4` بايتات) بـ `split_at_checked` وتقرأ الطول بترتيب `Big-Endian`.
-2. ترفض وتسمّم المحلّل فورًا عند مخالفة الإصدار (`hdr[0] != 1`) أو الأعلام المحجوزة أو تجاوز `MAX_PAYLOAD`، بينما تعيد `Ok(None)` فقط عند عدم اكتمال الحمولة بعد.
-3. يلاحق `empty_run` عدد الإطارات الفارغة المتتالية ويسمّم الجلسة بـ `FrameErr::EmptyFlood` فور تجاوز `8` إطارات فارغة متتابعة.
+1. ترفض `validate_header` فورًا مخالفة الإصدار (`hdr[0] != 1`) أو الأعلام المحجوزة أو تجاوز `MAX_PAYLOAD` قبل قراءة الحمولة.
+2. يلاحق `empty_run` عدد الإطارات الفارغة المتتالية ويرفض الجلسة بـ `FrameErr::EmptyFlood` فور تجاوز `8` إطارات فارغة متتابعة، ثم يسمّم `FrameDecoder` حالته بالكامل عند أي خطأ.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
@@ -647,31 +593,21 @@ println!("deadline budget helper verified");
 ثم نطبّق هذه المهلة الإجمالية داخل حلقة القراءة الكاملة على `TcpStream` لصدّ هجمات `Slowloris`:
 
 ```rust
-use std::io::{self, ErrorKind, Read};
-use std::net::TcpStream;
-use std::time::Instant;
-
-fn read_exact_with_deadline(
-    stream: &mut TcpStream,
-    mut dst: &mut [u8],
-    deadline: Instant,
-) -> io::Result<()> {
+use std::{io::{self, ErrorKind, Read}, net::TcpStream, time::Instant};
+fn read_exact_with_deadline(s: &mut TcpStream, mut dst: &mut [u8], dl: Instant) -> io::Result<()> {
     while !dst.is_empty() {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))?;
-        stream.set_read_timeout(Some(remaining))?;
-        match stream.read(dst) {
-            Ok(0) => return Err(io::Error::from(ErrorKind::UnexpectedEof)),
+        let rem = dl.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+        s.set_read_timeout(Some(rem.ok_or(ErrorKind::TimedOut)?))?;
+        match s.read(dst) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => dst = &mut dst[n..],
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         }
     }
     Ok(())
 }
-let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
+let _f: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
 ```
 
 **شرح خطوةً بخطوة:**

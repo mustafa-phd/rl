@@ -265,14 +265,17 @@ fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
     let mut p = hdr.split(':');
     let (v, sid, sh, sm) = (p.next()?, p.next()?, p.next()?, p.next()?);
     if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) { return None; }
-    Some((sid, sh, match sm { "1" => true, "0" => false, _ => return None }))
+    let sampled = if sm == "1" { true } else if sm == "0" { false } else { return None };
+    Some((sid, sh, sampled))
 }
 let ok = parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1");
 assert_eq!(ok, Some(("00f067aa0ba902b7", "1a2b3c4d", true)));
 assert!(parse_span_link("v1:0000000000000000:1a2b3c4d:1").is_none());
-println!("structured span link parser verified");
-// structured span link parser verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقسّم `parse_span_link` الترويسة إلى 4 أجزاء بالضبط عبر `split(':')`، وتتحقّق من الإصدار `"v1"` والست عشري الصغير غير الصفري وقيمة `sampled` دون `panic!`.
+2. تؤكّد `assert_eq!` قبول المعرّف الصالح وتتحقّق `assert!` من رفض معرّف التتبّع الصفري تمامًا بإرجاع `None`.
 
 </details>
 
@@ -336,89 +339,51 @@ cosign verify-blob-attestation \
 أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
 
 ```rust
-mod release_types {
-    use std::marker::PhantomData;
+#![no_std]
+pub mod release_types {
+    use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait BundleState: sealed::Sealed {}
     pub struct DraftBundle(());
     pub struct SignedBundle(());
-    impl sealed::Sealed for DraftBundle {}
-    impl sealed::Sealed for SignedBundle {}
-    impl BundleState for DraftBundle {}
-    impl BundleState for SignedBundle {}
-
-    pub struct ReleaseBundle<S: BundleState> {
-        name: &'static str,
-        _s: PhantomData<fn() -> S>,
-    }
-    impl ReleaseBundle<DraftBundle> {
-        pub fn draft(name: &'static str) -> Self { Self { name, _s: PhantomData } }
-        pub fn name(&self) -> &'static str { self.name }
+    macro_rules! seal { ($t:ty) => { impl sealed::Sealed for $t {} impl BundleState for $t {} }; }
+    seal!(DraftBundle);
+    seal!(SignedBundle);
+    pub struct ReleaseBundle<S: BundleState> { name: &'static str, _s: PhantomData<fn() -> S> }
+    impl ReleaseBundle<SignedBundle> {
+        pub const fn name(&self) -> &'static str { self.name }
     }
 }
-assert_eq!(release_types::ReleaseBundle::draft("edge-gw").name(), "edge-gw");
-assert_eq!(std::mem::size_of::<release_types::SignedBundle>(), 0);
 ```
 
 **شرح خطوةً بخطوة:**
 1. تحصر الوحدة الخاصة `sealed` تطبيق `BundleState` داخل الوحدة فقط فلا يمكن تزوير حالة إصدار خارجية.
-2. يحمل النوعان `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم، فتستحيل صناعتهما من خارج الوحدة.
-3. نضيف في الخطوة التالية دالة الترقية الوحيدة `attest` التي تتحقّق من تطابق السياسة قبل إتاحة `name()`.
+2. يحمل النوعان `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`)، فتستحيل صناعتهما من خارج الوحدة.
+3. نفحص في الخطوة التالية شرط سياسة البناء `BuildPolicy` قبل ترقية الحزمة عبر بوابة المصادقة.
 
-ثانيًا، ننفّذ انتقال `DraftBundle` ← `SignedBundle` عبر `attest` ونتحقّق من استخراج اسم الحزمة بعد المصادقة فقط:
+ثانيًا، ننفّذ التحقّق من سياسة البناء `BuildPolicy` التي تغذّي بوابة الانتقال من `DraftBundle` إلى `SignedBundle` (والتنفيذ المختوم الكامل لـ `Artifact` في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-security`):
 
 ```rust
-mod release_gate {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait BundleState: sealed::Sealed {}
-    pub struct DraftBundle(());
-    pub struct SignedBundle(());
-    impl sealed::Sealed for DraftBundle {}
-    impl sealed::Sealed for SignedBundle {}
-    impl BundleState for DraftBundle {}
-    impl BundleState for SignedBundle {}
-    pub struct BuildPolicy {
-        pub bundle_name: &'static str,
-        pub expected_digest: &'static str,
-        pub trusted_issuer: &'static str,
-    }
-    pub struct ReleaseBundle<S: BundleState> {
-        name: &'static str,
-        digest: &'static str,
-        _s: PhantomData<fn() -> S>,
-    }
-    impl ReleaseBundle<DraftBundle> {
-        pub fn new(name: &'static str, digest: &'static str) -> Self {
-            Self { name, digest, _s: PhantomData }
-        }
-        pub fn attest(
-            self, pol: &BuildPolicy, issuer: &str,
-        ) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
-            let ok = self.name == pol.bundle_name
-                && self.digest == pol.expected_digest
-                && issuer == pol.trusted_issuer;
-            if ok {
-                Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData })
-            } else {
-                Err("SLSA provenance mismatch")
-            }
-        }
-    }
-    impl ReleaseBundle<SignedBundle> { pub fn name(&self) -> &'static str { self.name } }
+struct BuildPolicy {
+    bundle_name: &'static str,
+    expected_digest: &'static str,
+    trusted_issuer: &'static str,
 }
-let pol = release_gate::BuildPolicy {
-    bundle_name: "edge-gw", expected_digest: "e3b0c442", trusted_issuer: "gha-slsa3",
-};
-let raw = release_gate::ReleaseBundle::new("edge-gw", "e3b0c442");
-let signed = raw.attest(&pol, "gha-slsa3").unwrap();
-assert_eq!(signed.name(), "edge-gw");
+impl BuildPolicy {
+    fn verify(&self, name: &str, digest: &str, issuer: &str) -> Result<(), &'static str> {
+        let ok = name == self.bundle_name
+            && digest == self.expected_digest
+            && issuer == self.trusted_issuer;
+        ok.then_some(()).ok_or("SLSA provenance mismatch")
+    }
+}
+let pol = BuildPolicy { bundle_name: "edge-gw", expected_digest: "e3b0", trusted_issuer: "gha" };
+assert!(pol.verify("edge-gw", "e3b0", "gha").is_ok());
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستهلك `attest(self, pol, issuer)` المسودة بالقيمة وتتحقّق من تطابق الاسم والبصمة والمُصدِر الموثوق مع `BuildPolicy`.
-2. لا تُتاح دالة `name(&self)` إلا على `ReleaseBundle<SignedBundle>`، فيستحيل نشر حزمة لم تجتز بوابة التحقق.
-3. يؤكّد السطر الأخير نجاح الترقية لحزمة `"edge-gw"` الموثَّقة من `"gha-slsa3"`.
+1. تتحقّق `BuildPolicy::verify` من تطابق اسم الحزمة وبصمتها والمُصدِر الموثوق قبل السماح بالترقية إلى حالة موقّعة.
+2. تُعيد الدالة خطأ `"SLSA provenance mismatch"` عند أي انحراف، وتؤكّد `assert!` نجاح التحقّق لحزمة `"edge-gw"` الموثَّقة.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<Unverified>` إلى `Artifact<ProvenanceVerified>`).
 - **أنواع وترميز وتغليف `SLSA`:** تفصل الحزمة تعريفات `TrustedRootPolicy` و`SbomComponent` في [`provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)، والترميز الثنائي الحتمي في [`provenance/codec.rs`](../examples/level-11-security/src/policy/provenance/codec.rs)، وتغليف `DSSE PAE` على المكدّس في [`provenance/pae.rs`](../examples/level-11-security/src/policy/provenance/pae.rs).

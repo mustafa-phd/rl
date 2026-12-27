@@ -312,6 +312,8 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 // verified: Hello
 ```
 
+**شرح مختصر:** تكتب `copy_prefix_into_uninit` البايتات الأولى فقط في `dst[..n]` عبر `slot.write(b)` ثم تستدعي `assume_init_mut()` على البادئة المهيّأة حصرًا.
+
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`) والتحقق بـ Miri:**
@@ -370,7 +372,7 @@ println!("nonnull_num={num}");
 1. يؤكّد السطران الأولان أن `Option<NonNull<u64>>` يطابق حجم مؤشّر واحد بفضل **تحسين الفجوة الصفرية (`NPO`)** بينما يكبر `Option<*mut u64>` عنه، وأن `NonNull::new(ptr::null_mut())` يعيد `None` بأمان.
 2. يشتق `NonNull::from(&mut num)` مؤشّرًا غير صفري `nn` ثم يعدّل `num` عبر `*nn.as_mut() += 8` لتصبح `50`.
 
-ونتحقّق في المقطع التالي من التغاير المشترك (`Covariant`) لـ `NonNull<T>` واستخدام `NonNull::dangling()` للشرائح الفارغة والأنواع صفرية الحجم (`ZST`):
+ونتحقّق أولًا من التغاير المشترك (`Covariant`) لـ `NonNull<T>` بتقليص عمر `&'static str` إلى عمر محلي `'a`:
 
 ```rust
 use std::ptr::NonNull;
@@ -378,12 +380,23 @@ use std::ptr::NonNull;
 fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
     p
 }
-
 let static_ref: &'static str = "principal-rust";
 let nn_static: NonNull<&'static str> = NonNull::from(&static_ref);
 let local_view: NonNull<&str> = shrink_nonnull(nn_static);
 // SAFETY: `static_ref` حيّ ولا توجد كتابة متداخلة أثناء القراءة.
 let s: &str = unsafe { *local_view.as_ref() };
+println!("s={s}");
+// s=principal-rust
+```
+
+**شرح خطوةً بخطوة:**
+1. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) بتقليص عمر `nn_static` (`NonNull<&'static str>`) إلى `local_view`.
+2. نقرأ القيمة `s` بأمان عبر `*local_view.as_ref()` ما دام `static_ref` حيًّا بلا كتابة متداخلة.
+
+وفي الخطوة التالية نستخدم `NonNull::dangling()` لبناء شريحة فارغة وقراءة نوع صفري الحجم (`ZST`) بلا أي تخصيص على الكومة:
+
+```rust
+use std::ptr::NonNull;
 
 let empty_ptr: NonNull<u32> = NonNull::dangling();
 // SAFETY: الطول 0، و`dangling()` غير صفري ومحاذٍ لـ `u32`.
@@ -391,13 +404,13 @@ let empty: &[u32] = unsafe { std::slice::from_raw_parts(empty_ptr.as_ptr(), 0) }
 let zst_ptr: NonNull<()> = NonNull::dangling();
 // SAFETY: `()` نوع صفري الحجم `ZST` والقراءة الصفرية صالحة.
 let () = unsafe { zst_ptr.as_ptr().read() };
-println!("s={s}, empty={}", empty.len());
-// s=principal-rust, empty=0
+println!("empty={}", empty.len());
+// empty=0
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) بتقليص `nn_static` (`NonNull<&'static str>`) إلى `local_view` وقراءة `s` عبر `*local_view.as_ref()`.
-2. يثبت `empty_ptr` و`zst_ptr` (`NonNull::dangling()`) صلاحية الشريحة الفارغة `empty` وقراءة النوع صفري الحجم `()` عبر `read()` بلا تخصيص على الكومة.
+1. ينشئ `empty_ptr = NonNull::dangling()` مؤشّرًا غير صفري ومحاذًى لبناء الشريحة الفارغة `empty` بطول `0` بلا تخصيص.
+2. يُثبت `zst_ptr` صلاحية قراءة النوع صفري الحجم `()` عبر `read()` لأنه لا يقرأ أي بايت فعلي من الذاكرة.
 
 وعند محاولة تقليص العمر في `*mut T` يرفض المترجم الشيفرة فورًا لكون `*mut T` غير متغاير (`Invariant`):
 
