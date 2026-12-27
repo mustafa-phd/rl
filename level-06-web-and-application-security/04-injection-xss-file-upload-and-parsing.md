@@ -33,7 +33,6 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
-
 **ما يحدث خطوة خطوة:**
 1. يدمج `list_items` قيمة `Path(dir)` مباشرةً عبر `format!` في جملة `ORDER BY`، فيُحقن أي نص `SQL` إضافي كتعليمة.
 2. يكتفي `upload` بفحص `!body.is_empty()` دون التحقق من نوع البايتات، فيقبل ملف `SVG` محمّلًا بشيفرة نصية ويعيد `StatusCode::OK`.
@@ -75,7 +74,6 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
-
 **ما يحدث خطوة خطوة:**
 1. يحصر `list_items` معامل المسار `d` في قيمتين ثابتتين (`"asc"` و`"desc"`) تعيدان نصًا ثابتًا (`&'static str`)، ويرفض أي نص آخر بـ `StatusCode::BAD_REQUEST`.
 2. يفحص `upload` البايتات السحرية لـ `PNG` (`\x89PNG\r\n\x1a\n`) أو `JPEG` (`0xFF 0xD8 0xFF`) عبر `starts_with`.
@@ -101,7 +99,6 @@ curl -i http://127.0.0.1:3000/items/desc
 ```
 
 ---
-
 ## 1. مثال عملي: الاستعلامات المعلَّمة (`Parameterized SQL`) عبر `libsql`
 
 **المشكلة في جملة:** دمج قيمة مستخدم داخل نص `SQL` عبر `format!` يفتح **حقن قواعد البيانات (`SQLi`)**، حيث يفسّر محرك قاعدة البيانات `' OR '1'='1` كتعليمة منطقية لا كنص.
@@ -125,14 +122,12 @@ async fn find_role_by_email(conn: &Connection, raw_email: &str) -> libsql::Resul
     })
 }
 ```
-
 **ما يحدث خطوة خطوة:**
 1. تُرسل `conn.query` نص الاستعلام الثابت `SELECT role FROM users WHERE email = ?1` منفصلًا عن البيانات.
 2. يربط الماكرو `params![raw_email]` مدخل المستخدم كقيمة نصية صرفة، فلا يُفسَّر `' OR '1'='1` كشرط منطقي أبدًا.
 3. تقرأ `rows.next().await?` أول صف وتستخرج العمود `0` صراحةً كسلسلة عبر `row.get::<String>(0)?`.
 
 ---
-
 ## 2. قائمة سماح `enum` لمعرّفات `ORDER BY` ضد `SQLi` (`const fn`)
 
 **المشكلة في جملة:** لا تصلح المعاملات المربوطة (`?1`) لأسماء الأعمدة أو اتجاه الفرز، فدمج مدخل المستخدم في `ORDER BY` يفتح حقن `SQL` أعمى بالوقت (**`Time-based Blind SQLi`**).
@@ -158,7 +153,6 @@ const DEFAULT_SORT: &str = order_sql(SortField::Price, SortDir::Desc);
 const ALT_SORT: &str = order_sql(SortField::CreatedAt, SortDir::Asc);
 assert_eq!((DEFAULT_SORT, ALT_SORT), ("ORDER BY price DESC", "ORDER BY created_at ASC"));
 ```
-
 **ما يحدث خطوة خطوة:**
 1. يقيّد التعدادان `SortField` و`SortDir` الأعمدة والاتجاهات المسموحة في مجموعة مغلقة.
 2. تُطابق `const fn order_sql` كل زوج ممكن وتعيد شريحة نصية ثابتة `&'static str` مكتوبة في الشيفرة المصدرية.
@@ -179,7 +173,6 @@ fn parse_order_clause(field: &str, dir: &str) -> Result<&'static str, &'static s
 assert_eq!(parse_order_clause("price", "desc"), Ok("ORDER BY price DESC"));
 assert!(parse_order_clause("price; DROP TABLE users--", "asc").is_err());
 ```
-
 **ما يحدث خطوة خطوة:**
 1. تستقبل `parse_order_clause` مدخل المستخدم النصي `(field, dir)` وتطابقه حرفيًا مع الأزواج الأربعة المسموحة.
 2. تُعيد كل حالة صالحة جملة `&'static str` ثابتة بدل دمج المدخل في الاستعلام.
@@ -205,7 +198,6 @@ let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `S
 **لماذا يفشل؟** حصر أسماء الأعمدة في `enum` يغلق حقن `SQL` في `ORDER BY` قبل تشغيل الخادم.
 
 ---
-
 ## 3. احتواء المسارات ضد `Path Traversal` و`Zip Slip`
 
 **المشكلة في جملة:** تمرير مسار نسبي غير مفحوص مثل `../../etc/passwd` يتيح للمهاجم قراءة ملفات النظام (**`Path Traversal`**) أو الكتابة خارج دليل فك ضغط الأرشيف (**`Zip Slip`**).
@@ -238,7 +230,6 @@ assert!(safe_join(Path::new("/u"), "../../etc/passwd").is_err());
 3. تضمّ `clean` إلى `base` فقط إن لم يكن فارغًا، فتبقى النتيجة محصورة داخل `base`.
 
 ---
-
 ## 4. ترميز `HTML` (`escape_html_text`) ضد `XSS`
 
 **المشكلة في جملة:** إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة (`&`, `<`, `>`, `"`, `'`) يمكّن المهاجم من حقن وسوم `<script>` (**`XSS`**).
@@ -271,7 +262,6 @@ assert_eq!(escape_html_text("<script>'x'</script>"), "&lt;script&gt;&#x27;x&#x27
 3. يُثبت التأكيد تحوّل `<script>'x'</script>` إلى نص بريء لا ينفّذه المتصفح كوسم.
 
 ---
-
 ## 5. الترميز السياقي لسلاسل `JavaScript` داخل `<script>`
 
 **المشكلة في جملة:** ترميز `HTML` وحده ينهار داخل `<script>` لأن محلّل `HTML` يغلق الوسم فور رؤية `</script>` حتى داخل سلسلة نصية في `JavaScript`.
@@ -304,7 +294,6 @@ assert_eq!(escape_js_string("</script>"), r"\u003C/script\u003E");
 3. يمنع ذلك محلّل `HTML` من إغلاق وسم `<script>` مبكرًا مع بقاء النص سليمًا داخل محرك `JavaScript`.
 
 ---
-
 ## 6. منع حقن أوامر النظام (`Command Injection`) عبر `Command::arg`
 
 **المشكلة في جملة:** تمرير مدخل مستخدم إلى مُفسّر أوامر النظام (`sh -c`) يتيح للمهاجم تنفيذ أوامر اعتباطية عبر `;` أو `$(...)`، كما أن اسم ملف يبدأ بـ `-` قد يُفسَّر كخيار للبرنامج.
@@ -332,7 +321,6 @@ assert_eq!(cmd.get_program(), "/usr/bin/pdfinfo");
 3. تُعامَل القيمة `-malicious;rm -rf /` كاسم ملف حرفي واحد، فلا تُنفَّذ `;` ولا يُفسَّر `-malicious` كخيار.
 
 ---
-
 ## 7. تعقيم `HTML` الغني عبر `ammonia`
 
 **المشكلة في جملة:** السماح للمستخدم بتنسيق نص غني (`<b>`, `<code>`) وتعقيمه بـ `Regex` يسقط فورًا أمام وسوم متداخلة أو غير مغلقة.
@@ -362,7 +350,6 @@ fn strips_script_tags() {
 3. يؤكد الاختبار بقاء `<b>hi</b>` سليمًا بعد إزالة `<script>alert(1)</script>` بالكامل.
 
 ---
-
 ## 8. هزيمة حجب الخدمة بالتعابير النمطية (`ReDoS`) بالزمن الخطي `O(n)` في حزمة `regex`
 
 **المشكلة في جملة:** محركات التعبيرات النمطية القائمة على التراجع (`Backtracking`) تنهار بـ **رفض الخدمة بالتعبيرات النمطية (`ReDoS`)** بزمن أسي `O(2^n)` أمام أنماط متداخلة مثل `^(a+)+$`.
@@ -390,7 +377,6 @@ fn no_catastrophic_backtracking() {
 3. تُعيد `is_match` القيمة `false` بزمن خطي `O(n)` في جزء من المللي ثانية دون استنزاف المعالج.
 
 ---
-
 ## 9. فحص `Magic Bytes` ومقطع `PNG IHDR` ضد `Pixel Flood`
 
 **المشكلة في جملة:** الثقة بامتداد الملف تتيح رفع `SVG` باسم `avatar.png`، كما أن صورة `PNG` صغيرة قد تعلن أبعادًا ضخمة (`65535 × 65535`) تُسقط الخادم بـ `OOMKilled` (**فيضان البكسلات `Pixel Flood`**).
@@ -452,7 +438,6 @@ assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 3. في الإنتاج داخل [`checksum-primitives`](../examples/checksum-primitives/src/lib.rs) يُسرّع جدول البحث المبني وقت الترجمة الحساب، وتوفر `Crc32Ieee` (`new` و`update` و`finalize`) فحصًا متدفقًا لمقاطع الصور بلا `unsafe` ولا تبعيات خارجية.
 
 ---
-
 ## 10. قراءة أبعاد `JPEG` من علامات بداية الإطار (`SOF`)
 
 **المشكلة في جملة:** بخلاف `PNG`، لا تقع أبعاد `JPEG` عند إزاحة ثابتة (`b[3]`) لأن أغلب الصور الحقيقية تبدأ بمقاطع `APP0/JFIF` (`0xE0`) أو `APP1/EXIF` (`0xE1`) قبل علامة **بداية الإطار (`SOF`)**.
@@ -487,7 +472,6 @@ assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 > **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا ملفات تعريف ارتباط مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
 
 ---
-
 ## 11. منع حقن قوالب الخادم (`SSTI`) بقوالب `Askama` المترجَمة وقت البناء
 
 **المشكلة في جملة:** تمرير مدخل المستخدم مباشرةً إلى محرك قوالب وقت التشغيل (مثل `render_str(user_input)`) يسمح للمهاجم بحقن تعبيرات مثل `{{ 7*7 }}` وتنفيذ شيفرة على الخادم (**حقن قوالب الخادم `SSTI` — Server-Side Template Injection**).
@@ -516,7 +500,6 @@ assert_eq!(html, "<p>Hello, {{ 7*7 }}&lt;b&gt;x&lt;/b&gt;</p>");
 3. يؤكد الاختبار بقاء `{{ 7*7 }}` كنص حرفي دون تقييم وتحوّل `<b>` إلى `&lt;b&gt;` لمنع `SSTI` و`XSS` معًا.
 
 ---
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق `ammonia` على تعقيم `Regex`؟** لأن `HTML` ليس لغة منتظمة؛ أي `Regex` يمكن خداعه بـ **البرمجة النصية المتحوّرة عبر المواقع (`mXSS` — Mutation XSS)** أو وسوم غير مغلقة، بينما تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي (`html5ever`) وتعيد تسلسل شجرة `DOM` النظيفة فقط.
@@ -582,58 +565,79 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 </details>
 
 ---
-
 ## ملحق: التحصين المتقدّم للتحليل ومعالجة الوسائط (Advanced Parsing Appendix)
 
 بعد إتقان الفصل بالأنواع وفحص `Magic Bytes`/`SOF`/`IHDR` أعلاه، يجمع هذا الملحق الحل الموحد الكامل لـ `validate_upload` وتصنيفات الحقن المتقدمة ومخاطر خطوط معالجة الوسائط وتوافق `JSON`:
 
 ### 1. التنفيذ الموحد الكامل لـ `validate_upload` مع مسح `JPEG` (`APP0` + `SOF`) و`PNG IHDR`
 
-أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً بايتات الحشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0`) حتى أول علامة `SOF` حقيقية وترفض الترويسة المبتورة:
-
+أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً حشو `0xFF` و`RST0..RST7`/`TEM` و`APP0`) حتى أول `SOF` حقيقية (`0xC0`/`0xC2`) وترفض الترويسة المزوّرة أو المبتورة:
 ```rust
 fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
-    let u = |o: usize| u16::from_be_bytes([b[o], b[o + 1]]) as u32;
-    let mut i = 2usize;
-    while i + 3 < b.len() && b[i] == 0xFF {
-        let (m, len) = (b[i + 1], u(i + 2) as usize);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
-        let end = (i + 2).checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("len")?;
+    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
+    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+    while b.get(i) == Some(&0xFF) {
+        while b.get(i) == Some(&0xFF) { i += 1; }
+        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { return Err("no SOF"); }
+        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
+            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
+        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof { return if len < 7 { Err("bad SOF") } else { Ok((u(i + 7), u(i + 5))) }; }
-        i = end;
+        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
     }
-    Err("missing SOF")
-}
+    Err("missing SOF") }
 assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 ```
-
 **ما يحدث خطوة خطوة:**
-1. تتحقق `parse_jpeg_sof` من `SOI` وتتخطى بايتات الحشو المتكررة `0xFF` وعلامات `RST0..RST7`/`TEM` المستقلة وترفض العلامات غير الصالحة (`0x00 | 0xD8`) أو نهاية الصورة قبل إيجاد `SOF`.
-2. تتخطى `APP0` بـ `checked_add(len)` مع اشتراط `len >= 2` ثم تقرأ الأبعاد `(w, h)` من أول علامة `SOF` حقيقية وترفض أي `SOF` مبتور (`len < 7`).
+1. تشترط `parse_jpeg_sof` بادئة `SOI` و`0xFF` قبل كل علامة (فترفض `b[2] == 0x00`) وتتخطى حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` بـ `checked_add(l)`.
+2. تقرأ الأبعاد `(w, h)` من أول `SOF` صالحة (`0xC0`/`0xC2`) وترفض أي `SOF` مبتور (`l < 7`).
 
-وتلفّ `validate_upload` فحص اسم الملف وسقف الحجم مع `jpeg_sof_dims` قبل إرجاع ترويسات التنزيل الآمن (`image/jpeg`، `attachment`، `nosniff`):
+وبالآلية نفسها تستخرج `jpeg_sof_dims` أبعاد `JPEG` دون قراءة إزاحة ثابتة `b[3]`:
 ```rust
 fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 11 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
-    let (m, len) = (b[3], u16::from_be_bytes([b[4], b[5]]) as usize);
-    if matches!(m, 0x00 | 0xD8) || m != 0xC0 || len < 7 { return Err("bad SOF"); }
-    Ok((u16::from_be_bytes([b[9], b[10]]) as u32, u16::from_be_bytes([b[7], b[8]]) as u32))
-}
+    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
+    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+    while b.get(i) == Some(&0xFF) {
+        while b.get(i) == Some(&0xFF) { i += 1; }
+        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { return Err("no SOF"); }
+        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
+            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
+        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
+        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
+    }
+    Err("missing SOF") }
+assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1]), Ok((1, 1)));
+```
+**ما يحدث خطوة خطوة:**
+1. تشترط `jpeg_sof_dims` بادئة `0xFF` قبل كل علامة فترفض الترويسات المزوّرة (`b[2] == 0x00`) والمبتورة (`l < 7`).
+2. تتجاوز حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` وتعيد `(w, h)` من أول `SOF` صالحة (`0xC0`/`0xC2`).
+
+وتلفّ `validate_upload` فحص الاسم (`..` و`/` و`\`) والحجم وتمييز `PNG IHDR` أو `JPEG` عبر `jpeg_sof_dims(b)?` مع سقف البكسلات:
+```rust
 fn validate_upload(
-    name: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64,
+    name: &str, b: &[u8], max_b: usize, max_px: u64,
 ) -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    if name.is_empty() || name.contains("..") || bytes.len() > max_bytes { return Err("bad"); }
-    let (w, h) = jpeg_sof_dims(bytes)?;
-    if (w as u64).saturating_mul(h as u64) > max_pixels { return Err("pixels"); }
-    Ok(("image/jpeg", "attachment", "nosniff"))
-}
+    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\']);
+    if bad || b.is_empty() || b.len() > max_b { return Err("bad"); }
+    let u4 = |s: &[u8]| u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
+    let jpeg_sof_dims = |d: &[u8]| -> Result<(u32, u32), &'static str> {
+        if d.len() < 11 || &d[..3] != [0xFF, 0xD8, 0xFF] { return Err("bad"); }
+        Ok((u16::from_be_bytes([d[9], d[10]]) as u32, u16::from_be_bytes([d[7], d[8]]) as u32)) };
+    let (ct, (w, h)) = if b.len() >= 24 && &b[..4] == b"\x89PNG" && &b[12..16] == b"IHDR" {
+        ("image/png", (u4(&b[16..20]), u4(&b[20..24])))
+    } else if b.starts_with(&[0xFF, 0xD8]) { ("image/jpeg", jpeg_sof_dims(b)?) }
+    else { return Err("unsupported"); };
+    (u64::from(w) * u64::from(h) <= max_px).then_some((ct, "attachment", "nosniff")).ok_or("px") }
 assert!(validate_upload("a.jpg", &[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1], 64, 4).is_ok());
 ```
+**ما يحدث خطوة خطوة:**
+1. ترفض `validate_upload` الاسم الفارغ أو الحاوي على `..`/`/`/`\` والملف الفارغ أو المتجاوز لـ `max_b`.
+2. تميّز `PNG IHDR` أو تفوّض `JPEG` إلى `jpeg_sof_dims(b)?` وتفحص سقف البكسلات قبل إعادة `(ct, "attachment", "nosniff")`.
 
 ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:
-
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::injection::{ImageFormat, InjectionError, validate_image_upload};
@@ -649,7 +653,6 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
     assert_eq!(validate_image_upload(&jpeg, 4096), Ok(ImageFormat::Jpeg));
 }
 ```
-
 **ما يحدث خطوة خطوة:**
 1. ترفض `validate_image_upload` أي ترويسة `PNG IHDR` بطول خاطئ أو `CRC-32` مزوّر (`UnsupportedImageFormat`) كما تفحص تأطير `JPEG SOF` وأبعاده ضد `Pixel Flood` والـ `Polyglots`.
 2. للتنفيذ الموحد الكامل لرفع صور JPEG وPNG راجع [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
@@ -665,7 +668,6 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو العزل بـ `seccomp`/`Landlock`.
 - **تجريد بيانات صور JPEG الوصفية:** تفحص وتجرّد [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) (`has_jpeg_exif_metadata` و`strip_jpeg_exif_metadata`) مقاطع البيانات الوصفية من ملفات الصور قبل حفظها.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
-
 ```rust
 const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1; // 9_007_199_254_740_991
 fn requires_string_encoding_in_json(id: u64) -> bool {
@@ -682,7 +684,6 @@ assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\x1b'
 println!("sanitized: {clean}");
 // sanitized: alice  [INFO] admin ok [31m
 ```
-
 **ما يحدث خطوة خطوة:**
 1. تحدّد `requires_string_encoding_in_json` ما إذا كان المعرّف يتجاوز `JS_MAX_SAFE_INTEGER` (`2^53 - 1`) لتسلسله كسلسلة نصية في `JSON`.
 2. تستبدل `sanitize_log_field` كل محرف تحكم (`c.is_control()`) بمسافة، فتُبطل `\r` و`\n` و`\x1b`.

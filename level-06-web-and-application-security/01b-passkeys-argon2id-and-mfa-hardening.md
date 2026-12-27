@@ -150,7 +150,7 @@ println!("challenge burned on first use");
 
 **تشبيه حسي واضح:** `origin` هو اسم المتجر المطبوع على إيصال البنك مباشرة، و`rpIdHash` هو بصمة السجل التجاري للمتجر؛ حتى لو وقف محتال بواجهة مزوّرة، سيكشف المتصفح اسم واجهته الحقيقي في `origin`. **حدّ التشبيه:** هذه الحماية لا تمنع التصيّد إذا تركت بديلًا ضعيفًا مثل `SMS`.
 
-**كود قصير:** أولًا نكتب مقارنة ثابتة الزمن لـ 32 بايت (`ct_eq_32`) عبر `std::hint::black_box` (وفي الإنتاج نستخدم `subtle::ConstantTimeEq`):
+**كود قصير:** أولًا نوضّح فكرة تراكم فروق البايتات الـ 32 (`ct_eq_32`) عبر `std::hint::black_box` كوسيلة إيضاح تعليمية بالمكتبة القياسية فقط (توثّق `rustc 1.100.1` أن `std::hint::black_box` بلا ضمان تشفيري أو ضمان مترجم لثبات الزمن؛ وفي الإنتاج نستخدم **`subtle::ConstantTimeEq`**):
 
 ```rust
 fn ct_eq_32(expected: &[u8; 32], actual: &[u8; 32]) -> bool {
@@ -164,11 +164,11 @@ assert!(ct_eq_32(&[0xAB; 32], &[0xAB; 32]) && !ct_eq_32(&[0xAB; 32], &[0xAC; 32]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تهيّئ `ct_eq_32` المتغيّر `diff = 0u8` وتمرّ عبر `expected.iter().zip(actual.iter())` على جميع البايتات الـ 32 دون توقف مبكر.
-2. تراكم `diff |= std::hint::black_box(exp_byte ^ act_byte)` أي اختلاف بتي مع منع المترجم من اختصار الحلقة.
+1. تهيّئ `ct_eq_32` المتغيّر `diff = 0u8` وتمرّ عبر `expected.iter().zip(actual.iter())` على جميع البايتات الـ 32.
+2. تراكم `diff |= std::hint::black_box(exp_byte ^ act_byte)` أي اختلاف بتي كتوضيح تعليمي بالمكتبة القياسية فقط (لا يمنح `std::hint::black_box` ضمانًا تشفيريًا أو ضمان مترجم لثبات الزمن، لذا يفرض الإنتاج `subtle::ConstantTimeEq`).
 3. تُعيد `std::hint::black_box(diff) == 0` القيمة `true` عند التطابق التام و`false` عند اختلاف أي بايت (`0xAB` مقابل `0xAC`).
 
-ثانيًا، نربط مطابقة `origin` الحرفية مع فحص `rpIdHash` بزمن ثابت في بوابة واحدة:
+ثانيًا، نربط مطابقة `origin` الحرفية مع فحص `rpIdHash` في بوابة واحدة (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط بلا ضمان تشفيري، بينما يفرض الإنتاج **`subtle::ConstantTimeEq`**):
 
 ```rust
 fn check_origin_and_rp(
@@ -190,7 +190,7 @@ println!("origin and rpIdHash verified");
 
 **ما يحدث خطوة خطوة:**
 1. تفحص `check_origin_and_rp` تطابق `origin == expected_origin` حرفيًا أولًا وتعيد `Err("origin mismatch")` عند أي انحراف (مثل `https://evil.example`).
-2. تقارن `rp_hash` و`expected_rp` على جميع البايتات الـ 32 عبر `zip` و`fold` داخل `std::hint::black_box`.
+2. تراكم فروق `rp_hash` و`expected_rp` على جميع البايتات الـ 32 عبر `zip` و`fold` داخل `std::hint::black_box` للتوضيح التعليمي بالمكتبة القياسية فقط (دون ضمان تشفيري لثبات الزمن؛ وفي الإنتاج استبدلها بـ `subtle::ConstantTimeEq`).
 3. تُعيد `Ok(())` فقط عندما يكون `diff == 0`، وإلا تفشل بـ `Err("rpIdHash mismatch")`.
 
 ---

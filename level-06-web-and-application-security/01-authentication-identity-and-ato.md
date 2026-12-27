@@ -324,8 +324,7 @@ require_tier::<tiers::StepUp>();
 
 ```rust
 mod verifiers {
-    pub struct OtpStore;
-    pub struct OtpCheck([u8; 6], OtpStore);
+    pub struct OtpCheck([u8; 6]);
     impl OtpCheck {
         pub fn verify(&self, c: &[u8]) -> bool {
             let d = self.0.iter().zip(c)
@@ -334,7 +333,7 @@ mod verifiers {
         }
     }
     pub fn lookup_verifiers(u: &str) -> Option<OtpCheck> {
-        (u == "alice").then_some(OtpCheck(*b"482910", OtpStore))
+        (u == "alice").then_some(OtpCheck(*b"482910"))
     }
 }
 assert!(verifiers::lookup_verifiers("alice").unwrap().verify(b"482910"));
