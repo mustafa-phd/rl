@@ -255,3 +255,124 @@ async fn isolated_media_storage_persists_safe_keys_and_blocks_traversal() {
         Err(CmsError::BadRequest(_))
     ));
 }
+
+#[test]
+fn png_strips_iccp_and_rejects_headerless_or_truncated_containers() {
+    let policy = MediaPolicy::default();
+
+    // Build a valid PNG carrying an iCCP chunk and verify iCCP is stripped.
+    let mut png_with_iccp = Vec::new();
+    png_with_iccp.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png_with_iccp.extend_from_slice(&13u32.to_be_bytes());
+    png_with_iccp.extend_from_slice(b"IHDR");
+    png_with_iccp.extend_from_slice(&[0u8; 13]);
+    png_with_iccp.extend_from_slice(&[0u8; 4]);
+    let iccp_payload = b"ICC_PROFILE_SECRET_DATA";
+    png_with_iccp.extend_from_slice(&(iccp_payload.len() as u32).to_be_bytes());
+    png_with_iccp.extend_from_slice(b"iCCP");
+    png_with_iccp.extend_from_slice(iccp_payload);
+    png_with_iccp.extend_from_slice(&[0u8; 4]);
+    png_with_iccp.extend_from_slice(&0u32.to_be_bytes());
+    png_with_iccp.extend_from_slice(b"IEND");
+    png_with_iccp.extend_from_slice(&[0u8; 4]);
+
+    let prepared =
+        validate_and_prepare_media("icc.png", Some("image/png"), &png_with_iccp, &policy).unwrap();
+    assert!(
+        !prepared
+            .cleaned_bytes()
+            .windows(iccp_payload.len())
+            .any(|w| w == iccp_payload),
+        "PNG iCCP chunk must be stripped"
+    );
+
+    // Bare 8-byte PNG signature must be rejected.
+    assert!(matches!(
+        validate_and_prepare_media("bare.png", Some("image/png"), b"\x89PNG\r\n\x1a\n", &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+
+    // PNG starting with IEND instead of 13-byte IHDR must be rejected.
+    let mut no_ihdr = Vec::new();
+    no_ihdr.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    no_ihdr.extend_from_slice(&0u32.to_be_bytes());
+    no_ihdr.extend_from_slice(b"IEND");
+    no_ihdr.extend_from_slice(&[0u8; 4]);
+    assert!(matches!(
+        validate_and_prepare_media("no_ihdr.png", Some("image/png"), &no_ihdr, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+
+    // PNG with IHDR of invalid length (12 != 13) must be rejected.
+    let mut bad_ihdr = Vec::new();
+    bad_ihdr.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bad_ihdr.extend_from_slice(&12u32.to_be_bytes());
+    bad_ihdr.extend_from_slice(b"IHDR");
+    bad_ihdr.extend_from_slice(&[0u8; 12]);
+    bad_ihdr.extend_from_slice(&[0u8; 4]);
+    bad_ihdr.extend_from_slice(&0u32.to_be_bytes());
+    bad_ihdr.extend_from_slice(b"IEND");
+    bad_ihdr.extend_from_slice(&[0u8; 4]);
+    assert!(matches!(
+        validate_and_prepare_media("bad_ihdr.png", Some("image/png"), &bad_ihdr, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+
+    // PNG missing IEND before EOF must be rejected.
+    let mut no_iend = Vec::new();
+    no_iend.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    no_iend.extend_from_slice(&13u32.to_be_bytes());
+    no_iend.extend_from_slice(b"IHDR");
+    no_iend.extend_from_slice(&[0u8; 13]);
+    no_iend.extend_from_slice(&[0u8; 4]);
+    assert!(matches!(
+        validate_and_prepare_media("no_iend.png", Some("image/png"), &no_iend, &policy),
+        Err(CmsError::UnsupportedMediaType(_))
+    ));
+}
+
+#[tokio::test]
+async fn media_storage_save_cleans_up_temp_files_on_cancellation() {
+    let dir = tempdir().unwrap();
+    let storage = MediaStorage::new(dir.path()).unwrap();
+    let policy = MediaPolicy::default();
+
+    // Build a valid 256 KiB PNG so async file writes yield across multiple polls.
+    let mut large_png = Vec::new();
+    large_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    large_png.extend_from_slice(&13u32.to_be_bytes());
+    large_png.extend_from_slice(b"IHDR");
+    large_png.extend_from_slice(&[0u8; 13]);
+    large_png.extend_from_slice(&[0u8; 4]);
+    let idat = vec![0xABu8; 256 * 1024];
+    large_png.extend_from_slice(&(idat.len() as u32).to_be_bytes());
+    large_png.extend_from_slice(b"IDAT");
+    large_png.extend_from_slice(&idat);
+    large_png.extend_from_slice(&[0u8; 4]);
+    large_png.extend_from_slice(&0u32.to_be_bytes());
+    large_png.extend_from_slice(b"IEND");
+    large_png.extend_from_slice(&[0u8; 4]);
+
+    let prepared =
+        validate_and_prepare_media("large.png", Some("image/png"), &large_png, &policy).unwrap();
+
+    for _ in 0..5 {
+        let save_fut = storage.save(&prepared);
+        tokio::pin!(save_fut);
+        tokio::select! {
+            biased;
+            _ = &mut save_fut => {}
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    let stray_tmps: Vec<_> = std::fs::read_dir(storage.root_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        stray_tmps.is_empty(),
+        "RAII TempFileGuard must leave zero stray .tmp files after cancellation: {stray_tmps:?}"
+    );
+}

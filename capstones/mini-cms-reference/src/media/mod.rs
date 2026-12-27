@@ -2,11 +2,15 @@
 //! filename validation against Path Traversal, JPEG/PNG/WebP EXIF/metadata stripping,
 //! random CSPRNG storage keys, isolated disk storage, and safe serving headers.
 
+mod metadata;
+
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::error::CmsError;
+
+pub use self::metadata::{strip_image_metadata, strip_webp_metadata};
 
 /// Default maximum image upload size (5 MiB).
 pub const DEFAULT_MAX_MEDIA_BYTES: usize = 5 * 1024 * 1024;
@@ -166,199 +170,6 @@ pub fn validate_filename(filename: &str) -> Result<&str, CmsError> {
     Ok(filename)
 }
 
-/// Strips EXIF / text / ICC metadata segments from JPEG (`APP1`/`APP2`/`APP13`/`COM`),
-/// PNG (`eXIf`/`tEXt`/`zTXt`/`iTXt`), and WebP (`EXIF`/`XMP `/`ICCP` + `VP8X` flags).
-pub fn strip_image_metadata(mime: AllowedImageMime, bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    match mime {
-        AllowedImageMime::Jpeg => strip_jpeg_metadata(bytes),
-        AllowedImageMime::Png => strip_png_metadata(bytes),
-        AllowedImageMime::Webp => strip_webp_metadata(bytes),
-    }
-}
-
-fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return Err(CmsError::UnsupportedMediaType(
-            "malformed JPEG header".to_string(),
-        ));
-    }
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[0..2]); // SOI
-    let mut i = 2;
-    while i < bytes.len() {
-        if bytes[i] != 0xFF {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        let mut marker_idx = i + 1;
-        while marker_idx < bytes.len() && bytes[marker_idx] == 0xFF {
-            marker_idx += 1;
-        }
-        if marker_idx >= bytes.len() {
-            break;
-        }
-        let marker = bytes[marker_idx];
-        if marker == 0xD9 {
-            out.push(0xFF);
-            out.push(0xD9);
-            break;
-        }
-        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            out.push(0xFF);
-            out.push(marker);
-            i = marker_idx + 1;
-            continue;
-        }
-        if marker == 0xDA {
-            out.extend_from_slice(&bytes[i..]);
-            break;
-        }
-        if marker_idx + 2 >= bytes.len() {
-            return Err(CmsError::UnsupportedMediaType(
-                "truncated JPEG segment".to_string(),
-            ));
-        }
-        let seg_len = u16::from_be_bytes([bytes[marker_idx + 1], bytes[marker_idx + 2]]) as usize;
-        if seg_len < 2 || marker_idx + 1 + seg_len > bytes.len() {
-            return Err(CmsError::UnsupportedMediaType(
-                "invalid JPEG segment length".to_string(),
-            ));
-        }
-        let seg_end = marker_idx + 1 + seg_len;
-        let is_metadata = matches!(marker, 0xE1 | 0xE2 | 0xED | 0xFE);
-        if !is_metadata {
-            out.push(0xFF);
-            out.push(marker);
-            out.extend_from_slice(&bytes[marker_idx + 1..seg_end]);
-        }
-        i = seg_end;
-    }
-    Ok(out)
-}
-
-fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-    if bytes.len() < 8 || &bytes[0..8] != PNG_SIG {
-        return Err(CmsError::UnsupportedMediaType(
-            "malformed PNG signature".to_string(),
-        ));
-    }
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(PNG_SIG);
-    let mut i = 8;
-    while i + 12 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
-        let chunk_type = &bytes[i + 4..i + 8];
-        let chunk_total = 12usize
-            .checked_add(len)
-            .ok_or_else(|| CmsError::UnsupportedMediaType("PNG chunk overflow".to_string()))?;
-        if i + chunk_total > bytes.len() {
-            return Err(CmsError::UnsupportedMediaType(
-                "truncated PNG chunk".to_string(),
-            ));
-        }
-        let is_metadata = matches!(chunk_type, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt");
-        if !is_metadata {
-            out.extend_from_slice(&bytes[i..i + chunk_total]);
-        }
-        i += chunk_total;
-        if chunk_type == b"IEND" {
-            break;
-        }
-    }
-    Ok(out)
-}
-
-/// Pure-Rust WebP RIFF metadata stripper: removes `EXIF`, `XMP `, and `ICCP` chunks,
-/// clears the corresponding `VP8X` header bits (`ICCP=0x20`, `EXIF=0x08`, `XMP=0x04`),
-/// rewrites the RIFF payload size, and rejects malformed/truncated containers.
-pub fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, CmsError> {
-    const VP8X_METADATA_MASK: u8 = 0x20 | 0x08 | 0x04;
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
-        return Err(CmsError::UnsupportedMediaType(
-            "malformed WebP RIFF header".to_string(),
-        ));
-    }
-    let declared_riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    if declared_riff_size < 4 {
-        return Err(CmsError::UnsupportedMediaType(
-            "invalid WebP RIFF payload size".to_string(),
-        ));
-    }
-    let expected_total = 8usize
-        .checked_add(declared_riff_size)
-        .ok_or_else(|| CmsError::UnsupportedMediaType("WebP RIFF size overflow".to_string()))?;
-    if expected_total != bytes.len() {
-        return Err(CmsError::UnsupportedMediaType(
-            "WebP RIFF size does not match payload length".to_string(),
-        ));
-    }
-
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[0..12]);
-
-    let mut offset = 12usize;
-    let mut kept_chunks = 0usize;
-    while offset < bytes.len() {
-        if bytes.len() - offset < 8 {
-            return Err(CmsError::UnsupportedMediaType(
-                "truncated WebP chunk header".to_string(),
-            ));
-        }
-        let fourcc = &bytes[offset..offset + 4];
-        let chunk_size = u32::from_le_bytes([
-            bytes[offset + 4],
-            bytes[offset + 5],
-            bytes[offset + 6],
-            bytes[offset + 7],
-        ]) as usize;
-        let padded_size = chunk_size.checked_add(chunk_size & 1).ok_or_else(|| {
-            CmsError::UnsupportedMediaType("WebP chunk size overflow".to_string())
-        })?;
-        let chunk_end = offset
-            .checked_add(8)
-            .and_then(|v| v.checked_add(padded_size))
-            .ok_or_else(|| {
-                CmsError::UnsupportedMediaType("WebP chunk offset overflow".to_string())
-            })?;
-        if chunk_end > bytes.len() {
-            return Err(CmsError::UnsupportedMediaType(
-                "truncated WebP chunk payload".to_string(),
-            ));
-        }
-
-        let is_metadata = matches!(fourcc, b"EXIF" | b"XMP " | b"ICCP");
-        if !is_metadata {
-            if fourcc == b"VP8X" {
-                if chunk_size < 10 {
-                    return Err(CmsError::UnsupportedMediaType(
-                        "malformed WebP VP8X chunk".to_string(),
-                    ));
-                }
-                let start_idx = out.len();
-                out.extend_from_slice(&bytes[offset..chunk_end]);
-                out[start_idx + 8] &= !VP8X_METADATA_MASK;
-            } else {
-                out.extend_from_slice(&bytes[offset..chunk_end]);
-            }
-            kept_chunks += 1;
-        }
-        offset = chunk_end;
-    }
-
-    if kept_chunks == 0 {
-        return Err(CmsError::UnsupportedMediaType(
-            "WebP container has no image bitstream chunks".to_string(),
-        ));
-    }
-
-    let new_riff_size = u32::try_from(out.len() - 8).map_err(|_| {
-        CmsError::UnsupportedMediaType("WebP output exceeds RIFF u32 limit".to_string())
-    })?;
-    out[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
-    Ok(out)
-}
-
 /// Full Stage 4 validation pipeline:
 /// 1. Rejects empty or oversized payloads.
 /// 2. Sanitizes the original filename against Path Traversal.
@@ -444,6 +255,30 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// RAII cleanup guard that removes an uncommitted temporary file on `Drop`
+/// (including async task cancellation) unless disarmed after atomic rename.
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Isolated on-disk media storage that never constructs paths from user-supplied filenames.
 #[derive(Debug, Clone)]
 pub struct MediaStorage {
@@ -465,36 +300,28 @@ impl MediaStorage {
     ///
     /// Writes to a unique sibling temporary file inside `self.root_dir`, flushes and calls
     /// `sync_all()` on the file, atomically renames it into place, and calls `sync_all()` on
-    /// the parent directory. Any error before the rename completes cleans up the temporary file.
+    /// the parent directory. An RAII [`TempFileGuard`] cleans up the temporary file on any
+    /// error or async cancellation before rename completes.
     pub async fn save(&self, prepared: &PreparedMedia) -> Result<PathBuf, CmsError> {
         use tokio::io::AsyncWriteExt;
 
         let path = self.resolve_safe_path(prepared.storage_key())?;
         let tmp_path = self.unique_temp_path(prepared.storage_key())?;
 
-        let mut file = tokio::fs::OpenOptions::new()
+        let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
+        let std_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)
-            .await?;
+            .open(&tmp_path)?;
+        let mut file = tokio::fs::File::from_std(std_file);
 
-        let write_result: Result<(), std::io::Error> = async {
-            file.write_all(prepared.cleaned_bytes()).await?;
-            file.flush().await?;
-            file.sync_all().await
-        }
-        .await;
+        file.write_all(prepared.cleaned_bytes()).await?;
+        file.flush().await?;
+        file.sync_all().await?;
         drop(file);
 
-        if let Err(err) = write_result {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            return Err(CmsError::Io(err));
-        }
-
-        if let Err(err) = tokio::fs::rename(&tmp_path, &path).await {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            return Err(CmsError::Io(err));
-        }
+        tokio::fs::rename(&tmp_path, &path).await?;
+        tmp_guard.disarm();
 
         sync_parent_dir(&self.root_dir).await?;
         Ok(path)

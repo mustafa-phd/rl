@@ -2,10 +2,9 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use serde::Deserialize;
 
 use crate::CmsAppState;
 use crate::error::CmsError;
@@ -14,11 +13,6 @@ use crate::routes::extractors::{
     CsrfAuthorizedActor,
 };
 use crate::routes::{CreateContentRequest, RenameSlugRequest, UpdateContentRequest};
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AuditLogQuery {
-    pub(super) limit: Option<i64>,
-}
 
 pub(super) async fn admin_create_content(
     State(state): State<CmsAppState>,
@@ -72,15 +66,21 @@ pub(super) async fn admin_upload_media(
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, headers, body);
     todo!(
-        "Stage 5: replay Idempotency-Key, prepare_upload, save to MediaStorage, insert DB row, audit log"
+        "Stage 5: per-actor rate limit, replay Idempotency-Key, validate_and_prepare_media, save to MediaStorage with DB-failure rollback, insert DB row, audit log"
     )
 }
 
 pub(super) async fn admin_list_audit_logs(
     State(state): State<CmsAppState>,
-    actor: AuthorizedActor<CanReadAuditLogs>,
-    Query(query): Query<AuditLogQuery>,
+    _actor: AuthorizedActor<CanReadAuditLogs>,
 ) -> Result<Response, CmsError> {
-    let _ = (state, actor, query.limit);
-    todo!("Stage 5: return recent audit logs for Admin")
+    let _ = state;
+    todo!("Stage 5: return recent audit logs (limit 100) for Admin")
+}
+
+/// Parses an optimistic-locking `If-Match` header (`"cms-{content_id}-v{version}"`)
+/// with zero heap allocations on valid and mismatched inputs.
+pub fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, CmsError> {
+    let _ = (headers, content_id);
+    todo!("Stage 5: parse If-Match ETag via sequential strip_prefix with zero heap allocations")
 }

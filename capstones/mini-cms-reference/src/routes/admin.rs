@@ -2,6 +2,8 @@
 //! (`CsrfAuthorizedActor<C>`, `AuthorizedActor<C>`), route-scoped `Idempotency-Key`
 //! caching with `ETag` replay, optimistic version checks, and zero avoidable clones.
 
+use std::path::PathBuf;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -322,7 +324,9 @@ pub(super) async fn admin_upload_media(
     body: Bytes,
 ) -> Result<Response, CmsError> {
     let actor = actor.actor();
-    state.rate_limiter().check("admin:media:upload")?;
+    state
+        .rate_limiter()
+        .check_parts(&[b"admin:media:upload", actor.user_id().as_bytes()])?;
     let idempotency_key = extract_idempotency_key(&headers);
 
     let original_filename = headers
@@ -362,7 +366,8 @@ pub(super) async fn admin_upload_media(
 
     let prepared =
         validate_and_prepare_media(original_filename, declared_ct, &body, state.media_policy())?;
-    state.media_storage().save(&prepared).await?;
+    let saved_path = state.media_storage().save(&prepared).await?;
+    let mut rollback_guard = CommittedFileGuard::new(saved_path);
 
     let record = state
         .store()
@@ -375,6 +380,7 @@ pub(super) async fn admin_upload_media(
             prepared.sha256_hex(),
         )
         .await?;
+    rollback_guard.disarm();
 
     let req_id = request_id_from_headers(&headers)?;
     state
@@ -453,7 +459,31 @@ fn hash_fields(fields: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, CmsError> {
+struct CommittedFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl CommittedFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for CommittedFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Parses an optimistic-locking `If-Match` header (`"cms-{content_id}-v{version}"`)
+/// with zero heap allocations on valid and mismatched inputs.
+pub fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, CmsError> {
     let raw = headers
         .get(IF_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -462,9 +492,10 @@ fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, 
             CmsError::BadRequest("If-Match header with current ETag is required".to_string())
         })?;
     let unquoted = raw.trim_matches('"');
-    let prefix = format!("cms-{content_id}-v");
     let version_str = unquoted
-        .strip_prefix(&prefix)
+        .strip_prefix("cms-")
+        .and_then(|rest| rest.strip_prefix(content_id))
+        .and_then(|rest| rest.strip_prefix("-v"))
         .ok_or_else(|| CmsError::VersionConflict {
             expected: -1,
             actual: 0,

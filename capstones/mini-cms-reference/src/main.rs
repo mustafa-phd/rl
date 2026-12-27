@@ -44,11 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(err) = tokio::signal::ctrl_c().await {
-            tracing::error!(error = %err, "failed to install SIGINT handler");
-        }
-    };
+    let ctrl_c = tokio::signal::ctrl_c();
 
     #[cfg(unix)]
     let terminate = async {
@@ -66,8 +62,52 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
+    shutdown_signal_with(ctrl_c, terminate).await;
+}
+
+async fn shutdown_signal_with<F1, F2>(ctrl_c_fut: F1, terminate: F2)
+where
+    F1: std::future::Future<Output = std::io::Result<()>>,
+    F2: std::future::Future<Output = ()>,
+{
+    let ctrl_c = async {
+        if let Err(err) = ctrl_c_fut.await {
+            tracing::error!(error = %err, "failed to install SIGINT handler");
+            std::future::pending::<()>().await;
+        }
+    };
+
     tokio::select! {
         () = ctrl_c => tracing::info!("received SIGINT, starting graceful shutdown"),
         () = terminate => tracing::info!("received SIGTERM, starting graceful shutdown"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::shutdown_signal_with;
+
+    #[tokio::test]
+    async fn ctrl_c_registration_error_stays_alive_until_terminate() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let mut shutdown = Box::pin(shutdown_signal_with(
+            async { Err(std::io::Error::other("SIGINT unsupported")) },
+            async move {
+                let _ = rx.await;
+            },
+        ));
+
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut shutdown).await;
+        assert!(
+            early.is_err(),
+            "ctrl_c registration failure must not trigger immediate server shutdown"
+        );
+
+        let _ = tx.send(());
+        tokio::time::timeout(Duration::from_millis(200), shutdown)
+            .await
+            .expect("shutdown must still complete when SIGTERM fires");
     }
 }

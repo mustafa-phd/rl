@@ -53,6 +53,7 @@ struct CmsAppStateInner {
     sessions: Arc<SessionManager>,
     csrf: Arc<CsrfProtector>,
     rate_limiter: Arc<RateLimiter>,
+    login_rate_limiter: Arc<RateLimiter>,
     idempotency: Arc<IdempotencyStore>,
     media_policy: MediaPolicy,
     media_storage: MediaStorage,
@@ -86,6 +87,11 @@ impl CmsAppState {
                     60,
                     DEFAULT_MAX_RATE_LIMIT_ENTRIES,
                 )?),
+                login_rate_limiter: Arc::new(RateLimiter::try_new(
+                    120,
+                    60,
+                    DEFAULT_MAX_RATE_LIMIT_ENTRIES,
+                )?),
                 idempotency: Arc::new(IdempotencyStore::try_new(1_000)?),
                 media_policy: MediaPolicy::default(),
                 media_storage: MediaStorage::new(media_root)?,
@@ -100,6 +106,12 @@ impl CmsAppState {
     /// Replaces the rate limiter (useful for tests or custom quota profiles).
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<RateLimiter>) -> Self {
         Arc::make_mut(&mut self.inner).rate_limiter = rate_limiter;
+        self
+    }
+
+    /// Replaces the dedicated unauthenticated login rate limiter.
+    pub fn with_login_rate_limiter(mut self, login_rate_limiter: Arc<RateLimiter>) -> Self {
+        Arc::make_mut(&mut self.inner).login_rate_limiter = login_rate_limiter;
         self
     }
 
@@ -123,6 +135,10 @@ impl CmsAppState {
 
     pub fn rate_limiter(&self) -> &Arc<RateLimiter> {
         &self.inner.rate_limiter
+    }
+
+    pub fn login_rate_limiter(&self) -> &Arc<RateLimiter> {
+        &self.inner.login_rate_limiter
     }
 
     pub fn idempotency(&self) -> &Arc<IdempotencyStore> {

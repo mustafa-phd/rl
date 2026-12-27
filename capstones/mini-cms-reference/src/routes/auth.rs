@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::{CACHE_CONTROL, COOKIE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::CmsAppState;
-use crate::auth::{extract_session_cookie_value, verify_password};
+use crate::auth::{extract_session_cookie_from_headers, verify_password};
 use crate::error::CmsError;
 use crate::routes::extractors::CsrfActor;
 use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
@@ -29,16 +29,30 @@ pub fn dummy_login_verification_count() -> u64 {
     DUMMY_VERIFY_COUNT.load(Ordering::Relaxed)
 }
 
+enum StoredHashInput {
+    Static(&'static str),
+    Owned(Zeroizing<String>),
+}
+
+impl StoredHashInput {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
 async fn verify_password_offloaded(
     semaphore: &Semaphore,
     password: Zeroizing<String>,
-    stored_hash: String,
+    stored_hash: StoredHashInput,
 ) -> Result<bool, CmsError> {
     let _permit = semaphore
         .acquire()
         .await
         .map_err(|_| CmsError::Internal("password verification pool closed".to_string()))?;
-    tokio::task::spawn_blocking(move || verify_password(password.as_str(), &stored_hash))
+    tokio::task::spawn_blocking(move || verify_password(password.as_str(), stored_hash.as_str()))
         .await
         .map_err(|err| CmsError::Internal(format!("password verification task failed: {err}")))?
 }
@@ -48,8 +62,9 @@ pub(super) async fn login_handler(
     headers: HeaderMap,
     Json(mut req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {
-    let rate_key = format!("auth:login:{}", req.username);
-    state.rate_limiter().check(&rate_key)?;
+    state
+        .login_rate_limiter()
+        .check_parts(&[b"auth:login", req.username.as_bytes()])?;
 
     let password = Zeroizing::new(std::mem::take(&mut req.password));
 
@@ -61,7 +76,7 @@ pub(super) async fn login_handler(
             let _ = verify_password_offloaded(
                 state.password_verify_semaphore(),
                 password,
-                DUMMY_PASSWORD_HASH.to_string(),
+                StoredHashInput::Static(DUMMY_PASSWORD_HASH),
             )
             .await;
             DUMMY_VERIFY_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -69,7 +84,7 @@ pub(super) async fn login_handler(
         }
     };
 
-    let stored_hash = user.password_hash().to_string();
+    let stored_hash = StoredHashInput::Owned(Zeroizing::new(user.password_hash().to_string()));
     if !verify_password_offloaded(state.password_verify_semaphore(), password, stored_hash).await? {
         let req_id = request_id_from_headers(&headers)?;
         let _ = state
@@ -79,16 +94,13 @@ pub(super) async fn login_handler(
         return Err(CmsError::Unauthorized);
     }
 
-    let previous_cookie = headers
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(extract_session_cookie_value);
+    let previous_cookie = extract_session_cookie_from_headers(&headers);
 
     let (session_id, signed_cookie) = state
         .sessions()
         .rotate_session(previous_cookie, user.id())?;
     let csrf_token = state.csrf().issue_for_session(session_id.as_str())?;
-    let set_cookie = state.sessions().format_set_cookie(signed_cookie.as_str());
+    let set_cookie = Zeroizing::new(state.sessions().format_set_cookie(signed_cookie.as_str()));
 
     let (user_id, username, role) = user.into_public_identity();
     let mut response = Json(LoginResponse {
@@ -100,7 +112,7 @@ pub(super) async fn login_handler(
     .into_response();
     response.headers_mut().insert(
         SET_COOKIE,
-        HeaderValue::from_str(&set_cookie)
+        HeaderValue::from_str(set_cookie.as_str())
             .map_err(|_| CmsError::Internal("invalid Set-Cookie header".to_string()))?,
     );
     response

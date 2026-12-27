@@ -43,7 +43,7 @@ impl CmsStore {
     pub async fn get_publish_snapshot(
         &self,
         content_id: &str,
-    ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
+    ) -> Result<Option<(ContentRecord, RevisionRecord)>, CmsError> {
         let _ = content_id;
         todo!("Stage 1: fetch content and latest revision atomically for publish hooks")
     }
