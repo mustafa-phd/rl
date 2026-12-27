@@ -256,7 +256,6 @@ fn gate_value(allow: bool, val: u32) -> (u32, u32) {
 let (m_on, v_on) = gate_value(true, 0x1234);
 let (m_off, v_off) = gate_value(false, 0x1234);
 println!("on=({m_on:#010x},{v_on:#x}) off=({m_off:#010x},{v_off:#x})");
-// on=(0xffffffff,0x1234) off=(0x00000000,0x0)
 ```
 
 <details>

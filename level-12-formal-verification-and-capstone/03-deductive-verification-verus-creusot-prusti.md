@@ -370,7 +370,7 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 
 تشترط الدالة امتلاك الإذن الخطّي الصحيح (`permit.id() == old(self).id_spec()`) وتضمن ثبات محتوى الطابور (`view()`).
 
-وبفضل الفحص `self.next_seq == u64::MAX`، يبرهن Z3 تلقائيًا استحالة الفيضان عند تنفيذ `current + 1`:
+وبفضل الفحص `self.next_seq < u64::MAX`، يبرهن Z3 تلقائيًا استحالة الفيضان عند تنفيذ `current + 1`:
 
 ```rust
 // [أداة: يتطلب Verus — allocate_seq في formal/verus_ring_buffer.rs]
@@ -392,7 +392,7 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 
 **شرح خطوةً بخطوة:**
 1. يشترط عقد `allocate_seq` تطابق معرّف الإذن الخطّي `permit.id() == old(self).id_spec()`، فيمنع تخصيص رقم تسلسل دون إذن كتابة صالح.
-2. يفحص الشرط `self.next_seq == u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` و `cap_spec()` و `id_spec()` ثابتة مع تقدّم `next_seq_spec()` بمقدار `1` عند `Some(seq)`.
+2. يفحص الشرط `self.next_seq < u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` و `cap_spec()` و `id_spec()` ثابتة مع تقدّم `next_seq_spec()` بمقدار `1` عند `Some(s)`.
 
 ### 2. مُحفّزات المكمّمات (`#[trigger]`) وتشخيص مهلة Z3 (`--rlimit` / `--profile`)
 
@@ -468,9 +468,8 @@ impl BoundedCounter {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُعرّف الهيكل `BoundedCounter` الحقلين الخاصين `used` و `limit` لتمثيل الاستهلاك والسقف.
-2. تكشف الدالتان المنطقيتان `used_spec` و `limit_spec` قيمتَي الحقلين كأعداد صحيحة رياضية (`Int`) عبر المعامل `@` داخل كتلة `pearlite!`.
-3. تثبّت الدالة `invariant` شرط السلامة الأساسي `0 <= self.used_spec() <= self.limit_spec()` لاستخدامه في عقود الدوال التالية.
+1. تعرّف الدالة المنطقية المفتوحة `#[logic(open)] pub fn invariant(self) -> bool` ثابت السلامة `0 <= self.used_spec() && self.used_spec() <= self.limit_spec()` داخل كتلة `pearlite!`.
+2. يتيح وسم `open` لمحرّك Creusot تفكيك هذا الثابت تلقائيًا عند برهان عقود `#[requires]` و`#[ensures]` في الدوال التالية مثل `transfer_usage`.
 
 بعد تعريف الهيكل `BoundedCounter` ودوال المواصفات المغلقة، نطبّق الآن نبوءة Pearlite (`^src` و `^dst`) على دالة التحويل `transfer_usage`.
 

@@ -513,8 +513,7 @@ pub fn parse_l4_port(ctx: &XdpContext, proto: u8, off: usize, rem: usize, mf: bo
 use {aya::{maps::RingBuf, Ebpf}, tokio::io::unix::AsyncFd};
 pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error::Error>> {
     let ring = RingBuf::try_from(ebpf.take_map("DROP_EVENTS").ok_or("no ringbuf")?)?;
-    // SAFETY: `ring` يملك واصف خريطة eBPF صالحًا وثابتًا طوال عمر `AsyncFd`.
-    let mut fd = unsafe { AsyncFd::register(ring) }?;
+    let mut fd = AsyncFd::new(ring)?;
     loop {
         let mut guard = tokio::select! {
             _ = tokio::signal::ctrl_c() => return Ok(()),
@@ -527,7 +526,7 @@ pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error:
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُسجّل `AsyncFd::register(ring)` واصف `RingBuf` داخل مشغّل `Tokio` لقراءة الأحداث دون حجب الخيط.
+1. تُسجّل `AsyncFd::new(ring)` واصف `RingBuf` بأمان (دون `unsafe`) داخل مشغّل `Tokio` لقراءة الأحداث دون حجب الخيط.
 2. تنتظر `tokio::select!` بالتوازي `ctrl_c()` (فتُسقِط `ebpf` بـ `RAII`) أو جاهزية `RingBuf` مع تصفيرها عبر `clear_ready()`.
 
 ### 2. تحصين محلّل حزم `XDP` وفق معايير RFC (`VLAN`/`QinQ` و`IPv4`/`IPv6` و`validate_l4`)

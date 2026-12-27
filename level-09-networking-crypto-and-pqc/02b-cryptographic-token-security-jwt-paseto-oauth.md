@@ -470,7 +470,7 @@ assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `SafeJwtHeader::eddsa` الخوارزمية `"EdDSA"` في نوع مغلق خالٍ من `jku`/`x5u`/`crit`، وينشئ `ValidatedJwtHeader::validate_eddsa` إثباتًا مختومًا يربط `header_b64` بالخوارزمية و`kid` بعد تحليل وحيد.
+1. تتحقّق `ValidatedJwtHeader::validate_eddsa` من أن الخوارزمية هي `"EdDSA"` حصرًا فترفض `"HS256"` بـ `None`، وتُعيد عند القبول إثباتًا يربط `header_b64` بالخوارزمية و`kid` بعد تحليل وحيد.
 2. تتحقّق المرحلة الثانية مباشرةً من تطابق `proof.header_b64` و`alg` و`kid` فترفض أي تبديل لمقطع الترويسة المزوّر دون إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)

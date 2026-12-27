@@ -626,8 +626,8 @@ pub trait KekProvider: Send + Sync {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يغلّف `SecretKey` مصفوفة `SecretKeyBytes<32>` تحت `Zeroize` و `ZeroizeOnDrop` دون اشتقاق `Debug` أو `Clone`، ويحمل `KekHandle` رقم الفتحة `slot_id` وإصدار المفتاح `key_version` فقط، وتُوسَّم `KmsError` بـ `#[non_exhaustive]`.
-2. تقيّد السمة `KekProvider: Send + Sync` تغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf` لتعمل بأمان عبر `Arc<dyn KekProvider>`.
+1. يُوسَم تعداد الأخطاء `KmsError` بـ `#[non_exhaustive]` ليتيح إضافة حالات عطل مستقبلية دون كسر التوافق، ويغطّي غياب المفتاح أو تلف المفتاح المغلَّف أو ضيق سعة المخزن أو تعذّر الوصول إلى `KMS`.
+2. تقيّد السمة `KekProvider: Send + Sync` عمليتَي التغليف (`wrap_dek_into` داخل مخزن ثابت `FixedBuf<1024>`) وفك التغليف (`unwrap_dek`) لتعمل بأمان عبر `Arc<dyn KekProvider>` بين المهام المتزامنة.
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان متداخلا الطول والبيانات: طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
