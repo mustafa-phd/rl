@@ -169,18 +169,18 @@ fn build_audit_tag_ident(f: &ItemFn) -> syn::Ident {
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
-use proc_macro::TokenStream as Ts;
-use quote::{format_ident, quote};
-use syn::{parse_macro_input, ItemFn, LitStr};
-#[proc_macro_attribute]
-pub fn audit_call(attr: Ts, item: Ts) -> Ts {
-    let tag = parse_macro_input!(attr as LitStr);
-    let ItemFn { ref attrs, ref vis, ref sig, ref block, .. } = parse_macro_input!(item as ItemFn);
+use {proc_macro::TokenStream as Ts, quote::{format_ident, quote}, syn::{ItemFn, LitStr}};
+#[proc_macro_attribute] pub fn audit_call(attr: Ts, item: Ts) -> Ts {
+    let tag = syn::parse_macro_input!(attr as LitStr);
+    let ItemFn { attrs, vis, sig, block } = syn::parse_macro_input!(item as ItemFn);
     let cfgs: Vec<_> = attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
     let t = format_ident!("{}_audit_tag", sig.ident.to_string().trim_start_matches("r#"));
-    quote! { #(#cfgs)* #vis const fn #t() -> &'static str { #tag }
-        #(#attrs)* #vis #sig { ::std::eprintln!("[audit:{}]", #tag);
-            #block }
+    quote! {
+        #(#cfgs)* #vis const fn #t() -> &'static str { #tag }
+        #(#attrs)* #vis #sig {
+            ::std::eprintln!("[audit:{}]", #tag);
+            #block
+        }
     }.into()
 }
 ```

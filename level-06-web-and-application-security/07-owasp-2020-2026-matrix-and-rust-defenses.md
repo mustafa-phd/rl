@@ -188,16 +188,17 @@ assert_eq!(supply_proof::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(
 ```rust,lib
 pub mod container_proof {
     pub enum RootFsPolicy {
-        ReadOnly, Writable }
+        ReadOnly,
+        Writable,
+    }
     pub struct TenantId { _v: u64 }
     pub struct Sha256Digest<'a> { _v: &'a str }
     pub struct NonRootContainer { _v: u32 }
     pub fn verify_proofs<'a>(t: u64, s: &'a str, u: u32, f: RootFsPolicy)
         -> Option<(TenantId, Sha256Digest<'a>, NonRootContainer)> {
-        let ok = t > 0 && u != 0 && matches!(f, RootFsPolicy::ReadOnly) && s.len() == 64;
-        (ok && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some((
-            TenantId { _v: t }, Sha256Digest { _v: s }, NonRootContainer { _v: u },
-        ))
+        let ok = t > 0 && u != 0 && matches!(f, RootFsPolicy::ReadOnly)
+            && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then_some((TenantId { _v: t }, Sha256Digest { _v: s }, NonRootContainer { _v: u }))
     }
 }
 ```
@@ -206,28 +207,24 @@ pub mod container_proof {
 1. تُبقي وحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` خاصة تمامًا فلا يمكن صكّ أي برهان من خارج الوحدة.
 2. تتحقق `verify_proofs` من أن `t > 0` و`u != 0` و`RootFsPolicy::ReadOnly` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية صالحة قبل إصدار البراهين الثلاثة.
 
-ثم تجمع وحدة `mod container_proof` بين التحقق الصارم في `verify_proofs` (بما فيه `RootFsPolicy::ReadOnly` وبصمة `SHA-256`) وبوابة `HardenedRelease::approve` التي تشترط تمرير البراهين المختومة وقت الترجمة:
+ثم تجمع وحدة `mod container_proof` بوابة `HardenedRelease::approve` التي تشترط تمرير البراهين المختومة وقت الترجمة بدل القيم البدائية الخام:
 
 ```rust,lib
 pub mod container_proof {
-    pub enum RootFsPolicy {
-        ReadOnly, Writable }
     pub struct TenantId { _v: u64 }
     pub struct Sha256Digest<'a> { _v: &'a str }
     pub struct NonRootContainer { _v: u32 }
     pub struct HardenedRelease(#[allow(dead_code)] ());
-    pub fn verify_proofs(t: u64, s: &str, u: u32, f: RootFsPolicy) -> Option<HardenedRelease> {
-        let ok = t > 0 && u != 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        (ok && matches!(f, RootFsPolicy::ReadOnly)).then_some(HardenedRelease(())) }
     impl HardenedRelease {
         pub fn approve(_: TenantId, _: Sha256Digest<'_>, _: NonRootContainer) -> Self {
-            Self(()) }
+            Self(())
+        }
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا، وتفرض `verify_proofs` أن يكون نظام الملفات الجذري `RootFsPolicy::ReadOnly` مع `t > 0` و`u != 0` وبصمة `SHA-256` ست‌عشرية من `64` خانة قبل إصدار `HardenedRelease`.
+1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا.
 2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن التحقق وقت الترجمة.
 
 ### خطأ قريب (`Near-Miss`): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
@@ -359,22 +356,22 @@ println!("{a:?} {b:?} {c:?}");
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-enum LlmToolCall {
+```rust,lib
+pub enum LlmToolCall {
     SearchDocs(String),
     GetOrderStatus(u64),
 }
-fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'static str> {
+pub fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'static str> {
     (tid > 0).then_some(()).ok_or("API1/LLM08 blocked")?;
-    let call = match name {
+    match match name {
         "search_docs" if !arg.trim().is_empty() => LlmToolCall::SearchDocs(arg.trim().into()),
         "get_order_status" => LlmToolCall::GetOrderStatus(arg.trim().parse().map_err(|_| "id")?),
         _ => return Err("LLM06 blocked"),
-    };
-    Ok(match call { LlmToolCall::SearchDocs(q) => format!("scoped_docs(t={tid}, q={q})"),
-        LlmToolCall::GetOrderStatus(id) => format!("scoped_order(t={tid}, id={id})") })
+    } {
+        LlmToolCall::SearchDocs(q) => Ok(format!("scoped_docs(t={tid}, q={q})")),
+        LlmToolCall::GetOrderStatus(id) => Ok(format!("scoped_order(t={tid}, id={id})")),
+    }
 }
-assert!(dispatch_llm_tool("search_docs", "rust", 7).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**

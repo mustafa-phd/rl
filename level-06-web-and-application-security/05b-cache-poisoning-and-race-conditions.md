@@ -296,24 +296,24 @@ assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay
 pub mod order_flow {
     pub struct PendingOrder(pub u64, pub u32);
     pub struct PaidOrder(u64, String);
-    pub struct ShippedOrder(u64, String);
+    pub struct ShippedOrder(#[allow(dead_code)] u64, #[allow(dead_code)] String);
     impl PendingOrder {
         pub fn pay(self, r: &str) -> Option<PaidOrder> {
-            (self.1 > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.0, r.into())) }
+            (self.1 > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.0, r.into()))
+        }
     }
     impl PaidOrder {
         pub fn ship(self) -> ShippedOrder {
-            ShippedOrder(self.0, self.1) }
+            ShippedOrder(self.0, self.1)
+        }
     }
-    pub fn info(s: &ShippedOrder) -> (u64, &str) {
-        (s.0, &s.1) }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبقي وحدة `mod order_flow` حقول `PaidOrder` و`ShippedOrder` خاصةً فلا يمكن تزوير طلب مدفوع أو مشحون من الخارج، بينما يقبل `PendingOrder(id, cents)` بيانات الطلب الأولية قبل التحقق منها في `pay`.
 2. تستهلك `pay(self, r)` الطلب المعلّق ولا تُنتج `PaidOrder` إلا لمبلغ موجب (`self.1 > 0`) وإيصال غير فارغ.
-3. تستهلك `ship(self)` الطلب المدفوع وتُنتج `ShippedOrder` بقراءة فقط عبر `info()`، فيغدو شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
+3. تستهلك `ship(self)` الطلب المدفوع وتُنتج `ShippedOrder` بحقول خاصة، فيغدو شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
 
 ---
 
@@ -358,28 +358,48 @@ assert!(quote(it, q, Currency::Eur).is_err());
 
 **كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
-```rust
-enum AppliedDiscount {
-    Pct(u8), LoyaltyCents(u64) }
-struct Checkout(u64, Option<AppliedDiscount>);
-impl Checkout {
-    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        self.1.is_none().then_some(()).ok_or("stacking")?;
-        (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.1 = Some(d)).ok_or("cap") }
-    fn payable(&self) -> u64 {
-        self.1.as_ref().map_or(self.0, |d| match *d {
-            AppliedDiscount::Pct(p) => self.0 - ((u128::from(self.0) * u128::from(p)) / 100) as u64,
-            AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
-        }) }
+```rust,lib
+pub enum AppliedDiscount {
+    Pct(u8),
+    LoyaltyCents(u64),
 }
-let (mut c, d) = (Checkout(100, None), Checkout(100, Some(AppliedDiscount::LoyaltyCents(15))));
-assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 80 && d.payable() == 85);
+pub struct Checkout(pub u64, Option<AppliedDiscount>);
+impl Checkout {
+    pub fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
+        self.1.is_none().then_some(()).ok_or("stacking")?;
+        if matches!(d, AppliedDiscount::Pct(p) if p > 50) {
+            return Err("cap");
+        }
+        self.1 = Some(d);
+        Ok(())
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يمثّل الحقل الثاني `self.1` في `Checkout` الخصم بـ `Option<AppliedDiscount>`، فترفض `apply` أي قسيمة ثانية بـ `Err("stacking")` متى كان `is_some()`.
-2. تفرض `apply` سقف `50%` على `AppliedDiscount::Pct(p)` لرفض نسب الخصم المفرطة.
-3. تحسب `payable` خصم النسبة بتوسيع `self.0` و`p` إلى `u128` (`(u128::from(self.0) * u128::from(p)) / 100`) حتى لا يفيض الضرب أو يسقط الخصم إلى صفر عند `u64::MAX`، وتستخدم `saturating_sub` لمبلغ الولاء دون رصيد سالب.
+1. يضمن حقل `Option<AppliedDiscount>` قبول قسيمة واحدة فقط، فتعيد `apply` خطأ `"stacking"` عند محاولة إضافة خصم ثانٍ.
+2. ترفض `apply` أي نسبة مئوية تتجاوز `50%` بخطأ `"cap"` قبل تخزين الخصم في `self.1`.
+
+بعد تثبيت الخصم، تحسب `payable` الصافي بتوسيع الضرب إلى `u128` لتجنّب الفيضان أو بـ `saturating_sub` لخصم النقاط:
+
+```rust
+enum AppliedDiscount {
+    Pct(u8),
+    LoyaltyCents(u64),
+}
+fn payable(total: u64, discount: Option<AppliedDiscount>) -> u64 {
+    discount.map_or(total, |d| match d {
+        AppliedDiscount::Pct(p) => total - ((u128::from(total) * u128::from(p)) / 100) as u64,
+        AppliedDiscount::LoyaltyCents(o) => total.saturating_sub(o),
+    })
+}
+assert_eq!(payable(100, Some(AppliedDiscount::Pct(20))), 80);
+assert_eq!(payable(100, Some(AppliedDiscount::LoyaltyCents(15))), 85);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحسب `payable` خصم النسبة المئوية `AppliedDiscount::Pct(p)` بتوسيع `total` و`p` إلى `u128` (`(u128::from(total) * u128::from(p)) / 100`) حتى لا يفيض الضرب عند `u64::MAX`.
+2. تستخدم `saturating_sub` لمبلغ الولاء `AppliedDiscount::LoyaltyCents(o)` دون رصيد سالب، وتثبت توكيدات `assert_eq!` النتيجتين `80` و`85`.
 
 ---
 
@@ -531,21 +551,21 @@ assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).
 
 الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يتتبّع `split_quoted_csv` حالة الاقتباس `in_q` والهروب `\` ويرفض البايتات غير الـ `ASCII` والاقتباس غير المغلق:
 
-```rust
-fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
+```rust,lib
+pub fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
     (!raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127)).then_some(()).ok_or("b")?;
     let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
-        if esc { esc = false; }
-        else if b == b'\\' && in_q { esc = true; }
-        else if b == b'"' { in_q = !in_q; }
-        else if b == b',' && !in_q { out.push(std::mem::take(&mut cur).trim().into()); }
-        if !(b == b',' && !in_q) && !(b == b'\\' && in_q && esc) { cur.push(char::from(b)); }
+        if b == b',' && !in_q && !esc {
+            out.push(std::mem::take(&mut cur).trim().into());
+            continue;
+        }
+        (esc, in_q) = (!esc && in_q && b == b'\\', in_q ^ (!esc && b == b'"'));
+        cur.extend((!esc).then_some(char::from(b)));
     }
     out.push(cur.trim().into());
     (!(in_q || esc || out.iter().any(String::is_empty))).then_some(out).ok_or("e")
 }
-assert_eq!(split_quoted_csv("private, no-cache=\"X, Y\"").unwrap().len(), 2);
 ```
 
 **ما يحدث خطوة خطوة:**

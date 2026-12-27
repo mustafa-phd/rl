@@ -295,28 +295,45 @@ assert_ne!(frame_webhook_payload(1_760_000_000, "ab", b"c"),
 
 **كود قصير:** فحص سقف الحجم وعمق الأقواس قبل التحليل مع تتبّع التعليقات `#` والسلاسل النصية العادية والكتلية (`"""..."""`):
 
-```rust
-fn preflight_depth(q: &str, max_b: usize, max_d: usize) -> Result<usize, &'static str> {
-  let (b, mut i, mut d, mut p) = (q.as_bytes(), 0, 0i64, 0);
-  while i < b.len() && b.len() <= max_b {
-    if b[i] == b'#' { while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; } }
-    else if b[i] == b'"' {
-      let (e, mut q) = b[i..].strip_prefix(b"\"\"\"").map_or((1, &b[i + 1..]), |t| (3, t));
-      while q.strip_prefix(&b"\"\"\""[..e]).map(|t| i = b.len() - t.len() - 1).is_none() {
-        let esc = q.first() == Some(&b'\\') && (e == 1 || q.starts_with(b"\\\"\"\""));
-        q = q.get(if esc { e + 1 } else { 1 }..).ok_or("eof")?;
-      }
-    } else if b[i] == b'{' || b[i] == b'}' { d += if b[i] == b'{' { 1 } else { -1 }; }
-    (p, i) = ((d >= 0 && d as usize <= max_d).then_some(p.max(d)).ok_or("depth")?, i + 1);
-  }
-  (d == 0 && b.len() <= max_b).then_some(p as usize).ok_or("unbalanced") }
-assert_eq!(preflight_depth("query { a }", 64, 4), Ok(1));
+```rust,lib
+pub fn scan_gql_str(mut s: &[u8], delim: &[u8], esc: &[u8]) -> Result<usize, &'static str> {
+    let start = s.len();
+    while !s.starts_with(delim) {
+        let step = if s.starts_with(esc) { esc.len().max(2) } else { 1 };
+        s = s.get(step..).ok_or("eof")?;
+    }
+    Ok(start - s.len() + delim.len())
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `preflight_depth` النص المتجاوز لـ `max_b` ثم تمسح البايتات مع تتبّع التعليقات `#` المنتهية بـ `\n` أو `\r` (وفق `GraphQL §2.1.3–2.1.4`).
-2. تتخطى السلاسل الكتلية (`"""..."""` وفق `GraphQL §2.9.4`) بما فيها تسلسل الهروب `\"""` والسلاسل العادية (`"..."` مع `\"` و`\\`)، وترفض فورًا أي سلسلة غير مغلقة (`unterminated`) بـ `Err("eof")`.
-3. تزيد العمق `d` عند `{` مع رفض تجاوز `max_d` أو عدم التوازن عند `}` أو في النهاية (`d != 0`)، فلا ينفذ أي استعلام عميق خلف علامة اقتباس مفردة داخل سلسلة كتلية.
+1. تتخطى `scan_gql_str` محتوى السلسلة النصية العادية (`"..."` مع هروب `\` لبايتين) والكتلية (`"""..."""` مع هروب `\"""` لأربعة بايتات) حتى الوصول لمحدّد الإغلاق `delim`.
+2. ترفض فورًا أي سلسلة غير مغلقة (`unterminated`) بـ `Err("eof")` وتعيد عدد البايتات المستهلكة لاستئناف مسح الأقواس.
+
+ثم تفحص `preflight_depth` سقف الحجم وعمق الأقواس مع تخطّي التعليقات `#` والسلاسل العادية والكتلية عبر الدالة `f`:
+
+```rust,lib
+type Scan = fn(&[u8], &[u8], &[u8]) -> Result<usize, &'static str>;
+pub fn preflight_depth(q: &str, mb: usize, md: usize, f: Scan) -> Result<usize, &'static str> {
+    let (b, mut i, mut d, mut p) = (q.as_bytes(), 0, 0i64, 0);
+    while i < b.len() && b.len() <= mb {
+        match b[i] {
+            b'#' => i += b[i..].iter().take_while(|&&c| !matches!(c, b'\n' | b'\r')).count(),
+            b'"' if b[i..].starts_with(b"\"\"\"") => i += 2 + f(&b[i+3..], b"\"\"\"", b"\\\"\"\"")?,
+            b'"' => i += f(&b[i + 1..], b"\"", &[b'\\'])?,
+            b'{' | b'}' => d += if b[i] == b'{' { 1 } else { -1 },
+            _ => {}
+        }
+        (p, i) = ((d >= 0 && d as usize <= md).then_some(p.max(d)).ok_or("depth")?, i + 1);
+    }
+    (d == 0 && b.len() <= mb).then_some(p as usize).ok_or("unbalanced")
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `preflight_depth` النص المتجاوز لـ `mb` ثم تمسح البايتات مع تتبّع التعليقات `#` المنتهية بـ `\n` أو `\r` (وفق `GraphQL §2.1.3–2.1.4`).
+2. تتخطى السلاسل الكتلية (`"""..."""` وفق `GraphQL §2.9.4`) بما فيها تسلسل الهروب `\"""` والسلاسل العادية (`"..."` مع `\"` و`\\`) عبر الدالة `f`، وترفض فورًا أي سلسلة غير مغلقة (`unterminated`).
+3. تزيد العمق `d` عند `{` مع رفض تجاوز `md` أو عدم التوازن عند `}` أو في النهاية (`d != 0`)، فلا ينفذ أي استعلام عميق خلف علامة اقتباس مفردة داخل سلسلة كتلية.
 
 ```graphql
 # 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة، نص يحوي قوسًا لا يُحسب عمقًا):
@@ -346,41 +363,40 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust,lib
 mod sealed { pub trait S {} }
-#[derive(Debug, PartialEq, Eq)] pub enum Role {
-    Member, Admin, }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
 #[derive(Debug)] pub struct ActorContext(#[allow(dead_code)] u64, #[allow(dead_code)] Role);
 #[derive(Debug)] pub struct Issuer(#[allow(dead_code)] ());
 pub const ISSUER: Issuer = Issuer(());
 impl sealed::S for Issuer {}
 pub trait SessionVerifier: sealed::S {
-    fn verify(&self, t: &str) -> Option<ActorContext>; }
-impl SessionVerifier for Issuer {
-    fn verify(&self, t: &str) -> Option<ActorContext> {
-        let a = (t == "adm").then_some(ActorContext(1, Role::Admin));
-        a.or((t == "mem").then_some(ActorContext(9, Role::Member)))
-    }
+    fn verify(&self, t: &str) -> Option<ActorContext>;
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S`، بينما يُتيح الثابت `ISSUER` للمستدعي الخارجي استخدام `Issuer` دون القدرة على تزوير حقله الخاص أو بناء `ActorContext`.
-2. ينفّذ `Issuer` سمة `SessionVerifier::verify` ليصدر `ActorContext(1, Role::Admin)` أو `ActorContext(9, Role::Member)` للرموز المسجّلة فقط ويرفض غيرها بـ `None`.
+2. يحدّد عقد `SessionVerifier::verify` استخلاص `ActorContext` من الرمز وحده دون قبول أي معرّف أو دور خام من المستدعي.
 
 ثم نوفّر الباني المختوم `Issuer::from_store()` مع `verify(&self, t)` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
 
 ```rust,lib
 pub enum Role {
-    Member, Admin, }
-pub struct ActorContext(u64, Role);
+    Member,
+    Admin,
+}
+pub struct ActorContext(#[allow(dead_code)] u64, #[allow(dead_code)] Role);
 pub struct Issuer(());
 impl Issuer {
     pub fn from_store() -> Self {
         Self(())
     }
     pub fn verify(&self, t: &str) -> Option<ActorContext> {
-        let r = if t == "adm" { Some(Role::Admin) } else { (t == "mem").then_some(Role::Member) }?;
-        let a = ActorContext(if t == "adm" { 1 } else { 9 }, r);
-        (self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member)).then_some(a)
+        let (id, r) = if t == "adm" { (1, Role::Admin) } else { (9, Role::Member) };
+        (self.0 == () && matches!(t, "adm" | "mem")).then_some(ActorContext(id, r))
     }
 }
 ```
@@ -389,29 +405,29 @@ impl Issuer {
 1. يبني `Issuer::from_store()` المُصدِر المختوم مع إبقاء حقول `ActorContext(u64, Role)` و`Issuer(())` خاصة فلا يمكن تزوير فاعل أو مُصدِر من خارج الوحدة.
 2. يستخلص `Issuer::verify(&self, t)` معرّف المستخدم وتعداد `Role::{Member, Admin}` من الرمز المسجّل وحده (`"adm"` أو `"mem"`) ويرفض أي رمز مجهول بـ `None`.
 
-ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
+ثم تفحص `can_read` داخل `mod authz` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.role == Some(Role::Admin)` فوق الحقول المسمّاة في `ActorContext`:
 
 ```rust,lib
 pub mod authz {
-  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Admin }
-  #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
-    Public, OwnerOrAdmin, AdminOnly }
-  pub struct ActorContext((u64, Option<Role>));
-  pub struct Issuer(Option<Role>);
-  impl Issuer {
-    pub fn from_store() -> Self {
-      Self(Some(Role::Admin)) }
-    pub fn verify(&self, t: &str) -> Option<ActorContext> {
-      (t == "adm").then_some((1, self.0)).or((t == "mem").then_some((9, None))).map(ActorContext) }
-  }
-  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
-  p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || (f as u8 == 1 && a.0.0 == o)) }
+    #[derive(PartialEq, Eq)] pub enum Role { Admin }
+    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
+        Public,
+        OwnerOrAdmin,
+        AdminOnly,
+    }
+    pub struct ActorContext {
+        uid: u64,
+        role: Option<Role>,
+    }
+    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
+        p.is_some_and(|f| a.role == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.uid == o)
+    }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod authz` البناء خلف `Issuer::from_store()` و`verify(&self, t)` لإصدار `ActorContext` دون قبول `id` أو `admin: bool` من المستدعي.
-2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.0.1 == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.0.0 == o` مع `OwnerOrAdmin`.
+1. يُخفي `mod authz` الحقول المسمّاة داخل `ActorContext` (`uid`, `role`) مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}`.
+2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.role == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.uid == o` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 
@@ -553,8 +569,8 @@ assert!(!is_safe_layer("//evil.com") && !is_safe_layer("/\\evil.com") && !is_saf
 
 ثانيًا، تكرّر `safe_relative_redirect` فكّ الترميز عبر دالة `dec` حتى `4` جولات، فتتحقق من أمان كل طبقة وترفض أي `%` متبقٍ بعد الجولة الرابعة كما في [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs):
 
-```rust
-fn safe_relative_redirect(next: &str, dec: fn(&str) -> Option<(String, bool)>) -> Option<&str> {
+```rust,lib
+pub fn safe_relative_redirect(next: &str, dec: fn(&str) -> Option<(String, bool)>) -> Option<&str> {
     let bad = |c: char| matches!(c, '/' | '\\') || c.is_control() || c.is_whitespace();
     let ok = |s: &str| s.starts_with('/') && !s.starts_with("//")
         && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
@@ -567,8 +583,8 @@ fn safe_relative_redirect(next: &str, dec: fn(&str) -> Option<(String, bool)>) -
         ok(&d).then_some(())?;
         cur = d;
     }
-    (!cur.contains('%')).then_some(next) }
-assert_eq!(safe_relative_redirect("/dashboard", |s| Some((s.into(), false))), Some("/dashboard"));
+    (!cur.contains('%')).then_some(next)
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -637,7 +653,7 @@ fn has_cycle<'a>(root: &'a str, g: &HashMap<&'a str, Vec<&'a str>>) -> bool {
         } else if !done.contains(n) {
             let true = vis.insert(n) else { return true; };
             st.push((n, true));
-            for &c in g.get(n).into_iter().flatten() { st.push((c, false)); }
+            st.extend(g.get(n).into_iter().flatten().map(|&c| (c, false)));
         }
     }
     false

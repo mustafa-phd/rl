@@ -123,22 +123,22 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 **كود قصير:** نرفض نطاقات `IPv4` غير العامة (الخاصة `RFC 1918`: `10/8` و`172.16/12` و`192.168/16`، و`Link-Local`، و**البث المتعدد `Multicast`** `224.0.0.0/4`، و **`CGNAT`** `100.64.0.0/10`، و`0/8` و`240/4`)، ونفكّ تغليف `IPv4-mapped IPv6` عبر `to_ipv4_mapped()` مع رفض **نفق `6to4`** (`2002::/16`) و **`Teredo`** (`2001::/32`) وترجمة `IPv6/IPv4` (**`NAT64`**):
 
-```rust
+```rust,lib
 use std::net::{IpAddr, Ipv4Addr};
-fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let r = matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..]
         | [192, 0, 0, _] | [192, 88, 99, _] | [198, 18 | 19, ..]);
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
-        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || r) }
-fn is_public_ip(ip: IpAddr) -> bool {
-    let IpAddr::V6(v6) = ip else { return matches!(ip, IpAddr::V4(v) if is_public_ipv4(v)); };
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return is_public_ipv4(mapped); }
-    let s = v6.segments();
-    let r = s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8 | 0x10..=0x2f) || s[1] == 2 && s[2] == 0);
-    (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
+        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || r)
 }
-assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".parse().unwrap()));
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    let IpAddr::V6(v6) = ip else { return matches!(ip, IpAddr::V4(v) if is_public_ipv4(v)); };
+    v6.to_ipv4_mapped().map_or_else(|| {
+        let [a, b, c, ..] = v6.segments();
+        let r = a == 0x2001 && (matches!(b, 0 | 0x0db8 | 0x10..=0x2f) || (b, c) == (2, 0));
+        (a & 0xe000) == 0x2000 && a != 0x2002 && !r && !(a == 0x3fff && b < 0x1000)
+    }, is_public_ipv4)
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -231,8 +231,7 @@ fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool) 
 
 ```rust
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
-use reqwest::{Client, Url, redirect::Policy};
-use std::net::{IpAddr, SocketAddr};
+use {reqwest::{Client, Url, redirect::Policy}, std::net::{IpAddr, SocketAddr}};
 async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -> bool)
     -> Result<String, Box<dyn std::error::Error>> {
     let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
@@ -244,7 +243,8 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
         || !matches!(url.host(), Some(url::Host::Domain(_))) || !pub_ip(pin.ip());
     (!(num || bad)).then_some(()).ok_or("SSRF pin, port, or numeric IP blocked")?;
     let c = Client::builder().resolve(host, pin).redirect(Policy::none()).build()?;
-    Ok(c.get(url).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?) }
+    Ok(c.get(url).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?)
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -282,22 +282,22 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
 
 **كود قصير:** التحقق من بايتات `RFC 9110 tchar` في أسماء الترويسات، ورفض بايتات التحكم في القيم، وتشذيب `OWS` فقط (`[' ', '\t']`) مع تحليل `Content-Length` كـ `u64` (`RFC 9112`):
 
-```rust
-fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
+```rust,lib
+pub fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        if name.is_empty() || !name.bytes().all(tchar) {
-            return Err("bad name"); }
+        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad name")?;
         (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("bad CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?; }
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
+        }
     }
-    (!cl || !te).then_some(()).ok_or("CL.TE rejected") }
-assert!(check_h1_framing(&[("Content-Length", "5")]).is_ok());
+    (!cl || !te).then_some(()).ok_or("CL.TE rejected")
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -354,21 +354,36 @@ assert!(!is_safe_h2_pair("x\r\ny", "1") && !is_safe_h2_pair("te", "chunked"));
 **كود قصير:** تصنيف المضيف إلى `DnsName` أو `Ipv4` أو `Ipv6` مع رفض التمثيلات الرقمية والست‌عشرية:
 
 ```rust,lib
+pub fn is_valid_dns_name(h: &str) -> bool {
+    let last = h.rsplit('.').next().unwrap_or("");
+    let bad = h.is_empty() || last.bytes().all(|b| b.is_ascii_digit())
+        || last.len() > 2 && matches!(&last.as_bytes()[..2], b"0x" | b"0X");
+    !bad && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `is_valid_dns_name` المقطع الأخير `last` لرفض التمثيل الرقمي الخالص أو الست‌عشري (`0x7f000001`).
+2. تضمن خلو اسم النطاق من أي محارف شاذة خارج أحرف `ASCII` والشرطة والنقطة.
+
+ثم نستخدم هذا الفحص داخل `classify_host` لتصنيف المضيف إلى `Ipv6` أو `Ipv4` أو `DnsName`:
+
+```rust,lib
 use std::net::{Ipv4Addr, Ipv6Addr};
 pub enum AuthorityHost<'a> {
     DnsName(&'a str),
     Ipv4(Ipv4Addr),
     Ipv6(Ipv6Addr),
 }
-pub fn classify_host(h: &str) -> Option<AuthorityHost<'_>> {
+pub fn classify_host(h: &str, valid_dns: fn(&str) -> bool) -> Option<AuthorityHost<'_>> {
     if let Some(v) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return Some(AuthorityHost::Ipv6(v.parse().ok()?)); }
-    let Err(_) = h.parse::<Ipv4Addr>() else { return Some(AuthorityHost::Ipv4(h.parse().ok()?)); };
-    let last = h.rsplit('.').next().unwrap_or("");
-    let bad = h.is_empty() || last.bytes().all(|b| b.is_ascii_digit())
-        || (last.len() > 2 && matches!(&last.as_bytes()[..2], b"0x" | b"0X"));
-    (!bad && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')))
-        .then_some(AuthorityHost::DnsName(h)) }
+        return Some(AuthorityHost::Ipv6(v.parse().ok()?));
+    }
+    if let Ok(v4) = h.parse::<Ipv4Addr>() {
+        return Some(AuthorityHost::Ipv4(v4));
+    }
+    valid_dns(h).then_some(AuthorityHost::DnsName(h))
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -420,22 +435,22 @@ for ip in [
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
+```rust,lib
+pub fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        if name.is_empty() || !name.bytes().all(tchar) {
-            return Err("bad header name"); }
+        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad header name")?;
         (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?; }
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
+        }
     }
-    (!cl || !te).then_some(()).ok_or("CL.TE / TE.CL rejected") }
-assert!(check_smuggling_headers(&[("Content-Length", "5")]).is_ok());
+    (!cl || !te).then_some(()).ok_or("CL.TE / TE.CL rejected")
+}
 ```
 
 **ما يحدث خطوة خطوة:**

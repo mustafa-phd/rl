@@ -178,9 +178,8 @@ println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:r
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفصل `verify_mac` بادئة `"sk_live_"` ثم المعرّف والسرّ عبر `strip_prefix` و`split_once('_')`، وتعيد `MacErr::InvalidKey` المعتم فورًا إذا اختلّ تنسيق المفتاح.
-2. تحسب `compute_hs256_mac_pae` بصمة **`HMAC-SHA256`** فوق تأطير `PAE` باستخدام `ApiKeyPepper` وتقارنها مع `CtDigest32` عبر `constant_time_eq` قبل لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
-3. بعد نجاح البصمة فقط، تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope != req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص.
+1. تفحص `check_state` الشروط بالترتيب الصارم (`!revoked` ثم `now < exp` ثم `scope == req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص فور فشل أول شرط.
+2. في الاستدعاء الأول يختلف النطاق فتعيد `Err(MissingScope)`، وفي الثاني يتساوى `now` مع `exp` (`1300 < 1300` خطأ) فتعيد `Err(Expired)`.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من وسم المصادقة `MAC` (كاشف حالة `State Oracle`)
 

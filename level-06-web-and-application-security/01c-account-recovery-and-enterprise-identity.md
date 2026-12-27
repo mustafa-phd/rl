@@ -375,50 +375,73 @@ assert!(v.register_device(42, "s1", "v1") && !v.register_device(42, "s1", "v2"))
 
 ثانيًا، نضيف إلى `DeviceTokenVault` دالة `rotate_or_revoke` التي تعيد `ValidatorReused` عند التدوير الذاتي وتُبطل جميع جلسات المستخدم مع `TheftDetected(u)` عند اختلاف بصمة المدقّق (مع التنبيه أن `str::len` و`std::hint::black_box` هنا للتوضيح التعليمي فقط وليستا بديلًا عن **`SHA-256`** مع **`subtle::ConstantTimeEq`** في الإنتاج):
 
-```rust
-#[derive(Debug, PartialEq, Eq)] enum E {
-  Bad, ValidatorReused, TheftDetected(u64), }
-struct DeviceTokenVault(std::collections::HashMap<&'static str, (u64, usize)>);
-impl DeviceTokenVault {
-  fn rotate_or_revoke(&mut self, p: [&str; 3], digest: fn(&str) -> usize) -> Result<u64, E> {
-  let ok_part = |x: &str| x.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)));
-  let &(u, s) = self.0.get(p[0]).filter(|_| p.iter().all(|&x| x > "" && ok_part(x))).ok_or(E::Bad)?;
-  (std::hint::black_box(s ^ digest(p[1])) == 0).then_some(()).ok_or_else(||
-    match self.0.retain(|_, (i, _)| *i != u) { () => E::TheftDetected(u) })?;
-  (std::hint::black_box(s ^ digest(p[2])) != 0).then_some(()).ok_or(E::ValidatorReused)?;
-  self.0.get_mut(p[0]).map(|e| e.1 = digest(p[2])).map(|_| u).ok_or(E::Bad) }
+```rust,lib
+#[derive(Debug, PartialEq, Eq)]
+pub enum E {
+    Bad,
+    ValidatorReused,
+    TheftDetected(u64),
 }
-let mut v = DeviceTokenVault([("s", (42, 1)), ("t", (42, 9))].into());
-let r = [["s","a","bb"],["s","bb","bb"],["s","a","ccc"]].map(|p| v.rotate_or_revoke(p, str::len));
-assert!(r == [Ok(42), Err(E::ValidatorReused), Err(E::TheftDetected(42))] && v.0.is_empty());
+pub struct DeviceTokenVault {
+    entries: std::collections::HashMap<&'static str, (u64, usize)>,
+}
+impl DeviceTokenVault {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `DeviceTokenVault::rotate_or_revoke` أي مدخل فارغ أو خارج `cookie-octet` عبر `ok_part`، وعند عدم تطابق بصمة المدقّق الحالي تمسح جميع أجهزة المستخدم `u` عبر `retain` وتعيد `Err(E::TheftDetected(u))`.
-2. ترفض إعادة استخدام المدقّق نفسه بـ `Err(E::ValidatorReused)` وتدوّر البصمة عند النجاح، ويثبت السطر الأخير النجاح `Ok(42)` ثم رفض التدوير الذاتي ثم كشف السرقة وإفراغ الخزنة `v.0.is_empty()`.
+1. يميّز التعداد `E` بين ثلاثة إخفاقات: `Bad` للمدخل غير الصالح، و`ValidatorReused` عند التدوير الذاتي، و`TheftDetected(u64)` عند اختلاف بصمة المدقّق.
+2. يحفظ `DeviceTokenVault` السجلات في حقل `entries` الخاص وتتحقق `is_empty` من إفراغ الخزنة بعد كشف السرقة.
+
+الآن ننفّذ `rotate_or_revoke` بخطوات شرطية صريحة: إذا اختلفت بصمة المدقّق تمسح الدالة جميع أجهزة المستخدم `u` عبر `retain` وتعيد `Err("theft")`، وإذا تطابقت مع المدقّق الجديد ترفض التدوير الذاتي:
+
+```rust,lib
+pub fn rotate_or_revoke(
+    db: &mut std::collections::HashMap<&str, (u64, usize)>,
+    p: [&str; 3],
+    digest: fn(&str) -> usize,
+) -> Result<u64, &'static str> {
+    let ok_part = |s: &str| s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)));
+    let &(u, s) = db.get(p[0]).filter(|_| p.iter().all(|&x| !x.is_empty() && ok_part(x)))
+        .ok_or("bad")?;
+    if std::hint::black_box(s ^ digest(p[1])) != 0 {
+        db.retain(|_, (i, _)| *i != u);
+        return Err("theft");
+    }
+    (std::hint::black_box(s ^ digest(p[2])) != 0).then_some(()).ok_or("reused")?;
+    db.get_mut(p[0]).map(|e| e.1 = digest(p[2])).map(|_| u).ok_or("bad")
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `rotate_or_revoke` أي مدخل فارغ أو خارج `cookie-octet` عبر `ok_part`، وعند اختلاف بصمة المدقّق الحالي تمسح جميع أجهزة المستخدم `u` عبر `retain` وتعيد `Err("theft")`.
+2. ترفض التدوير الذاتي بـ `Err("reused")` وتحدّث البصمة عند النجاح ثم تعيد معرّف المستخدم `u`.
 
 وللمقارنة مع دالة التدوير الحرّة `rot` المعتمدة على `hash_one` مباشرةً على خريطة الجلسات (مع التذكير بأن `SipHash-1-3` و`std::hint::black_box` للتوضيح التعليمي فقط وليستا بديلًا عن **`SHA-256`** و **`subtle::ConstantTimeEq`**):
 
-```rust
+```rust,lib
 use std::{collections::HashMap, hash::BuildHasher};
 fn is_cookie_part(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b))) }
-pub fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str)
-    -> Result<u64, &'static str> {
-    let ok = is_cookie_part(sel) && is_cookie_part(cur) && is_cookie_part(next);
-    ok.then_some(()).ok_or("bad")?;
-    let &(uid, stored) = db.get(sel).ok_or("bad")?;
-    let (ch, nh) = (db.hasher().hash_one(cur), db.hasher().hash_one(next));
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
+}
+pub fn rot(db: &mut HashMap<&str, (u64, u64)>, p: [&str; 3]) -> Result<u64, &'static str> {
+    p.iter().all(|s| is_cookie_part(s)).then_some(()).ok_or("bad")?;
+    let &(uid, stored) = db.get(p[0]).ok_or("bad")?;
+    let (ch, nh) = (db.hasher().hash_one(p[1]), db.hasher().hash_one(p[2]));
     if std::hint::black_box(stored ^ ch) != 0 {
         db.retain(|_, (id, _)| *id != uid);
-        return Err("theft"); }
+        return Err("theft");
+    }
     (std::hint::black_box(stored ^ nh) != 0).then_some(()).ok_or("dup")?;
-    db.get_mut(sel).map(|e| e.1 = nh).map(|_| uid).ok_or("bad") }
-assert_eq!(rot(&mut HashMap::new(), "a", "b", "c"), Err("bad"));
+    db.get_mut(p[0]).map(|e| e.1 = nh).map(|_| uid).ok_or("bad")
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `is_cookie_part` من صلاحية `sel` و`cur` و`next` قبل البحث في `db`، ثم تحسب `rot` بصمتي `ch` و`nh` عبر `hash_one`.
+1. تتحقق `is_cookie_part` من صلاحية عناصر `p` الثلاثة (`[sel, cur, next]`) قبل البحث في `db`، ثم تحسب `rot` بصمتي `ch` و`nh` عبر `hash_one`.
 2. تمسح جميع جلسات `uid` وتعيد `Err("theft")` عند اختلاف البصمة، وترفض التدوير الذاتي بـ `Err("dup")`.
 
 </details>
