@@ -20,10 +20,11 @@ trait Parser {
 struct LenParser;
 impl Parser for LenParser {
     type Item = usize;
-    fn parse(&self, raw: &[u8]) -> usize { raw.len() }
+    fn parse(&self, raw: &[u8]) -> usize {
+        raw.len()
+    }
 }
-fn run<P: Parser>(p: &P, raw: &[u8]) -> P::Item { p.parse(raw) }
-println!("len={}", run(&LenParser, b"rust"));
+println!("len={}", LenParser.parse(b"rust"));
 // len=4
 ```
 
@@ -71,14 +72,42 @@ println!("bad={:?}", ValidPort::try_from(80));
 عندما يطبّق `T` سمتين تملكان نفس اسم النوع المرتبط أو نفس اسم الدالة، يزيل `<T as Trait>::...` أي غموض لدى المترجم:
 
 ```rust
-trait RawCodec { fn encode(&self) -> u16; }
-trait TextCodec { fn encode(&self) -> String; }
+trait RawCodec {
+    fn encode(&self) -> u16;
+}
+trait TextCodec {
+    fn encode(&self) -> String;
+}
 struct Token(u16);
-impl RawCodec for Token { fn encode(&self) -> u16 { self.0 } }
-impl TextCodec for Token { fn encode(&self) -> String { format!("T{}", self.0) } }
-let t = Token(42);
-assert_eq!(<Token as RawCodec>::encode(&t), 42);
-assert_eq!(<Token as TextCodec>::encode(&t), "T42");
+impl RawCodec for Token {
+    fn encode(&self) -> u16 {
+        self.0
+    }
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. نعرّف السمتين `RawCodec` و`TextCodec` بدالتين تحملان الاسم نفسه `encode` ولكن بنوعي إرجاع مختلفين.
+2. نطبّق `RawCodec` على `Token` لإرجاع القيمة العددية `self.0`.
+
+ثم نطبّق `TextCodec` على `Token` نفسه ونفصل بين الاستدعاءين بصيغة التحديد الكامل **`<Token as Trait>::encode`**:
+
+```rust
+trait TextCodec {
+    fn encode(&self) -> String;
+}
+struct Token(u16);
+impl Token {
+    fn encode(&self) -> u16 {
+        self.0
+    }
+}
+impl TextCodec for Token {
+    fn encode(&self) -> String {
+        format!("T{}", self.0)
+    }
+}
+assert_eq!((Token(7).encode(), <Token as TextCodec>::encode(&Token(7))), (7, "T7".into()));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -98,18 +127,16 @@ assert_eq!(<Token as TextCodec>::encode(&t), "T42");
 ```rust
 trait Meter {
     fn bump(&mut self);
-    fn total(&self) -> u32;
 }
 struct StepMeter(u32);
 impl Meter for StepMeter {
-    fn bump(&mut self) { self.0 += 1; }
-    fn total(&self) -> u32 { self.0 }
+    fn bump(&mut self) {
+        self.0 += 1;
+    }
 }
-fn tick(target: &mut dyn Meter) { target.bump(); }
-
 let mut m = StepMeter(0);
-tick(&mut m);
-println!("total={}", m.total());
+(&mut m as &mut dyn Meter).bump();
+println!("total={}", m.0);
 // total=1
 ```
 
@@ -127,33 +154,36 @@ println!("total={}", m.total());
 **كود قصير:** نجمع التوزيع الساكن والديناميكي على السمة `Hasher` في مثال واحد قابل للتشغيل:
 
 ```rust
-trait Hasher { fn digest(&self, data: &[u8]) -> u64; }
+trait Hasher {
+    fn digest(&self, data: &[u8]) -> u64;
+}
 struct XorHash;
 impl Hasher for XorHash {
     fn digest(&self, d: &[u8]) -> u64 {
-        let mut a = 0;
-        for &b in d { a ^= u64::from(b); }
-        a
+        d.iter().fold(0u64, |acc, &b| acc ^ u64::from(b))
     }
 }
-fn hash_static<H: Hasher>(h: &H, d: &[u8]) -> u64 { h.digest(d) }
 fn hash_all(list: &[&dyn Hasher], d: &[u8]) -> Vec<u64> {
     list.iter().map(|h| h.digest(d)).collect()
 }
-assert_eq!((hash_static(&XorHash, b"aa"), hash_all(&[&XorHash], b"aa")), (0, vec![0]));
+assert_eq!(hash_all(&[&XorHash], b"aa"), vec![0]);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تستدعي `hash_static` دالة `XorHash::digest` مباشرةً بتوزيع ساكن دون مؤشر جدول دوال.
-2. تستقبل `hash_all` شريحةً من كائنات السمات `&[&dyn Hasher]` وتجمع نتائجها ديناميكيًا؛ لأن `'a' ^ 'a' == 0` تعيد كلتاهما `0`.
+1. يطبّق `XorHash` السمة `Hasher` بحساب `XOR` متراكم على البايتات.
+2. تستقبل `hash_all` شريحةً من كائنات السمات `&[&dyn Hasher]` وتجمع نتائجها ديناميكيًا؛ لأن `'a' ^ 'a' == 0` تعيد `vec![0]`.
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 
 يحتاج الإرسال الديناميكي (`dyn Trait`) إلى مستقبل مثل `&self` للوصول إلى جدول الدوال، وإلى حجم معروف للقيم المُعادة؛ لذا ترفض Rust تحويل سمة تحتوي دالة مرتبطة بلا مستقبل وتُعيد `Self` إلى `dyn`:
 
 ```rust
-trait Factory { fn create() -> Self; } // ❌ بدون &self → السمة غير متوافقة مع dyn
-fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatible
+trait Factory {
+    fn create() -> Self;
+} // ❌ بدون &self → السمة غير متوافقة مع dyn
+fn build(f: &dyn Factory) {
+    let _ = f;
+} // E0038: `Factory` is not dyn compatible
 ```
 
 **لماذا يفشل؟** الاستدعاء عبر `dyn Trait` يعتمد على مستقبل حي (`&self`) للوصول إلى جدول الدوال، كما أن إرجاع `Self` له حجم غير معروف وقت الترجمة، فيرفضها المترجم بالخطأ **`E0038`**.
@@ -203,40 +233,45 @@ trait Plugin {
     }
 }
 struct AuthPlugin;
-impl Plugin for AuthPlugin { fn name(&self) -> &'static str { "auth" } }
+impl Plugin for AuthPlugin {
+    fn name(&self) -> &'static str {
+        "auth"
+    }
+}
 
 let p = AuthPlugin;
-let dyn_ref: &dyn Plugin = &p; // يعمل بفضل `where Self: Sized` على `tag_with`
-println!("dyn={} | static={}", dyn_ref.name(), p.tag_with(2026));
+println!("dyn={} | static={}", (&p as &dyn Plugin).name(), p.tag_with(2026));
 // dyn=auth | static=auth:2026
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يستثني القيد `where Self: Sized` الدالة العامة `tag_with` من جدول `vtable` فتبقى السمة `Plugin` متوافقةً مع `&dyn Plugin`.
-2. نُستدعي `dyn_ref.name()` ديناميكيًا عبر كائن السمة بينما نستدعي `p.tag_with(2026)` ساكنًا على النوع الملموس `AuthPlugin`.
+2. نستدعي `(&p as &dyn Plugin).name()` ديناميكيًا عبر كائن السمة بينما نستدعي `p.tag_with(2026)` ساكنًا على النوع الملموس `AuthPlugin`.
 
 ### ج) ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
 
-إذا كانت `trait DetailedMetric: BaseMetric` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn DetailedMetric` مباشرةً إلى **`&dyn BaseMetric`** دون حيل `as_super(&self)` اليدوية:
+إذا كانت `trait DetailedMetric: std::fmt::Debug` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn DetailedMetric` مباشرةً إلى **`&dyn std::fmt::Debug`** دون حيل `as_super(&self)` اليدوية:
 
 ```rust
-trait BaseMetric { fn name(&self) -> &'static str; }
-trait DetailedMetric: BaseMetric { fn value(&self) -> u64; }
-
+trait DetailedMetric: std::fmt::Debug {
+    fn value(&self) -> u64;
+}
+#[derive(Debug)]
 struct CpuLoad(u64);
-impl BaseMetric for CpuLoad { fn name(&self) -> &'static str { "cpu" } }
-impl DetailedMetric for CpuLoad { fn value(&self) -> u64 { self.0 } }
-
-let cpu = CpuLoad(85);
-let detailed: &dyn DetailedMetric = &cpu;
-let base: &dyn BaseMetric = detailed; // Trait Upcasting (Rust 1.86+)
-println!("metric={} val={}", base.name(), detailed.value());
-// metric=cpu val=85
+impl DetailedMetric for CpuLoad {
+    fn value(&self) -> u64 {
+        self.0
+    }
+}
+let detailed: &dyn DetailedMetric = &CpuLoad(85);
+let base: &dyn std::fmt::Debug = detailed;
+println!("metric={base:?} val={}", detailed.value());
+// metric=CpuLoad(85) val=85
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يرث `DetailedMetric` من `BaseMetric`، فينشئ المترجم في جدول `vtable` الخاص بـ `DetailedMetric` مؤشرًا للترقية إلى `BaseMetric`.
-2. يسمح السطر `let base: &dyn BaseMetric = detailed;` بالترقية المباشرة دون أي دالة مساعدة يدوية فيطبع `metric=cpu val=85`.
+1. ترث `DetailedMetric` من السمة الفائقة `std::fmt::Debug`، فينشئ المترجم في جدول `vtable` الخاص بها مؤشرًا للترقية المباشرة.
+2. يسمح السطر `let base: &dyn std::fmt::Debug = detailed;` بالترقية دون أي دالة مساعدة يدوية فيطبع `metric=CpuLoad(85) val=85`.
 
 ---
 
@@ -256,9 +291,15 @@ println!("metric={} val={}", base.name(), detailed.value());
 
 ```rust
 use std::mem::size_of;
-trait Hasher { fn digest(&self) -> u64; }
+trait Hasher {
+    fn digest(&self) -> u64;
+}
 struct XorHash;
-impl Hasher for XorHash { fn digest(&self) -> u64 { 0 } }
+impl Hasher for XorHash {
+    fn digest(&self) -> u64 {
+        0
+    }
+}
 let _ = (&XorHash as &dyn Hasher).digest();
 println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn Hasher>());
 ```
@@ -280,18 +321,36 @@ println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn H
 trait AccessRule {
     fn allows(&self, path: &str) -> bool;
     fn labeled<T: std::fmt::Display>(&self, id: T) -> String
-    where Self: Sized { format!("rule#{id}") }
+    where
+        Self: Sized,
+    {
+        format!("rule:{id}")
+    }
 }
 struct PrefixRule(&'static str);
-struct ExactRule(&'static str);
-impl AccessRule for PrefixRule { fn allows(&self, p: &str) -> bool { p.starts_with(self.0) } }
-impl AccessRule for ExactRule { fn allows(&self, p: &str) -> bool { p == self.0 } }
-fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    for r in rules { if r.allows(path) { return true; } }
-    false
+impl AccessRule for PrefixRule {
+    fn allows(&self, p: &str) -> bool {
+        p.starts_with(self.0)
+    }
 }
-let (p, e) = (PrefixRule("/api/"), ExactRule("/ok"));
-assert!(any_allows(&[&p, &e], "/ok") && p.labeled(1) == "rule#1");
+```
+
+ثم نطبّق السمة على `ExactRule` أيضًا ونمرّر الشريحة `&[&dyn AccessRule]` إلى `any_allows` لاختبار مطابقة المسار دون معرفة الأنواع الملموسة وقت الترجمة:
+
+```rust
+trait AccessRule {
+    fn allows(&self, path: &str) -> bool;
+}
+struct ExactRule(&'static str);
+impl AccessRule for ExactRule {
+    fn allows(&self, p: &str) -> bool {
+        p == self.0
+    }
+}
+fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
+    rules.iter().any(|r| r.allows(path))
+}
+assert!(any_allows(&[&ExactRule("/ok")], "/ok"));
 ```
 </details>
 

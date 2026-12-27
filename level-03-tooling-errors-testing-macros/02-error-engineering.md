@@ -47,20 +47,20 @@ assert!(ConfigError::OutOfRange(80).to_string().contains("80"));
 
 ```rust
 use std::{error::Error, fmt, num::ParseIntError};
-
 #[derive(Debug)]
 struct TimeoutError(ParseIntError);
 impl fmt::Display for TimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "فشل تحليل المهلة") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "فشل تحليل المهلة")
+    }
 }
 impl Error for TimeoutError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) }
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
 }
 let err = TimeoutError("abc".parse::<u32>().unwrap_err());
-let cause = err.source().expect("يوجد سبب داخلي");
-assert!(cause.downcast_ref::<ParseIntError>().is_some());
-println!("{err} -> {cause}");
-// فشل تحليل المهلة -> invalid digit found in string
+assert!(err.source().unwrap().downcast_ref::<ParseIntError>().is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -84,12 +84,13 @@ use std::num::ParseIntError;
 #[derive(Debug, PartialEq)]
 enum BindPortError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
 impl From<ParseIntError> for BindPortError {
-    fn from(e: ParseIntError) -> Self { Self::InvalidPort(e) }
+    fn from(e: ParseIntError) -> Self {
+        Self::InvalidPort(e)
+    }
 }
 fn parse_port(raw: &str) -> Result<u16, BindPortError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() { return Err(BindPortError::EmptyInput); }
-    let port: u16 = trimmed.parse()?;
+    if raw.trim().is_empty() { return Err(BindPortError::EmptyInput); }
+    let port: u16 = raw.trim().parse()?;
     if port < 1024 { return Err(BindPortError::OutOfRange(port)); }
     Ok(port)
 }
@@ -115,18 +116,16 @@ assert_eq!((parse_port("8080"), parse_port("80")), (Ok(8080), Err(BindPortError:
 ```rust
 use std::{error::Error, fmt};
 #[derive(Debug)]
-struct BorrowedErr<'a>(&'a str);
-impl fmt::Display for BorrowedErr<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
-}
-impl Error for BorrowedErr<'_> {}
-#[derive(Debug)]
-struct Wrapper<'a>(BorrowedErr<'a>);
+struct Wrapper<'a>(&'a dyn Error);
 impl fmt::Display for Wrapper<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "غلاف خطأ") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "غلاف خطأ")
+    }
 }
-impl<'a> Error for Wrapper<'a> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) } // ❌ lifetime error
+impl Error for Wrapper<'_> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.0) // ❌ lifetime error: `self.0` ليس `'static`
+    }
 }
 ```
 
@@ -180,7 +179,9 @@ pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 // [خارجي: يتطلب حزمة anyhow]
 use anyhow::Context;
 
-fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> { raw.trim().parse() }
+fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
+    raw.trim().parse()
+}
 
 fn run_app(raw: &str) -> anyhow::Result<()> {
     let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;

@@ -20,7 +20,9 @@
 ```rust
 use std::collections::BTreeMap;
 
-const fn majority_size(nodes: usize) -> usize { nodes / 2 + 1 }
+const fn majority_size(nodes: usize) -> usize {
+    nodes / 2 + 1
+}
 
 fn record_leader(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) -> bool {
     let first = *leaders.entry(term).or_insert(leader);
@@ -70,19 +72,19 @@ assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Follower, Candidate }
-struct Node { term: u64, role: Role, deadline: u64 }
+struct Node(u64, Role, u64);
 impl Node {
     fn on_append_req(&mut self, req_term: u64, prev_ok: bool, now: u64) -> bool {
-        if req_term < self.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة
-        self.term = req_term;
-        self.role = Role::Follower; // Raft Fig.2: تنحية المرشّح حتى لو فشل prev_ok
-        self.deadline = now + 15;
+        if req_term < self.0 { return false; } // رفض دورة قديمة بلا تصفير للمهلة
+        self.0 = req_term;
+        self.1 = Role::Follower; // Raft Fig.2: تنحية المرشّح حتى لو فشل prev_ok
+        self.2 = now + 15;
         prev_ok
     }
 }
-let mut c = Node { term: 3, role: Role::Candidate, deadline: 50 };
-assert!(!c.on_append_req(2, true, 50) && c.role == Role::Candidate);
-assert!(!c.on_append_req(3, false, 50) && c.role == Role::Follower);
+let mut c = Node(3, Role::Candidate, 50);
+assert!(!c.on_append_req(2, true, 50) && c.1 == Role::Candidate);
+assert!(!c.on_append_req(3, false, 50) && c.1 == Role::Follower);
 ```
 
 **ما يحدث خطوة خطوة:**

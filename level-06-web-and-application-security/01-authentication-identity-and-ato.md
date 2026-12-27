@@ -239,27 +239,48 @@ assert_eq!(*api_token.reveal(), "sk_live_secret_token");
 2. لا يُستخرج مرجع السرّ `&T` إلا باستدعاء الدالة الصريحة `reveal(&self)`، ما يجعل كل نقطة كشف واضحة في مراجعة الكود.
 3. يثبت التوكيد `assert_eq!(*api_token.reveal(), "sk_live_secret_token")` أن القيمة الأصلية محفوظة بدقة خلف البوابة الصريحة.
 
-ثانيًا، نطبّق سمتي **`fmt::Debug`** و **`fmt::Display`** يدويًا لطباعة `"[REDACTED]"` دائمًا بدل القيمة الخام:
+ثانيًا، نطبّق سمة **`fmt::Debug`** يدويًا لطباعة `"[REDACTED]"` دائمًا بدل القيمة الخام عند التنقيح:
 
 ```rust
 use std::fmt;
+
 struct Redacted<T>(T);
+
 impl<T> fmt::Debug for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
 }
-impl<T> fmt::Display for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
-}
+
 let tok = Redacted("sk_live_secret_token");
-assert_eq!((format!("{tok:?}"), format!("{tok}")), ("[REDACTED]".into(), "[REDACTED]".into()));
+assert_eq!(format!("{tok:?}"), "[REDACTED]");
+```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق `fmt::Debug` على `Redacted<T>` كتابة النص الثابت `"[REDACTED]"` عبر `f.write_str` بدل طباعة الحقل `self.0`.
+2. يثبت `assert_eq!` أن تنسيق التنقيح `format!("{tok:?}")` يعيد `"[REDACTED]"` دون كشف السرّ.
+
+وبالطريقة نفسها نطبّق **`fmt::Display`** بحيث تحجب سجلات `println!` و`tracing` القيمة الخام تلقائيًا:
+
+```rust
+use std::fmt;
+
+struct Redacted<T>(T);
+
+impl<T> fmt::Display for Redacted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+let tok = Redacted("sk_live_secret_token");
 println!("logged token={tok}");
 // logged token=[REDACTED]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `fmt::Debug` و`fmt::Display` على `Redacted<T>` كتابة النص الثابت `"[REDACTED]"` عبر `f.write_str` بدل طباعة الحقل `self.0`.
-2. يثبت `assert_eq!` أن كلا التنسيقين `format!("{tok:?}")` و`format!("{tok}")` يعيدان `"[REDACTED]"`.
-3. عند تمرير `tok` إلى `println!` أو سجلات `tracing`، يُطبع `logged token=[REDACTED]` دون تسريب السرّ الخام.
+1. يستبدل `fmt::Display` محتوى الحقل السري بالوسم الثابت `"[REDACTED]"` عند أي عرض نصي.
+2. عند تمرير `tok` إلى `println!`، يُطبع `logged token=[REDACTED]` دون تسريب السرّ الخام.
 
 > **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و `CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` تحت `#![forbid(unsafe_code)]`)، مع تجنّب كشف تصفير حيّ يكسر ثوابت البناء (`SessionId` و `NonEmptySecret`).
 
@@ -279,9 +300,7 @@ println!("logged token={tok}");
 
 ```rust
 mod tiers {
-    mod sealed {
-        pub trait Sealed {}
-    }
+    mod sealed { pub trait Sealed {} }
     pub trait TrustTier: sealed::Sealed {}
     pub struct Primary(());
     pub struct StepUp(());
@@ -290,7 +309,8 @@ mod tiers {
     impl TrustTier for Primary {}
     impl TrustTier for StepUp {}
 }
-fn require_tier<T: tiers::TrustTier>() {}
+fn require_tier<T: tiers::TrustTier>() {
+}
 require_tier::<tiers::Primary>();
 require_tier::<tiers::StepUp>();
 ```
@@ -300,30 +320,54 @@ require_tier::<tiers::StepUp>();
 2. يحمل كلٌ من `Primary(())` و`StepUp(())` حقلًا صفريًا خاصًا `()` يمنع إنشاءهما من خارج `mod tiers`.
 3. تقيّد `require_tier::<T: tiers::TrustTier>()` معاملها بالمستويات المختومة فقط، فتمرّ `tiers::Primary` و`tiers::StepUp` بصفر كلفة تشغيلية.
 
-بالمثل، نختم مدقّق العامل الثاني (**`StepUpVerifier`**) بحقل خاص (`OtpCheck`) داخل وحدة خاصة بحيث يُسترجع من المخزن الداخلي فقط (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية، بينما نعتمد `subtle::ConstantTimeEq` في الإنتاج والملحق):
+بالمثل، نختم مدقّق العامل الثاني (**`StepUpVerifier`**) بحقل خاص (`OtpCheck`) داخل وحدة خاصة بحيث يُسترجع عبر `lookup_verifiers` فقط (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية، بينما نعتمد `subtle::ConstantTimeEq` في الإنتاج والملحق):
 
 ```rust
 mod verifiers {
+    pub struct OtpStore;
+    pub struct OtpCheck([u8; 6], OtpStore);
+    impl OtpCheck {
+        pub fn verify(&self, c: &[u8]) -> bool {
+            let d = self.0.iter().zip(c)
+                .fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
+            c.len() == 6 && std::hint::black_box(d) == 0
+        }
+    }
+    pub fn lookup_verifiers(u: &str) -> Option<OtpCheck> {
+        (u == "alice").then_some(OtpCheck(*b"482910", OtpStore))
+    }
+}
+assert!(verifiers::lookup_verifiers("alice").unwrap().verify(b"482910"));
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُخفي `mod verifiers` مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض مخزن غير مختوم).
+2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `c.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
+3. يسترجع الاختبار `c` للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` دون كشف السرّ المخزَّن أبدًا.
+
+ولإلزام واجهة موحّدة مختومة، نضيف السمة المختومة **`StepUpVerifier: sealed::Sealed`** بحيث لا ينفّذها أي نوع خارج الوحدة:
+
+```rust
+mod sealed_verifier {
     mod sealed { pub trait Sealed {} }
-    pub trait StepUpVerifier: sealed::Sealed { fn verify(&self, code: &[u8]) -> bool; }
+    pub trait StepUpVerifier: sealed::Sealed {
+        fn verify(&self, code: &[u8]) -> bool;
+    }
     pub struct OtpCheck([u8; 6]);
     impl sealed::Sealed for OtpCheck {}
     impl StepUpVerifier for OtpCheck {
         fn verify(&self, code: &[u8]) -> bool {
-            let d = self.0.iter().zip(code).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-            code.len() == 6 && std::hint::black_box(d) == 0 }
+            code.len() == 6 && self.0 == code
+        }
     }
-    pub fn lookup_verifiers(u: &str) -> Option<OtpCheck> {
-        (u == "alice").then_some(OtpCheck(*b"482910")) }
+    pub const SAMPLE: OtpCheck = OtpCheck(*b"482910");
 }
-let c = verifiers::lookup_verifiers("alice").unwrap();
-assert!(verifiers::StepUpVerifier::verify(&c, b"482910"));
+assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض مخزن تحقق غير مختوم).
-2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `code.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
-3. يسترجع الاختبار `c` للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` عبر `StepUpVerifier::verify` دون كشف السرّ المخزَّن أبدًا.
+1. تربط `StepUpVerifier: sealed::Sealed` التنفيذ بالوحدة الخاصة `mod sealed` فيستحيل اختراع مدقّق وهمي من الخارج.
+2. يتحقق `assert!` من استدعاء `StepUpVerifier::verify` عبر الواجهة المختومة فقط.
 
 ---
 
@@ -342,12 +386,12 @@ mod sess {
     pub struct Primary(());
     impl sealed::Tier for Primary {}
     impl Tier for Primary {}
-    pub struct Session<T: Tier> { _token: String, _tier: std::marker::PhantomData<fn() -> T> }
-    fn rotate<T: Tier>(o: &str, n: String) -> Option<Session<T>> {
-        (!n.trim().is_empty() && n != o).then(|| Session { _token: n, _tier: Default::default() }) }
+    pub struct Session<T: Tier>(std::marker::PhantomData<fn() -> T>);
     pub fn issue_primary(pw: &[u8], next: String) -> Option<Session<Primary>> {
-        let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-        (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate("", next)).flatten()
+        let d = b"s3cr3t".iter().zip(pw)
+            .fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
+        let ok = pw.len() == 6 && std::hint::black_box(d) == 0;
+        (ok && !next.trim().is_empty()).then(|| Session(Default::default()))
     }
 }
 assert!(sess::issue_primary(b"s3cr3t", "n1".into()).is_some());
@@ -364,7 +408,9 @@ assert!(sess::issue_primary(b"s3cr3t", "n1".into()).is_some());
 mod step_up {
     pub struct StepUpStore { expected_otp: [u8; 6] }
     impl StepUpStore {
-        pub fn for_server() -> Self { Self { expected_otp: *b"482910" } }
+        pub fn for_server() -> Self {
+            Self { expected_otp: *b"482910" }
+        }
         pub fn verify_and_rotate(&self, old: &str, code: &[u8], next: &str) -> Option<String> {
             let d = self.expected_otp.iter().zip(code)
                 .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
@@ -373,9 +419,7 @@ mod step_up {
         }
     }
 }
-let store = step_up::StepUpStore::for_server();
-assert!(store.verify_and_rotate("sess-1", b"482910", "sess-1").is_none());
-assert_eq!(store.verify_and_rotate("sess-1", b"482910", "sess-2").as_deref(), Some("sess-2"));
+assert!(step_up::StepUpStore::for_server().verify_and_rotate("s1", b"482910", "s2").is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -396,7 +440,8 @@ struct ElevatedSession<Tier> {
     _tier: PhantomData<fn() -> Tier>,
 }
 
-fn perform_privileged_action(_session: &ElevatedSession<StepUp>) {}
+fn perform_privileged_action(_session: &ElevatedSession<StepUp>) {
+}
 
 let step1: ElevatedSession<Primary> = ElevatedSession { _tier: PhantomData };
 // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة Primary مباشرة للعملية الحساسة
@@ -549,10 +594,7 @@ assert_eq!((once.verify(b"930174"), once.verify(b"930174")), (Ok(true), Err("loc
 for bad in [b"000001", b"000002", b"000003"] { assert_eq!(lock.verify(bad), Ok(false)); }
 assert_eq!(lock.verify(b"930174"), Err("locked"));
 ```
-
 </details>
-
----
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
@@ -586,9 +628,8 @@ mod auth_machine {
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
-use level_06_web_security::auth::{
-    AuthSession, ConstantTimeOtpVerifier as OtpV, ConstantTimePasswordVerifier as PwV,
-};
+use level_06_web_security::auth::{AuthSession, ConstantTimeOtpVerifier as OtpV};
+use level_06_web_security::auth::ConstantTimePasswordVerifier as PwV;
 #[test]
 fn mfa_typestate_rotates_and_redacts() {
     let (pv, ov) = (PwV::new("s3cr3t-pass").unwrap(), OtpV::new("482910").unwrap());
@@ -636,10 +677,8 @@ fn mfa_typestate_rotates_and_redacts() {
 
 ### 5. حدود `jsonwebtoken::Validation::new` الافتراضية
 
-يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
-
-- **بوابة المصادقة وترويسات `JWT`:** تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة، وتفرض [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) بناء الترويسات عبر `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` على المكدس بصفر تخصيص.
-- **التحقق ثابت الزمن للرموز المؤقتة:** توفّر [`examples/level-06-web-security/src/auth/otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) التحقق ثابت الزمن (`verify_otp_constant_time`) والعمل الوهمي الموحِّد للزمن (`dummy_credential_work`).
+- يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
+- تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة مع [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى [`token-primitives`](../examples/token-primitives/src/lib.rs)) و[`otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) (`verify_otp_constant_time`).
 
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 

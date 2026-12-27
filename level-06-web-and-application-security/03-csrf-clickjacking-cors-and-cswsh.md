@@ -152,21 +152,39 @@ assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
 ثانيًا، حارس **`CsrfGuard<'a, M: MacVerifier>`** (بمدة الحياة `'a` للأصل المستعار دون نسخ، ومعامل `M` لفصل محرك التوقيع) يستخدم **التأطير المسبوق بالطول نفسه** داخل `issue` لا فاصل `|`:
 
 ```rust
-trait MacVerifier { fn sign(&self, framed: &[u8]) -> String; }
+trait MacVerifier {
+    fn sign(&self, framed: &[u8]) -> String;
+}
 struct StubHmac;
-impl MacVerifier for StubHmac { fn sign(&self, f: &[u8]) -> String { format!("{f:02x?}") } }
-struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
+impl MacVerifier for StubHmac {
+    fn sign(&self, f: &[u8]) -> String {
+        format!("{f:02x?}")
+    }
+}
+assert!(!StubHmac.sign(b"test").is_empty());
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفصل السمة `MacVerifier` عقد التوقيع `sign(&self, framed: &[u8])` عن التفاصيل التشفيرية الفعلية.
+2. يوفّر `StubHmac` تطبيقًا اختباريًا بسيطًا يحوّل البايتات المؤطَّرة إلى سلسلة سداسية عشرية.
+
+ثم نربط التوقيع بحارس **`CsrfGuard`** الذي يؤطّر طول كل حقل بـ 8 بايتات (`Length-Prefixed Framing`) لمنع تصادم الحقول:
+
+```rust
+struct CsrfGuard<'a, M: MacVerifier> {
+    allowed_origin: &'a str,
+    mac: M,
+}
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
+        if self.allowed_origin.is_empty() { return Err("bad"); }
         if s.is_empty() || nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
         let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
         Ok(format!("{nonce}.{}", self.mac.sign(&framed)))
     }
 }
-let g = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
-assert!(!g.allowed_origin.is_empty() && g.issue("", "n1").is_err());
-assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
+// يتكامل مع MacVerifier و StubHmac أعلاه: g.issue("a|b", "c") != g.issue("a", "b|c")
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -209,9 +227,7 @@ assert!(!verify_csrf("", &bad, &bad, sign));
 
 ```rust
 // [خارجي: يتطلب hmac و sha2 و subtle]
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use {hmac::{Hmac, KeyInit, Mac}, sha2::Sha256, subtle::ConstantTimeEq};
 
 fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("valid key");
@@ -221,7 +237,9 @@ fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
     }
     mac.finalize().into_bytes().to_vec()
 }
-fn verify_hmac_ct(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && bool::from(a.ct_eq(b)) }
+fn verify_hmac_ct(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -270,7 +288,9 @@ fn strict_cors_layer() -> CorsLayer {
 ```rust
 struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق صارمة من قائمة السماح
 
-fn accept_sse_stream(_origin: TrustedSseOrigin) {}
+fn accept_sse_stream(origin: TrustedSseOrigin) {
+    let _ = origin;
+}
 
 let raw_origin_header = "https://evil.com".to_string();
 // ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!

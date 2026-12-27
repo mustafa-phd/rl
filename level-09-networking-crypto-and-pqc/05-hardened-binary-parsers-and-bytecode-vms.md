@@ -340,19 +340,19 @@ assert!(verify_program(&[6, 3, 1, 9, 0]).map(|p| p.0).is_none() && verify_progra
 لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل شيفرة وسيطة لم تمرّ بالمدقّق السكوني. نعرّف أولًا مكدس الآلة الثابت `VmStack` على المكدس بصفر تخصيص كومة:
 
 ```rust
-struct VmStack { slots: [i64; 4], len: usize }
+struct VmStack([i64; 4], usize);
 impl VmStack {
     fn push(&mut self, v: i64) -> Result<(), &'static str> {
-        *self.slots.get_mut(self.len).ok_or("overflow")? = v;
-        self.len += 1;
+        *self.0.get_mut(self.1).ok_or("overflow")? = v;
+        self.1 += 1;
         Ok(())
     }
     fn pop(&mut self) -> Result<i64, &'static str> {
-        self.len = self.len.checked_sub(1).ok_or("underflow")?;
-        self.slots.get(self.len).copied().ok_or("underflow")
+        self.1 = self.1.checked_sub(1).ok_or("underflow")?;
+        self.0.get(self.1).copied().ok_or("underflow")
     }
 }
-let mut s = VmStack { slots: [0; 4], len: 0 };
+let mut s = VmStack([0; 4], 0);
 assert_eq!((s.push(42), s.pop(), s.pop()), (Ok(()), Ok(42), Err("underflow")));
 ```
 
@@ -388,12 +388,12 @@ assert_eq!(step_vm(9, 0, &mut [-5, 0, 0, 0], &mut 1, &mut (0, 0), 1), Ok(None));
 
 ```rust
 struct VerifiedProgram<'a>(&'a [u8]);
-struct VmStack { slots: [i64; 4], len: usize }
+struct VmStack([i64; 4], usize);
 type Step = fn(&[u8], &mut VmStack, &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
 fn run_sandbox(p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step
 ) -> Result<(i64, usize), &'static str> {
-    let (mut stk, mut st) = (VmStack { slots: [0; 4], len: 0 }, (0usize, 0usize));
-    let _ = (stk.slots, stk.len);
+    let (mut stk, mut st) = (VmStack([0; 4], 0), (0usize, 0usize));
+    let _ = (stk.0, stk.1);
     for _ in 0..fuel {
         if let Some(v) = step(p.0, &mut stk, &mut st, caps)? {
             return Ok((v, st.1));
@@ -428,13 +428,13 @@ pub fn run_verified_demo() -> Result<(i64, usize), VmError> {
 يتحقّق أولًا من `e_version == 1` ومن عدم تداخل الجدول مع الترويسة (`phoff >= 64`) وحجم المدخل `56` بايتًا بحسابات مفحوصة `checked_mul` و `checked_add`:
 
 ```rust
-fn le<const N: usize>(b: &[u8], o: usize) -> Option<[u8; N]> { b.get(o..)?.first_chunk().copied() }
 fn locate_phdr_table(raw: &[u8]) -> Option<&[u8]> {
     let h = raw.get(..64)?;
-    (h.get(..7)? == b"\x7fELF\x02\x01\x01" && u32::from_le_bytes(le(h, 20)?) == 1
-        && u16::from_le_bytes(le(h, 52)?) == 64).then_some(())?;
-    let (off, esz, num) = (u64::from_le_bytes(le(h, 32)?),
-        u16::from_le_bytes(le(h, 54)?), u16::from_le_bytes(le(h, 56)?));
+    let u16_le = |o| h.get(o..)?.first_chunk().copied().map(u16::from_le_bytes);
+    let u32_le = |o| h.get(o..)?.first_chunk().copied().map(u32::from_le_bytes);
+    let u64_le = |o| h.get(o..)?.first_chunk().copied().map(u64::from_le_bytes);
+    (h.get(..7)? == b"\x7fELF\x02\x01\x01" && u32_le(20)? == 1 && u16_le(52)? == 64).then_some(())?;
+    let (off, esz, num) = (u64_le(32)?, u16_le(54)?, u16_le(56)?);
     if num == 0 {
         return Some(&[]);
     }
@@ -452,10 +452,9 @@ let _ = locate_phdr_table;
 بعد استخراج شريحة جدول `Program Headers`، نفحص لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` وبقاء الشريحة ضمن حدود الملف دون أي `.unwrap()`:
 
 ```rust
-fn le<const N: usize>(b: &[u8], o: usize) -> Option<[u8; N]> { b.get(o..)?.first_chunk().copied() }
-fn u32_le(b: &[u8], o: usize) -> Option<u32> { le(b, o).map(u32::from_le_bytes) }
-fn u64_le(b: &[u8], o: usize) -> Option<u64> { le(b, o).map(u64::from_le_bytes) }
 fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> {
+    let u32_le = |b: &[u8], o: usize| b.get(o..)?.first_chunk().copied().map(u32::from_le_bytes);
+    let u64_le = |b: &[u8], o: usize| b.get(o..)?.first_chunk().copied().map(u64::from_le_bytes);
     let (mut loads, mut total) = (0usize, 0u64);
     for e in table.chunks_exact(56).filter(|e| u32_le(e, 0) == Some(1)) {
         let (fl, off, fsz, msz) = (u32_le(e, 4)?, u64_le(e, 8)?, u64_le(e, 32)?, u64_le(e, 40)?);

@@ -87,15 +87,18 @@ let _ = panic::catch_unwind(|| {
 // ❌ [runtime] إساءة استخدام AssertUnwindSafe فوق ثابت مقترن
 use std::panic::{self, AssertUnwindSafe};
 
-struct Ledger { from_bal: u64, to_bal: u64, total: u64 }
+struct Ledger {
+    from_bal: u64,
+    to_bal: u64,
+    total: u64,
+}
 let mut ledger = Ledger { from_bal: 100, to_bal: 50, total: 150 };
 let res = panic::catch_unwind(AssertUnwindSafe(|| {
     ledger.from_bal -= 40; // الخطوة 1: خُصم المبلغ
     if true { panic!("انقطاع قبل الإيداع"); } // ذعر قبل الخطوة 2!
     ledger.to_bal += 40;
 }));
-assert!(res.is_err());
-assert_eq!(ledger.from_bal + ledger.to_bal, ledger.total, "تمزّق الثابت المحاسبي!");
+assert!(res.is_err() && ledger.from_bal + ledger.to_bal == ledger.total);
 ```
 
 **لماذا يفشل وقت التشغيل؟** خُصم `40` دون إضافته؛ بعد `Err` من `catch_unwind(AssertUnwindSafe(...))` أتلف الكائن أو أعد بناءه من لقطة متسقة.
@@ -113,18 +116,36 @@ assert_eq!(ledger.from_bal + ledger.to_bal, ledger.total, "تمزّق الثاب
 ```rust
 use std::{error::Error, fmt, io};
 #[derive(Debug)]
-struct ServiceError { ctx: &'static str, src: io::Error }
+struct ServiceError(&'static str, io::Error);
 impl fmt::Display for ServiceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.ctx) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 impl Error for ServiceError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.src) }
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.1)
+    }
 }
+let err = ServiceError("فشل", io::Error::other("انقطع"));
+assert_eq!(err.source().unwrap().to_string(), "انقطع");
+```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق `ServiceError` سمة `fmt::Display` لطباعة رسالة الخطأ العليا وسمة `Error::source` لكشف السبب الداخلي `io::Error`.
+2. يقرأ `err.source()` السبب الأصلي `"انقطع"` دون فقدان السلسلة التشخيصية.
+
+ولجمع السلسلة الكاملة تلقائيًا مهما طال عمقها، نستخدم `std::iter::successors`:
+
+```rust
+use std::{error::Error, io};
 fn collect_chain(err: &(dyn Error + 'static)) -> Vec<String> {
-    std::iter::successors(Some(err), |&e| e.source()).map(ToString::to_string).collect()
+    std::iter::successors(Some(err), |&e| e.source())
+        .map(ToString::to_string)
+        .collect()
 }
-let err = ServiceError { ctx: "فشل", src: io::Error::other("انقطع") };
-assert_eq!(collect_chain(&err), vec!["فشل", "انقطع"]);
+let err = io::Error::other("انقطع");
+assert_eq!(collect_chain(&err), vec!["انقطع"]);
 ```
 
 **ما يحدث خطوة خطوة:**

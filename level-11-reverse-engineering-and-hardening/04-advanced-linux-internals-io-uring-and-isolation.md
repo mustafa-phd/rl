@@ -181,20 +181,20 @@ println!("ok={ok:?} | overflow={overflow:?}");
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CqEntry { op_id: u32, result: i32 }
-struct IoUringSim { sq: Vec<(u32, u32)>, cq: Vec<CqEntry> }
+struct CqEntry(u32, i32);
+struct IoUringSim(Vec<(u32, u32)>, Vec<CqEntry>);
 impl IoUringSim {
     fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد للدفعة كاملة
-        let n = self.sq.len();
-        let entries = self.sq.drain(..).map(|(id, len)| CqEntry { op_id: id, result: len as i32 });
-        self.cq.extend(entries);
+        let n = self.0.len();
+        let entries = self.0.drain(..).map(|(id, len)| CqEntry(id, len as i32));
+        self.1.extend(entries);
         n
     }
 }
-let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
-assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
-println!("submitted=2 | first={:?}", ring.cq[0]);
-// submitted=2 | first=CqEntry { op_id: 1, result: 4096 }
+let mut ring = IoUringSim(vec![(1, 4096), (2, 512)], Vec::new());
+assert_eq!((ring.submit_batch(), ring.1[0]), (2, CqEntry(1, 4096)));
+println!("submitted=2 | first={:?}", ring.1[0]);
+// submitted=2 | first=CqEntry(1, 4096)
 ```
 
 **شرح خطوةً بخطوة:**
@@ -204,19 +204,19 @@ println!("submitted=2 | first={:?}", ring.cq[0]);
 ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
 
 ```rust
-struct ContainerQuota { mem_limit: u64, task_limit: u32, mem_used: u64, tasks_used: u32 }
+struct ContainerQuota(u64, u32, u64, u32);
 impl ContainerQuota {
     fn reserve(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
-        let m = self.mem_used.checked_add(kb).filter(|&t| t <= self.mem_limit).ok_or("ENOMEM")?;
-        let p = self.tasks_used.checked_add(tasks)
-            .filter(|&t| t <= self.task_limit).ok_or("EAGAIN")?;
-        (self.mem_used, self.tasks_used) = (m, p);
+        let m = self.2.checked_add(kb).filter(|&t| t <= self.0).ok_or("ENOMEM")?;
+        let p = self.3.checked_add(tasks)
+            .filter(|&t| t <= self.1).ok_or("EAGAIN")?;
+        (self.2, self.3) = (m, p);
         Ok(())
     }
 }
-let mut q = ContainerQuota { mem_limit: 65_536, task_limit: 16, mem_used: 0, tasks_used: 0 };
+let mut q = ContainerQuota(65_536, 16, 0, 0);
 assert!(q.reserve(8192, 1).is_ok() && q.reserve(1024, u32::MAX).is_err());
-assert_eq!(q.mem_used, 8192); // لم تتعدل الذاكرة عند فشل سقف العمليات!
+assert_eq!(q.2, 8192); // لم تتعدل الذاكرة عند فشل سقف العمليات!
 println!("atomic container quota verified");
 // atomic container quota verified
 ```
@@ -233,7 +233,9 @@ println!("atomic container quota verified");
 
 ```rust
 // ❌ تحرير مخزن ما زالت نواة Linux تكتب فيه عبر io_uring
-fn submit_read(buf: &mut [u8]) -> &[u8] { buf }
+fn submit_read(buf: &mut [u8]) -> &[u8] {
+    buf
+}
 let mut buf = vec![0u8; 64];
 let in_flight = submit_read(&mut buf);
 drop(buf); // خطأ ترجمة E0505: cannot move out of `buf` because it is borrowed
@@ -277,21 +279,21 @@ println!("consumed={} | remaining={}", taken.len(), cq.len());
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct CgroupV2 { mem_max_kb: u64, mem_used_kb: u64 }
+struct CgroupV2(u64, u64);
 impl CgroupV2 {
     fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
-        self.mem_used_kb = self.mem_used_kb.checked_add(kb)
-            .filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM")?;
+        self.1 = self.1.checked_add(kb)
+            .filter(|&t| t <= self.0).ok_or("ENOMEM")?;
         Ok(())
     }
-    fn release(&mut self, kb: u64) { self.mem_used_kb = self.mem_used_kb.saturating_sub(kb); }
+    fn release(&mut self, kb: u64) {
+        self.1 = self.1.saturating_sub(kb);
+    }
 }
-let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
+let mut cg = CgroupV2(100, 80);
 assert!(cg.try_alloc(30).is_err());
 cg.release(50);
-assert!(cg.try_alloc(30).is_ok() && cg.mem_used_kb == 60);
-println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
-// cgroup v2 release verified: used=60KB
+assert!(cg.try_alloc(30).is_ok() && cg.1 == 60);
 ```
 
 **شرح خطوةً بخطوة:**

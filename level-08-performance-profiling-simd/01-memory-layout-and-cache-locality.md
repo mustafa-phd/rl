@@ -112,18 +112,32 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
 #![forbid(unsafe_code)]
 use std::mem::size_of;
 #[repr(C)]
-#[allow(dead_code)]
-struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 24 بايت
-#[allow(dead_code)]
-struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 }  // 16 بايت
+struct LooseRingDesc {
+    _flags: u16,
+    _dma_addr: u64,
+    _len: u32,
+}
+struct AutoRingDesc {
+    _flags: u16,
+    _dma_addr: u64,
+    _len: u32,
+}
+println!("Loose={}B, Auto={}B", size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>());
+// Loose=24B, Auto=16B
+```
+
+أما النوع الجديد المغلّف بـ **`#[repr(transparent)]`** وتحسين الموضع الصفري (`Niche Optimization`) لـ `Option<&u64>` فيحافظان على الحجم الدقيق بلا أي بايت إضافي:
+
+```rust
+#![forbid(unsafe_code)]
+use std::mem::size_of;
 #[repr(transparent)]
 struct QueueId(u32);
 let qid = QueueId(7);
-assert_eq!((size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>()), (24, 16));
 assert_eq!(size_of::<QueueId>(), size_of::<u32>());
 assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-println!("Loose=24B, Auto=16B, QueueId={}B, qid={}", size_of::<QueueId>(), qid.0);
-// Loose=24B, Auto=16B, QueueId=4B, qid=7
+println!("QueueId={}B, qid={}", size_of::<QueueId>(), qid.0);
+// QueueId=4B, qid=7
 ```
 
 **شرح خطوةً بخطوة:**
@@ -263,7 +277,10 @@ assert_eq!((dst[18], dst[33]), (src[33], src[18]));
 use std::ptr::write_unaligned;
 
 #[repr(C, packed)]
-struct AuditFooter { version: u8, crc32: u32 }
+struct AuditFooter {
+    version: u8,
+    crc32: u32,
+}
 
 let mut footer = AuditFooter { version: 1, crc32: 0 };
 // SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`،
@@ -314,16 +331,36 @@ println!("Option<u32>={}, Option<NonZeroU32>={}",
 #![forbid(unsafe_code)]
 use std::mem::size_of;
 #[repr(C)]
-struct DmaDescRaw { flags: u16, dma_addr: u64, byte_len: u32, ring_slot: u16 }
-#[repr(C)]
-struct DmaDescCompact { dma_addr: u64, byte_len: u32, flags: u16, ring_slot: u16 }
+struct DmaDescRaw {
+    flags: u16,
+    dma_addr: u64,
+    byte_len: u32,
+    ring_slot: u16,
+}
 let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
-let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
-assert_eq!((raw.dma_addr, raw.byte_len), (compact.dma_addr, compact.byte_len));
-assert_eq!(raw.flags + raw.ring_slot, compact.flags + compact.ring_slot);
-assert_eq!((size_of::<DmaDescRaw>(), size_of::<DmaDescCompact>()), (24, 16));
-println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
-// DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
+assert_eq!((raw.dma_addr, raw.byte_len, raw.flags + raw.ring_slot), (0x8000, 1500, 4));
+assert_eq!(size_of::<DmaDescRaw>(), 24);
+println!("DmaDescRaw={}B", size_of::<DmaDescRaw>());
+// DmaDescRaw=24B
+```
+
+والآن عند إعادة ترتيب الحقول تنازليًا حسب المحاذاة (`u64` ثم `u32` ثم `u16` ثم `u16`) يختفي الحشو بالكامل:
+
+```rust
+#![forbid(unsafe_code)]
+use std::mem::size_of;
+#[repr(C)]
+struct DmaDescCompact {
+    dma_addr: u64,
+    byte_len: u32,
+    flags: u16,
+    ring_slot: u16,
+}
+let c = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
+assert_eq!((c.dma_addr, c.byte_len, c.flags + c.ring_slot), (0x8000, 1500, 4));
+assert_eq!(size_of::<DmaDescCompact>(), 16);
+println!("DmaDescCompact={}B (0B padding)", size_of::<DmaDescCompact>());
+// DmaDescCompact=16B (0B padding)
 ```
 
 **شرح مختصر:** ترتيب الحقول تنازليًا بحسب المحاذاة (`u64` ثم `u32` ثم `u16`، `u16`) يزيل بايتات الحشو تمامًا ويقلّص الهيكل من 24B إلى 16B.

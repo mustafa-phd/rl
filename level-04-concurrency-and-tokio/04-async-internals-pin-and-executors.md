@@ -93,10 +93,11 @@ struct PinnedFrame {
     _pin: PhantomPinned,
 }
 impl PinnedFrame {
-    fn bytes(self: Pin<&Self>) -> &[u8] { &self.get_ref().buf }
+    fn bytes(self: Pin<&Self>) -> &[u8] {
+        &self.get_ref().buf
+    }
 }
 let frame = std::pin::pin!(PinnedFrame { buf: *b"rust", _pin: PhantomPinned });
-assert_eq!(frame.as_ref().bytes(), b"rust");
 println!("pinned={:?}", frame.as_ref().bytes());
 // pinned=[114, 117, 115, 116]
 ```
@@ -128,7 +129,10 @@ fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
 ```rust
 use std::marker::PhantomPinned;
 
-struct SelfRef { _buf: [u8; 4], _pin: PhantomPinned }
+struct SelfRef {
+    _buf: [u8; 4],
+    _pin: PhantomPinned,
+}
 
 let mut a = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
 let mut b = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
@@ -234,20 +238,19 @@ assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(0xB781));
 ```rust
 use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, task::{Wake, Waker}, thread};
 
-struct ThreadUnparker { thread: thread::Thread, ready: AtomicBool }
+struct ThreadUnparker(thread::Thread, AtomicBool);
 impl Wake for ThreadUnparker {
-    fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.ready.store(true, Ordering::Release);
-        self.thread.unpark();
+        self.1.store(true, Ordering::Release);
+        self.0.unpark();
     }
 }
-let unparker = Arc::new(ThreadUnparker {
-    thread: thread::current(),
-    ready: AtomicBool::new(false),
-});
+let unparker = Arc::new(ThreadUnparker(thread::current(), AtomicBool::new(false)));
 Waker::from(Arc::clone(&unparker)).wake_by_ref();
-assert!(unparker.ready.load(Ordering::Acquire));
+assert!(unparker.1.load(Ordering::Acquire));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -288,20 +291,20 @@ assert_eq!(block_on_mini(std::future::ready(42), &ready, Waker::noop()), 42);
 ```rust
 use std::{sync::{Arc, Condvar, Mutex, PoisonError}, task::Waker};
 
-struct TimerState { cancelled: bool, waker: Option<Waker> }
+struct TimerState(bool, Option<Waker>);
 struct TimerFuture(Arc<(Mutex<TimerState>, Condvar)>);
 impl Drop for TimerFuture {
     fn drop(&mut self) {
         let mut st = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        st.cancelled = true;
-        st.waker = None;
+        st.0 = true;
+        st.1 = None;
         drop(st); // تحرير القفل قبل الإشعار
         self.0.1.notify_one();
     }
 }
-let shared = Arc::new((Mutex::new(TimerState { cancelled: false, waker: None }), Condvar::new()));
+let shared = Arc::new((Mutex::new(TimerState(false, None)), Condvar::new()));
 drop(TimerFuture(Arc::clone(&shared)));
-assert!(shared.0.lock().unwrap().cancelled);
+assert!(shared.0.lock().unwrap().0);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -313,16 +316,16 @@ assert!(shared.0.lock().unwrap().cancelled);
 ```rust
 use std::{sync::{Mutex, PoisonError}, task::{Context, Poll, Waker}};
 
-struct TimerState { completed: bool, waker: Option<Waker> }
+struct TimerState(bool, Option<Waker>);
 fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>) -> Poll<&'static str> {
     let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    if st.completed { return Poll::Ready("استيقظت المهمة من الـ Reactor!"); }
-    if !st.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
-        st.waker = Some(cx.waker().clone());
+    if st.0 { return Poll::Ready("استيقظت المهمة من الـ Reactor!"); }
+    if !st.1.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+        st.1 = Some(cx.waker().clone());
     }
     Poll::Pending
 }
-let shared = Mutex::new(TimerState { completed: true, waker: None });
+let shared = Mutex::new(TimerState(true, None));
 let mut cx = Context::from_waker(Waker::noop());
 assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
 ```
@@ -378,19 +381,19 @@ println!("انتهى التشغيل");
 
 ```rust
 use std::{future::Future, pin::{pin, Pin}, task::{Context, Poll, Waker}};
-struct BackoffTicksFuture { remaining: u8, next_delay_ms: u32, schedule: Vec<u32> }
+struct BackoffTicksFuture(u8, u32, Vec<u32>);
 impl Future for BackoffTicksFuture {
     type Output = Vec<u32>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let t = self.get_mut();
-        if t.remaining == 0 { return Poll::Ready(std::mem::take(&mut t.schedule)); }
-        t.schedule.push(t.next_delay_ms);
-        (t.next_delay_ms, t.remaining) = (t.next_delay_ms * 2, t.remaining - 1);
+        if t.0 == 0 { return Poll::Ready(std::mem::take(&mut t.2)); }
+        t.2.push(t.1);
+        (t.1, t.0) = (t.1 * 2, t.0 - 1);
         cx.waker().wake_by_ref();
         Poll::Pending
     }
 }
-let mut f = pin!(BackoffTicksFuture { remaining: 3, next_delay_ms: 10, schedule: vec![] });
+let mut f = pin!(BackoffTicksFuture(3, 10, vec![]));
 assert!((0..4).map(|_| f.as_mut().poll(&mut Context::from_waker(Waker::noop()))).last().is_some());
 ```
 

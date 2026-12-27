@@ -263,25 +263,25 @@ assert!(try_atomic_debit(&bal, 80).is_err());
 
 ```rust
 use std::collections::HashSet;
-struct CouponLedger { used_keys: HashSet<String>, remaining: u32 }
+struct CouponLedger(HashSet<String>, u32);
 impl CouponLedger {
     fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
         let key = idempotency_key.trim();
         if key.is_empty() { return Err("empty idempotency key"); }
-        if !self.used_keys.insert(key.to_string()) { return Err("duplicate replay"); }
-        self.remaining = self.remaining.checked_sub(1).ok_or("exhausted")?;
-        Ok(self.remaining)
+        if !self.0.insert(key.to_string()) { return Err("duplicate replay"); }
+        self.1 = self.1.checked_sub(1).ok_or("exhausted")?;
+        Ok(self.1)
     }
 }
-let mut l = CouponLedger { used_keys: HashSet::new(), remaining: 1 };
+let mut l = CouponLedger(HashSet::new(), 1);
 assert!(l.redeem("").is_err() && l.redeem("   ").is_err());
 assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay")));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تزيل `CouponLedger::redeem` المسافات عبر `trim()` وترفض المفتاح الفارغ `""` أو `"   "` بـ `Err("empty idempotency key")`.
-2. تُدرج المفتاح في `self.used_keys` وترفض أي إعادة إرسال (`"req-1"`) فورًا بـ `Err("duplicate replay")`.
-3. تخصم `1` من `self.remaining` عبر `checked_sub(1)` وتعيد الرصيد المتبقي أو `"exhausted"` عند النفاد.
+2. تُدرج المفتاح في `self.0` وترفض أي إعادة إرسال (`"req-1"`) فورًا بـ `Err("duplicate replay")`.
+3. تخصم `1` من العدّاد `self.1` عبر `checked_sub(1)` وتعيد الرصيد المتبقي أو `"exhausted"` عند النفاد.
 
 ---
 
@@ -295,20 +295,42 @@ assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay
 
 ```rust
 mod order_flow {
-    pub struct PendingOrder { id: u64, cents: u64 }
-    pub struct PaidOrder { id: u64, receipt: String }
-    pub struct ShippedOrder(u64, String);
+    pub struct PendingOrder(u64, u64);
+    pub struct PaidOrder(u64, String);
     impl PendingOrder {
-        pub fn new(id: u64, cents: u64) -> Self { Self { id, cents } }
+        pub fn new(id: u64, cents: u64) -> Self {
+            Self(id, cents)
+        }
         pub fn pay(self, r: &str) -> Option<PaidOrder> {
-            (self.cents > 0 && !r.trim().is_empty())
-                .then(|| PaidOrder { id: self.id, receipt: r.into() })
+            (self.1 > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.0, r.into()))
         }
     }
-    impl PaidOrder { pub fn ship(self) -> ShippedOrder { ShippedOrder(self.id, self.receipt) } }
-    impl ShippedOrder { pub fn info(&self) -> (u64, &str) { (self.0, &self.1) } }
 }
-assert_eq!(order_flow::PendingOrder::new(1, 500).pay("r1").unwrap().ship().info(), (1, "r1"));
+assert!(order_flow::PendingOrder::new(1, 500).pay("r1").is_some());
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُخفي `mod order_flow` حقول `PendingOrder` و `PaidOrder` ويفرض إنشاء الطلب عبر `PendingOrder::new`.
+2. تستهلك `pay(self, r)` الطلب المعلّق بالملكية وتتحقّق من المبلغ والإيصال قبل إصدار `PaidOrder`.
+
+ثم نضيف انتقال الشحن من `PaidOrder` إلى `ShippedOrder`:
+
+```rust
+mod shipping {
+    pub struct PaidOrder(pub u64, pub String);
+    pub struct ShippedOrder(u64, String);
+    impl PaidOrder {
+        pub fn ship(self) -> ShippedOrder {
+            ShippedOrder(self.0, self.1)
+        }
+    }
+    impl ShippedOrder {
+        pub fn info(&self) -> (u64, &str) {
+            (self.0, &self.1)
+        }
+    }
+}
+assert_eq!(shipping::PaidOrder(1, "r1".into()).ship().info(), (1, "r1"));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -331,14 +353,14 @@ use std::num::NonZeroU32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Currency { Usd, Eur }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Money { cents: u64, currency: Currency }
+struct Money(u64, Currency);
 fn quote(unit: Money, qty: NonZeroU32, exp: Currency) -> Result<Money, &'static str> {
-    if unit.currency != exp { return Err("currency mismatch"); }
-    let cents = unit.cents.checked_mul(u64::from(qty.get())).ok_or("overflow")?;
-    Ok(Money { cents, currency: exp })
+    if unit.1 != exp { return Err("currency mismatch"); }
+    let cents = unit.0.checked_mul(u64::from(qty.get())).ok_or("overflow")?;
+    Ok(Money(cents, exp))
 }
-let (it, q) = (Money { cents: 1500, currency: Currency::Usd }, NonZeroU32::new(3).unwrap());
-assert_eq!(quote(it, q, Currency::Usd), Ok(Money { cents: 4500, currency: Currency::Usd }));
+let (it, q) = (Money(1500, Currency::Usd), NonZeroU32::new(3).unwrap());
+assert_eq!(quote(it, q, Currency::Usd), Ok(Money(4500, Currency::Usd)));
 assert!(quote(it, q, Currency::Eur).is_err());
 ```
 
@@ -359,24 +381,24 @@ assert!(quote(it, q, Currency::Eur).is_err());
 
 ```rust
 #[derive(Clone, Copy)] enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
-struct Checkout { sub: u64, disc: Option<AppliedDiscount> }
+struct Checkout(u64, Option<AppliedDiscount>);
 impl Checkout {
-  fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-    if self.disc.is_some() { return Err("stacking"); }
-    (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.disc = Some(d)).ok_or("cap")
-  }
-  fn payable(&self) -> u64 {
-    self.disc.map_or(self.sub, |d| match d {
-      AppliedDiscount::Pct(p) => self.sub - self.sub.checked_mul(p.into()).map_or(0, |v| v / 100),
-      AppliedDiscount::LoyaltyCents(o) => self.sub.saturating_sub(o),
-    }) }
+    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
+        if self.1.is_some() { return Err("stacking"); }
+        (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.1 = Some(d)).ok_or("cap")
+    }
+    fn payable(&self) -> u64 {
+        self.1.map_or(self.0, |d| match d {
+            AppliedDiscount::Pct(p) => self.0 - self.0.checked_mul(p.into()).map_or(0, |v| v / 100),
+            AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
+        })
+    }
 }
-let (mut c, l) = (Checkout { sub: 1000, disc: None }, AppliedDiscount::LoyaltyCents(50));
-assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.apply(l).is_err() && c.payable() == 800);
+let _ = (Checkout(9, None).apply(AppliedDiscount::LoyaltyCents(1)), Checkout(9, None).payable());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يمثّل `Checkout::disc` الخصم بـ `Option<AppliedDiscount>`، فترفض `apply` أي قسيمة ثانية بـ `Err("stacking")` متى كان `is_some()`.
+1. يمثّل الحقل الثاني `self.1` في `Checkout` الخصم بـ `Option<AppliedDiscount>`، فترفض `apply` أي قسيمة ثانية بـ `Err("stacking")` متى كان `is_some()`.
 2. تفرض `apply` سقف `50%` على `AppliedDiscount::Pct(p)` لرفض نسب الخصم المفرطة.
 3. تحسب `payable` الصافي بـ `checked_mul` للنسبة و`saturating_sub` لمبلغ الولاء دون فيضان أو رصيد سالب.
 

@@ -91,10 +91,18 @@
 <details><summary>الحل المقترح</summary>
 
 ```rust
-trait Clock { fn now_unix(&self) -> u64; }
+trait Clock {
+    fn now_unix(&self) -> u64;
+}
 struct FixedClock(u64);
-impl Clock for FixedClock { fn now_unix(&self) -> u64 { self.0 } }
-fn is_valid(exp: u64, clock: &impl Clock) -> bool { clock.now_unix() < exp }
+impl Clock for FixedClock {
+    fn now_unix(&self) -> u64 {
+        self.0
+    }
+}
+fn is_valid(exp: u64, clock: &impl Clock) -> bool {
+    clock.now_unix() < exp
+}
 assert!(is_valid(200, &FixedClock(100)) && !is_valid(200, &FixedClock(200)));
 ```
 </details>

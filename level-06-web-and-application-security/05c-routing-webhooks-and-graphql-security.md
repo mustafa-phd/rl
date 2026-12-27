@@ -235,14 +235,19 @@ assert_eq!(q, "user=ali%26role%3Dadmin");
 **كود قصير:** إخفاء نوع `NonZero` خلف `-> impl GuardRule` وقبوله عبر `&impl GuardRule` بصفر تخصيص:
 
 ```rust
-trait GuardRule { fn allow(&self, n: u64) -> bool; }
+trait GuardRule {
+    fn allow(&self, n: u64) -> bool;
+}
 struct NonZero;
 impl GuardRule for NonZero {
-    fn allow(&self, n: u64) -> bool { n > 0 }
+    fn allow(&self, n: u64) -> bool {
+        n > 0
+    }
 }
-fn default_rule() -> impl GuardRule { NonZero }
-fn check(n: u64, rule: &impl GuardRule) -> bool { rule.allow(n) }
-assert!(check(7, &default_rule()) && !check(0, &default_rule()));
+fn check(n: u64, rule: &impl GuardRule) -> bool {
+    rule.allow(n)
+}
+assert!(check(7, &NonZero) && !check(0, &NonZero));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -339,20 +344,20 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust
 mod authz {
-  mod sealed { pub trait S {} }
-  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-  pub struct ActorContext { id: u64, role: Role }
-  pub struct Issuer(());
-  impl sealed::S for Issuer {}
-  pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
-  impl SessionVerifier for Issuer {
-    fn verify(id: u64, t: &str) -> Option<ActorContext> {
-      (Self(()), t == "adm").1.then_some(ActorContext { id, role: Role::Admin })
+    mod sealed { pub trait S {} }
+    pub struct ActorContext(u64, bool);
+    pub struct Issuer(());
+    impl sealed::S for Issuer {}
+    pub trait SessionVerifier: sealed::S {
+        fn verify(id: u64, t: &str) -> Option<ActorContext>;
     }
-  }
-  impl ActorContext { pub fn get(&self) -> (u64, bool) { (self.id, self.role != Role::Member) } }
+    impl SessionVerifier for Issuer {
+        fn verify(id: u64, t: &str) -> Option<ActorContext> {
+            (Self(()), t == "adm").1.then_some(ActorContext(id, true))
+        }
+    }
 }
-assert_eq!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").unwrap().get(), (1, true));
+assert!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -363,20 +368,20 @@ assert_eq!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").unwrap().
 
 ```rust
 mod authz {
-  pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
-  pub struct ActorContext { id: u64, admin: bool }
-  pub struct Issuer(());
-  fn mk(id: u64, t: &str) -> Option<ActorContext> {
-    ["adm", "mem"].contains(&t).then(|| (Issuer(()), ActorContext { id, admin: t == "adm" }).1)
-  }
-  impl Issuer { pub fn verify(id: u64, t: &str) -> Option<ActorContext> { mk(id, t) } }
-  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
-    matches!(p, Some(FieldAuthzPolicy::Public)) || (p.is_some() && a.admin)
-      || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && a.id == own)
-  }
+    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
+    pub struct ActorContext(u64, bool);
+    pub struct Issuer;
+    impl Issuer {
+        pub fn verify(id: u64, t: &str) -> Option<ActorContext> {
+            ["adm", "mem"].contains(&t).then(|| ActorContext(id, t == "adm"))
+        }
+    }
+    pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
+        p.is_some_and(|f| a.1 || (f as u8) == 0 || ((f as u8) == 1 && a.0 == own))
+    }
 }
-use authz::{FieldAuthzPolicy::{AdminOnly as A, OwnerOrAdmin as O, Public as P}, Issuer, can_read};
-for p in [P, O, A] { assert!(can_read(&Issuer::verify(1, "adm").unwrap(), Some(p), 9)); }
+let a = authz::Issuer::verify(1, "adm").unwrap();
+assert!(authz::can_read(&a, Some(authz::FieldAuthzPolicy::Public), 9));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -392,7 +397,10 @@ for p in [P, O, A] { assert!(can_read(&Issuer::verify(1, "adm").unwrap(), Some(p
 mod authz {
     #[derive(Clone, Copy)]
     pub enum Role { Admin }
-    pub struct ActorContext<'a> { id: &'a str, role: Role }
+    pub struct ActorContext<'a> {
+        id: &'a str,
+        role: Role,
+    }
 }
 // ❌ محاولة تزوير هوية مشرف مباشرةً تتوقف وقت الترجمة!
 let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };

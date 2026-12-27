@@ -370,7 +370,8 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             errors: list[str] = []
             verify_course.verify_rust_block_line_length(block, root, errors)
             self.assertEqual(len(errors), 2, errors)
-            self.assertTrue(all("single-line `impl`/`struct`" in e for e in errors))
+            self.assertIn("single-line multi-field `struct`", errors[0])
+            self.assertIn("single-line `impl`", errors[1])
 
     def test_allows_clean_multiline_code_empty_marker_impls_and_trailing_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -406,7 +407,9 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             self.assertIn("`pub` struct fields", bad_errors[3])
 
             ok_body = (
-                "fn render(a: impl Display, b: impl Debug) -> impl Clone { a }\n"
+                "fn render(a: impl Display, b: impl Debug) -> impl Clone {\n"
+                "    a\n"
+                "}\n"
                 'let msg = "impl A {} impl B {} pub a: u8, pub b: u8";\n'
                 "// impl A {} impl B {} pub a: u8, pub b: u8\n"
                 "/* impl A {} impl B {} */ impl Single {}\n"

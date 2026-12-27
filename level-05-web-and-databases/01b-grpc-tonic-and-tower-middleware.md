@@ -291,27 +291,27 @@ println!("bad={:?}", rewrite_path("/api/v1", "example.com:443"));
 وعند نقل هذا التحقق من الدالة المساعدة `rewrite_path` (التي تُعيد `Option<String>` مع `None` للمسار الفاسد) إلى خدمة الغلاف `PrefixService::handle`، تُعيد الخدمة نوعًا صريحًا `Result<String, u16>` فترفض الطلب الفاسد فورًا بـ `Err(400)` (رمز `400 Bad Request`) دون استدعاء الخدمة الداخلية إطلاقًا:
 
 ```rust
-struct PrefixService { prefix: &'static str, inner_calls: usize }
+struct PrefixService(&'static str, usize);
 
 impl PrefixService {
     fn handle(&mut self, uri: &str) -> Result<String, u16> {
         if !uri.starts_with('/') { return Err(400); }
-        self.inner_calls += 1;
-        Ok(format!("{}{uri}", self.prefix))
+        self.1 += 1;
+        Ok(format!("{}{uri}", self.0))
     }
 }
 
-let mut svc = PrefixService { prefix: "/api/v1", inner_calls: 0 };
+let mut svc = PrefixService("/api/v1", 0);
 println!("valid={:?}", svc.handle("/hello?lang=rust"));
 // valid=Ok("/api/v1/hello?lang=rust")
-println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
+println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.1);
 // bad=Err(400) calls=1
 ```
 
 **ما يحدث خطوة خطوة:**
 1. ترفض `rewrite_path` أي مسار لا يبدأ بـ `/` عبر `starts_with('/')` فتعيد `None` فورًا لطلب مثل `"example.com:443"`.
 2. للمسار الصالح، تحجز `String::with_capacity(prefix.len() + uri.len())` سعة واحدة وتدمج البادئة مع إبقاء الاستعلام `?lang=rust`.
-3. في `PrefixService::handle`، يُرفَض الطلب غير الصالح بـ `Err(400)` قبل زيادة `self.inner_calls`، فيبقى `calls=1` ولا تُستدعى الخدمة الداخلية للطلب الفاسد.
+3. في `PrefixService::handle`، يُرفَض الطلب غير الصالح بـ `Err(400)` قبل زيادة العدّاد `self.1`، فيبقى `calls=1` ولا تُستدعى الخدمة الداخلية للطلب الفاسد.
 
 ### 4.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
 
@@ -376,18 +376,17 @@ async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
-use axum::{extract::Request, routing::get, Router};
-use std::time::Duration;
+use {axum::{extract::Request, routing::get, Router}, std::time::Duration};
 use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder};
-
-async fn route_a() -> &'static str { "a" }
-async fn route_b() -> &'static str { "b" }
-
+async fn route_a() -> &'static str {
+    "a"
+}
+async fn route_b() -> &'static str {
+    "b"
+}
 fn build_server_wide_app() -> impl tower::Service<Request> {
     let router = Router::new().route("/a", get(route_a)).route("/b", get(route_b));
-    // ✅ تغليف الـ Router كاملًا: TimeoutLayer خارج ConcurrencyLimitLayer يشمل /a و /b معًا!
-    ServiceBuilder::new()
-        .layer(TimeoutLayer::new(Duration::from_secs(5)))
+    ServiceBuilder::new().layer(TimeoutLayer::new(Duration::from_secs(5)))
         .layer(ConcurrencyLimitLayer::new(1))
         .service(router)
 }
@@ -400,12 +399,14 @@ fn build_server_wide_app() -> impl tower::Service<Request> {
 ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 
 ```rust
-struct Gate { active: usize, max: usize }
+struct Gate(usize, usize);
 impl Gate {
-    fn new() -> Self { Self { active: 0, max: 1 } }
+    fn new() -> Self {
+        Self(0, 1)
+    }
     fn enter(&mut self) -> usize {
-        if self.active >= self.max { return 0; }
-        self.active += 1;
+        if self.0 >= self.1 { return 0; }
+        self.0 += 1;
         1
     }
 }
@@ -564,20 +565,20 @@ println!("budget ok");
 
 ```rust
 mod grpc_limits {
-    pub struct GrpcWebDecodeLimits { f: usize, n: usize, t: usize }
+    pub struct GrpcWebDecodeLimits(usize, usize, usize);
     impl GrpcWebDecodeLimits {
         pub const fn new(f: usize, n: usize, t: usize) -> Result<Self, &'static str> {
             if f == 0 || n == 0 || t == 0 { return Err("limits must be > 0"); }
             if f > 64 << 20 || n > 100_000 || t > 256 << 20 { return Err("limit too large"); }
-            Ok(Self { f, n, t })
+            Ok(Self(f, n, t))
         }
-        pub const fn limits(&self) -> (usize, usize, usize) { (self.f, self.n, self.t) }
+        pub const fn limits(&self) -> (usize, usize, usize) {
+            (self.0, self.1, self.2)
+        }
     }
 }
-use grpc_limits::GrpcWebDecodeLimits as Limits;
-assert!(Limits::new(0, 16, 1024).is_err() && Limits::new(usize::MAX, 16, 1024).is_err());
-let lim = Limits::new(65_536, 64, 262_144).unwrap();
-assert_eq!(lim.limits(), (65_536, 64, 262_144));
+use grpc_limits::GrpcWebDecodeLimits as Lim;
+assert!(Lim::new(0, 16, 1024).is_err() && Lim::new(65_536, 64, 262_144).unwrap().limits().1 == 64);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -595,7 +596,9 @@ assert_eq!(lim.limits(), (65_536, 64, 262_144));
 mod auth {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
-        pub fn subject(&self) -> &str { &self.0 }
+        pub fn subject(&self) -> &str {
+            &self.0
+        }
     }
     pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
         let token = hdr?.strip_prefix("Bearer ")?;

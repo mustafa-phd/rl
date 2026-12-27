@@ -255,7 +255,10 @@ struct Cli {
     #[arg(long, default_value_t = false)] json: bool,
 }
 #[derive(Serialize, Deserialize)]
-struct Report { matched: usize, status: String }
+struct Report {
+    matched: usize,
+    status: String,
+}
 // التسلسل: serde_json::to_string أو toml::to_string أو postcard::to_allocvec
 ```
 

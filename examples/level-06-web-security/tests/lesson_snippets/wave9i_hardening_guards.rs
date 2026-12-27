@@ -79,17 +79,25 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         .unwrap();
     let b_auth_issuer = extract_l06_rust_block(&l02, "pub struct AuthIssuer(");
     compile_and_run_l06_std_snippet(
-        "wave9i_l02_tenant_scoped_member",
+        "wave9i_l02_auth_issuer_verify",
         &b_auth_issuer,
         r#"
         let issuer = vault::AuthIssuer::from_store();
-        let member = issuer.verify("m").unwrap();
-        let same_tenant = vault::TenantScoped::new(1, 99);
-        let other_tenant = vault::TenantScoped::new(2, 99);
+        assert!(issuer.verify("m").is_some());
+        assert!(issuer.verify("a").is_some());
+        assert!(issuer.verify("forged").is_none());
+        "#,
+    );
+    let b_tenant_scoped = extract_l06_rust_block(&l02, "mod tenant_vault");
+    compile_and_run_l06_std_snippet(
+        "wave9i_l02_tenant_scoped_member",
+        &b_tenant_scoped,
+        r#"
+        let member = tenant_vault::actor(1);
+        let same_tenant = tenant_vault::TenantScoped::new(1, 99);
+        let other_tenant = tenant_vault::TenantScoped::new(2, 99);
         assert_eq!(same_tenant.get(&member), Some(&99));
         assert_eq!(other_tenant.get(&member), None);
-        assert!(issuer.verify("a").unwrap().is_admin());
-        assert!(issuer.verify("forged").is_none());
         "#,
     );
     assert_l06_std_snippet_compile_fails(

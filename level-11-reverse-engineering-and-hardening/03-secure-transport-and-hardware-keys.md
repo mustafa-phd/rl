@@ -142,11 +142,11 @@ fn main() -> Result<(), &'static str> {
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct VaultKeyRef { slot_id: u32, label: &'static str }
+struct VaultKeyRef(u32, &'static str);
 struct HmacVault { key: [u8; 32] }
 impl HmacVault {
     fn mac(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<Hmac<sha2::Sha256>, &'static str> {
-        if h.slot_id != 1 || h.label.is_empty() { return Err("unknown vault slot"); }
+        if h.0 != 1 || h.1.is_empty() { return Err("unknown vault slot"); }
         let mut m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
         m.update(msg);
         Ok(m)
@@ -165,19 +165,19 @@ impl HmacVault {
 
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use std::sync::{Arc, Mutex};
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
 use rustls::{sign::Signer, SignatureScheme};
-#[derive(Debug)]
-struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
+#[derive(Debug)] struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        let s = self.session.lock().map_err(|_| rustls::Error::General("lock".into()))?;
+        let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
-        s.sign(&mech, self.key, msg).map_err(|_| rustls::Error::General("sign".into()))
+        s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
-    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+    fn scheme(&self) -> SignatureScheme {
+        SignatureScheme::ED25519
+    }
 }
 ```
 
@@ -246,17 +246,17 @@ println!("{ok} | {bad}");
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct RateLimitedHsm { key: [u8; 32], ops: u32, max_ops: u32 }
+struct RateLimitedHsm([u8; 32], u32, u32);
 impl RateLimitedHsm {
     fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
-        self.ops += 1;
-        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
+        if self.1 >= self.2 { return Err("rate limit exceeded"); }
+        self.1 += 1;
+        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.0).map_err(|_| "bad key")?;
         Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
 }
 #[test] fn demo_rate_limit() {
-    let mut h = RateLimitedHsm { key: [0x5A; 32], ops: 0, max_ops: 2 };
+    let mut h = RateLimitedHsm([0x5A; 32], 0, 2);
     assert!(h.sign(b"m1").is_ok() && h.sign(b"m2").is_ok() && h.sign(b"m3").is_err());
 }
 ```
@@ -309,25 +309,25 @@ impl RateLimitedHsm {
 
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use std::sync::{Arc, Mutex};
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
 use rustls::{sign::Signer, SignatureScheme};
-#[derive(Debug, Clone)]
-struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
+#[derive(Debug, Clone)] struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        let s = self.session.lock().map_err(|_| rustls::Error::General("lock".into()))?;
+        let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
-        s.sign(&mech, self.key, msg).map_err(|_| rustls::Error::General("sign".into()))
+        s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
-    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+    fn scheme(&self) -> SignatureScheme {
+        SignatureScheme::ED25519
+    }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يحتفظ `Pkcs11Key` بمقبض الكائن (`ObjectHandle`) وجلسة `PKCS#11` فقط دون أي بايتات سرّية في ذاكرة التطبيق.
-2. تقفل `sign` الجلسة وتمرّر الرسالة إلى الشريحة العتادية عبر `s.sign(&mech, self.key, msg)` باستخدام خوارزمية `Pure Ed25519`.
+2. تقفل `sign` الجلسة وتمرّر الرسالة إلى الشريحة العتادية عبر `s.sign(&mech, self.1, msg)` باستخدام خوارزمية `Pure Ed25519`.
 3. نربط هذا الموقِّع في الخطوة التالية بسمة `SigningKey` ليختار منه خادم `rustls` خوارزمية المصافحة.
 
 ثانيًا، نطبّق سمة `SigningKey` عبر غلاف `HsmSigningKey<S>` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
@@ -342,7 +342,9 @@ impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S> {
         offered.contains(&self.0.scheme())
             .then(|| Box::new(self.0.clone()) as Box<dyn Signer>)
     }
-    fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ED25519
+    }
 }
 ```
 

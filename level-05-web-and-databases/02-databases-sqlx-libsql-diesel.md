@@ -139,7 +139,9 @@ println!("parameterized_rows={} ({:?})", safe.len(), safe);
 في Rust يمكنك تحويل هذا الفحص الأمني إلى خطأ ترجمة مستحيل التجاوز: إذا اشترطت دالة تحضير الاستعلام قالبًا من النوع `&'static str` (نص ثابت مكتوب في الشيفرة)، فسيرفض المترجم تمرير أي سلسلة مبنية ديناميكيًا بـ `format!` بخطأ `E0597`:
 
 ```rust
-fn prepare(sql: &'static str) -> &'static str { sql }
+fn prepare(sql: &'static str) -> &'static str {
+    sql
+}
 
 // ❌ تمرير استعلام مبني بـ format! لدالة تشترط قالبًا ثابتًا &'static str
 fn find_user(email: &str) {
@@ -314,7 +316,10 @@ Tx2: UPDATE -> تعارض لقطة قديمة!                Tx2: تحصل عل
 أولًا، نعرّف حارس المعاملة `TxGuard` الذي يسجّل تراجعًا (`ROLLBACK`) تلقائيًا في `Drop` إذا سقط قبل استدعاء `commit(self)`:
 
 ```rust
-struct TxGuard<'a> { rollbacks: &'a mut usize, committed: bool }
+struct TxGuard<'a> {
+    rollbacks: &'a mut usize,
+    committed: bool,
+}
 
 impl Drop for TxGuard<'_> {
     fn drop(&mut self) {
@@ -337,27 +342,27 @@ println!("after_early_exit: rollbacks={rollbacks}");
 ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop` أي تراجع:
 
 ```rust
-struct TxGuard<'a> { committed_count: &'a mut usize, done: bool }
+struct TxGuard<'a>(&'a mut usize, bool);
 impl TxGuard<'_> {
     fn commit(mut self) {
-        *self.committed_count += 1;
-        self.done = true;
+        *self.0 += 1;
+        self.1 = true;
     }
 }
 impl Drop for TxGuard<'_> {
-    fn drop(&mut self) { assert!(self.done, "uncommitted tx would rollback"); }
+    fn drop(&mut self) {
+        assert!(self.1, "uncommitted tx would rollback");
+    }
 }
 let mut committed = 0;
-let tx = TxGuard { committed_count: &mut committed, done: false };
-tx.commit();
-println!("after_commit: committed={committed}");
-// after_commit: committed=1
+TxGuard(&mut committed, false).commit();
+assert_eq!(committed, 1);
 ```
 
 **ما يحدث خطوة خطوة:**
 1. في الشريحة الأولى، خرج `_tx` من النطاق `{ ... }` بينما `committed == false`، فاستدعى المترجم `Drop::drop` تلقائيًا وزاد عدّاد `rollbacks` إلى `1`.
-2. في الشريحة الثانية، استهلكت `tx.commit()` الحارس بالملكية (`mut self`) وزادت `committed_count` وضبطت `self.done = true`.
-3. عند انتهاء `commit`، يستدعي `Drop::drop` التحقق `assert!(self.done)` فينجح بلا تراجع، وتمنع الملكية إعادة استخدام `tx` بعد تثبيته.
+2. في الشريحة الثانية، استهلكت `commit(mut self)` الحارس `TxGuard` بالملكية وزادت العدّاد `committed` وضبطت `self.1 = true`.
+3. عند انتهاء `commit`، يستدعي `Drop::drop` التحقق `assert!(self.1, ...)` فينجح بلا تراجع، وتمنع الملكية إعادة استخدام الحارس بعد تثبيته.
 
 قاعدة ذهبية: لا تضع `panic!` أو `unwrap()` داخل `Drop` أبدًا؛ لأن حدوث `panic` ثانٍ أثناء التراجع عن `panic` أول يُجهض البرنامج فورًا (`Double-Panic`).
 
@@ -488,7 +493,10 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 لماذا تمنع دالة `try_checkout` استنزاف اتصالات قاعدة البيانات عند ذروة الحمل؟ توقّع المخرجات قبل فتح الإجابة:
 
 ```rust
-struct ConnQuota { in_use: usize, limit: usize }
+struct ConnQuota {
+    in_use: usize,
+    limit: usize,
+}
 impl ConnQuota {
     fn try_checkout(&mut self) -> Result<usize, &'static str> {
         if self.in_use >= self.limit {

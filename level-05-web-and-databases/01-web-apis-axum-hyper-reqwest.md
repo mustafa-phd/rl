@@ -38,8 +38,12 @@
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{extract::Path, routing::get, Router};
 
-async fn health() -> &'static str { "ok" }
-async fn hello(Path(name): Path<String>) -> String { format!("Hello, {name}!") }
+async fn health() -> &'static str {
+    "ok"
+}
+async fn hello(Path(name): Path<String>) -> String {
+    format!("Hello, {name}!")
+}
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -89,14 +93,17 @@ Hello, Nadia!
 ```rust
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{http::StatusCode, routing::{delete, get}, Router};
-
-async fn list_notes() -> &'static str { "note-1, note-2" }
-async fn create_note() -> (StatusCode, &'static str) { (StatusCode::CREATED, "created") }
-async fn remove_note() -> StatusCode { StatusCode::NO_CONTENT }
-
+async fn list_notes() -> &'static str {
+    "note-1, note-2"
+}
+async fn create_note() -> (StatusCode, &'static str) {
+    (StatusCode::CREATED, "created")
+}
+async fn remove_note() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
 fn notes_router() -> Router {
-    Router::new()
-        .route("/notes", get(list_notes).post(create_note))
+    Router::new().route("/notes", get(list_notes).post(create_note))
         .route("/notes/{id}", delete(remove_note))
 }
 ```
@@ -144,7 +151,10 @@ use axum::{extract::Query, routing::get, Router};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct Pagination { page: Option<u32>, limit: Option<u32> }
+struct Pagination {
+    page: Option<u32>,
+    limit: Option<u32>,
+}
 
 async fn list_users(Query(q): Query<Pagination>) -> String {
     format!("page={}, limit={}", q.page.unwrap_or(1), q.limit.unwrap_or(20))
@@ -176,19 +186,21 @@ fn users_query_router() -> Router {
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
-use axum::{http::StatusCode, routing::post, Json, Router};
-use serde::{Deserialize, Serialize};
+use {axum::{http::StatusCode, routing::post, Json, Router}, serde::{Deserialize, Serialize}};
 
 #[derive(Deserialize)]
 struct CreateItem { title: String }
 #[derive(Serialize)]
-struct ItemReply { id: u64, title: String }
-
+struct ItemReply {
+    id: u64,
+    title: String,
+}
 async fn create_item(Json(input): Json<CreateItem>) -> (StatusCode, Json<ItemReply>) {
     (StatusCode::CREATED, Json(ItemReply { id: 1, title: input.title }))
 }
-
-fn items_router() -> Router { Router::new().route("/items", post(create_item)) }
+fn items_router() -> Router {
+    Router::new().route("/items", post(create_item))
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -259,7 +271,9 @@ fn stateful_router() -> Router {
 ```rust
 use std::rc::Rc;
 
-fn require_send_sync<T: Send + Sync>(_: T) {}
+fn require_send_sync<T: Send + Sync>(v: T) {
+    drop(v);
+}
 
 // ❌ تمرير Rc<T> كحالة مشتركة لخادم Axum متعدد الخيوط بدل Arc<T>
 require_send_sync(Rc::new(String::from("cfg"))); // E0277: `Rc<String>` is not Send/Sync
@@ -299,7 +313,10 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
-struct ItemReply { id: u64, title: String }
+struct ItemReply {
+    id: u64,
+    title: String,
+}
 
 async fn fetch_item(client: &reqwest::Client) -> Result<ItemReply, reqwest::Error> {
     let resp = client.get("http://127.0.0.1:3000/items/1").send().await?;

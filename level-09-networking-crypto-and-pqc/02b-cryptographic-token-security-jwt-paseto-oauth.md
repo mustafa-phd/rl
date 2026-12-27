@@ -83,7 +83,9 @@ println!("pinned algorithm guard verified");
 // ❌ تمرير مفتاح RSA عام إلى مُحقِّق HMAC-SHA256 يفشل وقت الترجمة بفضل Newtype!
 struct RsaPublicKey([u8; 32]);
 struct HmacSecretKey([u8; 32]);
-fn verify_hs256(_key: &HmacSecretKey, _msg: &[u8], _mac: &[u8; 32]) -> bool { true }
+fn verify_hs256(_key: &HmacSecretKey, _msg: &[u8], _mac: &[u8; 32]) -> bool {
+    true
+}
 let rsa_pub = RsaPublicKey([0xAA; 32]);
 // خطأ ترجمة E0308: expected &HmacSecretKey, found &RsaPublicKey
 let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
@@ -263,7 +265,9 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 ويتوقف التشبيه لأن التقييد يضيف تكلفة تحقق في كل طلب ولا يغني عن `TLS` أو حفظ المفتاح داخل بيئة آمنة (راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) لتفاصيل `mTLS` و[الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) لتدوير `JWKS`).
 
 ```rust
-fn normalize_typ(raw: &str) -> &str { raw.strip_prefix("application/").unwrap_or(raw) }
+fn normalize_typ(raw: &str) -> &str {
+    raw.strip_prefix("application/").unwrap_or(raw)
+}
 
 fn verify_sender_bound(typ: &str, cnf_jkt: &[u8], proof_jkt: &[u8]) -> bool {
     let valid_typ = normalize_typ(typ).eq_ignore_ascii_case("at+jwt");
@@ -301,7 +305,9 @@ println!("sender-constrained at+jwt check ok");
 ما ناتج التحقق في البرنامج التالي، ولماذا نحتاج `saturating_add` مع `exp = u64::MAX`؟
 
 ```rust
-fn is_expired(now: u64, exp: u64, leeway: u64) -> bool { now >= exp.saturating_add(leeway) }
+fn is_expired(now: u64, exp: u64, leeway: u64) -> bool {
+    now >= exp.saturating_add(leeway)
+}
 let (a, b, c) = (
     is_expired(1_050, 1_000, 30),
     is_expired(1_030, 1_000, 30),
@@ -383,8 +389,19 @@ pub fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct Claims {
+    iat: u64,
+    exp: u64,
+    nbf: u64,
+}
+```
+
+ثم نضبط `Validation::new(Algorithm::EdDSA)` بمطالبات إلزامية صارمة ونتحقّق من نافذة صلاحية `Claims` قبل القبول:
+
+```rust
+// [خارجي: تابع — يتطلب jsonwebtoken (v10+) و Claims أعلاه]
 use jsonwebtoken::{DecodingKey, Header, Validation, errors::{Error, ErrorKind::InvalidToken as E}};
-#[derive(Clone, Copy, serde::Deserialize)] pub struct Claims { iat: u64, exp: u64, nbf: u64 }
 pub fn verify_eddsa_jwt(tok: &str, der: &[u8],
     validate_eddsa_header: fn(&Header) -> Result<(), Error>) -> Result<Claims, Error> {
     let mut val = Validation::new(jsonwebtoken::Algorithm::EdDSA);
@@ -408,26 +425,40 @@ pub fn verify_eddsa_jwt(tok: &str, der: &[u8],
 عند إصدار رموز `EdDSA`، يثبّت المنشئ **`SafeJwtHeader::eddsa()`** الخوارزمية وقت الإنشاء ويمنع تمرير `alg: "none"` أو `jku`/`x5u`/`crit`. وفي التحقق ثنائي المراحل، يفكّ **`ValidatedJwtHeader`** الترويسة مرةً واحدةً فقط في المرحلة الأولى ويُمرَّر إثباته المختوم إلى المرحلة الثانية بصفر إعادة تحليل `Base64url`/`JSON`:
 
 ```rust
-struct SafeJwtHeader { alg: &'static str, kid: Option<&'static str> }
-impl SafeJwtHeader {
-    const fn eddsa(kid: &'static str) -> Self { Self { alg: "EdDSA", kid: Some(kid) } }
+struct SafeJwtHeader {
+    alg: &'static str,
+    kid: Option<&'static str>,
 }
-struct ValidatedJwtHeader<'a> { header_b64: &'a str, alg: &'static str, kid: Option<&'a str> }
+impl SafeJwtHeader {
+    const fn eddsa(kid: &'static str) -> Self {
+        Self { alg: "EdDSA", kid: Some(kid) }
+    }
+}
+let hdr = SafeJwtHeader::eddsa("ed-2026");
+assert_eq!((hdr.alg, hdr.kid), ("EdDSA", Some("ed-2026")));
+```
+
+وعند التحقّق نربط الترويسة المستلمة بإثباتٍ مكتوب **`ValidatedJwtHeader`** يثبت أن الخوارزمية هي `EdDSA` حصرًا:
+
+```rust
+struct ValidatedJwtHeader<'a> {
+    header_b64: &'a str,
+    alg: &'static str,
+    kid: Option<&'a str>,
+}
 impl<'a> ValidatedJwtHeader<'a> {
     fn validate_eddsa(header_b64: &'a str, alg: &str, kid: Option<&'a str>) -> Option<Self> {
         (alg == "EdDSA").then_some(Self { header_b64, alg: "EdDSA", kid })
     }
 }
-let hdr = SafeJwtHeader::eddsa("ed-2026");
 let b64 = "eyJhbGciOiJFZERTQSJ9";
-let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, hdr.alg, hdr.kid) else { return };
+let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, "EdDSA", Some("ed-2026")) else { return };
 assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed-2026"));
-assert!(proof.header_b64 != "forged_header_b64");
 ```
 
 **شرح خطوةً بخطوة:**
 1. يثبّت `SafeJwtHeader::eddsa` الخوارزمية `"EdDSA"` في نوع مغلق خالٍ من `jku`/`x5u`/`crit`، وينشئ `ValidatedJwtHeader::validate_eddsa` إثباتًا مختومًا يربط `header_b64` بالخوارزمية و`kid` بعد تحليل وحيد.
-2. تتحقّق المرحلة الثانية مباشرةً من تطابق `proof.header_b64` و`alg` و`kid` فترفض أي تبديل لمقطع الترويسة (`forged_header_b64`) دون إعادة تحليل `JSON`.
+2. تتحقّق المرحلة الثانية مباشرةً من تطابق `proof.header_b64` و`alg` و`kid` فترفض أي تبديل لمقطع الترويسة المزوّر دون إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 
@@ -446,19 +477,19 @@ assert!(proof.header_b64 != "forged_header_b64");
 
 ```rust
 #[derive(Clone, Copy)]
-struct LeaseWindow<'a> { principal: &'a str, iat: u64, nbf: Option<u64>, exp: u64 }
+struct LeaseWindow<'a>(&'a str, u64, Option<u64>, u64);
 #[derive(Debug, PartialEq, Eq)]
 enum LeaseErr { Inverted, Future, Expired, Inactive, TtlCap }
 fn validate_lease<'a>(w: &LeaseWindow<'a>, t: u64, s: u64, cap: u64) -> Result<&'a str, LeaseErr> {
     let cut = t.saturating_add(s);
-    (w.nbf.is_none_or(|n| n < w.exp) && w.iat < w.exp).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (w.iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;
-    (t < w.exp.saturating_add(s)).then_some(()).ok_or(LeaseErr::Expired)?;
-    (w.nbf.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
-    let ok = w.exp.saturating_sub(w.iat) <= cap && t.saturating_sub(w.iat) <= cap;
-    ok.then_some(w.principal).ok_or(LeaseErr::TtlCap)
+    (w.2.is_none_or(|n| n < w.3) && w.1 < w.3).then_some(()).ok_or(LeaseErr::Inverted)?;
+    (w.1 <= cut).then_some(()).ok_or(LeaseErr::Future)?;
+    (t < w.3.saturating_add(s)).then_some(()).ok_or(LeaseErr::Expired)?;
+    (w.2.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
+    let ok = w.3.saturating_sub(w.1) <= cap && t.saturating_sub(w.1) <= cap;
+    ok.then_some(w.0).ok_or(LeaseErr::TtlCap)
 }
-let ok = LeaseWindow { principal: "spiffe://w", iat: 100, nbf: Some(100), exp: 700 };
+let ok = LeaseWindow("spiffe://w", 100, Some(100), 700);
 assert_eq!(validate_lease(&ok, 200, 15, 900), Ok("spiffe://w"));
 ```
 

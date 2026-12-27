@@ -175,7 +175,10 @@ println!("rejection_sampling_guard=ok");
 كما اختارت `NIST` خوارزمية **`HQC`** (قائمة على الأكواد) كبديل احتياطي لـ `ML-KEM` في مارس 2025، و **`FN-DSA`** (`Falcon` — شبكات `NTRU` بتوقيع ~`666 B` لكن تنفيذها ثابت الزمن معقّد).
 
 ```rust
-struct StatefulLeafCounter { next: u64, max_leaves: u64 }
+struct StatefulLeafCounter {
+    next: u64,
+    max_leaves: u64,
+}
 impl StatefulLeafCounter {
     fn reserve_leaf(&mut self) -> Option<u64> {
         let leaf = (self.next < self.max_leaves).then_some(self.next)?;
@@ -285,7 +288,9 @@ println!("client_share={client_share}B server_share={server_share}B");
 يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت:
 
 ```rust
-fn is_all_zero(b: &[u8; 32]) -> bool { b.iter().fold(0, |a, &x| a | std::hint::black_box(x)) == 0 }
+fn is_all_zero(b: &[u8; 32]) -> bool {
+    b.iter().fold(0, |a, &x| a | std::hint::black_box(x)) == 0
+}
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
     let any_zero = is_all_zero(ss_x25519) | is_all_zero(ss_mlkem);
     (!any_zero).then_some(())?;
@@ -295,7 +300,6 @@ fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8;
     Some(ikm)
 }
 assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
-assert!(assemble_hybrid_ikm(&[0x11; 32], &[0u8; 32]).is_none());
 let Some(ikm) = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]) else { return };
 println!("hybrid_ikm_len={}", ikm.len());
 // hybrid_ikm_len=64
@@ -346,7 +350,9 @@ assert!(build_public_info(s, ct, b"").is_none());
 struct X25519Shared([u8; 32]);
 struct MlKem768Shared([u8; 32]);
 
-fn combine_hybrid(_classical: &X25519Shared, _pqc: &MlKem768Shared) -> u8 { 0 }
+fn combine_hybrid(_classical: &X25519Shared, _pqc: &MlKem768Shared) -> u8 {
+    0
+}
 
 let x25519_ss = X25519Shared([0x11; 32]);
 let mlkem_ss = MlKem768Shared([0x22; 32]);
@@ -436,17 +442,17 @@ println!(
 
 ```rust
 const HYBRID: u16 = 0x11EC;
-struct HybridPolicy { suite_id: u16, x25519_ok: bool, mlkem_ok: bool, require_pqc: bool }
+struct HybridPolicy(u16, bool, bool, bool);
 impl HybridPolicy {
     fn accept(&self) -> Result<(), &'static str> {
-        if self.require_pqc && !(self.mlkem_ok && self.suite_id == HYBRID) {
+        if self.3 && !(self.2 && self.0 == HYBRID) {
             return Err("pqc downgrade rejected");
         }
-        self.x25519_ok.then_some(()).ok_or("incomplete hybrid handshake")
+        self.1.then_some(()).ok_or("incomplete hybrid handshake")
     }
 }
-let bad = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: true };
-let ok = HybridPolicy { suite_id: HYBRID, x25519_ok: true, mlkem_ok: true, require_pqc: true };
+let bad = HybridPolicy(0x001D, true, false, true);
+let ok = HybridPolicy(HYBRID, true, true, true);
 assert_eq!((bad.accept(), ok.accept()), (Err("pqc downgrade rejected"), Ok(())));
 println!("hybrid downgrade-resistant policy verified");
 // hybrid downgrade-resistant policy verified

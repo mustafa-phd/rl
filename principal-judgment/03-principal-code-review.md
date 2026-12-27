@@ -131,7 +131,11 @@ pub fn fetch_document<'a>(
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct Doc { id: u64, tenant_id: u64, body: &'static str }
+struct Doc {
+    id: u64,
+    tenant_id: u64,
+    body: &'static str,
+}
 fn fetch<'a>(tenant: u64, docs: &'a [Doc], id: u64) -> Option<&'a str> {
     docs.iter().find(|d| d.id == id && d.tenant_id == tenant).map(|d| d.body)
 }

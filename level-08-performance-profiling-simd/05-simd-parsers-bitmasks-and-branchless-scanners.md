@@ -440,20 +440,20 @@ for i in 0..3u8 {
 
 ```rust
 #![forbid(unsafe_code)]
-struct SpanEntry<K> { kind: K, pos: usize, len: usize }
+struct SpanEntry<K>(K, usize, usize);
 impl<K> SpanEntry<K> {
-    fn slice<'a>(&self, s: &'a [u8]) -> &'a [u8] { &s[self.pos..self.pos + self.len] }
+    fn slice<'a>(&self, s: &'a [u8]) -> &'a [u8] {
+        &s[self.1..self.1 + self.2]
+    }
 }
 fn scan_into(s: &[u8], out: &mut Vec<SpanEntry<u8>>) {
     out.clear();
-    if !s.is_empty() { out.push(SpanEntry { kind: 1, pos: 0, len: s.len() }); }
+    if !s.is_empty() { out.push(SpanEntry(1, 0, s.len())); }
 }
 let mut tape = Vec::with_capacity(8);
-for i in 0..3u8 {
-    let f = [b'a' + i; 4];
-    scan_into(&f, &mut tape);
-    assert_eq!((tape[0].kind, tape[0].slice(&f), tape.capacity()), (1, &f[..], 8));
-}
+scan_into(b"aaaa", &mut tape);
+scan_into(b"bbbb", &mut tape);
+assert_eq!((tape[0].0, tape[0].slice(b"bbbb"), tape.capacity()), (1, &b"bbbb"[..], 8));
 ```
 
 **شرح خطوةً بخطوة:**

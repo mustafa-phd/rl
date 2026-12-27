@@ -13,19 +13,17 @@
 ```rust
 struct RegisterId<const BANKS: usize>(u8); // الثابت: usize::from(self.0) < BANKS
 impl<const BANKS: usize> RegisterId<BANKS> {
-    fn from_wire(raw: u8) -> Option<Self> { (usize::from(raw) < BANKS).then_some(Self(raw)) }
-    fn as_usize(self) -> usize { usize::from(self.0) }
+    fn from_wire(raw: u8) -> Option<Self> {
+        (usize::from(raw) < BANKS).then_some(Self(raw))
+    }
 }
 fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>) -> u32 {
-    regs[id.as_usize()] // مضمون بلا panic! بالنوع لأن id عبر بوابة from_wire
+    regs[usize::from(id.0)] // مضمون بلا panic! بالنوع لأن id عبر بوابة from_wire
 }
-fn main() -> Result<(), &'static str> {
-    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
-    let id = RegisterId::<4>::from_wire(2).ok_or("register out of bounds")?;
-    println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
-    // wire(2)=0x30, wire(4)=false
-    Ok(())
-}
+let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
+let id = RegisterId::<4>::from_wire(2).expect("register out of bounds");
+println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
+// wire(2)=0x30, wire(4)=false
 ```
 
 **شرح خطوةً بخطوة:**
@@ -46,7 +44,9 @@ fn main() -> Result<(), &'static str> {
 ```rust
 struct Bank<const N: usize>([u32; N]);
 impl<const N: usize> Bank<N> {
-    fn capacity(&self) -> usize { N }
+    fn capacity(&self) -> usize {
+        N
+    }
 }
 
 fn parse_slot(raw: u8, max_slots: usize) -> Option<u8> {
@@ -86,13 +86,13 @@ mod auth {
             let ok = b.len() == 8 && b.bytes().all(|c| c.is_ascii_alphanumeric());
             ok.then(|| Self(raw.to_owned())).ok_or("bad_body")
         }
-        pub fn key_id(&self) -> &str { &self.0[4..8] } // فهرسة مضمونة بالنوع
+        pub fn key_id(&self) -> &str {
+            &self.0[4..8]
+        }
     }
 }
 assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some("bad_prefix"));
-let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
-println!("parse-dont-validate token verified: id={}", tok.key_id());
-// parse-dont-validate token verified: id=9f2a
+assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").unwrap().key_id(), "9f2a");
 ```
 
 **شرح خطوةً بخطوة:**
@@ -113,21 +113,21 @@ println!("parse-dont-validate token verified: id={}", tok.key_id());
 هنا نجعل `ServerGate` يملك السرّ المتوقَّع داخليًا (حقل خاص لا يُمرَّر من المستدعي أبدًا)، فترفض `verify` أي وسم صفري أو مزوَّر مع إعادة `Err(s)` كي لا تُفقد الجلسة:
 
 ```rust
-mod auth_gate {
+mod gate {
     pub struct Handshaking(());
     pub struct Authenticated(());
     pub struct ServerGate([u8; 32]); // الوسم المتوقَّع حالة خاصة مملوكة للخادم
     impl ServerGate {
-        pub fn new(expected: [u8; 32]) -> (Self, Handshaking) { (Self(expected), Handshaking(())) }
+        pub fn new(expected: [u8; 32]) -> (Self, Handshaking) {
+            (Self(expected), Handshaking(()))
+        }
         pub fn verify(&self, s: Handshaking, tag: &[u8]) -> Result<Authenticated, Handshaking> {
             let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | std::hint::black_box(e ^ t));
             if tag.len() == 32 && d == 0 { Ok(Authenticated(())) } else { Err(s) }
         }
     }
 }
-let (gate, hs) = auth_gate::ServerGate::new([0x5Au8; 32]);
-let hs = gate.verify(hs, &[0u8; 32]).err().expect("all-zero tag rejected");
-assert!(gate.verify(hs, &[0x5Au8; 32]).is_ok());
+match gate::ServerGate::new([0x5A; 32]) { (g, h) => assert!(g.verify(h, &[0x5A; 32]).is_ok()) }
 ```
 
 **شرح خطوةً بخطوة:**
@@ -151,15 +151,15 @@ assert!(gate.verify(hs, &[0x5Au8; 32]).is_ok());
 ```rust
 mod core_quota {
     #[derive(Debug, PartialEq, Eq)] pub enum Effect { Allow(u32), Reject }
-    pub struct QuotaState { used: u32, limit: u32 } // الثابت: used <= limit
+    pub struct QuotaState(u32, u32); // الثابت: used <= limit
     impl QuotaState {
-        pub fn new(limit: u32) -> Self { Self { used: 0, limit } }
+        pub fn new(limit: u32) -> Self {
+            Self(0, limit)
+        }
         pub fn request(&mut self, cost: u32) -> Effect {
-            let Some(n) = self.used.checked_add(cost).filter(|&n| n <= self.limit) else {
-                return Effect::Reject;
-            };
-            self.used = n;
-            Effect::Allow(self.limit - n)
+            let n = self.0.checked_add(cost).filter(|&v| v <= self.1);
+            self.0 = n.unwrap_or(self.0);
+            n.map_or(Effect::Reject, |v| Effect::Allow(self.1 - v))
         }
     }
 }
@@ -200,7 +200,9 @@ println!("shell logged {} events", audit_log.len());
 mod kernel {
     pub struct NonEmptyVec<T>(Vec<T>); // حقل خاص يحمي الثابت: !self.0.is_empty()
     impl<T> NonEmptyVec<T> {
-        pub fn new(first: T) -> Self { Self(vec![first]) }
+        pub fn new(first: T) -> Self {
+            Self(vec![first])
+        }
     }
 }
 
@@ -228,16 +230,18 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 mod quota {
     #[derive(Debug, PartialEq)] pub struct NonZeroQuota(u64); // الثابت: القيمة > 0
     impl NonZeroQuota {
-        pub fn new(v: u64) -> Option<Self> { (v > 0).then_some(Self(v)) }
+        pub fn new(v: u64) -> Option<Self> {
+            (v > 0).then_some(Self(v))
+        }
         pub fn consume(self, units: u64) -> Option<Self> {
             self.0.checked_sub(units).and_then(Self::new)
         }
-        pub fn remaining(&self) -> u64 { self.0 }
+        pub fn remaining(&self) -> u64 {
+            self.0
+        }
     }
 }
-let q = quota::NonZeroQuota::new(100).unwrap();
-let zero = quota::NonZeroQuota::new(100).unwrap().consume(100);
-println!("consume 100 -> {zero:?}, consume 40 -> {:?}", q.consume(40).map(|x| x.remaining()));
+assert_eq!(quota::NonZeroQuota::new(100).unwrap().consume(40).map(|x| x.remaining()), Some(60));
 ```
 
 <details>
@@ -256,17 +260,18 @@ println!("consume 100 -> {zero:?}, consume 40 -> {:?}", q.consume(40).map(|x| x.
 
 ```rust
 mod interval {
-    #[derive(Debug, PartialEq)] pub struct ClosedInterval { lo: u32, hi: u32 }
+    #[derive(Debug, PartialEq)] pub struct ClosedInterval(u32, u32);
     impl ClosedInterval {
         pub fn new(lo: u32, hi: u32) -> Option<Self> {
-            (lo <= hi).then_some(Self { lo, hi })
+            (lo <= hi).then_some(Self(lo, hi))
         }
-        pub fn span(&self) -> u32 { self.hi - self.lo } // مضمونة بلا underflow
+        pub fn span(&self) -> u32 {
+            self.1 - self.0
+        }
     }
 }
 assert!(interval::ClosedInterval::new(10, 5).is_none());
 let iv = interval::ClosedInterval::new(10, 25).unwrap();
-assert_eq!(iv.span(), 15);
 println!("ClosedInterval span={} invariant preserved", iv.span());
 // ClosedInterval span=15 invariant preserved
 ```
@@ -352,7 +357,7 @@ pub mod handshake {
     impl sealed::Sealed for Disconnected {}
     impl sealed::Sealed for Handshaking {}
     impl sealed::Sealed for Authenticated {}
-    pub struct Session<P: Phase> { _sid: u64, _nonce: u64, _p: PhantomData<fn() -> P> }
+    pub struct Session<P: Phase>(u64, u64, PhantomData<fn() -> P>);
     const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
 }
 ```

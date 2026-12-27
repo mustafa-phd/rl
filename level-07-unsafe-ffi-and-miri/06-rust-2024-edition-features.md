@@ -14,16 +14,16 @@
 use std::ffi::c_int;
 // SAFETY: اسم الرمز `rl_clamp_pct` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
-pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int { v.clamp(0, 100) }
+pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int {
+    v.clamp(0, 100)
+}
 mod ffi {
-    use std::ffi::c_int;
     // SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
-    unsafe extern "C" { pub safe fn rl_clamp_pct(v: c_int) -> c_int; }
+    unsafe extern "C" { pub safe fn rl_clamp_pct(v: std::ffi::c_int) -> std::ffi::c_int; }
 }
 let raw_input: c_int = 140;
-let ptr: *const c_int = &raw const raw_input;
 // SAFETY: `raw_input` حيّ على المكدس والمؤشّر محاذٍ وصالح للقراءة.
-let clamped = ffi::rl_clamp_pct(unsafe { *ptr });
+let clamped = ffi::rl_clamp_pct(unsafe { *(&raw const raw_input) });
 println!("input={raw_input}, clamped={clamped}");
 // input=140, clamped=100
 ```
@@ -52,10 +52,11 @@ println!("input={raw_input}, clamped={clamped}");
 ```rust
 use std::ffi::c_int;
 mod c_abi {
-    use std::ffi::c_int;
     // SAFETY: اسم الرمز `rl_add_saturating_c` فريد ولا يتصادم مع رموز الرابط.
     #[unsafe(export_name = "rl_add_saturating_c")]
-    pub extern "C" fn add_sat(a: c_int, b: c_int) -> c_int { a.saturating_add(b) }
+    pub extern "C" fn add_sat(a: std::ffi::c_int, b: std::ffi::c_int) -> std::ffi::c_int {
+        a.saturating_add(b)
+    }
 }
 // SAFETY: يطابق التوقيع الدالة المصدَّرة أعلاه وهي كلية بلا شروط مسبقة.
 unsafe extern "C" {

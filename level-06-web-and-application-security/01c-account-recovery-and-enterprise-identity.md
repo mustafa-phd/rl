@@ -57,15 +57,30 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 القاعدة الذهبية في `HTTP` هي أن **`GET` آمن ولا يغيّر حالة الخادم أبدًا**. لذلك نقسم الاسترداد إلى خطوتين: `GET /recover` يعرض صفحة التأكيد فقط، و`POST /recover` يقرأ الرمز من الترويسة أو الجسم ويستهلكه ذرّيًا لمرة واحدة:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::get};
+// [خارجي: يتطلب axum = "0.8"]
+use axum::{extract::State, http::{HeaderMap, StatusCode}};
 use std::{collections::HashSet, sync::{Arc, Mutex}};
-async fn confirm() -> &'static str { "confirm recovery via POST /recover" }
+async fn confirm() -> &'static str {
+    "confirm recovery via POST /recover"
+}
 async fn redeem(State(t): State<Arc<Mutex<HashSet<&str>>>>, h: HeaderMap) -> StatusCode {
     let tok = h.get("x-recovery-token").and_then(|v| v.to_str().ok()).unwrap_or("");
     let ok = t.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
     if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
+```
+
+**ما يحدث خطوة خطوة:**
+1. يعيد المعالج `confirm` نصًا إرشاديًا فقط عند `GET /recover` دون لمس مخزن الرموز أو استهلاكه.
+2. يقرأ `redeem` رمز الاسترداد من الترويسة `x-recovery-token` ويزيله ذرّيًا بـ `remove(tok)` فتنجح المحاولة الأولى فقط بـ `StatusCode::OK`.
+
+ثم نربط المعالجين بمسار `/recover` على خادم `Axum`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{routing::get, Router};
+use std::{collections::HashSet, sync::{Arc, Mutex}};
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let state = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
@@ -109,9 +124,7 @@ curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 
 ```rust
 mod kinds {
-    mod sealed {
-        pub trait Sealed {}
-    }
+    mod sealed { pub trait Sealed {} }
     pub trait TicketKind: sealed::Sealed {}
     pub struct InviteAccept(());
     pub struct MfaReset(());
@@ -120,9 +133,11 @@ mod kinds {
     impl TicketKind for InviteAccept {}
     impl TicketKind for MfaReset {}
 }
-fn accept_kind<K: kinds::TicketKind>() {}
-(accept_kind::<kinds::InviteAccept>(), accept_kind::<kinds::MfaReset>());
-assert_eq!((size_of::<kinds::InviteAccept>(), size_of::<kinds::MfaReset>()), (0, 0));
+fn accept_kind<K: kinds::TicketKind>() {
+    assert_eq!(std::mem::size_of::<K>(), 0);
+}
+accept_kind::<kinds::InviteAccept>();
+accept_kind::<kinds::MfaReset>();
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -140,14 +155,14 @@ mod ticket_auth {
     impl sealed::Sealed for InviteAccept {}
     impl TicketKind for InviteAccept {}
     pub struct ActionTicket<K: TicketKind>(u64, std::marker::PhantomData<fn() -> K>);
-    impl<K: TicketKind> ActionTicket<K> {
-        pub fn account_id(&self) -> u64 { self.0 }
+    pub fn account_id<K: TicketKind>(t: &ActionTicket<K>) -> u64 {
+        t.0
     }
     pub fn issue_invite(id: u64) -> ActionTicket<InviteAccept> {
         ActionTicket(id, std::marker::PhantomData)
     }
 }
-assert_eq!(ticket_auth::issue_invite(7).account_id(), 7);
+assert_eq!(ticket_auth::account_id(&ticket_auth::issue_invite(7)), 7);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -166,7 +181,9 @@ struct InviteAccept;
 struct MfaReset;
 struct ActionTicket<K> { _kind: PhantomData<fn() -> K> }
 
-fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
+fn redeem_mfa_reset(ticket: ActionTicket<MfaReset>) {
+    let _ = ticket;
+}
 
 let invite_ticket: ActionTicket<InviteAccept> = ActionTicket { _kind: PhantomData };
 // ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
@@ -316,17 +333,18 @@ assert_eq!(parse_remember_cookie("sel1:val;9"), None);
 
 ```rust
 enum JsonVal<'a> { Bool(bool), Str(&'a str) }
-fn allow_buggy(c: Option<&JsonVal<'_>>) -> bool { !matches!(c, Some(JsonVal::Bool(false))) }
-fn allow_strict(c: Option<&JsonVal<'_>>) -> bool { matches!(c, Some(JsonVal::Bool(true))) }
-let missing: Option<JsonVal<'_>> = None;
-let non_bool = Some(JsonVal::Str("false"));
-let verified = Some(JsonVal::Bool(true));
-assert!(matches!(non_bool, Some(JsonVal::Str("false"))));
+fn allow_buggy(c: Option<&JsonVal<'_>>) -> bool {
+    !matches!(c, Some(JsonVal::Bool(false)))
+}
+fn allow_strict(c: Option<&JsonVal<'_>>) -> bool {
+    matches!(c, Some(JsonVal::Bool(true)))
+}
+let (non_bool, ok) = (JsonVal::Str("false"), JsonVal::Bool(true));
 println!(
     "missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: strict={}",
-    allow_buggy(missing.as_ref()), allow_strict(missing.as_ref()),
-    allow_buggy(non_bool.as_ref()), allow_strict(non_bool.as_ref()),
-    allow_strict(verified.as_ref()),
+    allow_buggy(None), allow_strict(None),
+    allow_buggy(Some(&non_bool)), allow_strict(Some(&non_bool)),
+    allow_strict(Some(&ok)),
 );
 ```
 

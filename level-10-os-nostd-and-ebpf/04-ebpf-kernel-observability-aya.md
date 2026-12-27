@@ -123,19 +123,21 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 <summary>الجزء الأول: الخرائط وفحص الحدود ptr_at في xdp-fw-ebpf/src/main.rs</summary>
 
 ```rust
-// [خارجي: xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-#![no_std]
+// [خارجي: xdp-fw-ebpf/src/main.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
 use aya_ebpf::{macros::map, maps::{HashMap, RingBuf}, programs::XdpContext};
-#[repr(C)] struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
+#[repr(C)]
+struct DropEvent {
+    dst_port: u16,
+    proto: u8,
+    _pad: u8,
+}
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-#[inline(always)]
-fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
     if off > 14 + 0xFFFF || len > 0xFFFF || start + off + len > end { return Err(()); }
     Ok((start + off) as *const T)
 }
-#[cfg(target_arch = "bpf")] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 **شرح خطوةً بخطوة:**
@@ -178,11 +180,11 @@ pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> R
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
 use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::{map, xdp}};
 use aya_ebpf::{maps::{HashMap, RingBuf}, programs::XdpContext};
-#[repr(C)] struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-// الدالة الكاملة `try_xdp_firewall` معرّفة في الجزء الثاني أعلاه وتمرّر `dst` و`proto` هنا.
-fn try_xdp_firewall(_: &XdpContext, f: impl Fn(u16, u8) -> u32) -> Result<u32, ()> { Ok(f(23, 6)) }
+fn try_xdp_firewall(_: &XdpContext, f: impl Fn(u16, u8) -> u32) -> Result<u32, ()> {
+    Ok(f(23, 6))
+}
 #[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
     try_xdp_firewall(&ctx, |dst, proto| {
         if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
@@ -296,20 +298,21 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 يرسل الخطّاف معرّف العملية والخيط (`tgid()` = PID و`pid()` = TID عبر `bpf_get_current_pid_tgid`) إلى `EXEC_EVENTS`:
 
 ```rust
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد sched/sched_process_exec]
-#![no_std]
+// [خارجي: #![no_std] + هدف bpfel-unknown-none + aya-ebpf لرصد sched/sched_process_exec]
 use aya_ebpf::{macros::{map, tracepoint}, maps::RingBuf, programs::TracePointContext, EbpfContext};
-#[repr(C)] struct ExecEvent { pid: u32, tid: u32 }
+#[repr(C)]
+struct ExecEvent {
+    pid: u32,
+    tid: u32,
+}
 #[map] static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-#[tracepoint]
-pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
+#[tracepoint] pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
     if let Some(mut e) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
         e.write(ExecEvent { pid: ctx.tgid(), tid: ctx.pid() });
         e.submit(0);
     }
     0
 }
-#[cfg(target_arch = "bpf")] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 **شرح خطوة بخطوة:**

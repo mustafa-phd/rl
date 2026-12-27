@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional, Set, Tuple
 from verifier.core import (
     CodeBlock, DEFAULT_MAX_CONSECUTIVE_RUST_LINES, DEFAULT_MAX_RUST_BLOCK_LINES,
-    DEFAULT_MAX_RUST_LINE_CHARS, DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
+    DEFAULT_MAX_RUST_LINE_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES, HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE, MARKDOWN_TABLE_SEP_RE, REBUILT_STRICT_RUST_LINE_LEVELS,
     STRICT_MAX_RUST_LINE_CHARS, _is_fence_close, _parse_fence_open,
 )
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 
 
 def verify_rust_block_length(
@@ -39,13 +39,27 @@ def verify_rust_block_length(
         )
 
 
-SINGLE_LINE_RUST_ITEM_RE = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
-)
-
-
 SINGLE_LINE_RETURN_GUARD_RE = re.compile(
     r"^(?:else\s+)?if\b.+\{\s*return\b[^}]*\}\s*$"
+)
+
+_MAX_SINGLE_LINE_RETURN_GUARD_CHARS = 95
+
+_SINGLE_LINE_IMPL_PREFIX_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b"
+)
+
+_SINGLE_LINE_TRAIT_PREFIX_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\b"
+)
+
+_SINGLE_LINE_STRUCT_PREFIX_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+[A-Za-z_]\w*"
+)
+
+_SINGLE_LINE_FN_PREFIX_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
+    r"(?:unsafe\s+)?(?:extern(?:\s+\"[^\"]*\")?\s+)?fn\s+[A-Za-z_]\w*"
 )
 
 
@@ -98,25 +112,261 @@ def _strip_trailing_rust_line_comment(line: str) -> str:
     return line.rstrip()
 
 
+def _find_matching_delim(text: str, start: int, open_ch: str, close_ch: str) -> int:
+    """Find matching closing delimiter index starting at `text[start] == open_ch`."""
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def _strip_leading_rust_attrs(masked_line: str) -> str:
+    """Strip any leading outer attributes (`#[...]`) from a comment/literal-masked line."""
+    s = masked_line.lstrip()
+    while s.startswith("#["):
+        end = _find_matching_delim(s, 1, "[", "]")
+        if end < 0:
+            break
+        s = s[end + 1 :].lstrip()
+    return s
+
+
+def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int]]:
+    """Find the first `{ ... }` span at `()`/`[]`/`<>` depth 0 starting at `start`."""
+    depth_pr = 0
+    depth_sq = 0
+    depth_ang = 0
+    n = len(text)
+    i = start
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth_pr += 1
+        elif ch == ")":
+            depth_pr = max(0, depth_pr - 1)
+        elif ch == "[":
+            depth_sq += 1
+        elif ch == "]":
+            depth_sq = max(0, depth_sq - 1)
+        elif ch == "<":
+            depth_ang += 1
+        elif ch == ">":
+            if i > 0 and text[i - 1] in ("-", "="):
+                i += 1
+                continue
+            depth_ang = max(0, depth_ang - 1)
+        elif ch == "{" and depth_pr == 0 and depth_sq == 0 and depth_ang == 0:
+            close_idx = _find_matching_delim(text, i, "{", "}")
+            if close_idx > i:
+                return (i, close_idx)
+            return None
+        elif ch == ";" and depth_pr == 0 and depth_sq == 0 and depth_ang == 0:
+            return None
+        i += 1
+    return None
+
+
+def _count_top_level_struct_fields(inner: str) -> int:
+    """Count top-level comma-separated fields inside a braced `struct` body."""
+    stripped = inner.strip()
+    if not stripped:
+        return 0
+    depth_pr = 0
+    depth_sq = 0
+    depth_ang = 0
+    depth_br = 0
+    fields = 1
+    for i, ch in enumerate(stripped):
+        if ch == "(":
+            depth_pr += 1
+        elif ch == ")":
+            depth_pr = max(0, depth_pr - 1)
+        elif ch == "[":
+            depth_sq += 1
+        elif ch == "]":
+            depth_sq = max(0, depth_sq - 1)
+        elif ch == "<":
+            depth_ang += 1
+        elif ch == ">":
+            if i > 0 and stripped[i - 1] in ("-", "="):
+                continue
+            depth_ang = max(0, depth_ang - 1)
+        elif ch == "{":
+            depth_br += 1
+        elif ch == "}":
+            depth_br = max(0, depth_br - 1)
+        elif ch == "," and depth_pr == 0 and depth_sq == 0 and depth_ang == 0 and depth_br == 0:
+            if stripped[i + 1 :].strip():
+                fields += 1
+    return fields
+
+
+def _has_multi_statement_semicolon(masked_line: str) -> bool:
+    """Return True if a `;` outside `()`/`[]` is followed by another statement on the same line."""
+    if ";" not in masked_line:
+        return False
+    depth_pr = 0
+    depth_sq = 0
+    for i, ch in enumerate(masked_line):
+        if ch == "(":
+            depth_pr += 1
+        elif ch == ")":
+            depth_pr = max(0, depth_pr - 1)
+        elif ch == "[":
+            depth_sq += 1
+        elif ch == "]":
+            depth_sq = max(0, depth_sq - 1)
+        elif ch == ";" and depth_pr == 0 and depth_sq == 0:
+            rest = masked_line[i + 1 :].lstrip()
+            if rest and not rest.startswith("}"):
+                return True
+    return False
+
+
+def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
+    """Detect unconditional anti-golfing violations on a single lex-masked Rust line."""
+    s = _strip_leading_rust_attrs(masked_line.strip())
+    if not s:
+        return None
+    m_impl = _SINGLE_LINE_IMPL_PREFIX_RE.match(s)
+    if m_impl:
+        span = _find_top_level_brace_span(s, m_impl.end())
+        if span is not None and s[span[0] + 1 : span[1]].strip():
+            return (
+                "single-line `impl` block with non-empty body is disallowed; "
+                "format across multiple readable lines"
+            )
+    m_trait = _SINGLE_LINE_TRAIT_PREFIX_RE.match(s)
+    if m_trait:
+        span = _find_top_level_brace_span(s, m_trait.end())
+        if span is not None and s[span[0] + 1 : span[1]].strip():
+            return (
+                "single-line `trait` block with non-empty body is disallowed; "
+                "format across multiple readable lines"
+            )
+    m_struct = _SINGLE_LINE_STRUCT_PREFIX_RE.match(s)
+    if m_struct:
+        pos = m_struct.end()
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        if pos < len(s) and s[pos] not in (";", "("):
+            span = _find_top_level_brace_span(s, pos)
+            if span is not None:
+                if _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
+                    return (
+                        "single-line multi-field `struct` definition is disallowed; "
+                        "format each field on its own line"
+                    )
+    m_fn = _SINGLE_LINE_FN_PREFIX_RE.match(s)
+    if m_fn:
+        pos = m_fn.end()
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        if pos < len(s) and s[pos] == "<":
+            ang_end = _find_matching_delim(s, pos, "<", ">")
+            if ang_end > pos:
+                pos = ang_end + 1
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        if pos < len(s) and s[pos] == "(":
+            param_end = _find_matching_delim(s, pos, "(", ")")
+            if param_end > pos:
+                span = _find_top_level_brace_span(s, param_end + 1)
+                if span is not None:
+                    return (
+                        "single-line `fn` definition with body is disallowed; "
+                        "format across multiple readable lines"
+                    )
+    if _has_multi_statement_semicolon(s):
+        return (
+            "multi-statement semicolon line is disallowed; "
+            "place each statement on its own line"
+        )
+    return None
+
+
+def _check_ast_single_line_items(
+    block: CodeBlock,
+    rel: pathlib.Path,
+    masked_lines: List[str],
+    flagged_offsets: Set[int],
+    errors: List[str],
+) -> None:
+    """Cross-check parsed `syn` 2 AST items for any single-line golfed definitions."""
+    sym = symbol_index_via_audit(block.body)
+    if not sym.parse_ok:
+        return
+    for fn_sym in sym.functions:
+        if fn_sym.has_body and fn_sym.start_line == fn_sym.end_line:
+            if fn_sym.start_line not in flagged_offsets:
+                flagged_offsets.add(fn_sym.start_line)
+                errors.append(
+                    f"{rel}:{block.line_no + fn_sym.start_line}: jammed-rust-line lint: "
+                    "single-line `fn` definition with body is disallowed; "
+                    "format across multiple readable lines"
+                )
+    for st_sym in sym.structs:
+        if (
+            st_sym.kind == "named"
+            and len(st_sym.fields) >= 2
+            and st_sym.start_line == st_sym.end_line
+            and st_sym.start_line not in flagged_offsets
+        ):
+            flagged_offsets.add(st_sym.start_line)
+            errors.append(
+                f"{rel}:{block.line_no + st_sym.start_line}: jammed-rust-line lint: "
+                "single-line multi-field `struct` definition is disallowed; "
+                "format each field on its own line"
+            )
+    for impl_sym in sym.impls:
+        if impl_sym.start_line == impl_sym.end_line and impl_sym.start_line not in flagged_offsets:
+            idx = impl_sym.start_line - 1
+            mline = masked_lines[idx] if 0 <= idx < len(masked_lines) else ""
+            kw_pos = mline.find("impl")
+            span = _find_top_level_brace_span(mline, kw_pos + 4) if kw_pos >= 0 else None
+            if span is not None and mline[span[0] + 1 : span[1]].strip():
+                flagged_offsets.add(impl_sym.start_line)
+                errors.append(
+                    f"{rel}:{block.line_no + impl_sym.start_line}: jammed-rust-line lint: "
+                    "single-line `impl` block with non-empty body is disallowed; "
+                    "format across multiple readable lines"
+                )
+    for tr_sym in sym.traits:
+        if tr_sym.start_line == tr_sym.end_line and tr_sym.start_line not in flagged_offsets:
+            idx = tr_sym.start_line - 1
+            mline = masked_lines[idx] if 0 <= idx < len(masked_lines) else ""
+            kw_pos = mline.find("trait")
+            span = _find_top_level_brace_span(mline, kw_pos + 5) if kw_pos >= 0 else None
+            if span is not None and mline[span[0] + 1 : span[1]].strip():
+                flagged_offsets.add(tr_sym.start_line)
+                errors.append(
+                    f"{rel}:{block.line_no + tr_sym.start_line}: jammed-rust-line lint: "
+                    "single-line `trait` block with non-empty body is disallowed; "
+                    "format across multiple readable lines"
+                )
+
+
 def verify_rust_block_line_length(
     block: CodeBlock,
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
-    max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
 ) -> None:
-    """Enforce jammed-line, multi-declaration, and single-line `impl`/`struct` guardrails."""
-    if max_chars <= 0 and max_single_line_item_chars <= 0:
+    """Enforce jammed-line, multi-declaration, and unconditional AST/token anti-golfing rules."""
+    if max_chars <= 0:
         return
     rel = block.file_path.relative_to(repo_root)
     is_strict_line_level = bool(rel.parts and rel.parts[0] in REBUILT_STRICT_RUST_LINE_LEVELS)
-    strict_max_chars = (
-        min(max_chars, STRICT_MAX_RUST_LINE_CHARS)
-        if (is_strict_line_level and max_chars > 0)
-        else 0
-    )
+    strict_max_chars = min(max_chars, STRICT_MAX_RUST_LINE_CHARS) if is_strict_line_level else 0
     raw_lines = block.body.splitlines()
     masked_lines = lex_rust2024_via_audit(block.body).masked_code.splitlines()
+    flagged_offsets: Set[int] = set()
     for offset, raw_line in enumerate(raw_lines, start=1):
         code = _strip_trailing_rust_line_comment(raw_line)
         line_no = block.line_no + offset
@@ -127,12 +377,14 @@ def verify_rust_block_line_length(
                 f"(exceeds strict rebuilt-level guardrail limit of {strict_max_chars} chars); "
                 "wrap code and comments to <= 100 chars"
             )
+            flagged_offsets.add(offset)
             continue
-        if max_chars > 0 and len(code) > max_chars:
+        if len(code) > max_chars:
             errors.append(
                 f"{rel}:{line_no}: jammed-rust-line lint: Rust code line has {len(code)} chars "
                 f"(exceeds guardrail limit of {max_chars} chars); wrap across readable lines"
             )
+            flagged_offsets.add(offset)
             continue
         masked_line = masked_lines[offset - 1] if offset - 1 < len(masked_lines) else ""
         impl_decls = _MULTI_IMPL_DECL_RE.findall(masked_line)
@@ -142,6 +394,7 @@ def verify_rust_block_line_length(
                 f"{len(impl_decls)} `impl` declarations onto one line; place each `impl` on "
                 "its own readable line"
             )
+            flagged_offsets.add(offset)
             continue
         pub_fields = _MULTI_PUB_FIELD_RE.findall(masked_line)
         if len(pub_fields) >= 2:
@@ -150,17 +403,14 @@ def verify_rust_block_line_length(
                 f"{len(pub_fields)} `pub` struct fields onto one line; place each field on "
                 "its own readable line"
             )
+            flagged_offsets.add(offset)
+            continue
+        anti_golf_msg = _detect_anti_golfing_line_violation(masked_line)
+        if anti_golf_msg is not None:
+            errors.append(f"{rel}:{line_no}: jammed-rust-line lint: {anti_golf_msg}")
+            flagged_offsets.add(offset)
             continue
         stripped = code.strip()
-        if max_single_line_item_chars > 0 and len(stripped) > max_single_line_item_chars:
-            m = SINGLE_LINE_RUST_ITEM_RE.match(stripped)
-            if m and m.group(1).strip():
-                errors.append(
-                    f"{rel}:{line_no}: jammed-rust-line lint: single-line `impl`/`struct` block "
-                    f"has {len(stripped)} chars (exceeds {max_single_line_item_chars} chars); "
-                    "format across multiple readable lines"
-                )
-                continue
         if SINGLE_LINE_RETURN_GUARD_RE.match(masked_line.strip()):
             rel_posix = rel.as_posix()
             if rel_posix in LEVEL_09_NO_SINGLE_LINE_GUARD_FILES:
@@ -169,15 +419,15 @@ def verify_rust_block_line_length(
                     "guard is disallowed in Level 9 refactored lessons; format across multiple "
                     "readable lines"
                 )
-            elif (
-                max_single_line_item_chars > 0
-                and len(stripped) > max_single_line_item_chars
-            ):
+                flagged_offsets.add(offset)
+            elif len(stripped) > _MAX_SINGLE_LINE_RETURN_GUARD_CHARS:
                 errors.append(
                     f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` "
-                    f"guard has {len(stripped)} chars (exceeds {max_single_line_item_chars} chars); "
-                    "format across multiple readable lines"
+                    f"guard has {len(stripped)} chars (exceeds {_MAX_SINGLE_LINE_RETURN_GUARD_CHARS} "
+                    "chars); format across multiple readable lines"
                 )
+                flagged_offsets.add(offset)
+    _check_ast_single_line_items(block, rel, masked_lines, flagged_offsets, errors)
 
 
 def verify_lesson_rust_line_lengths(
@@ -186,10 +436,9 @@ def verify_lesson_rust_line_lengths(
     repo_root: pathlib.Path,
     errors: List[str],
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
-    max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
 ) -> None:
-    """Run jammed-line checks across a lesson's Rust blocks unconditionally."""
-    if max_chars <= 0 and max_single_line_item_chars <= 0:
+    """Run jammed-line and unconditional anti-golfing checks across a lesson's Rust blocks."""
+    if max_chars <= 0:
         return
     for block in rust_blocks:
         verify_rust_block_line_length(
@@ -197,7 +446,6 @@ def verify_lesson_rust_line_lengths(
             repo_root,
             errors,
             max_chars=max_chars,
-            max_single_line_item_chars=max_single_line_item_chars,
         )
 
 

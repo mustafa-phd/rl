@@ -316,8 +316,8 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         &b_verifiers,
         r#"
         let chk = verifiers::lookup_verifiers("alice").unwrap();
-        assert!(verifiers::StepUpVerifier::verify(&chk, b"482910"));
-        assert!(!verifiers::StepUpVerifier::verify(&chk, b"000000"));
+        assert!(chk.verify(b"482910"));
+        assert!(!chk.verify(b"000000"));
         assert!(verifiers::lookup_verifiers("mallory").is_none());
         "#,
     );
@@ -325,6 +325,15 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "reseal_l01_forge_otp_check",
         &b_verifiers,
         r#"let _forged = verifiers::OtpCheck(*b"000000");"#,
+    );
+    let b_sealed_verifier = extract_l06_rust_block(&l01, "mod sealed_verifier");
+    compile_and_run_l06_std_snippet(
+        "reseal_l01_sealed_verifier_trait",
+        &b_sealed_verifier,
+        r#"
+        assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910"));
+        assert!(!sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"000000"));
+        "#,
     );
 
     // 6) Lesson 6.5b: Checkout::payable uses checked_mul without arithmetic drift
@@ -337,7 +346,7 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
         "reseal_l05b_checkout_checked_mul",
         &b_checkout,
         r#"
-        let mut big = Checkout { sub: u64::MAX, disc: None };
+        let mut big = Checkout(u64::MAX, None);
         assert!(big.apply(AppliedDiscount::Pct(50)).is_ok());
         assert_eq!(big.payable(), u64::MAX);
         "#,

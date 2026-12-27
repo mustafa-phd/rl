@@ -13,7 +13,10 @@
 **كود قصير:** ننشئ هيكل `Endpoint` بحقول مسمّاة، وهيكلًا صفيًا `Port(u16)` لإعطاء رقم المنفذ نوعًا مستقلًا:
 
 ```rust
-struct Endpoint { host: String, port: u16 }
+struct Endpoint {
+    host: String,
+    port: u16,
+}
 struct Port(u16);
 
 let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
@@ -36,17 +39,47 @@ println!("{}:{} | port={}", ep.host, ep.port, https.0);
 **كود قصير:** ماكرو **`format!`** يعمل مثل `println!` لكنه يعيد `String` مملوكًا، وكتلة **`impl`** تربط الدوال بالهيكل:
 
 ```rust
-struct Endpoint { host: String, port: u16 }
+struct Endpoint {
+    host: String,
+    port: u16,
+}
 
 impl Endpoint {
-    fn new(host: &str, port: u16) -> Self { Self { host: String::from(host), port } }
-    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) }
-    fn into_host(self) -> String { self.host }
+    fn new(host: &str, port: u16) -> Self {
+        Self { host: String::from(host), port }
+    }
+    fn describe(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
 }
 
 let ep = Endpoint::new("127.0.0.1", 443);
-println!("{} -> {}", ep.describe(), ep.into_host());
-// 127.0.0.1:443 -> 127.0.0.1
+println!("{}", ep.describe());
+// 127.0.0.1:443
+```
+
+**ما يحدث خطوة خطوة:**
+1. تبني الدالة المرتبطة `Endpoint::new` كائنًا جديدًا بتحويل `host` إلى `String` مملوكة.
+2. تقرأ `describe(&self)` الحقول بالاستعارة المشتركة دون استهلاك الكائن وتعيد النص المنسّق.
+
+أما إذا أردتَ نقل ملكية حقل من الكائن وإغلاقه نهائيًا، فاستخدم `self` بالقيمة كما في `into_host`:
+
+```rust
+struct Endpoint {
+    host: String,
+    port: u16,
+}
+
+impl Endpoint {
+    fn into_host(self) -> String {
+        let _ = self.port;
+        self.host
+    }
+}
+
+let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
+println!("host={}", ep.into_host());
+// host=127.0.0.1
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -111,9 +144,12 @@ println!("{}", label(State::HalfOpen));
 **كود قصير:** نجمع الهيكل والتعداد والمطابقة وحارسها معًا لطباعة نقطة الاتصال مع سلسلة أحداث المصادقة:
 
 ```rust
-struct Endpoint { host: String, port: u16 }
-impl Endpoint { fn describe(&self) -> String { format!("{}:{}", self.host, self.port) } }
-enum AuthEvent { Anonymous, Token { id: u64, admin: bool }, Revoked(u64) }
+enum AuthEvent {
+    Anonymous,
+    Token { id: u64, admin: bool },
+    Revoked(u64),
+}
+
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => String::from("زائر"),
@@ -122,10 +158,9 @@ fn audit(ev: &AuthEvent) -> String {
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
-let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
-let _ = (audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
-println!("{} | {}", ep.describe(), audit(&AuthEvent::Token { id: 7, admin: true }));
-// 127.0.0.1:443 | مشرف #7
+
+let evs = [AuthEvent::Anonymous, AuthEvent::Token { id: 7, admin: true }, AuthEvent::Revoked(9)];
+assert_eq!(audit(&evs[1]), "مشرف #7");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -145,14 +180,15 @@ println!("{} | {}", ep.describe(), audit(&AuthEvent::Token { id: 7, admin: true 
 - **رابط `@` (`name @ pattern`):** يتحقق من نمط فرعي (مثل `400..=499`) ويربط القيمة المطابقة باسم متغير في الوقت نفسه:
 
 ```rust
-struct Packet { id: u16, payload: String }
+struct Packet {
+    id: u16,
+    payload: String,
+}
 
 let mut pkt = Packet { id: 404, payload: String::from("not-found") };
 match pkt {
-    Packet { id: code @ 400..=499, ref payload } => {
-        println!("client {code}: {payload}");
-        // client 404: not-found
-    }
+    Packet { id: code @ 400..=499, ref payload } => println!("client {code}: {payload}"),
+    // client 404: not-found
     Packet { id, ref payload } => println!("ok {id}: {payload}"),
 }
 if let Packet { id: 404, ref mut payload } = pkt { payload.push_str("!"); }
@@ -167,7 +203,10 @@ println!("updated={}", pkt.payload);
 وتتيح **أنماط الشرائح (`Slice Patterns`)** تفكيك الشرائح بلا فهرسة يدوية (`[]`، `[only]`، `[first, .., last]`)، بينما يبني **تحديث الهياكل (`..base`)** نسخة معدّلة بنقل بقية الحقول:
 
 ```rust
-struct Packet { id: u16, payload: String }
+struct Packet {
+    id: u16,
+    payload: String,
+}
 
 fn summarize(nums: &[u8]) -> String {
     match nums {
@@ -192,7 +231,10 @@ println!("{} ({}) | {}", redirected.id, redirected.payload, summarize(&[10, 20, 
 تفكيك حقل غير `Copy` مثل `String` داخل `match` بالاسم المباشر ينقل ملكيته خارج الهيكل، مما يجعل استخدام الحقل الأصلي لاحقًا غير صالح:
 
 ```rust
-struct Packet { id: u16, payload: String }
+struct Packet {
+    id: u16,
+    payload: String,
+}
 
 let pkt = Packet { id: 200, payload: String::from("ok") };
 // ❌ النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
@@ -344,19 +386,42 @@ println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
 ```rust
 use std::mem::size_of;
 
-struct RustLayout { _a: u8, _b: u64, _c: u8 }
+struct RustLayout {
+    _a: u8,
+    _b: u64,
+    _c: u8,
+}
 #[repr(C)]
-struct CLayout { _a: u8, _b: u64, _c: u8 }
-#[repr(u8)]
-enum WireStatus { Ok = 0, Denied = 1 }
+struct CLayout {
+    _a: u8,
+    _b: u64,
+    _c: u8,
+}
 
-assert_eq!(
-    (size_of::<RustLayout>(), size_of::<CLayout>(), size_of::<WireStatus>()),
-    (16, 24, 1),
-);
-assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
+assert_eq!((size_of::<RustLayout>(), size_of::<CLayout>()), (16, 24));
 println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
 // Rust=16B vs C=24B
+```
+
+**ما يحدث خطوة خطوة:**
+1. يعيد المترجم ترتيب حقول `RustLayout` تلقائيًا فيقلّص حجمه إلى `16` بايت فقط.
+2. يلتزم `#[repr(C)]` بترتيب الحقول النصّي مع الحشو فيصبح حجم `CLayout` مساويًا لـ `24` بايت.
+
+وبالمثل، يثبّت `#[repr(u8)]` عرض التعداد بحجم بايت واحد مطابق تمامًا لبروتوكولات الشبكة:
+
+```rust
+use std::mem::size_of;
+
+#[repr(u8)]
+enum WireStatus {
+    Ok = 0,
+    Denied = 1,
+}
+
+assert_eq!(size_of::<WireStatus>(), 1);
+assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
+println!("wire={}B", size_of::<WireStatus>());
+// wire=1B
 ```
 
 **ما يحدث خطوة خطوة:**

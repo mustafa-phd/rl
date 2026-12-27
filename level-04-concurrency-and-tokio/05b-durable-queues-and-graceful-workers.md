@@ -145,16 +145,16 @@ assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
 
 ```rust
 mod policy {
-    pub struct CompactionPolicy { max_entries: usize, max_bytes: u64 }
+    pub struct CompactionPolicy(usize, u64);
     impl CompactionPolicy {
-        pub const fn new(max_entries: usize, max_bytes: u64) -> Result<Self, &'static str> {
-            match (max_entries, max_bytes) {
-                (0, _) | (_, 0) => Err("wal threshold must be > 0"),
-                (e, b) if e > 1_000_000 || b > 128 << 20 => Err("limit too large"),
-                _ => Ok(Self { max_entries, max_bytes }),
-            }
+        pub const fn new(e: usize, b: u64) -> Result<Self, &'static str> {
+            if e == 0 || b == 0 { return Err("wal threshold must be > 0"); }
+            if e > 1_000_000 || b > 128 << 20 { return Err("limit too large"); }
+            Ok(Self(e, b))
         }
-        pub const fn bounds(&self) -> (usize, u64) { (self.max_entries, self.max_bytes) }
+        pub const fn bounds(&self) -> (usize, u64) {
+            (self.0, self.1)
+        }
     }
 }
 assert!(policy::CompactionPolicy::new(0, 1024).is_err());

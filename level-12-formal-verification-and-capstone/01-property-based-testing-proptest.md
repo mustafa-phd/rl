@@ -11,15 +11,14 @@
 **التشبيه:** فكّر في **الاختبار الخصائصي والتقليص (`Shrinking`)** كـ **مفتّش جودة يجرّب مئات القيم عشوائيًا، وعند أول قطعة معيبة يقصّ منها الزوائد بالبحث الثنائي حتى يسلّمك أصغر قطعة تفضح العيب (`1`)**: ويتوقف التشبيه هنا لأن البحث الإحصائي لا يبرهن استحالة وجود علة نادرة جدًا، وهنا ننتقل لاحقًا إلى `Kani`.
 
 ```rust
-fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-fn decode_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian!
-
 fn main() -> Result<(), &'static str> {
+    let enc = |v: u32| v.to_be_bytes();
+    let dec = |b: [u8; 4]| u32::from_le_bytes(b); // خطأ: Little-Endian!
     let (mut lo, mut hi) = (0u32, 1000u32); // 0 يمرّ (متماثل)، و1000 يكسر الخاصية
-    if decode_buggy(encode_u32(lo)) != lo { return Err("expected 0 to pass"); }
+    if dec(enc(lo)) != lo { return Err("expected 0 to pass"); }
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        if decode_buggy(encode_u32(mid)) == mid { lo = mid; } else { hi = mid; }
+        if dec(enc(mid)) == mid { lo = mid; } else { hi = mid; }
     }
     println!("pass=0, fail=1000 -> shrunk minimal counterexample={hi}");
     // pass=0, fail=1000 -> shrunk minimal counterexample=1
@@ -57,14 +56,14 @@ fn main() -> Result<(), &'static str> {
 بدل التفكير في كل حالة يدويًا، نُعرّف **خاصيتين جبريتين**: **الرحلة الكاملة (`Roundtrip`)** حيث `decode(encode(x)) == x`، و**عدم التغيّر بالتكرار (`Idempotence`)** حيث `f(f(x)) == f(x)` *(تذكير سريع: صياغة `::<T>` مثل `.collect::<Vec<_>>()` تمرّر النوع العام صراحةً؛ راجع [1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
 
 ```rust
-fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-fn decode_u32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
+let enc = |v: u32| v.to_be_bytes();
+let dec = |b: [u8; 4]| u32::from_be_bytes(b);
 fn canonicalize_slug(s: &str) -> String {
     s.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|p| !p.is_empty()).map(str::to_ascii_lowercase)
         .collect::<Vec<_>>().join("-")
 }
-for x in [0u32, 1, 0xDEAD_BEEF, u32::MAX] { assert_eq!(decode_u32(encode_u32(x)), x); }
+for x in [0u32, 1, 0xDEAD_BEEF, u32::MAX] { assert_eq!(dec(enc(x)), x); }
 for s in ["  Rust__2024!! ", "---Hello   World---", ""] {
     let once = canonicalize_slug(s);
     assert_eq!(canonicalize_slug(&once), once);
@@ -82,15 +81,16 @@ println!("roundtrip & idempotence properties verified");
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
+use level_12_verification::{decode_u32, encode_u32};
 use proptest::prelude::*;
 fn boundary_u32() -> impl Strategy<Value = u32> {
     prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]
 }
 proptest! {
-    #[test]
-    fn roundtrip_u32(x in boundary_u32()) { prop_assert_eq!(decode_u32(encode_u32(x)), x); }
-    #[test]
-    fn slug_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
+    #[test] fn roundtrip_u32(x in boundary_u32()) {
+        prop_assert_eq!(decode_u32(encode_u32(x)), x);
+    }
+    #[test] fn slug_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
         let once = canonicalize_slug(&s);
         prop_assert_eq!(canonicalize_slug(&once), once);
     }
@@ -156,16 +156,16 @@ fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
 نبدأ ببناء الطابور الحلقي `RingBuffer<const N: usize>` على المكدس مع حراسة `const { assert!(N > 0); }` لأن باقي القسمة `% N` يطلق `panic!` عند `N == 0` *(ولنمط الالتفاف بلا قسمة الذي يدعم حتى `N == 0` راجع `RingQueue` في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) والدرس [12.5](05-capstone-principal-systems-architecture.md))*:
 
 ```rust
-struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
+struct RingBuffer<const N: usize>([u8; N], usize, usize);
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
         const { assert!(N > 0); }
-        Self { buf: [0; N], head: 0, len: 0 }
+        Self([0; N], 0, 0)
     }
     fn push(&mut self, v: u8) -> bool {
-        if self.len == N { return false; }
-        self.buf[(self.head + self.len) % N] = v;
-        self.len += 1;
+        if self.2 == N { return false; }
+        self.0[(self.1 + self.2) % N] = v;
+        self.2 += 1;
         true
     }
 }
@@ -206,7 +206,8 @@ for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
 use proptest::prelude::*;
 #[derive(Debug, Clone, Copy)]
 enum Op { Push(u8), Pop }
-fn verify_trace<const N: usize>(_ops: &[Op]) {} // التطبيق الكامل في الملحق
+fn verify_trace<const N: usize>(_ops: &[Op]) {
+} // التطبيق الكامل في الملحق
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)]
 }
@@ -242,8 +243,12 @@ proptest! {
 
 ```rust
 // ❌ [runtime] خلط ترتيب البايتات يكسر Roundtrip؛ ينجح الصفر ويفشل أصغر مثال مضاد (1)
-fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-fn decode_u32_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian!
+fn encode_u32(v: u32) -> [u8; 4] {
+    v.to_be_bytes()
+}
+fn decode_u32_buggy(b: [u8; 4]) -> u32 {
+    u32::from_le_bytes(b) // خطأ: Little-Endian!
+}
 
 assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // ينجح لأن [0, 0, 0, 0] متماثل!
 assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغيل: يعيد 16_777_216 بدل 1
@@ -401,16 +406,16 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 نبدأ بتنفيذ الطابور الحلقي الثابت السعة `RingBuffer<N>` مع حراسة `const { assert!(N > 0); }` والتحقّق من الالتفاف الأساسي:
 
 ```rust
-struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
+struct RingBuffer<const N: usize>([u8; N], usize, usize);
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
         const { assert!(N > 0, "N must be > 0"); }
-        Self { buf: [0; N], head: 0, len: 0 }
+        Self([0; N], 0, 0)
     }
     fn push(&mut self, val: u8) -> bool {
-        if self.len == N { return false; }
-        self.buf[(self.head + self.len) % N] = val;
-        self.len += 1;
+        if self.2 == N { return false; }
+        self.0[(self.1 + self.2) % N] = val;
+        self.2 += 1;
         true
     }
 }

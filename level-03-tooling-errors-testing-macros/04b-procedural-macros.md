@@ -100,7 +100,9 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 // ❌ خطأ قريب: توليد `impl Cache` بدون معامل النوع `<T>` يُسقط الـ Generics
 struct Cache<T>(T);
 impl Cache { // خطأ ترجمة E0107: missing generics for struct `Cache`
-    fn type_name() -> &'static str { "Cache" }
+    fn type_name() -> &'static str {
+        "Cache"
+    }
 }
 ```
 
@@ -181,9 +183,13 @@ pub fn audit_call(attr: Ts, item: Ts) -> Ts {
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
-use syn::{parse::{Parse, ParseStream}, punctuated::Punctuated, Ident, LitStr, Token};
+use syn::{parse::{Parse, ParseStream}, Ident, LitStr, Token};
 
-struct RouteEntry { method: Ident, path: LitStr, handler: Ident }
+struct RouteEntry {
+    method: Ident,
+    path: LitStr,
+    handler: Ident,
+}
 impl Parse for RouteEntry {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let (method, path) = (input.parse()?, input.parse()?);
@@ -191,9 +197,23 @@ impl Parse for RouteEntry {
         Ok(Self { method, path, handler: input.parse()? })
     }
 }
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقرأ دالة `Parse::parse` الرمز الأول `method` ثم المسار النصي `path` من تيار الرموز `ParseStream` بالترتيب.
+2. تتحقق من وجود الفاصل `Token![=>]` ثم تقرأ اسم المعالج `handler` وتعيد `RouteEntry` أو خطأ `syn::Error` محدد الموضع.
+
+ثم نجمع عدة سطور `RouteEntry` مفصولة بفاصلة منقوطة داخل `RouteTable`:
+
+```rust
+// [خارجي: يتبع المثال السابق مع syn::punctuated::Punctuated]
+use syn::{parse::{Parse, ParseStream}, punctuated::Punctuated, Token};
+
 struct RouteTable(Punctuated<RouteEntry, Token![;]>);
 impl Parse for RouteTable {
-    fn parse(i: ParseStream<'_>) -> syn::Result<Self> { Ok(Self(Punctuated::parse_terminated(i)?)) }
+    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self(Punctuated::parse_terminated(i)?))
+    }
 }
 ```
 
@@ -210,10 +230,9 @@ impl Parse for RouteTable {
 **كود قصير:**
 
 ```rust
-// [خارجي: proc-macro = true مع syn و quote]
-use {quote::quote, syn::{Ident, LitStr}};
+// [خارجي: proc-macro = true مع syn و quote؛ يستخدم RouteEntry المعرّف أعلاه]
+use quote::quote;
 
-struct RouteEntry { method: Ident, path: LitStr, handler: Ident }
 fn build_route_arm(entry: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> {
     let m = entry.method.to_string();
     if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {

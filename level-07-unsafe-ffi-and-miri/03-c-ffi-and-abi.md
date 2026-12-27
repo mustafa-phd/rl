@@ -95,19 +95,36 @@ fn main() {
 
 ```rust
 use std::mem::{offset_of, size_of};
-
 #[repr(C)]
-struct CFrameHeader { tag: u8, length: u32, flags: u16 }
-struct RustFrameHeader { _tag: u8, _length: u32, _flags: u16 }
-
+struct CFrameHeader {
+    tag: u8,
+    length: u32,
+    flags: u16,
+}
 let hdr = CFrameHeader { tag: 7, length: 1024, flags: 16 };
 println!(
-    "tag={} | repr(C)={}B (len@{}, flags@{}) | repr(Rust)={}B",
+    "tag={} | repr(C)={}B (len@{}, flags@{})",
     hdr.tag, size_of::<CFrameHeader>(),
     offset_of!(CFrameHeader, length), offset_of!(CFrameHeader, flags),
-    size_of::<RustFrameHeader>(),
 );
-// tag=7 | repr(C)=12B (len@4, flags@8) | repr(Rust)=8B
+// tag=7 | repr(C)=12B (len@4, flags@8)
+```
+
+**شرح خطوةً بخطوة:**
+1. يُلزم `#[repr(C)]` المترجم بالحفاظ على ترتيب الحقول `tag` ثم `length` ثم `flags` مع حشو المحاذاة المطابق لـ C.
+2. يُظهر `size_of` و `offset_of!` أن الحجم الكلي هو 12 بايتًا مع إزاحة `length` عند 4 و `flags` عند 8.
+
+وبالمقابل، انظر كيف يعيد التخطيط الافتراضي **`#[repr(Rust)]`** ترتيب الحقول لتقليص الحشو إلى **8 بايتات** فقط:
+
+```rust
+use std::mem::size_of;
+struct RustFrameHeader {
+    _tag: u8,
+    _length: u32,
+    _flags: u16,
+}
+println!("repr(Rust)={}B", size_of::<RustFrameHeader>());
+// repr(Rust)=8B
 ```
 
 **شرح خطوةً بخطوة:**
@@ -200,20 +217,32 @@ println!("digits={}", unsafe { rust_count_digits(tag.as_ptr()) });
 
 ```rust
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
-const FFI_ERR_NULL: c_int = -1;
-const FFI_ERR_PANIC: c_int = -2;
 type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط.
-#[unsafe(no_mangle)] pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
-    let Some(func) = cb else { return FFI_ERR_NULL; };
-    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(FFI_ERR_PANIC)
+#[unsafe(no_mangle)]
+pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
+    let Some(func) = cb else { return -1; };
+    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(-2)
 }
-extern "C-unwind" fn double_ok(x: c_int) -> c_int { x.saturating_mul(2) }
-/// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind`.
-extern "C-unwind" fn panic_cb(_: c_int) -> c_int { panic!("callback failure") }
-let (ok, err) = (ffi_invoke_callback(Some(double_ok), 21), ffi_invoke_callback(Some(panic_cb), 21));
-println!("ok={ok}, panic={err}");
-// ok=42, panic=-2
+extern "C-unwind" fn double_ok(x: c_int) -> c_int {
+    x.saturating_mul(2)
+}
+println!("ok={}", ffi_invoke_callback(Some(double_ok), 21));
+// ok=42
+```
+
+أما عند وقوع ذعر داخل ردّ النداء **`panic_cb`**، فيمرّ التفريغ عبر `extern "C-unwind"` ليحتويه `catch_unwind` ويحوّله إلى رمز الخطأ `-2` (`FFI_ERR_PANIC`):
+
+```rust
+use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_PANIC: c_int = -2;
+/// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind` على الجانب المضيف.
+extern "C-unwind" fn panic_cb(_: c_int) -> c_int {
+    panic!("callback failure")
+}
+let err = catch_unwind(AssertUnwindSafe(|| panic_cb(21))).unwrap_or(FFI_ERR_PANIC);
+println!("panic={err}");
+// panic=-2
 ```
 
 **شرح خطوةً بخطوة:**

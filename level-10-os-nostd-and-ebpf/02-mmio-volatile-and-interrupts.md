@@ -83,12 +83,12 @@ println!("ctrl={ctrl:#04b}");
 نعزل القراءة والكتابة المتطايرة داخل `HwReg<T>` مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة الحصرية:
 
 ```rust
-#![no_std]
 use core::{cell::UnsafeCell, ptr};
-#[repr(transparent)]
-pub struct HwReg<T> { inner: UnsafeCell<T> }
+#[repr(transparent)] pub struct HwReg<T> { inner: UnsafeCell<T> }
 impl<T: Copy> HwReg<T> {
-    pub const fn new(init: T) -> Self { Self { inner: UnsafeCell::new(init) } }
+    pub const fn new(init: T) -> Self {
+        Self { inner: UnsafeCell::new(init) }
+    }
     pub fn load(&self) -> T {
         // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
         unsafe { ptr::read_volatile(self.inner.get()) }
@@ -109,21 +109,21 @@ impl<T: Copy> HwReg<T> {
 لتعديل بتّات محددة دون مسح بقية السجل، نضيف دالة **`update`** التي تنفّذ دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** باستخدام `load` و`store` (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
 
 ```rust
-use core::{cell::UnsafeCell, ptr};
-#[repr(transparent)] struct HwReg<T>(UnsafeCell<T>);
+#[repr(transparent)] struct HwReg<T>(core::cell::UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
     fn load(&self) -> T {
         // SAFETY: مؤشّر `UnsafeCell<T>` محاذٍ وصالح لقراءة `T: Copy` متطايرة.
-        unsafe { ptr::read_volatile(self.0.get()) } }
+        unsafe { core::ptr::read_volatile(self.0.get()) } }
     fn store(&mut self, val: T) {
         // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة في `UnsafeCell<T>`.
-        unsafe { ptr::write_volatile(self.0.get(), val) } }
-    fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())) }
+        unsafe { core::ptr::write_volatile(self.0.get(), val) } }
+    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        self.store(f(self.load()))
+    }
 }
-let mut ctrl = HwReg(UnsafeCell::new(0b0001u32));
+let mut ctrl = HwReg(core::cell::UnsafeCell::new(0b0001u32));
 ctrl.update(|v| (v | 0b0110) & !0b0010);
-println!("hw_reg = {:#06b}", ctrl.load());
-// hw_reg = 0b0101
+assert_eq!(ctrl.load(), 0b0101);
 ```
 
 **شرح خطوة بخطوة:**
@@ -272,18 +272,17 @@ impl<const N: usize> SpscRing<N> {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct SpscRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
+struct SpscRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
 impl<const N: usize> SpscRing<N> {
     fn pop_in_main(&self) -> Option<u8> {
-        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
         if head == tail { return None; }
-        let byte = self.buf[head & (N - 1)].load(Relaxed);
-        self.head.store(head.wrapping_add(1), Release);
+        let byte = self.0[head & (N - 1)].load(Relaxed);
+        self.1.store(head.wrapping_add(1), Release);
         Some(byte)
     }
 }
-let ring = SpscRing { buf: [const { AtomicU8::new(0) }; 4],
-    head: AtomicUsize::new(0), tail: AtomicUsize::new(0) };
+let ring = SpscRing([const { AtomicU8::new(0) }; 4], AtomicUsize::new(0), AtomicUsize::new(0));
 println!("empty={:?}", ring.pop_in_main());
 // empty=None
 ```
@@ -352,21 +351,34 @@ unsafe {
 <summary>الحل المقترح</summary>
 
 ```rust
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Acquire};
+struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
 impl<const N: usize> BatchRing<N> {
-    fn len(&self) -> usize { self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire)) }
+    fn len(&self) -> usize {
+        self.2.load(Acquire).wrapping_sub(self.1.load(Acquire))
+    }
+}
+let ring = BatchRing(b"DEFC".map(AtomicU8::new), 3.into(), 7.into());
+assert_eq!((ring.len(), ring.0[0].load(Acquire)), (4, b'D'));
+```
+
+ثم نسحب الدفعة كاملةً بعملية `Release` واحدة في نهاية `drain_to`:
+
+```rust
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
+impl<const N: usize> BatchRing<N> {
     fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
         let n = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..n { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if n > 0 { self.head.store(head.wrapping_add(n), Release); }
+        for i in 0..n { dst[i] = self.0[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
+        if n > 0 { self.1.store(head.wrapping_add(n), Release); }
         n
     }
 }
-let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
+let ring = BatchRing(b"DEFC".map(AtomicU8::new), 3.into(), 7.into());
 let mut out = [0u8; 4];
-assert_eq!((ring.len(), ring.drain_to(&mut out), &out, ring.len()), (4, 4, b"CDEF", 0));
+assert_eq!((ring.drain_to(&mut out), &out), (4, b"CDEF"));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -434,17 +446,17 @@ impl<const N: usize> BatchRing<N> {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
+struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
 impl<const N: usize> BatchRing<N> {
     fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
         let count = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..count { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
+        for i in 0..count { dst[i] = self.0[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
+        if count > 0 { self.1.store(head.wrapping_add(count), Release); }
         count
     }
 }
-let ring = BatchRing { buf: b"EFCD".map(AtomicU8::new), head: 2.into(), tail: 6.into() };
+let ring = BatchRing(b"EFCD".map(AtomicU8::new), 2.into(), 6.into());
 let mut wrapped = [0u8; 4];
 assert_eq!((ring.drain_to(&mut wrapped), &wrapped), (4, b"CDEF"));
 ```
@@ -501,14 +513,33 @@ pub trait MmioWord: Copy + sealed::Sealed {}
 #[repr(transparent)] pub struct MmioReg<T: MmioWord> { ptr: *mut T }
 impl<T: MmioWord> MmioReg<T> {
     /// # Safety: يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذًى لـ `T` وحصري الملكية.
-    pub const unsafe fn from_addr(addr: usize) -> Self { Self { ptr: addr as *mut T } }
+    pub const unsafe fn from_addr(addr: usize) -> Self {
+        Self { ptr: addr as *mut T }
+    }
     pub fn read(&self) -> T {
         // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.ptr` للقراءة المتطايرة.
-        unsafe { core::ptr::read_volatile(self.ptr) } }
+        unsafe { core::ptr::read_volatile(self.ptr) }
+    }
+}
+```
+
+ثم نُكمل التغليف بدالتَي الكتابة والتعديل (`write` و`modify`) عبر `&mut self` لمنع التداخل:
+
+```rust
+#![no_std]
+#[repr(transparent)] pub struct MmioReg<T: Copy> { ptr: *mut T }
+impl<T: Copy> MmioReg<T> {
+    pub fn read(&self) -> T {
+        // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.ptr` للقراءة المتطايرة.
+        unsafe { core::ptr::read_volatile(self.ptr) }
+    }
     pub fn write(&mut self, val: T) {
-        // SAFETY: `&mut self` يمنع التداخل ويضمن `from_addr` صلاحية `*mut T`.
-        unsafe { core::ptr::write_volatile(self.ptr, val) } }
-    pub fn modify(&mut self, f: impl FnOnce(T) -> T) { self.write(f(self.read())); }
+        // SAFETY: `&mut self` يمنع التداخل ويضمن صلاحية `*mut T`.
+        unsafe { core::ptr::write_volatile(self.ptr, val) }
+    }
+    pub fn modify(&mut self, f: impl FnOnce(T) -> T) {
+        self.write(f(self.read()));
+    }
 }
 ```
 

@@ -16,15 +16,16 @@
 #[derive(Debug, Clone, Copy)]
 #[repr(transparent)]
 struct ValidPort(u16);
-
 impl ValidPort {
-    fn new(p: u16) -> Option<Self> { (p >= 1024).then_some(Self(p)) }
-    fn get(self) -> u16 { self.0 }
+    fn new(p: u16) -> Option<Self> {
+        (p >= 1024).then_some(Self(p))
+    }
+    fn get(self) -> u16 {
+        self.0
+    }
 }
-
 assert!(ValidPort::new(80).is_none());
-let port = ValidPort::new(8080).unwrap();
-println!("valid_port={}", port.get());
+println!("valid_port={}", ValidPort::new(8080).unwrap().get());
 // valid_port=8080
 ```
 
@@ -48,9 +49,10 @@ pub struct Draft(());
 impl sealed::Sealed for Draft {}
 impl DeployState for Draft {}
 
-fn assert_state<S: DeployState>() {}
+fn assert_state<S: DeployState>() {
+    println!("size_of Draft = {}B", std::mem::size_of::<S>());
+}
 assert_state::<Draft>();
-println!("size_of Draft = {}B", std::mem::size_of::<Draft>());
 // size_of Draft = 0B
 ```
 
@@ -72,7 +74,7 @@ println!("size_of Draft = {}B", std::mem::size_of::<Draft>());
 
 **تشبيه حسي واضح:** مثل تذكرة سفر لا تتحوّل إلى بطاقة صعود إلا عند بوابة التدقيق (`approve`)، حيث تُسحب التذكرة القديمة وتُسلّم الجديدة — وحدود هذا التشبيه أن الانتقال يجب أن يكون معروفًا وقت الترجمة؛ أما الحالات القادمة ديناميكيًا من قاعدة بيانات فتُنمذَج بـ `enum`.
 
-**كود قصير:** نجمع الحالات والانتقال الاستهلاكي (`self`) في خطة نشر تمنع قراءة البيان قبل الاعتماد:
+**كود قصير:** نبني أولًا بوابة الإنشاء والانتقال الاستهلاكي من `Draft` إلى `Approved` داخل وحدة `deploy` المختومة:
 
 ```rust
 mod deploy {
@@ -84,12 +86,31 @@ mod deploy {
     impl sealed::Sealed for Draft {}
     impl sealed::Sealed for Approved {}
     pub struct Plan<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn draft(s: &str) -> Plan<Draft> { Plan(s.into(), Default::default()) }
-    impl Plan<Draft> {
-        pub fn approve(self) -> Plan<Approved> { Plan(self.0, Default::default()) } }
-    impl Plan<Approved> { pub fn manifest(&self) -> String { format!("ok:{}", self.0) } } }
-println!("{}", deploy::draft("edge-api").approve().manifest());
-// ok:edge-api
+    pub fn approve(p: Plan<Draft>) -> Plan<Approved> {
+        Plan(p.0, Default::default())
+    }
+}
+let _ = deploy::approve;
+```
+
+وبعد الوصول إلى الحالة المعتمدة `Plan<Approved>`، نُتيح قراءة بيان النشر عبر `manifest(&self)`:
+
+```rust
+mod deploy {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Approved(());
+    impl sealed::Sealed for Approved {}
+    pub struct Plan<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn approved(s: &str) -> Plan<Approved> {
+        Plan(s.into(), Default::default())
+    }
+    pub fn manifest(p: &Plan<Approved>) -> String {
+        format!("ok:{}", p.0)
+    }
+}
+assert_eq!(deploy::manifest(&deploy::approved("edge-api")), "ok:edge-api");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -107,15 +128,15 @@ mod deploy {
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
     pub struct Draft(());
-    pub struct Approved(());
     impl sealed::Sealed for Draft {}
-    impl sealed::Sealed for Approved {}
     pub struct Plan<S: State>(PhantomData<fn() -> S>);
-    impl Plan<Draft> { pub fn new() -> Self { Self(PhantomData) } }
-    impl Plan<Approved> { pub fn manifest(&self) -> &'static str { "ok" } }
+    impl Plan<Draft> {
+        pub fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
 }
-let raw = deploy::Plan::new();
-println!("{}", raw.manifest()); // ❌ خطأ ترجمة E0599: الدالة غير موجودة لـ Draft!
+println!("{}", deploy::Plan::new().manifest()); // ❌ E0599: غير موجودة لـ Draft!
 ```
 
 **لماذا يفشل؟** الدالة `manifest` معرّفة فقط على `Plan<Approved>`؛ يستحيل تجاوز الاعتماد لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
@@ -132,7 +153,6 @@ println!("{}", raw.manifest()); // ❌ خطأ ترجمة E0599: الدالة غ�
 
 ```rust
 mod conn {
-    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
@@ -140,12 +160,13 @@ mod conn {
     pub struct Auth(());
     impl sealed::Sealed for Unauth {}
     impl sealed::Sealed for Auth {}
-    pub struct Conn<S: State>(u32, PhantomData<fn() -> S>);
-    pub fn open(id: u32) -> Conn<Unauth> { Conn(id, PhantomData) }
-    impl Conn<Unauth> { pub fn upgrade(self) -> Conn<Auth> { Conn(self.0, PhantomData) } }
+    pub struct Conn<S: State>(u32, std::marker::PhantomData<fn() -> S>);
+    pub fn upgrade(c: Conn<Unauth>) -> Conn<Auth> {
+        Conn(c.0, Default::default())
+    }
 }
-let c = conn::open(1);
-let (_a, _b) = (c.upgrade(), c.upgrade()); // ❌ E0382: use of moved value: `c`
+let c: conn::Conn<conn::Unauth> = todo!();
+let _ = (conn::upgrade(c), conn::upgrade(c)); // ❌ E0382
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -178,12 +199,13 @@ let (_a, _b) = (c.upgrade(), c.upgrade()); // ❌ E0382: use of moved value: `c`
 ```rust
 use std::marker::PhantomData;
 
-struct CovariantPlan<Tag> { service: String, _tag: PhantomData<fn() -> Tag> }
-
+struct CovariantPlan<Tag> {
+    service: String,
+    _tag: PhantomData<fn() -> Tag>,
+}
 fn accept_short<'a>(plan: CovariantPlan<&'a str>, local: &'a str) -> String {
     format!("{}@{local}", plan.service)
 }
-
 let long_lived: CovariantPlan<&'static str> = CovariantPlan {
     service: "edge-api".into(), _tag: PhantomData,
 };
@@ -206,8 +228,10 @@ use std::mem::{align_of, size_of};
 
 struct Tls;
 #[repr(transparent)]
-struct TaggedPort<Tag> { raw: u16, _tag: PhantomData<fn() -> Tag> }
-
+struct TaggedPort<Tag> {
+    raw: u16,
+    _tag: PhantomData<fn() -> Tag>,
+}
 let p = TaggedPort::<Tls> { raw: 443, _tag: PhantomData };
 assert_eq!(size_of::<TaggedPort<Tls>>(), size_of::<u16>());
 assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
@@ -231,14 +255,13 @@ mod pipe {
     pub struct Live(()); // لا يطبّق Debug عمدًا!
     impl sealed::Sealed for Live {}
     pub struct Pipeline<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    impl Pipeline<Live> { pub fn new(s: &str) -> Self { Self(s.into(), Default::default()) } }
     impl<S: State> std::fmt::Debug for Pipeline<S> {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()
         }
     }
 }
-assert_eq!(format!("{:?}", pipe::Pipeline::new("edge-api")), "Pipeline { svc: \"edge-api\", .. }");
+let _: fn(&pipe::Pipeline<pipe::Live>) -> String = |p| format!("{p:?}");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -278,14 +301,13 @@ mod deploy {
     impl<T: sealed::Sealed> State for T {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
-    pub struct Plan<S: State> { service: String, _s: PhantomData<fn() -> S> }
-    impl Plan<Approved> {
-        pub fn new(s: &str) -> Self { Self { service: s.into(), _s: PhantomData } }
-        pub fn service(&self) -> &String { &self.service }
+    pub struct Plan<S: State>(String, PhantomData<fn() -> S>);
+    pub fn new(s: &str) -> Plan<Approved> {
+        Plan(s.into(), PhantomData)
     }
 }
-let p = deploy::Plan::new("edge-api");
-println!("String={} | Plan={}", std::mem::size_of_val(p.service()), std::mem::size_of_val(&p));
+let p = deploy::new("edge-api");
+println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of_val(&p));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -311,12 +333,11 @@ mod fs {
     impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
     pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    impl FileHandle<Closed> {
-        pub fn new() -> Self { Self(String::new(), std::marker::PhantomData) }
-        pub fn open(self) -> FileHandle<Open> { FileHandle(self.0, std::marker::PhantomData) }
+    pub fn open(f: FileHandle<Closed>) -> FileHandle<Open> {
+        FileHandle(f.0, std::marker::PhantomData)
     }
 }
-let _open = fs::FileHandle::<fs::Closed>::new().open();
+let _ = fs::open;
 ```
 
 ثانيًا: على الحالة المفتوحة `FileHandle<Open>` نتيح الكتابة عبر `write(&mut self, msg: &str)`:
@@ -329,13 +350,11 @@ mod fs {
     pub struct Open(());
     impl sealed::Sealed for Open {}
     pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn open() -> FileHandle<Open> { FileHandle(String::new(), std::marker::PhantomData) }
-    impl FileHandle<Open> {
-        pub fn write(&mut self, msg: &str) { self.0.push_str(msg); }
+    pub fn write(f: &mut FileHandle<Open>, msg: &str) {
+        f.0.push_str(msg);
     }
 }
-let mut file = fs::open();
-file.write("ok");
+let _ = fs::write;
 ```
 
 ثالثًا: تستهلك `close(self)` المقبض المفتوح وتعيده إلى `FileHandle<Closed>` لمنع أي كتابة لاحقة بعد الإغلاق:
@@ -351,11 +370,11 @@ mod fs {
     impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
     pub struct FileHandle<S: State>(String, PhantomData<fn() -> S>);
-    pub fn open() -> FileHandle<Open> { FileHandle(String::new(), PhantomData) }
-    impl FileHandle<Open> {
-        pub fn close(self) -> FileHandle<Closed> { FileHandle(self.0, PhantomData) } } }
-let file = fs::open();
-let _closed: fs::FileHandle<fs::Closed> = file.close();
+    pub fn close(f: FileHandle<Open>) -> FileHandle<Closed> {
+        FileHandle(f.0, PhantomData)
+    }
+}
+let _ = fs::close;
 ```
 </details>
 

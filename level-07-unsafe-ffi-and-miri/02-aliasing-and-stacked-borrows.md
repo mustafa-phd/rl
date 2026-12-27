@@ -312,8 +312,10 @@ println!("x={x}");
 ```rust
 use std::ptr;
 #[repr(C, packed)]
-struct Header { tag: u8, len: u32 }
-
+struct Header {
+    tag: u8,
+    len: u32,
+}
 let mut h = Header { tag: 1, len: 100 };
 let p_mut: *mut u32 = &raw mut h.len;
 // SAFETY: `p_mut` يشير إلى `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة.
@@ -339,21 +341,20 @@ println!("tag={tag}, len={val}");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct RawPair { a: i32, b: i32 }
+struct RawPair {
+    a: i32,
+    b: i32,
+}
 impl RawPair {
     fn swap_fields(&mut self) {
         let base: *mut Self = self;
         // SAFETY: `a` و`b` حقلان متباعدان داخل نفس الكائن الصالح والمحاذى `self`.
-        unsafe {
-            std::ptr::swap(&raw mut (*base).a, &raw mut (*base).b);
-        }
+        unsafe { std::ptr::swap(&raw mut (*base).a, &raw mut (*base).b); }
     }
 }
 let mut p = RawPair { a: 1, b: 9 };
 p.swap_fields();
 assert_eq!((p.a, p.b), (9, 1));
-println!("a={}, b={}", p.a, p.b);
-// a=9, b=1
 ```
 
 **شرح مختصر:** تشتق `swap_fields` مؤشّرًا خامًا واحدًا `base` ثم تستخدم `&raw mut` للوصول إلى الحقلين المتباعدين `a` و`b` وتبديلهما بأمان دون انتهاك الترادف.
@@ -441,16 +442,18 @@ assert_eq!(unsafe { *p.as_ptr() }, 47);
 
 ```rust
 use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, ptr::NonNull, rc::Rc};
-
-struct PinnedVal { data: UnsafeCell<i32>, ptr: Cell<Option<NonNull<i32>>>, _p: PhantomPinned }
+struct PinnedVal {
+    data: UnsafeCell<i32>,
+    ptr: Cell<Option<NonNull<i32>>>,
+    _p: PhantomPinned,
+}
 let frame = Rc::pin(PinnedVal {
     data: UnsafeCell::new(47), ptr: Cell::new(None), _p: PhantomPinned,
 });
 frame.as_ref().ptr.set(NonNull::new(frame.as_ref().data.get()));
 let cloned = frame.clone();
-let p = cloned.as_ref().ptr.get().expect("initialized");
 // SAFETY: `cloned` يشير لنفس التخصيص المثبّت في `Rc::pin` بلا نقل.
-let val = unsafe { *p.as_ptr() };
+let val = unsafe { *cloned.as_ref().ptr.get().expect("initialized").as_ptr() };
 println!("peak_sample={val}");
 // peak_sample=47
 ```
@@ -551,7 +554,7 @@ struct SharedTag<'a, T>(NonNull<T>, PhantomData<&'a T>);
 unsafe impl<T: Sync> Send for SharedTag<'_, T> {}
 // SAFETY: مشاركة `&SharedTag` لا تمنح إلا قراءة مشتركة `&T` بلا تعديل.
 unsafe impl<T: Sync> Sync for SharedTag<'_, T> {}
-fn bits<T>(t: SharedTag<'_, T>) -> usize { t.0.as_ptr().addr() & 7 }
+let bits = |t: SharedTag<'_, u64>| t.0.as_ptr().addr() & 7;
 let val = 42u64;
 let tag = SharedTag(NonNull::from(&val).map_addr(|a| a | 0b101), PhantomData);
 let (t1, t2) = thread::scope(|s| {

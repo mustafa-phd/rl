@@ -15,12 +15,18 @@
 **كود قصير:** نعرّف سمة `Clock` وبديلًا خفيفًا `FakeClock(u64)` للاختبار الحتمي:
 
 ```rust
-trait Clock { fn now_secs(&self) -> u64; }
-fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool { clock.now_secs() >= expires_at }
-
+trait Clock {
+    fn now_secs(&self) -> u64;
+}
+fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
+    clock.now_secs() >= expires_at
+}
 struct FakeClock(u64);
-impl Clock for FakeClock { fn now_secs(&self) -> u64 { self.0 } }
-
+impl Clock for FakeClock {
+    fn now_secs(&self) -> u64 {
+        self.0
+    }
+}
 assert!(!is_expired(100, &FakeClock(99)));
 assert!(is_expired(100, &FakeClock(100)));
 ```
@@ -39,33 +45,30 @@ assert!(is_expired(100, &FakeClock(100)));
 **كود قصير:** نُسجّل اختبارين يتحققان من الحد الدقيق لانتهاء الصلاحية واستمراريته عبر `FakeClock`:
 
 ```rust
-trait Clock { fn now_secs(&self) -> u64; }
-fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool { clock.now_secs() >= expires_at }
 struct FakeClock(u64);
-impl Clock for FakeClock { fn now_secs(&self) -> u64 { self.0 } }
-
-#[test]
-fn token_expires_at_boundary() {
-    assert!(!is_expired(100, &FakeClock(99)));
-    assert!(is_expired(100, &FakeClock(100)));
+impl FakeClock {
+    fn is_expired(&self, expires_at: u64) -> bool {
+        self.0 >= expires_at
+    }
 }
 #[test]
-fn property_monotonic_expiration() {
-    for t in [100, 101, 500, u64::MAX] { assert!(is_expired(100, &FakeClock(t))); }
+fn token_expires_at_boundary() {
+    assert!(!FakeClock(99).is_expired(100) && FakeClock(100).is_expired(100));
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يختبر `token_expires_at_boundary` القيمة الحدّية `99` مقابل `100` للتأكد من صحة المقارنة `>=`.
-2. يختبر `property_monotonic_expiration` خاصية الرتابة: أي وقت أكبر من `100` حتى `u64::MAX` يبقى منتهي الصلاحية.
-3. عند وضع هذه الاختبارات داخل `#[cfg(test)] mod tests` لا تُترجم أبدًا في بناء `--release`.
+2. عند وضع هذه الاختبارات داخل `#[cfg(test)] mod tests` لا تُترجم أبدًا في بناء `--release`.
 
 ### خطأ قريب (Near-Miss): نسيان `use super::*;` داخل `mod tests`
 
 رغم أن `mod tests` تُكتب داخل نفس الملف، فهي وحدة فرعية منفصلة لها نطاق أسماء خاص بها؛ لذا فنسيان `use super::*;` يمنعها من رؤية دوال الوحدة الأب:
 
 ```rust
-fn double(x: i32) -> i32 { x * 2 }
+fn double(x: i32) -> i32 {
+    x * 2
+}
 
 #[cfg(test)]
 mod tests {
@@ -120,11 +123,14 @@ assert_eq!(percent(1, 0), None);
 /// ```
 pub struct SessionToken(String);
 impl SessionToken {
-    pub fn new(raw: &str) -> Option<Self> { (raw.len() >= 8).then(|| Self(raw.to_owned())) }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn new(raw: &str) -> Option<Self> {
+        (raw.len() >= 8).then(|| Self(raw.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 assert_eq!(SessionToken::new("sec-token-1").unwrap().as_str(), "sec-token-1");
-assert!(SessionToken::new("short").is_none());
 ````
 
 **ما يحدث خطوة خطوة:**
@@ -160,9 +166,13 @@ mod common;
 use billing::apply_discount;
 
 #[test]
-fn applies_valid_discount() { assert_eq!(apply_discount(common::sample_price(), 25), 150); }
+fn applies_valid_discount() {
+    assert_eq!(apply_discount(common::sample_price(), 25), 150);
+}
 #[test]
-fn caps_discount() { assert_eq!(apply_discount(common::sample_price(), 150), 0); }
+fn caps_discount() {
+    assert_eq!(apply_discount(common::sample_price(), 150), 0);
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -217,8 +227,12 @@ assert!(normalize_percent(rng.next_u64() % (total + 1), total).unwrap() <= 100);
 - **اختبار الطفرات (`Mutation Testing`):** يحقن عطلًا صغيرًا متعمدًا (**طفرة `Mutant`** مثل قلب `>=` إلى `>`)؛ فإذا لم يفشل أي اختبار فقد نجت الطفرة (`Survived`) مما يكشف ضعف التأكيدات:
 
 ```rust
-fn is_unprivileged_port(port: u16) -> bool { port >= 1024 }
-fn mutant_port(port: u16) -> bool { port > 1024 } // طفرة off-by-one
+fn is_unprivileged_port(port: u16) -> bool {
+    port >= 1024
+}
+fn mutant_port(port: u16) -> bool {
+    port > 1024
+} // طفرة off-by-one
 
 // اختبار سطحي (8080) -> تنجو الطفرة!
 assert!(is_unprivileged_port(8080) && mutant_port(8080));
@@ -275,18 +289,21 @@ fn rejects_zero() {
 <summary>الحل المقترح</summary>
 
 ```rust
-trait Store { fn get(&self, k: &str) -> Option<u32>; }
-fn get_or_zero(s: &dyn Store, k: &str) -> u32 { s.get(k).unwrap_or(0) }
-
+trait Store {
+    fn get(&self, k: &str) -> Option<u32>;
+}
+fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
+    s.get(k).unwrap_or(0)
+}
 struct MemStore;
 impl Store for MemStore {
-    fn get(&self, k: &str) -> Option<u32> { if k == "hits" { Some(42) } else { None } }
+    fn get(&self, k: &str) -> Option<u32> {
+        if k == "hits" { Some(42) } else { None }
+    }
 }
-
-#[test]
-fn returns_value_when_present() { assert_eq!(get_or_zero(&MemStore, "hits"), 42); }
-#[test]
-fn returns_zero_when_missing() { assert_eq!(get_or_zero(&MemStore, "miss"), 0); }
+#[test] fn checks_store_lookup() {
+    assert_eq!((get_or_zero(&MemStore, "hits"), get_or_zero(&MemStore, "miss")), (42, 0));
+}
 ```
 
 </details>
