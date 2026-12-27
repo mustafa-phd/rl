@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.cargo_checks import _NON_CRATE_RUST_SYMBOLS
+from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
@@ -39,7 +39,7 @@ def verify_lesson_prose_symbol_drift(
     else:
         resolved_mappings = level_mappings
 
-    generic_exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    generic_exempt = NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
 
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel

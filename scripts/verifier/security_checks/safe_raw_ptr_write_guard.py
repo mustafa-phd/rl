@@ -11,12 +11,12 @@ from __future__ import annotations
 import pathlib
 from typing import List
 
-from verifier.core import classify_block, extract_fenced_blocks
+from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import audit_ast_checks_via_audit
+from verifier.rust_audit import audit_ast_checks_via_audit, classify_block
 from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text
 
-from .constant_time_helper import _is_vulnerable_demo_block
+from .constant_time_helper import is_vulnerable_demo_block
 
 
 def verify_safe_raw_ptr_write_code(
@@ -66,7 +66,7 @@ def verify_safe_raw_ptr_write_markdown_guard(
         expectation, _ = classify_block(block)
         if expectation != "positive":
             continue
-        if _is_vulnerable_demo_block(block):
+        if is_vulnerable_demo_block(block):
             continue
         verify_safe_raw_ptr_write_code(
             block.body,

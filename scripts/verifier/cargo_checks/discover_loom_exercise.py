@@ -5,11 +5,10 @@ from __future__ import annotations
 import pathlib
 import re
 import shlex
-import tomllib
 from typing import Dict, List, Tuple
-from verifier.core import ALLOWED_UNSAFE_CRATES, _crate_package_name, _parse_workspace_members
+from verifier.core import ALLOWED_UNSAFE_CRATES, crate_package_name, parse_workspace_members
 from verifier.rust_audit import get_rust_crate_attrs
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
 
 from .ci_example_parity import _crate_has_cfg_loom_dev_deps, _extract_workflow_step_runs
 
@@ -211,7 +210,7 @@ def discover_loom_exercise_crates(
     if not exercises_dir.is_dir():
         return []
 
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     candidate_dirs = (
         [exercises_dir / m for m in members]
         if members
@@ -226,7 +225,7 @@ def discover_loom_exercise_crates(
     for crate_dir in candidate_dirs:
         manifest = crate_dir / "Cargo.toml"
         if _crate_has_cfg_loom_dev_deps(manifest):
-            loom_crates.append((_crate_package_name(crate_dir), manifest))
+            loom_crates.append((crate_package_name(crate_dir), manifest))
     return loom_crates
 
 
@@ -283,8 +282,8 @@ def _load_crate_rl_metadata(manifest_path: pathlib.Path) -> Dict[str, object]:
     if not manifest_path.is_file():
         return {}
     try:
-        data = tomllib.loads(snapshot_read_text(manifest_path))
-    except tomllib.TOMLDecodeError:
+        data = load_manifest(manifest_path)
+    except TOMLDecodeError:
         return {}
     pkg = data.get("package")
     if not isinstance(pkg, dict):
@@ -301,8 +300,8 @@ def _crate_declares_features(manifest_path: pathlib.Path) -> bool:
     if not manifest_path.is_file():
         return False
     try:
-        data = tomllib.loads(snapshot_read_text(manifest_path))
-    except tomllib.TOMLDecodeError:
+        data = load_manifest(manifest_path)
+    except TOMLDecodeError:
         return False
     features = data.get("features")
     return isinstance(features, dict) and bool(features)
@@ -315,7 +314,7 @@ def discover_helper_exercise_crates(
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return []
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     candidate_dirs = (
         [exercises_dir / m for m in members]
         if members
@@ -330,7 +329,7 @@ def discover_helper_exercise_crates(
         manifest = crate_dir / "Cargo.toml"
         meta = _load_crate_rl_metadata(manifest)
         if meta.get("role") == "helper":
-            helpers.append((_crate_package_name(crate_dir), manifest))
+            helpers.append((crate_package_name(crate_dir), manifest))
     return helpers
 
 
@@ -350,7 +349,7 @@ def discover_miri_eligible_unsafe_crates(
         meta = _load_crate_rl_metadata(manifest)
         if meta.get("miri") is False:
             continue
-        miri_crates.append((_crate_package_name(crate_dir), manifest))
+        miri_crates.append((crate_package_name(crate_dir), manifest))
     return miri_crates
 
 
@@ -365,7 +364,7 @@ def discover_nostd_crates(
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue
-        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        members = parse_workspace_members(ws_dir / "Cargo.toml")
         candidate_dirs = (
             [ws_dir / m for m in members]
             if members
@@ -385,7 +384,7 @@ def discover_nostd_crates(
                 found.append(
                     (
                         ws_name,
-                        _crate_package_name(crate_dir),
+                        crate_package_name(crate_dir),
                         lib_rs,
                         _crate_declares_features(manifest),
                     )

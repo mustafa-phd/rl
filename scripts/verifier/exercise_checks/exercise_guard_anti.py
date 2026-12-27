@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pathlib
 import re
-import tomllib
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
-from verifier.core import (
-    _extract_fn_body_spans, _find_matching_paren_end,
-)
+from verifier.core import find_matching_paren_end
 from verifier.rust_audit import (
-    get_cfg_test_spans_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+    extract_fn_body_spans,
+    get_cfg_test_spans_via_audit,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_zero_dependency import (
     _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
@@ -89,7 +89,7 @@ def verify_exercise_guard_anti_regression(
             for gm in _DRILL_SUITE_GUARD_CALL_RE.finditer(masked):
                 method_name = gm.group(1)
                 open_paren_idx = gm.end() - 1
-                close_end = _find_matching_paren_end(masked, open_paren_idx)
+                close_end = find_matching_paren_end(masked, open_paren_idx)
                 if close_end is None:
                     continue
                 arg_text = masked[open_paren_idx + 1 : close_end - 1]
@@ -105,7 +105,7 @@ def verify_exercise_guard_anti_regression(
                     cb_name = ident_m.group(1)
                     if fn_bodies_by_name is None:
                         fn_bodies_by_name = {}
-                        for fn_name, body_start, body_end in _extract_fn_body_spans(masked):
+                        for fn_name, body_start, body_end in extract_fn_body_spans(masked):
                             fn_bodies_by_name.setdefault(fn_name, []).append(
                                 masked[body_start:body_end]
                             )
@@ -196,8 +196,8 @@ def _check_starter_guard_default_features(
             continue
         rel = manifest.relative_to(repo_root).as_posix()
         try:
-            data = tomllib.loads(snapshot_read_text(manifest))
-        except (tomllib.TOMLDecodeError, OSError) as exc:
+            data = load_manifest(manifest)
+        except (TOMLDecodeError, OSError) as exc:
             errors.append(f"{rel}: unable to parse Cargo.toml for starter guard check: {exc}")
             continue
 

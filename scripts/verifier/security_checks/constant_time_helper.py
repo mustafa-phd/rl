@@ -7,15 +7,23 @@ import re
 import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
-    CT_EQ_HELPER_NAME_RE, CodeBlock, SECURITY_DRIFT_LINT_ALLOW_RE,
-    _collect_rust_literal_ranges, _extract_fn_decl_and_body_spans, _has_test_attribute,
-    _is_fence_close, _mask_spans, _parse_fence_open,
-    strip_line_comments,
+    CT_EQ_HELPER_NAME_RE,
+    CodeBlock,
+    SECURITY_DRIFT_LINT_ALLOW_RE,
+    has_test_attribute,
+    is_fence_close,
+    mask_spans,
+    parse_fence_open,
 )
 from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
+    audit_ast_checks_via_audit,
+    collect_rust_literal_ranges,
+    extract_fn_decl_and_body_spans,
+    get_cfg_test_spans_via_audit,
+    lex_rust2024_via_audit,
     strip_cfg_test_via_audit,
+    strip_line_comments,
 )
 from verifier.snapshot import snapshot_rel_posix
 
@@ -84,12 +92,12 @@ def verify_duplicate_ct_eq_definitions(
     for block in rust_blocks:
         if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
             continue
-        code = strip_line_comments(block.body)
+        code = block.body
         if not any(tok in code for tok in _CT_EQ_HELPER_SUBSTRINGS):
             continue
-        literal_ranges = _collect_rust_literal_ranges(code)
-        for fn_name, decl_start, _start, _end in _extract_fn_decl_and_body_spans(code):
-            if _has_test_attribute(code, decl_start, literal_ranges):
+        literal_ranges = collect_rust_literal_ranges(code)
+        for fn_name, decl_start, _start, _end in extract_fn_decl_and_body_spans(code):
+            if has_test_attribute(code, decl_start, literal_ranges):
                 continue
             if CT_EQ_HELPER_NAME_RE.match(fn_name):
                 definitions.append((fn_name, block.line_no))
@@ -142,7 +150,7 @@ def _mask_cfg_test_using_audit(raw: str, masked: str) -> str:
     spans = get_cfg_test_spans_via_audit(raw)
     if not spans:
         return masked
-    return _mask_spans(masked, spans)
+    return mask_spans(masked, spans)
 
 
 def verify_blocking_in_async_guardrails(
@@ -242,7 +250,7 @@ _CVE_55075_FALSE_DESC_RE = re.compile(
 )
 
 
-def _is_vulnerable_demo_block(block: CodeBlock) -> bool:
+def is_vulnerable_demo_block(block: CodeBlock) -> bool:
     """Return True for Near-Miss (`// ❌` / `compile_fail`) or explicitly marked vulnerable demos."""
     return (
         ("// ❌" in block.body)
@@ -321,7 +329,7 @@ def verify_h2_downgrade_guardrails(
         return
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     masked = lex_rust2024_via_audit(effective).masked_code
-    for fn_name, _decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(masked):
+    for fn_name, _decl_start, body_start, body_end in extract_fn_decl_and_body_spans(masked):
         if not fn_name.startswith("validate_h2"):
             continue
         raw_body = effective[body_start:body_end]
@@ -382,7 +390,7 @@ def verify_security_drift_guardrails(
     Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
     or vulnerable demos (`// [vulnerable]`) are exempt.
     """
-    if _is_vulnerable_demo_block(block):
+    if is_vulnerable_demo_block(block):
         return
 
     rel_posix = snapshot_rel_posix(block.file_path, repo_root)
@@ -499,7 +507,7 @@ def _strip_rust_file_exemptions(
             stripped_any = True
             if doc_match:
                 doc_body = doc_match.group(2)
-                if _is_fence_close(doc_body, doc_fence_char, doc_fence_len):
+                if is_fence_close(doc_body, doc_fence_char, doc_fence_len):
                     in_compile_fail_doc = False
                 out_lines.append("")
                 continue
@@ -507,7 +515,7 @@ def _strip_rust_file_exemptions(
 
         if doc_match:
             doc_body = doc_match.group(2)
-            opened = _parse_fence_open(doc_body)
+            opened = parse_fence_open(doc_body)
             if opened is not None:
                 f_char, f_len, f_info = opened
                 tokens = [

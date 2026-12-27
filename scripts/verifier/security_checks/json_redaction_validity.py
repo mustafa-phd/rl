@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, _parse_workspace_members
+from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, parse_workspace_members
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
     run_ex_guard_audit_files,
@@ -423,7 +423,7 @@ def verify_unsafe_code_governance(
         if not ws_dir.is_dir():
             continue
 
-        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        members = parse_workspace_members(ws_dir / "Cargo.toml")
         if members:
             crate_dirs = [ws_dir / m for m in members if (ws_dir / m).is_dir()]
         else:

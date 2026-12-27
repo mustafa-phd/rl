@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import hashlib
 import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    BasicSyntaxReteachRule, CodeBlock, INLINE_CODE_RE, LINK_RE, MARKDOWN_HR_RE,
-    UNCODED_COMPILE_FAIL_MARKER_RE, classify_block, collect_markdown_files,
-    extract_fenced_blocks, should_skip_block, strip_fenced_blocks_for_links,
+    BasicSyntaxReteachRule,
+    CodeBlock,
+    INLINE_CODE_RE,
+    LINK_RE,
+    MARKDOWN_HR_RE,
+    UNCODED_COMPILE_FAIL_MARKER_RE,
+    collect_markdown_files,
+    extract_fenced_blocks,
+    strip_fenced_blocks_for_links,
 )
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
 from verifier.snapshot import is_course_lesson_path, snapshot_read_text
 
 
@@ -289,17 +296,25 @@ def verify_no_near_duplicate_positive_blocks(
                 continue
             indexed.append((rel, block.line_no, shingles))
 
+    shingle_to_blocks: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
+    for idx, (_, _, shingles) in enumerate(indexed):
+        for sh in shingles:
+            shingle_to_blocks[sh].append(idx)
+
     flagged_pairs: Set[Tuple[str, int, str, int]] = set()
-    for i in range(len(indexed)):
-        rel_a, line_a, shingles_a = indexed[i]
-        for j in range(i + 1, len(indexed)):
+    for i, (rel_a, line_a, shingles_a) in enumerate(indexed):
+        overlap_counts: Dict[int, int] = defaultdict(int)
+        for sh in shingles_a:
+            for j in shingle_to_blocks[sh]:
+                if j > i:
+                    overlap_counts[j] += 1
+        len_a = len(shingles_a)
+        for j in sorted(overlap_counts):
             rel_b, line_b, shingles_b = indexed[j]
             if rel_a == rel_b:
                 continue
-            inter = len(shingles_a & shingles_b)
-            if inter == 0:
-                continue
-            union = len(shingles_a | shingles_b)
+            inter = overlap_counts[j]
+            union = len_a + len(shingles_b) - inter
             sim = inter / union
             if sim >= similarity_threshold:
                 flagged_pairs.add((rel_a, line_a, rel_b, line_b))

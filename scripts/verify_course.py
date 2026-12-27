@@ -21,6 +21,7 @@ from verifier import (  # noqa: E402
     core as _core,
     exercise_checks as _exercise_checks,
     markdown_checks as _markdown_checks,
+    rust_audit as _rust_audit,
     security_checks as _security_checks,
     snapshot as _snapshot,
 )
@@ -29,6 +30,7 @@ from verifier.cli import main  # noqa: E402,F401
 _REEXPORT_MODULES = (
     _snapshot,
     _core,
+    _rust_audit,
     _security_checks,
     _cargo_checks,
     _markdown_checks,

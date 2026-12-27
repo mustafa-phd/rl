@@ -13,8 +13,8 @@ from verifier.core import (
     DEFAULT_POST_TABLE_HIGH_OVERLAP_THRESHOLD, DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
     DEFAULT_POST_TABLE_MIN_SHARED_TOKENS, DEFAULT_POST_TABLE_OVERLAP_THRESHOLD,
     HTML_WRAPPER_LINE_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    MARKDOWN_TABLE_SEP_RE, OVERLAP_STOPWORDS, OVERLAP_TOKEN_RE, _is_fence_close,
-    _parse_fence_open, strip_fenced_blocks_for_links,
+    MARKDOWN_TABLE_SEP_RE, OVERLAP_STOPWORDS, OVERLAP_TOKEN_RE, is_fence_close,
+    parse_fence_open, strip_fenced_blocks_for_links,
 )
 
 from .adjacent_fenced_blocks import _course_doc_label, _is_lesson_file
@@ -83,13 +83,13 @@ def verify_blockquote_length(
         inner_stripped = inner.strip()
 
         if in_quoted_fence:
-            if _is_fence_close(inner, q_fence_char, q_fence_len):
+            if is_fence_close(inner, q_fence_char, q_fence_len):
                 in_quoted_fence = False
                 q_fence_char = ""
                 q_fence_len = 0
             continue
 
-        opened = _parse_fence_open(inner)
+        opened = parse_fence_open(inner)
         if opened is not None:
             q_fence_char, q_fence_len, _ = opened
             in_quoted_fence = True
@@ -264,14 +264,14 @@ def verify_heading_table_spacing(
     prev_line_no = 0
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         if not in_fence:
-            opened = _parse_fence_open(raw_line)
+            opened = parse_fence_open(raw_line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 prev_was_heading = False
                 continue
         else:
-            if _is_fence_close(raw_line, fence_char, fence_len):
+            if is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
                 prev_was_heading = False
             continue

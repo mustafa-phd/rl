@@ -11,7 +11,7 @@ from verifier.cargo_checks import (
     extract_compile_fail_doctests,
 )
 from verifier.core import (
-    CompileFailDoctest, Stats, _WAVE2_STATE_BOUND_RE, _find_matching_angle,
+    CompileFailDoctest, Stats, WAVE2_STATE_BOUND_RE, find_matching_angle,
     first_diagnostic_line,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
@@ -174,7 +174,7 @@ def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
     for m in _WAVE2_GENERIC_STRUCT_HEAD_RE.finditer(masked_code):
         struct_name = m.group(1)
         lt_idx = m.end() - 1
-        gt_idx = _find_matching_angle(masked_code, lt_idx)
+        gt_idx = find_matching_angle(masked_code, lt_idx)
         if gt_idx is None:
             continue
         generic_params = masked_code[lt_idx + 1 : gt_idx]
@@ -185,7 +185,7 @@ def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
             if idx != -1 and idx < tail_end:
                 tail_end = idx
         where_tail = masked_code[gt_idx + 1 : tail_end]
-        if _WAVE2_STATE_BOUND_RE.search(generic_params) or _WAVE2_STATE_BOUND_RE.search(
+        if WAVE2_STATE_BOUND_RE.search(generic_params) or WAVE2_STATE_BOUND_RE.search(
             where_tail
         ):
             symbols.add(struct_name)

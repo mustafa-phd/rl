@@ -220,7 +220,7 @@ class TestWave5Seat1Level10GuardrailsAndOptionalCratesSync(unittest.TestCase):
             md.parent.mkdir(parents=True)
 
             # Positive: opening block using the sole optional non-workspace crate (`tokio_uring`)
-            # is recognized via `_OPTIONAL_NON_WORKSPACE_CRATES` without `working-opening lint`.
+            # is recognized via `OPTIONAL_NON_WORKSPACE_CRATES` without `working-opening lint`.
             good_opt = (
                 "# 5.1\n\n"
                 "يشرح هذا المثال تشغيل حلقة إدخال/إخراج غير متزامنة عبر حزمة `tokio_uring`.\n\n"

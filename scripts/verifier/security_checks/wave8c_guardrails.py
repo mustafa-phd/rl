@@ -11,16 +11,6 @@ from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 from .constant_time_helper import _strip_rust_file_exemptions
 
 
-# Retained for backwards-compatibility with existing unit tests; `verify_canonical_ed25519_key_guardrails`
-# now scans all `examples/*/src` crates dynamically.
-_CANONICAL_ED25519_TARGET_DIRS: Tuple[str, ...] = (
-    "examples/token-primitives/src",
-    "examples/level-05-web-db/src",
-    "examples/level-09-crypto-pqc/src",
-    "examples/level-09-fuzz/src",
-)
-
-
 def verify_ffi_foreign_mod_guardrails(
     code: str,
     loc: str,

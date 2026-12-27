@@ -61,15 +61,15 @@ class TestResolvedRootAndLinkFastPath(unittest.TestCase):
                 side_effect=AssertionError("resolve() must not run when '](' is absent"),
             ):
                 self.assertEqual(
-                    cargo_checks._extract_linked_exercise_crates(non_link_line, lesson, root),
+                    cargo_checks.extract_linked_exercise_crates(non_link_line, lesson, root),
                     ([], False),
                 )
                 self.assertEqual(
-                    cargo_checks._extract_linked_example_crates(non_link_line, lesson, root),
+                    cargo_checks._extract_line_linked_targets(non_link_line, lesson, root)[1],
                     [],
                 )
                 self.assertEqual(
-                    cargo_checks._extract_linked_example_formal_files(non_link_line, lesson, root),
+                    cargo_checks._extract_line_linked_targets(non_link_line, lesson, root)[0],
                     [],
                 )
 
@@ -90,20 +90,20 @@ class TestResolvedRootAndLinkFastPath(unittest.TestCase):
 
             snap = RepoSnapshot.build(root)
             with use_snapshot(snap):
-                crates, has_examples = cargo_checks._extract_linked_exercise_crates(
+                crates, has_examples = cargo_checks.extract_linked_exercise_crates(
                     ex_line, lesson, root, resolved_root=snap.resolved_root
                 )
                 self.assertEqual(crates, ["ex-01-demo"])
                 self.assertTrue(has_examples)
 
-                ex_crates = cargo_checks._extract_linked_example_crates(
+                ex_crates = cargo_checks._extract_line_linked_targets(
                     ex_line, lesson, root, resolved_root=snap.resolved_root
-                )
+                )[1]
                 self.assertEqual(ex_crates, ["level-01-demo"])
 
-                formal_files = cargo_checks._extract_linked_example_formal_files(
+                formal_files = cargo_checks._extract_line_linked_targets(
                     formal_line, lesson, root, resolved_root=snap.resolved_root
-                )
+                )[0]
                 self.assertEqual(formal_files, [formal_file])
 
 
@@ -113,7 +113,7 @@ class TestSecuritySubstringPreFilters(unittest.TestCase):
         errors: list[str] = []
         with mock.patch.object(
             security_checks,
-            "_extract_fn_decl_and_body_spans",
+            "extract_fn_decl_and_body_spans",
             side_effect=AssertionError("lexer must not run when 'verify_webhook' is absent"),
         ):
             security_checks._verify_webhook_nonce_mac_binding(clean_code, "demo.rs:1", errors)
@@ -136,7 +136,7 @@ class TestSecuritySubstringPreFilters(unittest.TestCase):
         errors: list[str] = []
         with mock.patch.object(
             security_checks,
-            "_collect_rust_literal_ranges",
+            "collect_rust_literal_ranges",
             side_effect=AssertionError("lexer must not run when no CT helper substring appears"),
         ):
             security_checks.verify_constant_time_helper_guardrails(clean_code, "demo.rs:1", errors)

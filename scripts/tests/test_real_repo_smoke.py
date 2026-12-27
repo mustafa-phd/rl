@@ -40,7 +40,7 @@ from verifier.security_checks.preauth_error_zero import (  # noqa: E402
 )
 from verifier.security_checks.shared_primitive_deduplication import (  # noqa: E402
     verify_canonical_encoder_no_panics,
-    verify_rust_guard_function_lengths,
+    verify_shared_primitive_deduplication,
 )
 from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
     verify_canonical_ed25519_key_guardrails,
@@ -188,7 +188,12 @@ class TestRealRepoSmoke(unittest.TestCase):
 
     def test_real_repo_passes_wave10d_primitives_and_guard_budgets(self) -> None:
         budget_errors: list[str] = []
-        verify_rust_guard_function_lengths(REPO_ROOT, budget_errors)
+        for rs_file in sorted((REPO_ROOT / "exercises").rglob("*.rs")):
+            rel_posix = rs_file.relative_to(REPO_ROOT).as_posix()
+            if "/target/" in f"/{rel_posix}/":
+                continue
+            raw = rs_file.read_text(encoding="utf-8")
+            verify_shared_primitive_deduplication(raw, raw, rel_posix, budget_errors)
         self.assertEqual(budget_errors, [], f"Guard fn budget errors: {budget_errors}")
 
         for rel in (

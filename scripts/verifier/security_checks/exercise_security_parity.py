@@ -6,15 +6,26 @@ import pathlib
 import re
 from typing import List, Optional, Sequence
 from verifier.core import (
-    CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS,
-    EX05_JWKS_COOLDOWN_VECTORS, EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS,
-    EX10_NOSTD_PARITY_VECTORS, EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE,
-    TYPESTATE_LINT_ALLOW_RE, _parse_workspace_members, classify_block,
-    extract_fenced_blocks, should_skip_block, strip_line_comments,
+    CANONICAL_PORT_REJECTION_VECTORS,
+    EX05_ALG_NONE_WHITESPACE_VECTORS,
+    EX05_JWKS_COOLDOWN_VECTORS,
+    EX05_OIDC_AZP_TEMPORAL_VECTORS,
+    EX09_TOKEN_LIFETIME_VECTORS,
+    EX10_NOSTD_PARITY_VECTORS,
+    EX11_HARDENING_PARITY_VECTORS,
+    TYPESTATE_LINT_ALLOW_FILE_RE,
+    TYPESTATE_LINT_ALLOW_RE,
+    parse_workspace_members,
+    extract_fenced_blocks,
 )
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+    audit_ast_checks_via_audit,
+    classify_block,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
     run_ex_guard_audit_batch,
+    should_skip_block,
+    strip_line_comments,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
@@ -477,7 +488,7 @@ def verify_single_global_alloc_harness(
 
     examples_manifest = repo_root / "examples" / "Cargo.toml"
     if examples_manifest.is_file():
-        for member in _parse_workspace_members(examples_manifest):
+        for member in parse_workspace_members(examples_manifest):
             if "/" in member or member == "rl-alloc-counter":
                 continue
             if ("examples", member) not in crates_with_alloc_budget_test:
@@ -488,7 +499,7 @@ def verify_single_global_alloc_harness(
 
     exercises_manifest = repo_root / "exercises" / "Cargo.toml"
     if exercises_manifest.is_file():
-        exercise_members = set(_parse_workspace_members(exercises_manifest))
+        exercise_members = set(parse_workspace_members(exercises_manifest))
         for member in REQUIRED_ALLOC_BUDGET_EXERCISES:
             if member not in exercise_members:
                 continue

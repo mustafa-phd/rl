@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import functools
 import pathlib
 import re
 from typing import List, Optional, Tuple
-from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_read_text
 
-from .constants_and_patterns import TEST_ATTR_NAME_RE
 from .basic_syntax_reteach_rule import CARGO_TOML_PACKAGE_NAME_RE
-from .code_block import _is_fence_close, _parse_fence_open
-from .is_miri_compile import _FN_DECL_RE, _FN_QUALIFIER_WORDS, _find_matching_brace
+from .code_block import is_fence_close, parse_fence_open
+from .constants_and_patterns import TEST_ATTR_NAME_RE
+from .is_miri_compile import FN_QUALIFIER_WORDS
 
 
-def _has_test_attribute(
+def has_test_attribute(
     code: str,
     decl_start: int,
     literal_ranges: List[Tuple[int, int]],
@@ -99,7 +97,7 @@ def _has_test_attribute(
             break
 
         matched_qual = False
-        for kw in _FN_QUALIFIER_WORDS:
+        for kw in FN_QUALIFIER_WORDS:
             kw_len = len(kw)
             if idx >= kw_len and code[idx - kw_len : idx] == kw:
                 before = idx - kw_len - 1
@@ -115,90 +113,7 @@ def _has_test_attribute(
     return False
 
 
-_FN_SIG_DELIM_RE = re.compile(r"[()\[\]<>;{]")
-
-
-@functools.lru_cache(maxsize=2048)
-def _extract_fn_decl_and_body_spans_cached(
-    code: str,
-) -> Tuple[Tuple[str, int, int, int], ...]:
-    """Cached immutable implementation of `_extract_fn_decl_and_body_spans`."""
-    masked = lex_rust2024_via_audit(code).masked_code
-    n = len(masked)
-    sig_search = _FN_SIG_DELIM_RE.search
-
-    spans: List[Tuple[str, int, int, int]] = []
-    for m in _FN_DECL_RE.finditer(masked):
-        fn_name = m.group(1)
-        scan = m.end()
-        paren_depth = 0
-        angle_depth = 0
-        bracket_depth = 0
-        saw_params = False
-        brace_idx: Optional[int] = None
-        while scan < n:
-            sm = sig_search(masked, scan)
-            if sm is None:
-                break
-            tok_start = sm.start()
-            tok_end = sm.end()
-            ch = masked[tok_start]
-            if ch == "(":
-                paren_depth += 1
-                saw_params = True
-                scan = tok_end
-            elif ch == ")":
-                if paren_depth > 0:
-                    paren_depth -= 1
-                scan = tok_end
-            elif ch == "[":
-                bracket_depth += 1
-                scan = tok_end
-            elif ch == "]":
-                if bracket_depth > 0:
-                    bracket_depth -= 1
-                scan = tok_end
-            elif ch == "<":
-                if paren_depth == 0 and bracket_depth == 0:
-                    angle_depth += 1
-                scan = tok_end
-            elif ch == ">":
-                if paren_depth == 0 and bracket_depth == 0:
-                    if tok_start > 0 and masked[tok_start - 1] == "-":
-                        pass
-                    elif angle_depth > 0:
-                        angle_depth -= 1
-                scan = tok_end
-            elif ch == ";":
-                if paren_depth == 0 and bracket_depth == 0 and angle_depth == 0 and saw_params:
-                    break
-                scan = tok_end
-            elif ch == "{":
-                if paren_depth == 0 and bracket_depth == 0 and angle_depth == 0 and saw_params:
-                    brace_idx = tok_start
-                    break
-                scan = tok_end
-        if brace_idx is not None:
-            close_idx = _find_matching_brace(code, brace_idx)
-            if close_idx is not None:
-                spans.append((fn_name, m.start(), brace_idx, close_idx + 1))
-    return tuple(spans)
-
-
-def _extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]]:
-    """Extract `(fn_name, decl_start, body_start, body_end)` spans for Rust function definitions."""
-    return list(_extract_fn_decl_and_body_spans_cached(code))
-
-
-def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
-    """Extract `(fn_name, body_start, body_end)` spans for Rust function definitions in comment-stripped code."""
-    return [
-        (fn_name, body_start, body_end)
-        for fn_name, _, body_start, body_end in _extract_fn_decl_and_body_spans(code)
-    ]
-
-
-def _mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:
+def mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:
     """Replace non-newline characters in the given `(start, end)` spans with spaces."""
     if not spans:
         return text
@@ -210,7 +125,7 @@ def _mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:
     return "".join(masked)
 
 
-def _skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str) -> Optional[int]:
+def skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str) -> Optional[int]:
     """Return index immediately after matching `close_ch` for `open_ch` at `start_idx`, or None."""
     if start_idx >= len(code) or code[start_idx] != open_ch:
         return None
@@ -226,7 +141,7 @@ def _skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str
     return None
 
 
-def _split_top_level_commas(body: str) -> List[str]:
+def split_top_level_commas(body: str) -> List[str]:
     """Split a struct field list by top-level commas (ignoring commas inside `<>`, `()`, `[]`, `{}`)."""
     parts: List[str] = []
     depth_angle = 0
@@ -264,15 +179,7 @@ def _split_top_level_commas(body: str) -> List[str]:
     return parts
 
 
-def _extract_brace_body(code: str, open_brace_idx: int) -> Optional[str]:
-    """Return the substring inside balanced `{ ... }` starting at `open_brace_idx`."""
-    close_idx = _find_matching_brace(code, open_brace_idx)
-    if close_idx is None:
-        return None
-    return code[open_brace_idx + 1 : close_idx]
-
-
-def _crate_package_name(crate_dir: pathlib.Path) -> str:
+def crate_package_name(crate_dir: pathlib.Path) -> str:
     """Return `[package] name` from `crate_dir/Cargo.toml`, falling back to `crate_dir.name`."""
     manifest = crate_dir / "Cargo.toml"
     if manifest.is_file():
@@ -285,7 +192,7 @@ def _crate_package_name(crate_dir: pathlib.Path) -> str:
     return crate_dir.name
 
 
-def _parse_workspace_members(manifest_path: pathlib.Path) -> Optional[List[str]]:
+def parse_workspace_members(manifest_path: pathlib.Path) -> Optional[List[str]]:
     """Parse `[workspace] members = [...]` from a Cargo.toml manifest using stdlib regex."""
     if not manifest_path.is_file():
         return None
@@ -366,12 +273,12 @@ CARGO_PACKAGE_ARG_RE = re.compile(r"(?:^|\s)(?:-p|--package)(?:\s+|=)([A-Za-z0-9
 MARKDOWN_LINK_TARGET_SUB_RE = re.compile(r"\]\([^)]*\)")
 
 
-_WAVE2_STATE_BOUND_RE = re.compile(
+WAVE2_STATE_BOUND_RE = re.compile(
     r":\s*[^,>{;]*\b(?:[A-Za-z_][A-Za-z0-9_]*State|(?:sealed|private)::Sealed)\b"
 )
 
 
-def _find_matching_angle(code: str, open_lt_idx: int) -> Optional[int]:
+def find_matching_angle(code: str, open_lt_idx: int) -> Optional[int]:
     """Return index of matching `>` for `code[open_lt_idx] == '<'`, ignoring `->` arrows."""
     n = len(code)
     if open_lt_idx < 0 or open_lt_idx >= n or code[open_lt_idx] != "<":
@@ -393,7 +300,7 @@ def _find_matching_angle(code: str, open_lt_idx: int) -> Optional[int]:
     return None
 
 
-def _find_matching_paren_end(masked: str, open_paren_idx: int) -> Optional[int]:
+def find_matching_paren_end(masked: str, open_paren_idx: int) -> Optional[int]:
     """Return index immediately after the matching `)` for `masked[open_paren_idx] == '('`."""
     depth = 0
     n = len(masked)
@@ -410,29 +317,37 @@ def _find_matching_paren_end(masked: str, open_paren_idx: int) -> Optional[int]:
     return None
 
 
-def _mask_rust_strings_and_comments(code: str) -> str:
-    """Replace Rust comments, string literals, and char literals with spaces (preserving newlines)."""
-    return lex_rust2024_via_audit(code).masked_code
-
-
-def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
-    """Return (line_no, line_text) pairs outside fenced code blocks."""
+def _strip_fenced_blocks_raw(text: str) -> Tuple[Tuple[int, str], ...]:
+    """Parse non-fenced `(line_no, line_text)` pairs into an immutable tuple."""
     result: List[Tuple[int, str]] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
     for idx, line in enumerate(text.splitlines(), 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
             result.append((idx, line))
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
-    return result
+    return tuple(result)
+
+
+def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
+    """Return (line_no, line_text) pairs outside fenced code blocks."""
+    snap = get_active_snapshot()
+    if snap is not None:
+        cache = snap.get_cache("stripped_fences")
+        cached = cache.get(text)
+        if cached is None:
+            cached = _strip_fenced_blocks_raw(text)
+            cache[text] = cached
+        return list(cached)
+    return list(_strip_fenced_blocks_raw(text))
 
 
 RUSTC_ERROR_CODE_RE = re.compile(r"\bE\d{4}\b")

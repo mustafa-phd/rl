@@ -267,7 +267,11 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
             tf_errors: list[str] = []
             verify_examples_target_feature_safety(root, tf_errors)
             self.assertTrue(
-                any("trampoline bypass" in e and "invoke_trampoline" in e for e in tf_errors),
+                any(
+                    ("safe-unsafe-fn-trampoline" in e or "trampoline bypass" in e)
+                    and "invoke_trampoline" in e
+                    for e in tf_errors
+                ),
                 tf_errors,
             )
 

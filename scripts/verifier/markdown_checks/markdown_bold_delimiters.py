@@ -7,12 +7,19 @@ import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
-    CodeBlock, LABELED_SUMMARY_HEADING_RE, LEVEL_DIR_NUM_RE, MARKDOWN_HR_RE,
-    MARKDOWN_LIST_ITEM_RE, MAX_CLOSING_TAKEAWAYS, MIN_CLOSING_TAKEAWAYS,
-    OPENING_META_ANNOUNCEMENT_RE, REQUIRED_LEN_PATTERNS, SKIP_COMMENT_PREFIXES,
-    strip_fenced_blocks_for_links, strip_line_comments,
+    CodeBlock,
+    LABELED_SUMMARY_HEADING_RE,
+    LEVEL_DIR_NUM_RE,
+    MARKDOWN_HR_RE,
+    MARKDOWN_LIST_ITEM_RE,
+    MAX_CLOSING_TAKEAWAYS,
+    MIN_CLOSING_TAKEAWAYS,
+    OPENING_META_ANNOUNCEMENT_RE,
+    REQUIRED_LEN_PATTERNS,
+    SKIP_COMMENT_PREFIXES,
+    strip_fenced_blocks_for_links,
 )
-from verifier.rust_audit import audit_ast_checks_via_audit, symbol_index_via_audit
+from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments, symbol_index_via_audit
 
 from .lesson_readme_backlink import _append_lesson_safety_finding
 from .source_urls import verify_source_urls

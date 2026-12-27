@@ -6,7 +6,8 @@ import pathlib
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, classify_block, extract_fenced_blocks, strip_line_comments
+from verifier.core import CodeBlock, extract_fenced_blocks
+from verifier.rust_audit import classify_block, strip_line_comments
 from verifier.parsers import is_rust_fence_info
 
 from .level06_appendix_guards import (

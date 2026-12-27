@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import pathlib
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest
 import re
-import tomllib
 from typing import Dict, List, Optional, Tuple
 
 from .parse_fence_info import CargoWorkspaceContext
+
+
+def get_shared_workspace_resolver(
+    repo_root: Optional[pathlib.Path] = None,
+) -> CargoWorkspaceResolver:
+    """Return a CargoWorkspaceResolver shared across the active RepoSnapshot."""
+    snap = get_active_snapshot()
+    if snap is not None:
+        resolved_root = repo_root.resolve() if repo_root is not None else snap.resolved_root
+        cache = snap.get_cache("workspace_resolver")
+        resolver = cache.get(resolved_root)
+        if resolver is None:
+            resolver = CargoWorkspaceResolver(resolved_root)
+            cache[resolved_root] = resolver
+        return resolver
+    return CargoWorkspaceResolver(repo_root)
 
 
 class CargoWorkspaceResolver:
@@ -37,8 +53,8 @@ class CargoWorkspaceResolver:
             candidate = cur / "Cargo.toml"
             if candidate.is_file():
                 try:
-                    data = tomllib.loads(candidate.read_text(encoding="utf-8"))
-                except (tomllib.TOMLDecodeError, OSError):
+                    data = load_manifest(candidate)
+                except (TOMLDecodeError, OSError):
                     data = {}
                 if isinstance(data.get("workspace"), dict):
                     found = candidate.resolve()
@@ -61,8 +77,8 @@ class CargoWorkspaceResolver:
 
         ws_root = ws_manifest.parent
         try:
-            ws_data = tomllib.loads(ws_manifest.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, OSError):
+            ws_data = load_manifest(ws_manifest)
+        except (TOMLDecodeError, OSError):
             ws_data = {}
         ws_section = ws_data.get("workspace")
         raw_ws_deps = ws_section.get("dependencies") if isinstance(ws_section, dict) else None
@@ -86,11 +102,11 @@ class CargoWorkspaceResolver:
                     member_manifests[rel_member] = member_manifest
                     pkg_name = member_dir.name
                     try:
-                        mdata = tomllib.loads(member_manifest.read_text(encoding="utf-8"))
+                        mdata = load_manifest(member_manifest)
                         pkg = mdata.get("package")
                         if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
                             pkg_name = pkg["name"]
-                    except (tomllib.TOMLDecodeError, OSError):
+                    except (TOMLDecodeError, OSError):
                         pass
                     member_manifests[pkg_name] = member_manifest
 

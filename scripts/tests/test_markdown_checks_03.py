@@ -193,15 +193,15 @@ class TestHeadingTableSpacingGuardrail(unittest.TestCase):
 
 class TestCommonMarkFenceAndCommentHelpers(unittest.TestCase):
     def test_parse_fence_open_and_close_commonmark_edge_cases(self) -> None:
-        self.assertEqual(verify_course._parse_fence_open("   ```rust,no_run"), ("`", 3, "rust,no_run"))
-        self.assertEqual(verify_course._parse_fence_open("~~~~markdown `ok`"), ("~", 4, "markdown `ok`"))
+        self.assertEqual(verify_course.parse_fence_open("   ```rust,no_run"), ("`", 3, "rust,no_run"))
+        self.assertEqual(verify_course.parse_fence_open("~~~~markdown `ok`"), ("~", 4, "markdown `ok`"))
         # CommonMark forbids backticks in backtick fence info strings.
-        self.assertIsNone(verify_course._parse_fence_open("```inline```"))
-        self.assertTrue(verify_course._is_fence_close("```   \t", "`", 3))
-        self.assertTrue(verify_course._is_fence_close("`````  ", "`", 3))
-        self.assertFalse(verify_course._is_fence_close("``", "`", 3))
-        self.assertFalse(verify_course._is_fence_close("``` extra", "`", 3))
-        self.assertFalse(verify_course._is_fence_close("~~~", "`", 3))
+        self.assertIsNone(verify_course.parse_fence_open("```inline```"))
+        self.assertTrue(verify_course.is_fence_close("```   \t", "`", 3))
+        self.assertTrue(verify_course.is_fence_close("`````  ", "`", 3))
+        self.assertFalse(verify_course.is_fence_close("``", "`", 3))
+        self.assertFalse(verify_course.is_fence_close("``` extra", "`", 3))
+        self.assertFalse(verify_course.is_fence_close("~~~", "`", 3))
 
     def test_strip_line_comments_preserves_strings_raw_strings_chars_lifetimes_and_strips_nested_blocks(self) -> None:
         code = (

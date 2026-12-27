@@ -343,9 +343,6 @@ TYPESTATE_LINT_ALLOW_RE = re.compile(r"//\s*typestate-lint:\s*allow\b")
 TYPESTATE_LINT_ALLOW_FILE_RE = re.compile(r"//\s*typestate-lint:\s*allow-file\b")
 
 
-MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
-
-
 WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
 
 
@@ -358,9 +355,6 @@ WEBHOOK_MAC_CALL_RE = re.compile(
 
 
 WEBHOOK_MAC_UPDATE_CALL_RE = re.compile(r"\.\s*update\s*\(")
-
-
-PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
 
 
 MAX_JWT_LEEWAY_SECS = 30

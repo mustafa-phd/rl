@@ -7,9 +7,13 @@ import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
-    ADDITIVE_AFTER_COUNT_RE, ADDITIVE_CLAUSE_LINE_RE, ARABIC_EXERCISE_COUNT_RE,
-    TEST_ATTR_LINE_RE, _mask_rust_literals, strip_fenced_blocks_for_links, strip_line_comments,
+    ADDITIVE_AFTER_COUNT_RE,
+    ADDITIVE_CLAUSE_LINE_RE,
+    ARABIC_EXERCISE_COUNT_RE,
+    TEST_ATTR_LINE_RE,
+    strip_fenced_blocks_for_links,
 )
+from verifier.rust_audit import mask_rust_literals, strip_line_comments
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 
@@ -36,7 +40,7 @@ def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, in
             if not rs_file.is_file():
                 continue
             rs_text = snapshot_read_text(rs_file)
-            cleaned = _mask_rust_literals(strip_line_comments(rs_text))
+            cleaned = mask_rust_literals(strip_line_comments(rs_text))
             rel = rs_file.relative_to(crate_dir).as_posix()
             counts[rel] = len(TEST_ATTR_LINE_RE.findall(cleaned))
     return counts
@@ -66,11 +70,6 @@ def _resolve_effective_file_test_counts(
         if delegated_total > 0:
             effective[rel].add(direct_count + delegated_total)
     return effective
-
-
-def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
-    """Count `#[test]` and path-qualified test attributes across `src/` and `tests/` of an exercise crate."""
-    return sum(_count_crate_test_functions_by_file(crate_dir).values())
 
 
 CHECKLIST_TOTAL_COUNT_RE = re.compile(

@@ -4,31 +4,31 @@ from __future__ import annotations
 
 import pathlib
 import re
-import tomllib
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
     BLOCKQUOTE_PREFIX_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE, MARKDOWN_HEADING_RE,
-    MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE, _is_fence_close,
-    _parse_fence_open, extract_fenced_blocks,
+    MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE, is_fence_close,
+    parse_fence_open, extract_fenced_blocks,
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import (
+    TOMLDecodeError, load_manifest,
     get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files,
     snapshot_read_text, snapshot_resolved_root,
 )
 
 from .miri_block import (
     CrateSymbolIndex, _EXERCISE_README_ROW_CRATE_RE, _MARKDOWN_LINK_SPAN_RE,
-    _NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _RUST_IDENT_TOKEN_RE, _RUST_MACRO_DEF_RE,
-    _STARTER_LAB_MARKER_RE,
+    NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _RUST_IDENT_TOKEN_RE, _RUST_MACRO_DEF_RE,
+    STARTER_LAB_MARKER_RE,
 )
 from .collect_exercise_crate import (
-    _extract_candidate_rust_symbols, _extract_line_linked_targets,
-    _extract_linked_exercise_crates, _get_example_crate_symbols, _get_exercise_crate_symbols,
-    _index_rust_file_symbols, _symbol_exists_in_crate,
+    extract_candidate_rust_symbols, _extract_line_linked_targets,
+    extract_linked_exercise_crates, get_example_crate_symbols, _get_exercise_crate_symbols,
+    _index_rust_file_symbols, symbol_exists_in_crate,
 )
 
 
@@ -58,18 +58,18 @@ def verify_starter_lab_symbol_parity(
         for crate_name in target_crates:
             union_syms.merge(_get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache))
         crate_label = ", ".join(target_crates)
-        for sym in _extract_candidate_rust_symbols(line_text):
-            if not _symbol_exists_in_crate(sym, union_syms, strict_visibility=False):
+        for sym in extract_candidate_rust_symbols(line_text):
+            if not symbol_exists_in_crate(sym, union_syms, strict_visibility=False):
                 errors.append(
                     f"{rel}:{line_no}: exercise-symbol-drift lint: Starter Lab references "
                     f"`{sym}` which was not found in linked exercise crate `{crate_label}`"
                 )
 
     for idx, (line_no, line) in enumerate(lines):
-        if not _STARTER_LAB_MARKER_RE.search(line):
+        if not STARTER_LAB_MARKER_RE.search(line):
             continue
 
-        header_crates, _ = _extract_linked_exercise_crates(
+        header_crates, _ = extract_linked_exercise_crates(
             line, file_path, repo_root, resolved_root=resolved_root
         )
         if header_crates:
@@ -107,7 +107,7 @@ def verify_starter_lab_symbol_parity(
             if not is_bullet_or_quote:
                 break
             saw_continuation = True
-            sub_crates, sub_has_examples = _extract_linked_exercise_crates(
+            sub_crates, sub_has_examples = extract_linked_exercise_crates(
                 sub_line, file_path, repo_root, resolved_root=resolved_root
             )
             if sub_crates:
@@ -144,26 +144,12 @@ def verify_exercise_readme_symbol_parity(
             continue
         crate_syms = _get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache)
         fix_list_cell = cells[3]
-        for sym in _extract_candidate_rust_symbols(fix_list_cell):
-            if not _symbol_exists_in_crate(sym, crate_syms, strict_visibility=False):
+        for sym in extract_candidate_rust_symbols(fix_list_cell):
+            if not symbol_exists_in_crate(sym, crate_syms, strict_visibility=False):
                 errors.append(
                     f"exercises/README.md:{line_no}: exercise-symbol-drift lint: fix-list column "
                     f"references `{sym}` which was not found in exercise crate `{crate_name}`"
                 )
-
-
-def _extract_linked_example_crates(
-    line: str,
-    file_path: pathlib.Path,
-    repo_root: pathlib.Path,
-    *,
-    resolved_root: Optional[pathlib.Path] = None,
-) -> List[str]:
-    """Return `examples/<crate>` directory names linked via relative Markdown links on `line`."""
-    _, example_crates, _, _ = _extract_line_linked_targets(
-        line, file_path, repo_root, resolved_root=resolved_root
-    )
-    return example_crates
 
 
 def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
@@ -175,7 +161,7 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
     buf: List[str] = []
     for raw_line in text.splitlines():
         if not in_rust:
-            opened = _parse_fence_open(raw_line)
+            opened = parse_fence_open(raw_line)
             if opened is not None:
                 fc, fl, info = opened
                 tokens = info.strip().split()
@@ -184,7 +170,7 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
                     fence_char, fence_len = fc, fl
                     buf = []
         else:
-            if _is_fence_close(raw_line, fence_char, fence_len):
+            if is_fence_close(raw_line, fence_char, fence_len):
                 masked = lex_rust2024_via_audit("\n".join(buf)).masked_code
                 symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
                 for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
@@ -194,20 +180,6 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
             else:
                 buf.append(raw_line)
     return symbols
-
-
-def _extract_linked_example_formal_files(
-    line: str,
-    file_path: pathlib.Path,
-    repo_root: pathlib.Path,
-    *,
-    resolved_root: Optional[pathlib.Path] = None,
-) -> List[pathlib.Path]:
-    """Return resolved `examples/<crate>/formal/*.rs` file paths linked via Markdown links on `line`."""
-    formal_files, _, _, _ = _extract_line_linked_targets(
-        line, file_path, repo_root, resolved_root=resolved_root
-    )
-    return formal_files
 
 
 def _collect_formal_file_symbols(
@@ -269,10 +241,10 @@ def verify_example_link_symbol_parity(
                 or f.relative_to(resolved_root).as_posix()
                 for f in formal_files
             )
-            for sym in _extract_candidate_rust_symbols(
-                line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+            for sym in extract_candidate_rust_symbols(
+                line, extra_non_crate=NON_CRATE_EXAMPLE_PROSE_SYMBOLS
             ):
-                if not _symbol_exists_in_crate(sym, formal_syms, strict_visibility=False):
+                if not symbol_exists_in_crate(sym, formal_syms, strict_visibility=False):
                     errors.append(
                         f"{rel}:{line_no}: example-symbol-drift lint: line references `{sym}` "
                         f"which was not found in linked formal verification file `{formal_label}`"
@@ -294,7 +266,7 @@ def verify_example_link_symbol_parity(
         allowed_syms = CrateSymbolIndex()
         for crate_name in example_crates:
             allowed_syms.merge(
-                _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
+                get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
             )
         for ex_crate in exercise_crates:
             allowed_syms.merge(
@@ -303,10 +275,10 @@ def verify_example_link_symbol_parity(
         # Inline lesson Rust blocks provide local symbols only when not private-only/deprecated in the crate.
         allowed_syms.all_tokens.update(lesson_rust_syms)
         crate_label = ", ".join(example_crates)
-        for sym in _extract_candidate_rust_symbols(
-            line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+        for sym in extract_candidate_rust_symbols(
+            line, extra_non_crate=NON_CRATE_EXAMPLE_PROSE_SYMBOLS
         ):
-            if not _symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
+            if not symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
                 errors.append(
                     f"{rel}:{line_no}: example-symbol-drift lint: line references `{sym}` "
                     f"which is missing, private-only, deprecated, or has an invalid enum variant "
@@ -381,8 +353,8 @@ def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:
     if not manifest.is_file():
         return []
     try:
-        data = tomllib.loads(snapshot_read_text(manifest))
-    except (tomllib.TOMLDecodeError, OSError):
+        data = load_manifest(manifest)
+    except (TOMLDecodeError, OSError):
         return []
     raw_features = data.get("features")
     if not isinstance(raw_features, dict):
@@ -455,10 +427,10 @@ def _details_disclosure_lines(text: str) -> Set[int]:
         if in_fence:
             if depth > 0:
                 lines_in_details.add(line_no)
-            if _is_fence_close(raw_line, fence_char, fence_len):
+            if is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
             continue
-        opened = _parse_fence_open(raw_line)
+        opened = parse_fence_open(raw_line)
         if opened is not None:
             fence_char, fence_len, _ = opened
             in_fence = True

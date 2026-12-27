@@ -63,8 +63,8 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
         self.assertEqual(c2.text, "/* outer /* inner */ still comment */")
         self.assertTrue(c2.is_block)
 
-        # Quotes inside comments must not corrupt _mask_rust_literals
-        literals_masked = verify_course._mask_rust_literals(code)
+        # Quotes inside comments must not corrupt mask_rust_literals
+        literals_masked = verify_course.mask_rust_literals(code)
         self.assertIn("don't panic", literals_masked)
         self.assertNotIn("// SAFETY: raw cstr", literals_masked)
         self.assertIn("&'a str", literals_masked)
@@ -100,7 +100,8 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
         self.assertEqual(lex.source, code)
         self.assertEqual(len(lex.masked_code), len(code))
         self.assertEqual(lex.masked_code.count("\n"), code.count("\n"))
-        self.assertEqual(lex.line_ranges, verify_course._compute_line_ranges(code))
+        from verifier.rust_audit import compute_line_ranges
+        self.assertEqual(lex.line_ranges, compute_line_ranges(code))
 
         # Exact outer attribute span (inner #![...] must NOT be in attr_spans)
         self.assertEqual(len(lex.attr_spans), 1)
@@ -216,19 +217,19 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
         with self.assertRaises(AttributeError):
             lex1.masked_code = "mutated"  # type: ignore[misc]
 
-        # _extract_fn_decl_and_body_spans must return a fresh list so caller mutation cannot corrupt cache
-        spans1 = verify_course._extract_fn_decl_and_body_spans(sample)
+        # extract_fn_decl_and_body_spans must return a fresh list so caller mutation cannot corrupt cache
+        spans1 = verify_course.extract_fn_decl_and_body_spans(sample)
         self.assertEqual(len(spans1), 1)
         self.assertEqual(spans1[0][0], "alpha")
         spans1.clear()
-        spans2 = verify_course._extract_fn_decl_and_body_spans(sample)
+        spans2 = verify_course.extract_fn_decl_and_body_spans(sample)
         self.assertEqual(len(spans2), 1)
         self.assertEqual(spans2[0][0], "alpha")
 
-        # _find_matching_brace skips braces inside raw/byte/C/char literals and caches hits
+        # find_matching_brace skips braces inside raw/byte/C/char literals and caches hits
         brace_idx = sample.index("{")
-        close1 = verify_course._find_matching_brace(sample, brace_idx)
-        close2 = verify_course._find_matching_brace(sample, brace_idx)
+        close1 = verify_course.find_matching_brace(sample, brace_idx)
+        close2 = verify_course.find_matching_brace(sample, brace_idx)
         self.assertEqual(close1, len(sample) - 2)
         self.assertEqual(close1, close2)
 

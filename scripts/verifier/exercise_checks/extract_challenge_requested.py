@@ -6,10 +6,13 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_RE, _is_fence_close,
-    _parse_fence_open, classify_block, extract_fenced_blocks,
+    ANTI_SPOILER_EXERCISE_DIR_RE,
+    ANTI_SPOILER_LEVEL_DIR_RE,
+    is_fence_close,
+    parse_fence_open,
+    extract_fenced_blocks,
 )
-from verifier.rust_audit import inspect_exercise_via_audit
+from verifier.rust_audit import classify_block, inspect_exercise_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .drill_comment_spoilers import (
@@ -298,13 +301,13 @@ def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:
 
     for idx, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
 

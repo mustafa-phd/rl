@@ -35,7 +35,7 @@ from verifier.cargo_checks.examples_readme_inventory import (
     verify_examples_reverse_pub_mod_coverage,
     verify_exercises_catalog_subcrate_parity,
 )
-from verifier.core import CodeBlock, Stats, _rustc_worker_count
+from verifier.core import CodeBlock, Stats, rustc_worker_count
 from verifier.exercise_checks import (
     check_sloc_ceilings_zero_slack,
     verify_cross_level_challenge_anti_spoilers,
@@ -57,6 +57,7 @@ from verifier.exercise_checks import (
     verify_lesson_challenge_self_spoilers,
     verify_lesson_challenge_solution_parity,
     verify_lesson_exercise_anti_spoilers,
+    verify_lesson_exercise_coverage,
     verify_lesson_prose_symbol_drift,
     verify_lesson_walkthrough_consistency,
     verify_level08_abi_and_anti_spoilers,
@@ -127,7 +128,7 @@ def run_rust_compile_phase(
         verify_rust_block(block, repo_root, block_tmp, local_stats, local_errors, args.verbose)
         return local_stats, local_errors
 
-    workers = min(_rustc_worker_count(), len(pending_rust_blocks))
+    workers = min(rustc_worker_count(), len(pending_rust_blocks))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         for local_stats, local_errors in executor.map(
             _run_rust_block, enumerate(pending_rust_blocks)
@@ -237,6 +238,7 @@ def run_repo_wide_phase(
     verify_level_readme_symbol_locations(repo_root, errors)
     verify_bibliography_parity(repo_root, errors)
     verify_exercise_test_counts(repo_root, errors)
+    verify_lesson_exercise_coverage(repo_root, errors)
     verify_exercise_readme_inventory(repo_root, errors)
     verify_exercises_catalog_subcrate_parity(repo_root, errors)
     verify_exercise_readme_symbol_parity(

@@ -5,19 +5,18 @@ from __future__ import annotations
 import os
 import pathlib
 import re
-import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import (
     CodeBlock,
     WALKTHROUGH_MARKER_RE,
-    _parse_workspace_members,
-    classify_block,
+    parse_workspace_members,
     extract_fenced_blocks,
     strip_fenced_blocks_for_links,
 )
+from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_course_lesson_path, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, load_manifest, snapshot_read_text
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -326,7 +325,7 @@ def verify_shared_primitive_crates_parity(
         return
 
     manifest = examples_dir / "Cargo.toml"
-    ws_members = set(_parse_workspace_members(manifest) or [])
+    ws_members = set(parse_workspace_members(manifest) or [])
     readme_text = snapshot_read_text(root_readme)
 
     check_full_inventory = manifest.is_file() and (
@@ -418,8 +417,8 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
 def _parse_cargo_shared_deps(manifest_path: pathlib.Path) -> Set[str]:
     """Return shared primitive crates declared in `[dependencies]` or `[dev-dependencies]`."""
     try:
-        parsed = tomllib.loads(snapshot_read_text(manifest_path))
-    except (OSError, tomllib.TOMLDecodeError):
+        parsed = load_manifest(manifest_path)
+    except (OSError, TOMLDecodeError):
         return set()
     found: Set[str] = set()
     for section in ("dependencies", "dev-dependencies"):

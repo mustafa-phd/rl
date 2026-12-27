@@ -9,7 +9,7 @@ from verifier.core import (
     DEFAULT_MAX_LESSON_TABLE_ROW_CHARS, DEFAULT_MAX_LIST_BLOCK_CHARS,
     DEFAULT_MAX_LIST_BLOCK_ITEMS, DEFAULT_MAX_README_TABLE_ROW_CHARS, HTML_WRAPPER_LINE_RE,
     MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    README_TABLE_ROW_GUARDRAIL_PATHS, _is_fence_close, _parse_fence_open,
+    README_TABLE_ROW_GUARDRAIL_PATHS, is_fence_close, parse_fence_open,
     strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import (
@@ -67,13 +67,13 @@ def _check_table_row_lengths(
     fence_len = 0
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         if not in_fence:
-            opened = _parse_fence_open(raw_line)
+            opened = parse_fence_open(raw_line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if _is_fence_close(raw_line, fence_char, fence_len):
+            if is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
             continue
         stripped = raw_line.lstrip()

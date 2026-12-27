@@ -13,14 +13,15 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import verify_course  # noqa: E402
 from verifier.cargo_checks import (  # noqa: E402
-    _OPTIONAL_NON_WORKSPACE_CRATES,
+    OPTIONAL_NON_WORKSPACE_CRATES,
     _has_unavailable_external_crate,
     _should_execute_external_bin,
     classify_external_rust_block,
     verify_fenced_c_blocks,
     verify_ffi_c_interop_crates,
 )
-from verifier.core import CodeBlock, classify_block, is_miri_compile_only_tool_block  # noqa: E402
+from verifier.core import CodeBlock  # noqa: E402
+from verifier.rust_audit import classify_block, is_miri_compile_only_tool_block  # noqa: E402
 from verifier.exercise_checks import verify_sloc_and_inline_test_guardrails  # noqa: E402
 from verifier.markdown_checks import (  # noqa: E402
     verify_excluded_platform_domains,
@@ -291,7 +292,7 @@ class TestWave6BSecurityGuardrails(unittest.TestCase):
 
 class TestWave6BAllowlistPedagogyAndRatchets(unittest.TestCase):
     def test_optional_non_workspace_crates_pruned_to_tokio_uring_only(self) -> None:
-        self.assertEqual(_OPTIONAL_NON_WORKSPACE_CRATES, frozenset({"tokio_uring"}))
+        self.assertEqual(OPTIONAL_NON_WORKSPACE_CRATES, frozenset({"tokio_uring"}))
         self.assertTrue(_has_unavailable_external_crate("use tokio_uring::fs;"))
         self.assertFalse(_has_unavailable_external_crate("use cookie::Cookie;"))
         self.assertFalse(_has_unavailable_external_crate("use quinn::Endpoint;"))

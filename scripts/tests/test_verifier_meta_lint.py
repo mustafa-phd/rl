@@ -29,6 +29,11 @@ class VerifierMetaLintTests(unittest.TestCase):
                 "    return bool(_USED_RE.search(s))\n",
                 encoding="utf-8",
             )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.sample_check import run\n"
+                "run('foo')\n",
+                encoding="utf-8",
+            )
             errors: list[str] = []
             verify_verifier_meta_lint(root, errors)
             self.assertEqual(len(errors), 1, errors)
@@ -73,11 +78,16 @@ class VerifierMetaLintTests(unittest.TestCase):
             vdir.mkdir(parents=True)
             (vdir / "new_parser.py").write_text(
                 "import re\n"
-                "from verifier.core import _mask_rust_strings_and_comments\n\n"
+                "from .helpers import _mask_rust_strings_and_comments\n\n"
                 "_FN_RE = re.compile(r'\\bfn\\s+([a-z_][a-z0-9_]*)\\b')\n\n"
                 "def extract_fns_by_regex(src: str) -> list[str]:\n"
                 "    masked = _mask_rust_strings_and_comments(src)\n"
                 "    return _FN_RE.findall(masked)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.new_parser import extract_fns_by_regex\n"
+                "extract_fns_by_regex('')\n",
                 encoding="utf-8",
             )
             errors: list[str] = []
@@ -96,24 +106,29 @@ class VerifierMetaLintTests(unittest.TestCase):
             vdir.mkdir(parents=True)
             (vdir / "core.py").write_text(
                 "import re\n\n"
-                "_DEAD_IMPORTED_RE = re.compile(r'dead')\n"
-                "_USED_ALIASED_RE = re.compile(r'live')\n",
+                "DEAD_IMPORTED_RE = re.compile(r'dead')\n"
+                "USED_ALIASED_RE = re.compile(r'live')\n",
                 encoding="utf-8",
             )
             (vdir / "consumer.py").write_text(
                 "from verifier.core import (\n"
-                "    _DEAD_IMPORTED_RE,\n"
-                "    _USED_ALIASED_RE as _LIVE_RE,\n"
+                "    DEAD_IMPORTED_RE,\n"
+                "    USED_ALIASED_RE as LIVE_RE,\n"
                 ")\n\n"
                 "def check(s: str) -> bool:\n"
-                "    return bool(_LIVE_RE.search(s))\n",
+                "    return bool(LIVE_RE.search(s))\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.consumer import check\n"
+                "check('live')\n",
                 encoding="utf-8",
             )
             errors: list[str] = []
             verify_verifier_meta_lint(root, errors)
             self.assertEqual(len(errors), 1, errors)
-            self.assertIn("_DEAD_IMPORTED_RE", errors[0])
-            self.assertNotIn("_USED_ALIASED_RE", errors[0])
+            self.assertIn("DEAD_IMPORTED_RE", errors[0])
+            self.assertNotIn("USED_ALIASED_RE", errors[0])
 
     def test_rejects_stale_frozen_mask_rust_caller_allowlist_entry(self) -> None:
         from unittest import mock
@@ -173,6 +188,11 @@ class VerifierMetaLintTests(unittest.TestCase):
                 "def ok() -> int:\n    return 1\n",
                 encoding="utf-8",
             )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.clean_mod import ok\n"
+                "ok()\n",
+                encoding="utf-8",
+            )
             errors: list[str] = []
             verify_verifier_meta_lint(root, errors)
             self.assertTrue(
@@ -227,6 +247,79 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("_DEAD_SET", joined)
             self.assertIn("compat_wrapper", joined)
             self.assertNotIn("real_check", joined)
+
+    def test_rejects_unused_multiline_singleline_and_test_only_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg = root / "scripts" / "verifier" / "core"
+            pkg.mkdir(parents=True)
+            (pkg / "helpers.py").write_text(
+                "def _dead_single_line(ch: str) -> bool:\n"
+                "    return ch.isalnum() or ch == '_'\n\n"
+                "def _dead_multi_line(items: list[int]) -> int:\n"
+                "    total = 0\n"
+                "    for x in items:\n"
+                "        total += x\n"
+                "    return total\n\n"
+                "def _test_only_helper() -> int:\n"
+                "    return 42\n\n"
+                "def active_helper() -> int:\n"
+                "    return 1\n",
+                encoding="utf-8",
+            )
+            tests_dir = root / "scripts" / "tests"
+            tests_dir.mkdir(parents=True)
+            (tests_dir / "test_helpers.py").write_text(
+                "from verifier.core.helpers import _test_only_helper\n"
+                "_test_only_helper()\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.core.helpers import active_helper\n"
+                "active_helper()\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("_dead_single_line", joined)
+            self.assertIn("_dead_multi_line", joined)
+            self.assertIn("_test_only_helper", joined)
+            self.assertNotIn("active_helper", joined)
+
+    def test_rejects_cross_package_private_import_layering_inversion_and_direct_tomllib(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            core_dir = root / "scripts" / "verifier" / "core"
+            mc_dir = root / "scripts" / "verifier" / "markdown_checks"
+            core_dir.mkdir(parents=True)
+            mc_dir.mkdir(parents=True)
+            (core_dir / "bad_layer.py").write_text(
+                "import tomllib\n"
+                "from verifier.rust_audit import lex_rust2024_via_audit\n\n"
+                "def run_core(s: str) -> object:\n"
+                "    return (tomllib.loads(s), lex_rust2024_via_audit(s))\n",
+                encoding="utf-8",
+            )
+            (mc_dir / "bad_priv.py").write_text(
+                "from verifier.core import _private_helper\n\n"
+                "def run_mc() -> object:\n"
+                "    return _private_helper()\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.core.bad_layer import run_core\n"
+                "from verifier.markdown_checks.bad_priv import run_mc\n"
+                "run_core('')\n"
+                "run_mc()\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("direct `tomllib` import", joined)
+            self.assertIn("layering inversion", joined)
+            self.assertIn("cross-package private import `_private_helper`", joined)
 
 
 if __name__ == "__main__":

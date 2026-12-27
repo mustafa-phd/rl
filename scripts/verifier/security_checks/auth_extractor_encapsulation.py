@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 from typing import List, Optional, Set, Tuple
-from verifier.core import _extract_brace_body
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, lex_rust2024_via_audit, strip_cfg_test_via_audit,
+    audit_ast_checks_via_audit,
+    extract_brace_body,
+    lex_rust2024_via_audit,
+    strip_cfg_test_via_audit,
     symbol_index_via_audit,
 )
 
@@ -157,7 +159,7 @@ def verify_app_state_and_order_by_guardrails(
             open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
             if open_brace is None:
                 continue
-            body = _extract_brace_body(masked_no_test, open_brace)
+            body = extract_brace_body(masked_no_test, open_brace)
             if body is None:
                 continue
             if _PUB_AUTH_KEY_FIELD_RE.search(body):
@@ -265,7 +267,7 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
             open_brace = _find_async_fn_body_open_brace(non_test, m.end())
             if open_brace is None:
                 continue
-            body = _extract_brace_body(non_test, open_brace)
+            body = extract_brace_body(non_test, open_brace)
             if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
                 errors.append(
                     f"{loc}: security-drift lint: `struct CacheKeyPolicy` must not declare raw "
@@ -277,7 +279,7 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
             open_brace = _find_async_fn_body_open_brace(non_test, m.end())
             if open_brace is None:
                 continue
-            body = _extract_brace_body(non_test, open_brace)
+            body = extract_brace_body(non_test, open_brace)
             if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
                 errors.append(
                     f"{loc}: security-drift lint: `struct JwtHeaderPolicy` must not declare raw "
@@ -310,7 +312,7 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
             open_brace = _find_async_fn_body_open_brace(non_test, m.end())
             if open_brace is None:
                 continue
-            body = _extract_brace_body(non_test, open_brace)
+            body = extract_brace_body(non_test, open_brace)
             if body is not None and _EXPECT_CALL_RE.search(body):
                 errors.append(
                     f"{loc}: security-drift lint: `impl HttpsIssuer` must not call `.expect(` "
@@ -322,7 +324,7 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
             open_brace = _find_async_fn_body_open_brace(non_test, m.end())
             if open_brace is None:
                 continue
-            body = _extract_brace_body(non_test, open_brace)
+            body = extract_brace_body(non_test, open_brace)
             if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
                 errors.append(
                     f"{loc}: security-drift lint: `struct GraphQlGuardPolicy` must not declare "

@@ -8,19 +8,45 @@ import sys
 import weakref
 from typing import List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CHECKED_ARITH_OPTION_ORD_RE, CodeBlock, EXTERNAL_HEADER_SERDE_RE, GRAPHQL_RECURSIVE_DFS_RE,
-    GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE, JWT_CASE_SENSITIVE_TYP_RE, JWT_LEEWAY_ASSIGN_RE,
-    JWT_LIFETIME_BOUND_GUARD_RE, JWT_NBF_EXP_WINDOW_GUARD_RE, JWT_VALIDATE_NBF_RE,
-    JWT_VALIDATION_NEW_RE, MAX_JWT_LEEWAY_SECS, PASETORS_IMPLICIT_ASSERTION_RE,
-    RETENTION_LEEWAY_FN_RE, REVOCATION_STORE_TRAIT_RE, SECURITY_DRIFT_LINT_ALLOW_RE,
-    SERDE_DERIVE_RE, TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE, WEBHOOK_MAC_CALL_RE,
-    WEBHOOK_MAC_UPDATE_CALL_RE, WEBHOOK_NONCE_IDENT_RE, WEBHOOK_NONCE_PARAM_RE,
-    _extract_brace_body, _extract_fn_body_spans, _extract_fn_decl_and_body_spans,
-    _is_fence_close, _mask_rust_literals, _mask_spans, _parse_fence_open, strip_line_comments,
+    CHECKED_ARITH_OPTION_ORD_RE,
+    CodeBlock,
+    EXTERNAL_HEADER_SERDE_RE,
+    GRAPHQL_RECURSIVE_DFS_RE,
+    GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE,
+    JWT_CASE_SENSITIVE_TYP_RE,
+    JWT_LEEWAY_ASSIGN_RE,
+    JWT_LIFETIME_BOUND_GUARD_RE,
+    JWT_NBF_EXP_WINDOW_GUARD_RE,
+    JWT_VALIDATE_NBF_RE,
+    JWT_VALIDATION_NEW_RE,
+    MAX_JWT_LEEWAY_SECS,
+    PASETORS_IMPLICIT_ASSERTION_RE,
+    RETENTION_LEEWAY_FN_RE,
+    REVOCATION_STORE_TRAIT_RE,
+    SECURITY_DRIFT_LINT_ALLOW_RE,
+    SERDE_DERIVE_RE,
+    TYPESTATE_LINT_ALLOW_FILE_RE,
+    TYPESTATE_LINT_ALLOW_RE,
+    WEBHOOK_MAC_CALL_RE,
+    WEBHOOK_MAC_UPDATE_CALL_RE,
+    WEBHOOK_NONCE_IDENT_RE,
+    WEBHOOK_NONCE_PARAM_RE,
+    is_fence_close,
+    mask_spans,
+    parse_fence_open,
+    split_top_level_commas,
 )
 from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
-    RustLexResult, audit_ast_checks_via_audit, crate_id_for_rs_path, lex_rust2024_via_audit,
+    RustLexResult,
+    audit_ast_checks_via_audit,
+    crate_id_for_rs_path,
+    extract_brace_body,
+    extract_fn_body_spans,
+    extract_fn_decl_and_body_spans,
+    lex_rust2024_via_audit,
+    mask_rust_literals,
+    strip_line_comments,
 )
 from verifier.snapshot import (
     get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -64,22 +90,6 @@ _DERIVE_DEFAULT_STRUCT_RE = re.compile(
 _DERIVE_ATTR_RE = re.compile(r"#\[\s*derive\s*\(([^)]*)\)\s*\]", re.S)
 
 
-def _split_top_level_commas(text: str) -> List[str]:
-    parts, depth, start = [], 0, 0
-    for idx, ch in enumerate(text):
-        if ch in "<([":
-            depth += 1
-        elif ch in ">)]" and depth > 0:
-            depth -= 1
-        elif ch == "," and depth == 0:
-            if part := text[start:idx].strip():
-                parts.append(part)
-            start = idx + 1
-    if tail := text[start:].strip():
-        parts.append(tail)
-    return parts
-
-
 def _extract_angle_group(code: str, open_idx: int) -> Optional[Tuple[str, int]]:
     if open_idx >= len(code) or code[open_idx] != "<":
         return None
@@ -103,7 +113,7 @@ def _extract_struct_header_and_body(code: str, after_generics_idx: int) -> Tuple
     if idx >= len(code) or code[idx] == ";":
         return tail, ""
     if code[idx] == "{":
-        return tail, _extract_brace_body(code, idx) or ""
+        return tail, extract_brace_body(code, idx) or ""
     return tail, (_extract_paren_args(code, idx) or "") if code[idx] == "(" else ""
 
 
@@ -114,8 +124,8 @@ def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> N
     has_mod_boundary = _ANY_MOD_BLOCK_RE.search(masked) is not None
     for bm in _GENERIC_BUILDER_STRUCT_RE.finditer(masked):
         type_params = [
-            p for p in _split_top_level_commas(bm.group(1))
-            if not p.startswith("'") and not p.startswith("const ")
+            p for raw in split_top_level_commas(bm.group(1))
+            if (p := raw.strip()) and not p.startswith("'") and not p.startswith("const ")
         ]
         if not type_params:
             continue
@@ -164,8 +174,8 @@ def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> N
         if not any(re.search(r"\bDefault\b", am.group(1)) for am in _DERIVE_ATTR_RE.finditer(attrs_text)):
             continue
         type_params = [
-            p for p in _split_top_level_commas(generics_inner)
-            if not p.startswith("'") and not p.startswith("const ")
+            p for raw in split_top_level_commas(generics_inner)
+            if (p := raw.strip()) and not p.startswith("'") and not p.startswith("const ")
         ]
         if not type_params:
             continue
@@ -276,12 +286,12 @@ def _compute_exempted_lines(
         if in_compile_fail_doc:
             if doc_match:
                 exempt_lines.add(line_no)
-                if _is_fence_close(doc_match.group(2), doc_fence_char, doc_fence_len):
+                if is_fence_close(doc_match.group(2), doc_fence_char, doc_fence_len):
                     in_compile_fail_doc = False
                 continue
             in_compile_fail_doc = False
         if doc_match:
-            opened = _parse_fence_open(doc_match.group(2))
+            opened = parse_fence_open(doc_match.group(2))
             if opened is not None and "compile_fail" in {
                 t.lower() for t in re.split(r"[,\s]+", opened[2]) if t
             }:
@@ -458,7 +468,7 @@ def _verify_webhook_nonce_mac_binding(
     and reject unbounded `seen_nonces: HashSet<String>` in `struct WebhookGuard`."""
     if "WebhookGuard" in code:
         for sm in _WEBHOOK_GUARD_STRUCT_RE.finditer(code):
-            body = _extract_brace_body(code, sm.end() - 1)
+            body = extract_brace_body(code, sm.end() - 1)
             if body is not None and _UNBOUNDED_SEEN_NONCES_HASHSET_RE.search(body):
                 errors.append(
                     f"{loc}: security-drift lint: `struct WebhookGuard` stores `seen_nonces` "
@@ -468,7 +478,7 @@ def _verify_webhook_nonce_mac_binding(
                 )
     if "verify_webhook" not in code:
         return
-    for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(code):
+    for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(code):
         if fn_name != "verify_webhook":
             continue
         sig = code[decl_start:body_start]
@@ -479,7 +489,7 @@ def _verify_webhook_nonce_mac_binding(
         if not params or not WEBHOOK_NONCE_PARAM_RE.search(params):
             continue
 
-        fn_body = _mask_rust_literals(code[body_start:body_end])
+        fn_body = mask_rust_literals(code[body_start:body_end])
         mac_calls = list(WEBHOOK_MAC_CALL_RE.finditer(fn_body))
         if mac_calls:
             for cm in mac_calls:
@@ -516,7 +526,7 @@ def _verify_security_drift_code(
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code))
     if val_matches:
-        fn_spans = _extract_fn_body_spans(code)
+        fn_spans = extract_fn_body_spans(code)
         checked_fn_spans: Set[Tuple[int, int]] = set()
         has_top_level_validation = False
         for vm in val_matches:
@@ -531,12 +541,12 @@ def _verify_security_drift_code(
                         for _, c_start, c_end in fn_spans
                         if f_start < c_start and c_end <= f_end
                     ]
-                    _check_jwt_validation_scope(_mask_spans(code[f_start:f_end], child_spans), loc, errors, fn_name=f_name)
+                    _check_jwt_validation_scope(mask_spans(code[f_start:f_end], child_spans), loc, errors, fn_name=f_name)
             else:
                 has_top_level_validation = True
 
         if has_top_level_validation:
-            top_level_code = _mask_spans(code, [(start, end) for _, start, end in fn_spans])
+            top_level_code = mask_spans(code, [(start, end) for _, start, end in fn_spans])
             _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
     if '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
@@ -567,7 +577,7 @@ def _verify_security_drift_code(
                 "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
             )
     for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
-        body = _extract_brace_body(code, tm.end() - 1)
+        body = extract_brace_body(code, tm.end() - 1)
         if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
             errors.append(
                 f"{loc}: security-drift lint: `trait RevocationStore` must declare "

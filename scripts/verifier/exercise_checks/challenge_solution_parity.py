@@ -6,16 +6,15 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from verifier.cargo_checks import _NON_CRATE_RUST_SYMBOLS
+from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
 from verifier.core import (
     ANTI_SPOILER_LEVEL_DIR_RE,
     WALKTHROUGH_MARKER_RE,
-    _is_fence_close,
-    _parse_fence_open,
-    classify_block,
+    is_fence_close,
+    parse_fence_open,
     extract_fenced_blocks,
 )
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .extract_challenge_requested import (
@@ -273,13 +272,13 @@ def _extract_details_spans_in_range(
     for idx in range(start_line, min(end_line, len(lines) + 1)):
         line = lines[idx - 1]
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
 
@@ -312,13 +311,13 @@ def _extract_appendix_spans(text: str) -> List[Tuple[int, int]]:
 
     for idx, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
 
@@ -466,14 +465,14 @@ def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
 
     for idx, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 in_walkthrough = False
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
 
@@ -571,7 +570,7 @@ def verify_lesson_walkthrough_consistency(
                         or not _MULTIWORD_PASCAL_RE.match(ident)
                         or ident in lesson_code_idents
                         or ident in other_prose_idents
-                        or ident in _NON_CRATE_RUST_SYMBOLS
+                        or ident in NON_CRATE_RUST_SYMBOLS
                     ):
                         continue
                     # Flag if it shares a suffix (e.g. `Label`, `Handle`, `Guard`, `Store`)

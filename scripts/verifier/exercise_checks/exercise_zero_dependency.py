@@ -11,8 +11,8 @@ from verifier.cargo_checks import discover_helper_exercise_crates
 from verifier.core import (
     EX_CRATE_NAME_RE, REQUIRED_WORKSPACE_EDITION, RUSTC_EMITTED_ERROR_CODE_RE,
     RUSTC_ERROR_CODE_RE, Stats, ZERO_DEPENDENCY_CLAIM_RE, ZERO_DEP_DEFAULT_SCOPE_RE,
-    ZERO_DEP_RUNTIME_SCOPE_RE, _find_matching_paren_end, _parse_workspace_members,
-    _rustc_worker_count, collect_markdown_files, first_diagnostic_line,
+    ZERO_DEP_RUNTIME_SCOPE_RE, find_matching_paren_end, parse_workspace_members,
+    rustc_worker_count, collect_markdown_files, first_diagnostic_line,
     strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import snapshot_read_text
@@ -31,7 +31,7 @@ def verify_exercise_zero_dependency_claims(
     if not exercises_dir.is_dir():
         return
 
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     helper_crates = {pkg for pkg, _ in discover_helper_exercise_crates(repo_root)}
     (
         workspace_pkgs,
@@ -290,7 +290,7 @@ def verify_exercise_drills(
         verify_drill_file(drill_path, repo_root, drill_tmp, local_stats, local_errors, verbose=verbose)
         return local_stats, local_errors
 
-    workers = min(_rustc_worker_count(), len(drill_files))
+    workers = min(rustc_worker_count(), len(drill_files))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         for local_stats, local_errors in executor.map(_run_drill, enumerate(drill_files)):
             stats.merge(local_stats)
@@ -380,7 +380,7 @@ def _extract_include_str_target_at(
     open_paren_idx: int,
 ) -> Optional[str]:
     """Extract normalized target argument of an `include_str!(...)` call at `open_paren_idx`."""
-    close_end = _find_matching_paren_end(masked, open_paren_idx)
+    close_end = find_matching_paren_end(masked, open_paren_idx)
     if close_end is None:
         return None
     raw_inner = raw_text[open_paren_idx + 1 : close_end - 1].strip()

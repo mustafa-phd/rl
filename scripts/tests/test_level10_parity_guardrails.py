@@ -23,9 +23,9 @@ from verifier.exercise_checks.exercise_structural_and import (  # noqa: E402
     _extract_ex10_reachable_test_fns,
 )
 from verifier.markdown_checks.level10_extra_guardrails import (  # noqa: E402
-    _extract_fn_body,
     _has_unsafe_get_ptr,
 )
+from verifier.rust_audit import extract_fn_body as _extract_fn_body  # noqa: E402
 from verifier.markdown_checks.level10_parity_guardrails import (  # noqa: E402
     verify_level10_parity_guardrails,
 )

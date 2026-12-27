@@ -6,9 +6,9 @@ import pathlib
 import re
 from typing import List
 
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links, strip_line_comments
+from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import snapshot_read_text
 
 _ORDERING_SHADOW_ALIAS_RE = re.compile(
@@ -145,12 +145,6 @@ def _extract_all_fn_bodies(code: str, fn_name: str, *, already_masked: bool = Fa
     return [b for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", masked) if (b := _extract_fn_sig_and_body(masked, m.end())[1]) is not None]
 
 
-def _extract_fn_body(code: str, fn_name: str) -> str | None:
-    """Extract first `{ ... }` body of `fn <fn_name>(...)`, masking comments/strings and skipping `;` decls."""
-    bodies = _extract_all_fn_bodies(code, fn_name)
-    return bodies[0] if bodies else None
-
-
 def _preceding_attr_lines(masked: str, pos: int) -> str:
     """Return contiguous `#[...]` attribute text immediately preceding `pos`."""
     nl = masked.rfind("\n", 0, pos)
@@ -219,7 +213,7 @@ def verify_level10_04_parse_ipv6_parity(
     code: str, rel_posix: str, line_no: int, errors: List[str],
 ) -> None:
     """Verify `parse_ipv6` mutates `seen_fragment`, calls `parse_ipv6_frag`, never drops 44 unconditionally, and rejects trailing extensions."""
-    body = _extract_fn_body(code, "parse_ipv6") or code
+    body = extract_fn_body(code, "parse_ipv6") or code
     if not re.search(r"\bmut\s+seen_fragment\b", body):
         errors.append(f"{rel_posix}:{line_no}: level10-xdp-parity lint: `parse_ipv6` must bind `seen_fragment` as mutable (`mut seen_fragment`)")
     if "parse_ipv6_frag(" not in body or "&mut seen_fragment" not in body:

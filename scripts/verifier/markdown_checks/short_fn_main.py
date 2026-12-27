@@ -6,11 +6,20 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence
 from verifier.core import (
-    REBUILT_STRICT_NON_RUST_LINE_LEVELS, SKIP_COMMENT_PREFIXES, STRICT_MAX_NON_RUST_LINE_CHARS,
-    _is_fence_close, _parse_fence_open, classify_block, extract_fenced_blocks, strip_line_comments,
+    REBUILT_STRICT_NON_RUST_LINE_LEVELS,
+    SKIP_COMMENT_PREFIXES,
+    STRICT_MAX_NON_RUST_LINE_CHARS,
+    is_fence_close,
+    parse_fence_open,
+    extract_fenced_blocks,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.rust_audit import (
+    classify_block,
+    lex_rust2024_via_audit,
+    strip_line_comments,
+    symbol_index_via_audit,
+)
 from verifier.snapshot import is_course_lesson_path
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
@@ -60,7 +69,7 @@ def verify_short_fn_main_wrappers(
         fence_len = 0
         for line_no, line in enumerate(text.splitlines(), 1):
             if not in_fence:
-                opened = _parse_fence_open(line)
+                opened = parse_fence_open(line)
                 if opened is not None:
                     fence_char, fence_len, _ = opened
                     in_fence = True
@@ -68,7 +77,7 @@ def verify_short_fn_main_wrappers(
                 if line.startswith("##") and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
                     cargo_closing_line = line_no
                     break
-            elif _is_fence_close(line, fence_char, fence_len):
+            elif is_fence_close(line, fence_char, fence_len):
                 in_fence = False
 
     seen_opening_runnable = False
@@ -329,7 +338,7 @@ def verify_level_quality_guardrails(
     fence_len = 0
     for line_no, line in enumerate(text.splitlines(), 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
@@ -339,7 +348,7 @@ def verify_level_quality_guardrails(
             if line.startswith("##"):
                 in_predict = bool(_PREDICT_SECTION_HEADING_RE.match(line))
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
 
     for block in extract_fenced_blocks(file_path, text):

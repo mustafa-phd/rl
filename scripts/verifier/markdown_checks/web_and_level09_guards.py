@@ -6,9 +6,13 @@ import pathlib
 import re
 from typing import List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    HARDENING_APPENDIX_HEADING_RE, CodeBlock, INLINE_CODE_RE, classify_block,
-    extract_fenced_blocks, strip_fenced_blocks_for_links,
+    HARDENING_APPENDIX_HEADING_RE,
+    CodeBlock,
+    INLINE_CODE_RE,
+    extract_fenced_blocks,
+    strip_fenced_blocks_for_links,
 )
+from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE

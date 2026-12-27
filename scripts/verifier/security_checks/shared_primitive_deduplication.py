@@ -5,11 +5,12 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional
-from verifier.core import (
-    CodeBlock, _extract_brace_body, _skip_balanced_delims,
-)
+from verifier.core import CodeBlock, skip_balanced_delims
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit,
+    extract_brace_body,
+    lex_rust2024_via_audit,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
@@ -52,9 +53,9 @@ def _check_token_primitives_passthrough_wrappers(
         if not m_fn:
             continue
         p_open = fn_src.find("(", m_fn.end())
-        p_close = _skip_balanced_delims(fn_src, p_open, "(", ")") if p_open != -1 else None
+        p_close = skip_balanced_delims(fn_src, p_open, "(", ")") if p_open != -1 else None
         b_open = fn_src.find("{", p_close) if p_close is not None else -1
-        body = _extract_brace_body(fn_src, b_open) if b_open != -1 else None
+        body = extract_brace_body(fn_src, b_open, already_masked=True) if b_open != -1 else None
         if body is None:
             continue
         call_m = _TOKEN_PRIM_PASSTHROUGH_RE.match(body.strip())
@@ -110,26 +111,6 @@ def _check_rust_fn_length_budget(
                 f"`exercises/ex-guard-audit` must not duplicate AST helper `fn {fn.name}`; "
                 "import from `ex_ast_core::shared` instead"
             )
-
-
-def verify_rust_guard_function_lengths(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    max_lines: int = _MAX_GUARD_RUST_FN_LINES,
-) -> None:
-    """Enforce `<= max_lines` on every Rust function in guard crates and exercise test harnesses."""
-    exercises_dir = repo_root / "exercises"
-    if not exercises_dir.is_dir():
-        return
-    for rs_file in snapshot_iter_rs_files(exercises_dir):
-        if not rs_file.is_file():
-            continue
-        rel_posix = snapshot_rel_posix(rs_file, repo_root)
-        if not _is_guard_or_exercise_harness_path(rel_posix):
-            continue
-        raw = snapshot_read_text(rs_file)
-        _check_rust_fn_length_budget(raw, rel_posix, errors, max_lines=max_lines)
 
 
 def verify_shared_primitive_deduplication(
@@ -486,14 +467,14 @@ def _extract_named_fn_body(masked_code: str, fn_match: re.Match[str]) -> Optiona
     paren_open = masked_code.find("(", fn_match.end())
     if paren_open == -1:
         return None
-    paren_close = _skip_balanced_delims(masked_code, paren_open, "(", ")")
+    paren_close = skip_balanced_delims(masked_code, paren_open, "(", ")")
     if paren_close is None:
         return None
     brace_open = masked_code.find("{", paren_close)
     semi_pos = masked_code.find(";", paren_close)
     if brace_open == -1 or (semi_pos != -1 and semi_pos < brace_open):
         return None
-    return _extract_brace_body(masked_code, brace_open)
+    return extract_brace_body(masked_code, brace_open)
 
 
 def verify_level09_security_parity(
@@ -539,7 +520,7 @@ def verify_level09_security_parity(
 
     # Level 9.2 AEAD & SealedEnvelope hygiene parity checks.
     for impl_match in _L09_IMPL_AEAD_OPENER_RE.finditer(masked):
-        impl_body = _extract_brace_body(masked, impl_match.end() - 1)
+        impl_body = extract_brace_body(masked, impl_match.end() - 1)
         if impl_body is None:
             continue
         for fn_match in _L09_FN_OPEN_IN_PLACE_RE.finditer(impl_body):
@@ -554,7 +535,7 @@ def verify_level09_security_parity(
                 )
 
     for impl_match in _L09_IMPL_SEALED_ENVELOPE_RE.finditer(masked):
-        impl_body = _extract_brace_body(masked, impl_match.end() - 1)
+        impl_body = extract_brace_body(masked, impl_match.end() - 1)
         if impl_body is None:
             continue
         for fn_match in _L09_FN_OPEN_RECORD_RE.finditer(impl_body):

@@ -10,27 +10,50 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 from verifier.cargo_checks import (
-    CrateSymbolIndex, _NON_CRATE_RUST_SYMBOLS, _STARTER_LAB_MARKER_RE,
-    _extract_linked_exercise_crates, collect_crate_features_map,
+    CrateSymbolIndex, NON_CRATE_RUST_SYMBOLS, STARTER_LAB_MARKER_RE,
+    extract_linked_exercise_crates, collect_crate_features_map,
     discover_helper_exercise_crates, discover_loom_exercise_crates,
     extract_compile_fail_doctests,
 )
 from verifier.core import (
-    ACTIVE_NO_STD_RE, ADDITIVE_AFTER_COUNT_RE, ADDITIVE_CLAUSE_LINE_RE,
-    ALL_MILESTONE_COVERAGE_RE, ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_RE,
-    ARABIC_EXERCISE_COUNT_RE, BLOCKQUOTE_PREFIX_RE, CARGO_TOML_PACKAGE_NAME_RE,
-    CompileFailDoctest, EX_CRATE_LEVEL_RE, EX_CRATE_NAME_RE, HTML_DETAILS_SUMMARY_RE,
-    LEVEL_DIR_NUM_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    REQUIRED_WORKSPACE_EDITION, RUSTC_EMITTED_ERROR_CODE_RE, RUSTC_ERROR_CODE_RE, Stats,
-    TEST_ATTR_LINE_RE, ZERO_DEPENDENCY_CLAIM_RE, ZERO_DEP_DEFAULT_SCOPE_RE,
-    ZERO_DEP_RUNTIME_SCOPE_RE, _WAVE2_STATE_BOUND_RE, _crate_package_name,
-    _extract_fn_body_spans, _find_matching_angle, _find_matching_paren_end, _is_fence_close,
-    _is_ident_char, _mask_rust_literals, _mask_rust_strings_and_comments, _parse_fence_open,
-    _parse_workspace_members, _rustc_worker_count, classify_block, collect_markdown_files,
-    extract_fenced_blocks, first_diagnostic_line, strip_fenced_blocks_for_links,
-    strip_line_comments,
+    ACTIVE_NO_STD_RE,
+    ADDITIVE_AFTER_COUNT_RE,
+    ADDITIVE_CLAUSE_LINE_RE,
+    ALL_MILESTONE_COVERAGE_RE,
+    ANTI_SPOILER_EXERCISE_DIR_RE,
+    ANTI_SPOILER_LEVEL_DIR_RE,
+    ARABIC_EXERCISE_COUNT_RE,
+    BLOCKQUOTE_PREFIX_RE,
+    CARGO_TOML_PACKAGE_NAME_RE,
+    CompileFailDoctest,
+    EX_CRATE_LEVEL_RE,
+    EX_CRATE_NAME_RE,
+    HTML_DETAILS_SUMMARY_RE,
+    LEVEL_DIR_NUM_RE,
+    MARKDOWN_HEADING_RE,
+    MARKDOWN_HR_RE,
+    MARKDOWN_LIST_ITEM_RE,
+    REQUIRED_WORKSPACE_EDITION,
+    RUSTC_EMITTED_ERROR_CODE_RE,
+    RUSTC_ERROR_CODE_RE,
+    Stats,
+    TEST_ATTR_LINE_RE,
+    ZERO_DEPENDENCY_CLAIM_RE,
+    ZERO_DEP_DEFAULT_SCOPE_RE,
+    ZERO_DEP_RUNTIME_SCOPE_RE,
+    WAVE2_STATE_BOUND_RE,
+    crate_package_name,
+    find_matching_angle,
+    find_matching_paren_end,
+    is_fence_close,
+    parse_fence_open,
+    parse_workspace_members,
+    rustc_worker_count,
+    collect_markdown_files,
+    extract_fenced_blocks,
+    first_diagnostic_line,
+    strip_fenced_blocks_for_links,
 )
 from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, YamlParseError,
@@ -39,13 +62,21 @@ from verifier.parsers import (
     parse_yaml_workflow,
 )
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, count_inline_cfg_test_lines_via_audit,
-    get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
-    lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit,
+    classify_block,
+    count_inline_cfg_test_lines_via_audit,
+    extract_fn_body_spans,
+    get_cfg_test_spans_via_audit,
+    get_rust_symbol_index,
+    inspect_exercise_via_audit,
+    lex_rust2024_via_audit,
+    mask_rust_literals,
+    strip_line_comments,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import (
     RepoSnapshot, get_active_snapshot, snapshot_iter_manifests, snapshot_iter_rs_files,
-    snapshot_iter_sh_files, snapshot_read_text, use_snapshot,
+    snapshot_read_text, use_snapshot,
 )
 
 from .test_count_helpers import (
@@ -53,27 +84,18 @@ from .test_count_helpers import (
     INLINE_CONTAINS_TOTAL_RE, INLINE_SUM_TOTAL_RE, PAREN_DRILLS_TERM_RE,
     PAREN_SUBCOUNT_TERM_RE, PAREN_SUM_PREFIX_RE, UNIT_INTEGRATION_SUBCOUNT_RE, _SCRIPTS_DIR,
     _check_exercises_readme_count_row, _check_level_readme_exercise_counts,
-    _count_crate_test_functions, _count_crate_test_functions_by_file,
+    _count_crate_test_functions_by_file,
     _extract_parenthetical_groups, _parse_plus_subcount_terms,
     _resolve_effective_file_test_counts,
 )
 from .exercise_test_counts import (
     CARGO_COMPILE_ERROR_RE, CARGO_TEST_PASSING_LINE_RE, CARGO_TEST_SUMMARY_RE,
     CargoTestSummary, _verify_loom_per_test_fallback, _verify_loom_starter_tests_fail,
-    parse_cargo_test_output, verify_exercise_test_counts as _verify_exercise_test_counts_impl,
+    parse_cargo_test_output, verify_exercise_test_counts,
 )
 from .lesson_exercise_coverage import (
     LESSON_EXERCISE_COVERAGE, discover_non_appendix_lessons, verify_lesson_exercise_coverage,
 )
-
-
-def verify_exercise_test_counts(
-    repo_root: pathlib.Path,
-    errors: list[str],
-) -> None:
-    """Verify exercise test count declarations and enforce per-lesson starter exercise coverage."""
-    _verify_exercise_test_counts_impl(repo_root, errors)
-    verify_lesson_exercise_coverage(repo_root, errors)
 from .starter_tests_fail import (
     _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
     _WAVE2_DRILL_REPR_ATTR_RE, _WAVE2_DRILL_UNSAFE_ATTR_RE, _WAVE2_GENERIC_STRUCT_HEAD_RE,
@@ -163,12 +185,9 @@ from .exercise_guard_anti import (
 )
 from .exercise_structural_and import (
     _EX10_BUILDER_FN_RE, _EX10_CLEAR_ZEROIZE_CALL_RE, _EX10_INLINE_GUARD_BYPASS_TEST_RE,
-    _EX10_LIB_REQUIRED_XDP_REEXPORTS, _EX10_NON_EXHAUSTIVE_ATTR_RE,
-    _EX10_PARSED_SOURCE_LITERAL_RE, _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS,
+    _EX10_LIB_REQUIRED_XDP_REEXPORTS, _EX10_PARSED_SOURCE_LITERAL_RE, _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS,
     _EX10_REQUIRED_XDP_CONSTS, _EX10_VLAN_ETHERTYPE_RE, _extract_be16_slice_write_value,
-    _extract_braced_fn_body, _extract_cfg_test_for_ex10, _has_ex10_lib_xdp_reexport,
-    _has_nonzero_be16_slice_write, _mask_cfg_test_for_ex10,
-    _preceding_attr_block_has_non_exhaustive, _resolve_ex10_builder_l3_offset,
+    _extract_braced_fn_body, _extract_cfg_test_for_ex10, _has_nonzero_be16_slice_write, _resolve_ex10_builder_l3_offset,
     _verify_ex10_milestone_builders, verify_exercise_newtype_privacy,
     verify_exercise_structural_and_level3_parity,
 )

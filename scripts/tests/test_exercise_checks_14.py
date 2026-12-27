@@ -134,7 +134,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
                 "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
                 "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
                 "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
-                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+                "        let (po, lo) = build_ipv6_with_exts(&[(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&po[..lo]), XdpAction::Drop);\n"
                 "    }\n"
                 "}\n",
                 encoding="utf-8",
@@ -336,7 +337,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
             "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
             "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
-            "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+            "        let (po, lo) = build_ipv6_with_exts(&[(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&po[..lo]), XdpAction::Drop);\n"
             "    }\n"
             "}\n",
             encoding="utf-8",

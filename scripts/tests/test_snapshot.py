@@ -20,7 +20,6 @@ from verifier.snapshot import (  # noqa: E402
     get_active_snapshot,
     snapshot_iter_manifests,
     snapshot_iter_rs_files,
-    snapshot_iter_sh_files,
     snapshot_read_text,
     use_snapshot,
 )
@@ -98,7 +97,7 @@ class TestRepoSnapshot(unittest.TestCase):
                         [root / "examples" / "Cargo.toml", root / "examples" / "demo" / "Cargo.toml"],
                     )
                     self.assertEqual(
-                        snapshot_iter_sh_files(root),
+                        list(snap.sh_files_under(root)),
                         [root / "tools" / "check.sh"],
                     )
             self.assertIsNone(get_active_snapshot(root))
@@ -193,13 +192,13 @@ class TestRepoSnapshot(unittest.TestCase):
                     self.assertEqual(rel_spy.call_count, 1)
                     rel_spy.reset_mock()
 
-                    self.assertEqual(snapshot_iter_sh_files(demo_dir), [demo_dir / "run.sh"])
+                    self.assertEqual(list(snap.sh_files_under(demo_dir)), [demo_dir / "run.sh"])
                     self.assertEqual(rel_spy.call_count, 1)
 
                 # Outside repo_root falls back to disk walk
                 self.assertEqual(snapshot_iter_rs_files(outside), [outside / "ext.rs"])
                 self.assertEqual(snapshot_iter_manifests(outside), [outside / "Cargo.toml"])
-                self.assertEqual(snapshot_iter_sh_files(outside), [outside / "ext.sh"])
+                self.assertEqual(list(snap.sh_files_under(outside)), [])
 
             # Without active snapshot, falls back to disk walk
             self.assertEqual(

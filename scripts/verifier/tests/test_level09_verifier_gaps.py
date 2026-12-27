@@ -41,7 +41,6 @@ from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_exercise_security_parity,
 )
 from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
-    _CANONICAL_ED25519_TARGET_DIRS,
     verify_canonical_ed25519_key_guardrails,
 )
 
@@ -191,9 +190,6 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
 
 class TestWave8cCanonicalEd25519CryptoPqc(unittest.TestCase):
     """Tests for `wave8c_guardrails.verify_canonical_ed25519_key_guardrails` on level-09-crypto-pqc."""
-
-    def test_level09_crypto_pqc_in_target_dirs(self) -> None:
-        self.assertIn("examples/level-09-crypto-pqc/src", _CANONICAL_ED25519_TARGET_DIRS)
 
     def test_real_repo_passes_canonical_ed25519_guardrails(self) -> None:
         errors: list[str] = []

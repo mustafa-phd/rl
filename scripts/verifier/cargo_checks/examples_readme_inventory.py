@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    MARKDOWN_TABLE_SEP_RE, _is_fence_close, _parse_fence_open, _parse_workspace_members,
+    MARKDOWN_TABLE_SEP_RE, is_fence_close, parse_fence_open, parse_workspace_members,
     strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
@@ -18,10 +18,10 @@ from .catalog_parity import (
 )
 from .miri_block import (
     CrateSymbolIndex, _EXAMPLE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
-    _NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _iter_local_workspace_path_deps,
+    NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _iter_local_workspace_path_deps,
 )
 from .collect_exercise_crate import (
-    _extract_candidate_rust_symbols, _get_example_crate_symbols, _symbol_exists_in_crate,
+    extract_candidate_rust_symbols, get_example_crate_symbols, symbol_exists_in_crate,
 )
 from .starter_lab_symbol import (
     _EXAMPLES_README_COUNT_HEADING_RE, _EXAMPLES_README_COUNT_PROSE_RE,
@@ -42,7 +42,7 @@ def verify_examples_readme_inventory(
 
     workspace_members = {
         member.strip().rstrip("/")
-        for member in _parse_workspace_members(manifest_path)
+        for member in parse_workspace_members(manifest_path)
         if member.strip()
     }
     if not workspace_members:
@@ -125,12 +125,12 @@ def verify_examples_readme_symbol_parity(
         crate_dir = repo_root / "examples" / crate_name
         if not crate_dir.is_dir():
             continue
-        crate_syms = _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
+        crate_syms = get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
         desc_cell = cells[2]
-        for sym in _extract_candidate_rust_symbols(
-            desc_cell, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+        for sym in extract_candidate_rust_symbols(
+            desc_cell, extra_non_crate=NON_CRATE_EXAMPLE_PROSE_SYMBOLS
         ):
-            if not _symbol_exists_in_crate(sym, crate_syms, strict_visibility=True):
+            if not symbol_exists_in_crate(sym, crate_syms, strict_visibility=True):
                 errors.append(
                     f"examples/README.md:{line_no}: example-symbol-drift lint: table row "
                     f"references `{sym}` which is missing, private-only, deprecated, or has an "
@@ -336,7 +336,7 @@ def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
     buf: List[str] = []
     for idx, raw_line in enumerate(text.splitlines(), 1):
         if not in_rust:
-            opened = _parse_fence_open(raw_line)
+            opened = parse_fence_open(raw_line)
             if opened is not None:
                 fc, fl, info = opened
                 if is_rust_fence_info(info):
@@ -345,7 +345,7 @@ def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
                     start_line = idx
                     buf = []
         else:
-            if _is_fence_close(raw_line, fence_char, fence_len):
+            if is_fence_close(raw_line, fence_char, fence_len):
                 blocks.append((start_line, "\n".join(buf)))
                 in_rust = False
                 buf = []

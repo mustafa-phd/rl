@@ -7,17 +7,16 @@ import pathlib
 import re
 import sys
 import threading
-import tomllib
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    CodeBlock, RUSTC_EMITTED_ERROR_CODE_RE, Stats,
-    _parse_workspace_members, _split_top_level_commas, classify_block,
-    extract_block_expected_error_codes, first_diagnostic_line,
-    is_miri_compile_only_tool_block, prepare_rust_block_source,
-    resolve_block_edition, should_skip_block, strip_line_comments,
+    CodeBlock, RUSTC_EMITTED_ERROR_CODE_RE, Stats, first_diagnostic_line,
+    parse_workspace_members, resolve_block_edition, split_top_level_commas,
 )
-from verifier.rust_audit import symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.rust_audit import (
+    classify_block, extract_block_expected_error_codes, is_miri_compile_only_tool_block,
+    prepare_rust_block_source, should_skip_block, strip_line_comments, symbol_index_via_audit,
+)
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
 
 from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
 
@@ -418,7 +417,7 @@ HOST_IMPOSSIBLE_EXTERNAL_CRATES: frozenset[str] = frozenset(
 
 # Optional external crates not guaranteed to be present in `examples/Cargo.toml` on all hosts.
 # When `available_externs` is supplied, these are checked dynamically against `available_externs`.
-_OPTIONAL_NON_WORKSPACE_CRATES: frozenset[str] = frozenset({"tokio_uring"})
+OPTIONAL_NON_WORKSPACE_CRATES: frozenset[str] = frozenset({"tokio_uring"})
 
 
 _RUST_NON_CRATE_ROOT_KEYWORDS: frozenset[str] = frozenset(
@@ -489,7 +488,7 @@ def _extract_use_tree_roots(tree_str: str) -> Set[str]:
     stripped = tree_str.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         inner = stripped[1:-1]
-        for part in _split_top_level_commas(inner):
+        for part in split_top_level_commas(inner):
             roots.update(_extract_use_tree_roots(part))
         return roots
     m = _CRATE_ROOT_IDENT_HEAD_RE.match(stripped)
@@ -554,7 +553,7 @@ def _has_unavailable_external_crate(
             ):
                 continue
             return True
-        if crate in _OPTIONAL_NON_WORKSPACE_CRATES:
+        if crate in OPTIONAL_NON_WORKSPACE_CRATES:
             if available_externs is not None and crate in available_externs:
                 continue
             return True
@@ -575,7 +574,7 @@ def _collect_declared_examples_deps(repo_root: pathlib.Path) -> Set[str]:
     if not root_manifest.is_file():
         return declared
     manifests = [root_manifest]
-    for member in _parse_workspace_members(root_manifest):
+    for member in parse_workspace_members(root_manifest):
         m_path = examples_dir / member / "Cargo.toml"
         if m_path.is_file():
             manifests.append(m_path)
@@ -584,8 +583,8 @@ def _collect_declared_examples_deps(repo_root: pathlib.Path) -> Set[str]:
         manifests.append(harness_manifest)
     for manifest in manifests:
         try:
-            data = tomllib.loads(snapshot_read_text(manifest))
-        except (OSError, tomllib.TOMLDecodeError):
+            data = load_manifest(manifest)
+        except (OSError, TOMLDecodeError):
             continue
         for section in (
             data.get("workspace", {}).get("dependencies", {}),

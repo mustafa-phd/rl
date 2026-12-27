@@ -184,9 +184,6 @@ _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS: Tuple[Tuple[str, str], ...] = (
 )
 
 
-_EX10_NON_EXHAUSTIVE_ATTR_RE = re.compile(r"#\s*\[\s*non_exhaustive\s*\]")
-
-
 _EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
 
 
@@ -204,30 +201,7 @@ _EX10_REQUIRED_XDP_CONSTS: Tuple[Tuple[str, int], ...] = (
 )
 
 
-def _has_ex10_lib_xdp_reexport(lib_prod: str, const_name: str) -> bool:
-    """Return True if `lib_prod` re-exports `const_name` from `xdp` at the crate root."""
-    pat = re.compile(
-        rf"\bpub\s+use\s+(?:(?:self|crate)\s*::\s*)?xdp\s*::\s*"
-        rf"(?:{re.escape(const_name)}\b|\*|\{{[^}}]*\b{re.escape(const_name)}\b[^}}]*\}})"
-    )
-    return bool(pat.search(lib_prod))
-
-
 _EX10_VLAN_ETHERTYPE_RE = re.compile(r"\b(?:ETH_P_8021Q|ETH_P_8021AD|ETH_P_QINQ1)\b")
-
-
-def _mask_cfg_test_for_ex10(raw: str, masked: str) -> str:
-    """Replace `#[cfg(test)]` items (computed from `raw` via `ex-guard-audit`) with spaces while preserving offsets."""
-    spans = get_cfg_test_spans_via_audit(raw)
-    if not spans:
-        return masked
-    chars = list(masked)
-    n = len(chars)
-    for start, end in spans:
-        for k in range(max(0, start), min(end, n)):
-            if chars[k] != "\n":
-                chars[k] = " "
-    return "".join(chars)
 
 
 def _extract_cfg_test_for_ex10(raw: str, masked: str) -> str:
@@ -252,34 +226,6 @@ def _resolve_ex10_builder_l3_offset(body: str, ethertype_const: str) -> int:
             return et_hi
     vlan_count = len(_EX10_VLAN_ETHERTYPE_RE.findall(body))
     return 14 + 4 * vlan_count
-
-
-def _preceding_attr_block_has_non_exhaustive(masked: str, enum_start: int) -> bool:
-    """Return True if the contiguous `#[...]` attribute lines immediately above `enum_start` include `#[non_exhaustive]`."""
-    prefix_lines = masked[:enum_start].splitlines()
-    # If `pub enum` is not at column 0, check the text on the same line before `pub enum` too.
-    last_nl = masked.rfind("\n", 0, enum_start)
-    same_line_prefix = masked[last_nl + 1 : enum_start]
-    if _EX10_NON_EXHAUSTIVE_ATTR_RE.search(same_line_prefix):
-        return True
-    # Drop the partial current line from prefix_lines if enum_start wasn't right after '\n'.
-    if last_nl != enum_start - 1 and prefix_lines:
-        prefix_lines = prefix_lines[:-1]
-
-    collected: List[str] = []
-    for line in reversed(prefix_lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("#[") or stripped.startswith("]"):
-            collected.append(stripped)
-            continue
-        # Allow multi-line attribute continuations inside `#[ ... ]`.
-        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
-            collected.append(stripped)
-            continue
-        break
-    return bool(_EX10_NON_EXHAUSTIVE_ATTR_RE.search("\n".join(reversed(collected))))
 
 
 _EX10_BUILDER_FN_RE = re.compile(r"\bfn\s+(build_[A-Za-z0-9_]+)\s*\(")
@@ -378,14 +324,6 @@ def _preceding_attr_block(masked: str, fn_start: int) -> str:
             continue
         break
     return "\n".join(reversed(collected)) + "\n" + same_line_prefix
-
-
-def _preceding_attr_block_has_test(masked: str, fn_start: int) -> bool:
-    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]` and are not ignored/disabled."""
-    attr_block = _preceding_attr_block(masked, fn_start)
-    return bool(_EX10_TEST_ATTR_RE.search(attr_block)) and not bool(
-        _EX10_IGNORE_ATTR_RE.search(attr_block)
-    )
 
 
 def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, str]]]:

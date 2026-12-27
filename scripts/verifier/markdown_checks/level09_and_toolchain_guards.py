@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import pathlib
+from verifier.snapshot import TOMLDecodeError, load_toml_text
 import re
-import tomllib
 from typing import List
 
-from verifier.core import CodeBlock, _is_fence_close, _parse_fence_open, extract_fenced_blocks
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.core import CodeBlock, is_fence_close, parse_fence_open, extract_fenced_blocks
+from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
 _UBSAN_MENTION_RE = re.compile(r"\b(?:UBSan|UndefinedBehaviorSanitizer)\b")
@@ -78,24 +78,6 @@ _ZEROIZE_MARKER_CLARIFICATION_RE = re.compile(
 )
 
 
-def _extract_fn_body(code: str, start_idx: int) -> str:
-    """Return the braced body slice starting from the first '{' at or after start_idx."""
-    masked = lex_rust2024_via_audit(code).masked_code
-    brace_start = masked.find("{", start_idx)
-    if brace_start == -1:
-        return ""
-    depth = 0
-    for idx in range(brace_start, len(masked)):
-        ch = masked[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return code[brace_start : idx + 1]
-    return code[brace_start:]
-
-
 _DOC_RUSTC_NO_UBSAN_RE = re.compile(
     r"(?:لا يوفّ?ر\s+`?rustc`?\s+الخيار\s+`?-Z\s*sanitizer=undefined`?|"
     r"rustc\s+does not (?:support|provide)\s+`?-Z\s*sanitizer=undefined`?|"
@@ -120,14 +102,14 @@ def verify_no_rustc_ubsan_recommendation(
 
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 in_fence = True
                 fence_char, fence_len, info = opened
                 fence_lang = info.split()[0].lower() if info.split() else ""
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
                 fence_lang = ""
                 continue
@@ -168,8 +150,8 @@ def verify_deny_toml_blocks(
             continue
         has_hint = bool(_DENY_TOML_HINT_RE.search(block.body))
         try:
-            parsed = tomllib.loads(block.body)
-        except tomllib.TOMLDecodeError as exc:
+            parsed = load_toml_text(block.body)
+        except TOMLDecodeError as exc:
             if has_hint:
                 errors.append(
                     f"{rel}:{block.line_no}: deny-toml-schema lint: invalid TOML syntax in "
@@ -206,7 +188,7 @@ def verify_level09_quic_varint_and_vm_guards(
             if not block.info_tokens or block.info_tokens[0].lower() != "rust":
                 continue
             for match in _DECODE_QUIC_VARINT_FN_RE.finditer(block.body):
-                body = _extract_fn_body(block.body, match.end())
+                body = extract_fn_body(block.body, match.end())
                 if _NON_MINIMAL_REJECT_RE.search(body):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-quic-varint lint: `decode_quic_varint` "
@@ -230,7 +212,7 @@ def _strip_verify_producer_bodies(code: str) -> str:
     """Mask bodies of `fn verify_program`/`fn verify` so legitimate VerifiedProgram ctors are exempt."""
     out = code
     for match in reversed(list(_FN_VERIFY_PRODUCER_RE.finditer(code))):
-        body = _extract_fn_body(code, match.end())
+        body = extract_fn_body(code, match.end(), already_masked=True)
         if body:
             brace_pos = code.find("{", match.end())
             out = out[:brace_pos] + " " * len(body) + out[brace_pos + len(body) :]
@@ -279,13 +261,13 @@ def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None
     fence_len = 0
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 in_fence = True
                 fence_char, fence_len, _ = opened
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
         if (
@@ -308,7 +290,7 @@ def _check_lease_five_gates(
 ) -> None:
     """Ensure `validate_lease` in Level 9 enforces all five temporal gates."""
     for match in _FN_VALIDATE_LEASE_RE.finditer(code_only):
-        body = _extract_fn_body(code_only, match.end())
+        body = extract_fn_body(code_only, match.end(), already_masked=True)
         required = (
             ("Inactive", "TtlCap")
             if _CALL_CHECK_BOUNDS_RE.search(body)
@@ -330,7 +312,7 @@ def _check_kek_handle_privacy(
 ) -> None:
     """Ensure `KekHandle` keeps `slot_id` and `key_version` private in Level 9 snippets."""
     for match in _STRUCT_KEK_HANDLE_RE.finditer(code_only):
-        body = _extract_fn_body(code_only, match.end())
+        body = extract_fn_body(code_only, match.end(), already_masked=True)
         if _PUB_KEK_HANDLE_FIELD_RE.search(body):
             errors.append(
                 f"{rel}:{block.line_no}: level09-kek-handle-privacy lint: `KekHandle` fields "
@@ -386,7 +368,7 @@ def verify_level09_security_helper_and_vm_invariants(
             )
         for block, masked in rust_blocks:
             for match in _FN_VERIFY_EDDSA_JWT_RE.finditer(masked):
-                body = _extract_fn_body(masked, match.end())
+                body = extract_fn_body(masked, match.end(), already_masked=True)
                 if not _CALL_VALIDATE_EDDSA_HDR_RE.search(body):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-security-helper lint: "
@@ -404,7 +386,7 @@ def verify_level09_security_helper_and_vm_invariants(
             )
         for block, masked in rust_blocks:
             for match in _FN_OPEN_RECORD_RE.finditer(masked):
-                body = _extract_fn_body(masked, match.end())
+                body = extract_fn_body(masked, match.end(), already_masked=True)
                 call_m = _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(body)
                 unwrap_m = _CALL_UNWRAP_DEK_RE.search(body)
                 if call_m is None or (unwrap_m is not None and call_m.start() > unwrap_m.start()):
@@ -425,7 +407,7 @@ def verify_level09_security_helper_and_vm_invariants(
             )
         for match in _FN_VERIFY_PRODUCER_RE.finditer(code_only):
             fn_name = match.group(1)
-            fn_body = _extract_fn_body(code_only, match.end())
+            fn_body = extract_fn_body(code_only, match.end(), already_masked=True)
             if _VERIFIED_PROGRAM_CTOR_RE.search(fn_body):
                 if not (
                     _VERIFY_LEN_CHECK_RE.search(fn_body)

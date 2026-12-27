@@ -9,7 +9,7 @@ import re
 import subprocess
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import (
-    EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, _parse_workspace_members,
+    EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, parse_workspace_members,
     first_diagnostic_line,
 )
 from verifier.snapshot import snapshot_read_text
@@ -26,7 +26,7 @@ def verify_exercise_test_counts(
 ) -> None:
     """Verify declared exercise counts in `exercises/README.md` and `level-NN-*/README.md` match disk test counts."""
     exercises_dir = repo_root / "exercises"
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     if not members:
         return
 

@@ -40,6 +40,45 @@ _PROSE_MIXED_CASE_TERM_RE = re.compile(
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
 _COMPANION_DOC_DIRS = frozenset({"capstones", "examples", "exercises"})
 
+def _build_combined_glossary_regex() -> re.Pattern[str]:
+    """Compile TRACKED_GLOSSARY_TERMS into a single prefix-grouped regex."""
+    prefix = r"(?<![A-Za-z0-9_-])(?:"
+    suffix = r")(?![A-Za-z0-9_-])"
+    by_first: Dict[str, List[Tuple[int, str]]] = {}
+    fallback: List[Tuple[int, str]] = []
+    for idx, spec in enumerate(TRACKED_GLOSSARY_TERMS):
+        pat = spec.pattern.pattern
+        if pat.startswith(prefix) and pat.endswith(suffix):
+            inner = pat[len(prefix) : -len(suffix)]
+            if inner and inner[0].isalnum() and not (len(inner) > 1 and inner[1] in "?*+{"):
+                by_first.setdefault(inner[0], []).append((idx, inner))
+                continue
+        fallback.append((idx, pat))
+    parts: List[str] = []
+    if by_first:
+        grouped = [
+            f"{re.escape(ch)}(?:{'|'.join(f'(?P<g{idx}>{inner[1:]})' for idx, inner in items)})"
+            for ch, items in sorted(by_first.items())
+        ]
+        parts.append(r"(?<![A-Za-z0-9_-])(?:" + "|".join(grouped) + r")(?![A-Za-z0-9_-])")
+    for idx, pat in fallback:
+        parts.append(f"(?P<g{idx}>{pat})")
+    return re.compile("|".join(parts))
+
+
+_TRACKED_GLOSSARY_COMBINED_RE = _build_combined_glossary_regex()
+_GROUP_TO_SPEC_INDEX: Dict[str, int] = {
+    f"g{idx}": idx for idx in range(len(TRACKED_GLOSSARY_TERMS))
+}
+_SPEC_CANDIDATE_INDICES: Tuple[Tuple[int, ...], ...] = tuple(
+    (idx,) + tuple(
+        other_idx
+        for other_idx, other_spec in enumerate(TRACKED_GLOSSARY_TERMS)
+        if other_idx != idx and other_spec.pattern.search(spec.term)
+    )
+    for idx, spec in enumerate(TRACKED_GLOSSARY_TERMS)
+)
+
 
 def _is_glossing_target(rel: pathlib.PurePath) -> bool:
     """Return True for root README.md, track READMEs, lessons, and companion README/doc files."""
@@ -133,7 +172,7 @@ def verify_prose_mixed_case_term_coverage(
             for token in _PROSE_MIXED_CASE_TERM_RE.findall(prose):
                 if token in tracked_terms or token in PROSE_MIXED_CASE_EXEMPTIONS:
                     continue
-                if any(spec.pattern.fullmatch(token) for spec in TRACKED_GLOSSARY_TERMS):
+                if _TRACKED_GLOSSARY_COMBINED_RE.fullmatch(token):
                     continue
                 if token not in seen_in_file:
                     seen_in_file.add(token)
@@ -283,16 +322,31 @@ def verify_first_use_term_glossing(
             continue
         searchable_lines.append((idx, line_no, raw_line, _mask_non_term_prose(raw_line)))
 
-    for spec in TRACKED_GLOSSARY_TERMS:
-        for idx, line_no, raw_line, searchable in searchable_lines:
-            if not spec.pattern.search(searchable):
+    resolved_specs: Set[int] = set()
+    pending_errors: List[Tuple[int, str]] = []
+    for idx, line_no, raw_line, searchable in searchable_lines:
+        for match in _TRACKED_GLOSSARY_COMBINED_RE.finditer(searchable):
+            group_name = match.lastgroup
+            if group_name is None:
                 continue
-            if spec.exclude_context is not None and spec.exclude_context.search(raw_line):
-                continue
-            if not _is_first_use_glossed(idx, prose_lines, spec.gloss_stems):
-                errors.append(
-                    f"{rel_posix}:{line_no}: first-use-glossing lint: technical acronym "
-                    f"`{spec.term}` appears for the first time without an inline Arabic gloss; "
-                    f"introduce it naturally (e.g. {spec.canonical_gloss})"
-                )
-            break
+            primary_idx = _GROUP_TO_SPEC_INDEX[group_name]
+            for spec_idx in _SPEC_CANDIDATE_INDICES[primary_idx]:
+                if spec_idx in resolved_specs:
+                    continue
+                spec = TRACKED_GLOSSARY_TERMS[spec_idx]
+                if spec_idx != primary_idx and not spec.pattern.search(searchable):
+                    continue
+                if spec.exclude_context is not None and spec.exclude_context.search(raw_line):
+                    continue
+                resolved_specs.add(spec_idx)
+                if not _is_first_use_glossed(idx, prose_lines, spec.gloss_stems):
+                    pending_errors.append(
+                        (
+                            spec_idx,
+                            f"{rel_posix}:{line_no}: first-use-glossing lint: technical acronym "
+                            f"`{spec.term}` appears for the first time without an inline Arabic gloss; "
+                            f"introduce it naturally (e.g. {spec.canonical_gloss})",
+                        )
+                    )
+    for _, msg in sorted(pending_errors, key=lambda item: item[0]):
+        errors.append(msg)

@@ -5,10 +5,8 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import (
-    CodeBlock, INLINE_ASM_RE, UNSAFE_CODE_RE, classify_block, should_skip_block,
-    strip_line_comments,
-)
+from verifier.core import CodeBlock, INLINE_ASM_RE, UNSAFE_CODE_RE
+from verifier.rust_audit import classify_block, should_skip_block, strip_line_comments
 from verifier.parsers import YamlParseError, parse_yaml_workflow
 from verifier.snapshot import snapshot_read_text
 
