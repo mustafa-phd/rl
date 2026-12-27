@@ -89,6 +89,10 @@ fn push_functions_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, f.has_hrtb);
         out.push_str(",\"generics\":");
         push_str_array(out, &f.generics);
+        out.push_str(",\"param_types\":");
+        push_str_array(out, &f.param_types);
+        out.push_str(",\"return_type\":");
+        push_opt_str(out, f.return_type.as_deref());
         out.push_str(",\"is_test\":");
         push_bool(out, f.is_test);
         out.push_str(",\"is_proc_macro\":");

@@ -100,6 +100,8 @@ class RustFnSymbol:
     has_deny_improper_ctypes: bool
     in_cfg_test: bool
     in_fn_body: bool
+    param_types: Tuple[str, ...] = ()
+    return_type: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True)

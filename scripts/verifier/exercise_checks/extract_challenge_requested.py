@@ -27,32 +27,91 @@ from .lesson_exercise_anti import (
 )
 
 
-def extract_challenge_requested_symbols(
+_CHALLENGE_RETURN_TYPE_TRIM_RE = re.compile(r"\s*(?:\{|;|where\b).*$")
+
+
+def _normalize_rust_type_str(raw: str) -> str:
+    """Normalize Rust type token spacing to match `ex-guard-audit`'s `normalize_tokens`."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    # Tokenize into punctuation vs words/lifetimes and glue matching Rust rules.
+    tokens = re.findall(r"'[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*|\d+|::|->|[^\s]", cleaned)
+    if not tokens:
+        return ""
+    out: List[str] = [tokens[0]]
+    for tok in tokens[1:]:
+        prev = out[-1]
+        p = prev[-1]
+        nx = tok[0]
+        glue = (
+            prev == "::"
+            or tok == "::"
+            or p in (":", "<", "(", "[", "&", "'", "!", ".")
+            or nx in (":", "<", ">", ")", "]", ",", ";", ".")
+        )
+        if not glue:
+            out.append(" ")
+        out.append(tok)
+    return "".join(out)
+
+
+def _extract_explicit_return_type(rest: str) -> Optional[str]:
+    """Extract normalized explicit return type from signature suffix after `)` (if `-> ...` present)."""
+    idx = rest.find("->")
+    if idx == -1:
+        return None
+    tail = rest[idx + 2 :].strip()
+    tail = _CHALLENGE_RETURN_TYPE_TRIM_RE.sub("", tail).strip()
+    if not tail:
+        return None
+    return _normalize_rust_type_str(tail)
+
+
+def extract_challenge_requested_signatures(
     prompt: str,
-) -> Tuple[Set[str], Set[Tuple[str, str]], Set[Tuple[str, str]]]:
+) -> Tuple[
+    Dict[str, Optional[str]],
+    Dict[Tuple[str, str], Optional[str]],
+    Dict[Tuple[str, str], Optional[str]],
+]:
     """Parse a `## تحدي` prompt (before `<details>`) for requested free functions,
-    `(TypeName, method_name)` impl methods, and `(TraitName, method_name)` trait methods."""
-    free_fns: Set[str] = set()
-    impl_methods: Set[Tuple[str, str]] = set()
-    trait_methods: Set[Tuple[str, str]] = set()
+    `(TypeName, method_name)` impl methods, and `(TraitName, method_name)` trait methods,
+    capturing each symbol's normalized explicit return type when specified."""
+    free_fns: Dict[str, Optional[str]] = {}
+    impl_methods: Dict[Tuple[str, str], Optional[str]] = {}
+    trait_methods: Dict[Tuple[str, str], Optional[str]] = {}
     current_ctx: Optional[Tuple[str, ...]] = None
+
+    def _put_free(name: str, ret: Optional[str]) -> None:
+        if name not in free_fns or (free_fns[name] is None and ret is not None):
+            free_fns[name] = ret
+
+    def _put_impl(key: Tuple[str, str], ret: Optional[str]) -> None:
+        if key not in impl_methods or (impl_methods[key] is None and ret is not None):
+            impl_methods[key] = ret
+
+    def _put_trait(key: Tuple[str, str], ret: Optional[str]) -> None:
+        if key not in trait_methods or (trait_methods[key] is None and ret is not None):
+            trait_methods[key] = ret
 
     def _record_signature(name: str, params: str, rest: str) -> None:
         if name == "main":
             return
+        ret = _extract_explicit_return_type(rest)
         has_self = bool(_CHALLENGE_SELF_PARAM_RE.match(params))
         has_self_ret = bool(re.search(r"\bSelf\b", rest))
         if has_self or (has_self_ret and current_ctx is not None):
             if current_ctx is not None:
                 if current_ctx[0] == "trait":
-                    trait_methods.add((current_ctx[1], name))
+                    _put_trait((current_ctx[1], name), ret)
                 elif current_ctx[0] == "type":
-                    impl_methods.add((current_ctx[1], name))
+                    _put_impl((current_ctx[1], name), ret)
                 elif current_ctx[0] == "impl_trait":
-                    trait_methods.add((current_ctx[1], name))
-                    impl_methods.add((current_ctx[2], name))
+                    _put_trait((current_ctx[1], name), ret)
+                    _put_impl((current_ctx[2], name), ret)
         else:
-            free_fns.add(name)
+            _put_free(name, ret)
 
     for m in _CHALLENGE_BACKTICK_RE.finditer(prompt):
         span = m.group(1).strip()
@@ -63,9 +122,13 @@ def extract_challenge_requested_symbols(
         if m_trait is not None:
             trait_name = m_trait.group(1)
             current_ctx = ("trait", trait_name)
-            for m_fn in re.finditer(r"\bfn\s+([a-z_][a-z0-9_]*)\b", m_trait.group(2)):
-                if m_fn.group(1) != "main":
-                    trait_methods.add((trait_name, m_fn.group(1)))
+            body = m_trait.group(2)
+            for m_fn in re.finditer(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\(", body):
+                fn_name = m_fn.group(1)
+                if fn_name != "main":
+                    split = _split_balanced_parens(body, m_fn.end() - 1)
+                    ret = _extract_explicit_return_type(split[1]) if split is not None else None
+                    _put_trait((trait_name, fn_name), ret)
             continue
 
         m_impl = _CHALLENGE_IMPL_HEADER_RE.match(span)
@@ -104,7 +167,10 @@ def extract_challenge_requested_symbols(
                     or ("->" in rest)
                 )
                 if is_sig and m_qual.group(2) != "main":
-                    impl_methods.add((m_qual.group(1), m_qual.group(2)))
+                    _put_impl(
+                        (m_qual.group(1), m_qual.group(2)),
+                        _extract_explicit_return_type(rest),
+                    )
             continue
 
         m_bare = _CHALLENGE_BARE_PREFIX_RE.match(span)
@@ -124,9 +190,18 @@ def extract_challenge_requested_symbols(
 
         if re.match(r"^[a-z_][a-z0-9_]*$", span) and span != "main":
             if _CHALLENGE_BARE_IDENT_CREATE_RE.search(before):
-                free_fns.add(span)
+                _put_free(span, None)
 
     return free_fns, impl_methods, trait_methods
+
+
+def extract_challenge_requested_symbols(
+    prompt: str,
+) -> Tuple[Set[str], Set[Tuple[str, str]], Set[Tuple[str, str]]]:
+    """Parse a `## تحدي` prompt (before `<details>`) for requested free functions,
+    `(TypeName, method_name)` impl methods, and `(TraitName, method_name)` trait methods."""
+    free_fns, impl_methods, trait_methods = extract_challenge_requested_signatures(prompt)
+    return set(free_fns.keys()), set(impl_methods.keys()), set(trait_methods.keys())
 
 
 def verify_lesson_challenge_self_spoilers(

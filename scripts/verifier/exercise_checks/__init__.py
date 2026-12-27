@@ -91,8 +91,12 @@ from .extract_challenge_requested import (
     _CROSS_LEVEL_DRILL_IGNORED_FNS, _CROSS_LEVEL_DRILL_IGNORED_TRAITS,
     _UNIFIED_DRILL_IGNORED_SYMBOLS, _collect_all_exercise_todo_free_fns,
     _collect_unified_drill_symbols, _extract_lesson_challenge_spans,
-    _extract_top_level_rust_symbols, extract_challenge_requested_symbols,
-    verify_cross_level_challenge_anti_spoilers, verify_lesson_challenge_self_spoilers,
+    _extract_top_level_rust_symbols, extract_challenge_requested_signatures,
+    extract_challenge_requested_symbols, verify_cross_level_challenge_anti_spoilers,
+    verify_lesson_challenge_self_spoilers,
+)
+from .challenge_solution_parity import (
+    verify_lesson_challenge_solution_parity, verify_lesson_walkthrough_consistency,
 )
 from .cross_level_drill import (
     PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS, _DRILL_HARNESS_DRIVER_RE, _DRILL_LEGACY_BINARY_RE,

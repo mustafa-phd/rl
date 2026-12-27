@@ -299,21 +299,21 @@ println!("{active:?} | {revoked:?}");
 نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
 
 ```rust
-fn redact_bearer(header: &str, env: &str) -> Result<String, &'static str> {
+fn extract_and_redact_bearer(
+    header: &str,
+    expected_env: &str,
+) -> Result<String, &'static str> {
     let tok = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
-    if tok.chars().any(char::is_whitespace) {
-        return Err("whitespace in token");
-    }
-    let rest = tok.strip_prefix(&format!("{env}_")).ok_or("env mismatch")?;
+    if tok.chars().any(char::is_whitespace) { return Err("whitespace in token"); }
+    let rest = tok.strip_prefix(&format!("{expected_env}_")).ok_or("env mismatch")?;
     let (id, sec) = rest.split_once('_').ok_or("malformed key")?;
-    if id.is_empty() || sec.len() < 16 {
-        return Err("short secret");
-    }
-    Ok(format!("{env}_{id}_***"))
+    if id.is_empty() || sec.len() < 16 { return Err("short secret"); }
+    Ok(format!("{expected_env}_{id}_***"))
 }
-let ok = redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
+let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
 assert_eq!(ok, Ok("sk_live_k01_***".into()));
-assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace in token"));
+let bad = extract_and_redact_bearer("Bearer sk_live_k01_a\tb", "sk_live");
+assert_eq!(bad, Err("whitespace in token"));
 ```
 
 </details>

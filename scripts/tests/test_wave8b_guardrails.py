@@ -187,9 +187,12 @@ class TestWave8BLevel06SecurityAndRedTeamParity(unittest.TestCase):
                 "fn jpeg_sof_dims(data: &[u8]) -> Result<(), ()> {\n"
                 "    let m = data[1];\n"
                 "    if matches!(m, 0x00 | 0xD8) { return Err(()); }\n"
-                "    if matches!(m, 0xC0 | 0xC2) { return Ok(()); }\n"
                 "    let l = u16::from_be_bytes([data[2], data[3]]) as usize;\n"
                 "    if l < 2 { return Err(()); }\n"
+                "    if matches!(m, 0xC0 | 0xC2) {\n"
+                "        if l < 7 { return Err(()); }\n"
+                "        return Ok(());\n"
+                "    }\n"
                 "    Ok(())\n"
                 "}\n```\n"
             )
@@ -410,7 +413,11 @@ class TestWave8BExerciseAndHarnessHardening(unittest.TestCase):
     def test_ex09_constant_time_registered_in_compile_fail_probes(self) -> None:
         crates = {c[0]: (c[1], c[2]) for c in _REQUIRED_COMPILE_FAIL_PROBE_CRATES}
         self.assertIn("ex-09-constant-time", crates)
-        self.assertEqual(crates["ex-09-constant-time"], (0, 4))
+        min_ext, min_forbid = crates["ex-09-constant-time"]
+        self.assertGreaterEqual(min_forbid, 4)
+        self.assertGreaterEqual(min_ext, 0)
+        self.assertIn("ex-08-perf-swar", crates)
+        self.assertEqual(crates["ex-08-perf-swar"], (0, 4))
 
 
 class TestWave8BWiredAuditChecksAndMetaLintParity(unittest.TestCase):

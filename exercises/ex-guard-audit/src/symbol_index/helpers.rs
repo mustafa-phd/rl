@@ -2,11 +2,15 @@
 
 use quote::ToTokens;
 use syn::{
-    Attribute, Block, Expr, GenericArgument, GenericParam, Generics, Meta, PathArguments,
+    Attribute, Block, Expr, FnArg, GenericArgument, GenericParam, Generics, Meta, PathArguments,
     ReturnType, Signature, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
 use ex_guard_kit::ast::attrs_is_test_only;
+
+pub(super) fn adjust_line(line: usize, offset: usize) -> usize {
+    line.saturating_sub(offset).max(1)
+}
 
 pub(super) fn format_visibility(vis: &Visibility) -> String {
     match vis {
@@ -74,6 +78,23 @@ pub(super) fn normalize_tokens(raw: &str) -> String {
 
 pub(super) fn format_type(ty: &Type) -> String {
     normalize_tokens(&ty.to_token_stream().to_string())
+}
+
+pub(super) fn extract_param_types(sig: &Signature) -> Vec<String> {
+    sig.inputs
+        .iter()
+        .map(|arg| match arg {
+            FnArg::Receiver(r) => normalize_tokens(&r.to_token_stream().to_string()),
+            FnArg::Typed(pt) => format_type(&pt.ty),
+        })
+        .collect()
+}
+
+pub(super) fn extract_return_type(sig: &Signature) -> Option<String> {
+    match &sig.output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, ty) => Some(format_type(ty)),
+    }
 }
 
 pub(super) fn format_expr(expr: &Expr) -> String {

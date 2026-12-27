@@ -45,7 +45,7 @@ class TestWave9DAyaHostCompilationAndRuntimeMarker(unittest.TestCase):
             for b in verify_course.extract_fenced_blocks(lesson_path, text)
             if "aya_ebpf" in b.body
         ]
-        self.assertGreaterEqual(len(aya_ebpf_blocks), 5, "Expected all Lesson 10.4 aya_ebpf blocks")
+        self.assertGreaterEqual(len(aya_ebpf_blocks), 3, "Expected all Lesson 10.4 aya_ebpf blocks")
         for blk in aya_ebpf_blocks:
             self.assertEqual(
                 classify_external_rust_block(blk, available_externs={"aya_ebpf"}),

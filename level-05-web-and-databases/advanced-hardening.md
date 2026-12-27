@@ -11,6 +11,7 @@
 **التشبيه:** تخزين ملصق الرفض داخل مصفوفة ثابتة على المكدس يشبه **ختمًا مطاطيًا جاهزًا بحجم بطاقة جيب على مكتب الحارس**: لا يشتري الحارس دفترًا جديدًا لكل متطفّل يطرده عند الباب؛ ويتوقف التشبيه عندما تحتاج إلى تمرير سجل تدقيق طويل للعمليات المصادَق عليها بعد اجتياز البوابة.
 
 ```rust
+#[derive(Copy, Clone)]
 struct StackLabel { buf: [u8; 16], len: usize }
 impl StackLabel {
     fn from_trunc(s: &str) -> Self {
@@ -21,11 +22,8 @@ impl StackLabel {
     }
     fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
 }
-fn main() -> Result<(), &'static str> {
-    println!("label={}", StackLabel::from_trunc("alg:none_attack").as_str());
-    // label=alg:none_attack
-    Ok(())
-}
+println!("label={}", StackLabel::from_trunc("alg:none_attack").as_str());
+// label=alg:none_attack
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -160,7 +158,7 @@ assert!(keys.len() <= max_entries, "unbounded store exceeded cap: {}", keys.len(
 ## خطأ شائع
 
 - **الخطأ:** وضع `TimeoutLayer` داخل `ConcurrencyLimitLayer`، أو تخصيص `String` في أخطاء الرفض غير المصادَق، أو استخدام `HashMap` غير محدود السعة لمفاتيح API ورموز `jti`.
-- **التصحيح:** ضع `TimeoutLayer` خارج `ConcurrencyLimitLayer` مع `LoadShedLayer`، واستعمل أخطاء `Copy` على المكدس (`InlineLabel`)، ومخازن محدودة السعة (`KeyedTtlStore`) مع `ZeroizeOnDrop`.
+- **التصحيح:** ضع `TimeoutLayer` خارج `ConcurrencyLimitLayer` مع `LoadShedLayer`، واستعمل أخطاء `Copy` على المكدس (`StackLabel`)، ومخازن محدودة السعة (`KeyedTtlStore`) مع `ZeroizeOnDrop`.
 
 ## توقّع النتيجة
 
@@ -190,13 +188,19 @@ println!("same={}", pae(&[b"ab", b"c"]) == pae(&[b"a", b"bc"]));
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn try_insert_bounded(keys: &mut Vec<&'static str>, cap: usize, id: &'static str) -> bool {
-    if keys.len() >= cap { return false; }
+fn try_insert_bounded(
+    keys: &mut Vec<&'static str>,
+    cap: usize,
+    id: &'static str,
+) -> Result<(), &'static str> {
+    if keys.len() >= cap {
+        return Err("cap");
+    }
     keys.push(id);
-    true
+    Ok(())
 }
 let mut k = vec!["k1"];
-assert!(!try_insert_bounded(&mut k, 1, "k2"));
+assert_eq!(try_insert_bounded(&mut k, 1, "k2"), Err("cap"));
 println!("bounded ok");
 // bounded ok
 ```

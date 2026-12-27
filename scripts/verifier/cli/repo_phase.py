@@ -50,8 +50,10 @@ from verifier.exercise_checks import (
     verify_exercise_typestate_compile_fail_coverage,
     verify_exercise_zero_dependency_claims,
     verify_lesson_challenge_self_spoilers,
+    verify_lesson_challenge_solution_parity,
     verify_lesson_exercise_anti_spoilers,
     verify_lesson_prose_symbol_drift,
+    verify_lesson_walkthrough_consistency,
     verify_level08_abi_and_anti_spoilers,
     verify_level09_structural_anti_spoilers,
     verify_no_exercise_test_fallback_engines,
@@ -199,6 +201,8 @@ def run_repo_wide_phase(
     verify_level1_redaction_hardening(repo_root, errors)
     verify_level05_pedagogical_security_parity(repo_root, errors)
     verify_lesson_challenge_self_spoilers(repo_root, errors)
+    verify_lesson_challenge_solution_parity(repo_root, errors)
+    verify_lesson_walkthrough_consistency(repo_root, errors)
     _run_exercises_phase(repo_root, tmp_dir, args, stats, errors)
     if not args.skip_compile:
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
