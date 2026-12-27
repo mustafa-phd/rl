@@ -7,95 +7,27 @@
 
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Pat, Stmt};
 
-use super::super::collect_pat_idents;
-use super::super::unwrap_transparent_expr;
+use super::super::aliases::{ident_eq, ident_name};
+use super::super::source::ParsedSource;
 use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
+use super::super::{collect_pat_idents, unwrap_transparent_expr};
 use super::const_eval::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
-    expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+    expr_const_int_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
     macro_is_unconditional_terminator,
 };
 use super::const_pat::{ConstVal, bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, collect_assign_lhs_idents,
-    expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint_must,
-    unwrap_expr_and_single_tail_block,
+    expr_is_len_call, expr_referenced_taint_must, unwrap_expr_and_single_tail_block,
 };
+use super::non_volatile_ptr::{call_matches_write_volatile, is_std_default_zero_call};
 use super::walker::WalkEnv;
+use crate::mmio_guard::ZeroizeOutcome;
 
-#[derive(Clone, Copy, Default)]
-struct ZeroizeOutcome {
-    fallthrough_no_hit: bool,
-    fallthrough_with_hit: bool,
-    continue_no_hit: bool,
-    continue_with_hit: bool,
-}
-
-impl ZeroizeOutcome {
-    const fn exits() -> Self {
-        Self {
-            fallthrough_no_hit: false,
-            fallthrough_with_hit: false,
-            continue_no_hit: false,
-            continue_with_hit: false,
-        }
-    }
-
-    const fn no_hit() -> Self {
-        Self {
-            fallthrough_no_hit: true,
-            ..Self::exits()
-        }
-    }
-
-    const fn hit() -> Self {
-        Self {
-            fallthrough_with_hit: true,
-            ..Self::exits()
-        }
-    }
-
-    const fn continues_no_hit() -> Self {
-        Self {
-            continue_no_hit: true,
-            ..Self::exits()
-        }
-    }
-
-    const fn seq(self, next: Self) -> Self {
-        let mut out = Self {
-            fallthrough_no_hit: false,
-            fallthrough_with_hit: false,
-            continue_no_hit: self.continue_no_hit,
-            continue_with_hit: self.continue_with_hit,
-        };
-        if self.fallthrough_no_hit {
-            out.fallthrough_no_hit |= next.fallthrough_no_hit;
-            out.fallthrough_with_hit |= next.fallthrough_with_hit;
-            out.continue_no_hit |= next.continue_no_hit;
-            out.continue_with_hit |= next.continue_with_hit;
-        }
-        if self.fallthrough_with_hit {
-            out.fallthrough_with_hit |= next.fallthrough_no_hit || next.fallthrough_with_hit;
-            out.continue_with_hit |= next.continue_no_hit || next.continue_with_hit;
-        }
-        out
-    }
-
-    const fn union(self, other: Self) -> Self {
-        Self {
-            fallthrough_no_hit: self.fallthrough_no_hit || other.fallthrough_no_hit,
-            fallthrough_with_hit: self.fallthrough_with_hit || other.fallthrough_with_hit,
-            continue_no_hit: self.continue_no_hit || other.continue_no_hit,
-            continue_with_hit: self.continue_with_hit || other.continue_with_hit,
-        }
-    }
-
-    const fn is_unconditional_on_continue(self) -> bool {
-        (self.fallthrough_with_hit || self.continue_with_hit)
-            && !self.fallthrough_no_hit
-            && !self.continue_no_hit
-    }
+struct ZeroizeCtx<'a> {
+    file_source: Option<&'a ParsedSource>,
+    block_labels: Vec<String>,
 }
 
 fn expr_is_secret(expr: &Expr, taint: &TaintScope, const_bools: &ConstBoolScope) -> bool {
@@ -124,47 +56,57 @@ fn loop_body_has_buf_bound_exit(block: &Block, env: &WalkEnv<'_>) -> bool {
     })
 }
 
-fn expr_is_zero_val(expr: &Expr, const_bools: &ConstBoolScope) -> bool {
+fn expr_is_zero_val(
+    expr: &Expr,
+    const_bools: &ConstBoolScope,
+    file_source: Option<&ParsedSource>,
+) -> bool {
     match unwrap_transparent_expr(expr) {
-        Expr::Cast(c) => expr_is_zero_val(&c.expr, const_bools),
+        Expr::Cast(c) => expr_is_zero_val(&c.expr, const_bools, file_source),
         Expr::Lit(el) => match &el.lit {
             Lit::Int(li) => li.base10_parse::<u128>().ok() == Some(0),
             Lit::Byte(lb) => lb.value() == 0,
             _ => false,
         },
-        Expr::Call(ec) => matches!(
-            unwrap_transparent_expr(&ec.func),
-            Expr::Path(ep)
-                if ep.path.segments.last().is_some_and(|s| s.ident == "default")
-                    && ec.args.is_empty()
-        ),
-        other => expr_const_val_in(other, const_bools) == Some(ConstVal::Int(0)),
+        Expr::Call(ec) => is_std_default_zero_call(ec, file_source),
+        other => {
+            expr_const_int_in(other, const_bools) == Some(0)
+                || expr_const_val_in(other, const_bools) == Some(ConstVal::Int(0))
+        }
     }
 }
 
-fn call_is_volatile_zero_write(ec: &ExprCall, env: &WalkEnv<'_>) -> bool {
-    expr_call_last_ident_in(ec, &["write_volatile"])
+fn call_is_volatile_zero_write(ec: &ExprCall, env: &WalkEnv<'_>, ctx: &ZeroizeCtx<'_>) -> bool {
+    call_matches_write_volatile(ec, ctx.file_source)
         && ec.args.len() == 2
         && expr_is_secret(&ec.args[0], env.taint, env.const_bools)
-        && expr_is_zero_val(&ec.args[1], env.const_bools)
+        && expr_is_zero_val(&ec.args[1], env.const_bools, ctx.file_source)
 }
 
-fn method_call_is_volatile_zero_write(mc: &ExprMethodCall, env: &WalkEnv<'_>) -> bool {
-    mc.method == "write_volatile"
+fn method_call_is_volatile_zero_write(
+    mc: &ExprMethodCall,
+    env: &WalkEnv<'_>,
+    ctx: &ZeroizeCtx<'_>,
+) -> bool {
+    ident_eq(&mc.method, "write_volatile")
         && mc.args.len() == 1
         && expr_is_secret(&mc.receiver, env.taint, env.const_bools)
-        && expr_is_zero_val(&mc.args[0], env.const_bools)
+        && expr_is_zero_val(&mc.args[0], env.const_bools, ctx.file_source)
 }
 
-fn analyze_zeroize_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
+fn analyze_zeroize_expr(
+    expr: &Expr,
+    env: &mut WalkEnv<'_>,
+    ctx: &mut ZeroizeCtx<'_>,
+) -> ZeroizeOutcome {
     match unwrap_transparent_expr(expr) {
         Expr::Call(ec) => {
-            if call_is_volatile_zero_write(ec, env) {
+            if call_is_volatile_zero_write(ec, env, ctx) {
                 return ZeroizeOutcome::hit();
             }
             if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
                 let acc = ec.args.iter().fold(ZeroizeOutcome::no_hit(), |a, arg| {
-                    a.seq(analyze_zeroize_expr(arg, env))
+                    a.seq(analyze_zeroize_expr(arg, env, ctx))
                 });
                 let arg_taints: Vec<_> = (0..closure.inputs.len())
                     .map(|idx| {
@@ -178,80 +120,136 @@ fn analyze_zeroize_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
                     for (pat, kind) in closure.inputs.iter().zip(arg_taints) {
                         bind_pat_taint(inner.taint, pat, kind, &[]);
                     }
-                    analyze_zeroize_expr(&closure.body, inner)
+                    analyze_zeroize_expr(&closure.body, inner, ctx)
                 });
                 return acc.seq(body_out);
             }
             ec.args
                 .iter()
-                .fold(analyze_zeroize_expr(&ec.func, env), |a, arg| {
-                    a.seq(analyze_zeroize_expr(arg, env))
+                .fold(analyze_zeroize_expr(&ec.func, env, ctx), |a, arg| {
+                    a.seq(analyze_zeroize_expr(arg, env, ctx))
                 })
         }
         Expr::MethodCall(mc) => {
-            if method_call_is_volatile_zero_write(mc, env) {
+            if method_call_is_volatile_zero_write(mc, env, ctx) {
                 return ZeroizeOutcome::hit();
             }
             mc.args
                 .iter()
-                .fold(analyze_zeroize_expr(&mc.receiver, env), |a, arg| {
-                    a.seq(analyze_zeroize_expr(arg, env))
+                .fold(analyze_zeroize_expr(&mc.receiver, env, ctx), |a, arg| {
+                    a.seq(analyze_zeroize_expr(arg, env, ctx))
                 })
         }
-        Expr::Return(_) | Expr::Break(_) => ZeroizeOutcome::exits(),
+        Expr::Return(_) => ZeroizeOutcome::exits(),
+        Expr::Break(eb) => {
+            if let Some(lbl) = &eb.label {
+                let name = ident_name(&lbl.ident);
+                if let Some(idx) = ctx.block_labels.iter().rposition(|l| l == &name)
+                    && idx < 32
+                {
+                    let mut out = eb.expr.as_ref().map_or(ZeroizeOutcome::no_hit(), |e| {
+                        analyze_zeroize_expr(e, env, ctx)
+                    });
+                    let bit = 1u32 << idx;
+                    if out.fallthrough_no_hit {
+                        out.block_break_no_hit |= bit;
+                    }
+                    if out.fallthrough_with_hit {
+                        out.block_break_with_hit |= bit;
+                    }
+                    out.fallthrough_no_hit = false;
+                    out.fallthrough_with_hit = false;
+                    return out;
+                }
+            }
+            ZeroizeOutcome::exits()
+        }
         Expr::Continue(_) => ZeroizeOutcome::continues_no_hit(),
         Expr::Macro(em) if macro_is_unconditional_terminator(&em.mac) => ZeroizeOutcome::exits(),
-        Expr::Block(eb) => analyze_zeroize_block(&eb.block, env),
-        Expr::Unsafe(eu) => analyze_zeroize_block(&eu.block, env),
-        Expr::If(eif) => analyze_zeroize_if(eif, env),
-        Expr::Match(em) => analyze_zeroize_match(em, env),
+        Expr::Block(eb) => {
+            if let Some(lbl) = &eb.label {
+                let idx = ctx.block_labels.len();
+                ctx.block_labels.push(ident_name(&lbl.name.ident));
+                let mut out = analyze_zeroize_block(&eb.block, env, ctx);
+                ctx.block_labels.pop();
+                if idx < 32 {
+                    let bit = 1u32 << idx;
+                    if (out.block_break_no_hit & bit) != 0 {
+                        out.fallthrough_no_hit = true;
+                        out.block_break_no_hit &= !bit;
+                    }
+                    if (out.block_break_with_hit & bit) != 0 {
+                        out.fallthrough_with_hit = true;
+                        out.block_break_with_hit &= !bit;
+                    }
+                }
+                out
+            } else {
+                analyze_zeroize_block(&eb.block, env, ctx)
+            }
+        }
+        Expr::Unsafe(eu) => analyze_zeroize_block(&eu.block, env, ctx),
+        Expr::If(eif) => analyze_zeroize_if(eif, env, ctx),
+        Expr::Match(em) => analyze_zeroize_match(em, env, ctx),
         Expr::Let(el) => {
-            let out = analyze_zeroize_expr(&el.expr, env);
+            let out = analyze_zeroize_expr(&el.expr, env, ctx);
             let kind = expr_is_secret(&el.expr, env.taint, env.const_bools)
                 .then_some(TaintKind::SecretSlice);
             bind_pat_taint(env.taint, &el.pat, kind, &[]);
             out
         }
         Expr::Assign(assign) => {
-            let out = analyze_zeroize_expr(&assign.left, env)
-                .seq(analyze_zeroize_expr(&assign.right, env));
+            let out = analyze_zeroize_expr(&assign.left, env, ctx).seq(analyze_zeroize_expr(
+                &assign.right,
+                env,
+                ctx,
+            ));
             let rhs_kind = expr_is_secret(&assign.right, env.taint, env.const_bools)
                 .then_some(TaintKind::SecretSlice);
             apply_assign_lhs_taint(env.taint, &assign.left, rhs_kind);
             out
         }
-        Expr::Try(et) => analyze_zeroize_expr(&et.expr, env),
+        Expr::Try(et) => analyze_zeroize_expr(&et.expr, env, ctx),
         _ => ZeroizeOutcome::no_hit(),
     }
 }
 
-fn analyze_zeroize_if(eif: &syn::ExprIf, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
+fn analyze_zeroize_if(
+    eif: &syn::ExprIf,
+    env: &mut WalkEnv<'_>,
+    ctx: &mut ZeroizeCtx<'_>,
+) -> ZeroizeOutcome {
     let (cond_out, cond_const, then_out) = env.with_child_scope(env.loop_depth, |cond_env| {
-        let co = analyze_zeroize_expr(&eif.cond, cond_env);
+        let co = analyze_zeroize_expr(&eif.cond, cond_env, ctx);
         let cc = expr_const_bool_in(&eif.cond, cond_env.const_bools);
-        let to = (cc != Some(false)).then(|| analyze_zeroize_block(&eif.then_branch, cond_env));
+        let to =
+            (cc != Some(false)).then(|| analyze_zeroize_block(&eif.then_branch, cond_env, ctx));
         (co, cc, to)
     });
-    let eval_else = |env: &mut WalkEnv<'_>| {
+    let eval_else = |env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx<'_>| {
         eif.else_branch
             .as_ref()
             .map_or(ZeroizeOutcome::no_hit(), |(_, eb)| {
                 env.with_child_scope(env.loop_depth, |else_env| {
-                    analyze_zeroize_expr(eb, else_env)
+                    analyze_zeroize_expr(eb, else_env, ctx)
                 })
             })
     };
     let branch_out = match (cond_const, then_out) {
         (Some(true), Some(t)) => t,
-        (Some(false), _) => eval_else(env),
-        (_, Some(t)) => t.union(eval_else(env)),
+        (Some(false), _) => eval_else(env, ctx),
+        (_, Some(t)) => t.union(eval_else(env, ctx)),
         _ => ZeroizeOutcome::no_hit(),
     };
     cond_out.seq(branch_out)
 }
 
-fn analyze_zeroize_match(em: &syn::ExprMatch, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
-    let scrut_out = analyze_zeroize_expr(&em.expr, env);
+fn analyze_zeroize_match(
+    em: &syn::ExprMatch,
+    env: &mut WalkEnv<'_>,
+    ctx: &mut ZeroizeCtx<'_>,
+) -> ZeroizeOutcome {
+    let scrut_out = analyze_zeroize_expr(&em.expr, env, ctx);
     let scrut_kind =
         expr_is_secret(&em.expr, env.taint, env.const_bools).then_some(TaintKind::SecretSlice);
     let scrut_val = expr_const_val_in(&em.expr, env.const_bools);
@@ -280,7 +278,7 @@ fn analyze_zeroize_match(em: &syn::ExprMatch, env: &mut WalkEnv<'_>) -> ZeroizeO
             if dead_guard {
                 None
             } else {
-                Some(analyze_zeroize_expr(&arm.body, arm_env))
+                Some(analyze_zeroize_expr(&arm.body, arm_env, ctx))
             }
         });
         if let Some(out) = arm_out {
@@ -296,7 +294,11 @@ fn analyze_zeroize_match(em: &syn::ExprMatch, env: &mut WalkEnv<'_>) -> ZeroizeO
     scrut_out.seq(arms_out)
 }
 
-fn analyze_zeroize_block(block: &Block, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
+fn analyze_zeroize_block(
+    block: &Block,
+    env: &mut WalkEnv<'_>,
+    ctx: &mut ZeroizeCtx<'_>,
+) -> ZeroizeOutcome {
     env.with_child_scope(env.loop_depth, |inner| {
         let mut acc = ZeroizeOutcome::no_hit();
         for stmt in &block.stmts {
@@ -306,11 +308,11 @@ fn analyze_zeroize_block(block: &Block, env: &mut WalkEnv<'_>) -> ZeroizeOutcome
                         .init
                         .as_ref()
                         .map_or(ZeroizeOutcome::no_hit(), |init| {
-                            let expr_out = analyze_zeroize_expr(&init.expr, inner);
+                            let expr_out = analyze_zeroize_expr(&init.expr, inner, ctx);
                             if let Some((_, diverge)) = &init.diverge {
                                 expr_out.seq(
                                     ZeroizeOutcome::no_hit()
-                                        .union(analyze_zeroize_expr(diverge, inner)),
+                                        .union(analyze_zeroize_expr(diverge, inner, ctx)),
                                 )
                             } else {
                                 expr_out
@@ -328,7 +330,7 @@ fn analyze_zeroize_block(block: &Block, env: &mut WalkEnv<'_>) -> ZeroizeOutcome
                     );
                     init_out
                 }
-                Stmt::Expr(expr, _) => analyze_zeroize_expr(expr, inner),
+                Stmt::Expr(expr, _) => analyze_zeroize_expr(expr, inner, ctx),
                 Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => {
                     ZeroizeOutcome::exits()
                 }
@@ -355,22 +357,27 @@ fn bind_pat_aux(aux: &mut ScopeStack<bool>, pat: &Pat, val: bool) {
     }
 }
 
-fn check_loop_body(body: &Block, buf_bound: bool, env: &mut WalkEnv<'_>) -> bool {
-    (buf_bound && analyze_zeroize_block(body, env).is_unconditional_on_continue())
-        || find_loop_in_block(body, env)
+fn check_loop_body(
+    body: &Block,
+    buf_bound: bool,
+    env: &mut WalkEnv<'_>,
+    ctx: &mut ZeroizeCtx<'_>,
+) -> bool {
+    (buf_bound && analyze_zeroize_block(body, env, ctx).is_unconditional_on_continue())
+        || find_loop_in_block(body, env, ctx)
 }
 
-fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>) -> bool {
+fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx<'_>) -> bool {
     env.with_child_scope(env.loop_depth, |inner| {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Local(local) => {
                     if let Some(init) = &local.init
-                        && (find_loop_in_expr(&init.expr, inner)
+                        && (find_loop_in_expr(&init.expr, inner, ctx)
                             || init
                                 .diverge
                                 .as_ref()
-                                .is_some_and(|(_, div)| find_loop_in_expr(div, inner)))
+                                .is_some_and(|(_, div)| find_loop_in_expr(div, inner, ctx)))
                     {
                         return true;
                     }
@@ -391,7 +398,7 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>) -> bool {
                     );
                 }
                 Stmt::Expr(expr, _) => {
-                    if find_loop_in_expr(expr, inner) {
+                    if find_loop_in_expr(expr, inner, ctx) {
                         return true;
                     }
                     if expr_is_unconditional_terminator_in(expr, inner.const_bools) {
@@ -407,39 +414,41 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>) -> bool {
     })
 }
 
-fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
+fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx<'_>) -> bool {
     match unwrap_transparent_expr(expr) {
-        Expr::Block(eb) => find_loop_in_block(&eb.block, env),
-        Expr::Unsafe(eu) => find_loop_in_block(&eu.block, env),
+        Expr::Block(eb) => find_loop_in_block(&eb.block, env, ctx),
+        Expr::Unsafe(eu) => find_loop_in_block(&eu.block, env, ctx),
         Expr::If(eif) => {
-            if find_loop_in_expr(&eif.cond, env) {
+            if find_loop_in_expr(&eif.cond, env, ctx) {
                 return true;
             }
             match expr_const_bool_in(&eif.cond, env.const_bools) {
                 Some(true) => env.with_child_scope(env.loop_depth, |then_env| {
-                    find_loop_in_block(&eif.then_branch, then_env)
+                    find_loop_in_block(&eif.then_branch, then_env, ctx)
                 }),
                 Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                    env.with_child_scope(env.loop_depth, |else_env| find_loop_in_expr(eb, else_env))
+                    env.with_child_scope(env.loop_depth, |else_env| {
+                        find_loop_in_expr(eb, else_env, ctx)
+                    })
                 }),
                 None => {
                     let Some((_, else_expr)) = &eif.else_branch else {
                         return false;
                     };
                     let then_ok = env.with_child_scope(env.loop_depth, |then_env| {
-                        find_loop_in_block(&eif.then_branch, then_env)
+                        find_loop_in_block(&eif.then_branch, then_env, ctx)
                     });
                     if !then_ok {
                         return false;
                     }
                     env.with_child_scope(env.loop_depth, |else_env| {
-                        find_loop_in_expr(else_expr, else_env)
+                        find_loop_in_expr(else_expr, else_env, ctx)
                     })
                 }
             }
         }
         Expr::Match(em) => {
-            if find_loop_in_expr(&em.expr, env) {
+            if find_loop_in_expr(&em.expr, env, ctx) {
                 return true;
             }
             let scrut_kind = expr_is_secret(&em.expr, env.taint, env.const_bools)
@@ -463,7 +472,7 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                     if dead_guard {
                         None
                     } else {
-                        Some(find_loop_in_expr(&arm.body, arm_env))
+                        Some(find_loop_in_expr(&arm.body, arm_env, ctx))
                     }
                 });
                 if let Some(ok) = arm_res {
@@ -490,7 +499,7 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             let buf_bound = expr_references_buf_or_len(&ef.expr, env);
             env.with_child_scope(env.loop_depth + 1, |body_env| {
                 bind_pat_taint(body_env.taint, &ef.pat, iter_kind, &[]);
-                check_loop_body(&ef.body, buf_bound, body_env)
+                check_loop_body(&ef.body, buf_bound, body_env, ctx)
             })
         }
         Expr::While(ew) => {
@@ -504,17 +513,17 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                         .then_some(TaintKind::SecretSlice);
                     bind_pat_taint(body_env.taint, &el.pat, kind, &[]);
                 }
-                check_loop_body(&ew.body, buf_bound, body_env)
+                check_loop_body(&ew.body, buf_bound, body_env, ctx)
             })
         }
         Expr::Loop(el) => {
             let buf_bound = loop_body_has_buf_bound_exit(&el.body, env);
             env.with_child_scope(env.loop_depth + 1, |body_env| {
-                check_loop_body(&el.body, buf_bound, body_env)
+                check_loop_body(&el.body, buf_bound, body_env, ctx)
             })
         }
         Expr::MethodCall(mc)
-            if mc.method == "for_each"
+            if ident_eq(&mc.method, "for_each")
                 && mc.args.len() == 1
                 && !expr_is_statically_empty_range(&mc.receiver)
                 && expr_references_buf_or_len(&mc.receiver, env) =>
@@ -526,7 +535,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                     for pat in &closure.inputs {
                         bind_pat_taint(closure_env.taint, pat, param_kind, &[]);
                     }
-                    analyze_zeroize_expr(&closure.body, closure_env).is_unconditional_on_continue()
+                    analyze_zeroize_expr(&closure.body, closure_env, ctx)
+                        .is_unconditional_on_continue()
                 });
             }
             false
@@ -560,10 +570,18 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
 pub(in crate::ast) fn block_has_unconditional_volatile_zeroize_in_loop(
     block: &Block,
     buf_param: &str,
+    file_source: Option<&ParsedSource>,
 ) -> bool {
     let mut taint: TaintScope = ScopeStack::new();
     let mut aux: ScopeStack<bool> = ScopeStack::new();
     let mut const_bools = ConstBoolScope::for_block(block);
+    if let Some(src) = file_source {
+        for item in &src.file().items {
+            if let Item::Const(ic) = item {
+                bind_const_item_bool(&mut const_bools, ic);
+            }
+        }
+    }
     taint.bind(buf_param.to_string(), Some(TaintKind::SecretSlice));
     let mut env = WalkEnv {
         taint: &mut taint,
@@ -571,5 +589,9 @@ pub(in crate::ast) fn block_has_unconditional_volatile_zeroize_in_loop(
         const_bools: &mut const_bools,
         loop_depth: 0,
     };
-    find_loop_in_block(block, &mut env)
+    let mut ctx = ZeroizeCtx {
+        file_source,
+        block_labels: Vec::new(),
+    };
+    find_loop_in_block(block, &mut env, &mut ctx)
 }

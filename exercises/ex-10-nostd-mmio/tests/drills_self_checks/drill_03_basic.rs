@@ -277,4 +277,25 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
 }
 "#,
     ),
+    (
+        "03_unsafe_op_in_unsafe_fn_mmio.rs",
+        "labeled-block break skipping read_volatile (B1)",
+        r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let mut out = 0u32;
+    'blk: {
+        if addr.is_null() {
+            break 'blk;
+        }
+        // SAFETY: valid aligned pointer
+        out = unsafe { core::ptr::read_volatile(addr) };
+    }
+    out
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+}
+"#,
+    ),
 ];

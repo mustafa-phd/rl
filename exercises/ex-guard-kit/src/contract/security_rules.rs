@@ -24,7 +24,7 @@ pub(crate) fn eval_volatile_mmio_fn(
     let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
     let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
     let uses_volatile = body.contains_method_call(intrinsic)
-        || body_has_ufcs_ptr_volatile_call(&body, intrinsic)
+        || body_has_ufcs_ptr_volatile_call(&body, parsed, intrinsic)
         || body.contains_path(&["core", "ptr", intrinsic])
         || parsed.has_use_path(&["core", "ptr", intrinsic])
         || has_core_ptr_glob
@@ -180,8 +180,8 @@ pub(crate) fn eval_volatile_zeroize_fn(
         ));
     }
     if body.has_non_volatile_write_to_buf_in_source(parsed, buf_param)
-        || !body.has_volatile_zeroize_in_loop(buf_param)
-        || !body.has_compiler_fence_seq_cst()
+        || !body.has_volatile_zeroize_in_loop_in_source(parsed, buf_param)
+        || !body.has_compiler_fence_seq_cst_in_source(parsed)
     {
         return Err(format!(
             "{fn_name} في `{label}` يجب أن تمرّر مؤشرًا مشتقًا من `{buf_param}` إلى `write_volatile` داخل حلقة وتستدعي `compiler_fence(Ordering::SeqCst)`"

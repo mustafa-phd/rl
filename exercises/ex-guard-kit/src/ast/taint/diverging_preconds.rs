@@ -13,7 +13,7 @@ use super::super::walker::{
     AstEvent, WalkAction, any_in_block, any_in_expr, walk_expr_children_prunable,
     walk_expr_prunable,
 };
-use super::super::{ParsedSource, unwrap_transparent_expr};
+use super::super::{ParsedSource, ident_eq, ident_name, unwrap_transparent_expr};
 use super::const_eval::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
     macro_is_unconditional_terminator,
@@ -51,16 +51,24 @@ fn block_contains_non_diagnostic_macro(block: &Block) -> bool {
     })
 }
 
-fn expr_is_diverging_guard(expr: &Expr) -> bool {
+fn expr_is_diverging_guard(expr: &Expr, block_labels: &mut Vec<String>) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Return(ret) => ret
             .expr
             .as_deref()
             .is_none_or(|e| !expr_contains_non_diagnostic_macro(e)),
-        Expr::Break(brk) => brk
-            .expr
-            .as_deref()
-            .is_none_or(|e| !expr_contains_non_diagnostic_macro(e)),
+        Expr::Break(brk) => {
+            if let Some(lt) = &brk.label {
+                let target = ident_name(&lt.ident);
+                if block_labels.iter().any(|l| l == &target) {
+                    return false;
+                }
+                return false;
+            }
+            brk.expr
+                .as_deref()
+                .is_none_or(|e| !expr_contains_non_diagnostic_macro(e))
+        }
         Expr::Continue(_) => true,
         Expr::Macro(em) => {
             macro_is_unconditional_terminator(&em.mac) && !expr_contains_non_diagnostic_macro(expr)
@@ -69,21 +77,30 @@ fn expr_is_diverging_guard(expr: &Expr) -> bool {
             !expr_contains_non_diagnostic_macro(expr)
                 && matches!(
                     unwrap_transparent_expr(&ec.func),
-                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "abort" || s.ident == "exit")
+                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| ident_eq(&s.ident, "abort") || ident_eq(&s.ident, "exit"))
                 )
         }
-        Expr::Block(eb) => block_is_diverging_guard(&eb.block),
-        Expr::Unsafe(eu) => block_is_diverging_guard(&eu.block),
+        Expr::Block(eb) => {
+            if let Some(lbl) = &eb.label {
+                block_labels.push(ident_name(&lbl.name.ident));
+                let res = block_is_diverging_guard(&eb.block, block_labels);
+                block_labels.pop();
+                res
+            } else {
+                block_is_diverging_guard(&eb.block, block_labels)
+            }
+        }
+        Expr::Unsafe(eu) => block_is_diverging_guard(&eu.block, block_labels),
         _ => false,
     }
 }
 
-fn block_is_diverging_guard(block: &Block) -> bool {
+fn block_is_diverging_guard(block: &Block, block_labels: &mut Vec<String>) -> bool {
     if block_contains_non_diagnostic_macro(block) {
         return false;
     }
     block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(expr, _) => expr_is_diverging_guard(expr),
+        Stmt::Expr(expr, _) => expr_is_diverging_guard(expr, block_labels),
         Stmt::Macro(sm) => macro_is_unconditional_terminator(&sm.mac),
         Stmt::Local(_) | Stmt::Item(_) => false,
     })
@@ -92,7 +109,7 @@ fn block_is_diverging_guard(block: &Block) -> bool {
 fn block_mentions_callee(block: &Block, file_source: Option<&ParsedSource>, callee: &str) -> bool {
     super::super::walker::any_in_block(block, |ev| match ev {
         AstEvent::ExprCall(ec) => expr_call_matches_callee(ec, callee, file_source),
-        AstEvent::ExprMethodCall(mc) => mc.method == callee,
+        AstEvent::ExprMethodCall(mc) => ident_eq(&mc.method, callee),
         _ => false,
     })
 }
@@ -102,7 +119,7 @@ fn expr_mentions_callee(expr: &Expr, file_source: Option<&ParsedSource>, callee:
         AstEvent::ExprCall(ec) if expr_call_matches_callee(ec, callee, file_source) => {
             WalkAction::Break
         }
-        AstEvent::ExprMethodCall(mc) if mc.method == callee => WalkAction::Break,
+        AstEvent::ExprMethodCall(mc) if ident_eq(&mc.method, callee) => WalkAction::Break,
         AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
         _ => WalkAction::Continue,
     })
@@ -113,12 +130,13 @@ fn macro_has_only_diverging_preconditions(
     file_source: Option<&ParsedSource>,
     callee: &str,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
     depth: usize,
 ) -> bool {
     if depth >= MAX_MACRO_RECURSION_DEPTH {
         return false;
     }
-    let last_name = mac.path.segments.last().map(|s| s.ident.to_string());
+    let last_name = mac.path.segments.last().map(|s| ident_name(&s.ident));
     if let (Some(src), Some(name)) = (file_source, last_name.as_deref()) {
         let index = src.macro_index();
         if index.contains(name) {
@@ -139,6 +157,7 @@ fn macro_has_only_diverging_preconditions(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth + 1,
                 )
             });
@@ -153,6 +172,7 @@ fn macro_has_only_diverging_preconditions(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth + 1,
                 ),
                 MacroTokenItem::Block(b) => block_has_only_diverging_preconditions_in_env_depth(
@@ -160,6 +180,7 @@ fn macro_has_only_diverging_preconditions(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth + 1,
                 ),
                 MacroTokenItem::Stmt(s) => match *s {
@@ -168,6 +189,7 @@ fn macro_has_only_diverging_preconditions(
                         file_source,
                         callee,
                         const_bools,
+                        block_labels,
                         depth + 1,
                     ),
                     Stmt::Macro(sm) => macro_has_only_diverging_preconditions(
@@ -175,6 +197,7 @@ fn macro_has_only_diverging_preconditions(
                         file_source,
                         callee,
                         const_bools,
+                        block_labels,
                         depth + 1,
                     ),
                     Stmt::Local(_) | Stmt::Item(_) => true,
@@ -198,19 +221,26 @@ fn expr_has_only_diverging_preconditions_depth(
     file_source: Option<&ParsedSource>,
     callee: &str,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
     depth: usize,
 ) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => false,
-        Expr::Macro(em) => {
-            macro_has_only_diverging_preconditions(&em.mac, file_source, callee, const_bools, depth)
-        }
+        Expr::Macro(em) => macro_has_only_diverging_preconditions(
+            &em.mac,
+            file_source,
+            callee,
+            const_bools,
+            block_labels,
+            depth,
+        ),
         Expr::If(eif) => {
             if !expr_has_only_diverging_preconditions_depth(
                 &eif.cond,
                 file_source,
                 callee,
                 const_bools,
+                block_labels,
                 depth,
             ) {
                 return false;
@@ -220,7 +250,7 @@ fn expr_has_only_diverging_preconditions_depth(
                 if cond_val == Some(true) {
                     return false;
                 }
-                return block_is_diverging_guard(&eif.then_branch)
+                return block_is_diverging_guard(&eif.then_branch, block_labels)
                     && !block_mentions_callee(&eif.then_branch, file_source, callee);
             };
             if block_mentions_callee(&eif.then_branch, file_source, callee)
@@ -228,8 +258,8 @@ fn expr_has_only_diverging_preconditions_depth(
             {
                 return false;
             }
-            let then_div = block_is_diverging_guard(&eif.then_branch);
-            let else_div = expr_is_diverging_guard(else_expr);
+            let then_div = block_is_diverging_guard(&eif.then_branch, block_labels);
+            let else_div = expr_is_diverging_guard(else_expr, block_labels);
             if then_div == else_div {
                 return false;
             }
@@ -242,6 +272,7 @@ fn expr_has_only_diverging_preconditions_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 )
             } else {
@@ -250,25 +281,49 @@ fn expr_has_only_diverging_preconditions_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 )
             }
         }
-        Expr::Match(em) => {
-            match_has_only_diverging_preconditions(em, file_source, callee, const_bools, depth)
-        }
-        Expr::Block(eb) => block_has_only_diverging_preconditions_in_env_depth(
-            &eb.block,
+        Expr::Match(em) => match_has_only_diverging_preconditions(
+            em,
             file_source,
             callee,
             const_bools,
+            block_labels,
             depth,
         ),
+        Expr::Block(eb) => {
+            if let Some(lbl) = &eb.label {
+                block_labels.push(ident_name(&lbl.name.ident));
+                let res = block_has_only_diverging_preconditions_in_env_depth(
+                    &eb.block,
+                    file_source,
+                    callee,
+                    const_bools,
+                    block_labels,
+                    depth,
+                );
+                block_labels.pop();
+                res
+            } else {
+                block_has_only_diverging_preconditions_in_env_depth(
+                    &eb.block,
+                    file_source,
+                    callee,
+                    const_bools,
+                    block_labels,
+                    depth,
+                )
+            }
+        }
         Expr::Unsafe(eu) => block_has_only_diverging_preconditions_in_env_depth(
             &eu.block,
             file_source,
             callee,
             const_bools,
+            block_labels,
             depth,
         ),
         _ => !walk_expr_children_prunable(expr, true, |ev, _| match ev {
@@ -278,6 +333,7 @@ fn expr_has_only_diverging_preconditions_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 ) {
                     WalkAction::SkipChildren
@@ -291,6 +347,7 @@ fn expr_has_only_diverging_preconditions_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 ) {
                     WalkAction::SkipChildren
@@ -310,6 +367,7 @@ fn match_has_only_diverging_preconditions(
     file_source: Option<&ParsedSource>,
     callee: &str,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
     depth: usize,
 ) -> bool {
     if !expr_has_only_diverging_preconditions_depth(
@@ -317,6 +375,7 @@ fn match_has_only_diverging_preconditions(
         file_source,
         callee,
         const_bools,
+        block_labels,
         depth,
     ) {
         return false;
@@ -332,7 +391,7 @@ fn match_has_only_diverging_preconditions(
         {
             return false;
         }
-        if expr_is_diverging_guard(&arm.body) {
+        if expr_is_diverging_guard(&arm.body, block_labels) {
             continue;
         }
         if non_diverging_arm.is_some() {
@@ -349,11 +408,25 @@ fn match_has_only_diverging_preconditions(
         return false;
     }
     if let Some((_, g)) = &arm.guard
-        && !expr_has_only_diverging_preconditions_depth(g, file_source, callee, const_bools, depth)
+        && !expr_has_only_diverging_preconditions_depth(
+            g,
+            file_source,
+            callee,
+            const_bools,
+            block_labels,
+            depth,
+        )
     {
         return false;
     }
-    expr_has_only_diverging_preconditions_depth(&arm.body, file_source, callee, const_bools, depth)
+    expr_has_only_diverging_preconditions_depth(
+        &arm.body,
+        file_source,
+        callee,
+        const_bools,
+        block_labels,
+        depth,
+    )
 }
 
 /// يتحقق من أن أي تفرّع داخل الكتلة يقتصر على حراس شرطيّين مُتباعدين (diverging preconditions)
@@ -378,7 +451,15 @@ fn block_has_only_diverging_preconditions_in_env(
     callee: &str,
     const_bools: &mut ConstBoolScope,
 ) -> bool {
-    block_has_only_diverging_preconditions_in_env_depth(block, file_source, callee, const_bools, 0)
+    let mut block_labels = Vec::new();
+    block_has_only_diverging_preconditions_in_env_depth(
+        block,
+        file_source,
+        callee,
+        const_bools,
+        &mut block_labels,
+        0,
+    )
 }
 
 fn block_has_only_diverging_preconditions_in_env_depth(
@@ -386,6 +467,7 @@ fn block_has_only_diverging_preconditions_in_env_depth(
     file_source: Option<&ParsedSource>,
     callee: &str,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
     depth: usize,
 ) -> bool {
     let cp = const_bools.enter_scope();
@@ -399,6 +481,7 @@ fn block_has_only_diverging_preconditions_in_env_depth(
                         file_source,
                         callee,
                         const_bools,
+                        block_labels,
                         depth,
                     ) {
                         ok = false;
@@ -406,7 +489,7 @@ fn block_has_only_diverging_preconditions_in_env_depth(
                     }
                     if let Some((_, diverge)) = &init.diverge
                         && (expr_mentions_callee(diverge, file_source, callee)
-                            || !expr_is_diverging_guard(diverge))
+                            || !expr_is_diverging_guard(diverge, block_labels))
                     {
                         ok = false;
                         break;
@@ -424,6 +507,7 @@ fn block_has_only_diverging_preconditions_in_env_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 ) {
                     ok = false;
@@ -439,6 +523,7 @@ fn block_has_only_diverging_preconditions_in_env_depth(
                     file_source,
                     callee,
                     const_bools,
+                    block_labels,
                     depth,
                 ) {
                     ok = false;

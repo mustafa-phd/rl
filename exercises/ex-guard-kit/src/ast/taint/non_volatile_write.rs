@@ -12,7 +12,7 @@ use syn::{
 
 use super::super::macros::parse_macro_rules_arms_from_stream;
 use super::super::walker::ScopeStack;
-use super::super::{MacroIndex, ParsedSource, collect_pat_idents};
+use super::super::{MacroIndex, ParsedSource, collect_pat_idents, ident_eq, ident_name};
 use super::const_eval::{ConstBoolScope, expr_is_statically_empty_range};
 use super::expr_taint::{
     MAX_HELPER_DEPTH, NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, bind_pat_taint,
@@ -93,7 +93,7 @@ fn tokens_fallback_has_non_volatile_write(tokens: TokenStream, zero_only: bool) 
                 }
             }
             TokenTree::Ident(id) => {
-                let name = id.to_string();
+                let name = ident_name(id);
                 let is_write_call = if zero_only {
                     matches!(name.as_str(), "fill" | "write_bytes")
                 } else {
@@ -428,10 +428,13 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
 
     fn on_method_call(&mut self, env: &mut WalkEnv<'_>, mc: &ExprMethodCall) -> bool {
         let method_matches = if self.zero_only {
-            (mc.method == "fill" && mc.args.first().is_some_and(expr_is_zero_value))
-                || (mc.method == "write_bytes" && mc.args.first().is_some_and(expr_is_zero_value))
+            (ident_eq(&mc.method, "fill") && mc.args.first().is_some_and(expr_is_zero_value))
+                || (ident_eq(&mc.method, "write_bytes")
+                    && mc.args.first().is_some_and(expr_is_zero_value))
         } else {
-            NON_VOLATILE_WRITE_CALLS.iter().any(|&c| mc.method == c)
+            NON_VOLATILE_WRITE_CALLS
+                .iter()
+                .any(|&c| ident_eq(&mc.method, c))
         };
         if method_matches
             && !expr_is_len_call(&mc.receiver)
@@ -440,7 +443,9 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
         {
             return true;
         }
-        let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
+        let is_consuming = CONSUMING_ITER_METHODS
+            .iter()
+            .any(|&m| ident_eq(&mc.method, m));
         let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
         let next_consumed = (self.iter_consumed || is_consuming) && !receiver_empty;
         let saved_consumed = self.iter_consumed;
@@ -464,7 +469,7 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
             return self.walk_iter_closure(env, closure, param_kind, init_arg.is_some());
         }
 
-        if LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m)
+        if LAZY_ITER_ADAPTERS.iter().any(|&m| ident_eq(&mc.method, m))
             && self.iter_consumed
             && !receiver_empty
             && let Some(arg) = mc.args.last()
@@ -477,7 +482,7 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
                 return true;
             }
             let param_kind = self.classify_taint(&mc.receiver, env.taint);
-            return self.walk_iter_closure(env, closure, param_kind, mc.method == "scan");
+            return self.walk_iter_closure(env, closure, param_kind, ident_eq(&mc.method, "scan"));
         }
 
         self.iter_consumed = next_consumed;
@@ -533,8 +538,7 @@ pub fn block_has_non_volatile_write_to_locals_in_source(
     run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, &[], false)
 }
 
-/// نسخة من [`block_has_non_volatile_write_to_locals_in_source`] تتجاهل الإسناد المباشر إلى
-/// حقول قياسية محدّدة (مثل `self.len = 0`) دون تجاهل كتابات المصفوفات أو الشرائح.
+/// نسخة تتجاهل الإسناد المباشر إلى حقول قياسية محدّدة (مثل `self.len = 0`) دون تجاهل كتابات المصفوفات أو الشرائح.
 pub fn block_has_non_volatile_write_to_locals_in_source_ignoring_fields(
     parsed: &ParsedSource,
     block: &Block,
@@ -551,8 +555,7 @@ pub fn block_has_non_volatile_write_to_locals_in_source_ignoring_fields(
     )
 }
 
-/// يتحقق من وجود كتابة تصفير غير متطايرة (`0` / `fill(0)` / `write_bytes(..., 0, ...)` / حلقة `*b = 0`)
-/// على أي من المتغيّرات البذرية في `seed_idents`.
+/// يتحقق من وجود كتابة تصفير غير متطايرة على أي من المتغيّرات البذرية في `seed_idents`.
 pub fn block_has_non_volatile_zero_write_to_locals(block: &Block, seed_idents: &[&str]) -> bool {
     run_non_volatile_write_check(None, block, seed_idents, seed_idents, &[], true)
 }
@@ -566,8 +569,7 @@ pub fn block_has_non_volatile_zero_write_to_locals_in_source(
     run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, &[], true)
 }
 
-/// نسخة من [`block_has_non_volatile_zero_write_to_locals_in_source`] تتجاهل الإسناد المباشر إلى
-/// حقول قياسية محدّدة (مثل `self.len = 0`) دون تجاهل كتابات المصفوفات أو الشرائح.
+/// نسخة تتجاهل الإسناد المباشر إلى حقول قياسية محدّدة (مثل `self.len = 0`).
 pub fn block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields(
     parsed: &ParsedSource,
     block: &Block,

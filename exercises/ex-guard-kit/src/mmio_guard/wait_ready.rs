@@ -8,20 +8,21 @@ use std::collections::HashSet;
 
 use syn::{Block, Expr, ExprMethodCall, Item, Stmt};
 
-use super::spin_path::{
-    analyze_spin_block, analyze_spin_expr, call_matches_name, collect_while_exit_flags,
-    macro_is_diverging, unwrap_transparent,
+use super::shadow::{
+    call_matches_name, collect_while_exit_flags, macro_is_diverging, unwrap_transparent,
+};
+use super::spin_path::{analyze_spin_block, analyze_spin_expr};
+use super::{
+    block_unconditionally_reads_self, expr_unconditionally_reads_self,
+    while_cond_unconditionally_reads,
 };
 use crate::ParsedSource;
 use crate::ast::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use crate::ast::{
-    ConstBoolScope, FnBody, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
-    bind_local_const_bool, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
-    expr_const_val_in, expr_is_statically_empty_range, ident_eq, ident_name, pat_matches_const_val,
-    walk_reachable_block, walk_reachable_expr,
+    ConstBoolScope, FnBody, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
+    bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in, expr_const_val_in,
+    expr_is_statically_empty_range, ident_eq, ident_name, pat_matches_const_val,
 };
-
-const MAX_HELPER_DEPTH: usize = 16;
 
 const CONSUMING_LOOP_METHODS: &[&str] = &[
     "for_each",
@@ -46,98 +47,6 @@ const CONSUMING_LOOP_METHODS: &[&str] = &[
     "last",
     "nth",
 ];
-
-fn expr_is_self_ident(expr: &Expr) -> bool {
-    matches!(
-        unwrap_transparent(expr),
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.is_ident("self")
-    )
-}
-
-fn self_helper_reachably_reads(
-    method_name: &str,
-    parsed: &ParsedSource,
-    visited: &mut HashSet<usize>,
-    depth: usize,
-) -> bool {
-    if depth >= MAX_HELPER_DEPTH {
-        return false;
-    }
-    let bodies = parsed.fn_bodies(method_name);
-    if bodies.is_empty() {
-        return false;
-    }
-    bodies.into_iter().all(|helper| {
-        if !helper.is_private()
-            || helper.is_unsafe_fn()
-            || helper.has_unsafe_block()
-            || !helper.has_receiver_param()
-        {
-            return false;
-        }
-        let block_id = std::ptr::from_ref(helper.block()) as usize;
-        if !visited.insert(block_id) {
-            return false;
-        }
-        let ok = block_reachably_reads_self(helper.block(), parsed, visited, depth + 1);
-        visited.remove(&block_id);
-        ok
-    })
-}
-
-fn event_reads_self(
-    ev: ReachableEvent<'_>,
-    parsed: &ParsedSource,
-    visited: &mut HashSet<usize>,
-    depth: usize,
-) -> WalkAction {
-    match ev {
-        ReachableEvent::Expr(Expr::MethodCall(mc)) if expr_is_self_ident(&mc.receiver) => {
-            if ident_eq(&mc.method, "read")
-                || self_helper_reachably_reads(&ident_name(&mc.method), parsed, visited, depth)
-            {
-                WalkAction::Break
-            } else {
-                WalkAction::Continue
-            }
-        }
-        ReachableEvent::Expr(Expr::Call(ec)) if ec.args.first().is_some_and(expr_is_self_ident) => {
-            if call_matches_name(ec, "read", parsed) {
-                return WalkAction::Break;
-            }
-            if let Expr::Path(ep) = unwrap_transparent(&ec.func)
-                && let Some(seg) = ep.path.segments.last()
-                && self_helper_reachably_reads(&ident_name(&seg.ident), parsed, visited, depth)
-            {
-                return WalkAction::Break;
-            }
-            WalkAction::Continue
-        }
-        _ => WalkAction::Continue,
-    }
-}
-
-fn block_reachably_reads_self(
-    block: &Block,
-    parsed: &ParsedSource,
-    visited: &mut HashSet<usize>,
-    depth: usize,
-) -> bool {
-    walk_reachable_block(block, 0, |ev, _| {
-        event_reads_self(ev, parsed, visited, depth)
-    })
-}
-
-fn expr_reachably_reads_self(
-    expr: &Expr,
-    parsed: &ParsedSource,
-    visited: &mut HashSet<usize>,
-    depth: usize,
-) -> bool {
-    walk_reachable_expr(expr, 0, |ev, _| {
-        event_reads_self(ev, parsed, visited, depth)
-    })
-}
 
 fn iter_chain_repeat_with_closure<'a>(
     mut expr: &'a Expr,
@@ -212,9 +121,20 @@ impl WaitReadyLoopScan<'_> {
             let iter_cl = iter_method_closure(mc);
             if repeat.is_some() || iter_cl.is_some() {
                 let reads = iter_cl.is_some_and(|(c, _)| {
-                    expr_reachably_reads_self(&c.body, self.parsed, visited, 0)
-                }) || repeat
-                    .is_some_and(|rc| expr_reachably_reads_self(&rc.body, self.parsed, visited, 0));
+                    expr_unconditionally_reads_self(
+                        &c.body,
+                        self.parsed,
+                        &mut self.const_bools,
+                        visited,
+                    )
+                }) || repeat.is_some_and(|rc| {
+                    expr_unconditionally_reads_self(
+                        &rc.body,
+                        self.parsed,
+                        &mut self.const_bools,
+                        visited,
+                    )
+                });
                 let spins = iter_cl.is_some_and(|(c, exit_val)| {
                     analyze_spin_expr(&c.body, &[], exit_val, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
@@ -277,7 +197,12 @@ impl WaitReadyLoopScan<'_> {
         match unwrap_transparent(expr) {
             Expr::Loop(el) => {
                 let mut visited = HashSet::new();
-                let reads = block_reachably_reads_self(&el.body, self.parsed, &mut visited, 0);
+                let reads = block_unconditionally_reads_self(
+                    &el.body,
+                    self.parsed,
+                    &mut self.const_bools,
+                    &mut visited,
+                );
                 let spins =
                     analyze_spin_block(&el.body, &[], None, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue();
@@ -290,8 +215,17 @@ impl WaitReadyLoopScan<'_> {
                     return;
                 }
                 let mut visited = HashSet::new();
-                let reads = expr_reachably_reads_self(&ew.cond, self.parsed, &mut visited, 0)
-                    || block_reachably_reads_self(&ew.body, self.parsed, &mut visited, 0);
+                let reads = while_cond_unconditionally_reads(
+                    &ew.cond,
+                    self.parsed,
+                    &mut self.const_bools,
+                    &mut visited,
+                ) || block_unconditionally_reads_self(
+                    &ew.body,
+                    self.parsed,
+                    &mut self.const_bools,
+                    &mut visited,
+                );
                 let mut exit_flags = Vec::new();
                 collect_while_exit_flags(&ew.cond, &mut exit_flags);
                 let spins = analyze_spin_block(
@@ -312,10 +246,19 @@ impl WaitReadyLoopScan<'_> {
                 }
                 let repeat = iter_chain_repeat_with_closure(&ef.expr, self.parsed);
                 let mut visited = HashSet::new();
-                let reads = block_reachably_reads_self(&ef.body, self.parsed, &mut visited, 0)
-                    || repeat.is_some_and(|rc| {
-                        expr_reachably_reads_self(&rc.body, self.parsed, &mut visited, 0)
-                    });
+                let reads = block_unconditionally_reads_self(
+                    &ef.body,
+                    self.parsed,
+                    &mut self.const_bools,
+                    &mut visited,
+                ) || repeat.is_some_and(|rc| {
+                    expr_unconditionally_reads_self(
+                        &rc.body,
+                        self.parsed,
+                        &mut self.const_bools,
+                        &mut visited,
+                    )
+                });
                 let spins =
                     analyze_spin_block(&ef.body, &[], None, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
@@ -453,4 +396,203 @@ pub(super) fn verify_wait_ready_polling_loop(
         );
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReadOutcome {
+    pub(super) ft_no: bool,
+    pub(super) ft_hit: bool,
+    pub(super) cont_no: bool,
+    pub(super) cont_hit: bool,
+    pub(super) exit_no: bool,
+    pub(super) exit_hit: bool,
+    pub(super) brk_no: u32,
+    pub(super) brk_hit: u32,
+}
+
+impl ReadOutcome {
+    pub(super) const fn empty() -> Self {
+        Self {
+            ft_no: false,
+            ft_hit: false,
+            cont_no: false,
+            cont_hit: false,
+            exit_no: false,
+            exit_hit: false,
+            brk_no: 0,
+            brk_hit: 0,
+        }
+    }
+    pub(super) const fn exits() -> Self {
+        let mut s = Self::empty();
+        s.exit_no = true;
+        s
+    }
+    pub(super) const fn no_read() -> Self {
+        let mut s = Self::empty();
+        s.ft_no = true;
+        s
+    }
+    pub(super) const fn read() -> Self {
+        let mut s = Self::empty();
+        s.ft_hit = true;
+        s
+    }
+    pub(super) const fn cont_no() -> Self {
+        let mut s = Self::empty();
+        s.cont_no = true;
+        s
+    }
+    pub(super) const fn brk_no(mask: u32) -> Self {
+        let mut s = Self::empty();
+        s.brk_no = mask;
+        s
+    }
+    pub(super) const fn seq(self, next: Self) -> Self {
+        let mut o = Self {
+            ft_no: false,
+            ft_hit: false,
+            ..self
+        };
+        if self.ft_no {
+            o.ft_no |= next.ft_no;
+            o.ft_hit |= next.ft_hit;
+            o.cont_no |= next.cont_no;
+            o.cont_hit |= next.cont_hit;
+            o.exit_no |= next.exit_no;
+            o.exit_hit |= next.exit_hit;
+            o.brk_no |= next.brk_no;
+            o.brk_hit |= next.brk_hit;
+        }
+        if self.ft_hit {
+            o.ft_hit |= next.ft_no || next.ft_hit;
+            o.cont_hit |= next.cont_no || next.cont_hit;
+            o.exit_hit |= next.exit_no || next.exit_hit;
+            o.brk_hit |= next.brk_no | next.brk_hit;
+        }
+        o
+    }
+    pub(super) const fn union(self, b: Self) -> Self {
+        Self {
+            ft_no: self.ft_no || b.ft_no,
+            ft_hit: self.ft_hit || b.ft_hit,
+            cont_no: self.cont_no || b.cont_no,
+            cont_hit: self.cont_hit || b.cont_hit,
+            exit_no: self.exit_no || b.exit_no,
+            exit_hit: self.exit_hit || b.exit_hit,
+            brk_no: self.brk_no | b.brk_no,
+            brk_hit: self.brk_hit | b.brk_hit,
+        }
+    }
+    pub(super) const fn is_unconditional_in_loop(self) -> bool {
+        (self.ft_hit || self.cont_hit || self.exit_hit) && !self.ft_no && !self.cont_no
+    }
+    pub(super) const fn is_unconditional_helper(self) -> bool {
+        (self.ft_hit || self.exit_hit) && !self.ft_no && !self.exit_no
+    }
+}
+
+pub(super) fn analyze_fence_expr(
+    expr: &Expr,
+    source: Option<&ParsedSource>,
+    labels: &mut Vec<String>,
+) -> super::shadow::FenceOutcome {
+    use super::shadow::{FenceOutcome, call_is_compiler_fence_seq_cst};
+    match unwrap_transparent(expr) {
+        Expr::Call(c) => {
+            if call_is_compiler_fence_seq_cst(c, source) {
+                return FenceOutcome::hit();
+            }
+            c.args
+                .iter()
+                .fold(analyze_fence_expr(&c.func, source, labels), |a, arg| {
+                    a.seq(analyze_fence_expr(arg, source, labels))
+                })
+        }
+        Expr::MethodCall(mc) => {
+            let base = mc.args.iter().fold(
+                analyze_fence_expr(&mc.receiver, source, labels),
+                |a, arg| a.seq(analyze_fence_expr(arg, source, labels)),
+            );
+            if ident_eq(&mc.method, "for_each") {
+                base.seq(FenceOutcome::dirty())
+            } else {
+                base
+            }
+        }
+        Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => FenceOutcome::dirty(),
+        Expr::Return(_) => FenceOutcome::exits(),
+        Expr::Break(eb) => {
+            if let Some(lbl) = &eb.label
+                && let Some(idx) = labels.iter().rposition(|l| l == &ident_name(&lbl.ident))
+                && idx < 32
+            {
+                let mut o = eb.expr.as_ref().map_or(FenceOutcome::no_hit(), |e| {
+                    analyze_fence_expr(e, source, labels)
+                });
+                let bit = 1u32 << idx;
+                if (o.ft & 1) != 0 {
+                    o.brk_no |= bit;
+                }
+                if (o.ft & 2) != 0 {
+                    o.brk_dirty |= bit;
+                }
+                if (o.ft & 4) != 0 {
+                    o.brk_hit |= bit;
+                }
+                o.ft &= !0b111;
+                return o;
+            }
+            FenceOutcome::exits()
+        }
+        Expr::Block(eb) => {
+            let Some(lbl) = &eb.label else {
+                return super::analyze_fence_block(&eb.block, source, labels);
+            };
+            let idx = labels.len();
+            labels.push(ident_name(&lbl.name.ident));
+            let mut o = super::analyze_fence_block(&eb.block, source, labels);
+            labels.pop();
+            if idx < 32 {
+                let bit = 1u32 << idx;
+                for (brk, flag) in [
+                    (&mut o.brk_no, 1),
+                    (&mut o.brk_dirty, 2),
+                    (&mut o.brk_hit, 4),
+                ] {
+                    if (*brk & bit) != 0 {
+                        o.ft |= flag;
+                        *brk &= !bit;
+                    }
+                }
+            }
+            o
+        }
+        Expr::Unsafe(eu) => super::analyze_fence_block(&eu.block, source, labels),
+        Expr::If(eif) => {
+            let co = analyze_fence_expr(&eif.cond, source, labels);
+            let else_f = |lbls: &mut Vec<String>| {
+                eif.else_branch
+                    .as_ref()
+                    .map_or(FenceOutcome::no_hit(), |(_, eb)| {
+                        analyze_fence_expr(eb, source, lbls)
+                    })
+            };
+            let bo = match expr_const_bool_in(&eif.cond, &ConstBoolScope::new()) {
+                Some(true) => super::analyze_fence_block(&eif.then_branch, source, labels),
+                Some(false) => else_f(labels),
+                None => {
+                    let t = super::analyze_fence_block(&eif.then_branch, source, labels);
+                    t.union(else_f(labels))
+                }
+            };
+            co.seq(bo)
+        }
+        Expr::Match(em) => analyze_fence_expr(&em.expr, source, labels).seq(
+            em.arms.iter().fold(FenceOutcome::exits(), |a, arm| {
+                a.union(analyze_fence_expr(&arm.body, source, labels))
+            }),
+        ),
+        _ => FenceOutcome::no_hit(),
+    }
 }
