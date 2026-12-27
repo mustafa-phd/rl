@@ -247,6 +247,40 @@ def build_gate_steps(
                         "--no-run",
                     ),
                 ),
+                GateStep(
+                    name="cargo-rl-snippet-externs-fmt",
+                    cmd=(
+                        "cargo",
+                        "fmt",
+                        "--manifest-path",
+                        "tools/rl-snippet-externs/Cargo.toml",
+                        "--check",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-rl-snippet-externs-check",
+                    cmd=(
+                        "cargo",
+                        "check",
+                        "--locked",
+                        "--manifest-path",
+                        "tools/rl-snippet-externs/Cargo.toml",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-rl-snippet-externs-clippy",
+                    cmd=(
+                        "cargo",
+                        "clippy",
+                        "--locked",
+                        "--manifest-path",
+                        "tools/rl-snippet-externs/Cargo.toml",
+                        "--all-targets",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ),
+                ),
             ]
         )
 

@@ -8,7 +8,7 @@ import re
 from typing import Dict, List, Sequence, Set, Tuple
 
 from verifier.core import (HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE, snapshot_read_text, strip_fenced_blocks_for_links)
-from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     PROSE_ACRONYM_EXEMPTIONS,
@@ -30,13 +30,18 @@ _GLOSSARY_ACRONYM_RE = re.compile(
     r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
 )
 _PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
+_PAREN_BACKTICK_ACRONYM_RE = re.compile(r"\(\s*`([A-Z]{2,}(?:-[A-Z0-9]+)?)`\s*\)")
+_BACKTICK_ACRONYM_EXEMPTIONS = frozenset(
+    {"ACK", "ARP", "CA", "DSL", "GET", "GPS", "ILP", "NULL", "QPACK", "ROLLBACK", "RPC", "SAN"}
+)
 _PROSE_MIXED_CASE_TERM_RE = re.compile(
     r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+(?:-[A-Z][a-z]+)+)\b"
 )
 # Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
-_COMPANION_DOC_DIRS = frozenset({"capstones", "examples", "exercises"})
+# Companion workspace READMEs subject to first-use Arabic glossing.
+_COMPANION_DOC_DIRS = frozenset(RUST_WORKSPACE_ROOTS)
 
 def _build_combined_glossary_regex() -> re.Pattern[str]:
     """Compile TRACKED_GLOSSARY_TERMS into a single prefix-grouped regex."""
@@ -85,7 +90,7 @@ def _is_glossing_target(rel: pathlib.PurePath) -> bool:
     if len(rel.parts) == 1:
         return rel.name == "README.md"
     if rel.parts[0] in _COMPANION_DOC_DIRS:
-        return True
+        return rel.as_posix() != "capstones/mini-cms-reference/README.md"
     if is_course_track_readme(rel):
         return True
     if is_course_lesson_path(rel):
@@ -192,11 +197,13 @@ def verify_prose_acronym_coverage(
     errors: List[str],
     *,
     min_files: int = 1,
+    min_backtick_files: int = 2,
     include_mixed_case: bool = True,
 ) -> None:
     """Flag prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
     tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
     token_files: Dict[str, List[str]] = defaultdict(list)
+    backtick_token_files: Dict[str, List[str]] = defaultdict(list)
 
     for md_file in all_files:
         rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
@@ -205,6 +212,7 @@ def verify_prose_acronym_coverage(
         rel_posix = rel.as_posix()
         text = snapshot_read_text(md_file)
         seen_in_file: Set[str] = set()
+        seen_backtick_in_file: Set[str] = set()
         for line_no, raw_line in strip_fenced_blocks_for_links(text):
             stripped = raw_line.lstrip()
             if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
@@ -216,12 +224,32 @@ def verify_prose_acronym_coverage(
                 if token not in seen_in_file:
                     seen_in_file.add(token)
                     token_files[token].append(f"{rel_posix}:{line_no}")
+            for token in _PAREN_BACKTICK_ACRONYM_RE.findall(raw_line):
+                if (
+                    token in tracked_terms
+                    or token in PROSE_ACRONYM_EXEMPTIONS
+                    or token in _BACKTICK_ACRONYM_EXEMPTIONS
+                ):
+                    continue
+                if token not in seen_backtick_in_file:
+                    seen_backtick_in_file.add(token)
+                    backtick_token_files[token].append(f"{rel_posix}:{line_no}")
 
+    reported: Set[str] = set()
     for token, locations in sorted(token_files.items()):
         if len(locations) >= min_files:
+            reported.add(token)
             sample = ", ".join(locations[:3])
             errors.append(
                 f"glossary.json: prose-acronym-coverage lint: recurring prose acronym `{token}` "
+                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
+                "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
+            )
+    for token, locations in sorted(backtick_token_files.items()):
+        if token not in reported and len(locations) >= min_backtick_files:
+            sample = ", ".join(locations[:3])
+            errors.append(
+                f"glossary.json: prose-acronym-coverage lint: recurring backtick-quoted acronym `{token}` "
                 f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
                 "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
             )

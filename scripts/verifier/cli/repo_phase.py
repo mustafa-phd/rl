@@ -41,6 +41,7 @@ from verifier.cargo_checks.examples_readme_inventory import (
     verify_examples_reverse_pub_mod_coverage,
     verify_exercises_catalog_subcrate_parity,
 )
+from verifier.cargo_checks.lockfile_freshness import verify_offline_lockfile_drift
 from verifier.core import (
     ACTIVE_NO_STD_RE,
     BRACKETED_RS_FILE_RE,
@@ -425,12 +426,13 @@ def run_scoped_level_phase(
     if matching_examples or matching_crates:
         _run_scoped_exercise_static_guards(repo_root, [*matching_examples, *matching_crates], errors)
     if matching_crates:
-        verify_exercise_security_parity(repo_root, errors)
-        verify_exercise_guard_anti_regression(repo_root, errors)
-        verify_drill_harness_guard_coverage(repo_root, errors)
-        verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
-        verify_exercise_compile_fail_probe_parity(repo_root, errors)
-        verify_no_exercise_test_fallback_engines(repo_root, errors)
+        scoped_crates = {p.name for p in (*matching_examples, *matching_crates)}
+        verify_exercise_security_parity(repo_root, errors, scoped_crates=scoped_crates)
+        verify_exercise_guard_anti_regression(repo_root, errors, scoped_crates=scoped_crates)
+        verify_drill_harness_guard_coverage(repo_root, errors, scoped_crates=scoped_crates)
+        verify_exercise_typestate_compile_fail_coverage(repo_root, errors, scoped_crates=scoped_crates)
+        verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
+        verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
     if "level-10" in norm_levels and (repo_root / "exercises").is_dir():
         verify_ex10_nostd_mmio_parity(repo_root, errors)
 
@@ -515,6 +517,7 @@ def run_repo_wide_phase(
     verify_canonical_transport_hsm_ownership(repo_root, errors)
     verify_exercise_zero_dependency_claims(repo_root, errors)
     verify_workspace_manifest_hygiene(repo_root, errors)
+    verify_offline_lockfile_drift(repo_root, errors)
     verify_capstone_manifest_hygiene(repo_root, errors)
     verify_bincode_ban_manifests(repo_root, errors)
     verify_manifest_split_debuginfo(repo_root, errors)

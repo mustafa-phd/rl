@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
@@ -15,7 +16,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, strip_line_comments
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, snapshot_read_text, snapshot_rel_posix
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
@@ -23,37 +24,79 @@ from .lesson_readme_backlink import (
 )
 from .level06_wave10a_guards import has_local_black_box_disclaimer
 
+try:
+    import re._parser as _re_parser  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    _re_parser = None  # type: ignore[assignment]
 
-_TOPIC_PROSE_STEMS: Dict[str, Tuple[str, ...]] = {
-    "GraphQL server architecture & DataLoader": ("dataloader", "async-graphql", "batchloader", "مشكلة"),
-    "GraphQL fragment bombs, depth/complexity/alias abuse & field-level authorization": (
-        "fragment", "alias", "field", "introspectionpolicy", "fieldsuggestionpolicy",
-        "max_expanded", "depth", "complexity", "graphql",
-    ),
-    "Supply-chain build-time hygiene (`cargo-deny`/`cargo-audit`/`cargo-vet`/`cargo-fuzz`)": (
-        "cargo-deny", "cargo-vet", "deny.toml", "audits.toml", "cargo-fuzz",
-    ),
-    "Post-build supply-chain attestation (`SBOM`/`SLSA`/`Sigstore`/`cargo-auditable`)": (
-        "sbom", "slsa", "sigstore", "cosign", "cargo-auditable", "cyclonedx", "spdx", "rekor", "fulcio", "dsse",
-    ),
-    "Linux syscall & filesystem sandboxing (`seccomp-bpf` & `Landlock`)": ("seccomp", "landlock"),
-    "Linux container isolation & async I/O (`io_uring`, `Namespaces`, `Cgroups v2`)": (
-        "io_uring", "tokio-uring", "cgroup", "pivot_root", "unshare", "clone_new",
-    ),
-    "Web auth flows & dynamic `JWKS` rotation": ("jwks", "single-flight", "cancel-safety", "pre-lookup"),
-    "Web authentication ATO attack/defense matrix": ("credential", "account", "session", "password"),
-    "Cryptographic token wire framing & `PAE` encoding": ("pre-authentication", "paseto", "v4.public.", "v4.local."),
-    "Sealed trait pattern (`mod sealed` / `pub trait Sealed`)": ("المختومة", "sealed"),
-    "Hardware key isolation, TPM 2.0 sealing, PKCS#11 session pooling & HSM/KMS lifecycle": (
-        "pkcs#11", "cka_", "tpm2_", "pcr", "signing", "c_initialize", "session", "cryptoki", "hsm", "kms",
-    ),
-    "Secure transport protocols (`TLS 1.3`/`rustls`, `QUIC`/`quinn`, `Noise`/`snow`)": (
-        "rustls", "quinn", "noise_", "transcript", "snow::", "clientconfig::",
-    ),
-    "AEAD key-committing `CMT-4` derivation & `NonceSequence` construction": (
-        "cmt-4", "noncesequence", "aes-gcm-siv", "aeadsealer", "key-committing",
-    ),
-}
+
+def _extract_node_stems(items: Sequence[Tuple[object, object]]) -> Optional[Tuple[str, ...]]:
+    """Derive a guaranteed lowercase literal stem tuple for a parsed regex sequence, or None."""
+    if _re_parser is None:
+        return None
+    best_literal = ""
+    current_chars: List[str] = []
+    sub_stem_sets: List[Tuple[str, ...]] = []
+
+    def _flush_chars() -> None:
+        nonlocal best_literal
+        if current_chars:
+            run = "".join(current_chars).lower()
+            if len(run) > len(best_literal):
+                best_literal = run
+            current_chars.clear()
+
+    for op, av in items:
+        if op == _re_parser.LITERAL:
+            current_chars.append(chr(av))  # type: ignore[arg-type]
+            continue
+        _flush_chars()
+        if op == _re_parser.SUBPATTERN:
+            sub = _extract_node_stems(av[3])  # type: ignore[index]
+            if sub:
+                sub_stem_sets.append(sub)
+        elif op == _re_parser.BRANCH:
+            branch_stems: List[str] = []
+            all_have_stems = True
+            for branch in av[1]:  # type: ignore[index]
+                stems = _extract_node_stems(branch)
+                if not stems:
+                    all_have_stems = False
+                    break
+                branch_stems.extend(stems)
+            if all_have_stems and branch_stems:
+                sub_stem_sets.append(tuple(dict.fromkeys(branch_stems)))
+        elif op in (_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT):
+            min_rep, _max_rep, sub_items = av  # type: ignore[misc]
+            if min_rep >= 1:
+                sub = _extract_node_stems(sub_items)
+                if sub:
+                    sub_stem_sets.append(sub)
+    _flush_chars()
+    if best_literal:
+        return (best_literal,)
+    if sub_stem_sets:
+        return min(sub_stem_sets, key=len)
+    return None
+
+
+_DERIVED_TOPIC_STEMS_CACHE: Dict[str, Optional[Tuple[str, ...]]] = {}
+
+
+def _derive_prose_stems(pattern: re.Pattern[str]) -> Optional[Tuple[str, ...]]:
+    """Automatically derive guaranteed lowercase literal prefilter stems from a compiled regex."""
+    key = pattern.pattern
+    if key in _DERIVED_TOPIC_STEMS_CACHE:
+        return _DERIVED_TOPIC_STEMS_CACHE[key]
+    stems: Optional[Tuple[str, ...]] = None
+    if _re_parser is not None:
+        try:
+            parsed = _re_parser.parse(pattern.pattern, pattern.flags)
+            stems = _extract_node_stems(parsed)
+        except Exception:
+            stems = None
+    _DERIVED_TOPIC_STEMS_CACHE[key] = stems
+    return stems
 
 
 def _check_domain_topic_ownership(
@@ -78,7 +121,7 @@ def _check_domain_topic_ownership(
             rule.heading_pattern.search(headings_text if headings_text is not None else non_fenced_text)
         )
         if not has_heading:
-            stems = _TOPIC_PROSE_STEMS.get(rule.display_name)
+            stems = _derive_prose_stems(rule.prose_signal_pattern)
             low = non_fenced_lower if non_fenced_lower is not None else non_fenced_text.lower()
             if stems is not None and not any(s in low for s in stems):
                 return
@@ -350,14 +393,46 @@ def _get_cached_heading_slugs(
     heading_cache: Dict[pathlib.Path, Set[str]],
     text: Optional[str] = None,
 ) -> Set[str]:
-    resolved = md_path.resolve()
+    cached = heading_cache.get(md_path)
+    if cached is not None:
+        return cached
+    resolved = md_path if md_path.is_absolute() and ".." not in md_path.parts else md_path.resolve()
     cached = heading_cache.get(resolved)
     if cached is not None:
+        heading_cache[md_path] = cached
         return cached
     content = text if text is not None else snapshot_read_text(resolved)
     slugs = extract_markdown_heading_slugs(content)
     heading_cache[resolved] = slugs
+    heading_cache[md_path] = slugs
     return slugs
+
+
+def _resolve_relative_link_target(
+    parent_dir: pathlib.Path,
+    target_path: str,
+    snap: Optional[object],
+) -> Tuple[pathlib.Path, bool, bool]:
+    """Return `(resolved_path, exists, is_file)` with snapshot-cached normpath fast-path."""
+    if snap is not None:
+        link_cache = snap.get_cache("resolved_links")  # type: ignore[attr-defined]
+        key = (parent_dir, target_path)
+        cached = link_cache.get(key)
+        if cached is not None:
+            return cached
+        norm_p = pathlib.Path(os.path.normpath(os.path.join(str(parent_dir), target_path)))
+        if norm_p in snap.path_to_rel:  # type: ignore[attr-defined]
+            res = (norm_p, True, snap.has_file(norm_p))  # type: ignore[attr-defined]
+            link_cache[key] = res
+            return res
+        resolved = (parent_dir / target_path).resolve()
+        exists = resolved.exists()
+        res = (resolved, exists, resolved.is_file() if exists else False)
+        link_cache[key] = res
+        return res
+    resolved = (parent_dir / target_path).resolve()
+    exists = resolved.exists()
+    return resolved, exists, (resolved.is_file() if exists else False)
 
 
 def verify_relative_links(
@@ -370,6 +445,7 @@ def verify_relative_links(
 ) -> None:
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     cache = heading_cache if heading_cache is not None else {}
+    snap = get_active_snapshot(repo_root)
     for line_no, line in strip_fenced_blocks_for_links(text):
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
@@ -397,11 +473,13 @@ def verify_relative_links(
                 continue
 
             stats.links_checked += 1
-            resolved = (file_path.parent / target_path).resolve()
-            if not resolved.exists():
+            resolved, exists, is_file = _resolve_relative_link_target(
+                file_path.parent, target_path, snap
+            )
+            if not exists:
                 errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
                 continue
-            if fragment is not None and resolved.is_file() and resolved.suffix.lower() == ".md":
+            if fragment is not None and is_file and resolved.suffix.lower() == ".md":
                 target_slugs = _get_cached_heading_slugs(resolved, cache)
                 if not fragment or fragment.lower() not in target_slugs:
                     errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")

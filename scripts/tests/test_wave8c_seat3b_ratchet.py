@@ -39,6 +39,16 @@ from verifier.security_checks.wave8c_guardrails import (  # noqa: E402
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
 
 
+_SHARED_REPO_SNAP: RepoSnapshot | None = None
+
+
+def _get_shared_repo_snap() -> RepoSnapshot:
+    global _SHARED_REPO_SNAP
+    if _SHARED_REPO_SNAP is None:
+        _SHARED_REPO_SNAP = RepoSnapshot.build(REPO_ROOT)
+    return _SHARED_REPO_SNAP
+
+
 class TestWave8CSeat3BSlocRatchet(unittest.TestCase):
     """Zero-slack SLOC ratchet and `#[test]` / `exercises/*/tests/**` <= 150L enforcement."""
 
@@ -51,7 +61,7 @@ class TestWave8CSeat3BSlocRatchet(unittest.TestCase):
                 and not rel_posix.startswith(("exercises/ex-guard-kit/", "exercises/ex-guard-audit/")),
                 f"student exercise test suite should have 0 ceiling entries: {rel_posix}",
             )
-        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
+        with use_snapshot(_get_shared_repo_snap()):
             issues = check_sloc_ceilings_zero_slack(REPO_ROOT)
         self.assertEqual(issues, [], f"SLOC ceilings have slack/stale entries: {issues}")
 
@@ -93,7 +103,7 @@ class TestWave8CSeat3BEx10AndZeroize(unittest.TestCase):
 
     def test_ex10_recognizes_external_xdp_tests_and_fails_closed_when_missing(self) -> None:
         real_errors: list[str] = []
-        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
+        with use_snapshot(_get_shared_repo_snap()):
             verify_ex10_nostd_mmio_parity(REPO_ROOT, real_errors)
         self.assertEqual(real_errors, [])
 

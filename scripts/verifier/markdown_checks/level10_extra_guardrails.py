@@ -8,7 +8,6 @@ from typing import List
 
 from verifier.core import (
     H2_HEADING_PREFIX_RE,
-    block_hash_prefix,
     extract_all_fn_bodies,
     extract_braced_span,
     extract_fenced_blocks,
@@ -57,13 +56,6 @@ _BLOCKED_23_2323_RE = re.compile(r"\[\s*23\s*,\s*2323\s*\]")
 _QEMU_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh", "toml"})
 _FN_MUT_BOUND_RE = re.compile(r"\bFnMut\b")
 _ASSERT_MACRO_RE = re.compile(r"\bassert(?:_eq|_ne)?!\s*\(")
-# Exact verbatim pre-existing `main` blocks in untouched Level 10.2b lesson (strict file lock).
-_PREEXISTING_L10_2B_FNMUT_PIN = frozenset({
-    ("level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md", "a2b1984a30a9"),
-})
-_PREEXISTING_L10_2B_MOCKSPITX_PIN = frozenset({
-    ("level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md", "725c0400bf71"),
-})
 
 
 def _has_i2c_nack_assert(code: str) -> bool:
@@ -221,7 +213,7 @@ def verify_level10_02b_real_hal_mocks(
                 errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()`")
             for b3c in sec3c_blocks:
                 b3c_masked = lex_rust2024_via_audit(b3c.body).masked_code
-                if _FN_MUT_BOUND_RE.search(b3c_masked) and (rel_posix, block_hash_prefix(b3c.body)) not in _PREEXISTING_L10_2B_FNMUT_PIN:
+                if _FN_MUT_BOUND_RE.search(b3c_masked):
                     errors.append(
                         f"{rel_posix}:{b3c.line_no}: level10-hal-mock-trait lint: Section 3.ج must not substitute `FnMut` closures for real `SpiDevice`/`OutputPin` trait mocks"
                     )
@@ -375,7 +367,7 @@ def verify_level10_02b_mock_driver_invocations(
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver")
             if "fn run_tx(" in code:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`")
-            if "MockSpiTx" not in code and (rel_posix, block_hash_prefix(block.body)) not in _PREEXISTING_L10_2B_MOCKSPITX_PIN:
+            if "MockSpiTx" not in code:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must define and use `MockSpiTx`")
             if not _SPI_TX_FN_SIG_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `fn transaction(...)`")

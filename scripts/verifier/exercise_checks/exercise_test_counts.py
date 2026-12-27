@@ -39,11 +39,12 @@ def verify_exercise_test_counts(
     )
 
     level_readmes_by_num: Dict[str, pathlib.Path] = {}
-    for lvl_readme in sorted(repo_root.glob("level-*/README.md")):
-        if not lvl_readme.is_file():
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir():
             continue
-        m = LEVEL_DIR_NUM_RE.match(lvl_readme.parent.name)
-        if m:
+        m = LEVEL_DIR_NUM_RE.match(entry.name)
+        lvl_readme = entry / "README.md"
+        if m and lvl_readme.is_file():
             level_readmes_by_num[f"{int(m.group(1)):02d}"] = lvl_readme
 
     for member in members:

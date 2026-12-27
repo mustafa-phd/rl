@@ -15,7 +15,9 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
+)
 
 from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
 
@@ -102,7 +104,7 @@ def verify_stack_buf_and_zeroization_guardrails(
        reuse `stack_buf_primitives::FixedBuf` instead.
     """
     lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]] = {}
-    for workspace_name in ("examples", "exercises"):
+    for workspace_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / workspace_name
         if not workspace_dir.is_dir():
             continue

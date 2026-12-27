@@ -71,7 +71,7 @@ def verify_ci_shared_crate_parity(
         all_cargo_commands.extend(step_cargo)
         for cmd_env, cargo_args in step_cargo:
             indexed_cargo_commands.append((step_idx, cmd_env, cargo_args))
-        if re.search(r"\bunittest\b", run_script):
+        if re.search(r"(?:\bunittest\b|run_verifier_tests\.py)", run_script):
             unittest_step_indices.append(step_idx)
         for line in run_script.splitlines():
             stripped = line.strip()

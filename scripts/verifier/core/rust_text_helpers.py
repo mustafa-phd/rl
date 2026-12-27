@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Iterable, List, Optional, Set, Tuple
 
@@ -80,12 +79,6 @@ def extract_all_fn_bodies(masked: str, fn_name: str) -> List[str]:
     ]
 
 
-def block_hash_prefix(text: str, *, strip: bool = False) -> str:
-    """Return 12-hex-char SHA-256 prefix for a snippet body."""
-    payload = text.strip() if strip else text
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
-
-
 def normalize_level_prefixes(levels: Iterable[str]) -> Set[str]:
     """Normalize level tokens (`10`, `level-10`, `level-10-os-nostd-and-ebpf`) to `level-NN`."""
     normalized: Set[str] = set()
@@ -113,7 +106,7 @@ def has_leading_vulnerable_marker(body: str, *, include_allow_comment: bool = Fa
     return False
 
 
-def _strip_leading_rust_attrs(field_text: str) -> str:
+def strip_leading_rust_attrs(field_text: str) -> str:
     s = field_text.lstrip()
     while s.startswith("#["):
         end = skip_balanced(s, 1, "[", "]")
@@ -121,6 +114,9 @@ def _strip_leading_rust_attrs(field_text: str) -> str:
             break
         s = s[end:].lstrip()
     return s
+
+
+_strip_leading_rust_attrs = strip_leading_rust_attrs
 
 
 def _field_has_pub_visibility(field_text: str) -> bool:

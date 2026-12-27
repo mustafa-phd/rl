@@ -482,10 +482,16 @@ def get_active_snapshot(repo_root: Optional[pathlib.Path] = None) -> Optional[Re
     if repo_root is not None:
         if repo_root == snap.resolved_root:
             return snap
+        root_matches = snap.get_cache("root_matches")
+        matched = root_matches.get(repo_root)
+        if matched is not None:
+            return snap if matched else None
         try:
-            if repo_root.resolve() != snap.resolved_root:
-                return None
+            is_match = repo_root.resolve() == snap.resolved_root
         except OSError:
+            is_match = False
+        root_matches[repo_root] = is_match
+        if not is_match:
             return None
     return snap
 

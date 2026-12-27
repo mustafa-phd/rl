@@ -89,9 +89,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'resolve_block_edition',
     ),
     '.rust_text_helpers': (
-        'block_hash_prefix', 'extract_all_fn_bodies', 'extract_braced_span',
+        'extract_all_fn_bodies', 'extract_braced_span',
         'extract_fn_sig_and_body', 'find_struct_pub_fields', 'has_leading_vulnerable_marker',
-        'normalize_level_prefixes', 'skip_balanced',
+        'normalize_level_prefixes', 'skip_balanced', 'strip_leading_rust_attrs',
     ),
     '.shared_patterns': (
         'ARABIC_CHAR_RE', 'BACKTICK_SLUG_RE', 'BRACKETED_RS_FILE_RE', 'DETAILS_CLOSE_TAG_RE',

@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import pathlib
 import re
-from typing import List, Tuple
+from typing import List, Optional, Set, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
 from verifier.snapshot import iter_rust_workspace_roots, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from . import sloc_ceilings
-
-# Exact verbatim pre-existing `main` capstone stage-05 integration tests (strict file lock).
-_PREEXISTING_CAPSTONE_TEST_SLOC_PINS = frozenset(
-    {
-        ("capstones/mini-cms/tests/stage_05_routes_security_hooks.rs", "6615be15e925"),
-        ("capstones/mini-cms-reference/tests/stage_05_routes_security_hooks.rs", "6615be15e925"),
-    }
-)
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +45,8 @@ def _iter_workspace_crates(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.P
 def verify_sloc_and_inline_test_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails
     across all workspace crates under `examples/` and `exercises/`:
@@ -65,6 +58,8 @@ def verify_sloc_and_inline_test_guardrails(
        submodules, and `tests/**` suites.
     """
     for crate_rel, crate_dir in _iter_workspace_crates(repo_root):
+        if scoped_crates is not None and crate_dir.name not in scoped_crates:
+            continue
         src_dir = crate_dir / "src"
         total_prod_sloc = 0
         inline_cfg_test_sloc = 0
@@ -110,6 +105,8 @@ def verify_sloc_and_inline_test_guardrails(
             if not rs_file.is_file():
                 continue
             rel_ws = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, ws_dir))
+            if scoped_crates is not None and (not rel_ws.parts or rel_ws.parts[0] not in scoped_crates):
+                continue
             in_tests_dir = "tests" in rel_ws.parts
             is_test_file = in_tests_dir or _is_dedicated_test_submodule_file(rs_file)
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
@@ -117,12 +114,10 @@ def verify_sloc_and_inline_test_guardrails(
                 test_raw = snapshot_read_text(rs_file)
                 test_line_count = len(test_raw.splitlines())
                 if test_line_count > _MAX_SRC_FILE_SLOC_BUDGET:
-                    digest = hashlib.sha256(test_raw.encode("utf-8")).hexdigest()[:12]
-                    if (rel_posix, digest) not in _PREEXISTING_CAPSTONE_TEST_SLOC_PINS:
-                        errors.append(
-                            f"{rel_posix}:1: test-sloc-budget lint: file has {test_line_count} SLOC "
-                            f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused test modules"
-                        )
+                    errors.append(
+                        f"{rel_posix}:1: test-sloc-budget lint: file has {test_line_count} SLOC "
+                        f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused test modules"
+                    )
             sym_idx = get_rust_symbol_index(rs_file)
             for fn in sym_idx.functions:
                 if not fn.has_body:

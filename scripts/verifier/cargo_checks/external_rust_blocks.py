@@ -17,7 +17,10 @@ from verifier.core import (
     parse_workspace_members, rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, is_course_lesson_path, is_course_track_readme,
+    load_manifest, snapshot_read_text, snapshot_rel_posix,
+)
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, OPTIONAL_NON_WORKSPACE_CRATES,
@@ -207,7 +210,7 @@ def verify_root_manifest_paths(
 def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
     """Map each workspace crate name in `examples/` and `exercises/` to whether it defines `[features]`."""
     features_map: Dict[str, bool] = {}
-    for ws_name in ("examples", "exercises"):
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         members = parse_workspace_members(ws_dir / "Cargo.toml")
         if not members:
@@ -374,7 +377,7 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
     by_workspace: Dict[str, Dict[str, WorkspaceCrateMeta]] = {}
     manifest_to_workspace: Dict[str, str] = {}
 
-    for ws_name in ("examples", "exercises"):
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         ws_manifest = ws_dir / "Cargo.toml"
         members = parse_workspace_members(ws_manifest)

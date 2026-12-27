@@ -28,6 +28,8 @@ from .sloc_and_inline import verify_sloc_and_inline_test_guardrails
 def verify_exercise_guard_anti_regression(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Enforce semantic AST guardrails across `exercises/`:
 
@@ -47,8 +49,9 @@ def verify_exercise_guard_anti_regression(
     7. Block public secret, digest, revocation, or metadata fields on Level 5 API key structs
        and guard against unbounded `ApiKeyStore` regressions.
     """
-    _check_api_key_struct_encapsulation(repo_root, errors)
-    verify_sloc_and_inline_test_guardrails(repo_root, errors)
+    if scoped_crates is None or "ex-05-web-db" in scoped_crates:
+        _check_api_key_struct_encapsulation(repo_root, errors)
+    verify_sloc_and_inline_test_guardrails(repo_root, errors, scoped_crates=scoped_crates)
 
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
@@ -57,6 +60,8 @@ def verify_exercise_guard_anti_regression(
     for rs_path in snapshot_iter_rs_files(exercises_dir):
         rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
         if "target" in rel_parts or ".git" in rel_parts:
+            continue
+        if scoped_crates is not None and (not rel_parts or rel_parts[0] not in scoped_crates):
             continue
         rel = snapshot_rel_posix(rs_path, repo_root)
         try:
@@ -121,7 +126,7 @@ def verify_exercise_guard_anti_regression(
                         )
 
     guard_kit_dir = exercises_dir / "ex-guard-kit"
-    if guard_kit_dir.is_dir():
+    if guard_kit_dir.is_dir() and (scoped_crates is None or "ex-guard-kit" in scoped_crates):
         required_wiring_files = [
             (
                 guard_kit_dir / "src" / "drills.rs",
@@ -141,11 +146,16 @@ def verify_exercise_guard_anti_regression(
             if not _VERIFIER_AUDIT_CALL_RE.search(masked):
                 errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
 
-    _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, errors)
-    _check_guarded_crate_harness_isolation(exercises_dir, repo_root, errors)
-    _check_deprecated_fetch_update_guards(exercises_dir, repo_root, errors)
-    _check_starter_guard_default_features(exercises_dir, repo_root, errors)
-    _check_non_exhaustive_enum_guards(exercises_dir, repo_root, errors)
+    sub_errors: List[str] = errors if scoped_crates is None else []
+    _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, sub_errors)
+    _check_guarded_crate_harness_isolation(exercises_dir, repo_root, sub_errors)
+    _check_deprecated_fetch_update_guards(exercises_dir, repo_root, sub_errors)
+    _check_starter_guard_default_features(exercises_dir, repo_root, sub_errors)
+    _check_non_exhaustive_enum_guards(exercises_dir, repo_root, sub_errors)
+    if scoped_crates is not None:
+        errors.extend(
+            e for e in sub_errors if any(f"/{c}/" in e or f"/{c}:" in e for c in scoped_crates)
+        )
 
 
 _LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(

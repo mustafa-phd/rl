@@ -15,7 +15,7 @@ from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 from .adjacent_fenced_blocks import _is_lesson_file
 
 _FIRST_LESSON_REL = "level-01-foundations/01-cargo-variables-and-types.md"
-_LAST_LESSON_REL = "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md"
+_LAST_LESSON_REL = "level-20-network-edge-and-protocols/08-cloud-edge-queues-workflows-and-s3.md"
 _PREV_MARKER = "**السابق:**"
 _NEXT_MARKER = "**التالي:**"
 
@@ -239,27 +239,20 @@ def _check_chain_reachability(
 def _partition_contiguous_level_runs(
     lessons: Sequence[Tuple[str, pathlib.Path]],
 ) -> List[List[Tuple[str, pathlib.Path]]]:
-    """Split sorted `(rel, path)` lessons into contiguous level-number runs (e.g. 1..12, 20)."""
-    by_level: Dict[int, List[Tuple[str, pathlib.Path]]] = {}
+    """Group numbered curriculum lessons into a single unified cross-level navigation chain."""
+    numbered: List[Tuple[int, Tuple[str, pathlib.Path]]] = []
     unnumbered: List[Tuple[str, pathlib.Path]] = []
     for item in lessons:
         top = item[0].split("/", 1)[0]
         m = LEVEL_DIR_NUM_RE.match(top)
         if m:
-            by_level.setdefault(int(m.group(1)), []).append(item)
+            numbered.append((int(m.group(1)), item))
         else:
             unnumbered.append(item)
     runs: List[List[Tuple[str, pathlib.Path]]] = []
-    current_run: List[Tuple[str, pathlib.Path]] = []
-    prev_lvl: Optional[int] = None
-    for lvl in sorted(by_level):
-        if prev_lvl is not None and lvl != prev_lvl + 1:
-            runs.append(current_run)
-            current_run = []
-        current_run.extend(by_level[lvl])
-        prev_lvl = lvl
-    if current_run:
-        runs.append(current_run)
+    if numbered:
+        numbered.sort(key=lambda pair: (pair[0], pair[1][0]))
+        runs.append([item for _, item in numbered])
     if unnumbered:
         runs.append(unnumbered)
     return runs

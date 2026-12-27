@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 import tempfile
 import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 from verifier.core import CodeBlock
 from verifier.exercise_checks.exercise_structural_and import verify_exercise_api_guard_coverage

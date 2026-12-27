@@ -105,11 +105,11 @@ class TestLevel20VerifierSupport(unittest.TestCase):
                 encoding="utf-8",
             )
             f12_2.write_text(
-                "**السابق:** [12.1](./01-a.md) | **التالي:** [الرئيسية](../README.md)\n",
+                "**السابق:** [12.1](./01-a.md) | **التالي:** [20.1](../level-20-network-edge-and-protocols/01-ip-link-and-addressing.md)\n",
                 encoding="utf-8",
             )
             f20_1.write_text(
-                "**التالي:** [20.2](./02-routing-dns-and-edge.md)\n",
+                "**السابق:** [12.5](../level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) | **التالي:** [20.2](./02-routing-dns-and-edge.md)\n",
                 encoding="utf-8",
             )
             f20_2.write_text(

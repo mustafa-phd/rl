@@ -16,7 +16,10 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.cargo_checks.collect_exercise_crate import extract_candidate_rust_symbols
 from verifier.core import strip_fenced_blocks_for_links
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix, snapshot_resolved_root
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix,
+    snapshot_resolved_root,
+)
 
 
 _FILE_SYMBOL_ATTR_PREFIX_RE = re.compile(
@@ -177,7 +180,7 @@ def _resolve_attributed_rs_path(
     cleaned = raw_path.strip().split("#", 1)[0]
     if cleaned.startswith(("../", "./")):
         candidate = (readme_dir / cleaned).resolve()
-    elif cleaned.startswith(("exercises/", "examples/")):
+    elif cleaned.startswith(tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS)):
         candidate = (repo_root / cleaned).resolve()
     elif cleaned.startswith("src/") and owning_ex_dir is not None:
         candidate = (owning_ex_dir / cleaned).resolve()
@@ -204,7 +207,7 @@ def _find_actual_defining_sibling(
         rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, resolved_root)).parts
     except ValueError:
         return None
-    if len(rel_parts) < 3 or rel_parts[0] not in ("exercises", "examples"):
+    if len(rel_parts) < 3 or rel_parts[0] not in RUST_WORKSPACE_ROOTS:
         return None
     src_dir = resolved_root / rel_parts[0] / rel_parts[1] / "src"
     if not src_dir.is_dir():
@@ -232,14 +235,22 @@ def verify_level_readme_symbol_locations(
     resolved_root = snapshot_resolved_root(repo_root)
     file_cache: Dict[pathlib.Path, _SymbolSets] = {}
 
-    for level_dir in sorted(repo_root.glob("level-*")):
-        if not level_dir.is_dir():
-            continue
-        readme = level_dir / "README.md"
-        if not readme.is_file():
-            continue
+    readme_targets: List[Tuple[pathlib.Path, Optional[pathlib.Path]]] = []
+    for entry in sorted(repo_root.iterdir()):
+        if entry.is_dir() and is_course_track_dir(entry.name):
+            readme = entry / "README.md"
+            if readme.is_file():
+                readme_targets.append((readme, _find_owning_exercise_dir(repo_root, entry.name)))
+    capstones_dir = repo_root / "capstones"
+    if capstones_dir.is_dir():
+        for cap_dir in sorted(capstones_dir.iterdir()):
+            if cap_dir.is_dir():
+                cap_readme = cap_dir / "README.md"
+                if cap_readme.is_file():
+                    readme_targets.append((cap_readme, cap_dir))
+
+    for readme, owning_ex_dir in readme_targets:
         rel_readme = snapshot_rel_posix(readme, repo_root)
-        owning_ex_dir = _find_owning_exercise_dir(repo_root, level_dir.name)
         text = snapshot_read_text(readme)
 
         for line_no, raw_line in strip_fenced_blocks_for_links(text):

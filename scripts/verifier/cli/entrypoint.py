@@ -94,11 +94,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                     for blk in extract_fenced_blocks(md_file, md_text):
                         if is_rust_fence_info(blk.info) and blk.body:
                             prewarm_bodies.append(blk.body)
-                if not only_levels:
-                    prewarm_bodies.extend(collect_exercise_drill_prewarm_literals(repo_root))
                 cli_mod.prewarm_snapshot_snippets(
-                    snapshot, prewarm_bodies, include_security_checks=True
+                    snapshot,
+                    prewarm_bodies,
+                    include_security_checks=True,
+                    include_rs_files=not only_levels,
                 )
+                if not only_levels:
+                    drill_literals = collect_exercise_drill_prewarm_literals(repo_root)
+                    if drill_literals:
+                        cli_mod.prewarm_snapshot_snippets(
+                            snapshot,
+                            drill_literals,
+                            include_security_checks=False,
+                            include_rs_files=False,
+                        )
 
             pending_rust_blocks = cli_mod.run_markdown_files_phase(
                 all_files, lesson_set, repo_root, args, run_standard, run_miri,

@@ -444,6 +444,50 @@ class TestSnapshotFenceAndResolverCaches(unittest.TestCase):
             )
             self.assertTrue(any("PE/COFF" in e for e in errs_pe), errs_pe)
 
+    def test_cross_level_topic_owner_prefilter_parity_all_rules(self) -> None:
+        from verifier.core import CROSS_LEVEL_TOPIC_OWNERS
+        from verifier.markdown_checks.cross_level_topic import (
+            _check_domain_topic_ownership,
+            _derive_prose_stems,
+        )
+
+        rel = "level-08-performance/01-test.md"
+        gql_rule = next(r for r in CROSS_LEVEL_TOPIC_OWNERS if r.prose_signal_pattern.search("قنابل المقاطع"))
+        gql_lines = [
+            (2, "نمنع هجمات قنابل المقاطع في طبقة الاستعلام."),
+            (3, "نحظر تكديس الأسماء المستعارة قبل التنفيذ."),
+            (4, "نفرض تفويض الحقول بالحدود الثابتة."),
+        ]
+        gql_text = "\n".join(line for _, line in gql_lines)
+        errs_gql: list[str] = []
+        _check_domain_topic_ownership(
+            rel, 8, [(1, 2, "مقدمة", gql_lines)], gql_rule, errs_gql,
+            non_fenced_text=gql_text, headings_text="مقدمة", non_fenced_lower=gql_text.lower(),
+        )
+        self.assertEqual(len(errs_gql), 1, errs_gql)
+
+        tpm_rule = next(r for r in CROSS_LEVEL_TOPIC_OWNERS if r.prose_signal_pattern.search("tss-esapi"))
+        tpm_lines = [
+            (2, "نستدعي tss-esapi لتوليد مفتاح."),
+            (3, "نربط tss_esapi بعتاد الأمان."),
+            (4, "نختبر tss-esapi في بيئة معزولة."),
+        ]
+        tpm_text = "\n".join(line for _, line in tpm_lines)
+        errs_tpm: list[str] = []
+        _check_domain_topic_ownership(
+            rel, 8, [(1, 2, "مقدمة", tpm_lines)], tpm_rule, errs_tpm,
+            non_fenced_text=tpm_text, headings_text="مقدمة", non_fenced_lower=tpm_text.lower(),
+        )
+        self.assertEqual(len(errs_tpm), 1, errs_tpm)
+
+        self.assertGreaterEqual(len(CROSS_LEVEL_TOPIC_OWNERS), 13)
+        for rule in CROSS_LEVEL_TOPIC_OWNERS:
+            stems = _derive_prose_stems(rule.prose_signal_pattern)
+            if stems is None:
+                continue
+            for stem in stems:
+                self.assertEqual(stem, stem.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

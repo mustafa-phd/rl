@@ -214,6 +214,8 @@ def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
 def verify_exercise_typestate_compile_fail_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Require pinned `compile_fail,E####` doctests for every exercise typestate source file.
 
@@ -234,6 +236,8 @@ def verify_exercise_typestate_compile_fail_coverage(
             continue
         rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
         if any(part in ("target", ".git") for part in rel.parts):
+            continue
+        if scoped_crates is not None and (len(rel.parts) < 2 or rel.parts[1] not in scoped_crates):
             continue
 
         text = snapshot_read_text(rs_file)
@@ -374,6 +378,8 @@ _FORBID_TRAIT_COMPILE_FAIL_RE = re.compile(r"\.\s*forbid_trait_compile_fail\s*\(
 def verify_exercise_compile_fail_probe_parity(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Ensure all 11 guarded exercise crates retain their negative `rustc` compile-fail probes in `tests/`."""
     exercises_dir = repo_root / "exercises"
@@ -381,6 +387,8 @@ def verify_exercise_compile_fail_probe_parity(
         return
 
     for crate_name, min_external, min_forbid_trait in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
+        if scoped_crates is not None and crate_name not in scoped_crates:
+            continue
         tests_dir = exercises_dir / crate_name / "tests"
         if not tests_dir.is_dir():
             errors.append(

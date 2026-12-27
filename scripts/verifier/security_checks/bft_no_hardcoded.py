@@ -5,7 +5,9 @@ from __future__ import annotations
 import pathlib
 from typing import List
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
+)
 
 from .no_hardcoded_past import _BFT_HARDCODED_SAFETY_FIELD_RE, _BFT_HARDCODED_SAFETY_LET_RE
 
@@ -20,7 +22,7 @@ def verify_bft_no_hardcoded_safety_preserved(
     `exercises/ex-guard-audit/`, and inline `#[cfg(test)]` items via `ex-guard-audit`)
     so BFT/consensus simulators always compute safety via a real invariant check.
     """
-    for subdir in ("examples", "exercises"):
+    for subdir in RUST_WORKSPACE_ROOTS:
         root_sub = repo_root / subdir
         if not root_sub.is_dir():
             continue

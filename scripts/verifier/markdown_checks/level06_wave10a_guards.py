@@ -184,7 +184,7 @@ def verify_l06_wave10a_guards(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`HardenedRelease::approve` must require sealed `NonRootContainer` rather than raw `uid: u32`"
             )
-        if "fn parse_authority(" in code and ".parse" in code:
+        if re.search(r"\bfn\s+parse_authority\b", code) and ".parse" in code:
             masked_block = lex_rust2024_via_audit(block.body).masked_code
             for pa_body in extract_all_fn_bodies(masked_block, "parse_authority"):
                 if ".parse" not in pa_body:
@@ -203,7 +203,7 @@ def verify_l06_wave10a_guards(
             or "ConstantTimeEq" in code
             or "ct_eq(" in code
         )
-        if "fn rot(" in code and (_PLAIN_NE_TOKEN_CHECK_RE.search(code) or not has_ct_rot):
+        if re.search(r"\bfn\s+rot\b", code) and (_PLAIN_NE_TOKEN_CHECK_RE.search(code) or not has_ct_rot):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`rot` must compare token digests with `subtle::ConstantTimeEq`, `ct_eq(`, "
