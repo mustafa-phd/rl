@@ -422,3 +422,94 @@ pub(super) async fn assert_post_rename_scratch_parity(
         JobStatus::Queued
     );
 }
+
+#[test]
+fn prune_terminal_ids_preserves_fifo_order_and_skips_active_jobs_and_tombstones() {
+    let now = Instant::now();
+    let now_ms = now_epoch_ms();
+    let mut inner = StoreInner::default();
+
+    let mut apply = |entry: WalEntry, live: Option<Instant>| {
+        inner.apply_wal_entry(entry, live, now, now_ms).unwrap();
+    };
+    let lease_until = Some(now + Duration::from_secs(1));
+    // تسجيل 5 مهام: 1 (Completed)، 2 (DeadLetter)، 3 (Completed)، 4 (Queued)، 5 (Leased)
+    for raw in 1..=5 {
+        apply(
+            WalEntry::Enqueue {
+                id: jid(raw),
+                idempotency_key: Arc::from(format!("prune:{raw}")),
+                payload: Arc::from(format!("p:{raw}")),
+                max_attempts: ATTEMPTS_2,
+                run_at_ms: now_ms,
+            },
+            Some(now),
+        );
+    }
+    for (raw, tok) in [(1, 1), (3, 2), (5, 3)] {
+        apply(
+            WalEntry::Claim {
+                id: jid(raw),
+                owner: Arc::from("w1"),
+                lease_token: ltok(tok),
+                locked_until_ms: now_ms + 1_000,
+                attempts: 1,
+            },
+            lease_until,
+        );
+    }
+    apply(
+        WalEntry::AckCompleted {
+            id: jid(1),
+            lease_token: ltok(1),
+        },
+        None,
+    );
+    apply(
+        WalEntry::DeadLetter {
+            id: jid(2),
+            lease_token: None,
+            last_error: Arc::from("boom"),
+        },
+        None,
+    );
+    apply(
+        WalEntry::AckCompleted {
+            id: jid(3),
+            lease_token: ltok(2),
+        },
+        None,
+    );
+    assert_eq!(
+        inner.terminal_order.iter().copied().collect::<Vec<_>>(),
+        vec![jid(1), jid(2), jid(3)]
+    );
+
+    // تمرير مهام نشطة (Queued/Leased) ومهمة غير موجودة لا يزيلها
+    inner.prune_terminal_ids(&[jid(4), jid(5), jid(99)]);
+    assert!(inner.jobs.contains_key(&jid(4)) && inner.jobs.contains_key(&jid(5)));
+    assert!(inner.by_idempotency_key.contains_key("prune:4"));
+    assert!(inner.by_idempotency_key.contains_key("prune:5"));
+    assert_eq!(inner.terminal_order.len(), 3);
+
+    // تقليم خارج الترتيب للمهمة 2 يزيلها فورًا ويتركها كشاهد كسول حتى تُزال 1
+    inner.prune_terminal_ids(&[jid(2)]);
+    assert!(!inner.jobs.contains_key(&jid(2)) && !inner.by_idempotency_key.contains_key("prune:2"));
+    assert_eq!(inner.terminal_order.front(), Some(&jid(1)));
+
+    // تقليم المهمة 1 يسحب 1 ويتخطى الشاهد الكسول 2 تلقائيًا بـ O(1) لتبقى 3 فقط
+    inner.prune_terminal_ids(&[jid(1)]);
+    assert!(!inner.jobs.contains_key(&jid(1)) && !inner.by_idempotency_key.contains_key("prune:1"));
+    assert_eq!(
+        inner.terminal_order.iter().copied().collect::<Vec<_>>(),
+        vec![jid(3)]
+    );
+
+    // دمج extract_checkpoint_data_into + prune_terminal_ids بسقف 0
+    let mut scratch = CheckpointScratch::default();
+    let _ = extract_checkpoint_data_into(&inner, 0, &mut scratch);
+    assert_eq!(scratch.pruned_terminal_ids, vec![jid(3)]);
+    inner.prune_terminal_ids(&scratch.pruned_terminal_ids);
+    assert!(inner.terminal_order.is_empty() && !inner.jobs.contains_key(&jid(3)));
+    assert!(inner.jobs.contains_key(&jid(4)) && inner.jobs.contains_key(&jid(5)));
+}
