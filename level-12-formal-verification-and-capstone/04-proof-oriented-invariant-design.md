@@ -11,8 +11,6 @@
 **التشبيه:** فكّر في `RegisterId<BANKS>` كـ **بطاقة دخول مختومة عند بوابة الاستقبال (`from_wire`)**: لا تدخل أي قيمة إلى الداخل إلا بعد التحقق من أن `raw < BANKS`، فلا تضطر الغرف الداخلية لإعادة التفتيش، ويتوقف التشبيه إذا كان الحقل الداخلي `pub` فحينها يمكن لأي مستدعٍ تزوير البطاقة وتجاوز البوابة.
 
 ```rust
-#![forbid(unsafe_code)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RegisterId<const BANKS: usize>(u8); // الثابت: usize::from(self.0) < BANKS
 impl<const BANKS: usize> RegisterId<BANKS> {
     fn from_wire(raw: u8) -> Option<Self> { (usize::from(raw) < BANKS).then_some(Self(raw)) }
@@ -21,17 +19,19 @@ impl<const BANKS: usize> RegisterId<BANKS> {
 fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>) -> u32 {
     regs[id.as_usize()] // مضمون بلا panic! بالنوع لأن id عبر بوابة from_wire
 }
-let regs = [0x10u32, 0x20, 0x30, 0x40];
-let id = RegisterId::<4>::from_wire(2).unwrap();
-let bad = RegisterId::<4>::from_wire(4);
-println!("wire(2)={:#X}, wire(4)={bad:?}", load_register(&regs, id));
-// wire(2)=0x30, wire(4)=None
+fn main() -> Result<(), &'static str> {
+    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
+    let id = RegisterId::<4>::from_wire(2).ok_or("register out of bounds")?;
+    println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
+    // wire(2)=0x30, wire(4)=false
+    Ok(())
+}
 ```
 
 **شرح خطوةً بخطوة:**
 1. يحمل `RegisterId<BANKS>(u8)` حقله الخاص بحجم **1 بايت** فقط، ولا يُبنى إلا عبر البوابة `from_wire` التي تفحص `usize::from(raw) < BANKS`.
-2. تقبل `load_register` قيمة `RegisterId<BANKS>` المعتمدة وتقرأ `regs[id.as_usize()]` بلا احتمال `panic!`، بينما تُرفض القيمة `4` فورًا بـ `None`.
-3. تُطبع النتيجة `wire(2)=0x30, wire(4)=None`؛ والآن نفكّك كل تقنية من تقنيات التصميم الموجَّه بالبرهان بتدرّج.
+2. تقبل `load_register` قيمة `RegisterId<BANKS>` المعتمدة وتقرأ `regs[id.as_usize()]` بلا احتمال `panic!`، بينما تُرفض القيمة `4` فورًا (`bad.is_some() == false`).
+3. تُطبع النتيجة `wire(2)=0x30, wire(4)=false`؛ والآن نفكّك كل تقنية من تقنيات التصميم الموجَّه بالبرهان بتدرّج.
 
 ---
 
@@ -102,41 +102,41 @@ println!("parse-dont-validate token verified: id={}", tok.key_id());
 
 ---
 
-## 3. الانتقالات المحروسة بالمُحقّق (بلا عمى منطقي `Boolean Blindness`)
+## 3. الانتقالات المحروسة بالمُحقّق المملوك للخادم (بلا عمى منطقي)
 
-**المشكلة:** قبول معامل `ok: bool` للانتقال بين حالات البروتوكول (`authenticate(self, ok: bool)`) يسمح لأي سطر شيفرة بتمرير `true` خطأً وتجاوز المصادقة بالكامل — وهو فخ **العمى المنطقي (`Boolean Blindness`)**.
+**المشكلة:** قبول معامل `ok: bool` (`authenticate(self, ok: bool)`) أو قبول كلٍّ من `tag` و `expected_tag` من المستدعي معًا يفتح ثغرة **العمى المنطقي (`Boolean / Logical Blindness`)**: يكفي أن يمرّر المهاجم أصفارًا (`[0u8; 32]`) لكلا الوسيطَين فيتطابقا ويحصل على شهادة `Authenticated` بلا سر!
 
-**التشبيه:** لا تُفتح الخزنة بسؤال «هل أنت المصرح لك؟ (نعم/لا)»، بل بقراءة مفتاح مشفّر يتحقق منه القفل نفسه في زمن ثابت قبل فتح الباب. **حدود التشبيه:** مقارنة `XOR` في الشريحة التالية للتوضيح البنيوي فقط، بينما يستخدم الإنتاج مصادقة **وسم المصادقة التشفيري (`HMAC-SHA256`)** مفصولة النطاق (في الملحق).
+**التشبيه:** لا تُفتح الخزنة بسؤال «هل أنت المصرح لك؟» ولا بقبول القفل والمفتاح معًا من الزائر، بل يحتفظ القفل بسرّ الخادم في حقل خاص ويقارن مفتاح الزائر به داخليًا في زمن ثابت. **حدود التشبيه:** يوضّح `ServerGate` أدناه ملكية السر، بينما يستخدم الإنتاج رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) عبر `HandshakeVerifier` (في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)).
 
 بنينا أساس `Typestate` والسمات المختومة (`mod sealed` و `PhantomData<fn() -> P>`) في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6b](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md) *(وتجد تطبيق `mod handshake` المختوم الكامل في الملحق أدناه)*.
 
-هنا نركّز على ربط الانتقال من `Handshaking` إلى `Authenticated` بفحص وسمٍ مصادَق عليه بمقارنة ثابتة الزمن مع إعادة `Err(self)` عند الرفض كي لا تُفقد الجلسة:
+هنا نجعل `ServerGate` يملك السرّ المتوقَّع داخليًا (حقل خاص لا يُمرَّر من المستدعي أبدًا)، فترفض `verify` أي وسم صفري أو مزوَّر مع إعادة `Err(s)` كي لا تُفقد الجلسة:
 
 ```rust
 mod auth_gate {
-    pub struct Handshaking(u64, u64);
-    pub struct Authenticated(u64, u64);
-    impl Handshaking {
-        pub fn new(sid: u64, nonce: u64) -> Self { Self(sid, nonce) }
-        pub fn authenticate(self, mac: &[u8], exp: &[u8; 32]) -> Result<Authenticated, Self> {
-            let diff = exp.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
-            if mac.len() == 32 && diff == 0 { Ok(Authenticated(self.0, self.1)) } else { Err(self) }
+    pub struct Handshaking(());
+    pub struct Authenticated(());
+    pub struct ServerGate([u8; 32]); // الوسم المتوقَّع حالة خاصة مملوكة للخادم
+    impl ServerGate {
+        pub fn new(expected: [u8; 32]) -> (Self, Handshaking) { (Self(expected), Handshaking(())) }
+        pub fn verify(&self, s: Handshaking, tag: &[u8]) -> Result<Authenticated, Handshaking> {
+            let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | std::hint::black_box(e ^ t));
+            if tag.len() == 32 && d == 0 { Ok(Authenticated(())) } else { Err(s) }
         }
     }
-    impl Authenticated { pub fn ids(&self) -> (u64, u64) { (self.0, self.1) } }
 }
-let (mac, hs) = ([0x5Au8; 32], auth_gate::Handshaking::new(42, 9001));
-let hs = hs.authenticate(&[0u8; 32], &mac).err().expect("bad MAC fails");
-assert_eq!(hs.authenticate(&mac, &mac).ok().unwrap().ids(), (42, 9001));
+let (gate, hs) = auth_gate::ServerGate::new([0x5Au8; 32]);
+let hs = gate.verify(hs, &[0u8; 32]).err().expect("all-zero tag rejected");
+assert!(gate.verify(hs, &[0x5Au8; 32]).is_ok());
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستهلك `authenticate(self, ...)` حالة `Handshaking` بالملكية ولا تقبل `bool`، بل تفحص وسم `mac` مقابل `exp` عبر تراكم بتات الفرق `d | (e ^ m)`.
-2. عند فشل الوسم تعيد الدالة `Err(self)` فتحتفظ بحالة `Handshaking` سليمة لإعادة المحاولة أو الإغلاق النظيف.
-3. عند نجاح الوسم فقط تنقل القيمة إلى النوع `Authenticated` الذي يحمل معرّف الجلسة `sid` و `nonce`.
+1. يحتفظ `ServerGate([u8; 32])` بالوسم المتوقَّع كحالة داخلية خاصة للخادم، ولا تقبل `verify(&self, s, tag)` أبدًا وسمًا متوقَّعًا من المستدعي — فتُغلق ثغرة العمى المنطقي نهائيًا.
+2. عند تمرير وسم صفري (`&[0u8; 32]`) أو مزوَّر يفشل الفحص وتعيد `verify` الجلسة نفسها داخل `Err(s)` لإتاحة المحاولة أو الإغلاق النظيف.
+3. عند تطابق الوسم مع سرّ الخادم الداخلي فقط تستهلك `verify` حالة `Handshaking` وتنتقل خطيًا إلى `Authenticated`.
 
-- **حزمة مرجعية للمقارنة بعد الحل:** راجع `VerifiedTx<State>` و `safe_midpoint` و `clamp_u32` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)، ومجلد [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) ضمن [`level-12-verification`](../examples/level-12-verification/).
-- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` و `SealedTx<S>` و **4 تدريبات تشخيص أخطاء مترجم** في `drills/` داخل [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
+- **حزمة مرجعية للمقارنة بعد الحل:** راجع `mod handshake` (`Session<Authenticated>` و `HandshakeVerifier`) في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)، و `VerifiedTx<State>` و `KeyedTxVerifier` في [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، ومجلد [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) ضمن [`level-12-verification`](../examples/level-12-verification/).
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` و `SealedTx<S>` و `handshake::Session::try_authenticate` في [`src/lib.rs`](../exercises/ex-12-invariants/src/lib.rs) و[`src/handshake.rs`](../exercises/ex-12-invariants/src/handshake.rs)، و**4 تدريبات تشخيص أخطاء مترجم** في `drills/` داخل [`ex-12-invariants`](../exercises/ex-12-invariants/).
 
 ---
 
@@ -361,29 +361,28 @@ pub mod handshake {
 1. تُغلق `mod sealed` والسمة العامة `pub trait Phase: sealed::Sealed` وعلامات الحقول الخاصة `(())` (`Disconnected`, `Handshaking`, `Authenticated`) داخل `pub mod handshake` أي تزوير خارجي لمراحل الجلسة.
 2. يُثبت التحقّق الثابت `const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16)` أن `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق حقلَي `u64` (`sid` و`nonce`).
 
-ثم نطبّق الانتقال المحروس `try_authenticate` الذي ينقل `Session<Handshaking>` إلى `Session<Authenticated>` بعد مقارنة الوسم بزمن ثابت، ويعيد `Err(s)` لاستعادة الجلسة عند الفشل دون فقدانها:
+ثم نطبّق الانتقال المحروس `try_authenticate` عبر مدقّق المصافحة المملوك للخادم (`HandshakeVerifier` في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)) الذي يحسب وسم `HMAC-SHA256` داخليًا فوق `(sid, nonce)`، فينقل `Session<Handshaking>` إلى `Session<Authenticated>` فقط عند تطابق الوسم ويرفض الوسم الصفري والمزوَّر مع إعادة `Err(self)`:
 
 ```rust
-mod handshake {
-  mod sealed { pub trait Sealed {} }
-  pub trait Phase: sealed::Sealed {}
-  impl<T: sealed::Sealed> Phase for T {}
-  pub struct Handshaking(());
-  pub struct Authenticated(());
-  impl sealed::Sealed for Handshaking {}
-  impl sealed::Sealed for Authenticated {}
-  pub struct Session<P: Phase>(u64, u64, std::marker::PhantomData<fn() -> P>);
-  pub fn start(sid: u64, n: u64) -> Session<Handshaking> { Session(sid, n, Default::default()) }
-  pub fn try_authenticate(s: Session<Handshaking>, mac: &[u8], exp: &[u8; 32])
-    -> Result<Session<Authenticated>, Session<Handshaking>> {
-    let d = exp.iter().zip(mac).fold(0u8, |a, (e, m)| a | std::hint::black_box(e ^ m));
-    if mac.len() == 32 && d == 0 { Ok(Session(s.0, s.1, Default::default())) } else { Err(s) } } }
-assert!(handshake::try_authenticate(handshake::start(42, 9), &[9; 32], &[9; 32]).is_ok());
+// [خارجي: يتطلب حزمة level-12-verification (انظر examples/level-12-verification/src/handshake.rs)]
+use level_12_verification::handshake::{Authenticated, HandshakeVerifier, Session};
+
+fn main() -> Result<(), &'static str> {
+    let verifier = HandshakeVerifier::new([0x42u8; 32]); // مفتاح سرّي خاص مملوك للخادم
+    let hs = Session::start(42, 9001);
+    let hs = hs.try_authenticate(&[0u8; 32], &verifier).err().ok_or("zero tag accepted")?;
+    let valid_tag = verifier.compute_tag(42, 9001);
+    let authed: Session<Authenticated> = hs
+        .try_authenticate(valid_tag.as_slice(), &verifier)
+        .map_err(|_| "valid tag rejected")?;
+    assert_eq!(authed.authenticated_ids(), (42, 9001));
+    Ok(())
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تنشئ `handshake::start(42, 9001)` جلسةً في مرحلة `Session<Handshaking>`، ثم تقارن `try_authenticate` الوسم `mac` بالوسم المتوقّع `exp` عبر تراكم `XOR` مع `std::hint::black_box` والتحقّق من الطول `32`.
-2. عند فشل الوسم تُعيد `try_authenticate` الجلسة نفسها داخل `Err(s)` لإتاحة المحاولة مجددًا دون فقدانها، وعند نجاح الوسم تستهلك `Session<Handshaking>` وتُنتج `Ok(Session<Authenticated>)`.
+1. ينشئ `HandshakeVerifier::new([0x42u8; 32])` مدقّقًا مملوكًا للخادم (مستندًا إلى `DomainHmacVerifier` مع `ZeroizeOnDrop`)، وتبدأ `Session::start(42, 9001)` جلسة `Session<Handshaking>`.
+2. يرفض `try_authenticate` الوسم الصفري (`&[0u8; 32]`) حتمًا ويعيد الجلسة داخل `Err`، وعند تمرير `valid_tag` المحسوب من سرّ الخادم فقط ينتقل خطيًا إلى `Session<Authenticated>` بحجم `16` بايتًا.
 
 ### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 

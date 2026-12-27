@@ -117,6 +117,9 @@ fn milestone_ledger_conserves_supply_and_enforces_monotonic_sealed_transfers() {
     let pending = pending
         .authorize(&[], &verifier)
         .expect_err("رمز التفويض الفارغ يجب أن يُبقي الطلب في Pending");
+    let pending = pending
+        .authorize(&[0u8; 32], &verifier)
+        .expect_err("رمز التفويض الصفري بالكامل يجب أن يُرفض ويُبقي الطلب في Pending");
     let wrong_seq_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 11);
     let pending = pending
         .authorize(wrong_seq_token.as_slice(), &verifier)

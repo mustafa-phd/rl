@@ -553,6 +553,9 @@ fn sealed_tx_transitions_and_send_sync_zero_size() {
     let draft = draft
         .sign(&[], &verifier)
         .expect_err("التوقيع الفارغ يجب أن يُبقي المعاملة في حالة Draft");
+    let draft = draft
+        .sign(&[0u8; 32], &verifier)
+        .expect_err("التوقيع الصفري بالكامل يجب أن يُرفض ويُبقي المعاملة في Draft");
     let wrong_amount_sig = verifier.compute_tag(7, 501);
     let draft = draft
         .sign(wrong_amount_sig.as_slice(), &verifier)
@@ -567,4 +570,29 @@ fn sealed_tx_transitions_and_send_sync_zero_size() {
     assert_eq!(committed.id(), 7);
     assert_eq!(committed.amount(), 500);
     assert_eq!(committed.receipt(), (7, 500));
+
+    // التحقّق من وحدة المصافحة المختومة `mod handshake` ورفض الوسم الصفري والمزوّر
+    assert_send_sync::<handshake::Session<handshake::Disconnected>>();
+    assert_send_sync::<handshake::Session<handshake::Handshaking>>();
+    assert_send_sync::<handshake::Session<handshake::Authenticated>>();
+    assert_zeroize_on_drop::<handshake::HandshakeVerifier>();
+    assert_eq!(
+        core::mem::size_of::<handshake::Session<handshake::Authenticated>>(),
+        16
+    );
+    let hs_verifier = handshake::HandshakeVerifier::new([0x42u8; 32]);
+    let hs = handshake::Session::new_disconnected(42, 9001).begin_handshake();
+    let hs = hs
+        .try_authenticate(&[0u8; 32], &hs_verifier)
+        .expect_err("الوسم الصفري بالكامل يجب أن يُرفض لأن السر مملوك للخادم");
+    let valid_hs_tag = hs_verifier.compute_tag(42, 9001);
+    let mut forged_hs_tag = *valid_hs_tag.as_bytes();
+    forged_hs_tag[0] ^= 0xFF;
+    let hs = hs
+        .try_authenticate(&forged_hs_tag, &hs_verifier)
+        .expect_err("الوسم المزوَّر يجب أن يُرفض ويُعيد الجلسة في حالة Handshaking");
+    let authed = hs
+        .try_authenticate(valid_hs_tag.as_slice(), &hs_verifier)
+        .expect("الوسم الصحيح المحسوب من سر الخادم ينقل الجلسة إلى Authenticated");
+    assert_eq!(authed.authenticated_ids(), (42, 9001));
 }

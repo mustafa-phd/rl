@@ -23,6 +23,7 @@
 use core::marker::PhantomData;
 use secret_primitives::{CtDigest32, ZeroizeOnDrop, hmac_framing::DomainHmacVerifier};
 
+pub mod handshake;
 pub mod milestone;
 
 // ============================================================================

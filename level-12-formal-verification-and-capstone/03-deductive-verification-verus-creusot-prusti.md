@@ -15,17 +15,17 @@ fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     debug_assert!(slice.windows(2).all(|w| w[0] <= w[1])); // requires: sorted
     let (mut lo, mut hi) = (0usize, slice.len());
     while lo < hi {
-        // invariant: target إن وُجد فهو في slice[lo..hi] | decreases: hi - lo
-        let mid = lo + (hi - lo) / 2;
-        if slice[mid] < target { lo = mid + 1; }
-        else if slice[mid] > target { hi = mid; }
-        else { return Some(mid); } // ensures: slice[mid] == target
+        let mid = lo + (hi - lo) / 2; // invariant & decreases: hi - lo
+        if slice[mid] < target { lo = mid + 1; } else { hi = mid; }
     }
-    None
+    (lo < slice.len() && slice[lo] == target).then_some(lo) // ensures: slice[lo] == target
 }
-let xs = [2, 5, 9, 14, 21];
-println!("find(14)={:?}, find(7)={:?}", binary_search(&xs, 14), binary_search(&xs, 7));
-// find(14)=Some(3), find(7)=None
+fn main() -> Result<(), &'static str> {
+    let idx = binary_search(&[2, 5, 9, 14, 21], 14).ok_or("not found")?;
+    println!("find(14)=Some({idx}), find(7)={:?}", binary_search(&[2, 5, 9, 14, 21], 7));
+    // find(14)=Some(3), find(7)=None
+    Ok(())
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -248,6 +248,7 @@ println!("max={m} contract verified");
 pub mod ring_buffer {
     use vstd::{prelude::*, resource::{Loc, ghost_var::{GhostVar, GhostVarAuth}}};
     verus! {
+    pub tracked struct WritePermit { token: GhostVar<()> }
     impl WritePermit {
         pub closed spec fn id(&self) -> Loc { self.token.id() }
     }
@@ -261,17 +262,17 @@ pub mod ring_buffer {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`.
-2. تخفي `WritePermit::id` الحقل الخاص `token` خلف دالة مواصفات مغلقة `pub closed spec fn`.
+1. يعرّف `pub tracked struct WritePermit` الإذن الخطّي الخاص بحقل `token: GhostVar<()>`، وتخفي `WritePermit::id` هذا الحقل خلف دالة مواصفات مغلقة `pub closed spec fn`.
+2. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`.
 
-ثم نعرّف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة التي تربط `model@` بخانات `buf@`:
+ثم نعرّف الثابت التمثيلي `well_formed` ودالة الفهرس الدائري `slot_index` التي تربط `model@` بخانات `buf@`:
 
 ```rust
 // [أداة: يتطلب Verus — تكملة المواصفات في formal/verus_ring_buffer.rs]
 verus! {
 impl BoundedRingBuffer {
-    pub closed spec fn slot_index(&self, off: int) -> int {
-        (self.head as int + off) % (self.cap as int)
+    pub closed spec fn slot_index(&self, offset: int) -> int {
+        (self.head as int + offset) % (self.cap as int)
     }
     pub closed spec fn well_formed(&self) -> bool {
         &&& self.cap > 0 && self.buf@.len() == self.cap as int && self.head < self.cap
@@ -279,14 +280,31 @@ impl BoundedRingBuffer {
         &&& forall|i: int| 0 <= i < self.len as int ==>
             #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
     }
-    pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
 }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + off) % (self.cap as int)`، وتتحقّق `well_formed` من حدود `cap` و `head` و `len` ثم تربط كل عنصر حي في `self.model@[i]` بخانته في `self.buf@`.
-2. تخفي دوال `pub closed spec fn` الثلاث (`slot_index`, `well_formed`, `view`) الحقول الخاصة خلف التغليف البرهاني، بينما تعرّض `view(&self) -> Seq<u64>` النموذج المجرد `self.model@` للاستدلال في المواصفات اللاحقة.
+1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + offset) % (self.cap as int)`.
+2. تتحقّق `well_formed` من حدود `cap` و `head` و `len` ثم تربط كل عنصر حي في `self.model@[i]` بخانته في `self.buf@` مع مُحفّز `#[trigger]`.
+
+ونكمل الواجهة المنطقية المغلقة بدوال `view` و `cap_spec` و `id_spec` و `next_seq_spec` التي تعتمد عليها عقود `new` و `allocate_seq` أدناه:
+
+```rust
+// [أداة: يتطلب Verus — دوال المواصفات المغلقة في formal/verus_ring_buffer.rs]
+verus! {
+impl BoundedRingBuffer {
+    pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
+    pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
+    pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
+    pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+}
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تخفي دوال `pub closed spec fn` الأربع الحقول الخاصة خلف التغليف البرهاني، فلا يرى المستدعي إلا الرؤية المنطقية `view` والسعة `cap_spec` والمعرّف `id_spec` ورقم التسلسل `next_seq_spec`.
+2. تتيح هذه الدوال كتابة شروط `requires` و `ensures` كاملةً دون كشف تمثيل الهيكل الداخلي.
 
 بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة أعلاه، ننتقل إلى تأسيس هذا الثابت عند البناء.
 
@@ -298,24 +316,24 @@ impl BoundedRingBuffer {
 // [أداة: يتطلب Verus — مُنشئ BoundedRingBuffer::new في formal/verus_ring_buffer.rs]
 verus! {
 pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
-    requires cap > 0, ensures res.0.well_formed() && res.0.view() == Seq::<u64>::empty() {
+    requires cap > 0, ensures res.0.well_formed(), res.0.view() == Seq::<u64>::empty(),
+        res.0.cap_spec() == cap as nat, res.0.next_seq_spec() == 0,
+        res.1@.id() == res.0.id_spec(), {
     let (mut buf, mut i): (Vec<u64>, usize) = (Vec::new(), 0);
     while i < cap invariant i <= cap, buf@.len() == i as int, decreases cap - i {
         buf.push(0u64);
         i += 1;
     }
-    let tracked (auth, token) = GhostVarAuth::new(());
+    let tracked (auth, permit_token) = GhostVarAuth::new(());
     let rb = Self { buf, cap, head: 0, len: 0, next_seq: 0,
         model: Ghost(Seq::empty()), auth: Tracked(auth) };
-    (rb, Tracked(WritePermit { token }))
-}
-}
+    (rb, Tracked(WritePermit { token: permit_token })) } }
 ```
 
 **شرح خطوةً بخطوة:**
 1. تشترط `BoundedRingBuffer::new(cap)` أن يكون `cap > 0`، وتملأ `buf` بأصفار عبر حلقة `while i < cap` مثبَتة الثابت (`buf@.len() == i as int`) والتوقف (`decreases cap - i`).
 2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا لضمان ربط إذن الكتابة `WritePermit` بهذه النسخة وحدها.
-3. يضمن العقد اللاحق `ensures` تحقق `well_formed()` وفراغ `view()` وتطابق معرّف الإذن `res.1@.id() == res.0.id_spec()`.
+3. تضمن شروط `ensures` الخمسة تحقق `well_formed()` وفراغ `view()` وتساوي `cap_spec()` مع `cap` وتصفير `next_seq_spec()` وتطابق معرّف الإذن `res.1@.id() == res.0.id_spec()`.
 
 عند إدراج عنصر جديد في الطابور الحلقي، يحتاج محرّك Z3 إلى دليل رياضي يثبت أن خانة الذيل لا تصطدم بأي خانة حيّة ما دام `len < cap`.
 
@@ -328,17 +346,17 @@ pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
 verus! {
 proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
     requires self.well_formed(), self.len < self.cap, 0 <= i < self.len as int,
-    ensures self.slot_index(i) != self.slot_index(self.len as int) {
-    let (a, b, c) = (self.head as int + i, self.head as int + self.len as int, self.cap as int);
-    if b < c {
-        assert(a % c == a && b % c == b) by (nonlinear_arith) requires 0 <= a < b < c;
-    } else if a < c {
-        assert(a % c == a && b % c == b - c) by (nonlinear_arith) requires 0 <= a < c <= b < 2 * c;
+    ensures self.slot_index(i) != self.slot_index(self.len as int), {
+    let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
+    if h + i < c && h + l < c {
+        assert((h + i) % c == h + i && (h + l) % c == h + l) by (nonlinear_arith)
+            requires 0 <= h + i < h + l < c;
+    } else if h + i < c && h + l >= c {
+        assert((h + i) % c == h + i && (h + l) % c == h + l - c) by (nonlinear_arith)
+            requires 0 <= h + i < c <= h + l < 2 * c;
     } else {
-        assert(a % c == a - c && b % c == b - c) by (nonlinear_arith) requires c <= a < b < 2 * c;
-    }
-}
-}
+        assert((h + i) % c == h + i - c && (h + l) % c == h + l - c) by (nonlinear_arith)
+            requires c <= h + i < h + l < 2 * c; } } }
 ```
 
 **شرح خطوةً بخطوة:**
@@ -357,22 +375,22 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 verus! {
 pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
     requires old(self).well_formed(), permit.id() == old(self).id_spec(),
-    ensures final(self).well_formed() && final(self).view() == old(self).view(),
+    ensures final(self).well_formed(), final(self).cap_spec() == old(self).cap_spec(),
+        final(self).id_spec() == old(self).id_spec(), final(self).view() == old(self).view(),
         match res {
-            Some(s) => s as nat == old(self).next_seq_spec(),
-            None => old(self).next_seq_spec() == u64::MAX as nat,
-        },
-{
+            Some(seq) => seq as nat == old(self).next_seq_spec()
+                && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
+            None => old(self).next_seq_spec() == u64::MAX as nat
+                && final(self).next_seq_spec() == old(self).next_seq_spec(), }, {
     if self.next_seq == u64::MAX { return None; }
-    self.next_seq += 1; // يثبت Z3 عدم الفيضان لأن old(self).next_seq < u64::MAX
-    Some(self.next_seq - 1)
-}
-}
+    let current = self.next_seq;
+    self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
+    Some(current) } }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يشترط عقد `allocate_seq` تطابق معرّف الإذن الخطّي `permit.id() == old(self).id_spec()`، فيمنع تخصيص رقم تسلسل دون إذن كتابة صالح.
-2. يفحص الشرط `self.next_seq == u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` ثابتًا في الحالتين.
+2. يفحص الشرط `self.next_seq == u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` و `cap_spec()` و `id_spec()` ثابتة مع تقدّم `next_seq_spec()` بمقدار `1` عند `Some(seq)`.
 
 ### 2. مُحفّزات المكمّمات (`#[trigger]`) وتشخيص مهلة Z3 (`--rlimit` / `--profile`)
 
@@ -443,19 +461,20 @@ impl BoundedCounter {
 
 ```rust
 // [أداة: يتطلب Creusot v0.16.0 — تكملة formal/creusot_bounded_counter.rs]
-#[requires((*s).invariant() && (*d).invariant())]
-#[ensures((^s).invariant() && (^d).invariant())]
-#[ensures((^s).limit_spec() == (*s).limit_spec() && (^d).limit_spec() == (*d).limit_spec())]
-#[ensures(result ==> (^s).used_spec() == (*s).used_spec() - n@)]
-#[ensures(result ==> (^d).used_spec() == (*d).used_spec() + n@)]
-#[ensures(result ==> (^s).used_spec() + (^d).used_spec() == (*s).used_spec() + (*d).used_spec())]
-#[ensures(!result ==> (^s).used_spec() == (*s).used_spec() && (^d).used_spec() == (*d).used_spec())]
-pub fn transfer_usage(s: &mut BoundedCounter, d: &mut BoundedCounter, n: u64) -> bool {
-    if n > s.used || n > d.limit - d.used { return false; }
-    s.used -= n;
-    d.used += n;
-    true
-}
+#[requires((*src).invariant() && (*dst).invariant())]
+#[ensures((^src).invariant() && (^dst).invariant())]
+#[ensures((^src).limit_spec() == (*src).limit_spec())]
+#[ensures((^dst).limit_spec() == (*dst).limit_spec())]
+#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@)]
+#[ensures(result ==> (^dst).used_spec() == (*dst).used_spec() + amount@)]
+#[ensures(result ==> (^src).used_spec() + (^dst).used_spec()
+    == (*src).used_spec() + (*dst).used_spec())]
+#[ensures(!result ==> (^src).used_spec() == (*src).used_spec()
+    && (^dst).used_spec() == (*dst).used_spec())]
+pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
+    if amount > src.used || amount > dst.limit - dst.used { return false; }
+    (src.used, dst.used) = (src.used - amount, dst.used + amount);
+    true }
 ```
 
 **شرح خطوةً بخطوة:**

@@ -101,6 +101,65 @@ fn keyed_tx_verifier_resists_key_recovery_forgery_and_cross_domain_replay() {
 }
 
 #[test]
+fn sealed_handshake_rejects_all_zero_and_forged_tags_with_server_owned_verifier() {
+    use level_12_verification::handshake::{
+        Authenticated, Disconnected, HandshakeVerifier, Handshaking, Session,
+    };
+    use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
+    use secret_primitives::hmac_framing::DomainHmacVerifier;
+
+    assert_send_sync::<Session<Disconnected>>();
+    assert_send_sync::<Session<Handshaking>>();
+    assert_send_sync::<Session<Authenticated>>();
+    assert_zeroize_on_drop::<HandshakeVerifier>();
+    assert!(core::mem::needs_drop::<HandshakeVerifier>());
+    assert_eq!(core::mem::size_of::<Session<Disconnected>>(), 16);
+    assert_eq!(core::mem::size_of::<Session<Handshaking>>(), 16);
+    assert_eq!(core::mem::size_of::<Session<Authenticated>>(), 16);
+
+    let key = [0x42u8; 32];
+    let verifier = HandshakeVerifier::new(key);
+    assert_eq!(format!("{verifier:?}"), "HandshakeVerifier([REDACTED])");
+    assert_eq!(format!("{verifier:#?}"), "HandshakeVerifier([REDACTED])");
+
+    let hs = Session::new_disconnected(42, 9001).begin_handshake();
+    // 1) رفض الوسم الفارغ والوسم الصفري بالكامل (إغلاق ثغرة العمى المنطقي)
+    let hs = hs
+        .try_authenticate(&[], &verifier)
+        .expect_err("empty tag must be rejected");
+    let hs = hs
+        .try_authenticate(&[0u8; 32], &verifier)
+        .expect_err("caller-supplied all-zero tag must be rejected");
+
+    // 2) رفض وسم مزوّر أو مربوط بـ (sid, nonce) مختلف أو بنطاق tx-v1
+    let valid_tag = verifier.compute_tag(42, 9001);
+    let mut forged = *valid_tag.as_bytes();
+    forged[0] ^= 0x01;
+    let hs = hs
+        .try_authenticate(&forged, &verifier)
+        .expect_err("single-bit forged tag must be rejected");
+
+    let wrong_nonce_tag = verifier.compute_tag(42, 9002);
+    let hs = hs
+        .try_authenticate(wrong_nonce_tag.as_slice(), &verifier)
+        .expect_err("tag bound to different nonce must be rejected");
+
+    let tx_domain = DomainHmacVerifier::new(TX_MAC_DOMAIN, "KeyedTxVerifier", key);
+    let cross_domain_tag = tx_domain.compute_tag(&[&42u64.to_be_bytes(), &9001u64.to_be_bytes()]);
+    let hs = hs
+        .try_authenticate(cross_domain_tag.as_slice(), &verifier)
+        .expect_err("cross-domain tx-v1 tag must be rejected by handshake-v1");
+
+    // 3) الانتقال الصالح من Handshaking إلى Authenticated عبر الوسم المحسوب داخليًا
+    let authed = hs
+        .try_authenticate(valid_tag.as_slice(), &verifier)
+        .expect("server-verified tag must transition to Authenticated");
+    assert_eq!(authed.authenticated_ids(), (42, 9001));
+    assert_eq!(authed.sid(), 42);
+    assert_eq!(authed.nonce(), 9001);
+}
+
+#[test]
 fn rle_decode_handles_empty_and_zero_count_runs_with_exact_capacity() {
     let empty = rle_decode(&[], 0).expect("empty slice fits zero budget");
     assert!(empty.is_empty());
