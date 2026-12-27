@@ -208,7 +208,7 @@ pub extern "C" fn _start() -> ! {
 
 ### تشغيل ثنائي `#![no_std]` فعلي ورؤية مخرجه على محاكي `QEMU`
 
-كي لا يبقى كود `#![no_std]` نظريًا، يمكنك بناء ملف تنفيذي حقيقي لمتحكم **ARM Cortex-M3** (`lm3s6965evb`) وتشغيله مباشرةً على حاسوبك عبر محاكي **`QEMU`** (`qemu-system-arm`) مع الطباعة عبر `cortex-m-semihosting`:
+كي لا يبقى كود `#![no_std]` نظريًا، يمكنك بناء ملف تنفيذي حقيقي لمتحكم **ARM Cortex-M3** (`lm3s6965evb`) وتشغيله مباشرةً على حاسوبك عبر محاكي **`QEMU`** (`qemu-system-arm`) مع الطباعة عبر بروتوكول **الاستضافة النصفية (`semihosting`)** — وهو بروتوكول يسمح للبرنامج المدمج داخل المحاكي بتمرير أوامر الطباعة والإغلاق إلى طرفية الحاسوب المضيف عبر حزمة `cortex-m-semihosting`:
 
 أولًا، أضف هدف الترجمة المقطعيّة `thumbv7m-none-eabi` وثبّت محاكي `qemu-system-arm`:
 
@@ -271,8 +271,8 @@ fn main() -> ! {
 ```
 
 **شرح خطوة بخطوة:**
-1. يولّد الماكرو `#[entry]` جدول المتجهات ويستدعي كود تهيئة `.data`/`.bss` تلقائيًا قبل الدخول إلى `main()`.
-2. يطبع `hprintln!` الرسالة إلى طرفية المضيف عبر بروتوكول `semihosting`، ويُنهي `debug::exit(EXIT_SUCCESS)` المحاكي فورًا.
+1. يولّد الماكرو `#[entry]` جدول المتجهات ويستدعي كود تهيئة قسمَين أساسيين في الذاكرة تلقائيًا قبل الدخول إلى `main()`: قسم **`.data`** (المتغيرات الساكنة المهيّأة بقيم أولية تُنسخ من `Flash` إلى `RAM` عند الإقلاع) وقسم **`.bss`** (المتغيرات الساكنة القابلة للتعديل التي تُصفَّر بالكامل في `RAM`).
+2. يطبع `hprintln!` الرسالة إلى طرفية المضيف عبر بروتوكول الاستضافة النصفية (`semihosting`)، ويُنهي `debug::exit(EXIT_SUCCESS)` المحاكي فورًا.
 
 أخيرًا، شغّل البرنامج عبر `cargo run --release` لترى المخرج الحقيقي من قلب `QEMU`:
 
@@ -346,7 +346,7 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 **تشبيه ملموس وحدوده:** تخيّل موقف سيارات بعدد خانات مرسوم مسبقًا (`N`): تعرف أقصى سعة قبل البناء، وإذا امتلأت الخانات يُرفض الدخول بلطف (`Err`) بدل هدم الجدار لتوسيع الموقف. **أين ينكسر التشبيه؟** تحجز هياكل `heapless` كامل مساحتها `N` فورًا على المكدّس أو داخل قسم **`.bss`** (قسم الذاكرة الساكنة في `RAM` للمتغيرات القابلة للتعديل المهيّأة بصفر)، حتى لو استُخدم منها عنصر واحد فقط.
 
 - **أبرز هياكلها:** `heapless::Vec<T, N>` و `heapless::String<N>` وطابور `heapless::spsc::Queue<T, N>`.
-- **ميزة الأمان والحتمية:** تعيد `Err(...)` صراحةً عند الامتلاء بدل إسقاط البرنامج بـ `abort`، وتضمن **صفر تجزئة ذاكرة (`Zero Fragmentation`)** وزمن تنفيذ حتميًا ($O(1)$).
+- **ميزة الأمان والحتمية:** تعيد `Err(...)` صراحةً عند الامتلاء بدل إسقاط البرنامج بـ `abort`، وتضمن **صفر تجزئة ذاكرة (`Zero Fragmentation`)** وزمن تنفيذ حتميًا (`O(1)`).
 
 يوضّح الهيكل التالي (`FixedVec<N>`) الآلية الداخلية نفسها التي تعتمدها `heapless::Vec<T, N>` فوق مصفوفة مكدّس ثابتة السعة مع إرجاع `Err(value)` عند الامتلاء دون أي تخصيص كومة:
 
@@ -484,25 +484,25 @@ MEMORY
 
 ```rust
 #![no_std]
-// SAFETY: رموز حدود `.data` يصدّرها مخطط الرابط `memory.x` فقط.
-unsafe extern "C" {
-    static _sidata: u8;
+use core::ptr::{copy_nonoverlapping as cpy, write_bytes as zero};
+// SAFETY: رموز حدود .data و.bss يصدّرها مخطط الرابط memory.x.
+unsafe extern "C" { static _sidata: u8;
     static mut _sdata: u8;
     static mut _edata: u8;
-}
-/// # Safety: تُستدعى نقطة الإقلاع `Reset` مرة واحدة فقط من العتاد قبل أي كود Rust.
-// SAFETY: نقطة دخول الإقلاع الوحيدة؛ لا يوجد تضارب رموز مع `Reset`.
+    static mut _sbss: u8;
+    static mut _ebss: u8; }
+/// # Safety: تُستدعى نقطة الإقلاع Reset مرة واحدة من العتاد قبل _start.
+// SAFETY: نقطة الإقلاع الوحيدة؛ لا تضارب رموز مع Reset.
 #[unsafe(no_mangle)] pub unsafe extern "C" fn Reset() -> ! {
-    let len = (&raw mut _edata as usize) - (&raw mut _sdata as usize);
-    // SAFETY: النطاقان منفصلان وصالحان قبل دخول `_start`.
-    unsafe { core::ptr::copy_nonoverlapping(&raw const _sidata, &raw mut _sdata, len); }
-    loop {}
-}
+    let (sd, sb) = (&raw mut _sdata, &raw mut _sbss);
+    // SAFETY: نطاقا .data و.bss منفصلان وصالحان في RAM.
+    unsafe { cpy(&raw const _sidata, sd, &raw mut _edata as usize - sd as usize);
+        zero(sb, 0, &raw mut _ebss as usize - sb as usize); } loop {} }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يستورد معالج الإقلاع `Reset` رموز حدود `.data` عبر `unsafe extern "C"` ويمرّر عناوينها بـ `&raw const` و`&raw mut` إلى `ptr::copy_nonoverlapping` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
-2. يُكمَّل الإقلاع بتصفير `.bss` عبر `ptr::write_bytes` بنفس الأسلوب قبل الدخول إلى `_start`.
+1. يستورد معالج الإقلاع `Reset` رموز حدود `.data` و`.bss` عبر `unsafe extern "C"` ويمرّر عناوينها بـ `&raw const` و`&raw mut` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
+2. ينسخ `core::ptr::copy_nonoverlapping` القيم الأولية لقسم `.data` من `Flash` إلى `RAM`، ثم يصفّر `core::ptr::write_bytes` كامل نطاق `.bss` قبل الدخول إلى `_start`.
 
 - **أصل المؤشر (`Pointer Provenance`) وعلامات الرابط:** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين** لا متغيرات `u8` فعلية؛ واستدعاء `pointer::offset_from` بين رمزَين منفصلين أو الكتابة خارج حدود `static u8` يخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
@@ -518,43 +518,49 @@ unsafe extern "C" {
 ```rust
 #![no_std]
 use core::alloc::Layout;
-pub fn next_aligned_slot(base: usize, cur: usize, l: Layout, cap: usize) -> Option<(usize, usize)> {
-    debug_assert!(l.size() > 0, "GlobalAlloc::alloc forbids ZST (UB)");
-    let mask = l.align() - 1;
-    let aligned = base.checked_add(cur)?.checked_add(mask)? & !mask;
+
+pub fn next_aligned_slot(
+    base: usize,
+    current: usize,
+    layout: Layout,
+    cap: usize,
+) -> Option<(usize, usize)> {
+    debug_assert!(layout.size() > 0, "GlobalAlloc::alloc forbids ZST (UB)");
+    let mask = layout.align() - 1;
+    let aligned = base.checked_add(current)?.checked_add(mask)? & !mask;
     let offset = aligned - base;
-    let new_next = offset.checked_add(l.size()).filter(|&n| n <= cap)?;
+    let new_next = offset.checked_add(layout.size()).filter(|&n| n <= cap)?;
     Some((offset, new_next))
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `debug_assert!(l.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
+1. ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
 2. تحسب `next_aligned_slot` الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` دون فيضان.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع اشتقاق المؤشّر العائد من `(self.heap.get() as *mut u8).add(off)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويطبّق معادلة `next_aligned_slot` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `bp.add(o)`:
 
 ```rust
 #![no_std]
-use core::{alloc::*, cell::UnsafeCell, ptr, sync::atomic::{AtomicUsize, Ordering::*}};
+use core::{alloc::{GlobalAlloc, Layout}, cell::UnsafeCell, ptr};
+use core::sync::atomic::{AtomicUsize, Ordering::{AcqRel, Relaxed}};
 #[repr(align(16))] pub struct BumpAlloc { heap: UnsafeCell<[u8; 512]>, next: AtomicUsize }
-// SAFETY: التحديث الذرّي لـ next عبر try_update يمنع تداخل الشرائح المخصّصة.
+// SAFETY: التحديث الذرّي لـ next عبر try_update يمنع تداخل الشرائح.
 unsafe impl Sync for BumpAlloc {}
-// SAFETY: يعيد alloc شرائح محاذاة غير متداخلة أو null_mut عند الامتلاء.
-unsafe impl GlobalAlloc for BumpAlloc {
-    unsafe fn alloc(&self, lay: Layout) -> *mut u8 {
-        let sz = if lay.align() > 16 { 513 } else { lay.size().next_multiple_of(16) };
-        let r = self.next.try_update(AcqRel, Relaxed, |c| c.checked_add(sz).filter(|&n| n <= 512));
-        // SAFETY: عند Ok(off) تكون الشريحة ضمن 512 ومحاذاة 16 بايتًا.
-        r.ok().map_or(ptr::null_mut(), |off| unsafe { (self.heap.get() as *mut u8).add(off) })
-    }
-    unsafe fn dealloc(&self, _ptr: *mut u8, _lay: Layout) {}
-}
+// SAFETY: يعيد alloc شرائح محاذاة غير متداخلة ضمن 512 بايتًا أو null_mut.
+unsafe impl GlobalAlloc for BumpAlloc { unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+    debug_assert!(l.size() > 0, "GlobalAlloc::alloc forbids ZST (UB)");
+    let (bp, m, sz) = (self.heap.get().cast::<u8>(), l.align() - 1, l.size());
+    let off = |c| Some(((bp as usize).checked_add(c)?.checked_add(m)? & !m) - bp as usize);
+    let r = self.next.try_update(AcqRel, Relaxed, |c| off(c)?.checked_add(sz).filter(|&n| n < 513));
+    // SAFETY: الشريحة المحجوزة ضمن 512 ومحاذاة وفق l.align().
+    r.ok().and_then(off).map_or(ptr::null_mut(), |o| unsafe { bp.add(o) }) }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {} }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` محاذًى على `16` بايتًا ويُثبت `Sync` و`GlobalAlloc` عبر التحديث الذرّي.
-2. تحجز `try_update` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، ثم تشتق المؤشّر العائد من `(self.heap.get() as *mut u8).add(off)` عبر `self.heap.get()` حفاظًا على أصل المؤشّر.
+1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع حماية `debug_assert!(l.size() > 0)` وحساب محاذاة بلا فيضان عبر `checked_add`.
+2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `bp.add(o)` المأخوذ من `self.heap.get()` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 

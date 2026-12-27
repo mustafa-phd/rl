@@ -12,6 +12,7 @@ from verifier.core import (
     extract_fenced_blocks, strip_fenced_blocks_for_links, strip_line_comments,
 )
 from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .let_underscore_drop import (
@@ -19,10 +20,10 @@ from .let_underscore_drop import (
     _LEVEL_10_README_DOCTEST_COUNT_RE, _LEVEL_10_REQUIRED_BIDI_TOKENS,
 )
 from .level10_extra_guardrails import (
-    _verify_level10_04_guardrails, verify_level10_01_qemu_workflow, verify_level10_01_unsafe_count,
-    verify_level10_02b_delay_ns_guards, verify_level10_02b_mock_driver_invocations,
-    verify_level10_02b_real_hal_mocks, verify_level10_04_xdp_operational_safety,
-    verify_level10_common_code_hygiene,
+    _extract_braced_item, _verify_level10_04_guardrails, verify_level10_01_qemu_workflow,
+    verify_level10_01_unsafe_count, verify_level10_02b_delay_ns_guards,
+    verify_level10_02b_mock_driver_invocations, verify_level10_02b_real_hal_mocks,
+    verify_level10_04_xdp_operational_safety, verify_level10_common_code_hygiene,
 )
 
 
@@ -252,7 +253,9 @@ def _verify_level10_02b_guardrails(
                 if is_rust_fence_info(b.info) and sec3c_start < b.line_no < sec3c_end
             ]
             if not sec3c_blocks or not any(
-                "GaugeError::Spi" in b.body and "GaugeError::Pin" in b.body
+                (masked := lex_rust2024_via_audit(b.body).masked_code)
+                and "GaugeError::Spi" in masked
+                and "GaugeError::Pin" in masked
                 for b in sec3c_blocks
             ):
                 errors.append(
@@ -301,15 +304,24 @@ def _verify_level10_03_guardrails(
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        code = strip_line_comments(block.body)
+        code = lex_rust2024_via_audit(block.body).masked_code
         if "BootstrapPolicy" in code and "WorkerPolicy" in code:
             found_policy_block = True
-            if not re.search(r"\bmod\s+sandbox\s*\{", code):
+            mod_m = re.search(r"\bmod\s+sandbox\s*\{", code)
+            sandbox_body = _extract_braced_item(code, mod_m.start()) if mod_m is not None else None
+            if sandbox_body is None or not (
+                re.search(r"\bstruct\s+BootstrapPolicy\b", sandbox_body)
+                and re.search(r"\bstruct\s+WorkerPolicy\b", sandbox_body)
+            ):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
                     "`BootstrapPolicy`/`WorkerPolicy` must be encapsulated inside `mod sandbox`"
                 )
-            if re.search(r"struct\s+(?:BootstrapPolicy|WorkerPolicy)\s*\(\s*pub\b", code):
+            if re.search(
+                r"\bstruct\s+(?:BootstrapPolicy|WorkerPolicy)\s*(?:\([^)]*\bpub\b|\{[^}]*\bpub\b)",
+                code,
+                re.S,
+            ):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
                     "`BootstrapPolicy`/`WorkerPolicy` fields must remain private so callers cannot forge policies"
@@ -369,7 +381,7 @@ def verify_level10_parity_guardrails(
     if rel.name == "01-no-std-and-alloc.md":
         _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
         verify_level10_01_unsafe_count(text, rel_posix, errors)
-        verify_level10_01_qemu_workflow(text, rel_posix, errors)
+        verify_level10_01_qemu_workflow(text, rel_posix, errors, file_path=file_path)
     elif rel.name == "02-mmio-volatile-and-interrupts.md":
         _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "02b-embedded-hal-drivers.md":
@@ -381,7 +393,7 @@ def verify_level10_parity_guardrails(
         _verify_level10_03_guardrails(file_path, text, rel_posix, errors)
     elif rel.name == "04-ebpf-kernel-observability-aya.md":
         _verify_level10_04_guardrails(file_path, text, rel_posix, errors)
-        verify_level10_04_xdp_operational_safety(file_path, text, rel_posix, errors)
+        verify_level10_04_xdp_operational_safety(file_path, text, rel_posix, errors, repo_root=repo_root)
 
 
 _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})

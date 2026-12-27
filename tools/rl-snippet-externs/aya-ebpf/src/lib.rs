@@ -56,13 +56,11 @@ pub mod maps {
 
         /// Looks up a key and returns a raw pointer to the stored value if present.
         ///
-        /// # Safety
-        ///
-        /// Mirrors `aya_ebpf::maps::HashMap::get_ptr`: in a real eBPF kernel
-        /// program the caller must ensure the map is registered with `#[map]`
-        /// and must not create aliasing mutable references to the returned pointer.
+        /// Mirrors `aya_ebpf::maps::HashMap::get_ptr` in `aya-ebpf` 0.1, which is a
+        /// safe method returning `Option<*const V>` (dereferencing the returned raw
+        /// pointer remains `unsafe`).
         #[must_use]
-        pub unsafe fn get_ptr(&self, _key: &K) -> Option<*const V> {
+        pub fn get_ptr(&self, _key: &K) -> Option<*const V> {
             None
         }
     }
@@ -74,10 +72,15 @@ pub mod maps {
 
     impl<T> RingBufEntry<T> {
         /// Writes `value` into the reserved ring-buffer slot.
+        ///
+        /// Host-shim scope: accepts `value` and discards it without touching kernel memory.
         pub fn write(&mut self, _value: T) {}
 
         /// Submits the written entry to user space with `flags`.
         pub fn submit(self, _flags: u64) {}
+
+        /// Discards the reserved entry without submitting it to user space.
+        pub fn discard(self, _flags: u64) {}
     }
 
     /// Host shim for `aya_ebpf::maps::RingBuf`.
@@ -183,8 +186,7 @@ mod tests {
     #[xdp]
     fn sample_xdp(ctx: XdpContext) -> u32 {
         if ctx.data_end() > ctx.data() {
-            // SAFETY: `PORTS` is a `#[map]` shim and we only test `.is_some()`.
-            if unsafe { PORTS.get_ptr(&23) }.is_some() {
+            if PORTS.get_ptr(&23).is_some() {
                 return xdp_action::XDP_DROP;
             }
             xdp_action::XDP_PASS
@@ -198,6 +200,9 @@ mod tests {
         if let Some(mut entry) = EVENTS.reserve::<Event>(0) {
             entry.write(Event { port: 80 });
             entry.submit(0);
+        }
+        if let Some(entry) = EVENTS.reserve::<Event>(0) {
+            entry.discard(0);
         }
         ctx.tgid().wrapping_add(ctx.pid())
     }

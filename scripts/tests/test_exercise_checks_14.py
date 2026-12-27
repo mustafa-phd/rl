@@ -97,7 +97,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
                 "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
                 "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
                 "impl core::error::Error for PathError {}\n"
-                "#[cfg(test)] mod tests { fn t() { let _ = PathError::ControlChar; } }\n",
+                "#[cfg(test)] mod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
@@ -109,6 +109,39 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             (ex10_src / "lib.rs").write_text(
                 "pub mod xdp;\n"
                 "pub use xdp::{ARP_MIN_HLEN, ETH_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test] fn t() {\n"
+                "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
+                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
+                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
+                "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
+                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
+                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
+                "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Drop);\n"
+                "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
+                "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
+                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
+                "        let _ = (IPPROTO_ROUTING, rh0);\n"
+                "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
+                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
+                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
+                "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
+                "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
+                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+                "    }\n"
+                "}\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -123,7 +156,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
                 "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
                 "impl core::error::Error for GateError {}\n"
                 "#[cfg(test)] mod tests {\n"
-                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+                "    #[test] fn _ctrl() { let _ = PathError::ControlChar; }\n"
                 "    fn build_qinq_ipv4_tcp() -> [u8; 46] {\n"
                 "        let mut pkt = [0u8; 46];\n"
                 "        pkt[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());\n"
@@ -221,7 +254,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
             "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
             "impl core::error::Error for PathError {}\n"
-            "#[cfg(test)] mod tests { fn t() { let _ = PathError::ControlChar; } }\n",
+            "#[cfg(test)] mod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
             encoding="utf-8",
         )
         (ex10_src / "hal.rs").write_text(
@@ -233,7 +266,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
         (ex10_src / "fixed_buf.rs").write_text(
             "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
             "impl FixedStr { pub fn clear_zeroize(&mut self) { todo!() } }\n"
-            "#[cfg(test)] mod tests { fn t() { b.clear_zeroize(); } }\n",
+            "#[cfg(test)] mod tests { #[test] fn t() { b.clear_zeroize(); } }\n",
             encoding="utf-8",
         )
         (ex10_src / "lib.rs").write_text(
@@ -246,7 +279,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
             "impl core::error::Error for GateError {}\n"
             "#[cfg(test)] mod tests {\n"
-            "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+            "    #[test] fn _ctrl() { let _ = PathError::ControlChar; }\n"
             "    fn build_vlan_ipv4_tcp() -> [u8; 58] {\n"
             "        let mut pkt = [0u8; 58];\n"
             "        pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
@@ -287,17 +320,21 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             "#[cfg(test)]\nmod tests {\n"
             "    #[test] fn t() {\n"
             "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
+            "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
             "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
             "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
             "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
             "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
-            "        let (mut u4, _) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+            "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+            "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
             "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
+            "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Drop);\n"
             "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
             "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
             "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
             "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
             "        let _ = (IPPROTO_ROUTING, rh0);\n"
+            "        assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop);\n"
             "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
             "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
             "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
@@ -396,6 +433,32 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             self.assertTrue(any("xdp.rs" in e and "RFC 8200 §4.5" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("xdp.rs" in e and "active non-RH0" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("xdp.rs" in e and "inactive non-RH0" in e for e in bad_errors), bad_errors)
+
+            # Negative (Wave 11): per-test XdpAction::Drop binding catches Pass on TCP data_offset / UDP udp_len
+            self._write_ex10_hardened_xdp_fixture(ex10_src)
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test] fn unrelated_drop() { assert_eq!(xdp_filter_packet(&[]), XdpAction::Drop); }\n"
+                "    #[test] fn bad_tcp_doff() {\n"
+                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
+                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
+                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Pass);\n"
+                "    }\n"
+                "    #[test] fn bad_udp_len() {\n"
+                "        let (mut u4, lu4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
+                "        assert_eq!(xdp_filter_packet(&u4[..lu4]), XdpAction::Pass);\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            drop_bind_errs: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, drop_bind_errs)
+            self.assertTrue(any("data_offset" in e for e in drop_bind_errs), drop_bind_errs)
+            self.assertTrue(any("udp_len" in e for e in drop_bind_errs), drop_bind_errs)
 
 class TestCrossLevelChallengeAntiSpoilers(unittest.TestCase):
     def test_real_repo_passes_cross_level_challenge_anti_spoilers(self) -> None:

@@ -243,6 +243,18 @@ _EX10_PARSED_SOURCE_LITERAL_RE = re.compile(
 )
 
 
+_EX10_PATH_ATTR_MOD_RE = re.compile(
+    r"#\s*\[\s*(path)\s*=\s*\"([^\"]+)\"\s*\]\s*"
+    r"(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*;"
+)
+
+
+_EX10_FN_DEF_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(")
+
+
+_EX10_TEST_ATTR_RE = re.compile(r"#\s*\[\s*(?:core::prelude::v\d+::)?test\s*\]")
+
+
 def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
     """Extract the `{ ... }` body of a Rust function starting at `fn_start`."""
     brace_open = text.find("{", fn_start)
@@ -258,6 +270,118 @@ def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
             if depth == 0:
                 return text[brace_open : idx + 1]
     return None
+
+
+def _preceding_attr_block_has_test(masked: str, fn_start: int) -> bool:
+    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]`."""
+    last_nl = masked.rfind("\n", 0, fn_start)
+    same_line_prefix = masked[last_nl + 1 : fn_start]
+    if _EX10_TEST_ATTR_RE.search(same_line_prefix):
+        return True
+    prefix_lines = masked[:fn_start].splitlines()
+    if last_nl != fn_start - 1 and prefix_lines:
+        prefix_lines = prefix_lines[:-1]
+    collected: List[str] = []
+    for line in reversed(prefix_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#[") or stripped.startswith("]"):
+            collected.append(stripped)
+            continue
+        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
+            collected.append(stripped)
+            continue
+        break
+    return bool(_EX10_TEST_ATTR_RE.search("\n".join(reversed(collected))))
+
+
+def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, str]]]:
+    """Extract `(direct_test_count, [(fn_name, body), ...])` for `#[test]` functions and helpers they call."""
+    ordered: List[str] = []
+    fn_bodies: Dict[str, List[str]] = {}
+    direct_tests: set[str] = set()
+    for m in _EX10_FN_DEF_RE.finditer(masked):
+        name = m.group(1)
+        body = _extract_braced_fn_body(masked, m.start())
+        if body is None:
+            continue
+        if name not in fn_bodies:
+            ordered.append(name)
+            fn_bodies[name] = []
+        fn_bodies[name].append(body)
+        if _preceding_attr_block_has_test(masked, m.start()):
+            direct_tests.add(name)
+
+    reachable: set[str] = set(direct_tests)
+    queue = list(direct_tests)
+    while queue:
+        cur = queue.pop()
+        combined = "\n".join(fn_bodies.get(cur, ()))
+        for candidate in ordered:
+            if candidate in reachable:
+                continue
+            if re.search(rf"\b{re.escape(candidate)}\s*(?:::<[^>]*>)?\s*\(", combined):
+                reachable.add(candidate)
+                queue.append(candidate)
+
+    result: List[Tuple[str, str]] = []
+    for name in ordered:
+        if name in reachable:
+            for body in fn_bodies[name]:
+                result.append((name, body))
+    return len(direct_tests), result
+
+
+def _resolve_ex10_cfg_test_modules(
+    rs_path: pathlib.Path,
+    errors: List[str],
+    rel_label: str,
+) -> Tuple[bool, List[Tuple[pathlib.Path, str, str]], List[Tuple[str, str]]]:
+    """Resolve inline `#[cfg(test)]` regions and `#[path = "..."] mod <name>;` sibling test files.
+
+    Returns `(has_cfg_test, resolved_entries, reachable_test_fns)` where `resolved_entries`
+    contains `(path, raw, masked)` for `rs_path` and each resolved out-of-line test file.
+    """
+    raw = snapshot_read_text(rs_path)
+    masked = lex_rust2024_via_audit(raw).masked_code
+    spans = get_cfg_test_spans_via_audit(raw)
+    if not spans:
+        return False, [(rs_path, raw, masked)], []
+
+    inline_test_masked = _extract_cfg_test_for_ex10(raw, masked)
+    resolved: List[Tuple[pathlib.Path, str, str]] = [(rs_path, raw, masked)]
+    test_masked_parts: List[str] = [inline_test_masked]
+    seen_paths: set[pathlib.Path] = {rs_path.resolve()}
+
+    for span_start, span_end in spans:
+        for pm in _EX10_PATH_ATTR_MOD_RE.finditer(raw, span_start, span_end):
+            if masked[pm.start(1) : pm.end(1)] != "path":
+                continue
+            rel_mod = pm.group(2)
+            child_path = rs_path.parent / rel_mod
+            if not child_path.is_file():
+                errors.append(
+                    f"{rel_label}: ex10-parity lint: missing out-of-line test module "
+                    f"`{rel_mod}` referenced by `#[path = \"{rel_mod}\"]`"
+                )
+                continue
+            resolved_child = child_path.resolve()
+            if resolved_child in seen_paths:
+                continue
+            seen_paths.add(resolved_child)
+            child_raw = snapshot_read_text(child_path)
+            child_masked = lex_rust2024_via_audit(child_raw).masked_code
+            resolved.append((child_path, child_raw, child_masked))
+            test_masked_parts.append(child_masked)
+
+    direct_count, reachable_fns = _extract_ex10_reachable_test_fns("\n".join(test_masked_parts))
+    if direct_count == 0:
+        errors.append(
+            f"{rel_label}: ex10-parity lint: resolved `#[cfg(test)]` modules contain "
+            "zero `#[test]` functions"
+        )
+    return True, resolved, reachable_fns
 
 
 def _extract_be16_slice_write_value(body: str, start_idx: int, end_idx: int) -> Optional[int]:
@@ -285,78 +409,93 @@ def _has_nonzero_be16_slice_write(body: str, start_idx: int, end_idx: int) -> bo
 
 
 def _verify_ex10_milestone_builders(milestone_path: pathlib.Path, errors: List[str]) -> None:
-    """Validate IPv4/IPv6 packet builders and audit-log tests in `ex-10-nostd-mmio/src/milestone.rs`."""
-    ms_raw = snapshot_read_text(milestone_path)
-    ms_masked = lex_rust2024_via_audit(ms_raw).masked_code
-    for fm in _EX10_BUILDER_FN_RE.finditer(ms_masked):
-        fn_name = fm.group(1)
-        body = _extract_braced_fn_body(ms_masked, fm.start())
-        if body is None:
-            continue
-        line_no = ms_raw.count("\n", 0, fm.start()) + 1
-        if "ETH_P_IPV4" in body:
-            l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV4")
-            lo, hi = l3_off + 2, l3_off + 4
-            if not _has_nonzero_be16_slice_write(body, lo, hi):
-                errors.append(
-                    f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                    f"packet builder `{fn_name}` must populate a non-zero IPv4 `total_length` "
-                    f"at bytes `[{lo}..{hi}]`"
-                )
-            else:
-                tot_len = _extract_be16_slice_write_value(body, lo, hi)
-                if tot_len is not None:
-                    if "IPPROTO_TCP" in body and tot_len < 40:
-                        errors.append(
-                            f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                            f"IPv4 TCP packet builder `{fn_name}` must set `total_length >= 40` "
-                            f"(IPV4_MIN_HLEN + TCP_MIN_HLEN), found {tot_len}"
-                        )
-                    elif "IPPROTO_UDP" in body and tot_len < 28:
-                        errors.append(
-                            f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                            f"IPv4 UDP packet builder `{fn_name}` must set `total_length >= 28` "
-                            f"(IPV4_MIN_HLEN + UDP_MIN_HLEN), found {tot_len}"
-                        )
-        elif "ETH_P_IPV6" in body:
-            l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV6")
-            lo, hi = l3_off + 4, l3_off + 6
-            if not _has_nonzero_be16_slice_write(body, lo, hi):
-                errors.append(
-                    f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                    f"packet builder `{fn_name}` must populate a non-zero IPv6 `payload_length` "
-                    f"at bytes `[{lo}..{hi}]`"
-                )
-            else:
-                pay_len = _extract_be16_slice_write_value(body, lo, hi)
-                if pay_len is not None:
-                    ext_min = (
-                        8
-                        if any(
-                            ext in body
-                            for ext in (
-                                "IPPROTO_HOPOPTS",
-                                "IPPROTO_ROUTING",
-                                "IPPROTO_DSTOPTS",
-                                "IPPROTO_FRAGMENT",
-                            )
-                        )
-                        else 0
+    """Validate IPv4/IPv6 packet builders and audit-log tests in `milestone.rs` and resolved `#[path]` test modules."""
+    ms_label = "exercises/ex-10-nostd-mmio/src/milestone.rs"
+    has_cfg_test, resolved_entries, reachable_fns = _resolve_ex10_cfg_test_modules(
+        milestone_path, errors, ms_label
+    )
+    matched_builders = 0
+    for mod_path, mod_raw, mod_masked in resolved_entries:
+        mod_rel = f"exercises/ex-10-nostd-mmio/src/{mod_path.name}"
+        for fm in _EX10_BUILDER_FN_RE.finditer(mod_masked):
+            fn_name = fm.group(1)
+            body = _extract_braced_fn_body(mod_masked, fm.start())
+            if body is None:
+                continue
+            matched_builders += 1
+            line_no = mod_raw.count("\n", 0, fm.start()) + 1
+            if "ETH_P_IPV4" in body:
+                l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV4")
+                lo, hi = l3_off + 2, l3_off + 4
+                if not _has_nonzero_be16_slice_write(body, lo, hi):
+                    errors.append(
+                        f"{mod_rel}:{line_no}: ex10-parity lint: "
+                        f"packet builder `{fn_name}` must populate a non-zero IPv4 `total_length` "
+                        f"at bytes `[{lo}..{hi}]`"
                     )
-                    if "IPPROTO_TCP" in body and pay_len < 20 + ext_min:
-                        errors.append(
-                            f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                            f"IPv6 TCP packet builder `{fn_name}` must set `payload_length >= {20 + ext_min}` "
-                            f"(TCP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
+                else:
+                    tot_len = _extract_be16_slice_write_value(body, lo, hi)
+                    if tot_len is not None:
+                        if "IPPROTO_TCP" in body and tot_len < 40:
+                            errors.append(
+                                f"{mod_rel}:{line_no}: ex10-parity lint: "
+                                f"IPv4 TCP packet builder `{fn_name}` must set `total_length >= 40` "
+                                f"(IPV4_MIN_HLEN + TCP_MIN_HLEN), found {tot_len}"
+                            )
+                        elif "IPPROTO_UDP" in body and tot_len < 28:
+                            errors.append(
+                                f"{mod_rel}:{line_no}: ex10-parity lint: "
+                                f"IPv4 UDP packet builder `{fn_name}` must set `total_length >= 28` "
+                                f"(IPV4_MIN_HLEN + UDP_MIN_HLEN), found {tot_len}"
+                            )
+            elif "ETH_P_IPV6" in body:
+                l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV6")
+                lo, hi = l3_off + 4, l3_off + 6
+                if not _has_nonzero_be16_slice_write(body, lo, hi):
+                    errors.append(
+                        f"{mod_rel}:{line_no}: ex10-parity lint: "
+                        f"packet builder `{fn_name}` must populate a non-zero IPv6 `payload_length` "
+                        f"at bytes `[{lo}..{hi}]`"
+                    )
+                else:
+                    pay_len = _extract_be16_slice_write_value(body, lo, hi)
+                    if pay_len is not None:
+                        ext_min = (
+                            8
+                            if any(
+                                ext in body
+                                for ext in (
+                                    "IPPROTO_HOPOPTS",
+                                    "IPPROTO_ROUTING",
+                                    "IPPROTO_DSTOPTS",
+                                    "IPPROTO_FRAGMENT",
+                                )
+                            )
+                            else 0
                         )
-                    elif "IPPROTO_UDP" in body and pay_len < 8 + ext_min:
-                        errors.append(
-                            f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
-                            f"IPv6 UDP packet builder `{fn_name}` must set `payload_length >= {8 + ext_min}` "
-                            f"(UDP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
-                        )
-    if "#[cfg(test)]" in ms_masked and "PathError::ControlChar" not in ms_masked:
+                        if "IPPROTO_TCP" in body and pay_len < 20 + ext_min:
+                            errors.append(
+                                f"{mod_rel}:{line_no}: ex10-parity lint: "
+                                f"IPv6 TCP packet builder `{fn_name}` must set `payload_length >= {20 + ext_min}` "
+                                f"(TCP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
+                            )
+                        elif "IPPROTO_UDP" in body and pay_len < 8 + ext_min:
+                            errors.append(
+                                f"{mod_rel}:{line_no}: ex10-parity lint: "
+                                f"IPv6 UDP packet builder `{fn_name}` must set `payload_length >= {8 + ext_min}` "
+                                f"(UDP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
+                            )
+    if matched_builders == 0:
         errors.append(
-            "exercises/ex-10-nostd-mmio/src/milestone.rs: ex10-parity lint: missing "
-            "`PathError::ControlChar` audit-log injection test coverage in `milestone.rs`"
+            f"{ms_label}: ex10-parity lint: missing packet builder `fn build_*` helpers "
+            "in `milestone.rs` or resolved `#[path]` test modules"
+        )
+    if not has_cfg_test:
+        errors.append(
+            f"{ms_label}: ex10-parity lint: missing `#[cfg(test)]` unit-test module in `milestone.rs`"
+        )
+    elif not any("PathError::ControlChar" in body for _, body in reachable_fns):
+        errors.append(
+            f"{ms_label}: ex10-parity lint: missing "
+            "`PathError::ControlChar` audit-log injection test coverage inside resolved `#[test]` functions"
         )

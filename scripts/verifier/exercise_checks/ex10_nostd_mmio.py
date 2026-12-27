@@ -12,7 +12,42 @@ from .exercise_structural_and import (
     _EX10_CLEAR_ZEROIZE_CALL_RE, _EX10_INLINE_GUARD_BYPASS_TEST_RE,
     _EX10_LIB_REQUIRED_XDP_REEXPORTS, _EX10_PARSED_SOURCE_LITERAL_RE,
     _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS, _EX10_REQUIRED_XDP_CONSTS,
-    _extract_cfg_test_for_ex10, _verify_ex10_milestone_builders,
+    _extract_cfg_test_for_ex10, _extract_ex10_reachable_test_fns,
+    _resolve_ex10_cfg_test_modules, _verify_ex10_milestone_builders,
+)
+
+
+def _body_has_pattern_with_drop(body: str, pat: re.Pattern[str]) -> bool:
+    """Return True if `pat` matches in `body` and the same statement or immediately following
+    statement in the same block asserts `XdpAction::Drop` (not `XdpAction::Pass`)."""
+    for m in pat.finditer(body):
+        # Check from `m.end()` through the rest of the current statement plus the next statement.
+        window = body[m.end() : m.end() + 320]
+        close_brace = window.find("}")
+        if close_brace != -1:
+            window = window[:close_brace]
+        semi1 = window.find(";")
+        if semi1 != -1:
+            semi2 = window.find(";", semi1 + 1)
+            if semi2 != -1:
+                window = window[: semi2 + 1]
+        if "XdpAction::Drop" in window:
+            return True
+    return False
+
+
+_EX10_XDP_TRUNC_ARP_RE = re.compile(r"ARP_MIN_HLEN\s*-\s*1")
+_EX10_XDP_TRUNC_TCP_RE = re.compile(r"\bTCP_MIN_HLEN\s*-\s*1\b")
+_EX10_XDP_TRUNC_UDP_RE = re.compile(r"\bUDP_MIN_HLEN\s*-\s*1\b")
+_EX10_XDP_TCP_DOFF_RE = re.compile(r"\+\s*12\s*\]\s*=\s*[^;\n]*<<\s*4")
+_EX10_XDP_UDP_LEN_RE = re.compile(
+    r"IPPROTO_UDP[^;]*;[^;]*\+\s*4\s*\.\.[^\]]*\+\s*6\s*\]\s*\.\s*copy_from_slice",
+    re.DOTALL,
+)
+_EX10_XDP_RH0_RE = re.compile(
+    r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b[^;]*;[^;]*\bIPPROTO_ROUTING\b"
+    r"|\bIPPROTO_ROUTING\b[^;]*\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b",
+    re.DOTALL,
 )
 
 
@@ -90,20 +125,28 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
         test_target = "exercises/ex-10-nostd-mmio/tests/xdp_cases/"
         test_scope = "in `tests/xdp_cases/`"
         test_loc = "in `tests/xdp_cases/`"
-    if not re.search(r"ARP_MIN_HLEN\s*-\s*1", test_corpus):
+    direct_tests, reachable_fns = _extract_ex10_reachable_test_fns(xdp_test)
+    if direct_tests == 0:
         errors.append(
-            f"{test_target}: ex10-parity lint: missing "
-            f"truncated ARP (`ARP_MIN_HLEN - 1`) test coverage {test_loc}"
+            f"{test_target}: ex10-parity lint: missing `#[test]` functions {test_scope}"
         )
-    if not re.search(r"\bTCP_MIN_HLEN\s*-\s*1\b", test_corpus):
+        return
+    test_bodies = [body for _, body in reachable_fns]
+
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_TRUNC_ARP_RE) for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
-            f"truncated TCP (`TCP_MIN_HLEN - 1`) test coverage {test_loc}"
+            f"truncated ARP (`ARP_MIN_HLEN - 1` -> `Drop`) test coverage {test_loc}"
         )
-    if not re.search(r"\bUDP_MIN_HLEN\s*-\s*1\b", test_corpus):
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_TRUNC_TCP_RE) for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
-            f"truncated UDP (`UDP_MIN_HLEN - 1`) test coverage {test_loc}"
+            f"truncated TCP (`TCP_MIN_HLEN - 1` -> `Drop`) test coverage {test_loc}"
+        )
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_TRUNC_UDP_RE) for b in test_bodies):
+        errors.append(
+            f"{test_target}: ex10-parity lint: missing "
+            f"truncated UDP (`UDP_MIN_HLEN - 1` -> `Drop`) test coverage {test_loc}"
         )
     if not re.search(
         r"443\b[^;]{0,60};[^;]{0,200}0x2000(?:u16)?[^;]{0,80};[^;]{0,200}XdpAction\s*::\s*Drop",
@@ -124,12 +167,10 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             f"RFC 8200 §4.5 unaligned IPv6 initial-fragment (`IPPROTO_FRAGMENT` -> `Drop`) "
             f"test coverage {test_loc}"
         )
-    if not re.search(r"\bIPPROTO_ROUTING\b", test_corpus) or not re.search(
-        r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b", test_corpus
-    ):
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_RH0_RE) for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
-            f"RFC 5095 RH0 (`routing_type == 0, segments_left > 0`) test coverage {test_loc}"
+            f"RFC 5095 RH0 (`routing_type == 0, segments_left > 0` -> `Drop`) test coverage {test_loc}"
         )
     if not re.search(
         r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*[1-9]\d*\b[^;]*;"
@@ -161,23 +202,13 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             f"{test_target}: ex10-parity lint: missing "
             f"RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage {test_loc}"
         )
-    if not (
-        re.search(r"\+\s*12\s*\]\s*=\s*[^;\n]*<<\s*4", xdp_test)
-        and "XdpAction::Drop" in xdp_test
-    ):
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_TCP_DOFF_RE) for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             "RFC 9293 §3.1 TCP `data_offset` (`byte[+12] = doff << 4` -> `Drop`) "
             f"test coverage {test_scope}"
         )
-    if not (
-        re.search(
-            r"\+\s*4\s*\.\.[^\]]*\+\s*6\s*\]\s*\.\s*copy_from_slice",
-            xdp_test,
-        )
-        and "IPPROTO_UDP" in xdp_test
-        and "XdpAction::Drop" in xdp_test
-    ):
+    if not any(_body_has_pattern_with_drop(b, _EX10_XDP_UDP_LEN_RE) for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             "RFC 768 UDP `udp_len` (`[+4..+6].copy_from_slice(...)` -> `Drop`) "
@@ -251,6 +282,63 @@ def _verify_ex10_src_enums_and_guards(
     return found_non_exhaustive
 
 
+def _verify_ex10_fixed_buf_and_sandbox(ex10_src: pathlib.Path, errors: List[str]) -> None:
+    """Verify `fixed_buf.rs` (`clear_zeroize`) and `sandbox.rs` (`PathError::ControlChar`) parity."""
+    fixed_buf_path = ex10_src / "fixed_buf.rs"
+    if not fixed_buf_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing required "
+            "`fixed_buf.rs` module with `clear_zeroize` parity"
+        )
+    else:
+        fb_sym = get_rust_symbol_index(fixed_buf_path)
+        fn_defs = [
+            fn for fn in fb_sym.functions
+            if fn.name == "clear_zeroize" and fn.visibility == "pub" and not fn.in_cfg_test and not fn.in_fn_body
+        ]
+        if len(fn_defs) < 2:
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: both `FixedBuf` "
+                f"and `FixedStr` must define `pub fn clear_zeroize(&mut self)` (found {len(fn_defs)})"
+            )
+        fb_has_cfg, _, fb_test_fns = _resolve_ex10_cfg_test_modules(
+            fixed_buf_path, errors, "exercises/ex-10-nostd-mmio/src/fixed_buf.rs"
+        )
+        if not fb_has_cfg or not any(_EX10_CLEAR_ZEROIZE_CALL_RE.search(body) for _, body in fb_test_fns):
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
+                "`clear_zeroize()` parity test coverage inside `#[cfg(test)]` `#[test]` functions in `fixed_buf.rs`"
+            )
+
+    sandbox_path = ex10_src / "sandbox.rs"
+    if not sandbox_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing required `sandbox.rs` module"
+        )
+        return
+    sb_sym = get_rust_symbol_index(sandbox_path)
+    has_control_char = any(
+        en.name == "PathError" and "ControlChar" in en.variants and not en.in_cfg_test and not en.in_fn_body
+        for en in sb_sym.enums
+    )
+    if not has_control_char:
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` must define the `ControlChar` variant"
+        )
+    sb_has_cfg, _, sb_test_fns = _resolve_ex10_cfg_test_modules(
+        sandbox_path, errors, "exercises/ex-10-nostd-mmio/src/sandbox.rs"
+    )
+    if not sb_has_cfg:
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing `#[cfg(test)]` unit-test module in `sandbox.rs`"
+        )
+    elif not any("PathError::ControlChar" in body for _, body in sb_test_fns):
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
+            "`PathError::ControlChar` test coverage inside `#[cfg(test)]` `#[test]` functions in `sandbox.rs`"
+        )
+
+
 def verify_ex10_nostd_mmio_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -285,39 +373,15 @@ def verify_ex10_nostd_mmio_parity(
                     f"`#[non_exhaustive] pub enum {enum_name}`"
                 )
 
-    fixed_buf_path = ex10_src / "fixed_buf.rs"
-    if not fixed_buf_path.is_file():
-        errors.append(
-            "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing required "
-            "`fixed_buf.rs` module with `clear_zeroize` parity"
-        )
-    else:
-        fb_raw = snapshot_read_text(fixed_buf_path)
-        fb_masked = lex_rust2024_via_audit(fb_raw).masked_code
-        fb_sym = get_rust_symbol_index(fixed_buf_path)
-        fn_defs = [
-            fn
-            for fn in fb_sym.functions
-            if fn.name == "clear_zeroize"
-            and fn.visibility == "pub"
-            and not fn.in_cfg_test
-            and not fn.in_fn_body
-        ]
-        if len(fn_defs) < 2:
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: both `FixedBuf` "
-                "and `FixedStr` must define `pub fn clear_zeroize(&mut self)` "
-                f"(found {len(fn_defs)})"
-            )
-        fb_test = _extract_cfg_test_for_ex10(fb_raw, fb_masked)
-        if not _EX10_CLEAR_ZEROIZE_CALL_RE.search(fb_test):
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
-                "`clear_zeroize()` parity test coverage inside `#[cfg(test)]` in `fixed_buf.rs`"
-            )
+    _verify_ex10_fixed_buf_and_sandbox(ex10_src, errors)
 
     lib_path = ex10_src / "lib.rs"
-    if lib_path.is_file():
+    if not lib_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: missing required "
+            "`lib.rs` crate root with XDP constant re-exports"
+        )
+    else:
         lib_sym = get_rust_symbol_index(lib_path)
         xdp_pub_uses = [
             u
@@ -342,41 +406,19 @@ def verify_ex10_nostd_mmio_parity(
                 )
 
     milestone_path = ex10_src / "milestone.rs"
-    if milestone_path.is_file():
+    if not milestone_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/milestone.rs: ex10-parity lint: missing required `milestone.rs` module"
+        )
+    else:
         _verify_ex10_milestone_builders(milestone_path, errors)
 
-    sandbox_path = ex10_src / "sandbox.rs"
-    if sandbox_path.is_file():
-        sb_raw = snapshot_read_text(sandbox_path)
-        sb_masked = lex_rust2024_via_audit(sb_raw).masked_code
-        sb_sym = get_rust_symbol_index(sandbox_path)
-        has_control_char = any(
-            en.name == "PathError"
-            and "ControlChar" in en.variants
-            and not en.in_cfg_test
-            and not en.in_fn_body
-            for en in sb_sym.enums
-        )
-        if not has_control_char:
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` "
-                "must define the `ControlChar` variant"
-            )
-        if "#[cfg(test)]" not in sb_masked:
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
-                "`#[cfg(test)]` unit-test module in `sandbox.rs`"
-            )
-        else:
-            sb_test = _extract_cfg_test_for_ex10(sb_raw, sb_masked)
-            if "PathError::ControlChar" not in sb_test:
-                errors.append(
-                    "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
-                    "`PathError::ControlChar` test coverage inside `#[cfg(test)]` in `sandbox.rs`"
-                )
-
     xdp_path = ex10_src / "xdp.rs"
-    if xdp_path.is_file():
+    if not xdp_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing required `xdp.rs` module"
+        )
+    else:
         _verify_ex10_xdp_module(xdp_path, errors)
 
     example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
