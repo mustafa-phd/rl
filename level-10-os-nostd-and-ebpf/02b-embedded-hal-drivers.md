@@ -195,27 +195,25 @@ impl OutputPin for MockValve {
 1. يطبّق `MockValve` سمة `OutputPin` (مع `type Error = u8`) لتتبع فتح الصمّام وإغلاقه داخل الحقل المنطقي `self.0`.
 2. يضبط `set_high` الحقل على `true` و`set_low` على `false` دون أي عتاد فعلي، ما يتيح اختبار مشغّل الضغط حتميًا في الذاكرة.
 
-ونربط المحاكيَين بالمشغّل الموحّد `PressureGauge<S, P>::sample_and_flag` و`GaugeError<S, P>` فوق السمات نفسها دون ربطه بأي نوع ملموس:
+ونربط الآن المحاكيَين `MockSpi` و`MockValve` بالمشغّل `PressureGauge<S, P>::sample_and_flag` المعرَّف في القسم (أ) أعلاه لاختبار فتح الصمّام عند تجاوز الحدّ فقط:
 
 ```rust
-// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-pub struct PressureGauge<S, P>(pub S, pub P);
-impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
-        let mut rx = [0u8; 2];
-        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
-        if rx[1] > max {
-            self.1.set_high().map_err(GaugeError::Pin)?;
-        }
-        Ok(rx[1])
-    }
+// [خارجي: يتطلب level-10-nostd مع PressureGauge و MockSpi و MockValve أعلاه]
+use level_10_nostd::hal::DriverError as GaugeError;
+#[test]
+fn opens_valve_only_above_limit() {
+    let mut safe = PressureGauge(MockSpi(Ok(60)), MockValve(false));
+    assert_eq!(safe.sample_and_flag(70), Ok::<u8, GaugeError<u8, u8>>(60));
+    assert!(!safe.1.0);
+    let mut high = PressureGauge(MockSpi(Ok(80)), MockValve(false));
+    assert_eq!(high.sample_and_flag(70), Ok(80));
+    assert!(high.1.0);
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. يغلّف `GaugeError<S, P>` خطأ الناقل وخطأ الدبوس كلًّا في فرعه المستقل (`Spi` و`Pin`) دون فقدان نوع الخطأ الأصلي.
-2. تعمل الدالة العامة `PressureGauge<S, P>::sample_and_flag(&mut self, max: u8)` فوق `MockSpi` و`MockValve`، فتفتح الصمّام فقط عندما تتجاوز القراءة `rx[1]` الحدّ `max`.
+1. يُمرّر الاختبار `MockSpi(Ok(60))` و`MockValve(false)` إلى `PressureGauge` بحدّ `70`؛ وبما أن القراءة دون الحدّ تعود `Ok(60)` ويبقى الصمّام مغلقًا (`!safe.1.0`).
+2. عند تمرير `MockSpi(Ok(80))` بالحدّ نفسه (`70`) تتجاوز القراءة السقف، فتستدعي `sample_and_flag` دالة `MockValve::set_high()` ويصبح `high.1.0 == true`.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
@@ -258,21 +256,16 @@ impl OutputPin for MockValve {
 1. يطبّق `MockValve` سمة `OutputPin` مع `type Error = u8` لحقن عطل فتح صمّام الأمان.
 2. يعيد `set_high` الخطأ `Err(2)` عند تجاوز حدّ الضغط، بينما ينجح `set_low` بإرجاع `Ok(())`.
 
-ثم نمرّر المحاكيين `MockSpi` و`MockValve` إلى `PressureGauge<S, P>::sample_and_flag(&mut self, max: u8)` للتحقّق من عزل عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
+ثم نمرّر المحاكيين `MockSpi` و`MockValve` إلى `PressureGauge::sample_and_flag` للتحقّق فعليًا من عزل عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
 
 ```rust
-// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-pub struct PressureGauge<S, P>(pub S, pub P);
-impl<S: SpiDevice<Error = u8>, P: OutputPin<Error = u8>> PressureGauge<S, P> {
-    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
-        let mut rx = [0u8; 2];
-        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
-        if rx[1] > max {
-            self.1.set_high().map_err(GaugeError::Pin)?;
-        }
-        Ok(rx[1])
-    }
+// [خارجي: يتطلب level-10-nostd مع PressureGauge و GaugeError و MockSpi و MockValve أعلاه]
+#[test]
+fn isolates_spi_and_pin_faults() {
+    let mut spi_fault = PressureGauge(MockSpi(Err(1)), MockValve);
+    assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
+    let mut pin_fault = PressureGauge(MockSpi(Ok(80)), MockValve);
+    assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
 }
 ```
 
@@ -625,8 +618,7 @@ assert!([MockPin(vec![])].iter_mut().all(|p| strobe_latch(p).is_ok() && p.0==[tr
 
 ```rust
 // [خارجي: يتطلب embedded-hal-mock = "0.11" في dev-dependencies]
-use embedded_hal::spi::SpiDevice;
-use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as Tx};
+use {embedded_hal::spi::SpiDevice, embedded_hal_mock::eh1::spi::{Mock, Transaction as Tx}};
 fn read_chip_id<S: SpiDevice>(spi: &mut S) -> Result<u8, S::Error> {
     let mut rx = [0u8; 2];
     spi.transfer(&mut rx, &[0x01, 0x00])?;
@@ -634,8 +626,9 @@ fn read_chip_id<S: SpiDevice>(spi: &mut S) -> Result<u8, S::Error> {
 }
 #[test]
 fn reads_sensor_over_mock_spi() {
-    let e = [Tx::transaction_start(), Tx::transfer(vec![1, 0], vec![0, 82]), Tx::transaction_end()];
-    let mut spi = SpiMock::new(&e);
+    let tx = Tx::transfer(vec![0x01, 0x00], vec![0x00, 82]);
+    let expectations = [Tx::transaction_start(), tx, Tx::transaction_end()];
+    let mut spi = Mock::new(&expectations);
     assert_eq!(read_chip_id(&mut spi).unwrap(), 82);
     spi.done();
 }

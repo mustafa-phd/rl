@@ -599,8 +599,8 @@ fn validate_utf8_3lut(input: &[u8]) -> bool {
     let mut p = [0u8; 3];
     let mut err = 0u8;
     for &c in input {
-        let m = u8::from(p[1] >= 0xE0 || p[2] >= 0xF0) << 7;
-        err |= (B1H[(p[0] >> 4) as usize] & B1L[(p[0] & 15) as usize] & B2H[(c >> 4) as usize]) ^ m;
+        let must23 = u8::from(p[1] >= 0xE0 || p[2] >= 0xF0) << 7;
+        err |= (B1H[p[0] as usize >> 4] & B1L[p[0] as usize & 15] & B2H[c as usize >> 4]) ^ must23;
         p = [c, p[0], p[1]];
     }
     err == 0 && p[0] < 0xC0 && p[1] < 0xE0 && p[2] < 0xF0

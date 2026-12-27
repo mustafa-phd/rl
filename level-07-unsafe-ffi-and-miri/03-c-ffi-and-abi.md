@@ -258,7 +258,7 @@ println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
 **شرح خطوةً بخطوة:**
 1. يعرّف `FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>` دالة ردّ نداء قابلة للفراغ (`None` ← `FFI_ERR_NULL`) وتسمح بالتفريغ عبر حدّها، بخلاف `extern "C"` (`nounwind`) التي تجهض العملية قبل وصول الذعر إلى `catch_unwind`.
 2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(v)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
-3. ينجح المسار السليم عبر `double_ok` (`42`) ويُحتوى ذعر `panic_cb` بأمان (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
+3. يعيد تمرير `None` الرمز `FFI_ERR_NULL` (`-1`) فورًا، بينما يُحتوى ذعر `panic_cb` بأمان ويعود الرمز `FFI_ERR_PANIC` (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 ### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
 
