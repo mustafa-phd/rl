@@ -207,7 +207,6 @@ def _verify_readme_lesson_title_parity(
                 tok
                 for tok in link_tokens
                 if tok not in h1_tok_set
-                and not (readme_rel == "README.md" and tok == "الكاش" and "المخبأة" in h1_tok_set)
             ]
             if extra_tokens:
                 errors.append(

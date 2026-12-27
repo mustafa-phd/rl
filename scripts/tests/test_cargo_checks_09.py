@@ -124,22 +124,30 @@ class TestExternalCrateCompilationPart1(unittest.TestCase):
         self.assertEqual(stats.external_ok, 0)
 
     def test_host_external_crates_enabled_in_verifier_harness(self) -> None:
-        from verifier.cargo_checks import NON_WORKSPACE_EXTERNAL_CRATE_RE
+        from verifier import cargo_checks
+        from verifier.cargo_checks import rust_block as cargo_rust_block
 
+        self.assertFalse(hasattr(cargo_checks, "NON_WORKSPACE_EXTERNAL_CRATE_RE"))
+        self.assertFalse(hasattr(cargo_rust_block, "NON_WORKSPACE_EXTERNAL_CRATE_RE"))
+
+        excluded_sets = (
+            cargo_rust_block.HOST_IMPOSSIBLE_EXTERNAL_CRATES
+            | cargo_rust_block._OPTIONAL_NON_WORKSPACE_CRATES
+        )
         for enabled_crate in (
             "async_graphql",
             "async_graphql_axum",
             "tonic_build",
-            "tonic::transport",
+            "tonic",
             "sqlx",
             "diesel",
             "bindgen",
             "cryptoki",
-            "aya_ebpf",
         ):
-            self.assertIsNone(
-                NON_WORKSPACE_EXTERNAL_CRATE_RE.search(enabled_crate),
-                f"{enabled_crate} should not be excluded by NON_WORKSPACE_EXTERNAL_CRATE_RE",
+            self.assertNotIn(
+                enabled_crate,
+                excluded_sets,
+                f"{enabled_crate} should not be excluded from host external compilation",
             )
         for excluded_crate in (
             "tokio_uring",
@@ -148,9 +156,10 @@ class TestExternalCrateCompilationPart1(unittest.TestCase):
             "creusot",
             "prusti_contracts",
         ):
-            self.assertIsNotNone(
-                NON_WORKSPACE_EXTERNAL_CRATE_RE.search(excluded_crate),
-                f"{excluded_crate} should remain excluded by NON_WORKSPACE_EXTERNAL_CRATE_RE",
+            self.assertIn(
+                excluded_crate,
+                excluded_sets,
+                f"{excluded_crate} should remain excluded from host external compilation",
             )
 
         enabled_samples = [

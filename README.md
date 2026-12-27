@@ -91,7 +91,7 @@
 7. [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](level-01-foundations/07-day-one-tooling-and-debugging.md) — قراءة أخطاء `rustc`، `clippy`، `rustfmt`، `dbg!`، `RUST_BACKTRACE`، و `lldb`/`gdb`
 8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
-> **الدليل والتطبيق العملي:** [دليل المستوى 1](level-01-foundations/README.md) · المشاريع المرجعية: [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) و[`examples/level-01-borrow-lab/`](examples/level-01-borrow-lab/) · مختبر البداية: [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/)
+> **الدليل والتطبيق العملي:** [دليل المستوى 1](level-01-foundations/README.md) · المشاريع المرجعية: [`examples/level-01-basics/`](examples/level-01-basics/) و[`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) و[`examples/level-01-borrow-lab/`](examples/level-01-borrow-lab/) · مختبر البداية: [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/)
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة ([`level-02-domain-and-abstractions/`](level-02-domain-and-abstractions/README.md))
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`، وتمرير `Result`/`?` الملموس
@@ -160,8 +160,8 @@
 
 6. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`/`XPath`، `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، كل أنواع `XSS` (`SVG`/`.docx`/CSP/WAF)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
 7. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — `SSRF` (`IMDSv2` و`DNS Rebinding` مع `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`/`HTTP/3` وصرامة `RFC 9112/9113`)
-8. [6.5ب هجمات الذاكرة المخبأة وشروط السباق (`Cache Poisoning` & `Race Conditions`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Cache Deception` وتدافع الكاش (`Singleflight`)، و`Single-Packet Race Conditions`/`TOCTOU` مع `AtomicU64` CAS و`Idempotency`
-9. [6.5ج التوجيه، `Webhooks`، وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) — `Host Header Injection`، `Open Redirect` (`/%5cevil.com`)، `CSPT`، `HPP`/`SSPP`، `Webhooks` (`HMAC` على الجسم الخام + `nonce`)، والسطح الهجومي لـ `GraphQL`
+8. [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Cache Deception` وتدافع الكاش (`Singleflight`)، و`Single-Packet Race Conditions`/`TOCTOU` مع `AtomicU64` CAS و`Idempotency`
+9. [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) — `Host Header Injection`، `Open Redirect` (`/%5cevil.com`)، `CSPT`، `HPP`/`SSPP`، `Webhooks` (`HMAC` على الجسم الخام + `nonce`)، والسطح الهجومي لـ `GraphQL`
 10. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
 11. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
 
@@ -178,7 +178,7 @@
 > **الدليل والتطبيق العملي:** [دليل المستوى 7](level-07-unsafe-ffi-and-miri/README.md) · المشروع المرجعي: [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) · مختبر البداية: [`exercises/ex-07-unsafe-ffi/`](exercises/ex-07-unsafe-ffi/)
 
 ### المستوى 8: الأداء، التحليل (`Profiling`)، و **SIMD** ([`level-08-performance-profiling-simd/`](level-08-performance-profiling-simd/README.md))
-1. [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
+1. [8.1 تخطيط الذاكرة، محلية الذاكرة المخبأة، التشارك الزائف، و `SoA` مقابل `AoS`](level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
 2. [8.2 التحليل (Profiling) والقياس الدقيق](level-08-performance-profiling-simd/02-profiling-and-benchmarking.md) — `perf`، Flamegraphs، `criterion`، و `std::hint::black_box`
 3. [8.3 التحسين الصفري التخصيص والمسارات الساخنة](level-08-performance-profiling-simd/03-zero-allocation-and-hot-paths.md) — إعادة استخدام المخازن (`clear()`), `Cow`، و `#[inline]`/`#[cold]`
 4. [8.4 المعالجة المتجهية (`SIMD`)](level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md) — Auto-Vectorization، `std::simd` المحمول، وتعليمات العتاد `std::arch` وشروط المحاذاة والسلامة

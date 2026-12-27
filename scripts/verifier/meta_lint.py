@@ -41,42 +41,7 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 # `_mask_rust_strings_and_comments` across `scripts/verifier/**/*.py`.
 # Do NOT add new entries — use `symbol_index_via_audit`, `get_rust_symbol_index`,
 # or `audit_ast_checks_via_audit` from `verifier.rust_audit` for Rust AST queries.
-_FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
-    "scripts/verifier/markdown_checks/concept_first_opening.py": frozenset(
-        {
-            "verify_level10_prose_function_parity",
-        }
-    ),
-    "scripts/verifier/markdown_checks/lesson_code_block.py": frozenset(
-        {
-            "verify_external_snippet_hygiene",
-            "verify_lesson_code_block_governance",
-        }
-    ),
-    "scripts/verifier/markdown_checks/lesson_readme_backlink.py": frozenset(
-        {
-            "normalize_rust_block_lines",
-            "verify_no_near_duplicate_positive_blocks",
-        }
-    ),
-    "scripts/verifier/markdown_checks/pedagogical_ordering.py": frozenset(
-        {
-            "_check_pedagogical_rust_blocks",
-            "verify_pedagogical_ordering",
-        }
-    ),
-    "scripts/verifier/markdown_checks/rust_block_length.py": frozenset(
-        {
-            "verify_rust_block_line_length",
-        }
-    ),
-    "scripts/verifier/markdown_checks/short_fn_main.py": frozenset(
-        {
-            "_has_println_output_comment",
-            "verify_level_quality_guardrails",
-        }
-    ),
-}
+_FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {}
 
 
 def _iter_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:

@@ -115,7 +115,7 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
                     line_no=10,
                     fence_len=3,
                     info="rust",
-                    body="\n".join(f"let v_{i} = {i};" for i in range(45)),
+                    body="\n".join(f"let v_{i} = {i};" for i in range(15)),
                 )
                 ok_errors: list[str] = []
                 verify_course.verify_rust_block_length(ok_block, root, ok_errors)
@@ -126,13 +126,13 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
                     line_no=10,
                     fence_len=3,
                     info="rust",
-                    body="\n".join(f"let v_{i} = {i};" for i in range(46)),
+                    body="\n".join(f"let v_{i} = {i};" for i in range(16)),
                 )
                 bad_errors: list[str] = []
                 verify_course.verify_rust_block_length(bad_block, root, bad_errors)
                 self.assertEqual(len(bad_errors), 1, rel)
-                self.assertIn("46 lines", bad_errors[0])
-                self.assertIn("45 lines", bad_errors[0])
+                self.assertIn("16 lines", bad_errors[0])
+                self.assertIn("15 lines", bad_errors[0])
 
             # Former _PARALLEL_LOCKED_PEDAGOGY_EXEMPT lesson is now strictly enforced.
             l5_1b = root / "level-05-web-and-databases" / "01b-grpc-tonic-and-tower-middleware.md"

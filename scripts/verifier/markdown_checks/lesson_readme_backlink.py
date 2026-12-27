@@ -9,10 +9,10 @@ import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     BasicSyntaxReteachRule, CodeBlock, INLINE_CODE_RE, LINK_RE, MARKDOWN_HR_RE,
-    UNCODED_COMPILE_FAIL_MARKER_RE, _mask_rust_strings_and_comments, classify_block,
-    collect_markdown_files, extract_fenced_blocks, should_skip_block,
-    strip_fenced_blocks_for_links,
+    UNCODED_COMPILE_FAIL_MARKER_RE, classify_block, collect_markdown_files,
+    extract_fenced_blocks, should_skip_block, strip_fenced_blocks_for_links,
 )
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .adjacent_fenced_blocks import _is_lesson_file
@@ -162,7 +162,7 @@ DEFAULT_CROSS_LEVEL_DUP_SIMILARITY = 0.75
 
 def normalize_rust_block_lines(body: str) -> List[str]:
     """Strip Rust comments/string contents, collapse whitespace, and drop empty lines."""
-    masked = _mask_rust_strings_and_comments(body)
+    masked = lex_rust2024_via_audit(body).masked_code
     return [" ".join(line.split()) for line in masked.splitlines() if line.strip()]
 
 
@@ -279,7 +279,7 @@ def verify_no_near_duplicate_positive_blocks(
             expectation, _ = classify_block(block)
             if expectation not in ("positive", "positive_norun"):
                 continue
-            masked = _mask_rust_strings_and_comments(block.body)
+            masked = lex_rust2024_via_audit(block.body).masked_code
             non_empty_lines = [ln.strip() for ln in masked.splitlines() if ln.strip()]
             if len(non_empty_lines) < min_lines:
                 continue

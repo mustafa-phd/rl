@@ -7,14 +7,13 @@ import re
 from typing import Dict, List, Optional, Sequence
 from verifier.core import (
     REBUILT_STRICT_NON_RUST_LINE_LEVELS, SKIP_COMMENT_PREFIXES, STRICT_MAX_NON_RUST_LINE_CHARS,
-    _is_fence_close, _mask_rust_strings_and_comments, _parse_fence_open, classify_block,
-    extract_fenced_blocks, strip_line_comments,
+    _is_fence_close, _parse_fence_open, classify_block, extract_fenced_blocks, strip_line_comments,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import symbol_index_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
-from .part_11 import _has_trailing_output_comment
+from .level01_02_pedagogy_tables import _has_trailing_output_comment
 from .pedagogical_ordering import (
     DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, _JAMMED_MULTI_FN_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _LEVEL_QUALITY_ENFORCED_PREFIXES,
@@ -142,7 +141,7 @@ def _has_println_output_comment(raw_body: str) -> bool:
     when the block still provides an explicit output comment at the call site or trailing line.
     """
     lines = raw_body.splitlines()
-    masked_lines = [_mask_rust_strings_and_comments(ln) for ln in lines]
+    masked_lines = lex_rust2024_via_audit(raw_body).masked_code.splitlines()
     helper_fn_lines: set[int] = set()
     sym_idx = symbol_index_via_audit(raw_body)
     if sym_idx.parse_ok:
@@ -223,11 +222,14 @@ def _has_println_output_comment(raw_body: str) -> bool:
 
 
 def _is_jammed_multi_statement_line(masked_line: str) -> bool:
-    """Return True when a comment/string-masked Rust line jams multiple statements or items.
+    """Return True when a comment/string-masked Rust line jams multiple statements, items,
+    or paired inline `match` arms onto a single line.
 
     Uses a balanced-delimiter stack so semicolons inside nested array types/repeats
-    (e.g., `[&[u16]; 5]`, `[[0u8; 4]; 2]`) or macro token groups `(...)` never trigger
-    false positives, while jammed statements at top level or inside `{...}` are caught.
+    (e.g., `[&[u16]; 5]`, `[[0u8; 4]; 2]`) or macro token groups `(...)` and `=>` inside
+    macro rules/invocations (`(...)`, `[...]`, `ident! { ... }`) never trigger false
+    positives, while jammed statements or paired `match` arms at top level or inside
+    `{...}` are caught.
     """
     cleaned = masked_line.strip()
     if not cleaned:
@@ -235,18 +237,34 @@ def _is_jammed_multi_statement_line(masked_line: str) -> bool:
     if _JAMMED_MULTI_FN_RE.search(cleaned):
         return True
     stack: List[str] = []
-    for idx, ch in enumerate(cleaned):
-        if ch in "[{(":
+    fat_arrow_count = 0
+    idx = 0
+    n = len(cleaned)
+    while idx < n:
+        ch = cleaned[idx]
+        if ch == "{":
+            before = cleaned[:idx].rstrip()
+            stack.append("!{" if before.endswith("!") else "{")
+        elif ch in "[(":
             stack.append(ch)
         elif ch in "]})":
             if stack:
                 stack.pop()
+        elif ch == "=" and idx + 1 < n and cleaned[idx + 1] == ">":
+            if not any(tok in ("(", "[", "!{") for tok in stack):
+                fat_arrow_count += 1
+                if fat_arrow_count >= 2:
+                    return True
+            idx += 2
+            continue
         elif ch == ";":
             if stack and stack[-1] in ("[", "("):
+                idx += 1
                 continue
             after = cleaned[idx + 1 :].lstrip()
             if after and after[0] not in ("}", ")", ","):
                 return True
+        idx += 1
     return False
 
 
@@ -296,7 +314,7 @@ def verify_level_quality_guardrails(
             continue
         lowered_tokens = {tok.lower() for tok in block.info_tokens}
         expectation, compile_mode = classify_block(block)
-        masked_body = _mask_rust_strings_and_comments(block.body)
+        masked_body = lex_rust2024_via_audit(block.body).masked_code
 
         if expectation in ("compile_fail", "runtime_fail"):
             sym_idx = symbol_index_via_audit(block.body)

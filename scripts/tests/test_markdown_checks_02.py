@@ -51,9 +51,21 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_length(block, root, errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
-            self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 45)
+            self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 15)
             self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1} lines", errors[0])
             self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES} lines", errors[0])
+
+    def test_non_positive_max_lines_rejected_and_default_cap_still_enforced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(16)]
+            block = self._make_block(root, lines, start_line=20)
+            for bad_cap in (0, -5):
+                errors: list[str] = []
+                verify_course.verify_rust_block_length(block, root, errors, max_lines=bad_cap)
+                self.assertEqual(len(errors), 2, errors)
+                self.assertTrue(any("rust-block-length lint" in e for e in errors), errors)
+                self.assertTrue(any("16 lines" in e and "15 lines" in e for e in errors), errors)
 
     def test_external_skipped_block_also_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +78,7 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             lesson.parent.mkdir(parents=True)
             big_external = "\n".join(
                 ["// [خارجي: يتطلب async-graphql]", "fn demo() {"]
-                + [f"    let _v{i} = {i};" for i in range(103)]
+                + [f"    let _v{i} = {i};" for i in range(16)]
                 + ["}"]
             )
             lesson.write_text(
@@ -74,11 +86,13 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "> **خريطة الدرس:** خريطة موجزة.\n\n"
                 "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                 "## مثال عملي\n\n"
-                "شرح تمهيدي قبل أول شيفرة.\n\n"
+                "**التشبيه:** يشبه هذا التقييد بوابة فحص تمنع تمرير الكتل الضخمة دون مراجعة.\n\n"
                 "```rust\n"
                 "let _intro = 1;\n"
                 "```\n\n"
-                "نلاحظ أن المتغير `_intro` يوضّح البنية الأساسية.\n\n"
+                "**ما يحدث خطوة خطوة:**\n"
+                "1. يعرّف السطر متغيرًا محليًا لتوضيح البنية الأساسية.\n"
+                "2. يبقيه قصيرًا وواضحًا قبل الانتقال إلى الملحق.\n\n"
                 "### خطأ قريب\n\n"
                 "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
                 "## خطأ شائع\n\n"
@@ -99,8 +113,13 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             )
             rc_fail = verify_course.main(["--root", str(root)])
             self.assertEqual(rc_fail, 1)
-            rc_disabled = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
-            self.assertEqual(rc_disabled, 0)
+
+            for bad_val in ("0", "-1"):
+                stderr_buf = io.StringIO()
+                with contextlib.redirect_stderr(stderr_buf):
+                    rc_bad = verify_course.main(["--root", str(root), "--max-rust-block-lines", bad_val])
+                self.assertEqual(rc_bad, 1)
+                self.assertIn("cli-arg lint", stderr_buf.getvalue())
 
 class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
     def _rust_block_lines(self, count: int, prefix: str = "x") -> str:
@@ -234,11 +253,13 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             )
             lesson.write_text(
                 self._wrap_lesson(
-                    "شرح تمهيدي قبل أول شيفرة.\n\n"
+                    "**التشبيه:** يشبه هذا التنظيم تقسيم النص الطويل إلى فقرات واضحة بين أمثلة الكود.\n\n"
                     "```rust\n"
                     "let _intro = 1;\n"
                     "```\n\n"
-                    "يبيّن هذا السطر التهيئة الأساسية.\n\n"
+                    "**ما يحدث خطوة خطوة:**\n"
+                    "1. يبيّن هذا السطر التهيئة الأساسية للمثال.\n"
+                    "2. يفصل المقدّمة بوضوح قبل الانتقال إلى الملحق.\n\n"
                     "## ملحق: مثال مطوّل\n\n"
                     "سطر تمهيدي أول.\n"
                     "سطر تمهيدي ثانٍ.\n"
@@ -253,7 +274,10 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            rc_fail = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
+            rc_zero_rejected = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
+            self.assertEqual(rc_zero_rejected, 1)
+
+            rc_fail = verify_course.main(["--root", str(root), "--max-rust-block-lines", "60"])
             self.assertEqual(rc_fail, 1)
 
             rc_disabled = verify_course.main(
@@ -261,7 +285,7 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                     "--root",
                     str(root),
                     "--max-rust-block-lines",
-                    "0",
+                    "60",
                     "--max-consecutive-rust-lines",
                     "0",
                 ]
@@ -273,7 +297,7 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                     "--root",
                     str(root),
                     "--max-rust-block-lines",
-                    "0",
+                    "60",
                     "--min-interleaved-prose-lines",
                     "1",
                 ]

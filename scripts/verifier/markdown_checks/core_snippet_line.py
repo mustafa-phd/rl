@@ -20,7 +20,7 @@ from .short_fn_main import (
     verify_rebuilt_non_rust_line_lengths,
 )
 
-_APPENDIX_RUST_BLOCK_MAX_LINES = 45
+_APPENDIX_RUST_BLOCK_MAX_LINES = 15
 
 
 def verify_core_snippet_line_cap(
@@ -31,36 +31,38 @@ def verify_core_snippet_line_cap(
     *,
     max_non_empty_lines: int = _REBUILT_OPENING_MAX_NON_EMPTY_LINES,
 ) -> None:
-    """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, and challenge
-    Rust blocks across Levels 1-12 (exempting `## ملحق:` / `## قسم متقدم يمكن تخطيه:`
-    appendices and collapsed `<details>` solution blocks; visible `<details open>` blocks
-    obey the cap)."""
+    """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, challenge,
+    and `<details>` / `<details open>` Rust blocks across Levels 1-12 (appendix blocks
+    are enforced at the same `<= 15` cap by `verify_appendix_snippet_guardrails`)."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+    if not rel.parts[0].startswith("level-"):
         return
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
+    effective_max = max_non_empty_lines
+    if max_non_empty_lines <= 0:
+        errors.append(
+            f"{rel_posix}:1: core-snippet-cap lint: invalid max_non_empty_lines="
+            f"{max_non_empty_lines} (must be >= 1; disabling the cap is disallowed)"
+        )
+        effective_max = _REBUILT_OPENING_MAX_NON_EMPTY_LINES
     prose_lines = list(strip_fenced_blocks_for_links(text))
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
-    in_details = _compute_details_line_flags(lines)
     rust_blocks = [
         b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
     ]
-    for idx, block in enumerate(rust_blocks):
+    for block in rust_blocks:
         if appendix_line_no is not None and block.line_no >= appendix_line_no:
             continue
-        if idx > 0 and in_details.get(block.line_no, False):
-            continue
         non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
-        if len(non_empty) > max_non_empty_lines:
+        if len(non_empty) > effective_max:
             errors.append(
                 f"{rel_posix}:{block.line_no}: core-snippet-cap lint: non-appendix Rust block "
-                f"has {len(non_empty)} non-empty lines (max <= {max_non_empty_lines}); "
+                f"has {len(non_empty)} non-empty lines (max <= {effective_max}); "
                 "split into concise progressive snippets"
             )
 
@@ -76,7 +78,7 @@ def verify_per_section_four_step_flow(
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+    if not rel.parts[0].startswith("level-"):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -124,11 +126,11 @@ def verify_post_code_walkthroughs(
     errors: List[str],
 ) -> None:
     """Require a post-code Arabic walkthrough after every positive main-body and appendix Rust block
-    instead of jumping directly to the next Markdown heading."""
+    instead of jumping directly to the next Markdown heading or fenced code block."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+    if not rel.parts[0].startswith("level-"):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -153,14 +155,19 @@ def verify_post_code_walkthroughs(
                 continue
             next_nonempty = st
             break
-        if next_nonempty is not None and next_nonempty.startswith("#"):
-            if _LEVEL06_CURL_STEP_HEADING_RE.match(next_nonempty):
+        if next_nonempty is not None and (
+            next_nonempty.startswith("#")
+            or next_nonempty.startswith("```")
+            or next_nonempty.startswith("~~~")
+        ):
+            if next_nonempty.startswith("#") and _LEVEL06_CURL_STEP_HEADING_RE.match(next_nonempty):
                 continue
             in_appendix = appendix_line_no is not None and block.line_no >= appendix_line_no
             scope = "appendix" if in_appendix else "main-body"
+            target_kind = "heading" if next_nonempty.startswith("#") else "code block"
             errors.append(
                 f"{rel_posix}:{block.end_line}: post-code-walkthrough lint: {scope} Rust block "
-                "jumps directly to the next heading without an Arabic walkthrough"
+                f"jumps directly to the next {target_kind} without an Arabic walkthrough"
             )
 
 
@@ -174,7 +181,7 @@ def verify_main_body_table_lead_ins(
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+    if not rel.parts[0].startswith("level-"):
         return
     rel_posix = rel.as_posix()
     prose_lines = list(strip_fenced_blocks_for_links(text))
@@ -242,25 +249,24 @@ def verify_rebuilt_level_guardrails(
                     f"has {len(non_empty_lines)} non-empty lines (exceeds strict limit of "
                     f"{_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines); tighten the opening program"
                 )
-            if rel.name != "99-ext-typestate.md":
-                # 4-step structure guard: concept-first prose before opening block, opening block
-                # before hardening appendix.
-                has_pre_opening_prose = any(
-                    line_no < first_block.line_no
-                    and _is_substantive_prose_line(raw_line)
-                    for line_no, raw_line in prose_lines
+            # 4-step structure guard: concept-first prose before opening block, opening block
+            # before hardening appendix.
+            has_pre_opening_prose = any(
+                line_no < first_block.line_no
+                and _is_substantive_prose_line(raw_line)
+                for line_no, raw_line in prose_lines
+            )
+            if not has_pre_opening_prose:
+                errors.append(
+                    f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: rebuilt lesson "
+                    "must introduce the concept/mental model in Arabic prose before the "
+                    "opening Rust block"
                 )
-                if not has_pre_opening_prose:
-                    errors.append(
-                        f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: rebuilt lesson "
-                        "must introduce the concept/mental model in Arabic prose before the "
-                        "opening Rust block"
-                    )
-                if appendix_line_no is not None and first_block.line_no > appendix_line_no:
-                    errors.append(
-                        f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: opening Rust "
-                        "block must appear before the `## ملحق:` hardening appendix"
-                    )
+            if appendix_line_no is not None and first_block.line_no > appendix_line_no:
+                errors.append(
+                    f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: opening Rust "
+                    "block must appear before the `## ملحق:` hardening appendix"
+                )
             lowered_tokens = {tok.lower() for tok in first_block.info_tokens}
             expectation, _ = classify_block(first_block)
             if "ignore" in lowered_tokens:
@@ -312,7 +318,7 @@ def verify_rebuilt_level_guardrails(
                                 "use a compiled std or workspace-backed opening program"
                             )
 
-    if level_dir in REBUILT_APPENDIX_LEVELS and rel.name != "99-ext-typestate.md":
+    if level_dir in REBUILT_APPENDIX_LEVELS:
         if appendix_line_no is None:
             errors.append(
                 f"{rel_posix}:1: hardening-appendix lint: rebuilt lesson is missing a dedicated "
@@ -348,13 +354,21 @@ def verify_appendix_snippet_guardrails(
     *,
     max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
 ) -> None:
-    """Enforce permanent appendix Rust block line cap (`<= 45` lines) and anti-golfing
-    (zero jammed multi-statement lines) across all 12 levels."""
+    """Enforce permanent appendix Rust block line cap (`<= 15` non-empty lines, including
+    `<details>` blocks) and anti-golfing (zero jammed multi-statement lines) across all 12 levels."""
     rel = file_path.relative_to(repo_root)
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith("level-") or rel.name == "99-ext-typestate.md":
+    if not rel.parts[0].startswith("level-"):
         return
+    rel_posix = rel.as_posix()
+    effective_max = max_lines
+    if max_lines <= 0:
+        errors.append(
+            f"{rel_posix}:1: appendix-snippet-cap lint: invalid max_lines={max_lines} "
+            "(must be >= 1; disabling the appendix cap is disallowed)"
+        )
+        effective_max = _APPENDIX_RUST_BLOCK_MAX_LINES
     prose_lines = list(strip_fenced_blocks_for_links(text))
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
@@ -362,18 +376,16 @@ def verify_appendix_snippet_guardrails(
     )
     if appendix_line_no is None:
         return
-    rel_posix = rel.as_posix()
-    in_details = _compute_details_line_flags(text.splitlines())
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        if block.line_no < appendix_line_no or in_details.get(block.line_no, False):
+        if block.line_no < appendix_line_no:
             continue
-        raw_lines = block.body.splitlines()
-        if max_lines > 0 and len(raw_lines) > max_lines:
+        non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
+        if len(non_empty) > effective_max:
             errors.append(
                 f"{rel_posix}:{block.line_no}: appendix-snippet-cap lint: appendix Rust block "
-                f"has {len(raw_lines)} lines (max <= {max_lines}); split into focused progressive "
+                f"has {len(non_empty)} non-empty lines (max <= {effective_max}); split into focused progressive "
                 "appendix snippets with Arabic walkthroughs"
             )
         masked_lines = lex_rust2024_via_audit(block.body).masked_code.splitlines()
