@@ -135,6 +135,10 @@ assert_eq!((SAFE_REQUESTS.load(Ordering::Relaxed), raw), (1, 1));
 
 ## 3. أخطاء قريبة في Rust 2024 (Near-Miss)
 
+**المشكلة:** الإبقاء على صيغ Rust 2021 مثل `#[no_mangle]` العارية و`extern "C"` و`&mut static mut` و`std::env::set_var` بلا `unsafe` يُخفي التزامات السلامة عن المترجم وعن `#![deny(unsafe_code)]`.
+
+**التشبيه:** قواعد Rust 2024 تشبه **ملصقات تحذير إلزامية على مفاتيح الجهد العالي**: لم تغيّر الكهرباء نفسها، بل ألزمتك بوضع علامة `unsafe` على كل مفتاح قد يسبّب سلوكًا غير معرّف كي يراه المراجع والمترجم فورًا؛ وحدّ التشبيه أن العلامة وحدها لا تضمن السلامة دون استيفاء عقد `# Safety`.
+
 ### خطأ قريب 1: رفض `extern "C"` و`#[no_mangle]` و`&mut GLOBAL_STATE`
 
 الكتابات التالية كانت شائعة قبل Rust 2024، لكنها تُرفض الآن فورًا لأنها تخفي شروط السلامة عن المترجم وعن `#![deny(unsafe_code)]`:
@@ -156,7 +160,9 @@ let _ = unsafe { abs(-1) };
 let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 ```
 
-**لماذا يفشل؟** يلزم Rust 2024 بكتابة `#[unsafe(no_mangle)]` و`unsafe extern "C"`، ويحظر `static_mut_refs` لأن `&mut GLOBAL_STATE` يَعد محسّن المترجم **LLVM** بتفرد عالمي (`noalias`) يسهل خرقه عبر الخيوط أو الاستدعاء المتكرّر.
+**ما يحدث خطوة خطوة:**
+1. يرفض Rust 2024 السمة العارية `#[no_mangle]` على `bad_export` وكتلة الاستيراد `extern "C"` لـ `abs` ما لم تُوسم صراحةً بـ `#[unsafe(no_mangle)]` و`unsafe extern "C"`.
+2. يحظر فحص `static_mut_refs` إنشاء مرجع `&mut GLOBAL_STATE` لأن المرجع الحصري يَعد محسّن المترجم **LLVM** بتفرد عالمي (`noalias`) يسهل خرقه عبر الخيوط.
 
 ### خطأ قريب 2: استدعاء `std::env::set_var` بلا `unsafe` (`E0133`)
 
