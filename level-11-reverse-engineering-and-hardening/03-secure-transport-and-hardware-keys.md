@@ -13,25 +13,28 @@
 **التشبيه:** مقبض المفتاح المعتم (`VaultKeyRef`) يشبه **بطاقة استدعاء مرقّمة لخزنة محروسة**: تسلمها إلى أمين الخزنة مع الرسالة فيوقّعها بالداخل ويعيد التوقيع وحده دون أن تخرج نسخة المفتاح أبدًا؛ ويتوقف التشبيه لأن امتلاك البطاقة يسمح للمهاجم المخترق للعملية بطلب تواقيع غير مشروعة ما لم تُقيّد الصلاحيات.
 
 ```rust
-struct VaultKeyRef { slot_id: u32, label: &'static str } // بلا Copy/Clone ولا بايتات سرّية
-struct Vault { secret: u64 }
-
-impl Vault {
-    fn sign(&self, h: &VaultKeyRef, msg: u64) -> Result<u64, &'static str> {
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
+struct VaultKeyRef { slot_id: u32, label: &'static str }
+struct HmacVault { key: [u8; 32] }
+impl HmacVault {
+    fn sign(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
         if h.slot_id != 1 || h.label.is_empty() { return Err("unknown slot"); }
-        Ok(self.secret.rotate_left(7) ^ msg)
+        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
+        Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
 }
-
-let vault = Vault { secret: 0xCAFE_1337 };
-let handle = VaultKeyRef { slot_id: 1, label: "tls-ed25519" };
-println!("slot={} sig=0x{:x}", handle.slot_id, vault.sign(&handle, 0x42).unwrap());
-// slot=1 sig=0x657f099bc2
+fn demo_vault() {
+    let v = HmacVault { key: [0x42; 32] };
+    assert_eq!(v.sign(&VaultKeyRef { slot_id: 1, label: "tls" }, b"msg").unwrap().len(), 32);
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone`، بل يشير فقط إلى رقم الفتحة والتسمية داخل `Vault`.
-2. لا تقدّم `Vault` أي دالة لتصدير المفتاح؛ يستدعي التطبيق `vault.sign(&handle, 0x42)` فيحصل على التوقيع وحده. يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD` — Authenticated Encryption with Associated Data)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+1. لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone`، بل يشير فقط إلى رقم الفتحة والتسمية داخل `HmacVault`.
+2. لا تقدّم `HmacVault` أي دالة لتصدير المفتاح؛ بل تحسب **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** عبر `SHA-256` (`32` بايت) غير قابل للعكس بدل أي مزج بتّي قابل للكسر.
+
+يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD`)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ---
 
@@ -70,7 +73,7 @@ println!("slot={} sig=0x{:x}", handle.slot_id, vault.sign(&handle, 0x42).unwrap(
 تحرس أربعة تراكيب محدّدة في Rust هذا الحدّ العتادي:
 
 - **`Box<dyn Signer>` (كائن سمة مملوك على الكومة):** تعيد الدالة `SigningKey::choose_scheme` مُوقِّعًا يختاره التطبيق وقت التشغيل (`Pkcs11Key` أو مفتاح `TPM`) دون أن تعرف `rustls` حجمه وقت الترجمة؛ وبخلاف `&dyn` المستعار، يملك `Box<dyn Signer>` الكائن فتحتفظ به `rustls` طوال المصافحة ثم تحرّره عند `Drop`.
-- **`Arc<Mutex<Session>>` (مشاركة آمنة للخيوط + استبعاد متبادل):** تعالج `rustls` مصافحات متوازية عبر عدة خيوط بينما جلسة `PKCS#11` (`Session`) ليست `!Sync`. يتيح **`Arc`** مشاركة الجلسة عبر `Arc::clone` بلا فتح جلسة جديدة، ويضمن **`Mutex`** دخول خيط واحد في اللحظة لتنفيذ `session.sign(...)` (وفي الإنتاج نستخدم مجمّع جلسات `Session Pool` كما في الملحق).
+- **`Arc<Mutex<Session>>` (مشاركة آمنة للخيوط + استبعاد متبادل):** تعالج `rustls` مصافحات متوازية عبر عدة خيوط بينما جلسة `PKCS#11` (`Session`) **ليست `Sync` (أي إنها `!Sync`)**. يتيح **`Arc`** مشاركة الجلسة عبر `Arc::clone` بلا فتح جلسة جديدة، ويضمن **`Mutex`** دخول خيط واحد في اللحظة لتنفيذ `session.sign(...)` (وفي الإنتاج نستخدم مجمّع جلسات `Session Pool` كما في الملحق).
 - **`&'static str`:** مرجع لنص ثابت في `.rodata` بلا تخصيص كومة لتسميات المفاتيح ورسائل الأخطاء الحرجة.
 - **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يجعل المقبض موردًا فريدًا يُنقل مرة واحدة فقط فيمنع المترجم تكراره بـ `E0382`.
 
@@ -134,28 +137,29 @@ println!("slot={} sig=0x{:x}", handle.slot_id, vault.sign(&handle, 0x42).unwrap(
 
 **التشبيه:** نبني أولًا **نسخة تدريب من الخزنة (`MockVault`)** ترفض التصدير وتعيد التوقيع فقط، ثم نصل **مقبض `rustls`** مباشرةً بجلسة `cryptoki` الحقيقية.
 
-في الشريحة الأولى، ننفّذ حدّ العزل عبر `MockVault` بلا أي دالة `export_key()`:
+في الشريحة الأولى، ننفّذ حدّ العزل بتوقيع وتحقق حقيقيين عبر **`HMAC-SHA256`** داخل `HmacVault` بلا أي دالة `export_key()`:
 
 ```rust
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
 struct VaultKeyRef { slot_id: u32, label: &'static str }
-struct MockVault { secret: u64 }
-impl MockVault {
-    fn attest(&self, h: &VaultKeyRef, digest: &[u8; 4]) -> Result<[u8; 8], &'static str> {
+struct HmacVault { key: [u8; 32] }
+impl HmacVault {
+    fn mac(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<Hmac<sha2::Sha256>, &'static str> {
         if h.slot_id != 1 || h.label.is_empty() { return Err("unknown vault slot"); }
-        let seed = self.secret ^ u64::from(h.slot_id);
-        let acc = digest.iter().fold(seed, |a, &b| a.rotate_left(5) ^ u64::from(b));
-        Ok(acc.to_be_bytes())
+        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
+        m.update(msg);
+        Ok(m)
+    }
+    fn verify(&self, h: &VaultKeyRef, msg: &[u8], tag: &[u8]) -> bool {
+        self.mac(h, msg).is_ok_and(|m| m.verify_slice(tag).is_ok())
     }
 }
-let vault = MockVault { secret: 0xCAFE_BABE_1337_0001 };
-let key_ref = VaultKeyRef { slot_id: 1, label: "tls-server-ed25519" };
-println!("slot={} sig={:02X?}", key_ref.slot_id, vault.attest(&key_ref, &[0x42; 4]).unwrap());
-// slot=1 sig=[AB, E1, 33, 70, 00, 2C, AF, E9]
 ```
 
 **شرح خطوةً بخطوة:**
-1. يرفض `attest` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل لمس السر.
-2. يُحسب التوقيع داخل `MockVault` ويعود كمصفوفة `[u8; 8]` دون كشف `self.secret` أبدًا.
+1. ترفض `mac` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل تهيئة `Hmac<Sha256>` بالمفتاح الداخلي.
+2. تتحقّق `verify` من وسم `HMAC-SHA256` عبر `verify_slice` بزمن ثابت دون كشف المفتاح أبدًا (والتطبيق الكامل مع `sign` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 وفي الشريحة الثانية، نربط `rustls::sign::Signer` بجلسة `PKCS#11` عبر `cryptoki` (وتجد تطبيق `SigningKey` الكامل في الملحق):
 
@@ -182,7 +186,7 @@ impl Signer for Pkcs11Key {
 2. تقفل `sign` الجلسة وتفوّض توقيع `CertificateVerify` إلى العتاد بآلية `Ed25519 Pure`.
 3. عند وقوع أي فشل، تُحوّل الخطأ إلى `rustls::Error::General` دون تسريب تفاصيل حساسة.
 
-> **حزمة عملية ومختبر بداية:** جرّب مصافحة `Noise_XX` في [`examples/level-11-security`](../examples/level-11-security)، وطبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
+> **حزمة عملية ومختبر بداية:** جرّب `HmacVault` في [`vault.rs`](../examples/level-11-security/src/vault.rs) و`VaultEd25519Key` مع مصافحة `TLS 1.3` في [`tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs)، وطبّق `verify_pinned_fingerprint` و`SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 
@@ -235,31 +239,31 @@ println!("{ok} | {bad}");
 
 ## تحدي
 
-أضف حدًا أقصى للتوقيعات (`max_ops: u32`) لمنع استغلال الـ `HSM` كـ **Signing Oracle** بحيث يُرجع `Err("rate limit exceeded")` عند تجاوز السقف، واختبر نجاح توقيعين وفشل الثالث.
+أضف حدًا أقصى للتوقيعات (`max_ops: u32`) إلى وحدة توقيع تعتمد **`HMAC-SHA256`** لمنع استغلال الـ `HSM` كـ **Signing Oracle** بحيث تُرجع `Err("rate limit exceeded")` عند تجاوز السقف، وتحقّق من نجاح توقيعين وفشل الثالث.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct RateLimitedHsm { secret: u64, ops: u32, max_ops: u32 }
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
+struct RateLimitedHsm { key: [u8; 32], ops: u32, max_ops: u32 }
 impl RateLimitedHsm {
-    fn sign(&mut self, msg: u64) -> Result<u64, &'static str> {
+    fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
         if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
         self.ops += 1;
-        let mixed = (msg ^ self.secret.rotate_left(13)).wrapping_add(0x9E37_79B9_7F4A_7C15);
-        Ok((mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
+        Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
 }
-
-let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
-assert!(hsm.sign(0).is_ok() && hsm.sign(2).is_ok());
-assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
-println!("rate-limited HSM verified");
-// rate-limited HSM verified
+fn demo_rate_limit() {
+    let mut h = RateLimitedHsm { key: [0x5A; 32], ops: 0, max_ops: 2 };
+    assert!(h.sign(b"m1").is_ok() && h.sign(b"m2").is_ok() && h.sign(b"m3").is_err());
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `sign` أي عملية بعد بلوغ `max_ops` بإرجاع `Err("rate limit exceeded")`، مما يحدّ من استغلال الوحدة كـ `Signing Oracle`.
-2. تُثبت الاختبارات نجاح أول عمليتَي توقيع على `RateLimitedHsm` ثم رفض العملية الثالثة عند بلوغ السقف.
+1. ترفض `sign` أي عملية بعد بلوغ `max_ops` بإرجاع `Err("rate limit exceeded")`، ثم تحسب وسم `HMAC-SHA256` حقيقيًا دون تسريب المفتاح.
+2. تُثبت الاختبارات نجاح أول عمليتَي توقيع على `RateLimitedHsm` ثم رفض العملية الثالثة عند بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 </details>
 
@@ -309,7 +313,7 @@ use std::sync::{Arc, Mutex};
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
 use rustls::{sign::Signer, SignatureScheme};
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
@@ -326,26 +330,26 @@ impl Signer for Pkcs11Key {
 2. تقفل `sign` الجلسة وتمرّر الرسالة إلى الشريحة العتادية عبر `s.sign(&mech, self.key, msg)` باستخدام خوارزمية `Pure Ed25519`.
 3. نربط هذا الموقِّع في الخطوة التالية بسمة `SigningKey` ليختار منه خادم `rustls` خوارزمية المصافحة.
 
-ثانيًا، نطبّق سمة `SigningKey` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
+ثانيًا، نطبّق سمة `SigningKey` عبر غلاف `HsmSigningKey<S>` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
 
 ```rust
-// [خارجي: تابع Pkcs11Key مع حزمتي rustls و cryptoki (PKCS#11)]
-use std::sync::Arc;
+// [خارجي: يتطلب حزمة rustls]
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
-impl SigningKey for Pkcs11Key {
+#[derive(Debug)]
+struct HsmSigningKey<S>(S);
+impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S> {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered.contains(&SignatureScheme::ED25519).then(|| {
-            Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>
-        })
+        offered.contains(&self.0.scheme())
+            .then(|| Box::new(self.0.clone()) as Box<dyn Signer>)
     }
     fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `choose_scheme` وجود `SignatureScheme::ED25519` ضمن قائمة الخوارزميات المعروضة (`offered`) من العميل.
-2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يشترك في الجلسة عبر `Arc::clone(&self.session)` دون استنساخ أي مفتاح خاص.
-3. تُعلن `algorithm()` عن نوع الخوارزمية `ED25519` لخادم `rustls` أثناء تهيئة سلسلة الشهادات.
+1. تفحص `choose_scheme` وجود خوارزمية الموقّع (`self.0.scheme()`) ضمن قائمة الخوارزميات المعروضة (`offered`) من العميل.
+2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يستنسخ المقبض المشترك (`Arc<Mutex<Session>>`) فقط دون استنساخ أي مفتاح خاص.
+3. تُعلن `algorithm()` عن نوع الخوارزمية `ED25519` لخادم `rustls` أثناء تهيئة سلسلة الشهادات؛ وتجد تنفيذًا قابلًا للتشغيل والاختبار الكامل لمصافحة `TLS 1.3` حقيقية عبر `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
 
 ---
 

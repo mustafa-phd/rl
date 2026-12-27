@@ -162,6 +162,12 @@ jobs:
       - name: Check rl-test-utils pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p rl-test-utils --no-default-features
 
+      - name: Run level-11-security fast_xor_demo example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-11-security --example fast_xor_demo
+
+      - name: Run level-11-security re_vault_target example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-11-security --example re_vault_target -- R5-Vault
+
       - name: Run level-12-verification capstone_system example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 

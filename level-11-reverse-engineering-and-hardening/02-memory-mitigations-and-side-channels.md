@@ -299,13 +299,13 @@ println!("ct_swap verified");
 ### 1. تعريف المصطلحات العتادية وفئات أعلام `-Z` مع `std`
 
 قبل اختيار الأعلام، إليك معنى كل دفاع عتادي وبرمجي باختصار:
-- **`PIE` + `ASLR`:** ثنائي مستقل الموضع (`Position-Independent Executable`) مع عشوائية تخطيط الذاكرة (`Address Space Layout Randomization`) لتغيير عناوين `.text` عند كل تشغيل.
-- **`Full RELRO`:** جعل جدول الإزاحات العام (**`GOT`** — Global Offset Table) وجدول الربط (**`PLT`**) للقراءة فقط قبل `main()` لمنع اختطاف مؤشرات الدوال الديناميكية.
-- **`Stack Canaries` و`Stack-Clash Probing`:** قيمة حارس عشوائية قبل عنوان العودة لكشف فيضان المكدس، ولمس كل صفحة `4 KiB` منعًا لقفز الإطارات فوق صفحة الحراسة.
-- **`CFI` / `KCFI`:** سلامة تدفق التحكم (`Control-Flow Integrity`) للتحقق من أهداف الاستدعاءات غير المباشرة.
-- **`Intel CET` (`IBT` + `SHSTK`) و`ARM64 PAC+BTI`:** حماية عتادية تفرض أهداف قفز صالحة (`endbr64` / `bti`) ومكدس ظل عتادي أو توقيعًا تشفيريًا لعنوان العودة (`x30`)، بينما يوسم **`ARM64 MTE`** كتل الذاكرة بوسم `4-بت` لكشف `Use-After-Free`.
+- **ثنائي مستقل الموضع وعشوائية العناوين (`PIE` + `ASLR`):** يغيّر النظام عناوين الذاكرة عند كل تشغيل لإحباط استغلال العناوين الثابتة.
+- **قفل جدول الإزاحات (`Full RELRO`):** يجعل جدول الإزاحات العام (**`GOT`** — *Global Offset Table*) وجدول الربط (`PLT`) للقراءة فقط قبل `main()` لمنع اختطاف مؤشرات الدوال الديناميكية.
+- **حراس المكدس وفحص الصفحات (`Stack Canaries` و`Stack-Clash Probing`):** قيمة حارس عشوائية قبل عنوان العودة لكشف فيضان المكدس، مع لمس كل صفحة `4 KiB` منعًا لقفز الإطارات فوق صفحة الحراسة.
+- **سلامة تدفق التحكم (`CFI` / `KCFI`):** تتحقق من أن أهداف الاستدعاءات غير المباشرة دوال صالحة ومطابقة للتوقيع.
+- **دفاعات العتاد الحديثة (`Intel CET` و`ARM64 PAC/BTI` و`MTE`):** تفرض على `x86_64` أهداف قفز صالحة (`IBT`) ومكدس ظل عتاديًا (`SHSTK`)، وعلى `ARM64` توقيعًا تشفيريًا لعنوان العودة (`PAC`) وأهداف تفرّع (`BTI`)، بينما يوسم **`MTE`** كتل الذاكرة بوسم `4-بت` لكشف الاستخدام بعد التحرير.
 
-**حقيقة حرجة حول `std` (`rustup`):** نسخ `std` المبنية مسبقًا تأتي بتحصينات ثابتة فقط (`PIC`/`NX`/`RELRO`)، لذا تنقسم أعلام Nightly `-Z` إلى ثلاث فئات تجاه **`-Z build-std`** (مع `rust-src`):
+**حقيقة حرجة حول افتراضيات Linux و`std`:** يفعّل `rustc` على `x86_64-unknown-linux-gnu` دفاعات **`PIE`** و **`NX`** و **`Partial RELRO`** افتراضيًا بلا أي `RUSTFLAGS` (وقد تضيف توزيعتك `Full RELRO` عبر الرابط)، لكن نسخ `std` المبنية مسبقًا في `rustup` لا تتضمن أعلام Nightly العتادية، لذا تنقسم أعلام `-Z` إلى ثلاث فئات تجاه **`-Z build-std`** (مع `rust-src`):
 - **فئة (أ) — مغيِّرة للواجهة الثنائية (`ABI`) (إلزامي `-Z build-std` للترجمة):** `-Z retpoline`، `-Z sanitizer=cfi`، `-Z sanitizer=kcfi`، `-Z sanitizer=shadow-call-stack`، و`-Z branch-protection` (`ARM64 PAC+BTI`).
 - **فئة (ب) — تقاطع خصائص صيغة الملف التنفيذي (`ELF`) (إلزامي `-Z build-std` للتفعيل الفعلي):** `-Z cf-protection=full` (`Intel CET`) يترجم لكن الرابط يُسقط `IBT`/`SHSTK` من `.note.gnu.property` إن لم يُعَد بناء `std` (وأي ملفات C بـ `-fcf-protection=full`).
 - **فئة (ج) — محلية للحزمة (اختياري `-Z build-std`):** `-Z stack-protector` يعمل على حزمتك مباشرةً.
@@ -314,9 +314,9 @@ println!("ct_swap verified");
 
 | الآلية | القناة | العلم الدقيق (`RUSTFLAGS`) | الهجوم الذي توقفه | الكلفة التقريبية |
 | --- | --- | --- | --- | --- |
-| **`PIE` + `ASLR`** | **Stable** | `-C relocation-model=pic` | عناوين `.text`/هجمات `ROP` (*Return-Oriented Programming*) الثابتة | ~1–3% |
-| **`NX` / `DEP`** | **Stable** | `-C link-arg=-Wl,-z,noexecstack` | تنفيذ Shellcode على المكدس/الكومة | **0%** |
-| **`Full RELRO`** | **Stable** | `-C link-arg=-Wl,-z,relro,-z,now` | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
+| **`PIE` + `ASLR`** | **Stable** (افتراضي في Linux) | افتراضي (`-C relocation-model=pic` للتثبيت) | عناوين `.text`/هجمات `ROP` (*Return-Oriented Programming*) الثابتة | ~1–3% |
+| **`NX` / `DEP`** | **Stable** (افتراضي في Linux) | افتراضي (`-C link-arg=-Wl,-z,noexecstack`) | تنفيذ Shellcode على المكدس/الكومة | **0%** |
+| **`Full RELRO`** | **Stable** (`Partial` افتراضي) | `-C link-arg=-Wl,-z,relro,-z,now` (لضمان `Full`) | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
 | **Stack-Clash Probing** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |
 | **`Retpoline`** (`x86_64`) | **Nightly** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | إفساد مخزن أهداف التفرّع (`BTB` — `Spectre v2`) على المعالجات القديمة | ~5–15% |
 | **`Stack Canaries`** | **Nightly** | `-Z stack-protector=strong` (أو `all`) | فيضان المكدس الخطي قبل `ret` | ~0.5–1% (`strong`) |
@@ -337,16 +337,26 @@ println!("ct_swap verified");
 
 ### 4. أوامر البناء والتحقق الثنائي (`readelf`, `objdump`, `checksec`)
 
-لا تخمّن تفعيل الدفاعات — تحقّق من ثنائي `ELF` الناتج مباشرةً بالأوامر التالية:
+لا تخمّن تفعيل الدفاعات — افحص ثنائي `ELF` الناتج مباشرةً بأدوات **`readelf`** القياسية (وتعمل أداة `checksec` كغلاف مريح فوقها):
 
 ```bash
-# [Stable] تحصين ثنائي قياسي على x86_64 (PIE + Full RELRO + NX):
-RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now \
-  -C link-arg=-Wl,-z,noexecstack" cargo build --release
+# [Stable] PIE و NX و Partial RELRO مفعّلة افتراضيًا على Linux؛
+# نمرّر relro + now صراحةً لضمان Full RELRO على جميع الروابط والتوزيعات:
+RUSTFLAGS="-C link-arg=-Wl,-z,relro,-z,now" cargo build --release
+
+# التحقق الفعلي من الثنائي الناتج عبر readelf (الأداة المرجعية) ثم objdump و checksec:
+readelf -h target/release/my_app | grep Type
+# Type: DYN (Position-Independent Executable file)   <-- PIE مفعّل
+readelf -lW target/release/my_app | grep -E "GNU_STACK|GNU_RELRO"
+# GNU_STACK ... RW (NX مفعّل) | GNU_RELRO ... R (RELRO مفعّل)
+readelf -d target/release/my_app | grep -E "BIND_NOW|FLAGS"
+# (FLAGS) BIND_NOW / (FLAGS_1) NOW PIE               <-- Full RELRO مفعّل
+readelf -n target/release/my_app
+objdump -d target/release/my_app | grep -m5 -E "endbr64|paciasp|bti"
+checksec --file=target/release/my_app                # غلاف اختياري يقرأ الحقول نفسها
 
 # [Nightly - x86_64] Stack Protector + CFI + Intel CET (يتطلب rust-src لـ build-std).
-# تحذير: لا تدمج -Z retpoline مع -Z cf-protection=full/return لتعارضه مع SHSTK؛
-# استخدم -Z retpoline فقط على معالجات x86_64 القديمة دون SHSTK و eIBRS/AutoIBRS.
+# تحذير: لا تدمج -Z retpoline مع -Z cf-protection=full/return لتعارضه مع SHSTK.
 RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -Z cf-protection=full \
   -C lto -C embed-bitcode=yes -C codegen-units=1 -C link-arg=-Wl,-z,relro,-z,now" \
   cargo +nightly build --release -Z build-std --target x86_64-unknown-linux-gnu
@@ -355,14 +365,6 @@ RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -Z cf-protection=full \
 RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=kcfi -C panic=abort \
   -Z branch-protection=bti,pac-ret,leaf -C link-arg=-Wl,-z,relro,-z,now" \
   cargo +nightly build --release -Z build-std --target aarch64-unknown-linux-gnu
-
-# التحقق الفعلي من الثنائي الناتج عبر readelf و objdump و checksec:
-readelf -h target/release/my_app | grep Type
-readelf -lW target/release/my_app | grep -E "GNU_STACK|RELRO"
-readelf -d target/release/my_app | grep BIND_NOW
-readelf -n target/release/my_app
-objdump -d target/release/my_app | grep -m5 -E "endbr64|paciasp|bti"
-checksec --file=target/release/my_app
 ```
 
 ### 5. تشريح القنوات الجانبية للمعالج (`Spectre v1/v2` و`BHI` وقنوات الذاكرة المخبأة)

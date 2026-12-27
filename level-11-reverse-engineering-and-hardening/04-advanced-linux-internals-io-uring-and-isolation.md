@@ -338,7 +338,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 | **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` + `Fixed Buffers` + استطلاع النواة (`SQPOLL`) | تقلّل تبديلات السياق بنموذج Proactor |
 | **`Namespaces` (8)** + `pivot_root` | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا وتمنع هروب `chroot` |
 | **`Cgroups v2`** | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة وFork Bombs وتفرض حصص CPU/IO |
-| **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + `RO rootfs` | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |
+| **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |
 | **`seccomp` + `Landlock`** | قائمة بيضاء للـ Syscalls وتقييد المسارات ([الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)) | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` لغير الموثوق) |
 
 ### 3. تحصين حدود تحميل سياسة العزل (`BoundedSyscallSet`، `deny_unknown_fields`، و`[a-z_][a-z0-9_]*`)

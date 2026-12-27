@@ -49,3 +49,17 @@ pub struct VtableHeader {
 pub fn parse_vtable_header(_bytes: &[u8]) -> Option<VtableHeader> {
     todo!("فكّ ترويسة VtableHeader بطول 24 بايت LE وتحقق من ثوابت المحاذاة")
 }
+
+/// تحدّي الهندسة العكسية لثنائي مجرَّد (`Stripped Binary Challenge` — درس 11.1).
+///
+/// ابنِ الثنائي الهدف مجرَّدًا من جدول الرموز ومعلومات التنقيح من جذر المستودع:
+/// ```bash
+/// RUSTFLAGS="-C strip=symbols -C debuginfo=0" \
+///   cargo build --release --manifest-path examples/Cargo.toml \
+///   -p level-11-security --example re_vault_target
+/// ```
+/// ثم افحص الثنائي الناتج باستخدام `nm` و`strings` و`readelf -lW` و`objdump -d -M intel`
+/// لتتبع دالة التحقق من المفتاح، واعكس التحويل لإعادة المفتاح الصحيح بطول **8 بايت**.
+pub fn recover_stripped_vault_key() -> [u8; 8] {
+    todo!("حلّل الثنائي المجرَّد re_vault_target عبر objdump -d واستعد مفتاح الفتح (8 بايت)")
+}

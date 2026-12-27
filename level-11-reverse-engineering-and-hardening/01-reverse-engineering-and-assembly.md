@@ -2,35 +2,33 @@
 
 عندما تترجم برنامج Rust، يحوّله المترجم إلى تعليمات آلة رقمية داخل ملف تنفيذي (بصيغة **`ELF`** — *Executable and Linkable Format* على Linux). **الهندسة العكسية (`Reverse Engineering`)** وقراءة **لغة التجميع (`Disassembly`)** تعني قراءة هذه التعليمات للتحقق مما ولّده المترجم فعليًا، وحتى لتحليل **الثنائيات المجرَّدة (`Stripped Binaries`)** التي حُذفت منها أسماء الدوال.
 
-**خريطة الدرس:** برنامج عملي يثبّت واجهة دالة ويقيس مؤشرًا عريضًا ← اتفاقيات الاستدعاء وإطارات المكدس ← تثبيت حدود الواجهة الثنائية في Rust ← المؤشرات العريضة وجدول الدوال الافتراضية ← تحسينات الفجوات ← مثال عملي وخطأ كائن السمة ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** برنامج عملي لدالة `fast_xor` على شريحة بايتات ← اتفاقيات الاستدعاء وإطارات المكدس ← قراءة تفكيك `objdump` الحقيقي سطرًا بسطر ← تثبيت حدود الواجهة الثنائية في Rust ← المؤشرات العريضة وجدول الدوال الافتراضية ← تحسينات الفجوات ومختبر الثنائي المجرَّد ← مثال عملي وخطأ كائن السمة ← ملحق التحصين المتقدّم للإنتاج.
 
-## برنامجك الأول: دالة بواجهة ثابتة ومؤشر عريض
+## برنامجك الأول: دالة `fast_xor` على شريحة بايتات
 
-**المشكلة:** كيف تظهر دالة Rust ذات واجهة ثابتة ومؤشر كائن السمة (`&dyn Verifier`) داخل الملف التنفيذي (`ELF`) قبل الغوص في تعليمات التجميع؟
+**المشكلة:** كيف تُترجَم حلقة Rust آمنة تمرّ على شريحة `&mut [u8]` إلى تعليمات معالج فعلية دون فحوصات حدود زائدة، وكيف نتحقق من ذلك في ملف تنفيذي (`ELF`)؟
 
-**التشبيه:** تصدير دالة بـ `extern "C"` و`#[unsafe(no_mangle)]` يشبه **تثبيت لافتة باب رسمية بلغة متّفق عليها دوليًا** حتى يعثر عليها أي رابط أو محلّل عكسي باسمها الدقيق، بينما يشبه `&dyn Verifier` **بطاقة عبور مزدوجة (`16B`)** تحمل رقم الغرفة ودليل الخدمات معًا؛ ويتوقف التشبيه لأن المترجم لا يتحقق من تطابق توقيع المستدعي الأجنبي وقت الربط.
+**التشبيه:** فحص التجميع يشبه **تصوير المحرّك بالأشعة السينية أثناء العمل**: ترى في الكود المصدري حلقة `for` بسيطة، وتكشف الأشعة (`objdump`) كيف فكّها المترجم إلى سجلات سريعة وتدوير بتّات بلا قفزات فحص حدود؛ ويتوقف التشبيه لأن المترجم قد يضمّن الدالة بالكامل ما لم نمنع التضمين بـ `#[inline(never)]`.
 
 ```rust
-use std::mem::size_of;
+#[inline(never)]
+pub fn fast_xor(buf: &mut [u8], mut key: u8) {
+    for byte in buf.iter_mut() {
+        *byte ^= key;
+        key = key.rotate_left(1);
+    }
+}
 
-trait Verifier { fn ok(&self, x: u64) -> bool; }
-struct Gate(u64);
-impl Verifier for Gate { fn ok(&self, x: u64) -> bool { (x ^ self.0) == 0 } }
-
-// SAFETY: اسم الرمز `fast_xor` فريد ولا يتصادم مع رموز الرابط.
-#[unsafe(no_mangle)]
-pub extern "C" fn fast_xor(a: u64, b: u64) -> u64 { a ^ b }
-
-let gate = Gate(0xAA);
-let obj: &dyn Verifier = &gate;
-let (x, sz) = (fast_xor(0xAA, 0xFF), size_of::<&dyn Verifier>());
-println!("xor=0x{x:X} | ok={} | dyn={sz}B", obj.ok(0xAA));
-// xor=0x55 | ok=true | dyn=16B
+let mut payload = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48];
+fast_xor(&mut payload, 0x5A);
+println!("first=0x{:02X} | last=0x{:02X}", payload[0], payload[7]);
+// first=0x1B | last=0x65
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `#[unsafe(no_mangle)]` مع `extern "C"` اسم الدالة `fast_xor` واتفاقية استدعائها في الملف التنفيذي فتُعيد `0x55` (`0xAA ^ 0xFF`).
-2. يحول `let obj: &dyn Verifier = &gate;` المرجع إلى مؤشر عريض بحجم `16` بايت على معمارية 64-بت (عنوان البيانات + عنوان `vtable`)، ثم يستدعي `obj.ok(0xAA)` ديناميكيًا. الآن سنفكّك كل فكرة من هذه الأفكار واحدةً تلو الأخرى.
+1. يمنع `#[inline(never)]` المترجم من دمج الدالة في المستدعي، فتظهر برمز مستقل يمكن تفكيكه بـ `objdump -dC`.
+2. تمرّ `buf.iter_mut()` على كل بايت وتنفّذ عملية `XOR` مع `key` ثم تُدوّر بتّات `key` يسارًا بمقدار بتّ واحد (`rotate_left(1)`).
+3. لأن المكرّر يثبت حدود الشريحة للمترجم، يولّد `LLVM` حلقة سريعة خالية تمامًا من نداءات `panic_bounds_check` — وسنقرأ تفكيكها الحقيقي سطرًا بسطر بعد اتفاقيات الاستدعاء مباشرةً.
 
 ---
 
@@ -71,7 +69,55 @@ ret                        ; سحب عنوان العودة
 
 ---
 
-## 2. تثبيت الواجهة الثنائية (`ABI`) في Rust: لماذا `extern "Rust"` غير مستقر؟
+## 2. قراءة تفكيك `objdump` الحقيقي سطرًا بسطر (`fast_xor`)
+
+**المشكلة:** كيف تربط بين كود Rust المصدري لدالة `fast_xor(buf: &mut [u8], key: u8)` وبين تعليمات `x86_64` الفعلية التي يولّدها `rustc --release` في ملف `ELF`؟
+
+**التشبيه:** قراءة التجميع بعد تحسين `--release` تشبه **مراجعة خطة طباخ محترف يقطّع 4 خضراوات معًا بضربة واحدة بدل واحدة تلو الأخرى**؛ يعيد LLVM صياغة الحلقة ليضاعف السرعة 4 مرّات (`Loop Unrolling`) مع الحفاظ على المعنى الرياضي نفسه.
+
+عند بناء المثال المرفق `cargo build --manifest-path examples/Cargo.toml -p level-11-security --example fast_xor_demo --release` وتشغيل `objdump -dC -M intel`، يولّد المترجم التعليمات الحرفية التالية:
+
+```text
+0000000000014e20 <fast_xor_demo::fast_xor>:
+   14e20: 48 85 f6             test   rsi,rsi          ; هل len == 0؟ (الشريحة في rdi=ptr, rsi=len)
+   14e23: 74 60                je     14e85            ; إن كانت فارغة اقفز فورًا إلى ret
+   14e25: 48 89 f1             mov    rcx,rsi          ; rcx = len (لحساب الباقي len % 4)
+   14e28: 48 89 f8             mov    rax,rdi          ; rax = ptr (مؤشر القراءة والكتابة المتحرك)
+   14e2b: 48 83 e1 03          and    rcx,0x3          ; rcx = len & 3 (باقي القسمة على 4)
+   14e2f: 74 1b                je     14e4c            ; إذا كان الباقي 0 انتقل للحلقة الرئيسية
+   14e40: 30 10                xor    BYTE PTR [rax],dl ; *rax ^= key (المفتاح u8 في dl)
+   14e42: 48 ff c0             inc    rax              ; التقدّم للبايت التالي (ptr += 1)
+   14e45: d0 c2                rol    dl,1             ; key = key.rotate_left(1)
+   14e47: 48 ff c9             dec    rcx              ; إنقاص عدّاد الباقي
+   14e4a: 75 f4                jne    14e40            ; كرّر حتى ينتهي الباقي
+   14e4c: 48 83 fe 04          cmp    rsi,0x4          ; هل len < 4؟
+   14e50: 72 33                jb     14e85            ; إن كان أقل من 4 فقد انتهينا -> ret
+   14e52: 48 01 f7             add    rdi,rsi          ; rdi = ptr + len (حساب مؤشر النهاية)
+   14e60: 30 10                xor    BYTE PTR [rax],dl      ; بايت 0: *rax ^= key
+   14e62: 89 d1                mov    ecx,edx                ; نسخة مؤقتة من key في cl
+   14e64: d0 c1                rol    cl,1                   ; تدوير 1 بت للبايت الثاني
+   14e66: 30 48 01             xor    BYTE PTR [rax+0x1],cl  ; بايت 1: *(rax+1) ^= rol(key, 1)
+   14e69: 89 d1                mov    ecx,edx
+   14e6b: c0 c1 02             rol    cl,0x2                 ; تدوير 2 بت للبايت الثالث
+   14e6e: 30 48 02             xor    BYTE PTR [rax+0x2],cl  ; بايت 2: *(rax+2) ^= rol(key, 2)
+   14e71: 89 d1                mov    ecx,edx
+   14e73: c0 c1 03             rol    cl,0x3                 ; تدوير 3 بت للبايت الرابع
+   14e76: 30 48 03             xor    BYTE PTR [rax+0x3],cl  ; بايت 3: *(rax+3) ^= rol(key, 3)
+   14e79: 48 83 c0 04          add    rax,0x4                ; التقدّم 4 بايتات دفعة واحدة
+   14e7d: c0 c2 04             rol    dl,0x4                 ; تحديث key بـ 4 تدويرات للدورة التالية
+   14e80: 48 39 f8             cmp    rax,rdi                ; هل بلغ المؤشر نهاية الشريحة؟
+   14e83: 75 db                jne    14e60                  ; إذا لم يبلغها عد إلى بداية الحلقة
+   14e85: c3                   ret                           ; عودة فورية بلا prologue/epilogue!
+```
+
+**شرح خطوةً بخطوة:**
+1. **تمرير المعاملات:** الشريحة `&mut [u8]` مؤشر عريض يحتل سجلّين (`rdi = ptr` و`rsi = len`)، والمعامل الثالث `key: u8` يصل في البايت الأدنى من `rdx` وهو السجل **`dl`**؛ ولأنها دالة ورقية (`Leaf`) بلا متغيرات مكدس، استغنى المترجم عن `push rbp` و`sub rsp`.
+2. **معالجة الباقي وحلقة 4×:** يفحص `test rsi, rsi` فراغ الشريحة، ثم تعالج الحلقة القصيرة (`14e40..14e4a`) الباقي `len & 3` بايتًا تلو بايت، وبعدها تحسب `add rdi, rsi` عنوان النهاية وتعالج الحلقة الرئيسية (`14e60..14e83`) **4 بايتات في كل دورة** مع `add rax, 0x4` و`rol dl, 0x4`.
+3. **غياب فحص الحدود:** لاحظ عدم وجود أي نداء إلى `panic_bounds_check` في كامل الدالة؛ لأن المكرّر `iter_mut()` يضمن حسابيًا أن `rax` لا يتجاوز `rdi` أبدًا.
+
+---
+
+## 3. تثبيت الواجهة الثنائية (`ABI`) في Rust: لماذا `extern "Rust"` غير مستقر؟
 
 **المشكلة:** يغيّر مترجم Rust ترتيب حقول الهياكل ويشوّه أسماء الدوال افتراضيًا لتحسين الأداء، فكيف نثبّت اسم الدالة وتخطيط الهيكل للتعامل مع C أو لتتبّعها في التجميع؟
 
@@ -101,7 +147,7 @@ println!("sum={} | size={}B", add_len(&pkt, 16), std::mem::size_of::<Packet>());
 
 ---
 
-## 3. المؤشرات العريضة (`Fat Pointers`) وجدول الدوال الافتراضية (`Vtable`)
+## 4. المؤشرات العريضة (`Fat Pointers`) وجدول الدوال الافتراضية (`Vtable`)
 
 **المشكلة:** بعد تجريد الرموز (`strip`)، كيف تميّز في التجميع بين مؤشّر C عادي ومؤشّر شريحة `&[T]` أو سلسلة `&str` أو كائن سمة `&dyn Trait` في Rust؟
 
@@ -141,7 +187,7 @@ println!("sum={} | size={}B", add_len(&pkt, 16), std::mem::size_of::<Packet>());
 
 ---
 
-## 4. تحسينات الفجوات (`Niche Optimizations`)
+## 5. تحسينات الفجوات (`Niche Optimizations`)
 
 **المشكلة:** تغليف نوع داخل `Option<T>` يحتاج عادةً بايتًا إضافيًا للتمييز بين `Some` و`None`؛ كيف يتفادى `rustc` هذه الكلفة الزائدة في الذاكرة؟
 
@@ -163,6 +209,33 @@ println!("niche sizes: &u64={}B, NonZero={}B, bool={}B",
 1. المرجع `&u64` لا يكون `0x0` أبدًا، و`NonZeroU64` لا يكون `0` أبدًا، فيستغل المترجم هذه القيمة المستحيلة (**الفجوة — `Niche`**) لتمثيل `None` بلا بايت إضافي.
 2. في التجميع يظهر فحص `if let Some(p) = opt_ref` كتعليمة `test rdi, rdi; je ...` تمامًا كفحص `NULL` في C.
 3. يحتل `Option<bool>` بايتًا واحدًا لأن `bool` لا يقبل إلا `0` أو `1`، فتُستخدم إحدى القيم في `2..=255` لتمثيل `None`.
+
+---
+
+## 6. مختبر هندسة عكسية عملي: فك قفل ثنائي مجرَّد (`re_vault_target`)
+
+**المشكلة:** كيف تستخرج مفتاح فتح خزنة من ملف تنفيذي مجرَّد من الرموز (`-C strip=symbols`) لا يحتوي كلمة المرور بنصٍّ واضح في `.rodata`؟
+
+**التشبيه:** تحليل ثنائي مجرَّد يشبه **فحص قفل ميكانيكي عبر سماع طقّات أسنانه**: لا توجد لافتة مكتوب عليها الرقم السري، لكنك تتبع مسار الرسالة النصية في `.rodata` لتصل إلى دالة الفحص، وتقرأ عمليات التدوير والـ `XOR` على المعالج، ثم تعكسها رياضيًا.
+
+ابنِ هدف المختبر المجرَّد من الرموز داخل حزمة المستوى 11 وجرّبه بالأوامر التالية:
+
+```bash
+# 1) بناء الثنائي المجرَّد من الرموز وتجربة مفتاح خاطئ:
+rustc --edition 2024 -O -C strip=symbols \
+  examples/level-11-security/examples/re_vault_target.rs -o /tmp/re_vault_target
+/tmp/re_vault_target wrongkey      # يطبع: LOCKED
+
+# 2) تأكّد من غياب المفتاح النصي واستخرج نقاط الارتكاز (.rodata) ثم فكّ التجميع:
+strings /tmp/re_vault_target | grep -E "LOCKED|UNLOCKED|USAGE"
+readelf -S /tmp/re_vault_target | grep -E "\.text|\.rodata"
+objdump -d -M intel /tmp/re_vault_target | grep -B 20 -A 25 "rol"
+```
+
+**منهجية التحليل (دون حرق الحل):**
+1. ابحث عن السلسلتين `"UNLOCKED"` و`"LOCKED"` في `.rodata`، ثم تتبّع الإشارة إليهما في `.text` (باستخدام `objdump -d -M intel` أو **Ghidra**) للوصول إلى دالة التحقق.
+2. حدّد الثوابت الثلاثة داخل حلقة الفحص: القيمة الابتدائية للحالة، ومقدار التدوير اليساري (`rol`), وثابت الجمع، والمصفوفة المستهدفة المكونة من `8` بايتات في `.rodata`.
+3. اعكس الخطوات بالترتيب المعاكس لكل بايت (طرح الثابت ← تدوير يميني ← `XOR` مع الحالة السابقة)، ثم مرّر المفتاح المستخرج إلى `/tmp/re_vault_target <KEY>` لتتأكّد من طباعة **`UNLOCKED`**، وبعدها طبّق `recover_stripped_vault_key()` في مختبر [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/symbol_and_vtable.rs).
 
 ---
 
@@ -195,7 +268,7 @@ println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>
 2. يؤكّد `size_of::<&dyn Verifier>() == 2 * size_of::<usize>()` حجم `16` بايت على معمارية 64-بت.
 3. تكشف `type_name::<Gate>()` أن سلاسل أسماء الأنواع تبقى مخزَّنة في قسم `.rodata` حتى بعد تجريد جدول الرموز.
 
-> **حزمة عملية ومختبر بداية:** جرّب `rotl32` ومصنّف تشويه الرموز `classify_rust_symbol` ومحلّل ترويسة `parse_vtable_header` في `abi.rs` داخل [`examples/level-11-security`](../examples/level-11-security)، وطبّقها أولًا من اختبارات فاشلة في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+> **حزمة عملية ومختبر بداية:** جرّب `fast_xor_demo` و`re_vault_target` ومصنّف تشويه الرموز `classify_rust_symbol` ومحلّل ترويسة `parse_vtable_header` في [`examples/level-11-security`](../examples/level-11-security)، وطبّقها مع `recover_stripped_vault_key` من اختبارات فاشلة في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 
@@ -283,22 +356,29 @@ println!("bswap_and_rotr64 ABI verified");
   - **التطبيق المرجعي في المستوى 11:** توفّر [`examples/level-11-security/src/abi.rs`](../examples/level-11-security/src/abi.rs) (المُصدَّرة عبر [`examples/level-11-security/src/lib.rs`](../examples/level-11-security/src/lib.rs)) تصنيف `ManglingScheme` (`classify_rust_symbol`) وفك ترويسة `VtableHeader` (`parse_vtable_header`).
 - **بصمة `core::panicking::panic_bounds_check`:** كل فهرسة `slice[i]` لم يثبت LLVM سلامتها تولّد مقارنة `cmp i, len; jae .Lpanic` تقفز لكتلة باردة تمرّر هيكل `core::panic::Location` (اسم الملف والسطر والعمود). البحث عنها في Ghidra يدلّك فورًا على حلقات معالجة المخازن.
 
-### 2. فحص التجميع الفعلي وتقليص البصمة الثنائية (`cargo asm`, `objdump`, `RUSTFLAGS`)
+### 2. فحص التجميع الفعلي والدفاعات الافتراضية لثنائي `ELF` (`objdump`, `readelf`)
 
-استخدم الأوامر التالية لفحص التجميع الناتج لأي دالة وتقليص الرموز والمسارات المحلية المسربة في بناء الإصدار:
+استخدم الأوامر التالية لفحص التجميع الناتج وتقليص الرموز، والتحقق بـ `readelf` مما يفعّله `rustc` **افتراضيًا** على Linux دون أي `RUSTFLAGS`:
 
 ```bash
-# 1) فك تجميع دالة واحدة بتحسينات الإصدار (يتطلب cargo-show-asm):
-cargo asm --release my_crate::fast_xor
+# 1) فك تجميع دالة واحدة بتحسينات الإصدار (cargo-show-asm أو objdump -dC):
+cargo asm --release --example fast_xor_demo fast_xor_demo::fast_xor
+objdump -dC -M intel target/release/examples/fast_xor_demo | grep -A 28 "<fast_xor_demo::fast_xor>:"
 
-# 2) فك تجميع الثنائي مع فك تشويه أسماء Rust (Demangle):
-objdump -dC target/release/my_app | grep -A 20 "<fast_xor>:"
+# 2) فحص دفاعات ELF الافتراضية على Linux (PIE + NX + RELRO مفعّلة افتراضيًا بلا RUSTFLAGS):
+readelf -h target/release/examples/fast_xor_demo | grep Type
+# Type: DYN (Position-Independent Executable file)
+readelf -lW target/release/examples/fast_xor_demo | grep -E "GNU_STACK|GNU_RELRO"
+# GNU_STACK ... RW (NX مفعّل) | GNU_RELRO ... R (RELRO مفعّل)
+readelf -d target/release/examples/fast_xor_demo | grep -E "BIND_NOW|FLAGS"
 
 # 3) إزالة المسارات وتجريد الرموز أو فصل DWARF في أرشيف .dwp (مع debuginfo=2):
 RUSTFLAGS="-C debuginfo=2 -C split-debuginfo=packed -C strip=symbols -C panic=abort \
-  --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" \
+  -C link-arg=-Wl,-z,relro,-z,now --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" \
   cargo build --release
 ```
+
+لاحظ أن `rustc` على `x86_64-unknown-linux-gnu` يفعّل **`PIE`** و **`NX`** و **`Partial RELRO`** تلقائيًا دون أي أعلام إضافية (وتضيف بعض توزيعات Linux علم `BIND_NOW` لـ `Full RELRO` افتراضيًا)؛ لذا مرّر `-C link-arg=-Wl,-z,relro,-z,now` صراحةً لضمان `Full RELRO` على كل التوزيعات، وتفاصيل التحصين العتادي في [الدرس 11.2](02-memory-mitigations-and-side-channels.md).
 
 ### 3. ماذا تُزيل أعلام التحصين وماذا تترك خلفها؟
 

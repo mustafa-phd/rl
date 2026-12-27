@@ -160,65 +160,106 @@ fn isolation_policy_validates_baseline_and_seccomp_allowlist() {
 }
 
 #[test]
-fn slsa_artifact_typestate_verifies_builder_and_digest_before_deploy() {
+fn slsa_artifact_typestate_verifies_signature_builder_and_digest_before_deploy() {
     use rl_test_utils::assert_send_sync;
     assert_send_sync::<Artifact<Unverified>>();
     assert_send_sync::<Artifact<ProvenanceVerified>>();
 
-    let att = SlsaAttestation {
-        artifact_name: "edge-gw",
-        expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
-        trusted_builder: "github-actions-slsa3",
-    };
+    let trusted_key = [0x42u8; 32];
+    let attacker_key = [0x99u8; 32];
+    let make_att =
+        |name: &'static str, builder: &'static str, sha: &'static str, key: &[u8; 32]| {
+            SlsaAttestation {
+                artifact_name: name,
+                expected_sha256: sha,
+                builder_id: builder,
+                signature_mac: sign_slsa_attestation(key, name, builder, sha),
+            }
+        };
 
+    let att = make_att(
+        "edge-gw",
+        "github-actions-slsa3",
+        "e3b0c44298fc1c149afbf4c8996fb924",
+        &trusted_key,
+    );
+
+    // 1. رفض ثنائي "backdoor" مزوّر بمفتاح مهاجم أو توقيع معدَّل حتى لو تطابقت كل السلاسل!
+    let forged_backdoor_att = make_att(
+        "backdoor",
+        "github-actions-slsa3",
+        "deadbeefdeadbeefdeadbeefdeadbeef",
+        &attacker_key,
+    );
+    let backdoor = Artifact::new("backdoor", "deadbeefdeadbeefdeadbeefdeadbeef");
+    assert_eq!(
+        backdoor
+            .verify(&forged_backdoor_att, "github-actions-slsa3", &trusted_key)
+            .unwrap_err(),
+        ProvenanceError::InvalidSignature
+    );
+
+    let mut tampered_att = att;
+    tampered_att.signature_mac[0] ^= 0x01;
+    assert_eq!(
+        Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924")
+            .verify(&tampered_att, "github-actions-slsa3", &trusted_key)
+            .unwrap_err(),
+        ProvenanceError::InvalidSignature
+    );
+
+    // 2. التحقق بالترتيب بعد نجاح التوقيع: الاسم -> الباني الموثوق -> البصمة
     let wrong_name = Artifact::new("other-service", "e3b0c44298fc1c149afbf4c8996fb924");
     assert_eq!(
-        wrong_name.verify(&att, "github-actions-slsa3").unwrap_err(),
+        wrong_name
+            .verify(&att, "github-actions-slsa3", &trusted_key)
+            .unwrap_err(),
         ProvenanceError::ArtifactNameMismatch
     );
 
     let bad_builder = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
     assert_eq!(
-        bad_builder.verify(&att, "untrusted-ci").unwrap_err(),
+        bad_builder
+            .verify(&att, "other-trusted-ci", &trusted_key)
+            .unwrap_err(),
         ProvenanceError::UntrustedBuilder
     );
 
-    let empty_builder_att = SlsaAttestation {
-        artifact_name: "edge-gw",
-        expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
-        trusted_builder: "",
-    };
+    let empty_builder_att = make_att(
+        "edge-gw",
+        "",
+        "e3b0c44298fc1c149afbf4c8996fb924",
+        &trusted_key,
+    );
     let empty_builder_art = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
     assert_eq!(
         empty_builder_art
-            .verify(&empty_builder_att, "")
+            .verify(&empty_builder_att, "", &trusted_key)
             .unwrap_err(),
         ProvenanceError::UntrustedBuilder
     );
 
     let bad_digest = Artifact::new("edge-gw", "00000000000000000000000000000000");
     assert_eq!(
-        bad_digest.verify(&att, "github-actions-slsa3").unwrap_err(),
+        bad_digest
+            .verify(&att, "github-actions-slsa3", &trusted_key)
+            .unwrap_err(),
         ProvenanceError::DigestMismatch
     );
 
-    let empty_att = SlsaAttestation {
-        artifact_name: "edge-gw",
-        expected_sha256: "",
-        trusted_builder: "github-actions-slsa3",
-    };
+    let empty_att = make_att("edge-gw", "github-actions-slsa3", "", &trusted_key);
     let empty_art = Artifact::new("edge-gw", "");
     assert_eq!(
         empty_art
-            .verify(&empty_att, "github-actions-slsa3")
+            .verify(&empty_att, "github-actions-slsa3", &trusted_key)
             .unwrap_err(),
         ProvenanceError::DigestMismatch
     );
 
     let raw = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
     let verified = raw
-        .verify(&att, "github-actions-slsa3")
-        .expect("يجب أن ينجح التحقق عند تطابق اسم الثنائي والباني والبصمة");
+        .verify(&att, "github-actions-slsa3", &trusted_key)
+        .expect("يجب أن ينجح التحقق عند صحة التوقيع وتطابق الاسم والباني والبصمة");
     assert_eq!(verified.sha256(), "e3b0c44298fc1c149afbf4c8996fb924");
     assert_eq!(deploy_verified(&verified), "edge-gw");
 }

@@ -201,13 +201,16 @@ impl HardenedReleaseGate<Pending> {
     pub fn attest(
         self,
         _attestation: &SlsaAttestation,
-        _builder_id: &str,
+        _trusted_builder: &str,
+        _verifying_key: &[u8; 32],
         _vtable_bytes: &[u8],
         _incoming_traceparent: &str,
         _child_span_id: &str,
     ) -> Result<HardenedReleaseGate<Attested>, GateError> {
         let _ = (&self.state, Artifact::new(self.artifact_name, self.sha256));
-        todo!("تحقق من SLSA و VtableHeader و W3C traceparent قبل الانتقال إلى Attested")
+        todo!(
+            "تحقق من توقيع SLSA وثوابته و VtableHeader و W3C traceparent قبل الانتقال إلى Attested"
+        )
     }
 }
 

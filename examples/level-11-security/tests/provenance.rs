@@ -483,3 +483,30 @@ fn artifact_verify_rejects_mismatched_artifact_name_even_when_digest_matches() {
         })
     );
 }
+
+#[test]
+fn slsa_gate_rejects_forged_backdoor_artifact_without_trusted_ed25519_signature() {
+    let trusted_key = sample_signing_key();
+    let attacker_key = other_signing_key();
+    let policy = sample_policy(&trusted_key);
+    let backdoor_bytes = b"\x7fELF-backdoor-payload";
+
+    // المهاجم يبني إثبات SLSA يحمل اسم "backdoor" وبصمة SHA-256 المطابقة وهوية الباني الموثوق
+    // لكنه يوقّعه بمفتاحه الخاص (أو يزوّر التوقيع) — يجب رفضه بـ InvalidSignature!
+    let attacker_prov = SlsaProvenance {
+        artifact_name: "backdoor".into(),
+        expected_sha256_hex: compute_sha256_hex(backdoor_bytes),
+        builder_id: TRUSTED_BUILDER.into(),
+        sbom: vec![SbomComponent {
+            name: "backdoor".into(),
+            version: "0.1.0".into(),
+            sha256_hex: compute_sha256_hex(backdoor_bytes),
+        }],
+    };
+    let forged_signed = SignedSlsaProvenance::sign(&attacker_prov, &attacker_key);
+    let backdoor = Artifact::new("backdoor", backdoor_bytes.to_vec());
+    assert_eq!(
+        backdoor.verify(&forged_signed, &policy),
+        Err(PolicyViolation::InvalidSignature)
+    );
+}

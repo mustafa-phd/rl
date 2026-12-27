@@ -1,5 +1,6 @@
 use level_11_security::abi::{
-    ManglingScheme, VtableHeader, classify_rust_symbol, parse_vtable_header, rotl32,
+    ManglingScheme, VtableHeader, classify_rust_symbol, parse_vtable_header, recover_re_vault_key,
+    rotl32,
 };
 
 #[test]
@@ -107,4 +108,55 @@ fn parse_vtable_header_decodes_le_fields_and_validates_alignment() {
     let mut bad_align = raw;
     bad_align[16..24].copy_from_slice(&6u64.to_le_bytes());
     assert_eq!(parse_vtable_header(&bad_align), None);
+}
+
+#[test]
+fn stripped_binary_re_vault_target_unlocks_with_recovered_key() {
+    use std::path::Path;
+    use std::process::Command;
+
+    let encoded = [0x5D, 0x60, 0x87, 0xAB, 0x73, 0x4D, 0x26, 0xAF];
+    let recovered = recover_re_vault_key(&encoded);
+    let key_str = std::str::from_utf8(&recovered).expect("recovered key must be ASCII");
+    assert_eq!(key_str, "R5-Vault");
+
+    // نبني الثنائي في مجلد مؤقت مع تجريد الرموز (-C strip=symbols) للتحقق الفعلي
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_path = manifest_dir.join("examples/re_vault_target.rs");
+    let temp_dir = tempfile::tempdir().expect("tempdir for stripped binary");
+    let bin_path = temp_dir.path().join("re_vault_target_stripped");
+
+    let rustc_status = Command::new("rustc")
+        .args(["--edition", "2024", "-O", "-C", "strip=symbols", "-o"])
+        .arg(&bin_path)
+        .arg(&src_path)
+        .status()
+        .expect("run rustc to build stripped binary");
+    assert!(
+        rustc_status.success(),
+        "rustc build of stripped target failed"
+    );
+
+    // التحقق من عدم وجود المفتاح الخام كنص صريح داخل بايتات الثنائي المجرَّد
+    let bin_bytes = std::fs::read(&bin_path).expect("read stripped binary");
+    assert!(
+        !bin_bytes.windows(recovered.len()).any(|w| w == recovered),
+        "plaintext unlock key must not appear verbatim in stripped binary"
+    );
+
+    // المفتاح الخاطئ يفشل بـ LOCKED ورمز خروج 1
+    let bad_out = Command::new(&bin_path)
+        .arg("WRONGKEY")
+        .output()
+        .expect("run stripped binary with wrong key");
+    assert!(!bad_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&bad_out.stdout).trim(), "LOCKED");
+
+    // المفتاح المستخرج عبر الهندسة العكسية ينجح بـ UNLOCKED ورمز خروج 0
+    let ok_out = Command::new(&bin_path)
+        .arg(key_str)
+        .output()
+        .expect("run stripped binary with recovered key");
+    assert!(ok_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "UNLOCKED");
 }
