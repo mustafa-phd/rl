@@ -36,10 +36,7 @@ pub(in crate::ast::taint) fn expr_is_unconditional_terminator(expr: &Expr) -> bo
     expr_is_unconditional_terminator_shared(expr, &ConstBoolLookup::Root(&scope))
 }
 
-pub(in crate::ast::taint) fn expr_is_unconditional_terminator_in(
-    expr: &Expr,
-    env: &mut ConstBoolScope,
-) -> bool {
+pub fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBoolScope) -> bool {
     expr_is_unconditional_terminator_shared(expr, &ConstBoolLookup::Root(env))
 }
 

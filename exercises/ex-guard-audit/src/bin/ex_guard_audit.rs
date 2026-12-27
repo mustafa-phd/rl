@@ -33,10 +33,10 @@ use ex_guard_audit::{
     audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
     audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
     audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
-    audit_provenance_structs, audit_safety_comments_for_parsed, audit_session_auth_drift,
-    audit_stack_buf_zeroize, audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
-    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
-    inspect_exercise_ast,
+    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safety_comments_for_parsed,
+    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret_with_context,
+    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_with_context,
+    extract_symbol_index, inspect_exercise_ast,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +146,7 @@ const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
     ("level11_empty_signer", audit_level11_empty_signer),
     ("level11_vault_xor", audit_level11_vault_xor),
     ("level11_slsa_gate", audit_level11_slsa_gate),
+    ("safe_raw_ptr_write", audit_safe_raw_ptr_write),
 ];
 
 const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
@@ -193,6 +194,7 @@ const AST_CHECKS: &[&str] = &[
     "level11_empty_signer",
     "level11_vault_xor",
     "level11_slsa_gate",
+    "safe_raw_ptr_write",
     "exercise_inspect",
     "symbol_index",
     "safety",
@@ -370,6 +372,7 @@ fn push_batch_parse_errors<'a>(
         "level11_empty_signer",
         "level11_vault_xor",
         "level11_slsa_gate",
+        "safe_raw_ptr_write",
     ] {
         if want(name) {
             push_parse_err(name);

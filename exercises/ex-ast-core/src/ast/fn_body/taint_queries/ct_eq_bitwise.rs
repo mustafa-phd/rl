@@ -68,7 +68,7 @@ fn scan_block_for_ct_cmp_ops(
             }
             Stmt::Expr(expr, _) => {
                 scan_expr_for_ct_cmp_ops(expr, scopes, const_bools, flags);
-                if expr_is_terminator(expr) {
+                if expr_is_terminator(expr, const_bools) {
                     break;
                 }
             }

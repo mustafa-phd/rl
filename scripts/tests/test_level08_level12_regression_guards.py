@@ -145,6 +145,32 @@ class TestSafeRawPtrWriteGuard(unittest.TestCase):
         self.assertEqual(len(errors), 1, f"expected 1 error, got {errors}")
         self.assertIn("safe-raw-ptr-write lint", errors[0])
 
+    def test_rejects_aliased_raw_ptr_imported_write_paren_deref_and_replace_swap(self) -> None:
+        bypass_snippets = (
+            "type RawBuf = *mut u8;\n"
+            "pub fn write_alias(dst: RawBuf, val: u8) {\n"
+            "    unsafe { *dst = val; }\n"
+            "}\n",
+            "use core::ptr::write;\n"
+            "pub fn write_imported(dst: *mut u8, val: u8) {\n"
+            "    unsafe { write(dst, val); }\n"
+            "}\n",
+            "pub fn write_paren(p: *mut u32) {\n"
+            "    unsafe { *(p) = 1; }\n"
+            "}\n",
+            "pub fn write_replace(p: *mut u32, v: u32) -> u32 {\n"
+            "    unsafe { core::ptr::replace(p, v) }\n"
+            "}\n",
+            "pub fn write_swap(a: *mut u32, b: *mut u32) {\n"
+            "    unsafe { core::ptr::swap(a, b); }\n"
+            "}\n",
+        )
+        for idx, snippet in enumerate(bypass_snippets):
+            errors: list[str] = []
+            verify_safe_raw_ptr_write_code(snippet, f"bypass_{idx}.rs", errors)
+            self.assertEqual(len(errors), 1, f"bypass {idx} should fail, got {errors}")
+            self.assertIn("safe-raw-ptr-write lint", errors[0])
+
 
 class TestLevel08NormalizePathAndVfmaddGuards(unittest.TestCase):
     """Tests for Level 8 `normalize_path("//")` and `vfmadd231ps` accuracy guards."""

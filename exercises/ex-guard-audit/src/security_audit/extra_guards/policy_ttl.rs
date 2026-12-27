@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident};
+use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
 
@@ -38,51 +38,83 @@ const TTL_HASHED_KEY_PARAMS: &[&str] = &[
     "raw_token",
 ];
 
-fn type_is_raw_bool(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => type_is_raw_bool(&g.elem),
-        Type::Paren(p) => type_is_raw_bool(&p.elem),
-        Type::Reference(r) => type_is_raw_bool(&r.elem),
-        Type::Path(tp) => tp.path.is_ident("bool"),
+fn type_is_raw_bool_inner(
+    ty: &Type,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
+        Type::Reference(r) => type_is_raw_bool_inner(&r.elem, resolver, v),
+        Type::Path(tp) => tp.qself.is_none() && tp.path.is_ident("bool"),
         _ => false,
-    }
+    })
 }
 
-fn type_is_impl_into_string(ty: &Type) -> bool {
-    let Type::ImplTrait(it) = ty else {
+fn type_is_raw_bool(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
+    type_is_raw_bool_inner(ty, resolver, &mut HashSet::new())
+}
+
+fn bound_is_into_string(bound: &TypeParamBound, resolver: &LocalTypeResolver<'_>) -> bool {
+    let TypeParamBound::Trait(tb) = bound else {
         return false;
     };
-    it.bounds.iter().any(|bound| {
-        let TypeParamBound::Trait(tb) = bound else {
+    let Some(last) = tb.path.segments.last() else {
+        return false;
+    };
+    if last.ident != "Into" {
+        return false;
+    }
+    let PathArguments::AngleBracketed(ab) = &last.arguments else {
+        return false;
+    };
+    ab.args.iter().any(|arg| {
+        let GenericArgument::Type(inner) = arg else {
             return false;
         };
-        let Some(last) = tb.path.segments.last() else {
-            return false;
-        };
-        if last.ident != "Into" {
-            return false;
-        }
-        let PathArguments::AngleBracketed(ab) = &last.arguments else {
-            return false;
-        };
-        ab.args.iter().any(|arg| {
+        resolver.type_matches_resolved(inner, &mut HashSet::new(), &mut |resolved, _| {
             matches!(
-                arg,
-                GenericArgument::Type(Type::Path(tp))
-                    if tp.path.segments.last().is_some_and(|s| s.ident == "String")
+                resolved,
+                Type::Path(tp) if tp.qself.is_none() && tp.path.segments.last().is_some_and(|s| s.ident == "String")
             )
         })
     })
 }
 
+fn type_is_impl_into_string(
+    ty: &Type,
+    sig_generics: &syn::Generics,
+    impl_generics: &syn::Generics,
+    resolver: &LocalTypeResolver<'_>,
+) -> bool {
+    match unwrap_type_parens_groups(ty) {
+        Type::ImplTrait(it) => it
+            .bounds
+            .iter()
+            .any(|bound| bound_is_into_string(bound, resolver)),
+        Type::Path(tp) if tp.qself.is_none() => {
+            let Some(ident) = tp.path.get_ident() else {
+                return false;
+            };
+            let param_name = strip_raw_ident(ident);
+            LocalTypeResolver::any_bound_for_type_param(sig_generics, &param_name, |b| {
+                bound_is_into_string(b, resolver)
+            }) || LocalTypeResolver::any_bound_for_type_param(impl_generics, &param_name, |b| {
+                bound_is_into_string(b, resolver)
+            })
+        }
+        _ => false,
+    }
+}
+
 fn check_sig_raw_bool_params(
     sig: &syn::Signature,
     item_label: &str,
+    resolver: &LocalTypeResolver<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     for input in &sig.inputs {
         if let FnArg::Typed(pt) = input
-            && type_is_raw_bool(&pt.ty)
+            && type_is_raw_bool(&pt.ty, resolver)
         {
             let param_name = match pt.pat.as_ref() {
                 Pat::Ident(pi) => pi.ident.to_string(),
@@ -105,6 +137,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     parsed: &ParsedSource,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
+    let resolver = LocalTypeResolver::from_file(parsed.file());
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default(),
@@ -113,7 +146,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                 let name = st.ident.to_string();
                 if BOOL_FORBIDDEN_POLICY_STRUCTS.contains(&name.as_str()) {
                     for f in &st.fields {
-                        if type_is_raw_bool(&f.ty) {
+                        if type_is_raw_bool(&f.ty, &resolver) {
                             let fname = f
                                 .ident
                                 .as_ref()
@@ -134,7 +167,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
             Item::Fn(func) => {
                 let name = func.sig.ident.to_string();
                 if BOOL_FORBIDDEN_POLICY_FNS.contains(&name.as_str()) {
-                    check_sig_raw_bool_params(&func.sig, &name, findings);
+                    check_sig_raw_bool_params(&func.sig, &name, &resolver, findings);
                 }
             }
             Item::Impl(imp) => {
@@ -151,6 +184,7 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                 check_sig_raw_bool_params(
                                     &m.sig,
                                     &format!("CorsAllowOrigin::{mname}"),
+                                    &resolver,
                                     findings,
                                 );
                             }
@@ -400,32 +434,36 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
     } else {
         collect_pure_wrapper_types(parsed, manual_drop_types)
     };
-    walk_items_prod(&parsed.file().items, &mut |item| {
-        let Item::Impl(imp) = item else {
-            return;
-        };
-        if let Some((_, tp, _)) = &imp.trait_
-            && tp
-                .segments
-                .last()
-                .is_some_and(|s| s.ident == "ZeroizeOnDrop")
-            && imp.items.is_empty()
-            && let Some(tname) = type_root_ident_str(&imp.self_ty)
-            && !manual_drop_types.contains(&tname)
-            && (is_ttl_consumer || !pure_wrappers.contains(&tname))
-        {
-            let detail = format!(
-                "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
-            );
-            findings.push(SecurityAuditFinding {
-                line: line_of(imp.impl_token.span),
-                kind: "ttl_empty_zeroize_on_drop_without_drop",
-                item_name: tname,
-                detail,
-                audit: "ttl_store_hygiene",
-            });
-        }
-    });
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default().with_skip_cfg_test(true),
+        &mut |item, _ctx| {
+            let Item::Impl(imp) = item else {
+                return;
+            };
+            if let Some((_, tp, _)) = &imp.trait_
+                && tp
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "ZeroizeOnDrop")
+                && imp.items.is_empty()
+                && let Some(tname) = type_root_ident_str(&imp.self_ty)
+                && !manual_drop_types.contains(&tname)
+                && (is_ttl_consumer || !pure_wrappers.contains(&tname))
+            {
+                let detail = format!(
+                    "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
+                );
+                findings.push(SecurityAuditFinding {
+                    line: line_of(imp.impl_token.span),
+                    kind: "ttl_empty_zeroize_on_drop_without_drop",
+                    item_name: tname,
+                    detail,
+                    audit: "ttl_store_hygiene",
+                });
+            }
+        },
+    );
 }
 
 pub(super) fn audit_ttl_consumer_hygiene(
@@ -440,7 +478,8 @@ pub(super) fn audit_ttl_consumer_hygiene(
     // 2) Reject empty `impl ZeroizeOnDrop for T {}` without `impl Drop for T`.
     scan_empty_zeroize_on_drop_without_drop(parsed, manual_drop_types, true, findings);
 
-    // 3) Reject public methods taking `impl Into<String>` for hashed key params.
+    // 3) Reject public methods taking `impl Into<String>` or generic `S: Into<String>` for hashed key params.
+    let resolver = LocalTypeResolver::from_file(parsed.file());
     walk_items_prod(&parsed.file().items, &mut |item| {
         let Item::Impl(imp) = item else {
             return;
@@ -459,7 +498,12 @@ pub(super) fn audit_ttl_consumer_hygiene(
                     {
                         let pname = pi.ident.to_string();
                         if TTL_HASHED_KEY_PARAMS.contains(&pname.as_str())
-                            && type_is_impl_into_string(&pt.ty)
+                            && type_is_impl_into_string(
+                                &pt.ty,
+                                &m.sig.generics,
+                                &imp.generics,
+                                &resolver,
+                            )
                         {
                             findings.push(SecurityAuditFinding {
                                 line: line_of(pt.span()),

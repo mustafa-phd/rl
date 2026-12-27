@@ -271,6 +271,13 @@ impl<'a> LocalTypeResolver<'a> {
                         self.collect_items(inner);
                     }
                 }
+                Item::Fn(f) if f.sig.ident == "__ex_guard_audit_snippet" => {
+                    for stmt in &f.block.stmts {
+                        if let syn::Stmt::Item(inner) = stmt {
+                            self.collect_items(std::slice::from_ref(inner));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -321,6 +328,97 @@ impl<'a> LocalTypeResolver<'a> {
         Some((key.to_owned(), target))
     }
 
+    /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية بأمان ثم يُطبّق `predicate` على النوع النهائي.
+    pub fn type_matches_resolved(
+        &self,
+        ty: &Type,
+        visiting: &mut HashSet<String>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+    ) -> bool {
+        let inner = unwrap_type_parens_groups(ty);
+        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
+            let ok = self.type_matches_resolved(resolved, visiting, predicate);
+            visiting.remove(&alias);
+            return ok;
+        }
+        predicate(inner, visiting)
+    }
+
+    /// يفحص نوع الذات المؤهَّلة (`<SelfTy as Trait>::Assoc`) في `TypePath` عبر `type_matches_resolved`.
+    pub fn qself_matches(
+        &self,
+        tp: &syn::TypePath,
+        visiting: &mut HashSet<String>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+    ) -> bool {
+        tp.qself
+            .as_ref()
+            .is_some_and(|qs| self.type_matches_resolved(&qs.ty, visiting, predicate))
+    }
+
+    /// يتجوّل عبر معاملات الأنواع العامة (`generics.params`) وجمل `where` (`generics.where_clause`)،
+    /// ويستدعي `on_type` على الأنواع الافتراضية والمقيَّدة و`on_bound` على كل قيد سمة (`TypeParamBound`).
+    pub fn any_generic_type_or_bound_in(
+        generics: &syn::Generics,
+        mut on_type: impl FnMut(&Type) -> bool,
+        mut on_bound: impl FnMut(&syn::TypeParamBound) -> bool,
+    ) -> bool {
+        for param in &generics.params {
+            if let syn::GenericParam::Type(tp) = param {
+                if tp.default.as_ref().is_some_and(&mut on_type) {
+                    return true;
+                }
+                if tp.bounds.iter().any(&mut on_bound) {
+                    return true;
+                }
+            }
+        }
+        if let Some(wc) = &generics.where_clause {
+            for pred in &wc.predicates {
+                if let syn::WherePredicate::Type(pt) = pred
+                    && (on_type(&pt.bounded_ty) || pt.bounds.iter().any(&mut on_bound))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// يفحص جميع قيود السمة المرتبطة بمعامل نوع محدَّد (`param_ident`) سواء في `generics.params`
+    /// أو في جملة `where` (`where S: ...`).
+    pub fn any_bound_for_type_param(
+        generics: &syn::Generics,
+        param_ident: &str,
+        mut pred: impl FnMut(&syn::TypeParamBound) -> bool,
+    ) -> bool {
+        let target = strip_raw_ident_str(param_ident);
+        for param in &generics.params {
+            if let syn::GenericParam::Type(tp) = param
+                && strip_raw_ident(&tp.ident) == target
+                && tp.bounds.iter().any(&mut pred)
+            {
+                return true;
+            }
+        }
+        if let Some(wc) = &generics.where_clause {
+            for wp in &wc.predicates {
+                if let syn::WherePredicate::Type(pt) = wp
+                    && let Type::Path(tp) = unwrap_type_parens_groups(&pt.bounded_ty)
+                    && tp.qself.is_none()
+                    && tp
+                        .path
+                        .get_ident()
+                        .is_some_and(|id| strip_raw_ident(id) == target)
+                    && pt.bounds.iter().any(&mut pred)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// يفحص جميع حقول بنية أو تعداد محلي عبر `predicate` مع كشف الدورات (يفشل مغلقًا `false` عند الدورة).
     /// يعيد `None` إذا لم يكن `name` بنية أو تعدادًا محليًا.
     pub fn all_fields_satisfy(
@@ -346,20 +444,9 @@ impl<'a> LocalTypeResolver<'a> {
         target: &str,
         visiting: &mut HashSet<String>,
     ) -> bool {
-        let mut inner = ty;
-        loop {
-            match inner {
-                Type::Group(g) => inner = &g.elem,
-                Type::Paren(p) => inner = &p.elem,
-                _ => break,
-            }
-        }
-        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
-            let ok = self.type_is_ident_resolved(resolved, target, visiting);
-            visiting.remove(&alias);
-            return ok;
-        }
-        matches!(inner, Type::Path(tp) if tp.path.is_ident(target))
+        self.type_matches_resolved(ty, visiting, &mut |inner, _| {
+            matches!(inner, Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident(target))
+        })
     }
 
     /// يتحقق مما إذا كان النوع يطابق أحد أغلفة الحجب المعلَنة (مباشرةً أو داخل `&`/`Option`/`Box`/`Arc`/`Rc` أو اسم مستعار محلي).
@@ -369,21 +456,8 @@ impl<'a> LocalTypeResolver<'a> {
         wrappers: &[&str],
         visiting: &mut HashSet<String>,
     ) -> bool {
-        let mut inner = ty;
-        loop {
-            match inner {
-                Type::Group(g) => inner = &g.elem,
-                Type::Paren(p) => inner = &p.elem,
-                _ => break,
-            }
-        }
-        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
-            let ok = self.type_matches_any_wrapper(resolved, wrappers, visiting);
-            visiting.remove(&alias);
-            return ok;
-        }
-        match inner {
-            Type::Reference(tr) => self.type_matches_any_wrapper(&tr.elem, wrappers, visiting),
+        self.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
+            Type::Reference(tr) => self.type_matches_any_wrapper(&tr.elem, wrappers, v),
             Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
                 let id = strip_raw_ident(&last.ident);
                 wrappers.contains(&id.as_str())
@@ -391,10 +465,22 @@ impl<'a> LocalTypeResolver<'a> {
                         && matches!(
                             &last.arguments,
                             syn::PathArguments::AngleBracketed(ab)
-                                if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i) if self.type_matches_any_wrapper(i, wrappers, visiting)))
+                                if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i) if self.type_matches_any_wrapper(i, wrappers, v)))
                         ))
             }
             _ => false,
+        })
+    }
+}
+
+/// يفكّ أغلفة `Type::Group` و`Type::Paren` المتداخلة حول نوع `syn::Type`.
+#[must_use]
+pub fn unwrap_type_parens_groups(mut ty: &Type) -> &Type {
+    loop {
+        match ty {
+            Type::Group(g) => ty = &g.elem,
+            Type::Paren(p) => ty = &p.elem,
+            _ => return ty,
         }
     }
 }

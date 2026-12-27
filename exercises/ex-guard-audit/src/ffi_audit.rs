@@ -21,7 +21,8 @@ use syn::{
 };
 use type_layout::is_ffi_safe_type;
 use unwind::{
-    is_genuine_catch_unwind, stmt_shadows_catch_unwind, unwrap_pg, use_tree_shadows_catch_unwind,
+    UnwindShadow, is_genuine_catch_unwind, stmt_adds_any_shadow, stmt_shadow_update, unwrap_pg,
+    use_tree_shadows_catch_unwind, use_tree_shadows_panic, use_tree_shadows_std,
 };
 
 use crate::security_audit::SecurityAuditFinding;
@@ -167,7 +168,9 @@ struct FileFfiContext<'a> {
     local_aliases: HashMap<String, &'a Type>,
     test_fn_lines: Vec<(usize, usize)>,
     shadowed_catch_unwind: bool,
-    local_panic_mod: bool,
+    shadowed_panic: bool,
+    shadowed_std: bool,
+    extern_std_shadowed: bool,
     local_infallible_fns: HashSet<String>,
 }
 
@@ -202,17 +205,37 @@ impl<'a> FileFfiContext<'a> {
                     let n = f.sig.ident.to_string();
                     if n == "catch_unwind" {
                         self.shadowed_catch_unwind = true;
-                    } else if block_is_unwind_safe(&f.block, &FileFfiContext::default(), true) {
+                    } else if block_is_unwind_safe(
+                        &f.block,
+                        &FileFfiContext::default(),
+                        UnwindShadow {
+                            catch_unwind: true,
+                            panic: true,
+                            std_mod: true,
+                        },
+                    ) {
                         self.local_infallible_fns.insert(n);
                     }
                 }
                 Item::Const(c) if c.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
                 Item::Static(s) if s.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
-                Item::Use(u) if use_tree_shadows_catch_unwind(&u.tree) => {
-                    self.shadowed_catch_unwind = true;
+                Item::ExternCrate(ec) => {
+                    if let Some((_, alias)) = &ec.rename {
+                        self.shadowed_panic |= alias == "panic";
+                        if alias == "std" {
+                            self.shadowed_std = true;
+                            self.extern_std_shadowed = true;
+                        }
+                    }
+                }
+                Item::Use(u) => {
+                    self.shadowed_catch_unwind |= use_tree_shadows_catch_unwind(&u.tree);
+                    self.shadowed_panic |= use_tree_shadows_panic(&u.tree);
+                    self.shadowed_std |= use_tree_shadows_std(&u.tree);
                 }
                 Item::Mod(m) => {
-                    self.local_panic_mod |= m.ident == "panic";
+                    self.shadowed_panic |= m.ident == "panic";
+                    self.shadowed_std |= m.ident == "std";
                     if let Some((_, sub)) = &m.content {
                         self.collect_items(sub);
                     }
@@ -255,11 +278,14 @@ fn audit_outbound_ffi_fn(
     let name = &item_fn.sig.ident;
     let is_unwind = abi.as_deref().is_some_and(|n| n.ends_with("-unwind"));
     let is_div = matches!(&item_fn.sig.output, ReturnType::Type(_, t) if matches!(t.as_ref(), Type::Never(_)));
-    let param_sh = item_fn
-        .sig
-        .inputs
-        .iter()
-        .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind")));
+    let param_sh = UnwindShadow {
+        catch_unwind: item_fn
+            .sig
+            .inputs
+            .iter()
+            .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind"))),
+        ..UnwindShadow::default()
+    };
     if !ctx.is_no_std && !is_div && !block_is_unwind_safe(&item_fn.block, ctx, param_sh) {
         let d = if is_unwind {
             (!attrs_doc_matches(&item_fn.attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
@@ -386,28 +412,31 @@ fn catch_unwind_wraps_closure(arg: &Expr) -> bool {
     matches!(inner, Expr::Closure(_))
 }
 
-fn block_is_unwind_safe(block: &Block, ctx: &FileFfiContext<'_>, parent_sh: bool) -> bool {
-    let mut sh = parent_sh || block.stmts.iter().any(stmt_shadows_catch_unwind);
+fn block_is_unwind_safe(block: &Block, ctx: &FileFfiContext<'_>, parent_sh: UnwindShadow) -> bool {
+    let mut sh = parent_sh;
+    for stmt in &block.stmts {
+        stmt_shadow_update(stmt, &mut sh);
+    }
     !walk_reachable_block(block, 0, |ev, _| unwind_event_action(ev, ctx, &mut sh))
 }
 
 fn unwind_event_action(
     ev: ReachableEvent<'_>,
     ctx: &FileFfiContext<'_>,
-    sh: &mut bool,
+    sh: &mut UnwindShadow,
 ) -> WalkAction {
     let so = |c, alt| if c { WalkAction::SkipChildren } else { alt };
     match ev {
         ReachableEvent::Macro(_) => WalkAction::Break,
         ReachableEvent::Stmt(s) => {
             if let Stmt::Local(l) = s {
-                *sh |= pat_binds_ident(&l.pat, "catch_unwind");
+                sh.catch_unwind |= pat_binds_ident(&l.pat, "catch_unwind");
             }
             WalkAction::Continue
         }
         ReachableEvent::Expr(e) => match e {
-            Expr::Block(b) if b.block.stmts.iter().any(stmt_shadows_catch_unwind) => {
-                so(block_is_unwind_safe(&b.block, ctx, true), WalkAction::Break)
+            Expr::Block(b) if b.block.stmts.iter().any(stmt_adds_any_shadow) => {
+                so(block_is_unwind_safe(&b.block, ctx, *sh), WalkAction::Break)
             }
             Expr::Closure(c) => {
                 let mut csh = *sh;
@@ -416,7 +445,7 @@ fn unwind_event_action(
                 so(!bad, WalkAction::Break)
             }
             Expr::Match(em) => {
-                *sh |= em
+                sh.catch_unwind |= em
                     .arms
                     .iter()
                     .any(|a| pat_binds_ident(&a.pat, "catch_unwind"));

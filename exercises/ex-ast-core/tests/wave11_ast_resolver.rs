@@ -389,3 +389,191 @@ fn safety_trampoline_allows_safe_fn_pointers_and_unsafe_fns() {
         "unexpected trampoline finding: {findings:?}"
     );
 }
+
+#[test]
+fn local_type_resolver_supports_predicates_qself_and_generics() {
+    let src = r#"
+        type Flag = bool;
+        type FlagAlias = Flag;
+        type CycleA = CycleB;
+        type CycleB = CycleA;
+
+        pub fn demo<F: FnOnce(u8), S>(f: F, s: S)
+        where
+            S: Into<String>,
+        {
+            let _ = (f, s);
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("parse");
+    let resolver = LocalTypeResolver::from_file(parsed.file());
+
+    let flag_ty: syn::Type = syn::parse_str("(FlagAlias)").expect("ty");
+    assert!(
+        resolver.type_matches_resolved(&flag_ty, &mut HashSet::new(), &mut |inner, _| {
+            matches!(inner, syn::Type::Path(tp) if tp.path.is_ident("bool"))
+        })
+    );
+
+    let cycle_ty: syn::Type = syn::parse_str("CycleA").expect("ty");
+    assert!(
+        !resolver.type_matches_resolved(&cycle_ty, &mut HashSet::new(), &mut |inner, _| {
+            matches!(inner, syn::Type::Path(tp) if tp.path.is_ident("bool"))
+        })
+    );
+
+    let qself_ty: syn::TypePath = syn::parse_str("<FlagAlias as Trait>::Assoc").expect("qself");
+    assert!(
+        resolver.qself_matches(&qself_ty, &mut HashSet::new(), &mut |inner, _| {
+            matches!(inner, syn::Type::Path(tp) if tp.path.is_ident("bool"))
+        })
+    );
+
+    let item_fn = parsed
+        .file()
+        .items
+        .iter()
+        .find_map(|i| match i {
+            syn::Item::Fn(f) if f.sig.ident == "demo" => Some(f),
+            _ => None,
+        })
+        .expect("demo fn");
+
+    assert!(LocalTypeResolver::any_bound_for_type_param(
+        &item_fn.sig.generics,
+        "S",
+        |b| matches!(b, syn::TypeParamBound::Trait(tb) if tb.path.segments.last().is_some_and(|s| s.ident == "Into"))
+    ));
+    assert!(!LocalTypeResolver::any_bound_for_type_param(
+        &item_fn.sig.generics,
+        "F",
+        |b| matches!(b, syn::TypeParamBound::Trait(tb) if tb.path.segments.last().is_some_and(|s| s.ident == "Into"))
+    ));
+}
+
+#[cfg(feature = "taint")]
+#[test]
+fn positional_ct_rejects_const_false_guard_block_if_terminators_and_ufcs_len() {
+    let const_false_guard = r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            let mut diff = 0u8;
+            let flag = false;
+            for i in 0..a.len() {
+                match i {
+                    _ if false => { diff |= a[i] ^ b[i]; }
+                    _ if flag => { diff |= a[i] ^ b[i]; }
+                    _ => {}
+                }
+            }
+            diff == 0
+        }
+    "#;
+    let parsed = ParsedSource::parse(const_false_guard).expect("parse");
+    assert!(
+        !parsed
+            .fn_body("ct_eq")
+            .expect("ct_eq")
+            .has_reachable_bitwise_accum_from("a")
+    );
+
+    let block_wrapped_return = r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            { return a == b; }
+            let mut diff = 0u8;
+            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            diff == 0
+        }
+    "#;
+    let parsed = ParsedSource::parse(block_wrapped_return).expect("parse");
+    assert!(
+        !parsed
+            .fn_body("ct_eq")
+            .expect("ct_eq")
+            .has_reachable_bitwise_accum_from("a")
+    );
+
+    let const_true_if_return = r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            let stop = true;
+            if stop { return a == b; }
+            let mut diff = 0u8;
+            for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+            diff == 0
+        }
+    "#;
+    let parsed = ParsedSource::parse(const_true_if_return).expect("parse");
+    assert!(
+        !parsed
+            .fn_body("ct_eq")
+            .expect("ct_eq")
+            .has_reachable_bitwise_accum_from("a")
+    );
+
+    let ufcs_len_only = r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            let mut diff = 0usize;
+            for _ in 0..1 {
+                diff |= <[u8]>::len(a) ^ <[u8]>::len(b);
+                diff |= usize::from(<[u8]>::is_empty(a));
+            }
+            diff == 0
+        }
+    "#;
+    let parsed = ParsedSource::parse(ufcs_len_only).expect("parse");
+    assert!(
+        !parsed
+            .fn_body("ct_eq")
+            .expect("ct_eq")
+            .has_reachable_bitwise_accum_from("a")
+    );
+
+    let valid_ct = r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if <[u8]>::len(a) != <[u8]>::len(b) { return false; }
+            let mut diff = 0u8;
+            for (x, y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
+            diff == 0
+        }
+    "#;
+    let parsed = ParsedSource::parse(valid_ct).expect("parse");
+    let body = parsed.fn_body("ct_eq").expect("ct_eq");
+    assert!(body.has_reachable_bitwise_accum_from("a"));
+    assert!(body.has_reachable_bitwise_accum_from("b"));
+}
+
+#[cfg(feature = "safety")]
+#[test]
+fn trampoline_guard_flags_generic_bounds_where_clauses_and_qself() {
+    use ex_ast_core::safety::{
+        SAFE_UNSAFE_FN_TRAMPOLINE_TAG, audit_safe_unsafe_fn_trampolines_for_parsed,
+    };
+
+    let bad = r#"
+        trait Id { type Out; }
+        type AliasedUnsafe = unsafe fn();
+
+        pub fn via_generic_bound<F: FnOnce(unsafe fn())>(_f: F) {}
+        pub fn via_where_clause<F>(_f: F) where F: Fn(unsafe fn()) {}
+        pub fn via_qself(_x: <unsafe fn() as Id>::Out) {}
+        pub fn via_aliased_qself(_x: <AliasedUnsafe as Id>::Out) {}
+    "#;
+    let parsed = ParsedSource::parse(bad).expect("parse");
+    let findings = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed);
+    assert_eq!(findings.len(), 4, "findings: {findings:?}");
+    for f in &findings {
+        assert!(f.detail.contains(SAFE_UNSAFE_FN_TRAMPOLINE_TAG));
+    }
+
+    let ok = r#"
+        trait Id { type Out; }
+        pub unsafe fn unsafe_generic<F: FnOnce(unsafe fn())>(_f: F) {}
+        pub fn safe_fn_generic<F: FnOnce(fn())>(_f: F) {}
+        pub fn safe_qself(_x: <fn() as Id>::Out) {}
+    "#;
+    let parsed_ok = ParsedSource::parse(ok).expect("parse");
+    let findings_ok = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed_ok);
+    assert!(
+        findings_ok.is_empty(),
+        "unexpected findings: {findings_ok:?}"
+    );
+}

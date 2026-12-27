@@ -49,7 +49,7 @@ pub use taint::{
     block_has_non_volatile_zero_write_to_locals,
     block_has_non_volatile_zero_write_to_locals_in_source,
     block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in,
-    expr_const_val_in, expr_is_statically_empty_range,
+    expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
     has_reachable_short_circuit_on_tainted_bindings_with_source,
     has_short_circuit_on_tainted_bindings_with_source, iter_chain_repeat_with_closure,
     pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
