@@ -14,6 +14,7 @@ from verifier.rust_audit import symbol_index_via_audit
 
 from .arabic_glossary_registry import (
     CONTEXT_AWARE_CALQUE_RULES,
+    SCOPE_MARKDOWN_AND_RUST_COMMENTS,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
 
@@ -148,18 +149,17 @@ def _check_arabic_terminology_text(
             errors.append(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
             )
-    if not in_rust_comment and (
-        rel_posix == "GLOSSARY.md" or rel_posix.startswith("level-")
-    ):
-        prose_only = _URL_STRIP_RE.sub(" ", _INLINE_CODE_STRIP_RE.sub(" ", text))
-        for rule in CONTEXT_AWARE_CALQUE_RULES:
-            if rule.pattern.search(prose_only):
-                if rule.allow_context is not None and rule.allow_context.search(text):
-                    continue
-                errors.append(
-                    f"{rel_posix}:{line_no}: arabic-terminology lint ({rule.name}): "
-                    f"{rule.guidance}"
-                )
+    prose_only = _URL_STRIP_RE.sub(" ", _INLINE_CODE_STRIP_RE.sub(" ", text))
+    for rule in CONTEXT_AWARE_CALQUE_RULES:
+        if in_rust_comment and rule.scope != SCOPE_MARKDOWN_AND_RUST_COMMENTS:
+            continue
+        if rule.pattern.search(prose_only):
+            if rule.allow_context is not None and rule.allow_context.search(text):
+                continue
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint{scope} ({rule.name}): "
+                f"{rule.guidance}"
+            )
 
 
 def verify_arabic_terminology_hygiene(

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Literal, Tuple
+
+
+CalqueRuleScope = Literal["markdown_prose", "markdown_and_rust_comments"]
+SCOPE_MARKDOWN_PROSE: CalqueRuleScope = "markdown_prose"
+SCOPE_MARKDOWN_AND_RUST_COMMENTS: CalqueRuleScope = "markdown_and_rust_comments"
 
 
 @dataclass(frozen=True)
@@ -25,6 +30,7 @@ class ContextAwareCalqueRule:
     pattern: re.Pattern[str]
     guidance: str
     allow_context: re.Pattern[str] | None = None
+    scope: CalqueRuleScope = SCOPE_MARKDOWN_PROSE
 
 
 # Explicit anti-pattern / advisory quote markers where quoting a banned term is acceptable.
@@ -42,8 +48,13 @@ COOKIE_LOANWORD_RE = re.compile(
     r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?كوكي(?:ز|ه|ها|ات)?(?=$|[^\u0621-\u064A])"
 )
 
+# Word-bounded literal HTTP cookie calques (`كعكة`/`كعكات` and morphological variants).
+COOKIE_CALQUE_RE = re.compile(
+    r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?كعك(?:ة|ات|ت(?:ك|ه|ها|ين|ان)?)?(?=$|[^\u0621-\u064A])"
+)
 
-# Context-aware calque rules for poisoning, execution threads, software wrappers, and compiler drift.
+
+# Context-aware calque rules for loanwords, cookie calques, poisoning, threads, wrappers, and compiler drift.
 CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
     ContextAwareCalqueRule(
         name="cache-loanword",
@@ -53,6 +64,7 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             "`ذاكرة التخزين المؤقت` / `التخزين المؤقت` (`Cache`)"
         ),
         allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_PROSE,
     ),
     ContextAwareCalqueRule(
         name="cookie-loanword",
@@ -62,6 +74,19 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             "`ملف تعريف الارتباط` / `ملفات تعريف الارتباط` (`Cookie`)"
         ),
         allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_PROSE,
+    ),
+    ContextAwareCalqueRule(
+        name="cookie-calque",
+        pattern=COOKIE_CALQUE_RE,
+        guidance=(
+            "literal cookie calque `كعكة`/`كعكات`; use natural Arabic "
+            "`ملف تعريف الارتباط` / `ملفات تعريف الارتباط` (`Cookie`)"
+        ),
+        allow_context=re.compile(
+            rf"(?:{ARABIC_TERM_QUOTE_ALLOW_RE.pattern}|قوالب\s+الكعك|قالب\s+(?:ال)?كعك)"
+        ),
+        scope=SCOPE_MARKDOWN_AND_RUST_COMMENTS,
     ),
     ContextAwareCalqueRule(
         name="poisoning-calque",
@@ -76,6 +101,7 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             r"Memory\s*&\s*Context\s+Poisoning|الذاكرة\s+والسياق|DNS|ARP|النافذة|"
             r"الحالة|Smuggling|تهريب|TOTP|التصيّد|هجوم|ثغر|مهاجم|أمن)"
         ),
+        scope=SCOPE_MARKDOWN_PROSE,
     ),
     ContextAwareCalqueRule(
         name="thread-wire-calque",
@@ -88,6 +114,7 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             "use `خيط` / `خيوط` (`Thread`/`Threads`)"
         ),
         allow_context=re.compile(r"(?:SPI|I2C|GPIO|MMIO|كهربا|نحاس|دبوس|عتاد|هاتف)"),
+        scope=SCOPE_MARKDOWN_PROSE,
     ),
     ContextAwareCalqueRule(
         name="wrapper-calque",
@@ -102,6 +129,7 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         allow_context=re.compile(
             r"(?:الطرد|بريد|مفتاح\s+تشغيل|Imperative\s+Shell|التنفيذي|التشفير\s+المغل)"
         ),
+        scope=SCOPE_MARKDOWN_PROSE,
     ),
     ContextAwareCalqueRule(
         name="compiler-calque",
@@ -111,7 +139,10 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         guidance=(
             "inconsistent compiler term `مصرف`; use `المترجم` or `المُجمّع` (`Compiler`) consistently"
         ),
-        allow_context=re.compile(r"(?:مفتوح\s+المصرف|Open-Drain|بنك|مالي|حساب\s+مصرفي)"),
+        allow_context=re.compile(
+            r"(?:مفتوح\s+المصرف|Open-Drain|بنك|مالي|حساب\s+مصرفي|[A-Za-z0-9_]*Sink\b)"
+        ),
+        scope=SCOPE_MARKDOWN_PROSE,
     ),
 )
 
