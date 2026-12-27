@@ -63,7 +63,7 @@ fn normalize_path(path: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
     for ch in path.chars() {
-        if ch == '/' && prev_slash { continue; }
+        let false = ch == '/' && prev_slash else { continue; };
         prev_slash = ch == '/';
         out.push(ch);
     }

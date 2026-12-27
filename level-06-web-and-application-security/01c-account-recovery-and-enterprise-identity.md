@@ -196,7 +196,7 @@ fn mint_ticket(
     (!clean.is_empty()).then_some(()).ok_or("empty nonce")?;
     let id = format!("mfa:{uid}:{clean}");
     (!(consumed.contains(&id) || live.get(&uid) == Some(&id))).then_some(()).ok_or("replayed")?;
-    if let Some(prev) = live.insert(uid, id.clone()) { consumed.insert(prev); }
+    consumed.extend(live.insert(uid, id.clone()));
     Ok(id)
 }
 let (mut live, mut consumed) = (HashMap::new(), HashSet::new());

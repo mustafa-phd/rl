@@ -668,7 +668,7 @@ pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> Xd
     let be16 = |o| pkt.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
     let (Some(mut et), mut off) = (be16(12), 14usize) else { return Drop };
     for _ in 0..2 {
-        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+        let true = matches!(et, 0x8100 | 0x88A8 | 0x9100) else { break; };
         let Some(n) = be16(off + 2) else { return Drop };
         (et, off) = (n, off + 4);
     }

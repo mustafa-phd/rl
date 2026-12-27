@@ -212,7 +212,13 @@ println!("b0={b0} b3={b3} b9={b9}");
 ```rust
 // ❌ [runtime] فحص انتهاء الصلاحية قبل التحقق من توقيع SigV4 يكشف صلاحية التوقيت لطلب مزوّر
 fn verify_order_buggy(sig_ok: bool, expired: bool) -> &'static str {
-    if expired { "expired" } else if !sig_ok { "invalid_sig" } else { "ok" }
+    if expired {
+        "expired"
+    } else if !sig_ok {
+        "invalid_sig"
+    } else {
+        "ok"
+    }
 }
 let err = verify_order_buggy(false, true);
 assert_eq!(err, "invalid_sig", "يجب التحقق من التوقيع التشفيري أولًا قبل فحص الانتهاء!");

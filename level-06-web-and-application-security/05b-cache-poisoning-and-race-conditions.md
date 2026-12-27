@@ -199,8 +199,8 @@ fn naive_auth_cache_control_ok(header: &str) -> bool {
     let (mut has_no_store, mut has_private) = (false, false);
     for part in header.split(',') {
         let name = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
-        if name == "no-store" { has_no_store = true; }
-        if name == "private" { has_private = true; }
+        has_no_store |= name == "no-store";
+        has_private |= name == "private";
     }
     has_no_store && has_private
 }
