@@ -44,6 +44,7 @@ fn query_guard_config_rejects_zero_and_unbounded_limits() {
     assert_eq!(cfg.max_aliases(), 2);
     assert_eq!(cfg.max_complexity(), 50);
     assert!(!cfg.allow_introspection());
+    assert!(validate_selection_tree(&[SelectionNode::field("id", 1)], &cfg).is_ok());
 }
 
 #[test]

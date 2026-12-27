@@ -146,6 +146,10 @@ fn gateway_policy_try_new_rejects_unsafe_kid_and_zero_pkce_digest() {
     assert_eq!(policy.pinned_kid(), "gw-key-2026.v1");
     assert_eq!(policy.jwt_policy(), &jwt_policy);
     assert_eq!(policy.expected_pkce_digest(), &pkce);
+    let (classical, pqc, ct) = ([0x11u8; 32], [0x22u8; 32], b"mlkem768-ct-sample");
+    let key = SecretBuf::new([0x7Au8; 32]);
+    let hybrid = fixture_context(&classical, &pqc, ct, &key);
+    assert!(verify_gateway_packet(&[], &hybrid, &policy).is_err());
 }
 
 #[test]

@@ -78,6 +78,7 @@ from verifier.markdown_checks import (
     verify_markdown_bold_delimiters,
     verify_no_rustc_ubsan_recommendation,
     verify_no_uncompiled_ignore_or_no_run_regressions,
+    verify_opening_fn_main_guard,
     verify_opening_walkthrough_symbol_parity,
     verify_pedagogical_ordering,
     verify_per_section_four_step_flow,
@@ -243,6 +244,7 @@ def _run_lesson_or_readme_checks(
         verify_core_snippet_line_cap(
             md_file, text, repo_root, errors, max_non_empty_lines=effective_max_rust_lines
         )
+        verify_opening_fn_main_guard(md_file, text, repo_root, errors)
         verify_appendix_snippet_guardrails(
             md_file, text, repo_root, errors, max_lines=effective_max_rust_lines
         )

@@ -59,6 +59,10 @@ fn jwt_policy_try_new_rejects_empty_and_out_of_range_inputs() {
     assert_eq!(policy.now_unix(), 2_000);
     assert_eq!(policy.leeway_secs(), 30);
     assert_eq!(policy.max_token_age_secs(), DEFAULT_MAX_TOKEN_AGE_SECS);
+    assert_eq!(
+        ex_09_constant_time::validate_jwt_claims(&default_claims(), &policy),
+        Ok(())
+    );
 }
 
 pub(crate) fn default_claims() -> JwtClaimsView<'static> {

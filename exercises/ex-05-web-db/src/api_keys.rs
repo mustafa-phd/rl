@@ -206,19 +206,13 @@ pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
 ///
 /// جميع الحقول خاصة لمنع تزوير السجل أو تعديل البصمة والحالة مباشرة من خارج [`ApiKeyStore`]:
 ///
-/// ```compile_fail,E0451
-/// use std::collections::HashSet;
-/// use ex_05_web_db::api_keys::{ApiKeyRecord, ApiKeyStatus, EnvPrefix};
+/// ```compile_fail,E0616
+/// use ex_05_web_db::api_keys::ApiKeyRecord;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع بناء أو تعديل ApiKeyRecord خارج ApiKeyStore
-/// let _forged = ApiKeyRecord {
-///     key_id: String::from("k-01"),
-///     owner_id: String::from("admin"),
-///     env_prefix: EnvPrefix::Live,
-///     digest: [0u8; 32],
-///     scopes: HashSet::new(),
-///     status: ApiKeyStatus::Active { expires_at_unix: None },
-/// };
+/// // ❌ خطأ ترجمة E0616: الحقول الخاصة تمنع قراءة أو تعديل حقول ApiKeyRecord خارج ApiKeyStore
+/// fn leak_digest(record: &ApiKeyRecord) {
+///     let _ = &record.digest;
+/// }
 /// ```
 pub struct ApiKeyRecord {
     key_id: Arc<str>,

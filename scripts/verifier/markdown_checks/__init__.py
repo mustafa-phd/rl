@@ -220,7 +220,7 @@ from .short_fn_main import (
     _HORIZONTAL_RULE_LINE_RE, _LEVEL06_CURL_STEP_HEADING_RE, _OPTIONAL_APPENDIX_HEADING_RE,
     _REBUILT_OPENING_MAX_NON_EMPTY_LINES, _TAXONOMY_TABLE_HEADING_RE,
     _compute_details_line_flags, _has_println_output_comment, _is_jammed_multi_statement_line,
-    _is_substantive_prose_line, verify_level_quality_guardrails,
+    _is_substantive_prose_line, verify_level_quality_guardrails, verify_opening_fn_main_guard,
     verify_rebuilt_non_rust_line_lengths, verify_short_fn_main_wrappers,
 )
 from .core_snippet_line import (

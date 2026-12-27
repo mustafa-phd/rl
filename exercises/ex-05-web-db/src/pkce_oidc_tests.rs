@@ -73,6 +73,7 @@ fn oidc_validation_policy_rejects_empty_and_unbounded_inputs() {
         base.with_max_token_age_secs(MAX_OIDC_TOKEN_AGE_SECS + 1),
         Err(OidcError::InvalidMaxTokenAge)
     );
+    assert!(validate_oidc_callback("s", &base_oidc_claims(), &base).is_err());
 }
 
 fn base_oidc_claims() -> OidcClaims {
