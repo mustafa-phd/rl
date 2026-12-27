@@ -572,6 +572,11 @@
           "display": "**`LTO`** (التحسين وقت الربط)",
           "definition_ar": "مرحلة تحسين شاملة يدمج فيها المترجم الوحدات البرمجية وقت الربط لتقليص الحجم وتسريع التنفيذ.",
           "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`CQE`** (إدخال طابور الإتمام في `io_uring`)",
+          "definition_ar": "سجل نتيجة تكتبه النواة داخل حلقة الإتمام (`CQ`) بعد إنجاز عملية إدخال/إخراج غير متزامنة، ويحمل المعرّف `user_data` ونتيجة العملية `res`.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
         }
       ]
     },
@@ -1015,6 +1020,21 @@
           "display": "**`SRE`** (هندسة موثوقية الأنظمة)",
           "definition_ar": "انضباط هندسي يربط تطوير البرمجيات بالتشغيل عبر أهداف التوافر (`SLO`) وميزانيات الأخطاء (`Error Budget`).",
           "level_link": "[مسار القرارات المعمارية](principal-judgment/README.md)"
+        },
+        {
+          "display": "**`SOF`** (علامة بداية الإطار في الصور)",
+          "definition_ar": "ترويسة إطار الصورة داخل ملفات `JPEG` (`Start of Frame`) التي تحدد الأبعاد والدقة؛ يُشترط فحص طولها الفعلي لمنع القنابل البكسلية والتجاوزات.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`HPP`** (تلوّث معاملات `HTTP`)",
+          "definition_ar": "هجوم إرسال معاملات استعلام مكررة بالاسم نفسه لتضليل الوسطاء عن الخادم الخلفي؛ يُصدّ برفض المفاتيح المكررة وتطبيع الاستعلام.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`CMT-4`** (الالتزام الرباعي في `AEAD`)",
+          "definition_ar": "خاصية التزام تشفيري تضمن أن وسم المصادقة يربط المفتاح والـ `Nonce` والبيانات المرتبطة والنص الصريح معًا لمنع هجمات تعدد المفاتيح.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
         }
       ]
     },
@@ -1160,6 +1180,16 @@
         {
           "display": "**`Multipart Upload`** (الرفع متعدد الأجزاء)",
           "definition_ar": "تقسيم الكائنات الكبيرة في `S3` إلى أجزاء مستقلة تُرفع بالتوازي وتُجمَّع نهائيًا مع التحقق من سلامة `SHA-256`.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`MSS`** (الحد الأقصى لحجم المقطع في `TCP`)",
+          "definition_ar": "أكبر حمولة بيانات داخل مقطع `TCP` واحد دون ترويسات `IP`/`TCP`؛ يُضبط لتجنّب التجزئة داخل الأنفاق وتحت قيود `MTU`.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`ESP`** (حمولة الأمان المغلَّفة في `IPsec`)",
+          "definition_ar": "بروتوكول ضمن `IPsec` يوفّر سرية وسلامة ومصادقة حمولة حزم `IP` عبر التشفير الموثّق ومكافحة الإعادة.",
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
         }
       ]
@@ -4579,6 +4609,64 @@
         "مرجح",
         "متوسط",
         "أسي"
+      ]
+    },
+    {
+      "term": "SOF",
+      "canonical_gloss": "بداية الإطار (`SOF`)",
+      "gloss_stems": [
+        "إطار",
+        "رأس",
+        "ترويسة",
+        "صورة",
+        "رفع",
+        "أبعاد"
+      ]
+    },
+    {
+      "term": "HPP",
+      "canonical_gloss": "تلوّث المعاملات (`HPP`)",
+      "gloss_stems": [
+        "معامل",
+        "تلوث",
+        "توجيه",
+        "خطاف"
+      ]
+    },
+    {
+      "term": "MSS",
+      "canonical_gloss": "الحد الأقصى لحجم المقطع (`MSS`)",
+      "gloss_stems": [
+        "مقطع",
+        "تأطير",
+        "ترويسة"
+      ]
+    },
+    {
+      "term": "CMT-4",
+      "canonical_gloss": "الالتزام الرباعي (`CMT-4`)",
+      "gloss_stems": [
+        "التزام",
+        "رباعي"
+      ]
+    },
+    {
+      "term": "CQE",
+      "canonical_gloss": "إدخال طابور الإتمام (`CQE`)",
+      "gloss_stems": [
+        "إتمام",
+        "نتائج",
+        "حلقة"
+      ]
+    },
+    {
+      "term": "ESP",
+      "canonical_gloss": "حمولة الأمان المغلَّفة (`ESP`)",
+      "gloss_stems": [
+        "حمولة",
+        "تشفير",
+        "ترويسة",
+        "أمان"
       ]
     }
   ]

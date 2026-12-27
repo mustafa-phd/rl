@@ -525,6 +525,9 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_ex04_concurrency_completeness', 'verify_level04_readme_parity',
         'verify_sloc_and_inline_test_guardrails',
     ),
+    'verifier.meta_lint': (
+        'verify_verifier_meta_lint',
+    ),
     'verifier.cli': (
         'RepoSnapshot', 'use_snapshot', 'snapshot_read_text', 'is_rust_fence_info', 'Stats',
         'extract_fenced_blocks', 'prewarm_snapshot_snippets', 'WorkspaceCargoCatalog',

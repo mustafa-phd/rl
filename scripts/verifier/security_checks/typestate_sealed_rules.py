@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from verifier.core import block_hash_prefix, find_struct_pub_fields
+from verifier.core import find_struct_pub_fields
 from verifier.rust_audit import extract_brace_body
 
 _MOD_OPEN_RE = re.compile(r"\bmod\s+([A-Za-z_]\w*)\s*\{")
@@ -25,18 +25,6 @@ _SEALED_SUPERTRAIT_RE = re.compile(r":\s*(?:[A-Za-z_]\w*::)*Sealed\b")
 _UNSEALED_ORDER_TUPLE_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Order\s*<\s*([A-Za-z_]\w*)\s*>\s*\(\s*(?:pub(?:\s*\([^)]*\))?\s+)?\1\s*\)\s*;"
 )
-
-# Exact verbatim pre-existing `main` blocks in untouched Level 10.2 lesson (strict file lock).
-_PREEXISTING_UNSEALED_CAN_RW_PIN = frozenset(
-    {
-        ("level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md", "aa2cce4b2d97"),
-        ("level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md", "08add4840c79"),
-    }
-)
-
-
-def _loc_rel_posix(loc: str) -> str:
-    return loc.rsplit(":", 1)[0] if ":" in loc else loc
 
 
 def verify_sealed_typestate_extra_rules(
@@ -71,13 +59,9 @@ def verify_sealed_typestate_extra_rules(
                 "inner field allowing callers to forge attested state; keep inner fields private"
             )
 
-    rel_posix = _loc_rel_posix(loc)
-    code_hash = block_hash_prefix(raw_code, strip=True)
     for tr_m in _UNSEALED_CAN_RW_TRAIT_RE.finditer(masked):
         trait_name, bounds_tail = tr_m.group(1), tr_m.group(2)
         if _SEALED_SUPERTRAIT_RE.search(bounds_tail):
-            continue
-        if (rel_posix, code_hash) in _PREEXISTING_UNSEALED_CAN_RW_PIN:
             continue
         errors.append(
             f"{loc}: sealed-typestate lint: `pub trait {trait_name}` must be sealed via a "

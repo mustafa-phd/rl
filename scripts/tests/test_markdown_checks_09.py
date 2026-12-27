@@ -535,7 +535,9 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
                 ]
                 lesson_blocks.append((md, rust_blocks))
                 all_bodies.extend(b.body for b in rust_blocks)
-            rust_audit.prewarm_snapshot_snippets(snap, all_bodies, include_security_checks=False)
+            rust_audit.prewarm_snapshot_snippets(
+                snap, all_bodies, include_security_checks=True, include_rs_files=False
+            )
             for md, rust_blocks in lesson_blocks:
                 verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, repo_root, errors)
         self.assertEqual(errors, [])

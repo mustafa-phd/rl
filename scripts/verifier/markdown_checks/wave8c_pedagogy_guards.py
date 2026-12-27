@@ -18,7 +18,10 @@ from verifier.core import (
 )
 from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    TOMLDecodeError, is_course_lesson_path, is_course_track_dir, load_manifest,
+    snapshot_read_text, snapshot_rel_posix,
+)
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -366,11 +369,9 @@ def verify_shared_primitive_crates_parity(
                 f"({declared}) does not match expected {len(SHARED_PRIMITIVE_CRATES)} crates"
             )
 
-    # Verify every shared-primitive reference in root README.md and level-*/*.md exists on disk.
+    # Verify every shared-primitive reference in root README.md and track dirs exists on disk.
     docs_to_scan: List[pathlib.Path] = [root_readme]
-    for level_dir in sorted(repo_root.glob("level-*")):
-        if not level_dir.is_dir():
-            continue
+    for level_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and is_course_track_dir(p.name)):
         for md_file in sorted(level_dir.glob("*.md")):
             if md_file.is_file():
                 docs_to_scan.append(md_file)
@@ -404,9 +405,7 @@ def _extract_level_key(dir_name: str) -> Optional[str]:
 def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:
     """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`."""
     level_prose: Dict[str, Tuple[str, str]] = {}
-    for level_dir in sorted(repo_root.glob("level-*")):
-        if not level_dir.is_dir():
-            continue
+    for level_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and is_course_track_dir(p.name)):
         lvl_key = _extract_level_key(level_dir.name)
         if not lvl_key:
             continue
@@ -449,9 +448,7 @@ def _verify_level_cargo_shared_crate_parity(
 ) -> None:
     """Require each level's lessons to reference every shared primitive crate its examples depend on."""
     required_by_level: Dict[str, Dict[str, List[str]]] = {}
-    for ex_dir in sorted(examples_dir.glob("level-*")):
-        if not ex_dir.is_dir():
-            continue
+    for ex_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir() and _extract_level_key(p.name) is not None):
         manifest = ex_dir / "Cargo.toml"
         lvl_key = _extract_level_key(ex_dir.name)
         if not manifest.is_file() or not lvl_key:
@@ -551,10 +548,10 @@ def verify_workspace_production_module_parity(
     level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(repo_root, level_prose)
 
     if examples_dir.is_dir():
-        for ex_dir in sorted(examples_dir.glob("level-*")):
+        for ex_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir() and _extract_level_key(p.name) is not None):
             src_dir = ex_dir / "src"
             lvl_key = _extract_level_key(ex_dir.name)
-            if not ex_dir.is_dir() or not src_dir.is_dir() or not lvl_key:
+            if not src_dir.is_dir() or not lvl_key:
                 continue
             lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
             for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):

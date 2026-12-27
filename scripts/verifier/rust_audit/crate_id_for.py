@@ -110,6 +110,7 @@ _SNAPSHOT_SYMBOL_INDEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str,
 _SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool, bool, Optional[str]], List[Dict[str, object]]]]" = (
     weakref.WeakKeyDictionary()
 )
+_SNAPSHOT_RS_BATCH_DONE: "weakref.WeakSet[RepoSnapshot]" = weakref.WeakSet()
 
 
 _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
@@ -119,6 +120,7 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "prod_panics",
     "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
     "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy", "safe_raw_ptr_write",
+    "anti_golfing",
 )
 
 
@@ -399,9 +401,9 @@ def _store_rs_batch_results(
     results: Mapping[str, Dict[str, object]],
     seen_entries: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
 ) -> None:
-    lex_by_text: Dict[str, RustLexResult] = {}
-    insp_by_text: Dict[str, Dict[str, object]] = {}
-    sym_by_text: Dict[str, RustSymbolIndex] = {}
+    lex_by_text = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
+    insp_by_text = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
+    sym_by_text = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
     sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     for (canon, cid), (req_id, orig_text) in seen_entries.items():
         item = results.get(req_id)
@@ -463,14 +465,12 @@ def _store_rs_batch_results(
                         doc_text, doc_lex, doc_insp, findings_list, cid,
                         lex_by_text, insp_by_text, sec_by_key,
                     )
-    _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
-    _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
-    _SNAPSHOT_SYMBOL_INDEX_CACHE[snap] = sym_by_text
+    _SNAPSHOT_RS_BATCH_DONE.add(snap)
 
 
 def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     """Batch-lex, inspect, and AST-audit all `.rs` files in `snap` with ONE `ex-guard-audit` call."""
-    if snap in _SNAPSHOT_LEX_CACHE:
+    if snap in _SNAPSHOT_RS_BATCH_DONE:
         return
     requests, seen_entries = _build_rs_batch_requests(snap)
     results = (
@@ -488,22 +488,18 @@ def prewarm_snapshot_snippets(
     snippets: Sequence[str],
     *,
     include_security_checks: bool = True,
+    include_rs_files: bool = True,
 ) -> None:
-    """Batch-audit and batch-lex workspace `.rs` files and Markdown Rust snippets in ONE call."""
-    need_rs = snap not in _SNAPSHOT_LEX_CACHE
+    """Batch-audit and batch-lex workspace `.rs` files (optional) and Markdown Rust snippets."""
+    need_rs = include_rs_files and snap not in _SNAPSHOT_RS_BATCH_DONE
     rs_requests: List[Dict[str, object]] = []
     rs_seen: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
     if need_rs:
         rs_requests, rs_seen = _build_rs_batch_requests(snap)
-        lex_cache: Dict[str, RustLexResult] = {}
-        insp_cache: Dict[str, Dict[str, object]] = {}
-        sym_cache: Dict[str, RustSymbolIndex] = {}
-        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
-    else:
-        lex_cache = _SNAPSHOT_LEX_CACHE[snap]
-        insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
-        sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
-        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
+    insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
+    sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
+    sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
 
     checks = ["lex", "exercise_inspect", "symbol_index"]
     if include_security_checks:
@@ -518,8 +514,7 @@ def prewarm_snapshot_snippets(
         if not canon or canon in seen:
             continue
         if (
-            not need_rs
-            and canon in lex_cache
+            canon in lex_cache
             and canon in insp_cache
             and canon in sym_cache
             and (not include_security_checks or (canon, True, True, False, None) in sec_cache)
@@ -549,10 +544,6 @@ def prewarm_snapshot_snippets(
     )
     if need_rs:
         _store_rs_batch_results(snap, results, rs_seen)
-        lex_cache = _SNAPSHOT_LEX_CACHE[snap]
-        insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
-        sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
-        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     for canon, (req_id, snip) in seen.items():
         item = results.get(req_id)
         if not item:

@@ -225,24 +225,21 @@ def _collect_exercise_drill_file_checks(
     work_dir: Optional[pathlib.Path],
     skip_compile: bool,
     errors: List[str],
-) -> Tuple[
-    List[
-        Tuple[
-            str,
-            str,
-            List[Tuple[int, str, str, Optional[str]]],
-            Dict[str, str],
-            Set[str],
-            Dict[str, Set[str]],
-            Dict[str, str],
-            Dict[str, str],
-            bool,
-            bool,
-        ]
-    ],
-    List[str],
+) -> List[
+    Tuple[
+        str,
+        str,
+        List[Tuple[int, str, str, Optional[str]]],
+        Dict[str, str],
+        Set[str],
+        Dict[str, Set[str]],
+        Dict[str, str],
+        Dict[str, str],
+        bool,
+        bool,
+    ]
 ]:
-    """Scan exercise crates, emit non-probe errors, and return pending file checks + literals to prewarm."""
+    """Scan exercise crates, emit non-probe errors, and return pending file checks."""
     pending_file_checks: List[
         Tuple[
             str,
@@ -257,7 +254,6 @@ def _collect_exercise_drill_file_checks(
             bool,
         ]
     ] = []
-    prewarm_literals: List[str] = []
     for crate_dir in sorted(exercises_dir.iterdir()):
         if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
             continue
@@ -332,9 +328,7 @@ def _collect_exercise_drill_file_checks(
                         run_src_todo_probes,
                     )
                 )
-                for _ln, _lk, lit_body, _bn in candidates:
-                    prewarm_literals.append(lit_body)
-    return pending_file_checks, prewarm_literals
+    return pending_file_checks
 
 
 def collect_exercise_drill_prewarm_literals(repo_root: pathlib.Path) -> List[str]:
@@ -387,7 +381,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                 "raw": "raw string",
                 "str": "string literal",
             }
-            pending_file_checks, _prewarm_literals = _collect_exercise_drill_file_checks(
+            pending_file_checks = _collect_exercise_drill_file_checks(
                 exercises_dir, repo_root, work_dir, skip_compile, errors
             )
 

@@ -13,7 +13,9 @@ from verifier.core import (
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
+)
 
 from .typestate_compliance import (
     _compute_exempted_lines, _mask_lines_preserve_newlines, _verify_security_drift_code,
@@ -357,7 +359,7 @@ def verify_rust_file_security_drift_guardrails(
         r_code = _mask_lines_preserve_newlines(base_lex.masked_code, r_exempt)
         return r_raw, r_ast, r_code
 
-    if rel.parts and rel.parts[0] in ("examples", "exercises"):
+    if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS:
         _, _, raw_borrow_code = _for_rule("rust2024_raw_borrow")
         if "addr_of" in raw_borrow_code:
             for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(raw_borrow_code):
@@ -383,7 +385,7 @@ def verify_rust_file_security_drift_guardrails(
     )
     _, app_state_ast, app_state_code = _for_rule("app_state")
     verify_app_state_and_order_by_guardrails(app_state_ast, app_state_code, rel_posix, errors)
-    if rel.parts and rel.parts[0] == "examples":
+    if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS and rel.parts[0] != "exercises":
         _, frp_ast, frp_code = _for_rule("from_request_parts")
         verify_from_request_parts_raw_header_guardrails(frp_ast, frp_code, rel_posix, errors)
         verify_no_self_attesting_provenance_structs(
@@ -404,7 +406,7 @@ def verify_rust_file_security_drift_guardrails(
         verify_shared_primitive_deduplication(
             base_ast_raw, code, rel_posix, errors
         )
-    if rel.parts and rel.parts[0] in ("examples", "exercises"):
+    if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS:
         if "tests" not in rel.parts and "drills" not in rel.parts:
             verify_ffi_foreign_mod_guardrails(
                 _for_rule("ffi_audit")[1], rel_posix, errors

@@ -10,14 +10,14 @@ from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
-_BOOL_PARAM_RE = re.compile(r":\s*(?:&(?:\s*mut\s+)?|[A-Za-z_]\w*\s*<\s*)*bool\b")
+_BOOL_PARAM_RE = re.compile(r":[^,)]*\bbool\b")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
     r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
 )
 _L06_07_PROOF_STRUCTS = ("NonRootContainer", "TenantProof", "SupplyChainProof", "HardenedRelease")
 _L06_07_PROOF_STRUCT_SET = frozenset(_L06_07_PROOF_STRUCTS)
-_L06_07_BOOL_VERIFY_RE = re.compile(r"\bfn\s+verify\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
+_VERIFY_FN_RE = re.compile(r"\bfn\s+verify\s*(?:<[^>]*>)?\s*\(")
 _JPEG_SOF_CALL_RE = re.compile(r"\b(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\(")
 _JPEG_SOF_DISCARD_RE = re.compile(
     r"\blet\s+_\s*=\s*(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\("
@@ -336,7 +336,7 @@ def verify_l06_01c_cookie_octet(
     found_rot = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if "fn rot(" not in code:
+        if not re.search(r"\bfn\s+rot\b", code):
             continue
         found_rot = True
         if not _has_strict_cookie_octet_guard(code):
@@ -478,7 +478,7 @@ def verify_l06_01c_rotate_ok_part(
         if "level_06_web_security::modern_auth" in code and "RememberMeStore" in code:
             found_rotate = True
             continue
-        if "fn rotate_or_revoke(" not in code:
+        if not re.search(r"\bfn\s+rotate_or_revoke\b", code):
             continue
         found_rotate = True
         if "ok_part(" not in code or not _has_strict_cookie_octet_guard(code):
@@ -564,7 +564,7 @@ def verify_l06_07_owasp_proofs(
     found_rootfs_policy = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if "struct " in code and any(s in code for s in _L06_07_PROOF_STRUCTS):
+        if re.search(r"\bstruct\s+", code) and any(s in code for s in _L06_07_PROOF_STRUCTS):
             for sname, _kind, _body in find_struct_pub_fields(
                 lex_rust2024_via_audit(block.body).masked_code, set(_L06_07_PROOF_STRUCT_SET)
             ):
@@ -573,12 +573,12 @@ def verify_l06_07_owasp_proofs(
                     f"Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields"
                 )
         for name in _L06_07_PROOF_STRUCTS:
-            if f"struct {name}" in code:
+            if re.search(rf"\bstruct\s+{name}\b", code):
                 found_structs[name] = True
         if "enum RootFsPolicy" in code or "RootFsPolicy::" in code:
             found_rootfs_policy = True
-        if "impl NonRootContainer" in code and "fn verify" in code:
-            if _L06_07_BOOL_VERIFY_RE.search(code) or "RootFsPolicy" not in code:
+        if "impl NonRootContainer" in code and re.search(r"\bfn\s+verify\b", code):
+            if _fn_has_bool_param(code, _VERIFY_FN_RE) or "RootFsPolicy" not in code:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`"

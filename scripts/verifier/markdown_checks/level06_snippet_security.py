@@ -54,8 +54,8 @@ _IPV6_3FFF_RE = re.compile(r"\b0x3fff\b", re.IGNORECASE)
 _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is_empty\(\)")
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
 _JPEG_ZERO_LEN_BYPASS_RE = re.compile(
-    r"\b([A-Za-z_]\w*)\s*==\s*0\s*\|\|\s*\1\s*>=\s*2\b"
-    r"|\b([A-Za-z_]\w*)\s*>=\s*2\s*\|\|\s*\2\s*==\s*0\b"
+    r"\b([A-Za-z_]\w*)\s*==\s*0\s*\|\|\s*\1\s*>=\s*2\b|\b([A-Za-z_]\w*)\s*>=\s*2\s*\|\|\s*\2\s*==\s*0\b"
+    r"|\b([A-Za-z_]\w*)\s*==\s*1\b|\b([A-Za-z_]\w*)\s*<\s*2\s*&&\s*\4\s*!=\s*0\b|\b([A-Za-z_]\w*)\s*!=\s*0\s*&&\s*\5\s*<\s*2\b"
 )
 _ORDER_PROOF_STRUCTS = frozenset({"PendingOrder", "PaidOrder", "ShippedOrder"})
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
@@ -65,8 +65,8 @@ _FORGEABLE_UNIT_ISSUER_RE = re.compile(
     r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:<[^>]*>\s*)?"
     r"(?:;|\{\s*\}|\{[^}]*\bpub(?:\s*\([^)]*\))?\b|\([^)]*\bpub(?:\s*\([^)]*\))?\b)"
 )
-_JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*(?:l|len)\s*>=\s*7\b")
-_JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b(?:l|len)\s*(?:<\s*7|>=\s*7)\b")
+_JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*[A-Za-z_]\w*\s*>=\s*7\b")
+_JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b[A-Za-z_]\w*\s*(?:<\s*7|>=\s*7)\b")
 _STR_TRIM_RE = re.compile(r"\.trim\s*\(\s*\)")
 _H1_OWS_TRIM_RE = re.compile(r"trim_matches\s*\([^)]*['\"]\\t['\"][^)]*\)|matches!\s*\([^)]*b' '\s*\|\s*b'\\t'")
 _H1_CTRL_LOW_RE = re.compile(r"<\s*(?:0x20|32)\b")
@@ -529,7 +529,7 @@ def _verify_l06_common_cross_lesson_guards(
     """Enforce cross-lesson security invariants across all 11 Level 6 lessons."""
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if "struct " in code and any(s in code for s in _ORDER_PROOF_STRUCTS):
+        if re.search(r"\bstruct\s+", code) and any(s in code for s in _ORDER_PROOF_STRUCTS):
             masked = lex_rust2024_via_audit(block.body).masked_code
             for sname, _kind, _body in find_struct_pub_fields(masked, set(_ORDER_PROOF_STRUCTS)):
                 if sname == "PendingOrder" and is_unvalidated_pending_order_input(code):

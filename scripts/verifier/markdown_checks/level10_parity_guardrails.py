@@ -435,7 +435,15 @@ _L08_04_TAIL_HANDLING_RE = re.compile(r"\b(?:ar|a_rem|rem|tail|add_slices_i32_sc
 
 
 _EXCLUDED_PLATFORM_GROUPS = (
-    (("windows", "image_dos_header", "image_nt_headers", "pe_parser", "msvc", "pe/", "/pe", "`pe`", "pe ", " pe"), LESSON_FORBIDDEN_WINDOWS_PE_RE),
+    (
+        (
+            "windows", "image_dos_header", "image_nt_headers", "pe_parser", "msvc",
+            "coff", "pe/", "/pe", "`pe`", "pe`", "pe /",
+            "pe binary", "pe binaries", "pe header", "pe headers", "pe parser", "pe format",
+            "elf/", "elf /", "elf64", "elf32", "elf and", "elf or", "elf و", "elf`",
+        ),
+        LESSON_FORBIDDEN_WINDOWS_PE_RE,
+    ),
     (("apple-darwin", "xnu", "mach_header", "lc_segment", "fat_header", "macos", "kqueue"), LESSON_FORBIDDEN_MACOS_DARWIN_RE),
     (("mach-o",), LESSON_MACHO_TERM_RE),
     (("wordpress", "wp-", "woocommerce"), COURSE_FORBIDDEN_WORDPRESS_RE),
@@ -578,17 +586,10 @@ def verify_level05_03_regression_guards(
                     break
 
         if _TAUTOLOGICAL_ASSERT_TRUE_RE.search(code_no_comments):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert!(true)` in Level 5.3 example"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert!(true)` in Level 5.3 example")
         for m_eq in _TAUTOLOGICAL_ASSERT_EQ_RE.finditer(code_no_comments):
-            lhs = " ".join(m_eq.group(1).split())
-            rhs = " ".join(m_eq.group(2).split())
+            lhs, rhs = " ".join(m_eq.group(1).split()), " ".join(m_eq.group(2).split())
             if lhs == rhs:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert_eq!({lhs}, {rhs})` compares identical expressions"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert_eq!({lhs}, {rhs})` compares identical expressions")
         if _TAUTOLOGICAL_SQLI_ASSERT_RE.search(code_no_comments):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological SQLi string-containment assertion; demonstrate parameterized binding instead"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological SQLi string-containment assertion; demonstrate parameterized binding instead")

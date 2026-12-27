@@ -17,7 +17,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
 
 from .cross_level_topic import format_level_label
 
@@ -207,7 +207,7 @@ def verify_companion_crate_links(
             except ValueError:
                 continue
             if resolved_rel.parts and (
-                resolved_rel.parts[0] in ("examples", "exercises", "capstones")
+                resolved_rel.parts[0] in RUST_WORKSPACE_ROOTS
                 or (
                     rel.parts[0] == "principal-judgment"
                     and len(resolved_rel.parts) >= 2

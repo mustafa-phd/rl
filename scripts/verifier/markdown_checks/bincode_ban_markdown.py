@@ -7,7 +7,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import FN_MAIN_RE, is_fence_close
-from verifier.snapshot import is_course_track_dir, snapshot_rel_posix
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_rel_posix
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
 
@@ -24,7 +24,7 @@ def _is_bincode_ban_target(rel: pathlib.Path) -> bool:
         return False
     if is_course_track_dir(parts[0]) and suffix == ".md":
         return True
-    if parts[0] in ("examples", "exercises") and rel.name == "README.md":
+    if parts[0] in RUST_WORKSPACE_ROOTS and rel.name == "README.md":
         return True
     if (
         len(parts) == 3

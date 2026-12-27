@@ -27,7 +27,10 @@ from verifier.rust_audit import (
     should_skip_block,
     strip_line_comments,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_iter_rs_files,
+    snapshot_read_text, snapshot_rel_posix,
+)
 
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
@@ -110,6 +113,8 @@ def _verify_ex09_token_lifetime_parity(
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Verify starter exercises keep parity with hardened companion-crate security vectors.
 
@@ -117,122 +122,127 @@ def verify_exercise_security_parity(
     `exercises/ex-09-constant-time/{src,tests}`, and `exercises/ex-11-hardening/src` recursively
     and fails closed if any source directory is missing or contains no `.rs` files.
     """
-    ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
-    ex06_rel = snapshot_rel_posix(ex06_src, repo_root)
-    ex06_text = _read_rs_tree_text(ex06_src)
-    if ex06_text is None:
-        errors.append(
-            f"{ex06_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        ex06_lex = lex_rust2024_via_audit(ex06_text)
-        ex06_literals = [ex06_text[s:e] for s, e in ex06_lex.literal_spans]
-        missing = [
-            vec
-            for vec in CANONICAL_PORT_REJECTION_VECTORS
-            if not any(vec in lit for lit in ex06_literals)
-        ]
-        if missing:
-            joined = ", ".join(missing)
+    if scoped_crates is None or "ex-06-web-security" in scoped_crates:
+        ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
+        ex06_rel = snapshot_rel_posix(ex06_src, repo_root)
+        ex06_text = _read_rs_tree_text(ex06_src)
+        if ex06_text is None:
             errors.append(
-                f"{ex06_rel}: security-parity lint: missing canonical decimal port rejection test "
-                f"vector(s): {joined}"
+                f"{ex06_rel}: security-parity lint: required exercise source directory is missing "
+                "or contains no `.rs` files"
             )
-
-    ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
-    ex05_rel = snapshot_rel_posix(ex05_src, repo_root)
-    ex05_text = _read_rs_tree_text(ex05_src)
-    if ex05_text is None:
-        errors.append(
-            f"{ex05_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in ex05_text]
-        if missing_cooldown:
-            joined = ", ".join(missing_cooldown)
-            errors.append(
-                f"{ex05_rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
-                f"protection vector(s): {joined}"
-            )
-        missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in ex05_text]
-        if missing_alg_none:
-            joined = ", ".join(missing_alg_none)
-            errors.append(
-                f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
-                f"vector(s): {joined}"
-            )
-        missing_oidc = [vec for vec in EX05_OIDC_AZP_TEMPORAL_VECTORS if vec not in ex05_text]
-        if missing_oidc:
-            joined = ", ".join(missing_oidc)
-            errors.append(
-                f"{ex05_rel}: security-parity lint: missing OIDC `azp` / temporal bound parity "
-                f"vector(s): {joined}"
-            )
-
-    _verify_ex09_token_lifetime_parity(repo_root, errors)
-
-    ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
-    ex10_rel = snapshot_rel_posix(ex10_src, repo_root)
-    ex10_text = _read_rs_tree_text(ex10_src)
-    if ex10_text is None:
-        errors.append(
-            f"{ex10_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        ex10_lex = lex_rust2024_via_audit(ex10_text)
-        ex10_code = ex10_lex.masked_code
-        ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
-        required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
-        missing_ex10: List[str] = []
-        for vec in required_ex10:
-            if vec.startswith("'") and vec.endswith("'"):
-                if vec not in ex10_literals:
-                    missing_ex10.append(vec)
-            elif vec in _EX10_FN_CALL_VECTORS:
-                if not re.search(rf"\b{re.escape(vec)}\s*\(", ex10_code):
-                    missing_ex10.append(vec)
-            elif vec not in ex10_code:
-                missing_ex10.append(vec)
-        if missing_ex10:
-            joined = ", ".join(missing_ex10)
-            errors.append(
-                f"{ex10_rel}: security-parity lint: missing Level 10 no_std/MMIO/XDP parity "
-                f"vector(s): {joined}"
-            )
-        ex10_mmio = ex10_src / "mmio.rs"
-        if ex10_mmio.is_file():
-            mmio_code = _read_ex10_mmio_masked_code(ex10_mmio)
-            missing_guards = [
-                guard
-                for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS
-                if not _has_rust_fn_call_site(mmio_code, guard)
+        else:
+            ex06_lex = lex_rust2024_via_audit(ex06_text)
+            ex06_literals = [ex06_text[s:e] for s, e in ex06_lex.literal_spans]
+            missing = [
+                vec
+                for vec in CANONICAL_PORT_REJECTION_VECTORS
+                if not any(vec in lit for lit in ex06_literals)
             ]
-            if missing_guards:
-                joined = ", ".join(f"{g}(...)" for g in missing_guards)
+            if missing:
+                joined = ", ".join(missing)
                 errors.append(
-                    f"{ex10_rel}/mmio.rs: security-parity lint: missing invoked MMIO guard "
-                    f"call(s): {joined}"
+                    f"{ex06_rel}: security-parity lint: missing canonical decimal port rejection test "
+                    f"vector(s): {joined}"
                 )
 
-    ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
-    ex11_rel = snapshot_rel_posix(ex11_src, repo_root)
-    ex11_text = _read_rs_tree_text(ex11_src)
-    if ex11_text is None:
-        errors.append(
-            f"{ex11_rel}: security-parity lint: required exercise source directory is missing "
-            "or contains no `.rs` files"
-        )
-    else:
-        missing_ex11 = [vec for vec in EX11_HARDENING_PARITY_VECTORS if vec not in ex11_text]
-        if missing_ex11:
-            joined = ", ".join(missing_ex11)
+    if scoped_crates is None or "ex-05-web-db" in scoped_crates:
+        ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
+        ex05_rel = snapshot_rel_posix(ex05_src, repo_root)
+        ex05_text = _read_rs_tree_text(ex05_src)
+        if ex05_text is None:
             errors.append(
-                f"{ex11_rel}: security-parity lint: missing Level 11 hardening parity "
-                f"vector(s): {joined}"
+                f"{ex05_rel}: security-parity lint: required exercise source directory is missing "
+                "or contains no `.rs` files"
             )
+        else:
+            missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in ex05_text]
+            if missing_cooldown:
+                joined = ", ".join(missing_cooldown)
+                errors.append(
+                    f"{ex05_rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
+                    f"protection vector(s): {joined}"
+                )
+            missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in ex05_text]
+            if missing_alg_none:
+                joined = ", ".join(missing_alg_none)
+                errors.append(
+                    f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
+                    f"vector(s): {joined}"
+                )
+            missing_oidc = [vec for vec in EX05_OIDC_AZP_TEMPORAL_VECTORS if vec not in ex05_text]
+            if missing_oidc:
+                joined = ", ".join(missing_oidc)
+                errors.append(
+                    f"{ex05_rel}: security-parity lint: missing OIDC `azp` / temporal bound parity "
+                    f"vector(s): {joined}"
+                )
+
+    if scoped_crates is None or "ex-09-constant-time" in scoped_crates:
+        _verify_ex09_token_lifetime_parity(repo_root, errors)
+
+    if scoped_crates is None or "ex-10-nostd-mmio" in scoped_crates:
+        ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
+        ex10_rel = snapshot_rel_posix(ex10_src, repo_root)
+        ex10_text = _read_rs_tree_text(ex10_src)
+        if ex10_text is None:
+            errors.append(
+                f"{ex10_rel}: security-parity lint: required exercise source directory is missing "
+                "or contains no `.rs` files"
+            )
+        else:
+            ex10_lex = lex_rust2024_via_audit(ex10_text)
+            ex10_code = ex10_lex.masked_code
+            ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
+            required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
+            missing_ex10: List[str] = []
+            for vec in required_ex10:
+                if vec.startswith("'") and vec.endswith("'"):
+                    if vec not in ex10_literals:
+                        missing_ex10.append(vec)
+                elif vec in _EX10_FN_CALL_VECTORS:
+                    if not re.search(rf"\b{re.escape(vec)}\s*\(", ex10_code):
+                        missing_ex10.append(vec)
+                elif vec not in ex10_code:
+                    missing_ex10.append(vec)
+            if missing_ex10:
+                joined = ", ".join(missing_ex10)
+                errors.append(
+                    f"{ex10_rel}: security-parity lint: missing Level 10 no_std/MMIO/XDP parity "
+                    f"vector(s): {joined}"
+                )
+            ex10_mmio = ex10_src / "mmio.rs"
+            if ex10_mmio.is_file():
+                mmio_code = _read_ex10_mmio_masked_code(ex10_mmio)
+                missing_guards = [
+                    guard
+                    for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS
+                    if not _has_rust_fn_call_site(mmio_code, guard)
+                ]
+                if missing_guards:
+                    joined = ", ".join(f"{g}(...)" for g in missing_guards)
+                    errors.append(
+                        f"{ex10_rel}/mmio.rs: security-parity lint: missing invoked MMIO guard "
+                        f"call(s): {joined}"
+                    )
+
+    if scoped_crates is None or "ex-11-hardening" in scoped_crates:
+        ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
+        ex11_rel = snapshot_rel_posix(ex11_src, repo_root)
+        ex11_text = _read_rs_tree_text(ex11_src)
+        if ex11_text is None:
+            errors.append(
+                f"{ex11_rel}: security-parity lint: required exercise source directory is missing "
+                "or contains no `.rs` files"
+            )
+        else:
+            missing_ex11 = [vec for vec in EX11_HARDENING_PARITY_VECTORS if vec not in ex11_text]
+            if missing_ex11:
+                joined = ", ".join(missing_ex11)
+                errors.append(
+                    f"{ex11_rel}: security-parity lint: missing Level 11 hardening parity "
+                    f"vector(s): {joined}"
+                )
 
 
 _DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")
@@ -272,7 +282,7 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
     Scans all `examples/**/*.rs`, `exercises/**/*.rs`, and compiled Rust code blocks in
     `level-*/**/*.md`.
     """
-    for root_name in ("examples", "exercises"):
+    for root_name in RUST_WORKSPACE_ROOTS:
         code_root = repo_root / root_name
         if not code_root.is_dir():
             continue
@@ -288,11 +298,14 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
             _check_typestate_builder_option_antipattern(text, rel.as_posix(), errors)
 
     if lesson_files is None:
-        md_files = sorted(
-            path
-            for path in repo_root.glob("level-*/**/*.md")
-            if path.is_file()
-        )
+        md_files: List[pathlib.Path] = []
+        for track_dir in sorted(repo_root.iterdir()):
+            if not track_dir.is_dir() or not is_course_track_dir(track_dir.name):
+                continue
+            md_files.extend(p for p in sorted(track_dir.glob("*.md")) if p.is_file())
+            for sub_dir in sorted(track_dir.iterdir()):
+                if sub_dir.is_dir():
+                    md_files.extend(p for p in sorted(sub_dir.glob("*.md")) if p.is_file())
     else:
         md_files = list(lesson_files)
 
@@ -410,7 +423,7 @@ def verify_no_contains_key_before_insert(
 ) -> None:
     """Flag `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)` on the same map/key in `src/`."""
     reqs: List[dict[str, object]] = []
-    for root_name in ("examples", "exercises"):
+    for root_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / root_name
         if not workspace_dir.is_dir():
             continue
@@ -467,7 +480,7 @@ def verify_single_global_alloc_harness(
     and single-probe `HashMap::entry` lookups."""
     crates_with_alloc_budget_test: set[tuple[str, str]] = set()
 
-    for root_name in ("examples", "exercises"):
+    for root_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / root_name
         if not workspace_dir.is_dir():
             continue

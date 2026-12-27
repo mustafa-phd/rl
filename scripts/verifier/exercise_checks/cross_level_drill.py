@@ -105,6 +105,8 @@ _DRILL_LEGACY_BINARY_RE = re.compile(
 def verify_drill_harness_guard_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Verify every `exercises/ex-*` crate with `drills/*.rs` isolates behavioral assertions
     in an immutable crate-owned driver (`add_lib_with_driver(...)`,
@@ -117,6 +119,8 @@ def verify_drill_harness_guard_coverage(
 
     for crate_dir in sorted(exercises_dir.iterdir()):
         if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        if scoped_crates is not None and crate_dir.name not in scoped_crates:
             continue
         drills_dir = crate_dir / "drills"
         if not drills_dir.is_dir():
@@ -167,6 +171,8 @@ _EXERCISE_TEST_FALLBACK_RE = re.compile(
 def verify_no_exercise_test_fallback_engines(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
     exercises_dir = repo_root / "exercises"
@@ -175,6 +181,8 @@ def verify_no_exercise_test_fallback_engines(
 
     for crate_dir in sorted(exercises_dir.iterdir()):
         if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        if scoped_crates is not None and crate_dir.name not in scoped_crates:
             continue
         tests_dir = crate_dir / "tests"
         if not tests_dir.is_dir():

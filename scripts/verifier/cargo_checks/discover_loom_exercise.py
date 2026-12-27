@@ -8,7 +8,9 @@ import shlex
 from typing import Dict, List, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, crate_package_name, parse_workspace_members
 from verifier.rust_audit import get_rust_crate_attrs
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix,
+)
 
 from .ci_example_parity import _crate_has_cfg_loom_dev_deps, _extract_workflow_step_runs
 
@@ -360,7 +362,7 @@ def discover_nostd_crates(
     comment/string-stripped `src/lib.rs` for `#![no_std]` or `#![cfg_attr(..., no_std)]`.
     Returns `[(workspace_name, package_name, lib_rs_path, has_features), ...]`."""
     found: List[Tuple[str, str, pathlib.Path, bool]] = []
-    for ws_name in ("examples", "exercises"):
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue

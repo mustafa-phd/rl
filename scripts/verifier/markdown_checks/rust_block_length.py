@@ -10,9 +10,9 @@ from verifier.core import (
     DEFAULT_MAX_RUST_LINE_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES, HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE, MARKDOWN_TABLE_SEP_RE, REBUILT_STRICT_RUST_LINE_LEVELS,
-    STRICT_MAX_RUST_LINE_CHARS, is_fence_close, parse_fence_open,
+    STRICT_MAX_RUST_LINE_CHARS, is_fence_close, parse_fence_open, strip_leading_rust_attrs,
 )
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_rel_posix
 
 
@@ -105,17 +105,6 @@ def _find_matching_delim(text: str, start: int, open_ch: str, close_ch: str) -> 
             if depth == 0:
                 return idx
     return -1
-
-
-def _strip_leading_rust_attrs(masked_line: str) -> str:
-    """Strip any leading outer attributes (`#[...]`) from a comment/literal-masked line."""
-    s = masked_line.lstrip()
-    while s.startswith("#["):
-        end = _find_matching_delim(s, 1, "[", "]")
-        if end < 0:
-            break
-        s = s[end + 1 :].lstrip()
-    return s
 
 
 def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int]]:
@@ -271,7 +260,7 @@ def _is_golfed_single_line_macro(s: str, after_name_pos: int) -> bool:
 
 def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
     """Detect unconditional anti-golfing violations on a single lex-masked Rust line."""
-    s = _strip_leading_rust_attrs(masked_line.strip())
+    s = strip_leading_rust_attrs(masked_line.strip())
     if not s:
         return None
     m_mac = _SINGLE_LINE_MACRO_RULES_PREFIX_RE.match(s)
@@ -394,7 +383,7 @@ def _check_ast_single_line_items(
     for mac_sym in sym.macros:
         if mac_sym.start_line == mac_sym.end_line and mac_sym.start_line not in flagged_offsets:
             idx = mac_sym.start_line - 1
-            mline = _strip_leading_rust_attrs(
+            mline = strip_leading_rust_attrs(
                 (masked_lines[idx] if 0 <= idx < len(masked_lines) else "").strip()
             )
             m_mac = _SINGLE_LINE_MACRO_RULES_PREFIX_RE.match(mline)
@@ -405,6 +394,14 @@ def _check_ast_single_line_items(
                     "single-line `macro_rules!` definition is disallowed; "
                     "format across multiple readable lines"
                 )
+    for finding in audit_ast_checks_via_audit(block.body, ["anti_golfing"]):
+        offset = int(finding.get("line", 1))
+        if offset in flagged_offsets:
+            continue
+        detail = str(finding.get("detail", "")).strip()
+        if detail:
+            flagged_offsets.add(offset)
+            errors.append(f"{rel}:{block.line_no + offset}: jammed-rust-line lint: {detail}")
 
 
 def verify_rust_block_line_length(

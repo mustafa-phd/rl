@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import List, Optional, Set, Tuple
+from verifier.snapshot import RUST_WORKSPACE_ROOTS
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     extract_brace_body,
@@ -369,6 +370,7 @@ _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/level-05-web-db/src/",
     "examples/level-06-web-security/src/",
     "examples/level-09-crypto-pqc/src/",
+    "examples/level-20-network-edge/src/",
     "examples/authority-primitives/src/",
     "examples/ttl-store/src/",
     "examples/secret-primitives/src/",
@@ -424,9 +426,8 @@ _PREAUTH_GENERIC_HEAP_TYPES: FrozenSet[str] = frozenset(
 )
 
 
-_SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = (
-    "examples/",
-    "exercises/",
+_SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = tuple(
+    f"{root}/" for root in RUST_WORKSPACE_ROOTS
 )
 
 

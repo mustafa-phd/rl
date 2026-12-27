@@ -13,6 +13,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
     is_course_lesson_path,
     is_course_track_readme,
     is_numbered_level_lesson_path, snapshot_rel_posix
@@ -90,7 +91,7 @@ def _is_readme_table_row_target(rel: pathlib.Path) -> bool:
         return True
     return (
         len(rel.parts) == 3
-        and rel.parts[0] in ("examples", "exercises")
+        and rel.parts[0] in RUST_WORKSPACE_ROOTS
         and rel.name == "README.md"
     )
 
@@ -140,7 +141,7 @@ def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
         return "README"
     if is_course_track_readme(rel):
         return "level README"
-    if len(rel.parts) == 3 and rel.parts[0] in ("examples", "exercises") and rel.name == "README.md":
+    if len(rel.parts) == 3 and rel.parts[0] in RUST_WORKSPACE_ROOTS and rel.name == "README.md":
         return "README"
     return None
 

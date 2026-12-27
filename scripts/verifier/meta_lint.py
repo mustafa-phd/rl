@@ -45,7 +45,10 @@ _PACKAGE_LAYER_RANK: Dict[str, int] = {
     "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
     "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "cli": 6,
 }
-_EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset({"lex", "exercise_inspect", "symbol_index"})
+_EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset(
+    {"lex", "exercise_inspect", "symbol_index", "typestate_context", "safety", "verifier", "api_guard_calls"}
+)
+_RUST_AST_CHECKS_RE = re.compile(r"const\s+AST_CHECKS\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", re.S)
 _CFG_TEST_HELPER_PREFIXES: Tuple[str, ...] = ("_strip_cfg_test", "_collect_cfg_test", "_count_inline_cfg_test")
 _BRACE_SCANNER_NAMES: frozenset[str] = frozenset({"_extract_brace_span", "_skip_balanced", "skip_balanced_delims"})
 _CANONICAL_CORE_REGEXES: Dict[str, str] = {
@@ -516,6 +519,12 @@ def _extract_declared_ex_guard_checks(tree: ast.Module) -> Set[str]:
     return declared
 
 
+def _extract_rust_ast_checks(repo_root: pathlib.Path) -> Set[str]:
+    rs_path = repo_root / "exercises" / "ex-guard-audit" / "src" / "bin" / "ex_guard_audit.rs"
+    m = _RUST_AST_CHECKS_RE.search(snapshot_read_text(rs_path)) if rs_path.is_file() else None
+    return (set(re.findall(r'"([a-z0-9_]+)"', m.group(1))) - _EX_GUARD_STRUCTURAL_CHECKS) if m else set()
+
+
 def verify_verifier_meta_lint(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -581,12 +590,9 @@ def verify_verifier_meta_lint(
         )
         prod_refs.update(visitor.visit_module_tree(tree, is_init=(py_file.name == "__init__.py")))
 
+    declared_checks.update(_extract_rust_ast_checks(repo_root))
     for unconsumed in sorted(declared_checks - consumed_checks):
-        errors.append(
-            f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check "
-            f"`{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`"
-        )
+        errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
     _check_package_dag_cycles(package_edges, errors)
-
     for rel_posix, tree in verifier_trees:
         _check_module_bindings_against_prod_refs(tree, rel_posix, prod_refs, errors)

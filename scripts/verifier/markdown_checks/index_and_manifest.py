@@ -9,7 +9,9 @@ import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import parse_workspace_members, strip_fenced_blocks_for_links
 from verifier.parsers import extract_markdown_http_link_urls
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, is_course_track_dir, is_numbered_level_lesson_path, snapshot_read_text, snapshot_rel_posix,
+)
 
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -20,8 +22,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 
 def _verify_workspace_manifest_parity(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Verify examples/exercises Cargo.toml workspace members against disk crates and READMEs."""
-    for ws_name in ("examples", "exercises"):
+    """Verify workspace Cargo.toml members against disk crates and READMEs."""
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         manifest = ws_dir / "Cargo.toml"
         members = parse_workspace_members(manifest)
@@ -221,19 +223,21 @@ def verify_index_and_manifest_parity(
     errors: List[str],
 ) -> None:
     """Verify disk lessons and workspace crates match README indexes and Cargo manifests."""
-    level_dirs = [
-        d for d in sorted(repo_root.glob("level-*")) if d.is_dir()
+    track_dirs = [
+        d for d in sorted(repo_root.iterdir()) if d.is_dir() and is_course_track_dir(d.name)
     ]
+    level_dirs = [d for d in track_dirs if is_numbered_level_lesson_path(pathlib.PurePosixPath(d.name, "01.md"))]
     all_lessons: List[pathlib.Path] = []
-    lessons_by_level: Dict[pathlib.Path, List[pathlib.Path]] = {}
+    lessons_by_track: Dict[pathlib.Path, List[pathlib.Path]] = {}
     lesson_h1_tokens: Dict[str, tuple[str, Set[str]]] = {}
-    for ldir in level_dirs:
-        lvl_lessons = [
-            p for p in sorted(ldir.glob("*.md")) if p.is_file() and p.name != "README.md"
+    for tdir in track_dirs:
+        trk_lessons = [
+            p for p in sorted(tdir.glob("*.md")) if p.is_file() and p.name != "README.md"
         ]
-        lessons_by_level[ldir] = lvl_lessons
-        all_lessons.extend(lvl_lessons)
-        for lesson in lvl_lessons:
+        lessons_by_track[tdir] = trk_lessons
+        if is_numbered_level_lesson_path(pathlib.PurePosixPath(tdir.name, "01.md")):
+            all_lessons.extend(trk_lessons)
+        for lesson in trk_lessons:
             rel_posix = snapshot_rel_posix(lesson, repo_root)
             h1_raw = _extract_lesson_h1(lesson)
             lesson_h1_tokens[rel_posix] = (
@@ -262,7 +266,7 @@ def verify_index_and_manifest_parity(
             "README.md", root_text, repo_root, repo_root, lesson_h1_tokens, errors
         )
 
-    for ldir, lvl_lessons in lessons_by_level.items():
+    for ldir, lvl_lessons in lessons_by_track.items():
         level_readme = ldir / "README.md"
         if not lvl_lessons or not level_readme.is_file():
             continue
@@ -352,8 +356,8 @@ def verify_bibliography_parity(
                     )
                 bib_urls.add(normalize_source_url(raw_url))
 
-    for level_dir in sorted(repo_root.glob("level-*")):
-        if not level_dir.is_dir():
+    for level_dir in sorted(repo_root.iterdir()):
+        if not level_dir.is_dir() or not is_course_track_dir(level_dir.name):
             continue
         for md_file in sorted(level_dir.glob("*.md")):
             if not md_file.is_file() or md_file.name == "README.md":

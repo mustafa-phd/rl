@@ -14,7 +14,10 @@ from typing import List
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import audit_ast_checks_via_audit, classify_block
-from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 from .constant_time_helper import is_vulnerable_demo_block
 
@@ -82,7 +85,7 @@ def verify_safe_raw_ptr_write_repo_guard(
 ) -> None:
     """Scan all non-test `.rs` files in `examples/` and `exercises/` for unsound safe functions
     dereferencing or writing caller-supplied raw pointers."""
-    for subdir in ("examples", "exercises"):
+    for subdir in RUST_WORKSPACE_ROOTS:
         root_sub = repo_root / subdir
         if not root_sub.is_dir():
             continue

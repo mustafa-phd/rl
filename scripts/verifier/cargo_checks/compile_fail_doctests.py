@@ -11,7 +11,7 @@ from verifier.core import (
     Stats, miri_manifest_text, normalize_level_prefixes, rustc_worker_count,
 )
 from verifier.snapshot import (
-    TOMLDecodeError, load_toml_text,
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_toml_text,
     snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 )
 
@@ -92,7 +92,7 @@ def verify_compile_fail_doctests(
     """Verify `compile_fail,E....` doctests in `examples/` and `exercises/` with `rustc --edition 2024`."""
     norm_levels = normalize_level_prefixes(only_levels) if only_levels is not None else None
     doctests: List[CompileFailDoctest] = []
-    for root_name in ("examples", "exercises"):
+    for root_name in RUST_WORKSPACE_ROOTS:
         code_root = repo_root / root_name
         if not code_root.is_dir():
             continue
@@ -198,8 +198,8 @@ def verify_bincode_ban_manifests(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject any `bincode` dependency in `examples/**/Cargo.toml` or `exercises/**/Cargo.toml`."""
-    for ws_name in ("examples", "exercises"):
+    """Reject any `bincode` dependency across workspace and capstone manifests."""
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue

@@ -14,10 +14,14 @@ from verifier.core import (
 )
 from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_manifests, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, TOMLDecodeError, load_manifest, snapshot_iter_manifests,
+    snapshot_read_text, snapshot_rel_posix,
+)
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
 from .cargo_command_validation import _validate_cargo_command_line
+from .lockfile_freshness import verify_offline_lockfile_drift
 
 
 def verify_workspace_cargo_commands(
@@ -368,7 +372,7 @@ def verify_workspace_manifest_hygiene(
 ) -> None:
     """Enforce Rust 2024 edition, rust-version 1.100.1, resolver 3, workspace lint inheritance, crypto zeroize features, and Level 12 Docker pins."""
     checked_manifests: Set[pathlib.Path] = set()
-    for ws_name in ("examples", "exercises"):
+    for ws_name in RUST_WORKSPACE_ROOTS:
         ws_dir = repo_root / ws_name
         manifest = ws_dir / "Cargo.toml"
         if not manifest.is_file():
