@@ -25,8 +25,18 @@ from .pedagogical_ordering import (
 
 _STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
     {
+        "level-01-foundations",
+        "level-02-domain-and-abstractions",
+        "level-03-tooling-errors-testing-macros",
+        "level-04-concurrency-and-tokio",
         "level-05-web-and-databases",
         "level-06-web-and-application-security",
+        "level-07-unsafe-ffi-and-miri",
+        "level-08-performance-profiling-simd",
+        "level-09-networking-crypto-and-pqc",
+        "level-10-os-nostd-and-ebpf",
+        "level-11-reverse-engineering-and-hardening",
+        "level-12-formal-verification-and-capstone",
         "principal-judgment",
     }
 )
@@ -259,12 +269,12 @@ def _report_l1_and_step1_opening_errors(
         if step1_problem_line is None:
             errors.append(
                 f"{rel_posix}:{first_rust_start}: concept-first lint: missing Step 1 problem line "
-                "(`**المشكلة:**`) before the analogy and first Rust code block in Levels 5-6"
+                "(`**المشكلة:**`) before the analogy and first Rust code block"
             )
         elif step1_analogy_line is not None and step1_problem_line > step1_analogy_line:
             errors.append(
                 f"{rel_posix}:{step1_analogy_line}: concept-first lint: Step 1 problem line "
-                "(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`) in Levels 5-6"
+                "(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`)"
             )
 
 

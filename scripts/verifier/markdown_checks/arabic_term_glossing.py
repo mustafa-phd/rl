@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import pathlib
 import re
-from typing import List, Tuple
+from typing import Dict, List, Sequence, Set, Tuple
 
 from verifier.core import snapshot_read_text, strip_fenced_blocks_for_links
 from verifier.snapshot import is_course_lesson_path, is_course_track_readme
 
 from .arabic_glossary_registry import (
+    PROSE_ACRONYM_EXEMPTIONS,
     TRACKED_GLOSSARY_TERMS,
+    load_glossary_manifest,
     normalize_arabic_diacritics,
+    render_glossary_markdown,
 )
 
 _URL_RE = re.compile(r"https?://\S+")
 _MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
 _INLINE_CODE_SPAN_RE = re.compile(r"`([^`]*)`")
+_FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
 _CODE_LIKE_SPAN_RE = re.compile(
     r"[/:;()_=<>\\]|(?:^|\s)(?:cargo|rustup|rustc|git|curl)\s"
 )
@@ -25,17 +30,21 @@ _LESSON_FILENAME_RE = re.compile(r"^0\d|advanced-hardening\.md$")
 _GLOSSARY_ACRONYM_RE = re.compile(
     r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
 )
+_PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
 # Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
+_COMPANION_DOC_DIRS = frozenset({"capstones", "examples", "exercises"})
 
 
 def _is_glossing_target(rel: pathlib.PurePath) -> bool:
-    """Return True for root README.md, track READMEs, and course lesson markdown files."""
+    """Return True for root README.md, track READMEs, lessons, and companion README/doc files."""
     if rel.suffix != ".md":
         return False
     if len(rel.parts) == 1:
         return rel.name == "README.md"
+    if rel.parts[0] in _COMPANION_DOC_DIRS:
+        return True
     if is_course_track_readme(rel):
         return True
     if is_course_lesson_path(rel):
@@ -47,7 +56,7 @@ def verify_glossary_registry_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify every acronym in GLOSSARY.md is registered in TRACKED_GLOSSARY_TERMS with non-empty gloss_stems."""
+    """Verify GLOSSARY.md matches glossary.json byte-for-byte and every acronym is registered."""
     glossary_path = repo_root / "GLOSSARY.md"
     if not glossary_path.is_file():
         return
@@ -60,6 +69,16 @@ def verify_glossary_registry_parity(
             )
 
     text = snapshot_read_text(glossary_path)
+    manifest_path = repo_root / "glossary.json"
+    if manifest_path.is_file():
+        manifest = load_glossary_manifest(manifest_path)
+        expected = render_glossary_markdown(manifest)
+        if text != expected:
+            errors.append(
+                "GLOSSARY.md: glossary-parity lint: GLOSSARY.md is out of sync with glossary.json; "
+                "regenerate with `python3 scripts/generate_glossary.py`"
+            )
+
     for line_no, line in enumerate(text.splitlines(), start=1):
         if not line.startswith("|"):
             continue
@@ -74,6 +93,54 @@ def verify_glossary_registry_parity(
                     f"GLOSSARY.md:{line_no}: glossary-parity lint: acronym `{token}` appears in "
                     "GLOSSARY.md but is missing from TRACKED_GLOSSARY_TERMS"
                 )
+
+
+def _strip_prose_for_acronym_scan(line: str) -> str:
+    """Strip link URLs, bare URLs, inline code spans, and file paths for pure-prose acronym scan."""
+    cleaned = _MD_LINK_TARGET_RE.sub("]", line)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _INLINE_CODE_SPAN_RE.sub(" ", cleaned)
+    return _FILE_PATH_RE.sub(" ", cleaned)
+
+
+def verify_prose_acronym_coverage(
+    repo_root: pathlib.Path,
+    all_files: Sequence[pathlib.Path],
+    errors: List[str],
+    *,
+    min_files: int = 3,
+) -> None:
+    """Flag recurring uppercase prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
+    tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
+    token_files: Dict[str, List[str]] = defaultdict(list)
+
+    for md_file in all_files:
+        rel = md_file.relative_to(repo_root)
+        if not _is_glossing_target(rel):
+            continue
+        rel_posix = rel.as_posix()
+        text = snapshot_read_text(md_file)
+        seen_in_file: Set[str] = set()
+        for line_no, raw_line in strip_fenced_blocks_for_links(text):
+            stripped = raw_line.lstrip()
+            if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
+                continue
+            prose = _strip_prose_for_acronym_scan(raw_line)
+            for token in _PROSE_ACRONYM_RE.findall(prose):
+                if token in tracked_terms or token in PROSE_ACRONYM_EXEMPTIONS:
+                    continue
+                if token not in seen_in_file:
+                    seen_in_file.add(token)
+                    token_files[token].append(f"{rel_posix}:{line_no}")
+
+    for token, locations in sorted(token_files.items()):
+        if len(locations) >= min_files:
+            sample = ", ".join(locations[:3])
+            errors.append(
+                f"glossary.json: prose-acronym-coverage lint: recurring prose acronym `{token}` "
+                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
+                "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
+            )
 
 
 def _mask_non_term_prose(line: str) -> str:

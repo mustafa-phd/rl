@@ -409,7 +409,7 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
         )
 
     def test_12_level_fnv1a_ban_catches_64bit_and_32bit_and_allows_l2_7_and_prose(self) -> None:
-        intro = "# عنوان\n\n## القسم\n\nشرح تمهيدي كافٍ قبل الكود.\n\n"
+        intro = "# عنوان\n\n## القسم\n\n**المشكلة:** كيف نختار دالة التجزئة المناسبة؟\n\nشرح تمهيدي كافٍ قبل الكود.\n\n"
         for rel, snippet in (
             (
                 "level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md",

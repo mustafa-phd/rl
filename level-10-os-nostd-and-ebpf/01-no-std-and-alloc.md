@@ -628,6 +628,10 @@ pub mod frame {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تغلق الوحدة الخاصة `sealed` السمة `FrameState` على الحالتين `Unverified` و`Verified` فقط، مع استخدام `PhantomData<fn() -> S>` كعلامة صفرية الحجم ومحايدة لسمات التزامن.
+2. لا تُعرَّف الدالة `payload(&self)` إلا على `SecureFrame<'a, Verified>`، فيمنع المترجم قراءة الحمولة من إطار غير متحقق منه.
+
 ثم نعرّف انتقال الحالة `verify(self, expected_xor)` على `SecureFrame<'a, Unverified>` داخل الوحدة المختومة نفسها:
 
 ```rust

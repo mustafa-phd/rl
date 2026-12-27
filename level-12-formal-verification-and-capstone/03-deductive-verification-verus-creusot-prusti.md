@@ -449,6 +449,10 @@ impl BoundedCounter {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يحتفظ `BoundedCounter` بحقلَي `used` و`limit` الخاصين ليمثّل العداد المحكوم بسقف دون كشفهما للتعديل المباشر.
+2. تُسقط دالتا المواصفات `used_spec` و`limit_spec` (`#[logic(open(self))]`) الحقلين إلى أعداد رياضية صحيحة غير محدودة (`Int`) عبر `pearlite!` ليستخدمها مدقّق Creusot في البرهان.
+
 وفوق دالتَي المواصفات `used_spec` و `limit_spec`، نعرّف ثابت السلامة `invariant`:
 
 ```rust

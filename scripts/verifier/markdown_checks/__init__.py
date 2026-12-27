@@ -231,6 +231,7 @@ from .arabic_glossary_registry import (
     CACHE_LOANWORD_RE,
     CONTEXT_AWARE_CALQUE_RULES,
     COOKIE_LOANWORD_RE,
+    PROSE_ACRONYM_EXEMPTIONS,
     TRACKED_GLOSSARY_TERMS,
     ContextAwareCalqueRule,
     GlossaryTermSpec,
@@ -238,6 +239,7 @@ from .arabic_glossary_registry import (
 from .arabic_term_glossing import (
     verify_first_use_term_glossing,
     verify_glossary_registry_parity,
+    verify_prose_acronym_coverage,
 )
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
 from .level11_regression_guards import (

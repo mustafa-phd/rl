@@ -432,6 +432,10 @@ println!("id={} max={}", FastProto.id(), FastProto::MAX_FRAME);
 // id=1 max=4096
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تعرّف السمة `Protocol` ثابتًا مرتبطًا `MAX_FRAME` بقيمة افتراضية `1024` ودالة `id(&self)` لكل بروتوكول.
+2. يتجاوز التنفيذ `impl Protocol for FastProto` قيمة `MAX_FRAME` إلى `4096`، فنقرأها مباشرةً عبر `FastProto::MAX_FRAME` دون تخصيص أي كائن إضافي.
+
 أما القيد **`T: ?Sized`** فيسمح بقبول أنواع غير معلومة الحجم وقت الترجمة (مثل `str` و `[u8]`) خلف مرجع `&T`:
 
 ```rust

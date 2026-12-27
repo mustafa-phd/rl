@@ -38,6 +38,7 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
                 "| --- | --- |\n"
                 "| أ | ب |\n\n"
                 "## برنامج\n\n"
+                "**المشكلة:** كيف نتحقّق من سلامة البداية؟\n\n"
                 "شرح قبل الكود.\n\n"
                 "```rust\n"
                 "let x = 1;\n"
@@ -100,6 +101,7 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
             missing_appendix = (
                 "# 7.2 عنوان تجريبي\n\n"
                 "## برنامجك الأول\n\n"
+                "**المشكلة:** كيف نتحقّق من سلامة المؤشرات؟\n\n"
                 "شرح تمهيدي قبل البرنامج.\n\n"
                 "```rust\n"
                 "let x = 10;\n"
@@ -352,6 +354,7 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             base = (
                 "# 8.1 ذاكرة\n\n"
                 "## برنامج أول\n\n"
+                "**المشكلة:** كيف نقيس أداء الذاكرة؟\n\n"
                 "شرح قبل الكود.\n\n"
                 "```rust\n"
                 "let x = 1;\n"

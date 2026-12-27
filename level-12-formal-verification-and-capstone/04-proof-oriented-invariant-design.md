@@ -378,6 +378,10 @@ pub mod handshake {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تقفل الوحدة الخاصة `sealed` السمة `Phase` على المراحل الثلاث فقط (`Disconnected`، `Handshaking`، `Authenticated`) عبر التنفيذ الشامل `impl<T: sealed::Sealed> Phase for T`.
+2. يمنع الحقل الخاص `()` داخل كل مرحلة إنشاءها من خارج الوحدة `handshake` مع إبقائها صفرية الحجم في الذاكرة.
+
 وفوق سمة `Phase` المختومة، يحمل الهيكل `Session<P>` حقلَي `sid` و `nonce` مع علامة `PhantomData<fn() -> P>` صفرية الحجم (`16` بايتًا بالضبط):
 
 ```rust

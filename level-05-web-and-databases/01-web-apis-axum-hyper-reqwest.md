@@ -552,7 +552,7 @@ println!("content-type extractor ok");
 يغطي ذلك القسم أربع ركائز إنتاجية مع شيفرات قابلة للتشغيل:
 - **ترتيب المستخرجات (`FromRequestParts` مقابل `FromRequest`):** لماذا يستهلك مستخرج الجسم (`Json<T>`) الطلب بالملكية مرة واحدة، وكيف يفكّ `#[axum::debug_handler]` أخطاء المترجم.
 - **حماية الموارد وترتيب `TimeoutLayer` خارج `ConcurrencyLimitLayer`:** لأن `ConcurrencyLimitLayer` يُصفّ الطلبات في طابور انتظار بدل إسقاطها، يجب وضع `TimeoutLayer` **خارج** `ConcurrencyLimitLayer` (أو إرفاق `LoadShedLayer` للإسقاط الفوري برمز `503`) لحساب زمن الانتظار في الطابور ضمن المهلة الكلية، مع عزل مسابير `/healthz` و`/readyz` وتفعيل `with_graceful_shutdown`.
-- **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل `DTO` بـ `#[serde(deny_unknown_fields)]`.
+- **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل نقل البيانات (`DTO`) بـ `#[serde(deny_unknown_fields)]`.
 - **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 - **بوابة الحزمة وبادئة المسار:** تجمع [`examples/level-05-web-db/src/lib.rs`](../examples/level-05-web-db/src/lib.rs) طبقة البادئة [`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`PrefixLayer` و`PrefixService` و`PrefixError`).
 - **الترقيم المؤشَّري وأصول CORS:** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) (`KeysetCursor` و`paginate_keyset` و`CursorPage`) الترقيم الآمن، وتفوّض الحزمة تحقق أصول CORS إلى [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).

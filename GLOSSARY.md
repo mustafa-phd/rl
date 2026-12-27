@@ -33,6 +33,10 @@
 | **Tree Borrows** | نموذج الترادف الحديث في `Miri` لضبط صلاحيات القراءة والكتابة للمؤشرات المتفرّعة كبديل أدق لـ `Stacked Borrows`. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **Miri** | مفسّر رسمي لكود Rust يكشف السلوك غير المعرَّف وانتهاكات الترادف (`Stacked`/`Tree Borrows`). | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **`#![no_std]`** | البرمجة بالاكتفاء بالمكتبة الأساسية `core` دون نظام تشغيل، للأنظمة المدمجة والنواة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
+| **AST** | شجرة البنية النحوية المجردة (`Abstract Syntax Tree`) التي يمثّل بها المترجم والماكروهات الإجرائية شيفرة البرنامج. | [المستوى 3](level-03-tooling-errors-testing-macros/README.md) |
+| **MSRV** | أدنى إصدار مدعوم من Rust (`Minimum Supported Rust Version`) تضمن الحزمة البناء عليه. | [المستوى 3](level-03-tooling-errors-testing-macros/README.md) |
+| **UAF** | الاستخدام بعد التحرير (`Use-After-Free`): الوصول إلى ذاكرة حُرّرت بالفعل، وهو مصدر رئيسي للثغرات والسلوك غير المعرَّف. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
+| **NPO** | تحسين المؤشر الصفري (`Null Pointer Optimization`): استغلال القيمة الصفرية لتمثيل `None` في `Option<NonNull<T>>` دون بايتات إضافية. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 
 ---
 
@@ -55,6 +59,16 @@
 | **`CET` / `PAC`** | حمايات عتادية لسلامة تدفّق التحكّم (`Intel CET` بالمكدّس الظلي، و`ARM PAC` بتوقيع المؤشرات تشفيريًا). | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 | **`Noise` / `XDP`** | بروتوكول تشفير نقل خفيف (`Noise`) ومعالجة حزم فائقة السرعة عند بطاقة الشبكة (`XDP`) قبل النواة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) / [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 | **`OTLP`** | بروتوكول القياس المفتوح (`OpenTelemetry`) لتصدير التتبّعات والمقاييس والسجلات المنظّمة لمنصات المراقبة. | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
+| **OOM** | نفاد الذاكرة (`Out Of Memory`): استنفاد الذاكرة المتاحة مما يؤدي إلى إنهاء العملية فجأةً أو فشل التخصيص. | [المستوى 3](level-03-tooling-errors-testing-macros/README.md) |
+| **TCP** | بروتوكول التحكم في النقل (`Transmission Control Protocol`): نقل موثوق ومرتّب لتيار البايتات عبر الشبكة. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **DSE** | حذف الكتابات الميتة (`Dead Store Elimination`): تحسين يزيل به المترجم كتابات ذاكرة غير مقروءة لاحقًا، ما قد يلغي تصفير الأسرار دون `zeroize`. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
+| **SIGSEGV** | إشارة خطأ التجزئة (`Segmentation Fault`) التي يرسلها نظام التشغيل لإنهاء العملية عند الوصول لعنوان ذاكرة غير مشروع. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
+| **TLB** | مخزن ترجمة العناوين السريع (`Translation Lookaside Buffer`) الذي يسرّع تحويل العناوين الافتراضية إلى فيزيائية. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
+| **UDP** | بروتوكول مخطط بيانات المستخدم (`User Datagram Protocol`): إرسال حزم خفيفة بلا اتصال مسبق أو ضمان ترتيب. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
+| **TLV** | ترميز النوع والطول والقيمة (`Type-Length-Value`): صيغة ثنائية منظّمة لتأطير الحقول في البروتوكولات والشبكات. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
+| **RTT** | زمن الذهاب والإياب (`Round-Trip Time`): المدة التي تستغرقها الحزمة للوصول إلى الطرف الآخر وعودة الرد. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
+| **DMA** | الوصول المباشر للذاكرة (`Direct Memory Access`): نقل البيانات بين الأجهزة والذاكرة دون إشغال المعالج في كل بايت. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
+| **ELF** | صيغة الملفات التنفيذية والمكتبات المشتركة القياسية في أنظمة Linux (`Executable and Linkable Format`). | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 
 ---
 
@@ -91,6 +105,10 @@
 | **`DPoP` (`RFC 9449`)** | إثبات حيازة المفتاح لربط رمز الوصول بمفتاح خاص لدى العميل ومنع إعادة استخدامه عند السرقة. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **OIDC & JWKS** | طبقة هوية فوق `OAuth 2.0` تصدر `ID Token` يُتحقق من توقيعه عبر مفاتيح `JWKS` العامة. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **JWT vs PASETO** | صيغتان للرموز الموقّعة/المشفّرة؛ يفرض `PASETO` خوارزميات آمنة افتراضيًا بدل مرونة `JWT` الخطرة. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **DTO** | كائن نقل البيانات (`Data Transfer Object`): هيكل صريح يفصل صيغة الطلب أو الاستجابة عن نماذج النطاق الداخلية. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **TTL** | مدة البقاء (`Time To Live`): العمر الأقصى الذي تبقى فيه القيمة أو الجلسة أو السجل صالحة قبل انتهائها تلقائيًا. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **SSE** | الأحداث المرسلة من الخادم (`Server-Sent Events`) للبث أحادي الاتجاه فوق HTTP، وتُستخدم عتاديًا أيضًا لتعليمات متجهات `x86`. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **CRLF** | محرفا إرجاع الحامل والسطر الجديد (`\r\n`) اللذان يفصلان ترويسات HTTP وقد يُستغلان في حقن الترويسات والسجلات. | [المستوى 6](level-06-web-and-application-security/README.md) |
 
 ---
 
@@ -115,6 +133,14 @@
 | **Property-Based Testing** | التحقق من خصائص عامة على آلاف الحالات المولَّدة آليًا (`proptest`) بدل حالات يدوية محدودة. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
 | **Bounded Model Checking (Kani)** | فحص رياضي شامل لكل المسارات الممكنة ضمن حدود معيّنة لإثبات غياب الذعر والفيضان والـ `UB`. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
 | **Deductive Verification** | إثبات عقود رياضية (`requires`/`ensures`) على كل المدخلات عبر `Verus` أو `Creusot`. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
+| **CVE** | معرّف الثغرات الأمنية القياسي (`Common Vulnerabilities and Exposures`) لتتبع الثغرات المعروفة عالميًا. | [المستوى 3](level-03-tooling-errors-testing-macros/README.md) |
+| **TLS** | أمان طبقة النقل (`Transport Layer Security`): البروتوكول القياسي لتشفير الاتصالات ومصادقة الخوادم عبر الشبكة. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **MAC** | رمز مصادقة الرسالة (`Message Authentication Code`): وسم تشفيري بمفتاح مشترك يثبت سلامة الرسالة ومصدرها. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **HMAC-SHA256** | رمز مصادقة الرسالة المعتمد على دالة التجزئة `SHA-256` والمفتاح السري للتحقق من سلامة الرسالة ومصدرها. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **PAE** | ترميز ما قبل المصادقة (`Pre-Authentication Encoding`): تأطير طول كل حقل قبل التوقيع لمنع التباس حدود الحقول. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **OTP** | كلمة المرور لمرة واحدة (`One-Time Password`): رمز تحقق قصير العمر يُستخدم لمصادقة عملية واحدة فقط. | [المستوى 6](level-06-web-and-application-security/README.md) |
+| **RAG** | التوليد المعزَّز بالاسترجاع (`Retrieval-Augmented Generation`): ربط النموذج اللغوي بمستندات مسترجعة بضوابط صلاحيات وعزل للسياق. | [المستوى 6](level-06-web-and-application-security/README.md) |
+| **AEAD** | التشفير المصادَق مع بيانات مرتبطة (`AES-GCM`/`ChaCha20-Poly1305`) لضمان السرية والسلامة في عملية واحدة. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
 
 ---
 

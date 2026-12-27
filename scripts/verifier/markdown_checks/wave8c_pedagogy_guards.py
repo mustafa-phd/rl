@@ -31,6 +31,7 @@ _WALKTHROUGH_STEP_LINE_RE = re.compile(r"^(?:\d+[.)]|[-*])\s+\S")
 _NON_CORE_TEACHING_H2_RE = re.compile(
     r"^##\s+(?:توقّ?ع النتيجة|مثال عملي|لماذا يعمل هكذا|تحد[ٍّي]|تمرين|ملحق\s*:|قسم متقدم)"
 )
+_APPENDIX_EXEMPT_H2_RE = re.compile(r"^##\s+(?:توقّ?ع النتيجة|تحد[ٍّي]|تمرين)")
 
 _MIN_ANALOGY_PROSE_CHARS = 40
 
@@ -173,6 +174,45 @@ def _check_opening_analogy_and_walkthrough(
         )
 
 
+def _collect_positive_blocks(
+    rust_blocks: Sequence[CodeBlock],
+    start_ln: int,
+    end_ln: int,
+    in_details: Dict[int, bool],
+) -> List[CodeBlock]:
+    return [
+        b
+        for b in rust_blocks
+        if start_ln < b.line_no < end_ln
+        and not in_details.get(b.line_no, False)
+        and classify_block(b)[0] not in ("compile_fail", "runtime_fail")
+        and "// ❌" not in b.body
+    ]
+
+
+def _check_positive_block_walkthroughs(
+    rel_posix: str,
+    scope_label: str,
+    h_ln: int,
+    next_h: int,
+    pos_blocks: Sequence[CodeBlock],
+    non_fenced: Sequence[Tuple[int, str]],
+    errors: List[str],
+) -> None:
+    for idx_b, blk in enumerate(pos_blocks):
+        next_boundary = pos_blocks[idx_b + 1].line_no if idx_b + 1 < len(pos_blocks) else next_h
+        if not any(
+            blk.end_line < ln < next_boundary and WALKTHROUGH_MARKER_RE.search(raw)
+            for ln, raw in non_fenced
+        ):
+            errors.append(
+                f"{rel_posix}:{blk.end_line}: four-step-pedagogy lint: {scope_label} "
+                f"section at line {h_ln} has positive Rust snippet at line {blk.line_no} "
+                "without a multi-step '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' "
+                "walkthrough before the next positive block or heading"
+            )
+
+
 def verify_l5_l6_l11_analogy_and_walkthrough_guards(
     file_path: pathlib.Path,
     text: str,
@@ -207,8 +247,6 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
                     "bulleted steps under '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**'"
                 )
 
-    # Verify every main-body core teaching `## ` section with positive Rust code has a grounded
-    # analogy before its first positive block AND a walkthrough after every positive Rust block.
     appendix_line = next(
         (ln for ln, raw in non_fenced if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
@@ -227,37 +265,30 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
             if idx_h + 1 < len(h2_entries)
             else (appendix_line or len(lines) + 1)
         )
-        sec_positive_blocks = [
-            b
-            for b in rust_blocks
-            if h_ln < b.line_no < next_h
-            and not in_details.get(b.line_no, False)
-            and classify_block(b)[0] not in ("compile_fail", "runtime_fail")
-            and "// ❌" not in b.body
-        ]
+        sec_positive_blocks = _collect_positive_blocks(rust_blocks, h_ln, next_h, in_details)
         if not sec_positive_blocks:
             continue
-        first_pos = sec_positive_blocks[0]
         _check_grounded_analogy(
-            rel_posix, lines, non_fenced, h_ln, first_pos, errors, section_line=h_ln
+            rel_posix, lines, non_fenced, h_ln, sec_positive_blocks[0], errors, section_line=h_ln
         )
-        for idx_b, blk in enumerate(sec_positive_blocks):
-            next_boundary = (
-                sec_positive_blocks[idx_b + 1].line_no
-                if idx_b + 1 < len(sec_positive_blocks)
-                else next_h
+        _check_positive_block_walkthroughs(
+            rel_posix, "core teaching", h_ln, next_h, sec_positive_blocks, non_fenced, errors
+        )
+
+    if appendix_line is not None:
+        appendix_h2 = [
+            (ln, raw) for ln, raw in non_fenced if raw.startswith("## ") and ln >= appendix_line
+        ]
+        for idx_a, (h_ln, h_raw) in enumerate(appendix_h2):
+            if _APPENDIX_EXEMPT_H2_RE.match(h_raw):
+                continue
+            next_h = (
+                appendix_h2[idx_a + 1][0] if idx_a + 1 < len(appendix_h2) else len(lines) + 1
             )
-            has_block_walkthrough = any(
-                blk.end_line < ln < next_boundary and WALKTHROUGH_MARKER_RE.search(raw)
-                for ln, raw in non_fenced
+            app_pos_blocks = _collect_positive_blocks(rust_blocks, h_ln, next_h, in_details)
+            _check_positive_block_walkthroughs(
+                rel_posix, "appendix", h_ln, next_h, app_pos_blocks, non_fenced, errors
             )
-            if not has_block_walkthrough:
-                errors.append(
-                    f"{rel_posix}:{blk.end_line}: four-step-pedagogy lint: core teaching "
-                    f"section at line {h_ln} has positive Rust snippet at line {blk.line_no} "
-                    "without a multi-step '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' "
-                    "walkthrough before the next positive block or heading"
-                )
 
 
 def verify_no_uncompiled_ignore_or_no_run_regressions(

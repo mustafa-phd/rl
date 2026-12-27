@@ -16,12 +16,16 @@ from verifier.markdown_checks.arabic_glossary_registry import (
     CACHE_LOANWORD_RE,
     COOKIE_CALQUE_RE,
     COOKIE_LOANWORD_RE,
+    PROSE_ACRONYM_EXEMPTIONS,
     TRACKED_GLOSSARY_TERMS,
+    load_glossary_manifest,
     normalize_arabic_diacritics,
+    render_glossary_markdown,
 )
 from verifier.markdown_checks.arabic_term_glossing import (
     verify_first_use_term_glossing,
     verify_glossary_registry_parity,
+    verify_prose_acronym_coverage,
 )
 from verifier.markdown_checks.let_underscore_drop import verify_arabic_terminology_hygiene
 from verifier.markdown_checks.web_and_level09_guards import _TOKEN_LOANWORD_LEGACY_CEILINGS
@@ -451,6 +455,87 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             verify_first_use_term_glossing(lesson, unglossed_text, root, unglossed_errors)
             self.assertEqual(len(unglossed_errors), 1, unglossed_errors)
             self.assertIn("`LLVM`", unglossed_errors[0])
+
+    def test_glossary_manifest_sync_and_26_new_acronyms(self) -> None:
+        manifest = load_glossary_manifest(REPO_ROOT / "glossary.json")
+        rendered = render_glossary_markdown(manifest)
+        actual = (REPO_ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+        self.assertEqual(actual, rendered, "GLOSSARY.md must match scripts/generate_glossary.py output")
+
+        tracked = {entry.term for entry in TRACKED_GLOSSARY_TERMS}
+        required_26 = (
+            "AEAD", "TLB", "DSE", "UAF", "PAE", "ELF", "DTO", "DMA", "OOM",
+            "TTL", "SSE", "HMAC-SHA256", "CRLF", "SIGSEGV", "AST", "TLS",
+            "TCP", "UDP", "MAC", "CVE", "OTP", "TLV", "RTT", "NPO", "MSRV", "RAG",
+        )
+        for term in required_26:
+            self.assertIn(term, tracked, f"Missing required acronym `{term}` in TRACKED_GLOSSARY_TERMS")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "glossary.json").write_text(
+                (REPO_ROOT / "glossary.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (root / "GLOSSARY.md").write_text(rendered + "\n<!-- drift -->\n", encoding="utf-8")
+            drift_errors: list[str] = []
+            verify_glossary_registry_parity(root, drift_errors)
+            self.assertTrue(
+                any("out of sync" in err for err in drift_errors),
+                f"Expected manifest drift error, got: {drift_errors}",
+            )
+
+    def test_prose_acronym_coverage_scanner_and_exemptions(self) -> None:
+        all_mds = [
+            p for p in sorted(REPO_ROOT.rglob("*.md"))
+            if not any(part in p.parts for part in (".git", "target", "node_modules"))
+        ]
+        live_errors: list[str] = []
+        verify_prose_acronym_coverage(REPO_ROOT, all_mds, live_errors)
+        self.assertEqual(live_errors, [])
+        self.assertIn("API", PROSE_ACRONYM_EXEMPTIONS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files: list[Path] = []
+            for idx in range(3):
+                p = root / "level-05-web-and-databases" / f"0{idx + 1}-demo.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(
+                    "# عنوان XQZV\n\n"
+                    "نستخدم واجهة API مع بروتوكول FOOBAR في الشرح العربي.\n\n"
+                    "```rust\nlet _ = \"ZQXW\";\n```\n\n"
+                    "المعرّف `YTRW` ورابط https://example.com/VBNM لا يُعدّان نثرًا.\n\n"
+                    "**المصادر:** مرجع KJHGF القياسي.\n",
+                    encoding="utf-8",
+                )
+                files.append(p)
+            errs: list[str] = []
+            verify_prose_acronym_coverage(root, files, errs)
+            joined = "\n".join(errs)
+            self.assertIn("`FOOBAR`", joined)
+            for ignored in ("API", "XQZV", "ZQXW", "YTRW", "VBNM", "KJHGF"):
+                self.assertNotIn(f"`{ignored}`", joined)
+
+    def test_first_use_glossing_covers_companion_readmes_and_principal_judgment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            targets = (
+                "capstones/mini-cms/README.md",
+                "examples/README.md",
+                "exercises/README.md",
+                "principal-judgment/01-demo.md",
+            )
+            for rel in targets:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                text = "# عنوان\n\nنعتمد AEAD و TLB مباشرة في التصميم.\n"
+                p.write_text(text, encoding="utf-8")
+                errs: list[str] = []
+                verify_first_use_term_glossing(p, text, root, errs)
+                joined = "\n".join(errs)
+                self.assertIn("`AEAD`", joined, rel)
+                self.assertIn("`TLB`", joined, rel)
 
 
 if __name__ == "__main__":

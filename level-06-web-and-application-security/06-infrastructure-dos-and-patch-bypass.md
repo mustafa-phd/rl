@@ -2,7 +2,7 @@
 
 حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **تفويض جهات إصدار الشهادات (`DNS CAA`)** أو تعداد أسماء **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
-**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` ← تعداد `IIS Tilde (~1)` ← سجلات `DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار ضد `/%6detrics` و`Unicode` ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` والحاويات).
+**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` ← تعداد `IIS Tilde (~1)` ← سجلات `DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار ضد `/%6detrics` و`Unicode` ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` والحاويات).
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، `detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs).
@@ -148,7 +148,7 @@ assert!(reject_iis_tilde("/secret%7e1/").is_err());
 
 ## 3. سجلات `DNS CAA` (`RFC 8659`) وبتّ الأهمية الحرجة
 
-**المشكلة في جملة:** غياب سجلات **`DNS CAA`** يسمح لأي جهة إصدار شهادات بإصدار شهادة `TLS` لنطاقك، كما أن تجاهل وسم غير معروف يحمل **بتّ الأهمية الحرجة (`0x80`)** يكسر قاعدة الفشل المغلق (`Fail-Closed`).
+**المشكلة في جملة:** غياب سجلات **`DNS CAA`** يسمح لأي جهة إصدار شهادات بإصدار شهادة أمان طبقة النقل (`TLS`) لنطاقك، كما أن تجاهل وسم غير معروف يحمل **بتّ الأهمية الحرجة (`0x80`)** يكسر قاعدة الفشل المغلق (`Fail-Closed`).
 
 **تشبيه حسي واضح:** سجل `CAA` يشبه توكيلًا رسميًا معلّقًا على باب الشركة يحدد أسماء كُتّاب العدل المخوّلين بإصدار ختم الشركة (`issue` و`issuewild` و`iodef`، و`issue ";"` لمنع الجميع)؛ وأي شرط مختوم بعلامة «حرج» لا يفهمه الموظف يوقف المعاملة فورًا. **حدّ التشبيه:** غياب أي سجل `issue` يعني السماح الافتراضي لكل الجهات.
 
@@ -188,7 +188,7 @@ assert!(has_critical_unknown_tag(&crit) && crit[0].value == "strict=1");
 | **الانهيار على مدخلات الشبكة (`Panics`)** | `unwrap()` أو الفهرسة المباشرة `s[i]` على إطار مبتور | استخدام `.get()` و`split_at_checked` وحظر `unwrap_used` بـ Clippy |
 | **`HashDoS`** | مفاتيح مصمَّمة للتصادم ترفع الكلفة إلى `O(n²)` | `std::collections::HashMap` يستخدم **`SipHash-1-3`** (لا `FxHashMap`) |
 | **قنابل فك الضغط (`Zip Bombs`)** | `10 KiB` تتمدد إلى `10 GiB` فتسقط بـ `OOMKilled` | `Read::take(MAX)` + `StreamingInflationGuard` + `RequestBodyLimitLayer` |
-| **التخصيص غير المحدود** | `Vec::with_capacity(user_len)` يسبب `OOM` فوريًا | سقف `user_len.min(MAX_CAP)` قبل `with_capacity` |
+| **التخصيص غير المحدود** | `Vec::with_capacity(user_len)` يسبب نفاد الذاكرة (`OOM`) فوريًا | سقف `user_len.min(MAX_CAP)` قبل `with_capacity` |
 | **`Slowloris` و`HTTP/2 Flood`** | مقابس بطيئة أو `Rapid Reset` (`CVE-2023-44487`) أو `h2` (`CVE-2024-28182`) | `http1_header_read_timeout` + تحديث `h2`/`hyper` + `TimeoutLayer` |
 
 **تشبيه حسي واضح:** استبدال الفهرسة المباشرة `frame[..n]` بـ `split_at_checked` و`.get(..n)` في محلّل إطارات **وسم-طول-قيمة (`TLV` — Tag-Length-Value)** يشبه فحص طول الحبل قبل قطعه؛ بدل أن ينقطع الجهاز كله (`panic!`) يعيد رسالة خطأ رخيصة (`Err`). **حدّ التشبيه:** التحقق من الحدود يمنع الانهيار، ولا بد معه من سقف للحجم `max_value` ضد استهلاك الذاكرة.
@@ -467,7 +467,7 @@ fn is_ca_authorized(ca: &str, recs: &[CaaRecord<'_>]) -> bool {
 - **صدّ `HTTP/1.1 Slowloris`:** فعّل **`http1_header_read_timeout(Duration::from_secs(5))`** وسقف الترويسات **`http1_max_buf_size`**.
 - **صدّ `HTTP/2 Rapid Reset` (`CVE-2023-44487`) و`CONTINUATION Flood` في حزمة Rust `h2` (`CVE-2024-28182` / `RUSTSEC-2024-0332`):** حافظ على أحدث إصدار من `h2`/`hyper` وقيّد `max_concurrent_streams` (`100–256`) و`max_header_list_size` (`16–32 KiB`) و`http2_keep_alive_timeout`.
 - **تقليص امتيازات الحاوية وحماية الذاكرة:** `runAsNonRoot: true`، `allowPrivilegeEscalation: false`، `capabilities.drop: ["ALL"]`، `readOnlyRootFilesystem: true`، وتعطيل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`).
-- **`Nginx`/`Envoy` والاتصالات طويلة العمر:** طابق `/` بين `location` و`alias`، وغلّف `Router` كاملًا بـ `ConcurrencyLimitLayer` من الخارج، وقيّد إطارات `WS`/`SSE` وخدمات الاستدعاء البعيد `gRPC` بقنوات محدودة `mpsc::channel(N)`.
+- **`Nginx`/`Envoy` والاتصالات طويلة العمر:** طابق `/` بين `location` و`alias`، وغلّف `Router` كاملًا بـ `ConcurrencyLimitLayer` من الخارج، وقيّد إطارات `WS` والأحداث المرسلة من الخادم (`SSE`) وخدمات الاستدعاء البعيد `gRPC` بقنوات محدودة `mpsc::channel(N)`.
 
 ---
 

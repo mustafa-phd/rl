@@ -142,7 +142,7 @@
 5. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` مع إثبات تبادل الرمز `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، و`OIDC` (`ID Token` ومجموعة المفاتيح العامة `JWKS` مع `kid` و`state`/`nonce`)، ورموز الويب `JWT` مقابل الرموز الأمنية `PASETO v4`، ومستخرجات `Axum`/`Tower` بـ `Typestate` المختوم
 6. [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) — البنية الثلاثية ووسم مصادقة الرسالة `HMAC-SHA256(pepper, PAE)`، التحقق `MAC-First` ثابت الزمن، التدوير بلا توقف، والمصفوفة المقارنة لأساليب الوصول السبعة (`HMAC`، إثبات الحيازة `DPoP`، التوثيق المتبادل `mTLS`، مصادقة الويب `WebAuthn`، و`Webhooks`)
 7. [5.4 القوالب ورفع الملفات والجلسات في الويب](level-05-web-and-databases/04-templates-uploads-and-sessions.md) — القوالب والترميز التلقائي و`ammonia`، رفع الملفات الآمن بالبايتات السحرية، والجلسات الخادمية وتدويرها عند الدخول
-8. [5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5](level-05-web-and-databases/advanced-hardening.md) — `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb` وقيود السمات العليا `HRTB` وترحيلات `Expand-and-Contract`، و`PAE`/`JWKS`/`KeyedTtlStore`
+8. [5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5](level-05-web-and-databases/advanced-hardening.md) — `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb` وقيود السمات العليا `HRTB` وترحيلات `Expand-and-Contract`، وترميز ما قبل المصادقة `PAE`/`JWKS`/`KeyedTtlStore`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
@@ -168,7 +168,7 @@
 > **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرسين 6.1ب–6.1ج) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
 ### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
-1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (NPO والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety
+1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (تحسين المؤشر الصفري `NPO` والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety
 2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance وواجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`)، `&raw mut`، و `UnsafeCell<T>`
 3. [7.3 التكامل مع C و ABI](level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — الواجهة الثنائية للتطبيق (`unsafe extern "C"` و`#[repr(C)]`)، `CStr`/`CString`، المقابض المعتمة (`OpaqueHandle`)، فك ترميز التعداد بـ `TryFrom`، ردود النداء (`Option<extern "C" fn>`)، و`catch_unwind`
 4. [7.4 المخصصات المخصصة والتحقق بـ Miri](level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف السلوك غير المعرّف (`UB`) بـ `cargo miri`
@@ -188,7 +188,7 @@
 
 ### المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي ([`level-09-networking-crypto-and-pqc/`](level-09-networking-crypto-and-pqc/README.md))
 1. [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
-2. [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
+2. [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — التشفير المصادَق مع بيانات مرتبطة `AEAD`/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
 3. [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) — الصيغ السلكية لـ `JOSE` والتوقيع الرقمي، تثبيت الخوارزمية و`kid`/تدوير `JWKS`، تأطير `PAE` و`PASETO v4.local`/`v4.public`، و`PKCE S256` بزمن ثابت
 4. [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (تغليف المفاتيح **ML-KEM** / التوقيع الرقمي الشبكي **ML-DSA** / التوقيع بالتجزئة **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
 5. [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
@@ -198,7 +198,7 @@
 
 ### المستوى 10: أنظمة التشغيل، `no_std`، و **eBPF** ([`level-10-os-nostd-and-ebpf/`](level-10-os-nostd-and-ebpf/README.md))
 1. [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
-2. [10.2 العتاد، `MMIO`، والمقاطعات](level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md) — سجلات العتاد المربوطة بالذاكرة (`read_volatile`/`write_volatile`)، DMA Fences، والأقسام الحرجة للمقاطعات
+2. [10.2 العتاد، `MMIO`، والمقاطعات](level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md) — سجلات العتاد المربوطة بالذاكرة (`read_volatile`/`write_volatile`)، حواجز الوصول المباشر للذاكرة `DMA Fences`، والأقسام الحرجة للمقاطعات
 3. [10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لمشغّلات محمولة عبر `nrf-hal` و `rppal` واختبارها بـ Mock
 4. [10.3 استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)](level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
 5. [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) — فحص الحزم عبر مسار البيانات السريع (`XDP`/`TC`)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
@@ -230,13 +230,13 @@
 | الحزمة المشتركة | النطاق والوظيفة الأساسية |
 | --- | --- |
 | [`authority-primitives`](examples/authority-primitives/) | تحليل والتحقق صفري النسخ من المضيفين والسلطات (`AuthorityHost`، `AuthorityPolicy` المختومة، `ValidatedAuthority`، و`HttpsIssuer`) |
-| [`bounded-io-primitives`](examples/bounded-io-primitives/) | قراءة الأسطر المقيَّدة الحجم عبر `BufRead` (`for_each_bounded_line` و`DEFAULT_MAX_LINE_BYTES`) لمنع `OOM DoS` |
+| [`bounded-io-primitives`](examples/bounded-io-primitives/) | قراءة الأسطر المقيَّدة الحجم عبر `BufRead` (`for_each_bounded_line` و`DEFAULT_MAX_LINE_BYTES`) لمنع نفاد الذاكرة `OOM DoS` |
 | [`checksum-primitives`](examples/checksum-primitives/) | مجاميع تدقيق `CRC-32` (`IEEE 802.3`) تحت `#![no_std]` بصفر تبعيات (`crc32_ieee` و`Crc32Ieee`) |
 | [`redact-primitives`](examples/redact-primitives/) | حجب الأسرار وتحليل السجلات صفري النسخ بـ `Cow<'a, str>` (`redact_secrets` و`safe_utf8_prefix` و`LogLevel`) |
 | [`secret-primitives`](examples/secret-primitives/) | نظافة الأسرار وتصفير الذاكرة والمقارنة ثابتة الزمن (`Secret<T>`، `SecretKeyBytes<N>`، `CtDigest32`، و`AesGcmNonceCounter`) |
-| [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لـ DSE والمدقّق بـ Miri) |
+| [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لحذف الكتابات الميتة `DSE` والمدقّق بـ Miri) |
 | [`token-primitives`](examples/token-primitives/) | بدائيات الرموز التشفيرية (`Base64url`، `CanonicalEd25519Key`، `SecretKey32<Domain>`، `PASETO v4.local`، `PKCE S256`، و`jwt`) |
-| [`ttl-store`](examples/ttl-store/) | مخزن `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
+| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore` و`KeyedTtlStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
 | [`graphql-guard-primitives`](examples/graphql-guard-primitives/) | حارس أمان `GraphQL` (`validate_selection_tree`، `validate_fragment_graph`، `ActorContext` المختوم، و`FieldAuthzPolicy`) |
 | [`rl-alloc-counter`](examples/rl-alloc-counter/) | تنفيذ `GlobalAlloc` المعزول لاختبارات التخصيص الصفري (`CountingAllocator` و`assert_zero_allocs`) |
 | [`rl-test-utils`](examples/rl-test-utils/) | مساعدات الاختبار في `#![no_std]` (`assert_send_sync`، `assert_copy`، `assert_zeroize_on_drop`، ومولّد `SplitMix64`) |

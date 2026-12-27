@@ -10,7 +10,7 @@
 
 - كتابة محلّلات بروتوكولات ثنائية صفرية النسخ (`&'a [u8]`، `split_at_checked`، `Big-Endian`) محمية بسقوف طول ضد استنزاف الذاكرة (`DoS`) دون أي `panic!`.
 - تطبيق التشفير المصادَق (`AES-256-GCM`/`ChaCha20-Poly1305`) والمقارنة ثابتة الزمن (`subtle`) وتصفير المفاتيح من الذاكرة (`zeroize`/`write_volatile`) لمنع القنوات الجانبية الزمنية وتسريب الأسرار.
-- تدقيق وتنفيذ الرموز التشفيرية: تثبيت خوارزميات التوقيع الرقمي `JWS` ورموز الويب `JWT` وتدوير مجموعة المفاتيح العامة `JWKS`، وتأطير `PAE` و `PASETO v4.local`/`v4.public`، والتحقق من `PKCE S256` بزمن ثابت.
+- تدقيق وتنفيذ الرموز التشفيرية: تثبيت خوارزميات التوقيع الرقمي `JWS` ورموز الويب `JWT` وتدوير مجموعة المفاتيح العامة `JWKS`، وترميز ما قبل المصادقة (`PAE`) و `PASETO v4.local`/`v4.public`، والتحقق من `PKCE S256` بزمن ثابت.
 - تصميم تبادل مفاتيح هجين مقاوم لهجمات **احصد الآن وفُكّ لاحقًا (`HNDL` — Harvest Now, Decrypt Later)** عبر `X25519 + ML-KEM-768` (معيار `FIPS 203`) وتوقيعات `ML-DSA` (`FIPS 204`) وتوقيعات التجزئة عديمة الحالة `SLH-DSA` (`FIPS 205`).
 - تحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`) وبناء أهداف `Arbitrary`/`cargo-fuzz` ومحلّلات `ELF64` وآلات شيفرة وسيطة مقيدة بالوقود (`Fuel`) وسقف المكدس.
 
@@ -91,7 +91,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات النوع والطول والقيمة `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`).
 - **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزم المرجعية [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/) و [`../examples/secret-primitives/`](../examples/secret-primitives/) و [`../examples/token-primitives/`](../examples/token-primitives/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
