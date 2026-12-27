@@ -64,9 +64,11 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
             "## ملحق\n\n```rust\n"
             "enum PasskeyStatus { Active, Frozen }\n"
             "struct CounterGuard { status: PasskeyStatus }\n"
-            "impl CounterGuard { fn check_counter(&mut self, _x: u32) -> Result<(), &'static str> {\n"
-            "    self.status = PasskeyStatus::Frozen; Ok(())\n"
-            "} }\n```\n"
+            "impl CounterGuard {\n"
+            "    fn check_counter(&mut self, _x: u32) -> Result<(), &'static str> {\n"
+            "        self.status = PasskeyStatus::Frozen; Ok(())\n"
+            "    }\n"
+            "}\n```\n"
         )
         self.assertEqual(_check("01b-passkeys-argon2id-and-mfa-hardening.md", good), [])
 

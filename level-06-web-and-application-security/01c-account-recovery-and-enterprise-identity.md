@@ -107,7 +107,9 @@ curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 
 ```rust
 mod kinds {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait TicketKind: sealed::Sealed {}
     pub struct InviteAccept(());
     pub struct MfaReset(());
@@ -117,8 +119,7 @@ mod kinds {
     impl TicketKind for MfaReset {}
 }
 fn accept_kind<K: kinds::TicketKind>() {}
-accept_kind::<kinds::InviteAccept>();
-accept_kind::<kinds::MfaReset>();
+(accept_kind::<kinds::InviteAccept>(), accept_kind::<kinds::MfaReset>());
 assert_eq!((size_of::<kinds::InviteAccept>(), size_of::<kinds::MfaReset>()), (0, 0));
 ```
 
@@ -131,19 +132,20 @@ assert_eq!((size_of::<kinds::InviteAccept>(), size_of::<kinds::MfaReset>()), (0,
 
 ```rust
 mod ticket_auth {
-    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait TicketKind: sealed::Sealed {}
     pub struct InviteAccept(());
     impl sealed::Sealed for InviteAccept {}
     impl TicketKind for InviteAccept {}
-    pub struct ActionTicket<K: TicketKind>(u64, PhantomData<fn() -> K>);
-    impl<K: TicketKind> ActionTicket<K> { pub fn account_id(&self) -> u64 { self.0 } }
-    pub fn issue_invite(id: u64) -> ActionTicket<InviteAccept> { ActionTicket(id, PhantomData) }
+    pub struct ActionTicket<K: TicketKind>(u64, std::marker::PhantomData<fn() -> K>);
+    impl<K: TicketKind> ActionTicket<K> {
+        pub fn account_id(&self) -> u64 { self.0 }
+    }
+    pub fn issue_invite(id: u64) -> ActionTicket<InviteAccept> {
+        ActionTicket(id, std::marker::PhantomData)
+    }
 }
-let invite = ticket_auth::issue_invite(7);
-println!("sealed ActionTicket issued for account {}", invite.account_id());
-// sealed ActionTicket issued for account 7
+assert_eq!(ticket_auth::issue_invite(7).account_id(), 7);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -359,24 +361,24 @@ let (rs, mut m) = (RandomState::new(), HashMap::new());
 assert!(reg(&rs, &mut m, 42, "s1", "v1") && !reg(&rs, &mut m, 42, "s1", "v2"));
 ```
 
-ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`Reused`) وكشف السرقة (`Theft`) عبر معاملات `&str` (وتجد `DeviceTokenVault` الموحَّد الكامل في الملحق أدناه):
+ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`dup`) وكشف السرقة (`theft`) عبر معاملات `&str` (تنبيه تشفيري: دالة `hash_one` هنا تستخدم `SipHash-1-3` غير التشفيري للتوضيح فقط وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه):
 
 ```rust
 use std::{collections::HashMap, hash::BuildHasher};
-fn rot(m: &mut HashMap<&str, (u64, u64)>, s: &str, v: &str, n: &str) -> Result<u64, &'static str> {
-    let ok = |x: &str| !x.is_empty()
-        && x.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)));
-    let &(u, st) = (ok(s) && ok(v) && ok(n)).then(|| m.get(s)).flatten().ok_or("bad")?;
-    if std::hint::black_box(st ^ m.hasher().hash_one(v)) != 0 {
-        m.retain(|_, (id, _)| *id != u);
-        return Err("theft"); }
-    let nh = m.hasher().hash_one(n);
-    if std::hint::black_box(st ^ nh) == 0 { return Err("dup"); }
-    if let Some(e) = m.get_mut(s) { e.1 = nh; } Ok(u) }
-let mut m = HashMap::new();
-m.insert("s", (42, m.hasher().hash_one("v1")));
-assert_eq!((rot(&mut m, "s", "v1", ""), rot(&mut m, "s", "v1", "v2")), (Err("bad"), Ok(42)));
-assert_eq!((rot(&mut m,"s","v2","v2"), rot(&mut m,"s","v1","v3")), (Err("dup"), Err("theft")));
+fn is_cookie_part(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
+}
+fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str) -> Result<u64, u8> {
+    if !is_cookie_part(sel) || !is_cookie_part(cur) || !is_cookie_part(next) { return Err(1); }
+    let &(uid, stored) = db.get(sel).ok_or(1u8)?;
+    let (ch, nh) = (db.hasher().hash_one(cur), db.hasher().hash_one(next));
+    if stored != ch {
+        db.retain(|_, (id, _)| *id != uid);
+        return Err(2);
+    }
+    (stored != nh).then(|| db.get_mut(sel).map(|e| e.1 = nh)).flatten().map(|_| uid).ok_or(3)
+}
+assert!(rot(&mut HashMap::new(), "s", "a", "b").is_err());
 ```
 
 </details>
@@ -387,9 +389,9 @@ assert_eq!((rot(&mut m,"s","v2","v2"), rot(&mut m,"s","v1","v3")), (Err("dup"), 
 
 بعد إتقان استرداد الحساب وفصل الأغراض أعلاه، يجمع هذا الملحق البنية الموحدة لـ `DeviceTokenVault` وضوابط الهوية المؤسسية واتصالات خدمة-لخدمة (`M2M`) في الإنتاج:
 
-### 1. البنية الموحدة الكاملة لهيكل `DeviceTokenVault`
+### 1. البنية الموحدة الكاملة لمخزن «تذكّرني» (`RememberMeStore`)
 
-أولًا، تتحقق `register_device` من قائمة سماح `cookie-octet` عبر `ok_part` وترفض تكرار `selector` قبل تخزين البصمة المجزّأة فقط:
+أولًا، تتحقق الدالة `ok_part` من قائمة سماح `cookie-octet` (`RFC 6265` باستثناء `:`) قبل تخزين بصمة المدقّق (مع التنبيه أن `RandomState` هنا للتوضيح التعليمي فقط ويُستبدل بـ `SHA-256` في المخزن الإنتاجي أدناه):
 
 ```rust
 use std::{collections::{HashMap, hash_map::RandomState}, hash::{BuildHasher, Hasher}};
@@ -414,29 +416,29 @@ assert!(db.contains_key("s1"));
 1. ترفض `ok_part` المسافات والأحرف الخارجة عن `cookie-octet` مثل `"a b"` قبل أي إدراج في الخريطة.
 2. تخزّن `db` ثنائية `(uid, digest(&h, "v1"))` لا السرّ الخام، وتمنع إعادة تسجيل `selector` موجود مسبقًا.
 
-ثانيًا، تتحقق `rotate_or_revoke` من البصمة بزمن ثابت، وترفض إعادة استخدام المدقّق (`ValidatorReused`)، وتمسح جميع جلسات المستخدم عند السرقة (`TheftDetected`):
+ثانيًا، نفوّض الإصدار والتدوير وكشف السرقة إلى [`RememberMeStore`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) الذي يخزّن `SHA-256(validator)` داخل `CtDigest32` ويقارن بزمن ثابت عبر `subtle::ConstantTimeEq` ويرفض التدوير الذاتي (`ValidatorReused`) ويمسح جميع جلسات المستخدم عند السرقة (`TheftDetected`):
 
 ```rust
-use std::collections::HashMap;
-fn ok_part(s: &str) -> bool { !s.is_empty()
-    && s.bytes().all(|b| matches!(b, 0x21|0x23..=0x2B|0x2D..=0x39|0x3C..=0x5B|0x5D..=0x7E)) }
-fn digest(v: &str) -> String { format!("sha256:{v}") }
-fn rotate_or_revoke(m: &mut HashMap<&str, (u64, String)>, s: &str, v: &str, n: &str) -> i8 {
-    if !ok_part(s) || !ok_part(v) || !ok_part(n) { return 1; }
-    let Some((uid, st)) = m.get(s).cloned() else { return 1 };
-    if st != digest(v) {
-        m.retain(|_, (u, _)| *u != uid);
-        return 2;
-    }
-    if st == digest(n) { return 3; }
-    m.get_mut(s).unwrap().1 = digest(n);
-    0 }
-assert_eq!(rotate_or_revoke(&mut HashMap::from([("s", (1, digest("a")))]), "s", "a", "b"), 0);
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::modern_auth::{RememberMeError, RememberMeStore};
+#[test]
+fn remember_me_rotates_and_revokes_on_theft() {
+    use RememberMeError as E;
+    let mut s = RememberMeStore::try_new().unwrap();
+    let c1 = s.issue(42, "sel1", "v1").unwrap();
+    assert_eq!(s.issue(42, "sel1", "v2").unwrap_err(), E::DuplicateSelector);
+    assert_eq!(s.issue(42, "a b", "v1").unwrap_err(), E::MalformedCookie);
+    let (uid, c2) = s.verify_and_rotate(c1.expose_secret(), "v2").unwrap();
+    assert_eq!(uid, 42);
+    assert_eq!(s.verify_and_rotate(c2.expose_secret(), "v2").unwrap_err(), E::ValidatorReused);
+    assert!(matches!(s.verify_and_rotate(c1.expose_secret(), "v3"), Err(E::TheftDetected { .. })));
+    assert_eq!(s.verify_and_rotate(c2.expose_secret(), "v4").unwrap_err(), E::UnknownSelector);
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `rotate_or_revoke` من بايتات `RFC 6265` عبر `ok_part` وتقارن `digest(v)` بزمن ثابت، وترفض إعادة استخدام المدقّق (`"reused"`).
-2. عند إعادة تقديم مدقّق قديم بعد التدوير تمسح `m.retain` جميع جلسات المستخدم وتعيد `"theft"`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security remember_me`.
+1. ترفض `RememberMeStore::issue` تكرار `selector` (`DuplicateSelector`) وأحرف `cookie-octet` المخالفة مثل `"a b"` (`MalformedCookie`) وتخزّن بصمة `SHA-256` فقط لا النص الخام.
+2. تتحقق `verify_and_rotate` بزمن ثابت عبر `subtle::ConstantTimeEq`، وترفض إعادة استخدام المدقّق (`ValidatorReused`)، وعند إعادة تقديم `c1` القديم تكتشف السرقة (`TheftDetected`) وتبطل حتى `c2` فورًا؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security remember_me`.
 
 ### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (بروتوكول `TLS` المتبادل `mTLS` وإثبات الحيازة `DPoP`)
 

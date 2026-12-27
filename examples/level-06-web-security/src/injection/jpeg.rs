@@ -177,10 +177,11 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
 /// يجرّد مقاطع البيانات الوصفية (`Exif`/`XMP` في `APP1`، `IPTC` في `APP13`، وتعليقات `COM`)
 /// من صورة JPEG دون أي `panic!` مع دعم بايتات الحشو `0xFF` والعلامات المستقلة.
 pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError> {
-    let mut out = Vec::with_capacity(bytes.len());
-    if bytes.len() >= 2 {
-        out.extend_from_slice(&bytes[..2]);
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err(InjectionError::MalformedJpeg);
     }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..2]);
     scan_jpeg_markers(bytes, |part| match part {
         JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
             out.extend_from_slice(raw);

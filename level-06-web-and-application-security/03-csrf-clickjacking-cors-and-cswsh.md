@@ -41,7 +41,7 @@ async fn main() -> std::io::Result<()> {
 يرسل موقع خبيث (`https://evil.example`) نموذج `POST` مخفيًا من متصفح الضحية، فيرفق المتصفح ملف تعريف الارتباط تلقائيًا وترويسة `Sec-Fetch-Site: cross-site`. الخادم المصاب ينفّذ التحويل بـ `200 OK`:
 
 ```bash
-# طلب مزوّر قادم من https://evil.example مع كوكي الضحية -> ينجح التحويل!
+# طلب مزوّر قادم من https://evil.example مع ملف تعريف ارتباط الضحية -> ينجح التحويل!
 curl -i -X POST -H "Cookie: sid=victim-1" \
   -H "Sec-Fetch-Site: cross-site" -H "Origin: https://evil.example" \
   http://127.0.0.1:3000/transfer
@@ -86,7 +86,7 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
   http://127.0.0.1:3000/transfer
 # HTTP/1.1 403 Forbidden
 
-# الطلب الشرعي بكوكي الجلسة ومن نفس الأصل يمرّ بنجاح:
+# الطلب الشرعي بملف تعريف ارتباط الجلسة ومن نفس الأصل يمرّ بنجاح:
 curl -i -X POST -H "Cookie: sid=victim-1" \
   -H "Sec-Fetch-Site: same-origin" -H "Origin: https://app.example.com" \
   http://127.0.0.1:3000/transfer
@@ -158,9 +158,10 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
         if s.is_empty() || nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
-        let tag = self.mac.sign(&[&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat());
-        Ok(format!("{nonce}.{tag}"))
-    } }
+        let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
+        Ok(format!("{nonce}.{}", self.mac.sign(&framed)))
+    }
+}
 let g = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
 assert!(!g.allowed_origin.is_empty() && g.issue("", "n1").is_err());
 assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
@@ -171,7 +172,7 @@ assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
 2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
 3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود.
 
-ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة ملف تعريف الارتباط والترويسة بزمن ثابت ومطابقة وسم `MAC` للجلسة نفسها:
+ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة ملف تعريف الارتباط والترويسة ومطابقة وسم `MAC` للجلسة نفسها (توضيح تعليمي: `std::hint::black_box` لا يضمن زمنًا ثابتًا تشفيريًا في الإنتاج؛ استخدم **`subtle::ConstantTimeEq`** كما في القسم 3 أدناه):
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {

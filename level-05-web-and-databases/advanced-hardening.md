@@ -80,10 +80,11 @@ println!("label={}", StackLabel::from_trunc("alg:none_attack").as_str());
 
 **المشكلة:** مقارنة البصمات بـ `==` تسرّب طول البادئة الصحيحة عبر قناة التوقيت، وتخزين مفاتيح API أو إلغاءات `jti` في `HashMap` غير محدود السعة يفتح ثغرة استنزاف ذاكرة (`Memory DoS`).
 
-**التشبيه:** تأطير **`PAE` (`Pre-Authentication Encoding`)** يشبه **خزنة بنكية برقم تسلسلي مختوم بطول كل وثيقة**: لا تختلط حدود `"k01" + "sec"` مع `"k0" + "1sec"` أبدًا؛ ويتوقف التشبيه لأن المقارنة التشفيرية في الإنتاج يجب أن تُنفَّذ بزمن ثابت عبر `subtle::ConstantTimeEq`.
+**التشبيه:** تأطير **`PAE` (`Pre-Authentication Encoding`)** يشبه **خزنة بنكية برقم تسلسلي مختوم بطول كل وثيقة**: لا تختلط حدود `"k01" + "sec"` مع `"k0" + "1sec"` أبدًا؛ ويتوقف التشبيه لأن **`std::hint::black_box`** في `rustc 1.100.1` أداة تعليمية/قياس أداء بلا ضمان تشفيري لثبات الزمن، لذا يجب في الإنتاج استخدام **`subtle::ConstantTimeEq`** حصرًا.
 
 ```rust
 use std::hint::black_box;
+// توضيح تعليمي فقط — للإنتاج استخدم `subtle::ConstantTimeEq`.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let d = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | black_box(x ^ y));
     a.len() == b.len() && black_box(d) == 0
@@ -96,14 +97,13 @@ fn pae(parts: &[&[u8]]) -> Vec<u8> {
     }
     out
 }
-println!("pae={} ct={}", pae(&[b"k01", b"sec"]) != pae(&[b"k0", b"1sec"]), ct_eq(b"ok", b"ok"));
-// pae=true ct=true
+println!("{} {}", pae(&[b"k1", b"s"]) != pae(&[b"k", b"1s"]), ct_eq(b"ok", b"ok")); // true true
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تمنع `pae` تصادم حدود الحقول بكتابة عدد القطع وطول كل قطعة بصيغة `u64::to_le_bytes()`.
-2. تراكم `ct_eq` فروق البايتات عبر `XOR` داخل `black_box` دون خروج مبكر لإغلاق قناة التوقيت.
-3. تضمن اختبارات التطابق اختلاف الترميز للحقول المتلاصقة ونجاح المقارنة ثابتة الزمن.
+2. تراكم `ct_eq` فروق البايتات عبر `XOR` داخل `black_box` لتوضيح فكرة المقارنة دون خروج مبكر بالمكتبة القياسية فقط، مع التذكير بأن `std::hint::black_box` لا يقدّم ضمان ثبات زمن تشفيريًا وأن الإنتاج يستلزم `subtle::ConstantTimeEq`.
+3. تضمن اختبارات التطابق اختلاف الترميز للحقول المتلاصقة ونجاح المقارنة التعليمية.
 
 - **تدوير المفاتيح وإلغاء `jti` (`5.3`):** اعتمد إثبات الترويسة أحادي التحليل **`ValidatedJwtHeader`** (`SafeJwtHeader::eddsa()`), وبوابة فحص مسبقة (`Pre-Lookup Gate`), ولقطة بلا أقفال عبر `tokio::sync::watch`, وتحديث `Single-Flight` آمن للإلغاء (`Cancel-Safety`)، واحتفظ بقيد إلغاء `jti` حتى `exp + leeway` (`leeway <= 30s`).
 - **تحصين القوالب والملفات والجلسات (`5.4`):** أضف ترويسات `Content-Security-Policy` و`X-Content-Type-Options: nosniff`، واضبط `DefaultBodyLimit` في `Axum` مع مهلتَين لكل جلسة (خمول ومطلقة).

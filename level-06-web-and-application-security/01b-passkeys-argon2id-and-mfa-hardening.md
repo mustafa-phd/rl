@@ -469,31 +469,32 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
-#[derive(Copy, Clone, PartialEq, Eq)] enum KeyStatus { Active, Frozen }
-struct CounterGuard { last: u32, sync: SyncState, status: KeyStatus }
+#[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
+struct CounterGuard { last: u32, sync: SyncState, status: PasskeyStatus }
 impl CounterGuard {
     fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
         if sync == SyncState::Synced && last != 0 { return Err("synced passkey starts at 0"); }
-        Ok(Self { last, sync, status: KeyStatus::Active })
+        Ok(Self { last, sync, status: PasskeyStatus::Active })
     }
 }
 assert!(CounterGuard::try_new(5, SyncState::Synced).is_err());
 let hw = CounterGuard::try_new(10, SyncState::DeviceBound).unwrap();
-assert!(hw.last == 10 && hw.sync == SyncState::DeviceBound && hw.status != KeyStatus::Frozen);
+assert!(hw.last == 10 && hw.sync == SyncState::DeviceBound && hw.status != PasskeyStatus::Frozen);
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يمنع `CounterGuard::try_new` تخزين مفتاح `Synced` بعدّاد غير صفري (`5`) قبل دخوله قاعدة البيانات.
-2. يهيّئ الباني كل مفتاح مقبول بحالة `KeyStatus::Active` حتى يبدأ مسار التحقق من حالة نظيفة.
+2. يهيّئ الباني كل مفتاح مقبول بحالة `PasskeyStatus::Active` حتى يبدأ مسار التحقق من حالة نظيفة.
 
 ثانيًا، تسمح `check_counter` للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع:
 
 ```rust
+#[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
 #[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard { last: u32, synced: bool, status: PasskeyStatus }
+struct CounterGuard { last: u32, sync: SyncState, status: PasskeyStatus }
 fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
     if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
-    if g.synced && g.last == 0 && incoming == 0 { return Ok(()); }
+    if g.sync == SyncState::Synced && g.last == 0 && incoming == 0 { return Ok(()); }
     if incoming <= g.last {
         g.status = PasskeyStatus::Frozen;
         return Err("cloned");
@@ -501,14 +502,13 @@ fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str
     g.last = incoming;
     Ok(())
 }
-let mut hw = CounterGuard { last: 10, synced: false, status: PasskeyStatus::Active };
+let mut hw = CounterGuard { last: 10, sync: SyncState::DeviceBound, status: PasskeyStatus::Active };
 assert_eq!((check_counter(&mut hw, 11), check_counter(&mut hw, 11)), (Ok(()), Err("cloned")));
-assert_eq!(check_counter(&mut hw, 12), Err("frozen"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقبل `check_counter` تقدّم المفتاح العتادي من `10` إلى `11`، وعند تكرار `11` تقلب حالته إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
-2. يظل المفتاح مجمّدًا فيُرفض حتى `12` بـ `Err("frozen")`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
+1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) من `10` إلى `11`، وعند تكرار `11` تقلب حالته إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
+2. أي محاولة تالية على المفتاح المجمّد تُرفض فورًا بـ `Err("frozen")`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
 

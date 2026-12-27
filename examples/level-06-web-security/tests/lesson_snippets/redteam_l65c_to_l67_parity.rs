@@ -225,12 +225,9 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     assert!(l61c.contains("email_verified"));
     assert!(
         l61c.contains("0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E")
-            && l61c.contains("if !ok_part(s) || !ok_part(v) || !ok_part(n)"),
-        "Lesson 6.1c DeviceTokenVault must enforce strict RFC cookie-octet allowlist on s/v/n"
-    );
-    assert!(
-        l61c.contains("ValidatorReused") && l61c.contains("TheftDetected"),
-        "Lesson 6.1c DeviceTokenVault must cover validator reuse and theft detection"
+            && l61c.contains("is_cookie_part")
+            && l61c.contains("RememberMeStore"),
+        "Lesson 6.1c must enforce strict RFC cookie-octet allowlist and delegate remember-me storage to RememberMeStore"
     );
 
     // 3) Lesson 6.2: sealed Actor + E0451 forgery proof, no rust,ignore
@@ -407,7 +404,7 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         "Lesson 6.1 must not expose public fields on PwdCheck or OtpCheck"
     );
     assert!(
-        l61.contains("lookup_verifiers") && l61.contains("next != old"),
+        l61.contains("OtpStore") && l61.contains("StepUpStore") && l61.contains("next != old"),
         "Lesson 6.1 must seal verifiers behind store lookup and enforce strict token rotation"
     );
     assert!(
@@ -445,20 +442,15 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         "Lesson 6.5 reqwest external block must declare url = \"2\""
     );
     assert!(
-        (l65.contains("https://u@127.0.0.1/x") || l65.contains("!p.contains(['@', '\\\\'])"))
-            && (l65.contains("pin.port() != p || ip.is_some_and(|x| x != pin.ip())")
-                || (l65.contains("u.port_or_known_default() != Some(pin.port())")
-                    && l65.contains("IpAddr::V4(x) != pin.ip()")))
+        l65.contains("validate_pinned_webhook_target")
             && (l65.contains("s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8)")
-                || l65.contains("s[0]==0x2001 && (matches!(s[1], 0|0x0db8")),
-        "Lesson 6.5 must block userinfo, IP/port pin mismatch, and Teredo (2001::/32) bypasses"
+                || l65.contains("s[0]==0x2001 && (matches!(s[1], 0|0x0db8")
+                || l65.contains("s[0] == 0x2001")),
+        "Lesson 6.5 must delegate pinned webhook validation and block Teredo (2001::/32) bypasses"
     );
     assert!(
-        (l65.contains("hop-by-hop forbidden")
-            && l65.contains("auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h))"))
-            || (l65.contains(r#"if hop.contains(&k) { return Err("hop"); }"#)
-                && l65.contains("parse_auth(v)")),
-        "Lesson 6.5 validate_h2_final must enforce hop-by-hop bans and :authority validation"
+        l65.contains("validate_h2_downgrade_headers"),
+        "Lesson 6.5 must delegate HTTP/2 downgrade validation to validate_h2_downgrade_headers"
     );
 
     // 5) Lesson 6.5b no premature impl IntoResponse

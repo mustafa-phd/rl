@@ -3,10 +3,9 @@ use std::path::Path;
 
 fn assert_wave9i_graphql_and_protocol_guards(level_dir: &Path) {
     // 1) Lesson 6.5c: GraphQL preflight_depth lexes triple-quoted block strings and fails closed
-    let l05c = std::fs::read_to_string(
-        level_dir.join("05c-routing-webhooks-and-graphql-security.md"),
-    )
-    .unwrap();
+    let l05c =
+        std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
+            .unwrap();
     let b_preflight = extract_l06_rust_block(&l05c, "fn preflight_depth(");
     compile_and_run_l06_std_snippet(
         "wave9i_l05c_preflight_depth",
@@ -23,9 +22,8 @@ fn assert_wave9i_graphql_and_protocol_guards(level_dir: &Path) {
     );
 
     // 2) Lesson 6.5: check_h1_framing & check_smuggling_headers enforce OWS-only, ctrl rejection, u64 CL
-    let l05 =
-        std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
-            .unwrap();
+    let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
+        .unwrap();
     let b_h1 = extract_l06_rust_block(&l05, "fn check_h1_framing(");
     compile_and_run_l06_std_snippet(
         "wave9i_l05_check_h1_framing",
@@ -77,9 +75,8 @@ fn assert_wave9i_graphql_and_protocol_guards(level_dir: &Path) {
 
 fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
     // 4) Lesson 6.2: sealed vault::AuthIssuer & vault::StaticIssuer + TenantScoped::get
-    let l02 =
-        std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
-            .unwrap();
+    let l02 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
+        .unwrap();
     let b_auth_issuer = extract_l06_rust_block(&l02, "pub struct AuthIssuer(");
     compile_and_run_l06_std_snippet(
         "wave9i_l02_tenant_scoped_member",
@@ -91,6 +88,7 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         let other_tenant = vault::TenantScoped::new(2, 99);
         assert_eq!(same_tenant.get(&member), Some(&99));
         assert_eq!(other_tenant.get(&member), None);
+        assert!(issuer.verify("a").unwrap().is_admin());
         assert!(issuer.verify("forged").is_none());
         "#,
     );
@@ -158,32 +156,31 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
     }
 
     // 7) Lesson 6.1c, 6.5b, 6.6 parity checks
-    let l01c = std::fs::read_to_string(
-        level_dir.join("01c-account-recovery-and-enterprise-identity.md"),
-    )
-    .unwrap();
+    let l01c =
+        std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
+            .unwrap();
     let b_rot = extract_l06_rust_block(&l01c, "fn rot(");
-    compile_and_run_l06_std_snippet("wave9i_l01c_rot", &b_rot, "");
-    let b_rotate = extract_l06_rust_block(&l01c, "fn rotate_or_revoke(");
     compile_and_run_l06_std_snippet(
-        "wave9i_l01c_rotate_or_revoke",
-        &b_rotate,
+        "wave9i_l01c_rot",
+        &b_rot,
         r#"
-        assert!(!ok_part("a:b") && !ok_part("a;b") && !ok_part("a,b") && !ok_part("a\"b") && !ok_part("a\\b"));
+        assert!(!is_cookie_part("a:b") && !is_cookie_part("a;b") && !is_cookie_part("a,b") && !is_cookie_part("a\"b") && !is_cookie_part("a\\b"));
         "#,
     );
+    let b_rem = extract_l06_rust_block(&l01c, "RememberMeStore");
+    assert!(
+        b_rem.contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}")
+    );
 
-    let l05b = std::fs::read_to_string(
-        level_dir.join("05b-cache-poisoning-and-race-conditions.md"),
-    )
-    .unwrap();
+    let l05b =
+        std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
+            .unwrap();
     let b_query = extract_l06_rust_block(&l05b, "fn canonicalize_query_full(");
     assert!(b_query.contains("allow: &[&str]"));
     compile_and_run_l06_std_snippet("wave9i_l05b_query", &b_query, "");
 
-    let l06 =
-        std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md"))
-            .unwrap();
+    let l06 = std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md"))
+        .unwrap();
     let b_classify = extract_l06_rust_block(&l06, "fn classify_route(");
     assert_eq!(b_classify.matches("decode_ascii_path(").count(), 1);
     assert!(!b_classify.contains(".unwrap_err()"));

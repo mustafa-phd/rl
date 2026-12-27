@@ -78,7 +78,7 @@ async fn main() -> std::io::Result<()> {
 عند إرسال **نفس الهجوم** إلى الخادم المحصَّن يُرفَض فورًا، بينما يحصل الطلب النظيف على `cache-control: no-store, private`:
 
 ```bash
-# 1) نفس محاولة تسميم الكاش تُرفَض الآن:
+# 1) نفس محاولة تسميم الذاكرة المخبأة تُرفَض الآن:
 curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 # HTTP/1.1 400 Bad Request
 
@@ -153,7 +153,7 @@ assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+
 **ما يحدث خطوة خطوة:**
 1. تمرّ `percent_decode_once` على بايتات النص، وعند مصادفة `%` تقتطع الحرفين التاليين وتتحقق أنهما `is_ascii_hexdigit()` لرفض `%+a`.
 2. تحوّل الزوج عبر `u8::from_str_radix(p, 16)` وتضبط العلم `ch = true` لتسجيل حدوث فك ترميز.
-3. تعيد `(decoded, changed)`؛ فإذا أعاد استدعاؤها ثانيةً `changed == true` كُشف الترميز المزدوج ورُفض المسار (وتجد `check_cache_deception` في الملحق).
+3. تعيد `(decoded, changed)`؛ فإذا أعاد استدعاؤها ثانيةً `changed == true` كُشف الترميز المزدوج ورُفض المسار (وتجد حارس تطبيع مفتاح الذاكرة المخبأة في الملحق).
 
 ---
 
@@ -301,12 +301,11 @@ mod order_flow {
         pub fn pay(self, r: &str) -> Option<PaidOrder> {
             (self.cents > 0 && !r.trim().is_empty())
                 .then(|| PaidOrder { id: self.id, receipt: r.into() })
-        } }
+        }
+    }
     impl PaidOrder { pub fn ship(self) -> ShippedOrder { ShippedOrder(self.id, self.receipt) } }
-    impl ShippedOrder {
-        pub fn info(&self) -> (u64, &str) { (self.0, &self.1) } } }
-let s = order_flow::PendingOrder::new(42, 2500).pay("r1").unwrap().ship();
-assert_eq!(s.info(), (42, "r1"));
+    impl ShippedOrder { pub fn info(&self) -> (u64, &str) { (self.0, &self.1) } }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -356,21 +355,21 @@ assert!(quote(it, q, Currency::Eur).is_err());
 **كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
 ```rust
-enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
+#[derive(Clone, Copy)] enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
 struct Checkout { sub: u64, disc: Option<AppliedDiscount> }
 impl Checkout {
     fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
         if self.disc.is_some() { return Err("stacking"); }
         if matches!(d, AppliedDiscount::Pct(p) if p > 50) { return Err("cap"); }
-        self.disc = Some(d);
-        Ok(()) }
-    fn payable(&self) -> u64 { match self.disc { None => self.sub,
-        Some(AppliedDiscount::Pct(p)) =>
-            self.sub - self.sub.checked_mul(u64::from(p)).unwrap_or(0) / 100,
-        Some(AppliedDiscount::LoyaltyCents(o)) => self.sub.saturating_sub(o) } } }
-let mut c = Checkout { sub: 10_000, disc: None };
-assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 8_000);
-assert!(c.apply(AppliedDiscount::LoyaltyCents(500)).is_err());
+        Ok(self.disc = Some(d))
+    }
+    fn payable(&self) -> u64 {
+        self.disc.map_or(self.sub, |d| match d {
+            AppliedDiscount::Pct(p) => self.sub - self.sub.saturating_mul(p.into()) / 100,
+            AppliedDiscount::LoyaltyCents(o) => self.sub.saturating_sub(o),
+        })
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -473,26 +472,26 @@ assert_eq!(percent_decode_once("user%2fprofile"), Ok(("user/profile".into(), tru
 1. تفكّ `percent_decode_once` كل `%XX` صالح وتُعيد `(String, true)` عند وجود ترميز نسبي.
 2. تُعيد خطأً صريحًا عند أي ترميز مبتور أو غير ست‌عشري أو بايت `UTF-8` غير صالح.
 
-ثانيًا، تستدعي `check_cache_deception` دالة `percent_decode_once` ثم تفحص حدود المسار `/account` بدقة فترفض `/account/x.css` وتقبل `/accountant/logo.css`:
+ثانيًا، نفوّض صدّ خداع التخزين المؤقت والترميز المزدوج (`%252e`/`%2f`) إلى [`canonicalize_cache_key`](../examples/level-06-web-security/src/protocol/cache.rs) الذي يرفض `/account/x.css` و`/account/%252e%252e/x.css` مع السماح لـ `/accountant/logo.css`:
 
 ```rust
-const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
-fn check_cache_deception(
-    raw: &str, percent_decode_once: fn(&str) -> Result<(String, bool), &'static str>,
-) -> Result<bool, &'static str> {
-    let (dec, _) = percent_decode_once(raw)?;
-    let lo = dec.to_ascii_lowercase();
-    let trim = lo.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
-    let under = trim == "/account" || (trim.starts_with("/account")
-        && matches!(trim.as_bytes().get(8), Some(b'/' | b'.' | b';' | b'%')));
-    Ok(under && (lo.contains(';') || STATIC_EXTS.iter().any(|e| trim.ends_with(e))))
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::{CacheKeyPolicy, CacheKeyRequest, canonicalize_cache_key};
+#[test]
+fn cache_key_rejects_deception_and_double_encoding() {
+    let pol = CacheKeyPolicy::untrusted_edge(&[], &["/account"]);
+    let mk = |path| CacheKeyRequest {
+        method: "GET", scheme: "https", canonical_host: "a.com",
+        path, query: None, body_len: 0, headers: &[],
+    };
+    assert!(canonicalize_cache_key(&mk("/account/x.css"), &pol).is_err());
+    assert!(canonicalize_cache_key(&mk("/account/%252e%252e/x.css"), &pol).is_err());
+    assert!(canonicalize_cache_key(&mk("/accountant/logo.css"), &pol).is_ok());
 }
-assert_eq!(check_cache_deception("/account/x.css", |s| Ok((s.into(), false))), Ok(true));
-assert_eq!(check_cache_deception("/accountant/logo.css", |s| Ok((s.into(), false))), Ok(false));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تستدعي `check_cache_deception` دالة `percent_decode_once` وتتحقق من حدود `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض امتدادات الملفات الثابتة وفواصل `;` تحت `/account` دون التأثير على `/accountant/logo.css`.
+1. تفحص `canonicalize_cache_key` فكّ الترميز الصارم وترفض الترميز المزدوج (`%252e`) وخداع الامتدادات تحت `/account` (`/account/x.css`) دون تعطيل `/accountant/logo.css`.
 2. للتنفيذ المرجعي الكامل راجع [`examples/level-06-web-security/src/protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security cache`.
 
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)

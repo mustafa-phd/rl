@@ -17,11 +17,11 @@ fn level_06_rebuilt_l65_to_l67_bypass_regressions() {
         "Lesson 6.5 must cover CGNAT, 6to4, Teredo, 0x7f000001 rejection and public IPv6 allowance"
     );
     assert!(
-        l65.contains("port != pin.port()") && l65.contains("ip == pin.ip()"),
-        "Lesson 6.5 must reject numeric IP/port mismatches against the pinned SocketAddr"
+        l65.contains("validate_pinned_webhook_target") && l65.contains("PinnedPublicEndpoint"),
+        "Lesson 6.5 must delegate pinned webhook validation and enforce PinnedPublicEndpoint"
     );
     assert!(
-        l65.contains("trunc") && l65.contains("\"+5\""),
+        l65.contains("trunc") && (l65.contains("\"+5\"") || l65.contains("parse_http1_framing")),
         "Lesson 6.5 must return Err on truncated chunked EOF and reject +5 Content-Length"
     );
 
@@ -32,8 +32,7 @@ fn level_06_rebuilt_l65_to_l67_bypass_regressions() {
     assert!(!l65b.contains("rust,ignore"));
     assert!(
         (l65b.contains("lang=a%20b") && l65b.contains("/docs?lang=a%20b"))
-            || (l65b.contains("fn canonicalize_query_full(")
-                && l65b.contains("decode_strict(v)?")),
+            || (l65b.contains("fn canonicalize_query_full(") && l65b.contains("decode_strict(v)?")),
         "Lesson 6.5b must preserve single-encoded query values without double-encoding"
     );
     assert!(

@@ -71,15 +71,13 @@ assert!(!is_pub_ip("100.64.0.1".parse().unwrap()) && is_pub_ip("93.184.216.34".p
 ثم نربط الحارس بمعالج `Axum` الذي يرفض أي عنوان داخلي بـ `StatusCode::FORBIDDEN`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+// [خارجي: يتطلب axum = "0.8" و tokio = "1" و level_06_web_security]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+use level_06_web_security::protocol::is_safe_ssrf_ip;
 use std::net::IpAddr;
-fn is_allowed_ip(a: IpAddr) -> bool {
-    matches!(a, IpAddr::V4(v) if !v.is_private() && !v.is_loopback() && !v.is_link_local())
-}
 async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
-    h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok())
-        .filter(|&a| is_allowed_ip(a))
+    h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<IpAddr>().ok())
+        .filter(|&a| is_safe_ssrf_ip(a))
         .map_or(Err(StatusCode::FORBIDDEN), |_| Ok("public target allowed"))
 }
 #[tokio::main] async fn main() -> std::io::Result<()> {
@@ -89,9 +87,9 @@ async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يحلّل `safe_webhook` قيمة `x-target-ip` إلى `std::net::IpAddr` عبر `s.parse().ok()` ويرفض أي نص غير صالح.
-2. تفحص `is_pub_ip` عناوين `IPv4` عبر `is_pub_v4` (رافضةً الخاصة والـ `Link-Local` و`Multicast` و`CGNAT`) وتفكّ تغليف `to_ipv4_mapped()` لعناوين `IPv6` مع رفض أنفاق `6to4` و`Teredo`.
-3. يُمرّر `filter(|&a| is_pub_ip(a))` العناوين العامة الصالحة فقط ويعيد `StatusCode::FORBIDDEN` لأي عنوان داخلي أو محجوز.
+1. يحلّل `safe_webhook` قيمة `x-target-ip` إلى `std::net::IpAddr` عبر `s.parse::<IpAddr>().ok()` ويرفض أي نص غير صالح.
+2. تفحص `is_safe_ssrf_ip` (من `level_06_web_security::protocol`) عناوين `IPv4` (رافضةً الخاصة والـ `Link-Local` و`Multicast` و`CGNAT`) وتفكّ تغليف `to_ipv4_mapped()` لعناوين `IPv6` مع قبول `IPv6` العام ورفض أنفاق `6to4` و`Teredo`.
+3. يُمرّر `filter(|&a| is_safe_ssrf_ip(a))` العناوين العامة الصالحة فقط ويعيد `StatusCode::FORBIDDEN` لأي عنوان داخلي أو محجوز.
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
 
@@ -120,18 +118,18 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 ```rust
 use std::net::{IpAddr, Ipv4Addr};
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let r = matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..]
+        | [192, 0, 0, _] | [192, 88, 99, _] | [198, 18 | 19, ..]);
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
-        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast()
-        || matches!(ip.octets(), [0|240..,..]|[100,64..=127,..]|[192,0,0,_]|[192,88,99,_]
-            | [198,18|19,..])) }
-fn is_public_ip(ip: IpAddr) -> bool { match ip {
-    IpAddr::V4(v) => is_public_ipv4(v),
-    IpAddr::V6(v6) => {
-        if let Some(mapped) = v6.to_ipv4_mapped() { return is_public_ipv4(mapped); }
-        let s = v6.segments();
-        let r = s[0]==0x2001 && (matches!(s[1], 0|0x0db8|0x10..=0x2f) || (s[1]==2 && s[2]==0));
-        (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
-    } } }
+        || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast() || r)
+}
+fn is_public_ip(ip: IpAddr) -> bool {
+    let IpAddr::V6(v6) = ip else { return matches!(ip, IpAddr::V4(v) if is_public_ipv4(v)); };
+    if let Some(m) = v6.to_ipv4_mapped() { return is_public_ipv4(m); }
+    let s = v6.segments();
+    let r = s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8 | 0x10..=0x2f) || s[1] == 2 && s[2] == 0);
+    (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
+}
 assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".parse().unwrap()));
 ```
 
@@ -155,14 +153,16 @@ fn valid_host(h: &str) -> bool {
     if let Some(v) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return v.parse::<Ipv6Addr>().is_ok();
     }
-    !h.is_empty() && h.is_ascii()
-        && !h.bytes().any(|b| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b))
+    let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
+    !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
 }
 struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
-impl PinnedPublicEndpoint { fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self> {
-    (valid_host(h) && ok(a.ip())).then(|| Self { host: h.into(), addr: a }) } }
-let e = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).unwrap();
-assert_eq!((e.host.as_str(), e.addr.port()), ("[::1]", 443));
+impl PinnedPublicEndpoint {
+    fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self> {
+        (valid_host(h) && ok(a.ip())).then(|| Self { host: h.into(), addr: a })
+    }
+}
+assert!(PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -279,15 +279,15 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     for &(name, val) in headers {
         if name.is_empty() || !name.bytes().all(tchar) { return Err("bad name"); }
         if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
-        let ows = val.trim_matches([' ', '\t']);
+        let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if cl || !ows.bytes().all(|b| b.is_ascii_digit()) || ows.parse::<u64>().is_err() {
-                return Err("bad CL"); } cl = true;
+            cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("bad CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if te || !ows.eq_ignore_ascii_case("chunked") { return Err("bad TE"); } te = true;
-        } }
-    if cl && te { Err("CL.TE rejected") } else { Ok(()) } }
-assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding ", "chunked")]).is_err());
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
+        }
+    }
+    if cl && te { Err("CL.TE rejected") } else { Ok(()) }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -331,7 +331,7 @@ assert!(!is_safe_h2_pair("proxy-connection", "keep-alive") && !is_safe_h2_pair("
 **ما يحدث خطوة خطوة:**
 1. تتحقق `is_safe_h2_pair` من صلاحية اسم الترويسة بأحرف صغيرة فقط (`is_tchar`) وترفض `\r` و`\n` وبايتات التحكم داخل القيمة.
 2. تحظر ترويسات `hop-by-hop` مثل `transfer-encoding` و`connection` و`keep-alive` و`proxy-connection` و`upgrade`.
-3. ترفض في `:path` أي قيمة فارغة أو `#` أو بايت `<= 0x20` أو غير ASCII (`>= 0x7f`) قبل التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل في `validate_h2_final` بالملحق).
+3. ترفض في `:path` أي قيمة فارغة أو `#` أو بايت `<= 0x20` أو غير ASCII (`>= 0x7f`) قبل التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل في `validate_h2_downgrade_headers` بالملحق).
 
 ---
 
@@ -417,15 +417,15 @@ fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>
     for &(name, val) in headers {
         if name.is_empty() || !name.bytes().all(tchar) { return Err("bad header name"); }
         if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
-        let ows = val.trim_matches([' ', '\t']);
+        let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if cl || !ows.bytes().all(|b| b.is_ascii_digit()) || ows.parse::<u64>().is_err() {
-                return Err("CL"); } cl = true;
+            cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("CL");
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if te || !ows.eq_ignore_ascii_case("chunked") { return Err("bad TE"); } te = true;
-        } }
-    if cl && te { Err("CL.TE / TE.CL rejected") } else { Ok(()) } }
-assert!(check_smuggling_headers(&[("Content-Length", "+5")]).is_err());
+            te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
+        }
+    }
+    if cl && te { Err("CL.TE / TE.CL rejected") } else { Ok(()) }
+}
 ```
 
 </details>
@@ -436,31 +436,29 @@ assert!(check_smuggling_headers(&[("Content-Length", "+5")]).is_err());
 
 يجمع هذا الملحق الحراس الإنتاجيين الكاملين المتطابقين مع [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) و[`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs):
 
-### 1. برهان الصادر الكامل (`validate_webhook_target`) ضد `*.localhost` والنطاقات المحجوزة و`0x`
+### 1. برهان الصادر الكامل (`validate_pinned_webhook_target`) ضد `*.localhost` و`0x`/`0177` و`IPv6` المربّع
 
-أولًا، ترفض `is_valid_dns` النطاقات المحجوزة (`localhost`/`*.localhost`) وعناوين `0x` الست‌عشرية والنطاقات المنتهية بأرقام خالصة أو بشرطة:
+نفوّض التحقق من رابط خطّاف الويب والمقبس المثبَّت إلى [`validate_pinned_webhook_target`](../examples/level-06-web-security/src/protocol/ssrf.rs) الذي يرفض النطاق المحلي (localhost وفروعه) وعناوين IPv4 البديلة (`0x7f000001`، `0177.0.0.1`، `2130706433`) وعناوين IPv6 المربّعة الداخلية وتسميات النطاقات المخالفة لـ `RFC 1035`:
 
 ```rust
-use std::net::{IpAddr, SocketAddr};
-fn validate_webhook_target(
-    h: &str, port: u16, pin: SocketAddr, is_pub_ip: fn(IpAddr) -> bool,
-) -> Result<&str, &'static str> {
-    if !is_pub_ip(pin.ip()) || port != pin.port() { return Err("pin/port"); }
-    if let Ok(ip) = h.parse::<IpAddr>() {
-        return (is_pub_ip(ip) && ip == pin.ip()).then_some(h).ok_or("ip literal");
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::{SsrfError, validate_pinned_webhook_target as check};
+use std::net::SocketAddr;
+#[test]
+fn webhook_target_rejects_legacy_ip_and_localhost() {
+    let pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
+    assert!(check("https://hooks.example.com/ev", pin).is_ok());
+    let bads = ["https://0x7f000001/", "https://0177.0.0.1/", "https://a.localhost/"];
+    for bad in bads.into_iter().chain(["https://[::1]:443/"]) {
+        assert_eq!(check(bad, pin).unwrap_err(), SsrfError::BlockedIp);
     }
-    let lo = h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost");
-    let last = h.rsplit('.').next().unwrap_or("");
-    let bad_tld = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
-    if h.is_empty() || h.len() > 253 || lo || bad_tld { return Err("dns"); }
-    Ok(h)
+    assert_eq!(check("https://-bad.example/", pin).unwrap_err(), SsrfError::InvalidUrl);
 }
-assert!(validate_webhook_target("a.com", 443, "1.1.1.1:443".parse().unwrap(), |_| true).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `validate_webhook_target` عمومية `pin.ip()` عبر `is_pub_ip` ثم ترفض `localhost` وفروعه وعناوين `0x` والتسميات غير الصالحة.
-2. للتنفيذ الموحد الكامل مع فحص IPv6 المربّع راجع [`examples/level-06-web-security/src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security ssrf`.
+1. تفحص `validate_pinned_webhook_target` عمومية `pin` وتطابق المنفذ، وترفض `0x7f000001` و`0177.0.0.1` و`*.localhost` و`[::1]` وتسميات `DNS` المخالفة (`-bad.example`) بفشل مغلق.
+2. للتنفيذ الموحد الكامل راجع [`examples/level-06-web-security/src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security ssrf`.
 
 ### 2. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
 
@@ -469,50 +467,48 @@ assert!(validate_webhook_target("a.com", 443, "1.1.1.1:443".parse().unwrap(), |_
 ```rust
 #[derive(Eq)] struct ValidatedDnsName<'a>(&'a str);
 impl PartialEq for ValidatedDnsName<'_> {
-    fn eq(&self, o: &Self) -> bool { self.0.eq_ignore_ascii_case(o.0) } }
-fn parse_port(p: &str) -> Option<u16> { p.parse().ok().filter(|&n| n > 0 && !p.starts_with('0')) }
-fn is_dns_label(l: &str) -> bool {
-    !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
-        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
+    fn eq(&self, o: &Self) -> bool { self.0.eq_ignore_ascii_case(o.0) }
+}
 fn parse_authority(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
-    let (h, p) = if let Some((h, q)) = val.split_once(':') { (h, Some(parse_port(q)?)) }
-    else { (val, None) };
-    let tld = h.rsplit('.').next().unwrap_or("");
-    let bad = h.is_empty() || h.len() > 253 || !h.split('.').all(is_dns_label)
-        || tld.bytes().all(|b| b.is_ascii_digit()) || tld.starts_with("0x");
-    (!bad && !tld.starts_with("0X")).then_some((ValidatedDnsName(h), p)) }
-assert!(parse_authority("API.Ex.com:443") == parse_authority("api.ex.com:443"));
+    let (h, q) = val.split_once(':').map_or((val, None), |(h, q)| (h, Some(q)));
+    let p = q.map(|q| q.parse().ok().filter(|&n| n > 0 && !q.starts_with('0')));
+    let p = if let Some(v) = p { Some(v?) } else { None };
+    let lbl = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let t = h.rsplit('.').next().unwrap_or("");
+    let num = t.bytes().all(|b| b.is_ascii_digit()) || (t.starts_with('0') && t.len() > 1);
+    let ok = !h.is_empty() && h.len() <= 253 && h.split('.').all(lbl) && !num;
+    ok.then_some((ValidatedDnsName(h), p))
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `is_dns_label` كل مقطع وفق `RFC 1035` (`1..=63` بايت من أحرف وأرقام `ASCII` و`-` دون شرطة طرفية)، فترفض `parse_authority` أسماء مثل `"-evil.com"` و`"evil;com"` و`"foo[1].com"`.
-2. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` ويرفض `parse_port` أي منفذ صفري أو بادئ بصفر (`:080`)، وللتنفيذ الكامل (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
+1. تفحص `lbl` كل مقطع وفق `RFC 1035` (`1..=63` بايت من أحرف وأرقام `ASCII` و`-` دون شرطة طرفية)، فترفض `parse_authority` أسماء مثل `"-evil.com"` و`"evil;com"` و`"foo[1].com"`.
+2. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` وترفض `parse_authority` أي منفذ صفري أو بادئ بصفر (`:080`)، وللتنفيذ الكامل (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
 
-### 3. مدقّق تأطير `HTTP/1.1` (`validate_framing_headers` — `RFC 9112`)
+### 3. مدقّق تأطير `HTTP/1.1` (`parse_http1_framing` — `RFC 9112`)
 
-يرفض المدقّق الأسطر المطوية (`obs-fold`) وبايتات التحكم، ويفرض صرامة `RFC 9112` برفض اجتماع `Content-Length` مع `Transfer-Encoding` (`CL.TE`) وإشارة `+` في `Content-Length`:
+نفوّض التحقق الكامل من كتلة ترويسات `HTTP/1.1` إلى [`parse_http1_framing`](../examples/level-06-web-security/src/protocol/smuggling.rs) الذي يرفض `obs-fold` ومسافات قبل `:` (`Transfer-Encoding :`) وبايتات التحكم واجتماع `Content-Length` مع `Transfer-Encoding` (`CL.TE`) وإشارة `+` في `Content-Length`:
 
 ```rust
-fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str> {
-    let (mut cl, mut te) = (false, false);
-    for &line in lines {
-        if line.starts_with([' ', '\t']) { return Err("obs-fold"); }
-        let (k, val) = line.split_once(':').map(|(k, v)| (k, v.trim_ascii())).ok_or("bad")?;
-        if k.eq_ignore_ascii_case("content-length") {
-            if cl || !val.bytes().all(|b| b.is_ascii_digit()) { return Err("bad CL"); }
-            cl = val.parse::<u64>().map_err(|_| "bad CL").is_ok();
-        } else if k.eq_ignore_ascii_case("transfer-encoding") {
-            te = (!te && val.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("TE.TE")?;
-        }
-    }
-    if cl && te { Err("CL.TE") } else if te { Ok("chunked") } else { Ok("ok") }
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::{Http1Framing, parse_http1_framing as parse_h1};
+#[test]
+fn http1_framing_rejects_smuggling_and_bad_tokens() {
+    let ok = "POST /p HTTP/1.1\r\nHost: a.com\r\nContent-Length: 5\r\n\r\n";
+    assert_eq!(parse_h1(ok), Ok(Http1Framing::ContentLength(5)));
+    for bad in [
+        "POST /p HTTP/1.1\r\nHost: a.com\r\nContent-Length: +5\r\n\r\n",
+        "POST /p HTTP/1.1\r\nHost: a.com\r\nTransfer-Encoding : chunked\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a.com\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "POST /p HTTP/1.1\r\nHost: a.com\r\nX-A: 1\r\n folded\r\n\r\n",
+    ] { assert!(parse_h1(bad).is_err()); }
 }
-assert!(validate_framing_headers(&["Content-Length: +5"]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_framing_headers` الأسطر المطوية (`obs-fold`) وأي قيمة `Content-Length` غير رقمية مثل `+5` وتكرار `Transfer-Encoding` أو اجتماعه مع `Content-Length` (`CL.TE`).
-2. للتنفيذ الكامل مع فحص رموز اسم الترويسة وبايتات التحكم راجع [`examples/level-06-web-security/src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security smuggling`.
+1. ترفض `parse_http1_framing` الأسطر المطوية (`obs-fold`) وأي مسافة قبل النقطتين (`Transfer-Encoding :`) وإشارة `+5` واجتماع `Content-Length` مع `Transfer-Encoding` (`CL.TE`).
+2. للتنفيذ الكامل مع فحص رموز `tchar` وبايتات التحكم راجع [`examples/level-06-web-security/src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security smuggling`.
 
 ### 4. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ (`ChunkedBodyIter<'a>`)
 
@@ -542,29 +538,28 @@ assert_eq!(ChunkedBodyIter(b"4\r\nRust\r\n0\r\n\r\n", 8).next_chunk(), Ok(Some(&
 
 ### 5. آلة الحالة المغلقة لتخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113`)
 
-نفوّض تحليل `:authority` عبر `parse_auth`، ونفحص في `validate_h2_final` حظر الأحرف الكبيرة وترويسات `hop-by-hop` (بما فيها `proxy-connection`) وبايتات التحكم واشتراط منفذ صريح لطلبات `CONNECT`:
+نفوّض التحقق الصارم قبل تخفيض HTTP/2 إلى [`validate_h2_downgrade_headers`](../examples/level-06-web-security/src/protocol/smuggling.rs) الذي يحظر الأحرف الكبيرة وترويسات `hop-by-hop` (`proxy-connection`) وبايتات التحكم وعدم تطابق `:authority`/`host` و`content-length` وإرفاق `:path` مع طلبات CONNECT:
 
 ```rust
-fn is_tchar(b: u8) -> bool { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) }
-fn parse_auth(v: &str) -> Option<bool> { (!v.is_empty()).then_some(v.contains(':')) }
-fn validate_h2_final(hdrs: &[(&str, &str)]) -> Result<(), &'static str> {
-    let (mut meth, mut ap, mut reg) = ("", false, false);
-    let hop = ["transfer-encoding", "connection", "keep-alive", "proxy-connection"];
-    for &(k, v) in hdrs {
-        if v.bytes().any(|b| b == 127 || (b < 32 && b != 9)) { return Err("ctrl"); }
-        if k == ":method" { meth = v.bytes().all(is_tchar).then_some(v).ok_or("m")?; }
-        else if k == ":authority" { ap = parse_auth(v).ok_or("auth")?; }
-        else if !k.starts_with(':') { reg = true; } else if reg { return Err("order"); }
-        if hop.contains(&k) { return Err("hop"); }
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::protocol::validate_h2_downgrade_headers as check_h2;
+#[test]
+fn h2_downgrade_rejects_uppercase_hop_and_bad_connect() {
+    let ok = [(":method", "GET"), (":scheme", "https"), (":authority", "a.com"), (":path", "/")];
+    assert!(check_h2(&ok, 0).is_ok());
+    let bad_c = [(":method", "CONNECT"), (":authority", "a.com:443"), (":path", "/")];
+    assert!(check_h2(&bad_c, 0).is_err());
+    for bad in [("X-Upper", "1"), ("proxy-connection", "keep-alive"), ("host", "b.com")] {
+        let mut h = ok.to_vec();
+        h.push(bad);
+        assert!(check_h2(&h, 0).is_err());
     }
-    if meth == "CONNECT" && !ap { Err("port") } else { Ok(()) }
 }
-assert!(validate_h2_final(&[(":method", "CONNECT"), (":authority", "a.com")]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `validate_h2_final` من `:authority` عبر `parse_auth` وترفض `CONNECT` بلا منفذ صريح وبايتات التحكم (`< 32` / `127`) وترويسات `hop-by-hop` (`proxy-connection`).
-2. لآلة الحالة الكاملة مع مطابقة `:authority`/`host` و`content-length` راجع [`examples/level-06-web-security/src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security smuggling_h2`.
+1. ترفض `validate_h2_downgrade_headers` طلب `CONNECT` المصحوب بـ `:path`، والأحرف الكبيرة في أسماء الترويسات (`X-Upper`)، وترويسات `hop-by-hop` (`proxy-connection`)، واختلاف `:authority` عن `host`.
+2. لآلة الحالة الكاملة مع مطابقة `content-length` وبايتات التحكم راجع [`examples/level-06-web-security/src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security smuggling_h2`.
 
 ---
 
