@@ -6,8 +6,8 @@ mod helpers;
 use syn::{Block, Expr, Item, Lit, Stmt};
 
 use self::helpers::{
-    analyze_spin_break, analyze_spin_composite_expr, analyze_spin_match, cond_let_exit_flag_mask,
-    pat_exit_flag_mask,
+    analyze_spin_break, analyze_spin_composite_expr, analyze_spin_match,
+    analyze_spin_nested_or_closure, cond_let_exit_flag_mask, pat_exit_flag_mask,
 };
 use super::shadow::{
     ExitFlagAssign, assign_exit_flag_effect, macro_is_diverging, unwrap_transparent,
@@ -290,6 +290,16 @@ fn analyze_spin_expr_ctx(
             const_bools,
             block_labels,
         ),
+        Expr::Closure(_) | Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => {
+            analyze_spin_nested_or_closure(
+                expr,
+                exit_flags,
+                shadowed_exit_mask,
+                parsed,
+                const_bools,
+                block_labels,
+            )
+        }
         other => {
             analyze_spin_composite_expr(other, exit_flags, shadowed_exit_mask, parsed, &mut |e| {
                 analyze_spin_expr_ctx(
@@ -444,7 +454,7 @@ pub(super) fn analyze_spin_block(
     )
 }
 
-fn analyze_spin_block_ctx(
+pub(super) fn analyze_spin_block_ctx(
     block: &Block,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,

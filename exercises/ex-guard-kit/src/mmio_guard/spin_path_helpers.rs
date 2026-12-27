@@ -1,9 +1,9 @@
 //! دوال مساعدة لأقنعة أعلام الخروج والاستعارة القابلة للتعديل في `spin_path`.
 
-use syn::{Expr, ExprMatch, PointerMutability};
+use syn::{Block, Expr, ExprMatch, PointerMutability};
 
 use super::super::shadow::{call_matches_name, unwrap_transparent};
-use super::{SpinOutcome, analyze_spin_expr_ctx};
+use super::{SpinOutcome, analyze_spin_block_ctx, analyze_spin_expr_ctx};
 use crate::ParsedSource;
 use ex_ast_core::ast::{
     ConstBoolScope, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
@@ -64,13 +64,47 @@ pub(super) fn analyze_spin_composite_expr(
             }
             out
         }
-        other => {
+        Expr::Path(_) | Expr::Infer(_) | Expr::Lit(_) | Expr::Const(_) => SpinOutcome::no_spin(),
+        Expr::Await(ea) => sub(&ea.base),
+        Expr::Yield(ey) => ey.expr.as_deref().map_or(SpinOutcome::no_spin(), sub),
+        Expr::Paren(_)
+        | Expr::Group(_)
+        | Expr::Range(_)
+        | Expr::Repeat(_)
+        | Expr::Struct(_)
+        | Expr::Tuple(_)
+        | Expr::Array(_)
+        | Expr::Assign(_)
+        | Expr::Unary(_)
+        | Expr::Let(_)
+        | Expr::Cast(_)
+        | Expr::Field(_)
+        | Expr::Index(_)
+        | Expr::Try(_) => {
             let mut acc = SpinOutcome::no_spin();
-            visit_value_expr_children(other, |child| {
+            visit_value_expr_children(expr, |child| {
                 acc = acc.seq(sub(child));
             });
             acc
         }
+        // Fail closed on deferred/unhandled/future `#[non_exhaustive]` `syn::Expr` variants
+        // so exit-flag clears are never silently missed.
+        Expr::Async(_)
+        | Expr::TryBlock(_)
+        | Expr::Verbatim(_)
+        | Expr::Block(_)
+        | Expr::Break(_)
+        | Expr::Closure(_)
+        | Expr::Continue(_)
+        | Expr::ForLoop(_)
+        | Expr::If(_)
+        | Expr::Loop(_)
+        | Expr::Macro(_)
+        | Expr::Match(_)
+        | Expr::Return(_)
+        | Expr::Unsafe(_)
+        | Expr::While(_) => SpinOutcome::exit_flag_cleared(!0u32),
+        _ => SpinOutcome::exit_flag_cleared(!0u32),
     }
 }
 
@@ -182,6 +216,7 @@ pub(super) fn analyze_spin_match(
     );
     let scrut_val = expr_const_val_in(&em.expr, const_bools);
     let mut arms_out = SpinOutcome::exits();
+    let mut running_guard = SpinOutcome::no_spin();
     for arm in &em.arms {
         if let Some(ref sv) = scrut_val
             && pat_matches_const_val(&arm.pat, sv) == Some(false)
@@ -199,6 +234,18 @@ pub(super) fn analyze_spin_match(
             }
         }
         let arm_shadowed = shadowed_exit_mask | pat_exit_flag_mask(&arm.pat, exit_flags);
+        let guard_out = arm.guard.as_ref().map_or(SpinOutcome::no_spin(), |(_, g)| {
+            analyze_spin_expr_ctx(
+                g,
+                exit_flags,
+                arm_shadowed,
+                None,
+                parsed,
+                const_bools,
+                block_labels,
+            )
+        });
+        let after_guard = running_guard.seq(guard_out);
         let dead_guard = arm
             .guard
             .as_ref()
@@ -213,7 +260,14 @@ pub(super) fn analyze_spin_match(
                 const_bools,
                 block_labels,
             );
-            arms_out = arms_out.union(arm_out);
+            arms_out = arms_out.union(after_guard.seq(arm_out));
+        } else {
+            arms_out.may_clear_mask |= after_guard.may_clear_mask;
+            arms_out.continue_no_spin |= after_guard.continue_no_spin;
+            arms_out.block_break_no_spin |= after_guard.block_break_no_spin;
+        }
+        if arm.guard.is_some() {
+            running_guard = running_guard.union(after_guard);
         }
         const_bools.leave_scope(cp);
         if let Some(ref sv) = scrut_val
@@ -224,4 +278,144 @@ pub(super) fn analyze_spin_match(
         }
     }
     scrut_out.seq(arms_out)
+}
+
+pub(super) fn analyze_spin_nested_or_closure(
+    expr: &Expr,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    match expr {
+        Expr::Closure(ec) => analyze_spin_closure(
+            ec,
+            exit_flags,
+            shadowed_exit_mask,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::ForLoop(ef) => analyze_spin_nested_loop(
+            Some(&ef.expr),
+            ef.label.as_ref(),
+            &ef.body,
+            exit_flags,
+            shadowed_exit_mask,
+            pat_exit_flag_mask(&ef.pat, exit_flags),
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::While(ew) => analyze_spin_nested_loop(
+            Some(&ew.cond),
+            ew.label.as_ref(),
+            &ew.body,
+            exit_flags,
+            shadowed_exit_mask,
+            cond_let_exit_flag_mask(&ew.cond, exit_flags),
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::Loop(el) => analyze_spin_nested_loop(
+            None,
+            el.label.as_ref(),
+            &el.body,
+            exit_flags,
+            shadowed_exit_mask,
+            0,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        _ => SpinOutcome::exit_flag_cleared(!0u32),
+    }
+}
+
+fn analyze_spin_closure(
+    ec: &syn::ExprClosure,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let mut cl_shadowed = shadowed_exit_mask;
+    for pat in &ec.inputs {
+        cl_shadowed |= pat_exit_flag_mask(pat, exit_flags);
+    }
+    let body_out = analyze_spin_expr_ctx(
+        &ec.body,
+        exit_flags,
+        cl_shadowed,
+        None,
+        parsed,
+        const_bools,
+        block_labels,
+    );
+    // Do not credit deferred `spin_loop()` or `return` inside a closure to the outer loop,
+    // but conservatively propagate `may_clear_mask` for any exit flag mutated/borrowed by it.
+    SpinOutcome {
+        fallthrough_no_spin: true,
+        may_clear_mask: body_out.may_clear_mask,
+        ..SpinOutcome::exits()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn analyze_spin_nested_loop(
+    header: Option<&Expr>,
+    label: Option<&syn::Label>,
+    body: &Block,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    body_pat_shadow: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let header_out = header.map_or(SpinOutcome::no_spin(), |h| {
+        analyze_spin_expr_ctx(
+            h,
+            exit_flags,
+            shadowed_exit_mask,
+            None,
+            parsed,
+            const_bools,
+            block_labels,
+        )
+    });
+    let idx = label.map(|lbl| {
+        let i = block_labels.len();
+        block_labels.push(ident_name(&lbl.name.ident));
+        i
+    });
+    let mut body_out = analyze_spin_block_ctx(
+        body,
+        exit_flags,
+        shadowed_exit_mask | body_pat_shadow,
+        None,
+        parsed,
+        const_bools,
+        block_labels,
+    );
+    if let Some(i) = idx {
+        block_labels.pop();
+        if i < 32 {
+            let bit = 1u32 << i;
+            body_out.block_break_no_spin &= !bit;
+            body_out.block_break_with_spin &= !bit;
+        }
+    }
+    // Never credit inner `continue`/`break`/`spin_loop()` as outer loop exits or spins;
+    // propagate `may_clear_mask` and outer labeled block breaks conservatively.
+    let nested_effect = SpinOutcome {
+        fallthrough_no_spin: true,
+        may_clear_mask: body_out.may_clear_mask,
+        block_break_no_spin: body_out.block_break_no_spin | body_out.block_break_with_spin,
+        ..SpinOutcome::exits()
+    };
+    header_out.seq(nested_effect)
 }

@@ -7,6 +7,7 @@ mod level11_guards;
 mod symbol_index;
 mod unified_walker;
 mod wave10c_regressions;
+mod wave21_audit_hardening;
 mod wave3a_regressions;
 mod wave6a_regressions;
 mod wave8b_regressions;
@@ -25,5 +26,6 @@ pub fn run_all() {
     wave8b_regressions::run();
     wave9d_regressions::run();
     wave10c_regressions::run();
+    wave21_audit_hardening::run();
     hygiene::run();
 }

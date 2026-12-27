@@ -53,6 +53,7 @@ fn web_forms_render_profile_badge_enforces_html_escaping() {
 #[test]
 fn web_forms_upload_and_session_lifecycle_enforce_security_gates() {
     assert_web_forms_guard_self_tests();
+    assert_web_forms_api_types_guarded();
 
     let parsed = load_web_forms_source();
     let upload_body = parsed
@@ -163,5 +164,33 @@ fn assert_web_forms_guard_self_tests() {
                 .unwrap()
         ),
         "يجب رفض revoke_session التي لا تحذف الجلسة عبر remove"
+    );
+}
+
+fn assert_web_forms_api_types_guarded() {
+    let parsed = load_web_forms_source();
+    parsed
+        .assert_non_exhaustive("src/web_forms.rs", &["UploadError", "SessionStoreError"])
+        .expect("حارس #[non_exhaustive] على UploadError و SessionStoreError");
+    parsed
+        .assert_newtype_private("src/web_forms.rs", "HtmlSafeText")
+        .expect("حارس خصوصية النوع الجديد على HtmlSafeText");
+
+    let missing_ne = ex_guard_kit::ParsedSource::parse_or_panic(
+        "pub enum UploadError { Empty } pub enum SessionStoreError { UnknownSession }",
+    );
+    assert!(
+        missing_ne
+            .assert_non_exhaustive("canary", &["UploadError", "SessionStoreError"])
+            .is_err(),
+        "يجب رفض غياب #[non_exhaustive] عن UploadError و SessionStoreError"
+    );
+    let public_newtype =
+        ex_guard_kit::ParsedSource::parse_or_panic("pub struct HtmlSafeText(pub String);");
+    assert!(
+        public_newtype
+            .assert_newtype_private("canary", "HtmlSafeText")
+            .is_err(),
+        "يجب رفض كشف الحقل الداخلي للنوع الجديد HtmlSafeText"
     );
 }

@@ -18,14 +18,17 @@ use syn::{
     PathArguments, Type, Visibility,
 };
 
+mod api_guard_calls;
 mod async_blocking;
 mod canonical_ed25519;
 mod ct_and_headers;
 mod extra_guards;
 mod level11_guards;
+mod map_entry_lookup;
 mod safe_raw_ptr_write;
 mod secret_guards;
 
+pub use api_guard_calls::audit_api_guard_calls;
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use canonical_ed25519::audit_canonical_ed25519_key;
 pub use ct_and_headers::{
@@ -44,6 +47,7 @@ pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
     audit_level11_vault_xor,
 };
+pub use map_entry_lookup::audit_contains_key_before_insert;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
@@ -59,6 +63,21 @@ pub struct SecurityAuditFinding {
     pub line: usize,
     pub item_name: String,
     pub detail: String,
+}
+
+/// Wraps `ex_ast_core::audit_safe_unsafe_fn_trampolines_for_parsed` as a `SecurityAuditFinding` audit.
+#[must_use]
+pub fn audit_safe_unsafe_fn_trampoline(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    ex_ast_core::audit_safe_unsafe_fn_trampolines_for_parsed(parsed)
+        .into_iter()
+        .map(|f| SecurityAuditFinding {
+            audit: "safe_unsafe_fn_trampoline",
+            kind: "safe_unsafe_fn_trampoline",
+            line: f.line.max(1),
+            item_name: String::new(),
+            detail: f.detail,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

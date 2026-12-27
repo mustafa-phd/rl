@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
+    audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, get_rust_symbol_index,
+    lex_rust2024_via_audit, run_ex_guard_audit_batch,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
@@ -83,6 +84,55 @@ def verify_exercise_structural_and_level3_parity(
 
     verify_ex01_level1_syntax_only(repo_root, errors)
     verify_exercise_newtype_privacy(repo_root, errors)
+    verify_exercise_api_guard_coverage(repo_root, errors)
+
+
+def verify_exercise_api_guard_coverage(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Verify every public `#[non_exhaustive]` enum and non-unit single-field tuple struct in `exercises/ex-*/src/` is guarded."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+    req_ne: Dict[str, List[Tuple[str, str]]] = {}
+    req_nt: Dict[str, List[Tuple[str, str]]] = {}
+    guard_reqs: List[dict[str, object]] = []
+    req_to_crate: Dict[str, str] = {}
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        cname = crate_dir.name
+        if not crate_dir.is_dir() or not cname.startswith("ex-") or cname.startswith("ex-guard-") or cname == "ex-ast-core":
+            continue
+        if (src_dir := crate_dir / "src").is_dir():
+            for rs_path in snapshot_iter_rs_files(src_dir):
+                if rs_path.name == "tests.rs" or rs_path.name.startswith("tests_") or rs_path.name.endswith("_tests.rs"):
+                    continue
+                rel_posix = rs_path.relative_to(repo_root).as_posix()
+                sym = get_rust_symbol_index(rs_path)
+                req_ne.setdefault(cname, []).extend((rel_posix, e.name) for e in sym.enums if e.visibility == "pub" and e.is_non_exhaustive and not e.in_cfg_test and not e.in_fn_body)
+                req_nt.setdefault(cname, []).extend((rel_posix, s.name) for s in sym.structs if s.visibility == "pub" and s.kind == "tuple" and len(s.fields) == 1 and s.fields[0].ty != "()" and not s.in_cfg_test and not s.in_fn_body)
+        for rs_path in snapshot_iter_rs_files(crate_dir):
+            if "target" in (parts := rs_path.relative_to(crate_dir).parts) or ".git" in parts:
+                continue
+            text = snapshot_read_text(rs_path)
+            if any(k in text for k in ("assert_non_exhaustive", "assert_newtype_private", "struct_all_fields_private")):
+                rid = rs_path.relative_to(repo_root).as_posix()
+                guard_reqs.append({"id": rid, "source": text, "checks": ["api_guard_calls"]})
+                req_to_crate[rid] = cname
+    guarded_ne: Dict[str, Set[str]] = {}
+    guarded_nt: Dict[str, Set[str]] = {}
+    for rid, item_res in (run_ex_guard_audit_batch(guard_reqs, repo_root=repo_root) if guard_reqs else {}).items():
+        cname = req_to_crate[rid]
+        for f in (item_res or {}).get("findings") or ():
+            if f.get("audit") == "api_guard_calls" and f.get("kind") == "non_exhaustive":
+                guarded_ne.setdefault(cname, set()).add(str(f.get("item_name", "")))
+            elif f.get("audit") == "api_guard_calls" and f.get("kind") == "newtype_private":
+                guarded_nt.setdefault(cname, set()).add(str(f.get("item_name", "")))
+    for cname, items in sorted(req_ne.items()):
+        for rel_posix, tname in items:
+            if tname not in guarded_ne.get(cname, set()):
+                errors.append(f"{rel_posix}: api-guard-coverage lint: public `#[non_exhaustive]` enum `{tname}` is not guarded by `assert_non_exhaustive` in `exercises/{cname}`")
+    for cname, items in sorted(req_nt.items()):
+        for rel_posix, tname in items:
+            if tname not in guarded_nt.get(cname, set()):
+                errors.append(f"{rel_posix}: api-guard-coverage lint: public tuple newtype `{tname}` is not guarded by `assert_newtype_private`/`struct_all_fields_private` in `exercises/{cname}`")
 
 
 def verify_exercise_newtype_privacy(

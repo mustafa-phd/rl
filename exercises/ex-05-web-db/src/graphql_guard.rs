@@ -132,7 +132,6 @@ impl AuthIssuer {
         if token.trim().is_empty()
             || actor_id.trim().is_empty()
             || matches!(role, ActorRole::Anonymous)
-            || self.sessions.contains_key(token)
         {
             return Err(GraphqlGuardError::Unauthenticated);
         }
@@ -144,14 +143,18 @@ impl AuthIssuer {
             }
             validated_scopes.push(scope_str.to_string());
         }
-        self.sessions.insert(
-            token.to_string(),
-            StoredGraphQlSession {
-                actor_id,
-                role,
-                scopes: validated_scopes,
-            },
-        );
+        match self.sessions.entry(token.to_string()) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                return Err(GraphqlGuardError::Unauthenticated);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(StoredGraphQlSession {
+                    actor_id,
+                    role,
+                    scopes: validated_scopes,
+                });
+            }
+        }
         Ok(())
     }
 }

@@ -12,12 +12,13 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, ReachableEvent, attrs_is_false_in_prod, attrs_is_test_only,
     pat_binds_ident, walk_expanded_items, walk_reachable_block, walk_reachable_expr,
 };
+use ex_ast_core::shared::strip_raw_ident;
 use infallible::method_name_is_infallible;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, BinOp, Block, Expr, FnArg, ForeignItem, Item, ItemFn, Lit, Meta, ReturnType, Stmt,
-    Type, UnOp,
+    Attribute, BinOp, Block, Expr, FnArg, ForeignItem, ImplItem, Item, Lit, Meta, ReturnType,
+    Signature, Stmt, TraitItem, Type, UnOp,
 };
 use type_layout::is_ffi_safe_type;
 use unwind::{
@@ -97,7 +98,28 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
     walk_expanded_items(parsed, opts, &mut |it, _| match it {
         Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &mut out),
-        Item::Fn(f) => audit_outbound_ffi_fn(f, &ctx, &mut out),
+        Item::Fn(f) => audit_outbound_ffi_fn(&f.attrs, &f.sig, &f.block, &ctx, &mut out),
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !attrs_is_false_in_prod(&m.attrs)
+                    && !attrs_is_test_only(&m.attrs)
+                {
+                    audit_outbound_ffi_fn(&m.attrs, &m.sig, &m.block, &ctx, &mut out);
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && let Some(block) = &m.default
+                    && !attrs_is_false_in_prod(&m.attrs)
+                    && !attrs_is_test_only(&m.attrs)
+                {
+                    audit_outbound_ffi_fn(&m.attrs, &m.sig, block, &ctx, &mut out);
+                }
+            }
+        }
         _ => {}
     });
     out
@@ -202,7 +224,7 @@ impl<'a> FileFfiContext<'a> {
                         .push((f.span().start().line, f.span().end().line));
                 }
                 Item::Fn(f) => {
-                    let n = f.sig.ident.to_string();
+                    let n = strip_raw_ident(&f.sig.ident);
                     if n == "catch_unwind" {
                         self.shadowed_catch_unwind = true;
                     } else if block_is_unwind_safe(
@@ -217,12 +239,17 @@ impl<'a> FileFfiContext<'a> {
                         self.local_infallible_fns.insert(n);
                     }
                 }
-                Item::Const(c) if c.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
-                Item::Static(s) if s.ident == "catch_unwind" => self.shadowed_catch_unwind = true,
+                Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => {
+                    self.shadowed_catch_unwind = true;
+                }
+                Item::Static(s) if strip_raw_ident(&s.ident) == "catch_unwind" => {
+                    self.shadowed_catch_unwind = true;
+                }
                 Item::ExternCrate(ec) => {
                     if let Some((_, alias)) = &ec.rename {
-                        self.shadowed_panic |= alias == "panic";
-                        if alias == "std" {
+                        let a = strip_raw_ident(alias);
+                        self.shadowed_panic |= a == "panic";
+                        if a == "std" {
                             self.shadowed_std = true;
                             self.extern_std_shadowed = true;
                         }
@@ -234,8 +261,9 @@ impl<'a> FileFfiContext<'a> {
                     self.shadowed_std |= use_tree_shadows_std(&u.tree);
                 }
                 Item::Mod(m) => {
-                    self.shadowed_panic |= m.ident == "panic";
-                    self.shadowed_std |= m.ident == "std";
+                    let mn = strip_raw_ident(&m.ident);
+                    self.shadowed_panic |= mn == "panic";
+                    self.shadowed_std |= mn == "std";
                     if let Some((_, sub)) = &m.content {
                         self.collect_items(sub);
                     }
@@ -249,46 +277,41 @@ impl<'a> FileFfiContext<'a> {
 const FFI_TYPE_HINT: &str = "(use FFI primitives, raw pointers, `Option<extern \"C\" fn(...)>`, or `#[repr(C)]`/`#[repr(transparent)]`)";
 
 fn audit_outbound_ffi_fn(
-    item_fn: &ItemFn,
+    attrs: &[Attribute],
+    sig: &Signature,
+    block: &Block,
     ctx: &FileFfiContext<'_>,
     out: &mut Vec<SecurityAuditFinding>,
 ) {
-    let abi = item_fn
-        .sig
+    let abi = sig
         .abi
         .as_ref()
         .map(|a| a.name.as_ref().map_or_else(String::new, syn::LitStr::value));
-    let exp = attrs_match(
-        &item_fn.attrs,
-        "unsafe",
-        &["no_mangle", "export_name"],
-        true,
-    );
+    let exp = attrs_match(attrs, "unsafe", &["no_mangle", "export_name"], true);
     if !abi.as_deref().is_some_and(|n| n != "Rust") && !exp {
         return;
     }
-    let ln = item_fn.sig.ident.span().start().line.max(1);
-    let is_test = item_fn
-        .attrs
+    let ln = sig.ident.span().start().line.max(1);
+    let is_test = attrs
         .iter()
         .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
     if is_test || ctx.test_fn_lines.iter().any(|&(s, e)| ln >= s && ln <= e) {
         return;
     }
-    let name = &item_fn.sig.ident;
+    let name = &sig.ident;
     let is_unwind = abi.as_deref().is_some_and(|n| n.ends_with("-unwind"));
-    let is_div = matches!(&item_fn.sig.output, ReturnType::Type(_, t) if matches!(t.as_ref(), Type::Never(_)));
+    let is_div =
+        matches!(&sig.output, ReturnType::Type(_, t) if matches!(t.as_ref(), Type::Never(_)));
     let param_sh = UnwindShadow {
-        catch_unwind: item_fn
-            .sig
+        catch_unwind: sig
             .inputs
             .iter()
             .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind"))),
         ..UnwindShadow::default()
     };
-    if !ctx.is_no_std && !is_div && !block_is_unwind_safe(&item_fn.block, ctx, param_sh) {
+    if !ctx.is_no_std && !is_div && !block_is_unwind_safe(block, ctx, param_sh) {
         let d = if is_unwind {
-            (!attrs_doc_matches(&item_fn.attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
+            (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
                 .then(|| format!("FFI lint: outbound `extern \"C-unwind\" fn {name}` with fallible body must document its unwind invariant (or wrap fallible logic in `catch_unwind`)"))
         } else {
             Some(format!(
@@ -314,17 +337,15 @@ fn audit_outbound_ffi_fn(
             push(out, "ffi_non_repr_c_type", tl, name.to_string(), d);
         }
     };
-    for arg in &item_fn.sig.inputs {
+    for arg in &sig.inputs {
         if let FnArg::Typed(pt) = arg {
             check_ty(&pt.ty, false);
         }
     }
-    if let ReturnType::Type(_, ret_ty) = &item_fn.sig.output {
+    if let ReturnType::Type(_, ret_ty) = &sig.output {
         check_ty(ret_ty, true);
     }
-    if item_fn.sig.unsafety.is_some()
-        && !attrs_doc_matches(&item_fn.attrs, &["# safety", "safety:"])
-    {
+    if sig.unsafety.is_some() && !attrs_doc_matches(attrs, &["# safety", "safety:"]) {
         let d = format!(
             "FFI lint: `unsafe extern \"C\" fn {name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
         );
@@ -429,6 +450,7 @@ fn unwind_event_action(
     match ev {
         ReachableEvent::Macro(_) => WalkAction::Break,
         ReachableEvent::Stmt(s) => {
+            stmt_shadow_update(s, sh);
             if let Stmt::Local(l) = s {
                 sh.catch_unwind |= pat_binds_ident(&l.pat, "catch_unwind");
             }

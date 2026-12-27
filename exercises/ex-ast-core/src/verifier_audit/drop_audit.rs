@@ -247,6 +247,10 @@ impl<'a> DropEnv<'a> {
             .map(String::as_str)
     }
 
+    fn field_is_option(&self, field: &str) -> bool {
+        self.info.option_secret_fields.contains(field)
+    }
+
     fn is_self_alias(&self, id: &str) -> bool {
         self.self_aliases.iter().any(|alias| alias == id)
     }

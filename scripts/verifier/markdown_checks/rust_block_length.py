@@ -227,22 +227,25 @@ def _detect_tuple_expression_golfing(s: str) -> Optional[str]:
         if not _is_tuple_open_paren(s, start):
             continue
         inner = s[start + 1 : end]
-        depths = [0, 0, 0]
+        depths = [0, 0, 0, 0]
         has_comma = has_assign = False
         for i, ch in enumerate(inner):
-            if ch in "([{":
-                depths["([{".index(ch)] += 1
-            elif ch in ")]}":
-                k = ")]}".index(ch)
+            if ch in "([{<":
+                depths["([{<".index(ch)] += 1
+            elif ch in ")]>}":
+                if ch == ">" and i > 0 and inner[i - 1] in ("-", "="):
+                    continue
+                k = ")]>}".index(ch)
                 depths[k] = max(0, depths[k] - 1)
-            elif depths == [0, 0, 0]:
+            elif depths == [0, 0, 0, 0]:
                 if ch == "," and inner[i + 1 :].strip():
                     has_comma = True
                 elif ch == "=":
                     prev = inner[i - 1] if i > 0 else ""
                     nxt = inner[i + 1] if i + 1 < len(inner) else ""
                     is_cmp = prev in ("<", ">") and (i < 2 or inner[i - 2] != prev)
-                    if nxt not in ("=", ">") and prev not in ("=", "!", ".") and not is_cmp:
+                    is_let = bool(re.search(r"\b(?:if|while)\s+let\b[^,;]*$", inner[:i]))
+                    if nxt not in ("=", ">") and prev not in ("=", "!", ".") and not is_cmp and not is_let:
                         has_assign = True
         if not has_comma:
             continue
@@ -391,9 +394,10 @@ def verify_rust_block_line_length(
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
 ) -> None:
     """Enforce jammed-line, multi-declaration, and unconditional AST/token anti-golfing rules."""
-    if max_chars <= 0:
-        return
     rel = block.file_path.relative_to(repo_root)
+    if max_chars <= 0:
+        errors.append(f"{rel}:{block.line_no}: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
+        max_chars = DEFAULT_MAX_RUST_LINE_CHARS
     is_strict_line_level = bool(rel.parts and rel.parts[0] in REBUILT_STRICT_RUST_LINE_LEVELS)
     strict_max_chars = min(max_chars, STRICT_MAX_RUST_LINE_CHARS) if is_strict_line_level else 0
     raw_lines = block.body.splitlines()
@@ -471,14 +475,11 @@ def verify_lesson_rust_line_lengths(
 ) -> None:
     """Run jammed-line and unconditional anti-golfing checks across a lesson's Rust blocks."""
     if max_chars <= 0:
-        return
+        rel = file_path.relative_to(repo_root)
+        errors.append(f"{rel}:1: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
+        max_chars = DEFAULT_MAX_RUST_LINE_CHARS
     for block in rust_blocks:
-        verify_rust_block_line_length(
-            block,
-            repo_root,
-            errors,
-            max_chars=max_chars,
-        )
+        verify_rust_block_line_length(block, repo_root, errors, max_chars=max_chars)
 
 
 def _count_substantive_prose_lines(
