@@ -117,6 +117,16 @@ mod sealed_domains {
 /// // ❌ خطأ ترجمة E0369: SecretKey32 لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 /// let _ = a == b;
 /// ```
+///
+/// ويمنع استخراج مصفوفة البايتات الخام عبر `.as_bytes()` من خارج الحزمة:
+///
+/// ```compile_fail,E0624
+/// use token_primitives::Hs256Key;
+///
+/// let key = Hs256Key::new([0x11; 32]);
+/// // ❌ خطأ ترجمة E0624: as_bytes محصورة داخل الحزمة (pub(crate)) لمنع استخراج البايتات الخام
+/// let _ = key.as_bytes();
+/// ```
 #[repr(transparent)]
 pub struct SecretKey32<Domain: KeyDomain>(DomainSecretKey<32, Domain>);
 
@@ -138,8 +148,8 @@ impl<Domain: KeyDomain> SecretKey32<Domain> {
         Ok(Self(DomainSecretKey::try_from_writer(fill)?))
     }
 
-    /// يعير مصفوفة البايتات الخام للاستخدام المباشر في بدائيات التشفير دون نسخ.
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    /// يعير مصفوفة البايتات الخام للاستخدام المباشر في بدائيات التشفير داخل الحزمة فقط.
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         self.0.as_bytes()
     }
 
@@ -282,11 +292,11 @@ pub type ApiKeyPepper = SecretKey32<sealed_domains::ApiKeyPepperDomain>;
 /// let _ = compute_hs256_mac(paseto_key.as_secret_bytes(), b"header.payload");
 /// ```
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0624
 /// use token_primitives::{PasetoLocalKey, compute_hs256_mac};
 ///
 /// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
-/// // ❌ خطأ ترجمة E0277: &[u8; 32] لا يطبّق HmacKey لمنع تمرير بايتات PasetoLocalKey إلى HS256
+/// // ❌ خطأ ترجمة E0624: as_bytes محصورة داخل الحزمة (pub(crate)) لمنع تمرير بايتات PasetoLocalKey إلى HS256
 /// let _ = compute_hs256_mac(paseto_key.as_bytes(), b"header.payload");
 /// ```
 ///

@@ -457,7 +457,7 @@ fn debug_output_redacts_secrets_and_pepper_and_types_zeroize() {
     let mut pepper = ApiKeyPepper::new([0x99; 32]);
     assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
     pepper.zeroize();
-    assert_eq!(pepper.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(pepper.ct_eq(&ApiKeyPepper::new([0u8; 32]))));
 
     let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0x99; 32])).unwrap();
     let mut key = store

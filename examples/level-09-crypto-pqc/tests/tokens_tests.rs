@@ -1,4 +1,5 @@
 use level_09_crypto_pqc::tokens::*;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 const PINNED_KID: &str = "hs256-key-2026-q1";
@@ -354,10 +355,12 @@ fn token_keys_redact_debug_and_zeroize() {
     let mut hmac_key = Hs256Key::new([0xABu8; 32]);
     assert_eq!(format!("{hmac_key:?}"), "Hs256Key([REDACTED])");
     hmac_key.zeroize();
-    assert_eq!(hmac_key.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(hmac_key.ct_eq(&Hs256Key::new([0u8; 32]))));
 
     let mut paseto_key = PasetoLocalKey::new([0xCDu8; 32]);
     assert_eq!(format!("{paseto_key:?}"), "PasetoLocalKey([REDACTED])");
     paseto_key.zeroize();
-    assert_eq!(paseto_key.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(
+        paseto_key.ct_eq(&PasetoLocalKey::new([0u8; 32]))
+    ));
 }
