@@ -6,8 +6,9 @@ use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
 
-mod xmlrpc;
-pub use xmlrpc::{XmlRpcCall, XmlRpcValue, extract_tag_inner, parse_xmlrpc_bounded};
+pub use crate::ip_link::nat::xmlrpc::{
+    XmlRpcCall, XmlRpcValue, extract_tag_inner, parse_xmlrpc_bounded,
+};
 
 /// أخطاء بروتوكولات `XML-RPC` و`gRPC`/`Protobuf` و`MQTT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

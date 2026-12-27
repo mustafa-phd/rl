@@ -9,14 +9,11 @@ use std::sync::Arc;
 use thiserror::Error;
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
-mod dnssec;
-mod ed25519;
-
-pub use dnssec::{
+pub use crate::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
+pub use crate::tls_pqc_tunnels::dnssec::{
     DnssecRrset, DnssecSigningKey, DnssecState, UnverifiedDnssec, VerifiedDnssec,
     compute_ds_digest, verify_dnssec_chain,
 };
-pub use ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
 
 const MAX_DNS_NAME_LEN: usize = 255;
 const MAX_DNS_LABEL_LEN: usize = 63;

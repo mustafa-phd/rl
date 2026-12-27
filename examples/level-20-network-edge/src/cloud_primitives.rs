@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
@@ -12,6 +13,50 @@ const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
 const DEFAULT_WORKFLOW_MAX_STEPS: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_COMPENSATED: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const DEFAULT_S3_MAX_OBJECTS: usize = 1_024;
+const DEFAULT_S3_MAX_VERSIONS: usize = 16;
+const DEFAULT_S3_MAX_MULTIPART: usize = 128;
+const DEFAULT_S3_MAX_PARTS: usize = 1_000;
+const DEFAULT_S3_MAX_PART_BYTES: usize = 5 * 1024 * 1024;
+const DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+/// اسم دلو `S3` مخزَّن على المكدس (حتى 64 بايت) بصفر تخصيص على الكومة للاستخدام في مسارات الخطأ.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InlineBucketName {
+    buf: [u8; 64],
+    len: u8,
+}
+
+impl InlineBucketName {
+    pub fn from_str_truncated(name: &str) -> Self {
+        let mut buf = [0u8; 64];
+        let mut copy_len = name.len().min(buf.len());
+        while copy_len > 0 && !name.is_char_boundary(copy_len) {
+            copy_len -= 1;
+        }
+        buf[..copy_len].copy_from_slice(&name.as_bytes()[..copy_len]);
+        Self {
+            buf,
+            len: copy_len as u8,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl fmt::Debug for InlineBucketName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for InlineBucketName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// أخطاء الطوابير وسير العمل وتخزين الكائنات `S3`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -28,7 +73,7 @@ pub enum CloudPrimitivesError {
     #[error("workflow step action failed: {detail}")]
     WorkflowActionFailed { detail: &'static str },
     #[error("S3 bucket '{bucket}' blocks public access")]
-    PublicAccessBlocked { bucket: Arc<str> },
+    PublicAccessBlocked { bucket: InlineBucketName },
     #[error("S3 bucket capacity ({max_entries}) exceeded")]
     BucketCapacityExceeded { max_entries: usize },
     #[error("S3 multipart upload {upload_id} missing or has invalid part order")]
@@ -251,9 +296,31 @@ pub fn compute_backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64, jitter_seed: 
 /// حدود الموارد الصارمة لمحرّك سير العمل الدائم (`WorkflowEngine`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowLimits {
-    pub max_steps: usize,
-    pub max_compensated_history: usize,
-    pub max_payload_bytes: usize,
+    max_steps: usize,
+    max_compensated_history: usize,
+    max_payload_bytes: usize,
+}
+
+impl WorkflowLimits {
+    pub fn new(max_steps: usize, max_compensated_history: usize, max_payload_bytes: usize) -> Self {
+        Self {
+            max_steps: max_steps.max(1),
+            max_compensated_history: max_compensated_history.max(1),
+            max_payload_bytes: max_payload_bytes.max(1),
+        }
+    }
+
+    pub const fn max_steps(&self) -> usize {
+        self.max_steps
+    }
+
+    pub const fn max_compensated_history(&self) -> usize {
+        self.max_compensated_history
+    }
+
+    pub const fn max_payload_bytes(&self) -> usize {
+        self.max_payload_bytes
+    }
 }
 
 impl Default for WorkflowLimits {
@@ -394,8 +461,117 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-mod s3;
-pub use s3::S3BucketStore;
+#[derive(Debug, Clone)]
+struct S3ObjectBucketEntry {
+    key: Arc<str>,
+    versions: Vec<S3ObjectVersion>,
+}
+
+#[derive(Debug, Clone)]
+struct MultipartUpload {
+    key: String,
+    parts: BTreeMap<u16, Vec<u8>>,
+    total_bytes: usize,
+}
+
+/// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` مع سقوف بايتات لكل جزء وللرفع المتعدد الأجزاء.
+#[derive(Debug, Clone)]
+pub struct S3BucketStore {
+    bucket_name: InlineBucketName,
+    public_access_blocked: bool,
+    next_version: u64,
+    next_upload_id: u64,
+    max_versions_per_key: usize,
+    max_parts_per_upload: usize,
+    max_part_bytes: usize,
+    max_multipart_total_bytes: usize,
+    objects: BoundedTtlStore<String, S3ObjectBucketEntry>,
+    multipart: BoundedTtlStore<u64, MultipartUpload>,
+}
+
+impl S3BucketStore {
+    pub fn new(bucket_name: &str, public_access_blocked: bool) -> Self {
+        Self::with_limits(
+            bucket_name,
+            public_access_blocked,
+            DEFAULT_S3_MAX_OBJECTS,
+            DEFAULT_S3_MAX_VERSIONS,
+            DEFAULT_S3_MAX_MULTIPART,
+            DEFAULT_S3_MAX_PARTS,
+        )
+    }
+
+    pub fn with_limits(
+        bucket_name: &str,
+        public_access_blocked: bool,
+        max_objects: usize,
+        max_versions_per_key: usize,
+        max_multipart_uploads: usize,
+        max_parts_per_upload: usize,
+    ) -> Self {
+        Self::with_byte_limits(
+            bucket_name,
+            public_access_blocked,
+            max_objects,
+            max_versions_per_key,
+            max_multipart_uploads,
+            max_parts_per_upload,
+            DEFAULT_S3_MAX_PART_BYTES,
+            DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_byte_limits(
+        bucket_name: &str,
+        public_access_blocked: bool,
+        max_objects: usize,
+        max_versions_per_key: usize,
+        max_multipart_uploads: usize,
+        max_parts_per_upload: usize,
+        max_part_bytes: usize,
+        max_multipart_total_bytes: usize,
+    ) -> Self {
+        Self {
+            bucket_name: InlineBucketName::from_str_truncated(bucket_name),
+            public_access_blocked,
+            next_version: 1,
+            next_upload_id: 1,
+            max_versions_per_key: max_versions_per_key.max(1),
+            max_parts_per_upload: max_parts_per_upload.max(1),
+            max_part_bytes: max_part_bytes.max(1),
+            max_multipart_total_bytes: max_multipart_total_bytes.max(1),
+            objects: BoundedTtlStore::new(max_objects.max(1), OverflowPolicy::RejectOnFull),
+            multipart: BoundedTtlStore::new(
+                max_multipart_uploads.max(1),
+                OverflowPolicy::RejectOnFull,
+            ),
+        }
+    }
+
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub fn multipart_count(&self) -> usize {
+        self.multipart.len()
+    }
+
+    pub fn list_prefix(&self, prefix: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .objects
+            .values()
+            .filter(|e| e.key.starts_with(prefix))
+            .map(|e| e.key.as_ref())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    pub fn latest_version(&self, key: &str) -> Option<&S3ObjectVersion> {
+        self.objects.get(key).and_then(|e| e.versions.last())
+    }
+}
 
 mod sigv4;
 pub use sigv4::{
