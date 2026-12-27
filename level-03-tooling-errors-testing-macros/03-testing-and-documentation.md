@@ -53,14 +53,18 @@ impl FakeClock {
     }
 }
 #[test]
+fn token_valid_before_boundary() {
+    assert!(!FakeClock(99).is_expired(100));
+}
+#[test]
 fn token_expires_at_boundary() {
-    assert!(!FakeClock(99).is_expired(100) && FakeClock(100).is_expired(100));
+    assert!(FakeClock(100).is_expired(100));
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختبر `token_expires_at_boundary` القيمة الحدّية `99` مقابل `100` للتأكد من صحة المقارنة `>=`.
-2. عند وضع هذه الاختبارات داخل `#[cfg(test)] mod tests` لا تُترجم أبدًا في بناء `--release`.
+1. يتحقق الاختبار الأول `token_valid_before_boundary` من استمرار صلاحية الرمز عند `99` قبل الحد `100`، ويتحقق الثاني `token_expires_at_boundary` من انتهائها فور بلوغ `100` (`>=`).
+2. عند وضع هذين الاختبارين داخل `#[cfg(test)] mod tests` لا يُترجمان أبدًا في بناء `--release`.
 
 ### خطأ قريب (Near-Miss): نسيان `use super::*;` داخل `mod tests`
 

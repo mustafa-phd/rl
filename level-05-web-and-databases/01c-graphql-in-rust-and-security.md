@@ -214,25 +214,28 @@ struct CreatedUser {
 1. يحصر `#[derive(InputObject)]` مدخلات العميل في هيكل `CreateUserInput` بالنوع المحدّد `name: String`.
 2. يعرّف `#[derive(SimpleObject)]` شكل المخرج `CreatedUser` الذي يعيده الخادم بعد الإنشاء.
 
-ونربطهما بدالة التعديل داخل `MutationRoot`:
+ونربطهما بدالة التعديل داخل `MutationRoot` بحيث تعيد `CreatedUser` المطابق لحقول `{ id name }`:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
 #[derive(async_graphql::InputObject)]
-struct CreateUserInput {
+struct CreateUserInput { name: String }
+#[derive(async_graphql::SimpleObject)]
+struct CreatedUser {
+    id: String,
     name: String,
 }
 struct MutationRoot;
 #[async_graphql::Object]
 impl MutationRoot {
-    async fn create_user(&self, input: CreateUserInput) -> String {
-        input.name
+    async fn create_user(&self, input: CreateUserInput) -> CreatedUser {
+        CreatedUser { id: "42".into(), name: input.name }
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تستقبل دالة `create_user` المدخل المقيّد `CreateUserInput` وتُعيد قيمة الاسم (أو هيكل `CreatedUser` الكامل أعلاه في الإنتاج).
+1. تستقبل دالة `create_user` المدخل المقيّد `CreateUserInput` وتُعيد الهيكل الكائني `CreatedUser { id: "42".into(), name: input.name }` ليتطابق مع حقول الاستعلام `{ id name }`.
 2. تحوّل `async-graphql` اسم الدالة `create_user` تلقائيًا إلى `createUser` وفق عرف `camelCase`.
 3. يستقبل الخادم المتغير `$input` في كائن `JSON` منفصل ويفكّه إلى `CreateUserInput` قبل التنفيذ.
 

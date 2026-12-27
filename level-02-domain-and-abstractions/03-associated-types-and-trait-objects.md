@@ -153,7 +153,7 @@ println!("total={}", m.0);
 
 **تشبيه حسي واضح:** مثل مكتب بريد يملك مسارًا سريعًا مباشرًا لشركة شحن واحدة (`hash_static`) بجانب شباك موحّد يمرّر الطرد على قائمة شركات متغيرة (`hash_all`) — وحدود هذا التشبيه أن الشباك الموحّد يتطلب قفزةً غير مباشرة عبر جدول الدوال (`Vtable`) ولا يقبل السمات غير المتوافقة مع `dyn`.
 
-**كود قصير:** نجمع التوزيع الساكن والديناميكي على السمة `Hasher` في مثال واحد قابل للتشغيل:
+**كود قصير:** أولًا، نمرّر `XorHash` عبر التوزيع الساكن `hash_static<H: Hasher>` بأقصى سرعة وقت الترجمة:
 
 ```rust
 trait Hasher {
@@ -163,43 +163,43 @@ struct XorHash;
 impl Hasher for XorHash {
     fn digest(&self, d: &[u8]) -> u64 {
         let mut acc = 0u64;
-        for &b in d {
-            acc ^= u64::from(b);
-        }
+        for &b in d { acc ^= u64::from(b); }
         acc
     }
 }
-println!("xor={}", XorHash.digest(b"aa"));
-// xor=0
+fn hash_static<H: Hasher>(h: &H, data: &[u8]) -> u64 {
+    h.digest(data)
+}
+println!("xor={}", hash_static(&XorHash, b"aa")); // xor=0
 ```
 
 **شرح خطوةً بخطوة:**
 1. يطبّق `XorHash` السمة `Hasher` عبر حلقة `for` تطبق عملية `XOR` على كل بايت في الشريحة `d`.
-2. عند تمرير `b"aa"` يلغي البايت الثاني الأول فيعيد `XorHash.digest` القيمة `0` عبر الإرسال الساكن.
+2. تستقبل `hash_static<H: Hasher>` مرجعًا من نوع معروف وقت الترجمة (`&XorHash`) وتعيد `0` عبر الإرسال الساكن.
 
-ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` بحلقة `for` صريحة لتجميع النتائج ديناميكيًا:
+ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` تضم نوعين ملموسين (`ZeroHash` و`LenHash`) لتجميع النتائج ديناميكيًا عبر جدول الدوال:
 
 ```rust
 trait Hasher {
-    fn digest(&self, data: &[u8]) -> u64;
-}
-struct ZeroHash;
-impl Hasher for ZeroHash {
     fn digest(&self, _d: &[u8]) -> u64 {
         0
     }
 }
-let list: &[&dyn Hasher] = &[&ZeroHash];
-let mut out = Vec::new();
-for h in list {
-    out.push(h.digest(b"aa"));
+struct ZeroHash;
+struct LenHash;
+impl Hasher for ZeroHash {}
+impl Hasher for LenHash {
+    fn digest(&self, d: &[u8]) -> u64 {
+        d.len() as u64
+    }
 }
-println!("hashes={out:?}"); // hashes=[0]
+let list: &[&dyn Hasher] = &[&ZeroHash, &LenHash];
+println!("hashes=[{}, {}]", list[0].digest(b"aa"), list[1].digest(b"aa")); // hashes=[0, 2]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `ZeroHash` السمة `Hasher` بإرجاع `0` كقيمة تجزئة ثابتة لتبسيط عرض الإرسال الديناميكي.
-2. نمرّ على شريحة كائنات السمات `&[&dyn Hasher]` ونجمع نتائجها ديناميكيًا في `out` لتطبع `[0]`.
+1. يرث `ZeroHash` التنفيذ الافتراضي `0` للسمة `Hasher` بينما يعيد `LenHash` طول الشريحة، فيجتمع النوعان المختلفان داخل شريحة `&[&dyn Hasher]`.
+2. يستدعي كل عنصر في `list` دالة `.digest(b"aa")` عبر جدول الدوال الديناميكي فتُطبع `hashes=[0, 2]`.
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 

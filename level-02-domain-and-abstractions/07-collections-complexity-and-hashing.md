@@ -204,7 +204,7 @@ println!();
 
 ## تحدي
 
-اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها بتأكيدات `assert_eq!`.
+اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها على نافذة صالحة وعلى حالتَي `k == 0` و`k > nums.len()` واطبع النتائج.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -221,13 +221,15 @@ fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
     }
     (k > 0).then_some(best)
 }
-println!("max={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
-// max=Some(19)
+let ok = sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3);
+let zero = sliding_window_max_sum(&[2, 5], 0);
+let over = sliding_window_max_sum(&[2, 5], 3);
+println!("ok={ok:?} | zero={zero:?} | over={over:?}"); // ok=Some(19) | zero=None | over=None
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقق `nums.get(..k)?` من كفاية طول الشريحة وتملأ طابور `VecDeque` بأول `k` عناصر لحساب المجموع الابتدائي `sum`.
-2. تمرّ الحلقة على بقية العناصر فتضيف العنصر الجديد وتطرح أقدم عنصر عبر `pop_front` بزمن `O(1)` لتحديث `best` وإرجاع `Some(19)`.
+1. تتحقق `nums.get(..k)?` من كفاية طول الشريحة وتملأ طابور `VecDeque` بأول `k` عناصر، ثم تضيف الحلقة العنصر الجديد وتطرح أقدم عنصر عبر `pop_front` بزمن `O(1)` لتحديث `best`.
+2. يطبع الاختبار المجموع الأقصى `Some(19)` مع تأكيد رجوع `None` لحالتَي `k == 0` و`k > nums.len()`.
 
 </details>
 

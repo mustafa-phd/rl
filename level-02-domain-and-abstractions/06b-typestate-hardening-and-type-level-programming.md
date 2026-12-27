@@ -244,27 +244,49 @@ println!(
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-mod cfg {
+أولًا، نعرّف `mod cfg` مع `mod sealed` وحالتَي `Unset(())` و`Set<T>(T)` ودالة `host` التي تستهلك `Builder<Unset>` وترفض المضيف الفارغ:
+
+```rust,lib
+pub mod cfg {
     mod sealed { pub trait Sealed {} }
     pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Unset(());
     pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
     impl<T> sealed::Sealed for Set<T> {}
-    impl<T> Slot for Set<T> {}
     pub struct Builder<H: Slot>(H);
-    pub fn host(h: &str) -> Result<Builder<Set<String>>, &'static str> {
+    pub fn host(_: Builder<Unset>, h: &str) -> Result<Builder<Set<String>>, &'static str> {
         (!h.trim().is_empty()).then(|| Builder(Set(h.into()))).ok_or("empty")
     }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تقفل `mod cfg` و`mod sealed` السمة `Slot` بحالتَي `Unset(())` و`Set<T>(T)` بحيث لا يمكن تزوير حالة خارج الوحدة.
+2. تستهلك `host` الحالة `Builder<Unset>` وترفض النص الفارغ عبر `Result` قبل إرجاع `Builder<Set<String>>`.
+
+ثانيًا، نتيح `build` حصريًا على `Builder<Set<String>>` المكتمل:
+
+```rust,lib
+pub mod cfg {
+    mod sealed { pub trait Sealed {} }
+    pub trait Slot: sealed::Sealed {}
+    impl<T: sealed::Sealed> Slot for T {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    pub struct Builder<H: Slot>(H);
     pub fn build(b: Builder<Set<String>>) -> String {
         b.0.0
     }
 }
-println!("cfg={}", cfg::build(cfg::host("audit.local").unwrap())); // cfg=audit.local
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقفل `mod cfg` و`mod sealed` السمة `Slot` وترفض `host` أي نص فارغ عبر `Result` قبل إرجاع `Builder<Set<String>>`.
-2. لا تقبل `build` إلا `Builder<Set<String>>` المكتمل وتستخرج اسم المضيف `audit.local`.
+1. لا تقبل `build` إلا `Builder<Set<String>>` بعد تعبئة اسم المضيف وتفكّ القيمة المخزّنة `b.0.0`.
+2. أي محاولة لاستدعاء `build` على `Builder<Unset>` يرفضها المترجم فورًا وقت الترجمة.
 
 </details>
 

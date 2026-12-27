@@ -223,18 +223,27 @@ fn checksum_primitives_demo() {
 
 ### أ) استعلام `PostgreSQL SKIP LOCKED` و `libsql`/`SQLite WAL`
 
-في **PostgreSQL** ينقل الاستعلام الصفوف المستنفدة إلى `dead_letter` ثم يحجز مهمة واحدة دون انتظار الأقفال عبر `FOR UPDATE SKIP LOCKED`:
+في **PostgreSQL** نفصل المسار إلى خطوتين ذريتين واضحتين باستخدام `FOR UPDATE SKIP LOCKED` لتفادي انتظار الأقفال:
+
+أولًا، ننقل المهام التي انتهت مدة إيجارها واستنفدت كل محاولاتها (`attempts >= max_attempts`) إلى حالة `dead_letter`:
 
 ```sql
-WITH expired_dlq AS (
-    UPDATE outbox_jobs SET status = 'dead_letter'
-    WHERE id IN (
-        SELECT id FROM outbox_jobs
-        WHERE status = 'leased' AND locked_until <= now() AND attempts >= max_attempts
-        FOR UPDATE SKIP LOCKED
-    ) RETURNING id
-),
-claimed AS (
+UPDATE outbox_jobs
+SET status = 'dead_letter'
+WHERE id IN (
+    SELECT id FROM outbox_jobs
+    WHERE status = 'leased'
+      AND locked_until <= now()
+      AND attempts >= max_attempts
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id;
+```
+
+ثانيًا، يحجز العامل مهمةً واحدةً جاهزةً (`queued` أو إيجارًا منتهيًا لم يستنفد محاولاته) ويرفع `lease_token` و`attempts` ذريًا:
+
+```sql
+WITH claimed AS (
     SELECT id FROM outbox_jobs
     WHERE (status = 'queued' AND run_at <= now())
        OR (status = 'leased' AND locked_until <= now() AND attempts < max_attempts)

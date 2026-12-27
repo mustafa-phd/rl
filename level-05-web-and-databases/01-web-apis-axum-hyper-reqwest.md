@@ -319,9 +319,8 @@ async fn fetch_item(client: &reqwest::Client) -> Result<ItemReply, reqwest::Erro
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يبني `build_http_client()` عميلًا واحدًا بمهلة `3` ثوانٍ ويُشارَك عبر `State<Arc<...>>` طوال عمر التطبيق.
-2. تستعير `fetch_item` العميل الجاهز، فترسل طلب `GET` وتستلم رمز الحالة وتطبع `status=200 OK` بعد أول `.await`.
-3. تفكّ `.json::<ItemReply>().await` جسم `JSON` وتُرجِع قيمة `ItemReply { id: 1, title: "Learn Axum" }` إلى المستدعي (دون طباعة سطر ثانٍ داخل الدالة).
+1. تستعير `fetch_item` العميل الجاهز `client: &reqwest::Client`، فترسل طلب `GET` وتستلم رمز الحالة وتطبع `status=200 OK` بعد أول `.await`.
+2. تفكّ `.json::<ItemReply>().await` جسم `JSON` وتُرجِع قيمة `ItemReply { id: 1, title: "Learn Axum" }` إلى المستدعي (دون طباعة سطر ثانٍ داخل الدالة).
 
 عند استدعاء `fetch_item(&client).await?` أمام خادم يردّ بـ `{"id":1,"title":"Learn Axum"}`، تطبع الدالة سطر الحالة فقط وتُعيد الهيكل `ItemReply { id: 1, title: "Learn Axum" }` كقيمة إرجاع:
 
@@ -433,9 +432,8 @@ println!("page1={p1:?} | page2={p2:?}");
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `charge` وجود المفتاح في المخزن: فإن تطابقت الحمولة أعادت النتيجة المحفوظة (`200`) دون خصم ثانٍ، وإن اختلفت الحمولة رفضت الطلب بـ `409`.
-2. تعيد `cond_get` الرمز `304` عند تطابق `If-None-Match`، بينما ترفض `cond_put` الوسم الضعيف `W/"v3"` بـ `412` لحماية التحديثات المتزامنة.
-3. تحدّد `keyset_page` موضع ما بعد المؤشر عبر `partition_point` بتعقيد $O(\log N)$ بدل المسح الخطي، ثم تحجز `Vec::with_capacity(take)` مرةً واحدةً لبناء الصفحة دون أي إعادة تخصيص (`AllocDelta { allocs: 1, reallocs: 0 }`).
+1. تحدّد `keyset_page` موضع ما بعد المؤشر `after` عبر البحث الثنائي `desc.partition_point(|&ev| ev >= c)` بتعقيد $O(\log N)$ بدل المسح الخطي.
+2. تحجز `Vec::with_capacity(take)` السعة الدقيقة مرةً واحدةً وتنسخ الشريحة عبر `extend_from_slice` دون أي إعادة تخصيص، فتُنتج الصفحتين `p1` و`p2` بالتتابع.
 
 ## مثال عملي: نمذجة موجّه `HTTP` وحالة مشتركة بـ `std` فقط
 

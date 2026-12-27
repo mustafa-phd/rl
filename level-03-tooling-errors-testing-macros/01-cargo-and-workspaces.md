@@ -182,7 +182,6 @@ unwrap_used = "deny"
 وتذكّر أن `build.rs` يعمل **بصلاحيات المطور كاملة دون عزل** وقت الترجمة، لذا قلّل الاعتماد عليه وراجعه بأدوات مثل `cargo-deny`، وضمّن الملفات المولَّدة عبر `include!(concat!(env!("OUT_DIR"), "/build_info.rs"))`:
 
 ```rust
-use std::env;
 fn emit_build_directives(tag: &str) -> Result<String, &'static str> {
     println!("cargo::rerun-if-changed=build.rs");
     // cargo::rerun-if-changed=build.rs
@@ -190,18 +189,19 @@ fn emit_build_directives(tag: &str) -> Result<String, &'static str> {
     // cargo::rerun-if-env-changed=BUILD_PROFILE_TAG
     println!("cargo::rustc-check-cfg=cfg(strict_audit)");
     // cargo::rustc-check-cfg=cfg(strict_audit)
-    let tag = (!tag.trim().is_empty()).then_some(tag).ok_or("empty_tag")?;
+    if tag.trim().is_empty() {
+        println!("cargo::error=BUILD_PROFILE_TAG is empty");
+        return Err("empty_tag");
+    }
     Ok(format!("pub const BUILD_TAG: &str = {tag:?};\n"))
 }
-let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
-let generated = emit_build_directives(&tag).unwrap();
-println!("len={}", generated.len());
-// len=35
+let tag = std::env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
+println!("len={}", emit_build_directives(&tag).unwrap().len()); // len=35
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبلّغ توجيهات `cargo::rerun-if-changed` و `cargo::rerun-if-env-changed` أداة Cargo بألا تعيد تشغيل `build.rs` إلا عند تعديل الملف أو المتغيّر `BUILD_PROFILE_TAG`، بينما يسجّل `cargo::rustc-check-cfg` العلم الشرطي `cfg(strict_audit)` لمنع تحذيرات `unexpected_cfgs`.
-2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=...` ويُعيد خطأً لإيقاف البناء، وإلا يُنتج محتوى `build_info.rs` الجاهز للكتابة داخل `OUT_DIR` دون لمس شجرة المصدر.
+2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=BUILD_PROFILE_TAG is empty` ويعيد `Err("empty_tag")` لإيقاف البناء، وإلا يُنتج محتوى `build_info.rs` الجاهز للكتابة داخل `OUT_DIR` دون لمس شجرة المصدر.
 
 ---
 

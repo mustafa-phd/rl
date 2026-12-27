@@ -104,7 +104,7 @@ println!("host={}", ep.into_host());
 1. تستهلك الدالة `into_host(self)` ملكية `Endpoint` بالقيمة لتُخرج `self.host` دون نسخ، مع تجاهل `self.port` صراحةً.
 2. بعد استدعاء `ep.into_host()` يُبطَل المتغير `ep` نهائيًا وتُطبع النتيجة `host=127.0.0.1`.
 
-## 3. التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
+## 4. التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
 
 **المشكلة في جملة:** كيف تمثّل قيمة تكون في حالة واحدة فقط من عدة حالات، لكل حالة منها بياناتها الخاصة؟
 
@@ -163,33 +163,33 @@ println!("{}", label(State::HalfOpen));
 
 **تشبيه حسي واضح:** تخيّل بطاقة دخول إلكترونية: النصف الأعلى (`struct`) يثبّت العنوان والمنفذ معًا، والنصف الأسفل (`enum`) يحمل ختمًا حصريًا واحدًا (زائر، أو رمز مستخدم/مشرف، أو موقوف) — وحدود هذا التشبيه أن المترجم يفحص اكتمال أذرع التعداد وقت الترجمة وليس عند قراءة البطاقة.
 
-**كود قصير:** نجمع الهيكل والتعداد والمطابقة وحارسها معًا لطباعة نقطة الاتصال مع سلسلة أحداث المصادقة:
+**كود قصير:** نجمع الهيكل `Endpoint` والتعداد `AuthEvent` والمطابقة وحارسها معًا لطباعة نقطة الاتصال مع أحداث المصادقة:
 
 ```rust
+struct Endpoint(&'static str, u16);
 enum AuthEvent {
     Anonymous,
     Token { id: u64, admin: bool },
     Revoked(u64),
 }
-fn audit(ev: &AuthEvent) -> String {
-    match ev {
-        AuthEvent::Anonymous => String::from("زائر"),
-        AuthEvent::Token { id, admin } if *admin => format!("مشرف #{id}"),
-        AuthEvent::Token { id, .. } => format!("مستخدم #{id}"),
-        AuthEvent::Revoked(id) => format!("موقوف #{id}"),
-    }
-}
+let ep = Endpoint("127.0.0.1", 443);
 let evs = [AuthEvent::Anonymous, AuthEvent::Token { id: 7, admin: true }, AuthEvent::Revoked(9)];
-println!("{} | {}", audit(&evs[1]), audit(&evs[2])); // مشرف #7 | موقوف #9
+let label = match &evs[1] {
+    AuthEvent::Anonymous => String::from("زائر"),
+    AuthEvent::Token { id, admin } if *admin => format!("مشرف #{id}"),
+    AuthEvent::Token { id, .. } => format!("مستخدم #{id}"),
+    AuthEvent::Revoked(id) => format!("موقوف #{id}"),
+};
+println!("{}:{} -> {label}", ep.0, ep.1); // 127.0.0.1:443 -> مشرف #7
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختبر `audit` الحدث `Token { id: 7, admin: true }` فيطابق حارس `if *admin` أولًا ويعيد `"مشرف #7"`.
-2. يطابق `AuthEvent::Revoked(9)` الذراع الرابعة فيعيد `"موقوف #9"`، وتضمن الأذرع الأربعة تغطية كل حالات `AuthEvent` بالكامل قبل التشغيل.
+1. يجمع `Endpoint("127.0.0.1", 443)` العنوان والمنفذ في هيكل صفي وتخزّن `evs` الحالات الثلاث لـ `AuthEvent`.
+2. يطابق `match` الحدث `Token { id: 7, admin: true }` عبر حارس `if *admin` أولًا فيُنتج `"مشرف #7"` ويطبع `127.0.0.1:443 -> مشرف #7` مع تغطية شاملة لكل حالات `AuthEvent`.
 
 ---
 
-## 4. روابط الأنماط المتقدمة: `ref` / `ref mut`، `@`، أنماط الشرائح، وتحديث الهياكل
+## 5. روابط الأنماط المتقدمة: `ref` / `ref mut`، `@`، أنماط الشرائح، وتحديث الهياكل
 
 **المشكلة في جملة:** عند مطابقة قيمة مملوكة (`match pkt`)، ينقل النمط الافتراضي ملكية الحقول غير الـ `Copy` (مثل `String`) إلى متغير الذراع — ما يُسبّب **نقلًا جزئيًا (`Partial Move`)** يمنع استخدام الهيكل الأصلي بعدها.
 
@@ -266,7 +266,7 @@ println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially mov
 
 ---
 
-## 5. تطوّر واجهات البرمجة بأمان مع `#[non_exhaustive]`
+## 6. تطوّر واجهات البرمجة بأمان مع `#[non_exhaustive]`
 
 **المشكلة في جملة:** شمولية `match` سيف ذو حدّين في المكتبات العامة: إذا أضفتَ حالة جديدة إلى `pub enum ApiError` في إصدار ثانوي (`1.1.0`)، فستنكسر المشاريع المستهلكة التي تكتب `match err` بلا ذراع افتراضية.
 
@@ -300,7 +300,7 @@ println!("{} | {} | {}", handle(&t), handle(&r), handle(&i)); // أعد المح
 
 ---
 
-## 6. `Option<T>` و`Result<T, E>`، أنماط الفكّ المختصرة، والمعامل `?`
+## 7. `Option<T>` و`Result<T, E>`، أنماط الفكّ المختصرة، والمعامل `?`
 
 **المشكلة في جملة:** كيف نمثّل غياب قيمة أو فشل عملية دون قيم `null` الخطرة أو انهيار البرنامج بـ `.unwrap()`، ودون تكديس كتل `match` متداخلة لكل خطوة؟
 
@@ -518,14 +518,13 @@ fn execute(cmd: &Command) -> String {
     }
 }
 let cmd = Command::Set { key: String::from("ttl"), value: 60 };
-println!("{} | {} | {}", execute(&Command::Ping), execute(&cmd), execute(&Command::Quit));
-// PONG | SET ttl=60 | BYE
+let Command::Set { value, .. } = &cmd else { return; };
+println!("{}|{value}|{}", execute(&Command::Ping), execute(&Command::Quit)); // PONG|60|BYE
 ```
 
 **شرح خطوةً بخطوة:**
-1. يعرّف التعداد `Command` ثلاث حالات متنافية تشمل حالة هيكلية `Set { key, value }`.
-2. تفكّك `execute` المرجع `&Command` عبر `match` الشامل لتعيد نصًا وصفيًا لكل أمر دون نقل الملكية.
-3. نختبر الأوامر الثلاثة معًا في `println!` لنؤكد مطابقة `Ping` و`Set` و`Quit`.
+1. يعرّف التعداد `Command` ثلاث حالات متنافية وتفكّك `execute` المرجع `&Command` عبر `match` الشامل دون نقل الملكية.
+2. يستخرج `let Command::Set { value, .. } = &cmd else { return; };` الحقل `value` مباشرةً ويطبعه مع نتيجة `Ping` و`Quit` (`PONG|60|BYE`) أو يخرج مبكرًا عند أي أمر آخر.
 
 </details>
 

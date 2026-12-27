@@ -204,26 +204,27 @@ assert_eq!(flags, vec!["tls"]);
 
 بإضافة ذراع ثانية لبنود `set $name = $val;` نحصل على محلّل متكامل لبنود غير متجانسة:
 
-```rust
+```rust,lib
+#[macro_export]
 macro_rules! kv_spec {
     (@munch $o:ident;) => {};
     (@munch $o:ident; flag $k:ident; $($r:tt)*) => {
-        $o.push((stringify!($k), "true".into()));
-        kv_spec!(@munch $o; $($r)*);
+        kv_spec!(@munch $o; set $k = true; $($r)*);
     };
     (@munch $o:ident; set $k:ident = $v:expr; $($r:tt)*) => {
         $o.push((stringify!($k), ($v).to_string()));
         kv_spec!(@munch $o; $($r)*);
     };
+    ($($tokens:tt)*) => {{
+        let mut entries = Vec::new();
+        kv_spec!(@munch entries; $($tokens)*);
+        entries }};
 }
-let mut out: Vec<(&str, String)> = Vec::new();
-kv_spec!(@munch out; flag strict_tls; set max_conns = 128u16;);
-assert_eq!(out.len(), 2);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تلتهم الذراع الأولى بند `flag strict_tls;` وتضيف `("strict_tls", "true")` إلى `out` ثم تمرّر الباقي `$($r)*` عوديًا.
-2. تلتهم الذراع الثانية بند `set max_conns = 128u16;` وتحوّل القيمة بـ `.to_string()` حتى تصل إلى حالة الأساس الفارغة وتنتج عنصرين (`out.len() == 2`).
+1. تطابق نقطة الدخول العامة `($($tokens:tt)*)` الاستدعاء وتُنشئ `entries` ثم تفوّضه إلى `@munch entries;`.
+2. تحوّل ذراع `flag` البند إلى `set $k = true;`، ثم تلتهم ذراع `set` كل بند وتدفعه إلى `entries` حتى حالة الأساس الفارغة `@munch $o:ident;`.
 
 يوضّح المخطط التالي كيف يلتهم `kv_spec!` الرموز خطوةً بخطوة حتى الوصول إلى حالة الأساس:
 
@@ -232,7 +233,7 @@ assert_eq!(out.len(), 2);
        │  (1) نقطة الدخول العامة — يجب أن تأتي *بعد* قواعد `@munch`!
        ▼
   kv_spec!(@munch entries; flag strict_tls; set max_conns = 128u16;)
-       │  (2) يلتهم `flag strict_tls;` ويُبقي الباقي في `$($rest:tt)*`
+       │  (2) يحوّل `flag strict_tls;` إلى `set strict_tls = true;` ثم يلتهمه
        ▼
   kv_spec!(@munch entries; set max_conns = 128u16;)
        │  (3) يلتهم `set max_conns = 128u16;` (ينتهي بـ `;` المسموح بعد `:expr`)
