@@ -121,8 +121,8 @@ pub mod auth {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod auth` حقول `Actor` الثلاثة ويعرّف `Role::{Member, Admin}` بدل قيمة منطقية خام.
-2. تتيح `const fn ids(&self)` قراءة `(tid, uid, role)` بأمان دون السماح بتعديلها من الخارج.
+1. يُخفي `mod auth` حقل `_p` الداخلي لـ `Actor` ويعرّف `Role::{Member, Admin}` بدل قيمة منطقية خام.
+2. لا يُبنى `Actor` إلا عبر `Actor::verify(t)` التي تقبل الرموز المسجّلة (`"a"` و`"m"`) وترفض أي رمز آخر بفشل مغلق (`Err("invalid token")`).
 
 ثم نتحقق من أن `Actor::verify("a")` يعيد دور المدير `Role::Admin` ويرفض أي رمز غير مسجّل بفشل مغلق:
 
@@ -235,7 +235,7 @@ pub mod vault {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقلي `Actor { tid, role }` مع تعداد `Role::{Member, Admin}` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو تزوير `Actor` مباشرةً.
+1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقلي الصف `Actor(u64, Role)` مع تعداد `Role::{Member, Admin}` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو تزوير `Actor` مباشرةً.
 2. تتحقق `AuthIssuer::from_store()` ثم `verify(&self, t)` من الرموز المسجّلة (`"a"` لـ `Role::Admin` و`"m"` لـ `Role::Member` ضمن المستأجر `tid: 1`) وترفض أي رمز مجهول مثل `"forged"` بـ `None`.
 
 ثانيًا، نُضيف غلاف **`TenantScoped<T>`** داخل `mod tenant_vault` بحيث يبقى حقل `Actor { tid }` خاصًا ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.tid`:
@@ -398,7 +398,7 @@ pub fn classify_tsv_cell(raw: &str) -> CellRisk {
 **ما يحدث خطوة خطوة:**
 1. تمسح `raw.chars().find(...)` الخلية كاملةً أولًا، فتلتقط أي فاصل تحكم مثل `\t` في `"ok\t=CMD|x"` وتعيد `CellRisk::Control('\t')`.
 2. تُزيل `trim_start_matches(is_invis)` المحارف الخفية والبادئات مثل `BOM` (`\u{FEFF}`) و`ZWSP` قبل فحص أول حرف ظاهر.
-3. يصنّف `match` الحرف الفعلي الأول: إذا كان `=` أو `+` أو `-` أو `@` أعاد `CellRisk::Formula(t)`، وإلا أعاد `CellRisk::Safe`.
+3. تختبر السلسلة `.or_else(...)` مع `.filter(...)` أول حرف فعلي ظاهر: إذا كان `=` أو `+` أو `-` أو `@` أعادت `CellRisk::Formula`، وإلا أعادت `CellRisk::Safe` عبر `.unwrap_or(CellRisk::Safe)`.
 
 ---
 
@@ -534,7 +534,7 @@ pub mod vault {
 1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` بمستقبِل `&self` ويُخفي حقل `StaticIssuer(())` الخاص فلا يمكن لأي وحدة خارجية تزويره أو بناء `Actor`.
 2. يقيّد التعداد `Role` الصلاحيات بقيمتين مغلقتين فقط (`Member` و`Admin`).
 
-ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بدالة `verify(&self, t)` وفحص الصلاحية المغلق `is_admin(&self)` (`self.role == Role::Admin`):
+ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بدالة `verify(&self, t)` لفحص الرموز المسجّلة وإرجاع `Actor(Role)`:
 
 ```rust
 enum Role {
@@ -556,31 +556,30 @@ assert!(matches!(StaticIssuer::from_store().verify("adm").unwrap().0, Role::Admi
 
 **ما يحدث خطوة خطوة:**
 1. يبني `StaticIssuer::from_store()` المُصدِر المختوم ويصدر `Actor` للرمزين `"adm"` و`"mem"` ويرفض أي رمز مجهول بـ `None`.
-2. يفحص `is_admin(&self)` الشرط المغلق `self.role == Role::Admin` (لا نفي `!= Role::Member` المفتوح)، فيُعيد `true` للمدير فقط و`false` للعضو.
+2. يؤكد `assert!` عبر `matches!(..., Role::Admin)` أن الرمز `"adm"` يُصدر دور المدير فقط، بينما يُصدر `"mem"` دور العضو ويُرفض أي رمز مجهول بـ `None`.
 
 ثم تعزل `fetch_invoice` السجلات حسب المستأجر أولًا ثم تفحص الملكية أو دور المدير داخل المستأجر نفسه فقط:
 
 ```rust,lib
-#[derive(PartialEq, Eq)] pub enum Role { Admin }
-pub struct Actor {
-    tenant_id: u64,
-    user_id: u64,
-    role: Role,
+#[derive(PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
 }
+#[derive(PartialEq, Eq)]
+pub struct UserId(u64);
+pub struct Actor(u64, (UserId, Role));
 pub struct TenantScoped<T>(u64, T);
-pub struct Invoice {
-    id: u64,
-    owner_id: u64,
-}
+pub struct Invoice(u64, UserId);
 pub fn fetch_invoice<'a>(d: &'a [TenantScoped<Invoice>], a: &Actor, k: u64) -> Option<&'a Invoice> {
-    d.iter().filter(|s| s.0 == a.tenant_id).map(|s| &s.1)
-        .find(|inv| inv.id == k && (inv.owner_id == a.user_id || a.role == Role::Admin))
+    d.iter().filter(|s| s.0 == a.0).map(|s| &s.1)
+        .find(|i| i.0 == k && (i.1 == a.1.0 || a.1.1 == Role::Admin))
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تعزل `fetch_invoice` السجلات حسب `tenant_id` أولًا ثم تفحص `owner_id` أو `a.is_admin()`، فيُحجب سجل المستأجر `#2` حتى عن `admin` في المستأجر `#1`.
-2. للتنفيذ المرجعي الكامل راجع [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security access`.
+1. تعزل `fetch_invoice` السجلات حسب `tenant_id` (`s.0 == a.0`) أولًا ثم تفحص الملكية (`i.1 == a.1.0`) أو دور المدير (`a.1.1 == Role::Admin`)، فيُحجب سجل المستأجر `#2` حتى عن `Role::Admin` في المستأجر `#1`.
+2. للتنفيذ المرجعي الكامل (بما فيه `Actor::is_admin()`) راجع [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security access`.
 
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
@@ -660,7 +659,7 @@ fn strip_exif_preserves_sos_and_rejects_trailing() {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `strip_jpeg_exif_metadata` من `SOI` (`0xFF 0xD8`) قبل التخصيص، وتُسقط مقطع `APP1` (`0xE1`) مع الحفاظ على بيانات المسح بعد `SOS` (`0xDA`) وحشو `0xFF 0x00` وعلامات `RST0..RST7`، وترفض أي بايتات زائدة بعد `EOI` (`0xD9`).
+1. تتحقق `strip_jpeg_exif_metadata` عبر تمريرة أولى كاملة من `SOI` وجميع العلامات والأبعاد و`EOI` وحساب الطول النهائي دون أي حجز ذاكرة للمدخلات المرفوضة، ثم تحجز السعة الدقيقة مرة واحدة فقط للمدخلات الصالحة مع إسقاط `APP1` (`0xE1`) والحفاظ على بيانات المسح بعد `SOS` (`0xDA`) وحشو `0xFF 0x00` وعلامات `RST0..RST7` ورفض البايتات الزائدة بعد `EOI` (`0xD9`).
 2. للتنفيذ الإنتاجي الكامل والاختبارات راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)

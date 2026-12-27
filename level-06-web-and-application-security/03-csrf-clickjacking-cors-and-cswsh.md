@@ -172,26 +172,26 @@ assert!(!StubHmac.sign(b"test").is_empty());
 
 ```rust,lib
 pub trait MacVerifier {
-    fn sign(&self, f: &[u8]) -> String; }
-pub struct CsrfGuard<'a, M: MacVerifier> {
-    allowed_origin: &'a str,
-    mac: M,
+    fn sign(&self, f: &[u8]) -> String;
 }
+pub struct CsrfGuard<'a, M: MacVerifier>(&'a str, M);
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
+    pub fn new(allowed_origin: &'a str, mac: M) -> Self {
+        Self(allowed_origin, mac) }
     pub fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
-        (!self.allowed_origin.is_empty()).then_some(()).ok_or("bad")?;
+        (!self.0.is_empty()).then_some(()).ok_or("bad")?;
         if s.is_empty() || nonce.is_empty() || nonce.contains('.') {
             return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
-        let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
-        Ok(format!("{nonce}.{}", self.mac.sign(&framed))) }
+        let msg = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
+        Ok(format!("{nonce}.{}", self.1.sign(&msg))) }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `allowed_origin` دون نسخ عبر `'a`.
-2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
-3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود (`g.issue("a|b", "c") != g.issue("a", "b|c")`).
+1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `allowed_origin` عبر الباني `CsrfGuard::new` دون نسخ.
+2. ترفض `issue` أي أصل أو معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
+3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.1.sign(&msg)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود (`g.issue("a|b", "c") != g.issue("a", "b|c")`).
 
 ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم تمرير مقارنة ملف تعريف الارتباط والترويسة ومطابقة وسم مصادقة الرسالة (`MAC`) عبر دالة مقارنة محقونة `ct_eq` (في الإنتاج تُمرَّر دالة مبنية على **`subtle::ConstantTimeEq`** كما في القسم 3 أدناه بدل كتابة حلقة يدوية):
 
