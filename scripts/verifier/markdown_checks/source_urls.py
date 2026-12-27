@@ -71,12 +71,41 @@ def describe_exclusion_scope(rel: pathlib.Path) -> str:
     return str(rel)
 
 
+_COURSE_EXCLUSION_SUBSTRINGS = (
+    "wasm", "wasi", "webassembly",
+    "bevy", "wgpu", "ggez", "macroquad", "fyrox",
+    "tauri", "gtk", "relm", "iced", "egui", "eframe", "slint", "fltk", "dioxus-desktop",
+    "rusqlite",
+    "windows", "ntdll", "ntoskrnl", "winapi", "image_dos_header", "image_nt_headers", "pe_parser",
+    "macos", "xnu", "mach_msg", "iokit", "kext", "apple-darwin",
+)
+_COURSE_EXCLUSIONS_PREFILTER_RE = re.compile(
+    "|".join(
+        f"(?:{p.pattern})"
+        for p in (
+            COURSE_FORBIDDEN_WASM_RE,
+            COURSE_FORBIDDEN_GAMEDEV_RE,
+            COURSE_FORBIDDEN_GUI_RE,
+            COURSE_FORBIDDEN_RUSQLITE_RE,
+            COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE,
+            COURSE_FORBIDDEN_MACOS_XNU_RE,
+        )
+    ),
+    re.I,
+)
+
+
 def verify_course_exclusions(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
+    low = text.lower()
+    if not any(tok in low for tok in _COURSE_EXCLUSION_SUBSTRINGS):
+        return
+    if not _COURSE_EXCLUSIONS_PREFILTER_RE.search(text):
+        return
     rel = file_path.relative_to(repo_root)
     scope_label = describe_exclusion_scope(rel)
     is_root_readme = rel == pathlib.Path("README.md")

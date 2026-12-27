@@ -14,11 +14,12 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
-from .typestate_compliance import _verify_security_drift_code
+from .typestate_compliance import (
+    _compute_exempted_lines, _mask_lines_preserve_newlines, _verify_security_drift_code,
+)
 from .constant_time_helper import (
-    _strip_rust_file_exemptions, verify_blocking_in_async_guardrails,
-    verify_constant_time_helper_guardrails, verify_h2_downgrade_guardrails,
-    verify_ssrf_numeric_ip_pinning_guardrails,
+    verify_blocking_in_async_guardrails, verify_constant_time_helper_guardrails,
+    verify_h2_downgrade_guardrails, verify_ssrf_numeric_ip_pinning_guardrails,
 )
 from .auth_extractor_encapsulation import (
     _POST_AUTH_STORAGE_ERROR_ENUMS, _PREAUTH_ERROR_ENUM_SUFFIXES, _PREAUTH_GENERIC_HEAP_TYPES,
@@ -330,75 +331,78 @@ def verify_rust_file_security_drift_guardrails(
             "`// security-drift-lint: allow-file` exemption is forbidden; use a narrow "
             "line- or item-scoped `// security-drift-lint: allow(<rule>)` directive instead"
         )
-    filtered_raw = _strip_rust_file_exemptions(text)
+    base_lex = lex_rust2024_via_audit(text)
+    base_exempt, base_code_exempt = _compute_exempted_lines(text, base_lex)
+    filtered_raw = _mask_lines_preserve_newlines(text, base_exempt) if base_exempt else text
+    base_ast_raw = text if not base_code_exempt else filtered_raw
     has_scoped = "security-drift-lint:" in filtered_raw
-    code = lex_rust2024_via_audit(filtered_raw).masked_code
+    code = _mask_lines_preserve_newlines(base_lex.masked_code, base_exempt)
 
-    def _for_rule(rule_name: str) -> str:
+    def _for_rule(rule_name: str) -> Tuple[str, str, str]:
         if not has_scoped:
-            return filtered_raw
-        return _strip_rust_file_exemptions(filtered_raw, rule=rule_name)
+            return filtered_raw, base_ast_raw, code
+        r_exempt, r_code_exempt = _compute_exempted_lines(text, base_lex, rule=rule_name)
+        if r_exempt == base_exempt:
+            return filtered_raw, base_ast_raw, code
+        r_raw = _mask_lines_preserve_newlines(text, r_exempt) if r_exempt else text
+        r_ast = text if not r_code_exempt else r_raw
+        r_code = _mask_lines_preserve_newlines(base_lex.masked_code, r_exempt)
+        return r_raw, r_ast, r_code
 
     if rel.parts and rel.parts[0] in ("examples", "exercises"):
-        raw_borrow_code = (
-            lex_rust2024_via_audit(_for_rule("rust2024_raw_borrow")).masked_code
-            if has_scoped
-            else code
-        )
-        for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(raw_borrow_code):
-            line_no = raw_borrow_code.count("\n", 0, match.start()) + 1
-            macro_name = re.sub(r"\s+", "", match.group(0))
-            errors.append(
-                f"{rel_posix}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
-                f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
-            )
-    drift_raw = _for_rule("security_drift")
-    drift_code = lex_rust2024_via_audit(drift_raw).masked_code if has_scoped else code
+        _, _, raw_borrow_code = _for_rule("rust2024_raw_borrow")
+        if "addr_of" in raw_borrow_code:
+            for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(raw_borrow_code):
+                line_no = raw_borrow_code.count("\n", 0, match.start()) + 1
+                macro_name = re.sub(r"\s+", "", match.group(0))
+                errors.append(
+                    f"{rel_posix}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
+                    f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
+                )
+    drift_raw, drift_ast, drift_code = _for_rule("security_drift")
     _verify_security_drift_code(
-        drift_raw, drift_code, rel_posix, errors, check_external_serde=False
+        drift_raw, drift_code, rel_posix, errors, check_external_serde=False, ast_raw=drift_ast
     )
-    verify_constant_time_helper_guardrails(filtered_raw, rel_posix, errors)
+    verify_constant_time_helper_guardrails(base_ast_raw, rel_posix, errors)
     verify_auth_extractor_encapsulation_guardrails(
-        _for_rule("auth_extractor"), rel_posix, errors
+        _for_rule("auth_extractor")[1], rel_posix, errors
     )
     verify_session_auth_security_drift_guardrails(
-        _for_rule("session_auth"), rel_posix, errors
+        _for_rule("session_auth")[1], rel_posix, errors
     )
-    app_state_raw = _for_rule("app_state")
-    app_state_code = lex_rust2024_via_audit(app_state_raw).masked_code if has_scoped else code
-    verify_app_state_and_order_by_guardrails(app_state_raw, app_state_code, rel_posix, errors)
+    _, app_state_ast, app_state_code = _for_rule("app_state")
+    verify_app_state_and_order_by_guardrails(app_state_ast, app_state_code, rel_posix, errors)
     if rel.parts and rel.parts[0] == "examples":
-        frp_raw = _for_rule("from_request_parts")
-        frp_code = lex_rust2024_via_audit(frp_raw).masked_code if has_scoped else code
-        verify_from_request_parts_raw_header_guardrails(frp_raw, frp_code, rel_posix, errors)
+        _, frp_ast, frp_code = _for_rule("from_request_parts")
+        verify_from_request_parts_raw_header_guardrails(frp_ast, frp_code, rel_posix, errors)
         verify_no_self_attesting_provenance_structs(
-            _for_rule("provenance"), rel_posix, errors
+            _for_rule("provenance")[1], rel_posix, errors
         )
         verify_blocking_in_async_guardrails(
-            _for_rule("blocking_in_async"), rel_posix, errors, skip_cfg_test=True
+            _for_rule("blocking_in_async")[1], rel_posix, errors, skip_cfg_test=True
         )
         verify_ssrf_numeric_ip_pinning_guardrails(
-            _for_rule("ssrf"), rel_posix, errors, skip_cfg_test=True
+            _for_rule("ssrf")[1], rel_posix, errors, skip_cfg_test=True
         )
-        prod_panics_raw = _for_rule("prod_panics")
+        prod_panics_ast = _for_rule("prod_panics")[1]
         if rel_posix.startswith("examples/level-04-tokio/src/"):
             verify_level04_tokio_no_production_panics(
-                prod_panics_raw, code, rel_posix, errors
+                prod_panics_ast, code, rel_posix, errors
             )
         elif len(rel.parts) >= 3 and rel.parts[2] == "src":
             verify_examples_no_production_expect(
-                prod_panics_raw, code, rel_posix, errors
+                prod_panics_ast, code, rel_posix, errors
             )
         verify_shared_primitive_deduplication(
-            filtered_raw, code, rel_posix, errors
+            base_ast_raw, code, rel_posix, errors
         )
     if rel.parts and rel.parts[0] in ("examples", "exercises"):
         if "tests" not in rel.parts and "drills" not in rel.parts:
             verify_ffi_foreign_mod_guardrails(
-                _for_rule("ffi_audit"), rel_posix, errors
+                _for_rule("ffi_audit")[1], rel_posix, errors
             )
             verify_h2_downgrade_guardrails(
-                _for_rule("h2_downgrade"), rel_posix, errors, skip_cfg_test=True
+                _for_rule("h2_downgrade")[1], rel_posix, errors, skip_cfg_test=True
             )
             is_test_submod = (
                 rs_file.name == "tests.rs"
@@ -407,16 +411,16 @@ def verify_rust_file_security_drift_guardrails(
             )
             if not is_test_submod:
                 verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
-                    _for_rule("plaintext_secret"), rel_posix, errors, skip_cfg_test=True
+                    _for_rule("plaintext_secret")[1], rel_posix, errors, skip_cfg_test=True
                 )
                 verify_level11_security_code_guardrails(
-                    _for_rule("level11_security"), rel_posix, errors, skip_cfg_test=True
+                    _for_rule("level11_security")[1], rel_posix, errors, skip_cfg_test=True
                 )
         verify_primitive_security_policy_enums_and_issuer_guardrails(
             code, rel_posix, errors
         )
         verify_preauth_error_zero_alloc_guardrails(
-            _for_rule("preauth_error_zero_alloc"), rel_posix, errors
+            _for_rule("preauth_error_zero_alloc")[1], rel_posix, errors
         )
 
 

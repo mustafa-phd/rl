@@ -12,14 +12,15 @@ from verifier.core import (
     GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE, JWT_CASE_SENSITIVE_TYP_RE, JWT_LEEWAY_ASSIGN_RE,
     JWT_LIFETIME_BOUND_GUARD_RE, JWT_NBF_EXP_WINDOW_GUARD_RE, JWT_VALIDATE_NBF_RE,
     JWT_VALIDATION_NEW_RE, MAX_JWT_LEEWAY_SECS, PASETORS_IMPLICIT_ASSERTION_RE,
-    RETENTION_LEEWAY_FN_RE, REVOCATION_STORE_TRAIT_RE, SERDE_DERIVE_RE,
-    TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE, WEBHOOK_MAC_CALL_RE,
+    RETENTION_LEEWAY_FN_RE, REVOCATION_STORE_TRAIT_RE, SECURITY_DRIFT_LINT_ALLOW_RE,
+    SERDE_DERIVE_RE, TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE, WEBHOOK_MAC_CALL_RE,
     WEBHOOK_MAC_UPDATE_CALL_RE, WEBHOOK_NONCE_IDENT_RE, WEBHOOK_NONCE_PARAM_RE,
     _extract_brace_body, _extract_fn_body_spans, _extract_fn_decl_and_body_spans,
-    _mask_rust_literals, _mask_spans, strip_line_comments,
+    _is_fence_close, _mask_rust_literals, _mask_spans, _parse_fence_open, strip_line_comments,
 )
+from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, crate_id_for_rs_path, lex_rust2024_via_audit,
+    RustLexResult, audit_ast_checks_via_audit, crate_id_for_rs_path, lex_rust2024_via_audit,
 )
 from verifier.snapshot import (
     get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -150,6 +151,101 @@ def _collect_crate_typestate_siblings(
     return siblings
 
 
+def _compute_exempted_lines(
+    text: str,
+    lex: RustLexResult,
+    *,
+    allow_re: re.Pattern[str] = SECURITY_DRIFT_LINT_ALLOW_RE,
+    rule: Optional[str] = None,
+) -> Tuple[Set[int], bool]:
+    """Return `(exempt_lines_1based, code_lines_exempted)` from raw `text` + cached `lex`."""
+    if "compile_fail" not in text and "// ❌" not in text and not allow_re.search(text):
+        return set(), False
+    raw_lines = text.splitlines()
+    masked_lines = lex.masked_code.splitlines()
+    exempt_lines: Set[int] = set()
+    code_lines_exempted = False
+    in_compile_fail_doc = False
+    doc_fence_char, doc_fence_len = "", 0
+    skip_brace_depth = 0
+    pending_item_skip = False
+    pending_paren_depth = pending_bracket_depth = 0
+
+    for idx, line in enumerate(raw_lines):
+        line_no = idx + 1
+        masked_line = masked_lines[idx] if idx < len(masked_lines) else line
+        if skip_brace_depth > 0:
+            exempt_lines.add(line_no)
+            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
+            skip_brace_depth = max(0, skip_brace_depth + masked_line.count("{") - masked_line.count("}"))
+            continue
+        stripped = line.lstrip()
+        if pending_item_skip:
+            exempt_lines.add(line_no)
+            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
+            if masked_line.strip() == "" or stripped.startswith("#["):
+                continue
+            pending_paren_depth += masked_line.count("(") - masked_line.count(")")
+            pending_bracket_depth += masked_line.count("[") - masked_line.count("]")
+            open_b, close_b = masked_line.count("{"), masked_line.count("}")
+            if open_b > close_b:
+                pending_item_skip, skip_brace_depth = False, open_b - close_b
+            elif (open_b > 0 and open_b == close_b) or (
+                pending_paren_depth <= 0 and pending_bracket_depth <= 0 and ";" in masked_line
+            ):
+                pending_item_skip = False
+            continue
+        doc_match = re.match(r"^(///|//!)(.*)$", stripped)
+        if in_compile_fail_doc:
+            if doc_match:
+                exempt_lines.add(line_no)
+                if _is_fence_close(doc_match.group(2), doc_fence_char, doc_fence_len):
+                    in_compile_fail_doc = False
+                continue
+            in_compile_fail_doc = False
+        if doc_match:
+            opened = _parse_fence_open(doc_match.group(2))
+            if opened is not None and "compile_fail" in {
+                t.lower() for t in re.split(r"[,\s]+", opened[2]) if t
+            }:
+                in_compile_fail_doc = True
+                doc_fence_char, doc_fence_len = opened[0], opened[1]
+                exempt_lines.add(line_no)
+                continue
+        rule_match = SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(line)
+        if rule_match is not None:
+            scoped_rules = {tok.strip() for tok in rule_match.group(1).split(",") if tok.strip()}
+            if scoped_rules:
+                if rule is not None and rule in scoped_rules:
+                    exempt_lines.add(line_no)
+                    if masked_line.strip() == "":
+                        pending_item_skip = True
+                        pending_paren_depth = pending_bracket_depth = 0
+                    else:
+                        code_lines_exempted = True
+                        skip_brace_depth = max(0, masked_line.count("{") - masked_line.count("}"))
+                continue
+        if "// ❌" in line or allow_re.search(line):
+            exempt_lines.add(line_no)
+            code_lines_exempted = code_lines_exempted or bool(masked_line.strip())
+            skip_brace_depth = max(0, masked_line.count("{") - masked_line.count("}"))
+    return exempt_lines, code_lines_exempted
+
+
+def _mask_lines_preserve_newlines(text: str, exempt_lines: Set[int]) -> str:
+    """Space-blank 1-based `exempt_lines` in `text`, preserving exact offsets and line numbers."""
+    if not exempt_lines:
+        return text
+    lines = text.splitlines(keepends=True)
+    for ln in exempt_lines:
+        if 1 <= ln <= len(lines):
+            line = lines[ln - 1]
+            nl = 2 if line.endswith("\r\n") else (1 if line.endswith(("\n", "\r")) else 0)
+            body_len = len(line) - nl
+            lines[ln - 1] = (" " * body_len) + line[body_len:]
+    return "".join(lines)
+
+
 def verify_rust_file_typestate_compliance(
     rs_file: pathlib.Path,
     text: str,
@@ -171,10 +267,40 @@ def verify_rust_file_typestate_compliance(
         return
     if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
-    filtered_raw = sys.modules["verifier.security_checks"]._strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
+    exempt_lines, code_lines_exempted = _compute_exempted_lines(
+        text, lex_rust2024_via_audit(text), allow_re=TYPESTATE_LINT_ALLOW_RE
+    )
     cid = crate_id_for_rs_path(rs_file, repo_root)
-    siblings: Optional[List[Tuple[str, str]]] = None
-    if cid is not None and (get_active_snapshot(repo_root) is None or filtered_raw != text):
+    snap = get_active_snapshot(repo_root)
+    siblings: Optional[List[Tuple[str, str]]] = (
+        _collect_crate_typestate_siblings(rs_file, cid, repo_root)
+        if cid is not None and snap is None
+        else None
+    )
+    findings = audit_ast_checks_via_audit(
+        text,
+        ["typestate"],
+        require_inline_mod=False,
+        check_sealed_unit_markers=True,
+        repo_root=repo_root,
+        crate_id=cid,
+        crate_siblings=siblings,
+    )
+    if not exempt_lines:
+        for finding in findings:
+            detail = str(finding.get("detail", ""))
+            if detail:
+                errors.append(f"{rel_posix}: {detail}")
+        return
+    remaining = [f for f in findings if int(f.get("line", 0) or 0) not in exempt_lines]
+    if not code_lines_exempted or not remaining:
+        for finding in remaining:
+            detail = str(finding.get("detail", ""))
+            if detail:
+                errors.append(f"{rel_posix}: {detail}")
+        return
+    filtered_raw = _mask_lines_preserve_newlines(text, exempt_lines)
+    if cid is not None and siblings is None:
         siblings = _collect_crate_typestate_siblings(rs_file, cid, repo_root)
     _verify_typestate_code(
         filtered_raw,
@@ -350,6 +476,7 @@ def _verify_security_drift_code(
     errors: List[str],
     *,
     check_external_serde: bool = False,
+    ast_raw: Optional[str] = None,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code))
@@ -389,7 +516,7 @@ def _verify_security_drift_code(
             )
             _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
-    if JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
+    if '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
         errors.append(
             f'{loc}: security-drift lint: header.typ must not be compared case-sensitively '
             'against "at+jwt"; normalize optional "application/" prefix and compare with '
@@ -435,7 +562,9 @@ def _verify_security_drift_code(
                 "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
             )
 
-    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(raw_text, loc, errors)
+    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(
+        raw_text if ast_raw is None else ast_raw, loc, errors
+    )
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 
 

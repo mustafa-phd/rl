@@ -202,63 +202,17 @@ _SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tupl
 )
 
 
-_RS_BATCH_CHECKS: Tuple[str, ...] = (
-    "lex",
-    "exercise_inspect",
-    "symbol_index",
-    "safety",
-    "verifier",
-    "typestate",
-    "jwt",
-    "ct_helpers",
-    "mac_verifier_ct",
-    "ffi_audit",
-    "auth_extractor",
-    "session_auth",
-    "provenance",
-    "from_request_parts",
-    "blocking_in_async",
-    "typestate_builder_option",
-    "token_issuer_secret",
-    "invariant_zeroize_guard",
-    "app_state_and_order_by",
-    "primitive_policy_enums",
-    "ttl_store_hygiene",
-    "prod_panics",
-    "stack_buf_zeroize",
-    "level11_traceparent",
-    "level11_empty_signer",
-    "level11_vault_xor",
-    "level11_slsa_gate",
-)
-
-
 _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
-    "safety",
-    "verifier",
-    "typestate",
-    "jwt",
-    "ct_helpers",
-    "mac_verifier_ct",
-    "ffi_audit",
-    "auth_extractor",
-    "session_auth",
-    "provenance",
-    "from_request_parts",
-    "blocking_in_async",
-    "typestate_builder_option",
-    "token_issuer_secret",
-    "invariant_zeroize_guard",
-    "app_state_and_order_by",
-    "primitive_policy_enums",
-    "ttl_store_hygiene",
-    "prod_panics",
-    "stack_buf_zeroize",
-    "level11_traceparent",
-    "level11_empty_signer",
-    "level11_vault_xor",
-    "level11_slsa_gate",
+    "safety", "verifier", "typestate", "jwt", "ct_helpers", "mac_verifier_ct", "ffi_audit",
+    "auth_extractor", "session_auth", "provenance", "from_request_parts", "blocking_in_async",
+    "typestate_builder_option", "token_issuer_secret", "invariant_zeroize_guard",
+    "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "prod_panics",
+    "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
+    "level11_slsa_gate", "canonical_ed25519_key",
 )
+
+
+_RS_BATCH_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index") + _SNIPPET_SECURITY_CHECKS
 
 
 def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
@@ -270,6 +224,150 @@ def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
         attr_spans=lex_res.attr_spans,
         line_ranges=lex_res.line_ranges,
     )
+
+
+def _blank_spans_preserving_newlines(text: str, spans: Sequence[Tuple[int, int]]) -> str:
+    chars = list(text)
+    for start, end in spans:
+        for idx in range(start, end):
+            if chars[idx] not in ("\n", "\r"):
+                chars[idx] = " "
+    return "".join(chars)
+
+
+def _populate_cfg_test_stripped_cache(
+    orig_text: str,
+    decoded_lex: Optional[RustLexResult],
+    raw_insp: Dict[str, object],
+    findings_list: List[Dict[str, object]],
+    cid: Optional[str],
+    lex_by_text: Dict[str, RustLexResult],
+    insp_by_text: Dict[str, Dict[str, object]],
+    sec_by_key: Dict[Tuple[str, bool, bool, bool, Optional[str]], List[Dict[str, object]]],
+) -> None:
+    """Derive and cache `strip_cfg_test_via_audit` entries in memory with zero extra IPC."""
+    raw_spans = raw_insp.get("cfg_test_spans", [])
+    if not isinstance(raw_spans, list) or not raw_spans:
+        return
+    n = len(orig_text)
+    spans: List[Tuple[int, int]] = []
+    for pair in raw_spans:
+        if isinstance(pair, list) and len(pair) >= 2:
+            s = max(0, min(int(pair[0]), n))
+            e = max(s, min(int(pair[1]), n))
+            if e > s:
+                spans.append((s, e))
+    if not spans:
+        return
+    stripped_text = _blank_spans_preserving_newlines(orig_text, spans)
+    stripped_canon = _canonical_cache_key(stripped_text)
+    if decoded_lex is not None:
+        stripped_masked = _blank_spans_preserving_newlines(decoded_lex.masked_code, spans)
+        stripped_lex = RustLexResult(
+            source=stripped_text,
+            masked_code=stripped_masked,
+            comment_spans=tuple(
+                cs for cs in decoded_lex.comment_spans
+                if all(cs.end <= s or cs.start >= e for s, e in spans)
+            ),
+            literal_spans=tuple(
+                ls for ls in decoded_lex.literal_spans
+                if all(ls[1] <= s or ls[0] >= e for s, e in spans)
+            ),
+            attr_spans=tuple(
+                ats for ats in decoded_lex.attr_spans
+                if all(ats[1] <= s or ats[0] >= e for s, e in spans)
+            ),
+            line_ranges=decoded_lex.line_ranges,
+        )
+        lex_by_text.setdefault(stripped_canon, stripped_lex)
+        lex_by_text.setdefault(
+            _canonical_cache_key(stripped_masked),
+            _make_masked_self_lex(stripped_lex),
+        )
+    stripped_insp = dict(raw_insp)
+    stripped_insp["cfg_test_spans"] = []
+    stripped_insp["inline_cfg_test_lines"] = 0
+    insp_by_text.setdefault(stripped_canon, stripped_insp)
+    sec_by_key.setdefault((stripped_canon, False, True, True, cid), findings_list)
+    sec_by_key.setdefault((stripped_canon, False, True, True, None), findings_list)
+
+
+def _strip_doc_only_exemptions(
+    orig_text: str,
+    decoded_lex: RustLexResult,
+) -> Optional[Tuple[str, RustLexResult, List[Tuple[int, int]]]]:
+    """Mirror `_strip_rust_file_exemptions` for doc/comment-only lines without extra IPC."""
+    if "compile_fail" not in orig_text and "// ❌" not in orig_text:
+        return None
+    raw_lines = orig_text.splitlines()
+    masked_lines = decoded_lex.masked_code.splitlines()
+    doc_lines: set[int] = set()
+    in_cf = False
+    f_ch, f_len = "", 0
+    for i, line in enumerate(raw_lines):
+        stripped = line.lstrip()
+        is_doc = stripped.startswith(("///", "//!"))
+        doc_body = stripped[3:] if is_doc else ""
+        if in_cf:
+            if is_doc:
+                doc_lines.add(i)
+                b = doc_body.lstrip()
+                if b.startswith(f_ch * f_len) and b[f_len:].strip() == "":
+                    in_cf = False
+                continue
+            in_cf = False
+        if is_doc:
+            b = doc_body.lstrip()
+            if b.startswith(("```", "~~~")):
+                ch = b[0]
+                n = len(b) - len(b.lstrip(ch))
+                info = b[n:].lower()
+                if n >= 3 and "compile_fail" in info:
+                    in_cf, f_ch, f_len = True, ch, n
+                    doc_lines.add(i)
+                    continue
+        m_line = masked_lines[i] if i < len(masked_lines) else line
+        if "// ❌" in line and m_line.strip() == "":
+            doc_lines.add(i)
+    if not doc_lines:
+        return None
+    out_raw = ["" if i in doc_lines else line for i, line in enumerate(raw_lines)]
+    out_masked = ["" if i in doc_lines else line for i, line in enumerate(masked_lines)]
+    doc_text = "\n".join(out_raw)
+    doc_masked = "\n".join(out_masked)
+    removed_ranges: List[Tuple[int, int]] = []
+    pos = 0
+    for i, line in enumerate(raw_lines):
+        end = pos + len(line)
+        if i in doc_lines and end > pos:
+            removed_ranges.append((pos, end))
+        pos = end + 1
+    doc_lex = RustLexResult(
+        source=doc_text,
+        masked_code=doc_masked,
+        comment_spans=(),
+        literal_spans=(),
+        attr_spans=(),
+        line_ranges=compute_line_ranges(doc_text),
+    )
+    return doc_text, doc_lex, removed_ranges
+
+
+def _shift_spans(raw_spans: object, removed: Sequence[Tuple[int, int]], new_len: int) -> List[List[int]]:
+    if not isinstance(raw_spans, list):
+        return []
+    shifted: List[List[int]] = []
+    for pair in raw_spans:
+        if not (isinstance(pair, list) and len(pair) >= 2):
+            continue
+        s, e = int(pair[0]), int(pair[1])
+        ds = sum(min(re_, s) - rs for rs, re_ in removed if rs < s)
+        de = sum(min(re_, e) - rs for rs, re_ in removed if rs < e)
+        ns, ne = max(0, min(s - ds, new_len)), max(0, min(e - de, new_len))
+        if ne > ns:
+            shifted.append([ns, ne])
+    return shifted
 
 
 def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
@@ -312,6 +410,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
             if not item:
                 continue
             raw_lex = item.get("lex")
+            decoded_lex: Optional[RustLexResult] = None
             if isinstance(raw_lex, dict):
                 decoded_lex = _decode_lex_result(orig_text, raw_lex)
                 lex_by_text.setdefault(canon, decoded_lex)
@@ -329,6 +428,47 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
             findings_list = [f for f in raw_findings if isinstance(f, dict)]
             sec_by_key[(canon, False, True, True, cid)] = findings_list
             sec_by_key.setdefault((canon, False, True, True, None), findings_list)
+            if isinstance(raw_insp, dict):
+                _populate_cfg_test_stripped_cache(
+                    orig_text,
+                    decoded_lex,
+                    raw_insp,
+                    findings_list,
+                    cid,
+                    lex_by_text,
+                    insp_by_text,
+                    sec_by_key,
+                )
+            if decoded_lex is not None:
+                doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
+                if doc_entry is not None:
+                    doc_text, doc_lex, removed = doc_entry
+                    doc_canon = _canonical_cache_key(doc_text)
+                    lex_by_text.setdefault(doc_canon, doc_lex)
+                    lex_by_text.setdefault(
+                        _canonical_cache_key(doc_lex.masked_code),
+                        _make_masked_self_lex(doc_lex),
+                    )
+                    if canon in sym_by_text:
+                        sym_by_text.setdefault(doc_canon, sym_by_text[canon])
+                    sec_by_key.setdefault((doc_canon, False, True, True, cid), findings_list)
+                    sec_by_key.setdefault((doc_canon, False, True, True, None), findings_list)
+                    if isinstance(raw_insp, dict):
+                        doc_insp = dict(raw_insp)
+                        doc_insp["cfg_test_spans"] = _shift_spans(
+                            raw_insp.get("cfg_test_spans", []), removed, len(doc_text)
+                        )
+                        insp_by_text.setdefault(doc_canon, doc_insp)
+                        _populate_cfg_test_stripped_cache(
+                            doc_text,
+                            doc_lex,
+                            doc_insp,
+                            findings_list,
+                            cid,
+                            lex_by_text,
+                            insp_by_text,
+                            sec_by_key,
+                        )
     _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
     _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
     _SNAPSHOT_SYMBOL_INDEX_CACHE[snap] = sym_by_text
