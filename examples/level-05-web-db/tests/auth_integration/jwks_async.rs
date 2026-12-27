@@ -23,7 +23,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
-    // 1. kid موجود في الكاش ينجح دون استدعاء upstream
+    // 1. kid موجود في ذاكرة التخزين المؤقت ينجح دون استدعاء upstream
     let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
     assert_eq!(
         verifier
@@ -151,7 +151,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
-    // 1. رمز HS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في الكاش أو جلب JWKS
+    // 1. رمز HS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في ذاكرة التخزين المؤقت أو جلب JWKS
     let hs_key = Hs256Key::new([0xAA; 32]);
     let hs256_unknown_kid = sign_jwt_hs256_with_kid(&hs_key, "kid-unknown-hs256", &claims).unwrap();
     assert_eq!(
@@ -164,7 +164,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
     );
     assert_eq!(verifier.provider().fetch_count(), 0);
 
-    // 2. رمز RS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في الكاش أو جلب JWKS
+    // 2. رمز RS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في ذاكرة التخزين المؤقت أو جلب JWKS
     let rs256_hdr = token_primitives::base64url_encode(
         br#"{"alg":"RS256","typ":"JWT","kid":"kid-unknown-rs256"}"#,
     );
@@ -242,7 +242,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
     let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
     let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
 
-    // مهمتان متزامنتان تطلبان المفتاح المدوَّر kid-v2 غير الموجود بعد في الكاش.
+    // مهمتان متزامنتان تطلبان المفتاح المدوَّر kid-v2 غير الموجود بعد في ذاكرة التخزين المؤقت.
     let v_a = Arc::clone(&verifier);
     let t_a = tok_v2.as_str().to_owned();
     let p_a = policy;

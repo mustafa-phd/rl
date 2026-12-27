@@ -1,8 +1,8 @@
-//! # وحدة تخطيط الذاكرة ومحاذاة الكاش (`layout` — درس 8.1)
+//! # وحدة تخطيط الذاكرة ومحاذاة ذاكرة التخزين المؤقت (`layout` — درس 8.1)
 //!
-//! تغطي هذه الوحدة ثلاث ركائز لتخطيط الذاكرة ومحلية الكاش:
+//! تغطي هذه الوحدة ثلاث ركائز لتخطيط الذاكرة ومحلية ذاكرة التخزين المؤقت:
 //! 1. تقليص الحشو في [`CompactRecord`] مع الحفاظ على `#[repr(C)]`.
-//! 2. عزل سطر الكاش في [`CachePaddedSlot`] لمنع التشارك الزائف (`False Sharing`).
+//! 2. عزل سطر الذاكرة المخبئية في [`CachePaddedSlot`] لمنع التشارك الزائف (`False Sharing`).
 //! 3. التحويل من `AoS` ([`ParticleAos`]) إلى `SoA` ([`ParticleSoa`]) وتحديث المواضع في [`update_positions_soa`].
 
 use std::sync::atomic::AtomicU64;
@@ -48,7 +48,7 @@ pub struct ParticleAos {
     pub mass: f32,
 }
 
-/// تمثيل جُسَيمات بنمط هيكل من المصفوفات (**SoA**: Structure of Arrays) لرفع كثافة الكاش وتسهيل SIMD.
+/// تمثيل جُسَيمات بنمط هيكل من المصفوفات (**SoA**: Structure of Arrays) لرفع كثافة ذاكرة التخزين المؤقت وتسهيل SIMD.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleSoa {
     pub xs: Vec<f32>,

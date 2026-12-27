@@ -63,7 +63,7 @@ fn bench_add_slices_i32(c: &mut Criterion) {
 }
 
 fn bench_cache_set_stride(c: &mut Criterion) {
-    // 64 KiB * 8 = 512 KiB (65,536 عنصر u64) لتجاوز سعة L1d وإبراز تصادم مجموعات الكاش
+    // 64 KiB * 8 = 512 KiB (65,536 عنصر u64) لتجاوز سعة L1d وإبراز تصادم مجموعات ذاكرة التخزين المؤقت
     let buf: Vec<u64> = (0..65_536)
         .map(|i| (i as u64).wrapping_mul(17) + 1)
         .collect();
@@ -71,12 +71,12 @@ fn bench_cache_set_stride(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("cache_set_stride_4k_steps");
 
-    // خطوة 512 عنصرًا = 4096B (قوة للعدد 2): تصادمات مجموعات الكاش (Conflict Misses)
+    // خطوة 512 عنصرًا = 4096B (قوة للعدد 2): تصادمات مجموعات ذاكرة التخزين المؤقت (Conflict Misses)
     group.bench_function("pow2_stride_4096B_conflict", |bencher| {
         bencher.iter(|| strided_sum_u64(black_box(&buf), black_box(512), black_box(steps)))
     });
 
-    // خطوة 520 عنصرًا = 4160B (65 * 64B): توزيع متوازن عبر جميع مجموعات الكاش
+    // خطوة 520 عنصرًا = 4160B (65 * 64B): توزيع متوازن عبر جميع مجموعات ذاكرة التخزين المؤقت
     group.bench_function("coprime_stride_4160B_spread", |bencher| {
         bencher.iter(|| strided_sum_u64(black_box(&buf), black_box(520), black_box(steps)))
     });

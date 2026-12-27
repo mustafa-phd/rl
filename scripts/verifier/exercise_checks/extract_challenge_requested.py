@@ -382,12 +382,6 @@ def verify_cross_level_challenge_anti_spoilers(
                     )
 
 
-_CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
-
-
-_CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
-
-
 _UNIFIED_DRILL_IGNORED_SYMBOLS: frozenset[str] = frozenset(
     {
         "main",

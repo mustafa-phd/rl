@@ -33,7 +33,7 @@ from .auth_extractor_encapsulation import (
 )
 from .from_request_parts import (
     verify_examples_no_production_expect, verify_from_request_parts_raw_header_guardrails,
-    verify_level04_tokio_no_production_panics, verify_level12_verification_no_production_expect,
+    verify_level04_tokio_no_production_panics,
 )
 from .plaintext_secret_guard import (
     verify_plaintext_secret_and_forgeable_fingerprint_guardrails,

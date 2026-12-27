@@ -418,6 +418,7 @@ class TestConceptFirstOpening(unittest.TestCase):
         good_l6 = (
             "# 6.5ج الـ Webhooks\n\n"
             "## تشريح الهجوم\n\n"
+            "**المشكلة:** كيف نمنع تزوير التوقيعات عند استقبال Webhooks من طرف خارجي؟\n\n"
             "لا تستخدم `FNV-1a` لتوقيع الـ Webhooks لأنها غير تشفيرية.\n\n"
             "```rust\n"
             "let ok = 1u64 + 1;\n"
@@ -431,6 +432,36 @@ class TestConceptFirstOpening(unittest.TestCase):
             ),
             [],
         )
+
+    def test_levels_5_and_6_require_step1_problem_line_before_analogy(self) -> None:
+        missing_problem = (
+            "# 6.1 درس تجريبي\n\n"
+            "## 0. الهجوم أولًا\n\n"
+            "**التشبيه:** مثل باب خزنة مفتوح.\n\n"
+            "```rust\n"
+            "let ok = true;\n"
+            "```\n"
+        )
+        errs = self._run(
+            "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+            missing_problem,
+        )
+        self.assertTrue(any("missing Step 1 problem line" in e for e in errs), errs)
+
+        inverted_order = (
+            "# 5.2 درس تجريبي\n\n"
+            "## برنامجك الأول\n\n"
+            "**التشبيه:** مثل أرشيف رقمي.\n\n"
+            "**المشكلة:** كيف نحفظ الصفوف بأمان؟\n\n"
+            "```rust\n"
+            "let ok = true;\n"
+            "```\n"
+        )
+        errs_inv = self._run(
+            "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md",
+            inverted_order,
+        )
+        self.assertTrue(any("must appear before the analogy" in e for e in errs_inv), errs_inv)
 
     def test_enforces_all_four_arabic_breakdown_headings_across_levels_2_to_12(self) -> None:
         cases = [

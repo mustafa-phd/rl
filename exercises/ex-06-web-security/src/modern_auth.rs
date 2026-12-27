@@ -163,15 +163,15 @@ pub enum ModernAuthError {
         last_accepted_step: u64,
         received_step: u64,
     },
-    /// صيغة كوكي «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`: `0x21`, `0x23..=0x2B`, `0x2D..=0x39`, `0x3C..=0x5B`, `0x5D..=0x7E`).
+    /// صيغة ملف تعريف ارتباط «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`: `0x21`, `0x23..=0x2B`, `0x2D..=0x39`, `0x3C..=0x5B`, `0x5D..=0x7E`).
     MalformedRememberMeCookie,
     /// معرّف `selector` مسجَّل مسبقًا.
     DuplicateRememberMeSelector,
     /// معرّف `selector` غير معروف.
     UnknownRememberMeSelector,
-    /// محاولة تدوير كوكي «تذكّرني» بنفس `validator` الحالي (التدوير الذاتي مرفوض).
+    /// محاولة تدوير ملف تعريف ارتباط «تذكّرني» بنفس `validator` الحالي (التدوير الذاتي مرفوض).
     RememberMeValidatorReused,
-    /// كشف سرقة كوكي «تذكّرني» مع إبطال كل جلسات المستخدم.
+    /// كشف سرقة ملف تعريف ارتباط «تذكّرني» مع إبطال كل جلسات المستخدم.
     RememberMeTheftDetected { user_id: u64 },
     /// حالة تدفق `OAuth` غير معروفة أو مستهلَكة.
     UnknownOAuthState,

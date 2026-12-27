@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
@@ -20,6 +21,16 @@ from .pedagogical_ordering import (
     _L1_1_CARGO_CLOSING_HEADING_RE, _L1_1_CAST_PITFALL_HEADING_RE, _L1_1_CLEAN_CAST_HEADING_RE,
     _L1_1_PREMATURE_CARGO_RE, _POST_CODE_SYNTAX_BREAKDOWN_RE, _strip_html_comment_state,
 )
+
+
+_STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
+    {
+        "level-05-web-and-databases",
+        "level-06-web-and-application-security",
+    }
+)
+_STEP1_PROBLEM_LINE_RE = re.compile(r"^\*\*المشكلة(?:\s+في\s+جملة(?:\s+واحدة)?)?:\*\*")
+_STEP1_ANALOGY_LINE_RE = re.compile(r"^\*\*التشبيه(?:\s+[^:]+)?:\*\*")
 
 
 def _handle_concept_first_fence_open(
@@ -90,6 +101,7 @@ def verify_concept_first_opening(
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     enforce_working_opening = (not is_readme) and (level_dir in REBUILT_WORKING_OPENING_LEVELS)
+    enforce_step1_problem = (not is_readme) and (level_dir in _STEP1_PROBLEM_LEVELS)
     enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
     max_first_lines = 10 if is_l1_1 else 15
 
@@ -103,6 +115,9 @@ def verify_concept_first_opening(
     counting_first_rust = False
     arabic_prose_since_heading = 0
     seen_any_heading = False
+    seen_first_h2 = False
+    step1_problem_line: Optional[int] = None
+    step1_analogy_line: Optional[int] = None
     reported_pre_rust_table = False
     reported_pre_rust_fence = False
     cargo_closing_line: Optional[int] = None
@@ -177,6 +192,8 @@ def verify_concept_first_opening(
         if visible_line.startswith("#"):
             seen_any_heading = True
             arabic_prose_since_heading = 0
+            if visible_line.startswith("## ") and not seen_first_h2:
+                seen_first_h2 = True
             if (
                 not is_readme
                 and first_rust_start is not None
@@ -196,6 +213,11 @@ def verify_concept_first_opening(
                     cast_pitfall_line = line_no
         elif stripped and _ARABIC_PROSE_CHAR_RE.search(stripped):
             arabic_prose_since_heading += 1
+            if enforce_step1_problem and seen_first_h2 and first_rust_start is None:
+                if step1_problem_line is None and _STEP1_PROBLEM_LINE_RE.match(stripped):
+                    step1_problem_line = line_no
+                if step1_analogy_line is None and _STEP1_ANALOGY_LINE_RE.match(stripped):
+                    step1_analogy_line = line_no
 
         if is_l1_1 and cargo_closing_line is None and line_no > 1:
             m_cargo = _L1_1_PREMATURE_CARGO_RE.search(line)
@@ -206,11 +228,42 @@ def verify_concept_first_opening(
                     "do not introduce Cargo tooling at the start of Lesson 1.1"
                 )
 
+    _report_l1_and_step1_opening_errors(
+        rel_posix, is_l1_1, clean_cast_line, cast_pitfall_line,
+        enforce_step1_problem, first_rust_start, step1_problem_line,
+        step1_analogy_line, errors,
+    )
+
+
+def _report_l1_and_step1_opening_errors(
+    rel_posix: str,
+    is_l1_1: bool,
+    clean_cast_line: int | None,
+    cast_pitfall_line: int | None,
+    enforce_step1_problem: bool,
+    first_rust_start: int | None,
+    step1_problem_line: int | None,
+    step1_analogy_line: int | None,
+    errors: List[str],
+) -> None:
+    """Emit Lesson 1.1 cast-ordering and Levels 5-6 Step-1 problem-line opening errors."""
     if is_l1_1 and cast_pitfall_line is not None:
         if clean_cast_line is None or cast_pitfall_line <= clean_cast_line:
             errors.append(
                 f"{rel_posix}:{cast_pitfall_line}: concept-first lint: Lesson 1.1 explains `as` "
                 "casting pitfalls before teaching basic `as` type conversion"
+            )
+
+    if enforce_step1_problem and first_rust_start is not None:
+        if step1_problem_line is None:
+            errors.append(
+                f"{rel_posix}:{first_rust_start}: concept-first lint: missing Step 1 problem line "
+                "(`**المشكلة:**`) before the analogy and first Rust code block in Levels 5-6"
+            )
+        elif step1_analogy_line is not None and step1_problem_line > step1_analogy_line:
+            errors.append(
+                f"{rel_posix}:{step1_analogy_line}: concept-first lint: Step 1 problem line "
+                "(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`) in Levels 5-6"
             )
 
 

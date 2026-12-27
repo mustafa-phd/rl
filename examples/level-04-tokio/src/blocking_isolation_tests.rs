@@ -221,7 +221,7 @@ async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_ta
         42usize
     });
 
-    // إسقاط المجمّع على وقت تشغيل current_thread لا يجب أن يحجب المفاعِل أو يجمّد المهام الشقيقة
+    // إسقاط المجمّع على وقت تشغيل current_thread لا يجب أن يحجب `Reactor` أو يجمّد المهام الشقيقة
     drop(owned_pool);
     assert!(!finished.load(Ordering::Acquire));
 
@@ -247,7 +247,7 @@ async fn dedicated_cpu_pool_shutdown_joins_workers_off_reactor() {
         owned_pool.shutdown().await;
     });
 
-    // إتاحة الفرصة لمهمة shutdown لتدخل spawn_blocking ثم إثبات أن المفاعِل ما يزال مستجيبًا
+    // إتاحة الفرصة لمهمة shutdown لتدخل spawn_blocking ثم إثبات أن `Reactor` ما يزال مستجيبًا
     tokio::task::yield_now().await;
     let sibling_value = tokio::time::timeout(Duration::from_secs(1), tokio::spawn(async { 99 }))
         .await

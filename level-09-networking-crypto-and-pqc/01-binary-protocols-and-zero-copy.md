@@ -530,7 +530,7 @@ assert_eq!((p.finish(), p.finish()), (Err(DecodeErr::Truncated), Err(DecodeErr::
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست مسمّمة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
+1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
 2. عند وجود بايتات مبتورة، تفرّغ المخزن وتنقل الحالة نهائيًا إلى `Poisoned` فتعيد `Truncated` ثم `Poisoned` في أي استدعاء لاحق.
 
 وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
@@ -617,7 +617,7 @@ let _f: fn(&mut TcpStream, &mut [u8], Instant) -> Result<()> = read_exact_with_d
 ---
 
 - التحليل الصفري النسخ (`&'a [u8]` + `Cursor<'a>` + `split_at_checked`) يجمع أعلى أداء مع انعدام `panic!` و `UB` على مدخلات الشبكة غير الموثوقة.
-- على `TCP`، استخدم `read_exact` أو آلة حالة تراكمية مسمّمة (`DecoderState::Poisoned`)، وافحص `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص، وطبّق مهلة إجمالية ضد `Slowloris`.
+- على `TCP`، استخدم `read_exact` أو آلة حالة تراكمية تُغلق بأمان عند الخطأ (`DecoderState::Poisoned`)، وافحص `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص، وطبّق مهلة إجمالية ضد `Slowloris`.
 - حدّد `Big-Endian` صراحةً (`from_be_bytes`) ولا تحوّل `&[u8]` إلى `&Struct` بـ `transmute`؛ وضع محلّلك فوق `TLS 1.3` أو `QUIC` أو `Noise` مع احترام `MTU`/`MSS`.
 
 **المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 9000 (QUIC)](https://datatracker.ietf.org/doc/html/rfc9000)، [Noise Protocol Framework](https://noiseprotocol.org/)، [`rustls`](https://docs.rs/rustls/)، [`quinn`](https://docs.rs/quinn/)، [`zerocopy`](https://docs.rs/zerocopy/)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-08-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](02-classical-crypto-constant-time-and-zeroize.md) | **الدليل:** [دليل المستوى](./README.md)

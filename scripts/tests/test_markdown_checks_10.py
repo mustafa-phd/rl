@@ -224,7 +224,7 @@ class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
                 non_level, non_level_text, root, non_level_errors
             )
             self.assertEqual(len(non_level_errors), 4, non_level_errors)
-            self.assertTrue(any("مُعشوائي" in e for e in non_level_errors), non_level_errors)
+            self.assertTrue(any("معشوائي" in e for e in non_level_errors), non_level_errors)
             self.assertTrue(any("مفاعل" in e for e in non_level_errors), non_level_errors)
             self.assertTrue(
                 any("(in Rust comment)" in e for e in non_level_errors), non_level_errors
@@ -463,7 +463,7 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
         self.assertEqual(
             self._run_concept_first(
                 l6_5c,
-                "# عنوان\n\n## تحذير\n\nلا تستخدم fnv1a أو 0xcbf29ce484222325 في الأمن.\n\n```rust\nlet ok = true;\n```\n",
+                "# عنوان\n\n## تحذير\n\n**المشكلة:** كيف نحمي التوقيع من التزوير؟\n\nلا تستخدم fnv1a أو 0xcbf29ce484222325 في الأمن.\n\n```rust\nlet ok = true;\n```\n",
             ),
             [],
         )

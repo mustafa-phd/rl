@@ -314,7 +314,7 @@ println!("ct_swap verified");
 
 | الآلية | القناة | العلم الدقيق (`RUSTFLAGS`) | الهجوم الذي توقفه | الكلفة التقريبية |
 | --- | --- | --- | --- | --- |
-| **`PIE` + `ASLR`** | **Stable** (افتراضي في Linux) | افتراضي (`-C relocation-model=pic` للتثبيت) | عناوين `.text`/هجمات `ROP` (*Return-Oriented Programming*) الثابتة | ~1–3% |
+| **`PIE` + `ASLR`** | **Stable** (افتراضي في Linux) | افتراضي (`-C relocation-model=pic` للتثبيت) | عناوين `.text`/هجمات البرمجة الموجّهة بالعودة (`ROP`) الثابتة | ~1–3% |
 | **`NX` / `DEP`** | **Stable** (افتراضي في Linux) | افتراضي (`-C link-arg=-Wl,-z,noexecstack`) | تنفيذ Shellcode على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** (`Partial` افتراضي) | `-C link-arg=-Wl,-z,relro,-z,now` (لضمان `Full`) | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
 | **Stack-Clash Probing** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |

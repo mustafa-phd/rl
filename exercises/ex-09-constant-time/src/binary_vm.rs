@@ -1,4 +1,4 @@
-//! # درس 9.5: محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلة البايت كود المقاسة بالوقود (`Gas-Metered VM`)
+//! # درس 9.5: محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلة الشيفرة الوسيطة المقاسة بالوقود (`Gas-Metered VM`)
 //!
 //! الهدف: تطبيق ركيزتين أمنيتين تحت `#[forbid(unsafe_code)]`:
 //! 1. **`parse_elf64_magic_and_class`:** محلّل محصَّن لترويسة `ELF64` وجدول `Program Headers`
@@ -74,7 +74,7 @@ pub fn parse_elf64_magic_and_class(raw: &[u8]) -> Result<Elf64Summary, ElfError>
     todo!("نفّذ محلّل ترويسة ELF64 وفحص حدود Program Headers دون panic!")
 }
 
-/// السقف الأقصى لعمق مكدس آلة البايت كود (يمنع استنزاف الذاكرة).
+/// السقف الأقصى لعمق مكدس آلة الشيفرة الوسيطة (يمنع استنزاف الذاكرة).
 pub const MAX_VM_STACK: usize = 16;
 
 /// مجموعة تعليمات آلة المكدس المحصَّنة.
@@ -92,7 +92,7 @@ pub enum Op {
     Halt,
 }
 
-/// تصنيف أخطاء (`Trap Taxonomy`) آلة البايت كود (كلها مهيكلة بلا `panic!`).
+/// تصنيف أخطاء (`Trap Taxonomy`) آلة الشيفرة الوسيطة (كلها مهيكلة بلا `panic!`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmError {
@@ -108,14 +108,14 @@ pub enum VmError {
     MissingHalt,
 }
 
-/// آلة بايت كود مكدسية مقاسة بالوقود ومحدودة المكدس.
+/// آلة شيفرة وسيطة مكدسية مقاسة بالوقود ومحدودة المكدس.
 #[derive(Debug, Default)]
 pub struct Vm {
     stack: Vec<i64>,
 }
 
 impl Vm {
-    /// أنشئ آلة بايت كود جديدة بمكدس فارغ.
+    /// أنشئ آلة شيفرة وسيطة جديدة بمكدس فارغ.
     pub fn new() -> Self {
         Self { stack: Vec::new() }
     }
@@ -125,7 +125,7 @@ impl Vm {
         self.stack.len()
     }
 
-    /// نفّذ برنامج بايت كود بسقف وقود (`gas_limit`) وسقف مكدس ([`MAX_VM_STACK`]) بلا `panic!`.
+    /// نفّذ برنامج شيفرة وسيطة بسقف وقود (`gas_limit`) وسقف مكدس ([`MAX_VM_STACK`]) بلا `panic!`.
     ///
     /// ## الثوابت التشغيلية:
     /// - يبدأ كل تنفيذ بمكدس فارغ.

@@ -1,5 +1,5 @@
 //! المرحلة 1 و5: التحقق من رأس الطلب (الطريقة، المخطط، المضيف، الترويسات غير المفهرَسة)
-//! وتجميع مفتاح الكاش القياسي بتخصيص مسبق دقيق.
+//! وتجميع مفتاح التخزين المؤقت القياسي بتخصيص مسبق دقيق.
 
 use super::query::{
     InlineQueryParams, percent_encoded_query_component_len, push_percent_encoded_query_component,
@@ -78,7 +78,7 @@ pub(super) fn validate_cache_request_head<'a>(
     })
 }
 
-/// المرحلة 5: تطبيع المضيف والمنفذ وتجميع مفتاح الكاش القياسي بتخصيص مسبق دقيق.
+/// المرحلة 5: تطبيع المضيف والمنفذ وتجميع مفتاح التخزين المؤقت القياسي بتخصيص مسبق دقيق.
 pub(super) fn format_canonical_cache_key(
     head: &ValidatedCacheHead<'_>,
     canonical_path_str: &str,

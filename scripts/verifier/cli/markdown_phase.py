@@ -49,6 +49,7 @@ from verifier.markdown_checks import (
     verify_excluded_platform_domains,
     verify_external_snippet_hygiene,
     verify_first_use_term_glossing,
+    verify_glossary_registry_parity,
     verify_heading_table_spacing,
     verify_l10_l12_no_typestate_allow_pragmas,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -250,6 +251,7 @@ def _run_lesson_or_readme_checks(
         verify_main_body_table_lead_ins(md_file, text, repo_root, errors)
     else:
         verify_concept_first_opening(md_file, text, repo_root, errors)
+        verify_first_use_term_glossing(md_file, text, repo_root, errors)
         verify_readme_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_readme_table_row_chars
         )
@@ -285,6 +287,9 @@ def run_markdown_files_phase(
             "cap is disallowed)"
         )
         effective_max_rust_lines = DEFAULT_MAX_RUST_BLOCK_LINES
+    if run_standard:
+        verify_glossary_registry_parity(repo_root, errors)
+
     for md_file in all_files:
         text = snapshot_read_text(md_file)
         is_lesson = md_file in lesson_set

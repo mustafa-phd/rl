@@ -16,6 +16,7 @@ from .arabic_glossary_registry import (
     CONTEXT_AWARE_CALQUE_RULES,
     SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
     SCOPE_MARKDOWN_AND_RUST_COMMENTS,
+    normalize_arabic_diacritics,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
 
@@ -132,8 +133,8 @@ def _strip_non_arabic_inline_code(text: str) -> str:
     )
 
 
-_FENCED_TEXT_INFO_TOKENS = frozenset({"text", "txt", "plaintext"})
-_FENCED_BASH_INFO_TOKENS = frozenset({"bash", "sh", "shell", "zsh"})
+_FENCED_TEXT_INFO_TOKENS = frozenset({"", "text", "txt", "plaintext"})
+_FENCED_BASH_INFO_TOKENS = frozenset({"bash", "sh", "shell", "zsh", "console"})
 
 
 def _extract_bash_comment(line: str) -> Optional[str]:
@@ -178,14 +179,15 @@ def _check_arabic_terminology_text(
     else:
         scope = ""
 
+    norm_text = normalize_arabic_diacritics(text)
     if fenced_kind not in ("text", "bash_comment"):
-        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(text)
+        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(norm_text)
         if m_rand:
             errors.append(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
                 f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
             )
-        m_reactor = _ARABIC_REACTOR_TERM_RE.search(text)
+        m_reactor = _ARABIC_REACTOR_TERM_RE.search(norm_text)
         if m_reactor:
             term = m_reactor.group(0).strip()
             errors.append(
@@ -193,26 +195,26 @@ def _check_arabic_terminology_text(
                 f"`{term}`; use the English technical term `Reactor` instead"
             )
         for pat, guidance in _ARABIC_CALQUE_LEXICON:
-            if pat.search(text):
+            if pat.search(norm_text):
                 errors.append(
                     f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
                 )
 
-    prose_only = _URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
+    prose_only = normalize_arabic_diacritics(
+        _URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
+    )
     for rule in CONTEXT_AWARE_CALQUE_RULES:
         if fenced_kind in ("text", "bash_comment"):
             if rule.scope != SCOPE_MARKDOWN_AND_FENCED_BLOCKS:
                 continue
-        elif fenced_kind == "rust_comment":
+        elif fenced_kind == "rust_comment" or in_rust_comment:
             if rule.scope not in (
                 SCOPE_MARKDOWN_AND_RUST_COMMENTS,
                 SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
             ):
                 continue
-        elif in_rust_comment and rule.scope != SCOPE_MARKDOWN_AND_RUST_COMMENTS:
-            continue
         if rule.pattern.search(prose_only):
-            if rule.allow_context is not None and rule.allow_context.search(text):
+            if rule.allow_context is not None and rule.allow_context.search(norm_text):
                 continue
             errors.append(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope} ({rule.name}): "

@@ -1,6 +1,6 @@
 # المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع (كورس مستقل بذاته)
 
-**يمنحك هذا الكورس المستقل السيطرة الكاملة على التزامن والأنظمة الموزَّعة في Rust: الخيوط و `Send`/`Sync`، الذرّيات وترتيب الذاكرة (`Acquire`/`Release`/`SeqCst`)، الخوارزميات الخالية من الأقفال (`CAS` و `ABA`)، داخليات `Future`/`Pin`/`Waker`، أنماط `Tokio` الإنتاجية، والإجماع الموزَّع (`Raft`/`BFT`) باختبار المحاكاة الحتمية (`DST`).**
+**يمنحك هذا الكورس المستقل السيطرة الكاملة على التزامن والأنظمة الموزَّعة في Rust: الخيوط و `Send`/`Sync`، الذرّيات وترتيب الذاكرة (`Acquire`/`Release`/`SeqCst`)، الخوارزميات الخالية من الأقفال (المقارنة والتبديل الذرّي `CAS` ومشكلة تغيّر القيمة وعودتها `ABA`)، داخليات `Future`/`Pin`/`Waker`، أنماط `Tokio` الإنتاجية، والإجماع الموزَّع (`Raft`/`BFT`) باختبار المحاكاة الحتمية (`DST`).**
 
 > **كورس مستقل بذاته:** يمكنك الالتحاق مباشرةً بهذا المستوى كدورة متخصصة في التزامن النظمي والبرمجة غير المتزامنة والأنظمة الموزَّعة، مع اختبار التداخلات المحدودة عبر `loom` ومحاكاة حتمية لـ `Raft`/`BFT`.
 
@@ -31,7 +31,7 @@
 | 4.3 | [الأنماط الخالية من الأقفال (`CAS`, ABA, و `SpinLock`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock` والطابور الحلقي MPMC (Vyukov)، ومشكلة `ABA` والتحقق بـ `loom`. |
 | 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تفكيك `rustc` لآلات الحالات الكسولة، تشريح `Future::poll`، المراجع الذاتية و `Pin`/`!Unpin`، ودورة **Executor ↔ Reactor** (`Waker`/`epoll`) بلا دوران نشط. |
 | 4.5 | [وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing` و`LocalSet`، القنوات الأربع، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!`، ونقل `OwnedSemaphorePermit` إلى `spawn_blocking` وعزل `rayon`. |
-| 4.5ب | [طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](./05b-durable-queues-and-graceful-workers.md) | نمط `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite WAL`)، عقود الإيجار والتسييج والتراجع الأُسّي و`DLQ`، مجمّع `JoinSet` الآمن للإغلاق، وسجلّ `WAL` في `DurableJobStore`. |
+| 4.5ب | [طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](./05b-durable-queues-and-graceful-workers.md) | نمط `Transactional Outbox` (`PostgreSQL SKIP LOCKED` وسجل الكتابة المسبقة `SQLite WAL`)، عقود الإيجار والتسييج والتراجع الأُسّي و`DLQ`، ومجمّع `JoinSet` في `DurableJobStore`. |
 | 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، ديمومة الحالة الدائمة والتعافي بعد الانهيار، تسييج القراءة، وبناء محاكاة حتمية متعددة البذور لحقن الأعطال. |
 
 ---
@@ -59,7 +59,7 @@ cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durabl
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 ```
 
-### التحقق من خلوّ الذرّيات من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
+### التحقق من خلوّ الذرّيات من السلوك غير المعرّف (`UB`) عبر مفسّر `Miri` (يتطلب `nightly` + `miri`)
 
 لفحص شيفرة الذرّيات والهياكل الخالية من الأقفال تحت نموذج **Tree Borrows** وصرامة أصل المؤشرات (**Strict Provenance**)، شغّل اختبارات `level-04-loom` داخل مفسّر **Miri** بالأمر التالي:
 
@@ -109,4 +109,4 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 - **المستوى السابق:** [المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز](../level-03-tooling-errors-testing-macros/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
-- **المستوى التالي:** [المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات](../level-05-web-and-databases/README.md)
+- **المستوى التالي:** [المستوى 5: واجهات الويب، بروتوكول الاستدعاء البعيد `gRPC`، `GraphQL`، وقواعد البيانات](../level-05-web-and-databases/README.md)

@@ -10,7 +10,7 @@
 //! 4. **درس 9.4 (`fuzzing`):** دالة هدف اختبار عشوائي لتيار `TLV` بلا `panic!` وبسقف سجلات
 //!    (`fuzz_parse_tlv`، `TlvRecord<'a>`) مع عينات تراجع واختبار تفاضلي.
 //! 5. **درس 9.5 (`binary_vm`):** محلّل ترويسة `ELF64` المحصَّن (`parse_elf64_magic_and_class`)
-//!    وآلة البايت كود المكدسية المقاسة بالوقود (`Vm::exec_bounded`).
+//!    وآلة الشيفرة الوسيطة المكدسية المقاسة بالوقود (`Vm::exec_bounded`).
 //! 6. **أمن الرموز (`tokens`):** التحقق الصارم من ترويسات ومطالبات `JWT` (`validate_jwt_header`،
 //!    `validate_jwt_claims`)، وحساب طول وترميز `PAE` القياسي (`pae_encoded_len`، `pae_encode`)،
 //!    ومقارنة بصمة `PKCE S256` بزمن ثابت (`ct_verify_pkce_s256_digest`).

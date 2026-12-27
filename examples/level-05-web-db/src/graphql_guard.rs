@@ -17,7 +17,7 @@ pub use graphql_guard_primitives::{
 
 const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
 
-/// السقف الافتراضي لعدد المفاتيح الفريدة المخزّنة في كاش الطلب الواحد لمنع استنزاف الذاكرة (`OOM`).
+/// السقف الافتراضي لعدد المفاتيح الفريدة المخزّنة في ذاكرة تخزين مؤقت الطلب الواحد لمنع استنزاف الذاكرة (`OOM`).
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
 
 /// أخطاء محمّل الدفعات المقيَّد على نطاق الطلب الواحد ([`RequestBatchLoader`]).
@@ -27,7 +27,7 @@ pub enum BatchLoaderError {
     CacheCapacityExceeded,
 }
 
-/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش مقيَّد داخل الطلب لمنع N+1 وOOM).
+/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + ذاكرة تخزين مؤقت مقيَّد داخل الطلب لمنع N+1 وOOM).
 pub struct RequestBatchLoader<K, V, F> {
     cache: HashMap<K, Option<V>>,
     batch_fn: F,
@@ -45,7 +45,7 @@ where
         Self::with_max_cache_entries(batch_fn, DEFAULT_MAX_CACHE_ENTRIES)
     }
 
-    /// ينشئ `DataLoader` معزولًا بسقف مخصّص لعدد المفاتيح الفريدة المخزَّنة في الكاش.
+    /// ينشئ `DataLoader` معزولًا بسقف مخصّص لعدد المفاتيح الفريدة المخزَّنة في ذاكرة التخزين المؤقت.
     pub fn with_max_cache_entries(batch_fn: F, max_cache_entries: usize) -> Self {
         Self {
             cache: HashMap::new(),
@@ -55,12 +55,12 @@ where
         }
     }
 
-    /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في كاش الطلب.
+    /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في ذاكرة تخزين مؤقت الطلب.
     pub fn max_cache_entries(&self) -> usize {
         self.max_cache_entries
     }
 
-    /// عدد المفاتيح الفريدة المخزّنة حاليًا في الكاش (بما فيها نتائج التخزين السلبي `None`).
+    /// عدد المفاتيح الفريدة المخزّنة حاليًا في ذاكرة التخزين المؤقت (بما فيها نتائج التخزين السلبي `None`).
     pub fn cached_len(&self) -> usize {
         self.cache.len()
     }
@@ -141,7 +141,7 @@ where
         Ok(())
     }
 
-    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند الإصابة الكاملة (100% cache hit).
+    /// يضمن تخزين جميع المفاتيح المطلوبة في ذاكرة التخزين المؤقت بمسار سريع صفري التخصيص عند الإصابة الكاملة (100% cache hit).
     fn ensure_cached(&mut self, keys: &[K]) -> Result<(), BatchLoaderError> {
         let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
             return Ok(());
@@ -211,7 +211,7 @@ where
         Ok(())
     }
 
-    /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
+    /// يجلب مجموعة مفاتيح مع إزالة التكرار والتخزين المؤقت المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
     pub fn load_many(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
         let mut out = Vec::new();
         self.load_many_into(keys, &mut out)?;
@@ -224,7 +224,7 @@ pub trait DataLoaderCache<K, V> {
     /// يسترجع مرجعًا مستعارًا إلى قيمة مخزّنة مسبقًا دون استنساخ (بما في ذلك التخزين السلبي `Some(None)`).
     fn get_ref(&self, key: &K) -> Option<Option<&V>>;
 
-    /// يفحص وجود المفتاح في الكاش دون استنساخ القيمة.
+    /// يفحص وجود المفتاح في ذاكرة التخزين المؤقت دون استنساخ القيمة.
     fn contains_key(&self, key: &K) -> bool {
         self.get_ref(key).is_some()
     }
@@ -242,16 +242,16 @@ pub trait DataLoaderCache<K, V> {
         self.get_ref(key).map(|entry| entry.cloned())
     }
 
-    /// يخزّن نتيجة مفتاح في الكاش مع احترام سقف السعة إن وُجد.
+    /// يخزّن نتيجة مفتاح في ذاكرة التخزين المؤقت مع احترام سقف السعة إن وُجد.
     fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError>;
 
     /// يحجز سعة مسبقة اختياريًا لتقليل إعادة التخصيص عند إدراج دفعة مفاتيح.
     fn reserve(&mut self, _additional: usize) {}
 
-    /// يعيد عدد المفاتيح المخزّنة حاليًا في الكاش.
+    /// يعيد عدد المفاتيح المخزّنة حاليًا في ذاكرة التخزين المؤقت.
     fn len(&self) -> usize;
 
-    /// يعيد `true` إذا كان الكاش فارغًا.
+    /// يعيد `true` إذا كان ذاكرة التخزين المؤقت فارغًا.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -284,7 +284,7 @@ impl<K, V> DataLoaderCache<K, V> for NoCache {
     }
 }
 
-/// كاش `HashMap` مقيّد السعة على نطاق الطلب الواحد للاستخدام مع [`DataLoader::with_cache`].
+/// ذاكرة تخزين مؤقت `HashMap` مقيّد السعة على نطاق الطلب الواحد للاستخدام مع [`DataLoader::with_cache`].
 #[derive(Debug, Clone)]
 pub struct HashMapCache<K, V> {
     entries: HashMap<K, Option<V>>,
@@ -298,7 +298,7 @@ impl<K, V> Default for HashMapCache<K, V> {
 }
 
 impl<K, V> HashMapCache<K, V> {
-    /// ينشئ كاش `HashMap` بسقف سعة صريح لمنع استنزاف الذاكرة.
+    /// ينشئ ذاكرة تخزين مؤقت `HashMap` بسقف سعة صريح لمنع استنزاف الذاكرة.
     pub fn with_max_entries(max_entries: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -337,8 +337,8 @@ where
     }
 }
 
-/// محمّل دفعات `DataLoader` يفصل بين وضع [`NoCache`] الافتراضي (تجميع دفعة واحدة بلا كاش عبر النداءات)
-/// ووضع [`DataLoader::with_cache`] (مع [`HashMapCache`] لكاش مقيّد على نطاق الطلب بقراءات مستعارة في تمريرة واحدة)
+/// محمّل دفعات `DataLoader` يفصل بين وضع [`NoCache`] الافتراضي (تجميع دفعة واحدة بلا ذاكرة تخزين مؤقت عبر النداءات)
+/// ووضع [`DataLoader::with_cache`] (مع [`HashMapCache`] للتخزين المؤقت مقيّد على نطاق الطلب بقراءات مستعارة في تمريرة واحدة)
 /// تمامًا كما في `async_graphql::dataloader::DataLoader::with_cache`.
 pub struct DataLoader<F, C = NoCache> {
     batch_fn: F,
@@ -347,15 +347,15 @@ pub struct DataLoader<F, C = NoCache> {
 }
 
 impl<F> DataLoader<F, NoCache> {
-    /// ينشئ `DataLoader` دون كاش عبر النداءات ([`NoCache`]): يزيل تكرار المفاتيح داخل الدفعة الواحدة
-    /// دون استنساخ مهدر، ولتفعيل الكاش عبر نداءات الطلب نفسه استخدم [`DataLoader::with_cache`].
+    /// ينشئ `DataLoader` دون ذاكرة تخزين مؤقت عبر النداءات ([`NoCache`]): يزيل تكرار المفاتيح داخل الدفعة الواحدة
+    /// دون استنساخ مهدر، ولتفعيل ذاكرة التخزين المؤقت عبر نداءات الطلب نفسه استخدم [`DataLoader::with_cache`].
     pub fn new(batch_fn: F) -> Self {
         Self::with_cache(batch_fn, NoCache)
     }
 }
 
 impl<F, C> DataLoader<F, C> {
-    /// ينشئ `DataLoader` بكاش صريح مثل [`HashMapCache::default()`] لمنع تكرار الاستعلام لنفس المفتاح داخل الطلب.
+    /// ينشئ `DataLoader` بذاكرة تخزين مؤقت صريح مثل [`HashMapCache::default()`] لمنع تكرار الاستعلام لنفس المفتاح داخل الطلب.
     pub fn with_cache(batch_fn: F, cache: C) -> Self {
         Self {
             batch_fn,
@@ -364,8 +364,8 @@ impl<F, C> DataLoader<F, C> {
         }
     }
 
-    /// يحمّل مفتاحًا واحدًا؛ في وضع الكاش المفعّل يقرأ الإصابة عبر مرجع مستعار (`get_ref`) ويخزّن المفقود،
-    /// بينما في وضع [`NoCache`] يتخطى الكاش والاستنساخ بالكامل ويعيد القيمة مباشرةً من استدعاء دفعة واحد.
+    /// يحمّل مفتاحًا واحدًا؛ في وضع ذاكرة التخزين المؤقت المفعّل يقرأ الإصابة عبر مرجع مستعار (`get_ref`) ويخزّن المفقود،
+    /// بينما في وضع [`NoCache`] يتخطى ذاكرة التخزين المؤقت والاستنساخ بالكامل ويعيد القيمة مباشرةً من استدعاء دفعة واحد.
     pub fn load_one<K, V>(&mut self, key: K) -> Result<Option<V>, BatchLoaderError>
     where
         K: Eq + Hash + Clone,
@@ -389,7 +389,7 @@ impl<F, C> DataLoader<F, C> {
 
     /// يحمّل مجموعة مفاتيح داخل مخزن المستدعي `out`:
     /// - في وضع [`NoCache`]: يزيل تكرار المفاتيح وينفّذ `batch_fn` مرة واحدة ويعيد النتائج بترتيب الإدخال مباشرةً.
-    /// - في وضع الكاش المفعّل (مثل [`HashMapCache`]): يحل الإصابات في تمريرة واحدة عبر `get_ref` دون إعادة تجزئة
+    /// - في وضع ذاكرة التخزين المؤقت المفعّل (مثل [`HashMapCache`]): يحل الإصابات في تمريرة واحدة عبر `get_ref` دون إعادة تجزئة
     ///   أو استنساخ مزدوج، ثم يجلب المفاتيح المفقودة الفريدة في دفعة واحدة ويملأ الخانات المفقودة فقط.
     pub fn load_many_into<K, V>(
         &mut self,
@@ -496,7 +496,7 @@ impl<F, C> DataLoader<F, C> {
     }
 
     /// يحمّل مجموعة مفاتيح بترتيب الإدخال مع إزالة التكرار؛ في وضع [`NoCache`] ينفّذ دفعة واحدة
-    /// دون كاش عبر النداءات، وفي وضع [`HashMapCache`] يقرأ الإصابات بتمريرة واحدة عبر `get_ref`.
+    /// دون ذاكرة تخزين مؤقت عبر النداءات، وفي وضع [`HashMapCache`] يقرأ الإصابات بتمريرة واحدة عبر `get_ref`.
     pub fn load_many<K, V>(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError>
     where
         K: Eq + Hash + Clone,
@@ -514,7 +514,7 @@ impl<F, C> DataLoader<F, C> {
         self.batch_calls
     }
 
-    /// عدد المفاتيح المخزَّنة حاليًا في الكاش.
+    /// عدد المفاتيح المخزَّنة حاليًا في ذاكرة التخزين المؤقت.
     pub fn cached_len<K, V>(&self) -> usize
     where
         C: DataLoaderCache<K, V>,

@@ -63,7 +63,7 @@ println!("alarm_pin_high={}", pin.0);
 
 | الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
 | --- | --- | --- | --- |
-| **1. `PAC` (حزمة وصول المحيطيات)** | تغليف آلي (عبر `svd2rust`) لسجلات `MMIO` الخاصة بالشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **1. `PAC` (حزمة وصول المحيطيات)** | تغليف آلي (`svd2rust`) لسجلات العتاد المربوطة بالذاكرة (`MMIO`) مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
 | **2. `MCU HAL` / `Linux SBC HAL`** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
 | **4. `Driver` (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |

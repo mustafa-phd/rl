@@ -5,7 +5,7 @@
 //!    عبر `acquire_owned()` للضغط العكسي أو `try_acquire_owned()` لإسقاط الحمل الفوري (`Load Shedding` — HTTP 429/503)،
 //!    مع تحرير تلقائي للتصريح عبر RAII حتى عند حدوث `panic!`.
 //! 2. **مجمّع أنوية معالج ثابت (`DedicatedCpuPool`) مع `tokio::sync::oneshot`**: عزل الحسابات الكثيفة
-//!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة المفاعِل (`Reactor`) واستنزاف خيوط الحجب.
+//!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة `Reactor` واستنزاف خيوط الحجب.
 
 use crate::ActiveCountGuard;
 use std::collections::VecDeque;
@@ -312,7 +312,7 @@ impl DedicatedCpuPool {
         self.queue.close();
     }
 
-    /// إغلاق الطابور والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب مفاعِل Tokio.
+    /// إغلاق الطابور والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب `Reactor` في Tokio.
     pub async fn shutdown(mut self) {
         self.queue.close();
         let workers = std::mem::take(&mut self.workers);

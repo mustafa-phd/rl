@@ -148,7 +148,7 @@ fn request_batch_loader_eliminates_n_plus_one_queries() {
     assert_eq!(loader.batch_calls(), 1);
     assert_eq!(loader.cached_len(), 3);
 
-    // استدعاء لاحق داخل نفس الطلب للمفاتيح نفسها -> 0 استعلامات إضافية (من الكاش)
+    // استدعاء لاحق داخل نفس الطلب للمفاتيح نفسها -> 0 استعلامات إضافية (من ذاكرة التخزين المؤقت)
     let cached = loader.load_many_refs(&[1, 3]).unwrap();
     assert_eq!(
         cached.into_iter().map(|v| v.copied()).collect::<Vec<_>>(),

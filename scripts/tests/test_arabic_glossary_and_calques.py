@@ -17,8 +17,12 @@ from verifier.markdown_checks.arabic_glossary_registry import (
     COOKIE_CALQUE_RE,
     COOKIE_LOANWORD_RE,
     TRACKED_GLOSSARY_TERMS,
+    normalize_arabic_diacritics,
 )
-from verifier.markdown_checks.arabic_term_glossing import verify_first_use_term_glossing
+from verifier.markdown_checks.arabic_term_glossing import (
+    verify_first_use_term_glossing,
+    verify_glossary_registry_parity,
+)
 from verifier.markdown_checks.let_underscore_drop import verify_arabic_terminology_hygiene
 from verifier.markdown_checks.web_and_level09_guards import _TOKEN_LOANWORD_LEGACY_CEILINGS
 
@@ -182,17 +186,68 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             verify_first_use_term_glossing(lesson, glossed_text, root, glossed_errors)
             self.assertEqual(glossed_errors, [])
 
-    def test_first_use_glossing_skips_glossary_and_readme_files(self) -> None:
+    def test_first_use_glossing_skips_glossary_and_enforces_root_and_level_readmes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for rel in ("GLOSSARY.md", "README.md", "level-01-foundations/README.md"):
+            glossary = root / "GLOSSARY.md"
+            glossary_text = "# قاموس المصطلحات\n\nنذكر LLVM و Miri و gRPC هنا.\n"
+            glossary.write_text(glossary_text, encoding="utf-8")
+            glossary_errors: list[str] = []
+            verify_first_use_term_glossing(glossary, glossary_text, root, glossary_errors)
+            self.assertEqual(glossary_errors, [], "GLOSSARY.md should be skipped")
+
+            for rel in ("README.md", "level-01-foundations/README.md"):
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 text = "# العنوان\n\nنذكر LLVM و Miri و gRPC هنا.\n"
                 path.write_text(text, encoding="utf-8")
                 errors: list[str] = []
                 verify_first_use_term_glossing(path, text, root, errors)
-                self.assertEqual(errors, [], rel)
+                joined = "\n".join(errors)
+                for term in ("LLVM", "Miri", "gRPC"):
+                    self.assertIn(f"`{term}`", joined, f"{rel} should enforce `{term}`")
+
+    def test_glossary_registry_parity_passes_on_repo_and_flags_missing_acronym(self) -> None:
+        repo_errors: list[str] = []
+        verify_glossary_registry_parity(REPO_ROOT, repo_errors)
+        self.assertEqual(repo_errors, [])
+        self.assertGreaterEqual(len(TRACKED_GLOSSARY_TERMS), 80)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            glossary = root / "GLOSSARY.md"
+            glossary.write_text(
+                "# قاموس المصطلحات\n\n"
+                "| المصطلح | الشرح |\n"
+                "| --- | --- |\n"
+                "| **LLVM** | محرّك تحسين |\n"
+                "| **XYZZY** | مصطلح جديد غير مسجّل |\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_glossary_registry_parity(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("XYZZY", errors[0])
+
+    def test_first_use_glossing_honors_exclude_context_for_redis_nx(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            redis_lesson = root / "level-05-web-and-databases" / "05-redis.md"
+            redis_lesson.parent.mkdir(parents=True)
+            redis_text = "# 5.5 Redis\n\nنستخدم أمر `Redis SET key val NX EX 30` لمنع التكرار.\n"
+            redis_lesson.write_text(redis_text, encoding="utf-8")
+            redis_errors: list[str] = []
+            verify_first_use_term_glossing(redis_lesson, redis_text, root, redis_errors)
+            self.assertEqual(redis_errors, [])
+
+            elf_lesson = root / "level-11-offensive-defensive-and-binary-security" / "01-elf.md"
+            elf_lesson.parent.mkdir(parents=True)
+            elf_text = "# 11.1 ELF\n\nيفحص النظام حماية NX قبل التنفيذ.\n"
+            elf_lesson.write_text(elf_text, encoding="utf-8")
+            elf_errors: list[str] = []
+            verify_first_use_term_glossing(elf_lesson, elf_text, root, elf_errors)
+            self.assertEqual(len(elf_errors), 1)
+            self.assertIn("`NX`", elf_errors[0])
 
     def test_token_loanword_legacy_ceilings_are_ratcheted_to_zero(self) -> None:
         self.assertEqual(_TOKEN_LOANWORD_LEGACY_CEILINGS, {})
@@ -266,24 +321,79 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             self.assertEqual(len(mixed_errors), 1)
             self.assertIn("compiler-calque", mixed_errors[0])
 
-    def test_cookie_calque_enforced_in_rust_doc_comments_without_flagging_markdown_only_rules(self) -> None:
+    def test_terminology_rules_enforced_in_rust_comments_without_flagging_markdown_only_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rs_file = root / "examples" / "level-06-web-security" / "src" / "csrf.rs"
             rs_file.parent.mkdir(parents=True)
             rs_text = (
                 "/// يتحقق من تطابق رمز الكعكة مع رمز الترويسة.\n"
-                "/// طلبات مصادَق عليها بالكعكات.\n"
-                "// تعليق قديم يذكر الكاش فقط ولا يخضع لقواعد Markdown-only في هذا النطاق.\n"
+                "// ❌ تحميل البايتكود عبر البروكسي من الكاش.\n"
+                "// يعمل الكريت مع التوكن في صدفة النظام بقفل مسممة.\n"
+                "// ملاحظة: المصرف يتحقق من أسلاك التنفيذ.\n"
                 "pub fn verify() {}\n"
             )
             rs_file.write_text(rs_text, encoding="utf-8")
             errors: list[str] = []
             verify_arabic_terminology_hygiene(rs_file, rs_text, root, errors)
             joined = "\n".join(errors)
-            self.assertIn("cookie-calque", joined)
+            for rule in (
+                "cookie-calque",
+                "bytecode-loanword",
+                "proxy-loanword",
+                "cache-loanword",
+                "crate-loanword",
+                "token-loanword",
+                "shell-calque",
+                "poisoned-adj-calque",
+            ):
+                self.assertIn(rule, joined, f"Expected `{rule}` in .rs comment")
             self.assertIn("(in Rust comment)", joined)
-            self.assertNotIn("cache-loanword", joined)
+            self.assertNotIn("compiler-calque", joined)
+            self.assertNotIn("thread-wire-calque", joined)
+
+    def test_diacritic_normalization_fenced_blocks_and_wave13b_allowlists(self) -> None:
+        self.assertEqual(normalize_arabic_diacritics("المُفاعِل"), "المفاعل")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-04-concurrency-and-tokio" / "09-sample.md"
+            lesson.parent.mkdir(parents=True)
+            bad_text = (
+                "# 4.9 اختبار التشكيل والأسوار\n\n"
+                "يدير المُفاعِل الأحداث في الخلفية.\n\n"
+                "```console\n"
+                "# ❌ تشغيل البايتكود خلف البروكسي داخل قشرة أوامر\n"
+                "$ cargo run\n"
+                "```\n\n"
+                "```\n"
+                "مخطط: الكريت يرسل التوكن إلى حالة مسممة\n"
+                "```\n"
+            )
+            lesson.write_text(bad_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, bad_text, root, errors)
+            joined = "\n".join(errors)
+            for marker in (
+                "مفاعل",
+                "bytecode-loanword",
+                "proxy-loanword",
+                "shell-calque",
+                "crate-loanword",
+                "token-loanword",
+                "poisoned-adj-calque",
+            ):
+                self.assertIn(marker, joined, f"Expected `{marker}` in errors:\n{joined}")
+
+            safe_text = (
+                "# 4.9 اختبار السياقات المسموحة\n\n"
+                "يعمل كاشف الأخطاء مع الأداة الكاشفة حتى بلوغ الحد الأقصى.\n"
+                "نصدّ هجوم بيانات مسممة وتسميم الذاكرة المخبأة، وتعلّم ASan المنطقة الحمراء (redzone) بأنها مسممة.\n"
+                "لا تقل كاش ولا بايتكود ولا بروكسي في الشرح العربي.\n"
+            )
+            lesson.write_text(safe_text, encoding="utf-8")
+            safe_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, safe_text, root, safe_errors)
+            self.assertEqual(safe_errors, [])
 
 
 if __name__ == "__main__":

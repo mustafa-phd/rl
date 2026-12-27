@@ -342,17 +342,6 @@ def verify_examples_no_production_expect(
         )
 
 
-def verify_level12_verification_no_production_expect(
-    filtered_raw: str,
-    masked_code: str,
-    rel_posix: str,
-    errors: List[str],
-) -> None:
-    """Reject production `.expect()` calls in `examples/level-12-verification/src/`
-    outside `#[cfg(test)]` items via `ex-guard-audit`."""
-    verify_examples_no_production_expect(filtered_raw, masked_code, rel_posix, errors)
-
-
 _TTL_STORE_DUP_HMAC_FNS: frozenset[str] = frozenset(
     {
         "init_hmac_sha256",

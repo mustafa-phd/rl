@@ -1,4 +1,4 @@
-//! التحقق التدفقي دون تخصيص من ترويسات استجابة الكاش (`Cache-Control` و `Vary`).
+//! التحقق التدفقي دون تخصيص من ترويسات استجابة التخزين المؤقت (`Cache-Control` و `Vary`).
 
 use super::CacheError;
 use crate::protocol::smuggling::is_valid_http_token_byte;
@@ -173,7 +173,7 @@ fn validate_vary_syntax(raw: &str) -> Result<bool, CacheError> {
     Ok(has_wildcard)
 }
 
-/// مستوى خصوصية الاستجابة عند حدّ التحقق من ترويسات الكاش (`Cache-Control` و`Vary`).
+/// مستوى خصوصية الاستجابة عند حدّ التحقق من ترويسات التخزين المؤقت (`Cache-Control` و`Vary`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CacheVisibility {
     /// استجابة مصادَق عليها: تتطلب `no-store` و`private` غير مقيّدَين وتمنع `public`/`max-age`.
@@ -182,7 +182,7 @@ pub enum CacheVisibility {
     Public,
 }
 
-/// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`) وفق [`CacheVisibility`]:
+/// يتحقق من سياسة ترويسات استجابة التخزين المؤقت (`Cache-Control` و `Vary`) وفق [`CacheVisibility`]:
 /// - للاستجابات المصادَق عليها ([`CacheVisibility::Authenticated`]): يُلزم وجود `no-store` و `private`
 ///   غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
 /// - للاستجابات العامة القابلة للتخزين المؤقت ([`CacheVisibility::Public`]): يُلزم إدراج كل ترويسة مؤثّرة

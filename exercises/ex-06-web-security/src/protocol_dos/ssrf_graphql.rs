@@ -123,7 +123,7 @@ pub enum ProtocolError {
     LimitOverrun,
     /// تسمّم قفل الحالة الداخلية (`Mutex` poisoned).
     StatePoisoned,
-    /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع الكاش أو ترويسة `Cache-Control`/`Vary` غير صالحة).
+    /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع التخزين المؤقت أو ترويسة `Cache-Control`/`Vary` غير صالحة).
     CachePolicyViolation,
     /// عنوان IP مستهدف محظور ضمن نطاق خاص أو محلي أو سحابي أو صيغة رقمية قديمة لـ SSRF.
     SsrfBlockedIp,

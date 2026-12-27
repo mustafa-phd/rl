@@ -19,7 +19,7 @@ pub fn verify_pinned_fingerprint(expected: &[u8; 32], candidate: &[u8; 32]) -> b
     bool::from(expected.ct_eq(candidate))
 }
 
-/// بحث ثابت الزمن والكاش في جدول S-Box عبر `subtle::ConditionallySelectable`؛
+/// بحث ثابت الزمن والتخزين المؤقت في جدول S-Box عبر `subtle::ConditionallySelectable`؛
 /// يزور جميع الخانات دون فهرسة تعتمد على `secret_idx` (الدرس 11.2).
 pub fn ct_lookup<const N: usize>(table: &[u8; N], secret_idx: usize) -> u8 {
     let target = secret_idx as u64;

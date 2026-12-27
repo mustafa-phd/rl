@@ -100,7 +100,6 @@ from .lesson_exercise_anti import (
     extract_lesson_challenge_prompt, verify_lesson_exercise_anti_spoilers,
 )
 from .extract_challenge_requested import (
-    _CROSS_LEVEL_DRILL_IGNORED_FNS, _CROSS_LEVEL_DRILL_IGNORED_TRAITS,
     _UNIFIED_DRILL_IGNORED_SYMBOLS, _collect_all_exercise_todo_free_fns,
     _collect_unified_drill_symbols, _extract_lesson_challenge_spans,
     _extract_top_level_rust_symbols, extract_challenge_requested_signatures,

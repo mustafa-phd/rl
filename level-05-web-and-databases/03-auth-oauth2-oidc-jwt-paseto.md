@@ -424,7 +424,7 @@ assert_eq!(oidc::OidcValidationPolicy::strict("https://idp.test", 5, 900).unwrap
 
 **المشكلة:** استخدام أسلوب مصادقة واحد (كجلسات المتصفح أو `JWT`) لجميع البيئات — من تطبيقات الويب إلى التواصل المباشر بين الخوادم وسكربتات سطر الأوامر — يُعقّد التشغيل أو يضعف العزل الأمني.
 
-**التشبيه:** اختيار أسلوب المصادقة يشبه **اختيار وسيلة الإثبات المناسبة للموقف**: بطاقة زيارة لمراجع شباك (`Cookie` خادمية)، جواز سفر دولي عند عبور حدود شركاء (`OIDC`/`JWT`)، أو شارة موظّف داخلية بين أقسام الشركة (`PASETO`/`API Keys`/`mTLS`)؛ ويتوقف التشبيه لأن الأنظمة الكبيرة تجمع عادةً أسلوبًا للبشر وآخر لتواصل الخدمات.
+**التشبيه:** اختيار أسلوب المصادقة يشبه **اختيار وسيلة الإثبات المناسبة للموقف**: بطاقة زيارة لمراجع شباك (`Cookie` خادمية)، جواز سفر دولي عند عبور حدود شركاء (`OIDC`/`JWT`)، أو شارة موظّف داخلية بين أقسام الشركة (`PASETO`/`API Keys`/التوثيق المتبادل `mTLS`)؛ ويتوقف التشبيه لأن الأنظمة الكبيرة تجمع عادةً أسلوبًا للبشر وآخر لتواصل الخدمات.
 
 عندما يتحدث خادم مع خادم آخر أو يعمل سكربت `CLI` داخل خط `CI`، لا يوجد متصفح ولا مستخدم يضغط «تسجيل الدخول». هنا تبرز **مفاتيح API** أو **بروتوكول أمان طبقة النقل المتبادل (`mTLS` — Mutual TLS)**. يلخّص الجدول التالي أسلوب المصادقة الأنسب لكل حالة:
 
@@ -505,7 +505,7 @@ println!("scope guard ok");
 للإبقاء على هذا الدرس مركّزًا على تدفقات المصادقة والتفويض وبوابة `Typestate` التشفيرية، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
 - المقارنة ثابتة الزمن الإنتاجية عبر **`subtle::ConstantTimeEq`** (مع مثال تعليمي بـ `std::hint::black_box` للمكتبة القياسية فقط بلا ضمان تشفيري لثبات الزمن) والتأطير الثنائي `PAE`.
 - إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS` بـ `Pre-Lookup Gate` و`Single-Flight` و`Cancel-Safety`.
-- إلغاء `jti` حتى `exp + leeway` عبر خطّاف المطالبات المستعارة (`JwtClaimsRef`) بصفر تخصيصات كومة وأخطاء الرفض (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
+- إلغاء `jti` حتى `exp + leeway` عبر خطّاف المطالبات المستعارة (`JwtClaimsRef`) بصفر تخصيصات كومة وأخطاء الرفض (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل عبر إثبات حيازة المفتاح (`DPoP`/`mTLS`).
 - **وحدات `auth/` (المفاتيح والرموز):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwksError`)، وتوقيع JWT في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256` و`verify_jwt_hs256`)، وPASETO في [`auth/paseto.rs`](../examples/level-05-web-db/src/auth/paseto.rs) (`seal_paseto_v4_local` و`open_paseto_v4_local`).
 - **وحدات `auth/` (PKCE والإلغاء وTypestate):** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`)، وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore`)، وبوابة `AuthToken` في [`auth/typestate.rs`](../examples/level-05-web-db/src/auth/typestate.rs) (`Unverified` و`Verified`).
 - **حزم البدائيات المشتركة:** تفوّض الحزمة التوقيع إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)، وتصفير الأسرار إلى [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs)، ومخزن الإلغاء (`BoundedTtlStore` و`Clock` و`FutureDeadline`) إلى [`examples/ttl-store/src/lib.rs`](../examples/ttl-store/src/lib.rs).

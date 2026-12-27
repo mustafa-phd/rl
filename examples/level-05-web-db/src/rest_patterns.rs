@@ -322,7 +322,7 @@ impl EntityTag {
         Self::try_new(EntityTagStrength::Strong, tag)
     }
 
-    /// ينشئ `ETag` ضعيفًا (مناسب للتكافؤ الدلالي في `If-None-Match` والكاش) بعد التحقق من `etagc`.
+    /// ينشئ `ETag` ضعيفًا (مناسب للتكافؤ الدلالي في `If-None-Match` والتخزين المؤقت) بعد التحقق من `etagc`.
     pub fn try_weak(tag: impl Into<String>) -> Result<Self, RestPatternError> {
         Self::try_new(EntityTagStrength::Weak, tag)
     }

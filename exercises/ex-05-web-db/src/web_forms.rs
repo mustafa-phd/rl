@@ -185,7 +185,7 @@ pub fn validate_upload_payload<'a>(
 // القسم 3: الجلسات الخادمية وتدوير معرّف الجلسة (`Session Fixation Defense`)
 // ============================================================================
 
-/// سياسة `SameSite` لكوكي الجلسة (تستبعد `None` افتراضيًا لحماية CSRF).
+/// سياسة `SameSite` لملف تعريف ارتباط الجلسة (تستبعد `None` افتراضيًا لحماية CSRF).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CookieSameSite {
     Lax,
@@ -202,7 +202,7 @@ impl CookieSameSite {
     }
 }
 
-/// أخطاء سياسة الكوكي ومخزن الجلسات الخادمي.
+/// أخطاء سياسة ملف تعريف الارتباط ومخزن الجلسات الخادمي.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStoreError {
@@ -213,7 +213,7 @@ pub enum SessionStoreError {
     Expired,
 }
 
-/// سياسة كوكي جلسة محصّنة (بحقول خاصة ومُنشئ مُحقَّق).
+/// سياسة ملف تعريف ارتباط جلسة محصّنة (بحقول خاصة ومُنشئ مُحقَّق).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCookiePolicy {
     name: String,
@@ -223,7 +223,7 @@ pub struct SessionCookiePolicy {
 }
 
 impl SessionCookiePolicy {
-    /// ينشئ سياسة كوكي جلسة بعد التحقق من:
+    /// ينشئ سياسة ملف تعريف ارتباط جلسة بعد التحقق من:
     /// - اسم غير فارغ يحتوي فقط على أحرف/أرقام ASCII أو `-` أو `_`.
     /// - `ttl_secs > 0`.
     /// - إذا بدأ الاسم بـ `"__Host-"` فيجب أن يكون `secure == true`.
@@ -236,7 +236,7 @@ impl SessionCookiePolicy {
         todo!("تحقق من قواعد اسم الكوكي وبادئة __Host- وttl_secs")
     }
 
-    /// يعيد اسم الكوكي.
+    /// يعيد اسم ملف تعريف الارتباط.
     pub fn name(&self) -> &str {
         &self.name
     }

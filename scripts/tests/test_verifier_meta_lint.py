@@ -197,6 +197,42 @@ class VerifierMetaLintTests(unittest.TestCase):
             )
             self.assertFalse(any("clean_mod.py" in e for e in errors), errors)
 
+    def test_rejects_unused_private_constant_and_wrapper_reexported_via_init(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg = root / "scripts" / "verifier" / "sample_pkg"
+            pkg.mkdir(parents=True)
+            (pkg / "mod.py").write_text(
+                "import re\n\n"
+                "_LIVE_RE = re.compile(r'ok')\n"
+                "_DEAD_ALIAS_RE = _LIVE_RE\n"
+                "_DEAD_SET: frozenset[str] = frozenset({'x'})\n\n"
+                "def real_check(s: str) -> bool:\n"
+                "    return bool(_LIVE_RE.search(s))\n\n"
+                "def compat_wrapper(s: str) -> bool:\n"
+                "    \"\"\"Thin forwarding wrapper.\"\"\"\n"
+                "    return real_check(s)\n",
+                encoding="utf-8",
+            )
+            (pkg / "__init__.py").write_text(
+                "from .mod import _DEAD_ALIAS_RE, _DEAD_SET, compat_wrapper, real_check\n"
+                "__all__ = ['_DEAD_ALIAS_RE', '_DEAD_SET', 'compat_wrapper', 'real_check']\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.sample_pkg import real_check\n\n"
+                "def main() -> bool:\n"
+                "    return real_check('ok')\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("_DEAD_ALIAS_RE", joined)
+            self.assertIn("_DEAD_SET", joined)
+            self.assertIn("compat_wrapper", joined)
+            self.assertNotIn("real_check", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

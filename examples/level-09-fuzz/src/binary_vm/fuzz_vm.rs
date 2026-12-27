@@ -1,10 +1,10 @@
-//! أهداف الاختبار العشوائي الخام والمهيكَل لآلة البايت كود المحدودة الموارد
+//! أهداف الاختبار العشوائي الخام والمهيكَل لآلة الشيفرة الوسيطة المحدودة الموارد
 //! ([`VmInsn`]، [`encode_vm_program`]، [`fuzz_vm_structured`]، [`fuzz_run_vm`]).
 
 use arbitrary::{Arbitrary, Unstructured};
 use level_09_crypto_pqc::binary_vm;
 
-/// تعليمة بايت كود مهيكَلة لتوليد برامج آلة البايت كود عبر `#[derive(Arbitrary)]`
+/// تعليمة شيفرة وسيطة مهيكَلة لتوليد برامج آلة الشيفرة الوسيطة عبر `#[derive(Arbitrary)]`
 /// وتجاوز الرفض المبكّر للبايتات العشوائية عند التحقق السكوني.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmInsn {
@@ -38,7 +38,7 @@ impl VmInsn {
     }
 }
 
-/// يرمّز تسلسل تعليمات [`VmInsn`] إلى بايت كود خام مع خيار تحويل أهداف القفز إلى إزاحات تعليمات
+/// يرمّز تسلسل تعليمات [`VmInsn`] إلى شيفرة وسيطة خام مع خيار تحويل أهداف القفز إلى إزاحات تعليمات
 /// صالحة وخيار حصر معاملات الذاكرة ضمن `MAX_MEM` للوصول إلى مسارات التنفيذ العميقة.
 pub fn encode_vm_program(insns: &[VmInsn], resolve_jumps: bool, clamp_slots: bool) -> Vec<u8> {
     let mut offsets = Vec::with_capacity(insns.len());
@@ -92,7 +92,7 @@ pub fn encode_vm_program(insns: &[VmInsn], resolve_jumps: bool, clamp_slots: boo
     code
 }
 
-/// هدف اختبار عشوائي واعي بالبنية لآلة البايت كود يولّد تسلسلات [`VmInsn`]
+/// هدف اختبار عشوائي واعي بالبنية لآلة الشيفرة الوسيطة يولّد تسلسلات [`VmInsn`]
 /// ويختبرها عبر [`binary_vm::VerifiedProgram::verify`] ثم `execute` دون `panic!`،
 /// مع وضعَي حدود صريحين لطول [`binary_vm::MAX_CODE_LEN`] (`4096`) و`MAX_CODE_LEN + 1` (`4097`).
 pub fn fuzz_vm_structured(data: &[u8]) {
@@ -167,7 +167,7 @@ pub fn fuzz_vm_structured(data: &[u8]) {
     fuzz_run_vm(&code);
 }
 
-/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة الشيفرة الوسيطة بميزانية وقود محدودة
 /// تحت كل من غياب الصلاحيات (`0`) ومنح `CAP_EMIT` بعد تحقق سكوني واحد عبر [`binary_vm::VerifiedProgram`].
 pub fn fuzz_run_vm(data: &[u8]) {
     const FUZZ_VM_FUEL: u32 = 256;

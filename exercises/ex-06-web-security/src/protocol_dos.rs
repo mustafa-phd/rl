@@ -9,8 +9,8 @@
 //! 6. **حارس قنابل فك الضغط (`check_decompression_budget`):** سقف الحجم المطلق ونسبة التضخّم.
 //! 7. **تطبيع المسار ضد Patch Bypass (`is_admin_path`):** تجريد معاملات `;` قبل تطبيع `.`/`..` لصدّ `/public/..;/admin` و `/public/..%3b/admin`.
 //! 8. **كشف سجلات CNAME المعلّقة (`detect_dangling_cname`):** منع Subdomain Takeover.
-//! 9. **مطبّع مفتاح الكاش (`canonicalize_cache_key`):** صدّ `Unkeyed Headers` و `Fat GET/HEAD` و `Parameter Cloaking` و `Web Cache Deception`.
-//! 10. **مدقّق ترويسات استجابة الكاش (`validate_cache_response_headers`):** تحليل `Cache-Control` وفق `RFC 9111 §5.2` و `Vary` وفق `RFC 9110 §12.5.5`.
+//! 9. **مطبّع مفتاح التخزين المؤقت (`canonicalize_cache_key`):** صدّ `Unkeyed Headers` و `Fat GET/HEAD` و `Parameter Cloaking` و `Web Cache Deception`.
+//! 10. **مدقّق ترويسات استجابة التخزين المؤقت (`validate_cache_response_headers`):** تحليل `Cache-Control` وفق `RFC 9111 §5.2` و `Vary` وفق `RFC 9110 §12.5.5`.
 
 mod parsing_cache;
 mod ssrf_graphql;

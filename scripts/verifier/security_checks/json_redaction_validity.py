@@ -125,22 +125,6 @@ def run_ex_guard_audit(
     return run_ex_guard_audit_files(repo_root, files, mode=mode)
 
 
-def audit_rust_snippet_safety(
-    repo_root: pathlib.Path,
-    snippet: str,
-) -> List[Dict[str, object]]:
-    """Audit a Rust code snippet for undocumented `unsafe { ... }` blocks via `ex-guard-audit`."""
-    return audit_ast_checks_via_audit(snippet, ["safety"], repo_root=repo_root)
-
-
-def audit_rust_snippet_verifier(
-    repo_root: pathlib.Path,
-    snippet: str,
-) -> List[Dict[str, object]]:
-    """Audit a Rust code snippet for unsealed verifier traits / secret derives via `ex-guard-audit`."""
-    return audit_ast_checks_via_audit(snippet, ["verifier"], repo_root=repo_root)
-
-
 def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     """Collect `.rs` files under `examples/` and `exercises/` eligible for unsafe-governance audit."""
     audit_files: List[pathlib.Path] = []

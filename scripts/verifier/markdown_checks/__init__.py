@@ -152,9 +152,9 @@ from .pedagogical_ordering import (
     CURRICULUM_PEDAGOGY_RATCHET, DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
     _ALL_LEVEL_PREFIXES, _ARABIC_PROSE_CHAR_RE, _FNV1A_BAN_RE, _FNV1A_BENIGN_ALLOWLIST,
     _JAMMED_MULTI_FN_RE, _L10_CRATE_SRC_DIRS, _L10_EXTERNAL_AND_KERNEL_SYMBOLS,
-    _L10_L12_LEVEL_PREFIXES, _L10_PROSE_BACKTICK_FN_RE, _L10_RUST_IDENT_RE,
+    _L10_PROSE_BACKTICK_FN_RE, _L10_RUST_IDENT_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _L1_1_CAST_PITFALL_HEADING_RE, _L1_1_CLEAN_CAST_HEADING_RE,
-    _L1_1_PREMATURE_CARGO_RE, _LEVEL_06_FNV1A_BAN_RE, _LEVEL_10_DIR_NAME,
+    _L1_1_PREMATURE_CARGO_RE, _LEVEL_10_DIR_NAME,
     _LEVEL_QUALITY_ENFORCED_PREFIXES, _POST_CODE_SYNTAX_BREAKDOWN_RE,
     _PREDICT_SECTION_HEADING_RE, _PRINTLN_MACRO_RE, _SECURITY_DRIFT_ALLOW_PRAGMA_RE,
     _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS, _TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST,
@@ -235,7 +235,10 @@ from .arabic_glossary_registry import (
     ContextAwareCalqueRule,
     GlossaryTermSpec,
 )
-from .arabic_term_glossing import verify_first_use_term_glossing
+from .arabic_term_glossing import (
+    verify_first_use_term_glossing,
+    verify_glossary_registry_parity,
+)
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
 from .level11_regression_guards import (
     verify_double_negation_sync_send_guard,

@@ -1,15 +1,15 @@
 # المستوى 5: واجهات الويب، `gRPC`، `GraphQL`، وقواعد البيانات (كورس مستقل بذاته)
 
-**يؤهّلك هذا الكورس المستقل لبناء خدمات خلفية إنتاجية عالية الموثوقية بلغة Rust عبر `Axum` و `tonic` (`gRPC`/`gRPC-Web`) و `async-graphql` (`DataLoader`)، مع طبقات `tower` للضغط العكسي، وقواعد بيانات موثوقة (`sqlx`، `libsql`/Turso، `Diesel`، `redb`)، ومصادقة حديثة (`OAuth 2.0`/`PKCE`/`OIDC`/`JWT`/`PASETO`/مفاتيح API).**
+**يؤهّلك هذا الكورس المستقل لبناء خدمات خلفية إنتاجية عالية الموثوقية بلغة Rust عبر `Axum` و `tonic` (بروتوكول الاستدعاء البعيد `gRPC`/`gRPC-Web`) و `async-graphql` (`DataLoader`)، مع طبقات `tower` للضغط العكسي، وقواعد بيانات موثوقة (`sqlx`، `libsql`/Turso، `Diesel`، `redb`)، ومصادقة حديثة (بروتوكول التفويض `OAuth 2.0` وإثبات تبادل الرمز `PKCE` والهوية `OIDC` ورموز الويب `JWT` والرموز الأمنية `PASETO` ومفاتيح API).**
 
 > **كورس مستقل بذاته:** صُمّم هذا المستوى ليبدأ من المبادئ الأولى ببرنامج عملي قصير في كل درس (مع طلبات واستجابات حقيقية)، ثم يشرح *لماذا* و *كيف* يعمل كل مفهوم بلغة عربية واضحة وبفكرة واحدة في كل قسم، قبل الانتقال إلى ملحق التحصين الإنتاجي المتقدّم في نهاية الدرس.
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
 - بناء خدمات `HTTP`/`REST` إنتاجية بـ `Axum` و `hyper` و `reqwest` مع مستخرجات (`FromRequestParts`)، `Idempotency-Key`، `ETag`/`If-Match`، ترقيم المؤشر (`Keyset`)، `RFC 9457`، وفحوصات `/healthz`/`/readyz`.
-- تصميم خدمات `gRPC` بـ `tonic` و `Protobuf` فوق `HTTP/2`، ودعم تأطير `gRPC-Web` و `CORS`، وتركيب طبقات وسيط `tower` (`Timeout`، `ConcurrencyLimit`، `LoadShed`).
+- تصميم خدمات `gRPC` بـ `tonic` و `Protobuf` فوق `HTTP/2`، ودعم تأطير `gRPC-Web` ومشاركة الموارد عبر الأصول (`CORS`)، وتركيب طبقات وسيط `tower` (`Timeout`، `ConcurrencyLimit`، `LoadShed`).
 - بناء واجهات `GraphQL` محصَّنة بـ `async-graphql` تحلّ مشكلة `N+1` عبر `DataLoader` على نطاق الطلب وتفرض سقوف العمق والتعقيد والأسماء المستعارة و `Persisted Queries`.
-- إتقان أساسيات قواعد البيانات (`PRIMARY`/`FOREIGN KEY`، إثبات حقن SQL، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، مستويات عزل `ACID` و `WAL` و `BEGIN IMMEDIATE`) وتطبيقها عبر `sqlx` و `libsql`/Turso و `Diesel` و `redb`.
+- إتقان أساسيات قواعد البيانات (`PRIMARY`/`FOREIGN KEY`، إثبات حقن SQL، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، وضمانات المعاملات `ACID` وسجل الكتابة المسبقة `WAL` و `BEGIN IMMEDIATE`) وتطبيقها عبر `sqlx` و `libsql`/Turso و `Diesel` و `redb`.
 - بناء مصادقة وتفويض يقلّصان فئات الثغرات الشائعة معماريًا بـ `Typestate` المختوم والساعة الحقيقية، وإتقان `JWT` المثبَّت و `PASETO v4` و `OAuth 2.0 + PKCE (S256)` و `OIDC` ومفاتيح API والتدوير بلا توقف.
 
 ---
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | **CS50 (Harvard)** | البدء بأصغر برنامج يعمل فعليًا مع طلب واستجابة حقيقيين، وتبسيط المفاهيم خطوة بخطوة بلا مصطلحات غير معرَّفة | 5.1، 5.2، 5.3 |
 | ***Zero To Production in Rust*** | بناء خدمات `Axum`/`tower` حقيقية، مسابير الصحة، `Idempotency`، مجمّعات الاتصالات، والمصادقة الإنتاجية | 5.1، 5.1ب، 5.2، 5.3، 5.3ب |
-| **CMU 15-445 (Database Systems)** | الجداول والمفاتيح، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، ومعاملات ومستويات عزل `ACID`/`MVCC`/`WAL` | 5.2 |
+| **CMU 15-445 (Database Systems)** | الجداول والمفاتيح، `INNER`/`LEFT JOIN`، فهارس `B-Tree`، وضمانات `ACID` وعزل تعدد النسخ `MVCC` وسجل `WAL` | 5.2 |
 
 ### الدخول المستقل والتمهيد الذاتي
 
@@ -42,10 +42,10 @@
 | 5.1ب | [خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](./01b-grpc-tonic-and-tower-middleware.md) | صيغة نقل `Protobuf`، أنماط `gRPC` الأربعة، تأطير `gRPC-Web` و `CORS`، وتركيب طبقات `tower`. |
 | 5.1ج | [`GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](./01c-graphql-in-rust-and-security.md) | `async-graphql`، حل `N+1` بـ `DataLoader`، وسقوف العمق/التعقيد/المقاطع الدائرية و `Persisted Queries`. |
 | 5.2 | [قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الجداول والمفاتيح، إثبات حقن SQL، `JOIN`، فهارس `B-Tree`، معاملات وعزل `ACID`/`WAL`، ومنظومة `sqlx`/`libsql`/`Diesel`/`redb`. |
-| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بساعة النظام الحقيقية، `Typestate` مقاوم للتزوير، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، و `OIDC`/`JWKS`. |
-| 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية وبصمة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
+| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بساعة النظام، `Typestate`، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، ومجموعة المفاتيح العامة `JWKS`. |
+| 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية ووسم مصادقة الرسالة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
 | 5.4 | [القوالب ورفع الملفات والجلسات في الويب](./04-templates-uploads-and-sessions.md) | القوالب والترميز التلقائي و`ammonia`، رفع الملفات الآمن بالبايتات السحرية، والجلسات الخادمية وتدويرها عند الدخول. |
-| 5.5 | [دليل التحصين المتقدّم للإنتاج في المستوى 5](./advanced-hardening.md) | `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb`/`HRTB`/`Expand-and-Contract`، و`PAE`/`JWKS`/`KeyedTtlStore`. |
+| 5.5 | [دليل التحصين المتقدّم للإنتاج في المستوى 5](./advanced-hardening.md) | `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb` وقيود السمات العليا `HRTB`، و`PAE`/`KeyedTtlStore`. |
 
 ---
 
@@ -126,5 +126,5 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db \
 
 - **المستوى السابق:** [المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع](../level-04-concurrency-and-tokio/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
-- **المستوى التالي:** [المستوى 6: أمن الويب وثغرات التطبيقات و OWASP بلغة Rust](../level-06-web-and-application-security/README.md)
+- **المستوى التالي:** [المستوى 6: أمن الويب وثغرات التطبيقات ومعايير أمان تطبيقات الويب (`OWASP`) بلغة Rust](../level-06-web-and-application-security/README.md)
 - **مشروع الجسر بعد المستويين 5 و 6:** [مشروع `mini-cms` التطبيقي](../capstones/mini-cms/README.md) (دمج الويب وقواعد البيانات مع دفاعات المستوى 6)

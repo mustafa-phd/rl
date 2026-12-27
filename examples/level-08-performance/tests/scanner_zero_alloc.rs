@@ -248,7 +248,7 @@ fn verify_returning_tape_single_pass_alloc() {
 fn verify_count_unique_cache_sets_zero_alloc() {
     use level_08_performance::count_unique_cache_sets;
 
-    // 1) جميع أحجام الكاش ضمن حدود المكدس (`num_sets <= 4096`) تعمل بصفر تخصيصات على الكومة (`AllocDelta::ZERO`)
+    // 1) جميع أحجام ذاكرة التخزين المؤقت ضمن حدود المكدس (`num_sets <= 4096`) تعمل بصفر تخصيصات على الكومة (`AllocDelta::ZERO`)
     ALLOC.assert_zero_allocs(
         "count_unique_cache_sets stack bitset (num_sets <= 4096)",
         || {
