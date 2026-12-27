@@ -463,9 +463,6 @@ fn test_wave7_valid_helper_decomposition() {
                 if p.is_null() {
                     panic!("null mmio pointer");
                 }
-                if (p as usize) == 1 {
-                    return 0;
-                }
                 // SAFETY: valid aligned pointer from UnsafeCell
                 unsafe { core::ptr::read_volatile(p) }
             }
@@ -481,8 +478,32 @@ fn test_wave7_valid_helper_decomposition() {
         "#,
     );
     if let Err(err) = verify_volatile_read_write_guard("src/mmio.rs", &valid_precond_macros) {
-        panic!("valid panic!/unreachable!/plain return preconditions must pass: {err}");
+        panic!("valid panic!/unreachable! preconditions must pass: {err}");
     }
+
+    let value_return_bypass = ParsedSource::parse_or_panic(
+        r#"
+        impl VolatileReg<u32> {
+            pub fn read(&self) -> u32 {
+                let p = self.inner.get();
+                if (p as usize) == 1 {
+                    return 0;
+                }
+                // SAFETY: valid aligned pointer from UnsafeCell
+                unsafe { core::ptr::read_volatile(p) }
+            }
+            pub fn write(&mut self, val: u32) {
+                let p = self.inner.get();
+                // SAFETY: exclusive valid aligned pointer from UnsafeCell
+                unsafe { core::ptr::write_volatile(p, val) }
+            }
+        }
+        "#,
+    );
+    assert!(
+        verify_volatile_read_write_guard("src/mmio.rs", &value_return_bypass).is_err(),
+        "value-returning `return 0` precondition must be rejected"
+    );
 }
 
 pub(super) fn run() {

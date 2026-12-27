@@ -3,7 +3,7 @@
 use syn::{Block, Expr, ExprMatch, PointerMutability};
 
 use super::super::shadow::{call_matches_name, unwrap_transparent};
-use super::{SpinOutcome, analyze_spin_block_ctx, analyze_spin_expr_ctx};
+use super::{IterExitKind, SpinOutcome, analyze_spin_block_ctx, analyze_spin_expr_ctx};
 use crate::ParsedSource;
 use ex_ast_core::ast::{
     ConstBoolScope, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
@@ -121,7 +121,7 @@ pub(super) fn analyze_spin_break(
             e,
             exit_flags,
             shadowed_exit_mask,
-            None,
+            IterExitKind::None,
             parsed,
             const_bools,
             block_labels,
@@ -200,7 +200,7 @@ pub(super) fn analyze_spin_match(
     em: &ExprMatch,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
-    bool_exit_val: Option<bool>,
+    exit_kind: IterExitKind,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
     block_labels: &mut Vec<String>,
@@ -209,7 +209,7 @@ pub(super) fn analyze_spin_match(
         &em.expr,
         exit_flags,
         shadowed_exit_mask,
-        None,
+        IterExitKind::None,
         parsed,
         const_bools,
         block_labels,
@@ -239,7 +239,7 @@ pub(super) fn analyze_spin_match(
                 g,
                 exit_flags,
                 arm_shadowed,
-                None,
+                IterExitKind::None,
                 parsed,
                 const_bools,
                 block_labels,
@@ -255,7 +255,7 @@ pub(super) fn analyze_spin_match(
                 &arm.body,
                 exit_flags,
                 arm_shadowed,
-                bool_exit_val,
+                exit_kind,
                 parsed,
                 const_bools,
                 block_labels,
@@ -350,7 +350,7 @@ fn analyze_spin_closure(
         &ec.body,
         exit_flags,
         cl_shadowed,
-        None,
+        IterExitKind::None,
         parsed,
         const_bools,
         block_labels,
@@ -381,7 +381,7 @@ pub(super) fn analyze_spin_nested_loop(
             h,
             exit_flags,
             shadowed_exit_mask,
-            None,
+            IterExitKind::None,
             parsed,
             const_bools,
             block_labels,
@@ -396,7 +396,7 @@ pub(super) fn analyze_spin_nested_loop(
         body,
         exit_flags,
         shadowed_exit_mask | body_pat_shadow,
-        None,
+        IterExitKind::None,
         parsed,
         const_bools,
         block_labels,

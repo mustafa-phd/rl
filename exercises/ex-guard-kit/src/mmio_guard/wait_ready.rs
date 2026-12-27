@@ -11,7 +11,7 @@ use syn::{Block, Expr, ExprMethodCall, Item, Stmt};
 use super::shadow::{
     call_matches_name, collect_while_exit_flags, macro_is_diverging, unwrap_transparent,
 };
-use super::spin_path::{analyze_spin_block, analyze_spin_expr};
+use super::spin_path::{IterExitKind, analyze_spin_block, analyze_spin_expr};
 use super::{
     block_unconditionally_reads_self, expr_unconditionally_reads_self,
     while_cond_unconditionally_reads,
@@ -48,19 +48,29 @@ const CONSUMING_LOOP_METHODS: &[&str] = &[
     "nth",
 ];
 
-fn iter_method_closure(mc: &ExprMethodCall) -> Option<(&syn::ExprClosure, Option<bool>)> {
+fn iter_method_exit_kind(method: &str) -> IterExitKind {
+    match method {
+        "any" | "find" | "position" | "rposition" => IterExitKind::Bool(true),
+        "all" => IterExitKind::Bool(false),
+        "try_for_each" | "try_fold" | "try_rfold" | "try_reduce" | "try_find" => {
+            IterExitKind::TryBreak
+        }
+        _ => IterExitKind::None,
+    }
+}
+
+fn iter_method_closure(mc: &ExprMethodCall) -> Option<(&syn::ExprClosure, IterExitKind)> {
     let method = ident_name(&mc.method);
-    let (arg_idx, exit_val) = match method.as_str() {
-        "any" => (0, Some(true)),
-        "all" => (0, Some(false)),
-        "for_each" | "try_for_each" | "find" | "find_map" | "try_find" | "position"
-        | "rposition" | "reduce" | "try_reduce" => (0, None),
-        "fold" | "try_fold" | "rfold" | "try_rfold" => (1, None),
+    let arg_idx = match method.as_str() {
+        "any" | "all" | "for_each" | "try_for_each" | "find" | "find_map" | "try_find"
+        | "position" | "rposition" | "reduce" | "try_reduce" => 0,
+        "fold" | "try_fold" | "rfold" | "try_rfold" => 1,
         _ => return None,
     };
+    let exit_kind = iter_method_exit_kind(method.as_str());
     let arg = mc.args.get(arg_idx)?;
     if let Expr::Closure(c) = unwrap_transparent(arg) {
-        Some((c, exit_val))
+        Some((c, exit_kind))
     } else {
         None
     }
@@ -112,18 +122,13 @@ impl WaitReadyLoopScan<'_> {
                         visited,
                     )
                 });
-                let spins = iter_cl.is_some_and(|(c, exit_val)| {
-                    analyze_spin_expr(&c.body, &[], exit_val, self.parsed, &mut self.const_bools)
+                let spins = iter_cl.is_some_and(|(c, exit_kind)| {
+                    analyze_spin_expr(&c.body, &[], exit_kind, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
                 }) || repeat.is_some_and(|rc| {
-                    let exit_val = if ident_eq(&mc.method, "any") {
-                        Some(true)
-                    } else if ident_eq(&mc.method, "all") {
-                        Some(false)
-                    } else {
-                        None
-                    };
-                    analyze_spin_expr(&rc.body, &[], exit_val, self.parsed, &mut self.const_bools)
+                    let method = ident_name(&mc.method);
+                    let exit_kind = iter_method_exit_kind(method.as_str());
+                    analyze_spin_expr(&rc.body, &[], exit_kind, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
                 });
                 self.record(reads, spins);
@@ -180,9 +185,14 @@ impl WaitReadyLoopScan<'_> {
                     &mut self.const_bools,
                     &mut visited,
                 );
-                let spins =
-                    analyze_spin_block(&el.body, &[], None, self.parsed, &mut self.const_bools)
-                        .is_unconditional_on_continue();
+                let spins = analyze_spin_block(
+                    &el.body,
+                    &[],
+                    IterExitKind::None,
+                    self.parsed,
+                    &mut self.const_bools,
+                )
+                .is_unconditional_on_continue();
                 self.record(reads, spins);
                 self.block(&el.body);
             }
@@ -208,7 +218,7 @@ impl WaitReadyLoopScan<'_> {
                 let spins = analyze_spin_block(
                     &ew.body,
                     &exit_flags,
-                    None,
+                    IterExitKind::None,
                     self.parsed,
                     &mut self.const_bools,
                 )
@@ -239,19 +249,24 @@ impl WaitReadyLoopScan<'_> {
                         &mut visited,
                     )
                 });
-                let spins =
-                    analyze_spin_block(&ef.body, &[], None, self.parsed, &mut self.const_bools)
+                let spins = analyze_spin_block(
+                    &ef.body,
+                    &[],
+                    IterExitKind::None,
+                    self.parsed,
+                    &mut self.const_bools,
+                )
+                .is_unconditional_on_continue()
+                    || repeat.is_some_and(|rc| {
+                        analyze_spin_expr(
+                            &rc.body,
+                            &[],
+                            IterExitKind::Bool(true),
+                            self.parsed,
+                            &mut self.const_bools,
+                        )
                         .is_unconditional_on_continue()
-                        || repeat.is_some_and(|rc| {
-                            analyze_spin_expr(
-                                &rc.body,
-                                &[],
-                                Some(true),
-                                self.parsed,
-                                &mut self.const_bools,
-                            )
-                            .is_unconditional_on_continue()
-                        });
+                    });
                 self.record(reads, spins);
                 self.block(&ef.body);
             }

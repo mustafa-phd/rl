@@ -277,7 +277,7 @@ pub(crate) fn eval_gateway_ct_flows(
     if parsed.fn_has_short_circuit_with_helpers(
         &body,
         &[],
-        &[mac_producer],
+        &[mac_producer, pkce_field],
         &[pkce_field],
         &safe_ct_calls,
     ) {
@@ -289,7 +289,7 @@ pub(crate) fn eval_gateway_ct_flows(
     let pkce_ct_calls = body.count_calls("ct_verify_pkce_s256_digest");
     let mac_flows =
         body.has_call_with_secret_arg(&["ct_eq", "constant_time_eq"], &[mac_producer], &[]);
-    let pkce_flows = body.has_call_with_secret_arg(&safe_ct_calls, &[], &[pkce_field]);
+    let pkce_flows = body.has_call_with_secret_arg(&safe_ct_calls, &[pkce_field], &[pkce_field]);
     if !(ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1) && mac_flows && pkce_flows) {
         return Err(format!(
             "{fn_name} في `{label}` يجب أن تمرّر وسم MAC المحسوب من `{mac_producer}` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` وأن تمرّر `{pkce_field}` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest` (دون استدعاءات وهمية)"
