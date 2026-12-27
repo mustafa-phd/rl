@@ -21,7 +21,10 @@ from verifier.cargo_checks import (  # noqa: E402
     classify_external_rust_block,
     verify_external_rust_blocks,
 )
-from verifier.exercise_checks.ex10_nostd_mmio import _verify_ex10_xdp_module  # noqa: E402
+from verifier.exercise_checks.ex10_nostd_mmio import (  # noqa: E402
+    _verify_ex10_xdp_module,
+    verify_ex10_nostd_mmio_parity,
+)
 from verifier.markdown_checks.core_snippet_line import verify_core_snippet_line_cap  # noqa: E402
 from verifier.markdown_checks.level10_parity_guardrails import (  # noqa: E402
     verify_level10_parity_guardrails,
@@ -43,9 +46,9 @@ class TestWave9DAyaHostCompilationAndRuntimeMarker(unittest.TestCase):
         aya_ebpf_blocks = [
             b
             for b in verify_course.extract_fenced_blocks(lesson_path, text)
-            if "aya_ebpf" in b.body
+            if classify_external_rust_block(b, available_externs={"aya_ebpf"}) is not None
         ]
-        self.assertGreaterEqual(len(aya_ebpf_blocks), 3, "Expected all Lesson 10.4 aya_ebpf blocks")
+        self.assertGreaterEqual(len(aya_ebpf_blocks), 6, "Expected all Lesson 10.4 aya-ebpf blocks")
         for blk in aya_ebpf_blocks:
             self.assertEqual(
                 classify_external_rust_block(blk, available_externs={"aya_ebpf"}),
@@ -61,6 +64,29 @@ class TestWave9DAyaHostCompilationAndRuntimeMarker(unittest.TestCase):
             )
         self.assertEqual(errors, [])
         self.assertEqual(stats.external_ok, len(aya_ebpf_blocks))
+
+    def test_stripped_aya_imports_caught_by_external_compile(self) -> None:
+        md = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "04-ebpf-kernel-observability-aya.md"
+        stripped_blk = verify_course.CodeBlock(
+            file_path=md,
+            line_no=150,
+            end_line=155,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]\n"
+                "pub fn broken(ctx: &XdpContext) -> Result<u32, ()> { let _ = ctx; Ok(0) }\n"
+            ),
+        )
+        self.assertEqual(
+            classify_external_rust_block(stripped_blk, available_externs={"aya_ebpf"}),
+            "lib",
+        )
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_external_rust_blocks([stripped_blk], REPO_ROOT, pathlib.Path(tmp), stats, errors)
+        self.assertTrue(any("E0425" in e or "XdpContext" in e for e in errors), errors)
 
     def test_classify_external_runtime_marker_vs_genuine_compile_fail(self) -> None:
         md = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "04-ebpf-kernel-observability-aya.md"
@@ -350,6 +376,66 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
             verify_core_snippet_line_cap(md, doc, root, errs)
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(all("core-snippet-cap lint" in e for e in errs), errs)
+
+    def test_wave10a_fail_closed_xdp_02b_and_ex10_scoping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l10 = root / "level-10-os-nostd-and-ebpf"
+            l10.mkdir(parents=True)
+
+            # 1) Lesson 10.4: magic `1`, missing IPv4 checks, weakened TCP bounds, missing parse_l4_port
+            p4 = l10 / "04-ebpf-kernel-observability-aya.md"
+            bad_xdp = (
+                "# 10.4\n\nICMP_MIN_HLEN = 8 seen_fragment is_more_fragments\n\n"
+                "## 5. XDP\n\n```rust\n"
+                "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
+                "    if et != 0x0800 { return Ok(XDP_PASS); }\n"
+                "    let hl = match ip[9] { 6 | 17 => 20, _ => return Ok(XDP_PASS) };\n"
+                "    Ok(if blocked { 1 } else { XDP_PASS })\n"
+                "}\n"
+                "fn parse_l4_port(c: &XdpContext, p: u8) -> Result<Option<u16>, ()> {\n"
+                "    match p { 6 => Ok(Some(80)), _ => Ok(None) }\n"
+                "}\n```\n"
+            )
+            e4: list[str] = []
+            verify_level10_parity_guardrails(p4, bad_xdp, root, e4)
+            self.assertTrue(any("magic numeric literal `1`" in e for e in e4), e4)
+            self.assertTrue(any("IPv4 version" in e for e in e4), e4)
+            self.assertTrue(any("hl < 20" in e for e in e4), e4)
+            self.assertTrue(any("ptr_at::<[u8; 20]>" in e for e in e4), e4)
+
+            missing_l4 = "# 10.4\n\n## 5. XDP\n\nICMP_MIN_HLEN = 8 seen_fragment is_more_fragments\n"
+            e4_miss: list[str] = []
+            verify_level10_parity_guardrails(p4, missing_l4, root, e4_miss)
+            self.assertTrue(any("parse_l4_port" in e for e in e4_miss), e4_miss)
+
+            # 2) Lesson 10.2b: deleting 5.ب, 6.ب, or embedded_hal_mock fails closed when appendix present
+            p2b = l10 / "02b-embedded-hal-drivers.md"
+            missing_mocks = "# 10.2b\n\n## 5. SPI\n\n## 6. I2C\n\n## ملحق: التحصين\n"
+            e2b: list[str] = []
+            verify_level10_parity_guardrails(p2b, missing_mocks, root, e2b)
+            self.assertTrue(any("Section 5.ب" in e for e in e2b), e2b)
+            self.assertTrue(any("Section 6.ب" in e for e in e2b), e2b)
+            self.assertTrue(any("embedded_hal_mock" in e for e in e2b), e2b)
+
+            # 3) ex10 sandbox.rs: PathError::ControlChar only in prod code (missing from #[cfg(test)]) fails
+            sb_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            sb_src.mkdir(parents=True)
+            (sb_src / "sandbox.rs").write_text(
+                "#[non_exhaustive] pub enum PathError { ControlChar }\n"
+                "impl core::fmt::Display for PathError { fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for PathError {}\n"
+                "pub fn f() -> PathError { PathError::ControlChar }\n"
+                "#[cfg(test)] mod tests { #[test] fn ok() {} }\n",
+                encoding="utf-8",
+            )
+            e_sb: list[str] = []
+            with use_snapshot(RepoSnapshot.build(root)):
+                verify_ex10_nostd_mmio_parity(root, e_sb)
+            self.assertTrue(
+                any("PathError::ControlChar" in e and "#[cfg(test)]" in e for e in e_sb),
+                e_sb,
+            )
 
 
 if __name__ == "__main__":

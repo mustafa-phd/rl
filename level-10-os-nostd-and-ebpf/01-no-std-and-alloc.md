@@ -484,23 +484,25 @@ MEMORY
 
 ```rust
 #![no_std]
-use core::ptr;
-/// # Safety
-/// يجب أن تشير رموز الرابط `sidata`/`sdata..edata` و`sbss..ebss` لنطاقات صالحة ومنفصلة.
-pub unsafe fn init_data_and_bss(
-    sidata: *const u8, sdata: *mut u8, edata: *mut u8, sbss: *mut u8, ebss: *mut u8,
-) {
-    // SAFETY: حساب الأطوال بطرح العناوين يتفادى UB لـ `offset_from` عبر رموز منفصلة.
-    unsafe {
-        ptr::copy_nonoverlapping(sidata, sdata, (edata as usize) - (sdata as usize));
-        ptr::write_bytes(sbss, 0, (ebss as usize) - (sbss as usize));
-    }
+// SAFETY: رموز حدود `.data` يصدّرها مخطط الرابط `memory.x` فقط.
+unsafe extern "C" {
+    static _sidata: u8;
+    static mut _sdata: u8;
+    static mut _edata: u8;
+}
+/// # Safety: تُستدعى نقطة الإقلاع `Reset` مرة واحدة فقط من العتاد قبل أي كود Rust.
+// SAFETY: نقطة دخول الإقلاع الوحيدة؛ لا يوجد تضارب رموز مع `Reset`.
+#[unsafe(no_mangle)] pub unsafe extern "C" fn Reset() -> ! {
+    let len = (&raw mut _edata as usize) - (&raw mut _sdata as usize);
+    // SAFETY: النطاقان منفصلان وصالحان قبل دخول `_start`.
+    unsafe { core::ptr::copy_nonoverlapping(&raw const _sidata, &raw mut _sdata, len); }
+    loop {}
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. ينسخ `ptr::copy_nonoverlapping` القيم الأولية لقسم `.data` من `Flash` (`sidata`) إلى `RAM` (`sdata..edata`)، ويصفّر `ptr::write_bytes` قسم `.bss` قبل أي كود Rust آخر.
-2. في معالج الإقلاع `#[unsafe(no_mangle)] pub unsafe extern "C" fn Reset() -> !`، تُستورد رموز الرابط `_sidata`..`_ebss` عبر `unsafe extern "C"` وتُمرَّر عناوينها بـ `&raw const` و`&raw mut` إلى `init_data_and_bss` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
+1. يستورد معالج الإقلاع `Reset` رموز حدود `.data` عبر `unsafe extern "C"` ويمرّر عناوينها بـ `&raw const` و`&raw mut` إلى `ptr::copy_nonoverlapping` دون إنشاء مراجع Rust لذاكرة غير مهيّأة.
+2. يُكمَّل الإقلاع بتصفير `.bss` عبر `ptr::write_bytes` بنفس الأسلوب قبل الدخول إلى `_start`.
 
 - **أصل المؤشر (`Pointer Provenance`) وعلامات الرابط:** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين** لا متغيرات `u8` فعلية؛ واستدعاء `pointer::offset_from` بين رمزَين منفصلين أو الكتابة خارج حدود `static u8` يخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
@@ -534,25 +536,25 @@ pub fn next_aligned_slot(base: usize, cur: usize, l: Layout, cap: usize) -> Opti
 
 ```rust
 #![no_std]
-use core::{alloc::Layout, cell::UnsafeCell, ptr, sync::atomic::{AtomicUsize, Ordering::*}};
-#[repr(align(16))] pub struct BumpAlloc { heap: UnsafeCell<[u8; 65536]>, next: AtomicUsize }
-// SAFETY: التحديث الذرّي لـ next عبر try_update يمنع تداخل الكتل المخصّصة.
+use core::{alloc::*, cell::UnsafeCell, ptr, sync::atomic::{AtomicUsize, Ordering::*}};
+#[repr(align(16))] pub struct BumpAlloc { heap: UnsafeCell<[u8; 512]>, next: AtomicUsize }
+// SAFETY: التحديث الذرّي لـ next عبر try_update يمنع تداخل الشرائح المخصّصة.
 unsafe impl Sync for BumpAlloc {}
-pub fn alloc_slot(a: &BumpAlloc, l: Layout) -> *mut u8 {
-    let (bp, m, mut off) = (a.heap.get().cast::<u8>(), l.align() - 1, 0usize);
-    let ok = a.next.try_update(AcqRel, Relaxed, |c| {
-        off = ((bp as usize).checked_add(c)?.checked_add(m)? & !m) - bp as usize;
-        off.checked_add(l.size()).filter(|&n| n <= 65536)
-    }).is_ok();
-    if !ok { return ptr::null_mut(); }
-    // SAFETY: ok يثبت أن off + l.size() <= 65536 والمؤشر مشتق من bp.
-    unsafe { bp.add(off) }
+// SAFETY: يعيد alloc شرائح محاذاة غير متداخلة أو null_mut عند الامتلاء.
+unsafe impl GlobalAlloc for BumpAlloc {
+    unsafe fn alloc(&self, lay: Layout) -> *mut u8 {
+        let sz = if lay.align() > 16 { 513 } else { lay.size().next_multiple_of(16) };
+        let r = self.next.try_update(AcqRel, Relaxed, |c| c.checked_add(sz).filter(|&n| n <= 512));
+        // SAFETY: عند Ok(off) تكون الشريحة ضمن 512 ومحاذاة 16 بايتًا.
+        r.ok().map_or(ptr::null_mut(), |off| unsafe { (self.heap.get() as *mut u8).add(off) })
+    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _lay: Layout) {}
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 65536]>` محاذًى على `16` بايتًا ويُثبت `Sync` عبر التحديث الذرّي.
-2. تحجز `try_update` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، ثم تشتق المؤشّر العائد من `bp.add(off)` حفاظًا على أصل المؤشّر.
+1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` محاذًى على `16` بايتًا ويُثبت `Sync` و`GlobalAlloc` عبر التحديث الذرّي.
+2. تحجز `try_update` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، ثم تشتق المؤشّر العائد من `base_ptr.add(...)` حفاظًا على أصل المؤشّر.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -603,19 +605,19 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 
 ```rust
 #![no_std]
+macro_rules! s { ($($t:ty),+) => { $(impl sealed::Sealed for $t {} impl FrameState for $t {})+ }; }
 pub mod frame {
     use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait FrameState: sealed::Sealed {}
     pub struct Unverified(());
     pub struct Verified(());
-    macro_rules! seal { ($t:ty) => { impl sealed::Sealed for $t {} impl FrameState for $t {} }; }
-    seal!(Unverified);
-    seal!(Verified);
-    pub struct SecureFrame<'a, S: FrameState> { payload: &'a [u8], _s: PhantomData<fn() -> S> }
-    impl<'a, S: FrameState> SecureFrame<'a, S> {
-        pub const fn len(&self) -> usize { self.payload.len() }
-    }
+    s!(Unverified, Verified);
+    pub struct SecureFrame<'a, S: FrameState> { data: &'a [u8], _s: PhantomData<fn() -> S> }
+    impl<'a> SecureFrame<'a, Unverified> {
+        pub fn verify(self, xor: u8) -> Option<SecureFrame<'a, Verified>> {
+            let ok = self.data.iter().fold(0, |a, &b| a ^ b) == xor;
+            ok.then_some(SecureFrame { data: self.data, _s: PhantomData }) } }
 }
 ```
 

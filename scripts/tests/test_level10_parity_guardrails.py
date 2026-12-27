@@ -65,8 +65,11 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         errs = self._run_l10("04-ebpf-kernel-observability-aya.md", bad)
         self.assertTrue(any("try_xdp_firewall" in e and "non-IPv4" in e for e in errs), errs)
         self.assertTrue(any("try_xdp_firewall" in e and "non-TCP/UDP" in e for e in errs), errs)
+        self.assertTrue(any("try_xdp_firewall" in e and "IPv4 version" in e for e in errs), errs)
+        self.assertTrue(any("try_xdp_firewall" in e and "hl < 20" in e for e in errs), errs)
         self.assertTrue(any("parse_l2_l3" in e and "non-IPv4" in e for e in errs), errs)
         self.assertTrue(any("parse_l4_port" in e and "non-TCP/UDP" in e for e in errs), errs)
+        self.assertTrue(any("parse_l4_port" in e and "ptr_at::<[u8; 20]>" in e for e in errs), errs)
         self.assertTrue(any("veth" in e and "ip netns" in e for e in errs), errs)
         self.assertTrue(any("bpf-linker" in e for e in errs), errs)
 
@@ -80,8 +83,9 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "    if et != 0x0800 {\n"
             "        return Ok(xdp_action::XDP_PASS);\n"
             "    }\n"
+            "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { return Err(()); }\n"
             "    let min_l4 = match proto { 6 => 20, 17 => 8, _ => return Ok(xdp_action::XDP_PASS) };\n"
-            "    Ok(xdp_action::XDP_PASS)\n"
+            "    Ok(if blocked { xdp_action::XDP_DROP } else { xdp_action::XDP_PASS })\n"
             "}\n"
             "```\n\n"
             "```bash\n"
@@ -96,7 +100,8 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "    if mf && (rem == 0 || !rem.is_multiple_of(8)) { return Err(()); }\n"
             "    Ok(Some((6, 34, rem, mf)))\n"
             "}\n"
-            "fn parse_l4_port(proto: u8) -> Result<Option<u16>, ()> {\n"
+            "fn parse_l4_port(ctx: &XdpContext, proto: u8, off: usize) -> Result<Option<u16>, ()> {\n"
+            "    let _ = ptr_at::<[u8; 20]>(ctx, off)?;\n"
             "    match proto { 6 => Ok(Some(80)), 17 => Ok(Some(53)), _ => Ok(None) }\n"
             "}\n"
             "```\n"

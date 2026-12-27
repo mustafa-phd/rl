@@ -37,6 +37,10 @@ _NON_IPV4_OK_NONE_OR_PASS_RE = re.compile(
 _WILDCARD_PROTO_FAIL_CLOSED_RE = re.compile(r"_\s*=>[^,}\n]*(?:Err\s*\(|XDP_DROP)")
 _WILDCARD_PROTO_XDP_PASS_RE = re.compile(r"_\s*=>[^,}\n]*XDP_PASS")
 _WILDCARD_PROTO_OK_NONE_OR_PASS_RE = re.compile(r"_\s*=>[^,}\n]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS)")
+_MAGIC_DROP_ONE_RE = re.compile(r"\{\s*1\s*\}\s*else|return\s+Ok\s*\(\s*1\s*\)")
+_IPV4_VER_FAIL_CLOSED_RE = re.compile(r"(?:>>\s*4\s*\)?\s*!=\s*4|\bver(?:sion)?\s*!=\s*4)")
+_IPV4_HL_FAIL_CLOSED_RE = re.compile(r"\b(?:hl|hdr_len|ipv4_hlen)\s*<\s*20\b|\bihl\s*<\s*5\b")
+_IPV4_TOT_FAIL_CLOSED_RE = re.compile(r"\b(?:tot|total_len)\s*<\s*(?:hl|hdr_len|ipv4_hlen)\b")
 _SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh"})
 
 
@@ -441,92 +445,68 @@ def _find_h3_span(
 
 
 def verify_level10_02b_mock_driver_invocations(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
 ) -> None:
     """Verify SPI/I2C mock sections and `embedded-hal-mock` appendix invoke real drivers against trait mocks."""
     prose_lines = list(strip_fenced_blocks_for_links(text))
     total_lines = len(text.splitlines())
-    rust_blocks = [
-        b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
-    ]
+    rust_blocks = [b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)]
+    has_appendix = "## ملحق:" in text
+    has_sec6 = bool(re.search(r"^##\s+6\.\s+", text, re.M))
 
     sec5b = _find_h3_span(prose_lines, r"^##\s+5\.\s+", "### ب)", total_lines)
-    if sec5b is not None:
+    if sec5b is None and (has_appendix or has_sec6):
+        errors.append(f"{rel_posix}:1: level10-hal-real-driver-mock lint: missing Section 5.ب (`### ب)`) SPI mock subsection")
+    elif sec5b is not None:
         blocks_5b = [b for b in rust_blocks if sec5b[0] < b.line_no < sec5b[1]]
         if not blocks_5b:
-            errors.append(
-                f"{rel_posix}:{sec5b[0]}: level10-hal-real-driver-mock lint: "
-                "Section 5.ب has no Rust mock block invoking `read_sensor_reg`"
-            )
+            errors.append(f"{rel_posix}:{sec5b[0]}: level10-hal-real-driver-mock lint: Section 5.ب has no Rust mock block invoking `read_sensor_reg`")
         for block in blocks_5b:
             code = strip_line_comments(block.body)
             if not re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                    "Section 5.ب SPI mock must implement `impl SpiDeviceTx for <Mock>`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `impl SpiDeviceTx for <Mock>`")
             if not _has_function_call(code, "read_sensor_reg"):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                    "Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver")
             if "fn run_tx(" in code:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                    "Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`")
 
     sec6b = _find_h3_span(prose_lines, r"^##\s+6\.\s+", "### ب)", total_lines)
-    if sec6b is not None:
+    if sec6b is None and (has_appendix or has_sec6):
+        errors.append(f"{rel_posix}:1: level10-hal-real-driver-mock lint: missing Section 6.ب (`### ب)`) I2C mock subsection")
+    elif sec6b is not None:
         blocks_6b = [b for b in rust_blocks if sec6b[0] < b.line_no < sec6b[1]]
         if not blocks_6b:
-            errors.append(
-                f"{rel_posix}:{sec6b[0]}: level10-hal-real-driver-mock lint: "
-                "Section 6.ب has no Rust mock block invoking `read_temp_raw`"
-            )
+            errors.append(f"{rel_posix}:{sec6b[0]}: level10-hal-real-driver-mock lint: Section 6.ب has no Rust mock block invoking `read_temp_raw`")
         for block in blocks_6b:
             code = strip_line_comments(block.body)
             if not re.search(r"\bimpl\s+I2c\s+for\s+", code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                    "Section 6.ب I2C mock must implement `impl I2c for <Mock>`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 6.ب I2C mock must implement `impl I2c for <Mock>`")
             if not _has_function_call(code, "read_temp_raw"):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                    "Section 6.ب I2C mock must invoke the real `read_temp_raw(...)` driver"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 6.ب I2C mock must invoke the real `read_temp_raw(...)` driver")
 
+    found_eh_mock = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if "embedded_hal_mock" not in code:
             continue
+        found_eh_mock = True
         if "#[test]" not in code or ".done()" not in code:
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                "`embedded-hal-mock` test must include `#[test]` and call `.done()`"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: `embedded-hal-mock` test must include `#[test]` and call `.done()`")
             continue
         test_body = code.split("#[test]", 1)[1]
         if not re.search(r"\bfn\s+read_chip_id\b", code) or not _has_function_call(test_body, "read_chip_id"):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
-                "`embedded-hal-mock` `#[test]` must define and invoke the real `read_chip_id(...)` driver"
-            )
+            errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: `embedded-hal-mock` `#[test]` must define and invoke the real `read_chip_id(...)` driver")
+    if has_appendix and not found_eh_mock:
+        errors.append(f"{rel_posix}:1: level10-hal-real-driver-mock lint: Lesson 10.2b appendix must include an `embedded_hal_mock` `#[test]` block")
 
 
 def verify_level10_04_xdp_operational_safety(
-    file_path: pathlib.Path,
-    text: str,
-    rel_posix: str,
-    errors: List[str],
+    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
 ) -> None:
-    """Enforce Lesson 10.4 XDP fail-open safety (`ARP`/`IPv6`/`ICMP`) and isolated `veth`/`bpf-linker` workflow."""
+    """Enforce Lesson 10.4 XDP fail-open (`ARP`/`IPv6`/`ICMP`), fail-closed IPv4/TCP bounds, and `veth`/`bpf-linker`."""
     has_h2 = bool(_H2_HEADING_RE.search(text))
     found_try_xdp = False
+    found_parse_l4 = False
     shell_bodies: List[str] = []
 
     for block in extract_fenced_blocks(file_path, text):
@@ -541,44 +521,34 @@ def verify_level10_04_xdp_operational_safety(
         if "fn try_xdp_firewall(" in code:
             found_try_xdp = True
             if _NON_IPV4_FAIL_CLOSED_RE.search(code) or not _NON_IPV4_XDP_PASS_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                    "`try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`")
             if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(code) or not _WILDCARD_PROTO_XDP_PASS_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                    "`try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`")
+            if _MAGIC_DROP_ONE_RE.search(code):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must use named `XDP_DROP` instead of magic numeric literal `1`")
+            if not _IPV4_VER_FAIL_CLOSED_RE.search(code):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-closed (`Err(())`) on invalid IPv4 version (`!= 4`)")
+            if not (_IPV4_HL_FAIL_CLOSED_RE.search(code) and _IPV4_TOT_FAIL_CLOSED_RE.search(code)):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate fail-closed IPv4 header length (`hl < 20` / `ihl < 5`) and total length (`tot < hl`)")
 
         if "fn parse_l2_l3(" in code and ("0x0800" in code or has_h2):
             if _NON_IPV4_FAIL_CLOSED_RE.search(code) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                    "`parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)")
 
         if "fn parse_l4_port(" in code:
+            found_parse_l4 = True
             if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(code) or not _WILDCARD_PROTO_OK_NONE_OR_PASS_RE.search(code):
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
-                    "`parse_l4_port` must fail-open (`Ok(None)` / `XDP_PASS`) for non-TCP/UDP protocols (`ICMP`)"
-                )
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must fail-open (`Ok(None)` / `XDP_PASS`) for non-TCP/UDP protocols (`ICMP`)")
+            if "ptr_at::<[u8; 20]>" not in code:
+                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must prove full 20-byte TCP header bounds via `ptr_at::<[u8; 20]>`")
 
     if has_h2:
         if not found_try_xdp:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
-                "a fail-open `try_xdp_firewall` XDP handler"
-            )
+            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include a fail-open `try_xdp_firewall` XDP handler")
+        if not found_parse_l4:
+            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `parse_l4_port` with 20-byte TCP bounds proof")
         shell_text = "\n".join(shell_bodies)
         if "ip netns" not in shell_text or "veth" not in shell_text:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
-                "safe isolated `veth` + `ip netns` testing commands in a shell block"
-            )
+            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include safe isolated `veth` + `ip netns` testing commands in a shell block")
         if "bpf-linker" not in shell_text or ("aya-template" not in shell_text and "bpfel-unknown-none" not in shell_text):
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
-                "`aya` / `bpf-linker` build commands in a shell block"
-            )
+            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `aya` / `bpf-linker` build commands in a shell block")

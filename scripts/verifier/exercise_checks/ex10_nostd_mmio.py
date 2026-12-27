@@ -85,7 +85,7 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
                 "unit-test module in `xdp.rs` (and no external XDP tests in `tests/xdp_tests.rs` / `tests/xdp_cases/`)"
             )
             return
-        test_corpus = ext_masked
+        test_corpus = cases_masked
         xdp_test = cases_masked
         test_target = "exercises/ex-10-nostd-mmio/tests/xdp_cases/"
         test_scope = "in `tests/xdp_cases/`"
@@ -367,11 +367,13 @@ def verify_ex10_nostd_mmio_parity(
                 "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
                 "`#[cfg(test)]` unit-test module in `sandbox.rs`"
             )
-        elif "PathError::ControlChar" not in sb_masked:
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
-                "`PathError::ControlChar` test coverage in `sandbox.rs`"
-            )
+        else:
+            sb_test = _extract_cfg_test_for_ex10(sb_raw, sb_masked)
+            if "PathError::ControlChar" not in sb_test:
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
+                    "`PathError::ControlChar` test coverage inside `#[cfg(test)]` in `sandbox.rs`"
+                )
 
     xdp_path = ex10_src / "xdp.rs"
     if xdp_path.is_file():
