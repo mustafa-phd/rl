@@ -20,10 +20,12 @@ impl<const BANKS: usize> RegisterId<BANKS> {
 fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>) -> u32 {
     regs[usize::from(id.0)] // مضمون بلا panic! بالنوع لأن id عبر بوابة from_wire
 }
-let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
-let id = RegisterId::<4>::from_wire(2).expect("register out of bounds");
-println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
-// wire(2)=0x30, wire(4)=false
+fn main() {
+    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
+    let id = RegisterId::<4>::from_wire(2).expect("register out of bounds");
+    println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
+    // wire(2)=0x30, wire(4)=false
+}
 ```
 
 **شرح خطوةً بخطوة:**

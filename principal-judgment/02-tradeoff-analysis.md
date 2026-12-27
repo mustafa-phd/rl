@@ -26,10 +26,12 @@ enum Policy {
 fn choose_policy(financial_loss: bool) -> (Policy, u16) {
     if financial_loss { (Policy::StrongAcids, 35) } else { (Policy::EventualBatch, 2) }
 }
-let (wallet_pol, wallet_ms) = choose_policy(true);
-let (views_pol, views_ms) = choose_policy(false);
-println!("wallet={wallet_pol:?} ({wallet_ms}ms), views={views_pol:?} ({views_ms}ms)");
-// wallet=StrongAcids (35ms), views=EventualBatch (2ms)
+fn main() {
+    let (wallet_pol, wallet_ms) = choose_policy(true);
+    let (views_pol, views_ms) = choose_policy(false);
+    println!("wallet={wallet_pol:?} ({wallet_ms}ms), views={views_pol:?} ({views_ms}ms)");
+    // wallet=StrongAcids (35ms), views=EventualBatch (2ms)
+}
 ```
 
 **شرح خطوةً بخطوة:**

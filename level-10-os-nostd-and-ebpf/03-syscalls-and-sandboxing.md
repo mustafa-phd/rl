@@ -12,7 +12,7 @@
 
 **تشبيه ملموس وحدوده:** تخيّل حارس بوابة يحمل ورقة مختومة فيها اسمان فقط مسموح لهما بالدخول؛ أي اسم غير مكتوب في الورقة يُرفض تلقائيًا (**`Default-Deny`**). **أين ينكسر التشبيه؟** هنا نحفظ القائمة ثابتةً داخل قسم **`.rodata`** (قسم الثوابت للقراءة فقط في الثنائي)، بينما تفرضها نواة Linux فعليًا عند تفعيل `seccomp-bpf` و`Landlock` قبل تنفيذ أي استدعاء.
 
-لنشغّل جوهر فكرة القائمة البيضاء في 9 أسطر تسمح بالقراءة والكتابة وترفض تشغيل البرامج (`Execve`):
+لنشغّل جوهر فكرة القائمة البيضاء في برنامج موجز يسمح بالقراءة والكتابة ويرفض تشغيل البرامج (`Execve`):
 
 ```rust
 #[derive(PartialEq, Eq)]
@@ -23,11 +23,13 @@ enum Syscall {
 }
 
 const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];
-let can_read = ALLOWED.contains(&Syscall::Read);
-let can_exec = ALLOWED.contains(&Syscall::Execve);
-assert!(can_read && !can_exec);
-println!("Read={can_read} | Execve={can_exec}");
-// Read=true | Execve=false
+fn main() {
+    let can_read = ALLOWED.contains(&Syscall::Read);
+    let can_exec = ALLOWED.contains(&Syscall::Execve);
+    assert!(can_read && !can_exec);
+    println!("Read={can_read} | Execve={can_exec}");
+    // Read=true | Execve=false
+}
 ```
 
 **شرح خطوة بخطوة:**

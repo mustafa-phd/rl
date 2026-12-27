@@ -17,22 +17,22 @@ use core::fmt::{self, Write};
 struct LineBuf([u8; 16], usize);
 impl Write for LineBuf {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let bytes = text.as_bytes();
-        (bytes.len() <= self.0.len() - self.1).then_some(()).ok_or(fmt::Error)?;
-        self.0[self.1..self.1 + bytes.len()].copy_from_slice(bytes);
-        self.1 += bytes.len();
+        let dst = self.0.get_mut(self.1..).and_then(|s| s.get_mut(..text.len())).ok_or(fmt::Error)?;
+        dst.copy_from_slice(text.as_bytes());
+        self.1 += text.len();
         Ok(())
     }
 }
-let mut line = LineBuf([0; 16], 0);
-write!(&mut line, "boot: cpu={}", 0).unwrap();
-println!("{}", core::str::from_utf8(&line.0[..line.1]).unwrap());
-// boot: cpu=0
+fn main() {
+    let mut line = LineBuf([0; 16], 0);
+    write!(&mut line, "boot: cpu={}", 0).unwrap();
+    println!("{}", core::str::from_utf8(&line.0[..line.1]).unwrap()); // boot: cpu=0
+}
 ```
 
 **شرح خطوة بخطوة:**
 1. يستورد السطر الأول `core::fmt::Write` من نواة اللغة `core` دون لمس `std`.
-2. يفحص `write_str` المساحة المتبقية `self.0.len() - self.1` أولًا؛ فإذا لم تكفِ أعاد `Err(fmt::Error)` بأمان بدل تجاوز المصفوفة.
+2. يفحص `write_str` المساحة المتبقية عبر `self.0.get_mut(self.1..)` و`s.get_mut(..text.len())` أولًا؛ فإذا لم تكفِ أعاد `Err(fmt::Error)` بأمان بدل تجاوز المصفوفة.
 3. ينسخ `copy_from_slice` البايتات داخل المصفوفة ويحدّث العداد `self.1`، ثم ينسّق الماكرو `write!` النص `"boot: cpu=0"` بالكامل على المكدّس.
 
 ---

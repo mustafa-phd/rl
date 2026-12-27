@@ -10,7 +10,7 @@
 
 **تشبيه ملموس وحدوده:** تخيّل فاحص طرود يقيس طول الصندوق بالمسطرة قبل فتحه؛ إن كان أقصر من المتوقع أعاده فورًا (`None`) بدل تمزيقه. **أين ينكسر التشبيه؟** في النواة لا يوجد نظام استعادة للـ `panic!`، لذا تفرض كل دالة قراءة التحقق عبر `checked_add` و`.get(..)`.
 
-تقرأ الدالة التالية حقل **`EtherType`** (بايتان بترتيب الشبكة `Big-Endian` عند الإزاحة `12` في ترويسة `Ethernet`) وتعيد `None` للإطار المبتور:
+نختبر على الحاسوب المضيف داخل `fn main()` الدالة نفسها التي تعمل بلا `std` داخل `eBPF` لقراءة حقل **`EtherType`** (بايتان بترتيب الشبكة `Big-Endian` عند الإزاحة `12` في ترويسة `Ethernet`) وإعادة `None` للإطار المبتور:
 
 ```rust
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
@@ -19,12 +19,14 @@ fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
-let et = read_be_u16(&eth, 12).unwrap();
-let short = read_be_u16(&eth, 13);
-assert_eq!((et, short), (0x0800, None));
-println!("ethertype={et:#06x} | truncated={short:?}");
-// ethertype=0x0800 | truncated=None
+fn main() {
+    let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
+    let et = read_be_u16(&eth, 12).unwrap();
+    let short = read_be_u16(&eth, 13);
+    assert_eq!((et, short), (0x0800, None));
+    println!("ethertype={et:#06x} | truncated={short:?}");
+    // ethertype=0x0800 | truncated=None
+}
 ```
 
 **شرح خطوة بخطوة:**
@@ -150,7 +152,7 @@ pub struct DropEvent {
 <summary>الجزء الثاني: معالج try_xdp_firewall (تمرير ARP/IPv6/ICMP والتحقق المغلق لترويسة IPv4)</summary>
 
 ```rust
-// [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
+// [أداة: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
 pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> Result<u32, ()> {
     if u16::from_be_bytes(read_at::<2>(ctx, 12)?) != 0x0800 {
         return Ok(XDP_PASS);
@@ -446,7 +448,8 @@ assert_eq!(xdp_allow_or_drop(&ok, 1500), XdpAction::Pass);
 أولًا، نكتب دالة التحقّق من الحدود `ptr_at` ومحلّل الطبقتين `L2`/`L3` (`parse_l2_l3`) الذي يعيد `Ok(None)` للإطارات غير `IPv4` (مثل `ARP` و`IPv6`) ليمرّرها المستدعي بـ `XDP_PASS`، ولا يعيد `Err(())` إلا للحزم المبتورة أو الشظايا المخالفة لـ `RFC 791`:
 
 ```rust
-// [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
+// [أداة: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
+use aya_ebpf::programs::XdpContext;
 pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {
     // SAFETY: `ptr_at` أثبتت أن `[12..14]` ضمن حدود الحزمة بمحاذاة `u8`.
     if u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12)? }) != 0x0800 {

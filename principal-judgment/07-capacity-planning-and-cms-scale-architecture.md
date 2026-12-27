@@ -38,12 +38,14 @@ fn little_mm1(lambda_rps: f64, service_s: f64, rho: f64) -> (f64, f64, f64) {
     let w = w_q + service_s; // زمن البقاء الكلي W = W_q + S
     (w_q, w, lambda_rps * w) // قانون ليتل: L = λ × W
 }
-let (wq60, w60, l60) = little_mm1(2_000.0, 0.04, 0.60);
-let (wq95, w95, l95) = little_mm1(2_000.0, 0.04, 0.95);
-println!("60%: Wq={:.0}ms, W={:.0}ms, L={:.0}", wq60 * 1e3, w60 * 1e3, l60);
-// 60%: Wq=60ms, W=100ms, L=200
-println!("95%: Wq={:.0}ms, W={:.0}ms, L={:.0}", wq95 * 1e3, w95 * 1e3, l95);
-// 95%: Wq=760ms, W=800ms, L=1600
+fn main() {
+    let (wq60, w60, l60) = little_mm1(2_000.0, 0.04, 0.60);
+    let (wq95, w95, l95) = little_mm1(2_000.0, 0.04, 0.95);
+    println!("60%: Wq={:.0}ms, W={:.0}ms, L={:.0}", wq60 * 1e3, w60 * 1e3, l60);
+    // 60%: Wq=60ms, W=100ms, L=200
+    println!("95%: Wq={:.0}ms, W={:.0}ms, L={:.0}", wq95 * 1e3, w95 * 1e3, l95);
+    // 95%: Wq=760ms, W=800ms, L=1600
+}
 ```
 
 **شرح خطوةً بخطوة:**

@@ -18,10 +18,12 @@
 fn allow_retry(base_rps: u64, retry_rps: u64, max_ratio_pct: u64) -> bool {
     base_rps > 0 && retry_rps.saturating_mul(100) <= base_rps.saturating_mul(max_ratio_pct)
 }
-let calm = allow_retry(1_000, 80, 10);
-let storm = allow_retry(1_000, 450, 10);
-println!("calm={calm}, storm={storm}");
-// calm=true, storm=false
+fn main() {
+    let calm = allow_retry(1_000, 80, 10);
+    let storm = allow_retry(1_000, 450, 10);
+    println!("calm={calm}, storm={storm}");
+    // calm=true, storm=false
+}
 ```
 
 **شرح خطوةً بخطوة:**

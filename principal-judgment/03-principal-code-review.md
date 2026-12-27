@@ -17,14 +17,16 @@
 توفّر المكتبة القياسية في Rust 2024 دالة `slice::get_disjoint_mut` التي تفحص الحدود وتباين الفهارس بأمان تام دون سطر `unsafe` واحد:
 
 ```rust
-let mut nums = [10, 20, 30];
-if let Ok([a, b]) = nums.get_disjoint_mut([0, 2]) {
-    *a += 5;
-    *b += 5;
+fn main() {
+    let mut nums = [10, 20, 30];
+    if let Ok([a, b]) = nums.get_disjoint_mut([0, 2]) {
+        *a += 5;
+        *b += 5;
+    }
+    let same_idx = nums.get_disjoint_mut([1, 1]).is_err();
+    println!("nums={nums:?}, rejected_alias={same_idx}");
+    // nums=[15, 20, 35], rejected_alias=true
 }
-let same_idx = nums.get_disjoint_mut([1, 1]).is_err();
-println!("nums={nums:?}, rejected_alias={same_idx}");
-// nums=[15, 20, 35], rejected_alias=true
 ```
 
 **شرح خطوةً بخطوة:**

@@ -22,10 +22,12 @@ fn pick_p2c<'a>(a: (&'a str, u32, f64), b: (&'a str, u32, f64)) -> &'a str {
     let score_b = (b.1.max(1) as f64) * b.2;
     if score_a <= score_b { a.0 } else { b.0 }
 }
-let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
-let node_b = ("node-b", 2, 45.0); // طلبان لكن الخادم بطيء -> 90.0
-println!("chosen={}", pick_p2c(node_a, node_b));
-// chosen=node-a
+fn main() {
+    let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
+    let node_b = ("node-b", 2, 45.0); // طلبان لكن الخادم بطيء -> 90.0
+    println!("chosen={}", pick_p2c(node_a, node_b));
+    // chosen=node-a
+}
 ```
 
 **شرح خطوةً بخطوة:**

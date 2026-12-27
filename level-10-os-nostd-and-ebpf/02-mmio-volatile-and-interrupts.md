@@ -17,15 +17,17 @@ use core::cell::UnsafeCell;
 use core::ptr;
 const TX_READY: u32 = 1;   // البت 0 = 0b0001
 const ENABLE_IRQ: u32 = 2; // البت 1 = 0b0010
-let uart_ctrl = UnsafeCell::new(TX_READY);
-// SAFETY: `uart_ctrl.get()` مؤشّر محاذٍ وصالح لـ `u32` بملكية حصرية هنا.
-let current = unsafe { ptr::read_volatile(uart_ctrl.get()) };
-// SAFETY: المؤشّر نفسه محاذٍ وصالح للكتابة المتطايرة لـ `u32`.
-unsafe { ptr::write_volatile(uart_ctrl.get(), current + ENABLE_IRQ) };
-// SAFETY: المؤشّر لا يزال محاذيًا وصالحًا للقراءة المتطايرة لـ `u32`.
-let val = unsafe { ptr::read_volatile(uart_ctrl.get()) };
-println!("UART CTRL = {val:#06b}");
-// UART CTRL = 0b0011
+fn main() {
+    let uart_ctrl = UnsafeCell::new(TX_READY);
+    // SAFETY: `uart_ctrl.get()` مؤشّر محاذٍ وصالح لـ `u32` بملكية حصرية هنا.
+    let current = unsafe { ptr::read_volatile(uart_ctrl.get()) };
+    // SAFETY: المؤشّر نفسه محاذٍ وصالح للكتابة المتطايرة لـ `u32`.
+    unsafe { ptr::write_volatile(uart_ctrl.get(), current + ENABLE_IRQ) };
+    // SAFETY: المؤشّر لا يزال محاذيًا وصالحًا للقراءة المتطايرة لـ `u32`.
+    let val = unsafe { ptr::read_volatile(uart_ctrl.get()) };
+    println!("UART CTRL = {val:#06b}");
+    // UART CTRL = 0b0011
+}
 ```
 
 **شرح خطوة بخطوة:**

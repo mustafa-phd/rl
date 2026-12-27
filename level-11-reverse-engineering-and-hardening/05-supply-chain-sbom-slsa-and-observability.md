@@ -21,10 +21,10 @@ fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a s
     let text = std::str::from_utf8(body).map_err(|_| "malformed canonical payload")?;
     (text.len() <= 256).then_some(text).ok_or("canonical field exceeds cap")
 }
-#[test] fn verify_before_parse() {
-    let tag = HmacSha256::new_from_slice(b"root").unwrap().chain_update(b"slsa3").finalize();
+fn main() -> Result<(), &'static str> {
+    let tag = HmacSha256::new_from_slice(b"root").expect("k").chain_update(b"slsa3").finalize();
     assert_eq!(verify_and_decode(b"root", &[0xff, 0xfe], &[0u8; 32]), Err("invalid DSSE sig"));
-    assert_eq!(verify_and_decode(b"root", b"slsa3", &tag.into_bytes()), Ok("slsa3"));
+    verify_and_decode(b"root", b"slsa3", &tag.into_bytes()).map(|s| println!("{s}")) // slsa3
 }
 ```
 
