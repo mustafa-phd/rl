@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fuzz;
+pub mod handshake;
 #[cfg(kani)]
 mod kani_proofs;
 pub mod math_rle;
@@ -27,6 +28,10 @@ pub mod service;
 mod slot_pool;
 pub mod tx;
 
+pub use crate::handshake::{
+    Authenticated, Disconnected, HANDSHAKE_MAC_DOMAIN, HandshakeVerifier, Handshaking, Phase,
+    Session,
+};
 pub use crate::math_rle::{
     RleDecodeError, clamp_u32, decode_u32, encode_u32, normalize_spaces, rle_decode, rle_encode,
     safe_midpoint, saturating_discount,

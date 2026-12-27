@@ -11,27 +11,27 @@
 **التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة ومقاس الحقيبة (`split_at_checked` و`rest.get`), والحارس الثاني يتحقق من بقاء مقاعد شاغرة في الصالة (`q.len() < cap` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
 
 ```rust
-#![forbid(unsafe_code)]
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
-    let (hdr, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    ([hdr[0], hdr[1]] == *b"RL").then_some(()).ok_or("bad_magic")?;
-    let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
-    let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    rest.get(..len).ok_or("truncated")?;
-    (q.len() < cap).then_some(()).ok_or("full")?;
-    q.push(seq);
-    Ok(seq)
+    let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
+    if [h[0], h[1]] != *b"RL" { return Err("bad_magic"); }
+    rest.get(..usize::from(u16::from_be_bytes([h[4], h[5]]))).ok_or("truncated")?;
+    if q.len() >= cap { return Err("full"); }
+    q.push(u16::from_be_bytes([h[2], h[3]]));
+    Ok(*q.last().unwrap_or(&0))
 }
-let mut q = Vec::new();
-let ok = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1);
-println!("ok={ok:?}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1));
-// ok=Ok(7), full=Err("full"), q=[7]
+fn main() -> Result<(), &'static str> {
+    let mut q = Vec::new();
+    let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1)?;
+    println!("ok={first}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1));
+    // ok=7, full=Err("full"), q=[7]
+    Ok(())
+}
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفصل `split_at_checked(6)` الترويسة وتتحقق من السحر `"RL"` وطول الحمولة `rest.get(..len)` بصفر `unsafe` وصفر `panic!`.
 2. يفحص `(q.len() < cap)` سقف السعة، فيُقبل الإطار الأول (`Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`Err("full")`).
-3. تُطبع النتيجة `ok=Ok(7), full=Err("full"), q=[7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+3. تُطبع النتيجة `ok=7, full=Err("full"), q=[7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 
@@ -287,33 +287,61 @@ println!("late={late_submit:?}, drained={buffered}");
 
 ## تحدي التخرج المعماري (Principal Systems Capstone)
 
-اكتب دالة `encode_and_push(seq: u16, payload: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str>` ترفض أي حمولة أكبر من `16` بايت بـ `Err("payload too large")`، وترفض عند `q.len() >= cap` بـ `Err("backpressure: full")`، وتُدرج `seq` عند اجتياز الفحصين، ثم تحقق من جميع الحالات الثلاث.
+صمّم نواة بوابة تسوية عالية الضمان (`mod capstone_gate`) تحت `#![forbid(unsafe_code)]` تجمع أربع ركائز معمارية وأمنية في تصميم واحد متماسك:
+
+1. **آلة حالة مختومة (`Sealed Typestate`):** مراحل `Pending(()) -> Authorized(())` محمية بـ `mod sealed` و `PhantomData<fn() -> P>` بحيث يستحيل تسوية أمر لم يجتز المصادقة وقت الترجمة.
+2. **مصادقة مملوكة للخادم (بلا عمى منطقي):** مدقّق `ServerGate` يحتفظ بمفتاحه السري في حقل خاص ولا يقبل `expected_tag` من المستدعي، ويرفض الوسم الصفري (`[0u8; 32]`) وأي وسم مزوَّر بمقارنة ثابتة الزمن.
+3. **ثوابت السعة والرتابة والذرية:** حراسة سقف الحصة (`used <= limit` عبر `checked_add`) ورتابة أرقام التسلسل (`seq > last_seq`) دون أي تعديل جزئي عند الفشل.
+4. **مسار تدقيق مغلق على الفشل (`Fail-Closed Audit Trail`):** سجل تدقيق محدود السعة (`audit_cap`)؛ إذا امتلأ السجل أو أُغلقت البوابة تُرفض التسوية صراحةً دون تعديل الحصة.
+
+**متطلبات الفشل والأمن الإلزامية:** اختبر رفض الوسم الصفري والمزوَّر، ورفض إعادة تشغيل رقم تسلسل قديم، ورفض تجاوز الحصة، والرفض المغلق على الفشل عند تشبّع سجل التدقيق — ثم نفّذ المشروع الكامل (`Ledger` + `DrainQueue` + `handshake`) في [`exercises/ex-12-invariants/src/milestone.rs`](../exercises/ex-12-invariants/src/milestone.rs) وقارنه بالحزمة المرجعية [`examples/level-12-verification/`](../examples/level-12-verification/).
 
 <details>
 <summary>الحل المقترح</summary>
 
+أولًا نغلق المصادقة بملكية الخادم للسر (`auth_gate::ServerGate`) حتى يُرفض الوسم الصفري `&[0u8; 32]` وأي وسم مزوَّر قبل إصدار أمر مفوَّض:
+
 ```rust
-#![forbid(unsafe_code)]
-fn encode_and_push(seq: u16, p: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str> {
-    if p.len() > 16 { return Err("payload too large"); }
-    if q.len() >= cap { return Err("backpressure: full"); }
-    q.push(seq);
-    Ok(())
+mod auth_gate {
+    pub struct Pending(());
+    pub struct Authorized(());
+    pub struct ServerGate([u8; 32]); // سرّ خاص بالخادم
+    impl ServerGate {
+        pub fn open(k: [u8; 32]) -> (Self, Pending) { (Self(k), Pending(())) }
+        pub fn tag(&self, s: u64) -> [u8; 32] { [self.0[0] ^ s as u8; 32] }
+        pub fn verify(&self, p: Pending, s: u64, t: &[u8]) -> Result<Authorized, Pending> {
+            let d = self.tag(s).iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
+            if t.len() == 32 && d == 0 { Ok(Authorized(())) } else { Err(p) }
+        }
+    }
 }
-let mut q = Vec::new();
-assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
-assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));
-assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
-assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
-assert_eq!(q, vec![1, 2]);
-println!("capstone admission invariants verified");
-// capstone admission invariants verified
+let (g, p) = auth_gate::ServerGate::open([0x5A; 32]);
+assert!(g.verify(g.verify(p, 1, &[0u8; 32]).err().unwrap(), 1, &g.tag(1)).is_ok());
+```
+
+ثم نفرض في نواة التسوية (`SettlementCore`) رتابة `seq` وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق دون أي تعديل جزئي:
+
+```rust
+struct SettlementCore { used: u32, limit: u32, last_seq: u64, audit: Vec<u64>, cap: usize }
+impl SettlementCore {
+    fn settle(&mut self, seq: u64, cost: u32) -> Result<u32, &'static str> {
+        if seq <= self.last_seq { return Err("replay"); }
+        let next = self.used.checked_add(cost).filter(|&u| u <= self.limit).ok_or("quota")?;
+        if self.audit.len() >= self.cap { return Err("audit_full"); }
+        self.used = next;
+        self.last_seq = seq;
+        self.audit.push(seq);
+        Ok(self.used)
+    }
+}
+let mut c = SettlementCore { used: 0, limit: 100, last_seq: 0, audit: Vec::new(), cap: 1 };
+println!("{:?} {:?} {:?} {:?}", c.settle(1, 60), c.settle(1, 1), c.settle(2, 50), c.settle(2, 30));
+// Ok(60) Err("replay") Err("quota") Err("audit_full")
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `encode_and_push` الحمولة المتجاوزة لـ `16` بايت أولًا ثم تطبّق الضغط الارتدادي عند `q.len() >= cap`.
-2. عند اجتياز الفحصَين معًا تُدرج `seq` في الطابور `q`، فتثبت `assert_eq!` قبول `1` و`2` ورفض `3` عند الامتلاء.
-
+1. يمنع `ServerGate` العمى المنطقي لأن المفتاح خاص بالخادم، فيفشل الوسم الصفري `&[0u8; 32]` فورًا ولا يُنتقل من `Pending` إلى `Authorized` إلا بعد مطابقة ثابتة الزمن.
+2. يتحقق `SettlementCore::settle` من الرتابة وسقف الحصة وسقف سجل التدقيق قبل لمس أي حقل، فيُحفظ الثابت `used <= limit` ذريًا وتُرفض المعاملة الرابعة عند تشبّع التدقيق (`audit_full`) دون تعديل `used`.
 </details>
 
 ---

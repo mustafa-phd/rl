@@ -14,16 +14,17 @@
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
 fn decode_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian!
 
-let mut hi = 1000u32; // قيمة عشوائية كسرت الخاصية
-let mut lo = 0u32;    // قيمة تمرّ بالخاصية (0 متماثل!)
-assert_eq!(decode_buggy(encode_u32(lo)), lo);
-assert_ne!(decode_buggy(encode_u32(hi)), hi);
-while lo + 1 < hi {
-    let mid = lo + (hi - lo) / 2;
-    if decode_buggy(encode_u32(mid)) == mid { lo = mid; } else { hi = mid; }
+fn main() -> Result<(), &'static str> {
+    let (mut lo, mut hi) = (0u32, 1000u32); // 0 يمرّ (متماثل)، و1000 يكسر الخاصية
+    if decode_buggy(encode_u32(lo)) != lo { return Err("expected 0 to pass"); }
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if decode_buggy(encode_u32(mid)) == mid { lo = mid; } else { hi = mid; }
+    }
+    println!("pass=0, fail=1000 -> shrunk minimal counterexample={hi}");
+    // pass=0, fail=1000 -> shrunk minimal counterexample=1
+    (hi == 1).then_some(()).ok_or("unexpected shrunk value")
 }
-println!("pass=0, fail=1000 -> shrunk minimal counterexample={hi}");
-// pass=0, fail=1000 -> shrunk minimal counterexample=1
 ```
 
 **شرح خطوةً بخطوة:**
