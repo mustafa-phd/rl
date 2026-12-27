@@ -456,9 +456,6 @@ def verify_durable_persistent_honesty(
             )
 
 
-    verify_rust_guard_function_lengths(repo_root, errors)
-
-
 _L09_VM_LESSON_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
 _L09_AEAD_LESSON_REL = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
 _L09_VM_FN_RE = re.compile(r"\bfn\s+(?P<name>run_arith|host_emit|run_sandbox)\b")

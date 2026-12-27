@@ -348,18 +348,18 @@ assert!(verifiers::lookup_verifiers("alice").unwrap().verify(b"482910"));
 
 ```rust
 mod sealed_verifier {
-    mod sealed { pub trait Sealed {} }
-    pub trait StepUpVerifier: sealed::Sealed {
-        fn verify(&self, code: &[u8]) -> bool;
+  mod sealed { pub trait Sealed {} }
+  pub trait StepUpVerifier: sealed::Sealed {
+    fn verify(&self, code: &[u8]) -> bool;
+  }
+  pub struct OtpCheck([u8; 6]);
+  impl sealed::Sealed for OtpCheck {}
+  impl StepUpVerifier for OtpCheck {
+    fn verify(&self, c: &[u8]) -> bool {
+      c.len() == 6 && std::hint::black_box(self.0.iter().zip(c).fold(0, |a, (x, y)| a | x ^ y)) == 0
     }
-    pub struct OtpCheck([u8; 6]);
-    impl sealed::Sealed for OtpCheck {}
-    impl StepUpVerifier for OtpCheck {
-        fn verify(&self, code: &[u8]) -> bool {
-            code.len() == 6 && self.0 == code
-        }
-    }
-    pub const SAMPLE: OtpCheck = OtpCheck(*b"482910");
+  }
+  pub const SAMPLE: OtpCheck = OtpCheck(*b"482910");
 }
 assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910"));
 ```
@@ -380,20 +380,20 @@ assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"4829
 
 ```rust
 mod sess {
-    mod sealed { pub trait Tier {} }
-    pub trait Tier: sealed::Tier {}
-    pub struct Primary(());
-    impl sealed::Tier for Primary {}
-    impl Tier for Primary {}
-    pub struct Session<T: Tier>(std::marker::PhantomData<fn() -> T>);
-    pub fn issue_primary(pw: &[u8], next: String) -> Option<Session<Primary>> {
-        let d = b"s3cr3t".iter().zip(pw)
-            .fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-        let ok = pw.len() == 6 && std::hint::black_box(d) == 0;
-        (ok && !next.trim().is_empty()).then(|| Session(Default::default()))
-    }
+  mod sealed { pub trait Tier {} }
+  pub trait Tier: sealed::Tier {}
+  pub struct Primary(());
+  impl sealed::Tier for Primary {}
+  impl Tier for Primary {}
+  pub struct Session<T: Tier>(std::marker::PhantomData<fn() -> T>);
+  pub fn issue_primary(old: &str, pw: &[u8], next: String) -> Option<Session<Primary>> {
+    let rotate = |o: &str, n: String| (!n.trim().is_empty() && n != o).then_some(n);
+    let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
+    let _token = (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate(old, next))??;
+    Some(Session(Default::default()))
+  }
 }
-assert!(sess::issue_primary(b"s3cr3t", "n1".into()).is_some());
+assert!(sess::issue_primary("s0", b"s3cr3t", "n1".into()).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -576,14 +576,14 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-struct OtpGuard {
+```rust,lib
+pub struct OtpGuard {
     code: [u8; 6],
     attempts: u8,
     used: bool,
 }
 impl OtpGuard {
-    fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
+    pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
         let d = self.code.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
         if self.used || self.attempts >= 3 { return Err("locked"); }

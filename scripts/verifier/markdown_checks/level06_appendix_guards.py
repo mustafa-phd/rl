@@ -30,12 +30,30 @@ _JPEG_SOF_CALL_RE = re.compile(r"\b(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims
 _JPEG_SOF_DISCARD_RE = re.compile(
     r"\blet\s+_\s*=\s*(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\("
 )
+_JPEG_SOF_CLOSURE_SHADOW_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*=\s*\|"
+)
+_PNG_4BYTE_PREFIX_RE = re.compile(
+    r'b"\\x89PNG"(?!.*\\r\\n\\x1a\\n)|&\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*\.\.\s*4\s*\]\s*==\s*b"\\x89PNG"'
+)
+_RAW_OTP_EQ_RE = re.compile(
+    r"&?\b(?:self\.0|self\.expected_otp|expected_otp)(?:\[\.\.\])?\s*==\s*&?\b(?:code|c|otp)\b"
+    r"|\b(?:code|c|otp)\b\s*==\s*&?\b(?:self\.0|self\.expected_otp|expected_otp)(?:\[\.\.\])?"
+)
+_UNAUTH_ACTOR_TID_CTOR_RE = re.compile(
+    r"\bpub\s+fn\s+actor\s*\([^)]*\btid\s*:\s*u64\b"
+)
 
 
 def validate_upload_uses_sof_result(code: str) -> bool:
-    """Return True if a SOF parser call in `code` is used rather than discarded."""
+    """Return True if a SOF parser call in `code` is used rather than discarded or shadowed."""
+    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(code):
+        return False
     if _JPEG_SOF_DISCARD_RE.search(code):
         return False
+    if "level_06_web_security::injection" in code and "validate_image_upload(" in code:
+        if not re.search(r"\blet\s+_\s*=\s*validate_image_upload\s*\(", code):
+            return True
     for m in _JPEG_SOF_CALL_RE.finditer(code):
         prefix = code[max(0, m.start() - 32) : m.start()]
         if re.search(r"\blet\s+_\s*=\s*$", prefix):
@@ -54,6 +72,27 @@ def validate_upload_uses_sof_result(code: str) -> bool:
                 continue
         return True
     return False
+
+
+def verify_l06_04_upload_anti_regressions(
+    rel_posix: str,
+    line_no: int,
+    code: str,
+    errors: List[str],
+) -> None:
+    """Reject local `jpeg_sof_dims` closure shadowing and 4-byte PNG prefix checks in Lesson 6.4."""
+    if _JPEG_SOF_CLOSURE_SHADOW_RE.search(code):
+        errors.append(
+            f"{rel_posix}:{line_no}: level06-snippet-security lint: "
+            "`validate_upload` must not shadow `jpeg_sof_dims`/`parse_jpeg_sof`/`scan_jpeg_sof` "
+            "with a local fixed-offset closure"
+        )
+    if _PNG_4BYTE_PREFIX_RE.search(code):
+        errors.append(
+            f"{rel_posix}:{line_no}: level06-snippet-security lint: "
+            "PNG upload validation must check the full 8-byte signature (`\\x89PNG\\r\\n\\x1a\\n`), "
+            "not only a 4-byte `b\"\\x89PNG\"` prefix"
+        )
 _COOKIE_OCTET_GUARD_RE = re.compile(
     r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]"
 )
@@ -117,6 +156,21 @@ def _skip_rust_literal_or_comment(code: str, pos: int) -> int:
         while j < n and code[j] != "'":
             j += 1
         return j + 1 if j < n else n
+    # Rust char literal '...' (must leave lifetime tokens like 'a or 'static untouched)
+    if code[pos] == "'" and pos + 1 < n:
+        if code[pos + 1] == "\\":
+            j = pos + 2
+            if j < n and code[j] == "u" and j + 1 < n and code[j + 1] == "{":
+                close_brace = code.find("}", j + 2)
+                if close_brace != -1 and close_brace + 1 < n and code[close_brace + 1] == "'":
+                    return close_brace + 2
+            elif j < n and code[j] == "x":
+                if j + 3 < n and code[j + 3] == "'":
+                    return j + 4
+            elif j + 1 < n and code[j + 1] == "'":
+                return j + 2
+        elif pos + 2 < n and code[pos + 1] not in ("'", "\n", "\r") and code[pos + 2] == "'":
+            return pos + 3
     return pos
 
 
@@ -310,6 +364,11 @@ def verify_l06_01_auth_machine(
     found_auth_machine = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
+        if _RAW_OTP_EQ_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`"
+            )
         if _BOOL_LOGIN_RE.search(code) or _BOOL_STEP_UP_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -405,6 +464,12 @@ def verify_l06_02_actor_no_raw_admin(
     found_fetch = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
+        if _UNAUTH_ACTOR_TID_CTOR_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "Lesson 6.2 must not expose unauthenticated `pub fn actor(tid: u64)`; "
+                "mint `Actor` only through a sealed verifier"
+            )
         if _RAW_ACTOR_ADMIN_BOOL_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "

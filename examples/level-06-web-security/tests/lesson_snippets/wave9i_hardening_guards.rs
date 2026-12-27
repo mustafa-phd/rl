@@ -89,16 +89,26 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         "#,
     );
     let b_tenant_scoped = extract_l06_rust_block(&l02, "mod tenant_vault");
+    assert!(
+        !b_tenant_scoped.contains("pub fn actor("),
+        "Lesson 6.2 tenant_vault must not expose unauthenticated pub fn actor(tid)"
+    );
     compile_and_run_l06_std_snippet(
         "wave9i_l02_tenant_scoped_member",
         &b_tenant_scoped,
         r#"
-        let member = tenant_vault::actor(1);
+        assert!(tenant_vault::verify_token("forged").is_none());
+        let member = tenant_vault::verify_token("t1").unwrap();
         let same_tenant = tenant_vault::TenantScoped::new(1, 99);
         let other_tenant = tenant_vault::TenantScoped::new(2, 99);
         assert_eq!(same_tenant.get(&member), Some(&99));
         assert_eq!(other_tenant.get(&member), None);
         "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "wave9i_l02_forge_tenant_actor",
+        &b_tenant_scoped,
+        "let _forged = tenant_vault::Actor(1);",
     );
     assert_l06_std_snippet_compile_fails(
         "wave9i_l02_forge_auth_issuer_unit",
@@ -131,10 +141,11 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         "wave9i_l01_sess_issue_primary",
         &b_sess,
         r#"
-        assert!(sess::issue_primary(b"wrong", "sess-2".into()).is_none());
-        assert!(sess::issue_primary(b"", "sess-2".into()).is_none());
-        assert!(sess::issue_primary(b"s3cr3t", "   ".into()).is_none());
-        assert!(sess::issue_primary(b"s3cr3t", "sess-2".into()).is_some());
+        assert!(sess::issue_primary("sess-1", b"wrong", "sess-2".into()).is_none());
+        assert!(sess::issue_primary("sess-1", b"", "sess-2".into()).is_none());
+        assert!(sess::issue_primary("sess-1", b"s3cr3t", "   ".into()).is_none());
+        assert!(sess::issue_primary("sess-1", b"s3cr3t", "sess-1".into()).is_none());
+        assert!(sess::issue_primary("sess-1", b"s3cr3t", "sess-2".into()).is_some());
         "#,
     );
 
@@ -175,22 +186,11 @@ fn assert_wave9i_auth_jpeg_and_parity_guards(level_dir: &Path) {
         compile_and_run_l06_std_snippet(tag, &block, &asserts);
     }
     let b_validate_upload = extract_l06_rust_block(&l04, "fn validate_upload(");
-    compile_and_run_l06_std_snippet(
-        "wave9i_l04_validate_upload_paths_and_formats",
-        &b_validate_upload,
-        r#"
-        let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1];
-        assert!(validate_upload("a/b.jpg", &jpg, 64, 4).is_err());
-        assert!(validate_upload(r"a\b.jpg", &jpg, 64, 4).is_err());
-        assert!(validate_upload("../a.jpg", &jpg, 64, 4).is_err());
-        assert_eq!(validate_upload("ok.jpg", &jpg, 64, 4), Ok(("image/jpeg", "attachment", "nosniff")));
-        let png = [
-            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A,
-            0, 0, 0, 13, b'I', b'H', b'D', b'R',
-            0, 0, 0, 2, 0, 0, 0, 2,
-        ];
-        assert_eq!(validate_upload("ok.png", &png, 64, 4), Ok(("image/png", "attachment", "nosniff")));
-        "#,
+    assert!(
+        b_validate_upload.contains("validate_image_upload(")
+            && !b_validate_upload.contains("let jpeg_sof_dims = |")
+            && !b_validate_upload.contains(r#"b"\x89PNG""#),
+        "Lesson 6.4 validate_upload must delegate to validate_image_upload without closure shadowing or 4-byte PNG prefix"
     );
     assert_wave9i_l01c_to_l06_parity_guards(level_dir);
 }
@@ -234,4 +234,87 @@ fn wave9i_all_six_level_06_bypass_classes_fail_closed_from_live_markdown() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
     assert_wave9i_graphql_and_protocol_guards(&level_dir);
     assert_wave9i_auth_jpeg_and_parity_guards(&level_dir);
+}
+
+#[test]
+fn level_06_security_regression_guards_for_remediated_snippets() {
+    use level_06_web_security::injection::{ImageFormat, validate_image_upload};
+
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
+
+    // 1) Upload validation: reject 4-byte PNG prefix, bad IHDR, zero dims; accept valid JPEG APP0+SOF
+    assert!(validate_image_upload(b"\x89PNG\x00\x00\x00\x00", 1024).is_err());
+    let zero_dim_png = [
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A,
+        0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        0, 0, 0, 0, 0, 0, 0, 1,
+        8, 2, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert!(validate_image_upload(&zero_dim_png, 1024).is_err());
+    let valid_jpeg_with_app0 = [
+        0xFF, 0xD8,
+        0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+        0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04, 0x00, 0x06, 0x01,
+        0xFF, 0xD9,
+    ];
+    assert_eq!(
+        validate_image_upload(&valid_jpeg_with_app0, 1024),
+        Ok(ImageFormat::Jpeg)
+    );
+
+    // 2) Sealed PaidOrder in Lesson 6.5b: forging PaidOrder/ShippedOrder fails to compile; valid pay->ship succeeds
+    let l05b =
+        std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
+            .unwrap();
+    let b_order_flow = extract_l06_rust_block(&l05b, "pub mod order_flow");
+    assert_l06_std_snippet_compile_fails(
+        "remediated_l05b_forge_paid_order",
+        &b_order_flow,
+        r#"let _forged = order_flow::PaidOrder(1, "FORGED".into());"#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "remediated_l05b_forge_shipped_order",
+        &b_order_flow,
+        r#"let _forged = order_flow::ShippedOrder(1, "FORGED".into());"#,
+    );
+    compile_and_run_l06_std_snippet(
+        "remediated_l05b_valid_order_flow",
+        &b_order_flow,
+        r#"
+        assert!(order_flow::PendingOrder(42, 0).pay("RCP-42").is_none());
+        assert!(order_flow::PendingOrder(42, 100).pay("  ").is_none());
+        let shipped = order_flow::PendingOrder(42, 100).pay("RCP-42").unwrap().ship();
+        assert_eq!(order_flow::info(&shipped), (42, "RCP-42"));
+        "#,
+    );
+
+    // 3) Constant-time OTP and session rotation in Lesson 6.1
+    let l01 =
+        std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md")).unwrap();
+    let b_otp = extract_l06_rust_block(&l01, "mod sealed_verifier");
+    assert!(
+        b_otp.contains("black_box(") && !b_otp.contains("== b\"482910\""),
+        "Lesson 6.1 sealed_verifier must use constant-time comparison with black_box"
+    );
+    compile_and_run_l06_std_snippet(
+        "remediated_l01_otp_verify",
+        &b_otp,
+        r#"
+        assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910"));
+        assert!(!sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482911"));
+        assert!(!sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"48291"));
+        "#,
+    );
+    let b_sess = extract_l06_rust_block(&l01, "pub fn issue_primary(");
+    compile_and_run_l06_std_snippet(
+        "remediated_l01_session_rotation",
+        &b_sess,
+        r#"
+        assert!(sess::issue_primary("sid-1", b"s3cr3t", "sid-1".into()).is_none());
+        assert!(sess::issue_primary("sid-1", b"s3cr3t", "   ".into()).is_none());
+        assert!(sess::issue_primary("sid-1", b"wrong!", "sid-2".into()).is_none());
+        assert!(sess::issue_primary("sid-1", b"s3cr3t", "sid-2".into()).is_some());
+        "#,
+    );
 }

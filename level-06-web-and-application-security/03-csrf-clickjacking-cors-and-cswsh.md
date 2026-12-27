@@ -170,19 +170,20 @@ assert!(!StubHmac.sign(b"test").is_empty());
 
 ثم نربط التوقيع بحارس **`CsrfGuard`** الذي يؤطّر طول كل حقل بـ 8 بايتات (`Length-Prefixed Framing`) لمنع تصادم الحقول:
 
-```rust
-struct CsrfGuard<'a, M: MacVerifier> {
+```rust,lib
+pub trait MacVerifier {
+    fn sign(&self, f: &[u8]) -> String; }
+pub struct CsrfGuard<'a, M: MacVerifier> {
     allowed_origin: &'a str,
     mac: M,
 }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
-    fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
+    pub fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
         if self.allowed_origin.is_empty() { return Err("bad"); }
         if s.is_empty() || nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
         let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
-        Ok(format!("{nonce}.{}", self.mac.sign(&framed)))
-    }
+        Ok(format!("{nonce}.{}", self.mac.sign(&framed))) }
 }
 // يتكامل مع MacVerifier و StubHmac أعلاه: g.issue("a|b", "c") != g.issue("a", "b|c")
 ```

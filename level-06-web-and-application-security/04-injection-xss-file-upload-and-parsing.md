@@ -590,49 +590,27 @@ assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 1. تشترط `parse_jpeg_sof` بادئة `SOI` و`0xFF` قبل كل علامة (فترفض `b[2] == 0x00`) وتتخطى حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` بـ `checked_add(l)`.
 2. تقرأ الأبعاد `(w, h)` من أول `SOF` صالحة (`0xC0`/`0xC2`) وترفض أي `SOF` مبتور (`l < 7`).
 
-وبالآلية نفسها تستخرج `jpeg_sof_dims` أبعاد `JPEG` دون قراءة إزاحة ثابتة `b[3]`:
+وتلفّ `validate_upload` فحص الاسم (`..` و`/` و`\`) وتفوّض التحقق من توقيع `PNG` الكامل (8 بايت + `IHDR` بطول 13 + `CRC-32` وأبعاد غير صفرية) ومسح `JPEG SOF` إلى `level_06_web_security::injection::validate_image_upload`:
 ```rust
-fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
-    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
-    while b.get(i) == Some(&0xFF) {
-        while b.get(i) == Some(&0xFF) { i += 1; }
-        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { return Err("no SOF"); }
-        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
-            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
-        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
-        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::injection::{ImageFormat, validate_image_upload};
+fn validate_upload(name: &str, b: &[u8], max_b: usize)
+    -> Result<(&'static str, &'static str, &'static str), &'static str> {
+    if name.is_empty() || name.contains("..") || name.contains(['/', '\\']) { return Err("bad"); }
+    match validate_image_upload(b, max_b).map_err(|_| "bad")? {
+        ImageFormat::Png => Ok(("image/png", "attachment", "nosniff")),
+        ImageFormat::Jpeg => Ok(("image/jpeg", "attachment", "nosniff")),
     }
-    Err("missing SOF") }
-assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1]), Ok((1, 1)));
+}
+#[test]
+fn validate_upload_checks_image() {
+    let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xFF, 0xD9];
+    assert_eq!(validate_upload("a.jpg", &jpg, 64), Ok(("image/jpeg", "attachment", "nosniff")));
+}
 ```
 **ما يحدث خطوة خطوة:**
-1. تشترط `jpeg_sof_dims` بادئة `0xFF` قبل كل علامة فترفض الترويسات المزوّرة (`b[2] == 0x00`) والمبتورة (`l < 7`).
-2. تتجاوز حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` وتعيد `(w, h)` من أول `SOF` صالحة (`0xC0`/`0xC2`).
-
-وتلفّ `validate_upload` فحص الاسم (`..` و`/` و`\`) والحجم وتمييز `PNG IHDR` أو `JPEG` عبر `jpeg_sof_dims(b)?` مع سقف البكسلات:
-```rust
-fn validate_upload(
-    name: &str, b: &[u8], max_b: usize, max_px: u64,
-) -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\']);
-    if bad || b.is_empty() || b.len() > max_b { return Err("bad"); }
-    let u4 = |s: &[u8]| u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
-    let jpeg_sof_dims = |d: &[u8]| -> Result<(u32, u32), &'static str> {
-        if d.len() < 11 || &d[..3] != [0xFF, 0xD8, 0xFF] { return Err("bad"); }
-        Ok((u16::from_be_bytes([d[9], d[10]]) as u32, u16::from_be_bytes([d[7], d[8]]) as u32)) };
-    let (ct, (w, h)) = if b.len() >= 24 && &b[..4] == b"\x89PNG" && &b[12..16] == b"IHDR" {
-        ("image/png", (u4(&b[16..20]), u4(&b[20..24])))
-    } else if b.starts_with(&[0xFF, 0xD8]) { ("image/jpeg", jpeg_sof_dims(b)?) }
-    else { return Err("unsupported"); };
-    (u64::from(w) * u64::from(h) <= max_px).then_some((ct, "attachment", "nosniff")).ok_or("px") }
-assert!(validate_upload("a.jpg", &[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1], 64, 4).is_ok());
-```
-**ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` الاسم الفارغ أو الحاوي على `..`/`/`/`\` والملف الفارغ أو المتجاوز لـ `max_b`.
-2. تميّز `PNG IHDR` أو تفوّض `JPEG` إلى `jpeg_sof_dims(b)?` وتفحص سقف البكسلات قبل إعادة `(ct, "attachment", "nosniff")`.
+1. ترفض `validate_upload` الاسم الفارغ أو الحاوي على `..`/`/`/`\` قبل تمرير البايتات للتحقق.
+2. تفوّض التحقق الفعلي إلى `validate_image_upload(b, max_b)` فتفحص توقيع `PNG` الكامل (8 بايت) وحقول `IHDR` و`CRC-32` ومسح `JPEG SOF` ورفض الأبعاد الصفرية قبل إعادة `(ct, "attachment", "nosniff")`.
 
 ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:
 ```rust

@@ -103,8 +103,8 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 
 **كود قصير:** أولًا نُبقي حقول **`Actor`** خاصة داخل `mod auth` بتعداد دور صريح (`Role::{Member, Admin}`) لا `bool` خامًا (وتجد `SessionVerifier` المختوم الكامل في الملحق):
 
-```rust
-mod auth {
+```rust,lib
+pub mod auth {
     #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
     pub struct Actor {
         tid: u64,
@@ -128,19 +128,19 @@ mod auth {
 ```rust
 mod auth {
     #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor {
-        tid: u64,
-        uid: u64,
-        role: Role,
-    }
+    pub struct Actor((u64, u64), Role);
     impl Actor {
+        pub const fn ids(&self) -> (u64, u64, Role) {
+            (self.0.0, self.0.1, self.1) }
         pub fn verify(t: &str) -> Result<Self, &'static str> {
-            if t == "a" { Ok(Self { tid: 1, uid: 1, role: Role::Admin }) } else { Err("bad") }
+            match t { "a" => Ok(Self((1, 1), Role::Admin)),
+                "m" => Ok(Self((1, 2), Role::Member)),
+                _ => Err("invalid token") }
         }
     }
 }
-assert!(auth::Actor::verify("a").is_ok());
-assert_eq!(auth::Actor::verify("x").err(), Some("bad"));
+let a = auth::Actor::verify("a").unwrap();
+assert!(a.ids() == (1, 1, auth::Role::Admin) && auth::Actor::verify("x").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -149,18 +149,18 @@ assert_eq!(auth::Actor::verify("x").err(), Some("bad"));
 
 ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
 
-```rust
+```rust,lib
 use std::collections::HashMap;
-struct AuthIssuer(HashMap<&'static str, (u64, u64, u64)>);
+pub struct AuthIssuer { map: HashMap<&'static str, (u64, u64, u64)> }
 impl AuthIssuer {
-    fn try_new() -> Result<Self, &'static str> {
-        Ok(Self(HashMap::new()))
+    pub fn try_new() -> Result<Self, &'static str> {
+        Ok(Self { map: HashMap::new() })
     }
-    fn register(&mut self, tok: &'static str, tid: u64, uid: u64, exp: u64) {
-        self.0.insert(tok, (tid, uid, exp));
+    pub fn register(&mut self, tok: &'static str, tid: u64, uid: u64, exp: u64) {
+        self.map.insert(tok, (tid, uid, exp));
     }
-    fn verify_at(&self, tok: &str, now: u64) -> Result<(u64, u64), &'static str> {
-        let &(tid, uid, exp) = self.0.get(tok).ok_or("unknown")?;
+    pub fn verify_at(&self, tok: &str, now: u64) -> Result<(u64, u64), &'static str> {
+        let &(tid, uid, exp) = self.map.get(tok).ok_or("unknown")?;
         (now < exp).then_some((tid, uid)).ok_or("session expired")
     }
 }
@@ -240,11 +240,11 @@ assert!(i.verify("a") != i.verify("m") && i.verify("forged").is_none());
 
 ثانيًا، نُضيف غلاف **`TenantScoped<T>`** داخل `mod tenant_vault` بحيث يبقى حقل `Actor { tid }` خاصًا ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.tid`:
 
-```rust
-mod tenant_vault {
+```rust,lib
+pub mod tenant_vault {
     pub struct Actor { tid: u64 }
-    pub fn actor(tid: u64) -> Actor {
-        Actor { tid }
+    pub fn verify_token(t: &str) -> Option<Actor> {
+        (t == "t1").then_some(Actor { tid: 1 })
     }
     pub struct TenantScoped<T>(u64, T);
     impl<T> TenantScoped<T> {
@@ -259,7 +259,7 @@ mod tenant_vault {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُبقي `mod tenant_vault` حقل `Actor { tid }` خاصًا ويفرض بناءه عبر `tenant_vault::actor(tid)` فقط.
+1. يُبقي `mod tenant_vault` حقل `Actor { tid }` خاصًا، فلا يُبنى `Actor` إلا بعد التحقق عبر `tenant_vault::verify_token(t)` (دون أي باني غير موثَّق يقبل `tid` خامًا).
 2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.tid` فيصل العضو إلى سجلات مستأجره نفسه بينما يُمنع الوصول عبر المستأجرين.
 
 الآن نطبّق معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>` لضمان عدم عيش المرجع المعاد أطول من `db` بصفر نسخ، بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
@@ -511,20 +511,20 @@ println!("PageLimit verified");
 
 أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** بمستقبِل `&self` ويُصدر `Actor` بحقل خاص وتعداد `Role::{Member, Admin}` صريح (بلا `admin: bool` خام):
 
-```rust
-mod vault {
+```rust,lib
+pub mod vault {
   mod sealed { pub trait Sealed {} }
   pub trait SessionVerifier: sealed::Sealed {
     fn verify(&self, t: &str) -> Option<Actor>;
   }
   #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-  pub struct Actor { role: Role }
+  pub struct Actor { _role: Role }
   pub struct StaticIssuer(());
   impl sealed::Sealed for StaticIssuer {}
   impl SessionVerifier for StaticIssuer {
     fn verify(&self, t: &str) -> Option<Actor> {
     let r = if t == "adm" { Role::Admin } else if t == "mem" { Role::Member } else { return None };
-    Some(Actor { role: r }) }
+      Some(Actor { _role: r }) }
   }
 }
 ```
@@ -559,21 +559,21 @@ assert!(StaticIssuer::from_store().verify("adm").unwrap().is_admin());
 
 ثم تعزل `fetch_invoice` السجلات حسب المستأجر أولًا ثم تفحص الملكية أو دور المدير داخل المستأجر نفسه فقط:
 
-```rust
-#[derive(PartialEq, Eq)] enum Role { Admin }
-struct Actor {
+```rust,lib
+#[derive(PartialEq, Eq)] pub enum Role { Admin }
+pub struct Actor {
     tenant_id: u64,
     user_id: u64,
     role: Role,
 }
-struct TenantScoped<T>(u64, T);
-struct Invoice {
+pub struct TenantScoped<T>(u64, T);
+pub struct Invoice {
     id: u64,
     owner_id: u64,
 }
-fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
-    db.iter().filter(|s| s.0 == a.tenant_id).map(|s| &s.1)
-        .find(|inv| inv.id == id && (inv.owner_id == a.user_id || a.role == Role::Admin))
+pub fn fetch_invoice<'a>(d: &'a [TenantScoped<Invoice>], a: &Actor, k: u64) -> Option<&'a Invoice> {
+    d.iter().filter(|s| s.0 == a.tenant_id).map(|s| &s.1)
+        .find(|inv| inv.id == k && (inv.owner_id == a.user_id || a.role == Role::Admin))
 }
 ```
 

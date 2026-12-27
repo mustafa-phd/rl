@@ -379,6 +379,72 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         good = bad.replace("Ok(1)", 'let _ = b"\\"\\"\\""; Ok(1)')
         self.assertEqual(_check("05c-routing-webhooks-and-graphql-security.md", good), [])
 
+    def test_l06_04_blocks_shadowed_jpeg_closure_and_4byte_png_prefix(self) -> None:
+        bad_shadow = (
+            "```rust\n"
+            "fn validate_upload(_n: &str, b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
+            "    let jpeg_sof_dims = |_: &[u8]| Ok((1u32, 1u32));\n"
+            "    jpeg_sof_dims(b)\n"
+            "}\n```\n"
+        )
+        errs_shadow = _check("04-injection-xss-file-upload-and-parsing.md", bad_shadow)
+        self.assertTrue(any("shadow" in e or "closure" in e for e in errs_shadow), errs_shadow)
+
+        bad_png = (
+            "```rust\n"
+            'fn validate_upload(_n: &str, b: &[u8]) -> Result<&\'static str, &\'static str> {\n'
+            '    if b.starts_with(b"\\x89PNG") { return Ok("image/png"); }\n'
+            '    Err("bad")\n'
+            "}\n```\n"
+        )
+        errs_png = _check("04-injection-xss-file-upload-and-parsing.md", bad_png)
+        self.assertTrue(any("4-byte" in e or "PNG" in e for e in errs_png), errs_png)
+
+        good_delegate = (
+            "```rust\n"
+            "fn validate_upload(_n: &str, b: &[u8], max: usize) -> Result<ImageFormat, &'static str> {\n"
+            "    level_06_web_security::injection::validate_image_upload(b, max).map_err(|_| \"bad\")\n"
+            "}\n```\n"
+        )
+        self.assertEqual(_check("04-injection-xss-file-upload-and-parsing.md", good_delegate), [])
+
+    def test_l06_05b_blocks_pub_fields_on_paid_order(self) -> None:
+        bad_paid = "```rust\npub struct PaidOrder(pub u64, pub String);\n```\n"
+        errs = _check("05b-cache-poisoning-and-race-conditions.md", bad_paid)
+        self.assertTrue(any("PaidOrder" in e for e in errs), errs)
+
+    def test_l06_02_blocks_unauthenticated_actor_constructor(self) -> None:
+        bad_actor = "```rust\npub fn actor(tid: u64) -> Actor { Actor { tid } }\n```\n"
+        errs = _check("02-authorization-idor-and-data-exposure.md", bad_actor)
+        self.assertTrue(any("actor" in e for e in errs), errs)
+
+    def test_l06_01_blocks_raw_eq_otp_check(self) -> None:
+        bad_otp = (
+            "```rust\n"
+            'impl StepUpVerifier for OtpCheck { fn verify(&self, c: &[u8]) -> bool { c == &self.0[..] } }\n'
+            "```\n"
+        )
+        errs = _check("01-authentication-identity-and-ato.md", bad_otp)
+        self.assertTrue(any("==" in e or "constant-time" in e.lower() for e in errs), errs)
+
+    def test_skip_rust_literal_or_comment_handles_char_literals_and_lifetimes(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import _skip_rust_literal_or_comment
+
+        for lit in ("'a'", "'\\''", "'\\x7f'", "'\\u{1F600}'", "'{'"):
+            self.assertEqual(_skip_rust_literal_or_comment(lit, 0), len(lit), lit)
+        for lifetime in ("'a ", "'static>", "'_)", "'a: 'b"):
+            self.assertEqual(_skip_rust_literal_or_comment(lifetime, 0), 0, lifetime)
+
+    def test_l06_01c_rot_accepts_subtle_constant_time_eq_and_ct_eq(self) -> None:
+        good_subtle = (
+            "```rust\n"
+            "use subtle::ConstantTimeEq;\n"
+            "fn is_cookie_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b\"\\\",:;\\\\\".contains(&b))) }\n"
+            "fn rot(a: &[u8], b: &[u8]) -> bool { is_cookie_part(\"x\") && bool::from(a.ct_eq(b)) }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good_subtle), [])
+
 
 if __name__ == "__main__":
     unittest.main()

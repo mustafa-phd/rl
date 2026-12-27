@@ -293,46 +293,22 @@ assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay
 
 **كود قصير:** استهلاك `self` في `pay(self)` و`ship(self)` يضمن الانتقال الأحادي وقت الترجمة:
 
-```rust
-mod order_flow {
-    pub struct PendingOrder {
-        id: u64,
-        cents: u64,
-    }
+```rust,lib
+pub mod order_flow {
+    pub struct PendingOrder(pub u64, pub u32);
     pub struct PaidOrder(u64, String);
-    impl PendingOrder {
-        pub fn new(id: u64, cents: u64) -> Self {
-            Self { id, cents }
-        }
-        pub fn pay(self, r: &str) -> Option<PaidOrder> {
-            (self.cents > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.id, r.into()))
-        }
-    }
-}
-```
-
-**ما يحدث خطوة خطوة:**
-1. يُخفي `mod order_flow` حقول `PendingOrder` و `PaidOrder` ويفرض إنشاء الطلب عبر `PendingOrder::new`.
-2. تستهلك `pay(self, r)` الطلب المعلّق بالملكية وتتحقّق من المبلغ والإيصال قبل إصدار `PaidOrder`.
-
-ثم نضيف انتقال الشحن من `PaidOrder` إلى `ShippedOrder`:
-
-```rust
-mod shipping {
-    pub struct PaidOrder(pub u64, pub String);
     pub struct ShippedOrder(u64, String);
+    impl PendingOrder {
+        pub fn pay(self, r: &str) -> Option<PaidOrder> {
+            (self.1 > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.0, r.into())) }
+    }
     impl PaidOrder {
         pub fn ship(self) -> ShippedOrder {
-            ShippedOrder(self.0, self.1)
-        }
+            ShippedOrder(self.0, self.1) }
     }
-    impl ShippedOrder {
-        pub fn info(&self) -> (u64, &str) {
-            (self.0, &self.1)
-        }
-    }
+    pub fn info(s: &ShippedOrder) -> (u64, &str) {
+        (s.0, &s.1) }
 }
-assert_eq!(shipping::PaidOrder(1, "r1".into()).ship().info(), (1, "r1"));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -393,10 +369,10 @@ impl Checkout {
         self.1.map_or(self.0, |d| match d {
             AppliedDiscount::Pct(p) => self.0 - ((u128::from(self.0) * u128::from(p)) / 100) as u64,
             AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
-        })
-    }
+        }) }
 }
-let _ = (Checkout(9, None).apply(AppliedDiscount::LoyaltyCents(1)), Checkout(9, None).payable());
+assert!(Checkout(100, None).apply(AppliedDiscount::Pct(20)).is_ok());
+assert_eq!(Checkout(9, Some(AppliedDiscount::LoyaltyCents(1))).payable(), 8);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -423,7 +399,7 @@ let _ = (Checkout(9, None).apply(AppliedDiscount::LoyaltyCents(1)), Checkout(9, 
 ```rust
 use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering::{AcqRel, Acquire}}};
 fn debit(bal: &AtomicU64, amt: u64) -> bool {
-    bal.fetch_update(AcqRel, Acquire, |c| c.checked_sub(amt)).is_ok()
+    bal.try_update(AcqRel, Acquire, |c| c.checked_sub(amt)).is_ok()
 }
 let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
 let hs: Vec<_> = (0..8).map(|_| {

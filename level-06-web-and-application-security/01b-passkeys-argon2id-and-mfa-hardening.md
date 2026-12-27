@@ -469,22 +469,20 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 أولًا، يرفض الباني `CounterGuard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
-```rust
-#[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
-#[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard {
-    last: u32,
-    sync: SyncState,
-    status: PasskeyStatus,
+```rust,lib
+#[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
+#[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
+pub struct CounterGuard {
+    pub last: u32,
+    pub sync: SyncState,
+    pub status: PasskeyStatus,
 }
 impl CounterGuard {
-    fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
+    pub fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
         if sync == SyncState::Synced && last != 0 { return Err("synced passkey starts at 0"); }
         Ok(Self { last, sync, status: PasskeyStatus::Active })
     }
 }
-let hw = CounterGuard::try_new(10, SyncState::DeviceBound).unwrap();
-assert!((hw.last, hw.sync, hw.status) == (10, SyncState::DeviceBound, PasskeyStatus::Active));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -493,15 +491,15 @@ assert!((hw.last, hw.sync, hw.status) == (10, SyncState::DeviceBound, PasskeySta
 
 ثانيًا، تسمح `check_counter` للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع:
 
-```rust
-#[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
-#[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard {
-    sign_count: u32,
-    sync: SyncState,
-    status: PasskeyStatus,
+```rust,lib
+#[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
+#[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
+pub struct CounterGuard {
+    pub sign_count: u32,
+    pub sync: SyncState,
+    pub status: PasskeyStatus,
 }
-fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
+pub fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
     if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
     if g.sync == SyncState::Synced && g.sign_count == 0 && incoming == 0 { return Ok(()); }
     if incoming <= g.sign_count { g.status = PasskeyStatus::Frozen; }

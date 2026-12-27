@@ -58,7 +58,7 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 
 ```rust
 // [خارجي: يتطلب axum = "0.8"]
-use axum::{extract::State, http::{HeaderMap, StatusCode}};
+use axum::{extract::State, http::{HeaderMap, StatusCode}, routing::get, Router};
 use std::{collections::HashSet, sync::{Arc, Mutex}};
 async fn confirm() -> &'static str {
     "confirm recovery via POST /recover"
@@ -68,24 +68,9 @@ async fn redeem(State(t): State<Arc<Mutex<HashSet<&str>>>>, h: HeaderMap) -> Sta
     let ok = t.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
     if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
-```
-
-**ما يحدث خطوة خطوة:**
-1. يعيد المعالج `confirm` نصًا إرشاديًا فقط عند `GET /recover` دون لمس مخزن الرموز أو استهلاكه.
-2. يقرأ `redeem` رمز الاسترداد من الترويسة `x-recovery-token` ويزيله ذرّيًا بـ `remove(tok)` فتنجح المحاولة الأولى فقط بـ `StatusCode::OK`.
-
-ثم نربط المعالجين بمسار `/recover` على خادم `Axum`:
-
-```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{routing::get, Router};
-use std::{collections::HashSet, sync::{Arc, Mutex}};
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let state = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
-    let app = Router::new().route("/recover", get(confirm).post(redeem)).with_state(state);
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+pub fn recovery_router() -> Router {
+    let s = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
+    Router::new().route("/recover", get(confirm).post(redeem)).with_state(s)
 }
 ```
 
@@ -340,6 +325,7 @@ fn allow_strict(c: Option<&JsonVal<'_>>) -> bool {
     matches!(c, Some(JsonVal::Bool(true)))
 }
 let (non_bool, ok) = (JsonVal::Str("false"), JsonVal::Bool(true));
+assert!(matches!(non_bool, JsonVal::Str("false")));
 println!(
     "missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: strict={}",
     allow_buggy(None), allow_strict(None),

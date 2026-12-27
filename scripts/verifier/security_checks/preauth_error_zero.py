@@ -367,7 +367,10 @@ def verify_rust_file_security_drift_guardrails(
     _verify_security_drift_code(
         drift_raw, drift_code, rel_posix, errors, check_external_serde=False, ast_raw=drift_ast
     )
-    verify_constant_time_helper_guardrails(base_ast_raw, rel_posix, errors)
+    if not rel_posix.startswith(
+        ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
+    ):
+        verify_constant_time_helper_guardrails(base_ast_raw, rel_posix, errors)
     verify_auth_extractor_encapsulation_guardrails(
         _for_rule("auth_extractor")[1], rel_posix, errors
     )

@@ -185,21 +185,21 @@ assert_eq!(supply_proof::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(
 
 **كود قصير:** جمع البراهين المختومة `TenantId` و`Sha256Digest<'a>` و`NonRootContainer` (المُبرهَن بـ `RootFsPolicy::ReadOnly`) داخل `HardenedRelease::approve`:
 
-```rust
-mod container_proof {
-  #[derive(PartialEq, Eq)] pub enum RootFsPolicy { ReadOnly, Writable }
-  pub struct TenantId(u64);
-  pub struct Sha256Digest<'a>(&'a str);
-  pub struct NonRootContainer(u32);
-  pub struct HardenedRelease(());
-  pub fn verify_proofs<'a>(t: u64, s: &'a str, u: u32, f: RootFsPolicy)
-    -> Option<(TenantId, Sha256Digest<'a>, NonRootContainer)> {
-    let ok = t > 0 && f == RootFsPolicy::ReadOnly && s.bytes().all(|b| b.is_ascii_hexdigit());
-    (ok && u != 0 && s.len() == 64).then_some((TenantId(t), Sha256Digest(s), NonRootContainer(u))) }
-  impl HardenedRelease {
-    pub fn approve(_t: TenantId, _s: Sha256Digest<'_>, _c: NonRootContainer) -> Self {
-      Self(()) }
-  }
+```rust,lib
+pub mod container_proof {
+#[derive(PartialEq, Eq)] pub enum RootFsPolicy { ReadOnly, Writable }
+pub struct TenantId(u64);
+pub struct Sha256Digest<'a>(&'a str);
+pub struct NonRootContainer(u32);
+pub struct HardenedRelease(());
+pub fn verify_proofs<'a>(t: u64, s: &'a str, u: u32, f: RootFsPolicy)
+  -> Option<(TenantId, Sha256Digest<'a>, NonRootContainer)> {
+  let ok = f == RootFsPolicy::ReadOnly && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+  (t > 0 && u != 0 && ok).then_some((TenantId(t), Sha256Digest(s), NonRootContainer(u))) }
+impl HardenedRelease {
+  pub fn approve(t: TenantId, s: Sha256Digest<'_>, c: NonRootContainer) -> Self {
+    Self(assert!(t.0 > 0 && !s.0.is_empty() && c.0 > 0)) }
+}
 }
 ```
 
@@ -257,8 +257,7 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 
 ```rust
 use std::collections::HashMap;
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Sha256Digest([u8; 32]);
+#[derive(Clone, Copy, PartialEq, Eq)] struct Sha256Digest([u8; 32]);
 struct McpToolRegistry(HashMap<String, Sha256Digest>);
 impl McpToolRegistry {
     fn approve(&mut self, name: &str, d: Sha256Digest) {
@@ -271,6 +270,7 @@ impl McpToolRegistry {
 }
 let (mut r, ok) = (McpToolRegistry(HashMap::new()), Sha256Digest([0x42; 32]));
 r.approve("add", ok);
+assert!(r.verify("add", ok).is_ok() && r.verify("add", Sha256Digest([0; 32])).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**

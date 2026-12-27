@@ -243,15 +243,15 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 **كود قصير:** تتبّع البايتات المضغوطة والمفكوكة بـ `saturating_add` ورفض تجاوز السقف أو النسبة:
 
-```rust
-struct InflationGuard {
+```rust,lib
+pub struct InflationGuard {
     max_bytes: u64,
     max_ratio: u64,
     compressed: u64,
     expanded: u64,
 }
 impl InflationGuard {
-    fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
+    pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
         let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
         if ne > self.max_bytes { return Err("byte-ceiling"); }
         if ne > nc.max(1).saturating_mul(self.max_ratio) { return Err("ratio-ceiling"); }
@@ -391,8 +391,8 @@ assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 
 أولًا، ترفض `decode_ascii_path` أي محرف غير `ASCII` أو بايت تحكم (`<= 0x20`) والفواصل المرمَّزة (`%25`, `%2e`, `%2f`, `%5c`) وتفكّ الترميز النِّسبي المتبقي:
 
-```rust
-fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
+```rust,lib
+pub fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
     let (lo, mut out, mut i) = (raw.to_ascii_lowercase(), Vec::with_capacity(raw.len()), 0usize);
     if !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
         || ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p))
@@ -441,13 +441,13 @@ assert_eq!(classify_route("/metrics;v=1", |s| Ok(s.into())), Route::Internal);
 
 يفحص المدقّق جميع سجلات `CAA` ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`، ويجرّد المعاملات خلف `;` ويرفض `issue ";"`:
 
-```rust
-struct CaaRecord<'a> {
-    flags: u8,
-    tag: &'a str,
-    value: &'a str,
+```rust,lib
+pub struct CaaRecord<'a> {
+    pub flags: u8,
+    pub tag: &'a str,
+    pub value: &'a str,
 }
-fn is_ca_authorized(ca: &str, recs: &[CaaRecord<'_>]) -> bool {
+pub fn is_ca_authorized(ca: &str, recs: &[CaaRecord<'_>]) -> bool {
     let ca = ca.trim();
     let known = |t: &str| ["issue", "issuewild", "iodef"].iter().any(|k| t.eq_ignore_ascii_case(k));
     if ca.is_empty() || recs.iter().any(|r| r.flags & 0x80 != 0 && !known(r.tag)) { return false; }
