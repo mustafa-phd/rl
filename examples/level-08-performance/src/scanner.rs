@@ -2,14 +2,10 @@
 //! مع أقنعة بتّية (`Bitmasks`) وقناع تهريب بلا تفرّع (`simdjson` escape algorithm)
 //! وشريط مسطّح صفري النسخ (`Flat Tape`) — النواة الهندسية وراء `simdjson` و `gigatoken` و `simdxml`.
 
-mod kernels;
+pub(crate) mod kernels;
 
 use std::fmt;
 
-#[cfg(all(test, target_arch = "x86_64"))]
-use kernels::{scan_simd_avx2, scan_simd_avx2_pclmul};
-#[cfg(all(test, target_arch = "aarch64"))]
-use kernels::{scan_simd_neon, scan_simd_neon_pmull};
 use kernels::{scan_simd_portable_sink, scan_simd_sink};
 
 /// أخطاء ماسح JSON الهيكلي المغلق على الفشل (`Fail-Closed`).

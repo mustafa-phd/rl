@@ -4,6 +4,8 @@
 //! شغّله عبر:
 //! `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking`
 
+#![forbid(unsafe_code)]
+
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
     DurableJobStore, EnqueueOutcome, JobError, JobStatus, PoolTermination, WorkerPoolConfig,

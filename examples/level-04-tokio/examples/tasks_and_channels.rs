@@ -1,6 +1,8 @@
 //! مثال قابل للتشغيل: `tokio::spawn` + `spawn_blocking` + قنوات `mpsc`/`oneshot` مع الضغط العكسي.
 //! شغّله عبر: `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels`
 
+#![forbid(unsafe_code)]
+
 use level_04_tokio::{JobRequest, compute_sum_blocking, spawn_request_worker};
 use tokio::sync::oneshot;
 

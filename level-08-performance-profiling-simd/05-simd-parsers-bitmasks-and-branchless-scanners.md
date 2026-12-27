@@ -548,9 +548,11 @@ assert_eq!(crlf_positions(b"Host: a\r\nAccept: */*\r\n"), vec![8, 21]);
 
 ### عزل `unsafe` في `simd_ops` وحماية الماسحات الأربعة بـ `#[forbid(unsafe_code)]`
 
-**المشكلة:** إذا وسّع ماكرو التوجيه `dispatch_simd!` كتلة `unsafe { $func(token, ...) }` مباشرةً داخل `scanner.rs` أو `gigatoken.rs`، فسيرفض المترجم وضع `#[forbid(unsafe_code)]` على هذه الوحدات، فيتسلّل `unsafe` بصمت إلى منطق التحليل.
+**المشكلة:** إذا وسّع ماكرو التوجيه `dispatch_simd!` كتلة `unsafe` داخل `scanner.rs` أو `gigatoken.rs`، فسيرفض المترجم وضع `#[forbid(unsafe_code)]`؛ ولو استعضنا عنه بدالة آمنة تقبل مؤشر `unsafe fn` عشوائيًا، لكسرنا عزل `unsafe` لأن أي وحدة آمنة ستتمكّن من تمرير أي دالة غير آمنة!
 
-**التشبيه:** فكّر في `simd_ops.rs` كـ **غرفة تحكّم كهربائية مُغلقة** تحوي مفاتيح الجهد العالي (`load_u8x64`، `invoke_with_token_*`، `validate_utf8_to_str`)؛ تضغط الماسحات (`gigatoken`، `scanner`، `simdxml`، `utf8`) أزرارًا معزولة فقط بينما يمنع `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) أي سلك `unsafe` داخلها؛ ويتوقف التشبيه عند وجوب تطابق `#[target_feature]` مع نوع الرمز.
+**التشبيه:** فكّر في `simd_ops.rs` كـ **غرفة تحكّم كهربائية مُغلقة** تحوي مفاتيح الجهد العالي (`load_u8x64`، `validate_utf8_to_str`، وواجهات تغليف `simd_ops::kernels` المربوطة بالرموز).
+
+تضغط الماسحات (`gigatoken`، `scanner`، `simdxml`، `utf8`) أزرارًا معزولة مربوطة بكل نواة بالاسم فقط، بينما يمنع `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) أي سلك `unsafe` داخلها؛ ويتوقف التشبيه عند وجوب مراجعة ربط كل نواة بماكرو ميزتها المطابق.
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-08-performance]
@@ -566,7 +568,7 @@ fn scanner_runs_under_forbid_unsafe() {
 
 **شرح خطوةً بخطوة:**
 1. تعمل دالة الاختبار بالكامل تحت `#[forbid(unsafe_code)]` وتستدعي `scan_simd` من حزمة [`level-08-performance`](../examples/level-08-performance/src/simd_ops.rs).
-2. تحصر `simd_ops.rs` جميع كتل `unsafe` داخل `load_u8x64` و`invoke_with_token_*` وتفوّض إليها `call_with_token!` و`dispatch_simd!` و`dispatch_simd_clmul!`.
+2. تحصر `simd_ops.rs` جميع كتل `unsafe` داخل `load_u8x64` وواجهات تغليف `simd_ops::kernels` المربوطة برموز القدرات الملموسة، ويستدعيها `dispatch_simd!` و `dispatch_simd_clmul!` مباشرةً دون أي مؤشر `unsafe fn`.
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
@@ -622,7 +624,7 @@ println!("swar_ascii_ok");
 1. تقسّم `as_chunks::<8>()` الشريحة إلى كلمات 8 بايت وذيل قصير، ويختبر القناع `0x8080_8080_8080_8080` البت الأعلى لثمانية بايتات دفعةً واحدة.
 2. يفحص الذيل كل بايت متبقٍ بشرط `b < 0x80`، فتنجح الجملة الإنجليزية وتُرفض الشريحة التي تحتوي على محارف عربية متعددة البايتات.
 
-تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلفات الإرسال الآمن (`invoke_with_token_*`) ورموز القدرات وبدائية `load_u8x64` المطبّعة، فتُجمَّع جميعها تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
+تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لمغلّفات النوى المربوطة برموز القدرات (`simd_ops::kernels`) وبدائية `load_u8x64` المطبّعة دون أي بوابات `unsafe fn`، فتُجمَّع جميعها تحت **`#[forbid(unsafe_code)]`** في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### 2. تحصين `simdxml` ضد `XXE` / `Billion-Laughs` والإنهاء المغلق على الفشل (`Fail-Closed EOF`)
 

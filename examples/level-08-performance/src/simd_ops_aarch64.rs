@@ -4,8 +4,6 @@ use std::arch::aarch64::{
     vshrq_n_u8, vst1q_s32, vtstq_u8,
 };
 
-use super::SimdToken;
-
 /// حساب `prefix_xor` لـ 64 بت بتعليمة العتاد `PMULL` (`vmull_p64`) على `aarch64`.
 ///
 /// في حقل غالوا GF(2)، الضرب بلا حمل في `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) يكافئ
@@ -21,8 +19,6 @@ fn prefix_xor_u64_pmull(mask: u64) -> u64 {
 pub(crate) struct NeonToken {
     _private: (),
 }
-
-impl SimdToken for NeonToken {}
 
 impl NeonToken {
     /// التحقق مرة واحدة وقت التشغيل عند الحد الآمن وإرجاع رمز القدرة عند توفر `NEON`.
@@ -41,8 +37,6 @@ impl NeonToken {
 pub(crate) struct NeonPmullToken {
     _private: (),
 }
-
-impl SimdToken for NeonPmullToken {}
 
 impl NeonPmullToken {
     /// التحقق مرة واحدة وقت التشغيل عند الحد الآمن وإرجاع رمز القدرة عند توفر `NEON` و `AES` و `PMULL`.

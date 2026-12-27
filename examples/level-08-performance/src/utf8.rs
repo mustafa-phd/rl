@@ -172,7 +172,7 @@ pub fn validate_utf8_portable(input: &[u8]) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn validate_utf8_avx2(_token: crate::simd_ops::Avx2Token, input: &[u8]) -> bool {
+pub(crate) fn validate_utf8_avx2(_token: crate::simd_ops::Avx2Token, input: &[u8]) -> bool {
     use std::arch::x86_64::*;
 
     /// إزاحة 32 بايت بمقدار `16 - ALIGN` (حيث `ALIGN ∈ {15, 14, 13}` لـ `prev1`/`prev2`/`prev3`) عبر حدود مسار 128-بت.
@@ -304,7 +304,7 @@ fn validate_utf8_avx2(_token: crate::simd_ops::Avx2Token, input: &[u8]) -> bool 
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn validate_utf8_neon(_token: crate::simd_ops::NeonToken, input: &[u8]) -> bool {
+pub(crate) fn validate_utf8_neon(_token: crate::simd_ops::NeonToken, input: &[u8]) -> bool {
     use std::arch::aarch64::*;
 
     struct NeonTables {
@@ -481,8 +481,8 @@ impl<'a> AsRef<str> for ValidatedUtf8<'a> {
 /// مع مسار احتياطي محمول مطابق لجميع المعماريات.
 pub fn validate_utf8_simd(input: &[u8]) -> bool {
     crate::simd_ops::dispatch_simd!(
-        avx2: validate_utf8_avx2,
-        neon: validate_utf8_neon,
+        avx2: crate::simd_ops::kernels::validate_utf8_avx2,
+        neon: crate::simd_ops::kernels::validate_utf8_neon,
         fallback: validate_utf8_portable(input),
         args: (input)
     )

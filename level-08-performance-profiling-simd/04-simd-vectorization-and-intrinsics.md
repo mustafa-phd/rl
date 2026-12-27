@@ -118,7 +118,7 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 | --- | --- | --- |
 | **التحميل والتخزين غير المحاذي (`loadu` / `storeu`)** | `_mm256_loadu_si256` و `_mm256_storeu_si256` يقرآن ويكتبان بأمان دون اشتراط محاذاة 32 بايت. | تمرير مؤشر غير محاذٍ إلى `_mm256_load_si256` (`vmovdqa`) أو `&*ptr` يسبّب `UB` أو **خطأ تجزئة (`SIGSEGV`)**. |
 | **`#[target_feature]` + رفع الفحص (`Dispatch Hoisting`)** | يمنع LLVM تضمين الدالة داخل مستدعٍ عام حتى لا تُنفَّذ `AVX2` قبل فحص العتاد. | استدعاؤها لكل متجه منفرد يدفع ثمن نداء دالة؛ ارفع الفحص مرة واحدة خارج الحلقة للشريحة كلها. |
-| **Rust 2024 (`target_feature_11`) + عزل `simd_ops`** | تُكتَب نوى `#[target_feature]` بوصفها **`fn` آمنة**، وتعزل وحدة `simd_ops` بدائيات `load`/`store` ومغلفات الإرسال الآمن (`invoke_with_token_*`) خلف رموز قدرات (`Avx2Token`)، فتعمل الوحدات المستدعية تحت **`#[forbid(unsafe_code)]`**. | توسيع `unsafe` داخل ماكرو في وحدة مستدعية يكسر `#[forbid(unsafe_code)]`؛ واستدعاء `#[target_feature]` بلا فحص يظل `E0133`. |
+| **Rust 2024 (`target_feature_11`) + عزل `simd_ops`** | تُكتَب نوى `#[target_feature]` بوصفها **`fn` آمنة**، وتربط `simd_ops` كل نواة بواجهة تغليف آمنة تقبل رمز القدرة المطابق فقط (`Avx2Token` / `NeonToken`) دون أي مؤشر `unsafe fn`، فتعمل الوحدات المستدعية تحت **`#[forbid(unsafe_code)]`**. | أي دالة آمنة تقبل مؤشر `unsafe fn` عشوائيًا تكسر عزل `#[forbid(unsafe_code)]`؛ واستدعاء `#[target_feature]` بلا فحص يظل `E0133`. |
 
 يوضّح المخطط التالي كيف يرفع نمط **Dispatch Hoisting** فحص قدرات المعالج مرةً واحدة خارج الحلقة، فيوجّه الشريحة كلها نحو نواة `AVX2` أو `NEON` أو المسار القياسي الاحتياطي:
 
@@ -135,13 +135,11 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
                  ==> add_slices_i32_scalar(): wrapping_add قياسي مطابق في حالات الفيضان
 ```
 
-### أ. رمز القدرة `Avx2Token` ومغلف الإرسال الآمن لعزل `unsafe` تحت `#[forbid(unsafe_code)]`
+### أ. رمز القدرة `Avx2Token` وواجهة تغليف النواة المربوطة بالميزة لعزل `unsafe` تحت `#[forbid(unsafe_code)]`
 
-**المشكلة:** كيف نفرض في نظام الأنواع عدم دخول نواة `AVX2` إلا بعد فحص العتاد، وكيف نعزل كتلة `unsafe` الخاصة بالاستدعاء داخل وحدة `simd_ops` حتى تجمع الوحدات المستدعية بـ **`#[forbid(unsafe_code)]`** دون توسيع `unsafe` عبر الماكرو؟
+**المشكلة:** كيف نعزل كتلة `unsafe` الخاصة باستدعاء نواة `AVX2` داخل `simd_ops` لتعمل الوحدات المستدعية بـ **`#[forbid(unsafe_code)]`** دون فتح ثغرة تمرير مؤشر `unsafe fn` عشوائي؟ لو قبلت دالة آمنة مؤشر `unsafe fn` واستدعته داخل `unsafe { f(..) }`، لتمكّن أي كود آمن من تنفيذ أي دالة `unsafe` أو تمرير نواة `AVX2+PCLMUL` برمز `AVX2` فقط!
 
-**التشبيه:** قبل الكود، افهم المصطلحات من المبادئ الأولى: **`#[target_feature(enable = "avx2")]`** تعلن في Rust 2024 أن الدالة آمنة *داخل* معالج يدعم `AVX2`، و **`Avx2Token(())`** نوع صفري الحجم (`ZST` — `0` بايت) يعمل كـ **تصريح دخول أمني** لا يُصدَر إلا عبر `summon()`.
-
-أما دالة **`invoke_1`** داخل `simd_ops` فتعمل كـ **بوابة تمرير آمنة** تستقبل التصريح ومؤشر النواة `unsafe fn(Avx2Token, A) -> R` وتُضمَّن بـ `#[inline(always)]` بصفر عبء تشغيلي، فتبقى الوحدة المستدعية `caller` محميةً بـ `#[forbid(unsafe_code)]`؛ ويتوقف التشبيه عند وجوب تطابق ميزة `#[target_feature]` للنواة مع نوع الرمز الممرَّر.
+**التشبيه:** **`#[target_feature(enable = "avx2")]`** تعلن في Rust 2024 أن النواة آمنة *داخل* معالج يدعم `AVX2`، و **`Avx2Token(())`** رمز صفري الحجم (`ZST` — `0` بايت) لا يُصدَر إلا عبر `summon()`. بدل بوابة عامة تقبل أي مؤشر `unsafe fn`، تُنشئ `simd_ops` **واجهة تغليف مربوطة بنواة واحدة بالاسم** (`define_avx2_kernel!`) تشبه **مفتاح قفل مخصّص لباب واحد**؛ ويتوقف التشبيه عند وجوب مراجعة تطابق سمة النواة مع الماكرو المولِّد.
 
 ```rust
 #[cfg(target_arch = "x86_64")]
@@ -150,21 +148,21 @@ mod ops {
     pub fn summon() -> Option<Avx2Token> {
         std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
     }
-    pub fn call<A, R>(t: Avx2Token, f: unsafe fn(Avx2Token, A) -> R, a: A) -> R {
-        // SAFETY: `t` يثبت دعم `avx2` وقت التشغيل؛ والمستدعي محمي بـ `forbid(unsafe_code)`.
-        unsafe { f(t, a) }
+    #[target_feature(enable = "avx2")]
+    fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 { v.into_iter().sum() }
+    #[inline(always)] pub fn sum4(t: Avx2Token, v: [i32; 4]) -> i32 {
+        // SAFETY: `t: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
+        unsafe { sum4_inner(t, v) }
     }
 }
-#[cfg(target_arch = "x86_64")] #[target_feature(enable = "avx2")]
-fn sum4(_t: ops::Avx2Token, v: [i32; 4]) -> i32 { v.into_iter().sum() }
 #[cfg(target_arch = "x86_64")]
-if let Some(t) = ops::summon() { assert_eq!(ops::call(t, sum4, [1, 2, 3, 4]), 10); }
+if let Some(t) = ops::summon() { assert_eq!(ops::sum4(t, [1, 2, 3, 4]), 10); }
 ```
 
 **شرح خطوةً بخطوة:**
 1. الحقل الخاص `()` في `Avx2Token(())` يمنع صنع الرمز إلا عبر `ops::summon()` بعد فحص العتاد.
-2. تمرّر الشيفرة المستدعية نواة `sum4` إلى `ops::call`؛ فتحويل دالة `#[target_feature]` إلى مؤشر `unsafe fn` آمن تمامًا، وتُنفَّذ كتلة `unsafe` الوحيدة داخل `ops`.
-3. في الإنتاج، يفوّض الماكرو `call_with_token!` إلى `invoke_with_token_1`/`2`/`3` مع بدائيات `load`/`store` داخل [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)، فتعمل وحدات `gigatoken` و`scanner` و`simdxml` و`utf8` بـ `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
+2. لا يقبل `ops::sum4` أي مؤشر `unsafe fn`، بل يستدعي `sum4_inner` مباشرةً ويرفض المترجم أي رمز غير مطابق (`E0308`) بصفر عبء تشغيلي (`#[inline(always)]`).
+3. في الإنتاج، تربط ماكروز `define_avx2_kernel!` و `define_avx2_pclmul_kernel!` و `define_neon_kernel!` و `define_neon_pmull_kernel!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) كل نواة بواجهة تغليفها المطبّعة داخل [`simd_ops_kernels.rs`](../examples/level-08-performance/src/simd_ops_kernels.rs) (`simd_ops::kernels`)، فتعمل وحدات `gigatoken` و `scanner` و `simdxml` و `utf8` بـ `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### ب. رفع الفحص (`Dispatch Hoisting`) وتقليم الشرائح قبل `as_chunks::<8>()`
 
@@ -294,9 +292,9 @@ println!("xor 19 bytes ok");
 
 بعد إتقان كتابة نوى SIMD الآمنة والمرفوعة الفحص، يجمع هذا الملحق النواة الكاملة بـ `Avx2Token` وتفاصيل المعمارية الدقيقة وحزم الإنتاج والتحصين الأمني ضد قنوات التوقيت الجانبية.
 
-### 0. النواة الإنتاجية الكاملة بـ `Avx2Token` ومغلف `invoke` الآمن
+### 0. النواة الإنتاجية الكاملة بـ `Avx2Token` ومغلّفات النوى المربوطة بالميزة
 
-نبدأ بعزل `Avx2Token` وبدائيتَي التحميل والتخزين غير المحاذي ومغلف `invoke_with_token_3` داخل وحدة `io` وحدها (التنفيذ المرجعي الكامل في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`):
+نبدأ بعزل `Avx2Token` وبدائيتَي التحميل والتخزين غير المحاذي ومغلّفات `simd_ops::kernels` المولَّدة بماكرو `define_avx2_kernel!` داخل وحدة واحدة (التنفيذ المرجعي الكامل في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و [`lib.rs`](../examples/level-08-performance/src/lib.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`):
 
 ```rust
 #[cfg(target_arch = "x86_64")]
@@ -318,7 +316,7 @@ let _ = (io::summon(), io::load as unsafe fn(&[i32; 8]) -> _);
 
 **شرح خطوةً بخطوة:**
 1. تثبت `io::summon()` دعم `avx2` وقت التشغيل وتُعيد الرمز الخاص `Avx2Token` مرةً واحدة قبل دخول الحلقة.
-2. تحصر وحدة `io` جميع كتل `unsafe` داخل `load` و`store` (ومغلف الإرسال `invoke_with_token_3` في `simd_ops.rs`).
+2. تحصر وحدة `io` جميع كتل `unsafe` داخل `load` و `store` (ومغلّفات `simd_ops::kernels` المربوطة برمز القدرة في `simd_ops.rs` دون أي بوابة `unsafe fn`).
 
 ثم تعمل وحدة النواة بالكامل تحت `#[forbid(unsafe_code)]` فتقطع الشرائح بـ `as_chunks::<8>()` وتجمع الذيل بـ `wrapping_add`:
 
@@ -396,6 +394,6 @@ assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
 
 - ابدأ دائمًا بكتابة كود آمن صديق لـ **Auto-Vectorization** (`as_chunks::<N>()` + مجمّعات متعددة) قبل اللجوء لـ `unsafe`.
 - عند استخدام `std::arch` (`AVX2` / `NEON`)، **ارفع فحص الميزة مرة واحدة خارج الحلقة (`Dispatch Hoisting`)** وقلّم الشرائح الثلاث إلى `min` قبل `as_chunks::<N>()` حتى لا تُسقط عناصر الذيل بصمت.
-- التزم بقواعد **Rust 2024 (`target_feature_11`)**: اكتب نوى `#[target_feature]` كدوال **`fn` آمنة**، واعزل `load`/`store` ومغلفات الإرسال (`invoke_with_token_*`) داخل `simd_ops.rs` لتعمل الوحدات المستدعية (`gigatoken`، `scanner`، `simdxml`، `utf8`) تحت **`#[forbid(unsafe_code)]`**.
+- التزم بقواعد **Rust 2024 (`target_feature_11`)**: اكتب نوى `#[target_feature]` كدوال **`fn` آمنة**، واعزل `load`/`store` ومغلّفات النوى المربوطة بالرموز (`define_avx2_kernel!` و `simd_ops::kernels`) داخل `simd_ops.rs` دون قبول أي مؤشر `unsafe fn`، لتعمل الوحدات المستدعية (`gigatoken`، `scanner`، `simdxml`، `utf8`) تحت **`#[forbid(unsafe_code)]`**.
 
 **المصادر:** [*The Rust Performance Book (SIMD)*](https://nnethercote.github.io/perf-book/)، [*Intel 64 and IA-32 Architectures Optimization Reference Manual*](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)، [*ARM Cortex-A Series Programmer's Guide for ARMv8-A*](https://developer.arm.com/documentation/den0024/latest/)، توثيق [`core::arch` / `std::arch`](https://doc.rust-lang.org/core/arch/) و [`std::simd`](https://doc.rust-lang.org/std/simd/) | **السابق:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **التالي:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](05-simd-parsers-bitmasks-and-branchless-scanners.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -189,13 +189,15 @@ fn bypass() {
 }
 ```
 
-**لماذا يفشل؟** السمة `#![forbid(unsafe_code)]` أقوى من `#[deny]` لأنها تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها فيصدر المترجم خطأ `E0453`؛ وتذكر أنها تحكم حزمتك فقط ولا تمنع التبعيات الخارجية من `unsafe` أو `build.rs`، لذا ندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
+**لماذا يفشل؟** السمة `#![forbid(unsafe_code)]` أقوى من `#[deny]` لأنها تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها فيصدر المترجم خطأ `E0453`. وتذكر أنها تحكم **جذر الحزمة الحالي فقط** (`src/lib.rs` أو `src/main.rs`) ولا تمنع التبعيات الخارجية من `unsafe`.
+
+لا تمتد السمة تلقائيًا إلى الأهداف المستقلة التي يبنيها Cargo كجذور حزم منفصلة مثل `examples/*.rs` و `benches/*.rs` و `build.rs`؛ لذا نضع `#![forbid(unsafe_code)]` صراحةً في كل هدف آمن (باستثناء أهداف واجهة استدعاء الدوال الأجنبية (`FFI`) المدقّقة مثل `c_ffi_boundary.rs`) وندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى يتوقف `#![forbid(unsafe_code)]` عن حمايتك؟** يحكم حزمتك أنت فقط ولا يمنع التبعيات الخارجية من `unsafe` أو تنفيذ كود خبيث داخل `build.rs`/`proc-macro`؛ ادمجه مع `cargo-vet` و `cargo-deny`.
+- **متى يتوقف `#![forbid(unsafe_code)]` عن حمايتك؟** يحكم جذر الحزمة الذي وُضع فيه فقط: يبني Cargo كلًا من `examples/*.rs` و `benches/*.rs` و `build.rs` كجذور حزم منفصلة تحتاج كلٌ منها إلى `#![forbid(unsafe_code)]` صريح، كما أنه لا يمنع التبعيات الخارجية من `unsafe` أو `proc-macro`؛ لذا ادمجه مع تدقيق الحوكمة الآلي و `cargo-vet` و `cargo-deny`.
 - **لماذا لا تكفي `cargo-audit` وحدها دون `cargo-vet`؟** `cargo-audit` تفاعلية (`Reactive`) تنبّه بعد نشر `CVE`، بينما `cargo-vet` استباقية (`Proactive`) تمنع دخول أي تبعية ثالثة غير مغطّاة بسجلّ تدقيق بشري في `audits.toml` أو مستورَدة من جهة موثوقة (ما لم تُستثنَ صراحةً في `exemptions`).
 
 ## خطأ شائع

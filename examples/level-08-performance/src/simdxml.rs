@@ -16,17 +16,13 @@
 //!   (`vqtbl1q_u8` و `vtstq_u8` و `vceqq_u8` و `simd_ops::neon_movemask_64`) على `Apple Silicon`
 //!   و `AWS Graviton` بتطابق كامل مع مسار `AVX2` والمسار المحمول الآمن (`scan_xml_simd_portable`).
 
-mod kernels;
+pub(crate) mod kernels;
 mod types;
 
 use crate::scanner::prefix_xor_u64;
 
 #[cfg(test)]
 use kernels::classify_xml_64_portable;
-#[cfg(all(test, target_arch = "x86_64"))]
-use kernels::{scan_xml_simd_avx2, scan_xml_simd_avx2_pclmul};
-#[cfg(all(test, target_arch = "aarch64"))]
-use kernels::{scan_xml_simd_neon, scan_xml_simd_neon_pmull};
 use kernels::{scan_xml_simd_portable_sink, scan_xml_simd_sink};
 use types::{ClosingDelimiterCarry, XmlBlockMasks, is_forbidden_dtd_decl, xml_tape_sink};
 pub use types::{

@@ -280,8 +280,8 @@ fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
 /// أو NEON (`aarch64`) أو المسار المحمول الآمن.
 pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
     crate::simd_ops::dispatch_simd!(
-        avx2: utf8_continuation_mask_64_avx2,
-        neon: utf8_continuation_mask_64_neon,
+        avx2: crate::simd_ops::kernels::utf8_continuation_mask_64_avx2,
+        neon: crate::simd_ops::kernels::utf8_continuation_mask_64_neon,
         fallback: classify_block_64_portable(block).cont,
         args: (block)
     )
@@ -289,7 +289,10 @@ pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn utf8_continuation_mask_64_neon(_token: crate::simd_ops::NeonToken, block: &[u8; 64]) -> u64 {
+pub(crate) fn utf8_continuation_mask_64_neon(
+    _token: crate::simd_ops::NeonToken,
+    block: &[u8; 64],
+) -> u64 {
     use std::arch::aarch64::vdupq_n_s8;
 
     let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(block);
@@ -299,7 +302,10 @@ fn utf8_continuation_mask_64_neon(_token: crate::simd_ops::NeonToken, block: &[u
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn utf8_continuation_mask_64_avx2(_token: crate::simd_ops::Avx2Token, block: &[u8; 64]) -> u64 {
+pub(crate) fn utf8_continuation_mask_64_avx2(
+    _token: crate::simd_ops::Avx2Token,
+    block: &[u8; 64],
+) -> u64 {
     use std::arch::x86_64::_mm256_set1_epi8;
 
     let (v0, v1) = crate::simd_ops::load_u8x64(block);
@@ -382,7 +388,7 @@ const CLASS_HI_LANE: [u8; 16] = [
 ///   والحروف والبايتات غير ASCII بلا أي إيجابيات كاذبة عبر جميع القيم `0x00..=0xFF`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
+pub(crate) fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
     _token: crate::simd_ops::Avx2Token,
     input: &[u8],
     out: &mut S,
@@ -455,7 +461,7 @@ fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
 
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenTape<'_> {
+pub(crate) fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenTape<'_> {
     let mut sink = token_tape_sink(input);
     tokenize_simd_avx2_sink(token, input, &mut sink);
     sink.into_tape()
@@ -466,7 +472,7 @@ fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenT
 /// - جدولَي Nibble عبر `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8` ثم اختزال المسارات عبر `vpaddq_u8`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
+pub(crate) fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
     _token: crate::simd_ops::NeonToken,
     input: &[u8],
     out: &mut S,
@@ -536,8 +542,8 @@ fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
 #[inline]
 fn tokenize_simd_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
     crate::simd_ops::dispatch_simd!(
-        avx2: tokenize_simd_avx2_sink,
-        neon: tokenize_simd_neon_sink,
+        avx2: crate::simd_ops::kernels::tokenize_simd_avx2_sink,
+        neon: crate::simd_ops::kernels::tokenize_simd_neon_sink,
         fallback: tokenize_simd_portable_sink(input, out),
         args: (input, out)
     );
@@ -581,12 +587,9 @@ pub fn tokenize_simd<'a>(input: ValidatedUtf8<'a>) -> TokenTape<'a> {
 /// توليد حمولة نصية حتمية مختلطة (عربية + إنجليزية + أرقام + ترقيم + إيموجي) للاختبارات وقياسات `criterion`.
 pub fn sample_gigatoken_payload(records: usize) -> Vec<u8> {
     use std::fmt::Write as _;
-
     let mut out = String::with_capacity(records * 72);
     for i in 0..records {
-        out.push_str("مرحبا rust_simd ");
-        let _ = write!(&mut out, "{i}");
-        out.push_str(": أمان+أداء=100%! 🦀\n");
+        let _ = writeln!(&mut out, "مرحبا rust_simd {i}: أمان+أداء=100%! 🦀");
     }
     out.into_bytes()
 }

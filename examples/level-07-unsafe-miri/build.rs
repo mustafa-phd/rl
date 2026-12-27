@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 fn main() {
     println!("cargo::rerun-if-changed=csrc/ffi_demo.c");
     println!("cargo::rerun-if-changed=csrc/ffi_demo.h");

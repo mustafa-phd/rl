@@ -1,6 +1,8 @@
 //! مثال قابل للتشغيل لمحاكاة **Raft + DST** و**HotStuff BFT** الحتمية ببذرة ثابتة مع حقن الأعطال
 //! (إسقاط حزم، تأخير/إعادة ترتيب، انقسام شبكة، تسييج القراءة، حماية `Pre-Vote`، ضغط السجل `InstallSnapshot`، وكشف الازدواجية البيزنطية).
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeSet;
 
 use level_04_tokio::bft_dst::{BftCluster, BlockId, ReplicaId, View};

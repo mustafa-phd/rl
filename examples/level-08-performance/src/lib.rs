@@ -311,10 +311,18 @@ fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32
 ///
 /// ملاحظة: فحص الميزة هنا لكل متجه منفرد هو مثال نحوي مبسّط فقط؛ في حلقات الإنتاج
 /// يجب رفع فحص الميزة (`Dispatch Hoisting`) خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
+///
+/// لا يُصدَّر أي مغلّف إرسال يقبل مؤشر `unsafe fn` اعتباطيًا؛ فالوصول إلى `simd_ops`
+/// محصور داخل الحزمة وبمغلّفات مربوطة برموز قدرات ملموسة:
+///
+/// ```compile_fail,E0603
+/// use level_08_performance::simd_ops;
+/// let _ = simd_ops::Avx2Token::summon();
+/// ```
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     simd_ops::dispatch_simd!(
-        avx2: add_i32x8_avx2,
-        neon: add_i32x8_neon,
+        avx2: simd_ops::kernels::add_i32x8_avx2,
+        neon: simd_ops::kernels::add_i32x8_neon,
         fallback: core::array::from_fn(|i| a[i].wrapping_add(b[i])),
         args: (a, b)
     )
@@ -380,8 +388,8 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
 
     simd_ops::dispatch_simd!(
-        avx2: add_slices_i32_avx2,
-        neon: add_slices_i32_neon,
+        avx2: simd_ops::kernels::add_slices_i32_avx2,
+        neon: simd_ops::kernels::add_slices_i32_neon,
         fallback: add_slices_i32_scalar(a, b, out),
         args: (a, b, out)
     );

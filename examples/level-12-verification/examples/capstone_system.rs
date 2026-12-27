@@ -8,6 +8,8 @@
 //! cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 //! ```
 
+#![forbid(unsafe_code)]
+
 use std::time::Duration;
 
 use level_12_verification::fuzz::run_deterministic_fuzz_corpus;

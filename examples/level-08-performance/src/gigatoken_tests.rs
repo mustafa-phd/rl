@@ -16,7 +16,7 @@ fn assert_all_tokenizers_match(input: ValidatedUtf8<'_>) {
 
     #[cfg(target_arch = "x86_64")]
     if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-        let avx2 = crate::simd_ops::call_with_token!(token, tokenize_simd_avx2, (raw));
+        let avx2 = crate::simd_ops::kernels::tokenize_simd_avx2(token, raw);
         assert_eq!(avx2, naive, "tokenize_simd_avx2 mismatch on {label}");
     }
 

@@ -197,7 +197,7 @@ pub fn check_safety_comments_cfg_agnostic(raw_src: &str) -> Result<(), String> {
     check_safety_comments_for_parsed(raw_src, &parsed)
 }
 
-/// نتيجة تدقيق واحدة لكتلة `unsafe { ... }` تفتقد تعليق `// SAFETY:` مباشرًا.
+/// نتيجة تدقيق واحدة لكتلة `unsafe { ... }` تفتقد تعليق `// SAFETY:` مباشرًا أو لبوابة `unsafe fn` آمنة.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafetyAuditFinding {
     /// رقم السطر (1-based).
@@ -208,36 +208,120 @@ pub struct SafetyAuditFinding {
     pub detail: String,
 }
 
-/// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` اعتمادًا على شجرة [`ParsedSource`]
-/// المحلَّلة مسبقًا ويعيد جميع المخالفات بترتيب الأسطر والأعمدة.
+/// علامة تعريفية ثابتة داخل وصف المخالفة لتمييز بوابات `unsafe fn` الآمنة.
+pub const SAFE_UNSAFE_FN_TRAMPOLINE_TAG: &str = "[safe-unsafe-fn-trampoline]";
+
+fn type_contains_unsafe_bare_fn(ty: &syn::Type) -> bool {
+    let f = type_contains_unsafe_bare_fn;
+    match ty {
+        syn::Type::BareFn(bf) => {
+            bf.unsafety.is_some()
+                || bf.inputs.iter().any(|a| f(&a.ty))
+                || matches!(&bf.output, syn::ReturnType::Type(_, r) if f(r))
+        }
+        syn::Type::Reference(r) => f(&r.elem),
+        syn::Type::Ptr(p) => f(&p.elem),
+        syn::Type::Slice(s) => f(&s.elem),
+        syn::Type::Array(a) => f(&a.elem),
+        syn::Type::Paren(p) => f(&p.elem),
+        syn::Type::Group(g) => f(&g.elem),
+        syn::Type::Tuple(t) => t.elems.iter().any(f),
+        syn::Type::Path(tp) => tp.path.segments.iter().any(|s| match &s.arguments {
+            syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|a| match a {
+                syn::GenericArgument::Type(i) => f(i),
+                syn::GenericArgument::AssocType(at) => f(&at.ty),
+                _ => false,
+            }),
+            syn::PathArguments::Parenthesized(p) => {
+                p.inputs.iter().any(f) || matches!(&p.output, syn::ReturnType::Type(_, r) if f(r))
+            }
+            syn::PathArguments::None => false,
+        }),
+        _ => false,
+    }
+}
+
+fn check_sig_for_unsafe_fn_trampoline(sig: &syn::Signature, out: &mut Vec<SafetyAuditFinding>) {
+    let bad = sig.unsafety.is_none()
+        && sig
+            .inputs
+            .iter()
+            .any(|i| matches!(i, syn::FnArg::Typed(pt) if type_contains_unsafe_bare_fn(&pt.ty)));
+    if bad {
+        let s = sig.ident.span().start();
+        let detail = format!(
+            "{SAFE_UNSAFE_FN_TRAMPOLINE_TAG} انتهاك بوابة الأمان (السطر {}): الدالة الآمنة `{}` تقبل مؤشر `unsafe fn` عشوائيًا؛ استبدلها بواجهة تغليف مربوطة برمز قدرة ملموس.",
+            s.line, sig.ident
+        );
+        out.push(SafetyAuditFinding {
+            line: s.line,
+            column: s.column,
+            detail,
+        });
+    }
+}
+
+/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشر `unsafe fn` عشوائيًا (بوابة تمرير غير سليمة).
+#[must_use]
+pub fn audit_safe_unsafe_fn_trampolines_for_parsed(
+    parsed: &ParsedSource,
+) -> Vec<SafetyAuditFinding> {
+    let mut findings = Vec::new();
+    let _ = any_in_file(parsed.file(), |ev| {
+        match ev {
+            AstEvent::ItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
+            AstEvent::ImplItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
+            AstEvent::TraitItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
+            _ => {}
+        }
+        false
+    });
+    findings
+}
+
+/// يتحقق من خلو الشيفرة الإنتاجية من أي دالة آمنة تقبل مؤشر `unsafe fn`.
+pub fn check_safe_unsafe_fn_trampolines(raw_src: &str) -> Result<(), String> {
+    let parsed = ParsedSource::parse(raw_src)?;
+    let first = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed)
+        .into_iter()
+        .next();
+    first.map_or(Ok(()), |f| Err(f.detail))
+}
+
+/// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` ومن خلو الدوال الآمنة من بوابات
+/// `unsafe fn` اعتمادًا على شجرة [`ParsedSource`] المحلَّلة مسبقًا ويعيد جميع المخالفات مرتّبة.
 #[must_use]
 pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
     parsed: &ParsedSource,
 ) -> Vec<SafetyAuditFinding> {
+    let mut findings = audit_safe_unsafe_fn_trampolines_for_parsed(parsed);
     let line_ranges = compute_line_ranges(raw_src);
     let (mut sites, scopes) = collect_unsafe_sites_and_scopes(parsed.file(), raw_src, &line_ranges);
 
-    if sites.is_empty() {
-        return Vec::new();
-    }
-
-    sites.sort_unstable();
-    sites.dedup();
-
-    let spans = lex_rust2024(raw_src);
-    let mut findings = Vec::new();
-
-    for (line_no, col_no, kind) in sites {
-        if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, &scopes, line_no, col_no) {
-            findings.push(SafetyAuditFinding {
-                line: line_no,
-                column: col_no,
-                detail: format!("انتهاك توثيق الأمان (السطر {line_no}): {}", kind.describe()),
-            });
+    if !sites.is_empty() {
+        sites.sort_unstable();
+        sites.dedup();
+        let spans = lex_rust2024(raw_src);
+        for (line_no, col_no, kind) in sites {
+            if !has_preceding_safety_comment(
+                raw_src,
+                &line_ranges,
+                &spans,
+                &scopes,
+                line_no,
+                col_no,
+            ) {
+                findings.push(SafetyAuditFinding {
+                    line: line_no,
+                    column: col_no,
+                    detail: format!("انتهاك توثيق الأمان (السطر {line_no}): {}", kind.describe()),
+                });
+            }
         }
     }
 
+    findings.sort_by_key(|f| (f.line, f.column));
     findings
 }
 
@@ -465,36 +549,21 @@ fn code_prefix_is_clean_opening(trimmed: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if trimmed.contains(';') || trimmed.contains('}') || trimmed.contains('{') {
-        return false;
-    }
-    if trimmed
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == "unsafe")
+    if trimmed.contains([';', '}', '{'])
+        || trimmed
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == "unsafe")
     {
         return false;
     }
-    if trimmed.ends_with('(')
-        || trimmed.ends_with('[')
-        || trimmed.ends_with('|')
-        || trimmed.ends_with('&')
-        || trimmed.ends_with('^')
-        || trimmed.ends_with('+')
-        || trimmed.ends_with('-')
-        || trimmed.ends_with('*')
-        || trimmed.ends_with('/')
-        || trimmed.ends_with('%')
-        || trimmed.ends_with('!')
-        || trimmed.ends_with(',')
-        || trimmed.ends_with("=>")
-    {
-        return true;
-    }
-    if trimmed.ends_with('=')
-        && !trimmed.ends_with("==")
-        && !trimmed.ends_with("!=")
-        && !trimmed.ends_with("<=")
-        && !trimmed.ends_with(">=")
+    if matches!(
+        trimmed.as_bytes().last(),
+        Some(b'(' | b'[' | b'|' | b'&' | b'^' | b'+' | b'-' | b'*' | b'/' | b'%' | b'!' | b',')
+    ) || trimmed.ends_with("=>")
+        || (trimmed.ends_with('=')
+            && !["==", "!=", "<=", ">="]
+                .iter()
+                .any(|op| trimmed.ends_with(op)))
     {
         return true;
     }
@@ -503,4 +572,28 @@ fn code_prefix_is_clean_opening(trimmed: &str) -> bool {
         .next()
         .unwrap_or("");
     matches!(last_word, "return" | "else" | "if" | "while" | "match")
+}
+
+#[cfg(test)]
+mod trampoline_tests {
+    use super::*;
+
+    #[test]
+    fn trampoline_lint_rejects_and_accepts_expected_cases() {
+        let free = "pub fn invoke<T, A, R>(t: T, f: unsafe fn(T, A) -> R, a: A) -> R { // SAFETY: x\n unsafe { f(t, a) } }";
+        let err = check_safe_unsafe_fn_trampolines(free).unwrap_err();
+        assert!(err.contains(SAFE_UNSAFE_FN_TRAMPOLINE_TAG) && err.contains("invoke"));
+        let nested = "pub struct D; impl D { pub fn run(&self, _c: Option<unsafe extern \"C\" fn(u32)>) {} }\npub trait R { fn go(&self, _f: &[unsafe fn()]) {} }";
+        let parsed = ParsedSource::parse(nested).unwrap();
+        let found = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].detail.contains("run") && found[1].detail.contains("go"));
+        let ok = "pub unsafe fn u(f: unsafe fn(u32) -> u32, x: u32) -> u32 { // SAFETY: c\n unsafe { f(x) } }\npub fn s(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }";
+        assert!(check_safe_unsafe_fn_trampolines(ok).is_ok());
+        let cfg = "pub fn ok(x: u32) -> u32 { x }\n#[cfg(test)] mod t { fn bad(f: unsafe fn()) { // SAFETY: t\n unsafe { f() } } }";
+        assert!(check_safe_unsafe_fn_trampolines(cfg).is_ok());
+        let all = audit_safety_comments_cfg_agnostic(cfg).unwrap();
+        assert!(all.len() == 1 && all[0].detail.contains(SAFE_UNSAFE_FN_TRAMPOLINE_TAG));
+        assert!(all[0].detail.contains("bad"));
+    }
 }

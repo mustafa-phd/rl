@@ -14,11 +14,11 @@ fn assert_all_xml_scanners_match(input: &[u8]) {
 
     #[cfg(target_arch = "x86_64")]
     if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-        let avx2 = crate::simd_ops::call_with_token!(token, scan_xml_simd_avx2, (input));
+        let avx2 = crate::simd_ops::kernels::scan_xml_simd_avx2(token, input);
         assert_eq!(avx2, naive, "scan_xml_simd_avx2 mismatch on {label}");
         if let Some(pclmul_token) = crate::simd_ops::Avx2PclmulToken::summon() {
             let avx2_pclmul =
-                crate::simd_ops::call_with_token!(pclmul_token, scan_xml_simd_avx2_pclmul, (input));
+                crate::simd_ops::kernels::scan_xml_simd_avx2_pclmul(pclmul_token, input);
             assert_eq!(
                 avx2_pclmul, naive,
                 "scan_xml_simd_avx2_pclmul mismatch on {label}"
@@ -27,11 +27,10 @@ fn assert_all_xml_scanners_match(input: &[u8]) {
     }
     #[cfg(target_arch = "aarch64")]
     if let Some(token) = crate::simd_ops::NeonToken::summon() {
-        let neon = crate::simd_ops::call_with_token!(token, scan_xml_simd_neon, (input));
+        let neon = crate::simd_ops::kernels::scan_xml_simd_neon(token, input);
         assert_eq!(neon, naive, "scan_xml_simd_neon mismatch on {label}");
         if let Some(pmull_token) = crate::simd_ops::NeonPmullToken::summon() {
-            let neon_pmull =
-                crate::simd_ops::call_with_token!(pmull_token, scan_xml_simd_neon_pmull, (input));
+            let neon_pmull = crate::simd_ops::kernels::scan_xml_simd_neon_pmull(pmull_token, input);
             assert_eq!(
                 neon_pmull, naive,
                 "scan_xml_simd_neon_pmull mismatch on {label}"

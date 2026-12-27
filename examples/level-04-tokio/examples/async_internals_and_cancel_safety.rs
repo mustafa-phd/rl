@@ -3,6 +3,8 @@
 //! شغّله عبر:
 //! `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
 
+#![forbid(unsafe_code)]
+
 use bytes::BytesMut;
 use level_04_tokio::async_internals::{
     TimerFuture, TwoPhaseStateMachine, block_on_reactor, read_frame_cancel_safe,
