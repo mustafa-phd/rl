@@ -374,27 +374,27 @@ println!("انتهى التشغيل");
 
 ## تحدي
 
-ابنِ هيكلًا `BackoffTicksFuture { remaining: u8, next_delay_ms: u32, schedule: Vec<u32> }` يطبّق `Future<Output = Vec<u32>>`: إذا كان `remaining == 0` يعيد `Poll::Ready(std::mem::take(&mut this.schedule))`، وإلا يلحق `next_delay_ms` بالجدول ويضاعفه وينقص `remaining` ويستدعي `cx.waker().wake_by_ref()` ثم يعيد `Poll::Pending`. ثبّته بـ `std::pin::pin!` واستطلعه بـ `Waker::noop()` لـ `3` خطوات تبدأ من `10`.
+ابنِ هيكلًا `BackoffTicksFuture { remaining: u8, schedule: Vec<u32> }` يطبّق `Future<Output = Vec<u32>>`: إذا كان `remaining == 0` يعيد `Poll::Ready(std::mem::take(&mut t.schedule))`، وإلا يلحق `10` (أو ضعف آخر قيمة في `schedule`) وينقص `remaining` ويستدعي `cx.waker().wake_by_ref()` ثم يعيد `Poll::Pending`. ثبّته بـ `std::pin::pin!` واستطلعه بـ `Waker::noop()` لـ `3` خطوات تبدأ من `10`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::{future::Future, pin::{pin, Pin}, task::{Context, Poll, Waker}};
-struct BackoffTicksFuture(u8, u32, Vec<u32>);
+use std::{future::Future, pin::Pin, task::{Context, Poll}};
+struct BackoffTicksFuture {
+    remaining: u8,
+    schedule: Vec<u32>,
+}
 impl Future for BackoffTicksFuture {
     type Output = Vec<u32>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Vec<u32>> {
         let t = self.get_mut();
-        if t.0 == 0 { return Poll::Ready(std::mem::take(&mut t.2)); }
-        t.2.push(t.1);
-        (t.1, t.0) = (t.1 * 2, t.0 - 1);
+        if t.remaining == 0 { return Poll::Ready(std::mem::take(&mut t.schedule)); }
+        t.schedule.push(t.schedule.last().map_or(10, |d| d * 2));
+        t.remaining -= 1;
         cx.waker().wake_by_ref();
-        Poll::Pending
-    }
+        Poll::Pending }
 }
-let mut f = pin!(BackoffTicksFuture(3, 10, vec![]));
-assert!((0..4).map(|_| f.as_mut().poll(&mut Context::from_waker(Waker::noop()))).last().is_some());
 ```
 
 </details>

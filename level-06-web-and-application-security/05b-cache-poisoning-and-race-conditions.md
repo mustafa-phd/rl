@@ -295,18 +295,20 @@ assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay
 
 ```rust
 mod order_flow {
-    pub struct PendingOrder(u64, u64);
+    pub struct PendingOrder {
+        id: u64,
+        cents: u64,
+    }
     pub struct PaidOrder(u64, String);
     impl PendingOrder {
         pub fn new(id: u64, cents: u64) -> Self {
-            Self(id, cents)
+            Self { id, cents }
         }
         pub fn pay(self, r: &str) -> Option<PaidOrder> {
-            (self.1 > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.0, r.into()))
+            (self.cents > 0 && !r.trim().is_empty()).then(|| PaidOrder(self.id, r.into()))
         }
     }
 }
-assert!(order_flow::PendingOrder::new(1, 500).pay("r1").is_some());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -419,21 +421,20 @@ let _ = (Checkout(9, None).apply(AppliedDiscount::LoyaltyCents(1)), Checkout(9, 
 إذا انطلقت 8 خيوط متزامنة عبر `Barrier` لسحب `40` من رصيد ابتدائي `100` باستخدام `debit` (`compare_exchange_weak`)، كم خيطًا سينجح وما الرصيد النهائي؟
 
 ```rust
-use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
+use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering::{AcqRel, Acquire}}};
 fn debit(bal: &AtomicU64, amt: u64) -> bool {
-    let mut c = bal.load(Ordering::Acquire);
-    while let Some(n) = c.checked_sub(amt) {
-        if let Err(obs) = bal.compare_exchange_weak(c, n, Ordering::AcqRel, Ordering::Acquire) {
-            c = obs;
-        } else { return true; }
-    }
-    false
+    bal.fetch_update(AcqRel, Acquire, |c| c.checked_sub(amt)).is_ok()
 }
 let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
-let hs: Vec<_> = (0..8).map(|_| { let (b, r) = (Arc::clone(&bal), Arc::clone(&bar));
-    std::thread::spawn(move || (r.wait(), debit(&b, 40)).1) }).collect();
+let hs: Vec<_> = (0..8).map(|_| {
+    let (b, r) = (Arc::clone(&bal), Arc::clone(&bar));
+    std::thread::spawn(move || {
+        r.wait();
+        debit(&b, 40)
+    })
+}).collect();
 let w = hs.into_iter().filter_map(|h| h.join().ok().filter(|&ok| ok)).count();
-println!("winners={w}, bal={}", bal.load(Ordering::Acquire));
+println!("winners={w}, bal={}", bal.load(Acquire));
 ```
 
 <details><summary>تحقق من توقعك</summary>

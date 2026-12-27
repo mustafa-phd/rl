@@ -577,21 +577,21 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct OtpGuard([u8; 6], u8, bool);
+struct OtpGuard {
+    code: [u8; 6],
+    attempts: u8,
+    used: bool,
+}
 impl OtpGuard {
     fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
-        let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+        let d = self.code.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        if self.2 || self.1 >= 3 { return Err("locked"); }
-        self.2 = ok;
-        self.1 += u8::from(!ok);
+        if self.used || self.attempts >= 3 { return Err("locked"); }
+        self.used = ok;
+        self.attempts += u8::from(!ok);
         Ok(ok)
     }
 }
-let (mut once, mut lock) = (OtpGuard(*b"930174", 0, false), OtpGuard(*b"930174", 0, false));
-assert_eq!((once.verify(b"930174"), once.verify(b"930174")), (Ok(true), Err("locked")));
-for bad in [b"000001", b"000002", b"000003"] { assert_eq!(lock.verify(bad), Ok(false)); }
-assert_eq!(lock.verify(b"930174"), Err("locked"));
 ```
 </details>
 

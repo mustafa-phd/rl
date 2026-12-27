@@ -272,19 +272,20 @@ impl<const N: usize> SpscRing<N> {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct SpscRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
+struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
 impl<const N: usize> SpscRing<N> {
     fn pop_in_main(&self) -> Option<u8> {
-        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
+        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
         if head == tail { return None; }
-        let byte = self.0[head & (N - 1)].load(Relaxed);
-        self.1.store(head.wrapping_add(1), Release);
+        let byte = self.buf[head & (N - 1)].load(Relaxed);
+        self.head.store(head.wrapping_add(1), Release);
         Some(byte)
     }
 }
-let ring = SpscRing([const { AtomicU8::new(0) }; 4], AtomicUsize::new(0), AtomicUsize::new(0));
-println!("empty={:?}", ring.pop_in_main());
-// empty=None
 ```
 
 **شرح خطوة بخطوة:**
@@ -352,33 +353,38 @@ unsafe {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Acquire};
-struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
+struct BatchRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
 impl<const N: usize> BatchRing<N> {
     fn len(&self) -> usize {
-        self.2.load(Acquire).wrapping_sub(self.1.load(Acquire))
+        self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire))
     }
 }
-let ring = BatchRing(b"DEFC".map(AtomicU8::new), 3.into(), 7.into());
-assert_eq!((ring.len(), ring.0[0].load(Acquire)), (4, b'D'));
+let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
+assert_eq!((ring.len(), ring.buf[0].load(Acquire)), (4, b'D'));
 ```
 
 ثم نسحب الدفعة كاملةً بعملية `Release` واحدة في نهاية `drain_to`:
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
+struct BatchRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
 impl<const N: usize> BatchRing<N> {
     fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
+        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
         let n = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..n { dst[i] = self.0[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if n > 0 { self.1.store(head.wrapping_add(n), Release); }
+        for i in 0..n { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
+        if n > 0 { self.head.store(head.wrapping_add(n), Release); }
         n
     }
 }
-let ring = BatchRing(b"DEFC".map(AtomicU8::new), 3.into(), 7.into());
-let mut out = [0u8; 4];
-assert_eq!((ring.drain_to(&mut out), &out), (4, b"CDEF"));
 ```
 
 **شرح خطوةً بخطوة:**

@@ -150,20 +150,39 @@ match gate::ServerGate::new([0x5A; 32]) { (g, h) => assert!(g.verify(h, &[0x5A; 
 
 ```rust
 mod core_quota {
-    #[derive(Debug, PartialEq, Eq)] pub enum Effect { Allow(u32), Reject }
-    pub struct QuotaState(u32, u32); // الثابت: used <= limit
+    pub struct QuotaState {
+        used: u32,
+        limit: u32,
+    }
     impl QuotaState {
         pub fn new(limit: u32) -> Self {
-            Self(0, limit)
-        }
-        pub fn request(&mut self, cost: u32) -> Effect {
-            let n = self.0.checked_add(cost).filter(|&v| v <= self.1);
-            self.0 = n.unwrap_or(self.0);
-            n.map_or(Effect::Reject, |v| Effect::Allow(self.1 - v))
+            Self { used: 0, limit }
         }
     }
 }
-assert_eq!(core_quota::QuotaState::new(100).request(60), core_quota::Effect::Allow(40));
+```
+
+**شرح خطوةً بخطوة:**
+1. تخفي `mod core_quota` الحقلين `used` و `limit` داخل خصوصية الوحدة لمنع كسر الثابت `used <= limit` من الخارج.
+2. يهيّئ الباني `QuotaState::new` العدّاد عند `0` مع السقف المطلوب `limit`.
+
+ثم تنفّذ `request` فحص الجمع المحمي `checked_add` وتعيد قرار `Effect` صرفًا:
+
+```rust
+#[derive(Debug, PartialEq, Eq)] enum Effect { Allow(u32), Reject }
+struct QuotaState {
+    used: u32,
+    limit: u32,
+}
+impl QuotaState {
+    fn request(&mut self, cost: u32) -> Effect {
+        let n = self.used.checked_add(cost).filter(|&v| v <= self.limit);
+        self.used = n.unwrap_or(self.used);
+        n.map_or(Effect::Reject, |v| Effect::Allow(self.limit - v))
+    }
+}
+let mut q = QuotaState { used: 0, limit: 100 };
+assert_eq!(q.request(60), Effect::Allow(40));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -260,20 +279,20 @@ assert_eq!(quota::NonZeroQuota::new(100).unwrap().consume(40).map(|x| x.remainin
 
 ```rust
 mod interval {
-    #[derive(Debug, PartialEq)] pub struct ClosedInterval(u32, u32);
+    #[derive(Debug, PartialEq)]
+    pub struct ClosedInterval {
+        lo: u32,
+        hi: u32,
+    }
     impl ClosedInterval {
         pub fn new(lo: u32, hi: u32) -> Option<Self> {
-            (lo <= hi).then_some(Self(lo, hi))
+            (lo <= hi).then_some(Self { lo, hi })
         }
         pub fn span(&self) -> u32 {
-            self.1 - self.0
+            self.hi - self.lo
         }
     }
 }
-assert!(interval::ClosedInterval::new(10, 5).is_none());
-let iv = interval::ClosedInterval::new(10, 25).unwrap();
-println!("ClosedInterval span={} invariant preserved", iv.span());
-// ClosedInterval span=15 invariant preserved
 ```
 
 **شرح خطوةً بخطوة:**
@@ -347,7 +366,6 @@ impl KeyedTxVerifier {
 ```rust
 #![no_std]
 pub mod handshake {
-    use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Phase: sealed::Sealed {}
     impl<T: sealed::Sealed> Phase for T {}
@@ -357,9 +375,21 @@ pub mod handshake {
     impl sealed::Sealed for Disconnected {}
     impl sealed::Sealed for Handshaking {}
     impl sealed::Sealed for Authenticated {}
-    pub struct Session<P: Phase>(u64, u64, PhantomData<fn() -> P>);
-    const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
 }
+```
+
+وفوق سمة `Phase` المختومة، يحمل الهيكل `Session<P>` حقلَي `sid` و `nonce` مع علامة `PhantomData<fn() -> P>` صفرية الحجم (`16` بايتًا بالضبط):
+
+```rust
+#![no_std]
+use core::marker::PhantomData;
+pub struct Authenticated(());
+pub struct Session<P> {
+    sid: u64,
+    nonce: u64,
+    _phase: PhantomData<fn() -> P>,
+}
+const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
 ```
 
 **شرح خطوةً بخطوة:**

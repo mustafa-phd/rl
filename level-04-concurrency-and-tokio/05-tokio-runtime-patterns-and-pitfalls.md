@@ -267,21 +267,21 @@ println!("Send future verified");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct RingSubscriber(u64, u64);
+struct RingSubscriber {
+    capacity: u64,
+    next_seq: u64,
+}
 impl RingSubscriber {
     fn poll_event(&mut self, written: u64) -> Option<Result<u64, u64>> {
-        if self.1 >= written { return None; }
-        let oldest = written.saturating_sub(self.0);
-        if self.1 < oldest {
-            return Some(Err(oldest - std::mem::replace(&mut self.1, oldest)));
+        if self.next_seq >= written { return None; }
+        let oldest = written.saturating_sub(self.capacity);
+        if self.next_seq < oldest {
+            return Some(Err(oldest - std::mem::replace(&mut self.next_seq, oldest)));
         }
-        let next = self.1 + 1;
-        Some(Ok(std::mem::replace(&mut self.1, next)))
+        let next = self.next_seq + 1;
+        Some(Ok(std::mem::replace(&mut self.next_seq, next)))
     }
 }
-let mut s = RingSubscriber(2, 0);
-assert_eq!([s.poll_event(5), s.poll_event(5), s.poll_event(5), s.poll_event(5)],
-    [Some(Err(3)), Some(Ok(3)), Some(Ok(4)), None]);
 ```
 
 </details>

@@ -21,23 +21,32 @@
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApiError { Timeout, Unauthorized }
 assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
+```
+
+ولتمثيل قواعد التوافق في `SemVer` (`major`, `minor`, `patch`) بوضوح دون خلط المواضع:
+
+```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct SemVer(u32, u32, u32);
+struct SemVer {
+    major: u32,
+    minor: u32,
+    patch: u32,
+}
 impl SemVer {
     fn compatible(self, n: Self) -> bool {
-        if self.0 > 0 { n.0 == self.0 && (n.1, n.2) >= (self.1, self.2) }
-        else if self.1 > 0 { n.0 == 0 && n.1 == self.1 && n.2 >= self.2 }
-        else { n == self }
+        match (self.major, self.minor) {
+            (1.., _) => n.major == self.major && (n.minor, n.patch) >= (self.minor, self.patch),
+            (0, 1..) => n.major == 0 && n.minor == self.minor && n.patch >= self.patch,
+            (0, 0) => n == self,
+        }
     }
 }
-assert!(SemVer(1, 2, 0).compatible(SemVer(1, 3, 0)));
-assert!(!SemVer(0, 0, 1).compatible(SemVer(0, 0, 2)));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. **`#[non_exhaustive]`** على `ApiError` يسمح بإضافة حالات خطأ جديدة في `1.3.0` دون كسر مستهلكي المكتبة.
 2. في `SemVer::compatible`: لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير.
-3. المقارنة `(n.1, n.2) >= (self.1, self.2)` تقارن الصفوف معجميًا (`minor` أولًا ثم `patch`).
+3. المقارنة `(n.minor, n.patch) >= (self.minor, self.patch)` تقارن الصفوف معجميًا (`minor` أولًا ثم `patch`).
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 

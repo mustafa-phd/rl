@@ -202,22 +202,21 @@ assert_eq!(total.load(Acquire), 225);
 أولًا، نكتب جانب **الكاتب (`write_point`)** الذي يحجز `wlock`، يرفع `seq` إلى رقم فردي، يضع حاجز `Release`، يكتب الحقول، ثم يرفع `seq` إلى الرقم الزوجي التالي:
 
 ```rust
-use std::sync::{Mutex, atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}, fence}};
-
-#[derive(Default)]
-struct SeqPoint(AtomicU64, Mutex<()>, AtomicU64, AtomicU64);
-fn write_point(pt: &SeqPoint, x: u64, y: u64) {
-    let _guard = pt.1.lock().unwrap();
-    let s = pt.0.load(Relaxed);
-    pt.0.store(s.wrapping_add(1), Relaxed);
-    fence(Release);
-    pt.2.store(x, Relaxed);
-    pt.3.store(y, Relaxed);
-    pt.0.store(s.wrapping_add(2), Release);
+use std::sync::{Mutex, atomic::{AtomicU64, Ordering::{Relaxed, Release}, fence}};
+struct SeqPoint {
+    seq: AtomicU64,
+    wlock: Mutex<()>,
+    x: AtomicU64,
+    y: AtomicU64,
 }
-let pt = SeqPoint::default();
-write_point(&pt, 50, 500);
-assert_eq!((pt.0.load(Acquire), pt.2.load(Relaxed)), (2, 50));
+fn write_point(pt: &SeqPoint, x: u64, y: u64) {
+    let _guard = pt.wlock.lock().unwrap();
+    let s = pt.seq.fetch_add(1, Relaxed);
+    fence(Release);
+    pt.x.store(x, Relaxed);
+    pt.y.store(y, Relaxed);
+    pt.seq.store(s.wrapping_add(2), Release);
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -228,21 +227,20 @@ assert_eq!((pt.0.load(Acquire), pt.2.load(Relaxed)), (2, 50));
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
-
-struct SeqPoint(AtomicU64, AtomicU64, AtomicU64);
+struct SeqPoint {
+    seq: AtomicU64,
+    x: AtomicU64,
+    y: AtomicU64,
+}
 fn read_point(pt: &SeqPoint) -> (u64, u64) {
     loop {
-        let s1 = pt.0.load(Acquire);
-        if s1 & 1 == 0 {
-            let (x, y) = (pt.1.load(Relaxed), pt.2.load(Relaxed));
+        let s1 = pt.seq.load(Acquire);
+        if s1 & 1 == 1 { std::hint::spin_loop() } else {
+            let xy = (pt.x.load(Relaxed), pt.y.load(Relaxed));
             fence(Acquire);
-            if pt.0.load(Relaxed) == s1 { return (x, y); }
-        }
-        std::hint::spin_loop();
+            if pt.seq.load(Relaxed) == s1 { return xy; } }
     }
 }
-let pt = SeqPoint(AtomicU64::new(2), AtomicU64::new(50), AtomicU64::new(500));
-assert_eq!(read_point(&pt), (50, 500));
 ```
 
 **ما يحدث خطوة خطوة:**

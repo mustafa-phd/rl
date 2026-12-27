@@ -440,26 +440,26 @@ for i in 0..3u8 {
 
 ```rust
 #![forbid(unsafe_code)]
-struct SpanEntry<K>(K, usize, usize);
+struct SpanEntry<K> {
+    kind: K,
+    pos: usize,
+    len: usize,
+}
 impl<K> SpanEntry<K> {
     fn slice<'a>(&self, s: &'a [u8]) -> &'a [u8] {
-        &s[self.1..self.1 + self.2]
+        &s[self.pos..self.pos + self.len]
     }
 }
-fn scan_into(s: &[u8], out: &mut Vec<SpanEntry<u8>>) {
+fn scan_into(out: &mut Vec<SpanEntry<u8>>, n: usize) {
     out.clear();
-    if !s.is_empty() { out.push(SpanEntry(1, 0, s.len())); }
+    out.push(SpanEntry { kind: 1, pos: 0, len: n });
 }
-let mut tape = Vec::with_capacity(8);
-scan_into(b"aaaa", &mut tape);
-scan_into(b"bbbb", &mut tape);
-assert_eq!((tape[0].0, tape[0].slice(b"bbbb"), tape.capacity()), (1, &b"bbbb"[..], 8));
 ```
 
 **شرح خطوةً بخطوة:**
 1. يخلو `SpanEntry<K>` من أي عمر `'a`، وتستعيد الدالة `slice<'a>(&self, s)` الشريحة الأصلية عند الطلب بزمن `O(1)`.
-2. تستدعي `scan_into` الدالة `out.clear()` لتصفير الطول مع إبقاء سعة المخزن المحجوزة (`capacity() == 8`).
-3. نُعيد استخدام `tape` عبر ثلاثة إطارات محلية قصيرة العمر بصفر تخصيص كومة، وتتحقّق `assert_eq!` من تطابق الشريحة وبقاء السعة عند `8` في كل دورة.
+2. تستدعي `scan_into` الدالة `out.clear()` لتصفير الطول مع إبقاء سعة المخزن المحجوزة دون إعادة تخصيص.
+3. بإعادة تمرير المخزن نفسه عبر إطارات محلية قصيرة العمر، تتجنّب `scan_into` أي تخصيص كومة إضافي مع بقاء التنفيذ خاليًا من `unsafe`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

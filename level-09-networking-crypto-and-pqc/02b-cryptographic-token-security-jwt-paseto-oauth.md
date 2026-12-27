@@ -411,7 +411,8 @@ pub fn verify_eddsa_jwt(tok: &str, der: &[u8],
     val.set_audience(&["payments-api"]);
     val.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
     let d = jsonwebtoken::decode::<Claims>(tok, &DecodingKey::from_ed_der(der), &val)?;
-    let c = (validate_eddsa_header(&d.header)?, d.claims).1;
+    validate_eddsa_header(&d.header)?;
+    let c = d.claims;
     (c.iat < c.exp && !(c.nbf >= c.exp) && c.exp - c.iat <= 900).then_some(c).ok_or(E.into())
 }
 ```
@@ -452,6 +453,7 @@ impl<'a> ValidatedJwtHeader<'a> {
     }
 }
 let b64 = "eyJhbGciOiJFZERTQSJ9";
+assert!(ValidatedJwtHeader::validate_eddsa(b64, "HS256", Some("ed-2026")).is_none());
 let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, "EdDSA", Some("ed-2026")) else { return };
 assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed-2026"));
 ```
@@ -476,25 +478,44 @@ assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed
 وتفرض الدالة التالية بوابات الزمن الخمس (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع بصفر تخصيص إضافي:
 
 ```rust
-#[derive(Clone, Copy)]
-struct LeaseWindow<'a>(&'a str, u64, Option<u64>, u64);
+struct LeaseWindow<'a> {
+    principal: &'a str,
+    iat: u64,
+    nbf: Option<u64>,
+    exp: u64,
+}
 #[derive(Debug, PartialEq, Eq)]
 enum LeaseErr { Inverted, Future, Expired, Inactive, TtlCap }
+fn check_bounds(w: &LeaseWindow<'_>, t: u64, s: u64) -> Result<(), LeaseErr> {
+    let cut = t.saturating_add(s);
+    (w.nbf.is_none_or(|n| n < w.exp) && w.iat < w.exp).then_some(()).ok_or(LeaseErr::Inverted)?;
+    (w.iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;
+    (t < w.exp.saturating_add(s)).then_some(()).ok_or(LeaseErr::Expired)
+}
+```
+
+وبعد التحقّق من ترتيب النافذة وعدم إصدارها في المستقبل أو انتهائها عبر `check_bounds`، تفحص `validate_lease` بداية التفعيل `nbf` وسقف العمر الأقصى `TTL` ثم تعيد `w.principal`:
+
+```rust
+struct LeaseWindow<'a> {
+    principal: &'a str,
+    iat: u64,
+    nbf: Option<u64>,
+    exp: u64,
+}
+#[derive(Debug, PartialEq, Eq)] enum LeaseErr { Inverted, Future, Expired, Inactive, TtlCap }
 fn validate_lease<'a>(w: &LeaseWindow<'a>, t: u64, s: u64, cap: u64) -> Result<&'a str, LeaseErr> {
     let cut = t.saturating_add(s);
-    (w.2.is_none_or(|n| n < w.3) && w.1 < w.3).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (w.1 <= cut).then_some(()).ok_or(LeaseErr::Future)?;
-    (t < w.3.saturating_add(s)).then_some(()).ok_or(LeaseErr::Expired)?;
-    (w.2.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
-    let ok = w.3.saturating_sub(w.1) <= cap && t.saturating_sub(w.1) <= cap;
-    ok.then_some(w.0).ok_or(LeaseErr::TtlCap)
+    (w.nbf.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
+    let ok = w.iat < w.exp && w.exp.saturating_sub(w.iat) <= cap && t.saturating_sub(w.iat) <= cap;
+    ok.then_some(w.principal).ok_or(LeaseErr::TtlCap)
 }
-let ok = LeaseWindow("spiffe://w", 100, Some(100), 700);
+let ok = LeaseWindow { principal: "spiffe://w", iat: 100, nbf: Some(100), exp: 700 };
 assert_eq!(validate_lease(&ok, 200, 15, 900), Ok("spiffe://w"));
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض البوابات الخمس في `validate_lease` النافذة المنقلبة (`Inverted`) والإصدار المستقبلي (`Future`) وانتهاء الصلاحية (`Expired`) وعدم التفعيل (`Inactive`) وتجاوز `ttl` (`TtlCap`) بحساب مشبَع (`saturating_add`/`saturating_sub`).
+1. ترفض البوابات الخمس في `check_bounds` و `validate_lease` النافذة المنقلبة (`Inverted`) والإصدار المستقبلي (`Future`) وانتهاء الصلاحية (`Expired`) وعدم التفعيل (`Inactive`) وتجاوز `ttl` (`TtlCap`) بحساب مشبَع (`saturating_add`/`saturating_sub`).
 2. بعد اجتياز البوابات الخمس جميعها، تعيد الدالة هوية `principal` المستعارة بصفر تخصيص إضافي.
 
 ---

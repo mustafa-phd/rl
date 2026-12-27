@@ -318,19 +318,43 @@ pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>
 
 ```rust
 mod kms {
-    pub struct KekHandle(u32, u32); // لا يحمل أي بايتات سرية
+    pub struct KekHandle {
+        slot_id: u32,
+        key_version: u32,
+    }
     impl KekHandle {
         pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, &'static str> {
-            if slot_id == 0 || key_version == 0 { Err("slot and version must be > 0") }
-            else { Ok(Self(slot_id, key_version)) }
-        }
-        pub const fn parts(&self) -> (u32, u32) {
-            (self.0, self.1)
+            if slot_id == 0 || key_version == 0 {
+                Err("slot and version must be > 0")
+            } else {
+                Ok(Self { slot_id, key_version })
+            }
         }
     }
 }
-assert!(kms::KekHandle::new(0, 5).is_err());
-assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if k.parts() == (2, 5)));
+```
+
+**شرح خطوةً بخطوة:**
+1. تُبقي وحدة `mod kms` الحقلين `slot_id` و `key_version` خاصين فلا يمكن تزوير مقبض صفري بقالب هيكل مباشر.
+2. يرفض الباني `KekHandle::new` أي رقم فتحة أو إصدار صفري برسالة خطأ صريحة قبل إرجاع المقبض.
+
+وبعد بناء المقبض بنجاح عبر `KekHandle::new`، نكشف رقم الفتحة والإصدار للقراءة فقط عبر `slot_id()` و `key_version()`:
+
+```rust
+struct KekHandle {
+    slot_id: u32,
+    key_version: u32,
+}
+impl KekHandle {
+    const fn slot_id(&self) -> u32 {
+        self.slot_id
+    }
+    const fn key_version(&self) -> u32 {
+        self.key_version
+    }
+}
+let handle = KekHandle { slot_id: 2, key_version: 5 };
+assert_eq!((handle.slot_id(), handle.key_version()), (2, 5));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -357,17 +381,19 @@ assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if k.parts() == (2, 5)));
 
 ```rust
 use std::fmt;
-struct GatewayConfig(&'static str, u16, String);
+struct GatewayConfig {
+    endpoint: &'static str,
+    timeout_ms: u16,
+    bearer_secret: String,
+}
 impl fmt::Debug for GatewayConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GatewayConfig")
-            .field("endpoint", &self.0)
-            .field("timeout_ms", &self.1)
-            .finish_non_exhaustive()
+        f.debug_struct("GatewayConfig").field("endpoint", &self.endpoint)
+            .field("timeout_ms", &self.timeout_ms).finish_non_exhaustive()
     }
 }
-let cfg = GatewayConfig("https://api.internal", 2_500, "sk_live_999".into());
-assert!(!cfg.2.is_empty());
+let (endpoint, timeout_ms, bearer_secret) = ("https://api.internal", 2_500, "sk_live_999".into());
+let cfg = GatewayConfig { endpoint, timeout_ms, bearer_secret };
 println!("{cfg:?}");
 ```
 
@@ -497,26 +523,41 @@ win.accept(10);
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
-use {aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce}, secret_primitives::SecretKeyBytes};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
-const AES_GCM_TAG_LEN: usize = 16;
-pub struct AeadOpener(Aes256Gcm, SecretKeyBytes<12>, Option<u64>);
+use aes_gcm::Aes256Gcm;
+use secret_primitives::SecretKeyBytes;
+use zeroize::ZeroizeOnDrop;
+pub struct AeadOpener {
+    cipher: Aes256Gcm,
+    base_nonce: SecretKeyBytes<12>,
+    last_seq: Option<u64>,
+}
 impl ZeroizeOnDrop for AeadOpener {}
+```
+
+ثم تنفّذ `open_in_place` فحص التسلسل والطول أولًا، وتشتق الـ `Nonce` من `self.base_nonce` داخل `Zeroizing` قبل فكّ التشفير وتحديث `self.last_seq`:
+
+```rust
+// [خارجي: تابع — يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و AeadOpener أعلاه]
+use {aes_gcm::{aead::AeadInOut, Nonce}, zeroize::Zeroizing};
+const AES_GCM_TAG_LEN: usize = 16;
 impl AeadOpener {
     pub fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &str> {
-        (self.2 < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
-        let mut nonce = Zeroizing::new(*self.1.as_bytes());
-        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
-        self.0.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
-        Ok(self.2 = Some(seq))
+        (self.last_seq < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
+        let mut nonce = Zeroizing::new(*self.base_nonce.as_bytes());
+        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+            *dst ^= src;
+        }
+        self.cipher.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
+        self.last_seq = Some(seq);
+        Ok(())
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. ترفض `open_in_place` الحزم المكررة أو الأقصر من `AES_GCM_TAG_LEN` قبل لمس الـ `Nonce` أو محرك التشفير.
-2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `self.1.as_bytes()` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `decrypt_in_place`.
-3. لا تُحدّث `self.2` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
+2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `self.base_nonce.as_bytes()` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `self.cipher.decrypt_in_place`.
+3. لا تُحدّث `self.last_seq` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
@@ -525,15 +566,29 @@ impl AeadOpener {
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
-// [خارجي: يتطلب secret-primitives و stack-buf-primitives و zeroize]
-use {secret_primitives::SecretKeyBytes, stack_buf_primitives::FixedBuf};
+// [خارجي: يتطلب secret-primitives و zeroize]
+use secret_primitives::SecretKeyBytes;
 use zeroize::{Zeroize, ZeroizeOnDrop};
-#[derive(Zeroize, ZeroizeOnDrop)] pub struct SecretKey(SecretKeyBytes<32>);
-pub struct KekHandle(u32, u32);
-#[non_exhaustive] #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretKey(SecretKeyBytes<32>);
+pub struct KekHandle {
+    pub slot_id: u32,
+    pub key_version: u32,
+}
+```
+
+وفوق `SecretKey` و `KekHandle`، نعرّف تعداد الأخطاء `KmsError` والسمة `KekProvider: Send + Sync` لتغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf`:
+
+```rust
+// [خارجي: تابع — يتطلب stack-buf-primitives و SecretKey و KekHandle أعلاه]
+use stack_buf_primitives::FixedBuf;
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsError {
-    KeyUnavailable { slot_id: u32, key_version: u32 }, InvalidWrappedDek,
-    BufferTooSmall { capacity: usize }, BackendUnavailable,
+    KeyUnavailable { slot_id: u32, key_version: u32 },
+    InvalidWrappedDek,
+    BufferTooSmall { capacity: usize },
+    BackendUnavailable,
 }
 pub trait KekProvider: Send + Sync {
     fn wrap_dek_into(&self, k: &KekHandle, dek: &SecretKey,

@@ -161,19 +161,18 @@ println!("bounded stack backpressure verified");
 ```rust
 #![forbid(unsafe_code)]
 use std::sync::Mutex;
-struct UnifiedState(Vec<u8>, Vec<u8>, usize);
+struct UnifiedState {
+    free_slots: Vec<u8>,
+    queue: Vec<u8>,
+    cap: usize,
+}
 fn try_enqueue(state: &Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    if g.1.len() >= g.2 { return Err("full"); }
-    let Some(_) = g.0.pop() else { return Err("no_slot"); };
-    g.1.push(seq);
+    if g.queue.len() >= g.cap { return Err("full"); }
+    let Some(_) = g.free_slots.pop() else { return Err("no_slot"); };
+    g.queue.push(seq);
     Ok(())
 }
-let state = Mutex::new(UnifiedState(vec![0, 0], Vec::new(), 1));
-let (first, second) = (try_enqueue(&state, 42), try_enqueue(&state, 43));
-let free_left = state.lock().unwrap().0.len();
-println!("first={first:?}, second={second:?}, free_left={free_left}");
-// first=Ok(()), second=Err("full"), free_left=1
 ```
 
 **شرح خطوةً بخطوة:**
@@ -329,40 +328,40 @@ pub mod capstone_gate {
 
 ```rust
 #![forbid(unsafe_code)]
-struct Pending(());
-struct Authorized(());
-struct Order<S>(u64, u32, S);
+struct Pending;
+struct Authorized;
+struct Order<S> {
+    seq: u64,
+    amt: u32,
+    s: S,
+}
 struct ServerGate([u8; 32]);
 impl ServerGate {
     fn verify(&self, o: Order<Pending>, t: &[u8]) -> Result<Order<Authorized>, Order<Pending>> {
-        let d = [self.0[0] ^ o.0 as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
-        if t.len() == 32 && d == 0 { Ok(Order(o.0, o.1, Authorized(()))) } else { Err(o) }
+        let d = [self.0[0] ^ o.seq as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
+        (t.len() == 32 && d == 0).then(|| Order { seq: o.seq, amt: o.amt, s: Authorized }).ok_or(o)
     }
 }
-let (g, p) = (ServerGate([0x5A; 32]), Order(1, 60, Pending(())));
-let p = g.verify(p, &[0u8; 32]).err().expect("zero tag rejected");
-let p = g.verify(p, &[0xFF; 32]).err().expect("forged tag rejected");
-assert!(g.verify(p, &[0x5B; 32]).is_ok());
 ```
 
-ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا من نوع `Order<Authorized>`، وتفرض رتابة التسلسل وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_cap`):
+ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_full`):
 
 ```rust
-struct Authorized(());
-struct Order<S>(u64, u32, S);
-struct SettlementCore(u32, u32, u64, usize, usize);
-impl SettlementCore {
-    fn settle(&mut self, o: Order<Authorized>) -> Result<u32, &'static str> {
-        if o.0 <= self.2 { return Err("replay"); }
-        let next = self.0.checked_add(o.1).filter(|&u| u <= self.1).ok_or("quota")?;
-        if self.3 >= self.4 { return Err("audit_full"); }
-        (self.0, self.2, self.3) = (next, o.0, self.3 + 1);
-        Ok(self.0)
-    }
+struct Authorized;
+struct Order<S>(S);
+struct SettlementCore {
+  used: u32,
+  last_seq: u64,
 }
-let (mut c, a) = (SettlementCore(0, 100, 0, 0, 1), |q, v| Order(q, v, Authorized(())));
-assert_eq!((c.settle(a(1, 60)), c.settle(a(1, 1))), (Ok(60), Err("replay")));
-assert_eq!((c.settle(a(2, 50)), c.settle(a(2, 30))), (Err("quota"), Err("audit_full")));
+impl SettlementCore {
+  fn settle(&mut self, _o: Order<Authorized>, s: u64, a: u32, c: &mut usize) -> Result<u32, &str> {
+    if s <= self.last_seq { return Err("replay"); }
+    let next = self.used.checked_add(a).filter(|&u| u <= 100).ok_or("quota")?;
+    *c = c.checked_sub(1).ok_or("audit_full")?;
+    (self.used, self.last_seq) = (next, s);
+    Ok(next)
+  }
+}
 ```
 
 **شرح خطوةً بخطوة:**

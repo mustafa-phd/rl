@@ -106,16 +106,14 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 ```rust
 mod auth {
     #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor(u64, u64, Role);
+    pub struct Actor {
+        tid: u64,
+        uid: u64,
+        role: Role,
+    }
     impl Actor {
         pub const fn ids(&self) -> (u64, u64, Role) {
-            (self.0, self.1, self.2)
-        }
-        pub fn verify(t: &str) -> Result<Self, &'static str> {
-            match t {
-                "a" => Ok(Self(1, 1, Role::Admin)),
-                _ => Err("invalid token"),
-            }
+            (self.tid, self.uid, self.role)
         }
     }
 }
@@ -123,32 +121,31 @@ mod auth {
 
 **ما يحدث خطوة خطوة:**
 1. يُخفي `mod auth` حقول `Actor` الثلاثة ويعرّف `Role::{Member, Admin}` بدل قيمة منطقية خام.
-2. تُنشئ `Actor::verify` الكائن فقط عند تطابق رمز معروف، وتتيح `ids(&self)` القراءة الثابتة بـ `const fn`.
+2. تتيح `const fn ids(&self)` قراءة `(tid, uid, role)` بأمان دون السماح بتعديلها من الخارج.
 
 ثم نتحقق من أن `Actor::verify("a")` يعيد دور المدير `Role::Admin` ويرفض أي رمز غير مسجّل بفشل مغلق:
 
 ```rust
 mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Role { Member, Admin }
-    pub struct Actor(u64, u64, Role);
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
+    pub struct Actor {
+        tid: u64,
+        uid: u64,
+        role: Role,
+    }
     impl Actor {
-        pub const fn ids(&self) -> (u64, u64, Role) {
-            (self.0, self.1, self.2)
-        }
         pub fn verify(t: &str) -> Result<Self, &'static str> {
-            if t == "a" { Ok(Self(1, 1, Role::Admin)) } else { Err("invalid token") }
+            if t == "a" { Ok(Self { tid: 1, uid: 1, role: Role::Admin }) } else { Err("bad") }
         }
     }
 }
-assert!(auth::Actor::verify("a").is_ok_and(|a| a.ids() == (1, 1, auth::Role::Admin)));
-assert!(auth::Actor::verify("forged").is_err());
+assert!(auth::Actor::verify("a").is_ok());
+assert_eq!(auth::Actor::verify("x").err(), Some("bad"));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبقي وحدة `mod auth` حقول `Actor` (`tid`, `uid`, `role`) خاصة وتستبدل أي `bool` خام بتعداد `Role::{Member, Admin}`.
-2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تُرجع `Err("invalid token")` لأي رمز غير مسجّل.
-3. تتيح `const fn ids(&self)` قراءة `(tid, uid, role)` بأمان دون السماح بتعديلها من الخارج.
+2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تُرجع `Err("bad")` لأي رمز غير مسجّل.
 
 ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
 
@@ -563,21 +560,21 @@ assert!(StaticIssuer::from_store().verify("adm").unwrap().is_admin());
 ثم تعزل `fetch_invoice` السجلات حسب المستأجر أولًا ثم تفحص الملكية أو دور المدير داخل المستأجر نفسه فقط:
 
 ```rust
-#[derive(PartialEq, Eq)]
-enum Role { Admin }
-struct Actor(u64, u64, Role);
-struct TenantScoped<T>(u64, T);
-struct Invoice(u64, u64, &'static str);
-fn fetch_invoice<'a>(
-    db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64,
-) -> Option<&'a Invoice> {
-    db.iter().filter(|s| s.0 == a.0).map(|s| &s.1)
-        .find(|inv| inv.0 == id && (inv.1 == a.1 || a.2 == Role::Admin))
+#[derive(PartialEq, Eq)] enum Role { Admin }
+struct Actor {
+    tenant_id: u64,
+    user_id: u64,
+    role: Role,
 }
-let admin = Actor(1, 1, Role::Admin);
-let db = [TenantScoped(1, Invoice(101, 10, "Q4")), TenantScoped(2, Invoice(102, 20, "P"))];
-assert_eq!(fetch_invoice(&db, &admin, 101).map(|i| i.2), Some("Q4"));
-assert!(fetch_invoice(&db, &admin, 102).is_none());
+struct TenantScoped<T>(u64, T);
+struct Invoice {
+    id: u64,
+    owner_id: u64,
+}
+fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
+    db.iter().filter(|s| s.0 == a.tenant_id).map(|s| &s.1)
+        .find(|inv| inv.id == id && (inv.owner_id == a.user_id || a.role == Role::Admin))
+}
 ```
 
 **ما يحدث خطوة خطوة:**

@@ -139,36 +139,21 @@ def _strip_leading_rust_attrs(masked_line: str) -> str:
 
 def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int]]:
     """Find the first `{ ... }` span at `()`/`[]`/`<>` depth 0 starting at `start`."""
-    depth_pr = 0
-    depth_sq = 0
-    depth_ang = 0
-    n = len(text)
-    i = start
-    while i < n:
+    depths = [0, 0, 0]
+    for i in range(start, len(text)):
         ch = text[i]
-        if ch == "(":
-            depth_pr += 1
-        elif ch == ")":
-            depth_pr = max(0, depth_pr - 1)
-        elif ch == "[":
-            depth_sq += 1
-        elif ch == "]":
-            depth_sq = max(0, depth_sq - 1)
-        elif ch == "<":
-            depth_ang += 1
-        elif ch == ">":
-            if i > 0 and text[i - 1] in ("-", "="):
-                i += 1
+        if ch in "([<":
+            depths["([<".index(ch)] += 1
+        elif ch in ")]>":
+            if ch == ">" and i > 0 and text[i - 1] in ("-", "="):
                 continue
-            depth_ang = max(0, depth_ang - 1)
-        elif ch == "{" and depth_pr == 0 and depth_sq == 0 and depth_ang == 0:
+            k = ")]>".index(ch)
+            depths[k] = max(0, depths[k] - 1)
+        elif ch == "{" and depths == [0, 0, 0]:
             close_idx = _find_matching_delim(text, i, "{", "}")
-            if close_idx > i:
-                return (i, close_idx)
+            return (i, close_idx) if close_idx > i else None
+        elif ch == ";" and depths == [0, 0, 0]:
             return None
-        elif ch == ";" and depth_pr == 0 and depth_sq == 0 and depth_ang == 0:
-            return None
-        i += 1
     return None
 
 
@@ -177,33 +162,18 @@ def _count_top_level_struct_fields(inner: str) -> int:
     stripped = inner.strip()
     if not stripped:
         return 0
-    depth_pr = 0
-    depth_sq = 0
-    depth_ang = 0
-    depth_br = 0
+    depths = [0, 0, 0, 0]
     fields = 1
     for i, ch in enumerate(stripped):
-        if ch == "(":
-            depth_pr += 1
-        elif ch == ")":
-            depth_pr = max(0, depth_pr - 1)
-        elif ch == "[":
-            depth_sq += 1
-        elif ch == "]":
-            depth_sq = max(0, depth_sq - 1)
-        elif ch == "<":
-            depth_ang += 1
-        elif ch == ">":
-            if i > 0 and stripped[i - 1] in ("-", "="):
+        if ch in "([<{":
+            depths["([<{".index(ch)] += 1
+        elif ch in ")]>}":
+            if ch == ">" and i > 0 and stripped[i - 1] in ("-", "="):
                 continue
-            depth_ang = max(0, depth_ang - 1)
-        elif ch == "{":
-            depth_br += 1
-        elif ch == "}":
-            depth_br = max(0, depth_br - 1)
-        elif ch == "," and depth_pr == 0 and depth_sq == 0 and depth_ang == 0 and depth_br == 0:
-            if stripped[i + 1 :].strip():
-                fields += 1
+            k = ")]>}".index(ch)
+            depths[k] = max(0, depths[k] - 1)
+        elif ch == "," and depths == [0, 0, 0, 0] and stripped[i + 1 :].strip():
+            fields += 1
     return fields
 
 
@@ -211,22 +181,82 @@ def _has_multi_statement_semicolon(masked_line: str) -> bool:
     """Return True if a `;` outside `()`/`[]` is followed by another statement on the same line."""
     if ";" not in masked_line:
         return False
-    depth_pr = 0
-    depth_sq = 0
+    depths = [0, 0]
     for i, ch in enumerate(masked_line):
-        if ch == "(":
-            depth_pr += 1
-        elif ch == ")":
-            depth_pr = max(0, depth_pr - 1)
-        elif ch == "[":
-            depth_sq += 1
-        elif ch == "]":
-            depth_sq = max(0, depth_sq - 1)
-        elif ch == ";" and depth_pr == 0 and depth_sq == 0:
+        if ch in "([":
+            depths["([".index(ch)] += 1
+        elif ch in ")]":
+            k = ")]".index(ch)
+            depths[k] = max(0, depths[k] - 1)
+        elif ch == ";" and depths == [0, 0]:
             rest = masked_line[i + 1 :].lstrip()
             if rest and not rest.startswith("}"):
                 return True
     return False
+
+
+_TUPLE_INDEX_FOLLOW_RE = re.compile(r"^\s*\.\s*\d+\b")
+_TUPLE_EXPR_KW = frozenset({"return", "let", "else", "match", "if", "in", "break", "yield", "while"})
+
+
+def _is_tuple_open_paren(masked_line: str, open_idx: int) -> bool:
+    """Return True if `(` at `open_idx` starts a tuple expression rather than a call or attr."""
+    before = masked_line[:open_idx].rstrip()
+    if not before:
+        return True
+    if re.search(r"#!?\s*\[[^\]]*$", before) or before[-1] == "!":
+        return False
+    if before[-1].isalnum() or before[-1] == "_":
+        m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)$", before)
+        return bool(m and m.group(1) in _TUPLE_EXPR_KW)
+    return True
+
+
+def _detect_tuple_expression_golfing(s: str) -> Optional[str]:
+    """Detect tuple-expression golfing: `(e1, e2, ...).N` or assignments in tuple elements."""
+    if "(" not in s or "," not in s:
+        return None
+    stack: List[int] = []
+    spans: List[Tuple[int, int]] = []
+    for idx, ch in enumerate(s):
+        if ch == "(":
+            stack.append(idx)
+        elif ch == ")" and stack:
+            spans.append((stack.pop(), idx))
+    for start, end in spans:
+        if not _is_tuple_open_paren(s, start):
+            continue
+        inner = s[start + 1 : end]
+        depths = [0, 0, 0]
+        has_comma = has_assign = False
+        for i, ch in enumerate(inner):
+            if ch in "([{":
+                depths["([{".index(ch)] += 1
+            elif ch in ")]}":
+                k = ")]}".index(ch)
+                depths[k] = max(0, depths[k] - 1)
+            elif depths == [0, 0, 0]:
+                if ch == "," and inner[i + 1 :].strip():
+                    has_comma = True
+                elif ch == "=":
+                    prev = inner[i - 1] if i > 0 else ""
+                    nxt = inner[i + 1] if i + 1 < len(inner) else ""
+                    is_cmp = prev in ("<", ">") and (i < 2 or inner[i - 2] != prev)
+                    if nxt not in ("=", ">") and prev not in ("=", "!", ".") and not is_cmp:
+                        has_assign = True
+        if not has_comma:
+            continue
+        if _TUPLE_INDEX_FOLLOW_RE.match(s[end + 1 :]):
+            return (
+                "tuple-expression indexing `(expr, expr, ...).N` is disallowed; "
+                "write each statement on its own line or split into sequential blocks"
+            )
+        if has_assign:
+            return (
+                "assignment inside a tuple expression is disallowed; "
+                "place each side effect on its own line or split into sequential blocks"
+            )
+    return None
 
 
 def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
@@ -288,6 +318,9 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
             "multi-statement semicolon line is disallowed; "
             "place each statement on its own line"
         )
+    tuple_golf_msg = _detect_tuple_expression_golfing(s)
+    if tuple_golf_msg is not None:
+        return tuple_golf_msg
     return None
 
 
@@ -324,32 +357,31 @@ def _check_ast_single_line_items(
                 "single-line multi-field `struct` definition is disallowed; "
                 "format each field on its own line"
             )
-    for impl_sym in sym.impls:
-        if impl_sym.start_line == impl_sym.end_line and impl_sym.start_line not in flagged_offsets:
-            idx = impl_sym.start_line - 1
-            mline = masked_lines[idx] if 0 <= idx < len(masked_lines) else ""
-            kw_pos = mline.find("impl")
-            span = _find_top_level_brace_span(mline, kw_pos + 4) if kw_pos >= 0 else None
-            if span is not None and mline[span[0] + 1 : span[1]].strip():
-                flagged_offsets.add(impl_sym.start_line)
+        elif st_sym.kind == "tuple" and st_sym.start_line not in flagged_offsets:
+            norm_tys = [re.sub(r"\s+", "", f.ty) for f in st_sym.fields]
+            has_adj_same = any(norm_tys[i] == norm_tys[i + 1] for i in range(len(norm_tys) - 1))
+            if len(st_sym.fields) >= 3 or has_adj_same:
+                flagged_offsets.add(st_sym.start_line)
                 errors.append(
-                    f"{rel}:{block.line_no + impl_sym.start_line}: jammed-rust-line lint: "
-                    "single-line `impl` block with non-empty body is disallowed; "
-                    "format across multiple readable lines"
+                    f"{rel}:{block.line_no + st_sym.start_line}: jammed-rust-line lint: "
+                    f"positional tuple `struct {st_sym.name}` with {len(st_sym.fields)} fields "
+                    "(>= 3 fields or adjacent fields of the same type) is disallowed; "
+                    "use named fields and split the snippet into sequential blocks"
                 )
-    for tr_sym in sym.traits:
-        if tr_sym.start_line == tr_sym.end_line and tr_sym.start_line not in flagged_offsets:
-            idx = tr_sym.start_line - 1
-            mline = masked_lines[idx] if 0 <= idx < len(masked_lines) else ""
-            kw_pos = mline.find("trait")
-            span = _find_top_level_brace_span(mline, kw_pos + 5) if kw_pos >= 0 else None
-            if span is not None and mline[span[0] + 1 : span[1]].strip():
-                flagged_offsets.add(tr_sym.start_line)
-                errors.append(
-                    f"{rel}:{block.line_no + tr_sym.start_line}: jammed-rust-line lint: "
-                    "single-line `trait` block with non-empty body is disallowed; "
-                    "format across multiple readable lines"
-                )
+    for kw, syms in (("impl", sym.impls), ("trait", sym.traits)):
+        for item in syms:
+            if item.start_line == item.end_line and item.start_line not in flagged_offsets:
+                idx = item.start_line - 1
+                mline = masked_lines[idx] if 0 <= idx < len(masked_lines) else ""
+                kw_pos = mline.find(kw)
+                span = _find_top_level_brace_span(mline, kw_pos + len(kw)) if kw_pos >= 0 else None
+                if span is not None and mline[span[0] + 1 : span[1]].strip():
+                    flagged_offsets.add(item.start_line)
+                    errors.append(
+                        f"{rel}:{block.line_no + item.start_line}: jammed-rust-line lint: "
+                        f"single-line `{kw}` block with non-empty body is disallowed; "
+                        "format across multiple readable lines"
+                    )
 
 
 def verify_rust_block_line_length(
@@ -478,15 +510,13 @@ def _count_substantive_prose_lines(
                 in_fence = False
             continue
         stripped = raw_line.strip()
-        if not stripped:
-            continue
-        if MARKDOWN_HEADING_RE.match(stripped):
-            continue
-        if MARKDOWN_HR_RE.match(stripped):
-            continue
-        if MARKDOWN_TABLE_SEP_RE.match(stripped):
-            continue
-        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+        if (
+            not stripped
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or MARKDOWN_TABLE_SEP_RE.match(stripped)
+            or HTML_DETAILS_SUMMARY_RE.match(stripped)
+        ):
             continue
         count += 1
     return count
