@@ -174,6 +174,7 @@ pub struct UseSymbol {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MacroSymbol {
     pub name: String,
+    pub kind: &'static str,
     pub start_line: usize,
     pub end_line: usize,
     pub is_exported: bool,

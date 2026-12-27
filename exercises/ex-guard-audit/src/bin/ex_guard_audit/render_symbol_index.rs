@@ -329,6 +329,8 @@ fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex
         }
         out.push_str("{\"name\":");
         push_json_str(out, &mc.name);
+        out.push_str(",\"kind\":");
+        push_json_str(out, mc.kind);
         push_line_range(out, mc.start_line, mc.end_line);
         out.push_str(",\"is_exported\":");
         push_bool(out, mc.is_exported);

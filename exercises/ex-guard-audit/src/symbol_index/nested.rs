@@ -65,6 +65,7 @@ pub(super) fn collect_macro_item(
         let span = m.span();
         out.macros.push(MacroSymbol {
             name: ident.to_string(),
+            kind: "macro_rules",
             start_line: adjust_line(span.start().line, line_offset),
             end_line: adjust_line(span.end().line, line_offset),
             is_exported: attrs_has_ident(&m.attrs, "macro_export"),

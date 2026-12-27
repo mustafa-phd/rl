@@ -85,7 +85,7 @@ fn assert_symbol_index_structs_and_items(idx: &ex_guard_audit::SymbolIndex) {
     assert!(
         idx.macros
             .iter()
-            .any(|m| m.name == "make_frame" && m.is_exported)
+            .any(|m| m.name == "make_frame" && m.kind == "macro_rules" && m.is_exported)
     );
 }
 
@@ -429,6 +429,130 @@ fn main() -> std::io::Result<()> {
     );
 }
 
+fn test_macro_rules_symbol_index_spans_and_nesting() {
+    let src = concat!(
+        "macro_rules! foo { () => {}; }\n",
+        "\n",
+        "macro_rules! multi_arm {\n",
+        "    ($x:expr) => {\n",
+        "        $x + 1\n",
+        "    };\n",
+        "}\n",
+        "\n",
+        "mod outer {\n",
+        "    pub mod inner {\n",
+        "        #[macro_export]\n",
+        "        macro_rules! nested_mac {\n",
+        "            () => {};\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "#[cfg(test)]\n",
+        "mod tests {\n",
+        "    macro_rules! test_only_mac ( () => {}; );\n",
+        "}\n",
+        "\n",
+        "some_other_macro! { ignored_item }\n",
+    );
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("valid Rust 2024 source");
+    let idx = extract_symbol_index(&parsed, 0);
+    assert_eq!(idx.macros.len(), 4, "unexpected macros: {:?}", idx.macros);
+
+    let single = idx.macros.iter().find(|m| m.name == "foo").expect("foo");
+    assert_eq!(single.kind, "macro_rules");
+    assert_eq!(single.start_line, 1);
+    assert_eq!(single.end_line, 1);
+    assert_eq!(single.start_line, single.end_line);
+    assert!(!single.is_exported);
+    assert!(!single.in_cfg_test);
+    assert!(!single.in_fn_body);
+
+    let multi = idx
+        .macros
+        .iter()
+        .find(|m| m.name == "multi_arm")
+        .expect("multi_arm");
+    assert_eq!(multi.kind, "macro_rules");
+    assert_eq!(multi.start_line, 3);
+    assert_eq!(multi.end_line, 7);
+    assert!(multi.start_line < multi.end_line);
+
+    let nested = idx
+        .macros
+        .iter()
+        .find(|m| m.name == "nested_mac")
+        .expect("nested_mac");
+    assert_eq!(nested.kind, "macro_rules");
+    assert_eq!(nested.start_line, 11);
+    assert_eq!(nested.end_line, 14);
+    assert!(nested.is_exported);
+    assert!(!nested.in_cfg_test);
+
+    let test_mac = idx
+        .macros
+        .iter()
+        .find(|m| m.name == "test_only_mac")
+        .expect("test_only_mac");
+    assert_eq!(test_mac.kind, "macro_rules");
+    assert_eq!(test_mac.start_line, 20);
+    assert_eq!(test_mac.end_line, 20);
+    assert!(test_mac.in_cfg_test);
+
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let manifest = r##"{"requests":[{"id":"macros.rs","source":"macro_rules! foo { () => {}; }\nmod m {\n    macro_rules! bar {\n        () => {};\n    }\n}\n","checks":["symbol_index"]}]}"##;
+    let mut child = Command::new(bin)
+        .arg("--batch-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ex-guard-audit");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(manifest.as_bytes())
+        .expect("write manifest");
+    let output = child.wait_with_output().expect("wait ex-guard-audit");
+    assert!(
+        output.status.success(),
+        "ex-guard-audit failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let json = parse_json(stdout.trim()).expect("valid JSON");
+    let macros = json
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("symbol_index"))
+        .and_then(|sym| sym.get("macros"))
+        .and_then(JsonValue::as_array)
+        .expect("macros array in symbol_index JSON");
+    assert_eq!(macros.len(), 2);
+    assert_eq!(
+        macros[0].get("name").and_then(JsonValue::as_str),
+        Some("foo")
+    );
+    assert_eq!(
+        macros[0].get("kind").and_then(JsonValue::as_str),
+        Some("macro_rules")
+    );
+    assert_eq!(macros[0].get("start_line"), Some(&JsonValue::Number(1)));
+    assert_eq!(macros[0].get("end_line"), Some(&JsonValue::Number(1)));
+    assert_eq!(
+        macros[1].get("name").and_then(JsonValue::as_str),
+        Some("bar")
+    );
+    assert_eq!(
+        macros[1].get("kind").and_then(JsonValue::as_str),
+        Some("macro_rules")
+    );
+    assert_eq!(macros[1].get("start_line"), Some(&JsonValue::Number(3)));
+    assert_eq!(macros[1].get("end_line"), Some(&JsonValue::Number(5)));
+}
+
 pub fn run() {
     test_complex_rust2024_symbol_index_facts();
     test_batch_stdin_symbol_index_deterministic_and_single_parse();
@@ -436,4 +560,5 @@ pub fn run() {
     test_lex_export_excludes_inner_attrs_and_preserves_in_attr();
     test_fn_symbol_param_types_and_return_type();
     test_is_infallible_result_main();
+    test_macro_rules_symbol_index_spans_and_nesting();
 }
