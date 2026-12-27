@@ -188,6 +188,20 @@ fn verify_slsa(ok: bool) -> Result<(), &'static str> {
     Ok(())
 }
 "#,
+        // Caller-supplied `sig_ok: bool` in verify_and_decode (DSSE / Verify-Before-Parse)
+        r#"
+fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {
+    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;
+    std::str::from_utf8(payload).map_err(|_| "bad utf8")
+}
+"#,
+        // Analogous caller-supplied `mac_ok: bool` bypass without SLSA keyword in file
+        r#"
+fn accept_envelope(body: &[u8], mac_ok: bool) -> Result<&[u8], &'static str> {
+    if !mac_ok { return Err("bad mac"); }
+    Ok(body)
+}
+"#,
     ];
     for (idx, src) in bad_gates.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
@@ -199,20 +213,28 @@ fn verify_slsa(ok: bool) -> Result<(), &'static str> {
         );
     }
 
-    // Cryptographic SLSA verifier is allowed
-    let good_gate = r#"
+    // Cryptographic SLSA verifier and unrelated bool parameters are allowed
+    for good_gate in [
+        r#"
 fn verify_slsa(issuer: &str, sig: &[u8], mac: &mut Hmac<Sha256>) -> Result<(), &'static str> {
     if issuer != "https://token.actions.githubusercontent.com" {
         return Err("wrong issuer");
     }
     mac.verify_slice(sig).map_err(|_| "bad sig")
 }
-"#;
-    let parsed = ParsedSource::parse_preserving_tests(good_gate).expect("valid");
-    assert!(
-        audit_level11_slsa_gate(&parsed, false).is_empty(),
-        "cryptographic SLSA verifier must be allowed"
-    );
+"#,
+        r#"
+fn decode_payload(body: &[u8], strict_utf8: bool) -> Result<&str, &'static str> {
+    if strict_utf8 { std::str::from_utf8(body).map_err(|_| "utf8") } else { Ok("") }
+}
+"#,
+    ] {
+        let parsed = ParsedSource::parse_preserving_tests(good_gate).expect("valid");
+        assert!(
+            audit_level11_slsa_gate(&parsed, false).is_empty(),
+            "valid verifier/non-bypass bool must be allowed: {good_gate}"
+        );
+    }
 }
 
 pub fn run() {

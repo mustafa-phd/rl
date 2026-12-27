@@ -395,6 +395,20 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
             '    if issuer != expected_issuer { return Err("mismatch"); }\n'
             "    Ok(Signed)\n"
             "}\n",
+            "fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {\n"
+            '    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;\n'
+            '    std::str::from_utf8(payload).map_err(|_| "bad utf8")\n'
+            "}\n",
+            "fn admit_envelope(body: &[u8], signature_ok: bool) -> Result<&[u8], &'static str> {\n"
+            '    if !signature_ok { return Err("bad sig"); }\n'
+            "    Ok(body)\n"
+            "}\n",
+            "fn check_payload(body: &[u8], mac_ok: bool) -> Result<&[u8], &'static str> {\n"
+            '    mac_ok.then_some(body).ok_or("bad mac")\n'
+            "}\n",
+            "fn promote_bundle(name: &str, attest_ok: bool) -> Result<&str, &'static str> {\n"
+            '    attest_ok.then_some(name).ok_or("unverified")\n'
+            "}\n",
         )
         for snippet in bad_slsa_snippets:
             block = _make_rust_block(
@@ -406,6 +420,27 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
             self.assertTrue(
                 any("slsa-caller-gate lint" in e for e in errors),
                 f"expected slsa-caller-gate error for snippet:\n{snippet}\ngot {errors}",
+            )
+
+        # Also verify `.rs` crate files reject `sig_ok: bool` and `dsse_ok: bool`.
+        crate_rs = REPO_ROOT / "examples" / "level-11-security" / "src" / "synthetic_gate.rs"
+        for bad_crate_src in (
+            "pub fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {\n"
+            '    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;\n'
+            '    std::str::from_utf8(payload).map_err(|_| "bad utf8")\n'
+            "}\n",
+            "pub fn decode_dsse(payload: &[u8], dsse_ok: bool) -> Result<&[u8], &'static str> {\n"
+            '    if !dsse_ok { return Err("bad dsse"); }\n'
+            "    Ok(payload)\n"
+            "}\n",
+        ):
+            crate_errors: list[str] = []
+            verify_rust_file_security_drift_guardrails(
+                crate_rs, bad_crate_src, REPO_ROOT, crate_errors
+            )
+            self.assertTrue(
+                any("slsa-caller-gate lint" in e for e in crate_errors),
+                f"expected crate slsa-caller-gate error for:\n{bad_crate_src}\ngot {crate_errors}",
             )
 
     def test_allows_cryptographic_slsa_gate_and_prod_rs_checks(self) -> None:
@@ -424,6 +459,17 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
         )
         errors: list[str] = []
         verify_reversible_vault_xor_and_slsa_gate_guard(good_slsa, "test:3", errors)
+        self.assertEqual(errors, [])
+
+        # Unrelated boolean parameters (not signature/verification bypasses) must pass.
+        non_bypass_bool = (
+            "pub fn format_span(body: &[u8], sampled: bool) -> Result<usize, &'static str> {\n"
+            "    let _ = sampled;\n"
+            "    Ok(body.len())\n"
+            "}\n"
+        )
+        errors.clear()
+        verify_reversible_vault_xor_and_slsa_gate_guard(non_bypass_bool, "test:4", errors)
         self.assertEqual(errors, [])
 
         prod_rs = REPO_ROOT / "examples" / "level-11-security" / "src" / "synthetic_vault.rs"
