@@ -13,18 +13,18 @@
 ```rust
 fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     debug_assert!(slice.windows(2).all(|w| w[0] <= w[1])); // requires: sorted
-    let (mut lo, mut hi) = (0usize, slice.len());
+    let mut lo = 0usize;
+    let mut hi = slice.len();
     while lo < hi {
         let mid = lo + (hi - lo) / 2; // invariant & decreases: hi - lo
         if slice[mid] < target { lo = mid + 1; } else { hi = mid; }
     }
     (lo < slice.len() && slice[lo] == target).then_some(lo) // ensures: slice[lo] == target
 }
-fn main() -> Result<(), &'static str> {
-    let idx = binary_search(&[2, 5, 9, 14, 21], 14).ok_or("not found")?;
+fn main() {
+    let idx = binary_search(&[2, 5, 9, 14, 21], 14).expect("not found");
     println!("find(14)=Some({idx}), find(7)={:?}", binary_search(&[2, 5, 9, 14, 21], 7));
     // find(14)=Some(3), find(7)=None
-    Ok(())
 }
 ```
 
@@ -48,7 +48,8 @@ fn main() -> Result<(), &'static str> {
 4. **الشرط اللاحق (`ensures`):** النتيجة التي تلتزم الدالة بضمانها عند العودة (مثل: `slice[idx] == target`).
 
 ```rust
-let (lo, hi) = (usize::MAX - 4, usize::MAX);
+let lo = usize::MAX - 4;
+let hi = usize::MAX;
 assert_eq!(lo.checked_add(hi), None); // (lo + hi) / 2 تفيض عند القيم الكبيرة!
 let mid = lo + (hi - lo) / 2;         // آمنة من الفيضان وتحفظ تناقص (hi - lo)
 assert!(lo <= mid && mid < hi);
@@ -92,18 +93,18 @@ verus! {
 // [أداة: يتطلب مدقّق Verus — تكملة جسم max_slice أعلاه]
 verus! {
     fn max_slice(s: &[u64]) -> u64 {
-        let (mut best, mut idx) = (s[0], 1);
+        let mut best = s[0];
+        let mut idx = 1;
         while idx < s.len()
-            invariant 1 <= idx <= s.len(),
-                forall|j: int| 0 <= j < idx ==> best >= s[j],
-                exists|j: int| 0 <= j < idx && best == s[j],
-            decreases s.len() - idx,
+            invariant 1 <= idx <= s.len(), forall|j: int| 0 <= j < idx ==> best >= s[j],
+                exists|j: int| 0 <= j < idx && best == s[j], decreases s.len() - idx,
         {
             if s[idx] > best { best = s[idx]; }
             idx += 1;
         }
         best
-    }}
+    }
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -148,7 +149,8 @@ verus! {
 ```rust
 // ❌ [runtime] كسر ثابت الحلقة بتقليص hi إلى slice.len() - 1 في نطاق نصف مفتوح
 fn binary_search_buggy(slice: &[u32], target: u32) -> Option<usize> {
-    let (mut lo, mut hi) = (0usize, slice.len() - 1); // يستثني العنصر الأخير!
+    let mut lo = 0usize;
+    let mut hi = slice.len() - 1; // يستثني العنصر الأخير!
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         if slice[mid] < target { lo = mid + 1; }
@@ -157,7 +159,6 @@ fn binary_search_buggy(slice: &[u32], target: u32) -> Option<usize> {
     }
     None
 }
-
 let xs = [2, 5, 9, 14, 21];
 assert_eq!(binary_search_buggy(&xs, 14), Some(3)); // ينجح على عنصر داخلي
 assert_eq!(binary_search_buggy(&xs, 21), Some(4)); // يفشل وقت التشغيل: يعيد None!
@@ -182,7 +183,8 @@ assert_eq!(binary_search_buggy(&xs, 21), Some(4)); // يفشل وقت التشغ
 ما الشرط الذي يضمن **توقف (`Termination`)** حلقة `while lo < hi` في البحث الثنائي؟
 
 ```rust
-let (lo, mut hi) = (0usize, 10usize);
+let lo = 0usize;
+let mut hi = 10usize;
 let mut steps = 0;
 while lo < hi {
     let mid = lo + (hi - lo) / 2;
@@ -212,7 +214,7 @@ fn linear_max(s: &[u64]) -> Option<u64> {
     let (&first, rest) = s.split_first()?;
     let mut best = first;
     // invariant: (forall j < idx. best >= s[j]) && (exists j < idx. best == s[j])
-    for &x in rest { if x > best { best = x; } }
+    rest.iter().for_each(|&x| best = best.max(x));
     Some(best)
 }
 assert_eq!(linear_max(&[]), None);
@@ -319,21 +321,21 @@ impl BoundedRingBuffer {
 verus! {
 pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
     requires cap > 0, ensures res.0.well_formed(), res.0.view() == Seq::<u64>::empty(),
-        res.0.cap_spec() == cap as nat, res.0.next_seq_spec() == 0,
-        res.1@.id() == res.0.id_spec(), {
-    let (mut buf, mut i): (Vec<u64>, usize) = (Vec::new(), 0);
-    while i < cap invariant i <= cap, buf@.len() == i as int, decreases cap - i {
+    res.0.cap_spec() == cap as nat, res.0.next_seq_spec() == 0, res.1@.id() == res.0.id_spec(), {
+    let mut buf: Vec<u64> = Vec::new();
+    while buf.len() < cap invariant buf@.len() <= cap, decreases cap - buf.len() {
         buf.push(0u64);
-        i += 1;
     }
     let tracked (auth, permit_token) = GhostVarAuth::new(());
     let rb = Self { buf, cap, head: 0, len: 0, next_seq: 0,
         model: Ghost(Seq::empty()), auth: Tracked(auth) };
-    (rb, Tracked(WritePermit { token: permit_token })) } }
+    (rb, Tracked(WritePermit { token: permit_token }))
+}
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تشترط `BoundedRingBuffer::new(cap)` أن يكون `cap > 0`، وتملأ `buf` بأصفار عبر حلقة `while i < cap` مثبَتة الثابت (`buf@.len() == i as int`) والتوقف (`decreases cap - i`).
+1. تشترط `BoundedRingBuffer::new(cap)` أن يكون `cap > 0`، وتملأ `buf` بأصفار عبر حلقة `while buf.len() < cap` مثبَتة الثابت (`buf@.len() <= cap`) والتوقف (`decreases cap - buf.len()`).
 2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا لضمان ربط إذن الكتابة `WritePermit` بهذه النسخة وحدها.
 3. تضمن شروط `ensures` الخمسة تحقق `well_formed()` وفراغ `view()` وتساوي `cap_spec()` مع `cap` وتصفير `next_seq_spec()` وتطابق معرّف الإذن `res.1@.id() == res.0.id_spec()`.
 
@@ -349,16 +351,14 @@ verus! {
 proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
     requires self.well_formed(), self.len < self.cap, 0 <= i < self.len as int,
     ensures self.slot_index(i) != self.slot_index(self.len as int), {
-    let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
-    if h + i < c && h + l < c {
-        assert((h + i) % c == h + i && (h + l) % c == h + l) by (nonlinear_arith)
-            requires 0 <= h + i < h + l < c;
-    } else if h + i < c && h + l >= c {
-        assert((h + i) % c == h + i && (h + l) % c == h + l - c) by (nonlinear_arith)
-            requires 0 <= h + i < c <= h + l < 2 * c;
-    } else {
-        assert((h + i) % c == h + i - c && (h + l) % c == h + l - c) by (nonlinear_arith)
-            requires c <= h + i < h + l < 2 * c; } } }
+    let a = self.head as int + i;
+    let b = self.head as int + self.len as int;
+    let c = self.cap as int;
+    assert(0 <= a < b < 2 * c && b - a < c);
+    assert(a % c != b % c) by (nonlinear_arith)
+        requires 0 <= a < b < 2 * c, b - a < c;
+}
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -380,14 +380,14 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
     ensures final(self).well_formed(), final(self).cap_spec() == old(self).cap_spec(),
         final(self).id_spec() == old(self).id_spec(), final(self).view() == old(self).view(),
         match res {
-            Some(seq) => seq as nat == old(self).next_seq_spec()
-                && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
-            None => old(self).next_seq_spec() == u64::MAX as nat
-                && final(self).next_seq_spec() == old(self).next_seq_spec(), }, {
+        Some(s) => s as nat == old(self).next_seq_spec() && final(self).next_seq_spec() == s + 1,
+        None => old(self).next_seq_spec() == u64::MAX as nat, }, {
     let true = self.next_seq < u64::MAX else { return None; };
     let current = self.next_seq;
-    self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
-    Some(current) } }
+    self.next_seq = current + 1;
+    Some(current)
+}
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -434,16 +434,17 @@ verus! {
 
 ```rust
 // [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]
-use creusot_std::prelude::*;
 pub struct BoundedCounter {
     used: u64,
     limit: u64,
 }
 impl BoundedCounter {
-    #[logic(open(self))] pub fn used_spec(self) -> Int {
+    #[logic(open(self))]
+    pub fn used_spec(self) -> Int {
         pearlite! { self.used@ }
     }
-    #[logic(open(self))] pub fn limit_spec(self) -> Int {
+    #[logic(open(self))]
+    pub fn limit_spec(self) -> Int {
         pearlite! { self.limit@ }
     }
 }
@@ -459,7 +460,8 @@ impl BoundedCounter {
 // [أداة: تابع — يتطلب مدقّق Creusot v0.16.0 و BoundedCounter أعلاه]
 use creusot_std::prelude::*;
 impl BoundedCounter {
-    #[logic(open)] pub fn invariant(self) -> bool {
+    #[logic(open)]
+    pub fn invariant(self) -> bool {
         pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }
 }
@@ -478,18 +480,18 @@ impl BoundedCounter {
 // [أداة: يتطلب Creusot v0.16.0 — تكملة formal/creusot_bounded_counter.rs]
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
-#[ensures((^src).limit_spec() == (*src).limit_spec())]
-#[ensures((^dst).limit_spec() == (*dst).limit_spec())]
+#[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
 #[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@)]
 #[ensures(result ==> (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec()
     == (*src).used_spec() + (*dst).used_spec())]
-#[ensures(!result ==> (^src).used_spec() == (*src).used_spec()
-    && (^dst).used_spec() == (*dst).used_spec())]
+#[ensures(!result ==> (^src) == (*src) && (^dst) == (*dst))]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
     let true = amount <= src.used && amount <= dst.limit - dst.used else { return false; };
-    (src.used, dst.used) = (src.used - amount, dst.used + amount);
-    true }
+    src.used -= amount;
+    dst.used += amount;
+    true
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -501,13 +503,25 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 
 ```rust
 // [أداة: يتطلب مدقّق Prusti (prusti_contracts) فوق محرك Viper/Silicon]
-use prusti_contracts::*;
-#[pure] fn is_even(n: u32) -> bool {
+#[pure]
+fn is_even(n: u32) -> bool {
     n % 2 == 0
 }
-#[requires(n <= 10_000)] #[ensures(result == n * 2 && is_even(result))]
+```
+
+**شرح خطوةً بخطوة:**
+1. تعلّم السمة `#[pure]` الدالة `is_even` كدالة نقية خالية من الآثار الجانبية ليُسمح باستدعائها داخل عقود `#[ensures]`.
+2. نستخدم هذه الدالة النقية في الخطوة التالية للتحقق من زوجية ناتج `double_checked`.
+
+ثم نكتب عقد `double_checked` مع ثابت الحلقة `body_invariant!`:
+
+```rust
+// [أداة: يتطلب مدقّق Prusti و is_even أعلاه]
+#[requires(n <= 10_000)]
+#[ensures(result == n * 2 && is_even(result))]
 pub fn double_checked(n: u32) -> u32 {
-    let (mut acc, mut i) = (0u32, 0u32);
+    let mut acc = 0u32;
+    let mut i = 0u32;
     while i < n {
         body_invariant!(i <= n && acc == i * 2);
         acc += 2;

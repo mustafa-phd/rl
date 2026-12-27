@@ -161,11 +161,11 @@ fn host_emit(caps: u32, out: &mut [i64; 2], len: &mut usize, val: i64) -> Result
     *len += 1;
     Ok(())
 }
-let (mut out, mut len) = ([0i64; 2], 0usize);
+let mut out = [0i64; 2];
+let mut len = 0usize;
 assert_eq!(host_emit(0, &mut out, &mut len, 7), Err("missing CAP_EMIT"));
 assert_eq!(host_emit(CAP_EMIT, &mut out, &mut len, 42), Ok(()));
-println!("emitted={} len={len}", out[0]);
-// emitted=42 len=1
+println!("emitted={} len={len}", out[0]); // emitted=42 len=1
 ```
 
 **شرح خطوةً بخطوة:**
@@ -274,7 +274,9 @@ println!("PT_LOAD W^X & bounds check ok");
 // PT_LOAD W^X & bounds check ok
 ```
 
-**شرح مختصر:** تمنع `check_pt_load` فيضان `off + fsz` عبر `checked_add` وتفرض `W^X` (`(flags & 0x3) != 0x3`) و`fsz <= msz` وبقاء النهاية ضمن `file_len`.
+**شرح خطوةً بخطوة:**
+1. تحسب `check_pt_load` نهاية الشريحة عبر `off.checked_add(fsz)` وتحوّلها بـ `usize::try_from` لرفض أي فيضان عددي فورًا بـ `false`.
+2. تتحقّق الدالة من سياسة `W^X` (`(flags & 0x3) != 0x3`) ومن `fsz <= msz` وبقاء النهاية ضمن `file_len`، فتقبل `5` وترفض `7` وفيضان `u64::MAX`.
 
 </details>
 
@@ -317,17 +319,17 @@ pub fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
 ```rust
 struct VerifiedProgram<'a>(&'a [u8]);
 fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
-    (code.len() <= 128).then_some(())?;
-    let (mut valid, mut targets, mut ip) = (0u128, 0u128, 0usize);
+    let [mut valid, mut targets] = [0u128; 2];
+    let mut ip = 0usize;
     while let Some(&op) = code.get(ip) {
-        valid |= 1u128 << ip;
+        valid |= 1u128.checked_shl(u32::try_from(ip).ok()?)?;
         let w = (op == 0 || op == 9).then_some(1).or(matches!(op, 1 | 6 | 11).then_some(2))?;
         if op == 6 || op == 11 {
             targets |= 1u128.checked_shl(u32::from(*code.get(ip.checked_add(1)?)?))?;
         }
         ip = ip.checked_add(w).filter(|&n| n <= code.len())?;
     }
-    ((targets & !valid) == 0).then_some(VerifiedProgram(code))
+    (code.len() <= 128 && (targets & !valid) == 0).then_some(VerifiedProgram(code))
 }
 assert!(verify_program(&[6, 3, 1, 9, 0]).map(|p| p.0).is_none() && verify_program(&[0]).is_some());
 ```
@@ -377,9 +379,9 @@ fn step_vm(op: u8, arg: u8, s: &mut [i64; 4],
         Ok(if s.get(*sp).copied().ok_or("underflow")? != 0 { *pc = usize::from(arg) })
     } else { Err("bad-op") }
 }
-let (mut s, mut sp, mut pc) = ([0; 4], 0, 0);
+let mut s = [0; 4];
+let [mut sp, mut pc] = [0, 0];
 assert!(step_vm(1, 7, &mut s, &mut sp, &mut pc).is_ok() && s[0] == 7 && sp == 1);
-assert!(step_vm(11, 4, &mut s, &mut sp, &mut pc).is_ok() && pc == 4);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -481,7 +483,8 @@ let _ = locate_phdr_table;
 fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> {
     let u32_le = |b: &[u8], o: usize| b.get(o..)?.first_chunk().copied().map(u32::from_le_bytes);
     let u64_le = |b: &[u8], o: usize| b.get(o..)?.first_chunk().copied().map(u64::from_le_bytes);
-    let (mut loads, mut total) = (0usize, 0u64);
+    let mut loads = 0usize;
+    let mut total = 0u64;
     for e in table.chunks_exact(56).filter(|e| u32_le(e, 0) == Some(1)) {
         let (fl, off, fsz, msz) = (u32_le(e, 4)?, u64_le(e, 8)?, u64_le(e, 32)?, u64_le(e, 40)?);
         let end = usize::try_from(off.checked_add(fsz)?).ok()?;

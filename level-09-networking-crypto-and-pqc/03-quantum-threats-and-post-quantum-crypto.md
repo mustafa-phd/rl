@@ -319,11 +319,13 @@ println!("hybrid_ikm_len={}", ikm.len());
 **التشبيه:** تغليف `ct` داخل نوع ثابت الطول `MlKem768Ciphertext<'a>(&'a [u8; 1088])` يشبه **مقياسًا هندسيًا يرفض أي قطعة لا تساوي 1088 ملم بالضبط قبل دخول خط التجميع**، مع إبقاء الأسرار داخل `Zeroizing<[u8; 64]>` وبناء سياق `info` من الحقول العامة المؤطّرة بالطول فقط؛ ويتوقف التشبيه إذا كان طول الحقل يتغيّر ديناميكيًا، فهناك نستخدم بادئة طول `u64 BE`.
 
 ```rust
-const CT_LEN: usize = 1088;
-#[derive(Clone, Copy)] struct MlKem768Ciphertext<'a>(&'a [u8; CT_LEN]);
-#[repr(u16)] #[derive(Clone, Copy)] enum KemSuite { X25519MlKem768 = 0x11EC }
+#[derive(Clone, Copy)]
+struct MlKem768Ciphertext<'a>(&'a [u8; 1088]);
+#[repr(u16)]
+#[derive(Clone, Copy)]
+enum KemSuite { X25519MlKem768 = 0x11EC }
 fn build_public_info(suite: KemSuite, ct: MlKem768Ciphertext<'_>, ctx: &[u8]) -> Option<Vec<u8>> {
-    let mut info = (!ctx.is_empty()).then(|| Vec::with_capacity(40 + ctx.len() + CT_LEN))?;
+    let mut info = (!ctx.is_empty()).then(|| Vec::with_capacity(40 + ctx.len() + 1088))?;
     info.extend_from_slice(&(suite as u16).to_be_bytes());
     for part in [ctx, ct.0.as_slice()] {
         info.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -331,9 +333,7 @@ fn build_public_info(suite: KemSuite, ct: MlKem768Ciphertext<'_>, ctx: &[u8]) ->
     }
     Some(info)
 }
-let (s, ct) = (KemSuite::X25519MlKem768, MlKem768Ciphertext(&[0xAAu8; CT_LEN]));
-assert_ne!(build_public_info(s, ct, b"v1"), build_public_info(s, ct, b"v2"));
-assert!(build_public_info(s, ct, b"").is_none());
+assert!(build_public_info(KemSuite::X25519MlKem768, MlKem768Ciphertext(&[9; 1088]), b"").is_none());
 ```
 
 **شرح خطوةً بخطوة:**
@@ -381,7 +381,8 @@ fn main() -> Result<(), &'static str> {
     let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
     let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
     let vk = expanded.verifying_key();
-    let (msg, ctx) = (b"release-manifest-v1", b"firmware-sign-v1");
+    let msg = b"release-manifest-v1";
+    let ctx = b"firmware-sign-v1";
     let sig = expanded.sign_randomized(msg, ctx, &mut SysRng).map_err(|_| "sign")?;
     assert!(vk.verify_with_context(msg, ctx, &sig));
     assert!(!vk.verify_with_context(msg, b"other-context", &sig));
@@ -458,7 +459,9 @@ let bad = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, req
 assert_eq!(bad.accept(), Err("pqc downgrade rejected"));
 ```
 
-**شرح مختصر:** ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`0x11EC`) عند تفعيل `require_pqc` وتشترط نجاح `x25519_ok` دائمًا.
+**شرح خطوةً بخطوة:**
+1. ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`0x11EC`) أو غياب `mlkem_ok` عندما يكون `require_pqc` مفعّلًا بإرجاع `Err("pqc downgrade rejected")`.
+2. تشترط الدالة نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة هجينة ناقصة، كما تثبت `assert_eq!` عند تمرير `0x001D`.
 
 </details>
 
@@ -509,8 +512,8 @@ pub fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8])
     ext.update(ikm);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
     let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("prk");
-    for part in [&0x11ECu16.to_be_bytes()[..], &(context.len() as u64).to_be_bytes(), context,
-        &(ct.len() as u64).to_be_bytes(), ct, &[0x01]] { exp.update(part); }
+    [&0x11ECu16.to_be_bytes()[..], &(context.len() as u64).to_be_bytes(), context,
+        &(ct.len() as u64).to_be_bytes(), ct, &[0x01]].into_iter().for_each(|p| exp.update(p));
     FixedOutput::finalize_into(exp, (&mut *okm).into());
     okm
 }

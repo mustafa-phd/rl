@@ -192,7 +192,8 @@ assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 **التشبيه:** يشبه **الإغلاق المنظّم (`Graceful Shutdown`)** إغلاق مقهى في نهاية الدوام: يُغلق الباب أمام الزبائن الجدد أولًا (`ShuttingDown`)، ثم تُنهى طلبات الزبائن الجالسين بالترتيب (`Draining`) قبل إطفاء الأنوار (`Stopped`). **حدود التشبيه:** في الخدمة الفعلية (`CapstoneService`) نضيف أيضًا حارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فورًا إذا تعثّر العامل بـ `panic!`.
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] enum Phase {
+#[derive(Debug, PartialEq, Eq)]
+enum Phase {
     Running,
     Draining,
     Stopped,
@@ -321,63 +322,65 @@ println!("late={late_submit:?}, drained={buffered}");
 #![no_std]
 #![forbid(unsafe_code)]
 pub mod capstone_gate {
-    use core::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait State: sealed::Sealed {}
     pub struct Pending(());
     pub struct Authorized(());
     impl sealed::Sealed for Pending {}
     impl sealed::Sealed for Authorized {}
     impl<T: sealed::Sealed> State for T {}
-    pub struct Order<S: State>(PhantomData<fn() -> S>);
+    pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);
     const _: () = assert!(core::mem::size_of::<Order<Authorized>>() == 0);
 }
 ```
 
-ثانيًا نغلق المصادقة بملكية الخادم للسرّ في `gate::verify` داخل وحدة مختومة بـ `mod sealed` مع مقارنة ثابتة الزمن تُصدر `Order<Authorized>` وترفض الوسم الصفري `&[0u8; 32]` والمزوَّر `&[0xFF; 32]`:
+**شرح خطوةً بخطوة:**
+1. تغلق `mod sealed` والسمة `State` حالتَي `Pending(())` و`Authorized(())` داخل `pub mod capstone_gate` لمنع تزوير أي حالة خارجية.
+2. يُثبت التحقّق الثابت وقت الترجمة أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
+
+ثانيًا نغلق المصادقة بملكية الخادم للسرّ داخل `ServerGate` عبر `HMAC-SHA256` ومقارنة ثابتة الزمن تُصدر `Order<Authorized>` وترفض الوسم الصفري والمزوَّر:
 
 ```rust
-mod gate {
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    pub struct Authorized(());
-    impl sealed::Sealed for Authorized {}
-    impl State for Authorized {}
-    pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);
-    pub fn verify(key: [u8; 32], seq: u64, t: &[u8]) -> Result<Order<Authorized>, &'static str> {
-        let d = [key[0] ^ seq as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
-        (t.len() == 32 && d == 0).then(|| Order(core::marker::PhantomData)).ok_or("bad_tag")
-    }
+// [خارجي: يتطلب hmac و sha2 ووحدة capstone_gate أعلاه]
+use capstone_gate::{Authorized, Order};
+use hmac::{digest::KeyInit, Hmac, Mac};
+pub struct ServerGate {
+    key: [u8; 32],
 }
-let (k, good) = ([0x42u8; 32], [0x42u8 ^ 1; 32]);
-assert!(gate::verify(k, 1, &[0; 32]).is_err() && gate::verify(k, 1, &[0xFF; 32]).is_err());
-assert!(gate::verify(k, 1, &good).is_ok());
-```
-
-ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وعدم فيضان الحصة بـ `checked_add` (`replay_or_quota`)، بينما يفرض المثال المرجعي أيضًا سقف سجل التدقيق:
-
-```rust
-#![no_std]
-pub mod settlement {
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    pub enum Authorized {}
-    impl sealed::Sealed for Authorized {}
-    impl State for Authorized {}
-    pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);
-    pub struct SettlementCore(pub u32, pub u64);
-    impl SettlementCore {
-        pub fn settle(&mut self, _: Order<Authorized>, s: u64, a: u32) -> Result<u32, &str> {
-            (s > self.1).then(|| self.0.checked_add(a)).flatten().ok_or("replay_or_quota")
-        }
+impl ServerGate {
+    pub fn verify(&self, seq: u64, tag: &[u8]) -> Result<Order<Authorized>, &'static str> {
+        let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad_key")?;
+        mac.chain_update(seq.to_be_bytes()).verify_slice(tag).map_err(|_| "bad_tag")?;
+        Ok(Order::authorized_internal())
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تغلق `mod capstone_gate` و `mod sealed` والسمة `State` علامتَي `Pending(())` و `Authorized(())`، ويثبت التحقّق الثابت أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
-2. تغلق `gate::verify` إصدار `Order<Authorized>` داخل `mod gate` بـ `mod sealed`، وتثبت التوكيدات رفض الوسم الصفري `&[0; 32]` والمزوَّر `&[0xFF; 32]` وقبول الوسم السليم `good`.
-3. تغلق `pub mod settlement` إنشاء `Order<Authorized>` خلف `mod sealed` والنوع غير المأهول `Authorized`، وتتحقّق `SettlementCore::settle` من رتابة التسلسل `s > self.1` وجمع الحصة الآمن بـ `checked_add` (`replay_or_quota`) قبل قبول العملية.
+1. يحتفظ `ServerGate` بالمفتاح السري `key` داخل حقل خاص فلا يقبل أي مفتاح أو وسم متوقَّع من المستدعي.
+2. تحسب `verify` وسم `HMAC-SHA256` وتتحقّق منه عبر `verify_slice` بزمن ثابت، فتعيد `Order<Authorized>` عند التطابق أو `"bad_tag"` عند أي تزوير.
+
+ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وعدم فيضان الحصة بـ `checked_add` (`replay_or_quota`)، بينما يفرض المثال المرجعي أيضًا سقف سجل التدقيق:
+
+```rust
+// [خارجي: يتطلب Order و Authorized من وحدة capstone_gate أعلاه]
+use capstone_gate::{Authorized, Order};
+pub struct SettlementCore {
+    used: u32,
+    last_seq: u64,
+}
+impl SettlementCore {
+    pub fn settle(&mut self, _: Order<Authorized>, seq: u64, amt: u32) -> Result<u32, &str> {
+        (seq > self.last_seq).then(|| self.used.checked_add(amt)).flatten().ok_or("replay_or_quota")
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تشترط `SettlementCore::settle` تمرير قيمة `Order<Authorized>` المختومة فلا يمكن تسوية أي أمر قبل اجتياز `ServerGate::verify`.
+2. تتحقّق `settle` من رتابة التسلسل `seq > self.last_seq` وجمع الحصة الآمن بـ `checked_add` (`replay_or_quota`) قبل قبول العملية.
 </details>
 
 ---

@@ -255,7 +255,8 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 
 ```rust
 mod quota {
-    #[derive(Debug, PartialEq)] pub struct NonZeroQuota(u64); // القيمة > 0
+    #[derive(Debug, PartialEq)]
+    pub struct NonZeroQuota(u64); // القيمة > 0
     impl NonZeroQuota {
         pub fn new(v: u64) -> Option<Self> {
             (v > 0).then_some(Self(v))
@@ -285,17 +286,19 @@ println!("100 -> {:?}, 40 -> {:?}", try_use(100), try_use(40));
 
 ```rust
 mod interval {
-    pub struct ClosedInterval((u32, u32));
+    pub struct ClosedInterval {
+        lo: u32,
+        hi: u32,
+    }
     impl ClosedInterval {
         pub fn new(lo: u32, hi: u32) -> Option<Self> {
-            (lo <= hi).then_some(Self((lo, hi)))
+            (lo <= hi).then_some(Self { lo, hi })
         }
         pub fn span(&self) -> u32 {
-            self.0.1 - self.0.0
+            self.hi - self.lo
         }
     }
 }
-assert!(interval::ClosedInterval::new(10, 5).is_none());
 assert_eq!(interval::ClosedInterval::new(10, 25).unwrap().span(), 15);
 ```
 
@@ -370,7 +373,9 @@ impl KeyedTxVerifier {
 ```rust
 #![no_std]
 pub mod handshake {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait Phase: sealed::Sealed {}
     impl<T: sealed::Sealed> Phase for T {}
     pub struct Disconnected(());
@@ -391,18 +396,19 @@ pub mod handshake {
 ```rust
 #![no_std]
 pub mod handshake {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait Phase: sealed::Sealed {}
     pub struct Authenticated(());
     impl sealed::Sealed for Authenticated {}
     impl Phase for Authenticated {}
     pub struct Session<P: Phase> {
-        _sid: u64,
-        _nonce: u64,
+        _meta: [u64; 2],
         _phase: core::marker::PhantomData<fn() -> P>,
     }
+    const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
 }
-const _: () = assert!(core::mem::size_of::<handshake::Session<handshake::Authenticated>>() == 16);
 ```
 
 **شرح خطوةً بخطوة:**

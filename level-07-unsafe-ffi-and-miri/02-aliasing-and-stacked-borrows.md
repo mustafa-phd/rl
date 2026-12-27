@@ -358,9 +358,13 @@ p.swap_fields();
 assert_eq!((p.a, p.b), (9, 1));
 ```
 
-**شرح مختصر:** تشتق `swap_fields` مؤشّرًا خامًا واحدًا `base` ثم تستخدم `&raw mut` للوصول إلى الحقلين المتباعدين `a` و`b` وتبديلهما بأمان دون انتهاك الترادف.
+**شرح خطوةً بخطوة:**
+1. تشتق `swap_fields` مؤشّرًا خامًا واحدًا `base: *mut Self` من `self` دون إنشاء مرجعَين مترادفَين (`&mut`) متزامنَين في آن واحد.
+2. تستخرج عنوانَي الحقلين المتباعدين عبر `&raw mut (*base).a` و`&raw mut (*base).b` ثم تبدّل قيمتيهما بـ `std::ptr::swap` بما يجتاز `Miri` دون انتهاك الترادف.
 
 </details>
+
+---
 
 > **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs):**
 

@@ -245,8 +245,10 @@ println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 ```rust
 #![forbid(unsafe_code)]
 fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
-    let (even, odd) = (0x5555_5555_5555_5555, 0xAAAA_AAAA_AAAA_AAAA);
-    let (prev, bs) = (*prev_escaped, bs_mask & !*prev_escaped);
+    let even = 0x5555_5555_5555_5555;
+    let odd = 0xAAAA_AAAA_AAAA_AAAA;
+    let prev = *prev_escaped;
+    let bs = bs_mask & !prev;
     let starts = bs & !(bs << 1);
     let even_c = bs.wrapping_add(starts & even);
     let (odd_c, odd_ovf) = bs.overflowing_add(starts & odd);
@@ -255,15 +257,13 @@ fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
 }
 let mut carry = 0u64;
 let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry); // 3 شرطات `\\\` عند الحد 64
-let carry_in = carry;
-println!("carry={carry_in}, next={:#b}", compute_escaped_mask_u64(1, &mut carry));
-// carry=1, next=0b1
+assert_eq!((carry, compute_escaped_mask_u64(1, &mut carry)), (1, 0b1));
 ```
 
 **شرح خطوةً بخطوة:**
 1. نحوّل أي `prev_escaped` مرحَّل إلى تحييد للبت 0 (`bs_mask & !prev`) ثم نعزل بدايات سلاسل `\` بـ `bs & !(bs << 1)`.
 2. نجمع البدايات الزوجية والفردية مع `bs` لنستخلص البايتات المُهرَّبة عبر `even_c ^ bs` و`odd_c ^ bs` مع حفظ `odd_ovf` للكتلة التالية.
-3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry=1` (نحفظها في `carry_in` قبل الاستدعاء التالي) وتُهرّب البت 0 في الكتلة التالية (`next=0b1`).
+3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry = 1` وتُهرّب البت 0 في الكتلة التالية (`0b1`).
 
 ## 3. قناع النصوص: الضرب بلا حمل (`PCLMULQDQ` / `PMULL`) مقابل `prefix_xor_u64`
 
@@ -291,7 +291,9 @@ $$
 ```rust
 #![forbid(unsafe_code)]
 fn prefix_xor_u64(mut m: u64) -> u64 {
-    for shift in [1, 2, 4, 8, 16, 32] { m ^= m << shift; }
+    for shift in [1, 2, 4, 8, 16, 32] {
+        m ^= m << shift;
+    }
     m
 }
 let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60);
@@ -344,13 +346,13 @@ fn prefix_xor_pmull(mask: u64) -> u64 {
 ```rust
 #![forbid(unsafe_code)]
 let input = "مرحبا 2026!".as_bytes();
-let (mut cont, mut word) = (0u64, 0u64);
+let mut cont = 0u64;
+let mut word = 0u64;
 for (i, &b) in input.iter().enumerate() {
     cont |= u64::from((b as i8) < -64) << i;
     word |= u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i;
 }
-let valid = (1u64 << input.len()) - 1;
-let mut bnd = ((word ^ (word << 1)) & !cont & valid) | 1;
+let mut bnd = ((word ^ (word << 1)) & !cont & ((1u64 << input.len()) - 1)) | 1;
 let mut cuts = Vec::new();
 while bnd != 0 {
     cuts.push(bnd.trailing_zeros() as usize);
@@ -518,7 +520,9 @@ assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
 assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 ```
 
-**شرح مختصر:** يعزل التعبير `(crs & crs.wrapping_neg()) - 1` كل المواضع التي تسبق أول `\r`، فتلتقط `trailing_zeros()` أول `:` صالح قبل نهاية السطر فقط.
+**شرح خطوةً بخطوة:**
+1. تحسب `byte_lane_mask` قناع مواضع `:` و`\r` في كلمة `u64` واحدة بـ `SWAR` دون حلقات أو `unsafe`.
+2. يعزل `(crs & crs.wrapping_neg()) - 1` جميع المواضع التي تسبق أول `\r`، فتلتقط `trailing_zeros()` أول `:` صالح (`Some(4)`) أو `None` إن سبقه `\r`.
 
 </details>
 
@@ -589,24 +593,24 @@ fn scanner_runs_under_forbid_unsafe() {
 ```rust
 #![forbid(unsafe_code)]
 const B1H: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 128, 128, 128, 128, 33, 1, 21, 73];
-const B1L: [u8; 16] = [231, 163, 131, 131, 139, 203, 203, 203,
-    203, 203, 203, 203, 203, 219, 203, 203];
+const B1L: [u8; 16] = [231,163,131,131,139,203,203,203,203,203,203,203,203,219,203,203];
 const B2H: [u8; 16] = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1];
 fn validate_utf8_3lut(input: &[u8]) -> bool {
-    let (mut p1, mut p2, mut p3, mut err) = (0u8, 0u8, 0u8, 0u8);
+    let mut p = [0u8; 3];
+    let mut err = 0u8;
     for &c in input {
-        let m = u8::from(p2 >= 0xE0 || p3 >= 0xF0) << 7;
-        err |= (B1H[(p1 >> 4) as usize] & B1L[(p1 & 15) as usize] & B2H[(c >> 4) as usize]) ^ m;
-        (p3, p2, p1) = (p2, p1, c);
+        let m = u8::from(p[1] >= 0xE0 || p[2] >= 0xF0) << 7;
+        err |= (B1H[(p[0] >> 4) as usize] & B1L[(p[0] & 15) as usize] & B2H[(c >> 4) as usize]) ^ m;
+        p = [c, p[0], p[1]];
     }
-    err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0
+    err == 0 && p[0] < 0xC0 && p[1] < 0xE0 && p[2] < 0xF0
 }
 assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()) && !validate_utf8_3lut(&[0xC0, 0x80]));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تصنّف الجداول الثلاثة (`B1H` و`B1L` و`B2H`) فئات الخطأ الثمانية (`O2`/`O3`/`O4B` و`SUR` و`BIG` و`TS`/`TL`/`TC`) وتقارن تقاطعها عبر `XOR` مع `must23`.
-2. يكشف الشرط النهائي `err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0` أي رمز مبتور عند نهاية الدفق فيقبل النص الصالح ويرفض الترميزات المفرطة والبدائل.
+2. يكشف الشرط النهائي `err == 0 && p[0] < 0xC0 && p[1] < 0xE0 && p[2] < 0xF0` أي رمز مبتور عند نهاية الدفق فيقبل النص الصالح ويرفض الترميزات المفرطة والبدائل.
 
 - **تسليم الذيل المشترك (`Utf8State::finish_from_tail`):** بدل تكرار شيفرة نهاية الكتلة بين `AVX2` و `NEON`، يستدعي المساران دالة واحدة `Utf8State::finish_from_tail(chunks.last().map(|c| c.as_slice()), remainder)` تنسخ آخر 3 بايتات من آخر كتلة 64 بايت إلى `prev3`/`prev2`/`prev1` (لإكمال أي رمز مقسوم عبر الحد 64) ثم تفحص الباقي عبر `check_block_portable`.
 - **المسار المحمول السريع بـ SWAR (8 بايت لكل كلمة `u64`):** بدل فحص ASCII بايتًا فبايت، تقسّم `Utf8State::check_block_portable` الكتلة عبر `block.as_chunks::<8>()` وتختبر 8 بايتات دفعةً واحدة بالقناع `0x8080_8080_8080_8080` قبل فحص الذيل الأقصر من 8 بايت:

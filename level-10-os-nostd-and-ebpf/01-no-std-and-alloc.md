@@ -354,7 +354,7 @@ struct FixedVec<const N: usize> {
 }
 impl<const N: usize> FixedVec<N> {
     fn push(&mut self, value: u16) -> Result<(), u16> {
-        (!(self.len == N)).then_some(()).ok_or(value)?;
+        let true = self.len < N else { return Err(value); };
         self.buf[self.len] = value;
         self.len += 1;
         Ok(())
@@ -366,14 +366,14 @@ assert_eq!(&readings.buf[..readings.len], &[42, 99]);
 ```
 
 **شرح خطوة بخطوة:**
-1. يحجز `FixedVec { buf: [0; 2], len: 0 }` سعة عنصرين فقط على المكدّس دون `Heap`، وتفحص `push` امتلاء السعة `self.len == N` قبل الكتابة.
-2. تنجح الإضافتان `42` و `99` وتُرفض الثالثة بإرجاع `Err(7)` بأمان (كما تفعل `heapless::Vec::push`)، ثم تعرض `&readings.buf[..readings.len]` الجزء المستخدَم فقط `[42, 99]`.
+1. يحجز `FixedVec { buf: [0; 2], len: 0 }` سعة عنصرين فقط على المكدّس دون `Heap`، وتفحص `push` امتلاء السعة بحارس `self.len < N` قبل الكتابة.
+2. تنجح الإضافتان `42` و`99` وتُرفض الثالثة بإرجاع `Err(7)` بأمان (كما تفعل `heapless::Vec::push`)، ثم تؤكّد `&readings.buf[..readings.len]` احتواء الشريحة الفعّالة على `[42, 99]`.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `b.len() > N - self.used` بدل `self.used + b.len() > N`؟**
+- **لماذا نتحقق من `b.len() > N - self.used` في `FixedBuf::push_slice` (وبالمثل `self.len == N` في `FixedVec::push`) بدل `self.used + b.len() > N`؟**
   - في Rust لا يتجاوز طول أي شريحة صالحة `isize::MAX`، لكن صيغة الطرح `N - self.used` تبقى آمنة من فيضان الجمع حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات، بينما يضمن الثابت `self.used <= N` استحالة النقصان (`Underflow`).
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
@@ -419,21 +419,21 @@ struct BumpSlab<const N: usize> {
     cursor: usize,
 }
 impl<const N: usize> BumpSlab<N> {
-    fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]> {
-        let mask = align.is_power_of_two().then(|| align - 1)?;
-        let start = self.cursor.checked_add(mask)? & !mask;
+    fn alloc_aligned(&mut self, len: usize, a: usize) -> Option<&mut [u8]> {
+        let start = self.cursor.checked_add(a.is_power_of_two().then(|| a - 1)?)? & !(a - 1);
         let end = start.checked_add(len).filter(|&end| end <= N)?;
         self.cursor = end;
         Some(&mut self.buf[start..end])
     }
 }
-let mut s = BumpSlab { buf: [0; 16], cursor: 0 };
-assert_eq!([1, 4, 8, 1].map(|a| s.alloc_aligned(a, a).is_some()), [true, true, true, false]);
+let mut slab = BumpSlab { buf: [0; 16], cursor: 0 };
+assert_eq!([1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some()), [true, true, true, false]);
+assert_eq!(slab.cursor, 16);
 ```
 
 **شرح خطوةً بخطوة:**
 1. تتحقّق `alloc_aligned` أولًا من أن `align` قوة للعدد `2`، ثم تحسب `start` المحاذى و`end` عبر `checked_add`.
-2. تختبر التأكيدات محاذاة `1` و`4` و`8` حتى امتلاء السعة `16`، ثم تؤكّد إعادة `None` دون تحريك `cursor` عند تجاوز السعة.
+2. تختبر التأكيدات محاذاة `1` و`4` و`8` حتى امتلاء السعة `16`، ثم تؤكّد إعادة `None` وبقاء `slab.cursor == 16` دون تحريك عند تجاوز السعة.
 
 </details>
 
@@ -491,7 +491,9 @@ unsafe extern "C" {
 pub fn copy_data_section() {
     let data_len = &raw mut _edata as usize - &raw mut _sdata as usize;
     // SAFETY: نطاق .data في Flash وRAM منفصل وصالح قبل _start.
-    unsafe { copy_nonoverlapping(&raw const _sidata, &raw mut _sdata, data_len); }
+    unsafe {
+        copy_nonoverlapping(&raw const _sidata, &raw mut _sdata, data_len);
+    }
 }
 ```
 
@@ -503,7 +505,6 @@ pub fn copy_data_section() {
 
 ```rust
 #![no_std]
-use core::ptr::write_bytes;
 // SAFETY: رموز حدود .bss يصدّرها مخطط الرابط memory.x.
 unsafe extern "C" {
     static mut _sbss: u8;
@@ -512,9 +513,9 @@ unsafe extern "C" {
 // SAFETY: نقطة الإقلاع الوحيدة؛ لا تضارب رموز مع Reset.
 #[unsafe(no_mangle)]
 pub extern "C" fn Reset() -> ! {
-    let bss_len = &raw mut _ebss as usize - &raw mut _sbss as usize;
+    let len = &raw mut _ebss as usize - &raw mut _sbss as usize;
     // SAFETY: نطاق .bss صالح في RAM ولا يشاركه أي مرجع قبل _start.
-    unsafe { write_bytes(&raw mut _sbss, 0, bss_len); }
+    unsafe { core::ptr::write_bytes(&raw mut _sbss, 0, len); }
     loop {}
 }
 ```
@@ -553,13 +554,12 @@ pub fn next_aligned_slot(
 1. ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
 2. تحسب `next_aligned_slot` الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` دون فيضان.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ثم يطبّق المحاذاة بلا فيضان عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(at)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` مع `#[repr(C, align(16))]` لضمان بقاء الحقل `0` عند الإزاحة `0` محاذًى على `16` بايت، ويوفر منشئًا ثابتًا `BumpAlloc::new()`، ثم يحسب المحاذاة عبر `checked_next_multiple_of` والنهاية عبر `checked_add` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(at)`:
 
 ```rust,lib
 use core::{alloc::*, cell::UnsafeCell, ptr::null_mut, sync::atomic::{AtomicUsize, Ordering::*}};
-#[repr(C, align(16))] pub struct BumpAlloc(UnsafeCell<[u8; 512]>, AtomicUsize);
-// SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
-unsafe impl Sync for BumpAlloc {}
+#[repr(C, align(16))]
+pub struct BumpAlloc(UnsafeCell<[u8; 512]>, AtomicUsize);
 // SAFETY: يعيد alloc شرائح محاذية (<= 16B) ضمن 512B أو null_mut.
 unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
@@ -574,24 +574,26 @@ unsafe impl GlobalAlloc for BumpAlloc {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `#[repr(C, align(16))]` موقع المخزن `UnsafeCell<[u8; 512]>` عند الإزاحة `0` بمحاذاة `16` بايت، ويحجز `try_update` الشريحة ذرّيًا ضمن سقف `n <= 512` مع حساب محاذاة بلا فيضان عبر `checked_add`.
+1. يثبّت `#[repr(C, align(16))]` موقع المخزن `UnsafeCell<[u8; 512]>` عند الإزاحة `0` بمحاذاة `16` بايت، وتقرّب `checked_next_multiple_of(l.align())` المؤشّر إلى أقرب مضاعف محاذاة حتى `16` بايت، ثم تحسب `checked_add(l.size())` النهاية ضمن السقف `n <= 512` داخل `try_update`.
 2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `self.0.get().cast::<u8>().add(at)` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
 
-ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
+ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نهيّئ `BumpAlloc::new()` (مع `unsafe impl Sync`) ونستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
 ```rust
 #![no_std]
 extern crate alloc;
-
-use alloc::collections::TryReserveError;
-use alloc::vec::Vec;
-
-// في حزمتك: #[global_allocator] static ALLOCATOR: BumpAlloc = BumpAlloc::new();
-
+use alloc::{collections::TryReserveError, vec::Vec};
+pub struct BumpAlloc(pub core::cell::UnsafeCell<[u8; 512]>, pub core::sync::atomic::AtomicUsize);
+// SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
+unsafe impl Sync for BumpAlloc {}
+impl BumpAlloc {
+    pub const fn new() -> Self {
+        Self(core::cell::UnsafeCell::new([0; 512]), core::sync::atomic::AtomicUsize::new(0))
+    }
+}
 pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveError> {
     buf.try_reserve(chunk.len())?;
-    buf.extend_from_slice(chunk);
-    Ok(())
+    Ok(buf.extend_from_slice(chunk))
 }
 ```
 
@@ -625,10 +627,11 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 
 في الخطوة الأولى نغلق هرمية الحالات داخل وحدة خاصة `sealed` ونعرّف `payload(&self)` حصريًا على `SecureFrame<'a, Verified>` بحيث يمنع المترجم قراءة الحمولة قبل التحقق:
 
-```rust
-#![no_std]
+```rust,lib
 pub mod frame {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait FrameState: sealed::Sealed {}
     pub struct Verified(());
     impl sealed::Sealed for Verified {}
@@ -645,30 +648,6 @@ pub mod frame {
 **شرح خطوةً بخطوة:**
 1. تغلق الوحدة الخاصة `sealed` داخل `pub mod frame` السمة `FrameState`، مع استخدام `PhantomData<fn() -> S>` كعلامة صفرية الحجم ومحايدة لسمات التزامن.
 2. لا تُعرَّف الدالة `payload(&self)` إلا على `SecureFrame<'a, Verified>`، فيمنع المترجم قراءة الحمولة من إطار غير متحقق منه.
-
-ثم نعرّف انتقال الحالة `verify(self, expected_xor)` على `SecureFrame<'a, Unverified>` لكي يستهلك الإطار غير الموثّق بالقيمة ولا يُرجع `SecureFrame<'a, Verified>` إلا عند مطابقة التوقيع:
-
-```rust
-#![no_std]
-pub mod frame {
-    mod sealed { pub trait Sealed {} }
-    pub trait FrameState: sealed::Sealed {}
-    macro_rules! state { ($($n:ident),+) => { $(pub struct $n(());
-        impl sealed::Sealed for $n {}
-        impl FrameState for $n {})+ }; }
-    state!(Unverified, Verified);
-    pub struct SecureFrame<'a, S: FrameState>(&'a [u8], core::marker::PhantomData<fn() -> S>);
-    impl<'a> SecureFrame<'a, Unverified> {
-        pub fn verify(self, expected_xor: u8) -> Option<SecureFrame<'a, Verified>> {
-            (self.0.iter().fold(0, |acc, &b| acc ^ b) == expected_xor)
-                .then_some(SecureFrame(self.0, core::marker::PhantomData)) }
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تستهلك `verify(self, expected_xor)` الإطار غير الموثّق بالقيمة داخل الوحدة `frame` فلا يمكن إعادة استخدامه بعد التحقق.
-2. عند تطابق مجموع العملية البتّية الحصرية (`XOR`) مع `expected_xor` فقط، تنتقل القيمة إلى `SecureFrame<'a, Verified>` بعلامة `PhantomData<fn() -> S>` الصفرية الحجم.
 
 وفي الخطوة الثانية نستخدم التنفيذ المختوم في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`) حيث تستهلك `verify_tag(self, expected_xor)` الإطار غير الموثّق بالقيمة ولا تُتاح `payload(&self)` إلا بعد التحقق:
 
@@ -689,11 +668,8 @@ fn verify_frame_demo() {
 **شرح خطوةً بخطوة:**
 1. تستهلك `verify_tag(self, 0x30)` الإطار غير الموثّق `raw` بالقيمة فلا يعود قابلًا للاستخدام بعد التحقق.
 2. لا تُعرَّف `payload(&self)` إلا على `Verified`، وتُثبت `assert_eq!` أن `PhantomData<fn() -> Verified>` صفري الحجم.
-
 ---
-
 - `core` لا تحتاج نظام تشغيل ولا `Heap`؛ `alloc` تحتاج `#[global_allocator]` (`GlobalAlloc`) فقط وتستدعي `try_reserve` لتفادي `abort` عند `OOM`؛ `std` تحتاج نظام تشغيل كامل.
-- في Bare-Metal يحدّد `memory.x` حدود `Flash`/`RAM`، ويجب على كود الإقلاع نسخ `.data` وتصفير `.bss` وضبط `SP` قبل الدخول إلى `#[unsafe(no_mangle)] pub extern "C" fn _start() -> !`.
-- صمّم مكتباتك بوضع مزدوج (`#![cfg_attr(not(feature = "std"), no_std)]`)، واستخدم `core::fmt::Write` و`const N: usize` أو `heapless` للذاكرة الحتمية، و`defmt` + `panic-probe` لتفادي تضخم `Flash` في التنقيح.
+- في Bare-Metal يحدّد `memory.x` حدود `Flash`/`RAM`، وينسخ كود الإقلاع `.data` ويصفّر `.bss` قبل `_start() -> !`؛ صمّم مكتباتك بوضع مزدوج (`#![cfg_attr(not(feature = "std"), no_std)]`) مع `core::fmt::Write` و`const N: usize` و`defmt`.
 
 **المصادر:** [The Embedded Rust Book](https://docs.rust-embedded.org/book/)، [Writing an OS in Rust (Philipp Oppermann)](https://os.phil-opp.com/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات الشيفرة الوسيطة الآمنة](../level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) | **التالي:** [10.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md) | **الدليل:** [دليل المستوى](./README.md)

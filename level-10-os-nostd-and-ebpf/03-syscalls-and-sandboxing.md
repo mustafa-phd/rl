@@ -108,45 +108,46 @@ fn close_twice(fd: OwnedFd) {
 
 نحصر العامل في ثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`) ونرفض كل ما سواها صراحةً:
 
-```rust
-#![no_std]
+```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syscall {
     Read, Write, Exit,
     OpenAt, Execve, Socket,
 }
-pub struct SandboxPolicy { ok: &'static [Syscall] }
+pub struct SandboxPolicy {
+    pub ok: &'static [Syscall],
+}
 impl SandboxPolicy {
     pub const WORKER_STRICT: Self = Self { ok: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
     pub fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        self.ok.contains(&call).then_some(()).ok_or("EPERM / SIGSYS: محظور")
+        if self.ok.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
     }
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. يحجز الثابت `WORKER_STRICT` القائمة البيضاء داخل `.rodata` بصفر تخصيص كومة.
-2. تُعيد `check` النتيجة `Ok(())` للاستدعاءات المسموحة فقط، وترفض أي استدعاء آخر برسالة حظر واضحة.
+1. يحجز الثابت `WORKER_STRICT` القائمة البيضاء (`Read` و`Write` و`Exit`) داخل `.rodata` بصفر تخصيص كومة.
+2. تُعيد `check` النتيجة `Ok(())` للاستدعاءات المسموحة فقط، وترفض أي استدعاء آخر برسالة الحظر `EPERM / SIGSYS`.
 
 ### ب) اختبار حظر `OpenAt` و`Execve` و`Socket` عبر `SandboxPolicy::WORKER_STRICT`
 
-نختبر سياسة `SandboxPolicy::WORKER_STRICT` من القسم 3.أ مباشرةً للتحقّق من تمرير `Read` ورفض تشغيل مُفسّر الأوامر (`Execve`) وفتح الملفات (`OpenAt`) والمقابس (`Socket`):
+نختبر سياسة `SandboxPolicy::WORKER_STRICT` بالتعريف الموحّد نفسه من القسم 3.أ للتحقّق من تمرير `Read` ورفض تشغيل مُفسّر الأوامر (`Execve`) وفتح الملفات (`OpenAt`) والمقابس (`Socket`):
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall {
-    Read, OpenAt,
-    Execve, Socket,
+    Read, Write, Exit, OpenAt, Execve, Socket,
 }
-struct SandboxPolicy(&'static [Syscall]);
+struct SandboxPolicy { ok: &'static [Syscall] }
 impl SandboxPolicy {
-    const WORKER_STRICT: Self = Self(&[Syscall::Read]);
+    const WORKER_STRICT: Self = Self { ok: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
     fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        self.0.contains(&call).then_some(()).ok_or("EPERM / SIGSYS") }
+        if self.ok.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
+    }
 }
-let p = SandboxPolicy::WORKER_STRICT;
-assert!(p.check(Syscall::OpenAt).is_err() && p.check(Syscall::Socket).is_err());
-println!("Read={:?} | Execve={:?}", p.check(Syscall::Read), p.check(Syscall::Execve));
+let policy = SandboxPolicy::WORKER_STRICT;
+assert!(policy.check(Syscall::OpenAt).is_err() && policy.check(Syscall::Socket).is_err());
+println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
 // Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
 ```
 

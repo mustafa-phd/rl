@@ -15,14 +15,14 @@
 ```rust
 #![forbid(unsafe_code)]
 fn main() {
-    let (a, b) = ([10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100], [1i32; 10]);
+    let a = [10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    let b = [1i32; 10];
     let mut out = [0i32; 10];
-    let ((ac, ar), (bc, br)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let (ac, ar) = a.as_chunks::<8>();
+    let (bc, br) = b.as_chunks::<8>();
     let (oc, or) = out.as_chunks_mut::<8>();
     for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-        for i in 0..8 {
-            dst[i] = x[i] + y[i];
-        }
+        dst.iter_mut().enumerate().for_each(|(i, d)| *d = x[i] + y[i]);
     }
     or.iter_mut().zip(ar).zip(br).for_each(|((d, &x), &y)| *d = x + y);
     println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
@@ -85,17 +85,17 @@ fn main() {
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let mut acc = [0.0f32; 8];
-    let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    let (ac, ar) = a[..n].as_chunks::<8>();
+    let (bc, br) = b[..n].as_chunks::<8>();
     for (x, y) in ac.iter().zip(bc) {
-        for i in 0..8 { acc[i] += x[i] * y[i]; }
+        for i in 0..8 {
+            acc[i] += x[i] * y[i];
+        }
     }
-    let tail: f32 = ar.iter().zip(br).map(|(x, y)| x * y).sum();
-    acc.into_iter().sum::<f32>() + tail
+    acc.into_iter().sum::<f32>() + ar.iter().zip(br).map(|(x, y)| x * y).sum::<f32>()
 }
-let (a, b) = ([1.0f32; 10], [2.0f32; 10]);
-assert_eq!(dot_product_auto_simd(&a, &b), 20.0);
-println!("dot={}", dot_product_auto_simd(&a, &b));
-// dot=20
+let dot = dot_product_auto_simd(&[1.0f32; 10], &[2.0f32; 10]);
+assert_eq!(dot, 20.0);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -158,27 +158,26 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 
 **التشبيه:** **`#[target_feature(enable = "avx2")]`** تعلن في Rust 2024 أن النواة آمنة *داخل* معالج يدعم `AVX2`، و **`Avx2Token(())`** رمز صفري الحجم (`ZST` — `0` بايت) لا يُصدَر إلا عبر `summon()`. بدل بوابة عامة تقبل أي مؤشر `unsafe fn`، تُنشئ `simd_ops` **واجهة تغليف مربوطة بنواة واحدة بالاسم** (`define_avx2_kernel!`) تشبه **مفتاح قفل مخصّص لباب واحد**؛ ويتوقف التشبيه عند وجوب مراجعة تطابق سمة النواة مع الماكرو المولِّد.
 
-```rust
-#[cfg(target_arch = "x86_64")] mod ops {
-    pub struct Avx2Token(());
-    pub fn summon() -> Option<Avx2Token> {
-        std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
-    }
-    #[target_feature(enable = "avx2")]
-    fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 {
-        v.into_iter().sum()
-    }
-    #[inline(always)] pub fn sum4(t: Avx2Token, v: [i32; 4]) -> i32 {
-        // SAFETY: `t: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
-        unsafe { sum4_inner(t, v) }
-    }
+```rust,lib
+#![cfg(target_arch = "x86_64")]
+pub struct Avx2Token(());
+pub fn summon() -> Option<Avx2Token> {
+    std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
 }
-#[cfg(target_arch = "x86_64")] let _ = ops::summon().map(|t| ops::sum4(t, [1, 2, 3, 4]));
+#[target_feature(enable = "avx2")]
+fn sum4_inner(_t: Avx2Token, v: [i32; 4]) -> i32 {
+    v.into_iter().sum()
+}
+#[inline(always)]
+pub fn sum4(t: Avx2Token, v: [i32; 4]) -> i32 {
+    // SAFETY: `t: Avx2Token` يثبت دعم `avx2` وواجهة التغليف مربوطة بـ `sum4_inner`.
+    unsafe { sum4_inner(t, v) }
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. الحقل الخاص `()` في `Avx2Token(())` يمنع صنع الرمز إلا عبر `ops::summon()` بعد فحص العتاد.
-2. لا يقبل `ops::sum4` أي مؤشر `unsafe fn`، بل يستدعي `sum4_inner` مباشرةً ويرفض المترجم أي رمز غير مطابق (`E0308`) بصفر عبء تشغيلي (`#[inline(always)]`).
+1. الحقل الخاص `()` في `Avx2Token(())` يمنع صنع الرمز إلا عبر `summon()` بعد فحص العتاد.
+2. لا يقبل `sum4` أي مؤشر `unsafe fn`، بل يستدعي `sum4_inner` مباشرةً ويرفض المترجم أي رمز غير مطابق (`E0308`) بصفر عبء تشغيلي (`#[inline(always)]`).
 3. في الإنتاج، تربط ماكروز `define_avx2_kernel!` و `define_avx2_pclmul_kernel!` و `define_neon_kernel!` و `define_neon_pmull_kernel!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) كل نواة بواجهة تغليفها المطبّعة داخل [`simd_ops_kernels.rs`](../examples/level-08-performance/src/simd_ops_kernels.rs) (`simd_ops::kernels`)، فتعمل وحدات `gigatoken` و `scanner` و `simdxml` و `utf8` بـ `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs).
 
 ### ب. رفع الفحص (`Dispatch Hoisting`) وتقليم الشرائح قبل `as_chunks::<8>()`
@@ -189,7 +188,7 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 
 ```rust
 fn add_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    for ((&x, &y), d) in a.iter().zip(b).zip(out) { *d = x.wrapping_add(y); }
+    a.iter().zip(b).zip(out).for_each(|((&x, &y), d)| *d = x.wrapping_add(y));
 }
 fn add_slices_hoisted(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
@@ -289,20 +288,23 @@ println!("chunks={}, remainder={remainder:?}", chunks.len());
 #![forbid(unsafe_code)]
 fn xor_slices_fast(dst: &mut [u8], mask: &[u8]) {
     let n = dst.len().min(mask.len());
-    let ((dc, dr), (mc, mr)) = (dst[..n].as_chunks_mut::<16>(), mask[..n].as_chunks::<16>());
+    let (dc, dr) = dst[..n].as_chunks_mut::<16>();
+    let (mc, mr) = mask[..n].as_chunks::<16>();
     for (d, m) in dc.iter_mut().zip(mc) {
-        for i in 0..16 { d[i] ^= m[i]; }
+        for i in 0..16 {
+            d[i] ^= m[i];
+        }
     }
-    for (d, m) in dr.iter_mut().zip(mr) { *d ^= *m; }
+    dr.iter_mut().zip(mr).for_each(|(d, m)| *d ^= *m);
 }
-let (mut buf, mask) = ([0xAAu8; 19], [0xFFu8; 19]);
-xor_slices_fast(&mut buf, &mask);
+let mut buf = [0xAAu8; 19];
+xor_slices_fast(&mut buf, &[0xFFu8; 19]);
 assert_eq!(buf, [0x55u8; 19]);
-println!("xor 19 bytes ok");
-// xor 19 bytes ok
 ```
 
-**شرح مختصر:** تقطّع `as_chunks::<16>()` الشريحتين إلى كتل متجهية من 16 بايت ليولّد المحسّن تعليمات SIMD تلقائيًا، ثم تُعالج البايتات الثلاثة المتبقية في الذيل.
+**شرح خطوةً بخطوة:**
+1. تقلّم `xor_slices_fast` الشريحتين إلى الطول المشترك `n` ثم تقطّعهما عبر `as_chunks::<16>()` ليولّد المحسّن تعليمات `SIMD` بلا فحوصات حدود متكررة.
+2. تعالج `for_each` البايتات الثلاثة المتبقية في الذيل (`dr` و`mr`)، فتثبت `assert_eq!` قلب جميع البايتات الـ `19` إلى `0x55`.
 
 </details>
 
@@ -342,12 +344,13 @@ let _ = (io::summon(), io::load as unsafe fn(&[i32; 8]) -> _);
 #![forbid(unsafe_code)]
 fn add_chunks8(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
-    let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    let (ac, ar) = a[..n].as_chunks::<8>();
+    let (bc, br) = b[..n].as_chunks::<8>();
     let (oc, or) = out[..n].as_chunks_mut::<8>();
     for ((x, y), d) in ac.iter().zip(bc).zip(oc) {
-        for i in 0..8 { d[i] = x[i].wrapping_add(y[i]); }
+        d.iter_mut().enumerate().for_each(|(i, dst)| *dst = x[i].wrapping_add(y[i]));
     }
-    for ((&x, &y), d) in ar.iter().zip(br).zip(or) { *d = x.wrapping_add(y); }
+    ar.iter().zip(br).zip(or).for_each(|((&x, &y), d)| *d = x.wrapping_add(y));
 }
 let mut out = [-1i32; 16];
 add_chunks8(&[1; 10], &[2; 16], &mut out);

@@ -419,7 +419,9 @@ println!("tlv zero-copy parser ok");
 // tlv zero-copy parser ok
 ```
 
-**شرح مختصر:** تقتطع `split_at_checked` الترويسة (`2` بايت) ثم الحمولة بطول `hdr[1]` دون نسخ أو `panic!`، وتعيد `None` فورًا عند بتر الدخل.
+**شرح خطوةً بخطوة:**
+1. تقتطع `input.split_at_checked(2)?` الترويسة (`hdr`) ذات البايتَين ثم تستخرج الحمولة (`val`) بطول `hdr[1]` والذيل (`tail`) دون نسخ أو `panic!`.
+2. تُعيد الدالة `Some((hdr[0], val, tail))` للإطار الصالح و`None` فورًا عند بتر الدخل كما في `[0x0A, 5, 0x11]`.
 
 </details>
 

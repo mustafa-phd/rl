@@ -94,7 +94,7 @@ fn main() {
 #![forbid(unsafe_code)]
 use std::{hint::black_box, time::Instant};
 fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
-    for _ in 0..warmup { f(); }
+    (0..warmup).for_each(|_| f());
     let mut times: Vec<u128> = (0..samples).map(|_| {
         let t0 = Instant::now();
         f();
@@ -266,7 +266,9 @@ println!("mean={mean} ns, p99={p99} ns");
 // mean=11980 ns, p99=500000 ns
 ```
 
-**شرح مختصر:** تفرز `p99_latency_ns` العيّنات وتلتقط المئين 99 (`500000 ns`) فتكشف ذيل الكمون الذي يُخفيه المتوسط الحسابي (`11980 ns`).
+**شرح خطوةً بخطوة:**
+1. ترفض `p99_latency_ns` الشريحة الفارغة بـ `None`، ثم تفرز العيّنات بـ `sort_unstable()` وتحسب فهرس المئين 99 عبر `(samples.len() * 99).div_ceil(100).saturating_sub(1)`.
+2. تُثبت `assert!` أن `p99` (`500000 ns`) يكشف ذيل الكمون المرتفع الذي يُخفيه المتوسط الحسابي (`11980 ns`).
 
 </details>
 

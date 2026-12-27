@@ -84,20 +84,20 @@ println!("ctrl={ctrl:#04b}");
 
 نعزل القراءة والكتابة المتطايرة داخل `HwReg<T>` مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة الحصرية:
 
-```rust
-#![no_std]
-use core::{cell::UnsafeCell, ptr};
-#[repr(transparent)] pub struct HwReg<T>(UnsafeCell<T>);
+```rust,lib
+#[repr(transparent)]
+pub struct HwReg<T>(core::cell::UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
     pub const fn new(init: T) -> Self {
-        Self(UnsafeCell::new(init)) }
+        Self(core::cell::UnsafeCell::new(init))
+    }
     pub fn load(&self) -> T {
         // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
-        unsafe { ptr::read_volatile(self.0.get()) }
+        unsafe { core::ptr::read_volatile(self.0.get()) }
     }
     pub fn store(&mut self, val: T) {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
-        unsafe { ptr::write_volatile(self.0.get(), val) };
+        unsafe { core::ptr::write_volatile(self.0.get(), val) };
     }
 }
 ```
@@ -110,9 +110,9 @@ impl<T: Copy> HwReg<T> {
 
 لتعديل بتّات محددة دون مسح بقية السجل، نضيف دالة **`update`** التي تنفّذ دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** باستخدام `load` و`store` (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
 
-```rust
-#![no_std]
-#[repr(transparent)] pub struct HwReg<T>(core::cell::UnsafeCell<T>);
+```rust,lib
+#[repr(transparent)]
+pub struct HwReg<T>(core::cell::UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
     pub fn load(&self) -> T {
         // SAFETY: مؤشّر `UnsafeCell<T>` محاذٍ وصالح لقراءة `T: Copy` متطايرة.
@@ -123,7 +123,8 @@ impl<T: Copy> HwReg<T> {
         unsafe { core::ptr::write_volatile(self.0.get(), val) }
     }
     pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-        self.store(f(self.load())) }
+        self.store(f(self.load()))
+    }
 }
 ```
 
@@ -221,27 +222,25 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 لذلك نستخدم كتلة **`const { assert!(N.is_power_of_two()); }`** (كتلة `const` المضمّنة في Rust 2024) التي تُقيَّم حتمًا أثناء الترجمة حتى للمستدعين وقت التشغيل:
 
-```rust
-#![no_std]
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+```rust,lib
+use core::sync::atomic::{AtomicU8, AtomicUsize};
 pub struct SpscRing<const N: usize> {
-    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
+    pub buf: [AtomicU8; N],
+    pub head: AtomicUsize,
+    pub tail: AtomicUsize,
 }
 impl<const N: usize> SpscRing<N> {
     pub const fn new() -> Self {
-        const { assert!(N.is_power_of_two()); }
-        let (head, tail) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        Self { buf: [const { AtomicU8::new(0) }; N], head, tail }
-    }
-    pub fn peek_head(&self) -> (usize, usize, u8) {
-        (self.head.load(Relaxed), self.tail.load(Relaxed), self.buf[0].load(Relaxed))
+        const { assert!(N.is_power_of_two()) };
+        let buf = [const { AtomicU8::new(0) }; N];
+        Self { buf, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. تفرض كتلة `const { assert!(N.is_power_of_two()); }` داخل `SpscRing::new` تقييم الشرط أثناء الترجمة لكل قيمة `N`؛ فيرفض المترجم `SpscRing::<3>::new()` فورًا حتى عند استدعائها من دالة تشغيل عادية.
-2. تُهيّئ `[const { AtomicU8::new(0) }; N]` مصفوفة ذرّية كاملة بلا تخصيص على الكومة، وتقرأ `peek_head` مؤشّرَي `head` و`tail` وأول خانة في `buf` دون أي قفل.
+1. تفرض كتلة `const { assert!(N.is_power_of_two()) };` داخل `SpscRing::new` تقييم الشرط أثناء الترجمة لكل قيمة `N`؛ فيرفض المترجم `SpscRing::<3>::new()` فورًا حتى عند استدعائها من دالة تشغيل عادية.
+2. تُهيّئ `[const { AtomicU8::new(0) }; N]` مصفوفة ذرّية كاملة مع مؤشّرَي `head` و`tail` بلا تخصيص على الكومة.
 
 الآن، يكتب `ISR` البايت في الخانة `tail & (N - 1)` أولًا ثم ينشر `tail + 1` بترتيب `Release`:
 
@@ -367,28 +366,33 @@ let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.
 assert_eq!((ring.len(), ring.buf[0].load(Acquire)), (4, b'D'));
 ```
 
-ثم نسحب الدفعة كاملةً عبر حدود الالتفاف (`head = 3` إلى `tail = 7`) بعملية `Release` واحدة في نهاية `drain_to` ونتحقّق من ترتيب البايتات وتحديث `head`:
+**شرح خطوةً بخطوة:**
+1. يعرّف `BatchRing<N>` مصفوفة بايتات ذرّية ومؤشّرَي `head` و`tail` بصفر `unsafe`.
+2. تحسب الدالة `len(&self)` عدد العناصر المتاحة عبر `wrapping_sub` بترتيب `Acquire` وتثبت قراءة `4` عناصر عبر الالتفاف.
 
-```rust
+ثم نضيف الدالة `BatchRing::drain_to(&self, dst: &mut [u8]) -> usize` على الهيكل نفسه لسحب الدفعة عبر حدود الالتفاف بعملية `Release` واحدة:
+
+```rust,lib
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-fn drain_to<const N: usize>(
-    buf: &[AtomicU8; N], head: &AtomicUsize, tail: &AtomicUsize, dst: &mut [u8],
-) -> usize {
-    let (head_idx, tail_idx) = (head.load(Relaxed), tail.load(Acquire));
-    let n = tail_idx.wrapping_sub(head_idx).min(dst.len());
-    for i in 0..n { dst[i] = buf[head_idx.wrapping_add(i) & (N - 1)].load(Relaxed); }
-    if n > 0 { head.store(head_idx.wrapping_add(n), Release); }
-    n
+pub struct BatchRing<const N: usize> {
+    pub buf: [AtomicU8; N],
+    pub head: AtomicUsize,
+    pub tail: AtomicUsize,
 }
-let (buf, head, tail) = (b"DEFC".map(AtomicU8::new), AtomicUsize::new(3), AtomicUsize::new(7));
-let mut out = [0u8; 4];
-let n = drain_to(&buf, &head, &tail, &mut out);
-assert_eq!((n, &out, head.load(Acquire)), (4, b"CDEF", 7));
+impl<const N: usize> BatchRing<N> {
+    pub fn drain_to(&self, dst: &mut [u8]) -> usize {
+        let head = self.head.load(Relaxed);
+        let count = self.tail.load(Acquire).wrapping_sub(head).min(dst.len());
+        (0..count).for_each(|i| dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed));
+        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
+        count
+    }
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `len` عدد العناصر عبر `wrapping_sub` بترتيب `Acquire` لتفادي الالتفاف الخاطئ.
-2. تفرّغ `drain_to` حتى `dst.len()` بايت عبر حدود الالتفاف ثم تنشر `head` مرةً واحدة بترتيب `Release`، ويؤكّد الاختبار تفريغ `4` بايتات بالترتيب الصحيح `b"CDEF"` وتقدّم `head` إلى `7`.
+1. تحسب `BatchRing::drain_to` عدد البايتات المراد تفريغها (`count`) عبر `wrapping_sub` بترتيب `Acquire` وتنسخها عبر الالتفاف `head.wrapping_add(i) & (N - 1)`.
+2. تنشر الدالة `self.head` مرةً واحدة بترتيب `Release` عند `count > 0`؛ وعند تمرير `head = 3` و`tail = 7` فوق `b"DEFC"` تفرّغ `4` بايتات هي `b"CDEF"` وتقدّم `head` إلى `7`.
 
 </details>
 
@@ -402,8 +406,7 @@ assert_eq!((n, &out, head.load(Acquire)), (4, b"CDEF", 7));
 
 أولًا، نكتب بنية `BatchRing` ودالة الإنشاء الثابتة `const fn new()` التي تفرض سعة من قوى العدد `2` وقت الترجمة:
 
-```rust
-#![no_std]
+```rust,lib
 use core::sync::atomic::{AtomicU8, AtomicUsize};
 pub struct BatchRing<const N: usize> {
     pub buf: [AtomicU8; N],
@@ -412,8 +415,9 @@ pub struct BatchRing<const N: usize> {
 }
 impl<const N: usize> BatchRing<N> {
     pub const fn new() -> Self {
-        const { assert!(N.is_power_of_two()); }
-        let (head, tail) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        const { assert!(N.is_power_of_two()) };
+        let head = AtomicUsize::new(0);
+        let tail = AtomicUsize::new(0);
         Self { buf: [const { AtomicU8::new(0) }; N], head, tail }
     }
 }
@@ -485,34 +489,31 @@ impl MmioWord for u64 {}
 
 ثانيًا، نعرّف الغلاف `MmioReg<T>` الذي يحتفظ بمؤشّر خام `*mut T` وينفّذ القراءة والكتابة والتعديل المتطاير:
 
-```rust
-#![no_std]
-mod sealed { pub trait Sealed {} }
+```rust,lib
+mod sealed {
+    pub trait Sealed {}
+}
 pub trait MmioWord: Copy + sealed::Sealed {}
-#[repr(transparent)] pub struct MmioReg<T: MmioWord>(*mut T);
+#[repr(transparent)]
+pub struct MmioReg<T: MmioWord>(*mut T);
 impl<T: MmioWord> MmioReg<T> {
     /// # Safety: يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذًى لـ `T` وحصري الملكية.
     pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr as *mut T)
     }
-    pub fn read(&self) -> T {
-        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.0` للقراءة المتطايرة.
-        unsafe { core::ptr::read_volatile(self.0) }
-    }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يقيّد `MmioReg<T: MmioWord>` نوع السجل بالسمة المختومة `MmioWord` مع `#[repr(transparent)]` ليبقى بنفس حجم المؤشّر الخام `*mut T`، ويفرض `unsafe fn from_addr` على المستدعي ضمان صلاحية العنوان الفيزيائي ومحاذاته.
-2. تغلّف `read(&self)` الاستدعاء المتطاير `core::ptr::read_volatile(self.0)` بواجهة آمنة تمنع المحسّن من دمج أو حذف قراءة سجل العتاد.
+1. يقيّد `MmioReg<T: MmioWord>` نوع السجل بالسمة المختومة `MmioWord` مع `#[repr(transparent)]` ليبقى بنفس حجم المؤشّر الخام `*mut T`.
+2. يفرض `unsafe fn from_addr` على المستدعي ضمان صلاحية العنوان الفيزيائي ومحاذاته وحصريته قبل القراءة أو الكتابة.
 
-ثم نُكمل التغليف بدالتَي الكتابة والتعديل (`write` و`modify`) على `MmioReg<T: MmioWord>` عبر `&mut self` لمنع التداخل:
+ثم نُكمل التغليف بدوال القراءة والكتابة والتعديل (`read` و`write` و`modify`) على `MmioReg<T>` عبر `&mut self` لمنع التداخل:
 
-```rust
-#![no_std]
-pub trait MmioWord: Copy {}
-#[repr(transparent)] pub struct MmioReg<T: MmioWord>(*mut T);
-impl<T: MmioWord> MmioReg<T> {
+```rust,lib
+#[repr(transparent)]
+pub struct MmioReg<T: Copy>(*mut T);
+impl<T: Copy> MmioReg<T> {
     pub fn read(&self) -> T {
         // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.0` للقراءة المتطايرة.
         unsafe { core::ptr::read_volatile(self.0) }
@@ -522,7 +523,8 @@ impl<T: MmioWord> MmioReg<T> {
         unsafe { core::ptr::write_volatile(self.0, val) }
     }
     pub fn modify(&mut self, f: impl FnOnce(T) -> T) {
-        self.write(f(self.read())); }
+        self.write(f(self.read()));
+    }
 }
 ```
 
@@ -539,33 +541,49 @@ impl<T: MmioWord> MmioReg<T> {
 
 أولًا، نعرّف هرمية أوضاع الوصول المختومة (`RoCell` و`WoCell` و`RwCell`) وسمتَي الصلاحية `CanRead` و`CanWrite`:
 
-```rust
-#![no_std]
-mod sealed { pub trait Sealed {} }
-pub trait CellMode: sealed::Sealed {}
-pub trait CanRead: CellMode {}
-pub trait CanWrite: CellMode {}
-macro_rules! modes {
-    ($($t:ident: $($cap:ident),+);+) => { $(
-        pub struct $t(());
-        impl sealed::Sealed for $t {}
-        impl CellMode for $t {}
-        $(impl $cap for $t {})+
-    )+ };
+```rust,lib
+mod sealed {
+    pub trait Sealed {}
 }
-modes!(RoCell: CanRead; WoCell: CanWrite; RwCell: CanRead, CanWrite);
+pub trait CellMode: sealed::Sealed {}
+pub trait CanRead: sealed::Sealed + CellMode {}
+pub trait CanWrite: sealed::Sealed + CellMode {}
+pub struct RoCell(());
+impl sealed::Sealed for RoCell {}
+impl CellMode for RoCell {}
+impl CanRead for RoCell {}
 ```
 
 **شرح خطوةً بخطوة:**
 1. تغلق الوحدة الخاصة `sealed` أوضاع الوصول فلا يمكن لأي مستهلك خارجي تزوير وضع جديد يجمع القراءة والكتابة عنوةً.
-2. يحصل `RoCell` على `CanRead` فقط، و`WoCell` على `CanWrite` فقط، و`RwCell` على كلتا السمتين.
-3. بعد تعريف هذه العقود الصفرية الحجم، نقيّد بها دوال `HwCell` في المقتطف التالي.
+2. يحصل `RoCell` صراحةً على `CanRead` فقط، ونُكمل بقية أوضاع الوصول في المقتطف التالي.
 
-ثانيًا، نربط دوال `load` و`store` و`update` على `HwCell<T, M>` بسمتَي الصلاحية المختومتين:
+ونكمل تنفيذ سمات الصلاحية المختومة لوضعَي الكتابة فقط (`WoCell`) والقراءة والكتابة (`RwCell`):
 
 ```rust,lib
-pub trait CanRead {}
-pub trait CanWrite {}
+mod sealed {
+    pub trait Sealed {}
+}
+pub trait CanRead: sealed::Sealed {}
+pub trait CanWrite: sealed::Sealed {}
+pub struct WoCell(());
+pub struct RwCell(());
+impl sealed::Sealed for WoCell {}
+impl sealed::Sealed for RwCell {}
+impl CanWrite for WoCell {}
+impl CanRead for RwCell {}
+impl CanWrite for RwCell {}
+```
+
+**شرح خطوةً بخطوة:**
+1. يحصل `WoCell` على `CanWrite` المختومة فقط فيمنع المترجم قراءة سجل كتابة-فقط.
+2. يجمع `RwCell` بين `CanRead` و`CanWrite` معًا ليسمح بجميع عمليات القراءة والكتابة والتعديل.
+
+ثانيًا، نربط دوال `load` و`store` على `HwCell<T, M>` بسمتَي الصلاحية المختومتين:
+
+```rust,lib
+// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
+use level_10_nostd::mmio::{CanRead, CanWrite};
 pub struct HwCell<T, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);
 impl<T: Copy, M> HwCell<T, M> {
     pub fn load(&self) -> T where M: CanRead {
@@ -576,8 +594,6 @@ impl<T: Copy, M> HwCell<T, M> {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
         unsafe { core::ptr::write_volatile(self.0.get(), val) }
     }
-    pub fn update(&mut self, f: impl FnOnce(T) -> T)
-    where M: CanRead + CanWrite { self.store(f(self.load())); }
 }
 ```
 

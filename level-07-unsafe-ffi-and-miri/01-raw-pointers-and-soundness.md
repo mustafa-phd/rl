@@ -312,7 +312,9 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 // verified: Hello
 ```
 
-**شرح مختصر:** تكتب `copy_prefix_into_uninit` البايتات الأولى فقط في `dst[..n]` عبر `slot.write(b)` ثم تستدعي `assume_init_mut()` على البادئة المهيّأة حصرًا.
+**شرح خطوةً بخطوة:**
+1. تحسب `copy_prefix_into_uninit` الحد الأدنى للطول `n = dst.len().min(src.len())` ثم تكتب كل بايت في `dst[..n]` عبر `slot.write(b)` دون قراءة أي ذاكرة غير مهيّأة.
+2. بعد تهيئة الخانات `0..n` بالكامل، تستدعي `unsafe { dst[..n].assume_init_mut() }` لإرجاع شريحة `&'a mut [u8]` صالحة مربوطة بعمر `dst` وتعديل أول حرف فيها بأمان.
 
 </details>
 

@@ -271,8 +271,10 @@ fn xor_bytes(a: &[u8], b: &[u8]) -> Vec<u8> {
 }
 
 let keystream = *b"0123456789abcdef"; // ناتج (Key, Nonce) واحد أُعيد استخدامه
-let (p1, p2) = (b"TRANSFER:0010USD", b"TRANSFER:9999USD");
-let (c1, c2) = (xor_bytes(p1, &keystream), xor_bytes(p2, &keystream));
+let p1 = b"TRANSFER:0010USD";
+let p2 = b"TRANSFER:9999USD";
+let c1 = xor_bytes(p1, &keystream);
+let c2 = xor_bytes(p2, &keystream);
 assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2 كشف P1 ^ P2!");
 ```
 
@@ -412,7 +414,7 @@ struct SecretKeyWords(Vec<u64>);
 impl Drop for SecretKeyWords {
     fn drop(&mut self) {
         // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
-        unsafe { for w in &mut self.0 { ptr::write_volatile(w, 0u64); } }
+        self.0.iter_mut().for_each(|w| unsafe { ptr::write_volatile(w, 0u64) });
         compiler_fence(Ordering::SeqCst);
     }
 }
@@ -424,7 +426,9 @@ impl fmt::Debug for SecretKeyWords {
 assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_count: 2, .. }");
 ```
 
-**شرح مختصر:** يمسح `Drop` كلمات المفتاح بـ `ptr::write_volatile` وحاجز `compiler_fence` لمنع `DSE`، بينما يُخفي `Debug` المحتوى السري ويعرض عدد الكلمات فقط.
+**شرح خطوةً بخطوة:**
+1. يمسح `Drop` جميع كلمات المفتاح عبر `ptr::write_volatile` وحاجز `compiler_fence(Ordering::SeqCst)` لمنع حذف الكتابة الميتة (`DSE`).
+2. يُخفي `fmt::Debug` القيم السرية ويعرض `word_count` فقط عبر `finish_non_exhaustive()`، كما تثبت `assert_eq!`.
 
 </details>
 
@@ -448,26 +452,37 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize (1.9 مع derive)]
-use {secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce}, zeroize::ZeroizeOnDrop};
-pub enum AeadError {
-    NonceOverflow,
-    RekeyRequired,
-}
-#[derive(ZeroizeOnDrop)] pub struct NonceSequence {
+use {secret_primitives::AesGcmNonceCounter, zeroize::ZeroizeOnDrop};
+#[derive(ZeroizeOnDrop)]
+pub struct NonceSequence {
     counter: AesGcmNonceCounter,
-    #[zeroize(skip)] emitted: u64, #[zeroize(skip)] max_messages: u64,
-}
-impl NonceSequence {
-    pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
-        (self.emitted < self.max_messages).then_some(()).ok_or(AeadError::RekeyRequired)?;
-        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(AeadError::NonceOverflow) }
+    #[zeroize(skip)]
+    emitted: u64,
+    #[zeroize(skip)]
+    max_messages: u64,
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي تلقائيًا مع تخطّي العدّادات غير السرية (`emitted` و `max_messages`).
-2. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا عبر `DEFAULT_MAX_MESSAGES`) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
-3. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً.
+1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي `counter` تلقائيًا عند الإتلاف.
+2. تستثني السمة `#[zeroize(skip)]` العدّادين غير السريين (`emitted` و `max_messages`) من التصفير.
+
+ثم توفّر الدالة `next_nonce` التحقق من سقف الرسائل وإصدار قيمة `Nonce` أحادية الاستخدام:
+
+```rust
+// [خارجي: يتطلب secret-primitives و NonceSequence أعلاه]
+use {crate::AeadError, secret_primitives::AesGcmOutboundNonce};
+impl NonceSequence {
+    pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
+        (self.emitted < self.max_messages).then_some(()).ok_or(AeadError::RekeyRequired)?;
+        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(AeadError::NonceOverflow)
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا عبر `DEFAULT_MAX_MESSAGES`) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
+2. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً.
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
@@ -476,7 +491,8 @@ impl NonceSequence {
 ```rust
 #[derive(Default)]
 enum ReplayWindow {
-    #[default] Empty,
+    #[default]
+    Empty,
     Active { hi: u64, bits: u64 },
 }
 impl ReplayWindow {

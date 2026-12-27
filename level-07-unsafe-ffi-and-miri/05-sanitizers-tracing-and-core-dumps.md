@@ -141,14 +141,14 @@ struct RawCounter(*mut u64);
 // SAFETY: (غير متحقق عمدًا — سباق بيانات متعمّد لتجربة TSan)
 unsafe impl Send for RawCounter {}
 fn bump(p: RawCounter) {
-    // SAFETY: (غير متحقق عمدًا — كتابة متنافسة بلا مزامنة لتجربة TSan)
-    unsafe { for _ in 0..10_000 { *p.0 += 1; } }
+    for _ in 0..10_000 {
+        // SAFETY: (غير متحقق عمدًا — كتابة متنافسة بلا مزامنة لتجربة TSan)
+        unsafe { *p.0 += 1; }
+    }
 }
 let mut val = Box::new(0u64);
 let p = RawCounter(&raw mut *val);
-let (t1, t2) = (std::thread::spawn(move || bump(p)), std::thread::spawn(move || bump(p)));
-t1.join().unwrap();
-t2.join().unwrap();
+[0, 1].map(|_| std::thread::spawn(move || bump(p))).into_iter().for_each(|t| t.join().unwrap());
 println!("val={}", *val); // مثال فعلي فاسد: val=15951 بدل 20000!
 ```
 
@@ -193,23 +193,24 @@ SUMMARY: ThreadSanitizer: data race src/main.rs:8 in demo::bump
 
 ```rust
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-
 let counter = Arc::new(AtomicU64::new(0));
-let (c1, c2) = (Arc::clone(&counter), Arc::clone(&counter));
-let t1 = std::thread::spawn(move || {
-    for _ in 0..10_000 { c1.fetch_add(1, Ordering::Relaxed); }
-});
-let t2 = std::thread::spawn(move || {
-    for _ in 0..10_000 { c2.fetch_add(1, Ordering::Relaxed); }
-});
-t1.join().unwrap();
-t2.join().unwrap();
-println!("val={}", counter.load(Ordering::Relaxed));
-// val=20000
+let mut handles = Vec::new();
+for _ in 0..2 {
+    let shared = Arc::clone(&counter);
+    handles.push(std::thread::spawn(move || {
+        for _ in 0..10_000 {
+            shared.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
+}
+for handle in handles {
+    handle.join().unwrap();
+}
+println!("val={}", counter.load(Ordering::Relaxed)); // val=20000
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشارك `Arc<AtomicU64>` العدّاد الذرّي بأمان بين الخيطين `t1` و`t2` دون أي كتلة `unsafe` أو مؤشّر خام.
+1. يشارك `Arc<AtomicU64>` العدّاد الذرّي بأمان بين الخيطين المتوازيين عبر `handles` دون أي كتلة `unsafe` أو مؤشّر خام.
 2. تُنفّذ `fetch_add(1, Ordering::Relaxed)` كل زيادة ذرّيًا، فيجتاز البرنامج `TSan` بصفر تحذيرات وتُطبع النتيجة الحتمية `val=20000`.
 
 ---
@@ -300,7 +301,9 @@ thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`
 ما الفرق عند فحص `offset = usize::MAX` و`len = 1` أمام سعة `cap = 4` بـ `wrapping_add` مقابل `checked_add`؟
 
 ```rust
-let (cap, offset, len) = (4usize, usize::MAX, 1usize);
+let cap = 4usize;
+let offset = usize::MAX;
+let len = 1usize;
 let wrapped_ok = offset.wrapping_add(len) <= cap;
 let checked_ok = offset.checked_add(len).is_some_and(|end| end <= cap);
 println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
@@ -332,7 +335,9 @@ println!("ok={:?}, oob={:?}", checked_slice(&pkt, 1, 2), checked_slice(&pkt, usi
 // ok=Some([32, 48]), oob=None
 ```
 
-**شرح مختصر:** تمنع `checked_add` فيضان الجمع وتعيد `buf.get(offset..end)` النتيجة `None` بأمان عند تجاوز الحدود دون أي `panic!`.
+**شرح خطوةً بخطوة:**
+1. تحسب `checked_slice` نهاية الشريحة عبر `offset.checked_add(len)?` فتُعيد `None` فورًا عند فيضان الجمع (مثل `usize::MAX + 1`).
+2. تفحص `buf.get(offset..end)` حدود المصفوفة وتُعيد الشريحة المطلوبة `[0x20, 0x30]` عند النجاح أو `None` عند تجاوز الحدود دون أي `panic!`.
 
 </details>
 
