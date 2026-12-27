@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ site_title }}</title>
+</head>
+<body>
+  <main>
+    <h1>{{ site_title }}</h1>
+    <ul>
+      {% for item in items %}
+      <li><a href="/posts/{{ item.slug }}">{{ item.title }}</a></li>
+      {% endfor %}
+    </ul>
+  </main>
+  <script nonce="{{ csp_nonce }}">/* safe inline hook placeholder */</script>
+</body>
+</html>

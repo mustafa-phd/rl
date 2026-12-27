@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }}</title>
+</head>
+<body>
+  <article data-slug="{{ slug }}" data-version="{{ version }}">
+    <header>
+      <h1>{{ title }}</h1>
+      <p class="author">By {{ author_name }}</p>
+    </header>
+    <section class="content">{{ sanitized_body_html|safe }}</section>
+  </article>
+  <script nonce="{{ csp_nonce }}">/* safe inline hook placeholder */</script>
+</body>
+</html>

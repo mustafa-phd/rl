@@ -1,8 +1,23 @@
 # مشروع الجسر التطبيقي: `mini-cms` (بعد المستويين 5 و 6)
 
-**مخطط معماري عملي يربط بين [المستوى 5: الويب وقواعد البيانات](../../level-05-web-and-databases/README.md) و[المستوى 6: أمن الويب والتطبيقات](../../level-06-web-and-application-security/README.md) لبناء نظام إدارة محتوى مصغَّر وآمن بلغة Rust (`Rust 2024` / `rustc 1.100.1+`).**
+**حزمة بداية قابلة للتشغيل والاختبار ومخطط معماري عملي يربط بين [المستوى 5: الويب وقواعد البيانات](../../level-05-web-and-databases/README.md) و[المستوى 6: أمن الويب والتطبيقات](../../level-06-web-and-application-security/README.md) لبناء نظام إدارة محتوى مصغَّر وآمن بلغة Rust (`Rust 2024` / `rustc 1.100.1+`) تحت `#![forbid(unsafe_code)]`.**
 
 > **لماذا هذا الجسر؟** تعلّم `Axum` وقواعد البيانات في المستوى 5، وتعلّم دفاعات مشروع أمان تطبيقات الويب المفتوح (`OWASP`) في المستوى 6، خطوتان أساسيتان؛ لكن الفرق بين حل تمارين منفصلة وبناء خدمة حقيقية يظهر عندما تجتمع **نمذجة النطاق، التفويض الدقيق، رفع الوسائط، القوالب، وواجهات API** داخل تطبيق واحد مترابط.
+
+## بنية حزمة البداية (`Starter Crate Layout`)
+
+يضم هذا المجلد حزمة Rust 2024 مستقلة (`capstones/mini-cms/Cargo.toml`) مع ترحيلات `SQL` حقيقية عبر `libsql` وقوالب `Askama` واختبارات تكامل مرحلية لكل طبقة:
+
+| المسار | المرحلة | المسؤولية الأساسية |
+| --- | --- | --- |
+| [`migrations/0001_initial_schema.sql`](migrations/0001_initial_schema.sql)، [`migrations/0002_users_media_audit.sql`](migrations/0002_users_media_audit.sql) | 1 | مخطط الجداول والفهارس (`contents`، `content_revisions`، `slug_redirects`، `taxonomies`، `users`، `media_assets`، `audit_logs`) |
+| [`src/db.rs`](src/db.rs) | 1 | مخزن `libsql` غير المتزامن، مشغّل الترحيلات المتكافئ (`schema_migrations`)، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، وتحويلات المسارات |
+| [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`__Host-session`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` |
+| [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) بـ `nonce` لكل طلب |
+| [`src/media.rs`](src/media.rs) | 4 | فحص الحجم والبايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) والنصوص من `JPEG`/`PNG`، والتخزين المعزول بمفاتيح عشوائية |
+| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes.rs`](src/routes.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) المربوطة بالجلسة، محدِّد المعدل (`RateLimiter`)، `Idempotency-Key`، حدّ توسعة أصيل بسمة Rust (`ContentHook`)، وفصل المسارات العامة عن الإدارة |
+| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) |
+| [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs) | 1–5 | اختبارات تكامل مرحلية تتحقق فعليًا من السلوك وثوابت الأمان في كل مرحلة |
 
 ---
 
@@ -123,15 +138,26 @@ pub fn can_perform(actor_id: u64, role: Role, action: Action) -> bool {
 
 ---
 
-## 6. خارطة التنفيذ المرحلية ومعايير القبول
+## 6. خارطة التنفيذ المرحلية وتشغيل الاختبارات لكل مرحلة
 
-نفّذ المشروع تدريجيًا في 5 مراحل قابلة للاختبار بدل محاولة بناء كل شيء دفعة واحدة:
+نفّذ المشروع وتحقّق منه تدريجيًا في 5 مراحل مستقلة الاختبار؛ كل مرحلة مربوطة بملف اختبار تكامل حقيقي داخل [`tests/`](tests/):
 
-1. **المرحلة 1 (النواة والتخزين):** مخطط SQL، ترحيلات (`migrations`)، عمليات CRUD للمحتوى والمراجعات، واختبارات تكامل تتحقق من `ETag` و`slug_redirects`.
-2. **المرحلة 2 (الهوية والتفويض):** تسجيل الدخول باستخدام خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة **`Argon2id`**، وملفات تعريف ارتباط آمنة للجلسة، وحارس `RBAC`/`ABAC`، مع اختبارات تؤكد منع `IDOR` (إرجاع `404` لمسودة مستخدم آخر).
-3. **المرحلة 3 (العرض والقوالب):** قوالب `Askama` + مسار `Markdown → ammonia`، مع اختبار يؤكد تجريد `<script>alert(1)</script>` و`javascript:alert(1)`.
-4. **المرحلة 4 (الوسائط):** نقطة رفع تتحقق من الحجم والـ `Magic Bytes` وتجريد `EXIF`، واختبار يرفض ملف `HTML` مقنَّع بامتداد `.png`.
-5. **المرحلة 5 (التحصين والتدقيق):** `CSRF`، `Rate Limiting`، `Idempotency-Key`، سجل `audit_logs`، وفحص `/healthz` و`/readyz`.
+| المرحلة | نطاق التنفيذ ومعيار القبول | أمر تشغيل اختبارات المرحلة (من داخل `capstones/mini-cms/`) |
+| --- | --- | --- |
+| **المرحلة 1 (النواة والترحيلات)** | ترحيلات `libsql` المتكافئة، `PRAGMA foreign_keys = ON`، المراجعات الإضافية، القفل التفاؤلي (`ETag`/`version`)، `slug_redirects`، ومقاومة حقن `SQL` | `cargo test --test stage_01_db_migrations` |
+| **المرحلة 2 (الهوية و`RBAC`/`ABAC`)** | تجزئة **`Argon2id`**، جلسات `__Host-session` الموقَّعة وتدويرها وإلغاؤها، مصفوفة الصلاحيات، ومنع `IDOR` (`404` لمسودة مستخدم آخر) | `cargo test --test stage_02_auth_rbac` |
+| **المرحلة 3 (القوالب و`XSS`)** | قوالب `Askama` + مسار `pulldown-cmark -> ammonia` لتجريد `<script>` و`onerror` و`javascript:` مع ترويسة `CSP` بـ `nonce` | `cargo test --test stage_03_templates_xss` |
+| **المرحلة 4 (الوسائط و`EXIF`)** | سقف الحجم، فحص `Magic Bytes`، رفض `HTML`/`SVG` المقنَّعة بـ `.png`، منع اجتياز المسار، تجريد `EXIF`/`tEXt`، والتخزين المعزول | `cargo test --test stage_04_media_uploads` |
+| **المرحلة 5 (المسارات والتحصين والخطافات)** | فصل المسارات العامة عن `/admin/api/v1`، `CSRF`، `Idempotency-Key`، `RateLimiter` (`429`)، `audit_logs`، `/healthz` و`/readyz`، وسمة التوسعة الأصيلة `ContentHook` | `cargo test --test stage_05_routes_security_hooks` |
+
+- **حدّ التوسعة الأصيل (`Native Trait Boundary`):** توفّر [`src/hooks.rs`](src/hooks.rs) السمة `ContentHook: Send + Sync` (`on_before_publish` / `on_after_publish`) كحدّ توسعة أصيل وآمن بالأنواع في Rust دون تحميل شيفرات ديناميكية غير موثوقة.
+- **التحقق الشامل من الحزمة:** شغّل الأوامر التالية من داخل `capstones/mini-cms/` للتأكد من التنسيق والتحليل الساكن واجتياز جميع المراحل معًا:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
 
 ---
 
