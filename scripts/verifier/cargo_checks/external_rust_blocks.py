@@ -9,19 +9,18 @@ import pathlib
 import sys
 import re
 import subprocess
-import tomllib
 from typing import Dict, List, Sequence, Set, Tuple
 from verifier.core import (
     CARGO_PACKAGE_ARG_RE, CodeBlock, INLINE_CODE_RE, LEVEL_CD_INSTRUCTION_RE,
     MARKDOWN_LINK_TARGET_SUB_RE, PARENT_EXAMPLES_SCRIPT_RE, ROOT_MANIFEST_PARENT_RE, Stats,
-    _is_fence_close, _parse_fence_open,
-    _parse_workspace_members, _rustc_worker_count,
+    is_fence_close, parse_fence_open,
+    parse_workspace_members, rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_read_text
 
 from .rust_block import (
-    LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, _OPTIONAL_NON_WORKSPACE_CRATES,
+    LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, OPTIONAL_NON_WORKSPACE_CRATES,
     _collect_declared_examples_deps,
 )
 from .classify_external_rust import (
@@ -51,7 +50,7 @@ def verify_external_rust_blocks(
             ctype := classify_external_rust_block(
                 block,
                 available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
-                | set(_OPTIONAL_NON_WORKSPACE_CRATES),
+                | set(OPTIONAL_NON_WORKSPACE_CRATES),
             )
         )
         is not None
@@ -122,7 +121,7 @@ def verify_external_rust_blocks(
         base_env.setdefault("SQLX_OFFLINE", "true")
         base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))
 
-    workers = min(_rustc_worker_count(), len(eligible))
+    workers = min(rustc_worker_count(), len(eligible))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         for ok_inc, err_msg, verbose_note in executor.map(
             lambda task: _compile_one_external_block(
@@ -159,7 +158,7 @@ def verify_root_manifest_paths(
 
     for line_no, line in enumerate(text.splitlines(), start=1):
         if in_fence:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
@@ -181,7 +180,7 @@ def verify_root_manifest_paths(
                 )
             continue
 
-        opened = _parse_fence_open(line)
+        opened = parse_fence_open(line)
         if opened is not None:
             in_fence = True
             fence_char, fence_len, _info = opened
@@ -210,7 +209,7 @@ def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
     features_map: Dict[str, bool] = {}
     for ws_name in ("examples", "exercises"):
         ws_dir = repo_root / ws_name
-        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        members = parse_workspace_members(ws_dir / "Cargo.toml")
         if not members:
             continue
         for member in members:
@@ -218,8 +217,8 @@ def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
             if not manifest.is_file():
                 continue
             try:
-                data = tomllib.loads(snapshot_read_text(manifest))
-            except tomllib.TOMLDecodeError:
+                data = load_manifest(manifest)
+            except TOMLDecodeError:
                 continue
             pkg = data.get("package")
             pkg_name = pkg.get("name") if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) else member
@@ -277,7 +276,7 @@ def verify_all_features_flag_usage(
 
     for line_no, line in enumerate(lines, start=1):
         if in_fence:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 if buf:
                     _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
                     buf = ""
@@ -296,7 +295,7 @@ def verify_all_features_flag_usage(
                 buf = ""
             continue
 
-        opened = _parse_fence_open(line)
+        opened = parse_fence_open(line)
         if opened is not None:
             in_fence = True
             fence_char, fence_len, _info = opened
@@ -378,7 +377,7 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
     for ws_name in ("examples", "exercises"):
         ws_dir = repo_root / ws_name
         ws_manifest = ws_dir / "Cargo.toml"
-        members = _parse_workspace_members(ws_manifest)
+        members = parse_workspace_members(ws_manifest)
         if members is None:
             continue
         manifest_rel = f"{ws_name}/Cargo.toml"
@@ -391,8 +390,8 @@ def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoC
             if not crate_manifest.is_file():
                 continue
             try:
-                data = tomllib.loads(snapshot_read_text(crate_manifest))
-            except tomllib.TOMLDecodeError:
+                data = load_manifest(crate_manifest)
+            except TOMLDecodeError:
                 continue
 
             pkg = data.get("package")

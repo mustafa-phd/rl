@@ -6,12 +6,15 @@ import pathlib
 import re
 from typing import List, Optional
 from verifier.core import (
-    HARDENING_APPENDIX_HEADING_RE, REBUILT_APPENDIX_LEVELS,
-    REBUILT_STRICT_NON_RUST_LINE_LEVELS, REBUILT_WORKING_OPENING_LEVELS, classify_block,
-    extract_fenced_blocks, should_skip_block, strip_fenced_blocks_for_links,
+    HARDENING_APPENDIX_HEADING_RE,
+    REBUILT_APPENDIX_LEVELS,
+    REBUILT_STRICT_NON_RUST_LINE_LEVELS,
+    REBUILT_WORKING_OPENING_LEVELS,
+    extract_fenced_blocks,
+    strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
 from verifier.snapshot import is_course_lesson_path
 
 from .short_fn_main import (
@@ -290,13 +293,13 @@ def verify_rebuilt_level_guardrails(
                     else:
                         from verifier.cargo_checks import (
                             LEVEL10_HOST_EXTERNAL_CRATES,
-                            _OPTIONAL_NON_WORKSPACE_CRATES,
+                            OPTIONAL_NON_WORKSPACE_CRATES,
                             classify_external_rust_block,
                         )
 
                         opening_externs = (
                             set(LEVEL10_HOST_EXTERNAL_CRATES)
-                            | set(_OPTIONAL_NON_WORKSPACE_CRATES)
+                            | set(OPTIONAL_NON_WORKSPACE_CRATES)
                         )
                         if level_dir != "level-10-os-nostd-and-ebpf":
                             opening_externs.discard("aya_ebpf")

@@ -5,11 +5,13 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
-from verifier.core import (
-    _extract_fn_body_spans, _find_matching_paren_end,
+from verifier.core import find_matching_paren_end
+from verifier.rust_audit import (
+    extract_fn_body_spans,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
     strip_line_comments,
 )
-from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_zero_dependency import (
@@ -67,7 +69,7 @@ def _check_repeated_uncached_include_str_parses(
                         const_bindings[bm.group(1)] = target
 
                 # Collect function-local `let` bindings initialized from `include_str!(...)`.
-                fn_spans = _extract_fn_body_spans(masked)
+                fn_spans = extract_fn_body_spans(masked)
                 local_bindings_by_span: List[Tuple[int, int, Dict[str, Tuple[int, str]]]] = []
                 if "include_str!" in masked:
                     for _, body_start, body_end in fn_spans:
@@ -87,7 +89,7 @@ def _check_repeated_uncached_include_str_parses(
                 for pm in _UNCACHED_PARSED_SOURCE_CALL_RE.finditer(masked):
                     method_name = pm.group(1)
                     open_paren_idx = pm.end() - 1
-                    close_end = _find_matching_paren_end(masked, open_paren_idx)
+                    close_end = find_matching_paren_end(masked, open_paren_idx)
                     if close_end is None:
                         continue
                     arg_masked = masked[open_paren_idx + 1 : close_end - 1]

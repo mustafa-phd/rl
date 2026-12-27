@@ -6,7 +6,7 @@ import dataclasses
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
-from verifier.core import _is_fence_close
+from verifier.core import is_fence_close
 from verifier.snapshot import is_course_track_dir
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
@@ -96,7 +96,7 @@ def verify_bincode_ban_markdown(
                     "unless explicitly framed as an advisory/warning"
                 )
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 _flush_fence()
                 in_fence = False
                 fence_lines = []

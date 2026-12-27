@@ -12,7 +12,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from verifier.cargo_checks.workspace_cargo_commands import _verify_exercises_alloc_budget_coverage
 from verifier.security_checks.shared_primitive_deduplication import (
     _is_guard_or_exercise_harness_path,
-    verify_rust_guard_function_lengths,
     verify_shared_primitive_deduplication,
 )
 
@@ -20,18 +19,16 @@ from verifier.security_checks.shared_primitive_deduplication import (
 class GuardDedupAndAllocGatesTest(unittest.TestCase):
     def test_ex_ast_core_included_in_guard_fn_length_budget(self) -> None:
         self.assertTrue(_is_guard_or_exercise_harness_path("exercises/ex-ast-core/src/shared.rs"))
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            target = root / "exercises" / "ex-ast-core" / "src" / "oversized.rs"
-            target.parent.mkdir(parents=True)
-            body = "\n".join(f"    let _v{i} = {i};" for i in range(155))
-            target.write_text(f"pub fn too_long() {{\n{body}\n}}\n", encoding="utf-8")
-            errors: list[str] = []
-            verify_rust_guard_function_lengths(root, errors)
-            self.assertTrue(
-                any("guard-fn-length-budget lint" in e and "too_long" in e for e in errors),
-                f"Expected guard-fn-length-budget error for ex-ast-core, got: {errors}",
-            )
+        body = "\n".join(f"    let _v{i} = {i};" for i in range(155))
+        src = f"pub fn too_long() {{\n{body}\n}}\n"
+        errors: list[str] = []
+        verify_shared_primitive_deduplication(
+            src, src, "exercises/ex-ast-core/src/oversized.rs", errors
+        )
+        self.assertTrue(
+            any("guard-fn-length-budget lint" in e and "too_long" in e for e in errors),
+            f"Expected guard-fn-length-budget error for ex-ast-core, got: {errors}",
+        )
 
     def test_duplicate_ast_helpers_rejected_in_ex_guard_audit(self) -> None:
         for helper in ("unwrap_expr", "type_is_ident_resolved", "pat_single_ident", "collect_items"):

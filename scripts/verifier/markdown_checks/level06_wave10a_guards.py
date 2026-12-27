@@ -6,7 +6,8 @@ import pathlib
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, extract_fenced_blocks, strip_line_comments
+from verifier.core import CodeBlock, extract_fenced_blocks
+from verifier.rust_audit import strip_line_comments
 
 _LEVEL_05_DIR = "level-05-web-and-databases"
 _L05_BLACK_BOX_FILES = frozenset(

@@ -7,17 +7,24 @@ import pathlib
 import re
 import sys
 import threading
-import tomllib
 import weakref
 from collections import OrderedDict
 from typing import Dict, List, Set
 from verifier.core import (
-    CodeBlock, Stats, _miri_manifest_text, classify_block,
-    first_diagnostic_line, prepare_rust_block_source, resolve_block_edition,
+    CodeBlock,
+    Stats,
+    miri_manifest_text,
+    first_diagnostic_line,
+    resolve_block_edition,
 )
 from verifier.parsers import CargoWorkspaceResolver
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import get_active_snapshot, snapshot_read_text
+from verifier.rust_audit import (
+    classify_block,
+    lex_rust2024_via_audit,
+    prepare_rust_block_source,
+    symbol_index_via_audit,
+)
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_read_text
 
 from .ci_shared_crate import is_miri_eligible
 from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
@@ -46,7 +53,7 @@ def verify_miri_block(
     _, compile_mode = classify_block(block)
     edition = resolve_block_edition(block)
     (miri_crate_dir / "Cargo.toml").write_text(
-        _miri_manifest_text(edition),
+        miri_manifest_text(edition),
         encoding="utf-8",
     )
     prepared_src = prepare_rust_block_source(block.body, compile_mode, block.info_tokens)
@@ -80,7 +87,7 @@ _RUST_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _RUST_MACRO_DEF_RE = re.compile(r"\bmacro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
-_STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
+STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
 
 
 _EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
@@ -146,7 +153,7 @@ _NON_CRATE_PATH_ROOTS = frozenset(
 
 # Standalone stdlib methods/macros and conceptual/protocol/lint tokens that
 # frequently appear in backticks inside Starter Lab callouts and exercises/README.md.
-_NON_CRATE_RUST_SYMBOLS = _NON_CRATE_PATH_ROOTS | frozenset(
+NON_CRATE_RUST_SYMBOLS = _NON_CRATE_PATH_ROOTS | frozenset(
     {
         # Common stdlib methods / functions
         "flush", "checked_add", "checked_sub", "checked_mul", "checked_div",
@@ -179,7 +186,7 @@ _NON_CRATE_RUST_SYMBOLS = _NON_CRATE_PATH_ROOTS | frozenset(
 # Additional conceptual, protocol, tool, and external-crate tokens that appear
 # in backticks on lesson lines linking to `examples/<crate>` or inside
 # `examples/README.md` without being symbols defined inside the local crate.
-_NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
+NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
     {
         "Axum", "Tokio", "gRPC", "GraphQL", "DataLoader", "WebAuthn",
         "RememberMe", "CSV", "EXIF", "HTML", "ETag", "JWKS", "JWS", "PAE",
@@ -237,8 +244,8 @@ def _iter_local_workspace_path_deps(
     elif not manifest.is_file():
         return []
     try:
-        data = tomllib.loads(snapshot_read_text(manifest))
-    except (tomllib.TOMLDecodeError, OSError):
+        data = load_manifest(manifest)
+    except (TOMLDecodeError, OSError):
         return []
 
     examples_root = (

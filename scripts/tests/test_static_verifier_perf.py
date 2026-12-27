@@ -322,5 +322,98 @@ class TestExclusionPrefilterParity(unittest.TestCase):
         self.assertEqual(readme_errors, [])
 
 
+class TestSnapshotFenceAndResolverCaches(unittest.TestCase):
+    """Verify single-pass fence caching, shared CargoWorkspaceResolver, and 0 IPC misses in hot paths."""
+
+    def test_fence_extractors_parse_once_per_unique_content_on_snapshot(self) -> None:
+        from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+        from verifier.core import code_block as cb_mod
+        from verifier.core import strip_fenced_blocks as sfb_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            md = _write(
+                root / "level-01-foundations" / "01-demo.md",
+                "# Demo\n\nProse line.\n\n```rust\nfn main() {}\n```\n",
+            )
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                text = snap.read_text(md)
+                with mock.patch.object(
+                    cb_mod, "parse_fence_open", wraps=cb_mod.parse_fence_open
+                ) as extract_spy, mock.patch.object(
+                    sfb_mod, "parse_fence_open", wraps=sfb_mod.parse_fence_open
+                ) as strip_spy:
+                    b1 = extract_fenced_blocks(md, text)
+                    calls_after_first_extract = extract_spy.call_count
+                    b2 = extract_fenced_blocks(md, text)
+                    self.assertEqual(b1, b2)
+                    self.assertEqual(
+                        extract_spy.call_count,
+                        calls_after_first_extract,
+                        "extract_fenced_blocks must hit RepoSnapshot cache on repeat calls",
+                    )
+
+                    s1 = strip_fenced_blocks_for_links(text)
+                    calls_after_first_strip = strip_spy.call_count
+                    s2 = strip_fenced_blocks_for_links(text)
+                    self.assertEqual(s1, s2)
+                    self.assertEqual(
+                        strip_spy.call_count,
+                        calls_after_first_strip,
+                        "strip_fenced_blocks_for_links must hit RepoSnapshot cache on repeat calls",
+                    )
+
+    def test_shared_workspace_resolver_reused_across_snapshot(self) -> None:
+        from verifier.parsers import get_shared_workspace_resolver
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                r1 = get_shared_workspace_resolver(root)
+                r2 = get_shared_workspace_resolver(root)
+                self.assertIs(r1, r2)
+
+    def test_duplicate_ct_eq_and_passthrough_wrapper_trigger_zero_post_prewarm_ipc(self) -> None:
+        from verifier.core import extract_fenced_blocks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            md = _write(
+                root / "level-09-networking-crypto-and-pqc" / "02-ct.md",
+                "# Demo\n\n```rust\n// comment\npub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n```\n",
+            )
+            rs = _write(
+                root / "examples" / "demo-consumer" / "src" / "lib.rs",
+                "pub fn verify_tok(tok: &str) -> bool {\n    token_primitives::verify_tok(tok)\n}\n",
+            )
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                md_text = snap.read_text(md)
+                blocks = extract_fenced_blocks(md, md_text)
+                rust_audit.prewarm_snapshot_snippets(snap, [b.body for b in blocks])
+                rs_text = snap.read_text(rs)
+                masked = rust_audit.lex_rust2024_via_audit(rs_text).masked_code
+                with mock.patch.object(
+                    rust_audit,
+                    "run_ex_guard_audit_batch",
+                    wraps=rust_audit.run_ex_guard_audit_batch,
+                ) as audit_spy:
+                    errs1: list[str] = []
+                    security_checks.verify_duplicate_ct_eq_definitions(md, blocks, root, errs1)
+                    errs2: list[str] = []
+                    security_checks.verify_shared_primitive_deduplication(
+                        rs_text, masked, "examples/demo-consumer/src/lib.rs", errs2
+                    )
+                    self.assertEqual(
+                        audit_spy.call_count,
+                        0,
+                        f"Expected 0 post-prewarm IPC calls, got {audit_spy.call_count}",
+                    )
+                    self.assertEqual(errs1, [])
+                    self.assertTrue(any("pass-through wrapper" in e for e in errs2), errs2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,12 +5,9 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import (
-    HARDENING_APPENDIX_HEADING_RE, classify_block, extract_fenced_blocks, should_skip_block,
-    strip_fenced_blocks_for_links,
-)
+from verifier.core import HARDENING_APPENDIX_HEADING_RE, extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import symbol_index_via_audit
+from verifier.rust_audit import classify_block, should_skip_block, symbol_index_via_audit
 
 from .arabic_glossary_registry import (
     CONTEXT_AWARE_CALQUE_RULES,
@@ -33,6 +30,8 @@ def verify_let_underscore_drop_myth(
     - Bare local bindings (`let _ = permit;`) from temporary expressions (`let _ = expr();` / `let _ = sem.acquire().await;`).
     - Accurate myth-busting explanations that explicitly state `let _ = <ident>;` does NOT drop immediately.
     """
+    if "let _" not in text:
+        return
     rel_posix = file_path.relative_to(repo_root).as_posix()
     suffix = file_path.suffix.lower()
     if suffix == ".md":
@@ -123,6 +122,12 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
 _INLINE_CODE_STRIP_RE = re.compile(r"`([^`]*)`")
 _ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 _URL_STRIP_RE = re.compile(r"https?://\S+")
+_ARABIC_CALQUE_ANY_RE = re.compile(
+    "|".join(f"(?:{pat.pattern})" for pat, _ in _ARABIC_CALQUE_LEXICON)
+)
+_CONTEXT_AWARE_CALQUE_ANY_RE = re.compile(
+    "|".join(f"(?:{rule.pattern.pattern})" for rule in CONTEXT_AWARE_CALQUE_RULES)
+)
 
 
 def _strip_non_arabic_inline_code(text: str) -> str:
@@ -170,6 +175,8 @@ def _check_arabic_terminology_text(
     in_rust_comment: bool = False,
     fenced_kind: Optional[str] = None,
 ) -> None:
+    if not _ARABIC_CHAR_RE.search(text):
+        return
     if fenced_kind == "text":
         scope = " (in fenced text block)"
     elif fenced_kind == "bash_comment":
@@ -194,12 +201,15 @@ def _check_arabic_terminology_text(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
                 f"`{term}`; use the English technical term `Reactor` instead"
             )
-        for pat, guidance in _ARABIC_CALQUE_LEXICON:
-            if pat.search(norm_text):
-                errors.append(
-                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
-                )
+        if _ARABIC_CALQUE_ANY_RE.search(norm_text):
+            for pat, guidance in _ARABIC_CALQUE_LEXICON:
+                if pat.search(norm_text):
+                    errors.append(
+                        f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
+                    )
 
+    if not _CONTEXT_AWARE_CALQUE_ANY_RE.search(norm_text):
+        return
     prose_only = normalize_arabic_diacritics(
         _URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
     )
@@ -231,6 +241,8 @@ def verify_arabic_terminology_hygiene(
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
     repo `.md` files (prose, fenced Rust comments, `text` diagrams, and `bash` comments)
     and `.rs` comments/doc-comments."""
+    if not _ARABIC_CHAR_RE.search(text):
+        return
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
     suffix = rel.suffix.lower()
@@ -352,13 +364,13 @@ def verify_level09_crate_symbol_parity(
 
     from verifier.cargo_checks import (
         CrateSymbolIndex,
-        _NON_CRATE_EXAMPLE_PROSE_SYMBOLS,
-        _extract_candidate_rust_symbols,
-        _get_example_crate_symbols,
-        _symbol_exists_in_crate,
+        NON_CRATE_EXAMPLE_PROSE_SYMBOLS,
+        extract_candidate_rust_symbols,
+        get_example_crate_symbols,
+        symbol_exists_in_crate,
     )
 
-    non_crate = _NON_CRATE_EXAMPLE_PROSE_SYMBOLS | _LEVEL_09_NON_CRATE_PROSE_SYMBOLS
+    non_crate = NON_CRATE_EXAMPLE_PROSE_SYMBOLS | _LEVEL_09_NON_CRATE_PROSE_SYMBOLS
     inline_fn_defs = _collect_level09_self_contained_fn_defs(file_path, text)
     section_crates: List[str] = []
 
@@ -377,14 +389,14 @@ def verify_level09_crate_symbol_parity(
         allowed_syms = CrateSymbolIndex()
         for crate_name in target_crates:
             allowed_syms.merge(
-                _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)  # type: ignore[arg-type]
+                get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)  # type: ignore[arg-type]
             )
         crate_label = ", ".join(target_crates)
 
-        for sym in _extract_candidate_rust_symbols(line, extra_non_crate=non_crate):
+        for sym in extract_candidate_rust_symbols(line, extra_non_crate=non_crate):
             if "::" not in sym and sym in inline_fn_defs:
                 continue
-            if not _symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
+            if not symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
                 errors.append(
                     f"{rel_posix}:{line_no}: level09-crate-symbol-parity lint: prose cites "
                     f"`{sym}` alongside `{crate_label}`, but that symbol is missing, private-only, "

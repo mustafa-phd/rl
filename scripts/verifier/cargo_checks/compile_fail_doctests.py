@@ -5,13 +5,13 @@ from __future__ import annotations
 import concurrent.futures
 import pathlib
 import re
-import tomllib
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from verifier.core import (
-    CompileFailDoctest, REQUIRED_WORKSPACE_EDITION, Stats, _miri_manifest_text,
-    _rustc_worker_count,
+    CompileFailDoctest, REQUIRED_WORKSPACE_EDITION, Stats, miri_manifest_text,
+    rustc_worker_count,
 )
 from verifier.snapshot import (
+    TOMLDecodeError, load_toml_text,
     snapshot_iter_manifests, snapshot_iter_rs_files, snapshot_read_text,
 )
 
@@ -54,7 +54,7 @@ def _run_doctest_batch_for_workspace(
             return []
 
     escalated: List[Tuple[int, Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = []
-    workers = min(_rustc_worker_count(), len(tasks))
+    workers = min(rustc_worker_count(), len(tasks))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         results = list(
             executor.map(
@@ -160,7 +160,7 @@ def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
     crate_dir = tmp_dir / "miri_check"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
     (crate_dir / "Cargo.toml").write_text(
-        _miri_manifest_text(REQUIRED_WORKSPACE_EDITION),
+        miri_manifest_text(REQUIRED_WORKSPACE_EDITION),
         encoding="utf-8",
     )
     return crate_dir
@@ -203,8 +203,8 @@ def verify_bincode_ban_manifests(
             if "bincode" not in text.lower():
                 continue
             try:
-                data = tomllib.loads(text)
-            except tomllib.TOMLDecodeError:
+                data = load_toml_text(text)
+            except TOMLDecodeError:
                 continue
             for section, dep_tbl in _iter_dep_tables(data):
                 for dep_name, dep_spec in dep_tbl.items():
@@ -254,8 +254,8 @@ def _check_profile_release_split_debuginfo(
         return
 
     try:
-        data = tomllib.loads(toml_text)
-    except tomllib.TOMLDecodeError:
+        data = load_toml_text(toml_text)
+    except TOMLDecodeError:
         # Fallback section-aware line parser for partial Markdown TOML snippets (e.g. with `...`).
         in_profile_release = False
         split_val: Optional[str] = None

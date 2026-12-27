@@ -6,13 +6,19 @@ import pathlib
 import re
 from typing import List
 from verifier.core import (
-    COURSE_FORBIDDEN_WORDPRESS_RE, LESSON_FORBIDDEN_MACOS_DARWIN_RE,
-    LESSON_FORBIDDEN_WINDOWS_PE_RE, LESSON_INCIDENTAL_MACHO_RE, LESSON_MACHO_TERM_RE,
-    README_OUT_OF_SCOPE_DISCLAIMER_RE, _is_fence_close, _parse_fence_open,
-    extract_fenced_blocks, strip_fenced_blocks_for_links, strip_line_comments,
+    COURSE_FORBIDDEN_WORDPRESS_RE,
+    LESSON_FORBIDDEN_MACOS_DARWIN_RE,
+    LESSON_FORBIDDEN_WINDOWS_PE_RE,
+    LESSON_INCIDENTAL_MACHO_RE,
+    LESSON_MACHO_TERM_RE,
+    README_OUT_OF_SCOPE_DISCLAIMER_RE,
+    is_fence_close,
+    parse_fence_open,
+    extract_fenced_blocks,
+    strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import snapshot_read_text
 
 from .let_underscore_drop import (
@@ -460,12 +466,12 @@ def verify_excluded_platform_domains(
     fence_len = 0
     for line_no, line in enumerate(text.splitlines(), 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
-        elif _is_fence_close(line, fence_char, fence_len):
+        elif is_fence_close(line, fence_char, fence_len):
             in_fence = False
             continue
 

@@ -9,14 +9,19 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.cargo_checks import (
-    _NON_CRATE_RUST_SYMBOLS, _STARTER_LAB_MARKER_RE, _extract_linked_exercise_crates,
+    NON_CRATE_RUST_SYMBOLS, STARTER_LAB_MARKER_RE, extract_linked_exercise_crates,
 )
 from verifier.core import (
-    ACTIVE_NO_STD_RE, BLOCKQUOTE_PREFIX_RE, CARGO_TOML_PACKAGE_NAME_RE,
-    HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    classify_block, extract_fenced_blocks,
+    ACTIVE_NO_STD_RE,
+    BLOCKQUOTE_PREFIX_RE,
+    CARGO_TOML_PACKAGE_NAME_RE,
+    HTML_DETAILS_SUMMARY_RE,
+    MARKDOWN_HEADING_RE,
+    MARKDOWN_HR_RE,
+    MARKDOWN_LIST_ITEM_RE,
+    extract_fenced_blocks,
 )
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
@@ -370,7 +375,7 @@ def _collect_exercise_public_types(
     exercise crate's `src/` tree, excluding generic stdlib/trait names and `*Error` types."""
     if not exercise_src_dir.is_dir():
         return {}
-    exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    exempt = NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
     result: Dict[str, str] = {}
     for rs_file in snapshot_iter_rs_files(exercise_src_dir):
         if not rs_file.is_file():
@@ -404,9 +409,9 @@ def _collect_prose_drift_exempt_lines(
     n = len(raw_lines)
     exempt_lines: Set[int] = set()
     for idx, line in enumerate(raw_lines):
-        ex_crates, has_examples = _extract_linked_exercise_crates(line, md_file, repo_root)
+        ex_crates, has_examples = extract_linked_exercise_crates(line, md_file, repo_root)
         is_lab_callout = bool(
-            ex_crates or has_examples or _STARTER_LAB_MARKER_RE.search(line)
+            ex_crates or has_examples or STARTER_LAB_MARKER_RE.search(line)
         )
         if (
             is_lab_callout

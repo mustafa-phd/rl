@@ -7,15 +7,22 @@ import pathlib
 import re
 import subprocess
 import sys
-import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    CodeBlock, REQUIRED_WORKSPACE_EDITION, RUNTIME_MARKER_RE, RUSTC_EMITTED_ERROR_CODE_RE,
-    extract_block_expected_error_codes, first_diagnostic_line,
-    has_uncoded_compile_fail_marker, should_skip_block,
+    CodeBlock,
+    REQUIRED_WORKSPACE_EDITION,
+    RUNTIME_MARKER_RE,
+    RUSTC_EMITTED_ERROR_CODE_RE,
+    first_diagnostic_line,
+    has_uncoded_compile_fail_marker,
 )
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.rust_audit import (
+    extract_block_expected_error_codes,
+    lex_rust2024_via_audit,
+    should_skip_block,
+    symbol_index_via_audit,
+)
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
@@ -151,7 +158,7 @@ def _collect_ws_dep_versions(manifest: pathlib.Path) -> Dict[str, Tuple[int, ...
     """Read preferred semver prefixes from a Cargo.toml's `[workspace.dependencies]` or `[dependencies]`."""
     ws_dep_versions: Dict[str, Tuple[int, ...]] = {}
     try:
-        ws_data = tomllib.loads(snapshot_read_text(manifest))
+        ws_data = load_manifest(manifest)
         for table in (
             ws_data.get("workspace", {}).get("dependencies", {}),
             ws_data.get("dependencies", {}),
@@ -171,7 +178,7 @@ def _collect_ws_dep_versions(manifest: pathlib.Path) -> Dict[str, Tuple[int, ...
                     parts = tuple(int(p) for p in re.findall(r"\d+", ver_str))
                     if parts:
                         ws_dep_versions[cname] = parts
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, TOMLDecodeError):
         pass
     return ws_dep_versions
 

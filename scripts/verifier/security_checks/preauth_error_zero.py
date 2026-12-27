@@ -7,7 +7,7 @@ import re
 from typing import List, Optional, Tuple
 from verifier.core import (
     RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
-    _mask_spans,
+    mask_spans,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -192,7 +192,7 @@ def verify_preauth_error_zero_alloc_guardrails(
 
     if candidate_enums:
         lex = lex_rust2024_via_audit(filtered_raw)
-        code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+        code_no_attrs = mask_spans(lex.masked_code, lex.attr_spans)
         line_ranges = lex.line_ranges
         num_lines = len(line_ranges)
 
@@ -271,7 +271,7 @@ def verify_policy_struct_encapsulation_guardrails(
     if not candidates:
         return
     lex = lex_rust2024_via_audit(filtered_raw)
-    code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+    code_no_attrs = mask_spans(lex.masked_code, lex.attr_spans)
     line_ranges = lex.line_ranges
     num_lines = len(line_ranges)
     for st in candidates:

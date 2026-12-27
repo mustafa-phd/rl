@@ -10,7 +10,7 @@ import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ACTIVE_NO_STD_RE, REQUIRED_WORKSPACE_EDITION,
-    _rustc_worker_count, extract_fenced_blocks,
+    rustc_worker_count, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, prewarm_snapshot_snippets,
@@ -428,7 +428,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                         return fallback_err
                     return err_msg if comp.returncode == 0 else fallback_err
 
-                workers = min(_rustc_worker_count(), len(pending_probes))
+                workers = min(rustc_worker_count(), len(pending_probes))
                 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
                     for probe_err in executor.map(_run_probe, pending_probes):
                         if probe_err is not None:

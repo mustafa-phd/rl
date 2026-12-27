@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import pathlib
 import re
-import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    ALL_MILESTONE_COVERAGE_RE, EX_CRATE_LEVEL_RE, _crate_package_name,
-    _parse_workspace_members, classify_block,
+    ALL_MILESTONE_COVERAGE_RE,
+    EX_CRATE_LEVEL_RE,
+    crate_package_name,
+    parse_workspace_members,
     extract_fenced_blocks,
 )
 from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, collect_all_declared_dep_extra_features,
-    expand_feature_activations,
+    expand_feature_activations, get_shared_workspace_resolver,
 )
-from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
 
 from .embedded_drill_solutions import (
     _L09_ANTI_SPOILER_PATTERNS, _L09_DEBUG_IMPL_RE, _L09_SECRET_TUPLE_32_RE,
@@ -278,7 +279,7 @@ def verify_exercise_readme_inventory(
     """Verify `exercises/README.md` documents every `exercises/*/tests/*.rs` integration test
     and accurately reflects `src/milestone.rs` coverage across all exercise crates."""
     exercises_dir = repo_root / "exercises"
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     readme_path = exercises_dir / "README.md"
     if not members or not readme_path.is_file():
         return
@@ -376,11 +377,11 @@ def _crate_external_dependency_names(
     next_visited = visited | {resolved}
 
     try:
-        data = tomllib.loads(snapshot_read_text(resolved))
-    except (tomllib.TOMLDecodeError, OSError):
+        data = load_manifest(resolved)
+    except (TOMLDecodeError, OSError):
         return set()
 
-    resolver = _resolver if _resolver is not None else CargoWorkspaceResolver(repo_root)
+    resolver = _resolver if _resolver is not None else get_shared_workspace_resolver(repo_root)
     # Always re-resolve workspace context for `resolved` so cross-workspace path dependencies
     # (e.g. `exercises/*` -> `examples/*`) inherit from their own enclosing workspace.
     ws_ctx = resolver.get_workspace_context(resolved)
@@ -460,8 +461,8 @@ def _crate_external_dependency_names(
                     ext.add(dep_name)
                     continue
                 try:
-                    dep_data = tomllib.loads(snapshot_read_text(dep_manifest))
-                except (tomllib.TOMLDecodeError, OSError):
+                    dep_data = load_manifest(dep_manifest)
+                except (TOMLDecodeError, OSError):
                     ext.add(dep_name)
                     continue
                 forwarded = dep_extra_features.get(dep_name, set())
@@ -493,8 +494,8 @@ def _lockfile_has_external_packages(
     if not lock_path.is_file():
         return False
     try:
-        data = tomllib.loads(snapshot_read_text(lock_path))
-    except tomllib.TOMLDecodeError:
+        data = load_manifest(lock_path)
+    except TOMLDecodeError:
         return False
     packages = data.get("package")
     if not isinstance(packages, list):
@@ -525,14 +526,14 @@ def _classify_exercise_external_deps(
     crates_with_direct_deps: Set[str] = set()
 
     for member in members:
-        pkg_name = _crate_package_name(exercises_dir / member)
+        pkg_name = crate_package_name(exercises_dir / member)
         workspace_pkgs.add(pkg_name)
         workspace_pkgs.add(member)
 
     for member in members:
         crate_dir = exercises_dir / member
         manifest = crate_dir / "Cargo.toml"
-        pkg_name = _crate_package_name(crate_dir)
+        pkg_name = crate_package_name(crate_dir)
         if _crate_external_dependency_names(
             manifest, workspace_pkgs, repo_root, include_dev=True, include_cfg_targets=True, walk_workspace_members=True
         ):

@@ -220,9 +220,9 @@ class TestWave2DVerifierHardening(unittest.TestCase):
     def test_external_bin_execution_helper_skips_servers_trybuild_and_allowlist(self) -> None:
         from verifier.cargo_checks import (
             _EXT_IDENT_RE,
-            _mask_rust_strings_and_comments,
             _should_execute_external_bin,
         )
+        from verifier.rust_audit import lex_rust2024_via_audit
 
         def _check(body: str) -> bool:
             block = verify_course.CodeBlock(
@@ -232,7 +232,7 @@ class TestWave2DVerifierHardening(unittest.TestCase):
                 info="rust",
                 body=body,
             )
-            masked = _mask_rust_strings_and_comments(body)
+            masked = lex_rust2024_via_audit(body).masked_code
             idents = set(_EXT_IDENT_RE.findall(masked))
             return _should_execute_external_bin(
                 block, "level-09-networking-crypto-and-pqc/02-demo.md", masked, idents

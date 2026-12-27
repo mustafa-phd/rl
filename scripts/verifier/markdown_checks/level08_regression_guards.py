@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pathlib
 from typing import List
-from verifier.core import extract_fenced_blocks, strip_line_comments
+from verifier.core import extract_fenced_blocks
+from verifier.rust_audit import strip_line_comments
 from verifier.parsers import is_rust_fence_info
 
 from .level10_parity_guardrails import (

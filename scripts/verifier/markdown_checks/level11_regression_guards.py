@@ -23,7 +23,7 @@ from typing import List
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import (
-    _is_vulnerable_demo_block,
+    is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
 
@@ -129,7 +129,7 @@ def verify_w3c_traceparent_spec_guard(
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
         if not is_rust_fence_info(block.info):
             continue
-        if _is_vulnerable_demo_block(block):
+        if is_vulnerable_demo_block(block):
             continue
         verify_traceparent_rust_code_guard(
             block.body,

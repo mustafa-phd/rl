@@ -15,13 +15,10 @@ import pathlib
 import re
 from typing import List
 
-from verifier.core import (
-    extract_fenced_blocks,
-    strip_fenced_blocks_for_links,
-    strip_line_comments,
-)
+from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.rust_audit import strip_line_comments
 from verifier.parsers import is_rust_fence_info
-from verifier.security_checks import _is_vulnerable_demo_block
+from verifier.security_checks import is_vulnerable_demo_block
 
 _TWO_256_RE = re.compile(
     r"(?:2\s*(?:\^|\*\*)\s*\{?\s*256\s*\}?|2²⁵⁶|\b256[- ]?(?:bit|بت)\b)",
@@ -112,7 +109,7 @@ def verify_dataloader_new_caching_myth(
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
         if not is_rust_fence_info(block.info):
             continue
-        if _is_vulnerable_demo_block(block):
+        if is_vulnerable_demo_block(block):
             continue
         code = strip_line_comments(block.body)
         if _DATALOADER_NEW_CALL_RE.search(code) and not _DATALOADER_NOCACHE_CLARIFICATION_RE.search(

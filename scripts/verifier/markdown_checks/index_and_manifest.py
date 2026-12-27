@@ -7,7 +7,7 @@ import re
 import sys
 import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set
-from verifier.core import _parse_workspace_members, strip_fenced_blocks_for_links
+from verifier.core import parse_workspace_members, strip_fenced_blocks_for_links
 from verifier.parsers import extract_markdown_http_link_urls
 from verifier.snapshot import snapshot_read_text
 
@@ -24,7 +24,7 @@ def _verify_workspace_manifest_parity(repo_root: pathlib.Path, errors: List[str]
     for ws_name in ("examples", "exercises"):
         ws_dir = repo_root / ws_name
         manifest = ws_dir / "Cargo.toml"
-        members = _parse_workspace_members(manifest)
+        members = parse_workspace_members(manifest)
         if members is None:
             continue
         manifest_rel = f"{ws_name}/Cargo.toml"

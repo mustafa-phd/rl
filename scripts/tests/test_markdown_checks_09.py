@@ -440,10 +440,17 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             self.assertIn("single-line `if ... { return ... }`", global_errors[0])
 
             short_guard = "if x == 0 { return None; }\n"
-            other_ok_block = self._make_block(root, short_guard)
-            other_ok_errors: list[str] = []
-            verify_course.verify_rust_block_line_length(other_ok_block, root, other_ok_errors)
-            self.assertEqual(other_ok_errors, [])
+            other_block = self._make_block(root, short_guard)
+            other_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(other_block, root, other_errors)
+            self.assertEqual(len(other_errors), 1, other_errors)
+            self.assertIn("single-line `if ... { return ... }`", other_errors[0])
+
+            multiline_guard = "if x == 0 {\n    return None;\n}\n"
+            ok_block = self._make_block(root, multiline_guard)
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
             for rel_str in (
                 "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
@@ -463,7 +470,7 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
                 l9_errors: list[str] = []
                 verify_course.verify_rust_block_line_length(l9_block, root, l9_errors)
                 self.assertEqual(len(l9_errors), 1, (rel_str, l9_errors))
-                self.assertIn("Level 9 refactored lessons", l9_errors[0])
+                self.assertIn("single-line `if ... { return ... }`", l9_errors[0])
 
                 clean_multiline = (
                     "if x == 0 {\n"

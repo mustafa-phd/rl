@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import pathlib
 import re
-import tomllib
 from typing import Dict, List, Optional, Tuple
-from verifier.core import _crate_package_name
-from verifier.snapshot import snapshot_read_text
+from verifier.core import crate_package_name
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
 
 from .workspace_cargo_commands import _verify_counting_allocator_miri_steps
 
@@ -30,7 +29,7 @@ def verify_ci_example_parity(
     for crate_dir in sorted(examples_root.iterdir()):
         if not crate_dir.is_dir() or crate_dir.name in ("target", ".git"):
             continue
-        pkg_name = _crate_package_name(crate_dir)
+        pkg_name = crate_package_name(crate_dir)
         main_rs = crate_dir / "src" / "main.rs"
         if main_rs.is_file():
             binaries.append((pkg_name, main_rs))
@@ -127,8 +126,8 @@ def _crate_has_cfg_loom_dev_deps(manifest_path: pathlib.Path) -> bool:
     if not manifest_path.is_file():
         return False
     try:
-        data = tomllib.loads(snapshot_read_text(manifest_path))
-    except tomllib.TOMLDecodeError:
+        data = load_manifest(manifest_path)
+    except TOMLDecodeError:
         return False
     targets = data.get("target")
     if not isinstance(targets, dict):

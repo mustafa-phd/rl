@@ -5,12 +5,15 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.core import (
-    CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE, classify_block,
-    extract_block_expected_error_codes, is_miri_compile_only_tool_block, should_skip_block,
-)
+from verifier.core import CodeBlock, RUST2024_LEGACY_ADDR_OF_MACRO_RE
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit,
+    classify_block,
+    extract_block_expected_error_codes,
+    is_miri_compile_only_tool_block,
+    lex_rust2024_via_audit,
+    should_skip_block,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import is_course_track_dir
 

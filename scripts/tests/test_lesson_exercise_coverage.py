@@ -74,7 +74,11 @@ class TestLessonExerciseCoverage(unittest.TestCase):
             self.assertTrue(any("does not exist on disk" in e for e in errors))
             self.assertTrue(any("define 0 unit/integration tests" in e for e in errors))
 
-    def test_verify_exercise_test_counts_invokes_lesson_coverage_guard(self) -> None:
+    def test_verify_lesson_exercise_coverage_wired_in_repo_phase_and_detects_unmapped(self) -> None:
+        repo_phase_src = (SCRIPTS_DIR / "verifier" / "cli" / "repo_phase.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("verify_lesson_exercise_coverage(repo_root, errors)", repo_phase_src)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             ex_dir = root / "exercises"
@@ -95,7 +99,7 @@ class TestLessonExerciseCoverage(unittest.TestCase):
             (lvl / "03-unmapped.md").write_text("# Unmapped\n", encoding="utf-8")
 
             errors: list[str] = []
-            verify_course.verify_exercise_test_counts(root, errors)
+            verify_course.verify_lesson_exercise_coverage(root, errors)
             self.assertTrue(
                 any("lesson-exercise-coverage lint" in e and "03-unmapped.md" in e for e in errors)
             )

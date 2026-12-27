@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import _is_fence_close, _parse_fence_open
+from verifier.core import is_fence_close, parse_fence_open
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 
@@ -42,7 +42,7 @@ def _scan_pedagogical_document(
 
     for line_no, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, info = opened
                 in_fence = True
@@ -67,7 +67,7 @@ def _scan_pedagogical_document(
                         heading_lines[key] = line_no
                 prose_lines.append((line_no, line))
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 if fence_is_rust:
                     rust_blocks.append(
                         (fence_start_line, "\n".join(fence_body), in_predict_section)
@@ -298,10 +298,6 @@ _TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
 
 
 _SECURITY_DRIFT_ALLOW_PRAGMA_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b", re.I)
-
-
-# Empty: `// typestate-lint: allow` is banned across all 12 curriculum levels.
-_TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST: frozenset[str] = frozenset()
 
 
 _PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")

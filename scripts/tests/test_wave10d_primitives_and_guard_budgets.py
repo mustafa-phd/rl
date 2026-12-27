@@ -14,7 +14,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import verify_course  # noqa: E402
 from verifier.security_checks.shared_primitive_deduplication import (  # noqa: E402
-    verify_rust_guard_function_lengths,
     verify_shared_primitive_deduplication,
 )
 
@@ -169,35 +168,25 @@ class TestWave10DPrimitivesAndGuardBudgets(unittest.TestCase):
             self.assertEqual([e for e in errors if "shared-primitive-dedup lint" in e], [])
 
     def test_rust_guard_function_length_budget_enforces_150_line_limit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            guard_rs = root / "exercises" / "ex-guard-audit" / "src" / "monolith.rs"
-            guard_rs.parent.mkdir(parents=True)
-            # 152 lines total (> 150)
-            body_lines = "\n".join(f"    let _v{i} = {i};" for i in range(150))
-            long_fn = f"pub fn too_long() {{\n{body_lines}\n}}\n"
-            guard_rs.write_text(long_fn, encoding="utf-8")
+        # 152 lines total (> 150)
+        body_lines = "\n".join(f"    let _v{i} = {i};" for i in range(150))
+        long_fn = f"pub fn too_long() {{\n{body_lines}\n}}\n"
 
-            errors: list[str] = []
-            verify_rust_guard_function_lengths(root, errors)
-            self.assertEqual(len(errors), 1, errors)
-            self.assertIn("guard-fn-length-budget lint", errors[0])
-            self.assertIn("too_long", errors[0])
+        direct_errors: list[str] = []
+        verify_shared_primitive_deduplication(
+            long_fn, long_fn, "exercises/ex-guard-audit/src/monolith.rs", direct_errors
+        )
+        self.assertEqual(len(direct_errors), 1, direct_errors)
+        self.assertIn("guard-fn-length-budget lint", direct_errors[0])
+        self.assertIn("too_long", direct_errors[0])
 
-            # Direct call via verify_shared_primitive_deduplication also catches it
-            direct_errors: list[str] = []
-            verify_shared_primitive_deduplication(
-                long_fn, long_fn, "exercises/ex-guard-audit/src/monolith.rs", direct_errors
-            )
-            self.assertEqual(len(direct_errors), 1, direct_errors)
-            self.assertIn("guard-fn-length-budget lint", direct_errors[0])
-
-            # Short function (<= 150 lines) passes
-            short_fn = "pub fn focused_helper() -> usize { 42 }\n"
-            guard_rs.write_text(short_fn, encoding="utf-8")
-            errors = []
-            verify_rust_guard_function_lengths(root, errors)
-            self.assertEqual(errors, [])
+        # Short function (<= 150 lines) passes
+        short_fn = "pub fn focused_helper() -> usize { 42 }\n"
+        errors: list[str] = []
+        verify_shared_primitive_deduplication(
+            short_fn, short_fn, "exercises/ex-guard-audit/src/monolith.rs", errors
+        )
+        self.assertEqual(errors, [])
 
     def test_escape_html_and_safe_utf8_prefix_dedup_outside_redact_primitives(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

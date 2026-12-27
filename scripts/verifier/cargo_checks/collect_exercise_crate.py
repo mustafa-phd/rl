@@ -16,7 +16,7 @@ from verifier.snapshot import (
 from .miri_block import (
     CrateSymbolIndex, _CANDIDATE_IDENT_RE, _CANDIDATE_MACRO_RE, _CANDIDATE_PATH_RE,
     _FALLBACK_RUST_FILE_SYMBOL_CACHE, _FALLBACK_RUST_FILE_SYMBOL_CACHE_MAX_SIZE,
-    _GENERIC_ARGS_RE, _MARKDOWN_LINK_SPAN_RE, _NON_CRATE_PATH_ROOTS, _NON_CRATE_RUST_SYMBOLS,
+    _GENERIC_ARGS_RE, _MARKDOWN_LINK_SPAN_RE, _NON_CRATE_PATH_ROOTS, NON_CRATE_RUST_SYMBOLS,
     _RUST_FILE_SYMBOL_CACHE_LOCK, _SNAPSHOT_RUST_FILE_SYMBOL_CACHE,
     _build_rust_file_symbol_index, _iter_local_workspace_path_deps,
 )
@@ -141,7 +141,7 @@ def _get_exercise_crate_symbols(
     return syms
 
 
-def _get_example_crate_symbols(
+def get_example_crate_symbols(
     repo_root: pathlib.Path,
     crate_name: str,
     cache: Optional[Dict[str, CrateSymbolIndex]] = None,
@@ -159,13 +159,13 @@ def _get_example_crate_symbols(
     return syms
 
 
-def _extract_candidate_rust_symbols(
+def extract_candidate_rust_symbols(
     text: str,
     extra_non_crate: frozenset[str] = frozenset(),
 ) -> List[str]:
     """Extract crate-local candidate Rust symbols (`ident`, `macro!`, `Type::method`, `Type<T>`)
     from backticked spans outside Markdown links, filtering out CLI/stdlib/path/flag tokens."""
-    non_crate = _NON_CRATE_RUST_SYMBOLS | extra_non_crate if extra_non_crate else _NON_CRATE_RUST_SYMBOLS
+    non_crate = NON_CRATE_RUST_SYMBOLS | extra_non_crate if extra_non_crate else NON_CRATE_RUST_SYMBOLS
     non_crate_roots = _NON_CRATE_PATH_ROOTS | extra_non_crate if extra_non_crate else _NON_CRATE_PATH_ROOTS
     cleaned = _MARKDOWN_LINK_SPAN_RE.sub("", text)
     candidates: List[str] = []
@@ -221,7 +221,7 @@ def _extract_candidate_rust_symbols(
     return candidates
 
 
-def _symbol_exists_in_crate(
+def symbol_exists_in_crate(
     symbol: str,
     crate_symbols: CrateSymbolIndex,
     *,
@@ -395,7 +395,7 @@ def _extract_line_linked_targets(
     return formal_files, example_crates, exercise_crates, has_examples
 
 
-def _extract_linked_exercise_crates(
+def extract_linked_exercise_crates(
     line: str,
     file_path: pathlib.Path,
     repo_root: pathlib.Path,

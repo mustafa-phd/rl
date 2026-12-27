@@ -5,12 +5,12 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List, Set
-from verifier.core import (
-    _find_matching_paren_end, classify_block,
-    collect_markdown_files, extract_fenced_blocks,
-)
+from verifier.core import find_matching_paren_end, collect_markdown_files, extract_fenced_blocks
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, crate_id_for_rs_path, get_cfg_test_spans_via_audit,
+    audit_ast_checks_via_audit,
+    classify_block,
+    crate_id_for_rs_path,
+    get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
 )
 from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
@@ -143,7 +143,7 @@ def verify_ttl_store_consumer_hygiene(
                     pos = match.start()
                     if _in_cfg_test(pos):
                         continue
-                    close_end = _find_matching_paren_end(masked, match.end() - 1)
+                    close_end = find_matching_paren_end(masked, match.end() - 1)
                     if close_end is None:
                         continue
                     chain = _TTL_STORE_PANIC_CHAIN_RE.match(masked[close_end:])
@@ -208,7 +208,7 @@ def verify_ttl_store_consumer_hygiene(
                             i += 1
                     if i >= n or masked[i] != "(":
                         continue
-                    params_end = _find_matching_paren_end(masked, i)
+                    params_end = find_matching_paren_end(masked, i)
                     if params_end is None:
                         continue
                     params_text = masked[i + 1 : params_end - 1]

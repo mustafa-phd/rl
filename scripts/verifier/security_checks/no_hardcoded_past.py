@@ -5,7 +5,8 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List
-from verifier.core import CodeBlock, extract_fenced_blocks, strip_line_comments
+from verifier.core import CodeBlock, extract_fenced_blocks
+from verifier.rust_audit import strip_line_comments
 from verifier.snapshot import is_course_track_dir, snapshot_read_text, snapshot_rel_posix
 
 from .shared_primitive_deduplication import (

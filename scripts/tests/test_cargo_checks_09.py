@@ -132,7 +132,7 @@ class TestExternalCrateCompilationPart1(unittest.TestCase):
 
         excluded_sets = (
             cargo_rust_block.HOST_IMPOSSIBLE_EXTERNAL_CRATES
-            | cargo_rust_block._OPTIONAL_NON_WORKSPACE_CRATES
+            | cargo_rust_block.OPTIONAL_NON_WORKSPACE_CRATES
         )
         for enabled_crate in (
             "async_graphql",

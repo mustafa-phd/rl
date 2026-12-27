@@ -426,7 +426,9 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
                 "fn real_test() {}\n",
                 encoding="utf-8",
             )
-            self.assertEqual(verify_course._count_crate_test_functions(crate_dir), 1)
+            from verifier import exercise_checks
+
+            self.assertEqual(sum(exercise_checks._count_crate_test_functions_by_file(crate_dir).values()), 1)
 
     def test_count_crate_test_functions_handles_tokio_test_and_excludes_cfg_attrs(self) -> None:
         from verifier import exercise_checks
@@ -479,7 +481,7 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
                     "tests/drills.rs": 1,
                 },
             )
-            self.assertEqual(verify_course._count_crate_test_functions(crate_dir), 5)
+            self.assertEqual(sum(per_file.values()), 5)
 
     def test_all_features_flag_usage_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

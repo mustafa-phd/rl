@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, strip_line_comments
+from verifier.core import CodeBlock
+from verifier.rust_audit import strip_line_comments
 
 _BOOL_LOGIN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
 _BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")

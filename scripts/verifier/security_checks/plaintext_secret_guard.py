@@ -5,8 +5,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from verifier.core import strip_line_comments
-from verifier.rust_audit import strip_cfg_test_via_audit
+from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
 
 # Length-prefixed plaintext API key / secret fingerprint format (e.g. `7:sk_live:3:k01:6:sec_v1`).
 _PLAINTEXT_LEN_PREFIXED_KEY_RE = re.compile(

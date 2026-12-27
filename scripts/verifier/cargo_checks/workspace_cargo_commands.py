@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import pathlib
 import re
-import tomllib
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS, ALLOWED_UNSAFE_OP_LINT_LEVELS,
     BLOCKQUOTE_PREFIX_RE, INLINE_CODE_RE, MIN_LEVEL12_DOCKER_RUST_VERSION,
     REQUIRED_WORKSPACE_EDITION, REQUIRED_WORKSPACE_RESOLVER, REQUIRED_WORKSPACE_RUST_VERSION,
     RUST_BOOKWORM_IMAGE_RE, RUST_DOCKER_IMAGE_OVERRIDE_RE, ZEROIZE_REQUIRED_CRYPTO_CRATES,
-    _is_fence_close, _parse_fence_open,
+    is_fence_close, parse_fence_open,
 )
 from verifier.core.basic_syntax_reteach_rule import ZEROIZE_TRANSITIVE_CRYPTO_CRATES
 from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import snapshot_iter_manifests, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_manifests, snapshot_read_text
 
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
 from .cargo_command_validation import _validate_cargo_command_line
@@ -47,7 +46,7 @@ def verify_workspace_cargo_commands(
     for line_no, raw_line in enumerate(lines, start=1):
         bq_stripped = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
         if in_fence:
-            if _is_fence_close(bq_stripped, fence_char, fence_len):
+            if is_fence_close(bq_stripped, fence_char, fence_len):
                 if fence_is_shell and buf:
                     _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
                     buf = ""
@@ -70,7 +69,7 @@ def verify_workspace_cargo_commands(
                 buf = ""
             continue
 
-        opened = _parse_fence_open(bq_stripped)
+        opened = parse_fence_open(bq_stripped)
         if opened is not None:
             in_fence = True
             fence_char, fence_len, info = opened
@@ -213,8 +212,8 @@ def _verify_examples_lockfile_hygiene(
     if not lock_path.is_file():
         return
     try:
-        lock_data = tomllib.loads(snapshot_read_text(lock_path))
-    except tomllib.TOMLDecodeError as exc:
+        lock_data = load_manifest(lock_path)
+    except TOMLDecodeError as exc:
         errors.append(f"examples/Cargo.lock: manifest-hygiene lint: invalid TOML: {exc}")
         return
 
@@ -307,8 +306,8 @@ def _verify_workspace_member_manifest_hygiene(
         checked_manifests.add(member_manifest.resolve())
         member_rel = f"{ws_name}/{member}/Cargo.toml"
         try:
-            mdata = tomllib.loads(snapshot_read_text(member_manifest))
-        except tomllib.TOMLDecodeError as exc:
+            mdata = load_manifest(member_manifest)
+        except TOMLDecodeError as exc:
             errors.append(f"{member_rel}: manifest-hygiene lint: invalid TOML: {exc}")
             continue
         parsed_members.append((member_rel, mdata))
@@ -377,8 +376,8 @@ def verify_workspace_manifest_hygiene(
         checked_manifests.add(manifest.resolve())
         manifest_rel = f"{ws_name}/Cargo.toml"
         try:
-            data = tomllib.loads(snapshot_read_text(manifest))
-        except tomllib.TOMLDecodeError as exc:
+            data = load_manifest(manifest)
+        except TOMLDecodeError as exc:
             errors.append(f"{manifest_rel}: manifest-hygiene lint: invalid TOML: {exc}")
             continue
 
@@ -471,8 +470,8 @@ def verify_workspace_manifest_hygiene(
             continue
         extra_rel = extra_manifest.relative_to(repo_root).as_posix()
         try:
-            edata = tomllib.loads(snapshot_read_text(extra_manifest))
-        except tomllib.TOMLDecodeError as exc:
+            edata = load_manifest(extra_manifest)
+        except TOMLDecodeError as exc:
             errors.append(f"{extra_rel}: manifest-hygiene lint: invalid TOML: {exc}")
             continue
         epkg = edata.get("package")
@@ -499,8 +498,8 @@ def _verify_exercises_alloc_budget_coverage(
     if not ex_ws.is_file():
         return
     try:
-        ws_data = tomllib.loads(snapshot_read_text(ex_ws))
-    except tomllib.TOMLDecodeError:
+        ws_data = load_manifest(ex_ws)
+    except TOMLDecodeError:
         return
     ws_table = ws_data.get("workspace")
     if not isinstance(ws_table, dict):
@@ -520,8 +519,8 @@ def _verify_exercises_alloc_budget_coverage(
             continue
         rel = manifest.relative_to(repo_root).as_posix()
         try:
-            mdata = tomllib.loads(snapshot_read_text(manifest))
-        except tomllib.TOMLDecodeError:
+            mdata = load_manifest(manifest)
+        except TOMLDecodeError:
             continue
         dev_deps = mdata.get("dev-dependencies")
         if not (isinstance(dev_deps, dict) and "rl-alloc-counter" in dev_deps):

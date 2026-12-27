@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import _crate_package_name, _parse_workspace_members
+from verifier.core import crate_package_name, parse_workspace_members
 
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _cargo_command_matches_helper_test,
@@ -44,7 +44,7 @@ def discover_featured_std_example_crates(
         discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
     )
     nostd_example_pkgs = {pkg for ws, pkg, _, _ in resolved_nostd if ws == "examples"}
-    members = _parse_workspace_members(examples_dir / "Cargo.toml")
+    members = parse_workspace_members(examples_dir / "Cargo.toml")
     candidate_dirs = (
         [examples_dir / m for m in members]
         if members
@@ -59,7 +59,7 @@ def discover_featured_std_example_crates(
         manifest = crate_dir / "Cargo.toml"
         if not manifest.is_file():
             continue
-        pkg_name = _crate_package_name(crate_dir)
+        pkg_name = crate_package_name(crate_dir)
         if pkg_name in nostd_example_pkgs:
             continue
         if _crate_declares_features(manifest):
@@ -122,7 +122,7 @@ def discover_featured_std_exercise_crates(
         discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
     )
     nostd_exercise_pkgs = {pkg for ws, pkg, _, _ in resolved_nostd if ws == "exercises"}
-    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    members = parse_workspace_members(exercises_dir / "Cargo.toml")
     candidate_dirs = (
         [exercises_dir / m for m in members]
         if members
@@ -137,7 +137,7 @@ def discover_featured_std_exercise_crates(
         manifest = crate_dir / "Cargo.toml"
         if not manifest.is_file():
             continue
-        pkg_name = _crate_package_name(crate_dir)
+        pkg_name = crate_package_name(crate_dir)
         if pkg_name in nostd_exercise_pkgs:
             continue
         if _crate_declares_features(manifest):

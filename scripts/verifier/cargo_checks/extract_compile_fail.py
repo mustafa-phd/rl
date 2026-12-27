@@ -7,14 +7,13 @@ import pathlib
 import re
 import subprocess
 import sys
-import tomllib
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
     CompileFailDoctest, DOCTEST_CRATE_ATTR_RE, DOCTEST_FN_MAIN_RE, REQUIRED_WORKSPACE_EDITION,
-    RUSTC_EMITTED_ERROR_CODE_RE, UNCODED_COMPILE_FAIL_MARKER_RE, _is_fence_close,
-    _parse_fence_open, first_diagnostic_line,
+    RUSTC_EMITTED_ERROR_CODE_RE, UNCODED_COMPILE_FAIL_MARKER_RE, is_fence_close,
+    parse_fence_open, first_diagnostic_line,
 )
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import load_manifest, snapshot_read_text
 
 
 def extract_compile_fail_doctests(
@@ -69,7 +68,7 @@ def extract_compile_fail_doctests(
             doc_line = doc_line[1:]
 
         if in_fence:
-            if _is_fence_close(doc_line, fence_char, fence_len):
+            if is_fence_close(doc_line, fence_char, fence_len):
                 results.append(
                     CompileFailDoctest(
                         file_path=file_path,
@@ -89,7 +88,7 @@ def extract_compile_fail_doctests(
             pending_uncoded_prefix = prefix
             continue
 
-        opened = _parse_fence_open(doc_line)
+        opened = parse_fence_open(doc_line)
         if opened is None:
             pending_uncoded_prefix = ""
             continue
@@ -162,7 +161,7 @@ def _find_owning_crate_and_workspace(
     while True:
         candidate = cur / "Cargo.toml"
         if candidate.is_file():
-            data = tomllib.loads(snapshot_read_text(candidate))
+            data = load_manifest(candidate)
             pkg = data.get("package")
             if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
                 crate_manifest = candidate
@@ -185,7 +184,7 @@ def _find_owning_crate_and_workspace(
     while True:
         candidate = cur / "Cargo.toml"
         if candidate.is_file():
-            data = tomllib.loads(snapshot_read_text(candidate))
+            data = load_manifest(candidate)
             if isinstance(data.get("workspace"), dict):
                 workspace_manifest = candidate
                 break

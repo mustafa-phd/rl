@@ -170,8 +170,8 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             (root / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
             (root / ".github" / "workflows" / "extra.yaml").write_text("name: Extra\n", encoding="utf-8")
 
-            extra = verify_course.collect_policy_extra_files(root)
-            rels = {p.relative_to(root).as_posix() for p in extra}
+            extra = list(verify_course.RepoSnapshot.build(root).policy_extra_files)
+            rels = {p.relative_to(root.resolve()).as_posix() for p in extra}
 
             self.assertIn("مصادر.txt", rels)
             self.assertIn("examples/demo/Cargo.toml", rels)
@@ -328,8 +328,8 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
                 "#!/usr/bin/env bash\n", encoding="utf-8"
             )
 
-            extra = verify_course.collect_policy_extra_files(root)
-            rels = {p.relative_to(root).as_posix() for p in extra}
+            extra = list(verify_course.RepoSnapshot.build(root).policy_extra_files)
+            rels = {p.relative_to(root.resolve()).as_posix() for p in extra}
 
             self.assertIn("scripts/check.sh", rels)
             self.assertIn("examples/demo/verify_formal.sh", rels)

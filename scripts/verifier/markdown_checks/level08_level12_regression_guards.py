@@ -24,16 +24,19 @@ import re
 from typing import List, Tuple
 
 from verifier.core import (
-    _find_matching_paren_end,
-    _split_top_level_commas,
-    classify_block,
+    find_matching_paren_end,
+    split_top_level_commas,
     extract_fenced_blocks,
     strip_fenced_blocks_for_links,
-    strip_line_comments,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.security_checks import _is_vulnerable_demo_block
+from verifier.rust_audit import (
+    classify_block,
+    lex_rust2024_via_audit,
+    strip_line_comments,
+    symbol_index_via_audit,
+)
+from verifier.security_checks import is_vulnerable_demo_block
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
@@ -129,12 +132,12 @@ def _extract_fn_param_names(masked_lines: List[str], start_line: int, fn_name: s
     if pos >= n or window[pos] != "(":
         return ()
 
-    close_idx = _find_matching_paren_end(window, pos)
+    close_idx = find_matching_paren_end(window, pos)
     if close_idx is None:
         return ()
     params_raw = window[pos + 1 : close_idx]
     names: List[str] = []
-    for part in _split_top_level_commas(params_raw):
+    for part in split_top_level_commas(params_raw):
         stripped = part.strip()
         if not stripped or stripped in ("self", "&self", "&mut self", "mut self"):
             continue
@@ -335,7 +338,7 @@ def verify_level08_level12_markdown_regression_guards(
         if not is_rust_fence_info(block.info):
             continue
         expectation, _ = classify_block(block)
-        if expectation != "positive" or _is_vulnerable_demo_block(block):
+        if expectation != "positive" or is_vulnerable_demo_block(block):
             continue
         loc = f"{rel_posix}:{block.line_no}"
         if need_norm:

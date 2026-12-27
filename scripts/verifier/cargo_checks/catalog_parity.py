@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Set, Tuple
 from verifier.core import (
-    MARKDOWN_TABLE_SEP_RE, _parse_workspace_members, strip_fenced_blocks_for_links,
+    MARKDOWN_TABLE_SEP_RE, parse_workspace_members, strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
@@ -310,7 +310,7 @@ def verify_exercises_catalog_subcrate_parity(
     if not manifest_path.is_file() or not readme_path.is_file():
         return
 
-    members = [m.strip().rstrip("/") for m in _parse_workspace_members(manifest_path) if m.strip()]
+    members = [m.strip().rstrip("/") for m in parse_workspace_members(manifest_path) if m.strip()]
     rows: Dict[str, Tuple[int, str]] = {}
     for line_no, line in strip_fenced_blocks_for_links(snapshot_read_text(readme_path)):
         stripped = line.strip()

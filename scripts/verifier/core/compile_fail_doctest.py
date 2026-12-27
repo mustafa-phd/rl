@@ -33,11 +33,3 @@ def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[List[pathlib.Path],
         return list(snap.doc_files), list(snap.lesson_files)
     snap = RepoSnapshot.build(repo_root)
     return list(snap.doc_files), list(snap.lesson_files)
-
-
-def collect_policy_extra_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
-    snap = get_active_snapshot(repo_root)
-    if snap is not None:
-        return list(snap.policy_extra_files)
-    snap = RepoSnapshot.build(repo_root)
-    return list(snap.policy_extra_files)

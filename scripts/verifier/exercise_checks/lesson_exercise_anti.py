@@ -5,11 +5,12 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.core import (
-    _is_fence_close, _parse_fence_open, classify_block, extract_fenced_blocks,
-)
+from verifier.core import is_fence_close, parse_fence_open, extract_fenced_blocks
 from verifier.rust_audit import (
-    get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
+    classify_block,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import snapshot_read_text
 
@@ -31,7 +32,7 @@ def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
     fence_len = 0
     for line_no, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
@@ -44,7 +45,7 @@ def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
                 ranges.append((start, line_no))
                 start = None
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
     if start is not None:
         ranges.append((start, len(lines) + 1))
@@ -395,7 +396,7 @@ def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
 
     for idx, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, _ = opened
                 in_fence = True
@@ -403,7 +404,7 @@ def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
                     prompt_lines.append(line)
                 continue
         else:
-            if _is_fence_close(line, fence_char, fence_len):
+            if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             if challenge_line is not None:
                 prompt_lines.append(line)

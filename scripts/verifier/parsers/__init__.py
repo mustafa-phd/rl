@@ -8,7 +8,6 @@ All Rust 2024 lexing and AST checks live in compiled Rust inside `ex-guard-audit
 
 from __future__ import annotations
 
-import tomllib
 
 import pathlib
 import re
@@ -23,7 +22,7 @@ from .parse_fence_info import (
 from .cargo_workspace_resolver import (
     CargoWorkspaceResolver, YamlParseError, _BLOCK_SCALAR_HEADER_RE, _YAML_ANCHOR_OR_ALIAS_RE,
     _YAML_EXPLICIT_TAG_RE, _check_unsupported_yaml_value_prefix, _parse_double_quoted_str,
-    _parse_single_quoted_str, _strip_yaml_inline_comment,
+    _parse_single_quoted_str, _strip_yaml_inline_comment, get_shared_workspace_resolver,
 )
 from .yaml_flow_parser import _FlowParser, _flow_collection_is_balanced, _split_yaml_mapping_line
 from .parse_yaml_workflow import _YamlWorkflowParser, parse_yaml_workflow

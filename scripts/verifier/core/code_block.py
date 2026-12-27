@@ -8,7 +8,7 @@ import pathlib
 import re
 from typing import List, Optional, Tuple
 from verifier.parsers import parse_fence_info_tokens
-from verifier.rust_audit import compute_line_ranges, lex_rust2024_via_audit
+from verifier.snapshot import get_active_snapshot
 
 from .basic_syntax_reteach_rule import CrossLevelTopicOwnershipRule
 
@@ -306,43 +306,14 @@ class Stats:
         self.miri_skipped += other.miri_skipped
 
 
-def _rustc_worker_count() -> int:
+def rustc_worker_count() -> int:
     return min(os.cpu_count() or 4, 8)
-
-
-def _is_ident_char(ch: str) -> bool:
-    return ch.isalnum() or ch == "_"
-
-
-_compute_line_ranges = compute_line_ranges
-
-
-def strip_line_comments(code: str) -> str:
-    """Strip Rust `//` line comments and nested `/* ... */` block comments outside string/char literals."""
-    lex = lex_rust2024_via_audit(code)
-    if not lex.comment_spans:
-        return code
-    out: List[str] = []
-    pos = 0
-    for cspan in lex.comment_spans:
-        if cspan.start > pos:
-            out.append(code[pos : cspan.start])
-        if cspan.is_block:
-            nl_count = cspan.text.count("\n")
-            if nl_count:
-                out.append("\n" * nl_count)
-            else:
-                out.append(" ")
-        pos = cspan.end
-    if pos < len(code):
-        out.append(code[pos:])
-    return "".join(out)
 
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
 
 
-def _parse_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
+def parse_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
     """Parse a CommonMark opening code fence line.
 
     Supports 3+ backticks or tildes with optional leading spaces/tabs (for
@@ -361,7 +332,7 @@ def _parse_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
     return fence_char, len(fence_seq), info.strip()
 
 
-def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+def is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     """Return True if `line` is a valid CommonMark closing fence for `(fence_char, fence_len)`."""
     raw = line.rstrip("\r\n")
     stripped = raw.lstrip(" \t")
@@ -371,14 +342,11 @@ def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     return rest.strip(" \t") == ""
 
 
-def extract_fenced_blocks(
-    file_path: pathlib.Path,
+def _parse_fenced_blocks_raw(
     text: str,
-    errors: Optional[List[str]] = None,
-    repo_root: Optional[pathlib.Path] = None,
-) -> List[CodeBlock]:
-    """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
-    blocks: List[CodeBlock] = []
+) -> Tuple[Tuple[Tuple[int, int, str, str, int], ...], Optional[int]]:
+    """Parse fenced code blocks from `text` into immutable tuples plus optional unclosed start line."""
+    raw_blocks: List[Tuple[int, int, str, str, int]] = []
     lines = text.splitlines(keepends=True)
     in_fence = False
     fence_char = ""
@@ -389,36 +357,62 @@ def extract_fenced_blocks(
 
     for idx, line in enumerate(lines, 1):
         if not in_fence:
-            opened = _parse_fence_open(line)
+            opened = parse_fence_open(line)
             if opened is not None:
                 fence_char, fence_len, info = opened
                 in_fence = True
                 start_line = idx
                 body_lines = []
         else:
-            if _is_fence_close(line, fence_char, fence_len):
-                blocks.append(
-                    CodeBlock(
-                        file_path=file_path,
-                        line_no=start_line,
-                        fence_len=fence_len,
-                        info=info,
-                        body="".join(body_lines),
-                        end_line=idx,
-                    )
+            if is_fence_close(line, fence_char, fence_len):
+                raw_blocks.append(
+                    (start_line, fence_len, info, "".join(body_lines), idx)
                 )
                 in_fence = False
             else:
                 body_lines.append(line)
 
-    if in_fence and errors is not None:
+    return tuple(raw_blocks), (start_line if in_fence else None)
+
+
+def extract_fenced_blocks(
+    file_path: pathlib.Path,
+    text: str,
+    errors: Optional[List[str]] = None,
+    repo_root: Optional[pathlib.Path] = None,
+) -> List[CodeBlock]:
+    """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
+    snap = get_active_snapshot()
+    if snap is not None:
+        cache = snap.get_cache("fenced_blocks")
+        cached = cache.get(text)
+        if cached is None:
+            cached = _parse_fenced_blocks_raw(text)
+            cache[text] = cached
+        raw_blocks, unclosed_start = cached
+    else:
+        raw_blocks, unclosed_start = _parse_fenced_blocks_raw(text)
+
+    blocks = [
+        CodeBlock(
+            file_path=file_path,
+            line_no=start_line,
+            fence_len=fence_len,
+            info=info,
+            body=body,
+            end_line=end_line,
+        )
+        for start_line, fence_len, info, body, end_line in raw_blocks
+    ]
+
+    if unclosed_start is not None and errors is not None:
         rel = file_path.relative_to(repo_root) if repo_root is not None else file_path
-        errors.append(f"{rel}:{start_line}: unclosed fenced code block")
+        errors.append(f"{rel}:{unclosed_start}: unclosed fenced code block")
 
     return blocks
 
 
-_MIRI_COMPILE_ONLY_TOOL_TAG_RE = re.compile(
+MIRI_COMPILE_ONLY_TOOL_TAG_RE = re.compile(
     r"^//\s*\[أداة:(?!.*\bbuild\.rs\b).*(?<![-/])\b(?:miri|asan|tsan|ub)\b(?![-/])",
     re.IGNORECASE,
 )

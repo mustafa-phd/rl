@@ -13,7 +13,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
-from verifier.cargo_checks.collect_exercise_crate import _extract_candidate_rust_symbols
+from verifier.cargo_checks.collect_exercise_crate import extract_candidate_rust_symbols
 from verifier.core import strip_fenced_blocks_for_links
 from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import snapshot_read_text, snapshot_resolved_root
@@ -254,8 +254,8 @@ def verify_level_readme_symbol_locations(
                 crate_part = ""
                 if rs_path.name == "milestone.rs" and "+" in paren_text:
                     paren_text, crate_part = paren_text.split("+", 1)
-                candidates = _extract_candidate_rust_symbols(paren_text)
-                crate_candidates = _extract_candidate_rust_symbols(crate_part) if crate_part else []
+                candidates = extract_candidate_rust_symbols(paren_text)
+                crate_candidates = extract_candidate_rust_symbols(crate_part) if crate_part else []
                 if not candidates and not crate_candidates:
                     continue
                 defined = _get_file_defined_symbols(rs_path, file_cache)

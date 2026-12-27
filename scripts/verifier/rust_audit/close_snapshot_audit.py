@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import pathlib
 import subprocess
 import threading
@@ -11,6 +12,7 @@ import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from verifier.snapshot import RepoSnapshot, get_active_snapshot, register_snapshot_close_hook
 
+from .batch_sharding import run_parallel_batch_shards
 from .rust_comment_span import (
     RustCommentSpan, RustConstSymbol, RustCrateAttrs, RustEnumSymbol, RustFnSymbol, RustImplSymbol,
     RustLexResult, RustMacroSymbol, RustModSymbol, RustStructField, RustStructSymbol,
@@ -214,6 +216,15 @@ def run_ex_guard_audit_batch(
     bin_path = resolve_ex_guard_audit_bin(
         snap.resolved_root if (snap is not None and repo_root is None) else repo_root
     )
+    workers = min(4, os.cpu_count() or 1)
+    if (
+        workers > 1
+        and len(requests) >= 128
+        and _should_use_persistent_worker(snap)
+        and subprocess.run is _REAL_SUBPROCESS_RUN
+        and subprocess.Popen is _REAL_SUBPROCESS_POPEN
+    ):
+        return run_parallel_batch_shards(bin_path, requests, workers)
     payload_str = json.dumps(
         {"requests": list(requests)},
         ensure_ascii=False,

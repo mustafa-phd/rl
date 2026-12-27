@@ -15,8 +15,11 @@ import contextvars
 import dataclasses
 import os
 import pathlib
+import tomllib
 from types import MappingProxyType
-from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+
+TOMLDecodeError = tomllib.TOMLDecodeError
 
 _SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".pytest_cache"})
 _CACHED_SUFFIXES = frozenset({".md", ".rs", ".sh", ".yml", ".yaml"})
@@ -118,6 +121,17 @@ class RepoSnapshot:
     _root_str: str = dataclasses.field(repr=False)
     _root_prefix: str = dataclasses.field(repr=False)
     _all_files_set: frozenset[str] = dataclasses.field(repr=False)
+    _runtime_caches: Dict[str, Any] = dataclasses.field(
+        default_factory=dict, repr=False, init=False
+    )
+
+    def get_cache(self, name: str) -> Dict[Any, Any]:
+        """Return a snapshot-scoped mutable dictionary for derived parse caches."""
+        cache = self._runtime_caches.get(name)
+        if cache is None:
+            cache = {}
+            self._runtime_caches[name] = cache
+        return cache
 
     @classmethod
     def build(cls, repo_root: pathlib.Path) -> RepoSnapshot:
@@ -433,11 +447,28 @@ def snapshot_iter_manifests(dir_path: pathlib.Path) -> List[pathlib.Path]:
     return _walk_dir_filtered(dir_path, name="Cargo.toml")
 
 
-def snapshot_iter_sh_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
-    """Return sorted `.sh` files under `dir_path` using the active `RepoSnapshot` when available."""
+def load_toml_text(text: str) -> Dict[str, Any]:
+    """Parse an inline TOML snippet using stdlib `tomllib`."""
+    return tomllib.loads(text)
+
+
+def load_manifest(path: pathlib.Path) -> Dict[str, Any]:
+    """Load and parse a TOML manifest (`Cargo.toml` / `Cargo.lock`) with per-snapshot caching."""
     snap = _ACTIVE_SNAPSHOT.get()
     if snap is not None:
-        rel = snap._rel_posix(dir_path)
+        rel = snap._rel_posix(path)
         if rel is not None:
-            return list(snap._sh_files_under_rel(rel))
-    return _walk_dir_filtered(dir_path, suffix=".sh")
+            cache = snap.get_cache("manifests")
+            if rel in cache:
+                cached = cache[rel]
+                if isinstance(cached, BaseException):
+                    raise cached
+                return cached
+            try:
+                parsed = tomllib.loads(snap.read_text(path))
+            except (tomllib.TOMLDecodeError, OSError) as exc:
+                cache[rel] = exc
+                raise
+            cache[rel] = parsed
+            return parsed
+    return tomllib.loads(snapshot_read_text(path))
