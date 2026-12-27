@@ -374,11 +374,14 @@ impl EdgeCache {
 
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
         if let Some(obj) = self.objects.get(key) {
-            if now_secs < obj.fresh_until {
-                return CacheDecision::HitFresh(obj.body.clone());
-            }
-            if now_secs < obj.swr_until {
-                return CacheDecision::HitStaleWhileRevalidate(obj.body.clone());
+            let is_fresh = now_secs < obj.fresh_until;
+            if is_fresh || now_secs < obj.swr_until {
+                let body = obj.body.clone();
+                return if is_fresh {
+                    CacheDecision::HitFresh(body)
+                } else {
+                    CacheDecision::HitStaleWhileRevalidate(body)
+                };
             }
         }
         if !self.in_flight.insert(key.to_owned()) {

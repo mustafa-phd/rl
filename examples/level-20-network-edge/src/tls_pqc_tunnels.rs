@@ -12,6 +12,7 @@
 use crate::ip_link::Ipv4Cidr;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use std::fmt;
 use std::net::Ipv4Addr;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -114,10 +115,25 @@ pub struct WireGuardPeer {
 
 /// موجّه المفاتيح التشفيرية لـ `WireGuard`: يربط المفتاح العام بالبادئات المسموحة (`AllowedIPs`)
 /// ويسقط أي حزمة غير مصادَقة بصمت (`None`)، مع مولّد ملفات `Cookie Reply` بلا حالة.
-#[derive(Debug, Clone)]
 pub struct WireGuardCryptokeyRouter {
     peers: Vec<WireGuardPeer>,
     cookie_secret: [u8; 32],
+}
+
+impl Drop for WireGuardCryptokeyRouter {
+    fn drop(&mut self) {
+        use sha2::digest::zeroize::Zeroize as _;
+        self.cookie_secret.zeroize();
+    }
+}
+
+impl fmt::Debug for WireGuardCryptokeyRouter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WireGuardCryptokeyRouter")
+            .field("peers", &self.peers)
+            .field("cookie_secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl WireGuardCryptokeyRouter {

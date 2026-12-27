@@ -10,6 +10,7 @@
 
 use crate::ip_link::Ipv4Cidr;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use thiserror::Error;
@@ -190,16 +191,16 @@ impl ReverseProxySanitizer {
     /// - يجرد جميع ترويسات القفزة الواحدة وأي ترويسة مذكورة داخل `Connection`.
     /// - إذا لم يكن `peer_ip` ضمن `trusted_proxies`، يتجاهل أي `X-Forwarded-For`/`Forwarded`
     ///   واردة من العميل ويكتب عنوان `peer_ip` وحده.
-    pub fn sanitize_request_headers(
+    pub fn sanitize_request_headers<'a>(
         &self,
         peer_ip: Ipv4Addr,
-        incoming: &[(String, String)],
-    ) -> Vec<(String, String)> {
-        let mut dynamic_hop_by_hop: Vec<String> = Vec::new();
+        incoming: &'a [(String, String)],
+    ) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
+        let mut dynamic_hop_by_hop: Vec<&'a str> = Vec::new();
         for (name, val) in incoming {
             if name.eq_ignore_ascii_case("connection") {
                 for token in val.split(',') {
-                    let t = token.trim().to_ascii_lowercase();
+                    let t = token.trim();
                     if !t.is_empty() {
                         dynamic_hop_by_hop.push(t);
                     }
@@ -208,34 +209,41 @@ impl ReverseProxySanitizer {
         }
 
         let peer_trusted = self.is_trusted_peer(peer_ip);
-        let mut prior_xff: Option<String> = None;
-        let mut cleaned = Vec::with_capacity(incoming.len() + 2);
+        let mut prior_xff: Option<&'a str> = None;
+        let mut cleaned: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::with_capacity(incoming.len() + 2);
 
         for (name, val) in incoming {
-            let lower = name.to_ascii_lowercase();
-            if HOP_BY_HOP_HEADERS.contains(&lower.as_str())
-                || dynamic_hop_by_hop.iter().any(|h| h == &lower)
+            if HOP_BY_HOP_HEADERS
+                .iter()
+                .any(|h| name.eq_ignore_ascii_case(h))
+                || dynamic_hop_by_hop
+                    .iter()
+                    .any(|h| name.eq_ignore_ascii_case(h))
             {
                 continue;
             }
-            if lower == "x-forwarded-for" {
-                if peer_trusted && !val.trim().is_empty() {
-                    prior_xff = Some(val.trim().to_string());
+            if name.eq_ignore_ascii_case("x-forwarded-for") {
+                let trimmed = val.trim();
+                if peer_trusted && !trimmed.is_empty() {
+                    prior_xff = Some(trimmed);
                 }
                 continue;
             }
-            if lower == "forwarded" {
+            if name.eq_ignore_ascii_case("forwarded") {
                 continue;
             }
-            cleaned.push((name.clone(), val.clone()));
+            cleaned.push((Cow::Borrowed(name.as_str()), Cow::Borrowed(val.as_str())));
         }
 
         let new_xff = match prior_xff {
             Some(prev) => format!("{prev}, {peer_ip}"),
             None => peer_ip.to_string(),
         };
-        cleaned.push(("X-Forwarded-For".to_string(), new_xff));
-        cleaned.push(("Forwarded".to_string(), format!("for={peer_ip}")));
+        cleaned.push((Cow::Borrowed("X-Forwarded-For"), Cow::Owned(new_xff)));
+        cleaned.push((
+            Cow::Borrowed("Forwarded"),
+            Cow::Owned(format!("for={peer_ip}")),
+        ));
         cleaned
     }
 }

@@ -10,6 +10,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -399,7 +400,6 @@ impl QuicStreamBuffer {
 
 /// نموذج اتصال `QUIC` يدعم تعدد التدفقات المستقلة، وهجرة `Connection ID`،
 /// ورمز `Retry` المصادَق، ومنع إعادة تشغيل `0-RTT`.
-#[derive(Debug, Clone)]
 pub struct QuicConnection {
     connection_id: [u8; 8],
     peer_addr: SocketAddr,
@@ -407,6 +407,26 @@ pub struct QuicConnection {
     retry_secret: [u8; 32],
     streams: BTreeMap<u64, QuicStreamBuffer>,
     seen_zero_rtt_nonces: HashSet<[u8; 16]>,
+}
+
+impl Drop for QuicConnection {
+    fn drop(&mut self) {
+        use sha2::digest::zeroize::Zeroize as _;
+        self.retry_secret.zeroize();
+    }
+}
+
+impl fmt::Debug for QuicConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuicConnection")
+            .field("connection_id", &self.connection_id)
+            .field("peer_addr", &self.peer_addr)
+            .field("address_validated", &self.address_validated)
+            .field("retry_secret", &"[REDACTED]")
+            .field("streams", &self.streams)
+            .field("seen_zero_rtt_nonces", &self.seen_zero_rtt_nonces)
+            .finish()
+    }
 }
 
 impl QuicConnection {

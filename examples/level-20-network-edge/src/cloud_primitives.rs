@@ -13,6 +13,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -27,7 +28,7 @@ pub enum CloudPrimitivesError {
     #[error("queue capacity ({capacity}) reached (backpressure)")]
     QueueFull { capacity: usize },
     #[error("S3 bucket '{bucket}' blocks public access")]
-    PublicAccessBlocked { bucket: String },
+    PublicAccessBlocked { bucket: Arc<str> },
     #[error("S3 multipart upload {upload_id} missing or has invalid part order")]
     InvalidMultipartUpload { upload_id: u64 },
     #[error("S3 content SHA-256 digest mismatch")]
@@ -105,9 +106,12 @@ impl EdgeQueue {
     }
 
     /// يستأجر أول رسالة مرئية، أو ينقلها تلقائيًا إلى `DLQ` إذا استنفدت `max_attempts`.
-    pub fn lease_next(&mut self, now: u64) -> Option<QueueMessage> {
+    pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
         let mut idx = 0;
-        while idx < self.ready.len() {
+        let leased_idx = loop {
+            if idx >= self.ready.len() {
+                return None;
+            }
             if self.ready[idx].visible_at <= now {
                 if self.ready[idx].attempts >= self.max_attempts {
                     let poison = self.ready.remove(idx);
@@ -117,11 +121,11 @@ impl EdgeQueue {
                 let msg = &mut self.ready[idx];
                 msg.attempts += 1;
                 msg.visible_at = now.saturating_add(self.visibility_timeout);
-                return Some(msg.clone());
+                break idx;
             }
             idx += 1;
-        }
-        None
+        };
+        self.ready.get(leased_idx)
     }
 
     pub fn ack(&mut self, msg_id: u64) -> Result<(), CloudPrimitivesError> {
@@ -164,7 +168,7 @@ pub fn compute_backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64, jitter_seed: 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowStepRecord {
     pub step_key: String,
-    pub output: String,
+    pub output: Arc<str>,
     pub compensation_action: String,
 }
 
@@ -187,19 +191,19 @@ impl WorkflowEngine {
         step_key: &str,
         compensation_action: &str,
         action: F,
-    ) -> Result<String, &'static str>
+    ) -> Result<Arc<str>, &'static str>
     where
         F: FnOnce() -> Result<String, &'static str>,
     {
         if let Some(existing) = self.completed.get(step_key) {
-            return Ok(existing.output.clone());
+            return Ok(Arc::clone(&existing.output));
         }
-        let output = action()?;
+        let output: Arc<str> = Arc::from(action()?);
         self.completed.insert(
             step_key.to_string(),
             WorkflowStepRecord {
                 step_key: step_key.to_string(),
-                output: output.clone(),
+                output: Arc::clone(&output),
                 compensation_action: compensation_action.to_string(),
             },
         );
@@ -208,15 +212,14 @@ impl WorkflowEngine {
     }
 
     /// يُنفّذ إجراءات التعويض (`Saga Compensation`) بالترتيب العكسي لجميع الخطوات المكتملة.
-    pub fn compensate_all(&mut self) -> Vec<String> {
-        let mut actions = Vec::new();
+    pub fn compensate_all(&mut self) -> &[String] {
+        let start = self.compensated.len();
         while let Some(step_key) = self.order.pop() {
             if let Some(rec) = self.completed.remove(&step_key) {
-                actions.push(rec.compensation_action.clone());
                 self.compensated.push(rec.compensation_action);
             }
         }
-        actions
+        &self.compensated[start..]
     }
 
     pub fn compensated_history(&self) -> &[String] {
@@ -246,7 +249,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// مخزن كائنات `S3` مصغّر يدعم مساحة الأسماء المسطّحة، الإصدارات، الرفع متعدد الأجزاء، وحظر الوصول العام.
 #[derive(Debug, Clone)]
 pub struct S3BucketStore {
-    bucket_name: String,
+    bucket_name: Arc<str>,
     public_access_blocked: bool,
     next_version: u64,
     next_upload_id: u64,
@@ -257,7 +260,7 @@ pub struct S3BucketStore {
 impl S3BucketStore {
     pub fn new(bucket_name: &str, public_access_blocked: bool) -> Self {
         Self {
-            bucket_name: bucket_name.to_string(),
+            bucket_name: Arc::from(bucket_name),
             public_access_blocked,
             next_version: 1,
             next_upload_id: 1,
@@ -272,10 +275,10 @@ impl S3BucketStore {
         bytes: Vec<u8>,
         expected_sha256: Option<&str>,
         public_read: bool,
-    ) -> Result<S3ObjectVersion, CloudPrimitivesError> {
+    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
         if public_read && self.public_access_blocked {
             return Err(CloudPrimitivesError::PublicAccessBlocked {
-                bucket: self.bucket_name.clone(),
+                bucket: Arc::clone(&self.bucket_name),
             });
         }
         let digest = sha256_hex(&bytes);
@@ -290,11 +293,11 @@ impl S3BucketStore {
             bytes,
         };
         self.next_version += 1;
-        self.objects
-            .entry(key.to_string())
-            .or_default()
-            .push(version.clone());
-        Ok(version)
+        let versions = self.objects.entry(key.to_string()).or_default();
+        versions.push(version);
+        versions
+            .last()
+            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
     }
 
     pub fn begin_multipart(&mut self, key: &str) -> u64 {
@@ -324,7 +327,7 @@ impl S3BucketStore {
     pub fn complete_multipart(
         &mut self,
         upload_id: u64,
-    ) -> Result<S3ObjectVersion, CloudPrimitivesError> {
+    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
         let Some((key, parts)) = self.multipart.remove(&upload_id) else {
             return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
         };
@@ -338,11 +341,11 @@ impl S3BucketStore {
         self.put_object(&key, combined, None, false)
     }
 
-    pub fn list_prefix(&self, prefix: &str) -> Vec<String> {
+    pub fn list_prefix(&self, prefix: &str) -> Vec<&str> {
         self.objects
             .keys()
             .filter(|k| k.starts_with(prefix))
-            .cloned()
+            .map(String::as_str)
             .collect()
     }
 
