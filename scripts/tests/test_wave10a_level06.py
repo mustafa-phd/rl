@@ -60,6 +60,42 @@ class TestWave10ALevel06Guards(unittest.TestCase):
         errs = _check("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", md)
         self.assertTrue(any("} }" in e for e in errs), errs)
 
+    def test_rejects_raw_role_can_read_bypass(self) -> None:
+        md = "```rust\nfn can_read(id: u64, role: Role, p: Option<FieldAuthzPolicy>, own: u64) -> bool { false }\n```\n"
+        errs = _check("level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md", md)
+        self.assertTrue(any("`can_read` must accept sealed" in e for e in errs), errs)
+
+    def test_rejects_raw_uid_hardened_release_bypass(self) -> None:
+        md = "```rust\nstruct HardenedRelease { uid: u32 }\nimpl HardenedRelease {\n    fn approve(tid: u64, s: &str, uid: u32) -> Option<Self> { None }\n}\n```\n"
+        errs = _check("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", md)
+        self.assertTrue(any("`HardenedRelease::approve` must require sealed" in e for e in errs), errs)
+
+    def test_rejects_parse_authority_without_ascii_digit_check_before_parse(self) -> None:
+        md = (
+            "```rust\n"
+            "fn parse_authority(val: &str) -> Option<u16> {\n"
+            "    let (_, q) = val.split_once(':')?;\n"
+            "    let p = q.parse().ok()?;\n"
+            "    let _ = val.bytes().all(|b| b.is_ascii_digit());\n"
+            "    Some(p)\n"
+            "}\n"
+            "```\n"
+        )
+        errs = _check("level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md", md)
+        self.assertTrue(any("is_ascii_digit()" in e for e in errs), errs)
+
+    def test_rejects_plain_ne_token_check_in_rot(self) -> None:
+        md = (
+            "```rust\n"
+            "fn rot(stored: u64, ch: u64) -> Result<(), u8> {\n"
+            "    if stored != ch { return Err(2); }\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errs = _check("level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md", md)
+        self.assertTrue(any("`rot` must compare token digests" in e for e in errs), errs)
+
     def test_live_level6_and_level5_files_pass_all_guards(self) -> None:
         targets = sorted((REPO_ROOT / "level-06-web-and-application-security").glob("*.md")) + [
             REPO_ROOT / "level-05-web-and-databases" / "advanced-hardening.md",

@@ -470,8 +470,8 @@ impl PartialEq for ValidatedDnsName<'_> {
 }
 fn parse_authority(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
     let (h, q) = val.split_once(':').map_or((val, None), |(h, q)| (h, Some(q)));
-    let p = q.map(|q| q.parse().ok().filter(|&n| n > 0 && !q.starts_with('0')));
-    let p = if let Some(v) = p { Some(v?) } else { None };
+    let p = q.map(|q| q.bytes().all(|b| b.is_ascii_digit()).then(|| q.parse().ok())
+        .flatten().filter(|&n| n > 0 && !q.starts_with('0')).ok_or(())).transpose().ok()?;
     let lbl = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
         && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let t = h.rsplit('.').next().unwrap_or("");

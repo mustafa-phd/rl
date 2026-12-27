@@ -353,26 +353,30 @@ mod authz {
 assert_eq!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").unwrap().get(), (1, true));
 ```
 
-ثم تفحص دالة `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) اعتمادًا على الهوية المختومة:
+ثم تفحص دالة `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) اعتمادًا على الهوية المختومة `&ActorContext` وحدها:
 
 ```rust
-#[derive(Clone, Copy)] enum Role { Member, Admin }
-#[derive(Clone, Copy)] enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
-fn can_read(id: u64, role: Role, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
-    matches!(p, Some(FieldAuthzPolicy::Public))
-        || matches!((p, role), (Some(_), Role::Admin))
-        || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && id == own)
+mod authz {
+  pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
+  pub struct ActorContext { id: u64, admin: bool }
+  pub struct Issuer(());
+  fn mk(id: u64, t: &str) -> Option<ActorContext> {
+    ["adm", "mem"].contains(&t).then(|| (Issuer(()), ActorContext { id, admin: t == "adm" }).1)
+  }
+  impl Issuer { pub fn verify(id: u64, t: &str) -> Option<ActorContext> { mk(id, t) } }
+  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
+    matches!(p, Some(FieldAuthzPolicy::Public)) || (p.is_some() && a.admin)
+      || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && a.id == own)
+  }
 }
-assert!(can_read(1, Role::Admin, Some(FieldAuthzPolicy::AdminOnly), 9));
-assert!(can_read(1, Role::Member, Some(FieldAuthzPolicy::Public), 9));
-assert!(can_read(9, Role::Member, Some(FieldAuthzPolicy::OwnerOrAdmin), 9));
-assert!(!can_read(1, Role::Member, None, 1));
+use authz::{FieldAuthzPolicy::{AdminOnly as A, OwnerOrAdmin as O, Public as P}, Issuer, can_read};
+for p in [P, O, A] { assert!(can_read(&Issuer::verify(1, "adm").unwrap(), Some(p), 9)); }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تختم وحدة `mod authz` سمة `SessionVerifier: sealed::S` وتُبقي حقول `ActorContext` خاصة فلا يُبنى إلا عبر `Issuer::verify`.
-2. تفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح بـ `Public` أو `Role::Admin` أو مالك الحقل عند `OwnerOrAdmin`.
-3. تؤكد الحلقة السماح للمشرف بالوصول للسياسات الثلاث بعد المصادقة المختومة عبر `I::verify(1, "adm")`.
+1. تختم وحدة `mod authz` سمة `SessionVerifier: sealed::S` وتُبقي حقول `ActorContext` و`Issuer(())` خاصة فلا يُبنى الفاعل إلا عبر `Issuer::verify`.
+2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح بـ `Public` أو المشرف المصادَق عليه أو مالك الحقل عند `OwnerOrAdmin`.
+3. تؤكد الحلقة السماح للمشرف بالوصول للسياسات الثلاث بعد المصادقة المختومة عبر `Issuer::verify(1, "adm")`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 

@@ -366,18 +366,18 @@ assert!(reg(&rs, &mut m, 42, "s1", "v1") && !reg(&rs, &mut m, 42, "s1", "v2"));
 ```rust
 use std::{collections::HashMap, hash::BuildHasher};
 fn is_cookie_part(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
-}
-fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str) -> Result<u64, u8> {
-    if !is_cookie_part(sel) || !is_cookie_part(cur) || !is_cookie_part(next) { return Err(1); }
-    let &(uid, stored) = db.get(sel).ok_or(1u8)?;
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b))) }
+fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str)
+    -> Result<u64, &'static str> {
+    if !is_cookie_part(sel) || !is_cookie_part(cur) || !is_cookie_part(next) { return Err("bad"); }
+    let &(uid, stored) = db.get(sel).ok_or("bad")?;
     let (ch, nh) = (db.hasher().hash_one(cur), db.hasher().hash_one(next));
-    if stored != ch {
+    if std::hint::black_box(stored ^ ch) != 0 {
         db.retain(|_, (id, _)| *id != uid);
-        return Err(2);
+        return Err("theft");
     }
-    (stored != nh).then(|| db.get_mut(sel).map(|e| e.1 = nh)).flatten().map(|_| uid).ok_or(3)
-}
+    if std::hint::black_box(stored ^ nh) == 0 { return Err("dup"); }
+    db.get_mut(sel).map(|e| e.1 = nh).map(|_| uid).ok_or("bad") }
 assert!(rot(&mut HashMap::new(), "s", "a", "b").is_err());
 ```
 

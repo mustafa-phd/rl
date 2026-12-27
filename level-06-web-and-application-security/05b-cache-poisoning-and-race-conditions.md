@@ -365,7 +365,7 @@ impl Checkout {
   }
   fn payable(&self) -> u64 {
     self.disc.map_or(self.sub, |d| match d {
-      AppliedDiscount::Pct(p) => self.sub - self.sub.saturating_mul(p.into()) / 100,
+      AppliedDiscount::Pct(p) => self.sub - self.sub.checked_mul(p.into()).map_or(0, |v| v / 100),
       AppliedDiscount::LoyaltyCents(o) => self.sub.saturating_sub(o),
     }) }
 }
