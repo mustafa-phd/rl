@@ -12,24 +12,24 @@
 
 ```rust
 use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, mem::MaybeUninit};
-let mut slot = MaybeUninit::<u32>::uninit();
-slot.write(42);
-let layout = Layout::new::<u64>();
-// SAFETY: `slot` مهيّأ بـ `write(42)` و`layout` بحجم 8 بايت > 0.
-let (stack_val, ptr) = unsafe { (slot.assume_init(), alloc(layout).cast::<u64>()) };
-if ptr.is_null() { handle_alloc_error(layout); }
-// SAFETY: `ptr` غير صفري ومحاذٍ وصالح للكتابة لـ `u64`.
-unsafe { ptr.write(0x1337) };
-// SAFETY: كُتبت قيمة `u64` صالحة في `ptr` أعلاه.
-let heap_val = unsafe { ptr.read() };
-// SAFETY: `ptr` خُصّص بنفس `layout` ولم يعد مستخدمًا.
-unsafe { dealloc(ptr.cast(), layout) };
-println!("stack={stack_val}, heap={heap_val:#X}");
-// stack=42, heap=0x1337
+fn main() {
+    let (mut slot, layout) = (MaybeUninit::<u32>::uninit(), Layout::new::<u64>());
+    let stack_val = *slot.write(42);
+    // SAFETY: `layout` بحجم 8 بايت > 0.
+    let ptr = unsafe { alloc(layout).cast::<u64>() };
+    if ptr.is_null() { handle_alloc_error(layout); }
+    // SAFETY: `ptr` غير صفري ومحاذٍ وصالح للكتابة والقراءة ثم التحرير بنفس `layout`.
+    unsafe {
+        ptr.write(0x1337);
+        println!("stack={stack_val}, heap={:#X}", ptr.read());
+        // stack=42, heap=0x1337
+        dealloc(ptr.cast(), layout);
+    }
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. يهيّئ `slot.write(42)` خانة المكدّس قبل `assume_init()`، بينما يصف `Layout::new::<u64>()` الحجم والمحاذاة المطلوبين على الكومة.
+1. يهيّئ `slot.write(42)` خانة المكدّس ويعيد مرجعًا آمنًا للقيمة المهيّأة، بينما يصف `Layout::new::<u64>()` الحجم والمحاذاة المطلوبين على الكومة.
 2. يفحص الشرط `ptr.is_null()` فشل التخصيص عبر `handle_alloc_error` بدل التفكيك الأعمى، ثم تكتب `ptr.write(0x1337)` القيمة دون استدعاء `Drop` على ذاكرة عشوائية.
 3. نقرأ القيمة ثم نحرّر الكتلة بالـ `layout` نفسه عبر `dealloc` فتُطبع النتيجة `stack=42, heap=0x1337`؛ والآن نبني كل قاعدة بتدرّج.
 

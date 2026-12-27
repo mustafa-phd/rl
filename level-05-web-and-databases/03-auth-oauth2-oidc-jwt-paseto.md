@@ -15,31 +15,7 @@
 - **ترويسة `Authorization: Bearer <token>`:** الترويسة القياسية التي يرسل فيها العميل **بطاقة الدخول (`Token`)** المرفقة بالطلب؛ وكلمة `Bearer` تعني أن «حامل» هذه البطاقة يُسمح له بالمرور.
 - **`now_unix()`:** دالة صغيرة تقرأ **الساعة الحقيقية للنظام** عبر `SystemTime::now()` وتحوّلها إلى عدد الثواني منذ `1970-01-01` (توقيت `Unix`) لنقارن بها وقت انتهاء الرمز.
 
-نخزّن أوقات انتهاء الرموز داخل هيكل واضح من حقلين اسمه **`AuthConfig`** (`ok_exp` لرمز حيّ ينتهي بعد 10 دقائق، و `old_exp` لرمز منتهٍ مضى وقته) ونمرّره كحالة للخادم (`State<AuthConfig>`). عند وصول طلب إلى `/me`، يفحص المعالج الشرط **`now_unix() < exp`** ليعيد `200 OK` للرمز الصالح، أو `401 Unauthorized` للرمز المنتهي والمزوّر:
-
-```rust
-// [خارجي: يتطلب axum = "0.8"]
-use axum::{extract::State, http::{header, HeaderMap, StatusCode}};
-#[derive(Clone)]
-struct AuthConfig {
-    ok_exp: u64,
-    old_exp: u64,
-}
-fn now_unix() -> u64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
-}
-async fn me(State(c): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let exp = if tok == Some("Bearer tok_live_sara") { c.ok_exp } else { c.old_exp };
-    if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
-}
-```
-
-**ما يحدث خطوة خطوة:**
-1. تقرأ `now_unix()` توقيت النظام الحالي بالثواني، ويحمل `AuthConfig` وقتَي الانتهاء الصالح والمنتهي.
-2. يتحقّق المعالج `me` من ترويسة `header::AUTHORIZATION` ويقارن `now_unix() < exp` قبل السماح بالمرور.
-
-ثم نربط المعالج `me` بخادم `Axum` مع حقن وقت الانتهاء في الحالة المشتركة `State`:
+نحسب وقت انتهاء الرمز الصالح (`now_unix() + 600` أي بعد 10 دقائق) ونمرّره كحالة للخادم (`State<u64>`). عند وصول طلب إلى `/me`، يفحص المعالج تطابق الترويسة مع الرمز الحيّ والشرط **`now_unix() < exp`** ليعيد `200 OK` للرمز الصالح، أو `401 Unauthorized` للرمز المنتهي والمزوّر:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -61,16 +37,12 @@ async fn main() -> std::io::Result<()> {
 إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
 
 ```bash
-# 1) رمز صالح (now_unix() < cfg.ok_exp):
+# 1) رمز صالح (now_unix() < exp):
 curl -i -H "Authorization: Bearer tok_live_sara" http://127.0.0.1:3000/me
 # HTTP/1.1 200 OK
 # authenticated user: sara
 
-# 2) رمز منتهي الصلاحية (now_unix() >= cfg.old_exp):
-curl -i -H "Authorization: Bearer tok_old_sara" http://127.0.0.1:3000/me
-# HTTP/1.1 401 Unauthorized
-
-# 3) رمز مفقود أو غير معروف:
+# 2) رمز منتهي الصلاحية أو مفقود أو غير معروف:
 curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 # HTTP/1.1 401 Unauthorized
 ```

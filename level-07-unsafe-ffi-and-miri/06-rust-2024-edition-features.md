@@ -2,35 +2,35 @@
 
 يُغلق إصدار **Rust 2024** ستّ ثغرات تدقيق كانت تسمح بتسلّل **السلوك غير المعرّف (UB)** دون وسم `unsafe` صريح: إلزام **`unsafe extern`** وسمات الرابط **`#[unsafe(...)]`**، وتفعيل **`unsafe_op_in_unsafe_fn`** افتراضيًا، وحظر مراجع `static mut` عبر **`static_mut_refs`** لصالح **`&raw`** والأنواع الذرّية، وتحويل **`std::env::set_var`** إلى `unsafe fn`، وتغيير ارتداد النوع **`Never` (`!`)**.
 
-**خريطة الدرس:** برنامج عملي قصير يجمع `unsafe extern "C"` و`#[unsafe(no_mangle)]` و`&raw const` ← حدود واجهة الدوال الأجنبية (`FFI`) والرابط وحرفيات `c"..."` ← تقليص مساحة التدقيق بـ `unsafe_op_in_unsafe_fn` و`static_mut_refs` ← سباق `environ` في `std::env::set_var` ← أخطاء قريبة في Rust 2024 ← ملحق التحصين (جدول البوابات الست وقواعد ارتداد `Never` (`!`)).
+**خريطة الدرس:** برنامج عملي قصير يجمع `unsafe extern "C"` و`#[unsafe(export_name = ...)]` و`&raw const` ← حدود واجهة الدوال الأجنبية (`FFI`) والرابط وحرفيات `c"..."` ← تقليص مساحة التدقيق بـ `unsafe_op_in_unsafe_fn` و`static_mut_refs` ← سباق `environ` في `std::env::set_var` ← أخطاء قريبة في Rust 2024 ← ملحق التحصين (جدول البوابات الست وقواعد ارتداد `Never` (`!`)).
 
-## برنامجك الأول: `unsafe extern "C"` و`#[unsafe(no_mangle)]` و`&raw const`
+## برنامجك الأول: `unsafe extern "C"` و`#[unsafe(export_name)]` و`&raw const`
 
-**المشكلة:** في الإصدارات الأقدم كانت سمات الرابط مثل `#[no_mangle]` وكتل `extern "C"` تمرّ دون وسم `unsafe` صريح رغم قدرتها على إحداث سلوك غير معرّف (`UB`) صامت.
+**المشكلة:** في الإصدارات الأقدم كانت سمات الرابط مثل `#[no_mangle]` و`#[export_name]` وكتل `extern "C"` تمرّ دون وسم `unsafe` صريح رغم قدرتها على إحداث سلوك غير معرّف (`UB`) صامت.
 
 **التشبيه:** فكّر في قواعد **Rust 2024** كـ **أختام تفتيش إجبارية على كل باب خلفي للمبنى**: لا يُمنع فتح الباب عند الحاجة، لكن يجب وضع ختم `unsafe` ظاهر عند التصدير والاستيراد واشتقاق المؤشّر الخام، ويتوقف التشبيه هنا لأن الختم يلفت عين المدقّق ولا يثبت وحده صحة توقيع C.
 
 ```rust
 use std::ffi::c_int;
 // SAFETY: اسم الرمز `rl_clamp_pct` فريد ولا يتصادم مع رموز الرابط.
-#[unsafe(no_mangle)]
-pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int {
+#[unsafe(export_name = "rl_clamp_pct")]
+pub extern "C" fn clamp_impl(v: c_int) -> c_int {
     v.clamp(0, 100)
 }
-mod ffi {
-    // SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
-    unsafe extern "C" { pub safe fn rl_clamp_pct(v: std::ffi::c_int) -> std::ffi::c_int; }
+// SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
+unsafe extern "C" { safe fn rl_clamp_pct(v: c_int) -> c_int; }
+fn main() {
+    let raw_input: c_int = 140;
+    // SAFETY: `raw_input` حيّ على المكدس والمؤشّر محاذٍ وصالح للقراءة.
+    let clamped = rl_clamp_pct(unsafe { *(&raw const raw_input) });
+    println!("input={raw_input}, clamped={clamped}");
+    // input=140, clamped=100
 }
-let raw_input: c_int = 140;
-// SAFETY: `raw_input` حيّ على المكدس والمؤشّر محاذٍ وصالح للقراءة.
-let clamped = ffi::rl_clamp_pct(unsafe { *(&raw const raw_input) });
-println!("input={raw_input}, clamped={clamped}");
-// input=140, clamped=100
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحيط `#[unsafe(no_mangle)]` تصدير الرمز بوسم أمان صريح، وتُعلن `unsafe extern "C"` عن الدالة كـ `safe fn` لأنها كلّية بلا شروط مسبقة.
-2. يشتق `&raw const raw_input` مؤشّرًا خامًا دون إنشاء مرجع وسيط، ثم يُقرأ داخل `unsafe` موثّق وتُستدعى `ffi::rl_clamp_pct` كدالة آمنة.
+1. تحيط `#[unsafe(export_name = "rl_clamp_pct")]` تصدير الرمز بوسم أمان صريح، وتُعلن `unsafe extern "C"` عن الدالة كـ `safe fn` لأنها كلّية بلا شروط مسبقة.
+2. يشتق `&raw const raw_input` مؤشّرًا خامًا دون إنشاء مرجع وسيط، ثم يُقرأ داخل `unsafe` موثّق وتُستدعى `rl_clamp_pct` كدالة آمنة.
 3. تُطبع النتيجة `input=140, clamped=100` مع إبقاء كل موضع خطر مرئيًا للمدقّقين؛ والآن نفصّل كل بوابة تدقيق على حدة.
 
 ---

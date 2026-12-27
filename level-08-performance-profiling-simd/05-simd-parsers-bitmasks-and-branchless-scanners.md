@@ -13,21 +13,21 @@
 **التشبيه:** فكّر في **`SWAR`** (`SIMD Within A Register`) كـ **ماسح ضوئي يلتقط صورةً لثمانية بايتات دفعةً واحدة داخل سجل `u64` ويضيء مصباحًا لكل فاصلة فقط**: تقفز الحلقة مباشرةً بين المصابيح المضاءة بلا فحص الخانات الفارغة، ويتوقف التشبيه عند الكتل الأعرض من 8 بايتات حيث ننتقل إلى `AVX2`/`NEON`.
 
 ```rust
-#![forbid(unsafe_code)]
 const LO: u64 = 0x0101_0101_0101_0101;
 const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-let word = u64::from_le_bytes(*b"[1,-2,3]");
-let x = word ^ (LO * u64::from(b','));
-let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-let mut mask = (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8;
-let mut hits = Vec::new();
-while mask != 0 {
-    hits.push(mask.trailing_zeros());
-    mask &= mask - 1;
+fn main() {
+    let word = u64::from_le_bytes(*b"[1,-2,3]");
+    let x = word ^ (LO * u64::from(b','));
+    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
+    let mut mask = (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8;
+    let mut hits = Vec::new();
+    while mask != 0 {
+        hits.push(mask.trailing_zeros());
+        mask &= mask - 1;
+    }
+    println!("commas_at={hits:?}");
+    // commas_at=[2, 5]
 }
-assert_eq!(hits, vec![2, 5]);
-println!("commas_at={hits:?}");
-// commas_at=[2, 5]
 ```
 
 **شرح خطوةً بخطوة:**

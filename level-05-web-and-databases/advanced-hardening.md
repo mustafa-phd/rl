@@ -15,23 +15,23 @@
 struct StackLabel([u8; 16], usize);
 impl StackLabel {
     fn from_trunc(s: &str) -> Self {
-        let mut buf = [0u8; 16];
-        let len = s.floor_char_boundary(s.len().min(16));
-        buf[..len].copy_from_slice(&s.as_bytes()[..len]);
-        Self(buf, len)
-    }
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0[..self.1]).unwrap()
+        let (mut b, n) = ([0u8; 16], s.floor_char_boundary(s.len().min(16)));
+        b[..n].copy_from_slice(&s.as_bytes()[..n]);
+        Self(b, n)
     }
 }
-println!("label={}", StackLabel::from_trunc("alg:none_attack").as_str());
-// label=alg:none_attack
+fn main() {
+    let lbl = StackLabel::from_trunc("alg:none_attack");
+    let s = std::str::from_utf8(&lbl.0[..lbl.1]).unwrap();
+    println!("label={s}");
+    // label=alg:none_attack
+}
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يحجز `StackLabel` مصفوفة ثابتة `[u8; 16]` على المكدس بصفر تخصيص على الكومة ويطبّق `Copy`.
 2. يبتر `floor_char_boundary` أي نص طويل عند حدّ `UTF-8` صالح قبل نسخه إلى المصفوفة.
-3. يعيد `as_str()` شريحة صالحة للطباعة أو التسجيل دون أي استنساخ إضافي.
+3. تقرأ `std::str::from_utf8(&lbl.0[..lbl.1])` شريحة صالحة للطباعة أو التسجيل دون أي استنساخ إضافي.
 
 ---
 

@@ -23,7 +23,7 @@
 **التشبيه:** الاتصال عبر `gRPC` يشبه **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة؛ ويتوقف التشبيه لأن `gRPC` يحمل مئات المكالمات المتزامنة فوق اتصال `HTTP/2` واحد وبعقد ثنائي صارم (`Protobuf`). قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف يبدو خادم وعميل `tonic` يعملان فعليًا على المنفذ `50051`.
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة فيها:
-- **`prost::Message` (`HelloRequest` و `HelloReply`) وسمة `Greeter`:** في المشروع الحقيقي يولّدها `tonic-build` وتستوردها بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكلها المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
+- **`prost::Message` (`HelloRequest` و `HelloReply`):** في المشروع الحقيقي يولّدهما `tonic-build` وتستوردهما بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكلهما المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
 - **`Request<T>` و `Response<T>`:** يغلّفان الرسالة مع ترويساتها (`Metadata`)، وتستخرج القيمة الخام عبر `.into_inner()`.
 - **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `NotFound` أو `Unavailable`.
 
@@ -32,24 +32,25 @@
 use tonic::{Request, Response, Status};
 #[derive(Clone, prost::Message)] struct HelloRequest { #[prost(string, tag = "1")] name: String }
 #[derive(Clone, prost::Message)] struct HelloReply { #[prost(string, tag = "1")] message: String }
-#[tonic::async_trait]
-trait Greeter {
-    async fn say_hello(&self, r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status>;
+async fn say_hello(r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
+    Ok(Response::new(HelloReply { message: format!("Hello, {}!", r.into_inner().name) }))
 }
-struct MyGreeter;
-#[tonic::async_trait]
-impl Greeter for MyGreeter {
-    async fn say_hello(&self, r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
-        Ok(Response::new(HelloReply { message: format!("Hello, {}!", r.into_inner().name) }))
-    }
+#[tokio::main]
+async fn main() -> Result<(), Status> {
+    let req = Request::new(HelloRequest { name: "Nadia".into() });
+    let reply = say_hello(req).await?.into_inner();
+    println!("reply={}", reply.message);
+    // reply=Hello, Nadia!
+    Ok(())
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تعرّف `#[derive(Clone, prost::Message)]` رسالتَي `HelloRequest` و`HelloReply` بوسم الحقل `tag = "1"` للترميز الثنائي.
-2. يطبّق `MyGreeter` سمة `Greeter` فيستخرج `name` عبر `r.into_inner().name` ويعيد `HelloReply` داخل `Response::new`.
+2. تستقبل دالة `say_hello` الطلب المغلّف `Request<HelloRequest>`، فتستخرج `name` عبر `r.into_inner().name` وتعيد `HelloReply` داخل `Response::new`.
+3. تنشئ `main` طلبًا حقيقيًا وتستدعي `say_hello(req).await?` ثم تطبع `reply=Hello, Nadia!`.
 
-وفي جهة العميل، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` داخليًا):
+وفي جهة العميل عبر الشبكة، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` داخليًا):
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
@@ -76,9 +77,8 @@ Response => HelloReply { message: "Hello, Nadia!" }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `MyGreeter` سمة `Greeter` المولَّدة، فيستخرج `name` عبر `r.into_inner().name` ويعيد `HelloReply` داخل `Response::new`.
-2. يفتح العميل قناة `HTTP/2` نحو المنفذ `50051` عبر `Endpoint::from_static(...).connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
-3. يرسل `grpc.unary` الطلب `HelloRequest` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد `HelloReply` مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
+1. يفتح العميل قناة `HTTP/2` نحو المنفذ `50051` عبر `Endpoint::from_static(...).connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
+2. يرسل `grpc.unary` الطلب `HelloRequest` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد `HelloReply` مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
 
 لكن من أين جاءت هياكل `HelloRequest` و `HelloReply` وسمة `Greeter`؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
 

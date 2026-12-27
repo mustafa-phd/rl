@@ -12,19 +12,19 @@
 
 ```rust
 use std::ffi::{CStr, c_char, c_int};
-
 #[repr(C)]
 struct PacketMeta {
     status: c_int,
     tag_ptr: *const c_char,
 }
-
-let raw_bytes = b"rust-ffi\0";
-let meta = PacketMeta { status: 0, tag_ptr: raw_bytes.as_ptr().cast::<c_char>() };
-// SAFETY: `raw_bytes` حيّة وتنتهي ببايت NUL صالح طوال القراءة.
-let text = unsafe { CStr::from_ptr(meta.tag_ptr) }.to_str().unwrap();
-println!("status={}, text={text}", meta.status);
-// status=0, text=rust-ffi
+fn main() {
+    let raw_bytes = b"rust-ffi\0";
+    let meta = PacketMeta { status: 0, tag_ptr: raw_bytes.as_ptr().cast::<c_char>() };
+    // SAFETY: `raw_bytes` حيّة وتنتهي ببايت NUL صالح طوال القراءة.
+    let text = unsafe { CStr::from_ptr(meta.tag_ptr) }.to_str().unwrap();
+    println!("status={}, text={text}", meta.status);
+    // status=0, text=rust-ffi
+}
 ```
 
 **شرح خطوةً بخطوة:**
