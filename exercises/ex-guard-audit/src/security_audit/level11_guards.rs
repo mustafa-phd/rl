@@ -25,16 +25,7 @@ pub(super) fn line_of(span: proc_macro2::Span) -> usize {
     span.start().line.max(1)
 }
 
-pub(super) fn unwrap_expr(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Reference(r) => expr = &r.expr,
-            _ => return expr,
-        }
-    }
-}
+pub(super) use ex_ast_core::shared::unwrap_expr;
 
 pub(super) fn expr_simple_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {

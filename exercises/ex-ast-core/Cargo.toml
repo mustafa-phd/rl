@@ -20,19 +20,27 @@ name = "ast_core_tests"
 harness = false
 
 [[test]]
+name = "allocation_budgets"
+harness = false
+
+[[test]]
 name = "wave11_ast_resolver"
-required-features = ["safety"]
+required-features = ["safety", "verifier-audit"]
 
 [features]
 default = []
 taint = []
 safety = []
 lifetime-audit = []
+verifier-audit = []
 
 [dependencies]
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
 syn = { workspace = true, features = ["full", "visit", "visit-mut", "extra-traits"] }
+
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
 
 [lints]
 workspace = true

@@ -13,13 +13,16 @@
 mod guard_kit;
 
 fn main() {
-    let smoke = ex_guard_kit::ParsedSource::parse("pub trait UnsealedSmokeVerifier {}")
-        .expect("smoke sample parses");
-    assert_eq!(
-        ex_guard_kit::audit_parsed_verifiers(&smoke).len(),
-        1,
-        "audit_parsed_verifiers must flag unsealed *Verifier trait"
-    );
+    #[cfg(feature = "verifier-audit")]
+    {
+        let smoke = ex_guard_kit::ParsedSource::parse("pub trait UnsealedSmokeVerifier {}")
+            .expect("smoke sample parses");
+        assert_eq!(
+            ex_guard_kit::audit_parsed_verifiers(&smoke).len(),
+            1,
+            "audit_parsed_verifiers must flag unsealed *Verifier trait"
+        );
+    }
     guard_kit::run_all();
     println!("ex-guard-kit self-tests: all groups passed.");
 }

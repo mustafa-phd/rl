@@ -2,8 +2,6 @@
 //! المتطاير للمؤشرات (`non_volatile_ptr.rs`)، للتمييز بين المؤشرات الخام و`NonNull`
 //! و`UnsafeCell` وبين القيم الآمنة مثل `Option::as_ref` داخل كتل `unsafe`.
 
-use std::collections::HashSet;
-
 use syn::{Expr, FnArg, Item, Local, Member, Pat, ReturnType, Signature, Stmt, Type};
 
 use super::super::walker::ScopeStack;
@@ -93,14 +91,14 @@ pub(super) struct TypeAliasEnv<'a> {
 }
 
 pub(super) fn classify_type(ty: &Type, aliases: &TypeAliasEnv<'_>) -> ReceiverKind {
-    let mut visiting = HashSet::new();
+    let mut visiting = Vec::new();
     classify_type_inner(ty, aliases, &mut visiting)
 }
 
 fn classify_type_inner(
     mut ty: &Type,
     aliases: &TypeAliasEnv<'_>,
-    visiting: &mut HashSet<String>,
+    visiting: &mut Vec<String>,
 ) -> ReceiverKind {
     loop {
         match ty {
@@ -130,11 +128,12 @@ fn classify_type_inner(
                         aliases.file_resolver.and_then(|r| r.resolve_alias(&name))
                     };
                     if let Some(target) = resolved {
-                        if !visiting.insert(name.clone()) {
+                        if visiting.iter().any(|v| v == &name) {
                             return ReceiverKind::Unknown;
                         }
+                        visiting.push(name);
                         let kind = classify_type_inner(target, aliases, visiting);
-                        visiting.remove(&name);
+                        visiting.pop();
                         return kind;
                     }
                     if aliases

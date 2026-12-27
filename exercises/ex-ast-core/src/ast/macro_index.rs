@@ -14,10 +14,15 @@ use super::macros::{
     walk_macro_tokens_owned,
 };
 
+struct IndexedMacroArm {
+    matcher_elems: Option<Vec<MatcherElem>>,
+    transcriber: TokenStream,
+}
+
 /// فهرس حتمي لجميع تعريفات `macro_rules!` داخل ملف مصدر `syn::File`.
 #[derive(Default)]
 pub struct MacroIndex {
-    defs: HashMap<String, Vec<MacroRuleArm>>,
+    defs: HashMap<String, Vec<IndexedMacroArm>>,
 }
 
 impl MacroIndex {
@@ -64,7 +69,8 @@ impl MacroIndex {
         let mut out = Vec::with_capacity(arms.len());
         let call_vec = token_stream_to_vec(&mac.tokens);
         for arm in arms {
-            if let Some(expanded) = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec)
+            if let Some(expanded) =
+                substitute_indexed_arm(arm.matcher_elems.as_deref(), &arm.transcriber, &call_vec)
             {
                 out.push(expanded);
             }
@@ -110,9 +116,11 @@ impl MacroIndex {
             let mut flow = ControlFlow::Continue(());
             let call_vec = token_stream_to_vec(arg_tokens);
             for arm in arms {
-                let Some(expanded) =
-                    substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec)
-                else {
+                let Some(expanded) = substitute_indexed_arm(
+                    arm.matcher_elems.as_deref(),
+                    &arm.transcriber,
+                    &call_vec,
+                ) else {
                     continue;
                 };
                 let nested_calls = collect_nested_macro_calls(&expanded);
@@ -156,7 +164,14 @@ impl MacroIndex {
         let Ok(arms) = im.mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
             return;
         };
-        self.defs.entry(ident.to_string()).or_default().extend(arms);
+        let indexed = arms.into_iter().map(|arm: MacroRuleArm| IndexedMacroArm {
+            matcher_elems: parse_matcher_elems(&arm.matcher),
+            transcriber: arm.transcriber,
+        });
+        self.defs
+            .entry(ident.to_string())
+            .or_default()
+            .extend(indexed);
     }
 }
 
@@ -241,8 +256,8 @@ fn slice_starts_with_literals(call_tokens: &[TokenTree], lits: &[&TokenTree]) ->
 fn match_arm_tokens<'a, 'b>(
     elems: &'a [MatcherElem],
     call_tokens: &'b [TokenTree],
-) -> Option<HashMap<&'a str, &'b [TokenTree]>> {
-    let mut bindings: HashMap<&'a str, &'b [TokenTree]> = HashMap::new();
+) -> Option<Vec<(&'a str, &'b [TokenTree])>> {
+    let mut bindings: Vec<(&'a str, &'b [TokenTree])> = Vec::new();
     let mut pat_idx = 0usize;
     let mut call_idx = 0usize;
 
@@ -323,7 +338,11 @@ fn match_arm_tokens<'a, 'b>(
                         }
                     },
                 };
-                bindings.insert(name.as_str(), &call_tokens[start..end]);
+                if let Some(slot) = bindings.iter_mut().find(|(k, _)| *k == name.as_str()) {
+                    slot.1 = &call_tokens[start..end];
+                } else {
+                    bindings.push((name.as_str(), &call_tokens[start..end]));
+                }
                 call_idx = end;
                 pat_idx += 1;
             }
@@ -336,16 +355,15 @@ fn match_arm_tokens<'a, 'b>(
     Some(bindings)
 }
 
-/// يستبدل المتغيرات `$name` داخل جسم التحويل بقيم الوسائط المقابلة عند تطابق النمط (بما في ذلك البوادئ والفواصل الحرفية).
-pub(crate) fn substitute_arm_tokens(
-    matcher: &TokenStream,
+fn substitute_indexed_arm(
+    elems: Option<&[MatcherElem]>,
     transcriber: &TokenStream,
     call_vec: &[TokenTree],
 ) -> Option<TokenStream> {
-    let Some(elems) = parse_matcher_elems(matcher) else {
+    let Some(elems) = elems else {
         return Some(transcriber.clone());
     };
-    let bindings = match_arm_tokens(&elems, call_vec)?;
+    let bindings = match_arm_tokens(elems, call_vec)?;
     let owned = transcriber.clone();
     if bindings.is_empty() {
         Some(owned)
@@ -354,22 +372,18 @@ pub(crate) fn substitute_arm_tokens(
     }
 }
 
-fn replace_metavars_in_stream(
-    stream: TokenStream,
-    map: &HashMap<&str, &[TokenTree]>,
-) -> TokenStream {
+fn replace_metavars_in_stream(stream: TokenStream, map: &[(&str, &[TokenTree])]) -> TokenStream {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut iter = stream.into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(ref p) if p.as_char() == '$' => {
-                if let Some(TokenTree::Ident(id)) = iter.peek() {
-                    let key = id.to_string();
-                    if let Some(replacement) = map.get(key.as_str()) {
-                        iter.next();
-                        out.extend_from_slice(replacement);
-                        continue;
-                    }
+                if let Some(TokenTree::Ident(id)) = iter.peek()
+                    && let Some((_, replacement)) = map.iter().find(|(k, _)| id == *k)
+                {
+                    iter.next();
+                    out.extend_from_slice(replacement);
+                    continue;
                 }
                 out.push(tt);
             }

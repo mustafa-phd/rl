@@ -50,16 +50,7 @@ fn lookup_ttl_binding(
     None
 }
 
-fn pat_single_ident(mut pat: &Pat) -> Option<&syn::Ident> {
-    loop {
-        match pat {
-            Pat::Type(pt) => pat = &pt.pat,
-            Pat::Paren(pp) => pat = &pp.pat,
-            Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => return Some(&pi.ident),
-            _ => return None,
-        }
-    }
-}
+use ex_ast_core::shared::pat_single_ident;
 
 fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<&'static str>)>) {
     match pat {
@@ -148,7 +139,7 @@ fn scan_ttl_try_new_in_block(
                     .init
                     .as_ref()
                     .and_then(|i| expr_ttl_try_new_source(&i.expr, bindings));
-                if let Some(ident) = pat_single_ident(&loc.pat) {
+                if let Some((ident, _)) = pat_single_ident(&loc.pat) {
                     bindings.push((ident.to_string(), src));
                 } else {
                     shadow_pat_idents(&loc.pat, bindings);

@@ -1,5 +1,6 @@
 //! تقييم أمان تخطيط أنواع C-ABI وأهلية تحسين المؤشر الصفري (`NPO`) لـ `Option<T>` و`NonNull<T>`.
 
+use ex_ast_core::shared::strip_raw_ident;
 use syn::{GenericArgument, PathArguments, ReturnType, Type};
 
 use super::FileFfiContext;
@@ -12,144 +13,223 @@ const FFI_SAFE_PRIMITIVES: &[&str] = &[
     "f32", "f64", "bool", "c_char", "c_schar", "c_uchar", "c_short", "c_ushort", "c_int",
     "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_float", "c_double",
     "c_void", "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+    "c_size_t", "c_ssize_t", "c_ptrdiff_t", "off_t", "pid_t", "uid_t", "gid_t", "mode_t",
+    "time_t", "socklen_t",
+    "AtomicBool", "AtomicI8", "AtomicI16", "AtomicI32", "AtomicI64", "AtomicIsize",
+    "AtomicU8", "AtomicU16", "AtomicU32", "AtomicU64", "AtomicUsize",
+    "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128", "NonZeroIsize",
+    "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64", "NonZeroU128", "NonZeroUsize",
 ];
 
 #[rustfmt::skip]
-const NON_FFI_STD_TYPES: &[&str] = &[
-    "String", "Vec", "Box", "Result", "str", "char", "CStr", "CString", "OsStr", "OsString",
-    "Path", "PathBuf", "HashMap", "BTreeMap", "Arc", "Rc", "Cow",
+const FFI_NPO_NONZERO_TYPES: &[&str] = &[
+    "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128", "NonZeroIsize",
+    "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64", "NonZeroU128", "NonZeroUsize",
 ];
 
+const FFI_TRANSPARENT_WRAPPERS: &[&str] = &["MaybeUninit", "ManuallyDrop", "UnsafeCell"];
+
 pub(super) fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext<'_>, d: usize) -> bool {
+    let mut visiting = Vec::new();
+    is_ffi_safe_type_inner(ty, ctx, &mut visiting, d)
+}
+
+fn is_ffi_safe_type_inner(
+    ty: &Type,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
     if d > MAX_TYPE_DEPTH {
         return false;
     }
     match ty {
         Type::Never(_) | Type::Ptr(_) => true,
         Type::Tuple(t) => t.elems.is_empty(),
-        Type::Paren(p) => is_ffi_safe_type(&p.elem, ctx, d + 1),
-        Type::Group(g) => is_ffi_safe_type(&g.elem, ctx, d + 1),
-        Type::Reference(r) => is_sized_ffi_pointee(&r.elem, ctx, d + 1),
-        Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, d),
-        Type::Path(tp) => is_ffi_safe_type_path(tp, ctx, d),
+        Type::Array(a) => is_ffi_safe_type_inner(&a.elem, ctx, visiting, d + 1),
+        Type::Paren(p) => is_ffi_safe_type_inner(&p.elem, ctx, visiting, d + 1),
+        Type::Group(g) => is_ffi_safe_type_inner(&g.elem, ctx, visiting, d + 1),
+        Type::Reference(r) => is_sized_ffi_pointee(&r.elem, ctx, visiting, d + 1),
+        Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, visiting, d),
+        Type::Path(tp) => is_ffi_safe_type_path(tp, ctx, visiting, d),
         _ => false,
     }
 }
 
-fn is_ffi_safe_bare_fn(bf: &syn::TypeBareFn, ctx: &FileFfiContext<'_>, d: usize) -> bool {
+fn is_ffi_safe_bare_fn(
+    bf: &syn::TypeBareFn,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
     let foreign = bf
         .abi
         .as_ref()
         .is_some_and(|a| a.name.as_ref().is_none_or(|s| s.value() != "Rust"));
     let out_ok = match &bf.output {
         ReturnType::Default => true,
-        ReturnType::Type(_, ret) => is_ffi_safe_type(ret, ctx, d + 1),
+        ReturnType::Type(_, ret) => is_ffi_safe_type_inner(ret, ctx, visiting, d + 1),
     };
     foreign
         && out_ok
         && bf
             .inputs
             .iter()
-            .all(|a| is_ffi_safe_type(&a.ty, ctx, d + 1))
+            .all(|a| is_ffi_safe_type_inner(&a.ty, ctx, visiting, d + 1))
 }
 
-fn is_ffi_safe_type_path(tp: &syn::TypePath, ctx: &FileFfiContext<'_>, d: usize) -> bool {
+fn single_type_arg(args: &PathArguments) -> Option<&Type> {
+    let PathArguments::AngleBracketed(ab) = args else {
+        return None;
+    };
+    if ab.args.len() != 1 {
+        return None;
+    }
+    match ab.args.first() {
+        Some(GenericArgument::Type(inner)) => Some(inner),
+        _ => None,
+    }
+}
+
+fn with_visit_guard(
+    visiting: &mut Vec<String>,
+    id: String,
+    f: impl FnOnce(&mut Vec<String>) -> bool,
+) -> bool {
+    if visiting.iter().any(|v| v == &id) {
+        return false;
+    }
+    visiting.push(id);
+    let ok = f(visiting);
+    visiting.pop();
+    ok
+}
+
+fn is_ffi_safe_type_path(
+    tp: &syn::TypePath,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
     if d > MAX_TYPE_DEPTH {
         return false;
     }
     let (None, Some(last)) = (&tp.qself, tp.path.segments.last()) else {
         return false;
     };
-    let id = last.ident.to_string();
+    let id = strip_raw_ident(&last.ident);
     if id == "Option" {
-        return is_ffi_safe_option_arg(&last.arguments, ctx, d);
+        return is_ffi_safe_option_arg(&last.arguments, ctx, visiting, d);
     }
     if id == "NonNull" {
-        return is_ffi_safe_nonnull_arg(&last.arguments, ctx, d);
+        return is_ffi_safe_nonnull_arg(&last.arguments, ctx, visiting, d);
+    }
+    if id == "AtomicPtr" || id == "PhantomData" {
+        return single_type_arg(&last.arguments).is_some();
+    }
+    if FFI_TRANSPARENT_WRAPPERS.contains(&id.as_str()) {
+        return single_type_arg(&last.arguments)
+            .is_some_and(|inner| is_ffi_safe_type_inner(inner, ctx, visiting, d + 1));
     }
     if FFI_SAFE_PRIMITIVES.contains(&id.as_str()) {
         return true;
     }
-    if NON_FFI_STD_TYPES.contains(&id.as_str()) {
-        return false;
+    if let Some(&aliased) = ctx.local_aliases.get(&id) {
+        return with_visit_guard(visiting, id, |v| {
+            is_ffi_safe_type_inner(aliased, ctx, v, d + 1)
+        });
     }
-    ctx.local_aliases.get(&id).map_or_else(
-        || ctx.local_repr_safe.get(&id).copied().unwrap_or(true),
-        |a| is_ffi_safe_type(a, ctx, d + 1),
-    )
+    if let Some((true, fields)) = ctx.local_types.get(&id) {
+        return with_visit_guard(visiting, id, |v| {
+            fields
+                .iter()
+                .all(|f| is_ffi_safe_type_inner(f, ctx, v, d + 1))
+        });
+    }
+    false
 }
 
-fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let PathArguments::AngleBracketed(ab) = args else {
-        return false;
-    };
-    if ab.args.len() != 1 {
-        return false;
-    }
-    match ab.args.first() {
-        Some(GenericArgument::Type(inner)) => is_npo_eligible_ffi_type(inner, ctx, d + 1),
-        _ => false,
-    }
+fn is_ffi_safe_option_arg(
+    args: &PathArguments,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
+    single_type_arg(args).is_some_and(|inner| is_npo_eligible_ffi_type(inner, ctx, visiting, d + 1))
 }
 
 /// يتحقق عوديًا من أن `ty` مؤهّل لتحسين المؤشر الصفري (`NPO`) داخل `Option<T>` عبر C-ABI.
-fn is_npo_eligible_ffi_type(ty: &Type, ctx: &FileFfiContext<'_>, d: usize) -> bool {
+fn is_npo_eligible_ffi_type(
+    ty: &Type,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
     if d > MAX_TYPE_DEPTH {
         return false;
     }
     match ty {
-        Type::Paren(p) => is_npo_eligible_ffi_type(&p.elem, ctx, d + 1),
-        Type::Group(g) => is_npo_eligible_ffi_type(&g.elem, ctx, d + 1),
-        Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, d),
-        Type::Reference(r) => is_sized_ffi_pointee(&r.elem, ctx, d + 1),
+        Type::Paren(p) => is_npo_eligible_ffi_type(&p.elem, ctx, visiting, d + 1),
+        Type::Group(g) => is_npo_eligible_ffi_type(&g.elem, ctx, visiting, d + 1),
+        Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, visiting, d),
+        Type::Reference(r) => is_sized_ffi_pointee(&r.elem, ctx, visiting, d + 1),
         Type::Path(tp) => {
             let (None, Some(last)) = (&tp.qself, tp.path.segments.last()) else {
                 return false;
             };
-            let id = last.ident.to_string();
+            let id = strip_raw_ident(&last.ident);
             if id == "NonNull" {
-                return is_ffi_safe_nonnull_arg(&last.arguments, ctx, d);
+                return is_ffi_safe_nonnull_arg(&last.arguments, ctx, visiting, d);
             }
-            ctx.local_aliases
-                .get(&id)
-                .is_some_and(|a| is_npo_eligible_ffi_type(a, ctx, d + 1))
+            if FFI_NPO_NONZERO_TYPES.contains(&id.as_str()) {
+                return true;
+            }
+            if let Some(&aliased) = ctx.local_aliases.get(&id) {
+                return with_visit_guard(visiting, id, |v| {
+                    is_npo_eligible_ffi_type(aliased, ctx, v, d + 1)
+                });
+            }
+            false
         }
         _ => false,
     }
 }
 
 /// يتحقق من أن `NonNull<T>` يمرّر وسيط نوع واحدًا ذا حجم معلوم (`Sized`) وآمن لـ FFI (مؤشر رفيع).
-fn is_ffi_safe_nonnull_arg(args: &PathArguments, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let PathArguments::AngleBracketed(ab) = args else {
-        return false;
-    };
-    if ab.args.len() != 1 {
-        return false;
-    }
-    match ab.args.first() {
-        Some(GenericArgument::Type(inner)) => is_sized_ffi_pointee(inner, ctx, d + 1),
-        _ => false,
-    }
+fn is_ffi_safe_nonnull_arg(
+    args: &PathArguments,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
+    single_type_arg(args).is_some_and(|inner| is_sized_ffi_pointee(inner, ctx, visiting, d + 1))
 }
 
-fn is_sized_ffi_pointee(ty: &Type, ctx: &FileFfiContext<'_>, d: usize) -> bool {
+fn is_sized_ffi_pointee(
+    ty: &Type,
+    ctx: &FileFfiContext<'_>,
+    visiting: &mut Vec<String>,
+    d: usize,
+) -> bool {
     if d > MAX_TYPE_DEPTH {
         return false;
     }
     match ty {
-        Type::Paren(p) => is_sized_ffi_pointee(&p.elem, ctx, d + 1),
-        Type::Group(g) => is_sized_ffi_pointee(&g.elem, ctx, d + 1),
+        Type::Paren(p) => is_sized_ffi_pointee(&p.elem, ctx, visiting, d + 1),
+        Type::Group(g) => is_sized_ffi_pointee(&g.elem, ctx, visiting, d + 1),
         Type::Slice(_) | Type::TraitObject(_) | Type::ImplTrait(_) => false,
         Type::Path(tp) => {
             let (None, Some(last)) = (&tp.qself, tp.path.segments.last()) else {
                 return false;
             };
-            let id = last.ident.to_string();
-            if let Some(aliased) = ctx.local_aliases.get(&id) {
-                return is_sized_ffi_pointee(aliased, ctx, d + 1);
+            let id = strip_raw_ident(&last.ident);
+            if let Some(&aliased) = ctx.local_aliases.get(&id) {
+                return with_visit_guard(visiting, id, |v| {
+                    is_sized_ffi_pointee(aliased, ctx, v, d + 1)
+                });
             }
-            is_ffi_safe_type_path(tp, ctx, d + 1)
+            is_ffi_safe_type_path(tp, ctx, visiting, d + 1)
         }
-        _ => is_ffi_safe_type(ty, ctx, d + 1),
+        _ => is_ffi_safe_type_inner(ty, ctx, visiting, d + 1),
     }
 }

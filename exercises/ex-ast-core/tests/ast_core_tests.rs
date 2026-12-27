@@ -4,20 +4,34 @@
 
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
+#[cfg(feature = "verifier-audit")]
 #[path = "common/wave21_drop_audit_bypasses.rs"]
 mod wave21_drop_audit_bypasses;
 
 use std::path::{Path, PathBuf};
 
-use ex_ast_core::{
-    ParsedSource, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,
-};
+use ex_ast_core::ParsedSource;
+#[cfg(feature = "verifier-audit")]
+use ex_ast_core::{VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing};
 
 fn crate_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
 fn test_core_parse_and_verifier_audit() {
+    let enum_src = "#[non_exhaustive]\npub enum Status { Ok, Err }\n";
+    let enum_parsed = ParsedSource::parse(enum_src).expect("enum parses");
+    let injected = enum_parsed
+        .inject_enum_variant(enum_src, "Status", "__Canary")
+        .expect("inject_enum_variant must succeed");
+    assert!(injected.contains("__Canary"));
+
+    #[cfg(feature = "verifier-audit")]
+    test_verifier_audit_checks();
+}
+
+#[cfg(feature = "verifier-audit")]
+fn test_verifier_audit_checks() {
     let smoke =
         ParsedSource::parse("pub trait UnsealedSmokeVerifier {}").expect("smoke sample parses");
     assert_eq!(
@@ -25,13 +39,6 @@ fn test_core_parse_and_verifier_audit() {
         1,
         "audit_parsed_verifiers must flag unsealed *Verifier trait"
     );
-
-    let enum_src = "#[non_exhaustive]\npub enum Status { Ok, Err }\n";
-    let enum_parsed = ParsedSource::parse(enum_src).expect("enum parses");
-    let injected = enum_parsed
-        .inject_enum_variant(enum_src, "Status", "__Canary")
-        .expect("inject_enum_variant must succeed");
-    assert!(injected.contains("__Canary"));
 
     let src = r#"
         #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +182,7 @@ fn test_diverging_preconds() {
 
 fn main() {
     test_core_parse_and_verifier_audit();
+    #[cfg(feature = "verifier-audit")]
     wave21_drop_audit_bypasses::run();
     #[cfg(feature = "taint")]
     test_diverging_preconds();

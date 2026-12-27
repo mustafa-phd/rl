@@ -6,7 +6,7 @@
 //! مقترنًا بـ `compiler_fence`.
 
 mod branches;
-use branches::{analyze_if, analyze_match};
+use branches::{analyze_for_loop, analyze_if, analyze_match, expr_is_proven_zero};
 
 use std::collections::{HashMap, HashSet};
 
@@ -83,18 +83,6 @@ pub(super) fn audit_drop_scrubbing(
     aliases: &HashMap<String, Vec<String>>,
 ) -> DropScrubAudit {
     let mut result = DropScrubAudit::default();
-    let mut zod_types: HashSet<String> = HashSet::new();
-
-    visit_prod_items(&file.items, &mut |item| {
-        if let Item::Impl(node) = item
-            && let Some((None, trait_path, _)) = &node.trait_
-            && let Some(last) = trait_path.segments.last()
-            && let Some(name) = extract_type_ident(&node.self_ty)
-            && ident_matches_with_aliases(&last.ident, "ZeroizeOnDrop", aliases)
-        {
-            zod_types.insert(name);
-        }
-    });
 
     visit_prod_items(&file.items, &mut |item| {
         if let Item::Impl(node) = item
@@ -103,9 +91,6 @@ pub(super) fn audit_drop_scrubbing(
             && let Some(name) = extract_type_ident(&node.self_ty)
             && ident_matches_with_aliases(&last.ident, "Drop", aliases)
         {
-            if zod_types.contains(&name) {
-                return;
-            }
             let Some(info) = guarded.get(&name) else {
                 return;
             };
@@ -122,7 +107,6 @@ pub(super) fn audit_drop_scrubbing(
         }
     });
 
-    result.scrubbed.extend(zod_types);
     result
 }
 
@@ -141,15 +125,10 @@ fn drop_impl_unscrubbed_fields(
     let mut env = DropEnv::new(info, aliases);
     let outcome = analyze_block(&drop_fn.block, &mut env);
 
-    let mut effective_scrubbed = outcome.scrubbed;
-    if outcome.has_fence {
-        effective_scrubbed.extend(outcome.volatile_written);
-    }
-
     let mut missing: Vec<String> = info
         .unwrapped_owned_secret_fields
         .iter()
-        .filter(|f| !effective_scrubbed.contains(f.as_str()))
+        .filter(|f| outcome.state(f.as_str()) != FieldScrubState::Scrubbed)
         .cloned()
         .collect();
     missing.sort();
@@ -162,25 +141,67 @@ fn sorted_fields(fields: &HashSet<String>) -> Vec<String> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FieldScrubState {
+    Unscrubbed = 0,
+    PendingVolatileZero = 1,
+    Scrubbed = 2,
+}
+
 #[derive(Default)]
 struct DropOutcome<'a> {
-    /// الحقول التي وصلت بلا شرط إلى مصرف تصفير مكتمل (`zeroize` / `zeroize_slice` / `volatile_zeroize`).
-    scrubbed: HashSet<&'a str>,
-    /// الحقول التي كُتبت بـ `write_volatile` بلا شرط (تكتمل عند اقترانها بـ `compiler_fence`).
-    volatile_written: HashSet<&'a str>,
-    /// هل وصل المسار بلا شرط إلى `compiler_fence(...)`.
+    /// حالة تصفير كل حقل بالترتيب الزمني (الغائب = `Unscrubbed`).
+    fields: HashMap<&'a str, FieldScrubState>,
+    /// هل ينفّذ هذا التعبير `compiler_fence(...)` دون شروط (يرقّي `PendingVolatileZero` السابقة إلى `Scrubbed`).
     has_fence: bool,
     /// هل ينتهي هذا التعبير بإنهاء مبكر (`return`)؟
     exits_early: bool,
 }
 
-impl DropOutcome<'_> {
+impl<'a> DropOutcome<'a> {
+    fn state(&self, field: &str) -> FieldScrubState {
+        self.fields
+            .get(field)
+            .copied()
+            .unwrap_or(FieldScrubState::Unscrubbed)
+    }
+
+    fn set_state(&mut self, field: &'a str, st: FieldScrubState) {
+        if st == FieldScrubState::Unscrubbed {
+            return;
+        }
+        self.fields
+            .entry(field)
+            .and_modify(|cur| *cur = (*cur).max(st))
+            .or_insert(st);
+    }
+
+    fn mark_scrubbed(&mut self, field: &'a str) {
+        self.set_state(field, FieldScrubState::Scrubbed);
+    }
+
+    fn mark_pending_volatile(&mut self, field: &'a str) {
+        self.set_state(field, FieldScrubState::PendingVolatileZero);
+    }
+
+    fn promote_pending(&mut self) {
+        for st in self.fields.values_mut() {
+            if *st == FieldScrubState::PendingVolatileZero {
+                *st = FieldScrubState::Scrubbed;
+            }
+        }
+    }
+
     fn seq(mut self, next: Self) -> Self {
         if self.exits_early {
             return self;
         }
-        self.scrubbed.extend(next.scrubbed);
-        self.volatile_written.extend(next.volatile_written);
+        if next.has_fence {
+            self.promote_pending();
+        }
+        for (field, st) in next.fields {
+            self.set_state(field, st);
+        }
         self.has_fence |= next.has_fence;
         self.exits_early = next.exits_early;
         self
@@ -193,19 +214,16 @@ impl DropOutcome<'_> {
         if other.exits_early && !self.exits_early {
             return self;
         }
-        let scrubbed = self
-            .scrubbed
-            .intersection(&other.scrubbed)
-            .copied()
-            .collect();
-        let volatile_written = self
-            .volatile_written
-            .intersection(&other.volatile_written)
-            .copied()
-            .collect();
+        let mut fields = HashMap::new();
+        for (field, st_a) in self.fields {
+            let st_b = other.state(field);
+            let merged = st_a.min(st_b);
+            if merged != FieldScrubState::Unscrubbed {
+                fields.insert(field, merged);
+            }
+        }
         Self {
-            scrubbed,
-            volatile_written,
+            fields,
             has_fence: self.has_fence && other.has_fence,
             exits_early: self.exits_early && other.exits_early,
         }
@@ -219,6 +237,10 @@ struct DropEnv<'a> {
     self_aliases: Vec<String>,
     /// ربط اسم متغير محلي بحقل سري مملوك (عبر `let p = &mut self.secret` أو التفكيك).
     field_bindings: Vec<(String, &'a str)>,
+    /// ربط اسم متغير محلي بطول حقل سري (`let len = self.secret.len()`).
+    len_bindings: Vec<(String, &'a str)>,
+    /// أسماء متغيرات محلية مهيَّأة بالقيمة `0` (`let mut i = 0;`).
+    zero_init_locals: Vec<String>,
 }
 
 impl<'a> DropEnv<'a> {
@@ -228,15 +250,21 @@ impl<'a> DropEnv<'a> {
             aliases,
             self_aliases: vec!["self".to_owned()],
             field_bindings: Vec::new(),
+            len_bindings: Vec::new(),
+            zero_init_locals: Vec::new(),
         }
     }
 
     fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let alias_mark = self.self_aliases.len();
         let binding_mark = self.field_bindings.len();
+        let len_mark = self.len_bindings.len();
+        let zero_mark = self.zero_init_locals.len();
         let out = f(self);
         self.self_aliases.truncate(alias_mark);
         self.field_bindings.truncate(binding_mark);
+        self.len_bindings.truncate(len_mark);
+        self.zero_init_locals.truncate(zero_mark);
         out
     }
 
@@ -255,12 +283,69 @@ impl<'a> DropEnv<'a> {
         self.self_aliases.iter().any(|alias| alias == id)
     }
 
+    fn is_zero_init_local(&self, id: &str) -> bool {
+        self.zero_init_locals.iter().any(|z| z == id)
+    }
+
     fn bind_pat_to_field(&mut self, pat: &Pat, field: &'a str) {
         let mut names = Vec::new();
         collect_pat_idents(pat, &mut names);
         for name in names {
             self.field_bindings.push((name, field));
         }
+    }
+
+    fn bind_pat_to_len(&mut self, pat: &Pat, field: &'a str) {
+        let mut names = Vec::new();
+        collect_pat_idents(pat, &mut names);
+        for name in names {
+            self.len_bindings.push((name, field));
+        }
+    }
+
+    fn expr_is_field_len(&self, expr: &Expr) -> Option<&'a str> {
+        match unwrap_expr(expr) {
+            Expr::MethodCall(mc) if mc.args.is_empty() && mc.method == "len" => {
+                self.expr_secret_field(&mc.receiver)
+            }
+            Expr::Path(ep) if ep.qself.is_none() => {
+                let id = ep.path.get_ident()?.to_string();
+                self.len_bindings
+                    .iter()
+                    .rev()
+                    .find_map(|(k, v)| (k == &id).then_some(*v))
+            }
+            _ => None,
+        }
+    }
+
+    fn for_range_full_field(&self, expr: &Expr) -> Option<&'a str> {
+        let Expr::Range(er) = unwrap_expr(expr) else {
+            return None;
+        };
+        if !matches!(er.limits, syn::RangeLimits::HalfOpen(_)) {
+            return None;
+        }
+        let start = er.start.as_deref()?;
+        let end = er.end.as_deref()?;
+        if !expr_is_proven_zero(start) {
+            return None;
+        }
+        self.expr_is_field_len(end)
+    }
+
+    fn while_cond_full_field(&self, cond: &Expr) -> Option<&'a str> {
+        let Expr::Binary(eb) = unwrap_expr(cond) else {
+            return None;
+        };
+        if !matches!(eb.op, syn::BinOp::Lt(_)) {
+            return None;
+        }
+        let lhs_id = expr_root_ident(&eb.left)?;
+        if !self.is_zero_init_local(&lhs_id) {
+            return None;
+        }
+        self.expr_is_field_len(&eb.right)
     }
 
     fn bind_destructured_pat(&mut self, pat: &Pat) {
@@ -383,6 +468,10 @@ fn analyze_block<'a>(block: &Block, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
                         env.bind_destructured_pat(&local.pat);
                     } else if let Some(field) = env.expr_secret_field(&init.expr) {
                         env.bind_pat_to_field(&local.pat, field);
+                    } else if let Some(field) = env.expr_is_field_len(&init.expr) {
+                        env.bind_pat_to_len(&local.pat, field);
+                    } else if expr_is_proven_zero(&init.expr) {
+                        collect_pat_idents(&local.pat, &mut env.zero_init_locals);
                     }
                     if let Some((_, div)) = &init.diverge {
                         let _ = analyze_expr(div, env);
@@ -413,13 +502,13 @@ fn analyze_expr<'a>(expr: &Expr, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
         Expr::Call(ec) => analyze_call(ec, env),
         Expr::ForLoop(ef) => analyze_for_loop(ef, env),
         Expr::While(ew) => {
-            // حلقة `while` قد لا تنفّذ إلا إذا ربطت مؤشرًا، لكن نسمح بـ `write_volatile` داخلها
-            // عندما يمسح الشرط نفس الحقل عبر `i < self.field.len()` مثل حلقات `for`.
+            let Some(field) = env.while_cond_full_field(&ew.cond) else {
+                return DropOutcome::default();
+            };
             let body_out = env.in_scope(|sub| analyze_block(&ew.body, sub));
-            DropOutcome {
-                volatile_written: body_out.volatile_written,
-                ..DropOutcome::default()
-            }
+            let mut out = DropOutcome::default();
+            out.set_state(field, body_out.state(field));
+            out
         }
         Expr::If(eif) => analyze_if(eif, env),
         Expr::Match(em) => analyze_match(em, env),
@@ -435,19 +524,18 @@ fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> D
     let m = mc.method.to_string();
     if matches!(m.as_str(), "zeroize" | "zeroize_slice" | "volatile_zeroize") {
         if let Some(field) = env.expr_secret_field(&mc.receiver) {
-            out.scrubbed.insert(field);
+            out.mark_scrubbed(field);
         } else if env.expr_is_self(&mc.receiver) && m == "zeroize" {
-            out.scrubbed.extend(
-                env.info
-                    .unwrapped_owned_secret_fields
-                    .iter()
-                    .map(String::as_str),
-            );
+            for f in &env.info.unwrapped_owned_secret_fields {
+                out.mark_scrubbed(f.as_str());
+            }
         }
     } else if m == "write_volatile"
+        && mc.args.len() == 1
+        && expr_is_proven_zero(&mc.args[0])
         && let Some(field) = env.expr_secret_field(&mc.receiver)
     {
-        out.volatile_written.insert(field);
+        out.mark_pending_volatile(field);
     }
     out
 }
@@ -461,6 +549,7 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
         return out;
     };
     if env.path_matches(&ep.path, "compiler_fence") {
+        out.promote_pending();
         out.has_fence = true;
         return out;
     }
@@ -471,39 +560,21 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
     {
         if let Some(first) = ec.args.first() {
             if let Some(field) = env.expr_secret_field(first) {
-                out.scrubbed.insert(field);
+                out.mark_scrubbed(field);
             } else if env.expr_is_self(first) && env.path_matches(&ep.path, "zeroize") {
-                out.scrubbed.extend(
-                    env.info
-                        .unwrapped_owned_secret_fields
-                        .iter()
-                        .map(String::as_str),
-                );
+                for f in &env.info.unwrapped_owned_secret_fields {
+                    out.mark_scrubbed(f.as_str());
+                }
             }
         }
         return out;
     }
     if env.path_matches(&ep.path, "write_volatile")
-        && let Some(first) = ec.args.first()
-        && let Some(field) = env.expr_secret_field(first)
+        && ec.args.len() == 2
+        && expr_is_proven_zero(&ec.args[1])
+        && let Some(field) = env.expr_secret_field(&ec.args[0])
     {
-        out.volatile_written.insert(field);
+        out.mark_pending_volatile(field);
     }
     out
-}
-
-fn analyze_for_loop<'a>(ef: &syn::ExprForLoop, env: &mut DropEnv<'a>) -> DropOutcome<'a> {
-    let field = env.expr_secret_field(&ef.expr);
-    let body_out = env.in_scope(|sub| {
-        if let Some(field) = field {
-            sub.bind_pat_to_field(&ef.pat, field);
-        }
-        analyze_block(&ef.body, sub)
-    });
-    DropOutcome {
-        scrubbed: body_out.scrubbed,
-        volatile_written: body_out.volatile_written,
-        has_fence: false,
-        exits_early: false,
-    }
 }

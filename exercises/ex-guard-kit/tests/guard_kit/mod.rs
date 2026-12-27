@@ -5,7 +5,12 @@ mod ast_types_and_traits;
 mod bypass_combinators;
 #[cfg(all(feature = "safety", feature = "taint"))]
 mod cfg_and_safety;
-#[cfg(all(feature = "safety", feature = "streaming", feature = "taint"))]
+#[cfg(all(
+    feature = "safety",
+    feature = "streaming",
+    feature = "taint",
+    feature = "verifier-audit"
+))]
 mod contracts_and_drills;
 mod enum_variant_injection;
 #[cfg(all(feature = "safety", feature = "taint"))]
@@ -62,7 +67,12 @@ pub fn run_all() {
     wave9c_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
     wave9d_regressions::run();
-    #[cfg(all(feature = "safety", feature = "streaming", feature = "taint"))]
+    #[cfg(all(
+        feature = "safety",
+        feature = "streaming",
+        feature = "taint",
+        feature = "verifier-audit"
+    ))]
     contracts_and_drills::run();
     enum_variant_injection::run();
     hygiene::run();

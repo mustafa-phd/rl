@@ -487,6 +487,61 @@ def verify_workspace_manifest_hygiene(
     _verify_examples_lockfile_hygiene(repo_root, errors)
     _verify_no_adhoc_auth_system_time(repo_root, errors)
     _verify_level12_docker_pin_hygiene(repo_root, errors)
+    _verify_exercises_alloc_budget_coverage(repo_root, errors)
+
+
+def _verify_exercises_alloc_budget_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every top-level crate in `exercises/Cargo.toml` declares `rl-alloc-counter` budget tests."""
+    ex_ws = repo_root / "exercises" / "Cargo.toml"
+    if not ex_ws.is_file():
+        return
+    try:
+        ws_data = tomllib.loads(snapshot_read_text(ex_ws))
+    except tomllib.TOMLDecodeError:
+        return
+    ws_table = ws_data.get("workspace")
+    if not isinstance(ws_table, dict):
+        return
+    ws_deps = ws_table.get("dependencies")
+    if not (isinstance(ws_deps, dict) and "rl-alloc-counter" in ws_deps):
+        return
+    members = ws_table.get("members")
+    if not isinstance(members, list):
+        return
+    for member in members:
+        if not isinstance(member, str) or "/" in member:
+            continue
+        crate_dir = repo_root / "exercises" / member
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        rel = manifest.relative_to(repo_root).as_posix()
+        try:
+            mdata = tomllib.loads(snapshot_read_text(manifest))
+        except tomllib.TOMLDecodeError:
+            continue
+        dev_deps = mdata.get("dev-dependencies")
+        if not (isinstance(dev_deps, dict) and "rl-alloc-counter" in dev_deps):
+            errors.append(
+                f"{rel}: manifest-hygiene lint: exercise workspace crate '{member}' must "
+                "declare `rl-alloc-counter` in [dev-dependencies] for allocation budget coverage"
+            )
+        tests_dir = crate_dir / "tests"
+        has_alloc_test = False
+        if tests_dir.is_dir():
+            for tf in sorted(tests_dir.glob("*.rs")):
+                txt = snapshot_read_text(tf)
+                if "#[global_allocator]" in txt and "CountingAllocator" in txt:
+                    has_alloc_test = True
+                    break
+        if not has_alloc_test:
+            errors.append(
+                f"exercises/{member}/tests: manifest-hygiene lint: crate '{member}' must "
+                "provide a deterministic `CountingAllocator` (`#[global_allocator]`) budget test"
+            )
 
 
 def _verify_counting_allocator_miri_steps(

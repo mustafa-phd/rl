@@ -159,11 +159,11 @@ impl<'a> TypeAliasScope<'a> {
     fn collect(parsed: &'a ParsedSource) -> Self {
         let mut scope = Self::default();
         let mut next_scope_id = 1usize;
-        scope.collect_items(&parsed.file().items, 0, None, &mut next_scope_id);
+        scope.collect_alias_scopes(&parsed.file().items, 0, None, &mut next_scope_id);
         scope
     }
 
-    fn collect_items(
+    fn collect_alias_scopes(
         &mut self,
         items: &'a [Item],
         scope_id: usize,
@@ -188,7 +188,12 @@ impl<'a> TypeAliasScope<'a> {
                     if let Some((_, mod_items)) = &m.content {
                         let child_id = *next_scope_id;
                         *next_scope_id += 1;
-                        self.collect_items(mod_items, child_id, Some(scope_id), next_scope_id);
+                        self.collect_alias_scopes(
+                            mod_items,
+                            child_id,
+                            Some(scope_id),
+                            next_scope_id,
+                        );
                     }
                 }
                 _ => {}

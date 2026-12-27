@@ -5,6 +5,8 @@ use ex_ast_core::{ParsedSource, VerifierAuditKind, audit_parsed_verifiers};
 pub fn run() {
     drop_audit_rejects_guarded_match_arms_and_non_option_wildcard_bypasses();
     drop_audit_accepts_honest_option_secret_scrubbing();
+    drop_audit_rejects_ordered_state_machine_bypasses();
+    drop_audit_accepts_ordered_volatile_and_full_loop_controls();
 }
 
 fn drop_audit_rejects_guarded_match_arms_and_non_option_wildcard_bypasses() {
@@ -101,6 +103,163 @@ fn drop_audit_accepts_honest_option_secret_scrubbing() {
                         Some(s) => s.zeroize(),
                         None => {}
                     }
+                }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in valid_cases {
+        let parsed = ParsedSource::parse(src).expect("parse valid");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings.is_empty(),
+            "drop_audit must accept ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+fn drop_audit_rejects_ordered_state_machine_bypasses() {
+    let bypasses = [
+        (
+            "manual impl ZeroizeOnDrop paired with empty impl Drop",
+            r#"
+            pub struct FakeZeroize { raw_key: [u8; 32] }
+            impl ZeroizeOnDrop for FakeZeroize {}
+            impl Drop for FakeZeroize { fn drop(&mut self) {} }
+            "#,
+        ),
+        (
+            "manual impl ZeroizeOnDrop without impl Drop",
+            r#"
+            pub struct NoDropZeroize { raw_key: [u8; 32] }
+            impl ZeroizeOnDrop for NoDropZeroize {}
+            "#,
+        ),
+        (
+            "while false loop wrapping write_volatile",
+            r#"
+            pub struct DeadWhile { raw_key: [u8; 32] }
+            impl Drop for DeadWhile {
+                fn drop(&mut self) {
+                    while false {
+                        unsafe { core::ptr::write_volatile(self.raw_key.as_mut_ptr(), 0u8); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "empty range 0..0 for loop",
+            r#"
+            pub struct EmptyRange { raw_key: [u8; 32] }
+            impl Drop for EmptyRange {
+                fn drop(&mut self) {
+                    for _ in 0..0 {
+                        unsafe { core::ptr::write_volatile(self.raw_key.as_mut_ptr(), 0u8); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "non-zero write_volatile value",
+            r#"
+            pub struct NonZeroWrite { raw_key: [u8; 32] }
+            impl Drop for NonZeroWrite {
+                fn drop(&mut self) {
+                    for b in &mut self.raw_key {
+                        unsafe { core::ptr::write_volatile(b, 0xFFu8); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "compiler_fence before write_volatile",
+            r#"
+            pub struct PreFence { raw_key: [u8; 32] }
+            impl Drop for PreFence {
+                fn drop(&mut self) {
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                    for b in &mut self.raw_key {
+                        unsafe { core::ptr::write_volatile(b, 0u8); }
+                    }
+                }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse bypass");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::MissingSecretDropScrubbing),
+            "drop_audit must reject ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+fn drop_audit_accepts_ordered_volatile_and_full_loop_controls() {
+    let valid_cases = [
+        (
+            "for slice zero write_volatile followed by compiler_fence",
+            r#"
+            pub struct GoodSlice { raw_key: [u8; 32] }
+            impl Drop for GoodSlice {
+                fn drop(&mut self) {
+                    for b in &mut self.raw_key {
+                        unsafe { core::ptr::write_volatile(b, 0u8); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "for 0..self.raw_key.len() write_volatile Default::default + post-fence",
+            r#"
+            pub struct GoodRange { raw_key: [u8; 32] }
+            impl Drop for GoodRange {
+                fn drop(&mut self) {
+                    for i in 0..self.raw_key.len() {
+                        unsafe { core::ptr::write_volatile(&mut self.raw_key[i], Default::default()); }
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "while i < self.raw_key.len() with zero-init i + post-fence",
+            r#"
+            pub struct GoodWhile { raw_key: [u8; 32] }
+            impl Drop for GoodWhile {
+                fn drop(&mut self) {
+                    let mut i = 0usize;
+                    while i < self.raw_key.len() {
+                        unsafe { self.raw_key.as_mut_ptr().add(i).write_volatile(0); }
+                        i += 1;
+                    }
+                    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            "#,
+        ),
+        (
+            "manual impl ZeroizeOnDrop paired with valid scrubbing impl Drop",
+            r#"
+            pub struct GoodManualZod { raw_key: [u8; 32] }
+            impl ZeroizeOnDrop for GoodManualZod {}
+            impl Drop for GoodManualZod {
+                fn drop(&mut self) {
+                    self.raw_key.zeroize();
                 }
             }
             "#,

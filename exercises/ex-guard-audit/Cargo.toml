@@ -19,16 +19,23 @@ test = false
 name = "guard_audit_tests"
 harness = false
 
+[[test]]
+name = "allocation_budgets"
+harness = false
+
 [[bin]]
 name = "ex-guard-audit"
 path = "src/bin/ex_guard_audit.rs"
 test = false
 
 [dependencies]
-ex-ast-core = { workspace = true, features = ["safety", "lifetime-audit", "taint"] }
+ex-ast-core = { workspace = true, features = ["safety", "lifetime-audit", "taint", "verifier-audit"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
 syn = { workspace = true, features = ["full", "visit", "extra-traits"] }
+
+[dev-dependencies]
+rl-alloc-counter = { workspace = true }
 
 [lints]
 workspace = true

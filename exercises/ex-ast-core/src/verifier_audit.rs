@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::{
     Attribute, BinOp, Expr, Fields, GenericArgument, ImplItem, Item, ItemEnum, ItemImpl,
-    ItemStruct, ItemTrait, Member, Pat, Path, PathArguments, Type, UnOp, UseName, UseRename,
-    UseTree, Visibility,
+    ItemStruct, ItemTrait, Member, Pat, Path, PathArguments, Type, UseName, UseRename, UseTree,
+    Visibility,
 };
 
 use crate::ast::walker::{

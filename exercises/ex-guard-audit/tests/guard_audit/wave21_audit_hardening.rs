@@ -3,12 +3,14 @@
 
 use ex_guard_audit::{
     ParsedSource, audit_api_guard_calls, audit_contains_key_before_insert, audit_foreign_mod_ffi,
-    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_ttl_store_hygiene,
 };
 
 pub fn run() {
     ffi_audit_catches_impl_trait_methods_nested_shadows_raw_idents_and_globs();
     safe_raw_ptr_write_catches_nested_fns_and_fn_ptr_aliases();
+    safe_raw_ptr_write_catches_tainted_unsafe_boundaries_and_hidden_signatures();
+    policy_ttl_rejects_empty_zeroize_on_drop_with_empty_drop();
     contains_key_before_insert_and_trampoline_and_api_guard_calls();
 }
 
@@ -125,6 +127,172 @@ fn safe_raw_ptr_write_catches_nested_fns_and_fn_ptr_aliases() {
             "safe_raw_ptr_write must flag ({desc})"
         );
     }
+}
+
+fn safe_raw_ptr_write_catches_tainted_unsafe_boundaries_and_hidden_signatures() {
+    let bypasses = [
+        (
+            "Box::from_raw on tainted pointer",
+            r#"
+            pub fn drop_box(p: *mut u8) {
+                unsafe { let _ = Box::from_raw(p); }
+            }
+            "#,
+        ),
+        (
+            "core::ptr::drop_in_place on tainted pointer",
+            r#"
+            pub fn drop_val(p: *mut String) {
+                unsafe { core::ptr::drop_in_place(p); }
+            }
+            "#,
+        ),
+        (
+            "CStr::from_ptr on tainted pointer",
+            r#"
+            pub fn read_cstr<'a>(p: *const i8) -> &'a std::ffi::CStr {
+                unsafe { std::ffi::CStr::from_ptr(p) }
+            }
+            "#,
+        ),
+        (
+            "local unsafe fn helper called with tainted pointer",
+            r#"
+            unsafe fn helper(q: *mut u8, v: u8) { unsafe { *q = v; } }
+            pub fn write_via_helper(p: *mut u8, v: u8) {
+                unsafe { helper(p, v); }
+            }
+            "#,
+        ),
+        (
+            "macro deref write inside unsafe block",
+            r#"
+            macro_rules! smash { ($p:expr) => { *$p = 1u8; }; }
+            pub fn write_via_macro(p: *mut u8) {
+                unsafe { smash!(p); }
+            }
+            "#,
+        ),
+        (
+            "raw pointer hidden inside impl Trait bound",
+            r#"
+            pub fn write_impl(f: impl Fn(*mut u8)) {
+                unsafe { f(core::ptr::null_mut()); }
+            }
+            "#,
+        ),
+        (
+            "raw pointer hidden inside dyn Trait bound",
+            r#"
+            pub fn write_dyn(f: &dyn Fn(*mut u8)) {
+                unsafe { f(core::ptr::null_mut()); }
+            }
+            "#,
+        ),
+        (
+            "raw pointer hidden inside bare fn signature",
+            r#"
+            pub fn write_bare_fn(f: fn(*mut u8)) {
+                unsafe { f(core::ptr::null_mut()); }
+            }
+            "#,
+        ),
+        (
+            "raw pointer hidden in where clause bound",
+            r#"
+            pub fn write_where<F>(f: F) where F: Fn(*mut u8) {
+                unsafe { f(core::ptr::null_mut()); }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse bypass case");
+        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        assert!(
+            !findings.is_empty(),
+            "safe_raw_ptr_write must flag ({desc})"
+        );
+    }
+
+    let safe_controls = [
+        (
+            "safe metadata check outside unsafe",
+            r#"
+            pub fn is_aligned_non_null(p: *const u8) -> bool {
+                !p.is_null() && (p as usize).is_multiple_of(8)
+            }
+            "#,
+        ),
+        (
+            "unrelated unsafe block not touching tainted pointer",
+            r#"
+            pub fn check_and_fence(p: *const u8) -> bool {
+                let ok = !p.is_null();
+                unsafe { core::arch::asm!("nop"); }
+                ok
+            }
+            "#,
+        ),
+        (
+            "unsafe fn itself is allowed to deref raw pointer",
+            r#"
+            pub unsafe fn write_raw(p: *mut u8, v: u8) {
+                unsafe { *p = v; }
+            }
+            "#,
+        ),
+    ];
+
+    for (desc, src) in safe_controls {
+        let parsed = ParsedSource::parse(src).expect("parse safe control");
+        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        assert!(
+            findings.is_empty(),
+            "safe_raw_ptr_write must accept ({desc}), got: {findings:?}"
+        );
+    }
+}
+
+fn policy_ttl_rejects_empty_zeroize_on_drop_with_empty_drop() {
+    let bypass = ParsedSource::parse(
+        r#"
+        pub struct ApiKey { secret: String }
+        impl Drop for ApiKey {
+            fn drop(&mut self) {}
+        }
+        impl ZeroizeOnDrop for ApiKey {}
+        "#,
+    )
+    .expect("parse empty drop + empty ZeroizeOnDrop");
+    let findings = audit_ttl_store_hygiene(&bypass);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "ttl_empty_zeroize_on_drop_without_drop"),
+        "policy_ttl must reject empty impl ZeroizeOnDrop paired with non-scrubbing impl Drop, got: {findings:?}"
+    );
+
+    let legit = ParsedSource::parse(
+        r#"
+        pub struct ApiKey { secret: String }
+        impl Drop for ApiKey {
+            fn drop(&mut self) {
+                self.secret.zeroize();
+            }
+        }
+        impl ZeroizeOnDrop for ApiKey {}
+        "#,
+    )
+    .expect("parse real drop + ZeroizeOnDrop");
+    let legit_findings = audit_ttl_store_hygiene(&legit);
+    assert!(
+        !legit_findings
+            .iter()
+            .any(|f| f.kind == "ttl_empty_zeroize_on_drop_without_drop"),
+        "policy_ttl must accept real scrubbing Drop + ZeroizeOnDrop, got: {legit_findings:?}"
+    );
 }
 
 fn contains_key_before_insert_and_trampoline_and_api_guard_calls() {

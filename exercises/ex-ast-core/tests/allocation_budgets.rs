@@ -1,0 +1,65 @@
+#![forbid(unsafe_code)]
+
+use ex_ast_core::ParsedSource;
+use ex_ast_core::shared::{
+    contains_ascii_case_insensitive, last_type_ident, pat_single_ident, strip_raw_ident_str,
+    unwrap_expr, unwrap_type_parens_groups,
+};
+use rl_alloc_counter::{AllocDelta, CountingAllocator};
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+fn main() {
+    let matched = ALLOC.assert_zero_allocs("contains_ascii_case_insensitive", || {
+        contains_ascii_case_insensitive("SecretTokenVerifier", "token")
+    });
+    assert!(matched);
+
+    let stripped =
+        ALLOC.assert_zero_allocs("strip_raw_ident_str", || strip_raw_ident_str("r#type"));
+    assert_eq!(stripped, "type");
+
+    let expr: syn::Expr = syn::parse_str("(&(*value))").expect("parse expr");
+    let unwrapped = ALLOC.assert_zero_allocs("unwrap_expr", || unwrap_expr(&expr));
+    assert!(matches!(unwrapped, syn::Expr::Path(_)));
+
+    let pat: syn::Pat =
+        syn::parse::Parser::parse_str(syn::Pat::parse_single, "(mut key)").expect("parse pat");
+    let ident_info = ALLOC.assert_zero_allocs("pat_single_ident", || pat_single_ident(&pat));
+    assert!(matches!(ident_info, Some((id, true)) if id == "key"));
+
+    let ty: syn::Type = syn::parse_str("((SecretKey))").expect("parse ty");
+    let inner_ty = ALLOC.assert_zero_allocs("unwrap_type_parens_groups", || {
+        unwrap_type_parens_groups(&ty)
+    });
+    let ty_ident = ALLOC.assert_zero_allocs("last_type_ident", || last_type_ident(inner_ty));
+    assert!(ty_ident.is_some_and(|id| id == "SecretKey"));
+
+    let sample = r#"
+        pub struct ApiSecret { raw_key: String }
+        impl Drop for ApiSecret {
+            fn drop(&mut self) {
+                self.raw_key.zeroize();
+            }
+        }
+        pub fn check(v: u32) -> u32 { v.wrapping_add(1) }
+    "#;
+    let parsed = ParsedSource::parse(sample).expect("parse sample");
+
+    let has_fn = ALLOC.assert_max_allocs("ParsedSource::fn_body", AllocDelta::new(8, 2), || {
+        parsed.fn_body("check").is_some()
+    });
+    assert!(has_fn);
+
+    #[cfg(feature = "verifier-audit")]
+    {
+        let findings =
+            ALLOC.assert_max_allocs("audit_parsed_verifiers", AllocDelta::new(160, 24), || {
+                ex_ast_core::audit_parsed_verifiers(&parsed)
+            });
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    println!("ex-ast-core allocation_budgets: all checks passed.");
+}

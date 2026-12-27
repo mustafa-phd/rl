@@ -82,23 +82,7 @@ pub(super) fn impl_is_from_request_parts(
     })
 }
 
-pub(super) fn type_is_ident_resolved(
-    ty: &Type,
-    target: &str,
-    aliases: &HashMap<String, Vec<String>>,
-) -> bool {
-    match ty {
-        Type::Group(g) => type_is_ident_resolved(&g.elem, target, aliases),
-        Type::Paren(p) => type_is_ident_resolved(&p.elem, target, aliases),
-        Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let name = seg.ident.to_string();
-            name == target
-                || (tp.path.segments.len() == 1
-                    && ex_ast_core::ast::alias_resolves_to(&name, target, aliases))
-        }),
-        _ => false,
-    }
-}
+pub(super) use ex_ast_core::shared::type_is_ident_with_aliases as type_is_ident_resolved;
 
 pub(super) fn type_is_string_or_str_ref(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
     match ty {

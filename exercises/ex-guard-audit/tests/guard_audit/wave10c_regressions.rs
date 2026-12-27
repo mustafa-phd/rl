@@ -123,7 +123,7 @@ fn test_empty_zeroize_on_drop_flagged_without_ttl_consumer() {
         pub struct SecretKey([u8; 32]);
         impl Drop for SecretKey {
             fn drop(&mut self) {
-                self.0.fill(0);
+                self.0.zeroize();
             }
         }
         impl zeroize::ZeroizeOnDrop for SecretKey {}

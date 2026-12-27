@@ -434,6 +434,11 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
     } else {
         collect_pure_wrapper_types(parsed, manual_drop_types)
     };
+    let unscrubbed_drop_types: HashSet<String> = ex_ast_core::audit_parsed_verifiers(parsed)
+        .into_iter()
+        .filter(|f| f.kind == ex_ast_core::VerifierAuditKind::MissingSecretDropScrubbing)
+        .map(|f| f.item_name)
+        .collect();
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default().with_skip_cfg_test(true),
@@ -448,12 +453,18 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
                     .is_some_and(|s| s.ident == "ZeroizeOnDrop")
                 && imp.items.is_empty()
                 && let Some(tname) = type_root_ident_str(&imp.self_ty)
-                && !manual_drop_types.contains(&tname)
+                && (!manual_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&tname))
                 && (is_ttl_consumer || !pure_wrappers.contains(&tname))
             {
-                let detail = format!(
-                    "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
-                );
+                let detail = if manual_drop_types.contains(&tname) {
+                    format!(
+                        "empty manual `impl ZeroizeOnDrop for {tname} {{}}` paired with non-scrubbing `impl Drop for {tname}`"
+                    )
+                } else {
+                    format!(
+                        "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
+                    )
+                };
                 findings.push(SecurityAuditFinding {
                     line: line_of(imp.impl_token.span),
                     kind: "ttl_empty_zeroize_on_drop_without_drop",

@@ -93,30 +93,29 @@ pub fn audit_foreign_mod_ffi(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
         is_no_std: attrs_match(&parsed.file().attrs, "", &["no_std"], true),
         ..FileFfiContext::default()
     };
-    ctx.collect_items(&parsed.file().items);
+    ctx.collect_ffi_items(&parsed.file().items);
     let mut out = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
     walk_expanded_items(parsed, opts, &mut |it, _| match it {
-        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &mut out),
-        Item::Fn(f) => audit_outbound_ffi_fn(&f.attrs, &f.sig, &f.block, &ctx, &mut out),
+        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, &mut out),
+        Item::Fn(f) => audit_outbound_ffi_fn(&f.attrs, &f.sig, Some(&f.block), &ctx, &mut out),
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !attrs_is_false_in_prod(&m.attrs)
                     && !attrs_is_test_only(&m.attrs)
                 {
-                    audit_outbound_ffi_fn(&m.attrs, &m.sig, &m.block, &ctx, &mut out);
+                    audit_outbound_ffi_fn(&m.attrs, &m.sig, Some(&m.block), &ctx, &mut out);
                 }
             }
         }
         Item::Trait(tr) => {
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
-                    && let Some(block) = &m.default
                     && !attrs_is_false_in_prod(&m.attrs)
                     && !attrs_is_test_only(&m.attrs)
                 {
-                    audit_outbound_ffi_fn(&m.attrs, &m.sig, block, &ctx, &mut out);
+                    audit_outbound_ffi_fn(&m.attrs, &m.sig, m.default.as_ref(), &ctx, &mut out);
                 }
             }
         }
@@ -141,7 +140,44 @@ fn push(
     });
 }
 
-fn audit_foreign_mod_item(fm: &syn::ItemForeignMod, out: &mut Vec<SecurityAuditFinding>) {
+fn check_ffi_sig_types(
+    sig: &Signature,
+    ctx: &FileFfiContext<'_>,
+    direction: &str,
+    out: &mut Vec<SecurityAuditFinding>,
+) {
+    let name = &sig.ident;
+    let mut check_ty = |ty: &Type, is_ret: bool| {
+        if !is_ffi_safe_type(ty, ctx, 0) {
+            let (s, tl) = (
+                ty.to_token_stream().to_string(),
+                ty.span().start().line.max(1),
+            );
+            let what = if is_ret {
+                format!("return type `{s}` is not FFI-safe")
+            } else {
+                format!("parameter uses non-FFI-safe type `{s}`")
+            };
+            let d =
+                format!("FFI lint: {direction} `extern \"C\" fn {name}` {what} {FFI_TYPE_HINT}");
+            push(out, "ffi_non_repr_c_type", tl, name.to_string(), d);
+        }
+    };
+    for arg in &sig.inputs {
+        if let FnArg::Typed(pt) = arg {
+            check_ty(&pt.ty, false);
+        }
+    }
+    if let ReturnType::Type(_, ret_ty) = &sig.output {
+        check_ty(ret_ty, true);
+    }
+}
+
+fn audit_foreign_mod_item(
+    fm: &syn::ItemForeignMod,
+    ctx: &FileFfiContext<'_>,
+    out: &mut Vec<SecurityAuditFinding>,
+) {
     let ln = fm.abi.extern_token.span.start().line.max(1);
     if fm.unsafety.is_none() {
         let abi = fm
@@ -161,22 +197,42 @@ fn audit_foreign_mod_item(fm: &syn::ItemForeignMod, out: &mut Vec<SecurityAuditF
     }
     for fi in &fm.items {
         match fi {
-            ForeignItem::Fn(f) if f.sig.variadic.is_some() => {
-                let (n, fl) = (
-                    f.sig.ident.to_string(),
-                    f.sig.ident.span().start().line.max(1),
-                );
-                let d = format!(
-                    "FFI lint: variadic extern function `{n}(...)` bypasses argument type checking"
-                );
-                push(out, "ffi_variadic_extern_fn", fl, n, d);
+            ForeignItem::Fn(f) => {
+                if f.sig.variadic.is_some() {
+                    let (n, fl) = (
+                        f.sig.ident.to_string(),
+                        f.sig.ident.span().start().line.max(1),
+                    );
+                    let d = format!(
+                        "FFI lint: variadic extern function `{n}(...)` bypasses argument type checking"
+                    );
+                    push(out, "ffi_variadic_extern_fn", fl, n, d);
+                }
+                check_ffi_sig_types(&f.sig, ctx, "inbound", out);
             }
-            ForeignItem::Static(s) if matches!(s.mutability, syn::StaticMutability::Mut(_)) => {
-                let (n, sl) = (s.ident.to_string(), s.span().start().line.max(1));
-                let d = format!(
-                    "FFI lint: foreign `static mut {n}` invites unsynchronized global mutable aliasing"
-                );
-                push(out, "ffi_extern_mut_static", sl, n, d);
+            ForeignItem::Static(s) => {
+                let sl = s.span().start().line.max(1);
+                if matches!(s.mutability, syn::StaticMutability::Mut(_)) {
+                    let n = s.ident.to_string();
+                    let d = format!(
+                        "FFI lint: foreign `static mut {n}` invites unsynchronized global mutable aliasing"
+                    );
+                    push(out, "ffi_extern_mut_static", sl, n, d);
+                }
+                if !is_ffi_safe_type(&s.ty, ctx, 0) {
+                    let n = s.ident.to_string();
+                    let ty_str = s.ty.to_token_stream().to_string();
+                    let d = format!(
+                        "FFI lint: foreign `static {n}` uses non-FFI-safe type `{ty_str}` {FFI_TYPE_HINT}"
+                    );
+                    push(
+                        out,
+                        "ffi_non_repr_c_type",
+                        s.ty.span().start().line.max(1),
+                        n,
+                        d,
+                    );
+                }
             }
             _ => {}
         }
@@ -186,7 +242,7 @@ fn audit_foreign_mod_item(fm: &syn::ItemForeignMod, out: &mut Vec<SecurityAuditF
 #[derive(Default)]
 struct FileFfiContext<'a> {
     is_no_std: bool,
-    local_repr_safe: HashMap<String, bool>,
+    local_types: HashMap<String, (bool, Vec<&'a Type>)>,
     local_aliases: HashMap<String, &'a Type>,
     test_fn_lines: Vec<(usize, usize)>,
     shadowed_catch_unwind: bool,
@@ -196,24 +252,53 @@ struct FileFfiContext<'a> {
     local_infallible_fns: HashSet<String>,
 }
 
+const FFI_ENUM_REPRS: &[&str] = &[
+    "C",
+    "transparent",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "isize",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "usize",
+];
+
 impl<'a> FileFfiContext<'a> {
-    fn collect_items(&mut self, items: &'a [Item]) {
+    fn collect_ffi_items(&mut self, items: &'a [Item]) {
         for item in items {
             let a = ex_ast_core::shared::item_attrs(item);
             if attrs_is_false_in_prod(a) || attrs_is_test_only(a) {
                 continue;
             }
             match item {
-                Item::Struct(syn::ItemStruct { ident, attrs, .. })
-                | Item::Enum(syn::ItemEnum { ident, attrs, .. })
-                | Item::Union(syn::ItemUnion { ident, attrs, .. }) => {
-                    self.local_repr_safe.insert(
-                        ident.to_string(),
-                        attrs_match(attrs, "repr", &["C", "transparent"], false),
-                    );
+                Item::Struct(st) => {
+                    let name = strip_raw_ident(&st.ident);
+                    let repr_ok = attrs_match(&st.attrs, "repr", &["C", "transparent"], false);
+                    let fields = st.fields.iter().map(|f| &f.ty).collect();
+                    self.local_types.insert(name, (repr_ok, fields));
+                }
+                Item::Enum(en) => {
+                    let name = strip_raw_ident(&en.ident);
+                    let repr_ok = attrs_match(&en.attrs, "repr", FFI_ENUM_REPRS, false);
+                    let fields = en
+                        .variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+                        .collect();
+                    self.local_types.insert(name, (repr_ok, fields));
+                }
+                Item::Union(un) => {
+                    let name = strip_raw_ident(&un.ident);
+                    let repr_ok = attrs_match(&un.attrs, "repr", &["C", "transparent"], false);
+                    let fields = un.fields.named.iter().map(|f| &f.ty).collect();
+                    self.local_types.insert(name, (repr_ok, fields));
                 }
                 Item::Type(t) => {
-                    self.local_aliases.insert(t.ident.to_string(), &t.ty);
+                    self.local_aliases.insert(strip_raw_ident(&t.ident), &t.ty);
                 }
                 Item::Fn(f)
                     if f.attrs
@@ -238,6 +323,7 @@ impl<'a> FileFfiContext<'a> {
                     ) {
                         self.local_infallible_fns.insert(n);
                     }
+                    self.collect_block_ffi_types(&f.block);
                 }
                 Item::Const(c) if strip_raw_ident(&c.ident) == "catch_unwind" => {
                     self.shadowed_catch_unwind = true;
@@ -265,8 +351,39 @@ impl<'a> FileFfiContext<'a> {
                     self.shadowed_panic |= mn == "panic";
                     self.shadowed_std |= mn == "std";
                     if let Some((_, sub)) = &m.content {
-                        self.collect_items(sub);
+                        self.collect_ffi_items(sub);
                     }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_block_ffi_types(&mut self, block: &'a Block) {
+        for stmt in &block.stmts {
+            let Stmt::Item(item) = stmt else { continue };
+            let a = ex_ast_core::shared::item_attrs(item);
+            if attrs_is_false_in_prod(a) || attrs_is_test_only(a) {
+                continue;
+            }
+            match item {
+                Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Type(_) => {
+                    self.collect_ffi_items(std::slice::from_ref(item));
+                }
+                Item::Mod(m) => {
+                    if let Some((_, sub)) = &m.content {
+                        self.collect_ffi_items(sub);
+                    }
+                }
+                Item::Fn(f)
+                    if !f.attrs.iter().any(|attr| {
+                        attr.path()
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident == "test")
+                    }) =>
+                {
+                    self.collect_block_ffi_types(&f.block);
                 }
                 _ => {}
             }
@@ -279,7 +396,7 @@ const FFI_TYPE_HINT: &str = "(use FFI primitives, raw pointers, `Option<extern \
 fn audit_outbound_ffi_fn(
     attrs: &[Attribute],
     sig: &Signature,
-    block: &Block,
+    block: Option<&Block>,
     ctx: &FileFfiContext<'_>,
     out: &mut Vec<SecurityAuditFinding>,
 ) {
@@ -309,7 +426,11 @@ fn audit_outbound_ffi_fn(
             .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind"))),
         ..UnwindShadow::default()
     };
-    if !ctx.is_no_std && !is_div && !block_is_unwind_safe(block, ctx, param_sh) {
+    if let Some(block) = block
+        && !ctx.is_no_std
+        && !is_div
+        && !block_is_unwind_safe(block, ctx, param_sh)
+    {
         let d = if is_unwind {
             (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
                 .then(|| format!("FFI lint: outbound `extern \"C-unwind\" fn {name}` with fallible body must document its unwind invariant (or wrap fallible logic in `catch_unwind`)"))
@@ -322,29 +443,7 @@ fn audit_outbound_ffi_fn(
             push(out, "ffi_missing_catch_unwind", ln, name.to_string(), d);
         }
     }
-    let mut check_ty = |ty: &Type, is_ret: bool| {
-        if !is_ffi_safe_type(ty, ctx, 0) {
-            let (s, tl) = (
-                ty.to_token_stream().to_string(),
-                ty.span().start().line.max(1),
-            );
-            let what = if is_ret {
-                format!("return type `{s}` is not FFI-safe")
-            } else {
-                format!("parameter uses non-FFI-safe type `{s}`")
-            };
-            let d = format!("FFI lint: outbound `extern \"C\" fn {name}` {what} {FFI_TYPE_HINT}");
-            push(out, "ffi_non_repr_c_type", tl, name.to_string(), d);
-        }
-    };
-    for arg in &sig.inputs {
-        if let FnArg::Typed(pt) = arg {
-            check_ty(&pt.ty, false);
-        }
-    }
-    if let ReturnType::Type(_, ret_ty) = &sig.output {
-        check_ty(ret_ty, true);
-    }
+    check_ffi_sig_types(sig, ctx, "outbound", out);
     if sig.unsafety.is_some() && !attrs_doc_matches(attrs, &["# safety", "safety:"]) {
         let d = format!(
             "FFI lint: `unsafe extern \"C\" fn {name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
