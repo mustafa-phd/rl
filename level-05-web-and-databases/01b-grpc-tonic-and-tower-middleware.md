@@ -238,42 +238,30 @@ println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 1. تفحص `raw.bytes().any(bad)` كل بايت لرفض محارف التحكم و`?` و`#` و`\` بخطأ `PrefixError::InvalidByte`.
 2. تفحص `raw.split('/').any(|seg| seg == "..")` مقاطع المسار لرفض محاولات اجتياز المجلد الأب قبل الإقلاع بخطأ `ParentDirSegment`.
 
-بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/`:
+بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/` ورفض أي مقطع `..`:
 
-```rust,lib
+```rust
 #[derive(Debug, PartialEq, Eq)]
-pub struct PrefixError;
-pub struct PrefixLayer(pub String);
+struct PrefixError;
+struct PrefixLayer(String);
 impl PrefixLayer {
-    pub fn try_new(raw: &str) -> Result<Self, PrefixError> {
+    fn try_new(raw: &str) -> Result<Self, PrefixError> {
         (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError)?;
         let t = raw.trim_end_matches('/');
-        let p = match t {
-            "" => String::new(),
-            s if s.starts_with('/') => s.into(),
-            s => format!("/{s}"),
-        };
+        let p = if t.is_empty() { String::new() }
+            else if t.starts_with('/') { t.into() } else { format!("/{t}") };
         Ok(Self(p))
     }
 }
+assert_eq!(PrefixLayer::try_new("/api/v1/").unwrap().0, "/api/v1");
+assert_eq!(PrefixLayer::try_new("v1/").unwrap().0, "/v1");
+assert_eq!(PrefixLayer::try_new("/api/../admin").err(), Some(PrefixError));
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `PrefixLayer::try_new` أي مسار يحتوي المقطع `..` عبر `PrefixError` ثم تزيل الشرطات الختامية بـ `trim_end_matches('/')`.
-2. تطابق `match t` السلسلة الفارغة أو البادئة بـ `/` أو تضيف `/` في البداية لتوحيد البادئة داخل `PrefixLayer`.
-
-ونختبر التطبيع عمليًا على المسار `"/api/v1/"` للتأكد من إزالة الشرطة الزائدة:
-
-```rust
-let raw = "/api/v1/";
-let normalized = raw.trim_end_matches('/');
-println!("ok={normalized}");
-// ok=/api/v1
-```
-
-**ما يحدث خطوة خطوة:**
-1. تقطّع `raw.split('/')` المسار للتحقق من غياب مقطع `..` وإلا تُعيد `Err(PrefixError::ParentDirSegment)` قبل إقلاع الخادم أصلًا.
-2. تُزيل `PrefixLayer::try_new` الشرطات الطرفية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` بلا تكرار `//`.
+1. تقطّع `PrefixLayer::try_new` المسار عبر `raw.split('/')` وترفض أي مقطع `..` بإرجاع `Err(PrefixError)` قبل إقلاع الخادم أصلًا.
+2. تُزيل الشرطات الختامية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` و`"v1/"` إلى `"/v1"` بلا تكرار `//`.
+3. تتحقق تأكيدات `assert_eq!` عمليًا من الحالات الثلاث: تطبيع البادئة، إضافة `/` المفقودة، ورفض اجتياز المجلد الأب بخطأ `PrefixError`.
 
 ### 4.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
 

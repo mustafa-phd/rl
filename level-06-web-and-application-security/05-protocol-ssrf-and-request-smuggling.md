@@ -318,7 +318,7 @@ assert!(check_h1_framing(&[("Content-Length", "5")]).is_ok());
 | **`H2.CL` / `H2.TE`** | حقن `content-length: +5` أو `\r\n` في اسم ترويسة أو قيمتها، أو `:authority` مخالف لـ `host` | رفض `CR`/`LF` وبايتات التحكم في **أسماء وقيم** الترويسات، وحظر `hop-by-hop` |
 | **`HTTP/3 (QUIC)`** | وكيل حافة يخفض `HTTP/3` (ضغط الترويسات `QPACK` فوق بروتوكول النقل `QUIC`) إلى `HTTP/1.1` (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف مع مطابقة `content-length` لطول الجسم |
 
-**كود قصير:** رفض ترويسات `hop-by-hop` وحقن `\r`/`\n` وأي بايت غير ASCII (`>= 0x7f`) في `:path` عند خفض `HTTP/2`:
+**كود قصير:** رفض ترويسات `hop-by-hop` (بما فيها `te` لأي قيمة غير `"trailers"` وفق `RFC 9113 §8.2.2`) وحقن `\r`/`\n` وأي بايت غير ASCII (`>= 0x7f`) في `:path` عند خفض `HTTP/2`:
 
 ```rust
 fn is_safe_h2_pair(name: &str, val: &str) -> bool {
@@ -328,19 +328,19 @@ fn is_safe_h2_pair(name: &str, val: &str) -> bool {
     let body = name.strip_prefix(':').unwrap_or(name);
     let ok_name = !body.is_empty() && body.bytes().all(is_tchar);
     let bad_val = val.bytes().any(|b| matches!(b, b'\r'|b'\n'|0|0x7f) || (b < 0x20 && b != b'\t'));
-    let hop = matches!(name,
+    let hop = (name == "te" && val != "trailers") || matches!(name,
         "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade");
     let bad_path = name == ":path"
         && (val.is_empty() || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#'));
     ok_name && !bad_val && !hop && !bad_path
 }
-assert!(is_safe_h2_pair(":path", "/orders") && !is_safe_h2_pair("x\r\ny", "1"));
-assert!(!is_safe_h2_pair("proxy-connection", "keep-alive") && !is_safe_h2_pair("keep-alive", "5"));
+assert!(is_safe_h2_pair(":path", "/orders") && is_safe_h2_pair("te", "trailers"));
+assert!(!is_safe_h2_pair("x\r\ny", "1") && !is_safe_h2_pair("te", "chunked"));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تتحقق `is_safe_h2_pair` من صلاحية اسم الترويسة بأحرف صغيرة فقط (`is_tchar`) وترفض `\r` و`\n` وبايتات التحكم داخل القيمة.
-2. تحظر ترويسات `hop-by-hop` مثل `transfer-encoding` و`connection` و`keep-alive` و`proxy-connection` و`upgrade`.
+2. تحظر ترويسات `hop-by-hop` (`transfer-encoding` و`connection` و`keep-alive` و`proxy-connection` و`upgrade`)، وترفض `te` لأي قيمة تخالف `"trailers"` وفق `RFC 9113 §8.2.2` فتقبل `("te", "trailers")` وترفض `("te", "chunked")`.
 3. ترفض في `:path` أي قيمة فارغة أو `#` أو بايت `<= 0x20` أو غير ASCII (`>= 0x7f`) قبل التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل في `validate_h2_downgrade_headers` بالملحق).
 
 ---

@@ -90,6 +90,7 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
     accept_cancel: tokio_util::sync::CancellationToken) {
     let mut join_set = tokio::task::JoinSet::new();
     loop {
+        while join_set.try_join_next().is_some() {}
         let permit = tokio::select! {
             biased;
             _ = accept_cancel.cancelled() => break,
@@ -102,9 +103,9 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 ```
 
 **ما يحدث خطوة خطوة:**
-1. نحجز تصريح `Semaphore` **قبل** سحب أي مهمة؛ وننقله بربط مسمّى `let _permit = permit;` داخل المهمة (وتذكّر من الدرس 4.5 أن `let _ = permit;` لا يُسقطه فورًا ولا ينقله للداخل، بينما `let _ = sem.acquire().await;` يُسقط المؤقت فورًا، و `drop(permit);` يحرّره صراحةً).
-2. عند وصول `accept_cancel.cancelled()` نخرج من حلقة السحب لإيقاف قبول أي مهام جديدة دون إلغاء المهام التي بدأت بالفعل.
-3. ننتظر عبر `while join_set.join_next().await.is_some() {}` حتى تنهي جميع المهام المقبولة عملها بالكامل (ويمكن إضافة مهلة قصوى `timeout` في الإنتاج لحالات الطوارئ فقط).
+1. في مطلع كل دورة نحصد نتائج المهام المكتملة فورًا عبر `while join_set.try_join_next().is_some() {}` كي لا تتراكم مقابض المهام المنتهية في الذاكرة بلا سقف داخل `JoinSet`.
+2. نحجز تصريح `Semaphore` **قبل** سحب أي مهمة وننقله بربط مسمّى `let _permit = permit;` داخل المهمة (وتذكّر من الدرس 4.5 أن `let _ = sem.acquire().await;` يُسقط المؤقت فورًا، بينما `drop(permit);` يحرّره صراحةً).
+3. عند وصول `accept_cancel.cancelled()` نخرج من حلقة السحب لإيقاف قبول مهام جديدة دون إلغاء الجارية، ثم ننتظر عبر `while join_set.join_next().await.is_some() {}` حتى تنهي جميع المهام المقبولة عملها بالكامل (مع إمكانية إضافة مهلة قصوى `timeout` في الإنتاج لحالات الطوارئ فقط).
 
 > **تطبيق عملي قابل للتشغيل:** جرّب المخزن المرجعي الدائم `DurableJobStore` وعمّال `JoinSet` في [`examples/level-04-tokio/`](../examples/level-04-tokio/) عبر `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking`.
 
@@ -118,12 +119,10 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 
 **كود قصير (استرداد تدفّقي مقيَّد لإطارات `WAL` مع كشف الذيل الممزّق):**
 
-```rust,lib
+```rust
 use std::io::Read;
-pub fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
-    let mut off = 0usize;
-    let mut out = Vec::new();
-    let mut frame = [0u8; 12];
+fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
+    let (mut off, mut out, mut frame) = (0usize, Vec::new(), [0u8; 12]);
     while off + 12 <= cap && r.read_exact(&mut frame).is_ok() {
         if u32::from_le_bytes(frame[..4].try_into().unwrap()) != 8 {
             break;
@@ -134,28 +133,14 @@ pub fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>,
     }
     (out, off)
 }
+let data = [&8u32.to_le_bytes()[..], &2u64.to_le_bytes(), &[99, 0]].concat();
+assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ الحلقة إطارًا ثابتًا من `12` بايتًا ضمن السقف `cap` وتتوقف فور مصادفة ذيل ممزّق أو طول غير صالح (`len != 8`).
-2. تفكّك `seq` وتحتفظ فقط بالسجلات الأحدث من نقطة الفحص `ckpt_seq` ثم تعيد `(out, off)`.
-
-ونتحقق من توقّف القراءة عند الذيل الممزّق `[99, 0]` دون استهلاك ذاكرة زائدة:
-
-```rust
-let mut data = Vec::new();
-data.extend_from_slice(&8u32.to_le_bytes());
-data.extend_from_slice(&2u64.to_le_bytes());
-data.extend_from_slice(&[99, 0]);
-assert_eq!(data.len(), 14);
-println!("valid_prefix=12, torn_tail={}", data.len() - 12);
-// valid_prefix=12, torn_tail=2
-```
-
-**ما يحدث خطوة خطوة:**
-1. تقرأ الحلقة الإطارات تدفّقيًا عبر `Read` دون تحميل الملف كاملًا في الذاكرة، وتتحقق قبل كل قراءة من عدم تجاوز السقف `cap`.
-2. تستخرج رقم التسلسل `seq` ولا تعيد تطبيق إلا الإطارات الأحدث من آخر نقطة تحقّق `ckpt_seq`.
-3. فور مصادفة ذيل ناقص (`[99, 0]`) تتوقف الحلقة وتعيد آخر إزاحة سليمة `off` لبتر الملف عندها (وفي الإنتاج يُضاف فحص `CRC32` على كل إطار).
+1. تقرأ `replay_stream` إطارات ثابتة بطول `12` بايتًا تدفّقيًا عبر `Read` ضمن سقف `cap` دون تحميل الملف كاملًا في الذاكرة، وتتوقف فور مصادفة طول غير صالح (`!= 8`) أو ذيل ناقص.
+2. تستخرج رقم التسلسل `seq` ولا تحتفظ إلا بالسجلات الأحدث من نقطة الفحص `ckpt_seq`، ثم تعيد `(out, off)` ليكون `off` آخر إزاحة سليمة صالحة لبتر الملف عندها (مع إضافة فحص `CRC32` في الإنتاج).
+3. يمرّر التحقق إطارًا صالحًا (`seq = 2 > 1`) متبوعًا بذيل ممزّق `[99, 0]` إلى `replay_stream`، ويثبت عودة `(vec![2], 12)` مع تجاهل البايتين التالفين بأمان.
 
 ### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
 
