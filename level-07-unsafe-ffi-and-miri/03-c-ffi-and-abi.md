@@ -257,7 +257,7 @@ println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
 
 **شرح خطوةً بخطوة:**
 1. يعرّف `FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>` دالة ردّ نداء قابلة للفراغ (`None` ← `FFI_ERR_NULL`) وتسمح بالتفريغ عبر حدّها، بخلاف `extern "C"` (`nounwind`) التي تجهض العملية قبل وصول الذعر إلى `catch_unwind`.
-2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(value)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
+2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(v)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
 3. ينجح المسار السليم عبر `double_ok` (`42`) ويُحتوى ذعر `panic_cb` بأمان (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 ### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
@@ -406,7 +406,7 @@ assert_eq!((CodecMode::try_from(0), CodecMode::try_from(99)), (Ok(CodecMode::Fas
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى (`99`) بـ `Err(other)` بدل قبول `enum` مباشرةً.
+1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى (`99`) بـ `Err(v)` بدل قبول `enum` مباشرةً.
 2. ولتحويل قيمة `bool` خام من C نستخدم `raw != 0` بدل التحويل المباشر لتفادي UB مع أي بايت يختلف عن `0` أو `1`.
 
 وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:

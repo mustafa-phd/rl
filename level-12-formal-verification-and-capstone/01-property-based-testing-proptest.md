@@ -441,28 +441,28 @@ assert!(push(&mut rb, 9) && rb.buf[0] == 9);
 1. تفرض `const { assert!(N > 0); }` وقت الترجمة ألا تكون السعة صفرًا فتمنع القسمة على صفر في `% N`.
 2. تدفع `push` العناصر حلقيًا وتُعيد `false` عند الامتلاء دون أي تخصيص على الكومة.
 
-ثم نربط سلسلة العمليات (`Some(v)` للدفع و`None` للسحب) بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية (والتنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`):
+ثم نربط سلسلة العمليات (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية (والتنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`):
 
-```rust
-use std::collections::VecDeque;
-fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
-    let (mut buf, mut head, mut len, mut model) = ([0u8; N], 0, 0, VecDeque::with_capacity(N));
-    for &op in ops {
-        if let Some(v) = op && len < N {
-            buf[(head + len) % N] = v;
-            (len, _) = (len + 1, model.push_back(v));
-        } else if op.is_none() && len > 0 {
-            assert_eq!(Some(buf[head]), model.pop_front());
-            (head, len) = ((head + 1) % N, len - 1);
+```rust,lib
+pub enum Op {
+    Push(u8),
+    Pop,
+}
+pub fn verify_trace<const N: usize>(ops: &[Op]) {
+    let (mut b, mut h, mut n, mut m) = ([0u8; N], 0, 0, std::collections::VecDeque::new());
+    for op in ops {
+        if let &Op::Push(v) = op && n < N { (b[(h + n) % N], n, _) = (v, n + 1, m.push_back(v)); }
+        if matches!(op, Op::Pop) && n > 0 {
+            assert_eq!(Some(b[h]), m.pop_front());
+            (h, n) = ((h + 1) % N, n - 1);
         }
-        assert_eq!(len, model.len());
+        assert_eq!(n, m.len());
     }
 }
-verify_trace::<3>(&[Some(10), Some(20), Some(30), None, Some(50), None]);
 ```
 
 **شرح خطوةً بخطوة:**
-1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Option<u8>]` (`Some(v)` للدفع و`None` للسحب) بالتوازي على المخزن الحلقي `(buf, head, len)` وعلى النموذج المرجعي `VecDeque` بالسعة نفسها.
+1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Op]` (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بالتوازي على المخزن الحلقي `(buf, head, len)` وعلى النموذج المرجعي `VecDeque` بالسعة نفسها.
 2. تتحقّق بعد كل عملية من تطابق القيم المسحوبة (`Some(buf[head]) == model.pop_front()`) وبقاء `len == model.len()`، فتكشف أي خلل التفاف في الفهارس فورًا.
 
 ---

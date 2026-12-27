@@ -352,7 +352,7 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
   - إذا كان هيكلك **يملك `T`** وسيُسقطه عند التحرير (مثل `RawBox<T>`)، أضف **`PhantomData<T>`** لإبلاغ مدقّق الإسقاط (**`dropck`**) بذلك مع بقاء التغاير مشتركًا (راجع تفاصيل `dropck` في [7.4](04-custom-allocators-and-miri.md)).
   - إذا كان هيكلك يغلّف `NonNull<T>` ويسمح بالكتابة عبر مقبض مشترك، أضف **`PhantomData<*mut T>`** لفرض عدم التغاير صراحةً ومنع ثغرة التغاير.
 
-نبدأ بالتحقّق من **تحسين الفجوة الصفرية (`NPO` — *Niche Pointer Optimization*)** وتعديل قيمة عبر `NonNull::from`:
+نبدأ بالتحقّق من **تحسين الفجوة الصفرية (`NPO` — *Null Pointer Optimization*)** وتعديل قيمة عبر `NonNull::from`:
 
 ```rust
 use std::mem::size_of;
@@ -434,7 +434,7 @@ let _p = shrink_raw_mut(&raw mut s);
 يختصر المخطط التالي كيف يضغط تحسين الفجوة الصفرية حجم `Option<NonNull<T>>` إلى مؤشّر واحد، وكيف تنتقل خانة `MaybeUninit<T>` بين الحالات دون تسريب أو UB:
 
 ```text
-1) Niche Pointer Optimization (64-bit):
+1) Null Pointer Optimization (64-bit):
    Option<*mut T>    : [ tag (8 B) | ptr (8 B) ]  = 16 bytes
    Option<NonNull<T>>: [ 0x0 => None | non-zero => Some(ptr) ] = 8 bytes
 

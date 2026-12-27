@@ -362,25 +362,70 @@ impl ServerGate {
 1. يحتفظ `ServerGate` بالمفتاح السري `key` داخل حقل خاص فلا يقبل أي مفتاح أو وسم متوقَّع من المستدعي.
 2. تحسب `verify` وسم `HMAC-SHA256` وتتحقّق منه عبر `verify_slice` بزمن ثابت، فتعيد `Order<Authorized>` عند التطابق أو `"bad_tag"` عند أي تزوير.
 
-ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وعدم فيضان الحصة بـ `checked_add` (`replay_or_quota`)، بينما يفرض المثال المرجعي أيضًا سقف سجل التدقيق:
+ثالثًا نعرّف نواة التسوية `SettlementCore` بحقول خاصة بالكامل (`used` و`limit` و`last_seq` و`audit_len` و`audit_cap`) ومنشئ `new` يضبط الحدود الابتدائية:
 
 ```rust
-// [خارجي: يتطلب Order و Authorized من وحدة capstone_gate أعلاه]
-use capstone_gate::{Authorized, Order};
+// [خارجي: تُستكمل بدالة settle في المقطع التالي]
 pub struct SettlementCore {
     used: u32,
+    limit: u32,
     last_seq: u64,
+    audit_len: usize,
+    audit_cap: usize,
 }
 impl SettlementCore {
-    pub fn settle(&mut self, _: Order<Authorized>, seq: u64, amt: u32) -> Result<u32, &str> {
-        (seq > self.last_seq).then(|| self.used.checked_add(amt)).flatten().ok_or("replay_or_quota")
+    pub fn new(limit: u32, audit_cap: usize) -> Self {
+        Self { used: 0, limit, last_seq: 0, audit_len: 0, audit_cap }
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تشترط `SettlementCore::settle` تمرير قيمة `Order<Authorized>` المختومة فلا يمكن تسوية أي أمر قبل اجتياز `ServerGate::verify`.
-2. تتحقّق `settle` من رتابة التسلسل `seq > self.last_seq` وجمع الحصة الآمن بـ `checked_add` (`replay_or_quota`) قبل قبول العملية.
+1. تُبقي `SettlementCore` جميع حقول الثوابت (`used` و`limit` و`last_seq` و`audit_len` و`audit_cap`) خاصةً فلا يمكن تعديلها من خارج الوحدة.
+2. يهيّئ المنشئ `SettlementCore::new` العدادات من الصفر ويضبط سقفي الحصة `limit` وسجل التدقيق `audit_cap`.
+
+ثم تشترط الدالة `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>` وتفرض رتابة التسلسل وسقف سجل التدقيق وسقف الحصة قبل تحديث الحالة ذرّيًا:
+
+```rust
+// [خارجي: يتطلب Order و Authorized من capstone_gate و SettlementCore أعلاه]
+use capstone_gate::{Authorized, Order};
+impl SettlementCore {
+    pub fn settle(&mut self, _: Order<Authorized>, seq: u64, amt: u32) -> Result<u32, &str> {
+        let true = seq > self.last_seq else { return Err("replay"); };
+        let true = self.audit_len < self.audit_cap else { return Err("audit_full"); };
+        let next = self.used.checked_add(amt).filter(|&u| u <= self.limit).ok_or("quota")?;
+        (self.used, self.last_seq, self.audit_len) = (next, seq, self.audit_len + 1);
+        Ok(next)
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تشترط `settle` تمرير `Order<Authorized>` المختوم فلا تُسوَّى أي عملية لم تجتز `ServerGate::verify`.
+2. تفحص الدالة رتابة التسلسل (`replay`) وسعة سجل التدقيق (`audit_full` بفشل مغلق) وسقف الحصة (`quota` بـ `checked_add`) قبل تحديث `self.used` و`self.last_seq` و`self.audit_len` معًا دون تعديل جزئي.
+
+رابعًا نتحقّق باختبارات صريحة من رفض الوسم الصفري، ورفض إعادة التسلسل، والرفض المغلق عند امتلاء سجل التدقيق وتجاوز الحصة:
+
+```rust
+// [خارجي: يتطلب ServerGate و SettlementCore أعلاه]
+fn verify_capstone_invariants(gate: &ServerGate, sign: impl Fn(u64) -> [u8; 32]) {
+    assert_eq!(gate.verify(1, &[0u8; 32]).unwrap_err(), "bad_tag");
+    let mut core = SettlementCore::new(100, 1);
+    let ok_ord = gate.verify(1, &sign(1)).expect("valid hmac");
+    assert_eq!(core.settle(ok_ord, 1, 60), Ok(60));
+    let rep_ord = gate.verify(1, &sign(1)).expect("valid hmac");
+    assert_eq!(core.settle(rep_ord, 1, 10), Err("replay"));
+    let cap_ord = gate.verify(2, &sign(2)).expect("valid hmac");
+    assert_eq!(core.settle(cap_ord, 2, 10), Err("audit_full"));
+    let mut capped = SettlementCore::new(50, 2);
+    let over_ord = gate.verify(1, &sign(1)).expect("valid hmac");
+    assert_eq!(capped.settle(over_ord, 1, 60), Err("quota"));
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يُثبت الاختبار الأول رفض `ServerGate::verify` للوسم الصفري `[0u8; 32]` بخطأ `"bad_tag"`، ثم نجاح التسوية الأولى (`Ok(60)`) ورفض إعادة التسلسل `seq = 1` بخطأ `"replay"`.
+2. يُثبت الاختباران التاليان فشل التسوية مغلقًا عند تشبّع سجل التدقيق (`Err("audit_full")`) ورفض تجاوز سقف الحصة (`Err("quota")`) دون أي تعديل جزئي للحالة.
 </details>
 
 ---

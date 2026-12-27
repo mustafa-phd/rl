@@ -373,7 +373,7 @@ assert_eq!(&readings.buf[..readings.len], &[42, 99]);
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `b.len() > N - self.used` في `FixedBuf::push_slice` (وبالمثل `self.len == N` في `FixedVec::push`) بدل `self.used + b.len() > N`؟**
+- **لماذا نتحقق من `b.len() > N - self.used` (كما في `FixedBuf::push_slice` بمختبر `exercises/ex-10-nostd-mmio/src/fixed_buf.rs`، وبالمثل `self.len < N` في `FixedVec::push` أعلاه) بدل `self.used + b.len() > N`؟**
   - في Rust لا يتجاوز طول أي شريحة صالحة `isize::MAX`، لكن صيغة الطرح `N - self.used` تبقى آمنة من فيضان الجمع حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات، بينما يضمن الثابت `self.used <= N` استحالة النقصان (`Underflow`).
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 

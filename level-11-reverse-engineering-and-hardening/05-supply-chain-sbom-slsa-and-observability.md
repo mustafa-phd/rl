@@ -116,7 +116,7 @@ fn slsa_rejects_forged_backdoor() {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يربط وسم `HMAC-SHA256` **الثلاثي معًا** (`name` و`digest` و`issuer`) بمفتاح التحقق المثبَّت على الخادم (`pinned-key`) فلا تكفي مقارنة السلاسل وحدها.
+1. يربط وسم `HMAC-SHA256` **الثلاثي معًا** (`name` و`digest` و`issuer`) بمفتاح التحقق المثبَّت على الخادم (`b"root"`) فلا تكفي مقارنة السلاسل وحدها.
 2. عند محاولة تمرير حزمة مزوّرة باسم `"backdoor"` بالتوقيع نفسه، تفشل `verify_slice` بزمن ثابت فورًا.
 3. لا يشتق نوع الإثبات الموثَّق `Deserialize` أبدًا، وتشغل علامة الحالة `PhantomData<fn() -> S>` صفر بايت (`0B`).
 
@@ -346,7 +346,7 @@ cosign verify-blob-attestation \
 
 في الإنتاج نُغلق حقول `ReleaseBundle` وحالاته داخل وحدة خاصة مع `mod sealed` بحيث لا يوجد أي مسار قانوني لإنشاء `ReleaseBundle<SignedBundle>` خارج `attest`:
 
-أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
+أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) والهيكل `rel::ReleaseBundle` خلف وحدة خاصة `mod sealed`:
 
 ```rust
 #![no_std]
