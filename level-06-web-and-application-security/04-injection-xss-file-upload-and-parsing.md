@@ -208,7 +208,7 @@ let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `S
 
 ```rust
 use std::path::{Component, Path, PathBuf};
-fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+fn join_confined_path(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     if rel.is_empty() || rel.chars().any(char::is_control) || rel.contains('\\')
         || rel.starts_with('/') { return Err("blocked"); }
     let mut clean = PathBuf::new();
@@ -221,45 +221,42 @@ fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     }
     (!clean.as_os_str().is_empty()).then(|| base.join(clean)).ok_or("empty")
 }
-assert!(safe_join(Path::new("/u"), "../../etc/passwd").is_err());
+assert!(join_confined_path(Path::new("/u"), "../../etc/passwd").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `safe_join` أولًا المسار الفارغ أو المحتوي على محارف تحكم أو `\` أو `/` في بدايته.
+1. ترفض `join_confined_path` أولًا المسار الفارغ أو المحتوي على محارف تحكم أو `\` أو `/` في بدايته.
 2. تمرّ على `Path::new(rel).components()` وتقبل فقط `Component::Normal` الخالي من `:` وتتجاهل `CurDir`، بينما ترفض `..` والجذر بـ `Err("traversal")`.
 3. تضمّ `clean` إلى `base` فقط إن لم يكن فارغًا، فتبقى النتيجة محصورة داخل `base`.
 
 ---
 ## 4. ترميز `HTML` (`escape_html_text`) ضد `XSS`
 
-**المشكلة في جملة:** إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة (`&`, `<`, `>`, `"`, `'`) يمكّن المهاجم من حقن وسوم `<script>` (**`XSS`**).
+**المشكلة في جملة:** إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة (`&`, `<`, `>`, `"`, `'`) يمكّن المهاجم من حقن وسوم `<script>` أو كسر السمات المقتبسة (**`XSS`**).
 
 **تشبيه حسي واضح:** ترميز كيانات `HTML` يشبه وضع علامات تنصيص حول كلام شاهد في محضر رسمي؛ فيظهر النص كما هو للقارئ دون أن يُنفَّذ كأمر للمتصفح. **حدّ التشبيه:** يحمي داخل جسم الوسوم والسمات المقتبسة، لكنه لا يحمي داخل `<script>` ولا داخل `href="javascript:..."`.
 
-**كود قصير:** تحويل المحارف الخمسة الحساسة إلى كيانات `HTML` آمنة:
+| المحرف الخام | كيان `HTML` الآمن | الخطر عند تركه خامًا |
+| --- | --- | --- |
+| `&` | `&amp;` | بدء كيان ملتبس أو تهريب مزدوج إن لم يُعالج أولًا |
+| `<` / `>` | `&lt;` / `&gt;` | فتح أو إغلاق وسوم مثل `<script>` |
+| `"` / `'` | `&quot;` / `&#x27;` | كسر سمة مقتبسة مثل `title="..."` أو `data-x='...'` |
+
+**كود قصير:** فحص ما إذا كان النص يحتوي محارف `HTML` خامًا تحتاج إلى ترميز قبل العرض (ستبني دالة الترميز الكاملة بنفسك في مختبر التمارين، وللتطبيق المرجعي الصفر-تخصيص راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)):
 
 ```rust
-fn escape_html_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+fn count_html_metachars(input: &str) -> usize {
+    input.bytes().filter(|b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'')).count()
 }
-assert_eq!(escape_html_text("<script>'x'</script>"), "&lt;script&gt;&#x27;x&#x27;&lt;/script&gt;");
+let raw = "<script>'x' & \"y\"</script>";
+let encoded = "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;";
+println!("raw_meta={} encoded_has_tags={}", count_html_metachars(raw), encoded.contains('<'));
+// raw_meta=9 encoded_has_tags=false
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحجز `escape_html_text` سعة ابتدائية عبر `String::with_capacity(input.len())` لتقليل إعادة التخصيص.
-2. يحوّل `match ch` المحارف الخمسة (`&`, `<`, `>`, `"`, `'`) إلى كيانات `HTML` الآمنة ويُبقي بقية المحارف كما هي.
-3. يُثبت التأكيد تحوّل `<script>'x'</script>` إلى نص بريء لا ينفّذه المتصفح كوسم.
+1. تحصي `count_html_metachars` المحارف الخمسة الحساسة بالبايتات (`&`, `<`, `>`, `"`, `'`) في تمريرة واحدة بلا تخصيص.
+2. بعد استبدالها بكياناتها (`&amp;` و`&lt;` و`&gt;` و`&quot;` و`&#x27;`)، يختفي `<` الخام تمامًا فلا يفسّره المتصفح كوسم.
 
 ---
 ## 5. الترميز السياقي لسلاسل `JavaScript` داخل `<script>`

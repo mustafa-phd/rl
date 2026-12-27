@@ -1,17 +1,17 @@
 //! توقيع والتحقق الصارم من رموز `JWT HS256` و`Ed25519`/`EdDSA` (مفوَّض إلى `token-primitives`).
 
-use ed25519_dalek::SigningKey;
 use token_primitives::{
-    CanonicalEd25519Key, Hs256Key, JwtClaims, JwtClaimsRef, JwtError, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, SafeJwtHeader, SecretString, SplitJwtParts,
-    ValidatedJwtHeader,
+    Hs256Key, JwtClaims, JwtError, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
+    SecretString,
 };
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
+pub(super) use token_primitives::verify_eddsa_signature_and_claims_with_hook;
 pub use token_primitives::{
-    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, sign_jwt_eddsa,
+    sign_jwt_eddsa_with_header, sign_jwt_eddsa_with_kid, verify_jwt_hs256,
 };
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
@@ -49,58 +49,6 @@ pub(super) fn validate_temporal_and_max_ttl(
     Ok(())
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
-pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<SecretString, JwtError> {
-    token_primitives::sign_jwt_eddsa(key, claims)
-}
-
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة عبر `token-primitives`.
-pub fn sign_jwt_eddsa_with_kid(
-    key: &SigningKey,
-    kid: impl AsRef<str>,
-    claims: &JwtClaims,
-) -> Result<SecretString, JwtError> {
-    token_primitives::sign_jwt_eddsa_with_kid(key, kid, claims)
-}
-
-/// يوقّع ترويسة [`SafeJwtHeader`] ومطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مثبّتة عبر `token-primitives`.
-pub fn sign_jwt_eddsa_with_header(
-    key: &SigningKey,
-    header: &SafeJwtHeader,
-    claims: &JwtClaims,
-) -> Result<SecretString, JwtError> {
-    token_primitives::sign_jwt_eddsa_with_header(key, header, claims)
-}
-
-pub(super) fn verify_eddsa_signature_and_claims_with_hook<E, F>(
-    parts: SplitJwtParts<'_>,
-    validated_header: ValidatedJwtHeader<'_>,
-    verifying_key: &CanonicalEd25519Key,
-    policy: &JwtValidationPolicy<'_>,
-    on_validated_claims: F,
-) -> Result<JwtClaims, E>
-where
-    E: From<JwtError>,
-    F: FnOnce(&JwtClaimsRef<'_>) -> Result<(), E>,
-{
-    token_primitives::verify_eddsa_signature_and_claims_with_hook(
-        parts,
-        validated_header,
-        verifying_key,
-        policy,
-        on_validated_claims,
-    )
-}
-
-/// يتحقق بصرامة من رمز `JWT HS256` عبر التفويض المباشر إلى `token-primitives`.
-pub fn verify_jwt_hs256(
-    token: &str,
-    key: &Hs256Key,
-    policy: &JwtValidationPolicy<'_>,
-) -> Result<JwtClaims, JwtError> {
-    token_primitives::verify_jwt_hs256(token, key, policy)
-}
-
 /// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`) على المطالبات المستعارة
 /// **قبل** تخصيص سلاسل [`JwtClaims`] المملوكة على الكومة:
 /// يرفض أي `jti` فارغ أو ملغًى بصفر تخصيصات كومة حتى لو كان التوقيع والمطالبات الزمنية صحيحة، مع إزاحة
@@ -125,6 +73,7 @@ pub fn verify_jwt_hs256_with_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::SigningKey;
     use rl_test_utils::assert_zeroize_on_drop;
     use token_primitives::JwtAudience;
 

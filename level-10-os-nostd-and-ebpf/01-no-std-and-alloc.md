@@ -134,45 +134,27 @@ impl<const N: usize> StackLog<N> {
 1. تفرض السمتان العلويتان بناء مكتبة `#![no_std]` خالية من `unsafe` دون الحاجة إلى `#[panic_handler]`.
 2. تفحص `append_u8` الشرط `self.used >= N` قبل الفهرسة؛ فتعيد `Err(())` عند الامتلاء وتحافظ دائمًا على الثابت `self.used <= N`.
 
-### ب) التحقق من `UTF-8` وتنسيق `core::fmt::Write`
+### ب) فحص `UTF-8` والتنسيق عبر `core::fmt::Display` بلا كومة
 
-لإكمال المكتبة، نضيف قراءة النص الصالح بترميز **`UTF-8`** (الترميز المعياري متعدد البايتات للنصوص في Rust) عبر **`try_as_str`** وتنفيذ سمة **`core::fmt::Write`** حتى يعمل ماكرو `write!` مباشرةً فوق المصفوفة:
+في بيئة `#![no_std]` لا نملك `String` افتراضيًا، لذا نتعامل مع النصوص عبر شرائح `&[u8]` ذات طول محصور ونفحص صلاحية **`UTF-8`** (الترميز المعياري متعدد البايتات للنصوص في Rust) صراحةً عبر `core::str::from_utf8` قبل قراءة أي رسالة خام. ولإخراج القيم المهيكلة إلى أي وجهة تنسيق دون تخصيص، ننفّذ سمة **`core::fmt::Display`** على نوع نطاق محلي مثل قراءة مستشعر حرارة:
 
 ```rust
 #![no_std]
-use core::str::{self, Utf8Error};
-pub struct StackLog<const N: usize>([u8; N], usize);
-impl<const N: usize> StackLog<N> {
-    pub fn try_as_str(&self) -> Result<&str, Utf8Error> {
-        str::from_utf8(&self.0[..self.1])
+use core::fmt;
+pub struct SensorSample {
+    pub id: u8,
+    pub milli_c: i32,
+}
+impl fmt::Display for SensorSample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "sensor#{}:{}mC", self.id, self.milli_c)
     }
 }
 ```
 
 **شرح خطوة بخطوة:**
-1. يقتطع `try_as_str` الجزء المستخدم فقط `&self.0[..self.1]` من المخزن الثابت على المكدس.
-2. يتحقّق `str::from_utf8` من صلاحية الترميز ويعيد `Result<&str, Utf8Error>` بصفر تخصيص.
-
-ثم ننفّذ سمة **`core::fmt::Write`** لنفس المخزن لتمكين تنسيق النصوص عبر `write!` بصفر تخصيص:
-
-```rust
-#![no_std]
-use core::fmt::{self, Write};
-pub struct StackLog<const N: usize>([u8; N], usize);
-impl<const N: usize> Write for StackLog<N> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let b = s.as_bytes();
-        if b.len() > N - self.1 { return Err(fmt::Error); }
-        self.0[self.1..self.1 + b.len()].copy_from_slice(b);
-        self.1 += b.len();
-        Ok(())
-    }
-}
-```
-
-**شرح خطوة بخطوة:**
-1. تفحص `try_as_str` البايتات المكتوبة فقط (`..self.used`) عبر `core::str::from_utf8` فتعيد `Result` بلا `unsafe`.
-2. يتحقّق `write_str` من `b.len() > N - self.used` (تجنّبًا لفيضان الجمع `self.used + b.len()` عند أطوال غير موثوقة)، ثم ينسخ الشريحة ويحدّث العداد.
+1. تعتمد `fmt::Display` على `core::fmt` فقط؛ فتعمل في الأنوية والأنظمة المدمجة بصفر تخصيص على الكومة.
+2. يستدعي `write!` المنسّق `f` مباشرةً ليبث البايتات إلى أي مخزن ثابت يطبّق `core::fmt::Write` (مع التحقّق من المساحة المتبقية `N - len` قبل النسخ لمنع فيضان الجمع، والتحقّق من `core::str::from_utf8` عند القراءة النصية).
 
 > **تطبيق عملي قابل للتشغيل:** جرّب وحدتَي `FixedBuf` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.

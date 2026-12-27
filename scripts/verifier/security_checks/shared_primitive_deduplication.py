@@ -19,31 +19,53 @@ from .from_request_parts import (
 )
 
 
-_SSRF_CLASSIFIER_FN_NAMES = frozenset(
-    {
-        "is_safe_ssrf_ip",
-        "is_safe_ipv4",
-        "is_safe_ipv6",
-        "is_pub_v4",
-        "is_pub_ip",
-        "is_public_ipv4",
-        "is_public_ipv6",
-        "is_public_pin",
-    }
-)
-
-_TRAIT_ASSERT_HELPER_FNS = frozenset(
-    {
-        "assert_copy",
-        "assert_send",
-        "assert_sync",
-        "assert_unpin",
-        "assert_send_sync",
-        "assert_send_sync_static",
-    }
-)
-
+_SSRF_CLASSIFIER_FN_NAMES = frozenset({
+    "is_safe_ssrf_ip", "is_safe_ipv4", "is_safe_ipv6", "is_pub_v4",
+    "is_pub_ip", "is_public_ipv4", "is_public_ipv6", "is_public_pin",
+})
+_TRAIT_ASSERT_HELPER_FNS = frozenset({
+    "assert_copy", "assert_send", "assert_sync", "assert_unpin",
+    "assert_send_sync", "assert_send_sync_static",
+})
 _MAX_GUARD_RUST_FN_LINES = 150
+_TOKEN_PRIM_PASSTHROUGH_RE = re.compile(r"^token_primitives::([a-z_][a-z0-9_]*)\s*\((.*)\)$", re.S)
+
+
+def _check_token_primitives_passthrough_wrappers(
+    masked_code: str,
+    rel_posix: str,
+    sym_idx: object,
+    errors: List[str],
+) -> None:
+    """Reject single-call pass-through wrappers forwarding unchanged params to `token_primitives::*`."""
+    if rel_posix.startswith("examples/token-primitives/") or "token_primitives::" not in masked_code:
+        return
+    lines = masked_code.splitlines()
+    for fn in sym_idx.functions:
+        if fn.in_cfg_test or fn.in_trait_impl or fn.owner is not None:
+            continue
+        fn_src = "\n".join(lines[fn.start_line - 1 : fn.end_line])
+        m_fn = re.search(rf"\bfn\s+{re.escape(fn.name)}\b", fn_src)
+        if not m_fn:
+            continue
+        p_open = fn_src.find("(", m_fn.end())
+        p_close = _skip_balanced_delims(fn_src, p_open, "(", ")") if p_open != -1 else None
+        b_open = fn_src.find("{", p_close) if p_close is not None else -1
+        body = _extract_brace_body(fn_src, b_open) if b_open != -1 else None
+        if body is None:
+            continue
+        call_m = _TOKEN_PRIM_PASSTHROUGH_RE.match(body.strip())
+        if not call_m:
+            continue
+        raw_params = [p.strip() for p in fn_src[p_open + 1 : p_close].split(",") if p.strip()]
+        params = [re.sub(r"^mut\s+", "", p.split(":", 1)[0].strip()) for p in raw_params]
+        args = [a.strip() for a in call_m.group(2).split(",") if a.strip()]
+        if params == args:
+            errors.append(
+                f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                f"`fn {fn.name}` is an identical-signature pass-through wrapper around "
+                f"`token_primitives::{call_m.group(1)}`; use a `pub use` re-export instead"
+            )
 
 
 def _is_guard_or_exercise_harness_path(rel_posix: str) -> bool:
@@ -193,6 +215,25 @@ def verify_shared_primitive_deduplication(
                         f"duplicated trait assertion helper `fn {fn.name}` outside `examples/rl-test-utils/`; "
                         f"import `rl_test_utils::{fn.name}` instead"
                     )
+
+        if not rel_posix.startswith("examples/redact-primitives/"):
+            for fn in sym_idx.functions:
+                if fn.in_trait_impl or fn.owner is not None:
+                    continue
+                if fn.name in ("escape_html", "escape_html_text"):
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                        f"duplicated local `fn {fn.name}` outside `examples/redact-primitives/`; "
+                        "re-export `redact_primitives::escape_html` instead"
+                    )
+                elif fn.name == "safe_utf8_prefix":
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                        "duplicated local `fn safe_utf8_prefix` outside `examples/redact-primitives/`; "
+                        "re-export `redact_primitives::safe_utf8_prefix` instead"
+                    )
+
+        _check_token_primitives_passthrough_wrappers(masked_code, rel_posix, sym_idx, errors)
 
         if rel_posix == "examples/level-01-basics/src/lib.rs":
             has_hand_rolled_redacted = any(
@@ -419,37 +460,17 @@ def verify_durable_persistent_honesty(
 
 
 _L09_VM_LESSON_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
-
-
 _L09_AEAD_LESSON_REL = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
-
-
 _L09_VM_FN_RE = re.compile(r"\bfn\s+(?P<name>run_arith|host_emit|run_sandbox)\b")
-
-
 _L09_VM_UNCHECKED_INDEX_RE = re.compile(r"\b(?P<buf>st|stack|slots|out|mem|code)\s*\[")
-
-
 _L09_IMPL_AEAD_OPENER_RE = re.compile(r"\bimpl\b[^{;]*\bAeadOpener\b[^{;]*\{")
-
-
 _L09_IMPL_SEALED_ENVELOPE_RE = re.compile(r"\bimpl\b[^{;]*\bSealedEnvelope\b[^{;]*\{")
-
-
 _L09_FN_OPEN_IN_PLACE_RE = re.compile(r"\bfn\s+open_in_place\b")
-
-
 _L09_FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\b")
-
-
 _L09_INBOUND_NONCE_ZEROIZE_RE = re.compile(
     r"\b(?:Zeroizing|AesGcmInboundNonce|derive_inbound_nonce)\b"
 )
-
-
 _L09_ENVELOPE_AAD_LEN_CALL_RE = re.compile(r"\benvelope_aad_len\s*\(")
-
-
 _L09_UNWRAP_DEK_CALL_RE = re.compile(r"\bunwrap_dek\s*\(")
 
 

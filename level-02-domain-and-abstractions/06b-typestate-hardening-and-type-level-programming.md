@@ -165,27 +165,28 @@ let _cfg = with_host("api.internal").build(); // ❌ E0599: المنفذ ما ز
 
 **المشكلة في جملة:** حتى أقوى تصميم `Typestate` ينهار في الإنتاج إذا سُرّبت الأسرار بفروق زمن المقارنة (`==`)، أو إذا سُمح بإنشاء قيم غير مفحوصة عبر `Clone` أو فكّ التسلسل المباشر.
 
-**تشبيه حسي واضح:** مثل قصر محصّن ببوابات فولاذية لكن له نافذة خلفية مفتوحة: فحص الأسرار بزمن ثابت يغلق تسريب التوقيت، وتوجيه كل إدخال عبر `TryFrom`/`FromStr` يغلق نافذة البيانات الفاسدة — وحدود هذا التشبيه أن دالة `constant_time_eq` التعليمية للتوضيح فقط وفي الإنتاج نعتمد حزمة `subtle`.
+**تشبيه حسي واضح:** مثل قصر محصّن ببوابات فولاذية لكن له نافذة خلفية مفتوحة: عزل مقارنة الأسرار خلف بوابة زمن ثابت يغلق تسريب التوقيت، وتوجيه كل إدخال عبر `TryFrom`/`FromStr` يغلق نافذة البيانات الفاسدة — وحدود هذا التشبيه أن البوابة البرمجية وحدها لا تكفي إن استُبدل المحقّق الداخلي بمقارنة `==` العادية؛ في الإنتاج نربطها بحزمة **`subtle::ConstantTimeEq`** حصرًا.
 
-1. **مقارنة الأسرار بزمن ثابت بدل `==`:** مقارنة الرموز بـ `==` تتوقف عند أول بايت مختلف وتسرّب طول البادئة الصحيحة عبر فرق الزمن (`Timing Side-Channel`). في الإنتاج استخدم حزمة **`subtle::ConstantTimeEq`** (انظر [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [`examples/secret-primitives/`](../examples/secret-primitives/src/lib.rs)). المقطع التالي يوضّح مبدأ التراكم البتّي بـ `^` و `|=` مع `black_box`:
+1. **مقارنة الأسرار عبر بوابة زمن ثابت بدل `==`:** مقارنة البايتات بـ `==` تتوقف عند أول اختلاف وتسرّب طول البادئة الصحيحة عبر قناة التوقيت الجانبية (`Timing Side-Channel`). في الإنتاج استخدم **`subtle::ConstantTimeEq`** (راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [`examples/secret-primitives/`](../examples/secret-primitives/src/lib.rs)). المقطع التالي يوضّح عزل التحقق خلف سمة تمنع تسرب `==` إلى منطق الأعمال:
 
 ```rust
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= std::hint::black_box(a[i] ^ b[i]);
-    }
-    std::hint::black_box(diff) == 0
+trait SecretGate {
+    fn matches_byte(&self, candidate: u8) -> bool;
 }
-assert!(constant_time_eq(b"s3cr3t", b"s3cr3t") && !constant_time_eq(b"s3cr3t", b"s3cr3x"));
-println!("ct_eq_verified=true");
-// ct_eq_verified=true
+struct ByteSeal(u8);
+impl SecretGate for ByteSeal {
+    fn matches_byte(&self, candidate: u8) -> bool {
+        std::hint::black_box(self.0 ^ candidate) == 0
+    }
+}
+let seal = ByteSeal(0xA5);
+println!("ok={} bad={}", seal.matches_byte(0xA5), seal.matches_byte(0x5A));
+// ok=true bad=false
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص الحلقة جميع البايتات دون خروج مبكّر وتجمع أي اختلاف بتّي داخل `diff` عبر `^` و`|=`.
-2. يمنع `black_box` المترجم من تحويل الحلقة إلى خروج مبكّر، ثم يتحقق من `diff == 0` في النهاية فقط.
+1. تحصر السمة `SecretGate` عملية التحقق خلف واجهة موحّدة فلا يتعامل المستدعي مع البايتات الخام عبر `==`.
+2. يوضّح `ByteSeal` الفكرة على بايت واحد (في الإنتاج تُفوَّض مقارنة الشرائح الكاملة إلى `subtle::ConstantTimeEq`).
 
 2. **تجنّب `Clone` / `Copy` / `Default` على المقابض الاستهلاكية لمرة واحدة (`Affine`):** استنساخ مقبض قبل الانتقال يسمح بتكرار العملية (`Replay`).
 3. **فرض ثوابت `Newtype` عند كل بوابة إدخال عبر `TryFrom` و `FromStr`:** إبقاء الحقل خاصًا وتمرير كل بناء عبر `TryFrom` و `FromStr` (ومع `#[serde(try_from = "...")]` عند استخدام `serde` في المستوى 3) يمنع تسرب قيم غير صالحة مثل `0` أو `80`:

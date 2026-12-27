@@ -18,16 +18,7 @@ pub fn longest_slice<'a>(a: &'a str, b: &'a str) -> &'a str {
 }
 
 /// يعيد أطول بادئة `UTF-8` صالحة من `text` لا تتجاوز `max_bytes` بايتًا دون `panic!`.
-pub fn safe_utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    if max_bytes >= text.len() {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
+pub use redact_primitives::safe_utf8_prefix;
 
 /// يقسّم سطرًا بصيغة `"key=value"` إلى زوج `(&str, &str)` صفري النسخ عند أول `'='`.
 pub fn split_key_value(line: &str) -> Option<(&str, &str)> {

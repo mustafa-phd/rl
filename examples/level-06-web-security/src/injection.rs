@@ -8,6 +8,7 @@
 //! - [`has_jpeg_exif_metadata`] و [`strip_jpeg_exif_metadata`]: كشف وتجريد مقاطع EXIF/GPS من صور JPEG.
 
 use checksum_primitives::crc32_ieee;
+#[cfg(test)]
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
@@ -183,38 +184,7 @@ pub fn safe_join_relative_path(
 }
 
 /// ترميز HTML سياقي صفري التخصيص على المدخلات النظيفة يمنع حقن الوسوم والخصائص (`XSS`).
-pub fn escape_html<'a>(input: &'a str) -> Cow<'a, str> {
-    let bytes = input.as_bytes();
-    let Some(first) = bytes
-        .iter()
-        .position(|&b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
-    else {
-        return Cow::Borrowed(input);
-    };
-
-    let mut out = String::with_capacity(input.len() + 8);
-    out.push_str(&input[..first]);
-    let mut last = first;
-    for (i, &b) in bytes.iter().enumerate().skip(first) {
-        let escaped = match b {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' => "&quot;",
-            b'\'' => "&#x27;",
-            _ => continue,
-        };
-        if last < i {
-            out.push_str(&input[last..i]);
-        }
-        out.push_str(escaped);
-        last = i + 1;
-    }
-    if last < input.len() {
-        out.push_str(&input[last..]);
-    }
-    Cow::Owned(out)
-}
+pub use redact_primitives::escape_html;
 
 /// صيغ الصور المسموح برفعها بعد التحقق من Magic Bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

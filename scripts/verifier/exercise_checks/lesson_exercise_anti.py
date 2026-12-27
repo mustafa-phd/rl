@@ -79,6 +79,63 @@ def _collect_drill_target_symbols(
     return drill_fns, drill_structs
 
 
+_STD_TRAIT_METHOD_ALLOWLIST = frozenset(
+    {"fmt", "default", "deref", "eq", "source", "borrow"}
+)
+
+
+def _collect_cross_level_stubs(
+    repo_root: pathlib.Path,
+    resolved_mappings: Sequence[Tuple[str, str]],
+) -> Tuple[
+    List[
+        Tuple[
+            pathlib.Path,
+            pathlib.Path,
+            Dict[str, str],
+            Dict[Tuple[str, str], str],
+            Dict[Tuple[str, str], str],
+        ]
+    ],
+    Dict[str, str],
+    Dict[Tuple[str, str], str],
+    Dict[Tuple[str, str], str],
+]:
+    """Collect per-level and cross-level unsolved exercise stubs across all mapped crates."""
+    per_level_stubs: List[
+        Tuple[
+            pathlib.Path,
+            pathlib.Path,
+            Dict[str, str],
+            Dict[Tuple[str, str], str],
+            Dict[Tuple[str, str], str],
+        ]
+    ] = []
+    all_free: Dict[str, str] = {}
+    all_impl: Dict[Tuple[str, str], str] = {}
+    all_trait: Dict[Tuple[str, str], str] = {}
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        exercise_src_dir = repo_root / exercise_src_rel
+        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+            continue
+        todo_free = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        todo_impl = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
+        todo_trait = collect_exercise_todo_trait_methods(exercise_src_dir, repo_root=repo_root)
+        per_level_stubs.append((level_dir, exercise_src_dir, todo_free, todo_impl, todo_trait))
+        for fn_name, src_rel in todo_free.items():
+            all_free.setdefault(fn_name, src_rel)
+        for (type_name, method_name), src_rel in todo_impl.items():
+            if method_name not in _STD_TRAIT_METHOD_ALLOWLIST:
+                all_impl.setdefault((type_name, method_name), src_rel)
+        for (trait_name, method_name), src_rel in todo_trait.items():
+            if method_name not in _STD_TRAIT_METHOD_ALLOWLIST:
+                all_trait.setdefault((trait_name, method_name), src_rel)
+
+    return per_level_stubs, all_free, all_impl, all_trait
+
+
 def verify_lesson_exercise_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -87,28 +144,36 @@ def verify_lesson_exercise_anti_spoilers(
     """Fail if any positive fenced `rust` block in level lessons defines an unsolved
     exercise stub (a top-level free `pub fn`, a type-qualified `impl` method, or a
     trait-qualified `trait` method containing `todo!(` or an explicit broken-stub marker)
-    from that level's exercise crate, or if a lesson challenge block mirrors exercise
-    `impl` method names or `drills/*.rs` target symbols.
+    from any exercise crate across all levels, or if a lesson challenge block mirrors
+    exercise `impl` method names or `drills/*.rs` target symbols.
 
     Auto-discovers all `level-NN-*` <-> `exercises/ex-NN-*/src` pairs when
     `level_mappings` is None, reporting any unpaired level or exercise crate.
-    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and unrelated types/traits.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`), standard trait methods
+    across levels (`fmt`, `default`, `deref`, `eq`, `source`, `borrow`), and unrelated types.
     """
-    if level_mappings is None:
-        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
-            repo_root, errors
-        )
-    else:
-        resolved_mappings = level_mappings
+    resolved_mappings: Sequence[Tuple[str, str]] = (
+        discover_anti_spoiler_level_mappings(repo_root, errors)
+        if level_mappings is None
+        else level_mappings
+    )
+    (
+        per_level_stubs,
+        all_todo_free_stubs,
+        all_todo_impl_stubs,
+        all_todo_trait_stubs,
+    ) = _collect_cross_level_stubs(repo_root, resolved_mappings)
 
-    for level_dir_rel, exercise_src_rel in resolved_mappings:
-        level_dir = repo_root / level_dir_rel
-        exercise_src_dir = repo_root / exercise_src_rel
-        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
-            continue
-        todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
-        todo_impl_stubs = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
-        todo_trait_stubs = collect_exercise_todo_trait_methods(exercise_src_dir, repo_root=repo_root)
+    for (
+        level_dir,
+        exercise_src_dir,
+        todo_free_stubs,
+        todo_impl_stubs,
+        todo_trait_stubs,
+    ) in per_level_stubs:
+        effective_free_stubs = {**all_todo_free_stubs, **todo_free_stubs}
+        effective_impl_stubs = {**all_todo_impl_stubs, **todo_impl_stubs}
+        effective_trait_stubs = {**all_todo_trait_stubs, **todo_trait_stubs}
         distinctive_impl_methods: Dict[str, str] = {
             method_name: f"{type_name}::{method_name} ({src_rel})"
             for (type_name, method_name), src_rel in todo_impl_stubs.items()
@@ -122,9 +187,9 @@ def verify_lesson_exercise_anti_spoilers(
             for name in (*drill_fns.keys(), *drill_structs.keys())
         )
         if (
-            not todo_free_stubs
-            and not todo_impl_stubs
-            and not todo_trait_stubs
+            not effective_free_stubs
+            and not effective_impl_stubs
+            and not effective_trait_stubs
             and not drill_fns
             and not drill_structs
         ):
@@ -146,29 +211,33 @@ def verify_lesson_exercise_anti_spoilers(
                     start <= block.line_no < end for start, end in challenge_ranges
                 )
                 defined_fns: Optional[Set[str]] = None
-                if todo_free_stubs:
+                if effective_free_stubs:
                     defined_fns = extract_free_fn_definitions(block.body)
-                    for fn_name in sorted(defined_fns & todo_free_stubs.keys()):
+                    for fn_name in sorted(defined_fns & effective_free_stubs.keys()):
                         errors.append(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
                             f"defines unsolved exercise stub 'fn {fn_name}' from "
-                            f"{todo_free_stubs[fn_name]}"
+                            f"{effective_free_stubs[fn_name]}"
                         )
-                if todo_impl_stubs:
+                if effective_impl_stubs:
                     defined_impls = extract_impl_method_definitions(block.body)
-                    for type_name, method_name in sorted(defined_impls & todo_impl_stubs.keys()):
+                    for type_name, method_name in sorted(
+                        defined_impls & effective_impl_stubs.keys()
+                    ):
                         errors.append(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
                             f"defines unsolved exercise impl stub 'impl {type_name}::{method_name}' "
-                            f"from {todo_impl_stubs[(type_name, method_name)]}"
+                            f"from {effective_impl_stubs[(type_name, method_name)]}"
                         )
-                if todo_trait_stubs:
+                if effective_trait_stubs:
                     defined_traits = extract_trait_method_definitions(block.body)
-                    for trait_name, method_name in sorted(defined_traits & todo_trait_stubs.keys()):
+                    for trait_name, method_name in sorted(
+                        defined_traits & effective_trait_stubs.keys()
+                    ):
                         errors.append(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
                             f"defines unsolved exercise trait stub 'trait {trait_name}::{method_name}' "
-                            f"from {todo_trait_stubs[(trait_name, method_name)]}"
+                            f"from {effective_trait_stubs[(trait_name, method_name)]}"
                         )
                 if in_challenge:
                     if defined_fns is None:

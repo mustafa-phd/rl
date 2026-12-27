@@ -13,6 +13,7 @@ ed25519-dalek = { workspace = true }
 graphql-guard-primitives = { workspace = true }
 libsql = { workspace = true }
 prost = { workspace = true }
+redact-primitives = { workspace = true }
 redb = { workspace = true }
 secret-primitives = { workspace = true }
 serde = { workspace = true }

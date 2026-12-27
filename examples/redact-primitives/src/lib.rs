@@ -11,10 +11,12 @@
 
 #![forbid(unsafe_code)]
 
+mod html;
 mod key_classify;
 
 use std::borrow::Cow;
 
+pub use html::escape_html;
 use key_classify::is_key_byte;
 pub use key_classify::{LogLevel, is_sensitive_key, safe_utf8_prefix};
 
