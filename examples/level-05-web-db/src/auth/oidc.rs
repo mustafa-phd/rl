@@ -225,7 +225,11 @@ pub fn validate_oidc_claims(
     if claims.sub.trim().is_empty() {
         return Err(OidcError::EmptySubject);
     }
-    if claims.sub.len() > 255 || !claims.sub.is_ascii() {
+    if claims.sub.len() > 255
+        || !claims.sub.is_ascii()
+        || claims.sub.bytes().any(|b| b.is_ascii_control())
+        || claims.sub.trim() != claims.sub
+    {
         return Err(OidcError::InvalidSubject);
     }
 
@@ -273,4 +277,70 @@ pub fn validate_oidc_claims(
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_claims_and_policy() -> (OidcIdClaims, OidcValidationPolicy<'static>) {
+        let now = 1_750_000_000;
+        let claims = OidcIdClaims {
+            sub: "user-sub-123".to_string(),
+            iss: "https://idp.example.test".to_string(),
+            aud: Audience::Single("client-web".to_string()),
+            azp: None,
+            nonce: "nonce-xyz".to_string(),
+            iat: now,
+            exp: now + 300,
+            nbf: None,
+        };
+        let policy = OidcValidationPolicy::strict(
+            "state-xyz",
+            "nonce-xyz",
+            "https://idp.example.test",
+            "client-web",
+            now,
+            30,
+            3_600,
+        )
+        .expect("valid strict OIDC policy");
+        (claims, policy)
+    }
+
+    #[test]
+    fn validate_oidc_claims_rejects_control_chars_and_padded_whitespace_in_sub() {
+        let (base_claims, policy) = valid_claims_and_policy();
+        assert_eq!(
+            validate_oidc_claims("state-xyz", &base_claims, &policy),
+            Ok(())
+        );
+
+        for invalid_sub in [
+            "user\0id",
+            "user\rid",
+            "user\nid",
+            "user\r\nid",
+            "user\x1bid",
+            "user\x7fid",
+            "user\tid",
+            "\0",
+            "\x1b",
+            " user-sub-123",
+            "user-sub-123 ",
+            " user-sub-123 ",
+            "\tuser-sub-123",
+            "user-sub-123\n",
+        ] {
+            let claims = OidcIdClaims {
+                sub: invalid_sub.to_string(),
+                ..base_claims.clone()
+            };
+            assert_eq!(
+                validate_oidc_claims("state-xyz", &claims, &policy),
+                Err(OidcError::InvalidSubject),
+                "sub {invalid_sub:?} must be rejected with InvalidSubject"
+            );
+        }
+    }
 }

@@ -233,6 +233,7 @@ mod tests {
         let mut vault = HsmQuotaVault::new(7, "tls-edge-ed25519", [0x42; 32], 2);
 
         let sig1 = vault.sign(&handle, b"handshake-transcript-1").unwrap();
+        assert_ne!(sig1, [0u8; 32], "التوقيع الفعلي يجب ألا يكون مصفوفة أصفار");
         assert_eq!(vault.ops(), 1);
         assert_eq!(
             vault.verify(&handle, b"handshake-transcript-1", &sig1),
@@ -240,31 +241,84 @@ mod tests {
         );
         assert_eq!(vault.ops(), 1);
 
-        let _sig2 = vault.sign(&handle, b"handshake-transcript-2").unwrap();
+        // تعديل بت واحد في الوسم أو تمرير رسالة مختلفة يجب أن يفشل التحقق
+        let mut tampered_tag = sig1;
+        tampered_tag[0] ^= 0x01;
+        assert_eq!(
+            vault.verify(&handle, b"handshake-transcript-1", &tampered_tag),
+            Ok(false)
+        );
+        assert_eq!(
+            vault.verify(&handle, b"handshake-transcript-1-tampered", &sig1),
+            Ok(false)
+        );
+        assert_eq!(
+            vault.verify(&handle, b"handshake-transcript-1", &[0u8; 32]),
+            Ok(false)
+        );
+        assert_eq!(vault.ops(), 1);
+
+        let sig2 = vault.sign(&handle, b"handshake-transcript-2").unwrap();
+        assert_ne!(sig1, sig2, "رسالتان مختلفتان يجب أن تنتجا توقيعين مختلفين");
         assert_eq!(vault.ops(), 2);
         assert_eq!(
             vault.sign(&handle, b"handshake-transcript-3"),
             Err(HsmOracleError::QuotaExceeded)
         );
+        // التحقق لا يستهلك الحصة حتى بعد بلوغ سقف التوقيع
+        assert_eq!(
+            vault.verify(&handle, b"handshake-transcript-2", &sig2),
+            Ok(true)
+        );
     }
 
     #[test]
-    fn hsm_quota_vault_redacts_debug_and_rejects_unknown_slot() {
+    fn hsm_quota_vault_depends_on_secret_and_rejects_unknown_slot_on_verify() {
+        let handle = HsmKeyHandle::new(7, "tls-edge-ed25519");
         let wrong_slot = HsmKeyHandle::new(99, "tls-edge-ed25519");
+        let wrong_label = HsmKeyHandle::new(7, "other-key");
         let empty_label = HsmKeyHandle::new(7, "");
-        let mut vault = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xAB; 32], 3);
+
+        let mut vault_a = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xAB; 32], 3);
+        let mut vault_b = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xCD; 32], 3);
 
         assert_eq!(
-            vault.sign(&wrong_slot, b"msg"),
+            vault_a.sign(&wrong_slot, b"msg"),
             Err(HsmOracleError::UnknownSlot)
         );
         assert_eq!(
-            vault.sign(&empty_label, b"msg"),
+            vault_a.sign(&wrong_label, b"msg"),
             Err(HsmOracleError::UnknownSlot)
         );
-        assert_eq!(vault.ops(), 0);
+        assert_eq!(
+            vault_a.sign(&empty_label, b"msg"),
+            Err(HsmOracleError::UnknownSlot)
+        );
+        assert_eq!(vault_a.ops(), 0);
 
-        let dbg = format!("{vault:?}");
+        let tag_a = vault_a.sign(&handle, b"shared-msg").unwrap();
+        let tag_b = vault_b.sign(&handle, b"shared-msg").unwrap();
+        assert_ne!(
+            tag_a, tag_b,
+            "توقيعان بمفتاحين سريين مختلفين يجب أن يختلفا (اعتماد حقيقي على secret)"
+        );
+        assert_eq!(vault_a.verify(&handle, b"shared-msg", &tag_b), Ok(false));
+        assert_eq!(vault_b.verify(&handle, b"shared-msg", &tag_a), Ok(false));
+
+        assert_eq!(
+            vault_a.verify(&wrong_slot, b"shared-msg", &tag_a),
+            Err(HsmOracleError::UnknownSlot)
+        );
+        assert_eq!(
+            vault_a.verify(&wrong_label, b"shared-msg", &tag_a),
+            Err(HsmOracleError::UnknownSlot)
+        );
+        assert_eq!(
+            vault_a.verify(&empty_label, b"shared-msg", &tag_a),
+            Err(HsmOracleError::UnknownSlot)
+        );
+
+        let dbg = format!("{vault_a:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("171"));
     }
@@ -277,11 +331,24 @@ mod tests {
             Err(TransportPolicyError::UnsafeZeroRttWrites)
         );
 
-        let unpinned =
+        let unpinned_xx =
             TransportHandshakePolicy::new(HandshakeProtocol::NoiseXx, false, false, 4096);
         assert_eq!(
-            unpinned.validate(),
+            unpinned_xx.validate(),
             Err(TransportPolicyError::MissingNoiseKeyPinning)
+        );
+
+        let unpinned_ik =
+            TransportHandshakePolicy::new(HandshakeProtocol::NoiseIk, false, false, 4096);
+        assert_eq!(
+            unpinned_ik.validate(),
+            Err(TransportPolicyError::MissingNoiseKeyPinning)
+        );
+
+        let zero_limit = TransportHandshakePolicy::new(HandshakeProtocol::Tls13, false, false, 0);
+        assert_eq!(
+            zero_limit.validate(),
+            Err(TransportPolicyError::InvalidMessageLimit)
         );
 
         let too_big = TransportHandshakePolicy::new(
@@ -295,13 +362,41 @@ mod tests {
             Err(TransportPolicyError::InvalidMessageLimit)
         );
 
-        let ok = TransportHandshakePolicy::new(HandshakeProtocol::NoiseXx, true, false, 4096);
-        assert_eq!(ok.validate(), Ok(()));
+        let ok_tls = TransportHandshakePolicy::new(
+            HandshakeProtocol::Tls13,
+            false,
+            false,
+            MAX_NOISE_WIRE_BYTES + 1,
+        );
+        assert_eq!(ok_tls.validate(), Ok(()));
+
+        let ok_noise = TransportHandshakePolicy::new(
+            HandshakeProtocol::NoiseXx,
+            true,
+            false,
+            MAX_NOISE_WIRE_BYTES,
+        );
+        assert_eq!(ok_noise.validate(), Ok(()));
 
         let pinned = [0x33; 32];
         assert_eq!(verify_noise_peer_pin(&pinned, &pinned), Ok(()));
+
+        let mut single_bit_diff = pinned;
+        single_bit_diff[31] ^= 0x01;
         assert_eq!(
-            verify_noise_peer_pin(&pinned, &[0x34; 32]),
+            verify_noise_peer_pin(&pinned, &single_bit_diff),
+            Err(TransportPolicyError::PeerPinMismatch)
+        );
+        assert_eq!(
+            verify_noise_peer_pin(&pinned, &[]),
+            Err(TransportPolicyError::PeerPinMismatch)
+        );
+        assert_eq!(
+            verify_noise_peer_pin(&pinned, &[0x33; 31]),
+            Err(TransportPolicyError::PeerPinMismatch)
+        );
+        assert_eq!(
+            verify_noise_peer_pin(&pinned, &[0x33; 33]),
             Err(TransportPolicyError::PeerPinMismatch)
         );
     }

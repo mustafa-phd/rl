@@ -42,6 +42,25 @@ fn load_production_milestone_source() -> ex_guard_kit::ParsedSource {
     load_production_source("src/milestone.rs")
 }
 
+fn load_production_hsm_transport_source() -> ex_guard_kit::ParsedSource {
+    load_production_source("src/hsm_transport.rs")
+}
+
+fn hsm_vault_verify_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
+    let params = body.param_names();
+    let tag_params: Vec<&str> = params.get(2).map(String::as_str).into_iter().collect();
+    body.has_short_circuit_on_tainted_bindings(
+        &tag_params,
+        &["compute_hs256_mac_framed", "compute_hs256_mac"],
+        &["secret"],
+        &["verify_pinned_fingerprint", "constant_time_eq"],
+    )
+}
+
+fn verify_noise_peer_pin_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
+    body.has_short_circuit_on_params(&["verify_pinned_fingerprint", "constant_time_eq"])
+}
+
 fn verify_pinned_fingerprint_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
     body.has_short_circuit_on_params(&[])
 }
@@ -455,5 +474,114 @@ fn assert_artifact_verify_taint_guard_self_tests() {
                 .unwrap()
         ),
         "يجب قبول التفويض إلى sign_slsa_attestation و verify_pinned_fingerprint مع السماح بـ `!=` على `artifact_name` و `builder_id` في Artifact::verify"
+    );
+}
+
+fn uses_constant_time_primitive(body: &ex_guard_kit::FnBody) -> bool {
+    let helper =
+        body.contains_call("verify_pinned_fingerprint") || body.contains_call("constant_time_eq");
+    let inline = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
+        && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
+        && body.contains_call("black_box");
+    helper || inline
+}
+
+#[test]
+fn hsm_quota_vault_verify_enforces_constant_time_structure() {
+    assert_hsm_transport_taint_guard_self_tests();
+    let parsed = load_production_hsm_transport_source();
+    let body = parsed
+        .unique_method_body("src/hsm_transport.rs", "HsmQuotaVault", "verify")
+        .unwrap_or_else(|e| {
+            panic!("تعذّر العثور على HsmQuotaVault::verify في src/hsm_transport.rs: {e}")
+        });
+    assert!(
+        !hsm_vault_verify_has_short_circuit(&body),
+        "HsmQuotaVault::verify في src/hsm_transport.rs يجب ألا تستخدم مقارنة قصيرة الدائرة على الوسم `tag` أو ناتج `compute_hs256_mac_framed`"
+    );
+    assert!(
+        !body.has_loop_early_exit(),
+        "HsmQuotaVault::verify يجب ألا تحتوي على خروج مبكر داخل حلقة مقارنة الوسم"
+    );
+    assert!(
+        uses_constant_time_primitive(&body),
+        "HsmQuotaVault::verify يجب أن تتحقق من التوقيع بزمن ثابت عبر `verify_pinned_fingerprint` (أو تراكم بتّي `^` و `|` مع `black_box`)"
+    );
+}
+
+#[test]
+fn verify_noise_peer_pin_enforces_constant_time_structure() {
+    assert_hsm_transport_taint_guard_self_tests();
+    let parsed = load_production_hsm_transport_source();
+    let body = parsed
+        .fn_body("verify_noise_peer_pin")
+        .expect("تعذّر العثور على الدالة verify_noise_peer_pin في src/hsm_transport.rs");
+    assert!(
+        !verify_noise_peer_pin_has_short_circuit(&body),
+        "verify_noise_peer_pin في src/hsm_transport.rs يجب ألا تستخدم مقارنة قصيرة الدائرة على `expected` أو `received`"
+    );
+    assert!(
+        !body.has_loop_early_exit(),
+        "verify_noise_peer_pin يجب ألا تحتوي على خروج مبكر داخل حلقة مقارنة المفتاح"
+    );
+    assert!(
+        uses_constant_time_primitive(&body),
+        "verify_noise_peer_pin يجب أن تقارن المفتاح بزمن ثابت عبر `verify_pinned_fingerprint` (أو تراكم بتّي `^` و `|` مع `black_box`)"
+    );
+}
+
+fn assert_hsm_transport_taint_guard_self_tests() {
+    let vault_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"impl HsmQuotaVault {
+            pub fn check_vault_tag(&self, handle: &HsmKeyHandle, message: &[u8], tag: &[u8; 32]) -> Result<bool, HsmOracleError> {
+                if handle.slot_id() != self.slot_id || handle.label() != self.label { return Err(HsmOracleError::UnknownSlot); }
+                let expected = compute_hs256_mac_framed(&self.secret, HSM_ORACLE_DOMAIN, &[message]);
+                Ok(expected == *tag)
+            }
+        }"#,
+    );
+    assert!(
+        hsm_vault_verify_has_short_circuit(
+            &vault_bypass
+                .unique_method_body("self_test", "HsmQuotaVault", "check_vault_tag")
+                .unwrap()
+        ),
+        "يجب رفض المقارنة قصيرة الدائرة `expected == *tag` في HsmQuotaVault::verify"
+    );
+    let vault_valid = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"impl HsmQuotaVault {
+            pub fn check_vault_tag(&self, handle: &HsmKeyHandle, message: &[u8], tag: &[u8; 32]) -> Result<bool, HsmOracleError> {
+                if handle.slot_id() != self.slot_id || handle.label() != self.label { return Err(HsmOracleError::UnknownSlot); }
+                let expected = compute_hs256_mac_framed(&self.secret, HSM_ORACLE_DOMAIN, &[message]);
+                Ok(crate::verify_pinned_fingerprint(&expected, tag))
+            }
+        }"#,
+    );
+    assert!(
+        !hsm_vault_verify_has_short_circuit(
+            &vault_valid
+                .unique_method_body("self_test", "HsmQuotaVault", "check_vault_tag")
+                .unwrap()
+        ),
+        "يجب قبول التفويض إلى verify_pinned_fingerprint مع السماح بفحص slot_id/label في HsmQuotaVault::verify"
+    );
+    let pin_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"pub fn check_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> {
+            let a = expected.as_slice();
+            if a == received { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) }
+        }"#,
+    );
+    assert!(
+        verify_noise_peer_pin_has_short_circuit(&pin_bypass.fn_body("check_pin").unwrap()),
+        "يجب رفض المقارنة قصيرة الدائرة `a == received` في verify_noise_peer_pin"
+    );
+    let pin_valid = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"pub fn check_pin(expected: &[u8; 32], received: &[u8]) -> Result<(), TransportPolicyError> {
+            if crate::verify_pinned_fingerprint(expected, received) { Ok(()) } else { Err(TransportPolicyError::PeerPinMismatch) }
+        }"#,
+    );
+    assert!(
+        !verify_noise_peer_pin_has_short_circuit(&pin_valid.fn_body("check_pin").unwrap()),
+        "يجب قبول التفويض إلى verify_pinned_fingerprint في verify_noise_peer_pin"
     );
 }

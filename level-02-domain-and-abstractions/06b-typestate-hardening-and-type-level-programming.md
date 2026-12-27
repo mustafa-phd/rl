@@ -257,7 +257,7 @@ println!(
 
 ## تحدي
 
-ابنِ بانيًا مؤمَّنًا بالأنواع ومختومًا بـ `mod sealed` (`Builder<H: FieldState>`) داخل وحدة `audit_builder` بحالتَي `Unset(())` و `Set<T>(T)` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build(self)` متاحة فقط على `Builder<Set<String>>`.
+ابنِ بانيًا مؤمَّنًا بالأنواع ومختومًا بـ `mod sealed` (`Builder<H: Slot>`) داخل وحدة `audit_builder` بحالتَي `Unset(())` و `Set<T>(T)` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build(self)` متاحة فقط على `Builder<Set<String>>`.
 
 <details><summary>الحل المقترح</summary>
 
