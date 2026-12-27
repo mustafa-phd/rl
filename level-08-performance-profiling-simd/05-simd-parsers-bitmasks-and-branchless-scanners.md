@@ -486,7 +486,7 @@ assert_eq!(slice(&out[0], b"abcde"), b"abc");
 ما القيمتان اللتان سيطبعهما البرنامج بعد `trailing_zeros()` و `m &= m - 1`؟
 
 ```rust
-let mut m: u8 = 0b0010_1000; // البتان 3 و 5 مضاءان
+let mut m: u8 = 0b0010_1000;
 let first = m.trailing_zeros();
 m &= m - 1;
 println!("first={first}, next={}", m.trailing_zeros());

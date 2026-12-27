@@ -392,7 +392,7 @@ fn halt_forever() -> ! {
 }
 
 let flag = false;
-let x: u32 = if flag { halt_forever() } else { 7 }; // `!` يتوافق مع أي نوع u32!
+let x: u32 = if flag { halt_forever() } else { 7 };
 println!("x={x}");
 ```
 

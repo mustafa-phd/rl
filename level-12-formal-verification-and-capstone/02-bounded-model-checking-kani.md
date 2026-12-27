@@ -224,7 +224,7 @@ let _ = naive_midpoint(2_147_483_648, 2_147_483_648); // يفيض ويطلق pan
 
 ```rust
 fn is_power_of_two_buggy(x: u32) -> bool {
-    (x & (x.wrapping_sub(1))) == 0 // نسيان شرط x != 0!
+    (x & (x.wrapping_sub(1))) == 0
 }
 
 println!("buggy(0)={}, std(0)={}", is_power_of_two_buggy(0), 0u32.is_power_of_two());
@@ -233,7 +233,7 @@ println!("buggy(0)={}, std(0)={}", is_power_of_two_buggy(0), 0u32.is_power_of_tw
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`buggy(0)=true, std(0)=false`**؛ لأن `0 & u32::MAX == 0`! لو كتبت `assert_eq!(is_power_of_two_buggy(x), x.is_power_of_two())` مع `let x: u32 = kani::any();` سيجد Kani المثال المضاد **`x = 0`** خلال أجزاء من الثانية.
+ستطبع **`buggy(0)=true, std(0)=false`**؛ لغياب شرط `x != 0` ولأن `0 & u32::MAX == 0`! لو كتبت `assert_eq!(is_power_of_two_buggy(x), x.is_power_of_two())` مع `let x: u32 = kani::any();` سيجد Kani المثال المضاد **`x = 0`** خلال أجزاء من الثانية.
 
 </details>
 
