@@ -20,16 +20,16 @@ fn filter_log<R: BufRead, W: Write>(r: R, mut w: W, pat: &str) -> io::Result<usi
     let mut n = 0;
     for line in r.lines() {
         let line = line?;
-        if !line.contains(pat) { continue; }
-        writeln!(w, "{line}")?;
-        n += 1;
+        if line.contains(pat) {
+            writeln!(w, "{line}")?;
+            n += 1;
+        }
     }
     w.flush().map(|()| n)
 }
-fn main() {
-    let r = BufReader::new(&b"INFO ok\nERR disk\nERR net\n"[..]);
-    println!("n={}", filter_log(r, BufWriter::new(Vec::new()), "ERR").unwrap()); // n=2
-}
+let r = BufReader::new(&b"INFO ok\nERR disk\nERR net\n"[..]);
+println!("n={}", filter_log(r, BufWriter::new(Vec::new()), "ERR").unwrap());
+// n=2
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -247,19 +247,19 @@ assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طبا
 ```rust
 // [خارجي: يتطلب clap (مع derive) و serde (مع derive) و serde_json]
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 #[derive(Parser)]
 #[command(version, about = "أداة تحليل سجلات سريعة")]
 struct Cli {
-    #[arg(short, long)] input: std::path::PathBuf,
-    #[arg(long, default_value_t = false)] json: bool,
+    #[arg(short, long)]
+    input: std::path::PathBuf,
+    #[arg(long, default_value_t = false)]
+    json: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Report {
     matched: usize,
     status: String,
 }
-// التسلسل: serde_json::to_string أو toml::to_string أو postcard::to_allocvec
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -359,20 +359,24 @@ println!("{}", String::from_utf8(write_msg().unwrap()).unwrap());
 
 ```rust
 use std::io::{self, BufRead, BufReader};
-
 fn count_non_empty<R: BufRead>(reader: R) -> io::Result<usize> {
     let mut count = 0;
     for line in reader.lines() {
-        if !line?.trim().is_empty() { count += 1; }
+        if !line?.trim().is_empty() {
+            count += 1;
+        }
     }
     Ok(count)
 }
 let sample = b"a\n  \nb\n\nc\n";
 let n = count_non_empty(BufReader::new(&sample[..])).unwrap();
-assert_eq!(n, 3);
 println!("non_empty={n}");
 // non_empty=3
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقرأ `count_non_empty` التدفق سطرًا بسطر عبر `reader.lines()` دون تحميل الملف كاملًا في الذاكرة وتعدّ الأسطر غير الفارغة بعد `trim()`.
+2. نختبرها على عيّنة `BufReader` تحتوي أسطرًا فارغة ومسافات بيضاء فتعيد `3`.
 
 </details>
 

@@ -25,11 +25,11 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
         }
     }
 }
-fn main() {
-    let peak = AtomicU64::new(0);
-    for v in [15u64, 92, 41, 77] { atomic_max(&peak, v); }
-    println!("peak={}", peak.load(Ordering::Relaxed)); // peak=92
+let peak = AtomicU64::new(0);
+for v in [15u64, 92, 41, 77] {
+    atomic_max(&peak, v);
 }
+println!("peak={}", peak.load(Ordering::Relaxed)); // peak=92
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -171,20 +171,20 @@ assert!(!flag.load(Acquire));
 
 ```rust
 use std::{sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, thread};
-
 fn with_ttas_lock(flag: &AtomicBool, f: impl FnOnce()) {
     while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
-        while flag.load(Relaxed) { std::hint::spin_loop(); }
+        while flag.load(Relaxed) {
+            std::hint::spin_loop();
+        }
     }
     f();
     flag.store(false, Release);
 }
-let (flag, total) = (AtomicBool::new(false), AtomicU64::new(0));
+let sh = &(AtomicBool::new(false), AtomicU64::new(0));
 thread::scope(|s| for v in [15u64, 92, 41, 77] {
-    let (f, t) = (&flag, &total);
-    s.spawn(move || with_ttas_lock(f, || t.store(t.load(Relaxed) + v, Relaxed)));
+    s.spawn(move || with_ttas_lock(&sh.0, || sh.1.store(sh.1.load(Relaxed) + v, Relaxed)));
 });
-assert_eq!(total.load(Acquire), 225);
+assert_eq!(sh.1.load(Acquire), 225);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -225,24 +225,24 @@ pt.seq.store(s.wrapping_add(2), Release);
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
-#[derive(Default)]
-struct SeqPoint {
-    seq: AtomicU64,
-    x: AtomicU64,
-    y: AtomicU64,
-}
-let pt = SeqPoint::default();
-assert_eq!(loop {
-    let s1 = pt.seq.load(Acquire);
-    if s1 & 1 == 1 { std::hint::spin_loop() } else {
-        let pair = (pt.x.load(Relaxed), pt.y.load(Relaxed));
+let seq = AtomicU64::new(0);
+let x = AtomicU64::new(0);
+let y = AtomicU64::new(0);
+let got = loop {
+    let s1 = seq.load(Acquire);
+    if s1 & 1 == 0 {
+        let pair = (x.load(Relaxed), y.load(Relaxed));
         fence(Acquire);
-        if pt.seq.load(Relaxed) == s1 { break pair; } }
-}, (0, 0));
+        if seq.load(Relaxed) == s1 {
+            break pair;
+        }
+    }
+};
+assert_eq!(got, (0, 0));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقرأ القارئ `s1` بترتيب `Acquire`؛ فإذا كان زوجيًا (`s1 & 1 == 0`) يقرأ `x` و `y` بلا أي قفل، وإلا يدور بـ `spin_loop()`.
+1. يقرأ القارئ `s1` بترتيب `Acquire`؛ فإذا كان زوجيًا (`s1 & 1 == 0`) يقرأ `x` و `y` بلا أي قفل، وإلا يعيد المحاولة في الدورة التالية.
 2. يضع `fence(Acquire)` ويتحقق أن `seq` ما زال يساوي `s1`؛ فإن تغيّر يعيد القراءة لضمان لقطة متماسكة.
 
 - **لماذا `Seqlock` حاجز؟** لو أوقف نظام التشغيل الكاتب بينما `seq` فردي، سيبقى حتى قارئ منفرد يدور للأبد؛ لذلك تعطّل النواة المقاطعات أثناء الكتابة، أمّا في مساحة المستخدم فاستخدم القراءة والنسخ والتحديث (**`RCU`** — *Read-Copy-Update*) أو لقطات مزدوجة المخزن.
@@ -310,6 +310,10 @@ let successes: usize = thread::scope(|s| {
 assert_eq!((successes, balance.load(Ordering::Relaxed)), (3, 10));
 println!("ok={successes}, rem={}", balance.load(Ordering::Relaxed)); // ok=3, rem=10
 ```
+
+**شرح خطوةً بخطوة:**
+1. تستخدم `try_debit` الدالة الذرّية `try_update` مع `checked_sub(amount)` لخصم الرصيد دون أقفال ورفض السحب عند عدم الكفاية.
+2. تطلق `thread::scope` أربعة خيوط يسحب كل منها `30` من رصيد `100`، فتنجح `3` محاولات فقط ويبقى `10`.
 
 </details>
 

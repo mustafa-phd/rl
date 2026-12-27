@@ -20,8 +20,10 @@
 fn main() {
     let serial_3 = 0.999_f64.powi(3); // 3 خدمات متوالية كل منها 99.9%
     let parallel_2 = 1.0 - (1.0 - 0.99_f64).powi(2); // عقدتان مستقلتان 99%
-    let (s_pct, s_min) = (serial_3 * 100.0, (1.0 - serial_3) * 43_200.0);
-    let (p_pct, p_min) = (parallel_2 * 100.0, (1.0 - parallel_2) * 43_200.0);
+    let s_pct = serial_3 * 100.0;
+    let s_min = (1.0 - serial_3) * 43_200.0;
+    let p_pct = parallel_2 * 100.0;
+    let p_min = (1.0 - parallel_2) * 43_200.0;
     println!("serial_3={s_pct:.4}% (downtime ~{s_min:.0}m/mo)");
     // serial_3=99.7003% (downtime ~129m/mo)
     println!("parallel_2={p_pct:.4}% (downtime ~{p_min:.1}m/mo)");
@@ -94,7 +96,11 @@ fn main() {
 
 ```rust
 fn canary_decision(err_rate: f64, p99_ms: u64, max_err: f64, max_p99: u64) -> &'static str {
-    if err_rate > max_err || p99_ms > max_p99 { "ROLLBACK" } else { "PROMOTE" }
+    if err_rate > max_err || p99_ms > max_p99 {
+        "ROLLBACK"
+    } else {
+        "PROMOTE"
+    }
 }
 println!("step_5pct={}", canary_decision(0.0004, 85, 0.001, 120));
 // step_5pct=PROMOTE
@@ -142,7 +148,17 @@ let down_4 = (1.0 - serial_availability(0.999, 4)) * 43_200.0;
 let down_2 = (1.0 - serial_availability(0.999, 2)) * 43_200.0;
 assert!(down_4 > 170.0 && down_2 < 90.0);
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `serial_availability` التوافر المركّب لسلسلة خدمات متوالية برفع التوافر الفردي إلى أس عدد القفزات (`a.powi(hops)`).
+2. بضرب نسبة التعطل `(1.0 - availability)` في دقائق الشهر (`43_200.0`)، يثبت التأكيد أن خفض السلسلة من `4` خدمات إلى خدمتين يقلّص التعطل من أكثر من `170` دقيقة إلى أقل من `90` دقيقة شهريًا.
 </details>
+
+## ملحق: التحصين المتقدّم للإنتاج
+
+- **قائمة تحقق إلزامية قبل اعتماد `RFC`:** لا تعتمد أي تصميم إنتاجي إلا بوجود أربعة أقسام مكتملة: `Non-Goals`، وحساب التوافر المركّب، وجدول أنماط الفشل (`RTO`/`RPO`)، وخطة تراجع مجرَّبة قبل نقطة اللاعودة.
+- **اختبار الاستقرار الثابت (`Static Stability Drill`):** اعزل مستوى التحكم (`Config Store` أو مزوّد `OIDC`) مؤقتًا في بيئة التجربة وتحقّق من استمرار مستوى البيانات بالعمل بآخر نسخة مخبّأة صالحة.
+- **أتمتة بوابة التراجع الكناري:** اربط خط النشر مباشرةً بمقاييس الأخطاء و`p99` ليتراجع الإصدار تلقائيًا خلال دقائق عند كسر العتبة بدل انتظار قرار بشري متأخر.
 
 ---
 

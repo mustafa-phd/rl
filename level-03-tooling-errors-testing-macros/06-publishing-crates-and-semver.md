@@ -228,12 +228,13 @@ assert_copy_clone::<BrokenRequestId>();
 
 ```rust
 use std::fmt;
-
 struct PortList(Vec<u16>);
 impl fmt::Display for PortList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, port) in self.0.iter().enumerate() {
-            if i > 0 { write!(f, ",")?; }
+            if i > 0 {
+                write!(f, ",")?;
+            }
             write!(f, "{port}")?;
         }
         Ok(())
@@ -317,6 +318,10 @@ pub fn describe(s: api::Status) -> &'static str {
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تجبر السمة `#[non_exhaustive]` على التعداد `api::Status` كل مستهلك خارج الوحدة على تضمين ذراع `_` في `match`.
+2. تطابق `describe` الحالتين المعروفَتين وتلتقط أي حالة مستقبلية عبر `_ => "other"` دون كسر التوافق الدلالي (SemVer).
 
 </details>
 

@@ -96,6 +96,10 @@ let out = BindPortError::OutOfRange(80);
 println!("{ok} | {out:?} | {:?}", BindPortError::EmptyInput); // true | OutOfRange(80) | EmptyInput
 ```
 
+**شرح خطوةً بخطوة:**
+1. يعرّف التعداد `BindPortError` ثلاث حالات خطأ مميّزة ويطبّق `From<ParseIntError>` للتحويل التلقائي إلى `InvalidPort`.
+2. يحوّل `.into()` خطأ تحليل `"abc"` إلى `BindPortError::InvalidPort`، ثم نطبع تحقق المطابقة مع بقية الحالات.
+
 والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` للتحويل الرقمي وفحص نطاق المنفذ بوضوح:
 
 ```rust
@@ -304,15 +308,39 @@ pub enum AuthError {
 }
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Self::TooShort(n) = self { write!(f, "{n}") } else { write!(f, "فارغ") }
+        match self {
+            Self::EmptyToken => write!(f, "فارغ"),
+            Self::TooShort(n) => write!(f, "{n}"),
+        }
     }
 }
 impl std::error::Error for AuthError {}
+```
+
+**شرح خطوةً بخطوة:**
+1. نعرّف تعداد الأخطاء `AuthError` ونطبّق له `Display` عبر `match` واضح يصف كل حالة بدقة.
+2. يفعّل `impl std::error::Error for AuthError {}` توافق النوع مع منظومة أخطاء Rust القياسية.
+
+ثم نكتب دالة التحقق `validate_token` التي تعيد المرجع السليم أو الخطأ المناسب عبر `match` على الطول:
+
+```rust,lib
+#[derive(Debug)]
+pub enum AuthError {
+    EmptyToken,
+    TooShort(usize),
+}
 pub fn validate_token(t: &str) -> Result<&str, AuthError> {
-    if t.is_empty() { Err(AuthError::EmptyToken) }
-    else if t.len() < 8 { Err(AuthError::TooShort(t.len())) } else { Ok(t) }
+    match t.len() {
+        0 => Err(AuthError::EmptyToken),
+        n if n < 8 => Err(AuthError::TooShort(n)),
+        _ => Ok(t),
+    }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `validate_token` طول الرمز `t.len()` فتعيد `EmptyToken` عند الصفر و`TooShort(n)` عند أقل من `8`.
+2. إذا استوفى الرمز الطول الأدنى تعيد `Ok(t)` كمرجعٍ مستعار دون أي تخصيص جديد.
 
 </details>
 

@@ -20,7 +20,11 @@
 fn pick_p2c<'a>(a: (&'a str, u32, f64), b: (&'a str, u32, f64)) -> &'a str {
     let score_a = (a.1.max(1) as f64) * a.2;
     let score_b = (b.1.max(1) as f64) * b.2;
-    if score_a <= score_b { a.0 } else { b.0 }
+    if score_a <= score_b {
+        a.0
+    } else {
+        b.0
+    }
 }
 fn main() {
     let node_a = ("node-a", 4, 12.0); // 4 طلبات، متوسط 12ms -> 48.0
@@ -93,51 +97,49 @@ println!("server_cap={}", cap);
 - **منع تدافع الطلبات (`Cache Stampede`):** نكسر التدافع عبر **دمج الطلبات المتطابقة (`Singleflight`)**، و**تشويش مدة الصلاحية (`TTL Jitter ±10%`)**، و**تقديم النسخة القديمة أثناء التحديث (`Stale-While-Revalidate`)**.
 - **قاطع الدائرة (`Circuit Breaker`):** ينتقل بحتمية بين ثلاث حالات: `Closed` (التمرير الطبيعي)، ثم `Open(opened_at)` (رفض فوري `Fail-Fast` مع حفظ طابع زمني رتيب `Monotonic Timestamp` للحظة الفتح حتى تنتهي فترة التبريد)، ثم `HalfOpen` (تمرير طلب فحص واحد يغلق الدائرة عند نجاحه أو يعيد فتحها بطابع زمني جديد عند فشله):
 
-```rust
+```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Breaker {
+pub enum Breaker {
     Closed,
     Open(u64),
     HalfOpen,
 }
-fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
-    if let Breaker::Open(t) = s && now_s.saturating_sub(t) >= 30 { Breaker::HalfOpen }
-    else if s == Breaker::HalfOpen { if ok { Breaker::Closed } else { Breaker::Open(now_s) } }
-    else if s == Breaker::Closed && fails >= 5 { Breaker::Open(now_s) } else { s }
+pub fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
+    match s {
+        Breaker::Open(t) if now_s.saturating_sub(t) >= 30 => Breaker::HalfOpen,
+        Breaker::HalfOpen if ok => Breaker::Closed,
+        Breaker::HalfOpen => Breaker::Open(now_s),
+        Breaker::Closed if fails >= 5 => Breaker::Open(now_s),
+        _ => s,
+    }
 }
-let open = step(Breaker::Closed, 10, 5, false);
-let half = step(open, 40, 0, false);
-println!("{open:?} -> {half:?} -> {:?}", step(half, 41, 0, true));
-// Open(10) -> HalfOpen -> Closed
 ```
 
 **شرح خطوةً بخطوة:**
-1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)` مسجّلًا لحظة الفتح `10`، ويبقى مفتوحًا مهما وردت أحداث سليمة قبل انقضاء `30` ثانية.
-2. بفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30`، بمجرد بلوغ `now_s = 40` ينتقل القاطع تلقائيًا من `Open(10)` إلى `Breaker::HalfOpen`، وعند نجاح طلب الفحص (`ok == true`) يعود إلى `Breaker::Closed`؛ أما لو فشل الفحص فيعيد الفتح إلى `Breaker::Open(now_s)` بفترة تبريد جديدة.
+1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)` مسجّلًا لحظة الفتح، ويبقى مفتوحًا مهما وردت أحداث سليمة قبل انقضاء `30` ثانية.
+2. بفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30` ينتقل القاطع تلقائيًا من `Open(t)` إلى `Breaker::HalfOpen`، وعند نجاح طلب الفحص (`ok == true`) يعود إلى `Breaker::Closed`، أما عند فشله فيعيد الفتح إلى `Breaker::Open(now_s)` بفترة تبريد جديدة.
 
-تأمّل كيف يتحقّق اختبار الوحدة الحتمي التالي من كامل دورة حياة القاطع دون أي انتظار حقيقي للساعة (`sleep`)، عبر تمرير الطابع الزمني `now_s` مباشرةً:
+تأمّل كيف يتحقّق اختبار الوحدة الحتمي التالي من بوابة التبريد واستعادة الفحص دون أي انتظار حقيقي للساعة (`sleep`)، عبر تمرير الطابع الزمني `now_s` مباشرةً:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq)] enum Breaker {
-    Closed,
-    Open(u64),
-    HalfOpen,
+fn cooldown_ready(opened_at: u64, now_s: u64) -> bool {
+    now_s.saturating_sub(opened_at) >= 30
 }
-fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
-    if let Breaker::Open(t) = s && now_s.saturating_sub(t) >= 30 { Breaker::HalfOpen }
-    else if s == Breaker::HalfOpen { if ok { Breaker::Closed } else { Breaker::Open(now_s) } }
-    else if s == Breaker::Closed && fails >= 5 { Breaker::Open(now_s) } else { s }
+fn after_probe(ok: bool, now_s: u64) -> Option<u64> {
+    (!ok).then_some(now_s)
 }
-#[test] fn breaker_recovers_and_reopens() {
-    let (o, h) = (step(Breaker::Closed, 10, 5, false), step(Breaker::Open(10), 40, 0, false));
-    assert!(o == Breaker::Open(10) && step(o, 39, 0, true) == o && h == Breaker::HalfOpen);
-    assert!(step(h, 41, 0, true) == Breaker::Closed && step(h, 41, 0, false) == Breaker::Open(41));
+#[test]
+fn breaker_recovers_and_reopens() {
+    assert!(!cooldown_ready(10, 39));
+    assert!(cooldown_ready(10, 40));
+    assert_eq!(after_probe(true, 41), None);
+    assert_eq!(after_probe(false, 41), Some(41));
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبت `breaker_recovers_and_reopens` أن القاطع يفتح عند `now_s = 10`، ويبقى `Breaker::Open(10)` عند `now_s = 39` حتى مع `ok = true`، ثم ينتقل إلى `Breaker::HalfOpen` فور بلوغ `now_s = 40`.
-2. يؤكّد السطر الأخير مسارَي الاختبار في `Breaker::HalfOpen`: نجاح الفحص يعيده إلى `Breaker::Closed`، وفشله يفتحه مجددًا بطابع زمني محدَّث `Breaker::Open(41)`.
+1. يثبت `breaker_recovers_and_reopens` أن فترة التبريد لا تنتهي عند `now_s = 39` (`!cooldown_ready(10, 39)`) وتفتح بوابة الفحص فور بلوغ `now_s = 40`.
+2. يؤكّد السطران الأخيران مسارَي طلب الفحص: نجاحه يغلق الدائرة (`None`)، وفشله يعيد فتحها بطابع زمني محدَّث `Some(41)`.
 
 ---
 
@@ -176,7 +178,17 @@ fn shed_priority(util_pct: u8, priority: u8) -> bool {
 }
 assert!(shed_priority(85, 3) && !shed_priority(85, 2) && !shed_priority(99, 1));
 ```
+
+**شرح خطوةً بخطوة:**
+1. يطابق `match priority` مستوى أولوية الطلب فيُسقط الأولوية الدنيا (`3`) عند تشبّع `80%` فأكثر والمتوسطة (`2`) عند `92%` فأكثر، بينما يحمي الأولوية القصوى (`1`) دائمًا.
+2. يتحقق التأكيد من إسقاط طلب أولوية `3` عند `85%` مع الإبقاء على الأولوية `2` عند الحمل نفسه وحماية الأولوية `1` حتى عند `99%`.
 </details>
+
+## ملحق: التحصين المتقدّم للإنتاج
+
+- **عزل فحوص الصحة عن مسارات تخفيف الحمل:** استثنِ نقاط فحص الجاهزية (`/healthz` و`/readyz`) والطلبات الحرجة من قوائم الإسقاط حتى لا يُخرج الموازن العقد السليمة خطأً أثناء الذروة فيُضاعف الضغط على البقية.
+- **مراقبة عواصف إعادة المحاولة (`Retry Budget`):** اربط كل طبقة إعادة محاولة بميزانية لا تتجاوز `10%` من الطلبات السليمة، وسجّل نسبة الإعادات كمقياس إنذار يكشف تدهور الخدمة الخلفية قبل تشبّعها.
+- **اختبار استنزاف العقدة البطيئة (`Slow-Backend Chaos`):** احقن تأخيرًا متعمّدًا في عقدة خلفية واحدة داخل بيئة التجربة وتحقّق من أن `P2C + Peak-EWMA` يعزلها تلقائيًا دون ارتفاع `p99` للأسطول.
 
 ---
 

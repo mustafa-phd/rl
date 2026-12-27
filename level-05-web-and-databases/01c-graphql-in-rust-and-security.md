@@ -350,6 +350,10 @@ println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
 // missing=[1, 3]
 ```
 
+**شرح خطوةً بخطوة:**
+1. تستخدم `collect_missing` مجموعة `seen` لتجاوز المعرّفات المخزّنة مسبقًا في `cached` ومنع تكرار أي مفتاح داخل الدفعة نفسها.
+2. عند تمرير `[1, 2, 1, 3, 2]` مع وجود `2` في `cached` تعيد الدالة `[1, 3]` فقط لاستعلام واحد.
+
 ثانيًا، **ذاكرة التخزين المؤقت لعمر الطلب (`Per-Request Cache`)** التي تهبط بالاستعلامات المتكررة إلى استعلام واحد فقط:
 
 ```rust
@@ -357,19 +361,22 @@ use std::collections::HashMap;
 type Store = HashMap<u64, &'static str>;
 fn load_batch(db: &Store, cache: &mut Store, keys: &[u64], queries: &mut usize) {
     let miss: Vec<u64> = keys.iter().copied().filter(|k| !cache.contains_key(k)).collect();
-    if !miss.is_empty() { *queries += 1; }
-    for k in miss { if let Some(&v) = db.get(&k) { cache.insert(k, v); } }
+    if !miss.is_empty() {
+        *queries += 1;
+    }
+    for k in miss {
+        cache.extend(db.get(&k).map(|&v| (k, v)));
+    }
 }
-let (db, mut cache, mut q) = (Store::from([(1, "Nadia"), (2, "Tariq")]), Store::new(), 0);
+let db = Store::from([(1, "Nadia"), (2, "Tariq")]);
+let mut cache = Store::new();
+let mut q = 0;
 load_batch(&db, &mut cache, &[1, 2, 1], &mut q);
-load_batch(&db, &mut cache, &[1], &mut q);
-println!("dataloader_db_queries={q}");
-// dataloader_db_queries=1
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تحسب `load_batch` المعرّفات الغائبة في `miss` عبر ترشيح `keys` باستبعاد ما هو موجود بالفعل في `cache`، ولا تزيد `queries` إلا إذا كانت `miss` غير فارغة.
-2. تنسخ الحلقة القيم المطلوبة من `db` إلى `cache`، فيخدم النداء الثاني المفتاح `1` مباشرةً من `cache` ويبقى `dataloader_db_queries=1`.
+2. تنسخ الحلقة القيم المطلوبة من `db` إلى `cache` عبر `cache.extend(...)`، فيخدم أي نداء لاحق للمفتاح `1` مباشرةً من `cache` دون زيادة `q`.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
 1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا؛ فتُزيل التكرار داخل الدفعة الواحدة وتُعيد النتائج دون تخزين مؤقت عبر النداءات ودون استنساخ مهدر، لكن تكرار المفتاح لاحقًا يُعيد الاستعلام. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** بقراءات مستعارة (`get_ref`) في تمريرة واحدة فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
@@ -388,6 +395,10 @@ impl QueryRoot {
 }
 type AppSchema = Schema<QueryRoot, EM, ES>;
 ```
+
+**شرح خطوةً بخطوة:**
+1. يعرّف `#[Object]` جذر الاستعلام `QueryRoot` بدالة `ping` غير متزامنة تعيد `true`.
+2. يربط الاسم المستعار `AppSchema` المخطط بجذر الاستعلام مع `EmptyMutation` و`EmptySubscription`.
 
 ثم ننشئ `DataLoader` جديدًا لكل طلب داخل معالج Axum حتى لا تتسرب البيانات بين المستخدمين:
 
@@ -473,7 +484,8 @@ println!("without={without_dataloader} | with={with_dataloader}");
 ```rust
 use std::collections::HashSet;
 fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str> {
-    let (mut seen, mut unique) = (HashSet::new(), Vec::new());
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
     for &id in keys {
         if seen.insert(id) {
             (unique.len() < max_batch).then_some(()).ok_or("batch size limit exceeded")?;
@@ -484,9 +496,11 @@ fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static
 }
 assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
 assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
-println!("batch planner verified");
-// batch planner verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تتتبع `plan_batch_fetch` المفاتيح الفريدة عبر `seen.insert(id)` وتتحقق من السقف `max_batch` قبل إضافة كل عنصر إلى `unique`.
+2. تؤكد الاختبارات إزالة التكرار مع الحفاظ على الترتيب ورفض الدفعة عند تجاوز الحد الأقصى.
 
 </details>
 

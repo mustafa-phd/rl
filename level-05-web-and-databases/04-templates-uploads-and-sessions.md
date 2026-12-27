@@ -85,18 +85,17 @@ pub fn sanitize_demo() -> String {
 const MAX_UPLOAD: usize = 2 * 1024 * 1024;
 fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
     (!b.is_empty() && b.len() <= MAX_UPLOAD).then_some(()).ok_or("invalid size")?;
-    let (want_ct, ext) = if b.starts_with(b"\x89PNG\r\n\x1a\n") { ("image/png", "png") }
-        else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { ("image/jpeg", "jpg") }
-        else { return Err("unknown magic bytes"); };
+    let (want_ct, ext) = match b {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => ("image/png", "png"),
+        [0xFF, 0xD8, 0xFF, ..] => ("image/jpeg", "jpg"),
+        _ => return Err("unknown magic bytes"),
+    };
     (ct == want_ct).then_some(()).ok_or("content-type mismatch")?;
     Ok(format!("uploads/{id}.{ext}"))
 }
-fn main() -> Result<(), &'static str> {
-    let ok = validate_upload("image/png", b"\x89PNG\r\n\x1a\nbody", "9f8e")?;
-    println!("ok={ok} | bad={:?}", validate_upload("image/png", b"<svg>", "11aa"));
-    // ok=uploads/9f8e.png | bad=Err("unknown magic bytes")
-    Ok(())
-}
+let ok = validate_upload("image/png", b"\x89PNG\r\n\x1a\nbody", "9f8e").unwrap();
+println!("ok={ok} | bad={:?}", validate_upload("image/png", b"<svg>", "11aa"));
+// ok=uploads/9f8e.png | bad=Err("unknown magic bytes")
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -236,6 +235,10 @@ assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("
 println!("pdf upload guard ok");
 // pdf upload guard ok
 ```
+
+**شرح خطوةً بخطوة:**
+1. تتحقق `is_safe_pdf_upload` بالترتيب من صلاحية الحجم، ثم من توقيع بايتات `PDF` السحرية `%PDF-`، وأخيرًا من تطابق `application/pdf`.
+2. تؤكد الاختبارات قبول الملف الصحيح ورفض الملف المتجاوز للسقف أو المزوّر بوسوم `HTML`.
 
 </details>
 

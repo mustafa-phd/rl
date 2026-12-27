@@ -276,7 +276,11 @@ println!("{result}");
 
 ```rust
 fn pick_first<'a>(a: &'a str, b: &'a str) -> &'a str {
-    if a.is_empty() { b } else { a }
+    if a.is_empty() {
+        b
+    } else {
+        a
+    }
 }
 
 let primary = String::from("");
@@ -285,6 +289,10 @@ let active = pick_first(&primary, &fallback);
 println!("env={active}");
 // env=prod
 ```
+
+**شرح خطوةً بخطوة:**
+1. تربط `pick_first<'a>` مدة الشريحة المعادة بمدة المدخلَين `a` و`b` لتضمن صلاحية المرجع الناتج.
+2. لأن `primary` فارغة (`is_empty()` صحيح)، تعيد الدالة الشريحة المستعارة من `fallback` وتطبع `env=prod`.
 
 </details>
 

@@ -23,7 +23,7 @@
 **التشبيه:** الاتصال عبر `gRPC` يشبه **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة؛ ويتوقف التشبيه لأن `gRPC` يحمل مئات المكالمات المتزامنة فوق اتصال `HTTP/2` واحد وبعقد ثنائي صارم (`Protobuf`). قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف يبدو خادم وعميل `tonic` يعملان فعليًا على المنفذ `50051`.
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة فيها:
-- **`prost::Message` (`HelloRequest` و `HelloReply`):** في المشروع الحقيقي يولّدهما `tonic-build` وتستوردهما بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكلهما المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
+- **`prost::Message` (`HelloMsg`):** في المشروع الحقيقي يولّده `tonic-build` وتستورده بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكله المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
 - **`Request<T>` و `Response<T>`:** يغلّفان الرسالة مع ترويساتها (`Metadata`)، وتستخرج القيمة الخام عبر `.into_inner()`.
 - **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `NotFound` أو `Unavailable`.
 
@@ -31,37 +31,35 @@
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13"]
 use tonic::{Request, Response};
 #[derive(Clone, prost::Message)]
-struct HelloRequest {
-    #[prost(string, tag = "1")] name: String,
-}
-#[derive(Clone, prost::Message)]
-struct HelloReply {
-    #[prost(string, tag = "1")] message: String,
+struct HelloMsg {
+    #[prost(string, tag = "1")]
+    text: String,
 }
 fn main() {
-    let req = Request::new(HelloRequest { name: "Nadia".into() });
-    let out = Response::new(HelloReply { message: format!("Hello, {}!", req.into_inner().name) });
-    println!("reply={}", out.into_inner().message); // reply=Hello, Nadia!
+    let req = Request::new(HelloMsg { text: "Nadia".into() });
+    let msg = format!("Hello, {}!", req.into_inner().text);
+    let out = Response::new(HelloMsg { text: msg });
+    println!("reply={}", out.into_inner().text); // reply=Hello, Nadia!
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تعرّف `#[derive(Clone, prost::Message)]` رسالتَي `HelloRequest` و`HelloReply` بوسم الحقل `tag = "1"` للترميز الثنائي.
-2. تغلّف `Request::new` الطلب، ثم تستخرج `req.into_inner().name` وتبني الرد داخل `Response::new`.
-3. يفكّ `out.into_inner().message` تغليف الاستجابة ويطبع `reply=Hello, Nadia!`.
+1. تعرّف `#[derive(Clone, prost::Message)]` رسالة `HelloMsg` بوسم الحقل `tag = "1"` للترميز الثنائي.
+2. تغلّف `Request::new` الطلب، ثم تستخرج `req.into_inner().text` وتبني الرد داخل `Response::new`.
+3. يفكّ `out.into_inner().text` تغليف الاستجابة ويطبع `reply=Hello, Nadia!`.
 
-وفي جهة العميل عبر الشبكة، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` داخليًا):
+وفي جهة العميل عبر الشبكة، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloMsg` عبر قناة `HTTP/2` وتستقبل الرد مقيّدًا بالأنواع (وهو ما يولّده غلاف العميل داخليًا):
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
 use tonic::{client::Grpc, codec::ProstCodec, transport::Endpoint, Request};
 #[derive(Clone, prost::Message)]
 struct HelloMsg {
-    #[prost(string, tag = "1")] text: String,
+    #[prost(string, tag = "1")]
+    text: String,
 }
 async fn call_greeter(name: &str) -> Result<HelloMsg, Box<dyn std::error::Error>> {
-    let ch = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
-    let mut grpc = Grpc::new(ch);
+    let mut grpc = Grpc::new(Endpoint::from_static("http://127.0.0.1:50051").connect().await?);
     grpc.ready().await?;
     let path = tonic::codegen::http::uri::PathAndQuery::from_static("/greeter.Greeter/SayHello");
     let req = Request::new(HelloMsg { text: name.into() });
@@ -73,13 +71,13 @@ async fn call_greeter(name: &str) -> Result<HelloMsg, Box<dyn std::error::Error>
 عند تشغيل الخادم ثم استدعاء `call_greeter("Nadia").await?`، يُرمَّز الطلب بـ `Protobuf` فوق `HTTP/2` ويردّ الخادم فورًا:
 
 ```text
-Request  => HelloRequest { name: "Nadia" }
-Response => HelloReply { message: "Hello, Nadia!" }
+Request  => HelloMsg { text: "Nadia" }
+Response => HelloMsg { text: "Hello, Nadia!" }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يفتح العميل قناة `HTTP/2` نحو المنفذ `50051` عبر `Endpoint::from_static(...).connect().await?`، ثم يبني منها مقبض `Grpc::new(channel)` ويتأكد من جاهزيته بـ `grpc.ready().await?`.
-2. يرسل `grpc.unary` الطلب `HelloRequest` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد `HelloReply` مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
+2. يرسل `grpc.unary` الطلب `HelloMsg` إلى المسار `"/greeter.Greeter/SayHello"` بترميز `ProstCodec`، ويعيد الرد مقيّدًا بالأنواع بعد فك تغليفه بـ `resp.into_inner()`.
 
 لكن من أين جاءت هياكل `HelloRequest` و `HelloReply` وسمة `Greeter`؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
 
@@ -240,22 +238,35 @@ println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 
 بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/`:
 
-```rust
-#[derive(Debug, PartialEq, Eq)] enum PrefixError { ParentDirSegment }
-struct PrefixLayer {
-    prefix: String,
-}
+```rust,lib
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrefixError;
+pub struct PrefixLayer(pub String);
 impl PrefixLayer {
-    fn try_new(raw: &str) -> Result<Self, PrefixError> {
-        (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError::ParentDirSegment)?;
+    pub fn try_new(raw: &str) -> Result<Self, PrefixError> {
+        (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError)?;
         let t = raw.trim_end_matches('/');
-        let prefix = if t.is_empty() { String::new() }
-            else if t.starts_with('/') { t.into() }
-            else { format!("/{t}") };
-        Ok(Self { prefix })
+        let p = match t {
+            "" => String::new(),
+            s if s.starts_with('/') => s.into(),
+            s => format!("/{s}"),
+        };
+        Ok(Self(p))
     }
 }
-println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix)); // ok=Ok("/api/v1")
+```
+
+**شرح خطوةً بخطوة:**
+1. ترفض `PrefixLayer::try_new` أي مسار يحتوي المقطع `..` عبر `PrefixError` ثم تزيل الشرطات الختامية بـ `trim_end_matches('/')`.
+2. تطابق `match t` السلسلة الفارغة أو البادئة بـ `/` أو تضيف `/` في البداية لتوحيد البادئة داخل `PrefixLayer`.
+
+ونختبر التطبيع عمليًا على المسار `"/api/v1/"` للتأكد من إزالة الشرطة الزائدة:
+
+```rust
+let raw = "/api/v1/";
+let normalized = raw.trim_end_matches('/');
+println!("ok={normalized}");
+// ok=/api/v1
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -547,6 +558,10 @@ assert_eq!(remaining_attempt_budget_ms(500, 500, 200), None);
 println!("budget ok");
 // budget ok
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `remaining_attempt_budget_ms` الوقت المتبقي عبر `checked_sub(elapsed_ms)?` لتعيد `None` فور استنفاد الميزانية الكلية.
+2. تقصّ `remaining.min(per_attempt_cap_ms)` مهلة المحاولة التالية بالسقف المسموح، وتؤكد الاختبارات الحالات الثلاث `Some(200)` و`Some(50)` و`None`.
 
 </details>
 

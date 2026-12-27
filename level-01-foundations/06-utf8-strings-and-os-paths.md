@@ -250,17 +250,21 @@ fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {
         return (s, "");
     }
     let mut cut = min_bytes;
-    while !s.is_char_boundary(cut) { cut += 1; }
+    while !s.is_char_boundary(cut) {
+        cut += 1;
+    }
     s.split_at(cut)
 }
-
 let ar = split_at_ceil_boundary("سلام", 1);
-let emoji = "ع🦀!";
-let pair = split_at_ceil_boundary(emoji, 3);
-let std_pair = emoji.split_at(emoji.ceil_char_boundary(3));
+let pair = split_at_ceil_boundary("ع🦀!", 3);
+let std_pair = "ع🦀!".split_at("ع🦀!".ceil_char_boundary(3));
 println!("ar={ar:?} | pair={pair:?} | matches_std={}", pair == std_pair);
 // ar=("س", "لام") | pair=("ع🦀", "!") | matches_std=true
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعيد `split_at_ceil_boundary` الزوج `(s, "")` فورًا إذا بلغ `min_bytes` طول السلسلة أو تجاوزه، ثم تتقدم بـ `cut` داخل حلقة `while` حتى تصادف حدّ حرف `UTF-8` صالحًا عبر `is_char_boundary`.
+2. نختبر الدالة على `"سلام"` و`"ع🦀!"` ونقارن النتيجة `pair` مع `std_pair` المبني عبر `ceil_char_boundary` للتأكد من التطابق الكامل.
 
 </details>
 

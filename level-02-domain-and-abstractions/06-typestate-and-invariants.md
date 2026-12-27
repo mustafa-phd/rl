@@ -329,6 +329,10 @@ mod fs_handle {
 fs_handle::write(&mut fs_handle::open(), "log");
 ```
 
+**شرح خطوةً بخطوة:**
+1. تُغلق `mod fs_handle` و`mod sealed` السمة `State` وعلامة `Open(())` بحيث لا يُنشأ `FileHandle<Open>` إلا عبر `open()`.
+2. تقبل `write` حصريًا `&mut FileHandle<Open>` وتُلحق `"log"` بالمخزن الداخلي `h.0`.
+
 ثانيًا: نغلق المقبض بإرجاع `FileHandle<Closed>` وقراءة محتواه عبر `data`:
 
 ```rust
@@ -348,6 +352,11 @@ mod fs_handle {
 }
 println!("closed={}", fs_handle::data(&fs_handle::close("log".into()))); // closed=log
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعيد `close` مقبضًا مغلقًا `FileHandle<Closed>` مختومًا عبر `mod sealed` مع إبقاء المخزن الداخلي خاصًا.
+2. تتيح `data` قراءة `&h.0` حصريًا بعد الإغلاق وتطبع `closed=log`.
+
 </details>
 
 ---

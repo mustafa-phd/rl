@@ -163,7 +163,9 @@ struct XorHash;
 impl Hasher for XorHash {
     fn digest(&self, d: &[u8]) -> u64 {
         let mut acc = 0u64;
-        for &b in d { acc ^= u64::from(b); }
+        for &b in d {
+            acc ^= u64::from(b);
+        }
         acc
     }
 }
@@ -171,7 +173,11 @@ println!("xor={}", XorHash.digest(b"aa"));
 // xor=0
 ```
 
-ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` إلى `hash_all` بحلقة `for` صريحة لتجميع النتائج ديناميكيًا:
+**شرح خطوةً بخطوة:**
+1. يطبّق `XorHash` السمة `Hasher` عبر حلقة `for` تطبق عملية `XOR` على كل بايت في الشريحة `d`.
+2. عند تمرير `b"aa"` يلغي البايت الثاني الأول فيعيد `XorHash.digest` القيمة `0` عبر الإرسال الساكن.
+
+ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` بحلقة `for` صريحة لتجميع النتائج ديناميكيًا:
 
 ```rust
 trait Hasher {
@@ -183,17 +189,17 @@ impl Hasher for ZeroHash {
         0
     }
 }
-fn hash_all(list: &[&dyn Hasher], d: &[u8]) -> Vec<u64> {
-    let mut out = Vec::new();
-    for h in list { out.push(h.digest(d)); }
-    out
+let list: &[&dyn Hasher] = &[&ZeroHash];
+let mut out = Vec::new();
+for h in list {
+    out.push(h.digest(b"aa"));
 }
-println!("hashes={:?}", hash_all(&[&ZeroHash], b"aa")); // hashes=[0]
+println!("hashes={out:?}"); // hashes=[0]
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يطبّق `ZeroHash` السمة `Hasher` بإرجاع `0` كقيمة تجزئة ثابتة لتبسيط عرض الإرسال الديناميكي.
-2. تستقبل `hash_all` شريحةً من كائنات السمات `&[&dyn Hasher]` وتجمع نتائجها ديناميكيًا لتعيد `[0]`.
+2. نمرّ على شريحة كائنات السمات `&[&dyn Hasher]` ونجمع نتائجها ديناميكيًا في `out` لتطبع `[0]`.
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 
@@ -358,25 +364,31 @@ let rule = PrefixRule("/api");
 println!("{} | {}", rule.allows("/api/v1"), rule.labeled(1)); // true | rule:1
 ```
 
-ثم نطبّق السمة على `ExactRule` أيضًا ونمرّر الشريحة `&[&dyn AccessRule]` إلى `any_allows` لاختبار مطابقة المسار دون معرفة الأنواع الملموسة وقت الترجمة:
+**شرح خطوةً بخطوة:**
+1. تفصل السمة `AccessRule` دالة `labeled` العامة بقيد `where Self: Sized` حتى تبقى السمة صالحة للاستخدام مع `dyn`.
+2. يطبّق `PrefixRule` دالة `allows` بالتحقق من `starts_with`، ثم نستدعي `allows` و`labeled` مباشرةً على النوع الملموس.
+
+ثم نكتب الدالة الحرة `any_allows` التي تستقبل الشريحة `&[&dyn AccessRule]` لاختبار مطابقة المسار دون معرفة الأنواع الملموسة وقت الترجمة:
 
 ```rust
 trait AccessRule {
     fn allows(&self, path: &str) -> bool;
 }
-struct ExactRule(&'static str);
-impl AccessRule for ExactRule {
-    fn allows(&self, p: &str) -> bool {
-        p == self.0
-    }
-}
 fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    let mut matched = false;
-    for r in rules { matched = matched || r.allows(path); }
-    matched
+    for r in rules {
+        if r.allows(path) {
+            return true;
+        }
+    }
+    false
 }
-println!("allowed={}", any_allows(&[&ExactRule("/ok")], "/ok")); // allowed=true
+println!("allowed={}", any_allows(&[], "/ok")); // allowed=false
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعرّف السمة `AccessRule` دالة `allows` المتوافقة مع `dyn` لفحص السماح للمسار.
+2. تمرّ `any_allows` على شريحة كائنات السمات `&[&dyn AccessRule]` عبر الإرسال الديناميكي وتعيد `true` فور مطابقة أول قاعدة، وتعيد `false` عند شريحة فارغة.
+
 </details>
 
 ---

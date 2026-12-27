@@ -151,25 +151,43 @@ fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
+use quote::format_ident;
+use syn::ItemFn;
+
+fn build_audit_tag_ident(f: &ItemFn) -> syn::Ident {
+    let raw = f.sig.ident.to_string();
+    let clean = raw.strip_prefix("r#").unwrap_or(&raw);
+    format_ident!("{clean}_audit_tag")
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يستخرج `build_audit_tag_ident` اسم الدالة ويجرّده من البادئة `r#` قبل تكوين المعرّف الجديد عبر `format_ident!`.
+2. نفصل بناء المعرّف عن توليد الشيفرة ليبقى الماكرو الإجرائي قصيرًا وسهل الاختبار.
+
+ثم نولّد الدالة المرافقة ونحقن سجل التدقيق داخل `#[proc_macro_attribute]` بمسار مطلق `::std::eprintln!`:
+
+```rust
+// [خارجي: proc-macro = true مع syn ("full") و quote]
 use proc_macro::TokenStream as Ts;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, LitStr};
 #[proc_macro_attribute]
 pub fn audit_call(attr: Ts, item: Ts) -> Ts {
-    let (tag, f) = (parse_macro_input!(attr as LitStr), parse_macro_input!(item as ItemFn));
-    let cfgs: Vec<_> = f.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
-    let (attrs, vis, sig, blk) = (&f.attrs, &f.vis, &f.sig, &f.block);
-    let raw = sig.ident.to_string();
-    let tag_fn = format_ident!("{}_audit_tag", raw.strip_prefix("r#").unwrap_or(&raw));
-    quote! { #(#cfgs)* #vis const fn #tag_fn() -> &'static str { #tag }
+    let tag = parse_macro_input!(attr as LitStr);
+    let ItemFn { ref attrs, ref vis, ref sig, ref block, .. } = parse_macro_input!(item as ItemFn);
+    let cfgs: Vec<_> = attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
+    let t = format_ident!("{}_audit_tag", sig.ident.to_string().trim_start_matches("r#"));
+    quote! { #(#cfgs)* #vis const fn #t() -> &'static str { #tag }
         #(#attrs)* #vis #sig { ::std::eprintln!("[audit:{}]", #tag);
-        #blk } }.into()
+            #block }
+    }.into()
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `#tag_fn` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة شرطية.
-2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#blk`.
+1. نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `#t` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة شرطية.
+2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `quote::format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#block`.
 
 ---
 
@@ -437,6 +455,10 @@ assert_eq!(validate_route("POST", "items"), Err("missing_leading_slash"));
 println!("route_validation_ok=true");
 // route_validation_ok=true
 ```
+
+**شرح خطوةً بخطوة:**
+1. تتحقق `validate_route` من انتماء طريقة HTTP إلى القائمة المسموحة عبر `matches!` ومن بدء المسار بشرطة مائلة `/`.
+2. تؤكد الاختبارات قبول `GET /health` ورفض الطريقة غير المدعومة والمسار الناقص قبل طباعة `route_validation_ok=true`.
 
 </details>
 

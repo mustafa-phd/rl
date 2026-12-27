@@ -115,6 +115,10 @@ println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
 // vulnerable_rows=3 (["alice", "bob", "admin"])
 ```
 
+**شرح خطوةً بخطوة:**
+1. تدمج `query_vulnerable` مدخل المستخدم مباشرةً في نص `SQL` عبر `format!` فيحوّل المدخل `' OR '1'='1` الشرط إلى صائب دائمًا.
+2. نتيجة ذلك تتسرّب جميع الصفوف الثلاثة (`alice` و`bob` و`admin`) بدلًا من رفض البحث.
+
 ثانيًا، في **المسار المعلَّم** يُقارن المحرّك المدخل كقيمة بيانات خام فقط فيعيد **`0` صفوف**:
 
 ```rust
@@ -328,13 +332,13 @@ impl Drop for TxGuard<'_> {
     }
 }
 let mut rollbacks = 0;
-{ let _tx = TxGuard { rollbacks: &mut rollbacks, committed: false }; }
-println!("after_early_exit: rollbacks={rollbacks}");
-// after_early_exit: rollbacks=1
+let tx = TxGuard { rollbacks: &mut rollbacks, committed: false };
+drop(tx);
+println!("after_early_exit: rollbacks={rollbacks}"); // after_early_exit: rollbacks=1
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يخرج الحارس `_tx` من الكتلة `{ ... }` بينما `committed == false` فيستدعي المترجم `Drop::drop` تلقائيًا.
+1. يسقط الحارس `tx` عبر `drop(tx)` بينما `committed == false` فيستدعي المترجم `Drop::drop` تلقائيًا.
 2. يتحقق `drop` من `!self.committed` ويزيد عدّاد `rollbacks` إلى `1` لضمان التراجع الحتمي عند أي خروج مبكر.
 
 ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop` أي تراجع:
@@ -449,7 +453,9 @@ const USERS_KV: redb::TableDefinition<u64, &str> = redb::TableDefinition::new("u
 
 fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error> {
     let tx = db.begin_write()?;
-    { tx.open_table(USERS_KV)?.insert(uid, name)?; }
+    {
+        tx.open_table(USERS_KV)?.insert(uid, name)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -536,6 +542,10 @@ fn build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String
 let (q, p) = build_filter(Some(21), Some("u"));
 assert_eq!((q.as_str(), p), ("age >= $1 AND role = $2", vec!["21".into(), "u".into()]));
 ```
+
+**شرح خطوةً بخطوة:**
+1. تضيف `build_filter` كل معامل متوفر إلى `params` وتولّد عنصر نائب مرقّمًا ديناميكيًا (`$1` ثم `$2`) دون حقن أي قيمة في نص `SQL`.
+2. تجمع الشروط عبر `clauses.join(" AND ")` وتعيد الاستعلام المعلَّم مع مصفوفة القيم المنفصلة.
 
 </details>
 

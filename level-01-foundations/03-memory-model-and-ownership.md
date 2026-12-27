@@ -282,6 +282,11 @@ println!("{name}");
 // service-v1
 ```
 
+**شرح خطوةً بخطوة:**
+1. تستلم `append_tag` ملكية `s: String` وتلحق بها `"-v1"` ثم تعيد ملكية السلسلة إلى المستدعي.
+2. نطبع طول `scratch` ثم نحرّره مبكرًا عبر `std::mem::drop(scratch)` قبل بناء `name`.
+3. نمرّر `"service"` إلى `append_tag` ونطبع القيمة المعادة `service-v1`.
+
 </details>
 
 ---

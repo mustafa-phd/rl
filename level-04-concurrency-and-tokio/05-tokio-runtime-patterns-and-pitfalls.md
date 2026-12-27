@@ -37,19 +37,19 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util] إغلاق آمن يصرّف الطلبات
-use tokio::sync::mpsc::Receiver as Rx;
-async fn graceful_worker(mut rx: Rx<String>, cancel: tokio_util::sync::CancellationToken) {
+async fn graceful_worker(mut rx: tokio::sync::mpsc::Receiver<String>,
+    cancel: tokio_util::sync::CancellationToken) {
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
             Some(msg) = rx.recv() => println!("معالجة: {msg}"),
-            // معالجة: job-1
             else => return,
         }
     }
     rx.close();
-    while let Some(msg) = rx.recv().await { println!("تصريف: {msg}"); }
-    // تصريف: job-2
+    while let Some(msg) = rx.recv().await {
+        println!("تصريف: {msg}");
+    }
 }
 ```
 
@@ -160,16 +160,16 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), Acquir
 
 ```rust
 // [خارجي: يتطلب حزم tokio و bytes] قراءة إطار آمنة للإلغاء
-use tokio::io::{AsyncRead, AsyncReadExt};
-async fn read_frame<R: AsyncRead + Unpin>(
-    r: &mut R, buf: &mut bytes::BytesMut, len: usize,
-) -> std::io::Result<Option<bytes::Bytes>> {
-    let deadline = tokio::time::sleep(std::time::Duration::from_secs(2));
-    tokio::pin!(deadline);
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(r: &mut R, buf: &mut bytes::BytesMut,
+    len: usize) -> std::io::Result<Option<bytes::Bytes>> {
+    let mut deadline = std::pin::pin!(tokio::time::sleep(std::time::Duration::from_secs(2)));
     while buf.len() < len {
-        tokio::select! {
-            res = r.read_buf(buf) => if res? == 0 { return Ok(None); },
-            _ = &mut deadline => return Ok(None),
+        let got = tokio::select! {
+            res = tokio::io::AsyncReadExt::read_buf(r, buf) => res?,
+            _ = &mut deadline => 0,
+        };
+        if got == 0 {
+            return Ok(None);
         }
     }
     Ok(Some(buf.split_to(len).freeze()))
@@ -300,6 +300,10 @@ fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> 
 let mut r = RingSubscriber { capacity: 2, next_seq: 0 };
 assert_eq!((poll_event(&mut r, 5), poll_event(&mut r, 5)), (Some(Err(3)), Some(Ok(3))));
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `poll_event` أقدم رقم متاح `oldest = written.saturating_sub(s.capacity)`؛ فإذا تخلّف المشترك `s.next_seq < oldest` تقفز به وتعيد `Some(Err(skipped))`.
+2. في الاستدعاء التالي عند الرقم `5` تقرأ الحدث `3` بنجاح وتعيد `Some(Ok(3))`.
 
 </details>
 

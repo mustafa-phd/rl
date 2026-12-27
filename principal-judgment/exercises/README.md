@@ -22,7 +22,7 @@
 
 | # | التمرين | المحور المعماري | الدرس المرجعي المرتبط |
 | --- | --- | --- | --- |
-| 1 | [ذروة منصة CMS واسعة النطاق متعدّدة المستأجرين](01-high-scale-cms-spike.md) | متعدد المستأجرين، ذروة `25x`، إبطال الـ `CDN`، عزل الإضافات، وخط الوسائط | [الدرس 7: تخطيط السعة ومعمارية CMS](../07-capacity-planning-and-cms-scale-architecture.md) |
+| 1 | [ذروة منصة CMS واسعة النطاق متعدّدة المستأجرين](01-high-scale-cms-spike.md) | متعدد المستأجرين، ذروة `25x`، إبطال شبكة توزيع المحتوى (`CDN`)، عزل الإضافات، وخط الوسائط | [الدرس 7: تخطيط السعة ومعمارية CMS](../07-capacity-planning-and-cms-scale-architecture.md) |
 | 2 | [حادث استهلاك ميزانية الأخطاء وتخفيف الحمل](02-slo-burn-rate-and-load-shedding.md) | تنبيه `Burn Rate`، تجميد الإطلاقات، تخفيف الحمل بالأولوية، وقاطع الدائرة | [الدرس 5](../05-slos-slis-and-error-budgets.md) و[الدرس 6](../06-load-balancing-and-traffic-management.md) |
 | 3 | [التنبؤ وتخطيط السعة لـ 12 شهرًا وذروة موسمية](03-capacity-planning-forecast.md) | قانون ليتل، منحنى التشبّع، هامش `N+2`، وتكلفة كل تسعة توافر | [الدرس 7: تخطيط السعة ومعمارية CMS](../07-capacity-planning-and-cms-scale-architecture.md) |
 | 4 | [مراجعة تصميم عدائية ونقد RFC معيب](04-hostile-design-review-critique.md) | تفكيك `RFC` مليء بنقاط الفشل المخفية واقتراح تصميم بديل قابل للتراجع | [الدرس 8: مراجعات التصميم وRFC](../08-principal-design-reviews-and-rfc-defense.md) |

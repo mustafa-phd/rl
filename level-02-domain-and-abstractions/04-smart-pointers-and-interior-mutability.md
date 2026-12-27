@@ -281,19 +281,34 @@ fn strip_cr<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
         std::borrow::Cow::Borrowed(s)
     }
 }
+let clean = strip_cr("safe-line");
+println!("borrowed={}", matches!(clean, std::borrow::Cow::Borrowed(_)));
+// borrowed=true
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `strip_cr` وجود المحرف `\r` فتعيد `Cow::Borrowed(s)` بصفر نسخ إذا كان النص نظيفًا.
+2. لا تُخصِّص `String` جديدًا عبر `Cow::Owned` إلا عند الحاجة الفعلية إلى استبدال المحرف.
+
+وبالأسلوب نفسه نطبّق النسخ عند الكتابة على شرائح البايتات عبر `Cow<'a, [u8]>` ودالة `out.to_mut()`:
+
+```rust
 fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> std::borrow::Cow<'a, [u8]> {
     let mut out = std::borrow::Cow::Borrowed(buf);
-    for i in 0..buf.len() { if buf[i] > max { out.to_mut()[i] = max; } }
+    for i in 0..buf.len() {
+        if buf[i] > max {
+            out.to_mut()[i] = max;
+        }
+    }
     out
 }
-let clean = strip_cr("safe-line");
-let clamped = clamp_bytes(&[1, 99, 3], 10);
-println!("{:?} {}", clamped, matches!(clean, std::borrow::Cow::Borrowed(_))); // [1, 10, 3] true
+println!("clamped={:?}", clamp_bytes(&[1, 99, 3], 10));
+// clamped=[1, 10, 3]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تعيد `strip_cr("safe-line")` الحالة `Cow::Borrowed` دون أي تخصيص لأن النص خالٍ من `\r`.
-2. يستدعي `clamp_bytes` الدالة `out.to_mut()` فقط عند مصادفة `99 > 10` فينسخ الشريحة ويعدّل العنصر إلى `10`.
+1. يبدأ `out` بحالة `Cow::Borrowed(buf)` دون أي تخصيص مسبق في الكومة.
+2. عند مصادفة العنصر `99 > 10` تستدعي `out.to_mut()` النسخ مرةً واحدةً وتعدّل القيمة إلى `10`.
 
 ---
 
@@ -386,21 +401,25 @@ println!("3) {}", std::rc::Rc::strong_count(&a));
 
 ```rust
 fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
-    let mut dirty = false;
+    let mut has_ctrl = false;
     for b in line.bytes() {
-        if b.is_ascii_control() { dirty = true; }
+        has_ctrl |= b.is_ascii_control();
     }
-    if !dirty {
+    if !has_ctrl {
         return std::borrow::Cow::Borrowed(line);
     }
     let mut out = String::with_capacity(line.len());
-    for ch in line.chars() { out.push(if ch.is_ascii_control() { ' ' } else { ch }); }
+    for ch in line.chars() {
+        out.push(ch.is_ascii_control().then_some(' ').unwrap_or(ch));
+    }
     std::borrow::Cow::Owned(out)
 }
-let clean = sanitize_log_line("GET /health 200 OK");
-println!("borrowed={}", matches!(clean, std::borrow::Cow::Borrowed(_)));
-// borrowed=true
+println!("ok={}", matches!(sanitize_log_line("ok"), std::borrow::Cow::Borrowed(_))); // ok=true
 ```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `sanitize_log_line` بايتات السطر أولًا وتعيد `Cow::Borrowed(line)` مباشرةً بصفر تخصيص إذا خلا من محارف التحكم.
+2. عند وجود محرف تحكم فقط تبني `String` جديدًا وتستبدل كل محرف تحكم بمسافة، ثم نتحقق أن السطر السليم عاد مستعارًا (`ok=true`).
 
 </details>
 

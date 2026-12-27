@@ -129,7 +129,9 @@ println!("retries={retries}, sum={sum}");
 ```rust
 let mut n = 1u8;
 let first_big = loop {
-    if n * n > 20 { break n; }
+    if n * n > 20 {
+        break n;
+    }
     n += 1;
 };
 println!("first_big = {first_big}");
@@ -157,7 +159,9 @@ let mut active_sum = 0u16;
 for step in 0u16..3 {
     let candidate = if step == 0 { 0 } else { 4000 + step };
     let valid: u16 = if candidate == 0 { continue } else { candidate };
-    if valid == 0 { abort_invalid(step); }
+    if valid == 0 {
+        abort_invalid(step);
+    }
     active_sum += valid;
 }
 println!("active_sum={active_sum}");
@@ -286,7 +290,9 @@ let mut idx = 0;
 let picked = 'search: {
     for n in [3, 8, 12] {
         idx += 1;
-        if n > 5 { break 'search n + idx; }
+        if n > 5 {
+            break 'search n + idx;
+        }
     }
     0
 };
@@ -316,7 +322,7 @@ println!("val = {val}, picked = {picked}");
 
 ## تحدي
 
-اكتب دالة `first_multiple_of_7(start: u32) -> (bool, u32)` تستخدم `loop` للبحث عن أول عدد أكبر من أو يساوي `start` ويقبل القسمة على `7` وتُرجعه عبر `break (true, n)`، مع التحقق من `n == u32::MAX` لإرجاع `(false, 0)` دون فيضان. ثم عدّل عناصر `let mut nums = [22u32, 30, 41];` في مكانها واطبع النتيجة مع حالة الحد الأقصى `u32::MAX`.
+اكتب دالة `first_multiple_of_7(start: u32) -> (bool, u32)` تستخدم `loop` للبحث عن أول عدد أكبر من أو يساوي `start` ويقبل القسمة على `7` وتُرجعه عبر `break (true, n)`، مع التحقق من `n == u32::MAX` لإرجاع `(false, 0)` دون فيضان. ثم اختبرها على القيم `22` و`30` و`41` واطبع النتيجة مع حالة الحد الأقصى `u32::MAX`.
 
 > **تلميح قياسي (`rustc 1.100.1+`):** استخدم الدالة القياسية `n.is_multiple_of(7)` لفحص قابلية القسمة بوضوح.
 
@@ -327,19 +333,23 @@ println!("val = {val}, picked = {picked}");
 fn first_multiple_of_7(start: u32) -> (bool, u32) {
     let mut n = start;
     loop {
-        if n.is_multiple_of(7) { break (true, n); }
-        if n == u32::MAX { break (false, 0); }
+        if n.is_multiple_of(7) {
+            break (true, n);
+        } else if n == u32::MAX {
+            break (false, 0);
+        }
         n += 1;
     }
 }
-let mut nums = [22u32, 30, 41];
-for i in 0..nums.len() {
-    let (ok, next) = first_multiple_of_7(nums[i]);
-    if ok { nums[i] = next; }
-}
-println!("nums={nums:?}, max={:?}", first_multiple_of_7(u32::MAX));
-// nums=[28, 35, 42], max=(false, 0)
+let out = [first_multiple_of_7(22).1, first_multiple_of_7(30).1, first_multiple_of_7(41).1];
+println!("out={out:?}, max={:?}", first_multiple_of_7(u32::MAX));
+// out=[28, 35, 42], max=(false, 0)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تبدأ الدالة `first_multiple_of_7` من `n = start` وتفحص داخل `loop` شرط القسمة `n.is_multiple_of(7)` لتُعيد `(true, n)` عبر `break`.
+2. قبل الزيادة تتحقق من `n == u32::MAX` لتفادي الفيضان وتُعيد `(false, 0)`، وإلا تزيد `n` بمقدار `1`.
+3. نجمع نواتج `22` و`30` و`41` في المصفوفة `out` ونطبعها إلى جانب نتيجة الحد الأقصى `u32::MAX`.
 
 </details>
 

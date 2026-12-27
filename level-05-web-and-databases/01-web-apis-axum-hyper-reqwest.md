@@ -181,9 +181,11 @@ fn users_query_router() -> Router {
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
-use {axum::{http::StatusCode, routing::post, Json, Router}, serde::{Deserialize, Serialize}};
+use {axum::{http::StatusCode, Json}, serde::{Deserialize, Serialize}};
 #[derive(Deserialize)]
-struct CreateItem { title: String }
+struct CreateItem {
+    title: String,
+}
 #[derive(Serialize)]
 struct ItemReply {
     id: u64,
@@ -191,9 +193,6 @@ struct ItemReply {
 }
 async fn create_item(Json(input): Json<CreateItem>) -> (StatusCode, Json<ItemReply>) {
     (StatusCode::CREATED, Json(ItemReply { id: 1, title: input.title }))
-}
-fn items_router() -> Router {
-    Router::new().route("/items", post(create_item))
 }
 ```
 
@@ -239,14 +238,13 @@ content-type: application/json
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{extract::State, routing::get, Router};
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
-
-struct VisitCounter { hits: AtomicU64 }
-
+struct VisitCounter {
+    hits: AtomicU64,
+}
 async fn count_hit(State(state): State<Arc<VisitCounter>>) -> String {
     let n = state.hits.fetch_add(1, Ordering::Relaxed) + 1;
     format!("visits={n}")
 }
-
 fn stateful_router() -> Router {
     let state = Arc::new(VisitCounter { hits: AtomicU64::new(0) });
     Router::new().route("/visits", get(count_hit)).with_state(state)
@@ -460,6 +458,10 @@ println!("{:?} | {:?}", route_path("GET", "/health"), route_path("GET", "/hello/
 // (200, "ok") | (200, "Hello, Nadia!")
 ```
 
+**شرح خطوةً بخطوة:**
+1. تطابق `route_path` الزوج `(method, path)` لتعيد `(200, "ok")` للمسار `/health` وتستخرج الاسم بعد `/hello/` عبر `strip_prefix` مع رفض السلسلة الفارغة.
+2. يسقط أي مسار أو فعل غير مسجّل في الذراع `_` ليعيد `(404, "not found")`.
+
 ثانيًا، نضيف **الحالة المشتركة عبر `Arc<AtomicU64>`** لحساب الزيارات بأمان عبر الطلبات المتزامنة:
 
 ```rust
@@ -502,7 +504,11 @@ println!("{}", record_visit(&hits, "Tariq"));
 
 ```rust
 fn admit(in_flight: usize, max: usize) -> u16 {
-    if in_flight >= max { 503 } else { 200 }
+    if in_flight >= max {
+        503
+    } else {
+        200
+    }
 }
 
 println!("req1={} | req2={}", admit(0, 1), admit(1, 1));
@@ -534,6 +540,10 @@ assert_eq!(require_json_content_type(None), Err(415));
 println!("content-type extractor ok");
 // content-type extractor ok
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقتطع `require_json_content_type` الجزء الأول قبل `;` وتُزيل المسافات عبر `str::trim` لتجاهل معاملات مثل `charset=utf-8`.
+2. تقارن نوع الوسائط عبر `eq_ignore_ascii_case("application/json")` فتعيد `Ok(())` للـ JSON و`Err(415)` لغيره.
 
 </details>
 

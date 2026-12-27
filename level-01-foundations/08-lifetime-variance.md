@@ -199,26 +199,23 @@ println!("{r}");  // خطأ ترجمة E0382: borrow of moved value: `r`
 
 ## قسم متقدم يمكن تخطيه: فحص الإسقاط (`Drop Check` / `dropck`) وترتيب `LIFO`
 
-> يمكنك تخطي هذا القسم في المرور الأول والعودة إليه عند كتابة هياكل تطبّق `Drop` مخصّصًا أو في المستوى 7.
+> يمكنك تخطي هذا القسم في المرور الأول والعودة إليه عند دراسة الهياكل وتخصيص الهدم في المستوى 2 والمستوى 7.
 
-لأن المتغيرات المحلية تُسقَط بترتيب عكسي — آخر ما دخل يخرج أولًا (**`LIFO`** — *Last-In, First-Out*) — يفترض فحص الإسقاط (`dropck`) أن أي نوع يطبّق `Drop` قد يقرأ المراجع المخزّنة داخله أثناء الهدم، فيُلزم أن يعيش المصدر المستعار أطول من الهدم نفسه:
+تُسقَط المتغيرات المحلية في Rust بترتيب عكسي — آخر ما دخل يخرج أولًا (**`LIFO`** — *Last-In, First-Out*) — لذلك يفحص المترجم عبر **فحص الإسقاط (`dropck`)** أن كل مرجعٍ مخزَّنٍ داخل قيمةٍ يظل صالحًا حتى لحظة إسقاط تلك القيمة نفسها. إذا أُنشئ وعاءٌ في نطاقٍ خارجي ثم خُزِّن فيه مرجعٌ لقيمةٍ تُسقَط قبله، يرفض المترجم الشيفرة فورًا لمنع بقاء مرجعٍ معلّق:
 
 ```rust
-// ❌ Inspector يطبّق Drop وقد يقرأ المرجع عند الهدم، بينما data تُسقَط قبله بترتيب LIFO!
-struct Inspector<'a>(&'a str);
-impl Drop for Inspector<'_> {
-    fn drop(&mut self) {
-        println!("dropping: {}", self.0);
-    }
+// ❌ `local` يُسقَط عند نهاية النطاق الداخلي قبل `holder` بترتيب LIFO!
+let mut holder: Vec<&str> = Vec::new();
+{
+    let local = String::from("secret");
+    holder.push(&local); // خطأ ترجمة E0597: `local` does not live long enough
 }
-let guard;
-let data = String::from("secret");
-guard = Inspector(&data); // خطأ ترجمة E0597: `data` does not live long enough
+println!("count={}", holder.len());
 ```
 
-**لماذا يفشل؟** عُرّف `guard` قبل `data`، فتُسقَط `data` أولًا ثم يستدعي المترجم `Inspector::drop` على مرجعٍ معلّق؛ لولا `impl Drop` لمرّ الكود عبر الاستعارات غير المعجمية (`NLL`)، لكن `dropck` يرفضه بالخطأ **`E0597`**.
+**لماذا يفشل؟** عُرّف `holder` قبل `local` وفي نطاقٍ أوسع منه، فتُسقَط `local` أولًا عند نهاية الكتلة الداخلية بينما يظل `holder` حيًا ويحتفظ بمرجعٍ إليها، فيرفضه مدقق الاستعارة وفحص الإسقاط بالخطأ **`E0597`**.
 
-في الهياكل العامة التي تعرّف `Drop` مخصّصًا، يفترض `dropck` أن `drop(&mut self)` قد يقرأ المراجع المخزّنة، فتُشترط صلاحيتها بدقة أكبر (تفاصيل `#[may_dangle]` و`PhantomData` في [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) و[7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
+وعندما ننتقل لاحقًا إلى بناء أنواعٍ مخصّصةٍ تنفّذ شيفرة تنظيفٍ عند الإسقاط، يفترض `dropck` أن شيفرة التنظيف قد تقرأ المراجع المخزّنة، فيشترط بقاء المصدر المستعار حيًا طوال عملية الإسقاط (تفاصيل الهياكل والأنواع المخصّصة في المستوى 2، وتفاصيل `#[may_dangle]` و`PhantomData` في [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) و[7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
 
 ---
 
@@ -271,7 +268,11 @@ println!("len={}", items.len());
 
 ```rust
 fn pick_longer_lived<'a, 'b: 'a>(x: &'b str, y: &'a str) -> &'a str {
-    if x.len() > y.len() { x } else { y }
+    if x.len() > y.len() {
+        x
+    } else {
+        y
+    }
 }
 
 let static_s: &'static str = "principal-rust";
@@ -280,6 +281,10 @@ let chosen = pick_longer_lived(static_s, &local_s);
 println!("{chosen}");
 // principal-rust
 ```
+
+**شرح خطوةً بخطوة:**
+1. يضمن القيد `'b: 'a` أن مدة `x` تعيش على الأقل بقدر مدة `y`، مما يسمح بتقصير `&'b str` إلى `&'a str` طرديًا (`Covariant`).
+2. نمرّر `static_s` (`'static`) مع `&local_s` فتختار الدالة السلسلة الأطول `principal-rust` وتطبعها بأمان.
 
 </details>
 

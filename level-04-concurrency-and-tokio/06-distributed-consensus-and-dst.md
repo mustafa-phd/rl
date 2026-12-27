@@ -46,11 +46,14 @@ fn main() {
 
 ```rust
 // ❌ [runtime] النصاب n / 2 في عنقود من 4 عقد يسمح بانقسام القيادة (Split-Brain)
-let (n_nodes, broken_quorum) = (4usize, 4usize / 2);
+let n_nodes = 4usize;
+let broken_quorum = n_nodes / 2;
 let partitions = [vec![0usize, 1], vec![2, 3]];
 let mut leaders_in_term_1 = 0;
 for part in &partitions {
-    if part.len() >= broken_quorum { leaders_in_term_1 += 1; }
+    if part.len() >= broken_quorum {
+        leaders_in_term_1 += 1;
+    }
 }
 assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 ```
@@ -99,17 +102,17 @@ pub fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bo
 **كود قصير (طابور أحداث زمني مرتّب + مولّد حتمي ببذرة ثابتة):**
 
 ```rust
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
+use std::{cmp::Reverse, collections::BinaryHeap};
 fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
-    let (mut q, mut seq) = (BinaryHeap::new(), 0u64);
+    let mut q = BinaryHeap::new();
+    let mut seq = 0u64;
     for tag in ["vote", "hb", "append", "ack"] {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let r = seed >> 32;
-        if r % 100 < 20 { continue; }
-        seq += 1;
-        q.push(Reverse((10 + r % 4, seq, tag)));
+        if r % 100 >= 20 {
+            seq += 1;
+            q.push(Reverse((10 + r % 4, seq, tag)));
+        }
     }
     std::iter::from_fn(|| q.pop().map(|Reverse(ev)| ev)).collect()
 }
@@ -212,6 +215,10 @@ assert_eq!(honest_overlap(6, 5, 4, 1), Some(2));
 println!("honest_overlap=(6,5,5,1)->{:?}", honest_overlap(6, 5, 5, 1));
 // honest_overlap=(6,5,5,1)->Some(3)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `honest_overlap` حجم التقاطع الأدنى `(quorum_a + quorum_b) - nodes` ثم تطرح عدد العقد البيزنطية `byzantine` للتحقق من بقاء عقدة صادقة واحدة على الأقل.
+2. تؤكد الاختبارات رفض `(6, 3, 3, 1)` وإرجاع `Some(3)` للحالة `(6, 5, 5, 1)`.
 
 </details>
 

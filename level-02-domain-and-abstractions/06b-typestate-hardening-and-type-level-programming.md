@@ -177,7 +177,7 @@ struct ValidPort(u16);
 impl TryFrom<u16> for ValidPort {
     type Error = &'static str;
     fn try_from(p: u16) -> Result<Self, Self::Error> {
-        if p >= 1024 { Ok(Self(p)) } else { Err("port must be >= 1024") }
+        (p >= 1024).then_some(Self(p)).ok_or("port must be >= 1024")
     }
 }
 impl std::str::FromStr for ValidPort {
@@ -253,7 +253,7 @@ mod cfg {
     impl<T> Slot for Set<T> {}
     pub struct Builder<H: Slot>(H);
     pub fn host(h: &str) -> Result<Builder<Set<String>>, &'static str> {
-        if h.trim().is_empty() { Err("empty") } else { Ok(Builder(Set(h.into()))) }
+        (!h.trim().is_empty()).then(|| Builder(Set(h.into()))).ok_or("empty")
     }
     pub fn build(b: Builder<Set<String>>) -> String {
         b.0.0
@@ -261,6 +261,11 @@ mod cfg {
 }
 println!("cfg={}", cfg::build(cfg::host("audit.local").unwrap())); // cfg=audit.local
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقفل `mod cfg` و`mod sealed` السمة `Slot` وترفض `host` أي نص فارغ عبر `Result` قبل إرجاع `Builder<Set<String>>`.
+2. لا تقبل `build` إلا `Builder<Set<String>>` المكتمل وتستخرج اسم المضيف `audit.local`.
+
 </details>
 
 ---
