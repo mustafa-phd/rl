@@ -324,7 +324,7 @@ DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 45
 _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
 
 
-_ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))
+_ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13)) + ("level-20-",)
 
 
 _LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES

@@ -37,6 +37,7 @@ _STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
         "level-10-os-nostd-and-ebpf",
         "level-11-reverse-engineering-and-hardening",
         "level-12-formal-verification-and-capstone",
+        "level-20-network-edge-and-protocols",
         "principal-judgment",
     }
 )

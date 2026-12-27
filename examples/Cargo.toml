@@ -19,6 +19,7 @@ members = [
     "level-10-nostd",
     "level-11-security",
     "level-12-verification",
+    "level-20-network-edge",
     "authority-primitives",
     "bounded-io-primitives",
     "checksum-primitives",

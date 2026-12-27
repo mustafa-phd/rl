@@ -1757,6 +1757,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "level-20-network-edge"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "rl-alloc-counter",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"

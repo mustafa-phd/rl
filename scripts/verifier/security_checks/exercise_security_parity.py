@@ -380,6 +380,7 @@ REQUIRED_ALLOC_BUDGET_EXERCISES = (
     "ex-10-nostd-mmio",
     "ex-11-hardening",
     "ex-12-invariants",
+    "ex-20-network-edge",
 )
 
 

@@ -31,6 +31,7 @@ EXPECTED_FLOORS = {
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),
     "ex-12-invariants": (9, 2),
+    "ex-20-network-edge": (2, 2),
 }
 
 

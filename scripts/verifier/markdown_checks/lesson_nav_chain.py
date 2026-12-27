@@ -9,7 +9,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from verifier.core import collect_markdown_files, strip_fenced_blocks_for_links
+from verifier.core import LEVEL_DIR_NUM_RE, collect_markdown_files, strip_fenced_blocks_for_links
 from verifier.snapshot import snapshot_read_text
 
 from .adjacent_fenced_blocks import _is_lesson_file
@@ -236,31 +236,42 @@ def _check_chain_reachability(
         )
 
 
-def verify_lesson_nav_chain(
-    repo_root: pathlib.Path,
+def _partition_contiguous_level_runs(
+    lessons: Sequence[Tuple[str, pathlib.Path]],
+) -> List[List[Tuple[str, pathlib.Path]]]:
+    """Split sorted `(rel, path)` lessons into contiguous level-number runs (e.g. 1..12, 20)."""
+    by_level: Dict[int, List[Tuple[str, pathlib.Path]]] = {}
+    unnumbered: List[Tuple[str, pathlib.Path]] = []
+    for item in lessons:
+        top = item[0].split("/", 1)[0]
+        m = LEVEL_DIR_NUM_RE.match(top)
+        if m:
+            by_level.setdefault(int(m.group(1)), []).append(item)
+        else:
+            unnumbered.append(item)
+    runs: List[List[Tuple[str, pathlib.Path]]] = []
+    current_run: List[Tuple[str, pathlib.Path]] = []
+    prev_lvl: Optional[int] = None
+    for lvl in sorted(by_level):
+        if prev_lvl is not None and lvl != prev_lvl + 1:
+            runs.append(current_run)
+            current_run = []
+        current_run.extend(by_level[lvl])
+        prev_lvl = lvl
+    if current_run:
+        runs.append(current_run)
+    if unnumbered:
+        runs.append(unnumbered)
+    return runs
+
+
+def _verify_single_nav_chain(
+    lessons: Sequence[Tuple[str, pathlib.Path]],
+    resolved_root: pathlib.Path,
     errors: List[str],
-    lesson_files: Optional[Sequence[pathlib.Path]] = None,
 ) -> None:
-    """Verify bidirectional `**السابق:**` / `**التالي:**` footer continuity across all lessons."""
-    if lesson_files is None:
-        _, candidate_lessons = collect_markdown_files(repo_root)
-    else:
-        candidate_lessons = list(lesson_files)
-
-    resolved_root = repo_root.resolve()
-    lessons: List[Tuple[str, pathlib.Path]] = []
-    for md_file in candidate_lessons:
-        if not md_file.is_file():
-            continue
-        rel = md_file.relative_to(repo_root)
-        if not _is_lesson_file(rel):
-            continue
-        lessons.append((rel.as_posix(), md_file))
-
     if len(lessons) < 2:
         return
-
-    lessons.sort(key=lambda item: item[0])
     lesson_rels = [rel for rel, _ in lessons]
     lesson_set = set(lesson_rels)
     has_canonical_first = _FIRST_LESSON_REL in lesson_set
@@ -347,3 +358,32 @@ def verify_lesson_nav_chain(
             )
 
     _check_chain_reachability(lesson_rels, lesson_set, prev_map, next_map, errors)
+
+
+def verify_lesson_nav_chain(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Verify bidirectional `**السابق:**` / `**التالي:**` footer continuity across all lessons."""
+    if lesson_files is None:
+        _, candidate_lessons = collect_markdown_files(repo_root)
+    else:
+        candidate_lessons = list(lesson_files)
+
+    resolved_root = repo_root.resolve()
+    lessons: List[Tuple[str, pathlib.Path]] = []
+    for md_file in candidate_lessons:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root)
+        if not _is_lesson_file(rel):
+            continue
+        lessons.append((rel.as_posix(), md_file))
+
+    if len(lessons) < 2:
+        return
+
+    lessons.sort(key=lambda item: item[0])
+    for run in _partition_contiguous_level_runs(lessons):
+        _verify_single_nav_chain(run, resolved_root, errors)

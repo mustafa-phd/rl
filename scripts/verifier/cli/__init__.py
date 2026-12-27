@@ -117,7 +117,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                         stats, errors, exercise_symbol_cache, example_symbol_cache,
                     )
                 else:
-                    run_scoped_level_phase(lesson_files, repo_root, args, errors)
+                    run_scoped_level_phase(
+                        lesson_files,
+                        repo_root,
+                        args,
+                        errors,
+                        stats=stats,
+                        only_levels=only_levels,
+                    )
 
     return print_summary_and_exit(
         stats, len(lesson_files), repo_root, args, run_standard, run_miri, errors

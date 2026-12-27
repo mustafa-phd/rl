@@ -201,6 +201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex-20-network-edge"
+version = "0.1.0"
+dependencies = [
+ "ex-guard-kit",
+ "rl-alloc-counter",
+ "rl-test-utils",
+]
+
+[[package]]
 name = "ex-ast-core"
 version = "0.1.0"
 dependencies = [

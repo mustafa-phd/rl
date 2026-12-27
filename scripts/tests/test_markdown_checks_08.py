@@ -412,7 +412,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         lessons = sorted(
             p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
         )
-        self.assertEqual(len(lessons), 82)
+        self.assertEqual(len(lessons), 84)
         errors: list[str] = []
         for lesson in lessons:
             text = lesson.read_text(encoding="utf-8")
