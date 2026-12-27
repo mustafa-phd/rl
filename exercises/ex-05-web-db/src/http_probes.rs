@@ -4,6 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use secret_primitives::SecretBuffer;
+
 // ============================================================================
 // التمرين 1 (درس 5.1): استخراج المسار + الضغط العكسي + فحوصات الحياة والجاهزية
 // ============================================================================
@@ -120,20 +122,7 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 ///     EnvSecret { 0: Vec::new() }
 /// }
 /// ```
-pub struct EnvSecret(Vec<u8>);
-
-impl Drop for EnvSecret {
-    /// تصفير تعليمي بصفر تبعيات لمخزن السرّ عند الإسقاط.
-    ///
-    /// > **ملاحظة إنتاجية:** `std::hint::black_box` مع حلقة تصفير عادية مسحٌ بأفضل جهد
-    /// > مخصّص لهذا التمرين الخالي من التبعيات ولا يصفّر السعة الاحتياطية؛ في الإنتاج استخدم
-    /// > `zeroize::ZeroizeOnDrop` / `secret_primitives::SecretString`.
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(&self.0);
-        self.0.clear();
-    }
-}
+pub struct EnvSecret(SecretBuffer);
 
 impl fmt::Debug for EnvSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -146,7 +135,7 @@ impl EnvSecret {
     /// وإلا غلّف القيمة الأصلية داخل `EnvSecret`.
     pub fn from_non_empty(raw: &str) -> Option<Self> {
         // ثابت مكسور عمدًا: يقبل الأسرار الفارغة أو المليئة بالمسافات دون تحقق! أصلحه.
-        Some(Self(raw.as_bytes().to_vec()))
+        Some(Self(SecretBuffer::new(raw.as_bytes().to_vec())))
     }
 
     /// طول السر بالبايت.

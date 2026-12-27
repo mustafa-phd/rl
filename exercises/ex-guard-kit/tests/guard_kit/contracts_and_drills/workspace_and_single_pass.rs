@@ -113,7 +113,19 @@ fn test_drill_suite_default_verifier_audit_and_workspace_scan() {
             let parsed = ParsedSource::parse(&raw)
                 .unwrap_or_else(|e| panic!("failed parsing {}: {e}", rs_file.display()));
             let findings = audit_parsed_verifiers(&parsed);
+            let is_ex09_starter_stub = rs_file
+                .to_string_lossy()
+                .replace('\\', "/")
+                .ends_with("exercises/ex-09-constant-time/src/lib.rs");
             for finding in findings {
+                // `ex-09-constant-time/src/lib.rs::SecretBuf` is an intentionally broken starter
+                // exercise stub whose `Drop` body is a TODO for the learner.
+                if is_ex09_starter_stub
+                    && finding.item_name == "SecretBuf"
+                    && finding.kind == ex_guard_kit::VerifierAuditKind::MissingSecretDropScrubbing
+                {
+                    continue;
+                }
                 violations.push(format!(
                     "{}: [{:?}] {} — {}",
                     rs_file.display(),

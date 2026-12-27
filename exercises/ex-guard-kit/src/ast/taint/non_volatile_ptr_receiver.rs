@@ -224,6 +224,25 @@ fn field_receiver_kind(field_name: &str, file_source: Option<&ParsedSource>) -> 
     }
 }
 
+pub(super) fn peel_raw_addr_place<'a>(
+    mut expr: &'a Expr,
+    index_exprs: &mut Vec<&'a Expr>,
+) -> &'a Expr {
+    loop {
+        match expr {
+            Expr::Paren(ep) => expr = &ep.expr,
+            Expr::Group(eg) => expr = &eg.expr,
+            Expr::Field(ef) => expr = &ef.base,
+            Expr::Index(ei) => {
+                index_exprs.push(&ei.index);
+                expr = &ei.expr;
+            }
+            Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Deref(_)) => return &eu.expr,
+            _ => return expr,
+        }
+    }
+}
+
 pub(super) fn expr_is_safe_ref(
     expr: &Expr,
     locals: &ScopeStack<LocalBinding>,

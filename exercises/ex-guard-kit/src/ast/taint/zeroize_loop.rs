@@ -372,34 +372,35 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Local(local) => {
-                    if let Some(init) = &local.init
-                        && (find_loop_in_expr(&init.expr, inner, ctx)
+                    if let Some(init) = &local.init {
+                        let has_loop = find_loop_in_expr(&init.expr, inner, ctx)
                             || init
                                 .diverge
                                 .as_ref()
-                                .is_some_and(|(_, div)| find_loop_in_expr(div, inner, ctx)))
-                    {
-                        return true;
+                                .is_some_and(|(_, d)| find_loop_in_expr(d, inner, ctx));
+                        if has_loop {
+                            return true;
+                        }
+                        if super::zeroize_return::local_init_may_return(init, inner.const_bools) {
+                            return false;
+                        }
                     }
-                    let kind = local.init.as_ref().and_then(|init| {
-                        expr_is_secret(&init.expr, inner.taint, inner.const_bools)
+                    let init_expr = local.init.as_ref().map(|i| i.expr.as_ref());
+                    let kind = init_expr.and_then(|e| {
+                        expr_is_secret(e, inner.taint, inner.const_bools)
                             .then_some(TaintKind::SecretSlice)
                     });
-                    let aux_val = local
-                        .init
-                        .as_ref()
-                        .is_some_and(|init| expr_references_buf_or_len(&init.expr, inner));
+                    let aux_val = init_expr.is_some_and(|e| expr_references_buf_or_len(e, inner));
                     bind_pat_taint(inner.taint, &local.pat, kind, &[]);
                     bind_pat_aux(inner.aux, &local.pat, aux_val);
-                    bind_local_const_bool(
-                        inner.const_bools,
-                        &local.pat,
-                        local.init.as_ref().map(|i| i.expr.as_ref()),
-                    );
+                    bind_local_const_bool(inner.const_bools, &local.pat, init_expr);
                 }
                 Stmt::Expr(expr, _) => {
                     if find_loop_in_expr(expr, inner, ctx) {
                         return true;
+                    }
+                    if super::zeroize_return::expr_may_return_in(expr, inner.const_bools) {
+                        return false;
                     }
                     if expr_is_unconditional_terminator_in(expr, inner.const_bools) {
                         break;

@@ -493,3 +493,6 @@ pub fn zeroize(buf: &mut [u8]) {
         "aliased write_volatile and compiler_fence(Ord::SeqCst) must be accepted"
     );
 }
+
+#[path = "level10_cfg_alias/r1_r4.rs"]
+mod r1_r4;

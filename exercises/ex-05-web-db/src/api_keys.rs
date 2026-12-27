@@ -10,6 +10,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use secret_primitives::{CtDigest32, SecretKeyBytes};
+
 /// الحد الأدنى لطول الجزء السري في مفتاح API (43 حرفًا تقابل 32 بايت Base64url = 256 بت).
 pub const MIN_SECRET_CHARS: usize = 43;
 
@@ -220,7 +222,7 @@ pub struct ApiKeyRecord {
     key_id: String,
     owner_id: String,
     env_prefix: EnvPrefix,
-    digest: [u8; 32],
+    digest: CtDigest32,
     scopes: HashSet<String>,
     status: ApiKeyStatus,
 }
@@ -252,13 +254,6 @@ impl ApiKeyRecord {
     }
 }
 
-impl Drop for ApiKeyRecord {
-    fn drop(&mut self) {
-        self.digest.fill(0);
-        std::hint::black_box(&self.digest);
-    }
-}
-
 impl fmt::Debug for ApiKeyRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiKeyRecord")
@@ -277,7 +272,7 @@ impl PartialEq for ApiKeyRecord {
         self.key_id == other.key_id
             && self.owner_id == other.owner_id
             && self.env_prefix == other.env_prefix
-            && ct_digest_eq(&self.digest, &other.digest)
+            && ct_digest_eq(self.digest.as_bytes(), other.digest.as_bytes())
             && self.scopes == other.scopes
             && self.status == other.status
     }
@@ -326,21 +321,9 @@ impl VerifiedApiKey {
 
 /// مخزن مفاتيح API محدود السعة يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي وتدوير المفاتيح بلا توقف.
 pub struct ApiKeyStore {
-    pepper: [u8; 32],
+    pepper: SecretKeyBytes<32>,
     records: HashMap<String, ApiKeyRecord>,
     max_entries: usize,
-}
-
-impl Drop for ApiKeyStore {
-    /// تصفير تعليمي بصفر تبعيات لمصفوفة `pepper` عند الإسقاط.
-    ///
-    /// > **ملاحظة إنتاجية:** `std::hint::black_box` مع حلقة تصفير عادية مسحٌ بأفضل جهد
-    /// > مخصّص لهذا التمرين الخالي من التبعيات؛ في الإنتاج استخدم `zeroize::ZeroizeOnDrop`
-    /// > (التي تعتمد كتابة متطايرة `volatile` وموانع مترجم قياسية كما في `examples/level-05-web-db`).
-    fn drop(&mut self) {
-        self.pepper.fill(0);
-        std::hint::black_box(&self.pepper);
-    }
 }
 
 impl fmt::Debug for ApiKeyStore {
@@ -362,7 +345,7 @@ impl ApiKeyStore {
     /// ينشئ مخزن مفاتيح محميًا بمفتاح فلفل (`pepper`) وسقف سعة صريح (`max_entries`).
     pub fn with_capacity(pepper: [u8; 32], max_entries: usize) -> Self {
         Self {
-            pepper,
+            pepper: SecretKeyBytes::new(pepper),
             records: HashMap::new(),
             max_entries,
         }
@@ -415,7 +398,12 @@ impl ApiKeyStore {
         }
 
         let env_str = env_prefix.as_str();
-        let digest = educational_keyed_digest(&self.pepper, env_str, key_id, secret);
+        let digest = CtDigest32::new(educational_keyed_digest(
+            self.pepper.as_bytes(),
+            env_str,
+            key_id,
+            secret,
+        ));
         self.records.insert(
             key_id.to_string(),
             ApiKeyRecord {

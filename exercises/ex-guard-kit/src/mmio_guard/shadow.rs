@@ -481,7 +481,8 @@ impl ZeroizeOutcome {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct FenceOutcome {
-    pub(super) ft: u8, // bit0: no_hit, bit1: dirty, bit2: hit, bit3: ret_hit, bit4: dirty_ret
+    // bit0: no_hit, bit1: dirty, bit2: hit, bit3: ret_hit, bit4: dirty_ret, bit5: ret_no_hit
+    pub(super) ft: u8,
     pub(super) brk_no: u32,
     pub(super) brk_dirty: u32,
     pub(super) brk_hit: u32,
@@ -508,15 +509,18 @@ impl FenceOutcome {
     pub(super) const fn hit() -> Self {
         Self::ft(4)
     }
+    pub(super) const fn ret_no_hit() -> Self {
+        Self::ft(32)
+    }
     pub(super) const fn seq(self, n: Self) -> Self {
         let mut o = Self {
-            ft: self.ft & 0b11000,
+            ft: self.ft & 0b111000,
             brk_no: self.brk_no,
             brk_dirty: self.brk_dirty,
             brk_hit: self.brk_hit,
         };
         let n_pure_exit =
-            (n.ft & 0b01111) == 0 && n.brk_no == 0 && n.brk_dirty == 0 && n.brk_hit == 0;
+            (n.ft & 0b111111) == 0 && n.brk_no == 0 && n.brk_dirty == 0 && n.brk_hit == 0;
         if (self.ft & 1) != 0 {
             o.ft |= n.ft;
             o.brk_no |= n.brk_no;
@@ -527,8 +531,8 @@ impl FenceOutcome {
             if (n.ft & 3) != 0 {
                 o.ft |= 2;
             }
-            o.ft |= n.ft & 0b11100;
-            if n_pure_exit {
+            o.ft |= n.ft & 0b011100;
+            if (n.ft & 32) != 0 || n_pure_exit {
                 o.ft |= 16;
             }
             o.brk_dirty |= n.brk_no | n.brk_dirty;
@@ -538,8 +542,8 @@ impl FenceOutcome {
             if (n.ft & 5) != 0 {
                 o.ft |= 4;
             }
-            o.ft |= n.ft & 0b11010;
-            if n_pure_exit {
+            o.ft |= n.ft & 0b011010;
+            if (n.ft & 32) != 0 || n_pure_exit {
                 o.ft |= 8;
             }
             o.brk_hit |= n.brk_no | n.brk_hit;

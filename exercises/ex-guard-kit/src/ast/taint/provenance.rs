@@ -129,8 +129,10 @@ pub(super) fn eval_strict_pointer_provenance(
             }
         }
         Expr::RawAddr(er) => {
-            if expr_root_is_seed_ident(&er.expr, cfg.seed_idents) {
-                eval_strict_pointer_provenance(&er.expr, locals, cfg)
+            let mut _idx = Vec::new();
+            let base = super::non_volatile_ptr_receiver::peel_raw_addr_place(&er.expr, &mut _idx);
+            if expr_root_is_seed_ident(base, cfg.seed_idents) {
+                eval_strict_pointer_provenance(base, locals, cfg)
             } else {
                 None
             }

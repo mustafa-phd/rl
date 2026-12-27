@@ -521,7 +521,9 @@ pub(super) fn analyze_fence_expr(
             }
         }
         Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => FenceOutcome::dirty(),
-        Expr::Return(_) => FenceOutcome::exits(),
+        Expr::Return(er) => er.expr.as_deref().map_or(FenceOutcome::ret_no_hit(), |e| {
+            analyze_fence_expr(e, source, labels).seq(FenceOutcome::ret_no_hit())
+        }),
         Expr::Break(eb) => {
             if let Some(lbl) = &eb.label
                 && let Some(idx) = labels.iter().rposition(|l| l == &ident_name(&lbl.ident))
@@ -531,15 +533,9 @@ pub(super) fn analyze_fence_expr(
                     analyze_fence_expr(e, source, labels)
                 });
                 let bit = 1u32 << idx;
-                if (o.ft & 1) != 0 {
-                    o.brk_no |= bit;
-                }
-                if (o.ft & 2) != 0 {
-                    o.brk_dirty |= bit;
-                }
-                if (o.ft & 4) != 0 {
-                    o.brk_hit |= bit;
-                }
+                o.brk_no |= if (o.ft & 1) != 0 { bit } else { 0 };
+                o.brk_dirty |= if (o.ft & 2) != 0 { bit } else { 0 };
+                o.brk_hit |= if (o.ft & 4) != 0 { bit } else { 0 };
                 o.ft &= !0b111;
                 return o;
             }

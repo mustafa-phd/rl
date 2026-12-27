@@ -144,12 +144,194 @@ fn verifier_audit_accepts_wrapped_aliases_non_secret_tuples_and_real_drop() {
         }
         impl Drop for RealDropSecret {
             fn drop(&mut self) {
-                self.raw_key.clear();
+                self.raw_key.zeroize();
             }
         }
     "#;
     let findings = audit_verifier_sealing(src).expect("parse");
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+}
+
+#[test]
+fn verifier_audit_rejects_noop_clear_fill_and_panicking_drop_bypasses() {
+    let src = r#"
+        pub struct NoopDrop { secret: String }
+        impl Drop for NoopDrop { fn drop(&mut self) { let _ = 1; } }
+
+        pub struct ClearDrop { secret: String }
+        impl Drop for ClearDrop { fn drop(&mut self) { self.secret.clear(); } }
+
+        pub struct TruncateDrop { raw_key: Vec<u8> }
+        impl Drop for TruncateDrop { fn drop(&mut self) { self.raw_key.truncate(0); } }
+
+        pub struct BareFillDrop { hmac_key: [u8; 32] }
+        impl Drop for BareFillDrop {
+            fn drop(&mut self) {
+                self.hmac_key.fill(0);
+                std::hint::black_box(&self.hmac_key);
+            }
+        }
+
+        pub struct PanickingGatedDrop { password: String }
+        impl Drop for PanickingGatedDrop {
+            fn drop(&mut self) {
+                if !std::thread::panicking() {
+                    self.password.zeroize();
+                }
+            }
+        }
+
+        pub struct PartialScrubDrop { api_key: String, api_secret: String }
+        impl Drop for PartialScrubDrop {
+            fn drop(&mut self) {
+                self.api_key.zeroize();
+            }
+        }
+
+        pub struct VolatileNoFenceDrop { raw_key: [u8; 32] }
+        impl Drop for VolatileNoFenceDrop {
+            fn drop(&mut self) {
+                for b in self.raw_key.iter_mut() {
+                    unsafe { core::ptr::write_volatile(b, 0); }
+                }
+            }
+        }
+    "#;
+    let findings = audit_verifier_sealing(src).expect("parse");
+    for name in [
+        "NoopDrop",
+        "ClearDrop",
+        "TruncateDrop",
+        "BareFillDrop",
+        "PanickingGatedDrop",
+        "PartialScrubDrop",
+        "VolatileNoFenceDrop",
+    ] {
+        assert!(
+            findings.iter().any(|f| {
+                f.item_name == name && f.kind == VerifierAuditKind::MissingSecretDropScrubbing
+            }),
+            "expected MissingSecretDropScrubbing for {name}, got: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn verifier_audit_accepts_dse_resistant_drop_sinks_and_redacted_traits() {
+    let src = r#"
+        use core::sync::atomic::{Ordering, compiler_fence};
+        use std::fmt;
+
+        pub struct ZeroizeDrop { raw_key: String, hmac_key: [u8; 32] }
+        impl Drop for ZeroizeDrop {
+            fn drop(&mut self) {
+                self.raw_key.zeroize();
+                zeroize_slice(&mut self.hmac_key);
+            }
+        }
+
+        pub struct VolatileFenceDrop { secret_bytes: [u8; 32] }
+        impl Drop for VolatileFenceDrop {
+            fn drop(&mut self) {
+                for b in self.secret_bytes.iter_mut() {
+                    unsafe { core::ptr::write_volatile(b, 0); }
+                }
+                compiler_fence(Ordering::SeqCst);
+            }
+        }
+
+        pub struct RedactedManualTraits { id: u64, secret: SecretString }
+        impl fmt::Display for RedactedManualTraits {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "RedactedManualTraits(id={}, secret=[REDACTED])", self.id)
+            }
+        }
+        impl Serialize for RedactedManualTraits {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str("[REDACTED]")
+            }
+        }
+        impl std::hash::Hash for RedactedManualTraits {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+    "#;
+    let findings = audit_verifier_sealing(src).expect("parse");
+    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+}
+
+#[test]
+fn verifier_audit_rejects_serialize_hash_derives_and_secret_reading_manual_traits() {
+    let src = r#"
+        use serde::Serialize as Ser;
+        use std::fmt::Display as Disp;
+        use std::hash::Hash as Hsh;
+
+        #[derive(Ser, Hsh, ZeroizeOnDrop)]
+        pub struct DerivedLeakySecret { raw_key: String }
+
+        #[derive(ZeroizeOnDrop)]
+        pub struct BorrowedLeakySecret<'a> { raw_key: &'a str }
+
+        #[cfg_attr(feature = "serde", derive(Serialize, Hash))]
+        pub struct CfgAttrLeakySecret { api_key: String }
+        impl ZeroizeOnDrop for CfgAttrLeakySecret {}
+
+        #[derive(ZeroizeOnDrop)]
+        pub struct ManualLeakySecret { password: String }
+        impl Disp for ManualLeakySecret {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}", self.password)
+            }
+        }
+        impl Ser for ManualLeakySecret {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(&self.password)
+            }
+        }
+        impl Hsh for ManualLeakySecret {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.password.hash(state);
+            }
+        }
+    "#;
+    let findings = audit_verifier_sealing(src).expect("parse");
+    let derive_finding = findings
+        .iter()
+        .find(|f| {
+            f.item_name == "DerivedLeakySecret"
+                && f.kind == VerifierAuditKind::ForbiddenSecretDerive
+        })
+        .expect("DerivedLeakySecret ForbiddenSecretDerive");
+    assert!(
+        derive_finding
+            .forbidden_derives
+            .contains(&"Serialize".to_owned())
+    );
+    assert!(
+        derive_finding
+            .forbidden_derives
+            .contains(&"Hash".to_owned())
+    );
+
+    assert!(findings.iter().any(|f| {
+        f.item_name == "CfgAttrLeakySecret"
+            && f.kind == VerifierAuditKind::ForbiddenSecretDerive
+            && f.forbidden_derives.contains(&"Serialize".to_owned())
+            && f.forbidden_derives.contains(&"Hash".to_owned())
+    }));
+
+    for tr in ["Display", "Serialize", "Hash"] {
+        assert!(
+            findings.iter().any(|f| {
+                f.item_name == "ManualLeakySecret"
+                    && f.kind == VerifierAuditKind::ForbiddenSecretTraitImpl
+                    && f.forbidden_derives == vec![tr.to_owned()]
+            }),
+            "expected manual {tr} finding for ManualLeakySecret, got: {findings:?}"
+        );
+    }
 }
 
 #[test]

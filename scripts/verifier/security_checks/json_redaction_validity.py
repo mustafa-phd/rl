@@ -519,10 +519,19 @@ def verify_verifier_sealing_and_secret_derives(
                     f"`{item_name}` must not manually implement forbidden secret traits"
                 )
         elif kind == "missing_secret_drop_scrubbing":
+            # `exercises/ex-09-constant-time/src/lib.rs::SecretBuf` is an intentionally broken
+            # starter exercise stub whose `Drop` body is a TODO for the learner.
+            if (
+                file_rel == "exercises/ex-09-constant-time/src/lib.rs"
+                and item_name == "SecretBuf"
+            ):
+                continue
+            detail = finding.get("detail", "")
+            suffix = f" ({detail})" if detail else ""
             errors.append(
                 f"{file_rel}:{line_no}: secret-drop-scrubbing lint: secret type "
                 f"`{item_name}` holds an owned unwrapped secret field without `Drop` or "
-                "`ZeroizeOnDrop`; wrap it in `secret-primitives` or scrub on drop"
+                f"`ZeroizeOnDrop`; wrap it in `secret-primitives` or scrub on drop{suffix}"
             )
         else:
             detail = finding.get("detail", "audit error")
