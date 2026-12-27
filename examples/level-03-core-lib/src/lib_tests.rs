@@ -1,14 +1,7 @@
 use super::*;
 use std::error::Error;
 use std::io::{BufReader, BufWriter};
-
-struct FakeClock(u64);
-
-impl Clock for FakeClock {
-    fn now_secs(&self) -> u64 {
-        self.0
-    }
-}
+use ttl_store::FailingClock;
 
 #[test]
 fn normalizes_private_user_name() {
@@ -35,9 +28,15 @@ fn parse_port_variants_and_error_source() {
 
 #[test]
 fn clock_expiration_boundary() {
-    assert!(!is_expired(100, &FakeClock(99)));
-    assert!(is_expired(100, &FakeClock(100)));
-    assert!(is_expired(100, &FakeClock(500)));
+    assert!(!is_expired(100, &FixedClock::new(99)));
+    assert!(is_expired(100, &FixedClock::new(100)));
+    assert!(is_expired(100, &FixedClock::new(500)));
+}
+
+#[test]
+fn is_expired_fails_closed_when_clock_errors() {
+    assert!(is_expired(u64::MAX, &FailingClock::before_unix_epoch()));
+    assert!(is_expired(u64::MAX, &FailingClock::unavailable()));
 }
 
 #[test]

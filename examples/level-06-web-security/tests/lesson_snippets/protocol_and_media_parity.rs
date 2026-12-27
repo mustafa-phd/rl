@@ -311,8 +311,8 @@ fn lesson_6_1_to_6_1c_markdown_and_api_parity() {
         l61.contains("Validation::new")
             && l61.contains("leeway = 60")
             && l61.contains("leeway <= 30")
-            && l61.contains("src/auth/jwt.rs"),
-        "Lesson 6.1 must distinguish Validation::new defaults from explicit JWT checks in src/auth/jwt.rs"
+            && l61.contains("src/auth.rs"),
+        "Lesson 6.1 must distinguish Validation::new defaults from explicit JWT checks in src/auth.rs"
     );
 
     let l61b =

@@ -22,7 +22,7 @@ mod store;
 mod store_ops;
 
 pub use crate::clock::{
-    Clock, ClockError, FailingClock, FixedClock, SystemClock, current_unix_secs,
+    Clock, ClockError, FailingClock, FixedClock, SystemClock, TickClock, current_unix_secs,
     system_time_to_unix_secs,
 };
 pub use crate::entry::{

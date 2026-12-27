@@ -23,7 +23,7 @@
 //! - [`pkce`]: التحقق من `OAuth 2.0 PKCE S256` (`PkceError`).
 //! - [`oidc`]: التحقق من مطالبات `OIDC` (`OidcError`).
 //! - [`jwt`]: توقيع والتحقق من `JWT HS256` و`Ed25519`/`EdDSA`.
-//! - [`paseto`]: التشفير المصادَق `PASETO v4.local`.
+//! - التشفير المصادَق `PASETO v4.local` (`seal_paseto_v4_local` و`open_paseto_v4_local` عبر `token-primitives`).
 //! - [`revocation`]: قائمة إلغاء `jti` محدودة السعة وواعية بالـ `TTL` (`RevocationError`).
 //! - [`jwks`]: محقّق `JWKS` غير متماثل بلقطات `watch` وتحديث غير حاجب (`JwksError`).
 //! - [`typestate`]: آلة الحالة المختومة `AuthToken<State>` (`Unverified` -> `Verified`).
@@ -31,7 +31,6 @@
 pub mod jwks;
 pub mod jwt;
 pub mod oidc;
-pub mod paseto;
 pub mod pkce;
 pub mod revocation;
 pub mod typestate;
@@ -45,14 +44,19 @@ pub fn current_unix_timestamp() -> u64 {
     ttl_store::current_unix_secs().unwrap_or(u64::MAX)
 }
 
+/// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
+pub const PASETO_LOCAL_NONCE_LEN: usize = PASETO_V4_LOCAL_NONCE_LEN;
+
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
     DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
     Hs256Key, JwtAudience as Audience, JwtClaims, JwtHeader, JwtValidationPolicy,
     MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
-    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, SafeJwtHeader, SecretBuffer,
-    SecretString, pae_encode, revocation_retain_until_unix,
+    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalInboundNonce, PasetoLocalKey,
+    PasetoLocalOutboundNonce, SafeJwtHeader, SecretBuffer, SecretString, open_paseto_v4_local,
+    open_paseto_v4_local_into, pae_encode, revocation_retain_until_unix, seal_paseto_v4_local,
+    seal_paseto_v4_local_into,
 };
 
 pub use jwks::{
@@ -66,10 +70,6 @@ pub use jwt::{
 };
 pub use oidc::{
     OidcError, OidcIdClaims, OidcValidationPolicy, validate_oidc_claims, verify_oidc_state,
-};
-pub use paseto::{
-    PASETO_LOCAL_NONCE_LEN, PasetoLocalInboundNonce, PasetoLocalOutboundNonce,
-    open_paseto_v4_local, seal_paseto_v4_local,
 };
 pub use pkce::{PkceError, derive_pkce_s256_challenge, validate_pkce_verifier, verify_pkce_s256};
 pub use revocation::{

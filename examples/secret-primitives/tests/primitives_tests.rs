@@ -4,9 +4,9 @@ use rl_test_utils::assert_zeroize_on_drop;
 use secret_primitives::{
     AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain, AesGcmOutboundNonce,
     CsrfInboundNonce, CsrfNonceDomain, CsrfOutboundNonce, CtDigest32, MinLenSecret,
-    MinLenSecretError, NonceDomain, PasetoLocalInboundNonce, PasetoLocalNonceDomain,
-    PasetoLocalOutboundNonce, Secret, SecretBuffer, SecretKeyBytes, SecretString, constant_time_eq,
-    constant_time_eq_choice,
+    MinLenSecretError, NonEmptySecretDomain, NonEmptySecretString, NonceDomain,
+    PasetoLocalInboundNonce, PasetoLocalNonceDomain, PasetoLocalOutboundNonce, Secret,
+    SecretBuffer, SecretKeyBytes, SecretString, constant_time_eq, constant_time_eq_choice,
 };
 use std::collections::HashSet;
 use subtle::ConstantTimeEq;
@@ -248,4 +248,57 @@ fn min_len_secret_enforces_lower_bound_redacts_debug_and_zeroizes() {
     assert!(key_32.len() >= 32);
     assert_zeroize_on_drop::<MinLenSecret<32>>();
     drop(key_32);
+}
+
+#[test]
+fn non_empty_secret_string_rejects_blank_redacts_debug_and_implements_zeroize_on_drop() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct EmptyToken;
+
+    struct TokenDomain;
+    impl NonEmptySecretDomain for TokenDomain {
+        type Error = EmptyToken;
+
+        fn empty_error() -> Self::Error {
+            EmptyToken
+        }
+    }
+
+    struct CustomDebugDomain;
+    impl NonEmptySecretDomain for CustomDebugDomain {
+        type Error = &'static str;
+        const DEBUG_REDACTED: &'static str = "CustomSecret([REDACTED])";
+
+        fn empty_error() -> Self::Error {
+            "blank custom secret"
+        }
+    }
+
+    type TokenSecret = NonEmptySecretString<TokenDomain>;
+    type CustomSecret = NonEmptySecretString<CustomDebugDomain>;
+
+    for blank in ["", " ", "   ", "\t\r\n"] {
+        assert_eq!(TokenSecret::new(blank).unwrap_err(), EmptyToken);
+        assert_eq!(CustomSecret::new(blank).unwrap_err(), "blank custom secret");
+    }
+
+    let a = TokenSecret::new("tok_live_secret_value").unwrap();
+    let b = TokenSecret::new("tok_live_secret_value").unwrap();
+    let c = TokenSecret::new("tok_live_other_secret").unwrap();
+
+    assert_eq!(a.as_str(), "tok_live_secret_value");
+    assert_eq!(a.as_bytes(), b"tok_live_secret_value");
+    assert!(bool::from(a.ct_eq(&b)));
+    assert!(!bool::from(a.ct_eq(&c)));
+
+    let rendered = format!("{a:?}");
+    assert_eq!(rendered, "[REDACTED]");
+    assert!(!rendered.contains("tok_live_secret_value"));
+
+    let custom = CustomSecret::new("custom-secret").unwrap();
+    assert_eq!(format!("{custom:?}"), "CustomSecret([REDACTED])");
+    assert!(!format!("{custom:?}").contains("custom-secret"));
+
+    assert_zeroize_on_drop::<TokenSecret>();
+    assert_zeroize_on_drop::<CustomSecret>();
 }

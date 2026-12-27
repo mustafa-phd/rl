@@ -7,8 +7,8 @@ use crate::dst_primitives::NodeSet;
 
 use super::node::{LogEntry, RaftNode, Role};
 use super::sim_kernel::{
-    Clock, FaultConfig, NetworkStats, NodeId, ScheduledEvent, SimClock, SimConfigError, SimNetwork,
-    SimRng,
+    FaultConfig, NetworkStats, NodeId, ScheduledEvent, SimClock, SimConfigError, SimNetwork,
+    SimRng, TickClock,
 };
 
 /// أخطاء انتهاك ثوابت أمان Raft التي يرصدها [`SimCluster::verify_invariants`] دون إطلاق `panic!`.

@@ -5,14 +5,14 @@ use std::sync::Arc;
 use crate::dst_primitives::NodeSet;
 
 use super::super::cluster::TraceEvent;
-use super::super::sim_kernel::{Clock, Network, NodeId, Rng};
+use super::super::sim_kernel::{Network, NodeId, Rng, TickClock};
 use super::{
     ELECTION_TIMEOUT_MAX, ELECTION_TIMEOUT_MIN, HEARTBEAT_INTERVAL, LeaderState, LogEntry,
     PreVoteRequest, RaftNode, RequestVote, RoleState, Rpc, RpcCtx,
 };
 
 impl RaftNode {
-    pub(super) fn reset_election_deadline(&mut self, clock: &impl Clock, rng: &mut impl Rng) {
+    pub(super) fn reset_election_deadline(&mut self, clock: &impl TickClock, rng: &mut impl Rng) {
         self.election_deadline =
             clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
     }
@@ -20,7 +20,7 @@ impl RaftNode {
     pub(super) fn step_down(
         &mut self,
         new_term: u64,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
         trace: &mut Vec<TraceEvent>,
     ) {
@@ -41,7 +41,7 @@ impl RaftNode {
     /// حتى لا تُزعزع عقدة معزولة استقرار قائد سليم عند التئام الانقسام.
     pub fn start_pre_vote(
         &mut self,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
@@ -71,7 +71,7 @@ impl RaftNode {
 
     pub fn start_election(
         &mut self,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         rng: &mut impl Rng,
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
@@ -102,7 +102,7 @@ impl RaftNode {
 
     pub(super) fn become_leader(
         &mut self,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
@@ -128,7 +128,7 @@ impl RaftNode {
     pub fn append_client_command(
         &mut self,
         command: impl Into<Arc<str>>,
-        clock: &impl Clock,
+        clock: &impl TickClock,
         net: &mut impl Network,
     ) -> Option<usize> {
         if !matches!(self.role_state, RoleState::Leader(_)) {
@@ -143,7 +143,11 @@ impl RaftNode {
 
     /// يبدأ جولة تسييج قراءة خطّية (`ReadIndex`): لا تُؤكَّد القراءة إلا بعد التزام الدورة الحالية
     /// وتأكيد نصاب في نفس الدورة وتطبيق المداخل حتى `read_index`.
-    pub fn begin_read_fence(&mut self, clock: &impl Clock, net: &mut impl Network) -> Option<u64> {
+    pub fn begin_read_fence(
+        &mut self,
+        clock: &impl TickClock,
+        net: &mut impl Network,
+    ) -> Option<u64> {
         let round = {
             let RoleState::Leader(ref mut leader) = self.role_state else {
                 return None;
@@ -169,7 +173,7 @@ impl RaftNode {
             && self.last_applied >= leader.read_index
     }
 
-    pub(super) fn handle_pre_vote_request<C: Clock, R: Rng, N: Network>(
+    pub(super) fn handle_pre_vote_request<C: TickClock, R: Rng, N: Network>(
         &self,
         from: NodeId,
         req: PreVoteRequest,
@@ -194,7 +198,7 @@ impl RaftNode {
         );
     }
 
-    pub(super) fn handle_pre_vote_response<C: Clock, R: Rng, N: Network>(
+    pub(super) fn handle_pre_vote_response<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,
@@ -221,7 +225,7 @@ impl RaftNode {
         }
     }
 
-    pub(super) fn handle_request_vote<C: Clock, R: Rng, N: Network>(
+    pub(super) fn handle_request_vote<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         req: RequestVote,
@@ -248,7 +252,7 @@ impl RaftNode {
         );
     }
 
-    pub(super) fn handle_request_vote_reply<C: Clock, R: Rng, N: Network>(
+    pub(super) fn handle_request_vote_reply<C: TickClock, R: Rng, N: Network>(
         &mut self,
         from: NodeId,
         term: u64,
