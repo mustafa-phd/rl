@@ -49,11 +49,14 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
 
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_file.write_text(
+            ex09_text = (
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
-                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
-                encoding="utf-8",
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n"
             )
+            ex09_file.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
             ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
             ex10_file.parent.mkdir(parents=True, exist_ok=True)
             ex10_file.write_text(
@@ -169,11 +172,14 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
 
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_file.write_text(
+            ex09_text = (
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
-                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
-                encoding="utf-8",
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n"
             )
+            ex09_file.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
             ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
             ex10_file.parent.mkdir(parents=True, exist_ok=True)
             ex10_file.write_text(
@@ -242,11 +248,14 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
 
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_file.write_text(
+            ex09_text = (
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
-                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
-                encoding="utf-8",
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n"
             )
+            ex09_file.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
 
             ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
             ex10_file.parent.mkdir(parents=True, exist_ok=True)
@@ -316,11 +325,14 @@ class TestSecurityDriftGuardrailsPart3(unittest.TestCase):
 
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_file.write_text(
+            ex09_text = (
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
-                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
-                encoding="utf-8",
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n"
             )
+            ex09_file.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
 
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)

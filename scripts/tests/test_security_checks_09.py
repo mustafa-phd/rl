@@ -277,11 +277,14 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
 
             ex09_nested = root / "exercises" / "ex-09-constant-time" / "src" / "tokens" / "jwt.rs"
             ex09_nested.parent.mkdir(parents=True, exist_ok=True)
-            ex09_nested.write_text(
+            ex09_text = (
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
-                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
-                encoding="utf-8",
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n"
             )
+            ex09_nested.write_text(ex09_text, encoding="utf-8")
+            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+            ex09_tests.write_text(ex09_text, encoding="utf-8")
 
             ex10_nested = root / "exercises" / "ex-10-nostd-mmio" / "src" / "nostd" / "mod.rs"
             ex10_nested.parent.mkdir(parents=True, exist_ok=True)
@@ -326,21 +329,23 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             root = pathlib.Path(tmp)
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
-            self.assertEqual(len(errors), 5)
+            self.assertEqual(len(errors), 6)
             self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-09-constant-time/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-09-constant-time/tests" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-10-nostd-mmio/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-11-hardening/src" in e and "missing" in e for e in errors))
 
             # Empty src dirs (no .rs files) also fail closed.
             (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-09-constant-time" / "src").mkdir(parents=True, exist_ok=True)
+            (root / "exercises" / "ex-09-constant-time" / "tests").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-11-hardening" / "src").mkdir(parents=True, exist_ok=True)
             empty_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, empty_errors)
-            self.assertEqual(len(empty_errors), 5)
+            self.assertEqual(len(empty_errors), 6)
             self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
             self.assertTrue(any("ex-09-constant-time/src" in e for e in empty_errors))
             self.assertTrue(any("ex-10-nostd-mmio/src" in e for e in empty_errors))

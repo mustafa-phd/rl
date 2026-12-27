@@ -380,3 +380,34 @@ pub fn fuzz_elf64_phdrs_structured(data: &[u8]) {
 
     fuzz_parse_binary(&builder.elf);
 }
+
+/// هدف اختبار عشوائي صفري التخصيص لـ [`binary_vm::slice_checked_region`] يتحقق عبر أوراكل
+/// حسابي بعرض `u128` من رفض فيضان الضرب/الجمع (`OffsetOverflow`) وتجاوز الحدود (`OutOfBounds`)
+/// ومطابقة الشريحة المقتطعة عند الصلاحية.
+pub fn fuzz_slice_checked_region(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let (Ok(offset), Ok(count), Ok(entry_size)) = (
+        u.arbitrary::<u64>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<u64>(),
+    ) else {
+        return;
+    };
+    let rest = u.bytes(u.len()).unwrap_or(&[]);
+    let actual = binary_vm::slice_checked_region(rest, offset, count, entry_size);
+
+    let byte_len_u64 = count.checked_mul(entry_size);
+    let expected = match byte_len_u64 {
+        None => Err(binary_vm::BinaryParseError::OffsetOverflow),
+        Some(len_u64) => match (usize::try_from(offset), usize::try_from(len_u64)) {
+            (Ok(start), Ok(len)) => match start.checked_add(len) {
+                None => Err(binary_vm::BinaryParseError::OffsetOverflow),
+                Some(end) => rest
+                    .get(start..end)
+                    .ok_or(binary_vm::BinaryParseError::OutOfBounds),
+            },
+            _ => Err(binary_vm::BinaryParseError::OffsetOverflow),
+        },
+    };
+    assert_eq!(actual, expected);
+}

@@ -13,5 +13,6 @@ mod oracles_elf64;
 
 pub use fuzz_elf64::{
     Elf64PhdrMutation, fuzz_differential_binary, fuzz_elf64_phdrs_structured, fuzz_parse_binary,
+    fuzz_slice_checked_region,
 };
 pub use fuzz_vm::{VmInsn, encode_vm_program, fuzz_run_vm, fuzz_vm_structured};
