@@ -196,13 +196,9 @@ assert!(rx.recv().is_err());
 
 ```rust
 // [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
-#[cfg(loom)]
-use loom::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
-#[cfg(loom)]
-use loom::thread;
+#[cfg(loom)] use loom::{sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}, thread};
 
-#[cfg(loom)]
-fn run_relaxed_pub() {
+#[cfg(loom)] fn run_relaxed_pub() {
     let (data, ready) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let (d, r) = (Arc::clone(&data), Arc::clone(&ready));
     let producer = thread::spawn(move || {

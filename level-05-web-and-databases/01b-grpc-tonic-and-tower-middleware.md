@@ -548,80 +548,75 @@ println!("budget ok");
 
 ```rust
 mod grpc_limits {
-    pub struct GrpcWebDecodeLimits { max_frame: usize, max_frames: usize, max_total: usize }
+    pub struct GrpcWebDecodeLimits { f: usize, n: usize, t: usize }
     impl GrpcWebDecodeLimits {
         pub const fn new(f: usize, n: usize, t: usize) -> Result<Self, &'static str> {
             if f == 0 || n == 0 || t == 0 { return Err("limits must be > 0"); }
             if f > 64 << 20 || n > 100_000 || t > 256 << 20 { return Err("limit too large"); }
-            Ok(Self { max_frame: f, max_frames: n, max_total: t })
+            Ok(Self { f, n, t })
         }
-        pub const fn max_frame_bytes(&self) -> usize { self.max_frame }
-        pub const fn max_frames(&self) -> usize { self.max_frames }
-        pub const fn max_total_bytes(&self) -> usize { self.max_total }
+        pub const fn limits(&self) -> (usize, usize, usize) { (self.f, self.n, self.t) }
     }
 }
-assert!(grpc_limits::GrpcWebDecodeLimits::new(0, 16, 1024).is_err());
-assert!(grpc_limits::GrpcWebDecodeLimits::new(usize::MAX, 16, 1024).is_err());
-let lim = grpc_limits::GrpcWebDecodeLimits::new(65_536, 64, 262_144).unwrap();
-println!("f={} n={} t={}", lim.max_frame_bytes(), lim.max_frames(), lim.max_total_bytes());
-// f=65536 n=64 t=262144
+use grpc_limits::GrpcWebDecodeLimits as Limits;
+assert!(Limits::new(0, 16, 1024).is_err() && Limits::new(usize::MAX, 16, 1024).is_err());
+let lim = Limits::new(65_536, 64, 262_144).unwrap();
+assert_eq!(lim.limits(), (65_536, 64, 262_144));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تخفي وحدة `mod grpc_limits` الحقول الثلاثة خلف خصوصية الوحدة فلا يستطيع المستدعي بناء حدود مزوّرة بقالب هيكل مباشر (`E0451`).
 2. يرفض الباني `GrpcWebDecodeLimits::new` القيم الصفرية وأي سقف يتجاوز الحدود العليا مثل `usize::MAX` بخطأ مهيكل دون أي `panic!`.
-3. تُقرأ القيم المحقَّقة عبر دوال وصول `const fn` فقط؛ وراجع التنفيذ المرجعي الكامل مع `GrpcWebError` في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).
+3. تُقرأ القيم المحقَّقة عبر دالة الوصول `limits()` (`const fn`)؛ وراجع التنفيذ المرجعي الكامل مع `GrpcWebError` في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db`.
 
 ### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`
 
 حتى لا تتمكّن أي شيفرة خارجية من إنشاء `AuthenticatedUser` مزوَّر وتجاوز فحص الترويسة، نُبقي حقله خاصًا داخل وحدة `mod auth` فلا يُبنى إلا عبر `verify_bearer`، ثم نمرّره إلى `dispatch` قبل لمس `ItemsSvc`:
 
+أولًا، نُغلق حقل `AuthenticatedUser` داخل وحدة `mod auth` فلا يُبنى إلا عبر `verify_bearer`:
+
 ```rust
 mod auth {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
-        pub fn subject(&self) -> &str {
-            &self.0
-        }
+        pub fn subject(&self) -> &str { &self.0 }
     }
     pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
         let token = hdr?.strip_prefix("Bearer ")?;
         (token == "valid-jwt").then(|| AuthenticatedUser("alice".into()))
     }
 }
-use auth::{AuthenticatedUser, verify_bearer};
-trait ItemsSvc {
-    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String;
+assert!(auth::verify_bearer(None).is_none());
+assert_eq!(auth::verify_bearer(Some("Bearer valid-jwt")).unwrap().subject(), "alice");
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُبقي `mod auth` الحقل الداخلي لـ `AuthenticatedUser` خاصًا فلا تستطيع أي شيفرة خارجية تزوير هوية موثَّقة دون المرور بـ `verify_bearer`.
+2. تفصل `verify_bearer` البادئة `"Bearer "` وترفض الطلب الفارغ أو الرمز غير الصالح قبل إنشاء الهوية.
+
+ثانيًا، تفحص دالة التوجيه `dispatch` مسار الـ `gRPC` أولًا ثم تتحقّق من الترويسة قبل تنفيذ الخدمة:
+
+```rust
+fn verify_bearer(hdr: Option<&str>) -> Option<&'static str> {
+    (hdr?.strip_prefix("Bearer ")? == "valid-jwt").then_some("alice")
 }
-struct StaticItems;
-impl ItemsSvc for StaticItems {
-    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String {
-        format!("owner={} item={id}", user.subject())
-    }
-}
-fn dispatch<T: ItemsSvc>(
-    svc: &T,
-    path: &str,
-    auth_hdr: Option<&str>,
-    id: i64,
-) -> Result<String, &'static str> {
+fn dispatch(path: &str, auth_hdr: Option<&str>, id: i64) -> Result<String, &'static str> {
     if path != "/level05.Items/GetItem" {
         return Err("unimplemented gRPC method");
     }
-    let user = verify_bearer(auth_hdr).ok_or("unauthenticated")?;
-    Ok(svc.get_item(user, id))
+    let subject = verify_bearer(auth_hdr).ok_or("unauthenticated")?;
+    Ok(format!("owner={subject} item={id}"))
 }
-assert_eq!(dispatch(&StaticItems, "/evil/Probe", None, 1), Err("unimplemented gRPC method"));
-assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", None, 1), Err("unauthenticated"));
-let ok = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
+assert_eq!(dispatch("/evil/Probe", None, 1), Err("unimplemented gRPC method"));
+assert_eq!(dispatch("/level05.Items/GetItem", None, 1), Err("unauthenticated"));
+let ok = dispatch("/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
 println!("{ok}");
 // owner=alice item=7
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod auth` حقل `AuthenticatedUser` الخاص فلا يستطيع أي مستدعٍ خارج الوحدة إنشاء هوية موثَّقة إلا عبر `verify_bearer`.
-2. تفحص `dispatch` اسم المسار أولًا فترفض المسار المجهول برسالة ساكنة دون تخصيص، ثم تستدعي `verify_bearer` قبل الوصول إلى `svc.get_item`.
-3. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح.
+1. تفحص `dispatch` اسم المسار أولًا فترفض المسار المجهول برسالة ساكنة دون تخصيص، ثم تستدعي `verify_bearer` قبل الوصول إلى الخدمة.
+2. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح؛ وراجع الخادم الكامل في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs).
 
 - **مصادقة Bearer الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
 - **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.

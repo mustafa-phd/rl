@@ -587,60 +587,52 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 
 ### 1. التنفيذ الموحد الكامل لـ `validate_upload` مع مسح `JPEG` (`APP0` + `SOF`) و`PNG IHDR`
 
-تمسح الدالة التالية مقاطع `JPEG` حتى أول علامة `SOF` (فتقبل صورة `JPEG` حقيقية مسبوقة بمقطع `APP0` `0xFF 0xE0` وترفض الترويسة المزيفة ذات الأربع بايتات و`Pixel Flood` وأسماء الملفات المخالفة):
+أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً `APP0`) حتى أول علامة `SOF` حقيقية وترفض الترويسة المبتورة:
 
 ```rust
 fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
+    let u = |o: usize| u16::from_be_bytes([b[o], b[o + 1]]) as u32;
     let mut i = 2usize;
-    while i < b.len() && b[i] == 0xFF {
-        while b.get(i) == Some(&0xFF) { i += 1; }
-        let m = *b.get(i).ok_or("eof")?;
-        i += 1;
-        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
-        if matches!(m, 0x01 | 0xD0..=0xD7) { continue; }
-        if matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
-        let hdr = b.get(i..i + 2).ok_or("eof")?;
-        let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-        let end = i.checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("bad len")?;
-        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && len >= 7 {
-            let h = u16::from_be_bytes([b[i + 3], b[i + 4]]) as u32;
-            return Ok((u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32, h));
-        }
+    while i + 3 < b.len() && b[i] == 0xFF {
+        let (m, len) = (b[i + 1], u(i + 2) as usize);
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
+        let end = (i + 2).checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("len")?;
+        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        if sof && len >= 7 { return Ok((u(i + 7), u(i + 5))); }
         i = end;
     }
     Err("missing SOF")
 }
-fn validate_upload(
-    name: &str, b: &[u8], max_b: usize, max_px: u64,
-) -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\'])
-        || name.chars().any(char::is_control);
-    if b.is_empty() || b.len() > max_b || bad { return Err("bad meta"); }
-    let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-    let (ct, w, h) = if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() >= 33
-        && &b[12..16] == b"IHDR" && u32_be(8) == 13
-    {
-        ("image/png", u32_be(16), u32_be(20))
-    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        let (w, h) = parse_jpeg_sof(b)?;
-        ("image/jpeg", w, h)
-    } else { return Err("disallowed magic bytes"); };
-    (w > 0 && h > 0 && u64::from(w).saturating_mul(u64::from(h)) <= max_px)
-        .then_some((ct, "attachment", "nosniff")).ok_or("pixel flood")
-}
-let jpg = [
-    0xFF, 0xD8, 0xFF, 0xE0, 0, 6, b'J', b'F', b'I', b'F',
-    0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9,
-];
-assert!(validate_upload("p.jpg", &jpg, 4096, 25_000_000).is_ok());
-assert!(validate_upload("p.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is_err());
+assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` الملف الفارغ أو المتجاوز لـ `max_b` أو أي اسم ملف يحتوي `..` أو `/` أو `\` أو محارف تحكم.
-2. تميّز الصيغة بالبايتات السحرية: تقرأ أبعاد `PNG` من `IHDR`، وتستدعي `parse_jpeg_sof(b)?` لمسح مقاطع `JPEG` (متخطيةً `APP0` ورافضةً العلامات الفاسدة `0x00`/`0xD8`) حتى أول علامة `SOF` حقيقية.
-3. تفرض سقف البكسلات عبر `saturating_mul` وتثبت قبول صورة `JPEG` صالحة ورفض الترويسة المبتورة `[0xFF, 0xD8, 0xFF, 0xE0]`.
+1. تتحقق `parse_jpeg_sof` من `SOI` وترفض العلامات غير الصالحة (`0x00 | 0xD8`) أو نهاية الصورة قبل إيجاد `SOF`.
+2. تتخطى `APP0` بـ `checked_add(len)` مع اشتراط `len >= 2` ثم تقرأ الأبعاد `(w, h)` من أول علامة `SOF` حقيقية.
+
+ثانيًا، تفحص `validate_upload` سلامة اسم الملف والبايتات السحرية لـ `JPEG` (عبر `parse_jpeg_sof`) و`PNG IHDR` وسقف البكسلات عبر `saturating_mul`:
+
+```rust
+fn validate_upload(name: &str, b: &[u8], max_b: usize, max_px: u64,
+    parse_jpeg_sof: fn(&[u8]) -> Result<(u32, u32), &'static str>) -> Result<bool, &'static str> {
+    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\']);
+    if b.is_empty() || b.len() > max_b || bad || name.chars().any(char::is_control) {
+        return Err("bad");
+    }
+    let (w, h) = if b.starts_with(&[0xFF, 0xD8]) { parse_jpeg_sof(b)? }
+    else if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() >= 33 && &b[12..16] == b"IHDR" {
+        (u32::from_be_bytes(b[16..20].try_into().unwrap()),
+         u32::from_be_bytes(b[20..24].try_into().unwrap()))
+    } else { return Err("magic"); };
+    (w > 0 && h > 0 && (w as u64).saturating_mul(h as u64) <= max_px).then_some(true).ok_or("px")
+}
+assert!(validate_upload("../x.png", b"\x89PNG", 4096, 25_000_000, |_| Err("x")).is_err());
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `validate_upload` أسماء المسارات الخطرة (`..`، `/`, `\`, محارف التحكم) وتستدعي `parse_jpeg_sof` أو تفحص `IHDR` لحجب `Pixel Flood` عبر `saturating_mul`.
+2. للتنفيذ الموحد الكامل لرفع صور JPEG وPNG راجع [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
 ### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
 

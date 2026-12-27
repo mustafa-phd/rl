@@ -382,99 +382,79 @@ assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 
 ### 1. تصنيف المسار المحصَّن (`classify_route`) ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e`
 
-تستدعي `classify_route` دالة التطبيع `decode_ascii_path` لرفض أي محرف غير ASCII (بما في ذلك `/ｍｅｔｒｉｃｓ`) أو بايت تحكم (`<= 0x20` بما في ذلك `%20`) والفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%2e`, `%2f`, `%5c`, `%3b`)، ثم تفكّ الترميز النِّسبي المتبقي فتكشف `/%6detrics` كـ `/metrics` وتصنّفه `RouteDecision::Internal` بدل `Public`:
+أولًا، ترفض `decode_ascii_path` أي محرف غير `ASCII` أو بايت تحكم (`<= 0x20`) والفواصل المرمَّزة (`%25`, `%2e`, `%2f`, `%5c`) وتفكّ الترميز النِّسبي المتبقي:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
-enum RejectReason { TraversalSegment, EncodedDelimiter, NonAsciiOrControl }
-#[derive(Debug, PartialEq, Eq)]
-enum RouteDecision { Public, Internal, Rejected(RejectReason) }
-fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
-    if !raw.is_ascii() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(RejectReason::NonAsciiOrControl);
+fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
+    let (lo, mut out, mut i) = (raw.to_ascii_lowercase(), Vec::with_capacity(raw.len()), 0usize);
+    if !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
+        || ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p))
+    { return Err("bad path"); }
+    while i < lo.len() {
+        let (d, step) = if lo.as_bytes()[i] == b'%' {
+            let v = u8::from_str_radix(lo.get(i + 1..i + 3).ok_or("h")?, 16).map_err(|_| "h")?;
+            if v <= 0x20 || v >= 0x7f { return Err("ctrl"); } else { (v, 3) }
+        } else { (lo.as_bytes()[i], 1) };
+        (out.push(d), i += step);
     }
-    let lo = raw.to_ascii_lowercase();
-    if ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p)) {
-        return Err(RejectReason::EncodedDelimiter);
-    }
-    let (b, mut out, mut i) = (lo.as_bytes(), Vec::with_capacity(lo.len()), 0);
-    while i < b.len() {
-        let (byte, step) = if b[i] == b'%' {
-            let p = lo.get(i + 1..i + 3).filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))
-                .ok_or(RejectReason::EncodedDelimiter)?;
-            let d = u8::from_str_radix(p, 16).map_err(|_| RejectReason::EncodedDelimiter)?;
-            if d <= 0x20 || d >= 0x7f { return Err(RejectReason::NonAsciiOrControl); }
-            (d, 3)
-        } else { (b[i], 1) };
-        out.push(byte);
-        i += step;
-    }
-    Ok(String::from_utf8(out).map_err(|_| RejectReason::NonAsciiOrControl)?.to_ascii_lowercase())
+    Ok(String::from_utf8(out).map_err(|_| "utf8")?.to_ascii_lowercase())
 }
-fn classify_route(norm_path: &str) -> RouteDecision {
-    let Ok(canonical) = decode_ascii_path(norm_path) else {
-        return RouteDecision::Rejected(decode_ascii_path(norm_path).unwrap_err());
-    };
+assert_eq!(decode_ascii_path("/%6detrics").unwrap(), "/metrics");
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `decode_ascii_path` المحارف غير الـ `ASCII` (`/ｍｅｔｒｉｃｓ`) والفواصل المرمَّزة (`%2e`/`%2f`) والمسافات المرمَّزة (`%20`).
+2. تفكّ الترميز النِّسبي المتبقي وتحوّله إلى أحرف صغيرة فتعيد `/metrics` عند تمرير `/%6detrics`.
+
+ثانيًا، تستدعي `classify_route` دالة التطبيع `decode_ascii_path` ثم تجرّد `?` و`#` و`;` وترفض أي مقطع اجتياز `..`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)] enum Route { Public, Internal, Rejected }
+fn classify_route(raw: &str, decode_ascii_path: fn(&str) -> Result<String, &'static str>) -> Route {
+    let Ok(canonical) = decode_ascii_path(raw) else { return Route::Rejected };
     let mut segs = Vec::new();
     for part in canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\']) {
         match part.split(';').next().unwrap_or("") {
             "" | "." => {}
-            ".." => return RouteDecision::Rejected(RejectReason::TraversalSegment),
+            ".." => return Route::Rejected,
             clean => segs.push(clean),
         }
     }
-    if segs.first().is_some_and(|&s| s == "metrics" || s == "debug") {
-        RouteDecision::Internal
-    } else { RouteDecision::Public }
+    if segs.first().is_some_and(|&s| s == "metrics" || s == "debug") { Route::Internal }
+    else { Route::Public }
 }
-assert_eq!(classify_route("/%6detrics"), RouteDecision::Internal);
-assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
-assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
+assert_eq!(classify_route("/metrics;v=1", |s| Ok(s.into())), Route::Internal);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفكّ `classify_route` المسار وتطبّعه أولًا عبر `decode_ascii_path`، فترفض المحارف غير الـ `ASCII` (`/ｍｅｔｒｉｃｓ`) والفواصل المرمَّزة (`%2e`, `%2f`, `%5c`) والمسافات المرمَّزة (`%20`).
-2. تجرّد الاستعلام `?` والمرجع `#` ومعاملات `;`، وتقسّم على `/` و`\` مع رفض أي مقطع `..` بـ `TraversalSegment`.
-3. تفحص أول مقطع بعد التطبيع، فيُصنَّف `/%6detrics` كـ `RouteDecision::Internal` بدل تسريبه كـ `Public` ويُرفَض `/metrics%20` بـ `NonAsciiOrControl`.
+1. تستدعي `classify_route` دالة `decode_ascii_path` أولًا ثم تجرّد `?` و`#` ومعاملات `;` وترفض `..` فتصنّف `/metrics` كـ `Route::Internal`.
+2. راجع الاختبارات الكاملة في [`examples/level-06-web-security/tests/lesson_snippets/seven_bypass_guards.rs`](../examples/level-06-web-security/tests/lesson_snippets/seven_bypass_guards.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security`.
 
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)
 
-يفحص المدقّق جميع سجلات `CAA` للنطاق ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`.
-وعند غياب أي سجل `issue` يسمح المدقّق افتراضيًا وفق المعيار، أما عند وجود سياسة `issue` واحدة على الأقل فلا يُسمح إلا للجهة المطابقة.
-كما يجرّد المعاملات الاختيارية خلف `;` ويرفض `issue ";"` الذي يمنع إصدار أي شهادة للنطاق:
+يفحص المدقّق جميع سجلات `CAA` ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`، ويجرّد المعاملات خلف `;` ويرفض `issue ";"`:
 
 ```rust
 struct CaaRecord<'a> { flags: u8, tag: &'a str, value: &'a str }
-
-fn is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool {
-    let ca = ca_domain.trim();
-    if ca.is_empty() { return false; }
+fn is_ca_authorized(ca: &str, records: &[CaaRecord<'_>]) -> bool {
+    if ca.trim().is_empty() { return false; }
     let (mut has_issue, mut matched) = (false, false);
-    for rec in records {
-        let is_issue = rec.tag.eq_ignore_ascii_case("issue");
-        let known = is_issue
-            || rec.tag.eq_ignore_ascii_case("issuewild")
-            || rec.tag.eq_ignore_ascii_case("iodef");
-        if !known { if rec.flags & 0x80 != 0 { return false; } continue; }
-        if !is_issue { continue; }
+    for r in records {
+        let eq = |t: &str| r.tag.eq_ignore_ascii_case(t);
+        if !(eq("issue") || eq("issuewild") || eq("iodef")) && r.flags & 0x80 != 0 { return false; }
+        if !eq("issue") { continue; }
         has_issue = true;
-        let issuer = rec.value.split(';').next().unwrap_or("").trim();
-        if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) { matched = true; }
+        let iss = r.value.split(';').next().unwrap_or("").trim();
+        if !iss.is_empty() && iss.eq_ignore_ascii_case(ca.trim()) { matched = true; }
     }
     !has_issue || matched
 }
-let caa = |flags, tag, value| CaaRecord { flags, tag, value };
-assert!(is_ca_authorized("letsencrypt.org", &[]));
-assert!(!is_ca_authorized("letsencrypt.org", &[caa(0, "issue", ";")]));
-assert!(is_ca_authorized("LETSENCRYPT.ORG", &[caa(0x80, "issue", "letsencrypt.org; v=dns-01")]));
-let bad = [caa(0, "issue", "letsencrypt.org"), caa(0x80, "x", "1")];
-assert!(!is_ca_authorized("letsencrypt.org", &bad));
+assert!(!is_ca_authorized("le.org", &[CaaRecord { flags: 0, tag: "issue", value: ";" }]));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `is_ca_authorized` اسم جهة فارغًا، ثم تمرّ على كل سجل `CAA` وترفض فورًا أي وسم مجهول يحمل بتّ الأهمية الحرجة `0x80`.
-2. عند وجود سجلات `issue` ترفع العلم `has_issue` وتجرّد معاملات `;` وتقارن اسم المُصدِر دون حساسية لحالة الأحرف.
-3. تسمح افتراضيًا عند غياب `issue`، وترفض `issue ";"` كليًا، ولا تسمح إلا للجهة المطابقة عند وجود سياسة.
+1. ترفض `is_ca_authorized` أي وسم مجهول يحمل بتّ الأهمية الحرجة `0x80` بفشل مغلق.
+2. تجرّد معاملات `;` فترفض `issue ";"` وتسمح للجهة المطابقة أو عند غياب أي سجل `issue`.
 
 ### 3. ضبط مكدّس `hyper` / `h2` والحاويات في الإنتاج
 

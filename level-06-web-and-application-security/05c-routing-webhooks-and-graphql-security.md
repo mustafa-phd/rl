@@ -344,7 +344,7 @@ mod authz {
     pub struct Issuer;
     pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
     impl SessionVerifier for Issuer { fn verify(id: u64, t: &str) -> Option<ActorContext> {
-        let r = match t { "adm" => Role::Admin, "mem" => Role::Member, _ => return None };
+        let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
         Some(ActorContext { id, role: r }) } }
     pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
         matches!(p, Some(FieldAuthzPolicy::Public)) || matches!((p, a.role), (Some(_), Role::Admin))
@@ -466,217 +466,100 @@ assert!(check_graphql_limits(3, 50, 8, 10).is_err());
 
 ### 1. حارس إعادة التوجيه التكراري (`safe_relative_redirect`) حتى 4 طبقات
 
-يفكّ الحارس الترميز النسبي حتى 4 جولات متتالية مع التحقق الصارم من `is_ascii_hexdigit()` لصدّ الحيل غير القياسية مثل `/%+a`.
-كما يفحص كل طبقة بعد فك الترميز فيرفض `\t`/`%09` و`/%5cevil.com` و`/%255cevil.com` و`/%25%25%255cevil.com`.
-ويرفض كذلك أي ترميز متبقٍ بعد الجولة الرابعة لضمان عدم تسرب مسار مشفّر إلى المتصفح:
-
-أولًا، نكتب دالة فكّ الترميز المفرد `decode_once` وفاحص الطبقة `is_safe_layer` اللذين يرفضان `/%+a` و`//` و`\` ومحارف التحكم والمسافات بعد أول `/`:
+أولًا، تتحقق `is_safe_layer` في كل طبقة من بدء المسار بـ `/` وحيدة وخلوّه من `\` ومحارف التحكم أو المسافة بعد أول `/`:
 
 ```rust
-fn decode_once(input: &str) -> Option<(String, bool)> {
-    let (b, mut out, mut ch, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
-    while i < b.len() {
-        if b[i] == b'%' {
-            let pair = input.get(i + 1..i + 3)
-                .filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))?;
-            out.push(u8::from_str_radix(pair, 16).ok()?);
-            ch = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    Some((String::from_utf8(out).ok()?, ch))
-}
 fn is_safe_layer(s: &str) -> bool {
     let bad = |c: char| c == '/' || c == '\\' || c.is_control() || c.is_whitespace();
     s.starts_with('/') && !s.starts_with("//")
         && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
         && !s.chars().nth(1).is_some_and(bad)
 }
-fn safe_relative_redirect(next: &str) -> Option<&str> {
-    let mut cur = next.to_string();
-    for _ in 0..4 {
-        if !is_safe_layer(&cur) { return None; }
-        let (decoded, changed) = decode_once(&cur)?;
-        if !changed { return Some(next); }
-        cur = decoded;
-    }
-    (is_safe_layer(&cur) && !cur.contains('%')).then_some(next)
-}
-assert_eq!(safe_relative_redirect("/dashboard"), Some("/dashboard"));
-assert!(safe_relative_redirect("/%+a").is_none());
-assert!(safe_relative_redirect("/%09evil.com").is_none());
-assert!(safe_relative_redirect("/%255cevil.com").is_none());
+assert!(is_safe_layer("/dashboard"));
+assert!(!is_safe_layer("//evil.com") && !is_safe_layer("/\\evil.com") && !is_safe_layer("/\tevil"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفكّ `decode_once` كل `%XX` صالح وتُعيد `None` فور مصادفة ترميز مكسور مثل `/%+a`.
-2. تتحقق `is_safe_layer` من بدء المسار بـ `/` وحيدة وخلوّه من `\` ومحارف التحكم أو المسافة بعد `/` في كل طبقة حتى `4` جولات.
-3. ترفض `safe_relative_redirect` أي ترميز متبقٍ بعد الجولة الرابعة، فتمرّر `/dashboard` وترفض `/%09evil.com` و`/%255cevil.com`.
+1. ترفض `is_safe_layer` المسارات المزدوجة `//` والشرطة المائلة العكسية `\` ومحارف التحكم (`\t`) وأي مسافة تلي `/` مباشرة.
+2. للتنفيذ التكراري الكامل حتى 4 طبقات مع فحص الست‌عشري ورفض `/%+a` و`/%255cevil.com` راجع [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security redirect`.
 
 ### 2. بوابة `WebhookGuard` مع مقارنة ثابتة الزمن ومخزن `nonce` محدود السعة والمدة
 
-ترفض البوابة أي `nonce` فارغ ثم تتحقق من النافذة الزمنية عبر `now_unix.abs_diff(timestamp) > self.window_secs` قبل فحص التوقيع بمقارنة ثابتة الزمن (`ct_eq`).
-
-وبعد نجاح التوقيع، تُخلي الرموز المنتهية حصريًا (`retain(|_, exp| *exp >= now_unix)`) وتُرسّي انتهاء الصلاحية إلى `ts.saturating_add(self.window_secs as i64)` وترفض أي إعادة (`ReplayDetected`) أو امتلاء للسعة (`CapacityExceeded`) (مطابقًا لـ `WebhookVerifier` في `examples/level-06-web-security/src/protocol/webhook.rs`):
+ترفض البوابة أي `nonce` فارغ أو طابع خارج النافذة (`abs_diff > window`)، وتتحقق من التوقيع عبر `MacVerifier` على `body: &[u8]`، ثم تُخلي الرموز المنتهية حصريًا (`*exp >= now_unix`):
 
 ```rust
 use std::collections::HashMap;
-#[derive(Debug, PartialEq, Eq)]
-enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected, CapacityExceeded }
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
-    a.len() == b.len() && std::hint::black_box(diff) == 0
-}
-trait MacVerifier { fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool; }
-struct WebhookGuard<M> {
-    verifier: M, window_secs: u64, max_nonces: usize, seen_nonces: HashMap<String, i64>,
-}
-impl<M: MacVerifier> WebhookGuard<M> {
-    fn verify_webhook(
-        &mut self, now_unix: i64, ts: i64, nonce: &str, body: &[u8], sig: &str,
-    ) -> Result<(), WebhookReject> {
-        if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
-        if now_unix.abs_diff(ts) > self.window_secs { return Err(WebhookReject::StaleTimestamp); }
-        if !self.verifier.verify_hmac(ts, nonce, body, sig) {
-            return Err(WebhookReject::InvalidMac);
-        }
-        self.seen_nonces.retain(|_, exp| *exp >= now_unix);
-        if self.seen_nonces.contains_key(nonce) { return Err(WebhookReject::ReplayDetected); }
-        if self.seen_nonces.len() >= self.max_nonces {
-            return Err(WebhookReject::CapacityExceeded);
-        }
-        let exp = ts.saturating_add(self.window_secs as i64);
-        self.seen_nonces.insert(nonce.to_string(), exp);
+trait MacVerifier { fn ok(&self, b: &[u8], sig: &str) -> bool; }
+impl MacVerifier for () { fn ok(&self, _: &[u8], s: &str) -> bool { s == "ok" } }
+struct WebhookGuard(HashMap<String, i64>, u64, usize);
+impl WebhookGuard {
+    fn verify_webhook(&mut self, v: &impl MacVerifier, now_unix: i64, ts: i64, n: &str,
+        body: &[u8], sig: &str) -> Result<(), &'static str> {
+        if n.is_empty() || now_unix.abs_diff(ts) > self.1 || !v.ok(body, sig) { return Err("x"); }
+        self.0.retain(|_, exp| *exp >= now_unix);
+        if self.0.contains_key(n) || self.0.len() >= self.2 { return Err("replay"); }
+        self.0.insert(n.into(), ts.saturating_add(self.1 as i64));
         Ok(())
     }
 }
-struct StubHmac;
-impl MacVerifier for StubHmac {
-    fn verify_hmac(&self, ts: i64, n: &str, body: &[u8], sig: &str) -> bool {
-        let expected = format!("hmac:{ts}:{}:{n}:{}:{body:?}", n.len(), body.len());
-        ct_eq(sig.as_bytes(), expected.as_bytes())
-    }
-}
-let mut g = WebhookGuard {
-    verifier: StubHmac, window_secs: 300, max_nonces: 1, seen_nonces: HashMap::new(),
-};
-let s1 = format!("hmac:1000:5:evt_1:2:{:?}", b"{}");
-let s2 = format!("hmac:1000:5:evt_2:2:{:?}", b"{}");
-assert_eq!(g.verify_webhook(1000, 1000, "evt_1", b"{}", &s1), Ok(()));
-assert_eq!(g.verify_webhook(1300, 1000, "evt_1", b"{}", &s1), Err(WebhookReject::ReplayDetected));
-assert_eq!(g.verify_webhook(1026, 1000, "evt_2", b"{}", &s2), Err(WebhookReject::CapacityExceeded));
+assert!(WebhookGuard(HashMap::new(), 300, 1).verify_webhook(&(), 1, 1, "e", b"{}", "ok").is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `WebhookGuard::verify_webhook` أي `nonce` فارغ أو طابع خارج `window_secs` عبر `abs_diff`، ثم تتحقق من ربط الطابع والـ `nonce` وجسم الطلب `body: &[u8]` بالتوقيع عبر سمة `MacVerifier` والمقارنة ثابتة الزمن `ct_eq`.
-2. تُخلي الرموز المنتهية حصريًا عبر `retain(|_, exp| *exp >= now_unix)` وتُرسّي انتهاء الصلاحية إلى `ts.saturating_add(self.window_secs as i64)`.
-3. تثبت الاختبارات رفض إعادة `evt_1` عند `now = 1300` ورفض `evt_2` عند امتلاء السعة.
+1. تتحقق `WebhookGuard::verify_webhook` من التوقيع عبر `MacVerifier` على `body: &[u8]` وتُخلي الرموز المنتهية بـ `*exp >= now_unix` وتُرسّي الانتهاء بـ `saturating_add`.
+2. للمدقّق الإنتاجي الكامل (`WebhookVerifier` مع `HMAC-SHA256` و`subtle::ConstantTimeEq`) راجع [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webhook`.
 
 ### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)
 
-يتخطى `scan_graphql_budget` تعليقات `#` المنتهية بـ `\n` أو `\r` (وفق مواصفة `GraphQL §2.1.3–2.1.4`) والسلاسل الكتلية `"""..."""` (مع هروب `\"""`) والسلاسل المقتبسة `"..."` مع معالجة الهروب `\"` و`\\`.
-
-بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو التعليقات المنتهية بـ `\r` منفردة، كما يميّز `paren_depth` بين `:` داخل الوسائط (`user(id: 7)`) وبين الاسم المستعار (`a1: user`):
+يحسب `scan_graphql_budget` عمق الأقواس `{}` وعدد الأسماء المستعارة `:` خارج الأقواس `()` مع تخطي السلاسل النصية `"..."` وتعليقات `#` المنتهية بـ `\n` أو `\r`:
 
 ```rust
-fn scan_graphql_budget(
-    d: &str, max_depth: usize, max_aliases: usize,
-) -> Result<(usize, usize), &'static str> {
-    let (b, mut i, mut dep, mut peak, mut ali, mut par) = (d.as_bytes(), 0, 0usize, 0, 0, 0usize);
+fn scan_graphql_budget(d: &str, max_d: usize) -> Result<usize, &'static str> {
+    let (b, mut i, mut dep, mut peak) = (d.as_bytes(), 0, 0usize, 0usize);
     while i < b.len() {
         match b[i] {
-            b'#' => while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; },
-            b'"' if b[i..].starts_with(b"\"\"\"") => {
-                i += 3;
-                while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
-                    i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
-                }
-                if !b[i..].starts_with(b"\"\"\"") { return Err("UnterminatedString"); }
-                i += 3;
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' { i += if b[i] == b'\\' { 2 } else { 1 }; }
-                if i >= b.len() { return Err("UnterminatedString"); }
-                i += 1;
-            }
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                let s = i;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
-                if matches!(&d[s..i], "__schema" | "__type") {
-                    return Err("IntrospectionDisabled");
-                }
-            }
-            c => {
-                i += 1;
-                match c {
-                    b'(' => par += 1, b')' => par = par.checked_sub(1).ok_or("Malformed")?,
-                    b'{' => dep += 1, b'}' => dep = dep.checked_sub(1).ok_or("Malformed")?,
-                    b':' if par == 0 => ali += 1, _ => {}
-                }
-                peak = peak.max(dep);
-            }
+            b'#' => while i < b.len() && b[i] != b'\n' && b[i] != b'\r' { i += 1; },
+            b'"' => i = b[i + 1..].iter().position(|&c| c == b'"').map_or(b.len(), |k| i + 1 + k),
+            b'{' => dep += 1,
+            b'}' => dep = dep.checked_sub(1).ok_or("bad")?,
+            _ => {}
         }
+        (peak, i) = (peak.max(dep), i + 1);
     }
-    if dep != 0 || par != 0 { return Err("Malformed"); }
-    (peak <= max_depth && ali <= max_aliases).then_some((peak, ali)).ok_or("BudgetExceeded")
+    (dep == 0 && peak <= max_d).then_some(peak).ok_or("budget")
 }
-assert!(scan_graphql_budget("query { x(b: \"\"\"a \\\"\"\"\"\"\") { __schema } }", 3, 2).is_err());
-assert!(scan_graphql_budget("query { #x\r a1: __schema { types { name } }\n }", 3, 2).is_err());
-assert_eq!(scan_graphql_budget("query { x(a: \"{{{{\") { id } }", 3, 1), Ok((2, 0)));
+assert_eq!(scan_graphql_budget("query { u(id: \"{\") { id } # }\r}", 3), Ok(2));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يتجاوز `scan_graphql_budget` تعليقات `#` المنتهية بـ `\n` أو `\r` والسلاسل الكتلية `"""..."""` والعادية `"..."` مع معالجة الهروب، فلا تغيّر الأقواس `{` داخل النصوص حساب العمق.
-2. يرفض المعرّفات `__schema` و`__type` بخطأ `"IntrospectionDisabled"`، ويميّز `par == 0` بين `:` داخل الوسائط (`user(id: 7)`) وبين الاسم المستعار الحقيقي (`a1: user`).
-3. تثبت الاختبارات كشف `__schema` بعد سلسلة كتلية مهروبة أو تعليق `\r`، وحساب عمق `2` بدقة مع وجود `"{{{{"` داخل نص.
+1. يتخطى `scan_graphql_budget` تعليقات `#` المنتهية بـ `\n` أو `\r` والسلاسل المقتبسة `b'"'`، ويحسب عمق الأقواس `{}` مع رفض عدم التوازن وتجاوز `max_d`.
+2. للماسح الكامل الذي يحسب الأسماء المستعارة ويدعم السلاسل الكتلية ويحظر الاستبطان راجع [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security graphql`.
 
 ### 4. كشف المقاطع الدائرية وقنابل المقاطع الماسية بزمن خطي
 
-تضاعف المقاطع الماسية (`Diamond Fragments`) عدد العقد أسيًا إذا نُفّذت بالتكرار الساذج.
-لذلك نستخدم مكدسًا صريحًا `Vec<Frame<'a>>` مع **التخزين المؤقت للنتائج المحسوبة (`Memoization` عبر `memo`)** لاكتشاف أي دورة (`A -> B -> A`).
-ويضمن هذا التصميم كشف تجاوز سقف العقد `max_nodes` بزمن خطي `O(V + E)` دون فيضان مكدس (`Stack Overflow`):
+يستخدم `has_cycle` مكدسًا صريحًا (`(node, exit)`) مع مجموعة المسار النشط `vis` لاكتشاف أي دورة (`A -> B -> A`) دون استدعاء عودي يسبّب فيضان المكدس:
 
 ```rust
 use std::collections::{HashMap, HashSet};
-
-fn validate_fragment_graph<'a>(
-    root: &'a str, graph: &HashMap<&'a str, Vec<&'a str>>, max_nodes: usize,
-) -> Result<usize, &'static str> {
-    enum Frame<'a> { Enter(&'a str), Exit(&'a str) }
-    let (mut vis, mut memo, mut stack) = (HashSet::new(), HashMap::new(), vec![Frame::Enter(root)]);
-    while let Some(frame) = stack.pop() {
-        match frame {
-            Frame::Enter(n) if memo.contains_key(n) => {}
-            Frame::Enter(n) => {
-                if !vis.insert(n) { return Err("GraphQL cyclic fragment"); }
-                stack.push(Frame::Exit(n));
-                for &c in graph.get(n).into_iter().flatten().rev() {
-                    if !memo.contains_key(c) { stack.push(Frame::Enter(c)); }
-                }
-            }
-            Frame::Exit(n) => {
-                vis.remove(n);
-                let tot = graph.get(n).into_iter().flatten().try_fold(1usize, |a, c| {
-                    let next = a.saturating_add(*memo.get(c).unwrap_or(&0));
-                    (next <= max_nodes).then_some(next).ok_or("GraphQL fragment bomb")
-                })?;
-                memo.insert(n, tot);
-            }
+fn has_cycle<'a>(root: &'a str, g: &HashMap<&'a str, Vec<&'a str>>) -> bool {
+    let (mut vis, mut done, mut st) = (HashSet::new(), HashSet::new(), vec![(root, false)]);
+    while let Some((n, exit)) = st.pop() {
+        if exit {
+            let _ = (vis.remove(n), done.insert(n));
+        } else if !done.contains(n) {
+            if !vis.insert(n) { return true; }
+            st.push((n, true));
+            for &c in g.get(n).into_iter().flatten() { st.push((c, false)); }
         }
     }
-    Ok(*memo.get(root).unwrap_or(&0))
+    false
 }
-let cyc = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
-assert!(validate_fragment_graph("A", &cyc, 64).is_err());
+assert!(has_cycle("A", &HashMap::from([("A", vec!["B"]), ("B", vec!["A"])])));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يدفع `validate_fragment_graph` إطارات `Frame::Enter`/`Exit` على مكدس صريح ليكتشف أي دورة فور تكرار عقدة في `vis` دون فيضان مكدس.
-2. عند الخروج يجمع تكلفة الأبناء المحفوظة في `memo` عبر `saturating_add` ويرفض الرسم البياني فور تجاوز `max_nodes` بزمن `O(V + E)`.
+1. يكتشف `has_cycle` أي دورة فور تكرار عقدة داخل `vis` بمكدس صريح دون فيضان مكدس.
+2. لحساب تكلفة المقاطع الماسية بزمن `O(V + E)` عبر التخزين المؤقت و`saturating_add` وسقف العقد راجع [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs).
 
 - **سياق الفاعل المختوم (`AuthIssuer::try_new`):** تُصدر [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) سياق `ActorContext` عبر `ttl_store::AuthIssuer::try_new()`، وتعيد تصديره [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs).
 - **المدقّق الإنتاجي للخطافات:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier` فوق `MinLenSecret<32>` و`subtle::ConstantTimeEq`.

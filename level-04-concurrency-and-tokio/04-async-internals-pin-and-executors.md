@@ -177,73 +177,53 @@ println!("queued={}", rx.try_iter().count());
 
 تحوّل `rustc` كل `async fn` إلى `enum` يخزّن فقط المتغيرات الحية عبر كل `.await`؛ وحجم الـ `Future` يساوي حجم أكبر متغيّر في الـ `enum`.
 
-أولًا، نعرّف الحالات الثلاث ودالة الانتقال `step` التي تحوّل `Init` إلى `WaitingAck` وتعيد `None` عند وجوب الانتظار أو `Some(token)` عند الاكتمال:
+أولًا، نعرّف حالتي الانتظار والإغلاق ودالة الانتقال `step` التي تعيد `None` في الاستطلاع الأول ثم `Some(token)` وتنتقل إلى `Closed` في الاستطلاع الثاني:
 
 ```rust
-enum Handshake { Init { nonce: u16 }, WaitingAck { tag: u16, arrived: bool }, Closed }
+enum Handshake { WaitingAck { tag: u16, arrived: bool }, Closed }
 
-impl Handshake {
-    fn step(&mut self) -> Option<u16> {
-        loop {
-            match self {
-                Self::Init { nonce } => {
-                    *self = Self::WaitingAck { tag: *nonce ^ 0xA5A5, arrived: false };
-                }
-                Self::WaitingAck { arrived, .. } if !*arrived => {
-                    *arrived = true;
-                    return None;
-                }
-                Self::WaitingAck { tag, .. } => {
-                    let out = *tag ^ 0x0010;
-                    *self = Self::Closed;
-                    return Some(out);
-                }
-                Self::Closed => panic!("polled after completion"),
-            }
-        }
+fn step(s: &mut Handshake) -> Option<u16> {
+    if let Handshake::WaitingAck { arrived: a @ false, .. } = s {
+        *a = true;
+        return None;
+    }
+    match std::mem::replace(s, Handshake::Closed) {
+        Handshake::WaitingAck { tag, .. } => Some(tag ^ 0x0010),
+        Handshake::Closed => panic!("polled after completion"),
     }
 }
-let mut hs = Handshake::Init { nonce: 0x1234 };
-assert_eq!((hs.step(), hs.step()), (None, Some(0xB781)));
+let mut hs = Handshake::WaitingAck { tag: 0x1234 ^ 0xA5A5, arrived: false };
+assert_eq!((step(&mut hs), step(&mut hs)), (None, Some(0xB781)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. في الاستدعاء الأول لـ `step()` تنتقل الآلة من `Init` إلى `WaitingAck` مع `tag = 0x1234 ^ 0xA5A5`، ثم تضبط `arrived = true` وتعيد `None` للتوقف مؤقتًا.
-2. في الاستدعاء الثاني تعثر على `arrived == true` فتحسب `token = 0xB781` وتنتقل إلى `Closed`، وأي استدعاء ثالث يطلق `panic!` لحماية العقد.
+1. في الاستدعاء الأول لـ `step(&mut hs)` تجد الآلة `arrived == false` فتقلبه إلى `true` وتعيد `None` للتوقف مؤقتًا.
+2. في الاستدعاء الثاني يستبدل `std::mem::replace` الحالة بـ `Closed` ويعيد `Some(0xB781)`، وأي استدعاء ثالث يطلق `panic!` لحماية العقد.
 
-ثانيًا، نغلّف `step()` داخل `Future::poll` كي يوقظ المستقبل نفسه عبر `cx.waker().wake_by_ref()` قبل إرجاع `Poll::Pending`:
+ثانيًا، نطبّق `Future::poll` كي يوقظ المستقبل نفسه عبر `cx.waker().wake_by_ref()` قبل إرجاع `Poll::Pending` ويعيد `Poll::Ready` عند جهوزية الوسم:
 
 ```rust
 use std::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
 
-enum Handshake { WaitingAck { tag: u16, arrived: bool }, Closed }
+struct Handshake(Option<u16>);
 impl Future for Handshake {
     type Output = u16;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u16> {
-        match self.get_mut() {
-            Self::WaitingAck { arrived, .. } if !*arrived => {
-                *arrived = true;
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-            this @ Self::WaitingAck { .. } => {
-                let prev = std::mem::replace(this, Self::Closed);
-                let Self::WaitingAck { tag, .. } = prev else { unreachable!() };
-                Poll::Ready(tag ^ 0x0010)
-            }
-            Self::Closed => panic!("polled after completion"),
+        if let Some(tag) = self.get_mut().0.take() {
+            return Poll::Ready(tag ^ 0x0010);
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
-let mut f = std::pin::pin!(Handshake::WaitingAck { tag: 0x1234 ^ 0xA5A5, arrived: false });
+let mut f = std::pin::pin!(Handshake(Some(0xB791)));
 let mut cx = Context::from_waker(Waker::noop());
-assert_eq!(f.as_mut().poll(&mut cx), Poll::Pending);
 assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(0xB781));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. في الاستطلاع الأول، قبل إرجاع `Poll::Pending`، يسجّل المستقبل إيقاظًا عبر `cx.waker().wake_by_ref()` حتى لا يعلّق المنفّذ للأبد.
-2. في الاستطلاع الثاني يستبدل `std::mem::replace` الحالة بـ `Closed` ويعيد `Poll::Ready(0xB781)`.
+1. يستهلك `self.get_mut().0.take()` الوسم مرةً واحدةً ليعيد `Poll::Ready(0xB781)` عند الجهوزية.
+2. إذا لم يكن الوسم متاحًا، يسجّل المستقبل إيقاظًا عبر `cx.waker().wake_by_ref()` قبل إرجاع `Poll::Pending` حتى لا يعلّق المنفّذ للأبد.
 
 ### ب) منفّذ مصغّر بصفر دوران نشط (`std::task::Wake` + `thread::park`)
 
@@ -274,108 +254,81 @@ assert!(unparker.ready.load(Ordering::Acquire));
 1. عند استدعاء `wake_by_ref()` يرفع `ThreadUnparker` العلم الذرّي `ready = true` بترتيب `Release` ثم يستدعي `self.thread.unpark()`.
 2. يحوّل `Waker::from(Arc::clone(&unparker))` البنية إلى `Waker` قياسي بصفر `unsafe` ويسمح بتمريره إلى `Context`.
 
-ثانيًا، نركّب الدالة `block_on_mini` التي تستطلع المستقبل في حلقة وتُنام الخيط بـ `thread::park()` عند `Poll::Pending`:
+ثانيًا، نركّب الدالة `block_on_mini` التي تستقبل علم الجهوزية و`Waker` المبني أعلاه، وتستطلع المستقبل في حلقة مع `thread::park()` عند `Poll::Pending`:
 
 ```rust
-use std::future::Future;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread;
+use std::{future::Future, sync::atomic::{AtomicBool, Ordering}, task::{Context, Poll, Waker}};
 
-struct ParkWaker(thread::Thread, AtomicBool);
-impl Wake for ParkWaker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.1.store(true, Ordering::Release);
-        self.0.unpark();
-    }
-}
-fn block_on_mini<F: Future>(fut: F) -> F::Output {
-    let w = Arc::new(ParkWaker(thread::current(), AtomicBool::new(false)));
-    let (waker, mut fut) = (Waker::from(Arc::clone(&w)), std::pin::pin!(fut));
-    let mut cx = Context::from_waker(&waker);
+fn block_on_mini<F: Future>(fut: F, ready: &AtomicBool, waker: &Waker) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(waker);
     loop {
         if let Poll::Ready(val) = fut.as_mut().poll(&mut cx) {
             return val;
         }
-        while !w.1.swap(false, Ordering::Acquire) {
-            thread::park();
+        while !ready.swap(false, Ordering::Acquire) {
+            std::thread::park();
         }
     }
 }
-assert_eq!(block_on_mini(std::future::ready(42)), 42);
+let ready = AtomicBool::new(false);
+assert_eq!(block_on_mini(std::future::ready(42), &ready, Waker::noop()), 42);
 ```
 
 **شرح خطوةً بخطوة:**
 1. يثبّت `std::pin::pin!(fut)` المستقبل على المكدّس، ثم تستطلع الحلقة `fut.as_mut().poll(&mut cx)` وتعيد `val` فور وصول `Poll::Ready`.
-2. عند `Poll::Pending` تنام الحلقة عبر `thread::park()` داخل `while !w.1.swap(false, Ordering::Acquire)` لتفادي اليقظة الزائفة وبصفر دوران نشط.
+2. عند `Poll::Pending` تنام الحلقة عبر `std::thread::park()` داخل `while !ready.swap(false, Ordering::Acquire)` لتفادي اليقظة الزائفة وبصفر دوران نشط.
 
 ### ج) مؤقّت قابل للإلغاء (`Drop` + `Condvar`) وحراسة `Waker::will_wake`
 
-عند ربط `Future` بمؤقّت أو `Reactor` خلفي، قد يسقط المستدعي المستقبل قبل اكتماله. لذلك نفصل تصميم `TimerFuture` إلى جزأين واضحين: الإلغاء الآمن في `Drop` ثم الاستطلاع الآمن في `Future::poll`.
+عند ربط `Future` بمؤقّت أو `Reactor` خلفي، قد يسقط المستدعي المستقبل قبل اكتماله. لذلك نفصل تصميم `TimerFuture` إلى جزأين واضحين: الإلغاء الآمن في `Drop` ثم الاستطلاع الآمن في `poll_timer`.
 
 أولًا، نعرّف الحالة المشتركة `TimerState` ونطبّق `Drop` لضبط علم الإلغاء وتحرير القفل قبل إشعار `Condvar`:
 
 ```rust
 use std::{sync::{Arc, Condvar, Mutex, PoisonError}, task::Waker};
 
-struct TimerState { completed: bool, cancelled: bool, waker: Option<Waker> }
+struct TimerState { cancelled: bool, waker: Option<Waker> }
 struct TimerFuture(Arc<(Mutex<TimerState>, Condvar)>);
 impl Drop for TimerFuture {
     fn drop(&mut self) {
-        let (lock, cvar) = &*self.0;
-        let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut st = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         st.cancelled = true;
         st.waker = None;
         drop(st); // تحرير القفل قبل الإشعار
-        cvar.notify_one();
+        self.0.1.notify_one();
     }
 }
-let state = TimerState { completed: false, cancelled: false, waker: None };
-let shared = Arc::new((Mutex::new(state), Condvar::new()));
+let shared = Arc::new((Mutex::new(TimerState { cancelled: false, waker: None }), Condvar::new()));
 drop(TimerFuture(Arc::clone(&shared)));
-let st = shared.0.lock().unwrap();
-assert!(!st.completed && st.cancelled);
+assert!(shared.0.lock().unwrap().cancelled);
 ```
 
 **ما يحدث خطوة خطوة:**
 1. عند إسقاط `TimerFuture`، يقفل `Drop` الحالة المشتركة ويضبط `cancelled = true` ويزيل أي `Waker` مخزّن حتى لا يحتفظ بمرجع زائد.
-2. يستدعي `drop(st)` لتحرير `MutexGuard` صراحةً *قبل* `cvar.notify_one()` حتى يستيقظ الخيط الخلفي دون أن يصطدم بقفل ممسوك.
+2. يستدعي `drop(st)` لتحرير `MutexGuard` صراحةً *قبل* `self.0.1.notify_one()` حتى يستيقظ الخيط الخلفي دون أن يصطدم بقفل ممسوك.
 
-ثانيًا، نطبّق `Future::poll` بحراسة `Waker::will_wake` لتفادي استنساخ `Waker` مكررًا عندما لا يتغيّر المنفّذ:
+ثانيًا، نكتب منطق الاستطلاع `poll_timer` بحراسة `Waker::will_wake` لتفادي استنساخ `Waker` مكررًا عندما لا يتغيّر المنفّذ:
 
 ```rust
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::{sync::{Mutex, PoisonError}, task::{Context, Poll, Waker}};
 
 struct TimerState { completed: bool, waker: Option<Waker> }
-struct TimerFuture(Arc<Mutex<TimerState>>);
-impl Future for TimerFuture {
-    type Output = &'static str;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.completed {
-            Poll::Ready("استيقظت المهمة من الـ Reactor!")
-        } else {
-            if !st.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
-                st.waker = Some(cx.waker().clone());
-            }
-            Poll::Pending
-        }
+fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>) -> Poll<&'static str> {
+    let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    if st.completed { return Poll::Ready("استيقظت المهمة من الـ Reactor!"); }
+    if !st.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+        st.waker = Some(cx.waker().clone());
     }
+    Poll::Pending
 }
-let shared = Arc::new(Mutex::new(TimerState { completed: true, waker: None }));
-let mut fut = std::pin::pin!(TimerFuture(shared));
+let shared = Mutex::new(TimerState { completed: true, waker: None });
 let mut cx = Context::from_waker(Waker::noop());
-assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
+assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `poll` العلم `st.completed` تحت القفل؛ فإن اكتمل المؤقّت تعيد `Poll::Ready(...)` فورًا.
+1. تفحص `poll_timer` العلم `st.completed` تحت القفل؛ فإن اكتمل المؤقّت تعيد `Poll::Ready(...)` فورًا.
 2. إن لم يكتمل بعد، تفحص `will_wake(cx.waker())` فلا تستنسخ `cx.waker()` إلا إذا تغيّر الجرس، ثم تعيد `Poll::Pending`.
 
 ### د) تشريح `RawWakerVTable` وعقود `Pin`

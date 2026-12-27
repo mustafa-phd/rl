@@ -119,66 +119,70 @@ require_sync(&shared);
 
 في نمط **`TTAS`** (*Test-and-Test-and-Set* — الاختبار قبل محاولة الحجز)، يحاول القفل الدوراني حجز العلم بـ `compare_exchange_weak`، وعند انشغاله يدور على قراءة `Relaxed` فقط لتقليل ارتداد سطر التخزين المؤقت بين النوى، ويعيد حارس **`RAII`** (*Resource Acquisition Is Initialization* — ربط تحرير المورد تلقائيًا بعمر الكائن) يحرّر العلم تلقائيًا في `Drop`.
 
-أولًا، نبني الحارس `FlagGuard` وحلقة `TtasFlag::lock` التي تجمع بين `Acquire` عند الحجز و `Release` عند الإسقاط:
+أولًا، نبني حارس `RAII` (`FlagGuard`) الذي يضمن تحرير العلم بترتيب `Release` تلقائيًا في `Drop` عند مغادرة النطاق:
 
 ```rust
 use std::sync::atomic::{AtomicBool, Ordering};
 
-struct TtasFlag(AtomicBool);
 struct FlagGuard<'a>(&'a AtomicBool);
 impl Drop for FlagGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
 }
-impl TtasFlag {
-    fn lock(&self) -> FlagGuard<'_> {
-        while self.0.compare_exchange_weak(
-            false, true, Ordering::Acquire, Ordering::Relaxed,
-        ).is_err() {
-            while self.0.load(Ordering::Relaxed) { std::hint::spin_loop(); }
-        }
-        FlagGuard(&self.0)
-    }
-}
-let flag = TtasFlag(AtomicBool::new(false));
+let raw = AtomicBool::new(true);
 {
-    let _g = flag.lock();
-    assert!(flag.0.load(Ordering::Relaxed));
+    let _g = FlagGuard(&raw);
+    assert!(raw.load(Ordering::Relaxed));
 }
-assert!(!flag.0.load(Ordering::Acquire));
+assert!(!raw.load(Ordering::Acquire));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحاول `compare_exchange_weak(false, true, Acquire, Relaxed)` قلب العلم من `false` إلى `true`؛ وإذا نجحت تعيد `FlagGuard(&self.0)` بترتيب `Acquire`.
-2. إذا كان القفل محجوزًا، تدور الحلقة الداخلية على `load(Relaxed)` مع `spin_loop()` دون كتابة في ذاكرة التخزين المؤقت لتفادي ارتداد سطر التخزين المؤقت بين النوى.
-3. فور خروج `_g` من النطاق يُشغَّل `Drop` ويخزّن `false` بترتيب `Release` ليصبح القفل متاحًا للخيط التالي.
+1. يمسك `FlagGuard(&raw)` مرجعًا إلى العلم الذرّي ويحافظ عليه محجوزًا طوال وجوده داخل النطاق.
+2. فور خروج `_g` من النطاق يُشغَّل `Drop` تلقائيًا ويخزّن `false` بترتيب `Release` حتى في حال حدوث `panic!`.
 
-ثانيًا، نستخدم القفل نفسه عبر `thread::scope` لحماية تحديث مشترك بين أربعة خيوط دون أي سباق بيانات:
+ثانيًا، نضيف حلقة الحجز `lock_ttas` التي تجرّب `compare_exchange_weak` بترتيب `Acquire` وتدور على قراءة `Relaxed` مع `spin_loop()` عند الانشغال:
 
 ```rust
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
+
+fn lock_ttas(flag: &AtomicBool) {
+    while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+        while flag.load(Relaxed) {
+            std::hint::spin_loop();
+        }
+    }
+}
+let flag = AtomicBool::new(false);
+lock_ttas(&flag);
+assert!(flag.load(Relaxed));
+flag.store(false, Release);
+assert!(!flag.load(Acquire));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحاول `compare_exchange_weak(false, true, Acquire, Relaxed)` قلب العلم من `false` إلى `true`؛ وإذا كان محجوزًا تدور الحلقة الداخلية على `load(Relaxed)` مع `spin_loop()` لتفادي ارتداد سطر التخزين المؤقت بين النوى.
+2. عند انتهاء المقطع الحرج يُعاد العلم إلى `false` بترتيب `Release` ليصبح متاحًا للخيط التالي.
+
+ثالثًا، نستخدم القفل نفسه عبر `thread::scope` لحماية تحديث مشترك بين أربعة خيوط دون أي سباق بيانات:
+
+```rust
+use std::{sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, thread};
 
 fn with_ttas_lock(flag: &AtomicBool, f: impl FnOnce()) {
-    while flag.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        while flag.load(Ordering::Relaxed) { std::hint::spin_loop(); }
+    while flag.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+        while flag.load(Relaxed) { std::hint::spin_loop(); }
     }
     f();
-    flag.store(false, Ordering::Release);
+    flag.store(false, Release);
 }
 let (flag, total) = (AtomicBool::new(false), AtomicU64::new(0));
-let (flag_ref, total_ref) = (&flag, &total);
-thread::scope(|s| {
-    for v in [15u64, 92, 41, 77] {
-        s.spawn(move || {
-            with_ttas_lock(flag_ref, || {
-                total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-            });
-        });
-    }
+thread::scope(|s| for v in [15u64, 92, 41, 77] {
+    let (f, t) = (&flag, &total);
+    s.spawn(move || with_ttas_lock(f, || t.store(t.load(Relaxed) + v, Relaxed)));
 });
-assert_eq!(total.load(Ordering::Acquire), 225);
+assert_eq!(total.load(Acquire), 225);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -191,62 +195,55 @@ assert_eq!(total.load(Ordering::Acquire), 225);
 
 يحتفظ `Seqlock` بعدّاد تسلسل `seq` يكون زوجيًا عند الاستقرار وفرديًا أثناء الكتابة؛ فيقرأ القارئ الحقول دون أي كتابة في ذاكرة التخزين المؤقت ثم يتحقق أن `seq` لم يتغيّر.
 
-أولًا، نكتب جانب **الكاتب (`write`)** الذي يحجز `wlock`، يرفع `seq` إلى رقم فردي، يضع حاجز `Release`، يكتب الحقول، ثم يرفع `seq` إلى الرقم الزوجي التالي:
+أولًا، نكتب جانب **الكاتب (`write_point`)** الذي يحجز `wlock`، يرفع `seq` إلى رقم فردي، يضع حاجز `Release`، يكتب الحقول، ثم يرفع `seq` إلى الرقم الزوجي التالي:
 
 ```rust
-use std::sync::{Mutex, atomic::{AtomicU64, Ordering, fence}};
+use std::sync::{Mutex, atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}, fence}};
 
 #[derive(Default)]
 struct SeqPoint { seq: AtomicU64, wlock: Mutex<()>, x: AtomicU64, y: AtomicU64 }
-impl SeqPoint {
-    fn write(&self, x: u64, y: u64) {
-        let _guard = self.wlock.lock().unwrap();
-        let s = self.seq.load(Ordering::Relaxed);
-        self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
-        fence(Ordering::Release);
-        self.x.store(x, Ordering::Relaxed);
-        self.y.store(y, Ordering::Relaxed);
-        self.seq.store(s.wrapping_add(2), Ordering::Release);
-    }
+fn write_point(pt: &SeqPoint, x: u64, y: u64) {
+    let _guard = pt.wlock.lock().unwrap();
+    let s = pt.seq.load(Relaxed);
+    pt.seq.store(s.wrapping_add(1), Relaxed);
+    fence(Release);
+    pt.x.store(x, Relaxed);
+    pt.y.store(y, Relaxed);
+    pt.seq.store(s.wrapping_add(2), Release);
 }
 let pt = SeqPoint::default();
-pt.write(50, 500);
-assert_eq!((pt.seq.load(Ordering::Acquire), pt.x.load(Ordering::Relaxed)), (2, 50));
+write_point(&pt, 50, 500);
+assert_eq!((pt.seq.load(Acquire), pt.x.load(Relaxed)), (2, 50));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يمنع `wlock` تداخل كاتبين في اللحظة نفسها، ثم يبدّل `seq` من `0` إلى `1` (فردي) لإعلان بدء الكتابة.
-2. يفصل `fence(Ordering::Release)` إعلان الرقم الفردي عن كتابة `x` و `y`، ثم يختم التخزين برفع `seq` إلى `2` (زوجي) بترتيب `Release`.
+2. يفصل `fence(Release)` إعلان الرقم الفردي عن كتابة `x` و `y`، ثم يختم التخزين برفع `seq` إلى `2` (زوجي) بترتيب `Release`.
 
-ثانيًا، نضيف جانب **القارئ المتفائل (`read`)** الذي يتجنّب الأرقام الفردية ويتحقّق بعد القراءة أن العدّاد لم يتبدّل أثناءها:
+ثانيًا، نضيف جانب **القارئ المتفائل (`read_point`)** الذي يتجنّب الأرقام الفردية ويتحقّق بعد القراءة أن العدّاد لم يتبدّل أثناءها:
 
 ```rust
-use std::sync::atomic::{AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
 
 struct SeqPoint { seq: AtomicU64, x: AtomicU64, y: AtomicU64 }
-impl SeqPoint {
-    fn read(&self) -> (u64, u64) {
-        loop {
-            let s1 = self.seq.load(Ordering::Acquire);
-            if s1 & 1 != 0 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let (x, y) = (self.x.load(Ordering::Relaxed), self.y.load(Ordering::Relaxed));
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == s1 {
-                return (x, y);
-            }
+fn read_point(pt: &SeqPoint) -> (u64, u64) {
+    loop {
+        let s1 = pt.seq.load(Acquire);
+        if s1 & 1 == 0 {
+            let (x, y) = (pt.x.load(Relaxed), pt.y.load(Relaxed));
+            fence(Acquire);
+            if pt.seq.load(Relaxed) == s1 { return (x, y); }
         }
+        std::hint::spin_loop();
     }
 }
 let pt = SeqPoint { seq: AtomicU64::new(2), x: AtomicU64::new(50), y: AtomicU64::new(500) };
-assert_eq!(pt.read(), (50, 500));
+assert_eq!(read_point(&pt), (50, 500));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقرأ القارئ `s1` بترتيب `Acquire`؛ فإذا كان فرديًا (`s1 & 1 != 0`) يعلم بوجود كاتب نشط فيعيد المحاولة بعد `spin_loop()`.
-2. يقرأ `x` و `y` بلا أي قفل، ثم يضع `fence(Ordering::Acquire)` ويتحقق أن `seq` ما زال يساوي `s1`؛ فإن تغيّر يعيد القراءة لضمان لقطة متماسكة.
+1. يقرأ القارئ `s1` بترتيب `Acquire`؛ فإذا كان زوجيًا (`s1 & 1 == 0`) يقرأ `x` و `y` بلا أي قفل، وإلا يدور بـ `spin_loop()`.
+2. يضع `fence(Acquire)` ويتحقق أن `seq` ما زال يساوي `s1`؛ فإن تغيّر يعيد القراءة لضمان لقطة متماسكة.
 
 - **لماذا `Seqlock` حاجز؟** لو أوقف نظام التشغيل الكاتب بينما `seq` فردي، سيبقى حتى قارئ منفرد يدور للأبد؛ لذلك تعطّل النواة المقاطعات أثناء الكتابة، أمّا في مساحة المستخدم فاستخدم القراءة والنسخ والتحديث (**`RCU`** — *Read-Copy-Update*) أو لقطات مزدوجة المخزن.
 

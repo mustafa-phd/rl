@@ -238,13 +238,12 @@ mod pipe {
         }
     }
 }
-println!("{:?}", pipe::Pipeline::new("edge-api"));
-// Pipeline { svc: "edge-api", .. }
+assert_eq!(format!("{:?}", pipe::Pipeline::new("edge-api")), "Pipeline { svc: \"edge-api\", .. }");
 ```
 
 **ما يحدث خطوة خطوة:**
 1. لا تطبّق العلامة `Live(())` سمة `Debug` عمدًا؛ ومع ذلك ينجح تنسيق `{:?}` لأن `impl<S: State> fmt::Debug for Pipeline<S>` اليدوي لا يفرض قيد `S: Debug`.
-2. يطبع `debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()` اسم الخدمة ويُخفي الحقول الداخلية بالعلامة `..`.
+2. يُنتج `debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()` اسم الخدمة ويُخفي الحقول الداخلية بالعلامة `..`.
 
 ---
 
