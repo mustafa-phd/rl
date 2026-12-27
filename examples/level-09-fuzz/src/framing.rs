@@ -438,21 +438,28 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
         }
 
         let mut u = Unstructured::new(data);
-        if let Ok(cap_hint) = u.arbitrary::<u16>() {
+        if let Ok(raw_cap_hint) = u.arbitrary::<u32>()
+            && let Ok(cap_hint) = usize::try_from(raw_cap_hint)
+        {
             let empty_limit = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 16;
-            let mut structured = framing::FrameDecoder::try_with_capacity(usize::from(cap_hint))
-                .expect("u16 cap_hint fits within MAX_DECODER_MAX_BUF")
-                .with_max_consecutive_empty_frames(empty_limit);
+            let decoder = match framing::FrameDecoder::try_with_capacity(cap_hint) {
+                Ok(dec) => dec,
+                Err(framing::DecodeError::CapacityLimitExceeded { requested, max }) => {
+                    assert!(cap_hint > framing::MAX_DECODER_MAX_BUF);
+                    assert_eq!((requested, max), (cap_hint, framing::MAX_DECODER_MAX_BUF));
+                    return;
+                }
+                Err(framing::DecodeError::AllocationFailed) => return,
+                Err(other) => panic!("unexpected try_with_capacity error: {other:?}"),
+            };
+            assert!(cap_hint <= framing::MAX_DECODER_MAX_BUF);
+            let mut structured = decoder.with_max_consecutive_empty_frames(empty_limit);
             scratch.reset_decoder_run();
             let mut fatal_error = None;
-            while !u.is_empty() {
-                let remaining = u.len();
-                let Ok(chunk_len) = u.int_in_range(0..=remaining) else {
-                    break;
-                };
-                let Ok(chunk) = u.bytes(chunk_len) else {
-                    break;
-                };
+            while !u.is_empty()
+                && let Ok(chunk_len) = u.int_in_range(0..=u.len())
+                && let Ok(chunk) = u.bytes(chunk_len)
+            {
                 drive_frame_decoder_chunk(&mut structured, chunk, &mut scratch, &mut fatal_error);
             }
             finish_frame_decoder_and_check(&mut structured, &mut scratch, fatal_error);

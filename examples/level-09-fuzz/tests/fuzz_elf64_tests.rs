@@ -410,3 +410,26 @@ fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
         fuzz_parse_binary(&bad_direct_reserved);
     }
 }
+
+#[test]
+fn fuzz_parse_elf64_program_headers_matches_into_on_valid_and_invalid_images() {
+    let valid_elf = build_multi_phdr_elf();
+    fuzz_parse_elf64_program_headers_parity(&valid_elf);
+
+    let rwx_stack_elf = mutate_bytes(&valid_elf, |buf| {
+        write_le_phdr(
+            buf,
+            2,
+            Elf64PhdrSpec {
+                p_type: binary_vm::PT_GNU_STACK,
+                p_flags: binary_vm::PF_X,
+                p_offset: 0,
+                p_vaddr: 0,
+                p_filesz: 0,
+                p_memsz: 0,
+                p_align: 0,
+            },
+        );
+    });
+    fuzz_parse_elf64_program_headers_parity(&rwx_stack_elf);
+}

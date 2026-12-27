@@ -65,7 +65,8 @@ def _verify_ex09_token_lifetime_parity(
             "or contains no `.rs` files"
         )
     else:
-        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_text]
+        ex09_code = lex_rust2024_via_audit(ex09_text).masked_code
+        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_code]
         if missing_lifetime:
             joined = ", ".join(missing_lifetime)
             errors.append(
@@ -82,8 +83,9 @@ def _verify_ex09_token_lifetime_parity(
             "is missing or contains no `.rs` files"
         )
     else:
+        ex09_tests_code = lex_rust2024_via_audit(ex09_tests_text).masked_code
         missing_test_lifetime = [
-            vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_text
+            vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_tests_code
         ]
         if missing_test_lifetime:
             joined = ", ".join(missing_test_lifetime)

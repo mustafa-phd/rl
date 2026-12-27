@@ -167,15 +167,25 @@ pub fn fuzz_vm_structured(data: &[u8]) {
     fuzz_run_vm(&code);
 }
 
-/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة الشيفرة الوسيطة بميزانية وقود محدودة
-/// تحت كل من غياب الصلاحيات (`0`) ومنح `CAP_EMIT` بعد تحقق سكوني واحد عبر [`binary_vm::VerifiedProgram`].
-pub fn fuzz_run_vm(data: &[u8]) {
-    const FUZZ_VM_FUEL: u32 = 256;
-    let Ok(program) = binary_vm::VerifiedProgram::verify(data) else {
-        return;
-    };
-    let unprivileged = program.execute(FUZZ_VM_FUEL, 0);
-    let privileged = program.execute(FUZZ_VM_FUEL, binary_vm::CAP_EMIT);
+fn assert_vm_execution_invariants(
+    program: &binary_vm::VerifiedProgram<'_>,
+    fuel: u32,
+    unknown_caps: u32,
+) {
+    let unknown_only = unknown_caps & !binary_vm::CAP_EMIT;
+    let unprivileged = program.execute(fuel, 0);
+    let unprivileged_unknown = program.execute(fuel, unknown_only);
+    let privileged = program.execute(fuel, binary_vm::CAP_EMIT);
+    let privileged_unknown = program.execute(fuel, binary_vm::CAP_EMIT | unknown_only);
+
+    // خاصية ثابتة: بتّات الصلاحيات غير المعروفة خارج CAP_EMIT لا تمنح صلاحية ولا تغيّر نتيجة التنفيذ.
+    assert_eq!(unprivileged_unknown, unprivileged);
+    assert_eq!(privileged_unknown, privileged);
+
+    if fuel == 0 && !program.as_bytes().is_empty() {
+        assert_eq!(unprivileged, Err(binary_vm::VmError::OutOfFuel));
+        assert_eq!(privileged, Err(binary_vm::VmError::OutOfFuel));
+    }
 
     // خاصية ثابتة: التشغيل الممنوح الصلاحية لا يمكن أن يتجاوز سقف مخرجات المضيف MAX_EMIT.
     if let Ok((_, ref emitted)) = privileged {
@@ -194,5 +204,30 @@ pub fn fuzz_run_vm(data: &[u8]) {
             assert_eq!(privileged, Err(err));
         }
         Err(_) => {}
+    }
+}
+
+/// ينفّذ هدف Fuzzing لآلة الشيفرة الوسيطة بميزانية وقود `fuel` وقناع صلاحيات إضافية `unknown_caps`
+/// محددين صراحةً لاختبار نفاد الوقود وبتّات الصلاحيات غير المعروفة بصفر تخصيصات.
+pub fn fuzz_run_vm_with_params(data: &[u8], fuel: u32, unknown_caps: u32) {
+    let Ok(program) = binary_vm::VerifiedProgram::verify(data) else {
+        return;
+    };
+    assert_vm_execution_invariants(&program, fuel, unknown_caps);
+}
+
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة الشيفرة الوسيطة بميزانيات وقود متفاوتة
+/// (بما فيها `0` والقيم المنخفضة و`256`) وأقنعة صلاحيات تشمل بتّات غير معروفة خارج `CAP_EMIT`
+/// بعد تحقق سكوني واحد عبر [`binary_vm::VerifiedProgram`].
+pub fn fuzz_run_vm(data: &[u8]) {
+    const FUZZ_VM_FUEL: u32 = 256;
+    let Ok(program) = binary_vm::VerifiedProgram::verify(data) else {
+        return;
+    };
+    let derived_fuel = u32::from(data.first().copied().unwrap_or(0)) % 16;
+    let derived_unknown_caps =
+        (u32::from(data.get(1).copied().unwrap_or(0xFF)) << 1) | (1u32 << 31);
+    for fuel in [0, 1, 4, derived_fuel, FUZZ_VM_FUEL] {
+        assert_vm_execution_invariants(&program, fuel, derived_unknown_caps);
     }
 }

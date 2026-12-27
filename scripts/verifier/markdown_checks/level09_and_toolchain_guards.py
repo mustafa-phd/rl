@@ -7,7 +7,8 @@ import re
 import tomllib
 from typing import List
 
-from verifier.core import _is_fence_close, _parse_fence_open, extract_fenced_blocks
+from verifier.core import CodeBlock, _is_fence_close, _parse_fence_open, extract_fenced_blocks
+from verifier.rust_audit import lex_rust2024_via_audit
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
 _UBSAN_MENTION_RE = re.compile(r"\b(?:UBSan|UndefinedBehaviorSanitizer)\b")
@@ -62,12 +63,13 @@ _COMPILE_FAIL_HINT_RE = re.compile(r"//\s*❌")
 
 def _extract_fn_body(code: str, start_idx: int) -> str:
     """Return the braced body slice starting from the first '{' at or after start_idx."""
-    brace_start = code.find("{", start_idx)
+    masked = lex_rust2024_via_audit(code).masked_code
+    brace_start = masked.find("{", start_idx)
     if brace_start == -1:
         return ""
     depth = 0
-    for idx in range(brace_start, len(code)):
-        ch = code[idx]
+    for idx in range(brace_start, len(masked)):
+        ch = masked[idx]
         if ch == "{":
             depth += 1
         elif ch == "}":
@@ -218,9 +220,13 @@ def _strip_verify_producer_bodies(code: str) -> str:
     return out
 
 
-def _strip_line_comments(code: str) -> str:
-    """Strip `// ...` trailing comments line-by-line for simple call-site scans."""
-    return "\n".join(line.split("//", 1)[0] for line in code.splitlines())
+def _is_exempt_negative_block(block: CodeBlock) -> bool:
+    """Return True only for explicit `compile_fail`/`runtime_fail` or leading Near-Miss blocks."""
+    lowered = {tok.lower() for tok in block.info_tokens}
+    if "compile_fail" in lowered or "runtime_fail" in lowered:
+        return True
+    first_non_empty = next((ln.strip() for ln in block.body.splitlines() if ln.strip()), "")
+    return bool(_COMPILE_FAIL_HINT_RE.match(first_non_empty))
 
 
 def _check_hkdf_zeroize_claims(rel: str, text: str, errors: List[str]) -> None:
@@ -259,26 +265,27 @@ def verify_level09_security_helper_and_vm_invariants(
     _check_hkdf_zeroize_claims(rel, text, errors)
 
     rust_blocks = [
-        block
+        (block, lex_rust2024_via_audit(block.body).masked_code)
         for block in extract_fenced_blocks(md_file, text, repo_root=repo_root)
         if block.info_tokens
         and block.info_tokens[0].lower() == "rust"
-        and "compile_fail" not in block.info_tokens
-        and not _COMPILE_FAIL_HINT_RE.search(block.body)
+        and not _is_exempt_negative_block(block)
     ]
     if not rust_blocks:
         return
 
-    eddsa_def_block = next((b for b in rust_blocks if _FN_VALIDATE_EDDSA_HDR_RE.search(b.body)), None)
+    eddsa_def_block = next(
+        (b for b, masked in rust_blocks if _FN_VALIDATE_EDDSA_HDR_RE.search(masked)), None
+    )
     if eddsa_def_block is not None:
-        if not any(_CALL_VALIDATE_EDDSA_HDR_RE.search(b.body) for b in rust_blocks):
+        if not any(_CALL_VALIDATE_EDDSA_HDR_RE.search(masked) for _, masked in rust_blocks):
             errors.append(
                 f"{rel}:{eddsa_def_block.line_no}: level09-security-helper lint: "
                 "`validate_eddsa_header` is defined but never called in any Rust snippet"
             )
-        for block in rust_blocks:
-            for match in _FN_VERIFY_EDDSA_JWT_RE.finditer(block.body):
-                body = _extract_fn_body(block.body, match.end())
+        for block, masked in rust_blocks:
+            for match in _FN_VERIFY_EDDSA_JWT_RE.finditer(masked):
+                body = _extract_fn_body(masked, match.end())
                 if not _CALL_VALIDATE_EDDSA_HDR_RE.search(body):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-security-helper lint: "
@@ -286,17 +293,17 @@ def verify_level09_security_helper_and_vm_invariants(
                     )
 
     pre_kms_def_block = next(
-        (b for b in rust_blocks if _FN_VALIDATE_ENVELOPE_PRE_KMS_RE.search(b.body)), None
+        (b for b, masked in rust_blocks if _FN_VALIDATE_ENVELOPE_PRE_KMS_RE.search(masked)), None
     )
     if pre_kms_def_block is not None:
-        if not any(_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(b.body) for b in rust_blocks):
+        if not any(_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(masked) for _, masked in rust_blocks):
             errors.append(
                 f"{rel}:{pre_kms_def_block.line_no}: level09-security-helper lint: "
                 "`validate_envelope_pre_kms` is defined but never called in any Rust snippet"
             )
-        for block in rust_blocks:
-            for match in _FN_OPEN_RECORD_RE.finditer(block.body):
-                body = _extract_fn_body(block.body, match.end())
+        for block, masked in rust_blocks:
+            for match in _FN_OPEN_RECORD_RE.finditer(masked):
+                body = _extract_fn_body(masked, match.end())
                 call_m = _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(body)
                 unwrap_m = _CALL_UNWRAP_DEK_RE.search(body)
                 if call_m is None or (unwrap_m is not None and call_m.start() > unwrap_m.start()):
@@ -306,18 +313,18 @@ def verify_level09_security_helper_and_vm_invariants(
                     )
 
     is_level09 = rel.startswith(_L09_DIR_PREFIX)
-    for block in rust_blocks:
-        if _UNGUARDED_BYTECODE_LOOP_RE.search(block.body) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
-            block.body
+    for block, code_only in rust_blocks:
+        if _UNGUARDED_BYTECODE_LOOP_RE.search(code_only) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
+            code_only
         ):
             errors.append(
                 f"{rel}:{block.line_no}: level09-vm-length-guard lint: "
                 "`while ip < code.len() && ip < N` silently skips trailing bytecode without "
                 "explicitly rejecting `code.len() > N`"
             )
-        for match in _FN_VERIFY_PRODUCER_RE.finditer(block.body):
+        for match in _FN_VERIFY_PRODUCER_RE.finditer(code_only):
             fn_name = match.group(1)
-            fn_body = _extract_fn_body(block.body, match.end())
+            fn_body = _extract_fn_body(code_only, match.end())
             if _VERIFIED_PROGRAM_CTOR_RE.search(fn_body):
                 if not (
                     _VERIFY_LEN_CHECK_RE.search(fn_body)
@@ -327,13 +334,12 @@ def verify_level09_security_helper_and_vm_invariants(
                         f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{fn_name}` "
                         "stub constructs `VerifiedProgram` without opcode and length verification"
                     )
-        outside_producers = _strip_verify_producer_bodies(block.body)
+        outside_producers = _strip_verify_producer_bodies(code_only)
         if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers):
             errors.append(
                 f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
                 "construction bypasses static verification; obtain it from `verify_program`/`verify`"
             )
-        code_only = _strip_line_comments(block.body)
         if is_level09 and _UNWRAP_CALL_RE.search(code_only):
             errors.append(
                 f"{rel}:{block.line_no}: level09-no-unwrap lint: `.unwrap()` is disallowed in "

@@ -34,6 +34,9 @@ from verifier.exercise_checks.exercise_structural_and import (  # noqa: E402
 from verifier.exercise_checks.level09_structural_anti import (  # noqa: E402
     verify_level09_structural_anti_spoilers,
 )
+from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E402
+    verify_level09_security_helper_and_vm_invariants,
+)
 from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_exercise_security_parity,
 )
@@ -90,17 +93,22 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
         ex09_errors = [e for e in errors if "ex-09-constant-time" in e]
         self.assertEqual(ex09_errors, [])
 
+    @staticmethod
+    def _rust_fixture_with_vectors(vectors: tuple[str, ...]) -> str:
+        body = "\n".join(f"    let _ = {v};" for v in vectors)
+        return f"pub fn check_vectors() {{\n{body}\n}}\n"
+
     def test_ex09_tests_dir_passes_when_all_vectors_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            all_vecs = "\n".join(f"// {v}" for v in EX09_TOKEN_LIFETIME_VECTORS)
+            all_vecs = self._rust_fixture_with_vectors(EX09_TOKEN_LIFETIME_VECTORS)
             _write(
                 root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs",
-                all_vecs + "\n",
+                all_vecs,
             )
             _write(
                 root / "exercises" / "ex-09-constant-time" / "tests" / "tokens_cases" / "lifetime.rs",
-                all_vecs + "\n",
+                all_vecs,
             )
             errors: list[str] = []
             verify_exercise_security_parity(root, errors)
@@ -110,10 +118,10 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
     def test_ex09_empty_tests_dir_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            all_vecs = "\n".join(f"// {v}" for v in EX09_TOKEN_LIFETIME_VECTORS)
+            all_vecs = self._rust_fixture_with_vectors(EX09_TOKEN_LIFETIME_VECTORS)
             _write(
                 root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs",
-                all_vecs + "\n",
+                all_vecs,
             )
             (root / "exercises" / "ex-09-constant-time" / "tests").mkdir(parents=True)
             errors: list[str] = []
@@ -129,17 +137,17 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
     def test_ex09_tests_dir_missing_vector_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            all_vecs = "\n".join(f"// {v}" for v in EX09_TOKEN_LIFETIME_VECTORS)
-            partial_vecs = "\n".join(
-                f"// {v}" for v in EX09_TOKEN_LIFETIME_VECTORS if v != "TokenLifetimeExceeded"
+            all_vecs = self._rust_fixture_with_vectors(EX09_TOKEN_LIFETIME_VECTORS)
+            partial_vecs = self._rust_fixture_with_vectors(
+                tuple(v for v in EX09_TOKEN_LIFETIME_VECTORS if v != "TokenLifetimeExceeded")
             )
             _write(
                 root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs",
-                all_vecs + "\n",
+                all_vecs,
             )
             _write(
                 root / "exercises" / "ex-09-constant-time" / "tests" / "tokens_cases" / "lifetime.rs",
-                partial_vecs + "\n",
+                partial_vecs,
             )
             errors: list[str] = []
             verify_exercise_security_parity(root, errors)
@@ -149,6 +157,35 @@ class TestEx09SecurityParityTestsTree(unittest.TestCase):
                     for e in errors
                 ),
                 f"expected missing TokenLifetimeExceeded in tests/, got: {errors}",
+            )
+
+    def test_ex09_commented_out_vectors_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            commented = "\n".join(f"// {v}" for v in EX09_TOKEN_LIFETIME_VECTORS) + "\n"
+            _write(
+                root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs",
+                commented,
+            )
+            _write(
+                root / "exercises" / "ex-09-constant-time" / "tests" / "tokens_cases" / "lifetime.rs",
+                commented,
+            )
+            errors: list[str] = []
+            verify_exercise_security_parity(root, errors)
+            self.assertTrue(
+                any(
+                    "ex-09-constant-time/src" in e and "TokenLifetimeExceeded" in e
+                    for e in errors
+                ),
+                f"expected commented-out src/ vectors to be rejected, got: {errors}",
+            )
+            self.assertTrue(
+                any(
+                    "ex-09-constant-time/tests" in e and "TokenLifetimeExceeded" in e
+                    for e in errors
+                ),
+                f"expected commented-out tests/ vectors to be rejected, got: {errors}",
             )
 
 
@@ -311,6 +348,91 @@ class TestLevel09StructuralAntiSpoilers(unittest.TestCase):
             "impl BoxedKey<Unverified> { fn verify_binding(self) -> BoxedKey<Verified> { todo!() } }"
         )
         self.assertTrue(any("02_sealed_key_typestate.rs" in e for e in renamed), renamed)
+
+
+class TestLevel09LexerGuardRegressions(unittest.TestCase):
+    """Regression tests for lexer-based Level 9 guard scans and narrowed `// ❌` exemptions."""
+
+    def _run_l9_guard(self, rel_path: str, md_content: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            md_path = root / rel_path
+            _write(md_path, md_content)
+            errors: list[str] = []
+            verify_level09_security_helper_and_vm_invariants(md_path, md_content, root, errors)
+            return errors
+
+    def test_url_literal_does_not_hide_trailing_unwrap_or_saturating_sub(self) -> None:
+        md = (
+            "```rust\n"
+            'let iss = "https://auth.example.com"; let _ = Some(iss).unwrap();\n'
+            'fn bad(exp: u64, iat: u64) -> bool { let _ = "https://a"; exp.saturating_sub(iat) <= 60 }\n'
+            "```\n"
+        )
+        errors = self._run_l9_guard(
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            md,
+        )
+        self.assertTrue(any("level09-no-unwrap lint" in e for e in errors), errors)
+        self.assertTrue(any("level09-jwt-temporal lint" in e for e in errors), errors)
+
+    def test_positive_block_with_inline_cross_comment_is_not_exempt(self) -> None:
+        md_inline = (
+            "```rust\n"
+            "let x = Some(1).unwrap(); // ❌ inline comment must not exempt positive block\n"
+            "```\n"
+        )
+        errors_inline = self._run_l9_guard(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            md_inline,
+        )
+        self.assertTrue(any("level09-no-unwrap lint" in e for e in errors_inline), errors_inline)
+
+        md_body_comment = (
+            "```rust\n"
+            "fn demo() {\n"
+            "    // ❌ mid-block comment must not exempt positive block\n"
+            "    let _ = Some(1).unwrap();\n"
+            "}\n"
+            "```\n"
+        )
+        errors_body = self._run_l9_guard(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            md_body_comment,
+        )
+        self.assertTrue(any("level09-no-unwrap lint" in e for e in errors_body), errors_body)
+
+        md_nearmiss = (
+            "```rust\n"
+            "// ❌ documented Near-Miss block starts with marker on first line\n"
+            "let _ = Some(1).unwrap();\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_l9_guard(
+                "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+                md_nearmiss,
+            ),
+            [],
+        )
+
+    def test_braces_in_string_literals_do_not_corrupt_fn_body_extraction(self) -> None:
+        md = (
+            "```rust\n"
+            "fn validate_envelope_pre_kms() -> Result<(), ()> { Ok(()) }\n"
+            "fn open_record() -> Result<(), ()> {\n"
+            '    let _brace = "}";\n'
+            "    unwrap_dek()?;\n"
+            "    validate_envelope_pre_kms()?;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l9_guard(
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+            md,
+        )
+        self.assertTrue(any("before `unwrap_dek`" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

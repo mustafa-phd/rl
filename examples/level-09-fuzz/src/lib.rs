@@ -30,8 +30,8 @@ pub use aead::{
 };
 pub use binary_vm::{
     Elf64PhdrMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
-    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_run_vm, fuzz_slice_checked_region,
-    fuzz_vm_structured,
+    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_parse_elf64_program_headers_parity,
+    fuzz_run_vm, fuzz_run_vm_with_params, fuzz_slice_checked_region, fuzz_vm_structured,
 };
 pub use framing::{
     BoundedFrameSpec, Opcode, ProtocolError, ProtocolMsg, fuzz_bounded_frame_spec,

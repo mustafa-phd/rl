@@ -329,3 +329,78 @@ fn slice_checked_region_and_inbound_nonce_try_from_slice_edges() {
     fuzz_inbound_nonce_try_from_slice(&[0x7Au8; 12]);
     fuzz_inbound_nonce_try_from_slice(&[0x5Bu8; 32]);
 }
+
+#[test]
+fn sign_jwt_hs256_with_unvalidated_header_forged_headers_fail_strict_verification() {
+    let policy = sample_policy();
+    let claims = sample_claims();
+    let key = tokens::Hs256Key::new([0x5Au8; 32]);
+
+    let forged_headers = [
+        token_primitives::JwtHeader {
+            alg: "none".to_string(),
+            kid: Some("k-2026-01".to_string()),
+            typ: Some("at+jwt".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("k-2026-01".to_string()),
+            typ: Some("at+jwt".to_string()),
+            jku: Some("https://attacker.example/jwks.json".to_string()),
+            x5u: None,
+            crit: None,
+        },
+        token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("k-2026-01".to_string()),
+            typ: Some("at+jwt".to_string()),
+            jku: None,
+            x5u: Some("https://attacker.example/cert.pem".to_string()),
+            crit: None,
+        },
+        token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("k-2026-01".to_string()),
+            typ: Some("at+jwt".to_string()),
+            jku: None,
+            x5u: None,
+            crit: Some(vec!["exp".to_string()]),
+        },
+        token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("../../etc/passwd".to_string()),
+            typ: Some("at+jwt".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("k-2026-01".to_string()),
+            typ: Some("bad/typ/extra".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+    ];
+
+    for hdr in &forged_headers {
+        let forged_tok =
+            token_primitives::sign_jwt_hs256_with_unvalidated_header(&key, hdr, &claims)
+                .expect("forged header signing must succeed without panic");
+        assert!(
+            tokens::verify_jws_hs256(forged_tok.as_str(), &key, &policy).is_err(),
+            "forged header {hdr:?} must fail strict verification"
+        );
+    }
+
+    // Exercise fuzz_tokens with >= 40-byte inputs covering forged-header variants.
+    for variant in 0u8..6 {
+        let mut seed = vec![0x33u8; 64];
+        seed[39] = variant;
+        level_09_fuzz::fuzz_tokens(&seed);
+    }
+}
