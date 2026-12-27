@@ -1163,6 +1163,177 @@
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
         }
       ]
+    },
+    {
+      "id": "principal_judgment",
+      "heading": "## 7. تصميم الأنظمة والحكم الهندسي وموثوقية المواقع",
+      "rows": [
+        {
+          "display": "**`RFC`** (طلب التعليقات المعماري)",
+          "definition_ar": "وثيقة تصميم استشرافية تُطرح للمراجعة المفتوحة قبل البناء لمناقشة المشكلة والبدائل والمخاطر وخطة الهجرة والتراجع.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**`ADR`** (سجل القرار المعماري)",
+          "definition_ar": "سجل موجز ودائم يوثّق قرارًا معماريًا مُتَّخذًا مع سياقه والبدائل المرفوضة وتبعاته وشروط إعادة النظر فيه.",
+          "level_link": "[الحكم الهندسي 1](principal-judgment/01-adr-writing.md)"
+        },
+        {
+          "display": "**Blameless Postmortem** (تحليل ما بعد الحادث بلا لوم)",
+          "definition_ar": "مراجعة منهجية بعد الحوادث تبحث في الأسباب البنيوية ونقاط الضعف في الأنظمة والعمليات بدل إلقاء اللوم على الأفراد.",
+          "level_link": "[الحكم الهندسي 4](principal-judgment/04-incident-postmortem.md)"
+        },
+        {
+          "display": "**Correlated Failure** (الفشل المترابط)",
+          "definition_ar": "تعطّل متزامن لعدة مكوّنات يُفترض أنها مستقلة بسبب اعتماد مخفي مشترك كالطاقة أو الشبكة أو نظام أسماء النطاقات أو شهادة موحّدة.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**`SLI`** (مؤشر مستوى الخدمة)",
+          "definition_ar": "قياس كمّي مباشر لسلوك الخدمة من منظور المستخدم مثل نسبة الطلبات الناجحة أو زمن الاستجابة عند المئيني `p99`.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**`SLO`** (هدف مستوى الخدمة)",
+          "definition_ar": "عتبة رقمية داخلية محدَّدة لمؤشر مستوى الخدمة خلال نافذة زمنية (مثل `99.9%` خلال 30 يومًا) توازن بين الموثوقية وسرعة الإطلاق.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**`SLA`** (اتفاقية مستوى الخدمة)",
+          "definition_ar": "التزام تعاقدي خارجي مع العملاء يحدّد الحد الأدنى المضمون لتوافر الخدمة والعواقب أو التعويضات عند الإخلال به.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**Error Budget** (ميزانية الأخطاء)",
+          "definition_ar": "القدر المسموح به من الفشل أو التعطّل ضمن هدف مستوى الخدمة (`1 - SLO`)، ويُوجّه قرار الموازنة بين إطلاق الميزات وتثبيت الموثوقية.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**Burn Rate** (معدل استهلاك ميزانية الأخطاء)",
+          "definition_ar": "سرعة استنزاف ميزانية الأخطاء نسبةً إلى معدلها الطبيعي؛ يُراقَب عبر نوافذ متعددة لإطلاق تنبيهات مبكرة ودقيقة.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**`MTTR`** (متوسط زمن الاستعادة)",
+          "definition_ar": "متوسط المدة الزمنية اللازمة لاكتشاف الحادث والتعافي منه وإعادة الخدمة إلى وضعها الطبيعي بعد التعطّل.",
+          "level_link": "[الحكم الهندسي 4](principal-judgment/04-incident-postmortem.md)"
+        },
+        {
+          "display": "**`MTBF`** (متوسط الزمن بين الأعطال)",
+          "definition_ar": "متوسط المدة التشغيلية المتوقعة بين عطلين متتاليين في نظام قابل للإصلاح، ويُستخدم مع `MTTR` لحساب التوافر الكلي.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**`RTO`** (هدف زمن الاستعادة)",
+          "definition_ar": "الحد الأقصى المقبول للوقت بين وقوع عطل جسيم واستئناف الخدمة عملها بعد التعافي من الكارثة.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**`RPO`** (هدف نقطة الاستعادة)",
+          "definition_ar": "أقصى فترة زمنية لفقدان البيانات يمكن للعمل تحمّلها عند التعطّل، وتحدّد وتيرة النسخ الاحتياطي والنسخ المتماثل.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**Toil** (العمل التشغيلي المتكرر)",
+          "definition_ar": "أعمال تشغيلية يدوية متكررة وقابلة للأتمتة تنمو خطيًا مع حجم الخدمة دون أن تضيف قيمة هندسية دائمة.",
+          "level_link": "[الحكم الهندسي 4](principal-judgment/04-incident-postmortem.md)"
+        },
+        {
+          "display": "**Tail Latency** (زمن الاستجابة الذنبي)",
+          "definition_ar": "الجزء الأبطأ من توزيع أزمنة الاستجابة (مثل `p99` و`p999`)، والذي يتضخّم بشدة عند تفرّع الطلب عبر عدة خدمات موزَّعة.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**Hedged Requests** (الطلبات المُتحوَّطة)",
+          "definition_ar": "إرسال نسخة ثانية من طلب قراءة متكافئ إلى خادم آخر بعد تأخير قصير واعتماد أول استجابة تصل لتقليص زمن الاستجابة الذنبي.",
+          "level_link": "[تصميم الأنظمة 5](principal-judgment/05-slos-slis-and-error-budgets.md)"
+        },
+        {
+          "display": "**`P2C`** (خوارزمية الخيارين العشوائيين)",
+          "definition_ar": "استراتيجية موازنة أحمال تختار عقدتين عشوائيًا ثم توجّه الطلب إلى الأقل حملًا بينهما لتحقيق توزيع متوازن بتكلفة `O(1)`.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Peak-EWMA** (المتوسط المرجّح أسيًا للذروة)",
+          "definition_ar": "مقياس ذكي لحمل الخوادم يجمع بين المتوسط المرجّح أسيًا لزمن الاستجابة وعدد الطلبات الجارية لتفادي العقد المتباطئة بسرعة.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Circuit Breaker** (قاطع الدائرة)",
+          "definition_ar": "آلية حماية تُوقف إرسال الطلبات مؤقتًا نحو خدمة متعثرة عند تجاوز عتبة الفشل لمنع الانهيار المتسلسل وإتاحة التعافي.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Load Shedding** (تخفيف الحمل)",
+          "definition_ar": "رفض الطلبات الزائدة أو منخفضة الأولوية مبكرًا عند التشبّع لحماية استقرار النظام وضمان خدمة حركة المرور الحرجة.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Singleflight** (توحيد الطلبات المتزامنة)",
+          "definition_ar": "دمج الطلبات المتطابقة المتزامنة لنفس المفتاح في استعلام خلفي واحد ومشاركة نتيجته بين جميع المنتظرين.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Cache Stampede** (تدافع الذاكرة المخبئية)",
+          "definition_ar": "اندفاع متزامن لمئات الطلبات نحو قاعدة البيانات فور انتهاء صلاحية مفتاح ساخن في الذاكرة المخبئية، ويُكبح عبر `Singleflight`.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Thundering Herd** (تزاحم القطيع)",
+          "definition_ar": "استيقاظ أو إعادة محاولة عدد هائل من العملاء أو العمليات في اللحظة نفسها بعد عطل أو حدث مشترك، مما يُغرق الخادم مجددًا.",
+          "level_link": "[تصميم الأنظمة 6](principal-judgment/06-load-balancing-and-traffic-management.md)"
+        },
+        {
+          "display": "**Bulkhead** (العزل بالحواجز المانعة للتسرّب)",
+          "definition_ar": "تقسيم الموارد ومجمّعات الاتصالات والخيوط إلى قطاعات معزولة بحيث لا يؤدي تشبّع مسار أو عميل واحد إلى إسقاط بقية الخدمة.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**Cell-Based** (المعمارية القائمة على الخلايا)",
+          "definition_ar": "تقسيم النظام والعملاء إلى وحدات تشغيل مستقلة ومكتفية ذاتيًا (خلايا) لحصر نطاق الانفجار داخل خلية واحدة عند الأعطال.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**Little's Law** (قانون ليتل)",
+          "definition_ar": "علاقة أساسية في نظرية الطوابير (`L = λ × W`) تربط متوسط التزامن داخل النظام بمعدل وصول الطلبات ومتوسط زمن بقائها.",
+          "level_link": "[تصميم الأنظمة 7](principal-judgment/07-capacity-planning-and-cms-scale-architecture.md)"
+        },
+        {
+          "display": "**`M/M/1`** (نموذج طابور الخادم الواحد)",
+          "definition_ar": "نموذج رياضي لطابور بوصول عشوائي وخادم واحد يُبيّن أن زمن الانتظار ينفجر لاخطيًا كلما اقترب الاستغلال `ρ` من `100%`.",
+          "level_link": "[تصميم الأنظمة 7](principal-judgment/07-capacity-planning-and-cms-scale-architecture.md)"
+        },
+        {
+          "display": "**Capacity Planning** (تخطيط السعة)",
+          "definition_ar": "التنبؤ المنهجي باحتياجات الموارد (المعالج والذاكرة والتخزين والشبكة) استنادًا إلى النمو والذروات وهامش الفشل قبل وقوع الاختناق.",
+          "level_link": "[تصميم الأنظمة 7](principal-judgment/07-capacity-planning-and-cms-scale-architecture.md)"
+        },
+        {
+          "display": "**Headroom** (هامش الأمان الاستيعابي)",
+          "definition_ar": "الفارق المتعمد بين الحمل التشغيلي المعتاد والحد الأقصى للسعة لاستيعاب الذروات المفاجئة وفقدان عقد أو مناطق توافر بأمان.",
+          "level_link": "[تصميم الأنظمة 7](principal-judgment/07-capacity-planning-and-cms-scale-architecture.md)"
+        },
+        {
+          "display": "**Overprovisioning** (التخصيص الاستباقي الفائض للسعة)",
+          "definition_ar": "حجز موارد تفوق متوسط الحمل اليومي عمدًا للحفاظ على استقرار زمن الاستجابة أثناء الذروات الحادة أو عند تعذّر التوسّع الفوري.",
+          "level_link": "[تصميم الأنظمة 7](principal-judgment/07-capacity-planning-and-cms-scale-architecture.md)"
+        },
+        {
+          "display": "**Canary** (الإطلاق الكناري التدريجي)",
+          "definition_ar": "توجيه نسبة صغيرة من حركة الإنتاج إلى الإصدار الجديد ومراقبة مؤشراته قبل تعميمه تدريجيًا على كامل الأسطول.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**Blue-Green** (النشر الأزرق-الأخضر)",
+          "definition_ar": "تشغيل بيئتي إنتاج متماثلتين بالتوازي وتحويل حركة المرور دفعة واحدة من البيئة القديمة إلى الجديدة مع إمكانية التراجع الفوري.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        },
+        {
+          "display": "**Dark Launch** (الإطلاق الصامت الخفي)",
+          "definition_ar": "تشغيل ميزة أو خدمة جديدة خلف الكواليس على حركة مرور حقيقية أو منسوخة دون إظهار نتائجها للمستخدم للتحقق من سلوكها تحت الحمل.",
+          "level_link": "[تصميم الأنظمة 8](principal-judgment/08-principal-design-reviews-and-rfc-defense.md)"
+        }
+      ]
     }
   ],
   "footer_links": [
@@ -4326,6 +4497,88 @@
         "موقع",
         "موقّع",
         "ويب"
+      ]
+    },
+    {
+      "term": "ADR",
+      "canonical_gloss": "سجل القرار المعماري (`ADR`)",
+      "gloss_stems": [
+        "سجل",
+        "قرار",
+        "معماري"
+      ],
+      "exclude_context": "(?:تمارين\\s+`?ADR`?\\s+والدفاع|عضلة\\s+كتابة\\s+`?ADR`?|`?RFC`?\\s+مقابل\\s+`?ADR`?)"
+    },
+    {
+      "term": "SLI",
+      "canonical_gloss": "مؤشر مستوى الخدمة (`SLI`)",
+      "gloss_stems": [
+        "مؤشر",
+        "مستوى الخدمة"
+      ]
+    },
+    {
+      "term": "SLO",
+      "canonical_gloss": "هدف مستوى الخدمة (`SLO`)",
+      "gloss_stems": [
+        "هدف",
+        "أهداف",
+        "مستوى الخدمة"
+      ]
+    },
+    {
+      "term": "SLA",
+      "canonical_gloss": "اتفاقية مستوى الخدمة (`SLA`)",
+      "gloss_stems": [
+        "اتفاقي",
+        "مستوى الخدمة",
+        "التزام"
+      ],
+      "exclude_context": "Action-Item\\s+SLA"
+    },
+    {
+      "term": "MTTR",
+      "canonical_gloss": "متوسط زمن الاستعادة (`MTTR`)",
+      "gloss_stems": [
+        "استعادة",
+        "تعافي",
+        "متوسط"
+      ]
+    },
+    {
+      "term": "MTBF",
+      "canonical_gloss": "متوسط الزمن بين الأعطال (`MTBF`)",
+      "gloss_stems": [
+        "أعطال",
+        "عطل",
+        "متوسط"
+      ]
+    },
+    {
+      "term": "RTO",
+      "canonical_gloss": "هدف زمن الاستعادة (`RTO`)",
+      "gloss_stems": [
+        "استعادة",
+        "تعافي",
+        "زمن"
+      ]
+    },
+    {
+      "term": "RPO",
+      "canonical_gloss": "هدف نقطة الاستعادة (`RPO`)",
+      "gloss_stems": [
+        "استعادة",
+        "فقدان بيانات",
+        "نقطة"
+      ]
+    },
+    {
+      "term": "EWMA",
+      "canonical_gloss": "المتوسط المرجّح أسيًا (`EWMA`)",
+      "gloss_stems": [
+        "مرجح",
+        "متوسط",
+        "أسي"
       ]
     }
   ]
