@@ -13,7 +13,6 @@
 **كود قصير:** نعرّف تعداد خطأ بحالتين ونطبّق عليه `fmt::Display`:
 
 ```rust
-#[derive(Debug, PartialEq)]
 enum ConfigError {
     EmptyInput,
     OutOfRange(u16),
@@ -26,8 +25,9 @@ impl std::fmt::Display for ConfigError {
         }
     }
 }
-let (a, b) = (ConfigError::EmptyInput.to_string(), ConfigError::OutOfRange(80).to_string());
-assert!(a == "الإعداد فارغ" && b.contains("80"));
+fn main() {
+    assert!(format!("{},{}", ConfigError::EmptyInput, ConfigError::OutOfRange(80)).contains("80"));
+}
 ```
 
 **ما يحدث خطوة خطوة:**

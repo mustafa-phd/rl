@@ -38,6 +38,9 @@ _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
 
 _PEDAGOGICAL_L1_3_USE_IMPORT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
 
+OPENING_FN_MAIN_MIN_LINES = 5
+OPENING_FN_MAIN_MAX_LINES = 15
+
 
 LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     _LEVEL_01_README_REL: _LessonPedagogySpec(
@@ -169,7 +172,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             _PedagogyGatedRule(
                 "cargo_run",
                 _PEDAGOGICAL_L1_1_FN_MAIN_RE,
-                "Lesson 1.1 early concept snippet wraps code in `fn main()` before the closing Cargo run section; omit `fn main()` boilerplate and rely on background auto-wrapping",
+                "Lesson 1.1 mid-lesson concept snippet wraps code in `fn main()` before the closing Cargo run section; omit `fn main()` boilerplate and rely on background auto-wrapping",
                 check_code=True,
                 check_prose=False,
             ),

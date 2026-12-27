@@ -19,11 +19,13 @@ fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.len() >= b.len() { a } else { b }
 }
 
-let s1 = String::from("systems");
-let s2 = "rust";
-let res = longest(&s1, s2);
-println!("الأطول: {res}");
-// الأطول: systems
+fn main() {
+    let s1 = String::from("systems");
+    let s2 = "rust";
+    let res = longest(&s1, s2);
+    println!("الأطول: {res}");
+    // الأطول: systems
+}
 ```
 
 **ما يحدث خطوة خطوة:**
