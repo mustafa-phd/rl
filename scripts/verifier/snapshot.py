@@ -27,6 +27,17 @@ _CACHED_FILENAMES = frozenset({"Cargo.toml", "مصادر.txt"})
 _INTERNAL_DOC_FILES = frozenset({"AGENTS.md"})
 _INTERNAL_DOC_DIRS = frozenset({".github", "scripts"})
 _NON_NUMBERED_COURSE_TRACKS = frozenset({"principal-judgment"})
+RUST_WORKSPACE_ROOTS: Tuple[str, ...] = ("examples", "exercises", "capstones")
+
+
+def iter_rust_workspace_roots(repo_root: pathlib.Path) -> Tuple[Tuple[str, pathlib.Path], ...]:
+    """Return `(root_name, root_dir)` pairs for existing Rust workspace/capstone roots."""
+    roots: List[Tuple[str, pathlib.Path]] = []
+    for ws_name in RUST_WORKSPACE_ROOTS:
+        ws_dir = repo_root / ws_name
+        if ws_dir.is_dir():
+            roots.append((ws_name, ws_dir))
+    return tuple(roots)
 
 
 def is_course_track_dir(dir_name: str) -> bool:
@@ -210,7 +221,7 @@ class RepoSnapshot:
         if "مصادر.txt" in text_map or "مصادر.txt" in all_rels:
             policy_extra.append(root / "مصادر.txt")
         policy_extra.extend(root / r for r in manifest_rels)
-        for prefix in ("examples/", "exercises/"):
+        for prefix in tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS):
             policy_extra.extend(root / r for r in rs_rels if r.startswith(prefix))
         policy_extra.extend(root / r for r in sh_rels)
         policy_extra.extend(root / r for r in workflow_rels)

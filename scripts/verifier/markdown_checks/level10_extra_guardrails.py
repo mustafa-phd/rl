@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import re
 from typing import List
@@ -10,6 +11,12 @@ from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import snapshot_read_text
+
+from .level10_xdp_mmio_guardrails import (  # noqa: F401
+    _has_unsafe_get_ptr,
+    verify_level10_04_xdp_operational_safety,
+    verify_level10_mmio_bitmask_add_guard,
+)
 
 _ORDERING_SHADOW_ALIAS_RE = re.compile(
     r"\buse\s+[^;]*\bOrdering\s+as\s+Ord\b"
@@ -22,8 +29,6 @@ _CODE_GOLF_HT_RE = re.compile(r"\blet\s*\(\s*h\s*,\s*t\s*\)\s*=")
 _SINGLE_LETTER_MACRO_RE = re.compile(r"\bmacro_rules!\s+[a-z]\b")
 _MAGIC_513_BOUND_RE = re.compile(r"\bn\s*<\s*513\b")
 _STALE_FIXED_BUF_UNSAFE_LINK_RE = re.compile(r"stack-buf-primitives/src/fixed_buf\.rs")
-_XDP_HELPER_FN_RE = re.compile(r"\b(?:pub\s+)?fn\s+(ptr_at|read_at)\s*(?:<[^>]*>)?\s*\([^)]*XdpContext")
-_XDP_14_PLUS_TOT_RE = re.compile(r"\b14\s*\+\s*(?:tot|total_len)\b")
 _SPI_TX_FN_SIG_RE = re.compile(r"\bfn\s+transaction\b")
 _SPI_TX_OPS_ITER_RE = re.compile(r"\bfor\s+\w+\s+in\s+ops\b|\bops\.(?:iter_mut|iter|into_iter)\s*\(")
 _I2C_NACK_ASSERT_RE = re.compile(r"\b(assert_eq|assert)!\s*\(")
@@ -40,39 +45,22 @@ _DELAY_MS_10K_CALL_RE = re.compile(r"\.delay_ms\s*\(\s*10_000\s*\)")
 _EX10_HAL_10K_TEST_RE = re.compile(
     r"\.delay_ms\s*\(\s*10_000\s*\)|\bpulse_reset_with_delay\s*\([^)]*\b10_000\b", re.S
 )
-_NON_IPV4_FAIL_CLOSED_RE = re.compile(r"!=\s*0x0800\s*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S)
-_NON_IPV4_XDP_PASS_RE = re.compile(r"!=\s*0x0800\s*\{[^}]*XDP_PASS", re.S)
-_NON_IPV4_OK_NONE_OR_PASS_RE = re.compile(
-    r"!=\s*0x0800\s*\{[^}]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS)", re.S
-)
-_WILDCARD_PROTO_FAIL_CLOSED_RE = re.compile(
-    r"_\s*=>\s*(?:\{[^}]*(?:Err\s*\(|XDP_DROP)[^}]*\}|[^,}\n]*(?:Err\s*\(|XDP_DROP))", re.S
-)
-_WILDCARD_PROTO_XDP_PASS_RE = re.compile(
-    r"_\s*=>\s*(?:\{[^}]*XDP_PASS[^}]*\}|[^,}\n]*XDP_PASS)", re.S
-)
-_WILDCARD_PROTO_OK_NONE_OR_PASS_RE = re.compile(
-    r"_\s*=>\s*(?:\{[^}]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS)[^}]*\}|[^,}\n]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS))",
-    re.S,
-)
-_MAGIC_DROP_ONE_RE = re.compile(r"\{\s*1\s*\}\s*else|return\s+Ok\s*\(\s*1\s*\)")
-_IPV4_VER_FAIL_CLOSED_RE = re.compile(
-    r"(?:>>\s*4\s*\)?\s*!=\s*4|\bver(?:sion)?\s*!=\s*4)[^{;]*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S
-)
-_IPV4_HL_FAIL_CLOSED_RE = re.compile(
-    r"(?:\b(?:hl|hdr_len|ipv4_hlen)\s*<\s*20\b|\bihl\s*<\s*5\b)[^{;]*\{[^}]*(?:Err\s*\(|XDP_DROP)",
-    re.S,
-)
-_IPV4_TOT_FAIL_CLOSED_RE = re.compile(
-    r"\b(?:tot|total_len)\s*<\s*(?:hl|hdr_len|ipv4_hlen)\b[^{;]*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S
-)
-_UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
-_GET_PTR_CALL_RE = re.compile(r"\.\s*get_ptr\s*\(")
-_UNSAFE_FN_GET_PTR_RE = re.compile(r"\bunsafe\s+fn\s+get_ptr\b")
 _STALE_AMP_PORTS_RE = re.compile(r"\[\s*19\s*,\s*11211\s*\]")
 _BLOCKED_23_2323_RE = re.compile(r"\[\s*23\s*,\s*2323\s*\]")
-_SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh"})
 _QEMU_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh", "toml"})
+_FN_MUT_BOUND_RE = re.compile(r"\bFnMut\b")
+_ASSERT_MACRO_RE = re.compile(r"\bassert(?:_eq|_ne)?!\s*\(")
+# Exact verbatim pre-existing `main` blocks in untouched Level 10.2b lesson (strict file lock).
+_PREEXISTING_L10_2B_FNMUT_PIN = frozenset({
+    ("level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md", "a2b1984a30a9"),
+})
+_PREEXISTING_L10_2B_MOCKSPITX_PIN = frozenset({
+    ("level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md", "725c0400bf71"),
+})
+
+
+def _block_hash_prefix(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
 
 
 def _extract_braced_item(text: str, start: int) -> str | None:
@@ -90,15 +78,6 @@ def _extract_braced_item(text: str, start: int) -> str | None:
             if depth == 0:
                 return text[brace_open : idx + 1]
     return None
-
-
-def _has_unsafe_get_ptr(masked_code: str) -> bool:
-    """Return True if any brace-balanced `unsafe { ... }` block calls `.get_ptr(`."""
-    return any(
-        (blk := _extract_braced_item(masked_code, m.start())) is not None
-        and bool(_GET_PTR_CALL_RE.search(blk))
-        for m in _UNSAFE_BLOCK_RE.finditer(masked_code)
-    )
 
 
 def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
@@ -143,25 +122,6 @@ def _extract_all_fn_bodies(code: str, fn_name: str, *, already_masked: bool = Fa
     """Extract all `{ ... }` bodies of `fn <fn_name>(...)`, skipping bodyless `;` declarations."""
     masked = code if already_masked else lex_rust2024_via_audit(code).masked_code
     return [b for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", masked) if (b := _extract_fn_sig_and_body(masked, m.end())[1]) is not None]
-
-
-def _preceding_attr_lines(masked: str, pos: int) -> str:
-    """Return contiguous `#[...]` attribute text immediately preceding `pos`."""
-    nl = masked.rfind("\n", 0, pos)
-    same = masked[nl + 1 : pos]
-    if (sep := max(same.rfind(";"), same.rfind("}"))) != -1:
-        return same[sep + 1 :]
-    lines = masked[:pos].splitlines()
-    lines = lines[:-1] if (nl != pos - 1 and lines) else lines
-    acc: List[str] = []
-    for ln in reversed(lines):
-        if not (s := ln.strip()):
-            continue
-        if (s.startswith(("#[", "]")) or acc) and not s.endswith((";", "}")):
-            acc.append(s)
-        else:
-            break
-    return "\n".join(reversed(acc)) + "\n" + same
 
 
 def _has_i2c_nack_assert(code: str) -> bool:
@@ -317,6 +277,12 @@ def verify_level10_02b_real_hal_mocks(
                 errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must implement `SpiDevice for MockSpi` and `OutputPin for MockValve`")
             if "assert" in sec3c_code and ("PressureGauge" not in sec3c_code or ".sample_and_flag(" not in sec3c_code):
                 errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()`")
+            for b3c in sec3c_blocks:
+                b3c_masked = lex_rust2024_via_audit(b3c.body).masked_code
+                if _FN_MUT_BOUND_RE.search(b3c_masked) and (rel_posix, _block_hash_prefix(b3c.body)) not in _PREEXISTING_L10_2B_FNMUT_PIN:
+                    errors.append(
+                        f"{rel_posix}:{b3c.line_no}: level10-hal-mock-trait lint: Section 3.ج must not substitute `FnMut` closures for real `SpiDevice`/`OutputPin` trait mocks"
+                    )
     for block in rust_blocks:
         code = strip_line_comments(block.body)
         if re.search(r"\bfn\s+strobe_latch\b", code):
@@ -453,6 +419,12 @@ def verify_level10_02b_mock_driver_invocations(
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver")
             if "fn run_tx(" in code:
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`")
+            if "MockSpiTx" not in code and (rel_posix, _block_hash_prefix(block.body)) not in _PREEXISTING_L10_2B_MOCKSPITX_PIN:
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must define and use `MockSpiTx`")
+            if not _SPI_TX_FN_SIG_RE.search(code):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `fn transaction(...)`")
+            if not _ASSERT_MACRO_RE.search(code):
+                errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must include assertions (`assert!`/`assert_eq!`) verifying the transaction")
             impl_spi_m = re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code)
             impl_spi_body = _extract_braced_item(code, impl_spi_m.start()) if impl_spi_m is not None else None
             tx_m = _SPI_TX_FN_SIG_RE.search(impl_spi_body) if impl_spi_body is not None else None
@@ -494,95 +466,3 @@ def verify_level10_02b_mock_driver_invocations(
             errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: `embedded-hal-mock` `#[test]` must define and invoke the real `read_chip_id(...)` driver")
     if has_appendix and not found_eh_mock:
         errors.append(f"{rel_posix}:1: level10-hal-real-driver-mock lint: Lesson 10.2b appendix must include an `embedded_hal_mock` `#[test]` block")
-
-
-def verify_level10_04_xdp_operational_safety(
-    file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
-    repo_root: pathlib.Path | None = None,
-) -> None:
-    """Enforce Lesson 10.4 XDP fail-open (`ARP`/`IPv6`/`ICMP`), fail-closed IPv4/TCP bounds, safe `get_ptr`, and `veth`/`bpf-linker`."""
-    has_h2 = bool(_H2_HEADING_RE.search(text))
-    found_try_xdp = found_parse_l4 = found_xdp_entry = False
-    shell_bodies: List[str] = []
-
-    for block in extract_fenced_blocks(file_path, text):
-        lang = block.info_tokens[0].lower() if block.info_tokens else ""
-        if lang in _SHELL_FENCE_LANGS:
-            shell_bodies.append(block.body)
-            continue
-        if not is_rust_fence_info(block.info):
-            continue
-        code = lex_rust2024_via_audit(block.body).masked_code
-
-        if _has_unsafe_get_ptr(code):
-            errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `HashMap::get_ptr` is safe in `aya-ebpf` 0.1; do not wrap `.get_ptr(...)` in `unsafe`")
-
-        if "// ❌" not in block.body and "compile_fail" not in block.info_tokens:
-            for helper_m in _XDP_HELPER_FN_RE.finditer(code):
-                if "#[inline(always)]" not in _preceding_attr_lines(code, helper_m.start()):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `fn {helper_m.group(1)}` packet-bounds helper must be annotated with `#[inline(always)]` for the eBPF verifier")
-
-        for xdp_entry_body in _extract_all_fn_bodies(code, "xdp_firewall", already_masked=True):
-            if "#[xdp]" in code:
-                found_xdp_entry = True
-            if not re.search(r"\btry_xdp_firewall\s*\(", xdp_entry_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `#[xdp] pub fn xdp_firewall` must delegate packet parsing to `try_xdp_firewall(...)`")
-
-        for try_m in re.finditer(r"\bfn\s+try_xdp_firewall\b", code):
-            try_params, try_body = _extract_fn_sig_and_body(code, try_m.end())
-            if try_params is None or try_body is None:
-                continue
-            first_param = try_params.split(",", 1)[0].strip()
-            if re.match(r"^_\w*\s*:", first_param) or not re.search(r"\bctx\b", try_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must inspect `ctx` instead of acting as a hardcoded stub")
-            if "0x0800" in try_body or "XDP_" in try_body or "match" in try_body or "ip[" in try_body:
-                found_try_xdp = True
-                if _NON_IPV4_FAIL_CLOSED_RE.search(try_body) or not _NON_IPV4_XDP_PASS_RE.search(try_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`")
-                if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(try_body) or not _WILDCARD_PROTO_XDP_PASS_RE.search(try_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`")
-                if _MAGIC_DROP_ONE_RE.search(try_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must use named `XDP_DROP` instead of magic numeric literal `1`")
-                if not _IPV4_VER_FAIL_CLOSED_RE.search(try_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must fail-closed (`Err(())`) on invalid IPv4 version (`!= 4`)")
-                if not (_IPV4_HL_FAIL_CLOSED_RE.search(try_body) and _IPV4_TOT_FAIL_CLOSED_RE.search(try_body)):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate fail-closed IPv4 header length (`hl < 20` / `ihl < 5`) and total length (`tot < hl`)")
-                if not _XDP_14_PLUS_TOT_RE.search(try_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `try_xdp_firewall` must validate `14 + tot` packet bounds against `ctx.data_end()`")
-
-        for inspect_body in _extract_all_fn_bodies(code, "inspect_l2_l4", already_masked=True):
-            for_m = re.search(r"\bfor\b", inspect_body)
-            loop_blk = _extract_braced_item(inspect_body, for_m.start()) if for_m is not None else None
-            post_loop = inspect_body[inspect_body.find(loop_blk, for_m.start()) + len(loop_blk) :] if (for_m and loop_blk) else ""
-            if not re.search(r"(?:is_vlan\s*\(|0x8100)[^{;]*\{[^}]*\bDrop\b", post_loop, re.S):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: `inspect_l2_l4` must fail closed (`Drop`) on a third stacked VLAN tag after the 2-tag loop")
-
-        for l2_body in _extract_all_fn_bodies(code, "parse_l2_l3", already_masked=True):
-            if "0x0800" in l2_body or has_h2:
-                if _NON_IPV4_FAIL_CLOSED_RE.search(l2_body) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(l2_body):
-                    errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)")
-
-        for l4_body in _extract_all_fn_bodies(code, "parse_l4_port", already_masked=True):
-            found_parse_l4 = True
-            if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(l4_body) or not _WILDCARD_PROTO_OK_NONE_OR_PASS_RE.search(l4_body):
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must fail-open (`Ok(None)` / `XDP_PASS`) for non-TCP/UDP protocols (`ICMP`)")
-            if "ptr_at::<[u8; 20]>" not in l4_body:
-                errors.append(f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must prove full 20-byte TCP header bounds via `ptr_at::<[u8; 20]>`")
-
-    if repo_root is not None:
-        aya_shim = repo_root / "tools" / "rl-snippet-externs" / "aya-ebpf" / "src" / "lib.rs"
-        if aya_shim.is_file() and _UNSAFE_FN_GET_PTR_RE.search(lex_rust2024_via_audit(snapshot_read_text(aya_shim)).masked_code):
-            errors.append("tools/rl-snippet-externs/aya-ebpf/src/lib.rs:1: level10-xdp-safety lint: `HashMap::get_ptr` in `aya-ebpf` host shim must be a safe `pub fn`, not `unsafe fn`")
-
-    if has_h2:
-        if not found_try_xdp:
-            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include a fail-open `try_xdp_firewall` XDP handler")
-        if not found_xdp_entry and "## ملحق:" in text:
-            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `#[xdp] pub fn xdp_firewall` entry point")
-        if not found_parse_l4:
-            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `parse_l4_port` with 20-byte TCP bounds proof")
-        shell_text = "\n".join(shell_bodies)
-        if "ip netns" not in shell_text or "veth" not in shell_text:
-            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include safe isolated `veth` + `ip netns` testing commands in a shell block")
-        if "bpf-linker" not in shell_text or ("aya-template" not in shell_text and "bpfel-unknown-none" not in shell_text):
-            errors.append(f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include `aya` / `bpf-linker` build commands in a shell block")

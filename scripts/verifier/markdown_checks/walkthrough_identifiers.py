@@ -11,6 +11,12 @@ from verifier.core import (
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text
 
+from .walkthrough_extra_checks import (
+    check_walkthrough_assertion_claim_parity,
+    check_walkthrough_binding_and_assertion_parity,
+    verify_no_duplicate_walkthrough_headings,
+)
+
 
 _WALKTHROUGH_HEADING_RE = re.compile(
     r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
@@ -32,7 +38,7 @@ _QUALIFIED_PATH_SPAN_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\([^)]*\))?$"
 )
 _SNAKE_IDENT_SPAN_RE = re.compile(r"^[a-z][a-z0-9]*_[a-z0-9_]+(?:\([^)]*\))?$")
-_SELF_FIELD_SPAN_RE = re.compile(r"^self\.([a-z_][a-z0-9_]*)$")
+_SELF_FIELD_SPAN_RE = re.compile(r"^self\.([a-z_][a-z0-9_]*|\d+)$")
 _BARE_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\(([^)]*)\)$")
 _MACRO_CALL_SPAN_RE = re.compile(r"^(println|eprintln|assert_eq|assert_ne|assert)!$")
 _PASCAL_TYPE_SPAN_RE = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
@@ -43,7 +49,7 @@ _IGNORED_PASCAL_WALKTHROUGH_TERMS: frozenset[str] = frozenset(
         "JavaScript", "TypeScript", "GraphQL", "WebSocket", "WebAuthn",
         "PostgreSQL", "OpenTelemetry", "CycloneDX", "HashDoS", "DataLoader",
         "SipHash", "StackCanary", "ShadowStack", "RootDir", "ParentDir",
-        "AllowAll", "DenyRoot", "CanonicalSubjectId", "ClientKeyShare",
+        "CanonicalSubjectId", "ClientKeyShare",
         "PartiallyEnforced", "O4B", "ZeroCopy", "UseAfterFree", "DoubleFree",
         "TypeState", "Typestate", "NewType", "Newtype", "FastPath", "HotPath",
         "ColdPath", "ReadOnly", "WriteOnly", "FailClosed", "FailOpen",
@@ -72,6 +78,7 @@ _IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
         "FFI_ERR_NULL", "FFI_ERR_PANIC",
         "SECCOMP_FILTER_FLAG_TSYNC", "SECCOMP_RET_LOG", "KILL_PROCESS",
         "PTR_TO_PACKET", "XDP_DROP", "XDP_PASS",
+        "RUST_BACKTRACE", "RUST_LOG", "RUST_LIB_BACKTRACE",
     }
 )
 _ERROR_CODE_RE = re.compile(r"^E\d{4}$")
@@ -401,8 +408,9 @@ def _check_preceding_snippet_local_parity(
         return
 
     if (
-        rel_posix.startswith("level-09-networking-crypto-and-pqc/")
-        and _UPPER_CONST_SPAN_RE.match(s)
+        _UPPER_CONST_SPAN_RE.match(s)
+        and not wt_has_comp_ref
+        and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
         and s not in _IGNORED_PROTOCOL_CONSTS
         and s not in preceding_idents
     ):
@@ -464,6 +472,7 @@ def verify_walkthrough_identifier_parity(
         return
 
     wt_ranges = _find_walkthrough_ranges(lines)
+    verify_no_duplicate_walkthrough_headings(rel_posix, wt_ranges, blocks, lines, errors)
     if rel.name != "advanced-hardening.md":
         _verify_core_h2_walkthrough_presence(
             rel_posix, text, len(lines), rust_blocks, wt_ranges, errors
@@ -522,8 +531,17 @@ def verify_walkthrough_identifier_parity(
             if not _STEP_LIST_ITEM_RE.match(raw):
                 continue
             has_comp_ref = bool(_EXPLICIT_COMPANION_REF_RE.search(raw))
+            check_walkthrough_assertion_claim_parity(
+                rel_posix, ln_no, raw, last_rust_body, preceding_body,
+                has_comp_ref, wt_has_comp_ref, errors,
+            )
             for m in INLINE_CODE_RE.finditer(raw):
                 span = m.group(0).strip("`")
+                check_walkthrough_binding_and_assertion_parity(
+                    rel_posix, ln_no, raw, span, m.start(), last_rust_body,
+                    preceding_body, last_rust_idents, preceding_idents,
+                    has_comp_ref, wt_has_comp_ref, _EXAMPLE_PREFIX_RE, errors,
+                )
                 _check_preceding_snippet_local_parity(
                     rel_posix,
                     ln_no,

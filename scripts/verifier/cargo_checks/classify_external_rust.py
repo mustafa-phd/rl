@@ -97,12 +97,17 @@ def classify_external_rust_block(
     )
     if first_nonempty.startswith(("// [ليلي:", "// [no_std:")):
         return None
-    if first_nonempty.startswith("// [أداة:") and not _BUILD_RS_TOOL_TAG_RE.match(first_nonempty):
-        return None
 
     masked = lex_rust2024_via_audit(block.body).masked_code
     if not masked.strip():
         return None
+    if first_nonempty.startswith("// [أداة:") and not _BUILD_RS_TOOL_TAG_RE.match(first_nonempty):
+        host_l10_hit = bool(
+            available_externs is not None
+            and (set(_EXT_IDENT_RE.findall(masked)) & (LEVEL10_HOST_EXTERNAL_CRATES & available_externs))
+        )
+        if not host_l10_hit:
+            return None
     if _EXT_NIGHTLY_FEATURE_RE.search(masked):
         return None
     if _has_unavailable_external_crate(masked, available_externs, raw_code=block.body):
@@ -114,7 +119,7 @@ def classify_external_rust_block(
     if "ignore" in tokens:
         # Allow host-compilable Level 10 external blocks tagged `rust,ignore` when their
         # Level 10 host crate(s) are explicitly present in `available_externs`.
-        if available_externs is None or not first_nonempty.startswith("// [خارجي:"):
+        if available_externs is None or not first_nonempty.startswith(("// [خارجي:", "// [أداة:")):
             return None
         masked_idents = set(_EXT_IDENT_RE.findall(masked))
         if not (masked_idents & (LEVEL10_HOST_EXTERNAL_CRATES & available_externs)):

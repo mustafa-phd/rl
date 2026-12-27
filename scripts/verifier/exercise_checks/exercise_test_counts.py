@@ -15,7 +15,8 @@ from verifier.core import (
 from verifier.snapshot import snapshot_read_text
 
 from .test_count_helpers import (
-    _check_exercises_readme_count_row, _check_level_readme_exercise_counts,
+    _check_exercises_readme_count_row, _check_level_readme_compile_fail_counts,
+    _check_level_readme_exercise_counts, _count_crate_compile_fail_doctests,
     _count_crate_test_functions_by_file, _resolve_effective_file_test_counts,
 )
 
@@ -68,12 +69,22 @@ def verify_exercise_test_counts(
         lvl_readme = level_readmes_by_num.get(lvl_m.group(1))
         if lvl_readme is None:
             continue
+        lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
+        lvl_text = snapshot_read_text(lvl_readme)
         _check_level_readme_exercise_counts(
             member,
             actual_count,
             effective_file_counts,
-            lvl_readme.relative_to(repo_root).as_posix(),
-            snapshot_read_text(lvl_readme),
+            lvl_rel,
+            lvl_text,
+            errors,
+        )
+        actual_cf_count = _count_crate_compile_fail_doctests(crate_dir)
+        _check_level_readme_compile_fail_counts(
+            member,
+            actual_cf_count,
+            lvl_rel,
+            lvl_text,
             errors,
         )
 

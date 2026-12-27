@@ -43,11 +43,29 @@ class TestWave9DAyaHostCompilationAndRuntimeMarker(unittest.TestCase):
 
         lesson_path = REPO_ROOT / "level-10-os-nostd-and-ebpf" / "04-ebpf-kernel-observability-aya.md"
         text = lesson_path.read_text(encoding="utf-8")
-        aya_ebpf_blocks = [
+        all_rust_blocks = [
             b
             for b in verify_course.extract_fenced_blocks(lesson_path, text)
+            if b.info_tokens and b.info_tokens[0] == "rust"
+        ]
+        aya_referenced = [
+            b for b in all_rust_blocks if "aya_ebpf" in b.body or "aya-ebpf" in b.body
+        ]
+        aya_ebpf_blocks = [
+            b
+            for b in aya_referenced
             if classify_external_rust_block(b, available_externs={"aya_ebpf"}) is not None
         ]
+        skipped_aya = [
+            b.line_no
+            for b in aya_referenced
+            if classify_external_rust_block(b, available_externs={"aya_ebpf"}) is None
+        ]
+        self.assertEqual(
+            skipped_aya,
+            [],
+            f"Expected 0 skipped aya-ebpf blocks in Lesson 10.4, got skipped lines: {skipped_aya}",
+        )
         self.assertGreaterEqual(len(aya_ebpf_blocks), 6, "Expected all Lesson 10.4 aya-ebpf blocks")
         for blk in aya_ebpf_blocks:
             self.assertEqual(

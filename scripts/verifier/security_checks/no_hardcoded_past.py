@@ -6,8 +6,8 @@ import pathlib
 import re
 from typing import List
 from verifier.core import CodeBlock, extract_fenced_blocks
-from verifier.rust_audit import strip_line_comments
-from verifier.snapshot import is_course_track_dir, snapshot_read_text, snapshot_rel_posix
+from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix
 
 from .shared_primitive_deduplication import (
     _AUTH_TOKEN_CONTEXT_RE, _DETERMINISTIC_CLOCK_ALLOW_RE, _HARDCODED_2023_TIMESTAMP_RE,
@@ -122,6 +122,52 @@ def verify_concurrency_limit_per_route_guardrail(
                 "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
             )
             return
+
+
+def verify_rust_file_concurrency_limit_per_route(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)`
+    in Rust source files under `examples/`, `exercises/`, and `capstones/`."""
+    if file_path.suffix != ".rs":
+        return
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
+    rel_parts = rel_posix.split("/")
+    if not rel_parts or rel_parts[0] not in RUST_WORKSPACE_ROOTS:
+        return
+    if any(part in ("tests", "benches", "drills") for part in rel_parts):
+        return
+    if "ConcurrencyLimitLayer" not in text or "Router::new" not in text:
+        return
+
+    prod_text = strip_cfg_test_via_audit(text)
+    code_no_comments = strip_line_comments(prod_text)
+    if not _CONCURRENCY_LIMIT_LAYER_RE.search(code_no_comments):
+        return
+    if _SERVER_WIDE_SERVICE_BUILDER_RE.search(code_no_comments):
+        return
+
+    offset = 0
+    for stmt in code_no_comments.split(";"):
+        stmt_len = len(stmt) + 1
+        if (
+            _ROUTER_NEW_RE.search(stmt)
+            and len(_ROUTER_ROUTE_CALL_RE.findall(stmt)) >= 2
+            and _ROUTER_LAYER_CONCURRENCY_RE.search(stmt)
+        ):
+            m = _ROUTER_LAYER_CONCURRENCY_RE.search(stmt)
+            line_no = code_no_comments.count("\n", 0, offset + (m.start() if m else 0)) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: concurrency-limit-per-route lint: multi-route "
+                "`Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
+                "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
+                "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
+            )
+            return
+        offset += stmt_len
 
 
 _L05_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")

@@ -52,6 +52,8 @@ from verifier.snapshot import (
     get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
 )
 
+from .typestate_sealed_rules import verify_sealed_typestate_extra_rules
+
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
 
@@ -186,6 +188,7 @@ def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> N
                 "provide an explicit constructor (e.g., `new()`) on the initial state instead "
                 "(or tag intentional demos with `// typestate-lint: allow`)"
             )
+    verify_sealed_typestate_extra_rules(code, masked, loc, errors)
 
 
 def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, errors: List[str]) -> None:

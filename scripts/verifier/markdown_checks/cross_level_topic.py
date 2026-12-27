@@ -11,14 +11,17 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     BASIC_SYNTAX_RETEACH_RULES, CROSS_LEVEL_TOPIC_OWNERS, CrossLevelTopicOwnershipRule,
     INLINE_CODE_RE, LEVEL_DIR_NUM_RE, LINK_RE, Stats, collect_markdown_files,
-    strip_fenced_blocks_for_links,
+    extract_fenced_blocks, strip_fenced_blocks_for_links,
 )
+from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import classify_block, strip_line_comments
 from verifier.snapshot import snapshot_read_text
 
 from .lesson_readme_backlink import (
     _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
     _split_non_fenced_sections,
 )
+from .level06_wave10a_guards import has_local_black_box_disclaimer
 
 
 def _check_domain_topic_ownership(
@@ -211,6 +214,21 @@ def verify_scientific_claims(
                 "guarantee — add an explicit non-cryptographic disclaimer and point production "
                 "code to `subtle::ConstantTimeEq`"
             )
+
+    if rel.startswith(("level-06-", "level-09-")) and not rel.endswith("/README.md") and "black_box(" in text:
+        for block in extract_fenced_blocks(file_path, text):
+            if not is_rust_fence_info(block.info):
+                continue
+            if classify_block(block)[0] == "compile_fail" or "// ❌" in block.body:
+                continue
+            if "black_box(" not in strip_line_comments(block.body):
+                continue
+            if not has_local_black_box_disclaimer(text, block):
+                errors.append(
+                    f"{rel}:{block.line_no}: scientific-accuracy lint: `black_box(` in security/crypto "
+                    "lesson snippet requires a local non-cryptographic disclaimer (inside the same "
+                    "section or `<details>` block) pointing to `subtle::ConstantTimeEq`"
+                )
 
 
 HEADING_RE = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
