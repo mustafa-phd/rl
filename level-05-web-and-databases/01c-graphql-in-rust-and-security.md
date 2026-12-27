@@ -340,7 +340,7 @@ async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -
 ```rust
 use std::collections::HashMap;
 
-// ❌ [runtime] مشاركة كاش DataLoader على مستوى التطبيق يُسرّب بيانات مستأجر لآخر!
+// ❌ [runtime] مشاركة التخزين المؤقت لـ DataLoader على مستوى التطبيق تُسرّب بيانات مستأجر لآخر!
 fn fetch_cached(cache: &mut HashMap<u64, &'static str>, tenant: &str, id: u64) -> &'static str {
     if let Some(&hit) = cache.get(&id) {
         return hit; // خطأ أمني قاتل: يعيد مستند tenant-a إلى tenant-b!

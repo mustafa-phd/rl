@@ -14,6 +14,7 @@ from verifier.rust_audit import symbol_index_via_audit
 
 from .arabic_glossary_registry import (
     CONTEXT_AWARE_CALQUE_RULES,
+    SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
     SCOPE_MARKDOWN_AND_RUST_COMMENTS,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
@@ -122,6 +123,34 @@ _INLINE_CODE_STRIP_RE = re.compile(r"`[^`]*`")
 _URL_STRIP_RE = re.compile(r"https?://\S+")
 
 
+_FENCED_TEXT_INFO_TOKENS = frozenset({"text", "txt", "plaintext"})
+_FENCED_BASH_INFO_TOKENS = frozenset({"bash", "sh", "shell", "zsh"})
+
+
+def _extract_bash_comment(line: str) -> Optional[str]:
+    stripped = line.lstrip()
+    if stripped.startswith("#"):
+        return stripped
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[idx:]
+    return None
+
+
 def _check_arabic_terminology_text(
     rel_posix: str,
     line_no: int,
@@ -129,29 +158,49 @@ def _check_arabic_terminology_text(
     errors: List[str],
     *,
     in_rust_comment: bool = False,
+    fenced_kind: Optional[str] = None,
 ) -> None:
-    scope = " (in Rust comment)" if in_rust_comment else ""
-    m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(text)
-    if m_rand:
-        errors.append(
-            f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
-            f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
-        )
-    m_reactor = _ARABIC_REACTOR_TERM_RE.search(text)
-    if m_reactor:
-        term = m_reactor.group(0).strip()
-        errors.append(
-            f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
-            f"`{term}`; use the English technical term `Reactor` instead"
-        )
-    for pat, guidance in _ARABIC_CALQUE_LEXICON:
-        if pat.search(text):
+    if fenced_kind == "text":
+        scope = " (in fenced text block)"
+    elif fenced_kind == "bash_comment":
+        scope = " (in fenced bash comment)"
+    elif in_rust_comment:
+        scope = " (in Rust comment)"
+    else:
+        scope = ""
+
+    if fenced_kind not in ("text", "bash_comment"):
+        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(text)
+        if m_rand:
             errors.append(
-                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
+                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
+                f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
             )
+        m_reactor = _ARABIC_REACTOR_TERM_RE.search(text)
+        if m_reactor:
+            term = m_reactor.group(0).strip()
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
+                f"`{term}`; use the English technical term `Reactor` instead"
+            )
+        for pat, guidance in _ARABIC_CALQUE_LEXICON:
+            if pat.search(text):
+                errors.append(
+                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
+                )
+
     prose_only = _URL_STRIP_RE.sub(" ", _INLINE_CODE_STRIP_RE.sub(" ", text))
     for rule in CONTEXT_AWARE_CALQUE_RULES:
-        if in_rust_comment and rule.scope != SCOPE_MARKDOWN_AND_RUST_COMMENTS:
+        if fenced_kind in ("text", "bash_comment"):
+            if rule.scope != SCOPE_MARKDOWN_AND_FENCED_BLOCKS:
+                continue
+        elif fenced_kind == "rust_comment":
+            if rule.scope not in (
+                SCOPE_MARKDOWN_AND_RUST_COMMENTS,
+                SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
+            ):
+                continue
+        elif in_rust_comment and rule.scope != SCOPE_MARKDOWN_AND_RUST_COMMENTS:
             continue
         if rule.pattern.search(prose_only):
             if rule.allow_context is not None and rule.allow_context.search(text):
@@ -169,7 +218,8 @@ def verify_arabic_terminology_hygiene(
     errors: List[str],
 ) -> None:
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
-    repo `.md` files (prose and fenced Rust comments) and `.rs` comments/doc-comments."""
+    repo `.md` files (prose, fenced Rust comments, `text` diagrams, and `bash` comments)
+    and `.rs` comments/doc-comments."""
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
     suffix = rel.suffix.lower()
@@ -177,14 +227,40 @@ def verify_arabic_terminology_hygiene(
         for line_no, line in strip_fenced_blocks_for_links(text):
             _check_arabic_terminology_text(rel_posix, line_no, line, errors)
         for block in extract_fenced_blocks(file_path, text):
-            if not is_rust_fence_info(block.info):
+            if is_rust_fence_info(block.info):
+                for unit_line_no, unit_text in _iter_rust_comment_units(
+                    block.body.splitlines(), start_line_no=block.line_no + 1
+                ):
+                    _check_arabic_terminology_text(
+                        rel_posix,
+                        unit_line_no,
+                        unit_text,
+                        errors,
+                        in_rust_comment=True,
+                        fenced_kind="rust_comment",
+                    )
                 continue
-            for unit_line_no, unit_text in _iter_rust_comment_units(
-                block.body.splitlines(), start_line_no=block.line_no + 1
-            ):
-                _check_arabic_terminology_text(
-                    rel_posix, unit_line_no, unit_text, errors, in_rust_comment=True
-                )
+            first_tok = block.info_tokens[0].lower() if block.info_tokens else ""
+            if first_tok in _FENCED_TEXT_INFO_TOKENS:
+                for offset, raw_line in enumerate(block.body.splitlines(), start=1):
+                    _check_arabic_terminology_text(
+                        rel_posix,
+                        block.line_no + offset,
+                        raw_line,
+                        errors,
+                        fenced_kind="text",
+                    )
+            elif first_tok in _FENCED_BASH_INFO_TOKENS:
+                for offset, raw_line in enumerate(block.body.splitlines(), start=1):
+                    comment = _extract_bash_comment(raw_line)
+                    if comment is not None:
+                        _check_arabic_terminology_text(
+                            rel_posix,
+                            block.line_no + offset,
+                            comment,
+                            errors,
+                            fenced_kind="bash_comment",
+                        )
     elif suffix == ".rs":
         for unit_line_no, unit_text in _iter_rust_comment_units(
             text.splitlines(), start_line_no=1

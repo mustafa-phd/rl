@@ -74,7 +74,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const fn pack(ver: u32, val: u32) -> u64 { ((ver as u64) << 32) | (val as u64) }
 
 fn cas_versioned(slot: &AtomicU64, expected: u64, new_val: u32) -> Result<u64, u64> {
-    let next_ver = (expected >> 32) as u32 + 1;
+    let next_ver = ((expected >> 32) as u32).wrapping_add(1);
     slot.compare_exchange(expected, pack(next_ver, new_val), Ordering::AcqRel, Ordering::Acquire)
 }
 

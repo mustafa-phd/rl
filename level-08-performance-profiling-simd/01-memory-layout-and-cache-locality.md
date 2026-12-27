@@ -66,7 +66,7 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
 
   Unpadded (64B Cache Line واحدة يتنازع عليها Core 0 و Core 1):
   +----------+----------+--------------------------------------------+
-  | ctr_0 8B | ctr_1 8B | ... بقية سطر الكاش (48B) ...               |
+  | ctr_0 8B | ctr_1 8B | ... بقية سطر الذاكرة المخبأة (48B) ...     |
   +----------+----------+--------------------------------------------+
        ^          ^
     Core 0 (W)  Core 1 (W)  ==>  MESI Invalidate / Cache-Line Bouncing!
@@ -77,7 +77,7 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
   | ctr_0 8B |        padding 120B         | ctr_1 8B |        padding 120B         |
   +----------+-----------------------------+----------+-----------------------------+
 
-[2] AoS مقابل SoA داخل سطر كاش L1d (64 بايت) عند تحديث المواضع فقط (x += vx * dt):
+[2] AoS مقابل SoA داخل سطر الذاكرة المخبأة L1d (64 بايت) عند تحديث المواضع فقط (x += vx * dt):
 
   AoS — Vec<Particle { x, y, vx, vy, mass }> (20B/عنصر؛ 3 عناصر فقط/سطر + mass مهدرة):
   | x0 y0 vx0 vy0 [mass0] | x1 y1 vx1 vy1 [mass1] | x2 y2 vx2 vy2 [mass2] | .. |

@@ -146,7 +146,7 @@ criterion_main!(benches);
 # 1) توليد خريطة اللهب (Flamegraph) لكشف الدوال الأثقل على المعالج:
 cargo flamegraph --profile profiling --bin my-service
 
-# 2) قياس عدّادات العتاد (الدورات، التعليمات، التفرعات، إخفاقات الكاش و dTLB):
+# 2) قياس عدّادات العتاد (الدورات، التعليمات، التفرعات، إخفاقات الذاكرة المخبأة و dTLB):
 perf stat \
   -e cycles,instructions,branches,branch-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses \
   ./target/profiling/my-service
@@ -295,7 +295,7 @@ cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_
 cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares \
   | llvm-mca -mcpu=znver4
 
-# محاكاة حتمية لإخفاقات الكاش والتعليمات لبوابات CI على Linux:
+# محاكاة حتمية لإخفاقات الذاكرة المخبأة والتعليمات لبوابات CI على Linux:
 valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 ```
 

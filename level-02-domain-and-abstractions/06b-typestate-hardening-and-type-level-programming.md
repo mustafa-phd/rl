@@ -41,25 +41,25 @@ println!("size={}B", std::mem::size_of::<gate::Pending>());
 
 ```rust
 mod release_gate {
-    use std::marker::PhantomData as PD;
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    impl<T: sealed::Sealed> State for T {}
-    pub struct Pending(());
-    pub struct Approved(());
-    impl sealed::Sealed for Pending {}
-    impl sealed::Sealed for Approved {}
-    pub struct Gate<S: State>(String, PD<fn() -> S>);
-    impl Gate<Pending> { pub fn new(s: &str) -> Self { Self(s.into(), PD) } }
-    impl Gate<Pending> { pub fn approve(self) -> Gate<Approved> { Gate(self.0, PD) } }
-    impl Gate<Approved> { pub fn manifest(&self) -> String { format!("rel:{}", self.0) } }
-}
-println!("{}", release_gate::Gate::new("edge-api").approve().manifest()); // rel:edge-api
+  mod sealed { pub trait Sealed {} }
+  pub trait State: sealed::Sealed {}
+  impl<T: sealed::Sealed> State for T {}
+  pub struct Pending(());
+  pub struct Approved(());
+  impl sealed::Sealed for Pending {}
+  impl sealed::Sealed for Approved {}
+  pub struct Gate<S: State>(String, std::marker::PhantomData<fn() -> S>);
+  pub fn pending(s: &str) -> Gate<Pending> { Gate(s.into(), Default::default()) }
+  impl Gate<Pending> {
+    pub fn approve(self) -> Gate<Approved> { Gate(self.0, Default::default()) } }
+  impl Gate<Approved> { pub fn manifest(&self) -> String { format!("rel:{}", self.0) } } }
+println!("{}", release_gate::pending("edge-api").approve().manifest());
+// rel:edge-api
 ```
 
 **ما يحدث خطوة خطوة:**
 1. لا يستطيع الكود الخارجي بناء `Gate<Approved>` مباشرةً لأن حقول `Gate` خاصة، ولا ابتكار حالة مزوّرة لأن `mod sealed` خاصة.
-2. المسار الوحيد المتاح خارج الوحدة هو `Gate::new("edge-api").approve().manifest()` الذي يطبع `rel:edge-api`.
+2. المسار الوحيد المتاح خارج الوحدة هو `release_gate::pending("edge-api").approve().manifest()` الذي يطبع `rel:edge-api`.
 
 ### خطأ قريب (Near-Miss): `mod sealed` والحقول الخاصة ترفض التزوير وقت الترجمة
 
@@ -83,13 +83,13 @@ impl release_gate::State for ForgedOverride {}
 
 ```rust
 mod release_gate {
-    use std::marker::PhantomData as PD;
+    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
-    pub struct Gate<S: State> { svc: String, _s: PD<fn() -> S> }
+    pub struct Gate<S: State> { svc: String, _s: PhantomData<fn() -> S> }
 }
 // ❌ محاولة بناء Gate<Approved> حرفيًا متجاوزًا approve(...)
 let _forged = release_gate::Gate::<release_gate::Approved> {
@@ -104,50 +104,51 @@ let _forged = release_gate::Gate::<release_gate::Approved> {
 
 ## 2. الباني المؤمَّن بالأنواع (`Typestate Builder`): فرض الحقول الإلزامية وقت الترجمة
 
-**المشكلة في جملة:** في نمط `Builder` التقليدي، نسيان حقل إلزامي لا يُكتشف إلا وقت التشغيل عند استدعاء `build()`؛ كيف نجعله خطأ ترجمة؟
+**المشكلة في جملة:** في نمط `Builder` التقليدي، نسيان حقل إلزامي لا يُكتشف إلا وقت التشغيل عند استدعاء `build()`؛ كما أن ترك معاملات حالة الباني `H` و `P` دون ختم `mod sealed` يسمح للكود الخارجي بتمرير أنواع مزوّرة إلى `Builder<H, P>`.
 
-**تشبيه حسي واضح:** مثل **نموذج طلب إلكتروني لا يظهر فيه زر "إرسال" أصلًا** حتى تملأ خانتَي الاسم ورقم الهاتف؛ فلا توجد فرصة لإرسال نموذج ناقص.
+**تشبيه حسي واضح:** مثل **نموذج طلب إلكتروني رسمي مختوم لا يظهر فيه زر "إرسال" أصلًا** حتى تملأ خانتَي المضيف والمنفذ — وبفضل `mod sealed` وعلامة `Unset(())` الخاصة لا يستطيع أي طرف خارجي تزوير حالة خانة مكتملة؛ وحدود هذا التشبيه أن كل حقل إلزامي إضافي يزيد معاملات النوع في الباني، لذا نقتصر به على الحقول الحرجة أو نجمّع الحقول الاختيارية في هيكل إعدادات فرعي.
 
-**كود قصير:** تحمل `Unset` صفر بايت، وتحمل `Set<T>(T)` القيمة مباشرةً بلا `Option`، ولا تُعرَّف `build()` إلا على `<Set<String>, Set<u16>>` (وفي الإنتاج نختم `H` و `P` بـ `mod sealed` كما في القسم 1):
-
-```rust
-pub struct Unset;
-pub struct Set<T>(T);
-pub struct Builder<H, P>(H, P);
-impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset, Unset) } }
-impl<P> Builder<Unset, P> {
-    pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) }
-}
-impl<H> Builder<H, Unset> {
-    pub fn port(self, p: u16) -> Builder<H, Set<u16>> { Builder(self.0, Set(p)) }
-}
-impl Builder<Set<String>, Set<u16>> {
-    pub fn build(self) -> (String, u16) { (self.0.0, self.1.0) }
-}
-let cfg = Builder::new().port(8443).host("api.internal").build();
-assert_eq!(cfg, ("api.internal".to_string(), 8443));
-```
-
-**ما يحدث خطوة خطوة:**
-1. يبدأ `Builder::new()` بحالة `<Unset, Unset>`، ويمكن استدعاء `.port(8443)` أو `.host("api.internal")` بأي ترتيب لأن كل دالة تعمّم المعامل الآخر (`H` أو `P`).
-2. حمل القيمة داخل `Set<T>(T)` يزيل `Option<T>` و `unwrap_or_default()` بالكامل، ويمنع تكرار ضبط الحقل نفسه مرتين لأن الدالة لا تُعرَّف إلا على `Unset`.
-3. لا تتوفّر `.build()` إلا على `Builder<Set<String>, Set<u16>>` فتستخرج `("api.internal", 8443)` بأمان، وأي استدعاء لها قبل ضبط الحقلين معًا يُرفض بـ **`E0599`**:
+**كود قصير:** نغلق الباني داخل وحدة `mod tls` مع سمة الحالة المختومة `pub trait Slot: sealed::Sealed` وعلامة `Unset(())` صفرية الحجم، ولا نُعرّف `build()` إلا بعد ضبط المضيف (`Set<String>`):
 
 ```rust
 mod tls {
-    pub struct Unset(());
-    pub struct Set<T>(T);
-    pub struct Builder<H, P>(H, P);
-    impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset(()), Unset(())) } }
-    impl<P> Builder<Unset, P> {
-        pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) }
-    }
-    impl Builder<Set<String>, Set<u16>> {
-        pub fn build(self) -> (String, u16) { (self.0.0, self.1.0) }
-    }
+  mod sealed { pub trait Sealed {} }
+  pub trait Slot: sealed::Sealed {}
+  impl<T: sealed::Sealed> Slot for T {}
+  pub struct Unset(());
+  pub struct Set<T>(T);
+  impl sealed::Sealed for Unset {}
+  impl<T> sealed::Sealed for Set<T> {}
+  pub struct Builder<H: Slot>(H);
+  impl Builder<Unset> {
+    pub fn new() -> Self { Self(Unset(())) }
+    pub fn host(self, h: &str) -> Builder<Set<String>> { Builder(Set(h.into())) }
+  }
+  impl Builder<Set<String>> { pub fn build(self) -> String { self.0.0 } } }
+assert_eq!(tls::Builder::new().host("api.internal").build(), "api.internal");
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفرض السمة المختومة `Slot: sealed::Sealed` وعلامة `Unset(())` الخاصة ألّا يحمل `Builder<H>` إلا حالات `Unset` و `Set<T>` المعتمدة داخل `mod tls`.
+2. يبدأ `tls::Builder::new()` بحالة `Unset`، وتستهلك `.host("api.internal")` الباني وتنتج `Builder<Set<String>>` دون أي `Option` أو تكرار لضبط الحقل نفسه.
+3. لا تتوفّر `.build()` إلا على `Builder<Set<String>>`، وعند توسيع الباني لحقلين (`Builder<H: Slot, P: Slot>`) فإن استدعاء `build()` قبل ضبط المنفذ يُرفض فورًا بـ **`E0599`**:
+
+```rust
+mod tls {
+  mod sealed { pub trait Sealed {} }
+  pub trait Slot: sealed::Sealed {}
+  impl<T: sealed::Sealed> Slot for T {}
+  pub struct Unset(());
+  pub struct Set<T>(T);
+  impl sealed::Sealed for Unset {}
+  impl<T> sealed::Sealed for Set<T> {}
+  pub struct Builder<H: Slot, P: Slot>(H, P);
+  impl Builder<Unset, Unset> { pub fn new() -> Self { Self(Unset(()), Unset(())) } }
+  impl<P: Slot> Builder<Unset, P> {
+    pub fn host(self, h: &str) -> Builder<Set<String>, P> { Builder(Set(h.into()), self.1) } }
+  impl Builder<Set<String>, Set<u16>> { pub fn build(self) -> String { self.0.0 } }
 }
-// ❌ استدعاء build() قبل ضبط المنفذ (النوع ما يزال <Set<String>, Unset>)
-let _cfg = tls::Builder::new().host("api.internal").build(); // خطأ ترجمة E0599!
+let _cfg = tls::Builder::new().host("api.internal").build(); // ❌ E0599!
 ```
 
 **لماذا يفشل؟** لأن `build()` غير معرّفة إلا على `Builder<Set<String>, Set<u16>>`، وبما أن المنفذ ما زال `Unset` يتوقف المترجم بالخطأ **`E0599`** قبل التشغيل.
@@ -256,24 +257,26 @@ println!(
 
 ## تحدي
 
-ابنِ بانيًا مؤمَّنًا بالأنواع (`Builder<H>`) داخل وحدة `audit_builder` بحالتَي `Unset(())` و `Set<T>(T)` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build(self)` متاحة فقط على `Builder<Set<String>>`.
+ابنِ بانيًا مؤمَّنًا بالأنواع ومختومًا بـ `mod sealed` (`Builder<H: FieldState>`) داخل وحدة `audit_builder` بحالتَي `Unset(())` و `Set<T>(T)` بحيث يقبل `host(&str)` مع رفض المضيف الفارغ بـ `Result`، وتكون دالة `build(self)` متاحة فقط على `Builder<Set<String>>`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 mod audit_builder {
-    pub struct Unset(());
-    pub struct Set<T>(T);
-    pub struct Builder<H>(H);
-    impl Builder<Unset> {
-        pub fn new() -> Self { Self(Unset(())) }
-        pub fn host(self, h: &str) -> Result<Builder<Set<String>>, &'static str> {
-            if h.trim().is_empty() { Err("empty") } else { Ok(Builder(Set(h.into()))) }
-        }
-    }
-    impl Builder<Set<String>> { pub fn build(self) -> String { self.0.0 } }
-}
-assert_eq!(audit_builder::Builder::new().host("api").unwrap().build(), "api");
+  mod sealed { pub trait Sealed {} }
+  pub trait Slot: sealed::Sealed {}
+  impl<T: sealed::Sealed> Slot for T {}
+  pub struct Unset(());
+  pub struct Set<T>(T);
+  impl sealed::Sealed for Unset {}
+  impl<T> sealed::Sealed for Set<T> {}
+  pub struct Builder<H: Slot>(H);
+  pub fn new() -> Builder<Unset> { Builder(Unset(())) }
+  impl Builder<Unset> {
+    pub fn host(self, h: &str) -> Result<Builder<Set<String>>, &'static str> {
+      if h.trim().is_empty() { Err("empty") } else { Ok(Builder(Set(h.into()))) } } }
+  impl Builder<Set<String>> { pub fn build(self) -> String { self.0.0 } } }
+assert_eq!(audit_builder::new().host("api").unwrap().build(), "api");
 ```
 </details>
 

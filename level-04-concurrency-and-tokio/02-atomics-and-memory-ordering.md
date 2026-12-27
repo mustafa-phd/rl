@@ -288,7 +288,8 @@ for _ in 0..4 {
 for h in handles { h.join().unwrap(); }
 let total = counter.load(Ordering::Relaxed);
 assert_eq!(total, 4_000);
-println!("total={total}"); // total=4000
+println!("total={total}");
+// total=4000
 ```
 
 </details>

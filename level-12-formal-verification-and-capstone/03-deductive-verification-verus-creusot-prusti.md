@@ -285,8 +285,8 @@ impl BoundedRingBuffer {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + off) % (self.cap as int)`، وتربط `well_formed` كل عنصر حي في `self.model@[i]` بخانته في `self.buf@`.
-2. تخفي دوال `pub closed spec fn` (`view`, `cap_spec`, `id_spec`) الحقول الخاصة خلف التغليف البرهاني.
+1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + off) % (self.cap as int)`، وتتحقّق `well_formed` من حدود `cap` و `head` و `len` ثم تربط كل عنصر حي في `self.model@[i]` بخانته في `self.buf@`.
+2. تخفي دوال `pub closed spec fn` الثلاث (`slot_index`, `well_formed`, `view`) الحقول الخاصة خلف التغليف البرهاني، بينما تعرّض `view(&self) -> Seq<u64>` النموذج المجرد `self.model@` للاستدلال في المواصفات اللاحقة.
 
 بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة أعلاه، ننتقل إلى تأسيس هذا الثابت عند البناء.
 

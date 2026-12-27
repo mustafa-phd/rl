@@ -76,7 +76,6 @@ println!("size_of Draft = {}B", std::mem::size_of::<Draft>());
 
 ```rust
 mod deploy {
-    use std::marker::PhantomData as PD;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
@@ -84,16 +83,17 @@ mod deploy {
     pub struct Approved(());
     impl sealed::Sealed for Draft {}
     impl sealed::Sealed for Approved {}
-    pub struct Plan<S: State>(String, PD<fn() -> S>);
-    impl Plan<Draft> { pub fn new(s: &str) -> Self { Self(s.into(), PD) } }
-    impl Plan<Draft> { pub fn approve(self) -> Plan<Approved> { Plan(self.0, PD) } }
-    impl Plan<Approved> { pub fn manifest(&self) -> String { format!("ok:{}", self.0) } }
-}
-println!("{}", deploy::Plan::new("edge-api").approve().manifest()); // ok:edge-api
+    pub struct Plan<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn draft(s: &str) -> Plan<Draft> { Plan(s.into(), Default::default()) }
+    impl Plan<Draft> {
+        pub fn approve(self) -> Plan<Approved> { Plan(self.0, Default::default()) } }
+    impl Plan<Approved> { pub fn manifest(&self) -> String { format!("ok:{}", self.0) } } }
+println!("{}", deploy::draft("edge-api").approve().manifest());
+// ok:edge-api
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تنشئ `Plan::new("edge-api")` خطةً في حالة `Draft` بحجم صفر بايت إضافي لعلامة الحالة.
+1. تنشئ `deploy::draft("edge-api")` خطةً في حالة `Draft` بحجم صفر بايت إضافي لعلامة الحالة `std::marker::PhantomData<fn() -> S>`.
 2. تستهلك `approve(self)` الحالة القديمة بالملكية وتنتج `Plan<Approved>`، فتصبح `manifest()` متاحةً وتطبع `ok:edge-api`.
 
 ### خطأ قريب (Near-Miss): استدعاء دالة حالة غير مفعّلة بعد
@@ -102,7 +102,7 @@ println!("{}", deploy::Plan::new("edge-api").approve().manifest()); // ok:edge-a
 
 ```rust
 mod deploy {
-    use std::marker::PhantomData as PD;
+    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
@@ -110,8 +110,8 @@ mod deploy {
     pub struct Approved(());
     impl sealed::Sealed for Draft {}
     impl sealed::Sealed for Approved {}
-    pub struct Plan<S: State>(PD<fn() -> S>);
-    impl Plan<Draft> { pub fn new() -> Self { Self(PD) } }
+    pub struct Plan<S: State>(PhantomData<fn() -> S>);
+    impl Plan<Draft> { pub fn new() -> Self { Self(PhantomData) } }
     impl Plan<Approved> { pub fn manifest(&self) -> &'static str { "ok" } }
 }
 let raw = deploy::Plan::new();
@@ -132,7 +132,7 @@ println!("{}", raw.manifest()); // ❌ خطأ ترجمة E0599: الدالة غ�
 
 ```rust
 mod conn {
-    use std::marker::PhantomData as PD;
+    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
@@ -140,11 +140,11 @@ mod conn {
     pub struct Auth(());
     impl sealed::Sealed for Unauth {}
     impl sealed::Sealed for Auth {}
-    pub struct Conn<S: State>(u32, PD<fn() -> S>);
-    impl Conn<Unauth> { pub fn new(id: u32) -> Self { Self(id, PD) } }
-    impl Conn<Unauth> { pub fn upgrade(self) -> Conn<Auth> { Conn(self.0, PD) } }
+    pub struct Conn<S: State>(u32, PhantomData<fn() -> S>);
+    pub fn open(id: u32) -> Conn<Unauth> { Conn(id, PhantomData) }
+    impl Conn<Unauth> { pub fn upgrade(self) -> Conn<Auth> { Conn(self.0, PhantomData) } }
 }
-let c = conn::Conn::new(1);
+let c = conn::open(1);
 let (_a, _b) = (c.upgrade(), c.upgrade()); // ❌ E0382: use of moved value: `c`
 ```
 
@@ -272,15 +272,15 @@ assert_eq!(format!("{:?}", pipe::Pipeline::new("edge-api")), "Pipeline { svc: \"
 
 ```rust
 mod deploy {
-    use std::marker::PhantomData as PD;
+    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
     pub struct Approved(());
     impl sealed::Sealed for Approved {}
-    pub struct Plan<S: State> { service: String, _s: PD<fn() -> S> }
+    pub struct Plan<S: State> { service: String, _s: PhantomData<fn() -> S> }
     impl Plan<Approved> {
-        pub fn new(s: &str) -> Self { Self { service: s.into(), _s: PD } }
+        pub fn new(s: &str) -> Self { Self { service: s.into(), _s: PhantomData } }
         pub fn service(&self) -> &String { &self.service }
     }
 }
@@ -295,26 +295,67 @@ println!("String={} | Plan={}", std::mem::size_of_val(p.service()), std::mem::si
 
 ## تحدي
 
-طبّق نمط `Typestate` لبروتوكول ملف بحالتين `Closed` و `Open`: `FileHandle<Closed>` يملك `open(self) -> FileHandle<Open>`، و `FileHandle<Open>` يملك `write(&mut self, msg: &str)` و `close(self) -> FileHandle<Closed>`، واختبر دورة فتح ← كتابة ← إغلاق.
+طبّق نمط `Typestate` لبروتوكول ملف بحالتين مختومتين `Closed(())` و `Open(())` دون اشتقاق `Default` على المقبض الاستهلاكي: يملك `FileHandle<Closed>` المُنشئ الصريح `new()` ودالة `open(self) -> FileHandle<Open>`، ويملك `FileHandle<Open>` دالتَي `write(&mut self, msg: &str)` و `close(self) -> FileHandle<Closed>`، ثم اختبر دورة فتح ← كتابة ← إغلاق.
 
 <details><summary>الحل المقترح</summary>
 
+أولًا: نختم الحالتين `Closed(())` و `Open(())` عبر `mod sealed`، ونوفّر المُنشئ الصريح `FileHandle::<Closed>::new()` مع الانتقال الاستهلاكي `open(self)` بدل اشتقاق `#[derive(Default)]`:
+
 ```rust
 mod fs {
-    use std::marker::PhantomData as PD;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
-    #[derive(Default)] pub struct Closed(());
+    pub struct Closed(());
     pub struct Open(());
     impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
-    #[derive(Default)] pub struct FileHandle<S: State>(String, PD<fn() -> S>);
-    impl FileHandle<Closed> { pub fn open(self) -> FileHandle<Open> { FileHandle(self.0, PD) } }
-    impl FileHandle<Open> { pub fn write(&mut self, msg: &str) { self.0.push_str(msg); } }
-    impl FileHandle<Open> { pub fn close(self) -> FileHandle<Closed> { FileHandle(self.0, PD) } }
+    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    impl FileHandle<Closed> {
+        pub fn new() -> Self { Self(String::new(), std::marker::PhantomData) }
+        pub fn open(self) -> FileHandle<Open> { FileHandle(self.0, std::marker::PhantomData) }
+    }
 }
-let _ = match fs::FileHandle::default().open() { mut f => (f.write("ok"), f.close()) };
+let _open = fs::FileHandle::<fs::Closed>::new().open();
+```
+
+ثانيًا: على الحالة المفتوحة `FileHandle<Open>` نتيح الكتابة عبر `write(&mut self, msg: &str)`:
+
+```rust
+mod fs {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Open(());
+    impl sealed::Sealed for Open {}
+    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn open() -> FileHandle<Open> { FileHandle(String::new(), std::marker::PhantomData) }
+    impl FileHandle<Open> {
+        pub fn write(&mut self, msg: &str) { self.0.push_str(msg); }
+    }
+}
+let mut file = fs::open();
+file.write("ok");
+```
+
+ثالثًا: تستهلك `close(self)` المقبض المفتوح وتعيده إلى `FileHandle<Closed>` لمنع أي كتابة لاحقة بعد الإغلاق:
+
+```rust
+mod fs {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Closed(());
+    pub struct Open(());
+    impl sealed::Sealed for Closed {}
+    impl sealed::Sealed for Open {}
+    pub struct FileHandle<S: State>(String, PhantomData<fn() -> S>);
+    pub fn open() -> FileHandle<Open> { FileHandle(String::new(), PhantomData) }
+    impl FileHandle<Open> {
+        pub fn close(self) -> FileHandle<Closed> { FileHandle(self.0, PhantomData) } } }
+let file = fs::open();
+let _closed: fs::FileHandle<fs::Closed> = file.close();
 ```
 </details>
 

@@ -337,48 +337,53 @@ impl KeyedTxVerifier {
 
 يجمع المثال التالي بين إغلاق السمات (`mod sealed` و `PhantomData<fn() -> P>` كما في المستوى 2) وبين الانتقال المحروس بالوسم في القسم 3:
 
-نبدأ ببناء وحدة الإغلاق `mod sealed` وعلامات المراحل صفرية الحجم (`Disconnected(())` / `Handshaking(())` / `Authenticated(())`) مع التحقّق من أن `PhantomData<fn() -> P>` لا يضيف أي بايت:
+نبدأ ببناء وحدة `pub mod handshake` مع `mod sealed` وعلامات المراحل صفرية الحجم (`Disconnected(())` / `Handshaking(())` / `Authenticated(())`)، والتحقّق وقت الترجمة من أن `size_of::<Session<Authenticated>>() == 16` بايت بلا أي كلفة إضافية:
 
 ```rust
 #![no_std]
-pub mod sealed_phase {
+pub mod handshake {
     use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Phase: sealed::Sealed {}
+    impl<T: sealed::Sealed> Phase for T {}
     pub struct Disconnected(());
     pub struct Handshaking(());
-    macro_rules! seal { ($t:ty) => { impl sealed::Sealed for $t {} impl Phase for $t {} }; }
-    seal!(Disconnected);
-    seal!(Handshaking);
-    pub struct Session<P: Phase>(u64, u64, PhantomData<fn() -> P>);
-    impl<P: Phase> Session<P> {
-        pub const fn parts(&self) -> (u64, u64) { (self.0, self.1) }
-    }
+    pub struct Authenticated(());
+    impl sealed::Sealed for Disconnected {}
+    impl sealed::Sealed for Handshaking {}
+    impl sealed::Sealed for Authenticated {}
+    pub struct Session<P: Phase> { _sid: u64, _nonce: u64, _p: PhantomData<fn() -> P> }
+    const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` وعلامات الحقول الخاصة `(())` داخل `pub mod sealed_phase` أي تزوير خارجي لحالات الجلسة.
-2. يبقى `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق `sid` و`nonce` (`size_of == 16`).
+1. تُغلق `mod sealed` والسمة العامة `pub trait Phase: sealed::Sealed` وعلامات الحقول الخاصة `(())` (`Disconnected`, `Handshaking`, `Authenticated`) داخل `pub mod handshake` أي تزوير خارجي لمراحل الجلسة.
+2. يُثبت التحقّق الثابت `const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16)` أن `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق حقلَي `u64` (`sid` و`nonce`).
 
-ثم نطبّق فحص وسم المصادقة ثابت الزمن (`ct_eq`) الذي يحرس الانتقال إلى `Authenticated` مع استعادة الجلسة عند الفشل عبر `Err(self)`:
+ثم نطبّق الانتقال المحروس `try_authenticate` الذي ينقل `Session<Handshaking>` إلى `Session<Authenticated>` بعد مقارنة الوسم بزمن ثابت، ويعيد `Err(s)` لاستعادة الجلسة عند الفشل دون فقدانها:
 
 ```rust
-fn ct_eq(mac: &[u8], expected: &[u8; 32]) -> bool {
-    let diff = expected.iter().zip(mac).fold(0u8, |d, (e, m)| d | std::hint::black_box(e ^ m));
-    mac.len() == 32 && diff == 0
-}
-fn try_authenticate<S>(session: S, mac: &[u8], expected: &[u8; 32]) -> Result<S, S> {
-    if ct_eq(mac, expected) { Ok(session) } else { Err(session) }
-}
-let mac = [0x5Au8; 32];
-let retry = try_authenticate((42u64, 9001u64), &[0u8; 32], &mac).err().unwrap();
-assert_eq!(try_authenticate(retry, &mac, &mac).ok(), Some((42, 9001)));
+mod handshake {
+  mod sealed { pub trait Sealed {} }
+  pub trait Phase: sealed::Sealed {}
+  impl<T: sealed::Sealed> Phase for T {}
+  pub struct Handshaking(());
+  pub struct Authenticated(());
+  impl sealed::Sealed for Handshaking {}
+  impl sealed::Sealed for Authenticated {}
+  pub struct Session<P: Phase>(u64, u64, std::marker::PhantomData<fn() -> P>);
+  pub fn start(sid: u64, n: u64) -> Session<Handshaking> { Session(sid, n, Default::default()) }
+  pub fn try_authenticate(s: Session<Handshaking>, mac: &[u8], exp: &[u8; 32])
+    -> Result<Session<Authenticated>, Session<Handshaking>> {
+    let d = exp.iter().zip(mac).fold(0u8, |a, (e, m)| a | std::hint::black_box(e ^ m));
+    if mac.len() == 32 && d == 0 { Ok(Session(s.0, s.1, Default::default())) } else { Err(s) } } }
+assert!(handshake::try_authenticate(handshake::start(42, 9), &[9; 32], &[9; 32]).is_ok());
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقارن `ct_eq` الوسم `mac` بالوسم المتوقّع `expected` عبر `XOR` تراكمي مع التحقّق من الطول `32`.
-2. تُعيد `try_authenticate` الجلسة نفسها داخل `Err(session)` عند فشل الوسم لإتاحة المحاولة مجددًا دون فقدانها، وتقبلها عند تطابق الوسم.
+1. تنشئ `handshake::start(42, 9001)` جلسةً في مرحلة `Session<Handshaking>`، ثم تقارن `try_authenticate` الوسم `mac` بالوسم المتوقّع `exp` عبر تراكم `XOR` مع `std::hint::black_box` والتحقّق من الطول `32`.
+2. عند فشل الوسم تُعيد `try_authenticate` الجلسة نفسها داخل `Err(s)` لإتاحة المحاولة مجددًا دون فقدانها، وعند نجاح الوسم تستهلك `Session<Handshaking>` وتُنتج `Ok(Session<Authenticated>)`.
 
 ### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 

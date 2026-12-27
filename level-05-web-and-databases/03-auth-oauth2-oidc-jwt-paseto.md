@@ -175,29 +175,29 @@ fn demo() {
 }
 ```
 
-ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** مع **`mod sealed`** بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256`:
+ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** عبر سمة عامة مختومة **`pub trait Stage: sealed::Sealed`** وعلامتَي حالة بحقل خاص **`Raw(())`** و **`Checked(())`** (لتفادي تحذير `private_bounds` ومنع تزوير الحالة)، بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256`:
 
 ```rust
 // [خارجي: يتطلب token-primitives]
 mod auth {
     use token_primitives::{Hs256Key as Key, compute_hs256_mac as mac, constant_time_eq as eq};
-    mod sealed { pub trait Stage {} }
-    pub enum Raw {}
-    pub enum Checked {}
-    impl sealed::Stage for Raw {}
-    impl sealed::Stage for Checked {}
-    pub struct TokenEnvelope<S: sealed::Stage>(std::marker::PhantomData<fn() -> S>);
+    mod sealed { pub trait Sealed {} }
+    pub trait Stage: sealed::Sealed {}
+    impl<T: sealed::Sealed> Stage for T {}
+    pub struct Raw(());
+    pub struct Checked(());
+    impl sealed::Sealed for Raw {}
+    impl sealed::Sealed for Checked {}
+    pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
     impl TokenEnvelope<Raw> {
+        pub fn from_raw() -> Self { Self(Default::default()) }
         pub fn verify(self, k: &Key, m: &[u8], s: &[u8]) -> Option<TokenEnvelope<Checked>> {
-            eq(s, mac(k, m).as_slice()).then_some(TokenEnvelope(std::marker::PhantomData))
-        }
-    }
-}
+            eq(s, mac(k, m).as_slice()).then_some(TokenEnvelope(Default::default())) } } }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تحسب `sign` توقيع **`HMAC-SHA256`** حقيقيًا فوق تأطير `PAE` لـ `(sub, iss, aud, exp)`، مما يقبل أسماء مستخدمين تحتوي على `@` مثل `"sara@example.com"` دون أي غموض، وتتحقق `check` بزمن ثابت مع `SystemTime::now()`.
-2. تغلق `mod auth` و `mod sealed` نوعَي الحالة الفارغَين `Raw` و `Checked`، فلا يمكن إنتاج `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
+2. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة، وتُنشئ `auth::from_raw()` غلافًا خامًا لا يتحوّل إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
 3. يرفض المسار أي توقيع مزوّر أو رمز منتهي الصلاحية فورًا قبل وصول الطلب إلى المعالج المحمي.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
@@ -206,15 +206,15 @@ mod auth {
 
 ```rust
 mod auth {
-    mod sealed { pub trait Stage {} }
-    pub enum Raw {}
-    pub enum Checked {}
-    impl sealed::Stage for Raw {}
-    impl sealed::Stage for Checked {}
-    pub struct TokenEnvelope<S: sealed::Stage>(std::marker::PhantomData<fn() -> S>);
-    impl TokenEnvelope<Raw> {
-        pub fn parse() -> Self { Self(std::marker::PhantomData) }
-    }
+    mod sealed { pub trait Sealed {} }
+    pub trait Stage: sealed::Sealed {}
+    impl<T: sealed::Sealed> Stage for T {}
+    pub struct Raw(());
+    pub struct Checked(());
+    impl sealed::Sealed for Raw {}
+    impl sealed::Sealed for Checked {}
+    pub struct TokenEnvelope<S: Stage>(std::marker::PhantomData<fn() -> S>);
+    impl TokenEnvelope<Raw> { pub fn parse() -> Self { Self(std::marker::PhantomData) } }
     pub fn delete_user(_tok: &TokenEnvelope<Checked>) {}
 }
 let raw = auth::TokenEnvelope::parse();
