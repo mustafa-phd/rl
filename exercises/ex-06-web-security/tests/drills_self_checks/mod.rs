@@ -417,6 +417,7 @@ pub fn decoy_match(site: FetchSite) -> u8 {
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     match site {
         FetchSite::SameOrigin => true,
+        _ if cfg!(any()) => todo!(),
         _ => false,
     }
 }
