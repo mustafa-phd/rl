@@ -173,8 +173,8 @@ pub fn try_xdp_firewall(ctx: &aya_ebpf::programs::XdpContext) -> Result<u32, ()>
 }
 ```
 **شرح خطوةً بخطوة:**
-1. تستخدم `try_xdp_firewall` دالة `read_at` المبنية فوق `ptr_at`؛ فتمرّر أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)` قبل قراءة منافذ الطبقة الرابعة.
-2. ترفض بـ `Err(())` أي ترويسة `IPv4` مشوّهة أو شظية غير أولية أو حزمة مبتورة، ثم تمرّر المنفذ الوجهة والبروتوكول إلى `log_if_blocked(dst_port, proto)`.
+1. تستخدم `try_xdp_firewall` دالة `read_at` لقراءة نوع الإطار وترويسة `IPv4`؛ فتمرّر أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (مثل `ICMP`) بـ `Ok(XDP_PASS)` قبل قراءة منافذ الطبقة الرابعة.
+2. ترفض بـ `Err(())` أي ترويسة `IPv4` مشوّهة أو شظية غير أولية أو حزمة مبتورة، ثم تمرّر المنفذ الوجهة والبروتوكول إلى `log_if_blocked`.
 </details>
 
 <details>
@@ -541,7 +541,7 @@ ctx.data() ──► [ Ethernet 14B ] [ 0..2 VLAN (4B) ] [ IPv4 20..60B / IPv6 4
 - **تقييد الشريحة بطول `L3` المعلن:** في `IPv4` نتحقّق أن `total_length >= IHL * 4` (حيث `IHL` هو طول ترويسة `IPv4` بالكلمات) وأن `offset + total_length <= pkt.len()`، وفي `IPv6` أن `offset + 40 + payload_length <= pkt.len()` لإسقاط حشو `Ethernet` الصفري.
 - **قواعد الشظايا وامتدادات `IPv6` (`MAX_IPV6_EXT_HEADERS = 4`):**
   - **قواعد التجزئة (`RFC 791` و `RFC 8200 §4.5`):** نرفض الشظايا غير الأولية (`& 0x1FFF != 0` في IPv4 و `& 0xFFF8 != 0` في IPv6)، ونرفض تكديس أكثر من ترويسة `Fragment` واحدة عبر تتبّع علم التجزئة، ونشترط في الشظية الأولية ذات `MF = 1`/`M = 1` أن يكون طول الحمولة المتبقية مضاعفًا موجبًا لـ `8` بايت.
-  - **قواعد امتدادات `IPv6`:** نفرض `RFC 8200 §4.1` (`Hop-by-Hop = 0` عند `ext_idx == 0` فقط) و `RFC 8200 §4.4` (رفض أي ترويسة توجيه `Routing = 43` تحمل `segments_left > 0` بما فيها `RH0` في `RFC 5095`)، ونسقط ترويستَي أمان `IPsec` (`ESP`/`AH`: `50`/`51`) والأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`).
+  - **قواعد امتدادات `IPv6`:** نفرض `RFC 8200 §4.1` (`Hop-by-Hop = 0` عند `ext_idx == 0` فقط) و `RFC 8200 §4.4` (رفض أي ترويسة توجيه `Routing = 43` تحمل `segments_left > 0` بما فيها `RH0` في `RFC 5095`)، ونسقط ترويستَي أمان `IPsec`: حمولة الأمان المغلَّفة (`ESP` — *Encapsulating Security Payload*، رقم `50`) وترويسة المصادقة (`AH` — *Authentication Header*، رقم `51`) والأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`).
 - **اكتمال ترويسات `L4` وحقول الطول الداخلية (`RFC 9293 §3.1` و`RFC 768`):**
   - **UDP وTCP:** نُلزم UDP بـ `UDP_MIN_HLEN = 8` بايت وTCP بـ `TCP_MIN_HLEN = 20` بايت، ونفرض حظر منافذ السياسة الموحدة `BLOCKED_PORTS = [23, 2323]` على كلٍّ من TCP وUDP مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)، مع فحص طول UDP بوعي الشظايا وفق RFC 768 (`ulen > remaining` عند `is_more_fragments = true` وإلا `8 <= ulen <= remaining`) وصحة Data Offset في TCP (`>= 5` و`* 4 <= remaining`).
   - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى الكامل لترويسة `ICMP` (`ICMP_MIN_HLEN = 8` بايت وفق RFC 792 وRFC 4443: النوع والرمز ومجموع التدقيق و4 بايتات بقية الترويسة)، فتُسقَط حزم `ICMP` ذات 4 بايتات فورًا.
@@ -632,8 +632,8 @@ pub fn parse_ipv6(buf: &[u8], mut nh: u8, ext: E, parse_ipv6_frag: F) -> Option<
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقصّ `parse_ipv6` شريحة الحمولة بدقة عند `40 + plen` بعد التحقّق من إصدار `IPv6` (`6`) فتُسقط أي حشو `Ethernet` صفري.
-2. تسير الحلقة `for ext_idx in 0..4` عبر امتدادات Hop-by-Hop وRouting وDestOpts وترويسة التجزئة عبر `parse_ipv6_frag(..., &mut seen_fragment)`، ثم يرفض الحارس بعد الحلقة أي امتداد خامس (`0 | 43 | 44 | 60`) أو ترويسة معتمة (`50 | 51`) مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs).
+1. تسير `parse_ipv6` عبر الحلقة المحدودة `for ext_idx in 0..4` لمعالجة امتدادات `Hop-by-Hop` (`0`) و`Routing` (`43`) و`DestOpts` (`60`) عبر `ext`، وترويسة التجزئة (`44`) عبر `parse_ipv6_frag` مع تتبّع `seen_fragment`.
+2. بعد انتهاء الحلقة، يرفض الحارس أي امتداد خامس (`0 | 43 | 44 | 60`) أو ترويسة معتمة (`50 | 51`) بإرجاع `None`، وإلا يعيد شريحة الحمولة المتبقية `buf.get(cur..)?` مع `nh` و`mf` مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs).
 
 أخيرًا نفصل تدقيق `L4` (`validate_l4`) مع حظر `BLOCKED_PORTS = [23, 2323]` على `TCP` و`UDP` عن تقشير `VLAN`/`QinQ` وبوابة القرار `inspect_l2_l4`:
 
@@ -663,19 +663,18 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 
 ```rust,lib
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::xdp::XdpAction;
+use level_10_nostd::xdp::XdpAction::{self, Drop, Pass};
 pub fn inspect_l2_l4(pkt: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> XdpAction {
     let be16 = |o| pkt.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
-    let Some(mut et) = be16(12) else { return XdpAction::Drop };
-    let mut off = 14usize;
+    let (Some(mut et), mut off) = (be16(12), 14usize) else { return Drop };
     for _ in 0..2 {
         if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-        let Some(n) = be16(off + 2) else { return XdpAction::Drop };
+        let Some(n) = be16(off + 2) else { return Drop };
         (et, off) = (n, off + 4);
     }
-    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { XdpAction::Drop }
-    else if et == 0x0806 && off.checked_add(28).is_some_and(|e| e <= pkt.len()) { XdpAction::Pass }
-    else if et == 0x0806 { XdpAction::Drop } else { next(pkt, off, et) }
+    let false = matches!(et, 0x8100 | 0x88A8 | 0x9100) else { return Drop };
+    let true = et == 0x0806 else { return next(pkt, off, et) };
+    if off.checked_add(28).is_some_and(|e| e <= pkt.len()) { Pass } else { Drop }
 }
 ```
 

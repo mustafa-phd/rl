@@ -335,9 +335,8 @@ pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
 ```
 
 **شرح خطوةً بخطوة:**
-1. تشترط `BoundedRingBuffer::new(cap)` أن يكون `cap > 0`، وتملأ `buf` بأصفار عبر حلقة `while buf.len() < cap` مثبَتة الثابت (`buf@.len() <= cap`) والتوقف (`decreases cap - buf.len()`).
-2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا لضمان ربط إذن الكتابة `WritePermit` بهذه النسخة وحدها.
-3. تضمن شروط `ensures` الخمسة تحقق `well_formed()` وفراغ `view()` وتساوي `cap_spec()` مع `cap` وتصفير `next_seq_spec()` وتطابق معرّف الإذن `res.1@.id() == res.0.id_spec()`.
+1. يشترط المُنشئ `new(cap)` أن يكون `cap > 0`، ويملأ `buf` بأصفار عبر حلقة `while buf.len() < cap` مثبَتة الثابت (`buf@.len() <= cap`) والتوقف (`decreases cap - buf.len()`).
+2. يُنشئ `GhostVarAuth::new(())` زوج المورد الفريد `(auth, permit_token)` داخليًا ويبني `rb` مع `Tracked(WritePermit { token: permit_token })` لتحقيق شروط `ensures` الخمسة عند الإرجاع.
 
 عند إدراج عنصر جديد في الطابور الحلقي، يحتاج محرّك Z3 إلى دليل رياضي يثبت أن خانة الذيل لا تصطدم بأي خانة حيّة ما دام `len < cap`.
 
@@ -362,9 +361,8 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 ```
 
 **شرح خطوةً بخطوة:**
-1. تشترط اللمّة `lemma_tail_distinct_from_live_slots` تحقق `well_formed()` وبقاء متّسع (`len < cap`) وكون `i` فهرسًا حيًا (`0 <= i < len`)، لتثبت أن `slot_index(i) != slot_index(len)`.
-2. تقسّم اللمّة موضعَي `h + i` و `h + l` نسبةً إلى السعة `c` إلى ثلاث حالات صريحة تتعامل مع الالتفاف حول نهاية المصفوفة.
-3. يغلق التلميح `by (nonlinear_arith)` حساب باقي القسمة `% c` في كل حالة بسرعة وحتمية أمام محرّك Z3.
+1. تعرّف اللمّة `lemma_tail_distinct_from_live_slots` المتغيرات المنطقية `a = self.head as int + i` و`b = self.head as int + self.len as int` و`c = self.cap as int` تحت شرط `0 <= i < self.len as int` وبقاء متّسع (`self.len < self.cap`).
+2. تثبت العبارة الأولى المتراجحة `0 <= a < b < 2 * c && b - a < c`، ثم يغلق التلميح `by (nonlinear_arith)` برهان `a % c != b % c` بسرعة وحتمية أمام محرّك Z3.
 
 بعد برهان عدم التصادم في اللمّة السابقة، ننتقل إلى الدالة التنفيذية `allocate_seq` التي تخصّص رقم تسلسل رتيبًا (`next_seq`).
 
@@ -391,8 +389,8 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشترط عقد `allocate_seq` تطابق معرّف الإذن الخطّي `permit.id() == old(self).id_spec()`، فيمنع تخصيص رقم تسلسل دون إذن كتابة صالح.
-2. يفحص الشرط `self.next_seq < u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` و `cap_spec()` و `id_spec()` ثابتة مع تقدّم `next_seq_spec()` بمقدار `1` عند `Some(s)`.
+1. تشترط `allocate_seq` تمرير الإذن الخطّي المطابق `Tracked(permit)` في `requires`، وتعيد `None` فورًا إذا وصل `self.next_seq` إلى `u64::MAX`.
+2. عند تحقق `self.next_seq < u64::MAX`، تحفظ `current` وترفع `self.next_seq = current + 1` دون فيضان، فيبرهن Z3 تطابق النتيجة `Some(current)` مع عقد `ensures`.
 
 ### 2. مُحفّزات المكمّمات (`#[trigger]`) وتشخيص مهلة Z3 (`--rlimit` / `--profile`)
 
@@ -494,9 +492,8 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشترط `#[requires]` تحقق `invariant()` على قيمتَي الدخول `(*src)` و `(*dst)`، وتضمن عقود `#[ensures]` بقاء الثابت وثبات `limit_spec()` على القيمتين النهائيتين `(^src)` و `(^dst)`.
-2. يفحص الشرطان الأولان كفاية رصيد `src.used` والمتاح `dst.limit - dst.used`، فيعيدان `false` دون أي تعديل عند تعذّر التحويل.
-3. عند النجاح، تنقص `src.used` وتزيد `dst.used` بمقدار `amount`، ويبرهن Creusot حفظ المجموع الكلي `(^src).used_spec() + (^dst).used_spec()` بفضل حصرية المرجعين.
+1. تفحص `transfer_usage` الشرط `amount <= src.used && amount <= dst.limit - dst.used` عبر `let true = ... else { return false; }`، فتعيد `false` دون أي تعديل عند تعذّر التحويل.
+2. عند النجاح، تنقص `src.used -= amount` وتزيد `dst.used += amount`، فيبرهن Creusot عقود `#[ensures]` فوق قيمتَي النهاية `(^src)` و`(^dst)` وحفظ المجموع الكلي بفضل حصرية المرجعين `&mut`.
 
 أما **Prusti** (فوق **Viper / Silicon**) فيوفّر عقودًا قريبة جدًا من Rust الآمن عبر `#[pure]` و `body_invariant!`:
 

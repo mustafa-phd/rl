@@ -267,26 +267,27 @@ println!("{parent}\n{child}");
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-fn is_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().any(|b| b != b'0')
-        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
+```rust,lib
+pub fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
     let mut p = hdr.split(':');
     let (v, sid, sh, sm) = (p.next()?, p.next()?, p.next()?, p.next()?);
-    (!(p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8))).then_some(())?;
-    let sampled = if sm == "1" { true } else if sm == "0" { false } else { return None };
+    let is_hex = |s: &str, n| s.len() == n && s.bytes().any(|b| b != b'0')
+        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) {
+        return None;
+    }
+    let sampled = match sm {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
     Some((sid, sh, sampled))
 }
-let ok = parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1");
-assert_eq!(ok, Some(("00f067aa0ba902b7", "1a2b3c4d", true)));
-assert!(parse_span_link("v1:0000000000000000:1a2b3c4d:1").is_none());
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقسّم `parse_span_link` الترويسة إلى 4 أجزاء بالضبط عبر `split(':')`، وتتحقّق من الإصدار `"v1"` والست عشري الصغير غير الصفري وقيمة `sampled` دون `panic!`.
-2. تؤكّد `assert_eq!` قبول المعرّف الصالح وتتحقّق `assert!` من رفض معرّف التتبّع الصفري تمامًا بإرجاع `None`.
+1. تقسّم `parse_span_link` الترويسة إلى 4 أجزاء بالضبط عبر `split(':')` وترفض أي جزء خامس أو إصدار غير `"v1"` أو معرّف صفري بالكامل أو أحرف ست عشرية كبيرة عبر `is_hex`.
+2. تطابق `match sm` قيمة العينة صراحةً (`"1"` إلى `true` و`"0"` إلى `false`) وترفض أي قيمة أخرى بـ `None` دون `panic!`.
 
 </details>
 

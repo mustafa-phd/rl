@@ -2,7 +2,7 @@
 
 عندما يستقبل خادم شبكة حزمة بايتات خام، فإن تحويل كل حقل فيها إلى `Vec` أو `String` مستقل يهدر الذاكرة ووقت المعالج ويفتح بابًا لهجمات استنزاف الموارد. في Rust نعتمد **التحليل الصفري النسخ (`Zero-Copy Parsing`)**: نستعير شرائح `&'a [u8]` مباشرةً من مخزن الاستقبال الأصلي بلا أي تخصيص كومة، ونفكّ الأرقام بترتيب الشبكة الصريح دون `panic!` أو `unsafe`.
 
-**خريطة الدرس:** محلّل إطار صفري النسخ في 14 سطرًا ← ترتيب الشبكة (`Big-Endian`) ← مؤشّر القراءة `Cursor<'a>` ← فحص الأعلام المحجوزة ← التحقق من الترويسة وفصل الحمولة ← أنماط التأطير (`Length-Prefixed` وترميز النوع والطول والقيمة `TLV` والفواصل) ← المحاذاة و `zerocopy` ← تأطير تدفّق بروتوكول التحكم في النقل (`TCP`) عبر `std::net` و `BytesMut` ← مكدّس الشبكة وجسر النقل الآمن ← هندسة `MTU`/`MSS` ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** محلّل صفري النسخ ← ترتيب الشبكة (`Big-Endian`) ← `Cursor<'a>` ← الأعلام والترويسة ← التأطير (`Length-Prefixed` وترميز النوع والطول والقيمة `TLV`) ← المحاذاة و`zerocopy` ← تأطير بروتوكول التحكم في النقل (`TCP`) عبر `std::net` و`BytesMut` ← النقل الآمن وهندسة وحدة النقل القصوى (`MTU`) والحجم الأقصى للمقطع (`MSS` — *Maximum Segment Size*) ← ملحق التحصين.
 
 ## محلّل الإطارات الأول: قراءة إطار ثنائي صفري النسخ
 
@@ -482,8 +482,7 @@ assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع 
 
 **شرح خطوةً بخطوة:**
 1. تربط `decode_quic_frame_type` كل عرض (`1`/`2`/`4`/`8` بايتات) بأدنى قيمة مسموح بتمثيلها بهذا العرض (`0`، `0x40`، `0x4000`، `0x4000_0000`).
-2. ترفض الدالة `[0x40, 0x25]` بإعادة `None` لأن القيمة `37` أصغر من `0x40` ولا تمثّل أقصر ترميز قياسي لنوع الإطار.
-3. يطابق هذا الفصل الصريح تنفيذ `decode_quic_varint` و `decode_quic_frame_type` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ويمنع كسر التوافق الشبكي مع نظراء QUIC.
+2. ترفض الدالة `[0x40, 0x25]` بإعادة `None` لأن القيمة `37` أصغر من `0x40` ولا تمثّل أقصر ترميز قياسي لنوع الإطار، مطابقةً لتنفيذ [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) الذي يمنع كسر التوافق الشبكي مع نظراء QUIC.
 
 ### 2. التأطير غير الحاجز عبر `bytes::BytesMut`
 
@@ -552,11 +551,11 @@ pub enum DecoderState {
     Poisoned,
 }
 pub fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), DecodeErr> {
-    (!matches!(*state, DecoderState::Poisoned)).then_some(()).ok_or(DecodeErr::Poisoned)?;
-    if pos == buf.len() { Ok(()) } else {
-        buf.clear();
-        *state = DecoderState::Poisoned;
-        Err(DecodeErr::Truncated) }
+    let false = matches!(*state, DecoderState::Poisoned) else { return Err(DecodeErr::Poisoned); };
+    let false = pos == buf.len() else { return Ok(()); };
+    buf.clear();
+    *state = DecoderState::Poisoned;
+    Err(DecodeErr::Truncated)
 }
 ```
 
@@ -643,8 +642,10 @@ let _f: fn(&mut TcpStream, &mut [u8], Instant) -> Result<()> = read_exact_with_d
 
 **شرح خطوةً بخطوة:**
 1. تُحدّث الحلقة `stream.set_read_timeout(Some(remaining))` في كل دورة قراءة بالوقت المتبقي من المهلة الإجمالية، فلا يتمكّن المهاجم من تمديد الاتصال بإرسال بايت واحد في كل مرة.
-2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا عبر `io::Error::from(ErrorKind::UnexpectedEof)` أو `TimedOut` بصفر تخصيصات كومة عند انقطاع الاتصال أو انتهاء المهلة.
-3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي، كما ينفّذ [`examples/level-09-crypto-pqc/src/framing/quic_varint.rs`](../examples/level-09-crypto-pqc/src/framing/quic_varint.rs) (`encode_quic_varint` و`decode_quic_varint` و`EncodedQuicVarint` و`QuicVarintError`) تأطير `QUIC Varint` دون تخصيص كومة.
+2. تُعيد المحاولة فقط عند `ErrorKind::Interrupted`، وتُغلق فورًا عبر `ErrorKind::UnexpectedEof` أو `TimedOut` بصفر تخصيصات كومة عند انقطاع الاتصال أو انتهاء المهلة.
+3. تتقدّم الشريحة `dst = &mut dst[n..]` دون أي تخصيص إضافي حتى اكتمال جميع البايتات المطلوبة أو انتهاء الموعد النهائي `dl`.
+
+*(للاطلاع على تأطير `QUIC Varint` دون تخصيص كومة، راجع [`examples/level-09-crypto-pqc/src/framing/quic_varint.rs`](../examples/level-09-crypto-pqc/src/framing/quic_varint.rs)).*
 
 ---
 

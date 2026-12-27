@@ -495,20 +495,37 @@ pub struct LeaseWindow<'a> {
     pub nbf: Option<u64>,
     pub exp: u64,
 }
+impl LeaseWindow<'_> {
+    pub fn is_inverted(&self) -> bool {
+        self.iat >= self.exp || self.nbf.is_some_and(|n| n >= self.exp)
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يجمع `LeaseWindow<'a>` هوية صاحب الرمز `principal` مع طوابع الزمن الثلاثة (`iat`، `nbf`، `exp`) كمرجع بصفر تخصيص إضافي.
+2. تكشف `is_inverted` فورًا أي نافذة زمنية مقلوبة (`iat >= exp` أو `nbf >= exp`) قبل مقارنة الوقت الحالي `t`.
+
+وفوق هذه البوابة، تفحص `check_bounds` الحدود الثلاثة (النافذة المقلوبة، والإصدار المستقبلي، وانتهاء الصلاحية) بحساب مشبَع يمنع الفيضان:
+
+```rust,lib
 pub enum LeaseErr {
     Inverted,
     Future,
     Expired,
 }
-pub fn check_bounds<'a>(w: &LeaseWindow<'a>, t: u64, s: u64) -> Result<&'a str, LeaseErr> {
-    (w.nbf.is_none_or(|n| n < w.exp) && w.iat < w.exp).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (w.iat <= t.saturating_add(s)).then_some(()).ok_or(LeaseErr::Future)?;
-    (t < w.exp.saturating_add(s)).then_some(w.principal).ok_or(LeaseErr::Expired) }
+pub fn check_bounds<'a>(
+    p: &'a str, iat: u64, nbf: Option<u64>, exp: u64, t: u64, s: u64,
+) -> Result<&'a str, LeaseErr> {
+    (nbf.is_none_or(|n| n < exp) && iat < exp).then_some(()).ok_or(LeaseErr::Inverted)?;
+    (iat <= t.saturating_add(s)).then_some(()).ok_or(LeaseErr::Future)?;
+    (t < exp.saturating_add(s)).then_some(p).ok_or(LeaseErr::Expired)
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `check_bounds` أولًا أي نافذة مقلوبة (`w.nbf >= w.exp` أو `w.iat >= w.exp`) فترفضها بخطأ `LeaseErr::Inverted`.
-2. ترفض الدالة بعدها الإصدار المستقبلي (`w.iat > t.saturating_add(s)` بخطأ `LeaseErr::Future`) وانتهاء الصلاحية (`t >= w.exp.saturating_add(s)` بخطأ `LeaseErr::Expired`) بحساب مشبَع يمنع الفيضان قبل إرجاع `w.principal` بصفر تخصيص إضافي.
+1. تفحص `check_bounds` أولًا أي نافذة مقلوبة (`nbf >= exp` أو `iat >= exp`) فترفضها بخطأ `LeaseErr::Inverted`.
+2. ترفض الدالة بعدها الإصدار المستقبلي (`iat > t.saturating_add(s)` بخطأ `LeaseErr::Future`) وانتهاء الصلاحية (`t >= exp.saturating_add(s)` بخطأ `LeaseErr::Expired`) قبل إرجاع `p` بصفر تخصيص إضافي.
 
 وتجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) في مسار تحقق واحد قابل للتشغيل:
 
@@ -522,12 +539,12 @@ pub enum LeaseErr {
 }
 pub fn validate_lease(p: &str, iat: u64, nbf: Option<u64>, exp: u64, t: u64)
     -> Result<&str, LeaseErr> {
-    let cut = t.saturating_add(15);
     (iat < exp && nbf.is_none_or(|n| n < exp)).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;
+    (iat <= t.saturating_add(15)).then_some(()).ok_or(LeaseErr::Future)?;
     (t < exp.saturating_add(15)).then_some(()).ok_or(LeaseErr::Expired)?;
-    (nbf.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
-    (exp.max(t).saturating_sub(iat) <= 900).then_some(p).ok_or(LeaseErr::TtlCap) }
+    (nbf.is_none_or(|n| t.saturating_add(15) >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
+    (exp.max(t).saturating_sub(iat) <= 900).then_some(p).ok_or(LeaseErr::TtlCap)
+}
 ```
 
 **شرح خطوةً بخطوة:**
