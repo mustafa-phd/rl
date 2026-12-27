@@ -419,10 +419,10 @@ fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
         let eq = |s: &str| tag.eq_ignore_ascii_case(s);
         let ok = eq("issue") || eq("issuewild") || eq("iodef") || flags & 0x80 == 0;
         let true = ok else { return false; };
-        if !eq("issue") { continue; }
+        let true = eq("issue") else { continue; };
         has_issue = true;
         let iss = value.split(';').next().unwrap_or("").trim();
-        if !iss.is_empty() && iss.eq_ignore_ascii_case(ca) { matched = true; }
+        matched |= !iss.is_empty() && iss.eq_ignore_ascii_case(ca);
     }
     !has_issue || matched
 }

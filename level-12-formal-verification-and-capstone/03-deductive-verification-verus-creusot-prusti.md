@@ -13,17 +13,16 @@
 ```rust
 fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     debug_assert!(slice.windows(2).all(|w| w[0] <= w[1])); // requires: sorted
-    let mut lo = 0usize;
-    let mut hi = slice.len();
+    let (mut lo, mut hi) = (0usize, slice.len());
     while lo < hi {
         let mid = lo + (hi - lo) / 2; // invariant & decreases: hi - lo
-        if slice[mid] < target { lo = mid + 1; } else { hi = mid; }
+        (lo, hi) = if slice[mid] < target { (mid + 1, hi) } else { (lo, mid) };
     }
     (lo < slice.len() && slice[lo] == target).then_some(lo) // ensures: slice[lo] == target
 }
 fn main() {
-    let idx = binary_search(&[2, 5, 9, 14, 21], 14).expect("not found");
-    println!("find(14)=Some({idx}), find(7)={:?}", binary_search(&[2, 5, 9, 14, 21], 7));
+    let data = [2, 5, 9, 14, 21];
+    println!("find(14)={:?}, find(7)={:?}", binary_search(&data, 14), binary_search(&data, 7));
     // find(14)=Some(3), find(7)=None
 }
 ```

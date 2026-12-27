@@ -17,7 +17,7 @@ fn main() {
     let stack_val = *slot.write(42);
     // SAFETY: `layout` بحجم 8 بايت > 0.
     let ptr = unsafe { alloc(layout).cast::<u64>() };
-    if ptr.is_null() { handle_alloc_error(layout); }
+    let false = ptr.is_null() else { handle_alloc_error(layout); };
     // SAFETY: `ptr` غير صفري ومحاذٍ وصالح للكتابة والقراءة ثم التحرير بنفس `layout`.
     unsafe {
         ptr.write(0x1337);

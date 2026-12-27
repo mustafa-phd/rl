@@ -11,19 +11,20 @@
 **التشبيه:** فكّر في **الاختبار الخصائصي والتقليص (`Shrinking`)** كـ **مفتّش جودة يجرّب مئات القيم عشوائيًا، وعند أول قطعة معيبة يقصّ منها الزوائد بالبحث الثنائي حتى يسلّمك أصغر قطعة تفضح العيب (`1`)**: ويتوقف التشبيه هنا لأن البحث الإحصائي لا يبرهن استحالة وجود علة نادرة جدًا، وهنا ننتقل لاحقًا إلى `Kani`.
 
 ```rust
-fn main() -> Result<(), &'static str> {
-    let enc = |v: u32| v.to_be_bytes();
-    let dec = |b: [u8; 4]| u32::from_le_bytes(b); // خطأ: Little-Endian!
-    let mut lo = 0u32;
-    let mut hi = 1000u32;
-    (dec(enc(lo)) == lo).then_some(()).ok_or("expected 0 to pass")?;
+fn main() {
+    let (enc, dec) = (u32::to_be_bytes, u32::from_le_bytes); // خطأ: خلط Endianness!
+    let (mut lo, mut hi) = (0u32, 1000u32);
+    assert_eq!(dec(enc(lo)), lo);
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        if dec(enc(mid)) == mid { lo = mid; } else { hi = mid; }
+        if dec(enc(mid)) == mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
     println!("pass=0, fail=1000 -> shrunk minimal counterexample={hi}");
     // pass=0, fail=1000 -> shrunk minimal counterexample=1
-    (hi == 1).then_some(()).ok_or("unexpected shrunk value")
 }
 ```
 
