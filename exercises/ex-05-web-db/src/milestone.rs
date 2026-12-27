@@ -22,7 +22,7 @@
 
 use std::fmt;
 
-use secret_primitives::{CtDigest32, SecretString};
+use secret_primitives::{CtDigest32, SecretKeyBytes, SecretString};
 
 use crate::api_keys::{ApiKeyError, ApiKeyStore};
 use crate::db_tx::{
@@ -165,20 +165,13 @@ pub enum GatewayOutcome {
 pub struct HardenedGateway {
     config: GatewayConfig,
     api_keys: ApiKeyStore,
-    token_signing_key: [u8; 32],
+    token_signing_key: SecretKeyBytes<32>,
     revocations: JtiRevocationStore,
     idempotency: IdempotencyStore,
     locks: LockCoordinator,
     kv_log: AcidKvLog,
     next_tx_id: u64,
     db_ready: bool,
-}
-
-impl Drop for HardenedGateway {
-    fn drop(&mut self) {
-        self.token_signing_key.fill(0);
-        std::hint::black_box(&self.token_signing_key);
-    }
 }
 
 impl HardenedGateway {

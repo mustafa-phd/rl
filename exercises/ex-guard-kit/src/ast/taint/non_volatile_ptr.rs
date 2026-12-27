@@ -15,27 +15,16 @@ use super::super::{
 use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
 use super::non_volatile_ptr_receiver::{
     LocalBinding, ReceiverKind, bind_local, bind_pat, expr_is_safe_ref, expr_receiver_kind,
-    pat_explicit_safe_ref, seed_sig_locals, sig_return_receiver_kind, sig_returns_safe_ref,
+    pat_explicit_safe_ref, peel_raw_addr_place, seed_sig_locals, sig_return_receiver_kind,
+    sig_returns_safe_ref,
 };
 
+#[rustfmt::skip]
 pub(super) const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
-    "read",
-    "write",
-    "write_bytes",
-    "read_unaligned",
-    "write_unaligned",
-    "copy",
-    "copy_nonoverlapping",
-    "replace",
-    "swap",
-    "swap_nonoverlapping",
-    "from_raw_parts",
-    "from_raw_parts_mut",
-    "slice_from_raw_parts",
-    "slice_from_raw_parts_mut",
-    "from_ptr",
-    "transmute",
-    "transmute_copy",
+    "read", "write", "write_bytes", "read_unaligned", "write_unaligned", "copy",
+    "copy_nonoverlapping", "replace", "swap", "swap_nonoverlapping", "from_raw_parts",
+    "from_raw_parts_mut", "slice_from_raw_parts", "slice_from_raw_parts_mut",
+    "from_ptr", "transmute", "transmute_copy",
 ];
 
 pub(super) const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
@@ -293,6 +282,14 @@ impl NonVolatilePtrScan<'_> {
             Expr::Unary(eu) if in_unsafe && matches!(eu.op, syn::UnOp::Deref(_)) => {
                 !expr_is_safe_ref(&eu.expr, locals, self.file_source)
                     || self.expr(&eu.expr, in_unsafe, locals)
+            }
+            Expr::RawAddr(ra) => {
+                let mut idx_exprs = Vec::new();
+                let base = peel_raw_addr_place(&ra.expr, &mut idx_exprs);
+                idx_exprs
+                    .into_iter()
+                    .any(|i| self.expr(i, in_unsafe, locals))
+                    || self.expr(base, in_unsafe, locals)
             }
             Expr::Macro(em) => check_macro_invocation(&em.mac, in_unsafe, self.file_source),
             Expr::Call(ec) => {

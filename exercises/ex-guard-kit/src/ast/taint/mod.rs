@@ -23,6 +23,7 @@ mod value_taint;
 mod value_taint_control;
 mod walker;
 mod zeroize_loop;
+mod zeroize_return;
 
 pub use const_eval::{
     ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,

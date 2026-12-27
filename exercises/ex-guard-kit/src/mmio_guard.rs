@@ -594,5 +594,5 @@ pub(crate) fn block_has_unconditional_compiler_fence_seq_cst(
     source: Option<&ParsedSource>,
 ) -> bool {
     let o = analyze_fence_block(block, source, &mut Vec::new());
-    (o.ft & 0b01100) != 0 && (o.ft & 0b10011) == 0
+    (o.ft & 0b001100) != 0 && (o.ft & 0b110011) == 0
 }

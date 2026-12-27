@@ -2,16 +2,6 @@
 
 use super::*;
 
-pub(super) fn resolve_audited_secret_trait(
-    trait_path: &Path,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Option<&'static str> {
-    let ident = &trait_path.segments.last()?.ident;
-    ["Copy", "Clone", "Debug", "PartialEq", "Eq"]
-        .into_iter()
-        .find(|&tr| ident_matches_with_aliases(ident, tr, aliases))
-}
-
 type FieldTypeRefs = Vec<(String, Vec<(String, bool)>)>;
 
 pub(super) fn collect_guarded_structs(
@@ -51,6 +41,8 @@ pub(super) fn collect_guarded_structs(
             e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
             e.has_unwrapped_owned_secret |= info.has_unwrapped_owned_secret;
             e.secret_fields.extend(info.secret_fields);
+            e.unwrapped_owned_secret_fields
+                .extend(info.unwrapped_owned_secret_fields);
         }
         if !refs.is_empty() {
             raw_refs.push((idx, refs));
@@ -488,6 +480,9 @@ fn scan_fields_raw_secrets(
                 .ident
                 .as_ref()
                 .map_or_else(|| idx.to_string(), strip_raw_ident);
+            if fk.has_owned {
+                info.unwrapped_owned_secret_fields.insert(key.clone());
+            }
             info.secret_fields.insert(key);
         }
     }

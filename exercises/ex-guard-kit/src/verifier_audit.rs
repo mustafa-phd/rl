@@ -7,7 +7,11 @@
 //!    على بنية حاملة للأسرار أو بنية تحقق تحتوي حقول أسرار خام غير مغلَّفة بأنواع `secret-primitives`
 //!    المحجوبة (`Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `CtDigest32`).
 
+mod drop_audit;
 mod helpers;
+use drop_audit::{
+    DropScrubAudit, audit_drop_scrubbing, manual_secret_trait_detail, resolve_audited_secret_trait,
+};
 use helpers::*;
 
 use std::collections::{HashMap, HashSet};
@@ -28,10 +32,16 @@ use crate::ast::{
 };
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
-const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Eq", "PartialEq"];
+#[rustfmt::skip]
+const FORBIDDEN_SECRET_DERIVES: &[&str] = &[
+    "Clone", "Copy", "Debug", "Eq", "Hash", "PartialEq", "Serialize",
+];
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمراجع أسرار مستعارة (`&str` أو `&[u8]`).
-const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &["Debug", "Eq", "PartialEq"];
+#[rustfmt::skip]
+const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &[
+    "Debug", "Eq", "Hash", "PartialEq", "Serialize",
+];
 
 /// أسماء أنواع التغليف المحجوبة (من `secret-primitives` ومغلّفات التصفير القياسية)
 /// التي تُعفي الحقل من الإنذار لأنها تطبّق الحجب والتصفير بأمان.
@@ -117,7 +127,7 @@ pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding
 pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAuditFinding> {
     let verifier_impl_structs = collect_verifier_impl_structs(view.file());
     let guarded_structs = collect_guarded_structs(view.file(), &verifier_impl_structs);
-    let drop_scrubbed_types = collect_drop_scrubbed_types(view.file(), view.use_aliases());
+    let drop_audit = audit_drop_scrubbing(view.file(), &guarded_structs, view.use_aliases());
     let safe_partial_eq_structs =
         collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());
     let mut findings = Vec::new();
@@ -168,7 +178,7 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                 node.ident.span().start().line,
                 &node.attrs,
                 &guarded_structs,
-                &drop_scrubbed_types,
+                &drop_audit,
                 &mut findings,
             );
             WalkAction::Continue
@@ -183,7 +193,7 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                 node.ident.span().start().line,
                 &node.attrs,
                 &guarded_structs,
-                &drop_scrubbed_types,
+                &drop_audit,
                 &mut findings,
             );
             WalkAction::Continue
@@ -197,23 +207,13 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                 && let Some(info) = guarded_structs.get(&struct_name)
                 && let Some(tr) = resolve_audited_secret_trait(trait_path, view.use_aliases())
             {
-                let detail = match tr {
-                    "Copy" | "Clone" if info.secret_kind.has_owned => Some(format!(
-                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `{tr}` يدويًا مع حقل سري خام؛ يؤدي النسخ إلى مضاعفة المادة السرية في الذاكرة وإفشال التصفير الحتمي."
-                    )),
-                    "Debug" if debug_impl_reads_secret_field(node, info) => Some(format!(
-                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Debug` يدويًا مع قراءة حقل سري خام داخل `fmt`؛ احجب الحقول السرية بـ `\"[REDACTED]\"` دون قراءة قيمتها."
-                    )),
-                    "PartialEq" if partial_eq_impl_has_short_circuit_secret_cmp(node, info) => {
-                        Some(format!(
-                            "البنية الحاملة للأسرار `{struct_name}` تنفّذ `PartialEq` يدويًا بمقارنة غير ثابتة الزمن (`==`/`!=`/`.eq`/`.ne`) على حقل سري خام؛ استخدم دالة مقارنة ثابتة الزمن."
-                        ))
-                    }
-                    "Eq" if !safe_partial_eq_structs.contains(&struct_name) => Some(format!(
-                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Eq` يدويًا دون تنفيذ `PartialEq` ثابت الزمن وآمن في نفس الملف."
-                    )),
-                    _ => None,
-                };
+                let detail = manual_secret_trait_detail(
+                    tr,
+                    &struct_name,
+                    node,
+                    info,
+                    &safe_partial_eq_structs,
+                );
                 if let Some(detail) = detail {
                     findings.push(VerifierAuditFinding {
                         kind: VerifierAuditKind::ForbiddenSecretTraitImpl,
@@ -427,6 +427,8 @@ struct GuardedStructInfo {
     has_unwrapped_owned_secret: bool,
     /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`).
     secret_fields: HashSet<String>,
+    /// أسماء الحقول السرية الخام المملوكة غير المغلَّفة التي يجب تصفيرها عند الإسقاط.
+    unwrapped_owned_secret_fields: HashSet<String>,
 }
 
 fn audit_guarded_item(
@@ -435,7 +437,7 @@ fn audit_guarded_item(
     line: usize,
     attrs: &[Attribute],
     guarded_structs: &HashMap<String, GuardedStructInfo>,
-    drop_scrubbed_types: &HashSet<String>,
+    drop_audit: &DropScrubAudit,
     findings: &mut Vec<VerifierAuditFinding>,
 ) {
     let Some(info) = guarded_structs.get(name) else {
@@ -471,12 +473,19 @@ fn audit_guarded_item(
     }
 
     if info.has_unwrapped_owned_secret
-        && !drop_scrubbed_types.contains(name)
+        && !drop_audit.scrubbed.contains(name)
         && !attrs_have_prod_derive(attrs, "ZeroizeOnDrop", view.use_aliases())
     {
-        let detail = format!(
-            "النوع الحامل للأسرار `{name}` يخزّن حقل سرّ مملوكًا خامًا دون `Drop` أو `ZeroizeOnDrop`؛ غلّف الحقل بنوع من `secret-primitives` أو نفّذ تصفير الذاكرة عند الإسقاط."
-        );
+        let detail = if let Some(missing) = drop_audit.unscrubbed_by_type.get(name) {
+            format!(
+                "النوع الحامل للأسرار `{name}` ينفّذ `Drop` دون تصفير مقاوم لـ DSE للحقل/الحقول ({})؛ استخدم `zeroize()` أو `zeroize_slice()` أو `volatile_zeroize()` أو `write_volatile` مع `compiler_fence` دون شروط.",
+                missing.join(", ")
+            )
+        } else {
+            format!(
+                "النوع الحامل للأسرار `{name}` يخزّن حقل سرّ مملوكًا خامًا دون `Drop` أو `ZeroizeOnDrop`؛ غلّف الحقل بنوع من `secret-primitives` أو نفّذ تصفير الذاكرة عند الإسقاط."
+            )
+        };
         findings.push(VerifierAuditFinding {
             kind: VerifierAuditKind::MissingSecretDropScrubbing,
             line,
@@ -485,31 +494,6 @@ fn audit_guarded_item(
             detail,
         });
     }
-}
-
-fn collect_drop_scrubbed_types(
-    file: &syn::File,
-    aliases: &HashMap<String, Vec<String>>,
-) -> HashSet<String> {
-    let mut scrubbed = HashSet::new();
-    visit_prod_items(&file.items, &mut |item| {
-        if let Item::Impl(node) = item
-            && let Some((None, trait_path, _)) = &node.trait_
-            && let Some(last) = trait_path.segments.last()
-            && let Some(name) = extract_type_ident(&node.self_ty)
-        {
-            let is_zod = ident_matches_with_aliases(&last.ident, "ZeroizeOnDrop", aliases);
-            let is_drop = ident_matches_with_aliases(&last.ident, "Drop", aliases)
-                && node.items.iter().any(|ii| {
-                    matches!(ii, ImplItem::Fn(m) if m.sig.ident == "drop"
-                        && m.block.stmts.iter().any(|s| !matches!(s, syn::Stmt::Expr(Expr::Block(b), _) if b.block.stmts.is_empty())))
-                });
-            if is_zod || is_drop {
-                scrubbed.insert(name);
-            }
-        }
-    });
-    scrubbed
 }
 
 fn attrs_have_prod_derive(
@@ -590,9 +574,20 @@ mod tests {
             #[derive(ZeroizeOnDrop)]
             pub struct ScrubbedKey { raw_key: String }
             pub struct ManualDropOtp { expected_code: String }
-            impl Drop for ManualDropOtp { fn drop(&mut self) { self.expected_code.clear(); } }
+            impl Drop for ManualDropOtp { fn drop(&mut self) { self.expected_code.zeroize(); } }
         "#;
         let findings = audit_verifier_sealing(src).expect("parse");
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        let clear_src = r#"
+            pub struct WeakDropOtp { expected_code: String }
+            impl Drop for WeakDropOtp { fn drop(&mut self) { self.expected_code.clear(); } }
+        "#;
+        let clear_findings = audit_verifier_sealing(clear_src).expect("parse");
+        assert!(clear_findings.iter().any(|f| {
+            f.item_name == "WeakDropOtp"
+                && f.kind == VerifierAuditKind::MissingSecretDropScrubbing
+                && f.detail.contains("expected_code")
+        }));
     }
 }
