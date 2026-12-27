@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from verifier.markdown_checks import (  # noqa: E402
     verify_level08_level12_markdown_regression_guards,
     verify_level08_level12_repo_regression_guards,
+    verify_level12_capstone_solution_guard,
     verify_level12_sealed_handshake_markdown_guard,
     verify_logical_blindness_code_guard,
     verify_normalize_path_code_guard,
@@ -268,6 +269,84 @@ class TestLevel12LogicalBlindnessAndHandshakeGuards(unittest.TestCase):
             real_l12_04, real_l12_04.read_text(encoding="utf-8"), REPO_ROOT, real_md_errors
         )
         self.assertEqual(real_md_errors, [])
+
+    def test_capstone_solution_guard_rejects_drifted_blocks_and_passes_real_l12_05(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l12_05 = (
+                root
+                / "level-12-formal-verification-and-capstone"
+                / "05-capstone-principal-systems-architecture.md"
+            )
+            l12_05.parent.mkdir(parents=True)
+
+            missing_details_errors: list[str] = []
+            verify_level12_capstone_solution_guard(l12_05, "# 12.5\n", root, missing_details_errors)
+            self.assertEqual(len(missing_details_errors), 1)
+            self.assertIn("level12-capstone-solution lint", missing_details_errors[0])
+
+            drifted_md = (
+                "<details>\n"
+                "<summary>الحل المقترح</summary>\n\n"
+                "```rust\n"
+                "mod gate {\n"
+                "    pub struct Pending(());\n"
+                "    pub struct Authorized(());\n"
+                "}\n"
+                "struct SettlementCore;\n"
+                "impl SettlementCore {\n"
+                "    fn settle(&mut self, seq: u64, cost: u32) -> Result<u32, &'static str> {\n"
+                "        Ok(cost + seq as u32)\n"
+                "    }\n"
+                "}\n"
+                "```\n"
+                "</details>\n"
+            )
+            drifted_errors: list[str] = []
+            verify_level12_capstone_solution_guard(l12_05, drifted_md, root, drifted_errors)
+            self.assertEqual(len(drifted_errors), 5, f"expected 5 errors, got {drifted_errors}")
+            self.assertTrue(any("mod capstone_gate" in e for e in drifted_errors))
+            self.assertTrue(any("#![forbid(unsafe_code)]" in e for e in drifted_errors))
+            self.assertTrue(any("mod sealed" in e for e in drifted_errors))
+            self.assertTrue(any("PhantomData" in e for e in drifted_errors))
+            self.assertTrue(any("Order<Authorized>" in e for e in drifted_errors))
+
+            valid_md = (
+                "<details>\n"
+                "<summary>الحل المقترح</summary>\n\n"
+                "```rust\n"
+                "#![forbid(unsafe_code)]\n"
+                "pub mod capstone_gate {\n"
+                "    use core::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait State: sealed::Sealed {}\n"
+                "    pub struct Authorized(());\n"
+                "    pub struct Order<S: State>(PhantomData<fn() -> S>);\n"
+                "}\n"
+                "struct SettlementCore;\n"
+                "impl SettlementCore {\n"
+                "    fn settle(&mut self, _o: Order<Authorized>) -> Result<u32, &'static str> {\n"
+                "        Ok(0)\n"
+                "    }\n"
+                "}\n"
+                "```\n"
+                "</details>\n"
+            )
+            valid_errors: list[str] = []
+            verify_level12_capstone_solution_guard(l12_05, valid_md, root, valid_errors)
+            self.assertEqual(valid_errors, [])
+
+        real_l12_05 = (
+            REPO_ROOT
+            / "level-12-formal-verification-and-capstone"
+            / "05-capstone-principal-systems-architecture.md"
+        )
+        real_l12_05_text = real_l12_05.read_text(encoding="utf-8")
+        real_l12_05_errors: list[str] = []
+        verify_level08_level12_markdown_regression_guards(
+            real_l12_05, real_l12_05_text, REPO_ROOT, real_l12_05_errors
+        )
+        self.assertEqual(real_l12_05_errors, [])
 
 
 class TestOpeningFnMainPermission(unittest.TestCase):

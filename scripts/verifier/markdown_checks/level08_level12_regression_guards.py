@@ -39,7 +39,19 @@ from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _L12_DIR = "level-12-formal-verification-and-capstone"
 _L12_04_REL = f"{_L12_DIR}/04-proof-oriented-invariant-design.md"
+_L12_05_REL = f"{_L12_DIR}/05-capstone-principal-systems-architecture.md"
 _L12_HANDSHAKE_RS_REL = "examples/level-12-verification/src/handshake.rs"
+
+_CAPSTONE_SOLUTION_DETAILS_RE = re.compile(
+    r"<details(?:\s+open)?>\s*<summary>\s*الحل\s+المقترح\s*</summary>(.*?)</details>",
+    re.DOTALL,
+)
+_CAPSTONE_MOD_GATE_RE = re.compile(r"\bmod\s+capstone_gate\b")
+_CAPSTONE_MOD_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
+_CAPSTONE_SETTLE_AUTH_RE = re.compile(
+    r"\bfn\s+settle\s*\([^)]*Order\s*<\s*Authorized\s*>",
+    re.DOTALL,
+)
 
 _BUGGY_NORMALIZE_SPLIT_FILTER_RE = re.compile(
     r"\.\s*split\s*\(\s*(?:'/'|\"/\")\s*\)\s*\.\s*filter\s*\([^)]*is_empty\s*\(\s*\)",
@@ -249,6 +261,57 @@ def verify_level12_sealed_handshake_markdown_guard(
         )
 
 
+def verify_level12_capstone_solution_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure Lesson 12.5 `<details>` capstone solution enforces sealed typestate invariants."""
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    if rel_posix != _L12_05_REL:
+        return
+    match = _CAPSTONE_SOLUTION_DETAILS_RE.search(text)
+    if match is None:
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: missing `<details>` capstone "
+            "solution (`الحل المقترح`) in Lesson 12.5"
+        )
+        return
+    details_body = match.group(1)
+    rust_blocks = [
+        b.body
+        for b in extract_fenced_blocks(file_path, details_body, repo_root=repo_root)
+        if is_rust_fence_info(b.info)
+    ]
+    solution_rust = "\n".join(rust_blocks)
+    if not _CAPSTONE_MOD_GATE_RE.search(solution_rust):
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must define "
+            "`mod capstone_gate`"
+        )
+    if "#![forbid(unsafe_code)]" not in solution_rust:
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must include "
+            "`#![forbid(unsafe_code)]`"
+        )
+    if not _CAPSTONE_MOD_SEALED_RE.search(solution_rust):
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must define "
+            "`mod sealed` for its typestate trait"
+        )
+    if "PhantomData" not in solution_rust:
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must use "
+            "`PhantomData` in `Order<S>`"
+        )
+    if "SettlementCore" not in solution_rust or not _CAPSTONE_SETTLE_AUTH_RE.search(solution_rust):
+        errors.append(
+            f"{rel_posix}: level12-capstone-solution lint: `SettlementCore::settle` in "
+            "`<details>` solution must require an `Order<Authorized>` parameter"
+        )
+
+
 def verify_level08_level12_markdown_regression_guards(
     file_path: pathlib.Path,
     text: str,
@@ -260,6 +323,7 @@ def verify_level08_level12_markdown_regression_guards(
     rel_posix = rel.as_posix()
     verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors)
     verify_level12_sealed_handshake_markdown_guard(file_path, text, repo_root, errors)
+    verify_level12_capstone_solution_guard(file_path, text, repo_root, errors)
 
     is_l12 = bool(rel.parts) and rel.parts[0] == _L12_DIR
     need_norm = "normalize_path" in text
