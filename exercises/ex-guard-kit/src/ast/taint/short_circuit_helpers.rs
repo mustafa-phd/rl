@@ -294,11 +294,13 @@ pub(super) fn same_file_helper_has_short_circuit(
             }
             let mut helper_scope: TaintScope = ScopeStack::new();
             let mut helper_fns: ScopeStack<bool> = ScopeStack::new();
+            let mut helper_direct_idents: Vec<String> = Vec::new();
             if let Some(sig) = helper_body.sig {
                 let mut arg_idx = 0usize;
                 for input in &sig.inputs {
                     match input {
                         syn::FnArg::Receiver(_) => {
+                            helper_direct_idents.push("self".to_string());
                             let tainted = if receiver_tainted {
                                 true
                             } else {
@@ -311,6 +313,7 @@ pub(super) fn same_file_helper_has_short_circuit(
                             }
                         }
                         syn::FnArg::Typed(pat_ty) => {
+                            collect_pat_idents(&pat_ty.pat, &mut helper_direct_idents);
                             let tainted = arg_taints.get(arg_idx).copied().unwrap_or(false);
                             arg_idx += 1;
                             bind_pat_taint(
@@ -323,6 +326,8 @@ pub(super) fn same_file_helper_has_short_circuit(
                     }
                 }
             }
+            let prev_direct_idents =
+                std::mem::replace(&mut analyzer.direct_len_idents, helper_direct_idents);
             analyzer.helper_depth += 1;
             let mut helper_bools = ConstBoolScope::for_block(helper_body.block);
             let mut helper_env = WalkEnv {
@@ -333,6 +338,7 @@ pub(super) fn same_file_helper_has_short_circuit(
             };
             let hit = analyzer.walk_block(&mut helper_env, helper_body.block);
             analyzer.helper_depth -= 1;
+            analyzer.direct_len_idents = prev_direct_idents;
             analyzer.visited.remove(&block_id);
             if hit {
                 return true;

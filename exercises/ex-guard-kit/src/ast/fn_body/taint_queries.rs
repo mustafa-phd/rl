@@ -1,6 +1,9 @@
 //! استعلامات قابلية الوصول وتدفّق التلوّث والمعاملات البتّية على `FnBody`.
 
+mod ct_eq_bitwise;
 mod positional_ct;
+mod positional_ct_calls;
+mod positional_ct_helpers;
 
 use super::*;
 
