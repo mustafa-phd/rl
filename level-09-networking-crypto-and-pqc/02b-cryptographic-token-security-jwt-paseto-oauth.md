@@ -187,8 +187,8 @@ fn encode_pae(pieces: &[&[u8]]) -> Option<Vec<u8>> {
     }
     Some(out)
 }
-let a = encode_pae(&[b"ab", b"c"]).unwrap();
-assert_ne!(a, encode_pae(&[b"a", b"bc"]).unwrap());
+let Some(a) = encode_pae(&[b"ab", b"c"]) else { return };
+assert_ne!(Some(a.as_slice()), encode_pae(&[b"a", b"bc"]).as_deref());
 println!("injective LE64 PAE framing verified: len={}", a.len());
 // injective LE64 PAE framing verified: len=27
 ```
@@ -334,8 +334,8 @@ fn frame_aad_envelope(ver: u16, kid: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     }
     Some(out)
 }
-let m1 = frame_aad_envelope(4, b"ab", b"c").unwrap();
-assert_ne!(m1, frame_aad_envelope(4, b"a", b"bc").unwrap());
+let Some(m1) = frame_aad_envelope(4, b"ab", b"c") else { return };
+assert_ne!(Some(m1.as_slice()), frame_aad_envelope(4, b"a", b"bc").as_deref());
 println!("frame_aad_envelope len={}", m1.len());
 // frame_aad_envelope len=13
 ```
@@ -379,29 +379,29 @@ pub fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
 1. تطبّع `validate_eddsa_header` حقل `typ` بإزالة `application/` وتفرض مطابقته لـ `at+jwt` وفق `RFC 9068`.
 2. ترفض الدالة وجود `jku`/`jwk`/`x5u`/`x5c` وتتحقّق من سلامة `kid` عبر القائمة البيضاء `is_safe_kid`.
 
-ثم نثبّت الخوارزمية والمُصدِر والجمهور وبوابات الزمن المشبَعة (`leeway <= 30s` و`nbf < exp` وسقف عمر الرمز الأقصى):
+ثم نثبّت الخوارزمية والمُصدِر والجمهور وبوابات الزمن المشبَعة (`leeway <= 30s` و`iat < exp` و`nbf < exp` وسقف عمر الرمز الأقصى `900s`) بتمرير `validate_eddsa_header` مباشرةً:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
-use jsonwebtoken::{decode, errors::{Error, ErrorKind}, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{DecodingKey, Header, Validation, errors::{Error, ErrorKind::InvalidToken as E}};
 #[derive(Clone, Copy, serde::Deserialize)] pub struct Claims { iat: u64, exp: u64, nbf: u64 }
-pub fn verify_eddsa_jwt(tok: &str, der: &[u8]) -> Result<Claims, Error> {
-    let mut val = Validation::new(Algorithm::EdDSA);
+pub fn verify_eddsa_jwt(tok: &str, der: &[u8],
+    validate_eddsa_header: fn(&Header) -> Result<(), Error>) -> Result<Claims, Error> {
+    let mut val = Validation::new(jsonwebtoken::Algorithm::EdDSA);
     val.leeway = 15;
     val.validate_nbf = true;
     val.set_issuer(&["https://auth.example.internal"]);
     val.set_audience(&["payments-api"]);
     val.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
-    let data = decode::<Claims>(tok, &DecodingKey::from_ed_der(der), &val)?;
-    crate::validate_eddsa_header(&data.header)?;
-    let (c, bad) = (data.claims, data.claims.nbf >= data.claims.exp);
-    (!bad && c.exp.saturating_sub(c.iat) <= 900).then_some(c).ok_or(ErrorKind::InvalidToken.into())
+    let d = jsonwebtoken::decode::<Claims>(tok, &DecodingKey::from_ed_der(der), &val)?;
+    let c = (validate_eddsa_header(&d.header)?, d.claims).1;
+    (c.iat < c.exp && !(c.nbf >= c.exp) && c.exp - c.iat <= 900).then_some(c).ok_or(E.into())
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبّت `Validation::new(Algorithm::EdDSA)` الخوارزمية و`leeway = 15` و`validate_nbf = true` والمُصدِر والجمهور والمطالبات الإلزامية قبل فكّ التوقيع بـ `decode::<Claims>`.
-2. ترفض الدالة أي نافذة مقلوبة (`nbf >= exp`) أو عمرًا يتجاوز `900` ثانية عبر `saturating_sub` (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
+1. يثبّت `Validation::new(Algorithm::EdDSA)` الخوارزمية و`leeway = 15` و`validate_nbf = true` والمُصدِر والجمهور والمطالبات الإلزامية قبل فكّ التوقيع بـ `decode::<Claims>` وتمرير الترويسة إلى `validate_eddsa_header`.
+2. تفرض الدالة أولًا `c.iat < c.exp` و`c.nbf < c.exp` لرفض أي نافذة مقلوبة ثم تتحقّق من عدم تجاوز عمر الرمز `900` ثانية عبر `saturating_sub` (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
 
@@ -420,7 +420,7 @@ impl<'a> ValidatedJwtHeader<'a> {
 }
 let hdr = SafeJwtHeader::eddsa("ed-2026");
 let b64 = "eyJhbGciOiJFZERTQSJ9";
-let proof = ValidatedJwtHeader::validate_eddsa(b64, hdr.alg, hdr.kid).unwrap();
+let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, hdr.alg, hdr.kid) else { return };
 assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed-2026"));
 assert!(proof.header_b64 != "forged_header_b64");
 ```

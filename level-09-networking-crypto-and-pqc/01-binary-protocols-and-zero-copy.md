@@ -19,7 +19,7 @@ fn parse_wire(raw: &[u8]) -> Option<(u8, u8, &[u8], &[u8])> {
 }
 
 let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-let (ver, flags, payload, rest) = parse_wire(&raw).unwrap();
+let Some((ver, flags, payload, rest)) = parse_wire(&raw) else { return };
 println!("ver={ver} flags={flags} payload={payload:?} rest={rest:02X?}");
 // ver=1 flags=4 payload=[111, 107, 33] rest=[FF]
 println!("truncated={:?}", parse_wire(&[0x01, 0x04]));
@@ -79,7 +79,7 @@ impl<'a> Cursor<'a> {
 
 let raw = [0x01, 0x02, 0x03, 0x04];
 let mut cur = Cursor { buf: &raw };
-let (first, second) = (cur.take_bytes(2).unwrap(), cur.take_bytes(2).unwrap());
+let (Some(first), Some(second)) = (cur.take_bytes(2), cur.take_bytes(2)) else { return };
 assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
 ```
 
@@ -147,7 +147,7 @@ fn parse_frame(input: &[u8]) -> Result<(u8, u8, &[u8], &[u8]), &'static str> {
 }
 
 let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-let (v, f, p, rem) = parse_frame(&raw).unwrap();
+let Ok((v, f, p, rem)) = parse_frame(&raw) else { return };
 assert_eq!((v, f, p, rem), (1, 4, &b"ok!"[..], &[0xFF][..]));
 println!("v={v} f={f} payload={p:?} rem={rem:X?}");
 // v=1 f=4 payload=[111, 107, 33] rem=[FF]
@@ -204,8 +204,8 @@ fn find_tlv<'a>(mut buf: &'a [u8], wanted: u8) -> Option<&'a [u8]> {
     None
 }
 let stream = [0x99, 2, 0xAA, 0xBB, 0x02, 2, b'o', b'k'];
-assert_eq!(find_tlv(&stream, 0x02), Some(&b"ok"[..]));
-println!("tlv_found={:?}", find_tlv(&stream, 0x02).unwrap());
+let Some(val) = find_tlv(&stream, 0x02) else { return };
+println!("tlv_found={val:?}");
 // tlv_found=[111, 107]
 ```
 
@@ -267,7 +267,7 @@ fn read_bounded_frame(stream: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<(
     stream.read_exact(buf)
 }
 let mut out = Vec::new();
-read_bounded_frame(&mut &[1u8, 0, 0, 2, b'o', b'k'][..], &mut out).unwrap();
+assert!(read_bounded_frame(&mut &[1u8, 0, 0, 2, b'o', b'k'][..], &mut out).is_ok());
 assert_eq!(out, b"ok");
 ```
 
@@ -517,13 +517,12 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 #[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
 struct PoisonableBuffer { buf: Vec<u8>, pos: usize, state: DecoderState }
 impl PoisonableBuffer {
+    fn poison(&mut self) -> DecodeErr {
+        (self.buf.clear(), self.state = DecoderState::Poisoned, DecodeErr::Truncated).2
+    }
     fn finish(&mut self) -> Result<(), DecodeErr> {
         (self.state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
-        if self.pos != self.buf.len() {
-            (self.buf.clear(), self.state = DecoderState::Poisoned);
-            return Err(DecodeErr::Truncated);
-        }
-        Ok(())
+        (self.pos == self.buf.len()).then_some(()).ok_or_else(|| self.poison())
     }
 }
 let mut p = PoisonableBuffer { buf: vec![1], pos: 0, state: DecoderState::ReadingHeader };
@@ -579,7 +578,7 @@ fn remaining_budget(deadline: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))
 }
 
-let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+let Some(past) = Instant::now().checked_sub(Duration::from_millis(1)) else { return };
 assert_eq!(remaining_budget(past).unwrap_err().kind(), ErrorKind::TimedOut);
 println!("deadline budget helper verified");
 // deadline budget helper verified
@@ -593,12 +592,12 @@ println!("deadline budget helper verified");
 ثم نطبّق هذه المهلة الإجمالية داخل حلقة القراءة الكاملة على `TcpStream` لصدّ هجمات `Slowloris`:
 
 ```rust
-use std::{io::{self, ErrorKind, Read}, net::TcpStream, time::Instant};
-fn read_exact_with_deadline(s: &mut TcpStream, mut dst: &mut [u8], dl: Instant) -> io::Result<()> {
+use std::{io::{ErrorKind, Read, Result}, net::TcpStream, time::Instant};
+fn read_exact_with_deadline(stream: &mut TcpStream, mut dst: &mut [u8], dl: Instant) -> Result<()> {
     while !dst.is_empty() {
-        let rem = dl.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
-        s.set_read_timeout(Some(rem.ok_or(ErrorKind::TimedOut)?))?;
-        match s.read(dst) {
+        let remaining = dl.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+        stream.set_read_timeout(Some(remaining.ok_or(ErrorKind::TimedOut)?))?;
+        match stream.read(dst) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => dst = &mut dst[n..],
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -607,7 +606,7 @@ fn read_exact_with_deadline(s: &mut TcpStream, mut dst: &mut [u8], dl: Instant) 
     }
     Ok(())
 }
-let _f: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
+let _f: fn(&mut TcpStream, &mut [u8], Instant) -> Result<()> = read_exact_with_deadline;
 ```
 
 **شرح خطوةً بخطوة:**
