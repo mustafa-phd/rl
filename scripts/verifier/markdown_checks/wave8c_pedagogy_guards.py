@@ -9,7 +9,9 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import (
     CodeBlock,
+    PRACTICAL_EXAMPLE_H2_RE,
     WALKTHROUGH_MARKER_RE,
+    is_non_core_teaching_h2,
     parse_workspace_members,
     extract_fenced_blocks,
     strip_fenced_blocks_for_links,
@@ -27,9 +29,6 @@ _ANALOGY_MARKER_RE = re.compile(
 
 _WALKTHROUGH_STEP_LINE_RE = re.compile(r"^(?:\d+[.)]|[-*])\s+\S")
 
-_NON_CORE_TEACHING_H2_RE = re.compile(
-    r"^##\s+(?:توقّ?ع النتيجة|مثال عملي|لماذا يعمل هكذا|تحد[ٍّي]|تمرين|ملحق\s*:|قسم متقدم)"
-)
 _APPENDIX_EXEMPT_H2_RE = re.compile(r"^##\s+(?:توقّ?ع النتيجة|تحد[ٍّي]|تمرين)")
 
 _MIN_ANALOGY_PROSE_CHARS = 40
@@ -256,22 +255,29 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
         for ln, raw in non_fenced
         if raw.startswith("## ") and (appendix_line is None or ln < appendix_line)
     ]
+    first_rust_ln = rust_blocks[0].line_no if rust_blocks else None
     for idx_h, (h_ln, h_raw) in enumerate(h2_entries):
-        if _NON_CORE_TEACHING_H2_RE.match(h_raw):
-            continue
         next_h = (
             h2_entries[idx_h + 1][0]
             if idx_h + 1 < len(h2_entries)
             else (appendix_line or len(lines) + 1)
         )
+        is_opening_section = first_rust_ln is not None and h_ln < first_rust_ln < next_h
+        if is_non_core_teaching_h2(h_raw, is_opening_section=is_opening_section):
+            continue
         sec_positive_blocks = _collect_positive_blocks(rust_blocks, h_ln, next_h, in_details)
         if not sec_positive_blocks:
             continue
         _check_grounded_analogy(
             rel_posix, lines, non_fenced, h_ln, sec_positive_blocks[0], errors, section_line=h_ln
         )
+        blocks_for_wt = (
+            sec_positive_blocks[-1:]
+            if PRACTICAL_EXAMPLE_H2_RE.match(h_raw.strip())
+            else sec_positive_blocks
+        )
         _check_positive_block_walkthroughs(
-            rel_posix, "core teaching", h_ln, next_h, sec_positive_blocks, non_fenced, errors
+            rel_posix, "core teaching", h_ln, next_h, blocks_for_wt, non_fenced, errors
         )
 
     if appendix_line is not None:
@@ -541,12 +547,8 @@ def verify_workspace_production_module_parity(
     if not examples_dir.is_dir() and not exercises_dir.is_dir():
         return
 
-    level_prose = (
-        _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
-    )
-    level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(
-        repo_root, level_prose
-    )
+    level_prose = _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
+    level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(repo_root, level_prose)
 
     if examples_dir.is_dir():
         for ex_dir in sorted(examples_dir.glob("level-*")):

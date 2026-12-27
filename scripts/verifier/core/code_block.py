@@ -384,12 +384,8 @@ def extract_fenced_blocks(
     """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
     snap = get_active_snapshot()
     if snap is not None:
-        cache = snap.get_cache("fenced_blocks")
-        cached = cache.get(text)
-        if cached is None:
-            cached = _parse_fenced_blocks_raw(text)
-            cache[text] = cached
-        raw_blocks, unclosed_start = cached
+        view = snap.get_parsed_markdown(file_path, text)
+        raw_blocks, unclosed_start = view.raw_fenced_blocks, view.unclosed_fence_start
     else:
         raw_blocks, unclosed_start = _parse_fenced_blocks_raw(text)
 

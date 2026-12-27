@@ -665,8 +665,8 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
                     self.assertEqual(len(audit_invocations), batch_spy.call_count)
                     self.assertEqual(
                         batch_spy.call_count,
-                        2,
-                        f"Expected 1 batch for .rs files + 1 batch for prewarmed snippets, got {batch_spy.call_count}",
+                        1,
+                        f"Expected 1 combined batch for .rs files + prewarmed snippets, got {batch_spy.call_count}",
                     )
                     for cmd, payload in audit_invocations:
                         self.assertEqual(cmd[1:], ["--batch-stdin"])

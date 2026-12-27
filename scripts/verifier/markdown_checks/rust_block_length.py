@@ -48,41 +48,33 @@ _SINGLE_LINE_FN_PREFIX_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
     r"(?:unsafe\s+)?(?:extern(?:\s+\"[^\"]*\")?\s+)?fn\s+[A-Za-z_]\w*"
 )
+_SINGLE_LINE_MACRO_RULES_PREFIX_RE = re.compile(r"^macro_rules!\s+[A-Za-z_]\w*")
+_MACRO_GOLF_ITEM_RE = re.compile(r"\b(?:fn|struct|enum|impl|trait|let|return)\b")
 
 
-# Deprecated compatibility export retained for locked __init__.py and legacy test imports;
-# `SINGLE_LINE_RETURN_GUARD_RE` is now enforced unconditionally across all levels.
-LEVEL_09_NO_SINGLE_LINE_GUARD_FILES = frozenset(
-    {
-        "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
-        "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
-        "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
-        "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md",
-        "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
-        "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
-    }
-)
+# Deprecated compatibility export retained for legacy test imports.
+LEVEL_09_NO_SINGLE_LINE_GUARD_FILES = frozenset({
+    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+    "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md",
+    "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
+    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+})
 
 
 _MULTI_IMPL_DECL_RE = re.compile(r"(?:^|[};\]])\s*(?:unsafe\s+)?impl\b")
-
-
 _MULTI_PUB_FIELD_RE = re.compile(
     r"\bpub(?:\s*\([^)]*\))?\s+"
     r"(?!const\b|static\b|fn\b|struct\b|enum\b|trait\b|type\b|mod\b|use\b|unsafe\b|async\b|extern\b)"
     r"[a-z_][a-z0-9_]*\s*:(?!:)"
 )
-
-
 _HTML_COMMENT_INLINE_RE = re.compile(r"<!--.*?-->")
 
 
 def _strip_trailing_rust_line_comment(line: str) -> str:
     """Strip a trailing `// ...` comment outside double-quoted string literals."""
-    in_str = False
-    escaped = False
-    i = 0
-    n = len(line)
+    in_str, escaped, i, n = False, False, 0, len(line)
     while i < n:
         ch = line[i]
         if in_str:
@@ -92,11 +84,10 @@ def _strip_trailing_rust_line_comment(line: str) -> str:
                 escaped = True
             elif ch == '"':
                 in_str = False
-        else:
-            if ch == '"':
-                in_str = True
-            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
-                return line[:i].rstrip()
+        elif ch == '"':
+            in_str = True
+        elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+            return line[:i].rstrip()
         i += 1
     return line.rstrip()
 
@@ -251,27 +242,50 @@ def _detect_tuple_expression_golfing(s: str) -> Optional[str]:
     return None
 
 
+def _is_golfed_single_line_macro(s: str, after_name_pos: int) -> bool:
+    """Return True if a single-line `macro_rules!` definition packs multiple arms/items/statements."""
+    pos = after_name_pos
+    while pos < len(s) and s[pos].isspace():
+        pos += 1
+    if pos >= len(s) or s[pos] not in "{([":
+        return False
+    open_ch = s[pos]
+    close_ch = {"{": "}", "(": ")", "[": "]"}[open_ch]
+    end = _find_matching_delim(s, pos, open_ch, close_ch)
+    if end <= pos:
+        return False
+    inner = s[pos + 1 : end].strip()
+    if not inner:
+        return False
+    if inner.count("=>") >= 2 or _MACRO_GOLF_ITEM_RE.search(inner) or len(s) > 72:
+        return True
+    arrow_idx = inner.find("=>")
+    if arrow_idx >= 0:
+        rhs = inner[arrow_idx + 2 :].strip().rstrip(";").strip()
+        if len(rhs) >= 2 and rhs[0] in "{([" and rhs[-1] == {"{": "}", "(": ")", "[": "]"}[rhs[0]]:
+            if ";" in rhs[1:-1]:
+                return True
+    return False
+
+
 def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
     """Detect unconditional anti-golfing violations on a single lex-masked Rust line."""
     s = _strip_leading_rust_attrs(masked_line.strip())
     if not s:
         return None
+    m_mac = _SINGLE_LINE_MACRO_RULES_PREFIX_RE.match(s)
+    if m_mac and _is_golfed_single_line_macro(s, m_mac.end()):
+        return "single-line `macro_rules!` definition is disallowed; format across multiple readable lines"
     m_impl = _SINGLE_LINE_IMPL_PREFIX_RE.match(s)
     if m_impl:
         span = _find_top_level_brace_span(s, m_impl.end())
         if span is not None and s[span[0] + 1 : span[1]].strip():
-            return (
-                "single-line `impl` block with non-empty body is disallowed; "
-                "format across multiple readable lines"
-            )
+            return "single-line `impl` block with non-empty body is disallowed; format across multiple readable lines"
     m_trait = _SINGLE_LINE_TRAIT_PREFIX_RE.match(s)
     if m_trait:
         span = _find_top_level_brace_span(s, m_trait.end())
         if span is not None and s[span[0] + 1 : span[1]].strip():
-            return (
-                "single-line `trait` block with non-empty body is disallowed; "
-                "format across multiple readable lines"
-            )
+            return "single-line `trait` block with non-empty body is disallowed; format across multiple readable lines"
     m_struct = _SINGLE_LINE_STRUCT_PREFIX_RE.match(s)
     if m_struct:
         pos = m_struct.end()
@@ -279,21 +293,13 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
             pos += 1
         if pos < len(s) and s[pos] not in (";", "("):
             span = _find_top_level_brace_span(s, pos)
-            if span is not None:
-                if _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
-                    return (
-                        "single-line multi-field `struct` definition is disallowed; "
-                        "format each field on its own line"
-                    )
+            if span is not None and _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
+                return "single-line multi-field `struct` definition is disallowed; format each field on its own line"
     m_enum = _SINGLE_LINE_ENUM_PREFIX_RE.match(s)
     if m_enum:
         span = _find_top_level_brace_span(s, m_enum.end())
-        if span is not None:
-            if _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
-                return (
-                    "single-line multi-variant `enum` definition is disallowed; "
-                    "format each variant on its own line"
-                )
+        if span is not None and _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
+            return "single-line multi-variant `enum` definition is disallowed; format each variant on its own line"
     m_fn = _SINGLE_LINE_FN_PREFIX_RE.match(s)
     if m_fn:
         pos = m_fn.end()
@@ -307,22 +313,11 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
             pos += 1
         if pos < len(s) and s[pos] == "(":
             param_end = _find_matching_delim(s, pos, "(", ")")
-            if param_end > pos:
-                span = _find_top_level_brace_span(s, param_end + 1)
-                if span is not None:
-                    return (
-                        "single-line `fn` definition with body is disallowed; "
-                        "format across multiple readable lines"
-                    )
+            if param_end > pos and _find_top_level_brace_span(s, param_end + 1) is not None:
+                return "single-line `fn` definition with body is disallowed; format across multiple readable lines"
     if _has_multi_statement_semicolon(s):
-        return (
-            "multi-statement semicolon line is disallowed; "
-            "place each statement on its own line"
-        )
-    tuple_golf_msg = _detect_tuple_expression_golfing(s)
-    if tuple_golf_msg is not None:
-        return tuple_golf_msg
-    return None
+        return "multi-statement semicolon line is disallowed; place each statement on its own line"
+    return _detect_tuple_expression_golfing(s)
 
 
 def _check_ast_single_line_items(
@@ -395,6 +390,20 @@ def _check_ast_single_line_items(
                         f"single-line `{kw}` block with non-empty body is disallowed; "
                         "format across multiple readable lines"
                     )
+    for mac_sym in sym.macros:
+        if mac_sym.start_line == mac_sym.end_line and mac_sym.start_line not in flagged_offsets:
+            idx = mac_sym.start_line - 1
+            mline = _strip_leading_rust_attrs(
+                (masked_lines[idx] if 0 <= idx < len(masked_lines) else "").strip()
+            )
+            m_mac = _SINGLE_LINE_MACRO_RULES_PREFIX_RE.match(mline)
+            if m_mac and _is_golfed_single_line_macro(mline, m_mac.end()):
+                flagged_offsets.add(mac_sym.start_line)
+                errors.append(
+                    f"{rel}:{block.line_no + mac_sym.start_line}: jammed-rust-line lint: "
+                    "single-line `macro_rules!` definition is disallowed; "
+                    "format across multiple readable lines"
+                )
 
 
 def verify_rust_block_line_length(
@@ -544,30 +553,23 @@ def verify_consecutive_rust_block_walls(
     rel = file_path.relative_to(repo_root)
 
     def _block_end(block: CodeBlock) -> int:
-        if block.end_line > 0:
-            return block.end_line
-        return block.line_no + len(block.body.splitlines()) + 1
+        return block.end_line if block.end_line > 0 else block.line_no + len(block.body.splitlines()) + 1
 
     def _flush_run(run: List[CodeBlock]) -> None:
         if len(run) < 2:
             return
         total_lines = sum(len(b.body.splitlines()) for b in run)
         if total_lines > max_lines:
-            run_start = run[0].line_no
-            run_end = _block_end(run[-1])
             errors.append(
-                f"{rel}:{run_start}-{run_end}: consecutive rust code blocks "
-                f"({len(run)} blocks, {total_lines} lines) exceed len guardrail limit "
-                f"of {max_lines} lines with fewer than {min_prose_lines} substantive "
-                "prose lines between blocks; extract scaffolding to a companion crate "
-                "or interleave mental-model checkpoints"
+                f"{rel}:{run[0].line_no}-{_block_end(run[-1])}: consecutive rust code blocks "
+                f"({len(run)} blocks, {total_lines} lines) exceed len guardrail limit of {max_lines} "
+                f"lines with fewer than {min_prose_lines} substantive prose lines between blocks; "
+                "extract scaffolding to a companion crate or interleave mental-model checkpoints"
             )
 
     current_run: List[CodeBlock] = [rust_blocks[0]]
     for block in rust_blocks[1:]:
-        prev_end = _block_end(current_run[-1])
-        prose_count = _count_substantive_prose_lines(lines, prev_end, block.line_no)
-        if prose_count < min_prose_lines:
+        if _count_substantive_prose_lines(lines, _block_end(current_run[-1]), block.line_no) < min_prose_lines:
             current_run.append(block)
         else:
             _flush_run(current_run)
@@ -576,22 +578,15 @@ def verify_consecutive_rust_block_walls(
 
 
 def _count_adjacent_block_separator_lines(
-    lines: List[str],
-    prev_end_line: int,
-    next_start_line: int,
+    lines: List[str], prev_end_line: int, next_start_line: int
 ) -> int:
     """Count substantive prose or Markdown heading lines strictly between two fenced blocks."""
     if next_start_line <= prev_end_line + 1:
         return 0
-    count = 0
-    for raw_line in lines[prev_end_line : next_start_line - 1]:
-        stripped = raw_line.strip()
-        if (
-            not stripped
-            or MARKDOWN_HR_RE.match(stripped)
-            or MARKDOWN_TABLE_SEP_RE.match(stripped)
-            or HTML_DETAILS_SUMMARY_RE.match(stripped)
-        ):
-            continue
-        count += 1
-    return count
+    return sum(
+        1 for raw_line in lines[prev_end_line : next_start_line - 1]
+        if (s := raw_line.strip())
+        and not MARKDOWN_HR_RE.match(s)
+        and not MARKDOWN_TABLE_SEP_RE.match(s)
+        and not HTML_DETAILS_SUMMARY_RE.match(s)
+    )

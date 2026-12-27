@@ -15,6 +15,7 @@ import contextvars
 import dataclasses
 import os
 import pathlib
+import re
 import tomllib
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
@@ -106,6 +107,73 @@ def _filter_entries_under(
         matched.append(path)
         idx += 1
     return tuple(matched)
+
+
+_SNAPSHOT_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+_SNAPSHOT_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedMarkdownView:
+    """Immutable single-pass parsed Markdown view cached per file on `RepoSnapshot`."""
+
+    rel_posix: str
+    text: str
+    lines: Tuple[str, ...]
+    raw_fenced_blocks: Tuple[Tuple[int, int, str, str, int], ...]
+    unclosed_fence_start: Optional[int]
+    non_fenced_lines: Tuple[Tuple[int, str], ...]
+    headings: Tuple[Tuple[int, int, str], ...]
+
+
+def _parse_markdown_view(rel_posix: str, text: str) -> ParsedMarkdownView:
+    """Parse lines, fenced blocks, non-fenced lines, and headings in a single pass."""
+    raw_lines = text.splitlines(keepends=True)
+    plain_lines: List[str] = []
+    raw_blocks: List[Tuple[int, int, str, str, int]] = []
+    non_fenced: List[Tuple[int, str]] = []
+    headings: List[Tuple[int, int, str]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    info = ""
+    start_line = 0
+    body_lines: List[str] = []
+
+    for idx, raw_line in enumerate(raw_lines, 1):
+        line = raw_line.rstrip("\r\n")
+        plain_lines.append(line)
+        if not in_fence:
+            m = _SNAPSHOT_FENCE_OPEN_RE.match(line)
+            if m is not None:
+                seq, rest = m.group(1), m.group(2)
+                if not (seq[0] == "`" and "`" in rest):
+                    fence_char, fence_len, info = seq[0], len(seq), rest.strip()
+                    in_fence = True
+                    start_line = idx
+                    body_lines = []
+                    continue
+            non_fenced.append((idx, line))
+            hm = _SNAPSHOT_HEADING_RE.match(line.strip())
+            if hm is not None:
+                headings.append((idx, len(hm.group(1)), hm.group(2)))
+        else:
+            s = line.lstrip(" \t")
+            if s.startswith(fence_char * fence_len) and s.lstrip(fence_char).strip(" \t") == "":
+                raw_blocks.append((start_line, fence_len, info, "".join(body_lines), idx))
+                in_fence = False
+            else:
+                body_lines.append(raw_line)
+
+    return ParsedMarkdownView(
+        rel_posix=rel_posix,
+        text=text,
+        lines=tuple(plain_lines),
+        raw_fenced_blocks=tuple(raw_blocks),
+        unclosed_fence_start=start_line if in_fence else None,
+        non_fenced_lines=tuple(non_fenced),
+        headings=tuple(headings),
+    )
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -344,6 +412,37 @@ class RepoSnapshot:
         if rel is None:
             return ()
         return self._md_files_under_rel(rel)
+
+    def get_parsed_markdown(
+        self, path: pathlib.Path, text: Optional[str] = None
+    ) -> ParsedMarkdownView:
+        """Return lazily cached `ParsedMarkdownView` for `path` (and optional `text`)."""
+        rel = self._rel_posix(path)
+        if text is None:
+            text = self.read_text(path)
+        by_rel = self.get_cache("parsed_markdown")
+        by_text = self.get_cache("parsed_markdown_by_text")
+        if rel is not None and self.text_by_rel.get(rel) == text:
+            view = by_rel.get(rel)
+            if view is None:
+                view = _parse_markdown_view(rel, text)
+                by_rel[rel] = view
+                by_text[text] = view
+            return view
+        view = by_text.get(text)
+        if view is None:
+            view = _parse_markdown_view(rel or path.as_posix(), text)
+            by_text[text] = view
+        return view
+
+    def get_parsed_markdown_for_text(self, text: str) -> ParsedMarkdownView:
+        """Return lazily cached `ParsedMarkdownView` keyed by raw Markdown `text`."""
+        by_text = self.get_cache("parsed_markdown_by_text")
+        view = by_text.get(text)
+        if view is None:
+            view = _parse_markdown_view("", text)
+            by_text[text] = view
+        return view
 
 
 _ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[RepoSnapshot]] = contextvars.ContextVar(

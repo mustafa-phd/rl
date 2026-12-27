@@ -27,7 +27,7 @@ from verifier.rust_audit import (
     should_skip_block,
     strip_line_comments,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
 
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
@@ -351,18 +351,34 @@ def verify_examples_target_feature_safety(
                 }
             )
     if trampoline_reqs:
-        batch_out = run_ex_guard_audit_batch(trampoline_reqs, repo_root=repo_root)
-        for req in trampoline_reqs:
-            rel_posix = str(req["id"])
-            item_res = batch_out.get(rel_posix) or {}
-            for finding in item_res.get("findings") or ():
-                if finding.get("audit") != "safe_unsafe_fn_trampoline":
-                    continue
-                line_no = int(finding.get("line", 1))
-                detail = str(finding.get("detail", ""))
-                errors.append(
-                    f"{rel_posix}:{line_no}: target-feature-safety lint: {detail}"
-                )
+        if get_active_snapshot(repo_root) is not None:
+            for req in trampoline_reqs:
+                rel_posix = str(req["id"])
+                for finding in audit_ast_checks_via_audit(
+                    str(req["source"]),
+                    ("safe_unsafe_fn_trampoline",),
+                    require_inline_mod=False,
+                    skip_cfg_test=True,
+                    repo_root=repo_root,
+                ):
+                    line_no = int(finding.get("line", 1))
+                    detail = str(finding.get("detail", ""))
+                    errors.append(
+                        f"{rel_posix}:{line_no}: target-feature-safety lint: {detail}"
+                    )
+        else:
+            batch_out = run_ex_guard_audit_batch(trampoline_reqs, repo_root=repo_root)
+            for req in trampoline_reqs:
+                rel_posix = str(req["id"])
+                item_res = batch_out.get(rel_posix) or {}
+                for finding in item_res.get("findings") or ():
+                    if finding.get("audit") != "safe_unsafe_fn_trampoline":
+                        continue
+                    line_no = int(finding.get("line", 1))
+                    detail = str(finding.get("detail", ""))
+                    errors.append(
+                        f"{rel_posix}:{line_no}: target-feature-safety lint: {detail}"
+                    )
 
 
 ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
@@ -415,6 +431,20 @@ def verify_no_contains_key_before_insert(
                 }
             )
     if not reqs:
+        return
+    if get_active_snapshot(repo_root) is not None:
+        for req in reqs:
+            rel_posix = str(req["id"])
+            for finding in audit_ast_checks_via_audit(
+                str(req["source"]),
+                ("contains_key_before_insert",),
+                require_inline_mod=False,
+                skip_cfg_test=True,
+                repo_root=repo_root,
+            ):
+                line_no = int(finding.get("line", 1))
+                detail = str(finding.get("detail", ""))
+                errors.append(f"{rel_posix}:{line_no}: {detail}")
         return
     batch_out = run_ex_guard_audit_batch(reqs, repo_root=repo_root)
     for req in reqs:

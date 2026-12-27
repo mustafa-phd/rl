@@ -123,7 +123,17 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
 )
 
 
-_RS_BATCH_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index") + _SNIPPET_SECURITY_CHECKS
+_RS_ONLY_AST_CHECKS: Tuple[str, ...] = (
+    "api_guard_calls",
+    "safe_unsafe_fn_trampoline",
+    "contains_key_before_insert",
+)
+
+_RS_BATCH_CHECKS: Tuple[str, ...] = (
+    ("lex", "exercise_inspect", "symbol_index")
+    + _SNIPPET_SECURITY_CHECKS
+    + _RS_ONLY_AST_CHECKS
+)
 
 
 def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
@@ -355,14 +365,9 @@ def _populate_comment_stripped_lex_cache(
     )
 
 
-def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
-    """Batch-lex, inspect, and AST-audit all `.rs` files in `snap` with ONE `ex-guard-audit` call."""
-    if snap in _SNAPSHOT_LEX_CACHE:
-        return
-    lex_by_text: Dict[str, RustLexResult] = {}
-    insp_by_text: Dict[str, Dict[str, object]] = {}
-    sym_by_text: Dict[str, RustSymbolIndex] = {}
-    sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+def _build_rs_batch_requests(
+    snap: RepoSnapshot,
+) -> Tuple[List[Dict[str, object]], Dict[Tuple[str, Optional[str]], Tuple[str, str]]]:
     requests: List[Dict[str, object]] = []
     seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
     rs_checks = list(_RS_BATCH_CHECKS)
@@ -388,83 +393,96 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
         if cid is not None:
             req["crate_id"] = cid
         requests.append(req)
-    if requests:
-        results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
-        for (canon, cid), (req_id, orig_text) in seen_entries.items():
-            item = results.get(req_id)
-            if not item:
-                continue
-            raw_lex = item.get("lex")
-            decoded_lex: Optional[RustLexResult] = None
-            if isinstance(raw_lex, dict):
-                decoded_lex = _decode_lex_result(orig_text, raw_lex)
-                lex_by_text.setdefault(canon, decoded_lex)
-                lex_by_text.setdefault(
-                    _canonical_cache_key(decoded_lex.masked_code),
-                    _make_masked_self_lex(decoded_lex),
-                )
-                _populate_comment_stripped_lex_cache(orig_text, decoded_lex, lex_by_text)
-            raw_insp = item.get("exercise_inspect")
-            if isinstance(raw_insp, dict):
-                insp_by_text.setdefault(canon, raw_insp)
-                if decoded_lex is not None:
-                    insp_by_text.setdefault(
-                        _canonical_cache_key(decoded_lex.masked_code), raw_insp
-                    )
-            raw_sym = item.get("symbol_index")
-            if isinstance(raw_sym, dict):
-                sym_by_text.setdefault(canon, _decode_symbol_index(raw_sym))
-            raw_findings = item.get("findings", [])
-            findings_list = [f for f in raw_findings if isinstance(f, dict)]
-            sec_by_key[(canon, False, True, True, cid)] = findings_list
-            sec_by_key.setdefault((canon, False, True, True, None), findings_list)
-            if isinstance(raw_insp, dict):
-                _populate_cfg_test_stripped_cache(
-                    orig_text,
-                    decoded_lex,
-                    raw_insp,
-                    findings_list,
-                    cid,
-                    lex_by_text,
-                    insp_by_text,
-                    sec_by_key,
-                )
+    return requests, seen_entries
+
+
+def _store_rs_batch_results(
+    snap: RepoSnapshot,
+    results: Mapping[str, Dict[str, object]],
+    seen_entries: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
+) -> None:
+    lex_by_text: Dict[str, RustLexResult] = {}
+    insp_by_text: Dict[str, Dict[str, object]] = {}
+    sym_by_text: Dict[str, RustSymbolIndex] = {}
+    sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    for (canon, cid), (req_id, orig_text) in seen_entries.items():
+        item = results.get(req_id)
+        if not item:
+            continue
+        raw_lex = item.get("lex")
+        decoded_lex: Optional[RustLexResult] = None
+        if isinstance(raw_lex, dict):
+            decoded_lex = _decode_lex_result(orig_text, raw_lex)
+            lex_by_text.setdefault(canon, decoded_lex)
+            lex_by_text.setdefault(
+                _canonical_cache_key(decoded_lex.masked_code),
+                _make_masked_self_lex(decoded_lex),
+            )
+            _populate_comment_stripped_lex_cache(orig_text, decoded_lex, lex_by_text)
+        raw_insp = item.get("exercise_inspect")
+        if isinstance(raw_insp, dict):
+            insp_by_text.setdefault(canon, raw_insp)
             if decoded_lex is not None:
-                doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
-                if doc_entry is not None:
-                    doc_text, doc_lex, removed = doc_entry
-                    doc_canon = _canonical_cache_key(doc_text)
-                    lex_by_text.setdefault(doc_canon, doc_lex)
-                    lex_by_text.setdefault(
-                        _canonical_cache_key(doc_lex.masked_code),
-                        _make_masked_self_lex(doc_lex),
+                insp_by_text.setdefault(
+                    _canonical_cache_key(decoded_lex.masked_code), raw_insp
+                )
+        raw_sym = item.get("symbol_index")
+        if isinstance(raw_sym, dict):
+            sym_by_text.setdefault(canon, _decode_symbol_index(raw_sym))
+        raw_findings = item.get("findings", [])
+        findings_list = [f for f in raw_findings if isinstance(f, dict)]
+        sec_by_key[(canon, False, True, True, cid)] = findings_list
+        sec_by_key.setdefault((canon, False, True, True, None), findings_list)
+        if isinstance(raw_insp, dict):
+            _populate_cfg_test_stripped_cache(
+                orig_text, decoded_lex, raw_insp, findings_list, cid,
+                lex_by_text, insp_by_text, sec_by_key,
+            )
+        if decoded_lex is not None:
+            doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
+            if doc_entry is not None:
+                doc_text, doc_lex, removed = doc_entry
+                doc_canon = _canonical_cache_key(doc_text)
+                lex_by_text.setdefault(doc_canon, doc_lex)
+                lex_by_text.setdefault(
+                    _canonical_cache_key(doc_lex.masked_code),
+                    _make_masked_self_lex(doc_lex),
+                )
+                if canon in sym_by_text:
+                    sym_by_text.setdefault(doc_canon, sym_by_text[canon])
+                sec_by_key.setdefault((doc_canon, False, True, True, cid), findings_list)
+                sec_by_key.setdefault((doc_canon, False, True, True, None), findings_list)
+                if isinstance(raw_insp, dict):
+                    doc_insp = dict(raw_insp)
+                    doc_insp["cfg_test_spans"] = _shift_spans(
+                        raw_insp.get("cfg_test_spans", []), removed, len(doc_text)
                     )
-                    if canon in sym_by_text:
-                        sym_by_text.setdefault(doc_canon, sym_by_text[canon])
-                    sec_by_key.setdefault((doc_canon, False, True, True, cid), findings_list)
-                    sec_by_key.setdefault((doc_canon, False, True, True, None), findings_list)
-                    if isinstance(raw_insp, dict):
-                        doc_insp = dict(raw_insp)
-                        doc_insp["cfg_test_spans"] = _shift_spans(
-                            raw_insp.get("cfg_test_spans", []), removed, len(doc_text)
-                        )
-                        insp_by_text.setdefault(doc_canon, doc_insp)
-                        insp_by_text.setdefault(
-                            _canonical_cache_key(doc_lex.masked_code), doc_insp
-                        )
-                        _populate_cfg_test_stripped_cache(
-                            doc_text,
-                            doc_lex,
-                            doc_insp,
-                            findings_list,
-                            cid,
-                            lex_by_text,
-                            insp_by_text,
-                            sec_by_key,
-                        )
+                    insp_by_text.setdefault(doc_canon, doc_insp)
+                    insp_by_text.setdefault(
+                        _canonical_cache_key(doc_lex.masked_code), doc_insp
+                    )
+                    _populate_cfg_test_stripped_cache(
+                        doc_text, doc_lex, doc_insp, findings_list, cid,
+                        lex_by_text, insp_by_text, sec_by_key,
+                    )
     _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
     _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
     _SNAPSHOT_SYMBOL_INDEX_CACHE[snap] = sym_by_text
+
+
+def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
+    """Batch-lex, inspect, and AST-audit all `.rs` files in `snap` with ONE `ex-guard-audit` call."""
+    if snap in _SNAPSHOT_LEX_CACHE:
+        return
+    requests, seen_entries = _build_rs_batch_requests(snap)
+    results = (
+        sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(
+            requests, repo_root=snap.resolved_root
+        )
+        if requests
+        else {}
+    )
+    _store_rs_batch_results(snap, results, seen_entries)
 
 
 def prewarm_snapshot_snippets(
@@ -473,18 +491,27 @@ def prewarm_snapshot_snippets(
     *,
     include_security_checks: bool = True,
 ) -> None:
-    """Batch-audit and batch-lex a collection of Markdown Rust snippets in ONE `ex-guard-audit` call."""
-    _ensure_snapshot_rs_batch(snap)
-    lex_cache = _SNAPSHOT_LEX_CACHE[snap]
-    insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
-    sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
-    sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    """Batch-audit and batch-lex workspace `.rs` files and Markdown Rust snippets in ONE call."""
+    need_rs = snap not in _SNAPSHOT_LEX_CACHE
+    rs_requests: List[Dict[str, object]] = []
+    rs_seen: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
+    if need_rs:
+        rs_requests, rs_seen = _build_rs_batch_requests(snap)
+        lex_cache: Dict[str, RustLexResult] = {}
+        insp_cache: Dict[str, Dict[str, object]] = {}
+        sym_cache: Dict[str, RustSymbolIndex] = {}
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    else:
+        lex_cache = _SNAPSHOT_LEX_CACHE[snap]
+        insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
+        sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
 
     checks = ["lex", "exercise_inspect", "symbol_index"]
     if include_security_checks:
         checks.extend(_SNIPPET_SECURITY_CHECKS)
 
-    requests: List[Dict[str, object]] = []
+    snip_requests: List[Dict[str, object]] = []
     seen: Dict[str, Tuple[str, str]] = {}
     for snip in snippets:
         if not snip:
@@ -493,15 +520,16 @@ def prewarm_snapshot_snippets(
         if not canon or canon in seen:
             continue
         if (
-            canon in lex_cache
+            not need_rs
+            and canon in lex_cache
             and canon in insp_cache
             and canon in sym_cache
             and (not include_security_checks or (canon, True, True, False, None) in sec_cache)
         ):
             continue
-        req_id = f"snip:{len(requests)}"
+        req_id = f"snip:{len(snip_requests)}"
         seen[canon] = (req_id, snip)
-        requests.append(
+        snip_requests.append(
             {
                 "id": req_id,
                 "source": snip,
@@ -513,9 +541,20 @@ def prewarm_snapshot_snippets(
                 },
             }
         )
-    if not requests:
+    combined = rs_requests + snip_requests
+    if not combined:
+        if need_rs:
+            _store_rs_batch_results(snap, {}, rs_seen)
         return
-    results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
+    results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(
+        combined, repo_root=snap.resolved_root
+    )
+    if need_rs:
+        _store_rs_batch_results(snap, results, rs_seen)
+        lex_cache = _SNAPSHOT_LEX_CACHE[snap]
+        insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
+        sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     for canon, (req_id, snip) in seen.items():
         item = results.get(req_id)
         if not item:

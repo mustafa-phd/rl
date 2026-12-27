@@ -10,7 +10,8 @@ from verifier.snapshot import get_active_snapshot
 
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
-    _SNAPSHOT_AST_FINDINGS_CACHE, _canonical_cache_key, _ensure_snapshot_rs_batch,
+    _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_LEX_CACHE, _canonical_cache_key,
+    _ensure_snapshot_rs_batch,
 )
 from .lex_rust2024_via import _filter_cached_findings
 
@@ -33,7 +34,8 @@ def run_ex_guard_audit_files(
 
     snap = get_active_snapshot(repo_root)
     if snap is not None:
-        _ensure_snapshot_rs_batch(snap)
+        if snap not in _SNAPSHOT_LEX_CACHE:
+            _ensure_snapshot_rs_batch(snap)
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap, {})
         all_findings: List[Dict[str, object]] = []
         uncached_requests: List[Dict[str, object]] = []

@@ -9,7 +9,7 @@ import sys
 import threading
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    CodeBlock, RUSTC_EMITTED_ERROR_CODE_RE, Stats, first_diagnostic_line,
+    CodeBlock, FN_MAIN_RE, RUSTC_EMITTED_ERROR_CODE_RE, Stats, first_diagnostic_line,
     parse_workspace_members, resolve_block_edition, split_top_level_commas,
 )
 from verifier.rust_audit import (
@@ -446,7 +446,7 @@ _CRATE_ROOT_IDENT_HEAD_RE = re.compile(r"^\s*(?:::\s*)?([a-z][a-z0-9_]*)")
 _EXT_NIGHTLY_FEATURE_RE = re.compile(r"^\s*#!\[feature\(", re.M)
 
 
-_EXT_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_EXT_FN_MAIN_RE = FN_MAIN_RE
 
 
 _EXT_PROC_MACRO_RE = re.compile(

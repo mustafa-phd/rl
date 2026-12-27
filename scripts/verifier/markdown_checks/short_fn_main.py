@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import (
     CodeBlock,
+    DETAILS_OPEN_TAG_RE,
     REBUILT_STRICT_NON_RUST_LINE_LEVELS,
     REBUILT_WORKING_OPENING_LEVELS,
     SKIP_COMMENT_PREFIXES,
@@ -366,49 +367,75 @@ def _has_println_output_comment(raw_body: str) -> bool:
     return has_any_adjacent and not missing_non_branch
 
 
+_PAREN_STMT_KW_RE = re.compile(r"\b(?:let|return|fn|struct|enum|impl|trait)\b")
+
+
 def _is_jammed_multi_statement_line(masked_line: str) -> bool:
     """Return True when a comment/string-masked Rust line jams multiple statements, items,
-    or paired inline `match` arms onto a single line.
+    or paired inline `match`/macro arms onto a single line.
 
-    Uses a balanced-delimiter stack so semicolons inside nested array types/repeats
-    (e.g., `[&[u16]; 5]`, `[[0u8; 4]; 2]`) or macro token groups `(...)` and `=>` inside
-    macro rules/invocations (`(...)`, `[...]`, `ident! { ... }`) never trigger false
-    positives, while jammed statements or paired `match` arms at top level or inside
-    `{...}` are caught.
+    Exempts semicolons inside array types/repeats (`[0u8; 4]`) and non-statement macro DSL
+    arguments, as well as `=>` inside bracket macros (`prop_oneof![...]`) and simple
+    single-line map literals (`str_map! { "k" => v, ... }`), while catching jammed `;`
+    inside statement parentheses and paired `=>` inside `{...}` or macro blocks with bodies.
     """
     cleaned = masked_line.strip()
     if not cleaned:
         return False
     if _JAMMED_MULTI_FN_RE.search(cleaned):
         return True
-    stack: List[str] = []
+    stack: List[Tuple[str, int]] = []
     fat_arrow_count = 0
+    macro_block_arrow_count = 0
     idx = 0
     n = len(cleaned)
     while idx < n:
         ch = cleaned[idx]
         if ch == "{":
             before = cleaned[:idx].rstrip()
-            stack.append("!{" if before.endswith("!") else "{")
+            stack.append(("!{" if before.endswith("!") else "{", idx))
         elif ch in "[(":
-            stack.append(ch)
+            stack.append((ch, idx))
         elif ch in "]})":
             if stack:
                 stack.pop()
         elif ch == "=" and idx + 1 < n and cleaned[idx + 1] == ">":
-            if not any(tok in ("(", "[", "!{") for tok in stack):
+            kinds = [tok for tok, _ in stack]
+            if not any(tok in ("(", "[", "!{") for tok in kinds):
                 fat_arrow_count += 1
                 if fat_arrow_count >= 2:
                     return True
+            elif "!{" in kinds and "[" not in kinds and "(" not in kinds:
+                mb_start = next(pos for tok, pos in reversed(stack) if tok == "!{")
+                mb_end = cleaned.rfind("}")
+                mb_slice = (
+                    cleaned[mb_start + 1 : mb_end]
+                    if mb_end > mb_start
+                    else cleaned[mb_start + 1 :]
+                )
+                if "{" in mb_slice or ";" in mb_slice:
+                    macro_block_arrow_count += 1
+                    if macro_block_arrow_count >= 2:
+                        return True
             idx += 2
             continue
         elif ch == ";":
-            if stack and stack[-1] in ("[", "("):
+            after = cleaned[idx + 1 :].lstrip()
+            if not after or after[0] in ("}", ")", ","):
                 idx += 1
                 continue
-            after = cleaned[idx + 1 :].lstrip()
-            if after and after[0] not in ("}", ")", ","):
-                return True
+            if stack and stack[-1][0] == "[":
+                idx += 1
+                continue
+            if stack and stack[-1][0] == "(":
+                open_pos = stack[-1][1]
+                before_paren = cleaned[:open_pos].rstrip()
+                paren_prefix = cleaned[open_pos + 1 : idx]
+                if before_paren.endswith("=>") or _PAREN_STMT_KW_RE.search(paren_prefix):
+                    return True
+                idx += 1
+                continue
+            return True
         idx += 1
     return False
 
@@ -528,60 +555,37 @@ def verify_rebuilt_non_rust_line_lengths(
 
 
 _REBUILT_OPENING_MAX_NON_EMPTY_LINES = OPENING_FN_MAIN_MAX_LINES
-
-
 _OPTIONAL_APPENDIX_HEADING_RE = re.compile(
     r"^##\s+(?:ملحق(?:\s+التحصين(?:\s+الإنتاجي)?)?|قسم\s+متقدّ?م\s+يمكن\s+تخطّ?يه)\s*:"
 )
-
-
 _HORIZONTAL_RULE_LINE_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
-
-
-_LEVEL06_CURL_STEP_HEADING_RE = re.compile(
-    r"^###\s+الخطوة\s+[24]\b.*`curl`"
-)
-
-
-_TAXONOMY_TABLE_HEADING_RE = re.compile(
-    r"^##\s+(?:\d+\.\s+)?(?:مقارنة|خريطة|تشريح)\b"
-)
+_LEVEL06_CURL_STEP_HEADING_RE = re.compile(r"^###\s+الخطوة\s+[24]\b.*`curl`")
+_TAXONOMY_TABLE_HEADING_RE = re.compile(r"^##\s+(?:\d+\.\s+)?(?:مقارنة|خريطة|تشريح)\b")
 
 
 def _is_substantive_prose_line(raw_line: str) -> bool:
-    """Return True iff `raw_line` is genuine concept-first prose (rejecting headings,
-    horizontal rules, HTML comments, metadata blockquotes, and bare HTML/table markers)."""
+    """Return True iff `raw_line` is genuine concept-first prose."""
     stripped = raw_line.strip()
-    if not stripped:
+    if not stripped or stripped.startswith(
+        ("#", "<!--", ">", "|", "<details", "</details", "<summary", "</summary")
+    ):
         return False
-    if stripped.startswith(("#", "<!--", ">", "|", "<details", "</details", "<summary", "</summary")):
-        return False
-    if _HORIZONTAL_RULE_LINE_RE.fullmatch(stripped):
-        return False
-    return True
+    return not _HORIZONTAL_RULE_LINE_RE.fullmatch(stripped)
 
 
-_DETAILS_OPEN_TAG_RE = re.compile(r"<details\b([^>]*)>", re.I)
 _DETAILS_OPEN_ATTR_RE = re.compile(
-    r"(?:^|\s)open(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))?(?=\s|$)",
-    re.I,
+    r"(?:^|\s)open(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))?(?=\s|$)", re.I
 )
 _DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.I)
 
 
 def _compute_details_line_flags(lines: Sequence[str]) -> Dict[int, bool]:
-    """Return 1-indexed map of whether each line lies inside a collapsed `<details>...</details>` block.
-
-    Open `<details open>` (case-insensitive `open`, `open=""`, `open="open"`) blocks are visible
-    to the reader and map to `False`, while plain `<details>` blocks (or nested plain `<details>`
-    inside `<details open>`) map to `True`.
-    """
+    """Return 1-indexed map of whether each line lies inside a collapsed `<details>` block."""
     stack: List[bool] = []
     flags: Dict[int, bool] = {}
     for idx, line in enumerate(lines, start=1):
-        for m in _DETAILS_OPEN_TAG_RE.finditer(line):
-            is_open = bool(_DETAILS_OPEN_ATTR_RE.search(m.group(1)))
-            stack.append(not is_open)
+        for m in DETAILS_OPEN_TAG_RE.finditer(line):
+            stack.append(not bool(_DETAILS_OPEN_ATTR_RE.search(m.group(1))))
         flags[idx] = any(stack)
         for _ in _DETAILS_CLOSE_TAG_RE.finditer(line):
             if stack:

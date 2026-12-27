@@ -16,6 +16,7 @@ from verifier.core import (
     EXPECT_ERROR_COMMENT_RE,
     EXPECT_ERROR_FENCE_RE,
     EXTERNAL_CODE_PATTERNS,
+    FN_MAIN_RE,
     MIRI_COMPILE_ONLY_TOOL_TAG_RE,
     RUNTIME_MARKER_RE,
     RUSTC_ERROR_CODE_RE,
@@ -29,7 +30,7 @@ from .lex_rust2024_via import lex_rust2024_via_audit, symbol_index_via_audit
 _CFG_ATTR_NO_STD_FALLBACK_RE = re.compile(
     r"^\s*#!\[cfg_attr\s*\([^]]*\bno_std\b[^]]*\)\]", re.M
 )
-_BLOCK_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_BLOCK_FN_MAIN_RE = FN_MAIN_RE
 _BLOCK_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
 _FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\b")
 _FN_SIG_DELIM_RE = re.compile(r"[()\[\]<>;{]")

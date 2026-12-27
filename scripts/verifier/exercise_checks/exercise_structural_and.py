@@ -9,7 +9,7 @@ from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, get_rust_symbol_index,
     lex_rust2024_via_audit, run_ex_guard_audit_batch,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_guard_anti import (
     _EX03_MUTATION_LAB_REQUIRED_SYMBOLS, _EX03_REQUIRED_PATHS,
@@ -118,13 +118,28 @@ def verify_exercise_api_guard_coverage(repo_root: pathlib.Path, errors: List[str
                 req_to_crate[rid] = cname
     guarded_ne: Dict[str, Set[str]] = {}
     guarded_nt: Dict[str, Set[str]] = {}
-    for rid, item_res in (run_ex_guard_audit_batch(guard_reqs, repo_root=repo_root) if guard_reqs else {}).items():
-        cname = req_to_crate[rid]
-        for f in (item_res or {}).get("findings") or ():
-            if f.get("audit") == "api_guard_calls" and f.get("kind") == "non_exhaustive":
-                guarded_ne.setdefault(cname, set()).add(str(f.get("item_name", "")))
-            elif f.get("audit") == "api_guard_calls" and f.get("kind") == "newtype_private":
-                guarded_nt.setdefault(cname, set()).add(str(f.get("item_name", "")))
+    if guard_reqs and get_active_snapshot(repo_root) is not None:
+        for req in guard_reqs:
+            cname = req_to_crate[str(req["id"])]
+            for f in audit_ast_checks_via_audit(
+                str(req["source"]),
+                ("api_guard_calls",),
+                require_inline_mod=False,
+                skip_cfg_test=True,
+                repo_root=repo_root,
+            ):
+                if f.get("kind") == "non_exhaustive":
+                    guarded_ne.setdefault(cname, set()).add(str(f.get("item_name", "")))
+                elif f.get("kind") == "newtype_private":
+                    guarded_nt.setdefault(cname, set()).add(str(f.get("item_name", "")))
+    elif guard_reqs:
+        for rid, item_res in run_ex_guard_audit_batch(guard_reqs, repo_root=repo_root).items():
+            cname = req_to_crate[rid]
+            for f in (item_res or {}).get("findings") or ():
+                if f.get("audit") == "api_guard_calls" and f.get("kind") == "non_exhaustive":
+                    guarded_ne.setdefault(cname, set()).add(str(f.get("item_name", "")))
+                elif f.get("audit") == "api_guard_calls" and f.get("kind") == "newtype_private":
+                    guarded_nt.setdefault(cname, set()).add(str(f.get("item_name", "")))
     for cname, items in sorted(req_ne.items()):
         for rel_posix, tname in items:
             if tname not in guarded_ne.get(cname, set()):

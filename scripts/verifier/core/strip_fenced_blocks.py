@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple, TypeVar
 from verifier.snapshot import get_active_snapshot, snapshot_read_text
 
 from .basic_syntax_reteach_rule import CARGO_TOML_PACKAGE_NAME_RE
@@ -341,12 +341,7 @@ def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
     """Return (line_no, line_text) pairs outside fenced code blocks."""
     snap = get_active_snapshot()
     if snap is not None:
-        cache = snap.get_cache("stripped_fences")
-        cached = cache.get(text)
-        if cached is None:
-            cached = _strip_fenced_blocks_raw(text)
-            cache[text] = cached
-        return list(cached)
+        return list(snap.get_parsed_markdown_for_text(text).non_fenced_lines)
     return list(_strip_fenced_blocks_raw(text))
 
 
@@ -354,6 +349,20 @@ RUSTC_ERROR_CODE_RE = re.compile(r"\bE\d{4}\b")
 
 
 RUSTC_EMITTED_ERROR_CODE_RE = re.compile(r"error\[(E\d{4})\]")
+
+
+_BlockItemT = TypeVar("_BlockItemT")
+
+
+def flush_block_buffer(
+    buf: List[_BlockItemT],
+    on_flush: Callable[[List[_BlockItemT]], None],
+) -> None:
+    """Invoke `on_flush(list(buf))` when `buf` is non-empty, then clear `buf` in place."""
+    if buf:
+        items = list(buf)
+        buf.clear()
+        on_flush(items)
 
 
 DOCTEST_FN_MAIN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(", re.M)

@@ -13,8 +13,8 @@ from verifier.core import (
     DEFAULT_POST_TABLE_HIGH_OVERLAP_THRESHOLD, DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
     DEFAULT_POST_TABLE_MIN_SHARED_TOKENS, DEFAULT_POST_TABLE_OVERLAP_THRESHOLD,
     HTML_WRAPPER_LINE_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    MARKDOWN_TABLE_SEP_RE, OVERLAP_STOPWORDS, OVERLAP_TOKEN_RE, is_fence_close,
-    parse_fence_open, strip_fenced_blocks_for_links,
+    MARKDOWN_TABLE_SEP_RE, OVERLAP_STOPWORDS, OVERLAP_TOKEN_RE, flush_block_buffer,
+    is_fence_close, parse_fence_open, strip_fenced_blocks_for_links,
 )
 
 from .adjacent_fenced_blocks import _course_doc_label, _is_lesson_file
@@ -46,22 +46,25 @@ def verify_blockquote_length(
     q_fence_char = ""
     q_fence_len = 0
 
-    def _flush_block() -> None:
-        nonlocal block_parts, block_start_line, block_end_line, in_quoted_fence, q_fence_char, q_fence_len
-        if block_parts and max_block_chars > 0 and block_start_line is not None and block_end_line is not None:
-            joined = " ".join(block_parts)
-            if len(joined) > max_block_chars:
-                loc = (
-                    f"{rel_posix}:{block_start_line}"
-                    if block_start_line == block_end_line
-                    else f"{rel_posix}:{block_start_line}-{block_end_line}"
-                )
-                errors.append(
-                    f"{loc}: {label} blockquote block has {len(joined)} chars "
-                    f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
-                    "callout or convert into structured bullets or a compact table"
-                )
-        block_parts = []
+    def _emit_blockquote(parts: List[str]) -> None:
+        if max_block_chars <= 0 or block_start_line is None or block_end_line is None:
+            return
+        joined = " ".join(parts)
+        if len(joined) > max_block_chars:
+            loc = (
+                f"{rel_posix}:{block_start_line}"
+                if block_start_line == block_end_line
+                else f"{rel_posix}:{block_start_line}-{block_end_line}"
+            )
+            errors.append(
+                f"{loc}: {label} blockquote block has {len(joined)} chars "
+                f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
+                "callout or convert into structured bullets or a compact table"
+            )
+
+    def _reset_blockquote() -> None:
+        nonlocal block_start_line, block_end_line, in_quoted_fence, q_fence_char, q_fence_len
+        flush_block_buffer(block_parts, _emit_blockquote)
         block_start_line = None
         block_end_line = None
         in_quoted_fence = False
@@ -71,12 +74,12 @@ def verify_blockquote_length(
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
         stripped = raw_line.strip()
         if not stripped.startswith(">"):
-            _flush_block()
+            _reset_blockquote()
             prev_bq_line = None
             continue
 
         if prev_bq_line is not None and line_no != prev_bq_line + 1:
-            _flush_block()
+            _reset_blockquote()
         prev_bq_line = line_no
 
         inner = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
@@ -127,7 +130,7 @@ def verify_blockquote_length(
         block_end_line = line_no
         block_parts.append(inner_stripped)
 
-    _flush_block()
+    _reset_blockquote()
 
 
 def verify_closing_takeaway_length(

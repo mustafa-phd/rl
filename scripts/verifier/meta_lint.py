@@ -41,30 +41,42 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 # Strict topological layer ranks for `scripts/verifier/` packages.
 # Lower-ranked layers must never import higher-ranked layers.
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
-    "snapshot": 0,
-    "concept_manifest": 0,
-    "parsers": 1,
-    "core": 2,
-    "rust_audit": 3,
-    "cargo_checks": 4,
-    "security_checks": 4,
-    "exercise_checks": 5,
-    "markdown_checks": 5,
-    "meta_lint": 5,
-    "cli": 6,
+    "snapshot": 0, "concept_manifest": 0, "facade_map": 0, "parsers": 1, "core": 2,
+    "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
+    "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "cli": 6,
+}
+_EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset({"lex", "exercise_inspect", "symbol_index"})
+_CFG_TEST_HELPER_PREFIXES: Tuple[str, ...] = ("_strip_cfg_test", "_collect_cfg_test", "_count_inline_cfg_test")
+_BRACE_SCANNER_NAMES: frozenset[str] = frozenset({"_extract_brace_span", "_skip_balanced", "skip_balanced_delims"})
+_CANONICAL_CORE_REGEXES: Dict[str, str] = {
+    r"\bfn\s+main\s*\(": "FN_MAIN_RE",
+    r"<details\b": "DETAILS_OPEN_TAG_RE",
+    r"<details\b([^>]*)>": "DETAILS_OPEN_TAG_RE",
+    r"^##\s+(?:\d+\.\s+)?مثال عملي": "REQUIRED_LEN_PATTERNS",
+    r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟": "REQUIRED_LEN_PATTERNS",
+    r"^##\s+خطأ شائع": "REQUIRED_LEN_PATTERNS",
+    r"^##\s+توقّع النتيجة": "REQUIRED_LEN_PATTERNS",
 }
 
-_EX_GUARD_STRUCTURAL_CHECKS: frozenset[str] = frozenset(
-    {"lex", "exercise_inspect", "symbol_index"}
-)
-_CFG_TEST_HELPER_PREFIXES: Tuple[str, ...] = (
-    "_strip_cfg_test",
-    "_collect_cfg_test",
-    "_count_inline_cfg_test",
-)
-_BRACE_SCANNER_NAMES: frozenset[str] = frozenset(
-    {"_extract_brace_span", "_skip_balanced", "skip_balanced_delims"}
-)
+
+def _check_lazy_verify_course_facade(tree: ast.Module, rel_posix: str, errors: List[str]) -> None:
+    """Enforce PEP 562 lazy loading in `scripts/verify_course.py`."""
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name == "verifier" or alias.name.startswith("verifier."):
+                    errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: eager `{alias.name}` import in `scripts/verify_course.py`; keep PEP 562 lazy `__getattr__`")
+        elif isinstance(stmt, ast.ImportFrom):
+            mod = stmt.module or ""
+            if mod == "verifier" or mod.startswith("verifier."):
+                errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: eager `from {mod}` import in `scripts/verify_course.py`; keep PEP 562 lazy `__getattr__`")
+        elif isinstance(stmt, ast.For):
+            if any(
+                isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Call)
+                and isinstance(sub.value.func, ast.Name) and sub.value.func.id == "globals"
+                for sub in ast.walk(stmt)
+            ):
+                errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: eager `globals()` re-export loop in `scripts/verify_course.py`; use PEP 562 `__getattr__`")
 
 
 def _iter_production_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:
@@ -73,36 +85,24 @@ def _iter_production_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:
     if not root_dir.is_dir():
         return py_files
     for dirpath, dirnames, filenames in os.walk(root_dir):
-        dirnames[:] = sorted(
-            d
-            for d in dirnames
-            if d not in ("__pycache__", ".pytest_cache", ".mypy_cache", "tests")
-        )
-        for fname in sorted(filenames):
-            if fname.endswith(".py"):
-                py_files.append(pathlib.Path(dirpath) / fname)
+        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".pytest_cache", ".mypy_cache", "tests"))
+        py_files.extend(pathlib.Path(dirpath) / f for f in sorted(filenames) if f.endswith(".py"))
     return sorted(py_files)
 
 
 def _is_re_compile_call(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
     return (
-        isinstance(func, ast.Attribute)
-        and func.attr == "compile"
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "re"
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "compile" and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "re"
     )
 
 
 def _is_re_pattern_call(node: ast.Call) -> bool:
-    func = node.func
     return (
-        isinstance(func, ast.Attribute)
-        and func.attr in ("compile", "search", "match", "finditer", "findall", "sub")
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "re"
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("compile", "search", "match", "finditer", "findall", "sub")
+        and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
     )
 
 
@@ -110,22 +110,15 @@ def _extract_constant_str(node: ast.AST) -> Optional[str]:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _extract_constant_str(node.left)
-        right = _extract_constant_str(node.right)
-        if left is not None and right is not None:
-            return left + right
+        left, right = _extract_constant_str(node.left), _extract_constant_str(node.right)
+        return (left + right) if (left is not None and right is not None) else None
     return None
 
 
 def _extract_str_sequence_constants(node: ast.AST) -> List[str]:
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        out: List[str] = []
-        for elt in node.elts:
-            val = _extract_constant_str(elt)
-            if val is not None:
-                out.append(val)
-        return out
-    return []
+    if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return []
+    return [v for elt in node.elts if (v := _extract_constant_str(elt)) is not None]
 
 
 def _pattern_matches_cfg_test_attr(pattern: str) -> bool:
@@ -277,6 +270,11 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                     f"spans {fn_lines} lines (exceeds max {_MAX_VERIFIER_FUNCTION_LINES}); "
                     "extract focused helper functions"
                 )
+            if not self.is_meta_lint and self.src_pkg != "core" and node.name == "_flush_block":
+                self.errors.append(
+                    f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: duplicate `_flush_block` "
+                    "helper; reuse `flush_block_buffer` from `verifier.core`"
+                )
         cls_name = self._class_stack[-1] if self._class_stack else None
         self._fn_stack.append((node.name, cls_name))
         track_brace = (
@@ -359,6 +357,17 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                         "`#[cfg(test)]` regex scanner; delegate `#[cfg(test)]` spans and line "
                         "counts to `ex-guard-audit` via `verifier.rust_audit`"
                     )
+                if (
+                    pat is not None
+                    and self.src_pkg != "core"
+                    and _is_re_compile_call(node)
+                    and pat in _CANONICAL_CORE_REGEXES
+                ):
+                    sym = _CANONICAL_CORE_REGEXES[pat]
+                    self.errors.append(
+                        f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: duplicate canonical "
+                        f"regex `{pat}`; import `{sym}` from `verifier.core`"
+                    )
             if (
                 not self._fn_stack
                 and isinstance(node.func, ast.Name)
@@ -420,56 +429,34 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
 
 
 def _check_module_bindings_against_prod_refs(
-    tree: ast.Module,
-    rel_posix: str,
-    prod_refs: Set[str],
-    errors: List[str],
+    tree: ast.Module, rel_posix: str, prod_refs: Set[str], errors: List[str]
 ) -> None:
     """Flag duplicate/unused `re.compile`, unused private constants, and unreferenced functions."""
     allowlisted_re = _FROZEN_LEGACY_UNUSED_REGEXES.get(rel_posix, frozenset())
     seen_re: Dict[str, int] = {}
     is_init = rel_posix.endswith("/__init__.py")
     for stmt in tree.body:
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            value_node = stmt.value
-            if value_node is None:
-                continue
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             targets = (
                 [t.id for t in stmt.targets if isinstance(t, ast.Name)]
                 if isinstance(stmt, ast.Assign)
                 else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else [])
             )
-            if _is_re_compile_call(value_node):
+            if _is_re_compile_call(stmt.value):
                 for name in targets:
                     if name in seen_re:
-                        errors.append(
-                            f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: duplicate "
-                            f"module-level `re.compile` binding `{name}` "
-                            f"(first defined at line {seen_re[name]})"
-                        )
+                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: duplicate module-level `re.compile` binding `{name}` (first defined at line {seen_re[name]})")
                     else:
                         seen_re[name] = stmt.lineno
                     if name not in allowlisted_re and name not in prod_refs:
-                        errors.append(
-                            f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level "
-                            f"`re.compile` binding `{name}`; remove dead regexes instead of "
-                            "leaving unreferenced patterns behind"
-                        )
-            elif not is_init and _is_tracked_const_rhs(value_node):
+                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level `re.compile` binding `{name}`; remove dead regexes instead of leaving unreferenced patterns behind")
+            elif not is_init and _is_tracked_const_rhs(stmt.value):
                 for name in targets:
                     if name.startswith("_") and not name.startswith("__") and name not in prod_refs:
-                        errors.append(
-                            f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused private "
-                            f"module-level constant `{name}`; remove dead aliases/collections "
-                            "instead of leaving unreferenced bindings behind"
-                        )
+                        errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused private module-level constant `{name}`; remove dead aliases/collections instead of leaving unreferenced bindings behind")
         elif not is_init and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if not stmt.name.startswith("__") and stmt.name not in prod_refs:
-                errors.append(
-                    f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level "
-                    f"function `{stmt.name}`; remove dead helpers and any stale `__init__.py` "
-                    "re-exports"
-                )
+                errors.append(f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused module-level function `{stmt.name}`; remove dead helpers and any stale `__init__.py` re-exports")
 
 
 def _check_package_dag_cycles(
@@ -570,6 +557,8 @@ def verify_verifier_meta_lint(
             if rel_posix == crate_id_rel:
                 declared_checks.update(_extract_declared_ex_guard_checks(tree))
 
+        if rel_posix == "scripts/verify_course.py":
+            _check_lazy_verify_course_facade(tree, rel_posix, errors)
         is_meta_lint = py_file.name == "meta_lint.py"
         collect_consumers = (
             is_verifier
