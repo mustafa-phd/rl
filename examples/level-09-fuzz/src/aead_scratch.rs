@@ -158,3 +158,11 @@ impl aead::KekProvider for FuzzKms {
         }))
     }
 }
+
+impl Drop for FuzzKms {
+    fn drop(&mut self) {
+        use sha2::digest::zeroize::Zeroize as _;
+        self.master_secret.zeroize();
+        self.iv_seed.zeroize();
+    }
+}

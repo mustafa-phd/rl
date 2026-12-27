@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// أخطاء عمليات طبقة الربط والعنونة وترجمة العناوين.
@@ -43,8 +44,7 @@ impl Ipv4Cidr {
                 max_len: 32,
             });
         }
-        let mask = ipv4_mask(prefix_len);
-        let network = Ipv4Addr::from(u32::from(addr) & mask);
+        let network = Ipv4Addr::from(u32::from(addr) & ipv4_mask(prefix_len));
         Ok(Self {
             network,
             prefix_len,
@@ -65,12 +65,8 @@ impl Ipv4Cidr {
     }
 }
 
-const fn ipv4_mask(prefix_len: u8) -> u32 {
-    if prefix_len == 0 {
-        0
-    } else {
-        !0u32 << (32 - prefix_len)
-    }
+fn ipv4_mask(prefix_len: u8) -> u32 {
+    (!0u32).checked_shl(32 - u32::from(prefix_len)).unwrap_or(0)
 }
 
 /// بادئة `IPv6 CIDR` مقنَّعة قياسيًا.
@@ -88,8 +84,7 @@ impl Ipv6Cidr {
                 max_len: 128,
             });
         }
-        let mask = ipv6_mask(prefix_len);
-        let network = Ipv6Addr::from(u128::from(addr) & mask);
+        let network = Ipv6Addr::from(u128::from(addr) & ipv6_mask(prefix_len));
         Ok(Self {
             network,
             prefix_len,
@@ -110,12 +105,8 @@ impl Ipv6Cidr {
     }
 }
 
-const fn ipv6_mask(prefix_len: u8) -> u128 {
-    if prefix_len == 0 {
-        0
-    } else {
-        !0u128 << (128 - prefix_len)
-    }
+fn ipv6_mask(prefix_len: u8) -> u128 {
+    (!0u128).checked_shl(128 - prefix_len as u32).unwrap_or(0)
 }
 
 /// تصنيف نطاق عنوان `IPv4`.
@@ -243,26 +234,22 @@ impl NeighborCache {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<(), IpLinkError> {
-        let expires_at = now_secs.saturating_add(ttl_secs);
+        let fresh = NeighborEntry {
+            mac,
+            state: NeighborState::Reachable,
+            expires_at: now_secs.saturating_add(ttl_secs),
+        };
         match self.entries.entry(ip) {
             Entry::Occupied(mut occ) => {
                 if occ.get().state == NeighborState::StaticPinned && occ.get().mac != mac {
                     return Err(IpLinkError::SpoofedNeighbor { ip });
                 }
                 if occ.get().state != NeighborState::StaticPinned {
-                    occ.insert(NeighborEntry {
-                        mac,
-                        state: NeighborState::Reachable,
-                        expires_at,
-                    });
+                    occ.insert(fresh);
                 }
             }
             Entry::Vacant(vac) => {
-                vac.insert(NeighborEntry {
-                    mac,
-                    state: NeighborState::Reachable,
-                    expires_at,
-                });
+                vac.insert(fresh);
             }
         }
         Ok(())
@@ -373,17 +360,28 @@ pub enum DhcpMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DhcpLease {
-    pub client_id: String,
+    pub client_id: Arc<str>,
     pub ip: IpAddr,
     pub mode: DhcpMode,
     pub expires_at: u64,
+}
+
+impl DhcpLease {
+    fn share(&self) -> Self {
+        Self {
+            client_id: Arc::clone(&self.client_id),
+            ip: self.ip,
+            mode: self.mode,
+            expires_at: self.expires_at,
+        }
+    }
 }
 
 /// جدول عقود `DHCP`/`DHCPv6` يضمن عدم تعارض العناوين ويدير التجديد وانتهاء الصلاحية.
 #[derive(Debug)]
 pub struct DhcpLeaseTable {
     pool: Vec<IpAddr>,
-    leases_by_client: HashMap<String, DhcpLease>,
+    leases_by_client: HashMap<Arc<str>, DhcpLease>,
 }
 
 impl DhcpLeaseTable {
@@ -406,7 +404,7 @@ impl DhcpLeaseTable {
         if let Some(existing) = self.leases_by_client.get_mut(client_id) {
             existing.expires_at = expires_at;
             existing.mode = mode;
-            return Ok(existing.clone());
+            return Ok(existing.share());
         }
         let chosen = self
             .pool
@@ -414,15 +412,16 @@ impl DhcpLeaseTable {
             .copied()
             .find(|cand| !self.leases_by_client.values().any(|l| l.ip == *cand))
             .ok_or(IpLinkError::DhcpPoolExhausted)?;
+        let shared_id: Arc<str> = Arc::from(client_id);
         let lease = DhcpLease {
-            client_id: client_id.to_owned(),
+            client_id: Arc::clone(&shared_id),
             ip: chosen,
             mode,
             expires_at,
         };
-        self.leases_by_client
-            .insert(client_id.to_owned(), lease.clone());
-        Ok(lease)
+        let out = lease.share();
+        self.leases_by_client.insert(shared_id, lease);
+        Ok(out)
     }
 
     pub fn release(&mut self, client_id: &str) -> bool {
@@ -531,25 +530,25 @@ impl NatTable {
             proto: tuple.proto,
         };
         let expires_at = now_secs.saturating_add(self.idle_ttl_secs);
-        if let Some(binding) = self.by_internal.get_mut(&key) {
+        let external_port = if let Some(binding) = self.by_internal.get_mut(&key) {
             binding.expires_at = expires_at;
-            return Ok(FiveTuple {
-                src_ip: self.public_ip,
-                src_port: binding.external_port,
-                ..tuple
-            });
-        }
-        let ext_port = self.allocate_port(tuple.proto)?;
-        let binding = NatBinding {
-            internal: key,
-            external_port: ext_port,
-            expires_at,
+            binding.external_port
+        } else {
+            let port = self.allocate_port(tuple.proto)?;
+            self.by_internal.insert(
+                key,
+                NatBinding {
+                    internal: key,
+                    external_port: port,
+                    expires_at,
+                },
+            );
+            self.by_external.insert((tuple.proto, port), key);
+            port
         };
-        self.by_internal.insert(key, binding);
-        self.by_external.insert((tuple.proto, ext_port), key);
         Ok(FiveTuple {
             src_ip: self.public_ip,
-            src_port: ext_port,
+            src_port: external_port,
             ..tuple
         })
     }
