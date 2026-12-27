@@ -122,16 +122,17 @@ fn is_version_or_flags_ident(name: &str) -> bool {
     matches!(name, "version" | "ver" | "flags" | "trace_flags")
 }
 
-fn is_zero_field_lit(expr: &Expr) -> bool {
-    match unwrap_expr(expr) {
-        Expr::Lit(el) => match &el.lit {
-            Lit::Str(ls) => ls.value() == "00",
-            Lit::ByteStr(lbs) => lbs.value() == b"00",
-            Lit::Int(li) => li.base10_parse::<u128>().ok() == Some(0),
-            _ => false,
-        },
+fn lit_is_zero_field(lit: &Lit) -> bool {
+    match lit {
+        Lit::Str(ls) => ls.value() == "00",
+        Lit::ByteStr(lbs) => lbs.value() == b"00",
+        Lit::Int(li) => li.base10_parse::<u128>().ok() == Some(0),
         _ => false,
     }
+}
+
+fn is_zero_field_lit(expr: &Expr) -> bool {
+    matches!(unwrap_expr(expr), Expr::Lit(el) if lit_is_zero_field(&el.lit))
 }
 
 fn is_zero_char_or_byte_lit(expr: &Expr) -> bool {
@@ -312,7 +313,7 @@ fn match_arm_rejects_header(body: &Expr) -> bool {
 
 fn pat_matches_zero_field(pat: &Pat) -> bool {
     match pat {
-        Pat::Lit(pl) => is_zero_field_lit(&Expr::Lit(pl.clone())),
+        Pat::Lit(pl) => lit_is_zero_field(&pl.lit),
         Pat::Or(po) => po.cases.iter().any(pat_matches_zero_field),
         Pat::Reference(pr) => pat_matches_zero_field(&pr.pat),
         _ => false,

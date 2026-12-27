@@ -532,7 +532,7 @@ pub fn next_aligned_slot(base: usize, cur: usize, l: Layout, cap: usize) -> Opti
 1. ترفض `debug_assert!(l.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
 2. تحسب `next_aligned_slot` الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` دون فيضان.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; HEAP_SIZE]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع اشتقاق المؤشّر من `base_ptr.add(offset)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع اشتقاق المؤشّر العائد من `(self.heap.get() as *mut u8).add(off)`:
 
 ```rust
 #![no_std]
@@ -554,7 +554,7 @@ unsafe impl GlobalAlloc for BumpAlloc {
 
 **شرح خطوةً بخطوة:**
 1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` محاذًى على `16` بايتًا ويُثبت `Sync` و`GlobalAlloc` عبر التحديث الذرّي.
-2. تحجز `try_update` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، ثم تشتق المؤشّر العائد من `base_ptr.add(...)` حفاظًا على أصل المؤشّر.
+2. تحجز `try_update` الشريحة ذرّيًا بترتيب `AcqRel` دون فيضان، ثم تشتق المؤشّر العائد من `(self.heap.get() as *mut u8).add(off)` عبر `self.heap.get()` حفاظًا على أصل المؤشّر.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 

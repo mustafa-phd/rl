@@ -378,8 +378,8 @@ fn fuzz_hs256_claims_hook_roundtrip(
         assert_eq!(dec_res, Err(HookFuzzError::Revoked));
         assert_eq!(ver_res, Err(HookFuzzError::Revoked));
     } else {
-        assert_eq!(dec_res, Ok(claims.clone()));
-        assert_eq!(ver_res, Ok(claims.clone()));
+        assert_eq!(dec_res.as_ref(), Ok(claims));
+        assert_eq!(ver_res.as_ref(), Ok(claims));
     }
     let mut wrong_bytes = key_bytes;
     wrong_bytes[0] ^= 0xFF;
@@ -447,7 +447,7 @@ fn fuzz_eddsa_claims_hook_roundtrip(
     if reject_jti {
         assert_eq!(res, Err(HookFuzzError::Revoked));
     } else {
-        assert_eq!(res, Ok(claims.clone()));
+        assert_eq!(res.as_ref(), Ok(claims));
     }
     if let Some(wrong_vk) = wrong_vk {
         let mut called = false;
