@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(16 حزمة)**: 12 مختبرًا (5 بـ `[dependencies]` فارغ، و`ex-01-ownership` مع `strict-guards` (`ex-guard-kit`) مفعّلة افتراضيًا وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(17 حزمة)**: 13 مختبرًا (6 بـ `[dependencies]` فارغ، و`ex-01-ownership` مع `strict-guards` (`ex-guard-kit`) مفعّلة افتراضيًا وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -13,14 +13,14 @@
 
 ### هيكل ملفات المختبرات واختبارات التكامل
 
-- **`src/milestone.rs`:** في جميع المختبرات الـ 12 (`ex-01-ownership`، `ex-02-typestate`، `ex-03-errors-and-macros`، `ex-04-atomics`، `ex-05-web-db`، `ex-06-web-security`، `ex-07-unsafe-ffi`، `ex-08-perf-swar`، `ex-09-constant-time`، `ex-10-nostd-mmio`، `ex-11-hardening`، `ex-12-invariants`).
-- **`tests/drills.rs`:** `ex-01-ownership/tests/drills.rs`، `ex-02-typestate/tests/drills.rs`، `ex-03-errors-and-macros/tests/drills.rs`، `ex-04-atomics/tests/drills.rs`، `ex-06-web-security/tests/drills.rs`، `ex-07-unsafe-ffi/tests/drills.rs`، `ex-08-perf-swar/tests/drills.rs`، `ex-09-constant-time/tests/drills.rs`، `ex-10-nostd-mmio/tests/drills.rs`، `ex-11-hardening/tests/drills.rs`، `ex-12-invariants/tests/drills.rs`.
+- **`src/milestone.rs`:** في جميع المختبرات الـ 13 (`ex-01-ownership`، `ex-02-typestate`، `ex-03-errors-and-macros`، `ex-04-atomics`، `ex-05-web-db`، `ex-06-web-security`، `ex-07-unsafe-ffi`، `ex-08-perf-swar`، `ex-09-constant-time`، `ex-10-nostd-mmio`، `ex-11-hardening`، `ex-12-invariants`، `ex-20-network-edge`).
+- **`tests/drills.rs`:** `ex-01-ownership/tests/drills.rs`، `ex-02-typestate/tests/drills.rs`، `ex-03-errors-and-macros/tests/drills.rs`، `ex-04-atomics/tests/drills.rs`، `ex-06-web-security/tests/drills.rs`، `ex-07-unsafe-ffi/tests/drills.rs`، `ex-08-perf-swar/tests/drills.rs`، `ex-09-constant-time/tests/drills.rs`، `ex-10-nostd-mmio/tests/drills.rs`، `ex-11-hardening/tests/drills.rs`، `ex-12-invariants/tests/drills.rs`، `ex-20-network-edge/tests/drills.rs`.
 - **اختبارات التكامل:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-03-errors-and-macros/tests/ui_diagnostics.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-05-web-db/tests/web_forms_structural.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-09-constant-time/tests/tokens_tests.rs`، `ex-10-nostd-mmio/tests/hal_tests.rs`، `ex-10-nostd-mmio/tests/xdp_tests.rs`، `ex-11-hardening/tests/hardening_structural.rs`.
 
 #### ميزانية التخصيص وأدوات الحراسة
 
 - **ميزانية التخصيص (L1–L6):** `ex-01-ownership/tests/allocation_budgets.rs`، `ex-02-typestate/tests/allocation_budgets.rs`، `ex-03-errors-and-macros/tests/allocation_budgets.rs`، `ex-04-atomics/tests/allocation_budgets.rs`، `ex-05-web-db/tests/allocation_budgets.rs`، `ex-06-web-security/tests/allocation_budgets.rs`.
-- **ميزانية التخصيص (L7–L12):** `ex-07-unsafe-ffi/tests/allocation_budgets.rs`، `ex-08-perf-swar/tests/allocation_budgets.rs`، `ex-09-constant-time/tests/allocation_budgets.rs`، `ex-10-nostd-mmio/tests/allocation_budgets.rs`، `ex-11-hardening/tests/allocation_budgets.rs`، `ex-12-invariants/tests/allocation_budgets.rs`.
+- **ميزانية التخصيص (L7–L20):** `ex-07-unsafe-ffi/tests/allocation_budgets.rs`، `ex-08-perf-swar/tests/allocation_budgets.rs`، `ex-09-constant-time/tests/allocation_budgets.rs`، `ex-10-nostd-mmio/tests/allocation_budgets.rs`، `ex-11-hardening/tests/allocation_budgets.rs`، `ex-12-invariants/tests/allocation_budgets.rs`، `ex-20-network-edge/tests/allocation_budgets.rs`.
 - **أدوات الحراسة (`ex-ast-core` و`ex-guard-audit`):** `ex-ast-core/tests/allocation_budgets.rs`، `ex-ast-core/tests/ast_core_tests.rs`، `ex-ast-core/tests/wave11_ast_resolver.rs`، `ex-guard-audit/tests/allocation_budgets.rs`، `ex-guard-audit/tests/guard_audit_tests.rs`، `ex-guard-audit/tests/wave11_audit_guards.rs`.
 - **أدوات الحراسة (`ex-guard-kit`):** `ex-guard-kit/tests/allocation_budgets.rs`، `ex-guard-kit/tests/guard_kit_tests.rs`، `ex-guard-kit/tests/level10_cfg_alias_hardening.rs`، `ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، `ex-guard-kit/tests/wave15_ct_taint_hardening.rs`.
 
@@ -67,6 +67,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | **`ex-10-nostd-mmio`** | المستوى 10 | `#![no_std]`، سجلات العتاد المربوطة بالذاكرة `MMIO`، `embedded-hal`، عزل `seccomp`/`Landlock`، وترشيح مسار البيانات السريع عند بطاقة الشبكة `XDP` (23 اختبارًا: 13 وحدة و10 تكامل، تشمل 5 `drills/` و`milestone` و`allocation_budgets`) | `FixedBuf<N>`/`FixedStr<N>`، `VolatileReg<T, M>`، `TempSensor`/`DriverError`/`pulse_reset`، `eval_seccomp_filter`/`LandlockRelPath`، `xdp_filter_packet`، 5 ملفات في `drills/`، وتحدي `milestone::TelemetryGate` | `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio` |
 | **`ex-11-hardening`** | المستوى 11 | الهندسة العكسية والواجهة الثنائية `ABI`، تحصين الذاكرة، النقل الآمن ووحدة الأمان العتادية `HSM`، عزل Linux، وإثبات مصدر البناء `SLSA` و`traceparent` (30 اختبارًا: 19 وحدة و11 تكامل، تشمل 5 `drills/` و`milestone` و`allocation_budgets`) | `rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `spectre_safe_get`، `SecretBuf`، `hsm_transport`، `CgroupV2`، `IsolationPolicy`، `Artifact::verify`، `traceparent`، 5 `drills/`، و`HardenedReleaseGate` | `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening` |
 | **`ex-12-invariants`** | المستوى 12 | الاختبار الخصائصي، الحساب المحدود، العقود، الثوابت المحروسة و`Sealed Typestate`، ونواة التخرج (17 اختبارًا تشمل 4 `drills/` و`milestone` و`allocation_budgets`) | `rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`/`PositiveBalance`/`ValidRange`، `SealedTx<S>`، `RingQueue`/`parse_frame_header`، 4 `drills/`، وتحدي `milestone` (`Ledger`/`DrainQueue`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants` |
+| **`ex-20-network-edge`** | المستوى 20 | العنونة `CIDR`، ترجمة العناوين على مستوى مزوّد الخدمة (`CGNAT`)، اكتشاف `PMTUD`، توجيه `BGP`/`RPKI`، فك أسماء `DNS`، وشبكة توصيل المحتوى (`CDN`) (11 اختبارًا: 9 وحدة تشمل `milestone` + `drills/` + `allocation_budgets`) | `ip_link` (`is_rfc6598_cgnat`/`ipv4_prefix_contains`/`allocate_cgnat_port`)، `routing_dns_edge` (`select_bgp_best_route`/`decode_dns_name_bounded`/`evaluate_cdn_cache_action`)، `milestone`، وتدريبا `drills/` | `cargo test --manifest-path exercises/Cargo.toml -p ex-20-network-edge` |
 
 ## كيف تعمل حراسة العقود والتدقيق (`ex-guard-kit` و`ex-guard-audit`)؟
 
@@ -84,8 +85,8 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 ---
 
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
-- **توزيع تبعيات المختبرات الـ 12:**
-  - **`[dependencies]` فارغ (5 مختبرات):** خمس حزم دون تبعيات وقت تشغيل.
+- **توزيع تبعيات المختبرات الـ 13:**
+  - **`[dependencies]` فارغ (6 مختبرات):** ست حزم دون تبعيات وقت تشغيل.
   - **تبعية اختيارية مفعّلة افتراضيًا (مختبر واحد):** `ex-01-ownership` مع `ex-guard-kit` تحت `strict-guards` المفعّلة افتراضيًا (وقابلة للتعطيل بـ `--no-default-features` للحاويات محدودة الذاكرة).
   - **تبعيات مسار محلية فقط (5 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` و`ex-06-web-security` (`secret-primitives`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` (`secret-primitives` بميزة `hmac-framing`).
   - **تبعية خارجية واحدة:** `ex-04-atomics` مع `tokio`.

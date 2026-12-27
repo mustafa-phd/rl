@@ -1,6 +1,6 @@
-# المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
+# المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (13 مستوى)
 
-**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **82 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` ومفسّر `Miri`).
+**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **84 درسًا** عبر 13 مستوى (المستويات 1–12 + المسار التخصّصي المستوى 20) على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` ومفسّر `Miri`).
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **مبتدئ في Rust أو تبني من الصفر** | [المستوى 1: الأساسيات (`1.1 ← 1.8`)](level-01-foundations/README.md) | اقرأ الدرس ← حلّ مختبر البداية في [`exercises/`](exercises/README.md) ← قارن مع [`examples/`](examples/README.md) |
 | **تطوير خلفي وأمن ويب (`Web & AppSec`)** | [المستوى 5](level-05-web-and-databases/README.md) ← [المستوى 6](level-06-web-and-application-security/README.md) ← [مشروع `mini-cms`](capstones/mini-cms/README.md) | أتمم `ex-05-web-db` و`ex-06-web-security` ثم طبّق مخطط جسر `mini-cms` |
-| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-12-مستوى--82-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
+| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-13-مستوى--84-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
 | **مرجع سريع للمصطلحات** | [المسرد الهندسي الثنائي اللغة (`GLOSSARY.md`)](GLOSSARY.md) | تعريفات عربية موجزة + المصطلح الإنجليزي والمستوى الذي يقدّمه |
 | **تصميم الأنظمة والحكم الهندسي (`Principal`)** | [مسار تصميم الأنظمة والحكم (`principal-judgment/`)](principal-judgment/README.md) | دروس `SLOs` والموازنة وتخطيط السعة ومقياس `CMS` + تمارين `ADR` والدفاع المفتوح |
 
@@ -76,7 +76,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 82 درسًا)
+## خريطة المستويات (13 مستوى — 84 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -223,6 +223,12 @@
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 12](level-12-formal-verification-and-capstone/README.md) · المشروع المرجعي: [`examples/level-12-verification/`](examples/level-12-verification/) (وسكربت [`verify_formal.sh`](examples/level-12-verification/verify_formal.sh)) · مختبر البداية: [`exercises/ex-12-invariants/`](exercises/ex-12-invariants/)
 
+### المستوى 20: شبكات الحافة وبروتوكولات الإنترنت ([`level-20-network-edge-and-protocols/`](level-20-network-edge-and-protocols/README.md))
+1. [20.1 العنونة وطبقة الربط وترجمة العناوين (`IP`, `CIDR`, `ARP`/`NDP`, `ICMP`/`PMTUD`, `DHCP`, `NAT`/`CGNAT`)](level-20-network-edge-and-protocols/01-ip-link-and-addressing.md) — `IPv4`/`IPv6`، `CIDR`، اكتشاف الجيران `ARP`/`NDP`، اكتشاف `PMTUD` عبر `ICMP`/`ICMPv6`، `DHCP`/`DHCPv6`/`SLAAC`، و`NAT`/`PAT`/`CGNAT` (`RFC 6598` و`RFC 4787`)
+2. [20.2 التوجيه العالمي، أسماء النطاقات، وحافة الشبكة (`BGP`/`RPKI`, `Anycast`, `DNS`/`DNSSEC`, `CDN`)](level-20-network-edge-and-protocols/02-routing-dns-and-edge.md) — خوارزمية قرار `BGP` (`LocalPref`, `AS-PATH`, `MED`) و`RPKI`/`ROA`، الإرسال الأقرب `Anycast` وتعدد المسارات متساوي الكلفة (`ECMP`)، محلّل `DNS` (`RFC 1035`) المحمي من حلقات الضغط، سلسلة ثقة `DNSSEC`، وهندسة التخزين المؤقت في `CDN`
+
+> **الدليل والتطبيق العملي:** [دليل المستوى 20](level-20-network-edge-and-protocols/README.md) · المشروع المرجعي: [`examples/level-20-network-edge/`](examples/level-20-network-edge/) · مختبر البداية: [`exercises/ex-20-network-edge/`](exercises/ex-20-network-edge/)
+
 ### حزم البدائيات المشتركة في مساحة العمل (11 حزمة مشتركة)
 
 توفّر مساحة عمل [`examples/`](examples/README.md) **11 حزمة بدائيات مشتركة** تُعيد استخدامها المستويات والمختبرات لمنع التكرار وتوحيد ضمانات الأمان (`#![forbid(unsafe_code)]` على جميع جذور الحزم الآمنة بما فيها `examples/*.rs` و `benches/*.rs` و `build.rs` والوحدات الفرعية، أو حدود `unsafe` معزولة ومُدقّقة بـ `Miri` و `ex-guard-audit` بلا بوابات `unsafe fn` آمنة):
@@ -247,7 +253,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 82 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 84 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
@@ -263,6 +269,7 @@
 | **المستوى 10** | [Writing an OS in Rust](https://os.phil-opp.com/)، [Embedded Rust Book](https://docs.rust-embedded.org/book/)، [`embedded-hal`](https://docs.rs/embedded-hal/)، [Seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) & [Landlock](https://docs.kernel.org/userspace-api/landlock.html)، [`rustix`](https://docs.rs/rustix/) / [`cap-std`](https://docs.rs/cap-std/)، [Aya Book](https://aya-rs.dev/book/) & [Linux eBPF/XDP](https://docs.kernel.org/bpf/index.html) |
 | **المستوى 11** | [Inline Assembly](https://doc.rust-lang.org/reference/inline-assembly.html)، [Ghidra](https://ghidra-sre.org/)، [Exploit Mitigations](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [`rustls`](https://github.com/rustls/rustls)/[`quinn`](https://github.com/quinn-rs/quinn)/[Noise](https://noiseprotocol.org/)، [`io_uring`](https://kernel.dk/io_uring.pdf)/[cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)، [SLSA](https://slsa.dev/)/[OTLP](https://opentelemetry.io/docs/languages/rust/) |
 | **المستوى 12** | [High Assurance Rust](https://highassurance.rs/)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html)، [Kani Rust Verifier (AWS)](https://model-checking.github.io/kani/)، [Verus Guide](https://verus-lang.github.io/verus/guide/)، [Creusot](https://github.com/creusot-rs/creusot) & [Prusti User Guide](https://viperproject.github.io/prusti-dev/user-guide/) |
+| **المستوى 20** | [RFC 4632](https://datatracker.ietf.org/doc/html/rfc4632) / [8200](https://datatracker.ietf.org/doc/html/rfc8200) / [4443](https://datatracker.ietf.org/doc/html/rfc4443) / [6598](https://datatracker.ietf.org/doc/html/rfc6598) (`IP`/`CIDR`/`CGNAT`)، [RFC 4271](https://datatracker.ietf.org/doc/html/rfc4271) / [6811](https://datatracker.ietf.org/doc/html/rfc6811) (`BGP`/`RPKI`)، [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) / [4033](https://datatracker.ietf.org/doc/html/rfc4033) / [9111](https://datatracker.ietf.org/doc/html/rfc9111) (`DNS`/`DNSSEC`/`CDN`) |
 
 ---
 

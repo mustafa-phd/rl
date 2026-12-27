@@ -6,7 +6,7 @@ import argparse
 import concurrent.futures
 import pathlib
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
@@ -186,14 +186,21 @@ def run_scoped_level_phase(
     repo_root: pathlib.Path,
     args: argparse.Namespace,
     errors: List[str],
+    *,
+    stats: Optional[Stats] = None,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
-    """Run level-scoped challenge parity, walkthrough, duplicate-block, and formatting checks."""
+    """Run level-scoped challenge parity, walkthrough, duplicate-block, starter-fail, and formatting checks."""
     verify_lesson_challenge_self_spoilers(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_challenge_solution_parity(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)
     verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
     verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
     if not args.skip_compile:
+        if args.check_starter_fail and only_levels and stats is not None:
+            verify_starter_tests_fail(
+                repo_root, stats, errors, verbose=args.verbose, only_levels=only_levels
+            )
         verify_workspace_formatting(repo_root, errors)
 
 

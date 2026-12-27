@@ -1017,6 +1017,67 @@
           "level_link": "[مسار القرارات المعمارية](principal-judgment/README.md)"
         }
       ]
+    },
+    {
+      "id": "network_edge",
+      "heading": "## 6. شبكات الحافة وبروتوكولات الإنترنت",
+      "rows": [
+        {
+          "display": "**`CIDR`** (التوجيه بين النطاقات بلا فئات)",
+          "definition_ar": "تقسيم عناوين `IPv4`/`IPv6` بأقنعة بادئة متغيّرة الطول (`/0`..`/32` أو `/128`) بدل الفئات الثابتة.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`NDP`** (بروتوكول اكتشاف الجيران)",
+          "definition_ar": "ربط عنوان `IPv6` بالعنوان الفيزيائي للقفزة التالية على الرابط المحلي فوق `ICMPv6` (`RFC 4861`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`PMTUD`** (اكتشاف وحدة النقل القصوى للمسار)",
+          "definition_ar": "آلية اكتشاف أكبر حجم حزمة يمرّ عبر المسار كاملًا دون تقطيع عبر رسائل تجاوز الحجم.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`DHCP` / `SLAAC`** (التهيئة التلقائية للعناوين)",
+          "definition_ar": "تخصيص عناوين الشبكة تلقائيًا عبر خادم عقود إيجار (`DHCP`/`DHCPv6`) أو ذاتيًا بلا حالة (`SLAAC`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`NAT` / `CGNAT`** (ترجمة العناوين)",
+          "definition_ar": "مشاركة عنوان `IPv4` عام بين عدة أجهزة (`RFC 4787`) أو على مستوى المزوّد (`RFC 6598` بنطاق `100.64.0.0/10`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`IANA`** (هيئة تخصيص أرقام الإنترنت)",
+          "definition_ar": "الهيئة المرجعية التي تخصّص نطاقات عناوين `IP` المحجوزة ومعرّفات البروتوكولات.",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`BGP` / `BGP-4`** (بروتوكول البوابة الحدودية)",
+          "definition_ar": "بروتوكول التوجيه العالمي بين الأنظمة المستقلة (`AS`) وفق `LocalPref` و`AS-PATH` و`MED` (`RFC 4271`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`RPKI` / `ROA` / `ROV`** (التحقق من أصل المسارات)",
+          "definition_ar": "بنية مفتاح عام تشفيرية (`RPKI`) تصدر تفويضات أصل المسار (`ROA`) لرفض المسارات المختطفة (`ROV` وفق `RFC 6811`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`Anycast` / `ECMP`** (البث للأقرب وتعدد المسارات)",
+          "definition_ar": "إعلان بادئة `IP` واحدة من عدة نقاط حضور لتوجيه كل مستخدم لأقرب عقدة مع موازنة المسارات متساوية الكلفة (`ECMP`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`DNSSEC`** (ملحقات أمان نظام أسماء النطاقات)",
+          "definition_ar": "توقيع سجلات `DNS` تشفيريًا عبر سلسلة ثقة (`DS` و`DNSKEY` و`RRSIG` و`NSEC`/`NSEC3`) لمنع تزوير الإجابات (`RFC 4033`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`CDN`** (شبكة توصيل المحتوى)",
+          "definition_ar": "شبكة خوادم حافة موزّعة جغرافيًا لتقليل زمن الاستجابة وتخفيف الحمل عن الأصل عبر سياسات التخزين المؤقت (`RFC 9111`).",
+          "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        }
+      ]
     }
   ],
   "footer_links": [
@@ -3914,6 +3975,187 @@
         "SLO",
         "مراقب",
         "استجابة"
+      ]
+    },
+    {
+      "term": "CIDR",
+      "canonical_gloss": "التوجيه بين النطاقات بلا فئات (`CIDR`)",
+      "gloss_stems": [
+        "توجيه",
+        "نطاق",
+        "بادئ",
+        "قناع",
+        "فئ",
+        "عنونة"
+      ]
+    },
+    {
+      "term": "NDP",
+      "canonical_gloss": "بروتوكول اكتشاف الجيران (`NDP`)",
+      "gloss_stems": [
+        "اكتشاف",
+        "جيران",
+        "IPv6",
+        "ICMPv6",
+        "ربط"
+      ]
+    },
+    {
+      "term": "PMTUD",
+      "canonical_gloss": "اكتشاف وحدة النقل القصوى للمسار (`PMTUD`)",
+      "gloss_stems": [
+        "اكتشاف",
+        "وحدة",
+        "نقل",
+        "قصوى",
+        "مسار",
+        "MTU"
+      ]
+    },
+    {
+      "term": "DHCP",
+      "canonical_gloss": "بروتوكول التهيئة الديناميكية للمضيف (`DHCP`)",
+      "gloss_stems": [
+        "تهيئ",
+        "تلقائ",
+        "إيجار",
+        "عناوين",
+        "ديناميك"
+      ]
+    },
+    {
+      "term": "SLAAC",
+      "canonical_gloss": "التهيئة التلقائية للعنوان بلا حالة (`SLAAC`)",
+      "gloss_stems": [
+        "تهيئ",
+        "تلقائ",
+        "ذاتي",
+        "حالة",
+        "IPv6"
+      ]
+    },
+    {
+      "term": "NAT",
+      "canonical_gloss": "ترجمة عناوين الشبكة (`NAT`)",
+      "gloss_stems": [
+        "ترجم",
+        "عناوين",
+        "شبك",
+        "عام",
+        "خاص"
+      ]
+    },
+    {
+      "term": "CGNAT",
+      "canonical_gloss": "ترجمة العناوين على مستوى مزوّد الخدمة (`CGNAT`)",
+      "gloss_stems": [
+        "ترجم",
+        "مزو",
+        "مشترك",
+        "100.64",
+        "RFC 6598",
+        "منافذ"
+      ]
+    },
+    {
+      "term": "IANA",
+      "canonical_gloss": "هيئة تخصيص أرقام الإنترنت (`IANA`)",
+      "gloss_stems": [
+        "هيئة",
+        "تخصيص",
+        "أرقام",
+        "نطاق",
+        "معيار"
+      ]
+    },
+    {
+      "term": "BGP",
+      "canonical_gloss": "بروتوكول البوابة الحدودية (`BGP`)",
+      "gloss_stems": [
+        "توجيه",
+        "بواب",
+        "حدود",
+        "عالم",
+        "أنظم",
+        "مسار"
+      ]
+    },
+    {
+      "term": "BGP-4",
+      "canonical_gloss": "بروتوكول البوابة الحدودية الإصدار الرابع (`BGP-4`)",
+      "gloss_stems": [
+        "توجيه",
+        "بواب",
+        "حدود",
+        "BGP",
+        "RFC 4271"
+      ]
+    },
+    {
+      "term": "RPKI",
+      "canonical_gloss": "البنية التحتية للمفتاح العام للموارد (`RPKI`)",
+      "gloss_stems": [
+        "مفتاح",
+        "بنية",
+        "أصل",
+        "تحقق",
+        "BGP",
+        "اختطاف"
+      ]
+    },
+    {
+      "term": "ROA",
+      "canonical_gloss": "تفويض أصل المسار (`ROA`)",
+      "gloss_stems": [
+        "تفويض",
+        "أصل",
+        "مسار",
+        "RPKI",
+        "توقيع"
+      ]
+    },
+    {
+      "term": "ROV",
+      "canonical_gloss": "التحقق من أصل المسار (`ROV`)",
+      "gloss_stems": [
+        "تحقق",
+        "أصل",
+        "مسار",
+        "RPKI",
+        "رفض"
+      ]
+    },
+    {
+      "term": "ECMP",
+      "canonical_gloss": "تعدد المسارات متساوي الكلفة (`ECMP`)",
+      "gloss_stems": [
+        "تعدد",
+        "مسارات",
+        "كلف",
+        "توزيع",
+        "موازن"
+      ]
+    },
+    {
+      "term": "DNSSEC",
+      "canonical_gloss": "ملحقات أمان نظام أسماء النطاقات (`DNSSEC`)",
+      "gloss_stems": [
+        "أمان",
+        "توقيع",
+        "ثق",
+        "سلسل",
+        "DNS"
+      ]
+    },
+    {
+      "term": "CDN",
+      "canonical_gloss": "شبكة توصيل المحتوى (`CDN`)",
+      "gloss_stems": [
+        "توصيل",
+        "محتوى",
+        "حاف",
+        "تخزين",
+        "مؤقت"
       ]
     }
   ]

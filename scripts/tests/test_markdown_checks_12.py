@@ -293,6 +293,7 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             "level-10-os-nostd-and-ebpf",
             "level-11-reverse-engineering-and-hardening",
             "level-12-formal-verification-and-capstone",
+            "level-20-network-edge-and-protocols",
         }
         self.assertEqual(
             set(verify_course.REBUILT_WORKING_OPENING_LEVELS),

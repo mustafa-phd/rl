@@ -5,14 +5,15 @@ from __future__ import annotations
 import pathlib
 import re
 import subprocess
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from verifier.cargo_checks import (
     discover_helper_exercise_crates, discover_loom_exercise_crates,
     extract_compile_fail_doctests,
 )
 from verifier.core import (
+    EX_CRATE_LEVEL_RE,
     CompileFailDoctest, Stats, WAVE2_STATE_BOUND_RE, find_matching_angle,
-    first_diagnostic_line,
+    first_diagnostic_line, parse_workspace_members,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
@@ -25,6 +26,7 @@ def verify_starter_tests_fail(
     stats: Stats,
     errors: List[str],
     verbose: bool = False,
+    only_levels: Optional[Set[str]] = None,
 ) -> None:
     """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests,
     while running helper crates (`[package.metadata.rl] role = "helper"`) directly expecting exit 0."""
@@ -36,52 +38,64 @@ def verify_starter_tests_fail(
     helper_crates = discover_helper_exercise_crates(repo_root)
     has_lockfile = (exercises_dir / "Cargo.lock").is_file()
 
-    for helper_pkg, _helper_manifest in helper_crates:
-        helper_cmd = ["cargo", "test"]
-        if has_lockfile:
-            helper_cmd.append("--locked")
-        helper_cmd.extend(
-            [
-                "--manifest-path",
-                str(exercises_manifest),
-                "-p",
-                helper_pkg,
-            ]
-        )
-        try:
-            helper_comp = subprocess.run(
-                helper_cmd, capture_output=True, text=True, timeout=300
+    scoped_packages: Optional[List[str]] = None
+    if only_levels is not None:
+        members = parse_workspace_members(exercises_manifest) or []
+        helper_names = {pkg for pkg, _ in helper_crates}
+        scoped_packages = []
+        for member in members:
+            if "/" in member or member in helper_names:
+                continue
+            m = EX_CRATE_LEVEL_RE.match(member)
+            if m and f"level-{int(m.group(1)):02d}" in only_levels:
+                scoped_packages.append(member)
+        if not scoped_packages:
+            return
+    else:
+        for helper_pkg, _helper_manifest in helper_crates:
+            helper_cmd = ["cargo", "test"]
+            if has_lockfile:
+                helper_cmd.append("--locked")
+            helper_cmd.extend(
+                [
+                    "--manifest-path",
+                    str(exercises_manifest),
+                    "-p",
+                    helper_pkg,
+                ]
             )
-        except subprocess.TimeoutExpired:
-            errors.append(
-                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
-                "cargo test timed out after 300s"
-            )
-            continue
-        if helper_comp.returncode != 0:
-            detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
-            errors.append(
-                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
-                f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
-            )
-        elif verbose:
-            print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
+            try:
+                helper_comp = subprocess.run(
+                    helper_cmd, capture_output=True, text=True, timeout=300
+                )
+            except subprocess.TimeoutExpired:
+                errors.append(
+                    f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                    "cargo test timed out after 300s"
+                )
+                continue
+            if helper_comp.returncode != 0:
+                detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
+                errors.append(
+                    f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                    f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
+                )
+            elif verbose:
+                print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
 
     cmd = ["cargo", "test"]
     if has_lockfile:
         cmd.append("--locked")
-    cmd.extend(
-        [
-            "--manifest-path",
-            str(exercises_manifest),
-            "--workspace",
-            "--all-features",
-            "--tests",
-            "--no-fail-fast",
-        ]
-    )
-    for helper_pkg, _helper_manifest in helper_crates:
-        cmd.extend(["--exclude", helper_pkg])
+    cmd.extend(["--manifest-path", str(exercises_manifest)])
+    if scoped_packages is not None:
+        for pkg in scoped_packages:
+            cmd.extend(["-p", pkg])
+    else:
+        cmd.append("--workspace")
+    cmd.extend(["--all-features", "--tests", "--no-fail-fast"])
+    if scoped_packages is None:
+        for helper_pkg, _helper_manifest in helper_crates:
+            cmd.extend(["--exclude", helper_pkg])
 
     try:
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -133,6 +147,9 @@ def verify_starter_tests_fail(
         )
 
     loom_crates = discover_loom_exercise_crates(repo_root)
+    if scoped_packages is not None:
+        scoped_set = set(scoped_packages)
+        loom_crates = [(pkg, path) for pkg, path in loom_crates if pkg in scoped_set]
     if loom_crates:
         _verify_loom_starter_tests_fail(
             exercises_dir, exercises_manifest, loom_crates, stats, errors, verbose
@@ -346,6 +363,7 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
     ("ex-12-invariants", 9, 2),
+    ("ex-20-network-edge", 2, 2),
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")

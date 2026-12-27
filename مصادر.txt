@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 82 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (13 مستوى — 84 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -342,3 +342,18 @@
 - Verus Guide (Deductive Verification for Rust) — https://verus-lang.github.io/verus/guide/
 - Creusot (Deductive Verification for Rust) — https://github.com/creusot-rs/creusot
 - Prusti User Guide — https://viperproject.github.io/prusti-dev/user-guide/
+
+## المستوى 20: شبكات الحافة وبروتوكولات الإنترنت
+- RFC 4632 (Classless Inter-Domain Routing — CIDR) — https://datatracker.ietf.org/doc/html/rfc4632
+- RFC 8200 (Internet Protocol, Version 6 — IPv6 Specification) — https://datatracker.ietf.org/doc/html/rfc8200
+- RFC 4443 (ICMPv6 for IPv6) — https://datatracker.ietf.org/doc/html/rfc4443
+- RFC 4861 (Neighbor Discovery for IPv6 — NDP) — https://datatracker.ietf.org/doc/html/rfc4861
+- RFC 6598 (IANA-Reserved IPv4 Prefix for Shared Address Space — CGNAT) — https://datatracker.ietf.org/doc/html/rfc6598
+- RFC 4787 (NAT Behavioral Requirements for Unicast UDP) — https://datatracker.ietf.org/doc/html/rfc4787
+- توثيق std::net::Ipv4Addr — https://doc.rust-lang.org/std/net/struct.Ipv4Addr.html
+- RFC 4271 (A Border Gateway Protocol 4 — BGP-4) — https://datatracker.ietf.org/doc/html/rfc4271
+- RFC 6811 (BGP Prefix Origin Validation — RPKI ROV) — https://datatracker.ietf.org/doc/html/rfc6811
+- RFC 1035 (Domain Names — Implementation and Specification) — https://datatracker.ietf.org/doc/html/rfc1035
+- RFC 4033 (DNS Security Introduction and Requirements — DNSSEC) — https://datatracker.ietf.org/doc/html/rfc4033
+- RFC 9111 (HTTP Caching) — https://datatracker.ietf.org/doc/html/rfc9111
+- RFC 5861 (HTTP Cache-Control Extensions for Stale Content) — https://datatracker.ietf.org/doc/html/rfc5861

@@ -57,7 +57,10 @@ SOURCE_BOILERPLATE_RE = re.compile(r"[\s،,؛;·•/|:\-–—()\[\]«»\"'؟?!.
 DEFAULT_MAX_UNLINKED_SOURCE_CHARS = 24
 
 
-DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13)) + ("principal-judgment",)
+DEFAULT_SOURCE_URL_LEVELS = (
+    tuple(f"level-{n:02d}" for n in range(1, 13))
+    + ("level-20", "principal-judgment")
+)
 
 
 DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
@@ -91,6 +94,7 @@ REBUILT_APPLIED_LEVELS = frozenset(
         "level-10-os-nostd-and-ebpf",
         "level-11-reverse-engineering-and-hardening",
         "level-12-formal-verification-and-capstone",
+        "level-20-network-edge-and-protocols",
     }
 )
 
@@ -115,6 +119,7 @@ ALL_COURSE_LEVELS = frozenset(
         "level-10-os-nostd-and-ebpf",
         "level-11-reverse-engineering-and-hardening",
         "level-12-formal-verification-and-capstone",
+        "level-20-network-edge-and-protocols",
     }
 )
 

@@ -2,11 +2,11 @@
 
 مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md).
 
-يوضّح الجدول أدناه الحزم الـ 29 (المستويات 1–12 بما فيها `level-01-basics` و`level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
+يوضّح الجدول أدناه الحزم الـ 30 (المستويات 1–12 والمستوى 20 بما فيها `level-01-basics` و`level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (5 مختبرات بـ `[dependencies]` فارغ، و`ex-01-ownership` بتبعية `ex-guard-kit` اختيارية تحت `strict-guards`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (29 حزمة)
+## محتوى مساحة العمل (30 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -28,6 +28,7 @@
 | **`level-10-nostd`** | المستوى 10 (10.1–10.4) | `#![no_std]` بصفر تبعيات خارجية (تعتمد على `stack-buf-primitives`): `FixedBuf` (`fixed_buf`)، سجلات العتاد `MMIO` `VolatileReg` (`mmio`)، `embedded-hal` (`hal`)، `seccomp-bpf`/`Landlock` (`sandbox`)، `SecureFrame` بـ `Typestate` (`frame`)، ومرشّح مسار البيانات السريع `XDP` لـ 802.1Q/QinQ وIPv4/IPv6 (`xdp`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-10-nostd && cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings` |
 | **`level-11-security`** | المستوى 11 (11.1–11.5) | `#![forbid(unsafe_code)]`: الواجهة الثنائية `ABI` و`fast_xor_demo`/`re_vault_target` (`abi`)، البحث ثابت الزمن وSpectre v1 (`hardening`)، `HmacVault`/`RateLimitedVault` (`vault`)، `rustls` وأمان طبقة النقل `TLS 1.3` (`tls_signer`)، `Noise_XX` (`noise_transport`)، `CgroupV2::try_admit` (`cgroup`)، `Artifact<State>` بإثبات مصدر البناء `SLSA` وقائمة مكونات البرمجيات `SBOM` وتوقيع Ed25519 (`policy`)، و`traceparent` (`telemetry`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-11-security` |
 | **`level-12-verification`** | المستوى 12 (12.1–12.5) | اختبارات `proptest` + حزم **Kani** (`#[cfg(kani)]`) + مواصفات **Verus**/**Creusot** في [`formal/`](level-12-verification/formal/) + سكربت [`verify_formal.sh`](level-12-verification/verify_formal.sh) + وحدات النواة والتخرج (`math_rle`، `tx`، `handshake`، `protocol` بحقول `Frame`/`FrameRef` الخاصة خلف `new`، `queue`، `service`، `fuzz`) ومثال `capstone_system` | `./examples/level-12-verification/verify_formal.sh` (أو `--strict`) |
+| **`level-20-network-edge`** | المستوى 20 (20.1–20.2) | `#![forbid(unsafe_code)]`: وحدتا `ip_link` (التوجيه بين النطاقات بلا فئات CIDR، جدول جيران محمي من الانتحال، اكتشاف وحدة النقل القصوى للمسار، عقود إيجار العناوين، وحوض ترجمة العناوين المشتركة) و`routing_dns_edge` (قرار بروتوكول البوابة الحدودية BGP والتحقق من أصل المسار، الإرسال الأقرب، محلّل أسماء النطاقات المحمي من حلقات الضغط، سلسلة الثقة الموقّعة، وسياسات التخزين المؤقت) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-20-network-edge` |
 | **`authority-primitives`** | مشترك (المستويات 5 و 6 و 9) | بدائيات التحقق صفري النسخ من المضيفين والسلطات بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `AuthorityHost` (`DnsName`/`Ipv4`/`Ipv6` بمقارنة قياسية)، السمة المختومة `AuthorityPolicy` (`HostHeader`/`HttpsUrl`/`HttpOrigin`)، `ValidatedAuthority`، و`parse_strict_port` | `cargo test --locked --manifest-path examples/Cargo.toml -p authority-primitives` |
 | **`bounded-io-primitives`** | مرجعي عابر للمستويات (المستويات 2–4+) | بدائية قراءة الأسطر المقيَّدة الحجم عبر `BufRead` بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `DEFAULT_MAX_LINE_BYTES` و`for_each_bounded_line` بسقف بايتات صارم لمنع نفاد الذاكرة OOM DoS ومعالجة دقيقة لنهايات الأسطر (LF ومحرفي إرجاع السطر CRLF وEOF) | `cargo test --locked --manifest-path examples/Cargo.toml -p bounded-io-primitives` |
 | **`checksum-primitives`** | مشترك (المستويان 4 و 6) | بدائيات مجاميع التدقيق `CRC-32` وفق معيار IEEE 802.3 (`0xEDB8_8320`) تحت `#![no_std]` و`#![forbid(unsafe_code)]` بصفر تبعيات خارجية: `CRC32_IEEE_POLY` و`crc32_ieee` و`Crc32Ieee` التدريجي بجدول بحث محسوب وقت الترجمة (`const`-friendly وصفري التخصيص) | `cargo test --locked --manifest-path examples/Cargo.toml -p checksum-primitives` |
@@ -42,7 +43,7 @@
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 29 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 30 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc

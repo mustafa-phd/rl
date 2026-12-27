@@ -1,0 +1,83 @@
+use super::*;
+
+#[test]
+fn bgp_selection_filters_loops_and_rpki_invalid() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("routing_dns_edge.rs"))
+        .expect("routing_dns_edge.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/routing_dns_edge.rs", &["EdgeProtocolError"])
+        .expect("حارس #[non_exhaustive] على EdgeProtocolError");
+    ast.assert_newtype_private("src/routing_dns_edge.rs", "Asn")
+        .expect("حارس خصوصية الحقل الداخلي في Asn");
+
+    let local = Asn::new(65_001).expect("non-zero ASN");
+    let routes = vec![
+        BgpCandidate {
+            local_pref: 200,
+            as_path: vec![64_512],
+            med: 10,
+            rpki: RpkiStatus::Invalid,
+            next_hop_id: 1,
+        },
+        BgpCandidate {
+            local_pref: 150,
+            as_path: vec![64_513, 65_001], // loop with local ASN
+            med: 5,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 2,
+        },
+        BgpCandidate {
+            local_pref: 120,
+            as_path: vec![64_514, 64_515],
+            med: 20,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 3,
+        },
+        BgpCandidate {
+            local_pref: 120,
+            as_path: vec![64_514],
+            med: 30,
+            rpki: RpkiStatus::NotFound,
+            next_hop_id: 4,
+        },
+    ];
+    assert_eq!(select_bgp_best_route(local, &routes), Some(3));
+}
+
+#[test]
+fn dns_name_decoder_handles_compression_and_blocks_loops() {
+    // packet: offset 0 -> 3,"org",0 ; offset 5 -> 4,"rust",0xC0,0x00
+    let valid_pkt = [
+        3, b'o', b'r', b'g', 0, 4, b'r', b'u', b's', b't', 0xC0, 0x00,
+    ];
+    assert_eq!(
+        decode_dns_name_bounded(&valid_pkt, 5, 4),
+        Ok("rust.org".to_string())
+    );
+
+    // Self-loop pointer at offset 0 -> 0xC0 0x00
+    let loop_pkt = [0xC0, 0x00];
+    assert_eq!(
+        decode_dns_name_bounded(&loop_pkt, 0, 4),
+        Err(EdgeProtocolError::CompressionLoop)
+    );
+}
+
+#[test]
+fn cdn_cache_action_respects_private_and_swr_window() {
+    assert_eq!(
+        evaluate_cdn_cache_action(10, 60, 120, true),
+        CacheAction::BypassPrivate
+    );
+    assert_eq!(
+        evaluate_cdn_cache_action(59, 60, 120, false),
+        CacheAction::ServeFresh
+    );
+    assert_eq!(
+        evaluate_cdn_cache_action(60, 60, 120, false),
+        CacheAction::ServeStaleAndRevalidate
+    );
+    assert_eq!(
+        evaluate_cdn_cache_action(180, 60, 120, false),
+        CacheAction::RevalidateWithOrigin
+    );
+}

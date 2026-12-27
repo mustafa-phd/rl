@@ -287,6 +287,13 @@ LESSON_EXERCISE_COVERAGE: Dict[str, Tuple[str, ...]] = {
     "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md": (
         "exercises/ex-12-invariants/src/milestone.rs",
     ),
+    # Level 20
+    "level-20-network-edge-and-protocols/01-ip-link-and-addressing.md": (
+        "exercises/ex-20-network-edge/src/ip_link.rs",
+    ),
+    "level-20-network-edge-and-protocols/02-routing-dns-and-edge.md": (
+        "exercises/ex-20-network-edge/src/routing_dns_edge.rs",
+    ),
 }
 
 

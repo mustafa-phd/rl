@@ -52,9 +52,10 @@ class Wave10cAllocGatesTests(unittest.TestCase):
             self.assertIn("missing `rl-alloc-counter`", errors[0])
 
     def test_requires_alloc_budget_test_across_all_12_learner_exercises(self) -> None:
-        self.assertEqual(len(REQUIRED_ALLOC_BUDGET_EXERCISES), 12)
+        self.assertEqual(len(REQUIRED_ALLOC_BUDGET_EXERCISES), 13)
         self.assertIn("ex-01-ownership", REQUIRED_ALLOC_BUDGET_EXERCISES)
         self.assertIn("ex-12-invariants", REQUIRED_ALLOC_BUDGET_EXERCISES)
+        self.assertIn("ex-20-network-edge", REQUIRED_ALLOC_BUDGET_EXERCISES)
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
