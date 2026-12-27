@@ -7,8 +7,8 @@ import re
 import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
-    MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS, _is_fence_close,
-    _parse_fence_open, extract_fenced_blocks, strip_fenced_blocks_for_links,
+    MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS,
+    extract_fenced_blocks, strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
@@ -41,7 +41,124 @@ _STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
     }
 )
 _STEP1_PROBLEM_LINE_RE = re.compile(r"^\*\*المشكلة(?:\s+في\s+جملة(?:\s+واحدة)?)?:\*\*")
-_STEP1_ANALOGY_LINE_RE = re.compile(r"^\*\*التشبيه(?:\s+[^:]+)?:\*\*")
+_STEP1_ANALOGY_LINE_RE = re.compile(
+    r"^\*\*(?:التشبيه(?:\s+[^:]+)?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
+)
+_EXCLUDED_CORE_H2_RE = re.compile(
+    r"^##\s+(?:"
+    r"توقّ?ع\s+النتيجة"
+    r"|تحدّ?ي\b"
+    r"|تمرين\b|تمارين\b"
+    r"|ملحق\b"
+    r"|قسم\s+متقدّ?م\s+يمكن\s+تخطّ?يه"
+    r"|التحصين\s+المتقدّ?م"
+    r"|قائمة\s+(?:التحقّ?ق|المراجعة|الإتقان)"
+    r"|كيف\s+تشغّ?ل"
+    r"|الخلاصة|خلاصة|ملخّ?ص"
+    r"|المصادر|مراجع"
+    r"|مختبر\s+البداية"
+    r")",
+    re.UNICODE,
+)
+_STEP1_PROBLEM_MAX_CHARS = 220
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_INLINE_BACKTICK_RE = re.compile(r"`[^`]*`")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_DECIMAL_OR_VER_RE = re.compile(r"\d+(?:\.\d+)+")
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?؟]+(?:\s+|$)")
+
+
+def _parse_local_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
+    """Parse an opening Markdown fence line into `(char, length, info)`."""
+    m = _FENCE_OPEN_RE.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2).strip()
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker), info
+
+
+def _is_local_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    """Return True if `line` closes an active fence opened with `fence_char * fence_len`."""
+    stripped = line.strip()
+    return bool(stripped) and len(stripped) >= fence_len and set(stripped) == {fence_char}
+
+
+def _count_problem_sentences(body: str) -> int:
+    """Count sentences in a Step 1 problem line while ignoring dots/marks inside code or versions."""
+    cleaned = _INLINE_BACKTICK_RE.sub("CODE", body)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _DECIMAL_OR_VER_RE.sub("NUM", cleaned)
+    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(cleaned) if p.strip()]
+    return len(parts)
+
+
+def _check_step1_problem_brevity(
+    rel_posix: str,
+    line_no: int,
+    stripped: str,
+    errors: List[str],
+) -> None:
+    """Enforce single-sentence and <= 220-char brevity on a Step 1 problem line."""
+    m = _STEP1_PROBLEM_LINE_RE.match(stripped)
+    if not m:
+        return
+    body = stripped[m.end() :].strip()
+    sentences = _count_problem_sentences(body)
+    if sentences > 1:
+        errors.append(
+            f"{rel_posix}:{line_no}: concept-first lint: Step 1 problem line "
+            f"(`**المشكلة:**`) has {sentences} sentences (max 1 sentence); "
+            "condense the problem statement into one crisp sentence"
+        )
+    if len(body) > _STEP1_PROBLEM_MAX_CHARS:
+        errors.append(
+            f"{rel_posix}:{line_no}: concept-first lint: Step 1 problem line "
+            f"(`**المشكلة:**`) is {len(body)} chars (max <= {_STEP1_PROBLEM_MAX_CHARS}); "
+            "tighten the problem statement to <= 220 characters"
+        )
+
+
+def _flush_core_h2_step1_state(
+    rel_posix: str,
+    enforce_step1_problem: bool,
+    h2_line: Optional[int],
+    h2_heading: str,
+    h2_first_rust: Optional[int],
+    h2_problem_line: Optional[int],
+    h2_analogy_line: Optional[int],
+    errors: List[str],
+) -> None:
+    """Validate Step 1 problem/analogy presence and ordering for one core H2 section."""
+    if not enforce_step1_problem or h2_first_rust is None:
+        return
+    if h2_line is not None and _EXCLUDED_CORE_H2_RE.match(h2_heading):
+        return
+    sec_ctx = (
+        f" in section `{h2_heading}` (line {h2_line})"
+        if h2_line is not None
+        else ""
+    )
+    if h2_problem_line is None:
+        errors.append(
+            f"{rel_posix}:{h2_first_rust}: concept-first lint: missing Step 1 problem line "
+            f"(`**المشكلة:**`) before the analogy and first Rust code block{sec_ctx}"
+        )
+    if h2_analogy_line is None:
+        errors.append(
+            f"{rel_posix}:{h2_first_rust}: concept-first lint: missing Step 1 analogy line "
+            f"(`**التشبيه:**`) before the first Rust code block{sec_ctx}"
+        )
+    if (
+        h2_problem_line is not None
+        and h2_analogy_line is not None
+        and h2_problem_line > h2_analogy_line
+    ):
+        errors.append(
+            f"{rel_posix}:{h2_analogy_line}: concept-first lint: Step 1 problem line "
+            f"(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`){sec_ctx}"
+        )
 
 
 def _handle_concept_first_fence_open(
@@ -94,13 +211,47 @@ def _handle_concept_first_fence_open(
     return fence_is_rust, first_rust_start, counting_first_rust, reported_pre_rust_fence
 
 
+def _check_concept_first_heading_rules(
+    rel_posix: str,
+    line_no: int,
+    visible_line: str,
+    stripped: str,
+    is_readme: bool,
+    is_l1_1: bool,
+    first_rust_start: Optional[int],
+    cargo_closing_line: Optional[int],
+    clean_cast_line: Optional[int],
+    cast_pitfall_line: Optional[int],
+    errors: List[str],
+) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """Check post-code breakdown headings and Lesson 1.1 section ordering landmarks."""
+    if (
+        not is_readme
+        and first_rust_start is not None
+        and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(visible_line)
+    ):
+        errors.append(
+            f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
+            f"heading `{stripped}` appears after the first Rust code block; "
+            "explain concepts BEFORE showing code"
+        )
+    if is_l1_1:
+        if cargo_closing_line is None and _L1_1_CARGO_CLOSING_HEADING_RE.match(visible_line):
+            cargo_closing_line = line_no
+        if clean_cast_line is None and _L1_1_CLEAN_CAST_HEADING_RE.match(visible_line):
+            clean_cast_line = line_no
+        if cast_pitfall_line is None and _L1_1_CAST_PITFALL_HEADING_RE.match(visible_line):
+            cast_pitfall_line = line_no
+    return cargo_closing_line, clean_cast_line, cast_pitfall_line
+
+
 def verify_concept_first_opening(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce concept-first lesson openings across all 12 levels and anti-regression invariants."""
+    """Enforce concept-first lesson openings and per-core-H2 four-step clarity across all 12 levels."""
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.suffix != ".md":
@@ -109,45 +260,38 @@ def verify_concept_first_opening(
     if not is_course_track_dir(level_dir):
         return
     is_readme = rel.name == "README.md"
-
+    is_optional_hardening = rel.name == "advanced-hardening.md"
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     enforce_working_opening = (not is_readme) and (level_dir in REBUILT_WORKING_OPENING_LEVELS)
-    enforce_step1_problem = (not is_readme) and (level_dir in _STEP1_PROBLEM_LEVELS)
+    enforce_step1_problem = (
+        (not is_readme) and (not is_optional_hardening) and (level_dir in _STEP1_PROBLEM_LEVELS)
+    )
     enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
     max_first_lines = 10 if is_l1_1 else 15
 
-    in_fence = False
-    in_html_comment = False
-    fence_char = ""
-    fence_len = 0
-    fence_is_rust = False
+    in_fence = in_html_comment = fence_is_rust = counting_first_rust = False
+    seen_any_heading = reported_pre_rust_table = reported_pre_rust_fence = False
+    fence_char = cur_h2_heading = ""
+    fence_len = first_rust_lines = arabic_prose_since_heading = 0
     first_rust_start: Optional[int] = None
-    first_rust_lines = 0
-    counting_first_rust = False
-    arabic_prose_since_heading = 0
-    seen_any_heading = False
-    seen_first_h2 = False
-    step1_problem_line: Optional[int] = None
-    step1_analogy_line: Optional[int] = None
-    reported_pre_rust_table = False
-    reported_pre_rust_fence = False
+    cur_h2_line: Optional[int] = None
+    cur_h2_first_rust: Optional[int] = None
+    cur_h2_problem_line: Optional[int] = None
+    cur_h2_analogy_line: Optional[int] = None
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
 
     for line_no, line in enumerate(text.splitlines(), 1):
         if in_fence:
-            if _is_fence_close(line, fence_char, fence_len):
-                if counting_first_rust:
-                    if first_rust_lines > max_first_lines:
-                        errors.append(
-                            f"{rel_posix}:{first_rust_start}: concept-first lint: opening Rust code "
-                            f"block has {first_rust_lines} non-empty lines (exceeds limit of "
-                            f"{max_first_lines}); break into smaller concept-first micro-sections"
-                        )
-                    counting_first_rust = False
-                in_fence = False
-                fence_is_rust = False
+            if _is_local_fence_close(line, fence_char, fence_len):
+                if counting_first_rust and first_rust_lines > max_first_lines:
+                    errors.append(
+                        f"{rel_posix}:{first_rust_start}: concept-first lint: opening Rust code "
+                        f"block has {first_rust_lines} non-empty lines (exceeds limit of "
+                        f"{max_first_lines}); break into smaller concept-first micro-sections"
+                    )
+                counting_first_rust = in_fence = fence_is_rust = False
                 continue
             if counting_first_rust and line.strip():
                 first_rust_lines += 1
@@ -161,24 +305,19 @@ def verify_concept_first_opening(
                     )
             continue
 
-        opened = _parse_fence_open(line)
+        opened = _parse_local_fence_open(line)
         if opened is not None:
             fence_char, fence_len, info = opened
             in_fence = True
             fence_is_rust, first_rust_start, started_first, reported_pre_rust_fence = (
                 _handle_concept_first_fence_open(
-                    rel_posix,
-                    line_no,
-                    info,
-                    is_readme,
-                    enforce_working_opening,
-                    first_rust_start,
-                    seen_any_heading,
-                    arabic_prose_since_heading,
-                    reported_pre_rust_fence,
-                    errors,
+                    rel_posix, line_no, info, is_readme, enforce_working_opening,
+                    first_rust_start, seen_any_heading, arabic_prose_since_heading,
+                    reported_pre_rust_fence, errors,
                 )
             )
+            if fence_is_rust and not is_readme and cur_h2_first_rust is None:
+                cur_h2_first_rust = line_no
             if started_first:
                 first_rust_lines = 0
                 counting_first_rust = True
@@ -203,32 +342,33 @@ def verify_concept_first_opening(
         if visible_line.startswith("#"):
             seen_any_heading = True
             arabic_prose_since_heading = 0
-            if visible_line.startswith("## ") and not seen_first_h2:
-                seen_first_h2 = True
-            if (
-                not is_readme
-                and first_rust_start is not None
-                and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(visible_line)
-            ):
-                errors.append(
-                    f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
-                    f"heading `{stripped}` appears after the first Rust code block; "
-                    "explain concepts BEFORE showing code"
+            if visible_line.startswith("## "):
+                _flush_core_h2_step1_state(
+                    rel_posix, enforce_step1_problem, cur_h2_line, cur_h2_heading,
+                    cur_h2_first_rust, cur_h2_problem_line, cur_h2_analogy_line, errors,
                 )
-            if is_l1_1:
-                if cargo_closing_line is None and _L1_1_CARGO_CLOSING_HEADING_RE.match(visible_line):
-                    cargo_closing_line = line_no
-                if clean_cast_line is None and _L1_1_CLEAN_CAST_HEADING_RE.match(visible_line):
-                    clean_cast_line = line_no
-                if cast_pitfall_line is None and _L1_1_CAST_PITFALL_HEADING_RE.match(visible_line):
-                    cast_pitfall_line = line_no
+                cur_h2_line, cur_h2_heading = line_no, stripped
+                cur_h2_first_rust = cur_h2_problem_line = cur_h2_analogy_line = None
+            cargo_closing_line, clean_cast_line, cast_pitfall_line = (
+                _check_concept_first_heading_rules(
+                    rel_posix, line_no, visible_line, stripped, is_readme, is_l1_1,
+                    first_rust_start, cargo_closing_line, clean_cast_line,
+                    cast_pitfall_line, errors,
+                )
+            )
         elif stripped and _ARABIC_PROSE_CHAR_RE.search(stripped):
             arabic_prose_since_heading += 1
-            if enforce_step1_problem and seen_first_h2 and first_rust_start is None:
-                if step1_problem_line is None and _STEP1_PROBLEM_LINE_RE.match(stripped):
-                    step1_problem_line = line_no
-                if step1_analogy_line is None and _STEP1_ANALOGY_LINE_RE.match(stripped):
-                    step1_analogy_line = line_no
+            if enforce_step1_problem:
+                if _STEP1_PROBLEM_LINE_RE.match(stripped):
+                    _check_step1_problem_brevity(rel_posix, line_no, stripped, errors)
+                    if cur_h2_first_rust is None and cur_h2_problem_line is None:
+                        cur_h2_problem_line = line_no
+                if (
+                    cur_h2_first_rust is None
+                    and cur_h2_analogy_line is None
+                    and _STEP1_ANALOGY_LINE_RE.match(stripped)
+                ):
+                    cur_h2_analogy_line = line_no
 
         if is_l1_1 and cargo_closing_line is None and line_no > 1:
             m_cargo = _L1_1_PREMATURE_CARGO_RE.search(line)
@@ -239,42 +379,15 @@ def verify_concept_first_opening(
                     "do not introduce Cargo tooling at the start of Lesson 1.1"
                 )
 
-    _report_l1_and_step1_opening_errors(
-        rel_posix, is_l1_1, clean_cast_line, cast_pitfall_line,
-        enforce_step1_problem, first_rust_start, step1_problem_line,
-        step1_analogy_line, errors,
+    _flush_core_h2_step1_state(
+        rel_posix, enforce_step1_problem, cur_h2_line, cur_h2_heading,
+        cur_h2_first_rust, cur_h2_problem_line, cur_h2_analogy_line, errors,
     )
-
-
-def _report_l1_and_step1_opening_errors(
-    rel_posix: str,
-    is_l1_1: bool,
-    clean_cast_line: int | None,
-    cast_pitfall_line: int | None,
-    enforce_step1_problem: bool,
-    first_rust_start: int | None,
-    step1_problem_line: int | None,
-    step1_analogy_line: int | None,
-    errors: List[str],
-) -> None:
-    """Emit Lesson 1.1 cast-ordering and Levels 5-6 Step-1 problem-line opening errors."""
     if is_l1_1 and cast_pitfall_line is not None:
         if clean_cast_line is None or cast_pitfall_line <= clean_cast_line:
             errors.append(
                 f"{rel_posix}:{cast_pitfall_line}: concept-first lint: Lesson 1.1 explains `as` "
                 "casting pitfalls before teaching basic `as` type conversion"
-            )
-
-    if enforce_step1_problem and first_rust_start is not None:
-        if step1_problem_line is None:
-            errors.append(
-                f"{rel_posix}:{first_rust_start}: concept-first lint: missing Step 1 problem line "
-                "(`**المشكلة:**`) before the analogy and first Rust code block"
-            )
-        elif step1_analogy_line is not None and step1_problem_line > step1_analogy_line:
-            errors.append(
-                f"{rel_posix}:{step1_analogy_line}: concept-first lint: Step 1 problem line "
-                "(`**المشكلة:**`) must appear before the analogy (`**التشبيه:**`)"
             )
 
 

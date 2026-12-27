@@ -5,56 +5,38 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List, Set, Tuple
-from verifier.core import INLINE_CODE_RE, extract_fenced_blocks
+from verifier.core import (
+    CodeBlock, INLINE_CODE_RE, extract_fenced_blocks, strip_fenced_blocks_for_links,
+)
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_course_lesson_path
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text
 
 
 _WALKTHROUGH_HEADING_RE = re.compile(
-    r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة)\s*:\*\*"
+    r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
 )
-
-
 _STEP_LIST_ITEM_RE = re.compile(r"^\s*\d+\.\s+")
+_EXCLUDED_CORE_H2_RE = re.compile(
+    r"^##\s+(?:توقّ?ع\s+النتيجة|تحدّ?ي\b|تمرين\b|تمارين\b|ملحق\b"
+    r"|قسم\s+متقدّ?م\s+يمكن\s+تخطّ?يه|التحصين\s+المتقدّ?م"
+    r"|قائمة\s+(?:التحقّ?ق|المراجعة|الإتقان)|كيف\s+تشغّ?ل"
+    r"|الخلاصة|خلاصة|ملخّ?ص|المصادر|مراجع|مختبر\s+البداية)",
+    re.UNICODE,
+)
 
 
 _IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
-
-
-_COMPANION_PATH_RE = re.compile(
-    r"(?:\.\./)?((?:examples|exercises)/[A-Za-z0-9_./-]+)"
-)
-
-
+_COMPANION_PATH_RE = re.compile(r"(?:\.\./)?((?:examples|exercises)/[A-Za-z0-9_./-]+)")
 _BACKTICK_CRATE_NAME_RE = re.compile(r"`([a-z][a-z0-9-]+)`")
-
-
 _QUALIFIED_PATH_SPAN_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\([^)]*\))?$"
 )
-
-
-_SNAKE_IDENT_SPAN_RE = re.compile(
-    r"^[a-z][a-z0-9]*_[a-z0-9_]+(?:\([^)]*\))?$"
-)
-
-
+_SNAKE_IDENT_SPAN_RE = re.compile(r"^[a-z][a-z0-9]*_[a-z0-9_]+(?:\([^)]*\))?$")
 _SELF_FIELD_SPAN_RE = re.compile(r"^self\.([a-z_][a-z0-9_]*)$")
-
-
 _BARE_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\(([^)]*)\)$")
-
-
 _MACRO_CALL_SPAN_RE = re.compile(r"^(println|eprintln|assert_eq|assert_ne|assert)!$")
-
-
 _PASCAL_TYPE_SPAN_RE = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
-
-
 _LOCAL_METHOD_CALL_NAMES: frozenset[str] = frozenset({"as_str"})
-
-
 _IGNORED_PASCAL_WALKTHROUGH_TERMS: frozenset[str] = frozenset(
     {
         "BigEndian", "LittleEndian", "CamelCase", "PascalCase", "SnakeCase",
@@ -70,39 +52,19 @@ _IGNORED_PASCAL_WALKTHROUGH_TERMS: frozenset[str] = frozenset(
         "BuildPolicy", "FrameDecoder", "HwCell",
     }
 )
-
-
 _IGNORED_CALL_HELPER_NAMES: frozenset[str] = frozenset({"advance", "skip"})
-
-
 _RECEIVER_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\((.*)\)$")
-
-
 _UPPER_CONST_SPAN_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
-
-
 _ARITH_HELPER_IDENTS: frozenset[str] = frozenset(
     {"checked_add", "checked_sub", "saturating_add", "saturating_sub"}
 )
-
-
 _QUOTED_ERROR_LITERAL_RE = re.compile(r'^"([a-z][a-z0-9_-]*[a-z0-9])"$')
-
-
 _ERR_QUOTED_ERROR_LITERAL_RE = re.compile(r'^Err\(\s*"([a-z][a-z0-9_-]*[a-z0-9])"\s*\)$')
-
-
 _STR_ERROR_RESULT_RE = re.compile(r'(?:Err|ok_or|ok_or_else|map_err)\s*\([^)]*"')
-
-
 _EXAMPLE_PREFIX_RE = re.compile(r"(?:مثل|كـ|e\.g\.)\s*:?\s*$")
-
-
 _EXPLICIT_COMPANION_REF_RE = re.compile(
     r"(?:examples/|exercises/|\.rs\b|في\s+التنفيذ\s+الكامل|الحزمة\s+المرافقة|في\s+الملحق)"
 )
-
-
 _IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
     {
         "PT_LOAD", "ET_REL", "SHN_XINDEX", "PN_XNUM", "MAX_PAYLOAD",
@@ -112,11 +74,7 @@ _IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
         "PTR_TO_PACKET", "XDP_DROP", "XDP_PASS",
     }
 )
-
-
 _ERROR_CODE_RE = re.compile(r"^E\d{4}$")
-
-
 _FILE_EXT_RE = re.compile(
     r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt|py|sql|html|css|js|ts|so|a|o)$",
     re.IGNORECASE,
@@ -283,21 +241,91 @@ def _find_walkthrough_ranges(lines: List[str]) -> List[Tuple[int, int]]:
     return ranges
 
 
-def _check_preceding_snippet_local_parity(
+def _check_call_and_receiver_local_parity(
     rel_posix: str,
     ln_no: int,
     raw: str,
-    span: str,
+    s: str,
     match_start: int,
     preceding_body: str,
     preceding_idents: Set[str],
     preceding_lower: Set[str],
-    last_rust_body: str,
     last_rust_idents: Set[str],
-    has_companion_ref: bool,
     wt_has_comp_ref: bool,
     is_level09: bool,
     errors: List[str],
+) -> bool:
+    """Check bare `fn(...)` and `recv.method(...)` walkthrough spans against preceding snippet."""
+    m_call = _BARE_CALL_SPAN_RE.match(s)
+    if m_call:
+        fn_name, call_args = m_call.group(1), m_call.group(2).strip()
+        is_sig_hint = "self" in call_args or "," in call_args or ":" in call_args
+        check_local = fn_name in _LOCAL_METHOD_CALL_NAMES or (
+            fn_name not in _IGNORED_WALKTHROUGH_IDENTS
+            and fn_name not in _ARITH_HELPER_IDENTS
+            and fn_name not in _IGNORED_CALL_HELPER_NAMES
+            and fn_name != "main"
+            and not is_sig_hint
+        )
+        if (
+            check_local
+            and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
+            and not re.search(rf"\b{re.escape(fn_name)}\s*\(", preceding_body)
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough cites `{s}` but `{fn_name}(...)` is neither defined nor called "
+                "in the immediately preceding Rust snippet"
+            )
+        return True
+
+    m_recv = _RECEIVER_CALL_SPAN_RE.match(s)
+    if m_recv:
+        recv, meth, args = m_recv.group(1), m_recv.group(2), m_recv.group(3)
+        if (
+            meth in _ARITH_HELPER_IDENTS
+            and (is_level09 or not wt_has_comp_ref)
+            and meth not in last_rust_idents
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough cites `{s}` whose arithmetic method `{meth}` is absent from the "
+                "immediately preceding Rust snippet"
+            )
+            return True
+        if re.search(rf"\.\s*{re.escape(meth)}\s*\(", preceding_body):
+            if (
+                recv != "self"
+                and recv not in _IGNORED_WALKTHROUGH_IDENTS
+                and recv not in preceding_idents
+                and recv not in preceding_lower
+            ):
+                errors.append(
+                    f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                    f"walkthrough cites `{s}` whose receiver `{recv}` is absent from the "
+                    "immediately preceding Rust snippet"
+                )
+            for arg_tok in _IDENT_TOKEN_RE.findall(args):
+                if (
+                    len(arg_tok) >= 3
+                    and arg_tok.islower()
+                    and arg_tok not in _IGNORED_WALKTHROUGH_IDENTS
+                    and arg_tok not in preceding_idents
+                ):
+                    errors.append(
+                        f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                        f"walkthrough cites `{s}` whose argument `{arg_tok}` is absent from the "
+                        "immediately preceding Rust snippet"
+                    )
+        return True
+    return False
+
+
+def _check_preceding_snippet_local_parity(
+    rel_posix: str, ln_no: int, raw: str, span: str, match_start: int,
+    preceding_body: str, preceding_idents: Set[str], preceding_lower: Set[str],
+    last_rust_body: str, last_rust_idents: Set[str], has_companion_ref: bool,
+    wt_has_comp_ref: bool, is_level09: bool, errors: List[str],
 ) -> None:
     """Verify local `self.field`, `fn()`, `recv.method(...)`, `CONST`, arithmetic helpers,
     and quoted error literals directly against the immediately preceding Rust snippet."""
@@ -320,17 +348,15 @@ def _check_preceding_snippet_local_parity(
     if has_companion_ref:
         return
 
-    m_macro = _MACRO_CALL_SPAN_RE.match(s)
     if (
-        m_macro
+        _MACRO_CALL_SPAN_RE.match(s)
         and not wt_has_comp_ref
         and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
         and s not in preceding_body
     ):
         errors.append(
             f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
-            f"walkthrough cites `{s}` which is absent from the "
-            "immediately preceding Rust snippet"
+            f"walkthrough cites `{s}` which is absent from the immediately preceding Rust snippet"
         )
         return
 
@@ -368,67 +394,10 @@ def _check_preceding_snippet_local_parity(
             )
         return
 
-    m_call = _BARE_CALL_SPAN_RE.match(s)
-    if m_call:
-        fn_name, call_args = m_call.group(1), m_call.group(2).strip()
-        is_sig_hint = "self" in call_args or "," in call_args or ":" in call_args
-        check_local = fn_name in _LOCAL_METHOD_CALL_NAMES or (
-            fn_name not in _IGNORED_WALKTHROUGH_IDENTS
-            and fn_name not in _ARITH_HELPER_IDENTS
-            and fn_name not in _IGNORED_CALL_HELPER_NAMES
-            and fn_name != "main"
-            and not is_sig_hint
-        )
-        if (
-            check_local
-            and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
-            and not re.search(rf"\b{re.escape(fn_name)}\s*\(", preceding_body)
-        ):
-            errors.append(
-                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
-                f"walkthrough cites `{s}` but `{fn_name}(...)` is neither defined nor called "
-                "in the immediately preceding Rust snippet"
-            )
-        return
-
-    m_recv = _RECEIVER_CALL_SPAN_RE.match(s)
-    if m_recv:
-        recv, meth, args = m_recv.group(1), m_recv.group(2), m_recv.group(3)
-        if (
-            meth in _ARITH_HELPER_IDENTS
-            and (is_level09 or not wt_has_comp_ref)
-            and meth not in last_rust_idents
-        ):
-            errors.append(
-                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
-                f"walkthrough cites `{s}` whose arithmetic method `{meth}` is absent from the "
-                "immediately preceding Rust snippet"
-            )
-            return
-        if re.search(rf"\.\s*{re.escape(meth)}\s*\(", preceding_body):
-            if (
-                recv != "self"
-                and recv not in _IGNORED_WALKTHROUGH_IDENTS
-                and recv not in preceding_idents
-                and recv not in preceding_lower
-            ):
-                errors.append(
-                    f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
-                    f"walkthrough cites `{s}` whose receiver `{recv}` is absent from the "
-                    "immediately preceding Rust snippet"
-                )
-            for arg_tok in _IDENT_TOKEN_RE.findall(args):
-                if (
-                    len(arg_tok) >= 3
-                    and arg_tok.islower()
-                    and arg_tok not in _IGNORED_WALKTHROUGH_IDENTS
-                    and arg_tok not in preceding_idents
-                ):
-                    errors.append(
-                        f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
-                        f"walkthrough cites `{s}` whose argument `{arg_tok}` is absent from the "
-                        "immediately preceding Rust snippet"
-                    )
+    if _check_call_and_receiver_local_parity(
+        rel_posix, ln_no, raw, s, match_start, preceding_body, preceding_idents,
+        preceding_lower, last_rust_idents, wt_has_comp_ref, is_level09, errors,
+    ):
         return
 
     if (
@@ -442,6 +411,37 @@ def _check_preceding_snippet_local_parity(
             f"walkthrough references constant `{s}` which is absent from the "
             "immediately preceding Rust snippet"
         )
+
+
+def _verify_core_h2_walkthrough_presence(
+    rel_posix: str,
+    text: str,
+    total_lines: int,
+    rust_blocks: List[CodeBlock],
+    wt_ranges: List[Tuple[int, int]],
+    errors: List[str],
+) -> None:
+    """Require every core H2 teaching section containing Rust code to include a Step 4 walkthrough."""
+    h2_sections = [
+        (ln, raw.strip())
+        for ln, raw in strip_fenced_blocks_for_links(text)
+        if raw.startswith("## ")
+    ]
+    for idx, (h_ln, h_txt) in enumerate(h2_sections):
+        if _EXCLUDED_CORE_H2_RE.match(h_txt):
+            continue
+        next_ln = h2_sections[idx + 1][0] if idx + 1 < len(h2_sections) else total_lines + 1
+        sec_rust = [b for b in rust_blocks if h_ln < b.line_no < next_ln]
+        if not sec_rust:
+            continue
+        first_rust_ln = sec_rust[0].line_no
+        has_wt = any(first_rust_ln < wt_start < next_ln for wt_start, _ in wt_ranges)
+        if not has_wt:
+            errors.append(
+                f"{rel_posix}:{h_ln}: walkthrough-identifier-parity lint: core H2 section "
+                f"`{h_txt}` contains Rust code (line {first_rust_ln}) but is missing a "
+                "Step 4 walkthrough (`**ما يحدث خطوة خطوة:**` / `**شرح خطوةً بخطوة:**`)"
+            )
 
 
 def verify_walkthrough_identifier_parity(
@@ -464,6 +464,10 @@ def verify_walkthrough_identifier_parity(
         return
 
     wt_ranges = _find_walkthrough_ranges(lines)
+    if rel.name != "advanced-hardening.md":
+        _verify_core_h2_walkthrough_presence(
+            rel_posix, text, len(lines), rust_blocks, wt_ranges, errors
+        )
     if not wt_ranges:
         return
 

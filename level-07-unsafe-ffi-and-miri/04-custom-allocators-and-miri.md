@@ -293,24 +293,25 @@ assert_eq!(alloc_aligned64::<()>(), NonNull::dangling());
 ونجمع الآن حارس التحرير **`DeallocGuard`** مع **`SafeSlot<T>`** وعلامة الملكية **`PhantomData<T>`** لضمان `dealloc` حتى عند الذعر داخل `Drop` (وللمقارنة مع التنفيذ المرجعي الداعم للأنواع صفرية الحجم ZST راجع الحزمة المرافقة عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
 
 ```rust
-use std::{alloc::{Layout, dealloc}, ptr::{self, NonNull}};
-struct DeallocGuard(NonNull<u8>, Layout);
+struct DeallocGuard(std::ptr::NonNull<u8>, std::alloc::Layout);
 impl Drop for DeallocGuard {
     fn drop(&mut self) {
         // SAFETY: خُصّص `self.0` بنفس `self.1` وأُسقطت القيمة قبل الحارس.
-        unsafe { dealloc(self.0.as_ptr(), self.1) };
+        unsafe { std::alloc::dealloc(self.0.as_ptr(), self.1) };
     }
 }
-fn drop_slot<T>(ptr: NonNull<T>, layout: Layout) {
+/// # Safety: `ptr` مهيَّأ ومخصَّص بـ `layout` (أو معلَّق لنوع صفري الحجم).
+unsafe fn drop_slot<T>(ptr: std::ptr::NonNull<T>, layout: std::alloc::Layout) {
     let _guard = (layout.size() > 0).then(|| DeallocGuard(ptr.cast(), layout));
-    // SAFETY: `_guard` يضمن `dealloc` حتى لو أطلق `T::drop` ذعرًا.
-    unsafe { ptr::drop_in_place(ptr.as_ptr()) };
+    // SAFETY: يضمن المستدعي صلاحية `ptr` ويضمن `_guard` استدعاء `dealloc`.
+    unsafe { std::ptr::drop_in_place(ptr.as_ptr()) };
 }
-drop_slot(NonNull::<()>::dangling(), Layout::new::<()>());
+// SAFETY: `()` صفري الحجم فلا يُلغى مرجعه أو يُحرَّر.
+unsafe { drop_slot(std::ptr::NonNull::<()>::dangling(), std::alloc::Layout::new::<()>()) };
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُنشئ `drop_slot` الحارس `_guard = DeallocGuard(ptr.cast(), layout)` للأنواع غير الصفرية قبل استدعاء `ptr::drop_in_place`.
+1. تحمل الدالة `unsafe fn drop_slot` عقد `# Safety` صريحًا لأنها تتسلّم مؤشّرًا خامًا وتنشئ الحارس `_guard` قبل استدعاء `ptr::drop_in_place`.
 2. إذا أطلق `T::drop` ذعرًا، يستمر تفريغ المكدّس ليُنفّذ `DeallocGuard::drop` ويستدعي `dealloc` بلا تسريب.
 
 وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
