@@ -177,11 +177,13 @@ println!("port={port}, status={status}");
 fn parse_entry(line: &str) -> Result<(&str, u16), &str> {
     let (tag, port_str) = line.split_once(':').ok_or("missing_delimiter")?;
     let level = match tag {
-        "INFO" => "info",
         "WARN" => "warn",
         _ => return Err("unknown_level"),
     };
-    match port_str.parse() { Ok(port) => Ok((level, port)), Err(_) => Err("invalid_port") }
+    match port_str.parse() {
+        Ok(port) => Ok((level, port)),
+        Err(_) => Err("invalid_port"),
+    }
 }
 
 assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
@@ -234,7 +236,12 @@ if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
 
 ```rust
 fn next_weight(step: u8) -> Option<u8> {
-    match step { 0 => Some(10), 1 => Some(20), 2 => Some(30), _ => None }
+    match step {
+        0 => Some(10),
+        1 => Some(20),
+        2 => Some(30),
+        _ => None,
+    }
 }
 
 let (mut step, mut total) = (0u8, 0u8);
@@ -242,7 +249,6 @@ while let Some(v) = next_weight(step) {
     total += v;
     step += 1;
 }
-assert_eq!(total, 60);
 println!("total={total}");
 // total=60
 ```

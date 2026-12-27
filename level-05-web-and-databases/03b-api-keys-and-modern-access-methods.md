@@ -331,57 +331,54 @@ assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace 
 
 لحماية سقف الذاكرة ودورة حياة المفاتيح من أي تعديل مباشر على الخريطة الداخلية، نُغلق الحقل `records` داخل وحدة `mod vault` فلا تتبدّل الحالة إلا عبر دوال الواجهة العامة:
 
+أولًا، نُغلق الخريطة الداخلية `map` داخل وحدة `mod vault` بحيث ترفض `issue` أي إصدار يتجاوز سقف `max` بخطأ `KeyErr::CapacityExceeded`:
+
 ```rust
 mod vault {
-    use std::collections::HashMap;
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum KeyErr { CapacityExceeded }
-    #[derive(Clone, Copy)]
-    enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-    pub struct MiniVault { max: usize, records: HashMap<&'static str, KeyStatus> }
+    #[derive(Debug, PartialEq, Eq)] pub enum KeyErr { CapacityExceeded }
+    pub struct MiniVault { max: usize, map: std::collections::HashMap<&'static str, Option<u64>> }
     impl MiniVault {
-        pub fn with_capacity(max: usize) -> Self { Self { max, records: HashMap::new() } }
+        pub fn with_capacity(max: usize) -> Self { Self { max, map: Default::default() } }
         pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-            if self.records.len() >= self.max {
-                return Err(KeyErr::CapacityExceeded);
-            }
-            self.records.insert(id, KeyStatus::Active { exp });
+            if self.map.len() >= self.max { return Err(KeyErr::CapacityExceeded); }
+            self.map.insert(id, exp);
             Ok(())
         }
-        pub fn revoke(&mut self, id: &str) {
-            if let Some(st) = self.records.get_mut(id) {
-                *st = KeyStatus::Revoked;
-            }
-        }
-        pub fn prune_expired(&mut self, now: u64) -> usize {
-            let before = self.records.len();
-            self.records.retain(|_, st| {
-                !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e)
-            });
-            before - self.records.len()
-        }
-        pub fn is_revoked(&self, id: &str) -> bool {
-            matches!(self.records.get(id), Some(KeyStatus::Revoked))
-        }
-        pub fn len(&self) -> usize { self.records.len() }
     }
 }
-use vault::{KeyErr, MiniVault};
-let mut store = MiniVault::with_capacity(2);
-assert_eq!(store.issue("k01", Some(1300)), Ok(()));
-assert_eq!(store.issue("k02", None), Ok(()));
-assert_eq!(store.issue("k03", None), Err(KeyErr::CapacityExceeded));
-assert_eq!(store.prune_expired(1300), 1);
-store.revoke("k02");
-assert!(store.is_revoked("k02") && store.len() == 1);
-println!("bounded MiniVault verified");
-// bounded MiniVault verified
+let mut s = vault::MiniVault::with_capacity(1);
+assert_eq!(s.issue("k01", Some(1300)), Ok(()));
+assert_eq!(s.issue("k02", None), Err(vault::KeyErr::CapacityExceeded));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُبقي `mod vault` حقل `records` وتعداد `KeyStatus` خاصَّين داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف `max`.
-2. ترفض `issue` الإصدار الثالث عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded`، ثم تحذف `prune_expired` القيد المنتهي `k01` فقط.
-3. تحوّل `revoke` المفتاح `k02` إلى حالة الإلغاء، وتؤكد `is_revoked` و`len` سلامة المخزن قبل طباعة رسالة التأكيد.
+1. يُبقي `mod vault` حقل `map` خاصًا داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف الذاكرة `max`.
+2. تقبل `issue` المفتاح الأول `k01` ثم ترفض الثاني عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded` دون تخصيص غير محدود.
+
+ثانيًا، ننفّذ دورة حياة الإلغاء والتنظيف عبر `prune_expired` لحذف المفاتيح المنتهية فقط وتحويل المفاتيح الملغاة إلى `KeyStatus::Revoked`:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+enum KeyStatus { Active { exp: Option<u64> }, Revoked }
+fn prune_expired(map: &mut HashMap<&str, KeyStatus>, now: u64) -> usize {
+    let before = map.len();
+    map.retain(|_, st| !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e));
+    before - map.len()
+}
+let mut map = HashMap::from([
+    ("k01", KeyStatus::Active { exp: Some(1300) }),
+    ("k02", KeyStatus::Active { exp: None }),
+]);
+assert_eq!(prune_expired(&mut map, 1300), 1);
+if let Some(st) = map.get_mut("k02") { *st = KeyStatus::Revoked; }
+assert!(matches!(map.get("k02"), Some(KeyStatus::Revoked)) && map.len() == 1);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحذف `prune_expired` القيد المنتهي `k01` فقط عند بلوغ `now == 1300` وتُبقي `k02` النشط دون المساس به، ثم يُحوَّل `k02` لاحقًا إلى `KeyStatus::Revoked`.
+2. للتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db api_keys`.
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).

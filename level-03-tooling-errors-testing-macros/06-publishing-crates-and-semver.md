@@ -265,7 +265,11 @@ println!(
 ```rust
 mod api { #[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance } }
 fn describe(s: api::Status) -> &'static str {
-    match s { api::Status::Ok => "ok", api::Status::RateLimited => "retry", _ => "other" }
+    match s {
+        api::Status::Ok => "ok",
+        api::Status::RateLimited => "retry",
+        _ => "other",
+    }
 }
 assert_eq!(describe(api::Status::RateLimited), "retry");
 assert_eq!(describe(api::Status::Maintenance), "other");

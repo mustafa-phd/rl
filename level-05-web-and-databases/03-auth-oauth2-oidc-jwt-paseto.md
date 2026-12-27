@@ -23,9 +23,9 @@ use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, 
 #[derive(Clone)] struct AuthConfig { ok_exp: u64, old_exp: u64 }
 fn now_unix() -> u64 { std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) }
 async fn me(State(c): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let exp = match h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        Some("Bearer tok_live_sara") => c.ok_exp, Some("Bearer tok_old_sara") => c.old_exp, _ => 0,
-    };
+    let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    let exp = if tok == Some("Bearer tok_live_sara") { c.ok_exp }
+        else if tok == Some("Bearer tok_old_sara") { c.old_exp } else { 0 };
     if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
 }
 #[tokio::main] async fn main() -> std::io::Result<()> {

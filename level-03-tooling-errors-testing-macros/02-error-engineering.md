@@ -276,12 +276,12 @@ println!("{:?}", divide_and_double(10, 0));
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::fmt;
 #[derive(Debug)]
 enum AuthError { EmptyToken, TooShort(usize) }
-impl fmt::Display for AuthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self { Self::EmptyToken => write!(f, "فارغ"), Self::TooShort(n) => write!(f, "{n}") }
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::TooShort(n) = self { return write!(f, "{n}"); }
+        write!(f, "فارغ")
     }
 }
 impl std::error::Error for AuthError {}

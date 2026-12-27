@@ -382,15 +382,15 @@ fn cond_get(cur: &str, inm: Option<&str>) -> u16 {
     if inm == Some(cur) { 304 } else { 200 }
 }
 fn cond_put(cur: &str, im: Option<&str>) -> u16 {
-    match im { Some(t) if !t.starts_with("W/") && t == cur => 200, _ => 412 }
+    match im {
+        Some(t) if !t.starts_with("W/") && t == cur => 200,
+        _ => 412,
+    }
 }
-fn main() -> Result<(), &'static str> {
-    let g = cond_get("v3", Some("v3"));
-    let (w, s) = (cond_put("v3", Some("W/v3")), cond_put("v3", Some("v3")));
-    println!("get={g} weak={w} strong={s}");
-    // get=304 weak=412 strong=200
-    Ok(())
-}
+let g = cond_get("v3", Some("v3"));
+let (w, s) = (cond_put("v3", Some("W/v3")), cond_put("v3", Some("v3")));
+println!("get={g} weak={w} strong={s}");
+// get=304 weak=412 strong=200
 ```
 
 ثالثًا، يستبدل ترقيم المؤشر (**`Keyset Cursor`**) بترقيم الإزاحة البطيء **البحث الثنائي (`Binary Search`)** عبر `partition_point` على شريحة مرتّبة تنازليًا بـ `(created_at_unix, id)` لتحديد نقطة البداية بتعقيد $O(\log N)$، ثم يحجز السعة الدقيقة عبر `Vec::with_capacity` لبناء الصفحة بصفر إعادة تخصيص (`reallocs: 0`):

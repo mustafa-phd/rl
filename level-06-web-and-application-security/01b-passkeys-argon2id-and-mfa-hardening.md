@@ -465,47 +465,50 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 ### 1. البنية الكاملة لحارس عدّاد التوقيع (`CounterGuard::try_new`)
 
-تمنع `CounterGuard::try_new` إنشاء مفتاح متزامن بعدّاد غير صفري وتجمّد المفتاح العتادي نهائيًا عبر حالة `PasskeyStatus::Frozen` عند أول تراجع أو ثبات:
+أولًا، يرفض الباني `CounterGuard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
 ```rust
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum PasskeySyncState { DeviceBound, Synced }
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum PasskeyStatus { Active, Frozen }
-
-struct CounterGuard { last_count: u32, sync_state: PasskeySyncState, status: PasskeyStatus }
-
+#[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
+#[derive(Copy, Clone, PartialEq, Eq)] enum KeyStatus { Active, Frozen }
+struct CounterGuard { last: u32, sync: SyncState, status: KeyStatus }
 impl CounterGuard {
-    fn try_new(last_count: u32, sync_state: PasskeySyncState) -> Result<Self, &'static str> {
-        if sync_state == PasskeySyncState::Synced && last_count != 0 {
-            return Err("synced passkey starts at 0");
-        }
-        Ok(Self { last_count, sync_state, status: PasskeyStatus::Active })
-    }
-    fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-        if self.status == PasskeyStatus::Frozen { return Err("frozen"); }
-        if self.sync_state == PasskeySyncState::Synced && self.last_count == 0 && incoming == 0 {
-            return Ok(());
-        }
-        if incoming <= self.last_count {
-            self.status = PasskeyStatus::Frozen;
-            return Err("cloned suspected");
-        }
-        self.last_count = incoming;
-        Ok(())
+    fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
+        if sync == SyncState::Synced && last != 0 { return Err("synced passkey starts at 0"); }
+        Ok(Self { last, sync, status: KeyStatus::Active })
     }
 }
-assert!(CounterGuard::try_new(5, PasskeySyncState::Synced).is_err());
-let mut hw = CounterGuard::try_new(10, PasskeySyncState::DeviceBound).unwrap();
-assert_eq!(hw.check_counter(11), Ok(()));
-assert_eq!((hw.check_counter(11), hw.check_counter(12)), (Err("cloned suspected"), Err("frozen")));
+assert!(CounterGuard::try_new(5, SyncState::Synced).is_err());
+let hw = CounterGuard::try_new(10, SyncState::DeviceBound).unwrap();
+assert!(hw.last == 10 && hw.sync == SyncState::DeviceBound && hw.status != KeyStatus::Frozen);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `CounterGuard::try_new` إنشاء مفتاح `PasskeySyncState::Synced` بعدّاد ابتدائي غير صفري (`5`) قبل تخزينه، وتبدأ الحالة دائمًا بـ `PasskeyStatus::Active`.
-2. تسمح `check_counter` للمفاتيح المتزامنة بالبقاء عند `0`، وتقبل تقدّم المفتاح العتادي `hw` من `10` إلى `11`، ثم عند ثباته (`11` مرة أخرى) تضبط `self.status = PasskeyStatus::Frozen` وتُعيد `Err("cloned suspected")`.
-3. يظل المفتاح مجمدًا بعدها فيُرفَض حتى `hw.check_counter(12)` بـ `Err("frozen")` لحماية الحساب.
+1. يمنع `CounterGuard::try_new` تخزين مفتاح `Synced` بعدّاد غير صفري (`5`) قبل دخوله قاعدة البيانات.
+2. يهيّئ الباني كل مفتاح مقبول بحالة `KeyStatus::Active` حتى يبدأ مسار التحقق من حالة نظيفة.
+
+ثانيًا، تسمح `check_counter` للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع:
+
+```rust
+#[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
+struct CounterGuard { last: u32, synced: bool, status: PasskeyStatus }
+fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
+    if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
+    if g.synced && g.last == 0 && incoming == 0 { return Ok(()); }
+    if incoming <= g.last {
+        g.status = PasskeyStatus::Frozen;
+        return Err("cloned");
+    }
+    g.last = incoming;
+    Ok(())
+}
+let mut hw = CounterGuard { last: 10, synced: false, status: PasskeyStatus::Active };
+assert_eq!((check_counter(&mut hw, 11), check_counter(&mut hw, 11)), (Ok(()), Err("cloned")));
+assert_eq!(check_counter(&mut hw, 12), Err("frozen"));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقبل `check_counter` تقدّم المفتاح العتادي من `10` إلى `11`، وعند تكرار `11` تقلب حالته إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
+2. يظل المفتاح مجمّدًا فيُرفض حتى `12` بـ `Err("frozen")`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
 

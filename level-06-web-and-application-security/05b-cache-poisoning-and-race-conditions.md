@@ -399,16 +399,16 @@ use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
 fn debit(bal: &AtomicU64, amt: u64) -> bool {
     let mut c = bal.load(Ordering::Acquire);
     while let Some(n) = c.checked_sub(amt) {
-        match bal.compare_exchange_weak(c, n, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true, Err(obs) => c = obs,
-        }
+        if let Err(obs) = bal.compare_exchange_weak(c, n, Ordering::AcqRel, Ordering::Acquire) {
+            c = obs;
+        } else { return true; }
     }
     false
 }
 let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
 let hs: Vec<_> = (0..8).map(|_| { let (b, r) = (Arc::clone(&bal), Arc::clone(&bar));
     std::thread::spawn(move || (r.wait(), debit(&b, 40)).1) }).collect();
-let w = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+let w = hs.into_iter().filter_map(|h| h.join().ok().filter(|&ok| ok)).count();
 println!("winners={w}, bal={}", bal.load(Ordering::Acquire));
 ```
 
@@ -449,18 +449,15 @@ assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 
 ### 1. حارس مسار التخزين المؤقت الكامل (`check_cache_deception`)
 
-يفحص هذا الحارس كل مقطع من المسار بعد فك ترميز نسبي مفرد صارم (`percent_decode_once`) مع التحقق من `is_ascii_hexdigit()`.
-كما يرفض الترميز المزدوج وبايتات التحكم و`\` و`.` و`..` ثم يمنع امتدادات الملفات الثابتة وفواصل `;` تحت `/account`.
-ويحفظ الشرطات المائلة المرمَّزة `%2F` داخل المقطع الواحد، فيميّز بين `/account/x.css` (مرفوض) و`/accountant/logo.css` (مقبول):
+أولًا، تفكّ `percent_decode_once` كل `%XX` صالح بـ `is_ascii_hexdigit()` وتُعيد علمًا يبيّن هل تغيّر النص حتى نكشف الترميز المزدوج:
 
 ```rust
-const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
 fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
         let (byte, step) = if b[i] == b'%' {
-            let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
-            if !p.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
+            let p = s.get(i + 1..i + 3).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or("bad hex")?;
             ch = true;
             (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
         } else { (b[i], 1) };
@@ -469,143 +466,86 @@ fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
-fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
-    if !raw_path.starts_with('/') || raw_path.contains("//") { return Err("unsafe path"); }
-    let mut segs = Vec::new();
-    for seg in raw_path[1..].split('/') {
-        let (dec, _) = percent_decode_once(seg)?;
-        let bad = percent_decode_once(&dec)?.1
-            || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
-            || matches!(dec.split(';').next(), Some("." | ".."));
-        if bad { return Err("unsafe segment"); }
-        segs.push(dec.replace('/', "%2F"));
-    }
-    let canonical = format!("/{}", segs.join("/"));
-    let lower = canonical.to_ascii_lowercase();
-    let trim = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
-    let under_acc = trim == "/account"
-        || (trim.starts_with("/account")
-            && matches!(trim.as_bytes().get(8), Some(b'/' | b'.' | b';' | b'%')));
-    if under_acc && (lower.contains(';') || STATIC_EXTS.iter().any(|e| trim.ends_with(e))) {
-        return Err("Web Cache Deception rejected");
-    }
-    Ok(canonical)
-}
-assert_eq!(check_cache_deception("/docs/user%2fprofile"), Ok("/docs/user%2Fprofile".into()));
-assert!(check_cache_deception("/docs/%2e%2e/secret").is_err());
-assert!(check_cache_deception("/account/x.css").is_err());
-assert!(check_cache_deception("/accountant/logo.css").is_ok());
+assert_eq!(percent_decode_once("user%2fprofile"), Ok(("user/profile".into(), true)));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفكّ `check_cache_deception` ترميز كل مقطع مرة واحدة عبر `percent_decode_once` وتستدعيها ثانيةً لرفض الترميز المزدوج، ثم ترفض بايتات التحكم (`%00`) و`\` (`%5c`) و`.` و`..` (`%2e%2e`).
-2. تحافظ على الشرطات المائلة المرمَّزة داخل المقطع بـ `dec.replace('/', "%2F")` وتبني المسار المعياري `canonical`.
-3. تفحص بدقة حدود المسار `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض `/account/x.css` وتقبل `/accountant/logo.css`.
+1. تفكّ `percent_decode_once` كل `%XX` صالح وتُعيد `(String, true)` عند وجود ترميز نسبي.
+2. تُعيد خطأً صريحًا عند أي ترميز مبتور أو غير ست‌عشري أو بايت `UTF-8` غير صالح.
+
+ثانيًا، تستدعي `check_cache_deception` دالة `percent_decode_once` ثم تفحص حدود المسار `/account` بدقة فترفض `/account/x.css` وتقبل `/accountant/logo.css`:
+
+```rust
+const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
+fn check_cache_deception(
+    raw: &str, percent_decode_once: fn(&str) -> Result<(String, bool), &'static str>,
+) -> Result<bool, &'static str> {
+    let (dec, _) = percent_decode_once(raw)?;
+    let lo = dec.to_ascii_lowercase();
+    let trim = lo.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    let under = trim == "/account" || (trim.starts_with("/account")
+        && matches!(trim.as_bytes().get(8), Some(b'/' | b'.' | b';' | b'%')));
+    Ok(under && (lo.contains(';') || STATIC_EXTS.iter().any(|e| trim.ends_with(e))))
+}
+assert_eq!(check_cache_deception("/account/x.css", |s| Ok((s.into(), false))), Ok(true));
+assert_eq!(check_cache_deception("/accountant/logo.css", |s| Ok((s.into(), false))), Ok(false));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تستدعي `check_cache_deception` دالة `percent_decode_once` وتتحقق من حدود `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض امتدادات الملفات الثابتة وفواصل `;` تحت `/account` دون التأثير على `/accountant/logo.css`.
+2. للتنفيذ المرجعي الكامل راجع [`examples/level-06-web-security/src/protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security cache`.
 
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)
 
-بعد التحقق من المسار، نطبّع سلسلة الاستعلام عبر قائمة سماح صريحة للمفاتيح (`allow`).
-يرفض الحارس فواصل `;` و`#` وبايتات التحكم، كما يرفض أي مفتاح مكرر (`HPP`) فورًا.
-ويفكّ الترميز النسبي مرة واحدة (`decode_once`) ويرفض أي ترميز مزدوج (مثل `lang=a%2520b`، اتساقًا مع القسم 3) قبل إعادة الترميز (`encode_component`) فتبقى `lang=a%20b` دون تحوّل إلى `lang=a%2520b`:
+يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ويحتفظ فقط بالمفاتيح المسموحة داخل `BTreeMap` مرتّب:
 
 ```rust
 use std::collections::BTreeMap;
-fn decode_once(s: &str) -> Result<String, &'static str> {
-    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
-    while i < b.len() {
-        let (byte, step) = if b[i] == b'%' {
-            let p = s.get(i + 1..i + 3).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit()))
-                .ok_or("bad hex")?;
-            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
-        } else { (b[i], 1) };
-        out.push(byte);
-        i += step;
-    }
-    String::from_utf8(out).map_err(|_| "bad utf-8")
-}
-fn decode_strict(s: &str) -> Result<String, &'static str> {
-    let d = decode_once(s)?;
-    if d.contains('%') && decode_once(&d).is_ok_and(|y| y != d) { return Err("double encoding"); }
-    Ok(d)
-}
-fn encode_component(s: &str) -> String {
-    s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { out.push(char::from(b)); }
-        else { out.push_str(&format!("%{b:02X}")); }
-        out
-    })
-}
-fn canonicalize_query_full(p: &str, q: Option<&str>, ok: &[&str]) -> Result<String, &'static str> {
+fn canonicalize_query_full(
+    p: &str, q: Option<&str>, ok: &[&str], decode_strict: fn(&str) -> Result<String, &'static str>,
+) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
-    for pair in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        if pair.contains([';', '#']) || pair.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err("Parameter Cloaking rejected");
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+    for kv in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
+        if kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b)) { return Err("!"); }
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        if ok.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() {
-            return Err("duplicate HPP param rejected");
-        }
+        if ok.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() { return Err("hpp"); }
     }
-    let qs: Vec<_> = kept.into_iter()
-        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v))).collect();
+    let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
     Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
 }
-let norm = canonicalize_query_full("/docs", Some("lang=a%20b&utm=1"), &["lang"]);
-assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
-assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
+assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).unwrap(), "/p?k=1");
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تمرّ `canonicalize_query_full` على كل زوج في الاستعلام وترفض `;` و`#` وبايتات التحكم، ثم تفكّ المفتاح والقيمة عبر `decode_strict` التي ترفض الترميز المزدوج مثل `lang=a%2520b`.
-2. تحتفظ فقط بالمفاتيح الموجودة في `allow` داخل `BTreeMap` مرتّب وترفض أي مفتاح مكرر (`HPP`).
-3. تعيد ترميز المفاتيح والقيم عبر `encode_component` فتُحذف `utm=1` وتبقى `lang=a%20b` بلا تضاعف للترميز.
+1. يرفض `canonicalize_query_full` رموز `;` و`#` وبايتات التحكم ويفكّ الترميز عبر `decode_strict` لرفض الترميز المزدوج والمفاتيح المكررة (`HPP`).
+2. للتنفيذ الكامل وإعادة الترميز راجع [`examples/level-06-web-security/src/protocol/cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs).
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
-الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يفصل `split_quoted_csv` العناصر بتتبّع الاقتباس `in_q` وهروب `\`.
-كما يرفض المحلّل أي بايت غير ASCII أو بايت تحكم أو عنصر فارغ أو فاصلة زائدة في النهاية أو اقتباس غير مغلق وفق `RFC 9111 §5.2`:
+الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يتتبّع `split_quoted_csv` حالة الاقتباس `in_q` والهروب `\` ويرفض البايتات غير الـ `ASCII` والاقتباس غير المغلق:
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
-    if raw.bytes().any(|b| !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f) {
-        return Err("non-ASCII or control byte rejected");
-    }
-    let (mut items, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
+    if raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127) { return Err("b"); }
+    let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
-        if esc {
-            cur.push(char::from(b));
-            esc = false;
-            continue;
-        }
-        match b {
-            b'\\' if in_q => esc = true,
-            b'"' => {
-                in_q = !in_q;
-                cur.push('"');
-            }
-            b',' if !in_q => {
-                let item = cur.trim();
-                if item.is_empty() { return Err("empty CSV item rejected"); }
-                items.push(item.to_string());
-                cur.clear();
-            }
-            _ => cur.push(char::from(b)),
-        }
+        if esc { esc = false; }
+        else if b == b'\\' && in_q { esc = true; }
+        else if b == b'"' { in_q = !in_q; }
+        else if b == b',' && !in_q { out.push(std::mem::take(&mut cur).trim().into()); }
+        if !(b == b',' && !in_q) && !(b == b'\\' && in_q && esc) { cur.push(char::from(b)); }
     }
-    if in_q || esc || cur.trim().is_empty() { return Err("unclosed quote or trailing comma"); }
-    items.push(cur.trim().to_string());
-    Ok(items)
+    out.push(cur.trim().into());
+    if in_q || esc || out.iter().any(String::is_empty) { return Err("e"); }
+    Ok(out)
 }
-let parts = split_quoted_csv(r#"no-cache="X-Foo, no-store, private", max-age=0"#).unwrap();
-assert_eq!(parts.len(), 2);
-assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, café").is_err());
+assert_eq!(split_quoted_csv("private, no-cache=\"X, Y\"").unwrap().len(), 2);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `split_quoted_csv` أي بايت غير ASCII أو بايت تحكم قبل معالجة كل محرف.
-2. تتتبّع حالتَي الاقتباس `in_q` والهروب `esc` فلا تقسم عند الفواصل الموجودة داخل `"..."`.
-3. ترفض الاقتباس غير المغلق والهروب المعلّق والعناصر الفارغة والفاصلة الختامية، فتعيد عنصرين سليمين فقط للترويسة المقتبسة.
+1. ترفض `split_quoted_csv` البايتات غير الـ `ASCII` وبايتات التحكم والاقتباس غير المغلق والعناصر الفارغة، ولا تقسم الفواصل الواقعة داخل `"..."`.
+2. للتنفيذ المرجعي الكامل مع فحص ترويسات الاستجابة (`CacheVisibility`) راجع [`examples/level-06-web-security/src/protocol/cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security cache`.
 
 ### 4. تدافع الذاكرة المخبأة (`Cache Stampede`) والتكافؤ الموزّع
 

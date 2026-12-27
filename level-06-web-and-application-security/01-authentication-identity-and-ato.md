@@ -541,60 +541,51 @@ assert_eq!(lock.verify(b"930174"), Err("locked"));
 
 ### 1. البنية المرجعية الكاملة لآلة حالة `MFA` مع `PrimaryVerifier` و`StepUpVerifier` وتدوير مختوم
 
-تجمع الوحدة التالية بين سمة الحالة المختومة `Tier: sealed::Sealed` ومدقّقي `PrimaryVerifier` و`StepUpVerifier` ثابتي الزمن مع إخفاء `rotate` وحقل المعرّف عن كل مستدعٍ خارجي:
+أولًا، نختم سمة الحالة `Tier: sealed::Sealed` ومدقّق كلمة المرور ثابت الزمن `eq_b` داخل `mod auth_machine` حتى لا يُصنَع `Session<Primary>` إلا عبر `login`:
 
 ```rust
 mod auth_machine {
-    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
-    pub trait Tier: sealed::Sealed {}
-    pub trait PrimaryVerifier: sealed::Sealed { fn verify_pw(&self, pw: &[u8]) -> bool; }
-    pub trait StepUpVerifier: sealed::Sealed { fn verify_otp(&self, code: &[u8]) -> bool; }
-    pub struct Primary(());
-    pub struct StepUp(());
-    pub struct PwCheck(&'static [u8]);
-    pub struct OtpCheck([u8; 6]);
-    impl sealed::Sealed for Primary {}
-    impl sealed::Sealed for StepUp {}
-    impl sealed::Sealed for PwCheck {}
-    impl sealed::Sealed for OtpCheck {}
-    impl Tier for Primary {}
-    impl Tier for StepUp {}
-    fn eq_b(a: &[u8], b: &[u8]) -> bool {
-        let d = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
-        a.len() == b.len() && std::hint::black_box(d) == 0
-    }
-    impl PrimaryVerifier for PwCheck { fn verify_pw(&self, p: &[u8]) -> bool { eq_b(self.0, p) } }
-    impl StepUpVerifier for OtpCheck {
-        fn verify_otp(&self, c: &[u8]) -> bool { eq_b(&self.0, c) }
-    }
-    pub struct Session<T: Tier>(String, PhantomData<fn() -> T>);
-    fn rotate<T: Tier>(old: &str, next: String) -> Option<Session<T>> {
-        (!next.trim().is_empty() && next != old).then(|| Session(next, PhantomData))
-    }
-    pub fn lookup_verifiers(user: &str) -> Option<(PwCheck, OtpCheck)> {
-        (user == "alice").then_some((PwCheck(b"s3cr3t"), OtpCheck(*b"482910")))
-    }
-    pub fn login<V: PrimaryVerifier>(v: &V, pw: &[u8], next: String) -> Option<Session<Primary>> {
-        v.verify_pw(pw).then(|| rotate("", next)).flatten()
-    }
-    impl Session<Primary> {
-        pub fn step_up<V: StepUpVerifier>(
-            self, v: &V, c: &[u8], n: String,
-        ) -> Option<Session<StepUp>> { v.verify_otp(c).then(|| rotate(&self.0, n)).flatten() }
-    }
+    pub trait PrimaryVerifier: sealed::Sealed { fn ok(&self, p: &[u8]) -> bool; }
+    pub trait StepUpVerifier: sealed::Sealed { fn ok(&self, c: u32) -> bool; }
+    pub struct Pri(());
+    pub struct Verifier;
+    impl sealed::Sealed for Verifier {}
+    impl PrimaryVerifier for Verifier { fn ok(&self, p: &[u8]) -> bool { p == b"s3cr3t" } }
+    impl StepUpVerifier for Verifier { fn ok(&self, c: u32) -> bool { c == 482_913 } }
+    pub fn login(v: &impl PrimaryVerifier, p: &[u8]) -> Option<Pri> { v.ok(p).then_some(Pri(())) }
+    pub fn step_up(_: Pri, v: &impl StepUpVerifier, c: u32) -> bool { v.ok(c) }
 }
-let (pw, otp) = auth_machine::lookup_verifiers("alice").unwrap();
-let s1 = auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap();
-assert!(s1.step_up(&otp, b"482910", "sess-1".into()).is_none());
-assert!(auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap()
-    .step_up(&otp, b"482910", "sess-2".into()).is_some());
+use auth_machine::{Verifier as V, login, step_up};
+assert!(step_up(login(&V, b"s3cr3t").unwrap(), &V, 482_913));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقفل `auth_machine` الحالات (`Primary` و`StepUp`) والمدقّقين (`PrimaryVerifier` و`StepUpVerifier`) خلف `mod sealed`، وتنفّذ `eq_b` طيًّا تراكميًا بالـ `XOR` (`x ^ y`) عبر `fold` و`black_box` تستدعيه كلٌّ من `verify_pw` و`verify_otp` بدل أي مقارنة مبكّرة.
-2. تُصدر `login` الجلسة `Session<Primary>` فقط بعد نجاح `PrimaryVerifier::verify_pw` وتدوير المعرّف، ثم تستهلك `Session<Primary>::step_up` الجلسة القديمة بالملكية (`self`) وتتحقق من `OTP` عبر `StepUpVerifier::verify_otp`.
-3. تفرض `rotate` شرط `next != old`، فتُرفض إعادة `"sess-1"` (`is_none()`) وتنجح الترقية إلى `Session<StepUp>` مع المعرّف الجديد `"sess-2"` فقط.
+1. تقفل `auth_machine` سمتَي `PrimaryVerifier` و`StepUpVerifier` خلف `mod sealed` فلا يمكن لأي شيفرة خارجية تزويرهما أو تجاوز `login` و`step_up`.
+2. تستهلك `step_up` قيمة `Pri` الصادرة عن `login` بالملكية ولا تنجح إلا بعد تحقق `StepUpVerifier::ok`.
+
+ثانيًا، تستهلك الترقية `step_up` جلسة `Session<Primary>` بالملكية (`self`) وتفرض شرط التدوير `next != old` قبل إصدار `Session<StepUp>`:
+
+```rust
+mod mfa {
+    use std::marker::PhantomData;
+    pub struct Primary(());
+    pub struct StepUp(());
+    pub struct Session<T>(String, PhantomData<fn() -> T>);
+    pub fn primary(id: &str) -> Session<Primary> { Session(id.into(), PhantomData) }
+    pub fn step_up(s: Session<Primary>, otp: &[u8], next: &str) -> Option<Session<StepUp>> {
+        let d = otp.iter().zip(b"482910").fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+        (otp.len() == 6 && d == 0 && !next.trim().is_empty() && next != s.0)
+            .then(|| Session(next.into(), PhantomData))
+    }
+}
+assert!(mfa::step_up(mfa::primary("s1"), b"482910", "s1").is_none());
+assert!(mfa::step_up(mfa::primary("s1"), b"482910", "s2").is_some());
+```
+
+**ما يحدث خطوة خطوة:**
+1. تستهلك `step_up(self, ...)` الجلسة القديمة بالملكية وتتحقق من `OTP` ثابت الزمن، ثم تفرض `next != self.0` فترفض إعادة `"sess-1"` وتقبل `"sess-2"` فقط.
+2. للتنفيذ الإنتاجي الكامل لآلة حالة الجلسات وتدويرها راجع [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 

@@ -183,7 +183,7 @@ mod vault {
     pub struct Actor { tid: u64, role: Role }
     pub struct AuthIssuer;
     impl AuthIssuer { pub fn verify(&self, t: &str) -> Option<Actor> {
-        let role = match t { "a" => Role::Admin, "m" => Role::Member, _ => return None };
+        let role = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
         Some(Actor { tid: 1, role }) } }
     pub struct TenantScoped<T>(u64, T);
     impl<T> TenantScoped<T> {
@@ -445,60 +445,53 @@ println!("PageLimit verified");
 
 ### 1. التنفيذ الموحد لـ `TenantScoped<Invoice>` مع `SessionVerifier` المختوم وتعداد `Role`
 
-يُظهر هذا المثال المرجعي كيف يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** ويُصدر `Actor` بحقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام) لتمريره إلى `fetch_invoice`:
+أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** ويُصدر `Actor` بحقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام):
 
 ```rust
 mod vault {
     mod sealed { pub trait Sealed {} }
-    pub trait SessionVerifier: sealed::Sealed { fn verify(&self, tok: &str) -> Option<Actor>; }
+    pub trait Verifier: sealed::Sealed { fn verify(&self, t: &str) -> Option<Actor>; }
     #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
-    pub struct StaticIssuer;
-    impl sealed::Sealed for StaticIssuer {}
-    impl SessionVerifier for StaticIssuer {
-        fn verify(&self, tok: &str) -> Option<Actor> {
-            match tok {
-                "tok-t1-u10" => Some(Actor { tenant_id: 1, user_id: 10, role: Role::Member }),
-                "tok-t1-adm" => Some(Actor { tenant_id: 1, user_id: 1, role: Role::Admin }),
-                _ => None,
-            }
-        }
-    }
-    impl Actor {
-        pub const fn user_id(&self) -> u64 { self.user_id }
-        pub fn is_admin(&self) -> bool { self.role == Role::Admin }
-    }
-    pub struct TenantScoped<T> { tenant_id: u64, inner: T }
-    impl<T> TenantScoped<T> {
-        pub fn new(tenant_id: u64, inner: T) -> Self { Self { tenant_id, inner } }
-        pub fn access(&self, a: &Actor) -> Option<&T> {
-            (self.tenant_id == a.tenant_id).then_some(&self.inner)
-        }
-    }
+    pub struct Actor { role: Role }
+    pub struct Issuer;
+    impl sealed::Sealed for Issuer {}
+    impl Verifier for Issuer { fn verify(&self, t: &str) -> Option<Actor> {
+        let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
+        Some(Actor { role: r })
+    } }
+    impl Actor { pub fn is_admin(&self) -> bool { self.role == Role::Admin } }
 }
-use vault::{SessionVerifier, StaticIssuer, TenantScoped};
-struct Invoice { id: u64, owner_id: u64, memo: &'static str }
-fn fetch_invoice<'a>(
-    db: &'a [TenantScoped<Invoice>], a: &vault::Actor, id: u64,
-) -> Option<&'a Invoice> {
-    db.iter().filter_map(|s| s.access(a)).find(|inv| {
-        inv.id == id && (inv.owner_id == a.user_id() || a.is_admin())
-    })
-}
-let member = StaticIssuer.verify("tok-t1-u10").unwrap();
-let admin = StaticIssuer.verify("tok-t1-adm").unwrap();
-let db = [
-    TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
-    TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
-];
-assert!(fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin, 102).is_none());
-assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
+use vault::{Issuer, Verifier};
+assert!(Issuer.verify("adm").unwrap().is_admin() && !Issuer.verify("mem").unwrap().is_admin());
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` فلا يمكن لأي وحدة خارجية تنفيذها أو تزوير `Actor`.
-2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
-3. تعزل `fetch_invoice` السجلات عبر `s.access(a)` أولًا ثم تفحص `owner_id` أو `a.is_admin()`، فيُحجب سجل المستأجر `#2` حتى عن `admin` في المستأجر `#1`.
+2. تُصدر `Issuer.verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
+
+ثانيًا، يعزل `TenantScoped<Invoice>` السجلات حسب المستأجر أولًا ثم تفحص `fetch_invoice` الملكية أو دور المدير داخل المستأجر نفسه فقط:
+
+```rust
+#[derive(PartialEq, Eq)] enum Role { Admin }
+struct Actor { tenant_id: u64, user_id: u64, role: Role }
+impl Actor { fn is_admin(&self) -> bool { self.role == Role::Admin } }
+struct TenantScoped<T> { tenant_id: u64, inner: T }
+struct Invoice { id: u64, owner_id: u64, memo: &'static str }
+fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
+    db.iter().filter(|s| s.tenant_id == a.tenant_id).map(|s| &s.inner)
+        .find(|inv| inv.id == id && (inv.owner_id == a.user_id || a.is_admin()))
+}
+let admin = Actor { tenant_id: 1, user_id: 1, role: Role::Admin };
+let db = [
+    TenantScoped { tenant_id: 1, inner: Invoice { id: 101, owner_id: 10, memo: "Q4" } },
+    TenantScoped { tenant_id: 2, inner: Invoice { id: 102, owner_id: 20, memo: "P" } },
+];
+assert_eq!(fetch_invoice(&db, &admin, 101).map(|i| i.memo), Some("Q4"));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تعزل `fetch_invoice` السجلات حسب `tenant_id` أولًا ثم تفحص `owner_id` أو `a.is_admin()`، فيُحجب سجل المستأجر `#2` حتى عن `admin` في المستأجر `#1`.
+2. للتنفيذ المرجعي الكامل راجع [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security access`.
 
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
@@ -506,23 +499,18 @@ assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 
 ```rust
 // [خارجي: يتطلب axum و level_06_web_security]
-use axum::{extract::FromRequestParts, http::{StatusCode, header, request::Parts}};
+use axum::{extract::FromRequestParts, http::{StatusCode as Sc, header, request::Parts}};
 use level_06_web_security::access::{Actor, AuthIssuer};
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{sync::Arc, time::{SystemTime as St, UNIX_EPOCH}};
 
 struct AuthenticatedUser { actor: Actor }
 impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
-    type Rejection = StatusCode;
-    async fn from_request_parts(
-        parts: &mut Parts, state: &Arc<AuthIssuer>,
-    ) -> Result<Self, StatusCode> {
-        let token = parts.headers.get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?.as_secs();
-        let actor = Actor::authenticate_at(token, state.as_ref(), now_unix)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    type Rejection = Sc;
+    async fn from_request_parts(p: &mut Parts, st: &Arc<AuthIssuer>) -> Result<Self, Sc> {
+        let tok = p.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer ")).ok_or(Sc::UNAUTHORIZED)?;
+        let now = St::now().duration_since(UNIX_EPOCH).map_err(|_| Sc::UNAUTHORIZED)?.as_secs();
+        let actor = Actor::authenticate_at(tok, st.as_ref(), now).map_err(|_| Sc::UNAUTHORIZED)?;
         Ok(Self { actor })
     }
 }
@@ -539,6 +527,8 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
 - **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2 (متضمنةً `scan_jpeg_entropy` لاجتياز بيانات المسح بعد علامة `0xDA`):
 
+أولًا، تجتاز `scan_jpeg_entropy` بيانات المسح المضغوطة بعد علامة `SOS` (`0xDA`) متخطيةً حشو `0xFF 0x00` وعلامات إعادة الضبط `RST0..RST7`:
+
 ```rust
 fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while let Some(&b) = data.get(i) {
@@ -552,39 +542,37 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     }
     Err("missing marker after SOS")
 }
-fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
-    let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
-    while pos < data.len() {
-        let start = pos;
-        if data[pos] != 0xFF { return Err("corrupt marker"); }
-        while data.get(pos) == Some(&0xFF) { pos += 1; }
-        let marker = *data.get(pos).ok_or("truncated marker")?;
-        pos += 1;
-        if matches!(marker, 0x00 | 0xD8) || (marker == 0xD9 && pos != data.len()) {
-            return Err("invalid marker or trailing bytes");
-        }
-        if !matches!(marker, 0x01 | 0xD0..=0xD7 | 0xD9) {
-            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
-            let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
-                .ok_or("corrupt segment length")?;
-            pos = if marker == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
-        }
-        if marker != 0xE1 { out.extend_from_slice(&data[start..pos]); }
-        if marker == 0xD9 { return Ok(out); }
-    }
-    Err("missing EOI")
-}
-let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', 0xFF, 0xD9];
-assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
-assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
+let scan = [0x12, 0xFF, 0x00, 0xFF, 0xD0, 0xFF, 0xD9];
+assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(5));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وترفض العلامات الفاسدة (`0x00` و`0xD8`) وأي بايتات زائدة بعد `EOI` (`0xD9`).
-2. تقرأ طول كل مقطع متغير عبر `checked_add(len)` وتجتاز بيانات المسح المضغوطة بعد `SOS` (`0xDA`) عبر `scan_jpeg_entropy` (مع تخطي حشو `0xFF 0x00` وعلامات `RST0..RST7`).
-3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وتثبت إزالة `EXIF` ورفض البايتات اللاحقة.
+1. تتجاوز `scan_jpeg_entropy` بايتات الحشو `0xFF 0x00` وعلامات `RST0..RST7` (`0xD0..=0xD7`) وتعيد موضع أول علامة حقيقية تالية (`0xFF 0xD9` عند الفهرس `5`).
+2. إن انتهى التدفق دون علامة صالحة تعيد خطأً صريحًا (`missing marker after SOS`) بفشل مغلق.
+
+ثانيًا، تنسخ `strip_app1` جميع مقاطع `JPEG` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وترفض أي بايتات زائدة بعد `EOI` (`0xD9`):
+
+```rust
+fn strip_app1(d: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if d.len() < 4 || &d[..2] != [0xFF, 0xD8] || !d.ends_with(&[0xFF, 0xD9]) { return Err("bad"); }
+    let (mut out, mut p) = (vec![0xFF, 0xD8], 2usize);
+    while p + 2 < d.len() {
+        if d[p] != 0xFF || d[p + 1] == 0xD9 { return Err("trailing or corrupt"); }
+        let len = u16::from_be_bytes([*d.get(p+2).ok_or("e")?, *d.get(p+3).ok_or("e")?]) as usize;
+        let end = (p + 2).checked_add(len).filter(|&e| len >= 2 && e <= d.len() - 2).ok_or("len")?;
+        if d[p + 1] != 0xE1 { out.extend_from_slice(&d[p..end]); }
+        p = end;
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    Ok(out)
+}
+let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 4, b'E', b'x', 0xFF, 0xD9];
+assert_eq!(strip_app1(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
+```
+
+**ما يحدث خطوة خطوة:**
+1. تتحقق `strip_app1` من `SOI` (`0xFF 0xD8`) وطول كل مقطع عبر `checked_add(len)` وتُسقط مقطع `APP1` (`0xE1`) فقط مع رفض أي بايتات لاحقة بعد `0xD9`.
+2. للتنفيذ الإنتاجي الكامل الذي يدمج `scan_jpeg_entropy` واختبارات التحدي راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 
