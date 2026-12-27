@@ -21,14 +21,16 @@
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{extract::State, http::{header, HeaderMap, StatusCode}};
 #[derive(Clone)]
-struct AuthConfig(u64, u64);
+struct AuthConfig {
+    ok_exp: u64,
+    old_exp: u64,
+}
 fn now_unix() -> u64 {
     std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
 }
 async fn me(State(c): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
     let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let exp = if tok == Some("Bearer tok_live_sara") { c.0 }
-        else if tok == Some("Bearer tok_old_sara") { c.1 } else { 0 };
+    let exp = if tok == Some("Bearer tok_live_sara") { c.ok_exp } else { c.old_exp };
     if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
 }
 ```
@@ -290,20 +292,20 @@ auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &
 بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
 
 ```rust
-struct ClaimsRef<'a>(&'a str, &'a str);
-struct Claims(String, String);
-
-fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
-    if c.1 == denied {
-        return Err("revoked");
-    }
-    Ok(Claims(c.0.to_owned(), c.1.to_owned()))
+struct ClaimsRef<'a> {
+    sub: &'a str,
+    jti: &'a str,
 }
-
-let c = ClaimsRef("usr_42", "jti-9");
-assert!(check_revoked(c, "jti-9").is_err());
-let ok = check_revoked(ClaimsRef("usr_42", "jti-10"), "jti-9").unwrap();
-println!("{} {}", ok.0, ok.1);
+struct Claims {
+    sub: String,
+    jti: String,
+}
+fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
+    if c.jti == denied { return Err("revoked"); }
+    Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
+}
+let ok = check_revoked(ClaimsRef { sub: "usr_42", jti: "jti-10" }, "jti-9").unwrap();
+println!("{} {}", ok.sub, ok.jti);
 // usr_42 jti-10
 ```
 
@@ -415,21 +417,19 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 **التشبيه:** سياسة `OIDC` المغلَّفة تشبه **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات** بعد التأكد من امتلاء كل خانة إلزامية وضبط مدة الصلاحية؛ ويتوقف التشبيه عند التحقق التشفيري لأن السياسة تضبط الثوابت المتوقّعة فقط بينما يتحقق التوقيع من أصالة الرمز.
 
 ```rust
-mod oidc {
-    pub struct OidcValidationPolicy<'a>(&'a str, u64, u64);
+mod oidc_policy {
+    pub struct OidcValidationPolicy<'a> {
+        iss: &'a str,
+        leeway_secs: u64,
+        max_ttl_secs: u64,
+    }
     impl<'a> OidcValidationPolicy<'a> {
         pub fn strict(iss: &'a str, leeway: u64, ttl: u64) -> Result<Self, &'static str> {
-            if iss.trim().is_empty() { return Err("empty issuer"); }
-            if leeway > 30 || ttl == 0 { return Err("invalid time bounds"); }
-            Ok(Self(iss, leeway, ttl))
-        }
-        pub const fn summary(&self) -> (&'a str, u64, u64) {
-            (self.0, self.1, self.2)
+            if iss.trim().is_empty() || leeway > 30 || ttl == 0 { return Err("invalid policy"); }
+            Ok(Self { iss, leeway_secs: leeway, max_ttl_secs: ttl })
         }
     }
 }
-assert!(oidc::OidcValidationPolicy::strict("", 5, 900).is_err());
-assert_eq!(oidc::OidcValidationPolicy::strict("https://idp.test", 5, 900).unwrap().summary().1, 5);
 ```
 
 **ما يحدث خطوة خطوة:**

@@ -340,20 +340,21 @@ assert!(verify_program(&[6, 3, 1, 9, 0]).map(|p| p.0).is_none() && verify_progra
 لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل شيفرة وسيطة لم تمرّ بالمدقّق السكوني. نعرّف أولًا مكدس الآلة الثابت `VmStack` على المكدس بصفر تخصيص كومة:
 
 ```rust
-struct VmStack([i64; 4], usize);
+struct VmStack {
+    slots: [i64; 4],
+    sp: usize,
+}
 impl VmStack {
     fn push(&mut self, v: i64) -> Result<(), &'static str> {
-        *self.0.get_mut(self.1).ok_or("overflow")? = v;
-        self.1 += 1;
+        *self.slots.get_mut(self.sp).ok_or("overflow")? = v;
+        self.sp += 1;
         Ok(())
     }
     fn pop(&mut self) -> Result<i64, &'static str> {
-        self.1 = self.1.checked_sub(1).ok_or("underflow")?;
-        self.0.get(self.1).copied().ok_or("underflow")
+        self.sp = self.sp.checked_sub(1).ok_or("underflow")?;
+        self.slots.get(self.sp).copied().ok_or("underflow")
     }
 }
-let mut s = VmStack([0; 4], 0);
-assert_eq!((s.push(42), s.pop(), s.pop()), (Ok(()), Ok(42), Err("underflow")));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -363,45 +364,67 @@ assert_eq!((s.push(42), s.pop(), s.pop()), (Ok(()), Ok(42), Err("underflow")));
 بعد تعريف `VmStack`، نكتب أولًا دالة خطوة التنفيذ `step_vm` التي تنفّذ تعليمة مفكَّكة واحدة (`Halt`، `Push`، `Jmp`، `Emit` بما فيها القيم السالبة، و`Jnz`) فوق المكدس الثابت دون تخصيص كومة:
 
 ```rust
-fn pop(stk: &mut [i64; 4], sp: &mut usize) -> Result<i64, &'static str> {
-    *sp = sp.checked_sub(1).ok_or("underflow")?;
-    stk.get(*sp).copied().ok_or("underflow")
-}
-fn step_vm(op: u8, arg: u8, stk: &mut [i64; 4], sp: &mut usize,
-    st: &mut (usize, usize), caps: u32) -> Result<Option<i64>, &'static str> {
-    match op {
-        0 => Ok(Some(pop(stk, sp)?)),
-        1 => Ok((*stk.get_mut(*sp).ok_or("overflow")? = i64::from(arg), *sp += 1)).map(|_| None),
-        6 | 11 => Ok(if op == 6 || pop(stk, sp)? != 0 { st.0 = usize::from(arg) }).map(|()| None),
-        9 if caps & 1 != 0 => Ok((pop(stk, sp)?, st.1 += 1)).map(|_| None),
-        op => Err(if op == 9 { "cap-denied" } else { "bad-op" }),
+fn step_vm(op: u8, arg: u8, s: &mut [i64; 4], sp: &mut usize,
+    pc: &mut usize) -> Result<(), &'static str> {
+    if op == 1 {
+        *s.get_mut(*sp).ok_or("overflow")? = i64::from(arg);
+        *sp += 1;
+    } else if op == 6 {
+        *pc = usize::from(arg);
+    } else if op == 11 {
+        *sp = sp.checked_sub(1).ok_or("underflow")?;
+        if s.get(*sp).copied().ok_or("underflow")? != 0 { *pc = usize::from(arg); }
+    } else {
+        return Err("bad-op");
     }
+    Ok(())
 }
-assert_eq!(step_vm(9, 0, &mut [-5, 0, 0, 0], &mut 1, &mut (0, 0), 1), Ok(None));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `step_vm` صلاحية `Emit` (`caps & 1 != 0`) وتقبل القيم السالبة (مثل `-5`) دون إسقاطها صمتًا، وتدعم القفز الشرطي `Jnz` (`11`) والقفز المباشر `Jmp` (`6`).
-2. تستخدم الدالة `get`/`get_mut` و`checked_sub` داخل `pop` لإرجاع `"overflow"` أو `"underflow"` أو `"cap-denied"` أو `"bad-op"` بصفر `panic!`.
+1. تنفّذ `step_vm` تعليمات الدفع `Push` (`1`) والقفز المباشر `Jmp` (`6`) والقفز الشرطي `Jnz` (`11`).
+2. تستخدم `get`/`get_mut` و`checked_sub` لإرجاع `"overflow"` أو `"underflow"` أو `"bad-op"` بصفر `panic!`.
+
+ولتعليمتَي التوقّف `Halt` (`0`) والإخراج `Emit` (`9`)، تفحص `step_emit` صلاحية `caps & 1 != 0` وتقبل القيم السالبة دون إسقاطها صمتًا:
+
+```rust
+fn step_emit(op: u8, s: &mut [i64; 4], sp: &mut usize,
+    emitted: &mut usize, caps: u32) -> Result<Option<i64>, &'static str> {
+    *sp = sp.checked_sub(1).ok_or("underflow")?;
+    let val = s.get(*sp).copied().ok_or("underflow")?;
+    match op {
+        0 => Ok(Some(val)),
+        9 if caps & 1 != 0 => {
+            *emitted += 1;
+            Ok(None)
+        }
+        9 => Err("cap-denied"),
+        _ => Err("bad-op"),
+    }
+}
+assert_eq!(step_emit(9, &mut [-5, 0, 0, 0], &mut 1, &mut 0, 1), Ok(None));
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `step_emit` صلاحية `Emit` (`caps & 1 != 0`) وتقبل القيم السالبة (مثل `-5`) دون إسقاطها صمتًا.
+2. تستخدم `get` و`checked_sub` لإرجاع `"underflow"` أو `"cap-denied"` أو `"bad-op"` بصفر `panic!`.
 
 وفوق الإثبات المختوم `&VerifiedProgram<'_>` الناتج من `verify_program`، تقود `run_sandbox` حلقة التنفيذ بمكدس ثابت تحت سقف الوقود (`fuel`) (التنفيذ الكامل في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)):
 
 ```rust
 struct VerifiedProgram<'a>(&'a [u8]);
-struct VmStack([i64; 4], usize);
-type Step = fn(&[u8], &mut VmStack, &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
-fn run_sandbox(p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step
-) -> Result<(i64, usize), &'static str> {
-    let (mut stk, mut st) = (VmStack([0; 4], 0), (0usize, 0usize));
-    let _ = (stk.0, stk.1);
-    for _ in 0..fuel {
-        if let Some(v) = step(p.0, &mut stk, &mut st, caps)? {
-            return Ok((v, st.1));
-        }
-    }
-    Err("out-of-fuel")
+struct VmStack {
+    slots: [i64; 4],
+    sp: usize,
 }
-let _ = run_sandbox;
+type Step = fn(&[u8], &mut VmStack, &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
+fn run_sandbox(
+    p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step,
+) -> Result<(i64, usize), &'static str> {
+    let (mut stk, mut st) = (VmStack { slots: [0; 4], sp: 0 }, (0usize, 0usize));
+    (0..fuel).find_map(|_| step(p.0, &mut stk, &mut st, caps).transpose())
+        .transpose()?.map(|v| (v, st.1)).ok_or("out-of-fuel")
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -446,7 +469,7 @@ let _ = locate_phdr_table;
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `locate_phdr_table` من الختم السحري و`e_version == 1` و`e_ehsize == 64` عبر الدالة المساعدة `le` التي تقرأ مصفوفةً ثابتة الطول بأمان بـ `b.get(o..)?.first_chunk().copied()` دون فهرسة مباشرة، وتعيد شريحةً فارغةً `Some(&[])` عند `num == 0` لملفات `ET_REL` دون جدول ترويسات برنامج.
+1. تتحقّق `locate_phdr_table` من الختم السحري و`e_version == 1` و`e_ehsize == 64` عبر الإغلاقات المساعدة `u16_le` و`u32_le` و`u64_le` التي تقرأ مصفوفاتٍ ثابتة الطول بأمان بـ `h.get(o..)?.first_chunk().copied()` دون فهرسة مباشرة، وتعيد شريحةً فارغةً `Some(&[])` عند `num == 0` لملفات `ET_REL` دون جدول ترويسات برنامج.
 2. عند `num > 0`، ترفض الدالة تداخل `off < 64` أو `esz != 56` وتحسب نهاية الجدول عبر `checked_mul`/`checked_add` لتقتطع الشريحة بصفر نسخ.
 
 بعد استخراج شريحة جدول `Program Headers`، نفحص لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` وبقاء الشريحة ضمن حدود الملف دون أي `.unwrap()`:

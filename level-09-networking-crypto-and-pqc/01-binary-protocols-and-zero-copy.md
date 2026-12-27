@@ -514,24 +514,44 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 
 ```rust
 #[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
-#[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
-struct PoisonableBuffer(Vec<u8>, usize, DecoderState);
+#[derive(Debug, PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
+struct PoisonableBuffer {
+    buf: Vec<u8>,
+    pos: usize,
+    state: DecoderState,
+}
 impl PoisonableBuffer {
     fn poison(&mut self) -> DecodeErr {
-        (self.0.clear(), self.2 = DecoderState::Poisoned, DecodeErr::Truncated).2
-    }
-    fn finish(&mut self) -> Result<(), DecodeErr> {
-        (self.2 != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
-        (self.1 == self.0.len()).then_some(()).ok_or_else(|| self.poison())
+        self.buf.clear();
+        self.state = DecoderState::Poisoned;
+        DecodeErr::Truncated
     }
 }
-let mut p = PoisonableBuffer(vec![1], 0, DecoderState::ReadingHeader);
-assert_eq!((p.finish(), p.finish()), (Err(DecodeErr::Truncated), Err(DecodeErr::Poisoned)));
+```
+
+وفوق حالة الخطأ هذه، تتحقّق الدالة `finish` عند نهاية التدفق من أن المخزن ليس في حالة خطأ غير متسقة (`Poisoned`) ومن تطابق المؤشّر `p.pos` مع طول `p.buf` قبل قبول النهاية:
+
+```rust
+#[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
+#[derive(PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
+struct PoisonableBuffer {
+    buf: Vec<u8>,
+    pos: usize,
+    state: DecoderState,
+}
+fn finish(p: &mut PoisonableBuffer) -> Result<(), DecodeErr> {
+    (p.state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
+    (p.pos == p.buf.len()).then_some(()).ok_or_else(|| {
+        p.buf.clear();
+        p.state = DecoderState::Poisoned;
+        DecodeErr::Truncated
+    })
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`self.pos == self.buf.len()`).
-2. عند وجود بايتات مبتورة، تفرّغ المخزن وتنقل الحالة نهائيًا إلى `Poisoned` فتعيد `Truncated` ثم `Poisoned` في أي استدعاء لاحق.
+1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`p.pos == p.buf.len()`).
+2. عند وجود بايتات مبتورة، تفرّغ المخزن `p.buf` وتنقل `p.state` نهائيًا إلى `Poisoned` فتعيد `Truncated` ثم `Poisoned` في أي استدعاء لاحق.
 
 وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
 

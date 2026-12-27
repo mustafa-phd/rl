@@ -292,14 +292,14 @@ fn is_all_zero(b: &[u8; 32]) -> bool {
     b.iter().fold(0, |a, &x| a | std::hint::black_box(x)) == 0
 }
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
-    let any_zero = is_all_zero(ss_x25519) | is_all_zero(ss_mlkem);
-    (!any_zero).then_some(())?;
+    (!(is_all_zero(ss_x25519) | is_all_zero(ss_mlkem))).then_some(())?;
     let mut ikm = [0u8; 64]; // في الإنتاج: Zeroizing::new([0u8; 64]) قبل HKDF-SHA256
     ikm[..32].copy_from_slice(ss_x25519);
     ikm[32..].copy_from_slice(ss_mlkem);
     Some(ikm)
 }
 assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
+assert!(assemble_hybrid_ikm(&[0x11; 32], &[0u8; 32]).is_none());
 let Some(ikm) = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]) else { return };
 println!("hybrid_ikm_len={}", ikm.len());
 // hybrid_ikm_len=64
@@ -441,24 +441,24 @@ println!(
 <summary>الحل المقترح</summary>
 
 ```rust
-const HYBRID: u16 = 0x11EC;
-struct HybridPolicy(u16, bool, bool, bool);
+struct HybridPolicy {
+    suite_id: u16,
+    x25519_ok: bool,
+    mlkem_ok: bool,
+    require_pqc: bool,
+}
 impl HybridPolicy {
     fn accept(&self) -> Result<(), &'static str> {
-        if self.3 && !(self.2 && self.0 == HYBRID) {
-            return Err("pqc downgrade rejected");
-        }
-        self.1.then_some(()).ok_or("incomplete hybrid handshake")
+        (!self.require_pqc || (self.mlkem_ok && self.suite_id == 0x11EC))
+            .then_some(()).ok_or("pqc downgrade rejected")?;
+        self.x25519_ok.then_some(()).ok_or("incomplete hybrid handshake")
     }
 }
-let bad = HybridPolicy(0x001D, true, false, true);
-let ok = HybridPolicy(HYBRID, true, true, true);
-assert_eq!((bad.accept(), ok.accept()), (Err("pqc downgrade rejected"), Ok(())));
-println!("hybrid downgrade-resistant policy verified");
-// hybrid downgrade-resistant policy verified
+let bad = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: true };
+assert_eq!(bad.accept(), Err("pqc downgrade rejected"));
 ```
 
-**شرح مختصر:** ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`HYBRID`) عند تفعيل `require_pqc` وتشترط نجاح `x25519_ok` دائمًا.
+**شرح مختصر:** ترفض `HybridPolicy::accept` أي تخفيض لغير الحزمة الهجينة (`0x11EC`) عند تفعيل `require_pqc` وتشترط نجاح `x25519_ok` دائمًا.
 
 </details>
 

@@ -90,6 +90,8 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 "struct Marker;\n"
                 "pub struct Quota(u64);\n"
                 "pub struct SealedToken(());\n"
+                "struct VerifiedProgram<'a>(&'a [u8]);\n"
+                "struct DistinctPair(u32, bool);\n"
                 "struct Empty {}\n"
                 "mod sealed { pub trait Sealed {} }\n"
                 "trait Seal {}\n"
@@ -100,6 +102,9 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 "}\n"
                 "let buf = [0u8; 32];\n"
                 "let Some(x) = opt else { return None; };\n"
+                "let (a, b) = (1u32, 2u32);\n"
+                "(a, b) = (a + 1, b + 1);\n"
+                "let ok = matches!(b, 1..=10);\n"
                 'let msg = "fn f() { 1 } struct P { a: u8, b: u8 } let a = 1; let b = 2;";\n'
                 "// fn g() { 2 } trait T { fn x(); } impl T for Quota { fn x() {} }\n"
             )
@@ -107,6 +112,51 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
             errors: list[str] = []
             verify_course.verify_rust_block_line_length(block, root, errors)
             self.assertEqual(errors, [])
+
+    def test_flags_multi_field_and_adjacent_same_type_tuple_structs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = [
+                "struct HybridPolicy(u16, bool, bool, bool);\n",
+                "pub struct KekHandle(u32, u32);\n",
+                "struct GatewayConfig(&'static str, u16, String);\n",
+                "struct MultiLineTuple(\n    u32,\n    u32,\n);\n",
+            ]
+            for snippet in cases:
+                block = self._make_block(root, snippet)
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (snippet, errors))
+                self.assertIn("positional tuple `struct", errors[0], (snippet, errors))
+                self.assertIn("sequential blocks", errors[0], (snippet, errors))
+
+    def test_flags_tuple_expression_side_effect_golfing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = [
+                (
+                    "(self.0.clear(), self.2 = State::Poisoned, Err).2\n",
+                    "tuple-expression indexing",
+                ),
+                (
+                    "let c = (validate_eddsa_header(&d.header)?, d.claims).1;\n",
+                    "tuple-expression indexing",
+                ),
+                (
+                    "Ok((*stk.get_mut(*sp).ok_or(\"overflow\")? = 1, *sp += 1))\n",
+                    "assignment inside a tuple expression",
+                ),
+                (
+                    "(out.push(d), i += step);\n",
+                    "assignment inside a tuple expression",
+                ),
+            ]
+            for line, expected_fragment in cases:
+                block = self._make_block(root, line)
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (line, errors))
+                self.assertIn(expected_fragment, errors[0], (line, errors))
 
 
 if __name__ == "__main__":

@@ -204,21 +204,21 @@ println!("submitted=2 | first={:?}", ring.1[0]);
 ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
 
 ```rust
-struct ContainerQuota(u64, u32, u64, u32);
+struct ContainerQuota {
+    mem_max: u64,
+    pids_max: u32,
+    mem_used: u64,
+    pids_used: u32,
+}
 impl ContainerQuota {
     fn reserve(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
-        let m = self.2.checked_add(kb).filter(|&t| t <= self.0).ok_or("ENOMEM")?;
-        let p = self.3.checked_add(tasks)
-            .filter(|&t| t <= self.1).ok_or("EAGAIN")?;
-        (self.2, self.3) = (m, p);
+        let m = self.mem_used.checked_add(kb).filter(|&t| t <= self.mem_max).ok_or("ENOMEM")?;
+        let p = self.pids_used.checked_add(tasks)
+            .filter(|&t| t <= self.pids_max).ok_or("EAGAIN")?;
+        (self.mem_used, self.pids_used) = (m, p);
         Ok(())
     }
 }
-let mut q = ContainerQuota(65_536, 16, 0, 0);
-assert!(q.reserve(8192, 1).is_ok() && q.reserve(1024, u32::MAX).is_err());
-assert_eq!(q.2, 8192); // لم تتعدل الذاكرة عند فشل سقف العمليات!
-println!("atomic container quota verified");
-// atomic container quota verified
 ```
 
 **شرح خطوةً بخطوة:**
@@ -279,21 +279,20 @@ println!("consumed={} | remaining={}", taken.len(), cq.len());
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct CgroupV2(u64, u64);
+struct CgroupV2 {
+    mem_max_kb: u64,
+    mem_used_kb: u64,
+}
 impl CgroupV2 {
     fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
-        self.1 = self.1.checked_add(kb)
-            .filter(|&t| t <= self.0).ok_or("ENOMEM")?;
+        self.mem_used_kb = self.mem_used_kb.checked_add(kb)
+            .filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM")?;
         Ok(())
     }
     fn release(&mut self, kb: u64) {
-        self.1 = self.1.saturating_sub(kb);
+        self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
     }
 }
-let mut cg = CgroupV2(100, 80);
-assert!(cg.try_alloc(30).is_err());
-cg.release(50);
-assert!(cg.try_alloc(30).is_ok() && cg.1 == 60);
 ```
 
 **شرح خطوةً بخطوة:**

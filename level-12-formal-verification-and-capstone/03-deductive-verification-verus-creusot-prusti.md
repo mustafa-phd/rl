@@ -435,14 +435,26 @@ verus! {
 ```rust
 // [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]
 use creusot_std::prelude::*;
-pub struct BoundedCounter(u64, u64);
+pub struct BoundedCounter {
+    used: u64,
+    limit: u64,
+}
 impl BoundedCounter {
     #[logic(open(self))] pub fn used_spec(self) -> Int {
-        pearlite! { self.0@ }
+        pearlite! { self.used@ }
     }
     #[logic(open(self))] pub fn limit_spec(self) -> Int {
-        pearlite! { self.1@ }
+        pearlite! { self.limit@ }
     }
+}
+```
+
+وفوق دالتَي المواصفات `used_spec` و `limit_spec`، نعرّف ثابت السلامة `invariant`:
+
+```rust
+// [أداة: تابع — يتطلب مدقّق Creusot v0.16.0 و BoundedCounter أعلاه]
+use creusot_std::prelude::*;
+impl BoundedCounter {
     #[logic(open)] pub fn invariant(self) -> bool {
         pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }

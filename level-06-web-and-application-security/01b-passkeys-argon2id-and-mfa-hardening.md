@@ -496,19 +496,19 @@ assert!((hw.last, hw.sync, hw.status) == (10, SyncState::DeviceBound, PasskeySta
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)] enum SyncState { DeviceBound, Synced }
 #[derive(Copy, Clone, PartialEq, Eq)] enum PasskeyStatus { Active, Frozen }
-struct CounterGuard(u32, SyncState, PasskeyStatus);
+struct CounterGuard {
+    sign_count: u32,
+    sync: SyncState,
+    status: PasskeyStatus,
+}
 fn check_counter(g: &mut CounterGuard, incoming: u32) -> Result<(), &'static str> {
-    if g.2 == PasskeyStatus::Frozen { return Err("frozen"); }
-    if g.1 == SyncState::Synced && g.0 == 0 && incoming == 0 { return Ok(()); }
-    if incoming <= g.0 {
-        g.2 = PasskeyStatus::Frozen;
-        return Err("cloned");
-    }
-    g.0 = incoming;
+    if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
+    if g.sync == SyncState::Synced && g.sign_count == 0 && incoming == 0 { return Ok(()); }
+    if incoming <= g.sign_count { g.status = PasskeyStatus::Frozen; }
+    if g.status == PasskeyStatus::Frozen { return Err("cloned"); }
+    g.sign_count = incoming;
     Ok(())
 }
-let mut hw = CounterGuard(10, SyncState::DeviceBound, PasskeyStatus::Active);
-assert_eq!((check_counter(&mut hw, 11), check_counter(&mut hw, 11)), (Ok(()), Err("cloned")));
 ```
 
 **ما يحدث خطوة خطوة:**

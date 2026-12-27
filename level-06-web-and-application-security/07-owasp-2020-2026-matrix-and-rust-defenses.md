@@ -197,8 +197,8 @@ mod container_proof {
     let ok = t > 0 && f == RootFsPolicy::ReadOnly && s.bytes().all(|b| b.is_ascii_hexdigit());
     (ok && u != 0 && s.len() == 64).then_some((TenantId(t), Sha256Digest(s), NonRootContainer(u))) }
   impl HardenedRelease {
-    pub fn approve(t: TenantId, s: Sha256Digest<'_>, c: NonRootContainer) -> Self {
-      ((t.0, s.0, c.0), Self(())).1 }
+    pub fn approve(_t: TenantId, _s: Sha256Digest<'_>, _c: NonRootContainer) -> Self {
+      Self(()) }
   }
 }
 ```

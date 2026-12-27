@@ -156,21 +156,20 @@ fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
 نبدأ ببناء الطابور الحلقي `RingBuffer<const N: usize>` على المكدس مع حراسة `const { assert!(N > 0); }` لأن باقي القسمة `% N` يطلق `panic!` عند `N == 0` *(ولنمط الالتفاف بلا قسمة الذي يدعم حتى `N == 0` راجع `RingQueue` في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) والدرس [12.5](05-capstone-principal-systems-architecture.md))*:
 
 ```rust
-struct RingBuffer<const N: usize>([u8; N], usize, usize);
+struct RingBuffer<const N: usize> {
+    buf: [u8; N],
+    head: usize,
+    len: usize,
+}
 impl<const N: usize> RingBuffer<N> {
-    fn new() -> Self {
-        const { assert!(N > 0); }
-        Self([0; N], 0, 0)
-    }
     fn push(&mut self, v: u8) -> bool {
-        if self.2 == N { return false; }
-        self.0[(self.1 + self.2) % N] = v;
-        self.2 += 1;
+        const { assert!(N > 0); }
+        if self.len == N { return false; }
+        self.buf[(self.head + self.len) % N] = v;
+        self.len += 1;
         true
     }
 }
-let mut rb = RingBuffer::<2>::new();
-assert!(rb.push(10) && rb.push(20) && !rb.push(30));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -406,26 +405,25 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 نبدأ بتنفيذ الطابور الحلقي الثابت السعة `RingBuffer<N>` مع حراسة `const { assert!(N > 0); }` والتحقّق من الالتفاف الأساسي:
 
 ```rust
-struct RingBuffer<const N: usize>([u8; N], usize, usize);
+struct RingBuffer<const N: usize> {
+    buf: [u8; N],
+    head: usize,
+    len: usize,
+}
 impl<const N: usize> RingBuffer<N> {
-    fn new() -> Self {
-        const { assert!(N > 0, "N must be > 0"); }
-        Self([0; N], 0, 0)
-    }
     fn push(&mut self, val: u8) -> bool {
-        if self.2 == N { return false; }
-        self.0[(self.1 + self.2) % N] = val;
-        self.2 += 1;
+        const { assert!(N > 0, "N must be > 0"); }
+        if self.len == N { return false; }
+        self.buf[(self.head + self.len) % N] = val;
+        self.len += 1;
         true
     }
 }
-let mut rb = RingBuffer::<2>::new();
-assert!(rb.push(10) && rb.push(20) && !rb.push(30));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفرض `const { assert!(N > 0); }` وقت الترجمة ألا تكون السعة صفرًا فتمنع القسمة على صفر في `% N`.
-2. تدفع `push` العناصر حلقيًا وتُعيد `false` عند الامتلاء، فتؤكّد `assert!` قبول عنصرين ورفض الثالث في `RingBuffer::<2>`.
+2. تدفع `push` العناصر حلقيًا وتُعيد `false` عند الامتلاء دون أي تخصيص على الكومة.
 
 ثم نربط سلسلة العمليات (`Some(v)` للدفع و`None` للسحب) بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية (والتنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`):
 

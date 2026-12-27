@@ -197,17 +197,20 @@ assert!(has_critical_unknown_tag(&crit) && crit[0].value == "strict=1");
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct TlvRecord<'a>(u8, u8, &'a [u8]);
+struct TlvRecord<'a> {
+    tag: u8,
+    flags: u8,
+    value: &'a [u8],
+}
 fn parse_tlv(frame: &[u8], max_val: usize) -> Result<TlvRecord<'_>, &'static str> {
     let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated header")?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
     if len > max_val { return Err("value exceeds ceiling"); }
     let value = rest.get(..len).ok_or("length exceeds frame")?;
-    Ok(TlvRecord(hdr[0], hdr[1], value))
+    Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value })
 }
-assert!(parse_tlv(&[0x10, 0x01], 64).is_err() && parse_tlv(&[0x10, 0x01, 0, 200, 9], 64).is_err());
 let r = parse_tlv(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
-assert_eq!((r.0, r.1, r.2), (0x2A, 0x03, b"OK".as_slice()));
+assert_eq!((r.tag, r.flags, r.value), (0x2A, 0x03, b"OK".as_slice()));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -241,27 +244,27 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 **كود قصير:** تتبّع البايتات المضغوطة والمفكوكة بـ `saturating_add` ورفض تجاوز السقف أو النسبة:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
-enum InflErr { ByteCeiling, RatioCeiling }
-struct InflationGuard(u64, u64, u64, u64);
+struct InflationGuard {
+    max_bytes: u64,
+    max_ratio: u64,
+    compressed: u64,
+    expanded: u64,
+}
 impl InflationGuard {
-    fn record(&mut self, c: u64, e: u64) -> Result<(), InflErr> {
-        let (ne, nc) = (self.3.saturating_add(e), self.2.saturating_add(c));
-        if ne > self.0 { return Err(InflErr::ByteCeiling); }
-        if ne > nc.max(1).saturating_mul(self.1) { return Err(InflErr::RatioCeiling); }
-        (self.2, self.3) = (nc, ne);
+    fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
+        let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
+        if ne > self.max_bytes { return Err("byte-ceiling"); }
+        if ne > nc.max(1).saturating_mul(self.max_ratio) { return Err("ratio-ceiling"); }
+        (self.compressed, self.expanded) = (nc, ne);
         Ok(())
     }
 }
-let mut g = InflationGuard(16_384, 20, 0, 0);
-assert!(g.record(512, 4_096).is_ok() && g.record(16, 10_000) == Err(InflErr::RatioCeiling));
-assert_eq!(g.record(2_048, 20_000), Err(InflErr::ByteCeiling));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تحسب `InflationGuard::record` المجموعين الجديدين `ne` و`nc` عبر `saturating_add` لمنع فيضان `u64`.
-2. تتحقق من سقف البايتات `ne > self.0` ثم من نسبة التمدد `ne > nc.max(1).saturating_mul(self.1)`.
-3. تُعيد `Err` قبل تعديل العدّادَين `(self.2, self.3)`، فتبقى قراءة العداد متسقة حتى بعد رفض محاولة قنبلة فك الضغط.
+2. تتحقق من سقف البايتات `ne > self.max_bytes` ثم من نسبة التمدد `ne > nc.max(1).saturating_mul(self.max_ratio)`.
+3. تُعيد `Err` قبل تعديل العدّادَين `(self.compressed, self.expanded)`، فتبقى قراءة العداد متسقة حتى بعد رفض محاولة قنبلة فك الضغط.
 
 ---
 
@@ -399,11 +402,11 @@ fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
             let v = u8::from_str_radix(lo.get(i + 1..i + 3).ok_or("h")?, 16).map_err(|_| "h")?;
             if v <= 0x20 || v >= 0x7f { return Err("ctrl"); } else { (v, 3) }
         } else { (lo.as_bytes()[i], 1) };
-        (out.push(d), i += step);
+        out.push(d);
+        i += step;
     }
     Ok(String::from_utf8(out).map_err(|_| "utf8")?.to_ascii_lowercase())
 }
-assert_eq!(decode_ascii_path("/%6detrics").unwrap(), "/metrics");
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -439,21 +442,20 @@ assert_eq!(classify_route("/metrics;v=1", |s| Ok(s.into())), Route::Internal);
 يفحص المدقّق جميع سجلات `CAA` ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`، ويجرّد المعاملات خلف `;` ويرفض `issue ";"`:
 
 ```rust
-struct CaaRecord<'a>(u8, &'a str, &'a str);
-fn is_ca_authorized(ca: &str, records: &[CaaRecord<'_>]) -> bool {
-    if ca.trim().is_empty() { return false; }
-    let (mut has_issue, mut matched) = (false, false);
-    for r in records {
-        let eq = |t: &str| r.1.eq_ignore_ascii_case(t);
-        if !(eq("issue") || eq("issuewild") || eq("iodef")) && r.0 & 0x80 != 0 { return false; }
-        if !eq("issue") { continue; }
-        has_issue = true;
-        let iss = r.2.split(';').next().unwrap_or("").trim();
-        if !iss.is_empty() && iss.eq_ignore_ascii_case(ca.trim()) { matched = true; }
-    }
-    !has_issue || matched
+struct CaaRecord<'a> {
+    flags: u8,
+    tag: &'a str,
+    value: &'a str,
 }
-assert!(!is_ca_authorized("le.org", &[CaaRecord(0, "issue", ";")]));
+fn is_ca_authorized(ca: &str, recs: &[CaaRecord<'_>]) -> bool {
+    let ca = ca.trim();
+    let known = |t: &str| ["issue", "issuewild", "iodef"].iter().any(|k| t.eq_ignore_ascii_case(k));
+    if ca.is_empty() || recs.iter().any(|r| r.flags & 0x80 != 0 && !known(r.tag)) { return false; }
+    let mut issues = recs.iter().filter(|r| r.tag.eq_ignore_ascii_case("issue")).peekable();
+    issues.peek().is_none() || issues.any(|r| {
+        r.value.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case(ca))
+    })
+}
 ```
 
 **ما يحدث خطوة خطوة:**

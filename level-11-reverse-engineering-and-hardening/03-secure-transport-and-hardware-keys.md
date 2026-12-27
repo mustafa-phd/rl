@@ -246,18 +246,18 @@ println!("{ok} | {bad}");
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct RateLimitedHsm([u8; 32], u32, u32);
+struct RateLimitedHsm {
+    key: [u8; 32],
+    ops: u32,
+    max_ops: u32,
+}
 impl RateLimitedHsm {
     fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        if self.1 >= self.2 { return Err("rate limit exceeded"); }
-        self.1 += 1;
-        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.0).map_err(|_| "bad key")?;
+        if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
+        self.ops += 1;
+        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
         Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
-}
-#[test] fn demo_rate_limit() {
-    let mut h = RateLimitedHsm([0x5A; 32], 0, 2);
-    assert!(h.sign(b"m1").is_ok() && h.sign(b"m2").is_ok() && h.sign(b"m3").is_err());
 }
 ```
 

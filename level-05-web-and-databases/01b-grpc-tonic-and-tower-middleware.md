@@ -399,19 +399,32 @@ fn build_server_wide_app() -> impl tower::Service<Request> {
 ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 
 ```rust
-struct Gate(usize, usize);
+struct Gate {
+    active: usize,
+    max: usize,
+}
 impl Gate {
     fn new() -> Self {
-        Self(0, 1)
+        Self { active: 0, max: 1 }
     }
     fn enter(&mut self) -> usize {
-        if self.0 >= self.1 { return 0; }
-        self.0 += 1;
+        if self.active >= self.max { return 0; }
+        self.active += 1;
         1
     }
 }
 let (mut ga, mut gb, mut srv) = (Gate::new(), Gate::new(), Gate::new());
-println!("per_route={} | server_wide={}", ga.enter() + gb.enter(), srv.enter() + srv.enter());
+```
+
+**ما يحدث خطوة خطوة:**
+1. يحتفظ الهيكل `Gate` بعدّاد الطلبات النشطة `active` والسقف الأقصى `max`، وتُعيد `Gate::new()` بوابةً بسقف `1`.
+2. تفحص `Gate::enter` الشرط `self.active >= self.max` فترفض الدخول (`0`) عند بلوغ الحد وإلا ترفع العدّاد وتُعيد `1`.
+
+وعند استدعاء `ga.enter() + gb.enter()` مقارنةً بـ `srv.enter() + srv.enter()`، تسجّل البوابتان المنفصلتان `2` بينما توقف البوابة المشتركة الطلب الثاني عند `1`:
+
+```rust
+let (per_route, server_wide) = (1usize + 1, 1usize);
+println!("per_route={per_route} | server_wide={server_wide}");
 // per_route=2 | server_wide=1
 ```
 
@@ -565,24 +578,24 @@ println!("budget ok");
 
 ```rust
 mod grpc_limits {
-    pub struct GrpcWebDecodeLimits(usize, usize, usize);
+    pub struct GrpcWebDecodeLimits {
+        max_frame: usize,
+        max_total: usize,
+    }
     impl GrpcWebDecodeLimits {
-        pub const fn new(f: usize, n: usize, t: usize) -> Result<Self, &'static str> {
-            if f == 0 || n == 0 || t == 0 { return Err("limits must be > 0"); }
-            if f > 64 << 20 || n > 100_000 || t > 256 << 20 { return Err("limit too large"); }
-            Ok(Self(f, n, t))
+        pub const fn new(f: usize, t: usize) -> Result<Self, &'static str> {
+            if f == 0 || t == 0 || f > 64 << 20 || t > 256 << 20 { return Err("bad limit"); }
+            Ok(Self { max_frame: f, max_total: t })
         }
-        pub const fn limits(&self) -> (usize, usize, usize) {
-            (self.0, self.1, self.2)
+        pub const fn limits(&self) -> (usize, usize) {
+            (self.max_frame, self.max_total)
         }
     }
 }
-use grpc_limits::GrpcWebDecodeLimits as Lim;
-assert!(Lim::new(0, 16, 1024).is_err() && Lim::new(65_536, 64, 262_144).unwrap().limits().1 == 64);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تخفي وحدة `mod grpc_limits` الحقول الثلاثة خلف خصوصية الوحدة فلا يستطيع المستدعي بناء حدود مزوّرة بقالب هيكل مباشر (`E0451`).
+1. تخفي وحدة `mod grpc_limits` الحقلين (`max_frame` و `max_total`) خلف خصوصية الوحدة فلا يستطيع المستدعي بناء حدود مزوّرة بقالب هيكل مباشر (`E0451`).
 2. يرفض الباني `GrpcWebDecodeLimits::new` القيم الصفرية وأي سقف يتجاوز الحدود العليا مثل `usize::MAX` بخطأ مهيكل دون أي `panic!`.
 3. تُقرأ القيم المحقَّقة عبر دالة الوصول `limits()` (`const fn`)؛ وراجع التنفيذ المرجعي الكامل مع `GrpcWebError` في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db`.
 

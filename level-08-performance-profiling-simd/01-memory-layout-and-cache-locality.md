@@ -17,13 +17,16 @@
 use std::mem::size_of;
 
 #[repr(C)]
-struct PaddedHeader(u16, u64, u32);
-struct CompactHeader(u16, u64, u32);
-
-let a = PaddedHeader(1, 0x4000, 64);
-let b = CompactHeader(1, 0x4000, 64);
-assert_eq!(a.0 + a.2 as u16, b.0 + b.2 as u16);
-assert_eq!(a.1, b.1);
+struct PaddedHeader {
+    kind: u16,
+    addr: u64,
+    len: u32,
+}
+struct CompactHeader {
+    kind: u16,
+    addr: u64,
+    len: u32,
+}
 println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>());
 // C=24B, Rust=16B
 ```
