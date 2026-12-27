@@ -25,9 +25,9 @@ impl std::fmt::Display for ConfigError {
         }
     }
 }
-fn main() {
-    println!("{}/{}", ConfigError::EmptyInput, ConfigError::OutOfRange(80)); // فارغ/خارج النطاق: 80
-}
+let msg = ConfigError::EmptyInput.to_string();
+println!("{msg}/{}", ConfigError::OutOfRange(80));
+// فارغ/خارج النطاق: 80
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -173,7 +173,7 @@ pub enum ConfigError {
     #[error("منفذ غير رقمي")]
     InvalidPort(#[from] std::num::ParseIntError),
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Utf8(#[from] std::str::Utf8Error),
 }
 pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
     let trimmed = raw.trim();

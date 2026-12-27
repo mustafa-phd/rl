@@ -441,8 +441,13 @@ class TestOpeningFnMainPermission(unittest.TestCase):
             "}\n"
             "```\n"
         )
+        l1_1_errors = self._run_short_fn_main(
+            "level-01-foundations/01-cargo-variables-and-types.md", l1_opening_md
+        )
+        self.assertEqual(len(l1_1_errors), 1, f"Lesson 1.1 must reject opening fn main(), got {l1_1_errors}")
+        self.assertIn("short-fn-main lint", l1_1_errors[0])
+
         for rel in (
-            "level-01-foundations/01-cargo-variables-and-types.md",
             "level-01-foundations/02-functions-and-control-flow.md",
             "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
         ):

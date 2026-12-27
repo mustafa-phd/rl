@@ -38,8 +38,17 @@ _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
 
 _PEDAGOGICAL_L1_3_USE_IMPORT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
 
-OPENING_FN_MAIN_MIN_LINES = 5
 OPENING_FN_MAIN_MAX_LINES = 15
+
+_PEDAGOGICAL_L1_8_FORBIDDEN_NON_DROPCK_RE = re.compile(
+    r"(?:\benum\s+\w+|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b"
+    r"|\bUnsafeCell\b|\bPhantomData\b|\bPhantomPinned\b"
+    r"|\*(?:const|mut)\s+\w+|&raw\s+(?:const|mut)\b"
+    r"|\bBox(?:\s*::|\s*<)|\bRefCell\b|\bCell(?:\s*::|\s*<)"
+    r"|\bFn(?:Mut|Once)?\s*\(|\bwhere\b)"
+)
+
+_PEDAGOGICAL_L1_8_STRUCT_IMPL_RE = re.compile(r"(?:\bstruct\s+\w+|\bimpl\b)")
 
 
 LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
@@ -109,7 +118,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             ),
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_1_ASSERT_RE,
-                "`{match}` must not be used in Level 1; use `println!` with `// ...` output comments (assertions are introduced in Level 2)",
+                "`{match}` must not be used in Level 1; use `println!` with `// ...` output comments (assertions are introduced in Level 3 Lesson 3.3)",
             ),
         ),
         forbidden_prose=(
@@ -352,8 +361,28 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
         ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
     _LESSON_08_TARGET_REL: _LessonPedagogySpec(
-        headings={},
-        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        headings={
+            "dropck": re.compile(r"^##\s+.*(?:dropck|فحص الإسقاط)", re.I),
+        },
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_8_FORBIDDEN_NON_DROPCK_RE,
+                "premature Level 2/7 construct `{match}` must not be used in Level 1 code; use Level 1 primitives/functions/references and cross-link to Level 2 or 7",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_CLOSURE_RE,
+                "closure syntax `{match}` must not be used in Level 1 before Closures (2.5)",
+            ),
+        ),
+        gated_rules=(
+            _PedagogyGatedRule(
+                "dropck",
+                _PEDAGOGICAL_L1_8_STRUCT_IMPL_RE,
+                "premature Level 2 construct `{match}` must not be used in Lesson 1.8 before the optional `dropck` appendix",
+                check_code=True,
+                check_prose=False,
+            ),
+        ),
         ban_cheat_sheet_headings=True,
         ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
