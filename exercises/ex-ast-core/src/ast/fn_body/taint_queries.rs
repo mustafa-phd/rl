@@ -316,12 +316,32 @@ impl<'a> FnBody<'a> {
         source_calls: &[&str],
         source_fields: &[&str],
     ) -> bool {
-        block_has_call_with_tainted_arg(
+        block_has_call_with_tainted_arg_with_len(
             self.block,
             target_calls,
             seed_idents,
             source_calls,
             source_fields,
+            false,
+        )
+    }
+
+    /// نسخة تحافظ على تلوّث استدعاءات `.len()` و`.is_empty()` لتتبّع تدفّق أطوال القطع
+    /// نحو حراس الفيضان والتخصيص المسبق (مثل `pae_encode`).
+    pub fn has_call_with_tainted_arg_preserving_len(
+        &self,
+        target_calls: &[&str],
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+    ) -> bool {
+        block_has_call_with_tainted_arg_with_len(
+            self.block,
+            target_calls,
+            seed_idents,
+            source_calls,
+            source_fields,
+            true,
         )
     }
 

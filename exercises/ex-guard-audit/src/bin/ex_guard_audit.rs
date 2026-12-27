@@ -30,14 +30,15 @@ use ex_guard_audit::{
     audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
     audit_blocking_in_async, audit_canonical_ed25519_key, audit_constant_time_helpers,
     audit_contains_key_before_insert, audit_filtered_verifiers, audit_foreign_mod_ffi,
-    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
-    audit_level11_vault_xor, audit_mac_verifier_ct, audit_newtype_privacy,
-    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
-    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_safety_comments_for_parsed,
-    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret_with_context,
-    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_with_context,
-    extract_symbol_index, inspect_exercise_ast,
+    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard_with_context,
+    audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
+    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
+    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
+    audit_safety_comments_for_parsed, audit_session_auth_drift, audit_stack_buf_zeroize,
+    audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
+    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
+    inspect_exercise_ast,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -142,7 +143,6 @@ type CfgAuditFn = fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>;
 
 const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
     ("blocking_in_async", audit_blocking_in_async),
-    ("invariant_zeroize_guard", audit_invariant_zeroize_guard),
     ("level11_traceparent", audit_level11_traceparent),
     ("level11_empty_signer", audit_level11_empty_signer),
     ("level11_vault_xor", audit_level11_vault_xor),
@@ -312,6 +312,17 @@ fn run_parsed_batch_checks<'a>(
             audit_token_issuer_secret_with_context(parsed, alias_ctx),
         );
     }
+    if want("invariant_zeroize_guard") {
+        let alias_ctx = item
+            .crate_id
+            .and_then(|cid| crate_contexts.string_aliases.get(cid));
+        push_security_findings(
+            findings,
+            id,
+            line_offset,
+            audit_invariant_zeroize_guard_with_context(parsed, item.skip_cfg_test, alias_ctx),
+        );
+    }
     for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
         if want(check_name) {
             push_security_findings(findings, id, line_offset, audit_fn(parsed));
@@ -432,10 +443,12 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                 crates_needing_typestate.insert(cid);
                 crates_needing_ctx.insert(cid);
             }
-            if arr
-                .iter()
-                .any(|v| v.as_str() == Some("token_issuer_secret"))
-            {
+            if arr.iter().any(|v| {
+                matches!(
+                    v.as_str(),
+                    Some("token_issuer_secret" | "invariant_zeroize_guard")
+                )
+            }) {
                 crates_needing_aliases.insert(cid);
                 crates_needing_ctx.insert(cid);
             }

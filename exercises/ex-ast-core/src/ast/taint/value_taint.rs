@@ -49,6 +49,7 @@ pub(super) struct TaintQuerySpec<'a> {
     pub(super) direct_len_idents: Option<&'a [String]>,
     pub(super) strict_pointer_provenance: bool,
     pub(super) require_all_live_branches: bool,
+    pub(super) preserve_len_taint: bool,
     pub(super) const_bools: ConstBoolLookup<'a>,
     pub(super) file_source: Option<&'a ParsedSource>,
 }
@@ -319,7 +320,8 @@ pub(super) fn find_expr_referenced_taint_in(
                 }
             }
             AstEvent::ExprCall(node) => {
-                if expr_call_is_ufcs_slice_len(node)
+                if !cfg.preserve_len_taint
+                    && expr_call_is_ufcs_slice_len(node)
                     && cfg.direct_len_idents.is_none_or(|ids| {
                         expr_is_direct_slice_len_receiver(&node.args[0], ids, cfg.source_fields)
                     })
@@ -336,7 +338,8 @@ pub(super) fn find_expr_referenced_taint_in(
             }
             AstEvent::ExprMethodCall(node) => {
                 // يُسمح بفحص الطول `.len()` و`.is_empty()` على الشرائح/المعاملات المباشرة فقط عندما تكون `direct_len_idents` مفعّلة.
-                if (node.method == "len" || node.method == "is_empty")
+                if !cfg.preserve_len_taint
+                    && (node.method == "len" || node.method == "is_empty")
                     && node.args.is_empty()
                     && cfg.direct_len_idents.is_none_or(|ids| {
                         expr_is_direct_slice_len_receiver(&node.receiver, ids, cfg.source_fields)
@@ -376,6 +379,7 @@ pub(super) fn expr_referenced_taint_in_with_direct_len(
         direct_len_idents,
         strict_pointer_provenance: false,
         require_all_live_branches: false,
+        preserve_len_taint: false,
         const_bools: ConstBoolLookup::Root(const_bools),
         file_source: None,
     };
@@ -418,13 +422,14 @@ pub(super) fn expr_referenced_taint(
     )
 }
 
-pub(super) fn expr_referenced_taint_must(
+pub(super) fn expr_referenced_taint_must_with_len(
     expr: &Expr,
     locals: &TaintScope,
     source_calls: &[&str],
     source_fields: &[&str],
     safe_ct_calls: &[&str],
     const_bools: &ConstBoolScope,
+    preserve_len_taint: bool,
 ) -> Option<TaintKind> {
     let cfg = TaintQuerySpec {
         source_calls,
@@ -434,10 +439,30 @@ pub(super) fn expr_referenced_taint_must(
         direct_len_idents: None,
         strict_pointer_provenance: false,
         require_all_live_branches: true,
+        preserve_len_taint,
         const_bools: ConstBoolLookup::Root(const_bools),
         file_source: None,
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
+}
+
+pub(super) fn expr_referenced_taint_must(
+    expr: &Expr,
+    locals: &TaintScope,
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+    const_bools: &ConstBoolScope,
+) -> Option<TaintKind> {
+    expr_referenced_taint_must_with_len(
+        expr,
+        locals,
+        source_calls,
+        source_fields,
+        safe_ct_calls,
+        const_bools,
+        false,
+    )
 }
 
 pub(super) fn expr_referenced_taint_strict_ptr(
@@ -455,6 +480,7 @@ pub(super) fn expr_referenced_taint_strict_ptr(
         direct_len_idents: None,
         strict_pointer_provenance: true,
         require_all_live_branches: true,
+        preserve_len_taint: false,
         const_bools: ConstBoolLookup::Root(const_bools),
         file_source,
     };

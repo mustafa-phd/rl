@@ -12,7 +12,7 @@ pub(crate) use shadow::body_has_ufcs_ptr_volatile_call;
 use wait_ready::ReadOutcome;
 
 use crate::ParsedSource;
-use crate::symbol_shadow::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
+use crate::symbol_shadow::{FnDefPolicy, check_fn_local_shadowing, check_symbol_shadowing};
 
 /// يتحقق من أن `VolatileReg::read` و`VolatileReg::write` تنفّذان وصولًا متطايرًا حقيقيًا
 /// (`read_volatile`/`write_volatile`) داخل كتلة `unsafe { ... }` صريحة دون تظليل محلي
@@ -21,10 +21,11 @@ pub fn verify_volatile_read_write_guard(
     file_label: &str,
     parsed: &ParsedSource,
 ) -> Result<(), String> {
-    check_mmio_symbol_shadowing(
+    check_symbol_shadowing(
         parsed,
         file_label,
         &["read_volatile", "write_volatile"],
+        FnDefPolicy::ForbidAllFnDefs,
         "استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` (أو أساليب المؤشر) مباشرةً.",
     )?;
 
@@ -134,10 +135,11 @@ pub fn verify_volatile_wait_ready_guard(
     file_label: &str,
     parsed: &ParsedSource,
 ) -> Result<(), String> {
-    check_mmio_symbol_shadowing(
+    check_symbol_shadowing(
         parsed,
         file_label,
         &["spin_loop"],
+        FnDefPolicy::ForbidAllFnDefs,
         "استدعِ `core::hint::spin_loop()` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(file_label, "wait_ready")?;

@@ -351,7 +351,8 @@ pub(super) fn expr_is_direct_safe_ct_call(expr: &Expr, safe_ct_calls: &[&str]) -
 }
 
 pub(super) use super::value_taint::{
-    expr_referenced_taint, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
+    expr_referenced_taint, expr_referenced_taint_must, expr_referenced_taint_must_with_len,
+    expr_referenced_taint_strict_ptr,
 };
 
 fn assign_taint(secret_locals: &mut TaintScope, name: &str, kind: Option<TaintKind>) {

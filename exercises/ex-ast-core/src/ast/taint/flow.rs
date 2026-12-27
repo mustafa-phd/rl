@@ -10,7 +10,7 @@ use super::super::{ParsedSource, unwrap_transparent_expr};
 use super::const_eval::{ConstBoolScope, block_has_non_volatile_ptr_access_in_unsafe_with_sig};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
-    expr_is_len_call, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
+    expr_is_len_call, expr_referenced_taint_must_with_len, expr_referenced_taint_strict_ptr,
     unwrap_expr_and_single_tail_block,
 };
 use super::reachability_loops::expr_is_statically_dead_option_or_result_combinator;
@@ -27,6 +27,7 @@ struct SecretArgFlowAnalyzer<'a> {
     first_arg_or_receiver_only: bool,
     require_unsafe: bool,
     strict_pointer_provenance: bool,
+    preserve_len_taint: bool,
     seed_idents: &'a [&'a str],
     file_source: Option<&'a ParsedSource>,
     use_aliases: Option<&'a HashMap<String, Vec<String>>>,
@@ -74,7 +75,7 @@ impl SecretArgFlowAnalyzer<'_> {
         secret_locals: &TaintScope,
         const_bools: &ConstBoolScope,
     ) -> bool {
-        if expr_is_len_call(expr) {
+        if !self.preserve_len_taint && expr_is_len_call(expr) {
             return false;
         }
         if self.strict_pointer_provenance {
@@ -86,13 +87,14 @@ impl SecretArgFlowAnalyzer<'_> {
                 self.file_source,
             ) == Some(TaintKind::SecretSlice);
         }
-        expr_referenced_taint_must(
+        expr_referenced_taint_must_with_len(
             expr,
             secret_locals,
             self.source_calls,
             self.source_fields,
             &[],
             const_bools,
+            self.preserve_len_taint,
         ) == Some(TaintKind::SecretSlice)
     }
 
@@ -363,6 +365,23 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 self.walk_invoked_closure_body(closure_env, &closure.body)
             });
         }
+        if mc.method == "try_fold"
+            && mc.args.len() == 2
+            && !expr_is_statically_empty_range(&mc.receiver)
+            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[1])
+        {
+            if walk_expr(self, env, &mc.receiver) || walk_expr(self, env, &mc.args[0]) {
+                return true;
+            }
+            let init_taint = self.classify_taint_in(&mc.args[0], env.taint, env.const_bools);
+            let item_taint = self.classify_taint_in(&mc.receiver, env.taint, env.const_bools);
+            return env.with_child_scope(env.loop_depth + 1, |closure_env| {
+                for (pat, taint) in closure.inputs.iter().zip([init_taint, item_taint]) {
+                    bind_pat_taint(closure_env.taint, pat, taint, self.source_fields);
+                }
+                self.walk_invoked_closure_body(closure_env, &closure.body)
+            });
+        }
         if (mc.method == "and_then"
             || mc.method == "or_else"
             || mc.method == "unwrap_or_else"
@@ -392,12 +411,13 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     }
 }
 
-pub(in crate::ast) fn block_has_call_with_tainted_arg(
+pub(in crate::ast) fn block_has_call_with_tainted_arg_with_len(
     block: &Block,
     target_calls: &[&str],
     seed_idents: &[&str],
     source_calls: &[&str],
     source_fields: &[&str],
+    preserve_len_taint: bool,
 ) -> bool {
     let mut secret_locals: TaintScope = ScopeStack::new();
     let mut len_locals: ScopeStack<bool> = ScopeStack::new();
@@ -413,6 +433,7 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         first_arg_or_receiver_only: false,
         require_unsafe: false,
         strict_pointer_provenance: false,
+        preserve_len_taint,
         seed_idents: &[],
         file_source: None,
         use_aliases: None,
@@ -435,7 +456,14 @@ pub(in crate::ast) fn block_has_call_with_secret_arg(
     source_calls: &[&str],
     source_fields: &[&str],
 ) -> bool {
-    block_has_call_with_tainted_arg(block, target_calls, &[], source_calls, source_fields)
+    block_has_call_with_tainted_arg_with_len(
+        block,
+        target_calls,
+        &[],
+        source_calls,
+        source_fields,
+        false,
+    )
 }
 
 fn has_distinct_slot_assignment(
@@ -520,6 +548,7 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source_with
             first_arg_or_receiver_only: group_idx == 0,
             require_unsafe: true,
             strict_pointer_provenance: group_idx == 0,
+            preserve_len_taint: false,
             seed_idents: seeds,
             file_source,
             use_aliases: file_source.map(ParsedSource::use_aliases),

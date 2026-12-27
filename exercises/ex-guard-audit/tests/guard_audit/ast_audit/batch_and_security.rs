@@ -197,6 +197,64 @@ pub struct KeyBlinder([u8; 32]);
             .any(|f| f.kind == "invariant_zeroize_impl" && f.item_name == "OutboundNonce")
     );
 
+    // Raw identifier & type alias bypass regressions (829d11f0)
+    let raw_issuer_src = r#"
+pub fn r#issue_token() -> r#String { r#String::new() }
+pub fn issue_wrapped_token() -> r#Result<r#String, ()> { Ok(r#String::new()) }
+"#;
+    let raw_issuer_findings =
+        audit_token_issuer_secret(&ParsedSource::parse_preserving_tests(raw_issuer_src).unwrap());
+    assert_eq!(raw_issuer_findings.len(), 2, "{raw_issuer_findings:?}");
+
+    let alias_and_raw_zeroize_src = r#"
+type MyNonce = OutboundNonce;
+impl Zeroize for MyNonce {
+    fn zeroize(&mut self) {}
+}
+impl r#Zeroize for r#OutboundNonce {
+    fn zeroize(&mut self) {}
+}
+#[derive(r#Zeroize)]
+pub struct r#MinLenSecret(Vec<u8>);
+"#;
+    let alias_z_findings = audit_invariant_zeroize_guard(
+        &ParsedSource::parse_preserving_tests(alias_and_raw_zeroize_src).unwrap(),
+        true,
+    );
+    assert_eq!(alias_z_findings.len(), 3, "{alias_z_findings:?}");
+    assert_eq!(
+        alias_z_findings
+            .iter()
+            .filter(|f| f.kind == "invariant_zeroize_impl" && f.item_name == "OutboundNonce")
+            .count(),
+        2,
+        "{alias_z_findings:?}"
+    );
+    assert!(
+        alias_z_findings
+            .iter()
+            .any(|f| f.kind == "invariant_zeroize_derive" && f.item_name == "MinLenSecret"),
+        "{alias_z_findings:?}"
+    );
+
+    let crate_alias_def =
+        ParsedSource::parse_preserving_tests("pub type CrateNonce = OutboundNonce;").unwrap();
+    let crate_alias_use = ParsedSource::parse_preserving_tests(
+        "impl zeroize::Zeroize for crate::CrateNonce { fn zeroize(&mut self) {} }",
+    )
+    .unwrap();
+    let alias_ctx = ex_guard_audit::CrateStringAliasContext::from_parsed_files([
+        &crate_alias_def,
+        &crate_alias_use,
+    ]);
+    let crate_z_findings = ex_guard_audit::audit_invariant_zeroize_guard_with_context(
+        &crate_alias_use,
+        true,
+        Some(&alias_ctx),
+    );
+    assert_eq!(crate_z_findings.len(), 1, "{crate_z_findings:?}");
+    assert_eq!(crate_z_findings[0].item_name, "OutboundNonce");
+
     let mut manifest = String::from("{\"requests\":[{\"id\":\"combo.rs\",\"source\":");
     ex_guard_audit::json_mini::push_json_str(&mut manifest, zeroize_src);
     manifest.push_str(

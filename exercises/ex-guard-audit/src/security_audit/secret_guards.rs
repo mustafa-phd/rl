@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use syn::ext::IdentExt;
 use syn::{
     GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, TraitItem, Type,
     Visibility,
@@ -26,6 +27,10 @@ use ex_ast_core::secret_taxonomy::{
 };
 pub(crate) use ex_ast_core::shared::contains_ascii_case_insensitive;
 
+fn normalized_ident(ident: &syn::Ident) -> String {
+    ident.unraw().to_string()
+}
+
 #[derive(Default)]
 struct TypeAliasScope<'a> {
     scopes: HashMap<usize, (Option<usize>, HashMap<String, &'a Type>)>,
@@ -45,7 +50,7 @@ fn collect_pub_type_aliases<'a>(items: &'a [Item], out: &mut HashMap<String, &'a
         }
         match item {
             Item::Type(ty_item) if !matches!(ty_item.vis, Visibility::Inherited) => {
-                out.insert(ty_item.ident.to_string(), &ty_item.ty);
+                out.insert(normalized_ident(&ty_item.ident), &ty_item.ty);
             }
             Item::Mod(m) => {
                 if let Some((_, mod_items)) = &m.content {
@@ -101,7 +106,7 @@ impl<'a> TypeAliasScope<'a> {
             match item {
                 Item::Type(ty_item) => {
                     if let Some((_, map)) = self.scopes.get_mut(&scope_id) {
-                        map.insert(ty_item.ident.to_string(), &ty_item.ty);
+                        map.insert(normalized_ident(&ty_item.ident), &ty_item.ty);
                     }
                 }
                 Item::Mod(m) => {
@@ -174,7 +179,7 @@ fn unwrap_result_ok_type<'a>(
         Type::Paren(p) => unwrap_result_ok_type(&p.elem, ctx, visiting),
         Type::Path(tp) => {
             if let Some(last) = tp.path.segments.last() {
-                let name = last.ident.to_string();
+                let name = normalized_ident(&last.ident);
                 let is_single = tp.path.segments.len() == 1;
                 let is_result = name == "Result"
                     || (is_single && alias_resolves_to(&name, "Result", ctx.use_aliases));
@@ -215,7 +220,7 @@ fn type_contains_raw_string<'a>(
             .any(|e| type_contains_raw_string(e, ctx, visiting)),
         Type::Path(tp) => {
             if let Some(last) = tp.path.segments.last() {
-                let name = last.ident.to_string();
+                let name = normalized_ident(&last.ident);
                 let is_single = tp.path.segments.len() == 1;
                 if name == "String"
                     || (is_single && alias_resolves_to(&name, "String", ctx.use_aliases))
@@ -267,7 +272,7 @@ fn check_issuer_fn(
     if !allow_inherited_vis && matches!(vis, Visibility::Inherited) {
         return;
     }
-    let fn_name = sig.ident.to_string();
+    let fn_name = normalized_ident(&sig.ident);
     let is_issuer = is_token_issuer_fn_name(&fn_name)
         || (is_token_issuer_method_name(&fn_name)
             && (enclosing_impl.is_some_and(|n| name_matches_issuer_impl_type(n, ctx.use_aliases))
@@ -329,11 +334,10 @@ pub fn audit_token_issuer_secret_with_context(
                 check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, &mut findings);
             }
             Item::Impl(imp) => {
-                let impl_ty = last_type_ident(&imp.self_ty).map(ToString::to_string);
-                let trait_name = imp
-                    .trait_
-                    .as_ref()
-                    .and_then(|(_, path, _)| path.segments.last().map(|s| s.ident.to_string()));
+                let impl_ty = last_type_ident(&imp.self_ty).map(normalized_ident);
+                let trait_name = imp.trait_.as_ref().and_then(|(_, path, _)| {
+                    path.segments.last().map(|s| normalized_ident(&s.ident))
+                });
                 let is_trait_impl = imp.trait_.is_some();
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
@@ -353,7 +357,7 @@ pub fn audit_token_issuer_secret_with_context(
                 }
             }
             Item::Trait(tr) if !matches!(tr.vis, Visibility::Inherited) => {
-                let trait_name = tr.ident.to_string();
+                let trait_name = normalized_ident(&tr.ident);
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti {
                         if attrs_have_cfg_test(&m.attrs) {
@@ -391,31 +395,81 @@ const PROTECTED_INVARIANT_SECRET_TYPES: &[&str] = &[
     "ConstantTimeOtpVerifier",
 ];
 
+fn resolve_protected_secret_type<'a>(
+    ty: &'a Type,
+    ctx: &IssuerAliasCtx<'a>,
+    visiting: &mut HashSet<&'a str>,
+) -> Option<&'static str> {
+    match ty {
+        Type::Group(g) => resolve_protected_secret_type(&g.elem, ctx, visiting),
+        Type::Paren(p) => resolve_protected_secret_type(&p.elem, ctx, visiting),
+        Type::Path(tp) => {
+            let last = tp.path.segments.last()?;
+            let name = normalized_ident(&last.ident);
+            let is_single = tp.path.segments.len() == 1;
+            for cand in collect_alias_candidates(&name, ctx.use_aliases) {
+                if let Some(&protected) = PROTECTED_INVARIANT_SECRET_TYPES
+                    .iter()
+                    .find(|&&p| p == cand)
+                {
+                    return Some(protected);
+                }
+                if let Some((alias_key, target)) = lookup_type_alias(cand, is_single, ctx)
+                    && visiting.insert(alias_key)
+                {
+                    let res = resolve_protected_secret_type(target, ctx, visiting);
+                    visiting.remove(alias_key);
+                    if res.is_some() {
+                        return res;
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
 #[must_use]
 pub fn audit_invariant_zeroize_guard(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
+    audit_invariant_zeroize_guard_with_context(parsed, skip_cfg_test, None)
+}
+
+/// نسخة واعية بسياق `pub type` عبر وحدات الحزمة من [`audit_invariant_zeroize_guard`].
+#[must_use]
+pub fn audit_invariant_zeroize_guard_with_context(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+    crate_aliases: Option<&CrateStringAliasContext<'_>>,
+) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, ctx| {
-        let aliases = ctx.aliases;
+    let type_aliases = TypeAliasScope::collect(parsed);
+    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
+        let aliases = walk_ctx.aliases;
+        let ctx = IssuerAliasCtx {
+            scope_id: walk_ctx.scope_id,
+            use_aliases: aliases,
+            type_aliases: &type_aliases,
+            crate_aliases,
+        };
         match item {
             Item::Impl(imp) => {
                 if let Some((None, trait_path, _)) = &imp.trait_
                     && let Some(last) = trait_path.segments.last()
                 {
-                    let tr_name = last.ident.to_string();
+                    let tr_name = normalized_ident(&last.ident);
                     let is_zeroize = tr_name == "Zeroize"
                         || (trait_path.segments.len() == 1
                             && alias_resolves_to(&tr_name, "Zeroize", aliases));
+                    let mut visiting = HashSet::new();
                     if is_zeroize
-                        && let Some(raw_type_ident) = last_type_ident(&imp.self_ty)
                         && let Some(protected_name) =
-                            collect_alias_candidates(&raw_type_ident.to_string(), aliases)
-                                .into_iter()
-                                .find(|cand| PROTECTED_INVARIANT_SECRET_TYPES.contains(cand))
+                            resolve_protected_secret_type(&imp.self_ty, &ctx, &mut visiting)
                     {
                         let type_name = protected_name.to_owned();
                         let detail = format!(
@@ -433,7 +487,7 @@ pub fn audit_invariant_zeroize_guard(
             }
             Item::Struct(ItemStruct { attrs, ident, .. })
             | Item::Enum(syn::ItemEnum { attrs, ident, .. }) => {
-                let type_name = ident.to_string();
+                let type_name = normalized_ident(ident);
                 if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
                 {

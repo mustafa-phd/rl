@@ -244,7 +244,9 @@ fn secret_key32_aliases_redact_debug_zeroize_and_support_ct_eq_and_writers() {
     });
     assert_eq!(paseto_err.unwrap_err(), "kdf failure");
     paseto_key.zeroize();
-    assert_eq!(paseto_key.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(
+        paseto_key.ct_eq(&PasetoLocalKey::new([0u8; 32]))
+    ));
 
     let mut hs_key = Hs256Key::new([0xABu8; 32]);
     let hs_same = Hs256Key::from_writer(|out| out.fill(0xAB));
@@ -257,7 +259,7 @@ fn secret_key32_aliases_redact_debug_zeroize_and_support_ct_eq_and_writers() {
     assert!(bool::from(hs_key.ct_eq(&hs_same)));
     assert!(!bool::from(hs_key.ct_eq(&hs_diff)));
     hs_key.zeroize();
-    assert_eq!(hs_key.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(hs_key.ct_eq(&Hs256Key::new([0u8; 32]))));
 
     let mut pepper = ApiKeyPepper::new([0xEFu8; 32]);
     let pepper_same = ApiKeyPepper::from_writer(|out| out.fill(0xEF));
@@ -270,7 +272,7 @@ fn secret_key32_aliases_redact_debug_zeroize_and_support_ct_eq_and_writers() {
     assert!(bool::from(pepper.ct_eq(&pepper_same)));
     assert!(!bool::from(pepper.ct_eq(&pepper_diff)));
     pepper.zeroize();
-    assert_eq!(pepper.as_bytes(), &[0u8; 32]);
+    assert!(bool::from(pepper.ct_eq(&ApiKeyPepper::new([0u8; 32]))));
 }
 
 #[test]

@@ -2,10 +2,10 @@
 //! عبر الماكرو المُعامَل (`macro_rules! def { ($n:ident) => { fn $n() {} }; }`).
 
 use proc_macro2::{TokenStream, TokenTree};
-use syn::Item;
+use syn::{Item, UseTree};
 
 use crate::ParsedSource;
-use ex_ast_core::ast::{FnBody, ident_eq, visit_prod_items};
+use ex_ast_core::ast::{FnBody, attrs_is_false_in_prod, ident_eq, ident_name, visit_prod_items};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrevToken {
@@ -105,17 +105,138 @@ pub(crate) fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[
     found
 }
 
-pub(crate) fn check_mmio_symbol_shadowing(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FnDefPolicy {
+    ForbidAllFnDefs,
+    AllowUniqueTopLevelFn,
+}
+
+fn count_top_level_prod_fn_defs(parsed: &ParsedSource, sym: &str) -> usize {
+    parsed
+        .file()
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Fn(f) if !attrs_is_false_in_prod(&f.attrs) && ident_eq(&f.sig.ident, sym)
+            )
+        })
+        .count()
+}
+
+fn use_tree_shadows_std_ident(
+    tree: &UseTree,
+    target_ident: &str,
+    allowed_std_paths: &[&[&str]],
+    prefix: &mut Vec<String>,
+) -> bool {
+    let path_is_allowed = |segs: &[String]| {
+        allowed_std_paths.iter().any(|allowed| {
+            segs.len() == allowed.len()
+                && segs
+                    .iter()
+                    .zip(allowed.iter())
+                    .all(|(seg, want)| seg == want)
+        })
+    };
+
+    match tree {
+        UseTree::Path(p) => {
+            prefix.push(ident_name(&p.ident));
+            let shadowed =
+                use_tree_shadows_std_ident(&p.tree, target_ident, allowed_std_paths, prefix);
+            prefix.pop();
+            shadowed
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|item| use_tree_shadows_std_ident(item, target_ident, allowed_std_paths, prefix)),
+        UseTree::Name(n) => {
+            if n.ident == "self" {
+                prefix.last().is_some_and(|last| last == target_ident) && !path_is_allowed(prefix)
+            } else if ident_eq(&n.ident, target_ident) {
+                prefix.push(ident_name(&n.ident));
+                let shadowed = !path_is_allowed(prefix);
+                prefix.pop();
+                shadowed
+            } else {
+                false
+            }
+        }
+        UseTree::Rename(r) => {
+            if !ident_eq(&r.rename, target_ident) {
+                return false;
+            }
+            if r.ident == "self" {
+                !path_is_allowed(prefix)
+            } else {
+                prefix.push(ident_name(&r.ident));
+                let shadowed = !path_is_allowed(prefix);
+                prefix.pop();
+                shadowed
+            }
+        }
+        UseTree::Glob(_) => false,
+    }
+}
+
+pub(crate) fn check_std_use_shadowing(
+    parsed: &ParsedSource,
+    file_label: &str,
+    target_ident: &str,
+    allowed_std_paths: &[&[&str]],
+    guidance: &str,
+) -> Result<(), String> {
+    let mut shadowed = false;
+    visit_prod_items(&parsed.file().items, &mut |item| {
+        if shadowed {
+            return;
+        }
+        if let Item::Use(u) = item {
+            let mut prefix = Vec::new();
+            if use_tree_shadows_std_ident(&u.tree, target_ident, allowed_std_paths, &mut prefix) {
+                shadowed = true;
+            }
+        }
+    });
+    if shadowed {
+        return Err(format!(
+            "انتهاك التظليل: يُمنع استيراد `{target_ident}` من مسار غير قياسي في `{file_label}`؛ {guidance}"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_symbol_shadowing(
     parsed: &ParsedSource,
     file_label: &str,
     symbols: &[&str],
+    policy: FnDefPolicy,
     guidance: &str,
 ) -> Result<(), String> {
-    if symbols.iter().any(|&sym| !parsed.fn_bodies(sym).is_empty()) {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `{}` في `{file_label}`؛ {guidance}",
-            symbols.join("` أو `")
-        ));
+    match policy {
+        FnDefPolicy::ForbidAllFnDefs => {
+            if symbols.iter().any(|&sym| !parsed.fn_bodies(sym).is_empty()) {
+                return Err(format!(
+                    "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `{}` في `{file_label}`؛ {guidance}",
+                    symbols.join("` أو `")
+                ));
+            }
+        }
+        FnDefPolicy::AllowUniqueTopLevelFn => {
+            let forbidden_fn_shadow = symbols.iter().any(|&sym| {
+                let total = parsed.fn_bodies(sym).len();
+                total > 1 || (total == 1 && count_top_level_prod_fn_defs(parsed, sym) != 1)
+            });
+            if forbidden_fn_shadow {
+                return Err(format!(
+                    "انتهاك التظليل: يُمنع تكرار أو تظليل الدالة `{}` بدالة متداخلة أو أسلوب في `{file_label}`؛ {guidance}",
+                    symbols.join("` أو `")
+                ));
+            }
+        }
     }
     let use_aliases = parsed.use_aliases();
     if symbols.iter().any(|&sym| use_aliases.contains_key(sym)) {

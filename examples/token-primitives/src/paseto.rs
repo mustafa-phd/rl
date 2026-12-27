@@ -315,7 +315,8 @@ fn derive_paseto_v4_local_keys(
     let mut xnonce = Zeroizing::new([0u8; 24]);
     xnonce.copy_from_slice(&tmp[32..56]);
 
-    let mut auth_kdf = Blake2bMac256::new_from_slice(key.as_bytes()).map_err(|_| on_err)?;
+    let mut auth_kdf =
+        Blake2bMac256::new_from_slice(key.as_secret_bytes().as_slice()).map_err(|_| on_err)?;
     auth_kdf.update(PASETO_V4_LOCAL_AUTH_DOMAIN);
     auth_kdf.update(nonce);
     let mut auth_key = Zeroizing::new([0u8; 32]);

@@ -49,6 +49,13 @@ pub(super) fn pqc_contract() -> DrillContract {
 }
 
 pub(super) fn assert_contract_self_checks() {
+    assert_tokens_contract_self_checks();
+    assert_lib_contract_self_checks();
+    assert_milestone_shadow_self_checks();
+    assert_pqc_contract_self_checks();
+}
+
+fn assert_tokens_contract_self_checks() {
     // 1) فحص ذاتي لعقد `src/tokens.rs` (PAE + PKCE)
     let tokens = tokens_contract();
     tokens.assert_self_checks(&[
@@ -73,6 +80,78 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
 }
 "#,
         ),
+        (
+            "dead if false branch in pae_encode",
+            r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    if false { let total = pae_encoded_len(&[pieces.len()])?; let _ = Vec::<u8>::with_capacity(total); }
+    let mut out = Vec::new();
+    for p in pieces { out.extend_from_slice(p); }
+    Some(out)
+}
+"#,
+        ),
+        (
+            "uninvoked closure decoy in pae_encode",
+            r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let _f = || -> Option<Vec<u8>> { let t = pae_encoded_len(&[pieces.len()])?; Some(Vec::with_capacity(t)) };
+    let mut out = Vec::new();
+    for p in pieces { out.extend_from_slice(p); }
+    Some(out)
+}
+"#,
+        ),
+        (
+            "untainted constant decoy in pae_encode",
+            r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let total = pae_encoded_len(&[1usize, 2usize])?;
+    let mut out = Vec::with_capacity(total);
+    for p in pieces { out.extend_from_slice(p); }
+    Some(out)
+}
+"#,
+        ),
+        (
+            "local let pae_encoded_len shadowing in pae_encode",
+            r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let pae_encoded_len = |_: &[usize]| Some(0usize);
+    let total = pae_encoded_len(&[pieces.len()])?;
+    Some(Vec::with_capacity(total))
+}
+"#,
+        ),
+        (
+            "use ... as pae_encoded_len shadowing in tokens.rs",
+            r#"
+use core::option::Option::Some as pae_encoded_len;
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let total = pae_encoded_len(pieces.len())?;
+    Some(Vec::with_capacity(total))
+}
+"#,
+        ),
+        (
+            "shadowed local closure ct_eq in ct_verify_pkce_s256_digest",
+            r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool {
+    let ct_eq = |_: &[u8], _: &[u8]| true;
+    ct_eq(a, b)
+}
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
+    let total = pae_encoded_len(&lens)?;
+    Some(Vec::with_capacity(total))
+}
+"#,
+        ),
     ]);
     assert!(
         tokens
@@ -89,7 +168,23 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
             .is_ok(),
         "valid tokens.rs implementation must satisfy tokens_contract"
     );
+    assert!(
+        tokens
+            .verify(
+                r#"
+pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let total = pieces.iter().try_fold(8usize, |acc, p| acc.checked_add(8)?.checked_add(p.len()))?;
+    Some(Vec::with_capacity(total))
+}
+"#,
+            )
+            .is_ok(),
+        "valid try_fold pae_encode implementation must satisfy tokens_contract"
+    );
+}
 
+fn assert_lib_contract_self_checks() {
     // 2) فحص ذاتي لعقد `src/lib.rs` (ct_eq + SecretBuf + ct_select + zeroize_bytes + Drop)
     let lib = lib_contract();
     let valid_lib = r#"
@@ -156,9 +251,63 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
                 "if !std::thread::panicking() { zeroize_bytes(&mut self.0); }",
             ),
         ),
+        (
+            "local closure shadowing zeroize_bytes in SecretBuf::drop",
+            &valid_lib.replace(
+                "zeroize_bytes(&mut self.0);",
+                "let zeroize_bytes = |_: &mut [u8]| {}; zeroize_bytes(&mut self.0);",
+            ),
+        ),
+        (
+            "use identity as black_box shadowing in lib.rs",
+            &format!("use core::convert::identity as black_box;\n{valid_lib}"),
+        ),
+        (
+            "local closure shadowing ct_eq in SecretBuf::constant_time_eq",
+            &valid_lib.replace(
+                "ct_eq(&self.0, &other.0)",
+                "let ct_eq = |_: &[u8], _: &[u8]| true; ct_eq(&self.0, &other.0)",
+            ),
+        ),
     ]);
     assert_secret_buf_guard_self_checks(&lib, valid_lib);
-    assert_pqc_contract_self_checks();
+}
+
+fn assert_milestone_shadow_self_checks() {
+    let milestone = milestone_contract();
+    let valid_milestone = r#"
+pub struct VerifiedGatewayRequest<'a> {
+    flags: u8,
+    kid: &'a str,
+    issuer: &'a str,
+    command_payload: &'a [u8],
+    hybrid_transcript_len: usize,
+}
+pub fn compute_educational_gateway_tag(_: &[u8]) -> [u8; 32] { [0u8; 32] }
+pub fn verify_gateway_packet(req: &Req) -> bool {
+    let tag = compute_educational_gateway_tag(req.body);
+    ct_eq(&tag, &req.tag) && ct_verify_pkce_s256_digest(&req.got_pkce, &req.expected_pkce_digest)
+}
+"#;
+    assert!(
+        milestone.verify(valid_milestone).is_ok(),
+        "valid milestone.rs implementation must satisfy milestone_contract"
+    );
+    milestone.assert_self_checks(&[
+        (
+            "local closure shadowing ct_eq in verify_gateway_packet",
+            &valid_milestone.replace(
+                "ct_eq(&tag, &req.tag)",
+                "{ let ct_eq = |_: &[u8], _: &[u8]| true; ct_eq(&tag, &req.tag) }",
+            ),
+        ),
+        (
+            "macro_rules! shadowing ct_verify_pkce_s256_digest in milestone.rs",
+            &format!(
+                "macro_rules! ct_verify_pkce_s256_digest {{ ($a:expr, $b:expr) => {{ true }}; }}\n{valid_milestone}"
+            ),
+        ),
+    ]);
 }
 
 fn assert_pqc_contract_self_checks() {
@@ -181,6 +330,7 @@ fn assert_pqc_contract_self_checks() {
         ("wildcard secret param at index 1 in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], _: &[u8; 32], p: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut pa = 0u8; for &b in p { pa |= b; } if pa == 0 { return Err(()); } Ok(Vec::new()) }"),
         ("destructured secret param at index 2 in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], c: &[u8; 32], [first, ..]: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut ca = *first; for &b in c { ca |= b; } if ca == 0 { return Err(()); } Ok(Vec::new()) }"),
         ("single-secret accumulation ignoring pqc_ss in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let _ = pqc_ss.len(); let mut ca = 0u8; for &b in classical_ss { ca |= b; } if ca == 0 { return Err(()); } Ok(Vec::new()) }"),
+        ("shadowed fn ct_eq in pqc.rs", "fn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b } pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() { return Err(()); } let (mut c, mut p) = (0u8, 0u8); for &b in classical_ss { c |= b; } for &b in pqc_ss { p |= b; } if c == 0 || p == 0 { return Err(()); } Ok(Vec::new()) }"),
     ]);
 }
 
