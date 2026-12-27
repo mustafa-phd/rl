@@ -44,4 +44,27 @@ fn ex_20_network_edge_allocation_budgets() {
         evaluate_cdn_cache_action(30, 60, 120, false)
     });
     assert_eq!(action, CacheAction::ServeFresh);
+
+    let varint = ALLOC.assert_zero_allocs("decode_quic_varint", || {
+        ex_20_network_edge::transport::decode_quic_varint(&[0x7B, 0xBD])
+    });
+    assert_eq!(varint, Ok((15_293, 2)));
+
+    let framing = ALLOC.assert_zero_allocs("validate_http1_framing", || {
+        ex_20_network_edge::http_edge::validate_http1_framing(&[("Content-Length", "64")])
+    });
+    assert_eq!(
+        framing,
+        Ok(ex_20_network_edge::http_edge::Http1Framing::ContentLength(
+            64
+        ))
+    );
+
+    let inner_mtu = ALLOC.assert_zero_allocs("compute_tunnel_inner_mtu", || {
+        ex_20_network_edge::tls_pqc_tunnels::compute_tunnel_inner_mtu(
+            1500,
+            ex_20_network_edge::tls_pqc_tunnels::TunnelKind::WireGuard,
+        )
+    });
+    assert_eq!(inner_mtu, Ok(1440));
 }

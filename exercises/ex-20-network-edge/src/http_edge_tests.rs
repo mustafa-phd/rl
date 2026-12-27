@@ -1,0 +1,72 @@
+use super::*;
+
+#[test]
+fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("http_edge.rs"))
+        .expect("http_edge.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/http_edge.rs", &["HttpEdgeDrillError"])
+        .expect("حارس #[non_exhaustive] على HttpEdgeDrillError");
+
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "64")]),
+        Ok(Http1Framing::ContentLength(64))
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Transfer-Encoding", "chunked")]),
+        Ok(Http1Framing::Chunked)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "10"), ("Transfer-Encoding", "chunked")]),
+        Err(HttpEdgeDrillError::ConflictingFraming)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "10"), ("Content-Length", "12")]),
+        Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+}
+
+#[test]
+fn reverse_proxy_xff_enforces_trusted_peer_boundary() {
+    let untrusted = Ipv4Addr::new(203, 0, 113, 9);
+    assert_eq!(
+        sanitize_forwarded_for(untrusted, false, Some("1.2.3.4")),
+        "203.0.113.9"
+    );
+
+    let trusted = Ipv4Addr::new(10, 0, 0, 5);
+    assert_eq!(
+        sanitize_forwarded_for(trusted, true, Some("198.51.100.2")),
+        "198.51.100.2, 10.0.0.5"
+    );
+    assert_eq!(
+        sanitize_forwarded_for(trusted, true, Some("   ")),
+        "10.0.0.5"
+    );
+}
+
+#[test]
+fn p2c_load_balancer_picks_least_loaded_healthy_candidate() {
+    let nodes = [
+        BackendLoad {
+            id: 1,
+            healthy: true,
+            inflight: 40,
+        },
+        BackendLoad {
+            id: 2,
+            healthy: true,
+            inflight: 5,
+        },
+        BackendLoad {
+            id: 3,
+            healthy: false,
+            inflight: 0,
+        },
+    ];
+    assert_eq!(select_p2c_backend(&nodes, 0, 1), Ok(2));
+    assert_eq!(select_p2c_backend(&nodes, 0, 2), Ok(1));
+    assert_eq!(
+        select_p2c_backend(&nodes, 2, 99),
+        Err(HttpEdgeDrillError::NoHealthyBackend)
+    );
+}
