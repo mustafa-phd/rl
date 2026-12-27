@@ -90,7 +90,7 @@ println!("http_lines={}", lines.len());
 **شرح خطوةً بخطوة:**
 1. نستخرج موضع `\n` التالي عبر `trailing_zeros()` ثم نُطفئ أدنى بت مضاء بتعليمة واحدة (`crlf_mask &= crlf_mask - 1`).
 2. ندفع شريحة `&hdrs[start..lf_pos - 1]` (مستبعدين `\r\n`) بصفر نسخ ونحدّث `start = lf_pos + 1`.
-3. نتحقق من استخراج السطرين كاملين فيطبع `http_lines=2`. *(تجد الدالة المجمّعة `scan_http_lines` في الملحق).*
+3. نتحقق من استخراج السطرين كاملين فيطبع `http_lines=2`. *(تجد النسخة متعددة الكتل `crlf_positions` في الملحق).*
 
 - **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` و **`scan_simd`** (64 بايت `AVX2`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `delim_pair_mask_u64` و `prefix_or_u8` و `count_structural_commas` و `comment_span_mask_u64` و `validate_http_token_2lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
@@ -513,6 +513,9 @@ fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
 assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
 assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 ```
+
+**شرح مختصر:** يعزل التعبير `(crs & crs.wrapping_neg()) - 1` كل المواضع التي تسبق أول `\r`، فتلتقط `trailing_zeros()` أول `:` صالح قبل نهاية السطر فقط.
+
 </details>
 
 ## ملحق التحصين الإنتاجي: النوى الكاملة، التحقق المتجهي من UTF-8 (`Keiser-Lemire 3-LUT`)، وتحصين `simdxml`
@@ -522,38 +525,26 @@ assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 تجمع `scan_http_lines` ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid` والقفز بـ `trailing_zeros()`:
 
 ```rust
-#![forbid(unsafe_code)]
-fn mask_u8(w: u64, b: u8) -> u8 {
-    let x = w ^ (0x0101_0101_0101_0101u64 * u64::from(b));
-    let z = !(((x & 0x7F7F_7F7F_7F7F_7F7F) + 0x7F7F_7F7F_7F7F_7F7F) | x | 0x7F7F_7F7F_7F7F_7F7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
-}
-fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
-    let (mut lines, mut start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
+fn crlf_positions(input: &[u8]) -> Vec<usize> {
+    let (mut ends, mut prev_cr) = (Vec::new(), 0u8);
     for (idx, chunk) in input.chunks(8).enumerate() {
-        let mut buf = [0u8; 8];
-        buf[..chunk.len()].copy_from_slice(chunk);
-        let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
-        let w = u64::from_le_bytes(buf);
-        let (cr, lf) = (mask_u8(w, b'\r') & valid, mask_u8(w, b'\n') & valid);
+        let cr = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\r') << i));
+        let lf = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\n') << i));
         let mut crlf = lf & ((cr << 1) | prev_cr);
         prev_cr = cr >> 7;
         while crlf != 0 {
-            let pos = idx * 8 + crlf.trailing_zeros() as usize;
+            ends.push(idx * 8 + crlf.trailing_zeros() as usize);
             crlf &= crlf - 1;
-            lines.push(&input[start..pos - 1]);
-            start = pos + 1;
         }
     }
-    lines
+    ends
 }
-let res = scan_http_lines(b"Host: a\r\nAccept: */*\r\n");
-assert_eq!(res, vec![&b"Host: a"[..], &b"Accept: */*"[..]]);
+assert_eq!(crlf_positions(b"Host: a\r\nAccept: */*\r\n"), vec![8, 21]);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يُصفّر القناع `valid` حشو الذيل الأقصر من 8 بايت، ويلتقط `lf & ((cr << 1) | prev_cr)` تسلسل `\r\n` داخل الكتلة وعبر حدود الكتل.
-2. تقفز `trailing_zeros()` مع `crlf &= crlf - 1` مباشرةً إلى مواضع نهاية كل سطر فتجمع الشرائح النقية في `lines`.
+1. يلتقط `lf & ((cr << 1) | prev_cr)` تسلسل `\r\n` داخل كل كتلة 8 بايت وعبر حدود الكتل.
+2. تقفز `trailing_zeros()` مع `crlf &= crlf - 1` إلى مواضع نهاية كل سطر (الماسح الإنتاجي الكامل في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`).
 
 ### عزل `unsafe` في `simd_ops` وحماية الماسحات الأربعة بـ `#[forbid(unsafe_code)]`
 
@@ -562,53 +553,20 @@ assert_eq!(res, vec![&b"Host: a"[..], &b"Accept: */*"[..]]);
 **التشبيه:** فكّر في `simd_ops.rs` كـ **غرفة تحكّم كهربائية مُغلقة** تحوي مفاتيح الجهد العالي (`load_u8x64`، `invoke_with_token_*`، `validate_utf8_to_str`)؛ تضغط الماسحات (`gigatoken`، `scanner`، `simdxml`، `utf8`) أزرارًا معزولة فقط بينما يمنع `#[forbid(unsafe_code)]` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) أي سلك `unsafe` داخلها؛ ويتوقف التشبيه عند وجوب تطابق `#[target_feature]` مع نوع الرمز.
 
 ```rust
-#[cfg(target_arch = "x86_64")]
-mod demo {
-    pub mod simd_ops {
-        use std::arch::x86_64::{__m256i, _mm256_loadu_si256};
-        pub struct Avx2Token(());
-        pub fn summon() -> Option<Avx2Token> {
-            std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
-        }
-        #[target_feature(enable = "avx2")]
-        pub fn load32(src: &[u8; 32]) -> __m256i {
-            // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
-            unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
-        }
-        #[inline(always)]
-        pub fn invoke_1<A, R>(t: Avx2Token, f: unsafe fn(Avx2Token, A) -> R, a: A) -> R {
-            // SAFETY: `t` يثبت دعم `avx2` وقت التشغيل ولا توجد شروط أخرى للنواة.
-            unsafe { f(t, a) }
-        }
-    }
-    #[forbid(unsafe_code)]
-    pub mod scanner_mod {
-        use super::simd_ops::{self, Avx2Token};
-        #[target_feature(enable = "avx2")]
-        fn eq_brace(_t: Avx2Token, block: &[u8; 64]) -> u64 {
-            use std::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_movemask_epi8, _mm256_set1_epi8};
-            let (h, _) = block.as_chunks::<32>();
-            let t = _mm256_set1_epi8(b'{' as i8);
-            let m0 = _mm256_cmpeq_epi8(simd_ops::load32(&h[0]), t);
-            let m1 = _mm256_cmpeq_epi8(simd_ops::load32(&h[1]), t);
-            let lo = _mm256_movemask_epi8(m0) as u32 as u64;
-            let hi = _mm256_movemask_epi8(m1) as u32 as u64;
-            lo | (hi << 32)
-        }
-        pub fn scan_brace(block: &[u8; 64]) -> Option<u64> {
-            simd_ops::summon().map(|t| simd_ops::invoke_1(t, eq_brace, block))
-        }
-    }
-}
-#[cfg(target_arch = "x86_64")]
-if let Some(mask) = demo::scanner_mod::scan_brace(&[b'{'; 64]) {
-    assert_eq!(mask, u64::MAX);
+// [خارجي: يتطلب حزمة مساحة العمل level-08-performance]
+#![forbid(unsafe_code)]
+use level_08_performance::scanner::scan_simd;
+
+#[test]
+fn scanner_runs_under_forbid_unsafe() {
+    let tape = scan_simd(br#"{"k": [1, 2, 3]}"#).unwrap();
+    assert!(!tape.is_empty());
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحصر `simd_ops` التحميل غير المحاذي `load32` ومغلف الاستدعاء `invoke_1` بـ `#[inline(always)]` دون توسيع أي `unsafe` في المستدعي.
-2. تعمل وحدة `scanner_mod` بالكامل تحت `#[forbid(unsafe_code)]` وتستدعي `eq_brace` عبر `invoke_1`، وهو النمط نفسه الذي تفوّض إليه `call_with_token!` و`dispatch_simd!` و`dispatch_simd_clmul!` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
+1. تعمل دالة الاختبار بالكامل تحت `#[forbid(unsafe_code)]` وتستدعي `scan_simd` من حزمة [`level-08-performance`](../examples/level-08-performance/src/simd_ops.rs).
+2. تحصر `simd_ops.rs` جميع كتل `unsafe` داخل `load_u8x64` و`invoke_with_token_*` وتفوّض إليها `call_with_token!` و`dispatch_simd!` و`dispatch_simd_clmul!`.
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
@@ -624,33 +582,20 @@ if let Some(mask) = demo::scanner_mod::scan_brace(&[b'{'; 64]) {
 
 ```rust
 #![forbid(unsafe_code)]
-const B1H: [u8; 16] = [
-    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
-    0x80, 0x80, 0x80, 0x80, 0x21, 0x01, 0x15, 0x49,
-];
-const B1L: [u8; 16] = [
-    0xE7, 0xA3, 0x83, 0x83, 0x8B, 0xCB, 0xCB, 0xCB,
-    0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xDB, 0xCB, 0xCB,
-];
-const B2H: [u8; 16] = [
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0xE6, 0xAE, 0xBA, 0xBA, 0x01, 0x01, 0x01, 0x01,
-];
+const B1H: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 128, 128, 128, 128, 33, 1, 21, 73];
+const B1L: [u8; 16] = [231, 163, 131, 131, 139, 203, 203, 203,
+    203, 203, 203, 203, 203, 219, 203, 203];
+const B2H: [u8; 16] = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1];
 fn validate_utf8_3lut(input: &[u8]) -> bool {
     let (mut p1, mut p2, mut p3, mut err) = (0u8, 0u8, 0u8, 0u8);
-    for &curr in input {
-        let must23 = u8::from(p2 >= 0xE0 || p3 >= 0xF0) << 7;
-        let lut = B1H[(p1 >> 4) as usize] & B1L[(p1 & 0x0F) as usize] & B2H[(curr >> 4) as usize];
-        err |= lut ^ must23;
-        (p3, p2, p1) = (p2, p1, curr);
+    for &c in input {
+        let m = u8::from(p2 >= 0xE0 || p3 >= 0xF0) << 7;
+        err |= (B1H[(p1 >> 4) as usize] & B1L[(p1 & 15) as usize] & B2H[(c >> 4) as usize]) ^ m;
+        (p3, p2, p1) = (p2, p1, c);
     }
     err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0
 }
-assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
-assert!(!validate_utf8_3lut(&[0xC0, 0x80]) && !validate_utf8_3lut(&[0xED, 0xA0, 0x80]));
-assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80]) && !validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));
-println!("keiser_lemire_3lut_utf8_ok");
-// keiser_lemire_3lut_utf8_ok
+assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()) && !validate_utf8_3lut(&[0xC0, 0x80]));
 ```
 
 **شرح خطوةً بخطوة:**

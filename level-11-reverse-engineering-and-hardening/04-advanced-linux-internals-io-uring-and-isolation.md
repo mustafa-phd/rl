@@ -294,6 +294,10 @@ println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
 // cgroup v2 release verified: used=60KB
 ```
 
+**شرح خطوةً بخطوة:**
+1. تطرح `release` عبر `saturating_sub` بلا فيضان سفلي، فيسمح تحرير `50KB` بقبول طلب `30KB` اللاحق ضمن سقف `100KB`.
+2. تؤكّد `assert!` وصول `cg.mem_used_kb` إلى `60` بعد التحرير وإعادة التخصيص بنجاح.
+
 </details>
 
 ---
@@ -359,9 +363,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 يوضّح المقتطف التالي الجمع بين التحقق المسبق قبل التخصيص وفحص معرّفات Linux الصارمة:
 
 ```rust
-const MAX_ALLOWED_SYSCALLS: usize = 3;
 const MAX_SYSCALL_NAME_LEN: usize = 64;
-
 fn is_valid_syscall_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
@@ -369,32 +371,37 @@ fn is_valid_syscall_name(name: &str) -> bool {
         && matches!(b[0], b'a'..=b'z' | b'_')
         && b[1..].iter().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
+assert!(is_valid_syscall_name("read"));
+assert!(!is_valid_syscall_name("READ") && !is_valid_syscall_name(""));
+```
 
+**شرح خطوةً بخطوة:**
+1. تتحقّق `is_valid_syscall_name` من الطول ومن النمط `[a-z_][a-z0-9_]*` على شريحة `&[u8]` مباشرةً بصفر تخصيص قبل إدراج أي اسم.
+2. تقبل الدالة `"read"` وترفض الحروف الكبيرة مثل `"READ"` والنصوص الفارغة فورًا.
+
+ثانيًا، تفحص `collect_bounded_syscalls` سقف القائمة البيضاء `MAX_ALLOWED_SYSCALLS` قبل استدعاء `to_owned()` (كما يفعل الزائر التدفّقي المقيَّد مع `de::IgnoredAny` في [`isolation.rs`](../examples/level-11-security/src/policy/isolation.rs)):
+
+```rust
+const MAX_ALLOWED_SYSCALLS: usize = 3;
 fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
     let mut out = Vec::with_capacity(raw.len().min(MAX_ALLOWED_SYSCALLS));
     for &name in raw {
-        if out.len() >= MAX_ALLOWED_SYSCALLS {
-            return Err("allowlist exceeds max entries");
-        }
-        if !is_valid_syscall_name(name) {
-            return Err("invalid syscall name");
-        }
+        if out.len() >= MAX_ALLOWED_SYSCALLS { return Err("allowlist exceeds max entries"); }
+        if !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')) { return Err("bad syscall"); }
         out.push(name.to_owned());
     }
     Ok(out)
 }
-
 assert_eq!(collect_bounded_syscalls(&["read", "write"]).unwrap().len(), 2);
 assert_eq!(collect_bounded_syscalls(&["a", "b", "c", "d"]), Err("allowlist exceeds max entries"));
-assert_eq!(collect_bounded_syscalls(&["READ"]), Err("invalid syscall name"));
+assert_eq!(collect_bounded_syscalls(&["READ"]), Err("bad syscall"));
 println!("pre-allocation syscall bounds verified");
 // pre-allocation syscall bounds verified
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `collect_bounded_syscalls` الشرط `out.len() >= MAX_ALLOWED_SYSCALLS` قبل استدعاء `name.to_owned()`، فتتوقف عند العنصر الزائد دون تخصيص أي نص إضافي على الكومة.
-2. تتحقّق `is_valid_syscall_name` من الطول ومن النمط `[a-z_][a-z0-9_]*` على شريحة `&[u8]` مباشرةً بصفر تخصيص قبل إدراج أي اسم.
-3. يطبّق `BoundedSyscallSet::visit_seq` المبدأ نفسه تدفّقيًا أثناء فك تسلسل `JSON` عبر `de::IgnoredAny` ليتجاهل العناصر الزائدة دون تخصيص.
+1. تفحص `collect_bounded_syscalls` الشرط `out.len() >= MAX_ALLOWED_SYSCALLS` قبل `name.to_owned()` فتتوقف عند العنصر الزائد دون تخصيص إضافي.
+2. ترفض الدالة الأسماء غير الصالحة مثل `"READ"` قبل النسخ، ويطبّق `BoundedSyscallSet` المبدأ نفسه تدفّقيًا عبر `de::IgnoredAny`.
 
 - **حصص الذاكرة والعمليات في `cgroup.rs`:** يضبط [`examples/level-11-security/src/cgroup.rs`](../examples/level-11-security/src/cgroup.rs) (`CgroupV2` و`CgroupError` و`try_admit`) قبول العمليات بتراجع ذرّي عند تجاوز السقف.
 - **التحقق من التخصيص ومخازن المكدس:** تؤكّد [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync`) مع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) بقاء التخصيصات ضمن سقف صريح.

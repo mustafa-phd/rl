@@ -233,6 +233,10 @@ println!("snap_to_step properties verified");
 // snap_to_step properties verified
 ```
 
+**شرح خطوةً بخطوة:**
+1. تطرح `val - (val % step)` الباقي بعد تأكيد `step > 0` فتُعيد أقرب مضاعف لـ `step` لا يتجاوز `val`.
+2. تتحقّق الحالات الحدية (بما فيها `u32::MAX`) من الشروط اللاحقة `r <= v` و`r % step == 0` و`(v - r) < step` بلا فيضان.
+
 </details>
 
 ---
@@ -301,18 +305,11 @@ fn prove_nonce_framing() {
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
 #[cfg_attr(kani, kani::requires(a <= cap))]
-#[cfg_attr(
-    kani,
-    kani::ensures(|&res| {
-        res >= a
-            && res <= cap
-            && (u64::from(res) == (u64::from(a) + u64::from(b)).min(u64::from(cap)))
-    })
-)]
+#[cfg_attr(kani, kani::ensures(|&r| r >= a && r <= cap
+    && u64::from(r) == (u64::from(a) + u64::from(b)).min(u64::from(cap))))]
 fn saturate_add_capped(a: u32, b: u32, cap: u32) -> u32 {
     a.saturating_add(b).min(cap)
 }
-
 #[cfg(kani)]
 #[kani::proof_for_contract(saturate_add_capped)]
 fn verify_saturate_add_contract() {

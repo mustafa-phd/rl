@@ -326,6 +326,8 @@ println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
 // DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
 ```
 
+**شرح مختصر:** ترتيب الحقول تنازليًا بحسب المحاذاة (`u64` ثم `u32` ثم `u16`، `u16`) يزيل بايتات الحشو تمامًا ويقلّص الهيكل من 24B إلى 16B.
+
 </details>
 
 ## ملحق التحصين الإنتاجي: حدود الجالب المسبق، `TLB`/`Huge Pages`، `NUMA`، وقنوات الذاكرة المخبأة الجانبية

@@ -372,40 +372,25 @@ println!("{ok:?} | {bad:?}");
 
 ```rust
 mod sandbox {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
     use Syscall::*;
-
     pub struct BootstrapPolicy(&'static [Syscall]);
     pub struct WorkerPolicy(&'static [Syscall]);
-
     impl BootstrapPolicy {
-        pub fn new() -> Self {
-            Self(&[OpenAt, Socket, Read, Write, Exit])
-        }
-        pub fn is_allowed(&self, s: Syscall) -> bool {
-            self.0.contains(&s)
-        }
-        pub fn drop_privileges(self) -> WorkerPolicy {
-            WorkerPolicy(&[Read, Write, Exit])
-        }
+        pub fn new() -> Self { Self(&[OpenAt, Socket, Read, Write, Exit]) }
+        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&self.0[2..]) }
     }
-
-    impl WorkerPolicy {
-        pub fn is_allowed(&self, s: Syscall) -> bool {
-            self.0.contains(&s)
-        }
-    }
+    impl WorkerPolicy { pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } }
 }
-
-use sandbox::{BootstrapPolicy, Syscall::{OpenAt, Read}, WorkerPolicy};
-fn run_worker(p: &WorkerPolicy) {
-    assert!(!p.is_allowed(OpenAt) && p.is_allowed(Read));
+fn run_worker(p: &sandbox::WorkerPolicy) {
+    assert!(!p.is_allowed(sandbox::Syscall::OpenAt) && p.is_allowed(sandbox::Syscall::Read));
 }
-let b = BootstrapPolicy::new();
-assert!(b.is_allowed(OpenAt));
-run_worker(&b.drop_privileges());
+run_worker(&sandbox::BootstrapPolicy::new().drop_privileges());
 ```
+
+**شرح خطوةً بخطوة:**
+1. تستهلك `drop_privileges(self)` كائن `BootstrapPolicy` بالقيمة وتُعيد `WorkerPolicy` ذي الحقل الخاص داخل `mod sandbox`.
+2. يمنع المترجم تمرير صلاحيات الإقلاع إلى `run_worker` فتتحقّق `assert!` من بقاء `Read` ورفض `OpenAt`.
 
 </details>
 
@@ -439,16 +424,10 @@ run_worker(&b.drop_privileges());
 أولًا، نعرّف أنواع المعمارية وإجراء المرشّح ودالة فحص السياسة `check_aarch64_policy` التي تتحقّق من `CpuArch::AArch64` قبل النظر إلى رقم الاستدعاء:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CpuArch { AArch64, Arm32Compat }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FilterAction { Allow, Errno(i32), KillProcess }
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] enum CpuArch { AArch64, Arm32Compat }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] enum FilterAction { Allow, Errno(i32), KillProcess }
 fn check_aarch64_policy(arch: CpuArch, nr: u32) -> FilterAction {
-    if arch != CpuArch::AArch64 {
-        return FilterAction::KillProcess;
-    }
+    if arch != CpuArch::AArch64 { return FilterAction::KillProcess; }
     match nr {
         63 | 64 | 94 | 278 => FilterAction::Allow, // read, write, exit_group, getrandom
         435 => FilterAction::Errno(38),            // clone3 -> ENOSYS للتراجع الآمن

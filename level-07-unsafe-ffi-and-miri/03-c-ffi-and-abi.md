@@ -312,22 +312,16 @@ use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() { return -1; }
     if !out.is_aligned() { return -4; }
-    catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
-        Some(sum) => {
-            // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
-            unsafe { out.write(sum) };
-            0
-        }
-        None => -3,
-    }))
-    .unwrap_or(-2)
+    let Some(sum) = a.checked_add(b) else { return -3; };
+    // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
+    catch_unwind(AssertUnwindSafe(|| unsafe { out.write(sum) })).map_or(-2, |()| 0)
 }
 let mut res: c_int = 0;
 // SAFETY: `&raw mut res` مؤشّر صالح ومحاذٍ لـ `c_int` حيّ.
-let ok = unsafe { rust_add_checked(10, 32, &raw mut res) };
-println!("ok={ok}, res={res}");
-// ok=0, res=42
+assert_eq!((unsafe { rust_add_checked(10, 32, &raw mut res) }, res), (0, 42));
 ```
+
+**شرح مختصر:** تتحقّق `rust_add_checked` من `is_null()` و`is_aligned()` وتحتوي أي ذعر بـ `catch_unwind` قبل كتابة المجموع عبر `out.write(sum)`.
 
 </details>
 
@@ -350,11 +344,9 @@ println!("ok={ok}, res={res}");
 
 ```rust
 use std::ffi::c_int;
-
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
 enum CodecMode { Fast = 0, Verified = 1 }
-
 impl TryFrom<c_int> for CodecMode {
     type Error = c_int;
     fn try_from(v: c_int) -> Result<Self, c_int> {
@@ -365,43 +357,29 @@ impl TryFrom<c_int> for CodecMode {
         }
     }
 }
-
-assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
-assert_eq!(CodecMode::try_from(99), Err(99));
-println!("flag={}", 2u8 != 0);
-// flag=true
+assert_eq!((CodecMode::try_from(0), CodecMode::try_from(99)), (Ok(CodecMode::Fast), Err(99)));
 ```
 
 **شرح خطوةً بخطوة:**
 1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى (`99`) بـ `Err(other)` بدل قبول `enum` مباشرةً.
-2. يحوّل التعبير `2u8 != 0` بايت C إلى `bool` بأمان فيطبع `flag=true`.
+2. ولتحويل قيمة `bool` خام من C نستخدم `raw != 0` بدل التحويل المباشر لتفادي UB مع أي بايت يختلف عن `0` أو `1`.
 
 وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:
 
 ```rust
 use std::{mem::size_of, ptr, slice};
-
-/// # Safety
-/// عند `count > 0` يشير `ptr` لتخصيص متصل يحوي `count` عنصر `u16` ثابتًا طوال `f`.
+/// # Safety: عند `count > 0` يشير `ptr` لـ `count` عنصر `u16` ثابت طوال `f`.
 unsafe fn with_c_u16_samples<R>(
     ptr: *const u16, count: usize, f: impl for<'a> FnOnce(&'a [u16]) -> R,
 ) -> Result<R, &'static str> {
-    if count == 0 {
-        return Ok(f(&[]));
-    }
-    if ptr.is_null() {
-        return Err("null");
-    }
-    if !ptr.is_aligned() {
-        return Err("unaligned");
-    }
+    if count == 0 { return Ok(f(&[])); }
+    if ptr.is_null() || !ptr.is_aligned() { return Err("bad-ptr"); }
     if count.checked_mul(size_of::<u16>()).is_none_or(|b| b > isize::MAX as usize) {
         return Err("overflow");
     }
     // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `f`.
     Ok(f(unsafe { slice::from_raw_parts(ptr, count) }))
 }
-
 // SAFETY: `(NULL, 0)` يُعالَج كشريحة فارغة قبل `from_raw_parts`.
 assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
 ```
@@ -414,41 +392,49 @@ assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
 6. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 
-نطبّق أولًا غلاف المقبض المعتم **`TimerGuard`** بـ `#[repr(transparent)]` و`Drop`:
+نطبّق أولًا تعريف المقبض المعتم **`OpaqueTimer`** وغلاف **`TimerGuard`** للتحقّق من تحسين الفجوة الصفرية (`NPO`):
 
 ```rust
-use std::{
-    marker::{PhantomData, PhantomPinned},
-    mem::size_of,
-    panic::catch_unwind,
-    ptr::{self, NonNull},
-};
+use std::{marker::{PhantomData, PhantomPinned}, mem::size_of, ptr::{self, NonNull}};
 
 #[repr(C)]
 struct OpaqueTimer {
     _data: [u8; 0],
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
-extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
-    catch_unwind(|| Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()).unwrap_or(ptr::null_mut())
-}
 #[repr(transparent)]
 struct TimerGuard(NonNull<OpaqueTimer>);
-impl Drop for TimerGuard {
-    fn drop(&mut self) {
-        // SAFETY: المقبض مملوك حصريًا من `sim_timer_open` ويُحرَّر مرة واحدة.
-        unsafe { drop(Box::from_raw(self.0.as_ptr().cast::<u32>())); }
-    }
-}
 
 assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
 assert!(NonNull::new(ptr::null_mut::<OpaqueTimer>()).map(TimerGuard).is_none());
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنع `OpaqueTimer` النقل والمشاركة والتلاعب الداخلي عبر `PhantomData<(*mut u8, PhantomPinned)>`.
+2. يغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO).
+
+ثم نربط الفتح المقيّد بـ `catch_unwind` والتحرير التلقائي عبر `Drop` (التنفيذ المرجعي الكامل في [`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)):
+
+```rust
+use std::{panic::catch_unwind, ptr::{self, NonNull}};
+
+extern "C" fn sim_timer_open() -> *mut u32 {
+    catch_unwind(|| Box::into_raw(Box::new(0u32))).unwrap_or(ptr::null_mut())
+}
+#[repr(transparent)]
+struct TimerGuard(NonNull<u32>);
+impl Drop for TimerGuard {
+    fn drop(&mut self) {
+        // SAFETY: المقبض مملوك حصريًا من `sim_timer_open` ويُحرَّر مرة واحدة.
+        unsafe { drop(Box::from_raw(self.0.as_ptr())); }
+    }
+}
 let _timer = NonNull::new(sim_timer_open()).map(TimerGuard).expect("non-null");
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمنع `OpaqueTimer` النقل والمشاركة عبر `PhantomData<(*mut u8, PhantomPinned)>`، ويغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO).
-2. يرفض `NonNull::new(null_mut())` الفراغ بـ `None`، بينما يحرّر `TimerGuard::drop` المؤقّت تلقائيًا عند خروج `_timer` من النطاق.
+1. يحتوي `sim_timer_open` أي ذعر عبر `catch_unwind` ويعيد `null_mut()` بدل عبور حدود C-ABI.
+2. يستعيد `TimerGuard::drop` الملكية عبر `Box::from_raw` ويحرّر `_timer` تلقائيًا عند خروجه من النطاق.
 
 وفي المقطع التالي نعرض ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`) ونوع الحرف المحمول `c_char`:
 
@@ -483,20 +469,16 @@ println!("cb={}", cb.map_or(-1, |f| f(21)));
 ```rust
 // [خارجي: يتطلب bindgen في [build-dependencies] وlibclang — يُستدعى من build.rs]
 use std::{env, path::PathBuf};
-
 fn generate_bindings() {
     println!("cargo::rerun-if-changed=wrapper.h");
     println!("cargo::rustc-link-lib=mylib");
-
     let bindings = bindgen::Builder::default()
         .header("wrapper.h")
         .allowlist_function("mylib_.*")
         .allowlist_type("MyLibCtx")
         .opaque_type("MyLibCtx")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
-        .generate()
-        .expect("فشل توليد روابط bindgen");
-
+        .generate().expect("فشل توليد روابط bindgen");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR غير مضبوط"));
     bindings.write_to_file(out.join("bindings.rs")).expect("فشل الكتابة");
 }

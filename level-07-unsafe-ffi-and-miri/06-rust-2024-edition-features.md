@@ -228,6 +228,8 @@ println!("updated={updated:#06b}, observed={observed:#06b}");
 // updated=0b0110, observed=0b0110
 ```
 
+**شرح مختصر:** تحصر `toggle_flag_bit` عملية فكّ الإشارة داخل كتلة `unsafe` صريحة، بينما يشتق `&raw mut` و`&raw const` المؤشّرات الخام بلا مراجع وسيطة.
+
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs):**
@@ -270,33 +272,22 @@ POSIX env   :   env::set_var(...)            ===>   unsafe { env::set_var(...) }
 fn abort_protocol(code: i32) -> ! {
     panic!("fatal FFI protocol error: {code}")
 }
-
 fn parse_port(raw: Result<u16, i32>) -> u16 {
     match raw {
         Ok(port) => port,
         Err(code) => abort_protocol(code), // `!` يتحوّل تلقائيًا إلى `u16`
     }
 }
-
-fn parse_label(raw: Result<&str, i32>) -> &str {
-    match raw {
-        Ok(label) => label,
-        Err(code) => abort_protocol(code), // ونفس `!` يتحوّل هنا إلى `&str`
-    }
-}
-
 let port = parse_port(Ok(8080));
-let label = parse_label(Ok("gateway"));
 // SAFETY: نثبّت معامل النوع صراحةً بـ `::<u32>` منعًا لأي ارتداد ضمني إلى `!`.
 let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
-println!("port={port}, label={label}, zeroed={zeroed_u32}");
-// port=8080, label=gateway, zeroed=0
+println!("port={port}, zeroed={zeroed_u32}");
+// port=8080, zeroed=0
 ```
 
 **شرح خطوةً بخطوة:**
-1. تعيد الدالة `abort_protocol(code: i32) -> !` النوع المتباعد `!` لأنها تُطلق `panic!` ولا تعود أبدًا.
-2. يتحوّل `!` تلقائيًا إلى `u16` في ذراع `Err` داخل `parse_port` وإلى `&str` داخل `parse_label` فتُستخرَج القيمتان `port = 8080` و`label = "gateway"`.
-3. نثبّت معامل النوع صراحةً بـ `MaybeUninit::<u32>::zeroed().assume_init()` لإنتاج `zeroed_u32 = 0` دون السماح بارتداد ضمني إلى `!`.
+1. تعيد الدالة `abort_protocol(code: i32) -> !` النوع المتباعد `!` لأنها تُطلق `panic!` ولا تعود أبدًا، فيتحوّل `!` تلقائيًا إلى `u16` في ذراع `Err` داخل `parse_port`.
+2. نثبّت معامل النوع صراحةً بـ `MaybeUninit::<u32>::zeroed().assume_init()` لإنتاج `zeroed_u32 = 0` دون السماح بارتداد ضمني إلى `!`.
 
 **لماذا يهمّ هذا في `unsafe` داخل Rust 2024؟** في **Rust 2024** ترتدّ التعبيرات المتباعدة غير المقيّدة إلى **`!`** بدل `()`. فإذا استدعيت دالة خطرة معمّمة مثل `std::mem::zeroed()` أو `ptr.read()` في فرع غير مقيّد النوع يرتدّ إلى `!`، فإن تصنيع قيمة من `!` يُعدّ **UB فوريًا** (أو ذعرًا في `zeroed::<!>()`). راجع تحذير `never_type_fallback_flowing_into_unsafe` عند الترقية وثبّت معامل النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
 

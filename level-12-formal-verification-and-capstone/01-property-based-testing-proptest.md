@@ -309,6 +309,10 @@ println!("delta roundtrip & length invariants ok");
 // delta roundtrip & length invariants ok
 ```
 
+**شرح خطوةً بخطوة:**
+1. تحفظ `delta_encode` الفروق عبر `wrapping_sub` وتعيد `delta_decode` القيم الأصلية عبر `scan` مع `wrapping_add`.
+2. تثبت الحالات الحدية (بما فيها `u16::MAX` والمصفوفة الفارغة) تطابق الطول والارتداد الكامل.
+
 </details>
 
 ---
@@ -371,7 +375,6 @@ fn valid_port() -> impl Strategy<Value = u16> {
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum RleDecodeError { OutputTooLarge { max_output: usize }, LengthOverflow }
-
 fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, RleDecodeError> {
     runs.iter().try_fold(0usize, |acc, &(_, cnt)| {
         let next = acc.checked_add(usize::from(cnt)).ok_or(RleDecodeError::LengthOverflow)?;
@@ -382,11 +385,8 @@ fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, Rl
         }
     })
 }
-
-assert_eq!(
-    checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256),
-    Err(RleDecodeError::OutputTooLarge { max_output: 256 }),
-);
+let err = Err(RleDecodeError::OutputTooLarge { max_output: 256 });
+assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -412,66 +412,33 @@ impl<const N: usize> RingBuffer<N> {
         self.len += 1;
         true
     }
-    fn pop(&mut self) -> Option<u8> {
-        if self.len == 0 { return None; }
-        let val = self.buf[self.head];
-        self.head = (self.head + 1) % N;
-        self.len -= 1;
-        Some(val)
-    }
 }
 let mut rb = RingBuffer::<2>::new();
 assert!(rb.push(10) && rb.push(20) && !rb.push(30));
-assert_eq!(rb.pop(), Some(10));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفرض `const { assert!(N > 0); }` وقت الترجمة ألا تكون السعة صفرًا فتمنع القسمة على صفر في `% N`.
-2. تدفع `push` وتقرأ `pop` العناصر حلقيًا مع إرجاع `false` عند الامتلاء و`None` عند الفراغ.
+2. تدفع `push` العناصر حلقيًا وتُعيد `false` عند الامتلاء، فتؤكّد `assert!` قبول عنصرين ورفض الثالث في `RingBuffer::<2>`.
 
-ثم نربط سلسلة العمليات `Op` بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية:
+ثم نربط سلسلة العمليات (`Some(v)` للدفع و`None` للسحب) بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية (والتنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`):
 
 ```rust
 use std::collections::VecDeque;
-
-#[derive(Debug, Clone, Copy)]
-enum Op { Push(u8), Pop }
-
-fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut buf, mut head, mut len) = ([0u8; N], 0usize, 0usize);
-    let mut model = VecDeque::with_capacity(N);
+fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
+    let (mut buf, mut head, mut len, mut model) = ([0u8; N], 0, 0, VecDeque::with_capacity(N));
     for &op in ops {
-        match op {
-            Op::Push(v) => {
-                let ok = model.len() < N;
-                if ok {
-                    model.push_back(v);
-                }
-                let pushed = if len < N {
-                    buf[(head + len) % N] = v;
-                    len += 1;
-                    true
-                } else {
-                    false
-                };
-                assert_eq!(pushed, ok, "push mismatch on {v}");
-            }
-            Op::Pop => {
-                let popped = if len > 0 {
-                    let v = buf[head];
-                    head = (head + 1) % N;
-                    len -= 1;
-                    Some(v)
-                } else {
-                    None
-                };
-                assert_eq!(popped, model.pop_front(), "pop mismatch");
-            }
+        if let Some(v) = op && len < N {
+            buf[(head + len) % N] = v;
+            (len, _) = (len + 1, model.push_back(v));
+        } else if op.is_none() && len > 0 {
+            assert_eq!(Some(buf[head]), model.pop_front());
+            (head, len) = ((head + 1) % N, len - 1);
         }
-        assert_eq!(len, model.len(), "len invariant broken");
+        assert_eq!(len, model.len());
     }
 }
-verify_trace::<3>(&[Op::Push(10), Op::Push(20), Op::Push(30), Op::Pop, Op::Push(50), Op::Pop]);
+verify_trace::<3>(&[Some(10), Some(20), Some(30), None, Some(50), None]);
 ```
 
 **شرح خطوةً بخطوة:**

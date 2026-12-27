@@ -193,7 +193,7 @@ println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
 **شرح خطوةً بخطوة:**
 1. نحسب `n = a.len().min(b.len()).min(out.len())` مرة واحدة قبل أي تقطيع لضمان تطابق الكتل والذيل وعدم لمس ما بعد `n`.
 2. نفحص `is_x86_feature_detected!("avx2")` مرة واحدة خارج الحلقة لتوجيه الشريحة المقلمة كلها نحو النواة السريعة أو المسار القياسي.
-3. نتحقق من تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`) وبقاء الذيل غير المستخدم `[-1, -1]` سليمًا. *(النواة الكاملة بـ `Avx2Token` و`add_avx2` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
+3. نتحقق من تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`) وبقاء الذيل غير المستخدم `[-1, -1]` سليمًا. *(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
 
 > **تطبيق عملي قابل للتشغيل:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
@@ -286,6 +286,8 @@ println!("xor 19 bytes ok");
 // xor 19 bytes ok
 ```
 
+**شرح مختصر:** تقطّع `as_chunks::<16>()` الشريحتين إلى كتل متجهية من 16 بايت ليولّد المحسّن تعليمات SIMD تلقائيًا، ثم تُعالج البايتات الثلاثة المتبقية في الذيل.
+
 </details>
 
 ## ملحق التحصين الإنتاجي: النواة الكاملة بـ `Avx2Token`، المعمارية الدقيقة، و`CMOV`
@@ -294,58 +296,51 @@ println!("xor 19 bytes ok");
 
 ### 0. النواة الإنتاجية الكاملة بـ `Avx2Token` ومغلف `invoke` الآمن
 
-يجمع هذا المقتطف بدائيات التحميل والتخزين الآمنة (`load`/`store`) مع مغلف الإرسال الآمن داخل وحدة `io`، ثم يستدعي نواة `add_avx2` من وحدة محمية بـ `#[forbid(unsafe_code)]` دون أي `unsafe` عند موضع الاستدعاء (نظير `invoke_with_token_3` و`Avx2Token` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)):
+نبدأ بعزل `Avx2Token` وبدائيتَي التحميل والتخزين غير المحاذي ومغلف `invoke_with_token_3` داخل وحدة `io` وحدها (التنفيذ المرجعي الكامل في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`):
 
 ```rust
 #[cfg(target_arch = "x86_64")]
 mod io {
-    use std::arch::is_x86_feature_detected as has;
-    use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_storeu_si256};
+    use std::arch::x86_64::{__m256i, _mm256_loadu_si256};
     pub struct Avx2Token(());
-    pub fn summon() -> Option<Avx2Token> { has!("avx2").then_some(Avx2Token(())) }
+    pub fn summon() -> Option<Avx2Token> {
+        std::arch::is_x86_feature_detected!("avx2").then_some(Avx2Token(()))
+    }
     #[target_feature(enable = "avx2")]
     pub fn load(src: &[i32; 8]) -> __m256i {
         // SAFETY: `src` مصفوفة صالحة (32B) و`loadu` لا يشترط محاذاة 32B.
         unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
     }
-    #[target_feature(enable = "avx2")]
-    pub fn store(dst: &mut [i32; 8], v: __m256i) {
-        // SAFETY: `dst` مرجع حصري صالح (32B) و`storeu` لا يشترط محاذاة 32B.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
-    }
-    pub fn call_3<A, B, C>(t: Avx2Token, f: unsafe fn(Avx2Token, A, B, C), a: A, b: B, c: C) {
-        // SAFETY: `t` يثبت دعم `avx2` وقت التشغيل ولا توجد شروط أخرى للنواة.
-        unsafe { f(t, a, b, c) }
-    }
-    #[forbid(unsafe_code)]
-    pub mod kern {
-        use super::{Avx2Token, call_3, load, store, summon};
-        #[target_feature(enable = "avx2")]
-        fn add_avx2(_t: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
-            let n = a.len().min(b.len()).min(out.len());
-            let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
-            let (oc, or) = out[..n].as_chunks_mut::<8>();
-            for ((x, y), d) in ac.iter().zip(bc).zip(oc) {
-                store(d, std::arch::x86_64::_mm256_add_epi32(load(x), load(y)));
-            }
-            for ((&x, &y), d) in ar.iter().zip(br).zip(or) { *d = x.wrapping_add(y); }
-        }
-        pub fn run(a: &[i32], b: &[i32], out: &mut [i32]) {
-            if let Some(t) = summon() { call_3(t, add_avx2, a, b, out); }
-        }
-    }
 }
 #[cfg(target_arch = "x86_64")]
-if io::summon().is_some() {
-    let mut out = [-1i32; 16];
-    io::kern::run(&[1; 10], &[2; 16], &mut out);
-    assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
-}
+let _ = (io::summon(), io::load as unsafe fn(&[i32; 8]) -> _);
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحصر وحدة `io` جميع كتل `unsafe` (في `load` و`store` و`call_3`)، فلا يتسرب أي `unsafe` إلى `kern`.
-2. تجمع وحدة `kern` المحمية بـ `#[forbid(unsafe_code)]` كل 8 عناصر عبر `_mm256_add_epi32` بعد تقليم الشرائح إلى `n`، ثم تعالج الذيل بـ `wrapping_add` دون المساس بما بعد `n`.
+1. تثبت `io::summon()` دعم `avx2` وقت التشغيل وتُعيد الرمز الخاص `Avx2Token` مرةً واحدة قبل دخول الحلقة.
+2. تحصر وحدة `io` جميع كتل `unsafe` داخل `load` و`store` (ومغلف الإرسال `invoke_with_token_3` في `simd_ops.rs`).
+
+ثم تعمل وحدة النواة بالكامل تحت `#[forbid(unsafe_code)]` فتقطع الشرائح بـ `as_chunks::<8>()` وتجمع الذيل بـ `wrapping_add`:
+
+```rust
+#![forbid(unsafe_code)]
+fn add_chunks8(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let n = a.len().min(b.len()).min(out.len());
+    let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    let (oc, or) = out[..n].as_chunks_mut::<8>();
+    for ((x, y), d) in ac.iter().zip(bc).zip(oc) {
+        for i in 0..8 { d[i] = x[i].wrapping_add(y[i]); }
+    }
+    for ((&x, &y), d) in ar.iter().zip(br).zip(or) { *d = x.wrapping_add(y); }
+}
+let mut out = [-1i32; 16];
+add_chunks8(&[1; 10], &[2; 16], &mut out);
+assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
+```
+
+**شرح خطوةً بخطوة:**
+1. تعمل النواة بالكامل تحت `#[forbid(unsafe_code)]` وتُقلّم الشرائح إلى `n` قبل معالجة الكتل الثمانية ثم الذيل بـ `wrapping_add`.
+2. تؤكّد `assert_eq!` عدم المساس بما بعد `n`، وعلى `x86_64` تستبدل الحلقة الداخلية بـ `_mm256_add_epi32` عبر `io::load`/`io::store` كما في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs).
 
 ### 1. مقارنة معمارية شاملة: `AVX2` مقابل `AVX-512` مقابل `NEON` مقابل `SVE/SVE2`
 

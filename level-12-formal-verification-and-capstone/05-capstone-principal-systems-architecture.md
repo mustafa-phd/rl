@@ -310,6 +310,10 @@ println!("capstone admission invariants verified");
 // capstone admission invariants verified
 ```
 
+**شرح خطوةً بخطوة:**
+1. ترفض `encode_and_push` الحمولة المتجاوزة لـ `16` بايت أولًا ثم تطبّق الضغط الارتدادي عند `q.len() >= cap`.
+2. عند اجتياز الفحصَين معًا تُدرج `seq` في الطابور `q`، فتثبت `assert_eq!` قبول `1` و`2` ورفض `3` عند الامتلاء.
+
 </details>
 
 ---

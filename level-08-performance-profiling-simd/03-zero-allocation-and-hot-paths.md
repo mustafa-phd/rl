@@ -367,6 +367,8 @@ append_csv(&mut buf, &[1, 2]);
 assert_eq!((buf.as_str(), buf.capacity()), ("1,2", initial_cap));
 ```
 
+**شرح مختصر:** تصفّر `buf.clear()` الطول مع إبقاء السعة المحجوزة (`initial_cap`)، فتعيد `append_csv` تنسيق السلسلة بصفر تخصيصات إضافية.
+
 </details>
 
 ## ملحق التحصين الإنتاجي: تصفير الذاكرة (`CWE-226`)، مخصّصات `tcache`، والتوازي التعليمي (`ILP`)
@@ -433,7 +435,6 @@ struct SessionKey([u8; 32]);
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn sum_u64_ilp4(xs: &[u64]) -> u64 {
     let (chunks, rem) = xs.as_chunks::<4>();
     let (mut a0, mut a1, mut a2, mut a3) = (0u64, 0u64, 0u64, 0u64);
@@ -446,11 +447,8 @@ fn sum_u64_ilp4(xs: &[u64]) -> u64 {
     let tail = rem.iter().copied().fold(0u64, u64::wrapping_add);
     a0.wrapping_add(a1).wrapping_add(a2).wrapping_add(a3).wrapping_add(tail)
 }
-
 let data: Vec<u64> = (1..=100).collect();
 assert_eq!(sum_u64_ilp4(&data), 5050);
-println!("ilp4_sum={}", sum_u64_ilp4(&data));
-// ilp4_sum=5050
 ```
 
 **شرح خطوةً بخطوة:**
@@ -468,12 +466,7 @@ println!("ilp4_sum={}", sum_u64_ilp4(&data));
 ```rust
 #![forbid(unsafe_code)]
 use std::fmt::{self, Write};
-
 struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
-impl<const N: usize> StackBuf<N> {
-    fn new() -> Self { Self { buf: [0; N], len: 0 } }
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
-}
 impl<const N: usize> Write for StackBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
@@ -483,11 +476,9 @@ impl<const N: usize> Write for StackBuf<N> {
         Ok(())
     }
 }
-let mut key = StackBuf::<32>::new();
+let mut key = StackBuf { buf: [0u8; 32], len: 0 };
 write!(&mut key, "req:{}:ok", 42).unwrap();
-assert_eq!(key.as_str(), "req:42:ok");
-println!("stack_key={}", key.as_str());
-// stack_key=req:42:ok
+assert_eq!(std::str::from_utf8(&key.buf[..key.len]).unwrap(), "req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
@@ -522,52 +513,53 @@ println!("ranges=({s1}..{e1}), ({s2}..{e2})");
 1. تحسب `next_aligned_range` إزاحة المحاذاة عبر `align_offset(align_of::<T>())` ثم تفحص الفيضان والسعة عبر `checked_add` و`end <= cap`.
 2. تُعيد الدالة نطاقَين منفصلين محاذيَين لـ `u64` ثم `u32` داخل المخزن نفسه دون أي تخصيص.
 
-والآن نجمع هذا المنطق في **`BumpArena`** المملوك عبر `NonNull<u8>` مع `Cell<usize>` و`reset(&mut self)` و`Drop`:
+والآن نطبّق نواة **`BumpArena`** فوق كتلة ثابتة السعة عبر `NonNull<u8>` و`Cell<usize>` لمنح مراجع `&mut T` متزامنة بلا إعادة تهيئة:
 
 ```rust
-use std::alloc::{Layout, alloc, dealloc};
-use std::cell::Cell;
-use std::ptr::NonNull;
-
-struct BumpArena { ptr: NonNull<u8>, cap: usize, cursor: Cell<usize> }
-impl BumpArena {
-    fn with_capacity(cap: usize) -> Self {
-        let layout = Layout::array::<u8>(cap).unwrap();
-        // SAFETY: `cap > 0` ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
-        let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
-        Self { ptr, cap, cursor: Cell::new(0) }
-    }
-    fn alloc<T: Copy>(&self, val: T) -> Option<&mut T> {
-        let cur = self.cursor.get();
-        // SAFETY: `cur <= self.cap` داخل الكتلة؛ والنطاق `start..end` محاذٍ ومنفصل حصريًا.
-        unsafe {
-            let start = cur.checked_add(self.ptr.as_ptr().add(cur).align_offset(align_of::<T>()))?;
-            let end = start.checked_add(size_of::<T>())?;
-            if end > self.cap { return None; }
-            self.cursor.set(end);
-            let slot = self.ptr.as_ptr().add(start).cast::<T>();
-            slot.write(val);
-            Some(&mut *slot)
-        }
-    }
-    fn reset(&mut self) { *self.cursor.get_mut() = 0; }
-}
-impl Drop for BumpArena {
-    fn drop(&mut self) {
-        // SAFETY: نفس المؤشر و`layout` من `with_capacity` بعد انتهاء كل المراجع.
-        unsafe { dealloc(self.ptr.as_ptr(), Layout::array::<u8>(self.cap).unwrap()) };
+use std::{cell::Cell, ptr::NonNull};
+fn alloc_from<T: Copy>(ptr: NonNull<u8>, cap: usize, cur: &Cell<usize>, val: T) -> Option<&mut T> {
+    let off = cur.get();
+    // SAFETY: `off <= cap` داخل الكتلة؛ والنطاق `start..end` محاذٍ ومنفصل حصريًا.
+    unsafe {
+        let start = off.checked_add(ptr.as_ptr().add(off).align_offset(align_of::<T>()))?;
+        let end = start.checked_add(size_of::<T>()).filter(|&e| e <= cap)?;
+        cur.set(end);
+        let slot = ptr.as_ptr().add(start).cast::<T>();
+        slot.write(val);
+        Some(&mut *slot)
     }
 }
-let mut arena = BumpArena::with_capacity(64);
-let (a, b) = (arena.alloc(10u64).unwrap(), arena.alloc(20u32).unwrap());
-*a += 5;
-assert_eq!((*a, *b, (a as *const u64 as usize) % 8), (15, 20, 0));
-arena.reset();
+let (mut buf, cur) = ([0u8; 32], Cell::new(0));
+assert_eq!(*alloc_from(NonNull::from(&mut buf[0]), buf.len(), &cur, 42u64).unwrap(), 42);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحتفظ `BumpArena` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة السعة لا تُعاد تهيئتها، فتظل `a` و`b` صالحتين معًا، ويضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند `reset()`.
-2. يحرّر `Drop` الكتلة الأصلية بـ `dealloc` فقط بعد أن يثبت مدقّق الاستعارة انتهاء جميع المراجع المستعارة من الساحة.
+1. تحتفظ `alloc_from` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة لا تُنقل، فتظل عدة مراجع `&mut T` صالحة معًا تحت `Stacked/Tree Borrows`.
+2. يضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند إعادة تعيين المؤشّر `cur`.
+
+وفي الخطوة الثانية نربط `with_capacity` و`reset(&mut self)` و`Drop` لتحرير الكتلة الأصلية عبر `dealloc` فقط بعد انتهاء كل المراجع المستعارة (راجع أيضًا التنفيذ العملي في [`examples/level-08-performance/src/lib.rs`](../examples/level-08-performance/src/lib.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`):
+
+```rust
+use std::{alloc::{Layout, alloc, dealloc}, cell::Cell, ptr::NonNull};
+struct OwnedArena { ptr: NonNull<u8>, layout: Layout, cursor: Cell<usize> }
+impl OwnedArena {
+    fn reset(&mut self) { *self.cursor.get_mut() = 0; }
+}
+impl Drop for OwnedArena {
+    fn drop(&mut self) {
+        // SAFETY: نفس المؤشر و`layout` بعد انتهاء كل المراجع.
+        unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
+    }
+}
+let layout = Layout::array::<u8>(64).unwrap();
+// SAFETY: الحجم 64 > 0 ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
+let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
+OwnedArena { ptr, layout, cursor: Cell::new(0) }.reset();
+```
+
+**شرح خطوةً بخطوة:**
+1. يطلب `reset(&mut self)` مرجعًا حصريًا فيمنع مدقّق الاستعارة أي إعادة تعيين ما دامت هناك مراجع حيّة من الساحة.
+2. يحرّر `OwnedArena::drop` الكتلة الأصلية عبر `dealloc` بنفس `layout` عند خروج القيمة من النطاق.
 
 ---
 
