@@ -1,7 +1,7 @@
 //! وحدة فرعية مستخرجة من `mod.rs` للحفاظ على حدّ 600 سطر.
 
 use super::*;
-use ex_guard_kit::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 
 pub(super) fn visit_type_aliases(
     parsed: &ParsedSource,
@@ -77,7 +77,7 @@ pub(super) fn impl_is_from_request_parts(
             let name = s.ident.to_string();
             name == "FromRequestParts"
                 || (path.segments.len() == 1
-                    && ex_guard_kit::ast::alias_resolves_to(&name, "FromRequestParts", aliases))
+                    && ex_ast_core::ast::alias_resolves_to(&name, "FromRequestParts", aliases))
         })
     })
 }
@@ -94,7 +94,7 @@ pub(super) fn type_is_ident_resolved(
             let name = seg.ident.to_string();
             name == target
                 || (tp.path.segments.len() == 1
-                    && ex_guard_kit::ast::alias_resolves_to(&name, target, aliases))
+                    && ex_ast_core::ast::alias_resolves_to(&name, target, aliases))
         }),
         _ => false,
     }
@@ -125,7 +125,7 @@ pub(super) fn type_is_string_slice_or_vec(
             let name = seg.ident.to_string();
             if (name == "Vec"
                 || (tp.path.segments.len() == 1
-                    && ex_guard_kit::ast::alias_resolves_to(&name, "Vec", aliases)))
+                    && ex_ast_core::ast::alias_resolves_to(&name, "Vec", aliases)))
                 && let PathArguments::AngleBracketed(ab) = &seg.arguments
             {
                 return ab.args.iter().any(|arg| {
@@ -149,7 +149,7 @@ pub(super) fn type_is_refcell_vec_string(
             let name = seg.ident.to_string();
             let is_refcell = name == "RefCell"
                 || (tp.path.segments.len() == 1
-                    && ex_guard_kit::ast::alias_resolves_to(&name, "RefCell", aliases));
+                    && ex_ast_core::ast::alias_resolves_to(&name, "RefCell", aliases));
             if is_refcell && let PathArguments::AngleBracketed(ab) = &seg.arguments {
                 return ab.args.iter().any(|arg| {
                     matches!(arg, GenericArgument::Type(inner) if type_is_string_slice_or_vec(inner, aliases))
@@ -237,7 +237,7 @@ pub(super) fn type_mentions_any_ident(
             || (single_seg
                 && targets
                     .iter()
-                    .any(|&t| ex_guard_kit::ast::alias_resolves_to(ident, t, aliases)))
+                    .any(|&t| ex_ast_core::ast::alias_resolves_to(ident, t, aliases)))
     };
     match ty {
         Type::Group(g) => type_mentions_any_ident(&g.elem, targets, aliases),
@@ -279,7 +279,7 @@ pub(super) fn impl_self_type_args_mention(ty: &Type, needle: &str) -> bool {
         return false;
     };
     ab.args.iter().any(|arg| {
-        matches!(arg, GenericArgument::Type(inner) if ex_guard_kit::shared::last_type_ident(inner).is_some_and(|n| n.to_string().contains(needle)))
+        matches!(arg, GenericArgument::Type(inner) if ex_ast_core::shared::last_type_ident(inner).is_some_and(|n| n.to_string().contains(needle)))
     })
 }
 
@@ -301,7 +301,7 @@ pub(super) fn trait_path_is_resolved(
         let name = seg.ident.to_string();
         name == target
             || (path.segments.len() == 1
-                && ex_guard_kit::ast::alias_resolves_to(&name, target, aliases))
+                && ex_ast_core::ast::alias_resolves_to(&name, target, aliases))
     })
 }
 
@@ -342,7 +342,7 @@ pub(super) fn audit_session_and_actor_impl(
         return;
     }
     let Some(raw_self_name) =
-        ex_guard_kit::shared::last_type_ident(&imp.self_ty).map(ToString::to_string)
+        ex_ast_core::shared::last_type_ident(&imp.self_ty).map(ToString::to_string)
     else {
         return;
     };

@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
     walk_expanded_items,
 };
-use ex_guard_kit::shared::attrs_have_test_fn_attr;
+use ex_ast_core::shared::attrs_have_test_fn_attr;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Lit, PathArguments, TraitItem, Type};
 
 use crate::security_audit::SecurityAuditFinding;

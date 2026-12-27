@@ -1,4 +1,4 @@
-//! مدقّقات المستوى 11 البنيوية عبر `syn` 2 AST و`ex_guard_kit::ast::walker`:
+//! مدقّقات المستوى 11 البنيوية عبر `syn` 2 AST و`ex_ast_core::ast::walker`:
 //! 1. مواصفة W3C `traceparent` (`audit_level11_traceparent`)
 //! 2. منع تواقيع `Signer::sign` الفارغة (`audit_level11_empty_signer`)
 //! 3. منع XOR/rotate القابل للعكس في الخزائن/HSM (`audit_level11_vault_xor`)
@@ -12,9 +12,9 @@ pub use vault_slsa::{audit_level11_slsa_gate, audit_level11_vault_xor};
 
 use std::collections::HashSet;
 
-use ex_guard_kit::ast::ParsedSource;
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
-use ex_guard_kit::shared::{item_attrs, last_type_ident};
+use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
+use ex_ast_core::shared::{item_attrs, last_type_ident};
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Lit, Member, Pat, Stmt, TraitItem};
 

@@ -10,5 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dev-dependencies]
-ex-guard-kit.workspace = true
+ex-guard-kit = { workspace = true, features = ["lifetime-audit", "safety", "taint"] }
 rl-alloc-counter.workspace = true

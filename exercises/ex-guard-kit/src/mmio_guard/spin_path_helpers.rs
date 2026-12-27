@@ -5,7 +5,7 @@ use syn::{Expr, ExprMatch, PointerMutability};
 use super::super::shadow::{call_matches_name, unwrap_transparent};
 use super::{SpinOutcome, analyze_spin_expr_ctx};
 use crate::ParsedSource;
-use crate::ast::{
+use ex_ast_core::ast::{
     ConstBoolScope, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
     expr_const_val_in, ident_eq, pat_matches_const_val,
 };

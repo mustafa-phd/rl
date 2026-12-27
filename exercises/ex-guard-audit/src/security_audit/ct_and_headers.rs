@@ -10,12 +10,12 @@ use std::collections::{HashMap, HashSet};
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 
 use super::{SecurityAuditFinding, impl_is_from_request_parts, visit_impls};
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, attrs_is_false_in_prod,
     attrs_is_test_only, pat_binds_ident, walk_expanded_items, walk_reachable_block,
 };
-use ex_guard_kit::shared::{attrs_have_test_fn_attr, last_type_ident};
+use ex_ast_core::shared::{attrs_have_test_fn_attr, last_type_ident};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
@@ -83,7 +83,7 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
         // outer helper, but detect local items that shadow `black_box` and allow `Item::Const`
         // so `walk_reachable_block` binds local const booleans.
         ReachableEvent::Stmt(Stmt::Item(item)) => {
-            if is_skipped_prod_attrs(ex_guard_kit::shared::item_attrs(item)) {
+            if is_skipped_prod_attrs(ex_ast_core::shared::item_attrs(item)) {
                 return WalkAction::SkipChildren;
             }
             if item_shadows_black_box(item) {

@@ -13,10 +13,10 @@ pub use zeroize_rule::audit_stack_buf_zeroize;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use ex_guard_kit::ast::walker::{
+use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     MacroTokenItem, MacroWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only,
     walk_macro_tokens,
 };
@@ -31,7 +31,7 @@ fn line_of(span: proc_macro2::Span) -> usize {
 }
 
 fn type_root_ident_str(ty: &Type) -> Option<String> {
-    ex_guard_kit::shared::extract_type_ident(ty).map(ToString::to_string)
+    ex_ast_core::shared::extract_type_ident(ty).map(ToString::to_string)
 }
 
 fn has_derive_ident(attrs: &[syn::Attribute], target: &str) -> bool {
@@ -53,7 +53,7 @@ fn has_derive_ident(attrs: &[syn::Attribute], target: &str) -> bool {
     false
 }
 
-use ex_guard_kit::shared::{
+use ex_ast_core::shared::{
     attrs_have_test_fn_attr as has_test_fn_attr, item_attrs,
     visit_prod_mod_items as walk_items_prod,
 };

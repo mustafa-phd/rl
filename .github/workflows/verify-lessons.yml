@@ -174,8 +174,11 @@ jobs:
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 
+      - name: Run ex-ast-core helper crate tests
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-ast-core --all-features
+
       - name: Run ex-guard-kit helper crate tests
-        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit --all-features
 
       - name: Run ex-guard-audit helper crate tests
         run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit
@@ -185,6 +188,24 @@ jobs:
 
       - name: Verify starter exercises workspace compiles (all features)
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
+
+      - name: Verify ex-ast-core compiles without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-ast-core --no-default-features --no-run
+
+      - name: Run ex-ast-core doctests without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-ast-core --no-default-features --doc
+
+      - name: Run Clippy on ex-ast-core without default features
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-ast-core --no-default-features --all-targets -- -D warnings
+
+      - name: Verify ex-guard-kit compiles without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit --no-default-features --no-run
+
+      - name: Run ex-guard-kit doctests without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit --no-default-features --doc
+
+      - name: Run Clippy on ex-guard-kit without default features
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit --no-default-features --all-targets -- -D warnings
 
       - name: Verify ex-01-ownership compiles without default features
         run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-01-ownership --no-default-features --no-run

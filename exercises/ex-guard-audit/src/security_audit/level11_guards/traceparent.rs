@@ -1,8 +1,8 @@
 //! مدقّق مواصفة W3C `traceparent` عبر `syn` 2 AST.
 
-use ex_guard_kit::ast::ParsedSource;
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_guard_kit::shared::last_type_ident;
+use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use ex_ast_core::shared::last_type_ident;
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, Member, Pat, Stmt, UnOp};
 

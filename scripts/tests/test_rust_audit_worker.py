@@ -357,27 +357,31 @@ class RustAuditWorkerTests(unittest.TestCase):
             worker.close()
 
     def test_freshness_tracks_both_ex_guard_kit_and_ex_guard_audit(self) -> None:
-        """`_is_ex_guard_audit_fresh` invalidates when either `ex-guard-kit` or `ex-guard-audit` changes."""
+        """`_is_ex_guard_audit_fresh` invalidates when `ex-ast-core`, `ex-guard-kit`, or `ex-guard-audit` changes."""
         with tempfile.TemporaryDirectory() as tmp:
             ex_dir = pathlib.Path(tmp) / "exercises"
+            core_src = ex_dir / "ex-ast-core" / "src"
             kit_src = ex_dir / "ex-guard-kit" / "src"
             audit_src = ex_dir / "ex-guard-audit" / "src"
+            core_src.mkdir(parents=True)
             kit_src.mkdir(parents=True)
             audit_src.mkdir(parents=True)
 
             ws_toml = ex_dir / "Cargo.toml"
+            core_toml = ex_dir / "ex-ast-core" / "Cargo.toml"
             kit_toml = ex_dir / "ex-guard-kit" / "Cargo.toml"
             audit_toml = ex_dir / "ex-guard-audit" / "Cargo.toml"
+            core_lib = core_src / "lib.rs"
             kit_lib = kit_src / "lib.rs"
             audit_lib = audit_src / "lib.rs"
             bin_path = ex_dir / "target" / "release" / "ex-guard-audit"
             bin_path.parent.mkdir(parents=True)
 
-            for p in (ws_toml, kit_toml, audit_toml, kit_lib, audit_lib, bin_path):
+            for p in (ws_toml, core_toml, kit_toml, audit_toml, core_lib, kit_lib, audit_lib, bin_path):
                 p.write_text("", encoding="utf-8")
 
             base_ts = 1_700_000_000.0
-            for p in (ws_toml, kit_toml, audit_toml, kit_lib, audit_lib):
+            for p in (ws_toml, core_toml, kit_toml, audit_toml, core_lib, kit_lib, audit_lib):
                 os.utime(p, (base_ts, base_ts))
             os.utime(bin_path, (base_ts + 10.0, base_ts + 10.0))
             self.assertTrue(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
@@ -390,6 +394,12 @@ class RustAuditWorkerTests(unittest.TestCase):
             os.utime(audit_lib, (base_ts, base_ts))
             self.assertTrue(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
             os.utime(kit_lib, (base_ts + 20.0, base_ts + 20.0))
+            self.assertFalse(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+
+            # Reset kit_lib; newer file in ex-ast-core also invalidates binary
+            os.utime(kit_lib, (base_ts, base_ts))
+            self.assertTrue(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+            os.utime(core_lib, (base_ts + 20.0, base_ts + 20.0))
             self.assertFalse(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
 
 

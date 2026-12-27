@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use ex_guard_kit::ast::{attrs_has_cfg_ident, attrs_is_test_only};
+use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{ImplItem, Item};
@@ -32,7 +32,7 @@ fn line_col_to_char_offset(
     base.saturating_add(col_0based).min(total_chars)
 }
 
-use ex_guard_kit::shared::item_attrs as item_attrs_slice;
+use ex_ast_core::shared::item_attrs as item_attrs_slice;
 
 pub(crate) fn collect_cfg_test_spans_and_lines(
     raw_src: &str,

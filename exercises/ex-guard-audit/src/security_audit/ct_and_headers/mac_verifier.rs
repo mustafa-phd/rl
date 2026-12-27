@@ -1,10 +1,10 @@
 //! مدقّق الزمن الثابت لدوّال التحقق من MAC/HMAC/التوقيع (`mac_verifier_ct`).
 
-use ex_guard_kit::ast::{
+use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, has_reachable_short_circuit_on_tainted_bindings_with_source,
     walk_expanded_items,
 };
-use ex_guard_kit::shared::attrs_have_test_fn_attr;
+use ex_ast_core::shared::attrs_have_test_fn_attr;
 use syn::{Attribute, Block, FnArg, ImplItem, Item, Pat, Signature, TraitItem};
 
 use super::scan_helpers::block_is_pure_stub;

@@ -166,7 +166,7 @@ pub(super) fn pat_binding_name(pat: &Pat) -> Option<String> {
     }
 }
 
-pub(super) use ex_guard_kit::shared::{
+pub(super) use ex_ast_core::shared::{
     compute_line_starts, extract_type_ident, line_col_to_byte_clamped as line_col_to_byte,
 };
 

@@ -8,63 +8,11 @@ mod shadow;
 mod spin_path;
 mod wait_ready;
 
-use shadow::parsed_has_type_or_macro_shadow;
-pub(crate) use shadow::{ZeroizeOutcome, body_has_ufcs_ptr_volatile_call};
+pub(crate) use shadow::body_has_ufcs_ptr_volatile_call;
 use wait_ready::ReadOutcome;
 
 use crate::ParsedSource;
-use crate::ast::FnBody;
-
-pub(crate) fn check_mmio_symbol_shadowing(
-    parsed: &ParsedSource,
-    file_label: &str,
-    symbols: &[&str],
-    guidance: &str,
-) -> Result<(), String> {
-    if symbols.iter().any(|&sym| !parsed.fn_bodies(sym).is_empty()) {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `{}` في `{file_label}`؛ {guidance}",
-            symbols.join("` أو `")
-        ));
-    }
-    let use_aliases = parsed.use_aliases();
-    if symbols.iter().any(|&sym| use_aliases.contains_key(sym)) {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `{}` في `{file_label}`؛ {guidance}",
-            symbols.join("` أو `")
-        ));
-    }
-    if symbols
-        .iter()
-        .any(|&sym| parsed.has_const_or_static_item(sym))
-    {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع تعريف ثابت (`const`) أو متغير ساكن (`static`) باسم `{}` في `{file_label}`؛ {guidance}",
-            symbols.join("` أو `")
-        ));
-    }
-    if parsed_has_type_or_macro_shadow(parsed, symbols) {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع تعريف بنية أو متغير تعداد أو ماكرو (`macro_rules!`) يظلّل `{}` في `{file_label}`؛ {guidance}",
-            symbols.join("` أو `")
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn check_fn_local_shadowing(
-    body: &FnBody<'_>,
-    fn_label: &str,
-    symbols: &[&str],
-) -> Result<(), String> {
-    if symbols.iter().any(|&sym| body.has_local_binding(sym)) {
-        return Err(format!(
-            "انتهاك التظليل: يُمنع ربط متغير أو إغلاق محلي باسم `{}` داخل `{fn_label}`.",
-            symbols.join("` أو `")
-        ));
-    }
-    Ok(())
-}
+use crate::symbol_shadow::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
 
 /// يتحقق من أن `VolatileReg::read` و`VolatileReg::write` تنفّذان وصولًا متطايرًا حقيقيًا
 /// (`read_volatile`/`write_volatile`) داخل كتلة `unsafe { ... }` صريحة دون تظليل محلي
@@ -255,7 +203,7 @@ fn self_helper_unconditionally_reads(
         if !visited.insert(id) {
             return false;
         }
-        let mut cb = crate::ast::ConstBoolScope::for_block(helper.block());
+        let mut cb = ex_ast_core::ast::ConstBoolScope::for_block(helper.block());
         let mut lbls = Vec::new();
         let ok = analyze_read_block(
             helper.block(),
@@ -274,28 +222,28 @@ fn self_helper_unconditionally_reads(
 fn analyze_read_match(
     em: &syn::ExprMatch,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     lbls: &mut Vec<String>,
     visited: &mut std::collections::HashSet<usize>,
     depth: usize,
 ) -> ReadOutcome {
     let scrut = analyze_read_expr(&em.expr, parsed, cb, lbls, visited, depth);
-    let sv = crate::ast::expr_const_val_in(&em.expr, cb);
+    let sv = ex_ast_core::ast::expr_const_val_in(&em.expr, cb);
     let mut arms = ReadOutcome::empty();
     for arm in &em.arms {
         if let Some(ref v) = sv
-            && crate::ast::pat_matches_const_val(&arm.pat, v) == Some(false)
+            && ex_ast_core::ast::pat_matches_const_val(&arm.pat, v) == Some(false)
         {
             continue;
         }
         let cp = cb.enter_scope();
         if let Some(ref v) = sv {
-            crate::ast::bind_pat_const_val_in(cb, &arm.pat, v);
+            ex_ast_core::ast::bind_pat_const_val_in(cb, &arm.pat, v);
         }
         let dead = arm
             .guard
             .as_ref()
-            .is_some_and(|(_, g)| crate::ast::expr_const_bool_in(g, cb) == Some(false));
+            .is_some_and(|(_, g)| ex_ast_core::ast::expr_const_bool_in(g, cb) == Some(false));
         if !dead {
             arms = arms.union(analyze_read_expr(
                 &arm.body, parsed, cb, lbls, visited, depth,
@@ -304,7 +252,7 @@ fn analyze_read_match(
         cb.leave_scope(cp);
         if let Some(ref v) = sv
             && arm.guard.is_none()
-            && crate::ast::pat_matches_const_val(&arm.pat, v) == Some(true)
+            && ex_ast_core::ast::pat_matches_const_val(&arm.pat, v) == Some(true)
         {
             break;
         }
@@ -315,7 +263,7 @@ fn analyze_read_match(
 fn analyze_read_expr(
     expr: &syn::Expr,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     lbls: &mut Vec<String>,
     visited: &mut std::collections::HashSet<usize>,
     depth: usize,
@@ -324,9 +272,9 @@ fn analyze_read_expr(
     match shadow::unwrap_transparent(expr) {
         Expr::MethodCall(mc) => {
             if shadow::expr_is_self_ident(&mc.receiver)
-                && (crate::ast::ident_eq(&mc.method, "read")
+                && (ex_ast_core::ast::ident_eq(&mc.method, "read")
                     || self_helper_unconditionally_reads(
-                        &crate::ast::ident_name(&mc.method),
+                        &ex_ast_core::ast::ident_name(&mc.method),
                         parsed,
                         visited,
                         depth,
@@ -345,7 +293,7 @@ fn analyze_read_expr(
                     || matches!(
                         shadow::unwrap_transparent(&ec.func),
                         Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
-                            self_helper_unconditionally_reads(&crate::ast::ident_name(&s.ident), parsed, visited, depth)
+                            self_helper_unconditionally_reads(&ex_ast_core::ast::ident_name(&s.ident), parsed, visited, depth)
                         })
                     ))
             {
@@ -370,7 +318,7 @@ fn analyze_read_expr(
             if let Some(lt) = &brk.label
                 && let Some(idx) = lbls
                     .iter()
-                    .rposition(|l| l == &crate::ast::ident_name(&lt.ident))
+                    .rposition(|l| l == &ex_ast_core::ast::ident_name(&lt.ident))
             {
                 return if idx < 32 {
                     base.seq(ReadOutcome::brk_no(1u32 << idx))
@@ -387,7 +335,7 @@ fn analyze_read_expr(
                 return analyze_read_block(&eb.block, parsed, cb, lbls, visited, depth);
             };
             let idx = lbls.len();
-            lbls.push(crate::ast::ident_name(&lbl.name.ident));
+            lbls.push(ex_ast_core::ast::ident_name(&lbl.name.ident));
             let mut r = analyze_read_block(&eb.block, parsed, cb, lbls, visited, depth);
             lbls.pop();
             if idx < 32 {
@@ -413,7 +361,7 @@ fn analyze_read_expr(
                         analyze_read_expr(eb, parsed, cb, lbls, visited, depth)
                     })
             };
-            let bo = match crate::ast::expr_const_bool_in(&eif.cond, cb) {
+            let bo = match ex_ast_core::ast::expr_const_bool_in(&eif.cond, cb) {
                 Some(true) => {
                     analyze_read_block(&eif.then_branch, parsed, cb, lbls, visited, depth)
                 }
@@ -451,7 +399,7 @@ fn analyze_read_expr(
 fn analyze_read_binary(
     eb: &syn::ExprBinary,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     lbls: &mut Vec<String>,
     visited: &mut std::collections::HashSet<usize>,
     depth: usize,
@@ -462,11 +410,11 @@ fn analyze_read_binary(
             &eb.right, parsed, cb, lbls, visited, depth,
         ));
     }
-    if crate::ast::binary_rhs_is_dead(cb, eb) {
+    if ex_ast_core::ast::binary_rhs_is_dead(cb, eb) {
         return l;
     }
     let r = analyze_read_expr(&eb.right, parsed, cb, lbls, visited, depth);
-    let lv = crate::ast::expr_const_bool_in(&eb.left, cb);
+    let lv = ex_ast_core::ast::expr_const_bool_in(&eb.left, cb);
     let uncond = (matches!(eb.op, syn::BinOp::And(_)) && lv == Some(true))
         || (matches!(eb.op, syn::BinOp::Or(_)) && lv == Some(false));
     l.seq(if uncond {
@@ -479,7 +427,7 @@ fn analyze_read_binary(
 fn analyze_read_block(
     block: &syn::Block,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     lbls: &mut Vec<String>,
     visited: &mut std::collections::HashSet<usize>,
     depth: usize,
@@ -500,7 +448,7 @@ fn analyze_read_block(
                         e
                     }
                 });
-                crate::ast::bind_local_const_bool(
+                ex_ast_core::ast::bind_local_const_bool(
                     cb,
                     &local.pat,
                     local.init.as_ref().map(|i| i.expr.as_ref()),
@@ -510,7 +458,7 @@ fn analyze_read_block(
             syn::Stmt::Expr(expr, _) => analyze_read_expr(expr, parsed, cb, lbls, visited, depth),
             syn::Stmt::Macro(sm) if shadow::macro_is_diverging(&sm.mac) => ReadOutcome::exits(),
             syn::Stmt::Item(syn::Item::Const(ic)) => {
-                crate::ast::bind_const_item_bool(cb, ic);
+                ex_ast_core::ast::bind_const_item_bool(cb, ic);
                 ReadOutcome::no_read()
             }
             syn::Stmt::Item(_) | syn::Stmt::Macro(_) => ReadOutcome::no_read(),
@@ -527,7 +475,7 @@ fn analyze_read_block(
 fn while_cond_unconditionally_reads(
     cond: &syn::Expr,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     visited: &mut std::collections::HashSet<usize>,
 ) -> bool {
     let mut lbls = Vec::new();
@@ -536,7 +484,7 @@ fn while_cond_unconditionally_reads(
     }
     if let syn::Expr::Binary(eb) = shadow::unwrap_transparent(cond)
         && matches!(eb.op, syn::BinOp::And(_))
-        && crate::ast::expr_const_bool_in(&eb.left, cb) != Some(false)
+        && ex_ast_core::ast::expr_const_bool_in(&eb.left, cb) != Some(false)
     {
         return while_cond_unconditionally_reads(&eb.left, parsed, cb, visited)
             || while_cond_unconditionally_reads(&eb.right, parsed, cb, visited);
@@ -547,7 +495,7 @@ fn while_cond_unconditionally_reads(
 fn block_unconditionally_reads_self(
     block: &syn::Block,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     visited: &mut std::collections::HashSet<usize>,
 ) -> bool {
     analyze_read_block(block, parsed, cb, &mut Vec::new(), visited, 0).is_unconditional_in_loop()
@@ -556,43 +504,8 @@ fn block_unconditionally_reads_self(
 fn expr_unconditionally_reads_self(
     expr: &syn::Expr,
     parsed: &ParsedSource,
-    cb: &mut crate::ast::ConstBoolScope,
+    cb: &mut ex_ast_core::ast::ConstBoolScope,
     visited: &mut std::collections::HashSet<usize>,
 ) -> bool {
     analyze_read_expr(expr, parsed, cb, &mut Vec::new(), visited, 0).is_unconditional_in_loop()
-}
-
-fn analyze_fence_block(
-    block: &syn::Block,
-    source: Option<&ParsedSource>,
-    labels: &mut Vec<String>,
-) -> shadow::FenceOutcome {
-    use shadow::FenceOutcome;
-    let mut acc = FenceOutcome::no_hit();
-    for stmt in &block.stmts {
-        let so = match stmt {
-            syn::Stmt::Local(l) => l.init.as_ref().map_or(FenceOutcome::no_hit(), |i| {
-                let eo = wait_ready::analyze_fence_expr(&i.expr, source, labels);
-                i.diverge.as_ref().map_or(eo, |(_, div)| {
-                    let d = wait_ready::analyze_fence_expr(div, source, labels);
-                    eo.seq(FenceOutcome::no_hit().union(d))
-                })
-            }),
-            syn::Stmt::Expr(e, _) => wait_ready::analyze_fence_expr(e, source, labels),
-            _ => FenceOutcome::no_hit(),
-        };
-        acc = acc.seq(so);
-        if (acc.ft & 0b111) == 0 {
-            break;
-        }
-    }
-    acc
-}
-
-pub(crate) fn block_has_unconditional_compiler_fence_seq_cst(
-    block: &syn::Block,
-    source: Option<&ParsedSource>,
-) -> bool {
-    let o = analyze_fence_block(block, source, &mut Vec::new());
-    (o.ft & 0b001100) != 0 && (o.ft & 0b110011) == 0
 }

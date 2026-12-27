@@ -153,6 +153,7 @@ impl DrillContract {
     }
 
     /// يفعّل فحص توثيق `// SAFETY:` التلقائي لجميع كتل `unsafe { ... }` في ملف التدريب.
+    #[cfg(feature = "safety")]
     #[must_use]
     pub fn require_unsafe_safety_comments(mut self) -> Self {
         self.check_safety_comments = true;
@@ -161,6 +162,7 @@ impl DrillContract {
 
     /// يفرض وجود كتلة `unsafe { ... }` داخل الدالة `fn_name` ويفعّل تلقائيًا
     /// فحص تعليقات `// SAFETY:` عبر `check_safety_comments_for_parsed`.
+    #[cfg(all(feature = "safety", feature = "taint"))]
     #[must_use]
     pub fn require_unsafe_in_fn(mut self, fn_name: &'static str) -> Self {
         self.check_safety_comments = true;
@@ -171,6 +173,7 @@ impl DrillContract {
 
     /// يفرض استدعاء `callee` فعليًا داخل كتلة `unsafe { ... }` صريحة ضمن الدالة الوحيدة `fn_name`
     /// (لإحباط كتل `unsafe {}` التمويهية المنفصلة عن الاستدعاء) ويفعّل تلقائيًا فحص تعليقات `// SAFETY:`.
+    #[cfg(all(feature = "safety", feature = "taint"))]
     #[must_use]
     pub fn require_call_in_unsafe_block(
         mut self,
@@ -185,6 +188,7 @@ impl DrillContract {
 
     /// يفرض أن تستدعي `fn_name` الوصول المتطاير الحقيقي (`core::ptr::read_volatile`/`write_volatile`
     /// أو أساليب المؤشر) داخل كتلة `unsafe` بلا تفرّع/حلقة وبلا تظليل محلي مع تدفّق المعاملات المسمّاة.
+    #[cfg(feature = "mmio-guard")]
     #[must_use]
     pub fn require_volatile_mmio_fn(
         mut self,
@@ -207,6 +211,7 @@ impl DrillContract {
 
     // security-drift-lint: allow(ct_helpers)
     /// يفرض تنفيذ مقارنة ثابتة الزمن (`^`/`|` + `black_box`) بلا اختصار قصير الدائرة أو خروج مبكر.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_ct_eq_fn(mut self, fn_name: &'static str) -> Self {
         self.rules.push(ContractRule::RequireCtEqFn { fn_name });
@@ -215,6 +220,7 @@ impl DrillContract {
 
     // security-drift-lint: allow(ct_helpers)
     /// يفرض تفويض أسلوب مقارنة ثابتة الزمن إلى `delegate_fn` بتمرير `self` والوسيط أو تنفيذًا بتّيًا ثابت الزمن.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_ct_eq_method(
         mut self,
@@ -231,6 +237,7 @@ impl DrillContract {
     }
 
     /// يفرض تنفيذ اختيار عدد صحيح ثابت الزمن بلا تفرّع أو `unsafe` مع قناع بتّي و`black_box`.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_branchless_ct_select(mut self, fn_name: &'static str) -> Self {
         self.rules
@@ -239,6 +246,7 @@ impl DrillContract {
     }
 
     /// يفرض التصفير المتطاير داخل حلقة مع `compiler_fence(Ordering::SeqCst)` وحظر `.fill(0)`.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_volatile_zeroize_fn(
         mut self,
@@ -251,6 +259,7 @@ impl DrillContract {
     }
 
     /// يفرض تنفيذ `Drop` على `type_name` بتمرير `self` إلى `zeroize_fn` وحظر `.fill(0)` و`panicking()`.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_zeroize_drop_impl(
         mut self,
@@ -265,6 +274,7 @@ impl DrillContract {
     }
 
     /// يفرض مقارنة `PKCE` ثابتة الزمن عبر أحد المساعدين المسموحين أو تراكم بتّي ثابت الزمن.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_pkce_ct_fn(
         mut self,
@@ -279,6 +289,7 @@ impl DrillContract {
     }
 
     /// يفرض حساب طول `PAE` بأمان ضد الفيضان والتخصيص المسبق للـ `Vec`.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_pae_overflow_guard(mut self, fn_name: &'static str) -> Self {
         self.rules
@@ -287,6 +298,7 @@ impl DrillContract {
     }
 
     /// يفرض تدفّق وسم `MAC` وبصمة `PKCE` إلى دوال المقارنة ثابتة الزمن بلا مقارنات قصيرة الدائرة.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_gateway_ct_flows(
         mut self,
@@ -304,6 +316,7 @@ impl DrillContract {
 
     /// يفرض فحصًا ثابت الزمن بتراكم بتّي (`|`/`|=`/`^`/`^=`) على المعاملات السرية المحدّدة بالموضع
     /// دون مقارنات قصيرة الدائرة أو أساليب تكرار قصيرة الدائرة أو خروج مبكر من الحلقات.
+    #[cfg(feature = "taint")]
     #[must_use]
     pub fn require_positional_secret_ct_accum(
         mut self,

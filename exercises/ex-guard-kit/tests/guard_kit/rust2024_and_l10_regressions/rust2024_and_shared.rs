@@ -1,4 +1,4 @@
-use ex_guard_kit::shared::{
+use ex_ast_core::shared::{
     attrs_have_test_fn_attr, compute_line_ranges, compute_line_starts,
     contains_ascii_case_insensitive, extract_type_ident, item_attrs, item_is_skipped_in_prod,
     last_type_ident, line_col_to_byte, line_col_to_byte_clamped, visit_prod_mod_items,

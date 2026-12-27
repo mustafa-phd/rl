@@ -189,9 +189,11 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
         ContractRule::UniqueFn { fn_name }
         | ContractRule::RequirePubFn { fn_name }
         | ContractRule::ForbidUnsafeInFn { fn_name }
-        | ContractRule::RequireUnsafeFn { fn_name }
-        | ContractRule::RequireUnsafeBlockInFn { fn_name }
-        | ContractRule::RequireCtEqFn { fn_name }
+        | ContractRule::RequireUnsafeFn { fn_name } => symbols.push(*fn_name),
+        #[cfg(all(feature = "safety", feature = "taint"))]
+        ContractRule::RequireUnsafeBlockInFn { fn_name } => symbols.push(*fn_name),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireCtEqFn { fn_name }
         | ContractRule::RequireBranchlessCtSelect { fn_name }
         | ContractRule::RequirePaeOverflowGuard { fn_name } => symbols.push(*fn_name),
         ContractRule::RequireFnSigIdents { fn_name, idents } => {
@@ -237,28 +239,36 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
             symbols.push(*fn_name);
             symbols.extend(macros.iter().copied());
         }
-        ContractRule::ForbidCallInFn { fn_name, callee }
-        | ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
+        ContractRule::ForbidCallInFn { fn_name, callee } => {
+            symbols.extend([*fn_name, *callee]);
+        }
+        #[cfg(all(feature = "safety", feature = "taint"))]
+        ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
             symbols.extend([*fn_name, *callee]);
         }
         ContractRule::RequireParamOwnedType { fn_name, type_name } => {
             symbols.extend([*fn_name, *type_name]);
         }
+        #[cfg(feature = "mmio-guard")]
         ContractRule::RequireVolatileMmioFn {
             fn_name, intrinsic, ..
         } => symbols.extend([*fn_name, *intrinsic]),
+        #[cfg(feature = "taint")]
         ContractRule::RequireCtEqMethod {
             type_name,
             method_name,
             delegate_fn,
         } => symbols.extend([*type_name, *method_name, *delegate_fn]),
+        #[cfg(feature = "taint")]
         ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
             symbols.extend([*fn_name, *buf_param]);
         }
+        #[cfg(feature = "taint")]
         ContractRule::RequireZeroizeDropImpl {
             type_name,
             zeroize_fn,
         } => symbols.extend([*type_name, *zeroize_fn]),
+        #[cfg(feature = "taint")]
         ContractRule::RequirePkceCtFn {
             fn_name,
             allowed_ct_helpers,
@@ -266,11 +276,87 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
             symbols.push(*fn_name);
             symbols.extend(allowed_ct_helpers.iter().copied());
         }
+        #[cfg(feature = "taint")]
         ContractRule::RequireGatewayCtFlows {
             fn_name,
             mac_producer,
             pkce_field,
         } => symbols.extend([*fn_name, *mac_producer, *pkce_field]),
         _ => {}
+    }
+}
+
+#[allow(unused_variables)]
+pub(super) fn eval_security_and_custom_rule(
+    rule: &ContractRule,
+    label: &str,
+    raw_src: &str,
+    parsed: &ParsedSource,
+) -> Result<(), String> {
+    match rule {
+        #[cfg(feature = "mmio-guard")]
+        ContractRule::RequireVolatileMmioFn {
+            fn_name,
+            intrinsic,
+            required_tainted_params,
+        } => security_rules::eval_volatile_mmio_fn(
+            parsed,
+            label,
+            fn_name,
+            intrinsic,
+            *required_tainted_params,
+        ),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireCtEqFn { fn_name } => {
+            security_rules::eval_ct_eq_fn(parsed, label, fn_name)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireCtEqMethod {
+            type_name,
+            method_name,
+            delegate_fn,
+        } => security_rules::eval_ct_eq_method(parsed, label, type_name, method_name, delegate_fn),
+        #[cfg(feature = "taint")]
+        ContractRule::RequireBranchlessCtSelect { fn_name } => {
+            security_rules::eval_branchless_ct_select(parsed, label, fn_name)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
+            security_rules::eval_volatile_zeroize_fn(parsed, label, fn_name, buf_param)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireZeroizeDropImpl {
+            type_name,
+            zeroize_fn,
+        } => security_rules::eval_zeroize_drop_impl(parsed, label, type_name, zeroize_fn),
+        #[cfg(feature = "taint")]
+        ContractRule::RequirePkceCtFn {
+            fn_name,
+            allowed_ct_helpers,
+        } => security_rules::eval_pkce_ct_fn(parsed, label, fn_name, allowed_ct_helpers),
+        #[cfg(feature = "taint")]
+        ContractRule::RequirePaeOverflowGuard { fn_name } => {
+            security_rules::eval_pae_overflow_guard(parsed, label, fn_name)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireGatewayCtFlows {
+            fn_name,
+            mac_producer,
+            pkce_field,
+        } => {
+            security_rules::eval_gateway_ct_flows(parsed, label, fn_name, mac_producer, pkce_field)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequirePositionalSecretCtAccum {
+            fn_name,
+            secret_param_indices,
+        } => security_rules::eval_positional_secret_ct_accum(
+            parsed,
+            label,
+            fn_name,
+            secret_param_indices,
+        ),
+        ContractRule::Custom(check) => check(parsed, raw_src),
+        _ => unreachable!(),
     }
 }

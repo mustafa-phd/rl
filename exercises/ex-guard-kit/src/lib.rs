@@ -1,9 +1,9 @@
-//! حزمة التحقق البنيوي (`syn` 2 AST) ومشغّل التدريبات الموحّد (`DrillSuite`)
+//! حزمة مشغّل التدريبات الموحّد (`DrillSuite`) وعقود التحقق (`DrillContract`)
 //! لمساحة عمل المختبرات العملية (`exercises/`).
 //!
-//! تُضاف هذه الحزمة حصريًا تحت `[dev-dependencies]` حتى تبقى جميع مختبرات المتعلّم
-//! بصفر تبعيات خارجية وقت التشغيل، وتظل `ex-10-nostd-mmio` قابلة للبناء تحت
-//! `#![cfg_attr(not(test), no_std)]`.
+//! تعتمد هذه الحزمة على النواة المشتركة `ex-ast-core` وتُفعِّل وحدات النطاق المتخصصة
+//! (`mmio-guard`, `streaming`, `safety`, `lifetime-audit`, `taint`) اختياريًا عبر ميزات Cargo
+//! حتى تبني كل حزمة تمرين الوحدات التي تستدعيها فعليًا فقط.
 //!
 //! # مثال سريع
 //!
@@ -26,40 +26,47 @@
 
 #![forbid(unsafe_code)]
 
-pub mod ast;
 pub mod contract;
 pub mod drills;
-#[doc(hidden)]
-pub mod hygiene_test_support;
-pub mod lifetime_audit;
+#[cfg(feature = "mmio-guard")]
 pub mod mmio_guard;
-pub mod safety;
-#[doc(hidden)]
-pub mod shared;
+#[cfg(feature = "streaming")]
 pub mod streaming;
-pub mod verifier_audit;
+#[cfg(feature = "taint")]
+mod symbol_shadow;
 
-pub use ast::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
+pub use ex_ast_core::ast;
+#[cfg(feature = "lifetime-audit")]
+pub use ex_ast_core::lifetime_audit;
+#[cfg(feature = "safety")]
+pub use ex_ast_core::safety;
+pub use ex_ast_core::verifier_audit;
+
 pub use contract::{
     BypassCase, BypassMutator, DrillContract, assert_guard_rejects_bypasses,
     mutate_inject_unsafe_helper, mutate_prepend_decoy, mutate_pub_crate_field, mutate_pub_field,
     mutate_pub_sealed_mod,
 };
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
-pub use lifetime_audit::{
-    UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,
+pub use ex_ast_core::{
+    FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource, VerifierAuditFinding,
+    VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers, audit_verifier_sealing,
+    check_verifier_sealing,
 };
-pub use mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
-pub use safety::{
+#[cfg(feature = "safety")]
+pub use ex_ast_core::{
     SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
     check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
 };
+#[cfg(feature = "lifetime-audit")]
+pub use ex_ast_core::{
+    UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,
+};
+#[cfg(feature = "mmio-guard")]
+pub use mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
+#[cfg(feature = "streaming")]
 pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
     StreamingViolation,
-};
-pub use verifier_audit::{
-    VerifierAuditFinding, VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers,
-    audit_verifier_sealing, check_verifier_sealing,
 };

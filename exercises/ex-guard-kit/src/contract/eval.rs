@@ -2,9 +2,11 @@
 
 mod rules;
 
-use crate::ast::ParsedSource;
-use crate::safety::check_safety_comments_for_parsed;
+use ex_ast_core::ast::ParsedSource;
+#[cfg(feature = "safety")]
+use ex_ast_core::safety::check_safety_comments_for_parsed;
 
+#[cfg(feature = "taint")]
 use super::security_rules;
 use super::{ContractRule, DrillContract};
 
@@ -31,6 +33,7 @@ impl DrillContract {
             eval_contract_rule(rule, label, raw_src, parsed)?;
         }
 
+        #[cfg(feature = "safety")]
         if self.check_safety_comments {
             check_safety_comments_for_parsed(raw_src, parsed)?;
         }
@@ -85,11 +88,16 @@ fn eval_contract_rule(
         | ContractRule::RequireFnCalls { .. }
         | ContractRule::RequireFnMacroCalls { .. }
         | ContractRule::ForbidCallInFn { .. }
-        | ContractRule::RequireParamOwnedType { .. }
-        | ContractRule::RequireUnsafeBlockInFn { .. }
+        | ContractRule::RequireParamOwnedType { .. } => eval_fn_rule(rule, label, parsed),
+        #[cfg(all(feature = "safety", feature = "taint"))]
+        ContractRule::RequireUnsafeBlockInFn { .. }
         | ContractRule::RequireCallInUnsafeBlock { .. } => eval_fn_rule(rule, label, parsed),
-        ContractRule::RequireVolatileMmioFn { .. }
-        | ContractRule::RequireCtEqFn { .. }
+        #[cfg(feature = "mmio-guard")]
+        ContractRule::RequireVolatileMmioFn { .. } => {
+            rules::eval_security_and_custom_rule(rule, label, raw_src, parsed)
+        }
+        #[cfg(feature = "taint")]
+        ContractRule::RequireCtEqFn { .. }
         | ContractRule::RequireCtEqMethod { .. }
         | ContractRule::RequireBranchlessCtSelect { .. }
         | ContractRule::RequireVolatileZeroizeFn { .. }
@@ -97,8 +105,12 @@ fn eval_contract_rule(
         | ContractRule::RequirePkceCtFn { .. }
         | ContractRule::RequirePaeOverflowGuard { .. }
         | ContractRule::RequireGatewayCtFlows { .. }
-        | ContractRule::RequirePositionalSecretCtAccum { .. }
-        | ContractRule::Custom(_) => eval_security_and_custom_rule(rule, label, raw_src, parsed),
+        | ContractRule::RequirePositionalSecretCtAccum { .. } => {
+            rules::eval_security_and_custom_rule(rule, label, raw_src, parsed)
+        }
+        ContractRule::Custom(_) => {
+            rules::eval_security_and_custom_rule(rule, label, raw_src, parsed)
+        }
     }
 }
 
@@ -441,7 +453,11 @@ fn eval_fn_body_rule(
             method_name,
         } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
-            if !body.contains_reachable_associated_call(type_name, method_name) {
+            #[cfg(feature = "taint")]
+            let has_call = body.contains_reachable_associated_call(type_name, method_name);
+            #[cfg(not(feature = "taint"))]
+            let has_call = body.contains_associated_call(type_name, method_name);
+            if !has_call {
                 return Err(format!(
                     "انتهاك استدعاء الدالة المرتبطة في `{label}`: يجب الإبقاء على استدعاء `{type_name}::{method_name}(...)` أو `<{type_name} as ...>::{method_name}(...)` داخل `{fn_name}`."
                 ));
@@ -458,7 +474,11 @@ fn eval_fn_body_rule(
         ContractRule::RequireFnCalls { fn_name, callees } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
             for &callee in callees {
-                if !body.contains_reachable_call_in_source(parsed, callee) {
+                #[cfg(feature = "taint")]
+                let has_call = body.contains_reachable_call_in_source(parsed, callee);
+                #[cfg(not(feature = "taint"))]
+                let has_call = body.contains_call(callee);
+                if !has_call {
                     return Err(format!(
                         "انتهاك بنية الدالة `{fn_name}` في `{label}`: يجب استدعاء `{callee}` بشكل قابل للوصول داخل `{fn_name}`."
                     ));
@@ -468,7 +488,11 @@ fn eval_fn_body_rule(
         ContractRule::RequireFnMacroCalls { fn_name, macros } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
             for &mac in macros {
-                if !body.contains_reachable_macro_call(mac) {
+                #[cfg(feature = "taint")]
+                let has_mac = body.contains_reachable_macro_call(mac);
+                #[cfg(not(feature = "taint"))]
+                let has_mac = body.contains_macro_call(mac);
+                if !has_mac {
                     return Err(format!(
                         "انتهاك تأكيدات `{fn_name}` في `{label}`: يجب الإبقاء على استدعاء الماكرو `{mac}!` داخل `{fn_name}`."
                     ));
@@ -491,6 +515,7 @@ fn eval_fn_body_rule(
                 ));
             }
         }
+        #[cfg(all(feature = "safety", feature = "taint"))]
         ContractRule::RequireUnsafeBlockInFn { fn_name } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
             if !body.has_reachable_unsafe_block() {
@@ -499,6 +524,7 @@ fn eval_fn_body_rule(
                 ));
             }
         }
+        #[cfg(all(feature = "safety", feature = "taint"))]
         ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
             if !body.contains_call_in_unsafe_block_in_source(parsed, callee) {
@@ -510,68 +536,4 @@ fn eval_fn_body_rule(
         _ => unreachable!(),
     }
     Ok(())
-}
-
-fn eval_security_and_custom_rule(
-    rule: &ContractRule,
-    label: &str,
-    raw_src: &str,
-    parsed: &ParsedSource,
-) -> Result<(), String> {
-    match rule {
-        ContractRule::RequireVolatileMmioFn {
-            fn_name,
-            intrinsic,
-            required_tainted_params,
-        } => security_rules::eval_volatile_mmio_fn(
-            parsed,
-            label,
-            fn_name,
-            intrinsic,
-            *required_tainted_params,
-        ),
-        ContractRule::RequireCtEqFn { fn_name } => {
-            security_rules::eval_ct_eq_fn(parsed, label, fn_name)
-        }
-        ContractRule::RequireCtEqMethod {
-            type_name,
-            method_name,
-            delegate_fn,
-        } => security_rules::eval_ct_eq_method(parsed, label, type_name, method_name, delegate_fn),
-        ContractRule::RequireBranchlessCtSelect { fn_name } => {
-            security_rules::eval_branchless_ct_select(parsed, label, fn_name)
-        }
-        ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
-            security_rules::eval_volatile_zeroize_fn(parsed, label, fn_name, buf_param)
-        }
-        ContractRule::RequireZeroizeDropImpl {
-            type_name,
-            zeroize_fn,
-        } => security_rules::eval_zeroize_drop_impl(parsed, label, type_name, zeroize_fn),
-        ContractRule::RequirePkceCtFn {
-            fn_name,
-            allowed_ct_helpers,
-        } => security_rules::eval_pkce_ct_fn(parsed, label, fn_name, allowed_ct_helpers),
-        ContractRule::RequirePaeOverflowGuard { fn_name } => {
-            security_rules::eval_pae_overflow_guard(parsed, label, fn_name)
-        }
-        ContractRule::RequireGatewayCtFlows {
-            fn_name,
-            mac_producer,
-            pkce_field,
-        } => {
-            security_rules::eval_gateway_ct_flows(parsed, label, fn_name, mac_producer, pkce_field)
-        }
-        ContractRule::RequirePositionalSecretCtAccum {
-            fn_name,
-            secret_param_indices,
-        } => security_rules::eval_positional_secret_ct_accum(
-            parsed,
-            label,
-            fn_name,
-            secret_param_indices,
-        ),
-        ContractRule::Custom(check) => check(parsed, raw_src),
-        _ => unreachable!(),
-    }
 }

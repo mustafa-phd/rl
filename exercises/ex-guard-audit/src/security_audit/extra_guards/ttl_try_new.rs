@@ -2,7 +2,7 @@
 //! unwrapped via `.unwrap()`, `.expect()`, or `.unwrap_unchecked()` either directly
 //! or through local bindings.
 
-use ex_guard_kit::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
 use syn::{Block, Expr, ImplItem, Item, Pat, Stmt, TraitItem};
 
 use super::{is_skipped_prod_attrs, line_of, walk_items_prod};
