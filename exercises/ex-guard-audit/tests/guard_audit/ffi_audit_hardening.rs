@@ -371,9 +371,118 @@ fn test_nonnull_thin_pointee_validation() {
     }
 }
 
+fn test_fail_closed_layout_inbound_and_impl_trait_checks() {
+    let rejected_type_cases = [
+        (
+            "inbound_string_and_vec",
+            r#"
+                unsafe extern "C" {
+                    fn c_take_string(s: String, v: Vec<u8>) -> i32;
+                }
+            "#,
+        ),
+        (
+            "inbound_static_non_ffi",
+            r#"
+                unsafe extern "C" {
+                    static BAD_GLOBAL: std::sync::Mutex<u32>;
+                }
+            "#,
+        ),
+        (
+            "outbound_mutex_rwlock_refcell",
+            r#"
+                pub extern "C" fn take_mutex(m: std::sync::Mutex<u32>) -> i32 { let _ = m; 0 }
+            "#,
+        ),
+        (
+            "outbound_rwlock",
+            r#"
+                pub extern "C" fn take_rw(m: std::sync::RwLock<u32>) -> i32 { let _ = m; 0 }
+            "#,
+        ),
+        (
+            "outbound_refcell",
+            r#"
+                pub extern "C" fn take_rc(m: core::cell::RefCell<u32>) -> i32 { let _ = m; 0 }
+            "#,
+        ),
+        (
+            "repr_c_struct_with_string_field",
+            r#"
+                #[repr(C)]
+                pub struct BadPacket { pub id: u32, pub name: String }
+                pub extern "C" fn send(p: BadPacket) -> i32 { let _ = p; 0 }
+            "#,
+        ),
+        (
+            "nested_repr_c_with_mutex",
+            r#"
+                #[repr(C)]
+                pub struct Inner { lock: std::sync::Mutex<u32> }
+                #[repr(C)]
+                pub struct Outer { inner: Inner }
+                pub extern "C" fn send(o: Outer) -> i32 { let _ = o; 0 }
+            "#,
+        ),
+        (
+            "impl_extern_c_non_ffi_type",
+            r#"
+                pub struct Bridge;
+                impl Bridge {
+                    pub extern "C" fn bad(m: std::sync::Mutex<u32>) -> i32 { let _ = m; 0 }
+                }
+            "#,
+        ),
+        (
+            "trait_extern_c_non_ffi_type",
+            r#"
+                pub trait BridgeTrait {
+                    extern "C" fn bad(s: String) -> i32;
+                }
+            "#,
+        ),
+    ];
+    for (label, src) in rejected_type_cases {
+        assert_has_kind(src, "ffi_non_repr_c_type", label);
+    }
+
+    let accepted = [
+        (
+            "valid_repr_c_with_opaque_ptr",
+            r#"
+                #[repr(C)]
+                pub struct OpaqueHandle { _private: [u8; 0] }
+                #[repr(C)]
+                pub struct ValidPacket {
+                    pub id: u32,
+                    pub flags: [u8; 4],
+                    pub ctx: *mut OpaqueHandle,
+                }
+                unsafe extern "C" {
+                    fn c_process(pkt: ValidPacket, raw: *const core::ffi::c_void) -> i32;
+                }
+                pub extern "C" fn rust_export(pkt: ValidPacket) -> u32 { pkt.id }
+            "#,
+        ),
+        (
+            "valid_self_referential_ptr_struct",
+            r#"
+                #[repr(C)]
+                pub struct Node { pub val: i32, pub next: *mut Node }
+                pub extern "C" fn head_val(n: Node) -> i32 { n.val }
+            "#,
+        ),
+    ];
+    for (label, src) in accepted {
+        assert_clean(src, label);
+    }
+}
+
 pub fn run() {
     test_panicking_math_methods_rejected();
     test_clamp_inverted_and_valid_bounds();
     test_option_npo_recursive_alias_validation();
     test_nonnull_thin_pointee_validation();
+    test_fail_closed_layout_inbound_and_impl_trait_checks();
 }

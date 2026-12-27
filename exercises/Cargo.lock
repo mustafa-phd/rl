@@ -206,6 +206,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rl-alloc-counter",
  "syn 2.0.119",
 ]
 
@@ -216,6 +217,7 @@ dependencies = [
  "ex-ast-core",
  "proc-macro2",
  "quote",
+ "rl-alloc-counter",
  "syn 2.0.119",
 ]
 
@@ -225,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "ex-ast-core",
  "proc-macro2",
+ "rl-alloc-counter",
  "syn 2.0.119",
 ]
 

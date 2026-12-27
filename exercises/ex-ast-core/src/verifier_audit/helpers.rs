@@ -181,17 +181,7 @@ pub(super) fn collect_safe_partial_eq_structs(
     safe
 }
 
-pub(super) fn unwrap_expr(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Reference(r) => expr = &r.expr,
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => expr = &u.expr,
-            _ => return expr,
-        }
-    }
-}
+pub(super) use crate::shared::unwrap_expr;
 
 pub(super) fn expr_root_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {

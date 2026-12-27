@@ -40,6 +40,7 @@ pub use ex_ast_core::ast;
 pub use ex_ast_core::lifetime_audit;
 #[cfg(feature = "safety")]
 pub use ex_ast_core::safety;
+#[cfg(feature = "verifier-audit")]
 pub use ex_ast_core::verifier_audit;
 
 pub use contract::{
@@ -48,11 +49,7 @@ pub use contract::{
     mutate_pub_sealed_mod,
 };
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
-pub use ex_ast_core::{
-    FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource, VerifierAuditFinding,
-    VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers, audit_verifier_sealing,
-    check_verifier_sealing,
-};
+pub use ex_ast_core::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
 #[cfg(feature = "safety")]
 pub use ex_ast_core::{
     SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
@@ -62,6 +59,11 @@ pub use ex_ast_core::{
 #[cfg(feature = "lifetime-audit")]
 pub use ex_ast_core::{
     UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,
+};
+#[cfg(feature = "verifier-audit")]
+pub use ex_ast_core::{
+    VerifierAuditFinding, VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers,
+    audit_verifier_sealing, check_verifier_sealing,
 };
 #[cfg(feature = "mmio-guard")]
 pub use mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};

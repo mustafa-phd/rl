@@ -234,18 +234,7 @@ pub fn expr_is_statically_empty_range(expr: &Expr) -> bool {
     }
 }
 
-fn pat_single_ident(mut pat: &Pat) -> Option<(&syn::Ident, bool)> {
-    loop {
-        match pat {
-            Pat::Type(pt) => pat = &pt.pat,
-            Pat::Paren(pp) => pat = &pp.pat,
-            Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
-                return Some((&pi.ident, pi.mutability.is_some()));
-            }
-            _ => return None,
-        }
-    }
-}
+use crate::shared::pat_single_ident;
 
 pub(super) fn bind_local_const_bool_in_lookup(
     env: &ConstBoolLookup<'_>,

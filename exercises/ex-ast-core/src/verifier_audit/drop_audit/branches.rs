@@ -45,12 +45,7 @@ pub(super) fn analyze_match<'a>(em: &syn::ExprMatch, env: &mut DropEnv<'a>) -> D
                         if prev_bindings.iter().any(|&(_, old)| old == f) {
                             continue;
                         }
-                        if arm_out.scrubbed.contains(f) {
-                            combined.scrubbed.insert(f);
-                        }
-                        if arm_out.volatile_written.contains(f) {
-                            combined.volatile_written.insert(f);
-                        }
+                        combined.set_state(f, arm_out.state(f));
                     }
                 }
                 all_arms_fence &= arm_out.has_fence;
@@ -98,6 +93,59 @@ fn pat_is_option_none(pat: &Pat, allow_wild: bool) -> bool {
         Pat::Path(pp) => pp.path.segments.last().is_some_and(|s| s.ident == "None"),
         Pat::Ident(pi) => pi.ident == "None",
         Pat::Wild(_) => allow_wild,
+        _ => false,
+    }
+}
+
+pub(super) fn analyze_for_loop<'a>(
+    ef: &syn::ExprForLoop,
+    env: &mut DropEnv<'a>,
+) -> DropOutcome<'a> {
+    let direct_field = env.expr_secret_field(&ef.expr);
+    let range_field = if direct_field.is_none() {
+        env.for_range_full_field(&ef.expr)
+    } else {
+        None
+    };
+    let Some(target_field) = direct_field.or(range_field) else {
+        return DropOutcome::default();
+    };
+    let body_out = env.in_scope(|sub| {
+        if let Some(field) = direct_field {
+            sub.bind_pat_to_field(&ef.pat, field);
+        }
+        analyze_block(&ef.body, sub)
+    });
+    let mut out = DropOutcome::default();
+    out.set_state(target_field, body_out.state(target_field));
+    out
+}
+
+/// يتحقق من أن التعبير يمثّل قيمة صفرية مُثبتة (`0`, `0u8`, `0.0`, `false`, `'\0'`, `Default::default()`, `[0; N]`).
+pub(super) fn expr_is_proven_zero(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => expr_is_proven_zero(&p.expr),
+        Expr::Group(g) => expr_is_proven_zero(&g.expr),
+        Expr::Cast(c) => expr_is_proven_zero(&c.expr),
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => expr_is_proven_zero(&u.expr),
+        Expr::Lit(el) => match &el.lit {
+            syn::Lit::Int(li) => li.base10_parse::<u128>().ok() == Some(0),
+            syn::Lit::Float(lf) => lf.base10_parse::<f64>().ok() == Some(0.0),
+            syn::Lit::Bool(lb) => !lb.value,
+            syn::Lit::Char(lc) => lc.value() == '\0',
+            _ => false,
+        },
+        Expr::Repeat(er) => expr_is_proven_zero(&er.expr),
+        Expr::Array(ea) => ea.elems.iter().all(expr_is_proven_zero),
+        Expr::Tuple(et) => et.elems.iter().all(expr_is_proven_zero),
+        Expr::Call(ec) if ec.args.is_empty() => match unwrap_expr(&ec.func) {
+            Expr::Path(ep) => ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| strip_raw_ident(&s.ident) == "default"),
+            _ => false,
+        },
         _ => false,
     }
 }

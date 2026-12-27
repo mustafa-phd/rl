@@ -28,6 +28,9 @@ _TRAIT_ASSERT_HELPER_FNS = frozenset({
     "assert_send_sync", "assert_send_sync_static",
 })
 _MAX_GUARD_RUST_FN_LINES = 150
+_GUARD_AUDIT_DUP_AST_HELPERS = frozenset({
+    "unwrap_expr", "type_is_ident_resolved", "pat_single_ident", "collect_items",
+})
 _TOKEN_PRIM_PASSTHROUGH_RE = re.compile(r"^token_primitives::([a-z_][a-z0-9_]*)\s*\((.*)\)$", re.S)
 
 
@@ -69,13 +72,13 @@ def _check_token_primitives_passthrough_wrappers(
 
 
 def _is_guard_or_exercise_harness_path(rel_posix: str) -> bool:
-    """Return True for `exercises/ex-guard-kit/**`, `exercises/ex-guard-audit/**`, or `exercises/*/tests/**`."""
+    """Return True for `ex-ast-core`, `ex-guard-kit`, `ex-guard-audit`, or `exercises/*/tests/**`."""
     if not rel_posix.startswith("exercises/") or not rel_posix.endswith(".rs"):
         return False
     parts = rel_posix.split("/")
     if any(part in ("target", ".git") for part in parts):
         return False
-    if rel_posix.startswith(("exercises/ex-guard-kit/", "exercises/ex-guard-audit/")):
+    if rel_posix.startswith(("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")):
         return True
     return len(parts) >= 4 and parts[2] == "tests"
 
@@ -88,10 +91,11 @@ def _check_rust_fn_length_budget(
     max_lines: int = _MAX_GUARD_RUST_FN_LINES,
     sym_idx: Optional[object] = None,
 ) -> None:
-    """Reject Rust functions exceeding `max_lines` in guard crates and exercise test harnesses."""
+    """Reject oversized Rust functions in guard crates and duplicate AST helpers in `ex-guard-audit`."""
     if not _is_guard_or_exercise_harness_path(rel_posix):
         return
     idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
+    check_dup = rel_posix.startswith("exercises/ex-guard-audit/src/")
     for fn in idx.functions:
         span_lines = fn.end_line - fn.start_line + 1
         if span_lines > max_lines:
@@ -99,6 +103,12 @@ def _check_rust_fn_length_budget(
                 f"{rel_posix}:{fn.start_line}: guard-fn-length-budget lint: "
                 f"`fn {fn.name}` spans {span_lines} lines (max {max_lines}); "
                 "split into focused helper functions"
+            )
+        if check_dup and not fn.in_cfg_test and fn.name in _GUARD_AUDIT_DUP_AST_HELPERS:
+            errors.append(
+                f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                f"`exercises/ex-guard-audit` must not duplicate AST helper `fn {fn.name}`; "
+                "import from `ex_ast_core::shared` instead"
             )
 
 

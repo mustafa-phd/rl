@@ -156,6 +156,7 @@ pub struct ParsedSource {
 /// دون استنساخ شجرة `syn::File`.
 pub struct FilteredAstView<'a> {
     file: &'a File,
+    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
     use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
 }
 
@@ -176,6 +177,7 @@ impl<'a> FilteredAstView<'a> {
     }
 
     /// يعيد خريطة الأسماء المستعارة (`use ... as Alias`) الإنتاجية فقط.
+    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
     pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
         &self.use_aliases
     }

@@ -70,7 +70,10 @@ pub fn last_type_ident(ty: &Type) -> Option<&syn::Ident> {
     match ty {
         Type::Group(g) => last_type_ident(&g.elem),
         Type::Paren(p) => last_type_ident(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| &s.ident),
+        Type::Path(tp) => {
+            let len = tp.path.segments.len();
+            (len > 0).then(|| &tp.path.segments[len - 1].ident)
+        }
         _ => None,
     }
 }
@@ -82,7 +85,10 @@ pub fn extract_type_ident(ty: &Type) -> Option<&syn::Ident> {
         Type::Group(g) => extract_type_ident(&g.elem),
         Type::Paren(p) => extract_type_ident(&p.elem),
         Type::Reference(r) => extract_type_ident(&r.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| &s.ident),
+        Type::Path(tp) => {
+            let len = tp.path.segments.len();
+            (len > 0).then(|| &tp.path.segments[len - 1].ident)
+        }
         _ => None,
     }
 }
@@ -482,6 +488,53 @@ pub fn unwrap_type_parens_groups(mut ty: &Type) -> &Type {
             Type::Paren(p) => ty = &p.elem,
             _ => return ty,
         }
+    }
+}
+
+/// يفكّ أغلفة `Group` و`Paren` و`Reference` و`Unary(Deref)` المتداخلة حول تعبير `syn::Expr`.
+#[must_use]
+pub fn unwrap_expr(mut expr: &syn::Expr) -> &syn::Expr {
+    loop {
+        match expr {
+            syn::Expr::Group(g) => expr = &g.expr,
+            syn::Expr::Paren(p) => expr = &p.expr,
+            syn::Expr::Reference(r) => expr = &r.expr,
+            syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => expr = &u.expr,
+            _ => return expr,
+        }
+    }
+}
+
+/// يستخرج المعرّف الوحيد البسيط من نمط `syn::Pat` (مع فك `Type`/`Paren`) وإشارة قابلية التعديل `mut`.
+#[must_use]
+pub fn pat_single_ident(mut pat: &syn::Pat) -> Option<(&syn::Ident, bool)> {
+    loop {
+        match pat {
+            syn::Pat::Type(pt) => pat = &pt.pat,
+            syn::Pat::Paren(pp) => pat = &pp.pat,
+            syn::Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
+                return Some((&pi.ident, pi.mutability.is_some()));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// يتحقق مما إذا كان النوع يطابق معرّفًا بسيطًا (أو اسمًا مستعارًا عبر `use`) بعد فك `Group`/`Paren`.
+#[must_use]
+pub fn type_is_ident_with_aliases(
+    ty: &Type,
+    target: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    match unwrap_type_parens_groups(ty) {
+        Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last().is_some_and(|seg| {
+            let name = strip_raw_ident(&seg.ident);
+            name == target
+                || (tp.path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&name, target, aliases))
+        }),
+        _ => false,
     }
 }
 

@@ -1,6 +1,7 @@
 //! تدقيق AST لمنع الدوال الآمنة (`fn` غير `unsafe fn`) التي تقبل مؤشرات خام
-//! (`*const T` / `*mut T` / `NonNull<T>` أو أسماءها المستعارة المحلية) وتنفّذ
-//! عمليات فكّ إشارة أو كتابة/نسخ/إزاحة/تبديل داخل `unsafe { ... }`.
+//! (`*const T` / `*mut T` / `NonNull<T>` أو أسماءها المستعارة المحلية أو عبر
+//! `impl Trait` / `dyn Trait` / `fn(...)` / جمل `where`) وتمرّرها إلى عمليات
+//! غير آمنة داخل `unsafe { ... }`.
 
 use std::collections::HashSet;
 
@@ -8,165 +9,42 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, collect_pat_idents,
     walk_expanded_items,
 };
-use ex_ast_core::shared::{LocalTypeResolver, attrs_have_test_fn_attr, strip_raw_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, attrs_have_test_fn_attr, strip_raw_ident, unwrap_type_parens_groups,
+};
+use proc_macro2::{TokenStream, TokenTree};
 use syn::{
-    Block, Expr, FnArg, GenericArgument, ImplItem, Item, PathArguments, Stmt, TraitItem, Type,
-    UnOp, UseTree,
+    Block, Expr, FnArg, GenericArgument, ImplItem, Item, PathArguments, ReturnType, Stmt,
+    TraitItem, Type, TypeParamBound, UnOp,
 };
 
 use crate::security_audit::SecurityAuditFinding;
 
-const PTR_FREE_OPS: &[&str] = &[
-    "write",
-    "write_bytes",
-    "write_unaligned",
-    "write_volatile",
-    "copy",
-    "copy_nonoverlapping",
-    "read",
-    "read_unaligned",
-    "read_volatile",
-    "replace",
-    "swap",
-    "swap_nonoverlapping",
-];
-
-const SLICE_FREE_OPS: &[&str] = &["from_raw_parts", "from_raw_parts_mut"];
-
-const PTR_METHOD_OPS: &[&str] = &[
-    "write",
-    "write_bytes",
-    "write_unaligned",
-    "write_volatile",
-    "copy_to",
-    "copy_to_nonoverlapping",
-    "copy_from",
-    "copy_from_nonoverlapping",
-    "read",
-    "read_unaligned",
-    "read_volatile",
-    "replace",
-    "swap",
-    "as_mut",
-    "as_ref",
-    "offset",
-    "add",
-    "sub",
-    "byte_add",
-    "byte_sub",
-    "byte_offset",
-];
-
-#[derive(Clone, Default)]
-struct PtrSliceImports {
-    ptr_ops: HashSet<String>,
-    slice_ops: HashSet<String>,
-    ptr_mod_aliases: HashSet<String>,
-    slice_mod_aliases: HashSet<String>,
-    fn_ptr_aliases: HashSet<String>,
-    ptr_glob: bool,
-    slice_glob: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UsePathState {
-    Root,
-    StdOrCore,
-    PtrMod,
-    SliceMod,
-    Other,
-}
-
-impl PtrSliceImports {
-    fn collect_use_tree(&mut self, tree: &UseTree, state: UsePathState) {
-        match tree {
-            UseTree::Path(p) => {
-                let id = strip_raw_ident(&p.ident);
-                let next = match (state, id.as_str()) {
-                    (UsePathState::Root, "core" | "std") => UsePathState::StdOrCore,
-                    (UsePathState::Root | UsePathState::StdOrCore, "ptr") => UsePathState::PtrMod,
-                    (UsePathState::Root | UsePathState::StdOrCore, "slice") => {
-                        UsePathState::SliceMod
-                    }
-                    _ => UsePathState::Other,
-                };
-                self.collect_use_tree(&p.tree, next);
-            }
-            UseTree::Name(n) => {
-                let id = strip_raw_ident(&n.ident);
-                match state {
-                    UsePathState::PtrMod if PTR_FREE_OPS.contains(&id.as_str()) => {
-                        self.ptr_ops.insert(id);
-                    }
-                    UsePathState::SliceMod if SLICE_FREE_OPS.contains(&id.as_str()) => {
-                        self.slice_ops.insert(id);
-                    }
-                    UsePathState::StdOrCore if id == "ptr" => {
-                        self.ptr_mod_aliases.insert(id);
-                    }
-                    UsePathState::StdOrCore if id == "slice" => {
-                        self.slice_mod_aliases.insert(id);
-                    }
-                    _ => {}
-                }
-            }
-            UseTree::Rename(r) => {
-                let orig = strip_raw_ident(&r.ident);
-                let alias = strip_raw_ident(&r.rename);
-                match state {
-                    UsePathState::PtrMod if PTR_FREE_OPS.contains(&orig.as_str()) => {
-                        self.ptr_ops.insert(alias);
-                    }
-                    UsePathState::SliceMod if SLICE_FREE_OPS.contains(&orig.as_str()) => {
-                        self.slice_ops.insert(alias);
-                    }
-                    UsePathState::Root | UsePathState::StdOrCore if orig == "ptr" => {
-                        self.ptr_mod_aliases.insert(alias);
-                    }
-                    UsePathState::Root | UsePathState::StdOrCore if orig == "slice" => {
-                        self.slice_mod_aliases.insert(alias);
-                    }
-                    _ => {}
-                }
-            }
-            UseTree::Glob(_) => match state {
-                UsePathState::PtrMod => self.ptr_glob = true,
-                UsePathState::SliceMod => self.slice_glob = true,
-                _ => {}
-            },
-            UseTree::Group(g) => {
-                for item in &g.items {
-                    self.collect_use_tree(item, state);
-                }
-            }
+fn bound_contains_raw_ptr(
+    bound: &TypeParamBound,
+    resolver: &LocalTypeResolver<'_>,
+    visiting: &mut HashSet<String>,
+) -> bool {
+    let TypeParamBound::Trait(tb) = bound else {
+        return false;
+    };
+    tb.path.segments.iter().any(|seg| match &seg.arguments {
+        PathArguments::None => false,
+        PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+            GenericArgument::Type(t) => type_contains_raw_ptr(t, resolver, visiting),
+            GenericArgument::AssocType(at) => type_contains_raw_ptr(&at.ty, resolver, visiting),
+            _ => false,
+        }),
+        PathArguments::Parenthesized(p) => {
+            p.inputs
+                .iter()
+                .any(|t| type_contains_raw_ptr(t, resolver, visiting))
+                || matches!(
+                    &p.output,
+                    ReturnType::Type(_, ret) if type_contains_raw_ptr(ret, resolver, visiting)
+                )
         }
-    }
-
-    fn is_ptr_mod(&self, ident: &str) -> bool {
-        ident == "ptr" || self.ptr_mod_aliases.contains(ident)
-    }
-
-    fn is_slice_mod(&self, ident: &str) -> bool {
-        ident == "slice" || self.slice_mod_aliases.contains(ident)
-    }
-
-    fn is_imported_free_op(&self, ident: &str) -> bool {
-        self.ptr_ops.contains(ident)
-            || self.slice_ops.contains(ident)
-            || self.fn_ptr_aliases.contains(ident)
-            || (self.ptr_glob && PTR_FREE_OPS.contains(&ident))
-            || (self.slice_glob && SLICE_FREE_OPS.contains(&ident))
-    }
-}
-
-fn unwrap_pg(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            _ => return expr,
-        }
-    }
+    })
 }
 
 fn type_contains_raw_ptr(
@@ -183,288 +61,449 @@ fn type_contains_raw_ptr(
             .elems
             .iter()
             .any(|e| type_contains_raw_ptr(e, resolver, v)),
+        Type::BareFn(bf) => {
+            bf.inputs
+                .iter()
+                .any(|a| type_contains_raw_ptr(&a.ty, resolver, v))
+                || matches!(
+                    &bf.output,
+                    ReturnType::Type(_, ret) if type_contains_raw_ptr(ret, resolver, v)
+                )
+        }
+        Type::ImplTrait(it) => it
+            .bounds
+            .iter()
+            .any(|b| bound_contains_raw_ptr(b, resolver, v)),
+        Type::TraitObject(to) => to
+            .bounds
+            .iter()
+            .any(|b| bound_contains_raw_ptr(b, resolver, v)),
         Type::Path(tp) => {
             if resolver.qself_matches(tp, v, &mut |q, qv| type_contains_raw_ptr(q, resolver, qv)) {
                 return true;
             }
             tp.path.segments.iter().any(|seg| {
                 strip_raw_ident(&seg.ident) == "NonNull"
-                    || matches!(
-                        &seg.arguments,
-                        PathArguments::AngleBracketed(ab)
-                            if ab.args.iter().any(|arg| matches!(
-                                arg,
-                                GenericArgument::Type(arg_ty) if type_contains_raw_ptr(arg_ty, resolver, v)
-                            ))
-                    )
+                    || match &seg.arguments {
+                        PathArguments::None => false,
+                        PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+                            GenericArgument::Type(arg_ty) => {
+                                type_contains_raw_ptr(arg_ty, resolver, v)
+                            }
+                            GenericArgument::AssocType(at) => {
+                                type_contains_raw_ptr(&at.ty, resolver, v)
+                            }
+                            _ => false,
+                        }),
+                        PathArguments::Parenthesized(p) => {
+                            p.inputs.iter().any(|t| type_contains_raw_ptr(t, resolver, v))
+                                || matches!(
+                                    &p.output,
+                                    ReturnType::Type(_, ret) if type_contains_raw_ptr(ret, resolver, v)
+                                )
+                        }
+                    }
             })
         }
         _ => false,
     })
 }
 
-fn sig_accepts_raw_ptr(sig: &syn::Signature, resolver: &LocalTypeResolver<'_>) -> bool {
-    sig.inputs.iter().any(|arg| {
-        matches!(
-            arg,
-            FnArg::Typed(pt) if type_contains_raw_ptr(&pt.ty, resolver, &mut HashSet::new())
-        )
+fn raw_ptr_generic_type_params(
+    generics: &syn::Generics,
+    resolver: &LocalTypeResolver<'_>,
+) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for param in &generics.params {
+        if let syn::GenericParam::Type(tp) = param {
+            let mut visiting = HashSet::new();
+            let has_ptr = tp
+                .default
+                .as_ref()
+                .is_some_and(|d| type_contains_raw_ptr(d, resolver, &mut visiting))
+                || tp
+                    .bounds
+                    .iter()
+                    .any(|b| bound_contains_raw_ptr(b, resolver, &mut visiting));
+            if has_ptr {
+                out.insert(strip_raw_ident(&tp.ident));
+            }
+        }
+    }
+    if let Some(wc) = &generics.where_clause {
+        for pred in &wc.predicates {
+            if let syn::WherePredicate::Type(pt) = pred {
+                let mut visiting = HashSet::new();
+                let bounds_have_ptr = pt
+                    .bounds
+                    .iter()
+                    .any(|b| bound_contains_raw_ptr(b, resolver, &mut visiting));
+                if bounds_have_ptr
+                    && let Type::Path(tp) = unwrap_type_parens_groups(&pt.bounded_ty)
+                    && tp.qself.is_none()
+                    && let Some(id) = tp.path.get_ident()
+                {
+                    out.insert(strip_raw_ident(id));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    match unwrap_type_parens_groups(ty) {
+        Type::Reference(r) => type_mentions_any_param(&r.elem, params),
+        Type::Slice(s) => type_mentions_any_param(&s.elem, params),
+        Type::Array(a) => type_mentions_any_param(&a.elem, params),
+        Type::Tuple(t) => t.elems.iter().any(|e| type_mentions_any_param(e, params)),
+        Type::Path(tp) => {
+            if tp.qself.is_none()
+                && let Some(id) = tp.path.get_ident()
+                && params.contains(&strip_raw_ident(id))
+            {
+                return true;
+            }
+            tp.path.segments.iter().any(|seg| {
+                matches!(
+                    &seg.arguments,
+                    PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|a| matches!(a, GenericArgument::Type(t) if type_mentions_any_param(t, params)))
+                )
+            })
+        }
+        _ => false,
+    }
+}
+
+fn sig_raw_ptr_params(sig: &syn::Signature, resolver: &LocalTypeResolver<'_>) -> Vec<String> {
+    let generic_ptr_params = raw_ptr_generic_type_params(&sig.generics, resolver);
+    let mut tainted = Vec::new();
+    for arg in &sig.inputs {
+        match arg {
+            FnArg::Typed(pt) => {
+                let mut visiting = HashSet::new();
+                if type_contains_raw_ptr(&pt.ty, resolver, &mut visiting)
+                    || type_mentions_any_param(&pt.ty, &generic_ptr_params)
+                {
+                    collect_pat_idents(&pt.pat, &mut tainted);
+                }
+            }
+            FnArg::Receiver(r) => {
+                let mut visiting = HashSet::new();
+                if type_contains_raw_ptr(&r.ty, resolver, &mut visiting) {
+                    tainted.push("self".to_owned());
+                }
+            }
+        }
+    }
+    tainted
+}
+
+/// كدس نطاقات خفيف (Delta / Undo Stack) لتتبّع المعرّفات الملوَّثة بمؤشر خام دون استنساخ خرائط.
+struct TaintScope {
+    bindings: Vec<(String, bool)>,
+}
+
+impl TaintScope {
+    fn from_params(params: Vec<String>) -> Self {
+        Self {
+            bindings: params.into_iter().map(|p| (p, true)).collect(),
+        }
+    }
+
+    fn is_tainted(&self, ident: &str) -> bool {
+        self.bindings
+            .iter()
+            .rev()
+            .find_map(|(k, v)| (k == ident).then_some(*v))
+            .unwrap_or(false)
+    }
+
+    fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mark = self.bindings.len();
+        let out = f(self);
+        self.bindings.truncate(mark);
+        out
+    }
+
+    fn bind_pat(&mut self, pat: &syn::Pat, tainted: bool) {
+        let mut names = Vec::new();
+        collect_pat_idents(pat, &mut names);
+        for name in names {
+            self.bindings.push((name, tainted));
+        }
+    }
+
+    fn token_stream_has_tainted(&self, ts: &TokenStream) -> bool {
+        fn scan(ts: TokenStream, scope: &TaintScope) -> bool {
+            for tt in ts {
+                match tt {
+                    TokenTree::Ident(id) if scope.is_tainted(&strip_raw_ident(&id)) => {
+                        return true;
+                    }
+                    TokenTree::Group(g) if scan(g.stream(), scope) => return true,
+                    _ => {}
+                }
+            }
+            false
+        }
+        scan(ts.clone(), self)
+    }
+
+    fn expr_references_tainted(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Path(ep) if ep.qself.is_none() => ep
+                .path
+                .get_ident()
+                .is_some_and(|id| self.is_tainted(&strip_raw_ident(id))),
+            Expr::Paren(syn::ExprParen { expr, .. })
+            | Expr::Group(syn::ExprGroup { expr, .. })
+            | Expr::Unary(syn::ExprUnary { expr, .. })
+            | Expr::Reference(syn::ExprReference { expr, .. })
+            | Expr::Cast(syn::ExprCast { expr, .. })
+            | Expr::Try(syn::ExprTry { expr, .. })
+            | Expr::RawAddr(syn::ExprRawAddr { expr, .. })
+            | Expr::Repeat(syn::ExprRepeat { expr, .. }) => self.expr_references_tainted(expr),
+            Expr::Field(e) => self.expr_references_tainted(&e.base),
+            Expr::Binary(syn::ExprBinary { left, right, .. })
+            | Expr::Assign(syn::ExprAssign { left, right, .. }) => {
+                self.expr_references_tainted(left) || self.expr_references_tainted(right)
+            }
+            Expr::Index(e) => {
+                self.expr_references_tainted(&e.expr) || self.expr_references_tainted(&e.index)
+            }
+            Expr::Call(ec) => {
+                self.expr_references_tainted(&ec.func)
+                    || ec.args.iter().any(|a| self.expr_references_tainted(a))
+            }
+            Expr::MethodCall(mc) => {
+                self.expr_references_tainted(&mc.receiver)
+                    || mc.args.iter().any(|a| self.expr_references_tainted(a))
+            }
+            Expr::Tuple(syn::ExprTuple { elems, .. })
+            | Expr::Array(syn::ExprArray { elems, .. }) => {
+                elems.iter().any(|e| self.expr_references_tainted(e))
+            }
+            Expr::Struct(s) => {
+                s.fields
+                    .iter()
+                    .any(|f| self.expr_references_tainted(&f.expr))
+                    || s.rest
+                        .as_deref()
+                        .is_some_and(|r| self.expr_references_tainted(r))
+            }
+            Expr::Macro(em) => self.token_stream_has_tainted(&em.mac.tokens),
+            Expr::Block(syn::ExprBlock { block, .. })
+            | Expr::Unsafe(syn::ExprUnsafe { block, .. }) => block.stmts.iter().any(|s| match s {
+                Stmt::Expr(e, _) => self.expr_references_tainted(e),
+                Stmt::Local(l) => l
+                    .init
+                    .as_ref()
+                    .is_some_and(|i| self.expr_references_tainted(&i.expr)),
+                Stmt::Macro(m) => self.token_stream_has_tainted(&m.mac.tokens),
+                Stmt::Item(_) => false,
+            }),
+            Expr::If(ei) => {
+                self.expr_references_tainted(&ei.cond)
+                    || ei.then_branch.stmts.iter().any(|s| match s {
+                        Stmt::Expr(e, _) => self.expr_references_tainted(e),
+                        _ => false,
+                    })
+                    || ei
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, e)| self.expr_references_tainted(e))
+            }
+            Expr::Closure(ec) => self.expr_references_tainted(&ec.body),
+            _ => false,
+        }
+    }
+}
+
+fn block_uses_tainted_in_unsafe(
+    block: &Block,
+    in_unsafe: bool,
+    scope: &mut TaintScope,
+    resolver: &LocalTypeResolver<'_>,
+) -> bool {
+    scope.in_scope(|sub| {
+        for stmt in &block.stmts {
+            let hit = match stmt {
+                Stmt::Local(loc) => {
+                    let expr_hit = loc.init.as_ref().is_some_and(|init| {
+                        expr_uses_tainted_in_unsafe(&init.expr, in_unsafe, sub, resolver)
+                            || init.diverge.as_ref().is_some_and(|(_, d)| {
+                                expr_uses_tainted_in_unsafe(d, in_unsafe, sub, resolver)
+                            })
+                    });
+                    let init_tainted = loc
+                        .init
+                        .as_ref()
+                        .is_some_and(|init| sub.expr_references_tainted(&init.expr));
+                    sub.bind_pat(&loc.pat, init_tainted);
+                    expr_hit
+                }
+                Stmt::Expr(expr, _) => expr_uses_tainted_in_unsafe(expr, in_unsafe, sub, resolver),
+                Stmt::Macro(sm) => in_unsafe && sub.token_stream_has_tainted(&sm.mac.tokens),
+                Stmt::Item(Item::Fn(nested)) if nested.sig.unsafety.is_none() => {
+                    let nested_params = sig_raw_ptr_params(&nested.sig, resolver);
+                    if nested_params.is_empty() {
+                        false
+                    } else {
+                        let mut nested_scope = TaintScope::from_params(nested_params);
+                        block_uses_tainted_in_unsafe(
+                            &nested.block,
+                            in_unsafe,
+                            &mut nested_scope,
+                            resolver,
+                        )
+                    }
+                }
+                Stmt::Item(Item::Impl(imp)) => imp.items.iter().any(|ii| {
+                    if let ImplItem::Fn(m) = ii
+                        && m.sig.unsafety.is_none()
+                    {
+                        let mp = sig_raw_ptr_params(&m.sig, resolver);
+                        if !mp.is_empty() {
+                            let mut ms = TaintScope::from_params(mp);
+                            return block_uses_tainted_in_unsafe(
+                                &m.block, in_unsafe, &mut ms, resolver,
+                            );
+                        }
+                    }
+                    false
+                }),
+                Stmt::Item(_) => false,
+            };
+            if hit {
+                return true;
+            }
+        }
+        false
     })
 }
 
-fn expr_is_raw_ptr_fn_ref(
-    expr: &Expr,
-    imports: &PtrSliceImports,
-    resolver: &LocalTypeResolver<'_>,
-) -> bool {
-    let mut cur = unwrap_pg(expr);
-    loop {
-        match cur {
-            Expr::Cast(ec) => cur = unwrap_pg(&ec.expr),
-            Expr::Reference(er) => cur = unwrap_pg(&er.expr),
-            _ => break,
-        }
-    }
-    let Expr::Path(ep) = cur else {
-        return false;
-    };
-    let Some(last) = ep.path.segments.last() else {
-        return false;
-    };
-    let last_name = strip_raw_ident(&last.ident);
-    if let Some(qs) = &ep.qself
-        && type_contains_raw_ptr(&qs.ty, resolver, &mut HashSet::new())
-        && PTR_METHOD_OPS.contains(&last_name.as_str())
-    {
-        return true;
-    }
-    let seg_count = ep.path.segments.len();
-    if seg_count == 1 && ep.qself.is_none() && ep.path.leading_colon.is_none() {
-        return imports.is_imported_free_op(&last_name);
-    }
-    if seg_count >= 2 {
-        let prev = strip_raw_ident(&ep.path.segments[seg_count - 2].ident);
-        if imports.is_ptr_mod(&prev) && PTR_FREE_OPS.contains(&last_name.as_str()) {
-            return true;
-        }
-        if imports.is_slice_mod(&prev) && SLICE_FREE_OPS.contains(&last_name.as_str()) {
-            return true;
-        }
-        if prev == "NonNull" && PTR_METHOD_OPS.contains(&last_name.as_str()) {
-            return true;
-        }
-    }
-    false
-}
-
-fn call_is_raw_ptr_op(
-    ec: &syn::ExprCall,
-    imports: &PtrSliceImports,
-    resolver: &LocalTypeResolver<'_>,
-) -> bool {
-    expr_is_raw_ptr_fn_ref(&ec.func, imports, resolver)
-}
-
-fn method_call_is_raw_ptr_op(mc: &syn::ExprMethodCall) -> bool {
-    let mname = strip_raw_ident(&mc.method);
-    if PTR_METHOD_OPS.contains(&mname.as_str()) {
-        return true;
-    }
-    matches!(
-        unwrap_pg(&mc.receiver),
-        Expr::MethodCall(inner) if inner.args.is_empty() && strip_raw_ident(&inner.method) == "as_ptr"
-    )
-}
-
-fn block_has_raw_ptr_op(
-    block: &Block,
-    in_unsafe: bool,
-    imports: &PtrSliceImports,
-    resolver: &LocalTypeResolver<'_>,
-) -> bool {
-    let needs_local_env = block.stmts.iter().any(|s| {
-        matches!(
-            s,
-            Stmt::Local(_) | Stmt::Item(Item::Use(_) | Item::Const(_) | Item::Static(_))
-        )
-    });
-    let mut local_imports = if needs_local_env {
-        let mut cloned = imports.clone();
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Item(Item::Use(u)) => cloned.collect_use_tree(&u.tree, UsePathState::Root),
-                Stmt::Item(Item::Const(c))
-                    if expr_is_raw_ptr_fn_ref(&c.expr, &cloned, resolver) =>
-                {
-                    cloned.fn_ptr_aliases.insert(strip_raw_ident(&c.ident));
-                }
-                Stmt::Item(Item::Static(s))
-                    if expr_is_raw_ptr_fn_ref(&s.expr, &cloned, resolver) =>
-                {
-                    cloned.fn_ptr_aliases.insert(strip_raw_ident(&s.ident));
-                }
-                _ => {}
-            }
-        }
-        Some(cloned)
-    } else {
-        None
-    };
-    for stmt in &block.stmts {
-        let active = local_imports.as_ref().unwrap_or(imports);
-        let hit = match stmt {
-            Stmt::Local(loc) => {
-                let expr_hit = loc.init.as_ref().is_some_and(|init| {
-                    expr_has_raw_ptr_op(&init.expr, in_unsafe, active, resolver)
-                        || init.diverge.as_ref().is_some_and(|(_, d)| {
-                            expr_has_raw_ptr_op(d, in_unsafe, active, resolver)
-                        })
-                });
-                if let Some(init) = &loc.init
-                    && let Some(env) = local_imports.as_mut()
-                    && expr_is_raw_ptr_fn_ref(&init.expr, env, resolver)
-                {
-                    let mut names = Vec::new();
-                    collect_pat_idents(&loc.pat, &mut names);
-                    env.fn_ptr_aliases.extend(names);
-                }
-                expr_hit
-            }
-            Stmt::Expr(expr, _) => expr_has_raw_ptr_op(expr, in_unsafe, active, resolver),
-            Stmt::Item(Item::Fn(nested)) => block_has_raw_ptr_op(
-                &nested.block,
-                in_unsafe || nested.sig.unsafety.is_some(),
-                active,
-                resolver,
-            ),
-            Stmt::Item(Item::Impl(imp)) => imp.items.iter().any(|ii| {
-                matches!(
-                    ii,
-                    ImplItem::Fn(m)
-                        if block_has_raw_ptr_op(
-                            &m.block,
-                            in_unsafe || m.sig.unsafety.is_some(),
-                            active,
-                            resolver,
-                        )
-                )
-            }),
-            Stmt::Item(_) | Stmt::Macro(_) => false,
-        };
-        if hit {
-            return true;
-        }
-    }
-    false
-}
-
-fn expr_has_raw_ptr_op(
+fn expr_uses_tainted_in_unsafe(
     expr: &Expr,
     in_unsafe: bool,
-    imports: &PtrSliceImports,
+    scope: &mut TaintScope,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
     if in_unsafe {
         match expr {
-            Expr::Unary(eu) if matches!(eu.op, UnOp::Deref(_)) => return true,
-            Expr::Call(ec) if call_is_raw_ptr_op(ec, imports, resolver) => return true,
-            Expr::MethodCall(mc) if method_call_is_raw_ptr_op(mc) => return true,
+            Expr::Unary(eu)
+                if matches!(eu.op, UnOp::Deref(_)) && scope.expr_references_tainted(&eu.expr) =>
+            {
+                return true;
+            }
+            Expr::Call(ec)
+                if scope.expr_references_tainted(&ec.func)
+                    || ec.args.iter().any(|a| scope.expr_references_tainted(a)) =>
+            {
+                return true;
+            }
+            Expr::MethodCall(mc)
+                if scope.expr_references_tainted(&mc.receiver)
+                    || mc.args.iter().any(|a| scope.expr_references_tainted(a)) =>
+            {
+                return true;
+            }
+            Expr::Macro(em) if scope.token_stream_has_tainted(&em.mac.tokens) => return true,
             _ => {}
         }
     }
     match expr {
-        Expr::Unsafe(eu) => block_has_raw_ptr_op(&eu.block, true, imports, resolver),
-        Expr::Block(eb) => block_has_raw_ptr_op(&eb.block, in_unsafe, imports, resolver),
-        Expr::Paren(ep) => expr_has_raw_ptr_op(&ep.expr, in_unsafe, imports, resolver),
-        Expr::Group(eg) => expr_has_raw_ptr_op(&eg.expr, in_unsafe, imports, resolver),
-        Expr::Unary(eu) => expr_has_raw_ptr_op(&eu.expr, in_unsafe, imports, resolver),
-        Expr::Reference(er) => expr_has_raw_ptr_op(&er.expr, in_unsafe, imports, resolver),
-        Expr::Cast(ec) => expr_has_raw_ptr_op(&ec.expr, in_unsafe, imports, resolver),
-        Expr::Try(et) => expr_has_raw_ptr_op(&et.expr, in_unsafe, imports, resolver),
-        Expr::Field(ef) => expr_has_raw_ptr_op(&ef.base, in_unsafe, imports, resolver),
+        Expr::Unsafe(eu) => block_uses_tainted_in_unsafe(&eu.block, true, scope, resolver),
+        Expr::Block(eb) => block_uses_tainted_in_unsafe(&eb.block, in_unsafe, scope, resolver),
+        Expr::Paren(ep) => expr_uses_tainted_in_unsafe(&ep.expr, in_unsafe, scope, resolver),
+        Expr::Group(eg) => expr_uses_tainted_in_unsafe(&eg.expr, in_unsafe, scope, resolver),
+        Expr::Unary(eu) => expr_uses_tainted_in_unsafe(&eu.expr, in_unsafe, scope, resolver),
+        Expr::Reference(er) => expr_uses_tainted_in_unsafe(&er.expr, in_unsafe, scope, resolver),
+        Expr::Cast(ec) => expr_uses_tainted_in_unsafe(&ec.expr, in_unsafe, scope, resolver),
+        Expr::Try(et) => expr_uses_tainted_in_unsafe(&et.expr, in_unsafe, scope, resolver),
+        Expr::Field(ef) => expr_uses_tainted_in_unsafe(&ef.base, in_unsafe, scope, resolver),
         Expr::Binary(eb) => {
-            expr_has_raw_ptr_op(&eb.left, in_unsafe, imports, resolver)
-                || expr_has_raw_ptr_op(&eb.right, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&eb.left, in_unsafe, scope, resolver)
+                || expr_uses_tainted_in_unsafe(&eb.right, in_unsafe, scope, resolver)
         }
         Expr::Assign(ea) => {
-            expr_has_raw_ptr_op(&ea.left, in_unsafe, imports, resolver)
-                || expr_has_raw_ptr_op(&ea.right, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&ea.left, in_unsafe, scope, resolver)
+                || expr_uses_tainted_in_unsafe(&ea.right, in_unsafe, scope, resolver)
         }
         Expr::Index(ei) => {
-            expr_has_raw_ptr_op(&ei.expr, in_unsafe, imports, resolver)
-                || expr_has_raw_ptr_op(&ei.index, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&ei.expr, in_unsafe, scope, resolver)
+                || expr_uses_tainted_in_unsafe(&ei.index, in_unsafe, scope, resolver)
         }
         Expr::Call(ec) => {
-            expr_has_raw_ptr_op(&ec.func, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&ec.func, in_unsafe, scope, resolver)
                 || ec
                     .args
                     .iter()
-                    .any(|a| expr_has_raw_ptr_op(a, in_unsafe, imports, resolver))
+                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, resolver))
         }
         Expr::MethodCall(mc) => {
-            expr_has_raw_ptr_op(&mc.receiver, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&mc.receiver, in_unsafe, scope, resolver)
                 || mc
                     .args
                     .iter()
-                    .any(|a| expr_has_raw_ptr_op(a, in_unsafe, imports, resolver))
+                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, resolver))
         }
         Expr::If(ei) => {
-            expr_has_raw_ptr_op(&ei.cond, in_unsafe, imports, resolver)
-                || block_has_raw_ptr_op(&ei.then_branch, in_unsafe, imports, resolver)
-                || ei
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_raw_ptr_op(e, in_unsafe, imports, resolver))
-        }
-        Expr::Let(el) => expr_has_raw_ptr_op(&el.expr, in_unsafe, imports, resolver),
-        Expr::While(ew) => {
-            expr_has_raw_ptr_op(&ew.cond, in_unsafe, imports, resolver)
-                || block_has_raw_ptr_op(&ew.body, in_unsafe, imports, resolver)
-        }
-        Expr::ForLoop(ef) => {
-            expr_has_raw_ptr_op(&ef.expr, in_unsafe, imports, resolver)
-                || block_has_raw_ptr_op(&ef.body, in_unsafe, imports, resolver)
-        }
-        Expr::Loop(el) => block_has_raw_ptr_op(&el.body, in_unsafe, imports, resolver),
-        Expr::Match(em) => {
-            expr_has_raw_ptr_op(&em.expr, in_unsafe, imports, resolver)
-                || em.arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|(_, g)| expr_has_raw_ptr_op(g, in_unsafe, imports, resolver))
-                        || expr_has_raw_ptr_op(&arm.body, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&ei.cond, in_unsafe, scope, resolver)
+                || block_uses_tainted_in_unsafe(&ei.then_branch, in_unsafe, scope, resolver)
+                || ei.else_branch.as_ref().is_some_and(|(_, e)| {
+                    expr_uses_tainted_in_unsafe(e, in_unsafe, scope, resolver)
                 })
         }
-        Expr::Closure(ec) => expr_has_raw_ptr_op(&ec.body, in_unsafe, imports, resolver),
-        Expr::Tuple(et) => et
-            .elems
-            .iter()
-            .any(|e| expr_has_raw_ptr_op(e, in_unsafe, imports, resolver)),
-        Expr::Array(ea) => ea
-            .elems
-            .iter()
-            .any(|e| expr_has_raw_ptr_op(e, in_unsafe, imports, resolver)),
+        Expr::Let(el) => expr_uses_tainted_in_unsafe(&el.expr, in_unsafe, scope, resolver),
+        Expr::While(ew) => {
+            expr_uses_tainted_in_unsafe(&ew.cond, in_unsafe, scope, resolver)
+                || block_uses_tainted_in_unsafe(&ew.body, in_unsafe, scope, resolver)
+        }
+        Expr::ForLoop(ef) => {
+            expr_uses_tainted_in_unsafe(&ef.expr, in_unsafe, scope, resolver)
+                || block_uses_tainted_in_unsafe(&ef.body, in_unsafe, scope, resolver)
+        }
+        Expr::Loop(el) => block_uses_tainted_in_unsafe(&el.body, in_unsafe, scope, resolver),
+        Expr::Match(em) => {
+            expr_uses_tainted_in_unsafe(&em.expr, in_unsafe, scope, resolver)
+                || em.arms.iter().any(|arm| {
+                    let scrut_tainted = scope.expr_references_tainted(&em.expr);
+                    scope.in_scope(|arm_scope| {
+                        arm_scope.bind_pat(&arm.pat, scrut_tainted);
+                        arm.guard.as_ref().is_some_and(|(_, g)| {
+                            expr_uses_tainted_in_unsafe(g, in_unsafe, arm_scope, resolver)
+                        }) || expr_uses_tainted_in_unsafe(&arm.body, in_unsafe, arm_scope, resolver)
+                    })
+                })
+        }
+        Expr::Closure(ec) => expr_uses_tainted_in_unsafe(&ec.body, in_unsafe, scope, resolver),
+        Expr::Tuple(syn::ExprTuple { elems, .. }) | Expr::Array(syn::ExprArray { elems, .. }) => {
+            elems
+                .iter()
+                .any(|e| expr_uses_tainted_in_unsafe(e, in_unsafe, scope, resolver))
+        }
         Expr::Repeat(er) => {
-            expr_has_raw_ptr_op(&er.expr, in_unsafe, imports, resolver)
-                || expr_has_raw_ptr_op(&er.len, in_unsafe, imports, resolver)
+            expr_uses_tainted_in_unsafe(&er.expr, in_unsafe, scope, resolver)
+                || expr_uses_tainted_in_unsafe(&er.len, in_unsafe, scope, resolver)
         }
         Expr::Struct(es) => {
             es.fields
                 .iter()
-                .any(|f| expr_has_raw_ptr_op(&f.expr, in_unsafe, imports, resolver))
+                .any(|f| expr_uses_tainted_in_unsafe(&f.expr, in_unsafe, scope, resolver))
                 || es
                     .rest
                     .as_deref()
-                    .is_some_and(|r| expr_has_raw_ptr_op(r, in_unsafe, imports, resolver))
+                    .is_some_and(|r| expr_uses_tainted_in_unsafe(r, in_unsafe, scope, resolver))
         }
-        Expr::Return(er) => er
-            .expr
-            .as_deref()
-            .is_some_and(|e| expr_has_raw_ptr_op(e, in_unsafe, imports, resolver)),
-        Expr::Break(eb) => eb
-            .expr
-            .as_deref()
-            .is_some_and(|e| expr_has_raw_ptr_op(e, in_unsafe, imports, resolver)),
+        Expr::Return(syn::ExprReturn { expr, .. }) | Expr::Break(syn::ExprBreak { expr, .. }) => {
+            expr.as_deref()
+                .is_some_and(|e| expr_uses_tainted_in_unsafe(e, in_unsafe, scope, resolver))
+        }
         _ => false,
     }
 }
@@ -480,32 +519,32 @@ fn check_safe_fn(
     attrs: &[syn::Attribute],
     block: &Block,
     skip_cfg_test: bool,
-    imports: &PtrSliceImports,
     resolver: &LocalTypeResolver<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    if sig.unsafety.is_some()
-        || fn_is_skipped(attrs, skip_cfg_test)
-        || !sig_accepts_raw_ptr(sig, resolver)
-    {
+    if sig.unsafety.is_some() || fn_is_skipped(attrs, skip_cfg_test) {
         return;
     }
-    if block_has_raw_ptr_op(block, false, imports, resolver) {
+    let raw_ptr_params = sig_raw_ptr_params(sig, resolver);
+    if raw_ptr_params.is_empty() {
+        return;
+    }
+    let mut scope = TaintScope::from_params(raw_ptr_params);
+    if block_uses_tainted_in_unsafe(block, false, &mut scope, resolver) {
         let name = sig.ident.to_string();
-        let detail = format!(
-            "safe-raw-ptr-write lint: safe `fn {name}` accepts a caller-supplied raw pointer (`*const T` / `*mut T` / `NonNull<T>`) and performs raw-pointer dereference/write/copy/offset inside `unsafe {{ ... }}`; either mark the function `unsafe fn` with a `# Safety` contract or accept a safe slice/reference (e.g. `&mut [MaybeUninit<u8>]`)"
-        );
         findings.push(SecurityAuditFinding {
             audit: "safe_raw_ptr_write",
             kind: "safe_raw_ptr_write",
             line: sig.ident.span().start().line.max(1),
+            detail: format!(
+                "safe-raw-ptr-write lint: safe `fn {name}` accepts a caller-supplied raw pointer (`*const T` / `*mut T` / `NonNull<T>`) and performs raw-pointer dereference/write/copy/offset inside `unsafe {{ ... }}`; either mark the function `unsafe fn` with a `# Safety` contract or accept a safe slice/reference (e.g. `&mut [MaybeUninit<u8>]`)"
+            ),
             item_name: name,
-            detail,
         });
     }
 }
 
-/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشرًا خامًا وتفكّ إشارته أو تكتب عبره داخل `unsafe { ... }`.
+/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشرًا خامًا وتفكّ إشارته أو تمرّره إلى عملية غير آمنة داخل `unsafe { ... }`.
 #[must_use]
 pub fn audit_safe_raw_ptr_write(
     parsed: &ParsedSource,
@@ -513,18 +552,6 @@ pub fn audit_safe_raw_ptr_write(
 ) -> Vec<SecurityAuditFinding> {
     let resolver = LocalTypeResolver::from_file(parsed.file());
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let mut imports = PtrSliceImports::default();
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
-        Item::Use(u) => imports.collect_use_tree(&u.tree, UsePathState::Root),
-        Item::Const(c) if expr_is_raw_ptr_fn_ref(&c.expr, &imports, &resolver) => {
-            imports.fn_ptr_aliases.insert(strip_raw_ident(&c.ident));
-        }
-        Item::Static(s) if expr_is_raw_ptr_fn_ref(&s.expr, &imports, &resolver) => {
-            imports.fn_ptr_aliases.insert(strip_raw_ident(&s.ident));
-        }
-        _ => {}
-    });
-
     let mut findings = Vec::new();
     walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
         Item::Fn(f) => check_safe_fn(
@@ -532,7 +559,6 @@ pub fn audit_safe_raw_ptr_write(
             &f.attrs,
             &f.block,
             skip_cfg_test,
-            &imports,
             &resolver,
             &mut findings,
         ),
@@ -544,7 +570,6 @@ pub fn audit_safe_raw_ptr_write(
                         &m.attrs,
                         &m.block,
                         skip_cfg_test,
-                        &imports,
                         &resolver,
                         &mut findings,
                     );
@@ -561,7 +586,6 @@ pub fn audit_safe_raw_ptr_write(
                         &m.attrs,
                         block,
                         skip_cfg_test,
-                        &imports,
                         &resolver,
                         &mut findings,
                     );

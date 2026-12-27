@@ -131,6 +131,7 @@ impl ItemsService for LibsqlItemsService {
 }
 
 /// محوّل أحادي بمستقبل ملموس واحد (دون `Box::pin` داخلي ودون `Option::take` مع ذعر عند الاستدعاء المتكرر).
+#[cfg_attr(not(test), allow(dead_code))]
 struct GetItemUnarySvc<F>(F);
 
 impl<F, Fut> UnaryService<GetItemRequest> for GetItemUnarySvc<F>
@@ -143,6 +144,25 @@ where
 
     fn call(&mut self, request: Request<GetItemRequest>) -> Self::Future {
         (self.0)(request)
+    }
+}
+
+/// محوّل أحادي بمستقبل ملموس واحد ينقل [`AuthenticatedUser`] مرة واحدة دون استنساخ ودون ذعر.
+struct SingleShotGetItemUnarySvc<F> {
+    user: Option<AuthenticatedUser>,
+    handler: F,
+}
+
+impl<F, Fut> UnaryService<GetItemRequest> for SingleShotGetItemUnarySvc<F>
+where
+    F: FnMut(Option<AuthenticatedUser>, Request<GetItemRequest>) -> Fut,
+    Fut: Future<Output = Result<Response<GetItemResponse>, Status>> + Send,
+{
+    type Response = GetItemResponse;
+    type Future = Fut;
+
+    fn call(&mut self, request: Request<GetItemRequest>) -> Self::Future {
+        (self.handler)(self.user.take(), request)
     }
 }
 
@@ -285,7 +305,15 @@ async fn run_get_item_unary<T: ItemsService>(
         req: http::Request<BoxBody>,
     ) -> impl Future<Output = http::Response<BoxBody>> + Send + 'a {
         async move {
-            let method = GetItemUnarySvc(move |request| inner.get_item(user.clone(), request));
+            let method = SingleShotGetItemUnarySvc {
+                user: Some(user),
+                handler: move |user, request| async move {
+                    let Some(user) = user else {
+                        return Err(Status::internal("unary handler already consumed"));
+                    };
+                    inner.get_item(user, request).await
+                },
+            };
             let codec = ProstCodec::<GetItemResponse, GetItemRequest>::default();
             let mut grpc = ServerGrpc::new(codec);
             grpc.unary(method, req).await

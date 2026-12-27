@@ -12,6 +12,7 @@ use std::{fs, process::Command};
 
 use crate::contract::{BypassCase, DrillContract};
 use ex_ast_core::ast::ParsedSource;
+#[cfg(feature = "verifier-audit")]
 use ex_ast_core::verifier_audit::{VerifierAuditKind, audit_parsed_verifiers};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -51,6 +52,7 @@ pub(crate) fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<
     Ok(())
 }
 
+#[cfg(feature = "verifier-audit")]
 fn check_verifier_sealing_audit(
     parsed: &ParsedSource,
     enforce_drop_scrubbing: bool,
@@ -72,6 +74,14 @@ fn check_verifier_sealing_audit(
         "انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{}",
         s.join("\n")
     ))
+}
+
+#[cfg(not(feature = "verifier-audit"))]
+fn check_verifier_sealing_audit(
+    _parsed: &ParsedSource,
+    _enforce_drop_scrubbing: bool,
+) -> Result<(), String> {
+    Ok(())
 }
 
 pub struct TempDirGuard {

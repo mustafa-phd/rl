@@ -1,0 +1,85 @@
+"""Unit tests for guard-crate AST helper deduplication, ex-ast-core fn-length budget, and exercises alloc-budget coverage."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from verifier.cargo_checks.workspace_cargo_commands import _verify_exercises_alloc_budget_coverage
+from verifier.security_checks.shared_primitive_deduplication import (
+    _is_guard_or_exercise_harness_path,
+    verify_rust_guard_function_lengths,
+    verify_shared_primitive_deduplication,
+)
+
+
+class GuardDedupAndAllocGatesTest(unittest.TestCase):
+    def test_ex_ast_core_included_in_guard_fn_length_budget(self) -> None:
+        self.assertTrue(_is_guard_or_exercise_harness_path("exercises/ex-ast-core/src/shared.rs"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "exercises" / "ex-ast-core" / "src" / "oversized.rs"
+            target.parent.mkdir(parents=True)
+            body = "\n".join(f"    let _v{i} = {i};" for i in range(155))
+            target.write_text(f"pub fn too_long() {{\n{body}\n}}\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_rust_guard_function_lengths(root, errors)
+            self.assertTrue(
+                any("guard-fn-length-budget lint" in e and "too_long" in e for e in errors),
+                f"Expected guard-fn-length-budget error for ex-ast-core, got: {errors}",
+            )
+
+    def test_duplicate_ast_helpers_rejected_in_ex_guard_audit(self) -> None:
+        for helper in ("unwrap_expr", "type_is_ident_resolved", "pat_single_ident", "collect_items"):
+            src = f"pub fn {helper}() {{}}\n"
+            errors: list[str] = []
+            verify_shared_primitive_deduplication(
+                src,
+                src,
+                "exercises/ex-guard-audit/src/security_audit/sample.rs",
+                errors,
+            )
+            self.assertTrue(
+                any("shared-primitive-dedup lint" in e and helper in e for e in errors),
+                f"Expected duplicate AST helper error for {helper}, got: {errors}",
+            )
+
+    def test_exercises_alloc_budget_coverage_detects_missing_dep_and_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            ex_dir.mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-good", "ex-missing", "ex-good/proc-sub"]\n'
+                '[workspace.dependencies]\nrl-alloc-counter = { path = "../examples/rl-alloc-counter" }\n',
+                encoding="utf-8",
+            )
+            good = ex_dir / "ex-good"
+            (good / "tests").mkdir(parents=True)
+            (good / "Cargo.toml").write_text(
+                '[package]\nname = "ex-good"\n[dev-dependencies]\nrl-alloc-counter = { workspace = true }\n',
+                encoding="utf-8",
+            )
+            (good / "tests" / "allocation_budgets.rs").write_text(
+                "use rl_alloc_counter::CountingAllocator;\n#[global_allocator]\nstatic A: CountingAllocator = CountingAllocator::new();\n",
+                encoding="utf-8",
+            )
+            missing = ex_dir / "ex-missing"
+            missing.mkdir(parents=True)
+            (missing / "Cargo.toml").write_text(
+                '[package]\nname = "ex-missing"\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _verify_exercises_alloc_budget_coverage(root, errors)
+            self.assertEqual(len(errors), 2, f"Expected 2 errors for ex-missing, got: {errors}")
+            self.assertTrue(any("rl-alloc-counter" in e and "ex-missing" in e for e in errors))
+            self.assertTrue(any("CountingAllocator" in e and "ex-missing" in e for e in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

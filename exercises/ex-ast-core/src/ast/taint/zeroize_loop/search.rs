@@ -115,6 +115,39 @@ pub(super) fn find_loop_in_expr(
     }
 }
 
+fn expr_is_buf_len(expr: &Expr, buf_param: &str) -> bool {
+    matches!(
+        unwrap_transparent_expr(expr),
+        Expr::MethodCall(mc)
+            if mc.method == "len"
+                && mc.args.is_empty()
+                && matches!(
+                    unwrap_transparent_expr(&mc.receiver),
+                    Expr::Path(ep) if ep.qself.is_none() && ep.path.is_ident(buf_param)
+                )
+    )
+}
+
+fn arm_proves_empty_buf_len(arm: &syn::Arm) -> bool {
+    if matches!(
+        &arm.pat,
+        syn::Pat::Lit(pl) if matches!(&pl.lit, syn::Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0))
+    ) && arm.guard.is_none()
+    {
+        return true;
+    }
+    if let Some((id, _)) = crate::shared::pat_single_ident(&arm.pat)
+        && let Some((_, guard)) = &arm.guard
+        && let Expr::Binary(eb) = unwrap_transparent_expr(guard)
+        && matches!(eb.op, syn::BinOp::Eq(_))
+    {
+        let is_id = |e: &Expr| matches!(unwrap_transparent_expr(e), Expr::Path(ep) if ep.qself.is_none() && ep.path.is_ident(id));
+        let is_zero = |e: &Expr| matches!(unwrap_transparent_expr(e), Expr::Lit(el) if matches!(&el.lit, syn::Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0)));
+        return (is_id(&eb.left) && is_zero(&eb.right)) || (is_zero(&eb.left) && is_id(&eb.right));
+    }
+    false
+}
+
 fn find_loop_in_match(
     em: &syn::ExprMatch,
     env: &mut WalkEnv<'_>,
@@ -123,6 +156,7 @@ fn find_loop_in_match(
     if find_loop_in_expr(&em.expr, env, ctx) {
         return true;
     }
+    let scrut_is_buf_len = !ctx.buf_shadowed && expr_is_buf_len(&em.expr, ctx.buf_param);
     let scrut_kind =
         expr_is_secret(&em.expr, env.taint, env.const_bools).then_some(TaintKind::SecretSlice);
     let scrut_val = expr_const_val_in(&em.expr, env.const_bools);
@@ -131,6 +165,9 @@ fn find_loop_in_match(
         if let Some(ref sv) = scrut_val
             && pat_matches_const_val(&arm.pat, sv) == Some(false)
         {
+            continue;
+        }
+        if scrut_is_buf_len && arm_proves_empty_buf_len(arm) {
             continue;
         }
         let arm_res = env.with_child_scope(env.loop_depth, |arm_env| {
