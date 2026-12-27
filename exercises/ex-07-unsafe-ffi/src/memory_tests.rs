@@ -2,6 +2,26 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+const MEMORY_SRC: &str = include_str!("memory.rs");
+
+fn parsed_memory_source() -> ex_guard_kit::ParsedSource {
+    ex_guard_kit::ParsedSource::parse_cached_or_panic(MEMORY_SRC)
+}
+
+fn assert_memory_structural_and_safety_guards() {
+    let ast = parsed_memory_source();
+    ex_guard_kit::check_safety_comments_for_parsed(MEMORY_SRC, &ast)
+        .expect("حارس توثيق `// SAFETY:` لجميع كتل unsafe في src/memory.rs");
+    assert!(
+        ex_guard_kit::audit_unbounded_unsafe_lifetimes(&ast).is_empty(),
+        "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في src/memory.rs"
+    );
+    assert!(
+        ast.struct_all_fields_private("OwnedBox", &["ptr", "_marker"]),
+        "حارس التغليف في src/memory.rs: يجب أن تبقى حقول OwnedBox (`ptr`, `_marker`) خاصة"
+    );
+}
+
 struct DropTracker<'a> {
     drops: &'a Cell<usize>,
     log: Option<&'a RefCell<Vec<usize>>>,
@@ -44,6 +64,7 @@ impl Drop for ZstDrop<'_> {
 
 #[test]
 fn init_array_populates_all_elements() {
+    assert_memory_structural_and_safety_guards();
     let mut seen = Vec::new();
     let mut buf = [const { MaybeUninit::<u32>::uninit() }; 5];
     let squares = init_array(&mut buf, |i| {
@@ -133,6 +154,7 @@ fn try_init_array_panic_safe_drops_only_initialized_prefix_on_panic() {
 
 #[test]
 fn owned_box_reads_mutates_and_runs_drop_once() {
+    assert_memory_structural_and_safety_guards();
     let drops = Cell::new(0usize);
     {
         let mut boxed = OwnedBox::new((String::from("init"), DropTracker::new(&drops, 1)));

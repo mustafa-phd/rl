@@ -27,6 +27,16 @@ fn non_exhaustive_enum_requires_wildcard_across_crate_boundary() {
     milestone_ast
         .assert_non_exhaustive("src/milestone.rs", &["PolicyError"])
         .expect("حارس #[non_exhaustive] على PolicyError");
+    let panic_ast = ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!(
+        "../src/panic_containment.rs"
+    ));
+    panic_ast
+        .assert_non_exhaustive("src/panic_containment.rs", &["ContainmentError"])
+        .expect("حارس #[non_exhaustive] على ContainmentError");
+    assert!(
+        panic_ast.struct_all_fields_private("IsolatedLedger", &["balance", "poisoned"]),
+        "حارس التغليف في src/panic_containment.rs: يجب أن تبقى حقول IsolatedLedger (`balance`, `poisoned`) خاصة"
+    );
 
     assert!(external_is_serving(HealthProbe::Healthy));
     assert!(external_is_serving(HealthProbe::Degraded));
