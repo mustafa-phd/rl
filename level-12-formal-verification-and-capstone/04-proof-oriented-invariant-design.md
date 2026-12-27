@@ -173,20 +173,21 @@ assert_eq!(core_quota::QuotaState::new(100).bounds(), (0, 100));
 ثم تنفّذ `request` فحص الجمع المحمي `checked_add` وتعيد قرار `Effect` صرفًا:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] enum Effect { Allow(u32), Reject }
+#[derive(Debug, PartialEq, Eq)]
+enum Effect {
+    Allow(u32),
+    Reject,
+}
 struct QuotaState {
     used: u32,
     limit: u32,
 }
-impl QuotaState {
-    fn request(&mut self, cost: u32) -> Effect {
-        let n = self.used.checked_add(cost).filter(|&v| v <= self.limit);
-        self.used = n.unwrap_or(self.used);
-        n.map_or(Effect::Reject, |v| Effect::Allow(self.limit - v))
-    }
+fn request(q: &mut QuotaState, cost: u32) -> Effect {
+    let n = q.used.checked_add(cost).filter(|&v| v <= q.limit);
+    q.used = n.unwrap_or(q.used);
+    n.map_or(Effect::Reject, |v| Effect::Allow(q.limit - v))
 }
-let mut q = QuotaState { used: 0, limit: 100 };
-assert_eq!(q.request(60), Effect::Allow(40));
+assert_eq!(request(&mut QuotaState { used: 0, limit: 100 }, 60), Effect::Allow(40));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -195,20 +196,21 @@ assert_eq!(q.request(60), Effect::Allow(40));
 3. بعدها يأتي **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الذي يستقبل `Effect` فقط وينفّذ الأثر الجانبي (التسجيل أو الإرسال عبر الشبكة):
 
 ```rust
-enum Effect { Allow(u32), Reject }
+enum Effect {
+    Allow(u32),
+    Reject,
+}
 fn apply_effect(eff: Effect, cost: u32, log: &mut Vec<String>) -> bool {
-    let msg = match eff {
+    log.push(match eff {
         Effect::Allow(rem) => format!("ALLOW cost={cost} rem={rem}"),
         Effect::Reject => format!("DENY cost={cost}"),
-    };
-    log.push(msg);
+    });
     matches!(eff, Effect::Allow(_))
 }
 let mut audit_log = Vec::new();
 assert!(apply_effect(Effect::Allow(40), 60, &mut audit_log));
 assert!(!apply_effect(Effect::Reject, 50, &mut audit_log));
-println!("shell logged {} events", audit_log.len());
-// shell logged 2 events
+println!("shell logged {} events", audit_log.len()); // shell logged 2 events
 ```
 
 **شرح خطوةً بخطوة:**
@@ -283,19 +285,18 @@ assert_eq!(quota::NonZeroQuota::new(100).unwrap().consume(40).map(|x| x.remainin
 
 ```rust
 mod interval {
-    pub struct ClosedInterval {
-        lo: u32,
-        hi: u32,
-    }
-    pub fn new(lo: u32, hi: u32) -> Option<ClosedInterval> {
-        (lo <= hi).then_some(ClosedInterval { lo, hi })
-    }
-    pub fn span(iv: &ClosedInterval) -> u32 {
-        iv.hi - iv.lo
+    pub struct ClosedInterval((u32, u32));
+    impl ClosedInterval {
+        pub fn new(lo: u32, hi: u32) -> Option<Self> {
+            (lo <= hi).then_some(Self((lo, hi)))
+        }
+        pub fn span(&self) -> u32 {
+            self.0.1 - self.0.0
+        }
     }
 }
-assert!(interval::new(10, 5).is_none());
-assert_eq!(interval::span(&interval::new(10, 25).unwrap()), 15);
+assert!(interval::ClosedInterval::new(10, 5).is_none());
+assert_eq!(interval::ClosedInterval::new(10, 25).unwrap().span(), 15);
 ```
 
 **شرح خطوةً بخطوة:**

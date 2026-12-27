@@ -330,7 +330,6 @@ fn first_multiple_of_7(start: u32) -> (bool, u32) {
         n += 1;
     }
 }
-
 let mut nums = [22u32, 30, 41];
 for i in 0..nums.len() {
     let (ok, next) = first_multiple_of_7(nums[i]);

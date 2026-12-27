@@ -37,14 +37,12 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{extract::Path, routing::get, Router};
-
 async fn health() -> &'static str {
     "ok"
 }
 async fn hello(Path(name): Path<String>) -> String {
     format!("Hello, {name}!")
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/health", get(health)).route("/hello/{name}", get(hello));
@@ -149,17 +147,14 @@ fn user_by_id_router() -> Router {
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
 use axum::{extract::Query, routing::get, Router};
 use serde::Deserialize;
-
 #[derive(Deserialize)]
 struct Pagination {
     page: Option<u32>,
     limit: Option<u32>,
 }
-
 async fn list_users(Query(q): Query<Pagination>) -> String {
     format!("page={}, limit={}", q.page.unwrap_or(1), q.limit.unwrap_or(20))
 }
-
 fn users_query_router() -> Router {
     Router::new().route("/users", get(list_users))
 }
@@ -187,7 +182,6 @@ fn users_query_router() -> Router {
 ```rust
 // [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
 use {axum::{http::StatusCode, routing::post, Json, Router}, serde::{Deserialize, Serialize}};
-
 #[derive(Deserialize)]
 struct CreateItem { title: String }
 #[derive(Serialize)]

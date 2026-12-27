@@ -108,7 +108,7 @@ fn check_cache_entry(
     if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
         return Err("non-cacheable method");
     }
-    if body_len > 0 { return Err("Fat GET/HEAD rejected"); }
+    (body_len == 0).then_some(()).ok_or("Fat GET/HEAD rejected")?;
     let bad = hdrs.iter().any(|&(h, _)| {
         matches!(h.to_ascii_lowercase().as_str(),
             "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host")
@@ -174,14 +174,14 @@ fn canonicalize_query(
 ) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
     for p in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        if p.contains([';', '#']) || p.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("!"); }
+        (!p.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
         let (k, v) = p.split_once('=').unwrap_or((p, ""));
         let dk = dec(k)?;
-        if ok.contains(&dk.as_str()) && kept.insert(dk, dec(v)?).is_some() { return Err("dup"); }
+        let dup = ok.contains(&dk.as_str()) && kept.insert(dk, dec(v)?).is_some();
+        (!dup).then_some(()).ok_or("dup")?;
     }
     let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(format!("{path}?{}", qs.join("&")))
-}
+    Ok(format!("{path}?{}", qs.join("&"))) }
 assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("/d?a=1".into()));
 ```
 
@@ -267,8 +267,8 @@ struct CouponLedger(HashSet<String>, u32);
 impl CouponLedger {
     fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
         let key = idempotency_key.trim();
-        if key.is_empty() { return Err("empty idempotency key"); }
-        if !self.0.insert(key.to_string()) { return Err("duplicate replay"); }
+        (!key.is_empty()).then_some(()).ok_or("empty idempotency key")?;
+        self.0.insert(key.to_string()).then_some(()).ok_or("duplicate replay")?;
         self.1 = self.1.checked_sub(1).ok_or("exhausted")?;
         Ok(self.1)
     }
@@ -329,13 +329,15 @@ pub mod order_flow {
 ```rust
 use std::num::NonZeroU32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Currency { Usd, Eur }
+enum Currency {
+    Usd,
+    Eur,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Money(u64, Currency);
 fn quote(unit: Money, qty: NonZeroU32, exp: Currency) -> Result<Money, &'static str> {
-    if unit.1 != exp { return Err("currency mismatch"); }
-    let cents = unit.0.checked_mul(u64::from(qty.get())).ok_or("overflow")?;
-    Ok(Money(cents, exp))
+    (unit.1 == exp).then_some(()).ok_or("currency mismatch")?;
+    Ok(Money(unit.0.checked_mul(u64::from(qty.get())).ok_or("overflow")?, exp))
 }
 let (it, q) = (Money(1500, Currency::Usd), NonZeroU32::new(3).unwrap());
 assert_eq!(quote(it, q, Currency::Usd), Ok(Money(4500, Currency::Usd)));
@@ -358,21 +360,21 @@ assert!(quote(it, q, Currency::Eur).is_err());
 **كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
 ```rust
-#[derive(Clone, Copy)] enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
-struct Checkout(u64, Option<AppliedDiscount>);
-impl Checkout {
-    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        if self.1.is_some() { return Err("stacking"); }
-        (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.1 = Some(d)).ok_or("cap")
-    }
-    fn payable(&self) -> u64 {
-        self.1.map_or(self.0, |d| match d {
-            AppliedDiscount::Pct(p) => self.0 - ((u128::from(self.0) * u128::from(p)) / 100) as u64,
-            AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
-        }) }
+enum AppliedDiscount {
+    Pct(u8),
+    LoyaltyCents(u64),
 }
-assert!(Checkout(100, None).apply(AppliedDiscount::Pct(20)).is_ok());
-assert_eq!(Checkout(9, Some(AppliedDiscount::LoyaltyCents(1))).payable(), 8);
+struct Checkout(u64, Option<AppliedDiscount>);
+fn apply(c: &mut Checkout, d: AppliedDiscount) -> Result<(), &'static str> {
+    c.1.is_none().then_some(()).ok_or("stacking")?;
+    (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| c.1 = Some(d)).ok_or("cap")
+}
+fn payable(c: &Checkout) -> u64 { c.1.as_ref().map_or(c.0, |d| match *d {
+    AppliedDiscount::Pct(p) => c.0 - ((u128::from(c.0) * u128::from(p)) / 100) as u64,
+    AppliedDiscount::LoyaltyCents(o) => c.0.saturating_sub(o),
+}) }
+let (mut c, d) = (Checkout(100, None), Checkout(100, Some(AppliedDiscount::LoyaltyCents(15))));
+assert!(apply(&mut c, AppliedDiscount::Pct(20)).is_ok() && payable(&c) == 80 && payable(&d) == 85);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -427,7 +429,7 @@ println!("winners={w}, bal={}", bal.load(Acquire));
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
-    if amount == 0 { return Err("amount must be positive"); }
+    (!(amount == 0)).then_some(()).ok_or("amount must be positive")?;
     let mut cur = balance.load(Ordering::Acquire);
     loop {
         let next = cur.checked_sub(amount).ok_or("insufficient funds")?;
@@ -507,14 +509,14 @@ fn canonicalize_query_full(
 ) -> Result<String, &'static str> {
     let mut kept = std::collections::BTreeMap::new();
     for kv in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        if kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b)) { return Err("!"); }
+        (!kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        if allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() { return Err("hpp"); }
+        let dup = allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some();
+        (!dup).then_some(()).ok_or("hpp")?;
     }
     let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
-}
+    Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) }) }
 assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).unwrap(), "/p?k=1");
 ```
 
@@ -528,7 +530,7 @@ assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
-    if raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127) { return Err("b"); }
+    (!raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127)).then_some(()).ok_or("b")?;
     let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
         if esc { esc = false; }
@@ -538,8 +540,7 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
         if !(b == b',' && !in_q) && !(b == b'\\' && in_q && esc) { cur.push(char::from(b)); }
     }
     out.push(cur.trim().into());
-    if in_q || esc || out.iter().any(String::is_empty) { return Err("e"); }
-    Ok(out)
+    (!(in_q || esc || out.iter().any(String::is_empty))).then_some(out).ok_or("e")
 }
 assert_eq!(split_quoted_csv("private, no-cache=\"X, Y\"").unwrap().len(), 2);
 ```

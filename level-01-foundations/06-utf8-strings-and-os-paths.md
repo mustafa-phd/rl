@@ -169,7 +169,6 @@ fn safe_path(base: &std::path::Path, untrusted: &std::path::Path) -> (bool, std:
     }
     (true, full)
 }
-
 let (ok_good, good_path) = safe_path(std::path::Path::new("/srv"), std::path::Path::new("app.txt"));
 let (ok_bad, _) = safe_path(std::path::Path::new("/srv"), std::path::Path::new("../etc/passwd"));
 println!("good=({ok_good}, {}), bad={ok_bad}", good_path.display());
@@ -245,7 +244,9 @@ println!("boundary1={} | boundary2={}", s.is_char_boundary(1), s.is_char_boundar
 
 ```rust
 fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {
-    if min_bytes >= s.len() { return (s, ""); }
+    if min_bytes >= s.len() {
+        return (s, "");
+    }
     let mut cut = min_bytes;
     while !s.is_char_boundary(cut) { cut += 1; }
     s.split_at(cut)

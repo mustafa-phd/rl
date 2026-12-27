@@ -247,7 +247,8 @@ pub fn build_route_arm(e: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> 
     if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
         return Err(syn::Error::new_spanned(&e.method, "طريقة غير مدعومة"));
     }
-    if !e.path.value().starts_with('/') { return Err(syn::Error::new_spanned(&e.path, "bad /")); }
+    e.path.value().starts_with('/').then_some(())
+        .ok_or_else(|| syn::Error::new_spanned(&e.path, "bad /"))?;
     Ok(quote::quote! { (#m, #p) => ::core::option::Option::Some(#h), })
 }
 ```

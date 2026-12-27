@@ -179,7 +179,6 @@ unwrap_used = "deny"
 
 ```rust
 use std::{env, fs, path::PathBuf};
-
 println!("cargo::rerun-if-changed=build.rs");
 // cargo::rerun-if-changed=build.rs
 println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");

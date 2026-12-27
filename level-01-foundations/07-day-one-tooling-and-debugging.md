@@ -234,7 +234,9 @@ println!("still owned: {name}");
 
 ```rust
 fn next_retry(task_name: &str, retries: &mut u8) -> (bool, u8) {
-    if *retries >= 3 { return (false, *retries); }
+    if *retries >= 3 {
+        return (false, *retries);
+    }
     *retries += 1;
     let _ = dbg!((task_name, &*retries));
     (true, *retries)

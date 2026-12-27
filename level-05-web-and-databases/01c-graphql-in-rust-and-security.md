@@ -301,17 +301,17 @@ use std::collections::{HashMap, HashSet};
 type Graph<'a> = HashMap<&'a str, &'a [&'a str]>;
 type Set<'a> = HashSet<&'a str>;
 fn has_cycle<'a>(n: &'a str, g: &Graph<'a>, act: &mut Set<'a>, done: &mut Set<'a>) -> bool {
-    if !act.insert(n) { return true; }
-    for &next in g.get(n).copied().unwrap_or(&[]) {
-        if !done.contains(next) && has_cycle(next, g, act, done) { return true; }
+    if !act.insert(n) {
+        return true;
     }
+    let cyc = g.get(n).copied().unwrap_or(&[]).iter()
+        .any(|&next| !done.contains(next) && has_cycle(next, g, act, done));
     act.remove(n);
     done.insert(n);
-    false
+    cyc
 }
 let g: Graph = HashMap::from([("A", &["B"][..]), ("B", &["A"][..])]);
-println!("cyclic={}", has_cycle("A", &g, &mut HashSet::new(), &mut HashSet::new()));
-// cyclic=true
+println!("cyclic={}", has_cycle("A", &g, &mut HashSet::new(), &mut HashSet::new())); // cyclic=true
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -474,7 +474,7 @@ fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static
     let (mut seen, mut unique) = (HashSet::new(), Vec::new());
     for &id in keys {
         if seen.insert(id) {
-            if unique.len() >= max_batch { return Err("batch size limit exceeded"); }
+            (unique.len() < max_batch).then_some(()).ok_or("batch size limit exceeded")?;
             unique.push(id);
         }
     }

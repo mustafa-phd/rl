@@ -196,12 +196,12 @@ record(145);
 | **`cargo flamegraph` (`perf`)** | استهلاك المعالج (`On-CPU Hotspots`) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
 | **`samply`** | بديل حديث لـ `cargo-flamegraph` على **Linux** | يسجّل عينات منخفضة العبء عبر `perf_event_open` ويفتحها تفاعليًا في **Firefox Profiler** (خرائط اللهب، الجداول الزمنية، والخيوط المتعددة) |
 | **`perf stat`** | اختناقات العتاد (`TMA`, `IPC`, `cache-misses`, `branch-misses`) | `IPC < 1` + `LLC-load-misses` مرتفع = **Memory Bound**؛ `branch-misses` مرتفع = **Bad Speculation** |
-| **`perf record` + `perf annotate`** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق (`PEBS`/`LBR`) | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
+| **`perf record` + `perf annotate`** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق (`PEBS` / سجل الفروع الأخيرة `LBR`) | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
 | **`llvm-mca`** | تحليل معماري ساكن للتجميع (**`Port Pressure`** وسلاسل التبعية) | يحسب الإنتاجية النظرية (`RThroughput`) وضغط منافذ التنفيذ لأي معمارية (`-mcpu=...`) |
 | **`valgrind --tool=cachegrind`** | محاكاة **حتمية** للتعليمات وإخفاقات L1/LL Cache (`Ir`, `D1mr`, `LLmr`) | نتائج متطابقة 100% بلا ضوضاء تردد أو جدولة — مثالي لبوابات **CI** على Linux |
 | **`offcputime` (تتبّع النواة `eBPF`) / `perf sched`** | زمن الانتظار خارج المعالج (`Off-CPU`: `futex`، I/O، جدولة) | يكشف لماذا يبلغ الكمون 200ms بينما استهلاك CPU لا يتجاوز 5% |
 | **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` ويعزل زمن التهيئة عبر `iter_batched` |
-| **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / IR) | يتحقق فعليًا هل نجح الـ Inlining أو Auto-Vectorization دون تخمين |
+| **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / التمثيل الوسيط `IR`) | يتحقق فعليًا هل نجح التضمين المباشر (`Inlining`) أو التحويل المتجهي التلقائي (`Auto-Vectorization`) دون تخمين |
 | **`dhat-rs` / `heaptrack`** | عدد وحجم التخصيصات في الـ Heap وذروتها | يكشف الدوال التي تخصّص `String`/`Vec` داخل الحلقات الساخنة (`t-gmax` و `t-end`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -252,7 +252,7 @@ println!("measured acc={acc}");
 ```rust
 #![forbid(unsafe_code)]
 fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
-    if samples.is_empty() { return None; }
+    (!samples.is_empty()).then_some(())?;
     samples.sort_unstable();
     Some(samples[(samples.len() * 99).div_ceil(100).saturating_sub(1)])
 }
@@ -390,7 +390,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 
 ### 8. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
 
-عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
+عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2` + تعليمة الضرب بلا حمل `PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
 
 | ملف القياس (`cargo bench`) | المجموعة / الحالة | النتيجة المرجعية التقريبية (Zen 4) | نسبة التسريع / الدلالة الهندسية |
 | --- | --- | --- | --- |

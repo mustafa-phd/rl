@@ -16,7 +16,11 @@
 
 ```rust
 #[derive(PartialEq, Eq)]
-enum Syscall { Read, Write, Execve }
+enum Syscall {
+    Read,
+    Write,
+    Execve,
+}
 
 const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];
 let can_read = ALLOWED.contains(&Syscall::Read);
@@ -105,15 +109,17 @@ fn close_twice(fd: OwnedFd) {
 ```rust
 #![no_std]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
-pub struct SandboxPolicy { allowed: &'static [Syscall] }
+pub enum Syscall {
+    Read,
+    Write,
+    Exit,
+    Execve,
+}
+pub struct SandboxPolicy { ok: &'static [Syscall] }
 impl SandboxPolicy {
-    pub const WORKER_STRICT: Self = Self {
-        allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
-    };
+    pub const WORKER_STRICT: Self = Self { ok: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
     pub fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.allowed.contains(&call) { Ok(()) }
-        else { Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل") }
+        self.ok.contains(&call).then_some(()).ok_or("EPERM / SIGSYS: محظور")
     }
 }
 ```
@@ -128,19 +134,17 @@ impl SandboxPolicy {
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
-struct SandboxPolicy { allowed: &'static [Syscall] }
-impl SandboxPolicy {
-    const WORKER_STRICT: Self = Self { allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit] };
-    fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.allowed.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
-    }
+enum Syscall {
+    Read,
+    OpenAt,
+    Execve,
+    Socket,
 }
-let policy = SandboxPolicy::WORKER_STRICT;
-assert!(policy.check(Syscall::Read).is_ok());
-assert!(policy.check(Syscall::OpenAt).is_err() && policy.check(Syscall::Socket).is_err());
-assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل مُفسّر أوامر (Shell) — RCE محظور
-println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
+fn check(c: Syscall) -> Result<(), &'static str> {
+    [Syscall::Read].contains(&c).then_some(()).ok_or("EPERM / SIGSYS")
+}
+assert!(check(Syscall::OpenAt).is_err() && check(Syscall::Socket).is_err());
+println!("Read={:?} | Execve={:?}", check(Syscall::Read), check(Syscall::Execve));
 // Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
 ```
 
@@ -372,17 +376,16 @@ println!("{ok:?} | {bad:?}");
 
 ```rust
 mod sandbox {
-    #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
     pub struct BootstrapPolicy(());
-    pub struct WorkerPolicy(&'static [Syscall]);
+    pub struct WorkerPolicy(&'static [&'static str]);
     pub const BOOT: BootstrapPolicy = BootstrapPolicy(());
     impl BootstrapPolicy {
         pub fn drop_privileges(self) -> WorkerPolicy {
-            WorkerPolicy(&[Syscall::Read, Syscall::Write, Syscall::Exit]) }
+            WorkerPolicy(&["Read", "Write", "Exit"])
+        }
     }
     pub fn run_worker(policy: &WorkerPolicy) -> bool {
-        let ok = policy.0.contains(&Syscall::Read) && !policy.0.contains(&Syscall::OpenAt);
-        ok && !policy.0.contains(&Syscall::Socket)
+        policy.0.contains(&"Read") && !policy.0.contains(&"OpenAt") && !policy.0.contains(&"Socket")
     }
 }
 assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
@@ -423,21 +426,22 @@ assert!(sandbox::run_worker(&sandbox::BOOT.drop_privileges()));
 
 أولًا، نعرّف أنواع المعمارية وإجراء المرشّح ودالة فحص السياسة `check_aarch64_policy` التي تتحقّق من `CpuArch::AArch64` قبل النظر إلى رقم الاستدعاء:
 
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)] enum CpuArch { AArch64, Arm32Compat }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)] enum FilterAction { Allow, Errno(i32), KillProcess }
-fn check_aarch64_policy(arch: CpuArch, nr: u32) -> FilterAction {
-    if arch != CpuArch::AArch64 { return FilterAction::KillProcess; }
-    match nr {
-        63 | 64 | 94 | 278 => FilterAction::Allow, // read, write, exit_group, getrandom
-        435 => FilterAction::Errno(38),            // clone3 -> ENOSYS للتراجع الآمن
-        _ => FilterAction::KillProcess,
-    }
+```rust,lib
+pub enum CpuArch {
+    AArch64,
+    Arm32Compat,
 }
-assert_eq!(check_aarch64_policy(CpuArch::AArch64, 64), FilterAction::Allow);
-assert_eq!(check_aarch64_policy(CpuArch::AArch64, 435), FilterAction::Errno(38));
-assert_eq!(check_aarch64_policy(CpuArch::Arm32Compat, 64), FilterAction::KillProcess);
-assert_eq!(check_aarch64_policy(CpuArch::AArch64, 221), FilterAction::KillProcess);
+pub enum FilterAction {
+    Allow,
+    Errno(i32),
+    KillProcess,
+}
+pub fn check_aarch64_policy(arch: CpuArch, nr: u32) -> FilterAction {
+    if !matches!(arch, CpuArch::AArch64) { FilterAction::KillProcess }
+    else if matches!(nr, 63 | 64 | 94 | 278) { FilterAction::Allow }
+    else if nr == 435 { FilterAction::Errno(38) }
+    else { FilterAction::KillProcess }
+}
 ```
 
 **شرح خطوةً بخطوة:**

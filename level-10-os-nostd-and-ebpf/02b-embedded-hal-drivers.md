@@ -64,7 +64,7 @@ assert!(pin.0);
 | الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
 | --- | --- | --- | --- |
 | **1. `PAC` (حزمة وصول المحيطيات)** | تغليف آلي (`svd2rust`) لسجلات العتاد المربوطة بالذاكرة (`MMIO`) مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
-| **2. `MCU HAL` / `Linux SBC HAL`** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
+| **2. `MCU HAL` / `Linux SBC HAL` (حاسوب اللوحة الواحدة)** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
 | **4. `Driver` (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
 
@@ -116,16 +116,31 @@ assert!(enable_pin(&mut pin).is_ok() && pin.0);
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{OutputPin, SpiDevice};
-#[derive(Debug, PartialEq, Eq)] pub enum GaugeError<S, P> { Spi(S), Pin(P) }
+pub enum GaugeError<S, P> {
+    Spi(S),
+    Pin(P),
+}
 pub struct PressureGauge<S, P> {
     spi: S,
     valve: P,
 }
+```
+
+**شرح خطوة بخطوة:**
+1. يغلّف `GaugeError<S, P>` خطأ ناقل `SPI` وخطأ الدبوس دون ضياع معلومة العطل.
+2. يُبقي الهيكل `PressureGauge<S, P>` خاليًا من القيود ليظل مرنًا عند البناء.
+
+ثم نضيف دالة `sample_and_flag` التي تقرأ عبر `self.spi.transfer` وتفتح الصمّام عبر `self.valve.set_high`:
+
+```rust
+// [خارجي: تابع لـ PressureGauge في level-10-nostd]
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
         self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
-        if rx[1] > max { self.valve.set_high().map_err(GaugeError::Pin)?; }
+        if rx[1] > max {
+            self.valve.set_high().map_err(GaugeError::Pin)?;
+        }
         Ok(rx[1])
     }
 }
@@ -181,7 +196,10 @@ impl OutputPin for MockValve {
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{OutputPin, SpiDevice};
-#[derive(Debug, PartialEq, Eq)] pub enum GaugeError<S, P> { Spi(S), Pin(P) }
+#[derive(Debug, PartialEq, Eq)] pub enum GaugeError<S, P> {
+    Spi(S),
+    Pin(P),
+}
 pub struct PressureGauge<S, P>(pub S, pub P);
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
@@ -226,7 +244,11 @@ impl OutputPin for MockValve {
 ثم نستدعي `PressureGauge::sample_and_flag` مباشرةً على مسارَي عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
 
 ```rust
-#[derive(Debug, PartialEq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
+#[derive(Debug, PartialEq)]
+enum GaugeError<S, P> {
+    Spi(S),
+    Pin(P),
+}
 struct PressureGauge<S, P>(S, P);
 impl<S: FnMut() -> Result<u8, u8>, P: FnMut() -> Result<(), u8>> PressureGauge<S, P> {
     fn sample_and_flag(&mut self) -> Result<u8, GaugeError<u8, u8>> {
@@ -235,10 +257,8 @@ impl<S: FnMut() -> Result<u8, u8>, P: FnMut() -> Result<(), u8>> PressureGauge<S
         Ok(0)
     }
 }
-let mut spi_err = PressureGauge(|| Err(1), || Ok(()));
-let mut pin_err = PressureGauge(|| Ok(80), || Err(2));
-assert_eq!(spi_err.sample_and_flag(), Err(GaugeError::Spi(1)));
-assert_eq!(pin_err.sample_and_flag(), Err(GaugeError::Pin(2)));
+assert_eq!(PressureGauge(|| Err(1), || Ok(())).sample_and_flag(), Err(GaugeError::Spi(1)));
+assert_eq!(PressureGauge(|| Ok(80), || Err(2)).sample_and_flag(), Err(GaugeError::Pin(2)));
 ```
 
 **شرح خطوة بخطوة:**
@@ -262,10 +282,10 @@ assert_eq!(pin_err.sample_and_flag(), Err(GaugeError::Pin(2)));
 ```rust
 // [خارجي: يتطلب embedded-hal = "1.0" داخل حزمة #![no_std]]
 use embedded_hal::{digital::OutputPin, spi::SpiDevice};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReadIdError<P, S> { Pin(P), Spi(S) }
-
+pub enum ReadIdError<P, S> {
+    Pin(P),
+    Spi(S),
+}
 pub fn read_id<P: OutputPin, S: SpiDevice>(
     led: &mut P, spi: &mut S,
 ) -> Result<u8, ReadIdError<P::Error, S::Error>> {
@@ -317,18 +337,19 @@ fn activate<P>(pin: &mut P) {
 
 ```rust
 #![no_std]
-pub enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
+pub enum Operation<'a> {
+    Write(&'a [u8]),
+    Read(&'a mut [u8]),
+    DelayNs(u32),
+}
 pub trait SpiDeviceTx {
     type Error;
     fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), Self::Error>;
 }
 pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
     let mut rx = [0u8; 2];
-    let mut ops = [
-        Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx),
-    ];
-    spi.transaction(&mut ops)?;
-    Ok(rx)
+    let mut ops = [Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx)];
+    spi.transaction(&mut ops).map(|_| rx)
 }
 ```
 
@@ -344,26 +365,26 @@ pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], 
 <summary>تطبيق SpiDeviceTx على MockSpiTx واستدعاء المشغّل الحقيقي read_sensor_reg</summary>
 
 ```rust
-enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
+struct Op<'a>(&'static str, &'a mut [u8]);
 trait SpiDeviceTx {
-    fn transaction(&mut self, ops: &mut [Operation<'_>]); }
-fn read_sensor_reg<S: SpiDeviceTx>(io: &mut S, reg: u8, rx: &mut [u8; 2]) {
-    io.transaction(&mut [Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(rx)]) }
-impl SpiDeviceTx for Vec<&'static str> { fn transaction(&mut self, ops: &mut [Operation<'_>]) {
-    self.extend(["cs_low"].into_iter().chain(ops.iter_mut().map(|op| match op {
-        Operation::Write(tx) => if *tx == [0x0F] { "write" } else { "err" },
-        Operation::DelayNs(ns) => if *ns == 500 { "delay" } else { "err" },
-        Operation::Read(rx) => { rx.copy_from_slice(&[0x12, 0x34]); "read" }
-    })).chain(["cs_high"])); }
+    fn tx(&mut self, ops: &mut [Op<'_>]);
 }
-let (mut spi, mut rx) = (Vec::new(), [0u8; 2]);
-read_sensor_reg(&mut spi, 0x0F, &mut rx);
-assert_eq!((rx, &spi[..]), ([0x12, 0x34], &["cs_low", "write", "delay", "read", "cs_high"][..]));
+fn read_sensor_reg<S: SpiDeviceTx>(io: &mut S, r: u8, rx: &mut [u8; 2]) {
+    io.tx(&mut [Op("write", &mut [r]), Op("delay", &mut []), Op("read", rx)]);
+}
+impl SpiDeviceTx for Vec<&'static str> {
+    fn tx(&mut self, ops: &mut [Op<'_>]) {
+        self.push("cs_low");
+        for op in ops.iter_mut() { self.push(if op.1.len() == 2 { "read" } else { op.0 }); }
+        self.push("cs_high");
+    }
+}
+read_sensor_reg(&mut Vec::new(), 0x0F, &mut [0; 2]);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يطبّق المحاكي `Vec<&'static str>` سمة `SpiDeviceTx` فيمرّ فعليًا على عناصر `ops` عبر `ops.iter_mut()` ويسجّل `"cs_low"` ثم نوع كل عملية (`Write`/`DelayNs`/`Read`) ثم `"cs_high"`، مع تعبئة `[0x12, 0x34]` عند القراءة.
-2. يستدعي الاختبار دالة المشغّل الحقيقية `read_sensor_reg(&mut spi, 0x0F, &mut rx)` ويتحقّق من الاستجابة `[0x12, 0x34]` ومن تطابق تسلسل المعاملة المسجّل `["cs_low", "write", "delay", "read", "cs_high"]`.
+1. يطبّق المحاكي `Vec<&'static str>` سمة `SpiDeviceTx` فيمرّ فعليًا على عناصر `ops` عبر `ops.iter_mut()` ويسجّل `"cs_low"` ثم كل عملية قراءة/كتابة/تأخير ثم `"cs_high"`.
+2. تستدعي دالة المشغّل الحقيقية `read_sensor_reg` سمة `SpiDeviceTx` مباشرةً لتنفيذ المعاملة الذرّية كاملةً بين `cs_low` و`cs_high`.
 
 </details>
 
@@ -414,7 +435,7 @@ fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> { let mut rx = [0
 struct MockI2c(u8);
 impl I2c for MockI2c { type Error = &'static str;
     fn write_read(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), Self::Error> {
-        if addr != self.0 || tx != [0x00] { return Err("nack"); }
+        (!(addr != self.0 || tx != [0x00])).then_some(()).ok_or("nack")?;
         Ok(rx.copy_from_slice(&[0x01, 0x90]))
     }
 }

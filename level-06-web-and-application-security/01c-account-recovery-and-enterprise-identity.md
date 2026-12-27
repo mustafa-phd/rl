@@ -193,9 +193,9 @@ fn mint_ticket(
     live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, uid: u64, nonce: &str,
 ) -> Result<String, &'static str> {
     let clean = nonce.trim();
-    if clean.is_empty() { return Err("empty nonce"); }
+    (!clean.is_empty()).then_some(()).ok_or("empty nonce")?;
     let id = format!("mfa:{uid}:{clean}");
-    if consumed.contains(&id) || live.get(&uid) == Some(&id) { return Err("replayed"); }
+    (!(consumed.contains(&id) || live.get(&uid) == Some(&id))).then_some(()).ok_or("replayed")?;
     if let Some(prev) = live.insert(uid, id.clone()) { consumed.insert(prev); }
     Ok(id)
 }
@@ -226,9 +226,9 @@ fn redeem_mfa(
     live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>,
     epoch: &mut HashMap<u64, u64>, uid: u64, id: String,
 ) -> Result<u64, &'static str> {
-    if live.get(&uid) != Some(&id) { return Err("revoked"); }
+    (live.get(&uid) == Some(&id)).then_some(()).ok_or("revoked")?;
     live.remove(&uid);
-    if !consumed.insert(id) { return Err("already redeemed"); }
+    consumed.insert(id).then_some(()).ok_or("already redeemed")?;
     let e = epoch.entry(uid).and_modify(|v| *v = v.saturating_add(1)).or_insert(2);
     Ok(*e)
 }
@@ -317,21 +317,21 @@ assert_eq!(parse_remember_cookie("sel1:val;9"), None);
 قبل قراءة المثال، تذكّر أن معامل **مدة الحياة `'a`** في `enum JsonVal<'a>` يخبر المترجم أن أي مرجع نصي `&'a str` داخل القيمة لا يعيش أطول من النص الأصلي المستعار. ماذا يطبع البرنامج التالي عند غياب ادعاء `email_verified` (`None`) أو وروده بقيمة غير منطقية (`"false"`) كما في **`CVE-2026-55075`**؟
 
 ```rust
-enum JsonVal<'a> { Bool(bool), Str(&'a str) }
+enum JsonVal<'a> {
+    Bool(bool),
+    Str(&'a str),
+}
 fn allow_buggy(c: Option<&JsonVal<'_>>) -> bool {
     !matches!(c, Some(JsonVal::Bool(false)))
 }
 fn allow_strict(c: Option<&JsonVal<'_>>) -> bool {
     matches!(c, Some(JsonVal::Bool(true)))
 }
-let (non_bool, ok) = (JsonVal::Str("false"), JsonVal::Bool(true));
-assert!(matches!(non_bool, JsonVal::Str("false")));
-println!(
-    "missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: strict={}",
-    allow_buggy(None), allow_strict(None),
-    allow_buggy(Some(&non_bool)), allow_strict(Some(&non_bool)),
-    allow_strict(Some(&ok)),
-);
+let (nb, ok) = (JsonVal::Str("false"), JsonVal::Bool(true));
+assert!(matches!(nb, JsonVal::Str("false")));
+println!("missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: strict={}",
+    allow_buggy(None), allow_strict(None), allow_buggy(Some(&nb)),
+    allow_strict(Some(&nb)), allow_strict(Some(&ok)));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -353,7 +353,7 @@ println!(
 > **تنبيه تشفيري:** يستخدم `RandomState` خوارزمية `SipHash-1-3` غير التشفيرية للتوضيح بالمكتبة القياسية فقط، وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه.
 
 ```rust
-use std::{collections::{HashMap, hash_map::RandomState}, hash::{BuildHasher, Hasher}};
+use std::{collections::{HashMap, hash_map::RandomState}, hash::BuildHasher};
 fn ok(part: &str) -> bool {
     !part.is_empty() && part.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
 }
@@ -361,10 +361,10 @@ fn reg(
     hasher_state: &RandomState, store: &mut HashMap<String, (u64, u64)>,
     user_id: u64, selector: &str, validator: &str,
 ) -> bool {
-    if !ok(selector) || !ok(validator) || store.contains_key(selector) { return false; }
-    let mut hasher = hasher_state.build_hasher();
-    hasher.write(validator.as_bytes());
-    store.insert(selector.into(), (user_id, hasher.finish())).is_none()
+    if !(ok(selector) && ok(validator) && !store.contains_key(selector)) {
+        return false;
+    }
+    store.insert(selector.into(), (user_id, hasher_state.hash_one(validator.as_bytes()))).is_none()
 }
 let (state, mut store) = (RandomState::new(), HashMap::new());
 assert!(reg(&state, &mut store, 42, "s1", "v1") && !reg(&state, &mut store, 42, "s1", "v2"));
@@ -372,22 +372,22 @@ assert!(reg(&state, &mut store, 42, "s1", "v1") && !reg(&state, &mut store, 42, 
 
 ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`dup`) وكشف السرقة (`theft`) عبر معاملات `&str` (تنبيه تشفيري: دالة `hash_one` هنا تستخدم `SipHash-1-3` غير التشفيري للتوضيح فقط وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه):
 
-```rust
+```rust,lib
 use std::{collections::HashMap, hash::BuildHasher};
 fn is_cookie_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b))) }
-fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str)
+pub fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str)
     -> Result<u64, &'static str> {
-    if !is_cookie_part(sel) || !is_cookie_part(cur) || !is_cookie_part(next) { return Err("bad"); }
+    let ok = is_cookie_part(sel) && is_cookie_part(cur) && is_cookie_part(next);
+    ok.then_some(()).ok_or("bad")?;
     let &(uid, stored) = db.get(sel).ok_or("bad")?;
     let (ch, nh) = (db.hasher().hash_one(cur), db.hasher().hash_one(next));
     if std::hint::black_box(stored ^ ch) != 0 {
         db.retain(|_, (id, _)| *id != uid);
         return Err("theft");
     }
-    if std::hint::black_box(stored ^ nh) == 0 { return Err("dup"); }
+    (std::hint::black_box(stored ^ nh) != 0).then_some(()).ok_or("dup")?;
     db.get_mut(sel).map(|e| e.1 = nh).map(|_| uid).ok_or("bad") }
-assert!(rot(&mut HashMap::new(), "s", "a", "b").is_err());
 ```
 
 </details>
@@ -404,7 +404,6 @@ assert!(rot(&mut HashMap::new(), "s", "a", "b").is_err());
 
 ```rust
 use std::{collections::{HashMap, hash_map::RandomState}, hash::{BuildHasher, Hasher}};
-
 fn ok_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| {
         matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)

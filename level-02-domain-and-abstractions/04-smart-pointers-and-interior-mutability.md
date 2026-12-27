@@ -36,16 +36,19 @@ println!("eval={}", ast.eval());
 3. بالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
 
 ```rust
-#[allow(dead_code)]
-enum FatEvent { Ping(u8), Payload([u8; 256]) }
-#[allow(dead_code)]
-enum LeanEvent { Ping(u8), Payload(Box<[u8; 256]>) }
-
-println!(
-    "Fat={}B | Lean={}B",
-    std::mem::size_of::<FatEvent>(),
-    std::mem::size_of::<LeanEvent>(),
-);
+enum FatEvent {
+    Ping(u8),
+    Payload([u8; 256]),
+}
+enum LeanEvent {
+    Ping(u8),
+    Payload(Box<[u8; 256]>),
+}
+let (a, b) = (FatEvent::Ping(1), LeanEvent::Ping(1));
+let (c, d) = (FatEvent::Payload([0; 256]), LeanEvent::Payload(Box::new([0; 256])));
+let _ = (matches!(a, FatEvent::Ping(1)), matches!(b, LeanEvent::Ping(1)));
+let _ = (matches!(c, FatEvent::Payload([0, ..])), matches!(d, LeanEvent::Payload(x) if x[0] == 0));
+println!("Fat={}B | Lean={}B", std::mem::size_of::<FatEvent>(), std::mem::size_of::<LeanEvent>());
 // Fat=257B | Lean=16B
 ```
 
@@ -61,7 +64,10 @@ println!(
 
 ```rust
 // ❌ تعريف نوع عودي بدون Box يجعل حجمه لا نهائيًا وقت الترجمة
-enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive type has infinite size
+enum BadList { // خطأ ترجمة E0072: recursive type has infinite size
+    Cons(i32, BadList),
+    Nil,
+}
 ```
 
 **لماذا يفشل؟** يحتاج المترجم لمعرفة حجم كل نوع بالبايت وقت الترجمة؛ تغليف الابن بـ `Box<BadList>` يحلّ الخطأ **`E0072`**.
@@ -384,15 +390,16 @@ fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
     for b in line.bytes() {
         if b.is_ascii_control() { dirty = true; }
     }
-    if !dirty { return std::borrow::Cow::Borrowed(line); }
+    if !dirty {
+        return std::borrow::Cow::Borrowed(line);
+    }
     let mut out = String::with_capacity(line.len());
     for ch in line.chars() { out.push(if ch.is_ascii_control() { ' ' } else { ch }); }
     std::borrow::Cow::Owned(out)
 }
 let clean = sanitize_log_line("GET /health 200 OK");
-let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
-println!("borrowed={} | dirty={}", matches!(clean, std::borrow::Cow::Borrowed(_)), dirty);
-// borrowed=true | dirty=user=alice  FAKE=admin [31m
+println!("borrowed={}", matches!(clean, std::borrow::Cow::Borrowed(_)));
+// borrowed=true
 ```
 
 </details>

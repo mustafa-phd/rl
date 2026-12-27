@@ -235,11 +235,9 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 
 ```rust
 use std::sync::{Arc, Mutex};
-
 fn assert_send<F: std::future::Future + Send>(f: F) {
     drop(f);
 }
-
 let counter = Arc::new(Mutex::new(0u32));
 let c = Arc::clone(&counter);
 assert_send(async move {
@@ -272,7 +270,7 @@ struct RingSubscriber {
     next_seq: u64,
 }
 fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> {
-    if s.next_seq >= written { return None; }
+    (s.next_seq < written).then_some(())?;
     let oldest = written.saturating_sub(s.capacity);
     if s.next_seq < oldest {
         return Some(Err(oldest - std::mem::replace(&mut s.next_seq, oldest)));

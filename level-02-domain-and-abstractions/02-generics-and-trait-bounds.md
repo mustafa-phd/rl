@@ -118,7 +118,6 @@ print_audit(&Alert("disk_full"));
 
 ```rust
 struct VecN<const N: usize> { vals: [f64; N] }
-
 impl<const N: usize> VecN<N> {
     fn new(vals: [f64; N]) -> Self {
         Self { vals }
@@ -129,7 +128,6 @@ impl<const N: usize> VecN<N> {
         Self::new(out)
     }
 }
-
 let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
@@ -269,20 +267,21 @@ println!("{ctx} -> {label}");
 في مثال `parse_bind_addr` من [الدرس 2.1](01-structs-enums-and-adts.md)، يستدعي المعامل **`?`** الآن دالة `From::from` تلقائيًا لتحويل `ParseIntError` إلى `ConfigError::BadPort`:
 
 ```rust
-#[derive(Debug, PartialEq)]
-enum ConfigError { MissingDelimiter, BadPort(std::num::ParseIntError) }
+enum ConfigError {
+    MissingDelimiter,
+    BadPort(std::num::ParseIntError),
+}
 impl From<std::num::ParseIntError> for ConfigError {
     fn from(err: std::num::ParseIntError) -> Self {
         Self::BadPort(err)
     }
 }
-fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
-    let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
-    let port: u16 = port_str.parse()?; // يحوّل ParseIntError تلقائيًا بفضل From
-    Ok((host.to_string(), port))
+fn parse_bind_addr(raw: &str) -> Result<(&str, u16), ConfigError> {
+    let (h, p) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
+    Ok((h, p.parse()?))
 }
-println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
-// parsed=("localhost", 8080)
+println!("{:?}", parse_bind_addr("localhost:8080").ok()); // Some(("localhost", 8080))
+let _ = matches!(parse_bind_addr("a:x"), Err(ConfigError::BadPort(e)) if e.kind() == e.kind());
 ```
 
 **ما يحدث خطوة خطوة:**

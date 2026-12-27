@@ -151,10 +151,8 @@ fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str>
         fields.push(val);
         rest = tail;
     }
-    if !rest.is_empty() { return Err("trailing garbage"); }
-    Ok(fields)
+    rest.is_empty().then_some(fields).ok_or("trailing garbage")
 }
-
 println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 // ok=Ok(["sara@example.com|ops", "member"])
 ```
@@ -301,7 +299,7 @@ struct Claims {
     jti: String,
 }
 fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
-    if c.jti == denied { return Err("revoked"); }
+    (c.jti != denied).then_some(()).ok_or("revoked")?;
     Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
 }
 let ok = check_revoked(ClaimsRef { sub: "usr_42", jti: "jti-10" }, "jti-9").unwrap();
@@ -479,15 +477,16 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 ```rust
 let (mut cur, mut used, mut revoked) = ("rt_1", std::collections::HashSet::new(), false);
 let mut rotate = |presented, next| {
-    if revoked { return "family_revoked"; }
-    if used.contains(presented) {
+    if revoked { "family_revoked" }
+    else if used.contains(presented) {
         revoked = true;
-        return "reuse_detected_revoked_all";
+        "reuse_detected_revoked_all"
+    } else if presented != cur { "invalid_token" }
+    else {
+        used.insert(presented);
+        cur = next;
+        "rotated"
     }
-    if presented != cur { return "invalid_token"; }
-    used.insert(presented);
-    cur = next;
-    "rotated"
 };
 let (a, b, c) = (rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
 println!("{a} | {b} | {c}");

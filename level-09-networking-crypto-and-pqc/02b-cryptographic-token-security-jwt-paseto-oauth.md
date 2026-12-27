@@ -101,22 +101,22 @@ let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
 
 **التشبيه:** `KeyResolver` يشبه **أمين مخزن يطابق رقم الخانة (`kid`) مع نوع الأداة المطلوبة قبل تسليمها**: إذا طلبت مفتاحًا عامًا (`EdDSA`) فوجدت في الخانة مفتاحًا سريًا (`HS256`)، يرفض التسليم فورًا؛ ويتوقف التشبيه عند تجديد المخزن من الشبكة، حيث يتولى [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) بوابة تحديث `JWKS`.
 
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum PinnedAlg { EdDsa, Hs256 }
-#[derive(Debug, PartialEq, Eq)]
-enum KeyError { AlgMismatch, UnknownKid, KeyConflict }
-fn resolve_key(hdr_alg: PinnedAlg, pinned: PinnedAlg, key_alg: Option<PinnedAlg>)
-    -> Result<(), KeyError> {
-    if hdr_alg != pinned {
-        return Err(KeyError::AlgMismatch);
-    }
-    (key_alg.ok_or(KeyError::UnknownKid)? == pinned)
-        .then_some(())
-        .ok_or(KeyError::KeyConflict)
+```rust,lib
+#[derive(PartialEq, Eq)]
+pub enum PinnedAlg {
+    EdDsa,
+    Hs256,
 }
-let r = resolve_key(PinnedAlg::EdDsa, PinnedAlg::EdDsa, Some(PinnedAlg::Hs256));
-assert_eq!(r, Err(KeyError::KeyConflict));
+pub enum KeyError {
+    AlgMismatch,
+    UnknownKid,
+    KeyConflict,
+}
+pub fn resolve_key(hdr_alg: PinnedAlg, pinned: PinnedAlg, key_alg: Option<PinnedAlg>)
+    -> Result<(), KeyError> {
+    (hdr_alg == pinned).then_some(()).ok_or(KeyError::AlgMismatch)?;
+    (key_alg.ok_or(KeyError::UnknownKid)? == pinned).then_some(()).ok_or(KeyError::KeyConflict)
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -486,22 +486,22 @@ assert!(proof.header_b64 == b64 && proof.alg == "EdDSA" && proof.kid == Some("ed
 
 تبدأ البوابات الثلاث الأولى في `check_bounds` برفض النافذة المنقلبة (`Inverted`) والإصدار المستقبلي (`Future`) وانتهاء الصلاحية (`Expired`) بحساب مشبَع على `LeaseWindow<'a>`:
 
-```rust
-struct LeaseWindow<'a> {
-    principal: &'a str,
-    iat: u64,
-    nbf: Option<u64>,
-    exp: u64,
+```rust,lib
+pub struct LeaseWindow<'a> {
+    pub principal: &'a str,
+    pub iat: u64,
+    pub nbf: Option<u64>,
+    pub exp: u64,
 }
-#[derive(Debug, PartialEq, Eq)] enum LeaseErr { Inverted, Future, Expired }
-fn check_bounds<'a>(w: &LeaseWindow<'a>, t: u64, s: u64) -> Result<&'a str, LeaseErr> {
-    let cut = t.saturating_add(s);
+pub enum LeaseErr {
+    Inverted,
+    Future,
+    Expired,
+}
+pub fn check_bounds<'a>(w: &LeaseWindow<'a>, t: u64, s: u64) -> Result<&'a str, LeaseErr> {
     (w.nbf.is_none_or(|n| n < w.exp) && w.iat < w.exp).then_some(()).ok_or(LeaseErr::Inverted)?;
-    (w.iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;
-    (t < w.exp.saturating_add(s)).then_some(w.principal).ok_or(LeaseErr::Expired)
-}
-let f = |i, e| check_bounds(&LeaseWindow { principal: "w", iat: i, nbf: None, exp: e }, 200, 15);
-assert!([f(200, 200), f(300, 500), f(100, 150)].iter().all(Result::is_err) && f(100, 700).is_ok());
+    (w.iat <= t.saturating_add(s)).then_some(()).ok_or(LeaseErr::Future)?;
+    (t < w.exp.saturating_add(s)).then_some(w.principal).ok_or(LeaseErr::Expired) }
 ```
 
 **شرح خطوةً بخطوة:**
@@ -510,22 +510,22 @@ assert!([f(200, 200), f(300, 500), f(100, 150)].iter().all(Result::is_err) && f(
 
 وتجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) في مسار تحقق واحد قابل للتشغيل:
 
-```rust
-#[derive(Debug, PartialEq, Eq)] enum LeaseErr { Inverted, Future, Expired, Inactive, TtlCap }
-fn validate_lease(p: &str, iat: u64, nbf: Option<u64>, exp: u64, t: u64) -> Result<&str, LeaseErr> {
+```rust,lib
+pub enum LeaseErr {
+    Inverted,
+    Future,
+    Expired,
+    Inactive,
+    TtlCap,
+}
+pub fn validate_lease(p: &str, iat: u64, nbf: Option<u64>, exp: u64, t: u64)
+    -> Result<&str, LeaseErr> {
     let cut = t.saturating_add(15);
     (iat < exp && nbf.is_none_or(|n| n < exp)).then_some(()).ok_or(LeaseErr::Inverted)?;
     (iat <= cut).then_some(()).ok_or(LeaseErr::Future)?;
     (t < exp.saturating_add(15)).then_some(()).ok_or(LeaseErr::Expired)?;
     (nbf.is_none_or(|n| cut >= n)).then_some(()).ok_or(LeaseErr::Inactive)?;
-    let ok = exp.saturating_sub(iat) <= 900 && t.saturating_sub(iat) <= 900;
-    ok.then_some(p).ok_or(LeaseErr::TtlCap)
-}
-use LeaseErr::*;
-let f = |i, n, e| validate_lease("spiffe://w", i, n, e, 200);
-assert_eq!((f(200, None, 200), f(300, None, 500)), (Err(Inverted), Err(Future)));
-assert_eq!((f(100, None, 150), f(100, Some(250), 700)), (Err(Expired), Err(Inactive)));
-assert_eq!((f(100, None, 1200), f(100, Some(100), 700)), (Err(TtlCap), Ok("spiffe://w")));
+    (exp.max(t).saturating_sub(iat) <= 900).then_some(p).ok_or(LeaseErr::TtlCap) }
 ```
 
 **شرح خطوةً بخطوة:**

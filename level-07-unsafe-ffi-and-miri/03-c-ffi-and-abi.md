@@ -192,7 +192,7 @@ use std::{ffi::{CStr, CString, c_char, c_int}, panic::{AssertUnwindSafe, catch_u
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
-    if ptr.is_null() { return -1; }
+    let false = ptr.is_null() else { return -1; };
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
         unsafe { CStr::from_ptr(ptr) }.to_bytes().iter().filter(|b| b.is_ascii_digit()).count()
@@ -269,8 +269,8 @@ const FFI_ERR_PANIC: c_int = -2;
 const FFI_ERR_UNALIGNED: c_int = -4;
 /// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() { return FFI_ERR_NULL; }
-    if !out.is_aligned() { return FFI_ERR_UNALIGNED; }
+    let false = out.is_null() else { return FFI_ERR_NULL; };
+    let true = out.is_aligned() else { return FFI_ERR_UNALIGNED; };
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
     catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(FFI_ERR_PANIC, |()| 0)
 }
@@ -350,8 +350,8 @@ use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() { return -1; }
-    if !out.is_aligned() { return -4; }
+    let false = out.is_null() else { return -1; };
+    let true = out.is_aligned() else { return -4; };
     let Some(sum) = a.checked_add(b) else { return -3; };
     // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
     catch_unwind(AssertUnwindSafe(|| unsafe { out.write(sum) })).map_or(-2, |()| 0)
@@ -386,15 +386,14 @@ assert_eq!((unsafe { rust_add_checked(10, 32, &raw mut res) }, res), (0, 42));
 use std::ffi::c_int;
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
-enum CodecMode { Fast = 0, Verified = 1 }
+enum CodecMode {
+    Fast = 0,
+    Verified = 1,
+}
 impl TryFrom<c_int> for CodecMode {
     type Error = c_int;
     fn try_from(v: c_int) -> Result<Self, c_int> {
-        match v {
-            0 => Ok(Self::Fast),
-            1 => Ok(Self::Verified),
-            other => Err(other),
-        }
+        if v == 0 { Ok(Self::Fast) } else if v == 1 { Ok(Self::Verified) } else { Err(v) }
     }
 }
 assert_eq!((CodecMode::try_from(0), CodecMode::try_from(99)), (Ok(CodecMode::Fast), Err(99)));
@@ -412,8 +411,8 @@ use std::{mem::size_of, ptr, slice};
 unsafe fn with_c_u16_samples<R>(
     ptr: *const u16, count: usize, f: impl for<'a> FnOnce(&'a [u16]) -> R,
 ) -> Result<R, &'static str> {
-    if count == 0 { return Ok(f(&[])); }
-    if ptr.is_null() || !ptr.is_aligned() { return Err("bad-ptr"); }
+    let false = count == 0 else { return Ok(f(&[])); };
+    (!ptr.is_null() && ptr.is_aligned()).then_some(()).ok_or("bad-ptr")?;
     if count.checked_mul(size_of::<u16>()).is_none_or(|b| b > isize::MAX as usize) {
         return Err("overflow");
     }

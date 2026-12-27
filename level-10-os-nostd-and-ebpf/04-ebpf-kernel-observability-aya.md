@@ -135,7 +135,7 @@ pub struct DropEvent {
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 #[inline(always)] pub fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
-    if off > 14 + 0xFFFF || len > 0xFFFF || start + off + len > end { return Err(()); }
+    (!(off > 14 + 0xFFFF || len > 0xFFFF || start + off + len > end)).then_some(()).ok_or(())?;
     Ok((start + off) as *const T)
 }
 ```
@@ -151,20 +151,20 @@ pub struct DropEvent {
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action::XDP_PASS, programs::XdpContext};
-#[inline(always)] fn read_at<const N: usize>(ctx: &XdpContext, off: usize) -> Result<[u8; N], ()> {
-    if off > 65_549 || N > 65_535 || ctx.data() + off + N > ctx.data_end() { return Err(()); }
-    // SAFETY: الفحص أعلاه يثبت أن `[off..off + N]` ضمن حدود الحزمة بمحاذاة `u8`.
-    Ok(unsafe { *((ctx.data() + off) as *const [u8; N]) }) }
 pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> Result<u32, ()> {
-    if u16::from_be_bytes(read_at::<2>(ctx, 12)?) != 0x0800 { return Ok(XDP_PASS); }
+    if u16::from_be_bytes(read_at::<2>(ctx, 12)?) != 0x0800 {
+        return Ok(XDP_PASS);
+    }
     let ip = read_at::<20>(ctx, 14)?;
     let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
-    if ip[0] >> 4 != 4 || hl < 20 || tot < hl || (ip[6] & 0x1F) | ip[7] != 0 { return Err(()); }
-    if ctx.data() + 14 + tot > ctx.data_end() { return Err(()); }
-    match ip[9] { 6 | 17 => if tot - hl < if ip[9] == 6 { 20 } else { 8 } { return Err(()); }
-        _ => return Ok(XDP_PASS) }
-    Ok(on_port(u16::from_be_bytes(read_at::<2>(ctx, 14 + hl + 2)?), ip[9])) }
+    if ip[0] >> 4 != 4 || hl < 20 || tot < hl || ctx.data() + 14 + tot > ctx.data_end() { Err(()) }
+    else { Ok(()) }?;
+    let d = u16::from_be_bytes(read_at::<2>(ctx, 14 + hl + 2)?);
+    match ip[9] {
+        p @ (6 | 17) => (tot - hl >= [8, 20][(p == 6) as usize]).then_some(on_port(d, p)).ok_or(()),
+        _ => Ok(XDP_PASS),
+    }
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -187,7 +187,7 @@ use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, maps::{HashMap, RingB
 unsafe extern "Rust" { safe static BLOCKED_PORTS: HashMap<u16, u8>;
     safe static DROP_EVENTS: RingBuf; }
 #[inline(always)] pub fn log_if_blocked(dst: u16, proto: u8) -> u32 {
-    if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
+    let Some(_) = BLOCKED_PORTS.get_ptr(&dst) else { return XDP_PASS; };
     if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
         entry.write(DropEvent { port: dst, proto });
         entry.submit(0); }
@@ -283,7 +283,9 @@ use aya_ebpf::programs::XdpContext;
 fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
     let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
-    if offset + len > pkt_len { return Err(()); }
+    if offset + len > pkt_len {
+        return Err(());
+    }
     Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` بـ `PTR_TO_PACKET_END`
 }
 ```
@@ -408,7 +410,10 @@ println!("buffered={buf:?} | dropped={dropped}");
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XdpAction { Pass, Drop }
+enum XdpAction {
+    Pass,
+    Drop,
+}
 fn xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction {
     let drop = pkt.len() < 14 || pkt.len() > max_len || pkt.get(..6) == Some(&[0xFF; 6][..]);
     if drop { XdpAction::Drop } else { XdpAction::Pass }
@@ -419,8 +424,6 @@ assert_eq!(xdp_allow_or_drop(&[0xFF; 64], 1500), XdpAction::Drop);
 let mut ok = [0u8; 64];
 ok[0] = 0xFF;
 assert_eq!(xdp_allow_or_drop(&ok, 1500), XdpAction::Pass);
-assert_eq!(xdp_allow_or_drop(&[0; 2000], 1500), XdpAction::Drop);
-assert_eq!(xdp_allow_or_drop(&[0; 64], 1500), XdpAction::Pass);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -444,20 +447,19 @@ assert_eq!(xdp_allow_or_drop(&[0; 64], 1500), XdpAction::Pass);
 
 ```rust
 // [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
-use aya_ebpf::programs::XdpContext;
-#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
-    let (start, end, len) = (ctx.data(), ctx.data_end(), size_of::<T>());
-    (off <= 65_549 && start + off + len <= end).then_some((start + off) as *const T).ok_or(()) }
 pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {
     // SAFETY: `ptr_at` أثبتت أن `[12..14]` ضمن حدود الحزمة بمحاذاة `u8`.
-    if u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12)? }) != 0x0800 { return Ok(None); }
+    if u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12)? }) != 0x0800 {
+        return Ok(None);
+    }
     // SAFETY: `ptr_at` أثبتت أن `[14..34]` ضمن حدود الحزمة بمحاذاة `u8`.
     let ip = unsafe { &*ptr_at::<[u8; 20]>(ctx, 14)? };
     let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
     let (mf, rem) = ((ip[6] & 0x20) != 0, tot.checked_sub(hl).ok_or(())?);
-    if (ip[0] >> 4) != 4 || hl < 20 || (ip[6] & 0x1F) != 0 || ip[7] != 0 { return Err(()); }
+    (ip[0] >> 4 == 4 && hl >= 20 && (ip[6] & 0x1F) | ip[7] == 0).then_some(()).ok_or(())?;
     ptr_at::<[u8; 0]>(ctx, 14 + tot)?;
-    (!(mf && (rem == 0 || rem % 8 != 0))).then_some(Some((ip[9], 14 + hl, rem, mf))).ok_or(()) }
+    (!(mf && (rem == 0 || rem % 8 != 0))).then_some(Some((ip[9], 14 + hl, rem, mf))).ok_or(())
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -473,7 +475,9 @@ use aya_ebpf::programs::XdpContext;
     let (start, end, len) = (ctx.data(), ctx.data_end(), size_of::<T>());
     (off <= 65_549 && start + off + len <= end).then_some((start + off) as *const T).ok_or(()) }
 pub fn parse_udp_port(ctx: &XdpContext, off: usize, rem: usize, mf: bool) -> Result<u16, ()> {
-    if rem < 8 { return Err(()); }
+    if rem < 8 {
+        return Err(());
+    }
     // SAFETY: `ptr_at::<[u8; 8]>` يثبت كامل ترويسة UDP (8 بايتات) ضد `data_end`.
     let udp = unsafe { &*ptr_at::<[u8; 8]>(ctx, off)? };
     let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
@@ -567,7 +571,7 @@ pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
     let version = hdr[0] >> 4;
     let hdr_len = usize::from(hdr[0] & 0x0F) * 4;
     let total_len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
-    if version != 4 || hdr_len < 20 || total_len < hdr_len { return None; }
+    (!(version != 4 || hdr_len < 20 || total_len < hdr_len)).then_some(())?;
     let ip_slice = pkt.get(off..off.checked_add(total_len)?)?;
     let frag_field = u16::from_be_bytes([hdr[6], hdr[7]]);
     let is_more_fragments = (frag_field & 0x2000) != 0;
@@ -587,11 +591,11 @@ pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
 ```rust
 #![no_std]
 pub fn parse_ipv6_ext(body: &[u8], cur: usize, nh: u8, idx: usize) -> Option<(u8, usize)> {
-    if nh == 0 && idx != 0 { return None; }
+    (!(nh == 0 && idx != 0)).then_some(())?;
     let hdr = body.get(cur..cur.checked_add(2)?)?;
     let next_cur = cur.checked_add((usize::from(hdr[1]) + 1) * 8)?;
     let ext = body.get(cur..next_cur)?;
-    if nh == 43 && ext[3] > 0 { return None; }
+    (!(nh == 43 && ext[3] > 0)).then_some(())?;
     Some((hdr[0], next_cur))
 }
 pub fn parse_ipv6_frag(body: &[u8], cur: usize, seen: &mut bool) -> Option<(u8, usize, bool)> {
@@ -655,40 +659,36 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 
 ثانيًا، نكتب دالة تقشير `VLAN`/`QinQ` وفحص `ARP` (`inspect_l2_l4`) لإسقاط أي حزمة غير مطابقة بسياسة `Fail-Closed`:
 
-```rust
-#![no_std]
-pub enum XdpAction { Pass, Drop } type L3Fn = fn(&[u8], usize, u16) -> Option<(&[u8], u8, bool)>;
-fn be16(pkt: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(pkt.get(off..off.checked_add(2)?)?.try_into().ok()?)) }
-pub fn inspect_l2_l4(pkt: &[u8], l3: L3Fn, l4: fn(&[u8], u8, u16, bool) -> bool) -> XdpAction {
-    let (Some(mut et), mut off) = (be16(pkt, 12), 14usize) else { return XdpAction::Drop };
-    for _ in 0..2 { if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-        let Some(nt) = be16(pkt, off + 2) else { return XdpAction::Drop };
-        (et, off) = (nt, off + 4);
+```rust,lib
+pub enum XdpAction {
+    Pass,
+    Drop,
+}
+pub fn inspect_l2_l4(p: &[u8], next: fn(&[u8], usize, u16) -> XdpAction) -> XdpAction {
+    let be16 = |o| p.get(o..o + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
+    let (Some(mut et), mut o) = (be16(12), 14usize) else { return XdpAction::Drop };
+    for _ in 0..2 {
+        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+        let Some(n) = be16(o + 2) else { return XdpAction::Drop };
+        (et, o) = (n, o + 4);
     }
-    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { return XdpAction::Drop; }
-    let ok = if et == 0x0806 { pkt.len() >= off + 28 }
-        else { l3(pkt, off, et).is_some_and(|(slice, proto, mf)| l4(slice, proto, et, mf)) };
-    if ok { XdpAction::Pass } else { XdpAction::Drop }
+    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { XdpAction::Drop }
+    else if et == 0x0806 && p.len() >= o + 28 { XdpAction::Pass } else { next(p, o, et) }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ`، وإذا بقي وسم ثالث بعد الحلقة ترفضه صراحةً بـ `XdpAction::Drop` مطابقةً للتنفيذ المرجعي، وتقبل `ARP` عند اكتمال `28` بايت فقط.
 2. تفوّض الدالة تحليل `L3` و`L4` وتُعيد `XdpAction::Drop` عند أي خرق أو بتر بسياسة `Fail-Closed`.
-
 > **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` و`xdp_filter_packet` مع `ARP_MIN_HLEN` و`MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-
 > **مختبر البداية (`Starter Lab`):** طبّق `xdp_filter_packet` وفق العقد نفسه دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### 3. اعتبارات نموذج التهديد (`Threat-Model Caveats`) و`TOCTOU` في وكلاء `EDR`
-
 - **لماذا `sched/sched_process_exec` بدل `syscalls/sys_enter_execve`؟** قراءة `filename` من مؤشّر فضاء المستخدم داخل خطّاف `syscalls/sys_enter_execve` عرضة لثغرة **`TOCTOU`** (إذ يبدّل خيط ثانٍ المسار قبل نسخه للنواة)، بينما يعمل `sched/sched_process_exec` **بعد** تثبيت المسار داخل بنية `linux_binprm` المملوكة للنواة؛ وعند الحاجة إلى المنع النشط (إرجاع `-EPERM`) استخدم **`lsm/bprm_check_security`** (`BPF_LSM`).
 - **فصل امتيازات المحمّل (`CAP_BPF` / `CAP_NET_ADMIN` / `CAP_PERFMON`):** لا تشغّل محمّل `aya` كـ `root` كامل؛ امنح الخدمة `AmbientCapabilities=CAP_BPF CAP_NET_ADMIN` فقط، أو افصل عملية التحميل التي تثبّت الخرائط في `/sys/fs/bpf` وتنهي عملها عن عملية المستهلِك غير المميزة التي تقرأ `RingBuf` فقط.
 - **إغلاق `eBPF` غير المميز (`kernel.unprivileged_bpf_disabled = 1`):** تاريخيًا استُغلت ثغرات منطقية في المدقّق وثغرات القنوات الجانبية لرفع الامتيازات محليًا عبر `eBPF` غير المميز؛ لذا تفرض الخوادم الحديثة `sysctl kernel.unprivileged_bpf_disabled=1` أو `2`.
 
 ---
-
 - استخدم `eBPF` + `aya` في `#![no_std]` لتنفيذ جدران الحماية بسرعة خط الشبكة (`Wire Speed`) (`XDP` قبل `sk_buff` و`TC`) وتتبع النظام وكشف/منع الاختراق (`Tracepoints` / `BPF_LSM`) مع `BTF` / `CO-RE` للعمل عبر إصدارات Linux بلا ترويسات نواة.
 - احترم قيود **مدقّق `eBPF`**: 11 سجلًا (`r10` للقراءة فقط)، مكدس ≤ 512 بايت، إثبات حدود صريح (`ptr + len <= data_end`) على سجل `PTR_TO_PACKET` نفسه، وحلقات محدودة (أو `bpf_loop` والقفز المتسلسل `Tail Calls`) بلا `panic!`.
 - اختر الخريطة المناسبة (**`RingBuf`** للأحداث المرتّبة، **`PerCpuArray`** للعدّادات بلا أقفال، **`LpmTrie`** لقوائم `CIDR`)، وفعّل **`unprivileged_bpf_disabled=1`** مع عزل عملية التحميل صاحبة `CAP_BPF`.

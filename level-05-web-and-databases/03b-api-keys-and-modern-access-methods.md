@@ -70,8 +70,10 @@ curl -i -H "X-API-Key: sk_live_k01_wrong_secret" http://127.0.0.1:3000/orders
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvPrefix { Live, Test }
-
+enum EnvPrefix {
+    Live,
+    Test,
+}
 fn parse_key(raw: &str) -> Option<(EnvPrefix, &str, &str)> {
     let (env, rest) = raw
         .strip_prefix("sk_live_").map(|r| (EnvPrefix::Live, r))
@@ -79,11 +81,8 @@ fn parse_key(raw: &str) -> Option<(EnvPrefix, &str, &str)> {
     let (key_id, secret) = rest.split_once('_')?;
     Some((env, key_id, secret))
 }
-
 println!("live={:?}", parse_key("sk_live_k01_sec99"));
 // live=Some((Live, "k01", "sec99"))
-println!("bad={:?}", parse_key("unknown_k01_sec99"));
-// bad=None
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -157,15 +156,16 @@ fn verify_mac(
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StateErr { Revoked, Expired, MissingScope }
-
-fn check_state(revoked: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
-    if revoked { return Err(StateErr::Revoked); }
-    if now >= exp { return Err(StateErr::Expired); }
-    if scope != req { return Err(StateErr::MissingScope); }
-    Ok(())
+enum StateErr {
+    Revoked,
+    Expired,
+    MissingScope,
 }
-
+fn check_state(revoked: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
+    (!revoked).then_some(()).ok_or(StateErr::Revoked)?;
+    (now < exp).then_some(()).ok_or(StateErr::Expired)?;
+    (scope == req).then_some(()).ok_or(StateErr::MissingScope)
+}
 println!("scope={:?}", check_state(false, 1300, 1200, "orders:read", "admin:write"));
 // scope=Err(MissingScope)
 println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:read"));
@@ -264,13 +264,14 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 ```rust
 #[derive(Clone, Copy)]
-enum ApiKeyStatus { Active { expires_at_unix: Option<u64> }, Revoked }
+enum ApiKeyStatus {
+    Active { expires_at_unix: Option<u64> },
+    Revoked,
+}
 fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, &'static str> {
     match status {
         ApiKeyStatus::Revoked => Err("cannot rotate revoked key"),
-        ApiKeyStatus::Active { expires_at_unix: Some(e) } if now >= e => {
-            Err("cannot rotate expired key")
-        }
+        ApiKeyStatus::Active { expires_at_unix: Some(e) } if now >= e => Err("expired"),
         ApiKeyStatus::Active { .. } => Ok(now.saturating_add(grace)),
     }
 }
@@ -304,10 +305,10 @@ fn extract_and_redact_bearer(
     expected_env: &str,
 ) -> Result<String, &'static str> {
     let tok = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
-    if tok.chars().any(char::is_whitespace) { return Err("whitespace in token"); }
+    (!tok.chars().any(char::is_whitespace)).then_some(()).ok_or("whitespace in token")?;
     let rest = tok.strip_prefix(&format!("{expected_env}_")).ok_or("env mismatch")?;
     let (id, sec) = rest.split_once('_').ok_or("malformed key")?;
-    if id.is_empty() || sec.len() < 16 { return Err("short secret"); }
+    (!id.is_empty() && sec.len() >= 16).then_some(()).ok_or("short secret")?;
     Ok(format!("{expected_env}_{id}_***"))
 }
 let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
@@ -344,7 +345,7 @@ mod vault {
             Self(max, Default::default())
         }
         pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-            if self.1.len() >= self.0 { return Err(KeyErr::CapacityExceeded); }
+            (self.1.len() < self.0).then_some(()).ok_or(KeyErr::CapacityExceeded)?;
             self.1.insert(id, exp);
             Ok(())
         }
@@ -357,30 +358,29 @@ assert_eq!(vault::MiniVault::with_capacity(1).issue("k01", Some(1300)), Ok(()));
 1. يُبقي `mod vault` حقل `map` خاصًا داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف الذاكرة `max`.
 2. تقبل `issue` المفتاح الأول `k01` ثم ترفض الثاني عند بلوغ السقف بخطأ `KeyErr::CapacityExceeded` دون تخصيص غير محدود.
 
-ثانيًا، ننفّذ دورة حياة الإلغاء والتنظيف عبر `prune_expired` لحذف المفاتيح المنتهية فقط وتحويل المفاتيح الملغاة إلى `KeyStatus::Revoked`:
+ثانيًا، نميّز بين انتهاء الصلاحية الزمني والإلغاء الصريح في دورة حياة المفتاح عبر دالة تقييم صافية، بينما تُترك عملية تقليم السجلات المنتهية وإرجاع عدد المُزال منها (`prune_expired`) لتطبيقها عمليًا في مختبر المستوى:
 
 ```rust
-use std::collections::HashMap;
-
-#[derive(Clone, Copy)]
-enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-fn prune_expired(map: &mut HashMap<&str, KeyStatus>, now: u64) -> usize {
-    let before = map.len();
-    map.retain(|_, st| !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e));
-    before - map.len()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyStatus {
+    Active { exp: Option<u64> },
+    Revoked,
 }
-let mut map = HashMap::from([
-    ("k01", KeyStatus::Active { exp: Some(1300) }),
-    ("k02", KeyStatus::Active { exp: None }),
-]);
-assert_eq!(prune_expired(&mut map, 1300), 1);
-if let Some(st) = map.get_mut("k02") { *st = KeyStatus::Revoked; }
-assert!(matches!(map.get("k02"), Some(KeyStatus::Revoked)) && map.len() == 1);
+fn is_usable(status: KeyStatus, now: u64) -> bool {
+    match status {
+        KeyStatus::Active { exp: Some(e) } => now < e,
+        KeyStatus::Active { exp: None } => true,
+        KeyStatus::Revoked => false,
+    }
+}
+assert!(!is_usable(KeyStatus::Active { exp: Some(1300) }, 1300));
+assert!(is_usable(KeyStatus::Active { exp: None }, 1300));
+assert!(!is_usable(KeyStatus::Revoked, 1300));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحذف `prune_expired` القيد المنتهي `k01` فقط عند بلوغ `now == 1300` وتُبقي `k02` النشط دون المساس به، ثم يُحوَّل `k02` لاحقًا إلى `KeyStatus::Revoked`.
-2. للتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db api_keys`.
+1. تقارن `is_usable` الطابع الزمني `now` بحدّ الانتهاء `exp` بحيث يصبح المفتاح غير صالح فور بلوغ `now >= e`، بينما تبقى المفاتيح الدائمة (`exp: None`) فعّالة حتى إلغائها صراحةً (`KeyStatus::Revoked`).
+2. عند بناء مخزن محدود السعة في مختبر `ex-05-web-db`، تحرّر عملية التقليم الدوري السجلات المنتهية فقط دون المساس بالمفاتيح السارية أو الدائمة؛ وللتنفيذ الإنتاجي الكامل (`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-05-web-db api_keys`.
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).

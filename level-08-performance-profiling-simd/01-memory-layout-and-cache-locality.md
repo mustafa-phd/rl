@@ -15,7 +15,6 @@
 ```rust
 #![forbid(unsafe_code)]
 use std::mem::size_of;
-
 #[repr(C)]
 struct PaddedHeader {
     _kind: u16,

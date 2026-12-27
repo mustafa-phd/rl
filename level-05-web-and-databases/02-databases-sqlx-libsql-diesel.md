@@ -320,7 +320,6 @@ struct TxGuard<'a> {
     rollbacks: &'a mut usize,
     committed: bool,
 }
-
 impl Drop for TxGuard<'_> {
     fn drop(&mut self) {
         if !self.committed {
@@ -328,7 +327,6 @@ impl Drop for TxGuard<'_> {
         }
     }
 }
-
 let mut rollbacks = 0;
 { let _tx = TxGuard { rollbacks: &mut rollbacks, committed: false }; }
 println!("after_early_exit: rollbacks={rollbacks}");

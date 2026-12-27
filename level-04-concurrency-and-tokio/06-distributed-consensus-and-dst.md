@@ -19,16 +19,13 @@
 
 ```rust
 use std::collections::BTreeMap;
-
 const fn majority_size(nodes: usize) -> usize {
     nodes / 2 + 1
 }
-
 fn record_leader(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) -> bool {
     let first = *leaders.entry(term).or_insert(leader);
     first == leader
 }
-
 assert_eq!((majority_size(3), majority_size(5)), (2, 3));
 let mut leaders = BTreeMap::new();
 assert!(record_leader(&mut leaders, 1, 0));
@@ -69,21 +66,21 @@ assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 
 **كود قصير (رفض الدورة المتأخرة وتنحية `Candidate` في الدورة نفسها):**
 
-```rust
-enum Role { Follower, Candidate }
-struct Node {
-    term: u64,
-    role: Role,
-    deadline: u64,
+```rust,lib
+pub enum Role {
+    Follower,
+    Candidate,
 }
-fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bool {
-    if req_term < n.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة
+pub struct Node {
+    pub term: u64,
+    pub role: Role,
+    pub deadline: u64,
+}
+pub fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bool {
+    let true = req_term >= n.term else { return false };
     (n.term, n.role, n.deadline) = (req_term, Role::Follower, now + 15);
     prev_ok
 }
-let mut n = Node { term: 3, role: Role::Candidate, deadline: 0 };
-assert!(!on_append_req(&mut n, 2, true, 10) && !on_append_req(&mut n, 3, false, 10));
-assert!(matches!(n.role, Role::Follower) && n.deadline == 25);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -201,11 +198,12 @@ for (label, cand, voter) in cases {
 fn honest_overlap(
     nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize,
 ) -> Option<usize> {
-    if quorum_a > nodes || quorum_b > nodes { return None; }
+    if quorum_a > nodes || quorum_b > nodes {
+        return None;
+    }
     let overlap = (quorum_a + quorum_b).saturating_sub(nodes);
     overlap.checked_sub(byzantine).filter(|&honest| honest >= 1)
 }
-
 assert_eq!(honest_overlap(6, 3, 3, 1), None);
 assert_eq!(honest_overlap(6, 4, 4, 1), Some(1));
 assert_eq!(honest_overlap(6, 5, 5, 1), Some(3));

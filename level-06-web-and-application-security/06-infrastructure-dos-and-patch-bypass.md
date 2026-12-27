@@ -22,7 +22,9 @@
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 async fn vuln_gate(headers: HeaderMap) -> Result<String, StatusCode> {
     let raw = headers.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if raw.contains("..") { return Err(StatusCode::BAD_REQUEST); }
+    if raw.contains("..") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     raw.starts_with("/health").then(|| format!("routed: {raw}")).ok_or(StatusCode::FORBIDDEN)
 }
 #[tokio::main]
@@ -205,7 +207,7 @@ struct TlvRecord<'a> {
 fn parse_tlv(frame: &[u8], max_val: usize) -> Result<TlvRecord<'_>, &'static str> {
     let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated header")?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    if len > max_val { return Err("value exceeds ceiling"); }
+    (!(len > max_val)).then_some(()).ok_or("value exceeds ceiling")?;
     let value = rest.get(..len).ok_or("length exceeds frame")?;
     Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value })
 }
@@ -253,8 +255,8 @@ pub struct InflationGuard {
 impl InflationGuard {
     pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
         let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
-        if ne > self.max_bytes { return Err("byte-ceiling"); }
-        if ne > nc.max(1).saturating_mul(self.max_ratio) { return Err("ratio-ceiling"); }
+        (!(ne > self.max_bytes)).then_some(()).ok_or("byte-ceiling")?;
+        (!(ne > nc.max(1).saturating_mul(self.max_ratio))).then_some(()).ok_or("ratio-ceiling")?;
         (self.compressed, self.expanded) = (nc, ne);
         Ok(())
     }
@@ -367,10 +369,11 @@ println!("allocated_cap={}", v.capacity());
 ```rust
 fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
     let (ca, mut has_issue, mut matched) = (ca.trim(), false, false);
-    if ca.is_empty() { return false; }
+    let false = ca.is_empty() else { return false; };
     for &(flags, tag, value) in records {
         let eq = |s: &str| tag.eq_ignore_ascii_case(s);
-        if !(eq("issue") || eq("issuewild") || eq("iodef")) && flags & 0x80 != 0 { return false; }
+        let ok = eq("issue") || eq("issuewild") || eq("iodef") || flags & 0x80 == 0;
+        let true = ok else { return false; };
         if !eq("issue") { continue; }
         has_issue = true;
         let iss = value.split(';').next().unwrap_or("").trim();
@@ -416,18 +419,18 @@ pub fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
 ثانيًا، تستدعي `classify_route` دالة التطبيع `decode_ascii_path` ثم تجرّد `?` و`#` و`;` وترفض أي مقطع اجتياز `..`:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] enum Route { Public, Internal, Rejected }
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Public,
+    Internal,
+    Rejected,
+}
 fn classify_route(raw: &str, decode_ascii_path: fn(&str) -> Result<String, &'static str>) -> Route {
-    let Ok(canonical) = decode_ascii_path(raw) else { return Route::Rejected };
-    let mut segs = Vec::new();
-    for part in canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\']) {
-        match part.split(';').next().unwrap_or("") {
-            "" | "." => {}
-            ".." => return Route::Rejected,
-            clean => segs.push(clean),
-        }
-    }
-    if segs.first().is_some_and(|&s| s == "metrics" || s == "debug") { Route::Internal }
+    let Ok(c) = decode_ascii_path(raw) else { return Route::Rejected };
+    let segs: Vec<_> = c.split(['?', '#']).next().unwrap_or("").split(['/', '\\'])
+        .map(|p| p.split(';').next().unwrap_or("")).filter(|&p| p != "" && p != ".").collect();
+    if segs.contains(&"..") { Route::Rejected }
+    else if segs.first().is_some_and(|&s| s == "metrics" || s == "debug") { Route::Internal }
     else { Route::Public }
 }
 assert_eq!(classify_route("/metrics;v=1", |s| Ok(s.into())), Route::Internal);
@@ -450,11 +453,11 @@ pub struct CaaRecord<'a> {
 pub fn is_ca_authorized(ca: &str, recs: &[CaaRecord<'_>]) -> bool {
     let ca = ca.trim();
     let known = |t: &str| ["issue", "issuewild", "iodef"].iter().any(|k| t.eq_ignore_ascii_case(k));
-    if ca.is_empty() || recs.iter().any(|r| r.flags & 0x80 != 0 && !known(r.tag)) { return false; }
+    let crit_unk = recs.iter().any(|r| r.flags & 0x80 != 0 && !known(r.tag));
     let mut issues = recs.iter().filter(|r| r.tag.eq_ignore_ascii_case("issue")).peekable();
-    issues.peek().is_none() || issues.any(|r| {
+    !ca.is_empty() && !crit_unk && (issues.peek().is_none() || issues.any(|r| {
         r.value.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case(ca))
-    })
+    }))
 }
 ```
 

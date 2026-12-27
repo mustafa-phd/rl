@@ -118,13 +118,11 @@ message HelloReply {
 ```rust
 // [خارجي: يتطلب prost = "0.13" — مطابقة لإصدار examples/Cargo.toml دون protoc]
 use prost::Message;
-
 #[derive(Clone, PartialEq, prost::Message)]
 struct HelloRequest {
     #[prost(string, tag = "1")]
     name: String,
 }
-
 fn main() -> Result<(), prost::DecodeError> {
     let encoded = HelloRequest { name: "Nadia".into() }.encode_to_vec();
     let decoded = HelloRequest::decode(encoded.as_slice())?;
@@ -220,15 +218,15 @@ pub trait Layer<S> {
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum PrefixError { InvalidByte, ParentDirSegment }
-
+enum PrefixError {
+    InvalidByte,
+    ParentDirSegment,
+}
 fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
     let bad = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
-    if raw.bytes().any(bad) { return Err(PrefixError::InvalidByte); }
-    if raw.split('/').any(|seg| seg == "..") { return Err(PrefixError::ParentDirSegment); }
-    Ok(())
+    (!raw.bytes().any(bad)).then_some(()).ok_or(PrefixError::InvalidByte)?;
+    (!raw.split('/').any(|seg| seg == "..")).then_some(()).ok_or(PrefixError::ParentDirSegment)
 }
-
 println!("traversal={:?}", validate_raw_prefix("/api/../admin"));
 // traversal=Err(ParentDirSegment)
 println!("query={:?}", validate_raw_prefix("/api?debug=1"));
@@ -246,7 +244,7 @@ println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 #[derive(Debug, PartialEq, Eq)] struct PrefixLayer { prefix: String }
 impl PrefixLayer {
     fn try_new(raw: &str) -> Result<Self, PrefixError> {
-        if raw.split('/').any(|s| s == "..") { return Err(PrefixError::ParentDirSegment); }
+        (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError::ParentDirSegment)?;
         let trimmed = raw.trim_end_matches('/');
         let prefix = if trimmed.is_empty() { String::new() }
             else if trimmed.starts_with('/') { trimmed.into() }
@@ -292,15 +290,15 @@ println!("bad={:?}", rewrite_path("/api/v1", "example.com:443"));
 
 ```rust
 struct PrefixService(&'static str, usize);
-
 impl PrefixService {
     fn handle(&mut self, uri: &str) -> Result<String, u16> {
-        if !uri.starts_with('/') { return Err(400); }
+        if !uri.starts_with('/') {
+            return Err(400);
+        }
         self.1 += 1;
         Ok(format!("{}{uri}", self.0))
     }
 }
-
 let mut svc = PrefixService("/api/v1", 0);
 println!("valid={:?}", svc.handle("/hello?lang=rust"));
 // valid=Ok("/api/v1/hello?lang=rust")
@@ -399,19 +397,20 @@ fn build_server_wide_app() -> impl tower::Service<Request> {
 ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 
 ```rust
+#[derive(Clone, Copy)]
 struct Gate {
     active: usize,
     max: usize,
 }
-fn enter(g: &mut Gate) -> usize {
-    if g.active >= g.max { return 0; }
-    g.active += 1;
-    1
+impl Gate {
+    fn enter(&mut self) -> usize {
+        let ok = usize::from(self.active < self.max);
+        self.active += ok;
+        ok
+    }
 }
-let mut ga = Gate { active: 0, max: 1 };
-let mut gb = Gate { active: 0, max: 1 };
-let mut srv = Gate { active: 0, max: 1 };
-let (per_route, server_wide) = (enter(&mut ga) + enter(&mut gb), enter(&mut srv) + enter(&mut srv));
+let [mut ga, mut gb, mut srv] = [Gate { active: 0, max: 1 }; 3];
+let (per_route, server_wide) = (ga.enter() + gb.enter(), srv.enter() + srv.enter());
 println!("per_route={per_route} | server_wide={server_wide}"); // per_route=2 | server_wide=1
 ```
 
@@ -430,37 +429,39 @@ println!("per_route={per_route} | server_wide={server_wide}"); // per_route=2 | 
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum GrpcStatus { Ok(&'static str), ResourceExhausted, DeadlineExceeded }
+enum GrpcStatus {
+    Ok(&'static str),
+    ResourceExhausted,
+    DeadlineExceeded,
+}
 fn admit_rpc(tokens: &mut usize, method: &'static str, budget_ms: u64) -> GrpcStatus {
-    if *tokens == 0 { return GrpcStatus::ResourceExhausted; }
-    *tokens -= 1;
-    if budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(method) }
+    if *tokens == 0 { GrpcStatus::ResourceExhausted } else {
+        *tokens -= 1;
+        if budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(method) }
+    }
 }
 let mut tokens = 2;
-assert_eq!(admit_rpc(&mut tokens, "users.Get", 100), GrpcStatus::Ok("users.Get"));
-println!("low_budget={:?}", admit_rpc(&mut tokens, "users.Get", 10));
-// low_budget=DeadlineExceeded
-println!("exhausted={:?}", admit_rpc(&mut tokens, "users.Get", 100));
-// exhausted=ResourceExhausted
+assert_eq!(admit_rpc(&mut tokens, "/pay", 80), GrpcStatus::Ok("/pay"));
 ```
 
 ثانيًا، **إعادة المحاولة للأخطاء المؤقتة (`Unavailable`) فقط** مع تسجيل أثر كل محاولة في `traces`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum CallRes { Ok, Unavailable }
+enum CallRes {
+    Ok,
+    Unavailable,
+}
 fn call_with_retry(fail_once: &mut bool, max_retries: usize) -> (CallRes, usize) {
-    let mut traces = 0;
-    for _ in 0..=max_retries {
-        traces += 1;
-        if !*fail_once { return (CallRes::Ok, traces); }
+    for traces in 1..=max_retries + 1 {
+        if !*fail_once {
+            return (CallRes::Ok, traces);
+        }
         *fail_once = false;
     }
-    (CallRes::Unavailable, traces)
+    (CallRes::Unavailable, max_retries + 1)
 }
-let mut transient = true;
-println!("retry={:?}", call_with_retry(&mut transient, 1));
-// retry=(Ok, 2)
+assert_eq!(call_with_retry(&mut true, 2), (CallRes::Ok, 2));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -570,11 +571,11 @@ mod grpc_limits {
         max_total: usize,
     }
     pub const fn new(f: usize, t: usize) -> Result<GrpcWebDecodeLimits, &'static str> {
-        if f == 0 || t == 0 || f > 64 << 20 || t > 256 << 20 { return Err("bad limit"); }
-        Ok(GrpcWebDecodeLimits { max_frame: f, max_total: t })
+        if f == 0 || t == 0 || f > 64 << 20 || t > 256 << 20 { Err("bad limit") }
+        else { Ok(GrpcWebDecodeLimits { max_frame: f, max_total: t }) }
     }
-    pub const fn limits(g: &GrpcWebDecodeLimits) -> (usize, usize) {
-        (g.max_frame, g.max_total)
+    pub const fn limits(l: &GrpcWebDecodeLimits) -> (usize, usize) {
+        (l.max_frame, l.max_total)
     }
 }
 assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4096));

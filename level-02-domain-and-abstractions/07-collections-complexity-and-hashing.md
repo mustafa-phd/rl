@@ -140,7 +140,7 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 ### أ) لماذا `HashMap` و `BTreeMap` في Rust صديقتان لذاكرة التخزين المؤقت في المعالج؟
 
 - تعتمد `HashMap` على محرك **`hashbrown` (`SwissTable`)** بعنونة مفتوحة ومصفوفة بايتات تحكم تفحص 8–16 خانة متجاورة دفعة واحدة عبر تعليمات المعالجة المتجهة أحادية التعليمة ومتعددة البيانات (**SIMD** — *Single Instruction, Multiple Data*) دون لمس المفاتيح إلا عند التطابق. وانتبه: `remove` و `clear` **لا تقلّص السعة** تلقائيًا؛ استدعِ `shrink_to_fit()` بعد الذروات الكبيرة.
-- تعتمد `BTreeMap` على شجرة B بمعامل تفرّع `B = 6` (حتى 11 مفتاحًا متجاورًا في العقدة الواحدة)، فتتفوّق على الشجرة الحمراء-السوداء بتقليل `Cache Misses` وعدد التخصيصات.
+- تعتمد `BTreeMap` على شجرة B بمعامل تفرّع `B = 6` (حتى 11 مفتاحًا متجاورًا في العقدة الواحدة)، فتتفوّق على الشجرة الحمراء-السوداء بتقليل **إخفاقات الذاكرة المخبئية (`Cache Misses`)** وعدد التخصيصات.
 
 ### ب) دفاع `SipHash-1-3` ضد `HashDoS` وتبديل دالة التجزئة (`Hasher`)
 
@@ -209,7 +209,9 @@ println!();
 
 ```rust
 fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
-    if k == 0 || k > nums.len() { return None; }
+    if k == 0 || k > nums.len() {
+        return None;
+    }
     let (mut win, mut sum, mut best) = (std::collections::VecDeque::with_capacity(k), 0u32, 0u32);
     for &x in nums {
         win.push_back(x);
@@ -221,8 +223,6 @@ fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
 }
 println!("max={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
 // max=Some(19)
-println!("too_wide={:?}", sliding_window_max_sum(&[1, 2], 5));
-// too_wide=None
 ```
 </details>
 

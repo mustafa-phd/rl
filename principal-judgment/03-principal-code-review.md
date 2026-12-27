@@ -63,7 +63,7 @@ pub struct Account {
 pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'static str> {
     let mut src = from.balance.lock().map_err(|_| "poisoned")?;
     let mut dst = to.balance.lock().map_err(|_| "poisoned")?;
-    if *src < amount { return Err("insufficient funds"); }
+    (!(*src < amount)).then_some(()).ok_or("insufficient funds")?;
     *src -= amount;
     *dst += amount;
     Ok(())
@@ -100,22 +100,21 @@ pub struct Document {
     pub tenant_id: u64,
     pub body: String,
 }
-#[derive(Debug, PartialEq, Eq)]
-pub enum AccessError { InvalidToken, NotFound }
-
-pub fn fetch_document<'a>(
-    _actor_tenant_id: u64, actor_token: &str, expected_token: &str, docs: &'a [Document], doc_id: u64,
-) -> Result<&'a str, AccessError> {
-    if actor_token != expected_token { return Err(AccessError::InvalidToken); }
-    let doc = docs.iter().find(|d| d.id == doc_id).ok_or(AccessError::NotFound)?;
-    Ok(doc.body.as_str())
+pub enum AccessError {
+    InvalidToken,
+    NotFound,
+}
+pub fn fetch_document<'a>(_actor_tenant_id: u64, actor_token: &str, expected_token: &str,
+    docs: &'a [Document], doc_id: u64) -> Result<&'a str, AccessError> {
+    (actor_token == expected_token).then_some(()).ok_or(AccessError::InvalidToken)?;
+    docs.iter().find(|d| d.id == doc_id).map(|d| d.body.as_str()).ok_or(AccessError::NotFound)
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. **`[Blocker]` ثغرة المرجع المباشر غير الآمن للكائنات (`IDOR`) وكسر التفويض على مستوى الكائن (`BOLA`):** الدالة `fetch_document` تبحث عن `doc_id` داخل `docs` دون التحقق من `d.tenant_id == _actor_tenant_id`، ما يسمح بقراءة مستندات مستأجر آخر.
 2. **`[Blocker]` كسر حدود الثقة بتمرير `expected_token: &str` من المستدعي:** غلّف السر المرجعي داخل حالة موثوقة على الخادم (`Verifier`) لا يستطيع المستدعي تزويرها.
-3. **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `actor_token != expected_token` تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) أو `SHA-256`.
+3. **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `actor_token == expected_token` تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) أو `SHA-256`.
 
 تأمّل النسخة الآمنة التي تدمج شرط المستأجر داخل الاستعلام نفسه وتُعيد `None` في حالتي الغياب وعدم الملكية معًا:
 

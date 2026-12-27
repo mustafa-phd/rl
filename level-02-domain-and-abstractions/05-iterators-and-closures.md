@@ -175,13 +175,13 @@ struct StepRange {
 impl Iterator for StepRange {
     type Item = u32;
     fn next(&mut self) -> Option<u32> {
-        if self.cur >= self.end { return None; }
-        let val = self.cur;
+        let val = (self.cur < self.end).then_some(self.cur)?;
         self.cur += self.step;
         Some(val)
     }
 }
-println!("{:?}", StepRange { cur: 1, end: 8, step: 2 }.collect::<Vec<u32>>()); // [1, 3, 5, 7]
+println!("{:?}", StepRange { cur: 1, end: 8, step: 2 }.collect::<Vec<u32>>());
+// [1, 3, 5, 7]
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -352,8 +352,7 @@ struct Countdown(u32);
 impl Iterator for Countdown {
     type Item = u32;
     fn next(&mut self) -> Option<u32> {
-        if self.0 == 0 { return None; }
-        let cur = self.0;
+        let cur = (self.0 > 0).then_some(self.0)?;
         self.0 -= 1;
         Some(cur)
     }
@@ -362,7 +361,8 @@ fn make_offset(delta: u32) -> impl Fn(u32) -> u32 {
     move |x| x + delta
 }
 let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
-println!("out={out:?}"); // out=[13, 12, 11]
+println!("out={out:?}");
+// out=[13, 12, 11]
 ```
 </details>
 

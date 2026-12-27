@@ -195,7 +195,7 @@ println!("ct_lookup(3)=0x{:02X}", ct_lookup(&sbox, 3));
 use std::hint::black_box;
 fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
     let window = buf.get(base..)?;
-    if window.is_empty() || offset >= window.len() { return None; }
+    (!(window.is_empty() || offset >= window.len())).then_some(())?;
     let (off, len) = (black_box(offset), black_box(window.len()));
     let diff = len.wrapping_sub(1).wrapping_sub(off);
     let mask = !((off | diff) as isize >> (usize::BITS - 1)) as usize;

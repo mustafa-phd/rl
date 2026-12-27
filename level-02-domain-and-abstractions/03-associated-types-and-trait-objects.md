@@ -258,7 +258,6 @@ impl Plugin for AuthPlugin {
         "auth"
     }
 }
-
 let p = AuthPlugin;
 println!("dyn={} | static={}", (&p as &dyn Plugin).name(), p.tag_with(2026));
 // dyn=auth | static=auth:2026

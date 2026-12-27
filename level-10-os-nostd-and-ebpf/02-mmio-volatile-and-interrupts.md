@@ -253,7 +253,7 @@ pub struct SpscRing<const N: usize> {
 impl<const N: usize> SpscRing<N> {
     pub fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
         let (tail, head) = (self.tail.load(Relaxed), self.head.load(Acquire));
-        if tail.wrapping_sub(head) == N { return Err(byte); }
+        (!(tail.wrapping_sub(head) == N)).then_some(()).ok_or(byte)?;
         self.buf[tail & (N - 1)].store(byte, Relaxed);
         self.tail.store(tail.wrapping_add(1), Release);
         Ok(())
@@ -278,7 +278,7 @@ pub struct SpscRing<const N: usize> {
 impl<const N: usize> SpscRing<N> {
     pub fn pop_in_main(&self) -> Option<u8> {
         let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        if head == tail { return None; }
+        (!(head == tail)).then_some(())?;
         let byte = self.buf[head & (N - 1)].load(Relaxed);
         self.head.store(head.wrapping_add(1), Release);
         Some(byte)
@@ -434,7 +434,7 @@ pub struct BatchRing<const N: usize> {
 impl<const N: usize> BatchRing<N> {
     pub fn push(&self, byte: u8) -> Result<(), u8> {
         let (tail, head) = (self.tail.load(Relaxed), self.head.load(Acquire));
-        if tail.wrapping_sub(head) == N { return Err(byte); }
+        (!(tail.wrapping_sub(head) == N)).then_some(()).ok_or(byte)?;
         self.buf[tail & (N - 1)].store(byte, Relaxed);
         Ok(self.tail.store(tail.wrapping_add(1), Release))
     }
@@ -605,7 +605,7 @@ impl<T: Copy, M> HwCell<T, M> {
                                     RAM (مُحدَّث) ◄────────────────── DMA Engine يقرأ البيانات
 ```
 
-- **سمات الذاكرة في `MMU`/`MPU` شرطٌ مسبق:** لا يكفي `volatile` ولا حتى حاجز `dsb` إذا كانت صفحة MMIO مُسقَطة بالخطأ كذاكرة قابلة للتخزين المؤقت (`Normal Cacheable`)؛ يجب تهيئتها بسمة **`Device-nGnRnE`** على ARM64، أو غير قابلة للتخزين المؤقت (**`UC`**) عبر جداول `PAT`/`MTRR` على x86.
+- **سمات الذاكرة في وحدة إدارة الذاكرة (`MMU`) ووحدة حماية الذاكرة (`MPU`) شرطٌ مسبق:** لا يكفي `volatile` ولا حتى حاجز `dsb` إذا كانت صفحة MMIO مُسقَطة بالخطأ كذاكرة قابلة للتخزين المؤقت (`Normal Cacheable`)؛ يجب تهيئتها بسمة **`Device-nGnRnE`** على ARM64، أو غير قابلة للتخزين المؤقت (**`UC`**) عبر جداول `PAT`/`MTRR` على x86.
 - **لماذا لا يكفي `core::sync::atomic::fence(Ordering::SeqCst)`؟** لأنه يرتّب الذرّيات داخل نطاق النوى فقط (مثل حاجز الذاكرة `dmb ish` على AArch64 في نطاق Inner Shareable) ولا يضمن رؤية عتاد DMA الخارجي (يُستخدم في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) كبديل تمثيلي للمحاكاة في RAM فقط).
 - **التمييز بين `dsb sy`/`dsb osh` و`dmb oshst`:** مع صيانة الذاكرة المخبأة اليدوية يجب إصدار **`dsb sy`** (حاجز تزامن البيانات الكامل) لأن `dmb` لا يضمن إتمام الصيانة قبل الكتابة لسجل **Doorbell**؛ أما **`dmb oshst`** (`dma_wmb()` في Linux) فمخصّص لترتيب الكتابات إلى **مخازن `DMA` المتماسكة أو `Non-Cacheable`**.
 

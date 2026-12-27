@@ -265,11 +265,26 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
         "XML",
         "JSON",
         "SQL",
-        # Universal standards and character encodings
+        "YAML",
+        "TOML",
+        "JPEG",
+        "PDF",
+        "VPN",
+        # Universal standards, bodies, conferences, reference books, and hardware/OS brands
         "RFC",
-        "ASCII",
         "UTF-8",
-        # Baseline computing, hardware, tooling, and cloud abbreviations
+        "BSD",
+        "GNU",
+        "IEEE",
+        "NIST",
+        "MIT",
+        "CMU",
+        "TLPI",
+        "WHATWG",
+        "EUROCRYPT",
+        "EPYC",
+        "SP",
+        # Baseline computing, hardware, tooling, HTTP verbs, log levels, and shorthand tokens
         "CPU",
         "RAM",
         "OS",
@@ -279,6 +294,56 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
         "ARM",
         "AWS",
         "OK",
+        "AND",
+        "OR",
+        "ID",
+        "DB",
+        "JS",
+        "KB",
+        "PR",
+        "QR",
+        "UI",
+        "LF",
+        "CL",
+        "KC",
+        "GF",
+        "POST",
+        "CONNECT",
+        "INFO",
+        "ERROR",
+        # Binary file-format chunk markers and OWASP CI/CD taxonomy prefixes
+        "EOI",
+        "SOS",
+        "IHDR",
+        "CICD-SEC",
+    }
+)
+
+# Strictly bounded allowlist of non-glossary mixed-case tokens permitted in prose
+# without a glossary.json entry, grouped with a short rationale per category.
+PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        # Course pedagogical section label
+        "Near-Miss",
+        # Standard IEC binary size units
+        "KiB",
+        "MiB",
+        "GiB",
+        # Proper-noun platforms, databases, tools, and identity standards
+        "PostgreSQL",
+        "OpenID",
+        "GitHub",
+        "RustSec",
+        "libFuzzer",
+        # English acronym-expansion fragments whose acronyms are tracked in glossary.json
+        "Cross-Site",
+        "Server-Side",
+        "First-Out",
+        "Last-In",
+        "No-Execute",
+        "Pre-Authentication",
+        "Row-Level",
+        "Type-Length-Value",
     }
 )
 

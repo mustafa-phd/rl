@@ -13,10 +13,10 @@
 ```rust
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
     let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    if [h[0], h[1]] != *b"RL" { return Err("bad_magic"); }
+    (!([h[0], h[1]] != *b"RL")).then_some(()).ok_or("bad_magic")?;
     let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
     rest.get(..len).ok_or("truncated")?;
-    if q.len() >= cap { return Err("full"); }
+    (!(q.len() >= cap)).then_some(()).ok_or("full")?;
     let seq = u16::from_be_bytes([h[2], h[3]]);
     q.push(seq);
     Ok(seq)
@@ -45,18 +45,20 @@ println!("first={first:?}, second={second:?}, q={q:?}");
 
 ```rust
 #![forbid(unsafe_code)]
-#[derive(Debug, PartialEq, Eq)] enum ProtoErr { Truncated, BadMagic, TooLarge }
+enum ProtoErr {
+    Truncated,
+    BadMagic,
+    TooLarge,
+}
 fn parse_header(raw: &[u8]) -> Result<(u16, usize, &[u8]), ProtoErr> {
     let (hdr, rest) = raw.split_at_checked(6).ok_or(ProtoErr::Truncated)?;
-    if [hdr[0], hdr[1]] != *b"RL" { return Err(ProtoErr::BadMagic); }
+    ([hdr[0], hdr[1]] == *b"RL").then_some(()).ok_or(ProtoErr::BadMagic)?;
     let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
     let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    if len > 64 { return Err(ProtoErr::TooLarge); }
-    Ok((seq, len, rest))
+    (len <= 64).then_some((seq, len, rest)).ok_or(ProtoErr::TooLarge)
 }
-let (seq, len, rest) = parse_header(b"RL\x00\x07\x00\x02\xAA\xBB").unwrap();
-assert_eq!((seq, len, rest.len()), (7, 2, 2));
-assert_eq!(parse_header(b"bad"), Err(ProtoErr::Truncated));
+assert!(matches!(parse_header(b"RL\x00\x07\x00\x02\xAA\xBB"), Ok((7, 2, [0xAA, 0xBB]))));
+assert!(matches!(parse_header(b"bad"), Err(ProtoErr::Truncated)));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -103,7 +105,7 @@ impl<T, const N: usize> BoundedStack<T, N> {
         Self(core::array::from_fn(|_| None), 0)
     }
     fn push(&mut self, item: T) -> Result<(), T> {
-        if self.1 == N { return Err(item); }
+        let true = self.1 < N else { return Err(item); };
         self.0[self.1] = Some(item);
         self.1 += 1;
         Ok(())
@@ -120,7 +122,9 @@ assert!(s.push("a".into()).is_ok() && s.push("b".into()).is_ok() && s.push("c".i
 
 ```rust
 fn pop_slot<T>(slots: &mut [Option<T>], top: &mut usize) -> Option<T> {
-    if *top == 0 { return None; }
+    if *top == 0 {
+        return None;
+    }
     *top -= 1;
     slots[*top].take() // ينقل الملكية دون اشتراط T: Copy
 }
@@ -167,7 +171,7 @@ struct UnifiedState {
 }
 fn try_enqueue(state: &Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str> {
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-    if g.queue.len() >= g.cap { return Err("full"); }
+    (!(g.queue.len() >= g.cap)).then_some(()).ok_or("full")?;
     let Some(_) = g.free_slots.pop() else { return Err("no_slot"); };
     g.queue.push(seq);
     Ok(())
@@ -188,7 +192,11 @@ assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 **التشبيه:** يشبه **الإغلاق المنظّم (`Graceful Shutdown`)** إغلاق مقهى في نهاية الدوام: يُغلق الباب أمام الزبائن الجدد أولًا (`ShuttingDown`)، ثم تُنهى طلبات الزبائن الجالسين بالترتيب (`Draining`) قبل إطفاء الأنوار (`Stopped`). **حدود التشبيه:** في الخدمة الفعلية (`CapstoneService`) نضيف أيضًا حارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فورًا إذا تعثّر العامل بـ `panic!`.
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] enum Phase { Running, Draining, Stopped }
+#[derive(Debug, PartialEq, Eq)] enum Phase {
+    Running,
+    Draining,
+    Stopped,
+}
 fn next_step(phase: Phase, queued: usize, shutdown: bool) -> Phase {
     match (phase, shutdown, queued) {
         (Phase::Running, true, _) => Phase::Draining,
@@ -239,12 +247,10 @@ struct Frame<'a> {
     seq: u16,
     payload: &'a [u8],
 }
-
 fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
     let payload = raw.get(6..)?;
     Some(Frame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
 }
-
 // ❌ إرجاع إطار صفري النسخ يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 let frame = {
     let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
@@ -274,7 +280,10 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum Admission { Accepted, ShuttingDown }
+enum Admission {
+    Accepted,
+    ShuttingDown,
+}
 
 fn admit(closed: bool) -> Admission {
     if closed { Admission::ShuttingDown } else { Admission::Accepted }
@@ -353,7 +362,7 @@ struct Order<S>(S);
 struct SettlementCore { state: (u32, u64) }
 impl SettlementCore {
     fn settle(&mut self, _: Order<Authorized>, s: u64, a: u32, c: &mut usize) -> Result<u32, &str> {
-        if s <= self.state.1 { return Err("replay"); }
+        (!(s <= self.state.1)).then_some(()).ok_or("replay")?;
         let next = self.state.0.checked_add(a).filter(|&u| u <= 100).ok_or("quota")?;
         *c = c.checked_sub(1).ok_or("audit_full")?;
         self.state = (next, s);
