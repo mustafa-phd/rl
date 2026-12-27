@@ -15,8 +15,8 @@
 ```rust
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     let end = off.checked_add(2)?;
-    let b = pkt.get(off..end)?;
-    Some(u16::from_be_bytes([b[0], b[1]]))
+    let bytes = pkt.get(off..end)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
 let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
@@ -178,25 +178,40 @@ pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> R
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::map, maps::{HashMap, RingBuf}};
-#[repr(C)]
-struct DropEvent {
-    dst_port: u16,
-    proto: u8,
-    _pad: u8,
+use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, maps::{HashMap, RingBuf}};
+#[repr(C)] pub struct DropEvent {
+    pub port: u16,
+    pub proto: u8,
 }
-#[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
-#[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+// SAFETY: BLOCKED_PORTS وDROP_EVENTS معرّفتان في الجزء الأول.
+unsafe extern "Rust" { safe static BLOCKED_PORTS: HashMap<u16, u8>;
+    safe static DROP_EVENTS: RingBuf; }
 #[inline(always)] pub fn log_if_blocked(dst: u16, proto: u8) -> u32 {
     if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
-    if let Some(mut e) = DROP_EVENTS.reserve::<DropEvent>(0) {
-        e.write(DropEvent { dst_port: dst, proto, _pad: 0 });
-        e.submit(0); } XDP_DROP }
+    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+        entry.write(DropEvent { port: dst, proto });
+        entry.submit(0); }
+    XDP_DROP }
+```
+
+ثم نربط نقطة الدخول `#[xdp] pub fn xdp_firewall` بـ `try_xdp_firewall` من الجزء الثاني ودالة `log_if_blocked`:
+
+```rust
+// [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::{bindings::xdp_action::XDP_DROP, macros::xdp, programs::XdpContext};
+// SAFETY: دالتا try_xdp_firewall وlog_if_blocked معرّفتان في الملف الموحّد نفسه.
+unsafe extern "Rust" {
+    safe fn try_xdp_firewall(ctx: &XdpContext, f: fn(u16, u8) -> u32) -> Result<u32, ()>;
+    safe fn log_if_blocked(dst: u16, proto: u8) -> u32;
+}
+#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
+    try_xdp_firewall(&ctx, log_if_blocked).unwrap_or(XDP_DROP)
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. في الملف الموحّد `xdp-fw-ebpf/src/main.rs` تفوّض نقطة الدخول `#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32` تحليل الحزمة إلى `try_xdp_firewall(&ctx, log_if_blocked).unwrap_or(XDP_DROP)`، فتمرّر `ARP`/`IPv6`/`ICMP` وتُسقِط الحزم المشوّهة أو المبتورة بـ `XDP_DROP`.
-2. تستعلم `log_if_blocked` عن المنفذ الحقيقي `dst` عبر `BLOCKED_PORTS.get_ptr(&dst)` **بلا `unsafe`** (لأن `get_ptr` في `aya-ebpf 0.1` آمنة وتعيد `Option<*const u8>` ولا نُفكّ إشارة المؤشّر)، وعند التطابق تسجّل `DropEvent` في `DROP_EVENTS` وتعيد `XDP_DROP`.
+1. تستعلم `log_if_blocked` عن المنفذ الحقيقي `dst` في خريطة `BLOCKED_PORTS` (المعرّفة في الجزء الأول دون إعادة تعريفها) عبر `BLOCKED_PORTS.get_ptr(&dst)` **بلا `unsafe`**، وعند التطابق تسجّل `DropEvent` في `DROP_EVENTS` وتعيد `XDP_DROP`.
+2. تفوّض نقطة الدخول `#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32` تحليل الحزمة إلى `try_xdp_firewall(&ctx, log_if_blocked).unwrap_or(XDP_DROP)`، فتمرّر `ARP`/`IPv6`/`ICMP` وتُسقِط الحزم المشوّهة أو المبتورة بـ `XDP_DROP`.
 
 </details>
 
@@ -307,9 +322,9 @@ struct ExecEvent {
 }
 #[map] static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 #[tracepoint] pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
-    if let Some(mut e) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
-        e.write(ExecEvent { pid: ctx.tgid(), tid: ctx.pid() });
-        e.submit(0);
+    if let Some(mut entry) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
+        entry.write(ExecEvent { pid: ctx.tgid(), tid: ctx.pid() });
+        entry.submit(0);
     }
     0
 }
@@ -331,10 +346,10 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
     tp.load()?;
     tp.attach("sched", "sched_process_exec")?;
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("missing")?)?;
-    while let Some(it) = ring.next() {
-        if it.len() < 8 { continue; }
-        let pid = u32::from_ne_bytes(it[0..4].try_into()?);
-        let tid = u32::from_ne_bytes(it[4..8].try_into()?);
+    while let Some(item) = ring.next() {
+        if item.len() < 8 { continue; }
+        let pid = u32::from_ne_bytes(item[0..4].try_into()?);
+        let tid = u32::from_ne_bytes(item[4..8].try_into()?);
         eprintln!("EXEC pid={pid} tid={tid}");
     }
     Ok(())
@@ -505,12 +520,12 @@ pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error:
     // SAFETY: `ring` يملك واصف خريطة eBPF صالحًا وثابتًا طوال عمر `AsyncFd`.
     let mut fd = unsafe { AsyncFd::register(ring) }?;
     loop {
-        let mut g = tokio::select! {
+        let mut guard = tokio::select! {
             _ = tokio::signal::ctrl_c() => return Ok(()),
             res = fd.readable_mut() => res?,
         };
-        while let Some(it) = g.get_inner_mut().next() { eprintln!("DROP len={}", it.len()); }
-        g.clear_ready();
+        while let Some(ev) = guard.get_inner_mut().next() { eprintln!("DROP len={}", ev.len()); }
+        guard.clear_ready();
     }
 }
 ```
@@ -594,19 +609,19 @@ pub fn parse_ipv6_frag(body: &[u8], cur: usize, seen: &mut bool) -> Option<(u8, 
 
 ```rust
 #![no_std]
-type ExtFn = fn(&[u8], usize, u8, usize) -> Option<(u8, usize)>;
-type FragFn = fn(&[u8], usize, &mut bool) -> Option<(u8, usize, bool)>;
-pub fn parse_ipv6(pkt: &[u8], off: usize,
-    parse_ext: ExtFn, parse_ipv6_frag: FragFn) -> Option<(&[u8], u8, bool)> {
-    let hdr = pkt.get(off..off.checked_add(40)?)?;
+type Ext = fn(&[u8], usize, u8, usize) -> Option<(u8, usize)>;
+type Frag = fn(&[u8], usize, &mut bool) -> Option<(u8, usize, bool)>;
+pub fn parse_ipv6(pkt: &[u8], parse_ext: Ext, parse_ipv6_frag: Frag) -> Option<(&[u8], u8, bool)> {
+    let hdr = pkt.get(..40)?;
     let plen = ((hdr[0] >> 4) == 6).then_some(u16::from_be_bytes([hdr[4], hdr[5]]) as usize)?;
-    let body = pkt.get(off + 40..off.checked_add(40)?.checked_add(plen)?)?;
-    let (mut nh, mut cur, mut more, mut seen_fragment) = (hdr[6], 0, false, false);
+    let body = pkt.get(40..40usize.checked_add(plen)?)?;
+    let (mut nh, mut cur, mut mf, mut seen_fragment) = (hdr[6], 0, false, false);
     for ext_idx in 0..4 {
         if matches!(nh, 0 | 43 | 60) { (nh, cur) = parse_ext(body, cur, nh, ext_idx)?; }
-        else if nh == 44 { (nh, cur, more) = parse_ipv6_frag(body, cur, &mut seen_fragment)?; }
-        else if matches!(nh, 50 | 51) { return None; } else { break; } }
-    (!matches!(nh, 0 | 43 | 44 | 60 | 50 | 51)).then(|| body.get(cur..).map(|s| (s, nh, more)))?
+        else if nh == 44 { (nh, cur, mf) = parse_ipv6_frag(body, cur, &mut seen_fragment)?; }
+        else { break; }
+    }
+    if matches!(nh, 0 | 43 | 44 | 60 | 50 | 51) { None } else { Some((body.get(cur..)?, nh, mf)) }
 }
 ```
 
@@ -621,17 +636,17 @@ pub fn parse_ipv6(pkt: &[u8], off: usize,
 pub const ICMP_MIN_HLEN: usize = 8;
 pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bool {
-    let port = |b: &[u8]| u16::from_be_bytes([b[2], b[3]]);
+    let port = |hdr: &[u8]| u16::from_be_bytes([hdr[2], hdr[3]]);
     match proto {
         6 if l4.len() >= 20 => !BLOCKED_PORTS.contains(&port(l4))
             && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
-        17 if l4.len() >= 8 => {
+        17 if l4.len() >= 8 && !BLOCKED_PORTS.contains(&port(l4)) => {
             let ulen = usize::from(u16::from_be_bytes([l4[4], l4[5]]));
-            let ok = if more_frags { ulen > l4.len() } else { (8..=l4.len()).contains(&ulen) };
-            !BLOCKED_PORTS.contains(&port(l4)) && ok
+            if more_frags { ulen > l4.len() } else { (8..=l4.len()).contains(&ulen) }
         }
         1 | 58 => (proto == 1) == (ethertype == 0x0800) && l4.len() >= ICMP_MIN_HLEN,
-        _ => false, } }
+        _ => false, }
+}
 ```
 
 **شرح خطوةً بخطوة:**
@@ -642,20 +657,20 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 
 ```rust
 #![no_std]
-pub enum XdpAction { Pass, Drop }
-type L3Fn = fn(&[u8], usize, u16) -> Option<(&[u8], u8, bool)>;
-fn be16(p: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(p.get(o..o.checked_add(2)?)?.try_into().ok()?)) }
+pub enum XdpAction { Pass, Drop } type L3Fn = fn(&[u8], usize, u16) -> Option<(&[u8], u8, bool)>;
+fn be16(pkt: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(pkt.get(off..off.checked_add(2)?)?.try_into().ok()?)) }
 pub fn inspect_l2_l4(pkt: &[u8], l3: L3Fn, l4: fn(&[u8], u8, u16, bool) -> bool) -> XdpAction {
     let (Some(mut et), mut off) = (be16(pkt, 12), 14usize) else { return XdpAction::Drop };
-    for _ in 0..2 {
-        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+    for _ in 0..2 { if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
         let Some(nt) = be16(pkt, off + 2) else { return XdpAction::Drop };
-        (et, off) = (nt, off + 4); }
+        (et, off) = (nt, off + 4);
+    }
     if matches!(et, 0x8100 | 0x88A8 | 0x9100) { return XdpAction::Drop; }
     let ok = if et == 0x0806 { pkt.len() >= off + 28 }
-        else { l3(pkt, off, et).is_some_and(|(s, p, mf)| l4(s, p, et, mf)) };
-    if ok { XdpAction::Pass } else { XdpAction::Drop } }
+        else { l3(pkt, off, et).is_some_and(|(slice, proto, mf)| l4(slice, proto, et, mf)) };
+    if ok { XdpAction::Pass } else { XdpAction::Drop }
+}
 ```
 
 **شرح خطوةً بخطوة:**

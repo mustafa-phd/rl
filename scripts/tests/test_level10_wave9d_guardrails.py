@@ -463,6 +463,45 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                 e_sb,
             )
 
+    def test_all_level10_standard_rust_blocks_compile_and_obey_style_caps(self) -> None:
+        from verifier.cargo_checks.rust_block import verify_rust_block
+        from verifier.markdown_checks.level10_extra_guardrails import _JAMMED_CLOSING_BRACES_RE
+        from verifier.markdown_checks.rust_block_length import (
+            DEFAULT_MAX_RUST_BLOCK_LINES,
+            STRICT_MAX_RUST_LINE_CHARS,
+        )
+
+        lesson_dir = REPO_ROOT / "level-10-os-nostd-and-ebpf"
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            for md in sorted(lesson_dir.glob("0*.md")):
+                text = md.read_text(encoding="utf-8")
+                for blk in verify_course.extract_fenced_blocks(md, text):
+                    if not blk.info_tokens or blk.info_tokens[0] != "rust":
+                        continue
+                    lines = blk.body.splitlines()
+                    non_blank = [ln for ln in lines if ln.strip()]
+                    self.assertLessEqual(
+                        len(non_blank),
+                        DEFAULT_MAX_RUST_BLOCK_LINES,
+                        f"{md.name}:{blk.line_no} has {len(non_blank)} non-blank lines",
+                    )
+                    for idx, ln in enumerate(lines, start=blk.line_no + 1):
+                        self.assertLessEqual(
+                            len(ln),
+                            STRICT_MAX_RUST_LINE_CHARS,
+                            f"{md.name}:{idx} exceeds {STRICT_MAX_RUST_LINE_CHARS} chars: {ln}",
+                        )
+                    self.assertIsNone(
+                        _JAMMED_CLOSING_BRACES_RE.search(blk.body),
+                        f"Jammed closing braces in {md.name}:{blk.line_no}",
+                    )
+                    verify_rust_block(blk, REPO_ROOT, tmp_dir, stats, errors, verbose=False)
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(stats.positive_ok + stats.nostd_lib_ok, 50)
+
 
 if __name__ == "__main__":
     unittest.main()

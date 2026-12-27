@@ -150,6 +150,52 @@ class ReadmeSymbolLocationTests(unittest.TestCase):
             self.assertEqual(len(errs_missing), 1, errs_missing)
             self.assertIn("`Foo::MISSING`", errs_missing[0])
 
+    def test_anchors_backticked_parens_milestone_plus_and_trait_assoc_items(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_src = root / "exercises" / "ex-10-demo" / "src"
+            ex_src.mkdir(parents=True)
+            (ex_src / "lib.rs").write_text(
+                "pub trait Device {\n"
+                "    type Output;\n"
+                "    const MAX_LEN: usize = 64;\n"
+                "    fn run(&self) -> Self::Output;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex_src / "milestone.rs").write_text(
+                "pub struct Gate;\n",
+                encoding="utf-8",
+            )
+            (ex_src / "sibling.rs").write_text(
+                "pub struct SiblingType;\n",
+                encoding="utf-8",
+            )
+            lvl = root / "level-10-demo"
+            lvl.mkdir()
+            # 1) #L anchor + backticked parens + trait assoc type/const + valid milestone + sibling
+            (lvl / "README.md").write_text(
+                "- [lib.rs](../exercises/ex-10-demo/src/lib.rs#L1-L5) "
+                "(`Device::Output`, `Device::MAX_LEN`, `run(self)`)\n"
+                "- [milestone.rs](../exercises/ex-10-demo/src/milestone.rs) "
+                "(`Gate` + `SiblingType`)\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_level_readme_symbol_locations(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+            # 2) Nonexistent symbol after `+` in milestone.rs must fail
+            (lvl / "README.md").write_text(
+                "- [milestone.rs](../exercises/ex-10-demo/src/milestone.rs) "
+                "(`Gate` + `GhostSymbol`)\n",
+                encoding="utf-8",
+            )
+            errs_bad: list[str] = []
+            verify_level_readme_symbol_locations(root, errs_bad)
+            self.assertEqual(len(errs_bad), 1, errs_bad)
+            self.assertIn("`GhostSymbol`", errs_bad[0])
+
     def test_real_repo_level_readmes_pass(self) -> None:
         errs: list[str] = []
         verify_level_readme_symbol_locations(REPO_ROOT, errs)

@@ -256,6 +256,8 @@ _EX10_TEST_ATTR_RE = re.compile(r"#\s*\[\s*(?:core::prelude::v\d+::)?test\s*\]")
 
 _EX10_IGNORE_ATTR_RE = re.compile(
     r"#\s*\[\s*(?:core::prelude::v\d+::)?ignore(?:\s*=[^\]]*)?\s*\]"
+    r"|#\s*\[\s*cfg\s*\(\s*(?:false|any\s*\(\s*\))\s*\)\s*\]"
+    r"|#\s*\[\s*cfg_attr\s*\(\s*(?:test|all\s*\(\s*\))\s*,[^\]]*\b(?:core::prelude::v\d+::)?ignore\b[^\]]*\)\s*\]"
 )
 
 
@@ -299,73 +301,82 @@ def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
     return None
 
 
-def _preceding_attr_block_has_test(masked: str, fn_start: int) -> bool:
-    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]` and not `#[ignore]`."""
+def _preceding_attr_block(masked: str, fn_start: int) -> str:
+    """Return the contiguous `#[...]` attribute text immediately preceding `fn_start`."""
     last_nl = masked.rfind("\n", 0, fn_start)
     same_line_prefix = masked[last_nl + 1 : fn_start]
     sep_pos = max(same_line_prefix.rfind(";"), same_line_prefix.rfind("}"))
     if sep_pos != -1:
-        attr_block = same_line_prefix[sep_pos + 1 :]
-    else:
-        prefix_lines = masked[:fn_start].splitlines()
-        if last_nl != fn_start - 1 and prefix_lines:
-            prefix_lines = prefix_lines[:-1]
-        collected: List[str] = []
-        for line in reversed(prefix_lines):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if (
-                (stripped.startswith("#[") or stripped.startswith("]"))
-                and not stripped.endswith(";")
-                and not stripped.endswith("}")
-            ):
-                collected.append(stripped)
-                continue
-            if collected and not stripped.endswith(";") and not stripped.endswith("}"):
-                collected.append(stripped)
-                continue
-            break
-        attr_block = "\n".join(reversed(collected)) + "\n" + same_line_prefix
+        return same_line_prefix[sep_pos + 1 :]
+    prefix_lines = masked[:fn_start].splitlines()
+    if last_nl != fn_start - 1 and prefix_lines:
+        prefix_lines = prefix_lines[:-1]
+    collected: List[str] = []
+    for line in reversed(prefix_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if (
+            (stripped.startswith("#[") or stripped.startswith("]"))
+            and not stripped.endswith(";")
+            and not stripped.endswith("}")
+        ):
+            collected.append(stripped)
+            continue
+        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
+            collected.append(stripped)
+            continue
+        break
+    return "\n".join(reversed(collected)) + "\n" + same_line_prefix
+
+
+def _preceding_attr_block_has_test(masked: str, fn_start: int) -> bool:
+    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]` and are not ignored/disabled."""
+    attr_block = _preceding_attr_block(masked, fn_start)
     return bool(_EX10_TEST_ATTR_RE.search(attr_block)) and not bool(
         _EX10_IGNORE_ATTR_RE.search(attr_block)
     )
 
 
 def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, str]]]:
-    """Extract `(direct_test_count, [(fn_name, body), ...])` for `#[test]` functions and helpers they call."""
-    ordered: List[str] = []
-    fn_bodies: Dict[str, List[str]] = {}
-    direct_tests: set[str] = set()
+    """Extract `(direct_test_count, [(fn_name, body), ...])` for active `#[test]` functions and helpers they call."""
+    ordered: List[Tuple[int, str]] = []
+    fn_bodies: Dict[Tuple[int, str], str] = {}
+    ids_by_name: Dict[str, List[Tuple[int, str]]] = {}
+    disabled_ids: set[Tuple[int, str]] = set()
+    direct_tests: set[Tuple[int, str]] = set()
     for m in _EX10_FN_DEF_RE.finditer(masked):
         name = m.group(1)
         body = _extract_braced_fn_body(masked, m.start())
         if body is None:
             continue
-        if name not in fn_bodies:
-            ordered.append(name)
-            fn_bodies[name] = []
-        fn_bodies[name].append(body)
-        if _preceding_attr_block_has_test(masked, m.start()):
-            direct_tests.add(name)
+        fn_id = (m.start(), name)
+        ordered.append(fn_id)
+        fn_bodies[fn_id] = body
+        ids_by_name.setdefault(name, []).append(fn_id)
+        attr_block = _preceding_attr_block(masked, m.start())
+        if _EX10_IGNORE_ATTR_RE.search(attr_block):
+            disabled_ids.add(fn_id)
+        elif _EX10_TEST_ATTR_RE.search(attr_block):
+            direct_tests.add(fn_id)
 
-    reachable: set[str] = set(direct_tests)
+    reachable: set[Tuple[int, str]] = set(direct_tests)
     queue = list(direct_tests)
     while queue:
-        cur = queue.pop()
-        combined = "\n".join(fn_bodies.get(cur, ()))
-        for candidate in ordered:
-            if candidate in reachable:
+        cur_id = queue.pop()
+        cur_body = fn_bodies[cur_id]
+        for cand_name, cand_ids in ids_by_name.items():
+            if not re.search(rf"\b{re.escape(cand_name)}\s*(?:::<[^>]*>)?\s*\(", cur_body):
                 continue
-            if re.search(rf"\b{re.escape(candidate)}\s*(?:::<[^>]*>)?\s*\(", combined):
-                reachable.add(candidate)
-                queue.append(candidate)
+            for cid in cand_ids:
+                if cid in reachable or cid in disabled_ids:
+                    continue
+                reachable.add(cid)
+                queue.append(cid)
 
-    result: List[Tuple[str, str]] = []
-    for name in ordered:
-        if name in reachable:
-            for body in fn_bodies[name]:
-                result.append((name, body))
+    result: List[Tuple[str, str]] = [
+        (name, fn_bodies[fid]) for fid in ordered if fid in reachable for _, name in [fid]
+    ]
     return len(direct_tests), result
 
 

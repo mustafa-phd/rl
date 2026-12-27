@@ -407,7 +407,7 @@ _STARTER_FN_MAP_CACHE: Dict[int, Dict[str, List[str]]] = {}
 
 
 def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[str]]:
-    """Map free `todo!()`/`unimplemented!()` starter function names in `exercises/*/src/` to paths."""
+    """Map free and `impl`-method `todo!()`/`unimplemented!()` starter items in `exercises/*/src/` to paths."""
     snap = get_active_snapshot(repo_root)
     cache_key = id(snap) if snap is not None else None
     if cache_key is not None and cache_key in _STARTER_FN_MAP_CACHE:
@@ -426,26 +426,53 @@ def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[
                 continue
             sym_idx = get_rust_symbol_index(rs_file)
             for fn in sym_idx.functions:
-                if fn.kind == "free" and not fn.in_cfg_test and fn.has_todo_or_unimplemented:
+                if fn.in_cfg_test or not fn.has_todo_or_unimplemented:
+                    continue
+                if fn.kind == "free":
                     starter_fns.setdefault(fn.name, []).append(rel_posix)
+                elif fn.owner:
+                    owner_base = fn.owner.split("<", 1)[0].strip()
+                    if owner_base:
+                        starter_fns.setdefault(f"{owner_base}::{fn.name}", []).append(rel_posix)
 
     if cache_key is not None:
         _STARTER_FN_MAP_CACHE[cache_key] = starter_fns
     return starter_fns
 
 
+_DETAILS_OPEN_TAG_RE = re.compile(r"<details\b", re.IGNORECASE)
+_DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.IGNORECASE)
+
+
 def _details_disclosure_lines(text: str) -> Set[int]:
-    """Return 1-based line numbers inside `<details>...</details>` blocks."""
+    """Return 1-based line numbers inside `<details>...</details>` blocks (fence-aware, nested)."""
     lines_in_details: Set[int] = set()
-    in_details = False
+    depth = 0
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        low = raw_line.lower()
-        if "<details" in low:
-            in_details = True
-        if in_details:
+        if in_fence:
+            if depth > 0:
+                lines_in_details.add(line_no)
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                in_fence = False
+            continue
+        opened = _parse_fence_open(raw_line)
+        if opened is not None:
+            fence_char, fence_len, _ = opened
+            in_fence = True
+            if depth > 0:
+                lines_in_details.add(line_no)
+            continue
+        opens = len(_DETAILS_OPEN_TAG_RE.findall(raw_line))
+        closes = len(_DETAILS_CLOSE_TAG_RE.findall(raw_line))
+        if opens > 0:
+            depth += opens
+        if depth > 0:
             lines_in_details.add(line_no)
-        if "</details>" in low:
-            in_details = False
+        if closes > 0:
+            depth = max(0, depth - closes)
     return lines_in_details
 
 
@@ -456,7 +483,7 @@ def verify_challenge_details_starter_fn_leaks(
     errors: List[str],
 ) -> None:
     """Block `<details>` challenge disclosures across all course tracks from defining
-    non-stub implementations of starter `todo!()` functions from `exercises/*/src/`."""
+    non-stub implementations of starter `todo!()` functions or `impl` methods from `exercises/*/src/`."""
     rel = file_path.relative_to(repo_root)
     if not is_course_lesson_path(rel):
         return
@@ -483,18 +510,22 @@ def verify_challenge_details_starter_fn_leaks(
             continue
         seen_names: Set[str] = set()
         for fn in sym_idx.functions:
-            if (
-                fn.kind != "free"
-                or fn.name in ("__stitch_probe__", "main")
-                or fn.has_todo_or_unimplemented
-                or fn.name in seen_names
-            ):
+            if fn.name in ("__stitch_probe__", "main") or fn.has_todo_or_unimplemented:
                 continue
-            targets = starter_fns.get(fn.name)
+            if fn.kind == "free":
+                key = fn.name
+            elif fn.owner:
+                owner_base = fn.owner.split("<", 1)[0].strip()
+                key = f"{owner_base}::{fn.name}" if owner_base else ""
+            else:
+                continue
+            if not key or key in seen_names:
+                continue
+            targets = starter_fns.get(key)
             if targets:
-                seen_names.add(fn.name)
+                seen_names.add(key)
                 errors.append(
                     f"{rel_posix}:{block.line_no}: anti-spoiler lint: `<details>` challenge "
-                    f"disclosure defines starter exercise function `{fn.name}` "
+                    f"disclosure defines starter exercise function `{key}` "
                     f"(matches `{', '.join(targets)}`); replace with a non-leaking challenge"
                 )

@@ -110,6 +110,54 @@ class TestStarterGuardDefaultsAndNonExhaustiveGuards(unittest.TestCase):
         _check_non_exhaustive_enum_guards(REPO_ROOT / "exercises", REPO_ROOT, errors)
         self.assertEqual(errors, [])
 
+    def test_details_disclosure_nested_fenced_and_impl_method_starter_leaks(self) -> None:
+        from verifier.cargo_checks.starter_lab_symbol import (
+            _details_disclosure_lines,
+            verify_challenge_details_starter_fn_leaks,
+        )
+
+        md_nested = (
+            "```html\n<details>\n```\n"
+            "outside\n"
+            "<details>\n"
+            "<details>\ninner\n</details>\n"
+            "still_inside\n"
+            "</details>\n"
+            "after\n"
+        )
+        lines = _details_disclosure_lines(md_nested)
+        self.assertNotIn(4, lines)  # "outside" is not inside details (fenced <details> ignored)
+        self.assertIn(9, lines)  # "still_inside" remains inside outer <details>
+        self.assertNotIn(11, lines)  # "after" is outside
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_src = root / "exercises" / "ex-10-demo" / "src"
+            ex_src.mkdir(parents=True)
+            (ex_src / "lib.rs").write_text(
+                "pub struct FixedBuf<const N: usize>;\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    pub fn push(&mut self, _v: u8) -> Result<(), ()> { todo!() }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-10-os-nostd-and-ebpf" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            leaking_md = (
+                "# Demo\n\n<details>\n<summary>Sol</summary>\n\n"
+                "```rust\n"
+                "struct FixedBuf<const N: usize>;\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    fn push(&mut self, _v: u8) -> Result<(), ()> { Ok(()) }\n"
+                "}\n"
+                "```\n</details>\n"
+            )
+            lesson.write_text(leaking_md, encoding="utf-8")
+            errs: list[str] = []
+            verify_challenge_details_starter_fn_leaks(lesson, leaking_md, root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("FixedBuf::push", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

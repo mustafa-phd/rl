@@ -83,19 +83,19 @@ println!("ctrl={ctrl:#04b}");
 نعزل القراءة والكتابة المتطايرة داخل `HwReg<T>` مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة الحصرية:
 
 ```rust
+#![no_std]
 use core::{cell::UnsafeCell, ptr};
-#[repr(transparent)] pub struct HwReg<T> { inner: UnsafeCell<T> }
+#[repr(transparent)] pub struct HwReg<T>(UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
     pub const fn new(init: T) -> Self {
-        Self { inner: UnsafeCell::new(init) }
-    }
+        Self(UnsafeCell::new(init)) }
     pub fn load(&self) -> T {
         // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
-        unsafe { ptr::read_volatile(self.inner.get()) }
+        unsafe { ptr::read_volatile(self.0.get()) }
     }
     pub fn store(&mut self, val: T) {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
-        unsafe { ptr::write_volatile(self.inner.get(), val) };
+        unsafe { ptr::write_volatile(self.0.get(), val) };
     }
 }
 ```
@@ -109,26 +109,25 @@ impl<T: Copy> HwReg<T> {
 لتعديل بتّات محددة دون مسح بقية السجل، نضيف دالة **`update`** التي تنفّذ دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** باستخدام `load` و`store` (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
 
 ```rust
-#[repr(transparent)] struct HwReg<T>(core::cell::UnsafeCell<T>);
+#![no_std]
+#[repr(transparent)] pub struct HwReg<T>(core::cell::UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
-    fn load(&self) -> T {
+    pub fn load(&self) -> T {
         // SAFETY: مؤشّر `UnsafeCell<T>` محاذٍ وصالح لقراءة `T: Copy` متطايرة.
-        unsafe { core::ptr::read_volatile(self.0.get()) } }
-    fn store(&mut self, val: T) {
-        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة في `UnsafeCell<T>`.
-        unsafe { core::ptr::write_volatile(self.0.get(), val) } }
-    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-        self.store(f(self.load()))
+        unsafe { core::ptr::read_volatile(self.0.get()) }
     }
+    pub fn store(&mut self, val: T) {
+        // SAFETY: `&mut self` يضمن حصرية الكتابة المتطايرة في `UnsafeCell<T>`.
+        unsafe { core::ptr::write_volatile(self.0.get(), val) }
+    }
+    pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        self.store(f(self.load())) }
 }
-let mut ctrl = HwReg(core::cell::UnsafeCell::new(0b0001u32));
-ctrl.update(|v| (v | 0b0110) & !0b0010);
-assert_eq!(ctrl.load(), 0b0101);
 ```
 
 **شرح خطوة بخطوة:**
 1. تقرأ `update` القيمة الحالية عبر `self.load()`، وتمرّرها إلى الدالة المغلقة `f`، ثم تكتب النتيجة عبر `self.store(...)`.
-2. يفعّل القناع `(v | 0b0110) & !0b0010` البتّين `1` و`2` ثم يُطفئ البت `1` فقط، وأخيرًا نطبع القيمة النهائية عبر `ctrl.load()` لتظهر `0b0101`.
+2. يفرض توقيع `update(&mut self, f)` وصولًا حصريًا على السجل أثناء قراءة القيمة وتطبيق القناع `f` (مثل `(val | 0b0110) & !0b0010`) ثم كتابة النتيجة عبر `self.store(...)`.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -271,14 +270,13 @@ impl<const N: usize> SpscRing<N> {
 تقرأ الحلقة الرئيسية `tail` بترتيب **`Acquire`** (لتضمن رؤية البايت الذي نشره `ISR`)، ثم تسحب البايت وتنشر `head` بـ **`Release`**:
 
 ```rust
+#![no_std]
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct SpscRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
+pub struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
 }
 impl<const N: usize> SpscRing<N> {
-    fn pop_in_main(&self) -> Option<u8> {
+    pub fn pop_in_main(&self) -> Option<u8> {
         let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
         if head == tail { return None; }
         let byte = self.buf[head & (N - 1)].load(Relaxed);
@@ -370,19 +368,18 @@ assert_eq!((ring.len(), ring.buf[0].load(Acquire)), (4, b'D'));
 ثم نسحب الدفعة كاملةً بعملية `Release` واحدة في نهاية `drain_to`:
 
 ```rust
+#![no_std]
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
+pub struct BatchRing<const N: usize> {
+    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
 }
 impl<const N: usize> BatchRing<N> {
-    fn drain_to(&self, dst: &mut [u8]) -> usize {
+    pub fn drain_to(&self, dst: &mut [u8]) -> usize {
         let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        let n = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..n { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if n > 0 { self.head.store(head.wrapping_add(n), Release); }
-        n
+        let count = tail.wrapping_sub(head).min(dst.len());
+        for idx in 0..count { dst[idx] = self.buf[head.wrapping_add(idx) & (N - 1)].load(Relaxed); }
+        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
+        count
     }
 }
 ```
@@ -464,7 +461,6 @@ impl<const N: usize> BatchRing<N> {
 
 ```rust
 #![no_std]
-
 mod sealed {
     pub trait Sealed {}
     impl Sealed for u8 {}
@@ -472,7 +468,6 @@ mod sealed {
     impl Sealed for u32 {}
     impl Sealed for u64 {}
 }
-
 /// أنواع كلمات السجلات المسموح بها في `MmioReg` (كل نمط بتّات صالح، بلا فجوات قيم).
 pub trait MmioWord: Copy + sealed::Sealed {}
 impl MmioWord for u8 {}
@@ -492,40 +487,40 @@ impl MmioWord for u64 {}
 #![no_std]
 mod sealed { pub trait Sealed {} }
 pub trait MmioWord: Copy + sealed::Sealed {}
-#[repr(transparent)] pub struct MmioReg<T: MmioWord> { ptr: *mut T }
+#[repr(transparent)] pub struct MmioReg<T: MmioWord>(*mut T);
 impl<T: MmioWord> MmioReg<T> {
     /// # Safety: يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذًى لـ `T` وحصري الملكية.
     pub const unsafe fn from_addr(addr: usize) -> Self {
-        Self { ptr: addr as *mut T }
+        Self(addr as *mut T)
     }
     pub fn read(&self) -> T {
-        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.ptr` للقراءة المتطايرة.
-        unsafe { core::ptr::read_volatile(self.ptr) }
+        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.0` للقراءة المتطايرة.
+        unsafe { core::ptr::read_volatile(self.0) }
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يقيّد `MmioReg<T: MmioWord>` نوع السجل بالسمة المختومة `MmioWord` مع `#[repr(transparent)]` ليبقى بنفس حجم المؤشّر الخام `*mut T`، ويفرض `unsafe fn from_addr` على المستدعي ضمان صلاحية العنوان الفيزيائي ومحاذاته.
-2. تغلّف `read(&self)` الاستدعاء المتطاير `core::ptr::read_volatile(self.ptr)` بواجهة آمنة تمنع المحسّن من دمج أو حذف قراءة سجل العتاد.
+2. تغلّف `read(&self)` الاستدعاء المتطاير `core::ptr::read_volatile(self.0)` بواجهة آمنة تمنع المحسّن من دمج أو حذف قراءة سجل العتاد.
 
-ثم نُكمل التغليف بدالتَي الكتابة والتعديل (`write` و`modify`) عبر `&mut self` لمنع التداخل:
+ثم نُكمل التغليف بدالتَي الكتابة والتعديل (`write` و`modify`) على `MmioReg<T: MmioWord>` عبر `&mut self` لمنع التداخل:
 
 ```rust
 #![no_std]
-#[repr(transparent)] pub struct MmioReg<T: Copy> { ptr: *mut T }
-impl<T: Copy> MmioReg<T> {
+pub trait MmioWord: Copy {}
+#[repr(transparent)] pub struct MmioReg<T: MmioWord>(*mut T);
+impl<T: MmioWord> MmioReg<T> {
     pub fn read(&self) -> T {
-        // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.ptr` للقراءة المتطايرة.
-        unsafe { core::ptr::read_volatile(self.ptr) }
+        // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.0` للقراءة المتطايرة.
+        unsafe { core::ptr::read_volatile(self.0) }
     }
     pub fn write(&mut self, val: T) {
         // SAFETY: `&mut self` يمنع التداخل ويضمن صلاحية `*mut T`.
-        unsafe { core::ptr::write_volatile(self.ptr, val) }
+        unsafe { core::ptr::write_volatile(self.0, val) }
     }
     pub fn modify(&mut self, f: impl FnOnce(T) -> T) {
-        self.write(f(self.read()));
-    }
+        self.write(f(self.read())); }
 }
 ```
 
@@ -568,20 +563,20 @@ impl CanWrite for RwCell {}
 
 ```rust
 #![no_std]
-use core::{cell::UnsafeCell, marker::PhantomData};
-mod sealed { pub trait Sealed {} }
-pub trait CanRead: sealed::Sealed {}
-pub trait CanWrite: sealed::Sealed {}
-pub struct HwCell<T, M>(UnsafeCell<T>, PhantomData<fn() -> M>);
+pub trait CanRead {} pub trait CanWrite {}
+pub struct HwCell<T, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);
 impl<T: Copy, M> HwCell<T, M> {
     pub fn load(&self) -> T where M: CanRead {
         // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
-        unsafe { core::ptr::read_volatile(self.0.get()) } }
+        unsafe { core::ptr::read_volatile(self.0.get()) }
+    }
     pub fn store(&mut self, val: T) where M: CanWrite {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
-        unsafe { core::ptr::write_volatile(self.0.get(), val) } }
-    pub fn update(&mut self, f: impl FnOnce(T) -> T) where M: CanRead + CanWrite {
-        self.store(f(self.load())) } }
+        unsafe { core::ptr::write_volatile(self.0.get(), val) }
+    }
+    pub fn update(&mut self, f: impl FnOnce(T) -> T)
+    where M: CanRead + CanWrite { self.store(f(self.load())) }
+}
 ```
 
 **شرح خطوةً بخطوة:**

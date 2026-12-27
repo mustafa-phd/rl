@@ -17,36 +17,38 @@ from .exercise_structural_and import (
 )
 
 
-_DROP_NEGATED_RE = re.compile(
-    r"\bassert_ne!\s*\([^;]*\bXdpAction\s*::\s*Drop\b"
-    r"|!=\s*XdpAction\s*::\s*Drop\b"
-    r"|\bXdpAction\s*::\s*Drop\s*!=",
-    re.DOTALL,
-)
-_DROP_POSITIVE_RE = re.compile(
-    r"\bassert_eq!\s*\([^;]*\bXdpAction\s*::\s*Drop\b"
-    r"|(?<![!=])==\s*XdpAction\s*::\s*Drop\b"
-    r"|\bXdpAction\s*::\s*Drop\s*==(?!=)",
-    re.DOTALL,
-)
-
-
-def _stmt_positively_asserts_drop(stmt: str) -> bool:
-    """Return True if `stmt` positively asserts `XdpAction::Drop` (rejecting `assert_ne!` and `!=`)."""
-    if "XdpAction" not in stmt or "Drop" not in stmt:
+def _stmt_positively_asserts_action(stmt: str, action: str) -> bool:
+    """Return True if `stmt` positively asserts `XdpAction::<action>` via `assert_eq!` or positive `assert!`."""
+    if "XdpAction" not in stmt or action not in stmt:
         return False
-    if _DROP_NEGATED_RE.search(stmt):
+    act = re.escape(action)
+    neg_re = re.compile(
+        rf"\bassert_ne!\s*\([^;]*\bXdpAction\s*::\s*{act}\b"
+        rf"|!=\s*XdpAction\s*::\s*{act}\b"
+        rf"|\bXdpAction\s*::\s*{act}\s*!="
+        rf"|\bassert!\s*\(\s*!",
+        re.DOTALL,
+    )
+    if neg_re.search(stmt):
         return False
-    return bool(_DROP_POSITIVE_RE.search(stmt))
+    pos_re = re.compile(
+        rf"\bassert_eq!\s*\([^;]*\bXdpAction\s*::\s*{act}\b"
+        rf"|\bassert!\s*\(\s*(?!!)(?:[^;]*?(?<![!=])==\s*XdpAction\s*::\s*{act}\b"
+        rf"|[^;]*?\bXdpAction\s*::\s*{act}\s*==(?!=)"
+        rf"|[^;]*?\bmatches!\s*\([^;]*\bXdpAction\s*::\s*{act}\b)",
+        re.DOTALL,
+    )
+    return bool(pos_re.search(stmt))
 
 
-def _body_has_pattern_with_drop(body: str, pat: re.Pattern[str]) -> bool:
+def _body_has_pattern_with_action(
+    body: str, pat: re.Pattern[str], action: str = "Drop"
+) -> bool:
     """Return True if `pat` matches in `body` and the same statement or immediately following
-    statement in the same block positively asserts `XdpAction::Drop` (not `assert_ne!` or `!=`)."""
+    statement in the same block positively asserts `XdpAction::<action>`."""
     for m in pat.finditer(body):
-        # Include the start of the current statement (containing m.end()) plus the next statement.
         cur_stmt_start = max(body.rfind(";", 0, m.end()), body.rfind("{", 0, m.end())) + 1
-        after = body[m.end() : m.end() + 320]
+        after = body[m.end() : m.end() + 480]
         close_brace = after.find("}")
         if close_brace != -1:
             after = after[:close_brace]
@@ -60,14 +62,23 @@ def _body_has_pattern_with_drop(body: str, pat: re.Pattern[str]) -> bool:
         else:
             stmt1 = body[cur_stmt_start : m.end() + len(after)]
             stmt2 = ""
-        if _stmt_positively_asserts_drop(stmt1) or _stmt_positively_asserts_drop(stmt2):
+        if _stmt_positively_asserts_action(stmt1, action) or _stmt_positively_asserts_action(
+            stmt2, action
+        ):
             return True
     return False
+
+
+def _body_has_pattern_with_drop(body: str, pat: re.Pattern[str]) -> bool:
+    """Return True if `pat` matches in `body` and positively asserts `XdpAction::Drop`."""
+    return _body_has_pattern_with_action(body, pat, "Drop")
 
 
 _EX10_XDP_TRUNC_ARP_RE = re.compile(r"ARP_MIN_HLEN\s*-\s*1")
 _EX10_XDP_TRUNC_TCP_RE = re.compile(r"\bTCP_MIN_HLEN\s*-\s*1\b")
 _EX10_XDP_TRUNC_UDP_RE = re.compile(r"\bUDP_MIN_HLEN\s*-\s*1\b")
+_EX10_XDP_IPV4_FRAG_RE = re.compile(r"443\b[^;]{0,60};[^;]{0,200}0x2000(?:u16)?", re.DOTALL)
+_EX10_XDP_IPV6_FRAG_RE = re.compile(r"IPPROTO_FRAGMENT\b[^;]{0,240};[^;]{0,240}443\b", re.DOTALL)
 _EX10_XDP_TCP_DOFF_RE = re.compile(r"\+\s*12\s*\]\s*=\s*[^;\n]*<<\s*4")
 _EX10_XDP_UDP_LEN_RE = re.compile(
     r"IPPROTO_UDP[^;]*;[^;]*\+\s*4\s*\.\.[^\]]*\+\s*6\s*\]\s*\.\s*copy_from_slice",
@@ -77,6 +88,17 @@ _EX10_XDP_RH0_RE = re.compile(
     r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b[^;]*;[^;]*\bIPPROTO_ROUTING\b"
     r"|\bIPPROTO_ROUTING\b[^;]*\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b",
     re.DOTALL,
+)
+_EX10_XDP_ACTIVE_NON_RH0_RE = re.compile(
+    r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*[1-9]\d*\b[^;]*;[^;]*\bIPPROTO_ROUTING\b",
+    re.DOTALL,
+)
+_EX10_XDP_INACTIVE_NON_RH0_RE = re.compile(
+    r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*0\b[^;]*;[^;]*\bIPPROTO_ROUTING\b",
+    re.DOTALL,
+)
+_EX10_XDP_OOO_HOPOPTS_RE = re.compile(
+    r"\(\s*IPPROTO_DSTOPTS\s*,[^)]*\)\s*,\s*\(\s*IPPROTO_HOPOPTS\b"
 )
 
 
@@ -175,26 +197,12 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             f"{test_target}: ex10-parity lint: missing "
             f"truncated UDP (`UDP_MIN_HLEN - 1` -> `Drop`) test coverage {test_loc}"
         )
-    if not any(
-        re.search(
-            r"443\b[^;]{0,60};[^;]{0,200}0x2000(?:u16)?[^;]{0,80};[^;]{0,200}XdpAction\s*::\s*Drop",
-            b,
-            re.DOTALL,
-        )
-        for b in test_bodies
-    ):
+    if not any(_body_has_pattern_with_action(b, _EX10_XDP_IPV4_FRAG_RE, "Drop") for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             f"RFC 791 unaligned IPv4 initial-fragment (`0x2000` -> `Drop`) test coverage {test_loc}"
         )
-    if not any(
-        re.search(
-            r"IPPROTO_FRAGMENT\b[^;]{0,240};[^;]{0,240}443\b[^;]{0,200};[^;]{0,200}XdpAction\s*::\s*Drop",
-            b,
-            re.DOTALL,
-        )
-        for b in test_bodies
-    ):
+    if not any(_body_has_pattern_with_action(b, _EX10_XDP_IPV6_FRAG_RE, "Drop") for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             f"RFC 8200 §4.5 unaligned IPv6 initial-fragment (`IPPROTO_FRAGMENT` -> `Drop`) "
@@ -206,13 +214,7 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             f"RFC 5095 RH0 (`routing_type == 0, segments_left > 0` -> `Drop`) test coverage {test_loc}"
         )
     if not any(
-        re.search(
-            r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*[1-9]\d*\b[^;]*;"
-            r"[^;]*\bIPPROTO_ROUTING\b[^;]*;[^;]*XdpAction\s*::\s*Drop",
-            b,
-            re.DOTALL,
-        )
-        for b in test_bodies
+        _body_has_pattern_with_action(b, _EX10_XDP_ACTIVE_NON_RH0_RE, "Drop") for b in test_bodies
     ):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
@@ -220,26 +222,14 @@ def _verify_ex10_xdp_module(xdp_path: pathlib.Path, errors: List[str]) -> None:
             f"test coverage {test_loc}"
         )
     if not any(
-        re.search(
-            r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*0\b[^;]*;"
-            r"[^;]*\bIPPROTO_ROUTING\b[^;]*;[^;]*XdpAction\s*::\s*Pass",
-            b,
-            re.DOTALL,
-        )
-        for b in test_bodies
+        _body_has_pattern_with_action(b, _EX10_XDP_INACTIVE_NON_RH0_RE, "Pass") for b in test_bodies
     ):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             f"RFC 8200 §4.4 inactive non-RH0 routing header (`routing_type > 0, segments_left == 0` -> `Pass`) "
             f"test coverage {test_loc}"
         )
-    if not any(
-        re.search(
-            r"\(\s*IPPROTO_DSTOPTS\s*,[^)]*\)\s*,\s*\(\s*IPPROTO_HOPOPTS\b",
-            b,
-        )
-        for b in test_bodies
-    ):
+    if not any(_body_has_pattern_with_action(b, _EX10_XDP_OOO_HOPOPTS_RE, "Drop") for b in test_bodies):
         errors.append(
             f"{test_target}: ex10-parity lint: missing "
             f"RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage {test_loc}"
