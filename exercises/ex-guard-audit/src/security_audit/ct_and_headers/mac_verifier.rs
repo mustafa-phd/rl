@@ -1,14 +1,11 @@
 //! مدقّق الزمن الثابت لدوّال التحقق من MAC/HMAC/التوقيع (`mac_verifier_ct`).
 
-use std::collections::HashMap;
-
-use ex_guard_kit::ast::walker::WalkAction;
 use ex_guard_kit::ast::{
-    ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, walk_expanded_items,
-    walk_reachable_block,
+    ItemWalkOptions, ParsedSource, has_reachable_short_circuit_on_tainted_bindings_with_source,
+    walk_expanded_items,
 };
 use ex_guard_kit::shared::attrs_have_test_fn_attr;
-use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
+use syn::{Attribute, Block, FnArg, ImplItem, Item, Pat, Signature, TraitItem};
 
 use super::scan_helpers::block_is_pure_stub;
 use crate::security_audit::SecurityAuditFinding;
@@ -20,21 +17,13 @@ const MAC_VERIFIER_PREFIXES: &[&str] = &[
     "verify_tag",
 ];
 
-const CT_DELEGATE_METHODS: &[&str] = &[
+const SAFE_CT_CALLS: &[&str] = &[
     "ct_eq",
     "constant_time_eq",
     "verify_slice",
     "verify_mac",
     "verify_bytes",
     "verify_tag",
-];
-
-const CT_DELEGATE_FREE_FNS: &[&str] = &[
-    "ct_eq",
-    "constant_time_eq",
-    "black_box",
-    "verify_slice",
-    "verify_mac",
 ];
 
 fn is_mac_verifier_fn_name(name: &str) -> bool {
@@ -44,86 +33,86 @@ fn is_mac_verifier_fn_name(name: &str) -> bool {
     })
 }
 
-#[derive(Default)]
-struct MacVerifierSignals {
-    has_short_circuit_eq: bool,
-    has_ct_delegation: bool,
+fn collect_pat_seed_idents(pat: &Pat, out: &mut Vec<String>) {
+    match pat {
+        Pat::Ident(pi) => {
+            out.push(pi.ident.to_string());
+            if let Some((_, sub)) = &pi.subpat {
+                collect_pat_seed_idents(sub, out);
+            }
+        }
+        Pat::Reference(pr) => collect_pat_seed_idents(&pr.pat, out),
+        Pat::Type(pt) => collect_pat_seed_idents(&pt.pat, out),
+        Pat::Paren(pp) => collect_pat_seed_idents(&pp.pat, out),
+        Pat::Tuple(pt) => {
+            for elem in &pt.elems {
+                collect_pat_seed_idents(elem, out);
+            }
+        }
+        Pat::TupleStruct(pts) => {
+            for elem in &pts.elems {
+                collect_pat_seed_idents(elem, out);
+            }
+        }
+        Pat::Struct(ps) => {
+            for field in &ps.fields {
+                collect_pat_seed_idents(&field.pat, out);
+            }
+        }
+        Pat::Slice(ps) => {
+            for elem in &ps.elems {
+                collect_pat_seed_idents(elem, out);
+            }
+        }
+        Pat::Or(po) => {
+            for case in &po.cases {
+                collect_pat_seed_idents(case, out);
+            }
+        }
+        _ => {}
+    }
 }
 
-fn scan_mac_verifier_block(
-    block: &Block,
-    aliases: &HashMap<String, Vec<String>>,
-    sig: &mut MacVerifierSignals,
-) {
-    let _ = walk_reachable_block(block, 0, |ev, _| match ev {
-        ReachableEvent::Stmt(Stmt::Item(item)) => {
-            if matches!(item, Item::Const(_)) {
-                WalkAction::Continue
-            } else {
-                WalkAction::SkipChildren
-            }
-        }
-        ReachableEvent::Expr(Expr::Binary(b)) => {
-            if matches!(b.op, BinOp::Eq(_) | BinOp::Ne(_)) {
-                sig.has_short_circuit_eq = true;
-            }
-            WalkAction::Continue
-        }
-        ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            let m = mc.method.to_string();
-            if CT_DELEGATE_METHODS.contains(&m.as_str()) {
-                sig.has_ct_delegation = true;
-            }
-            WalkAction::Continue
-        }
-        ReachableEvent::Expr(Expr::Call(ec)) => {
-            if let Expr::Path(ep) = ec.func.as_ref()
-                && let Some(last) = ep.path.segments.last()
-            {
-                let name = last.ident.to_string();
-                if CT_DELEGATE_FREE_FNS.contains(&name.as_str())
-                    || alias_resolves_to(&name, "black_box", aliases)
-                    || alias_resolves_to(&name, "ct_eq", aliases)
-                    || alias_resolves_to(&name, "constant_time_eq", aliases)
-                    || ep.path.segments.iter().any(|s| {
-                        let sname = s.ident.to_string();
-                        sname == "subtle" || sname == "ConstantTimeEq"
-                    })
-                {
-                    sig.has_ct_delegation = true;
+fn collect_sig_seed_idents(sig: &Signature) -> Vec<String> {
+    let mut seeds = Vec::new();
+    for input in &sig.inputs {
+        match input {
+            FnArg::Receiver(_) => {
+                if !seeds.iter().any(|s| s == "self") {
+                    seeds.push("self".to_string());
                 }
             }
-            WalkAction::Continue
+            FnArg::Typed(pat_ty) => collect_pat_seed_idents(&pat_ty.pat, &mut seeds),
         }
-        ReachableEvent::Expr(Expr::Path(ep)) => {
-            if ep
-                .path
-                .segments
-                .iter()
-                .any(|s| s.ident == "subtle" || s.ident == "ConstantTimeEq")
-            {
-                sig.has_ct_delegation = true;
-            }
-            WalkAction::Continue
-        }
-        _ => WalkAction::Continue,
-    });
+    }
+    seeds
 }
 
 fn check_mac_verifier_fn(
-    name: String,
-    line: usize,
-    is_test: bool,
+    sig: &Signature,
+    attrs: &[Attribute],
     block: &Block,
-    aliases: &HashMap<String, Vec<String>>,
+    parsed: &ParsedSource,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    if is_test || !is_mac_verifier_fn_name(&name) || block_is_pure_stub(block) {
+    let name = sig.ident.to_string();
+    if attrs_have_test_fn_attr(attrs)
+        || !is_mac_verifier_fn_name(&name)
+        || block_is_pure_stub(block)
+    {
         return;
     }
-    let mut sig = MacVerifierSignals::default();
-    scan_mac_verifier_block(block, aliases, &mut sig);
-    if sig.has_short_circuit_eq && !sig.has_ct_delegation {
+    let seeds = collect_sig_seed_idents(sig);
+    let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
+    if has_reachable_short_circuit_on_tainted_bindings_with_source(
+        block,
+        Some(parsed),
+        &seed_refs,
+        &[],
+        &[],
+        SAFE_CT_CALLS,
+    ) {
+        let line = sig.ident.span().start().line;
         let detail = format!(
             "mac-verifier-ct lint: `{name}` compares MAC/signature with short-circuiting `==`/`!=` without constant-time delegation (`ct_eq` / `subtle::ConstantTimeEq` / `verify_slice`)"
         );
@@ -138,33 +127,19 @@ fn check_mac_verifier_fn(
 }
 
 /// يدقّق دوال التحقق من MAC/HMAC/التوقيع (`verify_hmac*`, `verify_signature*`, `verify_mac*`, `verify_tag*`)
-/// لضمان عدم استخدام `==`/`!=` قصير الدائرة دون تفويض إلى مقارنة بالزمن الثابت.
+/// لضمان عدم استخدام مقارنات قصيرة الدائرة على المعاملات دون تفويض إلى مقارنة بالزمن الثابت.
 #[must_use]
 pub fn audit_mac_verifier_ct(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default(),
-        &mut |item, ctx| match item {
-            Item::Fn(f) => check_mac_verifier_fn(
-                f.sig.ident.to_string(),
-                f.sig.ident.span().start().line,
-                attrs_have_test_fn_attr(&f.attrs),
-                &f.block,
-                ctx.aliases,
-                &mut findings,
-            ),
+        &mut |item, _ctx| match item {
+            Item::Fn(f) => check_mac_verifier_fn(&f.sig, &f.attrs, &f.block, parsed, &mut findings),
             Item::Impl(imp) => {
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
-                        check_mac_verifier_fn(
-                            m.sig.ident.to_string(),
-                            m.sig.ident.span().start().line,
-                            attrs_have_test_fn_attr(&m.attrs),
-                            &m.block,
-                            ctx.aliases,
-                            &mut findings,
-                        );
+                        check_mac_verifier_fn(&m.sig, &m.attrs, &m.block, parsed, &mut findings);
                     }
                 }
             }
@@ -173,14 +148,7 @@ pub fn audit_mac_verifier_ct(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
                     if let TraitItem::Fn(m) = ti
                         && let Some(blk) = &m.default
                     {
-                        check_mac_verifier_fn(
-                            m.sig.ident.to_string(),
-                            m.sig.ident.span().start().line,
-                            attrs_have_test_fn_attr(&m.attrs),
-                            blk,
-                            ctx.aliases,
-                            &mut findings,
-                        );
+                        check_mac_verifier_fn(&m.sig, &m.attrs, blk, parsed, &mut findings);
                     }
                 }
             }

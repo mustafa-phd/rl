@@ -107,6 +107,75 @@ class TestWave8CObjective2ExGuardAuditModes(unittest.TestCase):
         verify_constant_time_helper_guardrails(good_code, "examples/demo/src/lib.rs", good_errs)
         self.assertEqual(good_errs, [])
 
+    def test_mac_verifier_ct_catches_method_trait_alias_and_decoy_bypasses(self) -> None:
+        bypass_cases = [
+            (
+                "method_eq",
+                "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool { a.eq(b) }\n",
+            ),
+            (
+                "partial_eq_trait",
+                "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool { PartialEq::eq(a, b) }\n",
+            ),
+            (
+                "aliased_partial_eq",
+                "use core::cmp::PartialEq as Peq;\n"
+                "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool { Peq::eq(a, b) }\n",
+            ),
+            (
+                "unrelated_black_box",
+                "use core::hint::black_box;\n"
+                "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let _ = black_box(0u8);\n"
+                "    a == b\n"
+                "}\n",
+            ),
+            (
+                "unrelated_subtle_choice",
+                "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let _ = subtle::Choice::from(1);\n"
+                "    a == b\n"
+                "}\n",
+            ),
+        ]
+        for label, code in bypass_cases:
+            errs: list[str] = []
+            verify_constant_time_helper_guardrails(code, "examples/demo/src/lib.rs", errs)
+            self.assertTrue(
+                any("mac-verifier-ct" in e and "verify_mac" in e for e in errs),
+                f"{label}: expected mac-verifier-ct finding, got {errs}",
+            )
+
+        compliant_cases = [
+            (
+                "verify_tag_constant_time_eq",
+                "pub fn verify_tag(&self, fields: &[&[u8]], tag: &[u8]) -> bool {\n"
+                "    if tag.len() != 32 { return false; }\n"
+                "    let expected = self.compute_tag(fields);\n"
+                "    constant_time_eq(expected.as_slice(), tag)\n"
+                "}\n",
+            ),
+            (
+                "verify_tag_nostd_xor_black_box",
+                "use core::hint::black_box;\n"
+                "pub fn verify_tag(self, expected_xor: u8) -> bool {\n"
+                "    let actual = compute_xor_tag(self.payload);\n"
+                "    black_box(actual ^ expected_xor) == 0\n"
+                "}\n",
+            ),
+            (
+                "verify_hmac_ct",
+                "use subtle::ConstantTimeEq;\n"
+                "pub fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {\n"
+                "    expected.len() == provided.len() && bool::from(expected.ct_eq(provided))\n"
+                "}\n",
+            ),
+        ]
+        for label, code in compliant_cases:
+            errs = []
+            verify_constant_time_helper_guardrails(code, "examples/demo/src/lib.rs", errs)
+            self.assertEqual(errs, [], f"{label}: unexpected findings {errs}")
+
     def test_ffi_audit_catches_bare_extern_variadic_mut_static_and_accepts_safe_extern(self) -> None:
         bad_code = (
             'extern "C" {\n'

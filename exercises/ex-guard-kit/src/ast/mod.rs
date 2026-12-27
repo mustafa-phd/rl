@@ -23,9 +23,9 @@ pub mod walker;
 mod walker_queries;
 
 pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
-
 #[doc(hidden)]
 pub use aliases::{alias_resolves_to, collect_alias_candidates};
+pub(crate) use aliases::{ident_eq, ident_matches_with_aliases, ident_name};
 #[doc(hidden)]
 pub use attrs::attrs_may_have_derive_with_aliases;
 #[doc(hidden)]
@@ -38,8 +38,10 @@ pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 pub use macro_index::MacroIndex;
 #[doc(hidden)]
 pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_macro_tokens};
+pub(crate) use pat_expr::collect_pat_idents;
 #[doc(hidden)]
 pub use pat_expr::pat_binds_ident;
+use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[doc(hidden)]
 pub use taint::{
@@ -50,10 +52,8 @@ pub use taint::{
     block_has_non_volatile_zero_write_to_locals,
     block_has_non_volatile_zero_write_to_locals_in_source,
     block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in,
-    expr_const_val_in, expr_is_statically_empty_range, pat_matches_const_val, walk_reachable_block,
+    expr_const_val_in, expr_is_statically_empty_range,
+    has_reachable_short_circuit_on_tainted_bindings_with_source,
+    has_short_circuit_on_tainted_bindings_with_source, pat_matches_const_val, walk_reachable_block,
     walk_reachable_expr,
 };
-
-pub(crate) use aliases::{ident_eq, ident_matches_with_aliases, ident_name};
-pub(crate) use pat_expr::collect_pat_idents;
-use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
