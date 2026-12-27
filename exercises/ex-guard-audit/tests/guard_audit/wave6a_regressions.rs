@@ -68,6 +68,21 @@ fn test_ct_helpers_reject_dead_branches() {
     "#;
     let parsed = ParsedSource::parse(valid_ct).unwrap();
     assert!(audit_constant_time_helpers(&parsed).is_empty());
+
+    // Harness-false test functions (`fn test_*` without `#[test]`) must not be misclassified as
+    // production constant-time helpers, while real non-test `*_ct_eq*` helpers still fail closed.
+    let harness_test_src = r#"
+        fn test_unified_shadowed_ct_eq_and_accumulator_loops() {
+            let _ = 1u8 ^ 2u8;
+        }
+        fn helper_test_ct_eq(a: &[u8], b: &[u8]) -> bool {
+            a == b
+        }
+    "#;
+    let parsed_harness = ParsedSource::parse(harness_test_src).unwrap();
+    let harness_findings = audit_constant_time_helpers(&parsed_harness);
+    assert_eq!(harness_findings.len(), 1, "{harness_findings:?}");
+    assert_eq!(harness_findings[0].item_name, "helper_test_ct_eq");
 }
 
 fn test_from_request_parts_rejects_dead_auth_calls() {

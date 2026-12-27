@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
-use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_guard_kit::ast::{
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
@@ -169,54 +171,58 @@ fn audit_foreign_mod_item(fm: &syn::ItemForeignMod, findings: &mut Vec<SecurityA
     }
 }
 
-struct FileFfiContext {
+#[derive(Default)]
+struct FileFfiContext<'a> {
     is_no_std: bool,
     local_repr_safe: HashMap<String, bool>,
-    local_aliases: HashMap<String, Type>,
+    local_aliases: HashMap<String, &'a Type>,
     test_fn_lines: Vec<(usize, usize)>,
 }
 
-impl FileFfiContext {
-    fn collect(parsed: &ParsedSource) -> Self {
+impl<'a> FileFfiContext<'a> {
+    fn collect(parsed: &'a ParsedSource) -> Self {
         let mut ctx = Self {
             is_no_std: attrs_has_no_std(&parsed.file().attrs),
-            local_repr_safe: HashMap::new(),
-            local_aliases: HashMap::new(),
-            test_fn_lines: Vec::new(),
+            ..Self::default()
         };
-        walk_expanded_items(
-            parsed,
-            ItemWalkOptions::default().with_skip_cfg_test(true),
-            &mut |item, _| {
-                let repr_item = match item {
-                    Item::Struct(s) => Some((&s.ident, &s.attrs)),
-                    Item::Enum(e) => Some((&e.ident, &e.attrs)),
-                    Item::Union(u) => Some((&u.ident, &u.attrs)),
-                    Item::Type(t) => {
-                        ctx.local_aliases
-                            .insert(t.ident.to_string(), t.ty.as_ref().clone());
-                        None
-                    }
-                    Item::Fn(f) if attrs_has_test_attr(&f.attrs) => {
-                        let s = f.span();
-                        ctx.test_fn_lines.push((s.start().line, s.end().line));
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some((ident, attrs)) = repr_item {
-                    ctx.local_repr_safe
+        ctx.collect_items(&parsed.file().items);
+        ctx
+    }
+
+    fn collect_items(&mut self, items: &'a [Item]) {
+        for item in items {
+            let item_attrs = ex_guard_kit::shared::item_attrs(item);
+            if attrs_is_false_in_prod(item_attrs) || attrs_is_test_only(item_attrs) {
+                continue;
+            }
+            match item {
+                Item::Struct(syn::ItemStruct { ident, attrs, .. })
+                | Item::Enum(syn::ItemEnum { ident, attrs, .. })
+                | Item::Union(syn::ItemUnion { ident, attrs, .. }) => {
+                    self.local_repr_safe
                         .insert(ident.to_string(), attrs_has_ffi_repr(attrs));
                 }
-            },
-        );
-        ctx
+                Item::Type(t) => {
+                    self.local_aliases.insert(t.ident.to_string(), &t.ty);
+                }
+                Item::Fn(f) if attrs_has_test_attr(&f.attrs) => {
+                    let s = f.span();
+                    self.test_fn_lines.push((s.start().line, s.end().line));
+                }
+                Item::Mod(m) => {
+                    if let Some((_, mod_items)) = &m.content {
+                        self.collect_items(mod_items);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
 fn audit_outbound_ffi_fn(
     item_fn: &ItemFn,
-    file_ctx: &FileFfiContext,
+    file_ctx: &FileFfiContext<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let abi_name = item_fn.sig.abi.as_ref().map(|abi| {
@@ -238,7 +244,9 @@ fn audit_outbound_ffi_fn(
     {
         return;
     }
-    let fn_name = item_fn.sig.ident.to_string();
+    let fn_name = &item_fn.sig.ident;
+    let mut emit =
+        |kind, line, detail| push_finding(findings, kind, line, fn_name.to_string(), detail);
     let is_unwind_abi = abi_name
         .as_deref()
         .is_some_and(|name| name.ends_with("-unwind"));
@@ -268,13 +276,7 @@ fn audit_outbound_ffi_fn(
             ))
         };
         if let Some(detail) = detail {
-            push_finding(
-                findings,
-                "ffi_missing_catch_unwind",
-                fn_line,
-                fn_name.clone(),
-                detail,
-            );
+            emit("ffi_missing_catch_unwind", fn_line, detail);
         }
     }
 
@@ -286,11 +288,9 @@ fn audit_outbound_ffi_fn(
             let detail = format!(
                 "FFI lint: outbound `extern \"C\" fn {fn_name}` parameter uses non-FFI-safe type `{ty_str}` (use FFI primitives, raw pointers, `Option<extern \"C\" fn(...)>`, or `#[repr(C)]`/`#[repr(transparent)]`)"
             );
-            push_finding(
-                findings,
+            emit(
                 "ffi_non_repr_c_type",
                 pat_ty.ty.span().start().line.max(1),
-                fn_name.clone(),
                 detail,
             );
         }
@@ -302,11 +302,9 @@ fn audit_outbound_ffi_fn(
         let detail = format!(
             "FFI lint: outbound `extern \"C\" fn {fn_name}` return type `{ty_str}` is not FFI-safe (use FFI primitives, raw pointers, `Option<extern \"C\" fn(...)>`, or `#[repr(C)]`/`#[repr(transparent)]`)"
         );
-        push_finding(
-            findings,
+        emit(
             "ffi_non_repr_c_type",
             ret_ty.span().start().line.max(1),
-            fn_name.clone(),
             detail,
         );
     }
@@ -317,13 +315,7 @@ fn audit_outbound_ffi_fn(
         let detail = format!(
             "FFI lint: `unsafe extern \"C\" fn {fn_name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
         );
-        push_finding(
-            findings,
-            "ffi_unsafe_fn_missing_safety_doc",
-            fn_line,
-            fn_name,
-            detail,
-        );
+        emit("ffi_unsafe_fn_missing_safety_doc", fn_line, detail);
     }
 }
 
@@ -340,31 +332,29 @@ fn attrs_has_no_std(attrs: &[Attribute]) -> bool {
     })
 }
 
+fn check_nested_target(
+    m: &syn::meta::ParseNestedMeta<'_>,
+    targets: &[&str],
+    found: &mut bool,
+) -> syn::Result<()> {
+    if targets.iter().any(|t| m.path.is_ident(t)) {
+        *found = true;
+        if m.input.peek(syn::Token![=]) {
+            let _: syn::Expr = m.value()?.parse()?;
+        }
+    }
+    Ok(())
+}
+
 fn attr_nested_has(attr: &Attribute, targets: &[&str]) -> bool {
     let mut found = false;
-    let _ = attr.parse_nested_meta(|m| {
-        if targets.iter().any(|t| m.path.is_ident(t)) {
-            found = true;
-            if m.input.peek(syn::Token![=]) {
-                let _: syn::Expr = m.value()?.parse()?;
-            }
-        }
-        Ok(())
-    });
+    let _ = attr.parse_nested_meta(|m| check_nested_target(&m, targets, &mut found));
     found
 }
 
 fn parse_nested_targets(meta: &syn::meta::ParseNestedMeta<'_>, targets: &[&str]) -> bool {
     let mut found = false;
-    let _ = meta.parse_nested_meta(|inner| {
-        if targets.iter().any(|t| inner.path.is_ident(t)) {
-            found = true;
-            if inner.input.peek(syn::Token![=]) {
-                let _: syn::Expr = inner.value()?.parse()?;
-            }
-        }
-        Ok(())
-    });
+    let _ = meta.parse_nested_meta(|m| check_nested_target(&m, targets, &mut found));
     found
 }
 
@@ -436,7 +426,7 @@ const INFALLIBLE_METHODS: &[&str] = &[
     "cast_signed", "is_null", "is_aligned", "cast", "unwrap_or",
 ];
 
-fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext, depth: usize) -> bool {
+fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext<'_>, depth: usize) -> bool {
     if depth > 8 {
         return false;
     }
@@ -457,7 +447,7 @@ fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext, depth: usize) -> bool {
     }
 }
 
-fn is_ffi_safe_bare_fn(bf: &syn::TypeBareFn, ctx: &FileFfiContext, depth: usize) -> bool {
+fn is_ffi_safe_bare_fn(bf: &syn::TypeBareFn, ctx: &FileFfiContext<'_>, depth: usize) -> bool {
     let has_foreign_abi = bf
         .abi
         .as_ref()
@@ -473,7 +463,7 @@ fn is_ffi_safe_bare_fn(bf: &syn::TypeBareFn, ctx: &FileFfiContext, depth: usize)
         }
 }
 
-fn is_ffi_safe_type_path(tp: &syn::TypePath, ctx: &FileFfiContext, depth: usize) -> bool {
+fn is_ffi_safe_type_path(tp: &syn::TypePath, ctx: &FileFfiContext<'_>, depth: usize) -> bool {
     if tp.qself.is_some() {
         return false;
     }
@@ -496,7 +486,7 @@ fn is_ffi_safe_type_path(tp: &syn::TypePath, ctx: &FileFfiContext, depth: usize)
     ctx.local_repr_safe.get(&ident).copied().unwrap_or(true)
 }
 
-fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext, depth: usize) -> bool {
+fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext<'_>, depth: usize) -> bool {
     let PathArguments::AngleBracketed(ab) = args else {
         return false;
     };
@@ -505,7 +495,7 @@ fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext, depth: usi
     };
     match inner {
         Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, depth + 1),
-        Type::Reference(r) => is_ffi_safe_type(&Type::Reference(r.clone()), ctx, depth + 1),
+        Type::Reference(_) => is_ffi_safe_type(inner, ctx, depth + 1),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|last| {
             let ident = last.ident.to_string();
             ident == "NonNull"

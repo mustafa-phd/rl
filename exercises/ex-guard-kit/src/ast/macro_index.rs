@@ -62,8 +62,9 @@ impl MacroIndex {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(arms.len());
+        let call_vec = token_stream_to_vec(&mac.tokens);
         for arm in arms {
-            let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &mac.tokens);
+            let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec);
             out.push(expanded);
         }
         out
@@ -105,8 +106,9 @@ impl MacroIndex {
         }
         let result = if let Some(arms) = self.defs.get(name) {
             let mut flow = ControlFlow::Continue(());
+            let call_vec = token_stream_to_vec(arg_tokens);
             for arm in arms {
-                let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, arg_tokens);
+                let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec);
                 let nested_calls = collect_nested_macro_calls(&expanded);
                 flow = walk_macro_tokens_owned(expanded, MacroWalkOptions::FULL, depth + 1, f);
                 if flow.is_break() {
@@ -188,11 +190,15 @@ fn token_trees_equal(a: &TokenTree, b: &TokenTree) -> bool {
     }
 }
 
+fn token_stream_to_vec(stream: &TokenStream) -> Vec<TokenTree> {
+    stream.clone().into_iter().collect()
+}
+
 /// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.
 fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
     let mut elems = Vec::new();
     let mut has_metavar = false;
-    let mut iter = matcher.clone().into_iter().peekable();
+    let mut iter = token_stream_to_vec(matcher).into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(p) if p.as_char() == '$' => {
@@ -228,11 +234,11 @@ fn slice_starts_with_literals(call_tokens: &[TokenTree], lits: &[&TokenTree]) ->
             .all(|(ct, lt)| token_trees_equal(ct, lt))
 }
 
-fn match_arm_tokens(
-    elems: &[MatcherElem],
-    call_tokens: &[TokenTree],
-) -> Option<HashMap<String, TokenStream>> {
-    let mut bindings: HashMap<String, TokenStream> = HashMap::new();
+fn match_arm_tokens<'a, 'b>(
+    elems: &'a [MatcherElem],
+    call_tokens: &'b [TokenTree],
+) -> Option<HashMap<&'a str, &'b [TokenTree]>> {
+    let mut bindings: HashMap<&'a str, &'b [TokenTree]> = HashMap::new();
     let mut pat_idx = 0usize;
     let mut call_idx = 0usize;
 
@@ -313,8 +319,7 @@ fn match_arm_tokens(
                         }
                     },
                 };
-                let captured: TokenStream = call_tokens[start..end].iter().cloned().collect();
-                bindings.insert(name.clone(), captured);
+                bindings.insert(name.as_str(), &call_tokens[start..end]);
                 call_idx = end;
                 pat_idx += 1;
             }
@@ -331,23 +336,21 @@ fn match_arm_tokens(
 pub(crate) fn substitute_arm_tokens(
     matcher: &TokenStream,
     transcriber: &TokenStream,
-    call_tokens: &TokenStream,
+    call_vec: &[TokenTree],
 ) -> TokenStream {
     let owned = transcriber.clone();
     let Some(elems) = parse_matcher_elems(matcher) else {
         return owned;
     };
-    let call_vec: Vec<TokenTree> = call_tokens.clone().into_iter().collect();
-    let Some(bindings) = match_arm_tokens(&elems, &call_vec) else {
+    let Some(bindings) = match_arm_tokens(&elems, call_vec) else {
         return owned;
     };
-    let map: HashMap<&str, &TokenStream> = bindings.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    replace_metavars_in_stream(owned, &map)
+    replace_metavars_in_stream(owned, &bindings)
 }
 
 fn replace_metavars_in_stream(
     stream: TokenStream,
-    map: &HashMap<&str, &TokenStream>,
+    map: &HashMap<&str, &[TokenTree]>,
 ) -> TokenStream {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut iter = stream.into_iter().peekable();
@@ -358,7 +361,7 @@ fn replace_metavars_in_stream(
                     let key = id.to_string();
                     if let Some(replacement) = map.get(key.as_str()) {
                         iter.next();
-                        out.extend((*replacement).clone());
+                        out.extend_from_slice(replacement);
                         continue;
                     }
                 }

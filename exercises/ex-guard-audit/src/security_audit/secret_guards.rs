@@ -13,8 +13,8 @@ use syn::{
 use super::SecurityAuditFinding;
 use super::async_blocking::attrs_have_cfg_test;
 use ex_guard_kit::ast::{
-    ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases,
-    collect_alias_candidates, walk_expanded_items,
+    ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
+    attrs_may_have_derive_with_aliases, collect_alias_candidates, walk_expanded_items,
 };
 use ex_guard_kit::shared::last_type_ident;
 
@@ -108,60 +108,101 @@ fn is_token_issuer_method_name(name: &str) -> bool {
 }
 
 #[derive(Default)]
-struct TypeAliasScope {
-    scopes: HashMap<usize, (Option<usize>, HashMap<String, Type>)>,
+struct TypeAliasScope<'a> {
+    scopes: HashMap<usize, (Option<usize>, HashMap<String, &'a Type>)>,
 }
 
 /// سياق أسماء الأنواع العامة (`pub type`) عبر وحدات الحزمة الواحدة لكشف إرجاع `String` خام عبر الوحدات.
 #[derive(Clone, Debug, Default)]
-pub struct CrateStringAliasContext {
-    pub_type_aliases: HashMap<String, Type>,
+pub struct CrateStringAliasContext<'a> {
+    pub_type_aliases: HashMap<String, &'a Type>,
 }
 
-impl CrateStringAliasContext {
+fn collect_pub_type_aliases<'a>(items: &'a [Item], out: &mut HashMap<String, &'a Type>) {
+    for item in items {
+        let attrs = ex_guard_kit::shared::item_attrs(item);
+        if attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) {
+            continue;
+        }
+        match item {
+            Item::Type(ty_item) if !matches!(ty_item.vis, Visibility::Inherited) => {
+                out.insert(ty_item.ident.to_string(), &ty_item.ty);
+            }
+            Item::Mod(m) => {
+                if let Some((_, mod_items)) = &m.content {
+                    collect_pub_type_aliases(mod_items, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'a> CrateStringAliasContext<'a> {
     /// يجمع جميع تعريفات `pub type` الإنتاجية عبر ملفات الحزمة.
     #[must_use]
-    pub fn from_parsed_files<'a>(files: impl IntoIterator<Item = &'a ParsedSource>) -> Self {
+    pub fn from_parsed_files(files: impl IntoIterator<Item = &'a ParsedSource>) -> Self {
         let mut pub_type_aliases = HashMap::new();
-        let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
         for parsed in files {
-            walk_expanded_items(parsed, opts, &mut |item, _ctx| {
-                if let Item::Type(ty_item) = item
-                    && !matches!(ty_item.vis, Visibility::Inherited)
-                {
-                    pub_type_aliases.insert(ty_item.ident.to_string(), (*ty_item.ty).clone());
-                }
-            });
+            collect_pub_type_aliases(&parsed.file().items, &mut pub_type_aliases);
         }
         Self { pub_type_aliases }
     }
 
-    fn get(&self, name: &str) -> Option<(&str, &Type)> {
+    fn get(&self, name: &str) -> Option<(&str, &'a Type)> {
         self.pub_type_aliases
             .get_key_value(name)
-            .map(|(k, v)| (k.as_str(), v))
+            .map(|(k, &v)| (k.as_str(), v))
     }
 }
 
-impl TypeAliasScope {
-    fn record_scope(&mut self, scope_id: usize, parent_scope_id: Option<usize>) {
+impl<'a> TypeAliasScope<'a> {
+    fn collect(parsed: &'a ParsedSource) -> Self {
+        let mut scope = Self::default();
+        let mut next_scope_id = 1usize;
+        scope.collect_items(&parsed.file().items, 0, None, &mut next_scope_id);
+        scope
+    }
+
+    fn collect_items(
+        &mut self,
+        items: &'a [Item],
+        scope_id: usize,
+        parent_scope_id: Option<usize>,
+        next_scope_id: &mut usize,
+    ) {
         self.scopes
             .entry(scope_id)
             .or_insert_with(|| (parent_scope_id, HashMap::new()));
+        for item in items {
+            let attrs = ex_guard_kit::shared::item_attrs(item);
+            if attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) {
+                continue;
+            }
+            match item {
+                Item::Type(ty_item) => {
+                    if let Some((_, map)) = self.scopes.get_mut(&scope_id) {
+                        map.insert(ty_item.ident.to_string(), &ty_item.ty);
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some((_, mod_items)) = &m.content {
+                        let child_id = *next_scope_id;
+                        *next_scope_id += 1;
+                        self.collect_items(mod_items, child_id, Some(scope_id), next_scope_id);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
-    fn insert(&mut self, scope_id: usize, parent_scope_id: Option<usize>, ty_item: &syn::ItemType) {
-        let entry = self
-            .scopes
-            .entry(scope_id)
-            .or_insert_with(|| (parent_scope_id, HashMap::new()));
-        entry
-            .1
-            .insert(ty_item.ident.to_string(), (*ty_item.ty).clone());
-    }
-
-    fn get(&self, scope_id: usize, name: &str) -> Option<(&str, &Type)> {
-        let mut cur = Some(scope_id);
+    fn get(&self, scope_id: usize, name: &str) -> Option<(&str, &'a Type)> {
+        let mut cur = if self.scopes.contains_key(&scope_id) {
+            Some(scope_id)
+        } else {
+            Some(0)
+        };
         let mut steps = 0usize;
         while let Some(id) = cur {
             if steps >= 64 {
@@ -169,7 +210,7 @@ impl TypeAliasScope {
             }
             steps += 1;
             if let Some((parent, map)) = self.scopes.get(&id) {
-                if let Some((k, v)) = map.get_key_value(name) {
+                if let Some((k, &v)) = map.get_key_value(name) {
                     return Some((k.as_str(), v));
                 }
                 cur = *parent;
@@ -184,8 +225,8 @@ impl TypeAliasScope {
 struct IssuerAliasCtx<'a> {
     scope_id: usize,
     use_aliases: &'a HashMap<String, Vec<String>>,
-    type_aliases: &'a TypeAliasScope,
-    crate_aliases: Option<&'a CrateStringAliasContext>,
+    type_aliases: &'a TypeAliasScope<'a>,
+    crate_aliases: Option<&'a CrateStringAliasContext<'a>>,
 }
 
 fn lookup_type_alias<'a>(
@@ -354,16 +395,10 @@ pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFind
 #[must_use]
 pub fn audit_token_issuer_secret_with_context(
     parsed: &ParsedSource,
-    crate_aliases: Option<&CrateStringAliasContext>,
+    crate_aliases: Option<&CrateStringAliasContext<'_>>,
 ) -> Vec<SecurityAuditFinding> {
     let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
-    let mut type_aliases = TypeAliasScope::default();
-    walk_expanded_items(parsed, opts, &mut |item, ctx| {
-        type_aliases.record_scope(ctx.scope_id, ctx.parent_scope_id);
-        if let Item::Type(ty_item) = item {
-            type_aliases.insert(ctx.scope_id, ctx.parent_scope_id, ty_item);
-        }
-    });
+    let type_aliases = TypeAliasScope::collect(parsed);
 
     let mut findings = Vec::new();
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {

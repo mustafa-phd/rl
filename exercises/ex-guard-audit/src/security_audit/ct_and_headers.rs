@@ -24,6 +24,13 @@ use ex_guard_kit::shared::{attrs_have_test_fn_attr, last_type_ident};
 /// يتحقق من مطابقة اسم الدالة لمساعدات المساواة بالزمن الثابت.
 #[must_use]
 pub fn is_ct_equality_helper_name(name: &str) -> bool {
+    if name.starts_with("test_") {
+        return false;
+    }
+    is_ct_equality_helper_name_inner(name)
+}
+
+fn is_ct_equality_helper_name_inner(name: &str) -> bool {
     if name == "ct_eq" || name == "constant_time_eq" || name == "verify_pinned_fingerprint" {
         return true;
     }
@@ -32,7 +39,7 @@ pub fn is_ct_equality_helper_name(name: &str) -> bool {
     }
     if let Some((_, tail)) = name.split_once('_')
         && !tail.is_empty()
-        && is_ct_equality_helper_name(tail)
+        && is_ct_equality_helper_name_inner(tail)
     {
         return true;
     }

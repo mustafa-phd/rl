@@ -23,6 +23,34 @@ from .preauth_error_zero import (
 )
 
 
+_RUST_PATH_ATTR_PREFIX_RE = re.compile(r"#\s*\[\s*path\s*=\s*")
+_RUST_QUOTED_PATH_RE = re.compile(r'"([^"]+)"')
+
+
+def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
+    """Return Rust-lexed masked code for `mmio.rs` plus any `#[path = "..."]` / `mmio_tests.rs` companion."""
+    mmio_text = snapshot_read_text(ex10_mmio)
+    mmio_masked = lex_rust2024_via_audit(mmio_text).masked_code
+    parts: List[str] = [mmio_masked]
+    base_dir = ex10_mmio.parent.resolve()
+    seen: set[pathlib.Path] = {ex10_mmio.resolve()}
+    candidates: List[pathlib.Path] = []
+    for match in _RUST_PATH_ATTR_PREFIX_RE.finditer(mmio_masked):
+        quoted = _RUST_QUOTED_PATH_RE.match(mmio_text[match.end() :])
+        if quoted is not None:
+            candidates.append(ex10_mmio.parent / quoted.group(1))
+    candidates.append(ex10_mmio.with_name("mmio_tests.rs"))
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        if resolved in seen or not resolved.is_relative_to(base_dir):
+            continue
+        seen.add(resolved)
+        parts.append(lex_rust2024_via_audit(snapshot_read_text(candidate)).masked_code)
+    return "\n".join(parts)
+
+
 def _verify_ex09_token_lifetime_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -157,7 +185,7 @@ def verify_exercise_security_parity(
             )
         ex10_mmio = ex10_src / "mmio.rs"
         if ex10_mmio.is_file():
-            mmio_code = lex_rust2024_via_audit(snapshot_read_text(ex10_mmio)).masked_code
+            mmio_code = _read_ex10_mmio_masked_code(ex10_mmio)
             missing_guards = [
                 guard
                 for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS

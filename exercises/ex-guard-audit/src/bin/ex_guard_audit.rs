@@ -130,7 +130,7 @@ struct BatchItemOutput<'a> {
     id: &'a str,
     findings: Vec<JsonFinding<'a>>,
     exercise_inspect: Option<ExerciseInspection>,
-    lex: Option<RustLexExport>,
+    lex: Option<&'a RustLexExport>,
     symbol_index: Option<SymbolIndex>,
 }
 
@@ -185,7 +185,7 @@ const AST_CHECKS: &[&str] = &[
 
 struct CrateAuditContexts<'a> {
     typestate: HashMap<&'a str, CrateTypestateContext>,
-    string_aliases: HashMap<&'a str, CrateStringAliasContext>,
+    string_aliases: HashMap<&'a str, CrateStringAliasContext<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -328,7 +328,7 @@ fn run_parsed_batch_checks<'a>(
 fn push_batch_parse_errors<'a>(
     id: &'a str,
     checks: &[&str],
-    err: String,
+    err: &str,
     findings: &mut Vec<JsonFinding<'a>>,
     exercise_out: &mut Option<ExerciseInspection>,
     symbol_index_out: &mut Option<SymbolIndex>,
@@ -447,9 +447,9 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
 
     // Phase 4: run requested audits.
     let mut outputs = Vec::with_capacity(prepared.len());
-    for item in prepared {
+    for item in &prepared {
         let id = item.id;
-        if let Some(err_detail) = item.io_error {
+        if let Some(err_detail) = &item.io_error {
             outputs.push(BatchItemOutput {
                 id,
                 findings: vec![JsonFinding {
@@ -458,7 +458,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                     kind: "io_error",
                     item_name: Cow::Borrowed(""),
                     forbidden_derives: Vec::new(),
-                    detail: err_detail.into(),
+                    detail: Rc::from(err_detail.as_str()),
                     audit: "io",
                 }],
                 exercise_inspect: None,
@@ -475,7 +475,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         if let Some(parse_res) = &item.parsed {
             match parse_res {
                 Ok((effective_src, line_offset, parsed)) => run_parsed_batch_checks(
-                    &item,
+                    item,
                     effective_src,
                     *line_offset,
                     parsed,
@@ -487,7 +487,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                 Err(err) => push_batch_parse_errors(
                     id,
                     &item.checks,
-                    err.clone(),
+                    err,
                     &mut findings,
                     &mut exercise_out,
                     &mut symbol_index_out,
@@ -500,7 +500,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             id,
             findings,
             exercise_inspect: exercise_out,
-            lex: item.lex_out,
+            lex: item.lex_out.as_ref(),
             symbol_index: symbol_index_out,
         });
     }
