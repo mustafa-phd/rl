@@ -2,20 +2,23 @@
 //! التحقق التشفيري من سلسلة ثقة `DNSSEC`، وذاكرة التخزين المؤقت الطرفية `CDN`.
 
 use crate::ip_link::Ipv4Cidr;
-use hmac::{Hmac, KeyInit, Mac};
+use secret_primitives::constant_time_eq;
+use secret_primitives::hmac_framing::{finalize_hmac_digest, init_hmac_sha256};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use subtle::ConstantTimeEq;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use thiserror::Error;
-
-type HmacSha256 = Hmac<Sha256>;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
 const MAX_DNS_NAME_LEN: usize = 255;
 const MAX_DNS_LABEL_LEN: usize = 63;
 const MAX_DNS_POINTER_JUMPS: usize = 16;
+const DEFAULT_EDGE_CACHE_OBJECTS: usize = 1_024;
+const DEFAULT_EDGE_CACHE_IN_FLIGHT: usize = 256;
+const DEFAULT_EDGE_IN_FLIGHT_TTL_SECS: u64 = 30;
 
-/// أخطاء التوجيه الطرفي، `DNS`/`DNSSEC`، وذاكرة التخزين المؤقت `CDN`.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// أخطاء التوجيه الطرفي، `DNS`/`DNSSEC`، وذاكرة التخزين المؤقت `CDN` (صفرية التخصيص قبل المصادقة).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum RoutingEdgeError {
     #[error("no eligible BGP path (all routes dropped by loop or RPKI Invalid check)")]
@@ -35,7 +38,7 @@ pub enum RoutingEdgeError {
     #[error("DNSSEC RRSIG validity window expired or not yet active")]
     DnssecSignatureExpired,
     #[error("unkeyed cache-poisoning header `{header}` rejected")]
-    CachePoisoningHeader { header: String },
+    CachePoisoningHeader { header: &'static str },
 }
 
 /// مصدر مسار `BGP` (أدنى قيمة لها الأولوية في RFC 4271).
@@ -149,17 +152,19 @@ pub fn select_anycast_pop(flow_hash: u64, pops: &[AnycastPop]) -> Result<&str, R
         .ok_or(RoutingEdgeError::NoHealthyAnycastPop)
 }
 
-/// يفكّ ترميز اسم نطاق `DNS QNAME` (RFC 1035) مع حماية صارمة ضد حلقات مؤشّرات الضغط.
-pub fn decode_dns_qname(
+/// يفكّ ترميز اسم نطاق `DNS QNAME` داخل مخزن مكدس ثابت بصفر تخصيص على الكومة.
+pub fn decode_dns_qname_into<'a>(
     packet: &[u8],
     start_offset: usize,
-) -> Result<(String, usize), RoutingEdgeError> {
+    out_buf: &'a mut [u8; MAX_DNS_NAME_LEN],
+) -> Result<(&'a str, usize), RoutingEdgeError> {
     let mut offset = start_offset;
     let mut next_after_name = start_offset;
     let mut jumped = false;
     let mut jumps = 0usize;
-    let mut visited = HashSet::new();
-    let mut labels: Vec<&str> = Vec::new();
+    let mut visited = [0usize; MAX_DNS_POINTER_JUMPS];
+    let mut visited_len = 0usize;
+    let mut out_len = 0usize;
     let mut wire_len = 0usize;
 
     loop {
@@ -180,9 +185,11 @@ pub fn decode_dns_qname(
             if target >= packet.len() {
                 return Err(RoutingEdgeError::DnsTruncated { offset: target });
             }
-            if !visited.insert(target) || jumps >= MAX_DNS_POINTER_JUMPS {
+            if visited[..visited_len].contains(&target) || jumps >= MAX_DNS_POINTER_JUMPS {
                 return Err(RoutingEdgeError::DnsCompressionLoop { offset: target });
             }
+            visited[visited_len] = target;
+            visited_len += 1;
             if !jumped {
                 next_after_name = offset + 2;
                 jumped = true;
@@ -205,24 +212,57 @@ pub fn decode_dns_qname(
         let slice = packet
             .get(offset + 1..end)
             .ok_or(RoutingEdgeError::DnsTruncated { offset })?;
-        let label = std::str::from_utf8(slice).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
-        labels.push(label);
+        let _ = std::str::from_utf8(slice).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
+        if out_len > 0 {
+            if out_len >= out_buf.len() {
+                return Err(RoutingEdgeError::DnsNameTooLong);
+            }
+            out_buf[out_len] = b'.';
+            out_len += 1;
+        }
+        if out_len + label_len > out_buf.len() {
+            return Err(RoutingEdgeError::DnsNameTooLong);
+        }
+        out_buf[out_len..out_len + label_len].copy_from_slice(slice);
+        out_len += label_len;
         offset = end;
     }
 
-    Ok((labels.join("."), next_after_name))
+    let decoded =
+        std::str::from_utf8(&out_buf[..out_len]).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
+    Ok((decoded, next_after_name))
 }
 
-/// يحسب خلاصة سجل `DS` (`SHA-256`) لربط المنطقة الأب بمفتاح `DNSKEY` للمنطقة الابن.
+/// يفكّ ترميز اسم نطاق `DNS QNAME` (RFC 1035) بمخازن مكدس ثابتة دون تخصيص على مسار الرفض.
+pub fn decode_dns_qname(
+    packet: &[u8],
+    start_offset: usize,
+) -> Result<(String, usize), RoutingEdgeError> {
+    let mut buf = [0u8; MAX_DNS_NAME_LEN];
+    let (name, next_after_name) = decode_dns_qname_into(packet, start_offset, &mut buf)?;
+    Ok((name.to_owned(), next_after_name))
+}
+
+fn stream_ascii_lowercase(mut feed: impl FnMut(&[u8]), input: &str) {
+    let mut chunk = [0u8; 64];
+    for slice in input.as_bytes().chunks(chunk.len()) {
+        for (dst, &src) in chunk.iter_mut().zip(slice.iter()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        feed(&chunk[..slice.len()]);
+    }
+}
+
+/// يحسب خلاصة سجل `DS` (`SHA-256`) بالتدفق المباشر لأحرف المنطقة الصغيرة بصفر تخصيص.
 pub fn compute_ds_digest(zone_name: &str, dnskey_bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(zone_name.to_ascii_lowercase().as_bytes());
+    stream_ascii_lowercase(|b| hasher.update(b), zone_name);
     hasher.update([0u8]);
     hasher.update(dnskey_bytes);
     hasher.finalize().into()
 }
 
-/// يوقّع مجموعة سجلات `RRset` بتوقيع `HMAC-SHA256` مقيّد بالمنطقة والنوع ونافذة الصلاحية.
+/// يوقّع مجموعة سجلات `RRset` بتوقيع `HMAC-SHA256` عبر `secret-primitives` وبصفر تخصيص.
 pub fn sign_rrset_mac(
     signing_key: &[u8],
     zone_name: &str,
@@ -231,16 +271,15 @@ pub fn sign_rrset_mac(
     expiration: u64,
     canonical_rdata: &[u8],
 ) -> [u8; 32] {
-    let Ok(mut mac) = <HmacSha256 as KeyInit>::new_from_slice(signing_key) else {
-        unreachable!("HMAC-SHA256 accepts keys of any length");
-    };
-    mac.update(zone_name.to_ascii_lowercase().as_bytes());
-    mac.update(&[0u8]);
-    mac.update(&rrtype.to_be_bytes());
-    mac.update(&inception.to_be_bytes());
-    mac.update(&expiration.to_be_bytes());
-    mac.update(canonical_rdata);
-    mac.finalize().into_bytes().into()
+    use sha2::digest::Update;
+    let mut mac = init_hmac_sha256(signing_key);
+    stream_ascii_lowercase(|b| Update::update(&mut mac, b), zone_name);
+    Update::update(&mut mac, &[0u8]);
+    Update::update(&mut mac, &rrtype.to_be_bytes());
+    Update::update(&mut mac, &inception.to_be_bytes());
+    Update::update(&mut mac, &expiration.to_be_bytes());
+    Update::update(&mut mac, canonical_rdata);
+    *finalize_hmac_digest(mac).as_bytes()
 }
 
 /// يتحقق من سلسلة ثقة `DNSSEC`: مطابقة خلاصة `DS` ثم نافذة الزمن ثم توقيع `RRSIG` بزمن ثابت.
@@ -257,7 +296,7 @@ pub fn verify_dnssec_chain(
     rrsig_mac: &[u8; 32],
 ) -> Result<(), RoutingEdgeError> {
     let actual_ds = compute_ds_digest(zone_name, child_dnskey);
-    if !bool::from(actual_ds.ct_eq(parent_ds_digest)) {
+    if !constant_time_eq(&actual_ds, parent_ds_digest) {
         return Err(RoutingEdgeError::DnssecDsMismatch);
     }
     if now_secs < inception || now_secs > expiration {
@@ -271,10 +310,16 @@ pub fn verify_dnssec_chain(
         expiration,
         canonical_rdata,
     );
-    if !bool::from(expected_mac.ct_eq(rrsig_mac)) {
+    if !constant_time_eq(&expected_mac, rrsig_mac) {
         return Err(RoutingEdgeError::DnssecSignatureInvalid);
     }
     Ok(())
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = input.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &input[prefix.len()..])
 }
 
 /// توجيهات ترويسة `Cache-Control` المحلَّلة.
@@ -291,16 +336,18 @@ impl CacheDirectives {
     pub fn parse(header: &str) -> Self {
         let mut d = Self::default();
         for raw_part in header.split(',') {
-            let part = raw_part.trim().to_ascii_lowercase();
-            if part == "no-store" {
+            let part = raw_part.trim();
+            if part.eq_ignore_ascii_case("no-store") {
                 d.no_store = true;
-            } else if part == "private" {
+            } else if part.eq_ignore_ascii_case("private") {
                 d.private = true;
-            } else if let Some(val) = part.strip_prefix("max-age=") {
+            } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "max-age=") {
                 d.max_age = val.parse().ok();
-            } else if let Some(val) = part.strip_prefix("s-maxage=") {
+            } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "s-maxage=") {
                 d.s_maxage = val.parse().ok();
-            } else if let Some(val) = part.strip_prefix("stale-while-revalidate=") {
+            } else if let Some(val) =
+                strip_ascii_prefix_ignore_case(part, "stale-while-revalidate=")
+            {
                 d.stale_while_revalidate = val.parse().unwrap_or(0);
             }
         }
@@ -315,34 +362,73 @@ impl CacheDirectives {
     }
 }
 
-/// قرار خادم الحافة `CDN` عند وصول طلب.
+/// قرار خادم الحافة `CDN` عند وصول طلب (يُشارك الجسم عبر `Arc<[u8]>` دون نسخ).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheDecision {
-    HitFresh(Vec<u8>),
-    HitStaleWhileRevalidate(Vec<u8>),
+    HitFresh(Arc<[u8]>),
+    HitStaleWhileRevalidate(Arc<[u8]>),
     CoalescedInFlight,
     MissFetchOrigin,
 }
 
 #[derive(Debug, Clone)]
 struct CachedObject {
-    body: Vec<u8>,
+    body: Arc<[u8]>,
     fresh_until: u64,
     swr_until: u64,
 }
 
 const POISON_HEADERS: [&str; 3] = ["x-forwarded-host", "x-original-url", "x-rewrite-url"];
 
-/// ذاكرة تخزين مؤقت طرفية `CDN` تدعم `Vary` و`stale-while-revalidate` ودرع الأصل ومنع التسميم.
-#[derive(Debug, Default)]
+/// ذاكرة تخزين مؤقت طرفية `CDN` محدودة السعة عبر `BoundedTtlStore` مع `Arc<[u8]>` ومنع التسميم.
+#[derive(Debug)]
 pub struct EdgeCache {
-    objects: HashMap<String, CachedObject>,
-    in_flight: HashSet<String>,
+    objects: BoundedTtlStore<String, CachedObject>,
+    in_flight: BoundedTtlStore<String, ()>,
+    in_flight_ttl_secs: u64,
+}
+
+impl Default for EdgeCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EdgeCache {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limits(
+            DEFAULT_EDGE_CACHE_OBJECTS,
+            DEFAULT_EDGE_CACHE_IN_FLIGHT,
+            DEFAULT_EDGE_IN_FLIGHT_TTL_SECS,
+        )
+    }
+
+    pub fn with_limits(max_objects: usize, max_in_flight: usize, in_flight_ttl_secs: u64) -> Self {
+        Self {
+            objects: BoundedTtlStore::new(max_objects, OverflowPolicy::EvictSoonest),
+            in_flight: BoundedTtlStore::new(max_in_flight, OverflowPolicy::EvictSoonest),
+            in_flight_ttl_secs: in_flight_ttl_secs.max(1),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    pub fn max_objects(&self) -> usize {
+        self.objects.max_entries()
+    }
+
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    pub fn max_in_flight(&self) -> usize {
+        self.in_flight.max_entries()
     }
 
     pub fn build_cache_key(
@@ -352,31 +438,50 @@ impl EdgeCache {
         request_headers: &BTreeMap<String, String>,
     ) -> Result<String, RoutingEdgeError> {
         for key in request_headers.keys() {
-            let lower = key.to_ascii_lowercase();
-            if POISON_HEADERS.contains(&lower.as_str()) {
-                return Err(RoutingEdgeError::CachePoisoningHeader { header: lower });
+            for &poison in &POISON_HEADERS {
+                if key.eq_ignore_ascii_case(poison) {
+                    return Err(RoutingEdgeError::CachePoisoningHeader { header: poison });
+                }
             }
         }
-        let mut out = format!("{}|{}", host.to_ascii_lowercase(), path);
+        let mut cap = host.len() + 1 + path.len();
         for vary in vary_headers {
-            let v_lower = vary.to_ascii_lowercase();
+            cap += 2 + vary.len();
+            if let Some((_, v)) = request_headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(vary))
+            {
+                cap += v.trim().len();
+            }
+        }
+        let mut out = String::with_capacity(cap);
+        for ch in host.chars() {
+            out.push(ch.to_ascii_lowercase());
+        }
+        out.push('|');
+        out.push_str(path);
+        for vary in vary_headers {
             let val = request_headers
                 .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(&v_lower))
+                .find(|(k, _)| k.eq_ignore_ascii_case(vary))
                 .map_or("", |(_, v)| v.trim());
             out.push('|');
-            out.push_str(&v_lower);
+            for ch in vary.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
             out.push('=');
-            out.push_str(&val.to_ascii_lowercase());
+            for ch in val.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
         }
         Ok(out)
     }
 
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
-        if let Some(obj) = self.objects.get(key) {
+        if let Some(obj) = self.objects.get_live(key, now_secs) {
             let is_fresh = now_secs < obj.fresh_until;
             if is_fresh || now_secs < obj.swr_until {
-                let body = obj.body.clone();
+                let body = Arc::clone(&obj.body);
                 return if is_fresh {
                     CacheDecision::HitFresh(body)
                 } else {
@@ -384,16 +489,22 @@ impl EdgeCache {
                 };
             }
         }
-        if !self.in_flight.insert(key.to_owned()) {
+        if self.in_flight.get_live(key, now_secs).is_some() {
             return CacheDecision::CoalescedInFlight;
         }
+        let _ = self.in_flight.insert(
+            key.to_owned(),
+            (),
+            now_secs.saturating_add(self.in_flight_ttl_secs),
+            now_secs,
+        );
         CacheDecision::MissFetchOrigin
     }
 
     pub fn store(
         &mut self,
         key: String,
-        body: Vec<u8>,
+        body: impl Into<Arc<[u8]>>,
         directives: CacheDirectives,
         now_secs: u64,
     ) -> bool {
@@ -403,14 +514,17 @@ impl EdgeCache {
         };
         let fresh_until = now_secs.saturating_add(ttl);
         let swr_until = fresh_until.saturating_add(directives.stale_while_revalidate);
-        self.objects.insert(
-            key,
-            CachedObject {
-                body,
-                fresh_until,
+        self.objects
+            .insert(
+                key,
+                CachedObject {
+                    body: body.into(),
+                    fresh_until,
+                    swr_until,
+                },
                 swr_until,
-            },
-        );
-        true
+                now_secs,
+            )
+            .is_ok()
     }
 }

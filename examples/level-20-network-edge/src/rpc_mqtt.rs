@@ -7,11 +7,13 @@
 //! - مطابق موضوعات `MQTT` (`+` و`#`) مع حماية صارمة لفضاء `$SYS/`، ومتتبّع مستويات الضمان `QoS 0/1/2`،
 //!   وفحص صلاحيات الموضوعات (`Topic ACL`).
 
-use std::collections::BTreeMap;
 use thiserror::Error;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
+
+const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
 
 /// أخطاء بروتوكولات `XML-RPC` و`gRPC`/`Protobuf` و`MQTT`.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum RpcMqttError {
     #[error("XML-RPC payload exceeds maximum size ({max_bytes} bytes)")]
@@ -30,6 +32,8 @@ pub enum RpcMqttError {
     InvalidMqttTopic,
     #[error("MQTT QoS state transition invalid for packet {packet_id}")]
     InvalidQosTransition { packet_id: u16 },
+    #[error("MQTT QoS inflight capacity ({max_inflight}) exceeded")]
+    InflightLimitExceeded { max_inflight: usize },
 }
 
 /// قيمة معامل مدعومة في `XML-RPC`.
@@ -47,13 +51,26 @@ pub struct XmlRpcCall {
     pub params: Vec<XmlRpcValue>,
 }
 
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
 /// يحلّل طلب `XML-RPC` ضمن حدّ حجم صارم ويرفض أي `<!DOCTYPE` أو `<!ENTITY` لمنع `XXE` و`Billion Laughs`.
 pub fn parse_xmlrpc_bounded(xml: &str, max_bytes: usize) -> Result<XmlRpcCall, RpcMqttError> {
     if xml.len() > max_bytes {
         return Err(RpcMqttError::XmlTooLarge { max_bytes });
     }
-    let upper = xml.to_ascii_uppercase();
-    if upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY") || upper.contains("SYSTEM ") {
+    if contains_ascii_ignore_case(xml, "<!DOCTYPE")
+        || contains_ascii_ignore_case(xml, "<!ENTITY")
+        || contains_ascii_ignore_case(xml, "SYSTEM ")
+    {
         return Err(RpcMqttError::XxeOrDtdForbidden);
     }
 
@@ -89,11 +106,30 @@ pub fn parse_xmlrpc_bounded(xml: &str, max_bytes: usize) -> Result<XmlRpcCall, R
     })
 }
 
-fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)? + start;
+/// يستخرج المحتوى الداخلي بين وسمي `<tag>` و`</tag>` بصفر تخصيص على الكومة.
+pub fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let mut search = 0usize;
+    let start = loop {
+        let lt = xml[search..].find('<')? + search;
+        let after_lt = &xml[lt + 1..];
+        if let Some(rest) = after_lt.strip_prefix(tag)
+            && rest.starts_with('>')
+        {
+            break lt + 1 + tag.len() + 1;
+        }
+        search = lt + 1;
+    };
+    let mut close_search = start;
+    let end = loop {
+        let lt = xml[close_search..].find("</")? + close_search;
+        let after_slash = &xml[lt + 2..];
+        if let Some(rest) = after_slash.strip_prefix(tag)
+            && rest.starts_with('>')
+        {
+            break lt;
+        }
+        close_search = lt + 2;
+    };
     Some(&xml[start..end])
 }
 
@@ -326,31 +362,74 @@ pub enum MqttQosStage {
     AwaitingPubComp,
 }
 
-/// متتبّع حالات `MQTT QoS 0/1/2` على جانب الناشر.
-#[derive(Debug, Default, Clone)]
+/// متتبّع حالات `MQTT QoS 0/1/2` محدود السعة عبر `BoundedTtlStore` على جانب الناشر.
+#[derive(Debug, Clone)]
 pub struct MqttQosTracker {
-    inflight: BTreeMap<u16, MqttQosStage>,
+    inflight: BoundedTtlStore<u16, MqttQosStage>,
+}
+
+impl Default for MqttQosTracker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MqttQosTracker {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_capacity(DEFAULT_MQTT_INFLIGHT_LIMIT)
     }
 
-    pub fn publish(&mut self, packet_id: u16, qos: MqttQos) -> MqttQosStage {
-        match qos {
-            MqttQos::AtMostOnce0 => MqttQosStage::Delivered,
-            MqttQos::AtLeastOnce1 => {
-                self.inflight
-                    .insert(packet_id, MqttQosStage::AwaitingPubAck);
-                MqttQosStage::AwaitingPubAck
-            }
-            MqttQos::ExactlyOnce2 => {
-                self.inflight
-                    .insert(packet_id, MqttQosStage::AwaitingPubRec);
-                MqttQosStage::AwaitingPubRec
-            }
+    pub fn with_capacity(max_inflight: usize) -> Self {
+        Self {
+            inflight: BoundedTtlStore::new(max_inflight, OverflowPolicy::RejectOnFull),
         }
+    }
+
+    pub fn max_inflight(&self) -> usize {
+        self.inflight.max_entries()
+    }
+
+    pub fn publish(&mut self, packet_id: u16, qos: MqttQos) -> Result<MqttQosStage, RpcMqttError> {
+        let stage = match qos {
+            MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
+            MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
+            MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
+        };
+        self.inflight
+            .insert_permanent(packet_id, stage)
+            .map(|_| stage)
+            .map_err(|_| RpcMqttError::InflightLimitExceeded {
+                max_inflight: self.inflight.max_entries(),
+            })
+    }
+
+    pub fn publish_with_ttl(
+        &mut self,
+        packet_id: u16,
+        qos: MqttQos,
+        now_secs: u64,
+        ttl_secs: u64,
+    ) -> Result<MqttQosStage, RpcMqttError> {
+        let stage = match qos {
+            MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
+            MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
+            MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
+        };
+        self.inflight
+            .insert(
+                packet_id,
+                stage,
+                now_secs.saturating_add(ttl_secs.max(1)),
+                now_secs,
+            )
+            .map(|_| stage)
+            .map_err(|_| RpcMqttError::InflightLimitExceeded {
+                max_inflight: self.inflight.max_entries(),
+            })
+    }
+
+    pub fn prune_expired(&mut self, now_secs: u64) -> usize {
+        self.inflight.prune_expired(now_secs)
     }
 
     pub fn on_puback(&mut self, packet_id: u16) -> Result<MqttQosStage, RpcMqttError> {
@@ -363,9 +442,10 @@ impl MqttQosTracker {
     }
 
     pub fn on_pubrec(&mut self, packet_id: u16) -> Result<MqttQosStage, RpcMqttError> {
-        if self.inflight.get(&packet_id) == Some(&MqttQosStage::AwaitingPubRec) {
-            self.inflight
-                .insert(packet_id, MqttQosStage::AwaitingPubComp);
+        if let Some(stage) = self.inflight.get_mut(&packet_id)
+            && *stage == MqttQosStage::AwaitingPubRec
+        {
+            *stage = MqttQosStage::AwaitingPubComp;
             Ok(MqttQosStage::AwaitingPubComp)
         } else {
             Err(RpcMqttError::InvalidQosTransition { packet_id })

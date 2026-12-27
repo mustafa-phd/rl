@@ -23,7 +23,7 @@
 
 ### المشروع المرجعي الكامل (`examples/level-20-network-edge`)
 
-- **نقطة الدخول:** مكتبة Rust 2024 تحت `#![forbid(unsafe_code)]` في [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) مع اختبارات تكامل وميزانية تخصيص صفري.
+- **نقطة الدخول:** مكتبة Rust 2024 تحت `#![forbid(unsafe_code)]` في [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) مبنية فوق البدائيات المشتركة `secret-primitives` و`ttl-store` و`authority-primitives`، مع اختبارات تكامل وميزانية تخصيص صفري للمسارات الساخنة وأخطاء الرفض قبل المصادقة (`allocation_budgets.rs`).
 - **وحدات الموجة 1:** [`ip_link`](../examples/level-20-network-edge/src/ip_link.rs) و[`routing_dns_edge`](../examples/level-20-network-edge/src/routing_dns_edge.rs).
 - **وحدات الموجة 2:** [`transport`](../examples/level-20-network-edge/src/transport.rs) و[`http_edge`](../examples/level-20-network-edge/src/http_edge.rs) و[`tls_pqc_tunnels`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs).
 - **وحدات الموجة 3:** [`zero_trust_security`](../examples/level-20-network-edge/src/zero_trust_security.rs) و[`rpc_mqtt`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`cloud_primitives`](../examples/level-20-network-edge/src/cloud_primitives.rs).

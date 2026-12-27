@@ -76,7 +76,7 @@ println!("client_hello_bytes={client_hello_est} splits={splits_over_1500_mtu}");
 **شرح خطوةً بخطوة:**
 1. تضيف حصة `ML-KEM-768` (`1184` بايتًا) مع `X25519` (`32` بايتًا) نحو `1216` بايتًا إلى رسالة البداية.
 2. يتجاوز إجمالي `ClientHello` (`1536` بايتًا) سعة مقطع `TCP` القياسي (`1460` بايتًا) فيُقسّم إلى مقطعين.
-3. في [`combine_hybrid_pqc_secrets`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) ندمج السرّين مع بصمة المحضر عبر رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) ونرفض أي سر صفري بزمن ثابت.
+3. في [`combine_hybrid_pqc_secrets`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) ندمج السرّين مع بصمة المحضر عبر `compute_hs256_mac_length_prefixed` (`secret-primitives`) مع تصفير `prk`/`okm` داخل `SecretKeyBytes<32>` وإرجاع `CtDigest32` ورفض أي سر صفري بزمن ثابت.
 
 ---
 
@@ -102,7 +102,7 @@ println!("wg_inner_mtu={} tcp_mss={}", wg_mtu(1_500), wg_mtu(1_500) - 40);
 **شرح خطوةً بخطوة:**
 1. يطرح تغليف `WireGuard` فوق `IPv4/UDP` نحو `60` بايتًا من `MTU` الخارجي (`1500 -> 1440`).
 2. يُخصم `40` بايتًا لترويسة `IPv4+TCP` الداخلية فيصبح `tcp_mss = 1400` بايتًا لمنع التجزئة.
-3. يطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) مطابقة أطول بادئة لجدول البادئات المسموحة مع فحص المسار العكسي للنظير.
+3. يطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) مطابقة أطول بادئة لجدول البادئات المسموحة مع فحص المسار العكسي للنظير، ويدير ملفات `Cookie Reply` عبر `DomainHmacVerifier` بحجب المفتاح في `Debug` وتصفيره عند الإسقاط.
 
 ---
 
@@ -173,9 +173,11 @@ println!("pop={r_pop} internet={r_net}");
 
 ```rust
 // ❌ [runtime] قبول سر مشترك صفري في دامج PQC الهجين يكسر سلامة الاشتقاق
-let x25519_all_zero = true;
-let accepted_key = true;
-assert!(!(x25519_all_zero && accepted_key), "يجب رفض السر الصفري في الدامج الهجين!");
+fn accept_hybrid_buggy(_x25519: &[u8; 32], mlkem: &[u8; 32]) -> bool {
+    mlkem.iter().any(|&b| b != 0)
+}
+let accepted = accept_hybrid_buggy(&[0u8; 32], &[0x22u8; 32]);
+assert!(!accepted, "يجب رفض السر الصفري في الدامج الهجين!");
 ```
 
 ---

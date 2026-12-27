@@ -10,14 +10,10 @@
 //!   وسياسة التوجيه لمنع حلقات النفق (`Split-Tunnel` مقابل `Full-Tunnel`).
 
 use crate::ip_link::Ipv4Cidr;
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use std::fmt;
+use secret_primitives::hmac_framing::{DomainHmacVerifier, compute_hs256_mac_length_prefixed};
+use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_time_eq_choice};
 use std::net::Ipv4Addr;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// حارس خفض الإصدار إلى `TLS 1.2` في آخر 8 بايتات من `ServerHello.random` (RFC 8446 §4.1.3).
 pub const TLS13_DOWNGRADE_TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
@@ -26,7 +22,7 @@ pub const TLS13_DOWNGRADE_TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
 pub const TLS13_DOWNGRADE_TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
 
 /// أخطاء `TLS 1.3` والتشفير الهجين والأنفاق.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum TlsTunnelError {
     #[error("TLS 1.3 downgrade attack detected (sentinel for {target})")]
@@ -57,10 +53,10 @@ pub fn verify_tls13_downgrade_sentinel(
         return Ok(());
     }
     let tail = &server_random[24..32];
-    if bool::from(tail.ct_eq(&TLS13_DOWNGRADE_TLS12_SENTINEL)) {
+    if constant_time_eq(tail, &TLS13_DOWNGRADE_TLS12_SENTINEL) {
         return Err(TlsTunnelError::TlsDowngradeDetected { target: "TLS 1.2" });
     }
-    if bool::from(tail.ct_eq(&TLS13_DOWNGRADE_TLS11_SENTINEL)) {
+    if constant_time_eq(tail, &TLS13_DOWNGRADE_TLS11_SENTINEL) {
         return Err(TlsTunnelError::TlsDowngradeDetected {
             target: "TLS 1.1 or older",
         });
@@ -69,41 +65,37 @@ pub fn verify_tls13_downgrade_sentinel(
 }
 
 /// يدمج السر المشترك الكلاسيكي (`X25519` — 32 بايت) والسر ما بعد الكمّي (`ML-KEM-768` — 32 بايت)
-/// مع بصمة محضر المصافحة (`transcript_hash`) عبر `HMAC-SHA256` مفصول النطاق (نموذج `X25519MLKEM768`).
-///
-/// يرفض أي سر صفري بالكامل بزمن ثابت لمنع إسهام ضعيف في الاشتقاق الهجين.
+/// مع بصمة محضر المصافحة (`transcript_hash`) عبر `secret-primitives` مع تصفير `prk` و`okm` تلقائيًا.
 pub fn combine_hybrid_pqc_secrets(
     x25519_shared: &[u8; 32],
     mlkem768_shared: &[u8; 32],
     transcript_hash: &[u8; 32],
-) -> Result<[u8; 32], TlsTunnelError> {
+) -> Result<CtDigest32, TlsTunnelError> {
     const ZERO: [u8; 32] = [0u8; 32];
-    let any_zero = x25519_shared.ct_eq(&ZERO) | mlkem768_shared.ct_eq(&ZERO);
+    let any_zero = constant_time_eq_choice(x25519_shared, &ZERO)
+        | constant_time_eq_choice(mlkem768_shared, &ZERO);
     if bool::from(any_zero) {
         return Err(TlsTunnelError::WeakHybridSharedSecret);
     }
 
-    // مرحلة Extract: مفتاح من transcript_hash والمدخلات هي السران مع فصل نطاق صريح.
-    let Ok(mut extract) = HmacSha256::new_from_slice(transcript_hash) else {
-        return Err(TlsTunnelError::WeakHybridSharedSecret);
-    };
-    extract.update(b"level20-hybrid-x25519-mlkem768-v1");
-    extract.update(&(x25519_shared.len() as u16).to_be_bytes());
-    extract.update(x25519_shared);
-    extract.update(&(mlkem768_shared.len() as u16).to_be_bytes());
-    extract.update(mlkem768_shared);
-    let prk = extract.finalize().into_bytes();
+    // مرحلة Extract: تأطير 64-بت مسبوق بالطول وتصفير تلقائي لمادة prk عند التحرير.
+    let extract_digest = compute_hs256_mac_length_prefixed(
+        transcript_hash,
+        &[
+            b"level20-hybrid-x25519-mlkem768-v1",
+            x25519_shared,
+            mlkem768_shared,
+        ],
+    );
+    let prk = SecretKeyBytes::new(*extract_digest.as_bytes());
 
-    // مرحلة Expand: اشتقاق مفتاح الجلسة النهائي (32 بايت).
-    let Ok(mut expand) = HmacSha256::new_from_slice(&prk) else {
-        return Err(TlsTunnelError::WeakHybridSharedSecret);
-    };
-    expand.update(b"tls13-hybrid-handshake-secret");
-    expand.update(&[0x01]);
-    let okm = expand.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&okm);
-    Ok(out)
+    // مرحلة Expand: اشتقاق مفتاح الجلسة النهائي (32 بايت) مع تصفير تلقائي لـ okm.
+    let expand_digest = compute_hs256_mac_length_prefixed(
+        prk.as_slice(),
+        &[b"tls13-hybrid-handshake-secret", &[0x01]],
+    );
+    let okm = SecretKeyBytes::new(*expand_digest.as_bytes());
+    Ok(CtDigest32::new(*okm.as_bytes()))
 }
 
 /// مدخل نظير في جدول التوجيه التشفيري لـ `WireGuard` (`Cryptokey Routing`).
@@ -113,34 +105,22 @@ pub struct WireGuardPeer {
     pub allowed_ips: Vec<Ipv4Cidr>,
 }
 
-/// موجّه المفاتيح التشفيرية لـ `WireGuard`: يربط المفتاح العام بالبادئات المسموحة (`AllowedIPs`)
-/// ويسقط أي حزمة غير مصادَقة بصمت (`None`)، مع مولّد ملفات `Cookie Reply` بلا حالة.
+/// موجّه المفاتيح التشفيرية لـ `WireGuard` مع `DomainHmacVerifier` للتصفير وحجب `Debug` تلقائيًا.
+#[derive(Debug)]
 pub struct WireGuardCryptokeyRouter {
     peers: Vec<WireGuardPeer>,
-    cookie_secret: [u8; 32],
-}
-
-impl Drop for WireGuardCryptokeyRouter {
-    fn drop(&mut self) {
-        use sha2::digest::zeroize::Zeroize as _;
-        self.cookie_secret.zeroize();
-    }
-}
-
-impl fmt::Debug for WireGuardCryptokeyRouter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WireGuardCryptokeyRouter")
-            .field("peers", &self.peers)
-            .field("cookie_secret", &"[REDACTED]")
-            .finish()
-    }
+    cookie_verifier: DomainHmacVerifier,
 }
 
 impl WireGuardCryptokeyRouter {
     pub fn new(peers: Vec<WireGuardPeer>, cookie_secret: [u8; 32]) -> Self {
         Self {
             peers,
-            cookie_secret,
+            cookie_verifier: DomainHmacVerifier::new(
+                b"level20-wg-cookie-v1",
+                "WireGuardCookieVerifier",
+                cookie_secret,
+            ),
         }
     }
 
@@ -160,25 +140,20 @@ impl WireGuardCryptokeyRouter {
     }
 
     /// فحص وارد (`Cryptokey Reverse-Path Check`): يتحقق أن `src_ip` مسموح للنظير صاحب `peer_key`.
-    /// عند الفشل يسقط الحزمة بصمت بإعادة `false`.
     pub fn verify_inbound_source(&self, peer_key: &[u8; 32], src_ip: Ipv4Addr) -> bool {
         let Some(matched_key) = self.route_outbound(src_ip) else {
             return false;
         };
-        bool::from(matched_key.ct_eq(peer_key))
+        constant_time_eq(&matched_key, peer_key)
     }
 
-    /// يصدر ملف `Cookie Reply` (16 بايت) بلا حالة لصد فيضان مصافحات `Noise_IKpsk2`.
+    /// يصدر ملف `Cookie Reply` (16 بايت) بلا حالة عبر `DomainHmacVerifier` دون أي بديل صفري.
     pub fn issue_stateless_cookie(&self, peer_ip: Ipv4Addr, epoch_bucket: u64) -> [u8; 16] {
-        let Ok(mut mac) = HmacSha256::new_from_slice(&self.cookie_secret) else {
-            return [0u8; 16];
-        };
-        mac.update(b"level20-wg-cookie-v1");
-        mac.update(&peer_ip.octets());
-        mac.update(&epoch_bucket.to_be_bytes());
-        let bytes = mac.finalize().into_bytes();
+        let ip = peer_ip.octets();
+        let epoch = epoch_bucket.to_be_bytes();
+        let digest = self.cookie_verifier.compute_tag(&[&ip, &epoch]);
         let mut cookie = [0u8; 16];
-        cookie.copy_from_slice(&bytes[..16]);
+        cookie.copy_from_slice(&digest.as_bytes()[..16]);
         cookie
     }
 
@@ -191,7 +166,9 @@ impl WireGuardCryptokeyRouter {
     ) -> Result<(), TlsTunnelError> {
         let cur = self.issue_stateless_cookie(peer_ip, epoch_bucket);
         let prev = self.issue_stateless_cookie(peer_ip, epoch_bucket.saturating_sub(1));
-        if bool::from(offered.ct_eq(&cur) | offered.ct_eq(&prev)) {
+        if bool::from(
+            constant_time_eq_choice(offered, &cur) | constant_time_eq_choice(offered, &prev),
+        ) {
             Ok(())
         } else {
             Err(TlsTunnelError::InvalidWireGuardCookie)

@@ -1,4 +1,4 @@
-//! تدريب 05 — حراسة وصول الثقة الصفرية (`Zero-Trust Access`) بـ `Typestate` وإثبات تأكيد الهوية (`E0599` / `E0382`).
+//! تدريب 05 — حراسة وصول الثقة الصفرية (`Zero-Trust Access`) بـ `Typestate` وإثبات تأكيد الهوية (`E0599`).
 //!
 //! المهمة: تحاول `proxy_private_app` استدعاء `forward_to_app` على طلب غير مصادَق `AccessRequest<Unverified>`،
 //! فيرفضها المترجم (`E0599`). أصلح الدالة لاستصدار `AccessProof` واحد واستدعاء `verify_access`

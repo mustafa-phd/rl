@@ -10,17 +10,24 @@
 //! - بوابة خروج آمنة (`Outbound Gateway`) لتصنيف النطاقات وتطبيق سياسات الخروج وسجل التدقيق.
 
 use crate::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use std::collections::HashMap;
+use secret_primitives::CtDigest32;
+use secret_primitives::hmac_framing::DomainHmacVerifier;
+use std::collections::VecDeque;
 use std::net::Ipv4Addr;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
-type HmacSha256 = Hmac<Sha256>;
+const DEFAULT_CONNTRACK_CAPACITY: usize = 4_096;
 
-/// أخطاء الجدار الناري وجدار تطبيقات الويب وبوابة الثقة الصفرية.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// سبب رفض تفويض الثقة الصفرية (نسخي بصفر تخصيص).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessDenyReason {
+    AudienceMismatch,
+    RoleNotAllowed,
+}
+
+/// أخطاء الجدار الناري وجدار تطبيقات الويب وبوابة الثقة الصفرية (صفرية التخصيص قبل المصادقة).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ZeroTrustError {
     #[error("WAF payload exceeds maximum inspection budget ({max_bytes} bytes)")]
@@ -33,8 +40,8 @@ pub enum ZeroTrustError {
     InvalidAssertionSignature,
     #[error("device posture check failed: {reason}")]
     UnhealthyDevice { reason: &'static str },
-    #[error("principal '{principal}' is not authorized for resource '{resource}'")]
-    AccessDenied { principal: String, resource: String },
+    #[error("access denied ({reason:?})")]
+    AccessDenied { reason: AccessDenyReason },
 }
 
 /// اتجاه حركة الشبكة عبر الجدار الناري.
@@ -86,46 +93,60 @@ pub struct PacketMeta {
     pub tcp_fin_or_rst: bool,
 }
 
-/// جدار ناري ذو حالة مع سياسة رفض افتراضي (`Default-Deny`) وجدول `Conntrack` محدود العمر.
+/// جدار ناري ذو حالة مع رفض افتراضي وجدول `Conntrack` محدود السعة عبر `BoundedTtlStore`.
 #[derive(Debug, Clone)]
 pub struct StatefulFirewall {
     rules: Vec<FirewallRule>,
-    conntrack: HashMap<FiveTuple, ConntrackEntry>,
+    conntrack: BoundedTtlStore<FiveTuple, ConntrackState>,
     idle_ttl_secs: u64,
 }
 
 impl StatefulFirewall {
     pub fn new(rules: Vec<FirewallRule>, idle_ttl_secs: u64) -> Self {
+        Self::with_capacity(
+            rules,
+            idle_ttl_secs,
+            DEFAULT_CONNTRACK_CAPACITY,
+            OverflowPolicy::RejectOnFull,
+        )
+    }
+
+    pub fn with_capacity(
+        rules: Vec<FirewallRule>,
+        idle_ttl_secs: u64,
+        max_connections: usize,
+        policy: OverflowPolicy,
+    ) -> Self {
         Self {
             rules,
-            conntrack: HashMap::new(),
+            conntrack: BoundedTtlStore::new(max_connections, policy),
             idle_ttl_secs: idle_ttl_secs.max(1),
         }
     }
 
-    /// يقيّم حزمة وفق جدول `Conntrack` أولًا (للمسار العائد أو القائم) ثم قواعد السياسة مع رفض افتراضي.
+    /// يقيّم حزمة وفق جدول `Conntrack` المحدود أولًا ثم قواعد السياسة مع رفض افتراضي.
     pub fn evaluate(&mut self, pkt: PacketMeta, now: u64) -> FirewallAction {
         let rev = reverse_tuple(pkt.tuple);
-        if let Some(entry) = self.conntrack.get_mut(&rev)
-            && entry.expires_at > now
-        {
+        if self.conntrack.get_live(&rev, now).is_some() {
             if pkt.tcp_fin_or_rst {
-                entry.state = ConntrackState::Closed;
-                entry.expires_at = now;
+                let _ = self.conntrack.remove(&rev);
             } else if pkt.tcp_ack {
-                entry.state = ConntrackState::Established;
-                entry.expires_at = now.saturating_add(self.idle_ttl_secs);
+                if let Some(state) = self.conntrack.get_mut(&rev) {
+                    *state = ConntrackState::Established;
+                }
+                let _ = self
+                    .conntrack
+                    .update_expiry(&rev, Some(now.saturating_add(self.idle_ttl_secs)));
             }
             return FirewallAction::Allow;
         }
-        if let Some(entry) = self.conntrack.get_mut(&pkt.tuple)
-            && entry.expires_at > now
-        {
+        if self.conntrack.get_live(&pkt.tuple, now).is_some() {
             if pkt.tcp_fin_or_rst {
-                entry.state = ConntrackState::Closed;
-                entry.expires_at = now;
+                let _ = self.conntrack.remove(&pkt.tuple);
             } else {
-                entry.expires_at = now.saturating_add(self.idle_ttl_secs);
+                let _ = self
+                    .conntrack
+                    .update_expiry(&pkt.tuple, Some(now.saturating_add(self.idle_ttl_secs)));
             }
             return FirewallAction::Allow;
         }
@@ -142,25 +163,32 @@ impl StatefulFirewall {
             } else {
                 ConntrackState::Established
             };
-            self.conntrack.insert(
-                pkt.tuple,
-                ConntrackEntry {
+            if self
+                .conntrack
+                .insert(
+                    pkt.tuple,
                     state,
-                    expires_at: now.saturating_add(self.idle_ttl_secs),
-                },
-            );
+                    now.saturating_add(self.idle_ttl_secs),
+                    now,
+                )
+                .is_err()
+            {
+                return FirewallAction::Deny;
+            }
         }
         decision
     }
 
     pub fn prune_expired(&mut self, now: u64) -> usize {
-        let before = self.conntrack.len();
-        self.conntrack.retain(|_, entry| entry.expires_at > now);
-        before - self.conntrack.len()
+        self.conntrack.prune_expired(now)
     }
 
     pub fn active_connections(&self) -> usize {
         self.conntrack.len()
+    }
+
+    pub fn max_connections(&self) -> usize {
+        self.conntrack.max_entries()
     }
 }
 
@@ -201,48 +229,81 @@ pub struct WafVerdict {
     pub blocked: bool,
 }
 
-/// يفكّ ترميز النسبة المئوية (`%XX`) تكراريًا حتى حدّ أقصى (لكشف الترميز المضاعف) ويرفض بايت الصفر.
+/// يفكّ ترميز النسبة المئوية (`%XX`) موضعيًا بتخصيص واحد كحد أقصى ويرفض بايت الصفر قبل التخصيص.
 pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, ZeroTrustError> {
     if raw.len() > max_bytes {
         return Err(ZeroTrustError::PayloadTooLarge { max_bytes });
     }
-    let mut current = raw.to_string();
+    validate_percent_bytes(raw.as_bytes())?;
+    let mut buf = raw.as_bytes().to_vec();
     for _ in 0..3 {
-        let decoded = percent_decode_once(&current)?;
-        if decoded == current {
+        if !percent_decode_in_place(&mut buf)? {
             break;
         }
-        current = decoded;
     }
-    Ok(current.replace('\\', "/").to_ascii_lowercase())
+    for byte in &mut buf {
+        if *byte == b'\\' {
+            *byte = b'/';
+        } else {
+            byte.make_ascii_lowercase();
+        }
+    }
+    String::from_utf8(buf).map_err(|_| ZeroTrustError::MalformedEncoding)
 }
 
-fn percent_decode_once(input: &str) -> Result<String, ZeroTrustError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
     let mut idx = 0;
     while idx < bytes.len() {
+        if bytes[idx] == 0 {
+            return Err(ZeroTrustError::MalformedEncoding);
+        }
         if bytes[idx] == b'%' {
             if idx + 2 >= bytes.len() {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
             let hi = hex_nibble(bytes[idx + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
             let lo = hex_nibble(bytes[idx + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
+            if ((hi << 4) | lo) == 0 {
+                return Err(ZeroTrustError::MalformedEncoding);
+            }
+            idx += 3;
+        } else {
+            idx += 1;
+        }
+    }
+    Ok(())
+}
+
+fn percent_decode_in_place(buf: &mut Vec<u8>) -> Result<bool, ZeroTrustError> {
+    let mut read = 0;
+    let mut write = 0;
+    let mut changed = false;
+    while read < buf.len() {
+        if buf[read] == b'%' {
+            if read + 2 >= buf.len() {
+                return Err(ZeroTrustError::MalformedEncoding);
+            }
+            let hi = hex_nibble(buf[read + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
+            let lo = hex_nibble(buf[read + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
             let val = (hi << 4) | lo;
             if val == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
-            out.push(val);
-            idx += 3;
+            buf[write] = val;
+            write += 1;
+            read += 3;
+            changed = true;
         } else {
-            if bytes[idx] == 0 {
+            if buf[read] == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
-            out.push(bytes[idx]);
-            idx += 1;
+            buf[write] = buf[read];
+            write += 1;
+            read += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| ZeroTrustError::MalformedEncoding)
+    buf.truncate(write);
+    Ok(changed)
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -304,76 +365,129 @@ pub struct DevicePosture {
     pub mtls_cert_valid: bool,
 }
 
-/// طلب وصول قصير العمر موقّع بـ `HMAC-SHA256` (بدل حقل `auth_ok: bool` غير الآمن).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedAccessRequest {
-    pub principal: String,
-    pub role: String,
-    pub audience: String,
-    pub expires_at: u64,
-    pub signature: [u8; 32],
+/// مدقّق ومُصدِر تأكيدات وصول الثقة الصفرية عبر `DomainHmacVerifier` (تأطير 64-بت مسبوق بالطول).
+#[derive(Debug)]
+pub struct ZeroTrustVerifier {
+    verifier: DomainHmacVerifier,
 }
 
-/// يُصدر تأكيد وصول قصير العمر موقّعًا بـ `HMAC-SHA256` بمفتاح التوقيع المشترك.
+impl ZeroTrustVerifier {
+    pub const fn new(signing_key: [u8; 32]) -> Self {
+        Self {
+            verifier: DomainHmacVerifier::new(
+                b"level20-zero-trust-access-v1",
+                "ZeroTrustVerifier",
+                signing_key,
+            ),
+        }
+    }
+
+    pub fn issue(
+        &self,
+        principal: &str,
+        role: &str,
+        audience: &str,
+        expires_at: u64,
+    ) -> SignedAccessRequest {
+        let exp = expires_at.to_be_bytes();
+        let signature = self.verifier.compute_tag(&[
+            principal.as_bytes(),
+            role.as_bytes(),
+            audience.as_bytes(),
+            &exp,
+        ]);
+        SignedAccessRequest {
+            principal: principal.to_string(),
+            role: role.to_string(),
+            audience: audience.to_string(),
+            expires_at,
+            signature,
+        }
+    }
+
+    fn verify_request(&self, assertion: &SignedAccessRequest) -> bool {
+        let exp = assertion.expires_at.to_be_bytes();
+        self.verifier.verify_tag(
+            &[
+                assertion.principal.as_bytes(),
+                assertion.role.as_bytes(),
+                assertion.audience.as_bytes(),
+                &exp,
+            ],
+            assertion.signature.as_slice(),
+        )
+    }
+}
+
+/// طلب وصول قصير العمر موقّع بـ `HMAC-SHA256` بحقول خاصة وتوقيع محجوب في `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAccessRequest {
+    principal: String,
+    role: String,
+    audience: String,
+    expires_at: u64,
+    signature: CtDigest32,
+}
+
+impl SignedAccessRequest {
+    pub fn from_wire_parts(
+        principal: impl Into<String>,
+        role: impl Into<String>,
+        audience: impl Into<String>,
+        expires_at: u64,
+        signature: [u8; 32],
+    ) -> Self {
+        Self {
+            principal: principal.into(),
+            role: role.into(),
+            audience: audience.into(),
+            expires_at,
+            signature: CtDigest32::new(signature),
+        }
+    }
+
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    pub const fn expires_at(&self) -> u64 {
+        self.expires_at
+    }
+
+    pub fn signature_bytes(&self) -> &[u8; 32] {
+        self.signature.as_bytes()
+    }
+}
+
+/// يُصدر تأكيد وصول قصير العمر موقّعًا بـ `HMAC-SHA256` عبر [`ZeroTrustVerifier`].
 pub fn issue_access_assertion(
-    signing_key: &[u8; 32],
+    verifier: &ZeroTrustVerifier,
     principal: &str,
     role: &str,
     audience: &str,
     expires_at: u64,
 ) -> SignedAccessRequest {
-    let signature = compute_assertion_mac(signing_key, principal, role, audience, expires_at);
-    SignedAccessRequest {
-        principal: principal.to_string(),
-        role: role.to_string(),
-        audience: audience.to_string(),
-        expires_at,
-        signature,
-    }
+    verifier.issue(principal, role, audience, expires_at)
 }
 
-fn compute_assertion_mac(
-    signing_key: &[u8; 32],
-    principal: &str,
-    role: &str,
-    audience: &str,
-    expires_at: u64,
-) -> [u8; 32] {
-    let Ok(mut mac) = HmacSha256::new_from_slice(signing_key) else {
-        return [0u8; 32];
-    };
-    mac.update(b"level20-zero-trust-access-v1\0");
-    mac.update(&(principal.len() as u16).to_be_bytes());
-    mac.update(principal.as_bytes());
-    mac.update(&(role.len() as u16).to_be_bytes());
-    mac.update(role.as_bytes());
-    mac.update(&(audience.len() as u16).to_be_bytes());
-    mac.update(audience.as_bytes());
-    mac.update(&expires_at.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
-/// يتحقق في كل طلب من: (1) التوقيع التشفيري بزمن ثابت، (2) الصلاحية الزمنية،
-/// (3) حالة الجهاز، و(4) مطابقة الدور والمورد وفق أقل امتياز.
+/// يتحقق في كل طلب بصفر تخصيص من: التوقيع التشفيري أولًا، ثم الصلاحية، ثم حالة الجهاز، ثم الدور والمورد.
 pub fn evaluate_zero_trust_access(
-    signing_key: &[u8; 32],
+    verifier: &ZeroTrustVerifier,
     assertion: &SignedAccessRequest,
     posture: DevicePosture,
     required_audience: &str,
     allowed_roles: &[&str],
     now: u64,
 ) -> Result<(), ZeroTrustError> {
-    let expected = compute_assertion_mac(
-        signing_key,
-        &assertion.principal,
-        &assertion.role,
-        &assertion.audience,
-        assertion.expires_at,
-    );
-    if !bool::from(assertion.signature.ct_eq(&expected)) {
+    if !verifier.verify_request(assertion) {
         return Err(ZeroTrustError::InvalidAssertionSignature);
     }
     if assertion.expires_at <= now {
@@ -387,11 +501,14 @@ pub fn evaluate_zero_trust_access(
             reason: "disk encryption, OS patch, and mTLS cert are all required",
         });
     }
-    if assertion.audience != required_audience || !allowed_roles.contains(&assertion.role.as_str())
-    {
+    if assertion.audience != required_audience {
         return Err(ZeroTrustError::AccessDenied {
-            principal: assertion.principal.clone(),
-            resource: required_audience.to_string(),
+            reason: AccessDenyReason::AudienceMismatch,
+        });
+    }
+    if !allowed_roles.contains(&assertion.role.as_str()) {
+        return Err(ZeroTrustError::AccessDenied {
+            reason: AccessDenyReason::RoleNotAllowed,
         });
     }
     Ok(())
@@ -416,23 +533,69 @@ pub struct GatewayAuditRecord {
     pub reason: &'static str,
 }
 
-/// بوابة خروج آمنة تطبّق سياسة النطاقات والمنافذ المسموحة وتُسجّل كل قرار للتدقيق.
-#[derive(Debug, Clone)]
-pub struct OutboundGateway {
-    blocked_suffixes: Vec<String>,
-    allowed_ports: Vec<u16>,
-    audit_log: Vec<GatewayAuditRecord>,
+/// واجهة مصرف تدقيق (`AuditSink`) لبث قرارات البوابة إلى تخزين دائم دون `Vec` غير محدود.
+pub trait AuditSink {
+    fn record(&mut self, entry: GatewayAuditRecord);
 }
 
-impl OutboundGateway {
-    pub fn new(blocked_suffixes: Vec<String>, allowed_ports: Vec<u16>) -> Self {
+/// مصرف تدقيق حلقي محدود السعة للاختبارات والمراقبة المحلية.
+#[derive(Debug, Clone)]
+pub struct BoundedRingAuditSink {
+    capacity: usize,
+    entries: VecDeque<GatewayAuditRecord>,
+}
+
+impl BoundedRingAuditSink {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: VecDeque::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &GatewayAuditRecord> {
+        self.entries.iter()
+    }
+}
+
+impl AuditSink for BoundedRingAuditSink {
+    fn record(&mut self, entry: GatewayAuditRecord) {
+        if self.entries.len() >= self.capacity {
+            let _ = self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+    }
+}
+
+/// بوابة خروج آمنة تطبّق سياسة النطاقات والمنافذ وتبث كل قرار إلى [`AuditSink`].
+#[derive(Debug, Clone)]
+pub struct OutboundGateway<S: AuditSink> {
+    blocked_suffixes: Vec<String>,
+    allowed_ports: Vec<u16>,
+    audit_sink: S,
+}
+
+impl<S: AuditSink> OutboundGateway<S> {
+    pub fn new(blocked_suffixes: Vec<String>, allowed_ports: Vec<u16>, audit_sink: S) -> Self {
         Self {
             blocked_suffixes: blocked_suffixes
                 .into_iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect(),
             allowed_ports,
-            audit_log: Vec::new(),
+            audit_sink,
         }
     }
 
@@ -455,7 +618,7 @@ impl OutboundGateway {
             (true, "allowed_corporate_egress")
         };
 
-        self.audit_log.push(GatewayAuditRecord {
+        self.audit_sink.record(GatewayAuditRecord {
             timestamp,
             src_ip,
             domain: normalized,
@@ -475,7 +638,7 @@ impl OutboundGateway {
         })
     }
 
-    pub fn audit_log(&self) -> &[GatewayAuditRecord] {
-        &self.audit_log
+    pub fn audit_sink(&self) -> &S {
+        &self.audit_sink
     }
 }

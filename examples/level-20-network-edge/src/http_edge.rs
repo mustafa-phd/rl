@@ -28,18 +28,18 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
-/// أخطاء حافة `HTTP` والوسيط العكسي وموازن الأحمال.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// أخطاء حافة `HTTP` والوسيط العكسي وموازن الأحمال (صفرية التخصيص قبل المصادقة).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum HttpEdgeError {
     #[error("ambiguous HTTP/1.1 framing: both Content-Length and Transfer-Encoding present")]
     ConflictingFramingHeaders,
     #[error("multiple Content-Length headers with conflicting values")]
     DuplicateContentLength,
-    #[error("invalid Content-Length value `{value}`")]
-    InvalidContentLength { value: String },
-    #[error("unsupported or malformed Transfer-Encoding `{value}`")]
-    InvalidTransferEncoding { value: String },
+    #[error("invalid Content-Length value at header index {header_index}")]
+    InvalidContentLength { header_index: usize },
+    #[error("unsupported or malformed Transfer-Encoding at header index {header_index}")]
+    InvalidTransferEncoding { header_index: usize },
     #[error("HTTP/2 MAX_CONCURRENT_STREAMS limit ({limit}) exceeded")]
     MaxConcurrentStreamsExceeded { limit: u32 },
     #[error("HTTP/2 rapid RST_STREAM abuse detected ({resets} resets in window)")]
@@ -61,28 +61,21 @@ pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFrami
     let mut content_length: Option<u64> = None;
     let mut has_chunked = false;
 
-    for &(raw_name, raw_value) in headers {
+    for (header_index, &(raw_name, raw_value)) in headers.iter().enumerate() {
         if raw_name.eq_ignore_ascii_case("transfer-encoding") {
             let trimmed = raw_value.trim();
             if !trimmed.eq_ignore_ascii_case("chunked") {
-                return Err(HttpEdgeError::InvalidTransferEncoding {
-                    value: trimmed.to_string(),
-                });
+                return Err(HttpEdgeError::InvalidTransferEncoding { header_index });
             }
             has_chunked = true;
         } else if raw_name.eq_ignore_ascii_case("content-length") {
             let trimmed = raw_value.trim();
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(HttpEdgeError::InvalidContentLength {
-                    value: trimmed.to_string(),
-                });
+                return Err(HttpEdgeError::InvalidContentLength { header_index });
             }
-            let parsed =
-                trimmed
-                    .parse::<u64>()
-                    .map_err(|_| HttpEdgeError::InvalidContentLength {
-                        value: trimmed.to_string(),
-                    })?;
+            let parsed = trimmed
+                .parse::<u64>()
+                .map_err(|_| HttpEdgeError::InvalidContentLength { header_index })?;
             if let Some(prev) = content_length
                 && prev != parsed
             {
@@ -256,23 +249,51 @@ pub enum BackendState {
     Ejected,
 }
 
-/// عقدة خادم خلفي داخل موازن أحمال طبقة 7.
+/// عقدة خادم خلفي داخل موازن أحمال طبقة 7 بحقول خاصة تمنع تجاوز إعادة بناء حلقة التجزئة.
+///
+/// ```compile_fail,E0616
+/// use level_20_network_edge::http_edge::{BackendNode, BackendState};
+///
+/// let mut node = BackendNode::healthy("app-1");
+/// // ❌ خطأ ترجمة E0616: الحقل state خاص لمنع تعديل الحالة خارج L7LoadBalancer
+/// node.state = BackendState::Ejected;
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendNode {
-    pub id: String,
-    pub state: BackendState,
-    pub inflight: u32,
-    pub consecutive_failures: u32,
+    id: String,
+    state: BackendState,
+    inflight: u32,
+    consecutive_failures: u32,
 }
 
 impl BackendNode {
     pub fn healthy(id: impl Into<String>) -> Self {
+        Self::healthy_with_inflight(id, 0)
+    }
+
+    pub fn healthy_with_inflight(id: impl Into<String>, inflight: u32) -> Self {
         Self {
             id: id.into(),
             state: BackendState::Healthy,
-            inflight: 0,
+            inflight,
             consecutive_failures: 0,
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub const fn state(&self) -> BackendState {
+        self.state
+    }
+
+    pub const fn inflight(&self) -> u32 {
+        self.inflight
+    }
+
+    pub const fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
     }
 }
 
@@ -351,6 +372,36 @@ impl L7LoadBalancer {
             node.state = BackendState::Healthy;
             node.consecutive_failures = 0;
             self.rebuild_ring();
+        }
+    }
+
+    /// يحدّث عدّاد الطلبات الجارية لعقدة عبر موازن الأحمال دون تعريض الحقول الداخلية.
+    pub fn set_inflight(&mut self, backend_id: &str, inflight: u32) -> bool {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.inflight = inflight;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// يزيد عدّاد الطلبات الجارية لعقدة بمقدار واحد بأمان ضد الفيضان.
+    pub fn increment_inflight(&mut self, backend_id: &str) -> bool {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.inflight = node.inflight.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// ينقص عدّاد الطلبات الجارية لعقدة بمقدار واحد بأمان ضد الطفح السفلي.
+    pub fn decrement_inflight(&mut self, backend_id: &str) -> bool {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.inflight = node.inflight.saturating_sub(1);
+            true
+        } else {
+            false
         }
     }
 

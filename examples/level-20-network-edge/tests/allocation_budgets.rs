@@ -92,3 +92,297 @@ fn level_20_network_edge_zero_alloc_hot_paths() {
     });
     assert!(backoff >= 800);
 }
+
+#[test]
+fn level_20_pre_auth_reject_paths_are_zero_alloc() {
+    use level_20_network_edge::http_edge::{HttpEdgeError, validate_http1_framing};
+    use level_20_network_edge::routing_dns_edge::{EdgeCache, RoutingEdgeError};
+    use level_20_network_edge::zero_trust_security::{
+        AccessDenyReason, DevicePosture, ZeroTrustError, ZeroTrustVerifier,
+        evaluate_zero_trust_access,
+    };
+    use std::collections::BTreeMap;
+
+    // 1) RoutingEdgeError::CachePoisoningHeader reject path
+    let mut poison_hdrs = BTreeMap::new();
+    poison_hdrs.insert("X-Forwarded-Host".to_string(), "evil.test".to_string());
+    let poison_res = ALLOC.assert_zero_allocs("EdgeCache::build_cache_key(poison)", || {
+        EdgeCache::build_cache_key("cdn.example", "/app.js", &["Accept-Encoding"], &poison_hdrs)
+    });
+    assert_eq!(
+        poison_res,
+        Err(RoutingEdgeError::CachePoisoningHeader {
+            header: "x-forwarded-host",
+        })
+    );
+
+    // 2) HttpEdgeError invalid Content-Length and Transfer-Encoding reject paths
+    let bad_cl = ALLOC.assert_zero_allocs("validate_http1_framing(bad_cl)", || {
+        validate_http1_framing(&[("Content-Length", "not-a-number")])
+    });
+    assert_eq!(
+        bad_cl,
+        Err(HttpEdgeError::InvalidContentLength { header_index: 0 })
+    );
+
+    let bad_te = ALLOC.assert_zero_allocs("validate_http1_framing(bad_te)", || {
+        validate_http1_framing(&[("Transfer-Encoding", "gzip")])
+    });
+    assert_eq!(
+        bad_te,
+        Err(HttpEdgeError::InvalidTransferEncoding { header_index: 0 })
+    );
+
+    // 3) ZeroTrustError::AccessDenied reject path
+    let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
+    let assertion = verifier.issue("eng-42", "viewer", "prod-admin", 200);
+    let healthy = DevicePosture {
+        disk_encrypted: true,
+        os_patch_current: true,
+        mtls_cert_valid: true,
+    };
+    let denied = ALLOC.assert_zero_allocs("evaluate_zero_trust_access(role_denied)", || {
+        evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 150)
+    });
+    assert_eq!(
+        denied,
+        Err(ZeroTrustError::AccessDenied {
+            reason: AccessDenyReason::RoleNotAllowed,
+        })
+    );
+}
+
+#[test]
+fn level_20_expanded_hot_paths_stay_within_allocation_budgets() {
+    use level_20_network_edge::cloud_primitives::WorkflowEngine;
+    use level_20_network_edge::http_edge::{BackendNode, L7LoadBalancer};
+    use level_20_network_edge::ip_link::{FiveTuple, TransportProto};
+    use level_20_network_edge::routing_dns_edge::{
+        AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, EdgeCache, RoaRecord,
+        compute_ds_digest, decode_dns_qname, decode_dns_qname_into, select_anycast_pop,
+        select_best_bgp_path, sign_rrset_mac, verify_dnssec_chain,
+    };
+    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
+    use level_20_network_edge::tls_pqc_tunnels::{WireGuardCryptokeyRouter, WireGuardPeer};
+    use level_20_network_edge::transport::SynCookieEngine;
+    use level_20_network_edge::zero_trust_security::{
+        DevicePosture, FirewallAction, FirewallRule, PacketMeta, StatefulFirewall,
+        TrafficDirection, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
+    };
+    use std::net::SocketAddr;
+
+    // BGP + Anycast
+    let prefix = Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24).unwrap();
+    let roas = [RoaRecord {
+        prefix,
+        max_length: 24,
+        origin_asn: 64512,
+    }];
+    let routes = [BgpRoute {
+        prefix,
+        local_pref: 150,
+        as_path: vec![65003, 64512],
+        origin: BgpOrigin::Igp,
+        med: 20,
+        peer_id: 3,
+    }];
+    let best = ALLOC.assert_zero_allocs("select_best_bgp_path", || {
+        select_best_bgp_path(64500, &routes, &roas)
+    });
+    assert_eq!(best.unwrap().peer_id, 3);
+
+    let pops = [
+        AnycastPop {
+            id: "fra-01".into(),
+            healthy: true,
+            weight: 100,
+        },
+        AnycastPop {
+            id: "lhr-01".into(),
+            healthy: true,
+            weight: 100,
+        },
+    ];
+    let pop = ALLOC.assert_zero_allocs("select_anycast_pop", || {
+        select_anycast_pop(0xDEAD_BEEF, &pops)
+    });
+    assert!(pop.is_ok());
+
+    // DNSSEC + DNS QNAME stack decoding + CacheDirectives + EdgeCache hit
+    let key = b"child-zone-dnskey-material-32bytes";
+    let ds = ALLOC.assert_zero_allocs("compute_ds_digest", || {
+        compute_ds_digest("EXAMPLE.COM", key)
+    });
+    let rdata = [93, 184, 216, 34];
+    let sig = ALLOC.assert_zero_allocs("sign_rrset_mac", || {
+        sign_rrset_mac(key, "EXAMPLE.COM", 1, 1000, 2000, &rdata)
+    });
+    let verified = ALLOC.assert_zero_allocs("verify_dnssec_chain", || {
+        verify_dnssec_chain("EXAMPLE.COM", &ds, key, 1, 1000, 2000, 1500, &rdata, &sig)
+    });
+    assert!(verified.is_ok());
+
+    let loop_pkt = [0xC0u8, 0x00];
+    let loop_err =
+        ALLOC.assert_zero_allocs("decode_dns_qname(loop)", || decode_dns_qname(&loop_pkt, 0));
+    assert!(loop_err.is_err());
+
+    let valid_pkt = [
+        7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+    ];
+    let mut name_buf = [0u8; 255];
+    let decoded_len = ALLOC.assert_zero_allocs("decode_dns_qname_into", || {
+        decode_dns_qname_into(&valid_pkt, 0, &mut name_buf)
+    });
+    assert_eq!(decoded_len, Ok(("example.com", valid_pkt.len())));
+
+    let dirs = ALLOC.assert_zero_allocs("CacheDirectives::parse", || {
+        CacheDirectives::parse("public, s-maxage=60, stale-while-revalidate=30")
+    });
+    let mut cache = EdgeCache::new();
+    assert!(cache.store("cdn:/app.js".into(), b"body".to_vec(), dirs, 100));
+    let hit = ALLOC.assert_zero_allocs("EdgeCache::lookup(hit)", || {
+        cache.lookup("cdn:/app.js", 120)
+    });
+    assert!(matches!(hit, CacheDecision::HitFresh(_)));
+
+    // SYN cookie verify + L7LoadBalancer + WireGuard
+    let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+    let engine = SynCookieEngine::new([0x5Au8; 32]);
+    let cookie = engine.issue(client, 443, 777, 10);
+    let syn_ok = ALLOC.assert_zero_allocs("SynCookieEngine::verify", || {
+        engine.verify(client, 443, 778, cookie.wrapping_add(1), 10)
+    });
+    assert!(syn_ok.is_ok());
+
+    let lb = L7LoadBalancer::new(
+        vec![
+            BackendNode::healthy_with_inflight("app-1", 10),
+            BackendNode::healthy_with_inflight("app-2", 2),
+        ],
+        2,
+        16,
+    );
+    assert!(
+        ALLOC
+            .assert_zero_allocs("L7LoadBalancer::select_p2c", || lb.select_p2c(42))
+            .is_ok()
+    );
+    assert!(
+        ALLOC
+            .assert_zero_allocs("L7LoadBalancer::select_consistent", || {
+                lb.select_consistent("user:1001")
+            })
+            .is_ok()
+    );
+
+    let peer_a = [0xA1u8; 32];
+    let wg = WireGuardCryptokeyRouter::new(
+        vec![WireGuardPeer {
+            public_key: peer_a,
+            allowed_ips: vec![Ipv4Cidr::new(Ipv4Addr::new(10, 20, 0, 0), 16).unwrap()],
+        }],
+        [0x44u8; 32],
+    );
+    let wg_cookie = wg.issue_stateless_cookie(Ipv4Addr::new(198, 51, 100, 7), 50);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("WireGuard::route_outbound", || {
+            wg.route_outbound(Ipv4Addr::new(10, 20, 1, 1))
+        }),
+        Some(peer_a)
+    );
+    assert!(ALLOC.assert_zero_allocs("WireGuard::verify_inbound", || {
+        wg.verify_inbound_source(&peer_a, Ipv4Addr::new(10, 20, 1, 1))
+    }));
+    assert!(
+        ALLOC
+            .assert_zero_allocs("WireGuard::verify_cookie", || {
+                wg.verify_stateless_cookie(Ipv4Addr::new(198, 51, 100, 7), &wg_cookie, 50)
+            })
+            .is_ok()
+    );
+
+    // StatefulFirewall + WAF + ZeroTrust allow + extract_tag_inner + WorkflowEngine replay
+    let mut fw = StatefulFirewall::new(
+        vec![FirewallRule {
+            direction: TrafficDirection::Egress,
+            proto: TransportProto::Tcp,
+            dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
+            dst_port: 443,
+            action: FirewallAction::Allow,
+        }],
+        60,
+    );
+    let syn_pkt = PacketMeta {
+        direction: TrafficDirection::Egress,
+        tuple: FiveTuple {
+            src_ip: Ipv4Addr::new(10, 0, 1, 5),
+            src_port: 50_000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 443,
+            proto: TransportProto::Tcp,
+        },
+        tcp_syn: true,
+        tcp_ack: false,
+        tcp_fin_or_rst: false,
+    };
+    assert_eq!(fw.evaluate(syn_pkt, 10), FirewallAction::Allow);
+    let established = PacketMeta {
+        tcp_syn: false,
+        tcp_ack: true,
+        ..syn_pkt
+    };
+    assert_eq!(
+        ALLOC.assert_zero_allocs("StatefulFirewall::evaluate(established)", || {
+            fw.evaluate(established, 12)
+        }),
+        FirewallAction::Allow
+    );
+
+    let waf_err = ALLOC.assert_zero_allocs("inspect_waf_request(null_byte_reject)", || {
+        inspect_waf_request("/files/a%00.png", 5, 2048)
+    });
+    assert!(waf_err.is_err());
+    let (clean_res, clean_allocs) =
+        ALLOC.measure_stats(|| inspect_waf_request("/api/v1/orders?page=2", 5, 2048));
+    assert!(clean_res.is_ok());
+    assert!(
+        clean_allocs.allocs <= 1,
+        "clean WAF request allocated {} times",
+        clean_allocs.allocs
+    );
+
+    let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
+    let assertion = verifier.issue("eng-42", "sre", "prod-admin", 200);
+    let healthy = DevicePosture {
+        disk_encrypted: true,
+        os_patch_current: true,
+        mtls_cert_valid: true,
+    };
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(allow)", || {
+            evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 150)
+        }),
+        Ok(())
+    );
+
+    let tag = ALLOC.assert_zero_allocs("extract_tag_inner", || {
+        extract_tag_inner("<methodName>edge.ping</methodName>", "methodName")
+    });
+    assert_eq!(tag, Some("edge.ping"));
+
+    let mut wf = WorkflowEngine::new();
+    let _ = wf
+        .run_step(
+            "reserve_stock",
+            "release_stock",
+            || Ok("res-77".to_string()),
+        )
+        .unwrap();
+    let replay_res = ALLOC.assert_zero_allocs("WorkflowEngine::run_step(replay)", || {
+        wf.run_step("reserve_stock", "release_stock", || {
+            Ok("should-not-run".to_string())
+        })
+    });
+    assert_eq!(replay_res.unwrap().as_ref(), "res-77");
+}

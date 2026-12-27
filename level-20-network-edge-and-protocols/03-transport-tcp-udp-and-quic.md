@@ -53,7 +53,7 @@ println!("peak={after_slow_start} after_loss={cwnd}");
 **شرح خطوةً بخطوة:**
 1. تضاعف البداية البطيئة `cwnd` من `4` إلى `8` مقاطع (`MSS`) حتى تبلغ عتبة `ssthresh`.
 2. عند رصد فقدان حزمة تنخفض العتبة والنافذة معًا إلى النصف (`4`) لإنهاء الاختناق (تخفيض ضربي).
-3. في التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) يولّد `SynCookieEngine` رقم التتابع عبر رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) ويتحقق منه بزمن ثابت دون حجز جدول حالة للطلبات المزيّفة.
+3. في التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) يولّد `SynCookieEngine` رقم التتابع عبر `DomainHmacVerifier` (`secret-primitives`) بحجب المفتاح في `Debug` وتصفيره تلقائيًا، ويتحقق منه بزمن ثابت دون حجز جدول حالة للطلبات المزيّفة.
 
 ---
 
@@ -105,7 +105,7 @@ println!("len1={} len2={}", decode_varint_len(0x25), decode_varint_len(0x7B));
 **شرح خطوةً بخطوة:**
 1. يعتمد `QUIC` ترميز **الأعداد الصحيحة متغيرة الطول (`VarInt`)** حيث يحدّد البتّان العلويان طول الحقل (`1` أو `2` أو `4` أو `8` بايتات).
 2. يعيد `0x25` طول بايت واحد (`00` في البتّين العلويين) ويعيد `0x7B` طول بايتين (`01` في البتّين العلويين).
-3. يعمل الفك في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) بصفر تخصيص معزولًا لكل تدفق ومع هجرة `Connection ID`.
+3. يعمل الفك في [`examples/level-20-network-edge/src/transport.rs`](../examples/level-20-network-edge/src/transport.rs) بصفر تخصيص معزولًا لكل تدفق، مع سقف صارم لعدد التدفقات وبايتات التخزين المعلّقة ورموز `0-RTT` عبر `BoundedTtlStore` وإصدار رمز إعادة المحاولة من نوع `CtDigest32`.
 
 ---
 
@@ -143,9 +143,16 @@ println!("post={post} get1={get1} replay={replay}");
 
 ```rust
 // ❌ [runtime] قبول طلب دفع غير متكافئ في 0-RTT يفتح ثغرة إعادة تشغيل مالية
-let is_idempotent = false;
-let executed_in_zero_rtt = true;
-assert!(!(executed_in_zero_rtt && !is_idempotent), "ثغرة إعادة تشغيل 0-RTT على عملية غير متكافئة!");
+fn admit_zero_rtt_buggy(_is_idempotent: bool, nonce: u64, seen: &mut Vec<u64>) -> bool {
+    if seen.contains(&nonce) {
+        return false;
+    }
+    seen.push(nonce);
+    true
+}
+let mut seen = Vec::new();
+let admitted_payment = admit_zero_rtt_buggy(false, 42, &mut seen);
+assert!(!admitted_payment, "ثغرة إعادة تشغيل 0-RTT على عملية غير متكافئة!");
 ```
 
 ---
@@ -187,7 +194,7 @@ println!("byte_len={byte_len}");
 ## ملحق التحصين الإنتاجي: صلابة طبقة النقل على الحافة
 
 - **مقاومة فيضان `SYN`:** فعّل `SYN Cookies` على مستوى النواة (`tcp_syncookies`) ولا تحجز ذاكرة تطبيقية قبل إتمام المصافحة الثلاثية.
-- **حماية `UDP` و`QUIC`:** افرض سقف التضخيم `3x` قبل التحقق من العنوان، واستخدم رمز `Retry` مصادَقًا بـ `HMAC` ونافذة صلاحية قصيرة عند ارتفاع الحمل.
+- **حماية `UDP` و`QUIC`:** افرض سقف التضخيم `3x` قبل التحقق من العنوان، واستخدم رمز `Retry` مصادَقًا برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) ونافذة صلاحية قصيرة عند ارتفاع الحمل.
 - **عزل `0-RTT`:** امنع `0-RTT` عن كل نقطة نهاية تغيّر الحالة، ووسم الطلبات القادمة عبر `0-RTT` بترويسة `Early-Data: 1` (`RFC 8470`) ليتمكن الخادم من رفضها بـ `425 Too Early`.
 - **ضبط `TIME_WAIT` والازدحام:** تجنّب تعطيل `TIME_WAIT` عشوائيًا، واستخدم `BBR` أو `CUBIC` مع مراقبة نسب إعادة الإرسال والكمون المئيني (`p99`).
 

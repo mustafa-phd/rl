@@ -56,7 +56,7 @@ println!("backpressure={backpressure_triggered}");
 **شرح خطوةً بخطوة:**
 1. عند وصول طول الطابور إلى السعة القصوى (`100`) يرفض الطابور الإدخال الجديد بدل استهلاك الذاكرة بلا حد.
 2. يستجيب المنتج للضغط العكسي بالتراجع أو بإرجاع `503 Service Unavailable` للعميل.
-3. ينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والإقرار/الرفض والعزل التلقائي في `DLQ`.
+3. ينفّذ [`EdgeQueue`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإدخال غير المكرّر ومهلة الظهور والإقرار/الرفض والعزل التلقائي في `DLQ` مع تقييد `dlq` وسجل المفاتيح المقرّ بها عبر `BoundedTtlStore`.
 
 ---
 
@@ -78,7 +78,7 @@ println!("rollback={rollback:?}");
 **شرح خطوةً بخطوة:**
 1. يُسجّل لكل خطوة ناجحة إجراء التعويض المقابل لها في سجل الخطوات الدائم.
 2. عند فشل خطوة لاحقة، تُنفَّذ التعويضات بالترتيب العكسي (`cancel_label` ثم `refund_card` ثم `release_stock`).
-3. ينفّذ [`WorkflowEngine`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`compute_backoff_ms`](../examples/level-20-network-edge/src/cloud_primitives.rs) إعادة التشغيل الحتمية والتعويض العكسي والتراجع الأسيّ مع التشويش.
+3. ينفّذ [`WorkflowEngine`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`compute_backoff_ms`](../examples/level-20-network-edge/src/cloud_primitives.rs) إعادة التشغيل الحتمية بصفر تخصيص عند التكرار (`Arc<str>`) والتعويض العكسي والتراجع الأسيّ مع التشويش.
 
 ---
 
@@ -100,7 +100,7 @@ println!("logs_prefix_count={count}");
 **شرح خطوةً بخطوة:**
 1. الاستعلام ببادئة `"logs/"` يرشّح المفاتيح في الفضاء المسطّح دون وجود بنية مجلدات فعلية.
 2. تتيح هذه البنية توزيع المفاتيح أفقيًا عبر آلاف الخوادم بسهولة عالية.
-3. ينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإصدارات والرفع متعدد الأجزاء وفحص `SHA-256` وحظر الوصول العام.
+3. ينفّذ [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives.rs) الإصدارات والرفع متعدد الأجزاء بسقوف سعة عبر `BoundedTtlStore` وفحص `SHA-256` وحظر الوصول العام.
 
 ---
 
@@ -125,7 +125,7 @@ println!("presigned_valid={valid}");
 **شرح خطوةً بخطوة:**
 1. رغم أن الرابط لم تنتهِ صلاحيته (`900 < 1000`)، فإن تغيير طريقة `HTTP` من `GET` إلى `PUT` يبطله فورًا.
 2. يُقارن التوقيع التشفيري `HMAC-SHA256` بزمن ثابت لمنع تسريب معلومات التوقيت.
-3. ينفّذ [`sign_presigned_s3_request`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`verify_presigned_s3_request`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق مفاتيح التوقيع المسبق والتحقق الكامل بزمن ثابت.
+3. ينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`verify_presigned_s3_request`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير الوسطية (`SecretKeyBytes<32>`) ورفض محارف العودة والسطر الجديد وحقول خاصة في `PresignedS3Request` مع التحقق من التوقيع التشفيري أولًا قبل فحص الانتهاء.
 
 ---
 
@@ -154,16 +154,15 @@ println!("b0={b0} b3={b3} b9={b9}");
 
 ### خطأ قريب
 
-إصدار رابط `S3` مسبق التوقيع بعمر طويل جدًا أو فتح الوصول العام (`public_read = true`) على دلو يحتوي بيانات خاصة يُعرّض البيانات للتسريب الدائم:
+فحص انتهاء صلاحية رابط `S3` مسبق التوقيع قبل التحقق من توقيع `SigV4` يكشف معلومات التوقيت لطلب مزوّر بدل رفضه فورًا كتوقيع غير صالح:
 
 ```rust
-// ❌ [runtime] تفعيل القراءة العامة على دلو خاص محمي بـ Public Access Block خطأ أمني جسيم
-let public_access_blocked = true;
-let requested_public_read = true;
-assert!(
-    !(public_access_blocked && requested_public_read),
-    "يجب رفض أي طلب قراءة عامة عندما يكون Public Access Block مفعّلًا!"
-);
+// ❌ [runtime] فحص انتهاء الصلاحية قبل التحقق من توقيع SigV4 يكشف صلاحية التوقيت لطلب مزوّر
+fn verify_order_buggy(sig_ok: bool, expired: bool) -> &'static str {
+    if expired { "expired" } else if !sig_ok { "invalid_sig" } else { "ok" }
+}
+let err = verify_order_buggy(false, true);
+assert_eq!(err, "invalid_sig", "يجب التحقق من التوقيع التشفيري أولًا قبل فحص الانتهاء!");
 ```
 
 ---

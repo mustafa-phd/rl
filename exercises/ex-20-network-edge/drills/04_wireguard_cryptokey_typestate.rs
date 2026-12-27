@@ -1,4 +1,4 @@
-//! تدريب 04 — حراسة توجيه نفق `WireGuard` بـ `Typestate` وإثبات مصافحة `Noise` (`E0599` / `E0382`).
+//! تدريب 04 — حراسة توجيه نفق `WireGuard` بـ `Typestate` وإثبات مصافحة `Noise` (`E0599`).
 //!
 //! المهمة: تحاول `forward_tunnel_packet` استدعاء `forward` على جلسة غير مصادَقة `WgSession<Unauthenticated>`،
 //! فيرفضها المترجم (`E0599`). أصلح الدالة لاستصدار `HandshakeProof` واحد واستدعاء `authenticate`
