@@ -54,6 +54,12 @@ fn grpc_web_decode_limits_rejects_invalid_and_inverted_bounds() {
     assert_eq!(limits.max_frame_bytes(), 1024);
     assert_eq!(limits.max_frames(), 16);
     assert_eq!(limits.max_total_bytes(), 4096);
+    let wire = encode_grpc_web_frames(&[
+        GrpcWebFrame::Data(b"ping".to_vec()),
+        GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]),
+    ])
+    .expect("valid frames");
+    assert!(decode_grpc_web_frames(&wire, limits).is_ok());
 }
 
 #[test]

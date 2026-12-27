@@ -114,12 +114,12 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 /// ويحجب قيمته الخام عند تنسيق `Debug` لمنع تسريب الأسرار في السجلات أو رسائل الذعر،
 /// ويحذف `PartialEq`/`Eq` المشتقين قصيري الدائرة ويصفّر المخزن عند الإسقاط (`Drop`).
 ///
-/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
-/// ```compile_fail,E0451
+/// محاولة الوصول إلى الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0616`):
+/// ```compile_fail,E0616
 /// use ex_05_web_db::EnvSecret;
 ///
-/// fn forge() -> EnvSecret {
-///     EnvSecret { 0: Vec::new() }
+/// fn leak_inner(secret: &EnvSecret) {
+///     let _ = &secret.0;
 /// }
 /// ```
 pub struct EnvSecret(SecretBuffer);

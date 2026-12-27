@@ -96,10 +96,8 @@ def verify_short_fn_main_wrappers(
         expectation, compile_mode = classify_block(block)
         if compile_mode != "bin":
             continue
-        body_l = block.body.lstrip()
-        is_external = any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES)
         is_opening_runnable = False
-        if not seen_opening_runnable and expectation == "positive" and not is_external:
+        if not seen_opening_runnable and expectation == "positive":
             seen_opening_runnable = True
             is_opening_runnable = True
         if is_l1_1 and cargo_closing_line is not None and block.line_no >= cargo_closing_line:
@@ -170,6 +168,71 @@ def verify_short_fn_main_wrappers(
                 f"({non_empty_count} non-empty lines <= {max_lines}) wraps code in `fn main()`; "
                 "omit `fn main()` boilerplate and rely on background auto-wrapping"
             )
+
+
+def verify_opening_fn_main_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_non_empty_lines: int = OPENING_FN_MAIN_MAX_LINES,
+) -> None:
+    """Require every course lesson's first runnable Rust block to be a complete `fn main()` program.
+
+    Applies across all course lessons (`level-01-*` through `level-12-*` and `principal-judgment/`,
+    excluding `README.md` and `exercises/`). Ensures the opening runnable program defines a top-level
+    `fn main(...)` within `<= max_non_empty_lines` (default 15) non-empty lines while mid-lesson
+    concept snippets remain unwrapped (enforced by `verify_short_fn_main_wrappers`).
+    """
+    rel = file_path.relative_to(repo_root)
+    if not is_course_lesson_path(rel):
+        return
+    rel_posix = rel.as_posix()
+
+    opening_block = None
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        lowered_tokens = {tok.lower() for tok in block.info_tokens}
+        if lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS:
+            continue
+        first_nonempty = next(
+            (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
+        )
+        if first_nonempty.startswith("// [أداة:") and "build.rs" in first_nonempty.lower():
+            continue
+        expectation, compile_mode = classify_block(block)
+        if expectation != "positive" or compile_mode != "bin":
+            continue
+        opening_block = block
+        break
+
+    if opening_block is None:
+        errors.append(
+            f"{rel_posix}:1: opening-fn-main lint: lesson has no runnable positive Rust "
+            f"opening block; add a complete paste-and-run `fn main()` program "
+            f"(<= {max_non_empty_lines} non-empty lines)"
+        )
+        return
+
+    non_empty_count = sum(1 for ln in opening_block.body.splitlines() if ln.strip())
+    sym_idx = symbol_index_via_audit(opening_block.body)
+    has_top_level_main = sym_idx.parse_ok and any(
+        fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions
+    )
+    if not has_top_level_main:
+        errors.append(
+            f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's first runnable "
+            "Rust block must be a complete paste-and-run `fn main()` program "
+            f"(<= {max_non_empty_lines} non-empty lines)"
+        )
+    if non_empty_count > max_non_empty_lines:
+        errors.append(
+            f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's opening "
+            f"`fn main()` block has {non_empty_count} non-empty lines "
+            f"(exceeds max <= {max_non_empty_lines}); keep the opening program concise"
+        )
 
 
 def _has_println_output_comment(raw_body: str) -> bool:

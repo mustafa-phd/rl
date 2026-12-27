@@ -126,6 +126,12 @@ fn gateway_config_try_new_rejects_zero_and_excessive_limits() {
     assert_eq!(cfg.policy_leeway_secs(), 15);
     assert_eq!(cfg.graphql(), gql);
     assert_eq!(cfg.grpc_web(), grpc);
+    let valid_pragmas = [
+        PragmaCmd::BusyTimeout(5_000),
+        PragmaCmd::JournalModeWal,
+        PragmaCmd::ForeignKeys(true),
+    ];
+    assert!(HardenedGateway::try_new(cfg, [0x11; 32], TOKEN_KEY, &valid_pragmas).is_ok());
 }
 
 #[test]
