@@ -56,14 +56,14 @@ pub fn inspect_foreign_mods(parsed: &ParsedSource) -> ForeignModSummary {
             match fi {
                 ForeignItem::Fn(f) => out.functions.push(ForeignFnInfo {
                     name: f.sig.ident.to_string(),
-                    abi: abi.clone(),
+                    abi: abi.as_ref().map(Arc::clone),
                     is_unsafe_block,
                     is_variadic: f.sig.variadic.is_some(),
                     line: f.sig.ident.span().start().line.max(1),
                 }),
                 ForeignItem::Static(s) => out.statics.push(ForeignStaticInfo {
                     name: s.ident.to_string(),
-                    abi: abi.clone(),
+                    abi: abi.as_ref().map(Arc::clone),
                     is_mut: matches!(s.mutability, syn::StaticMutability::Mut(_)),
                     is_unsafe_block,
                     line: s.ident.span().start().line.max(1),

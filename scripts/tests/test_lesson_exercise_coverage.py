@@ -100,6 +100,29 @@ class TestLessonExerciseCoverage(unittest.TestCase):
                 any("lesson-exercise-coverage lint" in e and "03-unmapped.md" in e for e in errors)
             )
 
+    def test_synthetic_markdown_fixture_without_exercises_dir_skips_default_coverage(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lvl = root / "level-01-foundations"
+            lvl.mkdir(parents=True)
+            (lvl / "99-demo.md").write_text("# Demo\n", encoding="utf-8")
+
+            errors_without_exercises: list[str] = []
+            verify_course.verify_lesson_exercise_coverage(root, errors_without_exercises)
+            self.assertEqual(errors_without_exercises, [])
+
+            (root / "exercises").mkdir(parents=True)
+            errors_with_exercises: list[str] = []
+            verify_course.verify_lesson_exercise_coverage(root, errors_with_exercises)
+            self.assertTrue(
+                any(
+                    "lesson-exercise-coverage lint" in e and "99-demo.md" in e
+                    for e in errors_with_exercises
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

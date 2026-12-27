@@ -344,6 +344,8 @@ def verify_lesson_exercise_coverage(
     coverage_map: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> None:
     """Verify every non-appendix lesson across all levels maps to starter exercise module(s) with tests."""
+    if coverage_map is None and not (repo_root / "exercises").is_dir():
+        return
     mapping = LESSON_EXERCISE_COVERAGE if coverage_map is None else coverage_map
     discovered = discover_non_appendix_lessons(repo_root)
     if not discovered:
