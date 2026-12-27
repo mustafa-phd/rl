@@ -38,14 +38,6 @@ _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
 _MAX_VERIFIER_MODULE_LINES = 600
 _MAX_VERIFIER_FUNCTION_LINES = 150
 
-# Temporary exemptions for Seat 33 locked files; remove once Seat 33 merges.
-_SEAT33_LOCKED_PRIVATE_IMPORT_FILES: frozenset[str] = frozenset(
-    {"scripts/verifier/markdown_checks/concept_first_opening.py"}
-)
-_SEAT33_LOCKED_FN_LENGTH_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
-    {("scripts/verifier/markdown_checks/walkthrough_identifiers.py", "_check_preceding_snippet_local_parity")}
-)
-
 # Strict topological layer ranks for `scripts/verifier/` packages.
 # Lower-ranked layers must never import higher-ranked layers.
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
@@ -239,14 +231,13 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 f"`verifier.{self.src_pkg}` (layer {src_rank}) must not import "
                 f"`verifier.{dst_pkg}` (layer {dst_rank})"
             )
-        if self.rel_posix not in _SEAT33_LOCKED_PRIVATE_IMPORT_FILES:
-            for alias in node.names:
-                if alias.name.startswith("_") and not alias.name.startswith("__"):
-                    self.errors.append(
-                        f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: cross-package "
-                        f"private import `{alias.name}` from `{mod}`; promote shared symbols to "
-                        "public API names in `__all__`"
-                    )
+        for alias in node.names:
+            if alias.name.startswith("_") and not alias.name.startswith("__"):
+                self.errors.append(
+                    f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: cross-package "
+                    f"private import `{alias.name}` from `{mod}`; promote shared symbols to "
+                    "public API names in `__all__`"
+                )
 
     def visit_Import(self, node: ast.Import) -> None:
         self._check_import_boundaries(node)
@@ -267,10 +258,7 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         if self.is_verifier:
             end_ln = node.end_lineno or node.lineno
             fn_lines = end_ln - node.lineno + 1
-            if (
-                fn_lines > _MAX_VERIFIER_FUNCTION_LINES
-                and (self.rel_posix, node.name) not in _SEAT33_LOCKED_FN_LENGTH_EXEMPTIONS
-            ):
+            if fn_lines > _MAX_VERIFIER_FUNCTION_LINES:
                 self.errors.append(
                     f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: function `{node.name}` "
                     f"spans {fn_lines} lines (exceeds max {_MAX_VERIFIER_FUNCTION_LINES}); "
