@@ -13,19 +13,19 @@
 <!-- verify: nondeterministic-stdout -->
 ```rust
 #![forbid(unsafe_code)]
-use std::hint::black_box;
-use std::time::Instant;
-
-let data: Vec<u64> = (1..=10_000).collect();
-let start = Instant::now();
-let total = black_box(&data)
-    .iter()
-    .map(|&x| x.wrapping_mul(x))
-    .fold(0u64, u64::wrapping_add);
-let result = black_box(total);
-let elapsed = start.elapsed();
-println!("result={result}, elapsed={elapsed:?}");
-// result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
+use std::{hint::black_box, time::Instant};
+fn main() {
+    let data: Vec<u64> = (1..=10_000).collect();
+    let start = Instant::now();
+    let total = black_box(&data)
+        .iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add);
+    let result = black_box(total);
+    let elapsed = start.elapsed();
+    println!("result={result}, elapsed={elapsed:?}");
+    // result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
+}
 ```
 
 **شرح خطوةً بخطوة:**

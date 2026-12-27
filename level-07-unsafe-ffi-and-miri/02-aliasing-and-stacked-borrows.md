@@ -12,19 +12,20 @@
 
 ```rust
 use std::cell::UnsafeCell;
-
-let cell = UnsafeCell::new(10i32);
-let before = {
-    // SAFETY: وصول وحيد الخيط ولا يوجد مرجع `&mut i32` متداخل نشط.
-    unsafe { *cell.get() }
-};
-// SAFETY: وصول وحيد الخيط وانتهت القراءة السابقة قبل الكتابة.
-unsafe {
-    *cell.get() += 5;
+fn main() {
+    let cell = UnsafeCell::new(10i32);
+    let before = {
+        // SAFETY: وصول وحيد الخيط ولا يوجد مرجع `&mut i32` متداخل نشط.
+        unsafe { *cell.get() }
+    };
+    // SAFETY: وصول وحيد الخيط وانتهت القراءة السابقة قبل الكتابة.
+    unsafe {
+        *cell.get() += 5;
+    }
+    let after = cell.into_inner();
+    println!("before={before}, after={after}");
+    // before=10, after=15
 }
-let after = cell.into_inner();
-println!("before={before}, after={after}");
-// before=10, after=15
 ```
 
 **شرح خطوةً بخطوة:**

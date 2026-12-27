@@ -13,8 +13,6 @@
 **التشبيه:** فكّر في ترتيب حقول الهيكل كـ **رصّ صناديق بأحجام مختلفة داخل شاحنة شحن**: تجميد الترتيب (`#[repr(C)]`) يترك فراغات كبيرة بين الصناديق، بينما يسمح التمثيل الافتراضي في Rust بإعادة الرصّ لتقليص الفراغ؛ ويتوقف التشبيه هنا لأن `#[repr(C)]` يظل ضروريًا عند التبادل الثنائي عبر واجهة الدوال الأجنبية (`FFI`).
 
 ```rust
-#![forbid(unsafe_code)]
-use std::mem::size_of;
 #[repr(C)]
 struct PaddedHeader {
     _kind: u16,
@@ -26,8 +24,10 @@ struct CompactHeader {
     _addr: u64,
     _len: u32,
 }
-println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>());
-// C=24B, Rust=16B
+fn main() {
+    println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>());
+    // C=24B, Rust=16B
+}
 ```
 
 **شرح خطوةً بخطوة:**

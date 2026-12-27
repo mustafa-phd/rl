@@ -26,9 +26,33 @@
 **التشبيه:** بناء `Schema` في `async-graphql` يشبه **تجهيز شباك خدمة واحد بقائمة أصناف واضحة (`SimpleObject`) وطهاة متخصصين (`#[Object]`)**؛ ويتوقف التشبيه لأن التحقق من صحة الطلب يتم آليًا قبل وصوله لأي محلّل.
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة التي سنستخدمها:
-- **`#[derive(SimpleObject)]`:** يحوّل هيكل Rust عادي (`User`) إلى كائن قابل للاستعلام في `GraphQL`.
-- **`#[Object]` على `QueryRoot`:** يعلن أن الدوال غير المتزامنة بالداخل (مثل `async fn user`) هي نقاط البداية (**المحلّلات / `Resolvers`**) التي يمكن للعميل استدعاؤها في استعلامه.
+- **`#[Object]` على `QueryRoot`:** يعلن أن الدوال غير المتزامنة بالداخل هي نقاط البداية (**المحلّلات / `Resolvers`**) التي يمكن للعميل استدعاؤها في استعلامه.
 - **`Schema::new(QueryRoot, EmptyMutation, EmptySubscription)`:** يجمع المخطط الكامل (بدون تعديلات أو اشتراكات حاليًا) ويربطه بمسار واحد `/graphql` في `Axum`.
+- **`async_graphql_axum::GraphQL::new(...)`:** يغلّف المخطط كخدمة `HTTP` جاهزة للاستقبال على المنفذ `4000`.
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
+use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+struct QueryRoot;
+#[Object]
+impl QueryRoot {
+    async fn ok(&self) -> bool {
+        true
+    }
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let gql = async_graphql_axum::GraphQL::new(Schema::new(QueryRoot, EM, ES));
+    let app = axum::Router::new().route("/graphql", axum::routing::post_service(gql));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:4000").await?, app).await
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. يُسجّل `#[Object]` دالة `ok(&self) -> bool` كمحلّل جذري جاهز للاستعلام.
+2. يربط `main` المخطط بخدمة `GraphQL::new` على المسار `/graphql` ويبدأ الاستماع على المنفذ `4000`.
+
+ولإرجاع كائنات مركّبة بدل قيمة بدائية واحدة، نضيف السمة **`#[derive(SimpleObject)]`** على هيكل Rust عادي مثل `User` فيتحوّل تلقائيًا إلى نوع قابل لاختيار حقوله في `GraphQL`:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
@@ -51,26 +75,6 @@ impl QueryRoot {
 **ما يحدث خطوة خطوة:**
 1. يحوّل `#[derive(SimpleObject)]` هيكل `User` تلقائيًا إلى كائن `GraphQL` بحقلَي `id` و `name`.
 2. يُسجّل `#[Object]` دالة `user(&self, id)` كمحلّل جذري يعيد كائن `User` لكل استعلام صالح.
-
-ثم نربط المخطط (`Schema`) بخادم `Axum` على المسار `/graphql`:
-
-```rust
-// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
-struct QueryRoot;
-#[Object]
-impl QueryRoot {
-    async fn ok(&self) -> bool {
-        true
-    }
-}
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let gql = async_graphql_axum::GraphQL::new(Schema::new(QueryRoot, EM, ES));
-    let app = axum::Router::new().route("/graphql", axum::routing::post_service(gql));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:4000").await?, app).await
-}
-```
 
 بعد تشغيل الخادم على المنفذ `4000`، يرسل العميل استعلام `GraphQL` نصيًا يحدّد فيه بالضبط الحقلين اللذين يريدهما (`id` و `name`) من المستخدم رقم `"1"`:
 

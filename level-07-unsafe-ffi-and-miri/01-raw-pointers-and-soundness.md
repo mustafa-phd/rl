@@ -11,26 +11,26 @@
 **التشبيه:** فكّر في `split_pair` كـ **قاسم حدود عقارية يراجع السجل أولًا (`assert!`) ثم يسلّم كل شريك مفتاح نصفه المستقل**: ما دامت الحدود غير متداخلة فالتعديل المتزامن آمن تمامًا، ويتوقف التشبيه هنا لأن حذف فحص الحدود داخل `unsafe` لا يطلق خطأ ترجمة بل يفتح سلوكًا غير معرّف (`UB`) فوريًا.
 
 ```rust
-fn split_pair(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
-    let (len, ptr) = (slice.len(), slice.as_mut_ptr());
-    assert!(mid <= len, "mid خارج حدود الشريحة");
+use std::slice::from_raw_parts_mut;
+fn split_pair(s: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
+    assert!(mid <= s.len(), "mid خارج حدود الشريحة");
+    let (len, ptr) = (s.len(), s.as_mut_ptr());
     // SAFETY: `mid <= len` مثبَت، والنطاقان `[0..mid)` و`[mid..len)` غير متداخلين.
-    unsafe {
-        let left = std::slice::from_raw_parts_mut(ptr, mid);
-        let right = std::slice::from_raw_parts_mut(ptr.add(mid), len - mid);
-        (left, right)
-    }
+    unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), len - mid)) }
 }
-let mut nums = [10, 20, 30, 40];
-let (left, right) = split_pair(&mut nums, 2);
-(left[0], right[1]) = (15, 45);
-println!("left={left:?}, right={right:?}");
-// left=[15, 20], right=[30, 45]
+fn main() {
+    let mut nums = [10, 20, 30, 40];
+    let (left, right) = split_pair(&mut nums, 2);
+    left[0] = 15;
+    right[1] = 45;
+    println!("left={left:?}, right={right:?}");
+    // left=[15, 20], right=[30, 45]
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `assert!(mid <= len)` الحدود قبل دخول `unsafe` فتمنع أي قراءة أو كتابة خارج المصفوفة.
-2. تشتق `slice.as_mut_ptr()` مؤشّرًا خامًا في كود آمن، ثم تبني `from_raw_parts_mut` شريحتين منفصلتين `[0..mid)` و`[mid..len)` داخل كتلة `unsafe` قصيرة مسبوقة بتعليق `// SAFETY:`.
+1. تفحص `assert!(mid <= s.len())` الحدود قبل دخول `unsafe` فتمنع أي قراءة أو كتابة خارج المصفوفة.
+2. تشتق `s.as_mut_ptr()` مؤشّرًا خامًا في كود آمن، ثم تبني `from_raw_parts_mut` شريحتين منفصلتين `[0..mid)` و`[mid..len)` داخل كتلة `unsafe` قصيرة مسبوقة بتعليق `// SAFETY:`.
 3. نعدّل `left[0]` و`right[1]` بأمان كامل وتطبع الدالة `left=[15, 20], right=[30, 45]`؛ الآن نفكّك كل قاعدة من قواعد السلامة بتدرّج.
 
 ---
