@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.cargo_checks import _NON_CRATE_RUST_SYMBOLS
 from verifier.core import (
     ANTI_SPOILER_LEVEL_DIR_RE,
+    WALKTHROUGH_MARKER_RE,
     _is_fence_close,
     _parse_fence_open,
     classify_block,
@@ -34,7 +35,7 @@ _APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\b")
 _APPENDIX_REF_RE = re.compile(r"(?:الملحق|\bappendix\b)", re.I)
 _NEXT_H2_RE = re.compile(r"^##\s+")
 _WALKTHROUGH_HEADING_RE = re.compile(
-    r"^(?:\*\*ما يحدث خطوة خطوة:?\*\*|##\s+خطأ شائع\b|###\s+الشرح\b)"
+    rf"^(?:{WALKTHROUGH_MARKER_RE.pattern}|##\s+خطأ شائع\b)"
 )
 _SECTION_BOUNDARY_RE = re.compile(r"^(?:##\s+|###\s+|---\s*$)")
 _COPY_CLAIM_RE = re.compile(
