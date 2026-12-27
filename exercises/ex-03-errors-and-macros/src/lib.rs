@@ -28,9 +28,10 @@ pub mod panic_containment;
 /// للبنى المسمّاة ويرفض `union` و `enum` والبنى الصفّية/الوحدوية بـ `compile_error!`.
 ///
 /// # رفض `union` وقت الترجمة عبر `compile_error!`
-/// verify: uncoded-compile-fail
-/// ```compile_fail
-/// // verify: starter-unimplemented-compile-fail
+///
+/// مثال مواصفة غير مُنفَّذ على قالب البداية غير المحلول؛ يُتحقّق من الرفض الفعلي عبر اختبار `trybuild`
+/// في `tests/ui_diagnostics.rs` (`tests/ui/union_unsupported.rs`):
+/// ```rust,ignore
 /// use ex_03_errors_and_macros::AuditFields;
 ///
 /// #[derive(AuditFields)]
@@ -44,9 +45,10 @@ pub use ex_03_proc_macro::AuditFields;
 /// ماكرو سمة إجرائي (`#[trace_tag("...")]`) يتحقق من أن الوسم نص غير فارغ ويولّد `<fn>_tag()`.
 ///
 /// # رفض وسم فارغ أو مسافات فقط وقت الترجمة عبر `compile_error!`
-/// verify: uncoded-compile-fail
-/// ```compile_fail
-/// // verify: starter-unimplemented-compile-fail
+///
+/// مثال مواصفة غير مُنفَّذ على قالب البداية غير المحلول؛ يُتحقّق من الرفض الفعلي عبر اختبار `trybuild`
+/// في `tests/ui_diagnostics.rs` (`tests/ui/empty_trace_tag.rs`):
+/// ```rust,ignore
 /// use ex_03_errors_and_macros::trace_tag;
 ///
 /// #[trace_tag("   ")]
