@@ -2,7 +2,8 @@
 //! سياسة `ZeroizeOnDrop` المغلقة، تظليل `catch_unwind` في FFI، وتصنيف `bail!`/`ensure!` في `main`.
 
 use ex_guard_audit::{
-    ParsedSource, audit_foreign_mod_ffi, audit_ttl_store_hygiene, extract_symbol_index,
+    ParsedSource, audit_foreign_mod_ffi, audit_primitive_policy_enums, audit_safe_raw_ptr_write,
+    audit_ttl_store_hygiene, extract_symbol_index,
 };
 
 #[test]
@@ -195,4 +196,167 @@ fn symbol_index_marks_bail_and_ensure_main_as_fallible_but_keeps_infallible_true
             "unexpected is_infallible_result_main for {label}"
         );
     }
+}
+
+#[test]
+fn ffi_audit_rejects_std_panic_and_block_scoped_shadows() {
+    let cases = [
+        r#"
+            mod std {
+                pub mod panic {
+                    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+                }
+            }
+            pub extern "C" fn bad_mod_std() -> i32 {
+                std::panic::catch_unwind(|| { panic!("boom"); }).unwrap_or(-1)
+            }
+        "#,
+        r#"
+            mod fake {
+                pub mod panic {
+                    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+                }
+            }
+            use fake as std;
+            pub extern "C" fn bad_use_as_std() -> i32 {
+                std::panic::catch_unwind(|| { panic!("boom"); }).unwrap_or(-1)
+            }
+        "#,
+        r#"
+            mod fake {
+                pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+            }
+            use fake as panic;
+            pub extern "C" fn bad_use_as_panic() -> i32 {
+                panic::catch_unwind(|| { panic!("boom"); }).unwrap_or(-1)
+            }
+        "#,
+        r#"
+            pub extern "C" fn bad_block_scoped_mod_std() -> i32 {
+                mod std {
+                    pub mod panic {
+                        pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+                    }
+                }
+                std::panic::catch_unwind(|| { panic!("boom"); }).unwrap_or(-1)
+            }
+        "#,
+        r#"
+            mod fake {
+                pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, ()> { Ok(f()) }
+            }
+            pub extern "C" fn bad_nested_block_shadow() -> i32 {
+                {
+                    use fake as panic;
+                    panic::catch_unwind(|| { panic!("boom"); }).unwrap_or(-1)
+                }
+            }
+        "#,
+    ];
+    for (idx, src) in cases.iter().enumerate() {
+        let parsed = ParsedSource::parse(src).expect("parse");
+        let findings = audit_foreign_mod_ffi(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "ffi_missing_catch_unwind"),
+            "case {idx} should trigger ffi_missing_catch_unwind, got: {findings:?}"
+        );
+    }
+    let ok_src = r#"
+        pub extern "C" fn good_std() -> i32 {
+            match std::panic::catch_unwind(|| { panic!("boom"); }) { Ok(_) => 0, Err(_) => -1 }
+        }
+        pub extern "C" fn good_abs_std() -> i32 {
+            match ::std::panic::catch_unwind(|| { panic!("boom"); }) { Ok(_) => 0, Err(_) => -1 }
+        }
+    "#;
+    let parsed_ok = ParsedSource::parse(ok_src).expect("parse");
+    let findings_ok: Vec<_> = audit_foreign_mod_ffi(&parsed_ok)
+        .into_iter()
+        .filter(|f| f.kind == "ffi_missing_catch_unwind")
+        .collect();
+    assert!(
+        findings_ok.is_empty(),
+        "unexpected findings: {findings_ok:?}"
+    );
+}
+
+#[test]
+fn policy_ttl_flags_bool_aliases_generic_into_string_and_macro_zeroize_on_drop() {
+    let bool_alias_src = r#"
+        type Flag = bool;
+        type FlagRef<'a> = &'a Flag;
+        pub struct CacheKeyPolicy { pub include_query: Flag }
+        pub fn split_jwt_parts(_token: &str, _allow_none: FlagRef<'_>) {}
+    "#;
+    let parsed = ParsedSource::parse(bool_alias_src).expect("parse");
+    let findings = audit_primitive_policy_enums(&parsed);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "policy_struct_raw_bool_field")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "policy_fn_raw_bool_param")
+    );
+
+    let ttl_src = r#"
+        use ttl_store::KeyedTtlStore;
+        use zeroize::ZeroizeOnDrop;
+        pub struct Store { inner: KeyedTtlStore<String> }
+        impl Store {
+            pub fn insert_bound<S: Into<String>>(&mut self, key: S) { let _ = key; }
+            pub fn insert_where<S>(&mut self, nonce: S) where S: std::convert::Into<String> { let _ = nonce; }
+            pub fn insert_good(&mut self, key: &str) { let _ = key; }
+        }
+        pub struct MacroSecret { buf: Vec<u8> }
+        macro_rules! impl_empty_zeroize {
+            () => { impl ZeroizeOnDrop for MacroSecret {} };
+        }
+        impl_empty_zeroize!();
+    "#;
+    let parsed_ttl = ParsedSource::parse(ttl_src).expect("parse");
+    let ttl_findings = audit_ttl_store_hygiene(&parsed_ttl);
+    let into_hits: Vec<&str> = ttl_findings
+        .iter()
+        .filter(|f| f.kind == "ttl_hashed_key_impl_into_string")
+        .map(|f| f.item_name.as_str())
+        .collect();
+    assert!(into_hits.contains(&"Store::insert_bound::key"));
+    assert!(into_hits.contains(&"Store::insert_where::nonce"));
+    assert!(!into_hits.contains(&"Store::insert_good::key"));
+    assert!(ttl_findings.iter().any(
+        |f| f.kind == "ttl_empty_zeroize_on_drop_without_drop" && f.item_name == "MacroSecret"
+    ));
+}
+
+#[test]
+fn safe_raw_ptr_write_catches_aliases_imports_paren_deref_and_replace_swap() {
+    let bad_cases = [
+        "type RawBuf = *mut u8; pub fn aliased_write(dst: RawBuf, val: u8) { unsafe { *dst = val; } }",
+        "use core::ptr::write; pub fn imported_write(dst: *mut u8, val: u8) { unsafe { write(dst, val); } }",
+        "use std::ptr::write as raw_write; pub fn renamed_write(dst: *mut u8, val: u8) { unsafe { raw_write(dst, val); } }",
+        "use core::slice::from_raw_parts; pub fn imported_slice<'a>(p: *const u8, n: usize) -> &'a [u8] { unsafe { from_raw_parts(p, n) } }",
+        "pub fn paren_deref(p: *mut u32) { unsafe { *(p) = 1; } }",
+        "pub fn ptr_replace(p: *mut u32, v: u32) -> u32 { unsafe { core::ptr::replace(p, v) } }",
+        "pub fn ptr_swap(a: *mut u32, b: *mut u32) { unsafe { core::ptr::swap(a, b); } }",
+    ];
+    for (idx, src) in bad_cases.iter().enumerate() {
+        let parsed = ParsedSource::parse(src).expect("parse");
+        let findings = audit_safe_raw_ptr_write(&parsed, true);
+        assert_eq!(findings.len(), 1, "case {idx} got: {findings:?}");
+        assert_eq!(findings[0].audit, "safe_raw_ptr_write");
+    }
+    let ok_src = r#"
+        type RawBuf = *mut u8;
+        pub unsafe fn unsafe_write(dst: RawBuf, val: u8) { unsafe { *dst = val; } }
+        pub fn safe_slice(buf: &mut [u8]) { let p = buf.as_mut_ptr(); unsafe { *p = 1; } }
+        pub fn inspect_addr(p: *const u8) -> usize { p as usize }
+        #[cfg(test)] mod tests { fn test_only(p: *mut u8) { unsafe { *(p) = 1; } } }
+    "#;
+    let parsed_ok = ParsedSource::parse(ok_src).expect("parse");
+    assert!(audit_safe_raw_ptr_write(&parsed_ok, true).is_empty());
 }

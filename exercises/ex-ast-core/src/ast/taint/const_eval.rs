@@ -483,7 +483,6 @@ pub(super) fn macro_is_unconditional_terminator(mac: &syn::Macro) -> bool {
 }
 
 mod terminators;
+pub(super) use terminators::expr_is_unconditional_terminator;
+pub use terminators::expr_is_unconditional_terminator_in;
 use terminators::expr_is_unconditional_terminator_shared;
-pub(super) use terminators::{
-    expr_is_unconditional_terminator, expr_is_unconditional_terminator_in,
-};

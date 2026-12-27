@@ -23,6 +23,7 @@ mod canonical_ed25519;
 mod ct_and_headers;
 mod extra_guards;
 mod level11_guards;
+mod safe_raw_ptr_write;
 mod secret_guards;
 
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
@@ -43,6 +44,7 @@ pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
     audit_level11_vault_xor,
 };
+pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
     CrateStringAliasContext, audit_invariant_zeroize_guard, audit_token_issuer_secret,

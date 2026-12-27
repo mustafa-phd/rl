@@ -131,6 +131,9 @@ pub(super) fn walk_block_for_accum(
                         found = true;
                         break;
                     }
+                    if expr_is_terminator(&init.expr, const_bools) {
+                        break;
+                    }
                     if let Some((_, diverge)) = &init.diverge {
                         let prev = ctx.live_binding;
                         ctx.live_binding = false;
@@ -161,7 +164,7 @@ pub(super) fn walk_block_for_accum(
                     found = true;
                     break;
                 }
-                if expr_is_terminator(expr) {
+                if expr_is_terminator(expr, const_bools) {
                     break;
                 }
             }

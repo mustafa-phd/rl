@@ -29,7 +29,7 @@ mod zeroize_return;
 pub(super) use compiler_fence::block_has_unconditional_compiler_fence_seq_cst;
 pub use const_eval::{
     ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
-    expr_const_bool_in, expr_is_statically_empty_range,
+    expr_const_bool_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
 };
 pub use const_pat::{ConstVal, bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 pub(super) use diverging_preconds::{

@@ -193,32 +193,36 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     let mut manual_drop_types: HashSet<String> = HashSet::new();
     let mut is_consumer = false;
 
-    walk_items_prod(&parsed.file().items, &mut |item| match item {
-        Item::Impl(imp) => {
-            if let Some((_, tp, _)) = &imp.trait_
-                && tp.segments.last().is_some_and(|s| s.ident == "Drop")
-                && let Some(tname) = type_root_ident_str(&imp.self_ty)
-            {
-                manual_drop_types.insert(tname);
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default().with_skip_cfg_test(true),
+        &mut |item, _ctx| match item {
+            Item::Impl(imp) => {
+                if let Some((_, tp, _)) = &imp.trait_
+                    && tp.segments.last().is_some_and(|s| s.ident == "Drop")
+                    && let Some(tname) = type_root_ident_str(&imp.self_ty)
+                {
+                    manual_drop_types.insert(tname);
+                }
             }
-        }
-        Item::Use(u) => {
-            let s = u.to_token_stream().to_string();
-            if s.contains("KeyedTtlStore")
-                || s.contains("KeyBlinder")
-                || s.contains("ttl_store :: keyed")
-            {
-                is_consumer = true;
+            Item::Use(u) => {
+                let s = u.to_token_stream().to_string();
+                if s.contains("KeyedTtlStore")
+                    || s.contains("KeyBlinder")
+                    || s.contains("ttl_store :: keyed")
+                {
+                    is_consumer = true;
+                }
             }
-        }
-        Item::Struct(st) => {
-            let s = st.to_token_stream().to_string();
-            if s.contains("KeyedTtlStore") || s.contains("KeyBlinder") {
-                is_consumer = true;
+            Item::Struct(st) => {
+                let s = st.to_token_stream().to_string();
+                if s.contains("KeyedTtlStore") || s.contains("KeyBlinder") {
+                    is_consumer = true;
+                }
             }
-        }
-        _ => {}
-    });
+            _ => {}
+        },
+    );
 
     if !is_consumer {
         let mut findings = Vec::new();

@@ -34,9 +34,9 @@ pub use security_audit::{
     audit_invariant_zeroize_guard, audit_jwt_claims, audit_level11_empty_signer,
     audit_level11_slsa_gate, audit_level11_traceparent, audit_level11_vault_xor,
     audit_mac_verifier_ct, audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
-    audit_provenance_structs, audit_session_auth_drift, audit_stack_buf_zeroize,
-    audit_token_issuer_secret, audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
-    audit_typestate_builder_option,
+    audit_provenance_structs, audit_safe_raw_ptr_write, audit_session_auth_drift,
+    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_token_issuer_secret_with_context,
+    audit_ttl_store_hygiene, audit_typestate_builder_option,
 };
 pub use symbol_index::{
     ConstSymbol, CrateAttrs, EnumSymbol, FnSymbol, ImplSymbol, MacroSymbol, ModSymbol,

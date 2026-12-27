@@ -7,7 +7,8 @@ use syn::{BinOp, Block, Expr, Pat, ReturnType, Signature, Stmt, Type};
 use super::unwrap_transparent_expr;
 use crate::ast::{
     ConstBoolScope, ConstVal, ParsedSource, collect_alias_candidates, collect_pat_idents,
-    expr_const_val_in, expr_is_statically_empty_range, ident_name,
+    expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+    ident_name,
 };
 
 pub(super) const MAX_HELPER_DEPTH: usize = 16;
@@ -166,7 +167,20 @@ pub(super) fn expr_is_tainted(expr: &Expr, scopes: &TaintScopes) -> bool {
         Expr::Try(et) => expr_is_tainted(&et.expr, scopes),
         Expr::Index(ei) => expr_is_tainted(&ei.expr, scopes),
         Expr::Field(ef) => expr_is_tainted(&ef.base, scopes),
-        Expr::Call(ec) => ec.args.iter().any(|a| expr_is_tainted(a, scopes)),
+        Expr::Call(ec) => {
+            if ec.args.len() == 1
+                && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
+                && (ep.qself.is_some() || ep.path.segments.len() >= 2)
+                && ep
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| matches!(ident_name(&s.ident).as_str(), "len" | "is_empty"))
+            {
+                return false;
+            }
+            ec.args.iter().any(|a| expr_is_tainted(a, scopes))
+        }
         Expr::Binary(eb) => expr_is_tainted(&eb.left, scopes) || expr_is_tainted(&eb.right, scopes),
         Expr::Tuple(et) => et.elems.iter().any(|e| expr_is_tainted(e, scopes)),
         Expr::Array(ea) => ea.elems.iter().any(|e| expr_is_tainted(e, scopes)),
@@ -195,11 +209,8 @@ pub(super) fn is_bitwise_assign_binop(op: &BinOp) -> bool {
     matches!(op, BinOp::BitOrAssign(_) | BinOp::BitXorAssign(_))
 }
 
-pub(super) fn expr_is_terminator(expr: &Expr) -> bool {
-    matches!(
-        unwrap_transparent_expr(expr),
-        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_)
-    )
+pub(super) fn expr_is_terminator(expr: &Expr, const_bools: &mut ConstBoolScope) -> bool {
+    expr_is_unconditional_terminator_in(expr, const_bools)
 }
 
 pub(super) fn macro_is_terminator(mac: &syn::Macro) -> bool {

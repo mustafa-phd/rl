@@ -9,54 +9,14 @@ raw pointer dereference, write, copy, offset, or raw slice construction.
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import List
 
 from verifier.core import classify_block, extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.rust_audit import audit_ast_checks_via_audit
 from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text
 
 from .constant_time_helper import _is_vulnerable_demo_block
-
-_RAW_PTR_PARAM_TYPE_RE = re.compile(r"(?:\*\s*(?:const|mut)\b|\bNonNull\s*<)")
-_UNSAFE_BLOCK_START_RE = re.compile(r"\bunsafe\s*\{")
-_RAW_PTR_UNSAFE_OP_RE = re.compile(
-    r"(?:"
-    r"\bptr\s*::\s*(?:write(?:_bytes|_unaligned|_volatile)?|copy(?:_nonoverlapping)?|"
-    r"read(?:_unaligned|_volatile)?)\b"
-    r"|\.\s*(?:write(?:_bytes|_unaligned|_volatile)?|"
-    r"copy_(?:to|from)(?:_nonoverlapping)?|"
-    r"as_mut|as_ref|offset|add|sub|byte_add|byte_sub|byte_offset)\s*\("
-    r"|\.\s*as_ptr\s*\(\s*\)\s*\."
-    r"|\bslice\s*::\s*from_raw_parts(?:_mut)?\b"
-    r"|(?:^|[\s({\[;=&,!+:-])\*\s*(?:mut\s+)?[a-zA-Z_]\w*"
-    r")",
-    re.MULTILINE,
-)
-
-
-def _extract_unsafe_block_bodies(masked_fn_body: str) -> List[str]:
-    """Return the inner source slices of all `unsafe { ... }` blocks inside `masked_fn_body`."""
-    bodies: List[str] = []
-    n = len(masked_fn_body)
-    for m in _UNSAFE_BLOCK_START_RE.finditer(masked_fn_body):
-        open_idx = m.end() - 1
-        depth = 0
-        pos = open_idx
-        while pos < n:
-            ch = masked_fn_body[pos]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    bodies.append(masked_fn_body[open_idx + 1 : pos])
-                    break
-            pos += 1
-        else:
-            bodies.append(masked_fn_body[open_idx + 1 :])
-    return bodies
 
 
 def verify_safe_raw_ptr_write_code(
@@ -66,45 +26,23 @@ def verify_safe_raw_ptr_write_code(
     *,
     skip_cfg_test: bool = True,
 ) -> None:
-    """Flag any safe `fn` accepting `*const T` / `*mut T` / `NonNull<T>` that dereferences,
-    writes, copies, or offsets raw pointers inside an `unsafe { ... }` block."""
+    """Flag any safe `fn` accepting `*const T` / `*mut T` / `NonNull<T>` (including local
+    type aliases) that dereferences, writes, replaces, swaps, copies, or offsets raw pointers
+    inside an `unsafe { ... }` block via `ex-guard-audit`."""
     if not raw_code or "unsafe" not in raw_code:
         return
-    if "*" not in raw_code and "NonNull" not in raw_code:
-        return
 
-    sym_idx = symbol_index_via_audit(raw_code)
-    if not sym_idx.parse_ok:
-        return
-
-    candidates = [
-        fn
-        for fn in sym_idx.functions
-        if not fn.is_unsafe
-        and not fn.is_test
-        and not (skip_cfg_test and fn.in_cfg_test)
-        and fn.has_body
-        and any(_RAW_PTR_PARAM_TYPE_RE.search(pt) for pt in fn.param_types)
-    ]
-    if not candidates:
-        return
-
-    masked_lines = lex_rust2024_via_audit(raw_code).masked_code.splitlines()
-    for fn in candidates:
-        start_idx = max(0, fn.start_line - 1)
-        end_idx = min(len(masked_lines), max(fn.end_line, fn.start_line))
-        fn_body = "\n".join(masked_lines[start_idx:end_idx])
-        unsafe_bodies = _extract_unsafe_block_bodies(fn_body)
-        if not unsafe_bodies:
+    findings = audit_ast_checks_via_audit(
+        raw_code,
+        ["safe_raw_ptr_write"],
+        skip_cfg_test=skip_cfg_test,
+    )
+    for finding in findings:
+        if finding.get("kind") == "parse_error":
             continue
-        if any(_RAW_PTR_UNSAFE_OP_RE.search(ub) for ub in unsafe_bodies):
-            errors.append(
-                f"{loc}: safe-raw-ptr-write lint: safe `fn {fn.name}` accepts a caller-supplied "
-                "raw pointer (`*const T` / `*mut T` / `NonNull<T>`) and performs raw-pointer "
-                "dereference/write/copy/offset inside `unsafe { ... }`; either mark the function "
-                "`unsafe fn` with a `# Safety` contract or accept a safe slice/reference "
-                "(e.g. `&mut [MaybeUninit<u8>]`)"
-            )
+        detail = str(finding.get("detail", "")).strip()
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 def verify_safe_raw_ptr_write_markdown_guard(
@@ -119,8 +57,6 @@ def verify_safe_raw_ptr_write_markdown_guard(
     if not rel.parts or not is_course_track_dir(rel.parts[0]):
         return
     if "unsafe" not in text:
-        return
-    if "*" not in text and "NonNull" not in text:
         return
 
     rel_posix = rel.as_posix()

@@ -231,6 +231,7 @@ def _filter_cached_findings(
             "level11_vault_xor",
             "level11_slsa_gate",
             "newtype_privacy",
+            "safe_raw_ptr_write",
         ):
             want_audits.add(c)
     return [
@@ -270,6 +271,7 @@ def audit_ast_checks_via_audit(
                     or "level11_empty_signer" in checks
                     or "level11_vault_xor" in checks
                     or "level11_slsa_gate" in checks
+                    or "safe_raw_ptr_write" in checks
                 )
                 cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
                 uses_crate_ctx = "typestate" in checks or "token_issuer_secret" in checks

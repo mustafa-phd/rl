@@ -85,7 +85,11 @@ fn type_contains_unsafe_bare_fn(
             .bounds
             .iter()
             .any(|b| bound_contains_unsafe_bare_fn(b, resolver, visiting)),
-        syn::Type::Path(tp) => path_contains_unsafe_bare_fn(&tp.path, resolver, visiting),
+        syn::Type::Path(tp) => {
+            resolver.qself_matches(tp, visiting, &mut |q, v| {
+                type_contains_unsafe_bare_fn(q, resolver, v)
+            }) || path_contains_unsafe_bare_fn(&tp.path, resolver, visiting)
+        }
         _ => false,
     }
 }
@@ -96,13 +100,17 @@ fn check_sig_for_unsafe_fn_trampoline(
     out: &mut Vec<SafetyAuditFinding>,
 ) {
     let bad = sig.unsafety.is_none()
-        && sig.inputs.iter().any(|i| {
+        && (sig.inputs.iter().any(|i| {
             matches!(
                 i,
                 syn::FnArg::Typed(pt)
                     if type_contains_unsafe_bare_fn(&pt.ty, resolver, &mut HashSet::new())
             )
-        });
+        }) || LocalTypeResolver::any_generic_type_or_bound_in(
+            &sig.generics,
+            |ty| type_contains_unsafe_bare_fn(ty, resolver, &mut HashSet::new()),
+            |bound| bound_contains_unsafe_bare_fn(bound, resolver, &mut HashSet::new()),
+        ));
     if bad {
         let s = sig.ident.span().start();
         let detail = format!(
