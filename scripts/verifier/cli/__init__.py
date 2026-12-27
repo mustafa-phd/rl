@@ -41,7 +41,16 @@ def _matches_only_levels(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parse_cli_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = parse_cli_args(raw_argv)
+    if args.skip_compile and "--check-starter-fail" in raw_argv:
+        print(
+            "ERROR: flag conflict: `--check-starter-fail` cannot be combined with "
+            "`--skip-compile` (starter-fail verification requires compiling and running "
+            "exercise tests; pass `--no-check-starter-fail` or omit `--skip-compile`).",
+            file=sys.stderr,
+        )
+        return 2
     repo_root = args.root.resolve()
     snapshot = RepoSnapshot.build(repo_root)
 
@@ -122,6 +131,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         repo_root,
                         args,
                         errors,
+                        tmp_dir=tmp_dir,
                         stats=stats,
                         only_levels=only_levels,
                     )

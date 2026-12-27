@@ -201,19 +201,22 @@ println!("{r}");  // خطأ ترجمة E0382: borrow of moved value: `r`
 
 > يمكنك تخطي هذا القسم في المرور الأول والعودة إليه عند كتابة هياكل تطبّق `Drop` مخصّصًا أو في المستوى 7.
 
-لأن المتغيرات المحلية تُسقَط بترتيب عكسي — آخر ما دخل يخرج أولًا (**`LIFO`** — *Last-In, First-Out*) — يفرض فحص الإسقاط (`dropck`) أن يعيش المصدر المستعار أطول من أي قيمة قد تقرأه أثناء استخدامها أو هدمها:
+لأن المتغيرات المحلية تُسقَط بترتيب عكسي — آخر ما دخل يخرج أولًا (**`LIFO`** — *Last-In, First-Out*) — يفترض فحص الإسقاط (`dropck`) أن أي نوع يطبّق `Drop` قد يقرأ المراجع المخزّنة داخله أثناء الهدم، فيُلزم أن يعيش المصدر المستعار أطول من الهدم نفسه:
 
 ```rust
-// ❌ data تُحرَّر عند نهاية الكتلة الداخلية قبل استخدام slot!
-let slot: &str;
-{
-    let data = String::from("secret");
-    slot = &data; // خطأ ترجمة E0597: `data` does not live long enough
+// ❌ Inspector يطبّق Drop وقد يقرأ المرجع عند الهدم، بينما data تُسقَط قبله بترتيب LIFO!
+struct Inspector<'a>(&'a str);
+impl Drop for Inspector<'_> {
+    fn drop(&mut self) {
+        println!("dropping: {}", self.0);
+    }
 }
-println!("{slot}");
+let guard;
+let data = String::from("secret");
+guard = Inspector(&data); // خطأ ترجمة E0597: `data` does not live long enough
 ```
 
-**لماذا يفشل؟** تُحرَّر `data` عند قوس الإغلاق `}` قبل أن يقرأ السطر الأخير `slot`، فيرفضه المترجم بالخطأ **`E0597`** منعًا لمؤشّر معلّق.
+**لماذا يفشل؟** عُرّف `guard` قبل `data`، فتُسقَط `data` أولًا ثم يستدعي المترجم `Inspector::drop` على مرجعٍ معلّق؛ لولا `impl Drop` لمرّ الكود عبر الاستعارات غير المعجمية (`NLL`)، لكن `dropck` يرفضه بالخطأ **`E0597`**.
 
 في الهياكل العامة التي تعرّف `Drop` مخصّصًا، يفترض `dropck` أن `drop(&mut self)` قد يقرأ المراجع المخزّنة، فتُشترط صلاحيتها بدقة أكبر (تفاصيل `#[may_dangle]` و`PhantomData` في [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) و[7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
 

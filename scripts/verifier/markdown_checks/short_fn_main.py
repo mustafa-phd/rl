@@ -6,7 +6,9 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence
 from verifier.core import (
+    CodeBlock,
     REBUILT_STRICT_NON_RUST_LINE_LEVELS,
+    REBUILT_WORKING_OPENING_LEVELS,
     SKIP_COMMENT_PREFIXES,
     STRICT_MAX_NON_RUST_LINE_CHARS,
     is_fence_close,
@@ -24,13 +26,67 @@ from verifier.snapshot import is_course_lesson_path
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
 from .level01_02_pedagogy_tables import (
-    OPENING_FN_MAIN_MAX_LINES, OPENING_FN_MAIN_MIN_LINES, _has_trailing_output_comment,
+    OPENING_FN_MAIN_MAX_LINES, _has_trailing_output_comment,
 )
 from .pedagogical_ordering import (
     DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, _JAMMED_MULTI_FN_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _LEVEL_QUALITY_ENFORCED_PREFIXES,
     _PREDICT_SECTION_HEADING_RE, _PRINTLN_MACRO_RE, _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS,
 )
+
+
+def resolve_opening_runnable_rust_block(
+    file_path: pathlib.Path,
+    text: str,
+) -> Optional[CodeBlock]:
+    """Return the first positive binary Rust block in a lesson's opening section.
+
+    Includes external-crate opening blocks (`// [خارجي:...]`) while excluding `build.rs`
+    tool blocks, non-binary/exempt fences, error blocks, blocks inside collapsed `<details>`,
+    and blocks at or after optional appendix or closing Cargo headings.
+    """
+    lines = text.splitlines()
+    in_details = _compute_details_line_flags(lines)
+    boundary_line: Optional[int] = None
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+            if line.startswith("##") and (
+                _OPTIONAL_APPENDIX_HEADING_RE.match(line)
+                or _L1_1_CARGO_CLOSING_HEADING_RE.match(line)
+            ):
+                boundary_line = line_no
+                break
+        elif is_fence_close(line, fence_char, fence_len):
+            in_fence = False
+
+    for block in extract_fenced_blocks(file_path, text):
+        if boundary_line is not None and block.line_no >= boundary_line:
+            break
+        if in_details.get(block.line_no, False):
+            continue
+        if not is_rust_fence_info(block.info):
+            continue
+        lowered_tokens = {tok.lower() for tok in block.info_tokens}
+        if lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS:
+            continue
+        first_nonempty = next(
+            (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
+        )
+        if first_nonempty.startswith("// [أداة:") and "build.rs" in first_nonempty.lower():
+            continue
+        expectation, compile_mode = classify_block(block)
+        if expectation != "positive" or compile_mode != "bin":
+            continue
+        return block
+    return None
 
 
 def verify_short_fn_main_wrappers(
@@ -43,18 +99,12 @@ def verify_short_fn_main_wrappers(
 ) -> None:
     """Flag short Rust lesson snippets (<= max_lines non-empty lines) wrapped in `fn main()`.
 
-    Applies across all 12 levels (Levels 1.1–12), aligning exemptions with
-    `prepare_rust_block_source` in `scripts/verifier/core.py`:
-    - skips `test` (`#[test]` / `test` fence), `nostd_lib` (`#![no_std]` / `nostd_lib` fence),
-      `lib`, and `ignore` blocks,
-    - skips non-`Result` return signatures (e.g., `ExitCode`, `!`) and fallible `Result`
-      `main` wrappers (using `?`, `Err(...)`, or non-`Ok(())` tail expressions like `.ok_or(...)`),
-      while flagging infallible `fn main() -> ...Result...` wrappers that unconditionally return
-      `Ok(())`,
-    - permits the first runnable Rust opening program (5..=15 non-empty lines) of lessons in
-      Levels 1–12 (including Lesson 1.1 and `principal-judgment/`) to use plain `fn main()` so
-      learners can copy-paste and run the opening program directly, while keeping tiny <= 4-line
-      concept snippets and all mid-lesson concept snippets strictly enforced,
+    Applies across all course lessons, aligning exemptions with `prepare_rust_block_source`:
+    - skips `test`, `nostd_lib`, `lib`, and `ignore` blocks,
+    - skips non-`Result` return signatures and fallible `Result` `main` wrappers,
+    - permits the resolved opening runnable program (<= 15 non-empty lines, unit or `Result`)
+      in applied levels and non-Lesson-1.1 lessons, while forbidding any `fn main()` before the
+      closing Cargo section in Lesson 1.1 and keeping all mid-lesson snippets unwrapped,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
     rel = file_path.relative_to(repo_root)
@@ -81,7 +131,8 @@ def verify_short_fn_main_wrappers(
             elif is_fence_close(line, fence_char, fence_len):
                 in_fence = False
 
-    seen_opening_runnable = False
+    opening_block = resolve_opening_runnable_rust_block(file_path, text)
+    opening_line = opening_block.line_no if opening_block is not None else None
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
@@ -96,19 +147,17 @@ def verify_short_fn_main_wrappers(
         expectation, compile_mode = classify_block(block)
         if compile_mode != "bin":
             continue
-        is_opening_runnable = False
-        if not seen_opening_runnable and expectation == "positive":
-            seen_opening_runnable = True
-            is_opening_runnable = True
+        is_opening_runnable = opening_line is not None and block.line_no == opening_line
         if is_l1_1 and cargo_closing_line is not None and block.line_no >= cargo_closing_line:
             continue
 
         non_empty_count = sum(1 for ln in block.body.splitlines() if ln.strip())
         if non_empty_count > max_lines:
             continue
-        allow_opening_unit_main = (
+        allow_opening_main = (
             is_opening_runnable
-            and OPENING_FN_MAIN_MIN_LINES <= non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
+            and not is_l1_1
+            and non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
         )
 
         sym_idx = symbol_index_via_audit(block.body)
@@ -143,7 +192,7 @@ def verify_short_fn_main_wrappers(
                 if fn.is_infallible_result_main:
                     flagged_kind = "result"
                     break
-            if flagged_kind == "unit" and allow_opening_unit_main:
+            if flagged_kind in ("unit", "result") and allow_opening_main:
                 continue
             if flagged_kind == "unit":
                 errors.append(
@@ -160,7 +209,7 @@ def verify_short_fn_main_wrappers(
                 )
             continue
 
-        if allow_opening_unit_main:
+        if allow_opening_main:
             continue
         if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(strip_line_comments(block.body)):
             errors.append(
@@ -178,36 +227,20 @@ def verify_opening_fn_main_guard(
     *,
     max_non_empty_lines: int = OPENING_FN_MAIN_MAX_LINES,
 ) -> None:
-    """Require every course lesson's first runnable Rust block to be a complete `fn main()` program.
+    """Require applied-level lessons (`REBUILT_WORKING_OPENING_LEVELS`) to open with a non-empty `fn main()`.
 
-    Applies across all course lessons (`level-01-*` through `level-12-*` and `principal-judgment/`,
-    excluding `README.md` and `exercises/`). Ensures the opening runnable program defines a top-level
-    `fn main(...)` within `<= max_non_empty_lines` (default 15) non-empty lines while mid-lesson
-    concept snippets remain unwrapped (enforced by `verify_short_fn_main_wrappers`).
+    Scoped strictly to `level-05-*` through `level-12-*`, `level-20-*`, and `principal-judgment/`.
+    Uses `resolve_opening_runnable_rust_block` to bound selection to the opening section, and
+    rejects empty `fn main() {}` stubs via AST `is_empty_body` metadata.
     """
     rel = file_path.relative_to(repo_root)
     if not is_course_lesson_path(rel):
         return
+    if rel.parts[0] not in REBUILT_WORKING_OPENING_LEVELS:
+        return
     rel_posix = rel.as_posix()
 
-    opening_block = None
-    for block in extract_fenced_blocks(file_path, text):
-        if not is_rust_fence_info(block.info):
-            continue
-        lowered_tokens = {tok.lower() for tok in block.info_tokens}
-        if lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS:
-            continue
-        first_nonempty = next(
-            (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
-        )
-        if first_nonempty.startswith("// [أداة:") and "build.rs" in first_nonempty.lower():
-            continue
-        expectation, compile_mode = classify_block(block)
-        if expectation != "positive" or compile_mode != "bin":
-            continue
-        opening_block = block
-        break
-
+    opening_block = resolve_opening_runnable_rust_block(file_path, text)
     if opening_block is None:
         errors.append(
             f"{rel_posix}:1: opening-fn-main lint: lesson has no runnable positive Rust "
@@ -218,14 +251,21 @@ def verify_opening_fn_main_guard(
 
     non_empty_count = sum(1 for ln in opening_block.body.splitlines() if ln.strip())
     sym_idx = symbol_index_via_audit(opening_block.body)
-    has_top_level_main = sym_idx.parse_ok and any(
-        fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions
+    main_fns = (
+        [fn for fn in sym_idx.functions if fn.name == "main" and not fn.in_fn_body]
+        if sym_idx.parse_ok
+        else []
     )
-    if not has_top_level_main:
+    if not main_fns:
         errors.append(
             f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's first runnable "
             "Rust block must be a complete paste-and-run `fn main()` program "
             f"(<= {max_non_empty_lines} non-empty lines)"
+        )
+    elif not any(not fn.is_empty_body for fn in main_fns):
+        errors.append(
+            f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's opening "
+            "`fn main()` has an empty body; provide a non-empty runnable opening program"
         )
     if non_empty_count > max_non_empty_lines:
         errors.append(

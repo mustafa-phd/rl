@@ -89,7 +89,6 @@ let _ = panic::catch_unwind(|| {
 ```rust
 // ❌ [runtime] إساءة استخدام AssertUnwindSafe فوق ثابت مقترن
 use std::panic::{self, AssertUnwindSafe};
-
 struct Ledger {
     from_bal: u64,
     to_bal: u64,
@@ -101,7 +100,7 @@ let res = panic::catch_unwind(AssertUnwindSafe(|| {
     if true { panic!("انقطاع قبل الإيداع"); } // ذعر قبل الخطوة 2!
     ledger.to_bal += 40;
 }));
-assert!(res.is_err() && ledger.from_bal + ledger.to_bal == ledger.total);
+if res.is_err() && ledger.from_bal + ledger.to_bal != ledger.total { panic!("اختلّ الثابت!"); }
 ```
 
 **لماذا يفشل وقت التشغيل؟** خُصم `40` دون إضافته؛ بعد `Err` من `catch_unwind(AssertUnwindSafe(...))` أتلف الكائن أو أعد بناءه من لقطة متسقة.
@@ -251,16 +250,17 @@ fn init_diagnostics() -> Result<()> {
     color_eyre::install()?;
     Ok(())
 }
-fn load_policy(path: &str) -> Result<String> {
-    std::fs::read_to_string(path)
-        .wrap_err_with(|| format!("تعذّر قراءة ملف السياسة: {path}"))
-        .suggestion("تحقّق من وجود الملف وصلاحيات القراءة قبل تشغيل الخدمة")
+fn parse_policy_port(raw: &str) -> Result<u16> {
+    raw.trim()
+        .parse::<u16>()
+        .wrap_err_with(|| format!("تعذّر تحليل منفذ السياسة: {raw}"))
+        .suggestion("أدخل رقم منفذ صحيحًا بين 1024 و 65535 قبل تشغيل الخدمة")
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يثبّت `color_eyre::install()?` خطّاف الذعر وتنسيق التقارير مرةً واحدةً عند بدء تشغيل التطبيق.
-2. تُرفق `wrap_err_with` سياق المسار كسولًا عند الفشل فقط، وتُضيف `.suggestion(...)` خطوة معالجة عملية تظهر مباشرةً للمشغّل في الطرفية.
+2. تُرفق `wrap_err_with` سياق القيمة كسولًا عند الفشل فقط، وتُضيف `.suggestion(...)` خطوة معالجة عملية تظهر مباشرةً للمشغّل في الطرفية.
 
 ---
 

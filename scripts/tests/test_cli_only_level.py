@@ -152,6 +152,72 @@ class TestCliOnlyLevel(unittest.TestCase):
             rc = main(["--root", tmp, "--only-level", "99", "--skip-external-compile"])
             self.assertEqual(rc, 1)
 
+    def test_skip_compile_and_check_starter_fail_flag_conflict_exits_nonzero(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            rc = main(["--only-level", "9", "--skip-compile", "--check-starter-fail"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--check-starter-fail", err_buf.getvalue())
+        self.assertIn("--skip-compile", err_buf.getvalue())
+
+    def test_only_level_scopes_exercise_drills_stub_rejection_and_static_guards(self) -> None:
+        from verifier.cli.repo_phase import _matching_exercise_crate_dirs, run_scoped_level_phase
+        from verifier.core import Stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "exercises" / "ex-01-ownership" / "drills").mkdir(parents=True)
+            (repo / "exercises" / "ex-01-ownership" / "src").mkdir(parents=True)
+            (repo / "exercises" / "ex-02-domain" / "drills").mkdir(parents=True)
+            (repo / "exercises" / "ex-02-domain" / "src").mkdir(parents=True)
+            (repo / "exercises" / "ex-01-ownership" / "drills" / "01_a.rs").write_text(
+                "//! drill\nfn main() {}\n", encoding="utf-8"
+            )
+            (repo / "exercises" / "ex-02-domain" / "drills" / "01_b.rs").write_text(
+                "//! drill\nfn main() {}\n", encoding="utf-8"
+            )
+            (repo / "exercises" / "ex-01-ownership" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n", encoding="utf-8"
+            )
+            (repo / "exercises" / "ex-02-domain" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n", encoding="utf-8"
+            )
+
+            matched = _matching_exercise_crate_dirs(repo, {"level-01"})
+            self.assertEqual([p.name for p in matched], ["ex-01-ownership"])
+
+            args = parse_cli_args(["--root", str(repo), "--only-level", "1"])
+            errors: list[str] = []
+            stats = Stats()
+            with (
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_static_guards") as mock_static,
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_drills") as mock_drills,
+                mock.patch("verifier.cli.repo_phase.verify_starter_tests_fail") as mock_starter,
+                mock.patch("verifier.cli.repo_phase._run_scoped_drill_stub_rejection") as mock_stub,
+                mock.patch("verifier.cli.repo_phase.verify_workspace_formatting"),
+            ):
+                run_scoped_level_phase(
+                    [],
+                    repo,
+                    args,
+                    errors,
+                    tmp_dir=repo,
+                    stats=stats,
+                    only_levels={"level-01"},
+                )
+
+            mock_static.assert_called_once()
+            self.assertEqual([p.name for p in mock_static.call_args.args[1]], ["ex-01-ownership"])
+            mock_drills.assert_called_once()
+            self.assertEqual([p.name for p in mock_drills.call_args.args[1]], ["ex-01-ownership"])
+            mock_starter.assert_called_once()
+            self.assertEqual(mock_starter.call_args.kwargs["only_levels"], {"level-01"})
+            mock_stub.assert_called_once()
+            self.assertEqual([p.name for p in mock_stub.call_args.args[1]], ["ex-01-ownership"])
+
 
 if __name__ == "__main__":
     unittest.main()

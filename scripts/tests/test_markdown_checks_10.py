@@ -415,6 +415,56 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
             [],
         )
 
+    def test_concept_rule_introducing_lesson_file_gates_level3_assertions_and_stdio(self) -> None:
+        from verifier.markdown_checks.level01_02_pedagogy_tables import LEVEL_01_PEDAGOGY_TABLE
+
+        # Level 3.1, 3.2, 3.2b reject assert!/assert_eq!/assert_ne! before Lesson 3.3
+        for rel in (
+            "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
+            "level-03-tooling-errors-testing-macros/02-error-engineering.md",
+            "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
+        ):
+            errs = self._run_pedagogy(rel, "# L3\n\n```rust\nassert_eq!(1 + 1, 2);\n```\n")
+            self.assertTrue(
+                any("03-testing-and-documentation.md" in e for e in errs),
+                (rel, errs),
+            )
+        # Lesson 3.3+ permits assertions
+        self.assertEqual(
+            self._run_pedagogy(
+                "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md",
+                "# L3.3\n\n```rust\nassert_eq!(1 + 1, 2);\n```\n",
+            ),
+            [],
+        )
+
+        # Lessons 3.1 through 3.4b reject std::io:: / std::fs:: / std::process:: before Lesson 3.5
+        for rel, snippet in (
+            ("level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md", "std::process::exit(1);\n"),
+            ("level-03-tooling-errors-testing-macros/02-error-engineering.md", "let _: Result<(), std::io::Error> = Ok(());\n"),
+            ("level-03-tooling-errors-testing-macros/04b-procedural-macros.md", "let _ = std::fs::read_to_string(\"x\");\n"),
+        ):
+            errs = self._run_pedagogy(rel, f"# L3\n\n```rust\n{snippet}```\n")
+            self.assertTrue(
+                any("05-cli-streams-files-and-processes.md" in e for e in errs),
+                (rel, errs),
+            )
+        # Lesson 3.5+ permits std::io:: / std::fs:: / std::process::
+        self.assertEqual(
+            self._run_pedagogy(
+                "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
+                "# L3.5\n\n```rust\nlet _ = std::io::Result::Ok(());\n```\n",
+            ),
+            [],
+        )
+
+        # Level 1.1 assertion diagnostic points to Level 3 Lesson 3.3 (not Level 2)
+        l1_spec = LEVEL_01_PEDAGOGY_TABLE["level-01-foundations/01-cargo-variables-and-types.md"]
+        assert_msgs = [r.message_template for r in l1_spec.forbidden_code if "assertions are introduced" in r.message_template]
+        self.assertEqual(len(assert_msgs), 1)
+        self.assertIn("Level 3 Lesson 3.3", assert_msgs[0])
+        self.assertNotIn("Level 2", assert_msgs[0])
+
     def test_12_level_fnv1a_ban_catches_64bit_and_32bit_and_allows_l2_7_and_prose(self) -> None:
         intro = (
             "# عنوان\n\n## القسم\n\n"

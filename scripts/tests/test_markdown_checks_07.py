@@ -132,22 +132,31 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
                 f"expected error mentioning {token}, got: {errors}",
             )
 
-    def test_l1_1_allows_opening_fn_main_and_rejects_oversized_mid_lesson_fn_main_and_as_cast(
+    def test_l1_1_allows_unwrapped_opening_and_rejects_pre_cargo_fn_main_and_as_cast(
         self,
     ) -> None:
         good_opening_md = (
             "# 1.1\n\n"
             "نستخدم `println!` للطباعة.\n\n"
             "```rust\n"
-            "fn main() {\n"
-            '    println!("Hello, Rust!");\n'
-            "    // Hello, Rust!\n"
-            '    println!("أول برنامج يعمل فورًا.");\n'
-            "    // أول برنامج يعمل فورًا.\n"
-            "}\n"
+            'println!("Hello, Rust!");\n'
+            "// Hello, Rust!\n"
             "```\n"
         )
         self.assertEqual(self._run_check(good_opening_md), [])
+
+        bad_opening_main_md = (
+            "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            '    println!("Hello, Rust!");\n'
+            "    // Hello, Rust!\n"
+            "}\n"
+            "```\n"
+        )
+        opening_main_errs = self._run_check(bad_opening_main_md)
+        self.assertTrue(any("fn main()" in e for e in opening_main_errs), opening_main_errs)
 
         bad_first_md = (
             "# 1.1\n\n"

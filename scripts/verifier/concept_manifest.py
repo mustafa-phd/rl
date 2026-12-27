@@ -13,13 +13,14 @@ LEVEL_04_UNSAFE_ALLOWLIST: FrozenSet[str] = frozenset()
 
 @dataclass(frozen=True)
 class ConceptRule:
-    """Maps a Rust concept regex to the curriculum level that introduces it."""
+    """Maps a Rust concept regex to the curriculum level (and optional lesson) that introduces it."""
 
     name: str
     introducing_level: int
     pattern: re.Pattern[str]
     description: str
     allowlisted_files: FrozenSet[str] = frozenset()
+    introducing_lesson_file: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -51,13 +52,6 @@ INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
         introducing_lesson_file="02-functions-and-control-flow.md",
         pattern=re.compile(r"(?:\+=|-=|\*=|/=|%=)"),
         description="compound assignment operator `{match}`",
-    ),
-    IntraLevelConceptRule(
-        name="level-02-cow",
-        level=2,
-        introducing_lesson_file="04-smart-pointers-and-interior-mutability.md",
-        pattern=re.compile(r"\bCow\b"),
-        description="`Cow` smart pointer `{match}`",
     ),
     IntraLevelConceptRule(
         name="level-02-iterator-adapters",
@@ -105,6 +99,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=2,
         pattern=re.compile(r"\bCow\b"),
         description="`Cow` smart pointer `{match}`",
+        introducing_lesson_file="04-smart-pointers-and-interior-mutability.md",
     ),
     ConceptRule(
         name="iterator-adapters",
@@ -138,6 +133,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=3,
         pattern=re.compile(r"\bassert(?:_eq|_ne)?!"),
         description="assertion macro `{match}`",
+        introducing_lesson_file="03-testing-and-documentation.md",
     ),
     ConceptRule(
         name="mod-declarations",
@@ -157,6 +153,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=3,
         pattern=re.compile(r"\bstd::(?:io|fs|process)::"),
         description="`std::io`/`std::fs`/`std::process` API `{match}`",
+        introducing_lesson_file="05-cli-streams-files-and-processes.md",
     ),
     ConceptRule(
         name="serde-macros",
@@ -231,8 +228,19 @@ def verify_cross_level_concepts(
 
     lesson_filename = rel_posix.rsplit("/", 1)[-1]
     lesson_key = _lesson_order_key(lesson_filename)
+
+    applicable_manifest_intra: Tuple[ConceptRule, ...] = ()
     applicable_intra_rules: Tuple[IntraLevelConceptRule, ...] = ()
     if lesson_key is not None:
+        applicable_manifest_intra = tuple(
+            rule
+            for rule in CONCEPT_MANIFEST
+            if rule.introducing_level == level_num
+            and rule.introducing_lesson_file is not None
+            and rel_posix not in rule.allowlisted_files
+            and (intro_key := _lesson_order_key(rule.introducing_lesson_file)) is not None
+            and lesson_key < intro_key
+        )
         applicable_intra_rules = tuple(
             rule
             for rule in INTRA_LEVEL_CONCEPT_RULES
@@ -242,7 +250,7 @@ def verify_cross_level_concepts(
             and lesson_key < intro_key
         )
 
-    if not applicable_rules and not applicable_intra_rules:
+    if not applicable_rules and not applicable_manifest_intra and not applicable_intra_rules:
         return
 
     for block_start, body in rust_blocks:
@@ -255,6 +263,14 @@ def verify_cross_level_concepts(
                     errors.append(
                         f"{rel_posix}:{abs_line}: pedagogical-ordering lint: {desc} "
                         f"used in Level {level_num} before Level {rule.introducing_level} "
+                        "introduces it"
+                    )
+            for rule in applicable_manifest_intra:
+                for m in rule.pattern.finditer(code_line):
+                    desc = rule.description.format(match=m.group(0).strip())
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: {desc} "
+                        f"used in Level {level_num} before `{rule.introducing_lesson_file}` "
                         "introduces it"
                     )
             for intra_rule in applicable_intra_rules:
