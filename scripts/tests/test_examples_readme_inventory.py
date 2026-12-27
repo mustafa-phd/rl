@@ -1,0 +1,173 @@
+"""Unit tests for reverse `pub mod`, lesson-range, and exercise sub-crate catalog parity checks."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from verifier.cargo_checks.examples_readme_inventory import (  # noqa: E402
+    verify_examples_lesson_range_parity,
+    verify_examples_reverse_pub_mod_coverage,
+    verify_exercises_catalog_subcrate_parity,
+)
+
+
+class ExamplesReadmeCatalogParityTests(unittest.TestCase):
+    def test_reverse_pub_mod_detects_omission_and_ignores_private_or_cfg_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_src = root / "examples" / "level-05-web-db" / "src"
+            crate_src.mkdir(parents=True)
+            (crate_src / "lib.rs").write_text(
+                "pub mod web;\n"
+                "pub mod uploads;\n"
+                "pub(crate) mod internal_only;\n"
+                "mod private_mod;\n"
+                "#[cfg(test)]\n"
+                "pub mod test_helpers {}\n",
+                encoding="utf-8",
+            )
+            lvl_dir = root / "level-05-web-and-databases"
+            lvl_dir.mkdir()
+            (lvl_dir / "README.md").write_text(
+                "# Level 5\nReference crate exports `web` only.\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-05-web-db`** | المستوى 5 (5.1–5.4) | وحدة `web` فقط | `cargo test` |\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_examples_reverse_pub_mod_coverage(root, errs)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("examples/README.md" in e and "uploads" in e for e in errs), errs)
+            self.assertTrue(
+                any("level-05-web-and-databases/README.md" in e and "uploads" in e for e in errs),
+                errs,
+            )
+            self.assertFalse(any("internal_only" in e or "private_mod" in e or "test_helpers" in e for e in errs))
+
+            # Fix both READMEs -> 0 errors
+            (lvl_dir / "README.md").write_text(
+                "# Level 5\nReference crate exports `web` and `uploads`.\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-05-web-db`** | المستوى 5 (5.1–5.4) | وحدتا `web` و`uploads` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_examples_reverse_pub_mod_coverage(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_lesson_range_parity_detects_stale_range_nonexistent_and_proc_macro(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Level 2: single crate, lessons 01..07, docstring says 2.1–2.7
+            lvl2 = root / "level-02-domain"
+            lvl2.mkdir()
+            for n in range(1, 8):
+                (lvl2 / f"0{n}-topic.md").write_text("# Lesson\n", encoding="utf-8")
+            l2_src = root / "examples" / "level-02-auth-fsm" / "src"
+            l2_src.mkdir(parents=True)
+            (l2_src / "lib.rs").write_text("//! دروس 2.1–2.7\n", encoding="utf-8")
+
+            # Level 3: proc-macro crate with 04-declarative-macros.md & 04b-procedural-macros.md
+            lvl3 = root / "level-03-tooling"
+            lvl3.mkdir()
+            (lvl3 / "04-declarative-macros.md").write_text("# Decl\n", encoding="utf-8")
+            (lvl3 / "04b-procedural-macros.md").write_text("# Proc\n", encoding="utf-8")
+            l3_dir = root / "examples" / "level-03-derive"
+            (l3_dir / "src").mkdir(parents=True)
+            (l3_dir / "Cargo.toml").write_text(
+                '[package]\nname = "level-03-derive"\n[lib]\nproc-macro = true\n',
+                encoding="utf-8",
+            )
+            (l3_dir / "src" / "lib.rs").write_text("//! proc-macro\n", encoding="utf-8")
+
+            # Bad examples/README.md: stale 2.1–2.6, wrong 3.4, nonexistent 2.9
+            (root / "examples" / "README.md").write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-02-auth-fsm`** | المستوى 2 (دروس 2.1–2.6) | وصف | `cargo test` |\n"
+                "| **`level-03-derive`** | المستوى 3 (درس 3.4) | وصف | `cargo test` |\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_examples_lesson_range_parity(root, errs)
+            self.assertTrue(any("level-02-auth-fsm" in e and "2.1–2.7" in e for e in errs), errs)
+            self.assertTrue(any("level-03-derive" in e and "3.4ب" in e for e in errs), errs)
+
+            # Fix examples/README.md -> 0 errors
+            (root / "examples" / "README.md").write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-02-auth-fsm`** | المستوى 2 (دروس 2.1–2.7) | وصف | `cargo test` |\n"
+                "| **`level-03-derive`** | المستوى 3 (درس 3.4ب) | وصف | `cargo test` |\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_examples_lesson_range_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_exercises_subcrate_and_core_lab_files_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-03-errors-and-macros" / "src").mkdir(parents=True)
+            (ex_dir / "ex-03-errors-and-macros" / "tests").mkdir(parents=True)
+            (ex_dir / "ex-03-errors-and-macros" / "ex-03-proc-macro").mkdir(parents=True)
+            (ex_dir / "ex-03-errors-and-macros" / "src" / "mutation_lab.rs").write_text("", encoding="utf-8")
+            (ex_dir / "ex-03-errors-and-macros" / "tests" / "ui_diagnostics.rs").write_text("", encoding="utf-8")
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [\n'
+                '  "ex-03-errors-and-macros",\n'
+                '  "ex-03-errors-and-macros/ex-03-proc-macro",\n'
+                ']\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المستوى | المفهوم | المطلوب | الأمر |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| **`ex-03-errors-and-macros`** | المستوى 3 | الماكروز | `drills/` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_exercises_catalog_subcrate_parity(root, errs)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("ex-03-proc-macro" in e for e in errs), errs)
+            self.assertTrue(any("src/mutation_lab.rs" in e for e in errs), errs)
+            self.assertTrue(any("tests/ui_diagnostics.rs" in e for e in errs), errs)
+
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المستوى | المفهوم | المطلوب | الأمر |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| **`ex-03-errors-and-macros`** | المستوى 3 | `ex-03-proc-macro`، `src/mutation_lab.rs`، `tests/ui_diagnostics.rs` | `drills/` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_exercises_catalog_subcrate_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_real_repo_passes_all_catalog_parity_checks(self) -> None:
+        errs: list[str] = []
+        verify_examples_reverse_pub_mod_coverage(REPO_ROOT, errs)
+        verify_examples_lesson_range_parity(REPO_ROOT, errs)
+        verify_exercises_catalog_subcrate_parity(REPO_ROOT, errs)
+        self.assertEqual(errs, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

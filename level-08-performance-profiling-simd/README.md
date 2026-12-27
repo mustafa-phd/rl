@@ -47,7 +47,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-08-perf-swar` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- حزمة الأداء و `SIMD` وماسحات `SWAR`/`AVX2` ومُحقِّق `UTF-8` المتجهي (مرجع مقارنة): [`../examples/level-08-performance/`](../examples/level-08-performance/)
+- حزمة الأداء و `SIMD` وساحة `BumpArena` (`arena`) وماسحات `SWAR`/`AVX2` (`scanner`، `gigatoken`، `simdxml`) ومُحقِّق `UTF-8` المتجهي (`utf8`) (مرجع مقارنة): [`../examples/level-08-performance/`](../examples/level-08-performance/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-08-performance
@@ -58,9 +58,9 @@ cargo run --locked --manifest-path examples/Cargo.toml \
 cargo bench --manifest-path examples/Cargo.toml -p level-08-performance
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 30 اختبارًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا)
 
-- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **30 اختبارًا** بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` (24 اختبارًا للتمارين الأساسية عبر `layout` و `zero_copy` و `simd` و `swar_parsers` + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + **5 اختبارات** لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **31 اختبارًا** بصفر تبعيات خارجية (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` (24 اختبارًا للتمارين عبر `layout` و`zero_copy` و`simd` و`swar_parsers` + `drills_compile_and_pass` لـ **5 تدريبات** في `drills/` + **5 اختبارات** لـ `src/milestone.rs` + **1 اختبار** في `tests/allocation_budgets.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar
@@ -81,7 +81,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 30 في `ex-08-perf-swar` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار وبصفر تحذيرات `clippy`.
+- [ ] تجتاز جميع الاختبارات الـ 31 في `ex-08-perf-swar` (التمارين الأساسية، `drills_compile_and_pass`، `allocation_budgets`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار وبصفر تحذيرات `clippy`.
 - [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-08-perf-swar/drills/` (`E0589` للمحاذاة، `E0133` لحدود `#[target_feature]`، `E0308` لذيل الشرائح، `E0507` لالتقاط `FnMut` مع `black_box`، و `E0793` لقراءة `#[repr(C, packed)]`).
 - [ ] تقرأ مخرجات `criterion` و `cargo asm --manifest-path examples/Cargo.toml` وتميّز التحسين الإحصائي الحقيقي عن ضوضاء القياس.
 - [ ] تفهم كيف يحسب `SWAR` و `AVX2`/`NEON` أقنعة البايتات البنيوية وأقنعة التهريب وتحقق `UTF-8` بـ 3-LUT بلا تفرّعات شرطية.

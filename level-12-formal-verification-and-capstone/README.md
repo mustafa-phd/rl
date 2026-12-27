@@ -43,7 +43,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-12-invariants` (التمارين وملفات `drills/` وتحدي الإنجاز `src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- نظام التحقق والتخرج رباعي الوحدات (`protocol` بـ `Fletcher-16` مؤجّل الطيّ، `queue` (`RingQueue`)، `service` بحوض خانات مخصَّص مسبقًا ومقبض `FrameLease`، و `fuzz` صفري التخصيص) مع حزم برهان `Kani`، ومخازن `stack-buf-primitives`، والمقارنة ثابتة الزمن من `secret-primitives`، ومولّد `SplitMix64` الحتمي من `rl-test-utils`، وملفات `Verus` (`formal/verus_ring_buffer.rs`) و `Creusot` (`formal/creusot_bounded_counter.rs`): [`../examples/level-12-verification/`](../examples/level-12-verification/)
+- نظام التحقق والتخرج بسبع وحدات عامة (`math_rle`، `tx`، `handshake`، و`protocol` بـ `Fletcher-16`، و`queue` لـ `RingQueue`، و`service` بـ `FrameLease`، و`fuzz` صفري التخصيص) مع حزم `Kani` و`stack-buf-primitives` و`secret-primitives` و`SplitMix64` من `rl-test-utils`، وملفات `Verus` (`formal/verus_ring_buffer.rs`) و`Creusot` (`formal/creusot_bounded_counter.rs`): [`../examples/level-12-verification/`](../examples/level-12-verification/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification

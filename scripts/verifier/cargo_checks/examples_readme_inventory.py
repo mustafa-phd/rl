@@ -12,6 +12,10 @@ from verifier.core import (
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import snapshot_read_text
 
+from .catalog_parity import (
+    verify_examples_lesson_range_parity, verify_examples_reverse_pub_mod_coverage,
+    verify_exercises_catalog_subcrate_parity,
+)
 from .miri_block import (
     CrateSymbolIndex, _EXAMPLE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
     _NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _iter_local_workspace_path_deps,
