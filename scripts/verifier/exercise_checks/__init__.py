@@ -60,8 +60,20 @@ from .test_count_helpers import (
 from .exercise_test_counts import (
     CARGO_COMPILE_ERROR_RE, CARGO_TEST_PASSING_LINE_RE, CARGO_TEST_SUMMARY_RE,
     CargoTestSummary, _verify_loom_per_test_fallback, _verify_loom_starter_tests_fail,
-    parse_cargo_test_output, verify_exercise_test_counts,
+    parse_cargo_test_output, verify_exercise_test_counts as _verify_exercise_test_counts_impl,
 )
+from .lesson_exercise_coverage import (
+    LESSON_EXERCISE_COVERAGE, discover_non_appendix_lessons, verify_lesson_exercise_coverage,
+)
+
+
+def verify_exercise_test_counts(
+    repo_root: pathlib.Path,
+    errors: list[str],
+) -> None:
+    """Verify exercise test count declarations and enforce per-lesson starter exercise coverage."""
+    _verify_exercise_test_counts_impl(repo_root, errors)
+    verify_lesson_exercise_coverage(repo_root, errors)
 from .starter_tests_fail import (
     _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
     _WAVE2_DRILL_REPR_ATTR_RE, _WAVE2_DRILL_UNSAFE_ATTR_RE, _WAVE2_GENERIC_STRUCT_HEAD_RE,

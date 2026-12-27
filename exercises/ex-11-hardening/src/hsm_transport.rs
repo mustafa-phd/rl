@@ -1,0 +1,308 @@
+//! # التمرين الإضافي (درس 11.3): النقل الآمن (`TLS 1.3`/`Noise`) ومقابض مفاتيح العتاد (`HSM`)
+//!
+//! الهدف: تطبيق ثلاثة ثوابت أمنية من الدرس 11.3 دون تبعيات خارجية إضافية وتحت `#![forbid(unsafe_code)]`:
+//! 1. **مقبض مفتاح عتادي معتم غير قابل للاستنساخ (`HsmKeyHandle`):** يحمل رقم الفتحة والتسمية فقط
+//!    ولا يشتق `Copy` ولا `Clone` لفرض الملكية الحصرية.
+//! 2. **خزنة توقيع محكومة بحصة (`HsmQuotaVault`):** تمنع استغلال العتاد كـ `Signing Oracle`
+//!    عبر سقف `max_ops`، تحجب المفتاح في `Debug`، وتصفّره عند `Drop` عبر `stack_buf_primitives::volatile_zeroize`.
+//! 3. **سياسة مصافحة النقل الآمن (`TransportHandshakePolicy` و`verify_noise_peer_pin`):** ترفض
+//!    تفعيل `0-RTT` لطلبات التعديل وتُلزم بتثبيت المفتاح الثابت للطرف المقابل في `Noise_XX`/`Noise_IK`.
+
+use std::fmt;
+
+/// بادئة فصل النطاق لتوقيع خزنة الـ HSM عبر `HMAC-SHA256`.
+pub const HSM_ORACLE_DOMAIN: &[u8] = b"ex-11-hardening/hsm-quota-vault/v1";
+
+/// الحد الأقصى القياسي لطول رسالة بروتوكول Noise بالبايتات (65,535 بايت).
+pub const MAX_NOISE_WIRE_BYTES: usize = 65_535;
+
+/// مقبض مفتاح عتادي معتم لا يحمل أي بايتات سرّية ولا يطبّق `Copy` أو `Clone`.
+///
+/// محاولة نقل المقبض مرتين تفشل وقت الترجمة (`E0382`):
+/// ```compile_fail,E0382
+/// use ex_11_hardening::hsm_transport::HsmKeyHandle;
+///
+/// fn consume(_h: HsmKeyHandle) {}
+/// let handle = HsmKeyHandle::new(1, "tls-edge-key");
+/// consume(handle);
+/// consume(handle);
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct HsmKeyHandle {
+    slot_id: u32,
+    label: &'static str,
+}
+
+impl HsmKeyHandle {
+    /// ينشئ مقبضًا معتمًا يشير إلى فتحة وتسمية داخل وحدة الـ HSM.
+    pub const fn new(slot_id: u32, label: &'static str) -> Self {
+        Self { slot_id, label }
+    }
+
+    /// رقم الفتحة داخل الخزنة العتادية.
+    #[inline]
+    pub const fn slot_id(&self) -> u32 {
+        self.slot_id
+    }
+
+    /// تسمية المفتاح داخل الخزنة العتادية.
+    #[inline]
+    pub const fn label(&self) -> &'static str {
+        self.label
+    }
+}
+
+/// أخطاء عمليات التوقيع والتحقق داخل [`HsmQuotaVault`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HsmOracleError {
+    /// رقم الفتحة أو التسمية لا يطابق المفتاح المحمَّل أو أن التسمية فارغة.
+    UnknownSlot,
+    /// تم بلوغ السقف الأقصى لعمليات التوقيع (`max_ops`) لمنع هجوم `Signing Oracle`.
+    QuotaExceeded,
+}
+
+/// خزنة توقيع معتمة تحفظ مفتاح `HMAC-SHA256` بطول 32 بايت، تفرض سقفًا أقصى للتوقيعات،
+/// تحجب المفتاح في `Debug`، وتصفّره عند `Drop` عبر `stack_buf_primitives::volatile_zeroize`.
+pub struct HsmQuotaVault {
+    slot_id: u32,
+    label: &'static str,
+    secret: [u8; 32],
+    ops: u32,
+    max_ops: u32,
+}
+
+impl HsmQuotaVault {
+    /// ينشئ خزنة توقيع جديدة مرتبطة بفتحة وتسمية ومفتاح سرّي وسقف عمليات `max_ops`.
+    pub const fn new(slot_id: u32, label: &'static str, secret: [u8; 32], max_ops: u32) -> Self {
+        Self {
+            slot_id,
+            label,
+            secret,
+            ops: 0,
+            max_ops,
+        }
+    }
+
+    /// يعيد عدد عمليات التوقيع المنفَّذة حتى الآن.
+    #[inline]
+    pub const fn ops(&self) -> u32 {
+        self.ops
+    }
+
+    /// يعيد السقف الأقصى المسموح به لعمليات التوقيع.
+    #[inline]
+    pub const fn max_ops(&self) -> u32 {
+        self.max_ops
+    }
+
+    /// يوقّع الرسالة داخل الخزنة عبر `secret_primitives::hmac_framing::compute_hs256_mac_framed`
+    /// باستخدام [`HSM_ORACLE_DOMAIN`] مع التحقق من المقبض وفرض سقف الحصة.
+    ///
+    /// المواصفة السلوكية:
+    /// - افحص الحصة أولًا: إذا كان `self.ops >= self.max_ops` أعد `Err(HsmOracleError::QuotaExceeded)`.
+    /// - افحص المقبض: إذا اختلف `slot_id` أو كانت التسمية فارغة أو مختلفة، أعد `Err(HsmOracleError::UnknownSlot)` دون استهلاك الحصة.
+    /// - وقّع الحقول `[&handle.slot_id().to_be_bytes(), handle.label().as_bytes(), message]` ثم زد `self.ops` بمقدار `1`.
+    pub fn sign(
+        &mut self,
+        _handle: &HsmKeyHandle,
+        _message: &[u8],
+    ) -> Result<[u8; 32], HsmOracleError> {
+        let _ = (
+            self.slot_id,
+            self.label,
+            &self.secret,
+            self.ops,
+            self.max_ops,
+        );
+        todo!("تحقق من سقف الحصة والمقبض ثم احسب توقيع HMAC-SHA256 المفصول النطاق")
+    }
+
+    /// يتحقق بزمن ثابت (عبر [`crate::verify_pinned_fingerprint`]) من صحة التوقيع **دون استهلاك حصة التوقيع**.
+    pub fn verify(
+        &self,
+        _handle: &HsmKeyHandle,
+        _message: &[u8],
+        _tag: &[u8; 32],
+    ) -> Result<bool, HsmOracleError> {
+        let _ = (self.slot_id, self.label, &self.secret);
+        todo!("تحقق من صحة التوقيع بزمن ثابت دون زيادة عداد ops")
+    }
+}
+
+impl fmt::Debug for HsmQuotaVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HsmQuotaVault")
+            .field("slot_id", &self.slot_id)
+            .field("label", &self.label)
+            .field("ops", &self.ops)
+            .field("max_ops", &self.max_ops)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for HsmQuotaVault {
+    fn drop(&mut self) {
+        stack_buf_primitives::volatile_zeroize(&mut self.secret);
+    }
+}
+
+/// بروتوكول النقل الآمن المدعوم في سياسة المصافحة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeProtocol {
+    Tls13,
+    NoiseXx,
+    NoiseIk,
+}
+
+/// مخالفات سياسة مصافحة النقل الآمن (`TLS 1.3` / `Noise`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportPolicyError {
+    /// تفعيل `0-RTT` لعمليات تعديل غير متكافئة التكرار يعرّضها لهجوم إعادة الإرسال (`Replay`).
+    UnsafeZeroRttWrites,
+    /// مصافحة `Noise` بدون تثبيت المفتاح الثابت للطرف المقابل تفتح ثغرة `MITM`.
+    MissingNoiseKeyPinning,
+    /// الحد الأقصى لطول الرسالة غير صالح (`0` أو يتجاوز `MAX_NOISE_WIRE_BYTES` لبروتوكول Noise).
+    InvalidMessageLimit,
+    /// المفتاح العام الثابت المستقبَل من النظير لا يطابق المفتاح المثبَّت.
+    PeerPinMismatch,
+}
+
+/// سياسة مصافحة نقل آمن (`TLS 1.3` / `Noise`) بحقول خاصة لحماية الثوابت.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportHandshakePolicy {
+    protocol: HandshakeProtocol,
+    require_remote_pinning: bool,
+    allow_zero_rtt_writes: bool,
+    max_message_bytes: usize,
+}
+
+impl TransportHandshakePolicy {
+    /// ينشئ سياسة مصافحة نقل آمن للتحقق منها عبر [`Self::validate`].
+    pub const fn new(
+        protocol: HandshakeProtocol,
+        require_remote_pinning: bool,
+        allow_zero_rtt_writes: bool,
+        max_message_bytes: usize,
+    ) -> Self {
+        Self {
+            protocol,
+            require_remote_pinning,
+            allow_zero_rtt_writes,
+            max_message_bytes,
+        }
+    }
+
+    /// البروتوكول المختار في السياسة.
+    pub const fn protocol(&self) -> HandshakeProtocol {
+        self.protocol
+    }
+
+    /// يتحقق من سلامة سياسة المصافحة بالترتيب الإلزامي:
+    /// 1. رفض `allow_zero_rtt_writes == true` -> `UnsafeZeroRttWrites`.
+    /// 2. لبروتوكولي `NoiseXx` و`NoiseIk`: إلزام `require_remote_pinning == true` -> `MissingNoiseKeyPinning`.
+    /// 3. رفض `max_message_bytes == 0`، ولبروتوكولي `NoiseXx`/`NoiseIk` رفض تجاوز `MAX_NOISE_WIRE_BYTES` -> `InvalidMessageLimit`.
+    pub fn validate(&self) -> Result<(), TransportPolicyError> {
+        let _ = (
+            self.protocol,
+            self.require_remote_pinning,
+            self.allow_zero_rtt_writes,
+            self.max_message_bytes,
+        );
+        todo!("تحقق من قواعد سياسة مصافحة TLS 1.3 وNoise بالترتيب الإلزامي")
+    }
+}
+
+/// يثبّت المفتاح العام الثابت للنظير (`32` بايت) بمقارنة ثابتة الزمن عبر [`crate::verify_pinned_fingerprint`].
+pub fn verify_noise_peer_pin(
+    _expected: &[u8; 32],
+    _received: &[u8],
+) -> Result<(), TransportPolicyError> {
+    todo!("قارن المفتاح العام للنظير بزمن ثابت وأعد PeerPinMismatch عند الاختلاف")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsm_quota_vault_signs_verifies_and_enforces_oracle_quota() {
+        let handle = HsmKeyHandle::new(7, "tls-edge-ed25519");
+        let mut vault = HsmQuotaVault::new(7, "tls-edge-ed25519", [0x42; 32], 2);
+
+        let sig1 = vault.sign(&handle, b"handshake-transcript-1").unwrap();
+        assert_eq!(vault.ops(), 1);
+        assert_eq!(
+            vault.verify(&handle, b"handshake-transcript-1", &sig1),
+            Ok(true)
+        );
+        assert_eq!(vault.ops(), 1);
+
+        let _sig2 = vault.sign(&handle, b"handshake-transcript-2").unwrap();
+        assert_eq!(vault.ops(), 2);
+        assert_eq!(
+            vault.sign(&handle, b"handshake-transcript-3"),
+            Err(HsmOracleError::QuotaExceeded)
+        );
+    }
+
+    #[test]
+    fn hsm_quota_vault_redacts_debug_and_rejects_unknown_slot() {
+        let wrong_slot = HsmKeyHandle::new(99, "tls-edge-ed25519");
+        let empty_label = HsmKeyHandle::new(7, "");
+        let mut vault = HsmQuotaVault::new(7, "tls-edge-ed25519", [0xAB; 32], 3);
+
+        assert_eq!(
+            vault.sign(&wrong_slot, b"msg"),
+            Err(HsmOracleError::UnknownSlot)
+        );
+        assert_eq!(
+            vault.sign(&empty_label, b"msg"),
+            Err(HsmOracleError::UnknownSlot)
+        );
+        assert_eq!(vault.ops(), 0);
+
+        let dbg = format!("{vault:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("171"));
+    }
+
+    #[test]
+    fn transport_handshake_policy_rejects_unsafe_zero_rtt_and_unpinned_noise() {
+        let bad_0rtt = TransportHandshakePolicy::new(HandshakeProtocol::Tls13, false, true, 16_384);
+        assert_eq!(
+            bad_0rtt.validate(),
+            Err(TransportPolicyError::UnsafeZeroRttWrites)
+        );
+
+        let unpinned =
+            TransportHandshakePolicy::new(HandshakeProtocol::NoiseXx, false, false, 4096);
+        assert_eq!(
+            unpinned.validate(),
+            Err(TransportPolicyError::MissingNoiseKeyPinning)
+        );
+
+        let too_big = TransportHandshakePolicy::new(
+            HandshakeProtocol::NoiseIk,
+            true,
+            false,
+            MAX_NOISE_WIRE_BYTES + 1,
+        );
+        assert_eq!(
+            too_big.validate(),
+            Err(TransportPolicyError::InvalidMessageLimit)
+        );
+
+        let ok = TransportHandshakePolicy::new(HandshakeProtocol::NoiseXx, true, false, 4096);
+        assert_eq!(ok.validate(), Ok(()));
+
+        let pinned = [0x33; 32];
+        assert_eq!(verify_noise_peer_pin(&pinned, &pinned), Ok(()));
+        assert_eq!(
+            verify_noise_peer_pin(&pinned, &[0x34; 32]),
+            Err(TransportPolicyError::PeerPinMismatch)
+        );
+    }
+}
