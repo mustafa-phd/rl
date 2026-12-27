@@ -2,7 +2,9 @@
 
 use syn::{Block, Expr, ExprMatch, PointerMutability};
 
-use super::super::shadow::{call_matches_name, unwrap_transparent};
+use super::super::shadow::{
+    ExitFlagAssign, assign_exit_flag_effect, call_matches_name, unwrap_transparent,
+};
 use super::{IterExitKind, SpinOutcome, analyze_spin_block_ctx, analyze_spin_expr_ctx};
 use crate::ParsedSource;
 use ex_ast_core::ast::{
@@ -418,4 +420,82 @@ pub(super) fn analyze_spin_nested_loop(
         ..SpinOutcome::exits()
     };
     header_out.seq(nested_effect)
+}
+
+pub(super) fn analyze_spin_return(
+    ret: &syn::ExprReturn,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let expr_out = ret.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
+        analyze_spin_expr_ctx(
+            e,
+            exit_flags,
+            shadowed_exit_mask,
+            IterExitKind::None,
+            parsed,
+            const_bools,
+            block_labels,
+        )
+    });
+    expr_out.seq(SpinOutcome::exits())
+}
+
+pub(super) fn analyze_spin_try_break_call(
+    ec: &syn::ExprCall,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let args_out = ec.args.iter().fold(SpinOutcome::no_spin(), |a, arg| {
+        a.seq(analyze_spin_expr_ctx(
+            arg,
+            exit_flags,
+            shadowed_exit_mask,
+            IterExitKind::None,
+            parsed,
+            const_bools,
+            block_labels,
+        ))
+    });
+    args_out.seq(SpinOutcome::exits())
+}
+
+pub(super) fn analyze_spin_assign(
+    ea: &syn::ExprAssign,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let pre = analyze_spin_expr_ctx(
+        &ea.right,
+        exit_flags,
+        shadowed_exit_mask,
+        IterExitKind::None,
+        parsed,
+        const_bools,
+        block_labels,
+    )
+    .seq(analyze_spin_expr_ctx(
+        &ea.left,
+        exit_flags,
+        shadowed_exit_mask,
+        IterExitKind::None,
+        parsed,
+        const_bools,
+        block_labels,
+    ));
+    let eff = match assign_exit_flag_effect(ea, exit_flags, shadowed_exit_mask) {
+        Some(ExitFlagAssign::Triggers(mask)) => SpinOutcome::exit_flag_triggered(mask),
+        Some(ExitFlagAssign::Clears(mask)) => SpinOutcome::exit_flag_cleared(mask),
+        None => SpinOutcome::no_spin(),
+    };
+    pre.seq(eff)
 }
