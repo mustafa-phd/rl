@@ -1,5 +1,6 @@
 mod ast_audit;
 mod cli_and_regressions;
+mod ffi_audit_hardening;
 mod hardening_regressions;
 mod hygiene;
 mod level11_guards;
@@ -14,6 +15,7 @@ mod wave9d_regressions;
 pub fn run_all() {
     ast_audit::run();
     cli_and_regressions::run();
+    ffi_audit_hardening::run();
     hardening_regressions::run();
     level11_guards::run();
     symbol_index::run();
