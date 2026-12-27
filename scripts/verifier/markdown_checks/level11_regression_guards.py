@@ -1,0 +1,175 @@
+"""Generalized 12-level Markdown & Level 11 RE-lab anti-regression guards.
+
+Enforces three accuracy & completeness guardrails from the Level 11 external review:
+1. W3C `traceparent` non-zero spec guard (prose + non-vulnerable Rust blocks across all 12 levels):
+   rejects claims that all four fields (or `version` / `trace-flags`) of `traceparent` must be
+   non-zero, and rejects non-vulnerable Rust blocks that reject `version == "00"` or `flags == "00"`.
+2. `!Sync` / `!Send` double-negation guard (prose across all 12 levels):
+   rejects Arabic/English double-negation errors like "ليست `!Sync`" / "ليست !Sync" /
+   "ليس `!Send`" / "is not `!Sync`" / "is not !Sync" / "is not `!Send`".
+3. Level 11.1 Reverse Engineering & Stripped-Binary Lab regression guard:
+   verifies Lesson 11.1 retains real verbatim `objdump` disassembly (`fast_xor`) and the
+   stripped-binary lab reference (`re_vault_target`), and that the companion example files
+   `examples/level-11-security/examples/fast_xor_demo.rs` and
+   `examples/level-11-security/examples/re_vault_target.rs` exist.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List
+
+from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.parsers import is_rust_fence_info
+from verifier.security_checks import (
+    _is_vulnerable_demo_block,
+    verify_traceparent_rust_code_guard,
+)
+
+# --- 1. W3C traceparent non-zero spec prose guard ---
+
+_TRACEPARENT_PROSE_RE = re.compile(r"\btraceparent\b", re.IGNORECASE)
+
+_ALL_FOUR_NONZERO_PROSE_RE = re.compile(
+    r"(?:"
+    r"(?:الأجزاء\s+الأربعة|4\s+أجزاء|أربعة\s+أجزاء|جميع\s+الأجزاء\s+الأربعة|كل\s+الأجزاء\s+الأربعة)"
+    r"[^\n]{0,45}(?:غير\s+صفرية|لا\s+تساوي\s+صفر)"
+    r"|\ball\s+(?:four|4)\s+(?:parts|fields|segments)\b[^\n]{0,45}\bnon[- ]?zero\b"
+    r"|\bfour\s+(?:hex\s+)?(?:parts|fields|segments)\b[^\n]{0,35}\b(?:must\s+be\s+)?non[- ]?zero\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_VERSION_OR_FLAGS_NONZERO_PROSE_RE = re.compile(
+    r"(?:"
+    r"(?:`?version`?|الإصدار|`?trace[-_]flags`?|رايات\s+التتبّ?ع)"
+    r"[^\n]{0,40}(?:يجب\s+أن\s+يكون\s+غير\s+صفري|غير\s+صفري(?:ة)?\s+(?:إلزاميًا|دائمًا)|"
+    r"لا\s+يُ?سمح\s+بأن\s+يكون\s+صفريًا|!=\s*`?\"?00\"?`?|"
+    r"\bmust\s+be\s+non[- ]?zero\b|\bcannot\s+be\s+`?\"?00\"?`?|\bnon[- ]?zero\s+only\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+_TRACEPARENT_PROSE_NEGATION_RE = re.compile(
+    r"(?:خرافة|خطأ\s+شائع|غير\s+صحيح|ليس\s+صحيحًا|يُ?سمح\s+أن\s+يكون|"
+    r"\bmyth\b|\bincorrect\b|\bfalse\b|\bnot\s+true\b|\bwrong\s+to\s+claim\b|"
+    r"\ballowed\s+to\s+be\s+(?:zero|00)\b)",
+    re.IGNORECASE,
+)
+
+# --- 2. !Sync / !Send double-negation guard ---
+
+_DOUBLE_NEGATION_SYNC_SEND_RE = re.compile(
+    r"(?:"
+    r"(?:ليست|ليس)\s+(?:\*\*)?`?!(?:Sync|Send)`?(?:\*\*)?"
+    r"|\b(?:is\s+not|isn't|are\s+not|aren't|not)\s+(?:\*\*)?`?!(?:Sync|Send)`?(?:\*\*)?"
+    r")",
+    re.IGNORECASE,
+)
+
+# --- 3. Level 11.1 Reverse Engineering & Stripped-Binary Lab guard ---
+
+_L11_01_REL = "level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md"
+_L11_FAST_XOR_EXAMPLE_REL = "examples/level-11-security/examples/fast_xor_demo.rs"
+_L11_RE_VAULT_EXAMPLE_REL = "examples/level-11-security/examples/re_vault_target.rs"
+
+_OBJDUMP_FAST_XOR_SYMBOL_RE = re.compile(r"<[^>]*fast_xor[^>]*>:")
+_X86_DISASM_INSN_RE = re.compile(r"\b(?:xor|rol|mov|cmp|jne|ret)\b")
+
+
+def verify_w3c_traceparent_spec_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject W3C `traceparent` prose claiming all 4 parts (or `version`/`trace-flags`) must be
+    non-zero, and reject non-vulnerable Rust blocks that reject `version == "00"` or `flags == "00"`."""
+    if not _TRACEPARENT_PROSE_RE.search(text) and "trace_flags" not in text:
+        return
+    rel = file_path.relative_to(repo_root).as_posix()
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if _TRACEPARENT_PROSE_NEGATION_RE.search(line):
+            continue
+        if _TRACEPARENT_PROSE_RE.search(line) and (
+            _ALL_FOUR_NONZERO_PROSE_RE.search(line)
+            or _VERSION_OR_FLAGS_NONZERO_PROSE_RE.search(line)
+        ):
+            errors.append(
+                f"{rel}:{line_no}: w3c-traceparent-spec lint: prose inaccurately claims all four "
+                "fields (or `version`/`trace-flags`) of W3C `traceparent` must be non-zero; "
+                "per W3C Trace Context Level 1, `version` (`00`) and `trace-flags` (`00`) may be "
+                "zero and ONLY `trace-id` and `parent-id` must be non-zero"
+            )
+
+    for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
+        if not is_rust_fence_info(block.info):
+            continue
+        if _is_vulnerable_demo_block(block):
+            continue
+        verify_traceparent_rust_code_guard(
+            block.body,
+            f"{rel}:{block.line_no}",
+            errors,
+        )
+
+
+def verify_double_negation_sync_send_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject Arabic/English double-negation errors like `ليست !Sync` or `is not !Send`."""
+    if "!Sync" not in text and "!Send" not in text:
+        return
+    rel = file_path.relative_to(repo_root).as_posix()
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        match = _DOUBLE_NEGATION_SYNC_SEND_RE.search(line)
+        if match:
+            errors.append(
+                f"{rel}:{line_no}: double-negation-trait lint: double negation `{match.group(0)}` "
+                "means the opposite of what was intended; write `ليست Sync (أي إنها !Sync)` / "
+                "`is not Sync (i.e., !Sync)` instead"
+            )
+
+
+def verify_level11_re_lab_regression_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify Lesson 11.1 retains real verbatim `objdump` disassembly (`fast_xor`), the
+    stripped-binary lab reference (`re_vault_target`), and both companion example files."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if rel != _L11_01_REL:
+        return
+
+    blocks = extract_fenced_blocks(file_path, text, repo_root=repo_root)
+    has_objdump_disasm = "objdump" in text and any(
+        _OBJDUMP_FAST_XOR_SYMBOL_RE.search(block.body)
+        and len(_X86_DISASM_INSN_RE.findall(block.body)) >= 3
+        for block in blocks
+        if not is_rust_fence_info(block.info)
+    )
+    if not has_objdump_disasm:
+        errors.append(
+            f"{rel}: level11-01-regression lint: missing real verbatim `objdump` disassembly "
+            "block for `fast_xor` (`<...fast_xor...>:` with x86_64 instructions)"
+        )
+
+    if "re_vault_target" not in text:
+        errors.append(
+            f"{rel}: level11-01-regression lint: missing stripped-binary reverse-engineering lab "
+            "reference (`re_vault_target`)"
+        )
+
+    for example_rel in (_L11_FAST_XOR_EXAMPLE_REL, _L11_RE_VAULT_EXAMPLE_REL):
+        if not (repo_root / example_rel).is_file():
+            errors.append(
+                f"{rel}: level11-01-regression lint: required companion example file "
+                f"`{example_rel}` is missing"
+            )

@@ -394,6 +394,12 @@ def verify_security_drift_guardrails(
     sys.modules["verifier.security_checks"].verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
         block.body, loc, errors
     )
+    sys.modules["verifier.security_checks"].verify_empty_rustls_signer_stub_guard(
+        block.body, loc, errors
+    )
+    sys.modules["verifier.security_checks"].verify_reversible_vault_xor_and_slsa_gate_guard(
+        block.body, loc, errors
+    )
     sys.modules["verifier.security_checks"].verify_ffi_foreign_mod_guardrails(
         block.body, loc, errors, allow_bare_metal_linker_statics=True
     )

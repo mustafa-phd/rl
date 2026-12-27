@@ -236,3 +236,8 @@ from .arabic_glossary_registry import (
 )
 from .arabic_term_glossing import verify_first_use_term_glossing
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
+from .level11_regression_guards import (
+    verify_double_negation_sync_send_guard,
+    verify_level11_re_lab_regression_guard,
+    verify_w3c_traceparent_spec_guard,
+)
