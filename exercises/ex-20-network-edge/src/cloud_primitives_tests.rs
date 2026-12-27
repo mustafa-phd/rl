@@ -11,12 +11,21 @@ fn queue_disposition_handles_visibility_timeout_and_dlq_cap() {
         decide_queue_disposition(1, 3, 50, 20),
         QueueDisposition::StillHidden
     );
+    // Visibility timeout takes precedence even when attempts >= max_attempts
+    assert_eq!(
+        decide_queue_disposition(5, 3, 50, 20),
+        QueueDisposition::StillHidden
+    );
     assert_eq!(
         decide_queue_disposition(1, 3, 50, 50),
         QueueDisposition::LeaseNow
     );
     assert_eq!(
         decide_queue_disposition(3, 3, 50, 50),
+        QueueDisposition::MoveToDlq
+    );
+    assert_eq!(
+        decide_queue_disposition(4, 3, 50, 60),
         QueueDisposition::MoveToDlq
     );
 }
@@ -44,7 +53,39 @@ fn s3_presigned_scope_enforces_expiry_and_exact_method_key() {
     );
     assert_eq!(
         check_s3_presigned_scope(
+            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 1_001
+        ),
+        Err(CloudDrillError::PresignedExpired)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
             "GET", "docs", "a/b.pdf", 1_000, "PUT", "docs", "a/b.pdf", 500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET",
+            "docs",
+            "a/b.pdf",
+            1_000,
+            "GET",
+            "other-bucket",
+            "a/b.pdf",
+            500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            "GET",
+            "docs",
+            "a/b.pdf",
+            1_000,
+            "GET",
+            "docs",
+            "a/other.pdf",
+            500
         ),
         Err(CloudDrillError::ScopeMismatch)
     );

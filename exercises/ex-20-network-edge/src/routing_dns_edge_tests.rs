@@ -9,6 +9,7 @@ fn bgp_selection_filters_loops_and_rpki_invalid() {
     ast.assert_newtype_private("src/routing_dns_edge.rs", "Asn")
         .expect("حارس خصوصية الحقل الداخلي في Asn");
 
+    assert_eq!(Asn::new(0), None);
     let local = Asn::new(65_001).expect("non-zero ASN");
     let routes = vec![
         BgpCandidate {
@@ -41,6 +42,45 @@ fn bgp_selection_filters_loops_and_rpki_invalid() {
         },
     ];
     assert_eq!(select_bgp_best_route(local, &routes), Some(3));
+
+    // Tie-break on MED when local_pref and as_path.len() are equal
+    let med_tie = vec![
+        BgpCandidate {
+            local_pref: 100,
+            as_path: vec![64_510, 64_511],
+            med: 50,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 1,
+        },
+        BgpCandidate {
+            local_pref: 100,
+            as_path: vec![64_520, 64_521],
+            med: 15,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 9,
+        },
+    ];
+    assert_eq!(select_bgp_best_route(local, &med_tie), Some(1));
+
+    // Tie-break on lowest next_hop_id when local_pref, as_path.len(), and MED are equal
+    let nexthop_tie = vec![
+        BgpCandidate {
+            local_pref: 100,
+            as_path: vec![64_510],
+            med: 10,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 42,
+        },
+        BgpCandidate {
+            local_pref: 100,
+            as_path: vec![64_520],
+            med: 10,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 7,
+        },
+    ];
+    assert_eq!(select_bgp_best_route(local, &nexthop_tie), Some(1));
+    assert_eq!(select_bgp_best_route(local, &[]), None);
 }
 
 #[test]
@@ -53,12 +93,36 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         decode_dns_name_bounded(&valid_pkt, 5, 4),
         Ok("rust.org".to_string())
     );
+    assert_eq!(decode_dns_name_bounded(&[0], 0, 4), Ok(String::new()));
+    assert_eq!(
+        decode_dns_name_bounded(&valid_pkt, 5, 0),
+        Err(EdgeProtocolError::CompressionLoop)
+    );
 
     // Self-loop pointer at offset 0 -> 0xC0 0x00
     let loop_pkt = [0xC0, 0x00];
     assert_eq!(
         decode_dns_name_bounded(&loop_pkt, 0, 4),
         Err(EdgeProtocolError::CompressionLoop)
+    );
+
+    // Truncated label and out-of-bounds pointer
+    assert_eq!(
+        decode_dns_name_bounded(&[5, b'a', b'b'], 0, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+    assert_eq!(
+        decode_dns_name_bounded(&[0xC0, 0x3F], 0, 4),
+        Err(EdgeProtocolError::TruncatedName)
+    );
+
+    // Label length 64 (> 63) or reserved label bits (0x40) rejected
+    let mut too_long_label = vec![64u8];
+    too_long_label.extend_from_slice(&[b'a'; 64]);
+    too_long_label.push(0);
+    assert_eq!(
+        decode_dns_name_bounded(&too_long_label, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
     );
 }
 
@@ -77,7 +141,15 @@ fn cdn_cache_action_respects_private_and_swr_window() {
         CacheAction::ServeStaleAndRevalidate
     );
     assert_eq!(
+        evaluate_cdn_cache_action(179, 60, 120, false),
+        CacheAction::ServeStaleAndRevalidate
+    );
+    assert_eq!(
         evaluate_cdn_cache_action(180, 60, 120, false),
         CacheAction::RevalidateWithOrigin
+    );
+    assert_eq!(
+        evaluate_cdn_cache_action(u32::MAX - 1, u32::MAX, 10, false),
+        CacheAction::ServeFresh
     );
 }

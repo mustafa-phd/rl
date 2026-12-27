@@ -7,13 +7,21 @@ fn tls13_downgrade_sentinel_detects_forced_downgrade() {
     ast.assert_non_exhaustive("src/tls_pqc_tunnels.rs", &["TlsTunnelDrillError"])
         .expect("حارس #[non_exhaustive] على TlsTunnelDrillError");
 
-    let mut rnd = [0x42u8; 32];
-    rnd[24..32].copy_from_slice(&TLS12_SENTINEL);
+    let mut rnd12 = [0x42u8; 32];
+    rnd12[24..32].copy_from_slice(&TLS12_SENTINEL);
     assert_eq!(
-        check_tls13_downgrade_sentinel(false, &rnd),
+        check_tls13_downgrade_sentinel(false, &rnd12),
         Err(TlsTunnelDrillError::DowngradeDetected)
     );
-    assert_eq!(check_tls13_downgrade_sentinel(true, &rnd), Ok(()));
+    assert_eq!(check_tls13_downgrade_sentinel(true, &rnd12), Ok(()));
+
+    let mut rnd11 = [0x42u8; 32];
+    rnd11[24..32].copy_from_slice(&TLS11_SENTINEL);
+    assert_eq!(
+        check_tls13_downgrade_sentinel(false, &rnd11),
+        Err(TlsTunnelDrillError::DowngradeDetected)
+    );
+    assert_eq!(check_tls13_downgrade_sentinel(true, &rnd11), Ok(()));
     assert_eq!(check_tls13_downgrade_sentinel(false, &[0x11u8; 32]), Ok(()));
 }
 
@@ -43,6 +51,21 @@ fn wireguard_cryptokey_lookup_picks_longest_prefix_or_silently_drops() {
         lookup_wireguard_peer(&routes, Ipv4Addr::new(192, 0, 2, 1)),
         None
     );
+
+    // Reversed order (/24 before /16) must still pick /24 (peer 2)
+    let reversed = [routes[1], routes[0]];
+    assert_eq!(
+        lookup_wireguard_peer(&reversed, Ipv4Addr::new(10, 10, 8, 42)),
+        Some(2)
+    );
+    assert_eq!(
+        lookup_wireguard_peer(&reversed, Ipv4Addr::new(10, 10, 1, 5)),
+        Some(1)
+    );
+    assert_eq!(
+        lookup_wireguard_peer(&[], Ipv4Addr::new(10, 10, 8, 42)),
+        None
+    );
 }
 
 #[test]
@@ -51,13 +74,34 @@ fn tunnel_inner_mtu_accounts_for_encapsulation_overhead() {
         compute_tunnel_inner_mtu(1500, TunnelKind::WireGuard),
         Ok(1440)
     );
+    assert_eq!(compute_tunnel_inner_mtu(128, TunnelKind::WireGuard), Ok(68));
+    assert_eq!(
+        compute_tunnel_inner_mtu(127, TunnelKind::WireGuard),
+        Err(TlsTunnelDrillError::MtuTooSmall)
+    );
     assert_eq!(
         compute_tunnel_inner_mtu(1500, TunnelKind::IpsecEspNatT),
         Ok(1422)
     );
     assert_eq!(
+        compute_tunnel_inner_mtu(146, TunnelKind::IpsecEspNatT),
+        Ok(68)
+    );
+    assert_eq!(
+        compute_tunnel_inner_mtu(145, TunnelKind::IpsecEspNatT),
+        Err(TlsTunnelDrillError::MtuTooSmall)
+    );
+    assert_eq!(
         compute_tunnel_inner_mtu(1500, TunnelKind::WarpMasque),
         Ok(1416)
+    );
+    assert_eq!(
+        compute_tunnel_inner_mtu(152, TunnelKind::WarpMasque),
+        Ok(68)
+    );
+    assert_eq!(
+        compute_tunnel_inner_mtu(151, TunnelKind::WarpMasque),
+        Err(TlsTunnelDrillError::MtuTooSmall)
     );
     assert_eq!(
         compute_tunnel_inner_mtu(100, TunnelKind::WarpMasque),
