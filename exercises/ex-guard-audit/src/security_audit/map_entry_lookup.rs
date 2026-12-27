@@ -1,7 +1,7 @@
 //! AST audit for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`
 //! on the same map receiver and key within a production function body.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
@@ -103,8 +103,7 @@ fn normalize_key(mut expr: &Expr) -> String {
 }
 
 struct FnProbeState {
-    seen_contains_key: Vec<(String, String, usize)>,
-    reported: HashSet<(usize, String, String)>,
+    seen_contains_key: HashMap<(String, String), usize>,
     findings: Vec<SecurityAuditFinding>,
 }
 
@@ -139,7 +138,7 @@ impl FnProbeState {
                         let key = normalize_key(&mc.args[0]);
                         if !key.is_empty() {
                             let line = mc.method.span().start().line.max(1);
-                            self.seen_contains_key.push((recv, key, line));
+                            self.seen_contains_key.entry((recv, key)).or_insert(line);
                         }
                     }
                 } else if method == "insert"
@@ -147,23 +146,19 @@ impl FnProbeState {
                     && let Some(recv) = normalize_receiver(&mc.receiver)
                 {
                     let key = normalize_key(&mc.args[0]);
-                    for (seen_recv, seen_key, seen_line) in &self.seen_contains_key {
-                        if seen_recv == &recv
-                            && seen_key == &key
-                            && self
-                                .reported
-                                .insert((*seen_line, recv.clone(), key.clone()))
-                        {
-                            self.findings.push(SecurityAuditFinding {
-                                audit: "contains_key_before_insert",
-                                kind: "contains_key_before_insert",
-                                line: *seen_line,
-                                item_name: recv.clone(),
-                                detail: format!(
-                                    "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
-                                ),
-                            });
-                        }
+                    if let Some(((recv, key), seen_line)) =
+                        self.seen_contains_key.remove_entry(&(recv, key))
+                    {
+                        let detail = format!(
+                            "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
+                        );
+                        self.findings.push(SecurityAuditFinding {
+                            audit: "contains_key_before_insert",
+                            kind: "contains_key_before_insert",
+                            line: seen_line,
+                            item_name: recv,
+                            detail,
+                        });
                     }
                 }
             }
@@ -265,8 +260,7 @@ fn check_fn_body(attrs: &[syn::Attribute], block: &Block, out: &mut Vec<Security
         return;
     }
     let mut state = FnProbeState {
-        seen_contains_key: Vec::new(),
-        reported: HashSet::new(),
+        seen_contains_key: HashMap::new(),
         findings: Vec::new(),
     };
     state.visit_block(block);

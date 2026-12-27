@@ -18,6 +18,7 @@ test = false
 [[test]]
 name = "guard_kit_tests"
 harness = false
+required-features = ["verifier-audit"]
 
 [[test]]
 name = "allocation_budgets"
