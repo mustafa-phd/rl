@@ -44,6 +44,18 @@ pub(super) const SHORT_CIRCUIT_METHODS: &[&str] = &[
     "min",
     "max",
     "clamp",
+    "dedup",
+    "dedup_by",
+    "dedup_by_key",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "select_nth_unstable",
+    "select_nth_unstable_by",
+    "select_nth_unstable_by_key",
 ];
 
 pub(super) const SHORT_CIRCUIT_QUALIFIED_CALLS: &[(&str, &str)] = &[
@@ -105,7 +117,21 @@ pub(super) const SHORT_CIRCUIT_QUALIFIED_CALLS: &[(&str, &str)] = &[
     ("slice", "binary_search_by"),
     ("slice", "binary_search_by_key"),
     ("slice", "partition_point"),
+    ("Vec", "dedup"),
+    ("Vec", "dedup_by"),
+    ("Vec", "dedup_by_key"),
+    ("slice", "sort"),
+    ("slice", "sort_by"),
+    ("slice", "sort_by_key"),
+    ("slice", "sort_unstable"),
+    ("slice", "sort_unstable_by"),
+    ("slice", "sort_unstable_by_key"),
+    ("slice", "select_nth_unstable"),
+    ("slice", "select_nth_unstable_by"),
+    ("slice", "select_nth_unstable_by_key"),
 ];
+
+pub(super) const MAP_COLLECTION_TYPES: &[&str] = &["HashSet", "BTreeSet", "HashMap", "BTreeMap"];
 
 pub(super) const MAP_SINK_METHODS: &[&str] = &[
     "insert",
@@ -116,6 +142,10 @@ pub(super) const MAP_SINK_METHODS: &[&str] = &[
     "remove",
     "remove_entry",
     "entry",
+    "extend",
+    "from",
+    "from_iter",
+    "collect",
 ];
 
 pub(super) const NON_VOLATILE_WRITE_CALLS: &[&str] = &[

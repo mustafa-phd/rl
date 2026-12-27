@@ -68,8 +68,7 @@ pub(crate) fn eval_volatile_mmio_fn(
 
 // security-drift-lint: allow(ct_helpers)
 fn fn_has_ct_eq_impl(body: &FnBody<'_>) -> bool {
-    (body.has_bitwise_op_or_trait_fn("^") || body.has_bitwise_op_or_trait_fn("^="))
-        && (body.has_bitwise_op_or_trait_fn("|") || body.has_bitwise_op_or_trait_fn("|="))
+    body.has_tainted_param_ct_eq_bitwise_ops()
         && body.has_call_with_tainted_param_arg(&["black_box"])
 }
 
@@ -298,6 +297,56 @@ pub(crate) fn eval_gateway_ct_flows(
     Ok(())
 }
 
+fn collect_item_fn_names(items: &[syn::Item], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(item_fn) => out.push(item_fn.sig.ident.to_string()),
+            syn::Item::Impl(item_impl) => {
+                for impl_item in &item_impl.items {
+                    if let syn::ImplItem::Fn(method) = impl_item {
+                        out.push(method.sig.ident.to_string());
+                    }
+                }
+            }
+            syn::Item::Mod(item_mod) => {
+                if let Some((_, sub_items)) = &item_mod.content {
+                    collect_item_fn_names(sub_items, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_safe_ct_helper_names(parsed: &ParsedSource, root_fn_name: &str) -> Vec<String> {
+    let mut safe = vec!["ct_eq".to_string(), "constant_time_eq".to_string()];
+    let mut fn_names = Vec::new();
+    collect_item_fn_names(&parsed.file().items, &mut fn_names);
+    for name in fn_names {
+        if name == root_fn_name || safe.iter().any(|existing| existing == &name) {
+            continue;
+        }
+        let bodies = parsed.fn_bodies(&name);
+        if bodies.is_empty() {
+            continue;
+        }
+        let all_valid_ct_helpers = bodies.iter().all(|helper| {
+            if !helper.returns_scalar_or_bool() {
+                return false;
+            }
+            let params = helper.param_names();
+            !params.is_empty()
+                && params
+                    .iter()
+                    .any(|p| helper.has_reachable_bitwise_accum_from_in_source(parsed, p))
+        });
+        if all_valid_ct_helpers {
+            safe.push(name);
+        }
+    }
+    safe
+}
+
 pub(crate) fn eval_positional_secret_ct_accum(
     parsed: &ParsedSource,
     label: &str,
@@ -309,18 +358,12 @@ pub(crate) fn eval_positional_secret_ct_accum(
         .resolve_positional_param_idents(secret_param_indices)
         .map_err(|reason| format!("{fn_name} في `{label}`: {reason}"))?;
     let secret_refs: Vec<&str> = secret_names.iter().map(String::as_str).collect();
-    if parsed.fn_has_short_circuit_with_helpers(&body, &secret_refs, &[], &[], &[]) {
+    let safe_ct_owned = collect_safe_ct_helper_names(parsed, fn_name);
+    let safe_ct_refs: Vec<&str> = safe_ct_owned.iter().map(String::as_str).collect();
+    if parsed.fn_has_short_circuit_with_helpers(&body, &secret_refs, &[], &[], &safe_ct_refs) {
         return Err(format!(
             "{fn_name} في `{label}` يمنع المقارنة قصيرة الدائرة على المعاملات السرية ({})",
             secret_refs.join("، ")
-        ));
-    }
-    if ["all", "any", "position", "find"]
-        .iter()
-        .any(|m| body.contains_method_call(m))
-    {
-        return Err(format!(
-            "{fn_name} في `{label}` يمنع أساليب التكرار قصيرة الدائرة (`all`/`any`/`position`/`find`) لفحص الأسرار"
         ));
     }
     if body.has_loop_early_exit() {
@@ -329,7 +372,7 @@ pub(crate) fn eval_positional_secret_ct_accum(
         ));
     }
     for secret in &secret_refs {
-        if !body.has_reachable_bitwise_accum_from(secret) {
+        if !body.has_reachable_bitwise_accum_from_in_source(parsed, secret) {
             return Err(format!(
                 "{fn_name} في `{label}` يتطلب تدفّق المعامل السري `{secret}` إلى عملية تراكم بتّي قابلة للوصول (`|`/`|=`/`^`/`^=`)"
             ));

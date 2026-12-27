@@ -1,11 +1,15 @@
 //! تنفيذ `ScopedExprPolicy` ونقاط الدخول لتحليل المقارنات قصيرة الدائرة.
 
+use std::collections::HashMap;
+
 use syn::{
-    BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprIndex, ExprMethodCall, ExprTry, Item,
-    LocalInit,
+    AngleBracketedGenericArguments, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall,
+    ExprIndex, ExprMethodCall, ExprPath, ExprTry, GenericArgument, Item, LocalInit, PathArguments,
+    Type,
 };
 
 use super::super::ParsedSource;
+use super::super::ident_matches_with_aliases;
 use super::super::macro_index::MacroIndex;
 use super::super::walker::{ScopeStack, expr_contains_ident};
 use super::const_eval::ConstBoolScope;
@@ -14,12 +18,79 @@ use super::expr_taint::{
     expr_contains_bitwise_accum_op, expr_target_plain_ident, is_short_circuit_method_ident,
     unwrap_expr_and_single_tail_block,
 };
-use super::expr_taint_tables::MAP_SINK_METHODS;
+use super::expr_taint_tables::{MAP_COLLECTION_TYPES, MAP_SINK_METHODS};
 use super::short_circuit::TaintAnalyzer;
 use super::short_circuit_helpers::{
     item_has_short_circuit, same_file_helper_has_short_circuit, walk_block_with_closures,
 };
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
+
+fn ident_is_map_collection(
+    ident: &proc_macro2::Ident,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    MAP_COLLECTION_TYPES.iter().any(|&ty| match aliases {
+        Some(map) => ident_matches_with_aliases(ident, ty, map),
+        None => ident == ty,
+    })
+}
+
+fn type_mentions_map_collection(ty: &Type, aliases: Option<&HashMap<String, Vec<String>>>) -> bool {
+    match ty {
+        Type::Path(tp) => {
+            tp.qself
+                .as_ref()
+                .is_some_and(|q| type_mentions_map_collection(&q.ty, aliases))
+                || tp.path.segments.iter().any(|seg| {
+                    ident_is_map_collection(&seg.ident, aliases)
+                        || match &seg.arguments {
+                            PathArguments::AngleBracketed(ab) => {
+                                turbofish_mentions_map_collection(ab, aliases)
+                            }
+                            _ => false,
+                        }
+                })
+        }
+        Type::Reference(r) => type_mentions_map_collection(&r.elem, aliases),
+        Type::Paren(p) => type_mentions_map_collection(&p.elem, aliases),
+        Type::Group(g) => type_mentions_map_collection(&g.elem, aliases),
+        Type::Array(a) => type_mentions_map_collection(&a.elem, aliases),
+        Type::Slice(s) => type_mentions_map_collection(&s.elem, aliases),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|elem| type_mentions_map_collection(elem, aliases)),
+        _ => false,
+    }
+}
+
+fn turbofish_mentions_map_collection(
+    ab: &AngleBracketedGenericArguments,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    ab.args.iter().any(|arg| match arg {
+        GenericArgument::Type(ty) => type_mentions_map_collection(ty, aliases),
+        _ => false,
+    })
+}
+
+fn path_targets_map_collection(
+    ep: &ExprPath,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    ep.qself
+        .as_ref()
+        .is_some_and(|q| type_mentions_map_collection(&q.ty, aliases))
+        || ep.path.segments.iter().any(|seg| {
+            ident_is_map_collection(&seg.ident, aliases)
+                || match &seg.arguments {
+                    PathArguments::AngleBracketed(ab) => {
+                        turbofish_mentions_map_collection(ab, aliases)
+                    }
+                    _ => false,
+                }
+        })
+}
 
 impl ScopedExprPolicy for TaintAnalyzer<'_> {
     fn source_fields(&self) -> &[&str] {
@@ -141,11 +212,35 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         {
             return true;
         }
-        if expr_call_last_ident_in(ec, MAP_SINK_METHODS)
-            && ec.args.len() >= 2
-            && Self::is_disallowed_taint(self.classify_expr(&ec.args[1], env.taint), env.loop_depth)
-        {
-            return true;
+        if expr_call_last_ident_in(ec, MAP_SINK_METHODS) {
+            let is_collection_ctor_or_collect =
+                expr_call_last_ident_in(ec, &["from", "from_iter", "collect"]);
+            if is_collection_ctor_or_collect {
+                if let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func)
+                    && path_targets_map_collection(ep, self.use_aliases())
+                    && ec.args.iter().any(|arg| {
+                        Self::is_disallowed_taint(
+                            self.classify_expr(arg, env.taint),
+                            env.loop_depth,
+                        )
+                    })
+                {
+                    return true;
+                }
+            } else if (ec.args.len() >= 2
+                && Self::is_disallowed_taint(
+                    self.classify_expr(&ec.args[1], env.taint),
+                    env.loop_depth,
+                ))
+                || (matches!(
+                    unwrap_expr_and_single_tail_block(&ec.func),
+                    Expr::Path(ep) if path_targets_map_collection(ep, self.use_aliases())
+                ) && ec.args.iter().any(|arg| {
+                    Self::is_disallowed_taint(self.classify_expr(arg, env.taint), env.loop_depth)
+                }))
+            {
+                return true;
+            }
         }
         if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
             if walk_expr(self, env, &ec.args[0]) || walk_expr(self, env, &ec.args[1]) {
@@ -236,9 +331,24 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         {
             return true;
         }
-        if MAP_SINK_METHODS.iter().any(|&m| mc.method == m)
-            && let Some(key_arg) = mc.args.first()
-            && Self::is_disallowed_taint(self.classify_expr(key_arg, env.taint), env.loop_depth)
+        if mc.method == "collect" {
+            if mc
+                .turbofish
+                .as_ref()
+                .is_some_and(|tf| turbofish_mentions_map_collection(tf, self.use_aliases()))
+                && Self::is_disallowed_taint(
+                    self.classify_expr(&mc.receiver, env.taint),
+                    env.loop_depth,
+                )
+            {
+                return true;
+            }
+        } else if MAP_SINK_METHODS.iter().any(|&m| mc.method == m)
+            && mc.method != "from"
+            && mc.method != "from_iter"
+            && mc.args.iter().any(|arg| {
+                Self::is_disallowed_taint(self.classify_expr(arg, env.taint), env.loop_depth)
+            })
         {
             return true;
         }
@@ -314,6 +424,7 @@ pub(in crate::ast) fn has_short_circuit_on_tainted_bindings_with_source(
     }
     let mut short_circuit_fns: ScopeStack<bool> = ScopeStack::new();
     let mut analyzer = TaintAnalyzer::new(
+        seed_idents,
         source_calls,
         source_fields,
         safe_ct_calls,

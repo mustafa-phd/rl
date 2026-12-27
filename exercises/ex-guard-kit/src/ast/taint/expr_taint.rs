@@ -65,6 +65,72 @@ pub(super) fn expr_is_len_call(expr: &Expr) -> bool {
     }
 }
 
+pub(super) fn expr_is_direct_slice_len_receiver(
+    mut expr: &Expr,
+    direct_len_idents: &[String],
+    source_fields: &[&str],
+) -> bool {
+    loop {
+        match unwrap_transparent_expr(expr) {
+            Expr::MethodCall(mc)
+                if mc.args.is_empty()
+                    && (mc.method == "as_slice"
+                        || mc.method == "as_bytes"
+                        || mc.method == "as_ref") =>
+            {
+                expr = &mc.receiver;
+            }
+            Expr::Path(ep) => {
+                return ep.qself.is_none()
+                    && ep.path.get_ident().is_some_and(|id| {
+                        direct_len_idents
+                            .iter()
+                            .any(|s| crate::ast::ident_eq(id, s))
+                    });
+            }
+            Expr::Field(ef) => {
+                if matches!(
+                    &ef.member,
+                    Member::Named(id) if source_fields.iter().any(|&f| id == f)
+                ) {
+                    return true;
+                }
+                return match unwrap_transparent_expr(&ef.base) {
+                    Expr::Path(ep) => {
+                        ep.qself.is_none()
+                            && ep.path.get_ident().is_some_and(|id| {
+                                direct_len_idents
+                                    .iter()
+                                    .any(|s| crate::ast::ident_eq(id, s))
+                            })
+                    }
+                    _ => false,
+                };
+            }
+            _ => return false,
+        }
+    }
+}
+
+pub(super) fn expr_is_direct_len_call(
+    expr: &Expr,
+    direct_len_idents: &[String],
+    source_fields: &[&str],
+) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::MethodCall(mc) => {
+            (mc.method == "len" || mc.method == "is_empty")
+                && mc.args.is_empty()
+                && expr_is_direct_slice_len_receiver(&mc.receiver, direct_len_idents, source_fields)
+        }
+        Expr::Call(ec) => {
+            expr_call_is_ufcs_slice_len(ec)
+                && expr_is_direct_slice_len_receiver(&ec.args[0], direct_len_idents, source_fields)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn expr_is_black_box_arg(expr: &Expr) -> Option<&Expr> {
     let Expr::Call(ec) = unwrap_transparent_expr(expr) else {
         return None;

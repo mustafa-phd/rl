@@ -11,10 +11,11 @@ use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, any_in_expr, walk_expr_prunable};
 use super::expr_taint::{
     TaintKind, TaintScope, bind_pat_taint, expr_call_last_ident_in, expr_contains_bitwise_accum_op,
-    expr_is_black_box_arg, expr_is_direct_safe_ct_call, expr_is_len_call, expr_referenced_taint,
-    is_short_circuit_qualified_path_with_aliases, is_transparent_slice_method,
-    unwrap_expr_and_single_tail_block,
+    expr_is_black_box_arg, expr_is_direct_len_call, expr_is_direct_safe_ct_call,
+    expr_is_direct_slice_len_receiver, is_short_circuit_qualified_path_with_aliases,
+    is_transparent_slice_method, unwrap_expr_and_single_tail_block,
 };
+use super::value_taint::expr_referenced_taint_in_with_direct_len;
 use super::walker::{WalkEnv, walk_expr};
 
 /// محلّل تلوّث موحّد مقسّم النطاقات ومطبوع (`SecretSlice` مقابل `BitwiseAccumulator`)
@@ -24,6 +25,7 @@ pub(super) struct TaintAnalyzer<'a> {
     pub(super) source_calls: &'a [&'a str],
     pub(super) source_fields: &'a [&'a str],
     pub(super) safe_ct_calls: &'a [&'a str],
+    pub(super) direct_len_idents: Vec<String>,
     pub(super) file_source: Option<&'a ParsedSource>,
     pub(super) visited: HashSet<usize>,
     pub(super) helper_depth: usize,
@@ -31,6 +33,7 @@ pub(super) struct TaintAnalyzer<'a> {
 
 impl<'a> TaintAnalyzer<'a> {
     pub(super) fn new(
+        seed_idents: &[&str],
         source_calls: &'a [&'a str],
         source_fields: &'a [&'a str],
         safe_ct_calls: &'a [&'a str],
@@ -43,6 +46,7 @@ impl<'a> TaintAnalyzer<'a> {
             source_calls,
             source_fields,
             safe_ct_calls,
+            direct_len_idents: seed_idents.iter().map(|s| (*s).to_string()).collect(),
             file_source,
             visited,
             helper_depth: 0,
@@ -55,7 +59,14 @@ impl<'a> TaintAnalyzer<'a> {
         unwrapped: &Expr,
         secret_locals: &TaintScope,
     ) -> Option<TaintKind> {
-        if (mc.method == "len" || mc.method == "is_empty") && mc.args.is_empty() {
+        if (mc.method == "len" || mc.method == "is_empty")
+            && mc.args.is_empty()
+            && expr_is_direct_slice_len_receiver(
+                &mc.receiver,
+                &self.direct_len_idents,
+                self.source_fields,
+            )
+        {
             return None;
         }
         if is_transparent_slice_method(&mc.method) {
@@ -99,12 +110,14 @@ impl<'a> TaintAnalyzer<'a> {
         if self.source_calls.iter().any(|&c| mc.method == c) {
             return Some(TaintKind::SecretSlice);
         }
-        expr_referenced_taint(
+        expr_referenced_taint_in_with_direct_len(
             unwrapped,
             secret_locals,
             self.source_calls,
             self.source_fields,
             self.safe_ct_calls,
+            &super::const_eval::ConstBoolScope::default(),
+            Some(&self.direct_len_idents),
         )
     }
 
@@ -140,12 +153,14 @@ impl<'a> TaintAnalyzer<'a> {
         if expr_call_last_ident_in(ec, self.source_calls) {
             return Some(TaintKind::SecretSlice);
         }
-        expr_referenced_taint(
+        expr_referenced_taint_in_with_direct_len(
             unwrapped,
             secret_locals,
             self.source_calls,
             self.source_fields,
             self.safe_ct_calls,
+            &super::const_eval::ConstBoolScope::default(),
+            Some(&self.direct_len_idents),
         )
     }
 
@@ -167,7 +182,9 @@ impl<'a> TaintAnalyzer<'a> {
         secret_locals: &TaintScope,
         const_bools: &super::const_eval::ConstBoolScope,
     ) -> Option<TaintKind> {
-        if expr_is_len_call(expr) || expr_is_direct_safe_ct_call(expr, self.safe_ct_calls) {
+        if expr_is_direct_len_call(expr, &self.direct_len_idents, self.source_fields)
+            || expr_is_direct_safe_ct_call(expr, self.safe_ct_calls)
+        {
             return None;
         }
         let unwrapped = unwrap_transparent_expr(expr);
@@ -215,13 +232,14 @@ impl<'a> TaintAnalyzer<'a> {
                     (None, None) => None,
                 }
             }
-            _ => super::value_taint::expr_referenced_taint_in(
+            _ => expr_referenced_taint_in_with_direct_len(
                 unwrapped,
                 secret_locals,
                 self.source_calls,
                 self.source_fields,
                 self.safe_ct_calls,
                 const_bools,
+                Some(&self.direct_len_idents),
             ),
         }
     }
@@ -234,12 +252,14 @@ impl<'a> TaintAnalyzer<'a> {
         if let Expr::Let(el) = unwrap_transparent_expr(expr) {
             return self.expr_referenced_taint_kind(&el.expr, secret_locals);
         }
-        expr_referenced_taint(
+        expr_referenced_taint_in_with_direct_len(
             expr,
             secret_locals,
             self.source_calls,
             self.source_fields,
             self.safe_ct_calls,
+            &super::const_eval::ConstBoolScope::default(),
+            Some(&self.direct_len_idents),
         )
     }
 
