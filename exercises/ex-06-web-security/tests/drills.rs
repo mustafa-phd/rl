@@ -154,23 +154,38 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
 }
 
 fn inject_fetch_site_canary(raw_src: &str) -> Result<String, String> {
-    let mut offset = 0usize;
-    for line in raw_src.split_inclusive('\n') {
-        let code_part = line.split("//").next().unwrap_or("");
-        if let Some(pos) = code_part.find("enum FetchSite") {
-            let search_start = offset + pos + "enum FetchSite".len();
-            if let Some(brace_rel) = raw_src[search_start..].find('{') {
-                let insert_at = search_start + brace_rel + 1;
-                let mut mutated = String::with_capacity(raw_src.len() + 64);
-                mutated.push_str(&raw_src[..insert_at]);
-                mutated.push_str("\n    __ExhaustivenessCanary,\n");
-                mutated.push_str(&raw_src[insert_at..]);
-                return Ok(mutated);
-            }
-        }
-        offset += line.len();
-    }
-    Err("تعذّر العثور على تعريف `enum FetchSite { ... }` لحقن متغير الكناري.".to_string())
+    ParsedSource::parse(raw_src)?.inject_enum_variant(
+        raw_src,
+        "FetchSite",
+        "__ExhaustivenessCanary",
+    )
+}
+
+fn assert_canary_injector_edge_cases() {
+    let with_noise = concat!(
+        "/* enum FetchSite { InBlockComment } */\r\n",
+        "const S: &str = \"enum FetchSite { InString }\";\r\n",
+        "pub enum\r\n",
+        "    FetchSite\r\n",
+        "{\r\n",
+        "    SameOrigin,\r\n",
+        "}\r\n",
+    );
+    let injected = inject_fetch_site_canary(with_noise)
+        .expect("AST injector must handle comments/strings/multiline/CRLF");
+    let reparsed = ParsedSource::parse(&injected).expect("injected FetchSite source must parse");
+    assert!(
+        reparsed.enum_has_variants("FetchSite", &["SameOrigin", "__ExhaustivenessCanary"]),
+        "canary variant must be injected into the production FetchSite enum"
+    );
+    assert!(
+        inject_fetch_site_canary("#[cfg(test)] enum FetchSite { Decoy }").is_err(),
+        "#[cfg(test)] decoy enum must be rejected"
+    );
+    assert!(
+        inject_fetch_site_canary("pub enum Other { A }").is_err(),
+        "missing FetchSite enum must return Err"
+    );
 }
 
 fn verify_drill_04(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
@@ -318,5 +333,6 @@ fn drills_compile_and_pass() {
     let bypasses = drills_self_checks::all_bypass_cases();
     suite.assert_contract_self_checks(&bypasses);
     drills_self_checks::assert_valid_cases();
+    assert_canary_injector_edge_cases();
     suite.run();
 }

@@ -3,6 +3,7 @@ mod ast_types_and_traits;
 mod bypass_combinators;
 mod cfg_and_safety;
 mod contracts_and_drills;
+mod enum_variant_injection;
 mod hardening_regressions;
 mod hygiene;
 mod lifetime_audit;
@@ -33,5 +34,6 @@ pub fn run_all() {
     wave9c_regressions::run();
     wave9d_regressions::run();
     contracts_and_drills::run();
+    enum_variant_injection::run();
     hygiene::run();
 }
