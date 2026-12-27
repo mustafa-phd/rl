@@ -171,9 +171,9 @@ assert_eq!(supply_proof::SupplyChainProof::verify(&"a".repeat(64)).unwrap().len(
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تغلق وحدة `mod proofs` حقلي `TenantProof(u64)` و`SupplyChainProof(String)` خلف دالتي `verify` القابلتين للفشل.
-2. ترفض `TenantProof::verify` المعرّف الصفري (`id == 0`) وترفض `SupplyChainProof::verify` أي نص لا يطابق `64` خانة ست‌عشرية صالحة.
-3. تؤكد النتيجة صكّ البرهانين لـ `id = 7` وبصمة `SHA-256` بطول `64` قبل تمريرهما لخط الإطلاق.
+1. تُغلق وحدة `mod supply_proof` حقل `SupplyChainProof(String)` خلف دالة `SupplyChainProof::verify` القابلة للفشل.
+2. ترفض `SupplyChainProof::verify` أي نص لا يطابق `64` خانة ست‌عشرية صالحة عبر `is_ascii_hexdigit()`.
+3. تؤكد `assert_eq!` صكّ برهان سلسلة التوريد لبصمة `SHA-256` صالحة بطول `64` قبل تمريره لخط الإطلاق.
 
 ---
 
@@ -223,9 +223,8 @@ pub mod container_proof {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي الوحدة الحالية حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا فلا يمكن تزوير أي برهان أو بناء إصدار غير مفحوص من خارج الوحدة.
-2. تتحقق `verify_proofs` من أن `t > 0` و`u != 0` و`RootFsPolicy::ReadOnly` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية صالحة قبل صكّ البراهين الثلاثة المختومة.
-3. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'a>, NonRootContainer)` وقت الترجمة.
+1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا فلا يمكن تزوير أي برهان أو بناء إصدار غير مفحوص من خارج الوحدة.
+2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن `verify_proofs` (في المقطع السابق) وقت الترجمة.
 
 ### خطأ قريب (`Near-Miss`): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
 

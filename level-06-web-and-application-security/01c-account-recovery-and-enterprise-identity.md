@@ -153,7 +153,7 @@ assert_eq!(ticket_auth::account_id(&ticket_auth::issue_invite(7)), 7);
 **ما يحدث خطوة خطوة:**
 1. يربط `ActionTicket<K: TicketKind>` معرّف الحساب `u64` بنوع الغرض عبر علامة صفرية الحجم `PhantomData<fn() -> K>` مع إبقاء الحقول خاصة.
 2. تمنع السمة المختومة `TicketKind: sealed::Sealed` أي وحدة خارجية من اختراع نوع غرض مزوّر.
-3. لا تُصدر التذكرة إلا عبر دالة موثَّقة مثل `issue_invite(7)`، وتُقرأ الهوية بأمان عبر `ticket_auth::issue_invite(7).account_id()`.
+3. لا تُصدر التذكرة إلا عبر دالة موثَّقة مثل `issue_invite(7)`، وتُقرأ الهوية بأمان عبر `ticket_auth::account_id(&ticket_auth::issue_invite(7))`.
 
 ### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
@@ -348,29 +348,28 @@ println!("missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: stric
 
 <details><summary>الحل المقترح</summary>
 
-نبنِ الحل على مرحلتين موجزتين (وتجد هيكل `DeviceTokenVault` الموحد الكامل في الملحق أدناه). أولًا، بوابة التسجيل `register_device` التي ترفض المحارف غير الصالحة وتكرار `selector`:
+نبنِ الحل على مرحلتين موجزتين (وتجد التنفيذ الإنتاجي الكامل `RememberMeStore` في الملحق أدناه). أولًا، هيكل `DeviceTokenVault` وبوابة التسجيل `register_device` التي ترفض المحارف غير الصالحة وتكرار `selector` وتجزّئ `validator` عبر دالة التجزئة الموحّدة نفسها:
 
-> **تنبيه تشفيري:** يستخدم `RandomState` خوارزمية `SipHash-1-3` غير التشفيرية للتوضيح بالمكتبة القياسية فقط، وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه.
+> **تنبيه تشفيري:** يستخدم `HashMap::hasher()` خوارزمية `SipHash-1-3` غير التشفيرية، و`std::hint::black_box` توضيح تعليمي بالمكتبة القياسية فقط وليست بديلًا عن التجزئة أو المقارنة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه.
 
 ```rust
-use std::{collections::{HashMap, hash_map::RandomState}, hash::BuildHasher};
-fn ok(part: &str) -> bool {
-    !part.is_empty() && part.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
+use std::{collections::HashMap, hash::BuildHasher};
+fn ok_part(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
 }
-fn reg(
-    hasher_state: &RandomState, store: &mut HashMap<String, (u64, u64)>,
-    user_id: u64, selector: &str, validator: &str,
-) -> bool {
-    if !(ok(selector) && ok(validator) && !store.contains_key(selector)) {
-        return false;
+struct DeviceTokenVault(HashMap<String, (u64, u64)>);
+impl DeviceTokenVault {
+    fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> bool {
+        let ok = ok_part(sel) && ok_part(val) && !self.0.contains_key(sel);
+        let h = self.0.hasher().hash_one(val);
+        ok && self.0.insert(sel.into(), (uid, h)).is_none()
     }
-    store.insert(selector.into(), (user_id, hasher_state.hash_one(validator.as_bytes()))).is_none()
 }
-let (state, mut store) = (RandomState::new(), HashMap::new());
-assert!(reg(&state, &mut store, 42, "s1", "v1") && !reg(&state, &mut store, 42, "s1", "v2"));
+let mut v = DeviceTokenVault(HashMap::new());
+assert!(v.register_device(42, "s1", "v1") && !v.register_device(42, "s1", "v2"));
 ```
 
-ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`dup`) وكشف السرقة (`theft`) عبر معاملات `&str` (تنبيه تشفيري: دالة `hash_one` هنا تستخدم `SipHash-1-3` غير التشفيري للتوضيح فقط وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه):
+ثانيًا، دالة التدوير وكشف السرقة `rot` (القلب التنفيذي لـ `rotate_or_revoke`) التي تستخدم التجزئة الموحّدة نفسها (`hash_one`)، وترفض التدوير الذاتي (`Err("dup")`) وتُبطل جميع جلسات المستخدم عند السرقة (`Err("theft")`) (تنبيه تشفيري: `hash_one` هنا تستخدم `SipHash-1-3` و`std::hint::black_box` للتوضيح التعليمي فقط وليست بديلًا عن **`SHA-256`** أو **`HMAC`** مع **`subtle::ConstantTimeEq`** في الإنتاج):
 
 ```rust
 use std::{collections::HashMap, hash::BuildHasher};

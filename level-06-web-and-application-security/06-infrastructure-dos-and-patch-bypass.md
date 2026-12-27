@@ -253,20 +253,44 @@ pub struct InflationGuard {
     expanded: u64,
 }
 impl InflationGuard {
+    pub fn new(max_bytes: u64, max_ratio: u64) -> Self {
+        Self { max_bytes, max_ratio, compressed: 0, expanded: 0 }
+    }
     pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
         let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
-        (!(ne > self.max_bytes)).then_some(()).ok_or("byte-ceiling")?;
-        (!(ne > nc.max(1).saturating_mul(self.max_ratio))).then_some(()).ok_or("ratio-ceiling")?;
-        (self.compressed, self.expanded) = (nc, ne);
-        Ok(())
-    }
+        let ok = ne <= self.max_bytes && ne <= nc.max(1).saturating_mul(self.max_ratio);
+        ok.then(|| (self.compressed, self.expanded) = (nc, ne)).ok_or("ceiling") }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحسب `InflationGuard::record` المجموعين الجديدين `ne` و`nc` عبر `saturating_add` لمنع فيضان `u64`.
-2. تتحقق من سقف البايتات `ne > self.max_bytes` ثم من نسبة التمدد `ne > nc.max(1).saturating_mul(self.max_ratio)`.
-3. تُعيد `Err` قبل تعديل العدّادَين `(self.compressed, self.expanded)`، فتبقى قراءة العداد متسقة حتى بعد رفض محاولة قنبلة فك الضغط.
+1. تُخفي البنية `InflationGuard` حقول السقف والعدّادين عن الخارج فلا تُهيّأ إلا عبر `InflationGuard::new(max_bytes, max_ratio)`.
+2. تحسب `record` المجموعين `ne` و`nc` عبر `saturating_add` ولا تحدّث `(self.compressed, self.expanded)` إلا عند اجتياز سقف البايتات ونسبة التمدد معًا.
+
+وهنا منطق `record_chunk` مع برهان قابل للتشغيل يثبت عدم تغيّر الحالة عند رفض تجاوز النسبة (`Err(2)`):
+
+```rust
+fn record_chunk(mb: u64, mr: u64, c: &mut u64, e: &mut u64, dc: u64, de: u64) -> Result<(), u8> {
+    let (ne, nc) = (e.saturating_add(de), c.saturating_add(dc));
+    if ne > mb {
+        return Err(1);
+    }
+    if ne > nc.max(1).saturating_mul(mr) {
+        return Err(2);
+    }
+    (*c, *e) = (nc, ne);
+    Ok(())
+}
+let (mut c, mut e) = (0, 0);
+assert_eq!(record_chunk(100, 10, &mut c, &mut e, 5, 40), Ok(()));
+assert_eq!(record_chunk(100, 10, &mut c, &mut e, 1, 50), Err(2));
+assert_eq!(record_chunk(100, 10, &mut c, &mut e, 10, 60), Ok(()));
+```
+
+**ما يحدث خطوة خطوة:**
+1. يهيّئ `InflationGuard::new(max_bytes, max_ratio)` السقفين مع إبقاء العدّادين خاصّين، وتحسب `record_chunk` المجموعين `ne` و`nc` عبر `saturating_add` لمنع فيضان `u64`.
+2. تتحقق الدالة من سقف البايتات `ne > mb` (`Err(1)`) ثم من نسبة التمدد `ne > nc.max(1).saturating_mul(mr)` (`Err(2)`).
+3. تُعيد `Err` قبل تعديل `(*c, *e)`، فتثبت `assert_eq!` أن رفض تجاوز النسبة لم يُفسد الحالة وأن الدفعة التالية `(10, 60)` تنجح ضمن السقف `100`.
 
 ---
 
@@ -396,25 +420,25 @@ assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 
 ```rust,lib
 pub fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
-    let (lo, mut out, mut i) = (raw.to_ascii_lowercase(), Vec::with_capacity(raw.len()), 0usize);
-    if !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
-        || ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p))
-    { return Err("bad path"); }
-    while i < lo.len() {
-        let (d, step) = if lo.as_bytes()[i] == b'%' {
-            let v = u8::from_str_radix(lo.get(i + 1..i + 3).ok_or("h")?, 16).map_err(|_| "h")?;
-            if v <= 0x20 || v >= 0x7f { return Err("ctrl"); } else { (v, 3) }
-        } else { (lo.as_bytes()[i], 1) };
-        out.push(d);
-        i += step;
+    let (lo, mut out) = (raw.to_ascii_lowercase(), Vec::with_capacity(raw.len()));
+    let bad = !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
+        || ["%25","%00","%3f","%23","%2e","%2f","%5c","%3b"].iter().any(|p| lo.contains(p));
+    (!bad).then_some(()).ok_or("bad path")?;
+    let mut it = lo.bytes();
+    while let Some(b) = it.next() {
+        out.push(if b == b'%' {
+            it.next().and_then(|a| (a as char).to_digit(16))
+                .zip(it.next().and_then(|c| (c as char).to_digit(16)))
+                .map(|(a, c)| (a * 16 + c) as u8).filter(|&v| v > 0x20 && v < 0x7f).ok_or("h")?
+        } else { b });
     }
     Ok(String::from_utf8(out).map_err(|_| "utf8")?.to_ascii_lowercase())
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `decode_ascii_path` المحارف غير الـ `ASCII` (`/ｍｅｔｒｉｃｓ`) والفواصل المرمَّزة (`%2e`/`%2f`) والمسافات المرمَّزة (`%20`).
-2. تفكّ الترميز النِّسبي المتبقي وتحوّله إلى أحرف صغيرة فتعيد `/metrics` عند تمرير `/%6detrics`.
+1. ترفض `decode_ascii_path` المحارف غير الـ `ASCII` (`/ｍｅｔｒｉｃｓ`) والفواصل المرمَّزة (`%2e`/`%2f`) والمسافات المرمَّزة (`%20`)، وتفكّ كل خانتين عبر `char::to_digit(16)` لرفض المدخلات غير الست‌عشرية الملتوية مثل `/%+a`.
+2. تفكّ الترميز النِّسبي الصالح وتحوّله إلى أحرف صغيرة فتعيد `/metrics` عند تمرير `/%6detrics`.
 
 ثانيًا، تستدعي `classify_route` دالة التطبيع `decode_ascii_path` ثم تجرّد `?` و`#` و`;` وترفض أي مقطع اجتياز `..`:
 

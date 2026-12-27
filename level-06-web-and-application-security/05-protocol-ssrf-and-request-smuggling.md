@@ -250,7 +250,7 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
 **ما يحدث خطوة خطوة:**
 1. ترفض `send_pinned` أي مضيف رقمي أو `IPv6` أو ست‌عشري (`0x...`) وتتحقق من تطابق المخطط `https` والمضيف والمنفذ `pin.port()` وعمومية `pin.ip()`.
 2. تبني عميل `reqwest` مع `.resolve(host, pin)` لتثبيت العنوان وتعطّل إعادة التوجيه عبر `.redirect(Policy::none())`.
-3. ترسل الطلب بمهلة زمنية صارمة `5` ثوانٍ فلا يقفز الاتصال إلى منفذ مختلف أو شبكة داخلية (وتجد برهان `std` الكامل في الملحق).
+3. ترسل الطلب بمهلة زمنية صارمة `5` ثوانٍ فلا يقفز الاتصال إلى منفذ مختلف أو شبكة داخلية (وتجد التنفيذ المرجعي `validate_pinned_webhook_target` في القسم 1 من الملحق).
 
 ---
 
@@ -493,7 +493,7 @@ assert!(ok == Some((ValidatedDnsName("example.com".into()), Some(443))));
 
 **ما يحدث خطوة خطوة:**
 1. تفحص `lbl` كل مقطع وفق `RFC 1035` (`1..=63` بايت من أحرف وأرقام `ASCII` و`-` دون شرطة طرفية)، فترفض `parse_authority` أسماء مثل `"-evil.com"` و`"evil;com"` و`"foo[1].com"`.
-2. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` وترفض `parse_authority` أي منفذ صفري أو بادئ بصفر (`:080`)، وللتنفيذ الكامل (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
+2. يطبّع `ValidatedDnsName` اسم النطاق إلى أحرف صغيرة عبر `to_ascii_lowercase()` فتكفي المقارنة المشتقّة `PartialEq, Eq` للمطابقة غير الحساسة لحالة الأحرف، وترفض `parse_authority` أي منفذ صفري أو بادئ بصفر (`:080`)، وللتنفيذ الكامل (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
 
 ### 3. مدقّق تأطير `HTTP/1.1` (`parse_http1_framing` — `RFC 9112`)
 

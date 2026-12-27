@@ -342,12 +342,12 @@ assert!(verifiers::lookup_verifiers("alice").unwrap().verify(b"482910"));
 **ما يحدث خطوة خطوة:**
 1. يُخفي `mod verifiers` مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض مخزن غير مختوم).
 2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `c.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
-3. يسترجع الاختبار `c` للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` دون كشف السرّ المخزَّن أبدًا.
+3. يسترجع الاختبار حارس التحقق للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` دون كشف السرّ المخزَّن أبدًا.
 
 ولإلزام واجهة موحّدة مختومة، نضيف السمة المختومة **`StepUpVerifier: sealed::Sealed`** بحيث لا ينفّذها أي نوع خارج الوحدة:
 
-```rust
-mod sealed_verifier {
+```rust,lib
+pub mod sealed_verifier {
   mod sealed { pub trait Sealed {} }
   pub trait StepUpVerifier: sealed::Sealed {
     fn verify(&self, code: &[u8]) -> bool;
@@ -356,17 +356,17 @@ mod sealed_verifier {
   impl sealed::Sealed for OtpCheck {}
   impl StepUpVerifier for OtpCheck {
     fn verify(&self, c: &[u8]) -> bool {
-      c.len() == 6 && std::hint::black_box(self.0.iter().zip(c).fold(0, |a, (x, y)| a | x ^ y)) == 0
+      let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+      c.len() == 6 && std::hint::black_box(d) == 0
     }
   }
   pub const SAMPLE: OtpCheck = OtpCheck(*b"482910");
 }
-assert!(sealed_verifier::StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910"));
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تربط `StepUpVerifier: sealed::Sealed` التنفيذ بالوحدة الخاصة `mod sealed` فيستحيل اختراع مدقّق وهمي من الخارج.
-2. يتحقق `assert!` من استدعاء `StepUpVerifier::verify` عبر الواجهة المختومة فقط.
+2. تمرّر `verify` كل بايت عبر `std::hint::black_box(x ^ y)` ثم تفحص `std::hint::black_box(d) == 0` مع `c.len() == 6` للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`؛ ولا يُستدعى التحقق إلا عبر `StepUpVerifier::verify(&sealed_verifier::SAMPLE, b"482910")`.
 
 ---
 
@@ -399,20 +399,20 @@ assert!(sess::issue_primary("s0", b"s3cr3t", "n1".into()).is_some());
 **ما يحدث خطوة خطوة:**
 1. تحفظ `Session<T: Tier>` حالة الثقة في علامة صفرية الحجم `PhantomData<fn() -> T>` وتُبقي `_token` خاصًا دون أي دالة `token(&self)` تكشفه.
 2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!n.trim().is_empty() && n != o`).
-3. تشترط `issue_primary(pw, next)` التحقق من كلمة المرور قبل استدعاء `rotate` وإصدار `Session<Primary>` (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
+3. تشترط `issue_primary(old, pw, next)` التحقق من كلمة المرور قبل استدعاء `rotate` وإصدار `Session<Primary>` (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
 
 الآن نضيف خطوة التحقق من رمز `OTP` مع اشتراط تدوير المعرّف (`next != old`) عبر دالة `verify_and_rotate` مملوكة لهيكل خادمي مغلق **`StepUpStore`** يحفظ الرمز المتوقَّع `[u8; 6]` داخليًا ولا يقبله أبدًا من المستدعي الخارجي (مع التذكير بأن `std::hint::black_box` تعليمي بالمكتبة القياسية فقط، وتجد التنفيذ الإنتاجي الكامل بـ `subtle::ConstantTimeEq` في الملحق):
 
 ```rust
 mod step_up {
-    pub struct StepUpStore { expected_otp: [u8; 6] }
+    pub struct StepUpStore([u8; 6]);
     impl StepUpStore {
         pub fn for_server() -> Self {
-            Self { expected_otp: *b"482910" }
+            Self(*b"482910")
         }
         pub fn verify_and_rotate(&self, old: &str, code: &[u8], next: &str) -> Option<String> {
-            let d = self.expected_otp.iter().zip(code)
-                .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
+            let d = self.0.iter().zip(code)
+                .fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
             let ok = code.len() == 6 && std::hint::black_box(d) == 0;
             (ok && !next.trim().is_empty() && next != old).then(|| next.to_string())
         }
@@ -422,9 +422,9 @@ assert!(step_up::StepUpStore::for_server().verify_and_rotate("s1", b"482910", "s
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `StepUpStore` مصفوفة `expected_otp: [u8; 6]` داخل وحدة `mod step_up` فلا يستطيع أي مستدعٍ خارجي تمرير سرّ `OTP` متوقَّع من عنده.
-2. تفحص `verify_and_rotate(&self, old, code, next)` الرمز مقابل `self.expected_otp` (مع استخدام `std::hint::black_box` للتوضيح التعليمي فقط، بينما الإنتاج يستخدم `subtle::ConstantTimeEq`) وتشترط `!next.trim().is_empty() && next != old` لمنع تثبيت الجلسة.
-3. لا تصدر المعرّف الجديد `"sess-2"` (المولَّد في الإنتاج عبر مولّد أرقام عشوائية آمن تشفيريًا `256-bit CSPRNG` في `src/auth/session.rs`) إلا عند تطابق `OTP` وتغيّر المعرّف معًا.
+1. يُخفي `StepUpStore([u8; 6])` مصفوفة الرمز المتوقَّع داخل وحدة `mod step_up` فلا يستطيع أي مستدعٍ خارجي تمرير سرّ `OTP` متوقَّع من عنده.
+2. تفحص `verify_and_rotate(&self, old, code, next)` الرمز مقابل `self.0` (مع استخدام `std::hint::black_box` للتوضيح التعليمي فقط، بينما الإنتاج يستخدم `subtle::ConstantTimeEq`) وتشترط `!next.trim().is_empty() && next != old` لمنع تثبيت الجلسة.
+3. لا تصدر المعرّف الجديد `"s2"` (المولَّد في الإنتاج عبر مولّد أرقام عشوائية آمن تشفيريًا `256-bit CSPRNG` في `src/auth/session.rs`) إلا عند تطابق `OTP` وتغيّر المعرّف معًا.
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 
@@ -576,22 +576,24 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 
 <details><summary>الحل المقترح</summary>
 
-```rust,lib
-pub struct OtpGuard {
-    code: [u8; 6],
-    attempts: u8,
-    used: bool,
-}
+> **تنبيه أمني:** استخدام `std::hint::black_box` هنا توضيح تعليمي بالمكتبة القياسية فقط ولا يوفّر ضمانًا تشفيريًا للزمن الثابت؛ في الإنتاج استخدم **`subtle::ConstantTimeEq`** (انظر الملحق أدناه).
+
+```rust
+pub struct OtpGuard([u8; 6], (u8, bool));
 impl OtpGuard {
+    pub fn new(code: [u8; 6]) -> Self {
+        Self(code, (0, false))
+    }
     pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
-        let d = self.code.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
+        (!(self.1.1 || self.1.0 >= 3)).then_some(()).ok_or("locked")?;
+        let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        (!(self.used || self.attempts >= 3)).then_some(()).ok_or("locked")?;
-        self.used = ok;
-        self.attempts += u8::from(!ok);
+        self.1 = (self.1.0 + u8::from(!ok), ok);
         Ok(ok)
     }
 }
+let mut g = OtpGuard::new(*b"482910");
+assert_eq!((g.verify(b"482910"), g.verify(b"482910")), (Ok(true), Err("locked")));
 ```
 </details>
 

@@ -154,8 +154,8 @@ pub const fn order_sql(field: SortField, dir: SortDir) -> &'static str {
 ```
 **ما يحدث خطوة خطوة:**
 1. يقيّد التعدادان `SortField` و`SortDir` الأعمدة والاتجاهات المسموحة في مجموعة مغلقة.
-2. تُطابق `const fn order_sql` كل زوج ممكن وتعيد شريحة نصية ثابتة `&'static str` مكتوبة في الشيفرة المصدرية.
-3. تُحسب `DEFAULT_SORT` و`ALT_SORT` أثناء الترجمة نفسها دون أي تماس مع مدخلات وقت التشغيل.
+2. تفهرس `const fn order_sql` جدول الثوابت `SQL[field as usize][dir as usize]` وتعيد شريحة نصية ثابتة `&'static str` مكتوبة في الشيفرة المصدرية.
+3. لأن الدالة `const fn` وتُفهرس مصفوفة ثابتة فقط، يمكن حساب أي عبارة `ORDER BY` وقت الترجمة دون أي تماس مع مدخلات وقت التشغيل.
 
 ثانيًا، ربط مدخل المستخدم النصي بدالة تحويل صارمة ترفض أي قيمة خارج القائمة المغلقة:
 
@@ -543,7 +543,7 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 <details><summary>الحل المقترح</summary>
 
-هنا ماسح مقاطع `JPEG` (الذي يتخطى `APP0` بنجاح قبل `SOF`، وتجد الدالة المجمّعة الكاملة `validate_upload` للـ `PNG` و`JPEG` معًا في القسم 1 من **الملحق** أدناه):
+هنا ماسح مقاطع `JPEG` (`scan_jpeg_sof` الذي يتخطى `APP0` بنجاح قبل `SOF`، وتجد الدالة المجمّعة الكاملة `validate_upload` للـ `PNG` و`JPEG` معًا في القسم 1 من **الملحق** أدناه):
 
 ```rust
 fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
