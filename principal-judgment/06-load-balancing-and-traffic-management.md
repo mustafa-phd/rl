@@ -89,29 +89,53 @@ println!("server_cap={}", cap);
 - **الحدود التكيّفية للتزامن (`Adaptive Concurrency Limits`):** تقيس أدنى زمن استجابة مرجعي (`min_rtt`) وتقارنه بالزمن الحالي (بأسلوب `TCP Vegas`)، فتقلّص سقف التزامن تلقائيًا قبل أن تنفجر الذاكرة أو ينهار `p99`.
 - **تخفيف الحمل بالأولوية (`Priority Load Shedding`):** رفض `20%` من الطلبات الدنيا (`Sheddable`) بسرعة (`503` خلال `1ms`) يحمي الطلبات الحرجة (`Critical`: الدفع، تسجيل الدخول، `/healthz`) والأساسية (`Standard`).
 - **منع تدافع الطلبات (`Cache Stampede`):** نكسر التدافع عبر **دمج الطلبات المتطابقة (`Singleflight`)**، و**تشويش مدة الصلاحية (`TTL Jitter ±10%`)**، و**تقديم النسخة القديمة أثناء التحديث (`Stale-While-Revalidate`)**.
-- **قاطع الدائرة (`Circuit Breaker`):** ينتقل بين `Closed` و`Open` (`Fail-Fast` لفترة تبريد) و`HalfOpen` لاختبار التعافي، كما في النموذج التالي:
+- **قاطع الدائرة (`Circuit Breaker`):** ينتقل بحتمية بين ثلاث حالات: `Closed` (التمرير الطبيعي)، ثم `Open(opened_at)` (رفض فوري `Fail-Fast` مع حفظ طابع زمني رتيب `Monotonic Timestamp` للحظة الفتح حتى تنتهي فترة التبريد)، ثم `HalfOpen` (تمرير طلب فحص واحد يغلق الدائرة عند نجاحه أو يعيد فتحها بطابع زمني جديد عند فشله):
 
 ```rust
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Breaker {
     Closed,
-    Open,
+    Open(u64),
     HalfOpen,
 }
-fn next_state(state: Breaker, fails: u32, probe_ok: bool) -> Breaker {
-    match (state, fails >= 5, probe_ok) {
-        (Breaker::Closed, true, _) | (Breaker::HalfOpen, _, false) => Breaker::Open,
-        (Breaker::HalfOpen, _, true) => Breaker::Closed,
-        (other, _, _) => other,
-    }
+fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
+    if let Breaker::Open(t) = s && now_s.saturating_sub(t) >= 30 { Breaker::HalfOpen }
+    else if s == Breaker::HalfOpen { if ok { Breaker::Closed } else { Breaker::Open(now_s) } }
+    else if s == Breaker::Closed && fails >= 5 { Breaker::Open(now_s) } else { s }
 }
-let (a, b) = (next_state(Breaker::Closed, 5, false), next_state(Breaker::HalfOpen, 0, true));
-println!("{a:?} -> {b:?}"); // Open -> Closed
+let open = step(Breaker::Closed, 10, 5, false);
+let half = step(open, 40, 0, false);
+println!("{open:?} -> {half:?} -> {:?}", step(half, 41, 0, true));
+// Open(10) -> HalfOpen -> Closed
 ```
 
 **شرح خطوةً بخطوة:**
-1. عند بلوغ `fails >= 5` في حالة `Closed` يفتح القاطع فورًا (`Open`) لوقف إغراق الخدمة المتعثرة.
-2. بعد انتهاء فترة التبريد ودخول `HalfOpen`، يكفي نجاح طلب الاختبار (`probe_ok == true`) لإعادة إغلاق الدائرة (`Closed`)، وإلا يعود القاطع إلى `Open`.
+1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)` مسجّلًا لحظة الفتح `10`، ويبقى مفتوحًا مهما وردت أحداث سليمة قبل انقضاء `30` ثانية.
+2. بفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30`، بمجرد بلوغ `now_s = 40` ينتقل القاطع تلقائيًا من `Open(10)` إلى `Breaker::HalfOpen`، وعند نجاح طلب الفحص (`ok == true`) يعود إلى `Breaker::Closed`؛ أما لو فشل الفحص فيعيد الفتح إلى `Breaker::Open(now_s)` بفترة تبريد جديدة.
+
+تأمّل كيف يتحقّق اختبار الوحدة الحتمي التالي من كامل دورة حياة القاطع دون أي انتظار حقيقي للساعة (`sleep`)، عبر تمرير الطابع الزمني `now_s` مباشرةً:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq)] enum Breaker {
+    Closed,
+    Open(u64),
+    HalfOpen,
+}
+fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
+    if let Breaker::Open(t) = s && now_s.saturating_sub(t) >= 30 { Breaker::HalfOpen }
+    else if s == Breaker::HalfOpen { if ok { Breaker::Closed } else { Breaker::Open(now_s) } }
+    else if s == Breaker::Closed && fails >= 5 { Breaker::Open(now_s) } else { s }
+}
+#[test] fn breaker_recovers_and_reopens() {
+    let (o, h) = (step(Breaker::Closed, 10, 5, false), step(Breaker::Open(10), 40, 0, false));
+    assert!(o == Breaker::Open(10) && step(o, 39, 0, true) == o && h == Breaker::HalfOpen);
+    assert!(step(h, 41, 0, true) == Breaker::Closed && step(h, 41, 0, false) == Breaker::Open(41));
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يثبت `breaker_recovers_and_reopens` أن القاطع يفتح عند `now_s = 10`، ويبقى `Breaker::Open(10)` عند `now_s = 39` حتى مع `ok = true`، ثم ينتقل إلى `Breaker::HalfOpen` فور بلوغ `now_s = 40`.
+2. يؤكّد السطر الأخير مسارَي الاختبار في `Breaker::HalfOpen`: نجاح الفحص يعيده إلى `Breaker::Closed`، وفشله يفتحه مجددًا بطابع زمني محدَّث `Breaker::Open(41)`.
 
 ---
 
