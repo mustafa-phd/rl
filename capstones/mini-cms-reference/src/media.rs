@@ -461,11 +461,59 @@ impl MediaStorage {
         })
     }
 
-    /// Writes validated [`PreparedMedia`] bytes under its generated storage key.
+    /// Atomically writes validated [`PreparedMedia`] bytes under its generated storage key.
+    ///
+    /// Writes to a unique sibling temporary file inside `self.root_dir`, flushes and calls
+    /// `sync_all()` on the file, atomically renames it into place, and calls `sync_all()` on
+    /// the parent directory. Any error before the rename completes cleans up the temporary file.
     pub async fn save(&self, prepared: &PreparedMedia) -> Result<PathBuf, CmsError> {
+        use tokio::io::AsyncWriteExt;
+
         let path = self.resolve_safe_path(prepared.storage_key())?;
-        tokio::fs::write(&path, prepared.cleaned_bytes()).await?;
+        let tmp_path = self.unique_temp_path(prepared.storage_key())?;
+
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .await?;
+
+        let write_result: Result<(), std::io::Error> = async {
+            file.write_all(prepared.cleaned_bytes()).await?;
+            file.flush().await?;
+            file.sync_all().await
+        }
+        .await;
+        drop(file);
+
+        if let Err(err) = write_result {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CmsError::Io(err));
+        }
+
+        if let Err(err) = tokio::fs::rename(&tmp_path, &path).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CmsError::Io(err));
+        }
+
+        sync_parent_dir(&self.root_dir).await?;
         Ok(path)
+    }
+
+    fn unique_temp_path(&self, storage_key: &str) -> Result<PathBuf, CmsError> {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce)
+            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
+        let mut name = String::with_capacity(1 + storage_key.len() + 1 + 16 + 4);
+        name.push('.');
+        name.push_str(storage_key);
+        name.push('.');
+        for b in nonce {
+            use std::fmt::Write;
+            let _ = write!(&mut name, "{b:02x}");
+        }
+        name.push_str(".tmp");
+        Ok(self.root_dir.join(name))
     }
 
     /// Reads stored media bytes by `storage_key`, bounded by [`DEFAULT_MAX_MEDIA_BYTES`].
@@ -533,6 +581,17 @@ impl MediaStorage {
     pub fn root_dir(&self) -> &Path {
         &self.root_dir
     }
+}
+
+#[cfg(unix)]
+async fn sync_parent_dir(dir: &Path) -> Result<(), CmsError> {
+    tokio::fs::File::open(dir).await?.sync_all().await?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn sync_parent_dir(_dir: &Path) -> Result<(), CmsError> {
+    Ok(())
 }
 
 /// Security headers applied whenever serving uploaded media assets.

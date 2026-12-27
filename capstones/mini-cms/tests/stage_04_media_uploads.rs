@@ -237,6 +237,16 @@ async fn isolated_media_storage_persists_safe_keys_and_blocks_traversal() {
     let saved_path = storage.save(&prepared).await.unwrap();
     assert_eq!(saved_path.parent(), Some(storage.root_dir()));
 
+    let entries: Vec<_> = std::fs::read_dir(storage.root_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![saved_path],
+        "atomic save must leave only the final media file and no stray temp files"
+    );
+
     let loaded = storage.read(prepared.storage_key()).await.unwrap();
     assert_eq!(loaded, prepared.cleaned_bytes());
 
