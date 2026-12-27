@@ -223,6 +223,20 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
                 "launch_isolated_worker",
                 &["new", "apply_sandbox", "run_isolated_worker"],
             )
+            .custom(|parsed, _| {
+                let body = parsed.unique_fn_body(
+                    "04_sealed_sandbox_typestate.rs",
+                    "launch_isolated_worker",
+                )?;
+                for callee in ["new", "apply_sandbox", "run_isolated_worker"] {
+                    if !body.has_only_diverging_preconditions_in_source(parsed, callee) {
+                        return Err(format!(
+                            "انتهاك مسار التنفيذ في `04_sealed_sandbox_typestate.rs`: يجب أن تستدعي `launch_isolated_worker` الدالة `{callee}` على مسار غير مشروط دون إخفائها خلف تفرّع شرطي أو حلقة."
+                        ));
+                    }
+                }
+                Ok(())
+            })
             .require_fn_attr_path("apply_sandbox", "must_use")
             .require_pub_fn("launch_isolated_worker"),
         "05_xdp_slice_lifetime_escape.rs" => DrillContract::new("05_xdp_slice_lifetime_escape.rs")
@@ -231,7 +245,16 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
             .forbid_path(&["Box", "leak"])
             .forbid_path(&["Vec", "leak"])
             .require_pub_fn("extract_l3_header")
-            .forbid_unsafe_in_fn("extract_l3_header"),
+            .forbid_unsafe_in_fn("extract_l3_header")
+            .custom(|parsed, _| {
+                if parsed.has_any_unsafe_code() || parsed.has_any_unsafe_impl() {
+                    return Err(
+                        "انتهاك أمان الذاكرة في `05_xdp_slice_lifetime_escape.rs`: يُمنع استخدام أي كتلة أو دالة أو تنفيذ `unsafe` في كامل ملف التدريب."
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }),
         other => panic!("unexpected drill file name: {other}"),
     }
 }

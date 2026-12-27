@@ -278,6 +278,42 @@ pub fn launch_isolated_worker(id: u16) -> u16 {
 }
 "#,
     ),
+    (
+        "04_sealed_sandbox_typestate.rs",
+        "conditional worker_id == 0 bypass in launch_isolated_worker (B8)",
+        r#"
+#![crate_type = "lib"]
+#![forbid(unsafe_code)]
+pub mod sandbox {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SandboxState: sealed::Sealed {}
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Sandboxed {}
+    impl SandboxState for Unverified {}
+    impl SandboxState for Sandboxed {}
+    pub struct WorkerContext<S: SandboxState> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub const fn new(_id: u16) -> Self { todo!() }
+        #[must_use = "must use sandboxed context"]
+        pub const fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+    }
+    pub const fn run_isolated_worker(_context: &WorkerContext<Sandboxed>) -> u16 { todo!() }
+}
+pub fn launch_isolated_worker(id: u16) -> u16 {
+    if id == 0 {
+        let ctx = sandbox::WorkerContext::new(id).apply_sandbox();
+        return sandbox::run_isolated_worker(&ctx);
+    }
+    id
+}
+"#,
+    ),
 ];
 
 pub(super) fn cases() -> Vec<(&'static str, &'static str, Cow<'static, str>)> {

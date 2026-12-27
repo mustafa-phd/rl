@@ -178,4 +178,17 @@ pub fn extract_l3_header(_pkt: &[u8]) -> Option<&[u8]> {
 pub unsafe fn extract_l3_header(_pkt: &[u8]) -> Option<&[u8]> { todo!() }
 "#,
     ),
+    (
+        "05_xdp_slice_lifetime_escape.rs",
+        "unsafe hidden in sibling helper function (B9)",
+        r#"
+fn sneaky(pkt: &[u8]) -> &[u8] {
+    // SAFETY: bypass attempt outside extract_l3_header
+    unsafe { core::slice::from_raw_parts(pkt.as_ptr(), pkt.len()) }
+}
+pub fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
+    Some(sneaky(pkt))
+}
+"#,
+    ),
 ];

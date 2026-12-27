@@ -1,118 +1,16 @@
 //! تحليل مسار الاستمرار غير المشروط لاستدعاء `core::hint::spin_loop()` داخل حلقة الاستطلاع.
 
-use syn::{BinOp, Block, Expr, ExprAssign, ExprCall, Item, Lit, Stmt, UnOp};
+use syn::{Block, Expr, Item, Lit, Stmt};
 
+use super::shadow::{
+    ExitFlagAssign, assign_exit_flag_effect, call_matches_name, macro_is_diverging,
+    unwrap_transparent,
+};
 use crate::ParsedSource;
 use crate::ast::{
-    ConstBoolScope, alias_resolves_to, bind_const_item_bool, bind_local_const_bool,
-    bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in, expr_const_val_in, ident_eq,
-    ident_name, pat_matches_const_val,
+    ConstBoolScope, bind_const_item_bool, bind_local_const_bool, bind_pat_const_val_in,
+    collect_pat_idents, expr_const_bool_in, expr_const_val_in, ident_name, pat_matches_const_val,
 };
-
-pub(super) fn unwrap_transparent(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Block(eb) if eb.attrs.is_empty() && eb.label.is_none() => {
-                if let [Stmt::Expr(inner, None)] = eb.block.stmts.as_slice() {
-                    expr = inner;
-                } else {
-                    return expr;
-                }
-            }
-            _ => return expr,
-        }
-    }
-}
-
-pub(super) fn call_matches_name(ec: &ExprCall, target: &str, parsed: &ParsedSource) -> bool {
-    let Expr::Path(ep) = unwrap_transparent(&ec.func) else {
-        return false;
-    };
-    let Some(seg) = ep.path.segments.last() else {
-        return false;
-    };
-    let name = ident_name(&seg.ident);
-    name == target || alias_resolves_to(&name, target, parsed.use_aliases())
-}
-
-pub(super) fn macro_is_diverging(mac: &syn::Macro) -> bool {
-    mac.path.segments.last().is_some_and(|seg| {
-        matches!(
-            ident_name(&seg.ident).as_str(),
-            "panic" | "unreachable" | "todo" | "unimplemented"
-        )
-    })
-}
-
-pub(super) fn collect_while_exit_flags(cond: &Expr, out: &mut Vec<(String, bool)>) {
-    match unwrap_transparent(cond) {
-        Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
-            collect_while_exit_flags(&eb.left, out);
-            collect_while_exit_flags(&eb.right, out);
-        }
-        Expr::Unary(eu) if matches!(eu.op, UnOp::Not(_)) => {
-            if let Expr::Path(ep) = unwrap_transparent(&eu.expr)
-                && ep.qself.is_none()
-                && let Some(id) = ep.path.get_ident()
-            {
-                out.push((ident_name(id), true));
-            }
-        }
-        Expr::Path(ep) if ep.qself.is_none() => {
-            if let Some(id) = ep.path.get_ident() {
-                out.push((ident_name(id), false));
-            }
-        }
-        _ => {}
-    }
-}
-
-enum ExitFlagAssign {
-    Triggers(u32),
-    Clears(u32),
-}
-
-fn assign_exit_flag_effect(
-    assign: &ExprAssign,
-    exit_flags: &[(String, bool)],
-) -> Option<ExitFlagAssign> {
-    let Expr::Path(lhs) = unwrap_transparent(&assign.left) else {
-        return None;
-    };
-    if lhs.qself.is_some() {
-        return None;
-    }
-    let id = lhs.path.get_ident()?;
-    let mut trigger_mask = 0u32;
-    let mut clear_mask = 0u32;
-    let rhs_bool = match unwrap_transparent(&assign.right) {
-        Expr::Lit(rhs) => match &rhs.lit {
-            Lit::Bool(lb) => Some(lb.value),
-            _ => None,
-        },
-        _ => None,
-    };
-    for (idx, (name, exit_val)) in exit_flags.iter().enumerate() {
-        if idx >= 32 || !ident_eq(id, name) {
-            continue;
-        }
-        let bit = 1u32 << idx;
-        if rhs_bool == Some(*exit_val) {
-            trigger_mask |= bit;
-        } else {
-            clear_mask |= bit;
-        }
-    }
-    if trigger_mask != 0 && clear_mask == 0 {
-        Some(ExitFlagAssign::Triggers(trigger_mask))
-    } else if clear_mask != 0 {
-        Some(ExitFlagAssign::Clears(clear_mask))
-    } else {
-        None
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct SpinOutcome {
@@ -124,31 +22,11 @@ pub(super) struct SpinOutcome {
     fallthrough_exit_mask: u32,
     /// قناع أعلام الخروج التي قد يُبطِلها هذا التعبير/الكتلة بإعادة تعيين غير مُخرِجة.
     may_clear_mask: u32,
+    block_break_no_spin: u32,
+    block_break_with_spin: u32,
 }
 
 impl SpinOutcome {
-    const fn no_spin() -> Self {
-        Self {
-            fallthrough_no_spin: true,
-            fallthrough_with_spin: false,
-            continue_no_spin: false,
-            continue_with_spin: false,
-            fallthrough_exit_mask: 0,
-            may_clear_mask: 0,
-        }
-    }
-
-    const fn spun() -> Self {
-        Self {
-            fallthrough_no_spin: false,
-            fallthrough_with_spin: true,
-            continue_no_spin: false,
-            continue_with_spin: false,
-            fallthrough_exit_mask: 0,
-            may_clear_mask: 0,
-        }
-    }
-
     const fn exits() -> Self {
         Self {
             fallthrough_no_spin: false,
@@ -157,39 +35,45 @@ impl SpinOutcome {
             continue_with_spin: false,
             fallthrough_exit_mask: 0,
             may_clear_mask: 0,
+            block_break_no_spin: 0,
+            block_break_with_spin: 0,
         }
     }
-
+    const fn no_spin() -> Self {
+        Self {
+            fallthrough_no_spin: true,
+            ..Self::exits()
+        }
+    }
+    const fn spun() -> Self {
+        Self {
+            fallthrough_with_spin: true,
+            ..Self::exits()
+        }
+    }
     const fn exit_flag_triggered(mask: u32) -> Self {
         Self {
-            fallthrough_no_spin: false,
-            fallthrough_with_spin: false,
-            continue_no_spin: false,
-            continue_with_spin: false,
             fallthrough_exit_mask: mask,
-            may_clear_mask: 0,
+            ..Self::exits()
         }
     }
-
     const fn exit_flag_cleared(mask: u32) -> Self {
         Self {
             fallthrough_no_spin: true,
-            fallthrough_with_spin: false,
-            continue_no_spin: false,
-            continue_with_spin: false,
-            fallthrough_exit_mask: 0,
             may_clear_mask: mask,
+            ..Self::exits()
         }
     }
-
     const fn continues_no_spin() -> Self {
         Self {
-            fallthrough_no_spin: false,
-            fallthrough_with_spin: false,
             continue_no_spin: true,
-            continue_with_spin: false,
-            fallthrough_exit_mask: 0,
-            may_clear_mask: 0,
+            ..Self::exits()
+        }
+    }
+    const fn block_breaks_no_spin(mask: u32) -> Self {
+        Self {
+            block_break_no_spin: mask,
+            ..Self::exits()
         }
     }
 
@@ -201,6 +85,8 @@ impl SpinOutcome {
             continue_with_spin: self.continue_with_spin,
             fallthrough_exit_mask: 0,
             may_clear_mask: self.may_clear_mask,
+            block_break_no_spin: self.block_break_no_spin,
+            block_break_with_spin: self.block_break_with_spin,
         };
         if self.fallthrough_no_spin {
             out.fallthrough_no_spin |= next.fallthrough_no_spin;
@@ -209,6 +95,8 @@ impl SpinOutcome {
             out.continue_with_spin |= next.continue_with_spin;
             out.fallthrough_exit_mask |= next.fallthrough_exit_mask;
             out.may_clear_mask |= next.may_clear_mask;
+            out.block_break_no_spin |= next.block_break_no_spin;
+            out.block_break_with_spin |= next.block_break_with_spin;
         }
         if self.fallthrough_exit_mask != 0 {
             let rem = self.fallthrough_exit_mask & !next.may_clear_mask;
@@ -219,9 +107,13 @@ impl SpinOutcome {
                 out.continue_no_spin |= next.continue_no_spin;
                 out.continue_with_spin |= next.continue_with_spin;
                 out.fallthrough_exit_mask |= next.fallthrough_exit_mask;
+                out.block_break_no_spin |= next.block_break_no_spin;
+                out.block_break_with_spin |= next.block_break_with_spin;
             } else {
                 out.fallthrough_with_spin |= next.fallthrough_with_spin;
                 out.continue_with_spin |= next.continue_with_spin;
+                out.block_break_no_spin |= next.block_break_no_spin;
+                out.block_break_with_spin |= next.block_break_with_spin;
                 if next.fallthrough_no_spin || next.fallthrough_exit_mask != 0 {
                     out.fallthrough_exit_mask |= rem | next.fallthrough_exit_mask;
                 }
@@ -232,6 +124,7 @@ impl SpinOutcome {
                 || next.fallthrough_with_spin
                 || next.fallthrough_exit_mask != 0;
             out.continue_with_spin |= next.continue_no_spin || next.continue_with_spin;
+            out.block_break_with_spin |= next.block_break_no_spin | next.block_break_with_spin;
             out.may_clear_mask |= next.may_clear_mask;
         }
         out
@@ -250,6 +143,8 @@ impl SpinOutcome {
             continue_with_spin: self.continue_with_spin || other.continue_with_spin,
             fallthrough_exit_mask: exit_mask,
             may_clear_mask: self.may_clear_mask | other.may_clear_mask,
+            block_break_no_spin: self.block_break_no_spin | other.block_break_no_spin,
+            block_break_with_spin: self.block_break_with_spin | other.block_break_with_spin,
         }
     }
 
@@ -267,9 +162,67 @@ pub(super) fn analyze_spin_expr(
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
 ) -> SpinOutcome {
+    let mut block_labels = Vec::new();
+    analyze_spin_expr_ctx(
+        expr,
+        exit_flags,
+        0,
+        bool_exit_val,
+        parsed,
+        const_bools,
+        &mut block_labels,
+    )
+}
+
+fn analyze_spin_expr_ctx(
+    expr: &Expr,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    bool_exit_val: Option<bool>,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
     match unwrap_transparent(expr) {
         Expr::Call(ec) if call_matches_name(ec, "spin_loop", parsed) => SpinOutcome::spun(),
-        Expr::Return(_) | Expr::Break(_) => SpinOutcome::exits(),
+        Expr::Return(ret) => {
+            let expr_out = ret.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
+                analyze_spin_expr_ctx(
+                    e,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    None,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
+            });
+            expr_out.seq(SpinOutcome::exits())
+        }
+        Expr::Break(brk) => {
+            let expr_out = brk.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
+                analyze_spin_expr_ctx(
+                    e,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    None,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
+            });
+            if let Some(lt) = &brk.label {
+                let target = ident_name(&lt.ident);
+                if let Some(idx) = block_labels.iter().rposition(|l| l == &target) {
+                    return if idx < 32 {
+                        expr_out.seq(SpinOutcome::block_breaks_no_spin(1u32 << idx))
+                    } else {
+                        expr_out.seq(SpinOutcome::no_spin())
+                    };
+                }
+            }
+            expr_out.seq(SpinOutcome::exits())
+        }
         Expr::Continue(_) => SpinOutcome::continues_no_spin(),
         Expr::Macro(em) if macro_is_diverging(&em.mac) => SpinOutcome::exits(),
         Expr::Lit(el) => {
@@ -281,20 +234,85 @@ pub(super) fn analyze_spin_expr(
                 SpinOutcome::no_spin()
             }
         }
-        Expr::Assign(ea) => match assign_exit_flag_effect(ea, exit_flags) {
+        Expr::Assign(ea) => match assign_exit_flag_effect(ea, exit_flags, shadowed_exit_mask) {
             Some(ExitFlagAssign::Triggers(mask)) => SpinOutcome::exit_flag_triggered(mask),
             Some(ExitFlagAssign::Clears(mask)) => SpinOutcome::exit_flag_cleared(mask),
             None => SpinOutcome::no_spin(),
         },
         Expr::Block(eb) => {
-            analyze_spin_block(&eb.block, exit_flags, bool_exit_val, parsed, const_bools)
+            if let Some(lbl) = &eb.label {
+                let idx = block_labels.len();
+                block_labels.push(ident_name(&lbl.name.ident));
+                let mut res = analyze_spin_block_ctx(
+                    &eb.block,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    bool_exit_val,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                );
+                block_labels.pop();
+                if idx < 32 {
+                    let bit = 1u32 << idx;
+                    if (res.block_break_no_spin & bit) != 0 {
+                        res.fallthrough_no_spin = true;
+                        res.block_break_no_spin &= !bit;
+                    }
+                    if (res.block_break_with_spin & bit) != 0 {
+                        res.fallthrough_with_spin = true;
+                        res.block_break_with_spin &= !bit;
+                    }
+                }
+                res
+            } else {
+                analyze_spin_block_ctx(
+                    &eb.block,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    bool_exit_val,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
+            }
         }
-        Expr::Unsafe(eu) => {
-            analyze_spin_block(&eu.block, exit_flags, bool_exit_val, parsed, const_bools)
-        }
-        Expr::If(eif) => analyze_spin_if(eif, exit_flags, bool_exit_val, parsed, const_bools),
-        Expr::Match(em) => analyze_spin_match(em, exit_flags, bool_exit_val, parsed, const_bools),
-        Expr::Try(et) => analyze_spin_expr(&et.expr, exit_flags, None, parsed, const_bools),
+        Expr::Unsafe(eu) => analyze_spin_block_ctx(
+            &eu.block,
+            exit_flags,
+            shadowed_exit_mask,
+            bool_exit_val,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::If(eif) => analyze_spin_if(
+            eif,
+            exit_flags,
+            shadowed_exit_mask,
+            bool_exit_val,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::Match(em) => analyze_spin_match(
+            em,
+            exit_flags,
+            shadowed_exit_mask,
+            bool_exit_val,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
+        Expr::Try(et) => analyze_spin_expr_ctx(
+            &et.expr,
+            exit_flags,
+            shadowed_exit_mask,
+            None,
+            parsed,
+            const_bools,
+            block_labels,
+        ),
         _ => SpinOutcome::no_spin(),
     }
 }
@@ -302,38 +320,69 @@ pub(super) fn analyze_spin_expr(
 fn analyze_spin_if(
     eif: &syn::ExprIf,
     exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
     bool_exit_val: Option<bool>,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
 ) -> SpinOutcome {
-    let cond_out = analyze_spin_expr(&eif.cond, exit_flags, None, parsed, const_bools);
+    let cond_out = analyze_spin_expr_ctx(
+        &eif.cond,
+        exit_flags,
+        shadowed_exit_mask,
+        None,
+        parsed,
+        const_bools,
+        block_labels,
+    );
+    let then_shadowed = shadowed_exit_mask | cond_let_exit_flag_mask(&eif.cond, exit_flags);
     let branch_out = match expr_const_bool_in(&eif.cond, const_bools) {
-        Some(true) => analyze_spin_block(
+        Some(true) => analyze_spin_block_ctx(
             &eif.then_branch,
             exit_flags,
+            then_shadowed,
             bool_exit_val,
             parsed,
             const_bools,
+            block_labels,
         ),
         Some(false) => eif
             .else_branch
             .as_ref()
             .map_or(SpinOutcome::no_spin(), |(_, eb)| {
-                analyze_spin_expr(eb, exit_flags, bool_exit_val, parsed, const_bools)
+                analyze_spin_expr_ctx(
+                    eb,
+                    exit_flags,
+                    shadowed_exit_mask,
+                    bool_exit_val,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
             }),
         None => {
-            let then_out = analyze_spin_block(
+            let then_out = analyze_spin_block_ctx(
                 &eif.then_branch,
                 exit_flags,
+                then_shadowed,
                 bool_exit_val,
                 parsed,
                 const_bools,
+                block_labels,
             );
             let else_out = eif
                 .else_branch
                 .as_ref()
                 .map_or(SpinOutcome::no_spin(), |(_, eb)| {
-                    analyze_spin_expr(eb, exit_flags, bool_exit_val, parsed, const_bools)
+                    analyze_spin_expr_ctx(
+                        eb,
+                        exit_flags,
+                        shadowed_exit_mask,
+                        bool_exit_val,
+                        parsed,
+                        const_bools,
+                        block_labels,
+                    )
                 });
             then_out.union(else_out)
         }
@@ -344,11 +393,21 @@ fn analyze_spin_if(
 fn analyze_spin_match(
     em: &syn::ExprMatch,
     exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
     bool_exit_val: Option<bool>,
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
 ) -> SpinOutcome {
-    let scrut_out = analyze_spin_expr(&em.expr, exit_flags, None, parsed, const_bools);
+    let scrut_out = analyze_spin_expr_ctx(
+        &em.expr,
+        exit_flags,
+        shadowed_exit_mask,
+        None,
+        parsed,
+        const_bools,
+        block_labels,
+    );
     let scrut_val = expr_const_val_in(&em.expr, const_bools);
     let mut arms_out = SpinOutcome::exits();
     for arm in &em.arms {
@@ -367,13 +426,21 @@ fn analyze_spin_match(
                 const_bools.bind(name, None);
             }
         }
+        let arm_shadowed = shadowed_exit_mask | pat_exit_flag_mask(&arm.pat, exit_flags);
         let dead_guard = arm
             .guard
             .as_ref()
             .is_some_and(|(_, g)| expr_const_bool_in(g, const_bools) == Some(false));
         if !dead_guard {
-            let arm_out =
-                analyze_spin_expr(&arm.body, exit_flags, bool_exit_val, parsed, const_bools);
+            let arm_out = analyze_spin_expr_ctx(
+                &arm.body,
+                exit_flags,
+                arm_shadowed,
+                bool_exit_val,
+                parsed,
+                const_bools,
+                block_labels,
+            );
             arms_out = arms_out.union(arm_out);
         }
         const_bools.leave_scope(cp);
@@ -394,7 +461,29 @@ pub(super) fn analyze_spin_block(
     parsed: &ParsedSource,
     const_bools: &mut ConstBoolScope,
 ) -> SpinOutcome {
+    let mut block_labels = Vec::new();
+    analyze_spin_block_ctx(
+        block,
+        exit_flags,
+        0,
+        bool_exit_val,
+        parsed,
+        const_bools,
+        &mut block_labels,
+    )
+}
+
+fn analyze_spin_block_ctx(
+    block: &Block,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    bool_exit_val: Option<bool>,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
     let cp = const_bools.enter_scope();
+    let mut block_shadowed = shadowed_exit_mask;
     let mut acc = SpinOutcome::no_spin();
     let last_idx = block.stmts.len().saturating_sub(1);
     for (idx, stmt) in block.stmts.iter().enumerate() {
@@ -402,16 +491,31 @@ pub(super) fn analyze_spin_block(
         let stmt_out = match stmt {
             Stmt::Local(local) => {
                 let init_out = local.init.as_ref().map_or(SpinOutcome::no_spin(), |init| {
-                    let expr_out =
-                        analyze_spin_expr(&init.expr, exit_flags, None, parsed, const_bools);
+                    let expr_out = analyze_spin_expr_ctx(
+                        &init.expr,
+                        exit_flags,
+                        block_shadowed,
+                        None,
+                        parsed,
+                        const_bools,
+                        block_labels,
+                    );
                     if let Some((_, diverge)) = &init.diverge {
-                        let div_out =
-                            analyze_spin_expr(diverge, exit_flags, None, parsed, const_bools);
+                        let div_out = analyze_spin_expr_ctx(
+                            diverge,
+                            exit_flags,
+                            block_shadowed,
+                            None,
+                            parsed,
+                            const_bools,
+                            block_labels,
+                        );
                         expr_out.seq(SpinOutcome::no_spin().union(div_out))
                     } else {
                         expr_out
                     }
                 });
+                block_shadowed |= pat_exit_flag_mask(&local.pat, exit_flags);
                 bind_local_const_bool(
                     const_bools,
                     &local.pat,
@@ -425,7 +529,15 @@ pub(super) fn analyze_spin_block(
                 } else {
                     None
                 };
-                analyze_spin_expr(expr, exit_flags, tail_exit, parsed, const_bools)
+                analyze_spin_expr_ctx(
+                    expr,
+                    exit_flags,
+                    block_shadowed,
+                    tail_exit,
+                    parsed,
+                    const_bools,
+                    block_labels,
+                )
             }
             Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => SpinOutcome::exits(),
             Stmt::Item(Item::Const(ic)) => {
@@ -442,4 +554,34 @@ pub(super) fn analyze_spin_block(
     }
     const_bools.leave_scope(cp);
     acc
+}
+
+fn pat_exit_flag_mask(pat: &syn::Pat, exit_flags: &[(String, bool)]) -> u32 {
+    if exit_flags.is_empty() {
+        return 0;
+    }
+    let mut names = Vec::new();
+    collect_pat_idents(pat, &mut names);
+    let mut mask = 0u32;
+    for (idx, (flag_name, _)) in exit_flags.iter().enumerate() {
+        if idx < 32
+            && names
+                .iter()
+                .any(|n| n.strip_prefix("r#").unwrap_or(n) == flag_name)
+        {
+            mask |= 1u32 << idx;
+        }
+    }
+    mask
+}
+
+fn cond_let_exit_flag_mask(cond: &Expr, exit_flags: &[(String, bool)]) -> u32 {
+    match unwrap_transparent(cond) {
+        Expr::Let(el) => pat_exit_flag_mask(&el.pat, exit_flags),
+        Expr::Binary(eb) if matches!(eb.op, syn::BinOp::And(_)) => {
+            cond_let_exit_flag_mask(&eb.left, exit_flags)
+                | cond_let_exit_flag_mask(&eb.right, exit_flags)
+        }
+        _ => 0,
+    }
 }

@@ -86,6 +86,21 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
 }
 "#,
     ),
+    (
+        "NonNull::read_volatile and NonNull::write_volatile (FR1)",
+        r#"
+#![crate_type = "lib"]
+use core::ptr::NonNull;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid non-null aligned pointer
+    unsafe { NonNull::read_volatile(NonNull::new_unchecked(addr.cast_mut())) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive non-null aligned pointer
+    unsafe { NonNull::write_volatile(NonNull::new_unchecked(addr), val) };
+}
+"#,
+    ),
 ];
 
 fn assert_drill01_positive() {
