@@ -9,7 +9,7 @@
 - تحسين تخطيط الذاكرة بتقليل الحشو (`Padding`)، استغلال `Niche Optimization`، تحويل `AoS` إلى `SoA`، وعزل المتغيرات المتنافسة على حدود سطر الذاكرة المخبأة (`64B`/`128B`) لمنع `False Sharing`.
 - تنفيذ قياس أداء علمي باستخدام `perf` و Flamegraphs و `criterion` و `std::hint::black_box` مع ملف تعريف `--profile profiling` بلا انحياز قياس.
 - إزالة التخصيصات من المسارات الساخنة بإعادة استخدام المخازن (`clear()`/`reserve()`)، و `Cow<'a, T>`، ومخازن المكدّس والساحة (`BumpArena`)، وتوجيه المترجم عبر `#[inline]` و `#[cold]`.
-- كتابة شيفرة متجهية عبر `Auto-Vectorization` (`as_chunks::<N>()`) و `std::simd`/`wide` وتعليمات العتاد `std::arch` مع رفع فحص الميزات وقت التشغيل (`is_x86_feature_detected!`).
+- كتابة شيفرة متجهية عبر `Auto-Vectorization` (`as_chunks::<N>()`) و `std::simd`/`wide` وتعليمات العتاد `std::arch` مع رفع فحص الميزات وقت التشغيل (`is_x86_feature_detected!`) وعزل النوى خلف واجهات تغليف مربوطة برموز القدرات (`Avx2Token`/`NeonToken`) تحت `#[forbid(unsafe_code)]`.
 - بناء ماسحات نصوص وبروتوكولات بلا تفرّع تعالج 64 بايت في الدفعة عبر `AVX2`/`NEON` و `SWAR (u64)` وقناع التهريب و `prefix_xor` ودوران `trailing_zeros()` ومُحقِّق `UTF-8` بـ 3 جداول بحث وشريط `Flat Tape` صفري النسخ.
 
 ---
@@ -34,7 +34,7 @@
 | 8.1 | [تخطيط الذاكرة، محلية الذاكرة المخبأة، التشارك الزائف، و `SoA` مقابل `AoS`](./01-memory-layout-and-cache-locality.md) | `#[repr(C)]`، ترتيب الحقول، `Niche Optimization`، تحويل `AoS → SoA`، وعزل سطر الذاكرة المخبأة ضد `False Sharing`. |
 | 8.2 | [التحليل (`Profiling`) والقياس الدقيق](./02-profiling-and-benchmarking.md) | منهجية القياس بـ `perf` و Flamegraphs و `criterion` ومنع حذف الشيفرة الميتة بـ `std::hint::black_box`. |
 | 8.3 | [التحسين الصفري التخصيص والمسارات الساخنة](./03-zero-allocation-and-hot-paths.md) | إعادة استخدام المخازن (`clear()`)، تجنّب النسخ بـ `Cow`، مخازن المكدّس و `BumpArena`، وفصل المسار البارد بـ `#[cold]`. |
-| 8.4 | [المعالجة المتجهية (`SIMD`)](./04-simd-vectorization-and-intrinsics.md) | كتابة حلقات صديقة لـ `Auto-Vectorization`، `std::simd`/`wide`، وتعليمات `std::arch` مع رفع فحص الميزة (`Dispatch Hoisting`). |
+| 8.4 | [المعالجة المتجهية (`SIMD`)](./04-simd-vectorization-and-intrinsics.md) | كتابة حلقات صديقة لـ `Auto-Vectorization`، `std::simd`/`wide`، وتعليمات `std::arch` مع رفع فحص الميزة (`Dispatch Hoisting`) وواجهات تغليف النوى المربوطة برموز القدرات. |
 | 8.5 | [محلّلات `SIMD` والأقنعة البتّية والماسحات بلا تفرّع (`simdjson`/`gigatoken`/`simdxml`)](./05-simd-parsers-bitmasks-and-branchless-scanners.md) | تصنيف 64 بايت بـ `AVX2`/`SWAR`، قناع التهريب و `prefix_xor`، `trailing_zeros()`، تحقق `UTF-8` بـ 3-LUT، وشريط `Flat Tape`. |
 
 ---

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use level_08_performance::gigatoken::{
     PreTokenSpanTape, sample_gigatoken_payload, tokenize_naive_into, tokenize_simd_into,

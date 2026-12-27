@@ -1,6 +1,8 @@
 //! مثال قابل للتشغيل: `tokio::select!` والإيقاف الآمن (`CancellationToken` + تفريغ الرسائل).
 //! شغّله عبر: `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`
 
+#![forbid(unsafe_code)]
+
 use level_04_tokio::spawn_cancellable_worker;
 use std::time::Duration;
 use tokio::sync::mpsc;

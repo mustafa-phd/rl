@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, _parse_workspace_members
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
@@ -197,17 +198,195 @@ ALLOWED_UNSAFE_SUBMODULES: Dict[str, frozenset[str]] = {
 }
 
 
+ALLOWED_UNSAFE_TARGETS: frozenset[str] = frozenset(
+    {
+        "examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs",
+    }
+)
+
+# Pure `pub use` loom/std re-export shim in `exercises/ex-04-atomics` (outside this crate's unsafe body).
+_ALLOWED_REEXPORT_INLINE_MODS: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("exercises/ex-04-atomics", "sync"),
+    }
+)
+
+_UNSAFE_KEYWORD_RE = re.compile(r"\bunsafe\b")
+_SAFE_UNSAFE_FN_TRAMPOLINE_TAG = "[safe-unsafe-fn-trampoline]"
+
+
 def _collect_crate_root_files(crate_dir: pathlib.Path) -> List[pathlib.Path]:
-    """Collect crate root `.rs` files (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`)."""
+    """Collect all Cargo crate root `.rs` files (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`,
+    `examples/*.rs`, `benches/*.rs`, and `build.rs`)."""
     src_dir = crate_dir / "src"
     root_files: List[pathlib.Path] = []
-    for candidate in (src_dir / "lib.rs", src_dir / "main.rs"):
+    for candidate in (src_dir / "lib.rs", src_dir / "main.rs", crate_dir / "build.rs"):
         if candidate.is_file():
             root_files.append(candidate)
-    bin_dir = src_dir / "bin"
-    if bin_dir.is_dir():
-        root_files.extend(sorted(bin_dir.glob("*.rs")))
+    for sub_dir in (src_dir / "bin", crate_dir / "examples", crate_dir / "benches"):
+        if sub_dir.is_dir():
+            root_files.extend(sorted(sub_dir.glob("*.rs")))
     return root_files
+
+
+def _resolve_external_mod_file(
+    parent_file: pathlib.Path,
+    mod_name: str,
+    path_attr: Optional[str],
+) -> Optional[pathlib.Path]:
+    """Resolve an external `mod <name>;` declaration to its `.rs` file path if present."""
+    if path_attr:
+        candidate = parent_file.parent / path_attr
+        return candidate if candidate.is_file() else None
+    if parent_file.name in ("lib.rs", "main.rs", "mod.rs"):
+        base_dir = parent_file.parent
+    else:
+        base_dir = parent_file.with_suffix("")
+    for candidate in (base_dir / f"{mod_name}.rs", base_dir / mod_name / "mod.rs"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _cfg_test_line_spans(sym_idx: object) -> List[Tuple[int, int]]:
+    """Collect 1-based inclusive `(start_line, end_line)` spans of `#[cfg(test)]` items."""
+    spans: List[Tuple[int, int]] = []
+    for attr in ("mods", "functions", "impls", "traits", "structs", "enums", "consts"):
+        for sym in getattr(sym_idx, attr, ()):
+            if getattr(sym, "in_cfg_test", False):
+                spans.append((sym.start_line, sym.end_line))
+    return spans
+
+
+def _verify_lib_root_has_no_unsafe(
+    root_file: pathlib.Path,
+    root_rel: str,
+    crate_rel: str,
+    sym_idx: object,
+    errors: List[str],
+) -> None:
+    """Ensure `src/lib.rs` in an allowlisted crate with delegated unsafe submodules has zero `unsafe`."""
+    reported_lines: Set[int] = set()
+    for fn_sym in getattr(sym_idx, "functions", ()):
+        if not fn_sym.in_cfg_test and fn_sym.is_unsafe:
+            reported_lines.add(fn_sym.start_line)
+            errors.append(
+                f"{root_rel}:{fn_sym.start_line}: unsafe-governance lint: allowlisted crate "
+                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
+                f"`unsafe fn {fn_sym.name}`"
+            )
+    for imp_sym in getattr(sym_idx, "impls", ()):
+        if not imp_sym.in_cfg_test and imp_sym.is_unsafe:
+            reported_lines.add(imp_sym.start_line)
+            errors.append(
+                f"{root_rel}:{imp_sym.start_line}: unsafe-governance lint: allowlisted crate "
+                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
+                "`unsafe impl`"
+            )
+    for tr_sym in getattr(sym_idx, "traits", ()):
+        if not tr_sym.in_cfg_test and tr_sym.is_unsafe:
+            reported_lines.add(tr_sym.start_line)
+            errors.append(
+                f"{root_rel}:{tr_sym.start_line}: unsafe-governance lint: allowlisted crate "
+                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
+                f"`unsafe trait {tr_sym.name}`"
+            )
+
+    cfg_test_spans = _cfg_test_line_spans(sym_idx)
+    masked_code = lex_rust2024_via_audit(snapshot_read_text(root_file)).masked_code
+    for line_no, line in enumerate(masked_code.splitlines(), start=1):
+        if line_no in reported_lines:
+            continue
+        if any(start <= line_no <= end for start, end in cfg_test_spans):
+            continue
+        if _UNSAFE_KEYWORD_RE.search(line):
+            errors.append(
+                f"{root_rel}:{line_no}: unsafe-governance lint: allowlisted crate `{crate_rel}` "
+                "delegates unsafe to submodules; `src/lib.rs` must not contain `unsafe` blocks, "
+                "`unsafe extern`, or `#[unsafe(...)]` outside `#[cfg(test)]`"
+            )
+
+
+def _verify_mod_tree_forbid_unsafe(
+    mod_file: pathlib.Path,
+    mod_prefix: str,
+    allowed_submodules: frozenset[str],
+    crate_rel: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    visited: Set[pathlib.Path],
+) -> None:
+    """Recursively verify `#[forbid(unsafe_code)]` on inline and nested external submodules."""
+    resolved = mod_file.resolve()
+    if resolved in visited:
+        return
+    visited.add(resolved)
+
+    mod_rel = mod_file.relative_to(repo_root).as_posix()
+    sym_idx = get_rust_symbol_index(mod_file)
+    if not sym_idx.parse_ok:
+        errors.append(
+            f"{mod_rel}: unsafe-governance lint: failed to parse module for "
+            "submodule `#[forbid(unsafe_code)]` verification"
+        )
+        return
+    if sym_idx.crate_attrs.forbid_unsafe_code:
+        return
+
+    for mod_sym in sym_idx.mods:
+        if mod_sym.in_cfg_test or mod_sym.in_fn_body:
+            continue
+        qual_name = f"{mod_prefix}/{mod_sym.name}" if mod_prefix else mod_sym.name
+        if qual_name in allowed_submodules or (not mod_prefix and mod_sym.name in allowed_submodules):
+            continue
+        if mod_sym.forbids_unsafe:
+            continue
+        if mod_sym.is_inline:
+            if (crate_rel, qual_name) in _ALLOWED_REEXPORT_INLINE_MODS:
+                continue
+            errors.append(
+                f"{mod_rel}:{mod_sym.start_line}: unsafe-governance lint: inline safe module "
+                f"`{qual_name}` in allowlisted crate `{crate_rel}` must declare "
+                "'#[forbid(unsafe_code)]'"
+            )
+            continue
+
+        child_file = _resolve_external_mod_file(mod_file, mod_sym.name, mod_sym.path_attr)
+        if child_file is not None:
+            child_idx = get_rust_symbol_index(child_file)
+            if child_idx.parse_ok and child_idx.crate_attrs.forbid_unsafe_code:
+                continue
+        errors.append(
+            f"{mod_rel}:{mod_sym.start_line}: unsafe-governance lint: safe submodule "
+            f"`{qual_name}` in allowlisted crate `{crate_rel}` must declare "
+            "'#[forbid(unsafe_code)]'"
+        )
+        if child_file is not None:
+            _verify_mod_tree_forbid_unsafe(
+                child_file, qual_name, allowed_submodules, crate_rel, repo_root, errors, visited
+            )
+
+
+def _check_crate_root_forbid(
+    root_file: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify a standalone Cargo crate root declares `#![forbid(unsafe_code)]`."""
+    root_rel = root_file.relative_to(repo_root).as_posix()
+    if root_rel in ALLOWED_UNSAFE_TARGETS:
+        return
+    sym_idx = get_rust_symbol_index(root_file)
+    has_forbid = (
+        sym_idx.crate_attrs.forbid_unsafe_code
+        if sym_idx.parse_ok
+        else bool(FORBID_UNSAFE_CODE_RE.search(snapshot_read_text(root_file)))
+    )
+    if not has_forbid:
+        errors.append(
+            f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
+            "'#![forbid(unsafe_code)]'"
+        )
 
 
 def _verify_allowed_unsafe_crate_submodules(
@@ -216,7 +395,8 @@ def _verify_allowed_unsafe_crate_submodules(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce `#[forbid(unsafe_code)]` on every non-allowlisted external submodule in an allowlisted crate."""
+    """Enforce `#[forbid(unsafe_code)]` on every non-allowlisted submodule, inline module,
+    nested external submodule, standalone target, and zero-unsafe `src/lib.rs` body."""
     if crate_rel not in ALLOWED_UNSAFE_SUBMODULES:
         errors.append(
             f"{crate_rel}: unsafe-governance lint: crate in `ALLOWED_UNSAFE_CRATES` is missing "
@@ -225,7 +405,13 @@ def _verify_allowed_unsafe_crate_submodules(
         return
 
     allowed_submodules = ALLOWED_UNSAFE_SUBMODULES[crate_rel]
+    lib_file = crate_dir / "src" / "lib.rs"
+    visited: Set[pathlib.Path] = set()
     for root_file in _collect_crate_root_files(crate_dir):
+        if root_file != lib_file:
+            _check_crate_root_forbid(root_file, repo_root, errors)
+            continue
+
         root_rel = root_file.relative_to(repo_root).as_posix()
         sym_idx = get_rust_symbol_index(root_file)
         if not sym_idx.parse_ok:
@@ -236,17 +422,11 @@ def _verify_allowed_unsafe_crate_submodules(
             continue
         if sym_idx.crate_attrs.forbid_unsafe_code:
             continue
-        for mod_sym in sym_idx.mods:
-            if mod_sym.in_cfg_test or mod_sym.in_fn_body or mod_sym.is_inline:
-                continue
-            if mod_sym.name in allowed_submodules:
-                continue
-            if not mod_sym.forbids_unsafe:
-                errors.append(
-                    f"{root_rel}:{mod_sym.start_line}: unsafe-governance lint: safe submodule "
-                    f"`{mod_sym.name}` in allowlisted crate `{crate_rel}` must declare "
-                    "'#[forbid(unsafe_code)]'"
-                )
+        if allowed_submodules:
+            _verify_lib_root_has_no_unsafe(root_file, root_rel, crate_rel, sym_idx, errors)
+        _verify_mod_tree_forbid_unsafe(
+            root_file, "", allowed_submodules, crate_rel, repo_root, errors, visited
+        )
 
 
 def verify_unsafe_code_governance(
@@ -280,18 +460,7 @@ def verify_unsafe_code_governance(
                 continue
 
             for root_file in _collect_crate_root_files(crate_dir):
-                sym_idx = get_rust_symbol_index(root_file)
-                has_forbid = (
-                    sym_idx.crate_attrs.forbid_unsafe_code
-                    if sym_idx.parse_ok
-                    else bool(FORBID_UNSAFE_CODE_RE.search(snapshot_read_text(root_file)))
-                )
-                if not has_forbid:
-                    root_rel = root_file.relative_to(repo_root).as_posix()
-                    errors.append(
-                        f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
-                        "'#![forbid(unsafe_code)]'"
-                    )
+                _check_crate_root_forbid(root_file, repo_root, errors)
 
     audit_files = _collect_safety_audit_files(repo_root)
     if not audit_files:
@@ -303,15 +472,20 @@ def verify_unsafe_code_governance(
         file_rel = finding.get("file", "<unknown>")
         line_no = finding.get("line", 1)
         kind = finding.get("kind", "")
-        if kind == "missing_safety_comment":
+        detail = str(finding.get("detail", ""))
+        if _SAFE_UNSAFE_FN_TRAMPOLINE_TAG in detail:
+            errors.append(
+                f"{file_rel}:{line_no}: unsafe-governance lint: safe function accepts an "
+                f"'unsafe fn' parameter (trampoline bypass): {detail}"
+            )
+        elif kind == "missing_safety_comment":
             errors.append(
                 f"{file_rel}:{line_no}: unsafe-governance lint: "
                 "unsafe block is missing a preceding '// SAFETY:' comment"
             )
         else:
-            detail = finding.get("detail", "audit error")
             errors.append(
-                f"{file_rel}:{line_no}: unsafe-governance lint: {detail}"
+                f"{file_rel}:{line_no}: unsafe-governance lint: {detail or 'audit error'}"
             )
 
 

@@ -298,11 +298,14 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
             )
 
 
+_UNSAFE_BARE_FN_PARAM_RE = re.compile(r'\bunsafe\s+(?:extern\s+(?:"[^"]*"\s+)?)?fn\b')
+
+
 def verify_examples_target_feature_safety(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject `#[target_feature(...)]` combined with `unsafe fn` across `examples/` under Rust 2024."""
+    """Reject `#[target_feature(...)]` combined with `unsafe fn` and safe `unsafe fn` trampolines across `examples/`."""
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
@@ -318,6 +321,12 @@ def verify_examples_target_feature_safety(
                     f"`#[target_feature(...)]` function `{fn.name}` must be a safe `fn` under "
                     "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
                     "instead of `unsafe fn`)"
+                )
+            if not fn.is_unsafe and any(_UNSAFE_BARE_FN_PARAM_RE.search(pt) for pt in fn.param_types):
+                errors.append(
+                    f"{rel_path.as_posix()}:{fn.start_line}: target-feature-safety lint: "
+                    f"safe function `{fn.name}` accepts an `unsafe fn` parameter (trampoline bypass); "
+                    "bind each `#[target_feature]` kernel to its matching concrete capability token instead"
                 )
 
 

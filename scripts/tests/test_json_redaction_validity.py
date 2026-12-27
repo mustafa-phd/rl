@@ -12,8 +12,12 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from verifier.core import ALLOWED_UNSAFE_CRATES  # noqa: E402
+from verifier.security_checks.exercise_security_parity import (  # noqa: E402
+    verify_examples_target_feature_safety,
+)
 from verifier.security_checks.json_redaction_validity import (  # noqa: E402
     ALLOWED_UNSAFE_SUBMODULES,
+    ALLOWED_UNSAFE_TARGETS,
     verify_unsafe_code_governance,
 )
 
@@ -114,6 +118,157 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
             errors: list[str] = []
             verify_unsafe_code_governance(root, errors)
             self.assertEqual(errors, [])
+
+    def test_rejects_missing_forbid_on_examples_benches_and_build_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "level-04-tokio"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "examples").mkdir(parents=True)
+            (crate_dir / "benches").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-04-tokio"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text("#![forbid(unsafe_code)]\n", encoding="utf-8")
+            (crate_dir / "examples" / "demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (crate_dir / "benches" / "bench.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (crate_dir / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(any("examples/demo.rs" in e for e in errors), errors)
+            self.assertTrue(any("benches/bench.rs" in e for e in errors), errors)
+            self.assertTrue(any("build.rs" in e for e in errors), errors)
+
+    def test_allows_explicit_ffi_example_target_while_enforcing_siblings(self) -> None:
+        self.assertIn(
+            "examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs",
+            ALLOWED_UNSAFE_TARGETS,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "level-07-unsafe-miri"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-07-unsafe-miri"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text("pub mod ffi;\n", encoding="utf-8")
+            (crate_dir / "examples" / "c_ffi_boundary.rs").write_text(
+                "fn main() {}\n", encoding="utf-8"
+            )
+            (crate_dir / "examples" / "other.rs").write_text("fn main() {}\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("examples/other.rs", errors[0])
+
+    def test_rejects_unguarded_inline_module_in_allowlisted_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "examples" / "level-04-loom" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-04-loom"]\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "mod sync {\n    pub fn helper() {}\n}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("inline safe module `sync`", errors[0])
+
+    def test_rejects_unguarded_nested_external_submodule_and_respects_guarded_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "examples" / "level-08-performance" / "src"
+            (src_dir / "outer").mkdir(parents=True)
+            (src_dir / "guarded").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-08-performance"]\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "pub mod outer;\n"
+                "#[forbid(unsafe_code)]\n"
+                "pub mod guarded;\n",
+                encoding="utf-8",
+            )
+            (src_dir / "outer" / "mod.rs").write_text("pub mod inner;\n", encoding="utf-8")
+            (src_dir / "outer" / "inner.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (src_dir / "guarded" / "mod.rs").write_text("pub mod child;\n", encoding="utf-8")
+            (src_dir / "guarded" / "child.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("`outer`" in e for e in errors), errors)
+            self.assertTrue(any("`outer/inner`" in e for e in errors), errors)
+            self.assertFalse(any("guarded" in e for e in errors), errors)
+
+    def test_rejects_unsafe_items_directly_in_allowlisted_lib_rs_body(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "examples" / "level-08-performance" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-08-performance"]\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "pub mod arena;\n"
+                "pub fn bad(p: *const u32) -> u32 {\n"
+                "    // SAFETY: synthetic regression\n"
+                "    unsafe { *p }\n"
+                "}\n"
+                "pub unsafe fn bad_fn() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertTrue(any("`src/lib.rs` must not contain `unsafe` blocks" in e for e in errors), errors)
+            self.assertTrue(any("`unsafe fn bad_fn`" in e for e in errors), errors)
+
+    def test_rejects_safe_unsafe_fn_trampoline_in_both_verifiers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "examples" / "level-08-performance" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-08-performance"]\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text("pub(crate) mod simd_ops;\n", encoding="utf-8")
+            (src_dir / "simd_ops.rs").write_text(
+                "pub(crate) fn invoke_trampoline(f: unsafe fn(u32) -> u32, x: u32) -> u32 {\n"
+                "    // SAFETY: synthetic trampoline bypass\n"
+                "    unsafe { f(x) }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            gov_errors: list[str] = []
+            verify_unsafe_code_governance(root, gov_errors)
+            self.assertTrue(
+                any("trampoline bypass" in e and "invoke_trampoline" in e for e in gov_errors),
+                gov_errors,
+            )
+
+            tf_errors: list[str] = []
+            verify_examples_target_feature_safety(root, tf_errors)
+            self.assertTrue(
+                any("trampoline bypass" in e and "invoke_trampoline" in e for e in tf_errors),
+                tf_errors,
+            )
 
 
 if __name__ == "__main__":

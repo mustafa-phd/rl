@@ -1,7 +1,7 @@
 //! بدائيات تحميل وتخزين متجهية آمنة بمراجع مصفوفات ثابتة الطول (`&[u8; 32]`، `&[u8; 16]`، `&[i32; 8]`، `&mut [i32; 8]`)،
 //! وبدائيات استخراج الأقنعة البتّية بكتل 64 بايت (`eq_mask_64`، `lt_i8_mask_64`، `nibble_lut_mask_64`، `plane_mask_64`، `neon_movemask_64`)،
 //! ومحرك كتل 64 بايت مشترك ([`for_each_block_64!`])، وحساب قناع التهريب الموحّد ([`compute_escaped_mask`])،
-//! وموجّهات وقت التشغيل المقيّدة برموز القدرات (`Zero-Sized CPU Capability Tokens`: [`Avx2Token`]، [`PclmulToken`]، [`Avx2PclmulToken`]، [`NeonToken`]، [`NeonPmullToken`]).
+//! وموجّهات وقت التشغيل المقيّدة برموز القدرات (`Zero-Sized CPU Capability Tokens`: [`Avx2Token`]، [`PclmulToken`]، [`Avx2PclmulToken`]، [`NeonToken`]، [`NeonPmullToken`]) ومغلّفات النوى المرتبطة بالرموز ([`kernels`]).
 //!
 //! يعزل هذا الملف جميع كتل `unsafe` الخاصة بتعليمات الذاكرة غير المحاذية (`loadu`/`storeu` و `vld1q`/`vst1q`)
 //! وتعليمات الضرب بلا حمل (`PCLMULQDQ` / `PMULL`) والتوجيه وقت التشغيل نحو نوى `#[target_feature]`
@@ -33,50 +33,86 @@ macro_rules! for_each_block_64 {
 
 pub(crate) use for_each_block_64;
 
-/// سمة داخلية مختومة تربط رموز قدرات المعالج الصفرية الحجم (`ZST`) بدوال الاستدعاء الآمن
-/// (`invoke_with_token_1`، `invoke_with_token_2`، `invoke_with_token_3`).
-pub(crate) trait SimdToken: Copy {}
-
-/// استدعاء آمن لنواة `#[target_feature]` أحادية المعامل داخل `simd_ops` دون توسيع `unsafe` في الوحدة المستدعية.
-///
-/// يفرض المترجم عبر `T: SimdToken` أن المستدعي يملك رمز قدرة معالج معتمدًا؛ وتُضمَّن الدالة (`#[inline(always)]`)
-/// فتختزل الإرسال إلى استدعاء مباشر للنواة بصفر عبء تشغيلي.
-#[inline(always)]
-pub(crate) fn invoke_with_token_1<T: SimdToken, A1, R>(
-    token: T,
-    func: unsafe fn(T, A1) -> R,
-    a1: A1,
-) -> R {
-    // SAFETY: `token` رمز قدرة معالج صفري الحجم (`SimdToken`) يثبت التحقق وقت التشغيل من الميزة المطلوبة؛
-    // والوحدات المستدعية محمية بـ `#[forbid(unsafe_code)]` فتمرّر فقط نوى `#[target_feature]` آمنة.
-    unsafe { func(token, a1) }
+/// توليد مغلّف استدعاء آمن مرتبط حصرًا برمز قدرة ملموس ونواة `#[target_feature]` محددة بالاسم،
+/// دون قبول أي مؤشر `unsafe fn` اعتباطي من الوحدات المحمية بـ `#[forbid(unsafe_code)]`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+macro_rules! define_token_kernel_wrapper {
+    (
+        $(#[$meta:meta])*
+        $wrapper:ident,
+        token: $token_ty:ty,
+        target: $target:path,
+        generics: [$($gen:tt)*],
+        args: ($($arg_name:ident : $arg_ty:ty),* $(,)?) $(-> $ret:ty)?
+    ) => {
+        $(#[$meta])*
+        #[inline(always)]
+        pub(crate) fn $wrapper<$($gen)*>(token: $token_ty, $($arg_name: $arg_ty),*) $(-> $ret)? {
+            // SAFETY: وجود `token` من النوع الملموس يثبت التحقق وقت التشغيل من ميزة العتاد المطلوبة،
+            // والمغلّف مربوط حصريًا بهذه النواة المسمّاة ولا يقبل أي مؤشر `unsafe fn` اعتباطي.
+            unsafe { $target(token, $($arg_name),*) }
+        }
+    };
 }
 
-/// استدعاء آمن لنواة `#[target_feature]` ثنائية المعاملات داخل `simd_ops` دون توسيع `unsafe` في الوحدة المستدعية.
-#[inline(always)]
-pub(crate) fn invoke_with_token_2<T: SimdToken, A1, A2, R>(
-    token: T,
-    func: unsafe fn(T, A1, A2) -> R,
-    a1: A1,
-    a2: A2,
-) -> R {
-    // SAFETY: `token` رمز قدرة معالج صفري الحجم (`SimdToken`) يثبت التحقق وقت التشغيل من الميزة المطلوبة؛
-    // والوحدات المستدعية محمية بـ `#[forbid(unsafe_code)]` فتمرّر فقط نوى `#[target_feature]` آمنة.
-    unsafe { func(token, a1, a2) }
+/// ربط نواة `#[target_feature(enable = "avx2")]` بمغلّف آمن يقبل [`Avx2Token`] فقط.
+#[cfg(target_arch = "x86_64")]
+macro_rules! define_avx2_kernel {
+    ($(#[$meta:meta])* $wrapper:ident => $target:path, [$($gen:tt)*], ($($arg_name:ident : $arg_ty:ty),* $(,)?) $(-> $ret:ty)?) => {
+        define_token_kernel_wrapper! {
+            $(#[$meta])*
+            $wrapper,
+            token: $crate::simd_ops::Avx2Token,
+            target: $target,
+            generics: [$($gen)*],
+            args: ($($arg_name : $arg_ty),*) $(-> $ret)?
+        }
+    };
 }
 
-/// استدعاء آمن لنواة `#[target_feature]` ثلاثية المعاملات داخل `simd_ops` دون توسيع `unsafe` في الوحدة المستدعية.
-#[inline(always)]
-pub(crate) fn invoke_with_token_3<T: SimdToken, A1, A2, A3, R>(
-    token: T,
-    func: unsafe fn(T, A1, A2, A3) -> R,
-    a1: A1,
-    a2: A2,
-    a3: A3,
-) -> R {
-    // SAFETY: `token` رمز قدرة معالج صفري الحجم (`SimdToken`) يثبت التحقق وقت التشغيل من الميزة المطلوبة؛
-    // والوحدات المستدعية محمية بـ `#[forbid(unsafe_code)]` فتمرّر فقط نوى `#[target_feature]` آمنة.
-    unsafe { func(token, a1, a2, a3) }
+/// ربط نواة `#[target_feature(enable = "avx2,pclmulqdq")]` بمغلّف آمن يقبل [`Avx2PclmulToken`] فقط.
+#[cfg(target_arch = "x86_64")]
+macro_rules! define_avx2_pclmul_kernel {
+    ($(#[$meta:meta])* $wrapper:ident => $target:path, [$($gen:tt)*], ($($arg_name:ident : $arg_ty:ty),* $(,)?) $(-> $ret:ty)?) => {
+        define_token_kernel_wrapper! {
+            $(#[$meta])*
+            $wrapper,
+            token: $crate::simd_ops::Avx2PclmulToken,
+            target: $target,
+            generics: [$($gen)*],
+            args: ($($arg_name : $arg_ty),*) $(-> $ret)?
+        }
+    };
+}
+
+/// ربط نواة `#[target_feature(enable = "neon")]` بمغلّف آمن يقبل [`NeonToken`] فقط.
+#[cfg(target_arch = "aarch64")]
+macro_rules! define_neon_kernel {
+    ($(#[$meta:meta])* $wrapper:ident => $target:path, [$($gen:tt)*], ($($arg_name:ident : $arg_ty:ty),* $(,)?) $(-> $ret:ty)?) => {
+        define_token_kernel_wrapper! {
+            $(#[$meta])*
+            $wrapper,
+            token: $crate::simd_ops::NeonToken,
+            target: $target,
+            generics: [$($gen)*],
+            args: ($($arg_name : $arg_ty),*) $(-> $ret)?
+        }
+    };
+}
+
+/// ربط نواة `#[target_feature(enable = "neon,aes")]` بمغلّف آمن يقبل [`NeonPmullToken`] فقط.
+#[cfg(target_arch = "aarch64")]
+macro_rules! define_neon_pmull_kernel {
+    ($(#[$meta:meta])* $wrapper:ident => $target:path, [$($gen:tt)*], ($($arg_name:ident : $arg_ty:ty),* $(,)?) $(-> $ret:ty)?) => {
+        define_token_kernel_wrapper! {
+            $(#[$meta])*
+            $wrapper,
+            token: $crate::simd_ops::NeonPmullToken,
+            target: $target,
+            generics: [$($gen)*],
+            args: ($($arg_name : $arg_ty),*) $(-> $ret)?
+        }
+    };
 }
 
 /// التحقق المتجهي من صلاحية `UTF-8` وتحويل الشريحة إلى `&str` في موضع مُدقَّق واحد داخل `simd_ops`
@@ -92,18 +128,7 @@ pub(crate) fn validate_utf8_to_str(input: &[u8]) -> Option<&str> {
     }
 }
 
-/// استدعاء آمن لنواة `#[target_feature]` مقيّدة برمز قدرة معالج (`Avx2Token` / `Avx2PclmulToken` / `NeonToken` / `NeonPmullToken`).
-///
-/// لا يوسّع هذا الماكرو أي كتلة `unsafe` داخل الوحدة المستدعية، بل يفوّض إلى دوال `invoke_with_token_*` داخل `simd_ops`.
-macro_rules! call_with_token {
-    ($token:expr, $func:path, ($a1:expr $(,)?)) => {{ $crate::simd_ops::invoke_with_token_1($token, $func, $a1) }};
-    ($token:expr, $func:path, ($a1:expr, $a2:expr $(,)?)) => {{ $crate::simd_ops::invoke_with_token_2($token, $func, $a1, $a2) }};
-    ($token:expr, $func:path, ($a1:expr, $a2:expr, $a3:expr $(,)?)) => {{ $crate::simd_ops::invoke_with_token_3($token, $func, $a1, $a2, $a3) }};
-}
-
-pub(crate) use call_with_token;
-
-/// توجيه آمن وقت التشغيل بين نواة `AVX2` (`x86_64`) ونواة `NEON` (`aarch64`) ومسار احتياطي محمول.
+/// توجيه آمن وقت التشغيل بين مغلّف `AVX2` (`x86_64`) ومغلّف `NEON` (`aarch64`) ومسار احتياطي محمول.
 macro_rules! dispatch_simd {
     (
         avx2: $avx2:path,
@@ -114,7 +139,7 @@ macro_rules! dispatch_simd {
         #[cfg(target_arch = "x86_64")]
         {
             if let Some(token) = $crate::simd_ops::Avx2Token::summon() {
-                $crate::simd_ops::call_with_token!(token, $avx2, ($($arg),*))
+                $avx2(token, $($arg),*)
             } else {
                 $fallback
             }
@@ -122,7 +147,7 @@ macro_rules! dispatch_simd {
         #[cfg(target_arch = "aarch64")]
         {
             if let Some(token) = $crate::simd_ops::NeonToken::summon() {
-                $crate::simd_ops::call_with_token!(token, $neon, ($($arg),*))
+                $neon(token, $($arg),*)
             } else {
                 $fallback
             }
@@ -150,9 +175,9 @@ macro_rules! dispatch_simd_clmul {
         #[cfg(target_arch = "x86_64")]
         {
             if let Some(token) = $crate::simd_ops::Avx2PclmulToken::summon() {
-                $crate::simd_ops::call_with_token!(token, $avx2_pclmul, ($($arg),*))
+                $avx2_pclmul(token, $($arg),*)
             } else if let Some(token) = $crate::simd_ops::Avx2Token::summon() {
-                $crate::simd_ops::call_with_token!(token, $avx2, ($($arg),*))
+                $avx2(token, $($arg),*)
             } else {
                 $fallback
             }
@@ -160,9 +185,9 @@ macro_rules! dispatch_simd_clmul {
         #[cfg(target_arch = "aarch64")]
         {
             if let Some(token) = $crate::simd_ops::NeonPmullToken::summon() {
-                $crate::simd_ops::call_with_token!(token, $neon_pmull, ($($arg),*))
+                $neon_pmull(token, $($arg),*)
             } else if let Some(token) = $crate::simd_ops::NeonToken::summon() {
-                $crate::simd_ops::call_with_token!(token, $neon, ($($arg),*))
+                $neon(token, $($arg),*)
             } else {
                 $fallback
             }
@@ -311,8 +336,6 @@ mod arch_x86_64 {
         _mm256_srli_epi16, _mm256_storeu_si256,
     };
 
-    use super::SimdToken;
-
     /// حساب `prefix_xor` لـ 64 بت بتعليمة العتاد `PCLMULQDQ` (`_mm_clmulepi64_si128`) على `x86_64`.
     #[target_feature(enable = "pclmulqdq")]
     #[inline]
@@ -328,8 +351,6 @@ mod arch_x86_64 {
     pub(crate) struct Avx2Token {
         _private: (),
     }
-
-    impl SimdToken for Avx2Token {}
 
     impl Avx2Token {
         /// التحقق مرة واحدة وقت التشغيل عند الحد الآمن وإرجاع رمز القدرة عند توفر `AVX2`.
@@ -348,8 +369,6 @@ mod arch_x86_64 {
     pub(crate) struct PclmulToken {
         _private: (),
     }
-
-    impl SimdToken for PclmulToken {}
 
     impl PclmulToken {
         /// التحقق مرة واحدة وقت التشغيل عند الحد الآمن وإرجاع رمز القدرة عند توفر `PCLMULQDQ`.
@@ -375,8 +394,6 @@ mod arch_x86_64 {
     pub(crate) struct Avx2PclmulToken {
         _private: (),
     }
-
-    impl SimdToken for Avx2PclmulToken {}
 
     impl Avx2PclmulToken {
         /// التحقق مرة واحدة وقت التشغيل عند الحد الآمن وإرجاع رمز القدرة عند توفر `AVX2` و `PCLMULQDQ`.
@@ -554,6 +571,9 @@ pub(crate) use arch_aarch64::{
     lt_i8_mask_64, neon_movemask_64, nibble_classify_64, nibble_lut_mask_64, plane_mask_64,
     store_i32x4, store_i32x8,
 };
+
+#[path = "simd_ops_kernels.rs"]
+pub(crate) mod kernels;
 
 #[cfg(test)]
 #[path = "simd_ops_tests.rs"]

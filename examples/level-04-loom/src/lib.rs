@@ -18,6 +18,7 @@
 //! ```
 
 /// طبقة تجريد رقيقة تبدّل بدائيات التزامن بين `std` و `loom` عند التجميع تحت `cfg(all(loom, test))`.
+#[forbid(unsafe_code)]
 mod sync {
     #[cfg(all(loom, test))]
     pub use loom::cell::UnsafeCell;

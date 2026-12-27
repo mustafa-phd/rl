@@ -14,11 +14,10 @@ fn assert_all_scanners_match(input: &[u8]) {
 
     #[cfg(target_arch = "x86_64")]
     if let Some(avx2_token) = crate::simd_ops::Avx2Token::summon() {
-        let avx2 = crate::simd_ops::call_with_token!(avx2_token, scan_simd_avx2, (input));
+        let avx2 = crate::simd_ops::kernels::scan_simd_avx2(avx2_token, input);
         assert_eq!(avx2, naive, "scan_simd_avx2 mismatch on {label}");
         if let Some(pclmul_token) = crate::simd_ops::Avx2PclmulToken::summon() {
-            let avx2_pclmul =
-                crate::simd_ops::call_with_token!(pclmul_token, scan_simd_avx2_pclmul, (input));
+            let avx2_pclmul = crate::simd_ops::kernels::scan_simd_avx2_pclmul(pclmul_token, input);
             assert_eq!(
                 avx2_pclmul, naive,
                 "scan_simd_avx2_pclmul mismatch on {label}"
@@ -28,11 +27,10 @@ fn assert_all_scanners_match(input: &[u8]) {
 
     #[cfg(target_arch = "aarch64")]
     if let Some(neon_token) = crate::simd_ops::NeonToken::summon() {
-        let neon = crate::simd_ops::call_with_token!(neon_token, scan_simd_neon, (input));
+        let neon = crate::simd_ops::kernels::scan_simd_neon(neon_token, input);
         assert_eq!(neon, naive, "scan_simd_neon mismatch on {label}");
         if let Some(pmull_token) = crate::simd_ops::NeonPmullToken::summon() {
-            let neon_pmull =
-                crate::simd_ops::call_with_token!(pmull_token, scan_simd_neon_pmull, (input));
+            let neon_pmull = crate::simd_ops::kernels::scan_simd_neon_pmull(pmull_token, input);
             assert_eq!(
                 neon_pmull, naive,
                 "scan_simd_neon_pmull mismatch on {label}"
@@ -469,9 +467,8 @@ fn scan_simd_avx2_pclmul_matches_avx2_and_naive() {
 
     for &input in tail_cases {
         let naive = scan_naive(input);
-        let avx2 = crate::simd_ops::call_with_token!(avx2_token, scan_simd_avx2, (input));
-        let avx2_pclmul =
-            crate::simd_ops::call_with_token!(pclmul_token, scan_simd_avx2_pclmul, (input));
+        let avx2 = crate::simd_ops::kernels::scan_simd_avx2(avx2_token, input);
+        let avx2_pclmul = crate::simd_ops::kernels::scan_simd_avx2_pclmul(pclmul_token, input);
         assert_eq!(avx2_pclmul, avx2, "avx2_pclmul vs avx2 mismatch");
         assert_eq!(avx2_pclmul, naive, "avx2_pclmul vs naive mismatch");
     }
@@ -486,9 +483,8 @@ fn scan_simd_avx2_pclmul_matches_avx2_and_naive() {
             buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
             let naive = scan_naive(&buf);
-            let avx2 = crate::simd_ops::call_with_token!(avx2_token, scan_simd_avx2, (&buf));
-            let avx2_pclmul =
-                crate::simd_ops::call_with_token!(pclmul_token, scan_simd_avx2_pclmul, (&buf));
+            let avx2 = crate::simd_ops::kernels::scan_simd_avx2(avx2_token, &buf);
+            let avx2_pclmul = crate::simd_ops::kernels::scan_simd_avx2_pclmul(pclmul_token, &buf);
             assert_eq!(
                 avx2_pclmul, avx2,
                 "avx2_pclmul vs avx2 mismatch (prefix={prefix_len}, bs={bs_count})"
@@ -527,9 +523,8 @@ fn scan_simd_neon_pmull_matches_neon_and_naive() {
 
     for &input in tail_cases {
         let naive = scan_naive(input);
-        let neon = crate::simd_ops::call_with_token!(neon_token, scan_simd_neon, (input));
-        let neon_pmull =
-            crate::simd_ops::call_with_token!(pmull_token, scan_simd_neon_pmull, (input));
+        let neon = crate::simd_ops::kernels::scan_simd_neon(neon_token, input);
+        let neon_pmull = crate::simd_ops::kernels::scan_simd_neon_pmull(pmull_token, input);
         assert_eq!(neon_pmull, neon, "neon_pmull vs neon mismatch");
         assert_eq!(neon_pmull, naive, "neon_pmull vs naive mismatch");
     }
@@ -544,9 +539,8 @@ fn scan_simd_neon_pmull_matches_neon_and_naive() {
             buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
             let naive = scan_naive(&buf);
-            let neon = crate::simd_ops::call_with_token!(neon_token, scan_simd_neon, (&buf));
-            let neon_pmull =
-                crate::simd_ops::call_with_token!(pmull_token, scan_simd_neon_pmull, (&buf));
+            let neon = crate::simd_ops::kernels::scan_simd_neon(neon_token, &buf);
+            let neon_pmull = crate::simd_ops::kernels::scan_simd_neon_pmull(pmull_token, &buf);
             assert_eq!(
                 neon_pmull, neon,
                 "neon_pmull vs neon mismatch (prefix={prefix_len}, bs={bs_count})"

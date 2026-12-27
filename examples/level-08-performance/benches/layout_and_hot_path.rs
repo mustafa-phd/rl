@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use criterion::{Criterion, criterion_group, criterion_main};
 use level_08_performance::{
     CachePaddedCounters, ParticlesSoa, UnpaddedCounters, format_batch_alloc, format_batch_reuse,

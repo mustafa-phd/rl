@@ -7,6 +7,8 @@
 //! > حتى تبقى اختبارات المكتبة واختبارات **Miri** مستقلة عن خطافات المخصّص العام،
 //! > ونستورد التنفيذ المرجعي الوحيد [`CountingAllocator`] من حزمة `rl-alloc-counter`.
 
+#![forbid(unsafe_code)]
+
 use rl_alloc_counter::CountingAllocator;
 
 #[global_allocator]

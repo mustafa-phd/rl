@@ -116,7 +116,7 @@ where
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل مصرف `SpanSink`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn scan_simd_avx2_sink<S: crate::SpanSink<TokenKind>>(
+pub(crate) fn scan_simd_avx2_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::Avx2Token,
     input: &[u8],
     out: &mut S,
@@ -127,7 +127,7 @@ fn scan_simd_avx2_sink<S: crate::SpanSink<TokenKind>>(
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** داخل مصرف `SpanSink`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,pclmulqdq")]
-fn scan_simd_avx2_pclmul_sink<S: crate::SpanSink<TokenKind>>(
+pub(crate) fn scan_simd_avx2_pclmul_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::Avx2PclmulToken,
     input: &[u8],
     out: &mut S,
@@ -138,7 +138,7 @@ fn scan_simd_avx2_pclmul_sink<S: crate::SpanSink<TokenKind>>(
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-pub(super) fn scan_simd_avx2(
+pub(crate) fn scan_simd_avx2(
     token: crate::simd_ops::Avx2Token,
     input: &[u8],
 ) -> Result<Tape<'_>, JsonScanError> {
@@ -150,7 +150,7 @@ pub(super) fn scan_simd_avx2(
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** مع تضمين مباشر لـ `prefix_xor` العتادي داخل الحلقة.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,pclmulqdq")]
-pub(super) fn scan_simd_avx2_pclmul(
+pub(crate) fn scan_simd_avx2_pclmul(
     token: crate::simd_ops::Avx2PclmulToken,
     input: &[u8],
 ) -> Result<Tape<'_>, JsonScanError> {
@@ -221,7 +221,7 @@ where
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل مصرف `SpanSink`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn scan_simd_neon_sink<S: crate::SpanSink<TokenKind>>(
+pub(crate) fn scan_simd_neon_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::NeonToken,
     input: &[u8],
     out: &mut S,
@@ -232,7 +232,7 @@ fn scan_simd_neon_sink<S: crate::SpanSink<TokenKind>>(
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** داخل مصرف `SpanSink`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
-fn scan_simd_neon_pmull_sink<S: crate::SpanSink<TokenKind>>(
+pub(crate) fn scan_simd_neon_pmull_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::NeonPmullToken,
     input: &[u8],
     out: &mut S,
@@ -243,7 +243,7 @@ fn scan_simd_neon_pmull_sink<S: crate::SpanSink<TokenKind>>(
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
-pub(super) fn scan_simd_neon(
+pub(crate) fn scan_simd_neon(
     token: crate::simd_ops::NeonToken,
     input: &[u8],
 ) -> Result<Tape<'_>, JsonScanError> {
@@ -255,7 +255,7 @@ pub(super) fn scan_simd_neon(
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** مع تضمين مباشر لـ `prefix_xor` العتادي داخل الحلقة.
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon,aes")]
-pub(super) fn scan_simd_neon_pmull(
+pub(crate) fn scan_simd_neon_pmull(
     token: crate::simd_ops::NeonPmullToken,
     input: &[u8],
 ) -> Result<Tape<'_>, JsonScanError> {
@@ -270,10 +270,10 @@ pub(super) fn scan_simd_sink<S: crate::SpanSink<TokenKind>>(
     out: &mut S,
 ) -> Result<(), JsonScanError> {
     crate::simd_ops::dispatch_simd_clmul!(
-        avx2_pclmul: scan_simd_avx2_pclmul_sink,
-        avx2: scan_simd_avx2_sink,
-        neon_pmull: scan_simd_neon_pmull_sink,
-        neon: scan_simd_neon_sink,
+        avx2_pclmul: crate::simd_ops::kernels::scan_simd_avx2_pclmul_sink,
+        avx2: crate::simd_ops::kernels::scan_simd_avx2_sink,
+        neon_pmull: crate::simd_ops::kernels::scan_simd_neon_pmull_sink,
+        neon: crate::simd_ops::kernels::scan_simd_neon_sink,
         fallback: scan_simd_portable_sink(input, out),
         args: (input, out)
     )

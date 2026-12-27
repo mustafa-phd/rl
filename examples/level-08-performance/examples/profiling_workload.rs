@@ -7,6 +7,8 @@
 //! cargo run --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload -- 25
 //! ```
 
+#![forbid(unsafe_code)]
+
 use level_08_performance::{
     ParticlesSoa, dot_product_wide, format_batch_reuse, sample_particles_aos, update_positions_soa,
 };

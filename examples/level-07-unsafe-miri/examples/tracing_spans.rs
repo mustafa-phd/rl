@@ -3,6 +3,8 @@
 //! شغّله عبر:
 //! `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
+#![forbid(unsafe_code)]
+
 use level_07_unsafe_miri::checked_ffi_slice;
 use tracing_subscriber::EnvFilter;
 
