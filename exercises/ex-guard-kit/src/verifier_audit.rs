@@ -496,12 +496,17 @@ fn collect_drop_scrubbed_types(
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
-            && ["Drop", "ZeroizeOnDrop"]
-                .iter()
-                .any(|tr| ident_matches_with_aliases(&last.ident, tr, aliases))
             && let Some(name) = extract_type_ident(&node.self_ty)
         {
-            scrubbed.insert(name);
+            let is_zod = ident_matches_with_aliases(&last.ident, "ZeroizeOnDrop", aliases);
+            let is_drop = ident_matches_with_aliases(&last.ident, "Drop", aliases)
+                && node.items.iter().any(|ii| {
+                    matches!(ii, ImplItem::Fn(m) if m.sig.ident == "drop"
+                        && m.block.stmts.iter().any(|s| !matches!(s, syn::Stmt::Expr(Expr::Block(b), _) if b.block.stmts.is_empty())))
+                });
+            if is_zod || is_drop {
+                scrubbed.insert(name);
+            }
         }
     });
     scrubbed
@@ -585,7 +590,7 @@ mod tests {
             #[derive(ZeroizeOnDrop)]
             pub struct ScrubbedKey { raw_key: String }
             pub struct ManualDropOtp { expected_code: String }
-            impl Drop for ManualDropOtp { fn drop(&mut self) {} }
+            impl Drop for ManualDropOtp { fn drop(&mut self) { self.expected_code.clear(); } }
         "#;
         let findings = audit_verifier_sealing(src).expect("parse");
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");

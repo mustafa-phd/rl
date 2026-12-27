@@ -2,10 +2,15 @@
 //! مع محلّل معجمي خفيف لإصدار Rust 2024 يميّز التعليقات الحقيقية عن السلاسل النصية الحرفية.
 
 mod lexer;
+mod trampoline;
 use lexer::*;
 #[doc(hidden)]
 pub use lexer::{
     is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal,
+};
+pub use trampoline::{
+    SAFE_UNSAFE_FN_TRAMPOLINE_TAG, audit_safe_unsafe_fn_trampolines_for_parsed,
+    check_safe_unsafe_fn_trampolines,
 };
 
 use crate::ast::ParsedSource;
@@ -206,86 +211,6 @@ pub struct SafetyAuditFinding {
     pub column: usize,
     /// وصف تفصيلي للمخالفة.
     pub detail: String,
-}
-
-/// علامة تعريفية ثابتة داخل وصف المخالفة لتمييز بوابات `unsafe fn` الآمنة.
-pub const SAFE_UNSAFE_FN_TRAMPOLINE_TAG: &str = "[safe-unsafe-fn-trampoline]";
-
-fn type_contains_unsafe_bare_fn(ty: &syn::Type) -> bool {
-    let f = type_contains_unsafe_bare_fn;
-    match ty {
-        syn::Type::BareFn(bf) => {
-            bf.unsafety.is_some()
-                || bf.inputs.iter().any(|a| f(&a.ty))
-                || matches!(&bf.output, syn::ReturnType::Type(_, r) if f(r))
-        }
-        syn::Type::Reference(r) => f(&r.elem),
-        syn::Type::Ptr(p) => f(&p.elem),
-        syn::Type::Slice(s) => f(&s.elem),
-        syn::Type::Array(a) => f(&a.elem),
-        syn::Type::Paren(p) => f(&p.elem),
-        syn::Type::Group(g) => f(&g.elem),
-        syn::Type::Tuple(t) => t.elems.iter().any(f),
-        syn::Type::Path(tp) => tp.path.segments.iter().any(|s| match &s.arguments {
-            syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|a| match a {
-                syn::GenericArgument::Type(i) => f(i),
-                syn::GenericArgument::AssocType(at) => f(&at.ty),
-                _ => false,
-            }),
-            syn::PathArguments::Parenthesized(p) => {
-                p.inputs.iter().any(f) || matches!(&p.output, syn::ReturnType::Type(_, r) if f(r))
-            }
-            syn::PathArguments::None => false,
-        }),
-        _ => false,
-    }
-}
-
-fn check_sig_for_unsafe_fn_trampoline(sig: &syn::Signature, out: &mut Vec<SafetyAuditFinding>) {
-    let bad = sig.unsafety.is_none()
-        && sig
-            .inputs
-            .iter()
-            .any(|i| matches!(i, syn::FnArg::Typed(pt) if type_contains_unsafe_bare_fn(&pt.ty)));
-    if bad {
-        let s = sig.ident.span().start();
-        let detail = format!(
-            "{SAFE_UNSAFE_FN_TRAMPOLINE_TAG} انتهاك بوابة الأمان (السطر {}): الدالة الآمنة `{}` تقبل مؤشر `unsafe fn` عشوائيًا؛ استبدلها بواجهة تغليف مربوطة برمز قدرة ملموس.",
-            s.line, sig.ident
-        );
-        out.push(SafetyAuditFinding {
-            line: s.line,
-            column: s.column,
-            detail,
-        });
-    }
-}
-
-/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشر `unsafe fn` عشوائيًا (بوابة تمرير غير سليمة).
-#[must_use]
-pub fn audit_safe_unsafe_fn_trampolines_for_parsed(
-    parsed: &ParsedSource,
-) -> Vec<SafetyAuditFinding> {
-    let mut findings = Vec::new();
-    let _ = any_in_file(parsed.file(), |ev| {
-        match ev {
-            AstEvent::ItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
-            AstEvent::ImplItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
-            AstEvent::TraitItemFn(f) => check_sig_for_unsafe_fn_trampoline(&f.sig, &mut findings),
-            _ => {}
-        }
-        false
-    });
-    findings
-}
-
-/// يتحقق من خلو الشيفرة الإنتاجية من أي دالة آمنة تقبل مؤشر `unsafe fn`.
-pub fn check_safe_unsafe_fn_trampolines(raw_src: &str) -> Result<(), String> {
-    let parsed = ParsedSource::parse(raw_src)?;
-    let first = audit_safe_unsafe_fn_trampolines_for_parsed(&parsed)
-        .into_iter()
-        .next();
-    first.map_or(Ok(()), |f| Err(f.detail))
 }
 
 /// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` ومن خلو الدوال الآمنة من بوابات

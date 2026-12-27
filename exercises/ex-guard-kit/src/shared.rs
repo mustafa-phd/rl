@@ -1,6 +1,8 @@
 //! دوال مساعدة مشتركة موحّدة تُستخدم عبر `ex-guard-kit` و`ex-guard-audit`
 //! لمنع التكرار الحرفي بين وحدات التدقيق البنيوي.
 
+use std::collections::{HashMap, HashSet};
+
 use syn::{Attribute, Item, Type};
 
 use crate::ast::{attrs_is_false_in_prod, attrs_is_test_only};
@@ -183,4 +185,218 @@ pub fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
         .as_bytes()
         .windows(nb.len())
         .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+/// يزيل بادئة المعرّف الخام `r#` من سلسلة معرّف Rust إن وُجدت.
+#[must_use]
+pub fn strip_raw_ident_str(ident: &str) -> &str {
+    ident.strip_prefix("r#").unwrap_or(ident)
+}
+
+/// يعيد اسم المعرّف بعد إزالة بادئة المعرّف الخام `r#` إن وُجدت.
+#[must_use]
+pub fn strip_raw_ident(ident: &syn::Ident) -> String {
+    let raw = ident.to_string();
+    strip_raw_ident_str(&raw).to_owned()
+}
+
+fn attrs_have_derive_ident(attrs: &[Attribute], target: &str) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|nested| {
+            if nested
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == target)
+            {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+/// محلّل محلي موحّد للأسماء المستعارة (`Item::Type`) وحقول البنى والتعدادات المحلية مع كشف الدورات.
+#[derive(Default)]
+pub struct LocalTypeResolver<'a> {
+    type_aliases: HashMap<String, &'a Type>,
+    struct_fields: HashMap<String, Vec<&'a Type>>,
+    enum_fields: HashMap<String, Vec<&'a Type>>,
+    derive_zeroize_on_drop: HashSet<String>,
+}
+
+impl<'a> LocalTypeResolver<'a> {
+    /// يبني محلّلًا من شجرة `syn::File` مع تخطّي عناصر الاختبار والعناصر المستبعَدة في الإنتاج.
+    #[must_use]
+    pub fn from_file(file: &'a syn::File) -> Self {
+        let mut resolver = Self::default();
+        resolver.collect_items(&file.items);
+        resolver
+    }
+
+    fn collect_items(&mut self, items: &'a [Item]) {
+        for item in items {
+            if item_is_skipped_in_prod(item) {
+                continue;
+            }
+            match item {
+                Item::Type(ty_item) => {
+                    self.type_aliases
+                        .insert(strip_raw_ident(&ty_item.ident), &ty_item.ty);
+                }
+                Item::Struct(st) => {
+                    let name = strip_raw_ident(&st.ident);
+                    if attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop") {
+                        self.derive_zeroize_on_drop.insert(name.clone());
+                    }
+                    let fields: Vec<&'a Type> = st.fields.iter().map(|f| &f.ty).collect();
+                    self.struct_fields.insert(name, fields);
+                }
+                Item::Enum(en) => {
+                    let name = strip_raw_ident(&en.ident);
+                    if attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop") {
+                        self.derive_zeroize_on_drop.insert(name.clone());
+                    }
+                    let fields: Vec<&'a Type> = en
+                        .variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+                        .collect();
+                    self.enum_fields.insert(name, fields);
+                }
+                Item::Mod(m) => {
+                    if let Some((_, inner)) = &m.content {
+                        self.collect_items(inner);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// يعيد النوع الهدف لاسم مستعار محلي (`type Alias = Target;`) إن وُجد.
+    #[must_use]
+    pub fn resolve_alias(&self, name: &str) -> Option<&'a Type> {
+        self.type_aliases.get(strip_raw_ident_str(name)).copied()
+    }
+
+    /// يتحقق مما إذا كان النوع المحلي يشتق `#[derive(ZeroizeOnDrop)]`.
+    #[must_use]
+    pub fn has_derive_zeroize_on_drop(&self, name: &str) -> bool {
+        self.derive_zeroize_on_drop
+            .contains(strip_raw_ident_str(name))
+    }
+
+    /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد.
+    #[must_use]
+    pub fn local_item_fields(&self, name: &str) -> Option<&[&'a Type]> {
+        let key = strip_raw_ident_str(name);
+        self.struct_fields
+            .get(key)
+            .or_else(|| self.enum_fields.get(key))
+            .map(Vec::as_slice)
+    }
+
+    /// يفكّ سلسلة أسماء مستعارة محلية (`type A = B; type B = C;`) بأمان مع كشف الدورات،
+    /// ويعيد `None` إذا لم يكن `ty` مسارًا أحادي المقطع لاسم مستعار أو عند اكتشاف دورة.
+    pub fn resolve_alias_path<'b>(
+        &self,
+        ty: &'b Type,
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, &'a Type)> {
+        let Type::Path(tp) = ty else {
+            return None;
+        };
+        if tp.qself.is_some() || tp.path.segments.len() != 1 {
+            return None;
+        }
+        let name = strip_raw_ident(&tp.path.segments[0].ident);
+        let target = self.type_aliases.get(&name).copied()?;
+        if !visiting.insert(name.clone()) {
+            return None;
+        }
+        Some((name, target))
+    }
+
+    /// يفحص جميع حقول بنية أو تعداد محلي عبر `predicate` مع كشف الدورات (يفشل مغلقًا `false` عند الدورة).
+    /// يعيد `None` إذا لم يكن `name` بنية أو تعدادًا محليًا.
+    pub fn all_fields_satisfy(
+        &self,
+        name: &str,
+        visiting: &mut HashSet<String>,
+        predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
+    ) -> Option<bool> {
+        let key = strip_raw_ident_str(name);
+        let fields = self.local_item_fields(key)?;
+        if !visiting.insert(key.to_owned()) {
+            return Some(false);
+        }
+        let ok = fields.iter().all(|ft| predicate(ft, visiting));
+        visiting.remove(key);
+        Some(ok)
+    }
+
+    /// يتحقق مما إذا كان النوع يطابق معرّفًا بسيطًا (مثل `u8`) بعد فك `Group`/`Paren` والأسماء المستعارة المحلية.
+    pub fn type_is_ident_resolved(
+        &self,
+        ty: &Type,
+        target: &str,
+        visiting: &mut HashSet<String>,
+    ) -> bool {
+        let mut inner = ty;
+        loop {
+            match inner {
+                Type::Group(g) => inner = &g.elem,
+                Type::Paren(p) => inner = &p.elem,
+                _ => break,
+            }
+        }
+        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
+            let ok = self.type_is_ident_resolved(resolved, target, visiting);
+            visiting.remove(&alias);
+            return ok;
+        }
+        matches!(inner, Type::Path(tp) if tp.path.is_ident(target))
+    }
+
+    /// يتحقق مما إذا كان النوع يطابق أحد أغلفة الحجب المعلَنة (مباشرةً أو داخل `&`/`Option`/`Box`/`Arc`/`Rc` أو اسم مستعار محلي).
+    pub fn type_matches_any_wrapper(
+        &self,
+        ty: &Type,
+        wrappers: &[&str],
+        visiting: &mut HashSet<String>,
+    ) -> bool {
+        let mut inner = ty;
+        loop {
+            match inner {
+                Type::Group(g) => inner = &g.elem,
+                Type::Paren(p) => inner = &p.elem,
+                _ => break,
+            }
+        }
+        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
+            let ok = self.type_matches_any_wrapper(resolved, wrappers, visiting);
+            visiting.remove(&alias);
+            return ok;
+        }
+        match inner {
+            Type::Reference(tr) => self.type_matches_any_wrapper(&tr.elem, wrappers, visiting),
+            Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+                let id = strip_raw_ident(&last.ident);
+                wrappers.contains(&id.as_str())
+                    || (matches!(id.as_str(), "Option" | "Box" | "Arc" | "Rc")
+                        && matches!(
+                            &last.arguments,
+                            syn::PathArguments::AngleBracketed(ab)
+                                if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i) if self.type_matches_any_wrapper(i, wrappers, visiting)))
+                        ))
+            }
+            _ => false,
+        }
+    }
 }

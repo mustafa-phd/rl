@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import sys
-
+import bisect
 import functools
 import pathlib
+import sys
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from verifier.snapshot import RepoSnapshot, get_active_snapshot
 
 from .rust_comment_span import (
-    RustConstSymbol, RustLexResult, RustMacroSymbol, RustModSymbol, RustSymbolIndex,
-    RustUseSymbol, compute_line_ranges,
+    RustCommentSpan, RustConstSymbol, RustLexResult, RustMacroSymbol, RustModSymbol,
+    RustSymbolIndex, RustUseSymbol, compute_line_ranges,
 )
 from .close_snapshot_audit import (
     _decode_crate_attrs, _decode_fn_symbols, _decode_lex_result, _decode_struct_symbols,
@@ -338,36 +338,51 @@ def _strip_doc_only_exemptions(
     doc_masked = "\n".join(out_masked)
     removed_ranges: List[Tuple[int, int]] = []
     pos = 0
-    for i, line in enumerate(raw_lines):
-        end = pos + len(line)
-        if i in doc_lines and end > pos:
-            removed_ranges.append((pos, end))
-        pos = end + 1
-    doc_lex = RustLexResult(
-        source=doc_text,
-        masked_code=doc_masked,
-        comment_spans=(),
-        literal_spans=(),
-        attr_spans=(),
-        line_ranges=compute_line_ranges(doc_text),
+    for i, raw_with_end in enumerate(orig_text.splitlines(keepends=True)):
+        has_cr = raw_with_end.endswith("\r\n")
+        line_len = len(raw_with_end) - (2 if has_cr else (1 if raw_with_end.endswith(("\n", "\r")) else 0))
+        if i in doc_lines and line_len > 0:
+            removed_ranges.append((pos, pos + line_len))
+        if has_cr:
+            removed_ranges.append((pos + line_len, pos + line_len + 1))
+        pos += len(raw_with_end)
+    shift = _build_offset_shifter(removed_ranges, len(doc_text))
+    shifted_comments = tuple(
+        RustCommentSpan(ns, ne, cs.line_no, cs.col_start, cs.end_line_no, cs.col_end, doc_text[ns:ne], cs.is_block, cs.in_attr)
+        for cs in decoded_lex.comment_spans
+        for ns, ne in ((shift(cs.start), shift(cs.end)),) if ne > ns
     )
+    shifted_literals = tuple((ns, ne) for s, e in decoded_lex.literal_spans for ns, ne in ((shift(s), shift(e)),) if ne > ns)
+    shifted_attrs = tuple((ns, ne) for s, e in decoded_lex.attr_spans for ns, ne in ((shift(s), shift(e)),) if ne > ns)
+    doc_lex = RustLexResult(doc_text, doc_masked, shifted_comments, shifted_literals, shifted_attrs, compute_line_ranges(doc_text))
     return doc_text, doc_lex, removed_ranges
+
+
+def _build_offset_shifter(removed: Sequence[Tuple[int, int]], new_len: int):
+    starts, ends, prefix = [], [], [0]
+    for rs, re_ in removed:
+        if re_ > rs:
+            starts.append(rs)
+            ends.append(re_)
+            prefix.append(prefix[-1] + (re_ - rs))
+
+    def _shift(offset: int) -> int:
+        idx = bisect.bisect_left(starts, offset)
+        delta = prefix[idx] - (ends[idx - 1] - offset if idx > 0 and offset < ends[idx - 1] else 0)
+        return max(0, min(offset - delta, new_len))
+
+    return _shift
 
 
 def _shift_spans(raw_spans: object, removed: Sequence[Tuple[int, int]], new_len: int) -> List[List[int]]:
     if not isinstance(raw_spans, list):
         return []
-    shifted: List[List[int]] = []
-    for pair in raw_spans:
-        if not (isinstance(pair, list) and len(pair) >= 2):
-            continue
-        s, e = int(pair[0]), int(pair[1])
-        ds = sum(min(re_, s) - rs for rs, re_ in removed if rs < s)
-        de = sum(min(re_, e) - rs for rs, re_ in removed if rs < e)
-        ns, ne = max(0, min(s - ds, new_len)), max(0, min(e - de, new_len))
-        if ne > ns:
-            shifted.append([ns, ne])
-    return shifted
+    shift = _build_offset_shifter(removed, new_len)
+    return [
+        [ns, ne]
+        for pair in raw_spans if isinstance(pair, list) and len(pair) >= 2
+        for ns, ne in ((shift(int(pair[0])), shift(int(pair[1]))),) if ne > ns
+    ]
 
 
 def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:

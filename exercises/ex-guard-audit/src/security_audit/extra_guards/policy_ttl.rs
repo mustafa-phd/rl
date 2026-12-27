@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_guard_kit::shared::{LocalTypeResolver, strip_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
 
@@ -189,49 +190,158 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     );
 }
 
-fn type_holds_raw_unzeroized_buffer(ty: &syn::Type) -> bool {
+const SAFE_SCALAR_AND_MARKER_TYPES: &[&str] = &[
+    "bool",
+    "char",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "f32",
+    "f64",
+    "NonZeroU8",
+    "NonZeroU16",
+    "NonZeroU32",
+    "NonZeroU64",
+    "NonZeroU128",
+    "NonZeroUsize",
+    "NonZeroI8",
+    "NonZeroI16",
+    "NonZeroI32",
+    "NonZeroI64",
+    "NonZeroI128",
+    "NonZeroIsize",
+    "AtomicBool",
+    "AtomicU8",
+    "AtomicU16",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
+    "AtomicI8",
+    "AtomicI16",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicIsize",
+    "PhantomData",
+    "Duration",
+    "Instant",
+    "SystemTime",
+];
+
+const KNOWN_ZEROIZING_WRAPPERS: &[&str] = &[
+    "Zeroizing",
+    "Secret",
+    "SecretBox",
+    "SecretSlice",
+    "SecretString",
+    "SecretKeyBytes",
+    "DomainSecretKey",
+    "SecretBuffer",
+    "MinLenSecret",
+    "CtDigest32",
+    "SecretStackBuf",
+    "BlindedKey",
+    "KeyBlinder",
+    "BlindedSessionRegistry",
+    "KeyedTtlStore",
+    "DomainHmacVerifier",
+    "Aes256Gcm",
+    "ChaCha20Poly1305",
+    "NonceSequence",
+    "ReplayWindow",
+    "OutboundNonce",
+    "InboundNonce",
+    "BearerAuthenticator",
+    "LibsqlStore",
+];
+
+const TRANSPARENT_WRAPPERS: &[&str] = &[
+    "Option",
+    "Box",
+    "Arc",
+    "Rc",
+    "Mutex",
+    "RwLock",
+    "Cell",
+    "RefCell",
+    "UnsafeCell",
+];
+
+fn type_is_known_zeroizing_or_scalar(
+    ty: &syn::Type,
+    resolver: &LocalTypeResolver<'_>,
+    manual_drop_types: &HashSet<String>,
+    visiting: &mut HashSet<String>,
+) -> bool {
     match ty {
-        syn::Type::Array(_) | syn::Type::Slice(_) => true,
-        syn::Type::Paren(p) => type_holds_raw_unzeroized_buffer(&p.elem),
-        syn::Type::Group(g) => type_holds_raw_unzeroized_buffer(&g.elem),
-        syn::Type::Tuple(t) => t.elems.iter().any(type_holds_raw_unzeroized_buffer),
-        syn::Type::Path(tp) => {
+        syn::Type::Paren(p) => {
+            type_is_known_zeroizing_or_scalar(&p.elem, resolver, manual_drop_types, visiting)
+        }
+        syn::Type::Group(g) => {
+            type_is_known_zeroizing_or_scalar(&g.elem, resolver, manual_drop_types, visiting)
+        }
+        syn::Type::Tuple(t) => t
+            .elems
+            .iter()
+            .all(|e| type_is_known_zeroizing_or_scalar(e, resolver, manual_drop_types, visiting)),
+        syn::Type::Path(tp) if tp.qself.is_none() => {
+            if let Some((alias_name, target)) = resolver.resolve_alias_path(ty, visiting) {
+                let ok = type_is_known_zeroizing_or_scalar(
+                    target,
+                    resolver,
+                    manual_drop_types,
+                    visiting,
+                );
+                visiting.remove(&alias_name);
+                return ok;
+            }
             let Some(last) = tp.path.segments.last() else {
                 return false;
             };
-            let ident = last.ident.to_string();
-            if matches!(
-                ident.as_str(),
-                "Vec"
-                    | "String"
-                    | "CString"
-                    | "OsString"
-                    | "Bytes"
-                    | "BytesMut"
-                    | "SmallVec"
-                    | "str"
-            ) {
+            let ident = strip_raw_ident(&last.ident);
+            if SAFE_SCALAR_AND_MARKER_TYPES.contains(&ident.as_str())
+                || KNOWN_ZEROIZING_WRAPPERS.contains(&ident.as_str())
+            {
                 return true;
             }
-            if matches!(
-                ident.as_str(),
-                "Box"
-                    | "Option"
-                    | "Result"
-                    | "Cell"
-                    | "RefCell"
-                    | "UnsafeCell"
-                    | "ManuallyDrop"
-                    | "MaybeUninit"
-                    | "Mutex"
-                    | "RwLock"
-                    | "Arc"
-                    | "Rc"
-            ) && let syn::PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                return ab.args.iter().any(|arg| {
-                    matches!(arg, syn::GenericArgument::Type(inner) if type_holds_raw_unzeroized_buffer(inner))
-                });
+            if TRANSPARENT_WRAPPERS.contains(&ident.as_str()) {
+                let syn::PathArguments::AngleBracketed(ab) = &last.arguments else {
+                    return false;
+                };
+                let mut saw_type_arg = false;
+                for arg in &ab.args {
+                    if let syn::GenericArgument::Type(inner) = arg {
+                        saw_type_arg = true;
+                        if !type_is_known_zeroizing_or_scalar(
+                            inner,
+                            resolver,
+                            manual_drop_types,
+                            visiting,
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+                return saw_type_arg;
+            }
+            if tp.path.segments.len() == 1 {
+                if manual_drop_types.contains(&ident) || resolver.has_derive_zeroize_on_drop(&ident)
+                {
+                    return true;
+                }
+                if let Some(ok) = resolver.all_fields_satisfy(&ident, visiting, &mut |ft, v| {
+                    type_is_known_zeroizing_or_scalar(ft, resolver, manual_drop_types, v)
+                }) {
+                    return ok;
+                }
             }
             false
         }
@@ -239,27 +349,42 @@ fn type_holds_raw_unzeroized_buffer(ty: &syn::Type) -> bool {
     }
 }
 
-fn collect_pure_wrapper_types(parsed: &ParsedSource) -> HashSet<String> {
+fn collect_pure_wrapper_types(
+    parsed: &ParsedSource,
+    manual_drop_types: &HashSet<String>,
+) -> HashSet<String> {
+    let resolver = LocalTypeResolver::from_file(parsed.file());
     let mut wrappers = HashSet::new();
     walk_items_prod(&parsed.file().items, &mut |item| match item {
         Item::Struct(s) if !s.fields.is_empty() => {
-            if !s
-                .fields
-                .iter()
-                .any(|f| type_holds_raw_unzeroized_buffer(&f.ty))
-            {
-                wrappers.insert(s.ident.to_string());
+            let name = strip_raw_ident(&s.ident);
+            let mut visiting = HashSet::from([name.clone()]);
+            if s.fields.iter().all(|f| {
+                type_is_known_zeroizing_or_scalar(
+                    &f.ty,
+                    &resolver,
+                    manual_drop_types,
+                    &mut visiting,
+                )
+            }) {
+                wrappers.insert(name);
             }
         }
-        Item::Enum(e)
-            if e.variants.iter().any(|v| !v.fields.is_empty())
-                && !e.variants.iter().any(|v| {
-                    v.fields
-                        .iter()
-                        .any(|f| type_holds_raw_unzeroized_buffer(&f.ty))
-                }) =>
-        {
-            wrappers.insert(e.ident.to_string());
+        Item::Enum(e) if e.variants.iter().any(|v| !v.fields.is_empty()) => {
+            let name = strip_raw_ident(&e.ident);
+            let mut visiting = HashSet::from([name.clone()]);
+            if e.variants.iter().all(|v| {
+                v.fields.iter().all(|f| {
+                    type_is_known_zeroizing_or_scalar(
+                        &f.ty,
+                        &resolver,
+                        manual_drop_types,
+                        &mut visiting,
+                    )
+                })
+            }) {
+                wrappers.insert(name);
+            }
         }
         _ => {}
     });
@@ -275,7 +400,7 @@ pub(super) fn scan_empty_zeroize_on_drop_without_drop(
     let pure_wrappers = if is_ttl_consumer {
         HashSet::new()
     } else {
-        collect_pure_wrapper_types(parsed)
+        collect_pure_wrapper_types(parsed, manual_drop_types)
     };
     walk_items_prod(&parsed.file().items, &mut |item| {
         let Item::Impl(imp) = item else {
