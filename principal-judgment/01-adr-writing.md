@@ -18,10 +18,12 @@
 fn needs_revisit(writes_per_sec: u32, trigger_wps: u32, multi_region_writes: bool) -> bool {
     writes_per_sec >= trigger_wps || multi_region_writes
 }
-let today = needs_revisit(30, 2_000, false);
-let next_year = needs_revisit(2_400, 2_000, false);
-println!("today={today}, next_year={next_year}");
-// today=false, next_year=true
+fn main() {
+    let today = needs_revisit(30, 2_000, false);
+    let next_year = needs_revisit(2_400, 2_000, false);
+    println!("today={today}, next_year={next_year}");
+    // today=false, next_year=true
+}
 ```
 
 **شرح خطوةً بخطوة:**

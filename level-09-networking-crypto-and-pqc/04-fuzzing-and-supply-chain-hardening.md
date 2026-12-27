@@ -22,10 +22,12 @@ fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8])> {
     Some((tag, val))
 }
 
-let samples: [&[u8]; 4] = [&[], &[1, 200, 0xAA], &[1, 0], &[0x0A, 2, 0xCA, 0xFE]];
-let ok = samples.iter().filter(|s| parse_tlv(s).is_some()).count();
-println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
-// tested=4, parsed_ok=2, panics=0
+fn main() {
+    let samples: [&[u8]; 4] = [&[], &[1, 200, 0xAA], &[1, 0], &[0x0A, 2, 0xCA, 0xFE]];
+    let ok = samples.iter().filter(|s| parse_tlv(s).is_some()).count();
+    println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
+    // tested=4, parsed_ok=2, panics=0
+}
 ```
 
 **شرح خطوةً بخطوة:**

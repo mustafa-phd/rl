@@ -17,10 +17,12 @@ fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8]) -> (usize, Vec<u8>) {
     (n, buf) // استعادة ملكية المخزن نفسه بعد إتمام النواة للعملية
 }
 
-let buf = vec![0u8; 8];
-let (n, buf) = simulate_read_at(buf, b"uring");
-println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
-// read=5 bytes | data="uring"
+fn main() {
+    let buf = vec![0u8; 8];
+    let (n, buf) = simulate_read_at(buf, b"uring");
+    println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
+    // read=5 bytes | data="uring"
+}
 ```
 
 **شرح خطوةً بخطوة:**

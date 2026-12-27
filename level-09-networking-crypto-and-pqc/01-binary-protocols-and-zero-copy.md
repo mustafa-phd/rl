@@ -2,7 +2,7 @@
 
 عندما يستقبل خادم شبكة حزمة بايتات خام، فإن تحويل كل حقل فيها إلى `Vec` أو `String` مستقل يهدر الذاكرة ووقت المعالج ويفتح بابًا لهجمات استنزاف الموارد. في Rust نعتمد **التحليل الصفري النسخ (`Zero-Copy Parsing`)**: نستعير شرائح `&'a [u8]` مباشرةً من مخزن الاستقبال الأصلي بلا أي تخصيص كومة، ونفكّ الأرقام بترتيب الشبكة الصريح دون `panic!` أو `unsafe`.
 
-**خريطة الدرس:** محلّل إطار صفري النسخ في 13 سطرًا ← ترتيب الشبكة (`Big-Endian`) ← مؤشّر القراءة `Cursor<'a>` ← فحص الأعلام المحجوزة ← التحقق من الترويسة وفصل الحمولة ← أنماط التأطير (`Length-Prefixed` وترميز النوع والطول والقيمة `TLV` والفواصل) ← المحاذاة و `zerocopy` ← تأطير تدفّق بروتوكول التحكم في النقل (`TCP`) عبر `std::net` و `BytesMut` ← مكدّس الشبكة وجسر النقل الآمن ← هندسة `MTU`/`MSS` ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** محلّل إطار صفري النسخ في 14 سطرًا ← ترتيب الشبكة (`Big-Endian`) ← مؤشّر القراءة `Cursor<'a>` ← فحص الأعلام المحجوزة ← التحقق من الترويسة وفصل الحمولة ← أنماط التأطير (`Length-Prefixed` وترميز النوع والطول والقيمة `TLV` والفواصل) ← المحاذاة و `zerocopy` ← تأطير تدفّق بروتوكول التحكم في النقل (`TCP`) عبر `std::net` و `BytesMut` ← مكدّس الشبكة وجسر النقل الآمن ← هندسة `MTU`/`MSS` ← ملحق التحصين الإنتاجي الاختياري.
 
 ## محلّل الإطارات الأول: قراءة إطار ثنائي صفري النسخ
 
@@ -18,12 +18,14 @@ fn parse_wire(raw: &[u8]) -> Option<(u8, u8, &[u8], &[u8])> {
     Some((hdr[0], hdr[1], payload, rest))
 }
 
-let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-let Some((ver, flags, payload, rest)) = parse_wire(&raw) else { return };
-println!("ver={ver} flags={flags} payload={payload:?} rest={rest:02X?}");
-// ver=1 flags=4 payload=[111, 107, 33] rest=[FF]
-println!("truncated={:?}", parse_wire(&[0x01, 0x04]));
-// truncated=None
+fn main() {
+    let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
+    let Some((ver, flags, payload, rest)) = parse_wire(&raw) else { return };
+    println!("ver={ver} flags={flags} payload={payload:?} rest={rest:02X?}");
+    // ver=1 flags=4 payload=[111, 107, 33] rest=[FF]
+    println!("truncated={:?}", parse_wire(&[0x01, 0x04]));
+    // truncated=None
+}
 ```
 
 **شرح خطوةً بخطوة:**

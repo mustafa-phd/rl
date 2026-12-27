@@ -17,16 +17,18 @@
 تأمّل كيف تتحوّل فكرة «هدف `99.9%`» إلى رقم عملي يحسم قرار الإيقاظ. يعبّر **معدل الاستهلاك (`Burn Rate`)** عن سرعة نفاد ميزانية الأخطاء مقارنة بالوتيرة الطبيعية خلال نافذة 30 يومًا (`720` ساعة): معدل `1.0x` يُنهي الميزانية في `720` ساعة، بينما معدل `14.4x` يستهلك **`2%` من ميزانية الشهر في ساعة واحدة** (ويُنهيها خلال `50` ساعة):
 
 ```rust
-let slo = 0.999_f64;
-let budget = 1.0 - slo;
-let err_rate = 0.015_f64; // 1.5% أخطاء فعلية
-let burn_rate = err_rate / budget;
-let hours_to_exhaust = (30.0 * 24.0) / burn_rate;
-let page_now = burn_rate >= 14.4;
-println!("budget={:.4}, burn={:.1}x", budget, burn_rate);
-// budget=0.0010, burn=15.0x
-println!("exhaust_in={:.1}h, page={}", hours_to_exhaust, page_now);
-// exhaust_in=48.0h, page=true
+fn main() {
+    let slo = 0.999_f64;
+    let budget = 1.0 - slo;
+    let err_rate = 0.015_f64; // 1.5% أخطاء فعلية
+    let burn_rate = err_rate / budget;
+    let hours_to_exhaust = (30.0 * 24.0) / burn_rate;
+    let page_now = burn_rate >= 14.4;
+    println!("budget={:.4}, burn={:.1}x", budget, burn_rate);
+    // budget=0.0010, burn=15.0x
+    println!("exhaust_in={:.1}h, page={}", hours_to_exhaust, page_now);
+    // exhaust_in=48.0h, page=true
+}
 ```
 
 **شرح خطوةً بخطوة:**

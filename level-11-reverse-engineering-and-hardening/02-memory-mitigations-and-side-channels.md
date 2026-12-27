@@ -16,10 +16,12 @@ fn index_mask(idx: usize, len: usize) -> usize {
     !((idx | diff) as isize >> (usize::BITS - 1)) as usize
 }
 
-let ok_mask = index_mask(2, 5);
-let bad_mask = index_mask(5, 5);
-println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}", 5 & bad_mask);
-// ok_mask=0xffffffffffffffff | bad_mask=0x0 | safe_idx=0
+fn main() {
+    let ok_mask = index_mask(2, 5);
+    let bad_mask = index_mask(5, 5);
+    println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}", 5 & bad_mask);
+    // ok_mask=0xffffffffffffffff | bad_mask=0x0 | safe_idx=0
+}
 ```
 
 **شرح خطوةً بخطوة:**

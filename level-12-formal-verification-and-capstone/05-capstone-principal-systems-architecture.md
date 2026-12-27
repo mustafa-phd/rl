@@ -13,25 +13,25 @@
 ```rust
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
     let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    (!([h[0], h[1]] != *b"RL")).then_some(()).ok_or("bad_magic")?;
+    (h[0..2] == *b"RL").then_some(()).ok_or("bad_magic")?;
     let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
     rest.get(..len).ok_or("truncated")?;
-    (!(q.len() >= cap)).then_some(()).ok_or("full")?;
-    let seq = u16::from_be_bytes([h[2], h[3]]);
-    q.push(seq);
-    Ok(seq)
+    (q.len() < cap).then_some(()).ok_or("full")?;
+    q.push(u16::from_be_bytes([h[2], h[3]]));
+    q.last().copied().ok_or("full")
 }
-let mut q = Vec::new();
-let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1);
-let second = admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1);
-println!("first={first:?}, second={second:?}, q={q:?}");
-// first=Ok(7), second=Err("full"), q=[7]
+fn main() {
+    let mut q = Vec::new();
+    let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1);
+    let second = admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1);
+    println!("{first:?}, {second:?}, {q:?}"); // Ok(7), Err("full"), [7]
+}
 ```
 
 **شرح خطوةً بخطوة:**
 1. تفصل `split_at_checked(6)` الترويسة وتتحقق من البصمة السحرية `*b"RL"` وطول الحمولة `rest.get(..len)` بصفر `unsafe` وصفر `panic!`.
-2. يفحص الشرط `if q.len() >= cap` سقف السعة، فيُقبل الإطار الأول (`first` يساوي `Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`second` يساوي `Err("full")`).
-3. تُطبع النتيجة `first=Ok(7), second=Err("full"), q=[7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+2. يفحص الشرط `q.len() < cap` سقف السعة، فيُقبل الإطار الأول (`first` يساوي `Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`second` يساوي `Err("full")`).
+3. تُطبع النتيجة `Ok(7), Err("full"), [7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 

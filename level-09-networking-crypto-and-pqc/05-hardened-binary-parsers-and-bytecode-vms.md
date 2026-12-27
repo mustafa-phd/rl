@@ -4,9 +4,9 @@
 
 ونحصّن **آلة الشيفرة الوسيطة (`Bytecode VM`)** بستة سدود حتمية: **سقف وقود (`fuel`)**، **مكدس وذاكرة خطية ومخزن مخرجات محدود السقف**، **استدعاءات مضيف قائمة على الصلاحيات (`Capability-Based Hostcalls`)**، **تصنيف أخطاء مهيكل بلا `panic!` مع حسابات `checked_*`**، **شرط انعدام الانهيارات (`0 Panics`)**، و**التحقق السكوني لأهداف القفز المحفوظ في نوع صفري النسخ (`VerifiedProgram<'a>`)**.
 
-**خريطة الدرس:** تحليل ترويسة `ELF64` في 14 سطرًا ← تشريح `ELF64` ورؤية المحمّل مقابل الرابط ← اقتطاع جدول ترويسات البرنامج بحساب مفحوص ← معمارية آلة الشيفرة الوسيطة والسدود الستة ← التحقق السكوني لأهداف القفز وفخ `i64::MIN / -1` ← خطوة القسمة المقيَّدة بالوقود ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** تحليل ترويسة `ELF64` في 15 سطرًا ← تشريح `ELF64` ورؤية المحمّل مقابل الرابط ← اقتطاع جدول ترويسات البرنامج بحساب مفحوص ← معمارية آلة الشيفرة الوسيطة والسدود الستة ← التحقق السكوني لأهداف القفز وفخ `i64::MIN / -1` ← خطوة القسمة المقيَّدة بالوقود ← ملحق التحصين الإنتاجي الاختياري.
 
-## نظرة أولى عملية: تحليل ترويسة `ELF64` في 14 سطرًا
+## نظرة أولى عملية: تحليل ترويسة `ELF64` في 15 سطرًا
 
 **المشكلة:** كيف تقرأ معمارية ملف تنفيذي خام (`&[u8]`) دون `unsafe` ودون أن ينهار المحلّل بـ `panic!` على الملفات المبتورة أو الفاسدة؟
 
@@ -16,18 +16,18 @@
 #![forbid(unsafe_code)]
 fn parse_elf64_arch(raw: &[u8]) -> Option<u16> {
     let hdr = raw.get(..64)?;
-    if &hdr[0..7] != b"\x7fELF\x02\x01\x01" || hdr[20..24] != 1u32.to_le_bytes() {
-        return None;
-    }
-    Some(u16::from_le_bytes([hdr[18], hdr[19]]))
+    let valid = &hdr[0..7] == b"\x7fELF\x02\x01\x01" && hdr[20..24] == 1u32.to_le_bytes();
+    valid.then_some(u16::from_le_bytes([hdr[18], hdr[19]]))
 }
-let mut elf = [0u8; 64];
-elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
-let Some(arch) = parse_elf64_arch(&elf) else { return };
-println!("arch=0x{arch:X}, short={:?}", parse_elf64_arch(&elf[..16]));
-// arch=0x3E, short=None
+fn main() {
+    let mut elf = [0u8; 64];
+    elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+    let Some(arch) = parse_elf64_arch(&elf) else { return };
+    println!("arch=0x{arch:X}, short={:?}", parse_elf64_arch(&elf[..16]));
+    // arch=0x3E, short=None
+}
 ```
 
 **شرح خطوةً بخطوة:**

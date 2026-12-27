@@ -10,30 +10,30 @@
 
 **تشبيه ملموس وحدوده:** تعمل سمة `OutputPin` كزرّ تشغيل قياسي: لا يهم المشغّل إن كان الزر متصلاً بمصباح حقيقي أو بمحاكٍ برمجي في الاختبار. **أين ينكسر التشبيه؟** عند الترجمة يذيب المترجم السمة عبر **التخصيص الساكن (`Monomorphization`)** فتتولّد تعليمات عتاد مباشرة بصفر كلفة.
 
-نشغّل المثال التالي على الحاسوب المضيف ببيئة `std` (فقط لأجل `MockPin` و`assert!`، بينما لا تعتمد `activate_alarm` على `std` إطلاقًا):
+نشغّل المثال التالي على الحاسوب المضيف ببيئة `std` (للتحقق بالطباعة فقط، بينما لا تعتمد `activate_alarm` على `std` إطلاقًا):
 
 ```rust
 trait OutputPin {
     fn set_high(&mut self);
 }
-struct MockPin(bool);
-impl OutputPin for MockPin {
+impl OutputPin for bool {
     fn set_high(&mut self) {
-        self.0 = true;
+        *self = true;
     }
 }
-fn activate_alarm<P: OutputPin>(pin: &mut P) {
+fn activate_alarm<P: OutputPin>(mut pin: P) -> P {
     pin.set_high();
+    pin
 }
-let mut pin = MockPin(false);
-activate_alarm(&mut pin);
-assert!(pin.0);
+fn main() {
+    println!("alarm_high={}", activate_alarm(false)); // alarm_high=true
+}
 ```
 
 **شرح خطوة بخطوة:**
 1. تعرّف سمة `OutputPin` العقد الوحيد المطلوب (رفع الجهد عبر `set_high`).
-2. يطبّق `MockPin` السمة بحقل منطقي بسيط يسمح باختبار المشغّل بلا أي لوحة إلكترونية.
-3. تقبل `activate_alarm<P: OutputPin>` أي دبوس يطبّق السمة — سواء كان `MockPin` أو دبوس `nrf-hal` أو `rppal`.
+2. يطبّق `bool` السمة كمحاكٍ مبسّط يتيح اختبار المشغّل بلا أي لوحة إلكترونية (وسنبني محاكيًا هيكليًا كاملًا في القسم التالي).
+3. تقبل `activate_alarm<P: OutputPin>` أي دبوس يطبّق السمة — سواء كان محاكيًا أو دبوس `nrf-hal` أو `rppal`.
 
 ---
 
@@ -115,7 +115,6 @@ assert!(enable_pin(&mut pin).is_ok() && pin.0);
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
-use level_10_nostd::hal::{OutputPin, SpiDevice};
 pub enum GaugeError<S, P> {
     Spi(S),
     Pin(P),
@@ -130,16 +129,18 @@ pub struct PressureGauge<S, P> {
 1. يغلّف `GaugeError<S, P>` خطأ ناقل `SPI` وخطأ الدبوس دون ضياع معلومة العطل.
 2. يُبقي الهيكل `PressureGauge<S, P>` خاليًا من القيود ليظل مرنًا عند البناء.
 
-ثم نضيف دالة `sample_and_flag` التي تقرأ عبر `self.spi.transfer` وتفتح الصمّام عبر `self.valve.set_high`:
+ثم نضيف دالة `sample_and_flag` التي تقرأ عبر `self.0.transfer` وتفتح الصمّام عبر `self.1.set_high`:
 
 ```rust
-// [خارجي: تابع لـ PressureGauge في level-10-nostd]
+// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
+use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
+pub struct PressureGauge<S, P>(S, P);
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
         if rx[1] > max {
-            self.valve.set_high().map_err(GaugeError::Pin)?;
+            self.1.set_high().map_err(GaugeError::Pin)?;
         }
         Ok(rx[1])
     }
@@ -147,8 +148,8 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 ```
 
 **شرح خطوة بخطوة:**
-1. تقرأ `sample_and_flag` بايتين عبر `self.spi.transfer` وتُحوّل أي عطل ناقل إلى `GaugeError::Spi`.
-2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`self.valve.set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
+1. تقرأ `sample_and_flag` بايتين عبر `self.0.transfer` وتُحوّل أي عطل ناقل إلى `GaugeError::Spi`.
+2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`self.1.set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
 
 ### ب) تعريف المحاكيَين `MockSpi` و `MockValve` لـ `PressureGauge<S, P>`
 

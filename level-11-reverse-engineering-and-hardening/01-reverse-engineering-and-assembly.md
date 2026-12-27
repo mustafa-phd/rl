@@ -19,10 +19,12 @@ pub fn fast_xor(buf: &mut [u8], mut key: u8) {
     }
 }
 
-let mut payload = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48];
-fast_xor(&mut payload, 0x5A);
-println!("first=0x{:02X} | last=0x{:02X}", payload[0], payload[7]);
-// first=0x1B | last=0x65
+fn main() {
+    let mut payload = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48];
+    fast_xor(&mut payload, 0x5A);
+    println!("first=0x{:02X} | last=0x{:02X}", payload[0], payload[7]);
+    // first=0x1B | last=0x65
+}
 ```
 
 **شرح خطوةً بخطوة:**
