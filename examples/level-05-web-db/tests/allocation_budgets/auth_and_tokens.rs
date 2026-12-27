@@ -11,6 +11,9 @@ use level_05_web_db::grpc_web::{
     CorsCredentialsMode, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,
     GrpcWebDecodeLimits, GrpcWebError, GrpcWebFrameIter,
 };
+use level_05_web_db::sessions::{
+    SESSION_ID_ENTROPY_BYTES, SessionCookieConfig, SessionError, SessionStore,
+};
 use rl_alloc_counter::{
     AllocDelta, assert_allocs_eq, assert_exact_allocs, assert_max_allocs, assert_zero_allocs,
 };
@@ -426,12 +429,123 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
     );
 }
 
+fn assert_session_store_rotate_and_revoke_budgets() {
+    let config = SessionCookieConfig::hardened_default(600);
+    let mut store =
+        SessionStore::try_with_capacity(Hs256Key::new([0x4Bu8; 32]), config.clone(), 64).unwrap();
+    let mut other_store =
+        SessionStore::try_with_capacity(Hs256Key::new([0x4Bu8; 32]), config, 64).unwrap();
+    let now = 1_750_000_000;
+
+    // Warm up internal HashTable/Vec/BinaryHeap capacity so steady-state rotation measures
+    // only per-session allocations rather than one-time container growth.
+    for i in 0..8u8 {
+        let entropy = [i.wrapping_add(1); SESSION_ID_ENTROPY_BYTES];
+        let warm = store
+            .create_session("warmup@example.com", &entropy, now)
+            .unwrap();
+        store.revoke_cookie(warm.cookie_value()).unwrap();
+    }
+
+    let active = store
+        .create_session("alice@example.com", &[0x11; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    let expiring = store
+        .create_session("bob@example.com", &[0x22; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+    let unknown_signed = other_store
+        .create_session("ghost@example.com", &[0x33; SESSION_ID_ENTROPY_BYTES], now)
+        .unwrap();
+
+    // 1. InvalidCookie rejections must allocate zero bytes for both rotate_session and revoke_cookie.
+    let invalid_rotate =
+        assert_zero_allocs(&ALLOC, "SessionStore::rotate_session InvalidCookie", || {
+            store.rotate_session("not-a-valid-cookie", &[0x44; SESSION_ID_ENTROPY_BYTES], now)
+        });
+    assert_eq!(invalid_rotate.unwrap_err(), SessionError::InvalidCookie);
+
+    let invalid_revoke =
+        assert_zero_allocs(&ALLOC, "SessionStore::revoke_cookie InvalidCookie", || {
+            store.revoke_cookie("not-a-valid-cookie")
+        });
+    assert_eq!(invalid_revoke, Err(SessionError::InvalidCookie));
+
+    // 2. UnknownSession rejections (valid HMAC signature, missing from store) must allocate zero bytes.
+    let unknown_rotate = assert_zero_allocs(
+        &ALLOC,
+        "SessionStore::rotate_session UnknownSession",
+        || {
+            store.rotate_session(
+                unknown_signed.cookie_value(),
+                &[0x45; SESSION_ID_ENTROPY_BYTES],
+                now,
+            )
+        },
+    );
+    assert_eq!(unknown_rotate.unwrap_err(), SessionError::UnknownSession);
+
+    let unknown_revoke =
+        assert_zero_allocs(&ALLOC, "SessionStore::revoke_cookie UnknownSession", || {
+            store.revoke_cookie(unknown_signed.cookie_value())
+        });
+    assert_eq!(unknown_revoke, Err(SessionError::UnknownSession));
+
+    // 3. Expired session rejection in rotate_session must allocate zero bytes.
+    let expired_rotate = assert_zero_allocs(&ALLOC, "SessionStore::rotate_session Expired", || {
+        store.rotate_session(
+            expiring.cookie_value(),
+            &[0x46; SESSION_ID_ENTROPY_BYTES],
+            now + 600,
+        )
+    });
+    assert_eq!(expired_rotate.unwrap_err(), SessionError::Expired);
+
+    // 4. Successful rotate_session performs bounded allocations (new sid_b64, Arc<str>,
+    //    signed cookie, and Set-Cookie header) with zero extra String allocation for old_sid.
+    let rotated = assert_max_allocs(
+        &ALLOC,
+        "SessionStore::rotate_session success",
+        AllocDelta::new(5, 3),
+        || {
+            store.rotate_session(
+                active.cookie_value(),
+                &[0x47; SESSION_ID_ENTROPY_BYTES],
+                now + 10,
+            )
+        },
+    )
+    .expect("rotation of active session should succeed");
+    assert_eq!(
+        store.verify_cookie(active.cookie_value(), now + 10),
+        Err(SessionError::UnknownSession)
+    );
+    assert_eq!(
+        store
+            .verify_cookie(rotated.cookie_value(), now + 10)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+
+    // 5. Successful revoke_cookie performs zero heap allocations.
+    let revoked = assert_zero_allocs(&ALLOC, "SessionStore::revoke_cookie success", || {
+        store.revoke_cookie(rotated.cookie_value())
+    });
+    assert_eq!(revoked, Ok(()));
+    assert_eq!(
+        store.verify_cookie(rotated.cookie_value(), now + 10),
+        Err(SessionError::UnknownSession)
+    );
+}
+
 pub(crate) fn assert_preauth_error_rejections_zero_allocs() {
     use rl_test_utils::assert_copy_error;
     assert_copy_error::<GrpcWebError>();
     assert_copy_error::<JwksError>();
     assert_copy_error::<RevocationError>();
+    assert_copy_error::<SessionError>();
 
     assert_preauth_grpc_web_rejections_zero_allocs();
     assert_preauth_jwks_and_revocation_rejections_zero_allocs();
+    assert_session_store_rotate_and_revoke_budgets();
 }

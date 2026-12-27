@@ -129,6 +129,7 @@ name = "ex-05-web-db"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
 ]
@@ -138,6 +139,7 @@ name = "ex-06-web-security"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
  "secret-primitives",
 ]
 
@@ -146,6 +148,7 @@ name = "ex-07-unsafe-ffi"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
 ]
 
 [[package]]
@@ -153,6 +156,7 @@ name = "ex-08-perf-swar"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
 ]
 
 [[package]]
@@ -160,6 +164,7 @@ name = "ex-09-constant-time"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
 ]
 
 [[package]]
@@ -167,6 +172,7 @@ name = "ex-10-nostd-mmio"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "rl-alloc-counter",
 ]
 
 [[package]]
@@ -382,6 +388,10 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rl-alloc-counter"
+version = "0.1.0"
 
 [[package]]
 name = "rl-test-utils"

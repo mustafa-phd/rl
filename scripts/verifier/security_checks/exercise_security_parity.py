@@ -9,8 +9,8 @@ from verifier.core import (
     CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS,
     EX05_JWKS_COOLDOWN_VECTORS, EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS,
     EX10_NOSTD_PARITY_VECTORS, EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE,
-    TYPESTATE_LINT_ALLOW_RE, classify_block,
-    extract_fenced_blocks, should_skip_block,
+    TYPESTATE_LINT_ALLOW_RE, _parse_workspace_members, classify_block,
+    extract_fenced_blocks, should_skip_block, strip_line_comments,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
@@ -332,58 +332,100 @@ def verify_examples_target_feature_safety(
 
 ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
 
+REQUIRED_ALLOC_BUDGET_EXERCISES = (
+    "ex-05-web-db",
+    "ex-06-web-security",
+    "ex-07-unsafe-ffi",
+    "ex-08-perf-swar",
+    "ex-09-constant-time",
+    "ex-10-nostd-mmio",
+)
+
 
 _RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
+_COUNTING_ALLOCATOR_REF_RE = re.compile(r"\b(?:CountingAllocator|rl_alloc_counter)\b")
 
 
 def verify_single_global_alloc_harness(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce single `GlobalAlloc` implementation and single-test dev-dependency harness hygiene in `examples/`."""
-    examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
-        return
-    for rs_file in snapshot_iter_rs_files(examples_dir):
-        rel_path = rs_file.relative_to(repo_root)
-        if any(part in (".git", "target") for part in rel_path.parts):
+    """Enforce single `GlobalAlloc` implementation, single-test dev-dependency harness hygiene,
+    and allocation-budget integration test coverage across `examples/` and targeted `exercises/`."""
+    crates_with_alloc_budget_test: set[tuple[str, str]] = set()
+
+    for root_name in ("examples", "exercises"):
+        workspace_dir = repo_root / root_name
+        if not workspace_dir.is_dir():
             continue
-        rel_posix = rel_path.as_posix()
-        if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
-            continue
-        sym_idx = get_rust_symbol_index(rs_file)
-        for imp in sym_idx.impls:
-            if imp.is_unsafe and imp.trait_name == "GlobalAlloc":
+        for rs_file in snapshot_iter_rs_files(workspace_dir):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target") for part in rel_path.parts):
+                continue
+            rel_posix = rel_path.as_posix()
+            if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
+                continue
+            sym_idx = get_rust_symbol_index(rs_file)
+            for imp in sym_idx.impls:
+                if imp.is_unsafe and imp.trait_name == "GlobalAlloc":
+                    errors.append(
+                        f"{rel_posix}:{imp.start_line}: global-alloc-harness lint: "
+                        f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
+                        f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
+                    )
+
+            is_integration_test = (
+                len(rel_path.parts) >= 4
+                and rel_path.parts[0] == root_name
+                and rel_path.parts[2] == "tests"
+            )
+            has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
+            if is_integration_test and has_global_alloc:
+                crate_name = rel_path.parts[1]
+                test_fns = [fn for fn in sym_idx.functions if fn.is_test]
+                if not (root_name == "examples" and crate_name == "rl-alloc-counter"):
+                    if len(test_fns) > 1:
+                        errors.append(
+                            f"{rel_posix}:{test_fns[1].start_line}: global-alloc-harness lint: "
+                            f"`#[global_allocator]` integration test binary defines {len(test_fns)} "
+                            "`#[test]` functions; combine all allocation-budget checks into a single "
+                            "sequential `#[test]` function so lock-free `CountingAllocator` counters "
+                            "cannot race under parallel `cargo test`"
+                        )
+                for mod in sym_idx.mods:
+                    if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
+                        errors.append(
+                            f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: "
+                            "`#[global_allocator]` integration test must import `rl-alloc-counter` "
+                            "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
+                        )
+                if len(rel_path.parts) == 4 and test_fns:
+                    code_text = strip_line_comments(snapshot_read_text(rs_file))
+                    if _COUNTING_ALLOCATOR_REF_RE.search(code_text):
+                        crates_with_alloc_budget_test.add((root_name, crate_name))
+
+    examples_manifest = repo_root / "examples" / "Cargo.toml"
+    if examples_manifest.is_file():
+        for member in _parse_workspace_members(examples_manifest):
+            if "/" in member or member == "rl-alloc-counter":
+                continue
+            if ("examples", member) not in crates_with_alloc_budget_test:
                 errors.append(
-                    f"{rel_posix}:{imp.start_line}: global-alloc-harness lint: "
-                    f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
-                    f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
+                    f"examples/{member}: global-alloc-harness lint: missing `rl-alloc-counter` "
+                    "`#[global_allocator]` allocation-budget integration test under `tests/*.rs`"
                 )
 
-        is_example_integration_test = (
-            len(rel_path.parts) >= 4
-            and rel_path.parts[0] == "examples"
-            and rel_path.parts[2] == "tests"
-        )
-        has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
-        if is_example_integration_test and has_global_alloc:
-            if rel_path.parts[1] != "rl-alloc-counter":
-                test_fns = [fn for fn in sym_idx.functions if fn.is_test]
-                if len(test_fns) > 1:
-                    errors.append(
-                        f"{rel_posix}:{test_fns[1].start_line}: global-alloc-harness lint: "
-                        f"`#[global_allocator]` integration test binary defines {len(test_fns)} "
-                        "`#[test]` functions; combine all allocation-budget checks into a single "
-                        "sequential `#[test]` function so lock-free `CountingAllocator` counters "
-                        "cannot race under parallel `cargo test`"
-                    )
-            for mod in sym_idx.mods:
-                if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
-                    errors.append(
-                        f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: "
-                        "`#[global_allocator]` integration test must import `rl-alloc-counter` "
-                        "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
-                    )
+    exercises_manifest = repo_root / "exercises" / "Cargo.toml"
+    if exercises_manifest.is_file():
+        exercise_members = set(_parse_workspace_members(exercises_manifest))
+        for member in REQUIRED_ALLOC_BUDGET_EXERCISES:
+            if member not in exercise_members:
+                continue
+            if ("exercises", member) not in crates_with_alloc_budget_test:
+                errors.append(
+                    f"exercises/{member}: global-alloc-harness lint: missing `rl-alloc-counter` "
+                    "`#[global_allocator]` allocation-budget integration test under `tests/*.rs`"
+                )
 
 
 _PUB_FN_START_RE = re.compile(
