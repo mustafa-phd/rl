@@ -113,7 +113,6 @@ fn byte_len(s: &str) -> usize {
 }
 
 let n = call_on_local(byte_len);
-assert_eq!(n, 10);
 println!("hrtb_len={n}");
 // hrtb_len=10
 ```
@@ -273,7 +272,6 @@ fn pick_longer_lived<'a, 'b: 'a>(x: &'b str, y: &'a str) -> &'a str {
 let static_s: &'static str = "principal-rust";
 let local_s = String::from("hi");
 let chosen = pick_longer_lived(static_s, &local_s);
-assert_eq!(chosen, "principal-rust");
 println!("{chosen}");
 // principal-rust
 ```

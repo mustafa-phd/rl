@@ -147,9 +147,9 @@ println!("{buf}"); // خطأ ترجمة E0382: borrow of moved value: `buf`
 **المشكلة في جملة:** المصفوفات `[T; N]` ثابتة الطول وقت الترجمة؛ كيف نخزّن قوائم أو نصوصًا تنمو ديناميكيًا على الكومة مع ضمان تحريرها تلقائيًا عند خروجها من النطاق؟
 
 **تشبيه حسي واضح:**
-- **`Vec<T>`** مثل صفّ مقاعد قابل للتمدّد على الكومة: ننشئه بماكرو **`vec![...]`** ونضيف له عناصر مملوكة عبر **`.push(...)`** أو نسحب آخر عنصر منه عبر **`.pop()`** (الذي يعيد `Option<T>`).
+- **`Vec<T>`** مثل صفّ مقاعد قابل للتمدّد على الكومة: ننشئه بماكرو **`vec![...]`** ونضيف له عناصر مملوكة عبر **`.push(...)`**، ونقرأ طوله عبر **`.len()`** أو نعدّل عناصره بالفهرسة المباشرة، أو نحذف عنصرًا ونستلم ملكيته عبر **`.remove(index)`** عند التأكد من وجوده.
 - **`String`** في جوهره `Vec<u8>` مضمون الصلاحية كنص **`UTF-8`**، يملك حروفه على الكومة وينمو عبر **`.push_str(...)`**.
-- *(وسندرس خرائط المفاتيح **`HashMap<K, V>`** بعد الاستعارة والسمات بتفصيل عميق في [2.7](../level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md).)*
+- *(وسندرس خرائط المفاتيح **`HashMap<K, V>`** بعد الاستعارة والسمات بتفصيل عميق في [2.7](../level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md)، كما سندرس `.pop()` ونوع الغياب في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).)*
 
 **كود قصير:**
 
@@ -158,17 +158,16 @@ let mut services = vec![String::from("auth"), String::from("billing")];
 services.push(String::from("search"));
 let total = services.len();
 
-let mut last = services.pop().unwrap_or(String::from("none"));
+let mut last = services.remove(total - 1);
 last.push_str("-v1");
 
-assert_eq!((total, services.len()), (3, 2));
 println!("total={total}, remaining={}, last={last}", services.len());
 // total=3, remaining=2, last=search-v1
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يبني `vec![...]` قائمة `services` على الكومة وتضيف `.push(...)` عنصرًا ثالثًا مملوكًا (`"search"`).
-2. تسحب `services.pop()` ملكية آخر `String` داخل `Option<String>` وتفكّها `.unwrap_or(...)` بأمان، ثم تمدّد `.push_str("-v1")` النص في مكانه؛ وعند نهاية النطاق تُحرَّر ذاكرة `last` و`services` تلقائيًا.
+1. يبني `vec![...]` قائمة `services` على الكومة وتضيف `.push(...)` عنصرًا ثالثًا مملوكًا (`"search"`)، فيصبح `total = 3`.
+2. تنقل `services.remove(total - 1)` ملكية آخر `String` خارج القائمة إلى `last` (فيبقى في `services` عنصران)، ثم تمدّد `.push_str("-v1")` النص في مكانه؛ وعند نهاية النطاق تُحرَّر ذاكرة `last` و`services` تلقائيًا.
 
 ---
 

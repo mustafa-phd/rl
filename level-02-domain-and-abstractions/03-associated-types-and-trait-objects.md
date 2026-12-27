@@ -160,13 +160,32 @@ trait Hasher {
 struct XorHash;
 impl Hasher for XorHash {
     fn digest(&self, d: &[u8]) -> u64 {
-        d.iter().fold(0u64, |acc, &b| acc ^ u64::from(b))
+        let mut acc = 0u64;
+        for &b in d { acc ^= u64::from(b); }
+        acc
+    }
+}
+assert_eq!(XorHash.digest(b"aa"), 0);
+```
+
+ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` إلى `hash_all` بحلقة `for` صريحة لتجميع النتائج ديناميكيًا:
+
+```rust
+trait Hasher {
+    fn digest(&self, data: &[u8]) -> u64;
+}
+struct ZeroHash;
+impl Hasher for ZeroHash {
+    fn digest(&self, _d: &[u8]) -> u64 {
+        0
     }
 }
 fn hash_all(list: &[&dyn Hasher], d: &[u8]) -> Vec<u64> {
-    list.iter().map(|h| h.digest(d)).collect()
+    let mut out = Vec::new();
+    for h in list { out.push(h.digest(d)); }
+    out
 }
-assert_eq!(hash_all(&[&XorHash], b"aa"), vec![0]);
+assert_eq!(hash_all(&[&ZeroHash], b"aa"), vec![0]);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -348,7 +367,9 @@ impl AccessRule for ExactRule {
     }
 }
 fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    rules.iter().any(|r| r.allows(path))
+    let mut matched = false;
+    for r in rules { matched = matched || r.allows(path); }
+    matched
 }
 assert!(any_allows(&[&ExactRule("/ok")], "/ok"));
 ```

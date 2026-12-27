@@ -255,28 +255,26 @@ println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially mov
 **تشبيه حسي واضح:** السمة **`#[non_exhaustive]`** مثل لافتة «قد تُضاف خدمات جديدة مستقبلًا» على استمارة طلب؛ تُجبر العميل الخارجي على ترك خانة «أخرى» (`_ => ...`) — وحدود هذا التشبيه أنها لا تقيّدك داخل مكتبتك الخاصة، إذ يظل `match` شاملًا داخليًا ليذكّرك بكل حالة جديدة.
 
 تُحلّ هذه المعضلة بوضع السمة على النوع العام:
-- **على `pub enum`:** تُلزم المستهلكين خارج الحزمة بإضافة ذراع `_ => ...` في كل `match`، ما يتيح إضافة حالات جديدة لاحقًا دون كسر التوافق.
-- **على `pub struct`:** تمنع المستهلك الخارجي من بناء الهيكل حرفيًا `Config { ... }` أو فكّه دون `..`، ما يسمح بإضافة حقول جديدة بأمان:
+- **على `enum` عام:** يُلزم المستهلكين خارج الحزمة بإضافة ذراع `_ => ...` في كل `match`، ما يتيح إضافة حالات جديدة لاحقًا دون كسر التوافق (سنشرح حدود الوحدات `mod` والرؤية `pub` تفصيليًا في [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)).
+- **على `struct` عام:** يمنع المستهلك الخارجي من بناء الهيكل حرفيًا `Config { ... }` أو فكّه دون `..`، ما يسمح بإضافة حقول جديدة بأمان:
 
 ```rust
-mod api {
-    #[non_exhaustive]
-    pub enum ApiError { Timeout, RateLimited(u64), Internal }
-}
-fn handle(err: &api::ApiError) -> String {
+#[non_exhaustive]
+enum ApiError { Timeout, RateLimited(u64), Internal }
+fn handle(err: &ApiError) -> String {
     match err {
-        api::ApiError::Timeout => String::from("أعد المحاولة"),
-        api::ApiError::RateLimited(s) => format!("انتظر {s}ث"),
+        ApiError::Timeout => String::from("أعد المحاولة"),
+        ApiError::RateLimited(s) => format!("انتظر {s}ث"),
         _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-assert_eq!(handle(&api::ApiError::Timeout), "أعد المحاولة");
-println!("{} | {}", handle(&api::ApiError::RateLimited(30)), handle(&api::ApiError::Internal));
+assert_eq!(handle(&ApiError::Timeout), "أعد المحاولة");
+println!("{} | {}", handle(&ApiError::RateLimited(30)), handle(&ApiError::Internal));
 // انتظر 30ث | خطأ جديد
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يوسم التعداد `ApiError` بـ `#[non_exhaustive]` داخل الوحدة `api` كتمهيد لتطوّر الواجهة مستقبليًا.
+1. يوسم التعداد `ApiError` بـ `#[non_exhaustive]` لتهيئة الواجهة لإضافة حالات مستقبلية دون كسر مستهلكي الحزمة.
 2. تطابق `handle` حالتَي `Timeout` و`RateLimited(30)`، وتلتقط الذراع الافتراضية `_` الحالة الجديدة `Internal` بأمان.
 
 ---

@@ -15,11 +15,13 @@ from .bincode_ban_markdown import (
     _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE, _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE,
     _PEDAGOGICAL_L1_1_OPTION_RESULT_RE, _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE,
     _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE, _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE,
-    _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE, _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE,
+    _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE, _PEDAGOGICAL_L1_1_STALE_POINTER_RE,
+    _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE,
     _PEDAGOGICAL_L1_2_CLOSURE_RE, _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE,
     _PEDAGOGICAL_L1_2_FOR_REF_RE, _PEDAGOGICAL_L1_2_MATCH_RE, _PEDAGOGICAL_L1_2_MUT_REF_RE,
     _PEDAGOGICAL_L1_2_OPTION_RESULT_RE, _PEDAGOGICAL_L1_2_STATIC_LIFETIME_RE,
     _PEDAGOGICAL_L1_2_UNARY_DEREF_RE, _PEDAGOGICAL_LEVEL_01_README_CHEAT_SHEET_RE,
+    _PEDAGOGICAL_LEVEL_01_README_DEFERRED_CONSTRUCT_RE,
     _PedagogyConstructRule, _PedagogyGatedRule, _PedagogySectionOrderRule,
 )
 
@@ -44,6 +46,10 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             _PedagogyConstructRule(
                 _PEDAGOGICAL_LEVEL_01_README_CHEAT_SHEET_RE,
                 "Level 1 README must not reference upfront syntax cheat sheets (`{match}`)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_LEVEL_01_README_DEFERRED_CONSTRUCT_RE,
+                "Level 1 README must not promise deferred Level 2/3 construct {match} in Level 1 topic summaries",
             ),
         ),
     ),
@@ -100,7 +106,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             ),
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_1_ASSERT_RE,
-                "`{match}` must not be used in Lesson 1.1; use `println!` with `// ...` output comments and introduce `assert!`/`assert_eq!` in Lesson 1.2",
+                "`{match}` must not be used in Level 1; use `println!` with `// ...` output comments (assertions are introduced in Level 2)",
             ),
         ),
         forbidden_prose=(
@@ -110,7 +116,11 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             ),
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_1_OPTION_RESULT_RE,
-                "Lesson 1.1 prose must not reference unintroduced Lesson 1.2 construct `{match}`",
+                "Lesson 1.1 prose must not reference unintroduced Level 2 construct `{match}`",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_STALE_POINTER_RE,
+                "Lesson 1.1 prose must not point checked-operation/`Option`/`Result` coverage to Lesson 1.2 (point to Lesson 2.1 instead)",
             ),
         ),
         gated_rules=(
@@ -236,7 +246,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             ),
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_2_CLOSURE_RE,
-                "closure syntax `{match}` must not be used in Lesson 1.2 before Closures (2.4)",
+                "closure syntax `{match}` must not be used in Lesson 1.2 before Closures (2.5)",
             ),
         ),
         gated_rules=(

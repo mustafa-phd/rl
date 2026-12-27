@@ -254,17 +254,20 @@ use std::cell::{LazyCell, OnceCell};
 fn build_banner() -> String {
     format!("sys-v{}", 2)
 }
+fn init_once() -> String {
+    String::from("computed-once")
+}
 let banner: LazyCell<String> = LazyCell::new(build_banner);
 let cached: OnceCell<String> = OnceCell::new();
-let v1 = cached.get_or_init(|| String::from("computed-once"));
-let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
+let v1 = cached.get_or_init(init_once);
+let v2 = cached.get_or_init(build_banner); // لا يُعاد التقييم
 assert_eq!(v1, v2);
 println!("once={v1} | lazy={}", *banner);
 // once=computed-once | lazy=sys-v2
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني الإغلاق الثاني دون إعادة تقييم لتبقى `v1 == v2`.
+1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني الدالة `build_banner` دون إعادة تقييم لتبقى `v1 == v2`.
 2. تُقيّم `LazyCell` الدالة `build_banner` تلقائيًا عند أول فكّ مرجع `*banner`.
 
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
