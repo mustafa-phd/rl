@@ -204,34 +204,37 @@ fn check_fn_sig(
 
     let line = sig.ident.span().start().line.max(1);
     if has_raw_verifying_key {
+        let detail = format!(
+            "canonical-ed25519-key lint: `fn {fn_name}` accepts raw `VerifyingKey` instead of `&CanonicalEd25519Key`; enforce RFC 8032 canonical non-weak key validation at the type boundary"
+        );
         findings.push(SecurityAuditFinding {
             audit: "canonical_ed25519_key",
             kind: "raw_ed25519_verifying_key_param",
             line,
-            item_name: fn_name.clone(),
-            detail: format!(
-                "canonical-ed25519-key lint: `fn {fn_name}` accepts raw `VerifyingKey` instead of `&CanonicalEd25519Key`; enforce RFC 8032 canonical non-weak key validation at the type boundary"
-            ),
+            item_name: fn_name,
+            detail,
         });
     } else if has_raw_bytes32 {
+        let detail = format!(
+            "canonical-ed25519-key lint: `fn {fn_name}` accepts raw `[u8; 32]` key bytes instead of `&CanonicalEd25519Key`; parse via `CanonicalEd25519Key::try_from_bytes` first"
+        );
         findings.push(SecurityAuditFinding {
             audit: "canonical_ed25519_key",
             kind: "raw_ed25519_bytes32_param",
             line,
-            item_name: fn_name.clone(),
-            detail: format!(
-                "canonical-ed25519-key lint: `fn {fn_name}` accepts raw `[u8; 32]` key bytes instead of `&CanonicalEd25519Key`; parse via `CanonicalEd25519Key::try_from_bytes` first"
-            ),
+            item_name: fn_name,
+            detail,
         });
     } else if is_eddsa_verify && !has_canonical_key {
+        let detail = format!(
+            "canonical-ed25519-key lint: EdDSA verification function `fn {fn_name}` must accept `&CanonicalEd25519Key` in its signature"
+        );
         findings.push(SecurityAuditFinding {
             audit: "canonical_ed25519_key",
             kind: "missing_canonical_ed25519_key_param",
             line,
-            item_name: fn_name.clone(),
-            detail: format!(
-                "canonical-ed25519-key lint: EdDSA verification function `fn {fn_name}` must accept `&CanonicalEd25519Key` in its signature"
-            ),
+            item_name: fn_name,
+            detail,
         });
     }
 }

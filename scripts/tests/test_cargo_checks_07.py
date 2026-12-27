@@ -84,6 +84,41 @@ class AuthorityPrimitivesBoundaryTests(unittest.TestCase):
             verify_course.verify_authority_primitives_boundaries(root, errors)
             self.assertEqual(errors, [])
 
+    def test_ex05_grpc_web_cors_contract_supports_sibling_grpc_web_tests_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_valid_repo(root)
+            self._write(
+                root,
+                "exercises/ex-05-web-db/src/grpc_web.rs",
+                "pub enum GrpcWebError { InvalidAllowOrigin(String) }\n"
+                '#[cfg(test)]\n#[path = "grpc_web_tests.rs"]\nmod tests;\n',
+            )
+            self._write(
+                root,
+                "exercises/ex-05-web-db/src/grpc_web_tests.rs",
+                '#[test]\nfn rejects_bad_origins() { let _ = ["", "null", "javascript:alert(1)"]; }\n',
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_authority_primitives_boundaries(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Dropping "javascript:alert(1)" from sibling test file must still fail closed.
+            self._write(
+                root,
+                "exercises/ex-05-web-db/src/grpc_web_tests.rs",
+                '#[test]\nfn rejects_bad_origins() { let _ = ["", "null"]; }\n',
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_authority_primitives_boundaries(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("exercises/ex-05-web-db/src/grpc_web.rs", bad_errors[0])
+
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_authority_primitives_boundaries(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
     def test_detects_missing_dep_and_raw_string_origin_issuer_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

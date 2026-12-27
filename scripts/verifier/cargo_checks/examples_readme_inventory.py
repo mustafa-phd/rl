@@ -295,6 +295,9 @@ def verify_authority_primitives_boundaries(
     ex05_grpc_web = repo_root / "exercises" / "ex-05-web-db" / "src" / "grpc_web.rs"
     if ex05_grpc_web.is_file():
         src = snapshot_read_text(ex05_grpc_web)
+        ex05_grpc_web_tests = ex05_grpc_web.with_name("grpc_web_tests.rs")
+        if ex05_grpc_web_tests.is_file():
+            src = f"{src}\n{snapshot_read_text(ex05_grpc_web_tests)}"
         if (
             "InvalidAllowOrigin" not in src
             or '"null"' not in src

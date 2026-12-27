@@ -283,6 +283,58 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertIn("verify_volatile_read_write_guard(...)", guard_err)
             self.assertIn("verify_volatile_wait_ready_guard(...)", guard_err)
 
+            # Positive 2: extracted #[path = "mmio_tests.rs"] companion file with real guard calls
+            ex10_lib.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
+                encoding="utf-8",
+            )
+            ex10_mmio.write_text(
+                '#[cfg(test)]\n#[path = "mmio_tests.rs"]\nmod tests;\n',
+                encoding="utf-8",
+            )
+            ex10_mmio_tests = ex10_src / "mmio_tests.rs"
+            ex10_mmio_tests.write_text(
+                "fn run_guards(parsed: &ParsedSource) {\n"
+                '    let _ = ex_guard_kit::verify_volatile_read_write_guard("src/mmio.rs", parsed);\n'
+                '    let _ = ex_guard_kit::verify_volatile_wait_ready_guard("src/mmio.rs", parsed);\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            companion_ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, companion_ok_errors)
+            self.assertEqual(companion_ok_errors, [])
+
+            # Negative 3: sibling mmio_tests.rs only has commented/string-literal/unused fn fakes
+            ex10_mmio_tests.write_text(
+                'const FAKE: &str = "verify_volatile_read_write_guard() verify_volatile_wait_ready_guard()";\n'
+                "// verify_volatile_read_write_guard(x); verify_volatile_wait_ready_guard(x);\n"
+                "fn verify_volatile_read_write_guard() {}\n"
+                "fn verify_volatile_wait_ready_guard() {}\n",
+                encoding="utf-8",
+            )
+            companion_bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, companion_bad_errors)
+            self.assertEqual(len(companion_bad_errors), 1, companion_bad_errors)
+            self.assertIn("missing invoked MMIO guard call(s)", companion_bad_errors[0])
+            self.assertIn("verify_volatile_read_write_guard(...)", companion_bad_errors[0])
+            self.assertIn("verify_volatile_wait_ready_guard(...)", companion_bad_errors[0])
+
 class TestLevel09SecurityParity(unittest.TestCase):
     def test_repo_level09_lessons_pass_security_parity(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
