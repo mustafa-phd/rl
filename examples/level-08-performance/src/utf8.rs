@@ -417,13 +417,13 @@ impl std::error::Error for Utf8Error {}
 /// رمز إثبات صفري الكلفة (`#[repr(transparent)]`) يشهد وقت الترجمة بأن الشريحة الداخلية
 /// هي `UTF-8` صالحة بالكامل (بُنيت عبر [`validate_utf8_simd_checked`] أو [`From<&str>`]).
 ///
-/// الحقل الداخلي خاص عمدًا لمنع بناء الرمز من بايتات خام غير مفحوصة خارج وحدة `utf8`:
+/// الحقل الداخلي (`&str`) خاص عمدًا لمنع بناء الرمز مباشرةً عبر قالب هيكل خارج وحدة `utf8`:
 ///
 /// ```compile_fail,E0451
 /// use level_08_performance::utf8::ValidatedUtf8;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقل الداخلي خاص ولا يمكن تزوير إثبات UTF-8 من بايتات خام
-/// let _forged = ValidatedUtf8 { 0: b"123\x80" };
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي (`&str`) خاص ولا يمكن بناء الرمز مباشرةً عبر قالب هيكل
+/// let _forged = ValidatedUtf8 { 0: "forged" };
 /// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

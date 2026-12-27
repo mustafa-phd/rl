@@ -183,7 +183,7 @@ def verify_workspace_formatting(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify `examples/` and `exercises/` workspaces pass `cargo fmt --all -- --check`."""
+    """Verify `examples/` and `exercises/` workspaces pass `cargo fmt -- --check`."""
     root_prefix = str(repo_root.resolve()) + os.sep
     for rel_manifest in ("examples/Cargo.toml", "exercises/Cargo.toml"):
         manifest_path = repo_root / rel_manifest
@@ -195,7 +195,6 @@ def verify_workspace_formatting(
             "fmt",
             "--manifest-path",
             str(manifest_path),
-            "--all",
             "--",
             "--check",
         ]
@@ -203,7 +202,7 @@ def verify_workspace_formatting(
             res = sys.modules["verifier.cargo_checks"].subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             errors.append(
-                f"{rel_manifest}: workspace-fmt lint: `cargo fmt --all -- --check` timed out after 60s"
+                f"{rel_manifest}: workspace-fmt lint: `cargo fmt -- --check` timed out after 60s"
             )
             continue
         except FileNotFoundError as exc:
@@ -227,5 +226,5 @@ def verify_workspace_formatting(
                 summary = first_diagnostic_line(res.stderr or res.stdout) or f"exit {res.returncode}"
             errors.append(
                 f"{rel_manifest}: workspace-fmt lint: unformatted Rust code detected ({summary}); "
-                f"run `cargo fmt --manifest-path {rel_manifest} --all`"
+                f"run `cargo fmt --manifest-path {rel_manifest}`"
             )

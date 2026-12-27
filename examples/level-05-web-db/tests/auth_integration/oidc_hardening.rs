@@ -427,3 +427,70 @@ fn jwt_signers_reject_unsafe_kid_values() {
         );
     }
 }
+
+#[test]
+fn oidc_validates_subject_non_empty_ascii_and_max_255_bytes() {
+    let now = 1_700_000_100;
+    let policy = OidcValidationPolicy::strict(
+        "state-sub",
+        "nonce-sub",
+        "https://idp.example.test",
+        "client-web",
+        now,
+        5,
+        900,
+    )
+    .unwrap();
+    let base_claims = OidcIdClaims {
+        sub: "user-sub-123".to_string(),
+        iss: "https://idp.example.test".to_string(),
+        aud: Audience::Single("client-web".to_string()),
+        azp: None,
+        nonce: "nonce-sub".to_string(),
+        iat: now,
+        exp: now + 60,
+        nbf: None,
+    };
+
+    for empty_sub in ["", "   ", "\t\n "] {
+        let claims = OidcIdClaims {
+            sub: empty_sub.to_string(),
+            ..base_claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_claims("state-sub", &claims, &policy),
+            Err(OidcError::EmptySubject),
+            "empty/whitespace sub {empty_sub:?} must be rejected"
+        );
+    }
+
+    let max_valid_claims = OidcIdClaims {
+        sub: "a".repeat(255),
+        ..base_claims.clone()
+    };
+    assert_eq!(
+        validate_oidc_claims("state-sub", &max_valid_claims, &policy),
+        Ok(())
+    );
+
+    let too_long_claims = OidcIdClaims {
+        sub: "a".repeat(256),
+        ..base_claims.clone()
+    };
+    assert_eq!(
+        validate_oidc_claims("state-sub", &too_long_claims, &policy),
+        Err(OidcError::InvalidSubject)
+    );
+
+    for non_ascii_sub in ["user-مستخدم", "user-é"] {
+        let claims = OidcIdClaims {
+            sub: non_ascii_sub.to_string(),
+            ..base_claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_claims("state-sub", &claims, &policy),
+            Err(OidcError::InvalidSubject),
+            "non-ASCII sub {non_ascii_sub:?} must be rejected"
+        );
+    }
+}
