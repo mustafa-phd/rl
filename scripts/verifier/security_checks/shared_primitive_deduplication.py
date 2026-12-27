@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional
-from verifier.core import CodeBlock, skip_balanced_delims
+from verifier.core import (CodeBlock, FN_OPEN_RECORD_RE, UNWRAP_DEK_CALL_RE, skip_balanced_delims)
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     extract_brace_body,
@@ -415,7 +415,7 @@ def verify_durable_persistent_honesty(
     for rs_file in snapshot_iter_rs_files(examples_dir):
         if not rs_file.is_file():
             continue
-        rel = rs_file.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
         if any(part in ("target", ".git", "tests") for part in rel.parts):
             continue
         raw = snapshot_read_text(rs_file)
@@ -454,12 +454,10 @@ _L09_VM_UNCHECKED_INDEX_RE = re.compile(r"\b(?P<buf>st|stack|slots|out|mem|code)
 _L09_IMPL_AEAD_OPENER_RE = re.compile(r"\bimpl\b[^{;]*\bAeadOpener\b[^{;]*\{")
 _L09_IMPL_SEALED_ENVELOPE_RE = re.compile(r"\bimpl\b[^{;]*\bSealedEnvelope\b[^{;]*\{")
 _L09_FN_OPEN_IN_PLACE_RE = re.compile(r"\bfn\s+open_in_place\b")
-_L09_FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\b")
 _L09_INBOUND_NONCE_ZEROIZE_RE = re.compile(
     r"\b(?:Zeroizing|AesGcmInboundNonce|derive_inbound_nonce)\b"
 )
 _L09_ENVELOPE_AAD_LEN_CALL_RE = re.compile(r"\benvelope_aad_len\s*\(")
-_L09_UNWRAP_DEK_CALL_RE = re.compile(r"\bunwrap_dek\s*\(")
 
 
 def _extract_named_fn_body(masked_code: str, fn_match: re.Match[str]) -> Optional[str]:
@@ -538,12 +536,12 @@ def verify_level09_security_parity(
         impl_body = extract_brace_body(masked, impl_match.end() - 1)
         if impl_body is None:
             continue
-        for fn_match in _L09_FN_OPEN_RECORD_RE.finditer(impl_body):
+        for fn_match in FN_OPEN_RECORD_RE.finditer(impl_body):
             fn_body = _extract_named_fn_body(impl_body, fn_match)
             if fn_body is None:
                 continue
             aad_match = _L09_ENVELOPE_AAD_LEN_CALL_RE.search(fn_body)
-            unwrap_match = _L09_UNWRAP_DEK_CALL_RE.search(fn_body)
+            unwrap_match = UNWRAP_DEK_CALL_RE.search(fn_body)
             if aad_match is None:
                 errors.append(
                     f"{loc}: level09-aead-hygiene-parity lint: `SealedEnvelope::open_record` "

@@ -12,7 +12,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     strip_line_comments,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _BLOCK_COMMENT_RE, _CONST_INCLUDE_STR_BINDING_RE, _DRILL_SUITE_SELF_CHECK_CALL_RE,
@@ -45,10 +45,10 @@ def _check_repeated_uncached_include_str_parses(
             if not subdir.is_dir():
                 continue
             for rs_path in snapshot_iter_rs_files(subdir):
-                rel_parts = rs_path.relative_to(exercises_dir).parts
+                rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
                 if "target" in rel_parts or ".git" in rel_parts:
                     continue
-                rel = rs_path.relative_to(repo_root).as_posix()
+                rel = snapshot_rel_posix(rs_path, repo_root)
                 try:
                     raw_text = snapshot_read_text(rs_path)
                 except OSError as exc:
@@ -155,7 +155,7 @@ def _check_guarded_crate_harness_isolation(
         # 1. Learner `src/lib.rs` must stay free of drill contracts and self-test harnesses.
         lib_rs = crate_dir / "src" / "lib.rs"
         if lib_rs.is_file():
-            rel_lib = lib_rs.relative_to(repo_root).as_posix()
+            rel_lib = snapshot_rel_posix(lib_rs, repo_root)
             try:
                 masked_lib = lex_rust2024_via_audit(snapshot_read_text(lib_rs)).masked_code
             except OSError as exc:
@@ -189,7 +189,7 @@ def _check_guarded_crate_harness_isolation(
         missing_harness_files = [p for p in expected_harness_files if not p.is_file()]
         if missing_harness_files:
             missing_rels = ", ".join(
-                f"`{p.relative_to(repo_root).as_posix()}`" for p in missing_harness_files
+                f"`{snapshot_rel_posix(p, repo_root)}`" for p in missing_harness_files
             )
             errors.append(
                 f"exercises/{crate_dir.name}: drill-harness-uniformity lint: missing required "
@@ -205,7 +205,7 @@ def _check_guarded_crate_harness_isolation(
                     lex_rust2024_via_audit(snapshot_read_text(harness_path)).masked_code
                 )
             except OSError as exc:
-                rel_h = harness_path.relative_to(repo_root).as_posix()
+                rel_h = snapshot_rel_posix(harness_path, repo_root)
                 errors.append(
                     f"{rel_h}: unable to read drill harness for self-check coverage lint: {exc}"
                 )
@@ -215,7 +215,7 @@ def _check_guarded_crate_harness_isolation(
 
         combined_masked = "\n".join(combined_masked_parts)
         harness_display = ", ".join(
-            p.relative_to(repo_root).as_posix() for p in expected_harness_files
+            snapshot_rel_posix(p, repo_root) for p in expected_harness_files
         )
         has_drills_compile_and_pass = any(
             fn.name == "drills_compile_and_pass"
@@ -252,10 +252,10 @@ def _check_deprecated_fetch_update_guards(
         if not tests_dir.is_dir():
             continue
         for rs_path in snapshot_iter_rs_files(tests_dir):
-            rel_parts = rs_path.relative_to(exercises_dir).parts
+            rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
             if "target" in rel_parts or ".git" in rel_parts:
                 continue
-            rel = rs_path.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(rs_path, repo_root)
             try:
                 raw_text = snapshot_read_text(rs_path)
             except OSError as exc:

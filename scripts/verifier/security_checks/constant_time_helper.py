@@ -10,6 +10,7 @@ from verifier.core import (
     CT_EQ_HELPER_NAME_RE,
     CodeBlock,
     SECURITY_DRIFT_LINT_ALLOW_RE,
+    has_leading_vulnerable_marker,
     has_test_attribute,
     is_fence_close,
     mask_spans,
@@ -90,7 +91,7 @@ def verify_duplicate_ct_eq_definitions(
     """Reject Markdown lessons defining `ct_eq*`/`constant_time_eq` more than once across positive Rust blocks."""
     definitions: List[Tuple[str, int]] = []
     for block in rust_blocks:
-        if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+        if has_leading_vulnerable_marker(block.body) or ("compile_fail" in block.info_tokens):
             continue
         code = block.body
         if not any(tok in code for tok in _CT_EQ_HELPER_SUBSTRINGS):
@@ -102,7 +103,7 @@ def verify_duplicate_ct_eq_definitions(
             if CT_EQ_HELPER_NAME_RE.match(fn_name):
                 definitions.append((fn_name, block.line_no))
     if len(definitions) > 1:
-        rel = file_path.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
         locs = ", ".join(f"`fn {name}` (line {line_no})" for name, line_no in definitions)
         errors.append(
             f"{rel}: security-drift lint: Markdown lesson defines constant-time equality helper "
@@ -179,12 +180,6 @@ _DRIFTED_L6_AUTH_ISSUER_NEW_RE = re.compile(r"\bAuthIssuer\s*::\s*new\s*\(")
 _DRIFTED_L6_STORED_PASSKEY_LITERAL_RE = re.compile(r"\bStoredPasskey\s*\{")
 
 
-_VULNERABLE_DEMO_MARKER_RE = re.compile(
-    r"//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b)",
-    re.IGNORECASE,
-)
-
-
 _SSRF_FETCH_WEBHOOK_FN_RE = re.compile(r"\bfn\s+fetch_webhook_safely\b")
 
 
@@ -252,12 +247,9 @@ _CVE_55075_FALSE_DESC_RE = re.compile(
 
 def is_vulnerable_demo_block(block: CodeBlock) -> bool:
     """Return True for Near-Miss (`// ❌` / `compile_fail`) or explicitly marked vulnerable demos."""
-    first_line = next((s for ln in block.body.splitlines() if (s := ln.strip()) and not s.startswith("// [")), "")
     return (
-        (first_line.startswith("//") and first_line[2:].lstrip().startswith("❌"))
+        has_leading_vulnerable_marker(block.body, include_allow_comment=True)
         or ("compile_fail" in {tok.lower() for tok in block.info_tokens})
-        or bool(_VULNERABLE_DEMO_MARKER_RE.search(block.body))
-        or bool(SECURITY_DRIFT_LINT_ALLOW_RE.search(block.body))
     )
 
 
@@ -269,6 +261,8 @@ def verify_ssrf_numeric_ip_pinning_guardrails(
     skip_cfg_test: bool = False,
 ) -> None:
     """Require numeric-IP literal, `*.localhost`, legacy IPv4, and port-pin parity validation in SSRF pinning helpers."""
+    if not any(tok in raw_code for tok in ("fetch_webhook", "validate_pinned_webhook_target", "validate_webhook_target", "verify_pinned_url", "resolve")):
+        return
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     masked = lex_rust2024_via_audit(effective).masked_code
     is_exercise_stub = loc.startswith("exercises/") and bool(_SSRF_TODO_STUB_RE.search(masked))
@@ -356,7 +350,7 @@ def verify_cve_factual_guardrails(
     errors: List[str],
 ) -> None:
     """Reject known factual CVE misattributions across all course Markdown files."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
 
     m_28363 = _CVE_2026_28363_RE.search(text)
     if m_28363 and _CLAWJACKED_RE.search(text):

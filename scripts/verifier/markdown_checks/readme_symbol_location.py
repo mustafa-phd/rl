@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.cargo_checks.collect_exercise_crate import extract_candidate_rust_symbols
 from verifier.core import strip_fenced_blocks_for_links
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import snapshot_read_text, snapshot_resolved_root
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix, snapshot_resolved_root
 
 
 _FILE_SYMBOL_ATTR_PREFIX_RE = re.compile(
@@ -185,7 +185,7 @@ def _resolve_attributed_rs_path(
         return None
 
     try:
-        rel_parts = candidate.relative_to(resolved_root).parts
+        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(candidate, resolved_root)).parts
     except ValueError:
         return None
     if not candidate.is_file() or "src" not in rel_parts or "tests" in rel_parts:
@@ -201,7 +201,7 @@ def _find_actual_defining_sibling(
 ) -> Optional[str]:
     """Search sibling `.rs` files under the same crate's `src/` dir for `sym`."""
     try:
-        rel_parts = rs_path.relative_to(resolved_root).parts
+        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, resolved_root)).parts
     except ValueError:
         return None
     if len(rel_parts) < 3 or rel_parts[0] not in ("exercises", "examples"):
@@ -219,7 +219,7 @@ def _find_actual_defining_sibling(
             if cand == rs_path:
                 continue
             if _symbol_defined_in_file(sym, _get_file_defined_symbols(cand, cache)):
-                return cand.relative_to(resolved_root).as_posix()
+                return snapshot_rel_posix(cand, resolved_root)
     return None
 
 
@@ -238,7 +238,7 @@ def verify_level_readme_symbol_locations(
         readme = level_dir / "README.md"
         if not readme.is_file():
             continue
-        rel_readme = readme.relative_to(repo_root).as_posix()
+        rel_readme = snapshot_rel_posix(readme, repo_root)
         owning_ex_dir = _find_owning_exercise_dir(repo_root, level_dir.name)
         text = snapshot_read_text(readme)
 
@@ -259,7 +259,7 @@ def verify_level_readme_symbol_locations(
                 if not candidates and not crate_candidates:
                     continue
                 defined = _get_file_defined_symbols(rs_path, file_cache)
-                rel_rs = rs_path.relative_to(resolved_root).as_posix()
+                rel_rs = snapshot_rel_posix(rs_path, resolved_root)
                 for sym in candidates:
                     if sym in _NON_LOCAL_README_TERMS:
                         continue

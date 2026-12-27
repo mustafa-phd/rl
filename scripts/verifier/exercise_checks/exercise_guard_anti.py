@@ -12,7 +12,7 @@ from verifier.rust_audit import (
     get_rust_symbol_index,
     lex_rust2024_via_audit,
 )
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_zero_dependency import (
     _DRILL_SUITE_GUARD_CALL_RE, _FORBIDDEN_BODY_COMPACT_RE, _GUARD_CALLBACK_IDENT_RE,
@@ -55,10 +55,10 @@ def verify_exercise_guard_anti_regression(
         return
 
     for rs_path in snapshot_iter_rs_files(exercises_dir):
-        rel_parts = rs_path.relative_to(exercises_dir).parts
+        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
         if "target" in rel_parts or ".git" in rel_parts:
             continue
-        rel = rs_path.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(rs_path, repo_root)
         try:
             raw_text = snapshot_read_text(rs_path)
         except OSError as exc:
@@ -133,7 +133,7 @@ def verify_exercise_guard_anti_regression(
             ),
         ]
         for target_path, reason in required_wiring_files:
-            rel = target_path.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(target_path, repo_root)
             if not target_path.is_file():
                 errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
                 continue
@@ -194,7 +194,7 @@ def _check_starter_guard_default_features(
         manifest = crate_dir / "Cargo.toml"
         if not manifest.is_file():
             continue
-        rel = manifest.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(manifest, repo_root)
         try:
             data = load_manifest(manifest)
         except (TOMLDecodeError, OSError) as exc:
@@ -238,7 +238,7 @@ def _check_non_exhaustive_enum_guards(
 
         non_exhaustive_enums: List[Tuple[pathlib.Path, str]] = []
         for rs_path in snapshot_iter_rs_files(src_dir):
-            rel_parts = rs_path.relative_to(exercises_dir).parts
+            rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
             if "target" in rel_parts or ".git" in rel_parts:
                 continue
             sym_idx = get_rust_symbol_index(rs_path)
@@ -255,7 +255,7 @@ def _check_non_exhaustive_enum_guards(
             if not sub_dir.is_dir():
                 continue
             for rs_path in snapshot_iter_rs_files(sub_dir):
-                rel_parts = rs_path.relative_to(exercises_dir).parts
+                rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_path, exercises_dir)).parts
                 if "target" in rel_parts or ".git" in rel_parts:
                     continue
                 try:
@@ -271,7 +271,7 @@ def _check_non_exhaustive_enum_guards(
                 rf"(?:assert_non_exhaustive|type_has_non_exhaustive)\s*\([^;]*\"{re.escape(enum_name)}\""
             )
             if not guard_re.search(combined_text):
-                rel = rs_path.relative_to(repo_root).as_posix()
+                rel = snapshot_rel_posix(rs_path, repo_root)
                 errors.append(
                     f"{rel}: non-exhaustive-guard lint: `#[non_exhaustive]` enum `{enum_name}` "
                     f"in `{crate_dir.name}` is not guarded by `assert_non_exhaustive` or "
@@ -398,7 +398,7 @@ def verify_ex01_level1_syntax_only(
                     chars[k] = " "
         non_test = "".join(chars)
 
-        rel = rs_path.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(rs_path, repo_root)
         for label, pattern in _EX01_FORBIDDEN_SYNTAX_PATTERNS:
             m = pattern.search(non_test)
             if m:

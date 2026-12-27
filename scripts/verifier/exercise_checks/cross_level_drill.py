@@ -14,6 +14,7 @@ from verifier.cargo_checks import (
 from verifier.core import (
     ACTIVE_NO_STD_RE,
     BLOCKQUOTE_PREFIX_RE,
+    BRACKETED_RS_FILE_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
     DETAILS_OPEN_TAG_RE,
     HTML_DETAILS_SUMMARY_RE,
@@ -21,9 +22,10 @@ from verifier.core import (
     MARKDOWN_HR_RE,
     MARKDOWN_LIST_ITEM_RE,
     extract_fenced_blocks,
+    RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
 from .extract_challenge_requested import (
@@ -64,7 +66,7 @@ def verify_cross_level_drill_anti_spoilers(
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = md_file.relative_to(repo_root).as_posix()
+            rel_md = snapshot_rel_posix(md_file, repo_root)
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
@@ -138,7 +140,7 @@ def verify_drill_harness_guard_coverage(
                     has_driver_guard = True
                 match = _DRILL_LEGACY_BINARY_RE.search(masked)
                 if match:
-                    rel_path = rs_file.relative_to(repo_root).as_posix()
+                    rel_path = snapshot_rel_posix(rs_file, repo_root)
                     legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
 
         if not has_driver_guard:
@@ -183,7 +185,7 @@ def verify_no_exercise_test_fallback_engines(
             masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
             m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
             if m is not None:
-                rel = rs_file.relative_to(repo_root).as_posix()
+                rel = snapshot_rel_posix(rs_file, repo_root)
                 errors.append(
                     f"{rel}: exercise-test-fallback lint: forbidden `{m.group(0).strip()}` "
                     "dual/fallback test engine branch in `exercises/ex-*/tests/`; use a single "
@@ -191,7 +193,6 @@ def verify_no_exercise_test_fallback_engines(
                 )
 
 
-_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
 
 
 def verify_drill_stub_rejection(
@@ -304,7 +305,7 @@ def verify_drill_stub_rejection(
                         continue
 
                     combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
-                    reported_failed = set(_DRILL_SUITE_FAILED_FILE_RE.findall(combined_out))
+                    reported_failed = set(BRACKETED_RS_FILE_RE.findall(combined_out))
                     if reported_failed and df.name not in reported_failed:
                         errors.append(
                             f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
@@ -329,7 +330,6 @@ _PROSE_DRIFT_PUB_TYPE_RE = re.compile(
 _PROSE_DRIFT_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
 
 
-_PROSE_DRIFT_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 
 _PROSE_DRIFT_LAB_MENTION_RE = re.compile(
@@ -384,7 +384,7 @@ def _collect_exercise_public_types(
         source = snapshot_read_text(rs_file)
         if repo_root is not None:
             try:
-                rel_src = rs_file.relative_to(repo_root).as_posix()
+                rel_src = snapshot_rel_posix(rs_file, repo_root)
             except ValueError:
                 rel_src = rs_file.as_posix()
         else:

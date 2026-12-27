@@ -59,7 +59,17 @@ class RustLexResult:
     comment_spans: Tuple[RustCommentSpan, ...]
     literal_spans: Tuple[Tuple[int, int], ...]
     attr_spans: Tuple[Tuple[int, int], ...]
-    line_ranges: Tuple[Tuple[int, int], ...]
+    _line_ranges: Optional[Tuple[Tuple[int, int], ...]] = dataclasses.field(
+        default=None, repr=False, compare=False
+    )
+
+    @property
+    def line_ranges(self) -> Tuple[Tuple[int, int], ...]:
+        cached = self._line_ranges
+        if cached is None:
+            cached = compute_line_ranges(self.source)
+            object.__setattr__(self, "_line_ranges", cached)
+        return cached
 
 
 @dataclasses.dataclass(frozen=True)

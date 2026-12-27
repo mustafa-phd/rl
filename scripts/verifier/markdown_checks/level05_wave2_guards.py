@@ -19,6 +19,7 @@ from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.rust_audit import strip_line_comments
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import is_vulnerable_demo_block
+from verifier.snapshot import snapshot_rel_posix
 
 _TWO_256_RE = re.compile(
     r"(?:2\s*(?:\^|\*\*)\s*\{?\s*256\s*\}?|2²⁵⁶|\b256[- ]?(?:bit|بت)\b)",
@@ -69,7 +70,7 @@ def verify_256bit_atoms_myth(
     errors: List[str],
 ) -> None:
     """Reject prose claiming `2^256` exceeds the number of atoms in the observable universe."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
     for line_no, line in strip_fenced_blocks_for_links(text):
         if (
             _TWO_256_RE.search(line)
@@ -92,7 +93,7 @@ def verify_dataloader_new_caching_myth(
     errors: List[str],
 ) -> None:
     """Reject prose or non-vulnerable Rust snippets claiming `DataLoader::new` caches results."""
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
 
     for line_no, line in strip_fenced_blocks_for_links(text):
         if (

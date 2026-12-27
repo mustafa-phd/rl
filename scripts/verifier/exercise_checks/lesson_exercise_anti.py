@@ -14,7 +14,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     _GENERIC_IMPL_METHOD_NAMES, _STRUCT_DEF_RE, collect_exercise_todo_free_fns,
@@ -67,7 +67,7 @@ def _collect_drill_target_symbols(
         if not rs_file.is_file():
             continue
         rel = (
-            rs_file.relative_to(repo_root).as_posix()
+            snapshot_rel_posix(rs_file, repo_root)
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -201,7 +201,7 @@ def verify_lesson_exercise_anti_spoilers(
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
-            rel_md = md_file.relative_to(repo_root).as_posix()
+            rel_md = snapshot_rel_posix(md_file, repo_root)
             challenge_ranges = _extract_challenge_line_ranges(text)
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens

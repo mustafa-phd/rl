@@ -10,7 +10,7 @@ import pathlib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import LEVEL_DIR_NUM_RE, collect_markdown_files, strip_fenced_blocks_for_links
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .adjacent_fenced_blocks import _is_lesson_file
 
@@ -155,7 +155,7 @@ def _resolve_nav_target(
         return None
     try:
         resolved = (lesson_path.parent / path_part).resolve()
-        return resolved.relative_to(resolved_root).as_posix()
+        return snapshot_rel_posix(resolved, resolved_root)
     except ValueError:
         return None
 
@@ -376,7 +376,7 @@ def verify_lesson_nav_chain(
     for md_file in candidate_lessons:
         if not md_file.is_file():
             continue
-        rel = md_file.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if not _is_lesson_file(rel):
             continue
         lessons.append((rel.as_posix(), md_file))

@@ -60,7 +60,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_WAVE2_DOC_HEADING_RE', '_WAVE2_DRILL_FIX_SYNTAX_PATTERNS',
         '_WAVE2_DRILL_GIVEAWAY_PATTERNS', '_WAVE2_DRILL_REPR_ATTR_RE',
         '_WAVE2_DRILL_UNSAFE_ATTR_RE', '_WAVE2_GENERIC_STRUCT_HEAD_RE',
-        '_WAVE2_SAFETY_COMMENT_RE', '_WAVE2_SAFETY_DOC_HEADING_RE', '_WAVE2_SEALED_MOD_RE',
+        '_WAVE2_SAFETY_COMMENT_RE', '_WAVE2_SAFETY_DOC_HEADING_RE',
         '_WAVE2_SEALED_TRAIT_RE', '_extract_typestate_symbols_in_source', '_normalize_rust_attr',
         'verify_exercise_compile_fail_probe_parity',
         'verify_exercise_typestate_compile_fail_coverage', 'verify_starter_tests_fail',
@@ -95,9 +95,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.challenge_solution_parity': ('verify_lesson_challenge_solution_parity', 'verify_lesson_walkthrough_consistency'),
     '.cross_level_drill': (
         'PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS', '_DRILL_HARNESS_DRIVER_RE',
-        '_DRILL_LEGACY_BINARY_RE', '_DRILL_SUITE_FAILED_FILE_RE', '_EXERCISE_TEST_FALLBACK_RE',
+        '_DRILL_LEGACY_BINARY_RE', '_EXERCISE_TEST_FALLBACK_RE',
         '_PROSE_DRIFT_BACKTICK_SPAN_RE', '_PROSE_DRIFT_CHALLENGE_HEADING_RE',
-        '_PROSE_DRIFT_DETAILS_CLOSE_RE', '_PROSE_DRIFT_DETAILS_OPEN_RE', '_PROSE_DRIFT_IDENT_RE',
+        '_PROSE_DRIFT_DETAILS_CLOSE_RE', '_PROSE_DRIFT_DETAILS_OPEN_RE',
         '_PROSE_DRIFT_LAB_MENTION_RE', '_PROSE_DRIFT_NAV_LINE_RE', '_PROSE_DRIFT_PUB_TYPE_RE',
         '_collect_exercise_public_types', '_collect_prose_drift_exempt_lines',
         'verify_cross_level_drill_anti_spoilers', 'verify_drill_harness_guard_coverage',
@@ -114,6 +114,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.embedded_drill_solutions': (
         '_L09_ANTI_SPOILER_PATTERNS', '_L09_DEBUG_IMPL_RE', '_L09_SECRET_TUPLE_32_RE',
         '_collect_drill_string_probes_for_file', '_collect_src_todo_probes_for_file',
+        'collect_exercise_drill_prewarm_literals',
         'verify_embedded_drill_solutions_and_l05_anti_spoilers',
     ),
     '.level09_structural_anti': (

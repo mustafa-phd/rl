@@ -13,6 +13,7 @@ from verifier.core import (
     STRICT_MAX_RUST_LINE_CHARS, is_fence_close, parse_fence_open,
 )
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.snapshot import snapshot_rel_posix
 
 
 def verify_rust_block_length(
@@ -22,7 +23,7 @@ def verify_rust_block_length(
     max_lines: int = DEFAULT_MAX_RUST_BLOCK_LINES,
 ) -> None:
     """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
-    rel = block.file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
     effective_max = max_lines
     if max_lines <= 0:
         errors.append(
@@ -413,7 +414,7 @@ def verify_rust_block_line_length(
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
 ) -> None:
     """Enforce jammed-line, multi-declaration, and unconditional AST/token anti-golfing rules."""
-    rel = block.file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
     if max_chars <= 0:
         errors.append(f"{rel}:{block.line_no}: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
         max_chars = DEFAULT_MAX_RUST_LINE_CHARS
@@ -483,7 +484,7 @@ def verify_lesson_rust_line_lengths(
 ) -> None:
     """Run jammed-line and unconditional anti-golfing checks across a lesson's Rust blocks."""
     if max_chars <= 0:
-        rel = file_path.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
         errors.append(f"{rel}:1: jammed-rust-line lint: invalid max_chars={max_chars}; using {DEFAULT_MAX_RUST_LINE_CHARS}")
         max_chars = DEFAULT_MAX_RUST_LINE_CHARS
     for block in rust_blocks:
@@ -550,7 +551,7 @@ def verify_consecutive_rust_block_walls(
         return
 
     lines = text.splitlines()
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
 
     def _block_end(block: CodeBlock) -> int:
         return block.end_line if block.end_line > 0 else block.line_no + len(block.body.splitlines()) + 1

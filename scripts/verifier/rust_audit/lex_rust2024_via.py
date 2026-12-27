@@ -32,7 +32,7 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
             comment_spans=(),
             literal_spans=(),
             attr_spans=(),
-            line_ranges=((0, 0),),
+            _line_ranges=((0, 0),),
         )
     # Fast path for already-masked code slices that contain no comments, quotes, or attributes.
     if (
@@ -49,7 +49,6 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
             comment_spans=(),
             literal_spans=(),
             attr_spans=(),
-            line_ranges=compute_line_ranges(code),
         )
     snap = get_active_snapshot()
     if snap is not None:

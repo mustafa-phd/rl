@@ -10,15 +10,16 @@ from typing import Dict, List, Optional, Set
 from verifier.cargo_checks import CrateSymbolIndex, WorkspaceCargoCatalog
 from verifier.cli.args import parse_cli_args
 from verifier.core import Stats, extract_fenced_blocks
+from verifier.exercise_checks import collect_exercise_drill_prewarm_literals
 from verifier.markdown_checks import parse_source_url_levels
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import RepoSnapshot, snapshot_read_text, use_snapshot
+from verifier.snapshot import RepoSnapshot, snapshot_read_text, snapshot_rel_posix, use_snapshot
 
 
 def _matches_only_levels(
     file_path: pathlib.Path, repo_root: pathlib.Path, only_levels: Set[str]
 ) -> bool:
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if len(rel.parts) < 2:
         return False
     top = rel.parts[0].lower()
@@ -93,6 +94,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     for blk in extract_fenced_blocks(md_file, md_text):
                         if is_rust_fence_info(blk.info) and blk.body:
                             prewarm_bodies.append(blk.body)
+                if not only_levels:
+                    prewarm_bodies.extend(collect_exercise_drill_prewarm_literals(repo_root))
                 cli_mod.prewarm_snapshot_snippets(
                     snapshot, prewarm_bodies, include_security_checks=True
                 )

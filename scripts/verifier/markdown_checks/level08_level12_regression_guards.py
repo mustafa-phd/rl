@@ -29,6 +29,7 @@ from verifier.core import (
     split_top_level_commas,
     extract_fenced_blocks,
     strip_fenced_blocks_for_links,
+    MOD_SEALED_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
@@ -38,7 +39,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.security_checks import is_vulnerable_demo_block
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 _L08_04_REL = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _L12_DIR = "level-12-formal-verification-and-capstone"
@@ -51,7 +52,6 @@ _CAPSTONE_SOLUTION_DETAILS_RE = re.compile(
     re.DOTALL,
 )
 _CAPSTONE_MOD_GATE_RE = re.compile(r"\bmod\s+capstone_gate\b")
-_CAPSTONE_MOD_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
 _CAPSTONE_SETTLE_AUTH_RE = re.compile(
     r"\bfn\s+settle\s*\([^)]*Order\s*<\s*Authorized\s*>",
     re.DOTALL,
@@ -200,7 +200,7 @@ def verify_vfmadd231ps_accuracy_guard(
 ) -> None:
     """Ensure Level 8.4 never claims plain `acc[i] += x[i] * y[i]` auto-emits `vfmadd231ps`
     without `mul_add` + `+fma`."""
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     if rel_posix != _L08_04_REL:
         return
     if not _VFMADD_RE.search(text):
@@ -264,7 +264,7 @@ def verify_level12_sealed_handshake_markdown_guard(
     errors: List[str],
 ) -> None:
     """Ensure Lesson 12.4 retains the `Authenticated` state and `try_authenticate` transition."""
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     if rel_posix != _L12_04_REL:
         return
     if "Authenticated" not in text:
@@ -286,7 +286,7 @@ def verify_level12_capstone_solution_guard(
     errors: List[str],
 ) -> None:
     """Ensure Lesson 12.5 `<details>` capstone solution enforces sealed typestate invariants."""
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     if rel_posix != _L12_05_REL:
         return
     match = _CAPSTONE_SOLUTION_DETAILS_RE.search(text)
@@ -313,7 +313,7 @@ def verify_level12_capstone_solution_guard(
             f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must include "
             "`#![forbid(unsafe_code)]`"
         )
-    if not _CAPSTONE_MOD_SEALED_RE.search(solution_rust):
+    if not MOD_SEALED_RE.search(solution_rust):
         errors.append(
             f"{rel_posix}: level12-capstone-solution lint: `<details>` solution must define "
             "`mod sealed` for its typestate trait"
@@ -337,7 +337,7 @@ def verify_level08_level12_markdown_regression_guards(
     errors: List[str],
 ) -> None:
     """Run all Level 8 & Level 12 Markdown anti-regression guards on a single lesson file."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     verify_vfmadd231ps_accuracy_guard(file_path, text, repo_root, errors)
     verify_level12_sealed_handshake_markdown_guard(file_path, text, repo_root, errors)
@@ -388,7 +388,7 @@ def verify_level08_level12_repo_regression_guards(
         for rs_file in snapshot_iter_rs_files(l08_src):
             if rs_file.name.endswith(("_tests.rs", "_test.rs")):
                 continue
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             verify_normalize_path_code_guard(
                 snapshot_read_text(rs_file), rel_posix, errors, skip_cfg_test=True
             )
@@ -403,7 +403,7 @@ def verify_level08_level12_repo_regression_guards(
         for rs_file in snapshot_iter_rs_files(src_dir):
             if rs_file.name.endswith(("_tests.rs", "_test.rs")):
                 continue
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             verify_logical_blindness_code_guard(
                 snapshot_read_text(rs_file), rel_posix, errors, skip_cfg_test=True
             )

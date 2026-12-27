@@ -7,7 +7,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import FN_MAIN_RE, is_fence_close
-from verifier.snapshot import is_course_track_dir
+from verifier.snapshot import is_course_track_dir, snapshot_rel_posix
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
 
@@ -49,7 +49,7 @@ def verify_bincode_ban_markdown(
     deprecated/abandoned, or `لا تستخدم`/`تجنّب`) or inside explicit anti-pattern blocks
     (`// ❌` / `# ❌`) are allowed.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not _is_bincode_ban_target(rel):
         return
     if not _BINCODE_WORD_RE.search(text):
@@ -141,7 +141,7 @@ def verify_clippy_lint_group_accuracy(
 
     Both lints belong to `clippy::restriction`, not `clippy::pedantic`.
     """
-    rel = md_file.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
     if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
     if not _CLIPPY_RESTRICTION_LINTS_RE.search(text):

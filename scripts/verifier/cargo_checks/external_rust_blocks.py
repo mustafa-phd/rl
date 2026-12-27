@@ -17,7 +17,7 @@ from verifier.core import (
     parse_workspace_members, rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, is_course_track_readme, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, OPTIONAL_NON_WORKSPACE_CRATES,
@@ -64,7 +64,7 @@ def verify_external_rust_blocks(
             has_runnable_blocks = True
             break
         if ctype == "bin":
-            rel_posix = block.file_path.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(block.file_path, repo_root)
             masked = lex_rust2024_via_audit(block.body).masked_code
             used_idents = set(_EXT_IDENT_RE.findall(masked))
             if _should_execute_external_bin(block, rel_posix, masked, used_idents):
@@ -147,7 +147,7 @@ def verify_root_manifest_paths(
     errors: List[str],
 ) -> None:
     """Reject parent-relative `--manifest-path ../`, `../examples/*.sh`, and `cd level-NN-...` in level docs."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
 
@@ -266,7 +266,7 @@ def verify_all_features_flag_usage(
     """Reject `--all-features` on `-p <crate>` commands in Markdown when the crate defines no `[features]` section."""
     if not crate_features_map or "--all-features" not in text:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     lines = text.splitlines()
     in_fence = False
     fence_char = ""

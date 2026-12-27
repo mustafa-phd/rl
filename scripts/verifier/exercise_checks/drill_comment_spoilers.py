@@ -9,7 +9,7 @@ from verifier.core import ANTI_SPOILER_EXERCISE_DIR_RE, ANTI_SPOILER_LEVEL_DIR_R
 from verifier.rust_audit import (
     get_rust_symbol_index, inspect_exercise_via_audit, lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .starter_tests_fail import (
     _WAVE2_DOC_HEADING_RE, _WAVE2_DRILL_FIX_SYNTAX_PATTERNS, _WAVE2_DRILL_GIVEAWAY_PATTERNS,
@@ -38,7 +38,7 @@ def verify_drill_comment_spoilers(
     for drill_path in sorted(exercises_dir.glob("ex-*/drills/*.rs")):
         if not drill_path.is_file():
             continue
-        rel = drill_path.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(drill_path, repo_root)
         src = snapshot_read_text(drill_path)
         lex = lex_rust2024_via_audit(src)
 
@@ -162,7 +162,7 @@ def collect_exercise_todo_free_fns(
         if not rs_file.is_file():
             continue
         rel = (
-            rs_file.relative_to(repo_root).as_posix()
+            snapshot_rel_posix(rs_file, repo_root)
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -276,7 +276,7 @@ def collect_exercise_todo_impl_methods(
         if not rs_file.is_file():
             continue
         rel = (
-            rs_file.relative_to(repo_root).as_posix()
+            snapshot_rel_posix(rs_file, repo_root)
             if repo_root is not None
             else rs_file.as_posix()
         )
@@ -325,7 +325,7 @@ def collect_exercise_todo_trait_methods(
         if not rs_file.is_file():
             continue
         rel = (
-            rs_file.relative_to(repo_root).as_posix()
+            snapshot_rel_posix(rs_file, repo_root)
             if repo_root is not None
             else rs_file.as_posix()
         )

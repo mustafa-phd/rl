@@ -8,7 +8,7 @@ import pathlib
 import re
 from typing import List, Optional, Tuple
 from verifier.parsers import parse_fence_info_tokens
-from verifier.snapshot import get_active_snapshot
+from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
 
 from .basic_syntax_reteach_rule import CrossLevelTopicOwnershipRule
 
@@ -402,7 +402,7 @@ def extract_fenced_blocks(
     ]
 
     if unclosed_start is not None and errors is not None:
-        rel = file_path.relative_to(repo_root) if repo_root is not None else file_path
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root)) if repo_root is not None else file_path
         errors.append(f"{rel}:{unclosed_start}: unclosed fenced code block")
 
     return blocks

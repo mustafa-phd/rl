@@ -6,8 +6,8 @@ import pathlib
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, extract_fenced_blocks
-from verifier.rust_audit import strip_line_comments
+from verifier.core import (CodeBlock, DETAILS_CLOSE_TAG_RE, extract_all_fn_bodies, extract_fenced_blocks)
+from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 
 _LEVEL_05_DIR = "level-05-web-and-databases"
 _L05_BLACK_BOX_FILES = frozenset(
@@ -39,7 +39,6 @@ _BLACK_BOX_CT_OP_RE = re.compile(r"(?:\^|==|!=|\bct_eq\s*\()")
 _STRING_LITERAL_RE = re.compile(r'r#*"[^"]*"#*|"(?:\\.|[^"\\])*"')
 _LOCAL_HEADING_BOUNDARY_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
 _DETAILS_OPEN_RE = re.compile(r"<\s*details\b", re.I)
-_DETAILS_CLOSE_RE = re.compile(r"</\s*details\s*>", re.I)
 
 
 def has_local_black_box_disclaimer(text: str, block: CodeBlock) -> bool:
@@ -54,7 +53,7 @@ def has_local_black_box_disclaimer(text: str, block: CodeBlock) -> bool:
     before: List[str] = []
     for idx in range(start_idx - 1, max(-1, start_idx - 19), -1):
         ln = lines[idx]
-        if _DETAILS_CLOSE_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
+        if DETAILS_CLOSE_TAG_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
             break
         before.append(ln)
         if _DETAILS_OPEN_RE.search(ln):
@@ -66,7 +65,7 @@ def has_local_black_box_disclaimer(text: str, block: CodeBlock) -> bool:
         if _DETAILS_OPEN_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
             break
         after.append(ln)
-        if _DETAILS_CLOSE_RE.search(ln):
+        if DETAILS_CLOSE_TAG_RE.search(ln):
             break
 
     local_ctx = "\n".join(reversed(before)) + "\n" + block.body + "\n" + "\n".join(after)
@@ -186,13 +185,18 @@ def verify_l06_wave10a_guards(
                 "`HardenedRelease::approve` must require sealed `NonRootContainer` rather than raw `uid: u32`"
             )
         if "fn parse_authority(" in code and ".parse" in code:
-            digit_pos = code.find("is_ascii_digit")
-            parse_pos = code.find(".parse")
-            if digit_pos == -1 or digit_pos > parse_pos:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`parse_authority` must validate `is_ascii_digit()` before `.parse()` to reject `+443`"
-                )
+            masked_block = lex_rust2024_via_audit(block.body).masked_code
+            for pa_body in extract_all_fn_bodies(masked_block, "parse_authority"):
+                if ".parse" not in pa_body:
+                    continue
+                digit_pos = pa_body.find("is_ascii_digit")
+                parse_pos = pa_body.find(".parse")
+                if digit_pos == -1 or digit_pos > parse_pos:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                        "`parse_authority` must validate `is_ascii_digit()` before `.parse()` to reject `+443`"
+                    )
+                    break
         has_ct_rot = (
             _has_black_box_ct_expr(code)
             or "subtle::ConstantTimeEq" in code

@@ -13,9 +13,10 @@ from verifier.core import (
     is_fence_close,
     parse_fence_open,
     extract_fenced_blocks,
+    DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .extract_challenge_requested import (
     _extract_lesson_challenge_spans,
@@ -43,7 +44,6 @@ from .lesson_exercise_anti import (
 )
 
 
-_DETAILS_CLOSE_RE = re.compile(r"</details\s*>", re.I)
 _APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\b")
 _APPENDIX_REF_RE = re.compile(r"(?:الملحق|\bappendix\b)", re.I)
 _NEXT_H2_RE = re.compile(r"^##\s+")
@@ -60,7 +60,6 @@ _COPY_NEGATION_RE = re.compile(
     re.I,
 )
 _MULTIWORD_PASCAL_RE = re.compile(r"^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$")
-_RUST_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _STD_PATH_PREFIX_RE = re.compile(r"\b(?:std|core|alloc)::(?:[a-z_][a-z0-9_]*::)+")
 _MOD_PATH_PREFIX_RE = re.compile(r"\b(?:[a-z_][a-z0-9_]*::)+(?=[A-Z])")
 _LIFETIME_REF_RE = re.compile(r"&'[a-z_][a-z0-9_]*\s+")
@@ -286,12 +285,12 @@ def _extract_details_spans_in_range(
             if _CHALLENGE_DETAILS_OPEN_RE.search(line):
                 det_start = idx
                 prose_chunks.append(line)
-                if _DETAILS_CLOSE_RE.search(line):
+                if DETAILS_CLOSE_TAG_RE.search(line):
                     spans.append((det_start, idx))
                     det_start = None
         else:
             prose_chunks.append(line)
-            if _DETAILS_CLOSE_RE.search(line):
+            if DETAILS_CLOSE_TAG_RE.search(line):
                 spans.append((det_start, idx))
                 det_start = None
 
@@ -410,7 +409,7 @@ def verify_lesson_challenge_solution_parity(
 
         free_defs, impl_defs, trait_defs = _collect_solution_ast_signatures(solution_blocks)
         req_free_p, req_impl_p, req_trait_p = _extract_challenge_requested_params(prompt)
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
 
         for fn_name, exp_ret in sorted(req_free.items()):
             actual_sigs = free_defs.get(fn_name) or [
@@ -502,7 +501,7 @@ def verify_lesson_walkthrough_consistency(
        `## خطأ شائع` sections and absent from all lesson code blocks and surrounding prose."""
     for md_file in _iter_lesson_files(repo_root, lesson_files):
         text = snapshot_read_text(md_file)
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
         blocks = extract_fenced_blocks(md_file, text)
 
         struct_has_copy: Dict[str, bool] = {}
@@ -513,7 +512,7 @@ def verify_lesson_walkthrough_consistency(
             if not tokens or tokens[0] != "rust":
                 continue
             lex = lex_rust2024_via_audit(block.body)
-            lesson_code_idents.update(_RUST_IDENT_RE.findall(lex.masked_code))
+            lesson_code_idents.update(RUST_IDENT_WORD_RE.findall(lex.masked_code))
             expectation, _ = classify_block(block)
             if expectation in ("compile_fail", "runtime_fail"):
                 continue
@@ -534,7 +533,7 @@ def verify_lesson_walkthrough_consistency(
         other_prose_idents: Set[str] = set()
         for ln, line in non_fence_lines.items():
             if ln not in walkthrough_lines:
-                other_prose_idents.update(_RUST_IDENT_RE.findall(line))
+                other_prose_idents.update(RUST_IDENT_WORD_RE.findall(line))
 
         for ln in sorted(walkthrough_lines):
             line = non_fence_lines.get(ln, "")

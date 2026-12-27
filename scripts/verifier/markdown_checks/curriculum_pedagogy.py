@@ -7,7 +7,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import is_course_lesson_path
+from verifier.snapshot import is_course_lesson_path, snapshot_rel_posix
 
 from .pedagogical_ordering import (
     CURRICULUM_PEDAGOGY_RATCHET, DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
@@ -37,7 +37,7 @@ def verify_curriculum_pedagogy(
     - fails if a baselined lesson now has fewer violations than recorded (stale baseline),
     - enforces a strict 0-violation limit for all lessons not in `ratchet_table`.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if not is_course_lesson_path(rel):
         return
@@ -89,7 +89,7 @@ def verify_l10_l12_no_typestate_allow_pragmas(
     errors: List[str],
 ) -> None:
     """Ban `// typestate-lint: allow` and `// security-drift-lint: allow` pragmas across all 12 levels."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return

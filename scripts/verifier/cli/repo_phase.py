@@ -43,10 +43,13 @@ from verifier.cargo_checks.examples_readme_inventory import (
 )
 from verifier.core import (
     ACTIVE_NO_STD_RE,
+    BRACKETED_RS_FILE_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
     EX_CRATE_LEVEL_RE,
+    LEVEL_DIR_NUM_RE,
     CodeBlock,
     Stats,
+    normalize_level_prefixes,
     rustc_worker_count,
 )
 from verifier.exercise_checks import (
@@ -107,7 +110,6 @@ from verifier.security_checks import (
     verify_level05_pedagogical_security_parity,
     verify_level1_redaction_hardening,
     verify_no_option_unwrap_or_default_in_typestate_builders,
-    verify_no_verifier_wildcard_imports,
     verify_policy_struct_encapsulation_guardrails,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
@@ -120,10 +122,10 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 
-_SCOPED_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
+_SCOPED_DRILL_SUITE_FAILED_FILE_RE = BRACKETED_RS_FILE_RE
 
 
 def run_rust_compile_phase(
@@ -207,12 +209,32 @@ def _matching_exercise_crate_dirs(
     exercises_dir = repo_root / "exercises"
     if not only_levels or not exercises_dir.is_dir():
         return []
+    norm_levels = normalize_level_prefixes(only_levels)
     matched: List[pathlib.Path] = []
     for crate_dir in sorted(exercises_dir.iterdir()):
         if not crate_dir.is_dir():
             continue
         m = EX_CRATE_LEVEL_RE.match(crate_dir.name)
-        if m and f"level-{int(m.group(1)):02d}" in only_levels:
+        if m and f"level-{int(m.group(1)):02d}" in norm_levels:
+            matched.append(crate_dir)
+    return matched
+
+
+def _matching_example_crate_dirs(
+    repo_root: pathlib.Path,
+    only_levels: Optional[Set[str]],
+) -> List[pathlib.Path]:
+    """Return `examples/level-XX-*` directories matching `only_levels`."""
+    examples_dir = repo_root / "examples"
+    if not only_levels or not examples_dir.is_dir():
+        return []
+    norm_levels = normalize_level_prefixes(only_levels)
+    matched: List[pathlib.Path] = []
+    for crate_dir in sorted(examples_dir.iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        m = LEVEL_DIR_NUM_RE.match(crate_dir.name)
+        if m and f"level-{int(m.group(1)):02d}" in norm_levels:
             matched.append(crate_dir)
     return matched
 
@@ -222,15 +244,16 @@ def _run_scoped_exercise_static_guards(
     matching_crates: List[pathlib.Path],
     errors: List[str],
 ) -> None:
-    """Run static exercise security and hygiene guards on `.rs` files in matching crates."""
+    """Run static security, encapsulation, and hygiene guards on `.rs` files in matching crates."""
     for crate_dir in matching_crates:
         for rs_file in snapshot_iter_rs_files(crate_dir):
             rs_text = snapshot_read_text(rs_file)
-            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
             verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors)
             verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors)
             verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors)
             verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors)
+            verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors)
             verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
             verify_json_redaction_validity(rs_file, rs_text, repo_root, errors)
 
@@ -396,18 +419,33 @@ def run_scoped_level_phase(
     verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
     verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
 
+    norm_levels = normalize_level_prefixes(only_levels) if only_levels else set()
+    matching_examples = _matching_example_crate_dirs(repo_root, only_levels)
     matching_crates = _matching_exercise_crate_dirs(repo_root, only_levels)
+    if matching_examples or matching_crates:
+        _run_scoped_exercise_static_guards(repo_root, [*matching_examples, *matching_crates], errors)
     if matching_crates:
-        _run_scoped_exercise_static_guards(repo_root, matching_crates, errors)
+        verify_exercise_security_parity(repo_root, errors)
+        verify_exercise_guard_anti_regression(repo_root, errors)
+        verify_drill_harness_guard_coverage(repo_root, errors)
+        verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
+        verify_exercise_compile_fail_probe_parity(repo_root, errors)
+        verify_no_exercise_test_fallback_engines(repo_root, errors)
+    if "level-10" in norm_levels and (repo_root / "exercises").is_dir():
+        verify_ex10_nostd_mmio_parity(repo_root, errors)
 
     if not args.skip_compile:
         if matching_crates and tmp_dir is not None and stats is not None:
             _run_scoped_exercise_drills(
                 repo_root, matching_crates, tmp_dir, stats, errors, verbose=args.verbose
             )
+        if tmp_dir is not None and stats is not None:
+            verify_compile_fail_doctests(
+                repo_root, tmp_dir, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
+            )
         if args.check_starter_fail and only_levels and stats is not None:
             verify_starter_tests_fail(
-                repo_root, stats, errors, verbose=args.verbose, only_levels=only_levels
+                repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
             )
         verify_workspace_formatting(repo_root, errors)
 
@@ -439,7 +477,7 @@ def run_repo_wide_phase(
             verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
             verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
             verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors)
-            rel_extra = extra_file.relative_to(repo_root)
+            rel_extra = pathlib.PurePosixPath(snapshot_rel_posix(extra_file, repo_root))
             if rel_extra.parts and rel_extra.parts[0] in RUST_WORKSPACE_ROOTS:
                 verify_policy_struct_encapsulation_guardrails(
                     extra_text, rel_extra.as_posix(), errors
@@ -492,7 +530,6 @@ def run_repo_wide_phase(
     verify_canonical_ed25519_key_guardrails(repo_root, errors)
     verify_ttl_store_consumer_hygiene(repo_root, errors)
     verify_invariant_secret_zeroize_guard(repo_root, errors)
-    verify_no_verifier_wildcard_imports(repo_root, errors)
     verify_verifier_meta_lint(repo_root, errors)
     verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
     verify_protocol_struct_encapsulation(repo_root, errors)

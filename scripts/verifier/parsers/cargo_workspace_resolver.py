@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pathlib
-from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest
+from verifier.snapshot import TOMLDecodeError, get_active_snapshot, load_manifest, snapshot_rel_posix
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -98,7 +98,7 @@ class CargoWorkspaceResolver:
                     member_manifest = (member_dir / "Cargo.toml").resolve()
                     if not member_manifest.is_file():
                         continue
-                    rel_member = member_dir.relative_to(ws_root).as_posix()
+                    rel_member = snapshot_rel_posix(member_dir, ws_root)
                     member_manifests[rel_member] = member_manifest
                     pkg_name = member_dir.name
                     try:

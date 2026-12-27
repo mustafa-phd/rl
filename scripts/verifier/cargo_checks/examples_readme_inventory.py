@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, is_fence_close, parse_fence_open, parse_workspace_members,
     strip_fenced_blocks_for_links,
+    BACKTICK_SLUG_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import snapshot_read_text
@@ -17,7 +18,7 @@ from .catalog_parity import (
     verify_exercises_catalog_subcrate_parity,
 )
 from .miri_block import (
-    CrateSymbolIndex, _EXAMPLE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
+    CrateSymbolIndex, _LEVEL_PREFIX_RE,
     NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _iter_local_workspace_path_deps,
 )
 from .collect_exercise_crate import (
@@ -57,7 +58,7 @@ def verify_examples_readme_inventory(
         if stripped.startswith("|") and not MARKDOWN_TABLE_SEP_RE.match(stripped):
             cells = [cell.strip() for cell in stripped.strip("|").split("|")]
             if len(cells) >= 3:
-                crate_m = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+                crate_m = BACKTICK_SLUG_RE.search(cells[0])
                 if crate_m is not None:
                     crate_name = crate_m.group(1)
                     if crate_name in seen_crates:
@@ -118,7 +119,7 @@ def verify_examples_readme_symbol_parity(
         cells = [cell.strip() for cell in stripped.strip("|").split("|")]
         if len(cells) < 3:
             continue
-        crate_m = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+        crate_m = BACKTICK_SLUG_RE.search(cells[0])
         if crate_m is None:
             continue
         crate_name = crate_m.group(1)

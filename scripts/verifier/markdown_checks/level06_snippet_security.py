@@ -6,8 +6,8 @@ import pathlib
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock, extract_fenced_blocks
-from verifier.rust_audit import classify_block, strip_line_comments
+from verifier.core import CodeBlock, extract_fenced_blocks, find_struct_pub_fields
+from verifier.rust_audit import classify_block, lex_rust2024_via_audit, strip_line_comments
 from verifier.parsers import is_rust_fence_info
 from verifier.security_checks import is_unvalidated_pending_order_input
 
@@ -22,6 +22,7 @@ from .level06_wave10a_guards import (
     verify_l05_black_box_disclaimer,
     verify_l06_wave10a_guards,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
 _L06_01_NAME = "01-authentication-identity-and-ato.md"
@@ -52,11 +53,11 @@ _IPV6_6TO4_RE = re.compile(r"\b0x2002\b", re.IGNORECASE)
 _IPV6_3FFF_RE = re.compile(r"\b0x3fff\b", re.IGNORECASE)
 _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is_empty\(\)")
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
-_JPEG_ZERO_LEN_BYPASS_RE = re.compile(r"\bl\s*==\s*0\s*\|\|\s*l\s*>=\s*2\b")
-_SHIPPED_ORDER_PUB_FIELD_RE = re.compile(
-    r"\bpub\s+struct\s+(PendingOrder|PaidOrder|ShippedOrder)\s*(?:<[^>]*>\s*)?"
-    r"(?:\([^)]*\bpub(?:\s*\([^)]*\))?\b|\{[^}]*\bpub(?:\s*\([^)]*\))?\b)"
+_JPEG_ZERO_LEN_BYPASS_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s*==\s*0\s*\|\|\s*\1\s*>=\s*2\b"
+    r"|\b([A-Za-z_]\w*)\s*>=\s*2\s*\|\|\s*\2\s*==\s*0\b"
 )
+_ORDER_PROOF_STRUCTS = frozenset({"PendingOrder", "PaidOrder", "ShippedOrder"})
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
 _HEADING_RE = re.compile(r"^#+\s+", re.M)
@@ -528,14 +529,16 @@ def _verify_l06_common_cross_lesson_guards(
     """Enforce cross-lesson security invariants across all 11 Level 6 lessons."""
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        for m in _SHIPPED_ORDER_PUB_FIELD_RE.finditer(code):
-            if m.group(1) == "PendingOrder" and is_unvalidated_pending_order_input(code):
-                continue
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`PaidOrder` / `ShippedOrder` must not expose `pub` tuple or struct fields"
-            )
-            break
+        if "struct " in code and any(s in code for s in _ORDER_PROOF_STRUCTS):
+            masked = lex_rust2024_via_audit(block.body).masked_code
+            for sname, _kind, _body in find_struct_pub_fields(masked, set(_ORDER_PROOF_STRUCTS)):
+                if sname == "PendingOrder" and is_unvalidated_pending_order_input(code):
+                    continue
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`PaidOrder` / `ShippedOrder` must not expose `pub` tuple or struct fields"
+                )
+                break
         if "fn verify_csrf(" in code and not _EMPTY_SESSION_CHECK_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
@@ -551,7 +554,7 @@ def verify_level06_snippet_security_guards(
     errors: List[str],
 ) -> None:
     """Enforce permanent anti-regression checks for all hardened Level 6 lesson snippet invariants."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if is_l05_black_box_target(rel):
         verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text), errors)
         return

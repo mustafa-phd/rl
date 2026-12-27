@@ -160,6 +160,8 @@ def verify_app_state_and_order_by_guardrails(
 ) -> None:
     """Reject `pub auth_key` fields on `AppState` structs and `format!(\"ORDER BY ...\")`
     allocations in security modules outside `#[cfg(test)]`."""
+    if "AppState" not in masked_code and "format!" not in masked_code:
+        return
     ast_reported_kinds: Set[str] = set()
     for finding in audit_ast_checks_via_audit(
         filtered_raw, ["app_state_and_order_by"], skip_cfg_test=True

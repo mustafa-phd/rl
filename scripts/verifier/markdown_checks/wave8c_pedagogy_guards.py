@@ -18,7 +18,7 @@ from verifier.core import (
 )
 from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, is_course_lesson_path, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -218,7 +218,7 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
     errors: List[str],
 ) -> None:
     """Enforce grounded `**التشبيه:**` analogies and multi-step walkthroughs across all course tracks."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -303,7 +303,7 @@ def verify_no_uncompiled_ignore_or_no_run_regressions(
     errors: List[str],
 ) -> None:
     """Prevent new `rust,ignore` or `rust,no_run` regressions on host-compilable lesson snippets."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
@@ -376,7 +376,7 @@ def verify_shared_primitive_crates_parity(
                 docs_to_scan.append(md_file)
 
     for doc in docs_to_scan:
-        rel_posix = doc.relative_to(repo_root).as_posix()
+        rel_posix = snapshot_rel_posix(doc, repo_root)
         doc_text = snapshot_read_text(doc)
         seen_missing: set[str] = set()
         for line_no, raw_line in strip_fenced_blocks_for_links(doc_text):
@@ -493,9 +493,9 @@ def _iter_non_test_rs_files(src_dir: pathlib.Path, repo_root: pathlib.Path) -> L
             if not fname.endswith(".rs"):
                 continue
             rs_path = pathlib.Path(dirpath) / fname
-            if _is_excluded_test_rs(rs_path.relative_to(src_dir).parts, fname):
+            if _is_excluded_test_rs(pathlib.PurePosixPath(snapshot_rel_posix(rs_path, src_dir)).parts, fname):
                 continue
-            results.append(rs_path.relative_to(repo_root).as_posix())
+            results.append(snapshot_rel_posix(rs_path, repo_root))
     return results
 
 

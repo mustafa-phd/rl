@@ -9,6 +9,7 @@ from verifier.core import (
     BLOCKQUOTE_PREFIX_RE, DETAILS_OPEN_TAG_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE,
     MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE,
     is_fence_close, parse_fence_open, extract_fenced_blocks, strip_fenced_blocks_for_links,
+    DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -16,12 +17,12 @@ from verifier.rust_audit import (
 from verifier.snapshot import (
     TOMLDecodeError, load_manifest,
     get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_resolved_root,
+    snapshot_read_text, snapshot_resolved_root, snapshot_rel_posix
 )
 
 from .miri_block import (
     CrateSymbolIndex, _EXERCISE_README_ROW_CRATE_RE, _MARKDOWN_LINK_SPAN_RE,
-    NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _RUST_IDENT_TOKEN_RE, _RUST_MACRO_DEF_RE,
+    NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _RUST_MACRO_DEF_RE,
     STARTER_LAB_MARKER_RE,
 )
 from .collect_exercise_crate import (
@@ -40,7 +41,7 @@ def verify_starter_lab_symbol_parity(
 ) -> None:
     """Verify backticked crate-local Rust symbols in `Starter Lab` callouts exist in the
     linked `exercises/<crate>/` crate, and block `<details>` starter-function leaks."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -171,7 +172,7 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
         else:
             if is_fence_close(raw_line, fence_char, fence_len):
                 masked = lex_rust2024_via_audit("\n".join(buf)).masked_code
-                symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
+                symbols.update(RUST_IDENT_WORD_RE.findall(masked))
                 for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
                     symbols.add(f"{macro_name}!")
                 in_rust = False
@@ -218,7 +219,7 @@ def verify_example_link_symbol_parity(
     or inline lesson Rust blocks. For lines or fenced blocks referencing `examples/<crate>/formal/*.rs`,
     validate symbols strictly against the linked formal `.rs` file(s) without masking drift via
     inline lesson blocks."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
 
@@ -236,8 +237,8 @@ def verify_example_link_symbol_parity(
             for fpath in formal_files:
                 formal_syms.merge(_collect_formal_file_symbols(fpath, formal_file_cache))
             formal_label = ", ".join(
-                (snap._rel_posix(f) if snap is not None else None)
-                or f.relative_to(resolved_root).as_posix()
+                (snap.rel_posix(f) if snap is not None else None)
+                or snapshot_rel_posix(f, resolved_root)
                 for f in formal_files
             )
             for sym in extract_candidate_rust_symbols(
@@ -308,7 +309,7 @@ def verify_example_link_symbol_parity(
             for fpath in matching_files:
                 formal_syms.merge(_collect_formal_file_symbols(fpath.resolve(), formal_file_cache))
             formal_label = ", ".join(
-                f.relative_to(repo_root).as_posix() for f in matching_files
+                snapshot_rel_posix(f, repo_root) for f in matching_files
             )
             sym_idx = symbol_index_via_audit(block.body)
             seen_types: Set[str] = set()
@@ -390,9 +391,9 @@ def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[
         resolved_root = snap.resolved_root if snap is not None else snapshot_resolved_root(repo_root)
         for rs_file in snapshot_iter_rs_files(exercises_dir):
             try:
-                rel_posix = rs_file.relative_to(resolved_root).as_posix()
+                rel_posix = snapshot_rel_posix(rs_file, resolved_root)
             except ValueError:
-                rel_posix = rs_file.relative_to(repo_root).as_posix()
+                rel_posix = snapshot_rel_posix(rs_file, repo_root)
             if "/src/" not in rel_posix or rel_posix.startswith("exercises/ex-guard-"):
                 continue
             sym_idx = get_rust_symbol_index(rs_file)
@@ -412,7 +413,6 @@ def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[
 
 
 _DETAILS_OPEN_TAG_RE = DETAILS_OPEN_TAG_RE
-_DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.IGNORECASE)
 
 
 def _details_disclosure_lines(text: str) -> Set[int]:
@@ -437,7 +437,7 @@ def _details_disclosure_lines(text: str) -> Set[int]:
                 lines_in_details.add(line_no)
             continue
         opens = len(_DETAILS_OPEN_TAG_RE.findall(raw_line))
-        closes = len(_DETAILS_CLOSE_TAG_RE.findall(raw_line))
+        closes = len(DETAILS_CLOSE_TAG_RE.findall(raw_line))
         if opens > 0:
             depth += opens
         if depth > 0:
@@ -455,7 +455,7 @@ def verify_challenge_details_starter_fn_leaks(
 ) -> None:
     """Block `<details>` challenge disclosures across all course tracks from defining
     non-stub implementations of starter `todo!()` functions or `impl` methods from `exercises/*/src/`."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     if "<details" not in text.lower():

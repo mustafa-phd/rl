@@ -21,7 +21,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path, snapshot_read_text
+from verifier.snapshot import is_course_lesson_path, snapshot_read_text, snapshot_rel_posix
 
 
 def verify_lesson_readme_backlink(
@@ -31,7 +31,7 @@ def verify_lesson_readme_backlink(
     errors: List[str],
 ) -> None:
     """Require every course lesson (`level-*/*.md` and `principal-judgment/*.md`) to link to sibling `README.md`."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     if not (file_path.parent / "README.md").is_file():
@@ -127,7 +127,7 @@ def verify_no_duplicate_compile_fail_blocks(
     for md_file in resolved_lessons:
         if not md_file.is_file():
             continue
-        rel = md_file.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(md_file, repo_root)
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens
@@ -197,7 +197,7 @@ def verify_no_cross_level_duplicate_rust_blocks(
     for md_file in resolved_lessons:
         if not md_file.is_file():
             continue
-        rel_path = md_file.relative_to(repo_root)
+        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if not is_course_lesson_path(rel_path):
             continue
         level_dir = rel_path.parts[0]
@@ -272,7 +272,7 @@ def verify_no_near_duplicate_positive_blocks(
     for md_file in resolved_lessons:
         if not md_file.is_file():
             continue
-        rel = md_file.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(md_file, repo_root)
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens

@@ -13,10 +13,9 @@ from verifier.core import (
     rustc_worker_count, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
-    get_rust_symbol_index, lex_rust2024_via_audit, prewarm_snapshot_snippets,
-    symbol_index_via_audit,
+    get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .lesson_prose_symbol import (
     _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_SYMBOL_IGNORED_NAMES,
@@ -275,7 +274,7 @@ def _collect_exercise_drill_file_checks(
             for rs_file in snapshot_iter_rs_files(subdir):
                 if not rs_file.is_file():
                     continue
-                rel_rs = rs_file.relative_to(repo_root).as_posix()
+                rel_rs = snapshot_rel_posix(rs_file, repo_root)
                 content = snapshot_read_text(rs_file)
                 masked_content = lex_rust2024_via_audit(content).masked_code
                 if has_drills_dir:
@@ -338,6 +337,32 @@ def _collect_exercise_drill_file_checks(
     return pending_file_checks, prewarm_literals
 
 
+def collect_exercise_drill_prewarm_literals(repo_root: pathlib.Path) -> List[str]:
+    """Collect candidate exercise string literals for upfront single-batch snapshot prewarming."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return []
+    literals: List[str] = []
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        if not (crate_dir / "drills").is_dir():
+            continue
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_file in snapshot_iter_rs_files(subdir):
+                if not rs_file.is_file():
+                    continue
+                for _ln, _lk, lit_body, _bn in _extract_drill_string_candidates(
+                    snapshot_read_text(rs_file)
+                ):
+                    if lit_body:
+                        literals.append(lit_body)
+    return literals
+
+
 def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -362,15 +387,9 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                 "raw": "raw string",
                 "str": "string literal",
             }
-            pending_file_checks, prewarm_literals = _collect_exercise_drill_file_checks(
+            pending_file_checks, _prewarm_literals = _collect_exercise_drill_file_checks(
                 exercises_dir, repo_root, work_dir, skip_compile, errors
             )
-            if prewarm_literals:
-                snap = get_active_snapshot(repo_root)
-                if snap is not None:
-                    prewarm_snapshot_snippets(
-                        snap, prewarm_literals, include_security_checks=False
-                    )
 
             for (
                 rel_rs,
@@ -444,7 +463,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
         if not md_file.is_file() or md_file.name == "README.md":
             continue
         text = snapshot_read_text(md_file)
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue

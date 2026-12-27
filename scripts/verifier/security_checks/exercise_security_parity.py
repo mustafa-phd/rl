@@ -27,7 +27,7 @@ from verifier.rust_audit import (
     should_skip_block,
     strip_line_comments,
 )
-from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
@@ -69,7 +69,7 @@ def _verify_ex09_token_lifetime_parity(
 ) -> None:
     """Verify `exercises/ex-09-constant-time/{src,tests}` retain JWT lifetime bound vectors."""
     ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
-    ex09_rel = ex09_src.relative_to(repo_root).as_posix()
+    ex09_rel = snapshot_rel_posix(ex09_src, repo_root)
     ex09_text = _read_rs_tree_text(ex09_src)
     if ex09_text is None:
         errors.append(
@@ -87,7 +87,7 @@ def _verify_ex09_token_lifetime_parity(
             )
 
     ex09_tests = repo_root / "exercises" / "ex-09-constant-time" / "tests"
-    ex09_tests_rel = ex09_tests.relative_to(repo_root).as_posix()
+    ex09_tests_rel = snapshot_rel_posix(ex09_tests, repo_root)
     ex09_tests_text = _read_rs_tree_text(ex09_tests)
     if ex09_tests_text is None:
         errors.append(
@@ -118,7 +118,7 @@ def verify_exercise_security_parity(
     and fails closed if any source directory is missing or contains no `.rs` files.
     """
     ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
-    ex06_rel = ex06_src.relative_to(repo_root).as_posix()
+    ex06_rel = snapshot_rel_posix(ex06_src, repo_root)
     ex06_text = _read_rs_tree_text(ex06_src)
     if ex06_text is None:
         errors.append(
@@ -141,7 +141,7 @@ def verify_exercise_security_parity(
             )
 
     ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
-    ex05_rel = ex05_src.relative_to(repo_root).as_posix()
+    ex05_rel = snapshot_rel_posix(ex05_src, repo_root)
     ex05_text = _read_rs_tree_text(ex05_src)
     if ex05_text is None:
         errors.append(
@@ -174,7 +174,7 @@ def verify_exercise_security_parity(
     _verify_ex09_token_lifetime_parity(repo_root, errors)
 
     ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
-    ex10_rel = ex10_src.relative_to(repo_root).as_posix()
+    ex10_rel = snapshot_rel_posix(ex10_src, repo_root)
     ex10_text = _read_rs_tree_text(ex10_src)
     if ex10_text is None:
         errors.append(
@@ -218,7 +218,7 @@ def verify_exercise_security_parity(
                 )
 
     ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
-    ex11_rel = ex11_src.relative_to(repo_root).as_posix()
+    ex11_rel = snapshot_rel_posix(ex11_src, repo_root)
     ex11_text = _read_rs_tree_text(ex11_src)
     if ex11_text is None:
         errors.append(
@@ -279,7 +279,7 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
         for rs_file in snapshot_iter_rs_files(code_root):
             if not rs_file.is_file():
                 continue
-            rel = rs_file.relative_to(repo_root)
+            rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in ("target", ".git") for part in rel.parts):
                 continue
             if "tests" in rel.parts and "ui" in rel.parts:
@@ -299,7 +299,7 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
     for md_file in md_files:
         if not md_file.is_file():
             continue
-        rel = md_file.relative_to(repo_root).as_posix()
+        rel = snapshot_rel_posix(md_file, repo_root)
         text = snapshot_read_text(md_file)
         for block in extract_fenced_blocks(md_file, text):
             tokens = block.info_tokens
@@ -328,7 +328,7 @@ def verify_examples_target_feature_safety(
         return
     trampoline_reqs: List[dict[str, object]] = []
     for rs_file in snapshot_iter_rs_files(examples_dir):
-        rel_path = rs_file.relative_to(repo_root)
+        rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
         if any(part in (".git", "target") for part in rel_path.parts):
             continue
         rel_posix = rel_path.as_posix()
@@ -415,7 +415,7 @@ def verify_no_contains_key_before_insert(
         if not workspace_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(workspace_dir):
-            rel_path = rs_file.relative_to(repo_root)
+            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in (".git", "target", "tests", "drills") for part in rel_path.parts):
                 continue
             if "src" not in rel_path.parts or rs_file.name.endswith("_tests.rs"):
@@ -472,7 +472,7 @@ def verify_single_global_alloc_harness(
         if not workspace_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(workspace_dir):
-            rel_path = rs_file.relative_to(repo_root)
+            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in (".git", "target") for part in rel_path.parts):
                 continue
             rel_posix = rel_path.as_posix()

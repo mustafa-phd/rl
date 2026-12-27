@@ -13,7 +13,7 @@ from verifier.core import (
     extract_fenced_blocks,
 )
 from verifier.rust_audit import classify_block, inspect_exercise_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .drill_comment_spoilers import (
     extract_free_fn_definitions, extract_impl_method_definitions,
@@ -250,7 +250,7 @@ def verify_lesson_challenge_self_spoilers(
         )
         if not req_free_fns and not req_impl_methods and not req_trait_methods:
             continue
-        rel_md = md_file.relative_to(repo_root).as_posix()
+        rel_md = snapshot_rel_posix(md_file, repo_root)
         for block in extract_fenced_blocks(md_file, text):
             if block.line_no >= challenge_line_no:
                 continue
@@ -339,7 +339,7 @@ def _collect_all_exercise_todo_free_fns(repo_root: pathlib.Path) -> Dict[str, Li
         for rs_file in snapshot_iter_rs_files(src_dir):
             if not rs_file.is_file():
                 continue
-            rel = rs_file.relative_to(repo_root).as_posix()
+            rel = snapshot_rel_posix(rs_file, repo_root)
             insp = inspect_exercise_via_audit(snapshot_read_text(rs_file))
             raw_stubs = insp.get("todo_free_fns", [])
             if isinstance(raw_stubs, list):
@@ -377,7 +377,7 @@ def verify_cross_level_challenge_anti_spoilers(
             challenge_spans = _extract_lesson_challenge_spans(text)
             if not challenge_spans:
                 continue
-            rel_md = md_file.relative_to(repo_root).as_posix()
+            rel_md = snapshot_rel_posix(md_file, repo_root)
             for block in extract_fenced_blocks(md_file, text):
                 if not any(start <= block.line_no < end for start, end in challenge_spans):
                     continue
@@ -453,7 +453,7 @@ def _collect_unified_drill_symbols(
             )
         )
     for drill_file in drill_files:
-        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        rel_drill = snapshot_rel_posix(drill_file, repo_root)
         drill_text = snapshot_read_text(drill_file)
         for sym in sorted(_extract_top_level_rust_symbols(drill_text)):
             symbols.setdefault(sym, rel_drill)

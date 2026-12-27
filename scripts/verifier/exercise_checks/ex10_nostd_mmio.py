@@ -5,8 +5,9 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Set, Tuple
+from verifier.core import extract_fenced_blocks
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .exercise_structural_and import (
     _EX10_CLEAR_ZEROIZE_CALL_RE, _EX10_INLINE_GUARD_BYPASS_TEST_RE,
@@ -116,7 +117,7 @@ def _collect_ex10_external_xdp_tests(xdp_path: pathlib.Path) -> Tuple[str, str]:
     for rs_file in snapshot_iter_rs_files(ex10_tests_dir):
         if not rs_file.is_file():
             continue
-        rel_parts = rs_file.relative_to(ex10_tests_dir).parts
+        rel_parts = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, ex10_tests_dir)).parts
         if len(rel_parts) == 1 and rel_parts[0].startswith("xdp_") and rel_parts[0].endswith(".rs"):
             helper_files.append(rs_file)
         elif len(rel_parts) >= 2 and rel_parts[0] == "xdp_cases":
@@ -258,7 +259,7 @@ def _verify_ex10_src_enums_and_guards(
     for rs_file in snapshot_iter_rs_files(ex10_src):
         if not rs_file.is_file():
             continue
-        rel_posix = rs_file.relative_to(repo_root).as_posix()
+        rel_posix = snapshot_rel_posix(rs_file, repo_root)
         raw = snapshot_read_text(rs_file)
         masked = lex_rust2024_via_audit(raw).masked_code
         sym_idx = get_rust_symbol_index(rs_file)
@@ -456,10 +457,23 @@ def verify_ex10_nostd_mmio_parity(
     example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
     if example_lib_path.is_file():
         ex_lib_raw = snapshot_read_text(example_lib_path)
-        if "v6_telnet" in ex_lib_raw and not re.search(
+        doc_lines: List[str] = []
+        for raw_ln in ex_lib_raw.splitlines():
+            st = raw_ln.lstrip()
+            if st.startswith(("///", "//!")):
+                body_ln = st[3:]
+                doc_lines.append(body_ln[1:] if body_ln.startswith(" ") else body_ln)
+        doc_code_chunks = [
+            b.body for b in extract_fenced_blocks(example_lib_path, "\n".join(doc_lines))
+            if not b.info_tokens or b.info_tokens[0].lower() in ("rust", "no_run", "ignore", "should_panic")
+        ]
+        masked_parts = [lex_rust2024_via_audit(ex_lib_raw).masked_code]
+        masked_parts.extend(lex_rust2024_via_audit(chunk).masked_code for chunk in doc_code_chunks)
+        masked_combined = "\n".join(masked_parts)
+        if "v6_telnet" in masked_combined and not re.search(
             r"\bv6_telnet\s*\[\s*18\s*\.\.\s*20\s*\]\s*\.\s*copy_from_slice\s*\(\s*&\s*\(?\s*"
             r"(?:0x[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f_]*|[1-9][0-9_]*)\s*(?:u16)?\s*\)?\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)",
-            ex_lib_raw,
+            masked_combined,
         ):
             errors.append(
                 "examples/level-10-nostd/src/lib.rs: ex10-parity lint: doctest packet `v6_telnet` "

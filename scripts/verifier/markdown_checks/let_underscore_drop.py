@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
     HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS,
     extract_fenced_blocks, strip_fenced_blocks_for_links,
+    ARABIC_CHAR_RE, HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE, NUMBERED_H2_PREFIX_RE,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, should_skip_block, symbol_index_via_audit
@@ -19,6 +20,7 @@ from .arabic_glossary_registry import (
     normalize_arabic_diacritics,
 )
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
+from verifier.snapshot import snapshot_rel_posix
 
 
 def verify_let_underscore_drop_myth(
@@ -35,7 +37,7 @@ def verify_let_underscore_drop_myth(
     """
     if "let _" not in text:
         return
-    rel_posix = file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(file_path, repo_root)
     suffix = file_path.suffix.lower()
     if suffix == ".md":
         for line_no, line in strip_fenced_blocks_for_links(text):
@@ -122,27 +124,53 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 
-_INLINE_CODE_STRIP_RE = re.compile(r"`([^`]*)`")
-_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
-_URL_STRIP_RE = re.compile(r"https?://\S+")
 _ARABIC_CALQUE_ANY_RE = re.compile(
     "|".join(f"(?:{pat.pattern})" for pat, _ in _ARABIC_CALQUE_LEXICON)
 )
-_CONTEXT_AWARE_CALQUE_ANY_RE = re.compile(
-    "|".join(f"(?:{rule.pattern.pattern})" for rule in CONTEXT_AWARE_CALQUE_RULES)
+_CONTEXT_CALQUE_RULE_STEMS: dict[str, tuple[str, ...]] = {
+    "cache-loanword": ("كاش",),
+    "cookie-loanword": ("كوكي",),
+    "bytecode-loanword": ("بايت",),
+    "crate-loanword": ("كريت",),
+    "proxy-loanword": ("بروكسي",),
+    "token-loanword": ("توكن",),
+    "shell-calque": ("صدفة", "قشرة"),
+    "poisoned-adj-calque": ("مسمم",),
+    "cookie-calque": ("كعك",),
+    "poisoning-calque": ("تسميم",),
+    "thread-wire-calque": ("سلك", "أسلاك", "اسلاك"),
+    "wrapper-calque": ("غلاف", "مغلف"),
+    "compiler-calque": ("مصرف",),
+}
+_CONTEXT_CALQUE_ALL_STEMS: tuple[str, ...] = tuple(
+    stem for stems in _CONTEXT_CALQUE_RULE_STEMS.values() for stem in stems
 )
+_CONTEXT_CALQUE_HAS_UNMAPPED = any(
+    rule.name not in _CONTEXT_CALQUE_RULE_STEMS for rule in CONTEXT_AWARE_CALQUE_RULES
+)
+_ARABIC_TERM_FAST_STEMS: tuple[str, ...] = ("عشوائي", "مفاعل") + _CONTEXT_CALQUE_ALL_STEMS
 
 
 def _strip_non_arabic_inline_code(text: str) -> str:
     """Strip non-Arabic inline code spans while preserving Arabic inline backtick spans for calque scanning."""
-    return _INLINE_CODE_STRIP_RE.sub(
-        lambda m: f" {m.group(1)} " if _ARABIC_CHAR_RE.search(m.group(1)) else " ",
+    return INLINE_BACKTICK_SPAN_RE.sub(
+        lambda m: f" {m.group(1)} " if ARABIC_CHAR_RE.search(m.group(1)) else " ",
         text,
     )
 
 
 _FENCED_TEXT_INFO_TOKENS = frozenset({"", "text", "txt", "plaintext"})
 _FENCED_BASH_INFO_TOKENS = frozenset({"bash", "sh", "shell", "zsh", "console"})
+
+
+def _has_arabic_terminology_candidate(norm_text: str) -> bool:
+    """Fast O(n) C-level substring prefilter before running per-rule regexes."""
+    if _CONTEXT_CALQUE_HAS_UNMAPPED:
+        return True
+    for stem in _ARABIC_TERM_FAST_STEMS:
+        if stem in norm_text:
+            return True
+    return bool(_ARABIC_CALQUE_ANY_RE.search(norm_text))
 
 
 def _extract_bash_comment(line: str) -> Optional[str]:
@@ -178,7 +206,7 @@ def _check_arabic_terminology_text(
     in_rust_comment: bool = False,
     fenced_kind: Optional[str] = None,
 ) -> None:
-    if not _ARABIC_CHAR_RE.search(text):
+    if not ARABIC_CHAR_RE.search(text):
         return
     if fenced_kind == "text":
         scope = " (in fenced text block)"
@@ -190,20 +218,24 @@ def _check_arabic_terminology_text(
         scope = ""
 
     norm_text = normalize_arabic_diacritics(text)
+    if not _has_arabic_terminology_candidate(norm_text):
+        return
     if fenced_kind not in ("text", "bash_comment"):
-        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(norm_text)
-        if m_rand:
-            errors.append(
-                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
-                f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
-            )
-        m_reactor = _ARABIC_REACTOR_TERM_RE.search(norm_text)
-        if m_reactor:
-            term = m_reactor.group(0).strip()
-            errors.append(
-                f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
-                f"`{term}`; use the English technical term `Reactor` instead"
-            )
+        if "عشوائي" in norm_text:
+            m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(norm_text)
+            if m_rand:
+                errors.append(
+                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: garbled Arabic term "
+                    f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
+                )
+        if "مفاعل" in norm_text:
+            m_reactor = _ARABIC_REACTOR_TERM_RE.search(norm_text)
+            if m_reactor:
+                term = m_reactor.group(0).strip()
+                errors.append(
+                    f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: confusing Arabic term "
+                    f"`{term}`; use the English technical term `Reactor` instead"
+                )
         if _ARABIC_CALQUE_ANY_RE.search(norm_text):
             for pat, guidance in _ARABIC_CALQUE_LEXICON:
                 if pat.search(norm_text):
@@ -211,12 +243,17 @@ def _check_arabic_terminology_text(
                         f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
                     )
 
-    if not _CONTEXT_AWARE_CALQUE_ANY_RE.search(norm_text):
+    if not _CONTEXT_CALQUE_HAS_UNMAPPED and not any(
+        stem in norm_text for stem in _CONTEXT_CALQUE_ALL_STEMS
+    ):
         return
     prose_only = normalize_arabic_diacritics(
-        _URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
+        HTTP_URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
     )
     for rule in CONTEXT_AWARE_CALQUE_RULES:
+        stems = _CONTEXT_CALQUE_RULE_STEMS.get(rule.name)
+        if stems is not None and not any(s in prose_only for s in stems):
+            continue
         if fenced_kind in ("text", "bash_comment"):
             if rule.scope != SCOPE_MARKDOWN_AND_FENCED_BLOCKS:
                 continue
@@ -244,9 +281,11 @@ def verify_arabic_terminology_hygiene(
     """Flag garbled Arabic terms, confusing `مفاعل`, and structured Arabic calques across
     repo `.md` files (prose, fenced Rust comments, `text` diagrams, and `bash` comments)
     and `.rs` comments/doc-comments."""
-    if not _ARABIC_CHAR_RE.search(text):
+    if not ARABIC_CHAR_RE.search(text):
         return
-    rel = file_path.relative_to(repo_root)
+    if not _has_arabic_terminology_candidate(normalize_arabic_diacritics(text)):
+        return
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     suffix = rel.suffix.lower()
     if suffix == ".md":
@@ -355,7 +394,7 @@ def verify_level09_crate_symbol_parity(
        without letting external inline snippets mask stale crate claims (such as
        `VerifyingKey::verify_strict`).
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2
@@ -407,7 +446,6 @@ def verify_level09_crate_symbol_parity(
                 )
 
 
-_LEVEL_09_NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
 
 
 _LEVEL_09_STUB_IN_RUST_RE = re.compile(
@@ -434,7 +472,7 @@ def verify_level09_structure_and_anti_stub_guardrails(
     errors: List[str],
 ) -> None:
     """Enforce Level 9 sequential `## N.` headings, 4-step section structure, and anti-stub guards."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     rel_posix = rel.as_posix()
     if (
         len(rel.parts) != 2
@@ -447,7 +485,7 @@ def verify_level09_structure_and_anti_stub_guardrails(
     # 1. Sequential `## N.` heading numbering (`1, 2, 3, ...`).
     numbered_headings: List[Tuple[int, int, str]] = []
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
-        m = _LEVEL_09_NUMBERED_H2_RE.match(raw_line.strip())
+        m = NUMBERED_H2_PREFIX_RE.match(raw_line.strip())
         if m:
             numbered_headings.append((line_no, int(m.group(1)), raw_line.strip()))
     if not numbered_headings:

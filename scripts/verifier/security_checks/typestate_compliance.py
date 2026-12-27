@@ -35,6 +35,7 @@ from verifier.core import (
     mask_spans,
     parse_fence_open,
     split_top_level_commas,
+    MOD_SEALED_OR_PRIVATE_RE,
 )
 from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RULE_RE
 from verifier.rust_audit import (
@@ -78,7 +79,6 @@ def _verify_typestate_code(
             errors.append(f"{loc}: {detail}")
 
 
-_SEALED_MOD_DECL_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
 _ANY_MOD_BLOCK_RE = re.compile(r"\bmod\s+[A-Za-z_]\w*\s*\{")
 _GENERIC_BUILDER_STRUCT_RE = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+Builder\s*<([^>]+)>")
 _PUBLIC_UNIT_UNSET_RE = re.compile(
@@ -122,7 +122,7 @@ def _extract_struct_header_and_body(code: str, after_generics_idx: int) -> Tuple
 def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> None:
     """Enforce Wave 10C typestate guards: unsealed Builder, private_bounds, and derive(Default)."""
     masked = lex_rust2024_via_audit(code).masked_code
-    has_sealed_mod = _SEALED_MOD_DECL_RE.search(masked) is not None
+    has_sealed_mod = MOD_SEALED_OR_PRIVATE_RE.search(masked) is not None
     has_mod_boundary = _ANY_MOD_BLOCK_RE.search(masked) is not None
     for bm in _GENERIC_BUILDER_STRUCT_RE.finditer(masked):
         type_params = [
@@ -195,7 +195,7 @@ def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, error
     """Enforce typestate hardening rules on non-skipped lesson Rust blocks (respecting `compile_fail` and `// typestate-lint: allow`)."""
     if TYPESTATE_LINT_ALLOW_RE.search(block.body) or "compile_fail" in {tok.lower() for tok in block.info_tokens}:
         return
-    loc = f"{block.file_path.relative_to(repo_root)}:{block.line_no}"
+    loc = f"{pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))}:{block.line_no}"
     _verify_typestate_code(block.body, loc, errors, require_inline_mod=True, check_sealed_unit_markers=True)
     _verify_typestate_wave10c_rules(block.body, loc, errors)
 
@@ -216,13 +216,13 @@ def _collect_crate_typestate_siblings(
         if crate_entries is None:
             crate_src = snap.resolved_root / crate_id / "src"
             crate_entries = () if not crate_src.is_dir() else tuple(
-                (snap._rel_posix(sib) or sib.name, snapshot_read_text(sib))
+                (snap.rel_posix(sib) or sib.name, snapshot_read_text(sib))
                 for sib in snap.rs_files_under(crate_src)
             )
             crate_cache[crate_id] = crate_entries
         if not crate_entries:
             return []
-        target_rel = snap._rel_posix(rs_file)
+        target_rel = snap.rel_posix(rs_file)
         return [(rel_sib, text) for rel_sib, text in crate_entries if rel_sib != target_rel]
 
     crate_src = repo_root / crate_id / "src"
@@ -234,7 +234,7 @@ def _collect_crate_typestate_siblings(
         if sib.resolve() == resolved_target:
             continue
         try:
-            rel_sib = sib.relative_to(repo_root).as_posix()
+            rel_sib = snapshot_rel_posix(sib, repo_root)
         except ValueError:
             rel_sib = sib.name
         siblings.append((rel_sib, snapshot_read_text(sib)))
@@ -250,7 +250,8 @@ def _compute_exempted_lines(
 ) -> Tuple[Set[int], bool]:
     """Return `(exempt_lines_1based, code_lines_exempted)` from raw `text` + cached `lex`."""
     if "compile_fail" not in text and "// ❌" not in text and not allow_re.search(text):
-        return set(), False
+        if rule is None or not SECURITY_DRIFT_LINT_ALLOW_RULE_RE.search(text):
+            return set(), False
     raw_lines = text.splitlines()
     masked_lines = lex.masked_code.splitlines()
     exempt_lines: Set[int] = set()
@@ -527,7 +528,7 @@ def _verify_security_drift_code(
     check_external_serde: bool = False, ast_raw: Optional[str] = None,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
-    val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code))
+    val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code)) if "Validation" in code else []
     if val_matches:
         fn_spans = extract_fn_body_spans(code)
         checked_fn_spans: Set[Tuple[int, int]] = set()
@@ -552,22 +553,22 @@ def _verify_security_drift_code(
             top_level_code = mask_spans(code, [(start, end) for _, start, end in fn_spans])
             _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
-    if '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
+    if ("jwt" in raw_text or "JWT" in raw_text or "Jwt" in raw_text) and '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
         errors.append(
             f'{loc}: security-drift lint: header.typ must not be compared case-sensitively '
             'against "at+jwt"; normalize optional "application/" prefix and compare with `eq_ignore_ascii_case`'
         )
-    if GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE.search(code) and GRAPHQL_RECURSIVE_DFS_RE.search(code):
+    if "validate_fragment_graph" in code and GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE.search(code) and GRAPHQL_RECURSIVE_DFS_RE.search(code):
         errors.append(
             f"{loc}: security-drift lint: `validate_fragment_graph` must not define recursive "
             "`fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames"
         )
-    if CHECKED_ARITH_OPTION_ORD_RE.search(raw_text):
+    if "checked_" in raw_text and CHECKED_ARITH_OPTION_ORD_RE.search(raw_text):
         errors.append(
             f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/`checked_sub`) must not be "
             "compared with `<` or `<=` against `Some(...)` (`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
         )
-    if PASETORS_IMPLICIT_ASSERTION_RE.search(code):
+    if "ImplicitAssertion" in code and PASETORS_IMPLICIT_ASSERTION_RE.search(code):
         errors.append(
             f"{loc}: security-drift lint: `pasetors::ImplicitAssertion` does not exist in "
             "`pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly"
@@ -579,13 +580,14 @@ def _verify_security_drift_code(
                 f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
                 "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
             )
-    for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
-        body = extract_brace_body(code, tm.end() - 1)
-        if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
-            errors.append(
-                f"{loc}: security-drift lint: `trait RevocationStore` must declare "
-                "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
-            )
+    if "RevocationStore" in code:
+        for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
+            body = extract_brace_body(code, tm.end() - 1)
+            if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `trait RevocationStore` must declare "
+                    "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
+                )
     sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(raw_text if ast_raw is None else ast_raw, loc, errors)
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 

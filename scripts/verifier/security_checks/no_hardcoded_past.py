@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List
-from verifier.core import CodeBlock, FN_MAIN_RE, extract_fenced_blocks
+from verifier.core import (CodeBlock, FN_MAIN_RE, MOD_SEALED_RE, extract_fenced_blocks, has_leading_vulnerable_marker)
 from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix
 
@@ -30,7 +30,7 @@ def verify_no_hardcoded_past_clock_timestamps(
         return
 
     tokens = block.info_tokens
-    if "compile_fail" in tokens or "// ❌" in block.body:
+    if "compile_fail" in tokens or has_leading_vulnerable_marker(block.body):
         return
     if _DETERMINISTIC_CLOCK_ALLOW_RE.search(block.body):
         return
@@ -98,7 +98,7 @@ def verify_concurrency_limit_per_route_guardrail(
         return
 
     tokens = block.info_tokens
-    if "compile_fail" in tokens or "ignore" in tokens or "// ❌" in block.body:
+    if "compile_fail" in tokens or "ignore" in tokens or has_leading_vulnerable_marker(block.body):
         return
     if _PER_ROUTE_CONTRAST_COMMENT_RE.search(block.body):
         return
@@ -209,7 +209,6 @@ _L05_SERIALIZABLE_RE = re.compile(r"\bSerializable\b")
 _L05_SYSTEM_TIME_NOW_RE = re.compile(r"\bSystemTime::now\s*\(")
 
 
-_L05_TYPESTATE_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
 
 
 _L05_TYPESTATE_ENVELOPE_RE = re.compile(r"\b(?:TokenEnvelope|SignedAuthToken|Envelope)\b")
@@ -231,7 +230,7 @@ def verify_level05_pedagogical_security_parity(
     p51 = l5_dir / "01-web-apis-axum-hyper-reqwest.md"
     if p51.is_file():
         text = snapshot_read_text(p51)
-        rel = p51.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p51, repo_root))
         rust_blocks = [
             b
             for b in extract_fenced_blocks(p51, text)
@@ -254,7 +253,7 @@ def verify_level05_pedagogical_security_parity(
     p51b = l5_dir / "01b-grpc-tonic-and-tower-middleware.md"
     if p51b.is_file():
         text = snapshot_read_text(p51b)
-        rel = p51b.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p51b, repo_root))
         if not _L05_PROTO3_RE.search(text):
             errors.append(
                 f'{rel}: level05-parity lint: must contain a `syntax = "proto3"` .proto definition'
@@ -272,7 +271,7 @@ def verify_level05_pedagogical_security_parity(
     p51c = l5_dir / "01c-graphql-in-rust-and-security.md"
     if p51c.is_file():
         text = snapshot_read_text(p51c)
-        rel = p51c.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p51c, repo_root))
         if not _L05_GRAPHQL_FRAGMENT_RE.search(text):
             errors.append(
                 f"{rel}: level05-parity lint: must teach GraphQL `fragment <Name> on <Type>` syntax"
@@ -286,7 +285,7 @@ def verify_level05_pedagogical_security_parity(
     p52 = l5_dir / "02-databases-sqlx-libsql-diesel.md"
     if p52.is_file():
         text = snapshot_read_text(p52)
-        rel = p52.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p52, repo_root))
         if not _L05_SQL_JOIN_RE.search(text):
             errors.append(f"{rel}: level05-parity lint: must teach SQL `JOIN`")
         if not _L05_EXPLAIN_QUERY_PLAN_RE.search(text):
@@ -302,7 +301,7 @@ def verify_level05_pedagogical_security_parity(
     p53 = l5_dir / "03-auth-oauth2-oidc-jwt-paseto.md"
     if p53.is_file():
         text = snapshot_read_text(p53)
-        rel = p53.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(p53, repo_root))
         if not _L05_SYSTEM_TIME_NOW_RE.search(text):
             errors.append(
                 f"{rel}: level05-parity lint: must use `SystemTime::now()` for live clock verification"
@@ -312,7 +311,7 @@ def verify_level05_pedagogical_security_parity(
                 f"{rel}: level05-parity lint: must have zero hardcoded 2023 (`1_700_000_...`) timestamps"
             )
         if not (
-            _L05_TYPESTATE_SEALED_RE.search(text)
+            MOD_SEALED_RE.search(text)
             and _L05_TYPESTATE_ENVELOPE_RE.search(text)
             and _L05_TYPESTATE_VERIFY_RE.search(text)
         ):

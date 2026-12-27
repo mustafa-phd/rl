@@ -8,7 +8,7 @@ import shlex
 from typing import Dict, List, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, crate_package_name, parse_workspace_members
 from verifier.rust_audit import get_rust_crate_attrs
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text
+from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_read_text, snapshot_rel_posix
 
 from .ci_example_parity import _crate_has_cfg_loom_dev_deps, _extract_workflow_step_runs
 
@@ -264,7 +264,7 @@ def verify_ci_exercise_loom_parity(
             )
             for rustflags, cargo_args in all_cargo_commands
         )
-        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        rel_manifest = snapshot_rel_posix(manifest, repo_root)
         if not has_compile:
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `RUSTFLAGS=\"--cfg loom\" cargo test "

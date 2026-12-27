@@ -414,6 +414,36 @@ class TestSnapshotFenceAndResolverCaches(unittest.TestCase):
                     self.assertEqual(errs1, [])
                     self.assertTrue(any("pass-through wrapper" in e for e in errs2), errs2)
 
+    def test_rust_lex_result_line_ranges_decoded_lazily(self) -> None:
+        src = "fn alpha() {\n    let x = 1;\n}"
+        res = rust_audit.lex_rust2024_via_audit(src)
+        self.assertIsNone(res._line_ranges)
+        ranges = res.line_ranges
+        self.assertEqual(len(ranges), 3)
+        self.assertEqual(src[ranges[0][0] : ranges[0][1]], "fn alpha() {")
+        self.assertEqual(src[ranges[1][0] : ranges[1][1]], "    let x = 1;")
+        self.assertEqual(src[ranges[2][0] : ranges[2][1]], "}")
+        self.assertIs(res.line_ranges, ranges)
+
+    def test_prefilters_preserve_positive_and_negative_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            md = _write(root / "level-01-foundations" / "01-demo.md", "نص عربي سليم بدون أخطاء.\n")
+            errs_clean: list[str] = []
+            markdown_checks.verify_arabic_terminology_hygiene(md, md.read_text(encoding="utf-8"), root, errs_clean)
+            self.assertEqual(errs_clean, [])
+
+            bad_ar = "نستخدم الكاش لتسريع الطلبات.\n"
+            errs_bad: list[str] = []
+            markdown_checks.verify_arabic_terminology_hygiene(md, bad_ar, root, errs_bad)
+            self.assertTrue(any("cache-loanword" in e for e in errs_bad), errs_bad)
+
+            errs_pe: list[str] = []
+            markdown_checks.verify_excluded_platform_domains(
+                md, "Comparison of ELF/PE headers.\n", root, errs_pe
+            )
+            self.assertTrue(any("PE/COFF" in e for e in errs_pe), errs_pe)
+
 
 if __name__ == "__main__":
     unittest.main()

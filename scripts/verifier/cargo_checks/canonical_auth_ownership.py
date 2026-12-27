@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import MARKDOWN_HR_RE, strip_fenced_blocks_for_links
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .examples_readme_inventory import (
     _HSM_CANONICAL_REQUIRED_MARKERS, _HSM_INTERNALS_MARKERS, _JWKS_ROTATION_STAGE_RES,
@@ -120,7 +120,7 @@ def _verify_token_primitives_const_parity(
         )
         return
     for path, txt in lessons:
-        rel = path.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))
         for line_no, line in enumerate(txt.splitlines(), 1):
             for m in _LESSON_CONST_VAL_RE.finditer(line):
                 cname = m.group(1)
@@ -156,7 +156,7 @@ def verify_canonical_auth_ownership(
     t92b = snapshot_read_text(l92b)
 
     for path, txt in ((l53, t53), (l61, t61)):
-        rel = path.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))
         for start_line, body in _extract_rust_block_bodies_with_lines(txt):
             if _PAE_DEF_IN_RUST_RE.search(body):
                 errors.append(
@@ -165,31 +165,31 @@ def verify_canonical_auth_ownership(
                 )
     if not any(_PAE_DEF_IN_RUST_RE.search(body) for _, body in _extract_rust_block_bodies_with_lines(t92b)):
         errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 9.2b "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: canonical owner Lesson 9.2b "
             "must include the runnable PAE framing implementation"
         )
 
     for path, txt in ((l53, t53), (l61, t61)):
         if _has_jwt_vs_paseto_table(txt):
             errors.append(
-                f"{path.relative_to(repo_root)}:1: auth-ownership lint: full JWT vs PASETO v4 "
+                f"{pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))}:1: auth-ownership lint: full JWT vs PASETO v4 "
                 "comparison table belongs canonically in Lesson 9.2b; keep only a brief selection rule and link"
             )
     if not _has_jwt_vs_paseto_table(t92b):
         errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 9.2b "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: canonical owner Lesson 9.2b "
             "must contain the JWT vs PASETO v4 comparison table"
         )
 
     for path, txt in ((l53, t53), (l92b, t92b)):
         if _has_jwt_attack_matrix_table(txt):
             errors.append(
-                f"{path.relative_to(repo_root)}:1: auth-ownership lint: multi-row JWT attack matrix "
+                f"{pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))}:1: auth-ownership lint: multi-row JWT attack matrix "
                 "belongs canonically in Lesson 6.1; keep only a concise wire-security anchor and link"
             )
     if not _has_jwt_attack_matrix_table(t61):
         errors.append(
-            f"{l61.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 6.1 "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l61, repo_root))}:1: auth-ownership lint: canonical owner Lesson 6.1 "
             "must contain the multi-row JWT attack matrix table"
         )
 
@@ -199,66 +199,66 @@ def verify_canonical_auth_ownership(
             marker in prose for marker in ("send_replace", "refresh_gate", "TimeoutLayer", "Pre-Lookup Gate")
         ):
             errors.append(
-                f"{path.relative_to(repo_root)}:1: auth-ownership lint: 3-layer JWKS "
+                f"{pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))}:1: auth-ownership lint: 3-layer JWKS "
                 "Cancel-Safety + Single-Flight runtime spec belongs canonically in Lesson 5.3"
             )
         if _has_duplicated_jwks_rotation_walkthrough(prose):
             errors.append(
-                f"{path.relative_to(repo_root)}:1: auth-ownership lint: 4-stage JWKS rotation walkthrough "
+                f"{pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))}:1: auth-ownership lint: 4-stage JWKS rotation walkthrough "
                 "belongs canonically in Lesson 5.3; keep only a brief standalone JWKS anchor and link"
             )
         if _has_duplicated_oauth_state_nonce_walkthrough(prose):
             errors.append(
-                f"{path.relative_to(repo_root)}:1: auth-ownership lint: OAuth2 state/nonce walkthrough "
+                f"{pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))}:1: auth-ownership lint: OAuth2 state/nonce walkthrough "
                 "belongs canonically in Lesson 5.3; keep only cryptographic digest checks and link"
             )
     prose53 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t53))
     if "Cancel-Safety" not in prose53 or "Single-Flight" not in prose53:
         errors.append(
-            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 5.3 "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l53, repo_root))}:1: auth-ownership lint: canonical owner Lesson 5.3 "
             "must document the 3-layer JWKS Cancel-Safety + Single-Flight runtime spec"
         )
 
     if "02b-cryptographic-token-security-jwt-paseto-oauth.md" not in t53 or "PAE" not in prose53:
         errors.append(
-            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 must keep a "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l53, repo_root))}:1: auth-ownership lint: Lesson 5.3 must keep a "
             "standalone PAE conceptual anchor and cross-link to Lesson 9.2b"
         )
     if "01-authentication-identity-and-ato.md" not in t53:
         errors.append(
-            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 must cross-link "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l53, repo_root))}:1: auth-ownership lint: Lesson 5.3 must cross-link "
             "to Lesson 6.1 for the canonical JWT/OAuth/ATO attack matrix"
         )
     if "03-auth-oauth2-oidc-jwt-paseto.md" not in t92b or "JWKS" not in t92b:
         errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b must keep a "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: Lesson 9.2b must keep a "
             "standalone JWKS summary anchor and cross-link to Lesson 5.3"
         )
     if "01-authentication-identity-and-ato.md" not in t92b:
         errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b must cross-link "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: Lesson 9.2b must cross-link "
             "to Lesson 6.1"
         )
     if "03-auth-oauth2-oidc-jwt-paseto.md" not in t61 or "02b-cryptographic-token-security-jwt-paseto-oauth.md" not in t61:
         errors.append(
-            f"{l61.relative_to(repo_root)}:1: auth-ownership lint: Lesson 6.1 must cross-link "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l61, repo_root))}:1: auth-ownership lint: Lesson 6.1 must cross-link "
             "to Lessons 5.3 and 9.2b"
         )
 
     l53_lines = len(t53.splitlines())
     if l53_lines >= 600:
         errors.append(
-            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 has {l53_lines} lines "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l53, repo_root))}:1: auth-ownership lint: Lesson 5.3 has {l53_lines} lines "
             "(must be < 600 lines)"
         )
     l92b_lines = len(t92b.splitlines())
     if l92b_lines >= 550:
         errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b has {l92b_lines} lines "
+            f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: Lesson 9.2b has {l92b_lines} lines "
             "(must be < 550 lines)"
         )
     for path, txt in ((l53, t53), (l92b, t92b)):
-        rel = path.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))
         for start_line, body in _extract_rust_block_bodies_with_lines(txt):
             n_lines = len(body.splitlines())
             if n_lines > 70:
@@ -298,9 +298,9 @@ def verify_canonical_transport_hsm_ownership(
     prose92 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t92))
     prose113 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t113))
 
-    rel91 = l91.relative_to(repo_root)
-    rel92 = l92.relative_to(repo_root)
-    rel113 = l113.relative_to(repo_root)
+    rel91 = pathlib.PurePosixPath(snapshot_rel_posix(l91, repo_root))
+    rel92 = pathlib.PurePosixPath(snapshot_rel_posix(l92, repo_root))
+    rel113 = pathlib.PurePosixPath(snapshot_rel_posix(l113, repo_root))
 
     # 1. Lesson 9.1 must not duplicate transport comparison tables or deep-dive prose,
     # and must keep a standalone transport bridge + cross-link to Lesson 11.3.

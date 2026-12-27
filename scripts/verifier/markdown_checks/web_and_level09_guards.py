@@ -11,11 +11,13 @@ from verifier.core import (
     INLINE_CODE_RE,
     extract_fenced_blocks,
     strip_fenced_blocks_for_links,
+    ARABIC_CHAR_RE, EXACT_ERROR_CODE_RE, FN_OPEN_RECORD_RE, NUMBERED_H2_PREFIX_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.rust_audit import classify_block
 from verifier.parsers import is_rust_fence_info
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE
+from verifier.snapshot import snapshot_rel_posix
 
 
 _WEB_PARITY_LEVELS: frozenset[str] = frozenset(
@@ -31,13 +33,10 @@ _WALKTHROUGH_HEADER_RE = re.compile(
 )
 
 
-_NUMBERED_LIST_ITEM_RE = re.compile(r"^\s*\d+\.\s+")
 
 
-_NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
 
 
-_RUST_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
 _WALKTHROUGH_ATTR_RE = re.compile(r"^#\[\s*(?:derive\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|([A-Za-z_][A-Za-z0-9_]*))\s*\]$")
@@ -51,7 +50,6 @@ _WALKTHROUGH_CODE_EXPR_RE = re.compile(
 )
 
 
-_WALKTHROUGH_ERROR_CODE_RE = re.compile(r"^E\d{4}$")
 
 
 _WALKTHROUGH_FILE_EXT_RE = re.compile(
@@ -94,7 +92,6 @@ _HTTP_HEADER_COMMENT_RE = re.compile(
 )
 
 
-_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 
 
 _RUST_DOUBLE_QUOTED_LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -125,7 +122,6 @@ _LEVEL_09_TOKEN_QUOTE_ALLOW_RE = re.compile(
 _TOKEN_LOANWORD_LEGACY_CEILINGS: dict[str, int] = {}
 
 
-_OPEN_RECORD_FN_RE = re.compile(r"\bfn\s+open_record\b")
 
 
 def _extract_walkthrough_candidate_symbols(span: str) -> List[str]:
@@ -147,11 +143,11 @@ def _extract_walkthrough_candidate_symbols(span: str) -> List[str]:
     # Keep only the path/method chain identifiers (drop arguments inside `(...)`)
     no_args = re.sub(r"\([^)]*\)", "", cleaned)
     out: List[str] = []
-    for ident in _RUST_IDENT_RE.findall(no_args):
+    for ident in RUST_IDENT_CAPTURE_RE.findall(no_args):
         if (
             len(ident) <= 1
             or ident in _WALKTHROUGH_IGNORED_IDENTS
-            or _WALKTHROUGH_ERROR_CODE_RE.match(ident)
+            or EXACT_ERROR_CODE_RE.match(ident)
         ):
             continue
         if ident not in out:
@@ -166,7 +162,7 @@ def verify_opening_walkthrough_symbol_parity(
     errors: List[str],
 ) -> None:
     """Verify backticked Rust symbols in opening walkthroughs across all 12 levels exist in the opening Rust snippet(s)."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if (
         len(rel.parts) != 2
         or not rel.parts[0].startswith("level-")
@@ -208,13 +204,13 @@ def verify_opening_walkthrough_symbol_parity(
 
     code_idents: Set[str] = set()
     for blk in preceding_rust:
-        code_idents.update(_RUST_IDENT_RE.findall(blk.body))
+        code_idents.update(RUST_IDENT_CAPTURE_RE.findall(blk.body))
 
     for ln_no in range(wt_start_ln + 1, next_h2):
         raw = lines[ln_no - 1]
         if not raw.strip():
             continue
-        if not _NUMBERED_LIST_ITEM_RE.match(raw):
+        if not NUMBERED_LIST_LINE_RE.match(raw):
             break
         for m in INLINE_CODE_RE.finditer(raw):
             span = m.group(0).strip("`")
@@ -261,7 +257,7 @@ def _extract_expected_curl_2xx_bodies(curl_block: CodeBlock) -> List[Tuple[int, 
                 payload = nxt[1:].strip()
                 if (
                     payload
-                    and not _ARABIC_CHAR_RE.search(payload)
+                    and not ARABIC_CHAR_RE.search(payload)
                     and not re.match(r"^\d+\)", payload)
                     and not payload.startswith("HTTP/")
                 ):
@@ -280,7 +276,7 @@ def verify_axum_curl_response_parity(
     errors: List[str],
 ) -> None:
     """Verify expected HTTP 2xx body comments in companion `curl` blocks match the paired Axum Rust snippet."""
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if (
         len(rel.parts) != 2
         or rel.parts[0] not in _WEB_PARITY_LEVELS
@@ -389,7 +385,7 @@ def verify_level09_pedagogy_and_parity_guards(
     2. Every Level 9 numbered core section (`## N.`) has a positive compiling/command snippet and walkthrough.
     3. Verify `RecordIdTooLarge` is enforced in Lesson 9.2 appendix `open_record`.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if (
         len(rel.parts) != 2
         or not rel.parts[0].startswith("level-")
@@ -433,7 +429,7 @@ def verify_level09_pedagogy_and_parity_guards(
         if raw.startswith("## ") and ln < appendix_line_no
     ]
     for idx_h, (h_ln, h_text) in enumerate(h2_headings):
-        if not _NUMBERED_H2_RE.match(h_text):
+        if not NUMBERED_H2_PREFIX_RE.match(h_text):
             continue
         next_h = h2_headings[idx_h + 1][0] if idx_h + 1 < len(h2_headings) else appendix_line_no
         sec_blocks = [b for b in blocks if h_ln < b.line_no < next_h]
@@ -473,7 +469,7 @@ def verify_level09_pedagogy_and_parity_guards(
             if is_rust_fence_info(b.info)
             and hardening_ln is not None
             and b.line_no >= hardening_ln
-            and _OPEN_RECORD_FN_RE.search(b.body)
+            and FN_OPEN_RECORD_RE.search(b.body)
         ]
         if not appendix_open_record_blocks:
             errors.append(

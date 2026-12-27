@@ -15,7 +15,7 @@ from verifier.core import (
 from verifier.snapshot import (
     is_course_lesson_path,
     is_course_track_readme,
-    is_numbered_level_lesson_path,
+    is_numbered_level_lesson_path, snapshot_rel_posix
 )
 
 from .rust_block_length import _count_adjacent_block_separator_lines
@@ -35,7 +35,7 @@ def verify_adjacent_fenced_blocks(
         return
 
     lines = text.splitlines()
-    rel = file_path.relative_to(repo_root).as_posix()
+    rel = snapshot_rel_posix(file_path, repo_root)
 
     def _block_end(block: CodeBlock) -> int:
         if block.end_line > 0:
@@ -105,7 +105,7 @@ def verify_readme_table_row_length(
     """Enforce the len table-row width ceiling on top-level/workspace and sub-crate README files."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not _is_readme_table_row_target(rel):
         return
     _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README")
@@ -121,7 +121,7 @@ def verify_lesson_table_row_length(
     """Enforce the len table-row width ceiling on all level-* lessons and level-*/README.md."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     label = "level README" if rel.name == "README.md" else "lesson"
@@ -216,7 +216,7 @@ def verify_lesson_bullet_length(
     """Enforce the len bullet-length ceiling on logical list items in lessons and READMEs."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -244,7 +244,7 @@ def verify_list_block_limits(
     """Enforce len volume and item-count ceilings on uninterrupted list blocks."""
     if max_chars <= 0 and max_items <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     label = _course_doc_label(rel)
     if label is None:
         return
@@ -279,7 +279,7 @@ def verify_lesson_prose_length(
     """Enforce the len prose-length ceiling on logical prose paragraphs in lessons and READMEs."""
     if max_chars <= 0:
         return
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     label = _course_doc_label(rel)
     if label is None:
         return

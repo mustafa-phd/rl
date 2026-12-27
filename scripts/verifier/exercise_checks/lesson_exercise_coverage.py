@@ -12,6 +12,7 @@ from .test_count_helpers import (
     _count_crate_test_functions_by_file,
     _resolve_effective_file_test_counts,
 )
+from verifier.snapshot import snapshot_rel_posix
 
 # Numbered core lessons match `NN-...md` or `NNx-...md` (e.g. `02b-...md`).
 # Appendices such as `advanced-hardening.md` and `README.md` are excluded.
@@ -325,7 +326,7 @@ def discover_non_appendix_lessons(repo_root: pathlib.Path) -> List[str]:
             if not md_path.is_file():
                 continue
             if _CORE_LESSON_FILE_RE.match(md_path.name):
-                lessons.append(md_path.relative_to(repo_root).as_posix())
+                lessons.append(snapshot_rel_posix(md_path, repo_root))
     return lessons
 
 

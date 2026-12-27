@@ -325,6 +325,10 @@ class RepoSnapshot:
             _all_files_set=frozenset(all_rels),
         )
 
+    def rel_posix(self, path: pathlib.Path) -> Optional[str]:
+        """Return cached POSIX path relative to `repo_root`, or None if outside snapshot."""
+        return self._rel_posix(path)
+
     def _rel_posix(self, path: pathlib.Path) -> Optional[str]:
         cached = self.path_to_rel.get(path)
         if cached is not None:

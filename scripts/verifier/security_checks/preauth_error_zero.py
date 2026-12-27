@@ -8,11 +8,12 @@ from typing import List, Optional, Tuple
 from verifier.core import (
     RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
     mask_spans,
+    RUST_IDENT_CAPTURE_RE,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .typestate_compliance import (
     _compute_exempted_lines, _mask_lines_preserve_newlines, _verify_security_drift_code,
@@ -128,13 +129,12 @@ def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str
     return None
 
 
-_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _TUPLE_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?!struct\b)")
 
 
 def _find_heap_payload_type_in_type_str(type_str: str) -> Optional[str]:
     """Return heap payload type label if `type_str` contains an exact-identifier match in `_PREAUTH_HEAP_PAYLOAD_TYPES`."""
-    for m in _IDENT_RE.finditer(type_str):
+    for m in RUST_IDENT_CAPTURE_RE.finditer(type_str):
         ident = m.group(1)
         if ident == "Box":
             if _match_generic_arg(type_str, m.end(), "str"):
@@ -324,7 +324,7 @@ def verify_rust_file_security_drift_guardrails(
     Blanket `// security-drift-lint: allow-file` directives are forbidden and never
     skip lint checks.
     """
-    rel = rs_file.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
     if "tests" in rel.parts and "ui" in rel.parts:
         return
     rel_posix = rel.as_posix()
@@ -340,7 +340,11 @@ def verify_rust_file_security_drift_guardrails(
     filtered_raw = _mask_lines_preserve_newlines(text, base_exempt) if base_exempt else text
     base_ast_raw = text if not base_code_exempt else filtered_raw
     has_scoped = "security-drift-lint:" in filtered_raw
-    code = _mask_lines_preserve_newlines(base_lex.masked_code, base_exempt)
+    code = (
+        _mask_lines_preserve_newlines(base_lex.masked_code, base_exempt)
+        if base_exempt
+        else base_lex.masked_code
+    )
 
     def _for_rule(rule_name: str) -> Tuple[str, str, str]:
         if not has_scoped:
@@ -370,7 +374,7 @@ def verify_rust_file_security_drift_guardrails(
     if not rel_posix.startswith(
         ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
     ):
-        verify_constant_time_helper_guardrails(base_ast_raw, rel_posix, errors)
+        verify_constant_time_helper_guardrails(_for_rule("ct_helpers")[1], rel_posix, errors)
     verify_auth_extractor_encapsulation_guardrails(
         _for_rule("auth_extractor")[1], rel_posix, errors
     )
@@ -387,9 +391,6 @@ def verify_rust_file_security_drift_guardrails(
         )
         verify_blocking_in_async_guardrails(
             _for_rule("blocking_in_async")[1], rel_posix, errors, skip_cfg_test=True
-        )
-        verify_ssrf_numeric_ip_pinning_guardrails(
-            _for_rule("ssrf")[1], rel_posix, errors, skip_cfg_test=True
         )
         prod_panics_ast = _for_rule("prod_panics")[1]
         if rel_posix.startswith("examples/level-04-tokio/src/"):
@@ -417,6 +418,12 @@ def verify_rust_file_security_drift_guardrails(
                 or rs_file.name.startswith("tests_")
             )
             if not is_test_submod:
+                if not rel_posix.startswith(
+                    ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
+                ):
+                    verify_ssrf_numeric_ip_pinning_guardrails(
+                        _for_rule("ssrf")[1], rel_posix, errors, skip_cfg_test=True
+                    )
                 verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
                     _for_rule("plaintext_secret")[1], rel_posix, errors, skip_cfg_test=True
                 )

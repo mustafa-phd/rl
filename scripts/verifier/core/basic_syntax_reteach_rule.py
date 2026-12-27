@@ -52,7 +52,7 @@ EX11_HARDENING_PARITY_VECTORS = (
 )
 
 
-SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow(?!-)\b")
+SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow(?!-|\s*\()\b")
 
 
 SECURITY_DRIFT_LINT_ALLOW_RULE_RE = re.compile(

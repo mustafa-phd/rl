@@ -12,7 +12,7 @@ from verifier.core import (
     EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, parse_workspace_members,
     first_diagnostic_line,
 )
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
 from .test_count_helpers import (
     _check_exercises_readme_count_row, _check_level_readme_compile_fail_counts,
@@ -69,7 +69,7 @@ def verify_exercise_test_counts(
         lvl_readme = level_readmes_by_num.get(lvl_m.group(1))
         if lvl_readme is None:
             continue
-        lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
+        lvl_rel = snapshot_rel_posix(lvl_readme, repo_root)
         lvl_text = snapshot_read_text(lvl_readme)
         _check_level_readme_exercise_counts(
             member,

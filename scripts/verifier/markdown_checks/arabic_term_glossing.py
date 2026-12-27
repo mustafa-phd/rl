@@ -7,8 +7,8 @@ import pathlib
 import re
 from typing import Dict, List, Sequence, Set, Tuple
 
-from verifier.core import snapshot_read_text, strip_fenced_blocks_for_links
-from verifier.snapshot import is_course_lesson_path, is_course_track_readme
+from verifier.core import (HTTP_URL_STRIP_RE, INLINE_BACKTICK_SPAN_RE, snapshot_read_text, strip_fenced_blocks_for_links)
+from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     PROSE_ACRONYM_EXEMPTIONS,
@@ -19,9 +19,7 @@ from .arabic_glossary_registry import (
     render_glossary_markdown,
 )
 
-_URL_RE = re.compile(r"https?://\S+")
 _MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
-_INLINE_CODE_SPAN_RE = re.compile(r"`([^`]*)`")
 _FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
 _CODE_LIKE_SPAN_RE = re.compile(
     r"[/:;()_=<>\\]|(?:^|\s)(?:cargo|rustup|rustc|git|curl)\s"
@@ -141,8 +139,8 @@ def verify_glossary_registry_parity(
 def _strip_prose_for_acronym_scan(line: str) -> str:
     """Strip link URLs, bare URLs, inline code spans, and file paths for pure-prose acronym scan."""
     cleaned = _MD_LINK_TARGET_RE.sub("]", line)
-    cleaned = _URL_RE.sub(" ", cleaned)
-    cleaned = _INLINE_CODE_SPAN_RE.sub(" ", cleaned)
+    cleaned = HTTP_URL_STRIP_RE.sub(" ", cleaned)
+    cleaned = INLINE_BACKTICK_SPAN_RE.sub(" ", cleaned)
     return _FILE_PATH_RE.sub(" ", cleaned)
 
 
@@ -158,7 +156,7 @@ def verify_prose_mixed_case_term_coverage(
     token_files: Dict[str, List[str]] = defaultdict(list)
 
     for md_file in all_files:
-        rel = md_file.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if not _is_glossing_target(rel):
             continue
         rel_posix = rel.as_posix()
@@ -201,7 +199,7 @@ def verify_prose_acronym_coverage(
     token_files: Dict[str, List[str]] = defaultdict(list)
 
     for md_file in all_files:
-        rel = md_file.relative_to(repo_root)
+        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
         if not _is_glossing_target(rel):
             continue
         rel_posix = rel.as_posix()
@@ -239,7 +237,7 @@ def _mask_non_term_prose(line: str) -> str:
     `` `256-bit CSPRNG` ``) while ignoring Rust paths, CLI commands, and file paths.
     """
     cleaned = _MD_LINK_TARGET_RE.sub("]", line)
-    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = HTTP_URL_STRIP_RE.sub(" ", cleaned)
 
     def _replace_span(match: re.Match[str]) -> str:
         inner = match.group(1).strip()
@@ -247,7 +245,7 @@ def _mask_non_term_prose(line: str) -> str:
             return " "
         return f" {inner} "
 
-    return _INLINE_CODE_SPAN_RE.sub(_replace_span, cleaned)
+    return INLINE_BACKTICK_SPAN_RE.sub(_replace_span, cleaned)
 
 
 def _is_first_use_glossed(
@@ -309,7 +307,7 @@ def verify_first_use_term_glossing(
     skipping fenced code blocks, code-like inline spans, URLs, file paths, the H1 title,
     `exclude_context` matches, and the closing `**المصادر:**` bibliography line.
     """
-    rel = file_path.relative_to(repo_root)
+    rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not _is_glossing_target(rel):
         return
 

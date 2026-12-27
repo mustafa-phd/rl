@@ -6,7 +6,7 @@ import pathlib
 from typing import List, Tuple
 
 from verifier.rust_audit import audit_ast_checks_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import _strip_rust_file_exemptions
 
@@ -61,7 +61,7 @@ def verify_canonical_ed25519_key_guardrails(
         if not src_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(src_dir):
-            rel_path = rs_file.relative_to(repo_root)
+            rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
             if any(part in (".git", "target") for part in rel_path.parts):
                 continue
             if "tests" in rel_path.parts and "ui" in rel_path.parts:

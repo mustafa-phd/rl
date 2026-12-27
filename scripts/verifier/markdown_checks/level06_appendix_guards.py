@@ -5,25 +5,18 @@ from __future__ import annotations
 import re
 from typing import List, Sequence
 
-from verifier.core import CodeBlock
-from verifier.rust_audit import strip_line_comments
+from verifier.core import CodeBlock, find_struct_pub_fields
+from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
-_BOOL_PARAM_RE = re.compile(r":\s*bool\b")
+_BOOL_PARAM_RE = re.compile(r":\s*(?:&(?:\s*mut\s+)?|[A-Za-z_]\w*\s*<\s*)*bool\b")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
-_COUNTER_GUARD_PUB_FIELD_RE = re.compile(
-    r"\bstruct\s+CounterGuard\s*(?:<[^>]*>)?\s*"
-    r"(?:\([^)]*\bpub(?:\s*\([^)]*\))?\s|\{[^}]*\bpub(?:\s*\([^)]*\))?\s)"
-)
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
     r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
 )
 _L06_07_PROOF_STRUCTS = ("NonRootContainer", "TenantProof", "SupplyChainProof", "HardenedRelease")
-_L06_07_PUB_FIELD_RE = re.compile(
-    r"\bstruct\s+(NonRootContainer|TenantProof|SupplyChainProof|HardenedRelease)"
-    r"\s*(?:<[^>]*>)?\s*(?:\([^)]*\bpub(?:\s*\([^)]*\))?\s|\{[^}]*\bpub(?:\s*\([^)]*\))?\s)"
-)
+_L06_07_PROOF_STRUCT_SET = frozenset(_L06_07_PROOF_STRUCTS)
 _L06_07_BOOL_VERIFY_RE = re.compile(r"\bfn\s+verify\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
 _JPEG_SOF_CALL_RE = re.compile(r"\b(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\(")
 _JPEG_SOF_DISCARD_RE = re.compile(
@@ -452,7 +445,9 @@ def verify_l06_01b_passkey_status(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1b must use typed `PasskeyStatus` instead of raw `frozen: bool`"
             )
-        if _COUNTER_GUARD_PUB_FIELD_RE.search(code):
+        if "CounterGuard" in code and find_struct_pub_fields(
+            lex_rust2024_via_audit(block.body).masked_code, {"CounterGuard"}
+        ):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1b `CounterGuard` must keep its fields private; do not expose `pub` fields"
@@ -569,12 +564,14 @@ def verify_l06_07_owasp_proofs(
     found_rootfs_policy = False
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        for m in _L06_07_PUB_FIELD_RE.finditer(code):
-            sname = m.group(1)
-            errors.append(
-                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                f"Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields"
-            )
+        if "struct " in code and any(s in code for s in _L06_07_PROOF_STRUCTS):
+            for sname, _kind, _body in find_struct_pub_fields(
+                lex_rust2024_via_audit(block.body).masked_code, set(_L06_07_PROOF_STRUCT_SET)
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    f"Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields"
+                )
         for name in _L06_07_PROOF_STRUCTS:
             if f"struct {name}" in code:
                 found_structs[name] = True

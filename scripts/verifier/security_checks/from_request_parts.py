@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-import os
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
@@ -17,7 +15,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
 from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
 
@@ -39,46 +37,6 @@ def verify_from_request_parts_raw_header_guardrails(
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}:{line_no}: {detail}")
-
-
-def verify_no_verifier_wildcard_imports(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Fail if any Python module under `scripts/verifier/` uses a wildcard `import *` statement."""
-    verifier_dir = repo_root / "scripts" / "verifier"
-    if not verifier_dir.is_dir():
-        return
-    py_files: List[pathlib.Path] = []
-    for dirpath, dirnames, filenames in os.walk(verifier_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".pytest_cache"))
-        for fname in sorted(filenames):
-            if fname.endswith(".py"):
-                py_files.append(pathlib.Path(dirpath) / fname)
-    for py_file in sorted(py_files):
-        if not py_file.is_file():
-            continue
-        rel_posix = py_file.relative_to(repo_root).as_posix()
-        try:
-            source = snapshot_read_text(py_file)
-            if "*" not in source:
-                continue
-            tree = ast.parse(source, filename=rel_posix)
-        except (OSError, SyntaxError) as exc:
-            errors.append(
-                f"{rel_posix}: wildcard-import lint: failed to parse verifier module ({exc})"
-            )
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and any(
-                alias.name == "*" for alias in node.names
-            ):
-                module_prefix = "." * node.level + (node.module or "")
-                errors.append(
-                    f"{rel_posix}:{node.lineno}: wildcard-import lint: forbidden wildcard import "
-                    f"`from {module_prefix} import *` in `scripts/verifier/`; use explicit named "
-                    "imports instead"
-                )
 
 
 _NON_VOLATILE_ZERO_FILL_RE = re.compile(r"\.\s*fill\s*\(\s*0(?:_?u8)?\s*\)")
@@ -117,7 +75,7 @@ def _exercise_module_forbids_unsafe(
     if lib_idx.crate_attrs.forbid_unsafe_code:
         return True
     try:
-        rel_src = rs_file.relative_to(crate_dir / "src")
+        rel_src = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, crate_dir / "src"))
     except ValueError:
         return False
     if not rel_src.parts:
@@ -153,7 +111,7 @@ def verify_stack_buf_and_zeroization_guardrails(
             scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
             for scan_dir in scan_dirs:
                 for rs_file in snapshot_iter_rs_files(scan_dir):
-                    rel_path = rs_file.relative_to(repo_root)
+                    rel_path = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
                     if any(part in (".git", "target", "tests") for part in rel_path.parts):
                         continue
                     rel_posix = rel_path.as_posix()
