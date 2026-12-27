@@ -168,27 +168,26 @@ assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+
 **كود قصير:** فرز المعاملات المسموحة في `BTreeMap` ورفض `;` و`#` والمفاتيح المكررة (وتجد `canonicalize_query_full` الكاملة مع `percent_decode_once` في الملحق):
 
 ```rust
-use std::collections::BTreeMap;
-fn canonicalize_query(
-    path: &str, q: Option<&str>, ok: &[&str], dec: fn(&str) -> Result<String, &'static str>,
-) -> Result<String, &'static str> {
-    let mut kept = BTreeMap::new();
+fn canonicalize_query(path: &str, q: Option<&str>, ok: &[&str],
+    dec: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
+    let mut m = std::collections::BTreeMap::new();
     for p in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
         (!p.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
         let (k, v) = p.split_once('=').unwrap_or((p, ""));
-        let dk = dec(k)?;
-        let dup = ok.contains(&dk.as_str()) && kept.insert(dk, dec(v)?).is_some();
-        (!dup).then_some(()).ok_or("dup")?;
+        let (dk, dv) = (dec(k)?, dec(v)?);
+        (!ok.contains(&dk.as_str()) || m.insert(dk, dv).is_none()).then_some(()).ok_or("dup")?;
     }
-    let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(format!("{path}?{}", qs.join("&"))) }
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+        { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
+    let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
+    Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
+}
 assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("/d?a=1".into()));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقسم `canonicalize_query` سلسلة الاستعلام على `&` وترفض أي زوج يحوي `;` أو `#` أو بايت تحكم لسدّ `Parameter Cloaking`.
-2. تفكّ ترميز المفتاح `k` والقيمة `v` عبر `dec`، وتُدرج المفاتيح المسموحة فقط في `BTreeMap` مرتّب مع رفض أي مفتاح مكرر (`HPP`).
-3. تجمع الأزواج المطبّعة في صيغة ثابتة `{path}?{qs}` تضمن مفتاح تخزين مؤقت موحّدًا (وتجد `canonicalize_query_full` في الملحق).
+1. تقسم `canonicalize_query` سلسلة الاستعلام على `&` وترفض أي زوج يحوي `;` أو `#` أو بايت تحكم لسدّ `Parameter Cloaking`، ثم تفكّ ترميز `k` و`v` عبر `dec` وترفض أي مفتاح مسموح مكرر (`HPP`).
+2. تعيد `enc` ترميز كل مفتاح وقيمة مفكّكين وفق مجموعة بايتات `RFC 3986` غير المحجوزة (`A-Za-z0-9-._~`) لمنع تصادم `?a=1%26b%3D2` مع `?a=1&b=2`، وتحذف `?` تلقائيًا عند عدم بقاء أي معامل مسموح (وتجد `canonicalize_query_full` في الملحق).
 
 ### خطأ قريب (`Near-Miss`): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 
@@ -444,13 +443,17 @@ assert!(atomic_withdraw(&bal, 0).is_err() && atomic_withdraw(&bal, 150).is_err()
 assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. ترفض `atomic_withdraw` المبلغ الصفري قبل دخول حلقة `CAS`، ثم تقرأ الرصيد بترتيب `Ordering::Acquire` وتحسب `next` عبر `checked_sub` لرفض السحب الزائد.
+2. تنفّذ `compare_exchange_weak` بترتيب `AcqRel`/`Acquire`، فتُعيد `Ok(next)` عند النجاح أو تعيد المحاولة بالقيمة المرصودة `obs` عند التنافس المتزامن.
+
 </details>
 
 ---
 
 ## ملحق: التحصين المتقدّم للإنتاج (`Web Cache Deception` وتطبيع الاستعلام و`RFC 9111 §5.2`)
 
-### 1. حارس مسار التخزين المؤقت الكامل (`check_cache_deception`)
+### 1. حارس مسار التخزين المؤقت الكامل (`percent_decode_once` و`canonicalize_cache_key`)
 
 أولًا، تفكّ `percent_decode_once` كل `%XX` صالح بـ `is_ascii_hexdigit()` وتُعيد علمًا يبيّن هل تغيّر النص حتى نكشف الترميز المزدوج:
 
@@ -500,29 +503,29 @@ fn cache_key_rejects_deception_and_double_encoding() {
 
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)
 
-يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ويحتفظ فقط بالمفاتيح المسموحة داخل `BTreeMap` مرتّب:
+يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ثم يعيد ترميز المفاتيح والقيم المسموحة وفق `RFC 3986` ويحذف `?` عند فراغ الاستعلام:
 
 ```rust
-fn canonicalize_query_full(
-    p: &str, q: Option<&str>, allow: &[&str],
-    decode_strict: fn(&str) -> Result<String, &'static str>,
-) -> Result<String, &'static str> {
-    let mut kept = std::collections::BTreeMap::new();
+fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
+    decode_strict: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
+    let mut m = std::collections::BTreeMap::new();
     for kv in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
         (!kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        let dup = allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some();
-        (!dup).then_some(()).ok_or("hpp")?;
+        (!allow.contains(&dk.as_str()) || m.insert(dk, dv).is_none()).then_some(()).ok_or("hpp")?;
     }
-    let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) }) }
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+        { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
+    let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
+    Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
+}
 assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).unwrap(), "/p?k=1");
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يرفض `canonicalize_query_full` رموز `;` و`#` وبايتات التحكم ويفكّ الترميز عبر `decode_strict` لرفض الترميز المزدوج والمفاتيح المكررة (`HPP`).
-2. للتنفيذ الكامل وإعادة الترميز راجع [`examples/level-06-web-security/src/protocol/cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs).
+2. يعيد `enc` ترميز المفاتيح والقيم وفق مجموعة `RFC 3986` غير المحجوزة ويحذف `?` عند فراغ `qs`؛ وللتنفيذ الكامل راجع [`examples/level-06-web-security/src/protocol/cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs).
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 

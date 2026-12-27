@@ -400,6 +400,10 @@ assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::Form).is
 assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::JsonApi).is_err());
 ```
 
+**ما يحدث خطوة خطوة:**
+1. ترفض `validate_request` أي قيمة لـ `site` خارج `"same-origin" | "none"` عند وجودها، ثم تتحقق من تطابق `origin` حرفيًا مع `"https://app.example.com"`.
+2. إذا كان المسار `EndpointKind::JsonApi`، تقتطع نوع الوسائط `m` قبل `;` وترفض أي قيمة لا تطابق `"application/json"` دون حساسية لحالة الأحرف.
+
 </details>
 
 ---

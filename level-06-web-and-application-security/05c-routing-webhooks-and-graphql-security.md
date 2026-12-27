@@ -283,7 +283,7 @@ assert_ne!(frame_webhook_payload(1_760_000_000, "ab", b"c"),
 
 **ما يحدث خطوة خطوة:**
 1. تكتب `frame_webhook_payload` الطابع `ts` وتسبق كلًّا من `nonce` و`body` بطوله في `8` بايت عبر `u64::to_be_bytes()`.
-2. يثبت `assert_ne!` اختلاف الحمولتين رغم تطابق حروف `"abc"` لمنع تصادم الحدود (وتجد `WebhookGuard` في الملحق).
+2. يثبت `assert_ne!` اختلاف الحمولتين رغم تطابق حروف `"abc"` لمنع تصادم الحدود (وتجد `WebhookVerifier` في الملحق).
 
 ---
 
@@ -342,39 +342,41 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 **تشبيه حسي واضح:** تمرير `ActorContext` بدل `bool` يشبه تسليم البطاقة الجامعية المختومة للموظف ليفحصها بنفسه بدل سؤاله شفهيًا «هل أنت مشرف؟». **حدّ التشبيه:** يجب إغلاق حقول `ActorContext` وختم سمة `SessionVerifier` داخل وحدة خاصة حتى لا يُزوَّر خارجيًا.
 
-**كود قصير:** أولًا نختم سمة `SessionVerifier: sealed::S` ونُخفي حقول `ActorContext(u64, Role)` و`Issuer(())` داخل وحدة `mod authz` بحيث يستمد `verify(&self, t)` الهوية والدور `Role::{Member, Admin}` من الرمز فقط (بلا `id: u64` من المستدعي وبلا `admin: bool` خام):
+**كود قصير:** أولًا نختم سمة `SessionVerifier: sealed::S` ونُخفي حقول `ActorContext(u64, Role)` و`Issuer(())`، مع توفير المُصدِر المختوم `ISSUER` وتنفيذ `SessionVerifier` عليه لاستمداد الهوية والدور `Role::{Member, Admin}` من الرمز فقط (بلا `id: u64` من المستدعي وبلا `admin: bool` خام):
 
 ```rust,lib
 mod sealed { pub trait S {} }
-pub enum Role {
-    Member,
-    Admin,
-}
-pub struct ActorContext(u64, Role);
-pub struct Issuer(());
+#[derive(Debug, PartialEq, Eq)] pub enum Role {
+    Member, Admin, }
+#[derive(Debug)] pub struct ActorContext(#[allow(dead_code)] u64, #[allow(dead_code)] Role);
+#[derive(Debug)] pub struct Issuer(#[allow(dead_code)] ());
+pub const ISSUER: Issuer = Issuer(());
 impl sealed::S for Issuer {}
 pub trait SessionVerifier: sealed::S {
-    fn verify(&self, t: &str) -> Option<ActorContext>;
-}
-pub fn parts<'a>(a: &'a ActorContext, i: &Issuer) -> (u64, &'a Role, ()) {
-    (a.0, &a.1, i.0)
+    fn verify(&self, t: &str) -> Option<ActorContext>; }
+impl SessionVerifier for Issuer {
+    fn verify(&self, t: &str) -> Option<ActorContext> {
+        let a = (t == "adm").then_some(ActorContext(1, Role::Admin));
+        a.or((t == "mem").then_some(ActorContext(9, Role::Member)))
+    }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S` فلا يمكن لأي وحدة خارجية تنفيذها.
-2. تُبقي البنيتان `ActorContext(u64, Role)` و`Issuer(())` حقولهما خاصة لمنع تزوير الهوية.
+1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S`، بينما يُتيح الثابت `ISSUER` للمستدعي الخارجي استخدام `Issuer` دون القدرة على تزوير حقله الخاص أو بناء `ActorContext`.
+2. ينفّذ `Issuer` سمة `SessionVerifier::verify` ليصدر `ActorContext(1, Role::Admin)` أو `ActorContext(9, Role::Member)` للرموز المسجّلة فقط ويرفض غيرها بـ `None`.
 
-ثم نطبّق `verify(&self, t)` على `Issuer` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
+ثم نوفّر الباني المختوم `Issuer::from_store()` مع `verify(&self, t)` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
 
 ```rust,lib
 pub enum Role {
-    Member,
-    Admin,
-}
+    Member, Admin, }
 pub struct ActorContext(u64, Role);
 pub struct Issuer(());
 impl Issuer {
+    pub fn from_store() -> Self {
+        Self(())
+    }
     pub fn verify(&self, t: &str) -> Option<ActorContext> {
         let r = if t == "adm" { Some(Role::Admin) } else { (t == "mem").then_some(Role::Member) }?;
         let a = ActorContext(if t == "adm" { 1 } else { 9 }, r);
@@ -384,7 +386,7 @@ impl Issuer {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي البنيتان `ActorContext(u64, Role)` و`Issuer(())` حقولهما خاصة فلا يمكن تزوير فاعل أو مُصدِر من خارج الوحدة.
+1. يبني `Issuer::from_store()` المُصدِر المختوم مع إبقاء حقول `ActorContext(u64, Role)` و`Issuer(())` خاصة فلا يمكن تزوير فاعل أو مُصدِر من خارج الوحدة.
 2. يستخلص `Issuer::verify(&self, t)` معرّف المستخدم وتعداد `Role::{Member, Admin}` من الرمز المسجّل وحده (`"adm"` أو `"mem"`) ويرفض أي رمز مجهول بـ `None`.
 
 ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
@@ -520,11 +522,15 @@ assert!(check_graphql_limits(12, 5, 8, 10).is_err());
 assert!(check_graphql_limits(3, 50, 8, 10).is_err());
 ```
 
+**ما يحدث خطوة خطوة:**
+1. ترفض `check_graphql_limits` الاستعلام فور تجاوز `depth > max_depth` أو `aliases > max_aliases` برسالة خطأ محددة لكل قيد.
+2. تثبت اختبارات `assert!` قبول الاستعلام السليم `(6, 5)` ورفض تجاوز العمق `(12, 5)` وتكديس الأسماء المستعارة `(3, 50)`.
+
 </details>
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (`safe_relative_redirect`، `WebhookGuard`، وماسح `GraphQL` الواعي بالرموز)
+## ملحق: التحصين المتقدّم للإنتاج (`safe_relative_redirect`، `WebhookVerifier`، وماسح `GraphQL` الواعي بالرموز)
 
 ### 1. حارس إعادة التوجيه التكراري (`safe_relative_redirect`) حتى 4 طبقات
 
@@ -543,7 +549,31 @@ assert!(!is_safe_layer("//evil.com") && !is_safe_layer("/\\evil.com") && !is_saf
 
 **ما يحدث خطوة خطوة:**
 1. ترفض `is_safe_layer` المسارات المزدوجة `//` والشرطة المائلة العكسية `\` ومحارف التحكم (`\t`) وأي مسافة تلي `/` مباشرة.
-2. للتنفيذ التكراري الكامل حتى 4 طبقات مع فحص الست‌عشري ورفض `/%+a` و`/%255cevil.com` راجع [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security redirect`.
+2. تُستدعى هذه القاعدة في كل طبقة فكّ ترميز داخل الدالة التكرارية `safe_relative_redirect` أدناه.
+
+ثانيًا، تكرّر `safe_relative_redirect` فكّ الترميز عبر دالة `dec` حتى `4` جولات، فتتحقق من أمان كل طبقة وترفض أي `%` متبقٍ بعد الجولة الرابعة كما في [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs):
+
+```rust
+fn safe_relative_redirect(next: &str, dec: fn(&str) -> Option<(String, bool)>) -> Option<&str> {
+    let bad = |c: char| matches!(c, '/' | '\\') || c.is_control() || c.is_whitespace();
+    let ok = |s: &str| s.starts_with('/') && !s.starts_with("//")
+        && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
+        && !s.chars().nth(1).is_some_and(bad);
+    ok(next).then_some(())?;
+    let mut cur = next.to_string();
+    for _ in 0..4 {
+        let (d, ch) = dec(&cur)?;
+        let true = ch else { return Some(next); };
+        ok(&d).then_some(())?;
+        cur = d;
+    }
+    (!cur.contains('%')).then_some(next) }
+assert_eq!(safe_relative_redirect("/dashboard", |s| Some((s.into(), false))), Some("/dashboard"));
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `safe_relative_redirect` أي مسار غير آمن مبدئيًا ثم تفكّ الترميز حتى `4` جولات، وتتوقف مبكرًا بإعادة `Some(next)` إذا لم يتغيّر النص (`!ch`).
+2. تتحقق من `ok(&d)` بعد كل جولة، وترفض أي `%` متبقٍ بعد الجولة الرابعة لإسقاط التجاوزات متعددة الطبقات مثل `/%255cevil.com`؛ وراجع التنفيذ الإنتاجي الكامل في [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security redirect`.
 
 ### 2. بوابة `WebhookVerifier` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل
 

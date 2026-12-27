@@ -535,8 +535,6 @@ assert_eq!(backoff_secs(20), 120);
 2. تحسب `shift = failures.saturating_sub(1).min(6)` فتضاعف التأخير أسيًا عبر `2u64 << shift` (`2` ثم `4` ثم `8` ثوانٍ) دون فيضان إزاحة.
 3. يقيّد `.min(120)` السقف الأعلى عند `120` ثانية (كما في `backoff_secs(20) == 120`) لمنع شلل الحساب الدائم (`Login Denial`).
 
----
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق المدقّقات المختومة + `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل تمرير `true` خطأً، بينما `Session<StepUp>` مع `StepUpVerifier: sealed::Sealed` يجبر المترجم على التحقق الفعلي من `MFA` في كل نقطة استدعاء بصفر كلفة تشغيلية.
@@ -582,19 +580,22 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 pub struct OtpGuard([u8; 6], (u8, bool));
 impl OtpGuard {
     pub fn new(code: [u8; 6]) -> Self {
-        Self(code, (0, false))
-    }
+        Self(code, (0, false)) }
     pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
         (!(self.1.1 || self.1.0 >= 3)).then_some(()).ok_or("locked")?;
         let d = self.0.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
         self.1 = (self.1.0 + u8::from(!ok), ok);
-        Ok(ok)
-    }
+        Ok(ok) }
 }
-let mut g = OtpGuard::new(*b"482910");
+let (mut g, mut f) = (OtpGuard::new(*b"482910"), OtpGuard::new(*b"482910"));
 assert_eq!((g.verify(b"482910"), g.verify(b"482910")), (Ok(true), Err("locked")));
+assert_eq!([0; 3].map(|_| f.verify(b"000000")), [Ok(false); 3]);
+assert_eq!(f.verify(b"482910"), Err("locked"));
 ```
+**ما يحدث خطوة خطوة:**
+1. يرفض `OtpGuard::verify` أي محاولة بعد استهلاك الرمز (`self.1.1`) أو بعد `3` محاولات فاشلة (`self.1.0 >= 3`) بإرجاع `Err("locked")`، ثم يقارن الرمز عبر `XOR` مع `std::hint::black_box` ويحدّث عدّاد الإخفاقات وعلم الاستهلاك.
+2. تثبت توكيدات `assert_eq!` أن الرمز الصحيح يُقبل مرة واحدة على `g` ثم يُقفل عند إعادة الاستخدام، وأن `f` يُقفل نهائيًا بعد `3` إخفاقات حتى عند تمرير الرمز الصحيح في المحاولة الرابعة.
 </details>
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)

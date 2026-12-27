@@ -206,25 +206,29 @@ pub mod container_proof {
 1. تُبقي وحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` خاصة تمامًا فلا يمكن صكّ أي برهان من خارج الوحدة.
 2. تتحقق `verify_proofs` من أن `t > 0` و`u != 0` و`RootFsPolicy::ReadOnly` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية صالحة قبل إصدار البراهين الثلاثة.
 
-ثم تشترط بوابة `HardenedRelease::approve` داخل `mod container_proof` تمرير البراهين الثلاثة المختومة وقت الترجمة:
+ثم تشترط بوابة `HardenedRelease::approve` داخل `mod container_proof` تمرير البراهين الثلاثة الصادرة عن `verify_proofs` وقت الترجمة:
 
 ```rust,lib
 pub mod container_proof {
     pub struct TenantId { _v: u64 }
     pub struct Sha256Digest<'a> { _v: &'a str }
     pub struct NonRootContainer { _v: u32 }
-    pub struct HardenedRelease { _p: () }
+    pub struct HardenedRelease(#[allow(dead_code)] ());
+    pub fn verify_proofs(t: u64, s: &str, u: u32)
+        -> Option<(TenantId, Sha256Digest<'_>, NonRootContainer)> {
+        let ok = t > 0 && u != 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then_some((TenantId { _v: t }, Sha256Digest { _v: s }, NonRootContainer { _v: u }))
+    }
     impl HardenedRelease {
         pub fn approve(_: TenantId, _: Sha256Digest<'_>, _: NonRootContainer) -> Self {
-            Self { _p: () }
-        }
+            Self(()) }
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا فلا يمكن تزوير أي برهان أو بناء إصدار غير مفحوص من خارج الوحدة.
-2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن `verify_proofs` (في المقطع السابق) وقت الترجمة.
+2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن `verify_proofs` وقت الترجمة.
 
 ### خطأ قريب (`Near-Miss`): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
 
@@ -372,6 +376,10 @@ fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'static
 }
 assert!(dispatch_llm_tool("search_docs", "rust", 7).is_ok());
 ```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `dispatch_llm_tool` أي مستأجر غير صالح (`tid == 0`) وأي أداة خارج القائمة المغلقة `LlmToolCall` برسالة `"LLM06 blocked"`.
+2. تحلّل معامل كل أداة صراحةً وتربط النتيجة بمعرّف المستأجر `tid` قبل التنفيذ لمنع الوكالة المفرطة (`LLM06`/`LLM08`).
 
 </details>
 
