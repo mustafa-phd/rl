@@ -20,9 +20,15 @@ pub(super) async fn login_handler(
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {
-    let _ = (state, headers, req);
+    let _ = (
+        state.password_verify_semaphore(),
+        crate::db::ContentRecord::into_id_and_slug,
+        crate::db::UserRecord::into_public_identity,
+        headers,
+        req,
+    );
     todo!(
-        "Stage 5: rate-limit login, verify Argon2id (with dummy hash on unknown user), issue signed session + CSRF"
+        "Stage 5: rate-limit login, offload Argon2id via semaphore-gated spawn_blocking (static dummy hash on unknown user), issue signed session + CSRF"
     )
 }
 

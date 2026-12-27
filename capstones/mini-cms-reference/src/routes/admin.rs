@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
 
 use crate::CmsAppState;
 use crate::auth::Role;
@@ -22,7 +23,7 @@ use crate::routes::{
     ContentWithRevisionResponse, CreateContentRequest, RenameSlugRequest, UpdateContentRequest,
     request_id_from_headers,
 };
-use crate::security::CachedIdempotentResponse;
+use crate::security::{CachedIdempotentResponse, IdempotencyReservation};
 
 const IDEM_SCOPE_CREATE: &str = "admin:create_content";
 const IDEM_SCOPE_PUBLISH: &str = "admin:publish_content";
@@ -37,13 +38,35 @@ pub(super) async fn admin_create_content(
     let actor = actor.actor();
     let idempotency_key = extract_idempotency_key(&headers);
 
-    if let Some(key) = idempotency_key
-        && let Some(cached) = state
+    let lease = if let Some(key) = idempotency_key {
+        let digest = hash_fields(&[
+            req.kind.as_str().as_bytes(),
+            req.slug.as_bytes(),
+            req.title.as_bytes(),
+            req.body_md.as_bytes(),
+        ]);
+        match state
             .idempotency()
-            .get(actor.user_id(), IDEM_SCOPE_CREATE, key)
-    {
-        return build_replayed_response(cached, StatusCode::CREATED);
-    }
+            .reserve_or_get(actor.user_id(), IDEM_SCOPE_CREATE, key, digest)?
+        {
+            IdempotencyReservation::Acquired(lease) => Some(lease),
+            IdempotencyReservation::Replay(cached) => {
+                return Ok(build_replayed_response(cached, StatusCode::CREATED));
+            }
+            IdempotencyReservation::InFlight => {
+                return Err(CmsError::Conflict(
+                    "request with this Idempotency-Key is already in progress".to_string(),
+                ));
+            }
+            IdempotencyReservation::PayloadMismatch => {
+                return Err(CmsError::Conflict(
+                    "Idempotency-Key reused with a different request payload".to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
 
     let (content, revision) = state
         .store()
@@ -65,7 +88,6 @@ pub(super) async fn admin_create_content(
     let etag = content.etag();
     let etag_header = HeaderValue::from_str(&etag)
         .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
-    let etag_for_cache = idempotency_key.map(|_| etag.clone());
 
     let payload = ContentWithRevisionResponse {
         content,
@@ -77,17 +99,12 @@ pub(super) async fn admin_create_content(
             .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
     );
 
-    if let Some(key) = idempotency_key {
-        state.idempotency().insert(
-            actor.user_id(),
-            IDEM_SCOPE_CREATE,
-            key,
-            CachedIdempotentResponse {
-                status_code: StatusCode::CREATED.as_u16(),
-                body_json: body_bytes.clone(),
-                etag: etag_for_cache,
-            },
-        );
+    if let Some(lease) = lease {
+        lease.complete(CachedIdempotentResponse {
+            status_code: StatusCode::CREATED.as_u16(),
+            body_json: body_bytes.clone(),
+            etag: Some(etag_header.clone()),
+        });
     }
 
     let mut response = (StatusCode::CREATED, body_bytes).into_response();
@@ -160,13 +177,36 @@ pub(super) async fn admin_publish_content(
     let actor = actor.actor();
     let idempotency_key = extract_idempotency_key(&headers);
 
-    if let Some(key) = idempotency_key
-        && let Some(cached) = state
-            .idempotency()
-            .get(actor.user_id(), IDEM_SCOPE_PUBLISH, key)
-    {
-        return build_replayed_response(cached, StatusCode::OK);
-    }
+    let lease = if let Some(key) = idempotency_key {
+        let if_match = headers
+            .get(IF_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let digest = hash_fields(&[content_id.as_bytes(), if_match.as_bytes()]);
+        match state.idempotency().reserve_or_get(
+            actor.user_id(),
+            IDEM_SCOPE_PUBLISH,
+            key,
+            digest,
+        )? {
+            IdempotencyReservation::Acquired(lease) => Some(lease),
+            IdempotencyReservation::Replay(cached) => {
+                return Ok(build_replayed_response(cached, StatusCode::OK));
+            }
+            IdempotencyReservation::InFlight => {
+                return Err(CmsError::Conflict(
+                    "request with this Idempotency-Key is already in progress".to_string(),
+                ));
+            }
+            IdempotencyReservation::PayloadMismatch => {
+                return Err(CmsError::Conflict(
+                    "Idempotency-Key reused with a different request payload".to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
 
     let (content_before, latest_rev) = state
         .store()
@@ -215,7 +255,6 @@ pub(super) async fn admin_publish_content(
     let etag = content.etag();
     let etag_header = HeaderValue::from_str(&etag)
         .map_err(|_| CmsError::Internal("invalid ETag header".to_string()))?;
-    let etag_for_cache = idempotency_key.map(|_| etag.clone());
 
     let payload = ContentWithRevisionResponse {
         content,
@@ -227,17 +266,12 @@ pub(super) async fn admin_publish_content(
             .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
     );
 
-    if let Some(key) = idempotency_key {
-        state.idempotency().insert(
-            actor.user_id(),
-            IDEM_SCOPE_PUBLISH,
-            key,
-            CachedIdempotentResponse {
-                status_code: StatusCode::OK.as_u16(),
-                body_json: body_bytes.clone(),
-                etag: etag_for_cache,
-            },
-        );
+    if let Some(lease) = lease {
+        lease.complete(CachedIdempotentResponse {
+            status_code: StatusCode::OK.as_u16(),
+            body_json: body_bytes.clone(),
+            etag: Some(etag_header.clone()),
+        });
     }
 
     let mut response = (StatusCode::OK, body_bytes).into_response();
@@ -288,21 +322,43 @@ pub(super) async fn admin_upload_media(
     body: Bytes,
 ) -> Result<Response, CmsError> {
     let actor = actor.actor();
+    state.rate_limiter().check("admin:media:upload")?;
     let idempotency_key = extract_idempotency_key(&headers);
-
-    if let Some(key) = idempotency_key
-        && let Some(cached) = state
-            .idempotency()
-            .get(actor.user_id(), IDEM_SCOPE_UPLOAD, key)
-    {
-        return build_replayed_response(cached, StatusCode::CREATED);
-    }
 
     let original_filename = headers
         .get("x-filename")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| CmsError::BadRequest("missing x-filename header".to_string()))?;
     let declared_ct = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
+
+    let lease = if let Some(key) = idempotency_key {
+        let digest = hash_fields(&[
+            original_filename.as_bytes(),
+            declared_ct.unwrap_or("").as_bytes(),
+            body.as_ref(),
+        ]);
+        match state
+            .idempotency()
+            .reserve_or_get(actor.user_id(), IDEM_SCOPE_UPLOAD, key, digest)?
+        {
+            IdempotencyReservation::Acquired(lease) => Some(lease),
+            IdempotencyReservation::Replay(cached) => {
+                return Ok(build_replayed_response(cached, StatusCode::CREATED));
+            }
+            IdempotencyReservation::InFlight => {
+                return Err(CmsError::Conflict(
+                    "request with this Idempotency-Key is already in progress".to_string(),
+                ));
+            }
+            IdempotencyReservation::PayloadMismatch => {
+                return Err(CmsError::Conflict(
+                    "Idempotency-Key reused with a different request payload".to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
 
     let prepared =
         validate_and_prepare_media(original_filename, declared_ct, &body, state.media_policy())?;
@@ -331,17 +387,12 @@ pub(super) async fn admin_upload_media(
             .map_err(|err| CmsError::Internal(format!("serialization failed: {err}")))?,
     );
 
-    if let Some(key) = idempotency_key {
-        state.idempotency().insert(
-            actor.user_id(),
-            IDEM_SCOPE_UPLOAD,
-            key,
-            CachedIdempotentResponse {
-                status_code: StatusCode::CREATED.as_u16(),
-                body_json: body_bytes.clone(),
-                etag: None,
-            },
-        );
+    if let Some(lease) = lease {
+        lease.complete(CachedIdempotentResponse {
+            status_code: StatusCode::CREATED.as_u16(),
+            body_json: body_bytes.clone(),
+            etag: None,
+        });
     }
 
     let mut response = (StatusCode::CREATED, body_bytes).into_response();
@@ -377,23 +428,29 @@ fn extract_idempotency_key(headers: &HeaderMap) -> Option<&str> {
 fn build_replayed_response(
     cached: CachedIdempotentResponse,
     fallback_status: StatusCode,
-) -> Result<Response, CmsError> {
+) -> Response {
     let status = StatusCode::from_u16(cached.status_code).unwrap_or(fallback_status);
     let mut response = (status, cached.body_json).into_response();
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if let Some(etag) = cached.etag {
-        response.headers_mut().insert(
-            ETAG,
-            HeaderValue::from_str(&etag)
-                .map_err(|_| CmsError::Internal("invalid cached ETag header".to_string()))?,
-        );
+        response.headers_mut().insert(ETAG, etag);
     }
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
+    response
+}
+
+fn hash_fields(fields: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for field in fields {
+        let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
+        hasher.update(len.to_be_bytes());
+        hasher.update(field);
+    }
+    hasher.finalize().into()
 }
 
 fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, CmsError> {

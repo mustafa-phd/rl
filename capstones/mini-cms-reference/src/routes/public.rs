@@ -175,12 +175,16 @@ pub(super) async fn serve_media_asset(
     State(state): State<CmsAppState>,
     Path(media_id): Path<String>,
 ) -> Result<Response, CmsError> {
+    state.rate_limiter().check("public:media")?;
     let record = state
         .store()
         .get_media_by_id(&media_id)
         .await?
         .ok_or(CmsError::NotFound)?;
-    let bytes = state.media_storage().read(&record.storage_key).await?;
+    let bytes = state
+        .media_storage()
+        .read_bounded(&record.storage_key, state.media_policy().max_bytes())
+        .await?;
 
     let mut response = (StatusCode::OK, bytes).into_response();
     let headers = response.headers_mut();

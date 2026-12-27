@@ -172,10 +172,20 @@ impl MediaStorage {
         todo!("Stage 4: resolve_safe_path and write cleaned_bytes inside root_dir")
     }
 
-    /// Reads stored media bytes by `storage_key`.
+    /// Reads stored media bytes by `storage_key`, bounded by [`DEFAULT_MAX_MEDIA_BYTES`].
     pub async fn read(&self, storage_key: &str) -> Result<Vec<u8>, CmsError> {
         let _ = storage_key;
-        todo!("Stage 4: resolve_safe_path and read stored media bytes")
+        todo!("Stage 4: delegate to read_bounded with DEFAULT_MAX_MEDIA_BYTES")
+    }
+
+    /// Reads stored media bytes by `storage_key` while strictly enforcing `max_bytes`.
+    pub async fn read_bounded(
+        &self,
+        storage_key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, CmsError> {
+        let _ = (storage_key, max_bytes);
+        todo!("Stage 4: check file metadata and read via AsyncReadExt::take(max_bytes + 1)")
     }
 
     /// Resolves `storage_key` strictly inside `self.root_dir` (rejecting any path separators or `..`).

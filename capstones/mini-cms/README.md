@@ -77,12 +77,31 @@ CREATE TABLE slug_redirects (
 | **`Editor`** | قدرات `Author` + `post:edit:any`، `post:publish`، `taxonomy:manage` | يدير كل المحتوى دون صلاحية إدارة المستخدمين |
 | **`Admin`** | كل القدرات + `user:manage`، `audit:read`، `settings:update` | تسجيل إلزامي لكل إجراء حساس في سجل التدقيق |
 
-لتحويل هذا التفويض إلى ضمان وقت الترجمة، نغلّف الفحص في دالة سياسة نقية قبل أي استعلام قاعدة بيانات، ولا نكتفي بفحص الواجهة الأمامية:
+لتحويل هذا التفويض إلى ضمان وقت الترجمة، نقسّم السياسة إلى ثلاث وحدات صغيرة ونقية قبل أي استعلام قاعدة بيانات:
+
+#### أولًا: تمثيل الأدوار بتعداد مغلق (`Role`)
+
+بدلًا من تمرير سلاسل نصية فضفاضة مثل `"editor"` قد تتسلل إليها أخطاء إملائية، نعرّف تعدادًا مغلقًا يفرض قائمة الأدوار الأربعة وقت الترجمة:
 
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role { Viewer, Author, Editor, Admin }
+pub enum Role {
+    Viewer,
+    Author,
+    Editor,
+    Admin,
+}
+```
 
+**شرح خطوةً بخطوة:**
+- يشتق `Role` السمات `Clone` و `Copy` و `PartialEq` و `Eq` لأنه قيمة صغيرة بلا تخصيص كومة، ما يجعل تمريره وفحصه في المسار الساخن مجانيًا.
+- كل دور يظهر في سطر مستقل لتسهيل القراءة والمراجعة مع تصاعد الصلاحيات من `Viewer` إلى `Admin`.
+
+#### ثانيًا: نمذجة الأفعال وسمات المورد (`Action<'a>`)
+
+القدرة وحدها لا تكفي عند تعديل المسودات أو حذفها؛ لذلك يحمل الفعلان `EditPost` و `DeletePost` معرّف المؤلف `author_id` كمرجع مستعار (`&'a str`) لتطبيق شرط الملكية (`ABAC`) دون نسخ سلاسل نصية:
+
+```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action<'a> {
     ReadPublished,
@@ -95,20 +114,22 @@ pub enum Action<'a> {
     ManageUsers,
     ReadAuditLogs,
 }
+```
 
+**شرح خطوةً بخطوة:**
+- يربط العمر `'a` الحقل `author_id` بمرجع نصي مستعار من سجل قاعدة البيانات دون تخصيص `String` على الكومة.
+- تجتمع كل عمليات المحتوى والوسائط والإدارة في تعداد واحد يفرض فحصها عبر تعبير `match` شامل.
+
+#### ثالثًا: دالة السياسة النقية (`can_perform`)
+
+بعد تعريف `Role` و `Action` في `src/auth.rs`، نجمع قرار السماح أو الرفض في دالة نقية تفشل بالإغلاق (`fail-closed`) افتراضيًا عبر الذراع الأخيرة `_ => false`:
+
+```rust,ignore
 pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
     match (role, action) {
-        (_, Action::ReadPublished) => true,
-        (Role::Admin, _) => true,
-        (
-            Role::Editor,
-            Action::CreatePost
-            | Action::EditPost { .. }
-            | Action::DeletePost { .. }
-            | Action::PublishPost
-            | Action::UploadMedia
-            | Action::ManageTaxonomy,
-        ) => true,
+        (_, Action::ReadPublished) | (Role::Admin, _) => true,
+        (Role::Editor, Action::ManageUsers | Action::ReadAuditLogs) => false,
+        (Role::Editor, _) => true,
         (Role::Author, Action::CreatePost | Action::UploadMedia) => true,
         (
             Role::Author,
@@ -118,6 +139,11 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+- الذراع الأولى تسمح بقراءة المحتوى المنشور للجميع وتمنح `Admin` كامل الصلاحيات.
+- الذراعان الثانية والثالثة تمنعان `Editor` من إدارة المستخدمين وسجل التدقيق مع السماح له ببقية عمليات المحتوى والوسائط والتصنيفات.
+- الذراعان الرابعة والخامسة تمنحان `Author` الإنشاء والرفع، وتقيّدان التعديل والحذف بملكية المورد (`actor_id == author_id`)، بينما ترفض الذراع الأخيرة `_ => false` أي حالة أخرى.
 
 ### لماذا نستخدم المكتبات الأمنية المشتركة ومستخلصات الحالة النوعية؟ (4 خطوات)
 

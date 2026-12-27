@@ -189,7 +189,7 @@ impl ContentRecord {
     }
 
     /// Consumes the record and returns `(id, slug)` without cloning.
-    pub fn into_id_and_slug(self) -> (String, String) {
+    pub(crate) fn into_id_and_slug(self) -> (String, String) {
         (self.id, self.slug.into_inner())
     }
 }
@@ -250,7 +250,7 @@ impl UserRecord {
     }
 
     /// Consumes the user record into `(id, username, role)` without cloning.
-    pub fn into_public_identity(self) -> (String, String, String) {
+    pub(crate) fn into_public_identity(self) -> (String, String, String) {
         (self.id, self.username, self.role)
     }
 }

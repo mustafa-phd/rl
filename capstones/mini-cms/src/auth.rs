@@ -12,11 +12,17 @@ use serde::Serialize;
 use crate::db::CmsStore;
 use crate::error::CmsError;
 
-/// Default session cookie name.
-pub const SESSION_COOKIE_NAME: &str = "cms_session";
+/// Default hardened session cookie name (`__Host-` prefix enforces `Secure` + `Path=/`).
+pub const SESSION_COOKIE_NAME: &str = "__Host-session";
 
-/// CMS user role ordered by privilege level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Default maximum active sessions held in memory.
+pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
+
+/// Minimum password length enforced during user registration.
+pub const MIN_PASSWORD_LEN: usize = 10;
+
+/// User roles in ascending privilege order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
@@ -26,7 +32,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
             Self::Author => "author",
@@ -41,7 +47,7 @@ impl Role {
             "author" => Ok(Self::Author),
             "editor" => Ok(Self::Editor),
             "admin" => Ok(Self::Admin),
-            other => Err(CmsError::BadRequest(format!("invalid role: {other}"))),
+            _ => Err(CmsError::Internal(format!("unknown role: {raw}"))),
         }
     }
 }
@@ -66,36 +72,37 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
     todo!("Stage 2: enforce RBAC + ABAC least-privilege policy matrix")
 }
 
-/// Hashes a plaintext password using Argon2id with a fresh OS CSPRNG salt.
+/// Hashes a password with **Argon2id** using a fresh 128-bit OS CSPRNG salt.
 pub fn hash_password(password: &str) -> Result<String, CmsError> {
     let _ = password;
-    todo!("Stage 2: enforce minimum password length (>=12) and hash with Argon2id PHC")
+    todo!("Stage 2: enforce MIN_PASSWORD_LEN (>=10) and hash with Argon2id PHC")
 }
 
-/// Verifies a plaintext password against a stored Argon2id PHC string.
-pub fn verify_password(password: &str, phc_hash: &str) -> Result<bool, CmsError> {
-    let _ = (password, phc_hash);
+/// Verifies a plaintext password against a stored Argon2id PHC hash string.
+pub fn verify_password(password: &str, stored_phc_hash: &str) -> Result<bool, CmsError> {
+    let _ = (password, stored_phc_hash);
     todo!("Stage 2: parse Argon2id PHC hash and verify password")
 }
 
-/// Represents an active server-side session record with redacted `Debug` output.
-#[derive(Clone, PartialEq, Eq)]
+/// Verified server-side session record returned by [`SessionManager::verify_session_cookie`].
+///
+/// Redacts `session_id` in `Debug` output and wraps it in [`SecretString`].
 pub struct SessionRecord {
-    session_id: String,
-    user_id: String,
+    session_id: SecretString,
+    user_id: Arc<str>,
     expires_at: i64,
 }
 
 impl SessionRecord {
     pub fn session_id(&self) -> &str {
-        &self.session_id
+        self.session_id.as_str()
     }
 
     pub fn user_id(&self) -> &str {
         &self.user_id
     }
 
-    pub fn expires_at(&self) -> i64 {
+    pub const fn expires_at(&self) -> i64 {
         self.expires_at
     }
 }
@@ -168,63 +175,19 @@ impl SessionManager {
     }
 }
 
-/// Extracts the `cms_session` cookie value from a raw `Cookie` header string.
+/// Extracts the value of [`SESSION_COOKIE_NAME`] from a raw HTTP `Cookie` header.
 pub fn extract_session_cookie_value(cookie_header: &str) -> Option<&str> {
     let _ = cookie_header;
-    todo!("Stage 2: parse cms_session cookie value from Cookie header")
+    todo!("Stage 2: parse __Host-session cookie value from Cookie header")
 }
 
-/// Shared authentication context extracted by Axum handlers via `FromRef`.
-#[derive(Clone, Debug)]
-pub struct AuthContext {
-    store: Arc<CmsStore>,
-    sessions: Arc<SessionManager>,
-}
-
-impl AuthContext {
-    pub fn new(store: Arc<CmsStore>, sessions: Arc<SessionManager>) -> Self {
-        Self { store, sessions }
-    }
-
-    pub fn store(&self) -> &Arc<CmsStore> {
-        &self.store
-    }
-
-    pub fn sessions(&self) -> &Arc<SessionManager> {
-        &self.sessions
-    }
-}
-
-/// Axum extractor representing a verified authenticated caller with redacted `Debug` output.
-#[derive(Clone)]
+/// Verified authenticated actor derived strictly from a signed server-side session cookie
+/// and a live database user lookup (private fields prevent caller-forged roles/identities).
 pub struct AuthenticatedActor {
     user_id: String,
     username: String,
     role: Role,
-    session_id: String,
-}
-
-impl AuthenticatedActor {
-    pub fn user_id(&self) -> &str {
-        &self.user_id
-    }
-
-    pub fn username(&self) -> &str {
-        &self.username
-    }
-
-    pub fn role(&self) -> Role {
-        self.role
-    }
-
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    /// Checks whether this actor is authorized to perform `action`.
-    pub fn can(&self, action: Action<'_>) -> bool {
-        can_perform(&self.user_id, self.role, action)
-    }
+    session_id: SecretString,
 }
 
 impl fmt::Debug for AuthenticatedActor {
@@ -238,6 +201,42 @@ impl fmt::Debug for AuthenticatedActor {
     }
 }
 
+impl AuthenticatedActor {
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn session_id(&self) -> &str {
+        self.session_id.as_str()
+    }
+
+    /// Evaluates [`can_perform`] for this authenticated actor.
+    pub fn can(&self, action: Action<'_>) -> bool {
+        can_perform(&self.user_id, self.role, action)
+    }
+}
+
+/// Shared auth dependencies required by the [`AuthenticatedActor`] Axum extractor.
+#[derive(Clone)]
+pub struct AuthContext {
+    store: Arc<CmsStore>,
+    sessions: Arc<SessionManager>,
+}
+
+impl AuthContext {
+    pub(crate) fn new(store: Arc<CmsStore>, sessions: Arc<SessionManager>) -> Self {
+        Self { store, sessions }
+    }
+}
+
 impl<S> FromRequestParts<S> for AuthenticatedActor
 where
     AuthContext: FromRef<S>,
@@ -246,7 +245,8 @@ where
     type Rejection = CmsError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let _ = (parts, state);
-        todo!("Stage 2: extract cms_session cookie, verify session, and load user from CmsStore")
+        let auth = AuthContext::from_ref(state);
+        let _ = (parts, &auth.store, &auth.sessions);
+        todo!("Stage 2: extract __Host-session cookie, verify session, and load user from CmsStore")
     }
 }
