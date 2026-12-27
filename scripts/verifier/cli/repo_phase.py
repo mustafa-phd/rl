@@ -66,6 +66,7 @@ from verifier.markdown_checks import (
     verify_course_exclusions,
     verify_excluded_platform_domains,
     verify_index_and_manifest_parity,
+    verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
@@ -231,6 +232,7 @@ def run_repo_wide_phase(
     verify_verifier_sealing_and_secret_derives(repo_root, errors)
     verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
     verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
+    verify_lesson_nav_chain(repo_root, errors, lesson_files=lesson_files)
     verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
     verify_examples_target_feature_safety(repo_root, errors)
     verify_single_global_alloc_harness(repo_root, errors)

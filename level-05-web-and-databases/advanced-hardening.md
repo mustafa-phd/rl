@@ -121,12 +121,9 @@ fn prune_expired(map: &mut HashMap<&'static str, u64>, now: u64) -> usize {
     map.retain(|_, exp| now < *exp);
     before - map.len()
 }
-fn main() -> Result<(), &'static str> {
-    let mut store = HashMap::from([("k01", 1000u64), ("k02", 2000u64)]);
-    println!("pruned={} left={}", prune_expired(&mut store, 1500), store.len());
-    // pruned=1 left=1
-    Ok(())
-}
+let mut store = HashMap::from([("k01", 1000u64), ("k02", 2000u64)]);
+println!("pruned={} left={}", prune_expired(&mut store, 1500), store.len());
+// pruned=1 left=1
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -220,4 +217,4 @@ println!("bounded ok");
 - افحص الحدود قبل التخصيص أو التنفيذ: `tchar`/`CORS` في `gRPC-Web`، وسقوف العمق/التعقيد و`DataLoader::with_cache` في `GraphQL`، وتأطير `PAE` و`subtle::ConstantTimeEq` في المصادقة ومفاتيح API.
 - قيّد كل مخزن ذاكرة بسقف صريح (`KeyedTtlStore`) وتقليم دوري (`prune_expired`) وتصفير حتمي للأسرار (`ZeroizeOnDrop`).
 
-**المصادر:** [`docs.rs/tower`](https://docs.rs/tower/)، [`docs.rs/axum`](https://docs.rs/axum/)، [`docs.rs/subtle`](https://docs.rs/subtle/)، [`docs.rs/zeroize`](https://docs.rs/zeroize/)، [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)، [PASETO Specification](https://paseto.io/) | **السابق:** [5.4 القوالب ورفع الملفات والجلسات في الويب](04-templates-uploads-and-sessions.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [`docs.rs/tower`](https://docs.rs/tower/)، [`docs.rs/axum`](https://docs.rs/axum/)، [`docs.rs/subtle`](https://docs.rs/subtle/)، [`docs.rs/zeroize`](https://docs.rs/zeroize/)، [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)، [PASETO Specification](https://paseto.io/) | **السابق:** [5.4 القوالب ورفع الملفات والجلسات في الويب](04-templates-uploads-and-sessions.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) | **الدليل:** [دليل المستوى](./README.md)

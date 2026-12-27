@@ -109,13 +109,10 @@ fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {
     users.iter().copied().filter(|&u| u == input).collect()
 }
 
-fn main() -> Result<(), &'static str> {
-    let table = ["alice", "bob", "admin"];
-    let leaked = query_vulnerable(&table, "' OR '1'='1");
-    println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
-    // vulnerable_rows=3 (["alice", "bob", "admin"])
-    Ok(())
-}
+let table = ["alice", "bob", "admin"];
+let leaked = query_vulnerable(&table, "' OR '1'='1");
+println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
+// vulnerable_rows=3 (["alice", "bob", "admin"])
 ```
 
 ثانيًا، في **المسار المعلَّم** يُقارن المحرّك المدخل كقيمة بيانات خام فقط فيعيد **`0` صفوف**:
@@ -126,13 +123,10 @@ fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {
     users.iter().copied().filter(|&u| u == param).collect()
 }
 
-fn main() -> Result<(), &'static str> {
-    let table = ["alice", "bob", "admin"];
-    let safe = query_parameterized(&table, "' OR '1'='1");
-    println!("parameterized_rows={} ({:?})", safe.len(), safe);
-    // parameterized_rows=0 ([])
-    Ok(())
-}
+let table = ["alice", "bob", "admin"];
+let safe = query_parameterized(&table, "' OR '1'='1");
+println!("parameterized_rows={} ({:?})", safe.len(), safe);
+// parameterized_rows=0 ([])
 ```
 
 **ما يحدث خطوة خطوة:**

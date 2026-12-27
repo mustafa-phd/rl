@@ -56,11 +56,9 @@ curl -sG --data-urlencode 'name=<script>alert(1)</script>' http://127.0.0.1:3000
 
 ```rust
 // [خارجي: يتطلب ammonia = "4"]
-fn main() -> Result<(), &'static str> {
+pub fn sanitize_demo() -> String {
     let raw = r#"<p>مرحبا <b>سارة</b></p><script>x()</script><a href="javascript:y()">رابط</a>"#;
-    println!("clean={}", ammonia::clean(raw));
-    // clean=<p>مرحبا <b>سارة</b></p><a rel="noopener noreferrer">رابط</a>
-    Ok(())
+    ammonia::clean(raw) // <p>مرحبا <b>سارة</b></p><a rel="noopener noreferrer">رابط</a>
 }
 ```
 
@@ -134,13 +132,10 @@ fn rotate_on_login(s: &mut HashMap<String, String>, old: &str, new: &str, user: 
 fn cookie_header(sid: &str) -> String {
     format!("sid={sid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600")
 }
-fn main() -> Result<(), &'static str> {
-    let mut s = HashMap::from([("pre_a1".into(), "guest".into())]);
-    rotate_on_login(&mut s, "pre_a1", "post_b9", "sara");
-    println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_header("post_b9"));
-    // old=None new=Some("sara") | sid=post_b9; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
-    Ok(())
-}
+let mut s = HashMap::from([("pre_a1".into(), "guest".into())]);
+rotate_on_login(&mut s, "pre_a1", "post_b9", "sara");
+println!("old={:?} new={:?} | {}", s.get("pre_a1"), s.get("post_b9"), cookie_header("post_b9"));
+// old=None new=Some("sara") | sid=post_b9; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -260,4 +255,4 @@ println!("pdf upload guard ok");
 - حصّن رفع الملفات بأربع بوابات: تدفق محدود الحجم، فحص البايتات السحرية ومطابقة `Content-Type`، تسمية عشوائية خادمية، وعزل التخزين مع `nosniff`.
 - احمِ الجلسات الخادمية بمعرّفات عشوائية معتمة بـ `256-bit`، وملفات تعريف ارتباط بسمات `HttpOnly; Secure; SameSite=Lax`، وتدوير إلزامي للمعرّف عند تسجيل الدخول.
 
-**المصادر:** [OWASP XSS Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)، [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)، [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/ammonia`](https://docs.rs/ammonia/)، [`docs.rs/axum`](https://docs.rs/axum/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP XSS Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)، [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)، [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/ammonia`](https://docs.rs/ammonia/)، [`docs.rs/axum`](https://docs.rs/axum/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) | **التالي:** [5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5](advanced-hardening.md) | **الدليل:** [دليل المستوى](./README.md)

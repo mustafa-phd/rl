@@ -390,12 +390,9 @@ impl Gate {
         1
     }
 }
-fn main() -> Result<(), &'static str> {
-    let (mut ga, mut gb, mut srv) = (Gate::new(), Gate::new(), Gate::new());
-    println!("per_route={} | server_wide={}", ga.enter() + gb.enter(), srv.enter() + srv.enter());
-    // per_route=2 | server_wide=1
-    Ok(())
-}
+let (mut ga, mut gb, mut srv) = (Gate::new(), Gate::new(), Gate::new());
+println!("per_route={} | server_wide={}", ga.enter() + gb.enter(), srv.enter() + srv.enter());
+// per_route=2 | server_wide=1
 ```
 
 **ما يحدث خطوة خطوة:**

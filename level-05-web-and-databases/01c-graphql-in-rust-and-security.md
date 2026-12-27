@@ -279,12 +279,9 @@ fn collect_missing(keys: &[u64], cached: &HashSet<u64>) -> Vec<u64> {
         .collect()
 }
 
-fn main() -> Result<(), &'static str> {
-    let cached = HashSet::from([2u64]);
-    println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
-    // missing=[1, 3]
-    Ok(())
-}
+let cached = HashSet::from([2u64]);
+println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
+// missing=[1, 3]
 ```
 
 ثانيًا، **ذاكرة التخزين المؤقت لعمر الطلب (`Per-Request Cache`)** التي تهبط بالاستعلامات المتكررة إلى استعلام واحد فقط:
@@ -297,14 +294,11 @@ fn load_batch(db: &Store, cache: &mut Store, keys: &[u64], queries: &mut usize) 
     if !miss.is_empty() { *queries += 1; }
     for k in miss { if let Some(&v) = db.get(&k) { cache.insert(k, v); } }
 }
-fn main() -> Result<(), &'static str> {
-    let (db, mut cache, mut q) = (Store::from([(1, "Nadia"), (2, "Tariq")]), Store::new(), 0);
-    load_batch(&db, &mut cache, &[1, 2, 1], &mut q);
-    load_batch(&db, &mut cache, &[1], &mut q);
-    println!("dataloader_db_queries={q}");
-    // dataloader_db_queries=1
-    Ok(())
-}
+let (db, mut cache, mut q) = (Store::from([(1, "Nadia"), (2, "Tariq")]), Store::new(), 0);
+load_batch(&db, &mut cache, &[1, 2, 1], &mut q);
+load_batch(&db, &mut cache, &[1], &mut q);
+println!("dataloader_db_queries={q}");
+// dataloader_db_queries=1
 ```
 
 **ما يحدث خطوة خطوة:**

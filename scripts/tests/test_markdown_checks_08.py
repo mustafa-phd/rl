@@ -173,6 +173,80 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         l1_1_errors = self._run_short_fn_main(l1_1_rel, l1_1_bad)
         self.assertEqual(len(l1_1_errors), 1, l1_1_errors)
 
+    def test_infallible_result_main_flagged_and_fallible_or_special_returns_exempt(self) -> None:
+        rel_path = "level-05-web-and-databases/04-templates-uploads-and-sessions.md"
+
+        # 1) Plain infallible Result main (with `?` and `Err(` inside a helper function only)
+        infallible_with_helper_md = (
+            "# 5.4\n\n"
+            "```rust\n"
+            "fn helper(v: Option<u32>) -> Result<u32, &'static str> {\n"
+            "    let n = v.ok_or(\"missing\")?;\n"
+            "    if n == 0 { return Err(\"zero\"); }\n"
+            "    Ok(n)\n"
+            "}\n"
+            "fn main() -> Result<(), &'static str> {\n"
+            "    println!(\"{:?}\", helper(Some(7)));\n"
+            "    // Ok(7)\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_short_fn_main(rel_path, infallible_with_helper_md)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("unconditional `Ok(())`", errs[0])
+
+        # 2) Multi-line aliased std::io::Result<()> signature with `?` only in string/comment
+        multiline_alias_md = (
+            "# 5.4\n\n"
+            "```rust\n"
+            "fn main() -> std::io::Result<\n"
+            "    (),\n"
+            "> {\n"
+            "    // Does this comment with ? or Err(1) exempt main? No!\n"
+            "    let msg = \"what? Err(nope)\";\n"
+            "    println!(\"{msg}\");\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        alias_errs = self._run_short_fn_main(rel_path, multiline_alias_md)
+        self.assertEqual(len(alias_errs), 1, alias_errs)
+        self.assertIn("short-fn-main lint", alias_errs[0])
+
+        # 3) Fallible Result main (`?`, `Err(...)`, `.ok_or(...)`) and `ExitCode` / `!` stay exempt
+        exempt_md = (
+            "# 5.4\n\n"
+            "```rust\n"
+            "fn parse(s: &str) -> Result<u32, &'static str> { s.parse().map_err(|_| \"bad\") }\n"
+            "fn main() -> Result<(), &'static str> {\n"
+            "    let n = parse(\"42\")?;\n"
+            "    println!(\"{n}\");\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "fn main() -> Result<(), &'static str> {\n"
+            "    if false { return Err(\"bad\"); }\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "fn main() -> Result<(), &'static str> {\n"
+            "    let eq = true;\n"
+            "    eq.then_some(()).ok_or(\"mac mismatch\")\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "use std::process::ExitCode;\n"
+            "fn main() -> ExitCode { ExitCode::SUCCESS }\n"
+            "```\n\n"
+            "```rust\n"
+            "fn main() -> ! { loop {} }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_short_fn_main(rel_path, exempt_md), [])
+
     def test_monotonic_ratchet_passes_exact_fails_growth_and_fails_stale_baseline(self) -> None:
         rel_path = "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md"
         one_violation_md = (
