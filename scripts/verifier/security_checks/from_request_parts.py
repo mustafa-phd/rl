@@ -266,6 +266,7 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
 
 _CANONICAL_NO_PANIC_CRATE_SRC_DIRS: Tuple[str, ...] = (
     "examples/level-09-crypto-pqc/src",
+    "examples/secret-primitives/src",
     "examples/token-primitives/src",
 )
 

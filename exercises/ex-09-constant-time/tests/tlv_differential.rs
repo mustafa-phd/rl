@@ -162,6 +162,31 @@ fn milestone_contract() -> DrillContract {
         )
 }
 
+fn pqc_contract() -> DrillContract {
+    DrillContract::new("src/pqc.rs").custom(|parsed, label| {
+        let body = parsed.unique_fn_body(label, "build_hybrid_kdf_input")?;
+        if parsed.fn_has_short_circuit_with_helpers(
+            &body,
+            &["classical_ss", "pqc_ss"],
+            &[],
+            &[],
+            &[],
+        ) {
+            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع المقارنة قصيرة الدائرة على `classical_ss`/`pqc_ss`"));
+        }
+        if ["all", "any", "position", "find"].iter().any(|m| body.contains_method_call(m)) {
+            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع أساليب التكرار قصيرة الدائرة لفحص الأسرار الصفرية"));
+        }
+        if body.has_loop_early_exit() {
+            return Err(format!("build_hybrid_kdf_input في `{label}` يمنع الخروج المبكر داخل حلقة فحص الأسرار المشتركة"));
+        }
+        if !(body.has_bitwise_op_or_trait_fn("|=") || body.has_bitwise_op_or_trait_fn("|")) {
+            return Err(format!("build_hybrid_kdf_input في `{label}` يتطلب تراكمًا بتّيًا (`|=`) عبر جميع بايتات السرّين"));
+        }
+        Ok(())
+    })
+}
+
 fn assert_contract_self_checks() {
     // 1) فحص ذاتي لعقد `src/tokens.rs` (PAE + PKCE)
     let tokens = tokens_contract();
@@ -272,82 +297,71 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
         ),
     ]);
     assert_secret_buf_guard_self_checks(&lib, valid_lib);
+    assert_pqc_contract_self_checks();
+}
+
+fn assert_pqc_contract_self_checks() {
+    let pqc = pqc_contract();
+    let valid_pqc = "pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { if s.is_empty() || ct.is_empty() { return Err(()); } let (mut c, mut p) = (0u8, 0u8); for &b in classical_ss { c |= b; } for &b in pqc_ss { p |= b; } if c == 0 || p == 0 { return Err(()); } Ok(Vec::new()) }";
+    assert!(
+        pqc.verify(valid_pqc).is_ok(),
+        "valid pqc.rs |= accumulation must satisfy pqc_contract"
+    );
+    pqc.assert_self_checks(&[
+        ("short-circuit == &[0u8; 32] in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { if classical_ss == &[0u8; 32] || pqc_ss == &[0u8; 32] { return Err(()); } Ok(Vec::new()) }"),
+        ("short-circuit .iter().all(...) in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { if classical_ss.iter().all(|&b| b == 0) || pqc_ss.iter().all(|&b| b == 0) { return Err(()); } Ok(Vec::new()) }"),
+        ("early-exit loop in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let mut a = 0u8; for &b in classical_ss { a |= b; if a != 0 { break; } } for &b in pqc_ss { a |= b; } Ok(Vec::new()) }"),
+    ]);
 }
 
 fn assert_secret_buf_guard_self_checks(lib: &DrillContract, valid_lib: &str) {
-    lib.assert_self_checks(&[
+    let cases = [
         (
             "public field in SecretBuf newtype",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "pub struct SecretBuf(pub Vec<u8>);",
-            ),
+            "pub struct SecretBuf(pub Vec<u8>);",
         ),
         (
             "named field bypassing tuple newtype privacy in SecretBuf",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "pub struct SecretBuf { pub bytes: Vec<u8> }",
-            ),
+            "pub struct SecretBuf { pub bytes: Vec<u8> }",
         ),
         (
             "derived Clone on SecretBuf",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "#[derive(Clone)]\npub struct SecretBuf(Vec<u8>);",
-            ),
+            "#[derive(Clone)]\npub struct SecretBuf(Vec<u8>);",
         ),
         (
             "derived Copy on SecretBuf",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "#[derive(Copy, Clone)]\npub struct SecretBuf([u8; 32]);",
-            ),
+            "#[derive(Copy, Clone)]\npub struct SecretBuf([u8; 32]);",
         ),
         (
             "derived PartialEq on SecretBuf",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "#[derive(PartialEq)]\npub struct SecretBuf(Vec<u8>);",
-            ),
+            "#[derive(PartialEq)]\npub struct SecretBuf(Vec<u8>);",
         ),
         (
             "derived Eq on SecretBuf",
-            &valid_lib.replace(
-                "pub struct SecretBuf(Vec<u8>);",
-                "#[derive(PartialEq, Eq)]\npub struct SecretBuf(Vec<u8>);",
-            ),
+            "#[derive(PartialEq, Eq)]\npub struct SecretBuf(Vec<u8>);",
         ),
-    ]);
+    ];
+    let mutated: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(n, r)| (*n, valid_lib.replace("pub struct SecretBuf(Vec<u8>);", r)))
+        .collect();
+    let refs: Vec<(&str, &str)> = mutated.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    lib.assert_self_checks(&refs);
 }
 
 fn assert_gateway_contract_self_checks() {
     let contract = milestone_contract();
     let valid_field_access = r#"
-pub struct VerifiedGatewayRequest<'a> {
-    flags: u8,
-    kid: &'a str,
-    issuer: &'a str,
-    command_payload: &'a [u8],
-    hybrid_transcript_len: usize,
-}
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 pub fn verify_gateway_packet() {
     for rec in records {
-        if rec.tag == TAG_MAC || TAG_MAC == rec.tag || rec.tag.eq(&TAG_MAC) {
-            mac = Some(rec.value);
-        }
+        if rec.tag == TAG_MAC || TAG_MAC == rec.tag || rec.tag.eq(&TAG_MAC) { mac = Some(rec.value); }
     }
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
     let other = rec.tag;
-    if other == TAG_MAC {
-        return Err(GatewayError::UnknownTag(other));
-    }
-    if !ct_eq(&tag, mac) {
-        return Err(GatewayError::AuthenticationFailed);
-    }
-    if !ct_eq(pkce, policy.expected_pkce_digest) {
-        return Err(GatewayError::PkceMismatch);
-    }
+    if other == TAG_MAC { return Err(GatewayError::UnknownTag(other)); }
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if !ct_eq(pkce, policy.expected_pkce_digest) { return Err(GatewayError::PkceMismatch); }
 }
 "#;
     assert!(
@@ -356,25 +370,13 @@ pub fn verify_gateway_packet() {
     );
 
     let valid_pre_decl = r#"
-pub struct VerifiedGatewayRequest<'a> {
-    flags: u8,
-    kid: &'a str,
-    issuer: &'a str,
-    command_payload: &'a [u8],
-    hybrid_transcript_len: usize,
-}
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
 pub fn verify_gateway_packet() {
     let tag = rec.tag;
-    if tag == TAG_MAC || tag.eq(&TAG_MAC) {
-        mac = Some(rec.value);
-    }
+    if tag == TAG_MAC || tag.eq(&TAG_MAC) { mac = Some(rec.value); }
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
-    if !ct_eq(&tag, mac) {
-        return Err(GatewayError::AuthenticationFailed);
-    }
-    if !ct_verify_pkce_s256_digest(pkce, policy.expected_pkce_digest) {
-        return Err(GatewayError::PkceMismatch);
-    }
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if !ct_verify_pkce_s256_digest(pkce, policy.expected_pkce_digest) { return Err(GatewayError::PkceMismatch); }
 }
 "#;
     assert!(
@@ -567,6 +569,12 @@ fn anti_shortcut_invariants_hold() {
     let milestone_raw = include_str!("../src/milestone.rs");
     milestone_contract()
         .verify(milestone_raw)
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let pqc_raw = fs::read_to_string(manifest_dir.join("src/pqc.rs"))
+        .expect("قراءة src/pqc.rs للفحص البنيوي");
+    pqc_contract()
+        .verify(&pqc_raw)
         .unwrap_or_else(|err| panic!("{err}"));
 }
 

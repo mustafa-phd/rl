@@ -379,7 +379,7 @@ pub fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
 1. تطبّع `validate_eddsa_header` حقل `typ` بإزالة `application/` وتفرض مطابقته لـ `at+jwt` وفق `RFC 9068`.
 2. ترفض الدالة وجود `jku`/`jwk`/`x5u`/`x5c` وتتحقّق من سلامة `kid` عبر القائمة البيضاء `is_safe_kid`.
 
-ثم نثبّت الخوارزمية والمُصدِر والجمهور وبوابات الزمن المشبَعة (`leeway <= 30s` و`iat < exp` و`nbf < exp` وسقف عمر الرمز الأقصى `900s`) بتمرير `validate_eddsa_header` مباشرةً:
+ثم نثبّت الخوارزمية والمُصدِر والجمهور وبوابات الزمن الصارمة (`leeway <= 30s` و`iat < exp` و`nbf < exp` وسقف عمر الرمز الأقصى `900s`) بتمرير `validate_eddsa_header` مباشرةً:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
@@ -401,7 +401,7 @@ pub fn verify_eddsa_jwt(tok: &str, der: &[u8],
 
 **شرح خطوةً بخطوة:**
 1. يثبّت `Validation::new(Algorithm::EdDSA)` الخوارزمية و`leeway = 15` و`validate_nbf = true` والمُصدِر والجمهور والمطالبات الإلزامية قبل فكّ التوقيع بـ `decode::<Claims>` وتمرير الترويسة إلى `validate_eddsa_header`.
-2. تفرض الدالة أولًا `c.iat < c.exp` و`c.nbf < c.exp` لرفض أي نافذة مقلوبة ثم تتحقّق من عدم تجاوز عمر الرمز `900` ثانية عبر `saturating_sub` (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
+2. تفرض الدالة أولًا `c.iat < c.exp` و`!(c.nbf >= c.exp)` لرفض أي نافذة مقلوبة وضمان عدم حدوث نقصان سفلي قبل طرح `c.exp - c.iat <= 900` للتحقّق من عدم تجاوز عمر الرمز `900` ثانية (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
 

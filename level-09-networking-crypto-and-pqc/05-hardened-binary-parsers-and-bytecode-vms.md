@@ -371,7 +371,7 @@ fn step_vm(op: u8, arg: u8, stk: &mut [i64; 4], sp: &mut usize,
     st: &mut (usize, usize), caps: u32) -> Result<Option<i64>, &'static str> {
     match op {
         0 => Ok(Some(pop(stk, sp)?)),
-        1 => Ok((*stk.get_mut(*sp).ok_or("full")? = i64::from(arg as i8), *sp += 1)).map(|_| None),
+        1 => Ok((*stk.get_mut(*sp).ok_or("overflow")? = i64::from(arg), *sp += 1)).map(|_| None),
         6 | 11 => Ok(if op == 6 || pop(stk, sp)? != 0 { st.0 = usize::from(arg) }).map(|()| None),
         9 if caps & 1 != 0 => Ok((pop(stk, sp)?, st.1 += 1)).map(|_| None),
         op => Err(if op == 9 { "cap-denied" } else { "bad-op" }),
@@ -405,7 +405,7 @@ let _ = run_sandbox;
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقبل `run_sandbox` برهان `&VerifiedProgram<'_>` فقط وتخصص `VmStack` ثابتًا على المكدس بدل `Vec`، وتنفّذ كل دورة عبر `step` التي تفكّ التعليمات وتعيد `"missing-halt"` عند غياب `Halt`.
+1. تقبل `run_sandbox` برهان `&VerifiedProgram<'_>` فقط وتخصص `VmStack` ثابتًا على المكدس بدل `Vec`، وتنفّذ كل دورة عبر `step` بعدما يتحقّق المدقّق في الحزمة المرافقة من وجود `Halt` (فيرفض غيابه بخطأ `"missing-halt"`).
 2. تخصم الحلقة وحدة وقود في كل خطوة وتعيد `"out-of-fuel"` عند نفاد `fuel`؛ وفي [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 
 ```rust
@@ -446,7 +446,7 @@ let _ = locate_phdr_table;
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `locate_phdr_table` من الختم السحري و`e_version == 1` و`e_ehsize == 64` بحسابات مفحوصة عبر `checked_add` داخل `le`، وتعيد شريحةً فارغةً `Some(&[])` عند `num == 0` لملفات `ET_REL` دون جدول ترويسات برنامج.
+1. تتحقّق `locate_phdr_table` من الختم السحري و`e_version == 1` و`e_ehsize == 64` عبر الدالة المساعدة `le` التي تقرأ مصفوفةً ثابتة الطول بأمان بـ `b.get(o..)?.first_chunk().copied()` دون فهرسة مباشرة، وتعيد شريحةً فارغةً `Some(&[])` عند `num == 0` لملفات `ET_REL` دون جدول ترويسات برنامج.
 2. عند `num > 0`، ترفض الدالة تداخل `off < 64` أو `esz != 56` وتحسب نهاية الجدول عبر `checked_mul`/`checked_add` لتقتطع الشريحة بصفر نسخ.
 
 بعد استخراج شريحة جدول `Program Headers`، نفحص لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` وبقاء الشريحة ضمن حدود الملف دون أي `.unwrap()`:
