@@ -20,13 +20,13 @@ enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyInput => write!(f, "الإعداد فارغ"),
-            Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق (1024..=65535)"),
+            Self::EmptyInput => write!(f, "فارغ"),
+            Self::OutOfRange(p) => write!(f, "خارج النطاق: {p}"),
         }
     }
 }
 fn main() {
-    assert!(format!("{},{}", ConfigError::EmptyInput, ConfigError::OutOfRange(80)).contains("80"));
+    println!("{}/{}", ConfigError::EmptyInput, ConfigError::OutOfRange(80)); // فارغ/خارج النطاق: 80
 }
 ```
 
@@ -60,7 +60,7 @@ impl Error for TimeoutError {
     }
 }
 let err = TimeoutError("abc".parse::<u32>().unwrap_err());
-assert!(err.source().unwrap().downcast_ref::<ParseIntError>().is_some());
+println!("ok={}", err.source().unwrap().downcast_ref::<ParseIntError>().is_some()); // ok=true
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -91,33 +91,35 @@ impl From<std::num::ParseIntError> for BindPortError {
     }
 }
 let err: BindPortError = "abc".parse::<u16>().unwrap_err().into();
-assert!(matches!(err, BindPortError::InvalidPort(e) if !e.to_string().is_empty()));
-assert!(matches!(BindPortError::OutOfRange(80), BindPortError::OutOfRange(80)));
-assert_eq!(BindPortError::EmptyInput, BindPortError::EmptyInput);
+let ok = matches!(err, BindPortError::InvalidPort(_));
+let out = BindPortError::OutOfRange(80);
+println!("{ok} | {out:?} | {:?}", BindPortError::EmptyInput); // true | OutOfRange(80) | EmptyInput
 ```
 
-والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` لفحص الإدخال الفارغ، والتحويل الرقمي، ونطاق المنفذ بوضوح:
+والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` للتحويل الرقمي وفحص نطاق المنفذ بوضوح:
 
 ```rust
-fn parse_port(raw: &str) -> Result<u16, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(String::from("empty"));
-    }
-    let port: u16 = trimmed.parse().map_err(|e| format!("invalid: {e}"))?;
-    if port < 1024 {
-        return Err(format!("out of range: {port}"));
-    }
-    Ok(port)
+#[derive(Debug, PartialEq)]
+enum PortErr {
+    InvalidPort(std::num::ParseIntError),
+    OutOfRange(u16),
 }
-assert_eq!(parse_port("8080"), Ok(8080));
-assert!(parse_port("80").is_err());
+impl From<std::num::ParseIntError> for PortErr {
+    fn from(e: std::num::ParseIntError) -> Self {
+        Self::InvalidPort(e)
+    }
+}
+fn parse_port(raw: &str) -> Result<u16, PortErr> {
+    let port: u16 = raw.trim().parse()?;
+    (port >= 1024).then_some(port).ok_or(PortErr::OutOfRange(port))
+}
+println!("{:?} | {:?}", parse_port("8080"), parse_port("80")); // Ok(8080) | Err(OutOfRange(80))
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تنفيذ `From<ParseIntError>` يعلّم المترجم كيف يغلّف خطأ التحليل داخل `InvalidPort`.
-2. عند فشل `trimmed.parse()?` يستدعي `?` دالة `From::from` تلقائيًا ويعيد `Err` فورًا.
-3. عند النجاح نفحص النطاق (`1024..=65535`) ثم نعيد `Ok(port)`.
+1. تنفيذ `From<ParseIntError>` يعلّم المترجم كيف يغلّف خطأ التحليل داخل `PortErr::InvalidPort`.
+2. عند فشل `raw.trim().parse()?` يستدعي `?` دالة `From::from` تلقائيًا ويعيد `Err` فورًا.
+3. عند النجاح نفحص النطاق (`port >= 1024`) ثم نعيد `Ok(port)` أو `Err(PortErr::OutOfRange(port))`.
 
 ---
 

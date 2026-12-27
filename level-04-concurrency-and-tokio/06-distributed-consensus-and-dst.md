@@ -85,9 +85,8 @@ pub fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bo
 ```
 
 **ما يحدث خطوة خطوة:**
-1. إذا وصلت رسالة تحمل `req_term < self.term` تُرفض فورًا دون المساس بدور العقدة أو مهلتها.
-2. إذا وصلت `AppendEntries` في الدورة نفسها (`req_term == 3`)، يتنحّى `Candidate` فورًا إلى `Follower` ويصفّر مهلة الانتخاب حتى لو فشل تطابق المدخل السابق `prev_ok`.
-3. لرفع مؤشّر الالتزام `commit_index`، يشترط القائد أن يكون المدخل من **دورته الحالية** وتكرّر لدى أغلبية العقد (`>= quorum`).
+1. إذا وصلت رسالة تحمل `req_term < n.term` يفشل الشرط `let true = req_term >= n.term else { return false };` وتُرفض الرسالة فورًا دون المساس بدور العقدة أو مهلتها.
+2. إذا كان `req_term >= n.term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `n.term` ومهلة الانتخاب `n.deadline = now + 15`، ثم تعيد الدالة `prev_ok`.
 
 ---
 

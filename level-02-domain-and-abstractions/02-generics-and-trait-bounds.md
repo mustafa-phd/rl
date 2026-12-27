@@ -104,8 +104,8 @@ print_audit(&Alert("disk_full"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يشتق `Alert` سمة `Debug` ويطبّق `Summarize`، فيستوفي شرطَي التطبيق الشامل `T: Summarize + Debug`.
-2. يمنحه المترجم سمة `AuditLog` تلقائيًا، فتستدعي `print_audit` الدالة `log_line()` وتطبع السطر المنسّق.
+1. يشتق `Alert` سمة `Debug` ويطبّق `Summarize`، فيستوفي شرطَي القيد المركّب `T: Summarize + std::fmt::Debug`.
+2. تستدعي `print_audit` الدالة `x.title()` وتنسّق القيمة عبر `{x:?}` فتطبع `[disk_full] :: Alert("disk_full")`.
 
 ---
 
@@ -118,18 +118,19 @@ print_audit(&Alert("disk_full"));
 **كود قصير:** تدخل القيمة الثابتة `const N: usize` في هوية النوع نفسه، فيصبح `VecN<2>` نوعًا مختلفًا تمامًا عن `VecN<3>`:
 
 ```rust
-struct VecN<const N: usize> { vals: [f64; N] }
+struct VecN<const N: usize> {
+    vals: [f64; N],
+}
 impl<const N: usize> VecN<N> {
-    fn new(vals: [f64; N]) -> Self {
+    fn add(self, rhs: Self) -> Self {
+        let mut vals = [0.0; N];
+        for i in 0..N {
+            vals[i] = self.vals[i] + rhs.vals[i];
+        }
         Self { vals }
     }
-    fn add(self, rhs: Self) -> Self {
-        let mut out = [0.0; N];
-        for i in 0..N { out[i] = self.vals[i] + rhs.vals[i]; }
-        Self::new(out)
-    }
 }
-let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+let d = VecN::<2> { vals: [1.0, 2.0] }.add(VecN { vals: [3.0, 4.0] });
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
 ```
@@ -144,7 +145,9 @@ println!("sum={:?}", d.vals);
 لأن الثابت `N` جزء من هوية النوع نفسه، يُعدّ `VecN<2>` و `VecN<3>` نوعَين مختلفين تمامًا ويرفض المترجم جمعهما:
 
 ```rust
-struct VecN<const N: usize> { vals: [f64; N] }
+struct VecN<const N: usize> {
+    vals: [f64; N],
+}
 impl<const N: usize> VecN<N> {
     fn add(self, _rhs: Self) -> Self {
         self
@@ -287,7 +290,7 @@ let _ = matches!(parse_bind_addr("a:x"), Err(ConfigError::BadPort(e)) if e.kind(
 
 **ما يحدث خطوة خطوة:**
 1. يعلّم `impl From<ParseIntError> for ConfigError` المترجم كيف يغلّف خطأ التحليل داخل `ConfigError::BadPort`.
-2. يستدعي `port_str.parse()?` هذا التحويل تلقائيًا عند الفشل، ويعيد `("localhost", 8080)` عند النجاح.
+2. يستدعي `p.parse()?` هذا التحويل تلقائيًا عند الفشل، ويعيد `("localhost", 8080)` عند النجاح.
 
 **النموذج الذهني لحصص الذاكرة (`Quota`):** عندما تبني نوعًا نطاقيًا مثل `Quota(u64)`، يمنحك تنفيذ `Default` قيمةً افتراضيةً موثوقة (`4096`)، ويسمح `From<u64>` بقبول أرقام خام تلقائيًا عبر `impl Into<Quota>`:
 
@@ -437,8 +440,8 @@ println!("bytes={}", byte_size_of_val("rust"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يعيد `FastProto` تخصيص الثابت المرتبط `MAX_FRAME` إلى `4096` بدل القيمة الافتراضية `1024` في السمة `Protocol`.
-2. يفتح القيد `T: ?Sized` في `byte_size_of_val` قبول الشريحة النصية `"rust"` (`&str` حيث `str` غير معلوم الحجم وقت الترجمة) وإرجاع طولها `4` بايتات.
+1. يفتح القيد `T: ?Sized` في `byte_size_of_val` قبول أنواع غير معلومة الحجم وقت الترجمة (مثل `str`) خلف مرجع `&T`.
+2. تحسب `std::mem::size_of_val(val)` حجم الشريحة النصية `"rust"` وقت التشغيل وتطبع `bytes=4`.
 
 ---
 

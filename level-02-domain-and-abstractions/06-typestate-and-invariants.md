@@ -185,44 +185,47 @@ let _ = (net::close(c), net::close(c)); // ❌ E0382
 إذا أعلنت `struct Plan<State>` دون استخدام `State` في أي حقل يرفضه المترجم بـ **`E0392`**. وتفاديًا لادّعاء ملكية قيمة أو تسرّب قيود تزامن غير مقصودة، نفضّل **`PhantomData<fn() -> State>`** (علامة متغيرة طرديًا بلا ملكية، `0` بايت)، بينما نستخدم `PhantomData<fn(State) -> State>` فقط عندما نريد منع تقليص الأعمار (`Invariant`):
 
 ```rust
-struct CovariantPlan<Tag> {
-    service: String,
-    _tag: std::marker::PhantomData<fn() -> Tag>,
+mod plan {
+    mod sealed { pub trait Sealed {} }
+    pub trait Tag: sealed::Sealed {}
+    impl sealed::Sealed for &str {}
+    impl<T: sealed::Sealed> Tag for T {}
+    pub struct CovariantPlan<T: Tag>(String, std::marker::PhantomData<fn() -> T>);
+    pub fn new<T: Tag>(s: &str) -> CovariantPlan<T> {
+        CovariantPlan(s.into(), Default::default())
+    }
+    pub fn label<'a>(p: CovariantPlan<&'a str>, loc: &'a str) -> String {
+        format!("{}@{loc}", p.0)
+    }
 }
-fn accept_short<'a>(plan: CovariantPlan<&'a str>, local: &'a str) -> String {
-    format!("{}@{local}", plan.service)
-}
-let long_lived: CovariantPlan<&'static str> = CovariantPlan {
-    service: "edge-api".into(), _tag: std::marker::PhantomData,
-};
 let local = String::from("staging");
-println!("plan={}", accept_short(long_lived, &local));
-// plan=edge-api@staging
+println!("plan={}", plan::label(plan::new::<&'static str>("edge"), &local)); // plan=edge@staging
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يجعل الحقل `PhantomData<fn() -> Tag>` الهيكل `CovariantPlan<Tag>` متغيرًا طرديًا في `Tag` دون أن يدّعي ملكية قيمة منه.
-2. يسمح المترجم بتمرير `long_lived` (`&'static str`) مكان `&'a str` مع `&local` قصير العمر فتُطبع `plan=edge-api@staging`.
+1. يُغلق القيد `T: Tag` (عبر `pub trait Tag: sealed::Sealed`) داخل `mod plan` مجموعة الوسوم المسموحة، ويجعل `PhantomData<fn() -> T>` الهيكل `CovariantPlan<T>` متغيرًا طرديًا دون ادّعاء ملكية قيمة منه.
+2. يسمح المترجم بتمرير `plan::new::<&'static str>("edge")` مكان `&'a str` إلى `plan::label` مع `&local` قصير العمر فتُطبع `plan=edge@staging`.
 
 ### ب) ضمان التخطيط الثنائي عبر `#[repr(transparent)]`
 
 إضافة **`#[repr(transparent)]`** على هيكل يحوي حقلًا واحدًا غير صفري الحجم مع `PhantomData` تضمن تطابق الحجم والمحاذاة والـ ABI بالكامل مع الحقل الداخلي:
 
 ```rust
-struct Tls;
-#[repr(transparent)]
-struct TaggedPort<Tag> {
-    raw: u16,
-    _tag: std::marker::PhantomData<fn() -> Tag>,
+mod ports {
+    mod sealed { pub trait Sealed {} }
+    pub trait Tag: sealed::Sealed {}
+    pub struct Tls(());
+    impl sealed::Sealed for Tls {}
+    impl<T: sealed::Sealed> Tag for T {}
+    #[repr(transparent)]
+    pub struct TaggedPort<T: Tag>(u16, std::marker::PhantomData<fn() -> T>);
+    pub fn inspect(raw: u16) -> (u16, usize, usize) {
+        let p = TaggedPort::<Tls>(raw, Default::default());
+        (p.0, std::mem::size_of_val(&p), std::mem::align_of_val(&p))
+    }
 }
-let p = TaggedPort::<Tls> { raw: 443, _tag: std::marker::PhantomData };
-println!(
-    "tls_port={} | size={}B | align={}B",
-    p.raw,
-    std::mem::size_of::<TaggedPort<Tls>>(),
-    std::mem::align_of::<TaggedPort<Tls>>(),
-);
-// tls_port=443 | size=2B | align=2B
+let (port, sz, al) = ports::inspect(443);
+println!("tls_port={port} | size={sz}B | align={al}B"); // tls_port=443 | size=2B | align=2B
 ```
 
 **ما يحدث خطوة خطوة:**

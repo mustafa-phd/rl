@@ -130,9 +130,8 @@ println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تكتب `encode_claims` طول كل حقل بالبايتات (`field.len()`) قبل النص لتنتج `"20:sara@example.com|ops6:member"` فلا يؤثّر وجود `@` أو `|` داخل القيمة.
-2. تقرأ `parse_claims` طول الحقل عبر `split_once(':')` و`parse::<usize>()` ثم تقتطع بالضبط `len` بايتًا عبر `split_at_checked(len)` دون ذعر.
-3. بعد استخراج `count` حقول، يفحص الشرط `!rest.is_empty()` غياب أي بايتات زائدة (`trailing garbage`) قبل إرجاع `Ok(fields)`.
+1. تقرأ `parse_claims` طول كل حقل عبر `split_once(':')` و`len_str.parse()` ثم تقتطع بالضبط `len` بايتًا عبر `split_at_checked(len)` دون ذعر، فلا يؤثّر وجود `@` أو `|` داخل القيمة.
+2. بعد استخراج `count` حقول، يفحص الشرط `rest.is_empty().then_some(fields).ok_or("trailing garbage")` غياب أي بايتات زائدة قبل إرجاع `Ok(fields)`.
 
 لكن التأطير يحمي **حدود الحقول** فقط، لا **سلامتها من التزوير**: ما يزال بإمكان المهاجم تعديل `6:member` إلى `5:admin` بيده، كما قد ينسى مطوّر مستعجل استدعاء دالة التحقق أصلًا! فكيف نغلق الثغرتين معًا؟
 
@@ -149,7 +148,7 @@ println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 1. **وسم المصادقة التشفيري (`MAC` — Message Authentication Code / `HMAC` — Hash-based MAC):** يحسب الخادم بصمة بمفتاح سري تغطي نص المطالبات المؤطَّر كاملًا (`sub` و `role` و `exp` و `iss` و `aud`)؛ فأي تعديل في بايت واحد يُسقط التوقيع فورًا.
 2. **نمط `Typestate` المختوم (`TokenEnvelope<Raw>` ← `TokenEnvelope<Checked>`):** بدل أن يعتمد أمانك على تذكّر استدعاء `verify()`، نجعل **مترجم Rust** يفرض ذلك قسرًا:
    - **`mod sealed`:** وحدة خاصة تمنع أي شيفرة خارجية من اختراع حالة جديدة لسمة `Stage`.
-   - **`enum Raw {}` و `enum Checked {}` داخل `mod auth`:** نوعا حالة فارغان (`Uninhabited`) يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع ومطابقة `iss`/`aud` والساعة الحقيقية (`SystemTime::now()`).
+   - **`pub struct Raw(())` و `pub struct Checked(())` داخل `mod auth`:** علامتا حالة بحقل خاص يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `Token<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع.
    - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
 
 أولًا، نوقّع المطالبات فعليًا برمز مصادقة الرسالة **`HMAC-SHA256`** فوق تأطير **`PAE`** عبر `token-primitives` (يدعم أسماء المستخدمين التي تحتوي على `@` مثل البريد الإلكتروني) ونتحقّق منها بمقارنة ثابتة الزمن وساعة النظام الحية **`SystemTime::now()`**:
@@ -193,9 +192,8 @@ mod auth {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحسب `sign` توقيع **`HMAC-SHA256`** حقيقيًا فوق تأطير `PAE` لـ `(sub, iss, aud, exp)`، مما يقبل أسماء مستخدمين تحتوي على `@` مثل `"sara@example.com"` دون أي غموض، وتتحقق `check` بزمن ثابت مع `SystemTime::now()`.
-2. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة، وتُنشئ `auth::TokenEnvelope::from_raw()` غلافًا خامًا لا يتحوّل إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
-3. يرفض المسار أي توقيع مزوّر أو رمز منتهي الصلاحية فورًا قبل وصول الطلب إلى المعالج المحمي.
+1. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة فلا يمكن تزوير حالة جديدة من خارج الوحدة.
+2. لا يتحوّل `Token<Raw>` إلى `Token<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` والمقارنة ثابتة الزمن `constant_time_eq`، فيُرفَض أي توقيع مزوّر فورًا قبل الوصول إلى المعالج المحمي.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 
