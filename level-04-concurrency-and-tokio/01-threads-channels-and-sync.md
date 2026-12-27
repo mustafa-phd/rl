@@ -17,11 +17,13 @@
 ```rust
 use std::thread;
 
-let nums = [10, 20, 30, 40];
-thread::scope(|s| {
-    s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
-    s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
-});
+fn main() {
+    let nums = [10, 20, 30, 40];
+    thread::scope(|s| {
+        s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
+        s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
+    });
+}
 ```
 
 **ما يحدث خطوة خطوة:**

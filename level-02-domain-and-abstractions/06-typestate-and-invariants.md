@@ -20,14 +20,14 @@ impl ValidPort {
     fn new(p: u16) -> Option<Self> {
         (p >= 1024).then_some(Self(p))
     }
-    fn get(self) -> u16 {
-        self.0
-    }
 }
-println!("invalid={:?}", ValidPort::new(80));
-// invalid=None
-println!("valid_port={}", ValidPort::new(8080).unwrap().get());
-// valid_port=8080
+
+fn main() {
+    println!("invalid={:?}", ValidPort::new(80));
+    // invalid=None
+    println!("valid_port={:?}", ValidPort::new(8080));
+    // valid_port=Some(ValidPort(8080))
+}
 ```
 
 **ما يحدث خطوة خطوة:**

@@ -6,23 +6,43 @@ import pathlib
 import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
-from verifier.core import is_fence_close, parse_fence_open
+from verifier.core import SKIP_COMMENT_PREFIXES, is_fence_close, parse_fence_open
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
 
 from .rust_block_length import _HTML_COMMENT_INLINE_RE
 from .bincode_ban_markdown import (
-    _PEDAGOGICAL_L1_1_PRINTLN_RE, _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE,
-    _PEDAGOGICAL_SHORT_FN_MAIN_RE, _PREDICT_OUTPUT_HEADING_RE,
+    _PEDAGOGICAL_L1_1_FN_MAIN_RE, _PEDAGOGICAL_L1_1_PRINTLN_RE,
+    _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE, _PEDAGOGICAL_SHORT_FN_MAIN_RE,
+    _PREDICT_OUTPUT_HEADING_RE,
 )
-from .level01_02_pedagogy_tables import PEDAGOGY_TABLES
+from .level01_02_pedagogy_tables import (
+    OPENING_FN_MAIN_MAX_LINES, OPENING_FN_MAIN_MIN_LINES, PEDAGOGY_TABLES,
+)
+
+_NON_RUNNABLE_OPENING_FENCE_TOKENS = frozenset(
+    {"lib", "ignore", "test", "nostd_lib", "compile_fail", "should_panic", "runtime_fail"}
+)
+
+
+def _is_runnable_opening_candidate(info: str, body: str) -> bool:
+    """Return True when a Rust block can qualify as the lesson's first runnable opening program."""
+    tokens = {tok.lower() for tok in re.split(r"[\s,]+", info.strip()) if tok}
+    if tokens & _NON_RUNNABLE_OPENING_FENCE_TOKENS:
+        return False
+    if "// ❌" in body:
+        return False
+    body_l = body.lstrip()
+    if any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES):
+        return False
+    return True
 
 
 def _scan_pedagogical_document(
     lines: Sequence[str],
     spec: Optional[LessonPedagogySpec],
 ) -> Tuple[
-    List[Tuple[int, str, bool]],
+    List[Tuple[int, str, bool, str]],
     List[Tuple[int, str]],
     Dict[str, Optional[int]],
     Optional[int],
@@ -34,9 +54,10 @@ def _scan_pedagogical_document(
     fence_char = ""
     fence_len = 0
     fence_is_rust = False
+    fence_info = ""
     fence_start_line = 0
     fence_body: List[str] = []
-    rust_blocks: List[Tuple[int, str, bool]] = []
+    rust_blocks: List[Tuple[int, str, bool, str]] = []
     prose_lines: List[Tuple[int, str]] = []
     in_predict_section = False
 
@@ -47,6 +68,7 @@ def _scan_pedagogical_document(
                 fence_char, fence_len, info = opened
                 in_fence = True
                 fence_is_rust = is_rust_fence_info(info)
+                fence_info = info
                 fence_start_line = line_no
                 fence_body = []
                 continue
@@ -70,10 +92,11 @@ def _scan_pedagogical_document(
             if is_fence_close(line, fence_char, fence_len):
                 if fence_is_rust:
                     rust_blocks.append(
-                        (fence_start_line, "\n".join(fence_body), in_predict_section)
+                        (fence_start_line, "\n".join(fence_body), in_predict_section, fence_info)
                     )
                 in_fence = False
                 fence_is_rust = False
+                fence_info = ""
                 fence_body = []
                 continue
             fence_body.append(line)
@@ -84,21 +107,32 @@ def _scan_pedagogical_document(
 def _check_pedagogical_rust_blocks(
     rel_posix: str,
     spec: LessonPedagogySpec,
-    rust_blocks: Sequence[Tuple[int, str, bool]],
+    rust_blocks: Sequence[Tuple[int, str, bool, str]],
     heading_lines: Dict[str, Optional[int]],
     println_prose_line: Optional[int],
     errors: List[str],
 ) -> None:
     """Run per-block Rust pedagogical checks with comments and string literals masked."""
-    for block_start, body, block_in_predict in rust_blocks:
+    seen_opening_runnable = False
+    for block_start, body, block_in_predict, block_info in rust_blocks:
         masked_body = lex_rust2024_via_audit(body).masked_code
         masked_lines = masked_body.splitlines()
         block_has_println = False
         is_error_block = "// ❌" in body
         non_empty_count = sum(1 for ln in body.splitlines() if ln.strip())
+        is_opening_runnable = False
+        if not seen_opening_runnable and _is_runnable_opening_candidate(block_info, body):
+            seen_opening_runnable = True
+            is_opening_runnable = True
+        allow_opening_fn_main = (
+            is_opening_runnable
+            and OPENING_FN_MAIN_MIN_LINES <= non_empty_count <= OPENING_FN_MAIN_MAX_LINES
+            and bool(_PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body))
+        )
 
         if (
-            spec.ban_short_fn_main_max_lines is not None
+            not allow_opening_fn_main
+            and spec.ban_short_fn_main_max_lines is not None
             and non_empty_count <= spec.ban_short_fn_main_max_lines
             and _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body)
         ):
@@ -118,6 +152,8 @@ def _check_pedagogical_rust_blocks(
                     )
             for g_rule in spec.gated_rules:
                 if not g_rule.check_code:
+                    continue
+                if allow_opening_fn_main and g_rule.pattern is _PEDAGOGICAL_L1_1_FN_MAIN_RE:
                     continue
                 gate_line = heading_lines.get(g_rule.heading_key)
                 if gate_line is None or abs_line < gate_line:
@@ -173,7 +209,7 @@ def verify_pedagogical_ordering(
     if is_level_lesson:
         verify_cross_level_concepts(
             rel_posix,
-            [(start, body) for start, body, _ in rust_blocks],
+            [(start, body) for start, body, _, _ in rust_blocks],
             lambda code: lex_rust2024_via_audit(code).masked_code,
             errors,
         )
@@ -221,7 +257,7 @@ def verify_pedagogical_ordering(
         else spec.max_first_block_lines
     )
     if rust_blocks and first_limit is not None:
-        first_start, first_body, _ = rust_blocks[0]
+        first_start, first_body, _, _ = rust_blocks[0]
         non_empty = [ln for ln in first_body.splitlines() if ln.strip()]
         if len(non_empty) > first_limit:
             errors.append(

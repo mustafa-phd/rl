@@ -28,9 +28,11 @@ fn add_offset(port: u16, offset: u16) -> u16 {
     port + offset // تعبير بلا `;` → قيمة الإرجاع مباشرةً
 }
 
-let chosen = add_offset(8000, 80);
-println!("chosen = {chosen}");
-// chosen = 8080
+fn main() {
+    let chosen = add_offset(8000, 80);
+    println!("chosen = {chosen}");
+    // chosen = 8080
+}
 ```
 
 **ما يحدث خطوة خطوة:**

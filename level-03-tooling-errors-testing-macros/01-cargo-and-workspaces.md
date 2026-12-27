@@ -21,10 +21,13 @@ mod core_auth {
         format!("tok:{}", normalize_user(user))
     }
 }
-let tok = core_auth::build_token("  Admin ");
-assert_eq!(tok, "tok:admin");
-println!("{tok}");
-// tok:admin
+
+fn main() {
+    let tok = core_auth::build_token("  Admin ");
+    assert_eq!(tok, "tok:admin");
+    println!("{tok}");
+    // tok:admin
+}
 ```
 
 **ما يحدث خطوة خطوة:**

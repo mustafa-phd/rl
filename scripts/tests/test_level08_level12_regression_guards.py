@@ -428,7 +428,7 @@ class TestOpeningFnMainPermission(unittest.TestCase):
         self.assertEqual(len(mid_errors), 1, f"expected 1 mid-lesson error, got {mid_errors}")
         self.assertIn("short-fn-main lint", mid_errors[0])
 
-    def test_keeps_level01_opening_fn_main_rejected_and_passes_real_l08_03_04(self) -> None:
+    def test_allows_level01_and_level02_opening_fn_main_and_rejects_mid_lesson(self) -> None:
         l1_opening_md = (
             "# 1.2\n\n"
             "```rust\n"
@@ -441,12 +441,28 @@ class TestOpeningFnMainPermission(unittest.TestCase):
             "}\n"
             "```\n"
         )
-        l1_errors = self._run_short_fn_main(
-            "level-01-foundations/02-ownership-and-borrowing.md",
-            l1_opening_md,
-        )
-        self.assertEqual(len(l1_errors), 1, f"expected 1 L1 error, got {l1_errors}")
-        self.assertIn("short-fn-main lint", l1_errors[0])
+        for rel in (
+            "level-01-foundations/01-cargo-variables-and-types.md",
+            "level-01-foundations/02-functions-and-control-flow.md",
+            "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+        ):
+            self.assertEqual(self._run_short_fn_main(rel, l1_opening_md), [])
+
+            with_mid = (
+                l1_opening_md
+                + "\n## مفهوم\n\n"
+                + "```rust\n"
+                + "fn main() {\n"
+                + "    let x = 10;\n"
+                + "    let y = x + 1;\n"
+                + '    println!("{y}");\n'
+                + "    // 11\n"
+                + "}\n"
+                + "```\n"
+            )
+            mid_errors = self._run_short_fn_main(rel, with_mid)
+            self.assertEqual(len(mid_errors), 1, f"{rel}: expected 1 mid-lesson error, got {mid_errors}")
+            self.assertIn("short-fn-main lint", mid_errors[0])
 
         for rel in (
             "level-08-performance-profiling-simd/03-zero-allocation-and-hot-paths.md",

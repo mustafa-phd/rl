@@ -19,7 +19,10 @@ macro_rules! double {
         v + v
     }};
 }
-assert_eq!(double!(21), 42);
+
+fn main() {
+    assert_eq!(double!(21), 42);
+}
 ```
 
 **ما يحدث خطوة خطوة:**

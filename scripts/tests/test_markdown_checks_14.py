@@ -110,6 +110,11 @@ class TestPhase1VerifierHardening(unittest.TestCase):
             md = (
                 "# Demo\n\n"
                 "```rust\n"
+                "let opening = 1;\n"
+                "assert_eq!(opening, 1);\n"
+                "```\n\n"
+                "## Mid-lesson\n\n"
+                "```rust\n"
                 "/// Doc line 1\n"
                 "/// Doc line 2\n"
                 "/// Doc line 3\n"

@@ -17,17 +17,17 @@ enum Expr {
     Val(i32),
     Add(Box<Expr>, Box<Expr>),
 }
-impl Expr {
-    fn eval(&self) -> i32 {
-        match self {
-            Expr::Val(n) => *n,
-            Expr::Add(lhs, rhs) => lhs.eval() + rhs.eval(),
-        }
+fn eval(expr: &Expr) -> i32 {
+    match expr {
+        Expr::Val(n) => *n,
+        Expr::Add(lhs, rhs) => eval(lhs) + eval(rhs),
     }
 }
-let ast = Expr::Add(Box::new(Expr::Val(10)), Box::new(Expr::Val(32)));
-println!("eval={}", ast.eval());
-// eval=42
+fn main() {
+    let ast = Expr::Add(Box::new(Expr::Val(10)), Box::new(Expr::Val(32)));
+    println!("eval={}", eval(&ast));
+    // eval=42
+}
 ```
 
 **ما يحدث خطوة خطوة:**

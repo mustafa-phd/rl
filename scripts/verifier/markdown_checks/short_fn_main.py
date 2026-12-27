@@ -23,7 +23,9 @@ from verifier.rust_audit import (
 from verifier.snapshot import is_course_lesson_path
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
-from .level01_02_pedagogy_tables import _has_trailing_output_comment
+from .level01_02_pedagogy_tables import (
+    OPENING_FN_MAIN_MAX_LINES, OPENING_FN_MAIN_MIN_LINES, _has_trailing_output_comment,
+)
 from .pedagogical_ordering import (
     DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, _JAMMED_MULTI_FN_RE,
     _L1_1_CARGO_CLOSING_HEADING_RE, _LEVEL_QUALITY_ENFORCED_PREFIXES,
@@ -50,9 +52,9 @@ def verify_short_fn_main_wrappers(
       while flagging infallible `fn main() -> ...Result...` wrappers that unconditionally return
       `Ok(())`,
     - permits the first runnable Rust opening program (5..=15 non-empty lines) of lessons in
-      Levels 2–12 (and `principal-judgment/`) to use plain `fn main()` so learners can
-      copy-paste and run the opening program directly, while keeping Level 1 (before functions
-      are taught), tiny <= 4-line concept snippets, and mid-lesson concept snippets enforced,
+      Levels 1–12 (including Lesson 1.1 and `principal-judgment/`) to use plain `fn main()` so
+      learners can copy-paste and run the opening program directly, while keeping tiny <= 4-line
+      concept snippets and all mid-lesson concept snippets strictly enforced,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
     rel = file_path.relative_to(repo_root)
@@ -60,7 +62,6 @@ def verify_short_fn_main_wrappers(
     if not is_course_lesson_path(rel):
         return
 
-    is_level_01 = rel.parts[0].startswith("level-01-")
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     cargo_closing_line: Optional[int] = None
     if is_l1_1:
@@ -109,8 +110,7 @@ def verify_short_fn_main_wrappers(
             continue
         allow_opening_unit_main = (
             is_opening_runnable
-            and not is_level_01
-            and 5 <= non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
+            and OPENING_FN_MAIN_MIN_LINES <= non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
         )
 
         sym_idx = symbol_index_via_audit(block.body)
@@ -424,7 +424,7 @@ def verify_rebuilt_non_rust_line_lengths(
                 )
 
 
-_REBUILT_OPENING_MAX_NON_EMPTY_LINES = 15
+_REBUILT_OPENING_MAX_NON_EMPTY_LINES = OPENING_FN_MAIN_MAX_LINES
 
 
 _OPTIONAL_APPENDIX_HEADING_RE = re.compile(

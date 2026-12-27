@@ -37,13 +37,14 @@ fn try_ack(current_token: u64, worker_token: u64, completed: &mut bool) -> bool 
     *completed = true;
     true
 }
-
-let mut completed = false;
-let (stale_token, fresh_token) = (1u64, 2u64);
-assert!(!try_ack(fresh_token, stale_token, &mut completed)); // رفض العامل المتأخر
-assert!(try_ack(fresh_token, fresh_token, &mut completed));
-println!("fenced_ack_ok token={fresh_token}");
-// fenced_ack_ok token=2
+fn main() {
+    let mut completed = false;
+    let (stale_token, fresh_token) = (1u64, 2u64);
+    assert!(!try_ack(fresh_token, stale_token, &mut completed)); // رفض العامل المتأخر
+    assert!(try_ack(fresh_token, fresh_token, &mut completed));
+    println!("fenced_ack_ok token={fresh_token}");
+    // fenced_ack_ok token=2
+}
 ```
 
 **ما يحدث خطوة خطوة:**

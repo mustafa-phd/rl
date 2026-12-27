@@ -132,7 +132,23 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
                 f"expected error mentioning {token}, got: {errors}",
             )
 
-    def test_l1_1_rejects_oversized_first_block_fn_main_and_premature_as_cast(self) -> None:
+    def test_l1_1_allows_opening_fn_main_and_rejects_oversized_mid_lesson_fn_main_and_as_cast(
+        self,
+    ) -> None:
+        good_opening_md = (
+            "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            '    println!("Hello, Rust!");\n'
+            "    // Hello, Rust!\n"
+            '    println!("أول برنامج يعمل فورًا.");\n'
+            "    // أول برنامج يعمل فورًا.\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_check(good_opening_md), [])
+
         bad_first_md = (
             "# 1.1\n\n"
             "نستخدم `println!` للطباعة.\n\n"
@@ -149,6 +165,14 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
             '    println!("{b} {c} {d} {e} {f} {g} {h}");\n'
             "}\n"
             "// 44 1 2 3 4 5 6\n"
+            "```\n\n"
+            "## 2. مفهوم منتصف الدرس\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            '    println!("{x}");\n'
+            "    // 1\n"
+            "}\n"
             "```\n"
         )
         errors = self._run_check(bad_first_md)
@@ -242,6 +266,8 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
             "    let _r = RefCell::new(1);\n"
             "    let _ = [1, 2].iter().map(|v| v + 1);\n"
             "}\n"
+            "```\n\n"
+            "```rust\n"
             "fn main() {\n"
             "    println!(\"wrapped\");\n"
             "}\n"

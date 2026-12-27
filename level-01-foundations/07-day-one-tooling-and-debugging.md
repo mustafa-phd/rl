@@ -21,9 +21,11 @@ fn normalize_score(raw: i32, bonus: i32) -> i32 {
     total.clamp(0, 100)
 }
 
-let score = normalize_score(85, 20);
-println!("final_score={score}");
-// final_score=100
+fn main() {
+    let score = normalize_score(85, 20);
+    println!("final_score={score}");
+    // final_score=100
+}
 ```
 
 **ما يحدث خطوة خطوة:**

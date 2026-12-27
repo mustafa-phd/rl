@@ -316,10 +316,17 @@ class TestLevel02PedagogyTable(unittest.TestCase):
             "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
             "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
         ):
-            errs = self._run(
-                rel,
-                "# L2\n\n```rust\nfn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n```\n",
+            opening_ok = (
+                "# L2\n\n```rust\nfn main() {\n    let a = 1;\n    let b = 2;\n"
+                "    let c = a + b;\n    println!(\"{c}\");\n}\n```\n"
             )
+            self.assertEqual(self._run(rel, opening_ok), [])
+            mid_bad = (
+                opening_ok
+                + "\n## مفهوم\n\n```rust\nfn main() {\n    let x = 1;\n"
+                + "    let y = x + 1;\n    println!(\"{y}\");\n}\n```\n"
+            )
+            errs = self._run(rel, mid_bad)
             self.assertTrue(any("wraps code in `fn main()`" in e for e in errs), errs)
 
     def test_real_repo_level_02_passes_pedagogy_table(self) -> None:

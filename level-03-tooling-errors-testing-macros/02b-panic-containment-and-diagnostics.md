@@ -21,9 +21,11 @@ fn extract_panic_msg(payload: &dyn Any) -> &str {
     else { "<non-str>" }
 }
 
-let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
-let err = isolated.unwrap_err();
-assert_eq!(extract_panic_msg(err.as_ref()), "فشل معالجة مدخل شاذ");
+fn main() {
+    let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
+    let err = isolated.unwrap_err();
+    assert_eq!(extract_panic_msg(err.as_ref()), "فشل معالجة مدخل شاذ");
+}
 ```
 
 **ما يحدث خطوة خطوة:**

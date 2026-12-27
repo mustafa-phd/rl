@@ -23,9 +23,11 @@ mod release {
 
 fn takes_state<S: release::ReleaseState>() {
     println!("size={}B", std::mem::size_of::<S>());
+    // size=0B
 }
-takes_state::<release::Pending>();
-// size=0B
+fn main() {
+    takes_state::<release::Pending>();
+}
 ```
 
 **ما يحدث خطوة خطوة:**

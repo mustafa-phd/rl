@@ -21,10 +21,12 @@ fn clean_ident(raw: &str) -> &str {
     raw.strip_prefix("r#").unwrap_or(raw)
 }
 
-assert_eq!(clean_ident("r#type"), "type");
-assert_eq!(clean_ident("Policy"), "Policy");
-println!("clean={}", clean_ident("r#type"));
-// clean=type
+fn main() {
+    assert_eq!(clean_ident("r#type"), "type");
+    assert_eq!(clean_ident("Policy"), "Policy");
+    println!("clean={}", clean_ident("r#type"));
+    // clean=type
+}
 ```
 
 **ما يحدث خطوة خطوة:**

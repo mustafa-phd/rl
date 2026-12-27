@@ -16,20 +16,20 @@
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize> {
+fn filter_log<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize> {
     let mut count = 0;
-    for line in reader.lines() {
-        let line = line?;
-        if line.contains(needle) {
-            writeln!(writer, "{line}")?;
-            count += 1;
-        }
+    for line in reader.lines().map_while(Result::ok) {
+        if !line.contains(needle) { continue; }
+        writeln!(writer, "{line}")?;
+        count += 1;
     }
     writer.flush()?; // مهم مع BufWriter لالتقاط أخطاء الكتابة المتبقية
     Ok(count)
 }
-let (inp, mut out) = (b"INFO ok\nERROR disk\nERROR net\n", Vec::new());
-assert_eq!(filter_lines(BufReader::new(&inp[..]), BufWriter::new(&mut out), "ERROR").unwrap(), 2);
+fn main() {
+    let (inp, mut out) = (b"INFO ok\nERR disk\nERR net\n", Vec::new());
+    assert_eq!(filter_log(BufReader::new(&inp[..]), BufWriter::new(&mut out), "ERR").unwrap(), 2);
+}
 ```
 
 **ما يحدث خطوة خطوة:**

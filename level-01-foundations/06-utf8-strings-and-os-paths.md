@@ -17,13 +17,15 @@
 **كود قصير:**
 
 ```rust
-let s = "ع🦀";
-println!("bytes={} | chars={}", s.len(), s.chars().count());
-// bytes=6 | chars=2
-for (byte_idx, ch) in s.char_indices() {
-    println!("  byte[{byte_idx}] => '{ch}'");
-    //   byte[0] => 'ع'
-    //   byte[2] => '🦀'
+fn main() {
+    let s = "ع🦀";
+    println!("bytes={} | chars={}", s.len(), s.chars().count());
+    // bytes=6 | chars=2
+    for (byte_idx, ch) in s.char_indices() {
+        println!("  byte[{byte_idx}] => '{ch}'");
+        //   byte[0] => 'ع'
+        //   byte[2] => '🦀'
+    }
 }
 ```
 

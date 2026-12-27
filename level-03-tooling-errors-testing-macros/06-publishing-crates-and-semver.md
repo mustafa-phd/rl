@@ -23,7 +23,10 @@ pub enum ApiError {
     Timeout,
     Unauthorized,
 }
-assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
+
+fn main() {
+    assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
+}
 ```
 
 **ما يحدث خطوة خطوة:**
