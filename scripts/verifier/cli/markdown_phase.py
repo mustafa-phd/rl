@@ -50,6 +50,7 @@ from verifier.markdown_checks import (
     verify_external_snippet_hygiene,
     verify_first_use_term_glossing,
     verify_glossary_registry_parity,
+    verify_prose_acronym_coverage,
     verify_heading_table_spacing,
     verify_l10_l12_no_typestate_allow_pragmas,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -289,6 +290,7 @@ def run_markdown_files_phase(
         effective_max_rust_lines = DEFAULT_MAX_RUST_BLOCK_LINES
     if run_standard:
         verify_glossary_registry_parity(repo_root, errors)
+        verify_prose_acronym_coverage(repo_root, all_files, errors)
 
     for md_file in all_files:
         text = snapshot_read_text(md_file)

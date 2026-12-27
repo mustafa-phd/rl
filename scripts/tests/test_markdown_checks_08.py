@@ -260,6 +260,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         one_violation_md = (
             "# 9.4 التشويش\n\n"
             "## مثال\n\n"
+            "**المشكلة:** كيف نحمي الشيفرة من مدخلات غير متوقّعة؟\n\n"
             "شرح قبل الكود.\n\n"
             "```rust\n"
             "fn main() {\n"
@@ -274,6 +275,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         clean_md = (
             "# 9.4 التشويش\n\n"
             "## مثال\n\n"
+            "**المشكلة:** كيف نحمي الشيفرة من مدخلات غير متوقّعة؟\n\n"
             "شرح قبل الكود.\n\n"
             "```rust\n"
             "let x = 1;\n"
@@ -330,6 +332,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "> **خريطة الدرس:** خريطة موجزة.\n\n"
             "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
             "## 1. مثال عملي\n\n"
+            "**المشكلة:** كيف نحمي الشيفرة من مدخلات غير متوقّعة؟\n\n"
             "**التشبيه:** فكّر في اختبار التشويش كمختبر آلي يضغط كل الأزرار الممكنة لكشف الأعطال الخفية، ويتوقف التشبيه عند الإثبات الرياضي.\n\n"
             "```rust\n"
             "fn main() {\n"

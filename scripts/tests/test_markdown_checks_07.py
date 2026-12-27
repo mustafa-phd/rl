@@ -327,6 +327,7 @@ class TestConceptFirstOpening(unittest.TestCase):
         good_md = (
             "# 1.2 الدوال\n\n"
             "## مثال عملي\n\n"
+            "**المشكلة:** كيف نكتب دالة بسيطة؟\n\n"
             "شرح مبسّط للمفهوم قبل الكود.\n\n"
             "```rust\n"
             "fn main() { let x = 5; println!(\"{x}\"); }\n"
@@ -491,6 +492,7 @@ class TestConceptFirstOpening(unittest.TestCase):
         good_md = (
             "# 10.1 البرمجة بدون std\n\n"
             "## مثال عملي\n\n"
+            "**المشكلة:** كيف نكتب شيفرة بدون المكتبة القياسية؟\n\n"
             "شرح الفكرة أولاً قبل أي شيفرة.\n\n"
             "```rust\n"
             f"{body_15}\n"

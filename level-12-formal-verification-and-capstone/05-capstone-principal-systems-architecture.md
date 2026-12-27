@@ -489,7 +489,7 @@ mod verification {
 | **الخصائص والعشوائية** | اجتياز `proptest` + `fuzz` + حفظ بذور `proptest-regressions/` | `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification` |
 | **البرهان الصوري** | نجاح `Kani` و `Verus` و `Creusot` بلا `UNREACHABLE` مريبة | `./examples/level-12-verification/verify_formal.sh --strict` |
 | **المراقبة والضغط العكسي** | عدّادات ذرية (`accepted`/`rejected`/`drained`) وتنبيه عند تشبّع الطابور | مراجعة `ServiceCounters` وسجلات `tracing` المهيكَلة |
-| **اعتماد الفريق الأحمر** | مصادقة `HMAC-SHA256`/AEAD بمقارنة ثابتة الزمن، حدود `MAX_PAYLOAD_LEN`، وتصفير `ZeroizeOnDrop` | مراجعة `DomainHmacVerifier` واختبارات حجب الخدمة |
+| **اعتماد الفريق الأحمر** | رمز مصادقة الرسالة `HMAC-SHA256`/AEAD بمقارنة ثابتة الزمن، حدود `MAX_PAYLOAD_LEN`، وتصفير `ZeroizeOnDrop` | مراجعة `DomainHmacVerifier` واختبارات حجب الخدمة |
 
 لتثبيت هذه البوابات دون كود اختبار مكرّر، تعتمد `level-12-verification` على [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64` و`assert_send_sync`) لبناء حزم الاختبار الحتمي وتأكيدات التزامن السكونية، وعلى [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) للبرهنة العملية على انعدام التخصيص في المسارات الساخنة.
 

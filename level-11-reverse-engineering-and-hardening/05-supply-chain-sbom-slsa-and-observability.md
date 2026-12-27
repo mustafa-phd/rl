@@ -43,7 +43,7 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 **المشكلة:** عند اكتشاف ثغرة مسجّلة في **قائمة الثغرات الشائعة (`CVE` — Common Vulnerabilities and Exposures)** بعد أشهر من النشر، كيف تعرف فورًا هل الثنائي العامل في الإنتاج يحتوي الحزمة المصابة أم لا؟
 
-**التشبيه:** قائمة `SBOM` تشبه **ملصق المكونات الغذائي المطبوع على العبوة نفسها** بدل ورقة منفصلة تضيع بعد الشراء؛ و`cargo-auditable` يطبع هذا الملصق مضغوطًا داخل قسم `.dep-v0` في ملف **التنفيذي (`ELF`)**؛ ويتوقف التشبيه لأن `.dep-v0` يغطي حزم Rust فقط ولا يرصد مكتبات C الديناميكية (`libssl`/`glibc`).
+**التشبيه:** قائمة `SBOM` تشبه **ملصق المكونات الغذائي المطبوع على العبوة نفسها** بدل ورقة منفصلة تضيع بعد الشراء؛ و`cargo-auditable` يطبع هذا الملصق مضغوطًا داخل قسم `.dep-v0` في **الملف التنفيذي (`ELF`)**؛ ويتوقف التشبيه لأن `.dep-v0` يغطي حزم Rust فقط ولا يرصد مكتبات C الديناميكية (`libssl`/`glibc`).
 
 يعتمد الإنتاج ثلاثة معايير وأدوات متكاملة:
 
@@ -202,7 +202,7 @@ mod gate {
 2. تتحقّق `m.verify_slice(sig)` من توقيع `HMAC-SHA256` بزمن ثابت؛ فأي حزمة مزوّرة مثل `"backdoor"` تُرفض فورًا بخطأ `"invalid SLSA sig"`.
 3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(self.0))` فتنفتح `signed.name()` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
 
-> **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
+> **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 

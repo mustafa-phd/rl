@@ -134,7 +134,7 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`MacErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
 3. بعد نجاح البصمة فقط، افحص **`Revoked`** ثم **`Expired`** ثم **`MissingScope`** (كنوع `Copy` بصفر تخصيص كومة في مسار الرفض):
 
-أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة **`HMAC-SHA256`** حقيقية فوق تأطير **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`MacErr::InvalidKey`) عند أي فشل:
+أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة مصادقة **`HMAC-SHA256`** حقيقية فوق ترميز ما قبل المصادقة **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`MacErr::InvalidKey`) عند أي فشل:
 
 ```rust
 // [خارجي: يتطلب token-primitives]
@@ -177,7 +177,7 @@ println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:r
 2. تحسب `compute_hs256_mac_pae` بصمة **`HMAC-SHA256`** فوق تأطير `PAE` باستخدام `ApiKeyPepper` وتقارنها مع `CtDigest32` عبر `constant_time_eq` قبل لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
 3. بعد نجاح البصمة فقط، تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope != req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص.
 
-### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
+### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من وسم المصادقة `MAC` (كاشف حالة `State Oracle`)
 
 انظر ما يحدث عندما تفحص الدالة حالة الإلغاء قبل مقارنة البصمة: يمرّر المهاجم بصمة مزوّرة (`0x0000_0000`) فيحصل على `"revoked"` بدل الخطأ المعتم `"invalid key"`:
 

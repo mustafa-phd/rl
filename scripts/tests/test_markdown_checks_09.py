@@ -174,6 +174,7 @@ class TestLevelQualityGuardrails(unittest.TestCase):
         bad_md = (
             "# 12.5\n\n"
             "## تمهيد\n\n"
+            "**المشكلة:** كيف نتحقّق من التواقيع في المثال؟\n\n"
             "شرح أولي واضح.\n\n"
             "```rust\n"
             "let x = 1;\n"

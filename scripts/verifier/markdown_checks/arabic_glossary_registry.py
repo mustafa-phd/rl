@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
 import re
 from dataclasses import dataclass
-from typing import Literal, Tuple
+from typing import Any, Dict, Literal, Mapping, Tuple
+
+from ..snapshot import snapshot_read_text
 
 
 CalqueRuleScope = Literal[
@@ -243,320 +247,104 @@ def _term_re(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
 
 
-# Single-source registry of technical acronyms requiring an inline Arabic gloss on first prose use.
-TRACKED_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = (
-    GlossaryTermSpec(
-        term="LLVM",
-        pattern=_term_re(r"LLVM"),
-        canonical_gloss="بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`)",
-        gloss_stems=("مُجمّع", "مجمّع", "مترجم", "محسّن", "مُحسِّن", "محسِّن", "محرّك التحسين", "توليد الشيفرة", "خلفية الترجمة", "بنية الترجمة"),
-    ),
-    GlossaryTermSpec(
-        term="Miri",
-        pattern=_term_re(r"Miri"),
-        canonical_gloss="مُفسّر Rust الرسمي لكشف السلوك غير المعرّف (`Miri`)",
-        gloss_stems=("مفسّر", "مُفسّر", "مفسر", "أداة فحص", "فاحص", "بالتفسير", "التنفيذ التفسيري", "محاكي", "مُحاكي"),
-    ),
-    GlossaryTermSpec(
-        term="Ed25519",
-        pattern=_term_re(r"Ed25519"),
-        canonical_gloss="خوارزمية التوقيع الرقمي بالمنحنى الإهليلجي (`Ed25519`)",
-        gloss_stems=("توقيع", "تواقيع", "منحن", "إهليلج", "خوارزمية التوقيع", "المفتاح العام"),
-    ),
-    GlossaryTermSpec(
-        term="OAuth",
-        pattern=_term_re(r"OAuth(?:\s*2(?:\.0)?)?"),
-        canonical_gloss="بروتوكول التفويض القياسي (`OAuth 2.0`)",
-        gloss_stems=("تفويض", "التفويض", "مزوّد هوية", "مزوّدي التفويض", "مصادقة"),
-    ),
-    GlossaryTermSpec(
-        term="WebAuthn",
-        pattern=_term_re(r"WebAuthn"),
-        canonical_gloss="معيار مصادقة الويب المقاوم للتصيّد (`WebAuthn`)",
-        gloss_stems=("مصادقة الويب", "المقاومة للتصيّد", "مقاوم للتصيّد", "مفاتيح المرور", "معيار المصادقة", "مصادقة عتادية"),
-    ),
-    GlossaryTermSpec(
-        term="FFI",
-        pattern=_term_re(r"FFI"),
-        canonical_gloss="واجهة استدعاء الدوال الأجنبية (`FFI`)",
-        gloss_stems=("واجهة استدعاء", "الدوال الأجنبية", "دوال أجنبية", "اللغات الأجنبية", "الاستدعاء الثنائي", "الاستدعاء الخارجي", "حدود C", "ربط Rust", "مكتبات C", "التخاطب مع C"),
-    ),
-    GlossaryTermSpec(
-        term="gRPC",
-        pattern=_term_re(r"gRPC"),
-        canonical_gloss="بروتوكول استدعاء الإجراء البعيد الثنائي (`gRPC`)",
-        gloss_stems=("استدعاء الإجراء البعيد", "الاستدعاء البعيد", "الإجراءات البعيدة", "بروتوكول استدعاء", "استدعاء بعيد", "إجراء بعيد"),
-    ),
-    GlossaryTermSpec(
-        term="CSPRNG",
-        pattern=_term_re(r"CSPRNG"),
-        canonical_gloss="مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)",
-        gloss_stems=("مولّد أرقام عشوائية", "مولّد عشوائي", "عشوائي تشفيري", "عشوائية آمنة", "توليد عشوائي"),
-    ),
-    GlossaryTermSpec(
-        term="HMAC",
-        pattern=_term_re(r"HMAC(?:-[A-Za-z0-9]+)?"),
-        canonical_gloss="رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)",
-        gloss_stems=("مصادقة الرسالة", "مصادقة الرسائل", "وسم المصادقة", "وسم مصادقة", "رمز المصادقة", "توقيع متماثل", "التوقيع المتماثل"),
-    ),
-    GlossaryTermSpec(
-        term="JWS",
-        pattern=_term_re(r"JWS"),
-        canonical_gloss="صيغة توقيع الويب المعتمد على JSON (`JWS`)",
-        gloss_stems=("توقيع", "موقّع", "الموقّعة", "التوقيع الرقمي", "رموز JSON الموق"),
-    ),
-    GlossaryTermSpec(
-        term="JWE",
-        pattern=_term_re(r"JWE"),
-        canonical_gloss="صيغة تشفير الويب المعتمد على JSON (`JWE`)",
-        gloss_stems=("تشفير", "مشفّر", "المشفّرة", "رموز JSON المشف"),
-    ),
-    GlossaryTermSpec(
-        term="PASETO",
-        pattern=_term_re(r"PASETO"),
-        canonical_gloss="رموز أمنية مستقلة عن المنصة (`PASETO`)",
-        gloss_stems=("رموز أمنية", "الرموز الأمنية", "رموز آمنة", "مستقلة عن المنصة", "صيغة رموز", "رمز موق", "رموز منصة", "بديل آمن"),
-    ),
-    GlossaryTermSpec(
-        term="HKDF",
-        pattern=_term_re(r"HKDF"),
-        canonical_gloss="دالة اشتقاق المفاتيح المعتمدة على HMAC (`HKDF`)",
-        gloss_stems=("اشتقاق المفاتيح", "اشتقاق مفتاح", "دالة اشتقاق"),
-    ),
-    GlossaryTermSpec(
-        term="TPM",
-        pattern=_term_re(r"TPM(?:\s*2\.0)?"),
-        canonical_gloss="وحدة المنصة الموثوقة العتادية (`TPM`)",
-        gloss_stems=("وحدة النظام الأساسي الموثوق", "وحدة المنصة الموثوقة", "شريحة الأمان", "شريحة الثقة", "الوحدة الموثوقة", "شريحة عتادية"),
-    ),
-    GlossaryTermSpec(
-        term="AAD",
-        pattern=_term_re(r"AAD"),
-        canonical_gloss="البيانات المرتبطة المصادَقة دون تشفير (`AAD`)",
-        gloss_stems=("بيانات مرتبطة", "البيانات المرتبطة", "بيانات مصادَقة", "بيانات إضافية", "سياق مصادَق"),
-    ),
-    GlossaryTermSpec(
-        term="DEK",
-        pattern=_term_re(r"DEK"),
-        canonical_gloss="مفتاح تشفير البيانات (`DEK`)",
-        gloss_stems=("مفتاح تشفير البيانات", "مفتاح بيانات", "مفتاح البيانات"),
-    ),
-    GlossaryTermSpec(
-        term="KMS",
-        pattern=_term_re(r"KMS"),
-        canonical_gloss="نظام إدارة المفاتيح (`KMS`)",
-        gloss_stems=("إدارة المفاتيح", "خدمة المفاتيح", "خادم المفاتيح"),
-    ),
-    GlossaryTermSpec(
-        term="ML-DSA",
-        pattern=_term_re(r"ML-DSA(?:-\d+)?"),
-        canonical_gloss="خوارزمية التوقيع الرقمي الشبكي ما بعد الكمّي (`ML-DSA`)",
-        gloss_stems=("التوقيع الرقمي الشبكي", "توقيع رقمي", "توقيع شبكي", "توقيعات ما بعد الكم", "توقيعات", "خوارزمية توقيع"),
-    ),
-    GlossaryTermSpec(
-        term="SLH-DSA",
-        pattern=_term_re(r"SLH-DSA(?:-[A-Za-z0-9]+)?"),
-        canonical_gloss="خوارزمية التوقيع بالتجزئة عديم الحالة (`SLH-DSA`)",
-        gloss_stems=("التوقيع بالتجزئة", "توقيع بالتجزئة", "توقيع عديم الحالة", "توقيعات التجزئة"),
-    ),
-    GlossaryTermSpec(
-        term="FIPS",
-        pattern=_term_re(r"FIPS(?:\s+\d+)?"),
-        canonical_gloss="معيار المعالجة الفيدرالي للمعايير (`NIST FIPS`)",
-        gloss_stems=("معيار", "معايير", "المعايير الفيدرالية", "المعهد الوطني"),
-    ),
-    GlossaryTermSpec(
-        term="ML-KEM",
-        pattern=_term_re(r"ML-KEM(?:-\d+)?"),
-        canonical_gloss="آلية تغليف وتبادل المفاتيح الشبكية (`ML-KEM`)",
-        gloss_stems=("تغليف المفاتيح", "تبادل المفاتيح", "آلية تغليف", "تبادل مفاتيح"),
-    ),
-    GlossaryTermSpec(
-        term="JWT",
-        pattern=_term_re(r"JWT"),
-        canonical_gloss="رمز الويب بصيغة JSON (`JWT`)",
-        gloss_stems=("رمز ويب", "رموز الويب", "رمز JSON", "رموز JSON", "رمز موق", "رموز المصادقة", "رمز مصادقة", "الرموز الموق"),
-    ),
-    GlossaryTermSpec(
-        term="ECDSA",
-        pattern=_term_re(r"ECDSA"),
-        canonical_gloss="خوارزمية التوقيع بالمنحنى الإهليلجي (`ECDSA`)",
-        gloss_stems=("توقيع المنحنى الإهليلجي", "التوقيع الإهليلجي", "منحنيات إهليلجية", "توقيعات", "التوقيعات", "توقيع رقمي"),
-    ),
-    GlossaryTermSpec(
-        term="Argon2id",
-        pattern=_term_re(r"Argon2id"),
-        canonical_gloss="خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`)",
-        gloss_stems=("تجزئة كلمات المرور", "اشتقاق مفاتيح كلمات المرور", "اشتقاق كلمات المرور", "خوارزمية تجزئة", "تجزئة بطيئة", "مكثّفة الذاكرة"),
-    ),
-    GlossaryTermSpec(
-        term="SSRF",
-        pattern=_term_re(r"SSRF"),
-        canonical_gloss="تزوير الطلبات من جهة الخادم (`SSRF`)",
-        gloss_stems=("تزوير الطلبات", "تزوير الطلب", "تزوير طلبات", "إجبار الخادم", "جهة الخادم"),
-    ),
-    GlossaryTermSpec(
-        term="CSRF",
-        pattern=_term_re(r"CSRF"),
-        canonical_gloss="تزوير الطلبات عبر المواقع (`CSRF`)",
-        gloss_stems=("تزوير الطلبات", "عبر المواقع", "تزوير طلبات"),
-    ),
-    GlossaryTermSpec(
-        term="XSS",
-        pattern=_term_re(r"XSS"),
-        canonical_gloss="البرمجة النصية عبر المواقع (`XSS`)",
-        gloss_stems=(
-            "البرمجة النصية",
-            "حقن السكربت",
-            "حقن الشيفرات النصية",
-            "عبر المواقع",
-            "حقن HTML",
-            "حقن جافاسكربت",
-            "حقن سكريبت",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="CORS",
-        pattern=_term_re(r"CORS"),
-        canonical_gloss="مشاركة الموارد عبر الأصول (`CORS`)",
-        gloss_stems=(
-            "مشاركة الموارد",
-            "عبر الأصول",
-            "أصول CORS",
-            "سياسة `CORS`",
-            "ترويسات `CORS`",
-            "سياسة الأصول",
-            "الأصول المتقاطعة",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="CSP",
-        pattern=_term_re(r"CSP"),
-        canonical_gloss="سياسة أمان المحتوى (`CSP`)",
-        gloss_stems=("سياسة أمان المحتوى", "أمان المحتوى", "سياسة أمن المحتوى", "أمن المحتوى"),
-    ),
-    GlossaryTermSpec(
-        term="IDOR",
-        pattern=_term_re(r"IDOR"),
-        canonical_gloss="المرجع المباشر غير الآمن للكائنات (`IDOR`)",
-        gloss_stems=("المرجع المباشر", "مرجع مباشر", "كائنات", "تفويض", "معرّف", "ملكية"),
-    ),
-    GlossaryTermSpec(
-        term="BOLA",
-        pattern=_term_re(r"BOLA"),
-        canonical_gloss="كسر التفويض على مستوى الكائن (`BOLA`)",
-        gloss_stems=(
-            "مستوى الكائن",
-            "تفويض الكائن",
-            "كسر التفويض",
-            "ملكية الكائن",
-            "تعداد المعرّفات",
-            "تفويض",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="SQLi",
-        pattern=_term_re(r"SQLi"),
-        canonical_gloss="حقن استعلامات SQL (`SQLi`)",
-        gloss_stems=("حقن SQL", "حقن الاستعلام", "حقن قواعد البيانات", "حقن", "استعلام"),
-    ),
-    GlossaryTermSpec(
-        term="OIDC",
-        pattern=_term_re(r"OIDC"),
-        canonical_gloss="بروتوكول الهوية المفتوحة فوق OAuth (`OIDC`)",
-        gloss_stems=(
-            "الهوية",
-            "مزوّد الهوية",
-            "توثيق الهوية",
-            "هوية مفتوحة",
-            "بصمات `OIDC`",
-            "يحمل المطالبات",
-            "مصادقة",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="PKCE",
-        pattern=_term_re(r"PKCE"),
-        canonical_gloss="مفتاح إثبات تبادل الرمز (`PKCE`)",
-        gloss_stems=(
-            "إثبات تبادل الرمز",
-            "مفتاح إثبات",
-            "تبادل الرمز",
-            "إثبات المفتاح",
-            "ربط المفتاح",
-            "رمز التحقق",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="SAML",
-        pattern=_term_re(r"SAML"),
-        canonical_gloss="لغة ترميز تأكيد الأمان (`SAML`)",
-        gloss_stems=(
-            "تأكيد الأمان",
-            "تأكيد ترميز",
-            "تسجيل الدخول الموحّد",
-            "دخول موحّد",
-            "توكيد الأمان",
-            "الهوية المؤسسية",
-            "تأكيدات",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="TOTP",
-        pattern=_term_re(r"TOTP"),
-        canonical_gloss="كلمة المرور المؤقتة المستندة للوقت (`TOTP`)",
-        gloss_stems=(
-            "المؤقتة",
-            "كلمة مرور لمرة واحدة",
-            "كلمة المرور لمرة واحدة",
-            "رمز مؤقت",
-            "المستندة للوقت",
-            "المبنية على الوقت",
-            "المصادقة الثنائية",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="MFA",
-        pattern=_term_re(r"MFA"),
-        canonical_gloss="المصادقة متعددة العوامل (`MFA`)",
-        gloss_stems=(
-            "متعددة العوامل",
-            "متعدد العوامل",
-            "المصادقة الثنائية",
-            "العامل الثاني",
-            "عوامل المصادقة",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="ATO",
-        pattern=_term_re(r"ATO"),
-        canonical_gloss="الاستيلاء على الحسابات (`ATO`)",
-        gloss_stems=(
-            "الاستيلاء على",
-            "الاستيلاء الكامل على",
-            "استيلاء على الحساب",
-            "اختطاف الحساب",
-        ),
-    ),
-    GlossaryTermSpec(
-        term="OWASP",
-        pattern=_term_re(r"OWASP"),
-        canonical_gloss="مشروع أمان تطبيقات الويب المفتوح (`OWASP`)",
-        gloss_stems=(
-            "مشروع أمان",
-            "أمان تطبيقات الويب",
-            "أمن تطبيقات الويب",
-            "أمن التطبيقات",
-            "مصفوفة",
-            "قائمة المخاطر",
-            "فهرس `OWASP`",
-            "وفق `OWASP`",
-            "المعايير الأمنية",
-            "معيار",
-        ),
-    ),
+_DEFAULT_GLOSSARY_MANIFEST_PATH = pathlib.Path(__file__).resolve().parents[3] / "glossary.json"
+
+# Strictly bounded allowlist of ubiquitous non-glossary uppercase tokens permitted in prose
+# without a glossary.json entry, grouped with a short rationale per category.
+PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        # Ubiquitous web, transport, and data-format protocols taught as baseline vocabulary
+        "HTTP",
+        "HTTPS",
+        "DNS",
+        "IP",
+        "URL",
+        "API",
+        "REST",
+        "HTML",
+        "XML",
+        "JSON",
+        "SQL",
+        # Universal standards and character encodings
+        "RFC",
+        "ASCII",
+        "UTF-8",
+        # Baseline computing, hardware, tooling, and cloud abbreviations
+        "CPU",
+        "RAM",
+        "OS",
+        "CLI",
+        "CI",
+        "AMD",
+        "ARM",
+        "AWS",
+        "OK",
+    }
 )
 
-from .arabic_glossary_terms_extra import EXTRA_TRACKED_GLOSSARY_TERMS  # noqa: E402
 
-TRACKED_GLOSSARY_TERMS = TRACKED_GLOSSARY_TERMS + EXTRA_TRACKED_GLOSSARY_TERMS
+def load_glossary_manifest(
+    manifest_path: pathlib.Path | None = None,
+) -> Dict[str, Any]:
+    """Load the single-source `glossary.json` manifest."""
+    path = manifest_path or _DEFAULT_GLOSSARY_MANIFEST_PATH
+    return json.loads(snapshot_read_text(path))
+
+
+def render_glossary_markdown(manifest: Mapping[str, Any]) -> str:
+    """Deterministically render `GLOSSARY.md` from a parsed `glossary.json` manifest."""
+    out: list[str] = [
+        manifest["title"],
+        "",
+        manifest["subtitle"],
+        "",
+        manifest["usage_note"],
+        "",
+        "---",
+        "",
+    ]
+    for section in manifest["sections"]:
+        out.append(section["heading"])
+        out.append("")
+        out.append("| المصطلح الإنجليزي | المعنى العملي بالعربية | المستوى |")
+        out.append("| --- | --- | --- |")
+        for row in section["rows"]:
+            out.append(
+                f"| {row['display']} | {row['definition_ar']} | {row['level_link']} |"
+            )
+        out.append("")
+        out.append("---")
+        out.append("")
+    out.append("## التنقّل")
+    out.append("")
+    for link in manifest["footer_links"]:
+        out.append(link)
+    return "\n".join(out) + "\n"
+
+
+def load_tracked_glossary_terms(
+    manifest_path: pathlib.Path | None = None,
+) -> Tuple[GlossaryTermSpec, ...]:
+    """Build `TRACKED_GLOSSARY_TERMS` directly from `glossary.json`."""
+    manifest = load_glossary_manifest(manifest_path)
+    specs: list[GlossaryTermSpec] = []
+    for entry in manifest["tracked_terms"]:
+        exclude_raw = entry.get("exclude_context")
+        exclude_re: re.Pattern[str] | None = None
+        if exclude_raw:
+            flags = re.IGNORECASE if entry.get("exclude_context_ignorecase") else 0
+            exclude_re = re.compile(exclude_raw, flags)
+        specs.append(
+            GlossaryTermSpec(
+                term=entry["term"],
+                pattern=_term_re(entry.get("pattern") or re.escape(entry["term"])),
+                canonical_gloss=entry["canonical_gloss"],
+                gloss_stems=tuple(entry["gloss_stems"]),
+                exclude_context=exclude_re,
+            )
+        )
+    return tuple(specs)
+
+
+# Single-source registry of technical acronyms loaded directly from `glossary.json`.
+TRACKED_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = load_tracked_glossary_terms()

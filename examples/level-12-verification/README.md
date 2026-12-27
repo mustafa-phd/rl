@@ -9,7 +9,7 @@
 | `src/lib.rs` | `cargo test` + `proptest` + `#[cfg(kani)]` | `safe_midpoint`، `clamp_u32`، `saturating_discount`، `rle_encode`/`rle_decode`، إعادة تصدير `RingQueue<T, N>`، وآلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`) |
 | `src/protocol.rs` | `proptest` + `#[cfg(kani)]` | محلّل إطارات ثنائية Big-Endian + `Fletcher-16` بتجميع `u32` مؤجّل الطيّ بصفر مسارات `panic!` |
 | `src/queue.rs` | `proptest` + `#[cfg(kani)]` | الطابور الحلقي `RingQueue<T, N>` (بما فيها `try_push_with` الكسولة) بثوابت الالتفاف والضغط العكسي وترتيب FIFO |
-| `src/service.rs` & `src/fuzz.rs` | `Tokio` + محرك Fuzzing صفري التخصيص | خدمة غير متزامنة بقفل حالة موحّد لحوض الخانات والطابور الحلقي، ومقبض `FrameLease` (RAII)، وانتظار خالٍ من الاستئجار عبر `.await` + محرك Fuzzing صفري التخصيص |
+| `src/service.rs` & `src/fuzz.rs` | `Tokio` + محرك Fuzzing صفري التخصيص | خدمة غير متزامنة بقفل حالة موحّد لحوض الخانات والطابور الحلقي، ومقبض `FrameLease` لتحرير الموارد تلقائيًا بعمر الكائن (`RAII`)، وانتظار خالٍ من الاستئجار عبر `.await` + محرك Fuzzing صفري التخصيص |
 | `examples/capstone_system.rs` | مثال تنفيذي متكامل | تشغيل `protocol -> RingQueue -> CapstoneService -> Fuzz` من البداية للنهاية |
 | `formal/verus_ring_buffer.rs` | **Verus** (`Z3`) | برهان استنتاجي كامل لطابور حلقي محدود (`well_formed`، `View`/`Seq`، `Ghost<T>`، `Tracked<WritePermit>`، و `allocate_seq` دون فيضان) |
 | `formal/creusot_bounded_counter.rs` | **Creusot** (`Why3`/Pearlite) | برهان استنتاجي لعدّاد حصة محدود (`BoundedCounter`) وتحويل رصيد عبر `&mut` بنبوءة `^x` و `@` |
@@ -79,7 +79,7 @@ verus --profile examples/level-12-verification/formal/verus_ring_buffer.rs
 
 ### 4. **Creusot** (`Deductive Verification` — `formal/creusot_bounded_counter.rs`)
 
-ثبّت `cargo-creusot` و `Why3` ومحركات SMT من مستودع [creusot-rs/creusot](https://github.com/creusot-rs/creusot) عند الوسم `v0.16.0` (عبر `opam` والسكربت `./INSTALL`)، ثم ثبّت `creusot-std = "=0.16.0"` (أو مرّر `CREUSOT_STD_VERSION` للسكربت) وشغّل الترجمة وإثبات التزامات Why3 معًا:
+ثبّت `cargo-creusot` و `Why3` ومحلّلات النظريات المنطقية (`SMT`) من مستودع [creusot-rs/creusot](https://github.com/creusot-rs/creusot) عند الوسم `v0.16.0` (عبر `opam` والسكربت `./INSTALL`)، ثم ثبّت `creusot-std = "=0.16.0"` (أو مرّر `CREUSOT_STD_VERSION` للسكربت) وشغّل الترجمة وإثبات التزامات Why3 معًا:
 
 ```bash
 # تثبيت Creusot v0.16.0 من المصدر:

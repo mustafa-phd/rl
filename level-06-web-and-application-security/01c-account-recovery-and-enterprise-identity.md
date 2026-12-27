@@ -463,7 +463,7 @@ fn remember_me_rotates_and_revokes_on_theft() {
 1. ترفض `RememberMeStore::issue` تكرار `selector` (`DuplicateSelector`) وأحرف `cookie-octet` المخالفة مثل `"a b"` (`MalformedCookie`) وتخزّن بصمة `SHA-256` فقط لا النص الخام.
 2. تتحقق `verify_and_rotate` بزمن ثابت عبر `subtle::ConstantTimeEq`، وترفض إعادة استخدام المدقّق (`ValidatorReused`)، وعند إعادة تقديم `c1` القديم تكتشف السرقة (`TheftDetected`) وتبطل حتى `c2` فورًا؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security remember_me`.
 
-### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (بروتوكول `TLS` المتبادل `mTLS` وإثبات الحيازة `DPoP`)
+### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (أمان طبقة النقل المتبادل `mTLS`/`TLS` وإثبات الحيازة `DPoP`)
 
 - **مفاتيح `API Keys`:** اعتمد بادئة ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وخزّن **`HMAC-SHA256(pepper, PAE(...))`** داخل `Zeroizing<Vec<u8>>` مع تحقق **`MAC-First`** قبل فحص `revoked` أو `expires_at` (راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).
 - **`mTLS` (`RFC 8705`) و`DPoP` (`RFC 9449`):** اربط رموز `M2M` ببصمة شهادة العميل (`cnf.x5t#S256`) أو بإثبات حيازة مفتاح خاص (`cnf.jkt`) فلا ينفع الرمز المسروق من جهاز آخر (راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).

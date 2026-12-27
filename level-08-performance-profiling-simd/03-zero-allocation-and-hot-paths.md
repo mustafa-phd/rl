@@ -561,6 +561,10 @@ let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
 let _arena = OwnedArena { ptr, layout };
 ```
 
+**شرح خطوةً بخطوة:**
+1. يحسب `Layout::array::<u8>(64)` الحجم والمحاذاة بدقة، ثم يحجز `alloc(layout)` الكتلة على الكومة ويثبتها `NonNull::new` ضد المؤشر الصفري داخل `OwnedArena`.
+2. عند خروج `_arena` من النطاق، يستدعي `impl Drop for OwnedArena` دالة `dealloc` بنفس `self.ptr` و`self.layout` تلقائيًا فيغلق أي تسريب للذاكرة.
+
 وعند إضافة مؤشّر موضع `cursor: Cell<usize>`، تضمن دالة `reset(&mut self)` بمرجعها الحصري انتهاء أي استعارة سابقة قبل تصفير المؤشّر:
 
 ```rust

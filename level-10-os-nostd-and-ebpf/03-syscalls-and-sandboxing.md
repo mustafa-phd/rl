@@ -455,13 +455,13 @@ assert_eq!(check_aarch64_policy(CpuArch::AArch64, 221), FilterAction::KillProces
 
 | إصدار Landlock ABI | نواة Linux | الإضافة الأمنية الجوهرية |
 | --- | --- | --- |
-| **`V1` – `V4`** | 5.13 – 6.7 | قيود نظام الملفات (`V1`)، نقل الملفات `REFER` (`V2`)، `TRUNCATE` (`V3`)، وقواعد شبكة TCP (`bind`/`connect` في `V4`) |
+| **`V1` – `V4`** | 5.13 – 6.7 | قيود نظام الملفات (`V1`)، نقل الملفات `REFER` (`V2`)، `TRUNCATE` (`V3`)، وقواعد شبكة بروتوكول التحكم في النقل `TCP` (`bind`/`connect` في `V4`) |
 | **`V5`** *(مثال الدرس)* | 6.10 | تقييد عمليات `ioctl` على ملفات الأجهزة (**`IOCTL_DEV`**) |
 | **`V6`** | 6.12 | عزل الاتصال بين العمليات (**IPC**: `ABSTRACT_UNIX_SOCKET` و`SIGNAL`) |
 | **`V7`** | 6.15 | التحكّم الدقيق في تسجيل أحداث التدقيق (**Audit Event Logging**) |
 | **`V8`** | 7.0 | العلم **`LANDLOCK_RESTRICT_SELF_TSYNC`** لمزامنة القواعد تلقائيًا عبر جميع خيوط العملية |
 | **`V9`** | 7.1 | تقييد حلّ مقابس Unix (**`RESOLVE_UNIX`**) |
-| **`V10`** | 7.2 | قواعد شبكة **UDP** (`bind` / `connect` / `send`) |
+| **`V10`** | 7.2 | قواعد شبكة بروتوكول حزم البيانات الخفيف **`UDP`** (`bind` / `connect` / `send`) |
 
 - **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر `execve()`. تضبط `std` العلم `O_CLOEXEC` افتراضيًا، لكن استدعاءات النظام الخام ونداءات `FFI` لا تفعّله؛ لذا مرّر `O_CLOEXEC` لـ `openat`/`openat2` و`SOCK_CLOEXEC` لـ `socket`/`socketpair` واضبط `FD_CLOEXEC` ذرّيًا عند الاستلام عبر `MSG_CMSG_CLOEXEC` في `recvmsg`.
 - **مخازن المكدّس تحت `#![no_std]`:** تعتمد حزمة `level-10-nostd` على [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) لتوفير مخازن المكدّس المحدودة دون كومة.

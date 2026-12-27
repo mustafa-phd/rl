@@ -43,7 +43,7 @@
 | 5.1ج | [`GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](./01c-graphql-in-rust-and-security.md) | `async-graphql`، حل `N+1` بـ `DataLoader`، وسقوف العمق/التعقيد/المقاطع الدائرية و `Persisted Queries`. |
 | 5.2 | [قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الجداول والمفاتيح، إثبات حقن SQL، `JOIN`، فهارس `B-Tree`، معاملات وعزل `ACID`/`WAL`، ومنظومة `sqlx`/`libsql`/`Diesel`/`redb`. |
 | 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بساعة النظام، `Typestate`، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، ومجموعة المفاتيح العامة `JWKS`. |
-| 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية ووسم مصادقة الرسالة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
+| 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية ووسم مصادقة الرسالة `HMAC` فوق ترميز ما قبل المصادقة (`PAE`)، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
 | 5.4 | [القوالب ورفع الملفات والجلسات في الويب](./04-templates-uploads-and-sessions.md) | القوالب والترميز التلقائي و`ammonia`، رفع الملفات الآمن بالبايتات السحرية، والجلسات الخادمية وتدويرها عند الدخول. |
 | 5.5 | [دليل التحصين المتقدّم للإنتاج في المستوى 5](./advanced-hardening.md) | `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb` وقيود السمات العليا `HRTB`، و`PAE`/`KeyedTtlStore`. |
 

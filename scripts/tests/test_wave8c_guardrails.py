@@ -17,6 +17,10 @@ from verifier.exercise_checks.starter_tests_fail import (  # noqa: E402
     _REQUIRED_COMPILE_FAIL_PROBE_CRATES,
     verify_exercise_compile_fail_probe_parity,
 )
+from verifier.markdown_checks.concept_first_opening import (  # noqa: E402
+    _STEP1_PROBLEM_LEVELS,
+    verify_concept_first_opening,
+)
 from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
     SHARED_PRIMITIVE_CRATES,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -461,6 +465,98 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                     md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errs
                 )
         self.assertEqual(errs, [])
+
+    def test_step1_problem_enforcement_covers_all_12_levels_and_principal_judgment(self) -> None:
+        for lvl in self._ALL_12_LEVELS:
+            self.assertIn(lvl, _STEP1_PROBLEM_LEVELS)
+        self.assertIn("principal-judgment", _STEP1_PROBLEM_LEVELS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel in (
+                "level-05-web-and-databases/01-demo.md",
+                "level-09-networking-crypto-and-pqc/01-demo.md",
+                "level-12-formal-verification-and-capstone/01-demo.md",
+                "principal-judgment/01-demo.md",
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                missing_problem = (
+                    "# درس اختباري\n\n"
+                    "## القسم الأول\n\n"
+                    "سرد عام عن الأداة دون طرح سؤال أو مشكلة ملموسة أولًا.\n\n"
+                    "```rust\nlet x = 1;\n```\n"
+                )
+                p.write_text(missing_problem, encoding="utf-8")
+                errs: list[str] = []
+                verify_concept_first_opening(p, missing_problem, root, errs)
+                self.assertTrue(
+                    any("Step 1" in e for e in errs),
+                    f"{rel}: expected Step-1 problem error, got {errs}",
+                )
+
+                with_problem = (
+                    "# درس اختباري\n\n"
+                    "## القسم الأول\n\n"
+                    "**المشكلة:** كيف نمنع تكرار القيمة في المسار الساخن؟\n\n"
+                    "```rust\nlet x = 1;\n```\n"
+                )
+                p.write_text(with_problem, encoding="utf-8")
+                ok_errs: list[str] = []
+                verify_concept_first_opening(p, with_problem, root, ok_errs)
+                self.assertFalse(
+                    any("Step 1" in e for e in ok_errs),
+                    f"{rel}: unexpected Step-1 error: {ok_errs}",
+                )
+
+    def test_appendix_positive_rust_blocks_require_walkthrough_while_exempting_challenges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / "level-09-networking-crypto-and-pqc" / "02-appendix-demo.md"
+            p.parent.mkdir(parents=True)
+
+            base = self._valid_lesson()
+            appendix_missing = (
+                base
+                + "\n## ملحق التحصين الإنتاجي: تفاصيل متقدمة\n\n"
+                + "```rust\n"
+                + "let key_id = 7u32;\n"
+                + 'println!("{key_id}");\n'
+                + "```\n\n"
+                + "## توقّع النتيجة\n\n"
+                + "```rust\n"
+                + "let q = 9;\n"
+                + 'println!("{q}");\n'
+                + "```\n\n"
+                + "<details>\n<summary>الحل</summary>\n\n"
+                + "```rust\n"
+                + "let ans = 9;\n"
+                + 'println!("{ans}");\n'
+                + "```\n\n"
+                + "</details>\n\n"
+                + "## تحدي\n\n"
+                + "```rust\n"
+                + "let c = 1;\n"
+                + 'println!("{c}");\n'
+                + "```\n"
+            )
+            p.write_text(appendix_missing, encoding="utf-8")
+            errs: list[str] = []
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, appendix_missing, root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("appendix", errs[0].lower())
+
+            appendix_fixed = appendix_missing.replace(
+                'println!("{key_id}");\n```',
+                'println!("{key_id}");\n```\n\n'
+                "**شرح خطوةً بخطوة:**\n"
+                "1. نعرّف المعرّف `key_id` بالقيمة `7u32`.\n"
+                "2. نطبع `key_id` للتحقق من القيمة.",
+            )
+            p.write_text(appendix_fixed, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, appendix_fixed, root, ok_errs)
+            self.assertEqual(ok_errs, [])
 
 
 class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCase):
