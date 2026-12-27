@@ -59,6 +59,23 @@ _HKDF_ZEROIZE_NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 _COMPILE_FAIL_HINT_RE = re.compile(r"//\s*❌")
+_FN_VALIDATE_LEASE_RE = re.compile(r"\bfn\s+validate_lease\b")
+_CALL_CHECK_BOUNDS_RE = re.compile(r"(?<!fn\s)\bcheck_bounds\s*\(")
+_LEASE_FIVE_GATES = ("Inverted", "Future", "Expired", "Inactive", "TtlCap")
+_STRUCT_KEK_HANDLE_RE = re.compile(r"\bstruct\s+KekHandle\b")
+_PUB_KEK_HANDLE_FIELD_RE = re.compile(
+    r"\bpub(?:\s*\([^)]*\))?\s+(?:slot_id|key_version)\s*:(?!:)"
+)
+_CASE_SENSITIVE_APP_PREFIX_RE = re.compile(r'\.\s*strip_prefix\s*\(\s*"application/"\s*\)')
+_ZEROIZE_ON_DROP_IMPL_PROSE_RE = re.compile(r"\bimpl\s+ZeroizeOnDrop\b")
+_ZEROIZE_WIPING_CLAIM_RE = re.compile(
+    r"(?:مسح|تصفير|\bwipes?\b|\bzeroizes?\b|\bclears?\b)",
+    re.IGNORECASE,
+)
+_ZEROIZE_MARKER_CLARIFICATION_RE = re.compile(
+    r"(?:علامية|marker\s+trait|لا\s+تولّ?د|does\s+not\s+generate|no\s+`?Drop`?)",
+    re.IGNORECASE,
+)
 
 
 def _extract_fn_body(code: str, start_idx: int) -> str:
@@ -253,6 +270,87 @@ def _check_hkdf_zeroize_claims(rel: str, text: str, errors: List[str]) -> None:
             )
 
 
+def _check_zeroize_on_drop_prose(rel: str, text: str, errors: List[str]) -> None:
+    """Reject Level 9 prose claiming manual `impl ZeroizeOnDrop` wipes memory on drop."""
+    if not rel.startswith(_L09_DIR_PREFIX):
+        return
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                in_fence = True
+                fence_char, fence_len, _ = opened
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+            continue
+        if (
+            _ZEROIZE_ON_DROP_IMPL_PROSE_RE.search(line)
+            and _ZEROIZE_WIPING_CLAIM_RE.search(line)
+            and not _ZEROIZE_MARKER_CLARIFICATION_RE.search(line)
+        ):
+            errors.append(
+                f"{rel}:{line_no}: level09-zeroize-on-drop-prose lint: `ZeroizeOnDrop` is an "
+                "empty marker trait that generates no `Drop` code; clarify that field types "
+                "perform actual wiping in their own `Drop` implementations"
+            )
+
+
+def _check_lease_five_gates(
+    rel: str,
+    block: CodeBlock,
+    code_only: str,
+    errors: List[str],
+) -> None:
+    """Ensure `validate_lease` in Level 9 enforces all five temporal gates."""
+    for match in _FN_VALIDATE_LEASE_RE.finditer(code_only):
+        body = _extract_fn_body(code_only, match.end())
+        required = (
+            ("Inactive", "TtlCap")
+            if _CALL_CHECK_BOUNDS_RE.search(body)
+            else _LEASE_FIVE_GATES
+        )
+        missing = [gate for gate in required if not re.search(rf"\b{gate}\b", body)]
+        if missing:
+            errors.append(
+                f"{rel}:{block.line_no}: level09-lease-gates lint: `validate_lease` must "
+                f"enforce all five time gates (missing: {', '.join(missing)})"
+            )
+
+
+def _check_kek_handle_privacy(
+    rel: str,
+    block: CodeBlock,
+    code_only: str,
+    errors: List[str],
+) -> None:
+    """Ensure `KekHandle` keeps `slot_id` and `key_version` private in Level 9 snippets."""
+    for match in _STRUCT_KEK_HANDLE_RE.finditer(code_only):
+        body = _extract_fn_body(code_only, match.end())
+        if _PUB_KEK_HANDLE_FIELD_RE.search(body):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-kek-handle-privacy lint: `KekHandle` fields "
+                "`slot_id` and `key_version` must remain private (construct via `KekHandle::new`)"
+            )
+
+
+def _check_typ_case_insensitive(rel: str, block: CodeBlock, errors: List[str]) -> None:
+    """Reject case-sensitive `.strip_prefix(\"application/\")` in Level 9 RFC 9068 snippets."""
+    for raw_line in block.body.splitlines():
+        if raw_line.lstrip().startswith("//"):
+            continue
+        if _CASE_SENSITIVE_APP_PREFIX_RE.search(raw_line):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-typ-case-insensitive lint: strip the optional "
+                '`application/` prefix using ASCII case-insensitive matching per RFC 9068 §2.1'
+            )
+            return
+
+
 def verify_level09_security_helper_and_vm_invariants(
     md_file: pathlib.Path,
     text: str,
@@ -260,9 +358,12 @@ def verify_level09_security_helper_and_vm_invariants(
     errors: List[str],
 ) -> None:
     """Guard against uncalled security helpers, unguarded bytecode loops, no-op verify stubs,
-    Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, and false `hkdf` `zeroize` claims."""
+    Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, false `hkdf`/`ZeroizeOnDrop`
+    claims, incomplete `validate_lease` gates, public `KekHandle` fields, and case-sensitive
+    `application/` prefix stripping."""
     rel = md_file.relative_to(repo_root).as_posix()
     _check_hkdf_zeroize_claims(rel, text, errors)
+    _check_zeroize_on_drop_prose(rel, text, errors)
 
     rust_blocks = [
         (block, lex_rust2024_via_audit(block.body).masked_code)
@@ -350,4 +451,8 @@ def verify_level09_security_helper_and_vm_invariants(
                 f"{rel}:{block.line_no}: level09-jwt-temporal lint: `exp.saturating_sub(iat)` "
                 "lifetime check must explicitly enforce `iat < exp` to reject inverted tokens"
             )
+        if is_level09:
+            _check_lease_five_gates(rel, block, code_only, errors)
+            _check_kek_handle_privacy(rel, block, code_only, errors)
+            _check_typ_case_insensitive(rel, block, errors)
 

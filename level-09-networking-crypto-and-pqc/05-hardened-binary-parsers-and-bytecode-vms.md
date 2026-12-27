@@ -347,38 +347,38 @@ struct VmStack {
 impl VmStack {
     fn push(&mut self, v: i64) -> Result<(), &'static str> {
         *self.slots.get_mut(self.sp).ok_or("overflow")? = v;
-        self.sp += 1;
-        Ok(())
+        Ok(self.sp += 1)
     }
     fn pop(&mut self) -> Result<i64, &'static str> {
         self.sp = self.sp.checked_sub(1).ok_or("underflow")?;
         self.slots.get(self.sp).copied().ok_or("underflow")
     }
 }
+match (VmStack { slots: [0; 4], sp: 0 }) { mut s => assert!(s.push(7).is_ok() && s.pop() == Ok(7)) }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يقيّد `VmStack` سعة المكدس بمصفوفة ثابتة `[i64; 4]` على المكدس دون أي نمو كومة غير محدود.
 2. يعيد `push` و`pop` الأخطاء المهيكلة `"overflow"` و`"underflow"` بدل أي `panic!`.
 
-بعد تعريف `VmStack`، نكتب أولًا دالة خطوة التنفيذ `step_vm` التي تنفّذ تعليمة مفكَّكة واحدة (`Halt`، `Push`، `Jmp`، `Emit` بما فيها القيم السالبة، و`Jnz`) فوق المكدس الثابت دون تخصيص كومة:
+بعد تعريف `VmStack`، نكتب أولًا دالة خطوة التنفيذ `step_vm` التي تنفّذ تعليمات الدفع والقفز (`Push`، `Jmp`، و`Jnz`) فوق المكدس الثابت دون تخصيص كومة:
 
 ```rust
-fn step_vm(op: u8, arg: u8, s: &mut [i64; 4], sp: &mut usize,
-    pc: &mut usize) -> Result<(), &'static str> {
+fn step_vm(op: u8, arg: u8, s: &mut [i64; 4],
+    sp: &mut usize, pc: &mut usize) -> Result<(), &'static str> {
     if op == 1 {
         *s.get_mut(*sp).ok_or("overflow")? = i64::from(arg);
-        *sp += 1;
+        Ok(*sp += 1)
     } else if op == 6 {
-        *pc = usize::from(arg);
+        Ok(*pc = usize::from(arg))
     } else if op == 11 {
         *sp = sp.checked_sub(1).ok_or("underflow")?;
-        if s.get(*sp).copied().ok_or("underflow")? != 0 { *pc = usize::from(arg); }
-    } else {
-        return Err("bad-op");
-    }
-    Ok(())
+        Ok(if s.get(*sp).copied().ok_or("underflow")? != 0 { *pc = usize::from(arg) })
+    } else { Err("bad-op") }
 }
+let (mut s, mut sp, mut pc) = ([0; 4], 0, 0);
+assert!(step_vm(1, 7, &mut s, &mut sp, &mut pc).is_ok() && s[0] == 7 && sp == 1);
+assert!(step_vm(11, 4, &mut s, &mut sp, &mut pc).is_ok() && pc == 4);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -413,22 +413,24 @@ assert_eq!(step_emit(9, &mut [-5, 0, 0, 0], &mut 1, &mut 0, 1), Ok(None));
 
 ```rust
 struct VerifiedProgram<'a>(&'a [u8]);
-struct VmStack {
-    slots: [i64; 4],
-    sp: usize,
+fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
+    (code.len() <= 128 && code.get(0) == Some(&0)).then_some(VerifiedProgram(code))
 }
-type Step = fn(&[u8], &mut VmStack, &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
-fn run_sandbox(
-    p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step,
-) -> Result<(i64, usize), &'static str> {
-    let (mut stk, mut st) = (VmStack { slots: [0; 4], sp: 0 }, (0usize, 0usize));
+type Step = fn(&[u8], &mut [i64; 4], &mut (usize, usize), u32) -> Result<Option<i64>, &'static str>;
+fn run_sandbox(p: &VerifiedProgram<'_>, fuel: u32, caps: u32, step: Step)
+    -> Result<(i64, usize), &'static str> {
+    let (mut stk, mut st) = ([0i64; 4], (0usize, 0usize));
     (0..fuel).find_map(|_| step(p.0, &mut stk, &mut st, caps).transpose())
         .transpose()?.map(|v| (v, st.1)).ok_or("out-of-fuel")
 }
+let Some(prog) = verify_program(&[0]) else { return };
+let halt: Step = |code, _, _, _| Ok(code.first().map(|&b| i64::from(b)));
+assert_eq!(run_sandbox(&prog, 4, 1, halt), Ok((0, 0)));
+assert_eq!(run_sandbox(&prog, 0, 1, halt), Err("out-of-fuel"));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقبل `run_sandbox` برهان `&VerifiedProgram<'_>` فقط وتخصّص `VmStack` ثابتًا على المكدس بدل `Vec` لتنفيذ كل دورة عبر `step`؛ وفي الحزمة المرافقة تتحقّق `VerifiedProgram::verify` سكونيًا من طول البرنامج وفكّ الترميز وفتحات الذاكرة وأهداف القفز، بينما تُعيد `VerifiedProgram::execute` الخطأ `Err(VmError::MissingHalt)` وقت التشغيل إذا بلغ التنفيذ نهاية الشيفرة دون `OP_HALT`.
+1. لا تقبل `run_sandbox` سوى برهان `&VerifiedProgram<'_>` الناتج من `verify_program` وتخصّص مكدسًا ثابتًا `[0i64; 4]` لتنفيذ كل دورة عبر `step`؛ وفي الحزمة المرافقة تتحقّق `VerifiedProgram::verify` سكونيًا من طول البرنامج وفكّ الترميز وفتحات الذاكرة وأهداف القفز، بينما تُعيد `VerifiedProgram::execute` الخطأ `Err(VmError::MissingHalt)` وقت التشغيل إذا بلغ التنفيذ نهاية الشيفرة دون `OP_HALT`.
 2. تخصم الحلقة وحدة وقود في كل خطوة وتعيد `"out-of-fuel"` عند نفاد `fuel`؛ وفي [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 
 ```rust
