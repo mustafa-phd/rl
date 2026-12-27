@@ -141,15 +141,31 @@ fn check_pre_auth_reject_paths() {
     );
 
     // 3) ZeroTrustError::AccessDenied reject path
-    let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
-    let assertion = verifier.issue("eng-42", "viewer", "prod-admin", 200);
+    let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     let healthy = DevicePosture {
         disk_encrypted: true,
         os_patch_current: true,
         mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
     };
+    let assertion = verifier.issue(
+        "eng-42",
+        "viewer",
+        "prod-admin",
+        100,
+        200,
+        [0x01; 16],
+        healthy,
+    );
     let denied = ALLOC.assert_zero_allocs("evaluate_zero_trust_access(role_denied)", || {
-        evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 150)
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &assertion,
+            healthy,
+            "prod-admin",
+            &["sre"],
+            150,
+        )
     });
     assert_eq!(
         denied,
@@ -161,9 +177,9 @@ fn check_pre_auth_reject_paths() {
 
 fn check_expanded_routing_and_dns_budgets() {
     use level_20_network_edge::routing_dns_edge::{
-        AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, EdgeCache, RoaRecord,
-        compute_ds_digest, decode_dns_qname, decode_dns_qname_into, select_anycast_pop,
-        select_best_bgp_path, sign_rrset_mac, verify_dnssec_chain,
+        AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, DnssecSigningKey,
+        EdgeCache, RoaRecord, compute_ds_digest, decode_dns_qname, decode_dns_qname_into,
+        select_anycast_pop, select_best_bgp_path, verify_dnssec_chain,
     };
 
     // BGP + Anycast
@@ -203,17 +219,28 @@ fn check_expanded_routing_and_dns_budgets() {
     });
     assert!(pop.is_ok());
 
-    // DNSSEC + DNS QNAME stack decoding + CacheDirectives + EdgeCache hit
-    let key = b"child-zone-dnskey-material-32bytes";
+    // DNSSEC (Ed25519) + DNS QNAME stack decoding + CacheDirectives + EdgeCache hit
+    let sk = DnssecSigningKey::from_seed([0x42u8; 32]);
+    let vk_bytes = sk.verifying_key_bytes();
     let ds = ALLOC.assert_zero_allocs("compute_ds_digest", || {
-        compute_ds_digest("EXAMPLE.COM", key)
+        compute_ds_digest("EXAMPLE.COM", &vk_bytes)
     });
     let rdata = [93, 184, 216, 34];
-    let sig = ALLOC.assert_zero_allocs("sign_rrset_mac", || {
-        sign_rrset_mac(key, "EXAMPLE.COM", 1, 1000, 2000, &rdata)
+    let sig = ALLOC.assert_zero_allocs("DnssecSigningKey::sign_rrset", || {
+        sk.sign_rrset("EXAMPLE.COM", 1, 1000, 2000, &rdata)
     });
     let verified = ALLOC.assert_zero_allocs("verify_dnssec_chain", || {
-        verify_dnssec_chain("EXAMPLE.COM", &ds, key, 1, 1000, 2000, 1500, &rdata, &sig)
+        verify_dnssec_chain(
+            "EXAMPLE.COM",
+            &ds,
+            &vk_bytes,
+            1,
+            1000,
+            2000,
+            1500,
+            &rdata,
+            &sig,
+        )
     });
     assert!(verified.is_ok());
 
@@ -306,23 +333,33 @@ fn check_expanded_transport_and_tunnel_budgets() {
 }
 
 fn check_expanded_security_and_cloud_budgets() {
-    use level_20_network_edge::cloud_primitives::WorkflowEngine;
+    check_firewall_budgets();
+    check_waf_zt_and_cloud_budgets();
+}
+
+fn check_firewall_budgets() {
     use level_20_network_edge::ip_link::{FiveTuple, TransportProto};
-    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
     use level_20_network_edge::zero_trust_security::{
-        DevicePosture, FirewallAction, FirewallRule, PacketMeta, StatefulFirewall,
-        TrafficDirection, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
+        FirewallAction, FirewallRule, PacketMeta, StatefulFirewall, TrafficDirection,
     };
 
-    // StatefulFirewall + WAF + ZeroTrust allow + extract_tag_inner + WorkflowEngine replay
     let mut fw = StatefulFirewall::new(
-        vec![FirewallRule {
-            direction: TrafficDirection::Egress,
-            proto: TransportProto::Tcp,
-            dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
-            dst_port: 443,
-            action: FirewallAction::Allow,
-        }],
+        vec![
+            FirewallRule {
+                direction: TrafficDirection::Egress,
+                proto: TransportProto::Tcp,
+                dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
+                dst_port: 443,
+                action: FirewallAction::Allow,
+            },
+            FirewallRule {
+                direction: TrafficDirection::Egress,
+                proto: TransportProto::Udp,
+                dst_cidr: Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap(),
+                dst_port: 53,
+                action: FirewallAction::Allow,
+            },
+        ],
         60,
     );
     let syn_pkt = PacketMeta {
@@ -339,6 +376,25 @@ fn check_expanded_security_and_cloud_budgets() {
         tcp_fin_or_rst: false,
     };
     assert_eq!(fw.evaluate(syn_pkt, 10), FirewallAction::Allow);
+    let syn_ack_reply = PacketMeta {
+        direction: TrafficDirection::Ingress,
+        tuple: FiveTuple {
+            src_ip: syn_pkt.tuple.dst_ip,
+            src_port: syn_pkt.tuple.dst_port,
+            dst_ip: syn_pkt.tuple.src_ip,
+            dst_port: syn_pkt.tuple.src_port,
+            proto: TransportProto::Tcp,
+        },
+        tcp_syn: true,
+        tcp_ack: true,
+        tcp_fin_or_rst: false,
+    };
+    assert_eq!(
+        ALLOC.assert_zero_allocs("StatefulFirewall::evaluate(reverse_syn_ack)", || {
+            fw.evaluate(syn_ack_reply, 11)
+        }),
+        FirewallAction::Allow
+    );
     let established = PacketMeta {
         tcp_syn: false,
         tcp_ack: true,
@@ -350,6 +406,47 @@ fn check_expanded_security_and_cloud_budgets() {
         }),
         FirewallAction::Allow
     );
+    let udp_pkt = PacketMeta {
+        direction: TrafficDirection::Egress,
+        tuple: FiveTuple {
+            src_ip: Ipv4Addr::new(10, 0, 1, 5),
+            src_port: 53_000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 53,
+            proto: TransportProto::Udp,
+        },
+        tcp_syn: false,
+        tcp_ack: false,
+        tcp_fin_or_rst: false,
+    };
+    assert_eq!(fw.evaluate(udp_pkt, 20), FirewallAction::Allow);
+    let udp_reply = PacketMeta {
+        direction: TrafficDirection::Ingress,
+        tuple: FiveTuple {
+            src_ip: udp_pkt.tuple.dst_ip,
+            src_port: udp_pkt.tuple.dst_port,
+            dst_ip: udp_pkt.tuple.src_ip,
+            dst_port: udp_pkt.tuple.src_port,
+            proto: TransportProto::Udp,
+        },
+        tcp_syn: false,
+        tcp_ack: false,
+        tcp_fin_or_rst: false,
+    };
+    assert_eq!(
+        ALLOC.assert_zero_allocs("StatefulFirewall::evaluate(udp_return)", || {
+            fw.evaluate(udp_reply, 25)
+        }),
+        FirewallAction::Allow
+    );
+}
+
+fn check_waf_zt_and_cloud_budgets() {
+    use level_20_network_edge::cloud_primitives::WorkflowEngine;
+    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
+    use level_20_network_edge::zero_trust_security::{
+        DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
+    };
 
     let waf_err = ALLOC.assert_zero_allocs("inspect_waf_request(null_byte_reject)", || {
         inspect_waf_request("/files/a%00.png", 5, 2048)
@@ -364,19 +461,31 @@ fn check_expanded_security_and_cloud_budgets() {
         clean_allocs.allocs
     );
 
-    let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
-    let assertion = verifier.issue("eng-42", "sre", "prod-admin", 200);
+    let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     let healthy = DevicePosture {
         disk_encrypted: true,
         os_patch_current: true,
         mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
     };
-    assert_eq!(
-        ALLOC.assert_zero_allocs("evaluate_zero_trust_access(allow)", || {
-            evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 150)
-        }),
-        Ok(())
+    // Warm up replay cache storage once, then assert zero allocations on steady-state allow.
+    let warmup = verifier.issue("eng-0", "sre", "prod-admin", 100, 200, [0x01; 16], healthy);
+    assert!(
+        evaluate_zero_trust_access(&mut verifier, &warmup, healthy, "prod-admin", &["sre"], 150)
+            .is_ok()
     );
+    let assertion = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x02; 16], healthy);
+    let token = ALLOC.assert_zero_allocs("evaluate_zero_trust_access(allow)", || {
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &assertion,
+            healthy,
+            "prod-admin",
+            &["sre"],
+            150,
+        )
+    });
+    assert_eq!(token.unwrap().principal(), "eng-42");
 
     let tag = ALLOC.assert_zero_allocs("extract_tag_inner", || {
         extract_tag_inner("<methodName>edge.ping</methodName>", "methodName")

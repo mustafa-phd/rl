@@ -6,9 +6,9 @@ use level_20_network_edge::ip_link::{
     TransportProto, classify_ipv4, classify_ipv6, parse_icmpv4, parse_icmpv6,
 };
 use level_20_network_edge::routing_dns_edge::{
-    AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, EdgeCache, RoaRecord,
-    RoutingEdgeError, RpkiState, compute_ds_digest, decode_dns_qname, select_anycast_pop,
-    select_best_bgp_path, sign_rrset_mac, validate_rpki_roa, verify_dnssec_chain,
+    AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, DnssecSigningKey, EdgeCache,
+    RoaRecord, RoutingEdgeError, RpkiState, compute_ds_digest, decode_dns_qname,
+    select_anycast_pop, select_best_bgp_path, validate_rpki_roa, verify_dnssec_chain,
 };
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -260,13 +260,25 @@ fn dns_qname_guards_compression_loops_and_dnssec_and_cdn_work() {
         Err(RoutingEdgeError::DnsCompressionLoop { offset: 0 })
     );
 
-    // DNSSEC cryptographic DS + RRSIG verification
-    let key = b"child-zone-dnskey-material-32bytes";
-    let ds = compute_ds_digest("example.com", key);
+    // DNSSEC cryptographic DS + Ed25519 RRSIG verification
+    let sk = DnssecSigningKey::from_seed([0x24u8; 32]);
+    let vk_bytes = sk.verifying_key_bytes();
+    let ds = compute_ds_digest("example.com", &vk_bytes);
     let rdata = [93, 184, 216, 34];
-    let sig = sign_rrset_mac(key, "example.com", 1, 1000, 2000, &rdata);
+    let sig = sk.sign_rrset("example.com", 1, 1000, 2000, &rdata);
     assert!(
-        verify_dnssec_chain("example.com", &ds, key, 1, 1000, 2000, 1500, &rdata, &sig).is_ok()
+        verify_dnssec_chain(
+            "example.com",
+            &ds,
+            &vk_bytes,
+            1,
+            1000,
+            2000,
+            1500,
+            &rdata,
+            &sig
+        )
+        .is_ok()
     );
     let mut bad_sig = sig;
     bad_sig[0] ^= 0xFF;
@@ -274,7 +286,7 @@ fn dns_qname_guards_compression_loops_and_dnssec_and_cdn_work() {
         verify_dnssec_chain(
             "example.com",
             &ds,
-            key,
+            &vk_bytes,
             1,
             1000,
             2000,
@@ -285,7 +297,17 @@ fn dns_qname_guards_compression_loops_and_dnssec_and_cdn_work() {
         Err(RoutingEdgeError::DnssecSignatureInvalid)
     );
     assert_eq!(
-        verify_dnssec_chain("example.com", &ds, key, 1, 1000, 2000, 2500, &rdata, &sig),
+        verify_dnssec_chain(
+            "example.com",
+            &ds,
+            &vk_bytes,
+            1,
+            1000,
+            2000,
+            2500,
+            &rdata,
+            &sig
+        ),
         Err(RoutingEdgeError::DnssecSignatureExpired)
     );
 
@@ -395,10 +417,11 @@ fn transport_tcp_syn_cookie_udp_guard_and_quic_migration_work() {
     assert_eq!(quic.stream_delivered(0).unwrap(), b"helloworld");
 
     let cellular: SocketAddr = "198.51.100.44:60000".parse().unwrap();
-    assert!(
-        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], cellular, true)
-            .is_ok()
-    );
+    let challenged = quic.initiate_path_challenge(cellular, [0xCA; 8], 1_020);
+    let validated = quic
+        .complete_path_migration(challenged, [1, 2, 3, 4, 5, 6, 7, 8], [0xCA; 8], 1_021)
+        .unwrap();
+    assert_eq!(validated.validated_peer_addr(), cellular);
     assert_eq!(quic.peer_addr(), cellular);
 
     // 0-RTT anti-replay & idempotency guard
@@ -455,21 +478,34 @@ fn http_edge_smuggling_rapid_reset_proxy_and_lb_work() {
     let sanitizer = ReverseProxySanitizer::new(trusted);
     let incoming = vec![
         ("Host".into(), "api.example".into()),
-        ("Connection".into(), "keep-alive, X-Custom-Hop".into()),
-        ("X-Custom-Hop".into(), "secret".into()),
+        ("Authorization".into(), "Bearer tok".into()),
+        (
+            "Connection".into(),
+            "keep-alive, Host, Authorization".into(),
+        ),
+        ("Keep-Alive".into(), "timeout=5".into()),
         ("X-Forwarded-For".into(), "1.2.3.4".into()),
     ];
-    // Untrusted peer cannot spoof X-Forwarded-For
-    let out_untrusted =
-        sanitizer.sanitize_request_headers(Ipv4Addr::new(203, 0, 113, 9), &incoming);
-    assert!(!out_untrusted.iter().any(|(k, _)| k == "X-Custom-Hop"));
+    // Untrusted peer cannot spoof X-Forwarded-For or strip protected headers via Connection
+    let out_untrusted = sanitizer
+        .sanitize_request_headers(Ipv4Addr::new(203, 0, 113, 9), &incoming)
+        .unwrap();
+    assert!(
+        !out_untrusted
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("keep-alive"))
+    );
+    assert!(out_untrusted.iter().any(|(k, _)| k == "Host"));
+    assert!(out_untrusted.iter().any(|(k, _)| k == "Authorization"));
     assert!(
         out_untrusted
             .iter()
             .any(|(k, v)| k == "X-Forwarded-For" && v == "203.0.113.9")
     );
     // Trusted proxy preserves chain and appends peer
-    let out_trusted = sanitizer.sanitize_request_headers(Ipv4Addr::new(10, 0, 1, 5), &incoming);
+    let out_trusted = sanitizer
+        .sanitize_request_headers(Ipv4Addr::new(10, 0, 1, 5), &incoming)
+        .unwrap();
     assert!(
         out_trusted
             .iter()

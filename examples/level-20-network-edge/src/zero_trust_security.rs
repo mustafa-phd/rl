@@ -1,21 +1,12 @@
 //! وحدة الدرس 20.6: الجدار الناري ذو الحالة (`Stateful Firewall`)، جدار تطبيقات الويب (`WAF`)،
 //! وبوابة الثقة الصفرية (`Zero-Trust Access` و`Secure Web Gateway`).
-//!
-//! تتضمن:
-//! - جدول تتبّع الاتصالات (`Conntrack`) مع سياسة الرفض الافتراضي (`Default-Deny`) والترشيح الصادر (`Egress`).
-//! - محرّك التطبيع (`Canonicalizer`) وتقييم الشذوذ في `WAF` لكشف التهريب المضاعف واجتياز المسار و`SQLi`/`XSS`
-//!   بزمن خطي خالٍ من تراجع التعابير النمطية (`ReDoS`).
-//! - مقيّم وصول الثقة الصفرية (`Zero-Trust Access`) بالتحقق من هوية الطلب وحالة الجهاز وتأكيد تشفيري
-//!   قصير العمر موقّع بـ `HMAC-SHA256` ومقارن بزمن ثابت (دون أي بديل `auth_ok: bool`).
-//! - بوابة خروج آمنة (`Outbound Gateway`) لتصنيف النطاقات وتطبيق سياسات الخروج وسجل التدقيق.
 
 use crate::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
-use secret_primitives::CtDigest32;
-use secret_primitives::hmac_framing::DomainHmacVerifier;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_CONNTRACK_CAPACITY: usize = 4_096;
+const DEFAULT_CLOSING_LINGER_SECS: u64 = 5;
 
 /// سبب رفض تفويض الثقة الصفرية (نسخي بصفر تخصيص).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +23,12 @@ pub enum ZeroTrustError {
     PayloadTooLarge { max_bytes: usize },
     #[error("WAF rejected malformed or null-byte percent encoding")]
     MalformedEncoding,
+    #[error("access assertion not yet valid until {nbf} (now={now})")]
+    AssertionNotYetValid { nbf: u64, now: u64 },
     #[error("access assertion expired at {expires_at} (now={now})")]
     AssertionExpired { expires_at: u64, now: u64 },
+    #[error("access assertion jti replay detected or replay cache full")]
+    AssertionReplayed,
     #[error("access assertion HMAC verification failed")]
     InvalidAssertionSignature,
     #[error("device posture check failed: {reason}")]
@@ -71,14 +66,15 @@ pub struct FirewallRule {
 pub enum ConntrackState {
     SynSent,
     Established,
+    Closing,
     Closed,
 }
 
-/// مدخل اتصال متتبَّع في جدول `Conntrack`.
+/// مدخل اتصال متتبَّع في جدول `Conntrack` يتتبع الحالة واتجاه المبادر.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConntrackEntry {
     pub state: ConntrackState,
-    pub expires_at: u64,
+    pub initiator_direction: TrafficDirection,
 }
 
 /// حزمة مبسّطة لتقييم الجدار الناري ذي الحالة.
@@ -91,12 +87,13 @@ pub struct PacketMeta {
     pub tcp_fin_or_rst: bool,
 }
 
-/// جدار ناري ذو حالة مع رفض افتراضي وجدول `Conntrack` محدود السعة عبر `BoundedTtlStore`.
+/// جدار ناري ذو حالة مع رفض افتراضي وجدول `Conntrack` محدود السعة بفحص أحادي (`entry_live`).
 #[derive(Debug, Clone)]
 pub struct StatefulFirewall {
     rules: Vec<FirewallRule>,
-    conntrack: BoundedTtlStore<FiveTuple, ConntrackState>,
+    conntrack: BoundedTtlStore<FiveTuple, ConntrackEntry>,
     idle_ttl_secs: u64,
+    linger_ttl_secs: u64,
 }
 
 impl StatefulFirewall {
@@ -115,42 +112,100 @@ impl StatefulFirewall {
         max_connections: usize,
         policy: OverflowPolicy,
     ) -> Self {
+        let idle = idle_ttl_secs.max(1);
         Self {
             rules,
             conntrack: BoundedTtlStore::new(max_connections, policy),
-            idle_ttl_secs: idle_ttl_secs.max(1),
+            idle_ttl_secs: idle,
+            linger_ttl_secs: DEFAULT_CLOSING_LINGER_SECS.min(idle),
         }
     }
 
-    /// يقيّم حزمة وفق جدول `Conntrack` المحدود أولًا ثم قواعد السياسة مع رفض افتراضي.
+    /// يقيّم حزمة وفق جدول `Conntrack` بفحص أحادي (`entry_live`) وصفر تخصيص على المسار الساخن،
+    /// مع رفض `SYN+FIN`/`SYN+RST`، والتحقق من اتجاه التدفق، وتجديد `TTL` لحزم `UDP` العائدة،
+    /// وإدخال `FIN`/`RST` في حالة انتظار قصيرة (`Closing`) بدل الحذف الأعمى الفوري.
     pub fn evaluate(&mut self, pkt: PacketMeta, now: u64) -> FirewallAction {
-        let rev = reverse_tuple(pkt.tuple);
-        if self.conntrack.get_live(&rev, now).is_some() {
-            if pkt.tcp_fin_or_rst {
-                let _ = self.conntrack.remove(&rev);
-            } else if pkt.tcp_ack {
-                if let Some(state) = self.conntrack.get_mut(&rev) {
-                    *state = ConntrackState::Established;
-                }
-                let _ = self
-                    .conntrack
-                    .update_expiry(&rev, Some(now.saturating_add(self.idle_ttl_secs)));
-            }
-            return FirewallAction::Allow;
+        if pkt.tuple.proto == TransportProto::Tcp && pkt.tcp_syn && pkt.tcp_fin_or_rst {
+            return FirewallAction::Deny;
         }
-        if self.conntrack.get_live(&pkt.tuple, now).is_some() {
-            if pkt.tcp_fin_or_rst {
-                let _ = self.conntrack.remove(&pkt.tuple);
-            } else {
-                let _ = self
-                    .conntrack
-                    .update_expiry(&pkt.tuple, Some(now.saturating_add(self.idle_ttl_secs)));
+
+        let rev = reverse_tuple(pkt.tuple);
+        if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(rev, now) {
+            let meta = *entry.get();
+            if pkt.direction == meta.initiator_direction {
+                return FirewallAction::Deny;
             }
+            if pkt.tuple.proto == TransportProto::Tcp {
+                if pkt.tcp_fin_or_rst {
+                    entry.get_mut().state = ConntrackState::Closing;
+                    let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
+                    return FirewallAction::Allow;
+                }
+                match meta.state {
+                    ConntrackState::SynSent => {
+                        if !pkt.tcp_ack {
+                            return FirewallAction::Deny;
+                        }
+                        entry.get_mut().state = ConntrackState::Established;
+                    }
+                    ConntrackState::Established => {
+                        if pkt.tcp_syn && !pkt.tcp_ack {
+                            return FirewallAction::Deny;
+                        }
+                    }
+                    ConntrackState::Closing => {
+                        if pkt.tcp_syn {
+                            return FirewallAction::Deny;
+                        }
+                        let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
+                        return FirewallAction::Allow;
+                    }
+                    ConntrackState::Closed => return FirewallAction::Deny,
+                }
+            }
+            let _ = entry.update_expiry(Some(now.saturating_add(self.idle_ttl_secs)));
             return FirewallAction::Allow;
         }
 
-        // في TCP: أي حزمة جديدة بدون SYN (أو مع ACK) تُرفض فورًا لمنع حقن الجلسات.
-        if pkt.tuple.proto == TransportProto::Tcp && (!pkt.tcp_syn || pkt.tcp_ack) {
+        if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(pkt.tuple, now) {
+            let meta = *entry.get();
+            if pkt.direction != meta.initiator_direction {
+                return FirewallAction::Deny;
+            }
+            if pkt.tuple.proto == TransportProto::Tcp {
+                if pkt.tcp_fin_or_rst {
+                    entry.get_mut().state = ConntrackState::Closing;
+                    let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
+                    return FirewallAction::Allow;
+                }
+                match meta.state {
+                    ConntrackState::SynSent => {
+                        if pkt.tcp_syn && pkt.tcp_ack {
+                            return FirewallAction::Deny;
+                        }
+                        if !pkt.tcp_syn && pkt.tcp_ack {
+                            entry.get_mut().state = ConntrackState::Established;
+                        }
+                    }
+                    ConntrackState::Established => {}
+                    ConntrackState::Closing => {
+                        if pkt.tcp_syn {
+                            return FirewallAction::Deny;
+                        }
+                        let _ = entry.update_expiry(Some(now.saturating_add(self.linger_ttl_secs)));
+                        return FirewallAction::Allow;
+                    }
+                    ConntrackState::Closed => return FirewallAction::Deny,
+                }
+            }
+            let _ = entry.update_expiry(Some(now.saturating_add(self.idle_ttl_secs)));
+            return FirewallAction::Allow;
+        }
+
+        // في TCP: أي حزمة جديدة بدون SYN (أو مع ACK أو FIN/RST) تُرفض فورًا لمنع حقن الجلسات.
+        if pkt.tuple.proto == TransportProto::Tcp
+            && (!pkt.tcp_syn || pkt.tcp_ack || pkt.tcp_fin_or_rst)
+        {
             return FirewallAction::Deny;
         }
 
@@ -165,7 +220,10 @@ impl StatefulFirewall {
                 .conntrack
                 .insert(
                     pkt.tuple,
-                    state,
+                    ConntrackEntry {
+                        state,
+                        initiator_direction: pkt.direction,
+                    },
                     now.saturating_add(self.idle_ttl_secs),
                     now,
                 )
@@ -227,26 +285,107 @@ pub struct WafVerdict {
     pub blocked: bool,
 }
 
-/// يفكّ ترميز النسبة المئوية (`%XX`) موضعيًا بتخصيص واحد كحد أقصى ويرفض بايت الصفر قبل التخصيص.
-pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, ZeroTrustError> {
+const MAX_WAF_DECODE_ROUNDS: usize = 4;
+
+fn canonicalize_waf_internal(
+    raw: &str,
+    max_bytes: usize,
+) -> Result<(String, usize, bool), ZeroTrustError> {
     if raw.len() > max_bytes {
         return Err(ZeroTrustError::PayloadTooLarge { max_bytes });
     }
     validate_percent_bytes(raw.as_bytes())?;
     let mut buf = raw.as_bytes().to_vec();
-    for _ in 0..3 {
+    let mut decode_rounds = 0usize;
+    for _ in 0..MAX_WAF_DECODE_ROUNDS {
         if !percent_decode_in_place(&mut buf)? {
             break;
         }
+        decode_rounds += 1;
     }
+    let residual_encoding = contains_percent_encoding(&buf);
+
+    // تحويل '+' إلى مسافة داخل سياق الاستعلام (بعد '?') وتوحيد '\' والأحرف الصغيرة
+    let mut in_query = false;
     for byte in &mut buf {
-        if *byte == b'\\' {
+        if *byte == b'?' {
+            in_query = true;
+        } else if in_query && *byte == b'+' {
+            *byte = b' ';
+        } else if *byte == b'\\' {
             *byte = b'/';
         } else {
             byte.make_ascii_lowercase();
         }
     }
-    String::from_utf8(buf).map_err(|_| ZeroTrustError::MalformedEncoding)
+
+    // إزالة تعليقات SQL المضمنة (/*...*/) واستبدالها بمسافة ثم ضغط المسافات المتتالية موضعيًا
+    normalize_sql_comments_and_whitespace(&mut buf);
+
+    let canonical = String::from_utf8(buf).map_err(|_| ZeroTrustError::MalformedEncoding)?;
+    Ok((canonical, decode_rounds, residual_encoding))
+}
+
+/// يفكّ ترميز النسبة المئوية (`%XX`) حتى 4 جولات مع تطبيع `+` وتعليقات `SQL` والمسافات موضعيًا.
+pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, ZeroTrustError> {
+    let (canonical, _, residual) = canonicalize_waf_internal(raw, max_bytes)?;
+    if residual {
+        return Err(ZeroTrustError::MalformedEncoding);
+    }
+    Ok(canonical)
+}
+
+fn contains_percent_encoding(bytes: &[u8]) -> bool {
+    let mut idx = 0;
+    while idx + 2 < bytes.len() {
+        if bytes[idx] == b'%'
+            && hex_nibble(bytes[idx + 1]).is_some()
+            && hex_nibble(bytes[idx + 2]).is_some()
+        {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
+
+fn normalize_sql_comments_and_whitespace(buf: &mut Vec<u8>) {
+    let len = buf.len();
+    let mut read = 0usize;
+    let mut write = 0usize;
+    let mut prev_space = false;
+
+    while read < len {
+        if read + 1 < len && buf[read] == b'/' && buf[read + 1] == b'*' {
+            let mut close = read + 2;
+            while close + 1 < len && !(buf[close] == b'*' && buf[close + 1] == b'/') {
+                close += 1;
+            }
+            if close + 1 < len {
+                read = close + 2;
+                if !prev_space {
+                    buf[write] = b' ';
+                    write += 1;
+                    prev_space = true;
+                }
+                continue;
+            }
+        }
+        let b = buf[read];
+        read += 1;
+        if b.is_ascii_whitespace() {
+            if !prev_space {
+                buf[write] = b' ';
+                write += 1;
+                prev_space = true;
+            }
+        } else {
+            buf[write] = b;
+            write += 1;
+            prev_space = false;
+        }
+    }
+    buf.truncate(write);
 }
 
 fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
@@ -319,7 +458,8 @@ pub fn inspect_waf_request(
     block_threshold: u16,
     max_bytes: usize,
 ) -> Result<WafVerdict, ZeroTrustError> {
-    let canonical = canonicalize_waf_input(raw_target, max_bytes)?;
+    let (canonical, decode_rounds, residual_encoding) =
+        canonicalize_waf_internal(raw_target, max_bytes)?;
     let mut score = 0u16;
     let mut matched = Vec::new();
 
@@ -342,9 +482,13 @@ pub fn inspect_waf_request(
         score = score.saturating_add(5);
         matched.push("XSS_SIGNATURE");
     }
-    if raw_target.contains("%25") {
+    if decode_rounds > 1 || raw_target.contains("%25") {
         score = score.saturating_add(3);
         matched.push("DOUBLE_ENCODING");
+    }
+    if residual_encoding {
+        score = score.saturating_add(5);
+        matched.push("EXCESSIVE_ENCODING");
     }
 
     Ok(WafVerdict {
@@ -355,162 +499,11 @@ pub fn inspect_waf_request(
     })
 }
 
-/// حالة سلامة الجهاز في نموذج الثقة الصفرية (`Device Posture`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DevicePosture {
-    pub disk_encrypted: bool,
-    pub os_patch_current: bool,
-    pub mtls_cert_valid: bool,
-}
-
-/// مدقّق ومُصدِر تأكيدات وصول الثقة الصفرية عبر `DomainHmacVerifier` (تأطير 64-بت مسبوق بالطول).
-#[derive(Debug)]
-pub struct ZeroTrustVerifier {
-    verifier: DomainHmacVerifier,
-}
-
-impl ZeroTrustVerifier {
-    pub const fn new(signing_key: [u8; 32]) -> Self {
-        Self {
-            verifier: DomainHmacVerifier::new(
-                b"level20-zero-trust-access-v1",
-                "ZeroTrustVerifier",
-                signing_key,
-            ),
-        }
-    }
-
-    pub fn issue(
-        &self,
-        principal: &str,
-        role: &str,
-        audience: &str,
-        expires_at: u64,
-    ) -> SignedAccessRequest {
-        let exp = expires_at.to_be_bytes();
-        let signature = self.verifier.compute_tag(&[
-            principal.as_bytes(),
-            role.as_bytes(),
-            audience.as_bytes(),
-            &exp,
-        ]);
-        SignedAccessRequest {
-            principal: principal.to_string(),
-            role: role.to_string(),
-            audience: audience.to_string(),
-            expires_at,
-            signature,
-        }
-    }
-
-    fn verify_request(&self, assertion: &SignedAccessRequest) -> bool {
-        let exp = assertion.expires_at.to_be_bytes();
-        self.verifier.verify_tag(
-            &[
-                assertion.principal.as_bytes(),
-                assertion.role.as_bytes(),
-                assertion.audience.as_bytes(),
-                &exp,
-            ],
-            assertion.signature.as_slice(),
-        )
-    }
-}
-
-/// طلب وصول قصير العمر موقّع بـ `HMAC-SHA256` بحقول خاصة وتوقيع محجوب في `Debug`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedAccessRequest {
-    principal: String,
-    role: String,
-    audience: String,
-    expires_at: u64,
-    signature: CtDigest32,
-}
-
-impl SignedAccessRequest {
-    pub fn from_wire_parts(
-        principal: impl Into<String>,
-        role: impl Into<String>,
-        audience: impl Into<String>,
-        expires_at: u64,
-        signature: [u8; 32],
-    ) -> Self {
-        Self {
-            principal: principal.into(),
-            role: role.into(),
-            audience: audience.into(),
-            expires_at,
-            signature: CtDigest32::new(signature),
-        }
-    }
-
-    pub fn principal(&self) -> &str {
-        &self.principal
-    }
-
-    pub fn role(&self) -> &str {
-        &self.role
-    }
-
-    pub fn audience(&self) -> &str {
-        &self.audience
-    }
-
-    pub const fn expires_at(&self) -> u64 {
-        self.expires_at
-    }
-
-    pub fn signature_bytes(&self) -> &[u8; 32] {
-        self.signature.as_bytes()
-    }
-}
-
-/// يُصدر تأكيد وصول قصير العمر موقّعًا بـ `HMAC-SHA256` عبر [`ZeroTrustVerifier`].
-pub fn issue_access_assertion(
-    verifier: &ZeroTrustVerifier,
-    principal: &str,
-    role: &str,
-    audience: &str,
-    expires_at: u64,
-) -> SignedAccessRequest {
-    verifier.issue(principal, role, audience, expires_at)
-}
-
-/// يتحقق في كل طلب بصفر تخصيص من: التوقيع التشفيري أولًا، ثم الصلاحية، ثم حالة الجهاز، ثم الدور والمورد.
-pub fn evaluate_zero_trust_access(
-    verifier: &ZeroTrustVerifier,
-    assertion: &SignedAccessRequest,
-    posture: DevicePosture,
-    required_audience: &str,
-    allowed_roles: &[&str],
-    now: u64,
-) -> Result<(), ZeroTrustError> {
-    if !verifier.verify_request(assertion) {
-        return Err(ZeroTrustError::InvalidAssertionSignature);
-    }
-    if assertion.expires_at <= now {
-        return Err(ZeroTrustError::AssertionExpired {
-            expires_at: assertion.expires_at,
-            now,
-        });
-    }
-    if !posture.disk_encrypted || !posture.os_patch_current || !posture.mtls_cert_valid {
-        return Err(ZeroTrustError::UnhealthyDevice {
-            reason: "disk encryption, OS patch, and mTLS cert are all required",
-        });
-    }
-    if assertion.audience != required_audience {
-        return Err(ZeroTrustError::AccessDenied {
-            reason: AccessDenyReason::AudienceMismatch,
-        });
-    }
-    if !allowed_roles.contains(&assertion.role.as_str()) {
-        return Err(ZeroTrustError::AccessDenied {
-            reason: AccessDenyReason::RoleNotAllowed,
-        });
-    }
-    Ok(())
-}
+mod access;
+pub use access::{
+    AccessAuthState, DevicePosture, SignedAccessRequest, UnauthenticatedAccess, VerifiedAccess,
+    ZeroTrustAccessToken, ZeroTrustVerifier, evaluate_zero_trust_access, issue_access_assertion,
+};
 
 mod gateway;
 pub use gateway::{

@@ -81,7 +81,8 @@ impl<S: AuditSink> OutboundGateway<S> {
         Self {
             blocked_suffixes: blocked_suffixes
                 .into_iter()
-                .map(|s| s.to_ascii_lowercase())
+                .map(|s| s.trim_matches('.').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
                 .collect(),
             allowed_ports,
             audit_sink,
@@ -96,8 +97,12 @@ impl<S: AuditSink> OutboundGateway<S> {
         dst_port: u16,
         category: DomainCategory,
     ) -> bool {
-        let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
-        let (allowed, reason) = if !self.allowed_ports.contains(&dst_port) {
+        let stripped = domain.strip_suffix('.').unwrap_or(domain);
+        let valid_dns = authority_primitives::is_valid_dns_name(stripped);
+        let normalized = stripped.to_ascii_lowercase();
+        let (allowed, reason) = if !valid_dns {
+            (false, "invalid_dns_name")
+        } else if !self.allowed_ports.contains(&dst_port) {
             (false, "disallowed_egress_port")
         } else if category != DomainCategory::CorporateAllowed {
             (false, "blocked_domain_category")

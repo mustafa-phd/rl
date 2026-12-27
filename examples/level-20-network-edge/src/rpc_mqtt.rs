@@ -1,16 +1,13 @@
 //! وحدة الدرس 20.7: استدعاء الإجراء البعيد (`RPC`)، `XML-RPC` المحصّن، `gRPC`/`Protobuf`،
 //! وبروتوكول النشر والاشتراك الخفيف (`MQTT`).
-//!
-//! تتضمن:
-//! - محلّل `XML-RPC` مقيّد يرفض صراحةً `<!DOCTYPE` و`<!ENTITY` لصدّ هجمات `XXE` وتوسّع الكيانات (`Billion Laughs`).
-//! - مُرمِّز ومفكّك `Protobuf` الثنائي (`VarInt` + `Tag` + `WireType`) ومظروف `gRPC` مع الموعد النهائي (`grpc-timeout`).
-//! - مطابق موضوعات `MQTT` (`+` و`#`) مع حماية صارمة لفضاء `$SYS/`، ومتتبّع مستويات الضمان `QoS 0/1/2`،
-//!   وفحص صلاحيات الموضوعات (`Topic ACL`).
 
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
+
+mod xmlrpc;
+pub use xmlrpc::{XmlRpcCall, XmlRpcValue, extract_tag_inner, parse_xmlrpc_bounded};
 
 /// أخطاء بروتوكولات `XML-RPC` و`gRPC`/`Protobuf` و`MQTT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -34,130 +31,6 @@ pub enum RpcMqttError {
     InvalidQosTransition { packet_id: u16 },
     #[error("MQTT QoS inflight capacity ({max_inflight}) exceeded")]
     InflightLimitExceeded { max_inflight: usize },
-}
-
-/// قيمة معامل مدعومة في `XML-RPC`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XmlRpcValue {
-    Int(i64),
-    Bool(bool),
-    String(String),
-}
-
-/// طلب `XML-RPC` محلَّل ومقيّد.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct XmlRpcCall {
-    pub method_name: String,
-    pub params: Vec<XmlRpcValue>,
-}
-
-fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    haystack
-        .as_bytes()
-        .windows(n.len())
-        .any(|w| w.eq_ignore_ascii_case(n))
-}
-
-/// يحلّل طلب `XML-RPC` ضمن حدّ حجم صارم ويرفض أي `<!DOCTYPE` أو `<!ENTITY` لمنع `XXE` و`Billion Laughs`.
-pub fn parse_xmlrpc_bounded(xml: &str, max_bytes: usize) -> Result<XmlRpcCall, RpcMqttError> {
-    if xml.len() > max_bytes {
-        return Err(RpcMqttError::XmlTooLarge { max_bytes });
-    }
-    if contains_ascii_ignore_case(xml, "<!DOCTYPE")
-        || contains_ascii_ignore_case(xml, "<!ENTITY")
-        || contains_ascii_ignore_case(xml, "SYSTEM ")
-    {
-        return Err(RpcMqttError::XxeOrDtdForbidden);
-    }
-
-    let method_name = extract_tag_inner(xml, "methodName")
-        .ok_or(RpcMqttError::MalformedXmlRpc {
-            detail: "missing <methodName>",
-        })?
-        .trim()
-        .to_string();
-    if method_name.is_empty() {
-        return Err(RpcMqttError::MalformedXmlRpc {
-            detail: "empty <methodName>",
-        });
-    }
-
-    let mut params = Vec::new();
-    let mut rest = xml;
-    while let Some(start) = rest.find("<value>") {
-        let after_start = &rest[start + "<value>".len()..];
-        let Some(end) = after_start.find("</value>") else {
-            return Err(RpcMqttError::MalformedXmlRpc {
-                detail: "unclosed <value>",
-            });
-        };
-        let chunk = &after_start[..end];
-        params.push(parse_xmlrpc_value(chunk)?);
-        rest = &after_start[end + "</value>".len()..];
-    }
-
-    Ok(XmlRpcCall {
-        method_name,
-        params,
-    })
-}
-
-/// يستخرج المحتوى الداخلي بين وسمي `<tag>` و`</tag>` بصفر تخصيص على الكومة.
-pub fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let mut search = 0usize;
-    let start = loop {
-        let lt = xml[search..].find('<')? + search;
-        let after_lt = &xml[lt + 1..];
-        if let Some(rest) = after_lt.strip_prefix(tag)
-            && rest.starts_with('>')
-        {
-            break lt + 1 + tag.len() + 1;
-        }
-        search = lt + 1;
-    };
-    let mut close_search = start;
-    let end = loop {
-        let lt = xml[close_search..].find("</")? + close_search;
-        let after_slash = &xml[lt + 2..];
-        if let Some(rest) = after_slash.strip_prefix(tag)
-            && rest.starts_with('>')
-        {
-            break lt;
-        }
-        close_search = lt + 2;
-    };
-    Some(&xml[start..end])
-}
-
-fn parse_xmlrpc_value(chunk: &str) -> Result<XmlRpcValue, RpcMqttError> {
-    if let Some(raw) = extract_tag_inner(chunk, "int").or_else(|| extract_tag_inner(chunk, "i4")) {
-        let parsed = raw
-            .trim()
-            .parse::<i64>()
-            .map_err(|_| RpcMqttError::MalformedXmlRpc {
-                detail: "invalid <int>",
-            })?;
-        return Ok(XmlRpcValue::Int(parsed));
-    }
-    if let Some(raw) = extract_tag_inner(chunk, "boolean") {
-        return match raw.trim() {
-            "1" => Ok(XmlRpcValue::Bool(true)),
-            "0" => Ok(XmlRpcValue::Bool(false)),
-            _ => Err(RpcMqttError::MalformedXmlRpc {
-                detail: "invalid <boolean>",
-            }),
-        };
-    }
-    if let Some(raw) = extract_tag_inner(chunk, "string") {
-        return Ok(XmlRpcValue::String(raw.to_string()));
-    }
-    Err(RpcMqttError::MalformedXmlRpc {
-        detail: "unsupported value type",
-    })
 }
 
 /// نوع السلك (`Wire Type`) في تنسيق `Protobuf` الثنائي.
@@ -301,7 +174,7 @@ impl GrpcEnvelope {
         Ok(self.deadline_ms - now_ms)
     }
 
-    /// هل يجوز إعادة المحاولة تلقائيًا عند خطأ عابر (`Unavailable`)؟ فقط إذا كان الطلب غير مُغيِّر للحالة أو يملك مفتاح عدم تكرار.
+    /// هل يجوز إعادة المحاولة تلقائيًا عند خطأ عابر (`Unavailable`)؟
     pub fn is_safe_to_retry(&self, status: GrpcStatus, now_ms: u64) -> bool {
         status == GrpcStatus::Unavailable
             && self.idempotency_key.is_some()
@@ -309,10 +182,33 @@ impl GrpcEnvelope {
     }
 }
 
+/// يتحقق بصرامة من بنية مرشّح اشتراك `MQTT` بالكامل قبل أي مطابقة (يرفض بايت الصفر والبدلات المشوّهة).
+fn validate_mqtt_filter(filter: &str) -> Result<(), RpcMqttError> {
+    if filter.is_empty() || filter.as_bytes().contains(&0) {
+        return Err(RpcMqttError::InvalidMqttTopic);
+    }
+    let mut iter = filter.split('/').peekable();
+    while let Some(level) = iter.next() {
+        if level == "#" {
+            if iter.peek().is_some() {
+                return Err(RpcMqttError::InvalidMqttTopic);
+            }
+        } else if level != "+" && (level.contains('#') || level.contains('+')) {
+            return Err(RpcMqttError::InvalidMqttTopic);
+        }
+    }
+    Ok(())
+}
+
 /// يتحقق من تطابق موضوع `MQTT` مع مرشّح اشتراك (`+` لمستوى واحد، `#` لعدة مستويات) بصفر تخصيص،
-/// مع منع تطابق البادئة `$SYS/` مع مرشّح يبدأ بـ `+` أو `#` وفق مواصفة `MQTT 5.0` §4.7.2.
+/// مع التحقق الكامل من صيغة المرشّح ورفض البايت الصفري وحماية `$SYS/` وفق `MQTT 5.0` §4.7.
 pub fn mqtt_topic_matches(filter: &str, topic: &str) -> Result<bool, RpcMqttError> {
-    if filter.is_empty() || topic.is_empty() || topic.contains('+') || topic.contains('#') {
+    validate_mqtt_filter(filter)?;
+    if topic.is_empty()
+        || topic.as_bytes().contains(&0)
+        || topic.contains('+')
+        || topic.contains('#')
+    {
         return Err(RpcMqttError::InvalidMqttTopic);
     }
     if topic.starts_with('$') && (filter.starts_with('+') || filter.starts_with('#')) {
@@ -324,18 +220,35 @@ pub fn mqtt_topic_matches(filter: &str, topic: &str) -> Result<bool, RpcMqttErro
 
     loop {
         match (f_iter.next(), t_iter.next()) {
-            (Some("#"), _) => {
-                if f_iter.next().is_some() {
-                    return Err(RpcMqttError::InvalidMqttTopic);
-                }
-                return Ok(true);
-            }
+            (Some("#"), _) => return Ok(true),
             (Some("+"), Some(_)) => continue,
             (Some(f), Some(t)) => {
-                if f.contains('#') || f.contains('+') {
-                    return Err(RpcMqttError::InvalidMqttTopic);
-                }
                 if f != t {
+                    return Ok(false);
+                }
+            }
+            (None, None) => return Ok(true),
+            (Some(_), None) | (None, Some(_)) => return Ok(false),
+        }
+    }
+}
+
+/// يتحقق ما إذا كان مرشّح الاشتراك `sub_filter` مجموعةً جزئيةً من مرشّح السياسة `acl_filter`.
+fn mqtt_filter_is_subset(acl_filter: &str, sub_filter: &str) -> Result<bool, RpcMqttError> {
+    validate_mqtt_filter(acl_filter)?;
+    validate_mqtt_filter(sub_filter)?;
+    if sub_filter.starts_with('$') && (acl_filter.starts_with('+') || acl_filter.starts_with('#')) {
+        return Ok(false);
+    }
+    let mut a_iter = acl_filter.split('/');
+    let mut s_iter = sub_filter.split('/');
+    loop {
+        match (a_iter.next(), s_iter.next()) {
+            (Some("#"), _) => return Ok(true),
+            (_, Some("#")) => return Ok(false),
+            (Some("+"), Some(_)) => continue,
+            (Some(a), Some(s)) => {
+                if a != s {
                     return Ok(false);
                 }
             }
@@ -362,7 +275,8 @@ pub enum MqttQosStage {
     AwaitingPubComp,
 }
 
-/// متتبّع حالات `MQTT QoS 0/1/2` محدود السعة عبر `BoundedTtlStore` على جانب الناشر.
+/// متتبّع حالات `MQTT QoS 0/1/2` محدود السعة عبر `BoundedTtlStore` يرفض `packet_id == 0`
+/// والتكرار قيد العبور ويفرض انتهاء `TTL` عبر `entry_live`.
 #[derive(Debug, Clone)]
 pub struct MqttQosTracker {
     inflight: BoundedTtlStore<u16, MqttQosStage>,
@@ -395,6 +309,9 @@ impl MqttQosTracker {
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
+        if packet_id == 0 || self.inflight.get(&packet_id).is_some() {
+            return Err(RpcMqttError::InvalidQosTransition { packet_id });
+        }
         self.inflight
             .insert_permanent(packet_id, stage)
             .map(|_| stage)
@@ -415,6 +332,9 @@ impl MqttQosTracker {
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
+        if packet_id == 0 || self.inflight.get_live(&packet_id, now_secs).is_some() {
+            return Err(RpcMqttError::InvalidQosTransition { packet_id });
+        }
         self.inflight
             .insert(
                 packet_id,
@@ -432,33 +352,55 @@ impl MqttQosTracker {
         self.inflight.prune_expired(now_secs)
     }
 
-    pub fn on_puback(&mut self, packet_id: u16) -> Result<MqttQosStage, RpcMqttError> {
-        if self.inflight.get(&packet_id) == Some(&MqttQosStage::AwaitingPubAck) {
-            self.inflight.remove(&packet_id);
-            Ok(MqttQosStage::Delivered)
-        } else {
-            Err(RpcMqttError::InvalidQosTransition { packet_id })
+    pub fn on_puback(
+        &mut self,
+        packet_id: u16,
+        now_secs: u64,
+    ) -> Result<MqttQosStage, RpcMqttError> {
+        if packet_id == 0 {
+            return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-    }
-
-    pub fn on_pubrec(&mut self, packet_id: u16) -> Result<MqttQosStage, RpcMqttError> {
-        if let Some(stage) = self.inflight.get_mut(&packet_id)
-            && *stage == MqttQosStage::AwaitingPubRec
+        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, now_secs)
+            && *entry.get() == MqttQosStage::AwaitingPubAck
         {
-            *stage = MqttQosStage::AwaitingPubComp;
-            Ok(MqttQosStage::AwaitingPubComp)
-        } else {
-            Err(RpcMqttError::InvalidQosTransition { packet_id })
+            let _ = entry.remove();
+            return Ok(MqttQosStage::Delivered);
         }
+        Err(RpcMqttError::InvalidQosTransition { packet_id })
     }
 
-    pub fn on_pubcomp(&mut self, packet_id: u16) -> Result<MqttQosStage, RpcMqttError> {
-        if self.inflight.get(&packet_id) == Some(&MqttQosStage::AwaitingPubComp) {
-            self.inflight.remove(&packet_id);
-            Ok(MqttQosStage::Delivered)
-        } else {
-            Err(RpcMqttError::InvalidQosTransition { packet_id })
+    pub fn on_pubrec(
+        &mut self,
+        packet_id: u16,
+        now_secs: u64,
+    ) -> Result<MqttQosStage, RpcMqttError> {
+        if packet_id == 0 {
+            return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        if let TtlEntry::Occupied(mut entry) = self.inflight.entry_live(packet_id, now_secs)
+            && *entry.get() == MqttQosStage::AwaitingPubRec
+        {
+            *entry.get_mut() = MqttQosStage::AwaitingPubComp;
+            return Ok(MqttQosStage::AwaitingPubComp);
+        }
+        Err(RpcMqttError::InvalidQosTransition { packet_id })
+    }
+
+    pub fn on_pubcomp(
+        &mut self,
+        packet_id: u16,
+        now_secs: u64,
+    ) -> Result<MqttQosStage, RpcMqttError> {
+        if packet_id == 0 {
+            return Err(RpcMqttError::InvalidQosTransition { packet_id });
+        }
+        if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, now_secs)
+            && *entry.get() == MqttQosStage::AwaitingPubComp
+        {
+            let _ = entry.remove();
+            return Ok(MqttQosStage::Delivered);
+        }
+        Err(RpcMqttError::InvalidQosTransition { packet_id })
     }
 
     pub fn inflight_count(&self) -> usize {
@@ -475,13 +417,26 @@ pub struct MqttAclRule {
     pub can_subscribe: bool,
 }
 
-/// يفحص صلاحية عميل `MQTT` للنشر أو الاشتراك على موضوع معيّن (رفض افتراضي).
+/// يفحص صلاحية عميل `MQTT` للنشر أو الاشتراك على موضوع/مرشّح معيّن (رفض افتراضي)،
+/// مع دعم احتواء مرشّحات الاشتراك (`Filter-Subset Containment`) عند `is_publish == false`.
 pub fn authorize_mqtt_topic(
     rules: &[MqttAclRule],
     client_id: &str,
     topic: &str,
     is_publish: bool,
 ) -> Result<bool, RpcMqttError> {
+    if is_publish {
+        if topic.is_empty()
+            || topic.as_bytes().contains(&0)
+            || topic.contains('+')
+            || topic.contains('#')
+        {
+            return Err(RpcMqttError::InvalidMqttTopic);
+        }
+    } else {
+        validate_mqtt_filter(topic)?;
+    }
+
     for rule in rules {
         if rule.client_id != client_id {
             continue;
@@ -491,7 +446,15 @@ pub fn authorize_mqtt_topic(
         } else {
             rule.can_subscribe
         };
-        if permitted && mqtt_topic_matches(&rule.topic_filter, topic)? {
+        if !permitted {
+            continue;
+        }
+        let allowed = if is_publish {
+            mqtt_topic_matches(&rule.topic_filter, topic)?
+        } else {
+            mqtt_filter_is_subset(&rule.topic_filter, topic)?
+        };
+        if allowed {
             return Ok(true);
         }
     }

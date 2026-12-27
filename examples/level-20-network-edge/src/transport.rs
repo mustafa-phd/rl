@@ -50,6 +50,12 @@ pub enum TransportError {
     StreamLimitExceeded { max_streams: usize },
     #[error("QUIC stream {stream_id} buffer cap ({max_bytes} B) exceeded")]
     StreamBufferLimitExceeded { stream_id: u64, max_bytes: usize },
+    #[error("QUIC stream {stream_id} pending frame cap ({max_frames}) exceeded")]
+    StreamFrameLimitExceeded { stream_id: u64, max_frames: usize },
+    #[error("QUIC stream {stream_id} received conflicting overlapping data at offset {offset}")]
+    StreamFrameConflict { stream_id: u64, offset: u64 },
+    #[error("QUIC path challenge missing, expired, or response mismatch")]
+    InvalidPathResponse,
 }
 
 /// حالات اتصال `TCP` الأساسية (RFC 9293).
@@ -332,6 +338,9 @@ impl UdpAmplificationGuard {
 }
 
 mod quic;
+mod quic_stream;
 pub use quic::{
-    QUIC_VARINT_MAX, QuicConnection, QuicStreamBuffer, decode_quic_varint, encode_quic_varint,
+    PathChallenged, PathValidated, QUIC_VARINT_MAX, QuicConnection, QuicPathMigration,
+    QuicPathState, decode_quic_varint, encode_quic_varint,
 };
+pub use quic_stream::QuicStreamBuffer;
