@@ -4,9 +4,10 @@
 use syn::{Block, Expr, Stmt};
 
 use super::super::aliases::{ident_eq, ident_matches_with_aliases, ident_name};
-use super::super::pat_expr::unwrap_transparent_expr;
+use super::super::expr_helpers::{expr_is_empty_slice_check, visit_value_expr_children};
+use super::super::pat_expr::{pat_binds_ident, unwrap_transparent_expr};
 use super::super::source::ParsedSource;
-use super::const_eval::{ConstBoolScope, expr_const_bool_in};
+use super::const_eval::{ConstBoolScope, expr_const_bool_in, macro_is_unconditional_terminator};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ZeroizeOutcome {
@@ -209,19 +210,34 @@ fn analyze_fence_block(
     block: &Block,
     source: Option<&ParsedSource>,
     labels: &mut Vec<String>,
+    buf_param: Option<&str>,
+    buf_shadowed: bool,
 ) -> FenceOutcome {
     let mut acc = FenceOutcome::no_hit();
+    let mut block_buf_shadowed = buf_shadowed;
     for stmt in &block.stmts {
         let so = match stmt {
-            Stmt::Local(l) => l.init.as_ref().map_or(FenceOutcome::no_hit(), |i| {
-                let eo = analyze_fence_expr(&i.expr, source, labels);
-                i.diverge.as_ref().map_or(eo, |(_, div)| {
-                    let d = analyze_fence_expr(div, source, labels);
-                    eo.seq(FenceOutcome::no_hit().union(d))
-                })
-            }),
-            Stmt::Expr(e, _) => analyze_fence_expr(e, source, labels),
-            _ => FenceOutcome::no_hit(),
+            Stmt::Local(l) => {
+                let init_out = l.init.as_ref().map_or(FenceOutcome::no_hit(), |i| {
+                    let eo =
+                        analyze_fence_expr(&i.expr, source, labels, buf_param, block_buf_shadowed);
+                    i.diverge.as_ref().map_or(eo, |(_, div)| {
+                        let d =
+                            analyze_fence_expr(div, source, labels, buf_param, block_buf_shadowed);
+                        eo.seq(FenceOutcome::no_hit().union(d))
+                    })
+                });
+                if buf_param.is_some_and(|bp| pat_binds_ident(&l.pat, bp)) {
+                    block_buf_shadowed = true;
+                }
+                init_out
+            }
+            Stmt::Expr(e, _) => {
+                analyze_fence_expr(e, source, labels, buf_param, block_buf_shadowed)
+            }
+            Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => FenceOutcome::exits(),
+            Stmt::Macro(_) => FenceOutcome::no_hit().union(FenceOutcome::ret_no_hit()),
+            Stmt::Item(_) => FenceOutcome::no_hit(),
         };
         acc = acc.seq(so);
         if (acc.ft & 0b111) == 0 {
@@ -235,22 +251,40 @@ fn analyze_fence_expr(
     expr: &Expr,
     source: Option<&ParsedSource>,
     labels: &mut Vec<String>,
+    buf_param: Option<&str>,
+    buf_shadowed: bool,
 ) -> FenceOutcome {
-    match unwrap_transparent_expr(expr) {
+    let inner = unwrap_transparent_expr(expr);
+    match inner {
         Expr::Call(c) => {
             if call_is_compiler_fence_seq_cst(c, source) {
                 return FenceOutcome::hit();
             }
-            c.args
-                .iter()
-                .fold(analyze_fence_expr(&c.func, source, labels), |a, arg| {
-                    a.seq(analyze_fence_expr(arg, source, labels))
-                })
+            c.args.iter().fold(
+                analyze_fence_expr(&c.func, source, labels, buf_param, buf_shadowed),
+                |a, arg| {
+                    a.seq(analyze_fence_expr(
+                        arg,
+                        source,
+                        labels,
+                        buf_param,
+                        buf_shadowed,
+                    ))
+                },
+            )
         }
         Expr::MethodCall(mc) => {
             let base = mc.args.iter().fold(
-                analyze_fence_expr(&mc.receiver, source, labels),
-                |a, arg| a.seq(analyze_fence_expr(arg, source, labels)),
+                analyze_fence_expr(&mc.receiver, source, labels, buf_param, buf_shadowed),
+                |a, arg| {
+                    a.seq(analyze_fence_expr(
+                        arg,
+                        source,
+                        labels,
+                        buf_param,
+                        buf_shadowed,
+                    ))
+                },
             );
             if ident_eq(&mc.method, "for_each") {
                 base.seq(FenceOutcome::dirty())
@@ -260,15 +294,18 @@ fn analyze_fence_expr(
         }
         Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => FenceOutcome::dirty(),
         Expr::Return(er) => er.expr.as_deref().map_or(FenceOutcome::ret_no_hit(), |e| {
-            analyze_fence_expr(e, source, labels).seq(FenceOutcome::ret_no_hit())
+            analyze_fence_expr(e, source, labels, buf_param, buf_shadowed)
+                .seq(FenceOutcome::ret_no_hit())
         }),
+        Expr::Macro(em) if macro_is_unconditional_terminator(&em.mac) => FenceOutcome::exits(),
+        Expr::Macro(_) => FenceOutcome::no_hit().union(FenceOutcome::ret_no_hit()),
         Expr::Break(eb) => {
             if let Some(lbl) = &eb.label
                 && let Some(idx) = labels.iter().rposition(|l| l == &ident_name(&lbl.ident))
                 && idx < 32
             {
                 let mut o = eb.expr.as_ref().map_or(FenceOutcome::no_hit(), |e| {
-                    analyze_fence_expr(e, source, labels)
+                    analyze_fence_expr(e, source, labels, buf_param, buf_shadowed)
                 });
                 let bit = 1u32 << idx;
                 o.brk_no |= if (o.ft & 1) != 0 { bit } else { 0 };
@@ -281,11 +318,11 @@ fn analyze_fence_expr(
         }
         Expr::Block(eb) => {
             let Some(lbl) = &eb.label else {
-                return analyze_fence_block(&eb.block, source, labels);
+                return analyze_fence_block(&eb.block, source, labels, buf_param, buf_shadowed);
             };
             let idx = labels.len();
             labels.push(ident_name(&lbl.name.ident));
-            let mut o = analyze_fence_block(&eb.block, source, labels);
+            let mut o = analyze_fence_block(&eb.block, source, labels, buf_param, buf_shadowed);
             labels.pop();
             if idx < 32 {
                 let bit = 1u32 << idx;
@@ -302,39 +339,87 @@ fn analyze_fence_expr(
             }
             o
         }
-        Expr::Unsafe(eu) => analyze_fence_block(&eu.block, source, labels),
+        Expr::Unsafe(eu) => analyze_fence_block(&eu.block, source, labels, buf_param, buf_shadowed),
         Expr::If(eif) => {
-            let co = analyze_fence_expr(&eif.cond, source, labels);
+            let co = analyze_fence_expr(&eif.cond, source, labels, buf_param, buf_shadowed);
+            let is_empty_guard = !buf_shadowed
+                && buf_param.is_some_and(|bp| expr_is_empty_slice_check(&eif.cond, bp));
             let else_f = |lbls: &mut Vec<String>| {
                 eif.else_branch
                     .as_ref()
                     .map_or(FenceOutcome::no_hit(), |(_, eb)| {
-                        analyze_fence_expr(eb, source, lbls)
+                        analyze_fence_expr(eb, source, lbls, buf_param, buf_shadowed)
                     })
             };
             let bo = match expr_const_bool_in(&eif.cond, &ConstBoolScope::new()) {
-                Some(true) => analyze_fence_block(&eif.then_branch, source, labels),
+                Some(true) => {
+                    let mut t = analyze_fence_block(
+                        &eif.then_branch,
+                        source,
+                        labels,
+                        buf_param,
+                        buf_shadowed,
+                    );
+                    if is_empty_guard {
+                        t.ft &= !32;
+                    }
+                    t
+                }
                 Some(false) => else_f(labels),
                 None => {
-                    let t = analyze_fence_block(&eif.then_branch, source, labels);
+                    let mut t = analyze_fence_block(
+                        &eif.then_branch,
+                        source,
+                        labels,
+                        buf_param,
+                        buf_shadowed,
+                    );
+                    if is_empty_guard {
+                        t.ft &= !32;
+                    }
                     t.union(else_f(labels))
                 }
             };
             co.seq(bo)
         }
-        Expr::Match(em) => analyze_fence_expr(&em.expr, source, labels).seq(
-            em.arms.iter().fold(FenceOutcome::exits(), |a, arm| {
-                a.union(analyze_fence_expr(&arm.body, source, labels))
-            }),
-        ),
-        _ => FenceOutcome::no_hit(),
+        Expr::Match(em) => analyze_fence_expr(&em.expr, source, labels, buf_param, buf_shadowed)
+            .seq(em.arms.iter().fold(FenceOutcome::exits(), |a, arm| {
+                let arm_shadowed =
+                    buf_shadowed || buf_param.is_some_and(|bp| pat_binds_ident(&arm.pat, bp));
+                a.union(analyze_fence_expr(
+                    &arm.body,
+                    source,
+                    labels,
+                    buf_param,
+                    arm_shadowed,
+                ))
+            })),
+        Expr::Binary(eb) if matches!(eb.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+            let l = analyze_fence_expr(&eb.left, source, labels, buf_param, buf_shadowed);
+            let r = analyze_fence_expr(&eb.right, source, labels, buf_param, buf_shadowed);
+            l.seq(FenceOutcome::no_hit().union(r))
+        }
+        other => {
+            let mut acc = FenceOutcome::no_hit();
+            visit_value_expr_children(other, |child| {
+                acc = acc.seq(analyze_fence_expr(
+                    child,
+                    source,
+                    labels,
+                    buf_param,
+                    buf_shadowed,
+                ));
+            });
+            acc
+        }
     }
 }
 
 pub(in crate::ast) fn block_has_unconditional_compiler_fence_seq_cst(
     block: &Block,
     source: Option<&ParsedSource>,
+    buf_param: Option<&str>,
 ) -> bool {
-    let o = analyze_fence_block(block, source, &mut Vec::new());
+    let o = analyze_fence_block(block, source, &mut Vec::new(), buf_param, false);
     (o.ft & 0b001100) != 0 && (o.ft & 0b110011) == 0
 }

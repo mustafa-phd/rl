@@ -1,6 +1,90 @@
 //! مساعدات مطابقة المسارات والثوابت العددية واستدعاءات `Default::default` و`write_volatile`.
 
+use proc_macro2::{Delimiter, TokenStream};
+
 use super::*;
+
+fn is_unary_deref_star(trees: &[TokenTree], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    match &trees[idx - 1] {
+        TokenTree::Punct(p) => !matches!(p.as_char(), '?' | ')'),
+        TokenTree::Ident(id) => matches!(
+            id.to_string().as_str(),
+            "return" | "let" | "unsafe" | "in" | "if" | "match" | "while" | "as"
+        ),
+        TokenTree::Group(g) => g.delimiter() == Delimiter::Brace,
+        TokenTree::Literal(_) => false,
+    }
+}
+
+pub(super) fn parse_token_trees(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<TokenTree>> {
+    let mut trees = Vec::new();
+    while !input.is_empty() {
+        trees.push(input.parse::<TokenTree>()?);
+    }
+    Ok(trees)
+}
+
+pub(super) fn token_trees_have_non_volatile_ptr_access(
+    trees: &[TokenTree],
+    in_unsafe: bool,
+) -> bool {
+    let mut idx = 0;
+    while idx < trees.len() {
+        match &trees[idx] {
+            TokenTree::Ident(id) if id == "unsafe" => {
+                if let Some(TokenTree::Group(g)) = trees.get(idx + 1)
+                    && g.delimiter() == Delimiter::Brace
+                {
+                    if tokens_have_non_volatile_ptr_access(g.stream(), true) {
+                        return true;
+                    }
+                    idx += 2;
+                    continue;
+                }
+            }
+            TokenTree::Punct(p) if in_unsafe && p.as_char() == '*' => {
+                if is_unary_deref_star(trees, idx) {
+                    return true;
+                }
+            }
+            TokenTree::Ident(id) if in_unsafe => {
+                let name = ident_name(id);
+                let is_call_like = matches!(
+                    trees.get(idx + 1),
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                ) || matches!(
+                    (trees.get(idx + 1), trees.get(idx + 2)),
+                    (Some(TokenTree::Punct(p1)), Some(TokenTree::Punct(p2)))
+                        if p1.as_char() == ':' && p2.as_char() == ':'
+                );
+                if is_call_like {
+                    let preceded_by_dot = idx > 0
+                        && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == '.');
+                    if (preceded_by_dot && NON_VOLATILE_PTR_METHOD_CALLS.iter().any(|&m| m == name))
+                        || (!preceded_by_dot
+                            && NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == name))
+                    {
+                        return true;
+                    }
+                }
+            }
+            TokenTree::Group(g) if tokens_have_non_volatile_ptr_access(g.stream(), in_unsafe) => {
+                return true;
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    false
+}
+
+pub(super) fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    token_trees_have_non_volatile_ptr_access(&trees, in_unsafe)
+}
 
 fn path_matches_segs(path: &syn::Path, expected: &[&str]) -> bool {
     path.segments.len() == expected.len()

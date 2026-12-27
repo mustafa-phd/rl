@@ -10,7 +10,7 @@ use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Pat, Stmt};
 use super::super::aliases::{ident_eq, ident_name};
 use super::super::source::ParsedSource;
 use super::super::walker::ScopeStack;
-use super::super::{collect_pat_idents, unwrap_transparent_expr};
+use super::super::{collect_pat_idents, pat_binds_ident, unwrap_transparent_expr};
 use super::compiler_fence::ZeroizeOutcome;
 use super::const_eval::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
@@ -27,6 +27,8 @@ use super::walker::WalkEnv;
 
 struct ZeroizeCtx<'a> {
     file_source: Option<&'a ParsedSource>,
+    buf_param: &'a str,
+    buf_shadowed: bool,
     block_labels: Vec<String>,
 }
 
@@ -350,7 +352,8 @@ fn check_loop_body(
 }
 
 fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx<'_>) -> bool {
-    env.with_child_scope(env.loop_depth, |inner| {
+    let saved_shadowed = ctx.buf_shadowed;
+    let res = env.with_child_scope(env.loop_depth, |inner| {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Local(local) => {
@@ -363,9 +366,17 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx
                         if has_loop {
                             return true;
                         }
-                        if super::zeroize_return::local_init_may_return(init, inner.const_bools) {
+                        if super::zeroize_return::local_init_may_return(
+                            init,
+                            inner.const_bools,
+                            Some(ctx.buf_param),
+                            ctx.buf_shadowed,
+                        ) {
                             return false;
                         }
+                    }
+                    if pat_binds_ident(&local.pat, ctx.buf_param) {
+                        ctx.buf_shadowed = true;
                     }
                     let init_expr = local.init.as_ref().map(|i| i.expr.as_ref());
                     let kind = init_expr.and_then(|e| {
@@ -382,7 +393,12 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx
                     if find_loop_in_expr(expr, inner, ctx) {
                         return true;
                     }
-                    if super::zeroize_return::expr_may_return_in(expr, inner.const_bools) {
+                    if super::zeroize_return::expr_may_return_in(
+                        expr,
+                        inner.const_bools,
+                        Some(ctx.buf_param),
+                        ctx.buf_shadowed,
+                    ) {
                         return false;
                     }
                     if expr_is_unconditional_terminator_in(expr, inner.const_bools) {
@@ -390,12 +406,15 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>, ctx: &mut ZeroizeCtx
                     }
                 }
                 Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => break,
+                Stmt::Macro(_) => return false,
                 Stmt::Item(Item::Const(ic)) => bind_const_item_bool(inner.const_bools, ic),
-                Stmt::Item(_) | Stmt::Macro(_) => {}
+                Stmt::Item(_) => {}
             }
         }
         false
-    })
+    });
+    ctx.buf_shadowed = saved_shadowed;
+    res
 }
 
 mod search;

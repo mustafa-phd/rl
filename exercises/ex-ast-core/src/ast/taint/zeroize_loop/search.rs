@@ -190,6 +190,8 @@ pub(in crate::ast) fn block_has_unconditional_volatile_zeroize_in_loop(
     };
     let mut ctx = ZeroizeCtx {
         file_source,
+        buf_param,
+        buf_shadowed: false,
         block_labels: Vec::new(),
     };
     find_loop_in_block(block, &mut env, &mut ctx)

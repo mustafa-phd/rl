@@ -219,6 +219,7 @@ fn block_calls_unsafe_helper_depth(
         }
         false
     };
+    let mut skip_func_ptr: Option<*const Expr> = None;
     walk_block_prunable(block, true, |ev, _| {
         let hit = match ev {
             AstEvent::Expr(Expr::MethodCall(mc)) => {
@@ -227,13 +228,28 @@ fn block_calls_unsafe_helper_depth(
                 check_name(&name, is_self_read, visited)
             }
             AstEvent::Expr(Expr::Call(ec)) => {
-                if let Expr::Path(ep) = unwrap_transparent(&ec.func)
+                let func_inner = unwrap_transparent(&ec.func);
+                if let Expr::Path(ep) = func_inner
                     && let Some(seg) = ep.path.segments.last()
                 {
                     let name = ex_ast_core::ast::ident_name(&seg.ident);
                     let is_self_read = ec.args.first().is_some_and(expr_is_self_ident)
                         && call_matches_name(ec, "read", parsed);
+                    if is_self_read {
+                        skip_func_ptr = Some(std::ptr::from_ref(func_inner));
+                    }
                     check_name(&name, is_self_read, visited)
+                } else {
+                    false
+                }
+            }
+            AstEvent::Expr(expr @ Expr::Path(ep)) => {
+                if skip_func_ptr.is_some_and(|p| std::ptr::eq(p, expr)) {
+                    skip_func_ptr = None;
+                    false
+                } else if let Some(seg) = ep.path.segments.last() {
+                    let name = ex_ast_core::ast::ident_name(&seg.ident);
+                    check_name(&name, false, visited)
                 } else {
                     false
                 }
@@ -259,13 +275,63 @@ pub(super) enum ExitFlagAssign {
     Clears(u32),
 }
 
+fn collect_destructuring_lhs_exit_flag_mask(
+    expr: &Expr,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+) -> u32 {
+    match expr {
+        Expr::Paren(ep) => {
+            collect_destructuring_lhs_exit_flag_mask(&ep.expr, exit_flags, shadowed_exit_mask)
+        }
+        Expr::Group(eg) => {
+            collect_destructuring_lhs_exit_flag_mask(&eg.expr, exit_flags, shadowed_exit_mask)
+        }
+        Expr::Path(ep) if ep.qself.is_none() => {
+            let Some(id) = ep.path.get_ident() else {
+                return 0;
+            };
+            let mut mask = 0u32;
+            for (idx, (name, _)) in exit_flags.iter().enumerate() {
+                if idx < 32 && (shadowed_exit_mask & (1u32 << idx)) == 0 && ident_eq(id, name) {
+                    mask |= 1u32 << idx;
+                }
+            }
+            mask
+        }
+        Expr::Tuple(et) => et.elems.iter().fold(0u32, |acc, elem| {
+            acc | collect_destructuring_lhs_exit_flag_mask(elem, exit_flags, shadowed_exit_mask)
+        }),
+        Expr::Array(ea) => ea.elems.iter().fold(0u32, |acc, elem| {
+            acc | collect_destructuring_lhs_exit_flag_mask(elem, exit_flags, shadowed_exit_mask)
+        }),
+        Expr::Struct(es) => {
+            let fields_mask = es.fields.iter().fold(0u32, |acc, f| {
+                acc | collect_destructuring_lhs_exit_flag_mask(
+                    &f.expr,
+                    exit_flags,
+                    shadowed_exit_mask,
+                )
+            });
+            es.rest.as_deref().map_or(fields_mask, |r| {
+                fields_mask
+                    | collect_destructuring_lhs_exit_flag_mask(r, exit_flags, shadowed_exit_mask)
+            })
+        }
+        _ => 0,
+    }
+}
+
 pub(super) fn assign_exit_flag_effect(
     assign: &syn::ExprAssign,
     exit_flags: &[(String, bool)],
     shadowed_exit_mask: u32,
 ) -> Option<ExitFlagAssign> {
-    let Expr::Path(lhs) = unwrap_transparent(&assign.left) else {
-        return None;
+    let lhs_inner = unwrap_transparent(&assign.left);
+    let Expr::Path(lhs) = lhs_inner else {
+        let clear_mask =
+            collect_destructuring_lhs_exit_flag_mask(lhs_inner, exit_flags, shadowed_exit_mask);
+        return (clear_mask != 0).then_some(ExitFlagAssign::Clears(clear_mask));
     };
     if lhs.qself.is_some() {
         return None;

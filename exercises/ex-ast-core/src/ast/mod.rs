@@ -6,6 +6,7 @@ pub mod attrs;
 #[cfg(feature = "taint")]
 mod branchless;
 pub mod cfg;
+mod expr_helpers;
 mod fn_body;
 mod generics;
 mod impl_query;
@@ -29,6 +30,9 @@ pub use aliases::{
 };
 pub use attrs::attrs_may_have_derive_with_aliases;
 pub use cfg::{attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
+pub use expr_helpers::{
+    any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children,
+};
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
 pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};

@@ -375,24 +375,13 @@ fn analyze_read_expr(
         }
         Expr::Match(em) => analyze_read_match(em, parsed, cb, lbls, visited, depth),
         Expr::Binary(eb) => analyze_read_binary(eb, parsed, cb, lbls, visited, depth),
-        Expr::Unary(syn::ExprUnary { expr: e, .. })
-        | Expr::Cast(syn::ExprCast { expr: e, .. })
-        | Expr::Reference(syn::ExprReference { expr: e, .. })
-        | Expr::Try(syn::ExprTry { expr: e, .. })
-        | Expr::Field(syn::ExprField { base: e, .. })
-        | Expr::Let(syn::ExprLet { expr: e, .. }) => {
-            analyze_read_expr(e, parsed, cb, lbls, visited, depth)
+        other => {
+            let mut acc = ReadOutcome::no_read();
+            ex_ast_core::ast::visit_value_expr_children(other, |child| {
+                acc = acc.seq(analyze_read_expr(child, parsed, cb, lbls, visited, depth));
+            });
+            acc
         }
-        Expr::Index(ei) => analyze_read_expr(&ei.expr, parsed, cb, lbls, visited, depth).seq(
-            analyze_read_expr(&ei.index, parsed, cb, lbls, visited, depth),
-        ),
-        Expr::Assign(ea) => analyze_read_expr(&ea.left, parsed, cb, lbls, visited, depth).seq(
-            analyze_read_expr(&ea.right, parsed, cb, lbls, visited, depth),
-        ),
-        Expr::Tuple(et) => et.elems.iter().fold(ReadOutcome::no_read(), |a, e| {
-            a.seq(analyze_read_expr(e, parsed, cb, lbls, visited, depth))
-        }),
-        _ => ReadOutcome::no_read(),
     }
 }
 

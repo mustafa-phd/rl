@@ -6,7 +6,8 @@ mod helpers;
 use syn::{Block, Expr, Item, Lit, Stmt};
 
 use self::helpers::{
-    analyze_spin_composite_expr, analyze_spin_match, cond_let_exit_flag_mask, pat_exit_flag_mask,
+    analyze_spin_break, analyze_spin_composite_expr, analyze_spin_match, cond_let_exit_flag_mask,
+    pat_exit_flag_mask,
 };
 use super::shadow::{
     ExitFlagAssign, assign_exit_flag_effect, macro_is_diverging, unwrap_transparent,
@@ -208,6 +209,7 @@ fn analyze_spin_expr_ctx(
         ),
         Expr::Continue(_) => SpinOutcome::continues_no_spin(),
         Expr::Macro(em) if macro_is_diverging(&em.mac) => SpinOutcome::exits(),
+        Expr::Macro(_) => SpinOutcome::no_spin().union(SpinOutcome::continues_no_spin()),
         Expr::Lit(el) => {
             if let Some(exit_b) = bool_exit_val
                 && matches!(&el.lit, Lit::Bool(lb) if lb.value == exit_b)
@@ -302,38 +304,6 @@ fn analyze_spin_expr_ctx(
             })
         }
     }
-}
-
-fn analyze_spin_break(
-    brk: &syn::ExprBreak,
-    exit_flags: &[(String, bool)],
-    shadowed_exit_mask: u32,
-    parsed: &ParsedSource,
-    const_bools: &mut ConstBoolScope,
-    block_labels: &mut Vec<String>,
-) -> SpinOutcome {
-    let expr_out = brk.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
-        analyze_spin_expr_ctx(
-            e,
-            exit_flags,
-            shadowed_exit_mask,
-            None,
-            parsed,
-            const_bools,
-            block_labels,
-        )
-    });
-    if let Some(lt) = &brk.label {
-        let target = ident_name(&lt.ident);
-        if let Some(idx) = block_labels.iter().rposition(|l| l == &target) {
-            return if idx < 32 {
-                expr_out.seq(SpinOutcome::block_breaks_no_spin(1u32 << idx))
-            } else {
-                expr_out.seq(SpinOutcome::no_spin())
-            };
-        }
-    }
-    expr_out.seq(SpinOutcome::exits())
 }
 
 fn analyze_spin_expr_block(
@@ -541,11 +511,12 @@ fn analyze_spin_block_ctx(
                 )
             }
             Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => SpinOutcome::exits(),
+            Stmt::Macro(_) => SpinOutcome::no_spin().union(SpinOutcome::continues_no_spin()),
             Stmt::Item(Item::Const(ic)) => {
                 bind_const_item_bool(const_bools, ic);
                 SpinOutcome::no_spin()
             }
-            Stmt::Item(_) | Stmt::Macro(_) => SpinOutcome::no_spin(),
+            Stmt::Item(_) => SpinOutcome::no_spin(),
         };
         acc = acc.seq(stmt_out);
         if !acc.fallthrough_no_spin && !acc.fallthrough_with_spin && acc.may_exit_mask == 0 {
