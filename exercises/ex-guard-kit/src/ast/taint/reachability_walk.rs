@@ -16,6 +16,7 @@ use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::const_eval::{
     ConstBoolScope, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool,
     expr_const_bool_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+    macro_is_unconditional_terminator,
 };
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
@@ -32,15 +33,6 @@ pub enum ReachableEvent<'ast> {
     Expr(&'ast Expr),
     Stmt(&'ast Stmt),
     Macro(&'ast syn::Macro),
-}
-
-fn macro_is_unconditional_terminator(mac: &syn::Macro) -> bool {
-    mac.path.segments.last().is_some_and(|seg| {
-        matches!(
-            seg.ident.to_string().as_str(),
-            "panic" | "unreachable" | "todo" | "unimplemented"
-        )
-    })
 }
 
 /// يجتاز الكتلة `block` عبر المسارات القابلة للوصول فقط، ويمرّر `(event, unsafe_depth)`

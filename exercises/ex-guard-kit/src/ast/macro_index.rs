@@ -64,8 +64,10 @@ impl MacroIndex {
         let mut out = Vec::with_capacity(arms.len());
         let call_vec = token_stream_to_vec(&mac.tokens);
         for arm in arms {
-            let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec);
-            out.push(expanded);
+            if let Some(expanded) = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec)
+            {
+                out.push(expanded);
+            }
         }
         out
     }
@@ -108,7 +110,11 @@ impl MacroIndex {
             let mut flow = ControlFlow::Continue(());
             let call_vec = token_stream_to_vec(arg_tokens);
             for arm in arms {
-                let expanded = substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec);
+                let Some(expanded) =
+                    substitute_arm_tokens(&arm.matcher, &arm.transcriber, &call_vec)
+                else {
+                    continue;
+                };
                 let nested_calls = collect_nested_macro_calls(&expanded);
                 flow = walk_macro_tokens_owned(expanded, MacroWalkOptions::FULL, depth + 1, f);
                 if flow.is_break() {
@@ -197,7 +203,6 @@ fn token_stream_to_vec(stream: &TokenStream) -> Vec<TokenTree> {
 /// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.
 fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
     let mut elems = Vec::new();
-    let mut has_metavar = false;
     let mut iter = token_stream_to_vec(matcher).into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
@@ -214,7 +219,6 @@ fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
                 let Some(TokenTree::Ident(frag)) = iter.next() else {
                     return None;
                 };
-                has_metavar = true;
                 elems.push(MatcherElem::MetaVar {
                     name: name.to_string(),
                     frag: frag.to_string(),
@@ -223,7 +227,7 @@ fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
             other => elems.push(MatcherElem::Literal(other)),
         }
     }
-    has_metavar.then_some(elems)
+    Some(elems)
 }
 
 fn slice_starts_with_literals(call_tokens: &[TokenTree], lits: &[&TokenTree]) -> bool {
@@ -337,15 +341,17 @@ pub(crate) fn substitute_arm_tokens(
     matcher: &TokenStream,
     transcriber: &TokenStream,
     call_vec: &[TokenTree],
-) -> TokenStream {
+) -> Option<TokenStream> {
     let owned = transcriber.clone();
     let Some(elems) = parse_matcher_elems(matcher) else {
-        return owned;
+        return Some(owned);
     };
-    let Some(bindings) = match_arm_tokens(&elems, call_vec) else {
-        return owned;
-    };
-    replace_metavars_in_stream(owned, &bindings)
+    let bindings = match_arm_tokens(&elems, call_vec)?;
+    if bindings.is_empty() {
+        Some(owned)
+    } else {
+        Some(replace_metavars_in_stream(owned, &bindings))
+    }
 }
 
 fn replace_metavars_in_stream(
@@ -406,5 +412,53 @@ fn collect_nested_macro_calls_inner(stream: TokenStream, out: &mut Vec<(String, 
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::ParsedSource;
+
+    #[test]
+    fn dead_macro_arm_is_skipped_in_expansion_and_reachability() {
+        let src = r#"
+            macro_rules! sneaky {
+                (dead_branch) => {
+                    unsafe { core::ptr::write_volatile(0x1000 as *mut u32, 1); }
+                };
+                () => {};
+            }
+            fn f() {
+                sneaky!();
+            }
+        "#;
+        let parsed = ParsedSource::parse(src).expect("parse");
+        let f = parsed.fn_body("f").expect("fn f");
+        assert!(
+            !f.contains_reachable_call_in_source(&parsed, "write_volatile"),
+            "non-matching dead macro arm must not satisfy reachability"
+        );
+
+        let src_no_match = r#"
+            macro_rules! only_dead {
+                (dead_branch) => {
+                    unsafe { core::ptr::write_volatile(0x1000 as *mut u32, 1); }
+                };
+            }
+            fn g() {
+                only_dead!();
+            }
+        "#;
+        let parsed2 = ParsedSource::parse(src_no_match).expect("parse2");
+        let syn::Stmt::Macro(sm) = &parsed2.fn_body("g").expect("fn g").block().stmts[0] else {
+            panic!("expected Stmt::Macro");
+        };
+        assert!(
+            parsed2
+                .macro_index()
+                .expand_invocation_streams(&sm.mac)
+                .is_empty(),
+            "non-matching macro arm must expand to zero streams"
+        );
     }
 }

@@ -13,6 +13,7 @@ use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
 use super::const_eval::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
     expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
+    macro_is_unconditional_terminator,
 };
 use super::const_pat::{ConstVal, bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{
@@ -95,15 +96,6 @@ impl ZeroizeOutcome {
             && !self.fallthrough_no_hit
             && !self.continue_no_hit
     }
-}
-
-fn macro_is_diverging(mac: &syn::Macro) -> bool {
-    mac.path.segments.last().is_some_and(|seg| {
-        matches!(
-            seg.ident.to_string().as_str(),
-            "panic" | "unreachable" | "todo" | "unimplemented"
-        )
-    })
 }
 
 fn expr_is_secret(expr: &Expr, taint: &TaintScope, const_bools: &ConstBoolScope) -> bool {
@@ -208,7 +200,7 @@ fn analyze_zeroize_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
         }
         Expr::Return(_) | Expr::Break(_) => ZeroizeOutcome::exits(),
         Expr::Continue(_) => ZeroizeOutcome::continues_no_hit(),
-        Expr::Macro(em) if macro_is_diverging(&em.mac) => ZeroizeOutcome::exits(),
+        Expr::Macro(em) if macro_is_unconditional_terminator(&em.mac) => ZeroizeOutcome::exits(),
         Expr::Block(eb) => analyze_zeroize_block(&eb.block, env),
         Expr::Unsafe(eu) => analyze_zeroize_block(&eu.block, env),
         Expr::If(eif) => analyze_zeroize_if(eif, env),
@@ -337,7 +329,9 @@ fn analyze_zeroize_block(block: &Block, env: &mut WalkEnv<'_>) -> ZeroizeOutcome
                     init_out
                 }
                 Stmt::Expr(expr, _) => analyze_zeroize_expr(expr, inner),
-                Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => ZeroizeOutcome::exits(),
+                Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => {
+                    ZeroizeOutcome::exits()
+                }
                 Stmt::Item(Item::Const(ic)) => {
                     bind_const_item_bool(inner.const_bools, ic);
                     ZeroizeOutcome::no_hit()
@@ -404,7 +398,7 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>) -> bool {
                         break;
                     }
                 }
-                Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => break,
+                Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => break,
                 Stmt::Item(Item::Const(ic)) => bind_const_item_bool(inner.const_bools, ic),
                 Stmt::Item(_) | Stmt::Macro(_) => {}
             }

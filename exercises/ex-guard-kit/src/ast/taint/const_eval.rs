@@ -334,6 +334,9 @@ fn eval_block_const_bool(block: &Block, env: &ConstBoolLookup<'_>) -> Option<boo
                     return None;
                 }
             }
+            Stmt::Macro(sm) if macro_is_unconditional_terminator(&sm.mac) => {
+                return None;
+            }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
@@ -452,11 +455,27 @@ pub fn expr_const_bool_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Opti
     }
 }
 
+pub(super) fn macro_is_unconditional_terminator(mac: &syn::Macro) -> bool {
+    mac.path.segments.last().is_some_and(|seg| {
+        matches!(
+            seg.ident.to_string().as_str(),
+            "panic" | "unreachable" | "todo" | "unimplemented"
+        )
+    })
+}
+
 fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolLookup<'_>) -> bool {
     let _guard = env.active_scope().scoped();
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(local) => {
+                if local
+                    .init
+                    .as_ref()
+                    .is_some_and(|i| expr_is_unconditional_terminator_shared(&i.expr, env))
+                {
+                    return true;
+                }
                 bind_local_const_bool_shared(
                     env,
                     &local.pat,
@@ -471,7 +490,12 @@ fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolLookup
             Stmt::Item(Item::Const(ic)) => {
                 bind_const_item_bool_shared(env, ic);
             }
-            Stmt::Item(_) | Stmt::Macro(_) => {}
+            Stmt::Macro(sm) => {
+                if macro_is_unconditional_terminator(&sm.mac) {
+                    return true;
+                }
+            }
+            Stmt::Item(_) => {}
         }
     }
     false
@@ -489,6 +513,7 @@ pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBo
 fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolLookup<'_>) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(em) => macro_is_unconditional_terminator(&em.mac),
         Expr::Block(eb) => block_is_unconditional_terminator_shared(&eb.block, env),
         Expr::Unsafe(eu) => block_is_unconditional_terminator_shared(&eu.block, env),
         Expr::If(eif) => match expr_const_bool_in_lookup(&eif.cond, env) {

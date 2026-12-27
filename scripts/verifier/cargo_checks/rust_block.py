@@ -41,7 +41,7 @@ _NONDETERMINISTIC_STDOUT_INLINE_RE = re.compile(
 )
 
 
-_STDOUT_PRINTLN_CALL_RE = re.compile(r"\bprintln!\s*\(")
+_STDOUT_PRINTLN_CALL_RE = re.compile(r"\bprintln!\s*([(\[{])")
 
 
 _STDOUT_LABEL_PREFIX_RE = re.compile(
@@ -95,6 +95,66 @@ def _clean_expected_stdout_comment(raw_comment: str) -> Optional[str]:
     return text if text else None
 
 
+def _find_macro_call_end_line(lines: List[str], start_idx: int, open_col: int) -> int:
+    """Scan forward from `println!`'s opening delimiter, skipping Rust literals and comments."""
+    src = "\n".join(lines[start_idx:])
+    n, i, depth = len(src), open_col, 0
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            cd, i = 1, i + 2
+            while i < n and cd > 0:
+                if src[i : i + 2] in ("/*", "*/"):
+                    cd, i = cd + (1 if src[i] == "/" else -1), i + 2
+                else:
+                    i += 1
+            continue
+        prev_id = i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")
+        if not prev_id and ch in ("r", "b", "c"):
+            p = i + (1 if ch in ("b", "c") else 0)
+            if p < n and src[p] == "r":
+                q = p + 1
+                while q < n and src[q] == "#":
+                    q += 1
+                if q < n and src[q] == '"':
+                    end = src.find('"' + "#" * (q - p - 1), q + 1)
+                    i = n if end < 0 else end + 1 + (q - p - 1)
+                    continue
+            if ch in ("b", "c") and i + 1 < n and src[i + 1] == '"':
+                i += 1
+                ch = '"'
+            elif ch == "b" and i + 1 < n and src[i + 1] == "'":
+                i += 1
+                ch = "'"
+        if ch == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "'":
+            if i + 1 < n and src[i + 1] == "\\":
+                q = src.find("'", i + 3)
+                if q >= 0 and "\n" not in src[i:q]:
+                    i = q + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                i += 3
+                continue
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return start_idx + src[:i].count("\n")
+        i += 1
+    return start_idx
+
+
 def extract_expected_stdout_lines(body: str) -> List[str]:
     """Extract expected stdout lines from standalone `// ...` comments immediately below
     `println!` statements (preferred) or inline `// ...` comments on `println!` lines."""
@@ -103,23 +163,12 @@ def extract_expected_stdout_lines(body: str) -> List[str]:
     idx = 0
     while idx < len(lines):
         code_part = strip_line_comments(lines[idx])
-        if not _STDOUT_PRINTLN_CALL_RE.search(code_part):
+        match = _STDOUT_PRINTLN_CALL_RE.search(code_part)
+        if not match:
             idx += 1
             continue
-        end_idx = idx
-        depth = 0
-        seen_open = False
-        for j in range(idx, len(lines)):
-            cp = strip_line_comments(lines[j])
-            for ch in cp:
-                if ch in "([{":
-                    depth += 1
-                    seen_open = True
-                elif ch in ")]}":
-                    depth -= 1
-            if seen_open and depth <= 0:
-                end_idx = j
-                break
+        open_col = match.end() - 1
+        end_idx = _find_macro_call_end_line(lines, idx, open_col)
         # Skip non-taken error branches that immediately call `process::exit(...)`.
         branch_tail = "\n".join(lines[end_idx + 1 : min(len(lines), end_idx + 4)])
         if "process::exit(" in branch_tail and lines[idx].startswith((" ", "\t")):

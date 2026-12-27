@@ -7,7 +7,7 @@ use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::{ParsedSource, collect_pat_idents, unwrap_transparent_expr};
 use super::const_eval::{
     binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
-    expr_is_unconditional_terminator_in,
+    expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
 };
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::unwrap_expr_and_single_tail_block;
@@ -481,7 +481,12 @@ impl LoopSearch<'_, '_> {
                 Stmt::Item(Item::Const(ic)) => {
                     bind_const_item_bool(&mut inner.ctx.const_bools, ic);
                 }
-                Stmt::Item(_) | Stmt::Macro(_) => {}
+                Stmt::Macro(sm) => {
+                    if macro_is_unconditional_terminator(&sm.mac) {
+                        break;
+                    }
+                }
+                Stmt::Item(_) => {}
             }
         }
         inner.ctx.const_bools.leave_scope(bool_cp);
