@@ -255,8 +255,8 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 ## خطأ شائع
 
-> **الخطأ:** تخزين سجلات مفاتيح API في `HashMap` غير محدود السعة بحقول `pub` وتخصيص `String` عند كل رفض نطاق، أو تجزئة مفاتيح `256-bit` بـ `Argon2id` على كل طلب، أو تدوير مفتاح ملغًى وإعادة إحيائه بنافذة سماح.
-> **التصحيح:** استخدم **`KeyedTtlStore` محدود السعة مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`**، و `HMAC-SHA256` مع `Pepper` و `subtle::ConstantTimeEq`، و `ApiKeyError::MissingScope` بصفر تخصيص، وارفض تدوير أي مفتاح منتهٍ أو ملغًى.
+> **الخطأ:** تخزين سجلات مفاتيح API في `HashMap` غير محدود السعة بحقول `pub`، أو اشتقاق `Clone`/`PartialEq`/`Eq` على تعداد مصادقة يحمل سرًا خامًا دون تصفير عند الإسقاط، أو تجزئة مفاتيح `256-bit` بـ `Argon2id` على كل طلب، أو تدوير مفتاح ملغًى.
+> **التصحيح:** استخدم `KeyedTtlStore` محدود السعة بحقول خاصة (`compile_fail,E0451`) و`ZeroizeOnDrop`، وغلّف أسرار تعدادات المصادقة بـ `SecretString` و`CtDigest32` دون `Clone`/`PartialEq`/`Eq`، مع `HMAC-SHA256` و`Pepper` و`subtle::ConstantTimeEq` و`ApiKeyError::MissingScope`.
 
 ## توقّع النتيجة
 
@@ -324,7 +324,9 @@ assert_eq!(bad, Err("whitespace in token"));
 
 للإبقاء على هذا الدرس مركّزًا على تصميم مفاتيح API وبوابة `MAC-First` ومصفوفة أساليب الوصول، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
 - تأطير `PAE` الثنائي والمقارنة ثابتة الزمن ورفض النطاق بصفر تخصيص (`ApiKeyError::MissingScope`).
-- تغليف السجلات بحقول خاصة (`compile_fail,E0451`) وتصفير الذاكرة (`ZeroizeOnDrop`) والمخزن محدود السعة (`KeyedTtlStore` + `BlindedKey` + `prune_expired`) والتدوير بلا توقف (`Dual-Active Window`).
+- تغليف السجلات بحقول خاصة (`compile_fail,E0451`) وتصفير الذاكرة (`ZeroizeOnDrop`).
+- **نظافة تعدادات الأسرار (`Enum Secret Hygiene`):** أي تعداد (`enum`) يحمل مادة سرية خامًا (مثل مفتاح API أو وسم MAC) — وأي بنية خارجية تضمّنه — يجب ألا يشتق `Debug`/`Clone`/`Copy`/`PartialEq`/`Eq`؛ بل يغلّف حقوله بـ `SecretString` و`CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) لتصفير الذاكرة تلقائيًا عند الإسقاط تحت `#![forbid(unsafe_code)]`.
+- المخزن محدود السعة (`KeyedTtlStore` + `BlindedKey` + `prune_expired`) والتدوير بلا توقف (`Dual-Active Window`).
 - التنفيذ المرجعي في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) والتمرين 10 في [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs).
 
 ### تغليف المخزن محدود السعة (`MiniVault`) خلف دوال `issue` و`revoke` و`prune_expired`

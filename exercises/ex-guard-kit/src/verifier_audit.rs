@@ -14,8 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 use quote::ToTokens;
 use syn::{
-    BinOp, Expr, GenericArgument, ImplItem, Item, ItemImpl, ItemStruct, ItemTrait, Member, Pat,
-    Path, PathArguments, Type, UnOp, UseName, UseRename, UseTree, Visibility,
+    Attribute, BinOp, Expr, Fields, GenericArgument, ImplItem, Item, ItemEnum, ItemImpl,
+    ItemStruct, ItemTrait, Member, Pat, Path, PathArguments, Type, UnOp, UseName, UseRename,
+    UseTree, Visibility,
 };
 
 use crate::ast::walker::{
@@ -55,7 +56,7 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
 #[rustfmt::skip]
 const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
     "PublicKey", "Error", "Scope", "Policy", "ParamSizes",
-    "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken",
+    "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken", "GqlToken",
 ];
 
 /// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة).
@@ -64,8 +65,10 @@ const RAW_SECRET_FIELD_NAMES: &[&str] = &[
     "secret", "secret_key", "private_key", "signing_key", "hmac_key", "mac_key",
     "master_key", "session_secret", "password", "passwd", "passphrase", "pepper",
     "shared_secret", "bearer_token", "raw_secret", "key_bytes", "secret_bytes",
-    "expected_password", "expected_otp", "expected_mac", "api_secret", "token_secret",
-    "signing_secret", "digest", "hmac", "salt", "seed",
+    "expected_password", "expected_otp", "expected_code", "expected_mac",
+    "raw_key", "mac", "api_key", "api_secret", "token_secret", "otp_code",
+    "otp_secret", "totp_secret", "raw_token", "auth_token", "access_token",
+    "refresh_token", "signing_secret", "digest", "hmac", "salt", "seed",
 ];
 
 /// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
@@ -79,10 +82,12 @@ const SECRET_STRUCT_KEYWORDS: &[&str] = &[
 pub enum VerifierAuditKind {
     /// سمة عامة `pub trait *Verifier` تفتقد سمة أب مختومة (`Sealed`).
     UnsealedVerifierTrait,
-    /// اشتقاق محظور (`Debug`/`Clone`/`Copy`/`PartialEq`/`Eq`) على بنية تحمل حقول أسرار خام.
+    /// اشتقاق محظور (`Debug`/`Clone`/`Copy`/`PartialEq`/`Eq`) على بنية أو تعداد يحمل حقول أسرار خام.
     ForbiddenSecretDerive,
-    /// تنفيذ يدوي محظور أو غير آمن لسمة (`Copy`/`Clone`/`Debug`/`PartialEq`/`Eq`) على بنية تحمل حقول أسرار خام أو بنية تحقق.
+    /// تنفيذ يدوي محظور أو غير آمن لسمة (`Copy`/`Clone`/`Debug`/`PartialEq`/`Eq`) على بنية أو تعداد يحمل حقول أسرار خام أو بنية تحقق.
     ForbiddenSecretTraitImpl,
+    /// بنية أو تعداد يحمل حقل سرّ مملوكًا غير مغلَّف دون تنفيذ `Drop` أو `ZeroizeOnDrop` لتصفير الذاكرة عند الإسقاط.
+    MissingSecretDropScrubbing,
 }
 
 /// نتيجة تدقيق واحدة على عنصر في شجرة الـ AST.
@@ -112,6 +117,7 @@ pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding
 pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAuditFinding> {
     let verifier_impl_structs = collect_verifier_impl_structs(view.file());
     let guarded_structs = collect_guarded_structs(view.file(), &verifier_impl_structs);
+    let drop_scrubbed_types = collect_drop_scrubbed_types(view.file(), view.use_aliases());
     let safe_partial_eq_structs =
         collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());
     let mut findings = Vec::new();
@@ -156,42 +162,30 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
             if !view.is_prod_item(&node.attrs) {
                 return WalkAction::SkipChildren;
             }
-            let name = node.ident.to_string();
-            let line = node.ident.span().start().line;
-            let secret_kind = guarded_structs
-                .get(&name)
-                .map_or_else(RawSecretKind::default, |info| info.secret_kind);
-
-            let check_derives = if secret_kind.has_owned {
-                FORBIDDEN_SECRET_DERIVES
-            } else if secret_kind.has_borrowed {
-                BORROWED_SECRET_FORBIDDEN_DERIVES
-            } else {
-                &[]
-            };
-            let mut forbidden: Vec<String> = check_derives
-                .iter()
-                .filter(|&&tr| {
-                    attrs_may_have_derive_with_aliases(&node.attrs, tr, view.use_aliases())
-                })
-                .map(|&tr| tr.to_owned())
-                .collect();
-
-            if !forbidden.is_empty() {
-                forbidden.sort();
-                forbidden.dedup();
-                let detail = format!(
-                    "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
-                    forbidden.join(", ")
-                );
-                findings.push(VerifierAuditFinding {
-                    kind: VerifierAuditKind::ForbiddenSecretDerive,
-                    line,
-                    item_name: name,
-                    detail,
-                    forbidden_derives: forbidden,
-                });
+            audit_guarded_item(
+                view,
+                &node.ident.to_string(),
+                node.ident.span().start().line,
+                &node.attrs,
+                &guarded_structs,
+                &drop_scrubbed_types,
+                &mut findings,
+            );
+            WalkAction::Continue
+        }
+        AstEvent::ItemEnum(node) => {
+            if !view.is_prod_item(&node.attrs) {
+                return WalkAction::SkipChildren;
             }
+            audit_guarded_item(
+                view,
+                &node.ident.to_string(),
+                node.ident.span().start().line,
+                &node.attrs,
+                &guarded_structs,
+                &drop_scrubbed_types,
+                &mut findings,
+            );
             WalkAction::Continue
         }
         AstEvent::ItemImpl(node) => {
@@ -429,6 +423,171 @@ impl RawSecretKind {
 #[derive(Clone, Debug, Default)]
 struct GuardedStructInfo {
     secret_kind: RawSecretKind,
+    /// هل يحتوي النوع مباشرةً على حقل سري خام مملوك غير مغلَّف بنوع محجوب من `secret-primitives`.
+    has_unwrapped_owned_secret: bool,
     /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`).
     secret_fields: HashSet<String>,
+}
+
+fn audit_guarded_item(
+    view: &FilteredAstView<'_>,
+    name: &str,
+    line: usize,
+    attrs: &[Attribute],
+    guarded_structs: &HashMap<String, GuardedStructInfo>,
+    drop_scrubbed_types: &HashSet<String>,
+    findings: &mut Vec<VerifierAuditFinding>,
+) {
+    let Some(info) = guarded_structs.get(name) else {
+        return;
+    };
+    let check_derives = if info.secret_kind.has_owned {
+        FORBIDDEN_SECRET_DERIVES
+    } else if info.secret_kind.has_borrowed {
+        BORROWED_SECRET_FORBIDDEN_DERIVES
+    } else {
+        &[]
+    };
+    let mut forbidden: Vec<String> = check_derives
+        .iter()
+        .filter(|&&tr| attrs_may_have_derive_with_aliases(attrs, tr, view.use_aliases()))
+        .map(|&tr| tr.to_owned())
+        .collect();
+
+    if !forbidden.is_empty() {
+        forbidden.sort();
+        forbidden.dedup();
+        let detail = format!(
+            "النوع الحامل للأسرار `{name}` يشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
+            forbidden.join(", ")
+        );
+        findings.push(VerifierAuditFinding {
+            kind: VerifierAuditKind::ForbiddenSecretDerive,
+            line,
+            item_name: name.to_owned(),
+            detail,
+            forbidden_derives: forbidden,
+        });
+    }
+
+    if info.has_unwrapped_owned_secret
+        && !drop_scrubbed_types.contains(name)
+        && !attrs_have_prod_derive(attrs, "ZeroizeOnDrop", view.use_aliases())
+    {
+        let detail = format!(
+            "النوع الحامل للأسرار `{name}` يخزّن حقل سرّ مملوكًا خامًا دون `Drop` أو `ZeroizeOnDrop`؛ غلّف الحقل بنوع من `secret-primitives` أو نفّذ تصفير الذاكرة عند الإسقاط."
+        );
+        findings.push(VerifierAuditFinding {
+            kind: VerifierAuditKind::MissingSecretDropScrubbing,
+            line,
+            item_name: name.to_owned(),
+            forbidden_derives: Vec::new(),
+            detail,
+        });
+    }
+}
+
+fn collect_drop_scrubbed_types(
+    file: &syn::File,
+    aliases: &HashMap<String, Vec<String>>,
+) -> HashSet<String> {
+    let mut scrubbed = HashSet::new();
+    visit_prod_items(&file.items, &mut |item| {
+        if let Item::Impl(node) = item
+            && let Some((None, trait_path, _)) = &node.trait_
+            && let Some(last) = trait_path.segments.last()
+            && ["Drop", "ZeroizeOnDrop"]
+                .iter()
+                .any(|tr| ident_matches_with_aliases(&last.ident, tr, aliases))
+            && let Some(name) = extract_type_ident(&node.self_ty)
+        {
+            scrubbed.insert(name);
+        }
+    });
+    scrubbed
+}
+
+fn attrs_have_prod_derive(
+    attrs: &[Attribute],
+    target: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    attrs.iter().any(|attr| {
+        let mut hit = false;
+        if attr.path().is_ident("derive") {
+            let _ = attr.parse_nested_meta(|n| {
+                hit |= n
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| ident_matches_with_aliases(&s.ident, target, aliases));
+                Ok(())
+            });
+        }
+        hit
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_secret_enum_derives_transitive_struct_and_missing_drop() {
+        let src = r#"
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub enum GatewayAuth { ApiKey { raw_key: String, scope: String }, BearerToken { mac: [u8; 32] } }
+            #[derive(Clone, PartialEq, Eq)]
+            pub struct GatewayRequest { pub auth: GatewayAuth }
+            #[derive(Debug, Clone)]
+            pub enum SecretPayload { ApiKey(String), None }
+            pub struct OtpVerifier { expected_code: String }
+        "#;
+        let fs = audit_verifier_sealing(src).expect("parse");
+        let has =
+            |n: &str, k: VerifierAuditKind| fs.iter().any(|f| f.item_name == n && f.kind == k);
+        let auth = fs
+            .iter()
+            .find(|f| {
+                f.item_name == "GatewayAuth" && f.kind == VerifierAuditKind::ForbiddenSecretDerive
+            })
+            .expect("GatewayAuth ForbiddenSecretDerive");
+        assert_eq!(
+            auth.forbidden_derives,
+            vec!["Clone", "Debug", "Eq", "PartialEq"]
+        );
+        assert!(has(
+            "GatewayAuth",
+            VerifierAuditKind::MissingSecretDropScrubbing
+        ));
+        assert!(has(
+            "GatewayRequest",
+            VerifierAuditKind::ForbiddenSecretDerive
+        ));
+        assert!(has(
+            "SecretPayload",
+            VerifierAuditKind::ForbiddenSecretDerive
+        ));
+        assert!(has(
+            "SecretPayload",
+            VerifierAuditKind::MissingSecretDropScrubbing
+        ));
+        assert!(has(
+            "OtpVerifier",
+            VerifierAuditKind::MissingSecretDropScrubbing
+        ));
+    }
+
+    #[test]
+    fn accepts_wrapped_secrets_and_drop_or_zeroize_on_drop_scrubbing() {
+        let src = r#"
+            pub enum SafeAuth { ApiKey { raw_key: SecretString }, Bearer { mac: CtDigest32 } }
+            #[derive(ZeroizeOnDrop)]
+            pub struct ScrubbedKey { raw_key: String }
+            pub struct ManualDropOtp { expected_code: String }
+            impl Drop for ManualDropOtp { fn drop(&mut self) {} }
+        "#;
+        let findings = audit_verifier_sealing(src).expect("parse");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
 }

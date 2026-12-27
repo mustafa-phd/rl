@@ -83,7 +83,19 @@ fn test_drill_contract_composable_and_verifier_audit() {
         pub struct SecretKeyWrapper([u8; 32]);
     "#;
     let findings = audit_verifier_sealing(bad_verifier_src).unwrap();
-    assert_eq!(findings.len(), 3, "expected 3 findings, got: {findings:?}");
+    assert_eq!(findings.len(), 5, "expected 5 findings, got: {findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::MissingSecretDropScrubbing
+                && f.item_name == "HmacTokenVerifier")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::MissingSecretDropScrubbing
+                && f.item_name == "SecretKeyWrapper")
+    );
     assert!(
         findings
             .iter()

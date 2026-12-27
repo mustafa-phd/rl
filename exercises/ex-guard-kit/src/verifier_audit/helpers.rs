@@ -12,27 +12,116 @@ pub(super) fn resolve_audited_secret_trait(
         .find(|&tr| ident_matches_with_aliases(ident, tr, aliases))
 }
 
+type FieldTypeRefs = Vec<(String, Vec<(String, bool)>)>;
+
 pub(super) fn collect_guarded_structs(
     file: &syn::File,
     verifier_impl_structs: &HashSet<String>,
 ) -> HashMap<String, GuardedStructInfo> {
     let mut guarded: HashMap<String, GuardedStructInfo> = HashMap::new();
+    let mut type_refs: Vec<(String, FieldTypeRefs)> = Vec::new();
     visit_prod_items(&file.items, &mut |item| {
-        if let Item::Struct(node) = item {
-            let name = node.ident.to_string();
-            let info = struct_raw_secret_info(node, verifier_impl_structs.contains(&name));
-            if info.secret_kind.is_guarded() {
-                if let Some(e) = guarded.get_mut(&name) {
-                    e.secret_kind.has_owned |= info.secret_kind.has_owned;
-                    e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
-                    e.secret_fields.extend(info.secret_fields);
-                } else {
-                    guarded.insert(name, info);
+        let (name, info, refs) = match item {
+            Item::Struct(node) => {
+                let n = node.ident.to_string();
+                let i = struct_raw_secret_info(node, verifier_impl_structs.contains(&n));
+                (n, i, collect_field_type_refs(&node.fields))
+            }
+            Item::Enum(node) => {
+                let n = node.ident.to_string();
+                let i = enum_raw_secret_info(node, verifier_impl_structs.contains(&n));
+                let r = node
+                    .variants
+                    .iter()
+                    .flat_map(|v| collect_field_type_refs(&v.fields))
+                    .collect();
+                (n, i, r)
+            }
+            _ => return,
+        };
+        if info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret {
+            let e = guarded.entry(name.clone()).or_default();
+            e.secret_kind.has_owned |= info.secret_kind.has_owned;
+            e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
+            e.has_unwrapped_owned_secret |= info.has_unwrapped_owned_secret;
+            e.secret_fields.extend(info.secret_fields);
+        }
+        type_refs.push((name, refs));
+    });
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (owner, fields) in &type_refs {
+            for (field_key, refs) in fields {
+                let mut fk = RawSecretKind::default();
+                for (ty_name, under_ref) in refs {
+                    if let Some(inner) = guarded.get(ty_name) {
+                        fk.has_borrowed |= *under_ref || inner.secret_kind.has_borrowed;
+                        fk.has_owned |= !*under_ref && inner.secret_kind.has_owned;
+                    }
+                }
+                if fk.is_guarded() {
+                    let e = guarded.entry(owner.clone()).or_default();
+                    let prev = (
+                        e.secret_kind.has_owned,
+                        e.secret_kind.has_borrowed,
+                        e.secret_fields.len(),
+                    );
+                    e.secret_kind.has_owned |= fk.has_owned;
+                    e.secret_kind.has_borrowed |= fk.has_borrowed;
+                    e.secret_fields.insert(field_key.clone());
+                    changed |= prev
+                        != (
+                            e.secret_kind.has_owned,
+                            e.secret_kind.has_borrowed,
+                            e.secret_fields.len(),
+                        );
                 }
             }
         }
-    });
+    }
     guarded
+}
+
+fn collect_field_type_refs(fields: &Fields) -> Vec<(String, Vec<(String, bool)>)> {
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty))
+        .map(|(i, f)| {
+            let key = f
+                .ident
+                .as_ref()
+                .map_or_else(|| i.to_string(), ToString::to_string);
+            let mut refs = Vec::new();
+            collect_type_idents(&f.ty, false, &mut refs);
+            (key, refs)
+        })
+        .collect()
+}
+
+fn collect_type_idents(ty: &Type, under_ref: bool, out: &mut Vec<(String, bool)>) {
+    match unwrap_type(ty) {
+        Type::Reference(tr) => collect_type_idents(&tr.elem, true, out),
+        Type::Slice(ts) => collect_type_idents(&ts.elem, under_ref, out),
+        Type::Array(ta) => collect_type_idents(&ta.elem, under_ref, out),
+        Type::Tuple(tt) => tt
+            .elems
+            .iter()
+            .for_each(|e| collect_type_idents(e, under_ref, out)),
+        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+            out.push((last.ident.to_string(), under_ref));
+            if let PathArguments::AngleBracketed(ab) = &last.arguments {
+                ab.args.iter().for_each(|arg| {
+                    if let GenericArgument::Type(inner) = arg {
+                        collect_type_idents(inner, under_ref, out);
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bool {
@@ -343,25 +432,22 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
 
 use crate::shared::contains_ascii_case_insensitive;
 
-pub(super) fn struct_raw_secret_info(
-    node: &ItemStruct,
-    is_verifier_impl: bool,
-) -> GuardedStructInfo {
-    let name = node.ident.to_string();
-    let looks_secret = SECRET_STRUCT_KEYWORDS
+fn name_looks_secret(name: &str) -> bool {
+    SECRET_STRUCT_KEYWORDS
         .iter()
-        .any(|kw| contains_ascii_case_insensitive(&name, kw))
-        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s));
-    let field_key = |i: usize, f: &syn::Field| {
-        f.ident
-            .as_ref()
-            .map_or_else(|| i.to_string(), ToString::to_string)
-    };
+        .any(|kw| contains_ascii_case_insensitive(name, kw))
+        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+fn scan_fields_raw_secrets(
+    fields: &Fields,
+    unnamed_looks_secret: bool,
+    info: &mut GuardedStructInfo,
+) {
     let is_plain =
         |f: &syn::Field| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty);
-    let mut info = GuardedStructInfo::default();
-    for (idx, field) in node.fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
-        let check = field.ident.as_ref().map_or(looks_secret, |id| {
+    for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
+        let check = field.ident.as_ref().map_or(unnamed_looks_secret, |id| {
             let id_str = id.to_string();
             RAW_SECRET_FIELD_NAMES
                 .iter()
@@ -374,19 +460,57 @@ pub(super) fn struct_raw_secret_info(
         if fk.is_guarded() {
             info.secret_kind.has_owned |= fk.has_owned;
             info.secret_kind.has_borrowed |= fk.has_borrowed;
-            info.secret_fields.insert(field_key(idx, field));
+            info.has_unwrapped_owned_secret |= fk.has_owned;
+            let key = field
+                .ident
+                .as_ref()
+                .map_or_else(|| idx.to_string(), ToString::to_string);
+            info.secret_fields.insert(key);
         }
     }
+}
+
+pub(super) fn struct_raw_secret_info(
+    node: &ItemStruct,
+    is_verifier_impl: bool,
+) -> GuardedStructInfo {
+    let looks_secret = name_looks_secret(&node.ident.to_string());
+    let mut info = GuardedStructInfo::default();
+    scan_fields_raw_secrets(&node.fields, looks_secret, &mut info);
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
             info.secret_fields.extend(
-                node.fields
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| is_plain(f))
-                    .map(|(i, f)| field_key(i, f)),
+                collect_field_type_refs(&node.fields)
+                    .into_iter()
+                    .map(|(k, _)| k),
             );
+        }
+    }
+    info
+}
+
+pub(super) fn enum_raw_secret_info(node: &ItemEnum, is_verifier_impl: bool) -> GuardedStructInfo {
+    let enum_name = node.ident.to_string();
+    let is_non_secret = NON_SECRET_STRUCT_SUFFIXES
+        .iter()
+        .any(|s| enum_name.ends_with(s));
+    let enum_looks_secret = !is_non_secret && name_looks_secret(&enum_name);
+    let mut info = GuardedStructInfo::default();
+    for variant in &node.variants {
+        let variant_looks_secret =
+            !is_non_secret && (enum_looks_secret || name_looks_secret(&variant.ident.to_string()));
+        scan_fields_raw_secrets(&variant.fields, variant_looks_secret, &mut info);
+    }
+    if is_verifier_impl {
+        info.secret_kind.has_owned = true;
+        if info.secret_fields.is_empty() {
+            info.secret_fields
+                .extend(node.variants.iter().flat_map(|v| {
+                    collect_field_type_refs(&v.fields)
+                        .into_iter()
+                        .map(|(k, _)| k)
+                }));
         }
     }
     info
@@ -412,11 +536,11 @@ pub(super) fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut Raw
                 }
                 "Option" | "Box" | "Arc" | "Rc" => {
                     if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                        for arg in &ab.args {
-                            if let GenericArgument::Type(inner) = arg {
+                        ab.args.iter().for_each(|a| {
+                            if let GenericArgument::Type(inner) = a {
                                 classify_raw_secret_type(inner, under_ref, out);
                             }
-                        }
+                        });
                     }
                 }
                 _ => {}

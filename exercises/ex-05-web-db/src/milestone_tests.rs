@@ -46,7 +46,7 @@ fn signed_bearer(key: &[u8; 32], sub: &str, jti: &str, roles: &[&str], exp: u64)
         roles: roles.iter().map(|r| (*r).to_string()).collect(),
         exp,
     };
-    let mac = compute_claims_mac(key, &claims);
+    let mac = CtDigest32::new(compute_claims_mac(key, &claims));
     GatewayAuth::BearerToken { claims, mac }
 }
 
@@ -136,7 +136,7 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
 
     let unsigned = GatewayAuth::BearerToken {
         claims: valid_claims.clone(),
-        mac: [0u8; 32],
+        mac: CtDigest32::new([0u8; 32]),
     };
     let wrong_key = signed_bearer(
         &WRONG_KEY,
@@ -157,11 +157,11 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
         wrong_key,
         GatewayAuth::BearerToken {
             claims: tampered_sub,
-            mac: valid_mac,
+            mac: valid_mac.clone(),
         },
         GatewayAuth::BearerToken {
             claims: tampered_roles,
-            mac: valid_mac,
+            mac: valid_mac.clone(),
         },
         GatewayAuth::BearerToken {
             claims: tampered_exp,
@@ -263,7 +263,7 @@ fn gateway_executes_idempotent_tx_replays_and_detects_payload_mismatch() {
         method: "POST".into(),
         path: "/orders.Service/Create".into(),
         auth: GatewayAuth::ApiKey {
-            raw_key: api_key,
+            raw_key: api_key.into(),
             required_scope: "orders:write".into(),
         },
         payload: GatewayPayload::GrpcWeb {

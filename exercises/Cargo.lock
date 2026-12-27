@@ -130,6 +130,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "rl-test-utils",
+ "secret-primitives",
 ]
 
 [[package]]
@@ -137,6 +138,7 @@ name = "ex-06-web-security"
 version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
+ "secret-primitives",
 ]
 
 [[package]]

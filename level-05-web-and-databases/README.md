@@ -55,7 +55,7 @@
 
 ### مختبر البداية العملي (`exercises` — 54 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتضم **54 اختبارًا** (`48` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف الأسرار وتصفيرها عند الإسقاط (`SecretString` و`CtDigest32` في `GatewayAuth`، مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتضم **54 اختبارًا** (`48` تمرينًا + `drills_compile_and_pass` + `5` اختبارات `milestone`):
 
 #### التمارين الأساسية (1–12)
 

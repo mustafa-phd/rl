@@ -259,7 +259,9 @@ println!("logged token={tok}");
 2. يثبت `assert_eq!` أن كلا التنسيقين `format!("{tok:?}")` و`format!("{tok}")` يعيدان `"[REDACTED]"`.
 3. عند تمرير `tok` إلى `println!` أو سجلات `tracing`، يُطبع `logged token=[REDACTED]` دون تسريب السرّ الخام.
 
-> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) نُقرن حجب `Debug` بسمة **`ZeroizeOnDrop`** لمسح بايتات السرّ من الذاكرة تلقائيًا عند تحرير المتغيّر، وبنوعين يرفضان القيم الفارغة عند البناء (`SessionId` و`NonEmptySecret`).
+> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و `CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` تحت `#![forbid(unsafe_code)]`)، مع تجنّب كشف تصفير حيّ يكسر ثوابت البناء (`SessionId` و `NonEmptySecret`).
+
+وينطبق المنع نفسه على **تعدادات (`enum`) الأسرار** والبنى الحاضنة لها: لا تشتق عليها `Debug`/`Clone`/`PartialEq`/`Eq`، بل غلّف حقولها السرية بـ `SecretString` أو `CtDigest32` لضمان التصفير عند الإسقاط.
 
 ---
 
@@ -591,8 +593,8 @@ mod auth_machine {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفوّض `auth_machine::login` التحقق إلى `ConstantTimePasswordVerifier` (المبني على `subtle::ConstantTimeEq`) وتُنتج `AuthSession<PasswordVerified>` بمعرّف جلسة مُدوَّر عشوائيًا بدل أي منشئ غير مصادَق عليه.
-2. تستهلك `auth_machine::step_up` جلسة `AuthSession<PasswordVerified>` بالملكية وتتحقق من رمز `OTP` عبر `ConstantTimeOtpVerifier` قبل إصدار `AuthSession<MfaVerified>` بمعرّف جديد.
+1. تفوّض `auth_machine::login` التحقق إلى `ConstantTimePasswordVerifier` (المبني على `subtle::ConstantTimeEq` والمغلَّف داخليًا بـ `SecretString` من `secret-primitives` لتصفير كلمة المرور عند الإسقاط عبر `ZeroizeOnDrop`) وتُنتج `AuthSession<PasswordVerified>` بمعرّف جلسة مُدوَّر عشوائيًا بدل أي منشئ غير مصادَق عليه.
+2. تستهلك `auth_machine::step_up` جلسة `AuthSession<PasswordVerified>` بالملكية وتتحقق من رمز `OTP` عبر `ConstantTimeOtpVerifier` (المغلَّف هو الآخر بـ `SecretString` لضمان مسح الرمز المتوقَّع من الذاكرة عند الإسقاط دون `unsafe`) قبل إصدار `AuthSession<MfaVerified>` بمعرّف جديد.
 
 ثانيًا، نختبر التدفق الكامل من `AuthSession::new` حتى `perform_privileged_action` مع التحقق من تدوير معرّف الجلسة وحجبه في الإيصال (`[REDACTED]`):
 

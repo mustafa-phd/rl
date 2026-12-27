@@ -1,6 +1,6 @@
 //! # وحدة المصادقة والهوية والتفويض وعزل البيانات (الدرسان 6.1 و 6.2)
 //!
-//! تغطي هذه الوحدة 6 ثوابت أمنية أساسية بصفر تبعيات خارجية (`std` فقط):
+//! تغطي هذه الوحدة 6 ثوابت أمنية أساسية تحت `#![forbid(unsafe_code)]` مع حزمة `secret-primitives` المحلية لتصفير الأسرار عند الإسقاط (`ZeroizeOnDrop`):
 //! 1. **المقارنة ثابتة الزمن (`constant_time_eq`):** منع تسريب التوقيت عند مقارنة رموز CSRF/HMAC/OTP.
 //! 2. **تطبيع البريد الإلكتروني (`CanonicalEmail`):** منع ازدواجية الحسابات وهجمات Pre-Hijacking.
 //! 3. **آلة حالة المصادقة و`MFA` المغلقة (`AuthSession<State>`):** فرض تسلسل
@@ -12,6 +12,8 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+
+use secret_primitives::SecretString;
 
 // ============================================================================
 // التمرين 1 (درسا 6.1 و 6.3): المقارنة ثابتة الزمن لرموز CSRF و HMAC و OTP
@@ -224,9 +226,10 @@ pub trait MfaVerifier: private::Sealed {
     fn verify_mfa(&self, otp_code: &str) -> bool;
 }
 
-/// مدقّق كلمة مرور تعليمي (بصفر تبعيات) يعتمد على [`constant_time_eq`] ويحجب السر في `Debug`.
+/// مدقّق كلمة مرور يعتمد على [`constant_time_eq`] ويغلّف السر في [`SecretString`] من `secret-primitives`
+/// لضمان التصفير التلقائي عند الإسقاط (`ZeroizeOnDrop`) وحجب السر في `Debug` تحت `#![forbid(unsafe_code)]`.
 pub struct ConstantTimePasswordVerifier {
-    expected_password: String,
+    expected_password: SecretString,
 }
 
 impl ConstantTimePasswordVerifier {
@@ -236,7 +239,9 @@ impl ConstantTimePasswordVerifier {
         if expected_password.trim().is_empty() {
             return Err(AuthError::EmptySecret);
         }
-        Ok(Self { expected_password })
+        Ok(Self {
+            expected_password: SecretString::new(expected_password),
+        })
     }
 }
 
@@ -254,9 +259,10 @@ impl PasswordVerifier for ConstantTimePasswordVerifier {
     }
 }
 
-/// مدقّق `OTP`/`MFA` تعليمي (بصفر تبعيات) يعتمد على [`constant_time_eq`] ويحجب الرمز في `Debug`.
+/// مدقّق `OTP`/`MFA` يعتمد على [`constant_time_eq`] ويغلّف الرمز في [`SecretString`] من `secret-primitives`
+/// لضمان التصفير التلقائي عند الإسقاط (`ZeroizeOnDrop`) وحجب الرمز في `Debug` تحت `#![forbid(unsafe_code)]`.
 pub struct ConstantTimeOtpVerifier {
-    expected_code: String,
+    expected_code: SecretString,
 }
 
 impl ConstantTimeOtpVerifier {
@@ -266,7 +272,9 @@ impl ConstantTimeOtpVerifier {
         if expected_code.trim().is_empty() {
             return Err(AuthError::EmptySecret);
         }
-        Ok(Self { expected_code })
+        Ok(Self {
+            expected_code: SecretString::new(expected_code),
+        })
     }
 }
 

@@ -4,6 +4,7 @@ fn kinds_and_traits(src: &str) -> Vec<(VerifierAuditKind, String, Vec<String>)> 
     ex_guard_kit::audit_verifier_sealing(src)
         .expect("test snippet must parse")
         .into_iter()
+        .filter(|f| f.kind != VerifierAuditKind::MissingSecretDropScrubbing)
         .map(|f| (f.kind, f.item_name, f.forbidden_derives))
         .collect()
 }

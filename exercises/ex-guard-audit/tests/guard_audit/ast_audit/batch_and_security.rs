@@ -50,12 +50,13 @@ fn assert_unwrapped_batch_results(results: &[JsonValue]) {
         .expect("verifier findings");
     assert_eq!(
         verifier_findings.len(),
-        2,
-        "expected 2 verifier findings on unwrapped snippet: {verifier_findings:?}"
+        3,
+        "expected 3 verifier findings on unwrapped snippet: {verifier_findings:?}"
     );
     let verifier_pairs = finding_pairs(verifier_findings);
     assert!(verifier_pairs.contains(&("unsealed_verifier_trait", 2)));
     assert!(verifier_pairs.contains(&("forbidden_secret_derive", 4)));
+    assert!(verifier_pairs.contains(&("missing_secret_drop_scrubbing", 4)));
 
     let broken_findings = results[3]
         .get("findings")

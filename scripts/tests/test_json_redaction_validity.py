@@ -19,6 +19,7 @@ from verifier.security_checks.json_redaction_validity import (  # noqa: E402
     ALLOWED_UNSAFE_SUBMODULES,
     ALLOWED_UNSAFE_TARGETS,
     verify_unsafe_code_governance,
+    verify_verifier_sealing_and_secret_derives,
 )
 
 
@@ -269,6 +270,69 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
                 any("trampoline bypass" in e and "invoke_trampoline" in e for e in tf_errors),
                 tf_errors,
             )
+
+
+class VerifierEnumAndDropScrubbingTests(unittest.TestCase):
+    def test_real_workspace_passes_verifier_sealing_and_drop_scrubbing(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_verifier_sealing_and_secret_derives(repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_rejects_secret_enum_derives_transitive_struct_and_missing_drop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-05-web-db" / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "milestone.rs").write_text(
+                "#[derive(Debug, Clone, PartialEq, Eq)]\n"
+                "pub enum GatewayAuth {\n"
+                "    ApiKey { raw_key: String },\n"
+                "    Bearer { mac: [u8; 32] },\n"
+                "}\n"
+                "#[derive(Clone, PartialEq, Eq)]\n"
+                "pub struct GatewayRequest { pub auth: GatewayAuth }\n"
+                "pub struct OtpVerifier { expected_code: String }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_sealing_and_secret_derives(root, errors)
+            self.assertTrue(
+                any("secret-derive lint" in e and "`GatewayAuth`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("secret-derive lint" in e and "`GatewayRequest`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("secret-drop-scrubbing lint" in e and "`GatewayAuth`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("secret-drop-scrubbing lint" in e and "`OtpVerifier`" in e for e in errors),
+                errors,
+            )
+
+    def test_accepts_wrapped_secret_enum_and_drop_scrubbed_verifier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-06-web-security" / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "auth_access.rs").write_text(
+                "pub enum SafeAuth {\n"
+                "    ApiKey { raw_key: SecretString },\n"
+                "    Bearer { mac: CtDigest32 },\n"
+                "}\n"
+                "pub struct SafeRequest { pub auth: SafeAuth }\n"
+                "pub struct SafeOtpVerifier { expected_code: SecretString }\n"
+                "#[derive(ZeroizeOnDrop)]\n"
+                "pub struct ScrubbedKey { raw_key: String }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_sealing_and_secret_derives(root, errors)
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

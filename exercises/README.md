@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا (7 بـ `[dependencies]` فارغ، و`ex-01-ownership` بـ `ex-guard-kit` اختياري تحت `strict-guards`، و3 بتبعيات مسار محلية هي `ex-03-proc-macro` و`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-guard-kit` و`ex-guard-audit`.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا (5 بـ `[dependencies]` فارغ، و`ex-01-ownership` بـ `ex-guard-kit` اختياري، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-guard-kit` و`ex-guard-audit`.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-test-utils` و`trybuild` (في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -10,7 +10,7 @@
    - **تغطية `src/milestone.rs`:** موجودة في جميع مختبرات المستويات الـ 12 (`ex-01-ownership`، `ex-02-typestate`، `ex-03-errors-and-macros`، `ex-04-atomics`، `ex-05-web-db`، `ex-06-web-security`، `ex-07-unsafe-ffi`، `ex-08-perf-swar`، `ex-09-constant-time`، `ex-10-nostd-mmio`، `ex-11-hardening`، `ex-12-invariants`).
    - **مظاريف التدريبات (`tests/drills.rs`):** `ex-01-ownership/tests/drills.rs`، `ex-02-typestate/tests/drills.rs`، `ex-03-errors-and-macros/tests/drills.rs`، `ex-04-atomics/tests/drills.rs`، `ex-06-web-security/tests/drills.rs`، `ex-07-unsafe-ffi/tests/drills.rs`، `ex-08-perf-swar/tests/drills.rs`، `ex-09-constant-time/tests/drills.rs`، `ex-10-nostd-mmio/tests/drills.rs`، `ex-11-hardening/tests/drills.rs`، و`ex-12-invariants/tests/drills.rs`.
    - **اختبارات التكامل الأخرى:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-03-errors-and-macros/tests/ui_diagnostics.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-09-constant-time/tests/tokens_tests.rs`، `ex-10-nostd-mmio/tests/hal_tests.rs`، `ex-10-nostd-mmio/tests/xdp_tests.rs`، و`ex-11-hardening/tests/hardening_structural.rs`.
-   - **الاختبارات الذاتية لأدوات الحراسة:** `ex-guard-kit/tests/guard_kit_tests.rs` و`ex-guard-audit/tests/guard_audit_tests.rs`.
+   - **الاختبارات الذاتية لأدوات الحراسة:** `ex-guard-kit/tests/guard_kit_tests.rs`، و`ex-guard-kit/tests/level10_raw_ident_bypasses.rs`، و`ex-guard-audit/tests/guard_audit_tests.rs`.
 2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
 3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
 4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.
@@ -75,6 +75,10 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 ---
 
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
-- تضمّ المختبرات الـ 12 سبع حزم بـ `[dependencies]` فارغ، وحزمة `ex-01-ownership` بتبعية `ex-guard-kit` اختيارية ومعطّلة افتراضيًا تحت ميزة `strict-guards`، وثلاث حزم بتبعيات مسار محلية فقط (`ex-03-errors-and-macros` عبر `ex-03-proc-macro`، و`ex-11-hardening` عبر `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`، و`ex-12-invariants` عبر `secret-primitives` بميزة `hmac-framing`)، وحزمة `ex-04-atomics` التي تعتمد على `tokio`.
+- **توزيع تبعيات المختبرات الـ 12:**
+  - **`[dependencies]` فارغ (5 مختبرات):** خمس حزم دون تبعيات وقت تشغيل.
+  - **تبعية اختيارية (مختبر واحد):** `ex-01-ownership` مع `ex-guard-kit` اختياريًا ومعطّلًا افتراضيًا تحت `strict-guards`.
+  - **تبعيات مسار محلية فقط (5 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` و`ex-06-web-security` (`secret-primitives`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` (`secret-primitives` بميزة `hmac-framing`).
+  - **تبعية خارجية واحدة:** `ex-04-atomics` مع `tokio`.
 - في `[dev-dependencies]` تعتمد المختبرات على `ex-guard-kit` (`proc-macro2`/`quote`/`syn` لتوحيد حراس AST وتشغيل تدريبات `drills/`) و`rl-test-utils` و`trybuild` (لاختبارات تشخيص المترجم في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`.
 - بعد نجاح `cargo test --manifest-path exercises/Cargo.toml -p <crate>`، شغّل `cargo clippy --manifest-path exercises/Cargo.toml -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` عند توفر Miri).

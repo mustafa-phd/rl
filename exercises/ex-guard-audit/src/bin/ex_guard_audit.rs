@@ -240,6 +240,9 @@ fn run_parsed_batch_checks<'a>(
                         VerifierAuditKind::ForbiddenSecretTraitImpl => {
                             "forbidden_secret_trait_impl"
                         }
+                        VerifierAuditKind::MissingSecretDropScrubbing => {
+                            "missing_secret_drop_scrubbing"
+                        }
                     };
                     findings.push(JsonFinding {
                         file: id,

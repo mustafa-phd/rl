@@ -468,7 +468,7 @@ pub fn compute_claims_mac(_key: &[u8; 32], _claims: &TokenClaims) -> [u8; 32] {
 /// ```
 pub struct SignedAuthToken<State: TokenState> {
     claims: TokenClaims,
-    mac: [u8; 32],
+    mac: secret_primitives::CtDigest32,
     _state: PhantomData<fn() -> State>,
 }
 
@@ -494,7 +494,7 @@ impl SignedAuthToken<Unverified> {
     pub fn from_signed_parts(claims: TokenClaims, mac: [u8; 32]) -> Self {
         Self {
             claims,
-            mac,
+            mac: secret_primitives::CtDigest32::new(mac),
             _state: PhantomData,
         }
     }
