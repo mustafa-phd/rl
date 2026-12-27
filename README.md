@@ -24,7 +24,7 @@
 - **ما لا يضمنه وحده:** إتمام هذا المستودع **لا «يضمن» وحده** لقب `Principal Engineer` أو القبول في جهات أمنية/استخباراتية، كما أن إنهاء المستويين 5 و 6 **لا يعني أنك ستعيد بناء منظومة إدارة محتوى ضخمة عمرها عقود بسهولة** من الصفر.
 - **الفجوة التي تحتاج خبرة حقيقية:** كفاءة مستوى `Principal` تتطلب أيضًا سنوات من التعامل مع حوادث الإنتاج الحقيقية، واتخاذ قرارات معمارية تحت قيود غامضة، وقيادة تقنية عبر الفرق — ولذلك أضفنا [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md) و[مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بحدود نطاق واقعية.
 
-## التقدير الزمني الواقعي للمسار (12 مستوى)
+## التقدير الزمني الواقعي للمسار (13 مستوى)
 
 التقديرات التالية تفترض وتيرة دراسة واقعية قدرها **10–12 ساعة أسبوعيًا** تشمل قراءة الدروس، وحل مختبرات البداية الفاشلة عمدًا (`exercises/`)، وتنفيذ مشروع المرحلة ومراجعته:
 
@@ -42,7 +42,8 @@
 | **10. أنظمة التشغيل، `no_std`، وبرامج النواة `eBPF`** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **11. الهندسة العكسية، التحصين، وداخليات Linux** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **12. التحقق الصوري ومشروع التخرج** | 5 | 26–36 ساعة | 2.5–3 أسابيع |
-| **المجموع التقديري (المسار الكامل 1 ← 12)** | **82** | **~352–460 ساعة** | **~32–40 أسبوعًا (8–10 أشهر)** |
+| **20. شبكات الحافة وبروتوكولات الإنترنت (مسار تخصّصي)** | 8 | 32–44 ساعة | 3–4 أسابيع |
+| **المجموع التقديري (المسار الكامل 1 ← 12 + التخصّصي 20)** | **90** | **~384–504 ساعات** | **~35–44 أسبوعًا (9–11 شهرًا)** |
 
 > يُضاف **25–40 ساعة** اختيارية لتنفيذ [مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بعد المستويين 5 و 6، و**20–30 ساعة** لمسار [تصميم الأنظمة والحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md).
 
@@ -54,9 +55,9 @@
 
 ## كيف تستخدم هذا المرجع؟
 
-> **معمارية «كل مستوى هو كورس بذاته» (`Self-Contained Standalone Course Per Level`):** يعمل هذا المستودع بوضعَين متكاملين دون تعارض:
-> - **المسار المتسلسل الكامل (1 ← 12):** دراسة المستويات الاثني عشر بالتتابع لبناء كفاءة شاملة في هندسة الأنظمة والأمن.
-> - **الدخول المباشر المستقل لأي مستوى:** لكل مستوى دليل كورس مستقل في `level-XX-.../README.md` يحدّد الكفاءات المكتسبة، شروط الدخول المباشر (مع روابط مراجعة اختيارية فقط)، جدول الدروس المرتّب، أوامر المختبر العملي والتحقق الآلي (`examples/` و `exercises/` و `Miri`/`Kani`/`Verus`/`Creusot`)، ومشروع المرحلة وقائمة الإتقان الذاتي.
+> **معمارية «كل مستوى هو كورس بذاته» (`Standalone Course Per Level`):** يعمل المستودع بوضعَين متكاملين:
+> - **المسار المتسلسل الكامل (13 مستوى: 1 ← 12 + المسار التخصّصي 20):** دراسة المستويات الثلاثة عشر (90 درسًا) بالتتابع لبناء كفاءة شاملة في الأنظمة والأمن وشبكات الحافة.
+> - **الدخول المباشر المستقل:** لكل مستوى دليل `README.md` يحدّد الكفاءات وشروط الدخول وجدول الدروس وأوامر المختبرات (`examples/` و`exercises/` و`Miri`/`Kani`/`Verus`/`Creusot`) ومشروع المرحلة.
 
 1. **اقرأ الدرس بتركيز عالي الإشارة** — ابدأ بالسطر الأول (القاعدة الجوهرية والآلية الداخلية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
 2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
@@ -123,7 +124,7 @@
 3. [4.3 الأنماط الخالية من الأقفال (`CAS`, ABA, و `SpinLock`)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — المقارنة والتبديل (`compare_exchange_weak`)، `try_update`، Spinlock، ومشكلة تغيّر القيمة (`ABA`)
 4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات (`Executor` و `Reactor`)](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
 5. [4.5 وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — جدولة Work-Stealing و`LocalSet`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، الضغط العكسي (Backpressure)، وعزل المهام الحاجبة عبر `spawn_blocking`/`rayon`
-6. [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و `WAL`)](level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md) — `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite`)، عقود الإيجار والتسييج و`DLQ`، مجمّع `JoinSet`، وسجلّ الكتابة المسبقة `WAL` في `DurableJobStore`
+6. [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و `WAL`)](level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md) — `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite`)، عقود الإيجار والتسييج وطابور الرسائل الميتة (`DLQ`)، مجمّع `JoinSet`، وسجلّ الكتابة المسبقة `WAL` في `DurableJobStore`
 7. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — انتخاب متعدد الدورات، نسخ السجلات (`AppendEntries`)، تسييج القراءة، والساعات والشبكات المُحاكاة ببذرة حتمية
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 4](level-04-concurrency-and-tokio/README.md) · المشاريع المرجعية: [`examples/level-04-loom/`](examples/level-04-loom/) و[`examples/level-04-tokio/`](examples/level-04-tokio/) · مختبر البداية: [`exercises/ex-04-atomics/`](exercises/ex-04-atomics/)
@@ -158,7 +159,7 @@
 
 #### الحقن، هجمات البروتوكولات، البنية التحتية، ومصفوفة `OWASP` (6.4 – 6.7)
 
-6. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`، حقن القوالب `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، البرمجة النصية عبر المواقع `XSS` (`SVG`/سياسة أمان المحتوى `CSP`/WAF)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
+6. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`، حقن القوالب `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، البرمجة النصية عبر المواقع `XSS` (`SVG`/سياسة أمان المحتوى `CSP`/جدار الويب `WAF`)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
 7. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — تزوير الطلبات من جهة الخادم `SSRF` (`IMDSv2` و`DNS Rebinding` بـ `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`H2.CL`/`HTTP/3` وصرامة `RFC 9112/9113`)
 8. [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Deception` وتدافع الذاكرة المخبأة (`Singleflight`)، وسباقات الحزمة الواحدة وفجوة زمن الفحص والاستخدام `TOCTOU` بـ `AtomicU64` CAS و`Idempotency`
 9. [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) — `Host Header Injection`، `Open Redirect` (`/%5cevil.com`)، `CSPT`، `HPP`/`SSPP`، `Webhooks` (`HMAC` على الجسم الخام + `nonce`)، والسطح الهجومي لـ `GraphQL`
@@ -228,7 +229,7 @@
 2. [20.2 التوجيه العالمي، أسماء النطاقات، وحافة الشبكة](level-20-network-edge-and-protocols/02-routing-dns-and-edge.md) — `BGP`/`RPKI`، `Anycast`، محلّل `DNS`/`DNSSEC`، وهندسة `CDN`
 3. [20.3 بروتوكولات النقل الحديثة](level-20-network-edge-and-protocols/03-transport-tcp-udp-and-quic.md) — بروتوكول التحكم في النقل (`TCP`) و`SYN Cookies`، وبروتوكول حزم البيانات الخفيف (`UDP`)، و`QUIC` (`RFC 9000` و`0-RTT`)
 4. [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](level-20-network-edge-and-protocols/04-http-proxies-and-load-balancing.md) — `HTTP/1.1` (`CL.TE`/`TE.CL`)، `HTTP/2` (`Rapid Reset`)، `HTTP/3`، الوسيط العكسي، وموازن `P2C`
-5. [20.5 أمان طبقة النقل، التشفير ما بعد الكمّي، والأنفاق المشفّرة](level-20-network-edge-and-protocols/05-tls-pqc-and-tunnels.md) — `TLS 1.3`، `X25519MLKEM768`، `WireGuard`، `OpenVPN`، `IPsec`، و`WARP`/`MASQUE`
+5. [20.5 أمان طبقة النقل، التشفير ما بعد الكمّي، والأنفاق المشفّرة](level-20-network-edge-and-protocols/05-tls-pqc-and-tunnels.md) — `TLS 1.3`، `X25519MLKEM768`، `WireGuard`، `OpenVPN`، `IPsec`، و`WARP`/تغليف الأنفاق `MASQUE`
 6. [20.6 الجدار الناري، جدار تطبيقات الويب، والثقة الصفرية](level-20-network-edge-and-protocols/06-zero-trust-firewall-waf-and-gateway.md) — `Stateful Firewall` (`Conntrack`)، `WAF`، `Zero-Trust Access`، و`Outbound Gateway`
 7. [20.7 استدعاء الإجراء البعيد وبروتوكول النشر الخفيف](level-20-network-edge-and-protocols/07-rpc-grpc-xmlrpc-and-mqtt.md) — `RPC`، `XML-RPC`/`XXE`، `gRPC`/`Protobuf`، و`MQTT` (`QoS 0/1/2` و`ACL`)
 8. [20.8 بدائيات السحابة والحافة: الطوابير وسير العمل وتخزين `S3`](level-20-network-edge-and-protocols/08-cloud-edge-queues-workflows-and-s3.md) — الطوابير و`DLQ`، سير العمل الدائم و`Saga`، وتخزين الكائنات `S3` وتوقيع `SigV4`
@@ -275,7 +276,7 @@
 | **المستوى 10** | [Writing an OS in Rust](https://os.phil-opp.com/)، [Embedded Rust Book](https://docs.rust-embedded.org/book/)، [`embedded-hal`](https://docs.rs/embedded-hal/)، [Seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) & [Landlock](https://docs.kernel.org/userspace-api/landlock.html)، [`rustix`](https://docs.rs/rustix/) / [`cap-std`](https://docs.rs/cap-std/)، [Aya Book](https://aya-rs.dev/book/) & [Linux eBPF/XDP](https://docs.kernel.org/bpf/index.html) |
 | **المستوى 11** | [Inline Assembly](https://doc.rust-lang.org/reference/inline-assembly.html)، [Ghidra](https://ghidra-sre.org/)، [Exploit Mitigations](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [`rustls`](https://github.com/rustls/rustls)/[`quinn`](https://github.com/quinn-rs/quinn)/[Noise](https://noiseprotocol.org/)، [`io_uring`](https://kernel.dk/io_uring.pdf)/[cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)، [SLSA](https://slsa.dev/)/[OTLP](https://opentelemetry.io/docs/languages/rust/) |
 | **المستوى 12** | [High Assurance Rust](https://highassurance.rs/)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html)، [Kani Rust Verifier (AWS)](https://model-checking.github.io/kani/)، [Verus Guide](https://verus-lang.github.io/verus/guide/)، [Creusot](https://github.com/creusot-rs/creusot) & [Prusti User Guide](https://viperproject.github.io/prusti-dev/user-guide/) |
-| **المستوى 20** | [RFC 4632](https://datatracker.ietf.org/doc/html/rfc4632) / [8200](https://datatracker.ietf.org/doc/html/rfc8200) / [4443](https://datatracker.ietf.org/doc/html/rfc4443) / [6598](https://datatracker.ietf.org/doc/html/rfc6598) (`IP`/`CIDR`/`CGNAT`)، [RFC 4271](https://datatracker.ietf.org/doc/html/rfc4271) / [6811](https://datatracker.ietf.org/doc/html/rfc6811) (`BGP`/`RPKI`)، [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) / [4033](https://datatracker.ietf.org/doc/html/rfc4033) / [9111](https://datatracker.ietf.org/doc/html/rfc9111) (`DNS`/`DNSSEC`/`CDN`) |
+| **المستوى 20** | [RFC 4271](https://datatracker.ietf.org/doc/html/rfc4271) (`BGP`/`RPKI`/`DNSSEC`/`CGNAT`)، [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000) (`QUIC`/`HTTP/3`)، [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) (`TLS 1.3`/`WireGuard`/`MASQUE`)، [NIST SP 800-207](https://csrc.nist.gov/pubs/sp/800/207/final) (`Zero Trust`/`WAF`)، [MQTT v5.0](https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html) (`gRPC`/`MQTT`)، [AWS `SigV4`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv4.html) (`S3`/`DLQ`) |
 
 ---
 

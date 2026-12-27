@@ -11,7 +11,15 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 static ALLOC: CountingAllocator = CountingAllocator::new();
 
 #[test]
-fn level_20_network_edge_zero_alloc_hot_paths() {
+fn level_20_allocation_budgets_sequential() {
+    check_zero_alloc_hot_paths();
+    check_pre_auth_reject_paths();
+    check_expanded_routing_and_dns_budgets();
+    check_expanded_transport_and_tunnel_budgets();
+    check_expanded_security_and_cloud_budgets();
+}
+
+fn check_zero_alloc_hot_paths() {
     let cgnat = Ipv4Cidr::new(Ipv4Addr::new(100, 64, 0, 0), 10).expect("valid CIDR");
     let matched = ALLOC.assert_zero_allocs("Ipv4Cidr::contains", || {
         cgnat.contains(Ipv4Addr::new(100, 127, 255, 1))
@@ -93,8 +101,7 @@ fn level_20_network_edge_zero_alloc_hot_paths() {
     assert!(backoff >= 800);
 }
 
-#[test]
-fn level_20_pre_auth_reject_paths_are_zero_alloc() {
+fn check_pre_auth_reject_paths() {
     use level_20_network_edge::http_edge::{HttpEdgeError, validate_http1_framing};
     use level_20_network_edge::routing_dns_edge::{EdgeCache, RoutingEdgeError};
     use level_20_network_edge::zero_trust_security::{
@@ -152,24 +159,12 @@ fn level_20_pre_auth_reject_paths_are_zero_alloc() {
     );
 }
 
-#[test]
-fn level_20_expanded_hot_paths_stay_within_allocation_budgets() {
-    use level_20_network_edge::cloud_primitives::WorkflowEngine;
-    use level_20_network_edge::http_edge::{BackendNode, L7LoadBalancer};
-    use level_20_network_edge::ip_link::{FiveTuple, TransportProto};
+fn check_expanded_routing_and_dns_budgets() {
     use level_20_network_edge::routing_dns_edge::{
         AnycastPop, BgpOrigin, BgpRoute, CacheDecision, CacheDirectives, EdgeCache, RoaRecord,
         compute_ds_digest, decode_dns_qname, decode_dns_qname_into, select_anycast_pop,
         select_best_bgp_path, sign_rrset_mac, verify_dnssec_chain,
     };
-    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
-    use level_20_network_edge::tls_pqc_tunnels::{WireGuardCryptokeyRouter, WireGuardPeer};
-    use level_20_network_edge::transport::SynCookieEngine;
-    use level_20_network_edge::zero_trust_security::{
-        DevicePosture, FirewallAction, FirewallRule, PacketMeta, StatefulFirewall,
-        TrafficDirection, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
-    };
-    use std::net::SocketAddr;
 
     // BGP + Anycast
     let prefix = Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 0), 24).unwrap();
@@ -245,6 +240,13 @@ fn level_20_expanded_hot_paths_stay_within_allocation_budgets() {
         cache.lookup("cdn:/app.js", 120)
     });
     assert!(matches!(hit, CacheDecision::HitFresh(_)));
+}
+
+fn check_expanded_transport_and_tunnel_budgets() {
+    use level_20_network_edge::http_edge::{BackendNode, L7LoadBalancer};
+    use level_20_network_edge::tls_pqc_tunnels::{WireGuardCryptokeyRouter, WireGuardPeer};
+    use level_20_network_edge::transport::SynCookieEngine;
+    use std::net::SocketAddr;
 
     // SYN cookie verify + L7LoadBalancer + WireGuard
     let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
@@ -301,6 +303,16 @@ fn level_20_expanded_hot_paths_stay_within_allocation_budgets() {
             })
             .is_ok()
     );
+}
+
+fn check_expanded_security_and_cloud_budgets() {
+    use level_20_network_edge::cloud_primitives::WorkflowEngine;
+    use level_20_network_edge::ip_link::{FiveTuple, TransportProto};
+    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
+    use level_20_network_edge::zero_trust_security::{
+        DevicePosture, FirewallAction, FirewallRule, PacketMeta, StatefulFirewall,
+        TrafficDirection, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
+    };
 
     // StatefulFirewall + WAF + ZeroTrust allow + extract_tag_inner + WorkflowEngine replay
     let mut fw = StatefulFirewall::new(

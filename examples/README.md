@@ -4,7 +4,7 @@
 
 يوضّح الجدول أدناه الحزم الـ 30 (المستويات 1–12 والمستوى 20 بما فيها `level-01-basics` و`level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
-> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (5 مختبرات بـ `[dependencies]` فارغ، و`ex-01-ownership` بتبعية `ex-guard-kit` اختيارية تحت `strict-guards`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
+> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (6 مختبرات بـ `[dependencies]` فارغ، و`ex-01-ownership` بتبعية `ex-guard-kit` اختيارية تحت `strict-guards`، و5 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` و`trybuild` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
 
 ## محتوى مساحة العمل (30 حزمة)
 

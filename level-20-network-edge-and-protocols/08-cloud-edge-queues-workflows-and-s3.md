@@ -2,7 +2,7 @@
 
 لا تكتمل هندسة الحافة والخدمات الموزّعة بالشبكة وحدها؛ إذ تحتاج الأنظمة الحديثة إلى ثلاث بدائيات سحابية أساسية لفصل الأحمال وضمان المتانة: **الطوابير غير المتزامنة (`Queues`)** مع **طابور الرسائل الميتة (`DLQ`)**، و**محرّكات سير العمل الدائم (`Durable Workflows`)**، و**تخزين الكائنات (`S3 Object Storage`)** مع **الروابط مسبقة التوقيع (`SigV4 Presigned URLs`)**.
 
-**خريطة الدرس:** قرار الطابور ومهلة الظهور و`DLQ` في 12 سطرًا ← الطوابير والضغط العكسي وعزل الرسائل السامة ← سير العمل الدائم وإعادة التشغيل الحتمية ونمط `Saga` ← تخزين الكائنات `S3` والرفع متعدد الأجزاء وسلامة `SHA-256` ← توقيع `AWS SigV4` والروابط مسبقة التوقيع وحظر الوصول العام ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** قرار الطابور ومهلة الظهور و`DLQ` في 15 سطرًا ← الطوابير والضغط العكسي وعزل الرسائل السامة ← سير العمل الدائم وإعادة التشغيل الحتمية ونمط `Saga` ← تخزين الكائنات `S3` والرفع متعدد الأجزاء وسلامة `SHA-256` ← توقيع `AWS SigV4` والروابط مسبقة التوقيع وحظر الوصول العام ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
 
 ## البوابة الأولى: مهلة الظهور (`Visibility Timeout`) وطابور الرسائل الميتة (`DLQ`)
 
@@ -184,7 +184,6 @@ let attempts = 3u32;
 let max_attempts = 3u32;
 let to_dlq = attempts >= max_attempts;
 println!("move_to_dlq={to_dlq}");
-// move_to_dlq=true
 ```
 
 <details>
@@ -198,7 +197,7 @@ println!("move_to_dlq={to_dlq}");
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
-بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs).
+بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) ووحدة التوقيع [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs).
 
 ---
 
