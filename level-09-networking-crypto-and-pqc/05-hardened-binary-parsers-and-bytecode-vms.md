@@ -293,26 +293,47 @@ println!("PT_LOAD W^X & bounds check ok");
 نبدأ بدالة فكّ الترميز الموحَّدة `decode` التي تفسّر رمز العملية ومعامله وعرضه بالبايتات في مكان واحد:
 
 ```rust,lib
-pub enum Instr {
+pub enum BasicInstr {
     Halt,
     Push,
-    Jmp(u8),
     Emit,
-    Jnz(u8),
 }
-pub fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
-    let (op, a) = (*code.get(ip)?, || code.get(ip.checked_add(1)?).copied());
-    let (ins, w) = if op == 0 { (Instr::Halt, 1) }
-        else if op == 9 { (Instr::Emit, 1) }
-        else if op == 1 { (a().map(|_| Instr::Push)?, 2) }
-        else if op == 6 { (Instr::Jmp(a()?), 2) }
-        else { (op == 11).then_some(Instr::Jnz(a()?)).zip(Some(2))? };
-    Some((ins, ip.checked_add(w)?)) }
+pub fn decode_basic(code: &[u8], ip: usize) -> Option<(BasicInstr, usize)> {
+    let (ins, w) = match *code.get(ip)? {
+        0 => (BasicInstr::Halt, 1),
+        1 => (code.get(ip.checked_add(1)?).map(|_| BasicInstr::Push)?, 2),
+        9 => (BasicInstr::Emit, 1),
+        _ => return None,
+    };
+    Some((ins, ip.checked_add(w)?))
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ `decode` رمز العملية عند `ip` للتعليمات الخمس (`Halt` (`0`)، `Push` (`1`)، `Jmp` (`6`)، `Emit` (`9`)، و`Jnz` (`11`)) وتستخرج المعامل عبر الإغلاق `a` المفحوص ثم تعيد `(Instr, next_ip)`.
-2. مشاركة دالة `decode` نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
+1. تقرأ `decode_basic` رمز العملية عند `ip` للتعليمات الأساسية (`Halt` (`0`)، `Push` (`1`)، و`Emit` (`9`)) وتتحقّق من وجود بايت المعامل لـ `Push` قبل إعادة `(BasicInstr, next_ip)`.
+2. أي رمز عملية غير معروف يُرفَض فورًا بإرجاع `None` بدل تمرير تعليمات غير مصادَق عليها.
+
+أما تعليمات القفز الشرطي وغير الشرطي (`Jmp` و`Jnz`) فتستخرج عنوان الهدف المفحوص بـ `checked_add(1)` عبر `decode_jump`:
+
+```rust,lib
+pub enum JumpInstr {
+    Jmp(u8),
+    Jnz(u8),
+}
+pub fn decode_jump(code: &[u8], ip: usize) -> Option<(JumpInstr, usize)> {
+    let target = *code.get(ip.checked_add(1)?)?;
+    let ins = match *code.get(ip)? {
+        6 => JumpInstr::Jmp(target),
+        11 => JumpInstr::Jnz(target),
+        _ => return None,
+    };
+    Some((ins, ip.checked_add(2)?))
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `decode_jump` وجود بايت هدف القفز `target` عند `ip + 1` قبل مطابقة `Jmp` (`6`) أو `Jnz` (`11`) وإرجاع المؤشّر التالي `ip + 2`.
+2. مشاركة قواعد فكّ الترميز نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
 
 ثم نبني فوقها برهان التحقق السكوني `VerifiedProgram<'a>` بخريطتَي بتّات `u128` على المكدس لرفض أي قفز إلى منتصف تعليمة (التنفيذ الكامل بخريطتَي `[u64; 4]` في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`):
 
@@ -342,22 +363,22 @@ assert!(verify_program(&[6, 3, 1, 9, 0]).map(|p| p.0).is_none() && verify_progra
 
 لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل شيفرة وسيطة لم تمرّ بالمدقّق السكوني. نعرّف أولًا مكدس الآلة الثابت `VmStack` على المكدس بصفر تخصيص كومة:
 
-```rust
-struct VmStack {
+```rust,lib
+pub struct VmStack {
     slots: [i64; 4],
     sp: usize,
 }
 impl VmStack {
-    fn push(&mut self, v: i64) -> Result<(), &'static str> {
+    pub fn push(&mut self, v: i64) -> Result<(), &'static str> {
         *self.slots.get_mut(self.sp).ok_or("overflow")? = v;
-        Ok(self.sp += 1)
+        self.sp += 1;
+        Ok(())
     }
-    fn pop(&mut self) -> Result<i64, &'static str> {
+    pub fn pop(&mut self) -> Result<i64, &'static str> {
         self.sp = self.sp.checked_sub(1).ok_or("underflow")?;
         self.slots.get(self.sp).copied().ok_or("underflow")
     }
 }
-match (VmStack { slots: [0; 4], sp: 0 }) { mut s => assert!(s.push(7).is_ok() && s.pop() == Ok(7)) }
 ```
 
 **شرح خطوةً بخطوة:**

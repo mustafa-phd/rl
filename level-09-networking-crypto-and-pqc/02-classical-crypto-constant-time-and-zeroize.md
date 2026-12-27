@@ -580,7 +580,7 @@ pub fn open_in_place(cipher: &Aes256Gcm, base_nonce: &SecretKeyBytes<12>,
 **شرح خطوةً بخطوة:**
 1. ترفض `open_in_place` الحزم المكررة أو الأقصر من `AES_GCM_TAG_LEN` قبل لمس الـ `Nonce` أو محرك التشفير.
 2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `base_nonce.as_bytes()` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `cipher.decrypt_in_place`.
-3. لا تُحدّث `last` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
+3. لا تُحدّث `last` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم نافذة مقاومة الإعادة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
@@ -659,8 +659,8 @@ pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض البوابات المحلية قبل `KMS` أي سجل يتجاوز `RecordIdTooLarge` أو يخالف الفتحة (`SlotIdMismatch`) أو يتجاوز `CiphertextTooLarge` قبل أي اتصال خارجي بـ `kms.unwrap_dek`.
-2. وبعد فك تغليف `dek` في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، تشتق `open_record` مفتاح التشفير ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` وتقارنه بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
+1. ترفض `open_record` محليًا قبل أي اتصال خارجي بـ `KMS` أي سجل يتجاوز `RecordIdTooLarge` أو يخالف الفتحة (`SlotIdMismatch`) أو يتجاوز `CiphertextTooLarge`.
+2. في التنفيذ المرجعي الكامل بـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، يتبع هذه البوابات المحلية فكّ تغليف مفتاح البيانات ثم التحقّق من التزام `CMT-4` بزمن ثابت قبل فك تشفير `Aes256Gcm`.
 
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 

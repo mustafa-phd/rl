@@ -116,12 +116,12 @@ assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").unwrap().key_id(), "9f2a");
 
 ```rust
 mod gate {
-    pub struct Handshaking(());
+    pub struct Handshaking;
     pub struct Authenticated(());
     pub struct ServerGate([u8; 32]); // الوسم المتوقَّع حالة خاصة مملوكة للخادم
     impl ServerGate {
-        pub fn new(expected: [u8; 32]) -> (Self, Handshaking) {
-            (Self(expected), Handshaking(()))
+        pub fn new(expected: [u8; 32]) -> Self {
+            Self(expected)
         }
         pub fn verify(&self, s: Handshaking, tag: &[u8]) -> Result<Authenticated, Handshaking> {
             let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | (e ^ t)); // subtle
@@ -129,7 +129,7 @@ mod gate {
         }
     }
 }
-match gate::ServerGate::new([0x5A; 32]) { (g, h) => assert!(g.verify(h, &[0x5A; 32]).is_ok()) }
+assert!(gate::ServerGate::new([0x5A; 32]).verify(gate::Handshaking, &[0x5A; 32]).is_ok());
 ```
 
 **شرح خطوةً بخطوة:**

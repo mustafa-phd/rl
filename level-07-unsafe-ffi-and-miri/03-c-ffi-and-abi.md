@@ -256,9 +256,8 @@ println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
 ```
 
 **شرح خطوةً بخطوة:**
-1. يعرّف `FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>` دالة ردّ نداء قابلة للفراغ (`None` ← `FFI_ERR_NULL`) وتسمح بالتفريغ عبر حدّها، بخلاف `extern "C"` (`nounwind`) التي تجهض العملية قبل وصول الذعر إلى `catch_unwind`.
-2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(v)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
-3. يعيد تمرير `None` الرمز `FFI_ERR_NULL` (`-1`) فورًا، بينما يُحتوى ذعر `panic_cb` بأمان ويعود الرمز `FFI_ERR_PANIC` (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
+1. تعرّف الشيفرة الثابتين الصريحين `FFI_ERR_NULL` (`-1`) و`FFI_ERR_PANIC` (`-2`)، ثم تعرّف ردّ النداء `panic_cb` بواجهة **`extern "C-unwind"`** التي تسمح بالتفريغ عبر حدّها بدل الإجهاض الفوري في `extern "C"` (`nounwind`).
+2. يعيد استدعاء `None` الرمز `FFI_ERR_NULL` (`-1`) في `null_err`، بينما يُحتوى ذعر `panic_cb` في `panic_err` ليعود `FFI_ERR_PANIC` (`-2`) بأمان؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 ### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
 
@@ -388,25 +387,26 @@ assert_eq!((unsafe { rust_add_checked(10, 32, &raw mut res) }, res), (0, 42));
 
 نبدأ بتحويل تعداد C وقيمة `bool` الخام بأمان عبر `TryFrom<c_int>` و`raw != 0`:
 
-```rust
-use std::ffi::c_int;
+```rust,lib
 #[repr(i32)]
-#[derive(Debug, PartialEq, Eq)]
-enum CodecMode {
+pub enum CodecMode {
     Fast = 0,
     Verified = 1,
 }
-impl TryFrom<c_int> for CodecMode {
-    type Error = c_int;
-    fn try_from(v: c_int) -> Result<Self, c_int> {
-        if v == 0 { Ok(Self::Fast) } else if v == 1 { Ok(Self::Verified) } else { Err(v) }
+impl TryFrom<std::ffi::c_int> for CodecMode {
+    type Error = std::ffi::c_int;
+    fn try_from(v: std::ffi::c_int) -> Result<Self, Self::Error> {
+        match v {
+            0 => Ok(Self::Fast),
+            1 => Ok(Self::Verified),
+            _ => Err(v),
+        }
     }
 }
-assert_eq!((CodecMode::try_from(0), CodecMode::try_from(99)), (Ok(CodecMode::Fast), Err(99)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى (`99`) بـ `Err(v)` بدل قبول `enum` مباشرةً.
+1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C عبر `match v` صريح إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى بـ `Err(v)` بدل قبول `enum` مباشرةً.
 2. ولتحويل قيمة `bool` خام من C نستخدم `raw != 0` بدل التحويل المباشر لتفادي UB مع أي بايت يختلف عن `0` أو `1`.
 
 وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:

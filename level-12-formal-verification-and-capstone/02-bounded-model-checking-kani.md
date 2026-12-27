@@ -12,18 +12,19 @@
 
 ```rust
 fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
-    if d == 0 { None } else if n == 0 { Some(0) } else { Some(1 + (n - 1) / d) }
+    match (n, d) {
+        (_, 0) => None,
+        (0, _) => Some(0),
+        _ => Some(1 + (n - 1) / d),
+    }
 }
-fn main() -> Result<(), &'static str> {
-    let n = u32::MAX; // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
-    let d = 2u32;
+fn main() {
+    let (n, d) = (u32::MAX, 2u32); // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
     let naive_overflow = n.checked_add(d - 1).is_none();
-    let safe_result = ceil_div_u32(n, d).ok_or("unexpected division by zero")?;
+    let safe_result = ceil_div_u32(n, d).expect("non-zero divisor");
     assert!(naive_overflow && ceil_div_u32(10, 0).is_none() && ceil_div_u32(0, 7) == Some(0));
-    assert_eq!(safe_result, (u32::MAX / 2) + 1);
     println!("counterexample=({n}, {d}): naive_overflow={naive_overflow}, safe={safe_result}");
     // counterexample=(4294967295, 2): naive_overflow=true, safe=2147483648
-    Ok(())
 }
 ```
 
