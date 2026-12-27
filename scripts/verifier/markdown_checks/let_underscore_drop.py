@@ -119,8 +119,17 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 
-_INLINE_CODE_STRIP_RE = re.compile(r"`[^`]*`")
+_INLINE_CODE_STRIP_RE = re.compile(r"`([^`]*)`")
+_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 _URL_STRIP_RE = re.compile(r"https?://\S+")
+
+
+def _strip_non_arabic_inline_code(text: str) -> str:
+    """Strip non-Arabic inline code spans while preserving Arabic inline backtick spans for calque scanning."""
+    return _INLINE_CODE_STRIP_RE.sub(
+        lambda m: f" {m.group(1)} " if _ARABIC_CHAR_RE.search(m.group(1)) else " ",
+        text,
+    )
 
 
 _FENCED_TEXT_INFO_TOKENS = frozenset({"text", "txt", "plaintext"})
@@ -189,7 +198,7 @@ def _check_arabic_terminology_text(
                     f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
                 )
 
-    prose_only = _URL_STRIP_RE.sub(" ", _INLINE_CODE_STRIP_RE.sub(" ", text))
+    prose_only = _URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
     for rule in CONTEXT_AWARE_CALQUE_RULES:
         if fenced_kind in ("text", "bash_comment"):
             if rule.scope != SCOPE_MARKDOWN_AND_FENCED_BLOCKS:

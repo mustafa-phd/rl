@@ -4,7 +4,7 @@
 
 والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`Parameterized SQL`)، وقوائم سماح مغلقة (`enum`)، وتمرير وسائط العمليات كمصفوفة (`Command::arg`)، وترميز سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد للصور المرفوعة.
 
-**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` في `Axum` ← الاستعلامات المعلَّمة (`libsql`) ← قوائم سماح `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` (`XSS`) ← ترميز سلاسل `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` ← قراءة أبعاد `JPEG` من `SOF` ← منع `SSTI` بقوالب `Askama` المترجَمة وقت البناء ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** هجوم `SQLi` و`SVG` في `Axum` ← استعلامات معلَّمة (`libsql`) ← `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` ضد البرمجة النصية عبر المواقع (`XSS`) ← ترميز `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` ← أبعاد `JPEG SOF` ← منع `SSTI` بـ `Askama` ← الملحق.
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميز `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -611,6 +611,24 @@ assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 1. تتحقق `parse_jpeg_sof` من `SOI` وتتخطى بايتات الحشو المتكررة `0xFF` وعلامات `RST0..RST7`/`TEM` المستقلة وترفض العلامات غير الصالحة (`0x00 | 0xD8`) أو نهاية الصورة قبل إيجاد `SOF`.
 2. تتخطى `APP0` بـ `checked_add(len)` مع اشتراط `len >= 2` ثم تقرأ الأبعاد `(w, h)` من أول علامة `SOF` حقيقية وترفض أي `SOF` مبتور (`len < 7`).
 
+وتلفّ `validate_upload` فحص اسم الملف وسقف الحجم مع `jpeg_sof_dims` قبل إرجاع ترويسات التنزيل الآمن (`image/jpeg`، `attachment`، `nosniff`):
+```rust
+fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    if b.len() < 11 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
+    let (m, len) = (b[3], u16::from_be_bytes([b[4], b[5]]) as usize);
+    if matches!(m, 0x00 | 0xD8) || m != 0xC0 || len < 7 { return Err("bad SOF"); }
+    Ok((u16::from_be_bytes([b[9], b[10]]) as u32, u16::from_be_bytes([b[7], b[8]]) as u32))
+}
+fn validate_upload(
+    name: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64,
+) -> Result<(&'static str, &'static str, &'static str), &'static str> {
+    if name.is_empty() || name.contains("..") || bytes.len() > max_bytes { return Err("bad"); }
+    let (w, h) = jpeg_sof_dims(bytes)?;
+    if (w as u64).saturating_mul(h as u64) > max_pixels { return Err("pixels"); }
+    Ok(("image/jpeg", "attachment", "nosniff"))
+}
+```
+
 ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:
 
 ```rust
@@ -637,7 +655,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 
 - **أنواع `SQLi`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و **`Second-Order SQLi`** (حيث تُقرأ قيمة من قاعدتك نفسها وتُدمج في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى DTO صارم لرفض كائنات `$ne`/`$gt`.
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل تقييم القوالب ديناميكيًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
-- **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
+- **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
 
 ### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
 

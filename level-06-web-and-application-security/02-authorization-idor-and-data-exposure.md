@@ -1,8 +1,8 @@
 # 6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)
 
-تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
+تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / معيار `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** هجوم `IDOR`/`BOLA` عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد `EXIF`/`GPS` ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA`/`BFLA`).
+**خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد `EXIF`/`GPS` ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA`/`BFLA`).
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
@@ -555,16 +555,17 @@ assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(5));
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::injection::{has_jpeg_exif_metadata, strip_jpeg_exif_metadata};
+fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    strip_jpeg_exif_metadata(data).map_err(|_| "malformed jpeg")
+}
 #[test]
 fn strip_exif_preserves_sos_and_rejects_trailing() {
     let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, 1, 2,
         0xFF, 0xDA, 0, 4, 0, 0, 0x12, 0xFF, 0x00, 0xFF, 0xD0, 0xFF, 0xD9];
-    assert!(has_jpeg_exif_metadata(&jpg));
-    let clean = strip_jpeg_exif_metadata(&jpg).unwrap();
-    assert!(!has_jpeg_exif_metadata(&clean));
+    let clean = strip_jpeg_app1_segments(&jpg).unwrap();
+    assert!(has_jpeg_exif_metadata(&jpg) && !has_jpeg_exif_metadata(&clean));
     assert!(clean.ends_with(&[0xFF, 0xD9]));
-    let trailing = [0xFF, 0xD8, 0xFF, 0xD9, 0x41];
-    assert!(strip_jpeg_exif_metadata(&trailing).is_err());
+    assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, 0x41]).is_err());
 }
 ```
 

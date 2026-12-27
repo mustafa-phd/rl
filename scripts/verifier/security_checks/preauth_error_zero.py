@@ -284,11 +284,15 @@ def verify_policy_struct_encapsulation_guardrails(
         if brace_idx != -1:
             body_slice = st_slice[brace_idx + 1 :]
             m = _STRUCT_PUB_FIELD_RE.search(body_slice)
-            if m is not None:
-                line_no = filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
+            if m is not None or any(f.visibility != "private" for f in st.fields):
+                line_no = (
+                    filtered_raw.count("\n", 0, st_start + brace_idx + 1 + m.start()) + 1
+                    if m is not None
+                    else st.start_line
+                )
                 errors.append(
                     f"{rel_posix}:{line_no}: policy-struct-encapsulation lint: security "
-                    f"policy/limits/handle struct `{st.name}` exposes `pub` field(s); make fields "
+                    f"policy/limits/handle/config struct `{st.name}` exposes `pub` field(s); make fields "
                     "private and validate bounds in a constructor"
                 )
             continue

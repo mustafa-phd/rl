@@ -25,7 +25,20 @@ from .extract_challenge_requested import (
 )
 from .lesson_exercise_anti import (
     _CHALLENGE_BACKTICK_RE,
+    _CHALLENGE_BARE_PREFIX_RE,
     _CHALLENGE_DETAILS_OPEN_RE,
+    _CHALLENGE_FN_PREFIX_RE,
+    _CHALLENGE_HELPER_BEFORE_RE,
+    _CHALLENGE_IMPL_HEADER_RE,
+    _CHALLENGE_QUALIFIED_PREFIX_RE,
+    _CHALLENGE_SELF_PARAM_RE,
+    _CHALLENGE_TRAIT_CTX_BEFORE_RE,
+    _CHALLENGE_TRAIT_INLINE_RE,
+    _CHALLENGE_TYPED_PARAM_RE,
+    _CHALLENGE_TYPE_CTX_AFTER_RE,
+    _CHALLENGE_TYPE_CTX_BEFORE_RE,
+    _CHALLENGE_TYPE_IDENT_RE,
+    _split_balanced_parens,
     extract_lesson_challenge_prompt,
 )
 
@@ -49,6 +62,39 @@ _COPY_NEGATION_RE = re.compile(
 _MULTIWORD_PASCAL_RE = re.compile(r"^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$")
 _RUST_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _STD_PATH_PREFIX_RE = re.compile(r"\b(?:std|core|alloc)::(?:[a-z_][a-z0-9_]*::)+")
+_MOD_PATH_PREFIX_RE = re.compile(r"\b(?:[a-z_][a-z0-9_]*::)+(?=[A-Z])")
+_LIFETIME_REF_RE = re.compile(r"&'[a-z_][a-z0-9_]*\s+")
+_LIFETIME_GENERIC_RE = re.compile(r"<'[a-z_][a-z0-9_]*(?:,\s*)?")
+
+
+def _split_top_level_args(inner: str) -> List[str]:
+    parts, cur, d_a, d_p, d_b = [], [], 0, 0, 0
+    for ch in inner:
+        if ch == "<": d_a += 1
+        elif ch == ">" and d_a > 0: d_a -= 1
+        elif ch == "(": d_p += 1
+        elif ch == ")" and d_p > 0: d_p -= 1
+        elif ch == "[": d_b += 1
+        elif ch == "]" and d_b > 0: d_b -= 1
+        elif ch == "," and d_a == 0 and d_p == 0 and d_b == 0:
+            if (p := "".join(cur).strip()): parts.append(p)
+            cur = []
+            continue
+        cur.append(ch)
+    if (p := "".join(cur).strip()): parts.append(p)
+    return parts
+
+
+def _split_generic_type(ty: str) -> Optional[Tuple[str, List[str]]]:
+    lt = ty.find("<")
+    if lt == -1 or not ty.endswith(">"):
+        return None
+    depth = 0
+    for idx in range(lt, len(ty)):
+        depth += (1 if ty[idx] == "<" else -1 if ty[idx] == ">" else 0)
+        if depth == 0 and idx != len(ty) - 1:
+            return None
+    return (ty[:lt].strip(), _split_top_level_args(ty[lt + 1 : -1])) if depth == 0 else None
 
 
 def _canonicalize_return_type(
@@ -65,6 +111,27 @@ def _canonicalize_return_type(
     return norm
 
 
+def _canonicalize_param_type(ty: str, owner_type: Optional[str] = None) -> str:
+    norm = _canonicalize_return_type(ty, owner_type=owner_type)
+    norm = _MOD_PATH_PREFIX_RE.sub("", norm)
+    norm = _LIFETIME_REF_RE.sub("&", norm)
+    norm = _LIFETIME_GENERIC_RE.sub("<", norm).replace("<>", "")
+    return norm
+
+
+def _types_match_with_wildcards(exp_norm: str, act_norm: str) -> bool:
+    if exp_norm == "_" or exp_norm == act_norm:
+        return True
+    exp_gen = _split_generic_type(exp_norm)
+    act_gen = _split_generic_type(act_norm)
+    if exp_gen is not None and act_gen is not None:
+        exp_base, exp_args = exp_gen
+        act_base, act_args = act_gen
+        if exp_base == act_base and len(exp_args) == len(act_args):
+            return all(_types_match_with_wildcards(ea, aa) for ea, aa in zip(exp_args, act_args))
+    return False
+
+
 def _return_types_compatible(
     expected: str,
     actual: Optional[str],
@@ -73,14 +140,118 @@ def _return_types_compatible(
     """Return True if `actual` return type matches `expected` under AST normalization."""
     exp_norm = _canonicalize_return_type(expected, owner_type=owner_type)
     act_norm = _canonicalize_return_type(actual, owner_type=owner_type)
-    if exp_norm == act_norm:
-        return True
-    # Allow `Result<T, E>` vs `Result<T, CustomErr>` when prompt wrote `Result<T, _>` or generic.
-    exp_base = exp_norm.split("<", 1)[0]
-    act_base = act_norm.split("<", 1)[0]
-    if exp_base == act_base and ("_" in exp_norm):
-        return True
-    return False
+    return _types_match_with_wildcards(exp_norm, act_norm)
+
+
+def _parse_prompt_param_types(params: str) -> Optional[Tuple[str, ...]]:
+    cleaned = params.strip()
+    if not cleaned or "..." in cleaned:
+        return None
+    out: List[str] = []
+    for item in _split_top_level_args(cleaned):
+        if _CHALLENGE_SELF_PARAM_RE.match(item):
+            continue
+        if ":" not in item:
+            return None
+        ty = item.split(":", 1)[1].strip()
+        if not ty:
+            return None
+        out.append(_normalize_rust_type_str(ty))
+    return tuple(out) if out else None
+
+
+def _extract_challenge_requested_params(
+    prompt: str,
+) -> Tuple[Dict[str, Tuple[str, ...]], Dict[Tuple[str, str], Tuple[str, ...]], Dict[Tuple[str, str], Tuple[str, ...]]]:
+    free_p: Dict[str, Tuple[str, ...]] = {}
+    impl_p: Dict[Tuple[str, str], Tuple[str, ...]] = {}
+    trait_p: Dict[Tuple[str, str], Tuple[str, ...]] = {}
+    ctx: Optional[Tuple[str, ...]] = None
+
+    def _rec(name: str, params: str, rest: str) -> None:
+        pts = None if name == "main" else _parse_prompt_param_types(params)
+        if pts is None:
+            return
+        if bool(_CHALLENGE_SELF_PARAM_RE.match(params)) or (bool(re.search(r"\bSelf\b", rest)) and ctx is not None):
+            if ctx is not None:
+                if ctx[0] in ("trait", "impl_trait"): trait_p.setdefault((ctx[1], name), pts)
+                if ctx[0] == "type": impl_p.setdefault((ctx[1], name), pts)
+                elif ctx[0] == "impl_trait": impl_p.setdefault((ctx[2], name), pts)
+        else:
+            free_p.setdefault(name, pts)
+
+    for m in _CHALLENGE_BACKTICK_RE.finditer(prompt):
+        span = m.group(1).strip()
+        before, after = prompt[max(0, m.start() - 60) : m.start()].rstrip(), prompt[m.end() : min(len(prompt), m.end() + 30)].lstrip()
+        if (m_trait := _CHALLENGE_TRAIT_INLINE_RE.match(span)) is not None:
+            ctx = ("trait", m_trait.group(1))
+            for m_fn in re.finditer(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\(", m_trait.group(2)):
+                sp = _split_balanced_parens(m_trait.group(2), m_fn.end() - 1)
+                if sp and m_fn.group(1) != "main" and (pts := _parse_prompt_param_types(sp[0])) is not None:
+                    trait_p.setdefault((m_trait.group(1), m_fn.group(1)), pts)
+        elif (m_impl := _CHALLENGE_IMPL_HEADER_RE.match(span)) is not None:
+            ctx = ("impl_trait", m_impl.group(1), m_impl.group(2)) if m_impl.group(1) else ("type", m_impl.group(2))
+        elif (m_type := _CHALLENGE_TYPE_IDENT_RE.match(span)) is not None and "::" not in span and "(" not in span.split("{", 1)[0]:
+            tname = m_type.group(1) or m_type.group(2)
+            if _CHALLENGE_TRAIT_CTX_BEFORE_RE.search(before): ctx = ("trait", tname)
+            elif _CHALLENGE_TYPE_CTX_BEFORE_RE.search(before) or _CHALLENGE_TYPE_CTX_AFTER_RE.match(after): ctx = ("type", tname)
+        elif (m_fn := _CHALLENGE_FN_PREFIX_RE.match(span)) is not None:
+            if (sp := _split_balanced_parens(span, m_fn.end() - 1)) is not None: _rec(m_fn.group(1), sp[0], sp[1])
+        elif (m_qual := _CHALLENGE_QUALIFIED_PREFIX_RE.match(span)) is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            if (sp := _split_balanced_parens(span, m_qual.end() - 1)) is not None and m_qual.group(2) != "main":
+                if (pts := _parse_prompt_param_types(sp[0])) is not None:
+                    impl_p.setdefault((m_qual.group(1), m_qual.group(2)), pts)
+        elif (m_bare := _CHALLENGE_BARE_PREFIX_RE.match(span)) is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            sp = _split_balanced_parens(span, m_bare.end() - 1)
+            if sp is not None and (_CHALLENGE_SELF_PARAM_RE.match(sp[0]) or _CHALLENGE_TYPED_PARAM_RE.search(sp[0])):
+                _rec(m_bare.group(1), sp[0], sp[1])
+    return free_p, impl_p, trait_p
+
+
+def _params_compatible(
+    expected: Tuple[str, ...],
+    actual: Tuple[str, ...],
+    owner_type: Optional[str] = None,
+) -> bool:
+    act_non_self = tuple(p for p in actual if not _CHALLENGE_SELF_PARAM_RE.match(p.strip()))
+    if len(expected) != len(act_non_self):
+        return False
+    return all(
+        _types_match_with_wildcards(
+            _canonicalize_param_type(e, owner_type=owner_type),
+            _canonicalize_param_type(a, owner_type=owner_type),
+        )
+        for e, a in zip(expected, act_non_self)
+    )
+
+
+def _check_sig_parity(
+    rel_md: str,
+    challenge_line_no: int,
+    label: str,
+    exp_ret: Optional[str],
+    exp_params: Optional[Tuple[str, ...]],
+    actual_sigs: Sequence[Tuple[Tuple[str, ...], Optional[str]]],
+    errors: List[str],
+    owner_type: Optional[str] = None,
+) -> None:
+    if exp_ret is not None and not any(
+        _return_types_compatible(exp_ret, act_ret, owner_type=owner_type) for _, act_ret in actual_sigs
+    ):
+        got = ", ".join(r or "()" for _, r in actual_sigs)
+        errors.append(
+            f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
+            f"`{label}` return type mismatch in `<details>` solution (expected `-> {exp_ret}`, found `{got}`)"
+        )
+    if exp_params is not None and not any(
+        _params_compatible(exp_params, act_p, owner_type=owner_type) for act_p, _ in actual_sigs
+    ):
+        got_p = ", ".join(f"({', '.join(p)})" for p, _ in actual_sigs)
+        errors.append(
+            f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
+            f"`{label}` parameter signature mismatch in `<details>` solution "
+            f"(expected `({', '.join(exp_params)})`, found `{got_p}`)"
+        )
 
 
 def _extract_details_spans_in_range(
@@ -162,39 +333,33 @@ def _extract_appendix_spans(text: str) -> List[Tuple[int, int]]:
     return spans
 
 
+_SigList = List[Tuple[Tuple[str, ...], Optional[str]]]
+
+
 def _collect_solution_ast_signatures(
     blocks: Sequence[object],
-) -> Tuple[
-    Dict[str, List[Optional[str]]],
-    Dict[Tuple[str, str], List[Optional[str]]],
-    Dict[Tuple[str, str], List[Optional[str]]],
-]:
-    """Index free functions, impl methods, and trait methods (with return types) from blocks."""
-    free_defs: Dict[str, List[Optional[str]]] = {}
-    impl_defs: Dict[Tuple[str, str], List[Optional[str]]] = {}
-    trait_defs: Dict[Tuple[str, str], List[Optional[str]]] = {}
+) -> Tuple[Dict[str, _SigList], Dict[Tuple[str, str], _SigList], Dict[Tuple[str, str], _SigList]]:
+    """Index free functions, impl methods, and trait methods (with param/return types) from blocks."""
+    free_defs: Dict[str, _SigList] = {}
+    impl_defs: Dict[Tuple[str, str], _SigList] = {}
+    trait_defs: Dict[Tuple[str, str], _SigList] = {}
 
     for block in blocks:
         sym_idx = symbol_index_via_audit(block.body)
         if not sym_idx.parse_ok:
             continue
         for fn in sym_idx.functions:
+            sig = (tuple(fn.param_types), fn.return_type)
             if fn.kind == "free":
-                free_defs.setdefault(fn.name, []).append(fn.return_type)
+                free_defs.setdefault(fn.name, []).append(sig)
             elif fn.kind == "impl" and fn.owner:
-                impl_defs.setdefault((fn.owner, fn.name), []).append(fn.return_type)
+                impl_defs.setdefault((fn.owner, fn.name), []).append(sig)
                 if fn.in_trait_impl:
                     for imp in sym_idx.impls:
-                        if (
-                            imp.trait_name
-                            and imp.self_ty == fn.owner
-                            and imp.start_line <= fn.start_line <= imp.end_line
-                        ):
-                            trait_defs.setdefault((imp.trait_name, fn.name), []).append(
-                                fn.return_type
-                            )
+                        if imp.trait_name and imp.self_ty == fn.owner and imp.start_line <= fn.start_line <= imp.end_line:
+                            trait_defs.setdefault((imp.trait_name, fn.name), []).append(sig)
             elif fn.kind == "trait" and fn.owner:
-                trait_defs.setdefault((fn.owner, fn.name), []).append(fn.return_type)
+                trait_defs.setdefault((fn.owner, fn.name), []).append(sig)
 
     return free_defs, impl_defs, trait_defs
 
@@ -248,74 +413,48 @@ def verify_lesson_challenge_solution_parity(
                 continue
 
             free_defs, impl_defs, trait_defs = _collect_solution_ast_signatures(solution_blocks)
+            req_free_p, req_impl_p, req_trait_p = _extract_challenge_requested_params(prompt)
             rel_md = md_file.relative_to(repo_root).as_posix()
 
             for fn_name, exp_ret in sorted(req_free.items()):
-                if fn_name not in free_defs:
-                    # Also check if defined as an impl/trait method with the same name when prompt omitted receiver
-                    method_rets = [
-                        r
-                        for (_, m_name), rets in impl_defs.items()
-                        if m_name == fn_name
-                        for r in rets
-                    ]
-                    if not method_rets:
-                        errors.append(
-                            f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                            f"`<details>` solution is missing requested free function `fn {fn_name}`"
-                        )
-                        continue
-                    actual_rets = method_rets
-                else:
-                    actual_rets = free_defs[fn_name]
-                if exp_ret is not None and not any(
-                    _return_types_compatible(exp_ret, act) for act in actual_rets
-                ):
-                    got = ", ".join(r or "()" for r in actual_rets)
+                actual_sigs = free_defs.get(fn_name) or [
+                    sig for (_, m_name), sigs in impl_defs.items() if m_name == fn_name for sig in sigs
+                ]
+                if not actual_sigs:
                     errors.append(
                         f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`fn {fn_name}` return type mismatch in `<details>` solution "
-                        f"(expected `-> {exp_ret}`, found `{got}`)"
+                        f"`<details>` solution is missing requested free function `fn {fn_name}`"
                     )
+                    continue
+                _check_sig_parity(
+                    rel_md, challenge_line_no, f"fn {fn_name}", exp_ret, req_free_p.get(fn_name), actual_sigs, errors
+                )
 
             for (type_name, method_name), exp_ret in sorted(req_impl.items()):
-                actual_rets = impl_defs.get((type_name, method_name))
-                if not actual_rets:
+                actual_sigs = impl_defs.get((type_name, method_name))
+                if not actual_sigs:
                     errors.append(
                         f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`<details>` solution is missing requested impl method "
-                        f"`{type_name}::{method_name}`"
+                        f"`<details>` solution is missing requested impl method `{type_name}::{method_name}`"
                     )
                     continue
-                if exp_ret is not None and not any(
-                    _return_types_compatible(exp_ret, act, owner_type=type_name)
-                    for act in actual_rets
-                ):
-                    got = ", ".join(r or "()" for r in actual_rets)
-                    errors.append(
-                        f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`{type_name}::{method_name}` return type mismatch in `<details>` solution "
-                        f"(expected `-> {exp_ret}`, found `{got}`)"
-                    )
+                _check_sig_parity(
+                    rel_md, challenge_line_no, f"{type_name}::{method_name}", exp_ret,
+                    req_impl_p.get((type_name, method_name)), actual_sigs, errors, owner_type=type_name,
+                )
 
             for (trait_name, method_name), exp_ret in sorted(req_trait.items()):
-                actual_rets = trait_defs.get((trait_name, method_name))
-                if not actual_rets:
+                actual_sigs = trait_defs.get((trait_name, method_name))
+                if not actual_sigs:
                     errors.append(
                         f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`<details>` solution is missing requested trait method "
-                        f"`trait {trait_name}::{method_name}`"
+                        f"`<details>` solution is missing requested trait method `trait {trait_name}::{method_name}`"
                     )
                     continue
-                if exp_ret is not None and not any(
-                    _return_types_compatible(exp_ret, act) for act in actual_rets
-                ):
-                    got = ", ".join(r or "()" for r in actual_rets)
-                    errors.append(
-                        f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
-                        f"`trait {trait_name}::{method_name}` return type mismatch in `<details>` "
-                        f"solution (expected `-> {exp_ret}`, found `{got}`)"
-                    )
+                _check_sig_parity(
+                    rel_md, challenge_line_no, f"trait {trait_name}::{method_name}", exp_ret,
+                    req_trait_p.get((trait_name, method_name)), actual_sigs, errors,
+                )
 
 
 def _collect_walkthrough_lines(text: str) -> Tuple[Set[int], Dict[int, str]]:
@@ -445,10 +584,8 @@ def verify_lesson_walkthrough_consistency(
                         # Flag if it shares a suffix (e.g. `Label`, `Handle`, `Guard`, `Store`)
                         # with a local struct defined in this lesson (classic rename/drift typo).
                         local_suffixes = {
-                            m.group(0)
-                            for s_name in struct_has_copy
-                            for m in [re.search(r"[A-Z][a-z]+$", s_name)]
-                            if m is not None
+                            m.group(0) for s_name in struct_has_copy
+                            for m in [re.search(r"[A-Z][a-z]+$", s_name)] if m is not None
                         }
                         m_suf = re.search(r"[A-Z][a-z]+$", ident)
                         if m_suf is not None and m_suf.group(0) in local_suffixes:

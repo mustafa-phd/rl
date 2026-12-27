@@ -1,4 +1,4 @@
-"""Appendix anti-regression security guards for Level 6 lessons 01, 01b, 01c, 02, and 06."""
+"""Appendix anti-regression security guards for Level 6 lessons 01, 01b, 01c, 02, 06, and 07."""
 
 from __future__ import annotations
 
@@ -7,10 +7,53 @@ from typing import List, Sequence
 
 from verifier.core import CodeBlock, strip_line_comments
 
-_BOOL_LOGIN_RE = re.compile(r"\bfn\s+login\s*\([^)]*:\s*bool\b")
-_BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*\([^)]*:\s*bool\b")
+_BOOL_LOGIN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
+_BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
+_LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
+_STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
-_RAW_ACTOR_ADMIN_BOOL_RE = re.compile(r"\bstruct\s+Actor\s*\{[^}]*\badmin\s*:\s*bool\b")
+_RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
+    r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
+)
+_L06_07_PROOF_STRUCTS = (
+    "NonRootContainer",
+    "TenantProof",
+    "SupplyChainProof",
+    "HardenedRelease",
+)
+_L06_07_PUB_FIELD_RE = re.compile(
+    r"\bstruct\s+(NonRootContainer|TenantProof|SupplyChainProof|HardenedRelease)"
+    r"\s*(?:<[^>]*>)?\s*(?:\([^)]*\bpub(?:\s*\([^)]*\))?\s|\{[^}]*\bpub(?:\s*\([^)]*\))?\s)"
+)
+_L06_07_BOOL_VERIFY_RE = re.compile(r"\bfn\s+verify\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
+_JPEG_SOF_CALL_RE = re.compile(r"\b(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\(")
+_JPEG_SOF_DISCARD_RE = re.compile(
+    r"\blet\s+_\s*=\s*(?:parse_jpeg_sof|scan_jpeg_sof|jpeg_sof_dims)\s*\("
+)
+
+
+def validate_upload_uses_sof_result(code: str) -> bool:
+    """Return True if a SOF parser call in `code` is used rather than discarded."""
+    if _JPEG_SOF_DISCARD_RE.search(code):
+        return False
+    for m in _JPEG_SOF_CALL_RE.finditer(code):
+        prefix = code[max(0, m.start() - 32) : m.start()]
+        if re.search(r"\blet\s+_\s*=\s*$", prefix):
+            continue
+        depth = 1
+        pos = m.end()
+        while pos < len(code) and depth > 0:
+            if code[pos] == "(":
+                depth += 1
+            elif code[pos] == ")":
+                depth -= 1
+            pos += 1
+        tail = code[pos:].lstrip()
+        if tail.startswith(";") or re.match(r"^\.\s*ok\s*\(\s*\)\s*;", tail):
+            if not re.search(r"(?:\blet\s+(?!_\b)[A-Za-z_(]|=\s*$|\breturn\s+$)", prefix):
+                continue
+        return True
+    return False
 _COOKIE_OCTET_GUARD_RE = re.compile(
     r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]"
 )
@@ -32,10 +75,11 @@ def verify_l06_01c_cookie_octet(
         if "fn rot(" not in code:
             continue
         found_rot = True
-        if not _COOKIE_OCTET_BROAD_RANGE_RE.search(code) or ":" not in code:
+        if not _has_strict_cookie_octet_guard(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, excluding `:`)"
+                "`rot` must validate RFC 6265 `cookie-octet` bytes (`0x21..=0x7E`, "
+                "excluding `:`, `\"`, `,`, `;`, `\\`)"
             )
     if has_headings and not found_rot:
         errors.append(
@@ -95,7 +139,9 @@ def verify_l06_01_auth_machine(
                 "Lesson 6.1 `login`/`step_up` must not accept raw `bool` gates; "
                 "use sealed `PrimaryVerifier`/`StepUpVerifier` or `level_06_web_security::auth`"
             )
-        if "mod auth_machine" in code or ("fn login(" in code and "fn step_up(" in code):
+        if "mod auth_machine" in code or (
+            _LOGIN_FN_RE.search(code) and _STEP_UP_FN_RE.search(code)
+        ):
             found_auth_machine = True
             has_sealed = "PrimaryVerifier" in code and "StepUpVerifier" in code
             has_crate = "level_06_web_security::auth" in code
@@ -222,3 +268,43 @@ def verify_l06_06_classify_route_decode(
         errors.append(
             f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_route` snippet"
         )
+
+
+def verify_l06_07_owasp_proofs(
+    rel_posix: str,
+    rust_blocks: Sequence[CodeBlock],
+    has_headings: bool,
+    errors: List[str],
+) -> None:
+    """Enforce private fields and typed `RootFsPolicy` on Lesson 6.7 OWASP domain proof structs."""
+    found_structs = {name: False for name in _L06_07_PROOF_STRUCTS}
+    found_rootfs_policy = False
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        for m in _L06_07_PUB_FIELD_RE.finditer(code):
+            sname = m.group(1)
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                f"Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields"
+            )
+        for name in _L06_07_PROOF_STRUCTS:
+            if f"struct {name}" in code:
+                found_structs[name] = True
+        if "enum RootFsPolicy" in code or "RootFsPolicy::" in code:
+            found_rootfs_policy = True
+        if "impl NonRootContainer" in code and "fn verify" in code:
+            if _L06_07_BOOL_VERIFY_RE.search(code) or "RootFsPolicy" not in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`"
+                )
+    if has_headings:
+        for name, present in found_structs.items():
+            if not present:
+                errors.append(
+                    f"{rel_posix}:1: level06-snippet-security lint: missing hardened `{name}` snippet"
+                )
+        if not found_rootfs_policy:
+            errors.append(
+                f"{rel_posix}:1: level06-snippet-security lint: missing typed `RootFsPolicy` snippet"
+            )

@@ -362,7 +362,7 @@ _POST_AUTH_STORAGE_ERROR_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(
 )
 
 
-_PREAUTH_ERROR_ENUM_SUFFIXES: Tuple[str, ...] = ("Error", "Rejection", "Violation")
+_PREAUTH_ERROR_ENUM_SUFFIXES: Tuple[str, ...] = ("Error", "Err", "Rejection", "Violation")
 
 
 _PREAUTH_HEAP_PAYLOAD_TYPES: FrozenSet[str] = frozenset(
@@ -371,6 +371,7 @@ _PREAUTH_HEAP_PAYLOAD_TYPES: FrozenSet[str] = frozenset(
         "Cow",
         "Box",
         "Vec",
+        "VecDeque",
         "Arc",
         "Rc",
         "CString",
@@ -378,12 +379,26 @@ _PREAUTH_HEAP_PAYLOAD_TYPES: FrozenSet[str] = frozenset(
         "PathBuf",
         "HashMap",
         "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "LinkedList",
     }
 )
 
 
 _PREAUTH_GENERIC_HEAP_TYPES: FrozenSet[str] = frozenset(
-    {"Box", "Vec", "Arc", "Rc", "HashMap", "BTreeMap"}
+    {
+        "Box",
+        "Vec",
+        "VecDeque",
+        "Arc",
+        "Rc",
+        "HashMap",
+        "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "LinkedList",
+    }
 )
 
 
@@ -393,23 +408,29 @@ _SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = (
 )
 
 
-_SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits", "Handle")
+_SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits", "Handle", "Config")
 
 
-# Audited narrow allowlist for pre-existing unsolved starter stubs in `exercises/`.
-# Never skips an entire crate: any other `*Policy`/`*Limits`/`*Handle` struct in
+# Audited narrow allowlist for pre-existing unsolved starter stubs in `exercises/`
+# and non-security simulator/verifier config structs.
+# Never skips an entire crate: any other `*Policy`/`*Limits`/`*Handle`/`*Config` struct in
 # these crates still fails policy-struct-encapsulation verification.
 _STARTER_POLICY_STRUCT_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
     {
+        ("examples/level-04-tokio/src/raft_dst/sim_kernel.rs", "FaultConfig"),
+        ("examples/level-12-verification/src/service.rs", "ServiceConfig"),
+        ("exercises/ex-05-web-db/src/graphql_guard.rs", "QueryGuardConfig"),
         ("exercises/ex-05-web-db/src/grpc_web.rs", "GrpcWebDecodeLimits"),
+        ("exercises/ex-05-web-db/src/milestone.rs", "GatewayConfig"),
         ("exercises/ex-05-web-db/src/pkce_oidc.rs", "OidcValidationPolicy"),
         ("exercises/ex-09-constant-time/src/milestone.rs", "GatewayPolicy"),
         ("exercises/ex-09-constant-time/src/tokens.rs", "JwtPolicy"),
+        ("exercises/ex-guard-kit/src/ast/taint/value_taint.rs", "TaintQueryConfig"),
     }
 )
 
 
-_STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[a-z_][a-z0-9_]*\s*:")
+_STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:r#)?[a-z_][a-z0-9_]*\s*:")
 
 
 def _match_generic_arg(enum_code: str, start_idx: int, expected_arg: str) -> bool:

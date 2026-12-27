@@ -10,6 +10,7 @@ from verifier.core import CodeBlock, classify_block, extract_fenced_blocks, stri
 from verifier.parsers import is_rust_fence_info
 
 from .level06_appendix_guards import (
+    validate_upload_uses_sof_result,
     verify_l06_01_auth_machine,
     verify_l06_01b_passkey_status,
     verify_l06_01c_cookie_octet,
@@ -17,6 +18,7 @@ from .level06_appendix_guards import (
     verify_l06_02_actor_no_raw_admin,
     verify_l06_02_tsv_breakout,
     verify_l06_06_classify_route_decode,
+    verify_l06_07_owasp_proofs,
 )
 from .level06_wave10a_guards import (
     is_l05_black_box_target,
@@ -35,18 +37,22 @@ _L06_05_NAME = "05-protocol-ssrf-and-request-smuggling.md"
 _L06_05B_NAME = "05b-cache-poisoning-and-race-conditions.md"
 _L06_05C_NAME = "05c-routing-webhooks-and-graphql-security.md"
 _L06_06_NAME = "06-infrastructure-dos-and-patch-bypass.md"
+_L06_07_NAME = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
 
 _VULNERABLE_MARKER_RE = re.compile(
-    r"//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
+    r"^//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b|❌)",
     re.IGNORECASE,
 )
 _VERIFY_FAIL_CLOSED_SIG_RE = re.compile(
     r"\bfn\s+verify\s*\([^)]*\)\s*->\s*(?:Result|Option)\s*<"
 )
-_DEFAULT_MEMBER_FALLBACK_RE = re.compile(r"_\s*=>\s*(?:Role::Member\b|Ok\s*\([^)]*Role::Member\b)")
+_DEFAULT_MEMBER_FALLBACK_RE = re.compile(
+    r"_\s*=>\s*(?:Role::Member\b|(?:Ok|Some)\s*\([^)]*Role::Member\b)"
+)
 _TCHAR_CHECK_RE = re.compile(r"\b(?:is_tchar|tchar)\b")
 _CGNAT_PATTERN_RE = re.compile(r"100\s*,\s*64\s*\.\.=\s*127")
-_IPV6_SPECIAL_USE_RE = re.compile(r"0x2002|0x3fff", re.IGNORECASE)
+_IPV6_6TO4_RE = re.compile(r"\b0x2002\b", re.IGNORECASE)
+_IPV6_3FFF_RE = re.compile(r"\b0x3fff\b", re.IGNORECASE)
 _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is_empty\(\)")
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
 _JPEG_ZERO_LEN_BYPASS_RE = re.compile(r"\bl\s*==\s*0\s*\|\|\s*l\s*>=\s*2\b")
@@ -56,12 +62,27 @@ _SHIPPED_ORDER_PUB_FIELD_RE = re.compile(
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
 _HEADING_RE = re.compile(r"^#+\s+", re.M)
-_FORGEABLE_UNIT_ISSUER_RE = re.compile(r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*;")
+_FORGEABLE_UNIT_ISSUER_RE = re.compile(
+    r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:;|\{\s*\})"
+)
 _JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*(?:l|len)\s*>=\s*7\b")
 _JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b(?:l|len)\s*(?:<\s*7|>=\s*7)\b")
 _STR_TRIM_RE = re.compile(r"\.trim\s*\(\s*\)")
 _H1_OWS_TRIM_RE = re.compile(r"trim_matches\s*\([^)]*['\"]\\t['\"][^)]*\)|matches!\s*\([^)]*b' '\s*\|\s*b'\\t'")
-_H1_CTRL_BYTE_RE = re.compile(r"(?:<\s*(?:0x20|32)\b|==\s*(?:0x7[Ff]|127)\b|\bis_(?:ascii_)?control\b)")
+_H1_CTRL_LOW_RE = re.compile(r"<\s*(?:0x20|32)\b")
+_H1_CTRL_DEL_RE = re.compile(r"(?:==|>=|\|)\s*(?:0x7[Ff]|127)\b")
+_H1_IS_CTRL_RE = re.compile(r"\bis_(?:ascii_)?control\b")
+_H2_CONNECT_PORT_RE = re.compile(r"(?:!\s*ap\b|\b(?:explicit_)?port\b)")
+_H2_CTRL_LOW_RE = re.compile(r"(?:<=?\s*(?:0x20|32)\b|0\.\.=(?:0x1[Ff]|31)\b)")
+
+
+def _has_block_level_vulnerable_marker(body: str) -> bool:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        return bool(_VULNERABLE_MARKER_RE.match(stripped))
+    return False
 
 
 def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]:
@@ -69,10 +90,9 @@ def _positive_rust_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
-        if _VULNERABLE_MARKER_RE.search(block.body):
+        if _has_block_level_vulnerable_marker(block.body):
             continue
-        expectation, _ = classify_block(block)
-        if expectation in ("compile_fail", "runtime_fail"):
+        if any(tok in ("compile_fail", "runtime_fail") for tok in block.info_tokens):
             continue
         blocks.append(block)
     return blocks
@@ -152,10 +172,10 @@ def _verify_l06_05_ssrf_and_h2(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "SSRF IP filter (`is_pub_ip`/`is_public_ip`) is missing CGNAT (`100.64.0.0/10`) rejection"
                 )
-            if not _IPV6_SPECIAL_USE_RE.search(code):
+            if not (_IPV6_6TO4_RE.search(code) and _IPV6_3FFF_RE.search(code)):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "SSRF IP filter (`is_pub_ip`/`is_public_ip`) is missing IPv6 special-use (`0x2002`/`0x3fff`) rejection"
+                    "SSRF IP filter (`is_pub_ip`/`is_public_ip`) is missing IPv6 special-use (`0x2002` and `0x3fff`) rejection"
                 )
 
         if "fn validate_webhook_target(" in code:
@@ -202,14 +222,16 @@ def _verify_l06_05_ssrf_and_h2(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must validate `:authority` structurally via `parse_auth`"
                 )
-            if '"CONNECT"' not in code or not ("!ap" in code or "explicit_port" in code or "port" in code):
+            if '"CONNECT"' not in code or not _H2_CONNECT_PORT_RE.search(code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must enforce explicit `:port` on `CONNECT` requests"
                 )
-            if not any(tok in code for tok in ("127", "0x7f", "0x7F")) or not any(
-                tok in code for tok in ("< 32", "< 0x20", "<= 32", "<= 0x20")
-            ):
+            has_h2_ctrl = bool(
+                _H1_IS_CTRL_RE.search(code)
+                or (_H2_CTRL_LOW_RE.search(code) and _H1_CTRL_DEL_RE.search(code))
+            )
+            if not has_h2_ctrl:
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     "`validate_h2_final` must reject header control bytes (`< 32` / `127`)"
@@ -373,10 +395,10 @@ def _verify_l06_04_jpeg_sof_markers(
                 )
         if "fn validate_upload(" in code:
             found_validate_upload = True
-            if not any(call in code for call in ("parse_jpeg_sof(", "scan_jpeg_sof(", "jpeg_sof_dims(")):
+            if not validate_upload_uses_sof_result(code):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`validate_upload` must call `parse_jpeg_sof`, `scan_jpeg_sof`, or `jpeg_sof_dims` instead of hardcoded dims"
+                    "`validate_upload` must call and use `parse_jpeg_sof`, `scan_jpeg_sof`, or `jpeg_sof_dims` instead of hardcoded/discarded dims"
                 )
         elif "level_06_web_security::injection" in code and "validate_image_upload(" in code:
             found_validate_upload = True
@@ -409,7 +431,11 @@ def _verify_l06_05_h1_tchar(
                 errors.append(f"{pfx} HTTP/1.1 framing guard must not call `.trim()`; trim only RFC 9110 OWS (`[' ', '\\t']`)")
             if not _H1_OWS_TRIM_RE.search(code):
                 errors.append(f"{pfx} HTTP/1.1 framing guard must trim only RFC 9110 OWS (`[' ', '\\t']`)")
-            if not _H1_CTRL_BYTE_RE.search(code):
+            has_h1_ctrl = bool(
+                _H1_IS_CTRL_RE.search(code)
+                or (_H1_CTRL_LOW_RE.search(code) and _H1_CTRL_DEL_RE.search(code))
+            )
+            if not has_h1_ctrl:
                 errors.append(f"{pfx} HTTP/1.1 framing guard must reject control bytes (`< 0x20` / `0x7f`) in header values")
     if has_headings and not found_h1:
         errors.append(
@@ -565,5 +591,7 @@ def verify_level06_snippet_security_guards(
         _verify_l06_05c_graphql_cr_comments(rel_posix, rust_blocks, has_headings, errors)
     elif rel.name == _L06_06_NAME:
         verify_l06_06_classify_route_decode(rel_posix, rust_blocks, has_headings, errors)
+    elif rel.name == _L06_07_NAME:
+        verify_l06_07_owasp_proofs(rel_posix, rust_blocks, has_headings, errors)
 
     _verify_l06_common_cross_lesson_guards(rel_posix, file_path, text, rust_blocks, errors)
