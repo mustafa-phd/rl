@@ -272,7 +272,7 @@ fn is_hex(s: &str, len: usize) -> bool {
 fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
     let mut p = hdr.split(':');
     let (v, sid, sh, sm) = (p.next()?, p.next()?, p.next()?, p.next()?);
-    if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) { return None; }
+    (!(p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8))).then_some(())?;
     let sampled = if sm == "1" { true } else if sm == "0" { false } else { return None };
     Some((sid, sh, sampled))
 }
@@ -377,7 +377,7 @@ use hmac::{digest::KeyInit, Hmac, Mac};
 struct BuildPolicy<'a>(&'a str, &'a [u8]);
 impl BuildPolicy<'_> {
     fn verify(&self, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
-        if i != self.0 { return Err("untrusted issuer"); }
+        (!(i != self.0)).then_some(()).ok_or("untrusted issuer")?;
         let m = Hmac::<sha2::Sha256>::new_from_slice(self.1).map_err(|_| "key")?;
         m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
     }

@@ -297,7 +297,7 @@ fn prove_nonce_framing() {
 **شرح خطوةً بخطوة:**
 1. تستبدل السمة `#[kani::stub(fetch_entropy_from_os, symbolic_entropy_stub)]` الدالة الأصلية بـ `symbolic_entropy_stub` أثناء التحقق فقط.
 2. تُعيد `symbolic_entropy_stub` القيمة الرمزية `kani::any()` كتقريب فوقي يغطي جميع قيم `u64` بدل قيمة ثابتة قد تُخفي أخطاءً حقيقية.
-3. تبرهن `prove_nonce_framing` أن تطبيق `XOR` مرتين بالقناع `0x5A5A_5A5A_5A5A_5A5A` يعيد `nonce` الأصلي لكل القيم الممكنة.
+3. تبرهن `prove_nonce_framing` أن تطبيق العملية البتّية الحصرية (`XOR`) مرتين بالقناع `0x5A5A_5A5A_5A5A_5A5A` يعيد `nonce` الأصلي لكل القيم الممكنة.
 
 أما لتقسيم البرهان دون أي افتراضات غير مبرهَنة (**Modular Verification**)، فاستخدم **عقود الدوال (`Function Contracts`)**: تبرهن الدالة الفرعية مرة واحدة بـ `#[kani::proof_for_contract(callee)]` ثم تستبدلها بعقدها في الدالة الكبرى بـ **`#[kani::stub_verified(callee)]`**:
 

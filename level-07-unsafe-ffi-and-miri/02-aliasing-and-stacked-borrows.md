@@ -497,12 +497,10 @@ let _mut_pin = frame.as_mut(); // خطأ ترجمة E0599: `Rc<SensorFrame>: Der
 // [ليلي: يتطلب #![feature(unsafe_pinned)] على Rust nightly — RFC 3467]
 #![feature(unsafe_pinned)]
 use std::pin::{Pin, UnsafePinned};
-
 struct IntrusiveNode {
     // يُلغي noalias عن `&mut` و`Pin<&mut Self>` ويُسقط Unpin تلقائيًا.
     value: UnsafePinned<u64>,
 }
-
 impl IntrusiveNode {
     fn get_mut_raw(self: Pin<&mut Self>) -> *mut u64 {
         // SAFETY: لا ننقل `Self`؛ و`get_mut_unchecked` يعيد `*mut u64` بلا `noalias`.

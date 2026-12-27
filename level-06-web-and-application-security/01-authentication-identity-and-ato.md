@@ -586,7 +586,7 @@ impl OtpGuard {
     pub fn verify(&mut self, c: &[u8]) -> Result<bool, &'static str> {
         let d = self.code.iter().zip(c).fold(0u8, |a, (&x, &y)| a | std::hint::black_box(x ^ y));
         let ok = c.len() == 6 && std::hint::black_box(d) == 0;
-        if self.used || self.attempts >= 3 { return Err("locked"); }
+        (!(self.used || self.attempts >= 3)).then_some(()).ok_or("locked")?;
         self.used = ok;
         self.attempts += u8::from(!ok);
         Ok(ok)

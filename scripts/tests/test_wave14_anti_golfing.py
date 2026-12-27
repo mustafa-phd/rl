@@ -159,5 +159,70 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 self.assertIn(expected_fragment, errors[0], (line, errors))
 
 
+    def test_flags_single_line_multi_variant_enums_and_exempts_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_cases = [
+                "enum State { Open, Closed }\n",
+                "#[derive(Clone, Copy)] pub enum AuthEvent { Anon, User(u64), Admin { id: u64 } }\n",
+                "mod api { pub enum Status { Ok, Retry } }\n",
+            ]
+            for snippet in bad_cases:
+                block = self._make_block(root, snippet)
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (snippet, errors))
+                self.assertIn("single-line multi-variant `enum`", errors[0], (snippet, errors))
+
+            ok_body = (
+                "enum Never {}\n"
+                "pub enum Marker { Only }\n"
+                "enum State {\n"
+                "    Open,\n"
+                "    Closed,\n"
+                "}\n"
+            )
+            ok_block = self._make_block(root, ok_body)
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_flags_single_line_return_guards_outside_level_09(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_dir, fname in (
+                ("level-01-foundations", "06-demo.md"),
+                ("level-05-web-and-databases", "01-demo.md"),
+                ("principal-judgment", "03-demo.md"),
+            ):
+                md = root / rel_dir / fname
+                md.parent.mkdir(parents=True, exist_ok=True)
+                body = "fn check(x: u32) -> u32 {\n    if x == 0 { return 1; }\n    x\n}\n"
+                block = verify_course.CodeBlock(
+                    file_path=md,
+                    line_no=10,
+                    info="rust",
+                    body=body,
+                    fence_len=3,
+                    end_line=15,
+                )
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (rel_dir, errors))
+                self.assertIn("single-line `if ... { return ... }`", errors[0], (rel_dir, errors))
+
+    def test_15_total_line_cap_rejects_blank_line_overflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let v{i} = {i};" for i in range(14)] + ["", "let last = 14;"]
+            self.assertEqual(len(lines), 16)
+            body = "\n".join(lines) + "\n"
+            block = self._make_block(root, body)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("16 lines", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()

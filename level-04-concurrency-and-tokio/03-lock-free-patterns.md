@@ -70,16 +70,13 @@ assert_eq!(peak.load(Ordering::Relaxed), 92);
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
-
 const fn pack(ver: u32, val: u32) -> u64 {
     ((ver as u64) << 32) | (val as u64)
 }
-
 fn cas_versioned(slot: &AtomicU64, expected: u64, new_val: u32) -> Result<u64, u64> {
     let next_ver = ((expected >> 32) as u32).wrapping_add(1);
     slot.compare_exchange(expected, pack(next_ver, new_val), Ordering::AcqRel, Ordering::Acquire)
 }
-
 let head = AtomicU64::new(pack(1, 10)); // القيمة A=10 عند الإصدار 1
 let snap = head.load(Ordering::Acquire); // خيط 1 يلتقط (ver=1, val=10)
 let v2 = cas_versioned(&head, snap, 20).unwrap(); // خيط 2 يغيّر إلى B=20 (ver=2)

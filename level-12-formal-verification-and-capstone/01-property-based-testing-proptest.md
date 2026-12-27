@@ -15,7 +15,9 @@ fn main() -> Result<(), &'static str> {
     let enc = |v: u32| v.to_be_bytes();
     let dec = |b: [u8; 4]| u32::from_le_bytes(b); // خطأ: Little-Endian!
     let (mut lo, mut hi) = (0u32, 1000u32); // 0 يمرّ (متماثل)، و1000 يكسر الخاصية
-    if dec(enc(lo)) != lo { return Err("expected 0 to pass"); }
+    if dec(enc(lo)) != lo {
+        return Err("expected 0 to pass");
+    }
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
         if dec(enc(mid)) == mid { lo = mid; } else { hi = mid; }
@@ -163,7 +165,7 @@ struct RingBuffer<const N: usize> {
 }
 fn push<const N: usize>(rb: &mut RingBuffer<N>, v: u8) -> bool {
     const { assert!(N > 0); }
-    if rb.len == N { return false; }
+    let true = rb.len < N else { return false; };
     rb.buf[(rb.head + rb.len) % N] = v;
     rb.len += 1;
     true
@@ -204,17 +206,17 @@ for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
 use proptest::prelude::*;
 #[derive(Debug, Clone, Copy)]
-enum Op { Push(u8), Pop }
+enum Op {
+    Push(u8),
+    Pop,
+}
 fn verify_trace<const N: usize>(_ops: &[Op]) {
 } // التطبيق الكامل في الملحق
 fn op_strategy() -> impl Strategy<Value = Op> {
-    prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)]
-}
+    prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)] }
 proptest! {
-    #[test]
-    fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
-        verify_trace::<4>(&ops);
-    }
+    #[test] fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
+        verify_trace::<4>(&ops); }
 }
 ```
 
@@ -379,15 +381,14 @@ fn valid_port() -> impl Strategy<Value = u16> {
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum RleDecodeError { OutputTooLarge { max_output: usize }, LengthOverflow }
+enum RleDecodeError {
+    OutputTooLarge { max_output: usize },
+    LengthOverflow,
+}
 fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, RleDecodeError> {
     runs.iter().try_fold(0usize, |acc, &(_, cnt)| {
         let next = acc.checked_add(usize::from(cnt)).ok_or(RleDecodeError::LengthOverflow)?;
-        if next > max_output {
-            Err(RleDecodeError::OutputTooLarge { max_output })
-        } else {
-            Ok(next)
-        }
+        (next <= max_output).then_some(next).ok_or(RleDecodeError::OutputTooLarge { max_output })
     })
 }
 let err = Err(RleDecodeError::OutputTooLarge { max_output: 256 });
@@ -412,7 +413,7 @@ struct RingBuffer<const N: usize> {
 }
 fn push<const N: usize>(rb: &mut RingBuffer<N>, val: u8) -> bool {
     const { assert!(N > 0, "N must be > 0"); }
-    if rb.len == N { return false; }
+    let true = rb.len < N else { return false; };
     rb.buf[(rb.head + rb.len) % N] = val;
     rb.len += 1;
     true

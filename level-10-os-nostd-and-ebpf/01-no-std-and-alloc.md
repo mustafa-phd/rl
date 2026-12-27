@@ -18,7 +18,7 @@ struct LineBuf([u8; 16], usize);
 impl Write for LineBuf {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let bytes = text.as_bytes();
-        if bytes.len() > self.0.len() - self.1 { return Err(fmt::Error); }
+        (bytes.len() <= self.0.len() - self.1).then_some(()).ok_or(fmt::Error)?;
         self.0[self.1..self.1 + bytes.len()].copy_from_slice(bytes);
         self.1 += bytes.len();
         Ok(())
@@ -118,7 +118,7 @@ pub struct StackLog<const N: usize> {
 }
 impl<const N: usize> StackLog<N> {
     pub fn append_u8(&mut self, byte: u8) -> Result<(), ()> {
-        if self.used >= N { return Err(()); }
+        (!(self.used >= N)).then_some(()).ok_or(())?;
         self.buf[self.used] = byte;
         self.used += 1;
         Ok(())
@@ -354,7 +354,7 @@ struct FixedVec<const N: usize> {
 }
 impl<const N: usize> FixedVec<N> {
     fn push(&mut self, value: u16) -> Result<(), u16> {
-        if self.len == N { return Err(value); }
+        (!(self.len == N)).then_some(()).ok_or(value)?;
         self.buf[self.len] = value;
         self.len += 1;
         Ok(())

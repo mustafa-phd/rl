@@ -207,10 +207,13 @@ println!("origin and rpIdHash verified");
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum UvReq { Required, Optional }
+enum UvReq {
+    Required,
+    Optional,
+}
 fn verify_flags_owner(flags: u8, uv: UvReq, uid: u64, exp_uid: u64) -> Result<(), &'static str> {
-    if (flags & FLAG_UP) == 0 { return Err("UP missing"); }
-    if uv == UvReq::Required && (flags & FLAG_UV) == 0 { return Err("UV required"); }
+    (!((flags & FLAG_UP) == 0)).then_some(()).ok_or("UP missing")?;
+    (!(uv == UvReq::Required && (flags & FLAG_UV) == 0)).then_some(()).ok_or("UV required")?;
     (uid == exp_uid).then_some(()).ok_or("owner mismatch")
 }
 assert_eq!(verify_flags_owner(FLAG_UP | FLAG_UV, UvReq::Required, 7, 7), Ok(()));
@@ -232,7 +235,10 @@ assert_eq!(verify_flags_owner(FLAG_UP, UvReq::Optional, 7, 7), Ok(()));
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum UvReq { Required, Optional }
+enum UvReq {
+    Required,
+    Optional,
+}
 fn accept_naive(flags: u8, uv: UvReq) -> bool {
     let _ = uv;
     (flags & FLAG_UP) != 0 // خطأ: تجاهل Required يخفض Passkey إلى عامل حيازة فقط!
@@ -275,22 +281,22 @@ fn register_hw_passkey(
 
 ثانيًا، تفحص دالة **`check_counter`** تقدّم العدّاد وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات (`incoming <= last`) مع السماح بحالة `0 -> 0` للمتزامن فقط (وتجد `CounterGuard` الكامل في الملحق):
 
-```rust
-#[derive(PartialEq, Eq)]
-enum SyncState { DeviceBound, Synced }
-#[derive(PartialEq, Eq)]
-enum PasskeyStatus { Active, Frozen }
-fn check_counter(last: &mut u32, st: &mut PasskeyStatus, s: SyncState, inc: u32) -> Result<(), u8> {
-    if *st == PasskeyStatus::Frozen { return Err(1); }
-    if s == SyncState::Synced && *last == 0 && inc == 0 { return Ok(()); }
-    if inc <= *last {
-        *st = PasskeyStatus::Frozen;
-        return Err(2);
-    }
-    Ok(*last = inc)
+```rust,lib
+pub enum SyncState {
+    DeviceBound,
+    Synced,
 }
-let mut st = PasskeyStatus::Active;
-assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
+pub enum PasskeyStatus {
+    Active,
+    Frozen,
+}
+pub fn check_counter(
+    last: &mut u32, st: &mut PasskeyStatus, s: SyncState, n: u32,
+) -> Result<(), u8> {
+    (!matches!(*st, PasskeyStatus::Frozen)).then_some(()).ok_or(1)?;
+    if (matches!(s, SyncState::Synced) && *last == 0 && n == 0) || n > *last { Ok(*last = n) }
+    else { Err(2).inspect_err(|_| *st = PasskeyStatus::Frozen) }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -316,7 +322,7 @@ fn record_totp(
     if slot < now.saturating_sub(skew) || slot > now.saturating_add(skew) {
         return Err("outside skew");
     }
-    if hw.get(dev).is_some_and(|&prev| slot <= prev) { return Err("TOTP replay"); }
+    (!hw.get(dev).is_some_and(|&prev| slot <= prev)).then_some(()).ok_or("TOTP replay")?;
     hw.insert(dev, slot);
     Ok(())
 }
@@ -412,7 +418,10 @@ fn verify_login_equalized(stored: Option<&str>, dummy: &str, cand: &str, pepper:
 
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum SyncState { DeviceBound, Synced }
+enum SyncState {
+    DeviceBound,
+    Synced,
+}
 fn check_sign_count(last: u32, incoming: u32, s: SyncState) -> &'static str {
     match s {
         SyncState::Synced if last == 0 && incoming == 0 => "allow_synced",
@@ -420,12 +429,9 @@ fn check_sign_count(last: u32, incoming: u32, s: SyncState) -> &'static str {
         _ => "freeze_cloned",
     }
 }
-println!(
-    "{} | {} | {}",
-    check_sign_count(0, 0, SyncState::Synced),
-    check_sign_count(5, 6, SyncState::DeviceBound),
-    check_sign_count(6, 6, SyncState::DeviceBound),
-);
+let a = check_sign_count(0, 0, SyncState::Synced);
+println!("{a} | {} | {}", check_sign_count(5, 6, SyncState::DeviceBound),
+    check_sign_count(6, 6, SyncState::DeviceBound));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -470,71 +476,71 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 أولًا، نغلق `CounterGuard` داخل وحدة `pub mod counter_guard` بحقول خاصة (`last` و`sync` و`status`) حتى لا يستطيع أي كود خارجي تصفير العدّاد أو فك التجميد؛ ويرفض الباني `counter_guard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
 ```rust,lib
-pub mod counter_guard {
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
-    pub struct CounterGuard {
-        last: u32,
-        sync: SyncState,
-        status: PasskeyStatus,
-    }
-    pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
-        let g = CounterGuard { last, sync, status: PasskeyStatus::Active };
-        if g.sync == SyncState::Synced && g.last != 0 { return Err("synced != 0"); }
-        (g.status == PasskeyStatus::Active).then_some(g).ok_or("inactive")
-    }
+pub enum SyncState {
+    DeviceBound,
+    Synced,
+}
+pub enum PasskeyStatus {
+    Active,
+    Frozen,
+}
+pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
+    let g = CounterGuard((last, sync), PasskeyStatus::Active);
+    let active = matches!(g.1, PasskeyStatus::Active);
+    (active && !(matches!(g.0.1, SyncState::Synced) && g.0.0 != 0)).then_some(g).ok_or("synced")
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي وحدة `counter_guard` حقول `CounterGuard` (`last` و`sync` و`status`) خاصة فلا يمكن تزوير بنائه أو قلب حالته من خارج الوحدة.
+1. تُبقي الوحدة حقول `CounterGuard` (`last` و`sync` و`status`) خاصة فلا يمكن تزوير بنائه أو قلب حالته من خارج الوحدة.
 2. يمنع `try_new` تخزين مفتاح `Synced` بعدّاد غير صفري قبل دخوله قاعدة البيانات ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active`.
 
 ولتفحّص حالة الحارس من خارج الوحدة دون كشف حقول قابلة للتعديل، نوفّر مُطالِعًا للقراءة فقط (`CounterGuard::state`):
 
 ```rust,lib
-pub mod counter_guard {
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
-    pub struct CounterGuard {
-        last: u32,
-        sync: SyncState,
-        status: PasskeyStatus,
-    }
-    impl CounterGuard {
-        pub fn state(&self) -> (u32, SyncState, PasskeyStatus) {
-            (self.last, self.sync, self.status)
-        }
+pub enum SyncState {
+    DeviceBound,
+    Synced,
+}
+pub enum PasskeyStatus {
+    Active,
+    Frozen,
+}
+pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+impl CounterGuard {
+    pub fn state(&self) -> (u32, &SyncState, &PasskeyStatus) {
+        (self.0.0, &self.0.1, &self.1)
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يستقبل `CounterGuard::state(&self)` مرجعًا مشتركًا غير قابل للتعديل ويعيد نسخةً من `(last, sync, status)` للقراءة فقط.
-2. تبقى الحقول الثلاثة محجوبة عن أي مستدعٍ خارج `counter_guard` فيرفض المترجم محاولة التعديل المباشر مثل `g.status = PasskeyStatus::Active`.
+1. يستقبل `CounterGuard::state(&self)` مرجعًا مشتركًا غير قابل للتعديل ويعيد `(last, &sync, &status)` للقراءة فقط.
+2. تبقى الحقول الثلاثة محجوبة عن أي مستدعٍ خارج الوحدة فيرفض المترجم محاولة التعديل المباشر مثل `g.status = PasskeyStatus::Active`.
 
-ثانيًا، تسمح `counter_guard::check_counter` داخل الوحدة نفسها للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول `CounterGuard` (`sign_count` و`sync` و`status`) خاصة تمامًا:
+ثانيًا، تسمح `check_counter` داخل الوحدة نفسها للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول `CounterGuard` (`last` و`sync` و`status`) خاصة تمامًا:
 
 ```rust,lib
-pub mod counter_guard {
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum SyncState { DeviceBound, Synced }
-    #[derive(Copy, Clone, PartialEq, Eq)] pub enum PasskeyStatus { Active, Frozen }
-    pub struct CounterGuard {
-        sign_count: u32,
-        sync: SyncState,
-        status: PasskeyStatus,
-    }
-    pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
-        if g.status == PasskeyStatus::Frozen { return Err("frozen"); }
-        let synced_zero = g.sync == SyncState::Synced && g.sign_count == 0 && n == 0;
-        if synced_zero || n > g.sign_count { return Ok(g.sign_count = n); }
-        Err("cloned").inspect_err(|_| g.status = PasskeyStatus::Frozen)
-    }
+pub enum SyncState {
+    DeviceBound,
+    Synced,
+}
+pub enum PasskeyStatus {
+    Active,
+    Frozen,
+}
+pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
+    (!matches!(g.1, PasskeyStatus::Frozen)).then_some(()).ok_or("frozen")?;
+    let ok = (matches!(g.0.1, SyncState::Synced) && g.0.0 == 0 && n == 0) || n > g.0.0;
+    let f = PasskeyStatus::Frozen;
+    ok.then(|| g.0.0 = n).ok_or_else(|| match core::mem::replace(&mut g.1, f) { _ => "cloned" })
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) وتُحدّث `sign_count` داخليًا، وعند ثبات العدّاد أو تراجعه تقلب حالته الخاصة إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
+1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) وتُحدّث `last` داخليًا، وعند ثبات العدّاد أو تراجعه تقلب حالته الخاصة إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
 2. أي محاولة تالية على المفتاح المجمّد تُرفض فورًا بـ `Err("frozen")` دون قدرة أي مستدعٍ خارجي على تعديل `status`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور

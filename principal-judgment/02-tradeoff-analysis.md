@@ -18,7 +18,10 @@
 
 ```rust
 #[derive(Debug)]
-enum Policy { StrongAcids, EventualBatch }
+enum Policy {
+    StrongAcids,
+    EventualBatch,
+}
 
 fn choose_policy(financial_loss: bool) -> (Policy, u16) {
     if financial_loss { (Policy::StrongAcids, 35) } else { (Policy::EventualBatch, 2) }

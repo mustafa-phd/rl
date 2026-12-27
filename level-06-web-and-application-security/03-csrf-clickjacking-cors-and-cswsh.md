@@ -58,7 +58,7 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::post};
 async fn transfer(h: HeaderMap) -> StatusCode {
-    if h.get("cookie").is_none() { return StatusCode::UNAUTHORIZED; }
+    let Some(_) = h.get("cookie") else { return StatusCode::UNAUTHORIZED };
     let g = |k| h.get(k).and_then(|v| v.to_str().ok());
     let ok = matches!((g("sec-fetch-site"), g("origin")),
         (Some("same-origin"), None | Some("https://app.example.com"))
@@ -179,8 +179,8 @@ pub struct CsrfGuard<'a, M: MacVerifier> {
 }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     pub fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
-        if self.allowed_origin.is_empty() { return Err("bad"); }
-        if s.is_empty() || nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
+        (!self.allowed_origin.is_empty()).then_some(()).ok_or("bad")?;
+        (!(s.is_empty() || nonce.is_empty() || nonce.contains('.'))).then_some(()).ok_or("bad")?;
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
         let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
         Ok(format!("{nonce}.{}", self.mac.sign(&framed))) }
@@ -197,13 +197,13 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
 
 ```rust
 fn verify_csrf(
-    sid: &str, ck: &str, hdr: &str,
-    sign: fn(&str, &str) -> String,
-    ct_eq: fn(&[u8], &[u8]) -> bool,
+    sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String, eq: fn(&[u8], &[u8]) -> bool,
 ) -> bool {
-    if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes()) { return false; }
+    if sid.is_empty() || !eq(ck.as_bytes(), hdr.as_bytes()) {
+        return false;
+    }
     let Some((nonce, tag)) = hdr.split_once('.') else { return false };
-    !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
+    !nonce.is_empty() && eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
 }
 let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
 let stub_eq = |a: &[u8], b: &[u8]| a == b; // اختبار فقط — للإنتاج: subtle::ConstantTimeEq
@@ -384,19 +384,20 @@ for candidate in [
 
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum EndpointKind { Form, JsonApi }
-fn validate_request(
-    origin: Option<&str>, site: Option<&str>, ct: Option<&str>, kind: EndpointKind,
-) -> Result<(), &'static str> {
-    if site.is_some_and(|s| !matches!(s, "same-origin" | "none")) { return Err("bad site"); }
-    if origin != Some("https://app.example.com") { return Err("bad origin"); }
-    let m = ct.unwrap_or("").split(';').next().unwrap_or("").trim();
-    let ok = kind == EndpointKind::Form || m.eq_ignore_ascii_case("application/json");
-    ok.then_some(()).ok_or("non-json")
+enum EndpointKind {
+    Form,
+    JsonApi,
 }
-let (a, s) = (Some("https://app.example.com"), Some("same-origin"));
-assert!(validate_request(a, s, None, EndpointKind::Form).is_ok());
-assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err());
+fn validate_request(origin: Option<&str>, site: Option<&str>, ct: Option<&str>, k: EndpointKind)
+    -> Result<(), &'static str> {
+    (!site.is_some_and(|s| !matches!(s, "same-origin" | "none"))).then_some(()).ok_or("site")?;
+    (origin == Some("https://app.example.com")).then_some(()).ok_or("bad origin")?;
+    let m = ct.unwrap_or("").split(';').next().unwrap_or("").trim();
+    (k == EndpointKind::Form || m.eq_ignore_ascii_case("application/json")).then_some(()).ok_or("j")
+}
+let orig = Some("https://app.example.com");
+assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::Form).is_ok());
+assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::JsonApi).is_err());
 ```
 
 </details>

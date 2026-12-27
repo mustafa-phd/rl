@@ -449,7 +449,10 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize (1.9 مع derive)]
 use {secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce}, zeroize::ZeroizeOnDrop};
-#[derive(Debug, PartialEq, Eq)] pub enum AeadError { NonceOverflow, RekeyRequired }
+pub enum AeadError {
+    NonceOverflow,
+    RekeyRequired,
+}
 #[derive(ZeroizeOnDrop)] pub struct NonceSequence {
     counter: AesGcmNonceCounter,
     #[zeroize(skip)] emitted: u64, #[zeroize(skip)] max_messages: u64,
@@ -457,10 +460,7 @@ use {secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce}, zeroize::Zero
 impl NonceSequence {
     pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
         (self.emitted < self.max_messages).then_some(()).ok_or(AeadError::RekeyRequired)?;
-        let (n, seq) = self.counter.next_nonce().ok_or(AeadError::NonceOverflow)?;
-        self.emitted += 1;
-        Ok((n, seq))
-    }
+        self.counter.next_nonce().inspect(|_| self.emitted += 1).ok_or(AeadError::NonceOverflow) }
 }
 ```
 
@@ -475,7 +475,10 @@ impl NonceSequence {
 
 ```rust
 #[derive(Default)]
-enum ReplayWindow { #[default] Empty, Active { hi: u64, bits: u64 } }
+enum ReplayWindow {
+    #[default] Empty,
+    Active { hi: u64, bits: u64 },
+}
 impl ReplayWindow {
     fn check(&self, seq: u64) -> bool {
         let Self::Active { hi, bits } = *self else { return true; };
@@ -492,22 +495,22 @@ assert!(!w.check(10) && w.check(11) && ReplayWindow::default().check(0));
 
 وبعد المصادقة، تحرّك `accept` النافذة المنزلقة عبر `checked_shl` عند وصول رقم أعلى، أو ترفع البتّ المقابل للحزم المتأخرة داخل النافذة:
 
-```rust
-enum ReplayWindow { Empty, Active { hi: u64, bits: u64 } }
+```rust,lib
+pub enum ReplayWindow {
+    Empty,
+    Active { hi: u64, bits: u64 },
+}
 impl ReplayWindow {
-    fn accept(&mut self, seq: u64) {
+    pub fn accept(&mut self, seq: u64) {
         let (hi, bits) = match *self {
             Self::Empty => (seq, 1),
-            Self::Active { hi, bits } if seq > hi => {
-                (seq, bits.checked_shl((seq - hi).min(64) as u32).unwrap_or(0) | 1)
-            }
+            Self::Active { hi, bits } if seq > hi =>
+                (seq, bits.checked_shl((seq - hi).min(64) as u32).unwrap_or(0) | 1),
             Self::Active { hi, bits } => (hi, bits | (1u64 << (hi - seq))),
         };
         *self = Self::Active { hi, bits };
     }
 }
-let mut win = ReplayWindow::Empty;
-win.accept(10);
 ```
 
 **شرح خطوةً بخطوة:**

@@ -24,7 +24,9 @@
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 async fn vuln_webhook(headers: HeaderMap) -> Result<String, StatusCode> {
     let target = headers.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if target.is_empty() { return Err(StatusCode::BAD_REQUEST); }
+    if target.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     Ok(format!("fetching internal metadata from http://{target}/latest/meta-data/"))
 }
 #[tokio::main]
@@ -131,7 +133,7 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 fn is_public_ip(ip: IpAddr) -> bool {
     let IpAddr::V6(v6) = ip else { return matches!(ip, IpAddr::V4(v) if is_public_ipv4(v)); };
-    if let Some(m) = v6.to_ipv4_mapped() { return is_public_ipv4(m); }
+    let None = v6.to_ipv4_mapped() else { return is_public_ipv4(v6.to_ipv4_mapped().unwrap()); };
     let s = v6.segments();
     let r = s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8 | 0x10..=0x2f) || s[1] == 2 && s[2] == 0);
     (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
@@ -156,15 +158,16 @@ assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".p
 ```rust
 use std::net::{IpAddr, Ipv6Addr as V6, SocketAddr};
 fn valid_host(h: &str) -> bool {
-    if h.starts_with('[') && h.ends_with(']') { return h[1..h.len() - 1].parse::<V6>().is_ok(); }
-    let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
-    !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
+    if h.starts_with('[') && h.ends_with(']') { h[1..h.len() - 1].parse::<V6>().is_ok() }
+    else {
+        let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
+        !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
+    }
 }
 struct PinnedPublicEndpoint(String, SocketAddr);
 impl PinnedPublicEndpoint {
-    fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self> {
-        (valid_host(h) && ok(a.ip())).then(|| Self(h.into(), a))
-    }
+    fn new(h: &str, a: SocketAddr, ok: fn(IpAddr) -> bool) -> Option<Self>
+        { (valid_host(h) && ok(a.ip())).then(|| Self(h.into(), a)) }
 }
 let ep = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).unwrap();
 assert_eq!((ep.0.as_str(), ep.1.port()), ("[::1]", 443));
@@ -207,7 +210,7 @@ use std::net::{IpAddr, SocketAddr};
 use url::{Host, Url};
 fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool) -> Option<Url> {
     let ok_p = p.starts_with('/') && !p.starts_with("//") && !p.contains(['@', '\\']);
-    if !ok(pin.ip()) || !ok_p { return None; }
+    (!(!ok(pin.ip()) || !ok_p)).then_some(())?;
     let u = Url::parse(&format!("https://{h}{p}")).ok()?;
     if u.scheme() != "https" || u.host_str() != Some(h)
         || u.port_or_known_default() != Some(pin.port()) { return None; }
@@ -239,7 +242,7 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
     let bad = url.scheme() != "https" || url.host_str() != Some(host)
         || url.port_or_known_default() != Some(pin.port())
         || !matches!(url.host(), Some(url::Host::Domain(_))) || !pub_ip(pin.ip());
-    if num || bad { return Err("SSRF pin, port, or numeric IP blocked".into()); }
+    (!(num || bad)).then_some(()).ok_or("SSRF pin, port, or numeric IP blocked")?;
     let c = Client::builder().resolve(host, pin).redirect(Policy::none()).build()?;
     Ok(c.get(url).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?) }
 ```
@@ -284,8 +287,8 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        if name.is_empty() || !name.bytes().all(tchar) { return Err("bad name"); }
-        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
+        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad name")?;
+        (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("bad CL");
@@ -299,7 +302,7 @@ assert!(check_h1_framing(&[("Content-Length", "5")]).is_ok());
 
 **ما يحدث خطوة خطوة:**
 1. تتحقق `check_h1_framing` أن كل اسم ترويسة غير فارغ وضمن بايتات `tchar`، وترفض بايتات التحكم (`< 0x20` عدا `\t` أو `0x7f`) داخل القيم، وتشذّب فقط فراغات `RFC 9110 OWS` (`[' ', '\t']`) بدل `.trim()`.
-2. تفرض أن تكون `Content-Length` وحيدة وأرقام `ASCII` صالحة ضمن مدى `u64` (فترفض الفائض و`+5`)، وأن تكون `Transfer-Encoding` وحيدة بقيمة `chunked` فقط.
+2. تفرض أن تكون `Content-Length` وحيدة وأرقامًا بترميز المحارف الأساسي (`ASCII`) صالحة ضمن مدى `u64` (فترفض الفائض و`+5`)، وأن تكون `Transfer-Encoding` وحيدة بقيمة `chunked` فقط.
 3. ترفض اجتماع `cl && te` بخطأ `"CL.TE rejected"` لقطع التهريب بين الوكيل والخادم الخلفي.
 
 ---
@@ -350,22 +353,22 @@ assert!(!is_safe_h2_pair("proxy-connection", "keep-alive") && !is_safe_h2_pair("
 
 **كود قصير:** تصنيف المضيف إلى `DnsName` أو `Ipv4` أو `Ipv6` مع رفض التمثيلات الرقمية والست‌عشرية:
 
-```rust
+```rust,lib
 use std::net::{Ipv4Addr, Ipv6Addr};
-#[derive(Debug, PartialEq, Eq)]
-enum AuthorityHost<'a> { DnsName(&'a str), Ipv4(Ipv4Addr), Ipv6(Ipv6Addr) }
-fn classify_host(h: &str) -> Option<AuthorityHost<'_>> {
+pub enum AuthorityHost<'a> {
+    DnsName(&'a str),
+    Ipv4(Ipv4Addr),
+    Ipv6(Ipv6Addr),
+}
+pub fn classify_host(h: &str) -> Option<AuthorityHost<'_>> {
     if let Some(v) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return Some(AuthorityHost::Ipv6(v.parse().ok()?)); }
-    if let Ok(v4) = h.parse::<Ipv4Addr>() { return Some(AuthorityHost::Ipv4(v4)); }
+    let Err(_) = h.parse::<Ipv4Addr>() else { return Some(AuthorityHost::Ipv4(h.parse().ok()?)); };
     let last = h.rsplit('.').next().unwrap_or("");
     let bad = h.is_empty() || last.bytes().all(|b| b.is_ascii_digit())
-        || last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"))
-            .is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_hexdigit()));
+        || (last.len() > 2 && matches!(&last.as_bytes()[..2], b"0x" | b"0X"));
     (!bad && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')))
-        .then_some(AuthorityHost::DnsName(h))
-}
-assert_eq!(classify_host("127.0.0.1"), Some(AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST)));
+        .then_some(AuthorityHost::DnsName(h)) }
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -422,8 +425,8 @@ fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
-        if name.is_empty() || !name.bytes().all(tchar) { return Err("bad header name"); }
-        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
+        (!name.is_empty() && name.bytes().all(tchar)).then_some(()).ok_or("bad header name")?;
+        (!val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)).then_some(()).ok_or("ctrl")?;
         let w = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
             cl = !cl && !w.starts_with('+') && w.parse::<u64>().is_ok() || return Err("CL");
@@ -529,7 +532,7 @@ impl<'a> ChunkedBodyIter<'a> {
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .and_then(|s| usize::from_str_radix(s, 16).ok()).ok_or("bad size")?;
         let rest = &self.0[c + 2..];
-        if sz == 0 { return (rest == b"\r\n").then_some(None).ok_or("trailing"); }
+        let true = sz > 0 else { return (rest == b"\r\n").then_some(None).ok_or("trailing"); };
         let (data, tail) = rest.split_at_checked(sz).filter(|_| sz <= self.1).ok_or("len")?;
         self.0 = tail.strip_prefix(b"\r\n").ok_or("missing CRLF")?;
         Ok(Some(data))

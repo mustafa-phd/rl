@@ -131,17 +131,14 @@ fn tagged_resolves_via_crate_path() {
 pub fn tag_value(v: u32) -> String {
     format!("v={v}")
 }
-
 macro_rules! broken_tagged {
     ($x:expr) => { tag_value($x) }; // ينقصها `$crate::tag_value($x)`!
 }
-
 mod caller {
     pub fn run() -> String {
         broken_tagged!(42) // خطأ ترجمة E0425: cannot find function `tag_value` in this scope
     }
 }
-
 let _ = caller::run();
 ```
 

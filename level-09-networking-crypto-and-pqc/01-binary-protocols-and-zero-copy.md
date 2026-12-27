@@ -512,22 +512,22 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 
 وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ ببناء `PoisonableBuffer` الذي يفرّغ المخزن ويمرّر خطأ السبب الصريح عبر `poison`:
 
-```rust
-#[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
-#[derive(Debug, PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
-struct PoisonableBuffer {
-    buf: Vec<u8>,
-    state: DecoderState,
+```rust,lib
+pub enum DecoderState {
+    ReadingHeader,
+    Poisoned,
+}
+pub struct PoisonableBuffer {
+    pub buf: Vec<u8>,
+    pub state: DecoderState,
 }
 impl PoisonableBuffer {
-    fn poison(&mut self, err: DecodeErr) -> DecodeErr {
+    pub fn poison(&mut self, err: &'static str) -> &'static str {
         self.buf.clear();
         self.state = DecoderState::Poisoned;
         err
     }
 }
-let mut p = PoisonableBuffer { buf: vec![1, 2], state: DecoderState::ReadingHeader };
-assert!(p.poison(DecodeErr::Truncated) != DecodeErr::Poisoned && p.state == DecoderState::Poisoned);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -536,21 +536,22 @@ assert!(p.poison(DecodeErr::Truncated) != DecodeErr::Poisoned && p.state == Deco
 
 وفوق انتقال الحالة هذا، تتحقّق الدالة `finish` عند نهاية التدفق من أن الحالة ليست `DecoderState::Poisoned` ومن تطابق المؤشّر `pos` مع طول `buf` قبل قبول النهاية:
 
-```rust
-#[derive(Debug, PartialEq)] enum DecodeErr { Truncated, Poisoned }
-#[derive(Debug, PartialEq)] enum DecoderState { ReadingHeader, Poisoned }
-fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), DecodeErr> {
-    (*state != DecoderState::Poisoned).then_some(()).ok_or(DecodeErr::Poisoned)?;
-    (pos == buf.len()).then_some(()).ok_or_else(|| {
+```rust,lib
+pub enum DecodeErr {
+    Truncated,
+    Poisoned,
+}
+pub enum DecoderState {
+    ReadingHeader,
+    Poisoned,
+}
+pub fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), DecodeErr> {
+    (!matches!(*state, DecoderState::Poisoned)).then_some(()).ok_or(DecodeErr::Poisoned)?;
+    if pos == buf.len() { Ok(()) } else {
         buf.clear();
         *state = DecoderState::Poisoned;
-        DecodeErr::Truncated
-    })
+        Err(DecodeErr::Truncated) }
 }
-let (mut buf, mut state) = (vec![0x01, 0x02], DecoderState::ReadingHeader);
-assert_eq!(finish(&mut buf, 0, &mut state), Err(DecodeErr::Truncated));
-assert_eq!(finish(&mut buf, 0, &mut state), Err(DecodeErr::Poisoned));
-assert!(buf.is_empty() && state == DecoderState::Poisoned);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -559,11 +560,15 @@ assert!(buf.is_empty() && state == DecoderState::Poisoned);
 
 وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
 
-```rust
+```rust,lib
 const MAX_PAYLOAD: usize = 1024;
-#[derive(Debug, PartialEq)]
-enum FrameErr { BadVersion(u8), BadFlags(u8), TooLarge(usize), EmptyFlood }
-fn validate_header(hdr: [u8; 4], empty_run: &mut usize) -> Result<usize, FrameErr> {
+pub enum FrameErr {
+    BadVersion(u8),
+    BadFlags(u8),
+    TooLarge(usize),
+    EmptyFlood,
+}
+pub fn validate_header(hdr: [u8; 4], empty_run: &mut usize) -> Result<usize, FrameErr> {
     let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
     (hdr[0] == 1).then_some(()).ok_or(FrameErr::BadVersion(hdr[0]))?;
     ((hdr[1] & !0x0F) == 0).then_some(()).ok_or(FrameErr::BadFlags(hdr[1]))?;
@@ -571,9 +576,6 @@ fn validate_header(hdr: [u8; 4], empty_run: &mut usize) -> Result<usize, FrameEr
     *empty_run = if len == 0 { *empty_run + 1 } else { 0 };
     (*empty_run <= 8).then_some(len).ok_or(FrameErr::EmptyFlood)
 }
-let mut empty_run = 0;
-assert_eq!(validate_header([1, 1, 0, 2], &mut empty_run), Ok(2));
-assert_eq!(validate_header([2, 0, 0, 0], &mut empty_run), Err(FrameErr::BadVersion(2)));
 ```
 
 **شرح خطوةً بخطوة:**

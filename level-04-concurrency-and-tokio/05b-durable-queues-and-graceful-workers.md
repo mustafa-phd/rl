@@ -148,17 +148,17 @@ mod policy {
     pub struct CompactionPolicy(usize, u64);
     impl CompactionPolicy {
         pub const fn new(e: usize, b: u64) -> Result<Self, &'static str> {
-            if e == 0 || b == 0 { return Err("wal threshold must be > 0"); }
-            if e > 1_000_000 || b > 128 << 20 { return Err("limit too large"); }
-            Ok(Self(e, b))
+            if e == 0 || b == 0 { Err("wal threshold must be > 0") }
+            else if e > 1_000_000 || b > 128 << 20 { Err("limit too large") }
+            else { Ok(Self(e, b)) }
         }
-        pub const fn bounds(&self) -> (usize, u64) {
+        pub const fn limits(&self) -> (usize, u64) {
             (self.0, self.1)
         }
     }
 }
+assert_eq!(policy::CompactionPolicy::new(10, 1024).unwrap().limits(), (10, 1024));
 assert!(policy::CompactionPolicy::new(0, 1024).is_err());
-assert_eq!(policy::CompactionPolicy::new(256, 262_144).unwrap().bounds(), (256, 262_144));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -232,7 +232,7 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 ### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore`
 
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
-- **الاسترداد المقيَّد وسقوف الموارد (`Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
+- **الاسترداد المقيَّد وسقوف الموارد (سياسة الفشل المغلق `Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
 - **استخراج اللقطات بلا نسخ نصّي تحت القفل:** يُخزَّن `last_error` داخل `JobStatus::DeadLetter` كـ `Arc<str>` (مثل `idempotency_key` و `payload`) حتى لا ينسخ استخراج لقطة الضغط تحت قفل `Mutex` أي سلاسل نصية على الكومة.
 
@@ -263,16 +263,17 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum CheckpointErr { PreRenameIo, PostRenameDirSync }
-fn compact_step(
-    mem_seq: &mut u64, disk_seq: &mut u64, new_seq: u64, rename_ok: bool, dir_sync_ok: bool,
-) -> Result<(), CheckpointErr> {
-    if !rename_ok { return Err(CheckpointErr::PreRenameIo); }
-    (*disk_seq, *mem_seq) = (new_seq, new_seq);
-    if !dir_sync_ok { return Err(CheckpointErr::PostRenameDirSync); }
-    Ok(())
+enum CheckpointErr {
+    PreRenameIo,
+    PostRenameDirSync,
 }
-
+fn compact_step(
+    mem: &mut u64, disk: &mut u64, new_seq: u64, rename_ok: bool, sync_ok: bool,
+) -> Result<(), CheckpointErr> {
+    rename_ok.then_some(()).ok_or(CheckpointErr::PreRenameIo)?;
+    (*disk, *mem) = (new_seq, new_seq);
+    sync_ok.then_some(()).ok_or(CheckpointErr::PostRenameDirSync)
+}
 let (mut mem, mut disk) = (10u64, 10u64);
 let res = compact_step(&mut mem, &mut disk, 15, true, false);
 println!("res={res:?}, mem={mem}, disk={disk}");

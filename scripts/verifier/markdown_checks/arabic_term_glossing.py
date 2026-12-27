@@ -12,6 +12,7 @@ from verifier.snapshot import is_course_lesson_path, is_course_track_readme
 
 from .arabic_glossary_registry import (
     PROSE_ACRONYM_EXEMPTIONS,
+    PROSE_MIXED_CASE_EXEMPTIONS,
     TRACKED_GLOSSARY_TERMS,
     load_glossary_manifest,
     normalize_arabic_diacritics,
@@ -31,6 +32,9 @@ _GLOSSARY_ACRONYM_RE = re.compile(
     r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
 )
 _PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
+_PROSE_MIXED_CASE_TERM_RE = re.compile(
+    r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+(?:-[A-Z][a-z]+)+)\b"
+)
 # Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
@@ -103,14 +107,57 @@ def _strip_prose_for_acronym_scan(line: str) -> str:
     return _FILE_PATH_RE.sub(" ", cleaned)
 
 
+def verify_prose_mixed_case_term_coverage(
+    repo_root: pathlib.Path,
+    all_files: Sequence[pathlib.Path],
+    errors: List[str],
+    *,
+    min_files: int = 2,
+) -> None:
+    """Flag recurring mixed-case English technical terms absent from glossary.json and exemptions."""
+    tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
+    token_files: Dict[str, List[str]] = defaultdict(list)
+
+    for md_file in all_files:
+        rel = md_file.relative_to(repo_root)
+        if not _is_glossing_target(rel):
+            continue
+        rel_posix = rel.as_posix()
+        text = snapshot_read_text(md_file)
+        seen_in_file: Set[str] = set()
+        for line_no, raw_line in strip_fenced_blocks_for_links(text):
+            stripped = raw_line.lstrip()
+            if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
+                continue
+            prose = _strip_prose_for_acronym_scan(raw_line)
+            for token in _PROSE_MIXED_CASE_TERM_RE.findall(prose):
+                if token in tracked_terms or token in PROSE_MIXED_CASE_EXEMPTIONS:
+                    continue
+                if any(spec.pattern.fullmatch(token) for spec in TRACKED_GLOSSARY_TERMS):
+                    continue
+                if token not in seen_in_file:
+                    seen_in_file.add(token)
+                    token_files[token].append(f"{rel_posix}:{line_no}")
+
+    for token, locations in sorted(token_files.items()):
+        if len(locations) >= min_files:
+            sample = ", ".join(locations[:3])
+            errors.append(
+                f"glossary.json: prose-mixed-case-coverage lint: recurring mixed-case term `{token}` "
+                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
+                "glossary.json and PROSE_MIXED_CASE_EXEMPTIONS"
+            )
+
+
 def verify_prose_acronym_coverage(
     repo_root: pathlib.Path,
     all_files: Sequence[pathlib.Path],
     errors: List[str],
     *,
-    min_files: int = 3,
+    min_files: int = 1,
+    include_mixed_case: bool = True,
 ) -> None:
-    """Flag recurring uppercase prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
+    """Flag prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
     tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
     token_files: Dict[str, List[str]] = defaultdict(list)
 
@@ -141,6 +188,9 @@ def verify_prose_acronym_coverage(
                 f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
                 "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
             )
+
+    if include_mixed_case:
+        verify_prose_mixed_case_term_coverage(repo_root, all_files, errors)
 
 
 def _mask_non_term_prose(line: str) -> str:

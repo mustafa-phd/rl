@@ -382,7 +382,7 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
                 && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
             None => old(self).next_seq_spec() == u64::MAX as nat
                 && final(self).next_seq_spec() == old(self).next_seq_spec(), }, {
-    if self.next_seq == u64::MAX { return None; }
+    let true = self.next_seq < u64::MAX else { return None; };
     let current = self.next_seq;
     self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
     Some(current) } }
@@ -399,12 +399,10 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang)]
 use vstd::prelude::*;
-
 verus! {
     spec fn is_sorted(s: Seq<u64>) -> bool {
         forall|i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] <= #[trigger] s[j]
     }
-
     proof fn lemma_first_le_last(s: Seq<u64>)
         requires s.len() >= 2, is_sorted(s),
         ensures s[0] <= s[s.len() - 1],
@@ -487,7 +485,7 @@ impl BoundedCounter {
 #[ensures(!result ==> (^src).used_spec() == (*src).used_spec()
     && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
-    if amount > src.used || amount > dst.limit - dst.used { return false; }
+    let true = amount <= src.used && amount <= dst.limit - dst.used else { return false; };
     (src.used, dst.used) = (src.used - amount, dst.used + amount);
     true }
 ```
@@ -525,7 +523,7 @@ pub fn double_checked(n: u32) -> u32 {
 
 | المعيار | **Kani** (فحص النماذج المحدود `BMC`) | **Verus** | **Creusot** | **Prusti** |
 | --- | --- | --- | --- | --- |
-| **المحرك** | محرّك **`CBMC`** (`SAT`/`SMT`) | **Z3** + `Ghost`/`Tracked` | **Why3** + **Prophecy (`^x`)** | **Viper / Silicon** |
+| **المحرك** | محرّك **`CBMC`** (محلّل الإشباع المنطقي `SAT`/`SMT`) | **Z3** + `Ghost`/`Tracked` | **Why3** + **Prophecy (`^x`)** | **Viper / Silicon** |
 | **نطاق الحلقات** | محدود بـ `unwind(N)` | **غير محدود** (استقراء) | **غير محدود** (استقراء) | **غير محدود** (استقراء) |
 | **الأتمتة** | الأعلى (Harness فقط) | يتطلب `invariant`/`#[trigger]` | عقود Pearlite و `#[invariant]` | عقود قريبة من Rust الآمن |
 | **الأمثل لـ** | محلّلات بروتوكول والتكامل المستمر (**CI**) اليومي | نوى OS، التزامن، أذونات خطّية | خوارزميات `&mut` والسمات | مكتبات Rust آمنة صغيرة |

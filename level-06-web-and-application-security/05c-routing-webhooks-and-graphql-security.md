@@ -343,20 +343,41 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 **كود قصير:** أولًا نختم سمة `SessionVerifier: sealed::S` ونُخفي حقول `ActorContext(u64, Role)` و`Issuer(())` داخل وحدة `mod authz` بحيث يستمد `verify(&self, t)` الهوية والدور `Role::{Member, Admin}` من الرمز فقط (بلا `id: u64` من المستدعي وبلا `admin: bool` خام):
 
 ```rust,lib
-pub mod authz {
-  mod sealed { pub trait S {} }
-  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-  pub struct ActorContext { _data: (u64, Role) }
-  pub struct Issuer(());
-  impl sealed::S for Issuer {}
-  pub trait SessionVerifier: sealed::S {
+mod sealed { pub trait S {} }
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct ActorContext(u64, Role);
+pub struct Issuer(());
+impl sealed::S for Issuer {}
+pub trait SessionVerifier: sealed::S {
     fn verify(&self, t: &str) -> Option<ActorContext>;
-  }
-  impl SessionVerifier for Issuer {
-    fn verify(&self, t: &str) -> Option<ActorContext> {
-      [("adm", 1, Role::Admin), ("mem", 9, Role::Member)].into_iter()
-        .find(|x| x.0 == t).map(|x| ActorContext { _data: (x.1, x.2) }) }
-  }
+}
+pub fn parts<'a>(a: &'a ActorContext, i: &Issuer) -> (u64, &'a Role, ()) {
+    (a.0, &a.1, i.0)
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S` فلا يمكن لأي وحدة خارجية تنفيذها.
+2. تُبقي البنيتان `ActorContext(u64, Role)` و`Issuer(())` حقولهما خاصة لمنع تزوير الهوية.
+
+ثم نطبّق `verify(&self, t)` على `Issuer` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
+
+```rust,lib
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct ActorContext(u64, Role);
+pub struct Issuer(());
+impl Issuer {
+    pub fn verify(&self, t: &str) -> Option<ActorContext> {
+        let r = if t == "adm" { Some(Role::Admin) } else { (t == "mem").then_some(Role::Member) }?;
+        let a = ActorContext(if t == "adm" { 1 } else { 9 }, r);
+        (self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member)).then_some(a)
+    }
 }
 ```
 
@@ -367,25 +388,25 @@ pub mod authz {
 ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.1 == Role::Admin`:
 
 ```rust,lib
-pub mod authz {
-  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-  #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
-  pub struct ActorContext(u64, Role);
-  pub struct Issuer(());
-  impl Issuer {
-    pub fn from_store() -> Self {
-      Self(()) }
-    pub fn verify(&self, t: &str) -> Option<ActorContext> {
-      [("adm", 1, Role::Admin), ("mem", 9, Role::Member)].into_iter()
-        .find(|x| x.0 == t).map(|x| ActorContext(x.1, x.2)) }
-  }
-  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
-    p.is_some_and(|f| a.1 == Role::Admin || (f as u8) == 0 || ((f as u8) == 1 && a.0 == own)) }
+#[derive(PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+pub enum FieldAuthzPolicy {
+    Public,
+    OwnerOrAdmin,
+    AdminOnly,
+}
+pub struct ActorContext(u64, Role);
+pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
+    p.is_some_and(|f| a.1 == Role::Admin || matches!(f, FieldAuthzPolicy::Public)
+        || (matches!(f, FieldAuthzPolicy::OwnerOrAdmin) && a.0 == own))
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod authz` البناء خلف `Issuer::from_store()` و`verify(&self, t)` لإصدار `ActorContext(u64, Role)` بتعداد `Role::{Member, Admin}` دون قبول `id` أو `admin: bool` من المستدعي.
+1. يُغلق المقطع حقول `ActorContext(u64, Role)` وتعداد `Role::{Member, Admin}` دون قبول `id` أو `admin: bool` من المستدعي.
 2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.1 == Role::Admin` أو `Public` أو تطابق المالك `a.0 == own` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
@@ -424,7 +445,9 @@ fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, &'s
     for &limit in limits {
         mult = mult.saturating_mul(limit.max(1));
         total = total.saturating_add(mult);
-        if total > max_cost { return Err("multiplicative cost exceeded"); }
+        if total > max_cost {
+            return Err("multiplicative cost exceeded");
+        }
     }
     Ok(total)
 }
@@ -482,8 +505,12 @@ for path in ["/dashboard", "//evil.com", "/\tevil.com", "/\\evil.com"] {
 fn check_graphql_limits(
     depth: usize, aliases: usize, max_depth: usize, max_aliases: usize,
 ) -> Result<(), &'static str> {
-    if depth > max_depth { return Err("GraphQL query depth exceeded"); }
-    if aliases > max_aliases { return Err("GraphQL alias batching limit exceeded"); }
+    if depth > max_depth {
+        return Err("GraphQL query depth exceeded");
+    }
+    if aliases > max_aliases {
+        return Err("GraphQL alias batching limit exceeded");
+    }
     Ok(())
 }
 assert!(check_graphql_limits(6, 5, 8, 10).is_ok());
@@ -576,7 +603,7 @@ fn has_cycle<'a>(root: &'a str, g: &HashMap<&'a str, Vec<&'a str>>) -> bool {
         if exit {
             let _ = (vis.remove(n), done.insert(n));
         } else if !done.contains(n) {
-            if !vis.insert(n) { return true; }
+            let true = vis.insert(n) else { return true; };
             st.push((n, true));
             for &c in g.get(n).into_iter().flatten() { st.push((c, false)); }
         }

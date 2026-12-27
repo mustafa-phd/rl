@@ -270,9 +270,10 @@ MIRIFLAGS="-Zmiri-preemption-rate=0.5" \
 
 ```rust
 use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, ptr::NonNull};
-
 fn alloc_aligned64<T>() -> NonNull<T> {
-    if size_of::<T>() == 0 { return NonNull::dangling(); }
+    if size_of::<T>() == 0 {
+        return NonNull::dangling();
+    }
     let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
     // SAFETY: `size_of::<T>() > 0` والمحاذاة 64 بايت قوة للعدد 2.
     let raw = unsafe { alloc(layout).cast::<T>() };

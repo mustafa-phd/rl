@@ -1,6 +1,6 @@
 # 5.5 دليل التحصين المتقدّم للإنتاج في المستوى 5
 
-يجمع هذا الدليل تفاصيل التحصين الإنتاجي التي استُخلصت من دروس المستوى 5 (`5.1` حتى `5.4`) لتبقى الدروس الأساسية صافية وسريعة القراءة، بينما تجد هنا المعايير العميقة للتشغيل الحقيقي: تجنّب **التغليف المزدوج (`Double-Boxing`)**، وضبط طبقات **`tower`**، وتأطير **`gRPC-Web`**، وحراس **`GraphQL`**، وعقود **`redb`/`sqlx`**، وترميز ما قبل المصادقة (**`PAE`**) ومخازن **`KeyedTtlStore`** وتحصين الجلسات والملفات.
+يجمع هذا الدليل تفاصيل التحصين الإنتاجي التي استُخلصت من دروس المستوى 5 (`5.1` حتى `5.4`) لتبقى الدروس الأساسية صافية وسريعة القراءة، بينما تجد هنا المعايير العميقة للتشغيل الحقيقي: تجنّب **التغليف المزدوج (`Double-Boxing`)**، وضبط طبقات **`tower`**، وتأطير **`gRPC-Web`**، وحراس واجهات الاستعلام (**`GraphQL`**)، وعقود **`redb`/`sqlx`**، وترميز ما قبل المصادقة (**`PAE`**) ومخازن **`KeyedTtlStore`** وتحصين الجلسات والملفات.
 
 **خريطة الدرس:** خطأ رفض على المكدس (`StackLabel`) ← التغليف المزدوج (`Double-Boxing`) وترتيب طبقات `tower` ← تحصين `gRPC-Web` و`GraphQL` ← عقود `redb` وقيود السمات العليا لمدد الصلاحية (`HRTB`) وترحيلات `Expand-and-Contract` ← تأطير `PAE` والمقارنة ثابتة الزمن ← مثال عملي على التقليم المحدود (`prune_expired`) ← ملحق خريطة المراجع.
 
@@ -105,26 +105,27 @@ println!("distinct={} left={left} right={right}", left != right);
 
 ---
 
-## مثال عملي: تقليم المخزن محدود السعة (`prune_expired`)
+## مثال عملي: نافذة التدوير المزدوجة وبوابة السعة (`Dual-Active Window`)
 
-لتحرير السعة في مخزن مفاتيح API (`KeyedTtlStore` مع `BlindedKey` و`ZeroizeOnDrop` في [`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs)) دون لمس المفاتيح السارية، نطبّق تقليمًا دوريًا قبل رفض الإصدارات الجديدة:
+عند تدوير مفاتيح API داخل مخزن محدود السعة (`KeyedTtlStore` مع `BlindedKey` و`ZeroizeOnDrop` في [`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs))، نتحقق أولًا من صلاحية المفتاح داخل نافذة السماح ومن عدم تجاوز سقف السجلات النشطة قبل قبول أي إصدار جديد:
 
 ```rust
-use std::collections::HashMap;
-fn prune_expired(map: &mut HashMap<&'static str, u64>, now: u64) -> usize {
-    let before = map.len();
-    map.retain(|_, exp| now < *exp);
-    before - map.len()
+fn can_admit(active_count: usize, max_entries: usize) -> bool {
+    active_count < max_entries
 }
-let mut store = HashMap::from([("k01", 1000u64), ("k02", 2000u64)]);
-println!("pruned={} left={}", prune_expired(&mut store, 1500), store.len());
-// pruned=1 left=1
+fn in_rotation_window(now: u64, old_exp: u64, new_start: u64) -> bool {
+    now >= new_start && now < old_exp
+}
+let admit = can_admit(1, 2);
+let overlap = in_rotation_window(1500, 1800, 1200);
+println!("admit={admit} overlap={overlap}");
+// admit=true overlap=true
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تحفظ `prune_expired` العدد قبل التقليم ثم تُبقي فقط القيود التي لم تبلغ وقت انتهائها (`now < *exp`).
-2. تعيد عدد القيود المحذوفة لتحرير السعة أمام الإصدارات والتدويرات الجديدة (`Dual-Active Window`).
-3. يثبت التشغيل حذف `k01` المنتهي وبقاء `k02` الساري (`pruned=1 left=1`).
+1. تفحص `can_admit` بقاء عدد السجلات النشطة دون `max_entries` قبل قبول مفتاح جديد، ما يمنع استنزاف الذاكرة (`Memory DoS`) حتى قبل استدعاء التقليم الدوري للمفاتيح المنتهية.
+2. تتحقق `in_rotation_window` من وجودنا داخل فترة التداخل (`new_start <= now < old_exp`) حيث يعمل المفتاح القديم والجديد معًا دون انقطاع للعملاء.
+3. يثبت التشغيل قبول الإصدار ضمن السقف واستمرار نافذة التدوير (`admit=true overlap=true`).
 
 ### خطأ قريب (Near-Miss): تجاهل سقف المخزن (`Memory DoS`)
 

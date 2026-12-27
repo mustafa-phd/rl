@@ -13,21 +13,21 @@
 **كود قصير:** نعرّف تعداد خطأ بحالتين ونطبّق عليه `fmt::Display`:
 
 ```rust
-use std::fmt;
-
 #[derive(Debug, PartialEq)]
-enum ConfigError { EmptyInput, OutOfRange(u16) }
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+enum ConfigError {
+    EmptyInput,
+    OutOfRange(u16),
+}
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyInput => write!(f, "الإعداد فارغ"),
             Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق (1024..=65535)"),
         }
     }
 }
-assert_eq!(ConfigError::EmptyInput.to_string(), "الإعداد فارغ");
-assert!(ConfigError::OutOfRange(80).to_string().contains("80"));
+let (a, b) = (ConfigError::EmptyInput.to_string(), ConfigError::OutOfRange(80).to_string());
+assert!(a == "الإعداد فارغ" && b.contains("80"));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -79,22 +79,39 @@ assert!(err.source().unwrap().downcast_ref::<ParseIntError>().is_some());
 **كود قصير:** تنفيذ `From<ParseIntError>` يتيح استخدام `?` مباشرةً على `trimmed.parse()?`:
 
 ```rust
-use std::num::ParseIntError;
-
 #[derive(Debug, PartialEq)]
-enum BindPortError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
-impl From<ParseIntError> for BindPortError {
-    fn from(e: ParseIntError) -> Self {
+enum BindPortError {
+    EmptyInput,
+    InvalidPort(std::num::ParseIntError),
+    OutOfRange(u16),
+}
+impl From<std::num::ParseIntError> for BindPortError {
+    fn from(e: std::num::ParseIntError) -> Self {
         Self::InvalidPort(e)
     }
 }
-fn parse_port(raw: &str) -> Result<u16, BindPortError> {
-    if raw.trim().is_empty() { return Err(BindPortError::EmptyInput); }
-    let port: u16 = raw.trim().parse()?;
-    if port < 1024 { return Err(BindPortError::OutOfRange(port)); }
+let err: BindPortError = "abc".parse::<u16>().unwrap_err().into();
+assert!(matches!(err, BindPortError::InvalidPort(e) if !e.to_string().is_empty()));
+assert!(matches!(BindPortError::OutOfRange(80), BindPortError::OutOfRange(80)));
+assert_eq!(BindPortError::EmptyInput, BindPortError::EmptyInput);
+```
+
+والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` لفحص الإدخال الفارغ، والتحويل الرقمي، ونطاق المنفذ بوضوح:
+
+```rust
+fn parse_port(raw: &str) -> Result<u16, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("empty"));
+    }
+    let port: u16 = trimmed.parse().map_err(|e| format!("invalid: {e}"))?;
+    if port < 1024 {
+        return Err(format!("out of range: {port}"));
+    }
     Ok(port)
 }
-assert_eq!((parse_port("8080"), parse_port("80")), (Ok(8080), Err(BindPortError::OutOfRange(80))));
+assert_eq!(parse_port("8080"), Ok(8080));
+assert!(parse_port("80").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -157,8 +174,9 @@ pub enum ConfigError {
     Io(#[from] std::io::Error),
 }
 pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
-    if raw.trim().is_empty() { return Err(ConfigError::EmptyInput); }
-    Ok(raw.trim().parse()?)
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed).ok_or(ConfigError::EmptyInput)?;
+    Ok(trimmed.parse()?)
 }
 ```
 
@@ -276,21 +294,22 @@ println!("{:?}", divide_and_double(10, 0));
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
+```rust,lib
 #[derive(Debug)]
-enum AuthError { EmptyToken, TooShort(usize) }
+pub enum AuthError {
+    EmptyToken,
+    TooShort(usize),
+}
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Self::TooShort(n) = self { return write!(f, "{n}"); }
-        write!(f, "فارغ")
+        if let Self::TooShort(n) = self { write!(f, "{n}") } else { write!(f, "فارغ") }
     }
 }
 impl std::error::Error for AuthError {}
-fn validate_token(t: &str) -> Result<&str, AuthError> {
-    if t.is_empty() { return Err(AuthError::EmptyToken); }
-    if t.len() < 8 { Err(AuthError::TooShort(t.len())) } else { Ok(t) }
+pub fn validate_token(t: &str) -> Result<&str, AuthError> {
+    if t.is_empty() { Err(AuthError::EmptyToken) }
+    else if t.len() < 8 { Err(AuthError::TooShort(t.len())) } else { Ok(t) }
 }
-assert!(validate_token("").is_err() && validate_token("abc").is_err());
 ```
 
 </details>

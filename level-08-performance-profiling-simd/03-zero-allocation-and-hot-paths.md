@@ -59,7 +59,7 @@ fn main() {
 #![forbid(unsafe_code)]
 use std::borrow::Cow;
 fn normalize_path(path: &str) -> Cow<'_, str> {
-    if !path.contains("//") { return Cow::Borrowed(path); }
+    let true = path.contains("//") else { return Cow::Borrowed(path); };
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
     for ch in path.chars() {
@@ -170,7 +170,7 @@ struct StackBuf<const N: usize> {
 impl<const N: usize> StackBuf<N> {
     fn push_str(&mut self, s: &str) -> bool {
         let b = s.as_bytes();
-        if self.len + b.len() > N { return false; }
+        let true = self.len + b.len() <= N else { return false; };
         self.buf[self.len..self.len + b.len()].copy_from_slice(b);
         self.len += b.len();
         true
@@ -411,7 +411,6 @@ assert_eq!((buf.as_str(), buf.capacity()), ("1,2", initial_cap));
 ```rust
 use std::ptr::write_volatile;
 use std::sync::atomic::{compiler_fence, Ordering};
-
 // تصفير حتمي مقاوم لحذف الكتابة الميتة (LLVM DSE) وآمن تحت Miri
 fn secure_zeroize(buf: &mut [u8]) {
     for slot in buf.iter_mut() {
@@ -420,7 +419,6 @@ fn secure_zeroize(buf: &mut [u8]) {
     }
     compiler_fence(Ordering::SeqCst);
 }
-
 let mut secret_buf = *b"top-secret-session-token";
 secure_zeroize(&mut secret_buf);
 assert!(secret_buf.iter().all(|&b| b == 0));
@@ -497,7 +495,7 @@ struct StackBuf<const N: usize> {
 }
 impl<const N: usize> Write for StackBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        if self.len + s.len() > N { return Err(fmt::Error); }
+        (self.len + s.len() <= N).then_some(()).ok_or(fmt::Error)?;
         self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
         self.len += s.len();
         Ok(())

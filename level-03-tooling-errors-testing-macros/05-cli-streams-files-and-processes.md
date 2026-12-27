@@ -247,7 +247,6 @@ assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طبا
 // [خارجي: يتطلب clap (مع derive) و serde (مع derive) و serde_json]
 use clap::Parser;
 use serde::{Deserialize, Serialize};
-
 #[derive(Parser)]
 #[command(version, about = "أداة تحليل سجلات سريعة")]
 struct Cli {

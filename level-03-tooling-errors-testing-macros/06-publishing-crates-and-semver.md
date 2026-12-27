@@ -19,11 +19,24 @@
 ```rust
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Eq)]
-pub enum ApiError { Timeout, Unauthorized }
+pub enum ApiError {
+    Timeout,
+    Unauthorized,
+}
 assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
 ```
 
-ولتمثيل قواعد التوافق في `SemVer` (`major`, `minor`, `patch`) بوضوح دون خلط المواضع:
+**ما يحدث خطوة خطوة:**
+1. تضيف السمة **`#[non_exhaustive]`** على `ApiError` حمايةً تتيح إضافة حالات خطأ جديدة في إصدار `1.3.0` دون كسر مطابقة `match` لدى مستهلكي المكتبة.
+2. يتحقق `assert_ne!` من أن حالتَي `Timeout` و`Unauthorized` متمايزتان بفضل اشتقاق `PartialEq` و`Eq`.
+
+### فحص قواعد التوافق في `SemVer` برمجيًا
+
+**المشكلة في جملة:** كيف نتحقق آليًا مما إذا كانت الترقية من إصدار حالي إلى إصدار جديد تحافظ على التوافق الدلالي وفق قواعد `Cargo` لكلٍ من `>=1.0.0` و`0.x.y` و`0.0.x`؟
+
+**تشبيه حسي واضح:** يعمل فحص `SemVer` مثل **بوابة تفتيش متدرّجة**: بعد الاستقرار (`1.0.0` فأعلى) يُسمح بالتوسّع داخل الرقم الرئيسي نفسه، أما في مرحلة البناء المبكر (`0.x.y`) فيتشدد الحارس عند الرقم الأوسط، وفي `0.0.x` يتطلب التطابق التام؛ ويتوقف التشبيه عند التغييرات السلوكية التي لا يعكسها رقم الإصدار وحده.
+
+**كود قصير:**
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,9 +57,9 @@ assert!(compatible(a, SemVer { major: 1, minor: 3, patch: 0 }));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. **`#[non_exhaustive]`** على `ApiError` يسمح بإضافة حالات خطأ جديدة في `1.3.0` دون كسر مستهلكي المكتبة.
-2. في `SemVer::compatible`: لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير.
-3. المقارنة `(n.minor, n.patch) >= (self.minor, self.patch)` تقارن الصفوف معجميًا (`minor` أولًا ثم `patch`).
+1. يمثّل `SemVer` أجزاء الإصدار الثلاثة (`major`, `minor`, `patch`) بحقول مسمّاة واضحة بدل صفٍّ موضعي.
+2. في `compatible`: لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير.
+3. تقارن `(n.minor, n.patch) >= (cur.minor, cur.patch)` الصفَّين معجميًا (`minor` أولًا ثم `patch`) فتقبل الترقية من `1.2.0` إلى `1.3.0`.
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 
@@ -201,8 +214,14 @@ assert_copy_clone::<BrokenRequestId>();
 
 ## قسم متقدم يمكن تخطيه: قاعدة اليتيم (`Orphan Rule`) و `RFC 2145`
 
+**المشكلة في جملة:** عندما تحاول تطبيق سمة من المكتبة القياسية (مثل `fmt::Display`) مباشرةً على نوع قياسي آخر (مثل `Vec<u16>`) يرفض المترجم الكود لحماية منظومة `crates.io` من التطبيقات المتضاربة؛ فكيف تضيف التنسيق المطلوب دون خرق التماسك؟
+
+**تشبيه حسي واضح:** تشبه قاعدة اليتيم **قانون منع تعديل مبانٍ لا تملكها في شارع مشترك**: إذا أرادت حزمتان تعديل `Vec<u16>` بالسمة نفسها سيتصادمان، أما إذا أحيط المبنى بغلافك الخاص (`Newtype` محلي) فأنت تملك النوع وتتحكم بتطبيقه بلا تعارض؛ ويتوقف التشبيه عند دوال السمة التي تحتاج تفويضًا صريحًا نحو القيمة الداخلية.
+
 - **شرعية السمة المختومة تحت `RFC 2145` (منذ Rust 1.74.0):** استبدلت `private_in_public` بثلاث قواعد أدق (`private_interfaces`، `private_bounds`، `unnameable_types`)؛ وبما أن `Sealed` مُعلَنة بـ `pub trait` داخل `mod private`، فهي تستوفي `private_bounds` مع استحالة تسميتها خارجيًا.
-- **قاعدة اليتيم والتماسك (`Orphan Rule`, `E0117`):** لا يجوز تطبيق سمة أجنبية (`fmt::Display`) على نوع أجنبي (`Vec<u16>`) مباشرةً لحفظ تماسك `crates.io`؛ الحل الصفري التكلفة هو تغليفه داخل `Newtype` محلي:
+- **قاعدة اليتيم والتماسك (`Orphan Rule`, `E0117`):** نغلّف `Vec<u16>` داخل `Newtype` محلي (`PortList`) بتكلفة صفرية في الذاكرة لتطبيق `fmt::Display` بأمان:
+
+**كود قصير:**
 
 ```rust
 use std::fmt;
@@ -278,19 +297,22 @@ println!(
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-mod api { #[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance } }
-fn describe(s: api::Status) -> &'static str {
+```rust,lib
+pub mod api {
+    #[non_exhaustive]
+    pub enum Status {
+        Ok,
+        RateLimited,
+        Maintenance,
+    }
+}
+pub fn describe(s: api::Status) -> &'static str {
     match s {
         api::Status::Ok => "ok",
         api::Status::RateLimited => "retry",
         _ => "other",
     }
 }
-assert_eq!(describe(api::Status::RateLimited), "retry");
-assert_eq!(describe(api::Status::Maintenance), "other");
-println!("{}", describe(api::Status::Ok));
-// ok
 ```
 
 </details>

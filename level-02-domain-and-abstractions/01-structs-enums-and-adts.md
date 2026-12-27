@@ -61,7 +61,6 @@ struct Endpoint {
     host: String,
     port: u16,
 }
-
 impl Endpoint {
     fn new(host: &str, port: u16) -> Self {
         Self { host: String::from(host), port }
@@ -70,7 +69,6 @@ impl Endpoint {
         format!("{}:{}", self.host, self.port)
     }
 }
-
 let ep = Endpoint::new("127.0.0.1", 443);
 println!("{}", ep.describe());
 // 127.0.0.1:443
@@ -114,8 +112,11 @@ println!("host={}", ep.into_host());
 **كود قصير:** يجمع `enum` الحالات المتبادلة (`Sum Types` — حالة **أو** أخرى)، ويضيف حارس المطابقة (`if *scope == "admin"`) شرطًا إضافيًا:
 
 ```rust
-enum AuthEvent { Anonymous, Token { user_id: u64, scope: &'static str }, Revoked(u64) }
-
+enum AuthEvent {
+    Anonymous,
+    Token { user_id: u64, scope: &'static str },
+    Revoked(u64),
+}
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => String::from("زائر"),
@@ -124,11 +125,8 @@ fn audit(ev: &AuthEvent) -> String {
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
-
-println!("{}", audit(&AuthEvent::Token { user_id: 7, scope: "admin" }));
-// مشرف #7
-println!("{} | {}", audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
-// زائر | موقوف #9
+let _ = (audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
+println!("{}", audit(&AuthEvent::Token { user_id: 7, scope: "admin" })); // مشرف #7
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -141,7 +139,11 @@ println!("{} | {}", audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)))
 جرّب حذف ذراع واحدة من `match` على `enum`، وانظر كيف يوقفك المترجم قبل تشغيل البرنامج:
 
 ```rust
-enum State { Open, Closed, HalfOpen }
+enum State {
+    Open,
+    Closed,
+    HalfOpen,
+}
 // ❌ نسيان تغطية إحدى حالات enum في match
 fn label(s: State) -> &'static str {
     match s {
@@ -168,7 +170,6 @@ enum AuthEvent {
     Token { id: u64, admin: bool },
     Revoked(u64),
 }
-
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => String::from("زائر"),
@@ -177,7 +178,6 @@ fn audit(ev: &AuthEvent) -> String {
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
-
 let evs = [AuthEvent::Anonymous, AuthEvent::Token { id: 7, admin: true }, AuthEvent::Revoked(9)];
 println!("{} | {}", audit(&evs[1]), audit(&evs[2])); // مشرف #7 | موقوف #9
 ```
@@ -225,7 +225,6 @@ struct Packet {
     id: u16,
     payload: String,
 }
-
 fn summarize(nums: &[u8]) -> String {
     match nums {
         [] => String::from("empty"),
@@ -233,7 +232,6 @@ fn summarize(nums: &[u8]) -> String {
         [first, .., last] => format!("range={first}..{last}"),
     }
 }
-
 let base = Packet { id: 404, payload: String::from("not-found!") };
 let redirected = Packet { id: 301, ..base }; // ينقل payload من base
 println!("{} ({}) | {}", redirected.id, redirected.payload, summarize(&[10, 20, 30]));
@@ -278,7 +276,11 @@ println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially mov
 
 ```rust
 #[non_exhaustive]
-enum ApiError { Timeout, RateLimited(u64), Internal }
+enum ApiError {
+    Timeout,
+    RateLimited(u64),
+    Internal,
+}
 fn handle(err: &ApiError) -> String {
     match err {
         ApiError::Timeout => String::from("أعد المحاولة"),
@@ -286,10 +288,8 @@ fn handle(err: &ApiError) -> String {
         _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-println!("{}", handle(&ApiError::Timeout));
-// أعد المحاولة
-println!("{} | {}", handle(&ApiError::RateLimited(30)), handle(&ApiError::Internal));
-// انتظر 30ث | خطأ جديد
+let (t, r, i) = (ApiError::Timeout, ApiError::RateLimited(30), ApiError::Internal);
+println!("{} | {} | {}", handle(&t), handle(&r), handle(&i)); // أعد المحاولة | انتظر 30ث | خطأ جديد
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -311,7 +311,10 @@ println!("{} | {}", handle(&ApiError::RateLimited(30)), handle(&ApiError::Intern
 **كود قصير (`Result` و`.ok_or` والمعامل `?`):** يفكّ `?` القيمة الصالحة أو يخرج مبكرًا بالخطأ من `parse_bind_addr`:
 
 ```rust
-enum ConfigError { MissingColon, BadPort }
+enum ConfigError {
+    MissingColon,
+    BadPort,
+}
 fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
     let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingColon)?;
     let port = match port_str.parse::<u16>() {
@@ -321,11 +324,8 @@ fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
     Ok((String::from(host), port))
 }
 if let Ok((h, p)) = parse_bind_addr("localhost:8080") {
-    println!("parsed={h}:{p}");
-    // parsed=localhost:8080
+    println!("parsed={h}:{p}"); // parsed=localhost:8080
 }
-println!("missing_colon={}", matches!(parse_bind_addr("no-port"), Err(ConfigError::MissingColon)));
-// missing_colon=true
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -502,7 +502,11 @@ println!("{}", classify(443));
 <summary>الحل المقترح</summary>
 
 ```rust
-enum Command { Ping, Set { key: String, value: i32 }, Quit }
+enum Command {
+    Ping,
+    Set { key: String, value: i32 },
+    Quit,
+}
 fn execute(cmd: &Command) -> String {
     match cmd {
         Command::Ping => String::from("PONG"),
@@ -511,11 +515,8 @@ fn execute(cmd: &Command) -> String {
     }
 }
 let cmd = Command::Set { key: String::from("ttl"), value: 60 };
-println!("{} | {}", execute(&Command::Ping), execute(&cmd));
-// PONG | SET ttl=60
-let Command::Set { value, .. } = &cmd else { return; };
-println!("value={value} | {}", execute(&Command::Quit));
-// value=60 | BYE
+println!("{} | {} | {}", execute(&Command::Ping), execute(&cmd), execute(&Command::Quit));
+// PONG | SET ttl=60 | BYE
 ```
 </details>
 

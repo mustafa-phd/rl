@@ -115,7 +115,7 @@ fn read_with_uring() -> std::io::Result<()> {
 
 **المشكلة:** كيف نعزل عملية في Linux بحيث لا ترى عمليات المضيف ولا شبكته ولا ملفاته دون تشغيل آلة افتراضية كاملة؟
 
-**التشبيه:** مساحات الأسماء الثمانية تشبه **مكتبًا داخل مبنى كبير بنوافذ معتمة وهاتف داخلي مستقل**: يظن الموظف أنه وحده في المبنى (`PID 1`)، لكنه ما زال يتشارك الأساس نفسه (نواة Linux واحدة)؛ ويتوقف التشبيه لأن إخفاء الرؤية لا يمنع الموظف من استهلاك كامل كهرباء المبنى ما لم تفرض سقوف `Cgroups v2`.
+**التشبيه:** مساحات الأسماء الثمانية تشبه **مكتبًا داخل مبنى كبير بنوافذ معتمة وهاتف داخلي مستقل**: يظن الموظف أنه وحده في المبنى (بمعرّف عملية مستقل `PID 1`)، لكنه ما زال يتشارك الأساس نفسه (نواة Linux واحدة)؛ ويتوقف التشبيه لأن إخفاء الرؤية لا يمنع الموظف من استهلاك كامل كهرباء المبنى ما لم تفرض سقوف `Cgroups v2`.
 
 تُقصّ رؤية الحاوية عبر **8 مساحات أسماء (`Namespaces`)**:
 
@@ -282,22 +282,22 @@ struct CgroupV2 {
     mem_max_kb: u64,
     mem_used_kb: u64,
 }
-fn try_alloc(cg: &mut CgroupV2, kb: u64) -> Result<(), &'static str> {
-    cg.mem_used_kb = cg.mem_used_kb.checked_add(kb)
-        .filter(|&t| t <= cg.mem_max_kb).ok_or("ENOMEM")?;
-    Ok(())
-}
-fn release(cg: &mut CgroupV2, kb: u64) {
-    cg.mem_used_kb = cg.mem_used_kb.saturating_sub(kb);
+impl CgroupV2 {
+    fn try_alloc(&mut self, kb: u64) -> bool {
+        self.mem_used_kb.checked_add(kb).is_some_and(|t| t <= self.mem_max_kb)
+    }
+    fn release(&mut self, kb: u64) {
+        self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
+    }
 }
 let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
-release(&mut cg, 50);
-assert!(try_alloc(&mut cg, 30).is_ok() && cg.mem_used_kb == 60);
+cg.release(50);
+assert!(cg.try_alloc(30) && cg.mem_used_kb == 30);
 ```
 
 **شرح خطوةً بخطوة:**
 1. تطرح `release` عبر `saturating_sub` بلا فيضان سفلي، فيسمح تحرير `50KB` بقبول طلب `30KB` اللاحق ضمن سقف `100KB`.
-2. تؤكّد `assert!` وصول `cg.mem_used_kb` إلى `60` بعد التحرير وإعادة التخصيص بنجاح.
+2. تؤكّد `assert!` نزول `cg.mem_used_kb` إلى `30` بعد التحرير وقبول طلب `30KB` ضمن السقف.
 
 </details>
 
@@ -387,8 +387,8 @@ const MAX_ALLOWED_SYSCALLS: usize = 3;
 fn collect_bounded_syscalls(raw: &[&str]) -> Result<Vec<String>, &'static str> {
     let mut out = Vec::with_capacity(raw.len().min(MAX_ALLOWED_SYSCALLS));
     for &name in raw {
-        if out.len() >= MAX_ALLOWED_SYSCALLS { return Err("allowlist exceeds max entries"); }
-        if !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')) { return Err("bad syscall"); }
+        (out.len() < MAX_ALLOWED_SYSCALLS).then_some(()).ok_or("allowlist exceeds max entries")?;
+        name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_')).then_some(()).ok_or("bad syscall")?;
         out.push(name.to_owned());
     }
     Ok(out)

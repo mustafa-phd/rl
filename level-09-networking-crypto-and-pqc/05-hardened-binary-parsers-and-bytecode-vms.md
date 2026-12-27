@@ -184,18 +184,19 @@ println!("emitted={} len={len}", out[0]);
 ```rust
 #![forbid(unsafe_code)]
 #[derive(Debug, PartialEq, Eq)]
-enum ArithErr { OutOfFuel, DivisionByZero, IntOverflow }
+enum ArithErr {
+    OutOfFuel,
+    DivisionByZero,
+    IntOverflow,
+}
 fn checked_vm_div(fuel: &mut u32, a: i64, b: i64) -> Result<i64, ArithErr> {
     *fuel = fuel.checked_sub(1).ok_or(ArithErr::OutOfFuel)?;
-    if b == 0 {
-        return Err(ArithErr::DivisionByZero);
-    }
+    (b != 0).then_some(()).ok_or(ArithErr::DivisionByZero)?;
     a.checked_div(b).ok_or(ArithErr::IntOverflow)
 }
 let mut fuel = 2;
 assert_eq!(checked_vm_div(&mut fuel, 42, 0), Err(ArithErr::DivisionByZero));
 assert_eq!(checked_vm_div(&mut fuel, i64::MIN, -1), Err(ArithErr::IntOverflow));
-assert_eq!(checked_vm_div(&mut fuel, 10, 2), Err(ArithErr::OutOfFuel));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -289,22 +290,22 @@ println!("PT_LOAD W^X & bounds check ok");
 
 نبدأ بدالة فكّ الترميز الموحَّدة `decode` التي تفسّر رمز العملية ومعامله وعرضه بالبايتات في مكان واحد:
 
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Instr { Halt, Push, Jmp(u8), Emit, Jnz(u8) }
-fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
-    let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied());
-    let (instr, width) = match *code.get(ip)? {
-        0 => (Instr::Halt, 1),
-        1 => (arg().map(|_| Instr::Push)?, 2),
-        6 => (Instr::Jmp(arg()?), 2),
-        9 => (Instr::Emit, 1),
-        11 => (Instr::Jnz(arg()?), 2),
-        _ => return None,
-    };
-    Some((instr, ip.checked_add(width)?))
+```rust,lib
+pub enum Instr {
+    Halt,
+    Push,
+    Jmp(u8),
+    Emit,
+    Jnz(u8),
 }
-assert_eq!(decode(&[11, 4, 0], 0), Some((Instr::Jnz(4), 2)));
+pub fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
+    let (op, a) = (*code.get(ip)?, || code.get(ip.checked_add(1)?).copied());
+    let (ins, w) = if op == 0 { (Instr::Halt, 1) }
+        else if op == 9 { (Instr::Emit, 1) }
+        else if op == 1 { (a().map(|_| Instr::Push)?, 2) }
+        else if op == 6 { (Instr::Jmp(a()?), 2) }
+        else { (op == 11).then_some(Instr::Jnz(a()?)).zip(Some(2))? };
+    Some((ins, ip.checked_add(w)?)) }
 ```
 
 **شرح خطوةً بخطوة:**

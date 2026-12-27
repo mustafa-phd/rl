@@ -57,11 +57,11 @@ def verify_core_snippet_line_cap(
     for block in rust_blocks:
         if appendix_line_no is not None and block.line_no >= appendix_line_no:
             continue
-        non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
-        if len(non_empty) > effective_max:
+        total_lines = len(block.body.splitlines())
+        if total_lines > effective_max:
             errors.append(
                 f"{rel_posix}:{block.line_no}: core-snippet-cap lint: non-appendix Rust block "
-                f"has {len(non_empty)} non-empty lines (max <= {effective_max}); "
+                f"has {total_lines} lines (max <= {effective_max}); "
                 "split into concise progressive snippets"
             )
 

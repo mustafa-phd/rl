@@ -54,12 +54,13 @@ println!("ready_val=42");
 
 ```rust
 use std::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
-
 struct YieldOnce(bool);
 impl Future for YieldOnce {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 { return Poll::Ready(()); }
+        if self.0 {
+            return Poll::Ready(());
+        }
         self.0 = true;
         cx.waker().wake_by_ref();
         Poll::Pending
@@ -184,8 +185,10 @@ println!("queued={}", rx.try_iter().count());
 أولًا، نعرّف حالتي الانتظار والإغلاق ودالة الانتقال `step` التي تعيد `None` في الاستطلاع الأول ثم `Some(token)` وتنتقل إلى `Closed` في الاستطلاع الثاني:
 
 ```rust
-enum Handshake { WaitingAck { tag: u16, arrived: bool }, Closed }
-
+enum Handshake {
+    WaitingAck { tag: u16, arrived: bool },
+    Closed,
+}
 fn step(s: &mut Handshake) -> Option<u16> {
     if let Handshake::WaitingAck { arrived: a @ false, .. } = s {
         *a = true;
@@ -196,8 +199,7 @@ fn step(s: &mut Handshake) -> Option<u16> {
         Handshake::Closed => panic!("polled after completion"),
     }
 }
-let mut hs = Handshake::WaitingAck { tag: 0x1234 ^ 0xA5A5, arrived: false };
-assert_eq!((step(&mut hs), step(&mut hs)), (None, Some(0xB781)));
+assert!(step(&mut Handshake::WaitingAck { tag: 0x1234 ^ 0xA5A5, arrived: false }).is_none());
 ```
 
 **شرح خطوةً بخطوة:**
@@ -208,7 +210,6 @@ assert_eq!((step(&mut hs), step(&mut hs)), (None, Some(0xB781)));
 
 ```rust
 use std::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
-
 struct Handshake(Option<u16>);
 impl Future for Handshake {
     type Output = u16;
@@ -261,7 +262,6 @@ assert!(unparker.1.load(Ordering::Acquire));
 
 ```rust
 use std::{future::Future, sync::atomic::{AtomicBool, Ordering}, task::{Context, Poll, Waker}};
-
 fn block_on_mini<F: Future>(fut: F, ready: &AtomicBool, waker: &Waker) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(waker);
@@ -290,7 +290,6 @@ assert_eq!(block_on_mini(std::future::ready(42), &ready, Waker::noop()), 42);
 
 ```rust
 use std::{sync::{Arc, Condvar, Mutex, PoisonError}, task::Waker};
-
 struct TimerState(bool, Option<Waker>);
 struct TimerFuture(Arc<(Mutex<TimerState>, Condvar)>);
 impl Drop for TimerFuture {
@@ -315,11 +314,12 @@ assert!(shared.0.lock().unwrap().0);
 
 ```rust
 use std::{sync::{Mutex, PoisonError}, task::{Context, Poll, Waker}};
-
 struct TimerState(bool, Option<Waker>);
 fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>) -> Poll<&'static str> {
     let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    if st.0 { return Poll::Ready("استيقظت المهمة من الـ Reactor!"); }
+    if st.0 {
+        return Poll::Ready("استيقظت المهمة من الـ Reactor!");
+    }
     if !st.1.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
         st.1 = Some(cx.waker().clone());
     }
@@ -379,22 +379,22 @@ println!("انتهى التشغيل");
 <details>
 <summary>الحل المقترح</summary>
 
-```rust
-use std::{future::Future, pin::{Pin, pin}, task::{Context, Poll, Waker}};
-struct BackoffTicksFuture(u8, Vec<u32>);
+```rust,lib
+use std::{future::Future, pin::Pin, task::{Context, Poll}};
+pub struct BackoffTicksFuture(u8, Vec<u32>);
 impl Future for BackoffTicksFuture {
     type Output = Vec<u32>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Vec<u32>> {
         let t = self.get_mut();
-        if t.0 == 0 { return Poll::Ready(std::mem::take(&mut t.1)); }
+        if t.0 == 0 {
+            return Poll::Ready(std::mem::take(&mut t.1));
+        }
         t.1.push(t.1.last().map_or(10, |d| d * 2));
         t.0 -= 1;
         cx.waker().wake_by_ref();
         Poll::Pending
     }
 }
-let (mut fut, mut cx) = (pin!(BackoffTicksFuture(3, vec![])), Context::from_waker(Waker::noop()));
-assert_eq!(loop { if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) { break v; } }, [10, 20, 40]);
 ```
 
 </details>

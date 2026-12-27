@@ -61,18 +61,17 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
 async fn list_items(Path(d): Path<String>) -> Result<&'static str, StatusCode> {
-    if d == "asc" { return Ok("ORDER BY created_at ASC"); }
-    if d == "desc" { Ok("ORDER BY created_at DESC") } else { Err(StatusCode::BAD_REQUEST) }
+    if d == "asc" { Ok("ORDER BY created_at ASC") }
+    else if d == "desc" { Ok("ORDER BY created_at DESC") }
+    else { Err(StatusCode::BAD_REQUEST) }
 }
 async fn upload(b: Bytes) -> StatusCode {
-    let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);
-    if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]) { StatusCode::OK }
+    else { StatusCode::BAD_REQUEST }
 }
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
+#[tokio::main] async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
-}
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await }
 ```
 **ما يحدث خطوة خطوة:**
 1. يحصر `list_items` معامل المسار `d` في قيمتين ثابتتين (`"asc"` و`"desc"`) تعيدان نصًا ثابتًا (`&'static str`)، ويرفض أي نص آخر بـ `StatusCode::BAD_REQUEST`.
@@ -136,22 +135,22 @@ async fn find_role_by_email(conn: &Connection, raw_email: &str) -> libsql::Resul
 
 **كود قصير:** أولًا، تحويل التعداد المغلق إلى جملة ثابتة وقت الترجمة عبر `const fn`:
 
-```rust
-#[derive(Clone, Copy)]
-enum SortField { CreatedAt, Price }
-#[derive(Clone, Copy)]
-enum SortDir { Asc, Desc }
-const fn order_sql(field: SortField, dir: SortDir) -> &'static str {
-    match (field, dir) {
-        (SortField::CreatedAt, SortDir::Asc) => "ORDER BY created_at ASC",
-        (SortField::CreatedAt, SortDir::Desc) => "ORDER BY created_at DESC",
-        (SortField::Price, SortDir::Asc) => "ORDER BY price ASC",
-        (SortField::Price, SortDir::Desc) => "ORDER BY price DESC",
-    }
+```rust,lib
+pub enum SortField {
+    CreatedAt,
+    Price,
 }
-const DEFAULT_SORT: &str = order_sql(SortField::Price, SortDir::Desc);
-const ALT_SORT: &str = order_sql(SortField::CreatedAt, SortDir::Asc);
-assert_eq!((DEFAULT_SORT, ALT_SORT), ("ORDER BY price DESC", "ORDER BY created_at ASC"));
+pub enum SortDir {
+    Asc,
+    Desc,
+}
+pub const fn order_sql(field: SortField, dir: SortDir) -> &'static str {
+    const SQL: [[&str; 2]; 2] = [
+        ["ORDER BY created_at ASC", "ORDER BY created_at DESC"],
+        ["ORDER BY price ASC", "ORDER BY price DESC"],
+    ];
+    SQL[field as usize][dir as usize]
+}
 ```
 **ما يحدث خطوة خطوة:**
 1. يقيّد التعدادان `SortField` و`SortDir` الأعمدة والاتجاهات المسموحة في مجموعة مغلقة.
@@ -183,7 +182,10 @@ assert!(parse_order_clause("price; DROP TABLE users--", "asc").is_err());
 عندما تفرض دالة بناء الاستعلام النوع المغلق `SortColumn` بدل `&str`، يوقف المترجم تمرير أي نص خام بخطأ **`E0308`**:
 
 ```rust
-enum SortColumn { CreatedAt, Price }
+enum SortColumn {
+    CreatedAt,
+    Price,
+}
 fn build_order_clause(col: SortColumn) -> &'static str {
     match col {
         SortColumn::CreatedAt => "ORDER BY created_at",
@@ -387,7 +389,9 @@ fn check_png_ihdr(b: &[u8], max_px: u64) -> Result<(u32, u32), &'static str> {
     let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let ok = b.len() >= 33 && b.starts_with(b"\x89PNG\r\n\x1a\n")
         && u32_be(8) == 13 && &b[12..16] == b"IHDR";
-    if !ok { return Err("invalid PNG"); }
+    if !ok {
+        return Err("invalid PNG");
+    }
     let (w, h) = (u32_be(16), u32_be(20));
     let px = u64::from(w).checked_mul(u64::from(h)).ok_or("overflow")?;
     (w > 0 && h > 0 && px <= max_px).then_some((w, h)).ok_or("pixel flood")
@@ -445,12 +449,12 @@ assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 
 ```rust
 fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
+    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("not JPEG")?;
     let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
+        (!(matches!(m, 0x00 | 0xD8))).then_some(()).ok_or("bad marker")?;
         if matches!(m, 0xDA | 0xD9) { break; }
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
@@ -543,12 +547,12 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 ```rust
 fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if !b.starts_with(&[0xFF, 0xD8]) { return Err("bad"); }
+    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("bad")?;
     let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) { return Err("bad marker"); }
+        (!(matches!(m, 0x00 | 0xD8))).then_some(()).ok_or("bad marker")?;
         if matches!(m, 0xDA | 0xD9) { break; }
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
@@ -571,12 +575,12 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً حشو `0xFF` و`RST0..RST7`/`TEM` و`APP0`) حتى أول `SOF` حقيقية (`0xC0`/`0xC2`) وترفض الترويسة المزوّرة أو المبتورة:
 ```rust
 fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
+    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("not JPEG")?;
     let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) { return Err("no SOF"); }
+        (!(matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA))).then_some(()).ok_or("no SOF")?;
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
@@ -598,7 +602,9 @@ pub fn validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixel
     -> Result<(&'static str, &'static str, &'static str), &'static str> {
     let bad_name = filename.is_empty() || filename.contains("..")
         || filename.contains(['/', '\\']) || filename.chars().any(char::is_control);
-    if bad_name { return Err("bad"); }
+    if bad_name {
+        return Err("bad");
+    }
     match validate_image_upload_with_limits(bytes, max_bytes, max_pixels).map_err(|_| "bad")? {
         ImageFormat::Png => Ok(("image/png", "attachment", "nosniff")),
         ImageFormat::Jpeg => Ok(("image/jpeg", "attachment", "nosniff")),
@@ -629,7 +635,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 1. ترفض `validate_image_upload` أي ترويسة `PNG IHDR` بطول خاطئ أو `CRC-32` مزوّر (`UnsupportedImageFormat`) كما تفحص تأطير `JPEG SOF` وأبعاده ضد `Pixel Flood` والـ `Polyglots`.
 2. للتنفيذ الموحد الكامل لرفع صور JPEG وPNG راجع [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
 
-### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
+### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` وحقن الكيانات الخارجية (`XXE`) و`XSS` المتقدّمة
 
 - **أنواع `SQLi`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و **`Second-Order SQLi`** (حيث تُقرأ قيمة من قاعدتك نفسها وتُدمج في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى كائن نقل بيانات (`DTO`) صارم لرفض كائنات `$ne`/`$gt`.
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل تقييم القوالب ديناميكيًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).

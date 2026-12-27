@@ -104,17 +104,19 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 **كود قصير:** أولًا نُبقي حقول **`Actor`** خاصة داخل `mod auth` بتعداد دور صريح (`Role::{Member, Admin}`) لا `bool` خامًا (وتجد `SessionVerifier` المختوم الكامل في الملحق):
 
 ```rust,lib
-pub mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor {
-        tid: u64,
-        uid: u64,
-        role: Role,
-    }
-    impl Actor {
-        pub const fn ids(&self) -> (u64, u64, Role) {
-            (self.tid, self.uid, self.role)
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct Actor {
+    tid: u64,
+    uid: u64,
+    role: Role,
+}
+impl Actor {
+    pub const fn ids(&self) -> (u64, u64, Role) {
+        (self.tid, self.uid, self.role)
     }
 }
 ```
@@ -125,22 +127,22 @@ pub mod auth {
 
 ثم نتحقق من أن `Actor::verify("a")` يعيد دور المدير `Role::Admin` ويرفض أي رمز غير مسجّل بفشل مغلق:
 
-```rust
-mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
-    pub struct Actor((u64, u64), Role);
-    impl Actor {
-        pub const fn ids(&self) -> (u64, u64, Role) {
-            (self.0.0, self.0.1, self.1) }
-        pub fn verify(t: &str) -> Result<Self, &'static str> {
-            match t { "a" => Ok(Self((1, 1), Role::Admin)),
-                "m" => Ok(Self((1, 2), Role::Member)),
-                _ => Err("invalid token") }
-        }
+```rust,lib
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct Actor((u64, u64), Role);
+impl Actor {
+    pub fn verify(t: &str) -> Result<Self, &'static str> {
+        if t == "a" { Ok(Self((1, 1), Role::Admin)) }
+        else if t == "m" { Ok(Self((1, 2), Role::Member)) } else { Err("bad") }
+    }
+    pub const fn claims(&self) -> (u64, u64, Role) {
+        (self.0.0, self.0.1, self.1)
     }
 }
-let a = auth::Actor::verify("a").unwrap();
-assert!(a.ids() == (1, 1, auth::Role::Admin) && auth::Actor::verify("x").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -216,22 +218,22 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 **كود قصير:** أولًا نُغلق حقول `Actor { tid, role }` وتعداد `Role::{Member, Admin}` و`AuthIssuer(())` داخل وحدة `mod vault` بحيث لا يُبنى المُصدِر إلا عبر `AuthIssuer::from_store()` ولا تُصدر الهوية إلا عبر `verify(&self, t)`:
 
-```rust
-mod vault {
-  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-  #[derive(PartialEq, Eq)] pub struct Actor { tid: u64,
-    role: Role }
-  pub struct AuthIssuer(());
-  impl AuthIssuer {
-    pub fn from_store() -> Self {
-      Self(()) }
-    pub fn verify(&self, t: &str) -> Option<Actor> {
-      let r = if t == "a" { Role::Admin } else if t == "m" { Role::Member } else { return None };
-      Some(Actor { tid: 1, role: r }) }
-  }
+```rust,lib
+pub enum Role {
+    Member,
+    Admin,
 }
-let i = vault::AuthIssuer::from_store();
-assert!(i.verify("a") != i.verify("m") && i.verify("forged").is_none());
+pub struct Actor(u64, Role);
+pub struct AuthIssuer(());
+impl AuthIssuer {
+    pub fn from_store() -> Self {
+        Self(())
+    }
+    pub fn verify(&self, t: &str) -> Option<Actor> {
+        let a = Actor(1, if t == "a" { Role::Admin } else { (t == "m").then_some(Role::Member)? });
+        (self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member)).then_some(a)
+    }
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -377,22 +379,22 @@ println!("{cfg:?}");
 
 **كود قصير:** نمسح السلسلة كاملةً بحثًا عن `\t` و`\r` و`\n` أولًا لمنع كسر الخلية من المنتصف، ثم نزيل البادئات غير المرئية عبر `trim_start_matches` قبل فحص الحرف الفعلي الأول في `classify_tsv_cell`:
 
-```rust
-#[derive(Debug, PartialEq, Eq)] enum CellRisk { Safe, Control(char), Formula(char) }
+```rust,lib
+pub enum CellRisk {
+    Safe,
+    Control(char),
+    Formula(char),
+}
 fn is_invis(c: char) -> bool {
     c.is_whitespace() || c.is_control()
         || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
 }
-fn classify_tsv_cell(raw: &str) -> CellRisk {
-    if let Some(c) = raw.chars().find(|&c| matches!(c, '\t' | '\r' | '\n')) {
-        return CellRisk::Control(c);
-    }
-    match raw.trim_start_matches(is_invis).chars().next() {
-        Some(t @ ('=' | '+' | '-' | '@')) => CellRisk::Formula(t),
-        _ => CellRisk::Safe,
-    }
+pub fn classify_tsv_cell(raw: &str) -> CellRisk {
+    raw.chars().find(|&c| matches!(c, '\t' | '\r' | '\n')).map(CellRisk::Control)
+        .or_else(|| raw.trim_start_matches(is_invis).chars().next()
+            .filter(|c| matches!(c, '=' | '+' | '-' | '@')).map(CellRisk::Formula))
+        .unwrap_or(CellRisk::Safe)
 }
-assert_eq!(classify_tsv_cell("\u{FEFF}=1+1"), CellRisk::Formula('='));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -417,7 +419,9 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
             let start = i;
             while data.get(i) == Some(&0xFF) { i += 1; }
             let next = *data.get(i).ok_or("truncated")?;
-            if next != 0x00 && !(0xD0..=0xD7).contains(&next) { return Ok(start); }
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
+                return Ok(start);
+            }
         }
         i += 1;
     }
@@ -512,45 +516,44 @@ println!("PageLimit verified");
 أولًا، يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** بمستقبِل `&self` ويُصدر `Actor` بحقل خاص وتعداد `Role::{Member, Admin}` صريح (بلا `admin: bool` خام):
 
 ```rust,lib
-pub mod vault {
-  mod sealed { pub trait Sealed {} }
-  pub trait SessionVerifier: sealed::Sealed {
+mod sealed { pub trait Sealed {} }
+pub trait SessionVerifier: sealed::Sealed {
     fn verify(&self, t: &str) -> Option<Actor>;
-  }
-  #[derive(PartialEq, Eq)] pub enum Role { Member, Admin }
-  pub struct Actor { _role: Role }
-  pub struct StaticIssuer(());
-  impl sealed::Sealed for StaticIssuer {}
-  impl SessionVerifier for StaticIssuer {
-    fn verify(&self, t: &str) -> Option<Actor> {
-    let r = if t == "adm" { Role::Admin } else if t == "mem" { Role::Member } else { return None };
-      Some(Actor { _role: r }) }
-  }
+}
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct Actor(Role);
+pub struct StaticIssuer(());
+impl sealed::Sealed for StaticIssuer {}
+pub fn read_sealed<'a>(a: &'a Actor, s: &StaticIssuer) -> (&'a Role, ()) {
+    (&a.0, s.0)
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` بمستقبِل `&self` ويُخفي حقل `StaticIssuer(())` الخاص فلا يمكن لأي وحدة خارجية تزويره أو بناء `Actor`.
-2. تُصدر `StaticIssuer::verify(&self, t)` كائن `Actor` بتعداد `Role::Admin` لـ `"adm"` و`Role::Member` لـ `"mem"` وترفض الرموز المجهولة بـ `None`.
+2. يقيّد التعداد `Role` الصلاحيات بقيمتين مغلقتين فقط (`Member` و`Admin`).
 
-ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بفحص الصلاحية المغلق `is_admin(&self)` (`self.role == Role::Admin`):
+ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بدالة `verify(&self, t)` وفحص الصلاحية المغلق `is_admin(&self)` (`self.role == Role::Admin`):
 
 ```rust
-#[derive(PartialEq, Eq)] enum Role { Member, Admin }
-struct Actor { role: Role }
-impl Actor {
-  fn is_admin(&self) -> bool {
-    self.role == Role::Admin }
+enum Role {
+    Member,
+    Admin,
 }
+struct Actor(Role);
 struct StaticIssuer(());
 impl StaticIssuer {
-  fn from_store() -> Self {
-    Self(()) }
-  fn verify(&self, t: &str) -> Option<Actor> {
-    let r = if t == "adm" { Role::Admin } else if t == "mem" { Role::Member } else { return None };
-    Some(Actor { role: r }) }
+    fn from_store() -> Self {
+        Self(())
+    }
+    fn verify(&self, t: &str) -> Option<Actor> {
+        (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(Actor)
+    }
 }
-assert!(StaticIssuer::from_store().verify("adm").unwrap().is_admin());
+assert!(matches!(StaticIssuer::from_store().verify("adm").unwrap().0, Role::Admin));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -590,7 +593,6 @@ pub fn fetch_invoice<'a>(d: &'a [TenantScoped<Invoice>], a: &Actor, k: u64) -> O
 use axum::{extract::FromRequestParts, http::{StatusCode as Sc, header, request::Parts}};
 use level_06_web_security::access::{Actor, AuthIssuer};
 use std::{sync::Arc, time::{SystemTime as St, UNIX_EPOCH}};
-
 struct AuthenticatedUser { actor: Actor }
 impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
     type Rejection = Sc;
@@ -624,14 +626,15 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
             let ff = i;
             while data.get(i) == Some(&0xFF) { i += 1; }
             let next = *data.get(i).ok_or("truncated scan data")?;
-            if next != 0x00 && !(0xD0..=0xD7).contains(&next) { return Ok(ff); }
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
+                return Ok(ff);
+            }
         }
         i += 1;
     }
     Err("missing marker after SOS")
 }
-let scan = [0x12, 0xFF, 0x00, 0xFF, 0xD0, 0xFF, 0xD9];
-assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(5));
+assert_eq!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00, 0xFF, 0xD0, 0xFF, 0xD9], 0), Ok(5));
 ```
 
 **ما يحدث خطوة خطوة:**

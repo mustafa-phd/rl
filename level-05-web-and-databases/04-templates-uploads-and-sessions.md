@@ -84,11 +84,11 @@ pub fn sanitize_demo() -> String {
 ```rust
 const MAX_UPLOAD: usize = 2 * 1024 * 1024;
 fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
-    if b.is_empty() || b.len() > MAX_UPLOAD { return Err("invalid size"); }
+    (!b.is_empty() && b.len() <= MAX_UPLOAD).then_some(()).ok_or("invalid size")?;
     let (want_ct, ext) = if b.starts_with(b"\x89PNG\r\n\x1a\n") { ("image/png", "png") }
         else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { ("image/jpeg", "jpg") }
         else { return Err("unknown magic bytes"); };
-    if ct != want_ct { return Err("content-type mismatch"); }
+    (ct == want_ct).then_some(()).ok_or("content-type mismatch")?;
     Ok(format!("uploads/{id}.{ext}"))
 }
 fn main() -> Result<(), &'static str> {
@@ -153,7 +153,7 @@ fn esc(s: &str) -> String {
 }
 fn save_avatar(user: Option<&str>, b: &[u8], id: &str) -> Result<String, &'static str> {
     let who = user.ok_or("401")?;
-    if !b.starts_with(b"\x89PNG\r\n\x1a\n") { return Err("415"); }
+    b.starts_with(b"\x89PNG\r\n\x1a\n").then_some(()).ok_or("415")?;
     Ok(format!("<p>{} -> uploads/{}.png</p>", esc(who), esc(id)))
 }
 fn main() -> Result<(), &'static str> {
@@ -222,12 +222,10 @@ println!("old={:?} | new={:?}", s.get("sid_old"), s.get("sid_new"));
 
 ```rust
 fn is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str> {
-    if bytes.is_empty() || bytes.len() > max { return Err("size"); }
-    if !bytes.starts_with(b"%PDF-") { return Err("magic"); }
-    if ct != "application/pdf" { return Err("content-type"); }
-    Ok(())
+    (!bytes.is_empty() && bytes.len() <= max).then_some(()).ok_or("size")?;
+    bytes.starts_with(b"%PDF-").then_some(()).ok_or("magic")?;
+    (ct == "application/pdf").then_some(()).ok_or("content-type")
 }
-
 assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7\nbody", 1024), Ok(()));
 assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4), Err("size"));
 assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("magic"));

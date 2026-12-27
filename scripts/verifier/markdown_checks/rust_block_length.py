@@ -30,7 +30,7 @@ def verify_rust_block_length(
             "(must be >= 1; disabling the cap is disallowed)"
         )
         effective_max = DEFAULT_MAX_RUST_BLOCK_LINES
-    line_count = sum(1 for ln in block.body.splitlines() if ln.strip())
+    line_count = len(block.body.splitlines())
     if line_count > effective_max:
         errors.append(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
@@ -39,30 +39,19 @@ def verify_rust_block_length(
         )
 
 
-SINGLE_LINE_RETURN_GUARD_RE = re.compile(
-    r"^(?:else\s+)?if\b.+\{\s*return\b[^}]*\}\s*$"
-)
-
-_MAX_SINGLE_LINE_RETURN_GUARD_CHARS = 95
-
-_SINGLE_LINE_IMPL_PREFIX_RE = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b"
-)
-
-_SINGLE_LINE_TRAIT_PREFIX_RE = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\b"
-)
-
-_SINGLE_LINE_STRUCT_PREFIX_RE = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+[A-Za-z_]\w*"
-)
-
+SINGLE_LINE_RETURN_GUARD_RE = re.compile(r"^(?:else\s+)?if\b.+\{\s*return\b[^}]*\}\s*$")
+_SINGLE_LINE_IMPL_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b")
+_SINGLE_LINE_TRAIT_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\b")
+_SINGLE_LINE_STRUCT_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+[A-Za-z_]\w*")
+_SINGLE_LINE_ENUM_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Za-z_]\w*")
 _SINGLE_LINE_FN_PREFIX_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
     r"(?:unsafe\s+)?(?:extern(?:\s+\"[^\"]*\")?\s+)?fn\s+[A-Za-z_]\w*"
 )
 
 
+# Deprecated compatibility export retained for locked __init__.py and legacy test imports;
+# `SINGLE_LINE_RETURN_GUARD_RE` is now enforced unconditionally across all levels.
 LEVEL_09_NO_SINGLE_LINE_GUARD_FILES = frozenset(
     {
         "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
@@ -296,6 +285,15 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
                         "single-line multi-field `struct` definition is disallowed; "
                         "format each field on its own line"
                     )
+    m_enum = _SINGLE_LINE_ENUM_PREFIX_RE.match(s)
+    if m_enum:
+        span = _find_top_level_brace_span(s, m_enum.end())
+        if span is not None:
+            if _count_top_level_struct_fields(s[span[0] + 1 : span[1]]) >= 2:
+                return (
+                    "single-line multi-variant `enum` definition is disallowed; "
+                    "format each variant on its own line"
+                )
     m_fn = _SINGLE_LINE_FN_PREFIX_RE.match(s)
     if m_fn:
         pos = m_fn.end()
@@ -371,6 +369,18 @@ def _check_ast_single_line_items(
                     "(>= 3 fields or adjacent fields of the same type) is disallowed; "
                     "use named fields and split the snippet into sequential blocks"
                 )
+    for en_sym in sym.enums:
+        if (
+            len(en_sym.variants) >= 2
+            and en_sym.start_line == en_sym.end_line
+            and en_sym.start_line not in flagged_offsets
+        ):
+            flagged_offsets.add(en_sym.start_line)
+            errors.append(
+                f"{rel}:{block.line_no + en_sym.start_line}: jammed-rust-line lint: "
+                "single-line multi-variant `enum` definition is disallowed; "
+                "format each variant on its own line"
+            )
     for kw, syms in (("impl", sym.impls), ("trait", sym.traits)):
         for item in syms:
             if item.start_line == item.end_line and item.start_line not in flagged_offsets:
@@ -446,23 +456,12 @@ def verify_rust_block_line_length(
             errors.append(f"{rel}:{line_no}: jammed-rust-line lint: {anti_golf_msg}")
             flagged_offsets.add(offset)
             continue
-        stripped = code.strip()
         if SINGLE_LINE_RETURN_GUARD_RE.match(masked_line.strip()):
-            rel_posix = rel.as_posix()
-            if rel_posix in LEVEL_09_NO_SINGLE_LINE_GUARD_FILES:
-                errors.append(
-                    f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` "
-                    "guard is disallowed in Level 9 refactored lessons; format across multiple "
-                    "readable lines"
-                )
-                flagged_offsets.add(offset)
-            elif len(stripped) > _MAX_SINGLE_LINE_RETURN_GUARD_CHARS:
-                errors.append(
-                    f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` "
-                    f"guard has {len(stripped)} chars (exceeds {_MAX_SINGLE_LINE_RETURN_GUARD_CHARS} "
-                    "chars); format across multiple readable lines"
-                )
-                flagged_offsets.add(offset)
+            errors.append(
+                f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` "
+                "guard is disallowed; format across multiple readable lines"
+            )
+            flagged_offsets.add(offset)
     _check_ast_single_line_items(block, rel, masked_lines, flagged_offsets, errors)
 
 
@@ -587,13 +586,12 @@ def _count_adjacent_block_separator_lines(
     count = 0
     for raw_line in lines[prev_end_line : next_start_line - 1]:
         stripped = raw_line.strip()
-        if not stripped:
-            continue
-        if MARKDOWN_HR_RE.match(stripped):
-            continue
-        if MARKDOWN_TABLE_SEP_RE.match(stripped):
-            continue
-        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+        if (
+            not stripped
+            or MARKDOWN_HR_RE.match(stripped)
+            or MARKDOWN_TABLE_SEP_RE.match(stripped)
+            or HTML_DETAILS_SUMMARY_RE.match(stripped)
+        ):
             continue
         count += 1
     return count

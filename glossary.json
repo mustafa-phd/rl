@@ -141,6 +141,76 @@
           "display": "**NPO**",
           "definition_ar": "تحسين المؤشر الصفري (`Null Pointer Optimization`): استغلال القيمة الصفرية لتمثيل `None` في `Option<NonNull<T>>` دون بايتات إضافية.",
           "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`ASCII`**",
+          "definition_ar": "معيار ترميز المحارف اللاتينية والأرقام والرموز الأساسية في `7` بتات (`0..=127`).",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`IEEE-754`**",
+          "definition_ar": "المعيار القياسي لتمثيل الأعداد العشرية ذات الفاصلة العائمة (`f32`/`f64`) وحالات `NaN` و`Infinity`.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`GC`** (جامع القمامة)",
+          "definition_ar": "آلية إدارة ذاكرة تلقائية وقت التشغيل تبحث عن الكائنات غير المستخدمة وتحررها؛ لا تحتاجها Rust بفضل الملكية.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`NLL`** (الاستعارات غير المعجمية)",
+          "definition_ar": "قاعدة في فاحص الاستعارة تُنهي عمر المرجع عند آخر استخدام فعلي له لا عند نهاية الكتلة `{}`.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`LIFO`** (آخر داخل أول خارج)",
+          "definition_ar": "ترتيب إخراج العناصر من المكدس حيث يخرج العنصر الأخير المضاف أولًا.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`FIFO`** (أول داخل أول خارج)",
+          "definition_ar": "ترتيب إخراج العناصر من الطابور حيث يخرج العنصر الأول المضاف أولًا.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`KV`** (مفتاح-قيمة)",
+          "definition_ar": "نموذج تخزين أو تنسيق يربط كل مفتاح فريد بقيمة مقابلة (`Key-Value`).",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`FSM`** (آلة الحالات المحدودة)",
+          "definition_ar": "نموذج حسابي يتنقل بين عدد محدد من الحالات الصالحة وفق انتقالات مضبوطة.",
+          "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
+        },
+        {
+          "display": "**Use-After-Free** (الاستخدام بعد التحرير)",
+          "definition_ar": "ثغرة ذاكرة خطيرة تقع عند قراءة أو كتابة موقع ذاكرة سبق تحريره وإعادته للمُخصِّص.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**HashDoS** (هجوم تصادم التجزئة)",
+          "definition_ar": "هجوم حجب خدمة يرسل مفاتيح مصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n)`.",
+          "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
+        },
+        {
+          "display": "**`DFS`** (البحث بالعمق أولًا)",
+          "definition_ar": "خوارزمية اجتياز للأشجار والرسوم البيانية تتعمّق في كل فرع قبل التراجع للفرع التالي.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`RLE`** (ترميز طول التكرار)",
+          "definition_ar": "خوارزمية ضغط بسيطة تستبدل القيم المتكررة المتتالية بزوج `(القيمة، عدد التكرار)`.",
+          "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
+        },
+        {
+          "display": "**`GAT`** (الأنواع المرتبطة العامة)",
+          "definition_ar": "أنواع مرتبطة داخل السمات تقبل معاملات مدد صلاحية أو أنواع مثل `type Item<'a>`.",
+          "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
+        },
+        {
+          "display": "**`MIR`** (التمثيل الوسيط الأوسط)",
+          "definition_ar": "تمثيل داخلي مبسّط في `rustc` يُجري عليه فاحص الاستعارة (`Borrow Checker`) و`Miri` التحقق من الملكية والسلامة.",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
         }
       ]
     },
@@ -272,6 +342,236 @@
           "display": "**ELF**",
           "definition_ar": "صيغة الملفات التنفيذية والمكتبات المشتركة القياسية في أنظمة Linux (`Executable and Linkable Format`).",
           "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`POSIX`**",
+          "definition_ar": "مجموعة معايير واجهات أنظمة التشغيل الشبيهة بـ Unix للملفات والعمليات والإشارات والمسارات.",
+          "level_link": "[المستوى 1](level-01-foundations/README.md)"
+        },
+        {
+          "display": "**`IR`** (التمثيل الوسيط)",
+          "definition_ar": "تمثيل داخلي للشيفرة يولّده المترجم بين التحليل النحوي وتوليد لغة الآلة لتطبيق التحسينات.",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`CHERI`**",
+          "definition_ar": "معمارية عتادية تُضيف قدرات وحدودًا مشفّرة للمؤشرات لمنع تجاوز الذاكرة على مستوى العتاد.",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**AddressSanitizer** (مُعقّم الذاكرة)",
+          "definition_ar": "أداة فحص وقت تشغيل تكشف تجاوز المخازن المؤقتة والاستخدام بعد التحرير عبر خريطة ظل (`Shadow Memory`).",
+          "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
+        },
+        {
+          "display": "**`DRAM`** (الذاكرة العشوائية الديناميكية)",
+          "definition_ar": "الذاكرة الرئيسية للجهاز، أبطأ بعشرات المرات من الذاكرة المخبئية (`L1`/`L2`/`L3`).",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`MESI`**",
+          "definition_ar": "بروتوكول اتساق الذاكرة المخبئية بين أنوية المعالج عبر أربع حالات (`Modified`/`Exclusive`/`Shared`/`Invalid`).",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`TMA`** (تحليل الأداء من الأعلى للأسفل)",
+          "definition_ar": "منهجية منهجية لتصنيف اختناقات المعالج إلى أربع فئات: الجلب، التخمين الخاطئ، الواجهة الخلفية، والتنفيذ.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`LBR`** (سجل الفروع الأخيرة)",
+          "definition_ar": "ميزة عتادية تسجّل أحدث القفزات البرمجية لتحديد مسار الاستدعاء بدقة دون تكلفة كبيرة.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`DWARF`**",
+          "definition_ar": "تنسيق قياسي لمعلومات التصحيح (`Debug Info`) يربط عناوين لغة الآلة بأسطر الشيفرة ومكدس الاستدعاء.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`PEBS`**",
+          "definition_ar": "آلية أخذ عينات عتادية دقيقة في معالجات Intel تقلّل انزياح مؤشر التعليمات عند التنميط.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`LUT`** (جدول بحث مسبق)",
+          "definition_ar": "جدول صغير في الذاكرة أو السجلات يبدّل الحسابات المتكررة أو التفرّعات بقراءة فورية بفهرس.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`NEON`**",
+          "definition_ar": "مجموعة تعليمات المتجهات (`SIMD`) بعرض `128` بت في معالجات `ARM64`.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`AVX-512`**",
+          "definition_ar": "توسعة تعليمات متجهية بعرض `512` بت على معالجات `x86_64` لمعالجة `64` بايتًا في تعليمة واحدة.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`SVE`** (توسعة المتجهات القابلة للتمدد)",
+          "definition_ar": "معمارية متجهات مرنة الطول في معالجات `ARM` تتكيّف تلقائيًا مع عرض السجل في العتاد.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`PCLMULQDQ`**",
+          "definition_ar": "تعليمة عتادية في `x86_64` لتنفيذ الضرب بلا حمل (`Carry-Less Multiplication`) في حقل غالوا.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`PMULL`**",
+          "definition_ar": "تعليمة عتادية في `ARM64` لتنفيذ الضرب متعدد الحدود بلا حمل لتسريع `AES-GCM` وماسحات `SIMD`.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`BPE`** (ترميز أزواج البايتات)",
+          "definition_ar": "خوارزمية تجزئة نصية شائعة في النماذج اللغوية تدمج أكثر أزواج البايتات تكرارًا في رموز.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`UTF-16`**",
+          "definition_ar": "ترميز نصي يمثّل المحارف بوحدات `16` بت (`2` أو `4` بايتات)، يُستخدم داخليًا في Windows وJavaScript.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Auto-Vectorization** (التوجيه المتجهي التلقائي)",
+          "definition_ar": "تحويل المترجم لحلقات قياسية متتالية إلى تعليمات متجهية (`SIMD`) تلقائيًا دون كتابة `unsafe`.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Inlining** (التضمين المباشر)",
+          "definition_ar": "تحسين يُدرج جسم الدالة الصغيرة مباشرةً في موضع استدعائها لإلغاء كلفة القفز وفتح تحسينات إضافية.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Flamegraph** (مخطّط اللهب)",
+          "definition_ar": "تصوّر رسومي لعينات مكدس الاستدعاء يكشف بصريًا الدوال الأكثر استهلاكًا لوقت المعالج.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Cache Miss** (إخفاق الذاكرة المخبئية)",
+          "definition_ar": "فشل العثور على البيانات المطلوبة في الذاكرة المخبئية القريبة، مما يضطر المعالج للانتظار وجلبها من مستوى أبطأ.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Nibble** (نصف بايت)",
+          "definition_ar": "مجموعة من `4` بتات (نصف بايت)، تكفي لتمثيل رقم ستّ‌عشري واحد (`0..=F`) أو فهرس جدول من `16` عنصرًا.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Bad Speculation** (التخمين الخاطئ)",
+          "definition_ar": "هدر دورات المعالج بسبب توقّع تفرّع شرطي خاطئ يضطر خط الأنابيب لتفريغ التعليمات وإعادة الجلب.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**Big-Endian** (ترتيب البايت الأكبر أولًا)",
+          "definition_ar": "تخزين البايت الأعلى قيمةً في العنوان الأدنى (ترتيب الشبكة القياسي `Network Byte Order`).",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`MTU`** (أقصى وحدة نقل)",
+          "definition_ar": "أكبر حجم حزمة يمكن إرسالها عبر رابط شبكة واحد دون تجزئة (عادةً `1500` بايت في Ethernet).",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`BPF`** (مرشّح حزم بيركلي)",
+          "definition_ar": "آلة افتراضية خفيفة داخل النواة لتصفية حزم الشبكة وتنفيذ قواعد أمان عالية السرعة.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`HAL`** (طبقة تجريد العتاد)",
+          "definition_ar": "مجموعة سمات (`embedded-hal`) تفصل شيفرة مشغّل الطرفية عن تفاصيل الشريحة الفعلية لتعمل على أي متحكّم.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`ISR`** (روتين خدمة المقاطعة)",
+          "definition_ar": "دالة قصيرة تستدعيها النواة أو المتحكّم فورًا عند وصول إشارة مقاطعة عتادية.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`RMW`** (قراءة-تعديل-كتابة)",
+          "definition_ar": "عملية تقرأ سجلًا أو عنوانًا ثم تعدّله وتعيد كتابته؛ قد تتسابق مع المقاطعات إن لم تكن ذرّية.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`UART`** (المستقبل والمرسل التسلسلي)",
+          "definition_ar": "واجهة اتصال تسلسلية غير متزامنة شائعة في الأنظمة المدمجة لإرسال السجلات والبيانات بايتًا ببايت.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`TX`** (خط الإرسال)",
+          "definition_ar": "دبوس أو سجل إرسال البيانات الصادرة في واجهات العتاد التسلسلية مثل `UART` و`SPI`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`RX`** (خط الاستقبال)",
+          "definition_ar": "دبوس أو سجل استقبال البيانات الواردة في واجهات العتاد التسلسلية مثل `UART` و`SPI`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`MPU`** (وحدة حماية الذاكرة)",
+          "definition_ar": "وحدة عتادية في المتحكّمات الدقيقة تفرض صلاحيات القراءة/الكتابة/التنفيذ على مناطق الذاكرة.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`SBC`** (حاسوب اللوحة الواحدة)",
+          "definition_ar": "حاسوب متكامل على لوحة واحدة (مثل Raspberry Pi) يعمل بنظام Linux ويوفر دبابيس `GPIO`/`SPI`/`I2C`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`SPI`** (واجهة الطرفيات التسلسلية)",
+          "definition_ar": "ناقل عتادي متزامن سريع بأربعة خطوط (`SCK`/`MOSI`/`MISO`/`CS`) للتخاطب مع الحساسات والذواكر.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`OBD-II`**",
+          "definition_ar": "معيار التشخيص القياسي في المركبات لقراءة رموز الأعطال وقيم الحساسات عبر ناقل `CAN`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`IPC`** (التواصل بين العمليات)",
+          "definition_ar": "آليات تبادل البيانات بين عمليتين منفصلتين في نظام التشغيل (مثل الأنابيب والمقابس والذاكرة المشتركة).",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`VFS`** (نظام الملفات الافتراضي)",
+          "definition_ar": "طبقة موحّدة في نواة Linux تجعل التعامل مع أنظمة الملفات المختلفة يتم بواجهة استدعاءات واحدة.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`LSM`** (وحدات أمن Linux)",
+          "definition_ar": "إطار خطّافات داخل نواة Linux تفرض عبره سياسات التحكم بالوصول مثل `AppArmor` و`SELinux` و`Landlock`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`NIC`** (بطاقة واجهة الشبكة)",
+          "definition_ar": "العتاد المسؤول عن إرسال واستقبال إطارات الشبكة؛ يعمل `XDP` في مشغّلها قبل بناء `sk_buff`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`SKB`** (مخزن المقبس المؤقت)",
+          "definition_ar": "بنية البيانات `sk_buff` التي تخصّصها نواة Linux لتمثيل كل حزمة شبكة بعد طبقة `XDP`.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`PID`** (معرّف العملية)",
+          "definition_ar": "رقم فريد تمنحه النواة لكل عملية قيد التشغيل لتحديدها وإدارتها.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`TID`** (معرّف الخيط)",
+          "definition_ar": "رقم فريد تمنحه النواة لكل خيط تنفيذ داخل العملية.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**Bare-Metal** (العمل مباشرةً على العتاد)",
+          "definition_ar": "تشغيل البرنامج في بيئة `#![no_std]` دون نظام تشغيل وسيط فوق المعالج والطرفيات مباشرةً.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**`LTO`** (التحسين وقت الربط)",
+          "definition_ar": "مرحلة تحسين شاملة يدمج فيها المترجم الوحدات البرمجية وقت الربط لتقليص الحجم وتسريع التنفيذ.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
         }
       ]
     },
@@ -332,6 +632,16 @@
         {
           "display": "**Raft & DST**",
           "definition_ar": "خوارزمية إجماع موزَّع لانتخاب قائد ونسخ السجل، و`DST` لاختبارها بمحاكاة حتمية قابلة للإعادة.",
+          "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
+        },
+        {
+          "display": "**`MPMC`** (متعدد المنتجين ومتعدد المستهلكين)",
+          "definition_ar": "قناة تزامن تسمح لعدة خيوط بالإرسال وعدة خيوط بالاستقبال بالتوازي وبأمان.",
+          "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
+        },
+        {
+          "display": "**`BFT`** (التحمّل البيزنطي للأعطال)",
+          "definition_ar": "قدرة نظام موزّع على بلوغ الإجماع حتى عند وجود عقد خبيثة أو متناقضة السلوك.",
           "level_link": "[المستوى 4](level-04-concurrency-and-tokio/README.md)"
         }
       ]
@@ -414,6 +724,36 @@
           "display": "**CRLF**",
           "definition_ar": "محرفا إرجاع الحامل والسطر الجديد (`\\r\\n`) اللذان يفصلان ترويسات HTTP وقد يُستغلان في حقن الترويسات والسجلات.",
           "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`ORM`** (ربط الكائنات بالعلاقات)",
+          "definition_ar": "طبقة تربط جداول قاعدة البيانات بهياكل برمجية؛ قد تُخفي استعلامات `N+1` إن لم تُضبط بحذر.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`NFS`** (نظام الملفات الشبكي)",
+          "definition_ar": "بروتوكول مشاركة ملفات عبر الشبكة لا يضمن أقفالًا ذرّية موثوقة لملفات `SQLite`.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**GraphQL**",
+          "definition_ar": "لغة استعلام وواجهة برمجية تتيح للعميل طلب الحقول المحددة التي يحتاجها فقط، وتتطلب سقوف عمق وتعقيد.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`CRUD`** (الإنشاء والقراءة والتحديث والحذف)",
+          "definition_ar": "العمليات الأربع الأساسية لإدارة البيانات في قواعد البيانات وتطبيقات الويب.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**`CMS`** (نظام إدارة المحتوى)",
+          "definition_ar": "تطبيق ويب لإدارة الصفحات والمقالات والمستخدمين بصلاحيات أدوار وقدرات مضبوطة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`JOSE`** (تشفير وتوقيع الكائنات)",
+          "definition_ar": "مجموعة معايير `IETF` (`JWS`/`JWE`/`JWK`/`JWT`) لتوقيع وتشفير الرموز بصيغة `JSON`.",
+          "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
         }
       ]
     },
@@ -545,6 +885,136 @@
           "display": "**AEAD**",
           "definition_ar": "التشفير المصادَق مع بيانات مرتبطة (`AES-GCM`/`ChaCha20-Poly1305`) لضمان السرية والسلامة في عملية واحدة.",
           "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`ASVS`** (معيار التحقق من أمن التطبيقات)",
+          "definition_ar": "قائمة فحص معيارية من `OWASP` تقيس نضج ضوابط أمن تطبيقات الويب عبر ثلاثة مستويات.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`IAM`** (إدارة الهويات والصلاحيات)",
+          "definition_ar": "منظومة ضبط من يدخل النظام وما الموارد التي يحق له الوصول إليها وفق مبدأ أقل صلاحية.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`SIEM`** (إدارة معلومات وأحداث الأمن)",
+          "definition_ar": "منصة مركزية تجمع سجلات التدقيق وتُحلّلها لاكتشاف محاولات الاختراق والتنبيه عليها فوريًا.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`PBAC`** (التحكم بالوصول المبني على السياسات)",
+          "definition_ar": "نموذج تفويض يقيّم قواعد وسياسات صريحة (هوية + مورد + سياق) بدل الاعتماد على أسماء الأدوار فقط.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`PII`** (البيانات الشخصية المعرِّفة)",
+          "definition_ar": "أي معلومة يمكن أن تحدّد هوية فرد بعينه (كالبريد أو الهاتف أو الرقم الوطني) ويجب تنقيحها من السجلات.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`LLM`** (النموذج اللغوي الكبير)",
+          "definition_ar": "نموذج ذكاء اصطناعي توليدي يتطلب عزل المدخلات وتحصين الأدوات ضد حقن الأوامر (`Prompt Injection`).",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**DoS** (حجب الخدمة)",
+          "definition_ar": "هجوم يُنهك الذاكرة أو المعالج أو الاتصالات لإخراج الخدمة عن العمل أمام المستخدمين الشرعيين.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**Fail-Closed** (الفشل المغلق)",
+          "definition_ar": "مبدأ تصميم أمني يرفض الطلب أو يُسقط الحزمة تلقائيًا عند أي خطأ أو غموض بدل تمريرها.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`DTD`** (تعريف نوع المستند)",
+          "definition_ar": "إعلان بنية في ملفات `XML` يُعطَّل أمنيًا لمنع هجمات الكيانات الخارجية (`XXE`) وقنبلة `Billion Laughs`.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`XXE`** (حقن الكيانات الخارجية)",
+          "definition_ar": "ثغرة تتيح لمحلّل `XML` قراءة ملفات محلية أو تنفيذ `SSRF` عبر كيانات خارجية غير معطّلة.",
+          "level_link": "[المستوى 8](level-08-performance-profiling-simd/README.md)"
+        },
+        {
+          "display": "**`XOR`** (عملية أو الحصرية)",
+          "definition_ar": "عملية بتّية تُعيد `1` فقط عند اختلاف البتَّين؛ أساسية في التشفير والمقارنة ثابتة الزمن.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`SHA`** (عائلة خوارزميات التجزئة الآمنة)",
+          "definition_ar": "عائلة دوال تجزئة تشفيرية قياسية لحساب البصمات الرقمية والتحقق من سلامة البيانات.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`SHA-256`**",
+          "definition_ar": "دالة تجزئة تشفيرية قياسية تُنتج بصمة بطول `256` بت (`32` بايتًا) للتحقق من السلامة والتوقيع.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`AES-256`**",
+          "definition_ar": "معيار التشفير المتناظر القياسي بمفتاح طوله `256` بت لتأمين سرية البيانات.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`GCM`** (وضع عدّاد غالوا)",
+          "definition_ar": "وضع تشفير موثَّق يجمع السرية وسلامة البيانات معًا كما في `AES-256-GCM`.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`GHASH`**",
+          "definition_ar": "دالة المصادقة الجبرية في `AES-GCM` القائمة على الضرب بلا حمل في حقل غالوا.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**Constant-Time** (التنفيذ ثابت الزمن)",
+          "definition_ar": "كتابة عمليات التشفير والمقارنة بزمن تنفيذ مستقل عن البيانات السرية لمنع هجمات التوقيت.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`KEM`** (آلية تغليف المفتاح)",
+          "definition_ar": "بدائية تشفيرية (مثل `ML-KEM`) تُنشئ مفتاحًا مشتركًا وتُغلّفه بالمفتاح العام للطرف الآخر بأمان كمّي.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`HNDL`** (احصد الآن وفُكّ لاحقًا)",
+          "definition_ar": "تهديد تخزين حركة الشبكة المشفّرة اليوم بهدف فكّ تشفيرها مستقبلًا بحاسوب كمّي.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`LWE`** (التعلّم مع الخطأ الشبكي)",
+          "definition_ar": "مسألة رياضية صعبة على الشبكات الهندسية تُبنى عليها خوارزميات ما بعد الكم مثل `ML-KEM`.",
+          "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**`SPDX`**",
+          "definition_ar": "معيار قياسي لتوثيق قائمة مكونات البرمجيات (`SBOM`) وتراخيص التبعيات بشكل مقروء آليًا.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`SAT`** (إشباع الصيغ المنطقية)",
+          "definition_ar": "محلّل منطقي يبحث عن إسناد قيم يُثبت خاصية برمجية أو يعثر على مثال مضاد يخرقها.",
+          "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
+        },
+        {
+          "display": "**`TLA`** (المنطق الزمني للأفعال)",
+          "definition_ar": "لغة مواصفات رياضية (`TLA+`) للتحقق الشكلي من البروتوكولات الموزّعة وثوابت الإجماع قبل التنفيذ.",
+          "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
+        },
+        {
+          "display": "**`ASLR`** (توزيع فضاء العناوين عشوائيًا)",
+          "definition_ar": "آلية تحصين تُغيّر عناوين المكدس والكومة والمكتبات عشوائيًا عند كل تشغيل لتصعيب استغلال الذاكرة.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`KASLR`** (توزيع عناوين النواة عشوائيًا)",
+          "definition_ar": "تطبيق `ASLR` على شيفرة وبيانات نواة نظام التشغيل عند الإقلاع لتصعيب استغلال ثغرات النواة.",
+          "level_link": "[المستوى 11](level-11-reverse-engineering-and-hardening/README.md)"
+        },
+        {
+          "display": "**`SRE`** (هندسة موثوقية الأنظمة)",
+          "definition_ar": "انضباط هندسي يربط تطوير البرمجيات بالتشغيل عبر أهداف التوافر (`SLO`) وميزانيات الأخطاء (`Error Budget`).",
+          "level_link": "[مسار القرارات المعمارية](principal-judgment/README.md)"
         }
       ]
     }
@@ -2333,6 +2803,1117 @@
         "سرية وسلامة",
         "السرية والسلامة",
         "السرية + المصادقة"
+      ]
+    },
+    {
+      "term": "ASCII",
+      "canonical_gloss": "ترميز المحارف الأساسي (`ASCII`)",
+      "gloss_stems": [
+        "ترميز",
+        "محارف",
+        "محرف",
+        "لاتين",
+        "بايت",
+        "حرف",
+        "أحرف",
+        "نص"
+      ]
+    },
+    {
+      "term": "IEEE-754",
+      "canonical_gloss": "معيار الفاصلة العائمة (`IEEE-754`)",
+      "gloss_stems": [
+        "فاصل",
+        "عائم",
+        "عشري",
+        "معيار",
+        "دقة",
+        "تمثيل"
+      ]
+    },
+    {
+      "term": "GC",
+      "canonical_gloss": "جامع القمامة (`GC`)",
+      "gloss_stems": [
+        "جامع القمام",
+        "قمام",
+        "إدارة الذاكر",
+        "تلقائي",
+        "توقف"
+      ]
+    },
+    {
+      "term": "NLL",
+      "canonical_gloss": "الاستعارات غير المعجمية (`NLL`)",
+      "gloss_stems": [
+        "استعار",
+        "عمر",
+        "معجمي",
+        "نهاية",
+        "صلاحي"
+      ],
+      "exclude_context": "04_reborrow_and_nll\\.rs"
+    },
+    {
+      "term": "LIFO",
+      "canonical_gloss": "ترتيب آخر داخل أول خارج (`LIFO`)",
+      "gloss_stems": [
+        "آخر داخل",
+        "مكدس",
+        "ترتيب",
+        "عكس"
+      ]
+    },
+    {
+      "term": "FIFO",
+      "canonical_gloss": "ترتيب أول داخل أول خارج (`FIFO`)",
+      "gloss_stems": [
+        "أول داخل",
+        "طابور",
+        "ترتيب",
+        "تتابع",
+        "الداخل أولا",
+        "الداخل أولًا"
+      ]
+    },
+    {
+      "term": "KV",
+      "canonical_gloss": "أزواج المفتاح والقيمة (`KV`)",
+      "gloss_stems": [
+        "مفتاح",
+        "قيمة",
+        "أزواج",
+        "تخزين"
+      ]
+    },
+    {
+      "term": "FSM",
+      "canonical_gloss": "آلة الحالات المحدودة (`FSM`)",
+      "gloss_stems": [
+        "آلة الحالات",
+        "حالات محدودة",
+        "حالة",
+        "انتقال"
+      ]
+    },
+    {
+      "term": "Use-After-Free",
+      "canonical_gloss": "الاستخدام بعد التحرير (`Use-After-Free`)",
+      "gloss_stems": [
+        "بعد التحرير",
+        "محرر",
+        "تحرير",
+        "متدل",
+        "ذاكر",
+        "معلق"
+      ]
+    },
+    {
+      "term": "HashDoS",
+      "canonical_gloss": "هجوم تصادم التجزئة (`HashDoS`)",
+      "gloss_stems": [
+        "تصادم",
+        "تجزئ",
+        "حجب",
+        "استنزاف",
+        "مفاتيح",
+        "توافر"
+      ],
+      "exclude_context": "(?:يعلّمك هذا الكورس المستقل|التعقيد الخوارزمي ومقاومة)"
+    },
+    {
+      "term": "DFS",
+      "canonical_gloss": "البحث بالعمق أولًا (`DFS`)",
+      "gloss_stems": [
+        "عمق",
+        "اجتياز",
+        "شجر",
+        "رسم بيان",
+        "تعمّق",
+        "بحث"
+      ]
+    },
+    {
+      "term": "RLE",
+      "canonical_gloss": "ترميز طول التكرار (`RLE`)",
+      "gloss_stems": [
+        "تكرار",
+        "ضغط",
+        "ترميز",
+        "تتابع"
+      ],
+      "exclude_context": "12\\.1\\s*\\|"
+    },
+    {
+      "term": "POSIX",
+      "canonical_gloss": "معيار أنظمة يونكس (`POSIX`)",
+      "gloss_stems": [
+        "معيار",
+        "يونكس",
+        "نظام",
+        "مسار",
+        "واجه",
+        "ملف"
+      ]
+    },
+    {
+      "term": "IR",
+      "canonical_gloss": "التمثيل الوسيط (`IR`)",
+      "gloss_stems": [
+        "تمثيل وسيط",
+        "وسيط",
+        "مترجم",
+        "تحسين",
+        "شيفرة"
+      ]
+    },
+    {
+      "term": "CHERI",
+      "canonical_gloss": "معمارية المؤشرات المحمية عتاديًا (`CHERI`)",
+      "gloss_stems": [
+        "مؤشر",
+        "عتاد",
+        "قدرات",
+        "حدود",
+        "معماري"
+      ]
+    },
+    {
+      "term": "AddressSanitizer",
+      "canonical_gloss": "مُعقّم الذاكرة (`AddressSanitizer`)",
+      "gloss_stems": [
+        "معقم",
+        "ذاكر",
+        "تجاوز",
+        "تحرير",
+        "ظل",
+        "فحص",
+        "ASan"
+      ]
+    },
+    {
+      "term": "DRAM",
+      "canonical_gloss": "الذاكرة الرئيسية (`DRAM`)",
+      "gloss_stems": [
+        "ذاكر",
+        "رئيسي",
+        "عشوائي",
+        "زمن",
+        "وصول",
+        "مخبئ"
+      ]
+    },
+    {
+      "term": "MESI",
+      "canonical_gloss": "بروتوكول اتساق الذاكرة المخبئية (`MESI`)",
+      "gloss_stems": [
+        "اتساق",
+        "مخبئ",
+        "أنوي",
+        "نواة",
+        "بروتوكول",
+        "سطر"
+      ]
+    },
+    {
+      "term": "TMA",
+      "canonical_gloss": "منهجية تحليل الأداء من الأعلى للأسفل (`TMA`)",
+      "gloss_stems": [
+        "تحليل",
+        "أداء",
+        "اختناق",
+        "أعلى",
+        "معالج",
+        "تخمين"
+      ],
+      "exclude_context": "Top-Down\\s+TMA"
+    },
+    {
+      "term": "LBR",
+      "canonical_gloss": "سجل الفروع الأخيرة (`LBR`)",
+      "gloss_stems": [
+        "فروع",
+        "تفرع",
+        "استدعاء",
+        "سجل",
+        "عتاد",
+        "قفز"
+      ]
+    },
+    {
+      "term": "DWARF",
+      "canonical_gloss": "معلومات التصحيح القياسية (`DWARF`)",
+      "gloss_stems": [
+        "تصحيح",
+        "معلومات",
+        "مكدس",
+        "استدعاء",
+        "رموز",
+        "تتبع"
+      ]
+    },
+    {
+      "term": "PEBS",
+      "canonical_gloss": "أخذ العينات العتادي الدقيق (`PEBS`)",
+      "gloss_stems": [
+        "عينات",
+        "عتاد",
+        "دقيق",
+        "تنميط",
+        "انزياح",
+        "تعليم"
+      ]
+    },
+    {
+      "term": "LUT",
+      "canonical_gloss": "جدول البحث المسبق (`LUT`)",
+      "gloss_stems": [
+        "جدول",
+        "بحث",
+        "مسبق",
+        "فهرس",
+        "تفرع",
+        "سجل"
+      ]
+    },
+    {
+      "term": "NEON",
+      "canonical_gloss": "تعليمات المتجهات (`NEON`)",
+      "gloss_stems": [
+        "متجه",
+        "تعليمات",
+        "ARM",
+        "SIMD",
+        "معالج"
+      ]
+    },
+    {
+      "term": "AVX-512",
+      "canonical_gloss": "تعليمات المتجهات الواسعة (`AVX-512`)",
+      "gloss_stems": [
+        "متجه",
+        "تعليمات",
+        "بت",
+        "تردد",
+        "طاقة",
+        "SIMD"
+      ]
+    },
+    {
+      "term": "SVE",
+      "canonical_gloss": "توسعة المتجهات القابلة للتمدد (`SVE`)",
+      "gloss_stems": [
+        "متجه",
+        "تمدد",
+        "مرن",
+        "عرض",
+        "ARM",
+        "SIMD"
+      ]
+    },
+    {
+      "term": "PCLMULQDQ",
+      "canonical_gloss": "تعليمة الضرب بلا حمل (`PCLMULQDQ`)",
+      "gloss_stems": [
+        "ضرب",
+        "حمل",
+        "تعليم",
+        "عتاد",
+        "غالوا"
+      ],
+      "exclude_context": "8\\.5\\s+محلّلات"
+    },
+    {
+      "term": "PMULL",
+      "canonical_gloss": "تعليمة الضرب متعدد الحدود (`PMULL`)",
+      "gloss_stems": [
+        "ضرب",
+        "حدود",
+        "حمل",
+        "تعليم",
+        "عتاد",
+        "ARM"
+      ]
+    },
+    {
+      "term": "BPE",
+      "canonical_gloss": "ترميز أزواج البايتات (`BPE`)",
+      "gloss_stems": [
+        "أزواج",
+        "بايت",
+        "تجزئ",
+        "رموز",
+        "ترميز"
+      ]
+    },
+    {
+      "term": "UTF-16",
+      "canonical_gloss": "ترميز المحارف `16`-بت (`UTF-16`)",
+      "gloss_stems": [
+        "ترميز",
+        "محارف",
+        "وحدات",
+        "بايت",
+        "نص"
+      ]
+    },
+    {
+      "term": "Auto-Vectorization",
+      "canonical_gloss": "التحويل المتجهي التلقائي (`Auto-Vectorization`)",
+      "gloss_stems": [
+        "تلقائي",
+        "متجه",
+        "SIMD",
+        "حلق",
+        "مترجم"
+      ]
+    },
+    {
+      "term": "Inlining",
+      "canonical_gloss": "التضمين المباشر (`Inlining`)",
+      "gloss_stems": [
+        "تضمين",
+        "مباشر",
+        "استدعاء",
+        "تحسين",
+        "دالة"
+      ]
+    },
+    {
+      "term": "Flamegraph",
+      "canonical_gloss": "مخطّط اللهب (`Flamegraph`)",
+      "gloss_stems": [
+        "لهب",
+        "مخطط",
+        "مكدس",
+        "تنميط",
+        "أداء",
+        "عينات"
+      ],
+      "pattern": "Flamegraphs?",
+      "exclude_context": "8\\.2\\s+التحليل"
+    },
+    {
+      "term": "Cache Miss",
+      "canonical_gloss": "إخفاق الذاكرة المخبئية (`Cache Miss`)",
+      "gloss_stems": [
+        "إخفاق",
+        "اخفاق",
+        "مخبئ",
+        "فقدان",
+        "جلب",
+        "ذاكر"
+      ],
+      "pattern": "Cache\\s+Miss(?:es)?"
+    },
+    {
+      "term": "Nibble",
+      "canonical_gloss": "نصف بايت (`Nibble`)",
+      "gloss_stems": [
+        "نصف بايت",
+        "4 بت",
+        "أربع بت",
+        "ست عشري",
+        "جدول",
+        "قناع"
+      ],
+      "pattern": "Nibbles?",
+      "exclude_context": "README\\.md"
+    },
+    {
+      "term": "Bad Speculation",
+      "canonical_gloss": "التخمين الخاطئ (`Bad Speculation`)",
+      "gloss_stems": [
+        "تخمين",
+        "خاطئ",
+        "تفرع",
+        "تنبؤ",
+        "أنابيب",
+        "إهدار"
+      ]
+    },
+    {
+      "term": "Big-Endian",
+      "canonical_gloss": "ترتيب البايت الأكبر أولًا (`Big-Endian`)",
+      "gloss_stems": [
+        "ترتيب",
+        "بايت",
+        "أكبر",
+        "شبك",
+        "ثنائي",
+        "إطار",
+        "قراءة"
+      ]
+    },
+    {
+      "term": "MTU",
+      "canonical_gloss": "أقصى وحدة نقل (`MTU`)",
+      "gloss_stems": [
+        "أقصى وحدة",
+        "وحدة نقل",
+        "حزم",
+        "تجزئ",
+        "شبك",
+        "حجم",
+        "وحدة الإرسال",
+        "الإرسال القصوى"
+      ]
+    },
+    {
+      "term": "BPF",
+      "canonical_gloss": "مرشّح حزم بيركلي (`BPF`)",
+      "gloss_stems": [
+        "مرشح",
+        "حزم",
+        "نواة",
+        "افتراضي",
+        "تصفية",
+        "eBPF"
+      ]
+    },
+    {
+      "term": "HAL",
+      "canonical_gloss": "طبقة تجريد العتاد (`HAL`)",
+      "gloss_stems": [
+        "تجريد",
+        "عتاد",
+        "طرفي",
+        "مشغل",
+        "سمات"
+      ]
+    },
+    {
+      "term": "ISR",
+      "canonical_gloss": "روتين خدمة المقاطعة (`ISR`)",
+      "gloss_stems": [
+        "مقاطع",
+        "روتين",
+        "خدمة",
+        "عتاد",
+        "إشارة"
+      ]
+    },
+    {
+      "term": "RMW",
+      "canonical_gloss": "عملية القراءة والتعديل والكتابة (`RMW`)",
+      "gloss_stems": [
+        "قراءة",
+        "تعديل",
+        "كتابة",
+        "سباق",
+        "ذرّي",
+        "ذري",
+        "سجل"
+      ]
+    },
+    {
+      "term": "UART",
+      "canonical_gloss": "المنفذ التسلسلي (`UART`)",
+      "gloss_stems": [
+        "تسلسل",
+        "منفذ",
+        "اتصال",
+        "إرسال",
+        "استقبال",
+        "مدمج"
+      ],
+      "exclude_context": "10\\.2\\s*\\|"
+    },
+    {
+      "term": "TX",
+      "canonical_gloss": "خط الإرسال (`TX`)",
+      "gloss_stems": [
+        "إرسال",
+        "صادر",
+        "بث",
+        "دبوس",
+        "سجل",
+        "خط"
+      ]
+    },
+    {
+      "term": "RX",
+      "canonical_gloss": "خط الاستقبال (`RX`)",
+      "gloss_stems": [
+        "استقبال",
+        "وارد",
+        "دبوس",
+        "سجل",
+        "خط"
+      ]
+    },
+    {
+      "term": "MPU",
+      "canonical_gloss": "وحدة حماية الذاكرة (`MPU`)",
+      "gloss_stems": [
+        "حماية الذاكر",
+        "وحدة حماي",
+        "عتاد",
+        "مناطق",
+        "صلاحي"
+      ]
+    },
+    {
+      "term": "SBC",
+      "canonical_gloss": "حاسوب اللوحة الواحدة (`SBC`)",
+      "gloss_stems": [
+        "لوحة واحدة",
+        "حاسوب",
+        "لوحة",
+        "مدمج"
+      ]
+    },
+    {
+      "term": "SPI",
+      "canonical_gloss": "ناقل الطرفيات التسلسلي (`SPI`)",
+      "gloss_stems": [
+        "ناقل",
+        "تسلسل",
+        "طرفي",
+        "حساس",
+        "سريع",
+        "عتاد"
+      ]
+    },
+    {
+      "term": "OBD-II",
+      "canonical_gloss": "معيار تشخيص المركبات (`OBD-II`)",
+      "gloss_stems": [
+        "تشخيص",
+        "مركب",
+        "سيار",
+        "معيار",
+        "CAN"
+      ]
+    },
+    {
+      "term": "IPC",
+      "canonical_gloss": "التواصل بين العمليات (`IPC`)",
+      "gloss_stems": [
+        "تواصل",
+        "عمليات",
+        "تبادل",
+        "أنابيب",
+        "مقابس"
+      ]
+    },
+    {
+      "term": "VFS",
+      "canonical_gloss": "نظام الملفات الافتراضي (`VFS`)",
+      "gloss_stems": [
+        "ملفات",
+        "افتراضي",
+        "نواة",
+        "طبقة",
+        "نظام"
+      ]
+    },
+    {
+      "term": "LSM",
+      "canonical_gloss": "وحدات أمن النواة (`LSM`)",
+      "gloss_stems": [
+        "أمن",
+        "نواة",
+        "خطاف",
+        "سياس",
+        "عزل",
+        "وحدات"
+      ]
+    },
+    {
+      "term": "NIC",
+      "canonical_gloss": "بطاقة الشبكة (`NIC`)",
+      "gloss_stems": [
+        "بطاقة",
+        "شبك",
+        "عتاد",
+        "واجهة",
+        "مشغل"
+      ]
+    },
+    {
+      "term": "SKB",
+      "canonical_gloss": "مخزن المقبس المؤقت (`SKB`)",
+      "gloss_stems": [
+        "مقبس",
+        "مخزن",
+        "حزم",
+        "نواة",
+        "sk_buff"
+      ]
+    },
+    {
+      "term": "PID",
+      "canonical_gloss": "معرّف العملية (`PID`)",
+      "gloss_stems": [
+        "معرف",
+        "معرّف",
+        "عملية",
+        "رقم"
+      ]
+    },
+    {
+      "term": "TID",
+      "canonical_gloss": "معرّف الخيط (`TID`)",
+      "gloss_stems": [
+        "معرف",
+        "معرّف",
+        "خيط",
+        "رقم"
+      ]
+    },
+    {
+      "term": "Bare-Metal",
+      "canonical_gloss": "التشغيل المباشر على العتاد (`Bare-Metal`)",
+      "gloss_stems": [
+        "عتاد",
+        "مباشر",
+        "نظام تشغيل",
+        "مدمج",
+        "no_std"
+      ]
+    },
+    {
+      "term": "LTO",
+      "canonical_gloss": "التحسين وقت الربط (`LTO`)",
+      "gloss_stems": [
+        "ربط",
+        "تحسين",
+        "وحدات",
+        "مترجم",
+        "تضمين"
+      ]
+    },
+    {
+      "term": "MPMC",
+      "canonical_gloss": "قناة متعددة المنتجين والمستهلكين (`MPMC`)",
+      "gloss_stems": [
+        "منتج",
+        "مستهلك",
+        "متعدد",
+        "قناة",
+        "طابور",
+        "Vyukov"
+      ]
+    },
+    {
+      "term": "BFT",
+      "canonical_gloss": "التحمّل البيزنطي للأعطال (`BFT`)",
+      "gloss_stems": [
+        "بيزنط",
+        "أعطال",
+        "إجماع",
+        "خبيث",
+        "عقد",
+        "تحمل"
+      ]
+    },
+    {
+      "term": "ORM",
+      "canonical_gloss": "طبقة ربط الكائنات بالعلاقات (`ORM`)",
+      "gloss_stems": [
+        "كائن",
+        "علاق",
+        "جدول",
+        "جداول",
+        "قواعد البيانات",
+        "طبقة",
+        "استعلام"
+      ]
+    },
+    {
+      "term": "NFS",
+      "canonical_gloss": "نظام الملفات الشبكي (`NFS`)",
+      "gloss_stems": [
+        "ملفات",
+        "شبكي",
+        "شبكة",
+        "مشارك",
+        "أقفال"
+      ]
+    },
+    {
+      "term": "GraphQL",
+      "canonical_gloss": "واجهات الاستعلام (`GraphQL`)",
+      "gloss_stems": [
+        "استعلام",
+        "واجه",
+        "حقول",
+        "عمق",
+        "تعقيد",
+        "مخطط"
+      ],
+      "exclude_context": "(?:المستوى 5:|level-05-web-db|level-06-web-security|05c-routing-webhooks-and-graphql-security\\.md|يغطّي المسار الاستيلاء|protocol_dos\\.rs|graphql-guard-primitives)"
+    },
+    {
+      "term": "CRUD",
+      "canonical_gloss": "عمليات الإنشاء والقراءة والتحديث والحذف (`CRUD`)",
+      "gloss_stems": [
+        "إنشاء",
+        "قراءة",
+        "تحديث",
+        "حذف",
+        "عمليات",
+        "محتوى"
+      ]
+    },
+    {
+      "term": "CMS",
+      "canonical_gloss": "نظام إدارة المحتوى (`CMS`)",
+      "gloss_stems": [
+        "إدارة المحتوى",
+        "محتوى",
+        "معمارية",
+        "منصة",
+        "أنظمة"
+      ]
+    },
+    {
+      "term": "ASVS",
+      "canonical_gloss": "معيار التحقق من أمن التطبيقات (`ASVS`)",
+      "gloss_stems": [
+        "معيار",
+        "تحقق",
+        "أمن",
+        "تطبيقات",
+        "OWASP"
+      ]
+    },
+    {
+      "term": "IAM",
+      "canonical_gloss": "إدارة الهويات والصلاحيات (`IAM`)",
+      "gloss_stems": [
+        "هوي",
+        "صلاحي",
+        "إدارة",
+        "وصول",
+        "أمن"
+      ]
+    },
+    {
+      "term": "SIEM",
+      "canonical_gloss": "منصة إدارة أحداث الأمن (`SIEM`)",
+      "gloss_stems": [
+        "أحداث",
+        "أمن",
+        "سجل",
+        "تدقيق",
+        "مراقب",
+        "تنبيه"
+      ]
+    },
+    {
+      "term": "PBAC",
+      "canonical_gloss": "التحكم بالوصول المبني على السياسات (`PBAC`)",
+      "gloss_stems": [
+        "سياس",
+        "وصول",
+        "تفويض",
+        "صلاحي",
+        "تحكم"
+      ]
+    },
+    {
+      "term": "PII",
+      "canonical_gloss": "البيانات الشخصية (`PII`)",
+      "gloss_stems": [
+        "شخصي",
+        "بيانات",
+        "هوية",
+        "تنقيح",
+        "حساس"
+      ]
+    },
+    {
+      "term": "LLM",
+      "canonical_gloss": "النموذج اللغوي الكبير (`LLM`)",
+      "gloss_stems": [
+        "نموذج لغوي",
+        "لغوي",
+        "ذكاء",
+        "أوامر",
+        "توليد"
+      ],
+      "exclude_context": "مصفوفة\\s+`?OWASP`?\\s+الشاملة"
+    },
+    {
+      "term": "DoS",
+      "canonical_gloss": "هجوم حجب الخدمة (`DoS`)",
+      "gloss_stems": [
+        "حجب",
+        "استنزاف",
+        "توافر",
+        "إغراق",
+        "خدمة",
+        "موارد",
+        "تضخيم",
+        "حدود الحجم",
+        "مقيدة الحجم",
+        "استهلاك"
+      ]
+    },
+    {
+      "term": "Fail-Closed",
+      "canonical_gloss": "سياسة الفشل المغلق (`Fail-Closed`)",
+      "gloss_stems": [
+        "فشل مغلق",
+        "مغلق",
+        "رفض",
+        "إسقاط",
+        "إغلاق",
+        "أمان"
+      ]
+    },
+    {
+      "term": "DTD",
+      "canonical_gloss": "تعريف نوع المستند (`DTD`)",
+      "gloss_stems": [
+        "تعريف",
+        "مستند",
+        "XML",
+        "كيان",
+        "خارجي"
+      ]
+    },
+    {
+      "term": "XXE",
+      "canonical_gloss": "ثغرة الكيانات الخارجية (`XXE`)",
+      "gloss_stems": [
+        "كيان",
+        "خارجي",
+        "XML",
+        "ثغر",
+        "حقن"
+      ]
+    },
+    {
+      "term": "XOR",
+      "canonical_gloss": "العملية البتّية الحصرية (`XOR`)",
+      "gloss_stems": [
+        "بت",
+        "حصري",
+        "تشفير",
+        "اختلاف",
+        "عملية",
+        "مقارن"
+      ],
+      "exclude_context": "Aliasing\\s+XOR\\s+Mutability"
+    },
+    {
+      "term": "SHA",
+      "canonical_gloss": "خوارزمية التجزئة الآمنة (`SHA`)",
+      "gloss_stems": [
+        "تجزئ",
+        "بصم",
+        "سلام",
+        "تشفير",
+        "تثبيت",
+        "ثابت"
+      ]
+    },
+    {
+      "term": "SHA-256",
+      "canonical_gloss": "دالة التجزئة التشفيرية (`SHA-256`)",
+      "gloss_stems": [
+        "تجزئ",
+        "بصم",
+        "256",
+        "سلام",
+        "تشفير",
+        "تثبيت"
+      ]
+    },
+    {
+      "term": "AES-256",
+      "canonical_gloss": "معيار التشفير المتناظر (`AES-256`)",
+      "gloss_stems": [
+        "تشفير",
+        "متناظر",
+        "مفتاح",
+        "سري",
+        "256"
+      ]
+    },
+    {
+      "term": "GCM",
+      "canonical_gloss": "وضع التشفير الموثّق (`GCM`)",
+      "gloss_stems": [
+        "تشفير",
+        "موثق",
+        "غالوا",
+        "عداد",
+        "سلام"
+      ]
+    },
+    {
+      "term": "GHASH",
+      "canonical_gloss": "دالة المصادقة (`GHASH`)",
+      "gloss_stems": [
+        "مصادق",
+        "غالوا",
+        "تشفير",
+        "GCM",
+        "وسم"
+      ]
+    },
+    {
+      "term": "Constant-Time",
+      "canonical_gloss": "التنفيذ ثابت الزمن (`Constant-Time`)",
+      "gloss_stems": [
+        "ثابت الزمن",
+        "توقيت",
+        "زمن",
+        "تشفير",
+        "سري"
+      ]
+    },
+    {
+      "term": "KEM",
+      "canonical_gloss": "آلية تغليف المفتاح (`KEM`)",
+      "gloss_stems": [
+        "تغليف",
+        "مفتاح",
+        "تبادل",
+        "كمّي",
+        "كمي",
+        "تشفير"
+      ]
+    },
+    {
+      "term": "HNDL",
+      "canonical_gloss": "هجوم احصد الآن وفُكّ لاحقًا (`HNDL`)",
+      "gloss_stems": [
+        "احصد",
+        "فك",
+        "لاحق",
+        "كمي",
+        "تخزين",
+        "مشف"
+      ]
+    },
+    {
+      "term": "LWE",
+      "canonical_gloss": "مسألة التعلّم مع الخطأ الشبكي (`LWE`)",
+      "gloss_stems": [
+        "شبك",
+        "خطأ",
+        "تعلّم",
+        "تعلم",
+        "كمي",
+        "رياضي"
+      ]
+    },
+    {
+      "term": "SPDX",
+      "canonical_gloss": "معيار توثيق المكونات والتراخيص (`SPDX`)",
+      "gloss_stems": [
+        "تراخيص",
+        "مكونات",
+        "SBOM",
+        "معيار",
+        "توثيق",
+        "سلسلة"
+      ]
+    },
+    {
+      "term": "SAT",
+      "canonical_gloss": "محلّل الإشباع المنطقي (`SAT`)",
+      "gloss_stems": [
+        "منطق",
+        "محلل",
+        "إشباع",
+        "رمزي",
+        "إثبات",
+        "مثال مضاد",
+        "Kani"
+      ]
+    },
+    {
+      "term": "TLA",
+      "canonical_gloss": "لغة المواصفات الشكلية (`TLA`)",
+      "gloss_stems": [
+        "مواصف",
+        "شكلي",
+        "رياضي",
+        "زمني",
+        "إجماع",
+        "بروتوكول"
+      ],
+      "exclude_context": "12\\.4\\s*\\|"
+    },
+    {
+      "term": "GAT",
+      "canonical_gloss": "الأنواع المرتبطة العامة (`GAT`)",
+      "gloss_stems": [
+        "مرتبط",
+        "عامة",
+        "سمات",
+        "نوع",
+        "صلاحية",
+        "GAT"
+      ],
+      "pattern": "GATs?"
+    },
+    {
+      "term": "MIR",
+      "canonical_gloss": "التمثيل الوسيط الأوسط (`MIR`)",
+      "gloss_stems": [
+        "وسيط",
+        "تمثيل",
+        "مترجم",
+        "استعار",
+        "rustc",
+        "Miri"
+      ]
+    },
+    {
+      "term": "JOSE",
+      "canonical_gloss": "معايير توقيع وتشفير JSON (`JOSE`)",
+      "gloss_stems": [
+        "معايير",
+        "توقيع",
+        "تشفير",
+        "رمز",
+        "رموز",
+        "JWT",
+        "JWS"
+      ]
+    },
+    {
+      "term": "ASLR",
+      "canonical_gloss": "توزيع العناوين العشوائي (`ASLR`)",
+      "gloss_stems": [
+        "عشوائ",
+        "عناوين",
+        "فضاء",
+        "تحصين",
+        "ذاكر",
+        "توزيع"
+      ]
+    },
+    {
+      "term": "KASLR",
+      "canonical_gloss": "توزيع عناوين النواة العشوائي (`KASLR`)",
+      "gloss_stems": [
+        "نواة",
+        "عشوائ",
+        "عناوين",
+        "تحصين",
+        "إقلاع",
+        "ASLR"
+      ]
+    },
+    {
+      "term": "SRE",
+      "canonical_gloss": "هندسة موثوقية الأنظمة (`SRE`)",
+      "gloss_stems": [
+        "موثوقي",
+        "تشغيل",
+        "توافر",
+        "أنظم",
+        "SLO",
+        "مراقب",
+        "استجابة"
       ]
     }
   ]

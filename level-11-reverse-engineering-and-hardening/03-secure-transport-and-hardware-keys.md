@@ -19,7 +19,7 @@ struct VaultKeyRef(u32, &'static str);
 struct HmacVault([u8; 32]);
 impl HmacVault {
     fn sign(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        if h.0 != 1 || h.1.is_empty() { return Err("unknown slot"); }
+        (!(h.0 != 1 || h.1.is_empty())).then_some(()).ok_or("unknown slot")?;
         let m = Hmac::<sha2::Sha256>::new_from_slice(&self.0).map_err(|_| "bad key")?;
         Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
@@ -146,7 +146,7 @@ struct VaultKeyRef(u32, &'static str);
 struct HmacVault { key: [u8; 32] }
 impl HmacVault {
     fn mac(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<Hmac<sha2::Sha256>, &'static str> {
-        if h.0 != 1 || h.1.is_empty() { return Err("unknown vault slot"); }
+        (!(h.0 != 1 || h.1.is_empty())).then_some(()).ok_or("unknown vault slot")?;
         let mut m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
         m.update(msg);
         Ok(m)
@@ -233,7 +233,7 @@ println!("{ok} | {bad}");
 
 ستطبع **`true | false`**؛ تثبيت المفتاح العام بمقارنة ثابتة الزمن يُسقط هجوم الرجل في المنتصف (`MITM`) فورًا.
 
-> **تنبيه إنتاجي:** طيّ `XOR`/`OR` اليدوي تعليمي فقط لأن محرّك التحسين `LLVM` قد يُحسّنه إلى `memcmp`؛ في الإنتاج استخدم `subtle::ConstantTimeEq` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
+> **تنبيه إنتاجي:** طيّ العملية البتّية الحصرية (`XOR`/`OR`) اليدوي تعليمي فقط لأن محرّك التحسين `LLVM` قد يُحسّنه إلى `memcmp`؛ في الإنتاج استخدم `subtle::ConstantTimeEq` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 
@@ -253,7 +253,7 @@ struct RateLimitedHsm {
 }
 impl RateLimitedHsm {
     fn sign(&mut self, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
+        (!(self.ops >= self.max_ops)).then_some(()).ok_or("rate limit exceeded")?;
         self.ops += 1;
         let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
         Ok(m.chain_update(msg).finalize().into_bytes().into())
@@ -285,7 +285,7 @@ impl RateLimitedHsm {
 
 1. **توليد وتغليف `DEK`:** يولّد تطبيق Rust **مفتاح بيانات عشوائيًا فريدًا (`DEK` — `32` بايت)** في الذاكرة لتشفير الحمولة محليًا عبر **`AEAD`** (`AES-256-GCM` أو `ChaCha20-Poly1305`)، ويرسل `DEK` الصغير وحده إلى `HSM`/`TPM`/`KMS` لتغليفه بـ **مفتاح التغليف الرئيسي غير القابل للتصدير (`KEK`)** فتنتج `wrapped_dek`.
 2. **التدوير والإصدارات عبر `(slot_id, key_version)`:** لا يُحذَف إصدار `KEK` القديم فور التدوير؛ بل يحمل كل مظروف زوج `(slot_id, key_version)` لتغليف السجلات الجديدة بالإصدار الأحدث مع إبقاء فكّ التغليف للسجلات القديمة عبر الإصدار المطابق حتى تكتمل إعادة التغليف التدريجية، ثم يُعطَّل الإصدار المتقاعد.
-3. **بوابة التحقق قبل استدعاء `KMS` (`Fail-Closed Pre-KMS Validation`):** قبل إرسال أي طلب فكّ تغليف إلى `HSM`/`KMS`، تحقّق محليًا من تطابق `slot_id` و `key_version` وسقوف `wrapped_dek` والنص المشفّر وحساب طول **البيانات المرتبطة الإضافية (`AAD`)**؛ هذا يمنع **هجوم استنزاف الذاكرة (`OOM DoS`)** ونداءات العتاد المهدورة.
+3. **بوابة التحقق قبل استدعاء `KMS` (بسياسة الفشل المغلق `Fail-Closed Pre-KMS Validation`):** قبل إرسال أي طلب فكّ تغليف إلى `HSM`/`KMS`، تحقّق محليًا من تطابق `slot_id` و `key_version` وسقوف `wrapped_dek` والنص المشفّر وحساب طول **البيانات المرتبطة الإضافية (`AAD`)**؛ هذا يمنع **هجوم استنزاف الذاكرة (`OOM DoS`)** ونداءات العتاد المهدورة.
 4. **تصفير `DEK` فور الانتهاء:** يُخزَّن `wrapped_dek` بجوار النص المشفّر، ويُصفَّر `DEK` فورًا من `RAM` بتصفير مقاوم لحذف الكتابة الميتة (`DSE`) عبر **`SecretBuf<'a>`** (مختبر [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)، يفوّض إلى `stack_buf_primitives::volatile_zeroize` ويحجب `Debug`).
 
 وللمخازن المملوكة في الإنتاج استخدم `zeroize::Zeroizing` (مثل `SecretMaterial` في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).

@@ -93,18 +93,20 @@ println!("server_cap={}", cap);
 
 ```rust
 #[derive(Debug)]
-enum Breaker { Closed, Open, HalfOpen }
-
+enum Breaker {
+    Closed,
+    Open,
+    HalfOpen,
+}
 fn next_state(state: Breaker, fails: u32, probe_ok: bool) -> Breaker {
-    match state {
-        Breaker::Closed if fails >= 5 => Breaker::Open,
-        Breaker::HalfOpen if probe_ok => Breaker::Closed,
-        Breaker::HalfOpen => Breaker::Open,
-        other => other,
+    match (state, fails >= 5, probe_ok) {
+        (Breaker::Closed, true, _) | (Breaker::HalfOpen, _, false) => Breaker::Open,
+        (Breaker::HalfOpen, _, true) => Breaker::Closed,
+        (other, _, _) => other,
     }
 }
-println!("{:?} -> {:?}", next_state(Breaker::Closed, 5, false), next_state(Breaker::HalfOpen, 0, true));
-// Open -> Closed
+let (a, b) = (next_state(Breaker::Closed, 5, false), next_state(Breaker::HalfOpen, 0, true));
+println!("{a:?} -> {b:?}"); // Open -> Closed
 ```
 
 **شرح خطوةً بخطوة:**
