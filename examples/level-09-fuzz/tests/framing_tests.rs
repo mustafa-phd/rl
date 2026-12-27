@@ -104,3 +104,37 @@ fn fragmented_interrupted_reader_exercises_partial_reads_eintr_and_decoder_parit
     mixed.extend_from_slice(&empty);
     fuzz_frame_decoder(&mixed);
 }
+
+#[test]
+fn fuzz_frame_decoder_covers_capacity_limit_exceeded_and_buffer_overflow() {
+    // cap_hint > MAX_DECODER_MAX_BUF (drawn as little-endian u32) must hit CapacityLimitExceeded.
+    let over_cap = (framing::MAX_DECODER_MAX_BUF as u32 + 1).to_le_bytes();
+    let mut over_seed = Vec::from(over_cap);
+    over_seed
+        .extend_from_slice(&framing::encode_frame(framing::PROTOCOL_VERSION, 0, b"hi").unwrap());
+    fuzz_frame_decoder(&over_seed);
+
+    assert_eq!(
+        framing::FrameDecoder::try_with_capacity(framing::MAX_DECODER_MAX_BUF + 1).unwrap_err(),
+        framing::DecodeError::CapacityLimitExceeded {
+            requested: framing::MAX_DECODER_MAX_BUF + 1,
+            max: framing::MAX_DECODER_MAX_BUF,
+        }
+    );
+
+    // Valid u32 cap_hint within MAX_DECODER_MAX_BUF must construct and decode cleanly.
+    let valid_cap = (framing::MAX_FRAME_LEN as u32).to_le_bytes();
+    let mut valid_seed = Vec::from(valid_cap);
+    valid_seed.push(4);
+    valid_seed
+        .extend_from_slice(&framing::encode_frame(framing::PROTOCOL_VERSION, 0, b"ok").unwrap());
+    fuzz_frame_decoder(&valid_seed);
+
+    // Pushing more bytes than max_buf must return DecodeError::BufferOverflow.
+    let mut decoder = framing::FrameDecoder::try_with_capacity(framing::MAX_FRAME_LEN).unwrap();
+    let oversized_chunk = vec![0xAAu8; framing::MAX_FRAME_LEN + 1];
+    assert_eq!(
+        decoder.push(&oversized_chunk),
+        Err(framing::DecodeError::BufferOverflow)
+    );
+}

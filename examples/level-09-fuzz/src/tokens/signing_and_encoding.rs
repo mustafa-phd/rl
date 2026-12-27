@@ -195,6 +195,109 @@ pub(super) fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValida
             claims
         );
     }
+
+    // 5c) تمرين sign_jwt_hs256_with_unvalidated_header على ترويسات مزوَّرة (خوارزمية غير مسموحة،
+    // حقول jku/x5u/crit المحظورة، kid غير آمن، أو typ غير صالح) والتحقق من عدم حدوث panic ورفض التحقق الصارم.
+    fuzz_forged_jwt_header(&mut u, &sign_key, &claims, policy, base_now);
+}
+
+fn fuzz_forged_jwt_header(
+    u: &mut Unstructured<'_>,
+    sign_key: &tokens::Hs256Key,
+    claims: &tokens::JwtClaims,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    base_now: u64,
+) {
+    let variant = u.arbitrary::<u8>().unwrap_or(0) % 6;
+    let extra = take_str(u, 32);
+    let forged_header = match variant {
+        0 => {
+            let alg = if extra.is_empty() || extra == "HS256" {
+                "none".to_string()
+            } else {
+                extra
+            };
+            token_primitives::JwtHeader {
+                alg,
+                kid: Some(PINNED_KID.to_string()),
+                typ: Some("JWT".to_string()),
+                jku: None,
+                x5u: None,
+                crit: None,
+            }
+        }
+        1 => token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some(PINNED_KID.to_string()),
+            typ: Some("JWT".to_string()),
+            jku: Some(if extra.is_empty() {
+                "https://attacker.example/jwks.json".to_string()
+            } else {
+                extra
+            }),
+            x5u: None,
+            crit: None,
+        },
+        2 => token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some(PINNED_KID.to_string()),
+            typ: Some("JWT".to_string()),
+            jku: None,
+            x5u: Some(if extra.is_empty() {
+                "https://attacker.example/cert.pem".to_string()
+            } else {
+                extra
+            }),
+            crit: None,
+        },
+        3 => token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some(PINNED_KID.to_string()),
+            typ: Some("JWT".to_string()),
+            jku: None,
+            x5u: None,
+            crit: Some(vec![if extra.is_empty() {
+                "exp".to_string()
+            } else {
+                extra
+            }]),
+        },
+        4 => token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some("../../etc/passwd".to_string()),
+            typ: Some("JWT".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        _ => token_primitives::JwtHeader {
+            alg: "HS256".to_string(),
+            kid: Some(PINNED_KID.to_string()),
+            typ: Some("bad/typ/extra".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+    };
+
+    let strict_policy = tokens::JwtValidationPolicy::strict(
+        policy.expected_iss(),
+        policy.expected_aud(),
+        Some("JWT"),
+        base_now,
+        30,
+        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    )
+    .with_pinned_kid(PINNED_KID);
+
+    if let Ok(forged_token) =
+        token_primitives::sign_jwt_hs256_with_unvalidated_header(sign_key, &forged_header, claims)
+    {
+        assert!(
+            tokens::verify_jws_hs256(forged_token.as_str(), sign_key, &strict_policy).is_err(),
+            "forged header variant {variant} must fail strict JWT verification"
+        );
+    }
 }
 
 pub(super) fn fuzz_encoding_and_safe_header(data: &[u8], text: &str) {

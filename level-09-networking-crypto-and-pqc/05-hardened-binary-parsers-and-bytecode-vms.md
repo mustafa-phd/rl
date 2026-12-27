@@ -290,9 +290,8 @@ println!("PT_LOAD W^X & bounds check ok");
 نبدأ بدالة فكّ الترميز الموحَّدة `decode` التي تفسّر رمز العملية ومعامله وعرضه بالبايتات في مكان واحد:
 
 ```rust
-#![forbid(unsafe_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Instr { Halt, Push, Jmp(u8), Emit }
+enum Instr { Halt, Push, Jmp(u8), Emit, Jnz(u8) }
 fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
     let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied());
     let (instr, width) = match *code.get(ip)? {
@@ -300,16 +299,17 @@ fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
         1 => (arg().map(|_| Instr::Push)?, 2),
         6 => (Instr::Jmp(arg()?), 2),
         9 => (Instr::Emit, 1),
+        11 => (Instr::Jnz(arg()?), 2),
         _ => return None,
     };
     Some((instr, ip.checked_add(width)?))
 }
-assert_eq!(decode(&[6, 4, 0], 0), Some((Instr::Jmp(4), 2)));
+assert_eq!(decode(&[11, 4, 0], 0), Some((Instr::Jnz(4), 2)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ `decode` رمز العملية عند `ip` وتستخرج المعامل عبر `arg` المفحوص ثم تعيد `(Instr, next_ip)`.
-2. مشاركة دالة `decode` نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات.
+1. تقرأ `decode` رمز العملية عند `ip` للتعليمات الخمس (`Halt` (`0`)، `Push` (`1`)، `Jmp` (`6`)، `Emit` (`9`)، و`Jnz` (`11`)) وتستخرج المعامل عبر `arg` المفحوص ثم تعيد `(Instr, next_ip)`.
+2. مشاركة دالة `decode` نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
 
 ثم نبني فوقها برهان التحقق السكوني `VerifiedProgram<'a>` بخريطتَي بتّات `u128` على المكدس لرفض أي قفز إلى منتصف تعليمة (التنفيذ الكامل بخريطتَي `[u64; 4]` في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`):
 

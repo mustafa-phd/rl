@@ -379,6 +379,31 @@ pub fn fuzz_elf64_phdrs_structured(data: &[u8]) {
     }
 
     fuzz_parse_binary(&builder.elf);
+    fuzz_parse_elf64_program_headers_parity(&builder.elf);
+}
+
+/// يتحقّق من التطابق التام بين الغلاف المخصِّص [`binary_vm::parse_elf64_program_headers`]
+/// والدالة صفرية التخصيص المعاد استخدام مخزنها [`binary_vm::parse_elf64_program_headers_into`]
+/// على أي شريحة `ELF64` خام (في حالتي النجاح والرفض معًا).
+pub fn fuzz_parse_elf64_program_headers_parity(data: &[u8]) {
+    let Ok(hdr) = binary_vm::parse_elf64_header(data) else {
+        return;
+    };
+    let mut into_out = Vec::new();
+    let mut scratch = binary_vm::HeaderParseScratch::new();
+    let into_res =
+        binary_vm::parse_elf64_program_headers_into(data, &hdr, &mut into_out, &mut scratch);
+    let alloc_res = binary_vm::parse_elf64_program_headers(data, &hdr);
+    match (into_res, alloc_res) {
+        (Ok(()), Ok(alloc_out)) => assert_eq!(into_out, alloc_out),
+        (Err(e_into), Err(e_alloc)) => {
+            assert!(into_out.is_empty());
+            assert_eq!(e_into, e_alloc);
+        }
+        (into_res, alloc_res) => panic!(
+            "parse_elf64_program_headers vs parse_elf64_program_headers_into mismatch: {into_res:?} vs {alloc_res:?}"
+        ),
+    }
 }
 
 /// هدف اختبار عشوائي صفري التخصيص لـ [`binary_vm::slice_checked_region`] يتحقق عبر أوراكل
