@@ -499,6 +499,7 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                     "# درس اختباري\n\n"
                     "## القسم الأول\n\n"
                     "**المشكلة:** كيف نمنع تكرار القيمة في المسار الساخن؟\n\n"
+                    "**التشبيه:** مثل دفتر تسجيل يرفض الرقم المكرر فورًا.\n\n"
                     "```rust\nlet x = 1;\n```\n"
                 )
                 p.write_text(with_problem, encoding="utf-8")

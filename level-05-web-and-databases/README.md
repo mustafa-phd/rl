@@ -53,9 +53,9 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 57 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 61 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **57 اختبارًا** (`48` تمرينًا + `drills_compile_and_pass` + `5` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **61 اختبارًا** (`51` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
 
 #### التمارين الأساسية (1–12)
 
@@ -76,7 +76,7 @@
 #### التدريبات التشخيصية ومشروع المرحلة
 
 - **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و `E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
-- **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و `ApiKeyStore` (`MAC-First`)، و `IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
+- **مشروع المرحلة الابتدائي (`milestone` — 6 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و `ApiKeyStore` (`MAC-First`)، و `IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db
@@ -105,7 +105,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 57 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 61 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

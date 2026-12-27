@@ -211,10 +211,6 @@ from .strip_fenced_blocks import (
     strip_fenced_blocks_for_links,
 )
 
-# Backwards-compatible aliases kept solely for locked `concept_first_opening.py` (Seat 33).
-_is_fence_close = is_fence_close
-_parse_fence_open = parse_fence_open
-
 __all__ = [
     "ACTIVE_NO_STD_RE",
     "ADDITIVE_AFTER_COUNT_RE",

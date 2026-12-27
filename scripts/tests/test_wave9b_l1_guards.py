@@ -95,6 +95,7 @@ class TestWave9BLevel1VerifierGuards(unittest.TestCase):
             "# 1.1 المتغيرات\n\n"
             "## 1. طباعة أول رسالة (`println!`)\n\n"
             "**المشكلة:** كيف نطبع أول رسالة في Rust؟\n\n"
+            "**التشبيه:** مثل كتابة سطر واحد على شاشة العرض.\n\n"
             "نستخدم `println!` للطباعة.\n\n"
             "```rust\n"
             'println!("Hello, Rust!");\n'

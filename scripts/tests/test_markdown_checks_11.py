@@ -217,11 +217,12 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             lesson.write_text(bad_lesson, encoding="utf-8")
             bad_lesson_errors: list[str] = []
             verify_course.verify_concept_first_opening(lesson, bad_lesson, root, bad_lesson_errors)
-            self.assertEqual(len(bad_lesson_errors), 4, bad_lesson_errors)
+            self.assertEqual(len(bad_lesson_errors), 5, bad_lesson_errors)
             self.assertTrue(any("working-opening lint" in e for e in bad_lesson_errors), bad_lesson_errors)
             self.assertTrue(any("concept-first lint" in e and "fenced `diagram/code` block" in e for e in bad_lesson_errors), bad_lesson_errors)
             self.assertTrue(any("first Rust code block" in e for e in bad_lesson_errors), bad_lesson_errors)
             self.assertTrue(any("missing Step 1 problem line" in e for e in bad_lesson_errors), bad_lesson_errors)
+            self.assertTrue(any("missing Step 1 analogy line" in e for e in bad_lesson_errors), bad_lesson_errors)
 
             # All 12 levels' README.md files AND lessons enforce heading-to-fence Arabic prose,
             # even when separated by blank lines or HTML comments like `<!-- verify: ... -->`
@@ -250,15 +251,17 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             l07_lesson.write_text(l07_bad, encoding="utf-8")
             l07_bad_errors: list[str] = []
             verify_course.verify_concept_first_opening(l07_lesson, l07_bad, root, l07_bad_errors)
-            self.assertEqual(len(l07_bad_errors), 2, l07_bad_errors)
+            self.assertEqual(len(l07_bad_errors), 3, l07_bad_errors)
             self.assertTrue(any("zero preceding explanation" in e for e in l07_bad_errors), l07_bad_errors)
             self.assertTrue(any("missing Step 1 problem line" in e for e in l07_bad_errors), l07_bad_errors)
+            self.assertTrue(any("missing Step 1 analogy line" in e for e in l07_bad_errors), l07_bad_errors)
 
             # Positive: visible Arabic prose before HTML comment passes cleanly
             l07_good = (
                 "# 7.1 المؤشرات الخام\n\n"
                 "## 1. المؤشرات والأعمار\n\n"
                 "**المشكلة:** كيف يمنع المترجم تقليص العمر؟\n\n"
+                "**التشبيه:** مثل تذكرة مؤقتة لا يمكن تمديد صلاحيتها قسرًا.\n\n"
                 "### خطأ قريب (Near-Miss): تقليص العمر\n\n"
                 "يشرح هذا المثال سبب رفض المترجم لتقليص العمر:\n\n"
                 "<!-- verify: uncoded-compile-fail -->\n"

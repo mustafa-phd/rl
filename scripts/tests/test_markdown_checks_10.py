@@ -409,7 +409,12 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
         )
 
     def test_12_level_fnv1a_ban_catches_64bit_and_32bit_and_allows_l2_7_and_prose(self) -> None:
-        intro = "# عنوان\n\n## القسم\n\n**المشكلة:** كيف نختار دالة التجزئة المناسبة؟\n\nشرح تمهيدي كافٍ قبل الكود.\n\n"
+        intro = (
+            "# عنوان\n\n## القسم\n\n"
+            "**المشكلة:** كيف نختار دالة التجزئة المناسبة؟\n\n"
+            "**التشبيه:** مثل اختيار قفل مناسب لقيمة الخزنة.\n\n"
+            "شرح تمهيدي كافٍ قبل الكود.\n\n"
+        )
         for rel, snippet in (
             (
                 "level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md",
@@ -449,7 +454,7 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
         self.assertEqual(
             self._run_concept_first(
                 l6_5c,
-                "# عنوان\n\n## تحذير\n\n**المشكلة:** كيف نحمي التوقيع من التزوير؟\n\nلا تستخدم fnv1a أو 0xcbf29ce484222325 في الأمن.\n\n```rust\nlet ok = true;\n```\n",
+                "# عنوان\n\n## تحذير\n\n**المشكلة:** كيف نحمي التوقيع من التزوير؟\n\n**التشبيه:** مثل ختم لا يقبل التقليد السريع.\n\nلا تستخدم fnv1a أو 0xcbf29ce484222325 في الأمن.\n\n```rust\nlet ok = true;\n```\n",
             ),
             [],
         )
