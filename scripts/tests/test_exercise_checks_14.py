@@ -22,11 +22,6 @@ import verify_course  # noqa: E402
 
 
 class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
-    def test_real_repo_passes_ex04_concurrency_completeness(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_ex04_concurrency_completeness(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_flags_missing_invariants_and_passes_complete_synthetic_ex04(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -461,11 +456,6 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             self.assertTrue(any("udp_len" in e for e in drop_bind_errs), drop_bind_errs)
 
 class TestCrossLevelChallengeAntiSpoilers(unittest.TestCase):
-    def test_real_repo_passes_cross_level_challenge_anti_spoilers(self) -> None:
-        real_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_cross_level_challenge_anti_spoilers(real_root, errors)
-        self.assertEqual(errors, [])
 
     def test_rejects_cross_level_pae_encode_leak_and_allows_abstract_trait_and_nearmiss(
         self,

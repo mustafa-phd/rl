@@ -484,17 +484,18 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             (root / "scripts").mkdir()
             (root / "scripts" / "README.md").write_text("WordPress والمفاعل\n", encoding="utf-8")
 
-            doc_files, _ = verify_course.collect_markdown_files(root)
+            doc_files, lesson_files = verify_course.collect_markdown_files(root)
             doc_rels = [p.relative_to(root).as_posix() for p in doc_files]
+            lesson_rels = [p.relative_to(root).as_posix() for p in lesson_files]
             self.assertEqual(
                 doc_rels,
                 [
                     "GLOSSARY.md",
                     "capstones/mini-cms/README.md",
                     "guides/new-guide.md",
-                    "principal-judgment/01-adr.md",
                 ],
             )
+            self.assertEqual(lesson_rels, ["principal-judgment/01-adr.md"])
 
             stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):

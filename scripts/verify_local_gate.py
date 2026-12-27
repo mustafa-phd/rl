@@ -68,29 +68,29 @@ def build_gate_steps(
         worker_args = ["--workers", str(workers)]
     verbose_args: list[str] = ["-v"] if verbose else []
 
-    steps.append(
-        GateStep(
-            name="verifier-tests-fast",
-            cmd=(
-                python_exe,
-                "scripts/run_verifier_tests.py",
-                "--tier",
-                "fast",
-                *worker_args,
-                *verbose_args,
-            ),
-        )
-    )
-
-    if not fast_only and not skip_slow:
+    if fast_only or skip_slow:
         steps.append(
             GateStep(
-                name="verifier-tests-slow",
+                name="verifier-tests-fast",
                 cmd=(
                     python_exe,
                     "scripts/run_verifier_tests.py",
                     "--tier",
-                    "slow",
+                    "fast",
+                    *worker_args,
+                    *verbose_args,
+                ),
+            )
+        )
+    else:
+        steps.append(
+            GateStep(
+                name="verifier-tests-all",
+                cmd=(
+                    python_exe,
+                    "scripts/run_verifier_tests.py",
+                    "--tier",
+                    "all",
                     *worker_args,
                     *verbose_args,
                 ),
@@ -104,12 +104,17 @@ def build_gate_steps(
             "--strict-source-urls",
             "--strict-pedagogy-all",
         ]
-        if full_ci:
-            course_cmd.extend(["--check-drill-stub-rejection", "--check-starter-fail"])
-        else:
-            course_cmd.append("--no-check-starter-fail")
         if fast_only:
-            course_cmd.extend(["--skip-compile", "--skip-external-compile"])
+            course_cmd.extend(
+                [
+                    "--skip-compile",
+                    "--skip-external-compile",
+                    "--no-check-starter-fail",
+                    "--no-check-drill-stub-rejection",
+                ]
+            )
+        else:
+            course_cmd.extend(["--check-drill-stub-rejection", "--check-starter-fail"])
         if verbose:
             course_cmd.append("--verbose")
         steps.append(GateStep(name="verify-course", cmd=tuple(course_cmd)))

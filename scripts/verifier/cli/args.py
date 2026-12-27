@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import sys
 from typing import List, Optional
 
 from verifier.core import (
@@ -170,8 +171,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--strict-source-urls",
-        action="store_true",
-        help="Require clickable https:// Markdown links in '**المصادر:**' across all level-* lessons.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Require clickable https:// Markdown links in '**المصادر:**' across all level-* "
+            "lessons (enabled by default; pass --no-strict-source-urls to disable)."
+        ),
     )
     parser.add_argument(
         "--source-url-levels",
@@ -202,18 +207,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--check-drill-stub-rejection",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
             "Copy exercises/ to a temp dir, replace every drills/*.rs with an empty stub, "
-            "and assert `cargo test -p <crate> drills_compile_and_pass` fails for every crate."
+            "and assert `cargo test -p <crate> drills_compile_and_pass` fails for every crate "
+            "(enabled by default; pass --no-check-drill-stub-rejection to disable)."
         ),
     )
     parser.add_argument(
         "--strict-pedagogy-all",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
             "Bypass the per-lesson pedagogy ratchet and report every remaining "
-            "concept-first and short `fn main()` violation across all 12 levels."
+            "concept-first and short `fn main()` violation across all 12 levels "
+            "(enabled by default; pass --no-strict-pedagogy-all to disable)."
         ),
     )
     parser.add_argument(
@@ -241,4 +250,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    return build_arg_parser().parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = build_arg_parser().parse_args(raw_argv)
+    if args.skip_compile and "--check-drill-stub-rejection" not in raw_argv:
+        args.check_drill_stub_rejection = False
+    return args

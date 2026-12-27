@@ -297,15 +297,6 @@ class TestWaveBVerifierSealingSecretDerivesAndDuplicateNearMiss(unittest.TestCas
             )
             self.assertEqual(pass_errors, [])
 
-    def test_real_repo_passes_verifier_sealing_secret_derives_and_duplicate_nearmiss(
-        self,
-    ) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_verifier_sealing_and_secret_derives(repo_root, errors)
-        verify_course.verify_no_duplicate_compile_fail_blocks(repo_root, errors)
-        self.assertEqual(errors, [])
-
 class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
     def test_ex_guard_audit_json_contract_and_inline_cfg_test_regression(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

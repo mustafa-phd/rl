@@ -194,6 +194,188 @@ class TestRunVerifierTestsExecution(unittest.TestCase):
             rc = run_verifier_tests.main(["--timeout", "0"])
         self.assertEqual(rc, 2)
 
+    def test_discovery_covers_all_unittest_modules_under_scripts(self) -> None:
+        discovered = set(
+            run_verifier_tests.discover_test_modules(run_verifier_tests.DEFAULT_TESTS_DIR)
+        )
+        scripts_dir = run_verifier_tests.SCRIPTS_DIR
+        expected: set[str] = set()
+        for path in sorted(scripts_dir.rglob("test_*.py")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(scripts_dir)
+            if rel.parts[0] == "tests" and len(rel.parts) == 2:
+                expected.add(rel.name)
+            elif rel.parts[:2] == ("verifier", "tests") and len(rel.parts) == 3:
+                expected.add(rel.as_posix())
+        self.assertEqual(discovered, expected)
+        self.assertIn("verifier/tests/test_level09_verifier_gaps.py", discovered)
+        self.assertIn("verifier/tests/test_level10_guardrails_wave11.py", discovered)
+
+
+class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
+    def test_verify_course_cli_defaults_are_strict_with_explicit_opt_outs(self) -> None:
+        from verifier.cli.args import parse_cli_args
+
+        default_args = parse_cli_args([])
+        self.assertTrue(default_args.strict_source_urls)
+        self.assertTrue(default_args.check_drill_stub_rejection)
+        self.assertTrue(default_args.check_starter_fail)
+        self.assertTrue(default_args.strict_pedagogy_all)
+        self.assertTrue(default_args.check_post_table_duplication)
+
+        opt_out_args = parse_cli_args(
+            [
+                "--no-strict-source-urls",
+                "--no-check-drill-stub-rejection",
+                "--no-check-starter-fail",
+                "--no-strict-pedagogy-all",
+                "--no-check-post-table-duplication",
+            ]
+        )
+        self.assertFalse(opt_out_args.strict_source_urls)
+        self.assertFalse(opt_out_args.check_drill_stub_rejection)
+        self.assertFalse(opt_out_args.check_starter_fail)
+        self.assertFalse(opt_out_args.strict_pedagogy_all)
+        self.assertFalse(opt_out_args.check_post_table_duplication)
+
+        skip_compile_args = parse_cli_args(["--skip-compile"])
+        self.assertTrue(skip_compile_args.skip_compile)
+        self.assertFalse(skip_compile_args.check_drill_stub_rejection)
+
+        explicit_drill_args = parse_cli_args(
+            ["--skip-compile", "--check-drill-stub-rejection"]
+        )
+        self.assertTrue(explicit_drill_args.check_drill_stub_rejection)
+
+    def test_local_gate_defaults_to_all_tiers_and_strict_verify_course(self) -> None:
+        import verify_local_gate
+
+        default_steps = verify_local_gate.build_gate_steps(python_exe=sys.executable)
+        by_name = {step.name: step.cmd for step in default_steps}
+        self.assertIn("verifier-tests-all", by_name)
+        self.assertIn("--tier", by_name["verifier-tests-all"])
+        self.assertIn("all", by_name["verifier-tests-all"])
+        self.assertIn("verify-course", by_name)
+        course_cmd = by_name["verify-course"]
+        self.assertIn("--strict-source-urls", course_cmd)
+        self.assertIn("--strict-pedagogy-all", course_cmd)
+        self.assertIn("--check-drill-stub-rejection", course_cmd)
+        self.assertIn("--check-starter-fail", course_cmd)
+        self.assertNotIn("--no-check-starter-fail", course_cmd)
+
+        fast_steps = verify_local_gate.build_gate_steps(
+            python_exe=sys.executable, fast_only=True
+        )
+        fast_by_name = {step.name: step.cmd for step in fast_steps}
+        self.assertIn("verifier-tests-fast", fast_by_name)
+        fast_course = fast_by_name["verify-course"]
+        self.assertIn("--skip-compile", fast_course)
+        self.assertIn("--skip-external-compile", fast_course)
+        self.assertIn("--no-check-starter-fail", fast_course)
+        self.assertIn("--no-check-drill-stub-rejection", fast_course)
+
+    def test_fallback_audit_worker_reused_when_snapshot_is_none_and_respects_run_mock(
+        self,
+    ) -> None:
+        import json
+        import subprocess
+        from unittest import mock
+
+        from verifier import rust_audit
+
+        rust_audit.close_all_audit_workers()
+        popen_count = 0
+        run_count = 0
+        orig_popen = subprocess.Popen
+        orig_run = subprocess.run
+
+        def counting_popen(*args: object, **kwargs: object):
+            nonlocal popen_count
+            popen_count += 1
+            return orig_popen(*args, **kwargs)
+
+        def counting_run(*args: object, **kwargs: object):
+            nonlocal run_count
+            run_count += 1
+            return orig_run(*args, **kwargs)
+
+        with mock.patch.object(subprocess, "Popen", side_effect=counting_popen):
+            with mock.patch.object(subprocess, "run", side_effect=counting_run):
+                sym1 = rust_audit.symbol_index_via_audit("fn alpha() { let x = 1; }")
+                sym2 = rust_audit.symbol_index_via_audit("fn beta() { let y = 2; }")
+                lex1 = rust_audit.lex_rust2024_via_audit("let s = \"hi\"; // comment\n")
+
+        self.assertTrue(sym1.parse_ok)
+        self.assertTrue(sym2.parse_ok)
+        self.assertEqual(len(lex1.comment_spans), 1)
+        self.assertEqual(popen_count, 1)
+        self.assertEqual(run_count, 0)
+
+        # When subprocess.run is patched without patching subprocess.Popen,
+        # run_ex_guard_audit_batch must preserve the --batch-stdin fallback.
+        fake_resp = json.dumps(
+            {
+                "version": 1,
+                "results": [
+                    {
+                        "id": "k1",
+                        "ok": True,
+                        "lex": {
+                            "comment_spans": [],
+                            "literal_spans": [],
+                            "attr_spans": [],
+                        },
+                    }
+                ],
+            }
+        )
+        fake_proc = subprocess.CompletedProcess(
+            args=["ex-guard-audit", "--batch-stdin"],
+            returncode=0,
+            stdout=fake_resp,
+            stderr="",
+        )
+        with mock.patch.object(subprocess, "run", return_value=fake_proc) as mocked_run:
+            res = rust_audit.run_ex_guard_audit_batch(
+                [{"id": "k1", "code": "fn f() {}", "lex": True}],
+                repo_root=run_verifier_tests.REPO_ROOT,
+            )
+        self.assertEqual(mocked_run.call_count, 1)
+        self.assertIn("k1", res)
+
+    def test_first_use_term_glossing_parity_with_hoisted_masking(self) -> None:
+        from verifier.markdown_checks.arabic_term_glossing import (
+            verify_first_use_term_glossing,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-gloss.md"
+            lesson.parent.mkdir(parents=True, exist_ok=True)
+            # H1 and Sources line must be skipped; unglossed body mention must fail.
+            bad_text = (
+                "# درس حول Miri\n\n"
+                "في هذا القسم نستخدم LLVM مباشرة دون شرح.\n\n"
+                "**المصادر:** Ed25519\n"
+            )
+            lesson.write_text(bad_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("LLVM", bad_errors[0])
+
+            # Properly glossed first mention must pass cleanly.
+            good_text = (
+                "# درس حول Miri\n\n"
+                "في هذا القسم نستخدم مجمّع LLVM لتحويل الشيفرة الوسيطة.\n\n"
+                "**المصادر:** Ed25519\n"
+            )
+            lesson.write_text(good_text, encoding="utf-8")
+            good_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, good_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

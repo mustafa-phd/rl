@@ -95,15 +95,9 @@ class TestWave8BLevel06SecurityAndRedTeamParity(unittest.TestCase):
             verify_level06_snippet_security_guardrails(p1c, bad_1c, root, e1c)
             self.assertTrue(any("cookie-octet" in e for e in e1c), e1c)
 
-            good_1c = (
-                "```rust\n"
-                "fn rot(id: &str) -> Result<String, &'static str> {\n"
-                "    if !id.bytes().all(|b| (0x21..=0x7E).contains(&b) && b != b':') {\n"
-                '        return Err("bad");\n'
-                "    }\n"
-                "    Ok(id.to_string())\n"
-                "}\n```\n"
-            )
+            from tests._fixtures import build_l06_01c_hardened_rot_md
+
+            good_1c = build_l06_01c_hardened_rot_md(include_rotate_or_revoke=False)
             e1c_ok: list[str] = []
             verify_level06_snippet_security_guardrails(p1c, good_1c, root, e1c_ok)
             self.assertEqual(e1c_ok, [])

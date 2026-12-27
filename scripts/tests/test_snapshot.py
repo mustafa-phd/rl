@@ -213,26 +213,11 @@ class TestRepoSnapshot(unittest.TestCase):
             self.assertEqual(wk[snap], "cached")
 
     def test_auto_discovers_learner_markdown_docs_and_excludes_internal_paths(self) -> None:
+        from tests._fixtures import seed_learner_doc_snapshot_layout
+
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp).resolve()
-            (root / "README.md").write_text("# Course\n", encoding="utf-8")
-            (root / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
-            (root / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
-            (root / ".github").mkdir()
-            (root / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text("# PR\n", encoding="utf-8")
-            (root / "scripts" / "verifier").mkdir(parents=True)
-            (root / "scripts" / "README.md").write_text("# Scripts\n", encoding="utf-8")
-            (root / "scripts" / "verifier" / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
-            (root / "capstones" / "mini-cms").mkdir(parents=True)
-            (root / "capstones" / "mini-cms" / "README.md").write_text("# Mini CMS\n", encoding="utf-8")
-            (root / "principal-judgment").mkdir()
-            (root / "principal-judgment" / "README.md").write_text("# PJ\n", encoding="utf-8")
-            (root / "principal-judgment" / "03-principal-code-review.md").write_text("# Review\n", encoding="utf-8")
-            (root / "guides").mkdir()
-            (root / "guides" / "onboarding.md").write_text("# Guide\n", encoding="utf-8")
-            (root / "level-01-foundations").mkdir()
-            (root / "level-01-foundations" / "README.md").write_text("# L1\n", encoding="utf-8")
-            (root / "level-01-foundations" / "01-intro.md").write_text("# Intro\n", encoding="utf-8")
+            seed_learner_doc_snapshot_layout(root)
 
             snap = RepoSnapshot.build(root)
             doc_rels = [p.relative_to(root).as_posix() for p in snap.doc_files]
@@ -246,11 +231,16 @@ class TestRepoSnapshot(unittest.TestCase):
                     "capstones/mini-cms/README.md",
                     "guides/onboarding.md",
                     "level-01-foundations/README.md",
-                    "principal-judgment/03-principal-code-review.md",
                     "principal-judgment/README.md",
                 ],
             )
-            self.assertEqual(lesson_rels, ["level-01-foundations/01-intro.md"])
+            self.assertEqual(
+                lesson_rels,
+                [
+                    "level-01-foundations/01-intro.md",
+                    "principal-judgment/03-principal-code-review.md",
+                ],
+            )
             self.assertNotIn("AGENTS.md", doc_rels)
             self.assertNotIn(".github/PULL_REQUEST_TEMPLATE.md", doc_rels)
             self.assertNotIn("scripts/README.md", doc_rels)
@@ -260,16 +250,17 @@ class TestRepoSnapshot(unittest.TestCase):
         repo_root = SCRIPTS_DIR.parent
         repo_snap = RepoSnapshot.build(repo_root)
         repo_doc_rels = {p.relative_to(repo_root).as_posix() for p in repo_snap.doc_files}
+        repo_lesson_rels = {p.relative_to(repo_root).as_posix() for p in repo_snap.lesson_files}
         self.assertIn("GLOSSARY.md", repo_doc_rels)
         self.assertIn("capstones/mini-cms/README.md", repo_doc_rels)
+        self.assertIn("principal-judgment/README.md", repo_doc_rels)
         for pj_name in (
-            "principal-judgment/README.md",
             "principal-judgment/01-adr-writing.md",
             "principal-judgment/02-tradeoff-analysis.md",
             "principal-judgment/03-principal-code-review.md",
             "principal-judgment/04-incident-postmortem.md",
         ):
-            self.assertIn(pj_name, repo_doc_rels)
+            self.assertIn(pj_name, repo_lesson_rels)
         self.assertNotIn("AGENTS.md", repo_doc_rels)
 
 

@@ -372,12 +372,18 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # With a simulated ratchet entry (rel_path baseline 1), CLI passes.
+            # With a simulated ratchet entry (rel_path baseline 1) and --no-strict-pedagogy-all, CLI passes.
             with mock.patch.dict(
                 verify_course.CURRICULUM_PEDAGOGY_RATCHET, {rel_path: 1}, clear=True
             ):
                 rc_ratcheted = verify_course.main(
-                    ["--root", str(root), "--skip-compile", "--no-check-starter-fail"]
+                    [
+                        "--root",
+                        str(root),
+                        "--skip-compile",
+                        "--no-check-starter-fail",
+                        "--no-strict-pedagogy-all",
+                    ]
                 )
                 self.assertEqual(rc_ratcheted, 0)
 

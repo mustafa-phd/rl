@@ -22,11 +22,6 @@ import verify_course  # noqa: E402
 
 
 class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
-    def test_real_repo_passes_structural_and_level3_parity(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_exercise_structural_and_level3_parity(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_ex01_level1_syntax_gate_rejects_synthetic_injections(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]

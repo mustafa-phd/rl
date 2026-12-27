@@ -461,13 +461,5 @@ class TestWave2AntiRegressionGuardrails(unittest.TestCase):
             verify_course.verify_drill_comment_spoilers(root, pos_errors)
             self.assertEqual(pos_errors, [])
 
-    def test_real_repo_passes_wave2_anti_regression_guardrails(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
-        verify_course.verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
-        verify_course.verify_drill_comment_spoilers(repo_root, errors)
-        self.assertEqual(errors, [])
-
 if __name__ == "__main__":
     unittest.main()

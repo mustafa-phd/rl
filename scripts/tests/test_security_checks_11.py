@@ -410,11 +410,5 @@ class TestSingleGlobalAllocHarness(unittest.TestCase):
                 errors,
             )
 
-    def test_real_repo_passes_single_global_alloc_harness(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_single_global_alloc_harness(repo_root, errors)
-        self.assertEqual(errors, [])
-
 if __name__ == "__main__":
     unittest.main()

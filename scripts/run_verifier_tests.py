@@ -33,44 +33,25 @@ import unittest
 from collections.abc import Mapping, Sequence
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_TESTS_DIR = pathlib.Path(__file__).resolve().parent / "tests"
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+DEFAULT_TESTS_DIR = SCRIPTS_DIR / "tests"
+VERIFIER_TESTS_DIR = SCRIPTS_DIR / "verifier" / "tests"
 
 DEFAULT_FAST_TIMEOUT_SECS = 30.0
 DEFAULT_SLOW_TIMEOUT_SECS = 300.0
 
-# Declarative classification of slow Cargo-backed, rustc-backed, and full-repo
-# test modules in `scripts/tests/`. Every other `test_*.py` module is
-# automatically assigned to the `fast` tier.
+# Declarative classification of slow Cargo-backed and rustc-backed test modules.
+# Every other `test_*.py` module is automatically assigned to the `fast` tier.
 SLOW_TEST_MODULES: dict[str, str] = {
     "test_cargo_checks_05.py": "cargo workspace verification (>15s)",
     "test_cargo_checks_09.py": "cargo external-crate compilation (>120s cold)",
     "test_cargo_checks_10.py": "cargo workspace/external verification",
-    "test_exercise_checks_01.py": "rustc compilation checks",
-    "test_exercise_checks_06.py": "exercise cargo checks",
-    "test_exercise_checks_07.py": "exercise cargo/rustc verification (~60s)",
-    "test_exercise_checks_11.py": "full-repo exercise verification (>15s)",
-    "test_exercise_checks_12.py": "exercise cargo verification (>20s)",
-    "test_exercise_checks_13.py": "full-repo exercise verification (>25s)",
-    "test_exercise_checks_14.py": "full-repo exercise verification",
+    "test_exercise_checks_07.py": "exercise cargo/rustc verification (~40-60s)",
+    "test_exercise_checks_13.py": "full-repo exercise SLOC/encapsulation scan (~30s)",
     "test_level10_wave9d_guardrails.py": "cargo Aya host compilation (~220s cold)",
-    "test_markdown_checks_08.py": "full-repo markdown checks (>15s)",
-    "test_markdown_checks_09.py": "full-repo markdown checks",
-    "test_markdown_checks_10.py": "full-repo markdown checks",
-    "test_markdown_checks_11.py": "full-repo markdown checks",
-    "test_markdown_checks_12.py": "full-repo markdown checks",
-    "test_security_checks_11.py": "full-repo security checks",
-    "test_security_checks_13.py": "full-repo security verification (>15s)",
-    "test_security_checks_14.py": "full-repo security verification (~30s)",
-    "test_security_checks_15.py": "full-repo security verification (~30s)",
-    "test_security_checks_16.py": "full-repo security checks",
-    "test_security_checks_17.py": "full-repo security checks",
-    "test_sloc_ratchet_wave9f.py": "full-repo SLOC ratchet scan",
-    "test_verifier_meta_lint.py": "full-repo AST meta-lint scan (~5s)",
-    "test_wave10a_level06.py": "full-repo Level 6 guardrail scan (~5s)",
-    "test_wave8b_guardrails.py": "cargo/guardrail integration checks",
-    "test_wave8c_guardrails.py": "full-repo Wave 8C guardrails",
-    "test_wave8c_seat3b_ratchet.py": "full-repo Wave 8C ratchet scan",
-    "test_wave9g_zeroize_and_allow_file.py": "full-repo zeroize/allow scan (>25s)",
+    "test_real_repo_smoke.py": "consolidated full-repo snapshot smoke suite (~29s)",
+    "test_security_checks_14.py": "full-repo stack-buf/zeroization audit (~26-30s)",
+    "test_wave11_lex_cache_spans.py": "multi-snapshot full-repo lex batch parity (~21-30s)",
 }
 
 _RAN_TESTS_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\s+", re.MULTILINE)
@@ -90,10 +71,42 @@ class ModuleResult:
 
 
 def discover_test_modules(tests_dir: pathlib.Path) -> list[str]:
-    """Return sorted `test_*.py` filenames inside `tests_dir`."""
+    """Return sorted `test_*.py` module identifiers inside `tests_dir` (and `scripts/verifier/tests/` when using default dir)."""
     if not tests_dir.is_dir():
         raise FileNotFoundError(f"Tests directory does not exist: {tests_dir}")
-    return sorted(p.name for p in tests_dir.glob("test_*.py") if p.is_file())
+    modules = [p.name for p in tests_dir.glob("test_*.py") if p.is_file()]
+    if tests_dir.resolve() == DEFAULT_TESTS_DIR.resolve() and VERIFIER_TESTS_DIR.is_dir():
+        for p in VERIFIER_TESTS_DIR.glob("test_*.py"):
+            if p.is_file():
+                modules.append(p.relative_to(SCRIPTS_DIR).as_posix())
+    return sorted(modules)
+
+
+def _resolve_module_path(tests_dir: pathlib.Path, module_name: str) -> pathlib.Path:
+    direct = (tests_dir / module_name).resolve()
+    if direct.is_file():
+        return direct
+    if "/" in module_name:
+        under_scripts = (SCRIPTS_DIR / module_name).resolve()
+        if under_scripts.is_file():
+            return under_scripts
+    return direct
+
+
+def _prebuild_ex_guard_audit_bin() -> None:
+    """Pre-build `ex-guard-audit` once and export `RL_EX_GUARD_AUDIT_BIN` for worker processes."""
+    if os.environ.get("RL_EX_GUARD_AUDIT_BIN"):
+        return
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    try:
+        from verifier.rust_audit import resolve_ex_guard_audit_bin
+
+        bin_path = resolve_ex_guard_audit_bin(REPO_ROOT)
+        os.environ["RL_EX_GUARD_AUDIT_BIN"] = str(bin_path)
+    except Exception:
+        # Leave unset if running outside a Rust-equipped checkout; individual tests handle resolution.
+        pass
 
 
 def validate_slow_modules(
@@ -134,7 +147,7 @@ def _resolve_command_and_cwd(
     module_name: str,
     verbose: bool,
 ) -> tuple[list[str], pathlib.Path]:
-    module_path = (tests_dir / module_name).resolve()
+    module_path = _resolve_module_path(tests_dir, module_name)
     try:
         rel_to_repo = module_path.relative_to(REPO_ROOT)
         cwd = REPO_ROOT
@@ -242,7 +255,17 @@ def _run_fast_module_inprocess(
 
         with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
             loader = unittest.TestLoader()
-            suite = loader.discover(start_dir=str(tests_dir), pattern=module_name)
+            module_path = _resolve_module_path(tests_dir, module_name)
+            try:
+                module_path.relative_to(scripts_dir)
+                top_level_dir: str | None = str(scripts_dir)
+            except ValueError:
+                top_level_dir = str(tests_dir)
+            suite = loader.discover(
+                start_dir=str(module_path.parent),
+                pattern=module_path.name,
+                top_level_dir=top_level_dir,
+            )
             runner = unittest.TextTestRunner(
                 stream=err_buf,
                 verbosity=2 if verbose else 1,
@@ -502,6 +525,9 @@ def main(
 
     fast_timeout = args.timeout if args.timeout is not None else DEFAULT_FAST_TIMEOUT_SECS
     slow_timeout = args.timeout if args.timeout is not None else DEFAULT_SLOW_TIMEOUT_SECS
+
+    if args.tests_dir.resolve() == DEFAULT_TESTS_DIR.resolve():
+        _prebuild_ex_guard_audit_bin()
 
     print(
         f"Running {len(plan)} module(s) for tier={args.tier} "

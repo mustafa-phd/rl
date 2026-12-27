@@ -200,11 +200,6 @@ class CargoGraphModuleParityTests(unittest.TestCase):
             verify_workspace_production_module_parity(root, errs_ok)
             self.assertEqual(errs_ok, [])
 
-    def test_real_repo_passes_with_zero_violations(self) -> None:
-        errs: list[str] = []
-        verify_shared_primitive_crates_parity(REPO_ROOT, errs)
-        self.assertEqual(errs, [])
-
 
 if __name__ == "__main__":
     unittest.main()

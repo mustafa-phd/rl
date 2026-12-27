@@ -158,36 +158,9 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         self.assertTrue(any("uses `as` casting" in e for e in errors), errors)
 
     def test_l1_2_enforces_order_and_bans_lifetimes_borrows_deref_and_closures(self) -> None:
-        good_l1_2 = (
-            "# 1.2 الدوال\n\n"
-            "## العوامل الأساسية\n\n"
-            "```rust\n"
-            "let mut x = 2u16;\n"
-            "let prod = x * 3;\n"
-            "let ok = (prod == 6) || (prod == 0);\n"
-            "let bits = 0b01u8 | 0b10u8;\n"
-            "x += 1;\n"
-            "assert!(ok && bits == 3);\n"
-            "```\n\n"
-            "## مطابقة الأنماط بـ `match`\n\n"
-            "```rust\n"
-            "let p = 443u16;\n"
-            "let ok = matches!(p, 80 | 443);\n"
-            "let s = match p { 443 => \"HTTPS\", _ => \"other\" };\n"
-            "assert!(ok && s == \"HTTPS\");\n"
-            "```\n\n"
-            "## `Option<T>` و `Result<T, E>`\n\n"
-            "```rust\n"
-            "let v = 250u8.checked_add(10).unwrap_or(255);\n"
-            "let r: Result<u8, &str> = Some(v).ok_or(\"err\");\n"
-            "assert_eq!(r, Ok(255));\n"
-            "```\n\n"
-            "## الحلقات المُسمّاة والكتل المُسمّاة\n\n"
-            "```rust\n"
-            "let res: Option<u8> = 'blk: { break 'blk Some(7); };\n"
-            "assert_eq!(res, Some(7));\n"
-            "```\n"
-        )
+        from tests._fixtures import build_l1_2_good_lesson
+
+        good_l1_2 = build_l1_2_good_lesson()
         self.assertEqual(
             self._run_check(good_l1_2, "level-01-foundations/02-functions-and-control-flow.md"),
             [],
@@ -218,10 +191,10 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         errors = self._run_check(
             bad_l1_2, "level-01-foundations/02-functions-and-control-flow.md"
         )
-        self.assertTrue(any("`Option`/`Result` section must appear AFTER the `match`" in e for e in errors), errors)
-        self.assertTrue(any("Named blocks section must appear AFTER the `Option`/`Result`" in e for e in errors), errors)
+        self.assertTrue(any("Named blocks section must appear AFTER the `match`" in e for e in errors), errors)
+        self.assertTrue(any("unintroduced `Option`/`Result` construct `Option`" in e for e in errors), errors)
+        self.assertTrue(any("unintroduced `Option`/`Result` construct `.unwrap_or(`" in e for e in errors), errors)
         self.assertTrue(any("before the `match` section" in e for e in errors), errors)
-        self.assertTrue(any("before the `Option`/`Result` section" in e for e in errors), errors)
         self.assertTrue(any("'static" in e for e in errors), errors)
         self.assertTrue(any("&mut" in e for e in errors), errors)
         self.assertTrue(any("reference loop" in e for e in errors), errors)

@@ -23,10 +23,10 @@ from .rust_comment_span import (
     compute_line_ranges, resolve_ex_guard_audit_bin,
 )
 from .close_snapshot_audit import (
-    _AuditWorker, _LIVE_WORKERS, _SNAPSHOT_WORKERS, _WORKERS_LOCK, _decode_crate_attrs,
-    _decode_fn_symbols, _decode_lex_result, _decode_struct_symbols,
-    _decode_type_and_trait_symbols, _get_snapshot_worker, _iter_dict_list, _opt_str,
-    _should_use_persistent_worker, _str_tuple, close_all_audit_workers,
+    _AuditWorker, _FALLBACK_WORKERS, _LIVE_WORKERS, _SNAPSHOT_WORKERS, _WORKERS_LOCK,
+    _decode_crate_attrs, _decode_fn_symbols, _decode_lex_result, _decode_struct_symbols,
+    _decode_type_and_trait_symbols, _get_fallback_worker, _get_snapshot_worker, _iter_dict_list,
+    _opt_str, _should_use_persistent_worker, _str_tuple, close_all_audit_workers,
     close_snapshot_audit_worker, run_ex_guard_audit_batch,
 )
 from .crate_id_for import (

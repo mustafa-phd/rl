@@ -68,11 +68,6 @@ class TestWave10ALevel09ZeroAllocPreauthErrors(unittest.TestCase):
 class TestWave10ACanonicalEncoderNoPanicsFailClosed(unittest.TestCase):
     """Verify `verify_canonical_encoder_no_panics` fails closed and covers split Level 9 modules."""
 
-    def test_real_repo_passes_with_const_unwrap_preserved(self) -> None:
-        errors: list[str] = []
-        verify_canonical_encoder_no_panics(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_missing_tracked_level09_module_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

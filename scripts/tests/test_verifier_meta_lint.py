@@ -15,11 +15,6 @@ from verifier.meta_lint import verify_verifier_meta_lint  # noqa: E402
 
 
 class VerifierMetaLintTests(unittest.TestCase):
-    def test_real_repo_passes_verifier_meta_lint(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_verifier_meta_lint(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_rejects_unused_module_level_re_compile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

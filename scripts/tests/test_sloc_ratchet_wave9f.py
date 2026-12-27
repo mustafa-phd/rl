@@ -141,14 +141,6 @@ class TestWave9FZeroSlackSlocRatchet(unittest.TestCase):
         self.assertFalse(hasattr(exercise_checks, "_SLOC_GUARDED_SRC_DIRS"))
         self.assertIs(exercise_checks.check_sloc_ceilings_zero_slack, check_sloc_ceilings_zero_slack)
 
-    def test_real_repo_passes_level04_readme_parity_and_strict_sloc_guardrails(self) -> None:
-        errors: list[str] = []
-        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
-            verify_level04_readme_parity(REPO_ROOT, errors)
-            verify_sloc_and_inline_test_guardrails(REPO_ROOT, errors)
-            errors.extend(check_sloc_ceilings_zero_slack(REPO_ROOT))
-        self.assertEqual(errors, [])
-
 
 if __name__ == "__main__":
     unittest.main()
