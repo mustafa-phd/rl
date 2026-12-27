@@ -30,6 +30,7 @@ pub mod panic_containment;
 /// # رفض `union` وقت الترجمة عبر `compile_error!`
 /// verify: uncoded-compile-fail
 /// ```compile_fail
+/// // verify: starter-unimplemented-compile-fail
 /// use ex_03_errors_and_macros::AuditFields;
 ///
 /// #[derive(AuditFields)]
@@ -45,6 +46,7 @@ pub use ex_03_proc_macro::AuditFields;
 /// # رفض وسم فارغ أو مسافات فقط وقت الترجمة عبر `compile_error!`
 /// verify: uncoded-compile-fail
 /// ```compile_fail
+/// // verify: starter-unimplemented-compile-fail
 /// use ex_03_errors_and_macros::trace_tag;
 ///
 /// #[trace_tag("   ")]

@@ -1762,11 +1762,12 @@ dependencies = [
 name = "level-20-network-edge"
 version = "0.1.0"
 dependencies = [
- "hmac",
+ "authority-primitives",
  "rl-alloc-counter",
+ "secret-primitives",
  "sha2 0.11.3",
- "subtle",
  "thiserror 2.0.21",
+ "ttl-store",
 ]
 
 [[package]]

@@ -145,7 +145,12 @@ fn compile_and_run_l06_std_snippet(tag: &str, snippet: &str, extra_asserts: &str
     );
 }
 
-fn assert_l06_std_snippet_compile_fails(tag: &str, snippet: &str, extra_forged: &str) {
+fn assert_l06_std_snippet_compile_fails_impl(
+    tag: &str,
+    snippet: &str,
+    extra_forged: &str,
+    expected_code: Option<&str>,
+) {
     use std::process::Command;
     let dir = std::env::temp_dir().join(format!("rl_l06_cf_{}_{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -161,12 +166,35 @@ fn assert_l06_std_snippet_compile_fails(tag: &str, snippet: &str, extra_forged: 
         .output()
         .expect("rustc must run");
     let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&compile.stderr);
     assert!(
         !compile.status.success(),
         "snippet `{tag}` unexpectedly compiled forged bypass!"
     );
+    if let Some(code) = expected_code {
+        let needle = format!("error[{code}]");
+        assert!(
+            stderr.contains(&needle),
+            "snippet `{tag}` failed to compile, but stderr did not contain `{needle}`:\n{stderr}"
+        );
+    }
 }
 
+fn assert_l06_std_snippet_compile_fails(tag: &str, snippet: &str, extra_forged: &str) {
+    assert_l06_std_snippet_compile_fails_impl(tag, snippet, extra_forged, None);
+}
+
+fn assert_l06_std_snippet_compile_fails_with_code(
+    tag: &str,
+    snippet: &str,
+    extra_forged: &str,
+    expected_code: &str,
+) {
+    assert_l06_std_snippet_compile_fails_impl(tag, snippet, extra_forged, Some(expected_code));
+}
+
+#[path = "lesson_snippets/audit_parity_guards.rs"]
+mod audit_parity_guards;
 #[path = "lesson_snippets/axum_and_core_parity.rs"]
 mod axum_and_core_parity;
 #[path = "lesson_snippets/h2_and_webhook_parity.rs"]
