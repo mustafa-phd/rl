@@ -290,7 +290,7 @@ assert_eq!(alloc_aligned64::<()>(), NonNull::dangling());
 1. تعيد `alloc_aligned64` المؤشّر `NonNull::dangling()` للأنواع صفرية الحجم (`ZST`) لتجنّب تمرير حجم صفري إلى `alloc`.
 2. لغيرها ترفع المحاذاة إلى 64 بايت وتستدعي `handle_alloc_error` عند فشل التخصيص، ثم نحرّر الكتلة بنفس التخطيط `layout`.
 
-ونجمع الآن حارس التحرير **`DeallocGuard`** مع **`SafeSlot<T>`** وعلامة الملكية **`PhantomData<T>`** لضمان `dealloc` حتى عند الذعر داخل `Drop` (وللمقارنة مع التنفيذ المرجعي الداعم للأنواع صفرية الحجم ZST راجع الحزمة المرافقة عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
+ونبني الآن حارس التحرير **`DeallocGuard`** ودالة الإسقاط الآمن **`drop_slot<T>`** لضمان استدعاء `dealloc` حتى عند اندلاع ذعر داخل `Drop` (وللمقارنة مع التنفيذ المرجعي الكامل الداعم للأنواع صفرية الحجم ZST راجع الحزمة المرافقة عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
 
 ```rust
 struct DeallocGuard(std::ptr::NonNull<u8>, std::alloc::Layout);
@@ -314,9 +314,9 @@ unsafe { drop_slot(std::ptr::NonNull::<()>::dangling(), std::alloc::Layout::new:
 1. تحمل الدالة `unsafe fn drop_slot` عقد `# Safety` صريحًا لأنها تتسلّم مؤشّرًا خامًا وتنشئ الحارس `_guard` قبل استدعاء `ptr::drop_in_place`.
 2. إذا أطلق `T::drop` ذعرًا، يستمر تفريغ المكدّس ليُنفّذ `DeallocGuard::drop` ويستدعي `dealloc` بلا تسريب.
 
-وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
-- يُنشأ الحارس `_guard` قبل استدعاء `ptr::drop_in_place` فيُدفَع في مكدّس التفكيك أولًا.
-- إذا اندلع ذعر داخل `PanicOnDrop::drop`، يستمر تفريغ المكدّس فيُنفَّذ `DeallocGuard::drop` ويستدعي `dealloc` بلا تسريب ذاكرة.
+وعندما يندلع ذعر متعمّد أثناء التنفيذ، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
+- يُنشأ الحارس `_guard` (`CleanupFlag`) قبل اندلاع الذعر فيُدفَع في مكدّس التفكيك أولًا.
+- عند تنفيذ `panic!("ذعر متعمد")`، يستمر تفريغ المكدّس فيُنفَّذ `CleanupFlag::drop` ويرفع العدّاد `freed` بلا تسريب.
 - نتحقّق من هذا السلوك عمليًا عبر `catch_unwind` وعدّاد `Cell<usize>`:
 
 ```rust
@@ -343,10 +343,10 @@ println!("freed={}", freed.get());
 
 ### 3. عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
 
-قبل الانتقال إلى عقد `GlobalAlloc`، لاحظ كيف يطبّق `StageGuard` المبدأ نفسه على التهيئة الجزئية لزوج `(A, B)`:
-- إذا نجحت `a()` وفشلت `b()` بذعر، يُسقط `StageGuard` القيمة المهيّأة `first` عبر `assume_init_drop()` تلقائيًا.
-- أما إذا نجحت `b()` فنُبطل الحارس بـ `mem::forget(guard)` حتى لا يُسقط القيمة مرتين عند إرجاعها.
-- نبدأ بتعريف `StageGuard` ودالة `init_pair` واختبار المسار الناجح:
+قبل الانتقال إلى عقد `GlobalAlloc`، لاحظ كيف يطبّق `StageGuard` المبدأ نفسه على التهيئة الجزئية لزوج `(first, second)`:
+- إذا فشلت تهيئة المرحلة الثانية بذعر بعد تهيئة `first`، يُسقط `StageGuard` القيمة المهيّأة `first` عبر `assume_init_drop()` تلقائيًا.
+- أما إذا نجحت المرحلة الثانية فنُبطل الحارس بـ `mem::forget(guard)` حتى لا يُسقط القيمة مرتين عند بناء الزوج `pair`.
+- نبدأ بتعريف `StageGuard` واختبار المسار الناجح:
 
 ```rust
 use std::mem::{self, MaybeUninit};

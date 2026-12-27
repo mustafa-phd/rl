@@ -117,7 +117,7 @@ assert!(s.push("a".into()).is_ok() && s.push("b".into()).is_ok() && s.push("c".i
 
 **شرح خطوةً بخطوة:**
 1. تُنشئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون نسخ، وتعمل بأمان حتى عند `N == 0`.
-2. عند امتلاء السعة (`self.top == N`) ترفض `push` العنصر وتعيد ملكيته في `Err(item)` ليقرر المنتِج الانتظار أو إسقاطه.
+2. عند امتلاء السعة (`self.1 == N`) ترفض `push` العنصر وتعيد ملكيته في `Err(item)` ليقرر المنتِج الانتظار أو إسقاطه.
 3. وعند سحب عنصر غير `Copy` من المصفوفة، نستخدم **`Option::take()`** لنقل الملكية وإحلال `None` مكانها بلا `unsafe`:
 
 ```rust
@@ -182,7 +182,7 @@ assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 
 **شرح خطوةً بخطوة:**
 1. تفحص `try_enqueue` سعة الطابور (`g.queue.len() >= g.cap`) **قبل** سحب أي خانة من `free_slots` داخل القسم الحرج الموحّد نفسه.
-2. عند الامتلاء (`second = Err("full")`)، تبقى الخانة الحرة المتبقية (`free_left = 1`) داخل الحوض ولا تُحجز عبر أي انتظار، فلا يحدث أي تجويع للمنتجين أو للعامل.
+2. عند امتلاء الطابور يعيد الاستدعاء الثاني `try_enqueue(&st, 10)` الخطأ `Err("full")`، وتبقى الخانة الحرة المتبقية داخل `free_slots` ولا تُحجز عبر أي انتظار، فلا يحدث أي تجويع للمنتجين أو للعامل.
 3. بعد مغادرة الدالة يُسقَط `g` تلقائيًا، ما يضمن عدم حمل `MutexGuard` ولا أي خانة عبر `notified.await` أو `tokio::time::timeout_at`.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
@@ -354,30 +354,30 @@ assert!(gate::verify(k, 1, &[0; 32]).is_err() && gate::verify(k, 1, &[0xFF; 32])
 assert!(gate::verify(k, 1, &good).is_ok());
 ```
 
-ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل (`replay`) وسقف الحصة بـ `checked_add` (`quota`) والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_full`):
+ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وعدم فيضان الحصة بـ `checked_add` (`replay_or_quota`)، بينما يفرض المثال المرجعي أيضًا سقف سجل التدقيق:
 
 ```rust
-struct Authorized;
-struct Order<S>(S);
-struct SettlementCore { state: (u32, u64) }
-impl SettlementCore {
-    fn settle(&mut self, _: Order<Authorized>, s: u64, a: u32, c: &mut usize) -> Result<u32, &str> {
-        (!(s <= self.state.1)).then_some(()).ok_or("replay")?;
-        let next = self.state.0.checked_add(a).filter(|&u| u <= 100).ok_or("quota")?;
-        *c = c.checked_sub(1).ok_or("audit_full")?;
-        self.state = (next, s);
-        Ok(next)
+#![no_std]
+pub mod settlement {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub enum Authorized {}
+    impl sealed::Sealed for Authorized {}
+    impl State for Authorized {}
+    pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);
+    pub struct SettlementCore(pub u32, pub u64);
+    impl SettlementCore {
+        pub fn settle(&mut self, _: Order<Authorized>, s: u64, a: u32) -> Result<u32, &str> {
+            (s > self.1).then(|| self.0.checked_add(a)).flatten().ok_or("replay_or_quota")
+        }
     }
 }
-let (mut core, mut cap) = (SettlementCore { state: (0, 0) }, 1);
-assert_eq!(core.settle(Order(Authorized), 1, 60, &mut cap), Ok(60));
-assert_eq!(core.settle(Order(Authorized), 2, 10, &mut cap), Err("audit_full"));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تغلق `mod capstone_gate` و `mod sealed` والسمة `State` علامتَي `Pending(())` و `Authorized(())`، ويثبت التحقّق الثابت أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
 2. تغلق `gate::verify` إصدار `Order<Authorized>` داخل `mod gate` بـ `mod sealed`، وتثبت التوكيدات رفض الوسم الصفري `&[0; 32]` والمزوَّر `&[0xFF; 32]` وقبول الوسم السليم `good`.
-3. لا تقبل `SettlementCore::settle` إلا `Order<Authorized>`، وتفحص الرتابة (`replay`) وسقف الحصة عبر `checked_add` (`quota`) وسقف سجل التدقيق (`audit_full`) قبل لمس أي حقل، فيُحفظ الثابت ذريًا دون تعديل جزئي.
+3. تغلق `pub mod settlement` إنشاء `Order<Authorized>` خلف `mod sealed` والنوع غير المأهول `Authorized`، وتتحقّق `SettlementCore::settle` من رتابة التسلسل `s > self.1` وجمع الحصة الآمن بـ `checked_add` (`replay_or_quota`) قبل قبول العملية.
 </details>
 
 ---

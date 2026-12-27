@@ -187,20 +187,22 @@ fn deploy_release(name: &str, secret: &str) {
 mod gate {
     use hmac::{digest::KeyInit, Hmac, Mac};
     pub struct Draft(pub &'static str);
-    pub struct Signed(pub &'static str);
-    impl Draft {
-        pub fn attest(self, key: &[u8], sig: &[u8]) -> Result<Signed, &'static str> {
-            let m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
-            m.chain_update(self.0).verify_slice(sig).map(|()| Signed(self.0)).map_err(|_| "bad")
-        }
+    pub struct Signed(&'static str);
+    pub fn attest(d: Draft, key: &[u8], sig: &[u8]) -> Result<Signed, &'static str> {
+        let m = Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "bad key")?;
+        m.chain_update(d.0).verify_slice(sig)
+            .map(|()| Signed(d.0)).map_err(|_| "invalid SLSA sig")
+    }
+    pub const fn name(s: &Signed) -> &'static str {
+        s.0
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُنشئ `gate::Draft::new("edge-gw")` مسودةً بحقل خاص داخل `mod gate`، وتستهلك `attest(self, key, sig)` المسودة بالقيمة (`self`) فلا يمكن إعادة استخدامها بعد الترقية.
+1. تُنشئ `gate::Draft("edge-gw")` مسودةً تُستهلك بالقيمة في `gate::attest(d, key, sig)` فلا يمكن إعادة استخدامها بعد الترقية، بينما يظل حقل `gate::Signed` خاصًا داخل الوحدة.
 2. تتحقّق `m.verify_slice(sig)` من توقيع `HMAC-SHA256` بزمن ثابت؛ فأي حزمة مزوّرة مثل `"backdoor"` تُرفض فورًا بخطأ `"invalid SLSA sig"`.
-3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(self.0))` فتنفتح `signed.name()` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
+3. عند نجاح التحقق التشفيري فقط تعيد `Ok(Signed(d.0))` فتنفتح قراءة الاسم عبر `gate::name(&signed)` (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -355,13 +357,13 @@ pub mod rel {
     pub struct SignedBundle(());
     impl sealed::Sealed for DraftBundle {}
     impl sealed::Sealed for SignedBundle {}
-    pub struct ReleaseBundle<S: BundleState>(&'static str, core::marker::PhantomData<fn() -> S>);
-    pub const SIGNED: ReleaseBundle<SignedBundle> = ReleaseBundle("app", core::marker::PhantomData);
-    pub const fn name(b: &ReleaseBundle<SignedBundle>) -> &'static str {
-        b.0
+    pub struct ReleaseBundle<S: BundleState>(core::marker::PhantomData<fn() -> S>);
+    pub const fn draft() -> ReleaseBundle<DraftBundle> {
+        ReleaseBundle(core::marker::PhantomData)
     }
 }
-assert!(rel::name(&rel::SIGNED) == "app" && size_of::<rel::DraftBundle>() == 0);
+assert_eq!(size_of_val(&rel::draft()), 0);
+assert!(size_of::<rel::DraftBundle>() == 0 && size_of::<rel::SignedBundle>() == 0);
 ```
 
 **شرح خطوةً بخطوة:**
