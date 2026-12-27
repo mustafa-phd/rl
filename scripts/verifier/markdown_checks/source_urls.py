@@ -17,6 +17,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import get_rust_symbol_index
+from verifier.snapshot import is_course_lesson_path, is_course_track_readme
 
 from .cross_level_topic import format_level_label
 
@@ -30,7 +31,7 @@ def verify_source_urls(
     enforced_levels: Optional[Set[str]] = None,
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+    if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     if not strict_all:
         active_levels = (
@@ -61,12 +62,7 @@ def verify_source_urls(
 
 
 def describe_exclusion_scope(rel: pathlib.Path) -> str:
-    if (
-        len(rel.parts) == 2
-        and rel.parts[0].startswith("level-")
-        and rel.suffix == ".md"
-        and rel.name != "README.md"
-    ):
+    if is_course_lesson_path(rel):
         return f"{format_level_label(rel.parts[0])} lesson"
     return str(rel)
 
@@ -199,12 +195,7 @@ def verify_companion_crate_links(
     resolved path exists inside examples/ or exercises/.
     """
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.suffix != ".md"
-        or rel.name == "README.md"
-    ):
+    if not is_course_lesson_path(rel):
         return
 
     resolved_root = repo_root.resolve()
@@ -228,7 +219,15 @@ def verify_companion_crate_links(
                 resolved_rel = resolved.relative_to(resolved_root)
             except ValueError:
                 continue
-            if resolved_rel.parts and resolved_rel.parts[0] in ("examples", "exercises"):
+            if resolved_rel.parts and (
+                resolved_rel.parts[0] in ("examples", "exercises", "capstones")
+                or (
+                    rel.parts[0] == "principal-judgment"
+                    and len(resolved_rel.parts) >= 2
+                    and resolved_rel.parts[0] == "principal-judgment"
+                    and resolved_rel.parts[1] == "exercises"
+                )
+            ):
                 return
 
     errors.append(
@@ -252,12 +251,7 @@ def verify_starter_lab_no_facade_links(
     and any `exercises/.../src/.../*.rs` file that contains at least one `todo!()` stub.
     """
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.suffix != ".md"
-        or rel.name == "README.md"
-    ):
+    if not is_course_lesson_path(rel):
         return
 
     resolved_root = repo_root.resolve()

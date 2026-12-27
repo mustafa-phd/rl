@@ -15,7 +15,7 @@ from typing import List
 from verifier.core import classify_block, extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files, snapshot_read_text
 
 from .constant_time_helper import _is_vulnerable_demo_block
 
@@ -116,7 +116,7 @@ def verify_safe_raw_ptr_write_markdown_guard(
     """Scan positive Rust code blocks across all 12 levels (`level-*/**/*.md`) for unsound
     safe functions dereferencing or writing caller-supplied raw pointers."""
     rel = file_path.relative_to(repo_root)
-    if not rel.parts or not rel.parts[0].startswith("level-"):
+    if not rel.parts or not is_course_track_dir(rel.parts[0]):
         return
     if "unsafe" not in text:
         return

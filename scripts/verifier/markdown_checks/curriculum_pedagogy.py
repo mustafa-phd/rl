@@ -7,6 +7,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
+from verifier.snapshot import is_course_lesson_path
 
 from .pedagogical_ordering import (
     CURRICULUM_PEDAGOGY_RATCHET, DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
@@ -38,9 +39,7 @@ def verify_curriculum_pedagogy(
     """
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
 
     pedagogy_violations: List[str] = []

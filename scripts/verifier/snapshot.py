@@ -23,6 +23,43 @@ _CACHED_SUFFIXES = frozenset({".md", ".rs", ".sh", ".yml", ".yaml"})
 _CACHED_FILENAMES = frozenset({"Cargo.toml", "مصادر.txt"})
 _INTERNAL_DOC_FILES = frozenset({"AGENTS.md"})
 _INTERNAL_DOC_DIRS = frozenset({".github", "scripts"})
+_NON_NUMBERED_COURSE_TRACKS = frozenset({"principal-judgment"})
+
+
+def is_course_track_dir(dir_name: str) -> bool:
+    """Return True if `dir_name` is a course track directory (`level-*` or `principal-judgment`)."""
+    return dir_name.startswith("level-") or dir_name in _NON_NUMBERED_COURSE_TRACKS
+
+
+def is_course_lesson_path(rel: pathlib.PurePath) -> bool:
+    """Return True for two-part course lesson Markdown paths (`<track>/<lesson>.md`, excluding `README.md`).
+
+    Keeps nested open-ended exercises such as `principal-judgment/exercises/*.md` separate
+    because they have three path parts (`len(rel.parts) == 3`).
+    """
+    return (
+        len(rel.parts) == 2
+        and is_course_track_dir(rel.parts[0])
+        and rel.suffix == ".md"
+        and rel.name != "README.md"
+    )
+
+
+def is_course_track_readme(rel: pathlib.PurePath) -> bool:
+    """Return True for a course track README (`<track>/README.md`)."""
+    return (
+        len(rel.parts) == 2
+        and is_course_track_dir(rel.parts[0])
+        and rel.name == "README.md"
+    )
+
+
+def is_numbered_level_lesson_path(rel: pathlib.PurePath) -> bool:
+    """Return True for numbered linear-chain lesson paths (`level-*/*.md`, excluding `README.md`)."""
+    return (
+        is_course_lesson_path(rel)
+        and rel.parts[0] not in _NON_NUMBERED_COURSE_TRACKS
+    )
 
 
 def _is_cached_file(name: str) -> bool:
@@ -146,7 +183,7 @@ class RepoSnapshot:
             parts = rel_posix.split("/")
             if (
                 len(parts) == 2
-                and (parts[0].startswith("level-") or parts[0] == "principal-judgment")
+                and is_course_track_dir(parts[0])
                 and parts[1] != "README.md"
             ):
                 lesson_files.append(root / rel_posix)

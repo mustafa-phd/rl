@@ -7,6 +7,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 from verifier.core import _is_fence_close
+from verifier.snapshot import is_course_track_dir
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
 
@@ -21,7 +22,7 @@ def _is_bincode_ban_target(rel: pathlib.Path) -> bool:
     parts = rel.parts
     if not parts:
         return False
-    if parts[0].startswith("level-") and suffix == ".md":
+    if is_course_track_dir(parts[0]) and suffix == ".md":
         return True
     if parts[0] in ("examples", "exercises") and rel.name == "README.md":
         return True
@@ -141,7 +142,7 @@ def verify_clippy_lint_group_accuracy(
     Both lints belong to `clippy::restriction`, not `clippy::pedantic`.
     """
     rel = md_file.relative_to(repo_root)
-    if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
+    if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
     if not _CLIPPY_RESTRICTION_LINTS_RE.search(text):
         return

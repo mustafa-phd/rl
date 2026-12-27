@@ -57,7 +57,7 @@ SOURCE_BOILERPLATE_RE = re.compile(r"[\s،,؛;·•/|:\-–—()\[\]«»\"'؟?!.
 DEFAULT_MAX_UNLINKED_SOURCE_CHARS = 24
 
 
-DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13))
+DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13)) + ("principal-judgment",)
 
 
 DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
@@ -95,7 +95,7 @@ REBUILT_APPLIED_LEVELS = frozenset(
 )
 
 
-REBUILT_WORKING_OPENING_LEVELS = REBUILT_APPLIED_LEVELS
+REBUILT_WORKING_OPENING_LEVELS = REBUILT_APPLIED_LEVELS | frozenset({"principal-judgment"})
 
 
 REBUILT_APPENDIX_LEVELS = REBUILT_APPLIED_LEVELS

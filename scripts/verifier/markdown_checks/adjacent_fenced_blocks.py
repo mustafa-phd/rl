@@ -12,6 +12,11 @@ from verifier.core import (
     README_TABLE_ROW_GUARDRAIL_PATHS, _is_fence_close, _parse_fence_open,
     strip_fenced_blocks_for_links,
 )
+from verifier.snapshot import (
+    is_course_lesson_path,
+    is_course_track_readme,
+    is_numbered_level_lesson_path,
+)
 
 from .rust_block_length import _count_adjacent_block_separator_lines
 
@@ -117,28 +122,23 @@ def verify_lesson_table_row_length(
     if max_chars <= 0:
         return
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+    if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     label = "level README" if rel.name == "README.md" else "lesson"
     _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label)
 
 
 def _is_lesson_file(rel: pathlib.Path) -> bool:
-    return (
-        len(rel.parts) == 2
-        and rel.parts[0].startswith("level-")
-        and rel.suffix == ".md"
-        and rel.name != "README.md"
-    )
+    return is_numbered_level_lesson_path(rel)
 
 
 def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
-    if _is_lesson_file(rel):
+    if is_course_lesson_path(rel):
         return "lesson"
     rel_posix = rel.as_posix()
     if rel_posix in README_TABLE_ROW_GUARDRAIL_PATHS:
         return "README"
-    if len(rel.parts) == 2 and rel.parts[0].startswith("level-") and rel.name == "README.md":
+    if is_course_track_readme(rel):
         return "level README"
     if len(rel.parts) == 3 and rel.parts[0] in ("examples", "exercises") and rel.name == "README.md":
         return "README"

@@ -13,9 +13,7 @@ from verifier.core import (
     extract_fenced_blocks, should_skip_block, strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_read_text
-
-from .adjacent_fenced_blocks import _is_lesson_file
+from verifier.snapshot import is_course_lesson_path, snapshot_read_text
 
 
 def verify_lesson_readme_backlink(
@@ -24,9 +22,9 @@ def verify_lesson_readme_backlink(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Require every lesson under `level-*/*.md` (when sibling `README.md` exists) to link to `./README.md` or `README.md`."""
+    """Require every course lesson (`level-*/*.md` and `principal-judgment/*.md`) to link to sibling `README.md`."""
     rel = file_path.relative_to(repo_root)
-    if not _is_lesson_file(rel):
+    if not is_course_lesson_path(rel):
         return
     if not (file_path.parent / "README.md").is_file():
         return
@@ -192,9 +190,7 @@ def verify_no_cross_level_duplicate_rust_blocks(
         if not md_file.is_file():
             continue
         rel_path = md_file.relative_to(repo_root)
-        if len(rel_path.parts) != 2 or not rel_path.parts[0].startswith("level-"):
-            continue
-        if rel_path.name == "README.md":
+        if not is_course_lesson_path(rel_path):
             continue
         level_dir = rel_path.parts[0]
         rel = rel_path.as_posix()

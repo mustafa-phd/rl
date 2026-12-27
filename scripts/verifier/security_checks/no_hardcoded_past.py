@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import List
 from verifier.core import CodeBlock, extract_fenced_blocks, strip_line_comments
-from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import is_course_track_dir, snapshot_read_text, snapshot_rel_posix
 
 from .shared_primitive_deduplication import (
     _AUTH_TOKEN_CONTEXT_RE, _DETERMINISTIC_CLOCK_ALLOW_RE, _HARDCODED_2023_TIMESTAMP_RE,
@@ -25,7 +25,7 @@ def verify_no_hardcoded_past_clock_timestamps(
     rel_posix = snapshot_rel_posix(block.file_path, repo_root)
     rel_parts = rel_posix.split("/")
     rel_name = rel_parts[-1]
-    if not rel_parts or not rel_parts[0].startswith("level-") or rel_name == "README.md":
+    if not rel_parts or not is_course_track_dir(rel_parts[0]) or rel_name == "README.md":
         return
 
     tokens = block.info_tokens
@@ -93,7 +93,7 @@ def verify_concurrency_limit_per_route_guardrail(
     """
     rel_posix = snapshot_rel_posix(block.file_path, repo_root)
     rel_parts = rel_posix.split("/")
-    if not rel_parts or not rel_parts[0].startswith("level-") or rel_parts[-1] == "README.md":
+    if not rel_parts or not is_course_track_dir(rel_parts[0]) or rel_parts[-1] == "README.md":
         return
 
     tokens = block.info_tokens

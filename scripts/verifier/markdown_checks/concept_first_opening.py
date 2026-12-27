@@ -12,7 +12,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
-from verifier.snapshot import snapshot_iter_rs_files
+from verifier.snapshot import is_course_track_dir, snapshot_iter_rs_files
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL
 from .pedagogical_ordering import (
@@ -27,6 +27,7 @@ _STEP1_PROBLEM_LEVELS: frozenset[str] = frozenset(
     {
         "level-05-web-and-databases",
         "level-06-web-and-application-security",
+        "principal-judgment",
     }
 )
 _STEP1_PROBLEM_LINE_RE = re.compile(r"^\*\*المشكلة(?:\s+في\s+جملة(?:\s+واحدة)?)?:\*\*")
@@ -95,7 +96,7 @@ def verify_concept_first_opening(
     if len(rel.parts) != 2 or rel.suffix != ".md":
         return
     level_dir = rel.parts[0]
-    if not level_dir.startswith("level-"):
+    if not is_course_track_dir(level_dir):
         return
     is_readme = rel.name == "README.md"
 

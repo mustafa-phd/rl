@@ -101,7 +101,7 @@ from verifier.security_checks import (
     verify_security_drift_guardrails,
     verify_typestate_compliance,
 )
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import is_course_track_dir, snapshot_read_text
 
 
 def _run_common_markdown_checks(
@@ -338,7 +338,7 @@ def run_markdown_files_phase(
                     verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
                 else:
                     rel_md = md_file.relative_to(repo_root)
-                    if rel_md.parts and rel_md.parts[0].startswith("level-"):
+                    if rel_md.parts and is_course_track_dir(rel_md.parts[0]):
                         verify_security_drift_guardrails(block, repo_root, errors)
             if run_miri and miri_crate_dir is not None:
                 verify_miri_block(

@@ -17,7 +17,7 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import is_course_lesson_path, snapshot_read_text
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
 
@@ -179,14 +179,9 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce grounded `**التشبيه:**` analogies and multi-step walkthroughs across all 12 levels."""
+    """Enforce grounded `**التشبيه:**` analogies and multi-step walkthroughs across all course tracks."""
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or rel.name == "README.md"
-        or rel.suffix != ".md"
-        or not rel.parts[0].startswith("level-")
-    ):
+    if not is_course_lesson_path(rel):
         return
 
     rel_posix = rel.as_posix()
@@ -273,12 +268,7 @@ def verify_no_uncompiled_ignore_or_no_run_regressions(
 ) -> None:
     """Prevent new `rust,ignore` or `rust,no_run` regressions on host-compilable lesson snippets."""
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or rel.name == "README.md"
-        or rel.suffix != ".md"
-        or not rel.parts[0].startswith("level-")
-    ):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     for block in rust_blocks:

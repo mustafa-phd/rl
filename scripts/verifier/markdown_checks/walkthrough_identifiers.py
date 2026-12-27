@@ -7,6 +7,7 @@ import re
 from typing import List, Set, Tuple
 from verifier.core import INLINE_CODE_RE, extract_fenced_blocks
 from verifier.parsers import is_rust_fence_info
+from verifier.snapshot import is_course_lesson_path
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
 
@@ -381,12 +382,7 @@ def verify_walkthrough_identifier_parity(
     """Flag backticked code identifiers in step-by-step walkthroughs absent from the
     preceding Rust snippet(s), lesson code blocks, or referenced companion `.rs` files."""
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.name == "README.md"
-        or rel.suffix != ".md"
-    ):
+    if not is_course_lesson_path(rel):
         return
 
     rel_posix = rel.as_posix()
