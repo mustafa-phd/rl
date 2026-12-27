@@ -123,7 +123,7 @@ impl CsrfTokenManager {
         })
     }
 
-    /// يتحقق بزمن ثابت من تطابق رمز الكعكة مع رمز الترويسة ومن صحة توقيع HMAC المربوط بالجلسة.
+    /// يتحقق بزمن ثابت من تطابق رمز ملف تعريف الارتباط مع رمز الترويسة ومن صحة توقيع HMAC المربوط بالجلسة.
     pub fn verify_double_submit(
         &self,
         session_id: &str,
@@ -179,7 +179,7 @@ impl CsrfTokenManager {
 /// - يسمح بالتنقل الآمن عبر المواقع (`GET`/`HEAD`/`OPTIONS` مع `Sec-Fetch-Mode: navigate`).
 /// - يرفض الطلبات المغيِّرة للحالة القادمة من `cross-site` أو `same-site` غير الموثوق.
 /// - **عند غياب `Sec-Fetch-Site` (`None`) أو ورود `Sec-Fetch-Site: none` على طلبات مغيِّرة للحالة
-///   مصادَق عليها بالكعكات:** يفشل بشكل مغلق (`Err(CsrfError::FetchMetadataBlocked)`). إذا كنت تدعم
+///   مصادَق عليها بملفات تعريف الارتباط:** يفشل بشكل مغلق (`Err(CsrfError::FetchMetadataBlocked)`). إذا كنت تدعم
 ///   عملاء/متصفحات قديمة أو طلبات مباشرة تتطلب التحقق الاحتياطي من `Origin`/`Referer` فاستخدم
 ///   [`verify_fetch_metadata_or_origin`].
 pub fn verify_fetch_metadata(

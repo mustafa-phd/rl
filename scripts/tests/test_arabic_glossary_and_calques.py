@@ -14,6 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from verifier.markdown_checks.arabic_glossary_registry import (
     CACHE_LOANWORD_RE,
+    COOKIE_CALQUE_RE,
     COOKIE_LOANWORD_RE,
     TRACKED_GLOSSARY_TERMS,
 )
@@ -196,6 +197,93 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
     def test_token_loanword_legacy_ceilings_are_ratcheted_to_zero(self) -> None:
         self.assertEqual(_TOKEN_LOANWORD_LEGACY_CEILINGS, {})
         self.assertGreaterEqual(len(TRACKED_GLOSSARY_TERMS), 25)
+
+    def test_cookie_calque_detects_variants_and_allows_culinary_analogies_and_quotes(self) -> None:
+        for bad in ("كعكة", "الكعكة", "كعكات", "الكعكات", "بالكعكات", "وكعكة", "لكعكة"):
+            self.assertIsNotNone(COOKIE_CALQUE_RE.search(f"نحفظ الرمز في {bad} آمنة"), bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "04-sample.md"
+            lesson.parent.mkdir(parents=True)
+
+            bad_text = (
+                "# 5.4 اختبار ترجمة Cookie\n\n"
+                "احفظ قيمة الجلسة في كعكة HttpOnly واحمِ المستخدم من سرقة الكعكات.\n"
+            )
+            lesson.write_text(bad_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("cookie-calque", bad_errors[0])
+
+            safe_text = (
+                "# 2.2 تشبيه حسي مقبول\n\n"
+                "**تشبيه حسي واضح:** مثل قوالب الكعك المرقّمة حسب المقاس.\n"
+                "لا تقل كعكة في النصوص العربية، واستخدم ملف تعريف الارتباط بدلًا من الكعكات.\n"
+                "المعرّف `كعكة` داخل كود مضمّن لا يُعدّ نصًا عربيًا.\n"
+            )
+            lesson.write_text(safe_text, encoding="utf-8")
+            safe_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, safe_text, root, safe_errors)
+            self.assertEqual(safe_errors, [])
+
+    def test_context_aware_rules_enforce_top_level_readme_and_capstone_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = (
+                ("README.md", "هرمية الكاش والذاكرة الرئيسية.\n", "cache-loanword"),
+                ("capstones/mini-cms/README.md", "نطاق لا يشارك كوكيز الجلسة.\n", "cookie-loanword"),
+                ("principal-judgment/01-adr-writing.md", "قاعدة بيانات مع طبقة كاش Redis.\n", "cache-loanword"),
+            )
+            for rel, content, expected_rule in cases:
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+                errors: list[str] = []
+                verify_arabic_terminology_hygiene(path, content, root, errors)
+                joined = "\n".join(errors)
+                self.assertIn(expected_rule, joined, rel)
+
+    def test_compiler_calque_allows_sink_terms_in_examples_readme(self) -> None:
+        examples_readme = REPO_ROOT / "examples" / "README.md"
+        text = examples_readme.read_text(encoding="utf-8")
+        errors: list[str] = []
+        verify_arabic_terminology_hygiene(examples_readme, text, REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "examples" / "README.md"
+            readme.parent.mkdir(parents=True)
+            mixed_text = (
+                "مصرف `SpanSink` صفري الكلفة ومصرف `AuditSink` للتدقيق.\n"
+                "يتحقق المصرف من الأنواع قبل التشغيل.\n"
+            )
+            readme.write_text(mixed_text, encoding="utf-8")
+            mixed_errors: list[str] = []
+            verify_arabic_terminology_hygiene(readme, mixed_text, root, mixed_errors)
+            self.assertEqual(len(mixed_errors), 1)
+            self.assertIn("compiler-calque", mixed_errors[0])
+
+    def test_cookie_calque_enforced_in_rust_doc_comments_without_flagging_markdown_only_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rs_file = root / "examples" / "level-06-web-security" / "src" / "csrf.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_text = (
+                "/// يتحقق من تطابق رمز الكعكة مع رمز الترويسة.\n"
+                "/// طلبات مصادَق عليها بالكعكات.\n"
+                "// تعليق قديم يذكر الكاش فقط ولا يخضع لقواعد Markdown-only في هذا النطاق.\n"
+                "pub fn verify() {}\n"
+            )
+            rs_file.write_text(rs_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_arabic_terminology_hygiene(rs_file, rs_text, root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("cookie-calque", joined)
+            self.assertIn("(in Rust comment)", joined)
+            self.assertNotIn("cache-loanword", joined)
 
 
 if __name__ == "__main__":
