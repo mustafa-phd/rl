@@ -40,10 +40,9 @@ pub(super) fn collect_guarded_structs(
             e.secret_kind.has_owned |= info.secret_kind.has_owned;
             e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
             e.has_unwrapped_owned_secret |= info.has_unwrapped_owned_secret;
-            e.secret_fields.extend(info.secret_fields);
-            e.unwrapped_owned_secret_fields
-                .extend(info.unwrapped_owned_secret_fields);
-            e.option_secret_fields.extend(info.option_secret_fields);
+            for (k, f) in info.secret_fields {
+                e.mark_field(k, f);
+            }
         }
         if !refs.is_empty() {
             raw_refs.push((idx, refs));
@@ -80,7 +79,9 @@ pub(super) fn collect_guarded_structs(
                 let prev = (e.secret_kind.has_owned, e.secret_kind.has_borrowed);
                 e.secret_kind.has_owned |= fk.has_owned;
                 e.secret_kind.has_borrowed |= fk.has_borrowed;
-                let added = field_key.take().is_some_and(|k| e.secret_fields.insert(k));
+                let added = field_key
+                    .take()
+                    .is_some_and(|k| e.mark_field(k, FIELD_SECRET));
                 changed |= added || prev != (e.secret_kind.has_owned, e.secret_kind.has_borrowed);
             }
         }
@@ -199,8 +200,8 @@ pub(super) fn field_access_is_secret(
         .is_none_or(|bases| expr_root_ident(&ef.base).is_some_and(|id| bases.contains(&id)));
     base_ok
         && match &ef.member {
-            Member::Named(id) => info.secret_fields.contains(&strip_raw_ident(id)),
-            Member::Unnamed(idx) => info.secret_fields.contains(&idx.index.to_string()),
+            Member::Named(id) => info.secret_fields.contains_key(&strip_raw_ident(id)),
+            Member::Unnamed(idx) => info.secret_fields.contains_key(&idx.index.to_string()),
         }
 }
 
@@ -298,11 +299,11 @@ impl SecretBodyScan<'_> {
                 let hit = matches!(self.mode, ScanMode::DebugRead(_))
                     && match pat {
                         Pat::Struct(ps) => ps.fields.iter().any(|fp| {
-                            matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains(&strip_raw_ident(id)))
+                            matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains_key(&strip_raw_ident(id)))
                                 && !matches!(fp.pat.as_ref(), Pat::Wild(_))
                         }),
                         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
-                            self.info.secret_fields.contains(&i.to_string())
+                            self.info.secret_fields.contains_key(&i.to_string())
                                 && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
                         }),
                         _ => false,
@@ -398,13 +399,13 @@ pub(super) fn collect_destructured_secret_idents(
             .iter()
             .for_each(|e| collect_destructured_secret_idents(e, info, out)),
         Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
-            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains(&strip_raw_ident(id)))
+            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains_key(&strip_raw_ident(id)))
             {
                 extend_pat_idents(&fp.pat, out);
             }
         }),
         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().for_each(|(i, e)| {
-            if info.secret_fields.contains(&i.to_string()) {
+            if info.secret_fields.contains_key(&i.to_string()) {
                 extend_pat_idents(e, out);
             }
         }),
@@ -471,13 +472,14 @@ fn scan_fields_raw_secrets(
                 .ident
                 .as_ref()
                 .map_or_else(|| idx.to_string(), strip_raw_ident);
+            let mut flags = FIELD_SECRET;
             if fk.has_owned {
+                flags |= FIELD_UNWRAPPED_OWNED;
                 if type_is_option(&field.ty, resolver) {
-                    info.option_secret_fields.insert(key.clone());
+                    flags |= FIELD_OPTION;
                 }
-                info.unwrapped_owned_secret_fields.insert(key.clone());
             }
-            info.secret_fields.insert(key);
+            info.mark_field(key, flags);
         }
     }
 }
@@ -496,7 +498,7 @@ pub(super) fn struct_raw_secret_info(
             info.secret_fields.extend(
                 collect_field_type_refs(&node.fields, resolver)
                     .into_iter()
-                    .map(|(k, _)| k),
+                    .map(|(k, _)| (k, FIELD_SECRET)),
             );
         }
     }
@@ -526,7 +528,7 @@ pub(super) fn enum_raw_secret_info(
                 node.variants
                     .iter()
                     .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
-                    .map(|(k, _)| k),
+                    .map(|(k, _)| (k, FIELD_SECRET)),
             );
         }
     }

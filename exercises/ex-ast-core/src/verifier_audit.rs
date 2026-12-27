@@ -420,17 +420,32 @@ impl RawSecretKind {
     }
 }
 
+const FIELD_SECRET: u8 = 1 << 0;
+const FIELD_UNWRAPPED_OWNED: u8 = 1 << 1;
+const FIELD_OPTION: u8 = 1 << 2;
+
 #[derive(Clone, Debug, Default)]
 struct GuardedStructInfo {
     secret_kind: RawSecretKind,
     /// هل يحتوي النوع مباشرةً على حقل سري خام مملوك غير مغلَّف بنوع محجوب من `secret-primitives`.
     has_unwrapped_owned_secret: bool,
-    /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`).
-    secret_fields: HashSet<String>,
-    /// أسماء الحقول السرية الخام المملوكة غير المغلَّفة التي يجب تصفيرها عند الإسقاط.
-    unwrapped_owned_secret_fields: HashSet<String>,
-    /// أسماء الحقول السرية الخام المملوكة التي يغلفها `Option<...>` مباشرةً.
-    option_secret_fields: HashSet<String>,
+    /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`) مع أعلامها.
+    secret_fields: HashMap<String, u8>,
+}
+
+impl GuardedStructInfo {
+    fn mark_field(&mut self, key: String, flags: u8) -> bool {
+        let entry = self.secret_fields.entry(key).or_insert(0);
+        let prev = *entry;
+        *entry |= flags;
+        *entry != prev
+    }
+
+    fn unwrapped_owned_fields(&self) -> impl Iterator<Item = &str> {
+        self.secret_fields
+            .iter()
+            .filter_map(|(k, &f)| (f & FIELD_UNWRAPPED_OWNED != 0).then_some(k.as_str()))
+    }
 }
 
 fn audit_guarded_item(

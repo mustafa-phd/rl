@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Stmt};
 
 use super::{
-    GuardedStructInfo, debug_impl_reads_secret_field, expr_root_ident, extract_type_ident,
-    partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
+    FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, debug_impl_reads_secret_field,
+    expr_root_ident, extract_type_ident, partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
 };
 use crate::ast::{collect_pat_idents, ident_matches_with_aliases, visit_prod_items};
 use crate::shared::strip_raw_ident;
@@ -94,7 +94,7 @@ pub(super) fn audit_drop_scrubbing(
             let Some(info) = guarded.get(&name) else {
                 return;
             };
-            if info.unwrapped_owned_secret_fields.is_empty() {
+            if info.unwrapped_owned_fields().next().is_none() {
                 return;
             }
             let missing = drop_impl_unscrubbed_fields(node, info, aliases);
@@ -119,26 +119,21 @@ fn drop_impl_unscrubbed_fields(
         ImplItem::Fn(m) if m.sig.ident == "drop" => Some(m),
         _ => None,
     }) else {
-        return sorted_fields(&info.unwrapped_owned_secret_fields);
+        let mut out: Vec<String> = info.unwrapped_owned_fields().map(str::to_owned).collect();
+        out.sort();
+        return out;
     };
 
     let mut env = DropEnv::new(info, aliases);
     let outcome = analyze_block(&drop_fn.block, &mut env);
 
     let mut missing: Vec<String> = info
-        .unwrapped_owned_secret_fields
-        .iter()
-        .filter(|f| outcome.state(f.as_str()) != FieldScrubState::Scrubbed)
-        .cloned()
+        .unwrapped_owned_fields()
+        .filter(|&f| outcome.state(f) != FieldScrubState::Scrubbed)
+        .map(str::to_owned)
         .collect();
     missing.sort();
     missing
-}
-
-fn sorted_fields(fields: &HashSet<String>) -> Vec<String> {
-    let mut out: Vec<String> = fields.iter().cloned().collect();
-    out.sort();
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -270,13 +265,16 @@ impl<'a> DropEnv<'a> {
 
     fn owned_secret_field(&self, field: &str) -> Option<&'a str> {
         self.info
-            .unwrapped_owned_secret_fields
-            .get(field)
-            .map(String::as_str)
+            .secret_fields
+            .get_key_value(field)
+            .and_then(|(k, &f)| (f & FIELD_UNWRAPPED_OWNED != 0).then_some(k.as_str()))
     }
 
     fn field_is_option(&self, field: &str) -> bool {
-        self.info.option_secret_fields.contains(field)
+        self.info
+            .secret_fields
+            .get(field)
+            .is_some_and(|&f| f & FIELD_OPTION != 0)
     }
 
     fn is_self_alias(&self, id: &str) -> bool {
@@ -526,8 +524,8 @@ fn analyze_method_call<'a>(mc: &syn::ExprMethodCall, env: &mut DropEnv<'a>) -> D
         if let Some(field) = env.expr_secret_field(&mc.receiver) {
             out.mark_scrubbed(field);
         } else if env.expr_is_self(&mc.receiver) && m == "zeroize" {
-            for f in &env.info.unwrapped_owned_secret_fields {
-                out.mark_scrubbed(f.as_str());
+            for f in env.info.unwrapped_owned_fields() {
+                out.mark_scrubbed(f);
             }
         }
     } else if m == "write_volatile"
@@ -562,8 +560,8 @@ fn analyze_call<'a>(ec: &syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome<'a
             if let Some(field) = env.expr_secret_field(first) {
                 out.mark_scrubbed(field);
             } else if env.expr_is_self(first) && env.path_matches(&ep.path, "zeroize") {
-                for f in &env.info.unwrapped_owned_secret_fields {
-                    out.mark_scrubbed(f.as_str());
+                for f in env.info.unwrapped_owned_fields() {
+                    out.mark_scrubbed(f);
                 }
             }
         }
