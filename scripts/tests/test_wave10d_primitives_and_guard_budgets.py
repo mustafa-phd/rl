@@ -199,35 +199,6 @@ class TestWave10DPrimitivesAndGuardBudgets(unittest.TestCase):
             verify_rust_guard_function_lengths(root, errors)
             self.assertEqual(errors, [])
 
-    def test_real_repo_passes_wave10d_primitives_and_guard_budgets(self) -> None:
-        repo_root = SCRIPTS_DIR.parent
-        # 1) All guard crates and exercise test harnesses must be <= 150 lines per fn
-        budget_errors: list[str] = []
-        verify_rust_guard_function_lengths(repo_root, budget_errors)
-        self.assertEqual(budget_errors, [], f"Guard fn budget errors: {budget_errors}")
-
-        # 2) All migrated example files must pass shared-primitive-dedup lint
-        for rel in (
-            "examples/authority-primitives/src/ssrf.rs",
-            "examples/rl-test-utils/src/lib.rs",
-            "examples/level-01-basics/src/lib.rs",
-            "examples/level-01-borrow-lab/src/lib_tests.rs",
-            "examples/level-06-web-security/src/protocol/ssrf.rs",
-            "examples/level-06-web-security/tests/lesson_snippets/h2_and_webhook_parity.rs",
-            "examples/level-06-web-security/tests/lesson_snippets/hardening_guards.rs",
-            "examples/level-06-web-security/tests/lesson_snippets/redteam_l65_parity.rs",
-            "examples/level-06-web-security/tests/lesson_snippets/wave5_invariants.rs",
-            "examples/level-06-web-security/tests/lesson_snippets/seven_bypass_guards.rs",
-            "examples/level-07-unsafe-miri/src/raw_box_tests.rs",
-            "examples/level-08-performance/tests/arena_tests.rs",
-        ):
-            path = repo_root / rel
-            text = path.read_text(encoding="utf-8")
-            errors: list[str] = []
-            verify_course.verify_rust_file_security_drift_guardrails(path, text, repo_root, errors)
-            dedup_errors = [e for e in errors if "shared-primitive-dedup lint" in e]
-            self.assertEqual(dedup_errors, [], f"Unexpected dedup errors in {rel}: {dedup_errors}")
-
 
 if __name__ == "__main__":
     unittest.main()

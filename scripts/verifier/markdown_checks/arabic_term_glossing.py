@@ -124,13 +124,15 @@ def verify_first_use_term_glossing(
 
     rel_posix = rel.as_posix()
     prose_lines = list(strip_fenced_blocks_for_links(text))
+    searchable_lines: List[Tuple[int, int, str, str]] = []
+    for idx, (line_no, raw_line) in enumerate(prose_lines):
+        stripped = raw_line.lstrip()
+        if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
+            continue
+        searchable_lines.append((idx, line_no, raw_line, _mask_non_term_prose(raw_line)))
 
     for spec in TRACKED_GLOSSARY_TERMS:
-        for idx, (line_no, raw_line) in enumerate(prose_lines):
-            stripped = raw_line.lstrip()
-            if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
-                continue
-            searchable = _mask_non_term_prose(raw_line)
+        for idx, line_no, raw_line, searchable in searchable_lines:
             if not spec.pattern.search(searchable):
                 continue
             if spec.exclude_context is not None and spec.exclude_context.search(raw_line):

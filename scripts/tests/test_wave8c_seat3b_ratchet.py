@@ -97,22 +97,12 @@ class TestWave8CSeat3BEx10AndZeroize(unittest.TestCase):
             verify_ex10_nostd_mmio_parity(REPO_ROOT, real_errors)
         self.assertEqual(real_errors, [])
 
+        from tests._fixtures import seed_ex10_nostd_mmio_crate
+
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
-            ex10_tests = root / "exercises" / "ex-10-nostd-mmio" / "tests"
-            ex10_src.mkdir(parents=True)
-            ex10_tests.mkdir(parents=True)
-            (ex10_src / "xdp.rs").write_text(
-                "pub const ETH_HLEN: usize = 14;\n"
-                "pub const ARP_MIN_HLEN: usize = 28;\n"
-                "pub const TCP_MIN_HLEN: usize = 20;\n"
-                "pub const UDP_MIN_HLEN: usize = 8;\n"
-                "pub const ICMP_MIN_HLEN: usize = 8;\n"
-                "pub const IPV6_FRAG_HLEN: usize = 8;\n",
-                encoding="utf-8",
-            )
-            # Negative: neither src/xdp.rs #[cfg(test)] nor tests/xdp_tests.rs exists
+            _ex10_src, ex10_tests = seed_ex10_nostd_mmio_crate(root, include_xdp_cases=False)
+            # Negative: neither src/xdp.rs #[cfg(test)] nor tests/xdp_tests.rs / tests/xdp_cases/ exists
             missing_errs: list[str] = []
             verify_ex10_nostd_mmio_parity(root, missing_errs)
             self.assertTrue(
@@ -120,8 +110,10 @@ class TestWave8CSeat3BEx10AndZeroize(unittest.TestCase):
                 missing_errs,
             )
 
-            # Negative: external tests/xdp_tests.rs exists but omits RFC edge-case tests
-            (ex10_tests / "xdp_tests.rs").write_text(
+            # Negative: external tests/xdp_cases/ exists but omits RFC edge-case tests
+            xdp_cases = ex10_tests / "xdp_cases"
+            xdp_cases.mkdir(parents=True, exist_ok=True)
+            (xdp_cases / "basic.rs").write_text(
                 "#[test]\nfn minimal_xdp() { assert_eq!(1, 1); }\n",
                 encoding="utf-8",
             )

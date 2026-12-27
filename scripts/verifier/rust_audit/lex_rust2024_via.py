@@ -106,7 +106,7 @@ def _symbol_index_standalone(code: str) -> RustSymbolIndex:
 
 def symbol_index_via_audit(code: str) -> RustSymbolIndex:
     """Return the structured `syn` 2 AST `RustSymbolIndex` for `code`, reusing `RepoSnapshot` batch cache."""
-    if not code:
+    if not code or not code.strip():
         return _EMPTY_SYMBOL_INDEX
     snap = get_active_snapshot()
     if snap is not None:
@@ -230,6 +230,7 @@ def _filter_cached_findings(
             "level11_empty_signer",
             "level11_vault_xor",
             "level11_slsa_gate",
+            "newtype_privacy",
         ):
             want_audits.add(c)
     return [

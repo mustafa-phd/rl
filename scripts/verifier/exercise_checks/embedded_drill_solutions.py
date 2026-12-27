@@ -13,9 +13,10 @@ from verifier.core import (
     _rustc_worker_count, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
-    get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
+    get_rust_symbol_index, lex_rust2024_via_audit, prewarm_snapshot_snippets,
+    symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
 
 from .lesson_prose_symbol import (
     _DRILL_DEFINED_ITEM_RE, _DRILL_EXTERNAL_DRIVER_RE, _DRILL_SYMBOL_IGNORED_NAMES,
@@ -41,6 +42,8 @@ def _collect_drill_string_probes_for_file(
     errors: List[str],
 ) -> None:
     """Inspect string-literal drill candidates in a single exercise `.rs` file and queue rustc probes."""
+    if subdir_name != "tests" and (skip_compile or not crate_drill_symbols or work_dir is None):
+        return
     for lit_line_no, lit_kind, lit_body, binding_name in candidates:
         masked_lit = lex_rust2024_via_audit(lit_body).masked_code
         lit_sym = symbol_index_via_audit(lit_body)
@@ -182,6 +185,124 @@ def _collect_src_todo_probes_for_file(
         pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg, None))
 
 
+def _collect_exercise_drill_file_checks(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    work_dir: Optional[pathlib.Path],
+    skip_compile: bool,
+    errors: List[str],
+) -> Tuple[
+    List[
+        Tuple[
+            str,
+            str,
+            List[Tuple[int, str, str, Optional[str]]],
+            Dict[str, str],
+            Set[str],
+            Dict[str, Set[str]],
+            Dict[str, str],
+            Dict[str, str],
+            bool,
+            bool,
+        ]
+    ],
+    List[str],
+]:
+    """Scan exercise crates, emit non-probe errors, and return pending file checks + literals to prewarm."""
+    pending_file_checks: List[
+        Tuple[
+            str,
+            str,
+            List[Tuple[int, str, str, Optional[str]]],
+            Dict[str, str],
+            Set[str],
+            Dict[str, Set[str]],
+            Dict[str, str],
+            Dict[str, str],
+            bool,
+            bool,
+        ]
+    ] = []
+    prewarm_literals: List[str] = []
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
+            crate_dir, repo_root
+        )
+        crate_drill_fns = _collect_crate_drill_functions(crate_dir, repo_root)
+        crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
+        has_drills_dir = (crate_dir / "drills").is_dir()
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_file in snapshot_iter_rs_files(subdir):
+                if not rs_file.is_file():
+                    continue
+                rel_rs = rs_file.relative_to(repo_root).as_posix()
+                content = snapshot_read_text(rs_file)
+                masked_content = lex_rust2024_via_audit(content).masked_code
+                if has_drills_dir:
+                    for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(masked_content):
+                        line_no = content.count("\n", 0, match.start()) + 1
+                        errors.append(
+                            f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
+                            f"embedded drill solution binding `{match.group(1)}` inside "
+                            f"learner-accessible exercise crate; move reference solutions "
+                            f"to maintainer tests in scripts/test_verify_course.py"
+                        )
+                if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
+                    rs_sym = get_rust_symbol_index(rs_file)
+                    for fn in rs_sym.functions:
+                        if fn.name in (
+                            "assert_drill_harness_self_checks",
+                            "verify_drill_source_invariants",
+                        ):
+                            errors.append(
+                                f"{rel_rs}:{fn.start_line}: drill-harness-isolation lint: "
+                                f"`fn {fn.name}` must not live in learner-facing "
+                                f"`exercises/ex-05-web-db/src/`; keep drill verification "
+                                f"under `exercises/ex-05-web-db/tests/`"
+                            )
+                run_drill_probes = (
+                    (subdir_name == "tests" and bool(crate_drill_fns))
+                    or (
+                        not skip_compile
+                        and work_dir is not None
+                        and bool(crate_drill_symbols)
+                    )
+                )
+                run_src_todo_probes = (
+                    not skip_compile
+                    and subdir_name == "tests"
+                    and bool(crate_src_todo_fns)
+                    and work_dir is not None
+                )
+                if not (run_drill_probes or run_src_todo_probes):
+                    continue
+                candidates = _extract_drill_string_candidates(content)
+                if not candidates:
+                    continue
+                pending_file_checks.append(
+                    (
+                        rel_rs,
+                        subdir_name,
+                        candidates,
+                        crate_drill_symbols,
+                        crate_lib_drills,
+                        drill_to_syms,
+                        crate_drill_fns,
+                        crate_src_todo_fns,
+                        run_drill_probes,
+                        run_src_todo_probes,
+                    )
+                )
+                for _ln, _lk, lit_body, _bn in candidates:
+                    prewarm_literals.append(lit_body)
+    return pending_file_checks, prewarm_literals
+
+
 def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -206,79 +327,54 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                 "raw": "raw string",
                 "str": "string literal",
             }
-            for crate_dir in sorted(exercises_dir.iterdir()):
-                if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
-                    continue
-                crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
-                    crate_dir, repo_root
-                )
-                crate_drill_fns = _collect_crate_drill_functions(crate_dir, repo_root)
-                crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
-                has_drills_dir = (crate_dir / "drills").is_dir()
-                for subdir_name in ("src", "tests"):
-                    subdir = crate_dir / subdir_name
-                    if not subdir.is_dir():
-                        continue
-                    for rs_file in snapshot_iter_rs_files(subdir):
-                        if not rs_file.is_file():
-                            continue
-                        rel_rs = rs_file.relative_to(repo_root).as_posix()
-                        content = snapshot_read_text(rs_file)
-                        masked_content = lex_rust2024_via_audit(content).masked_code
-                        if has_drills_dir:
-                            for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(masked_content):
-                                line_no = content.count("\n", 0, match.start()) + 1
-                                errors.append(
-                                    f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
-                                    f"embedded drill solution binding `{match.group(1)}` inside "
-                                    f"learner-accessible exercise crate; move reference solutions "
-                                    f"to maintainer tests in scripts/test_verify_course.py"
-                                )
-                        if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
-                            rs_sym = get_rust_symbol_index(rs_file)
-                            for fn in rs_sym.functions:
-                                if fn.name in (
-                                    "assert_drill_harness_self_checks",
-                                    "verify_drill_source_invariants",
-                                ):
-                                    errors.append(
-                                        f"{rel_rs}:{fn.start_line}: drill-harness-isolation lint: "
-                                        f"`fn {fn.name}` must not live in learner-facing "
-                                        f"`exercises/ex-05-web-db/src/`; keep drill verification "
-                                        f"under `exercises/ex-05-web-db/tests/`"
-                                    )
-                        candidates = _extract_drill_string_candidates(content)
-                        if crate_drill_symbols or (subdir_name == "tests" and crate_drill_fns):
-                            _collect_drill_string_probes_for_file(
-                                rel_rs,
-                                subdir_name,
-                                candidates,
-                                crate_drill_symbols,
-                                crate_lib_drills,
-                                drill_to_syms,
-                                crate_drill_fns,
-                                work_dir,
-                                skip_compile,
-                                kind_labels,
-                                probe_counter,
-                                pending_probes,
-                                errors,
-                            )
-                        if (
-                            not skip_compile
-                            and subdir_name == "tests"
-                            and crate_src_todo_fns
-                            and work_dir is not None
-                        ):
-                            _collect_src_todo_probes_for_file(
-                                rel_rs,
-                                candidates,
-                                crate_src_todo_fns,
-                                work_dir,
-                                kind_labels,
-                                probe_counter,
-                                pending_probes,
-                            )
+            pending_file_checks, prewarm_literals = _collect_exercise_drill_file_checks(
+                exercises_dir, repo_root, work_dir, skip_compile, errors
+            )
+            if prewarm_literals:
+                snap = get_active_snapshot(repo_root)
+                if snap is not None:
+                    prewarm_snapshot_snippets(
+                        snap, prewarm_literals, include_security_checks=False
+                    )
+
+            for (
+                rel_rs,
+                subdir_name,
+                candidates,
+                crate_drill_symbols,
+                crate_lib_drills,
+                drill_to_syms,
+                crate_drill_fns,
+                crate_src_todo_fns,
+                run_drill_probes,
+                run_src_todo_probes,
+            ) in pending_file_checks:
+                if run_drill_probes:
+                    _collect_drill_string_probes_for_file(
+                        rel_rs,
+                        subdir_name,
+                        candidates,
+                        crate_drill_symbols,
+                        crate_lib_drills,
+                        drill_to_syms,
+                        crate_drill_fns,
+                        work_dir,
+                        skip_compile,
+                        kind_labels,
+                        probe_counter,
+                        pending_probes,
+                        errors,
+                    )
+                if run_src_todo_probes and work_dir is not None:
+                    _collect_src_todo_probes_for_file(
+                        rel_rs,
+                        candidates,
+                        crate_src_todo_fns,
+                        work_dir,
+                        kind_labels,
+                        probe_counter,
+                        pending_probes,
+                    )
 
             if pending_probes:
                 def _run_probe(

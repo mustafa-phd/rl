@@ -308,24 +308,10 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             root = pathlib.Path(tmp)
             l5_dir = root / "level-05-web-and-databases"
             l5_dir.mkdir(parents=True)
+            from tests._fixtures import build_l05_proto_opening_lesson
+
             proto_lesson = l5_dir / "01b-grpc-demo.md"
-            proto_md = (
-                "# 5.1ب gRPC\n\n"
-                "## 1. عقد الخدمة\n\n"
-                "نبدأ بعقد `.proto` قبل الشيفرة المولّدة:\n\n"
-                "```protobuf\n"
-                'syntax = "proto3";\n'
-                "package greeter;\n"
-                "```\n\n"
-                "ثم نشغّل `build.rs`:\n\n"
-                "```rust\n"
-                "let x = 1;\n"
-                'println!("{x}");\n'
-                "// 1\n"
-                "```\n\n"
-                "## ملحق: التحصين الإنتاجي\n\n"
-                "تفاصيل.\n"
-            )
+            proto_md = build_l05_proto_opening_lesson()
             proto_lesson.write_text(proto_md, encoding="utf-8")
             ok_errors: list[str] = []
             verify_course.verify_curriculum_pedagogy(proto_lesson, proto_md, root, ok_errors)

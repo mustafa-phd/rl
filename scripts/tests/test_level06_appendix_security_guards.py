@@ -83,14 +83,9 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         self.assertTrue(any("ok_part" in e for e in errs), errs)
         self.assertTrue(any("digest(" in e for e in errs), errs)
 
-        good = (
-            "## ملحق\n\n```rust\n"
-            "fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }\n"
-            "fn ok_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }\n"
-            "fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> bool {\n"
-            "    ok_part(sel) && ok_part(val) && ok_part(next) && self.digest(val) != self.digest(next)\n"
-            "}\n```\n"
-        )
+        from tests._fixtures import build_l06_01c_hardened_rot_md
+
+        good = build_l06_01c_hardened_rot_md(include_rotate_or_revoke=True)
         self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good), [])
 
     def test_l06_02_rejects_raw_admin_bool_on_actor(self) -> None:

@@ -518,11 +518,5 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
                 errors,
             )
 
-    def test_real_repo_passes_exercise_guard_anti_regression(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_exercise_guard_anti_regression(repo_root, errors)
-        self.assertEqual(errors, [])
-
 if __name__ == "__main__":
     unittest.main()

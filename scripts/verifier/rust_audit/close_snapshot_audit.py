@@ -12,8 +12,9 @@ from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from verifier.snapshot import RepoSnapshot, get_active_snapshot, register_snapshot_close_hook
 
 from .rust_comment_span import (
-    RustCommentSpan, RustCrateAttrs, RustEnumSymbol, RustFnSymbol, RustImplSymbol,
-    RustLexResult, RustStructField, RustStructSymbol, RustTraitSymbol, RustTypeAliasSymbol,
+    RustCommentSpan, RustConstSymbol, RustCrateAttrs, RustEnumSymbol, RustFnSymbol, RustImplSymbol,
+    RustLexResult, RustMacroSymbol, RustModSymbol, RustStructField, RustStructSymbol,
+    RustSymbolIndex, RustTraitSymbol, RustTypeAliasSymbol, RustUseSymbol,
     _REAL_SUBPROCESS_POPEN, _REAL_SUBPROCESS_RUN, compute_line_ranges,
     resolve_ex_guard_audit_bin,
 )
@@ -133,6 +134,9 @@ _SNAPSHOT_WORKERS: "weakref.WeakKeyDictionary[RepoSnapshot, _AuditWorker]" = (
 )
 
 
+_FALLBACK_WORKERS: Dict[pathlib.Path, _AuditWorker] = {}
+
+
 _LIVE_WORKERS: Set[_AuditWorker] = set()
 
 
@@ -152,6 +156,7 @@ def close_all_audit_workers() -> None:
         workers = list(_LIVE_WORKERS)
         _LIVE_WORKERS.clear()
         _SNAPSHOT_WORKERS.clear()
+        _FALLBACK_WORKERS.clear()
     for worker in workers:
         worker.close()
 
@@ -180,9 +185,18 @@ def _get_snapshot_worker(snap: RepoSnapshot, bin_path: pathlib.Path) -> _AuditWo
     return worker
 
 
+def _get_fallback_worker(bin_path: pathlib.Path) -> _AuditWorker:
+    resolved = bin_path.resolve()
+    with _WORKERS_LOCK:
+        worker = _FALLBACK_WORKERS.get(resolved)
+        if worker is None:
+            worker = _AuditWorker(resolved)
+            _FALLBACK_WORKERS[resolved] = worker
+            _LIVE_WORKERS.add(worker)
+    return worker
+
+
 def _should_use_persistent_worker(snap: Optional[RepoSnapshot]) -> bool:
-    if snap is None:
-        return False
     if subprocess.run is not _REAL_SUBPROCESS_RUN and subprocess.Popen is _REAL_SUBPROCESS_POPEN:
         return False
     return True
@@ -193,7 +207,7 @@ def run_ex_guard_audit_batch(
     *,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[str, Dict[str, object]]:
-    """Invoke `ex-guard-audit` for `requests` (persistent NDJSON worker per snapshot or `--batch-stdin`) and return `{id: result_dict}`."""
+    """Invoke `ex-guard-audit` for `requests` (persistent NDJSON worker per snapshot or process fallback, or `--batch-stdin`) and return `{id: result_dict}`."""
     if not requests:
         return {}
     snap = get_active_snapshot(repo_root)
@@ -206,8 +220,11 @@ def run_ex_guard_audit_batch(
         separators=(",", ":"),
     )
     if _should_use_persistent_worker(snap):
-        assert snap is not None
-        worker = _get_snapshot_worker(snap, bin_path)
+        worker = (
+            _get_snapshot_worker(snap, bin_path)
+            if snap is not None
+            else _get_fallback_worker(bin_path)
+        )
         raw_stdout = worker.request(payload_str)
         try:
             parsed = json.loads(raw_stdout)
@@ -447,3 +464,90 @@ def _decode_type_and_trait_symbols(
         for e in _iter_dict_list(raw, "type_aliases")
     )
     return enums, traits, impls, type_aliases
+
+
+def _decode_item_symbols(
+    raw: Mapping[str, object],
+) -> Tuple[
+    Tuple[RustConstSymbol, ...],
+    Tuple[RustModSymbol, ...],
+    Tuple[RustUseSymbol, ...],
+    Tuple[RustMacroSymbol, ...],
+]:
+    consts = tuple(
+        RustConstSymbol(
+            name=str(e.get("name", "")),
+            kind=str(e.get("kind", "const")),
+            visibility=str(e.get("visibility", "private")),
+            ty=str(e.get("ty", "")),
+            expr=str(e.get("expr", "")),
+            start_line=int(e.get("start_line", 1)),
+            end_line=int(e.get("end_line", 1)),
+            is_deprecated=bool(e.get("is_deprecated", False)),
+            has_global_allocator=bool(e.get("has_global_allocator", False)),
+            in_cfg_test=bool(e.get("in_cfg_test", False)),
+            in_fn_body=bool(e.get("in_fn_body", False)),
+            in_trait_or_trait_impl=bool(e.get("in_trait_or_trait_impl", False)),
+        )
+        for e in _iter_dict_list(raw, "consts")
+    )
+    mods = tuple(
+        RustModSymbol(
+            name=str(e.get("name", "")),
+            visibility=str(e.get("visibility", "private")),
+            start_line=int(e.get("start_line", 1)),
+            end_line=int(e.get("end_line", 1)),
+            is_inline=bool(e.get("is_inline", False)),
+            forbids_unsafe=bool(e.get("forbids_unsafe", False)),
+            path_attr=_opt_str(e.get("path_attr")),
+            has_cfg_not_test=bool(e.get("has_cfg_not_test", False)),
+            is_deprecated=bool(e.get("is_deprecated", False)),
+            in_cfg_test=bool(e.get("in_cfg_test", False)),
+            in_fn_body=bool(e.get("in_fn_body", False)),
+        )
+        for e in _iter_dict_list(raw, "mods")
+    )
+    uses = tuple(
+        RustUseSymbol(
+            visibility=str(e.get("visibility", "private")),
+            start_line=int(e.get("start_line", 1)),
+            end_line=int(e.get("end_line", 1)),
+            tree=str(e.get("tree", "")),
+            imported_names=_str_tuple(e.get("imported_names")),
+            in_cfg_test=bool(e.get("in_cfg_test", False)),
+            in_fn_body=bool(e.get("in_fn_body", False)),
+        )
+        for e in _iter_dict_list(raw, "uses")
+    )
+    macros = tuple(
+        RustMacroSymbol(
+            name=str(e.get("name", "")),
+            start_line=int(e.get("start_line", 1)),
+            end_line=int(e.get("end_line", 1)),
+            is_exported=bool(e.get("is_exported", False)),
+            is_deprecated=bool(e.get("is_deprecated", False)),
+            in_cfg_test=bool(e.get("in_cfg_test", False)),
+            in_fn_body=bool(e.get("in_fn_body", False)),
+        )
+        for e in _iter_dict_list(raw, "macros")
+    )
+    return consts, mods, uses, macros
+
+
+def _decode_symbol_index(raw: Mapping[str, object]) -> RustSymbolIndex:
+    enums, traits, impls, type_aliases = _decode_type_and_trait_symbols(raw)
+    consts, mods, uses, macros = _decode_item_symbols(raw)
+    return RustSymbolIndex(
+        parse_ok=bool(raw.get("parse_ok", False)),
+        crate_attrs=_decode_crate_attrs(raw.get("crate_attrs")),
+        functions=_decode_fn_symbols(raw),
+        structs=_decode_struct_symbols(raw),
+        enums=enums,
+        traits=traits,
+        impls=impls,
+        type_aliases=type_aliases,
+        consts=consts,
+        mods=mods,
+        uses=uses,
+        macros=macros,
+    )

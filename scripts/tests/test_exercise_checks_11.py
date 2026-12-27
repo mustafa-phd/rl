@@ -287,11 +287,5 @@ class TestWaveBUnified12LevelDrillAntiSpoilers(unittest.TestCase):
             verify_course.verify_cross_level_drill_anti_spoilers(root, pass_errors)
             self.assertEqual(pass_errors, [])
 
-    def test_real_repo_passes_unified_12_level_drill_anti_spoilers(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_cross_level_drill_anti_spoilers(repo_root, errors)
-        self.assertEqual(errors, [])
-
 if __name__ == "__main__":
     unittest.main()

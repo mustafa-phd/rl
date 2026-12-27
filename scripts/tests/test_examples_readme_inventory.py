@@ -161,13 +161,6 @@ class ExamplesReadmeCatalogParityTests(unittest.TestCase):
             verify_exercises_catalog_subcrate_parity(root, errs_ok)
             self.assertEqual(errs_ok, [])
 
-    def test_real_repo_passes_all_catalog_parity_checks(self) -> None:
-        errs: list[str] = []
-        verify_examples_reverse_pub_mod_coverage(REPO_ROOT, errs)
-        verify_examples_lesson_range_parity(REPO_ROOT, errs)
-        verify_exercises_catalog_subcrate_parity(REPO_ROOT, errs)
-        self.assertEqual(errs, [])
-
 
 if __name__ == "__main__":
     unittest.main()

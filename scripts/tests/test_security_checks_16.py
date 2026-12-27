@@ -80,12 +80,6 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertIn("DurableQueue", errors[0])
             self.assertIn("durable-naming-honesty lint", errors[0])
 
-    def test_real_repo_passes_durable_persistent_honesty(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_durable_persistent_honesty(repo_root, errors)
-        self.assertEqual(errors, [])
-
     def test_examples_readme_inventory_detects_missing_phantom_and_stale_count(self) -> None:
         from verifier.cargo_checks import verify_examples_readme_inventory
 
@@ -130,14 +124,6 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertTrue(any("phantom-z" in e and "phantom" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("claims 9" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("claims 8" in e for e in bad_errors), bad_errors)
-
-    def test_real_repo_passes_examples_readme_inventory(self) -> None:
-        from verifier.cargo_checks import verify_examples_readme_inventory
-
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_examples_readme_inventory(repo_root, errors)
-        self.assertEqual(errors, [])
 
     def test_rust_files_reject_legacy_addr_of_macros_and_allow_raw_borrows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,12 +186,21 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "lib.rs"
             ex09_file.parent.mkdir(parents=True, exist_ok=True)
             ex09_text = (
-                'const C: &str = "DEFAULT_MAX_TOKEN_AGE_SECS max_token_age_secs TokenLifetimeExceeded";\n'
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 900;\n"
+                "pub struct TokenCfg { pub max_token_age_secs: u64 }\n"
+                "pub enum TokenError { TokenLifetimeExceeded }\n"
             )
             ex09_file.write_text(ex09_text, encoding="utf-8")
             ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
             ex09_tests.parent.mkdir(parents=True, exist_ok=True)
-            ex09_tests.write_text(ex09_text, encoding="utf-8")
+            ex09_tests.write_text(
+                "fn _test_tokens() {\n"
+                "    let _ = DEFAULT_MAX_TOKEN_AGE_SECS;\n"
+                "    let max_token_age_secs = 60u64;\n"
+                "    let _ = (max_token_age_secs, TokenError::TokenLifetimeExceeded);\n"
+                "}\n",
+                encoding="utf-8",
+            )
 
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)

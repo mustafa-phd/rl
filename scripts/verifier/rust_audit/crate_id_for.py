@@ -11,101 +11,12 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from verifier.snapshot import RepoSnapshot, get_active_snapshot
 
 from .rust_comment_span import (
-    RustCommentSpan, RustConstSymbol, RustLexResult, RustMacroSymbol, RustModSymbol,
-    RustSymbolIndex, RustUseSymbol, compute_line_ranges,
+    RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
 )
 from .close_snapshot_audit import (
-    _decode_crate_attrs, _decode_fn_symbols, _decode_lex_result, _decode_struct_symbols,
-    _decode_type_and_trait_symbols, _iter_dict_list, _opt_str, _str_tuple,
+    _decode_item_symbols, _decode_lex_result, _decode_symbol_index,
     run_ex_guard_audit_batch,
 )
-
-
-def _decode_item_symbols(
-    raw: Mapping[str, object],
-) -> Tuple[
-    Tuple[RustConstSymbol, ...],
-    Tuple[RustModSymbol, ...],
-    Tuple[RustUseSymbol, ...],
-    Tuple[RustMacroSymbol, ...],
-]:
-    consts = tuple(
-        RustConstSymbol(
-            name=str(e.get("name", "")),
-            kind=str(e.get("kind", "const")),
-            visibility=str(e.get("visibility", "private")),
-            ty=str(e.get("ty", "")),
-            expr=str(e.get("expr", "")),
-            start_line=int(e.get("start_line", 1)),
-            end_line=int(e.get("end_line", 1)),
-            is_deprecated=bool(e.get("is_deprecated", False)),
-            has_global_allocator=bool(e.get("has_global_allocator", False)),
-            in_cfg_test=bool(e.get("in_cfg_test", False)),
-            in_fn_body=bool(e.get("in_fn_body", False)),
-            in_trait_or_trait_impl=bool(e.get("in_trait_or_trait_impl", False)),
-        )
-        for e in _iter_dict_list(raw, "consts")
-    )
-    mods = tuple(
-        RustModSymbol(
-            name=str(e.get("name", "")),
-            visibility=str(e.get("visibility", "private")),
-            start_line=int(e.get("start_line", 1)),
-            end_line=int(e.get("end_line", 1)),
-            is_inline=bool(e.get("is_inline", False)),
-            forbids_unsafe=bool(e.get("forbids_unsafe", False)),
-            path_attr=_opt_str(e.get("path_attr")),
-            has_cfg_not_test=bool(e.get("has_cfg_not_test", False)),
-            is_deprecated=bool(e.get("is_deprecated", False)),
-            in_cfg_test=bool(e.get("in_cfg_test", False)),
-            in_fn_body=bool(e.get("in_fn_body", False)),
-        )
-        for e in _iter_dict_list(raw, "mods")
-    )
-    uses = tuple(
-        RustUseSymbol(
-            visibility=str(e.get("visibility", "private")),
-            start_line=int(e.get("start_line", 1)),
-            end_line=int(e.get("end_line", 1)),
-            tree=str(e.get("tree", "")),
-            imported_names=_str_tuple(e.get("imported_names")),
-            in_cfg_test=bool(e.get("in_cfg_test", False)),
-            in_fn_body=bool(e.get("in_fn_body", False)),
-        )
-        for e in _iter_dict_list(raw, "uses")
-    )
-    macros = tuple(
-        RustMacroSymbol(
-            name=str(e.get("name", "")),
-            start_line=int(e.get("start_line", 1)),
-            end_line=int(e.get("end_line", 1)),
-            is_exported=bool(e.get("is_exported", False)),
-            is_deprecated=bool(e.get("is_deprecated", False)),
-            in_cfg_test=bool(e.get("in_cfg_test", False)),
-            in_fn_body=bool(e.get("in_fn_body", False)),
-        )
-        for e in _iter_dict_list(raw, "macros")
-    )
-    return consts, mods, uses, macros
-
-
-def _decode_symbol_index(raw: Mapping[str, object]) -> RustSymbolIndex:
-    enums, traits, impls, type_aliases = _decode_type_and_trait_symbols(raw)
-    consts, mods, uses, macros = _decode_item_symbols(raw)
-    return RustSymbolIndex(
-        parse_ok=bool(raw.get("parse_ok", False)),
-        crate_attrs=_decode_crate_attrs(raw.get("crate_attrs")),
-        functions=_decode_fn_symbols(raw),
-        structs=_decode_struct_symbols(raw),
-        enums=enums,
-        traits=traits,
-        impls=impls,
-        type_aliases=type_aliases,
-        consts=consts,
-        mods=mods,
-        uses=uses,
-        macros=macros,
-    )
 
 
 def _canonical_cache_key(code: str) -> str:
@@ -208,7 +119,7 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "typestate_builder_option", "token_issuer_secret", "invariant_zeroize_guard",
     "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "prod_panics",
     "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
-    "level11_slsa_gate", "canonical_ed25519_key",
+    "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy",
 )
 
 
@@ -385,6 +296,65 @@ def _shift_spans(raw_spans: object, removed: Sequence[Tuple[int, int]], new_len:
     ]
 
 
+def _populate_comment_stripped_lex_cache(
+    orig_text: str,
+    decoded_lex: RustLexResult,
+    lex_by_text: Dict[str, RustLexResult],
+) -> None:
+    """Derive and cache `strip_line_comments(orig_text)` lex results in memory with zero extra IPC."""
+    if not decoded_lex.comment_spans:
+        return
+    out: List[str] = []
+    removed_ranges: List[Tuple[int, int]] = []
+    pos = 0
+    for cspan in decoded_lex.comment_spans:
+        if cspan.start > pos:
+            out.append(orig_text[pos : cspan.start])
+        if cspan.is_block:
+            nl_count = cspan.text.count("\n")
+            repl = ("\n" * nl_count) if nl_count else " "
+            out.append(repl)
+            repl_len = len(repl)
+        else:
+            repl_len = 0
+        if cspan.start + repl_len < cspan.end:
+            removed_ranges.append((cspan.start + repl_len, cspan.end))
+        pos = cspan.end
+    if pos < len(orig_text):
+        out.append(orig_text[pos:])
+    stripped_text = "".join(out)
+    stripped_canon = _canonical_cache_key(stripped_text)
+    if stripped_canon in lex_by_text:
+        return
+    shift = _build_offset_shifter(removed_ranges, len(stripped_text))
+    shifted_literals = tuple(
+        (ns, ne)
+        for s, e in decoded_lex.literal_spans
+        for ns, ne in ((shift(s), shift(e)),)
+        if ne > ns
+    )
+    shifted_attrs = tuple(
+        (ns, ne)
+        for s, e in decoded_lex.attr_spans
+        for ns, ne in ((shift(s), shift(e)),)
+        if ne > ns
+    )
+    stripped_masked = _blank_spans_preserving_newlines(stripped_text, shifted_literals)
+    stripped_lex = RustLexResult(
+        source=stripped_text,
+        masked_code=stripped_masked,
+        comment_spans=(),
+        literal_spans=shifted_literals,
+        attr_spans=shifted_attrs,
+        line_ranges=compute_line_ranges(stripped_text),
+    )
+    lex_by_text.setdefault(stripped_canon, stripped_lex)
+    lex_by_text.setdefault(
+        _canonical_cache_key(stripped_masked),
+        _make_masked_self_lex(stripped_lex),
+    )
+
+
 def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     """Batch-lex, inspect, and AST-audit all `.rs` files in `snap` with ONE `ex-guard-audit` call."""
     if snap in _SNAPSHOT_LEX_CACHE:
@@ -433,9 +403,14 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
                     _canonical_cache_key(decoded_lex.masked_code),
                     _make_masked_self_lex(decoded_lex),
                 )
+                _populate_comment_stripped_lex_cache(orig_text, decoded_lex, lex_by_text)
             raw_insp = item.get("exercise_inspect")
             if isinstance(raw_insp, dict):
                 insp_by_text.setdefault(canon, raw_insp)
+                if decoded_lex is not None:
+                    insp_by_text.setdefault(
+                        _canonical_cache_key(decoded_lex.masked_code), raw_insp
+                    )
             raw_sym = item.get("symbol_index")
             if isinstance(raw_sym, dict):
                 sym_by_text.setdefault(canon, _decode_symbol_index(raw_sym))
@@ -474,6 +449,9 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
                             raw_insp.get("cfg_test_spans", []), removed, len(doc_text)
                         )
                         insp_by_text.setdefault(doc_canon, doc_insp)
+                        insp_by_text.setdefault(
+                            _canonical_cache_key(doc_lex.masked_code), doc_insp
+                        )
                         _populate_cfg_test_stripped_cache(
                             doc_text,
                             doc_lex,

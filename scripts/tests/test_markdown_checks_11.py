@@ -150,17 +150,6 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             verify_course.verify_level_quality_guardrails(l5_1b, jammed_text, root, q_errors)
             self.assertTrue(any("jammed-line lint" in e for e in q_errors), q_errors)
 
-    def test_real_repo_passes_starter_lab_no_facade_links(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        for md_file in sorted(repo_root.glob("level-*/*.md")):
-            if md_file.name == "README.md":
-                continue
-            verify_course.verify_starter_lab_no_facade_links(
-                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
-            )
-        self.assertEqual(errors, [])
-
     def test_level10_concept_first_headings_for_all_fenced_blocks_and_readme(self) -> None:
         # Positive: all 6 real Level 10 Markdown files (including README.md) pass
         real_root = pathlib.Path(__file__).resolve().parents[2]

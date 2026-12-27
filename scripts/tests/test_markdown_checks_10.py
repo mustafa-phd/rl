@@ -161,20 +161,6 @@ class TestLetUnderscoreDropMythGuardrail(unittest.TestCase):
             verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
             self.assertEqual(rs_errors, [])
 
-    def test_real_repo_passes_let_underscore_drop_myth(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        for target in (
-            repo_root / "level-04-concurrency-and-tokio" / "05-tokio-runtime-patterns-and-pitfalls.md",
-            repo_root / "level-04-concurrency-and-tokio" / "05b-durable-queues-and-graceful-workers.md",
-            repo_root / "examples" / "level-04-tokio" / "src" / "blocking_isolation.rs",
-            repo_root / "exercises" / "ex-04-atomics" / "src" / "tokio_patterns.rs",
-        ):
-            verify_course.verify_let_underscore_drop_myth(
-                target, target.read_text(encoding="utf-8"), repo_root, errors
-            )
-        self.assertEqual(errors, [])
-
 class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
     def test_flags_garbled_randomize_and_arabic_reactor_in_level_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -467,17 +453,6 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
             ),
             [],
         )
-
-    def test_real_repo_passes_cross_level_concept_manifest(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        for md_file in sorted(repo_root.glob("level-*/*.md")):
-            if md_file.name == "README.md":
-                continue
-            verify_course.verify_pedagogical_ordering(
-                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
-            )
-        self.assertEqual(errors, [])
 
 if __name__ == "__main__":
     unittest.main()

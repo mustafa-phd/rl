@@ -36,7 +36,7 @@ jobs:
         run: cargo fetch --locked --manifest-path tools/rl-snippet-externs/Cargo.toml
 
       - name: Run course verifier unit tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        run: python3 scripts/run_verifier_tests.py --tier all
 
       - name: Run course verification
         run: python3 scripts/verify_course.py --strict-source-urls --check-drill-stub-rejection --check-starter-fail --strict-pedagogy-all

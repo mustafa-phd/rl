@@ -112,12 +112,6 @@ class TestBftNoHardcodedSafetyPreservedGuardrail(unittest.TestCase):
             verify_course.verify_bft_no_hardcoded_safety_preserved(root, errors)
             self.assertEqual(errors, [])
 
-    def test_real_repo_passes_bft_no_hardcoded_safety_preserved(self) -> None:
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        errors: list[str] = []
-        verify_course.verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
-        self.assertEqual(errors, [])
-
 class TestWave2B1SecurityGuardrails(unittest.TestCase):
     def test_cache_key_policy_rejects_raw_bool_field(self) -> None:
         code = (

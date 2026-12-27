@@ -479,7 +479,9 @@ class TestWave2DPermanentRatchets(unittest.TestCase):
             self.assertTrue(any("seen_fragment" in e for e in xdp_errs), xdp_errs)
             self.assertTrue(any("ICMP_MIN_HLEN = 4" in e for e in xdp_errs), xdp_errs)
 
-            good_xdp = "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n"
+            from tests._fixtures import build_l10_04_xdp_good_md
+
+            good_xdp = build_l10_04_xdp_good_md(include_parse_l2_l3=False)
             ok_xdp_errs: list[str] = []
             verify_course.verify_level10_parity_guardrails(l10_04, good_xdp, root, ok_xdp_errs)
             self.assertEqual(ok_xdp_errs, [])

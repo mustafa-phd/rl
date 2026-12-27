@@ -54,12 +54,6 @@ class TestWave9GZeroizeManifestHygiene(unittest.TestCase):
             },
         )
 
-    def test_real_repo_passes_manifest_hygiene(self) -> None:
-        errors: list[str] = []
-        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
-            verify_workspace_manifest_hygiene(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_dropping_zeroize_on_each_direct_crypto_crate_fails(self) -> None:
         for crate in ZEROIZE_REQUIRED_CRYPTO_CRATES:
             with self.subTest(crypto_crate=crate), tempfile.TemporaryDirectory() as tmp:
@@ -312,19 +306,6 @@ class TestWave9GWorkspaceWideProdPanicsAndEd25519(unittest.TestCase):
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("examples/arbitrary-auth-crate/src/verify.rs", errors[0])
             self.assertIn("verify_eddsa_raw", errors[0])
-
-    def test_real_repo_passes_workspace_wide_prod_panics_and_ed25519(self) -> None:
-        ed_errors: list[str] = []
-        with use_snapshot(RepoSnapshot.build(REPO_ROOT)):
-            verify_canonical_ed25519_key_guardrails(REPO_ROOT, ed_errors)
-        self.assertEqual(ed_errors, [])
-
-        arena_path = REPO_ROOT / "examples" / "level-08-performance" / "src" / "arena.rs"
-        arena_errors: list[str] = []
-        verify_rust_file_security_drift_guardrails(
-            arena_path, arena_path.read_text(encoding="utf-8"), REPO_ROOT, arena_errors
-        )
-        self.assertEqual(arena_errors, [])
 
 
 if __name__ == "__main__":

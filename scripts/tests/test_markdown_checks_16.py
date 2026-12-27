@@ -206,16 +206,9 @@ class TestWave5Seat1Level10GuardrailsAndOptionalCratesSync(unittest.TestCase):
             verify_course.verify_level10_parity_guardrails(md4, bad_l4, root, errs4)
             self.assertTrue(any("level10-xdp-parity lint" in e and "rem % 8 != 0" in e for e in errs4), errs4)
 
-            good_l4 = (
-                "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n\n"
-                "```rust,ignore\n"
-                "fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, u16), ()> {\n"
-                "    let (mf, rem) = (true, 16usize);\n"
-                "    if mf && (rem == 0 || rem % 8 != 0) { return Err(()); }\n"
-                "    Ok((6, rem as u16))\n"
-                "}\n"
-                "```\n"
-            )
+            from tests._fixtures import build_l10_04_xdp_good_md
+
+            good_l4 = build_l10_04_xdp_good_md(include_parse_l2_l3=True)
             ok_errs4: list[str] = []
             verify_course.verify_level10_parity_guardrails(md4, good_l4, root, ok_errs4)
             self.assertEqual(ok_errs4, [])
