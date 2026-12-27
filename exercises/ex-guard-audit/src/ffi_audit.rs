@@ -1,5 +1,7 @@
 //! وضع فحص كتل FFI (`Item::ForeignMod`) ودوال التصدير (`extern "C" fn`) عبر `syn` 2 AST لـ Rust 2024.
 
+mod infallible;
+mod type_layout;
 mod unwind;
 
 use std::collections::{HashMap, HashSet};
@@ -10,12 +12,14 @@ use ex_guard_kit::ast::{
     ItemWalkOptions, ParsedSource, ReachableEvent, attrs_is_false_in_prod, attrs_is_test_only,
     pat_binds_ident, walk_expanded_items, walk_reachable_block, walk_reachable_expr,
 };
+use infallible::method_name_is_infallible;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, BinOp, Block, Expr, FnArg, ForeignItem, GenericArgument, Item, ItemFn, Lit, Meta,
-    PathArguments, ReturnType, Stmt, Type, UnOp,
+    Attribute, BinOp, Block, Expr, FnArg, ForeignItem, Item, ItemFn, Lit, Meta, ReturnType, Stmt,
+    Type, UnOp,
 };
+use type_layout::is_ffi_safe_type;
 use unwind::{
     is_genuine_catch_unwind, stmt_shadows_catch_unwind, unwrap_pg, use_tree_shadows_catch_unwind,
 };
@@ -357,106 +361,6 @@ fn attrs_doc_matches(attrs: &[Attribute], needles: &[&str]) -> bool {
     })
 }
 
-#[rustfmt::skip]
-const FFI_SAFE_PRIMITIVES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-    "f32", "f64", "bool", "c_char", "c_schar", "c_uchar", "c_short", "c_ushort", "c_int",
-    "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_float", "c_double",
-    "c_void", "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
-];
-
-#[rustfmt::skip]
-const NON_FFI_STD_TYPES: &[&str] = &[
-    "String", "Vec", "Box", "Result", "str", "char", "CStr", "CString", "OsStr", "OsString",
-    "Path", "PathBuf", "HashMap", "BTreeMap", "Arc", "Rc", "Cow",
-];
-
-#[rustfmt::skip]
-const INFALLIBLE_METHODS: &[&str] = &[
-    "swap_bytes", "rotate_left", "rotate_right", "to_be", "to_le", "from_be", "from_le",
-    "count_ones", "count_zeros", "leading_zeros", "trailing_zeros", "cast_unsigned",
-    "cast_signed", "is_null", "is_aligned", "cast", "unwrap_or", "map_or",
-];
-
-fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    if d > 8 {
-        return false;
-    }
-    match ty {
-        Type::Never(_) | Type::Ptr(_) => true,
-        Type::Tuple(t) => t.elems.is_empty(),
-        Type::Paren(p) => is_ffi_safe_type(&p.elem, ctx, d + 1),
-        Type::Group(g) => is_ffi_safe_type(&g.elem, ctx, d + 1),
-        Type::Reference(r) => {
-            !matches!(
-                r.elem.as_ref(),
-                Type::Slice(_) | Type::TraitObject(_) | Type::ImplTrait(_)
-            ) && is_ffi_safe_type(&r.elem, ctx, d + 1)
-        }
-        Type::BareFn(bf) => is_ffi_safe_bare_fn(bf, ctx, d + 1),
-        Type::Path(tp) => is_ffi_safe_type_path(tp, ctx, d + 1),
-        _ => false,
-    }
-}
-
-fn is_ffi_safe_bare_fn(bf: &syn::TypeBareFn, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let foreign = bf
-        .abi
-        .as_ref()
-        .is_some_and(|a| a.name.as_ref().is_none_or(|s| s.value() != "Rust"));
-    let out_ok = match &bf.output {
-        ReturnType::Default => true,
-        ReturnType::Type(_, ret) => is_ffi_safe_type(ret, ctx, d + 1),
-    };
-    foreign
-        && out_ok
-        && bf
-            .inputs
-            .iter()
-            .all(|a| is_ffi_safe_type(&a.ty, ctx, d + 1))
-}
-
-fn is_ffi_safe_type_path(tp: &syn::TypePath, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let (None, Some(last)) = (&tp.qself, tp.path.segments.last()) else {
-        return false;
-    };
-    let id = last.ident.to_string();
-    if id == "Option" {
-        return is_ffi_safe_option_arg(&last.arguments, ctx, d + 1);
-    }
-    if id == "NonNull" || FFI_SAFE_PRIMITIVES.contains(&id.as_str()) {
-        return true;
-    }
-    if NON_FFI_STD_TYPES.contains(&id.as_str()) {
-        return false;
-    }
-    ctx.local_aliases.get(&id).map_or_else(
-        || ctx.local_repr_safe.get(&id).copied().unwrap_or(true),
-        |a| is_ffi_safe_type(a, ctx, d + 1),
-    )
-}
-
-fn is_ffi_safe_option_arg(args: &PathArguments, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let PathArguments::AngleBracketed(ab) = args else {
-        return false;
-    };
-    match ab.args.first() {
-        Some(GenericArgument::Type(Type::BareFn(bf))) => is_ffi_safe_bare_fn(bf, ctx, d + 1),
-        Some(GenericArgument::Type(inner @ Type::Reference(_))) => {
-            is_ffi_safe_type(inner, ctx, d + 1)
-        }
-        Some(GenericArgument::Type(Type::Path(tp))) => tp.path.segments.last().is_some_and(|l| {
-            let id = l.ident.to_string();
-            id == "NonNull"
-                || ctx
-                    .local_aliases
-                    .get(&id)
-                    .is_some_and(|a| is_ffi_safe_type(a, ctx, d + 1))
-        }),
-        _ => false,
-    }
-}
-
 fn call_is_safe_helper(ec: &syn::ExprCall, ctx: &FileFfiContext<'_>) -> bool {
     #[rustfmt::skip]
     const SAFE: &[&str] = &["Ok", "Err", "Some", "AssertUnwindSafe", "null", "null_mut", "size_of", "align_of"];
@@ -533,7 +437,7 @@ fn unwind_event_action(
 #[rustfmt::skip]
 fn is_infallible_expr(e: &Expr) -> bool {
     match e {
-        Expr::Unary(u) => matches!(u.op, UnOp::Not(_)) || (matches!(u.op, UnOp::Neg(_)) && matches!(*u.expr, Expr::Lit(_))),
+        Expr::Unary(u) => matches!(u.op, UnOp::Not(_)) || (matches!(u.op, UnOp::Neg(_)) && matches!(unwrap_pg(&u.expr), Expr::Lit(_))),
         Expr::Binary(b) => matches!(b.op, BinOp::BitXor(_) | BinOp::BitAnd(_) | BinOp::BitOr(_) | BinOp::And(_) | BinOp::Or(_)
             | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)),
         _ => matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Paren(_) | Expr::Group(_) | Expr::Cast(_)
@@ -541,12 +445,4 @@ fn is_infallible_expr(e: &Expr) -> bool {
             | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
             | Expr::ForLoop(_) | Expr::Match(_)),
     }
-}
-
-fn method_name_is_infallible(mc: &syn::ExprMethodCall) -> bool {
-    const PFX: &[&str] = &["wrapping_", "saturating_", "checked_", "overflowing_"];
-    let n = mc.method.to_string();
-    (n == "clamp" && mc.args.len() == 2 && mc.args.iter().all(|a| matches!(a, Expr::Lit(_))))
-        || PFX.iter().any(|p| n.starts_with(p))
-        || INFALLIBLE_METHODS.contains(&n.as_str())
 }
