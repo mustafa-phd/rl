@@ -12,6 +12,7 @@ from verifier.core import (
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
 )
+from verifier.snapshot import is_course_track_dir
 
 from .lesson_readme_backlink import (
     _append_lesson_safety_finding, _has_lesson_uncoded_compile_fail_marker,
@@ -300,7 +301,7 @@ def verify_external_snippet_hygiene(
        `::prelude::*` imports contribute only explicitly allowlisted prelude helper symbols).
     """
     rel = md_file.relative_to(repo_root)
-    if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
+    if not (rel.parts and is_course_track_dir(rel.parts[0]) and rel.suffix == ".md"):
         return
 
     masked_blocks = [lex_rust2024_via_audit(blk.body).masked_code for blk in rust_blocks]

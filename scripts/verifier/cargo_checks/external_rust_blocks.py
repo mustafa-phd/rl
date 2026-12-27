@@ -18,7 +18,7 @@ from verifier.core import (
     _parse_workspace_members, _rustc_worker_count,
 )
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import snapshot_read_text
+from verifier.snapshot import is_course_lesson_path, is_course_track_readme, snapshot_read_text
 
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, _EXT_IDENT_RE, _OPTIONAL_NON_WORKSPACE_CRATES,
@@ -149,7 +149,7 @@ def verify_root_manifest_paths(
 ) -> None:
     """Reject parent-relative `--manifest-path ../`, `../examples/*.sh`, and `cd level-NN-...` in level docs."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+    if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
 
     is_level_readme = rel.name == "README.md"

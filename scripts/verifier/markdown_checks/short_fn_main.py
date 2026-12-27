@@ -11,6 +11,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
+from verifier.snapshot import is_course_lesson_path
 
 from .bincode_ban_markdown import _LESSON_01_TARGET_REL, _PEDAGOGICAL_SHORT_FN_MAIN_RE
 from .level01_02_pedagogy_tables import _has_trailing_output_comment
@@ -47,9 +48,7 @@ def verify_short_fn_main_wrappers(
     """
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
 
     is_level_01 = rel.parts[0].startswith("level-01-")

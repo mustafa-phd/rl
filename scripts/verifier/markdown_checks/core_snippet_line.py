@@ -12,6 +12,7 @@ from verifier.core import (
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.snapshot import is_course_lesson_path
 
 from .short_fn_main import (
     _HORIZONTAL_RULE_LINE_RE, _LEVEL06_CURL_STEP_HEADING_RE, _OPTIONAL_APPENDIX_HEADING_RE,
@@ -32,12 +33,10 @@ def verify_core_snippet_line_cap(
     max_non_empty_lines: int = _REBUILT_OPENING_MAX_NON_EMPTY_LINES,
 ) -> None:
     """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, challenge,
-    and `<details>` / `<details open>` Rust blocks across Levels 1-12 (appendix blocks
+    and `<details>` / `<details open>` Rust blocks across all course tracks (appendix blocks
     are enforced at the same `<= 15` cap by `verify_appendix_snippet_guardrails`)."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     effective_max = max_non_empty_lines
@@ -73,12 +72,10 @@ def verify_per_section_four_step_flow(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify every main-body `## ` teaching section across Levels 1-12 introduces concept
+    """Verify every main-body `## ` teaching section across all course tracks introduces concept
     prose before its first Rust snippet (rejecting divider/comment/blockquote-only headers)."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -128,9 +125,7 @@ def verify_post_code_walkthroughs(
     """Require a post-code Arabic walkthrough after every positive main-body and appendix Rust block
     instead of jumping directly to the next Markdown heading or fenced code block."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     lines = text.splitlines()
@@ -179,9 +174,7 @@ def verify_main_body_table_lead_ins(
 ) -> None:
     """Require an Arabic framing lead-in sentence between headings and main-body Markdown tables."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     prose_lines = list(strip_fenced_blocks_for_links(text))
@@ -355,11 +348,9 @@ def verify_appendix_snippet_guardrails(
     max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
 ) -> None:
     """Enforce permanent appendix Rust block line cap (`<= 15` non-empty lines, including
-    `<details>` blocks) and anti-golfing (zero jammed multi-statement lines) across all 12 levels."""
+    `<details>` blocks) and anti-golfing (zero jammed multi-statement lines) across all course tracks."""
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
-        return
-    if not rel.parts[0].startswith("level-"):
+    if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
     effective_max = max_lines

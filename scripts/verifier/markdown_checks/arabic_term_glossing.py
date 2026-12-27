@@ -7,6 +7,7 @@ import re
 from typing import List, Tuple
 
 from verifier.core import snapshot_read_text, strip_fenced_blocks_for_links
+from verifier.snapshot import is_course_lesson_path, is_course_track_readme
 
 from .arabic_glossary_registry import (
     TRACKED_GLOSSARY_TERMS,
@@ -30,13 +31,15 @@ _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
 
 
 def _is_glossing_target(rel: pathlib.PurePath) -> bool:
-    """Return True for root README.md, level-*/README.md, and level-* lesson markdown files."""
+    """Return True for root README.md, track READMEs, and course lesson markdown files."""
     if rel.suffix != ".md":
         return False
     if len(rel.parts) == 1:
         return rel.name == "README.md"
-    if len(rel.parts) == 2 and rel.parts[0].startswith("level-"):
-        return rel.name == "README.md" or bool(_LESSON_FILENAME_RE.match(rel.name))
+    if is_course_track_readme(rel):
+        return True
+    if is_course_lesson_path(rel):
+        return bool(_LESSON_FILENAME_RE.match(rel.name))
     return False
 
 

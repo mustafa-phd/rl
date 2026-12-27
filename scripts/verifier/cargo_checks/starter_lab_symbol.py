@@ -12,8 +12,13 @@ from verifier.core import (
     _parse_fence_open, extract_fenced_blocks,
     strip_fenced_blocks_for_links,
 )
-from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
-from verifier.snapshot import get_active_snapshot, snapshot_read_text, snapshot_resolved_root
+from verifier.rust_audit import (
+    get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
+)
+from verifier.snapshot import (
+    get_active_snapshot, is_course_lesson_path, snapshot_iter_rs_files,
+    snapshot_read_text, snapshot_resolved_root,
+)
 
 from .miri_block import (
     CrateSymbolIndex, _EXERCISE_README_ROW_CRATE_RE, _MARKDOWN_LINK_SPAN_RE,
@@ -35,15 +40,12 @@ def verify_starter_lab_symbol_parity(
     crate_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols in `Starter Lab` callouts exist in the
-    linked `exercises/<crate>/` crate."""
+    linked `exercises/<crate>/` crate, and block `<details>` starter-function leaks."""
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.suffix != ".md"
-        or rel.name == "README.md"
-    ):
+    if not is_course_lesson_path(rel):
         return
+
+    verify_challenge_details_starter_fn_leaks(file_path, text, repo_root, errors)
 
     lines = strip_fenced_blocks_for_links(text)
     n = len(lines)
@@ -246,12 +248,7 @@ def verify_example_link_symbol_parity(
     validate symbols strictly against the linked formal `.rs` file(s) without masking drift via
     inline lesson blocks."""
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.suffix != ".md"
-        or rel.name == "README.md"
-    ):
+    if not is_course_lesson_path(rel):
         return
 
     lesson_rust_syms = _collect_lesson_rust_block_symbols(text)
@@ -405,3 +402,99 @@ _EXAMPLES_README_COUNT_HEADING_RE = re.compile(r"\(\s*(\d+)\s*حزمة\s*\)")
 
 
 _EXAMPLES_README_COUNT_PROSE_RE = re.compile(r"الحزم\s+الـ\s*(\d+)")
+
+_STARTER_FN_MAP_CACHE: Dict[int, Dict[str, List[str]]] = {}
+
+
+def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[str]]:
+    """Map free `todo!()`/`unimplemented!()` starter function names in `exercises/*/src/` to paths."""
+    snap = get_active_snapshot(repo_root)
+    cache_key = id(snap) if snap is not None else None
+    if cache_key is not None and cache_key in _STARTER_FN_MAP_CACHE:
+        return _STARTER_FN_MAP_CACHE[cache_key]
+
+    exercises_dir = repo_root / "exercises"
+    starter_fns: Dict[str, List[str]] = {}
+    if exercises_dir.is_dir():
+        resolved_root = snap.resolved_root if snap is not None else snapshot_resolved_root(repo_root)
+        for rs_file in snapshot_iter_rs_files(exercises_dir):
+            try:
+                rel_posix = rs_file.relative_to(resolved_root).as_posix()
+            except ValueError:
+                rel_posix = rs_file.relative_to(repo_root).as_posix()
+            if "/src/" not in rel_posix or rel_posix.startswith("exercises/ex-guard-"):
+                continue
+            sym_idx = get_rust_symbol_index(rs_file)
+            for fn in sym_idx.functions:
+                if fn.kind == "free" and not fn.in_cfg_test and fn.has_todo_or_unimplemented:
+                    starter_fns.setdefault(fn.name, []).append(rel_posix)
+
+    if cache_key is not None:
+        _STARTER_FN_MAP_CACHE[cache_key] = starter_fns
+    return starter_fns
+
+
+def _details_disclosure_lines(text: str) -> Set[int]:
+    """Return 1-based line numbers inside `<details>...</details>` blocks."""
+    lines_in_details: Set[int] = set()
+    in_details = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        low = raw_line.lower()
+        if "<details" in low:
+            in_details = True
+        if in_details:
+            lines_in_details.add(line_no)
+        if "</details>" in low:
+            in_details = False
+    return lines_in_details
+
+
+def verify_challenge_details_starter_fn_leaks(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Block `<details>` challenge disclosures across all course tracks from defining
+    non-stub implementations of starter `todo!()` functions from `exercises/*/src/`."""
+    rel = file_path.relative_to(repo_root)
+    if not is_course_lesson_path(rel):
+        return
+    if "<details" not in text.lower():
+        return
+
+    starter_fns = _collect_exercise_starter_fn_map(repo_root)
+    if not starter_fns:
+        return
+
+    details_lines = _details_disclosure_lines(text)
+    rel_posix = rel.as_posix()
+    for block in extract_fenced_blocks(file_path, text):
+        if block.line_no not in details_lines:
+            continue
+        if not block.info_tokens or block.info_tokens[0] != "rust":
+            continue
+        if "// ❌" in block.body or "compile_fail" in block.info_tokens:
+            continue
+        sym_idx = symbol_index_via_audit(block.body)
+        if not sym_idx.parse_ok:
+            sym_idx = symbol_index_via_audit(f"fn __stitch_probe__() {{\n{block.body}\n}}\n")
+        if not sym_idx.parse_ok:
+            continue
+        seen_names: Set[str] = set()
+        for fn in sym_idx.functions:
+            if (
+                fn.kind != "free"
+                or fn.name in ("__stitch_probe__", "main")
+                or fn.has_todo_or_unimplemented
+                or fn.name in seen_names
+            ):
+                continue
+            targets = starter_fns.get(fn.name)
+            if targets:
+                seen_names.add(fn.name)
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: anti-spoiler lint: `<details>` challenge "
+                    f"disclosure defines starter exercise function `{fn.name}` "
+                    f"(matches `{', '.join(targets)}`); replace with a non-leaking challenge"
+                )
