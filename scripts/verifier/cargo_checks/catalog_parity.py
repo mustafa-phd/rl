@@ -25,9 +25,6 @@ _PROC_MACRO_TRUE_RE = re.compile(r"(?m)^\s*proc-macro\s*=\s*true\b")
 _CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*feature\s*=")
 _DOC_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 _ARABIC_SUFFIX_MAP = {"b": "ب", "c": "ج", "d": "د"}
-_LEVEL_README_MOD_SUMMARY_EXEMPTIONS: Dict[str, frozenset[str]] = {
-    "level-04-tokio": frozenset({"async_internals", "bft_dst", "blocking_isolation", "raft_dst"}),
-}
 
 
 def _extract_crate_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
@@ -172,8 +169,7 @@ def verify_examples_reverse_pub_mod_coverage(
         if lvl_readme is not None and lvl_readme.is_file():
             lvl_text = snapshot_read_text(lvl_readme)
             lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
-            exempt = _LEVEL_README_MOD_SUMMARY_EXEMPTIONS.get(crate_name, frozenset())
-            for mod_name in sorted(pub_mods - exempt):
+            for mod_name in sorted(pub_mods):
                 if not re.search(rf"\b{re.escape(mod_name)}\b", lvl_text):
                     errors.append(
                         f"{lvl_rel}: example-reverse-mod-parity lint: exported "

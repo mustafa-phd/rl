@@ -499,6 +499,44 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         errs = _check("04-injection-xss-file-upload-and-parsing.md", bad_discard)
         self.assertTrue(any("validate_upload" in e for e in errs), errs)
 
+    def test_l06_rejects_pending_order_generic_paid_order_and_braced_static_issuer(self) -> None:
+        bad_pending = "```rust\npub struct PendingOrder(pub u64, pub u32);\n```\n"
+        errs_pending = _check("05b-cache-poisoning-and-race-conditions.md", bad_pending)
+        self.assertTrue(any("pub" in e for e in errs_pending), errs_pending)
+
+        bad_generic = "```rust\npub struct PaidOrder<T>(pub T);\n```\n"
+        errs_generic = _check("05b-cache-poisoning-and-race-conditions.md", bad_generic)
+        self.assertTrue(any("pub" in e for e in errs_generic), errs_generic)
+
+        bad_issuer = "```rust\npub struct StaticIssuer { pub ok: bool }\n```\n"
+        errs_issuer = _check("02-authorization-idor-and-data-exposure.md", bad_issuer)
+        self.assertTrue(any("StaticIssuer" in e for e in errs_issuer), errs_issuer)
+
+    def test_l06_01_rejects_tuple_preceded_bool_in_login_and_step_up(self) -> None:
+        bad = (
+            "## ملحق\n\n```rust\n"
+            "mod auth_machine {\n"
+            "    pub trait PrimaryVerifier {}\n"
+            "    pub trait StepUpVerifier {}\n"
+            "    pub fn login(ctx: (u32, u32), mfa_ok: bool) -> Option<()> { let _ = ctx; mfa_ok.then_some(()) }\n"
+            "    pub fn step_up(ctx: (u32, u32), otp_ok: bool) -> Option<()> { let _ = ctx; otp_ok.then_some(()) }\n"
+            "}\n```\n"
+        )
+        errs = _check("01-authentication-identity-and-ato.md", bad)
+        self.assertTrue(any("raw `bool` gates" in e for e in errs), errs)
+
+    def test_l06_01c_rejects_logical_or_cookie_octet_tautology(self) -> None:
+        bad = (
+            "subtle::ConstantTimeEq\n\n"
+            "```rust\n"
+            "fn rot(s: &str, stored: u64, ch: u64) -> bool {\n"
+            "    let ok = s.bytes().all(|b| matches!(b, 0x21..=0x7E) && (b != b':' || b != b'\"' || b != b',' || b != b';' || b != b'\\\\'));\n"
+            "    ok && std::hint::black_box(stored ^ ch) == 0\n"
+            "}\n```\n"
+        )
+        errs = _check("01c-account-recovery-and-enterprise-identity.md", bad)
+        self.assertTrue(any("cookie-octet" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

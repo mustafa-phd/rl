@@ -103,28 +103,24 @@ def verify_compile_fail_doctests(
     if not doctests:
         return
 
-    coded_doctests: List[CompileFailDoctest] = []
+    runnable_doctests: List[CompileFailDoctest] = []
     for dt in doctests:
         rel = dt.file_path.relative_to(repo_root).as_posix()
-        if not dt.expected_codes:
-            if dt.allow_uncoded:
-                if verbose:
-                    print(f"  [OK uncoded compile_fail doctest] {rel}:{dt.line_no}")
-            else:
-                errors.append(
-                    f"{rel}:{dt.line_no}: bare `compile_fail` doctest without pinned E#### error code; "
-                    "pin the expected error code (e.g. ```compile_fail,E0277) or annotate an intentionally "
-                    "uncoded diagnostic with `/// verify: uncoded-compile-fail` (or `//! verify: uncoded-compile-fail`) "
-                    "immediately above the fence"
-                )
+        if not dt.expected_codes and not dt.allow_uncoded:
+            errors.append(
+                f"{rel}:{dt.line_no}: bare `compile_fail` doctest without pinned E#### error code; "
+                "pin the expected error code (e.g. ```compile_fail,E0277) or annotate an intentionally "
+                "uncoded diagnostic with `/// verify: uncoded-compile-fail` (or `//! verify: uncoded-compile-fail`) "
+                "immediately above the fence"
+            )
             continue
-        coded_doctests.append(dt)
+        runnable_doctests.append(dt)
 
-    if not coded_doctests:
+    if not runnable_doctests:
         return
 
     grouped: Dict[Optional[pathlib.Path], List[Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = {}
-    for dt in coded_doctests:
+    for dt in runnable_doctests:
         owner = _find_owning_crate_and_workspace(dt.file_path, repo_root)
         if owner is None:
             grouped.setdefault(None, []).append((dt, None))

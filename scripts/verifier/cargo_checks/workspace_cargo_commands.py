@@ -487,6 +487,8 @@ def verify_workspace_manifest_hygiene(
     _verify_no_adhoc_auth_system_time(repo_root, errors)
     _verify_level12_docker_pin_hygiene(repo_root, errors)
     _verify_exercises_alloc_budget_coverage(repo_root, errors)
+    from .discover_featured_std import _verify_workspace_feature_matrix_ci_parity
+    _verify_workspace_feature_matrix_ci_parity(repo_root, errors)
 
 
 def _verify_exercises_alloc_budget_coverage(

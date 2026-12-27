@@ -321,6 +321,40 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("layering inversion", joined)
             self.assertIn("cross-package private import `_private_helper`", joined)
 
+    def test_rejects_ast_import_layering_inversion_and_relative_cross_package_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            core_dir = root / "scripts" / "verifier" / "core"
+            mc_dir = root / "scripts" / "verifier" / "markdown_checks"
+            core_dir.mkdir(parents=True)
+            mc_dir.mkdir(parents=True)
+            (core_dir / "bad_import.py").write_text(
+                "import verifier.rust_audit\n"
+                "from .. import markdown_checks\n\n"
+                "def run_bad() -> object:\n"
+                "    return (verifier.rust_audit, markdown_checks)\n",
+                encoding="utf-8",
+            )
+            (mc_dir / "bad_rel_priv.py").write_text(
+                "from ..core import _secret_helper\n\n"
+                "def run_rel() -> object:\n"
+                "    return _secret_helper()\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.core.bad_import import run_bad\n"
+                "from verifier.markdown_checks.bad_rel_priv import run_rel\n"
+                "run_bad()\n"
+                "run_rel()\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("must not import `verifier.rust_audit`", joined)
+            self.assertIn("must not import `verifier.markdown_checks`", joined)
+            self.assertIn("cross-package private import `_secret_helper`", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

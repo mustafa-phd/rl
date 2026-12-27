@@ -121,6 +121,7 @@ from .auth_extractor_encapsulation import (
     _SECURITY_POLICY_STRUCT_CRATE_PREFIXES, _SECURITY_POLICY_STRUCT_SUFFIXES,
     _STRUCT_PUB_FIELD_RE, _TOKEN_POLICY_STRUCT_RE, _TOKEN_SPLIT_FN_RE,
     _find_masked_params_open_paren, _match_generic_arg,
+    is_unvalidated_pending_order_input,
     verify_app_state_and_order_by_guardrails, verify_auth_extractor_encapsulation_guardrails,
     verify_no_self_attesting_provenance_structs,
     verify_primitive_security_policy_enums_and_issuer_guardrails,
