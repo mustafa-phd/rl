@@ -7,13 +7,16 @@ use std::num::NonZeroU64;
 
 mod envelope;
 mod rekey_session;
+mod replay_and_bounds;
 #[path = "aead_scratch.rs"]
 mod scratch;
 
 pub use envelope::{
     EnvelopeMutation, fuzz_envelope_encryption, fuzz_raw_untrusted_envelope_with_outcome,
 };
-pub use rekey_session::{AeadMutation, fuzz_aead_roundtrip_mutation};
+pub use rekey_session::{
+    AeadMutation, fuzz_aead_allocating_session_parity, fuzz_aead_roundtrip_mutation,
+};
 pub use scratch::FuzzKms;
 use scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch};
 

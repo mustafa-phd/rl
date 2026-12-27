@@ -1,5 +1,8 @@
 //! أهداف الاختبار العشوائي لتدوير مفاتيح الجلسة ونافذة منع الإعادة وطفرات `AES-256-GCM`.
 
+use super::replay_and_bounds::{
+    fuzz_aead_open_bounded, fuzz_aead_replay_window, new_sealer_opener,
+};
 use super::scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch};
 use crate::take_bounded_bytes;
 use arbitrary::{Arbitrary, Unstructured};
@@ -93,16 +96,6 @@ fn run_limited_epoch(
     (
         first_seq.expect("NonZeroU64 limit always seals at least one frame"),
         locked_sealer.expect("loop always reaches NonZeroU64 limit"),
-    )
-}
-
-fn new_sealer_opener(
-    key: [u8; 32],
-    iv: [u8; 12],
-) -> (aead::AeadSealer<aead::Active>, aead::AeadOpener) {
-    (
-        aead::AeadSealer::new(aead::SecretKey::new(key), aead::SecretKeyBytes::new(iv)),
-        aead::AeadOpener::new(aead::SecretKey::new(key), aead::SecretKeyBytes::new(iv)),
     )
 }
 
@@ -233,106 +226,6 @@ fn fuzz_aead_rekey_epochs(
         },
         scratch,
     );
-}
-
-fn fuzz_aead_open_bounded(
-    key_bytes: [u8; 32],
-    static_iv: [u8; 12],
-    aad: &[u8],
-    plaintext: &[u8],
-    bounded_ct: &mut Vec<u8>,
-) {
-    // تمرين AeadOpener::open_bounded (حدود CiphertextTooShort و CiphertextTooLarge وسقف usize::MAX المشبع)
-    let (bounded_sealer, mut bounded_opener) = new_sealer_opener(key_bytes, static_iv);
-    bounded_ct.clear();
-    bounded_ct.extend_from_slice(plaintext);
-    let (sample_seq, _step) = bounded_sealer
-        .seal_in_place(aad, bounded_ct)
-        .expect("fresh sealer must seal sample frame");
-    assert_eq!(
-        bounded_opener
-            .open_bounded(
-                sample_seq,
-                aad,
-                &[0u8; aead::AES_GCM_TAG_LEN - 1],
-                plaintext.len()
-            )
-            .unwrap_err(),
-        aead::AeadError::CiphertextTooShort {
-            ciphertext_len: aead::AES_GCM_TAG_LEN - 1,
-            min_ciphertext_len: aead::AES_GCM_TAG_LEN,
-        }
-    );
-    if let Some(smaller) = plaintext.len().checked_sub(1) {
-        assert_eq!(
-            bounded_opener
-                .open_bounded(sample_seq, aad, bounded_ct, smaller)
-                .unwrap_err(),
-            aead::AeadError::CiphertextTooLarge {
-                ciphertext_len: bounded_ct.len(),
-                max_ciphertext_len: smaller.saturating_add(aead::AES_GCM_TAG_LEN),
-            }
-        );
-    }
-    let opened_max = bounded_opener
-        .open_bounded(sample_seq, aad, bounded_ct, usize::MAX)
-        .expect("open_bounded with usize::MAX must saturate without overflow");
-    assert_eq!(opened_max.as_slice(), plaintext);
-}
-
-fn fuzz_aead_replay_window(key_bytes: [u8; 32], static_iv: [u8; 12], aad: &[u8]) {
-    // تمرين الاستلام غير المرتب وإزاحات ReplayWindow (>= 64 إطارًا بلا فيضان إزاحة u64 وبصفر تخصيصات)
-    const FRAME_CT_LEN: usize = 8 + aead::AES_GCM_TAG_LEN;
-    let (mut win_sealer, mut win_opener) = new_sealer_opener(key_bytes, static_iv);
-    let mut sealed_frames = [[0u8; FRAME_CT_LEN]; 70];
-    let mut frame_buf = aead::SecretStackBuf::<FRAME_CT_LEN>::new();
-    for (idx, dst) in sealed_frames.iter_mut().enumerate() {
-        frame_buf.clear();
-        frame_buf
-            .try_extend_from_slice(&(idx as u64).to_le_bytes())
-            .expect("8-byte payload fits in 24-byte stack buffer");
-        let (s, step) = win_sealer
-            .seal_in_place(aad, &mut frame_buf)
-            .expect("sealing 70 frames must succeed");
-        win_sealer = step
-            .into_active()
-            .expect("sealing 70 frames under default limit must remain Active");
-        assert_eq!(s, idx as u64);
-        dst.copy_from_slice(frame_buf.as_bytes());
-    }
-    let assert_open_ok =
-        |opener: &mut aead::AeadOpener, buf: &mut aead::SecretStackBuf<FRAME_CT_LEN>, i: usize| {
-            buf.clear();
-            buf.try_extend_from_slice(&sealed_frames[i])
-                .expect("24-byte ciphertext fits in stack buffer");
-            opener
-                .open_in_place(i as u64, aad, buf)
-                .expect("frame must open");
-            assert_eq!(buf.as_bytes(), &(i as u64).to_le_bytes());
-        };
-    let assert_replay =
-        |opener: &mut aead::AeadOpener, buf: &mut aead::SecretStackBuf<FRAME_CT_LEN>, i: usize| {
-            buf.clear();
-            buf.try_extend_from_slice(&sealed_frames[i])
-                .expect("24-byte ciphertext fits in stack buffer");
-            assert_eq!(
-                opener.open_in_place(i as u64, aad, buf).unwrap_err(),
-                aead::AeadError::ReplayDetected
-            );
-        };
-    // استلام الإطار 0 ثم القفز إلى 5 ثم الاستلام المتأخر لـ 2 داخل النافذة ورفض إعادته
-    assert_open_ok(&mut win_opener, &mut frame_buf, 0);
-    assert_open_ok(&mut win_opener, &mut frame_buf, 5);
-    assert_eq!(win_opener.highest_seq(), Some(5));
-    assert_open_ok(&mut win_opener, &mut frame_buf, 2);
-    assert_replay(&mut win_opener, &mut frame_buf, 2);
-    // قفزة >= 64 إطارًا (من 5 إلى 69: shift = 64) تصفّر البتّات القديمة وتُخرج الإطار 5 من النافذة
-    assert_open_ok(&mut win_opener, &mut frame_buf, 69);
-    assert_eq!(win_opener.highest_seq(), Some(69));
-    assert_replay(&mut win_opener, &mut frame_buf, 5);
-    // الإطار 6 (delta = 63 < 64) لا يزال ضمن حافة النافذة فيُقبل مرة واحدة ثم يُرفض عند الإعادة
-    assert_open_ok(&mut win_opener, &mut frame_buf, 6);
-    assert_replay(&mut win_opener, &mut frame_buf, 6);
 }
 
 fn fuzz_aead_rekey_and_replay_window(
@@ -493,4 +386,152 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         }
         fuzz_aead_rekey_and_replay_window(key_bytes, static_iv, aad, plaintext, scratch);
     });
+}
+
+/// هدف اختبار عشوائي للواجهتين المخصِّصتين [`aead::AeadSealer::seal`] و[`aead::AeadOpener::open`]:
+/// يتحقق من جولات الختم والفتح الصالحة، والتطابق التفاضلي مع `seal_in_place` و`open_in_place`،
+/// ورفض الإعادة والعبث والنص القصير، والانتقال الأفيني إلى `RekeyNeeded` وإعادة التوليد،
+/// وحافة [`aead::DEFAULT_MAX_PLAINTEXT_LEN`] (`64 KiB`).
+pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
+    static OVERSIZED_CT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1] =
+        [0u8; aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN + 1];
+    static MAX_PT: [u8; aead::DEFAULT_MAX_PLAINTEXT_LEN] =
+        [0x5Au8; aead::DEFAULT_MAX_PLAINTEXT_LEN];
+
+    let mut u = Unstructured::new(data);
+    let (Ok(key_bytes), Ok(static_iv), Ok(mode), Ok(aad), Ok(plaintext)) = (
+        u.arbitrary::<[u8; 32]>(),
+        u.arbitrary::<[u8; 12]>(),
+        u.arbitrary::<u8>(),
+        take_bounded_bytes(&mut u, 128),
+        take_bounded_bytes(&mut u, 256),
+    ) else {
+        return;
+    };
+
+    // 1) التطابق التفاضلي بين seal/open و seal_in_place/open_in_place + رفض الإعادة والعبث والقصير
+    let (alloc_sealer, mut alloc_opener) = new_sealer_opener(key_bytes, static_iv);
+    let (ip_sealer, mut ip_opener) = new_sealer_opener(key_bytes, static_iv);
+    let (ct, seq, step) = alloc_sealer
+        .seal(aad, plaintext)
+        .expect("AeadSealer::seal must succeed on fresh sealer");
+    let mut ip_buf = plaintext.to_vec();
+    let (ip_seq, ip_step) = ip_sealer
+        .seal_in_place(aad, &mut ip_buf)
+        .expect("AeadSealer::seal_in_place must succeed");
+    assert_eq!(
+        (seq, step.is_rekey_needed(), ct.as_slice()),
+        (ip_seq, ip_step.is_rekey_needed(), ip_buf.as_slice())
+    );
+
+    let opened = alloc_opener
+        .open(seq, aad, &ct)
+        .expect("AeadOpener::open must open ciphertext from AeadSealer::seal");
+    ip_opener
+        .open_in_place(ip_seq, aad, &mut ip_buf)
+        .expect("AeadOpener::open_in_place must match AeadOpener::open");
+    assert_eq!(opened.as_slice(), plaintext);
+    assert_eq!(opened.as_slice(), ip_buf.as_slice());
+    assert_eq!(
+        alloc_opener.open(seq, aad, &ct).unwrap_err(),
+        aead::AeadError::ReplayDetected
+    );
+
+    let mut fresh_opener = aead::AeadOpener::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    assert_eq!(
+        fresh_opener
+            .open(seq, aad, &[0u8; aead::AES_GCM_TAG_LEN - 1])
+            .unwrap_err(),
+        aead::AeadError::CiphertextTooShort {
+            ciphertext_len: aead::AES_GCM_TAG_LEN - 1,
+            min_ciphertext_len: aead::AES_GCM_TAG_LEN,
+        }
+    );
+    let mut tampered = ct.clone();
+    tampered[0] ^= 0x01;
+    assert_eq!(
+        fresh_opener.open(seq, aad, &tampered).unwrap_err(),
+        aead::AeadError::AuthenticationFailed
+    );
+    assert_eq!(fresh_opener.highest_seq(), None);
+
+    // 2) الانتقال الأفيني إلى RekeyNeeded عبر AeadSealer::with_limit + seal ثم rekey ورفض الحقبة السابقة
+    let limit = NonZeroU64::new(u64::from((mode % 4) + 1)).expect("1..=4 is non-zero");
+    let mut lim_sealer = aead::AeadSealer::with_limit(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+        limit,
+    );
+    let mut lim_opener = aead::AeadOpener::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    let mut locked = None;
+    let mut epoch1_ct = Vec::new();
+    for expected_seq in 0..limit.get() {
+        let (frame_ct, s, st) = lim_sealer
+            .seal(aad, plaintext)
+            .expect("limited seal must succeed");
+        assert_eq!(s, expected_seq);
+        assert_eq!(
+            lim_opener.open(s, aad, &frame_ct).unwrap().as_slice(),
+            plaintext
+        );
+        if expected_seq == 0 {
+            epoch1_ct = frame_ct;
+        }
+        if expected_seq + 1 == limit.get() {
+            locked = Some(
+                st.into_rekey_needed()
+                    .expect("limit must transition to RekeyNeeded"),
+            );
+            break;
+        }
+        lim_sealer = st.into_active().expect("below limit must remain Active");
+    }
+    let (mut next_key, mut next_iv) = (key_bytes, static_iv);
+    next_key[0] ^= 0x5A;
+    next_iv[0] ^= 0x3C;
+    let rekeyed_sealer = locked.expect("locked sealer").rekey(
+        aead::SecretKey::new(next_key),
+        aead::SecretKeyBytes::new(next_iv),
+    );
+    let mut rekeyed_opener = lim_opener.rekey(
+        aead::SecretKey::new(next_key),
+        aead::SecretKeyBytes::new(next_iv),
+    );
+    assert_eq!(
+        rekeyed_opener.open(0, aad, &epoch1_ct).unwrap_err(),
+        aead::AeadError::AuthenticationFailed
+    );
+    let (epoch2_ct, epoch2_seq, _) = rekeyed_sealer.seal(aad, plaintext).expect("rekeyed seal");
+    assert_eq!(
+        rekeyed_opener
+            .open(epoch2_seq, aad, &epoch2_ct)
+            .unwrap()
+            .as_slice(),
+        plaintext
+    );
+
+    // 3) حافة DEFAULT_MAX_PLAINTEXT_LEN (64 KiB): رفض +1 دائمًا واختبار القبول الدقيق عند 64 KiB
+    assert_eq!(
+        fresh_opener.open(seq, aad, &OVERSIZED_CT).unwrap_err(),
+        aead::AeadError::CiphertextTooLarge {
+            ciphertext_len: OVERSIZED_CT.len(),
+            max_ciphertext_len: aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN,
+        }
+    );
+    if mode & 0x04 != 0 {
+        let (max_sealer, mut max_opener) = new_sealer_opener(key_bytes, static_iv);
+        let (max_ct, max_seq, _) = max_sealer
+            .seal(aad, &MAX_PT)
+            .expect("64 KiB seal must succeed");
+        let max_opened = max_opener
+            .open(max_seq, aad, &max_ct)
+            .expect("64 KiB open must succeed");
+        assert_eq!(max_opened.as_slice(), &MAX_PT);
+    }
 }

@@ -280,3 +280,21 @@ fn fuzz_inbound_nonce_try_from_slice_covers_boundary_lengths() {
         fuzz_inbound_nonce_try_from_slice(&bytes);
     }
 }
+
+#[test]
+fn fuzz_aead_allocating_session_parity_covers_limits_rekey_and_64kib_boundary() {
+    // مدخل قصير فارغ لا يُسبّب panic
+    fuzz_aead_allocating_session_parity(&[]);
+
+    // تغطية حدود NonZeroU64 (1..=4) ومسار 64 KiB الدقيق (mode & 0x04 != 0)
+    for mode in [0u8, 1, 2, 3, 4] {
+        let mut input = vec![0x5Au8; 32]; // key_bytes
+        input.extend_from_slice(&[0x19u8; 12]); // static_iv
+        input.push(mode);
+        input.push(5); // aad len
+        input.extend_from_slice(b"hdr-1");
+        input.push(13); // plaintext len
+        input.extend_from_slice(b"alloc-session");
+        fuzz_aead_allocating_session_parity(&input);
+    }
+}

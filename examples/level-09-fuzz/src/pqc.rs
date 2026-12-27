@@ -7,11 +7,13 @@ use std::sync::OnceLock;
 
 mod dsa_and_kdf;
 mod secp256r1;
+mod x25519;
 
 pub use dsa_and_kdf::{fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65};
 use secp256r1::{
     P256_2GX, P256_2GY, P256_GX, assert_sec1_invariant, fuzz_secp256r1_boundary_mutator,
 };
+use x25519::{assert_x25519_32_parity, fuzz_x25519_boundary_mutator};
 
 fn assert_ml_kem_ciphertext_invariant(kem_ciphertext: &[u8]) {
     // فحص ثوابت طول النص المغلّف لـ ML-KEM-768 (1088 بايت بالضبط) على مدخلات عشوائية غير موثوقة.
@@ -57,14 +59,99 @@ fn parse_x25519_or_fallback<'a>(
     raw: &'a [u8; 32],
     fallback: &'a [u8; 32],
 ) -> pqc::X25519PublicKey<'a> {
-    match pqc::X25519PublicKey::try_from_array(raw) {
+    match assert_x25519_32_parity(raw) {
         Ok(pk) => pk,
         Err(err) => {
             assert_eq!(err, pqc::PqcError::InvalidX25519PublicKey);
-            pqc::X25519PublicKey::try_from_array(fallback)
+            assert_x25519_32_parity(fallback)
                 .expect("non-low-order fallback X25519 key must be accepted")
         }
     }
+}
+
+/// مولّد طفرات حدودي للأسرار المشتركة يحقن سرًّا كلاسيكيًا صفريًا، أو سرّ PQC صفريًا،
+/// أو كلاهما صفريًا (لضمان تغطية `PqcError::AllZeroSharedSecret` في زمن ثابت)، بالإضافة
+/// إلى سرّ غير صفري ببتّ واحد فقط للتحقق من قبول الحافة الدنيا غير الصفرية.
+fn fuzz_shared_secret_boundary_mutator(
+    u: &mut Unstructured<'_>,
+    classical_seed: &[u8; 32],
+    pqc_seed: &[u8; 32],
+    domain_label: &[u8],
+    x25519_binding: pqc::HybridKeyBinding<'_>,
+    p256_binding: pqc::HybridKeyBinding<'_>,
+) {
+    let selector = u.arbitrary::<u8>().unwrap_or(0) % 4;
+    let bit_pos = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 256;
+    let mut nonzero_classical = *classical_seed;
+    if nonzero_classical == [0u8; 32] {
+        nonzero_classical[0] = 0x11;
+    }
+    let mut nonzero_pqc = *pqc_seed;
+    if nonzero_pqc == [0u8; 32] {
+        nonzero_pqc[0] = 0x22;
+    }
+
+    let (mut_classical, mut_pqc, expect_zero) = match selector {
+        0 => ([0u8; 32], nonzero_pqc, true),
+        1 => (nonzero_classical, [0u8; 32], true),
+        2 => ([0u8; 32], [0u8; 32], true),
+        _ => {
+            let mut one_bit_a = [0u8; 32];
+            one_bit_a[bit_pos / 8] = 1u8 << (bit_pos % 8);
+            let mut one_bit_b = [0u8; 32];
+            one_bit_b[(255 - bit_pos) / 8] = 1u8 << ((255 - bit_pos) % 8);
+            (one_bit_a, one_bit_b, false)
+        }
+    };
+
+    let non_empty_domain = if domain_label.is_empty() {
+        b"pqc-zero-mut".as_slice()
+    } else {
+        domain_label
+    };
+    fn ensure_ctx<'a>(b: pqc::HybridKeyBinding<'a>) -> pqc::HybridKeyBinding<'a> {
+        match b {
+            pqc::HybridKeyBinding::X25519MlKem768 {
+                initiator_public,
+                responder_public,
+                kem_ciphertext,
+                transcript_context,
+            } => pqc::HybridKeyBinding::X25519MlKem768 {
+                initiator_public,
+                responder_public,
+                kem_ciphertext,
+                transcript_context: if transcript_context.is_empty() {
+                    b"ctx"
+                } else {
+                    transcript_context
+                },
+            },
+            pqc::HybridKeyBinding::SecP256r1MlKem768 {
+                initiator_public,
+                responder_public,
+                kem_ciphertext,
+                transcript_context,
+            } => pqc::HybridKeyBinding::SecP256r1MlKem768 {
+                initiator_public,
+                responder_public,
+                kem_ciphertext,
+                transcript_context: if transcript_context.is_empty() {
+                    b"ctx"
+                } else {
+                    transcript_context
+                },
+            },
+        }
+    }
+
+    assert_hybrid_kdf_invariants(
+        &aead::SecretKeyBytes::new(mut_classical),
+        &aead::SecretKeyBytes::new(mut_pqc),
+        expect_zero,
+        non_empty_domain,
+        ensure_ctx(x25519_binding),
+        ensure_ctx(p256_binding),
+    );
 }
 
 fn build_p256_key_buffers(suite_bit: bool) -> ([u8; 33], [u8; 65]) {
@@ -215,10 +302,11 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
 
     assert_ml_kem_ciphertext_invariant(kem_ciphertext);
 
-    // فحص ثوابت تأطير SEC1 على مدخلات عشوائية غير موثوقة وطفرات حدود حقل/منحنى P-256.
+    // فحص ثوابت تأطير SEC1 على مدخلات عشوائية غير موثوقة وطفرات حدود حقل/منحنى P-256 و X25519.
     let raw_sec1_candidate = take_bounded_bytes(&mut u, 70).unwrap_or(info);
     assert_sec1_invariant(raw_sec1_candidate);
     fuzz_secp256r1_boundary_mutator(&mut u);
+    fuzz_x25519_boundary_mutator(&mut u);
 
     let classical_shared = aead::SecretKeyBytes::new(classical_shared_raw);
     let pqc_shared = aead::SecretKeyBytes::new(pqc_shared_raw);
@@ -256,6 +344,14 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         &classical_shared,
         &pqc_shared,
         any_zero_secret,
+        domain_label,
+        x25519_binding,
+        p256_binding,
+    );
+    fuzz_shared_secret_boundary_mutator(
+        &mut u,
+        &classical_shared_raw,
+        &pqc_shared_raw,
         domain_label,
         x25519_binding,
         p256_binding,

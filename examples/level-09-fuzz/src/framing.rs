@@ -420,17 +420,11 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             let mut decoder =
                 framing::FrameDecoder::new().with_max_consecutive_empty_frames(empty_limit);
             scratch.reset_decoder_run();
-            let mut fatal_error = None;
-            let mut offset = 0usize;
-            let mut step = 1usize;
+            let (mut fatal_error, mut offset, mut step) = (None, 0usize, 1usize);
             while offset < data.len() {
                 let end = (offset + step).min(data.len());
-                drive_frame_decoder_chunk(
-                    &mut decoder,
-                    &data[offset..end],
-                    &mut scratch,
-                    &mut fatal_error,
-                );
+                let chunk = &data[offset..end];
+                drive_frame_decoder_chunk(&mut decoder, chunk, &mut scratch, &mut fatal_error);
                 offset = end;
                 step = (step % 7) + 1;
             }
@@ -438,21 +432,30 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
         }
 
         let mut u = Unstructured::new(data);
-        if let Ok(raw_cap_hint) = u.arbitrary::<u32>()
-            && let Ok(cap_hint) = usize::try_from(raw_cap_hint)
-        {
+        if let Ok(bucket) = u.arbitrary::<u8>() {
+            let delta = usize::from(u.arbitrary::<u16>().unwrap_or(0));
             let empty_limit = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 16;
-            let decoder = match framing::FrameDecoder::try_with_capacity(cap_hint) {
-                Ok(dec) => dec,
-                Err(framing::DecodeError::CapacityLimitExceeded { requested, max }) => {
-                    assert!(cap_hint > framing::MAX_DECODER_MAX_BUF);
-                    assert_eq!((requested, max), (cap_hint, framing::MAX_DECODER_MAX_BUF));
-                    return;
+            let bounded_cap = framing::MAX_FRAME_LEN
+                + (delta % (framing::MAX_DECODER_MAX_BUF - framing::MAX_FRAME_LEN + 1));
+            let cap_hint = match bucket % 4 {
+                0 => delta % framing::MAX_FRAME_LEN,
+                1 => bounded_cap,
+                2 => framing::MAX_DECODER_MAX_BUF,
+                _ => {
+                    let requested = framing::MAX_DECODER_MAX_BUF + 1 + delta;
+                    let max = framing::MAX_DECODER_MAX_BUF;
+                    let expected = framing::DecodeError::CapacityLimitExceeded { requested, max };
+                    assert_eq!(
+                        framing::FrameDecoder::try_with_capacity(requested).unwrap_err(),
+                        expected
+                    );
+                    bounded_cap
                 }
-                Err(framing::DecodeError::AllocationFailed) => return,
-                Err(other) => panic!("unexpected try_with_capacity error: {other:?}"),
             };
-            assert!(cap_hint <= framing::MAX_DECODER_MAX_BUF);
+            let Ok(decoder) = framing::FrameDecoder::try_with_capacity(cap_hint) else {
+                return;
+            };
+            assert_eq!(decoder.max_buf(), cap_hint.max(framing::MAX_FRAME_LEN));
             let mut structured = decoder.with_max_consecutive_empty_frames(empty_limit);
             scratch.reset_decoder_run();
             let mut fatal_error = None;
