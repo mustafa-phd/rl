@@ -248,6 +248,7 @@ from .level11_regression_guards import (
 from .level08_level12_regression_guards import (
     verify_level08_level12_markdown_regression_guards,
     verify_level08_level12_repo_regression_guards,
+    verify_level12_capstone_solution_guard,
     verify_level12_sealed_handshake_markdown_guard,
     verify_logical_blindness_code_guard,
     verify_normalize_path_code_guard,

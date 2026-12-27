@@ -8,30 +8,30 @@
 
 **المشكلة:** قبول حزم شبكة غير مفحوصة أو تراكمها في طابور بلا سقف يحوّل أي مدخل مبتور أو فيضان طلبات إلى `panic!` أو استنزاف كامل للذاكرة (`OOM`).
 
-**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة ومقاس الحقيبة (`split_at_checked` و`rest.get`), والحارس الثاني يتحقق من بقاء مقاعد شاغرة في الصالة (`q.len() < cap` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
+**التشبيه:** فكّر في `admit_frame` كـ **بوابة مطار مزدوجة الحراسة**: الحارس الأول يفحص سلامة التذكرة ومقاس الحقيبة (`split_at_checked(6)` و `rest.get(..len)`)، والحارس الثاني يرفض الدخول عند امتلاء الصالة (`if q.len() >= cap` — **الضغط العكسي / `Backpressure`**)؛ ويتوقف التشبيه هنا لأن الغلاف غير المتزامن لاحقًا يحتاج أيضًا إلى قفل موحّد وإغلاق منظّم.
 
 ```rust
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
     let (h, rest) = raw.split_at_checked(6).ok_or("truncated")?;
     if [h[0], h[1]] != *b"RL" { return Err("bad_magic"); }
-    rest.get(..usize::from(u16::from_be_bytes([h[4], h[5]]))).ok_or("truncated")?;
+    let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
+    rest.get(..len).ok_or("truncated")?;
     if q.len() >= cap { return Err("full"); }
-    q.push(u16::from_be_bytes([h[2], h[3]]));
-    Ok(*q.last().unwrap_or(&0))
+    let seq = u16::from_be_bytes([h[2], h[3]]);
+    q.push(seq);
+    Ok(seq)
 }
-fn main() -> Result<(), &'static str> {
-    let mut q = Vec::new();
-    let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1)?;
-    println!("ok={first}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1));
-    // ok=7, full=Err("full"), q=[7]
-    Ok(())
-}
+let mut q = Vec::new();
+let first = admit_frame(b"RL\x00\x07\x00\x02\xAA\xBB", &mut q, 1);
+let second = admit_frame(b"RL\x00\x08\x00\x00", &mut q, 1);
+println!("first={first:?}, second={second:?}, q={q:?}");
+// first=Ok(7), second=Err("full"), q=[7]
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفصل `split_at_checked(6)` الترويسة وتتحقق من السحر `"RL"` وطول الحمولة `rest.get(..len)` بصفر `unsafe` وصفر `panic!`.
-2. يفحص `(q.len() < cap)` سقف السعة، فيُقبل الإطار الأول (`Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`Err("full")`).
-3. تُطبع النتيجة `ok=7, full=Err("full"), q=[7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
+1. تفصل `split_at_checked(6)` الترويسة وتتحقق من البصمة السحرية `*b"RL"` وطول الحمولة `rest.get(..len)` بصفر `unsafe` وصفر `panic!`.
+2. يفحص الشرط `if q.len() >= cap` سقف السعة، فيُقبل الإطار الأول (`first` يساوي `Ok(7)`) ويُرفض الإطار الثاني بضغط عكسي صريح (`second` يساوي `Err("full")`).
+3. تُطبع النتيجة `first=Ok(7), second=Err("full"), q=[7]`؛ والآن نفصّل كل طبقة من طبقات نظام التخرج على حدة.
 
 ---
 
@@ -306,49 +306,69 @@ println!("late={late_submit:?}, drained={buffered}");
 <details>
 <summary>الحل المقترح</summary>
 
-أولًا نغلق المصادقة بملكية الخادم للسر (`auth_gate::ServerGate`) حتى يُرفض الوسم الصفري `&[0u8; 32]` وأي وسم مزوَّر قبل إصدار أمر مفوَّض:
+أولًا نعرّف وحدة `mod capstone_gate` تحت `#![forbid(unsafe_code)]` مع سمة حالة مختومة عبر `mod sealed` و `PhantomData<fn() -> S>`، بحيث يستحيل خارجيًا تزوير `Pending(())` أو `Authorized(())` أو `Order<S>` بصفر كلفة ذاكرة:
 
 ```rust
-mod gate {
+#![no_std]
+#![forbid(unsafe_code)]
+pub mod capstone_gate {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
     pub struct Pending(());
     pub struct Authorized(());
-    pub struct ServerGate([u8; 32]); // سرّ خاص بالخادم
-    impl ServerGate {
-        pub fn open(k: [u8; 32]) -> (Self, Pending) {
-            (Self(k), Pending(()))
-        }
-        pub fn verify(&self, p: Pending, s: u64, t: &[u8]) -> Result<Authorized, Pending> {
-            let d = [self.0[0] ^ s as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
-            if t.len() == 32 && d == 0 { Ok(Authorized(())) } else { Err(p) }
-        }
-    }
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Authorized {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Order<S: State>(PhantomData<fn() -> S>);
+    const _: () = assert!(core::mem::size_of::<Order<Authorized>>() == 0);
 }
-match gate::ServerGate::open([0x5A; 32]) { (g, p) => assert!(g.verify(p, 1, &[0x5B; 32]).is_ok()) }
 ```
 
-ثم نفرض في نواة التسوية (`SettlementCore`) رتابة `seq` وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق دون أي تعديل جزئي:
+ثانيًا نغلق المصادقة بملكية الخادم للسرّ في `ServerGate::verify` بمقارنة ثابتة الزمن تنقل `Order<Pending>` إلى `Order<Authorized>` وترفض الوسم الصفري `&[0u8; 32]` والمزوَّر:
 
 ```rust
-struct SettlementCore(u32, u32, u64, Vec<u64>, usize);
+#![forbid(unsafe_code)]
+struct Pending(());
+struct Authorized(());
+struct Order<S>(u64, u32, S);
+struct ServerGate([u8; 32]);
+impl ServerGate {
+    fn verify(&self, o: Order<Pending>, t: &[u8]) -> Result<Order<Authorized>, Order<Pending>> {
+        let d = [self.0[0] ^ o.0 as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
+        if t.len() == 32 && d == 0 { Ok(Order(o.0, o.1, Authorized(()))) } else { Err(o) }
+    }
+}
+let (g, p) = (ServerGate([0x5A; 32]), Order(1, 60, Pending(())));
+let p = g.verify(p, &[0u8; 32]).err().expect("zero tag rejected");
+let p = g.verify(p, &[0xFF; 32]).err().expect("forged tag rejected");
+assert!(g.verify(p, &[0x5B; 32]).is_ok());
+```
+
+ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا من نوع `Order<Authorized>`، وتفرض رتابة التسلسل وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_cap`):
+
+```rust
+struct Authorized(());
+struct Order<S>(u64, u32, S);
+struct SettlementCore(u32, u32, u64, usize, usize);
 impl SettlementCore {
-    fn settle(&mut self, seq: u64, cost: u32) -> Result<u32, &'static str> {
-        if seq <= self.2 { return Err("replay"); }
-        let next = self.0.checked_add(cost).filter(|&u| u <= self.1).ok_or("quota")?;
-        if self.3.len() >= self.4 { return Err("audit_full"); }
-        self.0 = next;
-        self.2 = seq;
-        self.3.push(seq);
+    fn settle(&mut self, o: Order<Authorized>) -> Result<u32, &'static str> {
+        if o.0 <= self.2 { return Err("replay"); }
+        let next = self.0.checked_add(o.1).filter(|&u| u <= self.1).ok_or("quota")?;
+        if self.3 >= self.4 { return Err("audit_full"); }
+        (self.0, self.2, self.3) = (next, o.0, self.3 + 1);
         Ok(self.0)
     }
 }
-let mut c = SettlementCore(0, 100, 0, Vec::new(), 1);
-println!("{:?} {:?} {:?} {:?}", c.settle(1, 60), c.settle(1, 1), c.settle(2, 50), c.settle(2, 30));
-// Ok(60) Err("replay") Err("quota") Err("audit_full")
+let (mut c, a) = (SettlementCore(0, 100, 0, 0, 1), |q, v| Order(q, v, Authorized(())));
+assert_eq!((c.settle(a(1, 60)), c.settle(a(1, 1))), (Ok(60), Err("replay")));
+assert_eq!((c.settle(a(2, 50)), c.settle(a(2, 30))), (Err("quota"), Err("audit_full")));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمنع `ServerGate` العمى المنطقي لأن المفتاح خاص بالخادم، فيفشل الوسم الصفري `&[0u8; 32]` فورًا ولا يُنتقل من `Pending` إلى `Authorized` إلا بعد مطابقة ثابتة الزمن.
-2. يتحقق `SettlementCore::settle` من الرتابة وسقف الحصة وسقف سجل التدقيق قبل لمس أي حقل، فيُحفظ الثابت `used <= limit` ذريًا وتُرفض المعاملة الرابعة عند تشبّع التدقيق (`audit_full`) دون تعديل `used`.
+1. تغلق `mod capstone_gate` و `mod sealed` والسمة `State` علامتَي `Pending(())` و `Authorized(())`، ويثبت التحقّق الثابت أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
+2. يمنع `ServerGate::verify` العمى المنطقي لأن المفتاح خاص بالخادم، فيرفض الوسم الصفري `&[0u8; 32]` والمزوَّر `&[0xFF; 32]` بمقارنة ثابتة الزمن قبل الانتقال من `Order<Pending>` إلى `Order<Authorized>`.
+3. لا تقبل `SettlementCore::settle` إلا `Order<Authorized>`، وتفحص الرتابة (`replay`) وسقف الحصة عبر `checked_add` (`quota`) وسقف سجل التدقيق (`audit_full`) قبل لمس أي حقل، فيُحفظ الثابت ذريًا دون تعديل جزئي.
 </details>
 
 ---
