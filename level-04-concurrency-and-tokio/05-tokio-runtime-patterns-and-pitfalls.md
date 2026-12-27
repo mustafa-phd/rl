@@ -271,17 +271,17 @@ struct RingSubscriber {
     capacity: u64,
     next_seq: u64,
 }
-impl RingSubscriber {
-    fn poll_event(&mut self, written: u64) -> Option<Result<u64, u64>> {
-        if self.next_seq >= written { return None; }
-        let oldest = written.saturating_sub(self.capacity);
-        if self.next_seq < oldest {
-            return Some(Err(oldest - std::mem::replace(&mut self.next_seq, oldest)));
-        }
-        let next = self.next_seq + 1;
-        Some(Ok(std::mem::replace(&mut self.next_seq, next)))
+fn poll_event(s: &mut RingSubscriber, written: u64) -> Option<Result<u64, u64>> {
+    if s.next_seq >= written { return None; }
+    let oldest = written.saturating_sub(s.capacity);
+    if s.next_seq < oldest {
+        return Some(Err(oldest - std::mem::replace(&mut s.next_seq, oldest)));
     }
+    let next = s.next_seq + 1;
+    Some(Ok(std::mem::replace(&mut s.next_seq, next)))
 }
+let mut r = RingSubscriber { capacity: 2, next_seq: 0 };
+assert_eq!((poll_event(&mut r, 5), poll_event(&mut r, 5)), (Some(Err(3)), Some(Ok(3))));
 ```
 
 </details>

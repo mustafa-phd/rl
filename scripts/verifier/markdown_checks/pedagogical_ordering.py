@@ -300,13 +300,8 @@ _TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
 _SECURITY_DRIFT_ALLOW_PRAGMA_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b", re.I)
 
 
-# Verified educational mod-free typestate demos in L2.6 and L2.6b (`mod sealed` is taught in L3.1).
-_TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST = frozenset(
-    {
-        "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
-        "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
-    }
-)
+# Empty: `// typestate-lint: allow` is banned across all 12 curriculum levels.
+_TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST: frozenset[str] = frozenset()
 
 
 _PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")

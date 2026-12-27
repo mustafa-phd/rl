@@ -419,17 +419,19 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 ```rust
 mod oidc_policy {
     pub struct OidcValidationPolicy<'a> {
-        iss: &'a str,
-        leeway_secs: u64,
-        max_ttl_secs: u64,
+        _iss: &'a str,
+        _state: &'a str,
+        _leeway: u64,
+        _ttl: u64,
     }
     impl<'a> OidcValidationPolicy<'a> {
-        pub fn strict(iss: &'a str, leeway: u64, ttl: u64) -> Result<Self, &'static str> {
-            if iss.trim().is_empty() || leeway > 30 || ttl == 0 { return Err("invalid policy"); }
-            Ok(Self { iss, leeway_secs: leeway, max_ttl_secs: ttl })
+        pub fn strict(iss: &'a str, state: &'a str, leeway: u64, ttl: u64) -> Option<Self> {
+            let ok = !iss.trim().is_empty() && !state.trim().is_empty() && leeway <= 30 && ttl > 0;
+            ok.then_some(Self { _iss: iss, _state: state, _leeway: leeway, _ttl: ttl })
         }
     }
 }
+assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**

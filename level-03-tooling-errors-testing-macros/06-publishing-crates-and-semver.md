@@ -32,15 +32,15 @@ struct SemVer {
     minor: u32,
     patch: u32,
 }
-impl SemVer {
-    fn compatible(self, n: Self) -> bool {
-        match (self.major, self.minor) {
-            (1.., _) => n.major == self.major && (n.minor, n.patch) >= (self.minor, self.patch),
-            (0, 1..) => n.major == 0 && n.minor == self.minor && n.patch >= self.patch,
-            (0, 0) => n == self,
-        }
+fn compatible(cur: SemVer, n: SemVer) -> bool {
+    match (cur.major, cur.minor) {
+        (1.., _) => n.major == cur.major && (n.minor, n.patch) >= (cur.minor, cur.patch),
+        (0, 1..) => n.major == 0 && n.minor == cur.minor && n.patch >= cur.patch,
+        (0, 0) => n == cur,
     }
 }
+let a = SemVer { major: 1, minor: 2, patch: 0 };
+assert!(compatible(a, SemVer { major: 1, minor: 3, patch: 0 }));
 ```
 
 **ما يحدث خطوة خطوة:**

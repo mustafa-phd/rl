@@ -30,13 +30,31 @@ println!("{}:{} | port={}", ep.host, ep.port, https.0);
 2. نقرأ حقول الهيكل المسمّى بالنقطة (`ep.host` و `ep.port`).
 3. يعطي الهيكل الصفي (`Tuple Struct`) مثل `struct Port(u16);` اسم نوع مستقلًا يمنع خلط المنفذ بأي `u16` عادي، وتُقرأ قيمته بـ **`.0`** تمامًا مثل الصفوف (`Tuples`).
 
-## 2. ماكرو `format!` وبناء الدوال داخل `impl` (`Self`، `&self`، و `self`)
+## 2. بناء النصوص المملوكة عبر ماكرو `format!`
+
+**المشكلة في جملة:** يطبع `println!` النص إلى الشاشة فورًا ولا يُعيده؛ فكيف نبني `String` منسّقًا من عدة قيم لنخزّنه أو نعيده من دالة؟
+
+**تشبيه حسي واضح:** يعمل **`format!`** بنفس صيغة `println!` تمامًا، لكنه بدل الطباعة على الشاشة يضع النص الناتج داخل ظرف `String` مملوك يُسلّمه لك لتستخدمه حيث تشاء.
+
+```rust
+let host = "127.0.0.1";
+let port: u16 = 443;
+let addr = format!("{host}:{port}");
+println!("addr={addr}");
+// addr=127.0.0.1:443
+```
+
+**ما يحدث خطوة خطوة:**
+1. يدمج `format!("{host}:{port}")` النص والرقم في قيمة `String` جديدة مملوكة دون استهلاك `host` أو `port`.
+2. نطبع `addr` لاحقًا أو نعيدها من أي دالة تحتاج نصًا مملوكًا.
+
+## 3. بناء الدوال داخل `impl` (`Self`، `&self`، و `self`)
 
 **المشكلة في جملة:** كيف تربط السلوك بالهيكل، ومتى تقرأ بياناته دون أن تستهلكه؟
 
 **تشبيه حسي واضح:** **`&self`** مثل موظف يقرأ بطاقتك ويعيدها إليك، أما **`self`** فمثل تسليم البطاقة نهائيًا لإتلافها واستخراج شريحتها.
 
-**كود قصير:** ماكرو **`format!`** يعمل مثل `println!` لكنه يعيد `String` مملوكًا، وكتلة **`impl`** تربط الدوال بالهيكل:
+**كود قصير:** تربط كتلة **`impl`** الدوال بالهيكل وتستخدم `format!` التي تعلّمناها للتو لإرجاع وصف النص المنسّق:
 
 ```rust
 struct Endpoint {
@@ -107,7 +125,8 @@ fn audit(ev: &AuthEvent) -> String {
     }
 }
 
-assert_eq!(audit(&AuthEvent::Token { user_id: 7, scope: "admin" }), "مشرف #7");
+println!("{}", audit(&AuthEvent::Token { user_id: 7, scope: "admin" }));
+// مشرف #7
 println!("{} | {}", audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
 // زائر | موقوف #9
 ```
@@ -160,13 +179,12 @@ fn audit(ev: &AuthEvent) -> String {
 }
 
 let evs = [AuthEvent::Anonymous, AuthEvent::Token { id: 7, admin: true }, AuthEvent::Revoked(9)];
-assert_eq!(audit(&evs[1]), "مشرف #7");
+println!("{} | {}", audit(&evs[1]), audit(&evs[2])); // مشرف #7 | موقوف #9
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ينسّق `ep.describe()` حقلي `Endpoint` إلى `"127.0.0.1:443"` عبر `format!`.
-2. تمرّر `audit` الحدث `Token { id: 7, admin: true }` إلى `match` فيطابق حارس `if *admin` أولًا ويعيد `"مشرف #7"`.
-3. تضمن الأذرع الأربعة تغطية كل حالات `AuthEvent` بالكامل قبل التشغيل.
+1. يختبر `audit` الحدث `Token { id: 7, admin: true }` فيطابق حارس `if *admin` أولًا ويعيد `"مشرف #7"`.
+2. يطابق `AuthEvent::Revoked(9)` الذراع الرابعة فيعيد `"موقوف #9"`، وتضمن الأذرع الأربعة تغطية كل حالات `AuthEvent` بالكامل قبل التشغيل.
 
 ---
 
@@ -268,7 +286,8 @@ fn handle(err: &ApiError) -> String {
         _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-assert_eq!(handle(&ApiError::Timeout), "أعد المحاولة");
+println!("{}", handle(&ApiError::Timeout));
+// أعد المحاولة
 println!("{} | {}", handle(&ApiError::RateLimited(30)), handle(&ApiError::Internal));
 // انتظر 30ث | خطأ جديد
 ```
@@ -305,7 +324,8 @@ if let Ok((h, p)) = parse_bind_addr("localhost:8080") {
     println!("parsed={h}:{p}");
     // parsed=localhost:8080
 }
-assert!(matches!(parse_bind_addr("no-port"), Err(ConfigError::MissingColon)));
+println!("missing_colon={}", matches!(parse_bind_addr("no-port"), Err(ConfigError::MissingColon)));
+// missing_colon=true
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -361,16 +381,15 @@ println!("port={}, total={total}", port_or_default("PORT=443"));
 لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (`Niche`)** — مثل الصفر في المراجع `&T` و `NonZeroU64` أو القيم `2..=255` في `bool` — يخزّن المترجم حالة `None` في تلك الفجوة بـ **0 بايت إضافية**، حتى عبر عدة مستويات مثل `Option<Option<bool>>` (`1` بايت):
 
 ```rust
-use std::mem::size_of;
-use std::num::{NonZeroU64, NonZeroUsize};
-
-assert_eq!(size_of::<Option<u64>>(), 16);
-assert_eq!(size_of::<Option<NonZeroU64>>(), 8);
-assert_eq!(size_of::<Option<NonZeroUsize>>(), size_of::<usize>());
-assert_eq!(size_of::<Option<&u64>>(), size_of::<usize>());
-assert_eq!(size_of::<Option<Option<bool>>>(), 1);
-println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
-// niche ok: Option<NonZeroU64>=8B
+println!(
+    "u64={}B, nz64={}B, nzusize={}B, ref={}B, opt_bool={}B",
+    std::mem::size_of::<Option<u64>>(),
+    std::mem::size_of::<Option<std::num::NonZeroU64>>(),
+    std::mem::size_of::<Option<std::num::NonZeroUsize>>(),
+    std::mem::size_of::<Option<&u64>>(),
+    std::mem::size_of::<Option<Option<bool>>>(),
+);
+// u64=16B, nz64=8B, nzusize=8B, ref=8B, opt_bool=1B
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -382,8 +401,6 @@ println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
 يعيد `rustc` تلقائيًا في **`#[repr(Rust)]`** ترتيب حقول الهياكل لتقليل الحشو (`16` بايت)، بينما يُبقي **`#[repr(C)]`** الترتيب كما كُتب لأغراض FFI (`24` بايت)، ويفرض **`#[repr(u8)]`** حجم بايت واحد بالضبط لرموز البروتوكول:
 
 ```rust
-use std::mem::size_of;
-
 struct RustLayout {
     _a: u8,
     _b: u64,
@@ -396,8 +413,7 @@ struct CLayout {
     _c: u8,
 }
 
-assert_eq!((size_of::<RustLayout>(), size_of::<CLayout>()), (16, 24));
-println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
+println!("Rust={}B vs C={}B", std::mem::size_of::<RustLayout>(), std::mem::size_of::<CLayout>());
 // Rust=16B vs C=24B
 ```
 
@@ -408,18 +424,19 @@ println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
 وبالمثل، يثبّت `#[repr(u8)]` عرض التعداد بحجم بايت واحد مطابق تمامًا لبروتوكولات الشبكة:
 
 ```rust
-use std::mem::size_of;
-
 #[repr(u8)]
 enum WireStatus {
     Ok = 0,
     Denied = 1,
 }
 
-assert_eq!(size_of::<WireStatus>(), 1);
-assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
-println!("wire={}B", size_of::<WireStatus>());
-// wire=1B
+println!(
+    "wire={}B, ok={}, denied={}",
+    std::mem::size_of::<WireStatus>(),
+    WireStatus::Ok as u8,
+    WireStatus::Denied as u8,
+);
+// wire=1B, ok=0, denied=1
 ```
 
 **ما يحدث خطوة خطوة:**

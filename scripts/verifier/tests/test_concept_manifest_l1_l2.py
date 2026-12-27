@@ -77,12 +77,13 @@ class TestConceptManifestL1L2(unittest.TestCase):
     def test_level_02_allows_level_2_constructs_and_rejects_level_3(self) -> None:
         l2_ok = "\n".join(
             [
-                "use std::borrow::Cow;",
-                "pub fn demo(xs: &[u32]) -> Result<Vec<u32>, u8> {",
-                "    let _c: Cow<str> = Cow::Borrowed(\"ok\");",
+                "fn demo(xs: &[u32]) -> Result<Vec<u32>, u8> {",
+                "    let _c: std::borrow::Cow<str> = std::borrow::Cow::Borrowed(\"ok\");",
                 "    let out: Vec<u32> = xs.iter().copied().collect();",
                 "    let v = Some(1u32).ok_or(0u8)?;",
-                "    assert_eq!(v, 1);",
+                "    let msg = format!(\"v={v}\");",
+                "    println!(\"{msg}\");",
+                "    // v=1",
                 "    Ok(out)",
                 "}",
             ]
@@ -94,22 +95,62 @@ class TestConceptManifestL1L2(unittest.TestCase):
 
         l2_bad_l3 = "\n".join(
             [
+                "use std::borrow::Cow;",
+                "pub fn helper() {}",
                 "mod sealed { pub trait Sealed {} }",
                 "#[test]",
-                "fn t() { let _ = std::io::stdin(); }",
+                "fn t() {",
+                "    let _ = std::io::stdin();",
+                "    assert_eq!(1, 1);",
+                "}",
             ]
         )
         errs = self._check(
-            "level-02-domain-and-abstractions/06-typestate-and-invariants.md", l2_bad_l3
+            "level-02-domain-and-abstractions/05-iterators-and-closures.md", l2_bad_l3
         )
-        for needle in ("`mod sealed`", "`#[test]`", "`std::io::`"):
+        for needle in (
+            "`use`",
+            "`pub`",
+            "`assert_eq!`",
+            "`mod sealed`",
+            "`#[test]`",
+            "`std::io::`",
+        ):
             self.assertTrue(
                 any(needle in e for e in errs),
                 f"Expected Level 3 error mentioning {needle!r}, got: {errs}",
             )
 
+        # Level 3 allows use, pub, assert_eq!, mod, #[test], and std::io::
+        self.assertEqual(
+            self._check("level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md", l2_bad_l3),
+            [],
+        )
+
+    def test_level_01_rejects_format_and_lesson_1_1_rejects_compound_assignment(self) -> None:
+        fmt_errs = self._check(
+            "level-01-foundations/06-utf8-strings-and-os-paths.md",
+            'let s = format!("v={}", 1);\nprintln!("{s}");\n// v=1\n',
+        )
+        self.assertTrue(any("`format!`" in e for e in fmt_errs), fmt_errs)
+
+        l1_1_errs = self._check(
+            "level-01-foundations/01-cargo-variables-and-types.md",
+            "let mut x = 5u8;\nx += 1;\nx -= 1;\n",
+        )
+        self.assertTrue(any("`+=`" in e for e in l1_1_errs), l1_1_errs)
+        self.assertTrue(any("`-=`" in e for e in l1_1_errs), l1_1_errs)
+
+        self.assertEqual(
+            self._check(
+                "level-01-foundations/03-memory-model-and-ownership.md",
+                "let mut x = 5u8;\nx += 1;\nx -= 1;\nprintln!(\"{x}\");\n// 5\n",
+            ),
+            [],
+        )
+
     def test_level_02_intra_level_cow_iterators_and_closures(self) -> None:
-        cow_code = "use std::borrow::Cow;\nlet _: Cow<str> = Cow::Borrowed(\"a\");\n"
+        cow_code = "let _: std::borrow::Cow<str> = std::borrow::Cow::Borrowed(\"a\");\n"
         self.assertTrue(
             self._check(
                 "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md",

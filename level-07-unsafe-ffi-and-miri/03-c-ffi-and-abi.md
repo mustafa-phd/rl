@@ -235,14 +235,20 @@ println!("ok={}", ffi_invoke_callback(Some(double_ok), 21));
 
 ```rust
 use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_NULL: c_int = -1;
 const FFI_ERR_PANIC: c_int = -2;
+type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
+pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, v: c_int) -> c_int {
+    let Some(func) = cb else { return FFI_ERR_NULL; };
+    catch_unwind(AssertUnwindSafe(|| func(v))).unwrap_or(FFI_ERR_PANIC)
+}
 /// تفرّغ الذعر عبر `C-unwind` ليحتويه `catch_unwind` على الجانب المضيف.
 extern "C-unwind" fn panic_cb(_: c_int) -> c_int {
     panic!("callback failure")
 }
-let err = catch_unwind(AssertUnwindSafe(|| panic_cb(21))).unwrap_or(FFI_ERR_PANIC);
-println!("panic={err}");
-// panic=-2
+let null_err = ffi_invoke_callback(None, 21);
+let panic_err = ffi_invoke_callback(Some(panic_cb), 21);
+println!("null={null_err} | panic={panic_err}"); // null=-1 | panic=-2
 ```
 
 **شرح خطوةً بخطوة:**

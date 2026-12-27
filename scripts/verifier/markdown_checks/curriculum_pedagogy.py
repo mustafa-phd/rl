@@ -12,7 +12,7 @@ from verifier.snapshot import is_course_lesson_path
 from .pedagogical_ordering import (
     CURRICULUM_PEDAGOGY_RATCHET, DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
     _ALL_LEVEL_PREFIXES, _SECURITY_DRIFT_ALLOW_PRAGMA_RE,
-    _TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST, _TYPESTATE_ALLOW_PRAGMA_RE,
+    _TYPESTATE_ALLOW_PRAGMA_RE,
 )
 from .concept_first_opening import verify_concept_first_opening
 from .short_fn_main import verify_level_quality_guardrails, verify_short_fn_main_wrappers
@@ -100,10 +100,7 @@ def verify_l10_l12_no_typestate_allow_pragmas(
         if not is_rust_fence_info(block.info):
             continue
         for offset, code_line in enumerate(block.body.splitlines(), 1):
-            if (
-                rel_posix not in _TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST
-                and _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line)
-            ):
+            if _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line):
                 errors.append(
                     f"{rel_posix}:{block.line_no + offset}: typestate-pragma lint: "
                     "`// typestate-lint: allow` pragma is forbidden in lesson Rust "

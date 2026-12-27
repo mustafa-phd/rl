@@ -13,13 +13,10 @@
 **كود قصير:** تُرجع `freq.entry(word).or_insert(0)` مرجعًا حصريًا `&mut u32` لقيمة الخانة ببحث تجزئة واحد:
 
 ```rust
-use std::collections::HashMap;
-
-let mut freq: HashMap<&str, u32> = HashMap::new();
+let mut freq: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
 for word in ["rust", "sys", "rust", "sec", "rust"] {
     *freq.entry(word).or_insert(0) += 1;
 }
-assert_eq!(freq["rust"], 3);
 println!("rust={}", freq["rust"]);
 // rust=3
 ```
@@ -34,10 +31,8 @@ println!("rust={}", freq["rust"]);
 تشترط `HashMap` أن يحقق المفتاح `Eq + Hash`؛ ولأن أعداد الفاصلة العائمة (`f64`) لا تحقق `Eq` (بسبب `NaN != NaN`)، يرفض المترجم استخدامها كمفتاح:
 
 ```rust
-use std::collections::HashMap;
-
 // ❌ استخدام f64 كمفتاح في HashMap
-let mut scores: HashMap<f64, &str> = HashMap::new();
+let mut scores: std::collections::HashMap<f64, &str> = std::collections::HashMap::new();
 scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `Eq` ولا `Hash`
 ```
 
@@ -58,16 +53,16 @@ scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `
 **كود قصير:** نجمع الهياكل المرتّبة والطابور وطابور الأولوية في مسار فحص واحد:
 
 ```rust
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
-
-let ports = BTreeMap::from([(443u16, "https"), (22, "ssh"), (80, "http"), (8080, "alt")]);
+let ports = std::collections::BTreeMap::from([
+    (443u16, "https"), (22, "ssh"), (80, "http"), (8080, "alt"),
+]);
 let well_known: Vec<_> = ports.range(1..=1024).collect();
 
-let mut queue = VecDeque::from(["req1", "req2"]);
+let mut queue = std::collections::VecDeque::from(["req1", "req2"]);
 queue.push_back("req3");
 let first = queue.pop_front();
 
-let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
+let mut alerts = std::collections::BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
 println!("well_known={well_known:?}");
 // well_known=[(22, "ssh"), (80, "http"), (443, "https")]
 println!("first={first:?} | top={:?}", alerts.pop());
@@ -89,17 +84,15 @@ println!("first={first:?} | top={:?}", alerts.pop());
 **كود قصير:** بتطبيق `Borrow<str>` (بشرط تطابق `Hash` و `Eq` بين `ServiceName` و `str`)، يقبل `get("auth")` شريحة `&str` مباشرةً:
 
 ```rust
-use std::{borrow::Borrow, collections::HashMap};
-
 #[derive(Hash, PartialEq, Eq)]
 struct ServiceName(String);
-impl Borrow<str> for ServiceName {
+impl std::borrow::Borrow<str> for ServiceName {
     fn borrow(&self) -> &str {
         &self.0
     }
 }
 
-let mut ports: HashMap<ServiceName, u16> = HashMap::new();
+let mut ports: std::collections::HashMap<ServiceName, u16> = std::collections::HashMap::new();
 ports.insert(ServiceName("auth".into()), 8443);
 println!("auth_port={:?}", ports.get("auth"));
 // auth_port=Some(8443)
@@ -111,13 +104,11 @@ println!("auth_port={:?}", ports.get("auth"));
 3. دون تطبيق `Borrow<str>`، يرفض المترجم البحث بـ `&str` على المفتاح المخصص بـ **`E0277`**:
 
 ```rust
-use std::collections::HashMap;
-
 #[derive(Hash, PartialEq, Eq)]
 struct RawKey(String); // لا يطبّق Borrow<str>
 
 // ❌ محاولة البحث بـ &str على مفتاح مخصص دون Borrow<str>
-let mut map: HashMap<RawKey, u16> = HashMap::new();
+let mut map: std::collections::HashMap<RawKey, u16> = std::collections::HashMap::new();
 map.insert(RawKey("auth".into()), 443);
 println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: Borrow<str>` is not satisfied
 ```
@@ -156,11 +147,9 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 تستخدم `HashMap::new()` دالة التجزئة **`SipHash-1-3`** بمفتاح عشوائي لمنع هجمات حجب الخدمة عبر تصادم التجزئة (**HashDoS** — التي تُدهور إدراج `n` مفتاحًا متصادمًا إلى `O(n²)`). وتُخصَّص `SipHash-1-3` لجداول التجزئة فقط وليست بديلًا عن دوال التجزئة التشفيرية مثل `SHA-256` أو خوارزمية تجزئة كلمات المرور `Argon2id`. ولا تبدّلها بدالة غير تشفيرية (مثل `FxHash` أو `AHash`) إلا للمفاتيح **الداخلية الموثوقة 100%** عبر `HashMap::with_hasher`:
 
 ```rust
-use std::{collections::HashMap, hash::{BuildHasherDefault, Hasher}};
-
 #[derive(Default)]
 struct IdHasher(u64); // لمفاتيح u64 داخلية موثوقة فقط!
-impl Hasher for IdHasher {
+impl std::hash::Hasher for IdHasher {
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes { self.0 = self.0.rotate_left(8) ^ u64::from(b); }
     }
@@ -168,7 +157,8 @@ impl Hasher for IdHasher {
         self.0
     }
 }
-let mut m: HashMap<u64, &str, BuildHasherDefault<IdHasher>> = Default::default();
+let mut m: std::collections::HashMap<u64, &str, std::hash::BuildHasherDefault<IdHasher>> =
+    Default::default();
 m.insert(101, "worker-a");
 println!("101 -> {:?}", m.get(&101));
 // 101 -> Some("worker-a")
@@ -195,11 +185,10 @@ println!("101 -> {:?}", m.get(&101));
 ما الترتيب الذي ستُطبع به الأرقام باستخدام `std::cmp::Reverse` داخل `BinaryHeap`؟
 
 ```rust
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
-let mut min_heap = BinaryHeap::from([Reverse(30), Reverse(10), Reverse(20)]);
-while let Some(Reverse(v)) = min_heap.pop() {
+let mut min_heap = std::collections::BinaryHeap::from([
+    std::cmp::Reverse(30), std::cmp::Reverse(10), std::cmp::Reverse(20),
+]);
+while let Some(std::cmp::Reverse(v)) = min_heap.pop() {
     print!("{v} ");
 }
 println!();
@@ -219,11 +208,9 @@ println!();
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::VecDeque;
-
 fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
     if k == 0 || k > nums.len() { return None; }
-    let (mut win, mut sum, mut best) = (VecDeque::with_capacity(k), 0u32, 0u32);
+    let (mut win, mut sum, mut best) = (std::collections::VecDeque::with_capacity(k), 0u32, 0u32);
     for &x in nums {
         win.push_back(x);
         sum += x;
@@ -232,8 +219,10 @@ fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
     }
     Some(best)
 }
-assert_eq!(sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3), Some(19));
-assert_eq!(sliding_window_max_sum(&[1, 2], 5), None);
+println!("max={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
+// max=Some(19)
+println!("too_wide={:?}", sliding_window_max_sum(&[1, 2], 5));
+// too_wide=None
 ```
 </details>
 

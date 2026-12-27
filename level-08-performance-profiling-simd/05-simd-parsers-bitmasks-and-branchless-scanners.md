@@ -439,21 +439,21 @@ for i in 0..3u8 {
 **التشبيه:** بدل حفظ **عناوين ذاكرة مرتبطة بعمر الإطار (`&'a [u8]`)**، يحفظ **`SpanEntry<K>`** مجرد **رقم البداية والطول (`pos`, `len`) كإحداثيات فهرس رقمي** بلا أي معامل عمر؛ فيسمح بإعادة استخدام `Vec` عبر `out.clear()` بلا `unsafe`، ويتوقف التشبيه إذا مرّرت لـ `span.slice(input)` شريحةً أخرى غير التي أُنتج منها الشريط. *(مُثبت بصفر تخصيصات في [`scanner_zero_alloc.rs`](../examples/level-08-performance/tests/scanner_zero_alloc.rs)).*
 
 ```rust
-#![forbid(unsafe_code)]
 struct SpanEntry<K> {
-    kind: K,
+    _kind: K,
     pos: usize,
     len: usize,
 }
-impl<K> SpanEntry<K> {
-    fn slice<'a>(&self, s: &'a [u8]) -> &'a [u8] {
-        &s[self.pos..self.pos + self.len]
-    }
+fn slice<'a, K>(e: &SpanEntry<K>, s: &'a [u8]) -> &'a [u8] {
+    &s[e.pos..e.pos + e.len]
 }
 fn scan_into(out: &mut Vec<SpanEntry<u8>>, n: usize) {
     out.clear();
-    out.push(SpanEntry { kind: 1, pos: 0, len: n });
+    out.push(SpanEntry { _kind: 1, pos: 0, len: n });
 }
+let mut out = Vec::with_capacity(4);
+scan_into(&mut out, 3);
+assert_eq!(slice(&out[0], b"abcde"), b"abc");
 ```
 
 **شرح خطوةً بخطوة:**

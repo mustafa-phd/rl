@@ -2,7 +2,7 @@
 
 بدل تكرار شروط `if` لفحص صحة رقم منفذ أو التأكد من اعتماد خطة نشر قبل تنفيذها في كل دالة، يتيح لك نمطا **`Newtype`** و **`Typestate`** نقل هذه القواعد إلى **نظام الأنواع نفسه**؛ فيمنع المترجم الأخطاء قبل تشغيل البرنامج وبصفر تكلفة إضافية في الذاكرة أو الأداء.
 
-**خريطة الدرس:** نبدأ بـ **`bool::then_some`** و **`Newtype`** مع **`#[repr(transparent)]`**، ثم لبنات **`Typestate`** (`PhantomData<fn() -> State>`) مع خطأ قريب (`E0599`)، ثم الانتقالات الاستهلاكية (`Affine`)، ونختم بقسم متقدم اختياري حول `E0392` وفخ `#[derive(Debug)]` (أما `mod sealed` ففي [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)).
+**خريطة الدرس:** نبدأ بـ **`bool::then_some`** و **`Newtype`** مع **`#[repr(transparent)]`**، ثم لبنات **`Typestate`** وإغلاق الحالات عبر **`mod sealed`** (`PhantomData<fn() -> State>`) مع خطأ قريب (`E0599`)، ثم الانتقالات الاستهلاكية (`Affine`)، ونختم بقسم متقدم اختياري حول `E0392` وفخ `#[derive(Debug)]` (وسنتوسّع في هندسة الوحدات والحزم في [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)).
 
 ## 1. الدالة `bool::then_some` ونمط `Newtype` بـ `#[repr(transparent)]`
 
@@ -24,7 +24,8 @@ impl ValidPort {
         self.0
     }
 }
-assert!(ValidPort::new(80).is_none());
+println!("invalid={:?}", ValidPort::new(80));
+// invalid=None
 println!("valid_port={}", ValidPort::new(8080).unwrap().get());
 // valid_port=8080
 ```
@@ -40,24 +41,32 @@ println!("valid_port={}", ValidPort::new(8080).unwrap().get());
 
 **تشبيه حسي واضح:** فكّر في **`Typestate`** مثل **تذكرة عبور تُستبدَل عند كل بوابة**: عند البوابة الأولى تسلّم تذكرة `Draft` نهائيًا وتستلم تذكرة `Approved`؛ فلا يمكنك دخول قاعة النشر بتذكرة `Draft` ولا إعادة استخدام التذكرة القديمة.
 
-**كود قصير:** نعرّف سمة الحالة `DeployState` وعلامة صفرية الحجم `struct Draft;` حجمها `0` بايت (وعند توزيع الشيفرة على وحدات وحزم في [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) سنغلق السمة بـ `mod sealed` لمنع التزوير الخارجي):
+**كود قصير:** في Rust، تُنشئ الكلمة المفتاحية **`mod`** وحدةً معزولة تكون كل عناصرها وحقولها **خاصة** افتراضيًا، ولا يُكشف للخارج إلا ما يسبقه **`pub`**.
+
+نستخدم هذه القاعدة فورًا لبناء **سمة مختومة (`Sealed Trait`)** عبر وحدة خاصة `mod sealed { pub trait Sealed {} }` داخل `mod deploy`، فتنفّذ العلامات صفرية الحجم `pub struct Draft(());` السمة داخل الوحدة وحدها (وسنغوص في الوحدات والحزم في [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)):
 
 ```rust
-trait DeployState {}
-struct Draft;
-impl DeployState for Draft {}
+mod deploy {
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait DeployState: sealed::Sealed {}
+    pub struct Draft(());
+    impl sealed::Sealed for Draft {}
+    impl<T: sealed::Sealed> DeployState for T {}
+}
 
-fn assert_state<S: DeployState>() {
+fn show_size<S: deploy::DeployState>() {
     println!("size_of Draft = {}B", std::mem::size_of::<S>());
 }
-assert_state::<Draft>();
+show_size::<deploy::Draft>();
 // size_of Draft = 0B
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقصر السمة `DeployState` الحالات المسموح بها على الأنواع التي تنفّذها صراحةً.
-2. النوع الفارغ `struct Draft;` حجمه `0` بايت ولا يستهلك أي ذاكرة وقت التشغيل.
-3. نربط معامل النوع `State` بهيكل الخطة عبر حقل صفري الحجم **`PhantomData<fn() -> State>`** في المثال العملي التالي.
+1. تُبقي `mod sealed` السمة الفائقة `sealed::Sealed` خاصةً داخل `mod deploy`؛ فتصبح `DeployState` مقفولةً على الحالات المعرّفة داخل الوحدة فقط.
+2. النوع الصفي ذو الحقل الخاص `pub struct Draft(());` حجمه `0` بايت ويمنع إنشاء `Draft(())` من خارج `mod deploy`.
+3. نربط معامل النوع `S` بهيكل الخطة عبر حقل صفري الحجم **`std::marker::PhantomData<fn() -> S>`** في المثال العملي التالي.
 
 ```text
   draft(svc)            approve(self)              archive(self)
@@ -72,65 +81,50 @@ assert_state::<Draft>();
 
 **تشبيه حسي واضح:** مثل تذكرة سفر لا تتحوّل إلى بطاقة صعود إلا عند بوابة التدقيق (`approve`)، حيث تُسحب التذكرة القديمة وتُسلّم الجديدة — وحدود هذا التشبيه أن الانتقال يجب أن يكون معروفًا وقت الترجمة؛ أما الحالات القادمة ديناميكيًا من قاعدة بيانات فتُنمذَج بـ `enum`.
 
-**كود قصير:** نبني أولًا بوابة الإنشاء والانتقال الاستهلاكي من `Draft` إلى `Approved` (وسنُضيف عزل الوحدة `mod sealed` في [الدرس 3.1](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)):
+**كود قصير:** نغلّف `Plan<S>` داخل وحدة `mod release` مع `mod sealed` وحقول خاصة، بحيث لا تنشأ الخطة المعتمدة إلا عبر `approve` ولا تُقرأ إلا عبر `manifest`:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Draft;
-struct Approved;
-impl State for Draft {}
-impl State for Approved {}
-struct Plan<S: State>(String, PhantomData<fn() -> S>);
-fn approve(p: Plan<Draft>) -> Plan<Approved> {
-    Plan(p.0, PhantomData)
+mod release {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Approved(());
+    impl sealed::Sealed for Approved {}
+    impl State for Approved {}
+    pub struct Plan<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn approve(svc: &str) -> Plan<Approved> {
+        Plan(svc.into(), std::marker::PhantomData)
+    }
+    pub fn manifest(p: &Plan<Approved>) -> String {
+        format!("ok:{}", p.0)
+    }
 }
-let ready = approve(Plan("edge-api".into(), PhantomData));
-println!("approved={}", ready.0);
-// approved=edge-api
-```
-
-وبعد الوصول إلى الحالة المعتمدة `Plan<Approved>`، نُتيح قراءة بيان النشر عبر `manifest`:
-
-```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Approved;
-impl State for Approved {}
-struct Plan<S: State>(String, PhantomData<fn() -> S>);
-fn manifest(p: &Plan<Approved>) -> String {
-    format!("ok:{}", p.0)
-}
-let ready: Plan<Approved> = Plan("edge-api".into(), PhantomData);
-assert_eq!(manifest(&ready), "ok:edge-api");
+println!("ready={}", release::manifest(&release::approve("edge-api"))); // ready=ok:edge-api
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تنشئ `Plan<Draft>` خطةً بحجم صفر بايت إضافي لعلامة الحالة `PhantomData<fn() -> S>`.
-2. تستهلك `approve` الحالة القديمة بالملكية وتنتج `Plan<Approved>`، فتصبح `manifest` متاحةً وتعيد `ok:edge-api`.
+1. تُغلق `mod release` و `mod sealed` السمة `State` وعلامة `Approved(())` بحيث يستحيل تزوير `Plan<Approved>` من خارج الوحدة.
+2. تُنشئ `approve` خطةً معتمدةً بحجم صفر بايت إضافي لعلامة الحالة `PhantomData<fn() -> S>`.
+3. تقبل `manifest` حصريًا `&Plan<Approved>` وتعيد `"ok:edge-api"`.
 
 ### خطأ قريب (Near-Miss): استدعاء دالة حالة غير مفعّلة بعد
 
 لأن `manifest()` مُعرَّفة حصريًا على `Plan<Approved>`، فإن استدعاءها على `Plan<Draft>` يُوقَف فورًا وقت الترجمة:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Draft;
-impl State for Draft {}
-struct Plan<S: State>(PhantomData<fn() -> S>);
-impl Plan<Draft> {
-    fn new() -> Self {
-        Self(PhantomData)
+mod release {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Draft(());
+    impl sealed::Sealed for Draft {}
+    impl<T: sealed::Sealed> State for T {}
+    pub struct Plan<S: State>(std::marker::PhantomData<fn() -> S>);
+    impl Plan<Draft> {
+        pub fn new() -> Self {
+            Self(std::marker::PhantomData)
+        }
     }
 }
-println!("{}", Plan::new().manifest()); // ❌ E0599: غير موجودة لـ Draft!
+println!("{}", release::Plan::new().manifest()); // ❌ E0599: غير موجودة لـ Draft!
 ```
 
 **لماذا يفشل؟** الدالة `manifest` معرّفة فقط على `Plan<Approved>`؛ يستحيل تجاوز الاعتماد لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
@@ -143,28 +137,29 @@ println!("{}", Plan::new().manifest()); // ❌ E0599: غير موجودة لـ D
 
 **تشبيه حسي واضح:** مثل تذكرة ورقية تُثقَب وتُسحب عند البوابة فور استخدامها فلا يمكنك إدخالها في الآلة مرةً ثانيةً — وحدود هذا التشبيه أن إضافة `#[derive(Clone)]` على المقبض تعادل تصوير التذكرة وتُبطل هذه الحماية.
 
-**كود قصير:** لأن نظام الملكية في Rust استهلاكي لمرة واحدة (`Affine Type System`)، فإن توقيع `fn upgrade(c: Conn<Unauth>) -> Conn<Auth>` يستهلك `Conn<Unauth>` بالملكية، فتسقط أي محاولة إعادة استخدام بـ **`E0382`**:
+**كود قصير:** لأن نظام الملكية في Rust استهلاكي لمرة واحدة (`Affine Type System`)، فإن دالة `close(c: Conn<Auth>)` تستهلك المقبض بالملكية، فتسقط أي محاولة إعادة استخدام بـ **`E0382`**:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Unauth;
-struct Auth;
-impl State for Unauth {}
-impl State for Auth {}
-struct Conn<S: State>(u32, PhantomData<fn() -> S>);
-fn upgrade(c: Conn<Unauth>) -> Conn<Auth> {
-    Conn(c.0, PhantomData)
+mod net {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Auth(());
+    impl sealed::Sealed for Auth {}
+    impl State for Auth {}
+    pub struct Conn<S: State>(std::marker::PhantomData<fn() -> S>);
+    pub fn connect() -> Conn<Auth> {
+        Conn(std::marker::PhantomData)
+    }
+    pub fn close(_: Conn<Auth>) {
+    }
 }
-let c: Conn<Unauth> = Conn(1, PhantomData);
-let _ = (upgrade(c), upgrade(c)); // ❌ E0382
+let c = net::connect();
+let _ = (net::close(c), net::close(c)); // ❌ E0382
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يستهلك الاستدعاء الأول `upgrade(c)` ملكية `c` بالكامل ويحوّلها إلى `Conn<Auth>`.
-2. يرفض المترجم الاستدعاء الثاني `upgrade(c)` فورًا بالخطأ `E0382` لأن القيمة القديمة قد انتقلت ملكيتها.
+1. يستهلك الاستدعاء الأول `net::close(c)` ملكية المقبض `c` بالكامل.
+2. يرفض المترجم الاستدعاء الثاني `net::close(c)` فورًا بالخطأ `E0382` لأن القيمة القديمة قد انتقلت ملكيتها.
 
 ---
 
@@ -190,17 +185,15 @@ let _ = (upgrade(c), upgrade(c)); // ❌ E0382
 إذا أعلنت `struct Plan<State>` دون استخدام `State` في أي حقل يرفضه المترجم بـ **`E0392`**. وتفاديًا لادّعاء ملكية قيمة أو تسرّب قيود تزامن غير مقصودة، نفضّل **`PhantomData<fn() -> State>`** (علامة متغيرة طرديًا بلا ملكية، `0` بايت)، بينما نستخدم `PhantomData<fn(State) -> State>` فقط عندما نريد منع تقليص الأعمار (`Invariant`):
 
 ```rust
-use std::marker::PhantomData;
-
 struct CovariantPlan<Tag> {
     service: String,
-    _tag: PhantomData<fn() -> Tag>,
+    _tag: std::marker::PhantomData<fn() -> Tag>,
 }
 fn accept_short<'a>(plan: CovariantPlan<&'a str>, local: &'a str) -> String {
     format!("{}@{local}", plan.service)
 }
 let long_lived: CovariantPlan<&'static str> = CovariantPlan {
-    service: "edge-api".into(), _tag: PhantomData,
+    service: "edge-api".into(), _tag: std::marker::PhantomData,
 };
 let local = String::from("staging");
 println!("plan={}", accept_short(long_lived, &local));
@@ -216,20 +209,20 @@ println!("plan={}", accept_short(long_lived, &local));
 إضافة **`#[repr(transparent)]`** على هيكل يحوي حقلًا واحدًا غير صفري الحجم مع `PhantomData` تضمن تطابق الحجم والمحاذاة والـ ABI بالكامل مع الحقل الداخلي:
 
 ```rust
-use std::marker::PhantomData;
-use std::mem::{align_of, size_of};
-
 struct Tls;
 #[repr(transparent)]
 struct TaggedPort<Tag> {
     raw: u16,
-    _tag: PhantomData<fn() -> Tag>,
+    _tag: std::marker::PhantomData<fn() -> Tag>,
 }
-let p = TaggedPort::<Tls> { raw: 443, _tag: PhantomData };
-assert_eq!(size_of::<TaggedPort<Tls>>(), size_of::<u16>());
-assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
-println!("tls_port={} ({}B)", p.raw, size_of::<TaggedPort<Tls>>());
-// tls_port=443 (2B)
+let p = TaggedPort::<Tls> { raw: 443, _tag: std::marker::PhantomData };
+println!(
+    "tls_port={} | size={}B | align={}B",
+    p.raw,
+    std::mem::size_of::<TaggedPort<Tls>>(),
+    std::mem::align_of::<TaggedPort<Tls>>(),
+);
+// tls_port=443 | size=2B | align=2B
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -241,20 +234,21 @@ println!("tls_port={} ({}B)", p.raw, size_of::<TaggedPort<Tls>>());
 كتابة `#[derive(Debug)]` على `Pipeline<S>` تولّد قيدًا زائفًا `S: Debug` رغم أن `_state` صفري الحجم؛ نفّذ `fmt::Debug` يدويًا مع `finish_non_exhaustive()` لحجب الحقول المخفية:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Live; // لا يطبّق Debug عمدًا!
-impl State for Live {}
-struct Pipeline<S: State>(String, PhantomData<fn() -> S>);
-impl<S: State> std::fmt::Debug for Pipeline<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()
+mod pipe {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Live(());
+    impl sealed::Sealed for Live {}
+    impl State for Live {}
+    pub struct Pipeline<S: State>(&'static str, std::marker::PhantomData<fn() -> S>);
+    pub const LIVE: Pipeline<Live> = Pipeline("api", std::marker::PhantomData);
+    impl<S: State> std::fmt::Debug for Pipeline<S> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()
+        }
     }
 }
-let p: Pipeline<Live> = Pipeline("api".into(), PhantomData);
-assert_eq!(format!("{p:?}"), "Pipeline { svc: \"api\", .. }");
+println!("{:?}", pipe::LIVE); // Pipeline { svc: "api", .. }
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -287,16 +281,19 @@ assert_eq!(format!("{p:?}"), "Pipeline { svc: \"api\", .. }");
 ما حجم `Plan<Approved>` مقارنة بحجم `String` وحده؟
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Approved;
-impl State for Approved {}
-struct Plan<S: State>(String, PhantomData<fn() -> S>);
-let p: Plan<Approved> = Plan("edge-api".into(), PhantomData);
-let _ = p.0.len();
-println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of_val(&p));
+mod release {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Approved(());
+    impl sealed::Sealed for Approved {}
+    impl State for Approved {}
+    pub struct Plan<S: State> {
+        _svc: String,
+        _state: std::marker::PhantomData<fn() -> S>,
+    }
+}
+type P = release::Plan<release::Approved>;
+println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of::<P>());
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -310,60 +307,44 @@ println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of
 
 <details><summary>الحل المقترح</summary>
 
-أولًا: نعرّف الحالتين `Closed` و `Open` مع الانتقال الاستهلاكي `open` من `Closed` إلى `Open`:
+أولًا: نغلّف `FileHandle<S>` داخل `mod fs_handle` مع `mod sealed` وعلامة `Open(())` لفتح المقبض والكتابة إليه:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Closed;
-struct Open;
-impl State for Closed {}
-impl State for Open {}
-struct FileHandle<S: State>(String, PhantomData<fn() -> S>);
-fn open(f: FileHandle<Closed>) -> FileHandle<Open> {
-    FileHandle(f.0, PhantomData)
+mod fs_handle {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Open(());
+    impl sealed::Sealed for Open {}
+    impl State for Open {}
+    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn open() -> FileHandle<Open> {
+        FileHandle(String::new(), std::marker::PhantomData)
+    }
+    pub fn write(h: &mut FileHandle<Open>, msg: &str) {
+        h.0.push_str(msg);
+    }
 }
-let h = open(FileHandle(String::new(), PhantomData));
-assert!(h.0.is_empty());
+fs_handle::write(&mut fs_handle::open(), "log");
 ```
 
-ثانيًا: على الحالة المفتوحة `FileHandle<Open>` نتيح الكتابة عبر `write` ثم نستهلك المقبض بـ `close` للعودة إلى `FileHandle<Closed>`:
+ثانيًا: نغلق المقبض بإرجاع `FileHandle<Closed>` وقراءة محتواه عبر `data`:
 
 ```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Open;
-impl State for Open {}
-struct FileHandle<S: State>(String, PhantomData<fn() -> S>);
-fn write(f: &mut FileHandle<Open>, msg: &str) {
-    f.0.push_str(msg);
+mod fs_handle {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Closed(());
+    impl sealed::Sealed for Closed {}
+    impl State for Closed {}
+    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
+    pub fn close(buf: String) -> FileHandle<Closed> {
+        FileHandle(buf, std::marker::PhantomData)
+    }
+    pub fn data(h: &FileHandle<Closed>) -> &str {
+        &h.0
+    }
 }
-let mut h: FileHandle<Open> = FileHandle(String::new(), PhantomData);
-write(&mut h, "log");
-assert_eq!(h.0, "log");
-```
-
-ثالثًا: تستهلك `close` المقبض المفتوح وتعيده إلى `FileHandle<Closed>`:
-
-```rust
-// typestate-lint: allow
-use std::marker::PhantomData;
-
-trait State {}
-struct Closed;
-struct Open;
-impl State for Closed {}
-impl State for Open {}
-struct FileHandle<S: State>(String, PhantomData<fn() -> S>);
-fn close(f: FileHandle<Open>) -> FileHandle<Closed> {
-    FileHandle(f.0, PhantomData)
-}
-let h: FileHandle<Open> = FileHandle("log".into(), PhantomData);
-assert_eq!(close(h).0, "log");
+println!("closed={}", fs_handle::data(&fs_handle::close("log".into()))); // closed=log
 ```
 </details>
 

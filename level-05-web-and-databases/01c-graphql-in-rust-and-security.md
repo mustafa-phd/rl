@@ -56,8 +56,14 @@ impl QueryRoot {
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Schema};
-
+use async_graphql::{EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+struct QueryRoot;
+#[Object]
+impl QueryRoot {
+    async fn ok(&self) -> bool {
+        true
+    }
+}
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let gql = async_graphql_axum::GraphQL::new(Schema::new(QueryRoot, EM, ES));
@@ -156,19 +162,18 @@ struct UserNode {
 ثم نطبّق `#[Object]` على `UserNode` لعرض حقوله وحقله المتداخل `posts`:
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" ويستخدم Post و UserNode أعلاه]
-use async_graphql::Object;
-
+// [خارجي: يتطلب async-graphql = "7"]
+use async_graphql::{Object, SimpleObject};
+#[derive(SimpleObject)]
+struct Post { title: String }
+struct UserNode(String);
 #[Object]
 impl UserNode {
-    async fn id(&self) -> &str {
-        &self.id
-    }
     async fn name(&self) -> &str {
-        &self.name
+        &self.0
     }
     async fn posts(&self) -> Vec<Post> {
-        vec![Post { id: 10, title: format!("Welcome, {}", self.name) }]
+        vec![Post { title: format!("Welcome, {}", self.0) }]
     }
 }
 ```
@@ -208,14 +213,17 @@ struct CreatedUser {
 ونربطهما بدالة التعديل داخل `MutationRoot`:
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" ويستخدم CreateUserInput و CreatedUser أعلاه]
-use async_graphql::Object;
-
+// [خارجي: يتطلب async-graphql = "7"]
+use async_graphql::{InputObject, Object, SimpleObject};
+#[derive(InputObject)]
+struct CreateUserInput { name: String }
+#[derive(SimpleObject)]
+struct CreatedUser { name: String }
 struct MutationRoot;
 #[Object]
 impl MutationRoot {
     async fn create_user(&self, input: CreateUserInput) -> CreatedUser {
-        CreatedUser { id: "42".into(), name: input.name }
+        CreatedUser { name: input.name }
     }
 }
 ```
@@ -383,14 +391,19 @@ type AppSchema = Schema<QueryRoot, EM, ES>;
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::dataloader::{DataLoader, HashMapCache};
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::extract::State;
-
-struct AuthorLoader;
-async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -> GraphQLResponse {
-    let loader = DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default());
-    schema.execute(req.into_inner().data(loader)).await.into()
+use async_graphql::{dataloader as dl, EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+use async_graphql_axum::{GraphQLRequest as Req, GraphQLResponse as Res};
+struct QueryRoot;
+#[Object]
+impl QueryRoot {
+    async fn ping(&self) -> bool {
+        true
+    }
+}
+type AppSchema = Schema<QueryRoot, EM, ES>;
+async fn graphql_handler(s: axum::extract::State<AppSchema>, req: Req) -> Res {
+    let loader = dl::DataLoader::with_cache((), tokio::spawn, dl::HashMapCache::default());
+    s.0.execute(req.into_inner().data(loader)).await.into()
 }
 ```
 

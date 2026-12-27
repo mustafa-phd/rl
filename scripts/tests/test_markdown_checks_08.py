@@ -549,7 +549,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             self.assertTrue(any("typestate-pragma lint" in e for e in errs_l2), errs_l2)
             self.assertTrue(any("security-drift-pragma lint" in e for e in errs_l2), errs_l2)
 
-            # L2.6b educational demo still bans security-drift-lint: allow while exempting typestate-lint: allow
+            # L2.6b must also reject `// typestate-lint: allow` (pragma is banned across all 12 levels).
             l2_6b_file = root / l2_6b_rel
             l2_6b_md = "```rust\n// typestate-lint: allow\nstruct S;\n```\n"
             l2_6b_file.write_text(l2_6b_md, encoding="utf-8")
@@ -557,7 +557,8 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             verify_course.verify_l10_l12_no_typestate_allow_pragmas(
                 l2_6b_file, l2_6b_md, root, errs_l2_6b
             )
-            self.assertEqual(errs_l2_6b, [])
+            self.assertEqual(len(errs_l2_6b), 1, errs_l2_6b)
+            self.assertIn("typestate-pragma lint", errs_l2_6b[0])
 
             l10_file = root / "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
             l10_file.parent.mkdir(parents=True)
@@ -567,6 +568,36 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 l10_file, l10_prose_only, root, errs_l10
             )
             self.assertEqual(errs_l10, [])
+
+    def test_walkthrough_parity_catches_stale_types_fields_calls_and_macros(self) -> None:
+        drifted_md = (
+            "# 2.3\n\n"
+            "## مثال\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "struct ZeroHash([u8; 4], usize);\n"
+            "impl ZeroHash {\n"
+            "    fn digest(&self, d: &[u8]) -> usize { d.len() }\n"
+            "}\n"
+            "let z = ZeroHash([0; 4], 0);\n"
+            "let _ = z.digest(b\"ok\");\n"
+            "```\n\n"
+            "**ما يحدث خطوة خطوة:**\n"
+            "1. يطبّق `XorHash` الدالة `digest` ويزيد `self.len`.\n"
+            "2. تستدعي `as_str()` و `consume(100)` وتثبت `assert_eq!` النتيجة.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md"
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(drifted_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_walkthrough_identifier_parity(md_file, drifted_md, root, errors)
+            for needle in ("`XorHash`", "`self.len`", "`as_str()`", "`consume(100)`", "`assert_eq!`"):
+                self.assertTrue(
+                    any(needle in e for e in errors),
+                    f"Expected walkthrough parity error for {needle}, got: {errors}",
+                )
 
 if __name__ == "__main__":
     unittest.main()

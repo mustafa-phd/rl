@@ -76,15 +76,14 @@ struct Node {
     role: Role,
     deadline: u64,
 }
-impl Node {
-    fn on_append_req(&mut self, req_term: u64, prev_ok: bool, now: u64) -> bool {
-        if req_term < self.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة
-        self.term = req_term;
-        self.role = Role::Follower; // Raft Fig.2: تنحية المرشّح حتى لو فشل prev_ok
-        self.deadline = now + 15;
-        prev_ok
-    }
+fn on_append_req(n: &mut Node, req_term: u64, prev_ok: bool, now: u64) -> bool {
+    if req_term < n.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة
+    (n.term, n.role, n.deadline) = (req_term, Role::Follower, now + 15);
+    prev_ok
 }
+let mut n = Node { term: 3, role: Role::Candidate, deadline: 0 };
+assert!(!on_append_req(&mut n, 2, true, 10) && !on_append_req(&mut n, 3, false, 10));
+assert!(matches!(n.role, Role::Follower) && n.deadline == 25);
 ```
 
 **ما يحدث خطوة خطوة:**
