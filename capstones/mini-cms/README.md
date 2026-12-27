@@ -4,19 +4,22 @@
 
 > **لماذا هذا الجسر؟** تعلّم `Axum` وقواعد البيانات في المستوى 5، وتعلّم دفاعات مشروع أمان تطبيقات الويب المفتوح (`OWASP`) في المستوى 6، خطوتان أساسيتان؛ لكن الفرق بين حل تمارين منفصلة وبناء خدمة حقيقية يظهر عندما تجتمع **نمذجة النطاق، التفويض الدقيق، رفع الوسائط، القوالب، وواجهات API** داخل تطبيق واحد مترابط.
 
-## بنية حزمة البداية (`Starter Crate Layout`)
+## بنية حزمة البداية والحل المرجعي (`Starter vs. Reference Layout`)
 
-يضم هذا المجلد حزمة Rust 2024 مستقلة (`capstones/mini-cms/Cargo.toml`) مع ترحيلات `SQL` حقيقية عبر `libsql` وقوالب `Askama` واختبارات تكامل مرحلية لكل طبقة:
+ينقسم مشروع الجسر إلى حزمتين مستقلتين من Rust 2024:
+
+- **حزمة البداية التعليمية (`capstones/mini-cms/`):** هذا المجلد نفسه؛ يحتوي على الأنواع والتواقيع المحصّنة وترحيلات `SQL` وقوالب `Askama` واختبارات التكامل الخمسة، بينما تحوي الدوال الأساسية علامات `todo!("Stage N: ...")` لتبنيها تدريجيًا وتفشل الاختبارات حتى تنجز كل مرحلة.
+- **الحل المرجعي الكامل (`capstones/mini-cms-reference/`):** [`capstones/mini-cms-reference/README.md`](../mini-cms-reference/README.md) يضم التنفيذ الكامل والمحصّن الذي ينجح في جميع اختبارات المراحل الخمس للمقارنة والمراجعة بعد المحاولة.
 
 | المسار | المرحلة | المسؤولية الأساسية |
 | --- | --- | --- |
 | [`migrations/0001_initial_schema.sql`](migrations/0001_initial_schema.sql)، [`migrations/0002_users_media_audit.sql`](migrations/0002_users_media_audit.sql) | 1 | مخطط الجداول والفهارس (`contents`، `content_revisions`، `slug_redirects`، `taxonomies`، `users`، `media_assets`، `audit_logs`) |
-| [`src/db.rs`](src/db.rs) | 1 | مخزن `libsql` غير المتزامن، مشغّل الترحيلات المتكافئ (`schema_migrations`)، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، وتحويلات المسارات |
-| [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`__Host-session`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` |
-| [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) بـ `nonce` لكل طلب |
-| [`src/media.rs`](src/media.rs) | 4 | فحص الحجم والبايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) والنصوص من `JPEG`/`PNG`، والتخزين المعزول بمفاتيح عشوائية |
-| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes.rs`](src/routes.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) المربوطة بالجلسة، محدِّد المعدل (`RateLimiter`)، `Idempotency-Key`، حدّ توسعة أصيل بسمة Rust (`ContentHook`)، وفصل المسارات العامة عن الإدارة |
-| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) |
+| [`src/db/mod.rs`](src/db/mod.rs)، [`src/db/models.rs`](src/db/models.rs)، [`src/db/content.rs`](src/db/content.rs)، [`src/db/users_media.rs`](src/db/users_media.rs) | 1 | مخزن `libsql` غير المتزامن (كاتب تسلسلي + مسبح قراء سجل الكتابة المسبقة (`WAL`) محدود)، نوع `Slug` المُتحقَّق منه، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، ولقطة النشر الذرية |
+| [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`DomainHmacVerifier` + `BoundedTtlStore` + `SecretString`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` |
+| [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) بـ `nonce` لكل طلب عبر `token-primitives` |
+| [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP` من `JPEG`/`PNG`/`WebP`، والتخزين المعزول |
+| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد المعدل وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `KeyedTtlStore`، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
+| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` |
 | [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs) | 1–5 | اختبارات تكامل مرحلية تتحقق فعليًا من السلوك وثوابت الأمان في كل مرحلة |
 
 ---
@@ -81,17 +84,47 @@ CREATE TABLE slug_redirects (
 pub enum Role { Viewer, Author, Editor, Admin }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action { EditPost { author_id: u64 }, PublishPost, ManageUsers }
+pub enum Action<'a> {
+    ReadPublished,
+    CreatePost,
+    EditPost { author_id: &'a str },
+    DeletePost { author_id: &'a str },
+    PublishPost,
+    UploadMedia,
+    ManageTaxonomy,
+    ManageUsers,
+    ReadAuditLogs,
+}
 
-pub fn can_perform(actor_id: u64, role: Role, action: Action) -> bool {
+pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
     match (role, action) {
+        (_, Action::ReadPublished) => true,
         (Role::Admin, _) => true,
-        (Role::Editor, Action::EditPost { .. } | Action::PublishPost) => true,
-        (Role::Author, Action::EditPost { author_id }) => actor_id == author_id,
+        (
+            Role::Editor,
+            Action::CreatePost
+            | Action::EditPost { .. }
+            | Action::DeletePost { .. }
+            | Action::PublishPost
+            | Action::UploadMedia
+            | Action::ManageTaxonomy,
+        ) => true,
+        (Role::Author, Action::CreatePost | Action::UploadMedia) => true,
+        (
+            Role::Author,
+            Action::EditPost { author_id } | Action::DeletePost { author_id },
+        ) => actor_id == author_id,
         _ => false,
     }
 }
 ```
+
+### لماذا نستخدم المكتبات الأمنية المشتركة ومستخلصات الحالة النوعية؟ (4 خطوات)
+
+1. **تحديد المشكلة:** تكرار كتابة دوال رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) والترميز ومخازن انتهاء الصلاحية يدويًا داخل كل خدمة يفتح باب أخطاء المقارنة غير ثابتة الزمن، وتسريب الأسرار في `Debug`، ونمو الذاكرة بلا سقف عند الهجمات. وبالمثل، الاعتماد على نداء يدوي لفحص `CSRF` و`RBAC` داخل كل معالج مسار يجعل نسيان سطر واحد ثغرة صامتة.
+2. **الحل بالمكتبات المشتركة:** يربط المشروع حزم المسار المشتركة [`secret-primitives`](../../examples/secret-primitives/Cargo.toml) (`DomainHmacVerifier` + `SecretString`) و[`token-primitives`](../../examples/token-primitives/Cargo.toml) (`base64url_encode`/`base64url_decode`) و[`ttl-store`](../../examples/ttl-store/Cargo.toml) (`BoundedTtlStore` و`KeyedTtlStore` مع `OverflowPolicy`) مع أقفال `std::sync` قصيرة المدة دون تخصيصات كومة زائدة على المسار الساخن.
+3. **الإنفاذ وقت الترجمة عبر الحالة النوعية (`Typestate Extractors`):** في [`src/routes/extractors.rs`](src/routes/extractors.rs)، لا يقبل أي معالج إدارة `AuthenticatedActor` مباشرةً؛ بل يطلب `AuthorizedActor<CanReadAuditLogs>` لمسارات القراءة الإدارية و`CsrfAuthorizedActor<C>` (`CanCreatePost`، `CanEditPost`، `CanPublishPost`، `CanUploadMedia`) لكل مسار تعديل، بحيث يستحيل ترجمة معالج ينسى فحص `CSRF` أو الصلاحية.
+4. **عزل التزامن والأعطال:** يغلّف `build_service` الموجه بـ `ConcurrencyLimitLayer` خارج `Router` ليشارك الخادم بأكمله حدًا واحدًا للطلبات المتزامنة، ويفصل `CmsStore::open_file` بين كاتب تسلسلي ومسبح قراء `WAL` للقراءة فقط، كما يعيد مسار `Idempotency-Key` الاستجابة المحفوظة مع ترويسة `ETag` دون تكرار التنفيذ أو خطافات النشر.
 
 - **دفاع المرجع المباشر غير الآمن للكائنات (`IDOR`) وكسر التفويض على مستوى الكائن (`BOLA`):** عند تنفيذ تعديل كاتب (`Author`)، أدرِج الشرط داخل جملة SQL نفسها (`WHERE id = ?1 AND author_id = ?2`) وأعد `404 Not Found` عند عدم التطابق حتى لا تكشف وجود مسودات الآخرين.
 - **مراجعة الدرس المقابل:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](../../level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md).
@@ -151,12 +184,24 @@ pub fn can_perform(actor_id: u64, role: Role, action: Action) -> bool {
 | **المرحلة 5 (المسارات والتحصين والخطافات)** | فصل المسارات العامة عن `/admin/api/v1`، `CSRF`، `Idempotency-Key`، `RateLimiter` (`429`)، `audit_logs`، `/healthz` و`/readyz`، وسمة التوسعة الأصيلة `ContentHook` | `cargo test --test stage_05_routes_security_hooks` |
 
 - **حدّ التوسعة الأصيل (`Native Trait Boundary`):** توفّر [`src/hooks.rs`](src/hooks.rs) السمة `ContentHook: Send + Sync` (`on_before_publish` / `on_after_publish`) كحدّ توسعة أصيل وآمن بالأنواع في Rust دون تحميل شيفرات ديناميكية غير موثوقة.
-- **التحقق الشامل من الحزمة:** شغّل الأوامر التالية من داخل `capstones/mini-cms/` للتأكد من التنسيق والتحليل الساكن واجتياز جميع المراحل معًا:
+- **التحقق الشامل من حزمة البداية (قبل الحل) والحل المرجعي (للمقارنة):**
+  في حزمة البداية `capstones/mini-cms/` تتحقق أولًا من التنسيق والترجمة ثم تُشغّل كل مرحلة أثناء بنائها:
 
 ```bash
+cd capstones/mini-cms
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-run
+cargo test --locked --test stage_01_db_migrations
+```
+
+  ولمراجعة الحل المرجعي الكامل والتحقق من اجتياز جميع المراحل الخمس:
+
+```bash
+cd capstones/mini-cms-reference
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
 ---

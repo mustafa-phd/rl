@@ -243,6 +243,24 @@ jobs:
       - name: Run Clippy on ex-04-atomics under cfg(loom)
         run: RUSTFLAGS="--cfg loom" cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings
 
+      - name: Check formatting on capstones/mini-cms-reference
+        run: cargo fmt --manifest-path capstones/mini-cms-reference/Cargo.toml --check
+
+      - name: Run Clippy on capstones/mini-cms-reference
+        run: cargo clippy --locked --manifest-path capstones/mini-cms-reference/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run stage tests on capstones/mini-cms-reference
+        run: cargo test --locked --manifest-path capstones/mini-cms-reference/Cargo.toml
+
+      - name: Check formatting on capstones/mini-cms starter
+        run: cargo fmt --manifest-path capstones/mini-cms/Cargo.toml --check
+
+      - name: Run Clippy on capstones/mini-cms starter
+        run: cargo clippy --locked --manifest-path capstones/mini-cms/Cargo.toml --all-targets -- -D warnings
+
+      - name: Verify capstones/mini-cms starter tests compile
+        run: cargo test --locked --manifest-path capstones/mini-cms/Cargo.toml --no-run
+
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 4, Level 7 & Level 10 Crates)
     runs-on: ubuntu-latest

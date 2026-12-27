@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (13 مستوى — 90 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (13 مستوى — 90 درسًا) + مسار الحكم الهندسي ومشروع mini-cms
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -371,3 +371,18 @@
 - AWS Signature Version 4 (SigV4) Signing Process — https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv4.html
 - Amazon S3 Objects and Keys — https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingObjects.html
 - Amazon S3 Block Public Access — https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html
+
+## مسار تصميم الأنظمة والحكم الهندسي (`principal-judgment/`)
+- Google SRE Book (Site Reliability Engineering) — https://sre.google/sre-book/table-of-contents/
+- AWS Builders' Library (Timeouts, Retries, and Backoff with Jitter) — https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+- Designing Data-Intensive Applications (Reference Guide) — https://dataintensive.net/
+- IETF RFC 9110 — HTTP Semantics (Conditional Requests & Idempotency) — https://datatracker.ietf.org/doc/html/rfc9110
+
+## مشروع الجسر التطبيقي (`capstones/mini-cms/` و `capstones/mini-cms-reference/`)
+- Axum Documentation (Extractors, Router & State) — https://docs.rs/axum/
+- Tower Service & ConcurrencyLimitLayer Documentation — https://docs.rs/tower/
+- libsql Rust SDK Documentation — https://docs.rs/libsql/
+- Askama Compile-Time HTML Templates — https://docs.rs/askama/
+- ammonia HTML Sanitizer — https://docs.rs/ammonia/
+- Argon2 Password Hashing (RustCrypto) — https://docs.rs/argon2/
+- WebP Container Specification (RIFF Chunks & VP8X) — https://developers.google.com/speed/webp/docs/riff_container

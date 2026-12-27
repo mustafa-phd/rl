@@ -1,42 +1,22 @@
-//! Stage 2: Argon2id password hashing, signed server-side sessions (`__Host-session`),
-//! pure RBAC + ABAC authorization policy, and verified Axum `AuthenticatedActor` extractor.
+//! Authentication, RBAC/ABAC authorization, Argon2id password hashing, and signed
+//! server-side session management — Stage 2 starter stubs.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::{Algorithm, Argon2, Params, Version};
 use axum::extract::{FromRef, FromRequestParts};
-use axum::http::header::COOKIE;
 use axum::http::request::Parts;
-use base64ct::{Base64UrlUnpadded, Encoding};
-use hmac::{Hmac, KeyInit, Mac};
+use secret_primitives::SecretString;
 use serde::Serialize;
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
-use tokio::sync::RwLock;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::db::{CmsStore, current_unix_secs};
+use crate::db::CmsStore;
 use crate::error::CmsError;
 
-type HmacSha256 = Hmac<Sha256>;
+/// Default session cookie name.
+pub const SESSION_COOKIE_NAME: &str = "cms_session";
 
-/// Default hardened session cookie name (`__Host-` prefix enforces `Secure` + `Path=/`).
-pub const SESSION_COOKIE_NAME: &str = "__Host-session";
-
-/// Default maximum active sessions held in memory.
-pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
-
-/// Minimum password length enforced during user registration.
-pub const MIN_PASSWORD_LEN: usize = 10;
-
-/// Domain separation label for session cookie MAC computation.
-const SESSION_MAC_DOMAIN: &[u8] = b"mini-cms:session-cookie:v1:";
-
-/// User roles in ascending privilege order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+/// CMS user role ordered by privilege level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
@@ -46,7 +26,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
             Self::Author => "author",
@@ -61,7 +41,7 @@ impl Role {
             "author" => Ok(Self::Author),
             "editor" => Ok(Self::Editor),
             "admin" => Ok(Self::Admin),
-            _ => Err(CmsError::Internal(format!("unknown role: {raw}"))),
+            other => Err(CmsError::BadRequest(format!("invalid role: {other}"))),
         }
     }
 }
@@ -82,249 +62,141 @@ pub enum Action<'a> {
 
 /// Pure RBAC + ABAC policy function evaluated before touching privileged resources.
 pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
-    match (role, action) {
-        (_, Action::ReadPublished) => true,
-        (Role::Admin, _) => true,
-        (
-            Role::Editor,
-            Action::CreatePost
-            | Action::EditPost { .. }
-            | Action::DeletePost { .. }
-            | Action::PublishPost
-            | Action::UploadMedia
-            | Action::ManageTaxonomy,
-        ) => true,
-        (Role::Author, Action::CreatePost | Action::UploadMedia) => true,
-        (Role::Author, Action::EditPost { author_id } | Action::DeletePost { author_id }) => {
-            actor_id == author_id
-        }
-        _ => false,
-    }
+    let _ = (actor_id, role, action);
+    todo!("Stage 2: enforce RBAC + ABAC least-privilege policy matrix")
 }
 
-/// Hashes a password with **Argon2id** using a fresh 128-bit OS CSPRNG salt.
+/// Hashes a plaintext password using Argon2id with a fresh OS CSPRNG salt.
 pub fn hash_password(password: &str) -> Result<String, CmsError> {
-    if password.len() < MIN_PASSWORD_LEN {
-        return Err(CmsError::BadRequest(format!(
-            "password must be at least {MIN_PASSWORD_LEN} characters"
-        )));
-    }
-    let mut salt_bytes = [0u8; 16];
-    getrandom::fill(&mut salt_bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-    let salt = SaltString::encode_b64(&salt_bytes)
-        .map_err(|err| CmsError::Internal(format!("salt encoding failed: {err}")))?;
-    let argon2 = build_argon2()?;
-    let hash = argon2
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|err| CmsError::Internal(format!("password hashing failed: {err}")))?;
-    Ok(hash.to_string())
+    let _ = password;
+    todo!("Stage 2: enforce minimum password length (>=12) and hash with Argon2id PHC")
 }
 
-/// Verifies a plaintext password against a stored Argon2id PHC hash string.
-pub fn verify_password(password: &str, stored_phc_hash: &str) -> Result<bool, CmsError> {
-    let parsed = PasswordHash::new(stored_phc_hash)
-        .map_err(|_| CmsError::Internal("corrupted password hash".to_string()))?;
-    let argon2 = build_argon2()?;
-    Ok(argon2.verify_password(password.as_bytes(), &parsed).is_ok())
+/// Verifies a plaintext password against a stored Argon2id PHC string.
+pub fn verify_password(password: &str, phc_hash: &str) -> Result<bool, CmsError> {
+    let _ = (password, phc_hash);
+    todo!("Stage 2: parse Argon2id PHC hash and verify password")
 }
 
-fn build_argon2() -> Result<Argon2<'static>, CmsError> {
-    // Balanced Argon2id parameters (19 MiB, 2 iterations, 1 lane) suitable for fast tests & CI
-    // while exercising real memory-hard Argon2id hashing.
-    let params = Params::new(19 * 1024, 2, 1, None)
-        .map_err(|err| CmsError::Internal(format!("invalid Argon2 params: {err}")))?;
-    Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
-}
-
-/// Secret signing key zeroized automatically on drop and redacted in `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SigningKey([u8; 32]);
-
-impl SigningKey {
-    /// Generates a fresh 256-bit signing key from the OS CSPRNG.
-    pub fn generate() -> Result<Self, CmsError> {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes)
-            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-        Ok(Self(bytes))
-    }
-
-    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SigningKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SigningKey([REDACTED])")
-    }
-}
-
-/// Server-side session record stored in [`SessionManager`].
-#[derive(Debug, Clone)]
+/// Represents an active server-side session record with redacted `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionRecord {
-    pub session_id: String,
-    pub user_id: String,
-    pub expires_at: i64,
+    session_id: String,
+    user_id: String,
+    expires_at: i64,
 }
 
-/// Signed server-side session manager with constant-time MAC verification,
-/// bounded capacity, session rotation, and instant revocation.
+impl SessionRecord {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+}
+
+impl fmt::Debug for SessionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionRecord")
+            .field("session_id", &"[REDACTED]")
+            .field("user_id", &self.user_id)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Signed server-side session manager (Stage 2).
+///
+/// Use `secret_primitives::DomainHmacVerifier`, `token_primitives::base64url_*`,
+/// and `ttl_store::BoundedTtlStore` with `std::sync::RwLock`.
+#[derive(Debug)]
 pub struct SessionManager {
-    signing_key: SigningKey,
-    ttl_secs: i64,
-    max_sessions: usize,
-    sessions: RwLock<HashMap<String, SessionRecord>>,
+    _private: (),
 }
 
 impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
-        if ttl_secs <= 0 {
-            return Err(CmsError::BadRequest(
-                "session TTL must be positive".to_string(),
-            ));
-        }
-        Ok(Self {
-            signing_key: SigningKey::generate()?,
-            ttl_secs,
-            max_sessions: DEFAULT_MAX_SESSIONS,
-            sessions: RwLock::new(HashMap::new()),
-        })
+        let _ = ttl_secs;
+        todo!("Stage 2: initialize DomainHmacVerifier and BoundedTtlStore with positive TTL")
     }
 
-    /// Issues a brand-new server-side session and returns `(session_id, signed_cookie_value)`.
-    pub async fn create_session(&self, user_id: &str) -> Result<(String, String), CmsError> {
-        let mut id_bytes = [0u8; 32];
-        getrandom::fill(&mut id_bytes)
-            .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-        let session_id = Base64UrlUnpadded::encode_string(&id_bytes);
-        let now = current_unix_secs();
-        let expires_at = now.saturating_add(self.ttl_secs);
-
-        let mut guard = self.sessions.write().await;
-        guard.retain(|_, rec| rec.expires_at > now);
-        if guard.len() >= self.max_sessions {
-            return Err(CmsError::Internal("session capacity exceeded".to_string()));
-        }
-        guard.insert(
-            session_id.clone(),
-            SessionRecord {
-                session_id: session_id.clone(),
-                user_id: user_id.to_string(),
-                expires_at,
-            },
-        );
-        drop(guard);
-
-        let signed = self.sign_session_id(&session_id)?;
-        Ok((session_id, signed))
-    }
-
-    /// Rotates a session (revokes the old session ID if present and issues a fresh one)
-    /// to prevent Session Fixation attacks on login.
-    pub async fn rotate_session(
-        &self,
-        previous_cookie: Option<&str>,
-        user_id: &str,
-    ) -> Result<(String, String), CmsError> {
-        if let Some(cookie_val) = previous_cookie
-            && let Ok(old_id) = self.verify_cookie_signature(cookie_val)
-        {
-            self.revoke_session(&old_id).await;
-        }
-        self.create_session(user_id).await
-    }
-
-    /// Verifies the signed cookie's HMAC-SHA256 tag in constant time and validates
-    /// the server-side session record + expiration.
-    pub async fn verify_session_cookie(
-        &self,
-        signed_value: &str,
-    ) -> Result<SessionRecord, CmsError> {
-        let session_id = self.verify_cookie_signature(signed_value)?;
-        let now = current_unix_secs();
-        let guard = self.sessions.read().await;
-        let record = guard.get(&session_id).ok_or(CmsError::Unauthorized)?;
-        if record.expires_at <= now {
-            return Err(CmsError::Unauthorized);
-        }
-        Ok(record.clone())
-    }
-
-    /// Immediately revokes a session on logout.
-    pub async fn revoke_session(&self, session_id: &str) {
-        let mut guard = self.sessions.write().await;
-        guard.remove(session_id);
-    }
-
-    /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`).
-    pub fn format_set_cookie(&self, signed_value: &str) -> String {
-        format!(
-            "{SESSION_COOKIE_NAME}={signed_value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
-            self.ttl_secs
+    /// Creates a new signed session returning `(session_id, signed_cookie_value)`.
+    pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
+        let _ = user_id;
+        todo!(
+            "Stage 2: generate CSPRNG session_id, store in BoundedTtlStore, and sign with DomainHmacVerifier"
         )
     }
 
-    /// Formats a `Set-Cookie` header that clears the session cookie on logout.
+    /// Rotates an active session to prevent session fixation, revoking any previous cookie's session.
+    pub fn rotate_session(
+        &self,
+        previous_cookie: Option<&str>,
+        user_id: &str,
+    ) -> Result<(SecretString, SecretString), CmsError> {
+        let _ = (previous_cookie, user_id);
+        todo!("Stage 2: revoke previous session if valid and issue a fresh signed session")
+    }
+
+    /// Verifies a signed session cookie in constant time and checks server-side presence and expiry.
+    pub fn verify_session_cookie(&self, signed_value: &str) -> Result<SessionRecord, CmsError> {
+        let _ = signed_value;
+        todo!("Stage 2: verify domain-framed HMAC and validate live session in BoundedTtlStore")
+    }
+
+    /// Immediately revokes a session by its `session_id`.
+    pub fn revoke_session(&self, session_id: &str) {
+        let _ = session_id;
+        todo!("Stage 2: remove session_id from BoundedTtlStore")
+    }
+
+    /// Formats a hardened `Set-Cookie` header value.
+    pub fn format_set_cookie(&self, signed_value: &str) -> String {
+        let _ = signed_value;
+        todo!("Stage 2: format HttpOnly; SameSite=Lax; Path=/; Max-Age=... cookie")
+    }
+
+    /// Formats a `Set-Cookie` header that immediately clears the session cookie.
     pub fn format_clear_cookie(&self) -> String {
-        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")
-    }
-
-    fn sign_session_id(&self, session_id: &str) -> Result<String, CmsError> {
-        let mac = self.compute_mac(session_id.as_bytes())?;
-        let mac_b64 = Base64UrlUnpadded::encode_string(&mac);
-        Ok(format!("{session_id}.{mac_b64}"))
-    }
-
-    fn verify_cookie_signature(&self, signed_value: &str) -> Result<String, CmsError> {
-        let (session_id, mac_b64) = signed_value.split_once('.').ok_or(CmsError::Unauthorized)?;
-        if session_id.is_empty() || mac_b64.is_empty() {
-            return Err(CmsError::Unauthorized);
-        }
-        let mut provided_mac = [0u8; 32];
-        let decoded = Base64UrlUnpadded::decode(mac_b64, &mut provided_mac)
-            .map_err(|_| CmsError::Unauthorized)?;
-        if decoded.len() != 32 {
-            return Err(CmsError::Unauthorized);
-        }
-        let expected_mac = self.compute_mac(session_id.as_bytes())?;
-        if bool::from(expected_mac.ct_eq(&provided_mac)) {
-            Ok(session_id.to_string())
-        } else {
-            Err(CmsError::Unauthorized)
-        }
-    }
-
-    fn compute_mac(&self, session_id_bytes: &[u8]) -> Result<[u8; 32], CmsError> {
-        let mut mac = HmacSha256::new_from_slice(self.signing_key.as_bytes())
-            .map_err(|_| CmsError::Internal("HMAC init failed".to_string()))?;
-        mac.update(SESSION_MAC_DOMAIN);
-        mac.update(session_id_bytes);
-        let bytes = mac.finalize().into_bytes();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        Ok(out)
+        todo!("Stage 2: format expired clearing Set-Cookie header")
     }
 }
 
-/// Extracts the value of [`SESSION_COOKIE_NAME`] from a raw HTTP `Cookie` header.
+/// Extracts the `cms_session` cookie value from a raw `Cookie` header string.
 pub fn extract_session_cookie_value(cookie_header: &str) -> Option<&str> {
-    for part in cookie_header.split(';') {
-        let trimmed = part.trim();
-        if let Some((name, val)) = trimmed.split_once('=')
-            && name.trim() == SESSION_COOKIE_NAME
-        {
-            return Some(val.trim());
-        }
-    }
-    None
+    let _ = cookie_header;
+    todo!("Stage 2: parse cms_session cookie value from Cookie header")
 }
 
-/// Verified authenticated actor derived strictly from a signed server-side session cookie
-/// and a live database user lookup (private fields prevent caller-forged roles/identities).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Shared authentication context extracted by Axum handlers via `FromRef`.
+#[derive(Clone, Debug)]
+pub struct AuthContext {
+    store: Arc<CmsStore>,
+    sessions: Arc<SessionManager>,
+}
+
+impl AuthContext {
+    pub fn new(store: Arc<CmsStore>, sessions: Arc<SessionManager>) -> Self {
+        Self { store, sessions }
+    }
+
+    pub fn store(&self) -> &Arc<CmsStore> {
+        &self.store
+    }
+
+    pub fn sessions(&self) -> &Arc<SessionManager> {
+        &self.sessions
+    }
+}
+
+/// Axum extractor representing a verified authenticated caller with redacted `Debug` output.
+#[derive(Clone)]
 pub struct AuthenticatedActor {
     user_id: String,
     username: String,
@@ -341,7 +213,7 @@ impl AuthenticatedActor {
         &self.username
     }
 
-    pub const fn role(&self) -> Role {
+    pub fn role(&self) -> Role {
         self.role
     }
 
@@ -349,17 +221,21 @@ impl AuthenticatedActor {
         &self.session_id
     }
 
-    /// Evaluates [`can_perform`] for this authenticated actor.
+    /// Checks whether this actor is authorized to perform `action`.
     pub fn can(&self, action: Action<'_>) -> bool {
         can_perform(&self.user_id, self.role, action)
     }
 }
 
-/// Shared auth dependencies required by the [`AuthenticatedActor`] Axum extractor.
-#[derive(Clone)]
-pub struct AuthContext {
-    pub store: Arc<CmsStore>,
-    pub sessions: Arc<SessionManager>,
+impl fmt::Debug for AuthenticatedActor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthenticatedActor")
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("role", &self.role)
+            .field("session_id", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl<S> FromRequestParts<S> for AuthenticatedActor
@@ -370,26 +246,7 @@ where
     type Rejection = CmsError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let auth = AuthContext::from_ref(state);
-        let cookie_header = parts
-            .headers
-            .get(COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .ok_or(CmsError::Unauthorized)?;
-        let cookie_val =
-            extract_session_cookie_value(cookie_header).ok_or(CmsError::Unauthorized)?;
-        let session = auth.sessions.verify_session_cookie(cookie_val).await?;
-        let user = auth
-            .store
-            .find_user_by_id(&session.user_id)
-            .await?
-            .ok_or(CmsError::Unauthorized)?;
-        let role = Role::parse(&user.role)?;
-        Ok(Self {
-            user_id: user.id,
-            username: user.username,
-            role,
-            session_id: session.session_id,
-        })
+        let _ = (parts, state);
+        todo!("Stage 2: extract cms_session cookie, verify session, and load user from CmsStore")
     }
 }
