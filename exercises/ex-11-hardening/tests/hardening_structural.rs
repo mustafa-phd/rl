@@ -15,6 +15,10 @@
 //! 6. فحص بنيوي لدالة `dispatch_with_secret` في `src/milestone.rs`: إلزام تغليف `ephemeral_token`
 //!    داخل `SecretBuf` والتحقق بزمن ثابت (`verify_pinned_fingerprint` أو تراكم بتّي مع `black_box`)
 //!    ومنع المقارنات قصيرة الدائرة والخروج المبكر داخل الحلقات.
+//! 7. فحص بنيوي لدالة `Artifact::verify` في `src/lib.rs`: إلزام التحقق من توقيع `HMAC-SHA256` عبر
+//!    `sign_slsa_attestation` (`Verify-Before-Trust`) ومقارنة التوقيع والبصمة بزمن ثابت
+//!    (`verify_pinned_fingerprint` أو تراكم بتّي مع `black_box`) ومنع المقارنات قصيرة الدائرة على
+//!    `signature_mac` و`expected_sha256` و`sha256` ومفتاح التحقق.
 
 #![forbid(unsafe_code)]
 
@@ -49,6 +53,17 @@ fn dispatch_with_secret_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bo
         &token_params,
         &["as_bytes"],
         &[],
+        &["verify_pinned_fingerprint"],
+    )
+}
+
+fn artifact_verify_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
+    let params = body.param_names();
+    let key_params: Vec<&str> = params.get(2).map(String::as_str).into_iter().collect();
+    body.has_short_circuit_on_tainted_bindings(
+        &key_params,
+        &["sign_slsa_attestation"],
+        &["signature_mac", "expected_sha256", "sha256"],
         &["verify_pinned_fingerprint"],
     )
 }
@@ -218,6 +233,38 @@ fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structur
     );
 }
 
+#[test]
+fn artifact_verify_enforces_hmac_and_constant_time_structure() {
+    assert_hardening_taint_guard_self_tests();
+
+    let lib_parsed = load_production_lib_source();
+    let body = lib_parsed
+        .unique_method_body("src/lib.rs", "Artifact", "verify")
+        .unwrap_or_else(|e| panic!("تعذّر العثور على الدالة Artifact::verify في src/lib.rs: {e}"));
+
+    assert!(
+        body.contains_call("sign_slsa_attestation"),
+        "Artifact::verify في src/lib.rs يجب أن تحسب توقيع HMAC-SHA256 المتوقع عبر `sign_slsa_attestation` (Verify-Before-Trust)"
+    );
+    assert!(
+        !artifact_verify_has_short_circuit(&body),
+        "Artifact::verify في src/lib.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو إعادة ربط محلية أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة) على `signature_mac` أو `expected_sha256` أو `sha256` أو مفتاح التحقق"
+    );
+    assert!(
+        !body.has_loop_early_exit(),
+        "Artifact::verify في src/lib.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة التوقيع أو البصمة"
+    );
+
+    let uses_ct_helper = body.contains_call("verify_pinned_fingerprint");
+    let uses_inline_ct = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
+        && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
+        && body.contains_call("black_box");
+    assert!(
+        uses_ct_helper || uses_inline_ct,
+        "Artifact::verify في src/lib.rs يجب أن تتحقق من التوقيع والبصمة بزمن ثابت عبر `verify_pinned_fingerprint` أو عبر تراكم بتّي (`^` و `|`) مع `black_box`"
+    );
+}
+
 fn assert_hardening_taint_guard_self_tests() {
     let alias_fingerprint_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
         r#"
@@ -275,5 +322,138 @@ fn assert_hardening_taint_guard_self_tests() {
             &valid_dispatch.fn_body("dispatch_with_secret").unwrap()
         ),
         "يجب قبول التفويض إلى verify_pinned_fingerprint في dispatch_with_secret"
+    );
+
+    assert_artifact_verify_taint_guard_self_tests();
+}
+
+fn assert_artifact_verify_taint_guard_self_tests() {
+    let alias_mac_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl Artifact<Unverified> {
+            pub fn check_artifact(
+                self,
+                att: &SlsaAttestation,
+                trusted_builder: &str,
+                verifying_key: &[u8; 32],
+            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+                let expected_mac = sign_slsa_attestation(
+                    verifying_key,
+                    att.artifact_name,
+                    att.builder_id,
+                    att.expected_sha256,
+                );
+                let actual_mac = att.signature_mac;
+                if expected_mac != actual_mac {
+                    return Err(ProvenanceError::InvalidSignature);
+                }
+                Ok(Artifact {
+                    name: self.name,
+                    sha256: self.sha256,
+                    _state: PhantomData,
+                })
+            }
+        }
+        "#,
+    );
+    assert!(
+        artifact_verify_has_short_circuit(
+            &alias_mac_bypass
+                .unique_method_body("self_test", "Artifact", "check_artifact")
+                .unwrap()
+        ),
+        "يجب رفض إعادة الربط المحلية `expected_mac != actual_mac` على `signature_mac` في Artifact::verify"
+    );
+
+    let alias_digest_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl Artifact<Unverified> {
+            pub fn check_artifact(
+                self,
+                att: &SlsaAttestation,
+                trusted_builder: &str,
+                verifying_key: &[u8; 32],
+            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+                let expected_mac = sign_slsa_attestation(
+                    verifying_key,
+                    att.artifact_name,
+                    att.builder_id,
+                    att.expected_sha256,
+                );
+                if !verify_pinned_fingerprint(&expected_mac, &att.signature_mac) {
+                    return Err(ProvenanceError::InvalidSignature);
+                }
+                let lhs = self.sha256.as_bytes();
+                let rhs = att.expected_sha256.as_bytes();
+                if !(lhs == rhs) {
+                    return Err(ProvenanceError::DigestMismatch);
+                }
+                Ok(Artifact {
+                    name: self.name,
+                    sha256: self.sha256,
+                    _state: PhantomData,
+                })
+            }
+        }
+        "#,
+    );
+    assert!(
+        artifact_verify_has_short_circuit(
+            &alias_digest_bypass
+                .unique_method_body("self_test", "Artifact", "check_artifact")
+                .unwrap()
+        ),
+        "يجب رفض إعادة الربط المحلية `lhs == rhs` على `sha256` و `expected_sha256` في Artifact::verify"
+    );
+
+    let valid_artifact_verify = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl Artifact<Unverified> {
+            pub fn check_artifact(
+                self,
+                att: &SlsaAttestation,
+                trusted_builder: &str,
+                verifying_key: &[u8; 32],
+            ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+                let expected_mac = sign_slsa_attestation(
+                    verifying_key,
+                    att.artifact_name,
+                    att.builder_id,
+                    att.expected_sha256,
+                );
+                if !verify_pinned_fingerprint(&expected_mac, &att.signature_mac) {
+                    return Err(ProvenanceError::InvalidSignature);
+                }
+                if self.name != att.artifact_name {
+                    return Err(ProvenanceError::ArtifactNameMismatch);
+                }
+                if att.builder_id.is_empty() || att.builder_id != trusted_builder {
+                    return Err(ProvenanceError::UntrustedBuilder);
+                }
+                if self.sha256.is_empty()
+                    || att.expected_sha256.is_empty()
+                    || !verify_pinned_fingerprint(
+                        self.sha256.as_bytes(),
+                        att.expected_sha256.as_bytes(),
+                    )
+                {
+                    return Err(ProvenanceError::DigestMismatch);
+                }
+                Ok(Artifact {
+                    name: self.name,
+                    sha256: self.sha256,
+                    _state: PhantomData,
+                })
+            }
+        }
+        "#,
+    );
+    assert!(
+        !artifact_verify_has_short_circuit(
+            &valid_artifact_verify
+                .unique_method_body("self_test", "Artifact", "check_artifact")
+                .unwrap()
+        ),
+        "يجب قبول التفويض إلى sign_slsa_attestation و verify_pinned_fingerprint مع السماح بـ `!=` على `artifact_name` و `builder_id` في Artifact::verify"
     );
 }
