@@ -11,3 +11,4 @@ workspace = true
 
 [dev-dependencies]
 ex-guard-kit.workspace = true
+rl-alloc-counter.workspace = true

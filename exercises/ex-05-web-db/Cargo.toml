@@ -11,6 +11,7 @@ secret-primitives.workspace = true
 
 [dev-dependencies]
 ex-guard-kit.workspace = true
+rl-alloc-counter.workspace = true
 rl-test-utils = { workspace = true }
 
 [lints]

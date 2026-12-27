@@ -367,31 +367,24 @@ impl SessionStore {
         now_unix: u64,
     ) -> Result<IssuedSessionCookie, SessionError> {
         let old_sid =
-            verify_signed_session_id(&self.signing_key, &self.config.name, old_cookie_value)?
-                .to_string();
-        let subject = {
-            let old = self
-                .records
-                .get(old_sid.as_str())
-                .ok_or(SessionError::UnknownSession)?;
-            if now_unix >= old.expires_at_unix {
-                return Err(SessionError::Expired);
-            }
-            Arc::clone(&old.subject)
-        };
-        if let Some(occ) = self.records.occupied_entry(old_sid.as_str()) {
-            occ.remove();
+            verify_signed_session_id(&self.signing_key, &self.config.name, old_cookie_value)?;
+        let occ = self
+            .records
+            .occupied_entry(old_sid)
+            .ok_or(SessionError::UnknownSession)?;
+        if now_unix >= occ.get().expires_at_unix {
+            return Err(SessionError::Expired);
         }
-        self.create_session(&subject, new_entropy, now_unix)
+        let old = occ.remove();
+        self.create_session(&old.subject, new_entropy, now_unix)
     }
 
     /// يلغي الجلسة فورًا من الخادم عند تسجيل الخروج.
     pub fn revoke_cookie(&mut self, cookie_value: &str) -> Result<(), SessionError> {
-        let sid_b64 = verify_signed_session_id(&self.signing_key, &self.config.name, cookie_value)?
-            .to_string();
+        let sid_b64 = verify_signed_session_id(&self.signing_key, &self.config.name, cookie_value)?;
         let occ = self
             .records
-            .occupied_entry(sid_b64.as_str())
+            .occupied_entry(sid_b64)
             .ok_or(SessionError::UnknownSession)?;
         occ.remove();
         Ok(())
