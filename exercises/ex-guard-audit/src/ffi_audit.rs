@@ -7,23 +7,21 @@ mod unwind;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ex_ast_core::ast::walker::WalkAction;
+use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, ReachableEvent, attrs_is_false_in_prod, attrs_is_test_only,
-    pat_binds_ident, walk_expanded_items, walk_reachable_block, walk_reachable_expr,
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, pat_binds_ident,
+    walk_expanded_items,
 };
 use ex_ast_core::shared::strip_raw_ident;
-use infallible::method_name_is_infallible;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, BinOp, Block, Expr, FnArg, ForeignItem, ImplItem, Item, Lit, Meta, ReturnType,
-    Signature, Stmt, TraitItem, Type, UnOp,
+    Attribute, Block, Expr, FnArg, ForeignItem, ImplItem, Item, Lit, Meta, ReturnType, Signature,
+    Stmt, TraitItem, Type,
 };
 use type_layout::is_ffi_safe_type;
 use unwind::{
-    UnwindShadow, call_is_safe_helper, is_genuine_catch_unwind, stmt_adds_any_shadow,
-    stmt_shadow_update, unwrap_pg, use_tree_shadows_catch_unwind, use_tree_shadows_panic,
+    UnwindShadow, block_is_unwind_safe, use_tree_shadows_catch_unwind, use_tree_shadows_panic,
     use_tree_shadows_std,
 };
 
@@ -323,6 +321,11 @@ impl<'a> FileFfiContext<'a> {
                             panic: true,
                             std_mod: true,
                         },
+                        &mut {
+                            let mut ls = LexicalShadowScope::new();
+                            ls.push_sig_params(&f.sig);
+                            ls
+                        },
                     ) {
                         self.local_infallible_fns.insert(n);
                     }
@@ -429,10 +432,12 @@ fn audit_outbound_ffi_fn(
             .any(|a| matches!(a, FnArg::Typed(p) if pat_binds_ident(&p.pat, "catch_unwind"))),
         ..UnwindShadow::default()
     };
+    let mut local_shadows = LexicalShadowScope::new();
+    local_shadows.push_sig_params(sig);
     if let Some(block) = block
         && !ctx.is_no_std
         && !is_div
-        && !block_is_unwind_safe(block, ctx, param_sh)
+        && !block_is_unwind_safe(block, ctx, param_sh, &mut local_shadows)
     {
         let d = if is_unwind {
             (!attrs_doc_matches(attrs, &["unwind", "panic", "# safety", "safety:", "تفريغ", "ذعر"]))
@@ -508,80 +513,4 @@ fn attrs_doc_matches(attrs: &[Attribute], needles: &[&str]) -> bool {
                 needles.iter().any(|n| low.contains(n) || v.contains(n))
             })))
     })
-}
-
-fn catch_unwind_wraps_closure(arg: &Expr) -> bool {
-    let mut inner = unwrap_pg(arg);
-    if let Expr::Call(w) = inner
-        && w.args.len() == 1
-        && matches!(unwrap_pg(&w.func), Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "AssertUnwindSafe"))
-    {
-        inner = unwrap_pg(&w.args[0]);
-    }
-    matches!(inner, Expr::Closure(_))
-}
-
-fn block_is_unwind_safe(block: &Block, ctx: &FileFfiContext<'_>, parent_sh: UnwindShadow) -> bool {
-    let mut sh = parent_sh;
-    for stmt in &block.stmts {
-        stmt_shadow_update(stmt, &mut sh);
-    }
-    !walk_reachable_block(block, 0, |ev, _| unwind_event_action(ev, ctx, &mut sh))
-}
-
-fn unwind_event_action(
-    ev: ReachableEvent<'_>,
-    ctx: &FileFfiContext<'_>,
-    sh: &mut UnwindShadow,
-) -> WalkAction {
-    let so = |c, alt| if c { WalkAction::SkipChildren } else { alt };
-    match ev {
-        ReachableEvent::Macro(_) => WalkAction::Break,
-        ReachableEvent::Stmt(s) => {
-            stmt_shadow_update(s, sh);
-            if let Stmt::Local(l) = s {
-                sh.catch_unwind |= pat_binds_ident(&l.pat, "catch_unwind");
-            }
-            WalkAction::Continue
-        }
-        ReachableEvent::Expr(e) => match e {
-            Expr::Block(b) if b.block.stmts.iter().any(stmt_adds_any_shadow) => {
-                so(block_is_unwind_safe(&b.block, ctx, *sh), WalkAction::Break)
-            }
-            Expr::Closure(c) => {
-                let mut csh = *sh;
-                let bad =
-                    walk_reachable_expr(&c.body, 0, |ce, _| unwind_event_action(ce, ctx, &mut csh));
-                so(!bad, WalkAction::Break)
-            }
-            Expr::Match(em) => {
-                sh.catch_unwind |= em
-                    .arms
-                    .iter()
-                    .any(|a| pat_binds_ident(&a.pat, "catch_unwind"));
-                WalkAction::Continue
-            }
-            Expr::Call(ec) if is_genuine_catch_unwind(ec, ctx, *sh) => so(
-                catch_unwind_wraps_closure(&ec.args[0]),
-                WalkAction::Continue,
-            ),
-            Expr::Call(ec) if call_is_safe_helper(ec, ctx, &[]) => WalkAction::Continue,
-            Expr::MethodCall(mc) if method_name_is_infallible(mc) => WalkAction::Continue,
-            e if is_infallible_expr(e) => WalkAction::Continue,
-            _ => WalkAction::Break,
-        },
-    }
-}
-
-#[rustfmt::skip]
-fn is_infallible_expr(e: &Expr) -> bool {
-    match e {
-        Expr::Unary(u) => matches!(u.op, UnOp::Not(_)) || (matches!(u.op, UnOp::Neg(_)) && matches!(unwrap_pg(&u.expr), Expr::Lit(_))),
-        Expr::Binary(b) => matches!(b.op, BinOp::BitXor(_) | BinOp::BitAnd(_) | BinOp::BitOr(_) | BinOp::And(_) | BinOp::Or(_)
-            | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)),
-        _ => matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Paren(_) | Expr::Group(_) | Expr::Cast(_)
-            | Expr::Field(_) | Expr::Reference(_) | Expr::Return(_) | Expr::Let(_) | Expr::Tuple(_)
-            | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
-            | Expr::ForLoop(_) | Expr::Match(_)),
-    }
 }

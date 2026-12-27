@@ -6,7 +6,10 @@ use super::super::shadow::{call_matches_name, macro_is_diverging, unwrap_transpa
 use super::super::spin_path::IterExitKind;
 use super::iter_method_exit_kind;
 use crate::ParsedSource;
-use ex_ast_core::ast::{ident_eq, ident_name, pat_binds_ident};
+use ex_ast_core::ast::symbol_resolver::path_is_convert_identity;
+use ex_ast_core::ast::{
+    ConstBoolScope, expr_is_unconditional_terminator_in, ident_eq, ident_name, pat_binds_ident,
+};
 
 fn iter_chain_preserves_repeat_with_item(expr: &Expr, parsed: &ParsedSource) -> bool {
     let mut cur = unwrap_transparent(expr);
@@ -65,12 +68,7 @@ pub(super) fn repeat_with_consuming_exit_kind(
             if iter_cl.is_none()
                 && let Some(arg0) = mc.args.first()
                 && let Expr::Path(ep) = unwrap_transparent(arg0)
-                && ep.qself.is_none()
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_eq(&s.ident, "identity"))
+                && path_is_convert_identity(ep, Some(parsed), &[])
             {
                 return IterExitKind::Bool(b);
             }
@@ -91,11 +89,25 @@ pub(super) fn repeat_with_consuming_exit_kind(
 }
 
 fn block_unconditionally_exits_loop(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(expr, _) => matches!(unwrap_transparent(expr), Expr::Return(_) | Expr::Break(_)),
-        Stmt::Macro(sm) => macro_is_diverging(&sm.mac),
-        _ => false,
-    })
+    let mut empty_scope = ConstBoolScope::default();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(expr, _) => {
+                let cur = unwrap_transparent(expr);
+                if matches!(cur, Expr::Return(_) | Expr::Break(_)) {
+                    return true;
+                }
+                if matches!(cur, Expr::Continue(_))
+                    || expr_is_unconditional_terminator_in(cur, &mut empty_scope)
+                {
+                    return false;
+                }
+            }
+            Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 pub(super) fn for_loop_repeat_with_exit_kind(
@@ -109,13 +121,18 @@ pub(super) fn for_loop_repeat_with_exit_kind(
         return IterExitKind::None;
     };
     let var = ident_name(&pi.ident);
+    let mut empty_scope = ConstBoolScope::default();
     for stmt in &ef.body.stmts {
         match stmt {
             Stmt::Local(l) if pat_binds_ident(&l.pat, &var) => {
                 return IterExitKind::None;
             }
+            Stmt::Macro(sm) if macro_is_diverging(&sm.mac) => {
+                return IterExitKind::None;
+            }
             Stmt::Expr(expr, _) => {
-                if let Expr::If(eif) = unwrap_transparent(expr) {
+                let cur = unwrap_transparent(expr);
+                if let Expr::If(eif) = cur {
                     let is_pos = expr_is_ident_path(&eif.cond, &var);
                     let is_neg = matches!(
                         unwrap_transparent(&eif.cond),
@@ -129,6 +146,11 @@ pub(super) fn for_loop_repeat_with_exit_kind(
                     if is_neg && block_unconditionally_exits_loop(&eif.then_branch) {
                         return IterExitKind::Bool(false);
                     }
+                }
+                if matches!(cur, Expr::Continue(_) | Expr::Break(_) | Expr::Return(_))
+                    || expr_is_unconditional_terminator_in(cur, &mut empty_scope)
+                {
+                    return IterExitKind::None;
                 }
             }
             _ => {}

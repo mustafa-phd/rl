@@ -12,10 +12,12 @@ use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 use super::{SecurityAuditFinding, impl_is_from_request_parts, visit_impls};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, attrs_is_false_in_prod,
-    attrs_is_test_only, pat_binds_ident, walk_expanded_items, walk_reachable_block,
+    ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, pat_binds_ident,
+    walk_expanded_items, walk_reachable_block,
 };
-use ex_ast_core::shared::{attrs_have_test_fn_attr, last_type_ident};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, last_type_ident,
+};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
@@ -71,10 +73,6 @@ struct CtBodySignals {
     has_conditional_select_call: bool,
     has_xor: bool,
     direct_ct_calls: Vec<&'static str>,
-}
-
-fn is_skipped_prod_attrs(attrs: &[Attribute]) -> bool {
-    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs)
 }
 
 fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {

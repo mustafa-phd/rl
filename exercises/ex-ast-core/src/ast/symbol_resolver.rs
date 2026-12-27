@@ -138,7 +138,13 @@ const OPTION_PREFIXES: &[&[&str]] = &[
     &["std", "option", "Option"],
 ];
 
+mod crypto_verifier;
+pub use crypto_verifier::block_has_used_crypto_verifier;
+
 const PROCESS_PREFIXES: &[&[&str]] = &[&[], &["process"], &["std", "process"]];
+
+const CONVERT_IDENTITY_PREFIXES: &[&[&str]] =
+    &[&[], &["convert"], &["core", "convert"], &["std", "convert"]];
 
 /// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `core::sync::atomic::compiler_fence`.
 pub fn path_is_compiler_fence(
@@ -184,4 +190,172 @@ pub fn path_is_process_terminator(
 ) -> bool {
     path_matches_canonical(ep, PROCESS_PREFIXES, "abort", source, local_shadows)
         || path_matches_canonical(ep, PROCESS_PREFIXES, "exit", source, local_shadows)
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `core::convert::identity` أو `std::convert::identity`
+/// غير المظلَّل محليًا أو عبر `use ... as identity`.
+pub fn path_is_convert_identity(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(
+        ep,
+        CONVERT_IDENTITY_PREFIXES,
+        "identity",
+        source,
+        local_shadows,
+    )
+}
+
+/// مكدس نطاقات معجمي صفري الاستنساخ لتتبع المعرّفات المظلَّلة محليًا (مع إزالة بادئة `r#`).
+#[derive(Default)]
+pub struct LexicalShadowScope {
+    names: Vec<String>,
+}
+
+impl LexicalShadowScope {
+    #[must_use]
+    pub fn new() -> Self {
+        Self { names: Vec::new() }
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[String] {
+        &self.names
+    }
+
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n == name)
+    }
+
+    pub fn push_name(&mut self, name: String) {
+        let clean = crate::shared::strip_raw_ident_str(&name);
+        if !clean.is_empty() && clean != "_" {
+            if clean.len() == name.len() {
+                self.names.push(name);
+            } else {
+                self.names.push(clean.to_owned());
+            }
+        }
+    }
+
+    pub fn push_ident(&mut self, ident: &syn::Ident) {
+        self.push_name(crate::shared::strip_raw_ident(ident));
+    }
+
+    pub fn push_pat(&mut self, pat: &syn::Pat) {
+        let mut bound = Vec::new();
+        super::collect_pat_idents(pat, &mut bound);
+        for name in bound {
+            self.push_name(name);
+        }
+    }
+
+    pub fn push_use_tree(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(p) => self.push_use_tree(&p.tree),
+            syn::UseTree::Name(n) => self.push_ident(&n.ident),
+            syn::UseTree::Rename(r) => self.push_ident(&r.rename),
+            syn::UseTree::Group(g) => {
+                for sub in &g.items {
+                    self.push_use_tree(sub);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+
+    pub fn push_item_shadows(&mut self, item: &Item) {
+        match item {
+            Item::Const(i) => self.push_ident(&i.ident),
+            Item::Static(i) => self.push_ident(&i.ident),
+            Item::Fn(i) => self.push_ident(&i.sig.ident),
+            Item::Struct(i) => self.push_ident(&i.ident),
+            Item::Enum(i) => self.push_ident(&i.ident),
+            Item::Type(i) => self.push_ident(&i.ident),
+            Item::Mod(i) => self.push_ident(&i.ident),
+            Item::Trait(i) => self.push_ident(&i.ident),
+            Item::Union(i) => self.push_ident(&i.ident),
+            Item::ExternCrate(ec) => {
+                if let Some((_, alias)) = &ec.rename {
+                    self.push_ident(alias);
+                } else {
+                    self.push_ident(&ec.ident);
+                }
+            }
+            Item::Use(u) => self.push_use_tree(&u.tree),
+            _ => {}
+        }
+    }
+
+    pub fn push_stmt_shadows(&mut self, stmt: &syn::Stmt) {
+        match stmt {
+            syn::Stmt::Local(loc) => self.push_pat(&loc.pat),
+            syn::Stmt::Item(item) => self.push_item_shadows(item),
+            _ => {}
+        }
+    }
+
+    pub fn push_sig_params(&mut self, sig: &syn::Signature) {
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(pt) = arg {
+                self.push_pat(&pt.pat);
+            }
+        }
+    }
+
+    pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mark = self.names.len();
+        let out = f(self);
+        self.names.truncate(mark);
+        out
+    }
+}
+
+/// يتحقق مما إذا كان النوع يؤول إلى النوع الأولي `target` (مثل `"bool"`)
+/// مع فك الأسماء المستعارة المحلية أولًا وإزالة بادئة `r#`، وتجاهل `&T`/`&mut T`/`(T)`.
+#[must_use]
+pub fn type_resolves_to_primitive_alias_first(
+    ty: &syn::Type,
+    target: &str,
+    resolver: &crate::shared::LocalTypeResolver<'_>,
+) -> bool {
+    fn inner(
+        ty: &syn::Type,
+        target: &str,
+        resolver: &crate::shared::LocalTypeResolver<'_>,
+        visiting: &mut Vec<String>,
+    ) -> bool {
+        match ty {
+            syn::Type::Group(g) => inner(&g.elem, target, resolver, visiting),
+            syn::Type::Paren(p) => inner(&p.elem, target, resolver, visiting),
+            syn::Type::Reference(r) => inner(&r.elem, target, resolver, visiting),
+            syn::Type::Path(tp) if tp.qself.is_none() => {
+                let Some(last) = tp.path.segments.last() else {
+                    return false;
+                };
+                let name = crate::shared::strip_raw_ident(&last.ident);
+                if tp.path.segments.len() == 1 {
+                    if let Some(aliased) = resolver.resolve_alias(&name) {
+                        if visiting.iter().any(|v| v == &name) {
+                            return false;
+                        }
+                        visiting.push(name);
+                        let ok = inner(aliased, target, resolver, visiting);
+                        visiting.pop();
+                        return ok;
+                    }
+                    if resolver.local_item_fields(&name).is_some() {
+                        return false;
+                    }
+                }
+                name == target
+            }
+            _ => false,
+        }
+    }
+    let mut visiting = Vec::new();
+    inner(ty, target, resolver, &mut visiting)
 }

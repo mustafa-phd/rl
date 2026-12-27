@@ -1,7 +1,9 @@
 //! أدوات بنيوية مشتركة لفحص الأنماط (`syn::Pat`) والأنواع (`syn::Type`) والتعابير (`syn::Expr`) والمسارات (`syn::Path`).
 
+#[cfg(feature = "quote-display")]
 use std::fmt::Write;
 
+#[cfg(feature = "quote-display")]
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ExprPath;
 use syn::{
@@ -370,6 +372,7 @@ pub(super) fn expr_is_mut_slice_borrow_of(expr: &Expr, target_ident: &str) -> bo
 }
 
 /// يكتب تيار الرموز مباشرةً في `String` مضغوط دون مسافات ودون إنشاء سلسلة وسيطة.
+#[cfg(feature = "quote-display")]
 pub(super) fn format_tokens_compact(tokens: TokenStream) -> String {
     fn write_stream(ts: TokenStream, out: &mut String) {
         for tt in ts {

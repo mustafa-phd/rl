@@ -11,14 +11,75 @@ use syn::{Attribute, Expr, ExprLit, Lit, Meta, Path, Signature, Token, Visibilit
 use super::aliases::ident_matches_with_aliases;
 use super::cfg::{CfgPolarity, any_effective_meta_with_polarity, attrs_cfg_is_false_in_prod};
 
+fn path_args_structurally_eq(a: &syn::PathArguments, b: &syn::PathArguments) -> bool {
+    #[cfg(feature = "extra-traits")]
+    {
+        a == b
+    }
+    #[cfg(not(feature = "extra-traits"))]
+    {
+        matches!((a, b), (syn::PathArguments::None, syn::PathArguments::None))
+    }
+}
+
+fn delimiters_eq(a: &syn::MacroDelimiter, b: &syn::MacroDelimiter) -> bool {
+    matches!(
+        (a, b),
+        (syn::MacroDelimiter::Paren(_), syn::MacroDelimiter::Paren(_))
+            | (syn::MacroDelimiter::Brace(_), syn::MacroDelimiter::Brace(_))
+            | (
+                syn::MacroDelimiter::Bracket(_),
+                syn::MacroDelimiter::Bracket(_)
+            )
+    )
+}
+
+fn attr_styles_eq(a: &syn::AttrStyle, b: &syn::AttrStyle) -> bool {
+    matches!(
+        (a, b),
+        (syn::AttrStyle::Outer, syn::AttrStyle::Outer)
+            | (syn::AttrStyle::Inner(_), syn::AttrStyle::Inner(_))
+    )
+}
+
+fn meta_exprs_structurally_eq(a: &Expr, b: &Expr) -> bool {
+    #[cfg(feature = "extra-traits")]
+    {
+        a == b
+    }
+    #[cfg(not(feature = "extra-traits"))]
+    {
+        match (a, b) {
+            (Expr::Lit(ExprLit { lit: la, .. }), Expr::Lit(ExprLit { lit: lb, .. })) => {
+                match (la, lb) {
+                    (Lit::Str(x), Lit::Str(y)) => x.value() == y.value(),
+                    (Lit::ByteStr(x), Lit::ByteStr(y)) => x.value() == y.value(),
+                    (Lit::CStr(x), Lit::CStr(y)) => x.value() == y.value(),
+                    (Lit::Byte(x), Lit::Byte(y)) => x.value() == y.value(),
+                    (Lit::Char(x), Lit::Char(y)) => x.value() == y.value(),
+                    (Lit::Int(x), Lit::Int(y)) => x.base10_digits() == y.base10_digits(),
+                    (Lit::Float(x), Lit::Float(y)) => x.base10_digits() == y.base10_digits(),
+                    (Lit::Bool(x), Lit::Bool(y)) => x.value == y.value,
+                    _ => false,
+                }
+            }
+            (Expr::Path(pa), Expr::Path(pb)) => {
+                pa.qself.is_none()
+                    && pb.qself.is_none()
+                    && paths_structurally_eq(&pa.path, &pb.path)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// مقارنة بنيوية مباشرة بين مسارَين (`syn::Path`) بتجاهل فروق المسافات والـ spans.
 pub(super) fn paths_structurally_eq(a: &Path, b: &Path) -> bool {
     a.leading_colon.is_some() == b.leading_colon.is_some()
         && a.segments.len() == b.segments.len()
-        && a.segments
-            .iter()
-            .zip(b.segments.iter())
-            .all(|(sa, sb)| sa.ident == sb.ident && sa.arguments == sb.arguments)
+        && a.segments.iter().zip(b.segments.iter()).all(|(sa, sb)| {
+            sa.ident == sb.ident && path_args_structurally_eq(&sa.arguments, &sb.arguments)
+        })
 }
 
 /// مقارنة بنيوية مباشرة بين مؤشّرَي `syn::buffer::Cursor` دون أي نسخ لـ `TokenStream` أو سلاسل.
@@ -91,11 +152,12 @@ pub(super) fn meta_structurally_eq(a: &Meta, b: &Meta) -> bool {
     match (a, b) {
         (Meta::Path(pa), Meta::Path(pb)) => paths_structurally_eq(pa, pb),
         (Meta::NameValue(na), Meta::NameValue(nb)) => {
-            paths_structurally_eq(&na.path, &nb.path) && na.value == nb.value
+            paths_structurally_eq(&na.path, &nb.path)
+                && meta_exprs_structurally_eq(&na.value, &nb.value)
         }
         (Meta::List(la), Meta::List(lb)) => {
             paths_structurally_eq(&la.path, &lb.path)
-                && la.delimiter == lb.delimiter
+                && delimiters_eq(&la.delimiter, &lb.delimiter)
                 && la
                     .parse_args_with(|ia: ParseStream<'_>| {
                         lb.parse_args_with(|ib: ParseStream<'_>| {
@@ -122,7 +184,7 @@ pub(super) fn parse_expected_inner_attr(raw: &str) -> Option<Attribute> {
 
 /// يقارن سمتَين (`syn::Attribute`) بنيويًا (النمط الداخلي/الخارجي + `syn::Meta`).
 pub(super) fn attr_structurally_eq(attr: &Attribute, expected: &Attribute) -> bool {
-    attr.style == expected.style && meta_structurally_eq(&attr.meta, &expected.meta)
+    attr_styles_eq(&attr.style, &expected.style) && meta_structurally_eq(&attr.meta, &expected.meta)
 }
 
 #[allow(dead_code)]
@@ -218,7 +280,7 @@ pub(super) fn attrs_have_repr(attrs: &[Attribute], expected_meta: &Meta) -> bool
                     let val: Expr = nested.value()?.parse()?;
                     if let Meta::NameValue(exp_nv) = expected_meta
                         && paths_structurally_eq(&nested.path, &exp_nv.path)
-                        && val == exp_nv.value
+                        && meta_exprs_structurally_eq(&val, &exp_nv.value)
                     {
                         matched = true;
                     }

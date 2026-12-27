@@ -156,7 +156,8 @@ pub(super) fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bo
             match (tys.next(), tys.next()) {
                 (None, _) => true,
                 (Some(ty), None) => {
-                    type_is_self(ty) || extract_type_ident(ty).is_some_and(|id| id == struct_name)
+                    type_is_self(ty)
+                        || super::last_type_ident_str(ty).is_some_and(|id| id == struct_name)
                 }
                 _ => false,
             }
@@ -175,7 +176,7 @@ pub(super) fn collect_safe_partial_eq_structs(
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")
-            && let Some(name) = extract_type_ident(&node.self_ty)
+            && let Some(name) = super::last_type_ident_str(&node.self_ty)
             && let Some(info) = guarded_structs.get(&name)
             && partial_eq_is_for_self(trait_path, &name)
         {

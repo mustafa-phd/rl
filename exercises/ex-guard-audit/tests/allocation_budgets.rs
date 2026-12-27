@@ -275,6 +275,167 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
     assert!(ver_warm.is_empty());
 }
 
+fn check_realistic_finding_and_branching_audits() {
+    let realistic_src = ParsedSource::parse(
+        r#"
+        use std::collections::HashMap;
+        use std::collections::HashMap as MapAlias;
+
+        type Flag = bool;
+        type LocalMap = HashMap<String, u32>;
+
+        #[repr(C)]
+        pub struct Packet {
+            pub len: u32,
+            pub tag: u32,
+        }
+
+        pub extern "C" fn export_risky(p: *mut u8) -> i32 {
+            let Ok = |x: i32| panic!("shadowed {x}");
+            Ok(1);
+            if p.is_null() { return -1; }
+            0
+        }
+
+        pub fn raw_write_bypass(p: *mut u8, val: u8) {
+            unsafe {
+                (&mut *p) = val;
+            }
+        }
+
+        pub fn verify_mac(a: &[u8], b: &[u8]) -> bool {
+            a == b
+        }
+
+        pub fn verify_slsa_provenance(att: &str, sig_ok: Flag) -> bool {
+            let _ = verify_signature(att.as_bytes());
+            if sig_ok {
+                return true;
+            }
+            att.contains("verified")
+        }
+
+        pub struct KeyHolder {
+            key: [u8; 32],
+        }
+
+        impl Drop for KeyHolder {
+            fn drop(self: &mut Self) {
+                self.key = [0u8; 32];
+            }
+        }
+
+        pub fn golfed_helpers(flag: bool, mut x: i32, mut y: i32) {
+            if flag { x += 1; y += 2; }
+            (_, _) = (helper_a(x), helper_b(y));
+            unsafe { x += 1; y += 1; }
+        }
+
+        pub fn helper_a(v: i32) -> i32 { v + 1 }
+        pub fn helper_b(v: i32) -> i32 { v + 2 }
+
+        pub fn map_branching_heavy(
+            m: &mut HashMap<String, u32>,
+            keys: &[String],
+            mode: u8,
+            flag: bool,
+        ) {
+            for k in keys {
+                let _ = m.contains_key(k);
+            }
+            let _ = m.contains_key("k0");
+            let _ = m.contains_key("k1");
+            let _ = m.contains_key("k2");
+            let _ = m.contains_key("k3");
+            let _ = m.contains_key("k4");
+            let _ = m.contains_key("k5");
+            let _ = m.contains_key("k6");
+            let _ = m.contains_key("k7");
+            let _ = m.contains_key("k8");
+            let _ = m.contains_key("k9");
+
+            if flag {
+                let _ = m.contains_key("branch_only");
+                if mode == 1 {
+                    let _ = m.contains_key("nested_a");
+                } else {
+                    let _ = m.contains_key("nested_b");
+                }
+            } else {
+                let _ = m.contains_key("else_only");
+            }
+
+            match mode {
+                0 => { let _ = m.len(); }
+                1 => { let _ = m.len(); }
+                2 => { let _ = m.len(); }
+                3 => { let _ = m.len(); }
+                4 => { let _ = m.len(); }
+                5 => { let _ = m.len(); }
+                6 => { let _ = m.len(); }
+                7 => { let _ = m.len(); }
+                8 => { let _ = m.len(); }
+                9 => { let _ = m.len(); }
+                _ => { let _ = m.len(); }
+            }
+
+            m.insert("k0".to_owned(), 1);
+            if LocalMap::contains_key(m, "aliased") {
+                MapAlias::insert(m, "aliased".to_owned(), 2);
+            }
+        }
+        "#,
+    )
+    .expect("parse realistic finding-producing sample");
+
+    let map_findings = ALLOC.assert_max_allocs(
+        "audit_contains_key_before_insert_branching_cold",
+        AllocDelta::new(640, 48),
+        || audit_contains_key_before_insert(&realistic_src),
+    );
+    assert!(
+        map_findings.len() >= 2,
+        "expected >= 2 map findings, got: {map_findings:?}"
+    );
+    let map_findings_warm = ALLOC.assert_max_allocs(
+        "audit_contains_key_before_insert_branching_warm",
+        AllocDelta::new(512, 32),
+        || audit_contains_key_before_insert(&realistic_src),
+    );
+    assert_eq!(map_findings_warm.len(), map_findings.len());
+
+    let ffi_findings = ALLOC.assert_max_allocs(
+        "audit_foreign_mod_ffi_realistic",
+        AllocDelta::new(512, 64),
+        || audit_foreign_mod_ffi(&realistic_src),
+    );
+    assert!(!ffi_findings.is_empty(), "expected ffi findings");
+
+    let ptr_findings = ALLOC.assert_max_allocs(
+        "audit_safe_raw_ptr_write_realistic",
+        AllocDelta::new(512, 64),
+        || audit_safe_raw_ptr_write(&realistic_src, true),
+    );
+    assert!(!ptr_findings.is_empty(), "expected raw ptr findings");
+
+    let golf_findings = ALLOC.assert_max_allocs(
+        "audit_anti_golfing_realistic",
+        AllocDelta::new(896, 128),
+        || audit_anti_golfing(&realistic_src),
+    );
+    assert!(
+        golf_findings.len() >= 3,
+        "expected >= 3 anti-golfing findings, got: {golf_findings:?}"
+    );
+
+    let slsa_findings = ALLOC.assert_max_allocs(
+        "audit_level11_slsa_gate_realistic",
+        AllocDelta::new(768, 96),
+        || audit_level11_slsa_gate(&realistic_src, true),
+    );
+    assert!(!slsa_findings.is_empty(), "expected slsa findings");
+}
+
 fn main() {
     let ptr_src = check_core_audits();
     let clean_raw = r#"
@@ -302,5 +463,6 @@ fn main() {
     let clean_src = ParsedSource::parse(clean_raw).expect("parse clean sample");
     check_simple_audits(&clean_src);
     check_cfg_and_index_audits(clean_raw, &clean_src, &ptr_src);
+    check_realistic_finding_and_branching_audits();
     println!("ex-guard-audit allocation_budgets: all checks passed.");
 }

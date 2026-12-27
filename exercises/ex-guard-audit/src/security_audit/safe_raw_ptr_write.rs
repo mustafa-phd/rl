@@ -12,7 +12,8 @@ use ex_ast_core::ast::{
 use ex_ast_core::shared::{
     LocalTypeResolver, attrs_have_test_fn_attr, strip_raw_ident, unwrap_expr_parens_groups,
 };
-use proc_macro2::{TokenStream, TokenTree};
+use syn::buffer::Cursor;
+use syn::parse::ParseStream;
 use syn::{Block, Expr, ImplItem, Item, Stmt, TraitItem, UnOp};
 use type_params::sig_raw_ptr_params;
 
@@ -53,20 +54,31 @@ impl TaintScope {
         }
     }
 
-    fn token_stream_has_tainted(&self, ts: &TokenStream) -> bool {
-        fn scan(ts: TokenStream, scope: &TaintScope) -> bool {
-            for tt in ts {
-                match tt {
-                    TokenTree::Ident(id) if scope.is_tainted(&strip_raw_ident(&id)) => {
+    fn macro_has_tainted(&self, mac: &syn::Macro) -> bool {
+        fn scan_cursor(mut cursor: Cursor<'_>, scope: &TaintScope) -> bool {
+            while !cursor.eof() {
+                if let Some((ident, next)) = cursor.ident() {
+                    if scope.is_tainted(&strip_raw_ident(&ident)) {
                         return true;
                     }
-                    TokenTree::Group(g) if scan(g.stream(), scope) => return true,
-                    _ => {}
+                    cursor = next;
+                } else if let Some((inner, _, _, next)) = cursor.any_group() {
+                    if scan_cursor(inner, scope) {
+                        return true;
+                    }
+                    cursor = next;
+                } else if let Some((_, next)) = cursor.token_tree() {
+                    cursor = next;
+                } else {
+                    break;
                 }
             }
             false
         }
-        scan(ts.clone(), self)
+        mac.parse_body_with(|input: ParseStream<'_>| {
+            input.step(|cursor| Ok((scan_cursor(*cursor, self), Cursor::empty())))
+        })
+        .unwrap_or(false)
     }
 
     fn expr_references_tainted(&self, expr: &Expr) -> bool {
@@ -111,7 +123,7 @@ impl TaintScope {
                         .as_deref()
                         .is_some_and(|r| self.expr_references_tainted(r))
             }
-            Expr::Macro(em) => self.token_stream_has_tainted(&em.mac.tokens),
+            Expr::Macro(em) => self.macro_has_tainted(&em.mac),
             Expr::Block(syn::ExprBlock { block, .. })
             | Expr::Unsafe(syn::ExprUnsafe { block, .. })
             | Expr::Async(syn::ExprAsync { block, .. }) => block.stmts.iter().any(|s| match s {
@@ -120,7 +132,7 @@ impl TaintScope {
                     .init
                     .as_ref()
                     .is_some_and(|i| self.expr_references_tainted(&i.expr)),
-                Stmt::Macro(m) => self.token_stream_has_tainted(&m.mac.tokens),
+                Stmt::Macro(m) => self.macro_has_tainted(&m.mac),
                 Stmt::Item(_) => false,
             }),
             Expr::If(ei) => {
@@ -184,6 +196,7 @@ impl TaintScope {
             Expr::Unary(eu) if matches!(eu.op, UnOp::Deref(_)) => {
                 self.mark_assign_lhs_tainted(&eu.expr);
             }
+            Expr::Reference(er) => self.mark_assign_lhs_tainted(&er.expr),
             Expr::Struct(es) => {
                 for f in &es.fields {
                     self.mark_assign_lhs_tainted(&f.expr);
@@ -218,7 +231,7 @@ fn block_uses_tainted_in_unsafe(
                     expr_hit
                 }
                 Stmt::Expr(expr, _) => expr_uses_tainted_in_unsafe(expr, in_unsafe, sub, resolver),
-                Stmt::Macro(sm) => in_unsafe && sub.token_stream_has_tainted(&sm.mac.tokens),
+                Stmt::Macro(sm) => in_unsafe && sub.macro_has_tainted(&sm.mac),
                 Stmt::Item(Item::Fn(nested)) if nested.sig.unsafety.is_none() => {
                     let nested_params = sig_raw_ptr_params(&nested.sig, &[], resolver);
                     if nested_params.is_empty() {
@@ -282,7 +295,7 @@ fn expr_uses_tainted_in_unsafe(
             {
                 return true;
             }
-            Expr::Macro(em) if scope.token_stream_has_tainted(&em.mac.tokens) => return true,
+            Expr::Macro(em) if scope.macro_has_tainted(&em.mac) => return true,
             _ => {}
         }
     }
@@ -313,11 +326,30 @@ fn expr_uses_tainted_in_unsafe(
                 || expr_uses_tainted_in_unsafe(&ei.index, in_unsafe, scope, resolver)
         }
         Expr::Call(ec) => {
-            expr_uses_tainted_in_unsafe(&ec.func, in_unsafe, scope, resolver)
+            let hit = expr_uses_tainted_in_unsafe(&ec.func, in_unsafe, scope, resolver)
                 || ec
                     .args
                     .iter()
-                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, resolver))
+                    .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, resolver));
+            if ec.args.len() == 2
+                && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
+                && let Some(last) = ep.path.segments.last()
+            {
+                let callee = strip_raw_ident(&last.ident);
+                if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
+                    scope.mark_assign_lhs_tainted(&ec.args[0]);
+                } else if callee == "swap" {
+                    let a_tainted = scope.expr_references_tainted(&ec.args[0]);
+                    let b_tainted = scope.expr_references_tainted(&ec.args[1]);
+                    if a_tainted {
+                        scope.mark_assign_lhs_tainted(&ec.args[1]);
+                    }
+                    if b_tainted {
+                        scope.mark_assign_lhs_tainted(&ec.args[0]);
+                    }
+                }
+            }
+            hit
         }
         Expr::MethodCall(mc) => {
             expr_uses_tainted_in_unsafe(&mc.receiver, in_unsafe, scope, resolver)

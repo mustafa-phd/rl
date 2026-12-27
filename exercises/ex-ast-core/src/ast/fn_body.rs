@@ -4,6 +4,7 @@ mod structural_queries;
 #[cfg(feature = "taint")]
 mod taint_queries;
 
+#[cfg(feature = "quote-display")]
 use quote::ToTokens;
 use syn::{
     Attribute, BinOp, Block, Expr, ExprLit, FnArg, GenericArgument, Lit, Signature, Type,
@@ -16,14 +17,16 @@ use super::attrs::{attr_matches_unsafe, attr_structurally_eq, parse_expected_out
 use super::branchless::is_branchless_select_block;
 use super::generics::{sig_has_hrtb_trait_bound, sig_has_type_param_bounds};
 use super::macros::tokens_contain_lit_str;
+#[cfg(feature = "quote-display")]
+use super::pat_expr::format_tokens_compact;
 #[cfg(feature = "taint")]
 use super::pat_expr::pat_is_wildcard;
 use super::pat_expr::{
     block_has_non_wildcard_slice_split, collect_pat_idents, expr_int_literal,
-    expr_is_mut_slice_borrow_of, expr_is_plain_ident, format_tokens_compact, pat_binds_ident,
-    pat_has_mut_binding, pat_is_slice_with_named_bindings, pat_is_slice_with_ref_mut_bindings,
-    path_args_have_const_int, path_ends_with, type_contains_reference_to, type_root_ident,
-    unwrap_parens_and_groups, unwrap_transparent_expr, unwrap_transparent_type,
+    expr_is_mut_slice_borrow_of, expr_is_plain_ident, pat_binds_ident, pat_has_mut_binding,
+    pat_is_slice_with_named_bindings, pat_is_slice_with_ref_mut_bindings, path_args_have_const_int,
+    path_ends_with, type_contains_reference_to, type_root_ident, unwrap_parens_and_groups,
+    unwrap_transparent_expr, unwrap_transparent_type,
 };
 #[cfg(feature = "taint")]
 use super::source::ParsedSource;
@@ -174,6 +177,7 @@ impl<'a> FnBody<'a> {
     }
 
     /// يعيد النص المرمَّز للتوقيع مضغوط المسافات (للمطابقة الدقيقة عند الحاجة).
+    #[cfg(feature = "quote-display")]
     pub fn sig_compact(&self) -> String {
         self.sig
             .map_or_else(String::new, |s| format_tokens_compact(s.to_token_stream()))
@@ -242,7 +246,7 @@ impl<'a> FnBody<'a> {
                 let syn::TypeParamBound::Trait(tb) = bound else {
                     return false;
                 };
-                if tb.modifier != syn::TraitBoundModifier::None {
+                if !matches!(tb.modifier, syn::TraitBoundModifier::None) {
                     return false;
                 }
                 let segs: Vec<String> = tb

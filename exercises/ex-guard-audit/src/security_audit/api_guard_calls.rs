@@ -1,7 +1,7 @@
 //! AST extractor for `ex-guard-kit` structural API guard calls (`assert_non_exhaustive`,
 //! `assert_newtype_private`, `struct_all_fields_private`) across test and `#[cfg(test)]` files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren};
@@ -107,7 +107,6 @@ fn extract_str_lit(expr: &Expr) -> Option<String> {
 struct GuardCallCollector {
     consts: HashMap<String, Vec<String>>,
     locals: Vec<(String, Vec<String>)>,
-    seen: HashSet<(&'static str, String)>,
     findings: Vec<SecurityAuditFinding>,
 }
 
@@ -185,7 +184,12 @@ impl GuardCallCollector {
     }
 
     fn record(&mut self, kind: &'static str, name: String, line: usize) {
-        if name.is_empty() || !self.seen.insert((kind, name.clone())) {
+        if name.is_empty()
+            || self
+                .findings
+                .iter()
+                .any(|f| f.kind == kind && f.item_name == name)
+        {
             return;
         }
         let detail = format!("api-guard-call: {kind}({name})");
@@ -245,7 +249,7 @@ impl GuardCallCollector {
                 });
                 Ok((expr, pat))
             };
-            if let Ok((expr, pat)) = syn::parse::Parser::parse2(parser, mac.tokens.clone()) {
+            if let Ok((expr, pat)) = mac.parse_body_with(parser) {
                 self.visit_expr(&expr, negated || pat_is_err_variant(&pat));
             }
             return;
@@ -378,7 +382,6 @@ pub fn audit_api_guard_calls(parsed: &ParsedSource) -> Vec<SecurityAuditFinding>
     let mut collector = GuardCallCollector {
         consts: HashMap::new(),
         locals: Vec::new(),
-        seen: HashSet::new(),
         findings: Vec::new(),
     };
     let opts = ItemWalkOptions::default().with_skip_cfg_test(false);

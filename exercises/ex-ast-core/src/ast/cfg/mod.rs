@@ -9,11 +9,27 @@
 //! - فكّ `#[cfg_attr(...)]` بوعي القطبية (`MustHold` للحراس الإيجابيين، `MayHold` للحراس السلبيين)
 //!   بعمق محدود بـ [`MAX_ATTR_UNWRAP_DEPTH`].
 
+#[cfg(feature = "cfg-normalize")]
 mod normalizer;
 mod shadowing;
 mod validator;
 
+#[cfg(feature = "cfg-normalize")]
 pub(crate) use normalizer::{normalize_block_cfg, normalize_file_cfg};
+#[cfg(not(feature = "cfg-normalize"))]
+pub(crate) fn normalize_file_cfg(
+    _file: &mut syn::File,
+    _strip_cfg_test: bool,
+) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(feature = "cfg-normalize"))]
+pub(crate) fn normalize_block_cfg(
+    _block: &mut syn::Block,
+    _strip_cfg_test: bool,
+) -> Result<(), String> {
+    Ok(())
+}
 pub(in crate::ast) use shadowing::{expr_attrs, item_attrs, stmt_attrs};
 pub(crate) use validator::validate_file_cfg;
 pub use validator::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};

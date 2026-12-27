@@ -119,6 +119,23 @@ fn is_ffi_safe_type_path(
         return false;
     };
     let id = strip_raw_ident(&last.ident);
+    if tp.path.segments.len() == 1 {
+        if let Some(&aliased) = ctx.local_aliases.get(&id) {
+            return with_visit_guard(visiting, id, |v| {
+                is_ffi_safe_type_inner(aliased, ctx, v, d + 1)
+            });
+        }
+        if let Some((is_repr_c, fields)) = ctx.local_types.get(&id) {
+            if !*is_repr_c {
+                return false;
+            }
+            return with_visit_guard(visiting, id, |v| {
+                fields
+                    .iter()
+                    .all(|f| is_ffi_safe_type_inner(f, ctx, v, d + 1))
+            });
+        }
+    }
     if id == "Option" {
         return is_ffi_safe_option_arg(&last.arguments, ctx, visiting, d);
     }
@@ -179,6 +196,16 @@ fn is_npo_eligible_ffi_type(
                 return false;
             };
             let id = strip_raw_ident(&last.ident);
+            if tp.path.segments.len() == 1 {
+                if let Some(&aliased) = ctx.local_aliases.get(&id) {
+                    return with_visit_guard(visiting, id, |v| {
+                        is_npo_eligible_ffi_type(aliased, ctx, v, d + 1)
+                    });
+                }
+                if ctx.local_types.contains_key(&id) {
+                    return false;
+                }
+            }
             if id == "NonNull" {
                 return is_ffi_safe_nonnull_arg(&last.arguments, ctx, visiting, d);
             }

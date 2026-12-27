@@ -1,10 +1,11 @@
 //! مدقّق الزمن الثابت لدوّال التحقق من MAC/HMAC/التوقيع (`mac_verifier_ct`).
 
+use ex_ast_core::ast::symbol_resolver::parsed_shadows_value_or_type;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, has_reachable_short_circuit_on_tainted_bindings_with_source,
     walk_expanded_items,
 };
-use ex_ast_core::shared::attrs_have_test_fn_attr;
+use ex_ast_core::shared::{attrs_have_test_fn_attr, strip_raw_ident};
 use syn::{Attribute, Block, FnArg, ImplItem, Item, Pat, Signature, TraitItem};
 
 use super::scan_helpers::block_is_pure_stub;
@@ -36,7 +37,7 @@ fn is_mac_verifier_fn_name(name: &str) -> bool {
 fn collect_pat_seed_idents(pat: &Pat, out: &mut Vec<String>) {
     match pat {
         Pat::Ident(pi) => {
-            out.push(pi.ident.to_string());
+            out.push(strip_raw_ident(&pi.ident));
             if let Some((_, sub)) = &pi.subpat {
                 collect_pat_seed_idents(sub, out);
             }
@@ -95,7 +96,7 @@ fn check_mac_verifier_fn(
     parsed: &ParsedSource,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = sig.ident.to_string();
+    let name = strip_raw_ident(&sig.ident);
     if attrs_have_test_fn_attr(attrs)
         || !is_mac_verifier_fn_name(&name)
         || block_is_pure_stub(block)
@@ -104,13 +105,18 @@ fn check_mac_verifier_fn(
     }
     let seeds = collect_sig_seed_idents(sig);
     let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
+    let unshadowed_ct_calls: Vec<&str> = SAFE_CT_CALLS
+        .iter()
+        .copied()
+        .filter(|&c| !parsed_shadows_value_or_type(parsed, c))
+        .collect();
     if has_reachable_short_circuit_on_tainted_bindings_with_source(
         block,
         Some(parsed),
         &seed_refs,
         &[],
         &[],
-        SAFE_CT_CALLS,
+        &unshadowed_ct_calls,
     ) {
         let line = sig.ident.span().start().line;
         let detail = format!(
