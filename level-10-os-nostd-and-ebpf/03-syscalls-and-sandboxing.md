@@ -374,17 +374,17 @@ println!("{ok:?} | {bad:?}");
 mod sandbox {
     #[derive(Clone, Copy, PartialEq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
     use Syscall::*;
-    const BOOTSTRAP_ALLOWLIST: &[Syscall] = &[OpenAt, Socket, Read, Write, Exit];
-    const WORKER_ALLOWLIST: &[Syscall] = &[Read, Write, Exit];
     pub struct BootstrapPolicy { _allowed: &'static [Syscall] }
     pub struct WorkerPolicy(&'static [Syscall]);
     impl BootstrapPolicy {
-        pub fn new() -> Self { Self { _allowed: BOOTSTRAP_ALLOWLIST } }
-        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(WORKER_ALLOWLIST) }
+        pub fn new() -> Self { Self { _allowed: &[OpenAt, Socket, Read, Write, Exit] } }
+        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) }
     }
     impl WorkerPolicy { pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } }
 }
-fn run_worker(p: &sandbox::WorkerPolicy) { assert!(p.is_allowed(sandbox::Syscall::Read)); }
+fn run_worker(p: &sandbox::WorkerPolicy) {
+    assert!(p.is_allowed(sandbox::Syscall::Read) && !p.is_allowed(sandbox::Syscall::OpenAt));
+}
 run_worker(&sandbox::BootstrapPolicy::new().drop_privileges());
 ```
 

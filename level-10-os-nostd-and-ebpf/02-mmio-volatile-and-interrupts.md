@@ -383,7 +383,7 @@ assert_eq!((ring.len(), ring.drain_to(&mut out), &out, ring.len()), (4, 4, b"CDE
 
 يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `push(&self, byte: u8)` لإتمام دورة المنتج والمستهلِك الكاملة عبر حدود الالتفاف:
 
-أولًا، نكتب بنية `BatchRing` ودالة الإنشاء الثابتة `const fn new()` مع دالة المنتج `push(&self, byte: u8)` بترتيب `Release`:
+أولًا، نكتب بنية `BatchRing` ودالة الإنشاء الثابتة `const fn new()` التي تفرض سعة من قوى العدد `2` وقت الترجمة:
 
 ```rust
 #![no_std]
@@ -434,17 +434,17 @@ impl<const N: usize> BatchRing<N> {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct DrainRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
-impl<const N: usize> DrainRing<N> {
+struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
+impl<const N: usize> BatchRing<N> {
     fn drain_to(&self, dst: &mut [u8]) -> usize {
         let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        let n = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..n { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if n > 0 { self.head.store(head.wrapping_add(n), Release); }
-        n
+        let count = tail.wrapping_sub(head).min(dst.len());
+        for i in 0..count { dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
+        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
+        count
     }
 }
-let ring = DrainRing { buf: b"EFCD".map(AtomicU8::new), head: 2.into(), tail: 6.into() };
+let ring = BatchRing { buf: b"EFCD".map(AtomicU8::new), head: 2.into(), tail: 6.into() };
 let mut wrapped = [0u8; 4];
 assert_eq!((ring.drain_to(&mut wrapped), &wrapped), (4, b"CDEF"));
 ```
@@ -563,13 +563,13 @@ impl<T: Copy, M> HwCell<T, M> {
     pub fn store(&mut self, val: T) where M: CanWrite {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
         unsafe { core::ptr::write_volatile(self.0.get(), val) } }
-    pub fn update(&mut self, f: fn(T)->T) where M: CanRead+CanWrite { self.store(f(self.load())) }
-}
+    pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) where M: CanRead + CanWrite {
+        self.store(f(self.load())) } }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يربط `PhantomData<fn() -> M>` وضع الوصول `M` بالهيكل دون زيادة حجمه بايتًا واحدًا، وتقيّد `where M: CanRead` و`where M: CanWrite` القراءة والكتابة وقت الترجمة.
-2. تعمل `load` و`store` عبر `read_volatile` و`write_volatile` فوق `UnsafeCell<T>`، ويمكن إضافة `update(&mut self, f)` المقيّدة بـ `CanRead + CanWrite` كما في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`).
+2. تنفّذ `load` و`store` القراءة والكتابة المتطايرة فوق `UnsafeCell<T>`، بينما تجمع `update(&mut self, f: impl FnOnce(T) -> T)` بينهما لدورة القراءة-التعديل-الكتابة على سجلّات `CanRead + CanWrite` فقط كما في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`).
 
 ### 4. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
 

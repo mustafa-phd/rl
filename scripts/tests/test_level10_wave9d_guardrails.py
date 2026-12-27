@@ -295,9 +295,9 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
             self.assertTrue(any("let (s, e, l)" in e for e in e_bad), e_bad)
 
             good_ipv6 = (
-                "ICMP_MIN_HLEN = 8 seen_fragment is_more_fragments\n\n"
                 "```rust\n"
-                "fn ptr_at() { let (start, end, len) = (0, 1, 1); }\n"
+                "const ICMP_MIN_HLEN: usize = 8;\n"
+                "fn ptr_at() { let (start, end, len) = (0, 1, 1); let _ = is_more_fragments; }\n"
                 "fn parse_ipv6(ip_slice: &[u8]) -> Option<()> {\n"
                 "    let (mut cursor, mut next_hdr, mut seen_fragment) = (40, 44, None);\n"
                 "    (cursor, next_hdr) = parse_ipv6_frag(ip_slice, cursor, &mut seen_fragment)?;\n"
@@ -309,6 +309,32 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
             e_good: list[str] = []
             verify_level10_parity_guardrails(p4, good_ipv6, root, e_good)
             self.assertEqual(e_good, [])
+
+            # Wave 11 negative: Section 3.ج comment-only GaugeError and braced pub field in mod sandbox
+            p2b = l10 / "02b-embedded-hal-drivers.md"
+            md2b_comment = (
+                "# 10.2b\n\n## 3. مشغّل\n\n### ج) حقن الأعطال\n\n```rust\n"
+                "impl SpiDevice for MockSpi {}\nimpl OutputPin for MockValve {}\n"
+                "// GaugeError::Spi(1) GaugeError::Pin(2)\n```\n"
+            )
+            e2b_c: list[str] = []
+            verify_level10_parity_guardrails(p2b, md2b_comment, root, e2b_c)
+            self.assertTrue(
+                any("level10-hal-mock-parity" in e and "GaugeError::Spi" in e for e in e2b_c),
+                e2b_c,
+            )
+
+            p3 = l10 / "03-syscalls-and-sandboxing.md"
+            md3_pub_braced = (
+                "# 10.3\n\n## 1. عزل\n\n```rust\n"
+                "mod sandbox {\n"
+                "    pub struct BootstrapPolicy { pub secret: u8 }\n"
+                "    pub struct WorkerPolicy(());\n"
+                "}\n```\n"
+            )
+            e3_pb: list[str] = []
+            verify_level10_parity_guardrails(p3, md3_pub_braced, root, e3_pb)
+            self.assertTrue(any("level10-sandbox-typestate" in e and "private" in e for e in e3_pb), e3_pb)
 
             p2 = l10 / "02-mmio-volatile-and-interrupts.md"
             bad_golf = (

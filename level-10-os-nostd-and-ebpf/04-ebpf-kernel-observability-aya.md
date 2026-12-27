@@ -172,7 +172,7 @@ pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> R
 </details>
 
 <details>
-<summary>الجزء الثالث: نقطة الدخول #[xdp] xdp_firewall وتسجيل الحظر في DROP_EVENTS</summary>
+<summary>الجزء الثالث: نقطة الدخول #[xdp] xdp_firewall وتفويضها إلى try_xdp_firewall وتسجيل الحظر</summary>
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
@@ -181,20 +181,20 @@ use aya_ebpf::{maps::{HashMap, RingBuf}, programs::XdpContext};
 #[repr(C)] struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+// الدالة الكاملة `try_xdp_firewall` معرّفة في الجزء الثاني أعلاه وتمرّر `dst` و`proto` هنا.
+fn try_xdp_firewall(_: &XdpContext, f: impl Fn(u16, u8) -> u32) -> Result<u32, ()> { Ok(f(23, 6)) }
 #[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-    if ctx.data_end() <= ctx.data() { return XDP_DROP; }
-    // SAFETY: `BLOCKED_PORTS` خريطة `#[map]` صالحة في النواة.
-    if unsafe { BLOCKED_PORTS.get_ptr(&23) }.is_none() { return XDP_PASS; }
-    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
-        entry.write(DropEvent { dst_port: 23, proto: 6, _pad: 0 });
-        entry.submit(0);
-    }
-    XDP_DROP }
+    try_xdp_firewall(&ctx, |dst, proto| {
+        if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
+        if let Some(mut e) = DROP_EVENTS.reserve::<DropEvent>(0) {
+            e.write(DropEvent { dst_port: dst, proto, _pad: 0 });
+            e.submit(0);
+        } XDP_DROP }).unwrap_or(XDP_DROP) }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص نقطة الدخول `#[xdp] pub fn xdp_firewall` خريطة `BLOCKED_PORTS` وتمرّر المنفذ غير المحظور فورًا بـ `XDP_PASS`.
-2. عند تطابق منفذ محظور، تحجز خانة في `DROP_EVENTS` وتكتب `DropEvent` وتُطلقها بـ `submit(0)` ثم تُسقط الحزمة بـ `XDP_DROP`.
+1. تفوّض نقطة الدخول `#[xdp] pub fn xdp_firewall` تحليل الإطار بالكامل إلى `try_xdp_firewall`، فتمرّر `ARP` و`IPv6` و`ICMP` بـ `XDP_PASS` وتُسقِط الحزم المشوّهة أو المبتورة بـ `unwrap_or(XDP_DROP)`.
+2. تستعلم دالة الرد عن المنفذ الحقيقي `dst` عبر `BLOCKED_PORTS.get_ptr(&dst)` **بلا `unsafe`** (لأن `get_ptr` في `aya-ebpf 0.1` آمنة وتعيد `Option<*const u8>` ولا نُفكّ إشارة المؤشّر)، وعند التطابق تسجّل `DropEvent` في `DROP_EVENTS` وتعيد `XDP_DROP`.
 
 </details>
 
@@ -537,7 +537,7 @@ pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error:
   - **قواعد التجزئة (`RFC 791` و `RFC 8200 §4.5`):** نرفض الشظايا غير الأولية (`& 0x1FFF != 0` في IPv4 و `& 0xFFF8 != 0` في IPv6)، ونرفض تكديس أكثر من ترويسة `Fragment` واحدة عبر تتبّع علم التجزئة، ونشترط في الشظية الأولية ذات `MF = 1`/`M = 1` أن يكون طول الحمولة المتبقية مضاعفًا موجبًا لـ `8` بايت.
   - **قواعد امتدادات `IPv6`:** نفرض `RFC 8200 §4.1` (`Hop-by-Hop = 0` عند `ext_idx == 0` فقط) و `RFC 8200 §4.4` (رفض أي ترويسة توجيه `Routing = 43` تحمل `segments_left > 0` بما فيها `RH0` في `RFC 5095`)، ونسقط ترويستَي أمان `IPsec` (`ESP`/`AH`: `50`/`51`) والأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`).
 - **اكتمال ترويسات `L4` وحقول الطول الداخلية (`RFC 9293 §3.1` و`RFC 768`):**
-  - **`UDP` و`TCP`:** نُلزم `UDP` بـ `UDP_MIN_HLEN = 8` بايت وحظر منافذ التضخيم `[19, 11211]`، مع فحص طول `UDP` بوعي الشظايا وفق `RFC 768` (`ulen > remaining` عند `is_more_fragments = true` وإلا `8 <= ulen <= remaining`)؛ ونُلزم `TCP` بـ `TCP_MIN_HLEN = 20` بايت وصحة `Data Offset` (`>= 5` و`* 4 <= remaining`).
+  - **UDP وTCP:** نُلزم UDP بـ `UDP_MIN_HLEN = 8` بايت وTCP بـ `TCP_MIN_HLEN = 20` بايت، ونفرض حظر منافذ السياسة الموحدة `BLOCKED_PORTS = [23, 2323]` على كلٍّ من TCP وUDP مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs)، مع فحص طول UDP بوعي الشظايا وفق RFC 768 (`ulen > remaining` عند `is_more_fragments = true` وإلا `8 <= ulen <= remaining`) وصحة Data Offset في TCP (`>= 5` و`* 4 <= remaining`).
   - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى الكامل لترويسة `ICMP` (`ICMP_MIN_HLEN = 8` بايت وفق RFC 792 وRFC 4443: النوع والرمز ومجموع التدقيق و4 بايتات بقية الترويسة)، فتُسقَط حزم `ICMP` ذات 4 بايتات فورًا.
 
 نبدأ بمحلّل ترويسة `IPv4` في `#![no_std]`؛ حيث يفحص الإصدار وطول الترويسة `hdr_len` والطول الكلي `total_len`، ويرفض الشظايا غير الأولية، ويشترط عند `MF = 1` أن يكون المتبقي مضاعفًا موجبًا لـ `8` بايت عبر `is_multiple_of(8)`:
@@ -587,15 +587,14 @@ pub fn parse_ipv6_frag(body: &[u8], cur: usize, seen: &mut bool) -> Option<(u8, 
 1. ترفض `parse_ipv6_ext` ظهور `Hop-by-Hop` (`0`) خارج الموضع الأول (`idx != 0`) وترفض أي ترويسة `Routing` (`43`) تحمل `segments_left > 0`.
 2. تمنع `parse_ipv6_frag` تكديس أكثر من ترويسة `Fragment` (`44`) عبر `&mut seen` وترفض الشظايا غير الأولية ومخالفة `rem.is_multiple_of(8)`.
 
-ثانيًا، تجمع `parse_ipv6` الترويسة الثابتة (`40` بايتًا) مع حلقة محدودة السقف لأربع ترويسات امتداد (`0..4`) ورفض `ESP`/`AH` (`50`/`51`):
+ثانيًا، تجمع `parse_ipv6` الترويسة الثابتة (`40` بايتًا) مع حلقة محدودة السقف لأربع ترويسات امتداد (`0..4`)، ثم ترفض بعد الحلقة أي ترويسة امتداد خامسة أو معتمة (`ESP`/`AH`) مطابقةً للحارس في `examples/level-10-nostd/src/xdp.rs`:
 
 ```rust
 #![no_std]
 type ExtFn = fn(&[u8], usize, u8, usize) -> Option<(u8, usize)>;
 type FragFn = fn(&[u8], usize, &mut bool) -> Option<(u8, usize, bool)>;
-pub fn parse_ipv6(
-    pkt: &[u8], off: usize, parse_ext: ExtFn, parse_ipv6_frag: FragFn,
-) -> Option<(&[u8], u8, bool)> {
+pub fn parse_ipv6(pkt: &[u8], off: usize,
+    parse_ext: ExtFn, parse_ipv6_frag: FragFn) -> Option<(&[u8], u8, bool)> {
     let hdr = pkt.get(off..off.checked_add(40)?)?;
     let plen = ((hdr[0] >> 4) == 6).then_some(u16::from_be_bytes([hdr[4], hdr[5]]) as usize)?;
     let body = pkt.get(off + 40..off.checked_add(40)?.checked_add(plen)?)?;
@@ -604,35 +603,36 @@ pub fn parse_ipv6(
         if matches!(nh, 0 | 43 | 60) { (nh, cur) = parse_ext(body, cur, nh, ext_idx)?; }
         else if nh == 44 { (nh, cur, more) = parse_ipv6_frag(body, cur, &mut seen_fragment)?; }
         else if matches!(nh, 50 | 51) { return None; } else { break; } }
-    Some((body.get(cur..)?, nh, more)) }
-```
-
-**شرح خطوةً بخطوة:**
-1. تقصّ `parse_ipv6` شريحة الحمولة بدقة عند `40 + plen` بعد التحقّق من إصدار `IPv6` (`6`) فتُسقط أي حشو `Ethernet` صفري.
-2. تسير الحلقة `for ext_idx in 0..4` عبر امتدادات Hop-by-Hop وRouting وDestOpts وترويسة التجزئة عبر `parse_ipv6_frag(..., &mut seen_fragment)`، وترفض ترويستَي ESP وAH (`50`/`51`) مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs).
-
-أخيرًا نفصل تدقيق `L4` (`validate_l4`) عن تقشير `VLAN`/`QinQ` وبوابة القرار `inspect_l2_l4`:
-
-```rust
-#![no_std]
-pub const ICMP_MIN_HLEN: usize = 8;
-pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bool {
-    match proto {
-        6 => l4.len() >= 20 && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
-        17 if l4.len() >= 8 => {
-            let dst = u16::from_be_bytes([l4[2], l4[3]]);
-            let ulen = usize::from(u16::from_be_bytes([l4[4], l4[5]]));
-            let len_ok = if more_frags { ulen > l4.len() } else { (8..=l4.len()).contains(&ulen) };
-            ![19, 11211].contains(&dst) && len_ok
-        }
-        1 | 58 => (proto == 1) == (ethertype == 0x0800) && l4.len() >= ICMP_MIN_HLEN,
-        _ => false,
-    }
+    (!matches!(nh, 0 | 43 | 44 | 60 | 50 | 51)).then(|| body.get(cur..).map(|s| (s, nh, more)))?
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق `validate_l4` من طول `TCP` وحقل إزاحة البيانات (`6`)، ومن حظر منفذَي التضخيم `[19, 11211]` وشرط `ulen` بوعي `more_frags`.
+1. تقصّ `parse_ipv6` شريحة الحمولة بدقة عند `40 + plen` بعد التحقّق من إصدار `IPv6` (`6`) فتُسقط أي حشو `Ethernet` صفري.
+2. تسير الحلقة `for ext_idx in 0..4` عبر امتدادات Hop-by-Hop وRouting وDestOpts وترويسة التجزئة عبر `parse_ipv6_frag(..., &mut seen_fragment)`، ثم يرفض الحارس بعد الحلقة أي امتداد خامس (`0 | 43 | 44 | 60`) أو ترويسة معتمة (`50 | 51`) مطابقةً لـ [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs).
+
+أخيرًا نفصل تدقيق `L4` (`validate_l4`) مع حظر `BLOCKED_PORTS = [23, 2323]` على `TCP` و`UDP` عن تقشير `VLAN`/`QinQ` وبوابة القرار `inspect_l2_l4`:
+
+```rust
+#![no_std]
+pub const ICMP_MIN_HLEN: usize = 8;
+pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
+pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bool {
+    let port = |b: &[u8]| u16::from_be_bytes([b[2], b[3]]);
+    match proto {
+        6 if l4.len() >= 20 => !BLOCKED_PORTS.contains(&port(l4))
+            && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
+        17 if l4.len() >= 8 => {
+            let ulen = usize::from(u16::from_be_bytes([l4[4], l4[5]]));
+            let ok = if more_frags { ulen > l4.len() } else { (8..=l4.len()).contains(&ulen) };
+            !BLOCKED_PORTS.contains(&port(l4)) && ok
+        }
+        1 | 58 => (proto == 1) == (ethertype == 0x0800) && l4.len() >= ICMP_MIN_HLEN,
+        _ => false, } }
+```
+
+**شرح خطوةً بخطوة:**
+1. تتحقّق `validate_l4` من طول `TCP` وحقل إزاحة البيانات (`6`)، ومن طول `UDP` بوعي `more_frags` (`17`)، وتفرض حظر `BLOCKED_PORTS = [23, 2323]` على البروتوكولَين معًا.
 2. تفرض لـ `ICMPv4` (`1`) و`ICMPv6` (`58`) مطابقة `EtherType` واكتمال `ICMP_MIN_HLEN = 8` بايتات وفق `RFC 792`/`4443`.
 
 ثانيًا، نكتب دالة تقشير `VLAN`/`QinQ` وفحص `ARP` (`inspect_l2_l4`) لإسقاط أي حزمة غير مطابقة بسياسة `Fail-Closed`:

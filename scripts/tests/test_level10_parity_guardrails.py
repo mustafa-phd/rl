@@ -76,15 +76,16 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
     def test_xdp_safety_accepts_fail_open_handlers_and_isolated_veth_workflow(self) -> None:
         good = (
             "# 10.4\n\n"
-            "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n\n"
             "## 5. XDP\n\n"
             "```rust\n"
+            "const ICMP_MIN_HLEN: usize = 8;\n"
             "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
             "    if et != 0x0800 {\n"
             "        return Ok(xdp_action::XDP_PASS);\n"
             "    }\n"
             "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { return Err(()); }\n"
             "    let min_l4 = match proto { 6 => 20, 17 => 8, _ => return Ok(xdp_action::XDP_PASS) };\n"
+            "    let _ = (seen_fragment, is_more_fragments);\n"
             "    Ok(if blocked { xdp_action::XDP_DROP } else { xdp_action::XDP_PASS })\n"
             "}\n"
             "```\n\n"
@@ -168,6 +169,60 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         self.assertTrue(any("examples/level-10-nostd/src/hal.rs" in e and "saturating_mul" in e for e in errs), errs)
         self.assertTrue(any("exercises/ex-10-nostd-mmio/src/hal.rs" in e and "saturating_mul" in e for e in errs), errs)
         self.assertTrue(any("examples/level-10-nostd/tests/hal_tests.rs" in e and "delay_ms(10_000)" in e for e in errs), errs)
+
+        # Wave 11 negative: fn delay_ms outside trait DelayNs and missing 10_000 ms in ex-10 hal_tests.rs
+        split_hal = (
+            "pub trait DelayNs { fn delay_ns(&mut self, ns: u32); }\n"
+            "struct Fake;\n"
+            "impl Fake {\n"
+            "    fn delay_us(&mut self, mut us: u32) { while us > 0 { self.delay_ns(1); us -= 1; } }\n"
+            "    fn delay_ms(&mut self, mut ms: u32) { while ms > 0 { self.delay_ns(1); ms -= 1; } }\n"
+            "}\n"
+        )
+        w11_errs = self._run_l10(
+            "02b-embedded-hal-drivers.md",
+            bad_md,
+            extra_files={
+                "examples/level-10-nostd/src/hal.rs": split_hal,
+                "exercises/ex-10-nostd-mmio/tests/hal_tests.rs": "fn t() { delay.delay_ms(5); }\n",
+            },
+        )
+        self.assertTrue(any("examples/level-10-nostd/src/hal.rs" in e and "missing `delay_us`" in e for e in w11_errs), w11_errs)
+        self.assertTrue(any("exercises/ex-10-nostd-mmio/tests/hal_tests.rs" in e and "10_000" in e for e in w11_errs), w11_errs)
+
+    def test_wave11_multiline_wildcard_ipv4_return_and_fenced_scoping(self) -> None:
+        bad_xdp = (
+            "# 10.4\n\n"
+            "ICMP_MIN_HLEN = 8 seen_fragment is_more_fragments ip netns veth bpf-linker aya-template\n\n"
+            "## 5. XDP\n\n"
+            "```rust\n"
+            "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
+            "    if et != 0x0800 { return Ok(xdp_action::XDP_PASS); }\n"
+            "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { let _ = 1; }\n"
+            "    let _ = match proto {\n"
+            "        6 => 20,\n"
+            "        _ => {\n"
+            "            return Err(());\n"
+            "        }\n"
+            "    };\n"
+            "    Ok(xdp_action::XDP_PASS)\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("04-ebpf-kernel-observability-aya.md", bad_xdp)
+        self.assertTrue(any("non-TCP/UDP" in e for e in errs), errs)
+        self.assertTrue(any("IPv4 version" in e for e in errs), errs)
+        self.assertTrue(any("hl < 20" in e for e in errs), errs)
+        self.assertTrue(any("ICMP_MIN_HLEN = 8" in e for e in errs), errs)
+        self.assertTrue(any("veth" in e and "ip netns" in e for e in errs), errs)
+
+        prose_only_qemu = (
+            "# 10.1\n\n"
+            "## 1. QEMU\n\n"
+            "استخدم qemu-system-arm و thumbv7m-none-eabi و lm3s6965evb و cargo run في الشرح.\n"
+        )
+        q_errs = self._run_l10("01-no-std-and-alloc.md", prose_only_qemu)
+        self.assertTrue(any("qemu-system-arm" in e for e in q_errs), q_errs)
 
     def test_delay_ns_guard_accepts_chunked_loops_and_10_000_ms_tests(self) -> None:
         good_trait = (

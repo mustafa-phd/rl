@@ -136,29 +136,29 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 
 ### ب) تعريف المحاكيَين `MockSpi` و `MockValve` لـ `PressureGauge<S, P>`
 
-نطبّق الآن سمتَي `SpiDevice` (بالتحقّق الصريح من بايتات الأمر `[4, 0]` في `write: &[u8]`) و`OutputPin` على المحاكيَين `MockSpi` و`MockValve` مباشرةً أمام `PressureGauge<S, P>` (وتجد التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
+نطبّق الآن سمتَي `SpiDevice` (بالتحقّق الصريح من بايتات الأمر `[4, 0]` في `tx: &[u8]`) و`OutputPin` على المحاكيَين `MockSpi` و`MockValve` مع الإبقاء على حقول `PressureGauge<S, P>` المسمّاة وفحص العتبة `rx[1] > max` (وتجد التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
 
 ```rust
 #![no_std]
 pub trait OutputPin { fn set_high(&mut self) -> Result<(), u8>; }
-pub trait SpiDevice { fn transfer(&mut self, r: &mut [u8], write: &[u8]) -> Result<(), u8>; }
+pub trait SpiDevice { fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8>; }
 pub enum GaugeError { Spi(u8), Pin(u8) }
-pub struct PressureGauge<S, P>(pub S, pub P);
+pub struct PressureGauge<S, P> { spi: S, valve: P }
 pub struct MockSpi(pub Result<u8, u8>);
-impl SpiDevice for MockSpi {
-    fn transfer(&mut self, r: &mut [u8], write: &[u8]) -> Result<(), u8> {
-        if write == [4, 0] { self.0.map(|v| r[1] = v) } else { Err(9) } }
-}
+impl SpiDevice for MockSpi { fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
+    (tx == [4, 0]).then_some(()).ok_or(9).and_then(|_| self.0.map(|v| rx[1] = v)) } }
 pub struct MockValve(pub Result<(), u8>);
 impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), u8> { self.0 } }
-pub fn sample_and_flag(g: &mut PressureGauge<MockSpi, MockValve>) -> Result<(), GaugeError> {
-    g.0.transfer(&mut [0; 2], &[4, 0]).map_err(GaugeError::Spi)?;
-    g.1.set_high().map_err(GaugeError::Pin) }
+pub fn sample_and_flag(g: &mut PressureGauge<MockSpi, MockValve>, m: u8) -> Result<u8, GaugeError> {
+    let mut rx = [0u8; 2];
+    g.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+    if rx[1] > m { g.valve.set_high().map_err(GaugeError::Pin)?; }
+    Ok(rx[1]) }
 ```
 
 **شرح خطوة بخطوة:**
-1. يطبّق `MockSpi` سمة `SpiDevice` فيفحص `write == [4, 0]` قبل تعبئة `rx[1]`، ويطبّق `MockValve` سمة `OutputPin` لفتح الصمّام أو إرجاع عطل دبوس.
-2. يستدعي `PressureGauge::sample_and_flag` المحاكيَين عبر السمات نفسها ويعزل أخطاء الناقل والدبوس في `GaugeError::Spi` و`GaugeError::Pin`.
+1. يطبّق `MockSpi` سمة `SpiDevice` فيفحص `tx == [4, 0]` قبل تعبئة `rx[1]`، ويطبّق `MockValve` سمة `OutputPin` لفتح الصمّام أو إرجاع عطل دبوس.
+2. يستدعي `PressureGauge::sample_and_flag` المحاكيَين عبر السمات نفسها، فيفتح الصمّام فقط عندما تتجاوز `rx[1]` الحدّ `max` ويعزل أخطاء الناقل والدبوس في `GaugeError::Spi` و`GaugeError::Pin`.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
@@ -534,9 +534,9 @@ fn read_chip_id<S: SpiDevice>(spi: &mut S) -> Result<u8, S::Error> {
     Ok(rx[1])
 }
 #[test] fn reads_sensor_over_mock_spi() {
-    let mut spi = SpiMock::new(&[
-        Tx::transaction_start(), Tx::transfer(vec![1, 0], vec![0, 82]), Tx::transaction_end(),
-    ]);
+    let expectations = [
+        Tx::transaction_start(), Tx::transfer(vec![1, 0], vec![0, 82]), Tx::transaction_end()];
+    let mut spi = SpiMock::new(&expectations);
     assert_eq!(read_chip_id(&mut spi).unwrap(), 82);
     spi.done();
 }
