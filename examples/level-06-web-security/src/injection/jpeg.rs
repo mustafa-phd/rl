@@ -13,7 +13,11 @@ enum JpegPart<'a> {
     Eoi(&'a [u8]),
 }
 
-fn scan_jpeg_markers<'a, F>(bytes: &'a [u8], mut on_part: F) -> Result<(), InjectionError>
+fn scan_jpeg_markers<'a, F>(
+    bytes: &'a [u8],
+    max_pixels: u64,
+    mut on_part: F,
+) -> Result<(), InjectionError>
 where
     F: FnMut(JpegPart<'a>),
 {
@@ -75,9 +79,10 @@ where
                 return Err(InjectionError::MalformedJpeg);
             }
             let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+            let pixel_limit = max_pixels.min(MAX_IMAGE_PIXELS);
             if width > MAX_IMAGE_DIMENSION
                 || height > MAX_IMAGE_DIMENSION
-                || total_pixels > MAX_IMAGE_PIXELS
+                || total_pixels > pixel_limit
             {
                 return Err(InjectionError::ImageDimensionsExceeded);
             }
@@ -103,8 +108,8 @@ where
     Err(InjectionError::MalformedJpeg)
 }
 
-pub(super) fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
-    scan_jpeg_markers(bytes, |_| ())
+pub(super) fn validate_jpeg_framing(bytes: &[u8], max_pixels: u64) -> Result<(), InjectionError> {
+    scan_jpeg_markers(bytes, max_pixels, |_| ())
 }
 
 fn is_jpeg_sof_marker(marker: u8) -> bool {
@@ -162,7 +167,7 @@ fn scan_jpeg_entropy_data(bytes: &[u8], start: usize) -> Result<usize, Injection
 /// أو `IPTC` في `APP13`، أو تعليقات `COM`).
 pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
     let mut has_metadata = false;
-    scan_jpeg_markers(bytes, |part| {
+    scan_jpeg_markers(bytes, MAX_IMAGE_PIXELS, |part| {
         if let JpegPart::Segment {
             marker, payload, ..
         } = part
@@ -182,7 +187,7 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
     }
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&bytes[..2]);
-    scan_jpeg_markers(bytes, |part| match part {
+    scan_jpeg_markers(bytes, MAX_IMAGE_PIXELS, |part| match part {
         JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
             out.extend_from_slice(raw);
         }

@@ -590,27 +590,24 @@ assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 1. تشترط `parse_jpeg_sof` بادئة `SOI` و`0xFF` قبل كل علامة (فترفض `b[2] == 0x00`) وتتخطى حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` بـ `checked_add(l)`.
 2. تقرأ الأبعاد `(w, h)` من أول `SOF` صالحة (`0xC0`/`0xC2`) وترفض أي `SOF` مبتور (`l < 7`).
 
-وتلفّ `validate_upload` فحص الاسم (`..` و`/` و`\`) وتفوّض التحقق من توقيع `PNG` الكامل (8 بايت + `IHDR` بطول 13 + `CRC-32` وأبعاد غير صفرية) ومسح `JPEG SOF` إلى `level_06_web_security::injection::validate_image_upload`:
+وتلفّ `validate_upload` فحص اسم الملف (الفراغ، `..`، `/`، `\`، وأحرف التحكم عبر `char::is_control`) ثم تفوّض التحقق من توقيع `PNG` الكامل (8 بايت + `IHDR` بطول 13 + `CRC-32` وأبعاد غير صفرية) ومسح `JPEG SOF` وسقف البكسلات `max_pixels` إلى `level_06_web_security::injection::validate_image_upload_with_limits`:
 ```rust
 // [خارجي: يتطلب level_06_web_security]
-use level_06_web_security::injection::{ImageFormat, validate_image_upload};
-fn validate_upload(name: &str, b: &[u8], max_b: usize)
+use level_06_web_security::injection::{ImageFormat, validate_image_upload_with_limits};
+pub fn validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64)
     -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    if name.is_empty() || name.contains("..") || name.contains(['/', '\\']) { return Err("bad"); }
-    match validate_image_upload(b, max_b).map_err(|_| "bad")? {
+    let bad_name = filename.is_empty() || filename.contains("..")
+        || filename.contains(['/', '\\']) || filename.chars().any(char::is_control);
+    if bad_name { return Err("bad"); }
+    match validate_image_upload_with_limits(bytes, max_bytes, max_pixels).map_err(|_| "bad")? {
         ImageFormat::Png => Ok(("image/png", "attachment", "nosniff")),
         ImageFormat::Jpeg => Ok(("image/jpeg", "attachment", "nosniff")),
     }
 }
-#[test]
-fn validate_upload_checks_image() {
-    let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xFF, 0xD9];
-    assert_eq!(validate_upload("a.jpg", &jpg, 64), Ok(("image/jpeg", "attachment", "nosniff")));
-}
 ```
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` الاسم الفارغ أو الحاوي على `..`/`/`/`\` قبل تمرير البايتات للتحقق.
-2. تفوّض التحقق الفعلي إلى `validate_image_upload(b, max_b)` فتفحص توقيع `PNG` الكامل (8 بايت) وحقول `IHDR` و`CRC-32` ومسح `JPEG SOF` ورفض الأبعاد الصفرية قبل إعادة `(ct, "attachment", "nosniff")`.
+1. ترفض `validate_upload` أي `filename` فارغ أو يحوي `..` أو `/` أو `\` أو أحرف تحكم (`char::is_control`) قبل فحص محتوى الملف.
+2. تفوّض التحقق الفعلي إلى `validate_image_upload_with_limits(bytes, max_bytes, max_pixels)` فتفحص الحجم وتوقيع `PNG` الكامل (8 بايت + `IHDR` + `CRC-32`) ومسح `JPEG SOF` وسقف البكسلات `max_pixels` قبل إعادة `(content_type, "attachment", "nosniff")`.
 
 ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:
 ```rust

@@ -57,20 +57,20 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 القاعدة الذهبية في `HTTP` هي أن **`GET` آمن ولا يغيّر حالة الخادم أبدًا**. لذلك نقسم الاسترداد إلى خطوتين: `GET /recover` يعرض صفحة التأكيد فقط، و`POST /recover` يقرأ الرمز من الترويسة أو الجسم ويستهلكه ذرّيًا لمرة واحدة:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8"]
-use axum::{extract::State, http::{HeaderMap, StatusCode}, routing::get, Router};
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{Router, extract::State, http::{HeaderMap, StatusCode}, routing::get};
 use std::{collections::HashSet, sync::{Arc, Mutex}};
-async fn confirm() -> &'static str {
-    "confirm recovery via POST /recover"
-}
 async fn redeem(State(t): State<Arc<Mutex<HashSet<&str>>>>, h: HeaderMap) -> StatusCode {
     let tok = h.get("x-recovery-token").and_then(|v| v.to_str().ok()).unwrap_or("");
     let ok = t.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
     if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
-pub fn recovery_router() -> Router {
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let confirm = || async { "confirm recovery via POST /recover" };
     let s = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
-    Router::new().route("/recover", get(confirm).post(redeem)).with_state(s)
+    let app = Router::new().route("/recover", get(confirm).post(redeem)).with_state(s);
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 

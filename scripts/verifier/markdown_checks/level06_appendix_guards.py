@@ -12,6 +12,10 @@ _BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
+_COUNTER_GUARD_PUB_FIELD_RE = re.compile(
+    r"\bstruct\s+CounterGuard\s*(?:<[^>]*>)?\s*"
+    r"(?:\([^)]*\bpub(?:\s*\([^)]*\))?\s|\{[^}]*\bpub(?:\s*\([^)]*\))?\s)"
+)
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
     r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
 )
@@ -51,8 +55,13 @@ def validate_upload_uses_sof_result(code: str) -> bool:
         return False
     if _JPEG_SOF_DISCARD_RE.search(code):
         return False
-    if "level_06_web_security::injection" in code and "validate_image_upload(" in code:
-        if not re.search(r"\blet\s+_\s*=\s*validate_image_upload\s*\(", code):
+    if "level_06_web_security::injection" in code and re.search(
+        r"\bvalidate_image_upload(?:_with_limits)?\s*\(", code
+    ):
+        if not re.search(
+            r"\blet\s+_\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*validate_image_upload(?:_with_limits)?\s*\(",
+            code,
+        ):
             return True
     for m in _JPEG_SOF_CALL_RE.finditer(code):
         prefix = code[max(0, m.start() - 32) : m.start()]
@@ -407,6 +416,11 @@ def verify_l06_01b_passkey_status(
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1b must use typed `PasskeyStatus` instead of raw `frozen: bool`"
+            )
+        if _COUNTER_GUARD_PUB_FIELD_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "Lesson 6.1b `CounterGuard` must keep its fields private; do not expose `pub` fields"
             )
         if "fn check_counter(" in code:
             found_counter = True
