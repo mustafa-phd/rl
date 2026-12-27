@@ -11,6 +11,10 @@ fn rfc6598_cgnat_range_boundaries() {
     ast.assert_newtype_private("src/ip_link.rs", "CgnatPort")
         .expect("حارس خصوصية الحقل الداخلي في CgnatPort");
 
+    assert_eq!(PrefixLenV4::new(33), Err(IpLinkError::InvalidPrefixLen(33)));
+    assert_eq!(CgnatPort::new(1023), None);
+    assert_eq!(CgnatPort::new(1024).map(CgnatPort::get), Some(1024));
+
     assert!(is_rfc6598_cgnat(Ipv4Addr::new(100, 64, 0, 0)));
     assert!(is_rfc6598_cgnat(Ipv4Addr::new(100, 127, 255, 255)));
     assert!(!is_rfc6598_cgnat(Ipv4Addr::new(100, 63, 255, 255)));
@@ -56,7 +60,14 @@ fn ipv4_cidr_contains_handles_zero_and_host_prefixes() {
 fn parse_icmp_v4_and_v6_pmtud_packets() {
     let v4_ok = [3u8, 4, 0, 0, 0, 0, 0x05, 0x78]; // MTU = 1400
     assert_eq!(parse_icmp_frag_needed_mtu(&v4_ok), Ok(1400));
+    let v4_min_ok = [3u8, 4, 0, 0, 0, 0, 0x00, 0x44]; // MTU = 68 (RFC 791 floor)
+    assert_eq!(parse_icmp_frag_needed_mtu(&v4_min_ok), Ok(68));
 
+    let v4_below_min = [3u8, 4, 0, 0, 0, 0, 0x00, 0x43]; // MTU = 67 < 68
+    assert_eq!(
+        parse_icmp_frag_needed_mtu(&v4_below_min),
+        Err(IpLinkError::InvalidMtu(67))
+    );
     let v4_small = [3u8, 4, 0, 0, 0, 0, 0x00, 0x30]; // MTU = 48 < 68
     assert_eq!(
         parse_icmp_frag_needed_mtu(&v4_small),
@@ -66,14 +77,33 @@ fn parse_icmp_v4_and_v6_pmtud_packets() {
         parse_icmp_frag_needed_mtu(&[3, 4, 0]),
         Err(IpLinkError::TruncatedPacket)
     );
+    assert_eq!(
+        parse_icmp_frag_needed_mtu(&[8, 0, 0, 0, 0, 0, 0x05, 0x78]),
+        Err(IpLinkError::TruncatedPacket)
+    );
 
     let v6_ok = [2u8, 0, 0, 0, 0, 0, 0x05, 0x00]; // MTU = 1280
     assert_eq!(parse_icmpv6_packet_too_big_mtu(&v6_ok), Ok(1280));
+
+    // Full 4-byte ICMPv6 MTU > 65535 (0x0001_0000 = 65536)
+    let v6_four_byte_mtu = [2u8, 0, 0, 0, 0x00, 0x01, 0x00, 0x00];
+    assert_eq!(
+        parse_icmpv6_packet_too_big_mtu(&v6_four_byte_mtu),
+        Ok(65_536)
+    );
 
     let v6_too_small = [2u8, 0, 0, 0, 0, 0, 0x04, 0xFF]; // MTU = 1279 < 1280
     assert_eq!(
         parse_icmpv6_packet_too_big_mtu(&v6_too_small),
         Err(IpLinkError::InvalidMtu(1279))
+    );
+    assert_eq!(
+        parse_icmpv6_packet_too_big_mtu(&[2, 0, 0, 0, 0]),
+        Err(IpLinkError::TruncatedPacket)
+    );
+    assert_eq!(
+        parse_icmpv6_packet_too_big_mtu(&[2, 1, 0, 0, 0, 0, 0x05, 0x00]),
+        Err(IpLinkError::TruncatedPacket)
     );
 }
 
@@ -89,6 +119,19 @@ fn cgnat_port_allocation_wraps_and_reports_exhaustion() {
     assert_eq!(p3.get(), 40_001);
     assert_eq!(
         allocate_cgnat_port(&mut pool, base, 0),
+        Err(IpLinkError::PoolExhausted)
+    );
+
+    let mut empty: [bool; 0] = [];
+    assert_eq!(
+        allocate_cgnat_port(&mut empty, base, 0),
+        Err(IpLinkError::PoolExhausted)
+    );
+
+    let max_base = CgnatPort::new(u16::MAX).expect("65535 valid");
+    let mut overflow_pool = [true, false];
+    assert_eq!(
+        allocate_cgnat_port(&mut overflow_pool, max_base, 1),
         Err(IpLinkError::PoolExhausted)
     );
 }

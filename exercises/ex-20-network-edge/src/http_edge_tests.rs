@@ -7,9 +7,18 @@ fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
     ast.assert_non_exhaustive("src/http_edge.rs", &["HttpEdgeDrillError"])
         .expect("حارس #[non_exhaustive] على HttpEdgeDrillError");
 
+    assert_eq!(validate_http1_framing(&[]), Ok(Http1Framing::Empty));
+    assert_eq!(
+        validate_http1_framing(&[("Host", "edge.example")]),
+        Ok(Http1Framing::Empty)
+    );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "64")]),
         Ok(Http1Framing::ContentLength(64))
+    );
+    assert_eq!(
+        validate_http1_framing(&[("content-length", "10"), ("Content-Length", "10")]),
+        Ok(Http1Framing::ContentLength(10))
     );
     assert_eq!(
         validate_http1_framing(&[("Transfer-Encoding", "chunked")]),
@@ -21,6 +30,10 @@ fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "10"), ("Content-Length", "12")]),
+        Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "abc")]),
         Err(HttpEdgeDrillError::InvalidContentLength)
     );
 }
@@ -42,6 +55,7 @@ fn reverse_proxy_xff_enforces_trusted_peer_boundary() {
         sanitize_forwarded_for(trusted, true, Some("   ")),
         "10.0.0.5"
     );
+    assert_eq!(sanitize_forwarded_for(trusted, true, None), "10.0.0.5");
 }
 
 #[test]
@@ -62,9 +76,18 @@ fn p2c_load_balancer_picks_least_loaded_healthy_candidate() {
             healthy: false,
             inflight: 0,
         },
+        BackendLoad {
+            id: 4,
+            healthy: true,
+            inflight: 5,
+        },
     ];
     assert_eq!(select_p2c_backend(&nodes, 0, 1), Ok(2));
     assert_eq!(select_p2c_backend(&nodes, 0, 2), Ok(1));
+    assert_eq!(select_p2c_backend(&nodes, 2, 1), Ok(2));
+    // Equal inflight picks idx_a's backend id
+    assert_eq!(select_p2c_backend(&nodes, 1, 3), Ok(2));
+    assert_eq!(select_p2c_backend(&nodes, 3, 1), Ok(4));
     assert_eq!(
         select_p2c_backend(&nodes, 2, 99),
         Err(HttpEdgeDrillError::NoHealthyBackend)
