@@ -178,6 +178,75 @@ def build_gate_steps(
                         "warnings",
                     ),
                 ),
+                GateStep(
+                    name="cargo-mini-cms-reference-fmt",
+                    cmd=(
+                        "cargo",
+                        "fmt",
+                        "--manifest-path",
+                        "capstones/mini-cms-reference/Cargo.toml",
+                        "--check",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-mini-cms-reference-clippy",
+                    cmd=(
+                        "cargo",
+                        "clippy",
+                        "--locked",
+                        "--manifest-path",
+                        "capstones/mini-cms-reference/Cargo.toml",
+                        "--all-targets",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-mini-cms-reference-test",
+                    cmd=(
+                        "cargo",
+                        "test",
+                        "--locked",
+                        "--manifest-path",
+                        "capstones/mini-cms-reference/Cargo.toml",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-mini-cms-starter-fmt",
+                    cmd=(
+                        "cargo",
+                        "fmt",
+                        "--manifest-path",
+                        "capstones/mini-cms/Cargo.toml",
+                        "--check",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-mini-cms-starter-clippy",
+                    cmd=(
+                        "cargo",
+                        "clippy",
+                        "--locked",
+                        "--manifest-path",
+                        "capstones/mini-cms/Cargo.toml",
+                        "--all-targets",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ),
+                ),
+                GateStep(
+                    name="cargo-mini-cms-starter-compile",
+                    cmd=(
+                        "cargo",
+                        "test",
+                        "--locked",
+                        "--manifest-path",
+                        "capstones/mini-cms/Cargo.toml",
+                        "--no-run",
+                    ),
+                ),
             ]
         )
 

@@ -56,32 +56,25 @@ struct ErrorBody<'a> {
 
 impl CmsError {
     /// Maps the error to its public HTTP status code and safe client-facing message
-    /// (never leaking raw SQL, stack traces, or secret material).
-    pub fn status_and_message(&self) -> (StatusCode, String) {
+    /// (never leaking raw SQL, stack traces, or secret material) with zero heap allocations.
+    pub fn status_and_message(&self) -> (StatusCode, &str) {
         match self {
-            Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
-            Self::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
+            Self::Conflict(msg) => (StatusCode::CONFLICT, msg.as_str()),
             Self::VersionConflict { .. } => (
                 StatusCode::PRECONDITION_FAILED,
-                "version conflict (ETag mismatch)".to_string(),
+                "version conflict (ETag mismatch)",
             ),
-            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_string()),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
-            Self::RateLimited => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate limit exceeded".to_string(),
-            ),
-            Self::PayloadTooLarge { .. } => (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload too large".to_string(),
-            ),
-            Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.clone()),
-            Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.clone()),
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal server error".to_string(),
-            ),
+            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.as_str()),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded"),
+            Self::PayloadTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "payload too large"),
+            Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.as_str()),
+            Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.as_str()),
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+            }
         }
     }
 }
@@ -89,6 +82,6 @@ impl CmsError {
 impl IntoResponse for CmsError {
     fn into_response(self) -> Response {
         let (status, message) = self.status_and_message();
-        (status, Json(ErrorBody { error: &message })).into_response()
+        (status, Json(ErrorBody { error: message })).into_response()
     }
 }

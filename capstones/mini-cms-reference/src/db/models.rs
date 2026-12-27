@@ -1,0 +1,342 @@
+//! Domain models for Mini-CMS storage with encapsulated invariants and redacted secret Debug output.
+
+use std::fmt;
+
+use secret_primitives::SecretString;
+use serde::{Deserialize, Serialize};
+
+use crate::error::CmsError;
+
+/// Content kind (`post` or `page`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentKind {
+    Post,
+    Page,
+}
+
+impl ContentKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "post",
+            Self::Page => "page",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CmsError> {
+        match raw {
+            "post" => Ok(Self::Post),
+            "page" => Ok(Self::Page),
+            _ => Err(CmsError::BadRequest(format!("invalid content kind: {raw}"))),
+        }
+    }
+}
+
+/// Content publication status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentStatus {
+    Draft,
+    Published,
+    Archived,
+}
+
+impl ContentStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Published => "published",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CmsError> {
+        match raw {
+            "draft" => Ok(Self::Draft),
+            "published" => Ok(Self::Published),
+            "archived" => Ok(Self::Archived),
+            _ => Err(CmsError::Internal(format!("unknown status in db: {raw}"))),
+        }
+    }
+}
+
+/// Validated URL slug newtype (lowercase ASCII letters, digits, single hyphens; `1..=120` chars).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Slug(String);
+
+impl Slug {
+    /// Validates and constructs a [`Slug`].
+    pub fn try_new(raw: impl Into<String>) -> Result<Self, CmsError> {
+        let s = raw.into();
+        validate_slug_str(&s)?;
+        Ok(Self(s))
+    }
+
+    /// Borrows the validated slug string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes the slug and returns the underlying validated `String`.
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for Slug {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Slug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for Slug {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Slug {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+/// Validates a URL slug (lowercase ASCII letters, digits, single hyphens; non-empty; `<= 120` chars).
+pub fn validate_slug_str(slug: &str) -> Result<(), CmsError> {
+    if slug.is_empty()
+        || slug.len() > 120
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+        || slug.contains("--")
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(CmsError::BadRequest(
+            "slug must contain only lowercase ASCII letters, digits, and single hyphens"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Persisted content entity with optimistic-locking `version` and private fields
+/// enforcing validated construction through [`crate::db::CmsStore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContentRecord {
+    pub(crate) id: String,
+    pub(crate) kind: ContentKind,
+    pub(crate) slug: Slug,
+    pub(crate) author_id: String,
+    pub(crate) status: ContentStatus,
+    pub(crate) published_revision_id: Option<String>,
+    pub(crate) version: i64,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+}
+
+impl ContentRecord {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub const fn kind(&self) -> ContentKind {
+        self.kind
+    }
+
+    pub fn slug(&self) -> &str {
+        self.slug.as_str()
+    }
+
+    pub fn slug_ref(&self) -> &Slug {
+        &self.slug
+    }
+
+    pub fn author_id(&self) -> &str {
+        &self.author_id
+    }
+
+    pub const fn status(&self) -> ContentStatus {
+        self.status
+    }
+
+    pub fn published_revision_id(&self) -> Option<&str> {
+        self.published_revision_id.as_deref()
+    }
+
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
+
+    pub const fn created_at(&self) -> i64 {
+        self.created_at
+    }
+
+    pub const fn updated_at(&self) -> i64 {
+        self.updated_at
+    }
+
+    /// Formats a strong HTTP `ETag` derived from content identity and version.
+    pub fn etag(&self) -> String {
+        format!("\"cms-{}-v{}\"", self.id, self.version)
+    }
+
+    /// Consumes the record and returns `(id, slug)` without cloning.
+    pub(crate) fn into_id_and_slug(self) -> (String, String) {
+        (self.id, self.slug.into_inner())
+    }
+}
+
+/// Append-only content revision row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RevisionRecord {
+    pub id: String,
+    pub content_id: String,
+    pub title: String,
+    pub body_md: String,
+    pub editor_id: String,
+    pub created_at: i64,
+}
+
+/// Result of looking up a public content item by slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlugLookup {
+    /// Active published content and its published revision.
+    Published {
+        content: Box<ContentRecord>,
+        revision: Box<RevisionRecord>,
+    },
+    /// Old slug that permanently redirects (`301`) to a new slug.
+    Redirect { new_slug: String },
+    /// Not found or not yet published (drafts never leak on public lookups).
+    NotFound,
+}
+
+/// Persisted user account row with redacted `Debug` output and [`SecretString`] password hash.
+pub struct UserRecord {
+    pub(crate) id: String,
+    pub(crate) username: String,
+    pub(crate) password_hash: SecretString,
+    pub(crate) role: String,
+    pub(crate) created_at: i64,
+}
+
+impl UserRecord {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub fn password_hash(&self) -> &str {
+        self.password_hash.as_str()
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    pub const fn created_at(&self) -> i64 {
+        self.created_at
+    }
+
+    /// Consumes the user record into `(id, username, role)` without cloning.
+    pub(crate) fn into_public_identity(self) -> (String, String, String) {
+        (self.id, self.username, self.role)
+    }
+}
+
+impl fmt::Debug for UserRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserRecord")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("password_hash", &"[REDACTED]")
+            .field("role", &self.role)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// Persisted media asset metadata row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MediaRecord {
+    pub id: String,
+    pub owner_id: String,
+    pub storage_key: String,
+    pub original_filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub sha256_hex: String,
+    pub created_at: i64,
+}
+
+/// Append-only audit log entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AuditLogRecord {
+    pub id: String,
+    pub actor_id: String,
+    pub action: String,
+    pub target_id: String,
+    pub request_id: String,
+    pub created_at: i64,
+}
+
+pub(super) fn row_to_content(row: libsql::Row) -> Result<ContentRecord, CmsError> {
+    Ok(ContentRecord {
+        id: row.get(0)?,
+        kind: ContentKind::parse(&row.get::<String>(1)?)?,
+        slug: Slug::try_new(row.get::<String>(2)?)?,
+        author_id: row.get(3)?,
+        status: ContentStatus::parse(&row.get::<String>(4)?)?,
+        published_revision_id: row.get(5)?,
+        version: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+pub(super) fn row_to_revision(row: libsql::Row) -> Result<RevisionRecord, CmsError> {
+    Ok(RevisionRecord {
+        id: row.get(0)?,
+        content_id: row.get(1)?,
+        title: row.get(2)?,
+        body_md: row.get(3)?,
+        editor_id: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+pub(super) fn row_to_content_and_revision(
+    row: libsql::Row,
+) -> Result<(ContentRecord, RevisionRecord), CmsError> {
+    let content = ContentRecord {
+        id: row.get(0)?,
+        kind: ContentKind::parse(&row.get::<String>(1)?)?,
+        slug: Slug::try_new(row.get::<String>(2)?)?,
+        author_id: row.get(3)?,
+        status: ContentStatus::parse(&row.get::<String>(4)?)?,
+        published_revision_id: row.get(5)?,
+        version: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    };
+    let revision = RevisionRecord {
+        id: row.get(9)?,
+        content_id: row.get(10)?,
+        title: row.get(11)?,
+        body_md: row.get(12)?,
+        editor_id: row.get(13)?,
+        created_at: row.get(14)?,
+    };
+    Ok((content, revision))
+}

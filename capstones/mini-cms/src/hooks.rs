@@ -1,7 +1,4 @@
-//! Native Rust trait extension boundary (`ContentHook`).
-//!
-//! Uses statically-typed Rust traits (`Send + Sync`) for publish lifecycle hooks
-//! rather than untrusted dynamic code loading.
+//! Native Rust trait extension boundary (`ContentHook`) — Stage 5 starter stubs.
 
 use std::sync::Arc;
 
@@ -53,23 +50,21 @@ impl HookRegistry {
 
     /// Registers a native Rust hook.
     pub fn register(&mut self, hook: Arc<dyn ContentHook>) {
-        self.hooks.push(hook);
+        let _ = hook;
+        todo!("Stage 5: push hook onto HookRegistry")
     }
 
     /// Runs all registered `on_before_publish` hooks in registration order,
     /// short-circuiting on the first rejection.
     pub fn run_before_publish(&self, ctx: &PublishHookContext) -> Result<(), HookError> {
-        for hook in &self.hooks {
-            hook.on_before_publish(ctx)?;
-        }
-        Ok(())
+        let _ = ctx;
+        todo!("Stage 5: invoke on_before_publish on each registered hook")
     }
 
     /// Runs all registered `on_after_publish` hooks in registration order.
     pub fn run_after_publish(&self, ctx: &PublishHookContext) {
-        for hook in &self.hooks {
-            hook.on_after_publish(ctx);
-        }
+        let _ = ctx;
+        todo!("Stage 5: invoke on_after_publish on each registered hook")
     }
 
     /// Returns the number of registered hooks.
@@ -106,16 +101,7 @@ impl ContentHook for ForbiddenTermHook {
     }
 
     fn on_before_publish(&self, ctx: &PublishHookContext) -> Result<(), HookError> {
-        let title_lc = ctx.title.to_ascii_lowercase();
-        let body_lc = ctx.body_md.to_ascii_lowercase();
-        for term in &self.forbidden_terms {
-            if !term.is_empty() && (title_lc.contains(term) || body_lc.contains(term)) {
-                return Err(HookError {
-                    hook_name: self.name(),
-                    reason: format!("content contains forbidden term '{term}'"),
-                });
-            }
-        }
-        Ok(())
+        let _ = (&self.forbidden_terms, ctx);
+        todo!("Stage 5: reject title or body_md containing any forbidden term (case-insensitive)")
     }
 }

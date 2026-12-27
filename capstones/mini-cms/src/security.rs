@@ -1,144 +1,149 @@
-//! Stage 5: Production hardening primitives — session-bound HMAC-SHA256 `CSRF` tokens,
-//! fixed-window per-key `RateLimiter`, and `IdempotencyStore` for safe retries.
+//! HTTP security controls: session-bound CSRF protection (`DomainHmacVerifier`),
+//! bounded in-memory rate limiting (`KeyedTtlStore`), bounded idempotency replay store,
+//! and baseline security headers middleware — Stage 5 starter stubs.
 
-use std::collections::HashMap;
-use std::time::Instant;
+use axum::body::Bytes;
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use secret_primitives::SecretString;
 
-use base64ct::{Base64UrlUnpadded, Encoding};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
-use tokio::sync::Mutex;
-
-use crate::auth::SigningKey;
 use crate::error::CmsError;
 
-type HmacSha256 = Hmac<Sha256>;
+/// Default maximum number of tracked keys in [`RateLimiter`].
+pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 4_096;
 
-const CSRF_DOMAIN: &[u8] = b"mini-cms:csrf:v1:";
-
-/// Header carrying the session-bound CSRF token on mutating admin requests.
+/// Standard header carrying the session-bound CSRF token on mutating requests.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
 
-/// Session-bound HMAC-SHA256 CSRF token issuer and constant-time verifier.
+/// Standard header carrying an idempotency key for safe retry of mutating API requests.
+pub const IDEMPOTENCY_HEADER_NAME: &str = "idempotency-key";
+
+/// Session-bound CSRF protector backed by `secret_primitives::DomainHmacVerifier`.
+#[derive(Debug)]
 pub struct CsrfProtector {
-    key: SigningKey,
+    _private: (),
 }
 
 impl CsrfProtector {
-    /// Creates a new `CsrfProtector` with an OS CSPRNG secret key.
+    /// Creates a new CSRF protector with a fresh OS CSPRNG key.
     pub fn try_new() -> Result<Self, CmsError> {
-        Ok(Self {
-            key: SigningKey::generate()?,
-        })
+        todo!("Stage 5: initialize DomainHmacVerifier for CSRF tokens")
     }
 
-    /// Issues a deterministic session-bound CSRF token for `session_id`.
-    pub fn issue_for_session(&self, session_id: &str) -> Result<String, CmsError> {
-        let mac = self.compute_mac(session_id.as_bytes())?;
-        Ok(Base64UrlUnpadded::encode_string(&mac))
+    /// Issues a deterministic, unforgeable CSRF token bound to `session_id`.
+    pub fn issue_for_session(&self, session_id: &str) -> Result<SecretString, CmsError> {
+        let _ = session_id;
+        todo!(
+            "Stage 5: sign session_id with DomainHmacVerifier and Base64URL-encode as SecretString"
+        )
     }
 
-    /// Verifies `provided_token` against `session_id` in constant time.
-    pub fn verify_for_session(
-        &self,
-        session_id: &str,
-        provided_token: &str,
-    ) -> Result<(), CmsError> {
-        let mut provided = [0u8; 32];
-        let decoded = Base64UrlUnpadded::decode(provided_token, &mut provided)
-            .map_err(|_| CmsError::Forbidden)?;
-        if decoded.len() != 32 {
-            return Err(CmsError::Forbidden);
-        }
-        let expected = self.compute_mac(session_id.as_bytes())?;
-        if bool::from(expected.ct_eq(&provided)) {
-            Ok(())
-        } else {
-            Err(CmsError::Forbidden)
-        }
-    }
-
-    fn compute_mac(&self, session_id: &[u8]) -> Result<[u8; 32], CmsError> {
-        let mut mac = HmacSha256::new_from_slice(self.key.as_bytes())
-            .map_err(|_| CmsError::Internal("HMAC init failed".to_string()))?;
-        mac.update(CSRF_DOMAIN);
-        mac.update(session_id);
-        let bytes = mac.finalize().into_bytes();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        Ok(out)
+    /// Verifies a supplied CSRF token against `session_id` in constant time.
+    pub fn verify_for_session(&self, session_id: &str, token: &str) -> Result<(), CmsError> {
+        let _ = (session_id, token);
+        todo!(
+            "Stage 5: decode Base64URL token and verify constant-time HMAC via DomainHmacVerifier"
+        )
     }
 }
 
-/// Fixed-window per-key rate limiter protecting public and admin endpoints.
+/// Bounded fixed-window rate limiter backed by `ttl_store::KeyedTtlStore`.
+#[derive(Debug)]
 pub struct RateLimiter {
-    max_requests: u32,
-    window_secs: u64,
-    buckets: Mutex<HashMap<String, (Instant, u32)>>,
+    _private: (),
 }
 
 impl RateLimiter {
-    /// Creates a rate limiter allowing at most `max_requests` per `window_secs` per key.
-    pub fn new(max_requests: u32, window_secs: u64) -> Self {
-        Self {
-            max_requests: max_requests.max(1),
-            window_secs: window_secs.max(1),
-            buckets: Mutex::new(HashMap::new()),
-        }
+    /// Creates a new bounded rate limiter (`max_requests` per `window_secs`, max `max_keys` entries).
+    pub fn try_new(max_requests: u32, window_secs: u64, max_keys: usize) -> Result<Self, CmsError> {
+        let _ = (max_requests, window_secs, max_keys);
+        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::RejectOnFull")
     }
 
-    /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
-    pub async fn check(&self, key: &str) -> Result<(), CmsError> {
-        let now = Instant::now();
-        let mut guard = self.buckets.lock().await;
-        let entry = guard.entry(key.to_string()).or_insert((now, 0));
-        if now.duration_since(entry.0).as_secs() >= self.window_secs {
-            *entry = (now, 1);
-            return Ok(());
-        }
-        if entry.1 >= self.max_requests {
-            return Err(CmsError::RateLimited);
-        }
-        entry.1 += 1;
-        Ok(())
+    /// Checks and increments the rate limit counter for `key` with zero heap allocation on lookup.
+    pub fn check(&self, key: &str) -> Result<(), CmsError> {
+        let _ = key;
+        todo!("Stage 5: enforce per-key fixed-window rate limit using std::sync::Mutex")
+    }
+
+    /// Returns the number of tracked rate-limit buckets.
+    pub fn len(&self) -> usize {
+        todo!("Stage 5: return tracked rate-limit bucket count")
+    }
+
+    /// Returns `true` if no rate-limit buckets are currently tracked.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns the configured maximum tracked key capacity.
+    pub fn max_entries(&self) -> usize {
+        todo!("Stage 5: return configured max_entries capacity")
     }
 }
 
-/// Cached JSON response stored for an `Idempotency-Key`.
+/// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
+/// and optional `ETag` header preserved on replay.
 #[derive(Debug, Clone)]
 pub struct CachedIdempotentResponse {
     pub status_code: u16,
-    pub body_json: String,
+    pub body_json: Bytes,
+    pub etag: Option<String>,
 }
 
-/// In-memory `Idempotency-Key` store scoped by `(actor_id, key)`.
+/// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
+/// backed by `ttl_store::keyed::KeyedTtlStore` and `std::sync::Mutex`.
+#[derive(Debug)]
 pub struct IdempotencyStore {
-    max_entries: usize,
-    entries: Mutex<HashMap<(String, String), CachedIdempotentResponse>>,
+    _private: (),
 }
 
 impl IdempotencyStore {
-    /// Creates a bounded idempotency cache.
-    pub fn new(max_entries: usize) -> Self {
-        Self {
-            max_entries: max_entries.max(16),
-            entries: Mutex::new(HashMap::new()),
-        }
+    /// Creates a bounded idempotency cache with `OverflowPolicy::EvictSoonest`.
+    pub fn try_new(max_entries: usize) -> Result<Self, CmsError> {
+        let _ = max_entries;
+        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
     }
 
-    /// Looks up a previously completed response for `(actor_id, key)`.
-    pub async fn get(&self, actor_id: &str, key: &str) -> Option<CachedIdempotentResponse> {
-        let guard = self.entries.lock().await;
-        guard.get(&(actor_id.to_string(), key.to_string())).cloned()
+    /// Looks up a previously completed response for `(actor_id, route_scope, key)` with zero heap allocations.
+    pub fn get(
+        &self,
+        actor_id: &str,
+        route_scope: &str,
+        key: &str,
+    ) -> Option<CachedIdempotentResponse> {
+        let _ = (actor_id, route_scope, key);
+        todo!("Stage 5: look up &[actor_id, route_scope, key] in KeyedTtlStore")
     }
 
-    /// Stores a completed response for `(actor_id, key)`.
-    pub async fn insert(&self, actor_id: &str, key: &str, response: CachedIdempotentResponse) {
-        let mut guard = self.entries.lock().await;
-        if guard.len() >= self.max_entries {
-            guard.clear();
-        }
-        guard.insert((actor_id.to_string(), key.to_string()), response);
+    /// Stores a completed response for `(actor_id, route_scope, key)` without wiping active entries.
+    pub fn insert(
+        &self,
+        actor_id: &str,
+        route_scope: &str,
+        key: &str,
+        response: CachedIdempotentResponse,
+    ) {
+        let _ = (actor_id, route_scope, key, response);
+        todo!("Stage 5: insert response into KeyedTtlStore")
     }
+
+    /// Returns the number of currently stored idempotency entries.
+    pub fn len(&self) -> usize {
+        todo!("Stage 5: return stored idempotency entry count")
+    }
+
+    /// Returns `true` if no idempotency entries are stored.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Middleware that attaches baseline defensive HTTP security headers to every response.
+pub async fn apply_security_headers(request: Request, next: Next) -> Response {
+    let _ = (request, next);
+    todo!(
+        "Stage 5: run next.run(request) and attach X-Content-Type-Options, Referrer-Policy, X-Frame-Options"
+    )
 }

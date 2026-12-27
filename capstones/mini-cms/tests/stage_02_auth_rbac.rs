@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
 //! Stage 2 Tests: Argon2id password hashing, signed server-side sessions,
-//! session rotation/revocation, RBAC + ABAC policy matrix, and IDOR/BOLA defense.
+//! session rotation/revocation, RBAC + ABAC policy matrix, IDOR/BOLA defense,
+//! and redacted `Debug` output for secret-bearing records.
 
 use mini_cms::auth::{
     Action, Role, SESSION_COOKIE_NAME, SessionManager, can_perform, hash_password, verify_password,
 };
 use mini_cms::db::{CmsStore, ContentKind};
 use mini_cms::error::CmsError;
+use mini_cms::routes::{LoginRequest, LoginResponse};
 
 #[test]
 fn argon2id_hashing_and_verification_rejects_short_and_wrong_passwords() {
@@ -21,7 +23,6 @@ fn argon2id_hashing_and_verification_rejects_short_and_wrong_passwords() {
     let hash2 = hash_password(pw).unwrap();
 
     assert!(hash1.starts_with("$argon2id$"));
-    // Fresh CSPRNG salt ensures identical passwords produce distinct PHC hashes.
     assert_ne!(hash1, hash2);
 
     assert!(verify_password(pw, &hash1).unwrap());
@@ -29,64 +30,96 @@ fn argon2id_hashing_and_verification_rejects_short_and_wrong_passwords() {
     assert!(!verify_password("Wrong-Password-2026!", &hash1).unwrap());
 }
 
-#[tokio::test]
-async fn signed_session_cookies_detect_tampering_rotate_and_revoke() {
+#[test]
+fn signed_session_cookies_detect_tampering_rotate_and_revoke() {
     let sessions = SessionManager::try_new(3600).unwrap();
-    let (sid1, cookie1) = sessions.create_session("user-42").await.unwrap();
+    let (sid1, cookie1) = sessions.create_session("user-42").unwrap();
 
-    let set_cookie = sessions.format_set_cookie(&cookie1);
+    let set_cookie = sessions.format_set_cookie(cookie1.as_str());
     assert!(set_cookie.starts_with(&format!("{SESSION_COOKIE_NAME}=")));
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("Secure"));
     assert!(set_cookie.contains("SameSite=Lax"));
 
-    let verified = sessions.verify_session_cookie(&cookie1).await.unwrap();
-    assert_eq!(verified.user_id, "user-42");
-    assert_eq!(verified.session_id, sid1);
+    let verified = sessions.verify_session_cookie(cookie1.as_str()).unwrap();
+    assert_eq!(verified.user_id(), "user-42");
+    assert_eq!(verified.session_id(), sid1.as_str());
 
-    // Tampering with either the MAC or session_id must fail with Unauthorized.
-    let tampered_mac = format!("{cookie1}A");
+    let tampered_mac = format!("{}A", cookie1.as_str());
     assert!(matches!(
-        sessions.verify_session_cookie(&tampered_mac).await,
+        sessions.verify_session_cookie(&tampered_mac),
         Err(CmsError::Unauthorized)
     ));
-    let (_, mac_part) = cookie1.split_once('.').unwrap();
+    let (_, mac_part) = cookie1.as_str().split_once('.').unwrap();
     let forged = format!("forged-session-id.{mac_part}");
     assert!(matches!(
-        sessions.verify_session_cookie(&forged).await,
+        sessions.verify_session_cookie(&forged),
         Err(CmsError::Unauthorized)
     ));
 
-    // Session rotation invalidates the previous session ID (Session Fixation defense).
     let (sid2, cookie2) = sessions
-        .rotate_session(Some(&cookie1), "user-42")
-        .await
+        .rotate_session(Some(cookie1.as_str()), "user-42")
         .unwrap();
-    assert_ne!(sid1, sid2);
+    assert_ne!(sid1.as_str(), sid2.as_str());
     assert!(matches!(
-        sessions.verify_session_cookie(&cookie1).await,
+        sessions.verify_session_cookie(cookie1.as_str()),
         Err(CmsError::Unauthorized)
     ));
     assert_eq!(
         sessions
-            .verify_session_cookie(&cookie2)
-            .await
+            .verify_session_cookie(cookie2.as_str())
             .unwrap()
-            .user_id,
+            .user_id(),
         "user-42"
     );
 
-    // Revocation immediately invalidates the session.
-    sessions.revoke_session(&sid2).await;
+    sessions.revoke_session(sid2.as_str());
     assert!(matches!(
-        sessions.verify_session_cookie(&cookie2).await,
+        sessions.verify_session_cookie(cookie2.as_str()),
         Err(CmsError::Unauthorized)
     ));
 }
 
+#[tokio::test]
+async fn secret_records_redact_sensitive_fields_in_debug_output() {
+    let store = CmsStore::open_in_memory().await.unwrap();
+    let phc = hash_password("Top-Secret-Passphrase-999!").unwrap();
+    let user = store
+        .insert_user("debug_user", &phc, "author")
+        .await
+        .unwrap();
+    let user_dbg = format!("{user:?}");
+    assert!(user_dbg.contains("[REDACTED]"));
+    assert!(!user_dbg.contains(&phc));
+
+    let sessions = SessionManager::try_new(3600).unwrap();
+    let (sid, cookie) = sessions.create_session(user.id()).unwrap();
+    let record = sessions.verify_session_cookie(cookie.as_str()).unwrap();
+    let rec_dbg = format!("{record:?}");
+    assert!(rec_dbg.contains("[REDACTED]"));
+    assert!(!rec_dbg.contains(sid.as_str()));
+
+    let login_req = LoginRequest {
+        username: "debug_user".to_string(),
+        password: "SuperSecretPassword!".to_string(),
+    };
+    let req_dbg = format!("{login_req:?}");
+    assert!(req_dbg.contains("[REDACTED]"));
+    assert!(!req_dbg.contains("SuperSecretPassword!"));
+
+    let login_resp = LoginResponse {
+        user_id: user.id().to_string(),
+        username: "debug_user".to_string(),
+        role: "author".to_string(),
+        csrf_token: "csrf-secret-token-xyz".to_string(),
+    };
+    let resp_dbg = format!("{login_resp:?}");
+    assert!(resp_dbg.contains("[REDACTED]"));
+    assert!(!resp_dbg.contains("csrf-secret-token-xyz"));
+}
+
 #[test]
 fn rbac_and_abac_policy_matrix_enforces_least_privilege() {
-    // Viewer: read published only.
     assert!(can_perform("v1", Role::Viewer, Action::ReadPublished));
     assert!(!can_perform("v1", Role::Viewer, Action::CreatePost));
     assert!(!can_perform(
@@ -96,7 +129,6 @@ fn rbac_and_abac_policy_matrix_enforces_least_privilege() {
     ));
     assert!(!can_perform("v1", Role::Viewer, Action::PublishPost));
 
-    // Author: create/upload and edit/delete OWN posts only (ABAC).
     assert!(can_perform("a1", Role::Author, Action::CreatePost));
     assert!(can_perform("a1", Role::Author, Action::UploadMedia));
     assert!(can_perform(
@@ -112,7 +144,6 @@ fn rbac_and_abac_policy_matrix_enforces_least_privilege() {
     assert!(!can_perform("a1", Role::Author, Action::PublishPost));
     assert!(!can_perform("a1", Role::Author, Action::ManageUsers));
 
-    // Editor: edit any + publish + manage taxonomy, but cannot manage users or read audit logs.
     assert!(can_perform(
         "e1",
         Role::Editor,
@@ -123,7 +154,6 @@ fn rbac_and_abac_policy_matrix_enforces_least_privilege() {
     assert!(!can_perform("e1", Role::Editor, Action::ManageUsers));
     assert!(!can_perform("e1", Role::Editor, Action::ReadAuditLogs));
 
-    // Admin: all capabilities.
     assert!(can_perform("adm", Role::Admin, Action::ManageUsers));
     assert!(can_perform("adm", Role::Admin, Action::ReadAuditLogs));
 }
@@ -142,10 +172,9 @@ async fn idor_author_scoped_update_returns_not_found_for_other_authors_draft() {
         .await
         .unwrap();
 
-    // Author Bob attempts to edit Alice's draft -> SQL WHERE author_id = ?2 returns NotFound (404).
     let idor = store
         .append_revision(
-            &draft.id,
+            draft.id(),
             "author-bob",
             "Hijacked",
             "Malicious",
@@ -155,10 +184,9 @@ async fn idor_author_scoped_update_returns_not_found_for_other_authors_draft() {
         .await;
     assert!(matches!(idor, Err(CmsError::NotFound)));
 
-    // Author Alice editing her own draft succeeds.
     let (updated, _) = store
         .append_revision(
-            &draft.id,
+            draft.id(),
             "author-alice",
             "Alice Updated",
             "Still mine",
@@ -167,5 +195,5 @@ async fn idor_author_scoped_update_returns_not_found_for_other_authors_draft() {
         )
         .await
         .unwrap();
-    assert_eq!(updated.version, 2);
+    assert_eq!(updated.version(), 2);
 }

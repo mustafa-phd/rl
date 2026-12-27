@@ -55,7 +55,6 @@ fn askama_post_template_auto_escapes_title_author_and_attributes() {
 
     let html = tpl.render_html().unwrap();
 
-    // Title and author must be HTML-escaped by Askama (named &lt; or numeric &#60; entities).
     assert!(
         html.contains("&lt;script&gt;") || html.contains("&#60;script&#62;"),
         "expected escaped script tag in rendered HTML: {html}"

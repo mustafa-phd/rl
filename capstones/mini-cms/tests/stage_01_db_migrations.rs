@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Stage 1 Tests: `libsql` async store, idempotent SQL migrations, append-only revisions,
-//! optimistic locking (`version` / `ETag`), `slug_redirects`, and SQL injection resistance.
+//! Stage 1 Tests: `libsql` async store, idempotent SQL migrations, WAL reader pool,
+//! append-only revisions, optimistic locking (`version` / `ETag`), `slug_redirects`,
+//! and SQL injection resistance.
 
-use mini_cms::db::{CmsStore, ContentKind, ContentStatus, SlugLookup};
+use std::sync::Arc;
+
+use mini_cms::db::{CmsStore, ContentKind, ContentStatus, Slug, SlugLookup};
 use mini_cms::error::CmsError;
 use tempfile::tempdir;
 
@@ -13,19 +16,19 @@ async fn migrations_are_idempotent_and_enable_foreign_keys() {
     assert!(store.foreign_keys_enabled().await.unwrap());
     assert_eq!(store.applied_migrations().await.unwrap(), vec![1, 2]);
 
-    // Running migrations a second time must be a no-op.
     let newly_applied = store.run_migrations().await.unwrap();
     assert!(newly_applied.is_empty());
     assert_eq!(store.applied_migrations().await.unwrap(), vec![1, 2]);
 }
 
 #[tokio::test]
-async fn on_disk_wal_store_persists_migrations_and_data() {
+async fn on_disk_wal_store_persists_migrations_and_serves_concurrent_reads() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("mini_cms.db");
 
     let content_id = {
         let store = CmsStore::open_file(&db_path).await.unwrap();
+        assert!(store.reader_pool_size() >= 2);
         let (content, _rev) = store
             .create_draft(
                 ContentKind::Post,
@@ -36,17 +39,36 @@ async fn on_disk_wal_store_persists_migrations_and_data() {
             )
             .await
             .unwrap();
-        content.id
+        store
+            .publish_content(content.id(), None, content.version())
+            .await
+            .unwrap();
+        content.id().to_string()
     };
 
-    let reopened = CmsStore::open_file(&db_path).await.unwrap();
+    let reopened = Arc::new(CmsStore::open_file(&db_path).await.unwrap());
     let fetched = reopened
         .get_content_by_id(&content_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(fetched.slug, "persistent-post");
-    assert_eq!(fetched.version, 1);
+    assert_eq!(fetched.slug(), "persistent-post");
+    assert_eq!(fetched.version(), 2);
+
+    // Concurrent reads fan out across the bounded WAL reader pool.
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let s = Arc::clone(&reopened);
+        handles.push(tokio::spawn(async move {
+            let lookup = s.lookup_public_by_slug("persistent-post").await.unwrap();
+            assert!(matches!(lookup, SlugLookup::Published { .. }));
+            let list = s.list_published_contents(10).await.unwrap();
+            assert_eq!(list.len(), 1);
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -62,26 +84,30 @@ async fn append_only_revisions_optimistic_locking_and_rollback() {
         )
         .await
         .unwrap();
-    assert_eq!(draft.status, ContentStatus::Draft);
-    assert_eq!(draft.version, 1);
-    assert_eq!(draft.etag(), format!("\"cms-{}-v1\"", draft.id));
+    assert_eq!(draft.status(), ContentStatus::Draft);
+    assert_eq!(draft.version(), 1);
+    assert_eq!(draft.etag(), format!("\"cms-{}-v1\"", draft.id()));
 
-    // Draft must not leak on public lookup before publication.
     assert_eq!(
         store.lookup_public_by_slug("rust-2024-cms").await.unwrap(),
         SlugLookup::NotFound
     );
 
-    // Valid optimistic update with expected_version = 1 succeeds and bumps version to 2.
     let (updated, rev2) = store
-        .append_revision(&draft.id, "author-1", "Second Draft", "# Updated", 1, None)
+        .append_revision(draft.id(), "author-1", "Second Draft", "# Updated", 1, None)
         .await
         .unwrap();
-    assert_eq!(updated.version, 2);
+    assert_eq!(updated.version(), 2);
 
-    // Stale expected_version = 1 must fail with VersionConflict (no silent overwrite).
     let conflict = store
-        .append_revision(&draft.id, "author-2", "Stale Write", "Lost update", 1, None)
+        .append_revision(
+            draft.id(),
+            "author-2",
+            "Stale Write",
+            "Lost update",
+            1,
+            None,
+        )
         .await;
     assert!(matches!(
         conflict,
@@ -91,30 +117,33 @@ async fn append_only_revisions_optimistic_locking_and_rollback() {
         })
     ));
 
-    // Append-only history keeps both revisions intact for rollback.
-    let revisions = store.list_revisions(&draft.id).await.unwrap();
+    let revisions = store.list_revisions(draft.id()).await.unwrap();
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[0].id, rev1.id);
     assert_eq!(revisions[1].id, rev2.id);
 
-    // Publishing rev2 makes it publicly visible; rolling back to rev1 switches published revision.
+    // Stale expected_version on publish_content must fail with VersionConflict.
+    let stale_pub = store.publish_content(draft.id(), Some(&rev2.id), 1).await;
+    assert!(matches!(
+        stale_pub,
+        Err(CmsError::VersionConflict {
+            expected: 1,
+            actual: 2
+        })
+    ));
+
     let (pub2, _) = store
-        .publish_content(&draft.id, Some(&rev2.id))
+        .publish_content(draft.id(), Some(&rev2.id), 2)
         .await
         .unwrap();
-    assert_eq!(
-        pub2.published_revision_id.as_deref(),
-        Some(rev2.id.as_str())
-    );
+    assert_eq!(pub2.published_revision_id(), Some(rev2.id.as_str()));
+    assert_eq!(pub2.version(), 3);
 
     let (rolled_back, _) = store
-        .publish_content(&draft.id, Some(&rev1.id))
+        .publish_content(draft.id(), Some(&rev1.id), pub2.version())
         .await
         .unwrap();
-    assert_eq!(
-        rolled_back.published_revision_id.as_deref(),
-        Some(rev1.id.as_str())
-    );
+    assert_eq!(rolled_back.published_revision_id(), Some(rev1.id.as_str()));
     match store.lookup_public_by_slug("rust-2024-cms").await.unwrap() {
         SlugLookup::Published { revision, .. } => assert_eq!(revision.title, "First Draft"),
         other => panic!("expected Published after rollback, got {other:?}"),
@@ -134,10 +163,13 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
         )
         .await
         .unwrap();
-    store.publish_content(&draft.id, None).await.unwrap();
+    store
+        .publish_content(draft.id(), None, draft.version())
+        .await
+        .unwrap();
 
-    let renamed = store.rename_slug(&draft.id, "new-guide").await.unwrap();
-    assert_eq!(renamed.slug, "new-guide");
+    let renamed = store.rename_slug(draft.id(), "new-guide").await.unwrap();
+    assert_eq!(renamed.slug(), "new-guide");
 
     assert_eq!(
         store.lookup_public_by_slug("old-guide").await.unwrap(),
@@ -150,7 +182,6 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
         SlugLookup::Published { .. }
     ));
 
-    // Parameterized queries treat SQL injection payloads as literal strings.
     assert_eq!(
         store.lookup_public_by_slug("' OR '1'='1").await.unwrap(),
         SlugLookup::NotFound
@@ -162,4 +193,22 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn slug_newtype_rejects_invalid_slugs() {
+    assert!(Slug::try_new("valid-slug-123").is_ok());
+    for bad in [
+        "",
+        "-leading",
+        "trailing-",
+        "double--hyphen",
+        "Upper",
+        "a b",
+    ] {
+        assert!(
+            matches!(Slug::try_new(bad), Err(CmsError::BadRequest(_))),
+            "expected BadRequest for slug '{bad}'"
+        );
+    }
 }

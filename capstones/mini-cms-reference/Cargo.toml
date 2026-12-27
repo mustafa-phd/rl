@@ -1,0 +1,45 @@
+[package]
+name = "mini-cms-reference"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+description = "Complete hardened reference solution and stage tests for the Mini-CMS capstone (Rust 2024)"
+
+[lib]
+name = "mini_cms"
+path = "src/lib.rs"
+
+[dependencies]
+ammonia = "4"
+argon2 = "0.5"
+askama = "0.16"
+axum = "0.8"
+getrandom = "0.4"
+libsql = { version = "0.10", default-features = false, features = ["core"] }
+pulldown-cmark = "0.13"
+secret-primitives = { path = "../../examples/secret-primitives", features = ["hmac-framing"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", features = ["zeroize"] }
+thiserror = "2"
+token-primitives = { path = "../../examples/token-primitives" }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", features = ["limit", "make", "timeout", "util"] }
+tower-http = { version = "0.6", features = ["limit", "timeout"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ttl-store = { path = "../../examples/ttl-store", features = ["keyed"] }
+zeroize = { version = "1.9", features = ["derive"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

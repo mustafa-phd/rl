@@ -1,20 +1,22 @@
 #![forbid(unsafe_code)]
 
-//! Starter crate for the **Mini-CMS** capstone bridging Level 5 (Web & Databases)
-//! and Level 6 (Web & Application Security) on Rust 2024 (`rustc 1.100.1+`).
+//! Complete hardened reference crate for the **Mini-CMS** capstone bridging Level 5
+//! (Web & Databases) and Level 6 (Web & Application Security) on Rust 2024 (`rustc 1.100.1+`).
 //!
-//! - [`db`] (Stage 1): Async `libsql` storage, idempotent SQL migrations, append-only
-//!   revisions, optimistic locking (`version`/`ETag`), `slug_redirects`, and `audit_logs`.
+//! - [`db`] (Stage 1): Async `libsql` storage with serialized writer + bounded WAL reader pool,
+//!   idempotent SQL migrations, append-only revisions, optimistic locking (`version`/`ETag`),
+//!   validated `Slug` / `ContentRecord`, `slug_redirects`, and `audit_logs`.
 //! - [`auth`] (Stage 2): `Argon2id` password hashing, signed server-side sessions
-//!   (`__Host-session`), pure `RBAC`/`ABAC` policy (`can_perform`), and verified Axum
-//!   [`auth::AuthenticatedActor`] extractor.
+//!   (`__Host-session`) backed by `secret-primitives`, `token-primitives`, and `ttl-store`,
+//!   pure `RBAC`/`ABAC` policy (`can_perform`), and verified Axum [`auth::AuthenticatedActor`].
 //! - [`templates`] (Stage 3): Compile-time checked `Askama` templates, safe
 //!   `Markdown -> HTML` (`pulldown-cmark` -> `ammonia`), and per-request `CSP` nonces.
-//! - [`media`] (Stage 4): Bounded uploads, magic-bytes sniffing, Path Traversal
-//!   defense, JPEG/PNG EXIF/metadata stripping, random storage keys, and safe serving headers.
-//! - [`security`], [`hooks`], and [`routes`] (Stage 5): Session-bound `CSRF`, rate limiting,
-//!   `Idempotency-Key`, native Rust [`hooks::ContentHook`] extension boundary,
-//!   and cleanly separated public vs admin Axum routes.
+//! - [`media`] (Stage 4): Validated `MediaPolicy`/`PreparedMedia`, magic-bytes sniffing,
+//!   Path Traversal defense, JPEG/PNG/WebP EXIF/XMP/ICCP stripping, random storage keys,
+//!   and safe serving headers.
+//! - [`security`], [`hooks`], and [`routes`] (Stage 5): `DomainHmacVerifier` `CSRF`,
+//!   bounded `KeyedTtlStore` `RateLimiter` and route-scoped `IdempotencyStore`, native Rust
+//!   [`hooks::ContentHook`], typestate Axum extractors, and server-wide `ConcurrencyLimitLayer`.
 
 pub mod auth;
 pub mod db;
@@ -35,21 +37,23 @@ use crate::db::CmsStore;
 use crate::error::CmsError;
 use crate::hooks::HookRegistry;
 use crate::media::{MediaPolicy, MediaStorage};
-use crate::security::{CsrfProtector, IdempotencyStore, RateLimiter};
+use crate::security::{
+    CsrfProtector, DEFAULT_MAX_RATE_LIMIT_ENTRIES, IdempotencyStore, RateLimiter,
+};
 
-pub use routes::build_router;
+pub use routes::{build_router, build_service};
 
-/// Shared application state wired into the Axum router.
+/// Shared application state wired into the Axum router (private fields with read-only accessors).
 #[derive(Clone)]
 pub struct CmsAppState {
-    pub store: Arc<CmsStore>,
-    pub sessions: Arc<SessionManager>,
-    pub csrf: Arc<CsrfProtector>,
-    pub rate_limiter: Arc<RateLimiter>,
-    pub idempotency: Arc<IdempotencyStore>,
-    pub media_policy: MediaPolicy,
-    pub media_storage: MediaStorage,
-    pub hooks: HookRegistry,
+    store: Arc<CmsStore>,
+    sessions: Arc<SessionManager>,
+    csrf: Arc<CsrfProtector>,
+    rate_limiter: Arc<RateLimiter>,
+    idempotency: Arc<IdempotencyStore>,
+    media_policy: MediaPolicy,
+    media_storage: MediaStorage,
+    hooks: HookRegistry,
 }
 
 impl CmsAppState {
@@ -63,20 +67,65 @@ impl CmsAppState {
             store,
             sessions: Arc::new(SessionManager::try_new(3600)?),
             csrf: Arc::new(CsrfProtector::try_new()?),
-            rate_limiter: Arc::new(RateLimiter::new(120, 60)),
-            idempotency: Arc::new(IdempotencyStore::new(1_000)),
+            rate_limiter: Arc::new(RateLimiter::try_new(
+                120,
+                60,
+                DEFAULT_MAX_RATE_LIMIT_ENTRIES,
+            )?),
+            idempotency: Arc::new(IdempotencyStore::try_new(1_000)?),
             media_policy: MediaPolicy::default(),
             media_storage: MediaStorage::new(media_root)?,
             hooks,
         })
     }
+
+    /// Replaces the rate limiter (useful for tests or custom quota profiles).
+    pub fn with_rate_limiter(mut self, rate_limiter: Arc<RateLimiter>) -> Self {
+        self.rate_limiter = rate_limiter;
+        self
+    }
+
+    pub fn store(&self) -> &Arc<CmsStore> {
+        &self.store
+    }
+
+    pub fn sessions(&self) -> &Arc<SessionManager> {
+        &self.sessions
+    }
+
+    pub fn csrf(&self) -> &Arc<CsrfProtector> {
+        &self.csrf
+    }
+
+    pub fn rate_limiter(&self) -> &Arc<RateLimiter> {
+        &self.rate_limiter
+    }
+
+    pub fn idempotency(&self) -> &Arc<IdempotencyStore> {
+        &self.idempotency
+    }
+
+    pub fn media_policy(&self) -> &MediaPolicy {
+        &self.media_policy
+    }
+
+    pub fn media_storage(&self) -> &MediaStorage {
+        &self.media_storage
+    }
+
+    pub fn hooks(&self) -> &HookRegistry {
+        &self.hooks
+    }
 }
 
 impl FromRef<CmsAppState> for AuthContext {
     fn from_ref(state: &CmsAppState) -> Self {
-        Self {
-            store: Arc::clone(&state.store),
-            sessions: Arc::clone(&state.sessions),
-        }
+        AuthContext::new(Arc::clone(&state.store), Arc::clone(&state.sessions))
+    }
+}
+
+impl FromRef<CmsAppState> for Arc<CsrfProtector> {
+    fn from_ref(state: &CmsAppState) -> Self {
+        Arc::clone(&state.csrf)
     }
 }

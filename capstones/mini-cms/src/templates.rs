@@ -1,49 +1,31 @@
-//! Stage 3: Compile-time checked HTML templates (`Askama`) + safe `Markdown -> HTML`
-//! rendering (`pulldown-cmark` -> `ammonia` allowlist) + per-request `CSP` nonce headers.
+//! Safe HTML rendering with Askama auto-escaping, pulldown-cmark + ammonia
+//! Markdown sanitization, and per-request CSP nonces — Stage 3 starter stubs.
 
 use askama::Template;
-use base64ct::{Base64UrlUnpadded, Encoding};
-use pulldown_cmark::{Options, Parser, html};
 
 use crate::error::CmsError;
 
-/// Renders untrusted `Markdown` into sanitized `HTML` using `pulldown-cmark` followed by
-/// an `ammonia` allowlist pass that strips `<script>`, `on*` handlers, and `javascript:` URLs.
+/// Converts untrusted Markdown into strictly sanitized HTML using `pulldown-cmark` + `ammonia`.
 pub fn render_markdown_safe(markdown: &str) -> String {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TABLES);
-
-    let parser = Parser::new_ext(markdown, options);
-    let mut raw_html = String::with_capacity(markdown.len() * 2);
-    html::push_html(&mut raw_html, parser);
-
-    ammonia::Builder::default()
-        .link_rel(Some("noopener noreferrer"))
-        .clean(&raw_html)
-        .to_string()
+    let _ = markdown;
+    todo!("Stage 3: render Markdown with pulldown-cmark and sanitize HTML with ammonia")
 }
 
-/// Generates a 128-bit CSPRNG `CSP` nonce encoded as Base64url.
+/// Generates a 128-bit cryptographically random Base64URL nonce for per-request CSP headers.
 pub fn generate_csp_nonce() -> Result<String, CmsError> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
-    Ok(Base64UrlUnpadded::encode_string(&bytes))
+    todo!("Stage 3: generate 16 CSPRNG bytes and encode with token_primitives::base64url_encode")
 }
 
-/// Builds a strict `Content-Security-Policy` header forbidding `unsafe-inline`,
-/// `<object>`, and clickjacking (`frame-ancestors 'none'`).
+/// Builds a strict Content-Security-Policy header using a per-request nonce
+/// without `unsafe-inline` or `unsafe-eval`.
 pub fn build_csp_header(nonce: &str) -> String {
-    format!(
-        "default-src 'self'; script-src 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    let _ = nonce;
+    todo!(
+        "Stage 3: format strict CSP header with script-src 'nonce-...' and frame-ancestors 'none'"
     )
 }
 
-/// Single post HTML page template compiled and auto-escaped by `Askama`.
-///
-/// Only `sanitized_body_html` uses `|safe`, and it is constructed exclusively via
-/// [`PostPageTemplate::new`] which runs [`render_markdown_safe`].
+/// Askama template for rendering a published post page.
 #[derive(Template)]
 #[template(path = "post.html")]
 pub struct PostPageTemplate<'a> {
@@ -56,40 +38,41 @@ pub struct PostPageTemplate<'a> {
 }
 
 impl<'a> PostPageTemplate<'a> {
-    /// Builds a `PostPageTemplate` by sanitizing `body_md` through `pulldown-cmark` + `ammonia`.
+    /// Builds a `PostPageTemplate` by sanitizing the untrusted Markdown body at construction time.
     pub fn new(
         title: &'a str,
         slug: &'a str,
         author_name: &'a str,
         version: i64,
-        body_md: &str,
+        raw_markdown: &str,
         csp_nonce: &'a str,
     ) -> Self {
-        Self {
-            title,
-            slug,
-            author_name,
-            version,
-            sanitized_body_html: render_markdown_safe(body_md),
-            csp_nonce,
-        }
+        let _ = (title, slug, author_name, version, raw_markdown, csp_nonce);
+        todo!("Stage 3: sanitize raw_markdown and construct PostPageTemplate")
     }
 
-    /// Renders the full HTML document with Askama auto-escaping.
+    /// Renders the HTML page with Askama compile-time escaping.
     pub fn render_html(&self) -> Result<String, CmsError> {
-        self.render()
-            .map_err(|err| CmsError::Internal(format!("template rendering failed: {err}")))
+        let _ = (
+            self.title,
+            self.slug,
+            self.author_name,
+            self.version,
+            &self.sanitized_body_html,
+            self.csp_nonce,
+        );
+        todo!("Stage 3: render PostPageTemplate via askama::Template::render")
     }
 }
 
-/// Summary row for the published posts index page.
+/// Summary item for the public posts index page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostSummaryItem {
     pub slug: String,
     pub title: String,
 }
 
-/// Public posts listing template compiled and auto-escaped by `Askama`.
+/// Askama template for rendering the public posts list page.
 #[derive(Template)]
 #[template(path = "post_list.html")]
 pub struct PostListTemplate<'a> {
@@ -99,9 +82,8 @@ pub struct PostListTemplate<'a> {
 }
 
 impl PostListTemplate<'_> {
-    /// Renders the full HTML index page.
+    /// Renders the public posts list HTML page.
     pub fn render_html(&self) -> Result<String, CmsError> {
-        self.render()
-            .map_err(|err| CmsError::Internal(format!("template rendering failed: {err}")))
+        todo!("Stage 3: render PostListTemplate via askama::Template::render")
     }
 }
