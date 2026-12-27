@@ -353,6 +353,10 @@ mod authz {
 assert_eq!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").unwrap().get(), (1, true));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تختم الوحدة الخاصة `mod sealed` سمة `SessionVerifier: sealed::S` وتُبقي حقول `ActorContext` و`Issuer(())` خاصة فلا يمكن تزوير فاعل من خارج الوحدة.
+2. لا يُبنى `ActorContext` إلا عبر `Issuer::verify(1, "adm")` عند تطابق الرمز، ثم يُرجع `.get()` الهوية ودور المشرف `(1, true)`.
+
 ثم تفحص دالة `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) اعتمادًا على الهوية المختومة `&ActorContext` وحدها:
 
 ```rust

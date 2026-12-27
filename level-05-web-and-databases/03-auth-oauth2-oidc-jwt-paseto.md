@@ -112,6 +112,10 @@ println!("encoded={encoded}");
 // encoded=20:sara@example.com|ops6:member
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تحسب `field.len()` طول كل مطالبة بالبايتات وتُلحقها بصيغة `<len>:<value>` داخل `out`.
+2. يبقى المحرف `|` داخل `"sara@example.com|ops"` محميًا بطول الحقل `20` فلا ينكسر فصل الحقول لاحقًا.
+
 ثانيًا، عند القراءة نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` ونرفض أي بايتات دخيلة (`Trailing Garbage`):
 
 ```rust
@@ -342,6 +346,10 @@ let ok = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 println!("valid={} | short={}", is_valid_verifier(ok), is_valid_verifier("short"));
 // valid=true | short=false
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يتحقق `(43..=128).contains(&v.len())` من وقوع طول `code_verifier` ضمن الحدود القياسية في `RFC 7636`.
+2. يفحص `v.bytes().all(...)` اقتصار كل بايت على محارف `unreserved` الآمنة في الروابط فيرفض `"short"` بـ `false`.
 
 ثانيًا، نقارن البصمة المحسوبة `got` مع `expected` بزمن ثابت عبر `black_box` (في الإنتاج عبر التجزئة التشفيرية **`SHA-256`** و `subtle::ConstantTimeEq`):
 

@@ -127,6 +127,10 @@ let err = ServiceError { ctx: "فشل", src: io::Error::other("انقطع") };
 assert_eq!(collect_chain(&err), vec!["فشل", "انقطع"]);
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يُرجع `ServiceError::source()` مرجعًا إلى الخطأ الداخلي `io::Error` دون نسخ أو تخصيص.
+2. تتبع `std::iter::successors` السلسلة من الخطأ الأعلى حتى يبلغ `None` وتجمع الرسائل المهيكلة `["فشل", "انقطع"]`.
+
 أما **`Backtrace::capture()`** فيلتقط إطارات المكدّس فقط عند تفعيل `RUST_BACKTRACE` (تجنّب `force_capture()` في المسارات الساخنة لأنه يستهلك وقتًا عاليًا):
 
 ```rust
@@ -142,6 +146,10 @@ let bt_state = match bt.status() {
 println!("backtrace={bt_state}");
 // backtrace=disabled
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `Backtrace::capture()` متغير البيئة `RUST_BACKTRACE`؛ وعند تعطيله تُعيد أثرًا فارغًا بتكلفة شبه صفرية.
+2. يطابق `bt.status()` الحالة الفعلية (`Disabled` افتراضيًا) ليتيح للتطبيق قرار التسجيل دون إبطاء المسار الساخن.
 
 ولتسجيل موقع الذعر عالميًا قبل الخروج دون إلغاء السلوك الافتراضي، التقط الخطّاف السابق عبر **`panic::take_hook()`** ثم أعده بـ **`panic::set_hook(...)`** (وممنوع إطلاق `panic!` داخل الخطّاف):
 

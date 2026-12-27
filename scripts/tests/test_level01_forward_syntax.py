@@ -93,6 +93,50 @@ class TestLevel01ForwardSyntaxGuards(unittest.TestCase):
         )
         self.assertEqual(self._run_pedagogy(L1_2_REL, good_order), [])
 
+    def test_l1_2_rejects_option_result_str_slice_and_try_op(self) -> None:
+        bad_l1_2 = (
+            "# 1.2 الدوال\n\n"
+            "## العوامل الأساسية\n\n"
+            "شرح العوامل.\n\n"
+            "## مطابقة الأنماط بـ `match`\n\n"
+            "```rust\n"
+            "fn parse_port(raw: &str) -> Result<u16, &str> {\n"
+            "    let opt: Option<u16> = Some(80);\n"
+            "    let fallback: Option<u16> = None;\n"
+            "    let _ = (opt, fallback, raw);\n"
+            "    let v = Ok::<u16, &str>(443)?;\n"
+            "    if v == 0 { return Err(\"bad\"); }\n"
+            "    Ok(v)\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_pedagogy(L1_2_REL, bad_l1_2)
+        for expected in (
+            "`Option`",
+            "`Some`",
+            "`None`",
+            "`Result`",
+            "`Ok`",
+            "`Err`",
+            "`&str`",
+            "`?`",
+        ):
+            self.assertTrue(
+                any(expected in e for e in errs),
+                f"Expected error containing {expected!r}, got: {errs}",
+            )
+
+        good_l1_2_debug_fmt = (
+            "# 1.2 الدوال\n\n"
+            "## العوامل الأساسية\n\n"
+            "```rust\n"
+            "let ports: [u16; 2] = [80, 443];\n"
+            'println!("ports={ports:?}");\n'
+            "// ports=[80, 443]\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_pedagogy(L1_2_REL, good_l1_2_debug_fmt), [])
+
     def test_l1_3_rejects_pre_1_4_borrowing_in_code_and_prose(self) -> None:
         bad_l1_3 = (
             "# 1.3 الملكية\n\n"

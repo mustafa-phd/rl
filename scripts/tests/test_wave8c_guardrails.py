@@ -225,7 +225,7 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
             "1. نهيّئ القيمة `ok` بـ `true`.\n"
             "2. نطبع النتيجة `ok=true` مباشرة.\n\n"
             "## 1. القسم الأساسي\n\n"
-            "نشرح الفكرة الأساسية هنا.\n\n"
+            "**التشبيه:** فكّر في العملية الحسابية كآلة جمع ميكانيكية ثابتة الخطوات، ويتوقف التشبيه عند حدود الفيضان الرقمي.\n\n"
             "```rust\n"
             "let x = 2 + 2;\n"
             'println!("{x}");\n'
@@ -336,6 +336,49 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                 self.assertTrue(
                     any("core teaching section" in e for e in errs), f"{lvl}: {errs}"
                 )
+
+    def test_catches_missing_per_section_analogy_and_missing_per_block_walkthrough(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p = root / "level-05-web-and-databases" / "01-demo.md"
+            p.parent.mkdir(parents=True)
+            bad_text = (
+                "# درس اختباري\n\n"
+                "## الافتتاحية\n\n"
+                "**التشبيه:** تشبيه ملموس واضح يكفي لتجاوز الحد الأدنى لطول التشبيه، ويتوقف عند الحد.\n\n"
+                "```rust\n"
+                "let a = 1;\n"
+                'println!("{a}");\n'
+                "```\n\n"
+                "**شرح خطوةً بخطوة:**\n"
+                "1. نعرّف `a` بالقيمة `1`.\n"
+                "2. نطبع القيمة على الشاشة.\n\n"
+                "## 1. قسم بلا تشبيه وبكتلتين\n\n"
+                "نص تمهيدي دون تشبيه.\n\n"
+                "```rust\n"
+                "let b = 2;\n"
+                'println!("{b}");\n'
+                "```\n\n"
+                "انتقال مباشر إلى الكتلة الثانية بلا شرح للكتلة الأولى.\n\n"
+                "```rust\n"
+                "let c = 3;\n"
+                'println!("{c}");\n'
+                "```\n\n"
+                "**ما يحدث خطوة خطوة:**\n"
+                "1. نعرّف `c` بالقيمة `3`.\n"
+                "2. نطبع `c` فقط.\n"
+            )
+            p.write_text(bad_text, encoding="utf-8")
+            errs: list[str] = []
+            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
+            self.assertTrue(
+                any("missing a grounded '**التشبيه:**' analogy" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("before the next positive block or heading" in e for e in errs),
+                errs,
+            )
 
     def test_live_repo_all_12_levels_pass_global_pedagogy_guards(self) -> None:
         errs: list[str] = []

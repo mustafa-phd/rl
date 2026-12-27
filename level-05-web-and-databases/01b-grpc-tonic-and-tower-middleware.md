@@ -45,6 +45,10 @@ impl Greeter for MyGreeter {
 }
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تعرّف `#[derive(Clone, prost::Message)]` رسالتَي `HelloRequest` و`HelloReply` بوسم الحقل `tag = "1"` للترميز الثنائي.
+2. يطبّق `MyGreeter` سمة `Greeter` فيستخرج `name` عبر `r.into_inner().name` ويعيد `HelloReply` داخل `Response::new`.
+
 وفي جهة العميل، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` داخليًا):
 
 ```rust
@@ -184,6 +188,10 @@ pub trait Service<Request> {
 }
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تحدّد الأنواع المرتبطة `Response` و`Error` و`Future` عقد أي خدمة بغضّ النظر عن البروتوكول (`HTTP` أو `gRPC`).
+2. تفحص `poll_ready` الجاهزية والضغط العكسي أولًا قبل استدعاء `call(req)` الذي ينتج مستقبلًا غير متزامن للاستجابة.
+
 ثانيًا **`tower::Layer<S>` (المصنع / القالب)**: هيكل يحمل الإعدادات فقط (مثل المهلة أو البادئة) ويلفّ خدمة داخلية `S` داخل خدمة غلاف جديدة:
 
 ```rust
@@ -226,6 +234,10 @@ println!("traversal={:?}", validate_raw_prefix("/api/../admin"));
 println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 // query=Err(InvalidByte)
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `raw.bytes().any(bad)` كل بايت لرفض محارف التحكم و`?` و`#` و`\` بخطأ `PrefixError::InvalidByte`.
+2. تفحص `raw.split('/').any(|seg| seg == "..")` مقاطع المسار لرفض محاولات اجتياز المجلد الأب قبل الإقلاع بخطأ `ParentDirSegment`.
 
 بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/`:
 
@@ -271,6 +283,10 @@ println!("valid={:?}", rewrite_path("/api/v1", "/hello?lang=rust"));
 println!("bad={:?}", rewrite_path("/api/v1", "example.com:443"));
 // bad=None
 ```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `rewrite_path` أي مسار لا يبدأ بـ `/` عبر `starts_with('/')` وتعيد `None` فورًا دون لمس الطلب الأصلي.
+2. للمسار الصالح، تحجز `String::with_capacity(prefix.len() + uri.len())` مرةً واحدةً وتدمج البادئة مع إبقاء الاستعلام `?lang=rust`.
 
 وعند نقل هذا التحقق من الدالة المساعدة `rewrite_path` (التي تُعيد `Option<String>` مع `None` للمسار الفاسد) إلى خدمة الغلاف `PrefixService::handle`، تُعيد الخدمة نوعًا صريحًا `Result<String, u16>` فترفض الطلب الفاسد فورًا بـ `Err(400)` (رمز `400 Bad Request`) دون استدعاء الخدمة الداخلية إطلاقًا:
 
@@ -376,6 +392,10 @@ fn build_server_wide_app() -> impl tower::Service<Request> {
         .service(router)
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يبني `Router::new()` المسارين `/a` و`/b` دون استدعاء `router.layer(...)` الذي يكرّر الحدّ على كل مسار منفردًا.
+2. يلفّ `ServiceBuilder::new().layer(TimeoutLayer...).layer(ConcurrencyLimitLayer::new(1)).service(router)` الموجّه كاملًا من الخارج ببوابة واحدة تشمل المسارين معًا.
 
 ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 

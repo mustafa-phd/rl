@@ -85,18 +85,23 @@ def _count_walkthrough_steps(lines: Sequence[str], marker_line_1based: int) -> i
     return steps
 
 
-def _check_opening_analogy_and_walkthrough(
+def _check_grounded_analogy(
     rel_posix: str,
     lines: Sequence[str],
     non_fenced: Sequence[Tuple[int, str]],
-    first_block: CodeBlock,
+    start_after_line: int,
+    target_block: CodeBlock,
     errors: List[str],
+    *,
+    section_line: Optional[int] = None,
 ) -> None:
-    """Verify grounded `**التشبيه:**` before opening Rust snippet and walkthrough in opening section."""
+    """Verify a grounded `**التشبيه:**` analogy appears in `(start_after_line, target_block.line_no)`."""
     analogy_line: Optional[int] = None
     analogy_text = ""
     for line_no, raw_line in non_fenced:
-        if line_no >= first_block.line_no:
+        if line_no <= start_after_line:
+            continue
+        if line_no >= target_block.line_no:
             break
         m = _ANALOGY_MARKER_RE.search(raw_line)
         if m:
@@ -105,25 +110,48 @@ def _check_opening_analogy_and_walkthrough(
             break
 
     if analogy_line is None:
-        errors.append(
-            f"{rel_posix}:{first_block.line_no}: four-step-pedagogy lint: missing grounded "
-            "'**التشبيه:**' analogy before the opening Rust snippet"
-        )
-    else:
-        # Include continuation lines in the same paragraph if the analogy wraps across lines.
-        para_parts = [analogy_text] if analogy_text else []
-        for idx in range(analogy_line, min(len(lines), first_block.line_no - 1)):
-            st = lines[idx].strip()
-            if not st or st.startswith(("#", "```", "~~~", "|", "---")):
-                break
-            para_parts.append(st)
-        full_analogy = " ".join(para_parts).strip()
-        if len(full_analogy) < _MIN_ANALOGY_PROSE_CHARS:
+        if section_line is None:
             errors.append(
-                f"{rel_posix}:{analogy_line}: four-step-pedagogy lint: opening '**التشبيه:**' "
-                f"analogy is too short ({len(full_analogy)} chars, min {_MIN_ANALOGY_PROSE_CHARS}); "
-                "provide a grounded analogy with its conceptual boundary"
+                f"{rel_posix}:{target_block.line_no}: four-step-pedagogy lint: missing grounded "
+                "'**التشبيه:**' analogy before the opening Rust snippet"
             )
+        else:
+            errors.append(
+                f"{rel_posix}:{target_block.line_no}: four-step-pedagogy lint: core teaching "
+                f"section at line {section_line} is missing a grounded '**التشبيه:**' analogy "
+                "before its first positive Rust snippet"
+            )
+        return
+
+    para_parts = [analogy_text] if analogy_text else []
+    for idx in range(analogy_line, min(len(lines), target_block.line_no - 1)):
+        st = lines[idx].strip()
+        if not st or st.startswith(("#", "```", "~~~", "|", "---")):
+            break
+        para_parts.append(st)
+    full_analogy = " ".join(para_parts).strip()
+    if len(full_analogy) < _MIN_ANALOGY_PROSE_CHARS:
+        scope_label = (
+            f"core teaching section (line {section_line}) '**التشبيه:**'"
+            if section_line is not None
+            else "opening '**التشبيه:**'"
+        )
+        errors.append(
+            f"{rel_posix}:{analogy_line}: four-step-pedagogy lint: {scope_label} "
+            f"analogy is too short ({len(full_analogy)} chars, min {_MIN_ANALOGY_PROSE_CHARS}); "
+            "provide a grounded analogy with its conceptual boundary"
+        )
+
+
+def _check_opening_analogy_and_walkthrough(
+    rel_posix: str,
+    lines: Sequence[str],
+    non_fenced: Sequence[Tuple[int, str]],
+    first_block: CodeBlock,
+    errors: List[str],
+) -> None:
+    """Verify grounded `**التشبيه:**` before opening Rust snippet and walkthrough in opening section."""
+    _check_grounded_analogy(rel_posix, lines, non_fenced, 0, first_block, errors)
 
     next_h2_line = next(
         (ln for ln, raw in non_fenced if ln > first_block.end_line and raw.startswith("## ")),
@@ -180,7 +208,8 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
                     "bulleted steps under '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**'"
                 )
 
-    # Verify every main-body core teaching `## ` section with positive Rust code has a walkthrough.
+    # Verify every main-body core teaching `## ` section with positive Rust code has a grounded
+    # analogy before its first positive block AND a walkthrough after every positive Rust block.
     appendix_line = next(
         (ln for ln, raw in non_fenced if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
@@ -210,16 +239,26 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
         if not sec_positive_blocks:
             continue
         first_pos = sec_positive_blocks[0]
-        has_sec_walkthrough = any(
-            first_pos.end_line < ln < next_h and WALKTHROUGH_MARKER_RE.search(raw)
-            for ln, raw in non_fenced
+        _check_grounded_analogy(
+            rel_posix, lines, non_fenced, h_ln, first_pos, errors, section_line=h_ln
         )
-        if not has_sec_walkthrough:
-            errors.append(
-                f"{rel_posix}:{first_pos.end_line}: four-step-pedagogy lint: core teaching "
-                f"section at line {h_ln} has positive Rust snippet(s) without a multi-step "
-                "'**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' walkthrough"
+        for idx_b, blk in enumerate(sec_positive_blocks):
+            next_boundary = (
+                sec_positive_blocks[idx_b + 1].line_no
+                if idx_b + 1 < len(sec_positive_blocks)
+                else next_h
             )
+            has_block_walkthrough = any(
+                blk.end_line < ln < next_boundary and WALKTHROUGH_MARKER_RE.search(raw)
+                for ln, raw in non_fenced
+            )
+            if not has_block_walkthrough:
+                errors.append(
+                    f"{rel_posix}:{blk.end_line}: four-step-pedagogy lint: core teaching "
+                    f"section at line {h_ln} has positive Rust snippet at line {blk.line_no} "
+                    "without a multi-step '**ما يحدث خطوة خطوة:**' / '**شرح خطوةً بخطوة:**' "
+                    "walkthrough before the next positive block or heading"
+                )
 
 
 def verify_no_uncompiled_ignore_or_no_run_regressions(
