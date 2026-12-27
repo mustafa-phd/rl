@@ -164,8 +164,20 @@ mod tests {
         assert_eq!(extract_panic_payload(caught), PanicPayload::Opaque);
     }
 
+    fn assert_panic_containment_guards() {
+        let ast =
+            ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("panic_containment.rs"));
+        ast.assert_non_exhaustive("src/panic_containment.rs", &["ContainmentError"])
+            .expect("حارس #[non_exhaustive] على ContainmentError");
+        assert!(
+            ast.struct_all_fields_private("IsolatedLedger", &["balance", "poisoned"]),
+            "حارس التغليف في src/panic_containment.rs: يجب أن تبقى حقول IsolatedLedger (`balance`, `poisoned`) خاصة"
+        );
+    }
+
     #[test]
     fn isolated_ledger_poisons_state_after_caught_panic() {
+        assert_panic_containment_guards();
         let mut ledger = IsolatedLedger::new(100);
         assert_eq!(ledger.apply_isolated(|bal| *bal += 25), Ok(125));
         assert_eq!(ledger.balance(), Some(125));

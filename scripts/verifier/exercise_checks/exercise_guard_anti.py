@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Optional, Tuple
+import tomllib
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from verifier.core import (
     _extract_fn_body_spans, _find_matching_paren_end,
 )
@@ -143,6 +144,139 @@ def verify_exercise_guard_anti_regression(
     _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, errors)
     _check_guarded_crate_harness_isolation(exercises_dir, repo_root, errors)
     _check_deprecated_fetch_update_guards(exercises_dir, repo_root, errors)
+    _check_starter_guard_default_features(exercises_dir, repo_root, errors)
+    _check_non_exhaustive_enum_guards(exercises_dir, repo_root, errors)
+
+
+_LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("ex-05-web-db", "SessionStoreError"),
+        ("ex-05-web-db", "UploadError"),
+        ("ex-11-hardening", "HsmOracleError"),
+        ("ex-11-hardening", "TransportPolicyError"),
+    }
+)
+
+
+def _expand_default_features(features_table: Dict[str, object]) -> Set[str]:
+    """Transitively expand `[features].default` entries into the set of active feature tokens."""
+    active: Set[str] = set()
+    default_entries = features_table.get("default")
+    if not isinstance(default_entries, list):
+        return active
+    stack = [item for item in default_entries if isinstance(item, str)]
+    while stack:
+        token = stack.pop()
+        if token in active:
+            continue
+        active.add(token)
+        nested = features_table.get(token)
+        if isinstance(nested, list):
+            for child in nested:
+                if isinstance(child, str) and child not in active:
+                    stack.append(child)
+    return active
+
+
+def _check_starter_guard_default_features(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any exercise crate declares optional `ex-guard-kit` but disables it in `default`."""
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if (
+            not crate_dir.is_dir()
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name in ("ex-guard-kit", "ex-guard-audit")
+        ):
+            continue
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        rel = manifest.relative_to(repo_root).as_posix()
+        try:
+            data = tomllib.loads(snapshot_read_text(manifest))
+        except (tomllib.TOMLDecodeError, OSError) as exc:
+            errors.append(f"{rel}: unable to parse Cargo.toml for starter guard check: {exc}")
+            continue
+
+        deps = data.get("dependencies")
+        if not isinstance(deps, dict):
+            continue
+        guard_spec = deps.get("ex-guard-kit")
+        if not (isinstance(guard_spec, dict) and guard_spec.get("optional") is True):
+            continue
+
+        features = data.get("features")
+        features_table = features if isinstance(features, dict) else {}
+        active_defaults = _expand_default_features(features_table)
+        if "dep:ex-guard-kit" not in active_defaults and "ex-guard-kit" not in active_defaults:
+            errors.append(
+                f"{rel}: starter-guard-defaults lint: optional `ex-guard-kit` dependency is "
+                "disabled in `[features].default`; enable the guard feature by default while "
+                "preserving `--no-default-features` support"
+            )
+
+
+def _check_non_exhaustive_enum_guards(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any exercise crate leaves a production `#[non_exhaustive]` enum unguarded."""
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if (
+            not crate_dir.is_dir()
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name in ("ex-guard-kit", "ex-guard-audit")
+        ):
+            continue
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+
+        non_exhaustive_enums: List[Tuple[pathlib.Path, str]] = []
+        for rs_path in snapshot_iter_rs_files(src_dir):
+            rel_parts = rs_path.relative_to(exercises_dir).parts
+            if "target" in rel_parts or ".git" in rel_parts:
+                continue
+            sym_idx = get_rust_symbol_index(rs_path)
+            for en in sym_idx.enums:
+                if en.is_non_exhaustive and not en.in_cfg_test:
+                    non_exhaustive_enums.append((rs_path, en.name))
+
+        if not non_exhaustive_enums:
+            continue
+
+        crate_sources: List[str] = []
+        for sub_name in ("src", "tests"):
+            sub_dir = crate_dir / sub_name
+            if not sub_dir.is_dir():
+                continue
+            for rs_path in snapshot_iter_rs_files(sub_dir):
+                rel_parts = rs_path.relative_to(exercises_dir).parts
+                if "target" in rel_parts or ".git" in rel_parts:
+                    continue
+                try:
+                    crate_sources.append(snapshot_read_text(rs_path))
+                except OSError:
+                    continue
+        combined_text = "\n".join(crate_sources)
+
+        for rs_path, enum_name in non_exhaustive_enums:
+            if (crate_dir.name, enum_name) in _LEGACY_UNGUARDED_NON_EXHAUSTIVE_ENUMS:
+                continue
+            guard_re = re.compile(
+                rf"(?:assert_non_exhaustive|type_has_non_exhaustive)\s*\([^;]*\"{re.escape(enum_name)}\""
+            )
+            if not guard_re.search(combined_text):
+                rel = rs_path.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel}: non-exhaustive-guard lint: `#[non_exhaustive]` enum `{enum_name}` "
+                    f"in `{crate_dir.name}` is not guarded by `assert_non_exhaustive` or "
+                    "`type_has_non_exhaustive`"
+                )
 
 
 _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (

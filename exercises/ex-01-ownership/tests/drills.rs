@@ -1,11 +1,15 @@
 //! حارس تدريبات المترجم للمستوى 1 (`exercises/ex-01-ownership/drills/*.rs`).
 //!
-//! - في الوضع الافتراضي الخفيف (`default = []`) لا تُسحب `ex-guard-kit` ولا `syn` لتجنّب
-//!   استنفاد الذاكرة في الحاويات المحدودة (1GB)، ويُترجَم كل تدريب ويُختبَر بسائق خارجي عبر `rustc`.
-//! - عند تفعيل `--features strict-guards` تُفعَّل حراسة AST الكاملة عبر `ex_guard_kit::DrillSuite`
-//!   والفحوص الذاتية القياسية [`DrillSuite::assert_contract_self_checks`].
+//! - في الوضع الافتراضي (`default = ["strict-guards"]`) تُفعَّل حراسة AST الكاملة عبر
+//!   `ex_guard_kit::DrillSuite` والفحوص الذاتية القياسية [`DrillSuite::assert_contract_self_checks`]
+//!   إضافةً إلى فحوص [`ex_guard_kit::ParsedSource`] لوحدات `src/`.
+//! - في الحاويات المحدودة (1GB) يمكن تعطيل الحراسة بـ `--no-default-features` لتشغيل
+//!   الوضع الخفيف دون سحب `ex-guard-kit` أو `syn`.
 
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "strict-guards")]
+mod src_guards;
 
 const DRILL01_DRIVER: &str = r#"
 extern crate ex01_drill_01;
@@ -434,6 +438,8 @@ mod strict {
     }
 
     pub fn run_all() {
+        crate::src_guards::assert_src_module_structural_guards();
+
         let suite = DrillSuite::new("ex_01", env!("CARGO_MANIFEST_DIR"))
             .add_lib_with_driver_contract(
                 drill_contract("01_move_and_borrow.rs"),

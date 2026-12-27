@@ -16,67 +16,54 @@ fn compile_error(msg: &str) -> TokenStream {
         .expect("valid compile_error! token stream")
 }
 
-/// يستخرج معرّف البنية المسمّاة ومجموعة الحقول `{ ... }` أو يعيد رسالة خطأ ترجمة واضحة
-/// عند تطبيقه على `enum` أو `union` أو بنية صفّية/وحدوية.
+/// يستخرج معرّف البنية المسمّاة ومجموعة الحقول `{ ... }`.
+///
+/// المطلوب من المتعلّم: إضافة التحقق الصارم لرفض `enum` و `union` والبنى الصفّية والوحدوية
+/// عبر رسائل `compile_error!` المطابقة لاختبارات `tests/ui_diagnostics.rs`.
 fn parse_named_struct(input: TokenStream) -> Result<(String, TokenStream), &'static str> {
     let mut iter = input.into_iter().peekable();
-    let mut struct_name: Option<String> = None;
+    let mut item_name: Option<String> = None;
 
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(p) if p.as_char() == '#' => {
-                // تخطّي السمات الخارجية `#[...]`
                 if let Some(TokenTree::Group(_)) = iter.peek() {
                     let _ = iter.next();
                 }
             }
-            TokenTree::Ident(ident) => {
-                let word = ident.to_string();
-                match word.as_str() {
-                    "pub" => {
-                        if let Some(TokenTree::Group(g)) = iter.peek()
-                            && g.delimiter() == Delimiter::Parenthesis
-                        {
-                            let _ = iter.next();
-                        }
+            TokenTree::Ident(ident) => match ident.to_string().as_str() {
+                "pub" => {
+                    if let Some(TokenTree::Group(g)) = iter.peek()
+                        && g.delimiter() == Delimiter::Parenthesis
+                    {
+                        let _ = iter.next();
                     }
-                    "enum" | "union" => {
-                        return Err("AuditFields supports named structs only (not enum or union)");
-                    }
-                    "struct" => {
-                        let Some(TokenTree::Ident(name)) = iter.next() else {
-                            return Err("AuditFields expected a struct identifier");
-                        };
-                        struct_name = Some(name.to_string());
+                }
+                "struct" | "enum" | "union" => {
+                    if let Some(TokenTree::Ident(name)) = iter.next() {
+                        item_name = Some(name.to_string());
                         break;
                     }
-                    _ => {}
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
 
-    let Some(name) = struct_name else {
-        return Err("AuditFields supports named structs only");
+    let Some(name) = item_name else {
+        return Err("AuditFields expected a type identifier");
     };
 
     for tt in iter {
-        match tt {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                return Ok((name, g.stream()));
-            }
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
-                return Err("AuditFields supports named structs only (tuple structs are rejected)");
-            }
-            TokenTree::Punct(p) if p.as_char() == ';' => {
-                return Err("AuditFields supports named structs only (unit structs are rejected)");
-            }
-            _ => {}
+        if let TokenTree::Group(g) = tt
+            && g.delimiter() == Delimiter::Brace
+        {
+            return Ok((name, g.stream()));
         }
     }
 
-    Err("AuditFields expected a `{ ... }` field block")
+    Ok((name, TokenStream::new()))
 }
 
 /// ماكرو اشتقاق (`#[proc_macro_derive(AuditFields)]`) يولّد:
@@ -107,26 +94,22 @@ pub fn derive_audit_fields(input: TokenStream) -> TokenStream {
     expanded.parse().expect("valid generated impl block")
 }
 
-/// يستخرج نص وسم غير فارغ من معامل سمة `#[trace_tag("...")]`.
+/// يستخرج نص الوسم من معامل سمة `#[trace_tag("...")]`.
+///
+/// المطلوب من المتعلّم: إضافة التحقق الصارم لرفض الوسوم غير النصية أو الفارغة أو المكونة
+/// من مسافات فقط عبر رسائل `compile_error!` المطابقة لاختبارات `tests/ui_diagnostics.rs`.
 fn parse_non_empty_tag(attr: TokenStream) -> Result<String, &'static str> {
-    let tokens: Vec<TokenTree> = attr.into_iter().collect();
-    if tokens.len() != 1 {
-        return Err("trace_tag requires exactly one non-empty string literal argument");
+    let raw = attr.to_string();
+    if raw.is_empty() {
+        return Err("trace_tag expected an attribute argument");
     }
-    let TokenTree::Literal(lit) = &tokens[0] else {
-        return Err("trace_tag argument must be a string literal");
-    };
-    let raw = lit.to_string();
-    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return Err("trace_tag argument must be a quoted string literal");
-    };
-    if inner.trim().is_empty() {
-        return Err("trace_tag argument must not be empty or whitespace-only");
-    }
-    Ok(inner.to_string())
+    Ok(raw)
 }
 
 /// يستخرج اسم الدالة الحرة من `TokenStream` لعنصر `fn`.
+///
+/// المطلوب من المتعلّم: رفض تطبيق `#[trace_tag]` على أي عنصر غير دالة (`fn`)
+/// عبر رسالة `compile_error!` المطابقة لاختبارات `tests/ui_diagnostics.rs`.
 fn parse_fn_name(item: &TokenStream) -> Result<String, &'static str> {
     let mut iter = item.clone().into_iter().peekable();
     while let Some(tt) = iter.next() {
@@ -137,15 +120,17 @@ fn parse_fn_name(item: &TokenStream) -> Result<String, &'static str> {
                 }
             }
             TokenTree::Ident(ident) if ident.to_string() == "fn" => {
-                let Some(TokenTree::Ident(name)) = iter.next() else {
-                    return Err("trace_tag expected a function identifier after `fn`");
-                };
-                return Ok(name.to_string());
+                if let Some(TokenTree::Ident(name)) = iter.next() {
+                    return Ok(name.to_string());
+                }
             }
             _ => {}
         }
     }
-    Err("trace_tag can only be applied to a function item")
+    if item.is_empty() {
+        return Err("trace_tag expected an item");
+    }
+    Ok(String::from("unvalidated_item"))
 }
 
 /// ماكرو سمة (`#[proc_macro_attribute]`) يتحقق وقت الترجمة من أن الوسم نص غير فارغ،
