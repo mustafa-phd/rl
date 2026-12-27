@@ -97,49 +97,27 @@ println!("server_cap={}", cap);
 - **منع تدافع الطلبات (`Cache Stampede`):** نكسر التدافع عبر **دمج الطلبات المتطابقة (`Singleflight`)**، و**تشويش مدة الصلاحية (`TTL Jitter ±10%`)**، و**تقديم النسخة القديمة أثناء التحديث (`Stale-While-Revalidate`)**.
 - **قاطع الدائرة (`Circuit Breaker`):** ينتقل بحتمية بين ثلاث حالات: `Closed` (التمرير الطبيعي)، ثم `Open(opened_at)` (رفض فوري `Fail-Fast` مع حفظ طابع زمني رتيب `Monotonic Timestamp` للحظة الفتح حتى تنتهي فترة التبريد)، ثم `HalfOpen` (تمرير طلب فحص واحد يغلق الدائرة عند نجاحه أو يعيد فتحها بطابع زمني جديد عند فشله):
 
-```rust,lib
+```rust
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Breaker {
-    Closed,
-    Open(u64),
-    HalfOpen,
-}
-pub fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
+enum Breaker {
+    Closed, Open(u64), HalfOpen }
+fn step(s: Breaker, now_s: u64, fails: u32, ok: bool) -> Breaker {
     match s {
         Breaker::Open(t) if now_s.saturating_sub(t) >= 30 => Breaker::HalfOpen,
-        Breaker::HalfOpen if ok => Breaker::Closed,
-        Breaker::HalfOpen => Breaker::Open(now_s),
+        Breaker::HalfOpen => if ok { Breaker::Closed } else { Breaker::Open(now_s) },
         Breaker::Closed if fails >= 5 => Breaker::Open(now_s),
-        _ => s,
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)` مسجّلًا لحظة الفتح، ويبقى مفتوحًا مهما وردت أحداث سليمة قبل انقضاء `30` ثانية.
-2. بفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30` ينتقل القاطع تلقائيًا من `Open(t)` إلى `Breaker::HalfOpen`، وعند نجاح طلب الفحص (`ok == true`) يعود إلى `Breaker::Closed`، أما عند فشله فيعيد الفتح إلى `Breaker::Open(now_s)` بفترة تبريد جديدة.
-
-تأمّل كيف يتحقّق اختبار الوحدة الحتمي التالي من بوابة التبريد واستعادة الفحص دون أي انتظار حقيقي للساعة (`sleep`)، عبر تمرير الطابع الزمني `now_s` مباشرةً:
-
-```rust
-fn cooldown_ready(opened_at: u64, now_s: u64) -> bool {
-    now_s.saturating_sub(opened_at) >= 30
-}
-fn after_probe(ok: bool, now_s: u64) -> Option<u64> {
-    (!ok).then_some(now_s)
+        _ => s, }
 }
 #[test]
 fn breaker_recovers_and_reopens() {
-    assert!(!cooldown_ready(10, 39));
-    assert!(cooldown_ready(10, 40));
-    assert_eq!(after_probe(true, 41), None);
-    assert_eq!(after_probe(false, 41), Some(41));
+    let h = step(step(step(Breaker::Closed, 10, 5, false), 39, 0, true), 40, 0, true);
+    assert!(step(h, 41, 0, true) == Breaker::Closed && step(h, 41, 1, false) == Breaker::Open(41));
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يثبت `breaker_recovers_and_reopens` أن فترة التبريد لا تنتهي عند `now_s = 39` (`!cooldown_ready(10, 39)`) وتفتح بوابة الفحص فور بلوغ `now_s = 40`.
-2. يؤكّد السطران الأخيران مسارَي طلب الفحص: نجاحه يغلق الدائرة (`None`)، وفشله يعيد فتحها بطابع زمني محدَّث `Some(41)`.
+1. عند بلوغ `fails >= 5` في حالة `Breaker::Closed` يفتح القاطع فورًا إلى `Breaker::Open(now_s)`، ويبقى مفتوحًا قبل انقضاء `30` ثانية؛ وبفضل الطرح المشبّع `now_s.saturating_sub(t) >= 30` ينتقل تلقائيًا إلى `Breaker::HalfOpen`، حيث يغلق نجاح الفحص (`ok == true`) الدائرة بينما يعيد فشله فتحها إلى `Breaker::Open(now_s)`.
+2. يختبر `breaker_recovers_and_reopens` آلة الحالة حتميًا دون أي `sleep`: يفتح القاطع عند `now_s = 10`، ويبقيه مفتوحًا عند `39`، ثم ينقله إلى `HalfOpen` عند `40`، ويثبت أن نجاح الفحص عند `41` يعيده إلى `Closed` بينما فشله يعيد فتحه إلى `Open(41)`.
 
 ---
 

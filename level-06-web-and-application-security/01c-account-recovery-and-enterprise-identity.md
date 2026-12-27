@@ -431,29 +431,29 @@ assert_eq!(rot(&mut HashMap::new(), "a", "b", "c"), Err("bad"));
 
 ### 1. البنية الموحدة الكاملة لمخزن «تذكّرني» (`RememberMeStore`)
 
-أولًا، تتحقق الدالة `ok_part` من قائمة سماح `cookie-octet` (`RFC 6265` باستثناء `:`) قبل تخزين بصمة المدقّق (مع التنبيه أن `RandomState` هنا للتوضيح التعليمي فقط ويُستبدل بـ `SHA-256` في المخزن الإنتاجي أدناه):
+أولًا، تتحقق الدالة `ok_part` من قائمة سماح `cookie-octet` (`RFC 6265` باستثناء `:`)، ثم ترفض `register` أي مُحدِّد مكرّر قبل تخزين بصمة المدقّق (مع التنبيه أن `RandomState` هنا للتوضيح التعليمي فقط ويُستبدل بـ `SHA-256` في المخزن الإنتاجي أدناه):
 
 ```rust
-use std::{collections::{HashMap, hash_map::RandomState}, hash::{BuildHasher, Hasher}};
+use std::{collections::{HashMap, hash_map::RandomState}, hash::BuildHasher};
 fn ok_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| {
         matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
     })
 }
-fn digest(h: &RandomState, v: &str) -> u64 {
-    let mut s = h.build_hasher();
-    s.write(v.as_bytes());
-    s.finish()
-}
 let (h, mut db) = (RandomState::new(), HashMap::<String, (u64, u64)>::new());
-assert!(!ok_part("a b") && ok_part("s1"));
-db.insert("s1".into(), (42, digest(&h, "v1")));
-assert!(db.contains_key("s1"));
+let mut register = |sel: &str, uid: u64, val: &str| -> Result<(), &'static str> {
+    (ok_part(sel) && ok_part(val)).then_some(()).ok_or("malformed")?;
+    (!db.contains_key(sel)).then_some(()).ok_or("duplicate")?;
+    db.insert(sel.into(), (uid, h.hash_one(val)));
+    Ok(())
+};
+assert_eq!(register("a b", 42, "v1"), Err("malformed"));
+assert!(register("s1", 42, "v1").is_ok() && register("s1", 42, "v2") == Err("duplicate"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `ok_part` المسافات والأحرف الخارجة عن `cookie-octet` مثل `"a b"` قبل أي إدراج في الخريطة.
-2. تخزّن `db` ثنائية `(uid, digest(&h, "v1"))` لا السرّ الخام، وتمنع إعادة تسجيل `selector` موجود مسبقًا.
+1. ترفض `register` عبر `ok_part` المسافات والأحرف الخارجة عن `cookie-octet` مثل `"a b"` بخطأ `"malformed"` قبل أي إدراج.
+2. تتحقق `db.contains_key(sel)` من عدم وجود المحدِّد مسبقًا فترفض إعادة تسجيل `"s1"` بخطأ `"duplicate"`، ولا تخزّن في `db` سوى ثنائية `(uid, h.hash_one(val))` بدل المدقّق الخام.
 
 ثانيًا، نفوّض الإصدار والتدوير وكشف السرقة إلى [`RememberMeStore`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) الذي يخزّن `SHA-256(validator)` داخل `CtDigest32` ويقارن بزمن ثابت عبر `subtle::ConstantTimeEq` ويرفض التدوير الذاتي (`ValidatorReused`) ويمسح جميع جلسات المستخدم عند السرقة (`TheftDetected`):
 

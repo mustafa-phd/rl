@@ -206,19 +206,19 @@ pub mod container_proof {
 1. تُبقي وحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` خاصة تمامًا فلا يمكن صكّ أي برهان من خارج الوحدة.
 2. تتحقق `verify_proofs` من أن `t > 0` و`u != 0` و`RootFsPolicy::ReadOnly` وبصمة `SHA-256` ذات `64` خانة ست‌عشرية صالحة قبل إصدار البراهين الثلاثة.
 
-ثم تشترط بوابة `HardenedRelease::approve` داخل `mod container_proof` تمرير البراهين الثلاثة الصادرة عن `verify_proofs` وقت الترجمة:
+ثم تجمع وحدة `mod container_proof` بين التحقق الصارم في `verify_proofs` (بما فيه `RootFsPolicy::ReadOnly` وبصمة `SHA-256`) وبوابة `HardenedRelease::approve` التي تشترط تمرير البراهين المختومة وقت الترجمة:
 
 ```rust,lib
 pub mod container_proof {
+    pub enum RootFsPolicy {
+        ReadOnly, Writable }
     pub struct TenantId { _v: u64 }
     pub struct Sha256Digest<'a> { _v: &'a str }
     pub struct NonRootContainer { _v: u32 }
     pub struct HardenedRelease(#[allow(dead_code)] ());
-    pub fn verify_proofs(t: u64, s: &str, u: u32)
-        -> Option<(TenantId, Sha256Digest<'_>, NonRootContainer)> {
+    pub fn verify_proofs(t: u64, s: &str, u: u32, f: RootFsPolicy) -> Option<HardenedRelease> {
         let ok = t > 0 && u != 0 && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        ok.then_some((TenantId { _v: t }, Sha256Digest { _v: s }, NonRootContainer { _v: u }))
-    }
+        (ok && matches!(f, RootFsPolicy::ReadOnly)).then_some(HardenedRelease(())) }
     impl HardenedRelease {
         pub fn approve(_: TenantId, _: Sha256Digest<'_>, _: NonRootContainer) -> Self {
             Self(()) }
@@ -227,8 +227,8 @@ pub mod container_proof {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا فلا يمكن تزوير أي برهان أو بناء إصدار غير مفحوص من خارج الوحدة.
-2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن `verify_proofs` وقت الترجمة.
+1. تُبقي الوحدة `mod container_proof` حقول `TenantId` و`Sha256Digest` و`NonRootContainer` و`HardenedRelease` خاصة تمامًا، وتفرض `verify_proofs` أن يكون نظام الملفات الجذري `RootFsPolicy::ReadOnly` مع `t > 0` و`u != 0` وبصمة `SHA-256` ست‌عشرية من `64` خانة قبل إصدار `HardenedRelease`.
+2. لا تقبل `HardenedRelease::approve` قيمًا بدائية خام (`u64`/`&str`/`u32`)، بل تشترط تمرير الأنواع المختومة `(TenantId, Sha256Digest<'_>, NonRootContainer)` الصادرة عن التحقق وقت الترجمة.
 
 ### خطأ قريب (`Near-Miss`): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
 

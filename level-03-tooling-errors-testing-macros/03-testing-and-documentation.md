@@ -289,52 +289,32 @@ fn rejects_zero() {
 
 ## تحدي
 
-عرّف سمة `trait Store { fn get(&self, k: &str) -> Option<u32>; }`، واكتب دالة `get_or_zero(s: &dyn Store, k: &str) -> u32`، ثم اكتب اختبارَي وحدة (`#[test]`): أحدهما لوجود المفتاح والآخر لغيابه باستخدام `struct MemStore`.
+عرّف سمة `trait Store { fn get(&self, k: &str) -> Option<u32>; }`، واكتب دالة `get_or_zero(s: &dyn Store, k: &str) -> u32`، ثم اكتب اختبار وحدة (`#[test]`) يتحقق من وجود المفتاح وغيابه باستخدام `struct MemStore`.
 
 <details>
 <summary>الحل المقترح</summary>
 
-```rust,lib
-pub trait Store {
+```rust
+trait Store {
     fn get(&self, k: &str) -> Option<u32>;
 }
-pub fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
-    s.get(k).unwrap_or(0)
-}
-pub struct MemStore;
+fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
+    s.get(k).unwrap_or(0) }
+struct MemStore;
 impl Store for MemStore {
     fn get(&self, k: &str) -> Option<u32> {
         (k == "hits").then_some(42)
     }
 }
-```
-
-**شرح خطوةً بخطوة:**
-1. تفصل السمة `Store` منطق الاستعلام `get_or_zero` عن التخزين الحقيقي فتسمح بحقن البديل الوهمي `MemStore` عبر `&dyn Store`.
-2. تعيد `get_or_zero` القيمة المخزَّنة عند وجود المفتاح أو `0` عند غيابه عبر `unwrap_or(0)`.
-
-ثم نكتب اختبارَي الوحدة (`#[test]`) لحالتي وجود المفتاح وغيابه:
-
-```rust
-struct MemStore;
-impl MemStore {
-    fn get(&self, k: &str) -> Option<u32> {
-        (k == "hits").then_some(42)
-    }
-}
 #[test]
-fn returns_hit_value() {
-    assert_eq!(MemStore.get("hits").unwrap_or(0), 42);
-}
-#[test]
-fn returns_zero_on_miss() {
-    assert_eq!(MemStore.get("miss").unwrap_or(0), 0);
+fn get_or_zero_handles_hit_and_miss() {
+    assert!(get_or_zero(&MemStore, "hits") == 42 && get_or_zero(&MemStore, "miss") == 0);
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يتحقق الاختبار `returns_hit_value` من عودة القيمة `42` عند وجود المفتاح `"hits"` في `MemStore`.
-2. يتحقق الاختبار `returns_zero_on_miss` من عودة القيمة الافتراضية `0` عند غياب المفتاح `"miss"`.
+1. تفصل السمة `Store` منطق الاستعلام `get_or_zero` عن التخزين الحقيقي فتسمح بحقن البديل الوهمي `MemStore` عبر `&dyn Store` بدل قاعدة بيانات فعلية.
+2. يختبر `get_or_zero_handles_hit_and_miss` الدالة `get_or_zero(&MemStore, ...)` مباشرةً في حالتي وجود المفتاح `"hits"` (`42`) وغياب المفتاح `"miss"` (`0`).
 
 </details>
 
