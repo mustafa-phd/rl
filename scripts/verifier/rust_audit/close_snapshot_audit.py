@@ -347,6 +347,7 @@ def _decode_fn_symbols(raw: Mapping[str, object]) -> Tuple[RustFnSymbol, ...]:
             in_fn_body=bool(e.get("in_fn_body", False)),
             param_types=_str_tuple(e.get("param_types")),
             return_type=_opt_str(e.get("return_type")),
+            is_infallible_result_main=bool(e.get("is_infallible_result_main", False)),
         )
         for e in _iter_dict_list(raw, "functions")
     )

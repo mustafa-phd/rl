@@ -243,6 +243,14 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "```\n\n"
             "```rust\n"
             "fn main() -> ! { loop {} }\n"
+            "```\n\n"
+            "```rust\n"
+            "fn check() -> bool { true }\n"
+            "fn helper() -> Result<(), &'static str> { Err(\"boom\") }\n"
+            "fn main() -> Result<(), &'static str> {\n"
+            "    if check() { return helper(); }\n"
+            "    Ok(())\n"
+            "}\n"
             "```\n"
         )
         self.assertEqual(self._run_short_fn_main(rel_path, exempt_md), [])

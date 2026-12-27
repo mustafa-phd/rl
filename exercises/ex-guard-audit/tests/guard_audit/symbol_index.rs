@@ -384,10 +384,56 @@ impl Handle {
     assert_eq!(m.return_type, None);
 }
 
+fn test_is_infallible_result_main() {
+    let fallible_return = r#"
+fn helper() -> Result<(), &'static str> { Err("boom") }
+fn main() -> Result<(), &'static str> {
+    if true {
+        return helper();
+    }
+    Ok(())
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(fallible_return).expect("valid");
+    let idx = extract_symbol_index(&parsed, 0);
+    let main_fn = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .expect("main");
+    assert!(
+        !main_fn.is_infallible_result_main,
+        "fn main with `return helper();` must NOT be marked infallible"
+    );
+
+    let infallible_with_nested_try = r#"
+fn main() -> std::io::Result<()> {
+    fn inner() -> Result<(), &'static str> {
+        let _ = Ok::<(), &'static str>(())?;
+        Err("only in inner")
+    }
+    let _ = inner();
+    Ok(())
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(infallible_with_nested_try).expect("valid");
+    let idx = extract_symbol_index(&parsed, 0);
+    let main_fn = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "main" && !f.in_fn_body)
+        .expect("main");
+    assert!(
+        main_fn.is_infallible_result_main,
+        "fn main returning unconditional Ok(()) must be marked infallible"
+    );
+}
+
 pub fn run() {
     test_complex_rust2024_symbol_index_facts();
     test_batch_stdin_symbol_index_deterministic_and_single_parse();
     test_stmt_local_nested_items_indexed();
     test_lex_export_excludes_inner_attrs_and_preserves_in_attr();
     test_fn_symbol_param_types_and_return_type();
+    test_is_infallible_result_main();
 }

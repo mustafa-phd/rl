@@ -22,6 +22,7 @@ mod async_blocking;
 mod canonical_ed25519;
 mod ct_and_headers;
 mod extra_guards;
+mod level11_guards;
 mod secret_guards;
 
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
@@ -37,6 +38,10 @@ use ex_guard_kit::shared::last_type_ident;
 pub use extra_guards::{
     audit_app_state_and_order_by, audit_primitive_policy_enums, audit_prod_panics,
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
+};
+pub use level11_guards::{
+    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
+    audit_level11_vault_xor,
 };
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{

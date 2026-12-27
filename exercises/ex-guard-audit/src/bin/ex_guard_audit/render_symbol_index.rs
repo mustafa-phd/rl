@@ -107,6 +107,8 @@ fn push_functions_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, f.in_cfg_test);
         out.push_str(",\"in_fn_body\":");
         push_bool(out, f.in_fn_body);
+        out.push_str(",\"is_infallible_result_main\":");
+        push_bool(out, f.is_infallible_result_main);
         out.push('}');
     }
     out.push(']');

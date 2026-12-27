@@ -226,6 +226,10 @@ def _filter_cached_findings(
             "prod_panics",
             "stack_buf_zeroize",
             "canonical_ed25519_key",
+            "level11_traceparent",
+            "level11_empty_signer",
+            "level11_vault_xor",
+            "level11_slsa_gate",
         ):
             want_audits.add(c)
     return [
@@ -261,6 +265,10 @@ def audit_ast_checks_via_audit(
                 uses_cfg_opt = (
                     "blocking_in_async" in checks
                     or "invariant_zeroize_guard" in checks
+                    or "level11_traceparent" in checks
+                    or "level11_empty_signer" in checks
+                    or "level11_vault_xor" in checks
+                    or "level11_slsa_gate" in checks
                 )
                 cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
                 uses_crate_ctx = "typestate" in checks or "token_issuer_secret" in checks
