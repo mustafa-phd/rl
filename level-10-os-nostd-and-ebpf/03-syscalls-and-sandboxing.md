@@ -435,39 +435,14 @@ fn check_aarch64_policy(arch: CpuArch, nr: u32) -> FilterAction {
     }
 }
 assert_eq!(check_aarch64_policy(CpuArch::AArch64, 64), FilterAction::Allow);
+assert_eq!(check_aarch64_policy(CpuArch::AArch64, 435), FilterAction::Errno(38));
 assert_eq!(check_aarch64_policy(CpuArch::Arm32Compat, 64), FilterAction::KillProcess);
+assert_eq!(check_aarch64_policy(CpuArch::AArch64, 221), FilterAction::KillProcess);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يرفض الشرط الأول أي استدعاء لا يحمل المعمارية `CpuArch::AArch64` بإنهاء العملية فورًا (`KillProcess`) قبل فحص الرقم `nr`.
-2. تسمح القائمة البيضاء بالاستدعاءات المصرح بها فقط، وتُرجع `ENOSYS` (`38`) لـ `clone3` كي تتراجع المكتبة بأمان دون كسر العملية.
-3. نتحقّق في الخطوة التالية من سقوط محاولات التجاوز التوافقي (`Arm32Compat`) واستدعاء `execve`.
-
-ثانيًا، نختبر حالات الرفض الإلزامي (استدعاء `write` عبر واجهة 32-بت التوافقية، واستدعاء `execve` ذي الرقم `221`):
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CpuArch { AArch64, Arm32Compat }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FilterAction { Allow, KillProcess }
-
-fn check_arch_and_nr(arch: CpuArch, nr: u32) -> FilterAction {
-    if arch == CpuArch::AArch64 && matches!(nr, 63 | 64 | 94 | 278) {
-        FilterAction::Allow
-    } else {
-        FilterAction::KillProcess
-    }
-}
-assert_eq!(check_arch_and_nr(CpuArch::Arm32Compat, 64), FilterAction::KillProcess);
-assert_eq!(check_arch_and_nr(CpuArch::AArch64, 221), FilterAction::KillProcess);
-println!("aarch64 seccomp arch+allowlist guard verified");
-// aarch64 seccomp arch+allowlist guard verified
-```
-
-**شرح خطوةً بخطوة:**
-1. يرفض الاختبار الأول استدعاء الرقم `64` عندما يأتي عبر `Arm32Compat` لأن فحص المعمارية يسبق فحص الرقم.
-2. يرفض الاختبار الثاني استدعاء `execve` (`221`) بسياسة المنع الافتراضي (`Default-Deny`) رغم صحة المعمارية.
-3. يطبع البرنامج رسالة التحقّق فور نجاح القاعدتين معًا.
+1. يرفض الشرط الأول أي استدعاء لا يحمل المعمارية `CpuArch::AArch64` بإنهاء العملية فورًا (`KillProcess`) قبل فحص الرقم `nr`، ولذلك يسقط استدعاء `write` (`64`) القادم عبر `Arm32Compat`.
+2. تسمح القائمة البيضاء بالاستدعاءات المصرّح بها فقط (`64` ← `Allow`)، وتُرجع `ENOSYS` (`38`) لـ `clone3` (`435`) للتراجع الآمن، وترفض `execve` (`221`) بسياسة المنع الافتراضي (`Default-Deny`).
 
 ### 3. حدود `seccomp-bpf` ضد `TOCTOU` (`USER_NOTIF`) وتحصين المسارات النسبية
 

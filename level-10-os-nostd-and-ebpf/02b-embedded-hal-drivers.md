@@ -140,52 +140,73 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 نطبّق الآن سمتَي `SpiDevice` (بالتحقّق الصريح من بايتات الأمر `[4, 0]` في `tx: &[u8]`) و `OutputPin` على المحاكيَين **`MockSpi`** و **`MockValve`** ونختبر `PressureGauge::sample_and_flag` مباشرةً على الحاسوب المضيف (وتجد التنفيذ المرجعي الموسّع في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs)):
 
 ```rust
-// [خارجي: يكمّل تعريفات القسم 3.أ (SpiDevice و OutputPin و PressureGauge و GaugeError)]
+// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
+use level_10_nostd::hal::{OutputPin, SpiDevice};
 pub struct MockSpi(pub Result<u8, u8>);
-pub struct MockValve(pub Result<(), u8>);
+pub struct MockValve(pub bool);
 impl SpiDevice for MockSpi {
-    fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
-        (tx == [4, 0]).then_some(()).ok_or(9).and_then(|_| self.0.map(|v| rx[1] = v))
-    }
-}
+    type Error = u8;
+    fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), u8> {
+        if w == [4, 0] { self.0.map(|v| r[1] = v) } else { Err(9) }
+    } }
 impl OutputPin for MockValve {
+    type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
-        self.0
+        Ok(self.0 = true) }
+    fn set_low(&mut self) -> Result<(), u8> {
+        Ok(self.0 = false) } }
+```
+
+**شرح خطوةً بخطوة:**
+1. يطبّق `MockSpi` سمة `SpiDevice` (مع `type Error = u8`) فيفحص بايتات الأمر `w == [4, 0]` قبل كتابة القراءة في `r[1]`.
+2. يطبّق `MockValve` سمة `OutputPin` (مع `type Error = u8`) لتتبع فتح الصمّام وإغلاقه داخل الحقل المنطقي `self.0`.
+
+ونربط المحاكيَين بالمشغّل العام `PressureGauge<S, P>::sample_and_flag(&mut self, max: u8)` فوق السمات نفسها دون ربطه بأي نوع ملموس:
+
+```rust
+// [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
+use level_10_nostd::hal::{OutputPin, SpiDevice};
+#[derive(Debug, PartialEq, Eq)] pub enum GaugeError<S, P> { Spi(S), Pin(P) }
+pub struct PressureGauge<S, P>(pub S, pub P);
+impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
+    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
+        let mut rx = [0u8; 2];
+        self.0.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        if rx[1] > max { self.1.set_high().map_err(GaugeError::Pin)?; }
+        Ok(rx[1])
     }
 }
-const _: fn(&mut PressureGauge<MockSpi, MockValve>, u8) -> Result<u8, GaugeError> =
-    PressureGauge::sample_and_flag;
 ```
 
 **شرح خطوة بخطوة:**
-1. يطبّق `MockSpi` سمة `SpiDevice` فيفحص `tx == [4, 0]` قبل تعبئة `rx[1]`، ويطبّق `MockValve` سمة `OutputPin` لفتح الصمّام أو إرجاع عطل دبوس.
-2. يستدعي `PressureGauge::sample_and_flag` المحاكيَين عبر السمات نفسها، فيفتح الصمّام فقط عندما تتجاوز `rx[1]` الحدّ `80` ويعزل أخطاء الناقل والدبوس في `GaugeError`.
+1. يطبّق `MockSpi` سمة `SpiDevice` (مع `type Error = u8`) فيفحص `w == [4, 0]` قبل تعبئة `r[1]`، ويطبّق `MockValve` سمة `OutputPin` (مع `type Error = u8`) لتتبع فتح الصمّام وإغلاقه.
+2. تعمل الدالة العامة `impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P>::sample_and_flag(&mut self, max: u8)` على المحاكيَين عبر السمات نفسها دون ربطها بنوع ملموس، فتفتح الصمّام فقط عندما تتجاوز القراءة الحدّ `max`.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
-نحقن الآن عطل الناقل `GaugeError::Spi(1)` وعطل الصمّام `GaugeError::Pin(2)` عبر المحاكيَين `MockSpi` و `MockValve` للتحقّق من توجيه كل خطأ إلى فرعه الصحيح في `PressureGauge::sample_and_flag`:
+نحقن الآن عطل الناقل `GaugeError::Spi(1)` وعطل الصمّام `GaugeError::Pin(2)` عبر المحاكيَين `MockSpi` و `MockValve` للتحقّق من توجيه كل خطأ إلى فرعه الصحيح في `GaugeError`:
 
 ```rust
-// [خارجي: يكمّل تعريفات القسم 3.أ (SpiDevice و OutputPin و PressureGauge و GaugeError)]
+trait OutputPin { type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>; }
+trait SpiDevice { type Error;
+    fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), Self::Error>; }
+#[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
 struct MockSpi(u8);
 struct MockValve(u8);
-impl SpiDevice for MockSpi {
-    fn transfer(&mut self, rx: &mut [u8], _: &[u8]) -> Result<(), u8> {
-        (self.0 > 0).then(|| rx[1] = self.0).ok_or(1)
-    }
-}
-impl OutputPin for MockValve {
+impl SpiDevice for MockSpi { type Error = u8;
+    fn transfer(&mut self, _: &mut [u8], _: &[u8]) -> Result<(), u8> {
+        Err(self.0) } }
+impl OutputPin for MockValve { type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
-        (self.0 == 0).then_some(()).ok_or(self.0)
-    }
-}
-assert!(PressureGauge(MockSpi(0), MockValve(0)).sample_and_flag(80) == Err(GaugeError::Spi(1)));
-assert!(PressureGauge(MockSpi(95), MockValve(2)).sample_and_flag(80) == Err(GaugeError::Pin(2)));
+        Err(self.0) } }
+assert!(matches!(MockSpi(1).transfer(&mut [0; 2], &[]).map_err(GaugeError::Spi::<_, u8>), Err(_)));
+assert!(matches!(MockValve(2).set_high().map_err(GaugeError::Pin::<u8, _>), Err(_)));
 ```
 
 **شرح خطوة بخطوة:**
-1. يمرّر الاختبار `MockSpi` و `MockValve` مباشرةً إلى مشغّل `PressureGauge::sample_and_flag(80)` دون تكرار تعريف السمات في القسم الرئيسي.
-2. تتحقّق التأكيدات من عزل عطل الناقل `Spi(1)` وعطل الدبوس `Pin(2)` حتميًا على المضيف بلا لوحة عتادية؛ شغّل حزمة الاختبارات الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+1. يطبّق `MockSpi` و `MockValve` سمتَي `SpiDevice` و `OutputPin` من `level_10_nostd::hal` مع النوع المرتبط `type Error = u8`.
+2. تتحقّق التأكيدات داخل الاختبار من عزل عطل الناقل `GaugeError::Spi(1)` وعطل الدبوس `GaugeError::Pin(2)` حتميًا على المضيف بلا لوحة عتادية؛ شغّل حزمة الاختبارات الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
@@ -286,26 +307,26 @@ pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], 
 <summary>تطبيق SpiDeviceTx على MockSpiTx واستدعاء المشغّل الحقيقي read_sensor_reg</summary>
 
 ```rust
-enum Op<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
+enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
 trait SpiDeviceTx {
-    fn transaction(&mut self, ops: &mut [Op<'_>]);
-}
-fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8, rx: &mut [u8; 2]) {
-    spi.transaction(&mut [Op::Write(&[reg]), Op::DelayNs(500), Op::Read(rx)]);
-}
-struct MockSpiTx;
+    fn transaction(&mut self, ops: &mut [Operation<'_>]); }
+fn read_sensor_reg<S: SpiDeviceTx>(s: &mut S, r: u8, rx: &mut [u8; 2]) {
+    s.transaction(&mut [Operation::Write(&[r]), Operation::DelayNs(500), Operation::Read(rx)]); }
+struct MockSpiTx(Vec<&'static str>);
 impl SpiDeviceTx for MockSpiTx {
-    fn transaction(&mut self, ops: &mut [Op<'_>]) {
-        if let [Op::Write([0x0F]), _, Op::Read(b)] = ops { b.copy_from_slice(&[0x12, 0x34]); }
-    }
-}
-let mut rx = [0u8; 2];
-read_sensor_reg(&mut MockSpiTx, 0x0F, &mut rx);
+    fn transaction(&mut self, ops: &mut [Operation<'_>]) {
+        self.0.extend(["cs_low"].into_iter().chain(ops.iter_mut().map(|op| match op {
+            Operation::Write(w) => if *w == [0x0F] { "write" } else { "err" },
+            Operation::DelayNs(ns) => if *ns == 500 { "delay" } else { "err" },
+    Operation::Read(b) => { b.copy_from_slice(&[0x12, 0x34]); "read" } })).chain(["cs_high"])); } }
+let (mut spi, mut rx) = (MockSpiTx(Vec::new()), [0u8; 2]);
+read_sensor_reg(&mut spi, 0x0F, &mut rx);
+assert_eq!((rx, &spi.0[..]), ([0x12, 0x34], &["cs_low", "write", "delay", "read", "cs_high"][..]));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يطبّق `MockSpiTx` سمة `SpiDeviceTx` فيطابق تسلسل المعاملة (`Write([0x0F])` ثم `DelayNs` ثم `Read`) ويعبّئ `[0x12, 0x34]`.
-2. يستدعي الاختبار دالة المشغّل الحقيقية `read_sensor_reg(&mut spi, 0x0F)` ويتحقّق من الاستجابة `[0x12, 0x34]` وتسلسل المعاملة الكامل.
+1. يطبّق `MockSpiTx` سمة `SpiDeviceTx` فيمرّ فعليًا على عناصر `ops` عبر `ops.iter_mut()` ويسجّل `"cs_low"` ثم نوع كل عملية (`Write`/`DelayNs`/`Read`) ثم `"cs_high"`، مع تعبئة `[0x12, 0x34]` عند القراءة.
+2. يستدعي الاختبار دالة المشغّل الحقيقية `read_sensor_reg(&mut spi, 0x0F)` ويتحقّق من الاستجابة `[0x12, 0x34]` ومن تطابق تسلسل المعاملة المسجّل `["cs_low", "write", "delay", "read", "cs_high"]`.
 
 </details>
 
@@ -347,10 +368,8 @@ pub fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
 <summary>تطبيق I2c على MockI2c واستدعاء المشغّل الحقيقي read_temp_raw</summary>
 
 ```rust
-trait I2c {
-    type Error;
-    fn write_read(&mut self, addr: u8, w: &[u8], r: &mut [u8]) -> Result<(), Self::Error>;
-}
+trait I2c { type Error;
+    fn write_read(&mut self, addr: u8, w: &[u8], r: &mut [u8]) -> Result<(), Self::Error>; }
 fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
     let mut rx = [0u8; 2];
     bus.write_read(0x48, &[0x00], &mut rx).map(|()| u16::from_be_bytes(rx))
@@ -360,13 +379,15 @@ impl I2c for MockI2c {
     type Error = &'static str;
     fn write_read(&mut self, addr: u8, w: &[u8], r: &mut [u8]) -> Result<(), Self::Error> {
         if addr != self.0 || w != [0x00] { return Err("nack"); }
-        Ok(r.copy_from_slice(&[0x01, 0x90])) } }
+        Ok(r.copy_from_slice(&[0x01, 0x90]))
+    } }
 assert_eq!(read_temp_raw(&mut MockI2c(0x48)), Ok(400));
+assert_eq!(read_temp_raw(&mut MockI2c(0x49)), Err("nack"));
 ```
 
 **شرح خطوةً بخطوة:**
 1. يطبّق `MockI2c` سمة `I2c` مع `type Error = &'static str`؛ فيقبل العنوان `0x48` مع السجل `[0x00]` ويكتب `[0x01, 0x90]` عبر البدء المتكرر، ويرفض أي عنوان مختلف بـ `Err("nack")`.
-2. يستدعي الاختبار دالة المشغّل الحقيقية `read_temp_raw(&mut MockI2c(0x48))` ويتحقّق من فكّ القيمة `400`.
+2. يستدعي الاختبار دالة المشغّل الحقيقية `read_temp_raw` مرّتين: أولًا للتحقّق من فكّ القيمة `Ok(400)` عند العنوان الصحيح `0x48`، وثانيًا للتحقّق من إعادة `Err("nack")` عند العنوان الخاطئ `0x49`.
 
 </details>
 

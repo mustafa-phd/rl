@@ -440,31 +440,7 @@ impl<const N: usize> BatchRing<N> {
 
 **شرح خطوةً بخطوة:**
 1. تفحص `push` امتلاء الطابور عبر `tail.wrapping_sub(head) == N`، ثم تكتب البايت وتنشر `tail` بترتيب `Release`.
-2. يضمن ترتيب `Release` أن يرى المستهلِك البايت المكتوب قبل أن يلاحظ تقدّم المؤشّر `tail`.
-
-ثانيًا، نضيف دالة المستهلِك `drain_to` التي تفرّغ دفعة كاملة عبر حدود الالتفاف وتنشر `head` بترتيب `Release`:
-
-```rust
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-struct BatchRing<const N: usize>([AtomicU8; N], AtomicUsize, AtomicUsize);
-impl<const N: usize> BatchRing<N> {
-    fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (head, tail) = (self.1.load(Relaxed), self.2.load(Acquire));
-        let count = tail.wrapping_sub(head).min(dst.len());
-        for i in 0..count { dst[i] = self.0[head.wrapping_add(i) & (N - 1)].load(Relaxed); }
-        if count > 0 { self.1.store(head.wrapping_add(count), Release); }
-        count
-    }
-}
-let ring = BatchRing(b"EFCD".map(AtomicU8::new), 2.into(), 6.into());
-let mut wrapped = [0u8; 4];
-assert_eq!((ring.drain_to(&mut wrapped), &wrapped), (4, b"CDEF"));
-```
-
-**شرح خطوةً بخطوة:**
-1. تقرأ `drain_to` مؤشّر `tail` بترتيب `Acquire` لمزامنة جميع البايتات التي نشرها المنتج سابقًا.
-2. تنسخ الحلقة `count` بايتات عبر حدود الالتفاف باستخدام القناع `head.wrapping_add(i) & (N - 1)`.
-3. تُحدّث `head` بترتيب `Release` مرةً واحدة في نهاية الدفعة بدل تحديث ذرّي لكل بايت، وتُثبت استخراج `b"CDEF"` بدقة.
+2. يضمن ترتيب `Release` أن يرى المستهلِك البايت المكتوب قبل أن يلاحظ تقدّم المؤشّر `tail`، وبدمجها مع دالة المستهلِك `drain_to` التي بنيناها واختبرناها في التحدي أعلاه تكتمل دورة المنتج والمستهلِك الخالية من الأقفال عبر حدود الالتفاف.
 
 ### 2. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
 
@@ -594,7 +570,7 @@ impl<T: Copy, M> HwCell<T, M> {
     pub fn store(&mut self, val: T) where M: CanWrite {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
         unsafe { core::ptr::write_volatile(self.0.get(), val) } }
-    pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) where M: CanRead + CanWrite {
+    pub fn update(&mut self, f: impl FnOnce(T) -> T) where M: CanRead + CanWrite {
         self.store(f(self.load())) } }
 ```
 

@@ -83,7 +83,7 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "    if et != 0x0800 {\n"
             "        return Ok(xdp_action::XDP_PASS);\n"
             "    }\n"
-            "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { return Err(()); }\n"
+            "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl || ctx.data() + 14 + tot > ctx.data_end() { return Err(()); }\n"
             "    let min_l4 = match proto { 6 => 20, 17 => 8, _ => return Ok(xdp_action::XDP_PASS) };\n"
             "    let _ = (seen_fragment, is_more_fragments);\n"
             "    Ok(if blocked { xdp_action::XDP_DROP } else { xdp_action::XDP_PASS })\n"
@@ -296,7 +296,19 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "### ب) اختبار المشغّل `read_sensor_reg` بمحاكٍ حقيقي\n\n"
             "```rust\n"
             "fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> { Ok([0, reg]) }\n"
-            "impl SpiDeviceTx for MockSpiTx { type Error = (); fn transaction(&mut self, _: &mut [Operation<'_>]) -> Result<(), ()> { Ok(()) } }\n"
+            "impl SpiDeviceTx for MockSpiTx {\n"
+            "    type Error = ();\n"
+            "    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {\n"
+            "        for op in ops {\n"
+            "            match op {\n"
+            "                Operation::Write(_) => {}\n"
+            "                Operation::DelayNs(_) => {}\n"
+            "                Operation::Read(_) => {}\n"
+            "            }\n"
+            "        }\n"
+            "        Ok(())\n"
+            "    }\n"
+            "}\n"
             "let _ = read_sensor_reg(&mut spi, 0x0F);\n"
             "```\n\n"
             "## 6. ناقل `I2c`\n\n"
@@ -304,7 +316,7 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "```rust\n"
             "fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> { Ok(400) }\n"
             "impl I2c for MockI2c { type Error = (); fn write_read(&mut self, _: u8, _: &[u8], _: &mut [u8]) -> Result<(), ()> { Ok(()) } }\n"
-            "let _ = read_temp_raw(&mut bus);\n"
+            "assert_eq!(read_temp_raw(&mut bus), Err(\"nack\"));\n"
             "```\n\n"
             "## ملحق: التحصين\n\n"
             "### 4. الاختبار الحتمي في CI عبر `embedded-hal-mock`\n\n"
@@ -349,6 +361,101 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
         )
         errs_good = self._run_l10("01-no-std-and-alloc.md", good_01)
         self.assertEqual(errs_good, [])
+
+    # 5. Wave 16 Seat 6 Regression Guards (L10.4 stubs/inlining/VLAN, L10.2b concrete sample_and_flag/ops/NACK, L10.1 fixed_buf/macro/513)
+    def test_wave16_xdp_stub_inlining_bounds_and_vlan_guardrails(self) -> None:
+        bad = (
+            "# 10.4\n\n"
+            "## 5. XDP\n\n"
+            "```rust\n"
+            "const ICMP_MIN_HLEN: usize = 8;\n"
+            "fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> { Err(()) }\n"
+            "fn read_at<const N: usize>(ctx: &XdpContext, off: usize) -> Result<[u8; N], ()> { Err(()) }\n"
+            "fn try_xdp_firewall(_: &XdpContext, f: impl Fn(u16, u8) -> u32) -> Result<u32, ()> { Ok(f(23, 6)) }\n"
+            "```\n\n"
+            "```rust\n"
+            "pub fn inspect_l2_l4(pkt: &[u8]) -> Option<()> {\n"
+            "    for _ in 0..2 { if !matches!(et, 0x8100) { break; } }\n"
+            "    Some(())\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("04-ebpf-kernel-observability-aya.md", bad)
+        self.assertTrue(any("fn ptr_at" in e and "#[inline(always)]" in e for e in errs), errs)
+        self.assertTrue(any("fn read_at" in e and "#[inline(always)]" in e for e in errs), errs)
+        self.assertTrue(any("try_xdp_firewall" in e and "hardcoded stub" in e for e in errs), errs)
+        self.assertTrue(any("inspect_l2_l4" in e and "third stacked VLAN" in e for e in errs), errs)
+
+        missing_14_tot = (
+            "# 10.4\n\n## 5. XDP\n\n```rust\n"
+            "const ICMP_MIN_HLEN: usize = 8;\n"
+            "#[inline(always)] fn read_at<const N: usize>(ctx: &XdpContext, off: usize) -> Result<[u8; N], ()> { Err(()) }\n"
+            "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
+            "    if et != 0x0800 { return Ok(xdp_action::XDP_PASS); }\n"
+            "    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { return Err(()); }\n"
+            "    let _ = match proto { 6 => 20, _ => return Ok(xdp_action::XDP_PASS) };\n"
+            "    let _ = (ctx, seen_fragment, is_more_fragments);\n"
+            "    Ok(xdp_action::XDP_PASS)\n"
+            "}\n```\n"
+        )
+        errs_tot = self._run_l10("04-ebpf-kernel-observability-aya.md", missing_14_tot)
+        self.assertTrue(any("14 + tot" in e for e in errs_tot), errs_tot)
+
+    def test_wave16_hal_concrete_sample_and_flag_fake_spi_log_and_missing_nack(self) -> None:
+        bad = (
+            "# 10.2b\n\n"
+            "## 3. مشغّل\n\n"
+            "### ب) محاكاة\n\n"
+            "```rust\n"
+            "struct PressureGauge<S, P>(S, P);\n"
+            "enum GaugeError { Spi(u8), Pin(u8) }\n"
+            "fn sample_and_flag(g: &mut PressureGauge<MockSpi, MockValve>, m: u8) -> Result<u8, GaugeError> { Ok(m) }\n"
+            "impl SpiDevice for MockSpi { fn transfer(&mut self, _: &mut [u8], _: &[u8]) -> Result<(), u8> { Ok(()) } }\n"
+            "impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), u8> { Ok(()) } }\n"
+            "```\n\n"
+            "### ج) حقن الأعطال\n\n"
+            "```rust\n"
+            "impl SpiDevice for MockSpi { type Error = u8; fn transfer(&mut self, _: &mut [u8], _: &[u8]) -> Result<(), u8> { Ok(()) } }\n"
+            "impl OutputPin for MockValve { type Error = u8; fn set_high(&mut self) -> Result<(), u8> { Ok(()) } }\n"
+            "let _ = (GaugeError::Spi(1), GaugeError::Pin(2));\n"
+            "```\n\n"
+            "## 5. سمة `SpiDevice`\n\n"
+            "### ب) محاكاة\n\n"
+            "```rust\n"
+            "impl SpiDeviceTx for MockSpiTx {\n"
+            "    fn transaction(&mut self, _: &mut [Operation<'_>]) {\n"
+            "        self.0.extend([\"cs_low\", \"write\", \"delay\", \"read\", \"cs_high\"]);\n"
+            "    }\n"
+            "}\n"
+            "let _ = read_sensor_reg(&mut spi, 0x0F);\n"
+            "```\n\n"
+            "## 6. ناقل `I2c`\n\n"
+            "### ب) محاكاة\n\n"
+            "```rust\n"
+            "impl I2c for MockI2c { type Error = &'static str; fn write_read(&mut self, _: u8, _: &[u8], _: &mut [u8]) -> Result<(), &'static str> { Ok(()) } }\n"
+            "assert_eq!(read_temp_raw(&mut bus), Ok(400));\n"
+            "```\n"
+        )
+        errs = self._run_l10("02b-embedded-hal-drivers.md", bad)
+        self.assertTrue(any("concrete-type free function" in e for e in errs), errs)
+        self.assertTrue(any("iterate over `ops`" in e for e in errs), errs)
+        self.assertTrue(any("NACK" in e for e in errs), errs)
+
+    def test_wave16_l10_01_fixed_buf_unsafe_link_and_golf_regressions(self) -> None:
+        bad = (
+            "# 10.1\n\n"
+            "```rust\n"
+            "struct FixedVec<const N: usize> { items: [u16; N] }\n"
+            "impl<const N: usize> FixedVec<N> { fn push(&mut self, _v: u16) -> Result<(), u16> { Ok(()) } }\n"
+            "macro_rules! s { ($t:ty) => {}; }\n"
+            "fn cap_ok(n: usize) -> bool { n < 513 }\n"
+            "```\n\n"
+            "تُعيد `level-10-nostd` تصدير مخازنها من [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs) (5 كتل `unsafe`)، وتفرض `#[forbid(unsafe_code)]` على fixed_buf و frame و hal و sandbox و xdp وتستثني mmio.\n"
+        )
+        errs = self._run_l10("01-no-std-and-alloc.md", bad)
+        self.assertTrue(any("lib.rs" in e and "fixed_buf.rs" in e for e in errs), errs)
+        self.assertTrue(any("macro_rules! s" in e for e in errs), errs)
+        self.assertTrue(any("n < 513" in e for e in errs), errs)
 
     def test_real_repo_level10_files_pass_all_parity_guardrails(self) -> None:
         l10_dir = REPO_ROOT / "level-10-os-nostd-and-ebpf"

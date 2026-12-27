@@ -502,20 +502,20 @@ MEMORY
 
 ```rust
 #![no_std]
-use core::ptr::{copy_nonoverlapping as cpy, write_bytes as zero};
+use core::ptr::{copy_nonoverlapping, write_bytes};
 // SAFETY: رموز حدود .data و.bss يصدّرها مخطط الرابط memory.x.
 unsafe extern "C" { static _sidata: u8;
     static mut _sdata: u8;
     static mut _edata: u8;
     static mut _sbss: u8;
     static mut _ebss: u8; }
-/// # Safety: تُستدعى نقطة الإقلاع Reset مرة واحدة من العتاد قبل _start.
 // SAFETY: نقطة الإقلاع الوحيدة؛ لا تضارب رموز مع Reset.
-#[unsafe(no_mangle)] pub unsafe extern "C" fn Reset() -> ! {
-    let (sd, sb) = (&raw mut _sdata, &raw mut _sbss);
+#[unsafe(no_mangle)] pub extern "C" fn Reset() -> ! {
+    let (dst, bss) = (&raw mut _sdata, &raw mut _sbss);
     // SAFETY: نطاقا .data و.bss منفصلان وصالحان في RAM.
-    unsafe { cpy(&raw const _sidata, sd, &raw mut _edata as usize - sd as usize);
-        zero(sb, 0, &raw mut _ebss as usize - sb as usize); } loop {} }
+    unsafe { copy_nonoverlapping(&raw const _sidata, dst, &raw mut _edata as usize - dst as usize);
+        write_bytes(bss, 0, &raw mut _ebss as usize - bss as usize); }
+    loop {} }
 ```
 
 **شرح خطوةً بخطوة:**
@@ -556,29 +556,29 @@ pub fn next_aligned_slot(
 1. ترفض `debug_assert!(layout.size() > 0)` الأنواع صفرية الحجم (`ZST`) وفق عقد `GlobalAlloc::alloc`.
 2. تحسب `next_aligned_slot` الإزاحة المحاذاة `offset` وسقف `cap` عبر `checked_add` دون فيضان.
 
-وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويطبّق معادلة `next_aligned_slot` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `bp.add(o)`:
+وفوق هذا الحساب، يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويطبّق معادلة `next_aligned_slot` داخل التحديث الذرّي `try_update` مع اشتقاق المؤشّر العائد من `self.0.get().cast::<u8>().add(offset)`:
 
 ```rust
+#![no_std]
 use core::{alloc::*, cell::UnsafeCell, ptr, sync::atomic::{AtomicUsize, Ordering::*}};
 #[repr(align(16))] pub struct BumpAlloc(UnsafeCell<[u8; 512]>, AtomicUsize);
 // SAFETY: التحديث الذرّي عبر try_update يمنع تداخل الشرائح.
 unsafe impl Sync for BumpAlloc {}
 // SAFETY: يعيد alloc شرائح محاذية (حتى 16B) ضمن 512B أو null_mut.
 unsafe impl GlobalAlloc for BumpAlloc {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let f = |c: usize| (l.align() < 17).then(|| (c + l.align() - 1) & !(l.align() - 1));
-        self.1.try_update(AcqRel, Relaxed, |c| f(c)?.checked_add(l.size()).filter(|&n| n < 513))
-        // SAFETY: الشريحة المحجوزة ضمن 512B ومحاذاة وفق l.align() (<= 16B).
-        .ok().and_then(f).map_or(ptr::null_mut(), |o| unsafe { self.0.get().cast::<u8>().add(o) })
-    }
-    unsafe fn dealloc(&self, _p: *mut u8, _l: Layout) {
-    }
-}
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let (align, size) = (layout.align(), layout.size());
+        let up = |cur: usize| (align <= 16).then(|| (cur + align - 1) & !(align - 1));
+        self.1.try_update(AcqRel, Relaxed, |cur| up(cur)?.checked_add(size).filter(|&n| n <= 512))
+        // SAFETY: الشريحة المحجوزة ضمن 512B ومحاذاة وفق align (<= 16B).
+    .ok().and_then(up).map_or(ptr::null_mut(), |at| unsafe { self.0.get().cast::<u8>().add(at) }) }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
+    } }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` مع حماية `debug_assert!(l.size() > 0)` وحساب محاذاة بلا فيضان عبر `checked_add`.
-2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `self.0.get().cast::<u8>().add(o)` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
+1. يغلّف `BumpAlloc` المخزن داخل `UnsafeCell<[u8; 512]>` ويحجز الشريحة ذرّيًا عبر `try_update` ضمن سقف `n <= 512` مع حساب محاذاة بلا فيضان عبر `checked_add`.
+2. عند نجاح الحجز (`Ok(_)`), تشتق `alloc` المؤشّر العائد من `self.0.get().cast::<u8>().add(at)` حفاظًا على أصل المؤشّر (`Provenance`)، وتُعيد `ptr::null_mut()` عند الامتلاء.
 
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
@@ -607,7 +607,8 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 عند التعامل مع مخازن سريّة أو ملصقات تشخيصية على المكدّس في الإنتاج، تبرز ثلاث ضمانات متقدّمة تجمع بين **مترجم `LLVM`** (البنية الخلفية للتحسين وتوليد الشيفرة في `rustc`)، ومفسّر فحص السلوك غير المعرّف **`Miri`** (أداة رسمية تنفّذ شيفرة Rust الوسيطة لكشف `UB` وأخطاء الذاكرة):
 
 - **مقاومة حذف الكتابة الميتة (`DSE` — Dead Store Elimination):** قد يحذف محسّن `LLVM` كتابة الأصفار فوق مخزن سري إذا رأى أنه لن يُقرأ بعد ذلك؛ لذلك يمسح `volatile_zeroize` (`write_volatile` + `compiler_fence(Ordering::SeqCst)`) كامل `[0..N]` لمنع الحذف.
-- **عزل `unsafe` في `stack-buf-primitives` ونطاق `#[forbid(unsafe_code)]`:** تُعيد `level-10-nostd` تصدير مخازنها من [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs) (5 كتل `unsafe` مدقّقة بـ `Miri`: `volatile_zeroize` و`FixedStr::as_str` و`FixedAscii::as_str` و`StackScratch`)، وتفرض `#[forbid(unsafe_code)]` على **fixed_buf** و **frame** و **hal** و **sandbox** و **xdp** مستثنيةً **mmio** (`examples/level-10-nostd/src/lib.rs`).
+- **عزل `unsafe` في `stack-buf-primitives`:** تجمع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) جميع كتل `unsafe` الخمس المدقّقة بـ `Miri` (5 كتل `unsafe`: `volatile_zeroize` و`FixedStr::as_str` و`FixedAscii::as_str` و`StackScratch`)، بينما يبقى [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs) آمنًا بالكامل (`0` كتل `unsafe`).
+- **نطاق `#[forbid(unsafe_code)]` في `level-10-nostd`:** تفرض [`examples/level-10-nostd/src/lib.rs`](../examples/level-10-nostd/src/lib.rs) سمة `#[forbid(unsafe_code)]` على **fixed_buf** و **frame** و **hal** و **sandbox** و **xdp** وتستثني **mmio** فقط.
 - **تهريب محارف عكس الاتجاه (Bidi) في `InlineLabel`:** يوفّر [`inline_label.rs`](../examples/stack-buf-primitives/src/inline_label.rs) نوع `InlineLabel` (`Copy` على المكدّس بلا `unsafe` ولا كومة) لرسائل الأخطاء، مع تهريب محارف التحكم ومحارف عكس الاتجاه البصري (**Bidi**: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) عند عرض أي ملصق خارجي لمنع تزوير السجلات (`Log Injection`).
 
 ### 4. آلة الحالة المختومة في `#![no_std]`: `SecureFrame` و`PhantomData<fn() -> State>`
@@ -629,25 +630,45 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 
 ```rust
 #![no_std]
-macro_rules! s { ($($t:ty),+) => { $(impl sealed::Sealed for $t {} impl FrameState for $t {})+ }; }
 pub mod frame {
-    use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait FrameState: sealed::Sealed {}
     pub struct Unverified(());
     pub struct Verified(());
-    s!(Unverified, Verified);
-    pub struct SecureFrame<'a, S: FrameState>(&'a [u8], PhantomData<fn() -> S>);
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl FrameState for Unverified {}
+    impl FrameState for Verified {}
+    pub struct SecureFrame<'a, S: FrameState>(&'a [u8], core::marker::PhantomData<fn() -> S>);
+    impl<'a> SecureFrame<'a, Verified> {
+        pub fn payload(&self) -> &'a [u8] {
+            self.0 } }
+}
+```
+
+ثم نعرّف انتقال الحالة `verify(self, expected_xor)` على `SecureFrame<'a, Unverified>` داخل الوحدة المختومة نفسها:
+
+```rust
+#![no_std]
+pub mod frame {
+    mod sealed { pub trait Sealed {} }
+    pub trait FrameState: sealed::Sealed {}
+    pub struct Unverified(());
+    pub struct Verified(());
+    macro_rules! seal_state { ($($t:ty),+) => {
+        $(impl sealed::Sealed for $t {} impl FrameState for $t {})+ }; }
+    seal_state!(Unverified, Verified);
+    pub struct SecureFrame<'a, S: FrameState>(&'a [u8], core::marker::PhantomData<fn() -> S>);
     impl<'a> SecureFrame<'a, Unverified> {
-        pub fn verify(self, xor: u8) -> Option<SecureFrame<'a, Verified>> {
-            let ok = self.0.iter().fold(0, |a, &b| a ^ b) == xor;
-            ok.then_some(SecureFrame(self.0, PhantomData)) } }
+        pub fn verify(self, expected_xor: u8) -> Option<SecureFrame<'a, Verified>> {
+            let ok = self.0.iter().fold(0, |acc, &b| acc ^ b) == expected_xor;
+            ok.then_some(SecureFrame(self.0, core::marker::PhantomData)) } }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تغلق الوحدة الخاصة `sealed` داخل `pub mod frame` تطبيق `FrameState` فلا يمكن لأي شيفرة خارجية تزوير حالة جديدة.
-2. يجعل `PhantomData<fn() -> S>` علامة الحالة صفرية الحجم و`Send + Sync` دائمًا دون ملكية أو قيود `dropck`.
+1. تغلق الوحدة الخاصة `sealed` داخل `pub mod frame` تطبيق `FrameState` فلا يمكن لأي شيفرة خارجية تزوير حالة جديدة، وتستهلك `verify(self, expected_xor)` الإطار غير الموثّق بالقيمة.
+2. يجعل `PhantomData<fn() -> S>` علامة الحالة صفرية الحجم و`Send + Sync` دائمًا دون ملكية أو قيود `dropck`، ولا تُتاح `payload(&self)` إلا على `SecureFrame<'a, Verified>`.
 
 وفي الخطوة الثانية نستخدم التنفيذ المختوم في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`) حيث تستهلك `verify_tag(self, expected_xor)` الإطار غير الموثّق بالقيمة ولا تُتاح `payload(&self)` إلا بعد التحقق:
 

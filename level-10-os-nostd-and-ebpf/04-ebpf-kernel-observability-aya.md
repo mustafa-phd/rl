@@ -126,14 +126,14 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 // [خارجي: xdp-fw-ebpf/src/main.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
 use aya_ebpf::{macros::map, maps::{HashMap, RingBuf}, programs::XdpContext};
 #[repr(C)]
-struct DropEvent {
+pub struct DropEvent {
     dst_port: u16,
     proto: u8,
     _pad: u8,
 }
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+#[inline(always)] pub fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
     if off > 14 + 0xFFFF || len > 0xFFFF || start + off + len > end { return Err(()); }
     Ok((start + off) as *const T)
@@ -142,7 +142,7 @@ struct DropEvent {
 
 **شرح خطوةً بخطوة:**
 1. تعرّف الشيفرة خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS` وبنية الحدث `DropEvent` في مساحة `#![no_std]`.
-2. تحرس `ptr_at` الإزاحة بسقف `14 + 0xFFFF` وتقارن `start + off + len > end` على سجل `PTR_TO_PACKET` نفسه لإثبات الحدود للمدقّق.
+2. تحرس `#[inline(always)] fn ptr_at` الإزاحة بسقف `14 + 0xFFFF` ومقارنة `start + off + len > end` على سجل `PTR_TO_PACKET` نفسه لإثبات الحدود للمدقّق.
 
 </details>
 
@@ -151,8 +151,8 @@ struct DropEvent {
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, programs::XdpContext};
-fn read_at<const N: usize>(ctx: &XdpContext, off: usize) -> Result<[u8; N], ()> {
+use aya_ebpf::{bindings::xdp_action::XDP_PASS, programs::XdpContext};
+#[inline(always)] fn read_at<const N: usize>(ctx: &XdpContext, off: usize) -> Result<[u8; N], ()> {
     if off > 65_549 || N > 65_535 || ctx.data() + off + N > ctx.data_end() { return Err(()); }
     // SAFETY: الفحص أعلاه يثبت أن `[off..off + N]` ضمن حدود الحزمة بمحاذاة `u8`.
     Ok(unsafe { *((ctx.data() + off) as *const [u8; N]) }) }
@@ -160,43 +160,43 @@ pub fn try_xdp_firewall(ctx: &XdpContext, on_port: impl Fn(u16, u8) -> u32) -> R
     if u16::from_be_bytes(read_at::<2>(ctx, 12)?) != 0x0800 { return Ok(XDP_PASS); }
     let ip = read_at::<20>(ctx, 14)?;
     let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
-    if (ip[0] >> 4) != 4 || hl < 20 || tot < hl { return Err(()); }
-    match ip[9] { 6 | 17 => {},
+    if ip[0] >> 4 != 4 || hl < 20 || tot < hl || (ip[6] & 0x1F) | ip[7] != 0 { return Err(()); }
+    if ctx.data() + 14 + tot > ctx.data_end() { return Err(()); }
+    match ip[9] { 6 | 17 => if tot - hl < if ip[9] == 6 { 20 } else { 8 } { return Err(()); }
         _ => return Ok(XDP_PASS) }
-    let dst = u16::from_be_bytes(read_at::<2>(ctx, 14 + hl + 2)?);
-    Ok(if on_port(dst, ip[9]) == XDP_DROP { XDP_DROP } else { XDP_PASS }) }
+    Ok(on_port(u16::from_be_bytes(read_at::<2>(ctx, 14 + hl + 2)?), ip[9])) }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تمرّر `try_xdp_firewall` أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (`ICMP`) بـ `Ok(XDP_PASS)`، وترفض بـ `Err(())` ترويسة `IPv4` المشوّهة (`(ip[0] >> 4) != 4` أو `hl < 20` أو `tot < hl`).
-2. تقرأ منفذ الوجهة عند `14 + hl + 2` بعد إثبات الحدود وتعيد `XDP_DROP` أو `XDP_PASS` بالثوابت المسمّاة دون أرقام سحرية.
+1. تستخدم `try_xdp_firewall` دالة `#[inline(always)] fn read_at`؛ فتمرّر أي إطار غير `IPv4` (`ARP`/`IPv6`) وأي بروتوكول غير `TCP`/`UDP` (`ICMP`) بـ `Ok(XDP_PASS)`.
+2. ترفض الدالة بـ `Err(())` أي ترويسة `IPv4` مشوّهة (`ip[0] >> 4 != 4` أو `hl < 20` أو `tot < hl`) أو شظية غير أولية أو حزمة مبتورة (`ctx.data() + 14 + tot > ctx.data_end()` أو `tot - hl` أقل من `20` لـ `TCP` و`8` لـ `UDP`)، ثم تمرّر المنفذ الحقيقي `dst` عند `14 + hl + 2` إلى دالة القرار `on_port`.
 
 </details>
 
 <details>
-<summary>الجزء الثالث: نقطة الدخول #[xdp] xdp_firewall وتفويضها إلى try_xdp_firewall وتسجيل الحظر</summary>
+<summary>الجزء الثالث: تسجيل الحظر في BLOCKED_PORTS و DROP_EVENTS وربط نقطة الدخول #[xdp]</summary>
 
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::{map, xdp}};
-use aya_ebpf::{maps::{HashMap, RingBuf}, programs::XdpContext};
+use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::map, maps::{HashMap, RingBuf}};
+#[repr(C)]
+struct DropEvent {
+    dst_port: u16,
+    proto: u8,
+    _pad: u8,
+}
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
-fn try_xdp_firewall(_: &XdpContext, f: impl Fn(u16, u8) -> u32) -> Result<u32, ()> {
-    Ok(f(23, 6))
-}
-#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-    try_xdp_firewall(&ctx, |dst, proto| {
-        if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
-        if let Some(mut e) = DROP_EVENTS.reserve::<DropEvent>(0) {
-            e.write(DropEvent { dst_port: dst, proto, _pad: 0 });
-            e.submit(0);
-        } XDP_DROP }).unwrap_or(XDP_DROP) }
+#[inline(always)] pub fn log_if_blocked(dst: u16, proto: u8) -> u32 {
+    if BLOCKED_PORTS.get_ptr(&dst).is_none() { return XDP_PASS; }
+    if let Some(mut e) = DROP_EVENTS.reserve::<DropEvent>(0) {
+        e.write(DropEvent { dst_port: dst, proto, _pad: 0 });
+        e.submit(0); } XDP_DROP }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفوّض نقطة الدخول `#[xdp] pub fn xdp_firewall` تحليل الإطار بالكامل إلى `try_xdp_firewall`، فتمرّر `ARP` و`IPv6` و`ICMP` بـ `XDP_PASS` وتُسقِط الحزم المشوّهة أو المبتورة بـ `unwrap_or(XDP_DROP)`.
-2. تستعلم دالة الرد عن المنفذ الحقيقي `dst` عبر `BLOCKED_PORTS.get_ptr(&dst)` **بلا `unsafe`** (لأن `get_ptr` في `aya-ebpf 0.1` آمنة وتعيد `Option<*const u8>` ولا نُفكّ إشارة المؤشّر)، وعند التطابق تسجّل `DropEvent` في `DROP_EVENTS` وتعيد `XDP_DROP`.
+1. في الملف الموحّد `xdp-fw-ebpf/src/main.rs` تفوّض نقطة الدخول `#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32` تحليل الحزمة إلى `try_xdp_firewall(&ctx, log_if_blocked).unwrap_or(XDP_DROP)`، فتمرّر `ARP`/`IPv6`/`ICMP` وتُسقِط الحزم المشوّهة أو المبتورة بـ `XDP_DROP`.
+2. تستعلم `log_if_blocked` عن المنفذ الحقيقي `dst` عبر `BLOCKED_PORTS.get_ptr(&dst)` **بلا `unsafe`** (لأن `get_ptr` في `aya-ebpf 0.1` آمنة وتعيد `Option<*const u8>` ولا نُفكّ إشارة المؤشّر)، وعند التطابق تسجّل `DropEvent` في `DROP_EVENTS` وتعيد `XDP_DROP`.
 
 </details>
 
@@ -430,7 +430,7 @@ assert_eq!(xdp_allow_or_drop(&[0; 64], 1500), XdpAction::Pass);
 ```rust
 // [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
-fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), size_of::<T>());
     (off <= 65_549 && start + off + len <= end).then_some((start + off) as *const T).ok_or(()) }
 pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {
@@ -454,7 +454,7 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>,
 ```rust
 // [خارجي: تنفيذ parse_udp_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
-fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), size_of::<T>());
     (off <= 65_549 && start + off + len <= end).then_some((start + off) as *const T).ok_or(()) }
 pub fn parse_udp_port(ctx: &XdpContext, off: usize, rem: usize, mf: bool) -> Result<u16, ()> {
@@ -477,7 +477,7 @@ pub fn parse_udp_port(ctx: &XdpContext, off: usize, rem: usize, mf: bool) -> Res
 // [خارجي: تنفيذ parse_l4_port في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
 use aya_ebpf::programs::XdpContext;
 type UdpFn = fn(&XdpContext, usize, usize, bool) -> Result<u16, ()>;
-fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+#[inline(always)] fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), size_of::<T>());
     (off <= 65_549 && start + off + len <= end).then_some((start + off) as *const T).ok_or(()) }
 pub fn parse_l4_port(ctx: &XdpContext, proto: u8, off: usize, rem: usize, mf: bool, udp: UdpFn)
@@ -642,25 +642,25 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
 
 ```rust
 #![no_std]
+pub enum XdpAction { Pass, Drop }
 type L3Fn = fn(&[u8], usize, u16) -> Option<(&[u8], u8, bool)>;
 fn be16(p: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(p.get(o..o.checked_add(2)?)?.try_into().ok()?))
-}
-pub fn inspect_l2_l4(pkt: &[u8], l3: L3Fn, l4: fn(&[u8], u8, u16, bool) -> bool) -> Option<()> {
-    let (mut et, mut off) = (be16(pkt, 12)?, 14usize);
+    Some(u16::from_be_bytes(p.get(o..o.checked_add(2)?)?.try_into().ok()?)) }
+pub fn inspect_l2_l4(pkt: &[u8], l3: L3Fn, l4: fn(&[u8], u8, u16, bool) -> bool) -> XdpAction {
+    let (Some(mut et), mut off) = (be16(pkt, 12), 14usize) else { return XdpAction::Drop };
     for _ in 0..2 {
         if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-        (et, off) = (be16(pkt, off + 2)?, off.checked_add(4).filter(|&n| n <= pkt.len())?);
-    }
-    if et == 0x0806 { return off.checked_add(28).filter(|&n| n <= pkt.len()).map(|_| ()); }
-    let (slice, proto, mf) = l3(pkt, off, et)?;
-    l4(slice, proto, et, mf).then_some(())
-}
+        let Some(nt) = be16(pkt, off + 2) else { return XdpAction::Drop };
+        (et, off) = (nt, off + 4); }
+    if matches!(et, 0x8100 | 0x88A8 | 0x9100) { return XdpAction::Drop; }
+    let ok = if et == 0x0806 { pkt.len() >= off + 28 }
+        else { l3(pkt, off, et).is_some_and(|(s, p, mf)| l4(s, p, et, mf)) };
+    if ok { XdpAction::Pass } else { XdpAction::Drop } }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ` وتقبل `ARP` عند اكتمال `28` بايت فقط، ثم تفوّض التحليل إلى `l3` و`l4`.
-2. تُعيد الدالة `None` عند أي خرق أو بتر ليحوّلها المستدعي إلى إسقاط بسياسة `Fail-Closed`.
+1. تقشّر `inspect_l2_l4` حتى وسمَي `VLAN`/`QinQ`، وإذا بقي وسم ثالث بعد الحلقة ترفضه صراحةً بـ `XdpAction::Drop` مطابقةً للتنفيذ المرجعي، وتقبل `ARP` عند اكتمال `28` بايت فقط.
+2. تفوّض الدالة تحليل `L3` و`L4` وتُعيد `XdpAction::Drop` عند أي خرق أو بتر بسياسة `Fail-Closed`.
 
 > **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` و`xdp_filter_packet` مع `ARP_MIN_HLEN` و`MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
