@@ -295,6 +295,10 @@ const SLSA_GATE_FN_NAMES: &[&str] = &[
     "verify_bundle",
     "verify_build_policy",
     "sign_artifact",
+    "verify_and_decode",
+    "verify_dsse",
+    "verify_envelope",
+    "decode_verified",
 ];
 
 const SLSA_CRYPTO_VERIFIERS: &[&str] = &[
@@ -349,10 +353,42 @@ const SLSA_IDENTITY_NAMES: &[&str] = &[
     "expected_signer",
 ];
 
+const EXPLICIT_SIG_BYPASS_BOOL_PARAMS: &[&str] = &[
+    "sig_ok",
+    "signature_ok",
+    "sig_valid",
+    "signature_valid",
+    "is_sig_valid",
+    "sig_verified",
+    "signature_verified",
+    "mac_ok",
+    "hmac_ok",
+    "tag_ok",
+    "attest_ok",
+    "attestation_ok",
+    "provenance_ok",
+    "slsa_ok",
+    "dsse_ok",
+];
+
+fn explicit_sig_bypass_bool_param(sig: &syn::Signature) -> Option<(String, usize)> {
+    for arg in &sig.inputs {
+        if let syn::FnArg::Typed(pt) = arg
+            && let Some(ident) = pat_ident(&pt.pat)
+            && EXPLICIT_SIG_BYPASS_BOOL_PARAMS.contains(&ident.as_str())
+            && last_type_ident(&pt.ty).is_some_and(|t| t == "bool")
+        {
+            return Some((ident, line_of(pt.span())));
+        }
+    }
+    None
+}
+
 fn str_has_slsa_ctx(s: &str) -> bool {
     contains_ascii_case_insensitive(s, "slsa")
         || contains_ascii_case_insensitive(s, "provenance")
         || contains_ascii_case_insensitive(s, "attest")
+        || contains_ascii_case_insensitive(s, "dsse")
         || matches!(
             s,
             "BuildPolicy" | "ImageDigest" | "Artifact" | "Signed" | "Attested"
@@ -480,18 +516,29 @@ pub fn audit_level11_slsa_gate(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
-    if !has_slsa_context(parsed, skip_cfg_test) {
-        return Vec::new();
-    }
+    let slsa_ctx = has_slsa_context(parsed, skip_cfg_test);
     let mut findings = Vec::new();
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        if !findings.is_empty()
-            || !is_slsa_gate_fn(sig, block)
-            || block_has_slsa_crypto_verifier(block)
-        {
+        if block_has_slsa_crypto_verifier(block) {
             return;
         }
         let fn_name = sig.ident.to_string();
+        if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig) {
+            let detail = format!(
+                "slsa-caller-gate lint: function `{fn_name}` accepts caller-supplied boolean signature/verification bypass parameter `{param_name}: bool` without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature instead"
+            );
+            findings.push(SecurityAuditFinding {
+                audit: "level11_slsa_gate",
+                kind: "slsa_caller_gate",
+                line,
+                item_name: fn_name,
+                detail,
+            });
+            return;
+        }
+        if !slsa_ctx || !findings.is_empty() || !is_slsa_gate_fn(sig, block) {
+            return;
+        }
         let mut hit_line: Option<usize> = None;
         let _ = walk_block_prunable(block, true, |ev, _| {
             if hit_line.is_some() {

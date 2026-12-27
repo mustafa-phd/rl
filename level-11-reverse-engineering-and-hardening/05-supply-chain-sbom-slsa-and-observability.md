@@ -11,26 +11,26 @@
 **التشبيه:** قاعدة `Verify-Before-Parse` تشبه **فحص وزن الظرف وختم الشمع الرسمي عند البوابة قبل فتحه وقراءة ما بداخله**: أي ظرف مكسور الختم يُرفض مغلقًا فورًا؛ ويتوقف التشبيه لأن التوقيع السليم يثبت هوية المُصدِر فقط ولا يغني عن فحص حدود الحقول بعد فكّ الترميز.
 
 ```rust
-const MAX_PAYLOAD: usize = 64 * 1024;
-const MAX_FIELD_LEN: usize = 256;
-
-fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {
-    (payload.len() <= MAX_PAYLOAD).then_some(()).ok_or("payload exceeds 64 KiB cap")?;
-    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;
-    let text = std::str::from_utf8(payload).map_err(|_| "malformed canonical payload")?;
-    (text.len() <= MAX_FIELD_LEN).then_some(()).ok_or("canonical field exceeds cap")?;
-    Ok(text)
+// [خارجي: يتطلب حزمتي hmac و sha2]
+use hmac::{digest::KeyInit, Hmac, Mac};
+type HmacSha256 = Hmac<sha2::Sha256>;
+fn verify_and_decode<'a>(key: &[u8], body: &'a [u8], tag: &[u8]) -> Result<&'a str, &'static str> {
+    (body.len() <= 64 * 1024).then_some(()).ok_or("payload exceeds 64 KiB cap")?;
+    let m = HmacSha256::new_from_slice(key).map_err(|_| "invalid key")?;
+    m.chain_update(body).verify_slice(tag).map_err(|_| "invalid DSSE sig")?;
+    let text = std::str::from_utf8(body).map_err(|_| "malformed canonical payload")?;
+    (text.len() <= 256).then_some(text).ok_or("canonical field exceeds cap")
 }
-
-println!("bad={:?}", verify_and_decode(&[0xff, 0xfe], false));
-// bad=Err("invalid DSSE signature")
-println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
-// ok=Ok("builder=gha-slsa3")
+#[test] fn verify_before_parse() {
+    let tag = HmacSha256::new_from_slice(b"root").unwrap().chain_update(b"slsa3").finalize();
+    assert_eq!(verify_and_decode(b"root", &[0xff, 0xfe], &[0u8; 32]), Err("invalid DSSE sig"));
+    assert_eq!(verify_and_decode(b"root", b"slsa3", &tag.into_bytes()), Ok("slsa3"));
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص الدالة سقف الحجم (`MAX_PAYLOAD`) ثم صلاحية التوقيع (`sig_ok`) أولًا، فتُرفض البايتات الفاسدة `[0xff, 0xfe]` بخطأ التوقيع قبل وصولها أصلًا إلى `from_utf8`.
-2. بعد اجتياز بوابة التوقيع فقط، تفكّ `UTF-8` وتتحقق من سقف طول الحقل (`MAX_FIELD_LEN`) قبل إرجاع النص الصالح `Ok("builder=gha-slsa3")`.
+1. تفحص `verify_and_decode` سقف الحجم (`64 * 1024`) ثم تتحقّق تشفيريًا من وسم **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) عبر `verify_slice(tag)` بزمن ثابت باستخدام المفتاح المثبَّت `key` — بلا أي علم منطقي مُمرَّر من المستدعي — فتُرفض البايتات الفاسدة `[0xff, 0xfe]` بخطأ `"invalid DSSE sig"` قبل وصولها أصلًا إلى `from_utf8`.
+2. بعد اجتياز التحقّق التشفيري فقط، تفكّ `UTF-8` وتتحقّق من سقف طول الحقل (`256`) قبل إرجاع النص الصالح `Ok("slsa3")`.
 
 **حدود الملكية والترابط المنهجي:**
 

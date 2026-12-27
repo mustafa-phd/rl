@@ -10,9 +10,10 @@ Thin Python wrappers delegating to `syn` 2 AST passes in `ex-guard-audit`
 3. Reversible XOR/rotate vault key-leak & caller-string/bool SLSA gate guard:
    - Rejects `Vault`/`Hsm` signing/MAC methods using trivial reversible XOR + bit-rotate on a
      secret key (including `self.0`, local secret aliases, and `0xCAFE_1337`/`0xCAFE_BABE`).
-   - Rejects SLSA/provenance gate code that promotes an artifact to signed/attested/verified
-     solely by checking a caller-supplied boolean or `==`/`!=` string comparison without invoking
-     a cryptographic verifier.
+   - Rejects SLSA/DSSE/provenance/security gate code that promotes/decodes an artifact
+     using a caller-supplied boolean signature/verification bypass parameter (`sig_ok: bool`,
+     `signature_ok: bool`, `sig_valid: bool`, `mac_ok: bool`, `attest_ok: bool`, `dsse_ok: bool`,
+     etc.) or plain `==`/`!=` string comparison without invoking a cryptographic verifier.
 """
 
 from __future__ import annotations
