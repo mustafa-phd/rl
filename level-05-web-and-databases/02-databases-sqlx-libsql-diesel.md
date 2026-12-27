@@ -330,6 +330,10 @@ println!("after_early_exit: rollbacks={rollbacks}");
 // after_early_exit: rollbacks=1
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يخرج الحارس `_tx` من الكتلة `{ ... }` بينما `committed == false` فيستدعي المترجم `Drop::drop` تلقائيًا.
+2. يتحقق `drop` من `!self.committed` ويزيد عدّاد `rollbacks` إلى `1` لضمان التراجع الحتمي عند أي خروج مبكر.
+
 ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop` أي تراجع:
 
 ```rust

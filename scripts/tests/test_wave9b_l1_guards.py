@@ -128,13 +128,12 @@ class TestWave9BLevel1VerifierGuards(unittest.TestCase):
             "شرح العوامل.\n\n"
             "## مطابقة الأنماط بـ `match`\n\n"
             "شرح المطابقة.\n\n"
-            "## `Option<T>` و`Result<T, E>`\n\n"
-            "شرح النتيجة.\n\n"
             "```rust\n"
-            "fn parse_port(raw: &str) -> u16 {\n"
-            "    raw.parse::<u16>().unwrap_or(8080)\n"
+            "fn port_bytes() -> usize {\n"
+            "    std::mem::size_of::<u16>()\n"
             "}\n"
-            "assert_eq!(parse_port(\"443\"), 443);\n"
+            'println!("{}", port_bytes());\n'
+            "// 2\n"
             "```\n"
         )
         ped_errs, _, _ = self._run_l1_checks(L1_2_REL, bad_l1_2)
@@ -143,7 +142,7 @@ class TestWave9BLevel1VerifierGuards(unittest.TestCase):
             ped_errs,
         )
 
-        good_l1_2_inferred = bad_l1_2.replace("raw.parse::<u16>()", "raw.parse()")
+        good_l1_2_inferred = bad_l1_2.replace("std::mem::size_of::<u16>()", "2usize")
         ped_errs_ok, _, _ = self._run_l1_checks(L1_2_REL, good_l1_2_inferred)
         self.assertEqual(ped_errs_ok, [])
 
@@ -153,15 +152,14 @@ class TestWave9BLevel1VerifierGuards(unittest.TestCase):
             "شرح العوامل.\n\n"
             "## مطابقة الأنماط بـ `match`\n\n"
             "شرح المطابقة.\n\n"
-            "## `Option<T>` و`Result<T, E>`\n\n"
-            "شرح النتيجة.\n\n"
             "### صيغة Turbofish (`::<T>`)\n\n"
             "نشرح `::<T>` صراحةً قبل استخدامها.\n\n"
             "```rust\n"
-            "fn parse_port(raw: &str) -> u16 {\n"
-            "    raw.parse::<u16>().unwrap_or(8080)\n"
+            "fn port_bytes() -> usize {\n"
+            "    std::mem::size_of::<u16>()\n"
             "}\n"
-            "assert_eq!(parse_port(\"443\"), 443);\n"
+            'println!("{}", port_bytes());\n'
+            "// 2\n"
             "```\n"
         )
         ped_errs_explained, _, _ = self._run_l1_checks(L1_2_REL, good_l1_2_explained)

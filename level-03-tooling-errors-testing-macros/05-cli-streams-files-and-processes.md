@@ -94,6 +94,10 @@ let line = buf.strip_suffix(b"\n").map_or(buf.as_slice(), |s| s.strip_suffix(b"\
 assert!(line.len() <= max && line == b"12345");
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يقيّد `(&mut r).take((max + 2) as u64)` القراءة بـ `7` بايتات كحد أقصى (5 بايتات للمحتوى + `\r\n`) لمنع استنزاف الذاكرة (`OOM DoS`) عند غياب السطر الجديد.
+2. يجرّد `strip_suffix(b"\n")` ثم `strip_suffix(b"\r")` نهاية السطر بدقة ويتحقق أن طول `line` لا يتجاوز `max`.
+
 بالمقابل، انتبه لخطأ نسيان `buf.clear()` في حلقة `read_line`:
 
 ```rust

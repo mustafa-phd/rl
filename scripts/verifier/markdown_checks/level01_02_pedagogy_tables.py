@@ -26,6 +26,10 @@ from .bincode_ban_markdown import (
 
 _PEDAGOGICAL_L1_2_LOOP_RE = re.compile(r"\bloop\b")
 
+_PEDAGOGICAL_L1_2_STR_SLICE_RE = re.compile(r"&\s*(?:'[a-zA-Z_]\w*\s+)?str\b")
+
+_PEDAGOGICAL_L1_2_TRY_OP_RE = re.compile(r"\?")
+
 _PEDAGOGICAL_L1_3_OPTION_REF_RE = re.compile(r"\bOption\s*<\s*&")
 
 _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
@@ -180,7 +184,6 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 r"^#{2,3}\s+.*(?:\bloop\b|الحلقة اللانهائية|الحلقة المفتوحة)", re.I
             ),
             "match": re.compile(r"^##\s+.*(?:\bmatch\b|مطابقة الأنماط)", re.I),
-            "option_result": re.compile(r"^##\s+.*(?:Option|Result)", re.I),
             "named_blocks": re.compile(
                 r"^##\s+.*(?:الحلقات المُسمّاة|الكتل المُسمّاة)", re.I
             ),
@@ -194,19 +197,26 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             ),
             _PedagogySectionOrderRule(
                 "match",
-                "option_result",
-                "`Option`/`Result` section must appear AFTER the `match` section in Lesson 1.2",
-            ),
-            _PedagogySectionOrderRule(
-                "option_result",
                 "named_blocks",
-                "Named blocks section must appear AFTER the `Option`/`Result` section in Lesson 1.2",
+                "Named blocks section must appear AFTER the `match` section in Lesson 1.2",
             ),
         ),
         forbidden_code=(
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE,
                 "forbidden Level 2+ or Lesson 1.3 construct `{match}` used in Lesson 1.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_OPTION_RESULT_RE,
+                "unintroduced `Option`/`Result` construct `{match}` used in Lesson 1.2 before Enums (2.1)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_STR_SLICE_RE,
+                "unintroduced string slice `{match}` used in Lesson 1.2 before Borrowing & Slices (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_TRY_OP_RE,
+                "unintroduced `?` operator `{match}` used in Lesson 1.2 before Enums & `Result` (2.1)",
             ),
             _PedagogyConstructRule(
                 _PEDAGOGICAL_L1_2_STATIC_LIFETIME_RE,
@@ -248,13 +258,6 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 "match",
                 _PEDAGOGICAL_L1_2_MATCH_RE,
                 "`{match}` used before the `match` section in Lesson 1.2",
-                check_code=True,
-                check_prose=False,
-            ),
-            _PedagogyGatedRule(
-                "option_result",
-                _PEDAGOGICAL_L1_2_OPTION_RESULT_RE,
-                "`{match}` used before the `Option`/`Result` section in Lesson 1.2",
                 check_code=True,
                 check_prose=False,
             ),
