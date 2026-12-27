@@ -1,0 +1,41 @@
+#![forbid(unsafe_code)]
+
+//! Runnable server binary for Mini-CMS.
+//!
+//! Configuration environment variables:
+//! - `CMS_BIND_ADDR` (default: `127.0.0.1:3000`)
+//! - `CMS_DB_PATH` (default: `:memory:`)
+//! - `CMS_MEDIA_DIR` (default: `./data/media`)
+
+use std::sync::Arc;
+
+use mini_cms::db::CmsStore;
+use mini_cms::hooks::HookRegistry;
+use mini_cms::{CmsAppState, build_router};
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .init();
+
+    let bind_addr = std::env::var("CMS_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
+    let db_path = std::env::var("CMS_DB_PATH").unwrap_or_else(|_| ":memory:".to_string());
+    let media_dir = std::env::var("CMS_MEDIA_DIR").unwrap_or_else(|_| "./data/media".to_string());
+
+    let store = if db_path == ":memory:" {
+        CmsStore::open_in_memory().await?
+    } else {
+        CmsStore::open_file(&db_path).await?
+    };
+
+    let state = CmsAppState::try_new(Arc::new(store), media_dir, HookRegistry::new())?;
+    let app = build_router(state);
+
+    let listener = TcpListener::bind(&bind_addr).await?;
+    tracing::info!("mini-cms listening on http://{bind_addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
