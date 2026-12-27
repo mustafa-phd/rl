@@ -30,6 +30,7 @@ def _write_rs(path: pathlib.Path, content: str) -> None:
 def _seed_all_canonical_encoder_files(root: pathlib.Path, content: str = "pub fn ok() {}\n") -> None:
     for rel_posix in _CANONICAL_ENCODER_FILES:
         _write_rs(root / rel_posix, content)
+    _write_rs(root / "examples/secret-primitives/src/lib.rs", content)
 
 
 class TestWave10ALevel09ZeroAllocPreauthErrors(unittest.TestCase):
@@ -92,6 +93,7 @@ class TestWave10ACanonicalEncoderNoPanicsFailClosed(unittest.TestCase):
             "examples/level-09-crypto-pqc/src/aead/session/opener.rs",
             "examples/level-09-crypto-pqc/src/binary_vm/bounds.rs",
             "examples/token-primitives/src/jwt/claims_ref.rs",
+            "examples/secret-primitives/src/ct.rs",
             "examples/level-09-crypto-pqc/src/future_split_module.rs",
         )
         for rel_posix in split_targets:
@@ -127,6 +129,23 @@ class TestWave10ACanonicalEncoderNoPanicsFailClosed(unittest.TestCase):
             errors: list[str] = []
             verify_canonical_encoder_no_panics(root, errors)
             self.assertEqual(errors, [])
+
+    def test_secret_primitives_prod_unwrap_and_expect_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _seed_all_canonical_encoder_files(root)
+            target = "examples/secret-primitives/src/wrappers.rs"
+            _write_rs(
+                root / target,
+                "pub fn bad_secret_unwrap(v: Option<u8>) -> u8 {\n"
+                "    let _ = v.expect(\"boom\");\n"
+                "    v.unwrap()\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_canonical_encoder_no_panics(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all(target in err for err in errors), errors)
 
 
 class TestWave10AExerciseSecurityParityFailClosed(unittest.TestCase):

@@ -198,6 +198,58 @@ class TestWave10ALevel09Guards(unittest.TestCase):
             for sym in ("AES_GCM_TAG_LEN", "static_iv", "slot_id()", "self.highest_seq", "stream", "remaining"):
                 self.assertIn(sym, joined, f"Expected `{sym}` drift to be flagged, got:\n{joined}")
 
+    def test_walkthrough_parity_rejects_mismatched_arith_helpers_and_quoted_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "05-demo.md"
+            md.parent.mkdir(parents=True, exist_ok=True)
+            drifting = (
+                "### قسم تجريبي\n\n"
+                "```rust\n"
+                "fn earlier(a: u64, b: u64) -> Result<u64, &'static str> {\n"
+                "    let _ = a.saturating_sub(b);\n"
+                "    a.checked_add(b).ok_or(\"overflow\")\n"
+                "}\n"
+                "```\n\n"
+                "والآن دالة ثانية ضمن نفس القسم الفرعي:\n\n"
+                "```rust\n"
+                "fn step(x: u64, y: u64) -> Result<u64, &'static str> {\n"
+                "    if x >= y { return Err(\"full\"); }\n"
+                "    Ok(y - x)\n"
+                "}\n"
+                "```\n\n"
+                "**شرح خطوةً بخطوة:**\n"
+                "1. تحسب `step` الفرق عبر `saturating_sub` وتفحص الحد عبر `checked_add`.\n"
+                "2. عند الامتلاء تعيد الدالة الخطأ `\"overflow\"` بصفر انهيار.\n"
+            )
+            md.write_text(drifting, encoding="utf-8")
+            errors: list[str] = []
+            verify_walkthrough_identifier_parity(md, drifting, root, errors)
+            joined = "\n".join(errors)
+            for token in ("saturating_sub", "checked_add", '"overflow"'):
+                self.assertIn(
+                    token,
+                    joined,
+                    f"Expected `{token}` mismatch against preceding_rust[-1] to be flagged, got:\n{joined}",
+                )
+
+            aligned = (
+                "### قسم تجريبي\n\n"
+                "```rust\n"
+                "fn step(x: u64, y: u64) -> Result<u64, &'static str> {\n"
+                "    let d = y.saturating_sub(x);\n"
+                "    d.checked_add(1).ok_or(\"overflow\")\n"
+                "}\n"
+                "```\n\n"
+                "**شرح خطوةً بخطوة:**\n"
+                "1. تحسب `step` الفرق عبر `saturating_sub` وتفحص الحد عبر `checked_add`.\n"
+                "2. عند الامتلاء تعيد الدالة الخطأ `\"overflow\"` بصفر انهيار.\n"
+            )
+            md.write_text(aligned, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_walkthrough_identifier_parity(md, aligned, root, ok_errors)
+            self.assertEqual(ok_errors, [], f"Unexpected errors on aligned walkthrough:\n{ok_errors}")
+
     def test_live_level09_lessons_pass_all_wave10a_guards(self) -> None:
         l09_dir = REPO_ROOT / "level-09-networking-crypto-and-pqc"
         for md in sorted(l09_dir.glob("*.md")):

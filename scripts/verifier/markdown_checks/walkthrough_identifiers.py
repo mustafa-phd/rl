@@ -51,6 +51,23 @@ _RECEIVER_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\((.*
 _UPPER_CONST_SPAN_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
 
 
+_ARITH_HELPER_IDENTS: frozenset[str] = frozenset(
+    {"checked_add", "checked_sub", "saturating_add", "saturating_sub"}
+)
+
+
+_QUOTED_ERROR_LITERAL_RE = re.compile(r'^"([a-z][a-z0-9_-]*[a-z0-9])"$')
+
+
+_ERR_QUOTED_ERROR_LITERAL_RE = re.compile(r'^Err\(\s*"([a-z][a-z0-9_-]*[a-z0-9])"\s*\)$')
+
+
+_STR_ERROR_RESULT_RE = re.compile(r'(?:Err|ok_or|ok_or_else|map_err)\s*\([^)]*"')
+
+
+_EXAMPLE_PREFIX_RE = re.compile(r"(?:مثل|كـ|e\.g\.)\s*:?\s*$")
+
+
 _EXPLICIT_COMPANION_REF_RE = re.compile(
     r"(?:examples/|exercises/|\.rs\b|في\s+التنفيذ\s+الكامل|الحزمة\s+المرافقة|في\s+الملحق)"
 )
@@ -121,8 +138,7 @@ _IGNORED_WALKTHROUGH_IDENTS: frozenset[str] = frozenset(
         "is_ok", "is_err", "to_string", "into_iter", "iter", "iter_mut", "as_ref",
         "as_bytes", "as_str", "as_slice", "as_ptr", "as_mut_ptr", "from_utf8",
         "from_be_bytes", "from_le_bytes", "from_ne_bytes", "to_be_bytes", "to_le_bytes",
-        "wrapping_add", "wrapping_sub", "checked_add", "checked_sub", "saturating_add",
-        "saturating_sub", "black_box", "read_volatile", "write_volatile",
+        "wrapping_add", "wrapping_sub", "black_box", "read_volatile", "write_volatile",
         "is_power_of_two", "spawn_blocking", "trim_end_matches", "compare_exchange",
         "set_read_timeout",
         "catch_unwind", "align_offset", "compiler_fence", "size_of", "align_of",
@@ -242,14 +258,19 @@ def _check_preceding_snippet_local_parity(
     ln_no: int,
     raw: str,
     span: str,
+    match_start: int,
     preceding_body: str,
     preceding_idents: Set[str],
     preceding_lower: Set[str],
+    last_rust_body: str,
+    last_rust_idents: Set[str],
     has_companion_ref: bool,
+    wt_has_comp_ref: bool,
+    is_level09: bool,
     errors: List[str],
 ) -> None:
-    """Verify local `self.field`, `fn()`, `recv.method(...)`, and `CONST` citations directly
-    against the immediately preceding Rust snippet(s) without companion-crate fallback."""
+    """Verify local `self.field`, `fn()`, `recv.method(...)`, `CONST`, arithmetic helpers,
+    and quoted error literals directly against the immediately preceding Rust snippet."""
     s = span.strip()
     m_self = _SELF_FIELD_SPAN_RE.match(s)
     if m_self:
@@ -265,11 +286,29 @@ def _check_preceding_snippet_local_parity(
     if has_companion_ref:
         return
 
+    m_qerr = _QUOTED_ERROR_LITERAL_RE.match(s) or (
+        _ERR_QUOTED_ERROR_LITERAL_RE.match(s) if is_level09 else None
+    )
+    if (
+        m_qerr
+        and _STR_ERROR_RESULT_RE.search(last_rust_body)
+        and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
+    ):
+        lit = m_qerr.group(1)
+        if f'"{lit}"' not in last_rust_body:
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f'walkthrough cites quoted error literal `"{lit}"` which is absent from the '
+                "immediately preceding Rust snippet"
+            )
+        return
+
     m_call = _BARE_CALL_SPAN_RE.match(s)
     if m_call:
         fn_name = m_call.group(1)
         if (
             fn_name not in _IGNORED_WALKTHROUGH_IDENTS
+            and fn_name not in _ARITH_HELPER_IDENTS
             and fn_name != "main"
             and not re.search(rf"\b{re.escape(fn_name)}\s*\(", preceding_body)
         ):
@@ -283,6 +322,17 @@ def _check_preceding_snippet_local_parity(
     m_recv = _RECEIVER_CALL_SPAN_RE.match(s)
     if m_recv:
         recv, meth, args = m_recv.group(1), m_recv.group(2), m_recv.group(3)
+        if (
+            meth in _ARITH_HELPER_IDENTS
+            and (is_level09 or not wt_has_comp_ref)
+            and meth not in last_rust_idents
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough cites `{s}` whose arithmetic method `{meth}` is absent from the "
+                "immediately preceding Rust snippet"
+            )
+            return
         if re.search(rf"\.\s*{re.escape(meth)}\s*\(", preceding_body):
             if (
                 recv != "self"
@@ -388,6 +438,13 @@ def verify_walkthrough_identifier_parity(
             _IDENT_TOKEN_RE.findall("\n".join(b.body for b in preceding_rust))
         )
         preceding_lower: Set[str] = {tok.lower() for tok in preceding_idents}
+        last_rust_body = preceding_rust[-1].body
+        last_rust_idents: Set[str] = set(_IDENT_TOKEN_RE.findall(last_rust_body))
+        wt_has_comp_ref = any(
+            bool(_EXPLICIT_COMPANION_REF_RE.search(lines[ln - 1]))
+            for ln in range(wt_header_ln + 1, wt_end_ln)
+            if _STEP_LIST_ITEM_RE.match(lines[ln - 1])
+        )
 
         for ln_no in range(wt_header_ln + 1, wt_end_ln):
             raw = lines[ln_no - 1]
@@ -401,14 +458,30 @@ def verify_walkthrough_identifier_parity(
                     ln_no,
                     raw,
                     span,
+                    m.start(),
                     preceding_body,
                     preceding_idents,
                     preceding_lower,
+                    last_rust_body,
+                    last_rust_idents,
                     has_comp_ref,
+                    wt_has_comp_ref,
+                    is_level09,
                     errors,
                 )
                 for sym in _extract_walkthrough_identifiers(span):
                     if (
+                        sym in _ARITH_HELPER_IDENTS
+                        and not has_comp_ref
+                        and (is_level09 or not wt_has_comp_ref)
+                        and sym not in last_rust_idents
+                    ):
+                        errors.append(
+                            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                            f"walkthrough references `{sym}` (from `{span}`) which is absent "
+                            "from the immediately preceding Rust snippet"
+                        )
+                    elif (
                         is_level09
                         and not has_comp_ref
                         and "::" not in span
