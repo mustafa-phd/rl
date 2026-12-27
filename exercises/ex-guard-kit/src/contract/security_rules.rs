@@ -3,8 +3,27 @@
 
 #[cfg(feature = "mmio-guard")]
 use crate::mmio_guard::body_has_ufcs_ptr_volatile_call;
-use crate::symbol_shadow::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
+use crate::symbol_shadow::{
+    FnDefPolicy, check_fn_local_shadowing, check_std_use_shadowing, check_symbol_shadowing,
+};
 use ex_ast_core::ast::{FnBody, ParsedSource};
+
+const BLACK_BOX_STD_PATHS: &[&[&str]] = &[
+    &["core", "hint", "black_box"],
+    &["std", "hint", "black_box"],
+];
+
+fn check_black_box_shadowing(parsed: &ParsedSource, label: &str) -> Result<(), String> {
+    let guidance = "استدعِ `core::hint::black_box` أو `std::hint::black_box` مباشرةً.";
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &["black_box"],
+        FnDefPolicy::ForbidAllFnDefs,
+        guidance,
+    )?;
+    check_std_use_shadowing(parsed, label, "black_box", BLACK_BOX_STD_PATHS, guidance)
+}
 
 #[cfg(feature = "mmio-guard")]
 pub(crate) fn eval_volatile_mmio_fn(
@@ -14,10 +33,11 @@ pub(crate) fn eval_volatile_mmio_fn(
     intrinsic: &str,
     required_tainted_params: usize,
 ) -> Result<(), String> {
-    check_mmio_symbol_shadowing(
+    check_symbol_shadowing(
         parsed,
         label,
         &["read_volatile", "write_volatile"],
+        FnDefPolicy::ForbidAllFnDefs,
         "استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -89,7 +109,9 @@ pub(crate) fn eval_ct_eq_fn(
     label: &str,
     fn_name: &str,
 ) -> Result<(), String> {
+    check_black_box_shadowing(parsed, label)?;
     let body = parsed.unique_fn_body(label, fn_name)?;
+    check_fn_local_shadowing(&body, fn_name, &["black_box"])?;
     if parsed.fn_params_have_short_circuit_with_helpers(&body, &[]) {
         return Err(format!(
             "{fn_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.cmp()` أو دالة مساعدة قصيرة الدائرة) على المعاملات أو أسمائها البديلة"
@@ -116,7 +138,17 @@ pub(crate) fn eval_ct_eq_method(
     method_name: &str,
     delegate_fn: &str,
 ) -> Result<(), String> {
+    check_black_box_shadowing(parsed, label)?;
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &[delegate_fn],
+        FnDefPolicy::AllowUniqueTopLevelFn,
+        "استدعِ دالة المقارنة ثابتة الزمن القانونية مباشرةً دون تظليلها.",
+    )?;
     let body = parsed.unique_method_body(label, type_name, method_name)?;
+    let method_label = format!("{type_name}::{method_name}");
+    check_fn_local_shadowing(&body, &method_label, &["black_box", delegate_fn])?;
     if parsed.fn_params_have_short_circuit_with_helpers(&body, &[delegate_fn])
         || body.has_loop_early_exit()
         || body.contains_call(method_name)
@@ -166,10 +198,11 @@ pub(crate) fn eval_volatile_zeroize_fn(
     fn_name: &str,
     buf_param: &str,
 ) -> Result<(), String> {
-    check_mmio_symbol_shadowing(
+    check_symbol_shadowing(
         parsed,
         label,
         &["write_volatile", "compiler_fence"],
+        FnDefPolicy::ForbidAllFnDefs,
         "استدعِ `core::ptr::write_volatile` و`core::sync::atomic::compiler_fence` مباشرةً.",
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -196,9 +229,17 @@ pub(crate) fn eval_zeroize_drop_impl(
     type_name: &str,
     zeroize_fn: &str,
 ) -> Result<(), String> {
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &[zeroize_fn],
+        FnDefPolicy::AllowUniqueTopLevelFn,
+        "استدعِ دالة التصفير القانونية مباشرةً دون تظليلها.",
+    )?;
     let body = parsed
         .drop_impl_body(type_name)
         .ok_or_else(|| format!("تعذّر العثور على الدالة `{type_name}::drop` في `{label}`"))?;
+    check_fn_local_shadowing(&body, &format!("{type_name}::drop"), &[zeroize_fn])?;
     if body.contains_call("fill") {
         return Err(format!(
             "{type_name}::drop في `{label}` يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"
@@ -223,7 +264,19 @@ pub(crate) fn eval_pkce_ct_fn(
     fn_name: &str,
     allowed_ct_helpers: &[&str],
 ) -> Result<(), String> {
+    check_black_box_shadowing(parsed, label)?;
+    check_symbol_shadowing(
+        parsed,
+        label,
+        allowed_ct_helpers,
+        FnDefPolicy::ForbidAllFnDefs,
+        "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
+    )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
+    let mut local_guarded = Vec::with_capacity(allowed_ct_helpers.len() + 1);
+    local_guarded.push("black_box");
+    local_guarded.extend_from_slice(allowed_ct_helpers);
+    check_fn_local_shadowing(&body, fn_name, &local_guarded)?;
     if parsed.fn_params_have_short_circuit_with_helpers(&body, allowed_ct_helpers) {
         return Err(format!(
             "{fn_name} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة على المعاملات أو أسمائها البديلة أو عبر دالة مساعدة"
@@ -244,22 +297,120 @@ pub(crate) fn eval_pkce_ct_fn(
     Ok(())
 }
 
+const PAE_CHECKED_AND_PREALLOC_SYMS: &[&str] = &[
+    "checked_add",
+    "checked_mul",
+    "try_fold",
+    "with_capacity",
+    "try_reserve_exact",
+    "try_reserve",
+];
+const PAE_ALL_GUARDED_SYMS: &[&str] = &[
+    "pae_encoded_len",
+    "checked_add",
+    "checked_mul",
+    "try_fold",
+    "with_capacity",
+    "try_reserve_exact",
+    "try_reserve",
+];
+const PAE_PREALLOC_CALLS: &[&str] = &["with_capacity", "try_reserve_exact", "try_reserve"];
+
 pub(crate) fn eval_pae_overflow_guard(
     parsed: &ParsedSource,
     label: &str,
     fn_name: &str,
 ) -> Result<(), String> {
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &["pae_encoded_len"],
+        FnDefPolicy::AllowUniqueTopLevelFn,
+        "استدعِ الدالة القانونية `pae_encoded_len` مباشرةً دون تظليلها.",
+    )?;
+    check_symbol_shadowing(
+        parsed,
+        label,
+        PAE_CHECKED_AND_PREALLOC_SYMS,
+        FnDefPolicy::ForbidAllFnDefs,
+        "استدعِ دوال الحساب المفحوص والتخصيص المسبق القياسية مباشرةً دون تظليلها.",
+    )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
-    let has_checked_len = body.contains_call("pae_encoded_len")
-        || (body.contains_call("checked_add") && body.contains_call("checked_mul"))
-        || (body.contains_call("try_fold") && body.contains_call("checked_add"))
-        || (body.count_calls("checked_add") >= 2 && body.has_loop());
-    let has_prealloc = body.contains_call("with_capacity")
-        || body.contains_call("try_reserve_exact")
-        || body.contains_call("try_reserve");
-    if !(has_checked_len && has_prealloc) {
+    check_fn_local_shadowing(&body, fn_name, PAE_ALL_GUARDED_SYMS)?;
+    let params = body.param_names();
+    let Some(pieces_param) = params.first().map(String::as_str) else {
         return Err(format!(
-            "{fn_name} في `{label}` يجب أن تحسب الطول الإجمالي بأمان ضد الفيضان (عبر `pae_encoded_len` أو `checked_add`+`checked_mul` أو `try_fold` مع `checked_add`) وأن تخصّص المخزن مسبقًا عبر `with_capacity` أو `try_reserve_exact` أو `try_reserve`"
+            "{fn_name} في `{label}` يجب أن تستقبل معاملًا مُسمّى لتتبّع تدفّق أطوال القطع إلى الحساب المفحوص والتخصيص المسبق"
+        ));
+    };
+    let has_reachable_prealloc = PAE_PREALLOC_CALLS
+        .iter()
+        .any(|&c| body.contains_reachable_call_in_source(parsed, c));
+    let via_helper = body.contains_reachable_call_in_source(parsed, "pae_encoded_len")
+        && body.has_call_with_tainted_arg_preserving_len(
+            &["pae_encoded_len"],
+            &[pieces_param],
+            &[],
+            &[],
+        )
+        && body.has_call_with_tainted_arg_preserving_len(
+            PAE_PREALLOC_CALLS,
+            &[],
+            &["pae_encoded_len"],
+            &[],
+        );
+    let via_mul_add = body.contains_reachable_call_in_source(parsed, "checked_mul")
+        && body.contains_reachable_call_in_source(parsed, "checked_add")
+        && body.has_call_with_tainted_arg_preserving_len(
+            &["checked_mul"],
+            &[pieces_param],
+            &[],
+            &[],
+        )
+        && body.has_call_with_tainted_arg_preserving_len(
+            &["checked_add"],
+            &[pieces_param],
+            &[],
+            &[],
+        )
+        && body.has_call_with_tainted_arg_preserving_len(
+            PAE_PREALLOC_CALLS,
+            &[],
+            &["checked_add", "checked_mul"],
+            &[],
+        );
+    let via_try_fold = body.contains_reachable_call_in_source(parsed, "try_fold")
+        && body.contains_reachable_call_in_source(parsed, "checked_add")
+        && body.has_call_with_tainted_arg_preserving_len(&["try_fold"], &[pieces_param], &[], &[])
+        && body.has_call_with_tainted_arg_preserving_len(
+            &["checked_add"],
+            &[pieces_param],
+            &[],
+            &[],
+        )
+        && body.has_call_with_tainted_arg_preserving_len(
+            PAE_PREALLOC_CALLS,
+            &[],
+            &["try_fold", "checked_add"],
+            &[],
+        );
+    let via_loop_add = body.contains_reachable_call_in_loop_in_source(parsed, "checked_add")
+        && body.count_calls("checked_add") >= 2
+        && body.has_call_with_tainted_arg_preserving_len(
+            &["checked_add"],
+            &[pieces_param],
+            &[],
+            &[],
+        )
+        && body.has_call_with_tainted_arg_preserving_len(
+            PAE_PREALLOC_CALLS,
+            &[],
+            &["checked_add"],
+            &[],
+        );
+    if !(has_reachable_prealloc && (via_helper || via_mul_add || via_try_fold || via_loop_add)) {
+        return Err(format!(
+            "{fn_name} في `{label}` يجب أن تحسب الطول الإجمالي بأمان ضد الفيضان انطلاقًا من `{pieces_param}` في مسار قابل للوصول (عبر `pae_encoded_len` أو `checked_add`+`checked_mul` أو `try_fold` مع `checked_add`) وأن تمرّر الناتج فعليًا إلى `with_capacity` أو `try_reserve_exact` أو `try_reserve`"
         ));
     }
     Ok(())
@@ -272,8 +423,16 @@ pub(crate) fn eval_gateway_ct_flows(
     mac_producer: &str,
     pkce_field: &str,
 ) -> Result<(), String> {
-    let body = parsed.unique_fn_body(label, fn_name)?;
     let safe_ct_calls = ["ct_eq", "constant_time_eq", "ct_verify_pkce_s256_digest"];
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &safe_ct_calls,
+        FnDefPolicy::ForbidAllFnDefs,
+        "استدعِ دوال المقارنة ثابتة الزمن القانونية مباشرةً دون تظليلها.",
+    )?;
+    let body = parsed.unique_fn_body(label, fn_name)?;
+    check_fn_local_shadowing(&body, fn_name, &safe_ct_calls)?;
     if parsed.fn_has_short_circuit_with_helpers(
         &body,
         &[],
@@ -354,7 +513,15 @@ pub(crate) fn eval_positional_secret_ct_accum(
     fn_name: &str,
     secret_param_indices: &[usize],
 ) -> Result<(), String> {
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &["ct_eq", "constant_time_eq"],
+        FnDefPolicy::ForbidAllFnDefs,
+        "استدعِ دوال المقارنة ثابتة الزمن القانونية مباشرةً دون تظليلها.",
+    )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
+    check_fn_local_shadowing(&body, fn_name, &["ct_eq", "constant_time_eq"])?;
     let secret_names = body
         .resolve_positional_param_idents(secret_param_indices)
         .map_err(|reason| format!("{fn_name} في `{label}`: {reason}"))?;

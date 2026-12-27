@@ -143,13 +143,13 @@ impl<Domain: KeyDomain> SecretKey32<Domain> {
         self.0.as_bytes()
     }
 
-    /// يعير شريحة البايتات الخام.
-    pub fn as_slice(&self) -> &[u8] {
+    /// يعير شريحة البايتات الخام للاستخدام الداخلي داخل الحزمة فقط.
+    pub(crate) fn as_slice(&self) -> &[u8] {
         self.0.as_slice()
     }
 
-    /// يعير الغلاف الداخلي [`SecretKeyBytes<32>`] لتمريره إلى واجهات اشتقاق المفاتيح المحصَّنة دون نسخ.
-    pub const fn as_secret_bytes(&self) -> &SecretKeyBytes<32> {
+    /// يعير الغلاف الداخلي [`SecretKeyBytes<32>`] لواجهات اشتقاق المفاتيح الداخلية دون نسخ.
+    pub(crate) const fn as_secret_bytes(&self) -> &SecretKeyBytes<32> {
         self.0.as_secret_bytes()
     }
 
@@ -270,18 +270,45 @@ pub type ApiKeyPepper = SecretKey32<sealed_domains::ApiKeyPepperDomain>;
 /// // ❌ خطأ ترجمة: PasetoLocalKey مستثنى صراحةً من HmacKey
 /// let _ = compute_hs256_mac_framed(&paseto_key, &0i64.to_be_bytes(), &[b"nonce", b"body"]);
 /// ```
+///
+/// كما يمنع استخراج البايتات الخام أو [`SecretKeyBytes<32>`] من [`PasetoLocalKey`] خارج الحزمة
+/// لتفادي تجاوز فصل النطاقات وتوقيع `HS256` بمفتاح `PASETO`:
+///
+/// ```compile_fail,E0624
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة E0624: as_secret_bytes محصورة داخل الحزمة (pub(crate)) لمنع خلط النطاقات
+/// let _ = compute_hs256_mac(paseto_key.as_secret_bytes(), b"header.payload");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة E0277: &[u8; 32] لا يطبّق HmacKey لمنع تمرير بايتات PasetoLocalKey إلى HS256
+/// let _ = compute_hs256_mac(paseto_key.as_bytes(), b"header.payload");
+/// ```
+///
+/// ```compile_fail,E0624
+/// use token_primitives::PasetoLocalKey;
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة E0624: as_slice محصورة داخل الحزمة (pub(crate)) لمنع استخراج البايتات الخام
+/// let _ = paseto_key.as_slice();
+/// ```
 pub trait HmacKey: sealed::SealedHmacKey {}
 
 impl sealed::SealedHmacKey for Hs256Key {
     fn hmac_key_bytes(&self) -> &[u8] {
-        self.as_bytes()
+        self.as_slice()
     }
 }
 impl HmacKey for Hs256Key {}
 
 impl sealed::SealedHmacKey for ApiKeyPepper {
     fn hmac_key_bytes(&self) -> &[u8] {
-        self.as_bytes()
+        self.as_slice()
     }
 }
 impl HmacKey for ApiKeyPepper {}

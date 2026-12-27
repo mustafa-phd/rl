@@ -27,6 +27,8 @@ mod rust2024_and_l10_regressions;
 #[cfg(all(feature = "safety", feature = "taint"))]
 mod taint_and_branchless;
 #[cfg(all(feature = "safety", feature = "taint"))]
+mod wave16_shadow_and_pae;
+#[cfg(all(feature = "safety", feature = "taint"))]
 mod wave3a_regressions;
 #[cfg(all(feature = "safety", feature = "taint"))]
 mod wave6a_regressions;
@@ -67,6 +69,8 @@ pub fn run_all() {
     wave9c_regressions::run();
     #[cfg(all(feature = "safety", feature = "taint"))]
     wave9d_regressions::run();
+    #[cfg(all(feature = "safety", feature = "taint"))]
+    wave16_shadow_and_pae::run();
     #[cfg(all(
         feature = "safety",
         feature = "streaming",

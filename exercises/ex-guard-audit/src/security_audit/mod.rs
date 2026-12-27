@@ -53,7 +53,8 @@ pub use map_entry_lookup::audit_contains_key_before_insert;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
-    CrateStringAliasContext, audit_invariant_zeroize_guard, audit_token_issuer_secret,
+    CrateStringAliasContext, audit_invariant_zeroize_guard,
+    audit_invariant_zeroize_guard_with_context, audit_token_issuer_secret,
     audit_token_issuer_secret_with_context,
 };
 
