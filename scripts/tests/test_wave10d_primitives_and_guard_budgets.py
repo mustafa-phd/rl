@@ -199,6 +199,73 @@ class TestWave10DPrimitivesAndGuardBudgets(unittest.TestCase):
             verify_rust_guard_function_lengths(root, errors)
             self.assertEqual(errors, [])
 
+    def test_escape_html_and_safe_utf8_prefix_dedup_outside_redact_primitives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            dup = root / "examples" / "level-05-web-db" / "src" / "templates.rs"
+            dup.parent.mkdir(parents=True)
+            bad_code = (
+                "pub fn escape_html(s: &str) -> String { s.to_string() }\n"
+                "pub fn escape_html_text(s: &str) -> String { s.to_string() }\n"
+                "pub fn safe_utf8_prefix(s: &str, max: usize) -> &str { &s[..max.min(s.len())] }\n"
+            )
+            dup.write_text(bad_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(dup, bad_code, root, errors)
+            hits = [e for e in errors if "shared-primitive-dedup lint" in e]
+            self.assertEqual(len(hits), 3, hits)
+            self.assertTrue(any("escape_html" in h for h in hits))
+            self.assertTrue(any("escape_html_text" in h for h in hits))
+            self.assertTrue(any("safe_utf8_prefix" in h for h in hits))
+
+            # Re-exporting from redact_primitives passes cleanly
+            good_code = (
+                "pub use redact_primitives::escape_html;\n"
+                "pub use redact_primitives::safe_utf8_prefix;\n"
+            )
+            dup.write_text(good_code, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(dup, good_code, root, errors)
+            self.assertEqual([e for e in errors if "shared-primitive-dedup lint" in e], [])
+
+            # Canonical definitions inside examples/redact-primitives/ pass cleanly
+            canon = root / "examples" / "redact-primitives" / "src" / "html.rs"
+            canon.parent.mkdir(parents=True)
+            canon.write_text(bad_code, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(canon, bad_code, root, errors)
+            self.assertEqual([e for e in errors if "shared-primitive-dedup lint" in e], [])
+
+    def test_token_primitives_passthrough_wrapper_lint_flags_only_identical_forwards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            auth_rs = root / "examples" / "level-05-web-db" / "src" / "auth" / "jwt.rs"
+            auth_rs.parent.mkdir(parents=True)
+            bad_code = (
+                "pub fn verify_jwt_hs256(token: &str, key: &u8, policy: &u8) -> bool {\n"
+                "    token_primitives::verify_jwt_hs256(token, key, policy)\n"
+                "}\n"
+            )
+            auth_rs.write_text(bad_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(auth_rs, bad_code, root, errors)
+            hits = [e for e in errors if "shared-primitive-dedup lint" in e]
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("pass-through wrapper", hits[0])
+
+            # Non-trivial adapter binding default arguments passes cleanly
+            adapter_code = (
+                "pub fn sign_jwt_hs256(key: &u8, claims: &u8) -> bool {\n"
+                "    token_primitives::sign_jwt_hs256(key, None, Some(\"JWT\"), claims)\n"
+                "}\n"
+            )
+            auth_rs.write_text(adapter_code, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                auth_rs, adapter_code, root, errors
+            )
+            self.assertEqual([e for e in errors if "shared-primitive-dedup lint" in e], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,26 @@ fn safe_utf8_prefix_never_splits_multibyte_chars() {
 }
 
 #[test]
+fn escape_html_borrows_clean_inputs_and_escapes_five_metacharacters() {
+    let clean = "مرحبا Rust 2024 — safe text 123";
+    let borrowed = escape_html(clean);
+    assert!(matches!(borrowed, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(borrowed.as_ptr(), clean.as_ptr()));
+    assert_eq!(borrowed, clean);
+
+    let dirty = r#"<script>alert("xss" & 'pwnd')</script>"#;
+    let escaped = escape_html(dirty);
+    assert!(matches!(escaped, Cow::Owned(_)));
+    assert_eq!(
+        escaped,
+        "&lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;pwnd&#x27;)&lt;/script&gt;"
+    );
+
+    let trailing = "prefix & suffix";
+    assert_eq!(escape_html(trailing), "prefix &amp; suffix");
+}
+
+#[test]
 fn json_array_and_nested_sensitive_object_redaction() {
     let arr = redact_secrets(r#"{"secrets": ["s1", "s2"], "public": "ok"}"#);
     assert_eq!(arr, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);

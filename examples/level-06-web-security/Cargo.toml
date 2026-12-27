@@ -12,6 +12,7 @@ checksum-primitives = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
 graphql-guard-primitives = { workspace = true }
+redact-primitives = { workspace = true }
 secret-primitives = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

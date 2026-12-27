@@ -1,33 +1,23 @@
 //! الدرس 5.4: القوالب الآمنة (`HTML Auto-Escaping`) — ترميز محارف HTML الخاصة تلقائيًا
 //! (`&`, `<`, `>`, `"`, `'`) لمنع حقن السكربتات (`XSS`) دون الحاجة إلى محرك قوالب خارجي.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use axum::response::Html;
 
-/// يرمّز نصًا غير موثوق ليكون آمنًا داخل محتوى HTML وسمات HTML المقتبسة (`&`, `<`, `>`, `"`, `'`).
-pub fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
+/// يرمّز نصًا غير موثوق ليكون آمنًا داخل محتوى HTML وسمات HTML المقتبسة (`&`, `<`, `>`, `"`, `'`)
+/// بصفر تخصيصات للمدخلات النظيفة عبر [`redact_primitives::escape_html`].
+pub use redact_primitives::escape_html;
 
-/// نص مُرمَّز تلقائيًا لـ HTML (`HtmlEscaped`) يضمن عند الإنشاء عدم احتوائه على وسوم خام غير مُرمَّزة.
+/// نص مُرمَّز تلقائيًا لـ HTML (`HtmlEscaped`) يضمن عند الإنشاء عدم احتوائه على وسوم خام غير مُرمَّزة،
+/// ويستعير المدخل النظيف عبر `Cow<'a, str>` دون تخصيص على الكومة.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HtmlEscaped(String);
+pub struct HtmlEscaped<'a>(Cow<'a, str>);
 
-impl HtmlEscaped {
-    /// يرمّز النص الخام تلقائيًا ويغلّفه في [`HtmlEscaped`].
-    pub fn from_raw(raw: &str) -> Self {
+impl<'a> HtmlEscaped<'a> {
+    /// يرمّز النص الخام تلقائيًا ويغلّفه في [`HtmlEscaped`] دون تخصيص للمدخلات النظيفة.
+    pub fn from_raw(raw: &'a str) -> Self {
         Self(escape_html(raw))
     }
 
@@ -37,7 +27,7 @@ impl HtmlEscaped {
     }
 }
 
-impl fmt::Display for HtmlEscaped {
+impl fmt::Display for HtmlEscaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }

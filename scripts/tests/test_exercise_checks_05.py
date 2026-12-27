@@ -518,5 +518,61 @@ class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):
             self.assertTrue(any("impl EnvSecret::from_non_empty" in e for e in errors))
             self.assertTrue(any("fn zeroize_bytes" in e for e in errors))
 
+    def test_cross_level_anti_spoiler_flags_other_level_stubs_and_exempts_std_traits_and_nearmiss(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Level 2 lesson leaks a free fn and impl method from Level 9 exercise
+            self._seed_level_and_exercise(
+                root,
+                "level-02-domain-and-abstractions",
+                "exercises/ex-02-typestate/src",
+                "pub fn level2_helper() -> bool { true }\n",
+                "# Lesson 2.6b\n\n"
+                "```rust\n"
+                "fn ct_select(cond: bool, a: u32, b: u32) -> u32 { if cond { a } else { b } }\n"
+                "struct FixedBuf;\n"
+                "impl FixedBuf {\n"
+                "    fn push_byte(&mut self, _b: u8) {}\n"
+                "}\n"
+                "impl std::fmt::Display for FixedBuf {\n"
+                "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(\"ok\") }\n"
+                "}\n"
+                "```\n\n"
+                "```rust,compile_fail\n"
+                "fn ct_select(cond: bool, a: u32, b: u32) -> u32 { a }\n"
+                "```\n",
+                lesson_name="06b-typestate.md",
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-09-networking-crypto-and-pqc",
+                "exercises/ex-09-constant-time/src",
+                'pub fn ct_select(_c: bool, _a: u32, _b: u32) -> u32 { todo!("implement") }\n'
+                "pub struct FixedBuf;\n"
+                "impl FixedBuf {\n"
+                '    pub fn push_byte(&mut self, _b: u8) { todo!("implement") }\n'
+                "}\n"
+                "impl std::fmt::Display for FixedBuf {\n"
+                '    fn fmt(&self, _f: &mut std::fmt::Formatter<\'_>) -> std::fmt::Result { todo!("implement") }\n'
+                "}\n",
+                "# Lesson 9.2\n\n```rust\nfn safe_demo() -> u32 { 7 }\n```\n",
+                lesson_name="02-ct.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("06b-typestate.md:3:" in e and "fn ct_select" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("06b-typestate.md:3:" in e and "impl FixedBuf::push_byte" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("fmt" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()

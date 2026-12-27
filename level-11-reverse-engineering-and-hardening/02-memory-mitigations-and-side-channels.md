@@ -244,20 +244,23 @@ corrupt_rodata(b"CONST");
 
 ## توقّع النتيجة
 
-ما القيمة التي تُرجعها `ct_select(true, 10, 99)` و`ct_select(false, 10, 99)` بلا أي جملة `if`؟
+ما القيمة الست عشرية التي ينتجها القناع البتّي `0u32.wrapping_sub(flag as u32)` عند `true` وعند `false`، وما ناتج تطبيقه على القيمة `0x1234` بلا أي جملة `if`؟
 
 ```rust
-fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
-    let mask = 0u32.wrapping_sub(std::hint::black_box(cond as u32));
-    (a & mask) | (b & !mask)
+fn gate_value(allow: bool, val: u32) -> (u32, u32) {
+    let mask = 0u32.wrapping_sub(std::hint::black_box(allow as u32));
+    (mask, val & mask)
 }
-println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99));
+let (m_on, v_on) = gate_value(true, 0x1234);
+let (m_off, v_off) = gate_value(false, 0x1234);
+println!("on=({m_on:#010x},{v_on:#x}) off=({m_off:#010x},{v_off:#x})");
+// on=(0xffffffff,0x1234) off=(0x00000000,0x0)
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`10 | 99`**؛ عند `true` يصبح `mask = 0xFFFF_FFFF` فتمر `a`، وعند `false` يصبح `0` فتمر `b` كتمثيل تعليمي للاختيار بالقناع البتّي دون `if` في الشيفرة المصدرية.
+ستطبع **`on=(0xffffffff,0x1234) off=(0x00000000,0x0)`**؛ عند `true` يعطي طرح `1` من `0` بالالتفاف (`wrapping_sub`) قناع كلّ-واحدات (`0xFFFF_FFFF`) فيمرّ `val` عبر `&`، وعند `false` يعطي `0x0000_0000` فيصفّر الناتج دون أي فرع `if` في الشيفرة المصدرية.
 
 > **تنبيه إنتاجي:** القناع اليدوي تعليمي فقط لأن LLVM قد يُعيد إدخال فروع شرطية؛ في الإنتاج استخدم `subtle::Choice`/`ConditionallySelectable` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 

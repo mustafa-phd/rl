@@ -10,21 +10,19 @@
 
 **التشبيه:** تهريب `HTML` (`HTML Escaping`) يشبه **وضع رسالة زائر خلف زجاج عرض شفاف في متحف**: يستطيع الجميع قراءة كل حرف فيها (`<script>`) كنص عادي، لكن لا يمكن للرسالة أن تلمس أزرار القاعة أو تشغّل أوامر داخل المتصفح؛ ويتوقف التشبيه عندما تسمح للمستخدم بكتابة تنسيق غني مقصود (مثل `<b>` و`<p>`)، فعندها تحتاج إلى مُعقِّم صارم مثل `ammonia` بدل التهريب البسيط وحده.
 
-في الشيفرة التالية، نستقبل اسم المستخدم من الاستعلام ونمرّره عبر دالة `escape_html` قبل وضعه داخل استجابة `axum::response::Html`:
+لتحويل نص مستخدم إلى محتوى `HTML` آمن، نُرمّز المحارف الخمسة الخاصة بـ `HTML` إلى كيانات نصية (`&` ← `&amp;`، `<` ← `&lt;`، `>` ← `&gt;`، `"` ← `&quot;`، `'` ← `&#x27;`) مع البدء دائمًا بـ `&` حتى لا تُهرَّب الكيانات مرتين. في الشيفرة التالية، يستقبل خادم `Axum` اسم المستخدم من الاستعلام ويمرّره عبر `ammonia::clean_text` قبل وضعه داخل استجابة `axum::response::Html`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{extract::Query, response::Html, routing::get, Router};
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] } و ammonia = "4"]
+use axum::{Router, extract::Query, response::Html, routing::get};
 use std::collections::HashMap;
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        .replace('"', "&quot;").replace('\'', "&#x27;")
-}
 async fn greet(Query(q): Query<HashMap<String, String>>) -> Html<String> {
-    let name = escape_html(q.get("name").map_or("ضيف", String::as_str));
-    Html(format!("<h1>مرحبًا {name}</h1>"))
+    let raw = q.get("name").map_or("ضيف", String::as_str);
+    let safe_name = ammonia::clean_text(raw);
+    Html(format!("<h1>مرحبًا {safe_name}</h1>"))
 }
-#[tokio::main] async fn main() -> std::io::Result<()> {
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/greet", get(greet));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
@@ -34,13 +32,13 @@ async fn greet(Query(q): Query<HashMap<String, String>>) -> Html<String> {
 
 ```bash
 curl -sG --data-urlencode 'name=<script>alert(1)</script>' http://127.0.0.1:3000/greet
-# <h1>مرحبًا &lt;script&gt;alert(1)&lt;/script&gt;</h1>
+# <h1>مرحبًا &lt;script&gt;alert(1)&lt;&#47;script&gt;</h1>
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يستخرج المعالج `greet` معامل `name` من سلسلة الاستعلام عبر `Query<HashMap<String, String>>` ويوفّر قيمة افتراضية `"ضيف"`.
-2. تحوّل `escape_html` المحارف الخمسة الحساسة (`&` و`<` و`>` و`"` و`'`) إلى كيانات `HTML` آمنة، بدءًا من `&` حتى لا تُهرَّب الكيانات مرتين.
-3. يضبط النوع `Html<String>` ترويسة `Content-Type: text/html; charset=utf-8` ويعرض الصفحة بأمان دون تنفيذ أي وسوم حقن.
+2. تحوّل `ammonia::clean_text` محارف `HTML` الحساسة (`&`, `<`, `>`, `"`, `'`, `/`) إلى كيانات نصية آمنة دون تنفيذ أي وسم (وللمقارنة مع بدائية الترميز الصفر-تخصيص `Cow<'a, str>` في الحزمة المرجعية راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs)).
+3. يضبط النوع `Html<String>` ترويسة `Content-Type: text/html; charset=utf-8` ويعرض الصفحة بأمان ضد `XSS`.
 
 ---
 

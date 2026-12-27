@@ -192,28 +192,30 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
 2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
 3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود.
 
-ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة ملف تعريف الارتباط والترويسة ومطابقة وسم `MAC` للجلسة نفسها (توضيح تعليمي: `std::hint::black_box` لا يضمن زمنًا ثابتًا تشفيريًا في الإنتاج؛ استخدم **`subtle::ConstantTimeEq`** كما في القسم 3 أدناه):
+ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم تمرير مقارنة ملف تعريف الارتباط والترويسة ومطابقة وسم `MAC` عبر دالة مقارنة محقونة `ct_eq` (في الإنتاج تُمرَّر دالة مبنية على **`subtle::ConstantTimeEq`** كما في القسم 3 أدناه بدل كتابة حلقة يدوية):
 
 ```rust
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let d = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
-    a.len() == b.len() && std::hint::black_box(d) == 0
-}
-fn verify_csrf(sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String) -> bool {
+fn verify_csrf(
+    sid: &str, ck: &str, hdr: &str,
+    sign: fn(&str, &str) -> String,
+    ct_eq: fn(&[u8], &[u8]) -> bool,
+) -> bool {
     if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes()) { return false; }
     let Some((nonce, tag)) = hdr.split_once('.') else { return false };
     !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
 }
 let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
+let stub_eq = |a: &[u8], b: &[u8]| a == b; // اختبار فقط — للإنتاج: subtle::ConstantTimeEq
 let (tok, bad) = (format!("n1.{}", sign("s1", "n1")), format!("n1.{}", sign("", "n1")));
-assert!(verify_csrf("s1", &tok, &tok, sign) && !verify_csrf("s2", &tok, &tok, sign));
-assert!(!verify_csrf("", &bad, &bad, sign));
+assert!(verify_csrf("s1", &tok, &tok, sign, stub_eq));
+assert!(!verify_csrf("s2", &tok, &tok, sign, stub_eq));
+assert!(!verify_csrf("", &bad, &bad, sign, stub_eq));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `verify_csrf` أي `sid` فارغ وتقارن ملف تعريف الارتباط `ck` مع الترويسة `hdr` بزمن ثابت عبر `ct_eq`.
-2. تفصل `hdr.split_once('.')` الرمز إلى `(nonce, tag)` وتتحقق أن `nonce` غير فارغ.
-3. تعيد حساب التوقيع `sign(sid, nonce)` وتقارنه مع `tag` عبر `ct_eq`، فتسقط محاولات تزوير النطاق الفرعي وإعادة استخدام رمز جلسة أخرى.
+1. ترفض `verify_csrf` أي `sid` فارغ أولًا، ثم تفوّض مقارنة ملف تعريف الارتباط `ck` والترويسة `hdr` إلى المعامل المحقون `ct_eq`.
+2. تفصل `hdr.split_once('.')` الرمز إلى `(nonce, tag)` وتتحقق من عدم فراغ `nonce`.
+3. تعيد حساب التوقيع `sign(sid, nonce)` وتقارنه مع `tag` عبر `ct_eq` نفسه، فترفض تزوير النطاق الفرعي وإعادة استخدام رمز جلسة أخرى.
 
 ---
 

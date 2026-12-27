@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
-use redact_primitives::{LogLevel, is_sensitive_key, redact_secrets, safe_utf8_prefix};
+use redact_primitives::{
+    LogLevel, escape_html, is_sensitive_key, redact_secrets, safe_utf8_prefix,
+};
 use rl_alloc_counter::CountingAllocator;
 
 #[global_allocator]
@@ -39,4 +41,17 @@ fn clean_redaction_and_helpers_perform_zero_heap_allocations() {
         is_sensitive_key("AWS_SECRET_ACCESS_KEY")
     });
     assert!(sens);
+
+    let clean_html = "مرحبًا Rust 2024: safe profile bio without markup 123";
+    let escaped_clean = ALLOC.assert_zero_allocs("escape_html(clean)", || escape_html(clean_html));
+    assert!(matches!(escaped_clean, Cow::Borrowed(_)));
+    assert!(std::ptr::eq(escaped_clean.as_ptr(), clean_html.as_ptr()));
+
+    let dirty_html = r#"<script>alert("xss" & 'pwnd')</script>"#;
+    let escaped_dirty = escape_html(dirty_html);
+    assert!(matches!(escaped_dirty, Cow::Owned(_)));
+    assert_eq!(
+        escaped_dirty,
+        "&lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;pwnd&#x27;)&lt;/script&gt;"
+    );
 }
