@@ -5,6 +5,8 @@
 //!     `normalize_spaces`، `rle_encode`/`rle_decode` و[`RleDecodeError`].
 //!   - [`tx`]: آلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`)
 //!     ومدقّق التوقيع [`KeyedTxVerifier`].
+//!   - [`handshake`]: آلة حالة المصافحة المختومة `Session<Phase>` (`Disconnected` -> `Handshaking` -> `Authenticated`)
+//!     مع مدقّق المصادقة المملوك للخادم [`HandshakeVerifier`] عبر `HMAC-SHA256` بمقارنة ثابتة الزمن.
 //!   - `kani_proofs` (تحت `#[cfg(kani)]`): حزم البرهان الصوري لـ Kani وعقود الدوال.
 //!   - إعادة تصدير [`RingQueue`] وكل عناصر [`math_rle`] و[`tx`] من جذر الحزمة.
 //! - **مواصفات التحقق الاستنتاجي (`formal/`):** `verus_ring_buffer.rs` و `creusot_bounded_counter.rs`

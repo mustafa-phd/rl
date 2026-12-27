@@ -1,4 +1,4 @@
-//! الدرس 5.1 و 5.3: الجلسات الخادمية والموقَّعة (`Signed Server-Side Sessions`) —
+//! الدرس 5.4: الجلسات الخادمية والموقَّعة (`Signed Server-Side Sessions`) —
 //! ملفات تعريف ارتباط محصَّنة بسمات `HttpOnly` و`SameSite` (`Lax`/`Strict`) و`Secure`، توقيع `HMAC-SHA256`
 //! فوق `PAE` مع تحقق ثابت الزمن (`subtle::ConstantTimeEq`)، مخزن خادمي محدود السعة بـ `TTL`
 //! (`KeyedTtlStore`)، تدوير الجلسة لمنع تثبيت الجلسة (`Session Fixation`)، وإلغاء فوري عند تسجيل الخروج.

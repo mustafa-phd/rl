@@ -7,7 +7,7 @@
 - **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط)** عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`:
   - **المصادقة والوصول:** [`auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs)، [`modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)، و[`access.rs`](../examples/level-06-web-security/src/access.rs).
   - **الويب والبروتوكول:** [`csrf.rs`](../examples/level-06-web-security/src/csrf.rs)، [`injection.rs`](../examples/level-06-web-security/src/injection.rs)، و[`protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs).
-- **مختبر البداية (`Starter Lab` — 32 `#[test]`، 27 تمرينًا)** عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`:
+- **مختبر البداية (`Starter Lab` — 33 `#[test]`، 27 تمرينًا)** عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`:
   - **المصادقة والوصول والحقن:** [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، [`modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)، [`modern_auth/scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs)، و[`modern_auth/session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
   - **البروتوكولات والتوافر والمشروع:** [`protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs)، [`protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs)، و[`milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs).
 

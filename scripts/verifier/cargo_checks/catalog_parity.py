@@ -16,11 +16,14 @@ from .miri_block import (
 )
 
 _LESSON_FILE_NUM_RE = re.compile(r"^(\d{2})([a-z])?-")
+_LESSON_H1_HEADING_RE = re.compile(r"^#\s+(\d{1,2})\.(\d+)([بجد]?)(?=\s|$)")
 _LESSON_ID_RE = re.compile(r"(?<!\d)(\d{1,2})\.(\d+)([بجد]?)(?!\d)")
 _LESSON_RANGE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\.(\d+)([بجد]?)\s*[–-]\s*(?:\d{1,2}\.)?(\d+)([بجد]?)(?!\d)"
 )
 _PROC_MACRO_TRUE_RE = re.compile(r"(?m)^\s*proc-macro\s*=\s*true\b")
+_CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*feature\s*=")
+_DOC_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 _ARABIC_SUFFIX_MAP = {"b": "ب", "c": "ج", "d": "د"}
 _LEVEL_README_MOD_SUMMARY_EXEMPTIONS: Dict[str, frozenset[str]] = {
     "level-04-tokio": frozenset({"async_internals", "bft_dst", "blocking_isolation", "raft_dst"}),
@@ -52,12 +55,68 @@ def _collect_level_dirs(repo_root: pathlib.Path) -> Dict[str, pathlib.Path]:
     return out
 
 
+def _extract_crate_doc_outside_fences(lib_rs_text: str) -> str:
+    """Return top-level crate `//!` doc text with fenced rustdoc code blocks stripped."""
+    doc_lines: List[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in lib_rs_text.splitlines():
+        if not line.startswith("//!"):
+            continue
+        body = line[3:]
+        if body.startswith(" "):
+            body = body[1:]
+        body_stripped = body.lstrip()
+        if not in_fence:
+            fm = _DOC_FENCE_OPEN_RE.match(body_stripped)
+            if fm is not None:
+                in_fence = True
+                fence_char = fm.group(1)[0]
+                fence_len = len(fm.group(1))
+                continue
+            doc_lines.append(body)
+        elif re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", body_stripped):
+            in_fence = False
+            fence_char = ""
+            fence_len = 0
+    return "\n".join(doc_lines)
+
+
+def _extract_crate_doc_required_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
+    """Return unconditionally exported `pub mod` names in `lib.rs` (excluding `#[cfg(feature = ...)]`-gated shims)."""
+    if not lib_rs.is_file():
+        return set()
+    text = snapshot_read_text(lib_rs)
+    lines = text.splitlines()
+    sym_idx = symbol_index_via_audit(text)
+    out: Set[str] = set()
+    for m in sym_idx.mods:
+        if (
+            m.visibility != "pub"
+            or m.in_cfg_test
+            or m.in_fn_body
+            or m.is_deprecated
+        ):
+            continue
+        header_lines: List[str] = []
+        for ln in lines[max(0, m.start_line - 1) : m.end_line]:
+            header_lines.append(ln)
+            if re.search(rf"\bpub\s+mod\s+{re.escape(m.name)}\b", ln):
+                break
+        if _CFG_FEATURE_ATTR_RE.search("\n".join(header_lines)):
+            continue
+        out.add(m.name)
+    return out
+
+
 def verify_examples_reverse_pub_mod_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Verify every exported `pub mod` in `examples/level-*/src/lib.rs` is listed in
-    `examples/README.md` and its matching `level-*/README.md`."""
+    that file's `//!` crate docs (outside fenced code blocks), `examples/README.md`,
+    and its matching `level-*/README.md`."""
     examples_dir = repo_root / "examples"
     readme_path = examples_dir / "README.md"
     if not examples_dir.is_dir() or not readme_path.is_file():
@@ -81,9 +140,19 @@ def verify_examples_reverse_pub_mod_coverage(
         if lm is None:
             continue
         crate_name, level_num = crate_dir.name, lm.group(1)
-        pub_mods = _extract_crate_pub_mods(crate_dir / "src" / "lib.rs")
+        lib_rs = crate_dir / "src" / "lib.rs"
+        pub_mods = _extract_crate_pub_mods(lib_rs)
         if not pub_mods:
             continue
+
+        doc_text = _extract_crate_doc_outside_fences(snapshot_read_text(lib_rs))
+        for mod_name in sorted(_extract_crate_doc_required_pub_mods(lib_rs)):
+            if not re.search(rf"\b{re.escape(mod_name)}\b", doc_text):
+                errors.append(
+                    f"examples/{crate_name}/src/lib.rs: example-reverse-mod-parity lint: "
+                    f"exported `pub mod {mod_name}` in `examples/{crate_name}/src/lib.rs` "
+                    f"is missing from crate `//!` docs outside fenced code blocks"
+                )
 
         row_info = row_map.get(crate_name)
         if row_info is not None:
@@ -136,6 +205,17 @@ def verify_examples_lesson_range_parity(
             if fm is not None:
                 suf = _ARABIC_SUFFIX_MAP.get(fm.group(2) or "", "")
                 lmap[f"{lvl_int}.{int(fm.group(1))}{suf}"] = md.name
+            else:
+                for raw_line in snapshot_read_text(md).splitlines():
+                    stripped_h1 = raw_line.strip()
+                    if not stripped_h1:
+                        continue
+                    h1 = _LESSON_H1_HEADING_RE.match(stripped_h1)
+                    if h1 is not None and int(h1.group(1)) == lvl_int:
+                        lmap[f"{lvl_int}.{int(h1.group(2))}{h1.group(3)}"] = md.name
+                        break
+                    if stripped_h1.startswith("# "):
+                        break
         level_lessons[lvl_int] = lmap
 
     level_crates: Dict[str, List[str]] = {}
