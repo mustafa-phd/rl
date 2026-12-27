@@ -203,9 +203,8 @@ pub trait Layer<S> {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. لا يذكر أي من `Service` أو `Layer` اسم `Axum` ولا `tonic`؛ فالتجريد يعمل على أي طلب واستجابة.
-2. تستدعي البنية التحتية `poll_ready` أولًا لضمان وجود سعة (الضغط العكسي)، ثم تمرّر الطلب إلى `call`.
-3. تتيح `Layer::layer(inner)` كتابة طبقة وسيط واحدة وتشغيلها فورًا على `Axum` و `tonic` معًا.
+1. يحدّد النوع المرتبط `type Service;` نوع الخدمة الغلاف الناتجة عن لفّ الخدمة الداخلية `S` دون ذكر `Axum` أو `tonic`.
+2. تستقبل الدالة `layer(&self, inner: S)` الخدمة الداخلية وتعيدها مغلّفة بإعدادات الطبقة، ما يتيح كتابة طبقة وسيط واحدة وتشغيلها فورًا على `Axum` و `tonic` معًا.
 
 ## 4. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
 
@@ -248,8 +247,7 @@ impl PrefixLayer {
     fn try_new(raw: &str) -> Result<Self, PrefixError> {
         (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError)?;
         let t = raw.trim_end_matches('/');
-        let p = if t.is_empty() { String::new() }
-            else if t.starts_with('/') { t.into() } else { format!("/{t}") };
+        let p = if t.is_empty() || t.starts_with('/') { t.into() } else { format!("/{t}") };
         Ok(Self(p))
     }
 }

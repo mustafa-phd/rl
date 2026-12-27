@@ -207,24 +207,23 @@ assert_eq!(flags, vec!["tls"]);
 ```rust,lib
 #[macro_export]
 macro_rules! kv_spec {
-    (@munch $o:ident;) => {};
-    (@munch $o:ident; flag $k:ident; $($r:tt)*) => {
-        kv_spec!(@munch $o; set $k = true; $($r)*);
-    };
-    (@munch $o:ident; set $k:ident = $v:expr; $($r:tt)*) => {
+    (@m $o:ident;) => {};
+    (@m $o:ident; flag $k:ident; $($r:tt)*) => { kv_spec!(@m $o; set $k = true; $($r)*); };
+    (@m $o:ident; set $k:ident = $v:expr; $($r:tt)*) => {
         $o.push((stringify!($k), ($v).to_string()));
-        kv_spec!(@munch $o; $($r)*);
+        kv_spec!(@m $o; $($r)*);
     };
     ($($tokens:tt)*) => {{
         let mut entries = Vec::new();
-        kv_spec!(@munch entries; $($tokens)*);
-        entries }};
+        kv_spec!(@m entries; $($tokens)*);
+        entries
+    }};
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تطابق نقطة الدخول العامة `($($tokens:tt)*)` الاستدعاء وتُنشئ `entries` ثم تفوّضه إلى `@munch entries;`.
-2. تحوّل ذراع `flag` البند إلى `set $k = true;`، ثم تلتهم ذراع `set` كل بند وتدفعه إلى `entries` حتى حالة الأساس الفارغة `@munch $o:ident;`.
+1. تطابق نقطة الدخول العامة `($($tokens:tt)*)` الاستدعاء وتُنشئ `entries` ثم تفوّضه إلى `@m entries;`.
+2. تحوّل ذراع `flag` البند إلى `set $k = true;`، ثم تلتهم ذراع `set` كل بند وتدفعه إلى `entries` حتى حالة الأساس الفارغة `@m $o:ident;`.
 
 يوضّح المخطط التالي كيف يلتهم `kv_spec!` الرموز خطوةً بخطوة حتى الوصول إلى حالة الأساس:
 

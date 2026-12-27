@@ -478,9 +478,8 @@ println!("{}", record_visit(&hits, "Tariq"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تطابق `route_path` الزوج `(method, path)`: فتعيد `(200, "ok")` للمسار `/health`، وتستخرج الاسم بعد `/hello/` عبر `strip_prefix` مع رفض الاسم الفارغ بـ `filter(|s| !s.is_empty())`.
-2. أي مسار أو فعل غير مسجّل يسقط في الذراع `_` ويُعيد `(404, "not found")`.
-3. في الشريحة الثانية، تزيد `record_visit` العدّاد المشترك `hits` داخل `Arc<AtomicU64>` ذرّيًا عبر `fetch_add(1, Ordering::Relaxed)`، مما يحاكي `State<Arc<VisitCounter>>` في `Axum`.
+1. تزيد `record_visit` العدّاد المشترك `counter` داخل `Arc<AtomicU64>` ذرّيًا عبر `fetch_add(1, Ordering::Relaxed)` ثم تضيف `1` للحصول على رقم الزيارة الحالي، مما يحاكي `State<Arc<VisitCounter>>` في `Axum`.
+2. تعيد الدالة رسالة الترحيب المنسّقة لكل استدعاء (`visit #1` لـ `Nadia` ثم `visit #2` لـ `Tariq`) دون الحاجة إلى قفل `Mutex`.
 
 > **حزمة عملية:** راجع تطبيق `Axum` الكامل مع الاختبارات في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) ووحدة أنماط `REST` في [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs).
 

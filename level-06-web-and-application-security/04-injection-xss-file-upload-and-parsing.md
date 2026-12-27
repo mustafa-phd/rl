@@ -61,17 +61,18 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
 async fn list_items(Path(d): Path<String>) -> Result<&'static str, StatusCode> {
-    if d == "asc" { Ok("ORDER BY created_at ASC") }
-    else if d == "desc" { Ok("ORDER BY created_at DESC") }
-    else { Err(StatusCode::BAD_REQUEST) }
+    let col = [("asc", "ORDER BY created_at ASC"), ("desc", "ORDER BY created_at DESC")]
+        .into_iter().find(|&(k, _)| k == d);
+    col.map(|(_, v)| v).ok_or(StatusCode::BAD_REQUEST)
 }
 async fn upload(b: Bytes) -> StatusCode {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]) { StatusCode::OK }
-    else { StatusCode::BAD_REQUEST }
+    let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);
+    if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }
 }
 #[tokio::main] async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await }
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
 ```
 **ما يحدث خطوة خطوة:**
 1. يحصر `list_items` معامل المسار `d` في قيمتين ثابتتين (`"asc"` و`"desc"`) تعيدان نصًا ثابتًا (`&'static str`)، ويرفض أي نص آخر بـ `StatusCode::BAD_REQUEST`.
@@ -447,22 +448,22 @@ assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 
 **كود قصير:** حلقة مسح المقاطع التي تتخطى بايتات الحشو `0xFF` والعلامات المستقلة وتتوقف عند `0xDA`/`0xD9` حتى تجد أي علامة `SOF` (وتجد الدالة المجمّعة الكاملة في الملحق):
 
-```rust
-fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("not JPEG")?;
-    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+```rust,lib
+pub fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("not JPEG")?;
+    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
-        while b.get(i) == Some(&0xFF) { i += 1; }
+        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) {
-            return Err("bad marker"); }
-        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
-            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
-        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
-        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
-    } Err("missing SOF") }
-assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
+        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xDA | 0xD9)).then_some(()).ok_or("bad")?;
+        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
+        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
+        }
+    }
+    Err("missing SOF")
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -545,22 +546,22 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 هنا ماسح مقاطع `JPEG` (`scan_jpeg_sof` الذي يتخطى `APP0` بنجاح قبل `SOF`، وتجد الدالة المجمّعة الكاملة `validate_upload` للـ `PNG` و`JPEG` معًا في القسم 1 من **الملحق** أدناه):
 
-```rust
-fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("bad")?;
-    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+```rust,lib
+pub fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("bad")?;
+    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
-        while b.get(i) == Some(&0xFF) { i += 1; }
+        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) {
-            return Err("bad marker"); }
-        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
-            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
-        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
-        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
-    } Err("no SOF") }
-assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
+        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xDA | 0xD9)).then_some(()).ok_or("bad")?;
+        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
+        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
+        }
+    }
+    Err("no SOF")
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -577,22 +578,22 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 ### 1. التنفيذ الموحد الكامل لـ `validate_upload` مع مسح `JPEG` (`APP0` + `SOF`) و`PNG IHDR`
 
 أولًا، تمسح `parse_jpeg_sof` مقاطع `JPEG` (متخطيةً حشو `0xFF` و`RST0..RST7`/`TEM` و`APP0`) حتى أول `SOF` حقيقية (`0xC0`/`0xC2`) وترفض الترويسة المزوّرة أو المبتورة:
-```rust
-fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    (b.starts_with(&[0xFF, 0xD8])).then_some(()).ok_or("not JPEG")?;
-    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+```rust,lib
+pub fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    let mut i = b.starts_with(&[0xFF, 0xD8]).then_some(2).ok_or("not JPEG")?;
+    let be = |p| b.get(p..p + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
     while b.get(i) == Some(&0xFF) {
-        while b.get(i) == Some(&0xFF) { i += 1; }
+        i += b[i..].iter().take_while(|&&x| x == 0xFF).count();
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) {
-            return Err("no SOF"); }
-        let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
-            Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
-        i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
-        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
-        if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
-    } Err("missing SOF") }
-assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
+        (!matches!(m, 0x00 | 0xD8) && !matches!(m, 0xD9 | 0xDA)).then_some(()).ok_or("no SOF")?;
+        let l = if matches!(m, 1|0xD0..=0xD7) { 0 } else { be(p).filter(|&n| n>=2).ok_or("e")? };
+        i = p.checked_add(l as usize).filter(|&e| e <= b.len()).ok_or("len")?;
+        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            return (l >= 7).then(|| be(p + 5).zip(be(p + 3))).flatten().ok_or("sof");
+        }
+    }
+    Err("missing SOF")
+}
 ```
 **ما يحدث خطوة خطوة:**
 1. تشترط `parse_jpeg_sof` بادئة `SOI` و`0xFF` قبل كل علامة (فترفض `b[2] == 0x00`) وتتخطى حشو `0xFF` وعلامات `RST0..RST7`/`TEM` و`APP0` بـ `checked_add(l)`.

@@ -246,6 +246,7 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 **كود قصير:** تتبّع البايتات المضغوطة والمفكوكة بـ `saturating_add` ورفض تجاوز السقف أو النسبة:
 
 ```rust,lib
+#[allow(dead_code)]
 pub struct InflationGuard {
     max_bytes: u64,
     max_ratio: u64,
@@ -256,16 +257,36 @@ impl InflationGuard {
     pub fn new(max_bytes: u64, max_ratio: u64) -> Self {
         Self { max_bytes, max_ratio, compressed: 0, expanded: 0 }
     }
-    pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
-        let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
-        let ok = ne <= self.max_bytes && ne <= nc.max(1).saturating_mul(self.max_ratio);
-        ok.then(|| (self.compressed, self.expanded) = (nc, ne)).ok_or("ceiling") }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُخفي البنية `InflationGuard` حقول السقف والعدّادين عن الخارج فلا تُهيّأ إلا عبر `InflationGuard::new(max_bytes, max_ratio)`.
-2. تحسب `record` المجموعين `ne` و`nc` عبر `saturating_add` ولا تحدّث `(self.compressed, self.expanded)` إلا عند اجتياز سقف البايتات ونسبة التمدد معًا.
+2. تبدأ العدّادات `compressed` و`expanded` من الصفر لضمان تتبّع دقيق من أول دفعة.
+
+وعند استقبال كل دفعة، تحسب `record` المجموعين عبر `saturating_add` ولا تحدّث الحالة إلا بعد اجتياز السقف والنسبة معًا:
+
+```rust,lib
+pub struct InflationGuard {
+    max_bytes: u64,
+    max_ratio: u64,
+    compressed: u64,
+    expanded: u64,
+}
+impl InflationGuard {
+    pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
+        let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
+        let ok = ne <= self.max_bytes && ne <= nc.max(1).saturating_mul(self.max_ratio);
+        ok.then_some(()).ok_or("ceiling")?;
+        (self.compressed, self.expanded) = (nc, ne);
+        Ok(())
+    }
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحسب `record` المجموعين `ne` و`nc` عبر `saturating_add` لمنع فيضان `u64` وترفض الدفعة بـ `Err("ceiling")` فور تجاوز سقف البايتات أو نسبة التمدد.
+2. لا تحدّث `(self.compressed, self.expanded)` إلا بعد اجتياز الفحصين معًا، فتبقى الحالة متسقة عند الرفض.
 
 وهنا منطق `record_chunk` مع برهان قابل للتشغيل يثبت عدم تغيّر الحالة عند رفض تجاوز النسبة (`Err(2)`):
 

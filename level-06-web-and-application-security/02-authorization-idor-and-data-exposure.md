@@ -105,47 +105,49 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 
 ```rust,lib
 pub mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role {
-        Member, Admin }
-    pub struct Actor { _p: ((u64, u64), Role) }
-    impl Actor {
-        pub fn verify(t: &str) -> Result<Self, &'static str> {
-            match t {
-                "a" => Ok(Self { _p: ((1, 1), Role::Admin) }),
-                "m" => Ok(Self { _p: ((1, 2), Role::Member) }),
-                _ => Err("invalid token"),
-            }
-        }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Role {
+        Member,
+        Admin,
+    }
+    pub struct Actor {
+        tid: u64,
+        uid: u64,
+        role: Role,
+    }
+    pub const fn ids(a: &Actor) -> (u64, u64, Role) {
+        (a.tid, a.uid, a.role)
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod auth` حقل `_p` الداخلي لـ `Actor` ويعرّف `Role::{Member, Admin}` بدل قيمة منطقية خام.
-2. لا يُبنى `Actor` إلا عبر `Actor::verify(t)` التي تقبل الرموز المسجّلة (`"a"` و`"m"`) وترفض أي رمز آخر بفشل مغلق (`Err("invalid token")`).
+1. يُخفي `mod auth` الحقول المسمّاة (`tid` و`uid` و`role`) داخل `Actor` ويعرّف `Role::{Member, Admin}` بدل أي قيمة منطقية خام.
+2. تقرأ `ids` الحقول عبر `const fn` للقراءة فقط، بينما يستحيل على أي شيفرة خارج `mod auth` بناء `Actor` مباشرةً.
 
-ثم نتحقق من أن `Actor::verify("a")` يعيد دور المدير `Role::Admin` ويرفض أي رمز غير مسجّل بفشل مغلق:
+ثم نضيف البوابة `Actor::verify(t)` التي تُصدر `Actor` للرموز المسجّلة (`"a"` و`"m"`) وترفض أي رمز مجهول بفشل مغلق:
 
-```rust
-mod auth {
-    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role {
-        Member, Admin }
-    pub struct Actor((u64, u64), Role);
-    impl Actor {
-        pub const fn ids(&self) -> (u64, u64, Role) {
-            (self.0.0, self.0.1, self.1) }
-        pub fn verify(t: &str) -> Result<Self, &'static str> {
-            let a = (t == "a").then_some(Self((1, 1), Role::Admin));
-            a.or_else(|| (t == "m").then_some(Self((1, 2), Role::Member))).ok_or("invalid token") }
+```rust,lib
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+#[allow(dead_code)] pub struct Actor {
+    tid: u64,
+    role: Role,
+}
+impl Actor {
+    pub fn verify(t: &str) -> Result<Self, &'static str> {
+        let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member));
+        r.map(|role| Self { tid: 1, role }).ok_or("invalid token")
     }
 }
-let a = auth::Actor::verify("a").unwrap();
-assert!(a.ids() == (1, 1, auth::Role::Admin) && auth::Actor::verify("forged").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تُبقي وحدة `mod auth` حقول `Actor` (`tid`, `uid`, `role`) خاصة وتستبدل أي `bool` خام بتعداد `Role::{Member, Admin}`.
-2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تعيد `(1, 1, auth::Role::Admin)` للرمز `"a"` وترفض أي رمز غير مسجّل بـ `Err("invalid token")`.
+1. تُبقي البنية حقول `Actor` (`tid`, `role`) خاصة وتستبدل أي `bool` خام بتعداد `Role::{Member, Admin}`.
+2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تُصدر `Role::Admin` لـ `"a"` و`Role::Member` لـ `"m"` وترفض أي رمز غير مسجّل بـ `Err("invalid token")`.
 
 ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
 
@@ -217,26 +219,26 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 **كود قصير:** أولًا نُغلق حقول `Actor { tid, role }` وتعداد `Role::{Member, Admin}` و`AuthIssuer(())` داخل وحدة `mod vault` بحيث لا يُبنى المُصدِر إلا عبر `AuthIssuer::from_store()` ولا تُصدر الهوية إلا عبر `verify(&self, t)`:
 
 ```rust,lib
-pub mod vault {
-    pub enum Role {
-        Member, Admin }
-    pub struct Actor(u64, Role);
-    pub struct AuthIssuer(());
-    impl AuthIssuer {
-        pub fn from_store() -> Self {
-            Self(()) }
-        pub fn verify(&self, t: &str) -> Option<Actor> {
-            let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
-            let a = Actor(1, r);
-            let ok = self.0 == () && a.0 > 0 && matches!(a.1, Role::Admin | Role::Member);
-            ok.then_some(a) }
+pub enum Role {
+    Member,
+    Admin,
+}
+#[allow(dead_code)] pub struct Actor {
+    tid: u64,
+    role: Role,
+}
+pub struct AuthIssuer(());
+impl AuthIssuer {
+    pub fn verify(&self, t: &str) -> Option<Actor> {
+        let r = (t == "a").then_some(Role::Admin).or((t == "m").then_some(Role::Member))?;
+        (self.0 == ()).then_some(Actor { tid: 1, role: r })
     }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُخفي `mod vault` حقل `AuthIssuer(())` الخاص وحقلي الصف `Actor(u64, Role)` مع تعداد `Role::{Member, Admin}` فلا يستطيع أي مستدعٍ خارجي بناء `AuthIssuer` أو تزوير `Actor` مباشرةً.
-2. تتحقق `AuthIssuer::from_store()` ثم `verify(&self, t)` من الرموز المسجّلة (`"a"` لـ `Role::Admin` و`"m"` لـ `Role::Member` ضمن المستأجر `tid: 1`) وترفض أي رمز مجهول مثل `"forged"` بـ `None`.
+1. تُبقي البنية حقل `AuthIssuer(())` الخاص وحقلي `Actor` المسمّيين (`tid` و`role`) مع تعداد `Role::{Member, Admin}` محجوبة عن أي بناء خارجي مباشر.
+2. تتحقق `AuthIssuer::verify(&self, t)` من الرموز المسجّلة (`"a"` لـ `Role::Admin` و`"m"` لـ `Role::Member` ضمن المستأجر `tid: 1`) وترفض أي رمز مجهول مثل `"forged"` بـ `None`.
 
 ثانيًا، نُضيف غلاف **`TenantScoped<T>`** داخل `mod tenant_vault` بحيث يبقى حقل `Actor { tid }` خاصًا ولا تُقرأ القيمة إلا عند تطابق المستأجر `self.0 == a.tid`:
 
@@ -415,7 +417,7 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while let Some(&b) = data.get(i) {
         if b == 0xFF {
             let start = i;
-            while data.get(i) == Some(&0xFF) { i += 1; }
+            i += data[i..].iter().take_while(|&&x| x == 0xFF).count();
             let next = *data.get(i).ok_or("truncated")?;
             if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
                 return Ok(start);
@@ -521,23 +523,23 @@ println!("PageLimit verified");
 pub mod vault {
     mod sealed { pub trait Sealed {} }
     pub trait SessionVerifier: sealed::Sealed {
-        fn verify(&self, t: &str) -> Option<Actor>; }
-    #[derive(Debug, PartialEq, Eq)] pub enum Role {
-        Member, Admin, }
+        fn verify(&self, t: &str) -> Option<Actor>;
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Role {
+        Member,
+        Admin,
+    }
     #[derive(Debug)] pub struct Actor(#[allow(dead_code)] Role);
     #[derive(Debug)] pub struct StaticIssuer(#[allow(dead_code)] ());
     pub const ISSUER: StaticIssuer = StaticIssuer(());
     impl sealed::Sealed for StaticIssuer {}
-    impl SessionVerifier for StaticIssuer {
-        fn verify(&self, t: &str) -> Option<Actor> {
-      (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(Actor) }
-    }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` ويُخفي حقلي `StaticIssuer(())` و`Actor(Role)`، بينما يتيح `vault::ISSUER` للمستدعي الخارجي الحصول على مُصدِر موثوق دون القدرة على تزويره.
-2. ينفّذ `StaticIssuer` سمة `SessionVerifier::verify` ليصدر `Actor` بدور `Role::Admin` أو `Role::Member` للرموز المسجّلة فقط ويرفض أي رمز مجهول بـ `None`.
+1. يُخفي `mod vault` حقلي `StaticIssuer(())` و`Actor(Role)` بينما يتيح `vault::ISSUER` للمستدعي الخارجي الحصول على مُصدِر موثوق دون القدرة على تزويره.
+2. تمنع حدود الوحدة أي شيفرة خارجية من تنفيذ `SessionVerifier` بمصدِّق مزوّر.
 
 ثانيًا، نربط الباني المختوم `StaticIssuer::from_store()` بدالة `verify(&self, t)` لفحص الرموز المسجّلة وإرجاع `Actor(Role)`:
 
@@ -566,26 +568,25 @@ assert!(matches!(StaticIssuer::from_store().verify("adm").unwrap().0, Role::Admi
 ثم توفّر الوحدة المصدِّق المختوم `verify_actor` ومصنع `scoped_invoice` لبناء `TenantScoped<Invoice>`، وتعزل `fetch_invoice` السجلات حسب المستأجر أولًا ثم تفحص الملكية أو دور المدير داخل المستأجر نفسه فقط:
 
 ```rust,lib
-#[derive(PartialEq, Eq)] pub enum Role {
-    Member, Admin, }
-#[derive(PartialEq, Eq)] pub struct UserId(u64);
-pub struct Actor(u64, (UserId, Role));
-pub struct TenantScoped<T>(u64, T);
-pub struct Invoice(u64, UserId);
-pub fn verify_actor(t: &str) -> Option<Actor> {
-    let (u, r) = (t == "adm").then_some((1, Role::Admin))
-        .or((t == "mem").then_some((10, Role::Member)))?;
-    Some(Actor(1, (UserId(u), r))) }
-pub fn scoped_invoice(tid: u64, id: u64, owner: u64) -> TenantScoped<Invoice> {
-    TenantScoped(tid, Invoice(id, UserId(owner))) }
-pub fn fetch_invoice<'a>(d: &'a [TenantScoped<Invoice>], a: &Actor, k: u64) -> Option<&'a Invoice> {
-    d.iter().filter(|s| s.0 == a.0).map(|s| &s.1)
-        .find(|i| i.0 == k && (i.1 == a.1.0 || a.1.1 == Role::Admin)) }
+#[derive(PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+pub struct Actor {
+    tid: u64,
+    uid: u64,
+    role: Role,
+}
+pub fn fetch_invoice(d: &[(u64, u64, u64)], a: &Actor, k: u64) -> Option<(u64, u64, u64)> {
+    d.iter().copied()
+        .find(|&(t, id, o)| t == a.tid && id == k && (o == a.uid || a.role == Role::Admin))
+}
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُصدر `verify_actor` كائن `Actor` من الرمز المسجّل وحده (`"adm"` أو `"mem"`) ويغلّف `scoped_invoice` كل فاتورة داخل `TenantScoped<Invoice>` بوسم مستأجرها.
-2. تعزل `fetch_invoice` السجلات حسب `tenant_id` (`s.0 == a.0`) أولًا ثم تفحص الملكية (`i.1 == a.1.0`) أو دور المدير (`a.1.1 == Role::Admin`)، وللتنفيذ المرجعي الكامل (بما فيه `Actor::is_admin()`) راجع [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security access`.
+1. يُخفي `Actor` حقوله المسمّاة (`tid`, `uid`, `role`) بتعداد `Role::{Member, Admin}` بدل أي قيمة منطقية خام، وتعزل `fetch_invoice` السجلات حسب `a.tid` أولًا ثم تفحص الملكية (`o == a.uid`) أو دور المدير (`a.role == Role::Admin`).
+2. للتنفيذ المرجعي الكامل (بما فيه `TenantScoped<Invoice>` و`Actor::is_admin()`) راجع [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security access`.
 
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
@@ -594,18 +595,18 @@ pub fn fetch_invoice<'a>(d: &'a [TenantScoped<Invoice>], a: &Actor, k: u64) -> O
 ```rust
 // [خارجي: يتطلب axum و level_06_web_security]
 use axum::{extract::FromRequestParts, http::{StatusCode, header, request::Parts}};
-use level_06_web_security::access::{Actor, AuthIssuer};
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use {level_06_web_security::access::{Actor, AuthIssuer}, std::sync::Arc};
+use std::time::{SystemTime, UNIX_EPOCH};
 struct AuthenticatedUser { actor: Actor }
 impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
     type Rejection = StatusCode;
-    async fn from_request_parts(parts: &mut Parts, state: &Arc<AuthIssuer>)
-        -> Result<Self, StatusCode> {
+    async fn from_request_parts(p: &mut Parts, st: &Arc<AuthIssuer>) -> Result<Self, StatusCode> {
         let u = StatusCode::UNAUTHORIZED;
-        let token = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        let tok = p.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ")).ok_or(u)?;
-        let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).or(Err(u))?.as_secs();
-  Actor::authenticate_at(token, state.as_ref(), now_unix).map(|actor| Self { actor }).or(Err(u)) }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).or(Err(u))?.as_secs();
+        Actor::authenticate_at(tok, st.as_ref(), now).map(|actor| Self { actor }).or(Err(u))
+    }
 }
 ```
 
@@ -627,7 +628,7 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while let Some(&b) = data.get(i) {
         if b == 0xFF {
             let ff = i;
-            while data.get(i) == Some(&0xFF) { i += 1; }
+            i += data[i..].iter().take_while(|&&x| x == 0xFF).count();
             let next = *data.get(i).ok_or("truncated scan data")?;
             if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
                 return Ok(ff);

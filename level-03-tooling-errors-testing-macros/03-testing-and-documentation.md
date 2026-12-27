@@ -299,15 +299,15 @@ trait Store {
     fn get(&self, k: &str) -> Option<u32>;
 }
 fn get_or_zero(s: &dyn Store, k: &str) -> u32 {
-    s.get(k).unwrap_or(0) }
+    s.get(k).unwrap_or(0)
+}
 struct MemStore;
 impl Store for MemStore {
     fn get(&self, k: &str) -> Option<u32> {
         (k == "hits").then_some(42)
     }
 }
-#[test]
-fn get_or_zero_handles_hit_and_miss() {
+#[test] fn get_or_zero_handles_hit_and_miss() {
     assert!(get_or_zero(&MemStore, "hits") == 42 && get_or_zero(&MemStore, "miss") == 0);
 }
 ```

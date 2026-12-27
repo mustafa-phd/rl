@@ -450,20 +450,20 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 
 ```rust
 let (mut cur, mut used, mut revoked) = ("rt_1", std::collections::HashSet::new(), false);
-let mut rotate = |presented, next| {
-    if revoked { "family_revoked" }
-    else if used.contains(presented) {
+let mut rotate = |presented, next| match () {
+    _ if revoked => "family_revoked",
+    _ if used.contains(presented) => {
         revoked = true;
         "reuse_detected_revoked_all"
-    } else if presented != cur { "invalid_token" }
-    else {
+    }
+    _ if presented != cur => "invalid_token",
+    _ => {
         used.insert(presented);
         cur = next;
         "rotated"
     }
 };
-let (a, b, c) = (rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
-println!("{a} | {b} | {c}");
+println!("{} | {} | {}", rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
 ```
 
 <details><summary>تحقق من توقعك</summary>
