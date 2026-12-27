@@ -2,13 +2,21 @@
 //! التحقق التشفيري من سلسلة ثقة `DNSSEC`، وذاكرة التخزين المؤقت الطرفية `CDN`.
 
 use crate::ip_link::Ipv4Cidr;
-use secret_primitives::constant_time_eq;
-use secret_primitives::hmac_framing::{finalize_hmac_digest, init_hmac_sha256};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use thiserror::Error;
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
+
+mod dnssec;
+mod ed25519;
+
+pub use dnssec::{
+    DnssecRrset, DnssecSigningKey, DnssecState, UnverifiedDnssec, VerifiedDnssec,
+    compute_ds_digest, verify_dnssec_chain,
+};
+pub use ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
 
 const MAX_DNS_NAME_LEN: usize = 255;
 const MAX_DNS_LABEL_LEN: usize = 63;
@@ -23,12 +31,16 @@ const DEFAULT_EDGE_IN_FLIGHT_TTL_SECS: u64 = 30;
 pub enum RoutingEdgeError {
     #[error("no eligible BGP path (all routes dropped by loop or RPKI Invalid check)")]
     NoEligibleBgpPath,
+    #[error("BGP candidate routes do not share the same destination prefix")]
+    MixedBgpPrefixes,
     #[error("no healthy Anycast PoP available")]
     NoHealthyAnycastPop,
     #[error("DNS packet truncated at offset {offset}")]
     DnsTruncated { offset: usize },
-    #[error("DNS compression pointer loop detected at offset {offset}")]
+    #[error("DNS compression pointer loop or forward jump detected at offset {offset}")]
     DnsCompressionLoop { offset: usize },
+    #[error("DNS label contains forbidden dot or control character")]
+    InvalidDnsLabel,
     #[error("DNS label or name length limit exceeded")]
     DnsNameTooLong,
     #[error("DNSSEC DS digest mismatch between parent and child DNSKEY")]
@@ -94,35 +106,77 @@ pub fn validate_rpki_roa(prefix: Ipv4Cidr, origin_asn: u32, roas: &[RoaRecord]) 
     }
 }
 
-/// يختار أفضل مسار `BGP` بعد رفض حلقات `AS-PATH` وإسقاط المسارات المرفوضة بـ `RPKI Invalid`.
+fn cmp_bgp_without_med(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
+    b.local_pref
+        .cmp(&a.local_pref)
+        .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
+        .then_with(|| a.origin.cmp(&b.origin))
+        .then_with(|| a.peer_id.cmp(&b.peer_id))
+}
+
+fn cmp_bgp_within_neighbor_as(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
+    b.local_pref
+        .cmp(&a.local_pref)
+        .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
+        .then_with(|| a.origin.cmp(&b.origin))
+        .then_with(|| a.med.cmp(&b.med))
+        .then_with(|| a.peer_id.cmp(&b.peer_id))
+}
+
+/// يختار أفضل مسار `BGP` حتميًا وفق `RFC 4271` و`RFC 3345` بصفر تخصيص:
+/// يرفض البادئات المختلطة، وحلقات `AS-PATH`، و`RPKI Invalid`، ثم يختار الفائز بكل جوار `AS`
+/// وفق `MED` أولًا، ويقارن الفائزين بين الأنظمة المستقلة المختلفة دون `MED`.
 pub fn select_best_bgp_path<'a>(
     local_asn: u32,
     candidates: &'a [BgpRoute],
     roas: &[RoaRecord],
 ) -> Result<&'a BgpRoute, RoutingEdgeError> {
-    candidates
-        .iter()
-        .filter(|route| !route.as_path.contains(&local_asn))
-        .filter(|route| {
-            route.as_path.last().is_some_and(|&origin| {
+    let Some(first) = candidates.first() else {
+        return Err(RoutingEdgeError::NoEligibleBgpPath);
+    };
+    if candidates.iter().any(|r| r.prefix != first.prefix) {
+        return Err(RoutingEdgeError::MixedBgpPrefixes);
+    }
+
+    let is_eligible = |route: &BgpRoute| -> bool {
+        !route.as_path.contains(&local_asn)
+            && route.as_path.last().is_some_and(|&origin| {
                 validate_rpki_roa(route.prefix, origin, roas) != RpkiState::Invalid
             })
-        })
-        .min_by(|a, b| {
-            b.local_pref
-                .cmp(&a.local_pref)
-                .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
-                .then_with(|| a.origin.cmp(&b.origin))
-                .then_with(|| {
-                    if a.as_path.first() == b.as_path.first() {
-                        a.med.cmp(&b.med)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then_with(|| a.peer_id.cmp(&b.peer_id))
-        })
-        .ok_or(RoutingEdgeError::NoEligibleBgpPath)
+    };
+
+    let mut best: Option<&'a BgpRoute> = None;
+    for (idx, route) in candidates.iter().enumerate() {
+        if !is_eligible(route) {
+            continue;
+        }
+        let neighbor_as = route.as_path.first().copied();
+        let beaten_in_group = candidates.iter().enumerate().any(|(other_idx, other)| {
+            if other_idx == idx
+                || !is_eligible(other)
+                || other.as_path.first().copied() != neighbor_as
+            {
+                return false;
+            }
+            match cmp_bgp_within_neighbor_as(other, route) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Equal => other_idx < idx,
+                std::cmp::Ordering::Greater => false,
+            }
+        });
+        if beaten_in_group {
+            continue;
+        }
+        best = match best {
+            None => Some(route),
+            Some(current) => match cmp_bgp_without_med(route, current) {
+                std::cmp::Ordering::Less => Some(route),
+                _ => Some(current),
+            },
+        };
+    }
+
+    best.ok_or(RoutingEdgeError::NoEligibleBgpPath)
 }
 
 /// نقطة حضور طرفية (`PoP`) في شبكة `Anycast`.
@@ -185,7 +239,10 @@ pub fn decode_dns_qname_into<'a>(
             if target >= packet.len() {
                 return Err(RoutingEdgeError::DnsTruncated { offset: target });
             }
-            if visited[..visited_len].contains(&target) || jumps >= MAX_DNS_POINTER_JUMPS {
+            if target >= offset
+                || visited[..visited_len].contains(&target)
+                || jumps >= MAX_DNS_POINTER_JUMPS
+            {
                 return Err(RoutingEdgeError::DnsCompressionLoop { offset: target });
             }
             visited[visited_len] = target;
@@ -212,6 +269,9 @@ pub fn decode_dns_qname_into<'a>(
         let slice = packet
             .get(offset + 1..end)
             .ok_or(RoutingEdgeError::DnsTruncated { offset })?;
+        if slice.iter().any(|&b| b == b'.' || b < 0x20 || b == 0x7F) {
+            return Err(RoutingEdgeError::InvalidDnsLabel);
+        }
         let _ = std::str::from_utf8(slice).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
         if out_len > 0 {
             if out_len >= out_buf.len() {
@@ -243,83 +303,19 @@ pub fn decode_dns_qname(
     Ok((name.to_owned(), next_after_name))
 }
 
-fn stream_ascii_lowercase(mut feed: impl FnMut(&[u8]), input: &str) {
-    let mut chunk = [0u8; 64];
-    for slice in input.as_bytes().chunks(chunk.len()) {
-        for (dst, &src) in chunk.iter_mut().zip(slice.iter()) {
-            *dst = src.to_ascii_lowercase();
-        }
-        feed(&chunk[..slice.len()]);
-    }
-}
-
-/// يحسب خلاصة سجل `DS` (`SHA-256`) بالتدفق المباشر لأحرف المنطقة الصغيرة بصفر تخصيص.
-pub fn compute_ds_digest(zone_name: &str, dnskey_bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    stream_ascii_lowercase(|b| hasher.update(b), zone_name);
-    hasher.update([0u8]);
-    hasher.update(dnskey_bytes);
-    hasher.finalize().into()
-}
-
-/// يوقّع مجموعة سجلات `RRset` بتوقيع `HMAC-SHA256` عبر `secret-primitives` وبصفر تخصيص.
-pub fn sign_rrset_mac(
-    signing_key: &[u8],
-    zone_name: &str,
-    rrtype: u16,
-    inception: u64,
-    expiration: u64,
-    canonical_rdata: &[u8],
-) -> [u8; 32] {
-    use sha2::digest::Update;
-    let mut mac = init_hmac_sha256(signing_key);
-    stream_ascii_lowercase(|b| Update::update(&mut mac, b), zone_name);
-    Update::update(&mut mac, &[0u8]);
-    Update::update(&mut mac, &rrtype.to_be_bytes());
-    Update::update(&mut mac, &inception.to_be_bytes());
-    Update::update(&mut mac, &expiration.to_be_bytes());
-    Update::update(&mut mac, canonical_rdata);
-    *finalize_hmac_digest(mac).as_bytes()
-}
-
-/// يتحقق من سلسلة ثقة `DNSSEC`: مطابقة خلاصة `DS` ثم نافذة الزمن ثم توقيع `RRSIG` بزمن ثابت.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_dnssec_chain(
-    zone_name: &str,
-    parent_ds_digest: &[u8; 32],
-    child_dnskey: &[u8],
-    rrtype: u16,
-    inception: u64,
-    expiration: u64,
-    now_secs: u64,
-    canonical_rdata: &[u8],
-    rrsig_mac: &[u8; 32],
-) -> Result<(), RoutingEdgeError> {
-    let actual_ds = compute_ds_digest(zone_name, child_dnskey);
-    if !constant_time_eq(&actual_ds, parent_ds_digest) {
-        return Err(RoutingEdgeError::DnssecDsMismatch);
-    }
-    if now_secs < inception || now_secs > expiration {
-        return Err(RoutingEdgeError::DnssecSignatureExpired);
-    }
-    let expected_mac = sign_rrset_mac(
-        child_dnskey,
-        zone_name,
-        rrtype,
-        inception,
-        expiration,
-        canonical_rdata,
-    );
-    if !constant_time_eq(&expected_mac, rrsig_mac) {
-        return Err(RoutingEdgeError::DnssecSignatureInvalid);
-    }
-    Ok(())
-}
-
 fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &input[prefix.len()..])
+}
+
+fn parse_directive_u64(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    unquoted.parse::<u64>().ok()
 }
 
 /// توجيهات ترويسة `Cache-Control` المحلَّلة.
@@ -329,6 +325,8 @@ pub struct CacheDirectives {
     pub s_maxage: Option<u64>,
     pub stale_while_revalidate: u64,
     pub no_store: bool,
+    pub no_cache: bool,
+    pub must_revalidate: bool,
     pub private: bool,
 }
 
@@ -339,23 +337,29 @@ impl CacheDirectives {
             let part = raw_part.trim();
             if part.eq_ignore_ascii_case("no-store") {
                 d.no_store = true;
+            } else if part.eq_ignore_ascii_case("no-cache")
+                || strip_ascii_prefix_ignore_case(part, "no-cache=").is_some()
+            {
+                d.no_cache = true;
+            } else if part.eq_ignore_ascii_case("must-revalidate") {
+                d.must_revalidate = true;
             } else if part.eq_ignore_ascii_case("private") {
                 d.private = true;
             } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "max-age=") {
-                d.max_age = val.parse().ok();
+                d.max_age = parse_directive_u64(val);
             } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "s-maxage=") {
-                d.s_maxage = val.parse().ok();
+                d.s_maxage = parse_directive_u64(val);
             } else if let Some(val) =
                 strip_ascii_prefix_ignore_case(part, "stale-while-revalidate=")
             {
-                d.stale_while_revalidate = val.parse().unwrap_or(0);
+                d.stale_while_revalidate = parse_directive_u64(val).unwrap_or(0);
             }
         }
         d
     }
 
     pub fn effective_edge_ttl(&self) -> Option<u64> {
-        if self.no_store || self.private {
+        if self.no_store || self.private || self.no_cache {
             return None;
         }
         self.s_maxage.or(self.max_age)
@@ -444,9 +448,9 @@ impl EdgeCache {
                 }
             }
         }
-        let mut cap = host.len() + 1 + path.len();
+        let mut cap = 32 + host.len() + path.len();
         for vary in vary_headers {
-            cap += 2 + vary.len();
+            cap += 24 + vary.len();
             if let Some((_, v)) = request_headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(vary))
@@ -455,21 +459,22 @@ impl EdgeCache {
             }
         }
         let mut out = String::with_capacity(cap);
+        let _ = write!(&mut out, "{}:", host.len());
         for ch in host.chars() {
             out.push(ch.to_ascii_lowercase());
         }
-        out.push('|');
+        let _ = write!(&mut out, "|{}:", path.len());
         out.push_str(path);
         for vary in vary_headers {
             let val = request_headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(vary))
                 .map_or("", |(_, v)| v.trim());
-            out.push('|');
+            let _ = write!(&mut out, "|{}:", vary.len());
             for ch in vary.chars() {
                 out.push(ch.to_ascii_lowercase());
             }
-            out.push('=');
+            let _ = write!(&mut out, "={}:", val.len());
             for ch in val.chars() {
                 out.push(ch.to_ascii_lowercase());
             }
@@ -480,13 +485,21 @@ impl EdgeCache {
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
         if let Some(obj) = self.objects.get_live(key, now_secs) {
             let is_fresh = now_secs < obj.fresh_until;
-            if is_fresh || now_secs < obj.swr_until {
+            if is_fresh {
+                return CacheDecision::HitFresh(Arc::clone(&obj.body));
+            }
+            if now_secs < obj.swr_until {
                 let body = Arc::clone(&obj.body);
-                return if is_fresh {
-                    CacheDecision::HitFresh(body)
-                } else {
-                    CacheDecision::HitStaleWhileRevalidate(body)
-                };
+                if self.in_flight.get_live(key, now_secs).is_some() {
+                    return CacheDecision::CoalescedInFlight;
+                }
+                let _ = self.in_flight.insert(
+                    key.to_owned(),
+                    (),
+                    now_secs.saturating_add(self.in_flight_ttl_secs),
+                    now_secs,
+                );
+                return CacheDecision::HitStaleWhileRevalidate(body);
             }
         }
         if self.in_flight.get_live(key, now_secs).is_some() {
@@ -513,7 +526,12 @@ impl EdgeCache {
             return false;
         };
         let fresh_until = now_secs.saturating_add(ttl);
-        let swr_until = fresh_until.saturating_add(directives.stale_while_revalidate);
+        let swr_window = if directives.must_revalidate {
+            0
+        } else {
+            directives.stale_while_revalidate
+        };
+        let swr_until = fresh_until.saturating_add(swr_window);
         self.objects
             .insert(
                 key,

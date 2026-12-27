@@ -136,35 +136,78 @@ fn waf_canonicalizer_catches_double_encoded_traversal_sqli_and_null_bytes() {
 
 #[test]
 fn zero_trust_access_verifies_hmac_expiry_posture_and_outbound_gateway() {
-    let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
-    let assertion = issue_access_assertion(&verifier, "eng-42", "sre", "prod-admin", 200);
+    let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     let healthy = DevicePosture {
         disk_encrypted: true,
         os_patch_current: true,
         mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
     };
-
-    assert_eq!(
-        evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 150),
-        Ok(())
+    let assertion = issue_access_assertion(
+        &verifier,
+        "eng-42",
+        "sre",
+        "prod-admin",
+        100,
+        200,
+        [0xAA; 16],
+        healthy,
     );
+
+    let verified = evaluate_zero_trust_access(
+        &mut verifier,
+        &assertion,
+        healthy,
+        "prod-admin",
+        &["sre"],
+        150,
+    )
+    .expect("valid assertion");
+    assert_eq!(verified.principal(), "eng-42");
 
     // تلاعب بالدور يُبطل التوقيع فورًا (الحقول خاصة فلا يمكن تعديلها إلا عبر تزييف السلك).
     let forged = SignedAccessRequest::from_wire_parts(
         assertion.principal(),
         "root",
         assertion.audience(),
+        assertion.nbf(),
         assertion.expires_at(),
+        [0xBB; 16],
+        assertion.posture(),
         *assertion.signature_bytes(),
     );
     assert_eq!(
-        evaluate_zero_trust_access(&verifier, &forged, healthy, "prod-admin", &["root"], 150),
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &forged,
+            healthy,
+            "prod-admin",
+            &["root"],
+            150
+        ),
         Err(ZeroTrustError::InvalidAssertionSignature)
     );
 
     // انتهاء الصلاحية وجهاز غير سليم يُرفضان.
+    let exp_assertion = issue_access_assertion(
+        &verifier,
+        "eng-42",
+        "sre",
+        "prod-admin",
+        100,
+        200,
+        [0xCC; 16],
+        healthy,
+    );
     assert!(matches!(
-        evaluate_zero_trust_access(&verifier, &assertion, healthy, "prod-admin", &["sre"], 200),
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &exp_assertion,
+            healthy,
+            "prod-admin",
+            &["sre"],
+            200
+        ),
         Err(ZeroTrustError::AssertionExpired { .. })
     ));
     let unhealthy = DevicePosture {
@@ -173,8 +216,8 @@ fn zero_trust_access_verifies_hmac_expiry_posture_and_outbound_gateway() {
     };
     assert!(matches!(
         evaluate_zero_trust_access(
-            &verifier,
-            &assertion,
+            &mut verifier,
+            &exp_assertion,
             unhealthy,
             "prod-admin",
             &["sre"],
@@ -317,14 +360,14 @@ fn mqtt_wildcards_sys_guard_qos_and_acl_behave_per_spec() {
         qos.publish(2, MqttQos::AtLeastOnce1),
         Ok(MqttQosStage::AwaitingPubAck)
     );
-    assert_eq!(qos.on_puback(2), Ok(MqttQosStage::Delivered));
+    assert_eq!(qos.on_puback(2, 10), Ok(MqttQosStage::Delivered));
 
     assert_eq!(
         qos.publish(3, MqttQos::ExactlyOnce2),
         Ok(MqttQosStage::AwaitingPubRec)
     );
-    assert_eq!(qos.on_pubrec(3), Ok(MqttQosStage::AwaitingPubComp));
-    assert_eq!(qos.on_pubcomp(3), Ok(MqttQosStage::Delivered));
+    assert_eq!(qos.on_pubrec(3, 10), Ok(MqttQosStage::AwaitingPubComp));
+    assert_eq!(qos.on_pubcomp(3, 10), Ok(MqttQosStage::Delivered));
     assert_eq!(qos.inflight_count(), 0);
 
     let acl = [MqttAclRule {
@@ -359,11 +402,13 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
     let leased = q.lease_next(0).expect("lease 1");
     assert_eq!(leased.id, m1);
     assert_eq!(leased.attempts, 1);
+    let token1 = leased.lease_token;
     assert!(q.lease_next(10).is_none()); // لا يزال مخفيًا ضمن مهلة الظهور.
-    assert_eq!(q.nack(m1, 15), Ok(false));
+    assert_eq!(q.nack(m1, token1, 15), Ok(false));
     let leased2 = q.lease_next(15).expect("lease 2");
     assert_eq!(leased2.attempts, 2);
-    assert_eq!(q.nack(m1, 20), Ok(true)); // انتقلت الرسالة السامة إلى DLQ.
+    let token2 = leased2.lease_token;
+    assert_eq!(q.nack(m1, token2, 20), Ok(true)); // انتقلت الرسالة السامة إلى DLQ.
     assert_eq!(q.dlq().len(), 1);
 
     let mut wf = WorkflowEngine::new();
@@ -414,22 +459,25 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
         "GET",
         "edge-artifacts",
         "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        &["host"],
+        500,
         1_000,
     )
     .expect("valid sigv4");
-    assert_eq!(
-        verify_presigned_s3_request(
-            &signer,
-            "20261227",
-            "eu-central-1",
-            &presigned,
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            999,
-        ),
-        Ok(())
-    );
+    let verified_s3 = verify_presigned_s3_request(
+        &signer,
+        "20261227",
+        "eu-central-1",
+        &presigned,
+        "GET",
+        "edge-artifacts",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        999,
+    )
+    .expect("verified s3");
+    assert_eq!(verified_s3.authorized_key(), "releases/v1.bin");
     assert!(matches!(
         verify_presigned_s3_request(
             &signer,
@@ -439,6 +487,7 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
             "PUT",
             "edge-artifacts",
             "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
             999,
         ),
         Err(CloudPrimitivesError::InvalidPresignedSignature)
@@ -452,6 +501,7 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
             "GET",
             "edge-artifacts",
             "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
             1_000,
         ),
         Err(CloudPrimitivesError::PresignedExpired { .. })

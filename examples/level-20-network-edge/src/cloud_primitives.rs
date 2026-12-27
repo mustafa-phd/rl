@@ -1,18 +1,7 @@
 //! وحدة الدرس 20.8: الطوابير الموثوقة (`Queues`/`DLQ`)، محرّك سير العمل الدائم (`Workflows`/`Saga`)،
 //! وتخزين الكائنات (`S3 Object Storage` + توقيع `SigV4` المسبق).
-//!
-//! تتضمن:
-//! - طابور رسائل مع مهلة ظهور (`Visibility Timeout`)، إقرار/رفض (`Ack`/`Nack`)، حدّ إعادة محاولة،
-//!   عزل الرسائل السامة في طابور الرسائل الميتة (`DLQ`)، ومنع التكرار بمفتاح عدم التكرار.
-//! - محرّك سير عمل دائم (`Workflow`) بسجل خطوات مكرّر الحتمية (`Deterministic Replay`)،
-//!   وتراجع أسيّ مع تشويش (`Exponential Backoff + Jitter`)، وتعويض عكسي بنمط `Saga`.
-//! - مخزن كائنات بنمط `S3` مع مساحة أسماء مسطّحة وبادئة `/`، إصدارات الكائنات، رفع متعدد الأجزاء (`Multipart`)،
-//!   سلامة المحتوى عبر `SHA-256`، حظر الوصول العام (`Public Access Block`)، وموقّع/مدقّق روابط `SigV4`
-//!   مسبقة التوقيع عبر `HMAC-SHA256` بزمن ثابت.
 
-use secret_primitives::constant_time_eq;
 use sha2::{Digest, Sha256};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use thiserror::Error;
@@ -20,36 +9,47 @@ use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
 const DEFAULT_DLQ_CAPACITY: usize = 256;
 const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
-const DEFAULT_S3_MAX_OBJECTS: usize = 1_024;
-const DEFAULT_S3_MAX_VERSIONS: usize = 16;
-const DEFAULT_S3_MAX_MULTIPART: usize = 128;
-const DEFAULT_S3_MAX_PARTS: usize = 1_000;
+const DEFAULT_WORKFLOW_MAX_STEPS: usize = 1_024;
+const DEFAULT_WORKFLOW_MAX_COMPENSATED: usize = 1_024;
+const DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 
 /// أخطاء الطوابير وسير العمل وتخزين الكائنات `S3`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum CloudPrimitivesError {
-    #[error("message {msg_id} not leased or lease expired")]
+    #[error("message {msg_id} not leased, stale lease token, or lease expired")]
     InvalidLease { msg_id: u64 },
     #[error("queue capacity ({capacity}) reached (backpressure)")]
     QueueFull { capacity: usize },
+    #[error("workflow step limit ({max_steps}) exceeded")]
+    WorkflowStepLimitExceeded { max_steps: usize },
+    #[error("workflow step payload ({size} B) exceeds limit ({max_bytes} B)")]
+    WorkflowPayloadTooLarge { size: usize, max_bytes: usize },
+    #[error("workflow step action failed: {detail}")]
+    WorkflowActionFailed { detail: &'static str },
     #[error("S3 bucket '{bucket}' blocks public access")]
     PublicAccessBlocked { bucket: Arc<str> },
     #[error("S3 bucket capacity ({max_entries}) exceeded")]
     BucketCapacityExceeded { max_entries: usize },
     #[error("S3 multipart upload {upload_id} missing or has invalid part order")]
     InvalidMultipartUpload { upload_id: u64 },
+    #[error("S3 multipart part size ({size} B) exceeds limit ({max_bytes} B)")]
+    MultipartPartTooLarge { size: usize, max_bytes: usize },
+    #[error("S3 multipart total size ({size} B) exceeds limit ({max_bytes} B)")]
+    MultipartTotalTooLarge { size: usize, max_bytes: usize },
     #[error("S3 content SHA-256 digest mismatch")]
     ContentDigestMismatch,
-    #[error("S3 SigV4 input contains forbidden CR/LF control characters")]
+    #[error("S3 SigV4 input contains forbidden CR/LF/NUL control characters")]
     InvalidSigV4Input,
+    #[error("S3 presigned duration ({duration_secs}s) exceeds maximum ({max_secs}s)")]
+    PresignedExpirationTooLong { duration_secs: u64, max_secs: u64 },
     #[error("S3 presigned request expired at {expires_at} (now={now})")]
     PresignedExpired { expires_at: u64, now: u64 },
     #[error("S3 presigned SigV4 signature verification failed")]
     InvalidPresignedSignature,
 }
 
-/// رسالة داخل الطابور الدائم.
+/// رسالة داخل الطابور الدائم مع رمز إيجار رتيب (`lease_token`) للحماية من التنازع.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueMessage {
     pub id: u64,
@@ -57,9 +57,10 @@ pub struct QueueMessage {
     pub payload: Vec<u8>,
     pub attempts: u32,
     pub visible_at: u64,
+    pub lease_token: u64,
 }
 
-/// طابور رسائل محدود السعة بمهلة ظهور، ضغط عكسي، `DLQ` محدود، وسجل `acked_keys` عبر `BoundedTtlStore`.
+/// طابور رسائل محدود السعة بمهلة ظهور، رمز إيجار رتيب، `DLQ` محدود، وسجل `acked_keys`.
 #[derive(Debug, Clone)]
 pub struct EdgeQueue {
     capacity: usize,
@@ -67,6 +68,7 @@ pub struct EdgeQueue {
     visibility_timeout: u64,
     dlq_capacity: usize,
     next_id: u64,
+    next_lease_token: u64,
     ack_seq: u64,
     ready: Vec<QueueMessage>,
     dlq: VecDeque<QueueMessage>,
@@ -97,6 +99,7 @@ impl EdgeQueue {
             visibility_timeout: visibility_timeout.max(1),
             dlq_capacity: dlq_capacity.max(1),
             next_id: 1,
+            next_lease_token: 0,
             ack_seq: 0,
             ready: Vec::new(),
             dlq: VecDeque::new(),
@@ -111,6 +114,7 @@ impl EdgeQueue {
         self.dlq.push_back(msg);
     }
 
+    /// يُدرج رسالة جديدة مع منع التكرار عبر الرسائل النشطة والمُقرّة وطابور `DLQ`.
     pub fn enqueue(
         &mut self,
         idempotency_key: &str,
@@ -120,6 +124,10 @@ impl EdgeQueue {
         if self.acked_keys.get(idempotency_key).is_some()
             || self
                 .ready
+                .iter()
+                .any(|m| m.idempotency_key == idempotency_key)
+            || self
+                .dlq
                 .iter()
                 .any(|m| m.idempotency_key == idempotency_key)
         {
@@ -138,11 +146,12 @@ impl EdgeQueue {
             payload,
             attempts: 0,
             visible_at: now,
+            lease_token: 0,
         });
         Ok(Some(id))
     }
 
-    /// يستأجر أول رسالة مرئية، أو ينقلها تلقائيًا إلى `DLQ` المحدود إذا استنفدت `max_attempts`.
+    /// يستأجر أول رسالة مرئية برمز إيجار رتيب جديد، أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
     pub fn lease_next(&mut self, now: u64) -> Option<&QueueMessage> {
         let mut idx = 0;
         let leased_idx = loop {
@@ -155,8 +164,10 @@ impl EdgeQueue {
                     self.push_dlq(poison);
                     continue;
                 }
+                self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
                 let msg = &mut self.ready[idx];
                 msg.attempts += 1;
+                msg.lease_token = self.next_lease_token;
                 msg.visible_at = now.saturating_add(self.visibility_timeout);
                 break idx;
             }
@@ -165,10 +176,24 @@ impl EdgeQueue {
         self.ready.get(leased_idx)
     }
 
-    pub fn ack(&mut self, msg_id: u64) -> Result<(), CloudPrimitivesError> {
+    /// يُقرّ معالجة رسالة فقط إذا كان الإيجار نشطًا، ورمز الإيجار مطابقًا، ولم تنتهِ مهلة الظهور.
+    pub fn ack(
+        &mut self,
+        msg_id: u64,
+        lease_token: u64,
+        now: u64,
+    ) -> Result<(), CloudPrimitivesError> {
         let Some(pos) = self.ready.iter().position(|m| m.id == msg_id) else {
             return Err(CloudPrimitivesError::InvalidLease { msg_id });
         };
+        let m = &self.ready[pos];
+        if m.attempts == 0
+            || lease_token == 0
+            || m.lease_token != lease_token
+            || now >= m.visible_at
+        {
+            return Err(CloudPrimitivesError::InvalidLease { msg_id });
+        }
         let msg = self.ready.remove(pos);
         self.ack_seq = self.ack_seq.saturating_add(1);
         let _ = self
@@ -177,16 +202,31 @@ impl EdgeQueue {
         Ok(())
     }
 
-    pub fn nack(&mut self, msg_id: u64, now: u64) -> Result<bool, CloudPrimitivesError> {
+    /// يرفض رسالة مستأجرة بعد التحقق من رمز الإيجار النشط وعدم انتهاء مهلة الظهور.
+    pub fn nack(
+        &mut self,
+        msg_id: u64,
+        lease_token: u64,
+        now: u64,
+    ) -> Result<bool, CloudPrimitivesError> {
         let Some(pos) = self.ready.iter().position(|m| m.id == msg_id) else {
             return Err(CloudPrimitivesError::InvalidLease { msg_id });
         };
+        let m = &self.ready[pos];
+        if m.attempts == 0
+            || lease_token == 0
+            || m.lease_token != lease_token
+            || now >= m.visible_at
+        {
+            return Err(CloudPrimitivesError::InvalidLease { msg_id });
+        }
         if self.ready[pos].attempts >= self.max_attempts {
             let poison = self.ready.remove(pos);
             self.push_dlq(poison);
             return Ok(true);
         }
         self.ready[pos].visible_at = now;
+        self.ready[pos].lease_token = 0;
         Ok(false)
     }
 
@@ -208,6 +248,24 @@ pub fn compute_backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64, jitter_seed: 
     exp.saturating_add(jitter).min(cap_ms)
 }
 
+/// حدود الموارد الصارمة لمحرّك سير العمل الدائم (`WorkflowEngine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkflowLimits {
+    pub max_steps: usize,
+    pub max_compensated_history: usize,
+    pub max_payload_bytes: usize,
+}
+
+impl Default for WorkflowLimits {
+    fn default() -> Self {
+        Self {
+            max_steps: DEFAULT_WORKFLOW_MAX_STEPS,
+            max_compensated_history: DEFAULT_WORKFLOW_MAX_COMPENSATED,
+            max_payload_bytes: DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES,
+        }
+    }
+}
+
 /// نتيجة خطوة مخزّنة في سجل سير العمل الدائم.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowStepRecord {
@@ -216,33 +274,72 @@ pub struct WorkflowStepRecord {
     pub compensation_action: String,
 }
 
-/// محرّك سير عمل في الذاكرة يتيح إعادة التشغيل الحتمية (`Deterministic Replay`) وتعويض `Saga` بالعكس.
-#[derive(Debug, Default, Clone)]
+/// محرّك سير عمل محدود الموارد يتيح إعادة التشغيل الحتمية (`Deterministic Replay`) وتعويض `Saga`.
+#[derive(Debug, Clone)]
 pub struct WorkflowEngine {
+    limits: WorkflowLimits,
     completed: BTreeMap<Arc<str>, WorkflowStepRecord>,
     order: Vec<Arc<str>>,
     compensated: Vec<String>,
 }
 
+impl Default for WorkflowEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WorkflowEngine {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limits(WorkflowLimits::default())
     }
 
-    /// ينفّذ خطوة بمفتاح عدم تكرار؛ عند الإعادة يعيد النتيجة المخزّنة بصفر تخصيص.
+    pub fn with_limits(limits: WorkflowLimits) -> Self {
+        Self {
+            limits: WorkflowLimits {
+                max_steps: limits.max_steps.max(1),
+                max_compensated_history: limits.max_compensated_history.max(1),
+                max_payload_bytes: limits.max_payload_bytes.max(1),
+            },
+            completed: BTreeMap::new(),
+            order: Vec::new(),
+            compensated: Vec::new(),
+        }
+    }
+
+    pub const fn limits(&self) -> WorkflowLimits {
+        self.limits
+    }
+
+    /// ينفّذ خطوة بمفتاح عدم تكرار مع فرض `WorkflowLimits`؛ عند الإعادة يعيد النتيجة المخزّنة بصفر تخصيص.
     pub fn run_step<F>(
         &mut self,
         step_key: &str,
         compensation_action: &str,
         action: F,
-    ) -> Result<Arc<str>, &'static str>
+    ) -> Result<Arc<str>, CloudPrimitivesError>
     where
         F: FnOnce() -> Result<String, &'static str>,
     {
         if let Some(existing) = self.completed.get(step_key) {
             return Ok(Arc::clone(&existing.output));
         }
-        let output: Arc<str> = Arc::from(action()?);
+        if self.completed.len() >= self.limits.max_steps
+            || self.order.len() >= self.limits.max_steps
+        {
+            return Err(CloudPrimitivesError::WorkflowStepLimitExceeded {
+                max_steps: self.limits.max_steps,
+            });
+        }
+        let raw_output =
+            action().map_err(|detail| CloudPrimitivesError::WorkflowActionFailed { detail })?;
+        if raw_output.len() > self.limits.max_payload_bytes {
+            return Err(CloudPrimitivesError::WorkflowPayloadTooLarge {
+                size: raw_output.len(),
+                max_bytes: self.limits.max_payload_bytes,
+            });
+        }
+        let output: Arc<str> = Arc::from(raw_output);
         let shared_key: Arc<str> = Arc::from(step_key);
         self.completed.insert(
             Arc::clone(&shared_key),
@@ -256,14 +353,20 @@ impl WorkflowEngine {
         Ok(output)
     }
 
-    /// يُنفّذ إجراءات التعويض (`Saga Compensation`) بالترتيب العكسي لجميع الخطوات المكتملة.
+    /// يُنفّذ إجراءات التعويض (`Saga Compensation`) بالترتيب العكسي مع تقييد السجل بـ `max_compensated_history`.
     pub fn compensate_all(&mut self) -> &[String] {
-        let start = self.compensated.len();
+        let mut added = 0usize;
         while let Some(step_key) = self.order.pop() {
             if let Some(rec) = self.completed.remove(&step_key) {
                 self.compensated.push(rec.compensation_action);
+                added += 1;
             }
         }
+        if self.compensated.len() > self.limits.max_compensated_history {
+            let excess = self.compensated.len() - self.limits.max_compensated_history;
+            self.compensated.drain(..excess);
+        }
+        let start = self.compensated.len().saturating_sub(added);
         &self.compensated[start..]
     }
 
@@ -291,188 +394,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-#[derive(Debug, Clone)]
-struct S3ObjectBucketEntry {
-    key: Arc<str>,
-    versions: Vec<S3ObjectVersion>,
-}
-
-/// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` للإصدارات والرفع متعدد الأجزاء.
-#[derive(Debug, Clone)]
-pub struct S3BucketStore {
-    bucket_name: Arc<str>,
-    public_access_blocked: bool,
-    next_version: u64,
-    next_upload_id: u64,
-    max_versions_per_key: usize,
-    max_parts_per_upload: usize,
-    objects: BoundedTtlStore<String, S3ObjectBucketEntry>,
-    multipart: BoundedTtlStore<u64, (String, BTreeMap<u16, Vec<u8>>)>,
-}
-
-impl S3BucketStore {
-    pub fn new(bucket_name: &str, public_access_blocked: bool) -> Self {
-        Self::with_limits(
-            bucket_name,
-            public_access_blocked,
-            DEFAULT_S3_MAX_OBJECTS,
-            DEFAULT_S3_MAX_VERSIONS,
-            DEFAULT_S3_MAX_MULTIPART,
-            DEFAULT_S3_MAX_PARTS,
-        )
-    }
-
-    pub fn with_limits(
-        bucket_name: &str,
-        public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-    ) -> Self {
-        Self {
-            bucket_name: Arc::from(bucket_name),
-            public_access_blocked,
-            next_version: 1,
-            next_upload_id: 1,
-            max_versions_per_key: max_versions_per_key.max(1),
-            max_parts_per_upload: max_parts_per_upload.max(1),
-            objects: BoundedTtlStore::new(max_objects.max(1), OverflowPolicy::RejectOnFull),
-            multipart: BoundedTtlStore::new(
-                max_multipart_uploads.max(1),
-                OverflowPolicy::RejectOnFull,
-            ),
-        }
-    }
-
-    pub fn object_count(&self) -> usize {
-        self.objects.len()
-    }
-
-    pub fn multipart_count(&self) -> usize {
-        self.multipart.len()
-    }
-
-    pub fn put_object(
-        &mut self,
-        key: &str,
-        bytes: Vec<u8>,
-        expected_sha256: Option<&str>,
-        public_read: bool,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        if public_read && self.public_access_blocked {
-            return Err(CloudPrimitivesError::PublicAccessBlocked {
-                bucket: Arc::clone(&self.bucket_name),
-            });
-        }
-        let digest = sha256_hex(&bytes);
-        if let Some(expected) = expected_sha256
-            && !constant_time_eq(digest.as_bytes(), expected.as_bytes())
-        {
-            return Err(CloudPrimitivesError::ContentDigestMismatch);
-        }
-        let version = S3ObjectVersion {
-            version_id: self.next_version,
-            sha256_hex: digest,
-            bytes,
-        };
-        self.next_version += 1;
-
-        if let Some(entry) = self.objects.get_mut(key) {
-            if entry.versions.len() >= self.max_versions_per_key {
-                let _ = entry.versions.remove(0);
-            }
-            entry.versions.push(version);
-        } else {
-            let max_entries = self.objects.max_entries();
-            let entry = S3ObjectBucketEntry {
-                key: Arc::from(key),
-                versions: vec![version],
-            };
-            self.objects
-                .insert_permanent(key.to_string(), entry)
-                .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
-        }
-        self.objects
-            .get(key)
-            .and_then(|e| e.versions.last())
-            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
-    }
-
-    pub fn begin_multipart(&mut self, key: &str) -> Result<u64, CloudPrimitivesError> {
-        let id = self.next_upload_id;
-        self.multipart
-            .insert_permanent(id, (key.to_string(), BTreeMap::new()))
-            .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded {
-                max_entries: self.multipart.max_entries(),
-            })?;
-        self.next_upload_id += 1;
-        Ok(id)
-    }
-
-    pub fn upload_part(
-        &mut self,
-        upload_id: u64,
-        part_number: u16,
-        bytes: Vec<u8>,
-    ) -> Result<(), CloudPrimitivesError> {
-        if part_number == 0 {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        }
-        let Some((_, parts)) = self.multipart.get_mut(&upload_id) else {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        };
-        let current_len = parts.len();
-        match parts.entry(part_number) {
-            Entry::Occupied(mut slot) => {
-                slot.insert(bytes);
-            }
-            Entry::Vacant(slot) => {
-                if current_len >= self.max_parts_per_upload {
-                    return Err(CloudPrimitivesError::BucketCapacityExceeded {
-                        max_entries: self.max_parts_per_upload,
-                    });
-                }
-                slot.insert(bytes);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn complete_multipart(
-        &mut self,
-        upload_id: u64,
-    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
-        let Some((key, parts)) = self.multipart.remove(&upload_id) else {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        };
-        if parts.is_empty() {
-            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
-        }
-        let mut combined = Vec::new();
-        for (_, chunk) in parts {
-            combined.extend_from_slice(&chunk);
-        }
-        self.put_object(&key, combined, None, false)
-    }
-
-    pub fn list_prefix(&self, prefix: &str) -> Vec<&str> {
-        let mut out: Vec<&str> = self
-            .objects
-            .values()
-            .filter(|e| e.key.starts_with(prefix))
-            .map(|e| e.key.as_ref())
-            .collect();
-        out.sort_unstable();
-        out
-    }
-
-    pub fn latest_version(&self, key: &str) -> Option<&S3ObjectVersion> {
-        self.objects.get(key).and_then(|e| e.versions.last())
-    }
-}
+mod s3;
+pub use s3::S3BucketStore;
 
 mod sigv4;
 pub use sigv4::{
-    PresignedS3Request, SigV4Signer, sign_presigned_s3_request, verify_presigned_s3_request,
+    MAX_SIGV4_EXPIRES_SECS, PresignedS3Request, S3PresignedEnvelope, SigV4Signer, SigV4State,
+    UnsignedS3Request, VerifiedS3Request, sign_presigned_s3_request, verify_presigned_s3_request,
 };

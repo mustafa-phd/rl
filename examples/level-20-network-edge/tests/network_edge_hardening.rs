@@ -83,7 +83,7 @@ fn neighbor_edge_cache_and_quic_enforce_capacity_bounds_under_flood() {
         quic.push_stream_frame(0, 20, b"overflow"),
         Err(TransportError::StreamBufferLimitExceeded {
             stream_id: 0,
-            max_bytes: 20,
+            max_bytes: 12,
         })
     );
     assert!(quic.admit_zero_rtt(true, [1; 16]).is_ok());

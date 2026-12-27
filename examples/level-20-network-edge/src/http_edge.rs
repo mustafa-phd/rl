@@ -36,6 +36,10 @@ pub enum HttpEdgeError {
     ConflictingFramingHeaders,
     #[error("multiple Content-Length headers with conflicting values")]
     DuplicateContentLength,
+    #[error("invalid HTTP header name at header index {header_index}")]
+    InvalidHeaderName { header_index: usize },
+    #[error("invalid HTTP header value (CR/LF/NUL forbidden) at header index {header_index}")]
+    InvalidHeaderValue { header_index: usize },
     #[error("invalid Content-Length value at header index {header_index}")]
     InvalidContentLength { header_index: usize },
     #[error("unsupported or malformed Transfer-Encoding at header index {header_index}")]
@@ -56,15 +60,47 @@ pub enum Http1BodyFraming {
     Chunked,
 }
 
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn validate_header_pair(header_index: usize, name: &str, value: &str) -> Result<(), HttpEdgeError> {
+    if name.is_empty() || !name.bytes().all(is_http_tchar) {
+        return Err(HttpEdgeError::InvalidHeaderName { header_index });
+    }
+    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(HttpEdgeError::InvalidHeaderValue { header_index });
+    }
+    Ok(())
+}
+
 /// يتحقق بصرامة من ترويسات تأطير `HTTP/1.1` (`RFC 9112` §6.3) لمنع تهريب الطلبات (`CL.TE`/`TE.CL`).
 pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFraming, HttpEdgeError> {
     let mut content_length: Option<u64> = None;
     let mut has_chunked = false;
 
     for (header_index, &(raw_name, raw_value)) in headers.iter().enumerate() {
+        validate_header_pair(header_index, raw_name, raw_value)?;
         if raw_name.eq_ignore_ascii_case("transfer-encoding") {
             let trimmed = raw_value.trim();
-            if !trimmed.eq_ignore_ascii_case("chunked") {
+            if has_chunked || !trimmed.eq_ignore_ascii_case("chunked") {
                 return Err(HttpEdgeError::InvalidTransferEncoding { header_index });
             }
             has_chunked = true;
@@ -168,6 +204,9 @@ pub struct ReverseProxySanitizer {
     trusted_proxies: Vec<Ipv4Cidr>,
 }
 
+/// قائمة الترويسات المطةّرة المُعادة من `ReverseProxySanitizer::sanitize_request_headers`.
+pub type SanitizedHeaders<'a> = Vec<(Cow<'a, str>, Cow<'a, str>)>;
+
 impl ReverseProxySanitizer {
     pub fn new(trusted_proxies: Vec<Ipv4Cidr>) -> Self {
         Self { trusted_proxies }
@@ -181,63 +220,61 @@ impl ReverseProxySanitizer {
 
     /// يطهر ترويسات الطلب القادم من `peer_ip` لإرساله إلى الخادم الخلفي.
     ///
-    /// - يجرد جميع ترويسات القفزة الواحدة وأي ترويسة مذكورة داخل `Connection`.
-    /// - إذا لم يكن `peer_ip` ضمن `trusted_proxies`، يتجاهل أي `X-Forwarded-For`/`Forwarded`
-    ///   واردة من العميل ويكتب عنوان `peer_ip` وحده.
+    /// - يرفض حقن `CRLF`/البايت الصفري وأسماء الترويسات غير القانونية.
+    /// - يقتصر تجريد `Connection` على القائمة البيضاء لترويسات القفزة الواحدة فقط
+    ///   (لا يجرد أبدًا `Host` أو `Authorization` أو `Content-Length` أو `X-Forwarded-For`).
+    /// - يدمج جميع ترويسات `X-Forwarded-For` و`Forwarded` من الوسطاء الموثوقين بالترتيب.
     pub fn sanitize_request_headers<'a>(
         &self,
         peer_ip: Ipv4Addr,
         incoming: &'a [(String, String)],
-    ) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
-        let mut dynamic_hop_by_hop: Vec<&'a str> = Vec::new();
-        for (name, val) in incoming {
-            if name.eq_ignore_ascii_case("connection") {
-                for token in val.split(',') {
-                    let t = token.trim();
-                    if !t.is_empty() {
-                        dynamic_hop_by_hop.push(t);
-                    }
-                }
-            }
+    ) -> Result<SanitizedHeaders<'a>, HttpEdgeError> {
+        for (idx, (name, val)) in incoming.iter().enumerate() {
+            validate_header_pair(idx, name, val)?;
         }
 
         let peer_trusted = self.is_trusted_peer(peer_ip);
-        let mut prior_xff: Option<&'a str> = None;
+        let mut xff_parts: Vec<&'a str> = Vec::new();
+        let mut forwarded_parts: Vec<&'a str> = Vec::new();
         let mut cleaned: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::with_capacity(incoming.len() + 2);
 
         for (name, val) in incoming {
             if HOP_BY_HOP_HEADERS
                 .iter()
                 .any(|h| name.eq_ignore_ascii_case(h))
-                || dynamic_hop_by_hop
-                    .iter()
-                    .any(|h| name.eq_ignore_ascii_case(h))
             {
                 continue;
             }
             if name.eq_ignore_ascii_case("x-forwarded-for") {
                 let trimmed = val.trim();
                 if peer_trusted && !trimmed.is_empty() {
-                    prior_xff = Some(trimmed);
+                    xff_parts.push(trimmed);
                 }
                 continue;
             }
             if name.eq_ignore_ascii_case("forwarded") {
+                let trimmed = val.trim();
+                if peer_trusted && !trimmed.is_empty() {
+                    forwarded_parts.push(trimmed);
+                }
                 continue;
             }
             cleaned.push((Cow::Borrowed(name.as_str()), Cow::Borrowed(val.as_str())));
         }
 
-        let new_xff = match prior_xff {
-            Some(prev) => format!("{prev}, {peer_ip}"),
-            None => peer_ip.to_string(),
+        let new_xff = if xff_parts.is_empty() {
+            peer_ip.to_string()
+        } else {
+            format!("{}, {peer_ip}", xff_parts.join(", "))
+        };
+        let new_forwarded = if forwarded_parts.is_empty() {
+            format!("for={peer_ip}")
+        } else {
+            format!("{}, for={peer_ip}", forwarded_parts.join(", "))
         };
         cleaned.push((Cow::Borrowed("X-Forwarded-For"), Cow::Owned(new_xff)));
-        cleaned.push((
-            Cow::Borrowed("Forwarded"),
-            Cow::Owned(format!("for={peer_ip}")),
-        ));
-        cleaned
+        cleaned.push((Cow::Borrowed("Forwarded"), Cow::Owned(new_forwarded)));
+        Ok(cleaned)
     }
 }
 

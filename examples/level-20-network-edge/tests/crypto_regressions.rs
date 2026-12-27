@@ -1,0 +1,296 @@
+#![forbid(unsafe_code)]
+
+use level_20_network_edge::cloud_primitives::{
+    CloudPrimitivesError, MAX_SIGV4_EXPIRES_SECS, SigV4Signer, sign_presigned_s3_request,
+    verify_presigned_s3_request,
+};
+use level_20_network_edge::routing_dns_edge::{
+    DnssecRrset, DnssecSigningKey, Ed25519SigningKey, Ed25519VerifyingKey, RoutingEdgeError,
+    compute_ds_digest, verify_dnssec_chain,
+};
+use level_20_network_edge::transport::{QuicConnection, TransportError};
+use level_20_network_edge::zero_trust_security::{
+    DevicePosture, ZeroTrustError, ZeroTrustVerifier, evaluate_zero_trust_access,
+    issue_access_assertion,
+};
+use std::net::SocketAddr;
+
+fn decode_hex<const N: usize>(hex: &str) -> [u8; N] {
+    assert_eq!(hex.len(), N * 2);
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("valid hex");
+    }
+    out
+}
+
+#[test]
+fn ed25519_matches_rfc8032_official_test_vectors() {
+    // RFC 8032 §7.1 TEST 1 (empty message)
+    let sk1 = Ed25519SigningKey::from_bytes(decode_hex::<32>(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let expected_pk1 =
+        decode_hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let expected_sig1 = decode_hex::<64>(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+         5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    );
+    assert_eq!(sk1.verifying_key_bytes(), expected_pk1);
+    let sig1 = sk1.sign(b"");
+    assert_eq!(sig1, expected_sig1);
+    let vk1 = Ed25519VerifyingKey::from_bytes(expected_pk1).unwrap();
+    assert!(vk1.verify(b"", &sig1));
+    assert!(!vk1.verify(b"x", &sig1));
+
+    // RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
+    let sk2 = Ed25519SigningKey::from_bytes(decode_hex::<32>(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let expected_pk2 =
+        decode_hex::<32>("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+    let expected_sig2 = decode_hex::<64>(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+         085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    );
+    assert_eq!(sk2.verifying_key_bytes(), expected_pk2);
+    let sig2 = sk2.sign(&[0x72]);
+    assert_eq!(sig2, expected_sig2);
+    assert!(sk2.verifying_key().verify(&[0x72], &sig2));
+
+    // RFC 8032 §7.1 TEST 3 (2-byte message 0xaf82)
+    let sk3 = Ed25519SigningKey::from_bytes(decode_hex::<32>(
+        "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+    ));
+    let expected_pk3 =
+        decode_hex::<32>("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
+    let expected_sig3 = decode_hex::<64>(
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
+         18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+    );
+    assert_eq!(sk3.verifying_key_bytes(), expected_pk3);
+    let sig3 = sk3.sign(&[0xaf, 0x82]);
+    assert_eq!(sig3, expected_sig3);
+    assert!(sk3.verifying_key().verify(&[0xaf, 0x82], &sig3));
+}
+
+#[test]
+fn dnssec_blocks_public_key_forgery_inverted_window_and_null_framing_collisions() {
+    let sk = DnssecSigningKey::from_seed([0x7Au8; 32]);
+    let vk = sk.verifying_key_bytes();
+    let ds = compute_ds_digest("example.com", &vk);
+    let rdata = [93, 184, 216, 34];
+
+    // Forgery attempt using only the public key bytes as seed produces a different keypair/sig
+    let attacker = DnssecSigningKey::from_seed(vk);
+    let forged_sig = attacker.sign_rrset("example.com", 1, 100, 200, &rdata);
+    assert_eq!(
+        verify_dnssec_chain(
+            "example.com",
+            &ds,
+            &vk,
+            1,
+            100,
+            200,
+            150,
+            &rdata,
+            &forged_sig
+        ),
+        Err(RoutingEdgeError::DnssecSignatureInvalid)
+    );
+
+    // Inverted validity window (inception > expiration) is rejected
+    let inv_sig = sk.sign_rrset("example.com", 1, 300, 200, &rdata);
+    assert_eq!(
+        verify_dnssec_chain("example.com", &ds, &vk, 1, 300, 200, 250, &rdata, &inv_sig),
+        Err(RoutingEdgeError::DnssecSignatureExpired)
+    );
+
+    // Null-byte framing collisions produce distinct signatures
+    let sig_a = sk.sign_rrset("a\0b", 1, 100, 200, b"c");
+    let sig_b = sk.sign_rrset("a", 1, 100, 200, b"b\0c");
+    assert_ne!(sig_a, sig_b);
+
+    // Sealed typestate verification promotes UnverifiedDnssec -> VerifiedDnssec
+    let valid_sig = sk.sign_rrset("example.com", 1, 100, 200, &rdata);
+    let unverified =
+        DnssecRrset::new_unverified("example.com", vk, 1, 100, 200, rdata.to_vec(), valid_sig);
+    let verified = unverified.verify(&ds, 150).expect("valid dnssec chain");
+    assert_eq!(verified.rdata(), &rdata);
+}
+
+#[test]
+fn quic_rejects_unchallenged_migration_and_replayed_retry_tokens() {
+    let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+    let new_addr: SocketAddr = "198.51.100.77:60000".parse().unwrap();
+    let mut quic = QuicConnection::new([1, 2, 3, 4, 5, 6, 7, 8], client, [0x77u8; 32], false);
+
+    // Retry token is single-use within the 120-second window
+    let token = quic.issue_retry_token(client, 1_000);
+    assert!(quic.validate_retry_token(client, &token, 1_010).is_ok());
+    assert_eq!(
+        quic.validate_retry_token(client, &token, 1_050),
+        Err(TransportError::InvalidRetryToken)
+    );
+
+    // Unchallenged migration fails
+    assert_eq!(
+        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0xAA; 8], 1_060),
+        Err(TransportError::InvalidPathResponse)
+    );
+
+    // Wrong response token or expired challenge fails
+    let challenged = quic.initiate_path_challenge(new_addr, [0x55; 8], 1_060);
+    assert_eq!(
+        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0x54; 8], 1_061),
+        Err(TransportError::InvalidPathResponse)
+    );
+    assert_eq!(
+        quic.migrate_path([1, 2, 3, 4, 5, 6, 7, 8], new_addr, [0x55; 8], 1_200),
+        Err(TransportError::InvalidPathResponse)
+    );
+
+    // Valid PATH_RESPONSE completes sealed migration
+    let validated = quic
+        .complete_path_migration(challenged, [1, 2, 3, 4, 5, 6, 7, 8], [0x55; 8], 1_065)
+        .expect("valid migration");
+    assert_eq!(validated.validated_peer_addr(), new_addr);
+}
+
+#[test]
+fn zero_trust_rejects_tampered_posture_mtls_mismatch_future_nbf_and_jti_replay() {
+    let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
+    let posture = DevicePosture {
+        disk_encrypted: true,
+        os_patch_current: true,
+        mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
+    };
+    let assertion = issue_access_assertion(
+        &verifier,
+        "eng-42",
+        "sre",
+        "prod-admin",
+        120,
+        200,
+        [0x42; 16],
+        posture,
+    );
+
+    // Future nbf rejected
+    assert_eq!(
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &assertion,
+            posture,
+            "prod-admin",
+            &["sre"],
+            119
+        ),
+        Err(ZeroTrustError::AssertionNotYetValid { nbf: 120, now: 119 })
+    );
+
+    // Mismatched mTLS cert_sha256 rejected
+    let wrong_mtls = DevicePosture {
+        cert_sha256: [0x99u8; 32],
+        ..posture
+    };
+    assert!(matches!(
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &assertion,
+            wrong_mtls,
+            "prod-admin",
+            &["sre"],
+            150
+        ),
+        Err(ZeroTrustError::UnhealthyDevice { .. })
+    ));
+
+    // Valid first use succeeds, second use (jti replay) rejected
+    let tok = evaluate_zero_trust_access(
+        &mut verifier,
+        &assertion,
+        posture,
+        "prod-admin",
+        &["sre"],
+        150,
+    )
+    .expect("first use valid");
+    assert_eq!(tok.cert_sha256(), &[0x11u8; 32]);
+    assert_eq!(
+        evaluate_zero_trust_access(
+            &mut verifier,
+            &assertion,
+            posture,
+            "prod-admin",
+            &["sre"],
+            151
+        ),
+        Err(ZeroTrustError::AssertionReplayed)
+    );
+}
+
+#[test]
+fn sigv4_matches_aws_official_kdf_vector_and_enforces_7day_cap_and_content_sha256() {
+    // Official AWS SigV4 KDF test vector:
+    // Secret: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
+    // Date: 20150830, Region: us-east-1, Service: iam
+    // Expected kSigning: c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9
+    let aws_signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
+    let derived = aws_signer
+        .derive_signing_key("20150830", "us-east-1", "iam")
+        .unwrap();
+    let expected =
+        decode_hex::<32>("c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    assert_eq!(derived.as_bytes(), &expected);
+
+    // 7-day (604_800s) expiration cap enforced
+    assert_eq!(
+        sign_presigned_s3_request(
+            &aws_signer,
+            "20261227",
+            "us-east-1",
+            "PUT",
+            "bucket",
+            "obj.bin",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            &["host", "x-amz-content-sha256"],
+            1_000,
+            1_000 + MAX_SIGV4_EXPIRES_SECS + 1,
+        ),
+        Err(CloudPrimitivesError::PresignedExpirationTooLong {
+            duration_secs: MAX_SIGV4_EXPIRES_SECS + 1,
+            max_secs: MAX_SIGV4_EXPIRES_SECS,
+        })
+    );
+
+    // content_sha256 integrity is verified
+    let req = sign_presigned_s3_request(
+        &aws_signer,
+        "20261227",
+        "us-east-1",
+        "PUT",
+        "bucket",
+        "obj.bin",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        &["host"],
+        1_000,
+        1_000 + 3600,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_presigned_s3_request(
+            &aws_signer,
+            "20261227",
+            "us-east-1",
+            &req,
+            "PUT",
+            "bucket",
+            "obj.bin",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            2_000,
+        ),
+        Err(CloudPrimitivesError::InvalidPresignedSignature)
+    );
+}

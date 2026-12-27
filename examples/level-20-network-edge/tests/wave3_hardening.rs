@@ -7,7 +7,7 @@ use level_20_network_edge::cloud_primitives::{
 use level_20_network_edge::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosTracker, RpcMqttError};
 use level_20_network_edge::zero_trust_security::{
-    AuditSink, BoundedRingAuditSink, DomainCategory, FirewallAction, FirewallRule,
+    AuditSink, BoundedRingAuditSink, DevicePosture, DomainCategory, FirewallAction, FirewallRule,
     GatewayAuditRecord, OutboundGateway, PacketMeta, StatefulFirewall, TrafficDirection,
     ZeroTrustVerifier,
 };
@@ -17,9 +17,23 @@ use std::net::Ipv4Addr;
 fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
     // 1) 64-bit length-prefixed framing prevents 65536-byte boundary collisions
     let verifier = ZeroTrustVerifier::new([0x33u8; 32]);
+    let posture = DevicePosture {
+        disk_encrypted: true,
+        os_patch_current: true,
+        mtls_cert_valid: true,
+        cert_sha256: [0x11u8; 32],
+    };
     let big_principal = "a".repeat(65_536);
-    let a1 = verifier.issue(&big_principal, "r", "aud", 500);
-    let a2 = verifier.issue("", &format!("{big_principal}r"), "aud", 500);
+    let a1 = verifier.issue(&big_principal, "r", "aud", 100, 500, [1; 16], posture);
+    let a2 = verifier.issue(
+        "",
+        &format!("{big_principal}r"),
+        "aud",
+        100,
+        500,
+        [1; 16],
+        posture,
+    );
     assert_ne!(a1.signature_bytes(), a2.signature_bytes());
     let dbg_a1 = format!("{a1:?}");
     assert!(
@@ -29,11 +43,33 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
     // 2) SigV4 rejects embedded CR/LF in any field
     let signer = SigV4Signer::new([0x77u8; 32]);
     assert_eq!(
-        sign_presigned_s3_request(&signer, "20261227", "eu-central-1", "GET", "b", "a\nb", 100),
+        sign_presigned_s3_request(
+            &signer,
+            "20261227",
+            "eu-central-1",
+            "GET",
+            "b",
+            "a\nb",
+            "UNSIGNED-PAYLOAD",
+            &["host"],
+            0,
+            100,
+        ),
         Err(CloudPrimitivesError::InvalidSigV4Input)
     );
     assert_eq!(
-        sign_presigned_s3_request(&signer, "20261227", "eu-central-1", "GET\r", "b", "k", 100),
+        sign_presigned_s3_request(
+            &signer,
+            "20261227",
+            "eu-central-1",
+            "GET\r",
+            "b",
+            "k",
+            "UNSIGNED-PAYLOAD",
+            &["host"],
+            0,
+            100,
+        ),
         Err(CloudPrimitivesError::InvalidSigV4Input)
     );
 
@@ -45,6 +81,9 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
         "GET",
         "edge-artifacts",
         "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        &["host"],
+        0,
         100,
     )
     .unwrap();
@@ -54,6 +93,9 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
         valid.method(),
         valid.bucket(),
         valid.key(),
+        valid.content_sha256(),
+        valid.signed_headers(),
+        valid.issued_at(),
         valid.expires_at(),
         bad_sig,
     );
@@ -66,6 +108,7 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
             "GET",
             "edge-artifacts",
             "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
             999,
         ),
         Err(CloudPrimitivesError::InvalidPresignedSignature)
@@ -127,8 +170,8 @@ fn firewall_mqtt_queue_s3_and_audit_sink_enforce_bounds_under_flood() {
             .enqueue(&format!("k-{i}"), b"p".to_vec(), 0)
             .unwrap()
             .unwrap();
-        let _ = q.lease_next(0).unwrap();
-        assert_eq!(q.nack(id, 1), Ok(true));
+        let token = q.lease_next(0).unwrap().lease_token;
+        assert_eq!(q.nack(id, token, 1), Ok(true));
     }
     assert_eq!(q.dlq().len(), 2);
 
