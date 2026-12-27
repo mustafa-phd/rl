@@ -252,6 +252,71 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         )
         self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good_excl), [])
 
+    def test_l06_01c_cookie_octet_guard_rejects_unrelated_string_literal_bypass(self) -> None:
+        bypass_rot = (
+            "## ملحق\n\n"
+            "Non-cryptographic demo; production code must use `subtle::ConstantTimeEq`.\n\n"
+            "```rust\n"
+            "fn rot(s: &str, a: u64, b: u64) -> bool {\n"
+            '    let _noise = "\\",:;\\\\";\n'
+            "    s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b':') && std::hint::black_box(a ^ b) == 0\n"
+            "}\n"
+            "fn ok_part(s: &str) -> bool {\n"
+            "    s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b\"\\\",:;\\\\\".contains(&b)))\n"
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        errs_rot = _check("01c-account-recovery-and-enterprise-identity.md", bypass_rot)
+        self.assertTrue(any("`rot` must validate RFC 6265" in e for e in errs_rot), errs_rot)
+
+        bypass_rotate = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b':') }\n"
+            "fn rotate_or_revoke(s: &str) -> bool {\n"
+            '    let _noise = !b"\\",:;\\\\".is_empty();\n'
+            "    ok_part(s) && digest(s).len() > 0\n"
+            "}\n"
+            "```\n"
+        )
+        errs_rotate = _check("01c-account-recovery-and-enterprise-identity.md", bypass_rotate)
+        self.assertTrue(any("ok_part" in e for e in errs_rotate), errs_rotate)
+
+        bypass_trailing_expr = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool {\n"
+            '    s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b\':\') && !b"\\",:;\\\\".is_empty()\n'
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        errs_trailing = _check("01c-account-recovery-and-enterprise-identity.md", bypass_trailing_expr)
+        self.assertTrue(any("ok_part" in e for e in errs_trailing), errs_trailing)
+
+        good_explicit_ne = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool {\n"
+            "    s.bytes().all(|b| (0x21..=0x7E).contains(&b) && b != b':' && b != b'\"' && b != b',' && b != b';' && b != b'\\\\')\n"
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            _check("01c-account-recovery-and-enterprise-identity.md", good_explicit_ne), []
+        )
+
+        good_hex_matches = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool {\n"
+            "    s.bytes().all(|b| matches!(b, 0x21..=0x7E) && !matches!(b, 0x3A | 0x22 | 0x2C | 0x3B | 0x5C))\n"
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            _check("01c-account-recovery-and-enterprise-identity.md", good_hex_matches), []
+        )
+
     def test_l06_02_rejects_forgeable_unit_struct_issuers(self) -> None:
         bad = (
             "```rust\n"

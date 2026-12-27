@@ -328,4 +328,51 @@ impl ParsedSource {
                 .all(|want| node.variants.iter().any(|v| v.ident == want))
         })
     }
+
+    /// يحقن متغيرًا جديدًا `variant_decl` بعد القوس المفتوح `{` لأول تعريف إنتاجي للتعداد
+    /// `enum <enum_name>` باستخدام مواقع `proc-macro2` الحقيقية (مع تخطّي `#[cfg(test)]`
+    /// والتعليقات والنصوص الحرفية والترويسات متعددة الأسطر ونهايات أسطر `CRLF`).
+    pub fn inject_enum_variant(
+        &self,
+        raw_src: &str,
+        enum_name: &str,
+        variant_decl: &str,
+    ) -> Result<String, String> {
+        let trimmed = variant_decl.trim().trim_end_matches(',');
+        if trimmed.is_empty() {
+            return Err("لا يمكن حقن متغير تعداد فارغ.".to_string());
+        }
+        let mut open_end = None;
+        let _ = any_in_file(self.file(), |ev| {
+            let AstEvent::ItemEnum(node) = ev else {
+                return false;
+            };
+            if !ident_eq(&node.ident, enum_name) {
+                return false;
+            }
+            open_end = Some(node.brace_token.span.open().end());
+            true
+        });
+        let Some(lc) = open_end else {
+            return Err(format!(
+                "تعذّر العثور على تعريف `enum {enum_name} {{ ... }}` لحقن المتغير `{trimmed}`."
+            ));
+        };
+        let line_ranges = crate::shared::compute_line_ranges(raw_src);
+        let Some(insert_at) =
+            crate::shared::line_col_to_byte(raw_src, &line_ranges, lc.line, lc.column)
+        else {
+            return Err(format!(
+                "تعذّر تحويل موقع القوس المفتوح لـ `enum {enum_name}` ({}:{}) إلى إزاحة بايت.",
+                lc.line, lc.column
+            ));
+        };
+        let mut mutated = String::with_capacity(raw_src.len() + trimmed.len() + 16);
+        mutated.push_str(&raw_src[..insert_at]);
+        mutated.push_str("\n    ");
+        mutated.push_str(trimmed);
+        mutated.push_str(",\n");
+        mutated.push_str(&raw_src[insert_at..]);
+        Ok(mutated)
+    }
 }

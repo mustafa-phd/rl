@@ -59,7 +59,180 @@ _COOKIE_OCTET_GUARD_RE = re.compile(
 )
 _COOKIE_OCTET_BROAD_RANGE_RE = re.compile(r"0x21\s*\.\.=\s*0x7[Ee]")
 _TSV_FULL_SCAN_RE = re.compile(r"\.chars\(\)\.find\s*\(")
-_RFC6265_FORBIDDEN_OCTET_LITERALS = (":", '"', ",", ";", "\\")
+_RFC6265_FORBIDDEN_OCTET_BYTES = frozenset({ord(":"), ord('"'), ord(","), ord(";"), ord("\\")})
+_CLOSURE_PARAM_PREFIX_RE = re.compile(r"^\s*\|[^|;(){}]+\|")
+_NEG_BYTE_STR_CONTAINS_RE = re.compile(
+    r'!\s*b"((?:\\.|[^"\\])*)"\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)'
+)
+_NEG_RAW_BYTE_STR_CONTAINS_RE = re.compile(
+    r'!\s*br(#*)"(.*?)"\1\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)',
+    re.DOTALL,
+)
+_BYTE_LIT_PATTERN = (
+    r"b'(?:\\x[0-9A-Fa-f]{2}|\\.|[^'\\])'|0[xX][0-9A-Fa-f]+(?:_?u8)?|\b[0-9]+(?:_?u8)?\b"
+)
+_BYTE_LIT_RE = re.compile(_BYTE_LIT_PATTERN)
+_NE_BYTE_LEFT_RE = re.compile(rf"\*?[A-Za-z_][A-Za-z0-9_]*\s*!=\s*({_BYTE_LIT_PATTERN})")
+_NE_BYTE_RIGHT_RE = re.compile(rf"({_BYTE_LIT_PATTERN})\s*!=\s*\*?[A-Za-z_][A-Za-z0-9_]*")
+_NEG_MATCHES_BYTE_RE = re.compile(
+    r"!\s*matches!\s*\(\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*,\s*([^)]+)\)"
+)
+_NEG_SLICE_CONTAINS_RE = re.compile(
+    r"!\s*&?\s*\[([^\]]+)\]\s*\.\s*contains\s*\(\s*&?\s*\*?[A-Za-z_][A-Za-z0-9_]*\s*\)"
+)
+
+
+def _skip_rust_literal_or_comment(code: str, pos: int) -> int:
+    """Advance past a Rust string/byte/char literal or block comment starting at `pos`."""
+    n = len(code)
+    if code.startswith("/*", pos):
+        end = code.find("*/", pos + 2)
+        return n if end == -1 else end + 2
+    # Raw string or raw byte string: r#"..."# / br#"..."#
+    raw_start = pos + 2 if code.startswith("br", pos) else (pos + 1 if code.startswith("r", pos) else -1)
+    if raw_start != -1 and (pos == 0 or not (code[pos - 1].isalnum() or code[pos - 1] == "_")):
+        j = raw_start
+        while j < n and code[j] == "#":
+            j += 1
+        if j < n and code[j] == '"':
+            closing = '"' + "#" * (j - raw_start)
+            end = code.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+    # Byte string b"..." or normal string "..."
+    if code.startswith('b"', pos) or code[pos] == '"':
+        j = pos + (2 if code.startswith('b"', pos) else 1)
+        while j < n:
+            if code[j] == "\\":
+                j += 2
+            elif code[j] == '"':
+                return j + 1
+            else:
+                j += 1
+        return n
+    # Byte char literal b'...'
+    if code.startswith("b'", pos):
+        j = pos + 2
+        if j < n and code[j] == "\\":
+            j += 2
+        while j < n and code[j] != "'":
+            j += 1
+        return j + 1 if j < n else n
+    return pos
+
+
+def _extract_cookie_octet_predicate(code: str, range_start: int, range_end: int) -> str:
+    """Return only the byte-validation predicate expression enclosing `code[range_start:range_end]`."""
+    n = len(code)
+    stmt_start = 0
+    stmt_end = n
+    paren_stack: list[int] = []
+    enclosing_parens: list[tuple[int, int]] = []
+    brace_depth = 0
+    target_brace_depth: int | None = None
+
+    i = 0
+    while i < n:
+        nxt = _skip_rust_literal_or_comment(code, i)
+        if nxt != i:
+            i = nxt
+            continue
+        ch = code[i]
+        if i <= range_start and ch in ";{}":
+            stmt_start = i + 1
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+        elif i >= range_end:
+            if target_brace_depth is None:
+                target_brace_depth = brace_depth
+            if ch == "{" :
+                brace_depth += 1
+            elif ch == "}":
+                if brace_depth == target_brace_depth:
+                    stmt_end = min(stmt_end, i)
+                    break
+                brace_depth = max(0, brace_depth - 1)
+            elif ch == ";" and brace_depth == target_brace_depth:
+                stmt_end = min(stmt_end, i)
+                break
+        if ch == "(":
+            paren_stack.append(i)
+        elif ch == ")" and paren_stack:
+            open_pos = paren_stack.pop()
+            if open_pos < range_start and i >= range_end:
+                enclosing_parens.append((open_pos, i))
+        i += 1
+
+    for open_pos, close_pos in enclosing_parens:
+        if open_pos < stmt_start or close_pos > stmt_end:
+            continue
+        inner = code[open_pos + 1 : close_pos]
+        m_closure = _CLOSURE_PARAM_PREFIX_RE.match(inner)
+        if m_closure:
+            return inner[m_closure.end() :]
+
+    return code[stmt_start:stmt_end]
+
+
+def _decode_rust_byte_string(raw: str) -> set[int]:
+    """Decode Rust byte-string literal escapes (`\\\"`, `\\\\`, `\\xHH`, etc.) into byte values."""
+    out: set[int] = set()
+    i = 0
+    n = len(raw)
+    escapes = {'"': ord('"'), "\\": ord("\\"), "'": ord("'"), "n": 10, "r": 13, "t": 9, "0": 0}
+    while i < n:
+        if raw[i] == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt == "x" and i + 3 < n:
+                try:
+                    out.add(int(raw[i + 2 : i + 4], 16))
+                    i += 4
+                    continue
+                except ValueError:
+                    pass
+            if nxt in escapes:
+                out.add(escapes[nxt])
+                i += 2
+                continue
+        out.add(ord(raw[i]))
+        i += 1
+    return out
+
+
+def _parse_rust_byte_literal(tok: str) -> int | None:
+    """Parse a Rust byte char literal (`b':'`, `b'\\\\'`, `b'\\x3a'`) or integer literal into 0..=255."""
+    s = tok.strip()
+    if s.startswith("b'") and s.endswith("'") and len(s) >= 4:
+        decoded = _decode_rust_byte_string(s[2:-1])
+        return next(iter(decoded)) if len(decoded) == 1 else None
+    cleaned = re.sub(r"_?u8$", "", s)
+    try:
+        val = int(cleaned, 16) if cleaned.lower().startswith("0x") else int(cleaned, 10)
+    except ValueError:
+        return None
+    return val if 0 <= val <= 0xFF else None
+
+
+def _predicate_excludes_forbidden_cookie_octets(predicate: str) -> bool:
+    """Return True if `predicate` explicitly excludes all 5 forbidden RFC 6265 cookie octets."""
+    excluded: set[int] = set()
+    for m in _NEG_BYTE_STR_CONTAINS_RE.finditer(predicate):
+        excluded.update(_decode_rust_byte_string(m.group(1)))
+    for m in _NEG_RAW_BYTE_STR_CONTAINS_RE.finditer(predicate):
+        excluded.update(ord(c) for c in m.group(2))
+    for pattern in (_NE_BYTE_LEFT_RE, _NE_BYTE_RIGHT_RE):
+        for m in pattern.finditer(predicate):
+            val = _parse_rust_byte_literal(m.group(1))
+            if val is not None:
+                excluded.add(val)
+    for pattern in (_NEG_MATCHES_BYTE_RE, _NEG_SLICE_CONTAINS_RE):
+        for m in pattern.finditer(predicate):
+            for lit in _BYTE_LIT_RE.finditer(m.group(1)):
+                val = _parse_rust_byte_literal(lit.group(0))
+                if val is not None:
+                    excluded.add(val)
+    return _RFC6265_FORBIDDEN_OCTET_BYTES.issubset(excluded)
 
 
 def verify_l06_01c_cookie_octet(
@@ -115,11 +288,15 @@ def _has_strict_cookie_octet_guard(code: str) -> bool:
     """Return True if `code` enforces RFC 6265 cookie-octet allowlist (excluding `:`, `"`, `,`, `;`, `\\`)."""
     if _COOKIE_OCTET_GUARD_RE.search(code):
         return True
-    if not _COOKIE_OCTET_BROAD_RANGE_RE.search(code):
+    broad_matches = list(_COOKIE_OCTET_BROAD_RANGE_RE.finditer(code))
+    if not broad_matches:
         return False
-    # Require explicit exclusion of all 5 RFC 6265 forbidden octets when using 0x21..=0x7E.
-    return all(tok in code for tok in _RFC6265_FORBIDDEN_OCTET_LITERALS) and (
-        "!b\"" in code or "!= b'" in code or "!matches!" in code
+    # Require explicit exclusion of all 5 RFC 6265 forbidden octets inside each 0x21..=0x7E predicate.
+    return all(
+        _predicate_excludes_forbidden_cookie_octets(
+            _extract_cookie_octet_predicate(code, m.start(), m.end())
+        )
+        for m in broad_matches
     )
 
 
