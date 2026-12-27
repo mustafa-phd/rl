@@ -436,6 +436,12 @@ assert!(proof.header_b64 != "forged_header_b64");
 - **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و `DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) وطول `base64url_decoded_len_exact`، ثم تستخدم مسارًا سريعًا على المكدس (`StackScratch`) بسعة `2 KiB` للجسم و `512 B` للتذييل مع تراجع محدود إلى `Zeroizing<Vec<u8>>` على الكومة (`try_reserve_exact`) قبل التحقق ثابت الزمن من وسم المصادقة (MAC).
 - **عزل المفاتيح وأخطاء المكدس:** يحمل `JwtError` (`Copy`) تسميات الرفض داخل `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`.
 
+ولفصل الترميز وتحليل الترويسة عن التحقق من التوقيع وفحص المطالبات الزمنية دون إعادة تحليل JSON، تقسّم `token-primitives` بقية خط التحقّق كما يلي:
+
+- **الترميز والأخطاء الصفرية التخصيص:** تعزل [`error.rs`](../examples/token-primitives/src/error.rs) (`PrimitiveError`) أخطاء البدائيات وتنفّذ [`encoding.rs`](../examples/token-primitives/src/encoding.rs) ترميز Base64URL/Hex على المكدّس.
+- **الترويسة والسياسة والتوقيع (`jwt/`):** تفحص [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) (`SafeJwtHeader`) الترويسة مرةً واحدة، وتضبط [`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) (`JwtHeaderPolicy`) سياسات الخوارزميات، وتتحقّق [`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) (`verify_jwt_hs256`) من التوقيع.
+- **المطالبات المملوكة والمستعارة:** تفصل [`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) (`JwtClaims`) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) (`JwtClaimsRef`) فحص النوافذ الزمنية والجمهور عن تحليل الترويسة.
+
 وتفرض الدالة التالية بوابات الزمن الخمس (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع بصفر تخصيص إضافي:
 
 ```rust

@@ -63,7 +63,10 @@
 
 - **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (مستخرجات المسار والضغط العكسي و `/healthz`/`/readyz` و `EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي وإعادة المحاولة المتكافئة)، و [`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و `Pool`).
 - **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و `AuthToken<State>`).
-- **التمرين 7 (`rest_patterns/`):** [`../exercises/ex-05-web-db/src/rest_patterns/`](../exercises/ex-05-web-db/src/rest_patterns/) — `idempotency.rs` (`IdempotencyStore`) و `etag_cursor.rs` (`ETag` وترقيم `KeysetCursor`).
+- **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` و`IdempotencyLease`) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
+
+وتغطّي الوحدات الخمس التالية البروتوكولات وواجهات البيانات والنماذج:
+
 - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
 - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و `RequestBatchLoader`.
 - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.

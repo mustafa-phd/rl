@@ -282,8 +282,9 @@ println!("head='{}' | tail='{}'", pair.0, pair.1);
 </details>
 
 **تطبيق عملي:**
-- جرّب `UTF-8` و`Cow<'a, str>` في [`examples/level-01-basics/src/bin/lifetimes_and_utf8.rs`](../examples/level-01-basics/src/bin/lifetimes_and_utf8.rs) وفي [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs)).
+- جرّب `UTF-8` و`Cow<'a, str>` في [`examples/level-01-basics/src/bin/lifetimes_and_utf8.rs`](../examples/level-01-basics/src/bin/lifetimes_and_utf8.rs) وفي [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs)، مع اختبارات حتمية عبر [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs)).
 - راجع تنقيح السجلات في [`examples/level-01-log-scanner/src/lib.rs`](../examples/level-01-log-scanner/src/lib.rs) (`LogRecord::parse_and_redact` و`RedactedPreview`) وأداة [`main.rs`](../examples/level-01-log-scanner/src/main.rs) مع مختبر [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+- تفصل حزمة البدائيات المشتركة تصنيف المفاتيح وقصّ `UTF-8` في [`examples/redact-primitives/src/key_classify.rs`](../examples/redact-primitives/src/key_classify.rs) (`safe_utf8_prefix` و`is_sensitive_key`) عن محرّك الحجب نفسه في [`examples/redact-primitives/src/lib.rs`](../examples/redact-primitives/src/lib.rs) (`redact_secrets`).
 
 ---
 

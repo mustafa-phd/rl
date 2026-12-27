@@ -460,6 +460,9 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **[`OWASP WSTG`](https://owasp.org/www-project-web-security-testing-guide/)** | دليل الاختبار الاختراقي المنهجي للتحقق العملي من كل ضابط أمني | `WSTG-ATHN`/`SESS` (`6.1`–`6.1ج`)، `WSTG-ATHZ` (`6.2`)، `WSTG-CLNT` (`6.3`–`6.4`)، `WSTG-INPV` (`6.4`)، `WSTG-APIT` (`6.5`–`6.5ج`)، و`WSTG-CONF` (`6.6`) |
 
 - **بوابة حزمة المستوى 6 وعزل النطاقات:** تجمع [`examples/level-06-web-security/src/lib.rs`](../examples/level-06-web-security/src/lib.rs) وحدات الدفاع السبع مع عزل نطاقات مفاتيح `ttl-store` في [`examples/level-06-web-security/src/key_domains.rs`](../examples/level-06-web-security/src/key_domains.rs).
+- **ساعة `ttl-store` ومدخلاته والإخلاء:** لعزل الوقت القابل للاختبار عن الإخلاء، تفصل الحزمة [`clock.rs`](../examples/ttl-store/src/clock.rs) (`Clock` و`SystemClock` و`FixedClock`)، و[`entry.rs`](../examples/ttl-store/src/entry.rs) (`TtlEntry` و`FutureDeadline`)، وكومة الإخلاء في [`eviction.rs`](../examples/ttl-store/src/eviction.rs).
+- **المخزن المقيّد وعملياته:** تعزل [`store.rs`](../examples/ttl-store/src/store.rs) (`BoundedTtlStore` و`OverflowPolicy`) حدود السعة، بينما تجمع [`store_ops.rs`](../examples/ttl-store/src/store_ops.rs) عمليات القراءة والكتابة والتنظيف.
+- **مخزن الجلسات المعتمة (`keyed/`):** تمنع [`keyed/blinder.rs`](../examples/ttl-store/src/keyed/blinder.rs) (`KeyBlinder` و`DomainTag`) تصادم المفاتيح، وتبني [`keyed/store.rs`](../examples/ttl-store/src/keyed/store.rs) (`KeyedTtlStore`) التخزين المعزول، وتوفّر [`keyed/session.rs`](../examples/ttl-store/src/keyed/session.rs) (`BlindedSessionRegistry` و`AuthIssuer`) سجل الجلسات المختوم.
 - **تبعيات الاختبار وميزانيات التخصيص:** تعتمد الحزمة في `[dev-dependencies]` على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
 
 ---

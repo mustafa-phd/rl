@@ -70,12 +70,12 @@ cargo --version
 
 ### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 22 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
 
-- **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات والتدريبات المتدرّجة)، وتضم الحزمة **22 اختبارًا فاشلًا عمدًا** تنتظر حلّك، مرتّبةً من الأسهل إلى الأصعب:
-  1. **4 تدريبات سريعة لكل درس (`1.1–1.4`)** في `src/lesson_drills.rs` لتثبيت الأساسيات خطوةً بخطوة.
-  2. **5 تدريبات قصيرة لإصلاح أخطاء المترجم** في `drills/` (14–26 سطرًا لكل ملف — مثالية مباشرةً بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
-  3. **4 مراحل متدرّجة لحجب الأسرار** في `src/redaction.rs` تمهّد تدريجيًا لـ `redact_secret_cow`.
-  4. **11 اختبارًا مركّزًا** في `src/lib.rs` (تغطي 16 دالة تمرين في الملكية، الاستعارة، مدد الصلاحية، قصّ `UTF-8`، `safe_join`، وحجب الأسرار بـ `Cow<'a, str>`).
-  5. **مشروع نهاية المستوى (اختباران)** في `src/milestone.rs` لجمع مهارات المستوى في ماسح سجلات عملي.
+- **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات). فُصلت الحزمة إلى وحدات متدرّجة الصعوبة حتى تتقن كل قاعدة ذاكرة على حدة قبل دمجها في ماسح سجلات كامل (**22 اختبارًا فاشلًا عمدًا**):
+  1. **تثبيت الأساسيات لكل درس (`1.1–1.4` — 4 تدريبات):** عُزلت التمارين التمهيدية المبكرة في [`src/lesson_drills.rs`](../exercises/ex-01-ownership/src/lesson_drills.rs) حتى تتدرّب على التمرير والملكية دون تعقيد الماسح النهائي.
+  2. **تشخيص أخطاء المترجم (5 تدريبات):** ملفات قصيرة في [`drills/`](../exercises/ex-01-ownership/drills/) (14–26 سطرًا لكل ملف — مثالية بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
+  3. **سلم حجب الأسرار المتدرّج (4 مراحل):** فُصلت خطوات الحجب في [`src/redaction.rs`](../exercises/ex-01-ownership/src/redaction.rs) لتمهّد تدريجيًا لكتابة `redact_secret_cow` بأقل تخصيص ممكن.
+  4. **التمارين الأساسية (11 اختبارًا):** تجمع [`src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs) 16 دالة تمرين في الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` و`safe_join` وحجب الأسرار بـ `Cow<'a, str>`.
+  5. **مشروع نهاية المستوى (اختباران):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارات المستوى كاملةً في ماسح سجلات عملي مستقل.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership

@@ -564,6 +564,14 @@ fn h2_downgrade_rejects_uppercase_hop_and_bad_connect() {
 1. ترفض `validate_h2_downgrade_headers` طلب `CONNECT` المصحوب بـ `:path`، والأحرف الكبيرة في أسماء الترويسات (`X-Upper`)، وترويسات `hop-by-hop` (`proxy-connection`)، واختلاف `:authority` عن `host`.
 2. لآلة الحالة الكاملة مع مطابقة `content-length` وبايتات التحكم راجع [`examples/level-06-web-security/src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security smuggling_h2`.
 
+### بنية حزمة البدائيات المشتركة `authority-primitives`
+
+لتوحيد تحليل المضيف والمنفذ وسياسات الأصل عبر المستوى 5 والمستوى 6 و`token-primitives` دون تكرار محلّلات متضاربة، قُسِّمت الحزمة إلى وحدات مسؤولية واضحة:
+
+- **تحليل المضيف والمنفذ (`host.rs`) وسياسات التحقّق (`policy.rs`):** تفحص [`examples/authority-primitives/src/host.rs`](../examples/authority-primitives/src/host.rs) أسماء DNS والمنافذ الصارمة (`ValidatedDnsName` و`AuthorityHost` و`parse_authority_host_and_port`)، بينما تحدّد [`examples/authority-primitives/src/policy.rs`](../examples/authority-primitives/src/policy.rs) سياسات القبول المختومة (`AuthorityPolicy` و`HostHeader` و`HttpsUrl` و`HttpOrigin`).
+- **السلطة المستعارة والمملوكة (`authority.rs` و`owned.rs`):** تغلّف [`examples/authority-primitives/src/authority.rs`](../examples/authority-primitives/src/authority.rs) التحليل الصفري النسخ (`ValidatedAuthority`)، بينما توفّر [`examples/authority-primitives/src/owned.rs`](../examples/authority-primitives/src/owned.rs) نظيره المملوك (`OwnedAuthority`) للتخزين طويل الأمد في السياسات.
+- **مرشّح `SSRF` وأصول `CORS` ومُصدر HTTPS:** تعزل [`examples/authority-primitives/src/ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) فحص العناوين الآمنة (`is_safe_ssrf_ip`)، وتضبط [`examples/authority-primitives/src/cors.rs`](../examples/authority-primitives/src/cors.rs) سياسة الأصول والاعتمادات (`CorsAllowOrigin` و`CorsCredentialsMode`)، وتفرض [`examples/authority-primitives/src/issuer.rs`](../examples/authority-primitives/src/issuer.rs) مُصدر HTTPS قياسيًا (`HttpsIssuer`).
+
 ---
 
 - اهزم **`SSRF` و`DNS Rebinding`** بنمط **Resolve-Once + فحص `IpAddr` (شاملًا `is_multicast()` و`to_ipv4_mapped` ورفض `CGNAT`/`6to4`/`Teredo`/`0x` hex) + تثبيت `SocketAddr`** وقبول `IPv6` العام وتعطيل `Redirects` وتفعيل **`IMDSv2`**.

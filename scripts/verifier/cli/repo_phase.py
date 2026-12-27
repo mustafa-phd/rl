@@ -74,6 +74,7 @@ from verifier.markdown_checks import (
     verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
     verify_level08_level12_repo_regression_guards,
+    verify_level_readme_symbol_locations,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
     verify_shared_primitive_crates_parity,
@@ -217,6 +218,7 @@ def run_repo_wide_phase(
         verify_workspace_formatting(repo_root, errors)
     verify_index_and_manifest_parity(repo_root, errors)
     verify_shared_primitive_crates_parity(repo_root, errors)
+    verify_level_readme_symbol_locations(repo_root, errors)
     verify_bibliography_parity(repo_root, errors)
     verify_exercise_test_counts(repo_root, errors)
     verify_exercise_readme_inventory(repo_root, errors)

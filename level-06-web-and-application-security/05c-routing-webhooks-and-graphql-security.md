@@ -584,6 +584,15 @@ assert!(has_cycle("A", &HashMap::from([("A", vec!["B"]), ("B", vec!["A"])])));
 - **سياق الفاعل المختوم (`AuthIssuer::try_new`):** تُصدر [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) سياق `ActorContext` عبر `ttl_store::AuthIssuer::try_new()`، وتعيد تصديره [`examples/level-06-web-security/src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs).
 - **المدقّق الإنتاجي للخطافات:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier` فوق `MinLenSecret<32>` و`subtle::ConstantTimeEq`.
 
+### بنية حزمة البدائيات المشتركة `graphql-guard-primitives`
+
+لعزل سقوف السياسة عن التخصيص الصفري وخط تحليل المستند، قُسِّمت الحزمة إلى وحدات صغيرة قابلة للتدقيق:
+
+- **واجهة الحزمة والسياسة:** يصدّر [`lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`is_blocked_introspection_field`) حجب الاستبطان، وتحدّد [`policy.rs`](../examples/graphql-guard-primitives/src/policy.rs) سقوف `GraphQlGuardPolicy` والأخطاء المعقّمة.
+- **المكدّس الهجين وشجرة الاختيار:** تمنع [`stack.rs`](../examples/graphql-guard-primitives/src/stack.rs) (`HybridStack` و`HybridVec`) تخصيصات الكومة المتكررة، بينما تفحص [`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) (`validate_selection_tree`) أشجار الاختيار مباشرةً.
+- **تقطيع المستند وتحليله (`document/`):** تنسّق [`document/mod.rs`](../examples/graphql-guard-primitives/src/document/mod.rs) (`validate_graphql_document`) التقطيع في [`document/lexer.rs`](../examples/graphql-guard-primitives/src/document/lexer.rs) وتحليل العمليات والمعاملات في [`document/parser.rs`](../examples/graphql-guard-primitives/src/document/parser.rs) و[`document/parser_args.rs`](../examples/graphql-guard-primitives/src/document/parser_args.rs).
+- **ساحة العقد والتقييم:** تخزّن [`document/arena.rs`](../examples/graphql-guard-primitives/src/document/arena.rs) العقد بتمثيل مسطّح، وتحسب [`document/eval.rs`](../examples/graphql-guard-primitives/src/document/eval.rs) (`evaluate_document`) التكلفة والمقاطع بمكدس صريح.
+
 ---
 
 - ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط، وفكّ الترميز التكراري مع `is_ascii_hexdigit()` لصدّ `/%5cevil.com` و`/%255cevil.com` و`/%09evil.com` و`/%+a`.

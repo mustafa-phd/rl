@@ -60,7 +60,9 @@ cargo bench --manifest-path examples/Cargo.toml -p level-08-performance
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا)
 
-- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **31 اختبارًا** بصفر تبعيات خارجية (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` (24 اختبارًا للتمارين عبر `layout` و`zero_copy` و`simd` و`swar_parsers` + `drills_compile_and_pass` لـ **5 تدريبات** في `drills/` + **5 اختبارات** لـ `src/milestone.rs` + **1 اختبار** في `tests/allocation_budgets.rs`).
+- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **31 اختبارًا** بصفر تبعيات خارجية (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024`:
+  - **جذر الحزمة والتمارين الأساسية (24 اختبارًا):** يجمع [`src/lib.rs`](../exercises/ex-08-perf-swar/src/lib.rs) الوحدات الأربع المفصولة حسب مستوى التحسين (`layout` لتخطيط الذاكرة، `zero_copy` للتحليل بلا نسخ، `simd` للتوجيه المتجهي، و`swar_parsers` للمعالجة داخل المسجل).
+  - **التدريبات ومشروع المرحلة والميزانية (7 اختبارات):** `drills_compile_and_pass` لـ **5 تدريبات** في `drills/`، و**5 اختبارات** في [`src/milestone.rs`](../exercises/ex-08-perf-swar/src/milestone.rs)، و**1 اختبار** في `tests/allocation_budgets.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar

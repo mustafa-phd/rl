@@ -59,9 +59,11 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security 
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 33 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`، ومع `ex-guard-kit` في `[dev-dependencies]`) وتضم **33 `#[test]`**:
-  - **27 تمرينًا** عبر 4 وحدات مركّزة: `auth_access.rs`، `modern_auth.rs` (مع `modern_auth/`), `injection_csrf.rs`، و`protocol_dos.rs` (مع `protocol_dos/`).
-  - **4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `src/milestone.rs`، و**اختبار واحد** لميزانية التخصيص في `tests/alloc_budget.rs`.
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`، ومع `ex-guard-kit` في `[dev-dependencies]`) وتضم **33 `#[test]`** مقسّمةً حسب طبقة التهديد حتى تختبر كل دفاع بمعزل:
+  - **جذر الحزمة وإعادة التصدير:** تجمع [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs) الوحدات الأربع وتُعيد تصدير واجهاتها العامة لنقطة دخول موحّدة.
+  - **المصادقة والوصول (`auth_access` و`modern_auth`):** تفصل [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عزل المستأجرين و`MFA`، وتفصل [`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) (`ModernAuthError` و`lab_hash_validator` و`lab_ct_eq` مع `modern_auth/`) التحقّق الحديث (`WebAuthn`/`OAuth`/`JWT`).
+  - **الحقن والبروتوكول (`injection_csrf` و`protocol_dos`):** تعزل [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) دفاعات الحقن و`CSRF`، بينما تفصل [`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) (مع `protocol_dos/`) حدود `SSRF` و`GraphQL` ومنع استنزاف البروتوكول (27 تمرينًا إجمالًا).
+  - **4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs)، و**اختبار واحد** لميزانية التخصيص في `tests/alloc_budget.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security

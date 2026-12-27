@@ -61,11 +61,12 @@ printf 'INFO ok\nERROR disk full\n' \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 29 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **29 اختبارًا فاشلًا عمدًا**:
-  - **التمارين الأساسية والتدفقات:** `tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، `sum_squared!`/`header_rules!`، وتقييم ترقيات `ReleaseVer` و `HealthProbe`.
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **29 اختبارًا فاشلًا عمدًا** مقسّمةً حسب المسؤولية الهندسية حتى تختبر كل مهارة من مهارات البناء والأخطاء والماكروز بمعزل:
+  - **التمارين الأساسية والتدفقات:** في [`src/lib.rs`](../exercises/ex-03-errors-and-macros/src/lib.rs) (`tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، `sum_squared!`/`header_rules!`، وتقييم ترقيات `ReleaseVer` و `HealthProbe`).
+  - **تسلسل الأخطاء ورايات CLI والتأطير الثنائي (درسا 3.2 و3.5):** فُصلت هذه التمارين في [`src/cli_framing.rs`](../exercises/ex-03-errors-and-macros/src/cli_framing.rs) (`ConfigLoadError`، `load_retry_delay_from_pairs`، `parse_cli_args`، و`encode_length_prefixed`/`decode_length_prefixed`) لتعزل تحليل الإعدادات والمدخلات الثنائية المقيَّدة السقف عن بقية المختبر.
   - **احتواء الذعر وعزل الحالة (درس 3.2ب):** [`src/panic_containment.rs`](../exercises/ex-03-errors-and-macros/src/panic_containment.rs) (`contain_panic_boundary`، `extract_panic_payload`، و`IsolatedLedger`).
   - **مختبر اختبار الطفرات والماكروز الإجرائية:** [`src/mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs) (`verify_record_parser` و `MUTANT_PARSERS`)، وحزمة [`ex-03-proc-macro/`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs) (`#[derive(AuditFields)]` و `#[trace_tag]`).
-  - **التدريبات ومشروع المرحلة:** **5 تدريبات تشخيص أخطاء مترجم** في `drills/` وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`.
+  - **التدريبات ومشروع المرحلة:** **5 تدريبات تشخيص أخطاء مترجم** في `drills/` وتحدي مشروع المرحلة غير المحلول في [`src/milestone.rs`](../exercises/ex-03-errors-and-macros/src/milestone.rs).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros

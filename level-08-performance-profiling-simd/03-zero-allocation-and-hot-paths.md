@@ -271,7 +271,7 @@ println!("len={} cap={} reallocs=0", page.len(), page.capacity());
 
 **شرح خطوةً بخطوة:**
 1. يحسب `build_exact_page` الطول الفعلي `take` ويحجز `Vec::with_capacity(take)` مرّةً واحدةً؛ فتتطابق السعة مع الطول دون أي توسعة أو نسخ إضافي (`reallocs = 0`).
-2. توفّر حزمة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` ودوال `assert_zero_allocs` و`assert_max_allocs` مع فرق `AllocDelta` لفرض سقوف تخصيص حتمية عبر كل حزمة في `examples/`.
+2. توفّر حزمة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) مخصّص `CountingAllocator` ودوال `assert_zero_allocs` و`assert_max_allocs` مع فرق `AllocDelta` لفرض سقوف تخصيص حتمية عبر كل حزمة في `examples/`، بينما تولّد [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) مدخلات قياس حتمية قابلة للتكرار في `level-08-performance`.
 3. عزل اختبارات الميزانية في ملف تكامل مستقل (`tests/allocation_budgets.rs`) يبقي حزم `#![no_std]` (مثل `level-10-nostd`) نقيةً وقت الترجمة ويمنع تعارض `#[global_allocator]` مع اختبارات التزامن تحت `loom` في `level-04-loom`.
 
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
