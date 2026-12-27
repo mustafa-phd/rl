@@ -119,7 +119,7 @@ assert_eq!(run_schedule(42), run_schedule(42));
 **ما يحدث خطوة خطوة:**
 1. نستخدم `BinaryHeap<Reverse<(at, seq, tag)>>` لفرز الأحداث من الأقرب زمنيًا أولًا، مع `seq` لفكّ التعادل حتميًا.
 2. تحقن البذرة الثابتة `42` إسقاط حزم بنسبة 20% وتأخيرًا عشوائيًا مطابقًا تمامًا في كل تشغيل.
-3. نعزل الساعة والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`) ونستبدل `HashMap` بـ **`BTreeMap`** (لأن `HashMap` يغيّر بذرة `SipHash` في كل تشغيل)، فيعمل كود البروتوكول نفسه في الإنتاج والمحاكاة.
+3. نعزل الساعة والشبكة والعشوائية خلف سمات (`TickClock`/`Network`/`Rng`) ونستبدل `HashMap` بـ **`BTreeMap`** (لأن `HashMap` يغيّر بذرة `SipHash` في كل تشغيل)، فيعمل كود البروتوكول نفسه في الإنتاج والمحاكاة.
 
 > **مختبر عملي كامل:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) و [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) و [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
 
@@ -150,6 +150,7 @@ assert_eq!(run_schedule(42), run_schedule(42));
 ### خريطة وحدات `raft_dst` و`bft_dst`
 
 - **نواة المحاكاة والعنقود (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network`) الساعة والشبكة الحتمية، ويدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
+  - **ساعة النبضات المشتركة (`ttl-store`):** تعيد `sim_kernel.rs` تصدير سمة النبضات الرتيبة `TickClock` (`now(&self) -> u64`) من [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) لعزل نبضات المحاكاة الحتمية، بدل الساعة الجدارية القابلة للفشل `Clock`.
 - **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs)، والانتخاب وتسييج القراءة في [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) (`start_pre_vote` و`begin_read_fence`)، ونسخ السجل والنبضات في [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) (`on_tick` و`handle_rpc`).
 - **الإجماع البيزنطي (`bft_dst`):** تفصل [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) شهادات النصاب وكاشف الازدواجية في [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) (`ReplicaId` و`View` و`BlockId`) وحالة النسخة في [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) (`BftReplica` و`ReplicaBehavior`).
 

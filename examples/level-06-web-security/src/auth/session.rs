@@ -113,12 +113,12 @@ impl AuthState for MfaVerified {}
 /// struct ForgedState;
 /// fn accept(_session: AuthSession<ForgedState>) {} // ❌ خطأ ترجمة: ForgedState لا ينفّذ AuthState
 /// ```
+#[derive(ZeroizeOnDrop)]
 pub struct AuthSession<State: AuthState> {
     session_id: SessionId,
+    #[zeroize(skip)]
     _state: PhantomData<fn() -> State>,
 }
-
-impl<State: AuthState> ZeroizeOnDrop for AuthSession<State> {}
 
 impl<State: AuthState> fmt::Debug for AuthSession<State> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

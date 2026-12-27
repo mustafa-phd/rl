@@ -47,7 +47,9 @@
 - فحص التداخلات المحدودة للذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
 - تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **138 اختبارًا و 3 اختبارات توثيق ضمن 51 ملف Rust منها 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
   - **الوحدات المصدَّرة في `level-04-tokio`:** `async_internals` (داخليات `Future`/`Pin` و`Waker` وسلامة الإلغاء)، و`blocking_isolation` (عزل الأعمال الحاجبة عبر `spawn_blocking` وحماية خيوط المنفّذ)، و`dst_primitives` (أوليّات المحاكاة الحتمية المشتركة `SplitMix64` و`NodeSet`)، و`durable_queue` (طابور مهام دائم بضغط عكسي وإغلاق نظيف)، و`raft_dst` (محاكاة حتمية لبروتوكول الإجماع `Raft`)، و`bft_dst` (محاكاة حتمية لبروتوكول الإجماع البيزنطي `BFT` مع `HotStuff` و`QuorumCertificate`).
-  - **حزم مساحة العمل المشتركة:** [`checksum-primitives`](../examples/checksum-primitives/) (`Crc32Ieee` و`crc32_ieee` لتأطير سجلّ `WAL` ونقاط التحقّق `DJOB0003`)، و[`bounded-io-primitives`](../examples/bounded-io-primitives/) (`for_each_bounded_line` لقراءة الأسطر المقيّدة الحجم في `durable_queue`)، و[`rl-test-utils`](../examples/rl-test-utils/) (`SplitMix64` الحتمي المعاد تصديره من `dst_primitives`).
+  - **حزم مساحة العمل المشتركة:**
+    - [`checksum-primitives`](../examples/checksum-primitives/) (`Crc32Ieee` و`crc32_ieee` لتأطير سجلّ `WAL` ونقاط التحقّق `DJOB0003`) و[`bounded-io-primitives`](../examples/bounded-io-primitives/) (`for_each_bounded_line` لقراءة الأسطر المقيّدة الحجم في `durable_queue`).
+    - [`ttl-store`](../examples/ttl-store/) (سمة نبضات الزمن الرتيبة `TickClock` المعاد تصديرها في `raft_dst::sim_kernel` وتنفّذها `SimClock`) و[`rl-test-utils`](../examples/rl-test-utils/) (`SplitMix64` الحتمي المعاد تصديره من `dst_primitives`).
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
