@@ -53,9 +53,11 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 54 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 57 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف الأسرار وتصفيرها عند الإسقاط (`SecretString` و`CtDigest32` في `GatewayAuth`، مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتضم **54 اختبارًا** (`48` تمرينًا + `drills_compile_and_pass` + `5` اختبارات `milestone`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية (`SecretString` و`CtDigest32` في `GatewayAuth`، و`ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`).
+
+تضم الحزمة **57 اختبارًا** (`48` تمرينًا + `drills_compile_and_pass` + `5` اختبارات `milestone` + `1` فحص تخصيص `allocation_budgets` + `2` فحص بنيوي `web_forms_structural`):
 
 #### التمارين الأساسية (1–12)
 
@@ -102,7 +104,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 54 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 57 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5 + فحوصات التخصيص وبنية `web_forms`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

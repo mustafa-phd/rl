@@ -225,9 +225,8 @@ fn attrs_have_derive_ident(attrs: &[Attribute], target: &str) -> bool {
 #[derive(Default)]
 pub struct LocalTypeResolver<'a> {
     type_aliases: HashMap<String, &'a Type>,
-    struct_fields: HashMap<String, Vec<&'a Type>>,
-    enum_fields: HashMap<String, Vec<&'a Type>>,
-    derive_zeroize_on_drop: HashSet<String>,
+    struct_fields: HashMap<String, (bool, Vec<&'a Type>)>,
+    enum_fields: HashMap<String, (bool, Vec<&'a Type>)>,
 }
 
 impl<'a> LocalTypeResolver<'a> {
@@ -251,23 +250,21 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Struct(st) => {
                     let name = strip_raw_ident(&st.ident);
-                    if attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop") {
-                        self.derive_zeroize_on_drop.insert(name.clone());
-                    }
+                    let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
+                        || self.struct_fields.get(&name).is_some_and(|(z, _)| *z);
                     let fields: Vec<&'a Type> = st.fields.iter().map(|f| &f.ty).collect();
-                    self.struct_fields.insert(name, fields);
+                    self.struct_fields.insert(name, (derives_zeroize, fields));
                 }
                 Item::Enum(en) => {
                     let name = strip_raw_ident(&en.ident);
-                    if attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop") {
-                        self.derive_zeroize_on_drop.insert(name.clone());
-                    }
+                    let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
+                        || self.enum_fields.get(&name).is_some_and(|(z, _)| *z);
                     let fields: Vec<&'a Type> = en
                         .variants
                         .iter()
                         .flat_map(|v| v.fields.iter().map(|f| &f.ty))
                         .collect();
-                    self.enum_fields.insert(name, fields);
+                    self.enum_fields.insert(name, (derives_zeroize, fields));
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = &m.content {
@@ -288,8 +285,9 @@ impl<'a> LocalTypeResolver<'a> {
     /// يتحقق مما إذا كان النوع المحلي يشتق `#[derive(ZeroizeOnDrop)]`.
     #[must_use]
     pub fn has_derive_zeroize_on_drop(&self, name: &str) -> bool {
-        self.derive_zeroize_on_drop
-            .contains(strip_raw_ident_str(name))
+        let key = strip_raw_ident_str(name);
+        self.struct_fields.get(key).is_some_and(|(z, _)| *z)
+            || self.enum_fields.get(key).is_some_and(|(z, _)| *z)
     }
 
     /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد.
@@ -299,7 +297,7 @@ impl<'a> LocalTypeResolver<'a> {
         self.struct_fields
             .get(key)
             .or_else(|| self.enum_fields.get(key))
-            .map(Vec::as_slice)
+            .map(|(_, fields)| fields.as_slice())
     }
 
     /// يفكّ سلسلة أسماء مستعارة محلية (`type A = B; type B = C;`) بأمان مع كشف الدورات،
@@ -316,11 +314,11 @@ impl<'a> LocalTypeResolver<'a> {
             return None;
         }
         let name = strip_raw_ident(&tp.path.segments[0].ident);
-        let target = self.type_aliases.get(&name).copied()?;
-        if !visiting.insert(name.clone()) {
+        let (key, &target) = self.type_aliases.get_key_value(&name)?;
+        if !visiting.insert(name) {
             return None;
         }
-        Some((name, target))
+        Some((key.to_owned(), target))
     }
 
     /// يفحص جميع حقول بنية أو تعداد محلي عبر `predicate` مع كشف الدورات (يفشل مغلقًا `false` عند الدورة).

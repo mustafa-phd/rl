@@ -357,8 +357,7 @@ fn collect_pure_wrapper_types(
     let mut wrappers = HashSet::new();
     walk_items_prod(&parsed.file().items, &mut |item| match item {
         Item::Struct(s) if !s.fields.is_empty() => {
-            let name = strip_raw_ident(&s.ident);
-            let mut visiting = HashSet::from([name.clone()]);
+            let mut visiting = HashSet::from([strip_raw_ident(&s.ident)]);
             if s.fields.iter().all(|f| {
                 type_is_known_zeroizing_or_scalar(
                     &f.ty,
@@ -367,12 +366,11 @@ fn collect_pure_wrapper_types(
                     &mut visiting,
                 )
             }) {
-                wrappers.insert(name);
+                wrappers.extend(visiting);
             }
         }
         Item::Enum(e) if e.variants.iter().any(|v| !v.fields.is_empty()) => {
-            let name = strip_raw_ident(&e.ident);
-            let mut visiting = HashSet::from([name.clone()]);
+            let mut visiting = HashSet::from([strip_raw_ident(&e.ident)]);
             if e.variants.iter().all(|v| {
                 v.fields.iter().all(|f| {
                     type_is_known_zeroizing_or_scalar(
@@ -383,7 +381,7 @@ fn collect_pure_wrapper_types(
                     )
                 })
             }) {
-                wrappers.insert(name);
+                wrappers.extend(visiting);
             }
         }
         _ => {}
