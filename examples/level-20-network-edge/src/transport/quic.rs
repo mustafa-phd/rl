@@ -7,7 +7,8 @@ use super::quic_stream::{
     DEFAULT_QUIC_STREAM_PENDING_FRAMES, QuicStreamBuffer,
 };
 use secret_primitives::hmac_framing::DomainHmacVerifier;
-use secret_primitives::{CtDigest32, constant_time_eq, constant_time_eq_choice};
+use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_time_eq_choice};
+use std::fmt;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
@@ -38,11 +39,11 @@ pub trait QuicPathState: sealed::Sealed {}
 
 /// حالة مسار `QUIC` بعد إصدار تحدي `PATH_CHALLENGE` وقبل التحقق من `PATH_RESPONSE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathChallenged;
+pub struct PathChallenged(());
 
 /// حالة مسار `QUIC` بعد التحقق بزمن ثابت من `PATH_RESPONSE` ومعرّف الاتصال `Connection ID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathValidated;
+pub struct PathValidated(());
 
 impl sealed::Sealed for PathChallenged {}
 impl sealed::Sealed for PathValidated {}
@@ -62,16 +63,24 @@ impl QuicPathState for PathValidated {}
 /// // ❌ لا يُترجم: لا يمكن قراءة validated_peer_addr قبل إتمام PATH_RESPONSE
 /// let _ = challenged.validated_peer_addr();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuicPathMigration<S: QuicPathState> {
     candidate_addr: SocketAddr,
-    challenge_token: [u8; 8],
-    _state: PhantomData<S>,
+    challenge_token: SecretKeyBytes<8>,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl<S: QuicPathState> fmt::Debug for QuicPathMigration<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuicPathMigration")
+            .field("candidate_addr", &self.candidate_addr)
+            .field("challenge_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl QuicPathMigration<PathChallenged> {
-    pub const fn challenge_token(&self) -> [u8; 8] {
-        self.challenge_token
+    pub fn challenge_token(&self) -> [u8; 8] {
+        *self.challenge_token.as_bytes()
     }
 
     pub const fn candidate_addr(&self) -> SocketAddr {
@@ -124,16 +133,14 @@ pub fn encode_quic_varint(value: u64, out: &mut [u8; 8]) -> Result<usize, Transp
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingPathChallenge {
     candidate_addr: SocketAddr,
-    token: [u8; 8],
+    token: SecretKeyBytes<8>,
     expires_at: u64,
 }
 
 /// نموذج اتصال `QUIC` محدود السعة عبر `BoundedTtlStore` و`DomainHmacVerifier`
 /// مع منع إعادة تشغيل `Retry` والتحقق التشفيري من `PATH_CHALLENGE`/`PATH_RESPONSE`.
-#[derive(Debug)]
 pub struct QuicConnection {
     connection_id: [u8; 8],
     peer_addr: SocketAddr,
@@ -148,6 +155,23 @@ pub struct QuicConnection {
     max_stream_delivered_bytes: usize,
     max_total_pending_bytes: usize,
     total_pending_bytes: usize,
+}
+
+impl fmt::Debug for QuicConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuicConnection")
+            .field("connection_id", &self.connection_id)
+            .field("peer_addr", &self.peer_addr)
+            .field("address_validated", &self.address_validated)
+            .field("retry_verifier", &"[REDACTED]")
+            .field(
+                "pending_path_challenge",
+                &self.pending_path_challenge.is_some(),
+            )
+            .field("active_streams", &self.streams.len())
+            .field("total_pending_bytes", &self.total_pending_bytes)
+            .finish()
+    }
 }
 
 impl QuicConnection {
@@ -299,12 +323,12 @@ impl QuicConnection {
     ) -> QuicPathMigration<PathChallenged> {
         self.pending_path_challenge = Some(PendingPathChallenge {
             candidate_addr: new_peer_addr,
-            token: challenge_token,
+            token: SecretKeyBytes::new(challenge_token),
             expires_at: now_sec.saturating_add(QUIC_PATH_CHALLENGE_TTL_SECS),
         });
         QuicPathMigration {
             candidate_addr: new_peer_addr,
-            challenge_token,
+            challenge_token: SecretKeyBytes::new(challenge_token),
             _state: PhantomData,
         }
     }
@@ -339,14 +363,14 @@ impl QuicConnection {
         response_token: [u8; 8],
         now_sec: u64,
     ) -> Result<(), TransportError> {
-        let Some(pending) = self.pending_path_challenge else {
+        let Some(pending) = &self.pending_path_challenge else {
             return Err(TransportError::InvalidPathResponse);
         };
         if now_sec >= pending.expires_at || pending.candidate_addr != new_peer_addr {
             return Err(TransportError::InvalidPathResponse);
         }
         let cid_ok = constant_time_eq(&offered_cid, &self.connection_id);
-        let tok_ok = constant_time_eq(&response_token, &pending.token);
+        let tok_ok = constant_time_eq(&response_token, pending.token.as_slice());
         if !(cid_ok && tok_ok) {
             return Err(TransportError::InvalidPathResponse);
         }

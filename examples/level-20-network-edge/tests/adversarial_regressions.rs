@@ -508,11 +508,7 @@ fn xmlrpc_mqtt_queue_workflow_and_s3_enforce_protocol_and_budget_invariants() {
     assert_eq!(q.enqueue("dup-key", b"x".to_vec(), 6), Ok(None));
 
     // WorkflowEngine limits
-    let mut wf = WorkflowEngine::with_limits(WorkflowLimits {
-        max_steps: 2,
-        max_compensated_history: 2,
-        max_payload_bytes: 8,
-    });
+    let mut wf = WorkflowEngine::with_limits(WorkflowLimits::new(2, 2, 8));
     wf.run_step("s1", "c1", || Ok("ok1".into())).unwrap();
     assert!(matches!(
         wf.run_step("s2", "c2", || Ok("too-long-payload".into())),

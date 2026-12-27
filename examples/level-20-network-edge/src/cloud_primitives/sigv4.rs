@@ -1,13 +1,19 @@
 //! توقيع والتحقق من روابط `S3` مسبقة التوقيع وفق اشتقاق `AWS SigV4` القياسي ذي 4 خطوات
 //! وسقف الصلاحية 7 أيام (`604_800` ثانية) وربط `content_sha256` وحالة نوعية مختومة (`Sealed Typestate`).
 
-use super::CloudPrimitivesError;
+use super::{
+    CloudPrimitivesError, MultipartUpload, S3BucketStore, S3ObjectBucketEntry, S3ObjectVersion,
+    sha256_hex,
+};
 use secret_primitives::hmac_framing::{
     compute_hs256_mac_length_prefixed, finalize_hmac_digest, init_hmac_sha256,
 };
-use secret_primitives::{CtDigest32, SecretBuffer};
+use secret_primitives::{CtDigest32, SecretBuffer, constant_time_eq};
 use sha2::digest::Update as _;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// الحد الأقصى القياسي لمدة صلاحية رابط `AWS S3` مسبق التوقيع (7 أيام = `604_800` ثانية).
 pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;
@@ -29,11 +35,11 @@ pub trait SigV4State: sealed::Sealed {}
 
 /// حالة طلب `S3` قبل التحقق التشفيري من توقيع `SigV4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnsignedS3Request;
+pub struct UnsignedS3Request(());
 
 /// حالة طلب `S3` بعد التحقق التشفيري من `SigV4` والنطاق و`content_sha256` ونافذة الصلاحية.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VerifiedS3Request;
+pub struct VerifiedS3Request(());
 
 impl sealed::Sealed for UnsignedS3Request {}
 impl sealed::Sealed for VerifiedS3Request {}
@@ -68,7 +74,7 @@ pub struct S3PresignedEnvelope<'a, S: SigV4State> {
     bucket: &'a str,
     key: &'a str,
     content_sha256: &'a str,
-    _state: PhantomData<S>,
+    _state: PhantomData<fn() -> S>,
 }
 
 impl<'a> S3PresignedEnvelope<'a, UnsignedS3Request> {
@@ -395,4 +401,143 @@ pub fn verify_presigned_s3_request<'a>(
         content_sha256: req.content_sha256.as_str(),
         _state: PhantomData,
     })
+}
+
+impl S3BucketStore {
+    pub fn put_object(
+        &mut self,
+        key: &str,
+        bytes: Vec<u8>,
+        expected_sha256: Option<&str>,
+        public_read: bool,
+    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
+        if public_read && self.public_access_blocked {
+            return Err(CloudPrimitivesError::PublicAccessBlocked {
+                bucket: self.bucket_name,
+            });
+        }
+        let digest = sha256_hex(&bytes);
+        if let Some(expected) = expected_sha256
+            && !constant_time_eq(digest.as_bytes(), expected.as_bytes())
+        {
+            return Err(CloudPrimitivesError::ContentDigestMismatch);
+        }
+        let version = S3ObjectVersion {
+            version_id: self.next_version,
+            sha256_hex: digest,
+            bytes,
+        };
+        self.next_version += 1;
+
+        if let Some(entry) = self.objects.get_mut(key) {
+            if entry.versions.len() >= self.max_versions_per_key {
+                let _ = entry.versions.remove(0);
+            }
+            entry.versions.push(version);
+        } else {
+            let max_entries = self.objects.max_entries();
+            let entry = S3ObjectBucketEntry {
+                key: Arc::from(key),
+                versions: vec![version],
+            };
+            self.objects
+                .insert_permanent(key.to_string(), entry)
+                .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
+        }
+        self.objects
+            .get(key)
+            .and_then(|e| e.versions.last())
+            .ok_or(CloudPrimitivesError::ContentDigestMismatch)
+    }
+
+    pub fn begin_multipart(&mut self, key: &str) -> Result<u64, CloudPrimitivesError> {
+        let id = self.next_upload_id;
+        self.multipart
+            .insert_permanent(
+                id,
+                MultipartUpload {
+                    key: key.to_string(),
+                    parts: BTreeMap::new(),
+                    total_bytes: 0,
+                },
+            )
+            .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded {
+                max_entries: self.multipart.max_entries(),
+            })?;
+        self.next_upload_id += 1;
+        Ok(id)
+    }
+
+    pub fn upload_part(
+        &mut self,
+        upload_id: u64,
+        part_number: u16,
+        bytes: Vec<u8>,
+    ) -> Result<(), CloudPrimitivesError> {
+        if part_number == 0 {
+            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
+        }
+        if bytes.len() > self.max_part_bytes {
+            return Err(CloudPrimitivesError::MultipartPartTooLarge {
+                size: bytes.len(),
+                max_bytes: self.max_part_bytes,
+            });
+        }
+        let Some(upload) = self.multipart.get_mut(&upload_id) else {
+            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
+        };
+        let current_len = upload.parts.len();
+        let new_part_len = bytes.len();
+        match upload.parts.entry(part_number) {
+            Entry::Occupied(mut slot) => {
+                let old_len = slot.get().len();
+                let next_total = upload
+                    .total_bytes
+                    .saturating_sub(old_len)
+                    .saturating_add(new_part_len);
+                if next_total > self.max_multipart_total_bytes {
+                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
+                        size: next_total,
+                        max_bytes: self.max_multipart_total_bytes,
+                    });
+                }
+                upload.total_bytes = next_total;
+                slot.insert(bytes);
+            }
+            Entry::Vacant(slot) => {
+                if current_len >= self.max_parts_per_upload {
+                    return Err(CloudPrimitivesError::BucketCapacityExceeded {
+                        max_entries: self.max_parts_per_upload,
+                    });
+                }
+                let next_total = upload.total_bytes.saturating_add(new_part_len);
+                if next_total > self.max_multipart_total_bytes {
+                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
+                        size: next_total,
+                        max_bytes: self.max_multipart_total_bytes,
+                    });
+                }
+                upload.total_bytes = next_total;
+                slot.insert(bytes);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn complete_multipart(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<&S3ObjectVersion, CloudPrimitivesError> {
+        let Some(upload) = self.multipart.remove(&upload_id) else {
+            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
+        };
+        if upload.parts.is_empty() {
+            return Err(CloudPrimitivesError::InvalidMultipartUpload { upload_id });
+        }
+        let mut combined = Vec::with_capacity(upload.total_bytes);
+        for (_, chunk) in upload.parts {
+            combined.extend_from_slice(&chunk);
+        }
+        self.put_object(&upload.key, combined, None, false)
+    }
 }

@@ -499,13 +499,11 @@ pub fn inspect_waf_request(
     })
 }
 
-mod access;
-pub use access::{
+mod gateway;
+pub use gateway::access::{
     AccessAuthState, DevicePosture, SignedAccessRequest, UnauthenticatedAccess, VerifiedAccess,
     ZeroTrustAccessToken, ZeroTrustVerifier, evaluate_zero_trust_access, issue_access_assertion,
 };
-
-mod gateway;
 pub use gateway::{
     AuditSink, BoundedRingAuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway,
 };

@@ -469,5 +469,5 @@ impl DhcpLeaseTable {
     }
 }
 
-mod nat;
+pub(crate) mod nat;
 pub use nat::{FiveTuple, NatMode, NatTable, TransportProto};
