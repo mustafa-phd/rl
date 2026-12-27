@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import (
     CodeBlock,
+    WALKTHROUGH_MARKER_RE,
     _parse_workspace_members,
     classify_block,
     extract_fenced_blocks,
@@ -23,10 +24,6 @@ from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_
 
 _ANALOGY_MARKER_RE = re.compile(
     r"\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
-)
-
-_WALKTHROUGH_MARKER_RE = re.compile(
-    r"\*\*(?:ما يحدث خطوة خطوة|شرح خطوةً? بخطوة|خطوةً? بخطوة)\s*:\*\*"
 )
 
 _WALKTHROUGH_STEP_LINE_RE = re.compile(r"^(?:\d+[.)]|[-*])\s+\S")
@@ -67,7 +64,7 @@ _EXCLUDED_TEST_RS_NAMES: frozenset[str] = frozenset({"tests.rs", "unit_tests.rs"
 def _count_walkthrough_steps(lines: Sequence[str], marker_line_1based: int) -> int:
     """Count consecutive numbered or bulleted steps immediately following a walkthrough marker."""
     marker_raw = lines[marker_line_1based - 1]
-    marker_m = _WALKTHROUGH_MARKER_RE.search(marker_raw)
+    marker_m = WALKTHROUGH_MARKER_RE.search(marker_raw)
     if marker_m and marker_raw[marker_m.end() :].strip():
         return 0
     steps = 0
@@ -133,7 +130,7 @@ def _check_opening_analogy_and_walkthrough(
         len(lines) + 1,
     )
     has_opening_walkthrough = any(
-        first_block.end_line < ln < next_h2_line and _WALKTHROUGH_MARKER_RE.search(raw)
+        first_block.end_line < ln < next_h2_line and WALKTHROUGH_MARKER_RE.search(raw)
         for ln, raw in non_fenced
     )
     if not has_opening_walkthrough:
@@ -174,7 +171,7 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
 
     # Reject single-line or empty stub walkthroughs across the entire lesson.
     for line_no, raw_line in non_fenced:
-        if _WALKTHROUGH_MARKER_RE.search(raw_line):
+        if WALKTHROUGH_MARKER_RE.search(raw_line):
             step_count = _count_walkthrough_steps(lines, line_no)
             if step_count < 2:
                 errors.append(
@@ -214,7 +211,7 @@ def verify_l5_l6_l11_analogy_and_walkthrough_guards(
             continue
         first_pos = sec_positive_blocks[0]
         has_sec_walkthrough = any(
-            first_pos.end_line < ln < next_h and _WALKTHROUGH_MARKER_RE.search(raw)
+            first_pos.end_line < ln < next_h and WALKTHROUGH_MARKER_RE.search(raw)
             for ln, raw in non_fenced
         )
         if not has_sec_walkthrough:

@@ -179,6 +179,11 @@ LABELED_SUMMARY_HEADING_RE = re.compile(
 )
 
 
+WALKTHROUGH_MARKER_RE = re.compile(
+    r"\*\*(?:ما يحدث خطوة خطوة|شرح خطوةً? بخطوة|خطوةً? بخطوة)\s*:\*\*"
+)
+
+
 DEFAULT_POST_TABLE_LOOKAHEAD_LINES = 4
 
 
