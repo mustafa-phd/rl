@@ -69,18 +69,6 @@ const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
     "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken", "GqlToken",
 ];
 
-/// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة).
-#[rustfmt::skip]
-const RAW_SECRET_FIELD_NAMES: &[&str] = &[
-    "secret", "secret_key", "private_key", "signing_key", "hmac_key", "mac_key",
-    "master_key", "session_secret", "password", "passwd", "passphrase", "pepper",
-    "shared_secret", "bearer_token", "raw_secret", "key_bytes", "secret_bytes",
-    "expected_password", "expected_otp", "expected_code", "expected_mac",
-    "raw_key", "mac", "api_key", "api_secret", "token_secret", "otp_code",
-    "otp_secret", "totp_secret", "raw_token", "auth_token", "access_token",
-    "refresh_token", "signing_secret", "digest", "hmac", "salt", "seed",
-];
-
 /// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
 #[rustfmt::skip]
 const SECRET_STRUCT_KEYWORDS: &[&str] = &[

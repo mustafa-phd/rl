@@ -373,6 +373,32 @@ pub fn verify_gateway_packet() {
         "pre-declaration comparisons on unrelated `tag` must not falsely trigger milestone_contract"
     );
 
+    let valid_pkce_getter_ct_eq = r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
+pub fn verify_gateway_packet() {
+    let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if !ct_eq(pkce, policy.expected_pkce_digest()) { return Err(GatewayError::PkceMismatch); }
+}
+"#;
+    assert!(
+        contract.verify(valid_pkce_getter_ct_eq).is_ok(),
+        "policy.expected_pkce_digest() passed to ct_eq must pass milestone_contract"
+    );
+
+    let valid_pkce_getter_helper = r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
+pub fn verify_gateway_packet() {
+    let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if !ct_verify_pkce_s256_digest(pkce, policy.expected_pkce_digest()) { return Err(GatewayError::PkceMismatch); }
+}
+"#;
+    assert!(
+        contract.verify(valid_pkce_getter_helper).is_ok(),
+        "policy.expected_pkce_digest() passed to ct_verify_pkce_s256_digest must pass milestone_contract"
+    );
+
     contract.assert_self_checks(&[
         (
             "exposed pub field on VerifiedGatewayRequest",
@@ -424,6 +450,40 @@ pub fn verify_gateway_packet() {
     let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
     if !helper(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
     let _ = ct_eq(pkce, policy.expected_pkce_digest);
+}
+"#,
+        ),
+        (
+            "short-circuit policy.expected_pkce_digest() == pkce",
+            r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
+pub fn verify_gateway_packet() {
+    let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if policy.expected_pkce_digest() == pkce { return Ok(req); }
+}
+"#,
+        ),
+        (
+            "short-circuit policy.expected_pkce_digest() != pkce",
+            r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
+pub fn verify_gateway_packet() {
+    let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if policy.expected_pkce_digest() != pkce { return Err(GatewayError::PkceMismatch); }
+}
+"#,
+        ),
+        (
+            "helper fn short-circuiting policy.expected_pkce_digest()",
+            r#"
+pub struct VerifiedGatewayRequest<'a> { flags: u8, kid: &'a str, issuer: &'a str, command_payload: &'a [u8], hybrid_transcript_len: usize }
+fn helper(x: &[u8], y: &[u8]) -> bool { x == y }
+pub fn verify_gateway_packet() {
+    let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+    if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+    if !helper(pkce, policy.expected_pkce_digest()) { return Err(GatewayError::PkceMismatch); }
 }
 "#,
         ),

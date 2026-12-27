@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
 use ex_ast_core::ParsedSource;
+use ex_ast_core::secret_taxonomy::{
+    is_secret_field_name, is_token_issuer_fn_name, is_token_issuer_impl_type,
+    is_token_issuer_method_name,
+};
 use ex_ast_core::shared::{
     contains_ascii_case_insensitive, last_type_ident, pat_single_ident, strip_raw_ident_str,
     unwrap_expr, unwrap_type_parens_groups,
@@ -19,6 +23,29 @@ fn main() {
     let stripped =
         ALLOC.assert_zero_allocs("strip_raw_ident_str", || strip_raw_ident_str("r#type"));
     assert_eq!(stripped, "type");
+
+    let secret_hit = ALLOC.assert_zero_allocs("is_secret_field_name(secret)", || {
+        is_secret_field_name("password_hash")
+            && is_secret_field_name("csrf_token")
+            && is_secret_field_name("session_id")
+            && is_secret_field_name("session_token")
+    });
+    assert!(secret_hit);
+    let non_secret_hit = ALLOC.assert_zero_allocs("is_secret_field_name(non_secret)", || {
+        !is_secret_field_name("public_key")
+            && !is_secret_field_name("key_id")
+            && !is_secret_field_name("token_type")
+            && !is_secret_field_name("hash_alg")
+            && !is_secret_field_name("session_ttl")
+    });
+    assert!(non_secret_hit);
+    let issuer_hit = ALLOC.assert_zero_allocs("secret_taxonomy issuer helpers", || {
+        is_token_issuer_fn_name("create_session")
+            && !is_token_issuer_fn_name("create_user")
+            && is_token_issuer_impl_type("SessionManager")
+            && is_token_issuer_method_name("create_session")
+    });
+    assert!(issuer_hit);
 
     let expr: syn::Expr = syn::parse_str("(&(*value))").expect("parse expr");
     let unwrapped = ALLOC.assert_zero_allocs("unwrap_expr", || unwrap_expr(&expr));

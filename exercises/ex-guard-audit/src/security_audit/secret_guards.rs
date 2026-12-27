@@ -21,90 +21,10 @@ use ex_ast_core::shared::last_type_ident;
 // 9. Public token/cookie/CSRF issuers returning raw `String` (`token_issuer_secret`)
 // ---------------------------------------------------------------------------
 
-const SIGN_ISSUER_TARGETS: &[&str] =
-    &["jws", "jwt", "paseto", "token", "cookie", "csrf", "session"];
-const SEAL_ISSUER_TARGETS: &[&str] = &["paseto", "token", "cookie", "session"];
-const ISSUE_VERB_PREFIXES: &[&str] = &[
-    "issue_",
-    "mint_",
-    "create_",
-    "generate_",
-    "rotate_",
-    "verify_and_rotate_",
-];
-const ISSUE_OBJECT_SUBSTRINGS: &[&str] = &[
-    "token",
-    "jwt",
-    "jws",
-    "paseto",
-    "cookie",
-    "csrf",
-    "api_key",
-    "remember_me",
-    "session_id",
-    "recovery",
-    "bearer",
-];
-const ISSUER_IMPL_TYPE_KEYWORDS: &[&str] = &[
-    "token",
-    "cookie",
-    "csrf",
-    "rememberme",
-    "apikey",
-    "session",
-    "recovery",
-    "jwt",
-    "jws",
-    "paseto",
-];
-const ISSUER_METHOD_EXACT_OR_PREFIX: &[&str] = &[
-    "issue",
-    "mint",
-    "generate",
-    "rotate",
-    "verify_and_rotate",
-    "sign",
-    "seal",
-];
-
-fn matches_ident_or_prefix(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
-}
-
+use ex_ast_core::secret_taxonomy::{
+    is_token_issuer_fn_name, is_token_issuer_impl_type, is_token_issuer_method_name,
+};
 pub(crate) use ex_ast_core::shared::contains_ascii_case_insensitive;
-
-fn is_token_issuer_fn_name(name: &str) -> bool {
-    if let Some(rest) = name.strip_prefix("sign_") {
-        return SIGN_ISSUER_TARGETS
-            .iter()
-            .any(|t| matches_ident_or_prefix(rest, t));
-    }
-    if let Some(rest) = name.strip_prefix("seal_") {
-        return SEAL_ISSUER_TARGETS
-            .iter()
-            .any(|t| matches_ident_or_prefix(rest, t));
-    }
-    if let Some(rest) = ISSUE_VERB_PREFIXES
-        .iter()
-        .find_map(|p| name.strip_prefix(p))
-    {
-        return ISSUE_OBJECT_SUBSTRINGS.iter().any(|kw| rest.contains(kw));
-    }
-    false
-}
-
-fn is_token_issuer_impl_type(type_name: &str) -> bool {
-    ISSUER_IMPL_TYPE_KEYWORDS
-        .iter()
-        .any(|kw| contains_ascii_case_insensitive(type_name, kw))
-}
-
-fn is_token_issuer_method_name(name: &str) -> bool {
-    ISSUER_METHOD_EXACT_OR_PREFIX
-        .iter()
-        .any(|p| matches_ident_or_prefix(name, p))
-}
 
 #[derive(Default)]
 struct TypeAliasScope<'a> {

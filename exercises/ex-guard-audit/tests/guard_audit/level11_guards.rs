@@ -147,6 +147,30 @@ impl RotVault {
 struct DemoVault { key: u64 }
 const DEMO_KEY: u64 = 0xCAFE_BABE;
 "#,
+        // BitXor trait method bypass
+        r#"
+use std::ops::BitXor;
+struct TraitXorVault { signing_key: u64 }
+impl TraitXorVault {
+    fn sign(&self, msg: u64) -> u64 {
+        self.signing_key.bitxor(msg)
+    }
+}
+"#,
+        // Nested block local alias + bitxor_assign bypass
+        r#"
+use std::ops::BitXorAssign;
+struct NestedVault { master_key: u64 }
+impl NestedVault {
+    fn sign_payload(&self, mut msg: u64) -> u64 {
+        {
+            let k = self.master_key;
+            msg.bitxor_assign(k);
+        }
+        msg
+    }
+}
+"#,
     ];
     for (idx, src) in bad_vaults.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
@@ -202,6 +226,87 @@ fn accept_envelope(body: &[u8], mac_ok: bool) -> Result<&[u8], &'static str> {
     Ok(body)
 }
 "#,
+        // Decoy bare path `Sha256` without real cryptographic call must still be flagged
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    let _ = Sha256;
+    if issuer == "https://token.actions.githubusercontent.com" {
+        return Ok(Artifact);
+    }
+    Err("bad issuer")
+}
+"#,
+        // Decoy bare path `ct_eq` without call must still be flagged
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    let _ = ct_eq;
+    if issuer != "https://token.actions.githubusercontent.com" {
+        return Err("bad issuer");
+    }
+    Ok(Artifact)
+}
+"#,
+        // Dead `if false` branch hiding crypto call must still be flagged
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str, sig: &[u8], mac: &mut Hmac<Sha256>) -> Result<Artifact, &'static str> {
+    if false {
+        let _ = mac.verify_slice(sig);
+    }
+    if issuer != "https://token.actions.githubusercontent.com" {
+        return Err("bad issuer");
+    }
+    Ok(Artifact)
+}
+"#,
+        // String matching via `match`
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    match issuer {
+        "https://token.actions.githubusercontent.com" => Ok(Artifact),
+        _ => Err("bad issuer"),
+    }
+}
+"#,
+        // String matching via `matches!`
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    if matches!(issuer, "https://token.actions.githubusercontent.com") {
+        return Ok(Artifact);
+    }
+    Err("bad issuer")
+}
+"#,
+        // String matching via `.eq()` and `.starts_with()`
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    if issuer.eq("https://token.actions.githubusercontent.com") {
+        return Ok(Artifact);
+    }
+    Err("bad issuer")
+}
+"#,
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    if !issuer.starts_with("https://token.actions.githubusercontent.com") {
+        return Err("bad issuer");
+    }
+    Ok(Artifact)
+}
+"#,
+        // Compound bool condition `ok == true` and `&bool` param
+        r#"
+fn verify_slsa(ok: &bool) -> Result<(), &'static str> {
+    if *ok == true { return Ok(()); }
+    Err("SLSA failed")
+}
+"#,
     ];
     for (idx, src) in bad_gates.iter().enumerate() {
         let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
@@ -237,9 +342,42 @@ fn decode_payload(body: &[u8], strict_utf8: bool) -> Result<&str, &'static str> 
     }
 }
 
+fn test_session_issuer_secret_guard() {
+    let src = r#"
+pub struct SessionManager;
+impl SessionManager {
+    pub fn create_session(&self, user_id: u64) -> String {
+        format!("sess-{user_id}")
+    }
+}
+pub fn create_session(user_id: u64) -> String {
+    format!("free-{user_id}")
+}
+pub fn create_user(name: &str) -> String {
+    name.to_string()
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
+    let findings = ex_guard_audit::audit_token_issuer_secret(&parsed);
+    assert_eq!(
+        findings.len(),
+        2,
+        "both SessionManager::create_session and free create_session must be flagged, got {findings:?}"
+    );
+    assert!(
+        findings.iter().all(|f| f.kind == "token_issuer_secret"),
+        "expected token_issuer_secret findings, got {findings:?}"
+    );
+    assert!(
+        !findings.iter().any(|f| f.item_name.contains("create_user")),
+        "create_user must not be flagged: {findings:?}"
+    );
+}
+
 pub fn run() {
     test_traceparent_ast_audit();
     test_empty_signer_ast_audit();
     test_vault_xor_ast_audit();
     test_slsa_gate_ast_audit();
+    test_session_issuer_secret_guard();
 }

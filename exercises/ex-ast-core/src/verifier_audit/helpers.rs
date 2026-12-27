@@ -456,9 +456,7 @@ fn scan_fields_raw_secrets(
     for (idx, field) in fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
         let check = field.ident.as_ref().map_or(unnamed_looks_secret, |id| {
             let id_str = strip_raw_ident(id);
-            RAW_SECRET_FIELD_NAMES
-                .iter()
-                .any(|kw| id_str.eq_ignore_ascii_case(kw))
+            crate::secret_taxonomy::is_secret_field_name(&id_str)
         });
         let mut fk = RawSecretKind::default();
         if check {

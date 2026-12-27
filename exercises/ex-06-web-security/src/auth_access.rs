@@ -174,7 +174,7 @@ impl SessionState for MfaVerified {}
 /// ```
 pub struct AuthSession<State: SessionState> {
     #[allow(dead_code)]
-    session_id: String,
+    session_id: SecretString,
     #[allow(dead_code)]
     _state: PhantomData<fn() -> State>,
 }

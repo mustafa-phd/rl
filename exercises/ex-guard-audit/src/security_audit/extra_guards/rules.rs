@@ -25,17 +25,8 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                     }
                     if let Some(ident) = &f.ident {
                         let fname = ident.to_string();
-                        let is_secret_name = [
-                            "secret",
-                            "hmac",
-                            "signing",
-                            "private_key",
-                            "api_key",
-                            "pepper",
-                            "password",
-                        ]
-                        .iter()
-                        .any(|kw| fname.contains(kw));
+                        let is_secret_name =
+                            ex_ast_core::secret_taxonomy::is_secret_field_name(&fname);
                         if is_secret_name && type_index.type_contains_raw_secret(&f.ty, ctx.aliases)
                         {
                             let ty_str = f.ty.to_token_stream().to_string();
