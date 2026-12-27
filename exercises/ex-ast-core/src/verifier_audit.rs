@@ -429,6 +429,8 @@ struct GuardedStructInfo {
     secret_fields: HashSet<String>,
     /// أسماء الحقول السرية الخام المملوكة غير المغلَّفة التي يجب تصفيرها عند الإسقاط.
     unwrapped_owned_secret_fields: HashSet<String>,
+    /// أسماء الحقول السرية الخام المملوكة التي يغلفها `Option<...>` مباشرةً.
+    option_secret_fields: HashSet<String>,
 }
 
 fn audit_guarded_item(

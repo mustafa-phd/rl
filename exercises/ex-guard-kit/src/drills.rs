@@ -12,7 +12,7 @@ use std::{fs, process::Command};
 
 use crate::contract::{BypassCase, DrillContract};
 use ex_ast_core::ast::ParsedSource;
-use ex_ast_core::verifier_audit::audit_parsed_verifiers;
+use ex_ast_core::verifier_audit::{VerifierAuditKind, audit_parsed_verifiers};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -51,8 +51,16 @@ pub(crate) fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<
     Ok(())
 }
 
-fn check_verifier_sealing_audit(parsed: &ParsedSource) -> Result<(), String> {
-    let findings = audit_parsed_verifiers(parsed);
+fn check_verifier_sealing_audit(
+    parsed: &ParsedSource,
+    enforce_drop_scrubbing: bool,
+) -> Result<(), String> {
+    let findings: Vec<_> = audit_parsed_verifiers(parsed)
+        .into_iter()
+        .filter(|f| {
+            enforce_drop_scrubbing || f.kind != VerifierAuditKind::MissingSecretDropScrubbing
+        })
+        .collect();
     if findings.is_empty() {
         return Ok(());
     }
@@ -101,6 +109,7 @@ pub enum DrillKind {
 pub struct DrillSpec {
     pub file_name: &'static str,
     pub kind: DrillKind,
+    enforce_drop_scrubbing: bool,
 }
 pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<(), String> {
     if raw_src.trim().is_empty() {
@@ -155,6 +164,7 @@ impl DrillSuite {
                 forbid_unsafe: u,
                 driver_src: d,
             },
+            enforce_drop_scrubbing: !u,
         });
         self
     }
@@ -172,8 +182,31 @@ impl DrillSuite {
         self.specs.push(DrillSpec {
             file_name: contract.file_label(),
             kind: DrillKind::Custom(check),
+            enforce_drop_scrubbing: true,
         });
         self.with_contract(contract)
+    }
+    /// يسجّل تدريبًا مخصّصًا مستقلًا يحظر `unsafe` دون حزم تصفير خارجية (يعطّل فقط `MissingSecretDropScrubbing`).
+    pub fn add_custom_safe_contract(
+        mut self,
+        contract: DrillContract,
+        check: CustomDrillFn,
+    ) -> Self {
+        self.specs.push(DrillSpec {
+            file_name: contract.file_label(),
+            kind: DrillKind::Custom(check),
+            enforce_drop_scrubbing: false,
+        });
+        self.with_contract(contract)
+    }
+    /// يُفعّل تدقيق `MissingSecretDropScrubbing` صراحةً لملف تدريب محدّد حتى لو كان يحظر `unsafe`.
+    pub fn require_secret_drop_scrubbing(mut self, file_name: &'static str) -> Self {
+        for spec in &mut self.specs {
+            if spec.file_name == file_name {
+                spec.enforce_drop_scrubbing = true;
+            }
+        }
+        self
     }
     pub fn with_contract(mut self, contract: DrillContract) -> Self {
         self.contracts.push(contract);
@@ -217,12 +250,19 @@ impl DrillSuite {
 
     /// ينفّذ جميع التدريبات ويعيد قائمة الأخطاء بدل الذعر (مفيد للاختبارات الذاتية).
     pub fn run_collecting_errors(&self) -> Vec<String> {
+        self.run_specs_in_dir(&self.drills_dir, None)
+    }
+
+    fn run_specs_in_dir(&self, drills_dir: &Path, only_file: Option<&str>) -> Vec<String> {
         let temp = TempDirGuard::new(&format!("{}_drills", self.crate_label));
         let out_dir = temp.path();
         let mut failures = Vec::new();
         for spec in &self.specs {
             let f = spec.file_name;
-            let src_path = self.drills_dir.join(f);
+            if only_file.is_some_and(|target| target != f) {
+                continue;
+            }
+            let src_path = drills_dir.join(f);
             let Ok(raw) = fs::read_to_string(&src_path) else {
                 failures.push(format!("[{f}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته."));
                 continue;
@@ -240,7 +280,7 @@ impl DrillSuite {
             };
             if let Err(m) = check_forbidden_lint_suppressions(&parsed)
                 .and_then(|()| check_forbidden_drill_directives(&parsed))
-                .and_then(|()| check_verifier_sealing_audit(&parsed))
+                .and_then(|()| check_verifier_sealing_audit(&parsed, spec.enforce_drop_scrubbing))
                 .and_then(|()| {
                     self.contracts
                         .iter()
@@ -264,7 +304,7 @@ impl DrillSuite {
                     *forbid_unsafe,
                     driver_src,
                 ),
-                DrillKind::Custom(check) => check(&self.drills_dir, out_dir),
+                DrillKind::Custom(check) => check(drills_dir, out_dir),
             };
             if let Err(msg) = res {
                 failures.push(format!("[{f}] {msg}"));
@@ -338,6 +378,56 @@ impl DrillSuite {
     pub fn assert_contract_bypasses(&self, cases: &[BypassCase]) {
         for c in cases {
             self.assert_single_contract_bypass(c.file_name, &c.description, &c.mutated_src);
+        }
+    }
+
+    /// يتحقّق من نجاح حلول مرجعية صالحة عبر خط `DrillSuite` الكامل (AST + تدقيق + ترجمة + تشغيل).
+    pub fn assert_positive_solutions(&self, files: &[(&str, &str)]) {
+        let temp = TempDirGuard::new(&format!("{}_positive_selfcheck", self.crate_label));
+        let drills_dir = temp.path().join("drills");
+        fs::create_dir_all(&drills_dir).expect("إنشاء مجلد مؤقت للحلول المرجعية");
+        for &(file_name, src) in files {
+            fs::write(drills_dir.join(file_name), src).expect("كتابة حل مرجعي مؤقت");
+        }
+        let errs = self.run_specs_in_dir(&drills_dir, None);
+        assert!(
+            errs.is_empty(),
+            "فشل الفحص الذاتي الإيجابي لمجموعة `{}` عبر DrillSuite الكامل:\n{}",
+            self.crate_label,
+            errs.join("\n---\n")
+        );
+    }
+
+    /// يتحقّق من فشل نسخة محوّرة من تدريب واحد في مرحلة محدّدة (مثل التشغيل السلوكي دون حجب AST).
+    pub fn assert_drill_fails_with(
+        &self,
+        file_name: &str,
+        mutated_src: &str,
+        expected_needle: &str,
+        forbidden_needle: Option<&str>,
+    ) {
+        let temp = TempDirGuard::new(&format!("{}_stage_selfcheck", self.crate_label));
+        let drills_dir = temp.path().join("drills");
+        fs::create_dir_all(&drills_dir).expect("إنشاء مجلد مؤقت لفحص مرحلة الفشل");
+        fs::write(drills_dir.join(file_name), mutated_src).expect("كتابة نسخة تدريب محوّرة");
+        let errs = self.run_specs_in_dir(&drills_dir, Some(file_name));
+        assert!(
+            !errs.is_empty(),
+            "فشل الفحص الذاتي لـ `{file_name}` في `{}`: كان يجب أن تفشل النسخة المحوّرة بـ `{expected_needle}`.",
+            self.crate_label
+        );
+        let joined = errs.join("\n");
+        assert!(
+            joined.contains(expected_needle),
+            "فشل الفحص الذاتي لـ `{file_name}` في `{}`: المتوقّع خطأ يحتوي `{expected_needle}`، لكن وُجد:\n{joined}",
+            self.crate_label
+        );
+        if let Some(forb) = forbidden_needle {
+            assert!(
+                !joined.contains(forb),
+                "فشل الفحص الذاتي لـ `{file_name}` في `{}`: حُجبت النسخة المحوّرة مبكرًا بـ `{forb}` بدل المرحلة المقصودة:\n{joined}",
+                self.crate_label
+            );
         }
     }
 

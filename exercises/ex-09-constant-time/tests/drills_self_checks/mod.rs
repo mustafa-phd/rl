@@ -185,9 +185,6 @@ fn assert_positive_fragments() {
 }
 
 fn assert_behavioral_drill02_stub() {
-    let tmp = ex_guard_kit::drills::TempDirGuard::new("ex_09_behavioral_bypass");
-    let drills_dir = tmp.path().join("drills");
-    std::fs::create_dir_all(&drills_dir).expect("create temp drills dir");
     let bypass_drill02_stub = concat!(
         "#![crate_type = \"lib\"]\n",
         "pub mod key_gate {\n",
@@ -229,23 +226,19 @@ fn assert_behavioral_drill02_stub() {
         "    Ok(decrypt_with_verified(&env, ct))\n",
         "}\n",
     );
-    std::fs::write(
-        drills_dir.join("02_sealed_key_typestate.rs"),
-        bypass_drill02_stub,
-    )
-    .expect("write spoof drill");
-    let errs = DrillSuite::new("ex_09_bypass", tmp.path())
+    let suite = DrillSuite::new("ex_09_bypass", std::env::temp_dir())
         .add_lib_with_driver_contract(
             drill_contract("02_sealed_key_typestate.rs"),
             "drill",
             true,
             DRILL02_DRIVER,
         )
-        .with_source_guard(ex_guard_kit::contract_backed_source_guard)
-        .run_collecting_errors();
-    assert!(
-        !errs.is_empty(),
-        "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `verify_binding`/`decrypt_with_verified` حتى مع اجتياز حارس AST"
+        .with_source_guard(ex_guard_kit::contract_backed_source_guard);
+    suite.assert_drill_fails_with(
+        "02_sealed_key_typestate.rs",
+        bypass_drill02_stub,
+        "فشل التشغيل السلوكي",
+        Some("انتهاك تدقيق ختم التحقق"),
     );
 }
 

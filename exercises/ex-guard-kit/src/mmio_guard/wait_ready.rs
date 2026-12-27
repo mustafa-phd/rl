@@ -246,7 +246,7 @@ impl WaitReadyLoopScan<'_> {
                             analyze_spin_expr(
                                 &rc.body,
                                 &[],
-                                Some(true),
+                                None,
                                 self.parsed,
                                 &mut self.const_bools,
                             )

@@ -43,6 +43,7 @@ pub(super) fn collect_guarded_structs(
             e.secret_fields.extend(info.secret_fields);
             e.unwrapped_owned_secret_fields
                 .extend(info.unwrapped_owned_secret_fields);
+            e.option_secret_fields.extend(info.option_secret_fields);
         }
         if !refs.is_empty() {
             raw_refs.push((idx, refs));
@@ -481,6 +482,9 @@ fn scan_fields_raw_secrets(
                 .as_ref()
                 .map_or_else(|| idx.to_string(), strip_raw_ident);
             if fk.has_owned {
+                if type_is_option(&field.ty, resolver) {
+                    info.option_secret_fields.insert(key.clone());
+                }
                 info.unwrapped_owned_secret_fields.insert(key.clone());
             }
             info.secret_fields.insert(key);
@@ -528,12 +532,12 @@ pub(super) fn enum_raw_secret_info(
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
-            info.secret_fields
-                .extend(node.variants.iter().flat_map(|v| {
-                    collect_field_type_refs(&v.fields, resolver)
-                        .into_iter()
-                        .map(|(k, _)| k)
-                }));
+            info.secret_fields.extend(
+                node.variants
+                    .iter()
+                    .flat_map(|v| collect_field_type_refs(&v.fields, resolver))
+                    .map(|(k, _)| k),
+            );
         }
     }
     info
@@ -586,7 +590,11 @@ pub(super) fn classify_raw_secret_type(
         _ => {}
     }
 }
-
 pub(super) fn type_is_phantom_data(ty: &Type) -> bool {
     matches!(unwrap_type(ty), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData"))
+}
+fn type_is_option(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
+    resolver.type_matches_resolved(ty, &mut HashSet::new(), &mut |t, _| {
+        matches!(t, Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Option"))
+    })
 }

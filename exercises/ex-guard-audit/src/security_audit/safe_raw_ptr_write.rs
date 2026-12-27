@@ -5,7 +5,8 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
+    ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, collect_pat_idents,
+    walk_expanded_items,
 };
 use ex_ast_core::shared::{LocalTypeResolver, attrs_have_test_fn_attr, strip_raw_ident};
 use syn::{
@@ -62,6 +63,7 @@ struct PtrSliceImports {
     slice_ops: HashSet<String>,
     ptr_mod_aliases: HashSet<String>,
     slice_mod_aliases: HashSet<String>,
+    fn_ptr_aliases: HashSet<String>,
     ptr_glob: bool,
     slice_glob: bool,
 }
@@ -151,6 +153,7 @@ impl PtrSliceImports {
     fn is_imported_free_op(&self, ident: &str) -> bool {
         self.ptr_ops.contains(ident)
             || self.slice_ops.contains(ident)
+            || self.fn_ptr_aliases.contains(ident)
             || (self.ptr_glob && PTR_FREE_OPS.contains(&ident))
             || (self.slice_glob && SLICE_FREE_OPS.contains(&ident))
     }
@@ -209,12 +212,20 @@ fn sig_accepts_raw_ptr(sig: &syn::Signature, resolver: &LocalTypeResolver<'_>) -
     })
 }
 
-fn call_is_raw_ptr_op(
-    ec: &syn::ExprCall,
+fn expr_is_raw_ptr_fn_ref(
+    expr: &Expr,
     imports: &PtrSliceImports,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
-    let Expr::Path(ep) = unwrap_pg(&ec.func) else {
+    let mut cur = unwrap_pg(expr);
+    loop {
+        match cur {
+            Expr::Cast(ec) => cur = unwrap_pg(&ec.expr),
+            Expr::Reference(er) => cur = unwrap_pg(&er.expr),
+            _ => break,
+        }
+    }
+    let Expr::Path(ep) = cur else {
         return false;
     };
     let Some(last) = ep.path.segments.last() else {
@@ -246,6 +257,14 @@ fn call_is_raw_ptr_op(
     false
 }
 
+fn call_is_raw_ptr_op(
+    ec: &syn::ExprCall,
+    imports: &PtrSliceImports,
+    resolver: &LocalTypeResolver<'_>,
+) -> bool {
+    expr_is_raw_ptr_fn_ref(&ec.func, imports, resolver)
+}
+
 fn method_call_is_raw_ptr_op(mc: &syn::ExprMethodCall) -> bool {
     let mname = strip_raw_ident(&mc.method);
     if PTR_METHOD_OPS.contains(&mname.as_str()) {
@@ -263,33 +282,80 @@ fn block_has_raw_ptr_op(
     imports: &PtrSliceImports,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
-    let has_local_use = block
-        .stmts
-        .iter()
-        .any(|s| matches!(s, Stmt::Item(Item::Use(_))));
-    let local_imports;
-    let active_imports = if has_local_use {
+    let needs_local_env = block.stmts.iter().any(|s| {
+        matches!(
+            s,
+            Stmt::Local(_) | Stmt::Item(Item::Use(_) | Item::Const(_) | Item::Static(_))
+        )
+    });
+    let mut local_imports = if needs_local_env {
         let mut cloned = imports.clone();
         for stmt in &block.stmts {
-            if let Stmt::Item(Item::Use(u)) = stmt {
-                cloned.collect_use_tree(&u.tree, UsePathState::Root);
+            match stmt {
+                Stmt::Item(Item::Use(u)) => cloned.collect_use_tree(&u.tree, UsePathState::Root),
+                Stmt::Item(Item::Const(c))
+                    if expr_is_raw_ptr_fn_ref(&c.expr, &cloned, resolver) =>
+                {
+                    cloned.fn_ptr_aliases.insert(strip_raw_ident(&c.ident));
+                }
+                Stmt::Item(Item::Static(s))
+                    if expr_is_raw_ptr_fn_ref(&s.expr, &cloned, resolver) =>
+                {
+                    cloned.fn_ptr_aliases.insert(strip_raw_ident(&s.ident));
+                }
+                _ => {}
             }
         }
-        local_imports = cloned;
-        &local_imports
+        Some(cloned)
     } else {
-        imports
+        None
     };
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
-            expr_has_raw_ptr_op(&init.expr, in_unsafe, active_imports, resolver)
-                || init.diverge.as_ref().is_some_and(|(_, d)| {
-                    expr_has_raw_ptr_op(d, in_unsafe, active_imports, resolver)
-                })
-        }),
-        Stmt::Expr(expr, _) => expr_has_raw_ptr_op(expr, in_unsafe, active_imports, resolver),
-        Stmt::Item(_) | Stmt::Macro(_) => false,
-    })
+    for stmt in &block.stmts {
+        let active = local_imports.as_ref().unwrap_or(imports);
+        let hit = match stmt {
+            Stmt::Local(loc) => {
+                let expr_hit = loc.init.as_ref().is_some_and(|init| {
+                    expr_has_raw_ptr_op(&init.expr, in_unsafe, active, resolver)
+                        || init.diverge.as_ref().is_some_and(|(_, d)| {
+                            expr_has_raw_ptr_op(d, in_unsafe, active, resolver)
+                        })
+                });
+                if let Some(init) = &loc.init
+                    && let Some(env) = local_imports.as_mut()
+                    && expr_is_raw_ptr_fn_ref(&init.expr, env, resolver)
+                {
+                    let mut names = Vec::new();
+                    collect_pat_idents(&loc.pat, &mut names);
+                    env.fn_ptr_aliases.extend(names);
+                }
+                expr_hit
+            }
+            Stmt::Expr(expr, _) => expr_has_raw_ptr_op(expr, in_unsafe, active, resolver),
+            Stmt::Item(Item::Fn(nested)) => block_has_raw_ptr_op(
+                &nested.block,
+                in_unsafe || nested.sig.unsafety.is_some(),
+                active,
+                resolver,
+            ),
+            Stmt::Item(Item::Impl(imp)) => imp.items.iter().any(|ii| {
+                matches!(
+                    ii,
+                    ImplItem::Fn(m)
+                        if block_has_raw_ptr_op(
+                            &m.block,
+                            in_unsafe || m.sig.unsafety.is_some(),
+                            active,
+                            resolver,
+                        )
+                )
+            }),
+            Stmt::Item(_) | Stmt::Macro(_) => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
 }
 
 fn expr_has_raw_ptr_op(
@@ -448,10 +514,15 @@ pub fn audit_safe_raw_ptr_write(
     let resolver = LocalTypeResolver::from_file(parsed.file());
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     let mut imports = PtrSliceImports::default();
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| {
-        if let Item::Use(u) = item {
-            imports.collect_use_tree(&u.tree, UsePathState::Root);
+    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
+        Item::Use(u) => imports.collect_use_tree(&u.tree, UsePathState::Root),
+        Item::Const(c) if expr_is_raw_ptr_fn_ref(&c.expr, &imports, &resolver) => {
+            imports.fn_ptr_aliases.insert(strip_raw_ident(&c.ident));
         }
+        Item::Static(s) if expr_is_raw_ptr_fn_ref(&s.expr, &imports, &resolver) => {
+            imports.fn_ptr_aliases.insert(strip_raw_ident(&s.ident));
+        }
+        _ => {}
     });
 
     let mut findings = Vec::new();

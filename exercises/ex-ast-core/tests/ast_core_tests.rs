@@ -4,6 +4,8 @@
 
 #[path = "common/hygiene_support.rs"]
 mod hygiene_support;
+#[path = "common/wave21_drop_audit_bypasses.rs"]
+mod wave21_drop_audit_bypasses;
 
 use std::path::{Path, PathBuf};
 
@@ -173,6 +175,7 @@ fn test_diverging_preconds() {
 
 fn main() {
     test_core_parse_and_verifier_audit();
+    wave21_drop_audit_bypasses::run();
     #[cfg(feature = "taint")]
     test_diverging_preconds();
     test_hygiene();

@@ -315,7 +315,7 @@ fn drills_compile_and_pass() {
             true,
             DRILL01_DRIVER,
         )
-        .add_custom_contract(
+        .add_custom_safe_contract(
             drill_contract("02_sealed_key_typestate.rs"),
             verify_drill_02,
         )

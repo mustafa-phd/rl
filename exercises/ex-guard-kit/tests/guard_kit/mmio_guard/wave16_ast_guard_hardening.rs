@@ -366,7 +366,7 @@ fn test_mmio_contract_type_alias_bypasses() {
     }
 }
 
-fn test_zeroize_composite_return_and_empty_slice() {
+fn test_zeroize_composite_return_bypasses() {
     let contract = DrillContract::new("zeroize.rs").require_volatile_zeroize_fn("zeroize", "buf");
 
     let bypasses = [
@@ -493,7 +493,10 @@ fn test_zeroize_composite_return_and_empty_slice() {
             "require_volatile_zeroize_fn must reject ({desc})"
         );
     }
+}
 
+fn test_zeroize_valid_empty_slice_guards() {
+    let contract = DrillContract::new("zeroize.rs").require_volatile_zeroize_fn("zeroize", "buf");
     let valid_empty_slice_guards = [
         (
             "if buf.is_empty() { return; }",
@@ -551,15 +554,10 @@ fn test_zeroize_composite_return_and_empty_slice() {
 fn test_negative_controls_and_aliases() {
     let aliased_rw = ParsedSource::parse_or_panic(
         r#"
-        use core::ptr::read_volatile as rv;
-        use core::ptr::write_volatile as wv;
+        use core::ptr::{read_volatile as rv, write_volatile as wv};
         impl<T: Copy> VolatileReg<T> {
-            pub fn read(&self) -> T {
-                unsafe { rv(self.inner.get()) }
-            }
-            pub fn write(&mut self, val: T) {
-                unsafe { wv(self.inner.get(), val) }
-            }
+            pub fn read(&self) -> T { unsafe { rv(self.inner.get()) } }
+            pub fn write(&mut self, val: T) { unsafe { wv(self.inner.get(), val) } }
         }
         "#,
     );
@@ -594,6 +592,7 @@ pub fn run() {
     assert_wait_ready_bypasses_rejected(WAVE16_WAIT_READY_BYPASSES);
     assert_rw_bypasses_rejected(WAVE16_RW_TYPE_ALIAS_BYPASSES);
     test_mmio_contract_type_alias_bypasses();
-    test_zeroize_composite_return_and_empty_slice();
+    test_zeroize_composite_return_bypasses();
+    test_zeroize_valid_empty_slice_guards();
     test_negative_controls_and_aliases();
 }

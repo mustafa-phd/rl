@@ -14,6 +14,7 @@ from verifier.core import (
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
+    run_ex_guard_audit_batch,
 )
 from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
 
@@ -306,9 +307,6 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
             )
 
 
-_UNSAFE_BARE_FN_PARAM_RE = re.compile(r'\bunsafe\s+(?:extern\s+(?:"[^"]*"\s+)?)?fn\b')
-
-
 def verify_examples_target_feature_safety(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -317,24 +315,42 @@ def verify_examples_target_feature_safety(
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
+    trampoline_reqs: List[dict[str, object]] = []
     for rs_file in snapshot_iter_rs_files(examples_dir):
         rel_path = rs_file.relative_to(repo_root)
         if any(part in (".git", "target") for part in rel_path.parts):
             continue
+        rel_posix = rel_path.as_posix()
         sym_idx = get_rust_symbol_index(rs_file)
         for fn in sym_idx.functions:
             if fn.has_target_feature and fn.is_unsafe:
                 errors.append(
-                    f"{rel_path.as_posix()}:{fn.start_line}: target-feature-safety lint: "
+                    f"{rel_posix}:{fn.start_line}: target-feature-safety lint: "
                     f"`#[target_feature(...)]` function `{fn.name}` must be a safe `fn` under "
                     "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
                     "instead of `unsafe fn`)"
                 )
-            if not fn.is_unsafe and any(_UNSAFE_BARE_FN_PARAM_RE.search(pt) for pt in fn.param_types):
+        text = snapshot_read_text(rs_file)
+        if "unsafe" in text and "fn" in text:
+            trampoline_reqs.append(
+                {
+                    "id": rel_posix,
+                    "source": text,
+                    "checks": ["safe_unsafe_fn_trampoline"],
+                }
+            )
+    if trampoline_reqs:
+        batch_out = run_ex_guard_audit_batch(trampoline_reqs, repo_root=repo_root)
+        for req in trampoline_reqs:
+            rel_posix = str(req["id"])
+            item_res = batch_out.get(rel_posix) or {}
+            for finding in item_res.get("findings") or ():
+                if finding.get("audit") != "safe_unsafe_fn_trampoline":
+                    continue
+                line_no = int(finding.get("line", 1))
+                detail = str(finding.get("detail", ""))
                 errors.append(
-                    f"{rel_path.as_posix()}:{fn.start_line}: target-feature-safety lint: "
-                    f"safe function `{fn.name}` accepts an `unsafe fn` parameter (trampoline bypass); "
-                    "bind each `#[target_feature]` kernel to its matching concrete capability token instead"
+                    f"{rel_posix}:{line_no}: target-feature-safety lint: {detail}"
                 )
 
 
@@ -358,25 +374,6 @@ REQUIRED_ALLOC_BUDGET_EXERCISES = (
 
 _RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
 _COUNTING_ALLOCATOR_REF_RE = re.compile(r"\b(?:CountingAllocator|rl_alloc_counter)\b")
-_CONTAINS_KEY_CALL_RE = re.compile(
-    r"\bif\s+!?\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)"
-    r"\s*\.\s*contains_key\s*\(([^()]+)\)"
-)
-_KEY_CONVERSION_SUFFIX_RE = re.compile(
-    r"(?:\s*\.\s*(?:to_string|to_owned|into|clone|as_str|as_ref)\s*\(\s*\))+$"
-)
-_NEXT_FN_DECL_RE = re.compile(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\b")
-
-
-def _normalize_map_key_expr(expr: str) -> str:
-    """Normalize a map key argument (stripping leading `&` and `.to_string()`/`.clone()`/`.into()`)."""
-    norm = re.sub(r"\s+", "", expr.strip())
-    if norm.startswith("&mut"):
-        norm = norm[4:]
-    elif norm.startswith("&"):
-        norm = norm[1:]
-    norm = _KEY_CONVERSION_SUFFIX_RE.sub("", norm)
-    return norm
 
 
 def verify_no_contains_key_before_insert(
@@ -384,6 +381,7 @@ def verify_no_contains_key_before_insert(
     errors: List[str],
 ) -> None:
     """Flag `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)` on the same map/key in `src/`."""
+    reqs: List[dict[str, object]] = []
     for root_name in ("examples", "exercises"):
         workspace_dir = repo_root / root_name
         if not workspace_dir.is_dir():
@@ -397,32 +395,25 @@ def verify_no_contains_key_before_insert(
             text = snapshot_read_text(rs_file)
             if "contains_key" not in text or ".insert(" not in text:
                 continue
-            masked = lex_rust2024_via_audit(text).masked_code
-            rel_posix = rel_path.as_posix()
-            for match in _CONTAINS_KEY_CALL_RE.finditer(masked):
-                receiver_raw = match.group(1)
-                receiver = re.sub(r"\s+", "", receiver_raw)
-                key_norm = _normalize_map_key_expr(match.group(2))
-                if not key_norm:
-                    continue
-                window = masked[match.end() : match.end() + 700]
-                next_fn = _NEXT_FN_DECL_RE.search(window)
-                if next_fn is not None:
-                    window = window[: next_fn.start()]
-                receiver_pat = r"\s*\.\s*".join(re.escape(part) for part in receiver.split("."))
-                insert_re = re.compile(
-                    rf"\b{receiver_pat}\s*\.\s*insert\s*\(\s*([^,]+?)\s*,"
-                )
-                for ins_match in insert_re.finditer(window):
-                    ins_key_norm = _normalize_map_key_expr(ins_match.group(1))
-                    if ins_key_norm == key_norm:
-                        line_no = masked[: match.start()].count("\n") + 1
-                        errors.append(
-                            f"{rel_posix}:{line_no}: map-entry-lookup lint: "
-                            f"`{receiver}.contains_key(...)` followed by `{receiver}.insert(...)` "
-                            f"on the same key `{key_norm}`; use `HashMap::entry` for a single probe"
-                        )
-                        break
+            reqs.append(
+                {
+                    "id": rel_path.as_posix(),
+                    "source": text,
+                    "checks": ["contains_key_before_insert"],
+                }
+            )
+    if not reqs:
+        return
+    batch_out = run_ex_guard_audit_batch(reqs, repo_root=repo_root)
+    for req in reqs:
+        rel_posix = str(req["id"])
+        item_res = batch_out.get(rel_posix) or {}
+        for finding in item_res.get("findings") or ():
+            if finding.get("audit") != "contains_key_before_insert":
+                continue
+            line_no = int(finding.get("line", 1))
+            detail = str(finding.get("detail", ""))
+            errors.append(f"{rel_posix}:{line_no}: {detail}")
 
 
 def verify_single_global_alloc_harness(

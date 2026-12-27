@@ -501,9 +501,82 @@ fn main() {
     );
 }
 
+fn drill_suite_scopes_drop_scrubbing_by_capability_and_keeps_other_audits() {
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_drop_policy");
+    let drills_dir = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    let safe_secret_src = r#"
+#![crate_type = "lib"]
+pub struct SessionSecret([u8; 32]);
+impl SessionSecret {
+    pub fn new(bytes: [u8; 32]) -> Self { Self(bytes) }
+    pub fn byte_len(&self) -> usize { self.0.len() }
+}
+"#;
+    let driver = "extern crate sec;\nfn main() { assert_eq!(sec::SessionSecret::new([1; 32]).byte_len(), 32); }\n";
+    fs::write(drills_dir.join("safe_secret.rs"), safe_secret_src).unwrap();
+
+    // 1) Standalone forbid_unsafe=true drill skips MissingSecretDropScrubbing
+    let ok_errs = DrillSuite::new("drop_policy_safe", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver("safe_secret.rs", "sec", true, driver)
+        .run_collecting_errors();
+    assert!(
+        ok_errs.is_empty(),
+        "standalone -F unsafe-code drill should pass without Drop scrubbing: {ok_errs:?}"
+    );
+
+    // 2) Same drill with forbid_unsafe=false enforces MissingSecretDropScrubbing
+    let unsafe_errs = DrillSuite::new("drop_policy_unsafe", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver("safe_secret.rs", "sec", false, driver)
+        .run_collecting_errors();
+    assert!(
+        unsafe_errs.len() == 1 && unsafe_errs[0].contains("انتهاك تدقيق ختم التحقق"),
+        "unsafe-allowed drill must enforce MissingSecretDropScrubbing: {unsafe_errs:?}"
+    );
+
+    // 3) Explicit opt-in enforces MissingSecretDropScrubbing even when forbid_unsafe=true
+    let optin_errs = DrillSuite::new("drop_policy_optin", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver("safe_secret.rs", "sec", true, driver)
+        .require_secret_drop_scrubbing("safe_secret.rs")
+        .run_collecting_errors();
+    assert!(
+        optin_errs.len() == 1 && optin_errs[0].contains("انتهاك تدقيق ختم التحقق"),
+        "explicit opt-in must enforce MissingSecretDropScrubbing: {optin_errs:?}"
+    );
+
+    // 4) ForbiddenSecretDerive and UnsealedVerifierTrait remain unconditional on safe drills
+    let bad_derive =
+        "#![crate_type = \"lib\"]\n#[derive(Debug)]\npub struct SessionSecret([u8; 32]);\n";
+    fs::write(drills_dir.join("bad_derive.rs"), bad_derive).unwrap();
+    let derive_errs = DrillSuite::new("drop_policy_derive", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver("bad_derive.rs", "sec", true, "fn main() {}\n")
+        .run_collecting_errors();
+    assert!(
+        derive_errs.len() == 1 && derive_errs[0].contains("انتهاك تدقيق ختم التحقق"),
+        "ForbiddenSecretDerive must still fail on safe drills: {derive_errs:?}"
+    );
+
+    let unsealed = "#![crate_type = \"lib\"]\npub trait OpenVerifier { fn ok(&self) -> bool; }\n";
+    fs::write(drills_dir.join("unsealed.rs"), unsealed).unwrap();
+    let unsealed_errs = DrillSuite::new("drop_policy_unsealed", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver("unsealed.rs", "sec", true, "fn main() {}\n")
+        .run_collecting_errors();
+    assert!(
+        unsealed_errs.len() == 1 && unsealed_errs[0].contains("انتهاك تدقيق ختم التحقق"),
+        "UnsealedVerifierTrait must still fail on safe drills: {unsealed_errs:?}"
+    );
+}
+
 pub(super) fn run() {
     test_drill_contract_composable_and_verifier_audit();
     test_verifier_sealing_bypasses_and_private_mod();
     test_part1_file_inclusion_and_custom_drills();
     test_part1_driver_forbid_warnings_and_macro_rules();
+    drill_suite_scopes_drop_scrubbing_by_capability_and_keeps_other_audits();
 }

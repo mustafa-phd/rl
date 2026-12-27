@@ -489,6 +489,7 @@ fn uses_constant_time_primitive(body: &ex_guard_kit::FnBody) -> bool {
 #[test]
 fn hsm_quota_vault_verify_enforces_constant_time_structure() {
     assert_hsm_transport_taint_guard_self_tests();
+    assert_hsm_transport_api_types_guarded();
     let parsed = load_production_hsm_transport_source();
     let body = parsed
         .unique_method_body("src/hsm_transport.rs", "HsmQuotaVault", "verify")
@@ -584,4 +585,16 @@ fn assert_hsm_transport_taint_guard_self_tests() {
         !verify_noise_peer_pin_has_short_circuit(&pin_valid.fn_body("check_pin").unwrap()),
         "يجب قبول التفويض إلى verify_pinned_fingerprint في verify_noise_peer_pin"
     );
+}
+
+fn assert_hsm_transport_api_types_guarded() {
+    let tys = ["HsmOracleError", "TransportPolicyError"];
+    let parsed = load_production_hsm_transport_source();
+    parsed
+        .assert_non_exhaustive("src/hsm_transport.rs", &tys)
+        .expect("حارس #[non_exhaustive] على HsmOracleError و TransportPolicyError");
+    let bad = ex_guard_kit::ParsedSource::parse_or_panic(
+        "pub enum HsmOracleError { A } pub enum TransportPolicyError { B }",
+    );
+    assert!(bad.assert_non_exhaustive("canary", &tys).is_err());
 }

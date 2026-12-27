@@ -1,5 +1,6 @@
 //! فحص حراسة `std::panic::catch_unwind` ومنع تظليلها عبر `use` أو `mod std`/`mod panic` أو مسارات مزيفة.
 
+use ex_ast_core::shared::strip_raw_ident;
 use syn::{Expr, Item, Stmt, UseTree};
 
 use super::FileFfiContext;
@@ -22,23 +23,27 @@ enum StdPanicPathState {
 fn use_tree_shadows_catch_unwind_state(tree: &UseTree, state: StdPanicPathState) -> bool {
     match tree {
         UseTree::Path(p) => {
+            let id = strip_raw_ident(&p.ident);
             let next = match state {
-                StdPanicPathState::Root if p.ident == "std" => StdPanicPathState::Std,
-                StdPanicPathState::Std if p.ident == "panic" => StdPanicPathState::StdPanic,
+                StdPanicPathState::Root if id == "std" => StdPanicPathState::Std,
+                StdPanicPathState::Std if id == "panic" => StdPanicPathState::StdPanic,
                 _ => StdPanicPathState::Other,
             };
             use_tree_shadows_catch_unwind_state(&p.tree, next)
         }
-        UseTree::Name(n) => n.ident == "catch_unwind" && state != StdPanicPathState::StdPanic,
+        UseTree::Name(n) => {
+            strip_raw_ident(&n.ident) == "catch_unwind" && state != StdPanicPathState::StdPanic
+        }
         UseTree::Rename(r) => {
-            r.rename == "catch_unwind"
-                && !(state == StdPanicPathState::StdPanic && r.ident == "catch_unwind")
+            strip_raw_ident(&r.rename) == "catch_unwind"
+                && !(state == StdPanicPathState::StdPanic
+                    && strip_raw_ident(&r.ident) == "catch_unwind")
         }
         UseTree::Group(g) => g
             .items
             .iter()
             .any(|t| use_tree_shadows_catch_unwind_state(t, state)),
-        UseTree::Glob(_) => false,
+        UseTree::Glob(_) => state != StdPanicPathState::StdPanic,
     }
 }
 
@@ -49,21 +54,23 @@ pub(super) fn use_tree_shadows_catch_unwind(tree: &UseTree) -> bool {
 fn use_tree_shadows_panic_state(tree: &UseTree, state: StdPanicPathState) -> bool {
     match tree {
         UseTree::Path(p) => {
+            let id = strip_raw_ident(&p.ident);
             let next = match state {
-                StdPanicPathState::Root if p.ident == "std" => StdPanicPathState::Std,
+                StdPanicPathState::Root if id == "std" => StdPanicPathState::Std,
                 _ => StdPanicPathState::Other,
             };
             use_tree_shadows_panic_state(&p.tree, next)
         }
-        UseTree::Name(n) => n.ident == "panic" && state != StdPanicPathState::Std,
+        UseTree::Name(n) => strip_raw_ident(&n.ident) == "panic" && state != StdPanicPathState::Std,
         UseTree::Rename(r) => {
-            r.rename == "panic" && !(state == StdPanicPathState::Std && r.ident == "panic")
+            strip_raw_ident(&r.rename) == "panic"
+                && !(state == StdPanicPathState::Std && strip_raw_ident(&r.ident) == "panic")
         }
         UseTree::Group(g) => g
             .items
             .iter()
             .any(|t| use_tree_shadows_panic_state(t, state)),
-        UseTree::Glob(_) => false,
+        UseTree::Glob(_) => state != StdPanicPathState::Std,
     }
 }
 
@@ -74,13 +81,15 @@ pub(super) fn use_tree_shadows_panic(tree: &UseTree) -> bool {
 fn use_tree_shadows_std_state(tree: &UseTree, at_root: bool) -> bool {
     match tree {
         UseTree::Path(p) => use_tree_shadows_std_state(&p.tree, false),
-        UseTree::Name(n) => !at_root && n.ident == "std",
-        UseTree::Rename(r) => r.rename == "std" && !(at_root && r.ident == "std"),
+        UseTree::Name(n) => !at_root && strip_raw_ident(&n.ident) == "std",
+        UseTree::Rename(r) => {
+            strip_raw_ident(&r.rename) == "std" && !(at_root && strip_raw_ident(&r.ident) == "std")
+        }
         UseTree::Group(g) => g
             .items
             .iter()
             .any(|t| use_tree_shadows_std_state(t, at_root)),
-        UseTree::Glob(_) => false,
+        UseTree::Glob(_) => !at_root,
     }
 }
 
@@ -112,15 +121,21 @@ pub(super) fn is_genuine_catch_unwind(
     }
     let std_shadowed = sh.std_mod || ctx.shadowed_std;
     let panic_shadowed = sh.panic || ctx.shadowed_panic;
-    let segs: Vec<&syn::Ident> = ep.path.segments.iter().map(|s| &s.ident).collect();
-    match segs.as_slice() {
-        [a] if *a == "catch_unwind" && ep.path.leading_colon.is_none() => {
+    let segs: Vec<String> = ep
+        .path
+        .segments
+        .iter()
+        .map(|s| strip_raw_ident(&s.ident))
+        .collect();
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    match seg_refs.as_slice() {
+        ["catch_unwind"] if ep.path.leading_colon.is_none() => {
             !sh.catch_unwind && !ctx.shadowed_catch_unwind && !std_shadowed
         }
-        [a, b] if *a == "panic" && *b == "catch_unwind" && ep.path.leading_colon.is_none() => {
+        ["panic", "catch_unwind"] if ep.path.leading_colon.is_none() => {
             !panic_shadowed && !std_shadowed
         }
-        [a, b, c] if *a == "std" && *b == "panic" && *c == "catch_unwind" => {
+        ["std", "panic", "catch_unwind"] => {
             if ep.path.leading_colon.is_some() {
                 !ctx.extern_std_shadowed
             } else {
@@ -134,17 +149,25 @@ pub(super) fn is_genuine_catch_unwind(
 pub(super) fn stmt_shadow_update(s: &Stmt, sh: &mut UnwindShadow) -> bool {
     let before = (sh.catch_unwind, sh.panic, sh.std_mod);
     match s {
-        Stmt::Item(Item::Fn(f)) if f.sig.ident == "catch_unwind" => sh.catch_unwind = true,
-        Stmt::Item(Item::Const(c)) if c.ident == "catch_unwind" => sh.catch_unwind = true,
-        Stmt::Item(Item::Static(st)) if st.ident == "catch_unwind" => sh.catch_unwind = true,
+        Stmt::Item(Item::Fn(f)) if strip_raw_ident(&f.sig.ident) == "catch_unwind" => {
+            sh.catch_unwind = true;
+        }
+        Stmt::Item(Item::Const(c)) if strip_raw_ident(&c.ident) == "catch_unwind" => {
+            sh.catch_unwind = true;
+        }
+        Stmt::Item(Item::Static(st)) if strip_raw_ident(&st.ident) == "catch_unwind" => {
+            sh.catch_unwind = true;
+        }
         Stmt::Item(Item::Mod(m)) => {
-            sh.panic |= m.ident == "panic";
-            sh.std_mod |= m.ident == "std";
+            let mn = strip_raw_ident(&m.ident);
+            sh.panic |= mn == "panic";
+            sh.std_mod |= mn == "std";
         }
         Stmt::Item(Item::ExternCrate(ec)) => {
             if let Some((_, alias)) = &ec.rename {
-                sh.panic |= alias == "panic";
-                sh.std_mod |= alias == "std";
+                let a = strip_raw_ident(alias);
+                sh.panic |= a == "panic";
+                sh.std_mod |= a == "std";
             }
         }
         Stmt::Item(Item::Use(u)) => {
