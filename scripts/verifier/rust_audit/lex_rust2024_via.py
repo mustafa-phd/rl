@@ -14,11 +14,13 @@ from .rust_comment_span import (
 )
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
-    _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_EXERCISE_CACHE, _SNAPSHOT_LEX_CACHE,
-    _SNAPSHOT_SYMBOL_INDEX_CACHE, _SNIPPET_SECURITY_CHECKS, _adapt_lex_result,
-    _canonical_cache_key, _decode_symbol_index, _ensure_snapshot_rs_batch,
+    _RS_ONLY_AST_CHECKS, _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_EXERCISE_CACHE,
+    _SNAPSHOT_LEX_CACHE, _SNAPSHOT_SYMBOL_INDEX_CACHE, _SNIPPET_SECURITY_CHECKS,
+    _adapt_lex_result, _canonical_cache_key, _decode_symbol_index, _ensure_snapshot_rs_batch,
     _lex_rust2024_standalone, _make_masked_self_lex,
 )
+
+_CACHED_AST_CHECKS = frozenset(_SNIPPET_SECURITY_CHECKS) | frozenset(_RS_ONLY_AST_CHECKS)
 
 
 def lex_rust2024_via_audit(code: str) -> RustLexResult:
@@ -51,14 +53,17 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
         )
     snap = get_active_snapshot()
     if snap is not None:
-        _ensure_snapshot_rs_batch(snap)
+        lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
+        if lex_cache is None:
+            _ensure_snapshot_rs_batch(snap)
+            lex_cache = _SNAPSHOT_LEX_CACHE[snap]
         canon = _canonical_cache_key(code)
-        cached = _SNAPSHOT_LEX_CACHE[snap].get(canon)
+        cached = lex_cache.get(canon)
         if cached is not None:
             return _adapt_lex_result(cached, code)
         res = _lex_rust2024_standalone(code)
-        _SNAPSHOT_LEX_CACHE[snap][canon] = res
-        _SNAPSHOT_LEX_CACHE[snap].setdefault(
+        lex_cache[canon] = res
+        lex_cache.setdefault(
             _canonical_cache_key(res.masked_code), _make_masked_self_lex(res)
         )
         return res
@@ -81,13 +86,16 @@ def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
         return {}
     snap = get_active_snapshot()
     if snap is not None:
-        _ensure_snapshot_rs_batch(snap)
+        insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)
+        if insp_cache is None:
+            _ensure_snapshot_rs_batch(snap)
+            insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
         canon = _canonical_cache_key(code)
-        cached = _SNAPSHOT_EXERCISE_CACHE[snap].get(canon)
+        cached = insp_cache.get(canon)
         if cached is not None:
             return cached
         res = _inspect_exercise_standalone(code)
-        _SNAPSHOT_EXERCISE_CACHE[snap][canon] = res
+        insp_cache[canon] = res
         return res
     return _inspect_exercise_standalone(code)
 
@@ -110,13 +118,16 @@ def symbol_index_via_audit(code: str) -> RustSymbolIndex:
         return _EMPTY_SYMBOL_INDEX
     snap = get_active_snapshot()
     if snap is not None:
-        _ensure_snapshot_rs_batch(snap)
+        sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
+        if sym_cache is None:
+            _ensure_snapshot_rs_batch(snap)
+            sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
         canon = _canonical_cache_key(code)
-        cached = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap].get(canon)
+        cached = sym_cache.get(canon)
         if cached is not None:
             return cached
         res = _symbol_index_standalone(code)
-        _SNAPSHOT_SYMBOL_INDEX_CACHE[snap][canon] = res
+        sym_cache[canon] = res
         return res
     return _symbol_index_standalone(code)
 
@@ -232,6 +243,9 @@ def _filter_cached_findings(
             "level11_slsa_gate",
             "newtype_privacy",
             "safe_raw_ptr_write",
+            "api_guard_calls",
+            "safe_unsafe_fn_trampoline",
+            "contains_key_before_insert",
         ):
             want_audits.add(c)
     return [
@@ -257,9 +271,11 @@ def audit_ast_checks_via_audit(
         return []
     canon = _canonical_cache_key(code)
     snap = get_active_snapshot(repo_root)
-    if snap is not None and set(checks).issubset(_SNIPPET_SECURITY_CHECKS):
-        _ensure_snapshot_rs_batch(snap)
+    if snap is not None and _CACHED_AST_CHECKS.issuperset(checks):
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
+        if sec_cache is None or snap not in _SNAPSHOT_LEX_CACHE:
+            _ensure_snapshot_rs_batch(snap)
+            sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:
             key = (canon, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id)
             cached = sec_cache.get(key)

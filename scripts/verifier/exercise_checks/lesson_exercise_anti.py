@@ -5,7 +5,9 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.core import is_fence_close, parse_fence_open, extract_fenced_blocks
+from verifier.core import (
+    DETAILS_OPEN_TAG_RE, is_fence_close, parse_fence_open, extract_fenced_blocks,
+)
 from verifier.rust_audit import (
     classify_block,
     get_rust_symbol_index,
@@ -291,7 +293,7 @@ _CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحدي\b")
 _CHALLENGE_NEXT_SECTION_RE = re.compile(r"^(?:##\s+|---\s*$)")
 
 
-_CHALLENGE_DETAILS_OPEN_RE = re.compile(r"<details\b", re.I)
+_CHALLENGE_DETAILS_OPEN_RE = DETAILS_OPEN_TAG_RE
 
 
 _CHALLENGE_BACKTICK_RE = re.compile(r"`([^`\n]+)`")

@@ -355,6 +355,43 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("must not import `verifier.markdown_checks`", joined)
             self.assertIn("cross-package private import `_secret_helper`", joined)
 
+    def test_rejects_eager_verify_course_facade_and_duplicate_core_regex_or_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mc_dir = root / "scripts" / "verifier" / "markdown_checks"
+            mc_dir.mkdir(parents=True)
+            (root / "scripts" / "verify_course.py").write_text(
+                "from verifier import core\n"
+                "for _n, _v in vars(core).items():\n"
+                "    globals()[_n] = _v\n",
+                encoding="utf-8",
+            )
+            (mc_dir / "dup_mod.py").write_text(
+                "import re\n\n"
+                "_DUP_MAIN_RE = re.compile(r'\\bfn\\s+main\\s*\\(')\n"
+                "_DUP_DETAILS_RE = re.compile(r'<details\\b', re.I)\n\n"
+                "def check_something(s: str) -> bool:\n"
+                "    def _flush_block() -> None:\n"
+                "        pass\n"
+                "    _flush_block()\n"
+                "    return bool(_DUP_MAIN_RE.search(s) or _DUP_DETAILS_RE.search(s))\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.markdown_checks.dup_mod import check_something\n"
+                "check_something('')\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("eager `from verifier` import in `scripts/verify_course.py`", joined)
+            self.assertIn("eager `globals()` re-export loop in `scripts/verify_course.py`", joined)
+            self.assertIn("duplicate canonical regex", joined)
+            self.assertIn("FN_MAIN_RE", joined)
+            self.assertIn("DETAILS_OPEN_TAG_RE", joined)
+            self.assertIn("duplicate `_flush_block` helper", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

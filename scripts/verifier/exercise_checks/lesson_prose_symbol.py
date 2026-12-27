@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.cargo_checks import NON_CRATE_RUST_SYMBOLS
-from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import FN_MAIN_RE, extract_fenced_blocks, strip_fenced_blocks_for_links
 from verifier.rust_audit import (
     get_cfg_test_spans_via_audit, get_rust_symbol_index, inspect_exercise_via_audit,
     lex_rust2024_via_audit,
@@ -280,7 +280,7 @@ _NEGATIVE_FIXTURE_BINDING_RE = re.compile(
 )
 
 
-_RAW_DRILL_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_RAW_DRILL_FN_MAIN_RE = FN_MAIN_RE
 
 
 _DRILL_DEFINED_ITEM_RE = re.compile(

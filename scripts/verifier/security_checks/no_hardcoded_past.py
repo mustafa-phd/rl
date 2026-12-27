@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List
-from verifier.core import CodeBlock, extract_fenced_blocks
+from verifier.core import CodeBlock, FN_MAIN_RE, extract_fenced_blocks
 from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_read_text, snapshot_rel_posix
 
@@ -170,7 +170,7 @@ def verify_rust_file_concurrency_limit_per_route(
         offset += stmt_len
 
 
-_L05_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_L05_FN_MAIN_RE = FN_MAIN_RE
 
 
 _L05_AXUM_RE = re.compile(r"\baxum::")

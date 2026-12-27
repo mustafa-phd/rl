@@ -9,7 +9,7 @@ from verifier.core import (
     DEFAULT_MAX_LESSON_TABLE_ROW_CHARS, DEFAULT_MAX_LIST_BLOCK_CHARS,
     DEFAULT_MAX_LIST_BLOCK_ITEMS, DEFAULT_MAX_README_TABLE_ROW_CHARS, HTML_WRAPPER_LINE_RE,
     MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
-    README_TABLE_ROW_GUARDRAIL_PATHS, is_fence_close, parse_fence_open,
+    README_TABLE_ROW_GUARDRAIL_PATHS, flush_block_buffer, is_fence_close, parse_fence_open,
     strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import (
@@ -170,16 +170,13 @@ def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
         cur_block.append((start_ln, end_ln, logical))
         cur_item = None
 
-    def _flush_block() -> None:
-        nonlocal cur_block
+    def _flush_list_block() -> None:
         _flush_item()
-        if cur_block:
-            blocks.append(cur_block)
-            cur_block = []
+        flush_block_buffer(cur_block, blocks.append)
 
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
         if prev_line_no is not None and line_no > prev_line_no + 1:
-            _flush_block()
+            _flush_list_block()
         prev_line_no = line_no
         stripped = raw_line.strip()
         if not stripped:
@@ -193,7 +190,7 @@ def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
             or MARKDOWN_HR_RE.match(stripped)
             or HTML_WRAPPER_LINE_RE.match(raw_line)
         ):
-            _flush_block()
+            _flush_list_block()
             continue
         if MARKDOWN_LIST_ITEM_RE.match(raw_line):
             _flush_item()
@@ -203,9 +200,9 @@ def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
             parts.append(raw_line)
             cur_item = (start_ln, line_no, parts)
         else:
-            _flush_block()
+            _flush_list_block()
 
-    _flush_block()
+    _flush_list_block()
     return blocks
 
 

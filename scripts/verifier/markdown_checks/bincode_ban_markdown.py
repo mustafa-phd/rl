@@ -6,7 +6,7 @@ import dataclasses
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
-from verifier.core import is_fence_close
+from verifier.core import FN_MAIN_RE, is_fence_close
 from verifier.snapshot import is_course_track_dir
 
 from .lesson_code_block import _BINCODE_ADVISORY_RE, _BINCODE_WORD_RE
@@ -230,7 +230,7 @@ _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE = re.compile(
 _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE = re.compile(r"::<")
 
 
-_PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_PEDAGOGICAL_L1_1_FN_MAIN_RE = FN_MAIN_RE
 
 
 _PEDAGOGICAL_SHORT_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{")

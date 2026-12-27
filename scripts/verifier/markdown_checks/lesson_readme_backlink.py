@@ -17,6 +17,7 @@ from verifier.core import (
     UNCODED_COMPILE_FAIL_MARKER_RE,
     collect_markdown_files,
     extract_fenced_blocks,
+    flush_block_buffer,
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
@@ -410,7 +411,7 @@ def _check_basic_syntax_reteach(
         # Scan contiguous non-empty, non-table prose/bullet blocks for multi-line re-teaching.
         block_lines: List[Tuple[int, str]] = []
 
-        def _flush_block(lines_buf: List[Tuple[int, str]]) -> None:
+        def _check_teaching_block(lines_buf: List[Tuple[int, str]]) -> None:
             if len(lines_buf) < rule.multiline_teaching_min_lines:
                 return
             non_reminder_hits = [
@@ -437,8 +438,7 @@ def _check_basic_syntax_reteach(
                 or "**خريطة الدرس:**" in stripped
                 or "**المصادر:**" in stripped
             ):
-                _flush_block(block_lines)
-                block_lines = []
+                flush_block_buffer(block_lines, _check_teaching_block)
                 continue
             block_lines.append((ln, stripped))
-        _flush_block(block_lines)
+        flush_block_buffer(block_lines, _check_teaching_block)

@@ -124,10 +124,10 @@ ALL_COURSE_LEVELS = frozenset(
 )
 
 
-REBUILT_STRICT_RUST_LINE_LEVELS = ALL_COURSE_LEVELS
+REBUILT_STRICT_RUST_LINE_LEVELS = ALL_COURSE_LEVELS | frozenset({"principal-judgment"})
 
 
-REBUILT_STRICT_NON_RUST_LINE_LEVELS = ALL_COURSE_LEVELS
+REBUILT_STRICT_NON_RUST_LINE_LEVELS = ALL_COURSE_LEVELS | frozenset({"principal-judgment"})
 
 
 HARDENING_APPENDIX_HEADING_RE = re.compile(
@@ -234,6 +234,48 @@ OVERLAP_STOPWORDS = frozenset(
 
 
 HTML_DETAILS_SUMMARY_RE = re.compile(r"^</?(?:details|summary)(?:\s[^>]*)?>(?:.*</summary>)?$", re.I)
+
+
+FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+
+
+DETAILS_OPEN_TAG_RE = re.compile(r"<details\b([^>]*)>", re.I)
+
+
+PRACTICAL_EXAMPLE_H2_RE = re.compile(r"^##\s+(?:\d+\.\s+)?مثال\s+عملي\b", re.UNICODE)
+
+
+NON_CORE_TEACHING_H2_RE = re.compile(
+    r"^##\s+(?:"
+    r"توقّ?ع\s+النتيجة"
+    r"|لماذا\s+يعمل\s+هكذا"
+    r"|تحدّ?[ٍّي]\b"
+    r"|تمرين\b|تمارين\b"
+    r"|ملحق\b"
+    r"|قسم\s+متقدّ?م"
+    r"|التحصين\s+المتقدّ?م"
+    r"|قائمة\s+(?:التحقّ?ق|المراجعة|الإتقان)"
+    r"|كيف\s+تشغّ?ل"
+    r"|الخلاصة|خلاصة|ملخّ?ص"
+    r"|المصادر|مراجع"
+    r"|مختبر\s+البداية"
+    r")",
+    re.UNICODE,
+)
+
+
+def is_non_core_teaching_h2(heading: str, *, is_opening_section: bool = False) -> bool:
+    """Return True if an H2 heading is a non-core-teaching section.
+
+    Exempts `## مثال عملي` ONLY when `is_opening_section=True` (the opening
+    working-program section of a lesson), never for mid-lesson practical examples.
+    """
+    stripped = heading.strip()
+    if NON_CORE_TEACHING_H2_RE.match(stripped):
+        return True
+    if is_opening_section and PRACTICAL_EXAMPLE_H2_RE.match(stripped):
+        return True
+    return False
 
 
 README_TABLE_ROW_GUARDRAIL_PATHS = frozenset({"README.md", "examples/README.md", "exercises/README.md"})

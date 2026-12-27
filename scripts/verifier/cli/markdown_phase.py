@@ -105,7 +105,7 @@ from verifier.security_checks import (
     verify_security_drift_guardrails,
     verify_typestate_compliance,
 )
-from verifier.snapshot import is_course_track_dir, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, is_course_track_dir, snapshot_read_text
 
 
 def _run_common_markdown_checks(
@@ -298,8 +298,12 @@ def run_markdown_files_phase(
         verify_glossary_registry_parity(repo_root, errors)
         verify_prose_acronym_coverage(repo_root, all_files, errors)
 
+    active_snap = get_active_snapshot(repo_root)
     for md_file in all_files:
-        text = snapshot_read_text(md_file)
+        if active_snap is not None:
+            text = active_snap.get_parsed_markdown(md_file).text
+        else:
+            text = snapshot_read_text(md_file)
         is_lesson = md_file in lesson_set
         if run_standard:
             _run_common_markdown_checks(

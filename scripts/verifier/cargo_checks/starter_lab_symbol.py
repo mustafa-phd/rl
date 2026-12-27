@@ -6,10 +6,9 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
-    BLOCKQUOTE_PREFIX_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE, MARKDOWN_HEADING_RE,
-    MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE, is_fence_close,
-    parse_fence_open, extract_fenced_blocks,
-    strip_fenced_blocks_for_links,
+    BLOCKQUOTE_PREFIX_RE, DETAILS_OPEN_TAG_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE,
+    MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE,
+    is_fence_close, parse_fence_open, extract_fenced_blocks, strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import (
     get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
@@ -412,7 +411,7 @@ def _collect_exercise_starter_fn_map(repo_root: pathlib.Path) -> Dict[str, List[
     return starter_fns
 
 
-_DETAILS_OPEN_TAG_RE = re.compile(r"<details\b", re.IGNORECASE)
+_DETAILS_OPEN_TAG_RE = DETAILS_OPEN_TAG_RE
 _DETAILS_CLOSE_TAG_RE = re.compile(r"</details\s*>", re.IGNORECASE)
 
 

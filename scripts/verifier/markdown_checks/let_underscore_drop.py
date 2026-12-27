@@ -5,7 +5,10 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import HARDENING_APPENDIX_HEADING_RE, extract_fenced_blocks, strip_fenced_blocks_for_links
+from verifier.core import (
+    HARDENING_APPENDIX_HEADING_RE, REQUIRED_LEN_PATTERNS,
+    extract_fenced_blocks, strip_fenced_blocks_for_links,
+)
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, should_skip_block, symbol_index_via_audit
 
@@ -412,14 +415,16 @@ _LEVEL_09_STUB_IN_RUST_RE = re.compile(
 )
 
 
-_LEVEL_09_REQUIRED_SECTIONS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("## مثال عملي", re.compile(r"^##\s+(?:\d+\.\s+)?مثال عملي", re.M)),
-    ("## لماذا يعمل هكذا ومتى يتوقف؟", re.compile(r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟", re.M)),
-    ("## خطأ شائع", re.compile(r"^##\s+خطأ شائع", re.M)),
-    ("## توقّع النتيجة", re.compile(r"^##\s+توقّع النتيجة", re.M)),
-    ("## تحدي", re.compile(r"^##\s+تحدي", re.M)),
-    ("## ملحق", HARDENING_APPENDIX_HEADING_RE),
-)
+_LEVEL_09_SECTION_LABELS = frozenset({
+    "## مثال عملي",
+    "## لماذا يعمل هكذا ومتى يتوقف؟",
+    "## خطأ شائع",
+    "## توقّع النتيجة",
+    "## تحدي",
+})
+_LEVEL_09_REQUIRED_SECTIONS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
+    item for item in REQUIRED_LEN_PATTERNS if item[0] in _LEVEL_09_SECTION_LABELS
+) + (("## ملحق", HARDENING_APPENDIX_HEADING_RE),)
 
 
 def verify_level09_structure_and_anti_stub_guardrails(

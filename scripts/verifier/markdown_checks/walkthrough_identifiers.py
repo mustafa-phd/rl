@@ -6,7 +6,8 @@ import pathlib
 import re
 from typing import List, Set, Tuple
 from verifier.core import (
-    CodeBlock, INLINE_CODE_RE, extract_fenced_blocks, strip_fenced_blocks_for_links,
+    CodeBlock, INLINE_CODE_RE, extract_fenced_blocks, is_non_core_teaching_h2,
+    strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import is_course_lesson_path, snapshot_iter_rs_files, snapshot_read_text
@@ -22,13 +23,6 @@ _WALKTHROUGH_HEADING_RE = re.compile(
     r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
 )
 _STEP_LIST_ITEM_RE = re.compile(r"^\s*\d+\.\s+")
-_EXCLUDED_CORE_H2_RE = re.compile(
-    r"^##\s+(?:توقّ?ع\s+النتيجة|تحدّ?ي\b|تمرين\b|تمارين\b|ملحق\b"
-    r"|قسم\s+متقدّ?م\s+يمكن\s+تخطّ?يه|التحصين\s+المتقدّ?م"
-    r"|قائمة\s+(?:التحقّ?ق|المراجعة|الإتقان)|كيف\s+تشغّ?ل"
-    r"|الخلاصة|خلاصة|ملخّ?ص|المصادر|مراجع|مختبر\s+البداية)",
-    re.UNICODE,
-)
 
 
 _IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -435,10 +429,12 @@ def _verify_core_h2_walkthrough_presence(
         for ln, raw in strip_fenced_blocks_for_links(text)
         if raw.startswith("## ")
     ]
+    first_rust_ln = rust_blocks[0].line_no if rust_blocks else None
     for idx, (h_ln, h_txt) in enumerate(h2_sections):
-        if _EXCLUDED_CORE_H2_RE.match(h_txt):
-            continue
         next_ln = h2_sections[idx + 1][0] if idx + 1 < len(h2_sections) else total_lines + 1
+        is_opening_section = first_rust_ln is not None and h_ln < first_rust_ln < next_ln
+        if is_non_core_teaching_h2(h_txt, is_opening_section=is_opening_section):
+            continue
         sec_rust = [b for b in rust_blocks if h_ln < b.line_no < next_ln]
         if not sec_rust:
             continue
@@ -473,10 +469,9 @@ def verify_walkthrough_identifier_parity(
 
     wt_ranges = _find_walkthrough_ranges(lines)
     verify_no_duplicate_walkthrough_headings(rel_posix, wt_ranges, blocks, lines, errors)
-    if rel.name != "advanced-hardening.md":
-        _verify_core_h2_walkthrough_presence(
-            rel_posix, text, len(lines), rust_blocks, wt_ranges, errors
-        )
+    _verify_core_h2_walkthrough_presence(
+        rel_posix, text, len(lines), rust_blocks, wt_ranges, errors
+    )
     if not wt_ranges:
         return
 

@@ -308,8 +308,14 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
             *expected_applied,
         }
         self.assertEqual(set(verify_course.ALL_COURSE_LEVELS), expected_all_12)
-        self.assertEqual(set(verify_course.REBUILT_STRICT_RUST_LINE_LEVELS), expected_all_12)
-        self.assertEqual(set(verify_course.REBUILT_STRICT_NON_RUST_LINE_LEVELS), expected_all_12)
+        self.assertEqual(
+            set(verify_course.REBUILT_STRICT_RUST_LINE_LEVELS),
+            expected_all_12 | {"principal-judgment"},
+        )
+        self.assertEqual(
+            set(verify_course.REBUILT_STRICT_NON_RUST_LINE_LEVELS),
+            expected_all_12 | {"principal-judgment"},
+        )
 
     def test_working_opening_allows_protobuf_contract_and_rejects_diagram_across_l5_l12(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

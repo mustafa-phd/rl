@@ -15,6 +15,7 @@ from verifier.core import (
     ACTIVE_NO_STD_RE,
     BLOCKQUOTE_PREFIX_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
+    DETAILS_OPEN_TAG_RE,
     HTML_DETAILS_SUMMARY_RE,
     MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE,
@@ -343,7 +344,7 @@ _PROSE_DRIFT_NAV_LINE_RE = re.compile(r"^\*\*المصادر:\*\*")
 _PROSE_DRIFT_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحد[يٍ]")
 
 
-_PROSE_DRIFT_DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+_PROSE_DRIFT_DETAILS_OPEN_RE = DETAILS_OPEN_TAG_RE
 
 
 _PROSE_DRIFT_DETAILS_CLOSE_RE = re.compile(r"</details>", re.IGNORECASE)
