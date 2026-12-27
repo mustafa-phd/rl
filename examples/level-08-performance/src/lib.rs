@@ -14,10 +14,11 @@ mod span_tape;
 #[forbid(unsafe_code)]
 pub mod utf8;
 
-pub use arena::BumpArena;
+pub use arena::{BumpArena, alloc_from};
 pub(crate) use span_tape::{SliceTapeSink, SliceTokenBuilder};
 pub use span_tape::{SpanEntry, SpanSink, SpanTape};
 
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -228,6 +229,35 @@ pub fn append_csv(buf: &mut String, items: &[u32]) {
         }
         let _ = write!(buf, "{n}");
     }
+}
+
+/// تطبيع مسار نصي بدمج الشرطات المائلة المتتالية (`//`) في شرطة واحدة بصفر تخصيص للمسارات النظيفة.
+///
+/// يحافظ على `"/"` عند تطبيع `"//"` أو `"///"` (بدل إرجاع سلسلة فارغة `""`):
+///
+/// ```
+/// use std::borrow::Cow;
+/// use level_08_performance::normalize_path;
+///
+/// assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed("/api/v1/health")));
+/// assert_eq!(normalize_path("//").as_ref(), "/");
+/// assert_eq!(normalize_path("/a//b/").as_ref(), "/a/b/");
+/// ```
+#[must_use]
+pub fn normalize_path(path: &str) -> Cow<'_, str> {
+    if !path.contains("//") {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' && prev_slash {
+            continue;
+        }
+        prev_slash = ch == '/';
+        out.push(ch);
+    }
+    Cow::Owned(out)
 }
 
 /// الضرب النقطي القياسي (Scalar) كخط أساس للمقارنة.

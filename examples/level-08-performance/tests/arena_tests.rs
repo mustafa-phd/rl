@@ -165,3 +165,49 @@ fn bump_arena_is_send() {
     .unwrap();
     assert_eq!(moved_sum, 42);
 }
+
+#[test]
+fn alloc_from_slice_supports_simultaneous_aligned_and_zst_allocations() {
+    use level_08_performance::alloc_from;
+    use std::mem::MaybeUninit;
+
+    let mut raw = [MaybeUninit::<u8>::uninit(); 160];
+    // ابدأ من إزاحة غير محاذية (1 بايت) لإثبات صحة حساب حشو المحاذاة عبر align_offset
+    let rest = &mut raw[1..];
+    let (a, rest) = alloc_from(rest, 42u64).expect("u64 slot");
+    let (b, rest) = alloc_from(rest, 7u32).expect("u32 slot");
+    let (z, rest) = alloc_from(rest, AlignedZst).expect("aligned ZST slot");
+    let (cl, rest) = alloc_from(
+        rest,
+        CacheLineAligned {
+            tag: 99,
+            payload: [3; 56],
+        },
+    )
+    .expect("64B aligned slot");
+
+    *a += 8;
+    *b *= 3;
+    cl.tag += 1;
+
+    assert_eq!((a as *const u64 as usize) % align_of::<u64>(), 0);
+    assert_eq!((b as *const u32 as usize) % align_of::<u32>(), 0);
+    assert_eq!(
+        (z as *const AlignedZst as usize) % align_of::<AlignedZst>(),
+        0
+    );
+    assert_eq!(
+        (cl as *const CacheLineAligned as usize) % align_of::<CacheLineAligned>(),
+        0
+    );
+    assert_eq!((*a, *b, *z, cl.tag), (50, 21, AlignedZst, 100));
+
+    // نفاد السعة يعيد None بأمان، بينما ينجح ZST حتى على شريحة فارغة
+    let mut tiny = [MaybeUninit::<u8>::uninit(); 3];
+    assert!(alloc_from(&mut tiny, 1u32).is_none());
+    let mut empty: [MaybeUninit<u8>; 0] = [];
+    let (u, rem) = alloc_from(&mut empty, ()).expect("unit ZST on empty slice");
+    assert_eq!(*u, ());
+    assert!(rem.is_empty());
+    assert!(rest.len() < 160);
+}

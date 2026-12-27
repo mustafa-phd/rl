@@ -14,9 +14,72 @@
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::Cell;
-use std::mem::{align_of, size_of};
+use std::mem::{MaybeUninit, align_of, size_of};
 use std::ptr::{self, NonNull};
 use std::slice;
+
+/// تخصيص قيمة `T: Copy` داخل شريحة خام آمنة `&mut [MaybeUninit<u8>]` بمحاذاة حقيقية
+/// وإرجاع المرجع الحصري `&mut T` مع بقية الشريحة غير المستهلكة لتمكين تخصيصات متزامنة.
+///
+/// يرفض هذا التصميم تمرير أي مؤشر خام عشوائي (`NonNull<u8>` أو `*mut u8`) من شيفرة آمنة،
+/// فلا يمكن استدعاؤها بمؤشر معلّق أو سعة مزوّرة (`E0308`):
+///
+/// ```compile_fail,E0308
+/// use std::ptr::NonNull;
+/// use level_08_performance::alloc_from;
+/// let _ = alloc_from(NonNull::<u8>::dangling(), 42u64);
+/// ```
+///
+/// كما يرفض المترجم الأنواع التي تنفّذ `Drop` (مثل `String`) لمنع تسريب الهدّامات (`E0277`):
+///
+/// ```compile_fail,E0277
+/// use std::mem::MaybeUninit;
+/// use level_08_performance::alloc_from;
+/// let mut buf = [MaybeUninit::uninit(); 64];
+/// let _ = alloc_from(&mut buf, String::from("cannot leak"));
+/// ```
+///
+/// مثال آمن يخصّص مرجعَين حصريَين متزامنَين من نفس المخزن المكدّسي:
+///
+/// ```
+/// use std::mem::MaybeUninit;
+/// use level_08_performance::alloc_from;
+///
+/// let mut buf = [MaybeUninit::uninit(); 32];
+/// let (a, rest) = alloc_from(&mut buf, 42u64).unwrap();
+/// let (b, _) = alloc_from(rest, 7u32).unwrap();
+/// *a += 1;
+/// assert_eq!((*a, *b), (43, 7));
+/// ```
+#[must_use]
+pub fn alloc_from<T: Copy>(
+    buf: &mut [MaybeUninit<u8>],
+    val: T,
+) -> Option<(&mut T, &mut [MaybeUninit<u8>])> {
+    if size_of::<T>() == 0 {
+        let mut ptr = NonNull::<T>::dangling();
+        // SAFETY: لنوع عديم الحجم (`size_of::<T>() == 0`)، `NonNull::dangling()` غير صفري
+        // ومحاذًى لـ `align_of::<T>()` وصالح للكتابة والقراءة الصفرية دون أي تداخل بايتات.
+        unsafe {
+            ptr.as_ptr().write(val);
+            return Some((ptr.as_mut(), buf));
+        }
+    }
+
+    let pad = buf.as_ptr().align_offset(align_of::<T>());
+    if pad == usize::MAX {
+        return None;
+    }
+    let end = pad
+        .checked_add(size_of::<T>())
+        .filter(|&e| e <= buf.len())?;
+    let (head, rest) = buf.split_at_mut(end);
+    let slot = head[pad..].as_mut_ptr().cast::<MaybeUninit<T>>();
+    // SAFETY: `head[pad..]` شريحة حصرية بطول `size_of::<T>()` ومحاذية لـ `align_of::<T>()`
+    // ومفصولة تمامًا عن `rest` عبر `split_at_mut`، و`MaybeUninit::write` يهيّئها بـ `val`
+    // ويعيد مرجعًا حصريًا `&'a mut T` مرتبطًا بعمر `buf`.
+    Some((unsafe { (*slot).write(val) }, rest))
+}
 
 /// مخصّص ساحة خطّي (`Bump Arena`) بسعة ثابتة يدعم تخصيصات متزامنة عبر `&self` وتحريرًا جماعيًا عبر `&mut self`.
 ///

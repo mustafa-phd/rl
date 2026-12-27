@@ -58,24 +58,24 @@ println!("total_bytes={total_bytes}, cap={}", scratch.capacity());
 #![forbid(unsafe_code)]
 use std::borrow::Cow;
 fn normalize_path(path: &str) -> Cow<'_, str> {
-    if !path.contains("//") {
-        return Cow::Borrowed(path);
-    }
+    if !path.contains("//") { return Cow::Borrowed(path); }
     let mut out = String::with_capacity(path.len());
-    for part in path.split('/').filter(|s| !s.is_empty()) {
-        out.push('/');
-        out.push_str(part);
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' && prev_slash { continue; }
+        prev_slash = ch == '/';
+        out.push(ch);
     }
     Cow::Owned(out)
 }
-assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
-assert_eq!(normalize_path("/api//v1///health").as_ref(), "/api/v1/health");
+println!("{}, {}", normalize_path("//"), normalize_path("/a//b/"));
+// /, /a/b/
 ```
 
 **شرح خطوةً بخطوة:**
-1. يفحص `path.contains("//")` المسار الشائع ويعيد `Cow::Borrowed(path)` بصفر تخصيص ونسخ.
-2. عند وجود `//` فقط نخصّص `String::with_capacity(path.len())` مرة واحدة ونبني المسار المطبَّع في `Cow::Owned`.
-3. يتعامل المستدعي مع الحالتين كـ `&str` موحّد بفضل `AsRef<str>` و`Deref<Target = str>`.
+1. يفحص `path.contains("//")` المسار الشائع ويعيد `Cow::Borrowed(path)` بصفر تخصيص ونسخ (بما في ذلك `"/"` و `"/api/v1/health"`).
+2. عند وجود `//` يدمج العلم `prev_slash` كل الشرطات المتتالية في شرطة واحدة داخل `String::with_capacity(path.len())`، فيُعيد `"/"` للمسار `"//"` بدل الخطأ الشائع الذي يُفرغ المسار إلى `""` عند استخدام `split('/').filter(...)`.
+3. يتعامل المستدعي مع الحالتين كـ `&str` موحّد عبر `Deref<Target = str>` (راجع التنفيذ المرجعي واختباراته في [`examples/level-08-performance/src/lib.rs`](../examples/level-08-performance/src/lib.rs)).
 
 ### ب. إعادة استخدام مخزن `String` واحد عبر `clear()` و`std::fmt::Write`
 
@@ -488,58 +488,59 @@ assert_eq!(std::str::from_utf8(&key.buf[..key.len]).unwrap(), "req:42:ok");
 2. تنسخ البايتات إلى المصفوفة الداخلية على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
 3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!(&mut key, "req:{}:ok", 42)` مباشرةً فوق المخزن المكدّسي.
 
-### 5. التنفيذ السليم لمخصّص الساحة (`BumpArena`) بـ `NonNull<u8>` و `Cell<usize>`
+### 5. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة
 
-لإتاحة عدة تخصيصات `&mut T` متزامنة دون إبطال المراجع السابقة تحت قواعد التسمية المستعارة (`Stacked Borrows` / `Tree Borrows`)، يملك `BumpArena` كتلة ذاكرة ثابتة عبر `NonNull<u8>` ومؤشر إزاحة عبر `Cell<usize>`:
+**المشكلة:** إذا قبلت دالة آمنة (`fn`) مؤشرًا خامًا مثل `NonNull<u8>` وسعةً `cap` للكتابة فيه، يستطيع أي مستدعٍ آمن تمرير `NonNull::dangling()` أو سعةٍ مزوّرة وإحداث **خطأ تجزئة (`SIGSEGV`) أو سلوك غير معرّف (`UB`)** من شيفرة Rust آمنة 100% دون كتابة `unsafe`!
 
-نبدأ بحساب المحاذاة المأمونة ضد الفيضان (`align_offset` + `checked_add`) فوق مخزن مكدّسي قبل بناء الكتلة المخصّصة بـ `NonNull<u8>`:
+**التشبيه:** فكّر في `alloc_from` فوق شريحة `&mut [MaybeUninit<u8>]` كـ **قصّ قسائم متتالية من شريط واحد تملكه**: تقتطع `split_at_mut` خانة `head` المحاذية وتُعيد بقية الشريط `rest` منفصلةً تمامًا، فيمنع نظام الأنواع تمرير مؤشر عشوائي أو تداخل مرجعَين `&mut`؛ ويتوقف التشبيه عند الحاجة إلى تحرير جماعي بـ `reset(&mut self)` حيث نغلف الكتلة داخل نوع `BumpArena`.
+
+نبدأ بحساب نطاق المحاذاة المأمون ضد الفيضان بصفر `unsafe` فوق شريحة `&[u8]`:
 
 ```rust
-fn next_aligned_range<T>(base: *const u8, cur: usize, cap: usize) -> Option<(usize, usize)> {
-    // SAFETY: `cur <= cap` ثابت ضمن حدود المخزن قبل الحساب.
-    let pad = unsafe { base.add(cur) }.align_offset(align_of::<T>());
+#![forbid(unsafe_code)]
+fn next_aligned_range<T>(buf: &[u8], cur: usize) -> Option<(usize, usize)> {
+    let pad = buf.get(cur..)?.as_ptr().align_offset(align_of::<T>());
     let start = cur.checked_add(pad)?;
     let end = start.checked_add(size_of::<T>())?;
-    (end <= cap).then_some((start, end))
+    (end <= buf.len()).then_some((start, end))
 }
-
 let buf = [0u8; 64];
-let (s1, e1) = next_aligned_range::<u64>(buf.as_ptr(), 0, buf.len()).unwrap();
-let (s2, e2) = next_aligned_range::<u32>(buf.as_ptr(), e1, buf.len()).unwrap();
+let (s1, e1) = next_aligned_range::<u64>(&buf, 0).unwrap();
+let (s2, e2) = next_aligned_range::<u32>(&buf, e1).unwrap();
 assert_eq!((e1 - s1, e2 - s2), (8, 4));
 println!("ranges=({s1}..{e1}), ({s2}..{e2})");
 // ranges=(0..8), (8..12)
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `next_aligned_range` إزاحة المحاذاة عبر `align_offset(align_of::<T>())` ثم تفحص الفيضان والسعة عبر `checked_add` و`end <= cap`.
+1. تتحقّق `buf.get(cur..)?` من بقاء الإزاحة ضمن حدود الشريحة بصفر `unsafe`، ثم تحسب `align_offset` حشو المحاذاة الحقيقي مع حماية الفيضان عبر `checked_add`.
 2. تُعيد الدالة نطاقَين منفصلين محاذيَين لـ `u64` ثم `u32` داخل المخزن نفسه دون أي تخصيص.
 
-والآن نطبّق نواة **`BumpArena`** فوق كتلة ثابتة السعة عبر `NonNull<u8>` و`Cell<usize>` لمنح مراجع `&mut T` متزامنة بلا إعادة تهيئة:
+والآن نطبّق **`alloc_from`** بواجهة آمنة تقبل `&mut [MaybeUninit<u8>]` فقط وتعيد المرجع الحصري `&mut T` مع بقية الشريحة `rest` لتخصيصات متزامنة سليمة تحت `Miri`:
 
 ```rust
-use std::{cell::Cell, ptr::NonNull};
-fn alloc_from<T: Copy>(ptr: NonNull<u8>, cap: usize, cur: &Cell<usize>, val: T) -> Option<&mut T> {
-    let off = cur.get();
-    // SAFETY: `off <= cap` داخل الكتلة؛ والنطاق `start..end` محاذٍ ومنفصل حصريًا.
-    unsafe {
-        let start = off.checked_add(ptr.as_ptr().add(off).align_offset(align_of::<T>()))?;
-        let end = start.checked_add(size_of::<T>()).filter(|&e| e <= cap)?;
-        cur.set(end);
-        let slot = ptr.as_ptr().add(start).cast::<T>();
-        slot.write(val);
-        Some(&mut *slot)
-    }
+use std::mem::MaybeUninit;
+type Slot<'a, T> = (&'a mut T, &'a mut [MaybeUninit<u8>]);
+fn alloc_from<T: Copy>(buf: &mut [MaybeUninit<u8>], val: T) -> Option<Slot<'_, T>> {
+    let pad = buf.as_ptr().align_offset(align_of::<T>());
+    let end = pad.checked_add(size_of::<T>()).filter(|&e| e <= buf.len())?;
+    let (head, rest) = buf.split_at_mut(end);
+    let slot = head[pad..].as_mut_ptr().cast::<MaybeUninit<T>>();
+    // SAFETY: `head[pad..]` حصري ومحاذٍ لـ `T` ويتسع لـ `size_of::<T>()` بايت.
+    Some((unsafe { (*slot).write(val) }, rest))
 }
-let (mut buf, cur) = ([0u8; 32], Cell::new(0));
-assert_eq!(*alloc_from(NonNull::from(&mut buf[0]), buf.len(), &cur, 42u64).unwrap(), 42);
+let mut buf = [MaybeUninit::uninit(); 32];
+let (a, rest) = alloc_from(&mut buf, 42u64).unwrap();
+let (b, _) = alloc_from(rest, 7u32).unwrap();
+println!("a={a}, b={b}");
+// a=42, b=7
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحتفظ `alloc_from` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة لا تُنقل، فتظل عدة مراجع `&mut T` صالحة معًا تحت `Stacked/Tree Borrows`.
-2. يضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند إعادة تعيين المؤشّر `cur`.
+1. يقبل التوقيع `&mut [MaybeUninit<u8>]` فقط، فيرفض المترجم (`E0308`) تمرير أي مؤشر خام مثل `NonNull::dangling()`، وترتبط مدة حياة `&mut T` و `rest` تلقائيًا بعمر `buf`.
+2. تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل، فتظل `a` و `b` حيّتين معًا بسلامة كاملة تحت `Stacked/Tree Borrows` في `Miri`، بينما يمنع `T: Copy` تسريب الهدّامات (`Drop`).
 
-وفي الخطوة الثانية نربط `with_capacity` و`reset(&mut self)` و`Drop` لتحرير الكتلة الأصلية عبر `dealloc` فقط بعد انتهاء كل المراجع المستعارة (راجع أيضًا التنفيذ العملي في [`examples/level-08-performance/src/lib.rs`](../examples/level-08-performance/src/lib.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance`):
+وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
 
 ```rust
 use std::{alloc::{Layout, alloc, dealloc}, cell::Cell, ptr::NonNull};

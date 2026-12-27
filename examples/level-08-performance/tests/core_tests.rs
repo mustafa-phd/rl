@@ -46,6 +46,38 @@ fn buffer_reuse_matches_alloc_and_preserves_capacity() {
 }
 
 #[test]
+fn normalize_path_collapses_duplicate_slashes_and_preserves_root() {
+    use std::borrow::Cow;
+
+    // المسارات النظيفة تُستعار بصفر تخصيص
+    assert!(matches!(normalize_path(""), Cow::Borrowed("")));
+    assert!(matches!(normalize_path("/"), Cow::Borrowed("/")));
+    assert!(matches!(
+        normalize_path("/api/v1/health"),
+        Cow::Borrowed("/api/v1/health")
+    ));
+    assert!(matches!(normalize_path("/a/b/"), Cow::Borrowed("/a/b/")));
+
+    // اختبار الانحدار الحرج: "//" و "///" يجب أن تُعيد "/" لا ""
+    assert_eq!(normalize_path("//"), Cow::Owned::<str>("/".to_string()));
+    assert_eq!(normalize_path("///"), Cow::Owned::<str>("/".to_string()));
+    assert_eq!(
+        normalize_path("/api//v1///health").as_ref(),
+        "/api/v1/health"
+    );
+    assert_eq!(normalize_path("/a//b/").as_ref(), "/a/b/");
+    assert_eq!(normalize_path("a//b").as_ref(), "a/b");
+
+    // خاصية التكرار (Idempotence): التطبيع الثاني يُستعار دائمًا دون تغيير
+    for sample in ["", "/", "//", "///", "/a//b/", "/api//v1///health", "a///b"] {
+        let once = normalize_path(sample);
+        let twice = normalize_path(once.as_ref());
+        assert!(matches!(twice, Cow::Borrowed(_)));
+        assert_eq!(twice.as_ref(), once.as_ref());
+    }
+}
+
+#[test]
 fn dot_product_implementations_match_exactly_on_binary_floats() {
     let cases: &[(&[f32], &[f32])] = &[
         (&[], &[]),
