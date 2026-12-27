@@ -167,7 +167,7 @@ impl HmacVault {
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
 impl rustls::sign::Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
@@ -303,37 +303,10 @@ impl RateLimitedHsm {
 
 ### 4. تكامل `SigningKey` الكامل لربط `Pkcs11Key` بخادم `rustls`
 
-لتسليم `Pkcs11Key` إلى إعدادات خادم `rustls`، نطبّق سمة `SigningKey` التي تعيد `Box<dyn Signer>` مملوكًا عند توافق خوارزمية التوقيع:
-
-أولًا، نعرّف مقبض المفتاح `Pkcs11Key` ونطبّق سمة `Signer` لتفويض التوقيع مباشرةً إلى جلسة `PKCS#11`:
+لتسليم مقبض التوقيع `Pkcs11Key` (الذي طبّقنا له `Signer` و`Clone` في القسم 3 أعلاه) إلى إعدادات خادم `rustls`، نطبّق سمة `SigningKey` عبر غلاف `HsmSigningKey<S>` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
 
 ```rust
-// [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
-use cryptoki::{object::ObjectHandle, session::Session};
-#[derive(Debug, Clone)]
-struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
-impl rustls::sign::Signer for Pkcs11Key {
-    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
-        let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
-        s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
-    }
-    fn scheme(&self) -> rustls::SignatureScheme {
-        rustls::SignatureScheme::ED25519
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. يحتفظ `Pkcs11Key` بمقبض الكائن (`ObjectHandle`) وجلسة `PKCS#11` فقط دون أي بايتات سرّية في ذاكرة التطبيق.
-2. تقفل `sign` الجلسة وتمرّر الرسالة إلى الشريحة العتادية عبر `s.sign(&mech, self.1, msg)` باستخدام خوارزمية `Pure Ed25519`.
-3. نربط هذا الموقِّع في الخطوة التالية بسمة `SigningKey` ليختار منه خادم `rustls` خوارزمية المصافحة.
-
-ثانيًا، نطبّق سمة `SigningKey` عبر غلاف `HsmSigningKey<S>` لإرجاع `Box<dyn Signer>` مملوك عند توافق قائمة الخوارزميات المعروضة من العميل:
-
-```rust
-// [خارجي: يتطلب حزمة rustls]
+// [خارجي: يتطلب حزمة rustls مع Pkcs11Key المعرَّف أعلاه]
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
 #[derive(Debug)]
 struct HsmSigningKey<S>(S);
@@ -350,7 +323,7 @@ impl<S: Signer + Clone + 'static> SigningKey for HsmSigningKey<S> {
 
 **شرح خطوةً بخطوة:**
 1. تفحص `choose_scheme` وجود خوارزمية الموقّع (`self.0.scheme()`) ضمن قائمة الخوارزميات المعروضة (`offered`) من العميل.
-2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يستنسخ المقبض المشترك (`Arc<Mutex<Session>>`) فقط دون استنساخ أي مفتاح خاص.
+2. عند التطابق، تنشئ غلاف `Box<dyn Signer>` جديدًا يستنسخ المقبض المشترك (`Arc<Mutex<Session>>` و`ObjectHandle`) فقط دون استنساخ أي مفتاح خاص.
 3. تُعلن `algorithm()` عن نوع الخوارزمية `ED25519` لخادم `rustls` أثناء تهيئة سلسلة الشهادات؛ وتجد تنفيذًا قابلًا للتشغيل والاختبار الكامل لمصافحة `TLS 1.3` حقيقية عبر `VaultEd25519Key` في [`examples/level-11-security/src/tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs) و[`tests/tls_handshake_tests.rs`](../examples/level-11-security/tests/tls_handshake_tests.rs).
 
 ---

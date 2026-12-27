@@ -419,16 +419,16 @@ struct BumpSlab<const N: usize> {
     cursor: usize,
 }
 impl<const N: usize> BumpSlab<N> {
-    fn alloc_aligned(&mut self, len: usize, a: usize) -> Option<&mut [u8]> {
-        let start = self.cursor.checked_add(a.is_power_of_two().then(|| a - 1)?)? & !(a - 1);
-        let end = start.checked_add(len).filter(|&end| end <= N)?;
-        self.cursor = end;
-        Some(&mut self.buf[start..end])
+    fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]> {
+        let mask = align.is_power_of_two().then(|| align - 1)?;
+        let start = self.cursor.checked_add(mask)? & !mask;
+        self.cursor = start.checked_add(len).filter(|&end| end <= N)?;
+        Some(&mut self.buf[start..self.cursor])
     }
 }
 let mut slab = BumpSlab { buf: [0; 16], cursor: 0 };
-assert_eq!([1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some()), [true, true, true, false]);
-assert_eq!(slab.cursor, 16);
+let got = [1, 4, 8, 1].map(|a| slab.alloc_aligned(a, a).is_some());
+assert_eq!((got, slab.cursor), ([true, true, true, false], 16));
 ```
 
 **شرح خطوةً بخطوة:**

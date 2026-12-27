@@ -453,6 +453,11 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize (1.9 مع derive)]
 use {secret_primitives::AesGcmNonceCounter, zeroize::ZeroizeOnDrop};
+#[derive(Debug, PartialEq, Eq)]
+pub enum AeadError {
+    RekeyRequired,
+    NonceOverflow,
+}
 #[derive(ZeroizeOnDrop)]
 pub struct NonceSequence {
     counter: AesGcmNonceCounter,
@@ -464,14 +469,14 @@ pub struct NonceSequence {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي `counter` تلقائيًا عند الإتلاف.
-2. تستثني السمة `#[zeroize(skip)]` العدّادين غير السريين (`emitted` و `max_messages`) من التصفير.
+1. يمثّل التعداد `AeadError` حالتَي الإخفاق الحتميتين عند إصدار الـ `Nonce`: بلوغ سقف الرسائل (`RekeyRequired`) أو استنفاد العدّاد (`NonceOverflow`).
+2. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` العدّادين غير السريين (`emitted` و `max_messages`).
 
 ثم توفّر الدالة `next_nonce` التحقق من سقف الرسائل وإصدار قيمة `Nonce` أحادية الاستخدام:
 
 ```rust
-// [خارجي: يتطلب secret-primitives و NonceSequence أعلاه]
-use {crate::AeadError, secret_primitives::AesGcmOutboundNonce};
+// [خارجي: يتطلب secret-primitives مع NonceSequence و AeadError أعلاه]
+use secret_primitives::AesGcmOutboundNonce;
 impl NonceSequence {
     pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
         (self.emitted < self.max_messages).then_some(()).ok_or(AeadError::RekeyRequired)?;
@@ -482,7 +487,7 @@ impl NonceSequence {
 
 **شرح خطوةً بخطوة:**
 1. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا عبر `DEFAULT_MAX_MESSAGES`) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
-2. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً.
+2. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً، أو يعيد `AeadError::NonceOverflow` عند استنفاد العدّاد.
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 

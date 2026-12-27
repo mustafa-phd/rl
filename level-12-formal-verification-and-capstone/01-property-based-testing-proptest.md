@@ -175,7 +175,7 @@ assert!(push(&mut rb, 7) && rb.buf[0] == 7);
 **شرح خطوةً بخطوة:**
 1. يحجز `RingBuffer<N>` مصفوفة ثابتة `[u8; N]` ويتتبّع بداية البيانات بـ `head` وعدد العناصر بـ `len`، بينما تمنع `const { assert!(N > 0); }` بناء طابور صفري السعة وقت الترجمة.
 2. تحسب `push` موقع الإدراج الدائري عبر `(head + len) % N` وترفض الإدراج بـ `false` عند الامتلاء.
-3. الآن نطبّق **اختبار النموذج المرجعي (`Oracle`)** بتشغيل تسلسل عمليات مُرمَّز بقيم `Option<u8>` (`Some(v)` للإدراج و `None` للسحب) على المصفوفة الدائرية وعلى `VecDeque` ومقارنة الناتج والطول بعد كل خطوة:
+3. الآن نطبّق **اختبار النموذج المرجعي (`Oracle`)** بتشغيل تسلسل عمليات مُرمَّز بقيم `Option<u8>` (`Some(v)` للإدراج و `None` للسحب) على المصفوفة الدائرية وعلى `VecDeque` ومقارنة كل قيمة مسحوبة بنظيرتها من النموذج:
 
 ```rust
 let mut buf = [0u8; 2];
@@ -414,55 +414,32 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), err);
 1. تجمع `try_fold` أطوال المقاطع عبر `checked_add` لتكتشف أي فيضان حسابي (`LengthOverflow`) قبل وقوعه.
 2. إذا تجاوز المجموع التراكمي `next` الحد `max_output` (`256`)، تعيد الدالة `Err(RleDecodeError::OutputTooLarge)` فورًا قبل أي تخصيص ذاكرة.
 
-### 5. تطبيق `verify_trace` المرجعي الكامل على `RingBuffer<N>`
+### 5. تطبيق `verify_trace` المرجعي الكامل على الطابور الحلقي
 
-للدمج المباشر داخل وحدات الاختبار في مشروعك، تجمع دالة `verify_trace` التالية بين `RingBuffer<N>` والنموذج المرجعي `VecDeque` مع التحقق من تطابق كل `Push` و `Pop` والطول بعد كل عملية:
+للدمج المباشر داخل وحدات الاختبار في مشروعك فوق فكرة `RingBuffer<N>` التي بنيناها في القسم 3 أعلاه، تربط دالة `verify_trace` سلسلة العمليات (`Op::Push(v)` و`Op::Pop`) بين المخزن الحلقي `(buf, head, len)` والنموذج المرجعي `VecDeque` مع التحقق من تطابق القيم والطول بعد كل عملية.
 
-نبدأ بتنفيذ الطابور الحلقي الثابت السعة `RingBuffer<N>` مع حراسة `const { assert!(N > 0); }` والتحقّق من الالتفاف الأساسي:
+*(التنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`)*:
 
 ```rust
-struct RingBuffer<const N: usize> {
-    buf: [u8; N],
-    head: usize,
-    len: usize,
-}
-fn push<const N: usize>(rb: &mut RingBuffer<N>, val: u8) -> bool {
-    const { assert!(N > 0, "N must be > 0"); }
-    let true = rb.len < N else { return false; };
-    rb.buf[(rb.head + rb.len) % N] = val;
-    rb.len += 1;
-    true
-}
-let mut rb = RingBuffer { buf: [0; 2], head: 0, len: 0 };
-assert!(push(&mut rb, 9) && rb.buf[0] == 9);
-```
-
-**شرح خطوةً بخطوة:**
-1. تفرض `const { assert!(N > 0); }` وقت الترجمة ألا تكون السعة صفرًا فتمنع القسمة على صفر في `% N`.
-2. تدفع `push` العناصر حلقيًا وتُعيد `false` عند الامتلاء دون أي تخصيص على الكومة.
-
-ثم نربط سلسلة العمليات (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية (والتنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`):
-
-```rust,lib
-pub enum Op {
-    Push(u8),
-    Pop,
-}
+// [خارجي: يتطلب تعريف enum Op من القسم 3 أعلاه]
 pub fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut b, mut h, mut n, mut m) = ([0u8; N], 0, 0, std::collections::VecDeque::new());
+    let (mut buf, mut head, mut len, mut model) = ([0; N], 0, 0, std::collections::VecDeque::new());
     for op in ops {
-        if let &Op::Push(v) = op && n < N { (b[(h + n) % N], n, _) = (v, n + 1, m.push_back(v)); }
-        if matches!(op, Op::Pop) && n > 0 {
-            assert_eq!(Some(b[h]), m.pop_front());
-            (h, n) = ((h + 1) % N, n - 1);
+        if let &Op::Push(v) = op && len < N {
+            buf[(head + len) % N] = v;
+            len += 1;
+            model.push_back(v);
+        } else if matches!(op, Op::Pop) && len > 0 {
+            assert_eq!(Some(buf[head]), model.pop_front());
+            (head, len) = ((head + 1) % N, len - 1);
         }
-        assert_eq!(n, m.len());
+        assert_eq!(len, model.len());
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Op]` (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بالتوازي على المخزن الحلقي `(buf, head, len)` وعلى النموذج المرجعي `VecDeque` بالسعة نفسها.
+1. تطبق `verify_trace::<N>` كل عملية من `ops: &[Op]` (`Op::Push(v)` للدفع و`Op::Pop` للسحب) بالتوازي على المخزن الحلقي `(buf, head, len)` وعلى النموذج المرجعي `model` (`VecDeque`) بالسعة نفسها.
 2. تتحقّق بعد كل عملية من تطابق القيم المسحوبة (`Some(buf[head]) == model.pop_front()`) وبقاء `len == model.len()`، فتكشف أي خلل التفاف في الفهارس فورًا.
 
 ---

@@ -338,13 +338,12 @@ pub mod capstone_gate {
 
 **شرح خطوةً بخطوة:**
 1. تغلق `mod sealed` والسمة `State` حالتَي `Pending(())` و`Authorized(())` داخل `pub mod capstone_gate` لمنع تزوير أي حالة خارجية.
-2. يُثبت التحقّق الثابت وقت الترجمة أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
+2. يُثبت التحقّق الثابت وقت الترجمة أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت)، ولأن حقله الداخلي خاص فلا يمكن بناؤه إلا من داخل وحدة `capstone_gate` نفسها.
 
-ثانيًا نغلق المصادقة بملكية الخادم للسرّ داخل `ServerGate` عبر `HMAC-SHA256` ومقارنة ثابتة الزمن تُصدر `Order<Authorized>` وترفض الوسم الصفري والمزوَّر:
+ثانيًا نضيف بوابة المصادقة `ServerGate` داخل وحدة `capstone_gate` نفسها بملكية الخادم للسرّ عبر `HMAC-SHA256` ومقارنة ثابتة الزمن تُصدر `Order(core::marker::PhantomData)` (`Order<Authorized>`) وترفض الوسم الصفري والمزوَّر:
 
 ```rust
-// [خارجي: يتطلب hmac و sha2 ووحدة capstone_gate أعلاه]
-use capstone_gate::{Authorized, Order};
+// [خارجي: يتطلب hmac و sha2 داخل وحدة capstone_gate أعلاه]
 use hmac::{digest::KeyInit, Hmac, Mac};
 pub struct ServerGate {
     key: [u8; 32],
@@ -353,7 +352,7 @@ impl ServerGate {
     pub fn verify(&self, seq: u64, tag: &[u8]) -> Result<Order<Authorized>, &'static str> {
         let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad_key")?;
         mac.chain_update(seq.to_be_bytes()).verify_slice(tag).map_err(|_| "bad_tag")?;
-        Ok(Order::authorized_internal())
+        Ok(Order(core::marker::PhantomData))
     }
 }
 ```
