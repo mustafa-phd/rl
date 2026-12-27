@@ -317,8 +317,9 @@ class TestLevel09AndToolchainGuards(unittest.TestCase):
             "    Ok(VerifiedProgram(code))\n"
             "}\n"
             "fn run_sandbox(prog: &VerifiedProgram<'_>) -> Result<(), ()> { Ok(()) }\n"
-            "let prog = verify_program(&[1, 42, 0]).unwrap();\n"
-            "let _ = run_sandbox(&prog);\n"
+            "if let Ok(prog) = verify_program(&[1, 42, 0]) {\n"
+            "    let _ = run_sandbox(&prog);\n"
+            "}\n"
             "```\n"
         )
         self.assertEqual(

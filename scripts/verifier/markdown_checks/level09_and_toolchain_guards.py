@@ -20,6 +20,7 @@ _DENY_TOML_SECTIONS = frozenset({"advisories", "licenses", "bans", "sources"})
 _DENY_TOML_HINT_RE = re.compile(r"\bdeny\.toml\b", re.IGNORECASE)
 _L09_01_REL = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
 _L09_05_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+_L09_DIR_PREFIX = "level-09-networking-crypto-and-pqc/"
 _DECODE_QUIC_VARINT_FN_RE = re.compile(r"\bfn\s+decode_quic_varint\s*\(")
 _NON_MINIMAL_REJECT_RE = re.compile(
     r"(?:\b(?:val|value)\s*<\s*min|\bNonCanonical\b|رفض\s+الترميز\s+غير\s+الأدنى)"
@@ -34,8 +35,28 @@ _FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\s*\(")
 _CALL_UNWRAP_DEK_RE = re.compile(r"\bunwrap_dek\s*\(")
 _UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&\s*ip\s*<\s*\d+\b")
 _EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
-_FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(?:verify_program|verify)\s*\(")
+_FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(verify_program|verify)\s*\(")
 _VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
+_VERIFY_LEN_CHECK_RE = re.compile(r"\.len\s*\(\s*\)")
+_VERIFY_OPCODE_CHECK_RE = re.compile(r"\b(?:decode|match|while|for)\b|\.get\s*\(")
+_UNWRAP_CALL_RE = re.compile(r"\.\s*unwrap\s*\(\s*\)")
+_JWT_SATURATING_SUB_RE = re.compile(
+    r"\b(?:[a-z_][a-z0-9_]*\.)?exp\s*\.\s*saturating_sub\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?iat\s*\)"
+)
+_JWT_IAT_LT_EXP_RE = re.compile(
+    r"\b(?:(?:[a-z_][a-z0-9_]*\.)?iat\s*(?:<|>=)\s*(?:[a-z_][a-z0-9_]*\.)?exp"
+    r"|(?:[a-z_][a-z0-9_]*\.)?exp\s*(?:>|<=)\s*(?:[a-z_][a-z0-9_]*\.)?iat)\b"
+)
+_HKDF_TOML_ZEROIZE_RE = re.compile(r"\bhkdf\s*=\s*\{[^}\n]*\bzeroize\b", re.IGNORECASE)
+_NINE_DEPS_ZEROIZE_RE = re.compile(r"التبعيات(?:\s+التشفيرية)?\s+التسع")
+_HKDF_PROSE_ZEROIZE_CLAIM_RE = re.compile(
+    r"(?:تفعيل\s+ميزة\s+`?zeroize`?[^\n]*`?hkdf`?|`?hkdf`?[^\n]*features\s*=\s*\[\s*\"zeroize\"\s*\])",
+    re.IGNORECASE,
+)
+_HKDF_ZEROIZE_NEGATION_RE = re.compile(
+    r"(?:لا\s+تعرّ?ف|لا\s+توفّ?ر|لا\s+تملك|أما\s+حزمة\s+`?hkdf`?|does\s+not\s+(?:define|have)|has\s+no)",
+    re.IGNORECASE,
+)
 _COMPILE_FAIL_HINT_RE = re.compile(r"//\s*❌")
 
 
@@ -197,14 +218,46 @@ def _strip_verify_producer_bodies(code: str) -> str:
     return out
 
 
+def _strip_line_comments(code: str) -> str:
+    """Strip `// ...` trailing comments line-by-line for simple call-site scans."""
+    return "\n".join(line.split("//", 1)[0] for line in code.splitlines())
+
+
+def _check_hkdf_zeroize_claims(rel: str, text: str, errors: List[str]) -> None:
+    """Reject Level 9 claims that `hkdf 0.13` enables a `zeroize` Cargo feature."""
+    if not rel.startswith(_L09_DIR_PREFIX):
+        return
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if _HKDF_TOML_ZEROIZE_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: level09-hkdf-zeroize lint: `hkdf 0.13` does not define a "
+                "`zeroize` Cargo feature (only `kdf`); rely on `hmac` `zeroize` instead"
+            )
+            continue
+        if _NINE_DEPS_ZEROIZE_RE.search(line) and "zeroize" in line.lower():
+            errors.append(
+                f"{rel}:{line_no}: level09-hkdf-zeroize lint: only 8 crates in `examples/Cargo.toml` "
+                "enable `features = [\"zeroize\"]` (`hkdf 0.13` inherits zeroization via `hmac`)"
+            )
+            continue
+        if _HKDF_PROSE_ZEROIZE_CLAIM_RE.search(line) and not _HKDF_ZEROIZE_NEGATION_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: level09-hkdf-zeroize lint: `hkdf 0.13` does not define a "
+                "`zeroize` Cargo feature; note that `hkdf` inherits zeroization through `hmac`"
+            )
+
+
 def verify_level09_security_helper_and_vm_invariants(
     md_file: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Guard against uncalled security helpers, unguarded bytecode length loops, and VerifiedProgram bypasses."""
+    """Guard against uncalled security helpers, unguarded bytecode loops, no-op verify stubs,
+    Level 9 `.unwrap()` calls, unguarded JWT `saturating_sub`, and false `hkdf` `zeroize` claims."""
     rel = md_file.relative_to(repo_root).as_posix()
+    _check_hkdf_zeroize_claims(rel, text, errors)
+
     rust_blocks = [
         block
         for block in extract_fenced_blocks(md_file, text, repo_root=repo_root)
@@ -252,6 +305,7 @@ def verify_level09_security_helper_and_vm_invariants(
                         "`open_record` must call `validate_envelope_pre_kms(...)` before `unwrap_dek`"
                     )
 
+    is_level09 = rel.startswith(_L09_DIR_PREFIX)
     for block in rust_blocks:
         if _UNGUARDED_BYTECODE_LOOP_RE.search(block.body) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
             block.body
@@ -261,10 +315,33 @@ def verify_level09_security_helper_and_vm_invariants(
                 "`while ip < code.len() && ip < N` silently skips trailing bytecode without "
                 "explicitly rejecting `code.len() > N`"
             )
+        for match in _FN_VERIFY_PRODUCER_RE.finditer(block.body):
+            fn_name = match.group(1)
+            fn_body = _extract_fn_body(block.body, match.end())
+            if _VERIFIED_PROGRAM_CTOR_RE.search(fn_body):
+                if not (
+                    _VERIFY_LEN_CHECK_RE.search(fn_body)
+                    and _VERIFY_OPCODE_CHECK_RE.search(fn_body)
+                ):
+                    errors.append(
+                        f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{fn_name}` "
+                        "stub constructs `VerifiedProgram` without opcode and length verification"
+                    )
         outside_producers = _strip_verify_producer_bodies(block.body)
         if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers):
             errors.append(
                 f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
                 "construction bypasses static verification; obtain it from `verify_program`/`verify`"
+            )
+        code_only = _strip_line_comments(block.body)
+        if is_level09 and _UNWRAP_CALL_RE.search(code_only):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-no-unwrap lint: `.unwrap()` is disallowed in "
+                "non-`compile_fail` Level 9 Rust blocks; propagate errors or use `let ... else`"
+            )
+        if _JWT_SATURATING_SUB_RE.search(code_only) and not _JWT_IAT_LT_EXP_RE.search(code_only):
+            errors.append(
+                f"{rel}:{block.line_no}: level09-jwt-temporal lint: `exp.saturating_sub(iat)` "
+                "lifetime check must explicitly enforce `iat < exp` to reject inverted tokens"
             )
 

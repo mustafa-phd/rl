@@ -39,6 +39,34 @@ _SNAKE_IDENT_SPAN_RE = re.compile(
 )
 
 
+_SELF_FIELD_SPAN_RE = re.compile(r"^self\.([a-z_][a-z0-9_]*)$")
+
+
+_BARE_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\(\)$")
+
+
+_RECEIVER_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\((.*)\)$")
+
+
+_UPPER_CONST_SPAN_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
+
+
+_EXPLICIT_COMPANION_REF_RE = re.compile(
+    r"(?:examples/|exercises/|\.rs\b|في\s+التنفيذ\s+الكامل|الحزمة\s+المرافقة|في\s+الملحق)"
+)
+
+
+_IGNORED_PROTOCOL_CONSTS: frozenset[str] = frozenset(
+    {
+        "PT_LOAD", "ET_REL", "SHN_XINDEX", "PN_XNUM", "MAX_PAYLOAD",
+        "DEFAULT_MAX_MESSAGES", "MAX_TLV_RECORDS", "MAX_UPLOAD_BYTES",
+        "FFI_ERR_NULL", "FFI_ERR_PANIC",
+        "SECCOMP_FILTER_FLAG_TSYNC", "SECCOMP_RET_LOG", "KILL_PROCESS",
+        "PTR_TO_PACKET", "XDP_DROP", "XDP_PASS",
+    }
+)
+
+
 _ERROR_CODE_RE = re.compile(r"^E\d{4}$")
 
 
@@ -96,6 +124,7 @@ _IGNORED_WALKTHROUGH_IDENTS: frozenset[str] = frozenset(
         "wrapping_add", "wrapping_sub", "checked_add", "checked_sub", "saturating_add",
         "saturating_sub", "black_box", "read_volatile", "write_volatile",
         "is_power_of_two", "spawn_blocking", "trim_end_matches", "compare_exchange",
+        "set_read_timeout",
         "catch_unwind", "align_offset", "compiler_fence", "size_of", "align_of",
         "size_of_val", "align_of_val", "panic_hook", "c_char", "x86_64", "aarch64",
         "no_std", "no_mangle", "no_main", "dead_code", "non_exhaustive", "must_use",
@@ -208,6 +237,91 @@ def _find_walkthrough_ranges(lines: List[str]) -> List[Tuple[int, int]]:
     return ranges
 
 
+def _check_preceding_snippet_local_parity(
+    rel_posix: str,
+    ln_no: int,
+    raw: str,
+    span: str,
+    preceding_body: str,
+    preceding_idents: Set[str],
+    preceding_lower: Set[str],
+    has_companion_ref: bool,
+    errors: List[str],
+) -> None:
+    """Verify local `self.field`, `fn()`, `recv.method(...)`, and `CONST` citations directly
+    against the immediately preceding Rust snippet(s) without companion-crate fallback."""
+    s = span.strip()
+    m_self = _SELF_FIELD_SPAN_RE.match(s)
+    if m_self:
+        field = m_self.group(1)
+        if field not in preceding_idents:
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough references `self.{field}` which is absent from the "
+                "immediately preceding Rust snippet"
+            )
+        return
+
+    if has_companion_ref:
+        return
+
+    m_call = _BARE_CALL_SPAN_RE.match(s)
+    if m_call:
+        fn_name = m_call.group(1)
+        if (
+            fn_name not in _IGNORED_WALKTHROUGH_IDENTS
+            and fn_name != "main"
+            and not re.search(rf"\b{re.escape(fn_name)}\s*\(", preceding_body)
+        ):
+            errors.append(
+                f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                f"walkthrough cites `{s}` but `{fn_name}(...)` is neither defined nor called "
+                "in the immediately preceding Rust snippet"
+            )
+        return
+
+    m_recv = _RECEIVER_CALL_SPAN_RE.match(s)
+    if m_recv:
+        recv, meth, args = m_recv.group(1), m_recv.group(2), m_recv.group(3)
+        if re.search(rf"\.\s*{re.escape(meth)}\s*\(", preceding_body):
+            if (
+                recv != "self"
+                and recv not in _IGNORED_WALKTHROUGH_IDENTS
+                and recv not in preceding_idents
+                and recv not in preceding_lower
+            ):
+                errors.append(
+                    f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                    f"walkthrough cites `{s}` whose receiver `{recv}` is absent from the "
+                    "immediately preceding Rust snippet"
+                )
+            for arg_tok in _IDENT_TOKEN_RE.findall(args):
+                if (
+                    len(arg_tok) >= 3
+                    and arg_tok.islower()
+                    and arg_tok not in _IGNORED_WALKTHROUGH_IDENTS
+                    and arg_tok not in preceding_idents
+                ):
+                    errors.append(
+                        f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                        f"walkthrough cites `{s}` whose argument `{arg_tok}` is absent from the "
+                        "immediately preceding Rust snippet"
+                    )
+        return
+
+    if (
+        rel_posix.startswith("level-09-networking-crypto-and-pqc/")
+        and _UPPER_CONST_SPAN_RE.match(s)
+        and s not in _IGNORED_PROTOCOL_CONSTS
+        and s not in preceding_idents
+    ):
+        errors.append(
+            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+            f"walkthrough references constant `{s}` which is absent from the "
+            "immediately preceding Rust snippet"
+        )
+
+
 def verify_walkthrough_identifier_parity(
     file_path: pathlib.Path,
     text: str,
@@ -239,7 +353,9 @@ def verify_walkthrough_identifier_parity(
     lesson_code_idents: Set[str] = set()
     for blk in blocks:
         lesson_code_idents.update(_IDENT_TOKEN_RE.findall(blk.body))
-    lesson_code_idents.update(_collect_lesson_companion_idents(text, repo_root))
+    companion_idents = _collect_lesson_companion_idents(text, repo_root)
+    lesson_and_companion_idents = lesson_code_idents | companion_idents
+    is_level09 = rel.parts[0] == "level-09-networking-crypto-and-pqc"
 
     for wt_header_ln, wt_end_ln in wt_ranges:
         sec_start_ln = 1
@@ -264,14 +380,47 @@ def verify_walkthrough_identifier_parity(
         if not preceding_rust:
             continue
 
+        preceding_all = [b for b in blocks if sec_start_ln <= b.line_no < wt_header_ln]
+        if not preceding_all:
+            preceding_all = [b for b in blocks if h2_start_ln <= b.line_no < wt_header_ln]
+        preceding_body = "\n".join(b.body for b in preceding_all)
+        preceding_idents: Set[str] = set(
+            _IDENT_TOKEN_RE.findall("\n".join(b.body for b in preceding_rust))
+        )
+        preceding_lower: Set[str] = {tok.lower() for tok in preceding_idents}
+
         for ln_no in range(wt_header_ln + 1, wt_end_ln):
             raw = lines[ln_no - 1]
             if not _STEP_LIST_ITEM_RE.match(raw):
                 continue
+            has_comp_ref = bool(_EXPLICIT_COMPANION_REF_RE.search(raw))
             for m in INLINE_CODE_RE.finditer(raw):
                 span = m.group(0).strip("`")
+                _check_preceding_snippet_local_parity(
+                    rel_posix,
+                    ln_no,
+                    raw,
+                    span,
+                    preceding_body,
+                    preceding_idents,
+                    preceding_lower,
+                    has_comp_ref,
+                    errors,
+                )
                 for sym in _extract_walkthrough_identifiers(span):
-                    if sym not in lesson_code_idents:
+                    if (
+                        is_level09
+                        and not has_comp_ref
+                        and "::" not in span
+                        and sym not in preceding_idents
+                        and sym in companion_idents
+                    ):
+                        errors.append(
+                            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                            f"walkthrough references `{sym}` (from `{span}`) which is absent "
+                            "from the immediately preceding Rust snippet (companion fallback disallowed)"
+                        )
+                    elif sym not in lesson_and_companion_idents:
                         errors.append(
                             f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
                             f"walkthrough references `{sym}` (from `{span}`) which is absent "

@@ -50,14 +50,10 @@ fn main() -> Result<(), &'static str> {
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
-fn main() -> Result<(), &'static str> {
-    let expected = [0xAAu8; 32];
-    let actual = [0xAAu8; 32];
-    let eq: Choice = expected.ct_eq(&actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
+pub fn verify_mac_ct(expected: &[u8; 32], actual: &[u8; 32]) -> Result<u8, &'static str> {
+    let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
     let picked = u8::conditional_select(&0u8, &1u8, eq); // اختيار بلا تفرّع شرطي
-    println!("matched={} picked={picked}", bool::from(eq));
-    // matched=true picked=1
-    bool::from(eq).then_some(()).ok_or("mac mismatch")
+    bool::from(eq).then_some(picked).ok_or("mac mismatch")
 }
 ```
 
@@ -292,16 +288,12 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-fn main() -> Result<(), &'static str> {
-    let salt = b"myproto-v1-handshake-salt";
-    let ikm = [0x11u8; 32]; // في الإنتاج: سرّ X25519 أو مُجمِّع هجين داخل Zeroizing
-    let hk = Hkdf::<Sha256>::new(Some(salt), &ikm); // مرحلة Extract (RFC 5869)
+pub fn derive_c2s_key(salt: &[u8], ikm: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    let hk = Hkdf::<Sha256>::new(Some(salt), ikm); // مرحلة Extract (RFC 5869)
     let mut c2s_key = Zeroizing::new([0u8; 32]);
     hk.expand(b"myproto-v1/c2s-aead-key", &mut *c2s_key)
         .map_err(|_| "hkdf expand")?;
-    println!("derived_key_len={}", c2s_key.len());
-    // derived_key_len=32
-    Ok(())
+    Ok(c2s_key)
 }
 ```
 
@@ -330,16 +322,17 @@ mod kms {
                 _ => Ok(Self { slot_id, key_version }),
             }
         }
-        pub const fn pair(&self) -> (u32, u32) { (self.slot_id, self.key_version) }
+        pub const fn slot_id(&self) -> u32 { self.slot_id }
+        pub const fn key_version(&self) -> u32 { self.key_version }
     }
 }
 assert!(kms::KekHandle::new(0, 5).is_err());
-assert_eq!(kms::KekHandle::new(2, 5).unwrap().pair(), (2, 5));
+assert!(matches!(kms::KekHandle::new(2, 5), Ok(k) if (k.slot_id(), k.key_version()) == (2, 5)));
 ```
 
 **شرح خطوةً بخطوة:**
 1. يُغلق `mod kms` حقلي `slot_id` و `key_version` داخل `KekHandle` فلا يُبنى إلا عبر `KekHandle::new` بعد رفض القيم الصفرية، ولا يشتق `Clone`/`Copy` لفرض ملكية واضحة للمقبض.
-2. تُقرأ الفتحة والإصدار عبر `slot_id()` و `key_version()` فقط للتحقق المسبق من تطابق المظروف وسقف `wrapped_dek` (`1..=1024` بايتًا) **قبل** أي نداء إلى `KMS`.
+2. تُقرأ الفتحة والإصدار عبر `slot_id()` و `key_version()` فقط للتحقق المسبق من تطابق المظروف وسقف `wrapped_dek` (`1..=1024` بايتًا في [`envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)) **قبل** أي نداء إلى `KMS`.
 3. بذلك ترفض المظاريف المبدَّلة أو المتضخّمة محليًا بتكلفة صفرية؛ وراجع العقد الإنتاجي الكامل لـ `KekProvider` و `seal_record`/`open_record` مع **الالتزام الرباعي بالمفتاح (`CMT-4`)** في الملحق الاختياري أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ---
@@ -503,18 +496,18 @@ win.accept(10);
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
-use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
-use {secret_primitives::SecretKeyBytes, zeroize::{ZeroizeOnDrop, Zeroizing}};
-pub struct AeadOpener { cipher: Aes256Gcm, iv: SecretKeyBytes<12>, hi: Option<u64> }
+use {aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce}, secret_primitives::SecretKeyBytes};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+const AES_GCM_TAG_LEN: usize = 16;
+pub struct AeadOpener { c: Aes256Gcm, static_iv: SecretKeyBytes<12>, highest_seq: Option<u64> }
 impl ZeroizeOnDrop for AeadOpener {}
 impl AeadOpener {
     pub fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &str> {
-        (self.hi.is_none_or(|hi| seq > hi) && buf.len() >= 16).then_some(()).ok_or("rejected")?;
-        let mut iv = Zeroizing::new(*self.iv.as_bytes());
-        for (dst, src) in iv[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
-        self.cipher.decrypt_in_place(&Nonce::from(*iv), aad, buf).map_err(|_| "auth")?;
-        self.hi = Some(seq);
-        Ok(())
+        (self.highest_seq < Some(seq) && buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("rej")?;
+        let mut nonce = Zeroizing::new(*self.static_iv.as_bytes());
+        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
+        self.c.decrypt_in_place(&Nonce::from(*nonce), aad, buf).map_err(|_| "auth")?;
+        Ok(self.highest_seq = Some(seq))
     }
 }
 ```
@@ -528,23 +521,23 @@ impl AeadOpener {
 
 خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*)؛ ووفق **Bellare & Hoang (EUROCRYPT 2022)**، نحقّق الالتزام الرباعي **`CMT-4`** باشتقاق `enc_key` ووسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)`.
 
-كما نعزل `SecretKey` كـ `Newtype` محمي بـ `ZeroizeOnDrop` ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) و [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
+كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
 // [خارجي: يتطلب secret-primitives و stack-buf-primitives و zeroize]
 use {secret_primitives::SecretKeyBytes, stack_buf_primitives::FixedBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop};
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey(SecretKeyBytes<32>);
+#[derive(Zeroize, ZeroizeOnDrop)] pub struct SecretKey(SecretKeyBytes<32>);
 pub struct KekHandle { slot_id: u32, key_version: u32 }
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KmsError { KeyUnavailable, InvalidWrappedDek, BufferTooSmall, BackendUnavailable }
+#[non_exhaustive] #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KmsError {
+    KeyUnavailable { slot_id: u32, key_version: u32 }, InvalidWrappedDek,
+    BufferTooSmall { capacity: usize }, BackendUnavailable,
+}
 pub trait KekProvider: Send + Sync {
-    fn wrap_dek_into(
-        &self, kek: &KekHandle, dek: &SecretKey, out: &mut FixedBuf<1024>,
-    ) -> Result<(), KmsError>;
-    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
+    fn wrap_dek_into(&self, k: &KekHandle, dek: &SecretKey,
+        out: &mut FixedBuf<1024>) -> Result<(), KmsError>;
+    fn unwrap_dek(&self, k: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 ```
 
@@ -590,13 +583,14 @@ pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -
 | **`Ed25519` (`ed25519-dalek`)** | `verify()` تفحص $S < L$ لكنها تقبل نقاط رتبة صغيرة (`Small-Order`) لـ $A$ و $R$ | استخدم **`VerifyingKey::verify_strict`** للتحقق بلا عامل مرافق (`Cofactorless`) ورفض $A$/$R$ الضعيفة |
 | **`X25519` (`x25519-dalek`)** | نقطة عامة من رتبة صغيرة تُنتج سرًّا مشتركًا صفريًا `[0u8; 32]` | تحقّق صراحةً من **`shared_secret.was_contributory()`** قبل `HKDF` |
 
-### 5. نظافة ميزة `zeroize` عبر التبعيات التشفيرية التسع ووحدات `aead`
+### 5. نظافة ميزة `zeroize` عبر التبعيات التشفيرية الثماني ووحدات `aead`
 
 **المشكلة:** تغليف مفاتيحك بـ `Zeroizing<T>` وحده لا يمسح الحالة الداخلية لمحركات التشفير (`KeySchedule` وحالة الجولات ومفاتيح التوقيع) إذا تُركت ميزة `zeroize` معطَّلة في `Cargo.toml`.
 
 **التشبيه:** يشبه ذلك **تنظيف مكتبك بعد الاجتماع وترك مسوّدات المفاتيح على السبورة الداخلية**؛ ويتوقف التشبيه لأن المترجم يحذف التصفير العادي (`Dead Store Elimination`) ما لم تُفعَّل `zeroize` فتُنفّذ `write_volatile` تلقائيًا عند `Drop`.
 
-- **الحدود الإلزامية للتبعيات التسع:** يجب تفعيل ميزة `zeroize` صراحةً في التبعيات التسع (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ml-dsa` و`ml-kem` و`ed25519-dalek` و`hkdf`) حتى تُمسح جداول الجولات ومفاتيح الاشتقاق والتوقيع وتغليف ما بعد الكمّي فور تحريرها.
+- **الحدود الإلزامية للتبعيات الثماني (`features = ["zeroize"]`):** يجب تفعيل ميزة `zeroize` صراحةً في التبعيات الثماني التي توفّرها في `examples/Cargo.toml` (`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek` و`hmac` و`ml-dsa` و`ml-kem` و`sha2`) حتى تُمسح جداول الجولات ومفاتيح التوقيع وتغليف ما بعد الكمّي فور تحريرها.
+- **وراثة تصفير `hkdf 0.13` عبر `hmac`:** لا تعرّف حزمة `hkdf 0.13` ميزة `zeroize` خاصة بها (تعرّف `["kdf"]` فقط)، بل ترث تصفير المفتاح الوسيط عند الإسقاط (`ZeroizeOnDrop`) تلقائيًا من ميزة `zeroize` في `hmac 0.13` كما في [`examples/level-09-crypto-pqc/src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 - **بنية قناة الفتح الاتجاهية:** تجمع [`examples/level-09-crypto-pqc/src/lib.rs`](../examples/level-09-crypto-pqc/src/lib.rs) و[`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) قناة الفتح ونافذة منع الإعادة في [`examples/level-09-crypto-pqc/src/aead/session/opener.rs`](../examples/level-09-crypto-pqc/src/aead/session/opener.rs) (`AeadOpener` و`open_in_place` و`rekey`).
 - **البدائيات المشتركة للأسرار والمكدس:** تبني الحزمة تغليف الأسرار ومخازن المكدس المحدودة فوق [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs) و[`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs).
 

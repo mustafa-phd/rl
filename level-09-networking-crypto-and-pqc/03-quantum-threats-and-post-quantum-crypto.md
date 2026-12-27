@@ -148,16 +148,16 @@ fn accept_sig_coeffs(z_coeffs: &[i32], gamma1: i32, beta: i32) -> bool {
     z_coeffs.iter().all(|&c| c.abs() < bound)
 }
 
-assert!(accept_sig_coeffs(&[0, -120, 4_000], 1 << 17, 196));
-assert!(!accept_sig_coeffs(&[10, (1 << 17) - 196], 1 << 17, 196)); // قريب من الحافة => رفض وإعادة
+assert!(accept_sig_coeffs(&[0, -120, 4_000], 1 << 19, 196));
+assert!(!accept_sig_coeffs(&[10, (1 << 19) - 196], 1 << 19, 196)); // حافة ML-DSA-65 => رفض وإعادة
 println!("rejection_sampling_guard=ok");
 // rejection_sampling_guard=ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحسب `accept_sig_coeffs` الحدّ الآمن `bound = gamma1 - beta` الذي يفصل قلب التوزيع الموحّد عن حوافه الخطرة.
+1. تحسب `accept_sig_coeffs` الحدّ الآمن `bound = gamma1 - beta` وفق معاملات **`ML-DSA-65` (`FIPS 204`: `gamma1 = 2^19` و `beta = 196`)** الذي يفصل قلب التوزيع الموحّد عن حوافه الخطرة.
 2. تتحقّق الدالة من أن جميع معاملات متجه التوقيع `z_coeffs` تقع بصرامة داخل `(-bound, +bound)` عبر `c.abs() < bound`.
-3. عند ملامسة أي معامل للحدّ (`(1 << 17) - 196`)، تعيد الدالة `false` لإلغاء المحاولة وتوليد قناع جديد دون تسريب أي معلومة عن المفتاح السري.
+3. عند ملامسة أي معامل للحدّ (`(1 << 19) - 196`)، تعيد الدالة `false` لإلغاء المحاولة وتوليد قناع جديد دون تسريب أي معلومة عن المفتاح السري.
 
 ---
 
@@ -282,9 +282,7 @@ println!("client_share={client_share}B server_share={server_share}B");
 يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت:
 
 ```rust
-fn is_all_zero(bytes: &[u8; 32]) -> bool {
-    bytes.iter().fold(0u8, |acc, &b| acc | std::hint::black_box(b)) == 0
-}
+fn is_all_zero(b: &[u8; 32]) -> bool { b.iter().fold(0, |a, &x| a | std::hint::black_box(x)) == 0 }
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
     let any_zero = is_all_zero(ss_x25519) | is_all_zero(ss_mlkem);
     (!any_zero).then_some(())?;
@@ -295,7 +293,8 @@ fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8;
 }
 assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
 assert!(assemble_hybrid_ikm(&[0x11; 32], &[0u8; 32]).is_none());
-println!("hybrid_ikm_len={}", assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]).unwrap().len());
+let Some(ikm) = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]) else { return };
+println!("hybrid_ikm_len={}", ikm.len());
 // hybrid_ikm_len=64
 ```
 
@@ -494,13 +493,14 @@ pub fn build_hybrid_ikm(cl: &SecretKeyBytes<32>) -> Result<HybridOut, &'static s
 // [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use {sha2::Sha256, zeroize::Zeroizing};
-pub fn hkdf_extract_and_expand(ikm: &[u8; 64], ctx: &[u8], ct: &[u8]) -> Zeroizing<[u8; 32]> {
+pub fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8])
+    -> Zeroizing<[u8; 32]> {
     let (mut prk, mut okm) = (Zeroizing::new([0u8; 32]), Zeroizing::new([0u8; 32]));
     let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("salt");
     ext.update(ikm);
     FixedOutput::finalize_into(ext, (&mut *prk).into());
     let mut exp = Hmac::<Sha256>::new_from_slice(&prk[..]).expect("prk");
-    for part in [&0x11ECu16.to_be_bytes()[..], &(ctx.len() as u64).to_be_bytes(), ctx,
+    for part in [&0x11ECu16.to_be_bytes()[..], &(context.len() as u64).to_be_bytes(), context,
         &(ct.len() as u64).to_be_bytes(), ct, &[0x01]] { exp.update(part); }
     FixedOutput::finalize_into(exp, (&mut *okm).into());
     okm
@@ -524,13 +524,14 @@ pub fn hkdf_extract_and_expand(ikm: &[u8; 64], ctx: &[u8], ct: &[u8]) -> Zeroizi
 - **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Extract` و `HKDF-Expand`.
 - **ميزانية حزم الشبكة (الحد الأقصى لمقطع `TCP MSS` و `QUIC` Anti-Amplification):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` مقطع `TCP` واحد (`1 MSS ≈ 1,460 B`) وتضطر مصافحة `QUIC` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل؛ اربط دائمًا `SuiteId` داخل `KDF` لصدّ التخفيض (`Downgrade`).
 
-### 4. نظافة ميزة `zeroize` عبر التبعيات التسع ووحدة `pqc.rs`
+### 4. نظافة ميزة `zeroize` عبر التبعيات الثماني ووحدة `pqc.rs`
 
-**المشكلة:** يضاعف التشفير الهجين وما بعد الكمّي حجم المواد السرية الوسيطة على المكدس (مفاتيح فك التغليف `dk` وكثيرات حدود الشبكات وحالة اشتقاق المفاتيح `HKDF` ورمز مصادقة الرسالة `HMAC` ومفاتيح الجلسة)؛ وإذا نُسي تفعيل ميزة `zeroize` في أي من التبعيات التشفيرية التسع، تبقى بقايا الأسرار حيةً في الذاكرة بعد انتهاء المصافحة.
+**المشكلة:** يضاعف التشفير الهجين وما بعد الكمّي حجم المواد السرية الوسيطة على المكدس (مفاتيح فك التغليف `dk` وكثيرات حدود الشبكات وحالة اشتقاق المفاتيح `HKDF` ورمز مصادقة الرسالة `HMAC` ومفاتيح الجلسة)؛ وإذا نُسي تفعيل ميزة `zeroize` في أي من التبعيات التشفيرية الثماني، تبقى بقايا الأسرار حيةً في الذاكرة بعد انتهاء المصافحة.
 
 **التشبيه:** يشبه ذلك **إحكام قفل الخزنة الخارجية وترك نسخة من المفتاح داخل آلة النسخ**؛ ويتوقف التشبيه لأن مفاتيح `ML-KEM` و`ML-DSA` تشغل آلاف البايتات وتتعرض لـ `core dump` أو إعادة استخدام إطارات المكدس ما لم يُفرض `ZeroizeOnDrop` عبر كامل سلسلة التبعيات.
 
-- **لماذا التبعيات التسع كلها؟** تجمع المصافحة الهجينة والتوقيعات وتأطير القنوات بين حزم التشفير الكلاسيكي (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek` و`hkdf`) وحزم ما بعد الكمّي (`ml-kem` و`ml-dsa`)؛ لذا يفرض `Cargo.toml` تفعيل ميزة `zeroize` على التسع جميعًا لتصفير الحالة الداخلية لكل بدائية تلقائيًا عند `Drop`.
+- **لماذا التبعيات الثماني (`features = ["zeroize"]`)؟** تجمع المصافحة الهجينة والتوقيعات بين 6 حزم كلاسيكية (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek`) وحزمتي ما بعد الكمّي (`ml-kem` و`ml-dsa`)، فيفرض `examples/Cargo.toml` تفعيل ميزة `zeroize` على الثماني جميعًا.
+- **وراثة `hkdf 0.13` عبر `hmac`:** لا تعرّف `hkdf 0.13` ميزة `zeroize` مستقلة، بل تعتمد على `hmac 0.13` لتصفير المفتاح الوسيط تلقائيًا عند `Drop` كما في [`examples/level-09-crypto-pqc/src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 - **بنية وحدة `pqc` والتحقق السكوني:** تنسّق [`examples/level-09-crypto-pqc/src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) وحدتَي `kem_hybrid` و`ml_dsa`، وتتحقق الاختبارات وقت الترجمة عبر `assert_zeroize_on_drop` و`assert_send_sync` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (بميزة `zeroize`) من أن كل نوع سرّي يطبّق التصفير التلقائي دون استثناء.
 
 ---
