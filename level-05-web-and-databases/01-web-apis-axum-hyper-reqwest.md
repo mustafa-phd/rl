@@ -433,11 +433,8 @@ fn route_path(method: &str, path: &str) -> (u16, String) {
         _ => (404, "not found".into()),
     }
 }
-fn main() -> Result<(), &'static str> {
-    println!("{:?} | {:?}", route_path("GET", "/health"), route_path("GET", "/hello/Nadia"));
-    // (200, "ok") | (200, "Hello, Nadia!")
-    Ok(())
-}
+println!("{:?} | {:?}", route_path("GET", "/health"), route_path("GET", "/hello/Nadia"));
+// (200, "ok") | (200, "Hello, Nadia!")
 ```
 
 ثانيًا، نضيف **الحالة المشتركة عبر `Arc<AtomicU64>`** لحساب الزيارات بأمان عبر الطلبات المتزامنة:
@@ -450,14 +447,11 @@ fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {
     format!("Hello, {name}! (visit #{n})")
 }
 
-fn main() -> Result<(), &'static str> {
-    let hits = Arc::new(AtomicU64::new(0));
-    println!("{}", record_visit(&hits, "Nadia"));
-    // Hello, Nadia! (visit #1)
-    println!("{}", record_visit(&hits, "Tariq"));
-    // Hello, Tariq! (visit #2)
-    Ok(())
-}
+let hits = Arc::new(AtomicU64::new(0));
+println!("{}", record_visit(&hits, "Nadia"));
+// Hello, Nadia! (visit #1)
+println!("{}", record_visit(&hits, "Tariq"));
+// Hello, Tariq! (visit #2)
 ```
 
 **ما يحدث خطوة خطوة:**

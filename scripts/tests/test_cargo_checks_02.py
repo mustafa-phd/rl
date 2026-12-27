@@ -263,6 +263,97 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
             self.assertEqual(len(bad_errors), 1)
             self.assertIn("missing a relative back-link to './README.md'", bad_errors[0])
 
+    def test_lesson_nav_chain_positive_and_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l1 = root / "level-01-foundations"
+            l2 = root / "level-02-domain"
+            l1.mkdir(parents=True)
+            l2.mkdir(parents=True)
+            (root / "README.md").write_text("# Course\n", encoding="utf-8")
+
+            f1 = l1 / "01-cargo-variables-and-types.md"
+            f2 = l1 / "02-ownership.md"
+            f3 = l2 / "01-structs.md"
+
+            # 1) Valid multi-level chain with backticked/nested-bracket link labels containing `|`
+            f1.write_text(
+                "# 1.1\n\n"
+                "**المصادر:** [Book](https://doc.rust-lang.org/book/) | "
+                "**التالي:** [1.2 `a | b` [nested] الملكية](02-ownership.md)\n",
+                encoding="utf-8",
+            )
+            f2.write_text(
+                "# 1.2\n\n"
+                "**السابق:** [1.1 `x | y`](01-cargo-variables-and-types.md) | "
+                "**التالي:** [2.1 `Structs | Enums`](../level-02-domain/01-structs.md)\n",
+                encoding="utf-8",
+            )
+            f3.write_text(
+                "# 2.1\n\n"
+                "**السابق:** [1.2 الملكية](../level-01-foundations/02-ownership.md) | "
+                "**التالي:** [خريطة الدورة](../README.md)\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_lesson_nav_chain(root, ok_errors, lesson_files=[f1, f2, f3])
+            self.assertEqual(ok_errors, [])
+
+            # Subset of fewer than 2 lessons skips the full-chain check.
+            single_errors: list[str] = []
+            verify_course.verify_lesson_nav_chain(root, single_errors, lesson_files=[f1])
+            self.assertEqual(single_errors, [])
+
+            # 2) Skipped lesson (f1 <-> f3 skips f2)
+            f1.write_text(
+                "# 1.1\n\n**التالي:** [2.1](../level-02-domain/01-structs.md)\n",
+                encoding="utf-8",
+            )
+            f3.write_text(
+                "# 2.1\n\n**السابق:** [1.1](../level-01-foundations/01-cargo-variables-and-types.md) | "
+                "**التالي:** [خريطة](../README.md)\n",
+                encoding="utf-8",
+            )
+            skip_errors: list[str] = []
+            verify_course.verify_lesson_nav_chain(root, skip_errors, lesson_files=[f1, f2, f3])
+            self.assertTrue(
+                any("02-ownership.md" in e and "unreachable" in e for e in skip_errors),
+                skip_errors,
+            )
+
+            # 3) Missing next link on f2
+            f1.write_text("# 1.1\n\n**التالي:** [1.2](02-ownership.md)\n", encoding="utf-8")
+            f2.write_text("# 1.2\n\n**السابق:** [1.1](01-cargo-variables-and-types.md)\n", encoding="utf-8")
+            f3.write_text(
+                "# 2.1\n\n**السابق:** [1.2](../level-01-foundations/02-ownership.md) | "
+                "**التالي:** [خريطة](../README.md)\n",
+                encoding="utf-8",
+            )
+            missing_next_errors: list[str] = []
+            verify_course.verify_lesson_nav_chain(root, missing_next_errors, lesson_files=[f1, f2, f3])
+            self.assertTrue(
+                any("02-ownership.md" in e and "missing `**التالي:**`" in e for e in missing_next_errors),
+                missing_next_errors,
+            )
+
+            # 4) Backward asymmetry (f2 -> f3, but f3 prev -> f1)
+            f2.write_text(
+                "# 1.2\n\n**السابق:** [1.1](01-cargo-variables-and-types.md) | "
+                "**التالي:** [2.1](../level-02-domain/01-structs.md)\n",
+                encoding="utf-8",
+            )
+            f3.write_text(
+                "# 2.1\n\n**السابق:** [1.1](../level-01-foundations/01-cargo-variables-and-types.md) | "
+                "**التالي:** [خريطة](../README.md)\n",
+                encoding="utf-8",
+            )
+            asym_errors: list[str] = []
+            verify_course.verify_lesson_nav_chain(root, asym_errors, lesson_files=[f1, f2, f3])
+            self.assertTrue(
+                any("bidirectional asymmetry" in e for e in asym_errors),
+                asym_errors,
+            )
+
     def test_exercise_test_counts_matches_and_catches_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

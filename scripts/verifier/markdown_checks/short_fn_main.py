@@ -21,6 +21,32 @@ from .pedagogical_ordering import (
 )
 
 
+_RESULT_MAIN_SIG_RE = re.compile(
+    r"\bfn\s+main\s*\(\s*\)\s*->[\s\S]*?\bResult\b"
+)
+_MAIN_ERR_PATH_RE = re.compile(r"\bErr\s*\(")
+_MAIN_UNCONDITIONAL_OK_UNIT_RE = re.compile(
+    r"(?:^|[;{}])\s*(?:return\s+)?Ok\s*\(\s*\(\s*\)\s*\)\s*;?\s*$"
+)
+
+
+def _is_infallible_result_main(fn_span: str) -> bool:
+    """Return True if a top-level `fn main() -> ...Result...` unconditionally returns `Ok(())`
+    without any `?` operator or `Err(` path inside its own body."""
+    masked = lex_rust2024_via_audit(fn_span).masked_code
+    brace_idx = masked.find("{")
+    close_idx = masked.rfind("}")
+    if brace_idx == -1 or close_idx <= brace_idx:
+        return False
+    sig_text = masked[:brace_idx]
+    if not _RESULT_MAIN_SIG_RE.search(sig_text):
+        return False
+    body_text = masked[brace_idx + 1 : close_idx]
+    if "?" in body_text or _MAIN_ERR_PATH_RE.search(body_text):
+        return False
+    return bool(_MAIN_UNCONDITIONAL_OK_UNIT_RE.search(body_text))
+
+
 def verify_short_fn_main_wrappers(
     file_path: pathlib.Path,
     text: str,
@@ -35,7 +61,10 @@ def verify_short_fn_main_wrappers(
     `prepare_rust_block_source` in `scripts/verifier/core.py`:
     - skips `test` (`#[test]` / `test` fence), `nostd_lib` (`#![no_std]` / `nostd_lib` fence),
       `lib`, and `ignore` blocks,
-    - skips `fn main() -> ...` (e.g., `ExitCode` or `Result<...>`),
+    - skips non-`Result` return signatures (e.g., `ExitCode`, `!`) and fallible `Result`
+      `main` wrappers (using `?`, `Err(...)`, or non-`Ok(())` tail expressions like `.ok_or(...)`),
+      while flagging infallible `fn main() -> ...Result...` wrappers that unconditionally return
+      `Ok(())`,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
     rel = file_path.relative_to(repo_root)
@@ -99,10 +128,10 @@ def verify_short_fn_main_wrappers(
             if not main_fns:
                 continue
             raw_lines = block.body.splitlines()
-            has_plain_unit_main = False
+            flagged_kind: Optional[str] = None
             for fn in main_fns:
                 fn_start = max(0, fn.start_line - 1)
-                fn_end = min(len(raw_lines), max(fn.end_line, fn.start_line + 2))
+                fn_end = min(len(raw_lines), max(fn.end_line, fn.start_line))
                 sig_start = fn_start
                 for idx in range(fn_start, fn_end):
                     if "fn" in raw_lines[idx] and "main" in raw_lines[idx]:
@@ -112,13 +141,24 @@ def verify_short_fn_main_wrappers(
                     raw_lines[sig_start : min(fn_end, sig_start + 3)]
                 )
                 if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(decl_window):
-                    has_plain_unit_main = True
+                    flagged_kind = "unit"
                     break
-            if has_plain_unit_main:
+                fn_span = "\n".join(raw_lines[sig_start:fn_end])
+                if _is_infallible_result_main(fn_span):
+                    flagged_kind = "result"
+                    break
+            if flagged_kind == "unit":
                 errors.append(
                     f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
                     f"({non_empty_count} non-empty lines <= {max_lines}) wraps code in `fn main()`; "
                     "omit `fn main()` boilerplate and rely on background auto-wrapping"
+                )
+            elif flagged_kind == "result":
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
+                    f"({non_empty_count} non-empty lines <= {max_lines}) wraps infallible code in "
+                    "`fn main() -> Result<...>` returning unconditional `Ok(())`; omit the "
+                    "`fn main()` wrapper and rely on background auto-wrapping"
                 )
             continue
 

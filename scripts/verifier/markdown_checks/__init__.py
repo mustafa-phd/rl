@@ -63,6 +63,7 @@ from .index_and_manifest import (
     _verify_sources_file_parity, _verify_workspace_manifest_parity, normalize_source_url,
     verify_bibliography_parity, verify_index_and_manifest_parity,
 )
+from .lesson_nav_chain import verify_lesson_nav_chain
 from .lesson_readme_backlink import (
     DEFAULT_CROSS_LEVEL_DUP_MIN_LINES, DEFAULT_CROSS_LEVEL_DUP_SIMILARITY,
     _LESSON_INLINE_UNCODED_MARKER_RE, _POSITIVE_BLOCK_TOKEN_RE, _append_lesson_safety_finding,

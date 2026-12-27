@@ -79,14 +79,12 @@ fn main() -> Result<(), &'static str> {
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Zeroize, ZeroizeOnDrop)]
-struct EphemeralSeed([u8; 32]);
+pub struct EphemeralSeed([u8; 32]);
 
-fn main() -> Result<(), &'static str> {
+pub fn zeroize_demo() -> (usize, usize) {
     let seed = EphemeralSeed([0x42u8; 32]);
     let scratch = Zeroizing::new(vec![0xABu8; 64]); // يُصفّر حتى السعة الاحتياطية عند Drop
-    println!("seed_len={} scratch_len={}", seed.0.len(), scratch.len());
-    // seed_len=32 scratch_len=64
-    Ok(())
+    (seed.0.len(), scratch.len()) // (32, 64)
 }
 ```
 
