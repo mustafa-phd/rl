@@ -313,6 +313,49 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
                 resolved = security_checks.resolve_ex_guard_audit_bin(repo_root)
                 self.assertEqual(resolved, release_bin)
 
+    def test_resolve_ex_guard_audit_bin_caches_source_walk_outside_snapshot(self) -> None:
+        from verifier.rust_audit import rust_comment_span
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        release_bin = rust_audit.resolve_ex_guard_audit_bin(repo_root)
+        rust_audit.reset_ex_guard_audit_freshness_cache()
+
+        orig_compute = rust_comment_span._compute_ex_guard_audit_src_max_mtime_ns
+        walk_count = 0
+
+        def counting_compute(exercises_dir: pathlib.Path) -> int:
+            nonlocal walk_count
+            walk_count += 1
+            return orig_compute(exercises_dir)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = pathlib.Path(tmp) / "fake-ex-guard-audit"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            future_ts = time.time() + 60.0
+            os.utime(fake_bin, (future_ts, future_ts))
+
+            with mock.patch.object(
+                rust_comment_span,
+                "_compute_ex_guard_audit_src_max_mtime_ns",
+                side_effect=counting_compute,
+            ):
+                with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
+                    for _ in range(10):
+                        self.assertEqual(rust_audit.resolve_ex_guard_audit_bin(repo_root), fake_bin)
+                self.assertEqual(walk_count, 1)
+
+                # Mutating override to stale must still be rejected without re-walking sources.
+                os.utime(fake_bin, (1.0, 1.0))
+                with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
+                    self.assertEqual(rust_audit.resolve_ex_guard_audit_bin(repo_root), release_bin)
+                self.assertEqual(walk_count, 1)
+
+                # Resetting cache forces a single fresh walk on the next call.
+                rust_audit.reset_ex_guard_audit_freshness_cache(repo_root / "exercises")
+                with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": ""}, clear=False):
+                    self.assertEqual(rust_audit.resolve_ex_guard_audit_bin(repo_root), release_bin)
+                self.assertEqual(walk_count, 2)
+
     def test_ex_guard_audit_release_build_is_fast_and_bounds_ast_walker_symbols(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         manifest_path = repo_root / "exercises" / "Cargo.toml"

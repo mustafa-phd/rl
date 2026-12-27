@@ -286,6 +286,27 @@ class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work:
                 verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
             self.assertEqual(errors, [])
+            self.assertEqual(stats.compile_fail_doctests_ok, 2)
+
+            # A cleanly-compiling snippet marked `verify: uncoded-compile-fail` must fail verification.
+            lib_rs.write_text(
+                "/// verify: uncoded-compile-fail\n"
+                "/// ```compile_fail\n"
+                "/// let ok: u32 = 42;\n"
+                "/// assert_eq!(ok, 42);\n"
+                "/// ```\n"
+                "pub struct Item;\n",
+                encoding="utf-8",
+            )
+            stats_clean = verify_course.Stats()
+            errors_clean: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_clean, errors_clean
+                )
+            self.assertEqual(stats_clean.compile_fail_doctests_ok, 0)
+            self.assertEqual(len(errors_clean), 1, errors_clean)
+            self.assertIn("unexpectedly compiled cleanly", errors_clean[0])
 
             # Non-adjacent marker (intervening prose line) and mismatched prefix must both fail.
             lib_rs.write_text(

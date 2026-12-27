@@ -252,8 +252,9 @@ _CVE_55075_FALSE_DESC_RE = re.compile(
 
 def is_vulnerable_demo_block(block: CodeBlock) -> bool:
     """Return True for Near-Miss (`// ❌` / `compile_fail`) or explicitly marked vulnerable demos."""
+    first_line = next((s for ln in block.body.splitlines() if (s := ln.strip()) and not s.startswith("// [")), "")
     return (
-        ("// ❌" in block.body)
+        (first_line.startswith("//") and first_line[2:].lstrip().startswith("❌"))
         or ("compile_fail" in {tok.lower() for tok in block.info_tokens})
         or bool(_VULNERABLE_DEMO_MARKER_RE.search(block.body))
         or bool(SECURITY_DRIFT_LINT_ALLOW_RE.search(block.body))
@@ -569,11 +570,14 @@ _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
         "AuthSession",
         "CsrfTokenManager",
         "OAuthMixUpGuard",
+        "PaidOrder",
+        "PendingOrder",
         "PinnedWebhookTarget",
         "RememberMeStore",
         "ScopedToken",
         "ShippedOrder",
         "SplitJwtParts",
+        "StaticIssuer",
         "StoredPasskey",
         "TenantScoped",
         "TotpReplayGuard",
@@ -584,6 +588,8 @@ _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
 
 _EXTRA_AUTH_BOOL_BYPASS_FNS: frozenset[str] = frozenset(
     {
+        "login",
+        "step_up",
         "verify_password",
         "verify_credentials",
         "verify_totp",

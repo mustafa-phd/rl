@@ -20,7 +20,7 @@ from .rust_comment_span import (
     _DEFAULT_REPO_ROOT, _EMPTY_SYMBOL_INDEX, _EX_GUARD_AUDIT_BIN_CACHE,
     _EX_GUARD_AUDIT_BIN_ENV, _REAL_SUBPROCESS_POPEN, _REAL_SUBPROCESS_RUN,
     _SNAPSHOT_AUDIT_BIN_CACHE, _find_exercises_workspace_for_audit, _is_ex_guard_audit_fresh,
-    compute_line_ranges, resolve_ex_guard_audit_bin,
+    compute_line_ranges, reset_ex_guard_audit_freshness_cache, resolve_ex_guard_audit_bin,
 )
 from .close_snapshot_audit import (
     _AuditWorker, _FALLBACK_WORKERS, _LIVE_WORKERS, _SNAPSHOT_WORKERS, _WORKERS_LOCK,
@@ -99,6 +99,7 @@ __all__ = [
     "mask_rust_literals",
     "prepare_rust_block_source",
     "prewarm_snapshot_snippets",
+    "reset_ex_guard_audit_freshness_cache",
     "resolve_ex_guard_audit_bin",
     "run_ex_guard_audit_batch",
     "run_ex_guard_audit_files",

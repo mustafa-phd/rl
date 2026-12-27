@@ -9,6 +9,7 @@ from typing import List, Sequence
 from verifier.core import CodeBlock, extract_fenced_blocks
 from verifier.rust_audit import classify_block, strip_line_comments
 from verifier.parsers import is_rust_fence_info
+from verifier.security_checks import is_unvalidated_pending_order_input
 
 from .level06_appendix_guards import (
     validate_upload_uses_sof_result, verify_l06_01_auth_machine, verify_l06_01b_passkey_status,
@@ -53,13 +54,15 @@ _EMPTY_SESSION_CHECK_RE = re.compile(r"\b(?:s|sid|session_id)(?:\.trim\(\))?\.is
 _JPEG_BAD_MARKER_RE = re.compile(r"matches!\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*0x00\s*\|\s*0x[Dd]8\s*\)")
 _JPEG_ZERO_LEN_BYPASS_RE = re.compile(r"\bl\s*==\s*0\s*\|\|\s*l\s*>=\s*2\b")
 _SHIPPED_ORDER_PUB_FIELD_RE = re.compile(
-    r"\bpub\s+struct\s+(?:PaidOrder|ShippedOrder)\s*(?:\([^)]*\bpub\b|\{[^}]*\bpub\b)"
+    r"\bpub\s+struct\s+(PendingOrder|PaidOrder|ShippedOrder)\s*(?:<[^>]*>\s*)?"
+    r"(?:\([^)]*\bpub(?:\s*\([^)]*\))?\b|\{[^}]*\bpub(?:\s*\([^)]*\))?\b)"
 )
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
 _HEADING_RE = re.compile(r"^#+\s+", re.M)
 _FORGEABLE_UNIT_ISSUER_RE = re.compile(
-    r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:;|\{\s*\})"
+    r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:<[^>]*>\s*)?"
+    r"(?:;|\{\s*\}|\{[^}]*\bpub(?:\s*\([^)]*\))?\b|\([^)]*\bpub(?:\s*\([^)]*\))?\b)"
 )
 _JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*(?:l|len)\s*>=\s*7\b")
 _JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b(?:l|len)\s*(?:<\s*7|>=\s*7)\b")
@@ -520,20 +523,19 @@ def _verify_l06_05c_graphql_cr_comments(
 
 
 def _verify_l06_common_cross_lesson_guards(
-    rel_posix: str,
-    file_path: pathlib.Path,
-    text: str,
-    rust_blocks: Sequence[CodeBlock],
-    errors: List[str],
+    rel_posix: str, file_path: pathlib.Path, text: str, rust_blocks: Sequence[CodeBlock], errors: List[str],
 ) -> None:
     """Enforce cross-lesson security invariants across all 11 Level 6 lessons."""
     for block in rust_blocks:
         code = strip_line_comments(block.body)
-        if _SHIPPED_ORDER_PUB_FIELD_RE.search(code):
+        for m in _SHIPPED_ORDER_PUB_FIELD_RE.finditer(code):
+            if m.group(1) == "PendingOrder" and is_unvalidated_pending_order_input(code):
+                continue
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`PaidOrder` / `ShippedOrder` must not expose `pub` tuple or struct fields"
             )
+            break
         if "fn verify_csrf(" in code and not _EMPTY_SESSION_CHECK_RE.search(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "

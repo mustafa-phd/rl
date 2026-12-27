@@ -198,46 +198,59 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         self._mask_reported_scopes: Set[str] = set()
         self._brace_scan_stack: List[List[bool]] = []
 
-    def _check_import_boundaries(self, node: ast.Import | ast.ImportFrom) -> None:
-        if not self.is_verifier:
-            return
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "tomllib" and self.rel_posix != "scripts/verifier/snapshot.py":
-                    self.errors.append(
-                        f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `tomllib` "
-                        "import outside `scripts/verifier/snapshot.py`; use `load_manifest` or "
-                        "`load_toml_text` from `verifier.snapshot`"
-                    )
-            return
-        mod = node.module or ""
-        if mod == "tomllib" and self.rel_posix != "scripts/verifier/snapshot.py":
-            self.errors.append(
-                f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `tomllib` import "
-                "outside `scripts/verifier/snapshot.py`; use `load_manifest` or `load_toml_text`"
-            )
-            return
-        if node.level != 0 or not mod.startswith("verifier."):
-            return
-        dst_pkg = mod.split(".")[1]
-        if dst_pkg == self.src_pkg or not self.src_pkg:
+    def _record_cross_pkg_import(self, lineno: int, dst_pkg: str, mod_label: str, names: List[ast.alias]) -> None:
+        if dst_pkg == self.src_pkg or not self.src_pkg or not dst_pkg:
             return
         self.package_edges.setdefault(self.src_pkg, set()).add(dst_pkg)
         src_rank = _PACKAGE_LAYER_RANK.get(self.src_pkg)
         dst_rank = _PACKAGE_LAYER_RANK.get(dst_pkg)
         if src_rank is not None and dst_rank is not None and src_rank < dst_rank:
             self.errors.append(
-                f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: layering inversion "
+                f"{self.rel_posix}:{lineno}: verifier-meta-lint: layering inversion "
                 f"`verifier.{self.src_pkg}` (layer {src_rank}) must not import "
                 f"`verifier.{dst_pkg}` (layer {dst_rank})"
             )
-        for alias in node.names:
+        for alias in names:
             if alias.name.startswith("_") and not alias.name.startswith("__"):
                 self.errors.append(
-                    f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: cross-package "
-                    f"private import `{alias.name}` from `{mod}`; promote shared symbols to "
+                    f"{self.rel_posix}:{lineno}: verifier-meta-lint: cross-package "
+                    f"private import `{alias.name}` from `{mod_label}`; promote shared symbols to "
                     "public API names in `__all__`"
                 )
+
+    def _check_import_boundaries(self, node: ast.Import | ast.ImportFrom) -> None:
+        if not self.is_verifier:
+            return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == "tomllib" or alias.name.startswith("tomllib.")) and self.rel_posix != "scripts/verifier/snapshot.py":
+                    self.errors.append(
+                        f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `tomllib` import outside `scripts/verifier/snapshot.py`; use `load_manifest` or `load_toml_text` from `verifier.snapshot`"
+                    )
+                elif alias.name.startswith("verifier."):
+                    self._record_cross_pkg_import(node.lineno, alias.name.split(".")[1], alias.name, [])
+            return
+        mod = node.module or ""
+        if (mod == "tomllib" or mod.startswith("tomllib.")) and self.rel_posix != "scripts/verifier/snapshot.py":
+            self.errors.append(
+                f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: direct `tomllib` import outside `scripts/verifier/snapshot.py`; use `load_manifest` or `load_toml_text`"
+            )
+            return
+        if node.level == 0:
+            resolved = mod.split(".") if mod else []
+        else:
+            pkg_parts = self.rel_posix.removeprefix("scripts/").removesuffix(".py").split("/")[:-1]
+            if node.level - 1 > len(pkg_parts):
+                return
+            resolved = pkg_parts[: len(pkg_parts) - (node.level - 1)] + (mod.split(".") if mod else [])
+        if len(resolved) >= 2 and resolved[0] == "verifier":
+            if node.level == 1 and len(pkg_parts) == 1 and resolved[1] not in _PACKAGE_LAYER_RANK:
+                return
+            self._record_cross_pkg_import(node.lineno, resolved[1], ".".join(resolved), node.names)
+        elif resolved == ["verifier"]:
+            for alias in node.names:
+                if alias.name != "*":
+                    self._record_cross_pkg_import(node.lineno, alias.name, f"verifier.{alias.name}", [])
 
     def visit_Import(self, node: ast.Import) -> None:
         self._check_import_boundaries(node)

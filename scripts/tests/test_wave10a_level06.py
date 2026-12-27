@@ -96,6 +96,44 @@ class TestWave10ALevel06Guards(unittest.TestCase):
         errs = _check("level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md", md)
         self.assertTrue(any("`rot` must compare token digests" in e for e in errs), errs)
 
+    def test_rejects_dummy_black_box_with_expected_ne_actual_in_rot(self) -> None:
+        md = (
+            "subtle::ConstantTimeEq\n\n"
+            "```rust\n"
+            "fn rot(expected: u64, actual: u64) -> Result<(), u8> {\n"
+            "    let _ = std::hint::black_box(0u8);\n"
+            "    if expected != actual { return Err(2); }\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errs = _check("level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md", md)
+        self.assertTrue(any("`rot` must compare token digests" in e for e in errs), errs)
+
+    def test_rejects_inline_cross_mark_bypass_in_is_vulnerable_demo_block(self) -> None:
+        from verifier.core import CodeBlock
+        from verifier.security_checks.constant_time_helper import is_vulnerable_demo_block
+
+        inline_block = CodeBlock(
+            file_path=REPO_ROOT / "level-06-web-and-application-security" / "01-authentication-identity-and-ato.md",
+            line_no=10,
+            info="rust",
+            body="pub struct PendingOrder(pub u64);\n// ❌ inline note\n",
+            fence_len=3,
+            end_line=13,
+        )
+        self.assertFalse(is_vulnerable_demo_block(inline_block))
+
+        top_block = CodeBlock(
+            file_path=inline_block.file_path,
+            line_no=20,
+            info="rust",
+            body="\n// ❌ vulnerable demo\npub struct PendingOrder(pub u64);\n",
+            fence_len=3,
+            end_line=24,
+        )
+        self.assertTrue(is_vulnerable_demo_block(top_block))
+
     def test_live_level6_and_level5_files_pass_all_guards(self) -> None:
         targets = sorted((REPO_ROOT / "level-06-web-and-application-security").glob("*.md")) + [
             REPO_ROOT / "level-05-web-and-databases" / "advanced-hardening.md",

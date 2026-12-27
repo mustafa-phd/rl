@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
+import stat
 import subprocess
 import weakref
 from typing import Dict, List, Optional, Tuple
@@ -21,6 +22,9 @@ _REAL_SUBPROCESS_POPEN = subprocess.Popen
 
 
 _EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
+
+
+_EX_GUARD_AUDIT_SRC_MAX_MTIME_NS_CACHE: Dict[pathlib.Path, int] = {}
 
 
 _SNAPSHOT_AUDIT_BIN_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, str], pathlib.Path]]" = (
@@ -302,13 +306,8 @@ def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path
     )
 
 
-def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path) -> bool:
-    if not bin_path.is_file():
-        return False
-    try:
-        bin_mtime = bin_path.stat().st_mtime
-    except OSError:
-        return False
+def _compute_ex_guard_audit_src_max_mtime_ns(exercises_dir: pathlib.Path) -> int:
+    """Walk `ex-ast-core`, `ex-guard-kit`, and `ex-guard-audit` sources and return max `st_mtime_ns`."""
     tracked = [exercises_dir / "Cargo.toml"]
     for crate_name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit"):
         crate_dir = exercises_dir / crate_name
@@ -319,13 +318,59 @@ def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path
                 for fn in fnames:
                     if fn.endswith(".rs"):
                         tracked.append(pathlib.Path(dp) / fn)
+    max_mtime_ns = 0
     for src_file in tracked:
         try:
-            if src_file.is_file() and src_file.stat().st_mtime > bin_mtime:
-                return False
+            st = src_file.stat()
+            if stat.S_ISREG(st.st_mode) and st.st_mtime_ns > max_mtime_ns:
+                max_mtime_ns = st.st_mtime_ns
         except OSError:
             continue
-    return True
+    return max_mtime_ns
+
+
+def _get_cached_ex_guard_audit_src_max_mtime_ns(exercises_dir: pathlib.Path) -> int:
+    """Return cached source-tree max `st_mtime_ns` for `exercises_dir` (computed once per process)."""
+    resolved = exercises_dir.resolve()
+    cached = _EX_GUARD_AUDIT_SRC_MAX_MTIME_NS_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    max_mtime_ns = _compute_ex_guard_audit_src_max_mtime_ns(resolved)
+    _EX_GUARD_AUDIT_SRC_MAX_MTIME_NS_CACHE[resolved] = max_mtime_ns
+    return max_mtime_ns
+
+
+def _is_bin_fresh_against_src_mtime(bin_path: pathlib.Path, src_max_mtime_ns: int) -> bool:
+    """Validate candidate binary freshness against `src_max_mtime_ns` using a single `stat` call."""
+    try:
+        st = bin_path.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_mtime_ns >= src_max_mtime_ns
+
+
+def reset_ex_guard_audit_freshness_cache(
+    exercises_dir: Optional[pathlib.Path] = None,
+) -> None:
+    """Clear cached audit source mtime fingerprints and binary paths (all or for one `exercises_dir`)."""
+    if exercises_dir is None:
+        _EX_GUARD_AUDIT_SRC_MAX_MTIME_NS_CACHE.clear()
+        _EX_GUARD_AUDIT_BIN_CACHE.clear()
+        return
+    resolved = exercises_dir.resolve()
+    _EX_GUARD_AUDIT_SRC_MAX_MTIME_NS_CACHE.pop(resolved, None)
+    _EX_GUARD_AUDIT_BIN_CACHE.pop(resolved, None)
+
+
+def _is_ex_guard_audit_fresh(
+    bin_path: pathlib.Path,
+    exercises_dir: pathlib.Path,
+    *,
+    src_max_mtime_ns: Optional[int] = None,
+) -> bool:
+    if src_max_mtime_ns is None:
+        src_max_mtime_ns = _compute_ex_guard_audit_src_max_mtime_ns(exercises_dir)
+    return _is_bin_fresh_against_src_mtime(bin_path, src_max_mtime_ns)
 
 
 def resolve_ex_guard_audit_bin(
@@ -347,22 +392,23 @@ def resolve_ex_guard_audit_bin(
         else (repo_root if repo_root is not None else _DEFAULT_REPO_ROOT)
     )
     exercises_dir = _find_exercises_workspace_for_audit(base_root).resolve()
+    src_max_mtime_ns = _get_cached_ex_guard_audit_src_max_mtime_ns(exercises_dir)
 
     resolved_bin: Optional[pathlib.Path] = None
     if env_override:
         override_path = pathlib.Path(env_override).expanduser()
-        if _is_ex_guard_audit_fresh(override_path, exercises_dir):
+        if _is_ex_guard_audit_fresh(override_path, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
             resolved_bin = override_path
 
     if resolved_bin is None:
         cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
-        if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
+        if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
             resolved_bin = cached
 
     if resolved_bin is None:
         exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
         bin_path = exercises_dir / "target" / "release" / exe_name
-        if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
+        if not _is_ex_guard_audit_fresh(bin_path, exercises_dir, src_max_mtime_ns=src_max_mtime_ns):
             manifest = exercises_dir / "Cargo.toml"
             proc = subprocess.run(
                 [
@@ -386,6 +432,7 @@ def resolve_ex_guard_audit_bin(
                 raise RuntimeError(
                     f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
                 )
+            reset_ex_guard_audit_freshness_cache(exercises_dir)
 
         _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
         resolved_bin = bin_path

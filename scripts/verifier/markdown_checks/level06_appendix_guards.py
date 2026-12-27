@@ -8,10 +8,9 @@ from typing import List, Sequence
 from verifier.core import CodeBlock
 from verifier.rust_audit import strip_line_comments
 
-_BOOL_LOGIN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
-_BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\([^)]*:\s*bool\b")
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
+_BOOL_PARAM_RE = re.compile(r":\s*bool\b")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
 _COUNTER_GUARD_PUB_FIELD_RE = re.compile(
     r"\bstruct\s+CounterGuard\s*(?:<[^>]*>)?\s*"
@@ -20,12 +19,7 @@ _COUNTER_GUARD_PUB_FIELD_RE = re.compile(
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(
     r"\bstruct\s+Actor\s*(?:<[^>]*>)?\s*\{[^}]*\badmin\s*:\s*bool\b"
 )
-_L06_07_PROOF_STRUCTS = (
-    "NonRootContainer",
-    "TenantProof",
-    "SupplyChainProof",
-    "HardenedRelease",
-)
+_L06_07_PROOF_STRUCTS = ("NonRootContainer", "TenantProof", "SupplyChainProof", "HardenedRelease")
 _L06_07_PUB_FIELD_RE = re.compile(
     r"\bstruct\s+(NonRootContainer|TenantProof|SupplyChainProof|HardenedRelease)"
     r"\s*(?:<[^>]*>)?\s*(?:\([^)]*\bpub(?:\s*\([^)]*\))?\s|\{[^}]*\bpub(?:\s*\([^)]*\))?\s)"
@@ -278,8 +272,48 @@ def _parse_rust_byte_literal(tok: str) -> int | None:
     return val if 0 <= val <= 0xFF else None
 
 
+def _fn_has_bool_param(code: str, fn_re: re.Pattern[str]) -> bool:
+    """Return True if any function matching `fn_re` declares a `: bool` parameter inside balanced `(...)`."""
+    n = len(code)
+    for m in fn_re.finditer(code):
+        depth, pos = 1, m.end()
+        while pos < n and depth > 0:
+            nxt = _skip_rust_literal_or_comment(code, pos)
+            if nxt != pos:
+                pos = nxt
+                continue
+            depth += (1 if code[pos] == "(" else (-1 if code[pos] == ")" else 0))
+            pos += 1
+        if _BOOL_PARAM_RE.search(code[m.end() : max(m.end(), pos - 1)]):
+            return True
+    return False
+
+
+def _has_logical_or_disjunction(expr: str) -> bool:
+    """Return True if `expr` contains a logical `||` disjunction outside literals/comments and `!(...)`."""
+    n, i, neg_depth, neg_stack = len(expr), 0, 0, []
+    while i < n:
+        nxt = _skip_rust_literal_or_comment(expr, i)
+        if nxt != i:
+            i = nxt
+            continue
+        ch = expr[i]
+        if ch == "(":
+            is_neg = expr[:i].rstrip().endswith("!")
+            neg_stack.append(is_neg)
+            neg_depth += int(is_neg)
+        elif ch == ")" and neg_stack:
+            neg_depth = max(0, neg_depth - int(neg_stack.pop()))
+        elif expr.startswith("||", i) and neg_depth == 0:
+            return True
+        i += 1
+    return False
+
+
 def _predicate_excludes_forbidden_cookie_octets(predicate: str) -> bool:
     """Return True if `predicate` explicitly excludes all 5 forbidden RFC 6265 cookie octets."""
+    if _has_logical_or_disjunction(predicate):
+        return False
     excluded: set[int] = set()
     for m in _NEG_BYTE_STR_CONTAINS_RE.finditer(predicate):
         excluded.update(_decode_rust_byte_string(m.group(1)))
@@ -379,7 +413,7 @@ def verify_l06_01_auth_machine(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1 OTP verification must use constant-time comparison, not raw `==`"
             )
-        if _BOOL_LOGIN_RE.search(code) or _BOOL_STEP_UP_RE.search(code):
+        if _fn_has_bool_param(code, _LOGIN_FN_RE) or _fn_has_bool_param(code, _STEP_UP_FN_RE):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "Lesson 6.1 `login`/`step_up` must not accept raw `bool` gates; "
@@ -504,10 +538,7 @@ def verify_l06_02_actor_no_raw_admin(
 
 
 def verify_l06_06_classify_route_decode(
-    rel_posix: str,
-    rust_blocks: Sequence[CodeBlock],
-    has_headings: bool,
-    errors: List[str],
+    rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
     """Require `classify_route` in Lesson 6.6 to normalize paths via `decode_ascii_path`."""
     found_classify = False

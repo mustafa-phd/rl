@@ -27,10 +27,32 @@ _CALLER_SUPPLIED_EXPECTED_RE = re.compile(
 )
 _RAW_ROLE_CAN_READ_RE = re.compile(r"\bfn\s+can_read\s*\([^)]*\brole\s*:\s*Role\b")
 _RAW_UID_APPROVE_RE = re.compile(r"\bfn\s+approve\s*\([^)]*\buid\s*:\s*u32\b")
-_PLAIN_NE_TOKEN_CHECK_RE = re.compile(
-    r"\bstored\s*!=\s*(?:ch|nh)\b|\b(?:ch|nh)\s*!=\s*stored\b"
+_DIGEST_VAR_PAT = (
+    r"(?:stored(?:_hash|_digest)?|expected(?:_hash|_digest)?|actual(?:_hash|_digest)?|"
+    r"ch|nh|cur_hash|next_hash|computed(?:_hash|_digest)?|candidate(?:_hash|_digest)?|digest)"
 )
+_PLAIN_NE_TOKEN_CHECK_RE = re.compile(
+    rf"\b{_DIGEST_VAR_PAT}\s*(?:!=|==)\s*{_DIGEST_VAR_PAT}\b"
+)
+_BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
+_BLACK_BOX_CT_OP_RE = re.compile(r"(?:\^|==|!=|\bct_eq\s*\()")
 _STRING_LITERAL_RE = re.compile(r'r#*"[^"]*"#*|"(?:\\.|[^"\\])*"')
+
+
+def _has_black_box_ct_expr(code: str) -> bool:
+    """Return True only when `black_box(...)` directly wraps a XOR or comparison expression."""
+    n = len(code)
+    for m in _BLACK_BOX_CALL_RE.finditer(code):
+        depth, pos = 1, m.end()
+        while pos < n and depth > 0:
+            if code[pos] == "(":
+                depth += 1
+            elif code[pos] == ")":
+                depth -= 1
+            pos += 1
+        if _BLACK_BOX_CT_OP_RE.search(code[m.end() : max(m.end(), pos - 1)]):
+            return True
+    return False
 
 
 def is_l05_black_box_target(rel: pathlib.PurePath) -> bool:
@@ -135,7 +157,7 @@ def verify_l06_wave10a_guards(
                     "`parse_authority` must validate `is_ascii_digit()` before `.parse()` to reject `+443`"
                 )
         has_ct_rot = (
-            "black_box(" in code
+            _has_black_box_ct_expr(code)
             or "subtle::ConstantTimeEq" in code
             or "ConstantTimeEq" in code
             or "ct_eq(" in code
