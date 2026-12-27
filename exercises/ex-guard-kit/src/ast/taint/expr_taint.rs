@@ -105,7 +105,7 @@ pub(super) fn expr_call_last_ident_in(ec: &ExprCall, names: &[&str]) -> bool {
                 .path
                 .segments
                 .last()
-                .is_some_and(|seg| names.iter().any(|&n| seg.ident == n))
+                .is_some_and(|seg| names.iter().any(|&n| crate::ast::ident_eq(&seg.ident, n)))
     )
 }
 

@@ -144,7 +144,10 @@ impl ParsedSource {
         } else {
             trimmed
                 .split("::")
-                .map(str::trim)
+                .map(|s| {
+                    let s = s.trim();
+                    s.strip_prefix("r#").unwrap_or(s)
+                })
                 .filter(|s| !s.is_empty())
                 .collect()
         };
@@ -157,7 +160,7 @@ impl ParsedSource {
             let AstEvent::ItemTrait(node) = ev else {
                 return false;
             };
-            if node.ident != trait_name {
+            if !ident_eq(&node.ident, trait_name) {
                 return false;
             }
             found_any = true;
@@ -167,7 +170,7 @@ impl ParsedSource {
                         .path
                         .segments
                         .iter()
-                        .map(|s| s.ident.to_string())
+                        .map(|s| ident_name(&s.ident))
                         .collect();
                     let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
                     let normalized = seg_refs.strip_prefix(&["self"]).unwrap_or(&seg_refs);
@@ -207,7 +210,7 @@ impl ParsedSource {
                 crate::ast::source::item_use_reexports_sealed(u, mod_name, trait_name)
             }
             AstEvent::ItemMod(node) => {
-                if node.ident != mod_name {
+                if !ident_eq(&node.ident, mod_name) {
                     return false;
                 }
                 found_any = true;
@@ -219,7 +222,7 @@ impl ParsedSource {
                         matches!(
                             item,
                             Item::Trait(tr)
-                                if tr.ident == trait_name
+                                if ident_eq(&tr.ident, trait_name)
                                     && matches!(tr.vis, Visibility::Public(_))
                         )
                     })

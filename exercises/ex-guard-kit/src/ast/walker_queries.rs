@@ -4,7 +4,7 @@
 use syn::visit::{self, Visit};
 use syn::{File, ImplItem, ImplItemFn, ItemFn, ItemImpl, TraitItemFn};
 
-use super::{FnBody, ImplQuery, type_root_ident};
+use super::{FnBody, ImplQuery, ident_eq, type_root_ident};
 
 enum AstItemRef<'ast> {
     ItemFn(&'ast ItemFn),
@@ -49,7 +49,7 @@ fn visit_file_item_refs<'ast>(file: &'ast File, mut visitor: impl FnMut(AstItemR
 pub(super) fn collect_fns_in_file<'ast>(file: &'ast File, target: &str) -> Vec<FnBody<'ast>> {
     let mut found = Vec::new();
     visit_file_item_refs(file, |item: AstItemRef<'ast>| match item {
-        AstItemRef::ItemFn(node) if node.sig.ident == target => {
+        AstItemRef::ItemFn(node) if ident_eq(&node.sig.ident, target) => {
             found.push(FnBody {
                 vis: Some(&node.vis),
                 sig: Some(&node.sig),
@@ -57,7 +57,7 @@ pub(super) fn collect_fns_in_file<'ast>(file: &'ast File, target: &str) -> Vec<F
                 block: &node.block,
             });
         }
-        AstItemRef::ImplItemFn(node) if node.sig.ident == target => {
+        AstItemRef::ImplItemFn(node) if ident_eq(&node.sig.ident, target) => {
             found.push(FnBody {
                 vis: Some(&node.vis),
                 sig: Some(&node.sig),
@@ -65,7 +65,7 @@ pub(super) fn collect_fns_in_file<'ast>(file: &'ast File, target: &str) -> Vec<F
                 block: &node.block,
             });
         }
-        AstItemRef::TraitItemFn(node) if node.sig.ident == target => {
+        AstItemRef::TraitItemFn(node) if ident_eq(&node.sig.ident, target) => {
             if let Some(block) = &node.default {
                 found.push(FnBody {
                     vis: None,
@@ -107,12 +107,12 @@ pub(super) fn find_drop_impl_in_file<'ast>(file: &'ast File, target: &str) -> Op
             && trait_path
                 .segments
                 .last()
-                .is_some_and(|seg| seg.ident == "Drop")
+                .is_some_and(|seg| ident_eq(&seg.ident, "Drop"))
             && type_root_ident(&node.self_ty).as_deref() == Some(target)
         {
             for impl_item in &node.items {
                 if let ImplItem::Fn(m) = impl_item
-                    && m.sig.ident == "drop"
+                    && ident_eq(&m.sig.ident, "drop")
                 {
                     found = Some(FnBody {
                         vis: Some(&m.vis),
@@ -136,7 +136,7 @@ pub(super) fn has_other_drop_impl_in_file(file: &File, excluded: &str) -> bool {
             && trait_path
                 .segments
                 .last()
-                .is_some_and(|seg| seg.ident == "Drop")
+                .is_some_and(|seg| ident_eq(&seg.ident, "Drop"))
             && type_root_ident(&node.self_ty).is_some_and(|name| name != excluded)
         {
             found_other = true;

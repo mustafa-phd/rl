@@ -418,17 +418,31 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
         Expr::Block(eb) => find_loop_in_block(&eb.block, env),
         Expr::Unsafe(eu) => find_loop_in_block(&eu.block, env),
         Expr::If(eif) => {
-            let cond_const = expr_const_bool_in(&eif.cond, env.const_bools);
-            let then_hit = env.with_child_scope(env.loop_depth, |cond_env| {
-                find_loop_in_expr(&eif.cond, cond_env)
-                    || (cond_const != Some(false) && find_loop_in_block(&eif.then_branch, cond_env))
-            });
-            then_hit
-                || (cond_const != Some(true)
-                    && eif
-                        .else_branch
-                        .as_ref()
-                        .is_some_and(|(_, eb)| find_loop_in_expr(eb, env)))
+            if find_loop_in_expr(&eif.cond, env) {
+                return true;
+            }
+            match expr_const_bool_in(&eif.cond, env.const_bools) {
+                Some(true) => env.with_child_scope(env.loop_depth, |then_env| {
+                    find_loop_in_block(&eif.then_branch, then_env)
+                }),
+                Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
+                    env.with_child_scope(env.loop_depth, |else_env| find_loop_in_expr(eb, else_env))
+                }),
+                None => {
+                    let Some((_, else_expr)) = &eif.else_branch else {
+                        return false;
+                    };
+                    let then_ok = env.with_child_scope(env.loop_depth, |then_env| {
+                        find_loop_in_block(&eif.then_branch, then_env)
+                    });
+                    if !then_ok {
+                        return false;
+                    }
+                    env.with_child_scope(env.loop_depth, |else_env| {
+                        find_loop_in_expr(else_expr, else_env)
+                    })
+                }
+            }
         }
         Expr::Match(em) => {
             if find_loop_in_expr(&em.expr, env) {
@@ -437,13 +451,14 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             let scrut_kind = expr_is_secret(&em.expr, env.taint, env.const_bools)
                 .then_some(TaintKind::SecretSlice);
             let scrut_val = expr_const_val_in(&em.expr, env.const_bools);
+            let mut found_live_arm = false;
             for arm in &em.arms {
                 if let Some(ref sv) = scrut_val
                     && pat_matches_const_val(&arm.pat, sv) == Some(false)
                 {
                     continue;
                 }
-                let hit = env.with_child_scope(env.loop_depth, |arm_env| {
+                let arm_res = env.with_child_scope(env.loop_depth, |arm_env| {
                     bind_pat_taint(arm_env.taint, &arm.pat, scrut_kind, &[]);
                     if let Some(ref sv) = scrut_val {
                         bind_pat_const_val_in(arm_env.const_bools, &arm.pat, sv);
@@ -451,10 +466,17 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                     let dead_guard = arm.guard.as_ref().is_some_and(|(_, g)| {
                         expr_const_bool_in(g, arm_env.const_bools) == Some(false)
                     });
-                    !dead_guard && find_loop_in_expr(&arm.body, arm_env)
+                    if dead_guard {
+                        None
+                    } else {
+                        Some(find_loop_in_expr(&arm.body, arm_env))
+                    }
                 });
-                if hit {
-                    return true;
+                if let Some(ok) = arm_res {
+                    found_live_arm = true;
+                    if !ok {
+                        return false;
+                    }
                 }
                 if let Some(ref sv) = scrut_val
                     && arm.guard.is_none()
@@ -463,7 +485,7 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                     break;
                 }
             }
-            false
+            found_live_arm
         }
         Expr::ForLoop(ef) => {
             if expr_is_statically_empty_range(&ef.expr) {

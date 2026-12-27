@@ -4,7 +4,7 @@ mod queries;
 
 use syn::{ImplItem, Item, Meta, Type, Visibility};
 
-use super::aliases::ident_matches_with_aliases;
+use super::aliases::{ident_eq, ident_matches_with_aliases, ident_name};
 use super::attrs::{
     attrs_have_derive_with_aliases, attrs_have_non_exhaustive, attrs_have_repr,
     attrs_may_have_derive_with_aliases,
@@ -24,7 +24,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != name {
+            if !ident_eq(&node.ident, name) {
                 return false;
             }
             found_any = true;
@@ -162,7 +162,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -229,7 +229,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -243,7 +243,7 @@ impl ParsedSource {
                         fields
                             .named
                             .iter()
-                            .any(|f| f.ident.as_ref().is_some_and(|id| id == req))
+                            .any(|f| f.ident.as_ref().is_some_and(|id| ident_eq(id, req)))
                     });
                     !(all_inherited && has_required)
                 }

@@ -17,8 +17,8 @@ use crate::ast::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use crate::ast::{
     ConstBoolScope, FnBody, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
     bind_local_const_bool, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
-    expr_const_val_in, expr_is_statically_empty_range, pat_matches_const_val, walk_reachable_block,
-    walk_reachable_expr,
+    expr_const_val_in, expr_is_statically_empty_range, ident_eq, ident_name, pat_matches_const_val,
+    walk_reachable_block, walk_reachable_expr,
 };
 
 const MAX_HELPER_DEPTH: usize = 16;
@@ -93,8 +93,8 @@ fn event_reads_self(
 ) -> WalkAction {
     match ev {
         ReachableEvent::Expr(Expr::MethodCall(mc)) if expr_is_self_ident(&mc.receiver) => {
-            if mc.method == "read"
-                || self_helper_reachably_reads(&mc.method.to_string(), parsed, visited, depth)
+            if ident_eq(&mc.method, "read")
+                || self_helper_reachably_reads(&ident_name(&mc.method), parsed, visited, depth)
             {
                 WalkAction::Break
             } else {
@@ -107,7 +107,7 @@ fn event_reads_self(
             }
             if let Expr::Path(ep) = unwrap_transparent(&ec.func)
                 && let Some(seg) = ep.path.segments.last()
-                && self_helper_reachably_reads(&seg.ident.to_string(), parsed, visited, depth)
+                && self_helper_reachably_reads(&ident_name(&seg.ident), parsed, visited, depth)
             {
                 return WalkAction::Break;
             }
@@ -166,7 +166,7 @@ fn iter_chain_repeat_with_closure<'a>(
 }
 
 fn iter_method_closure(mc: &ExprMethodCall) -> Option<(&syn::ExprClosure, Option<bool>)> {
-    let method = mc.method.to_string();
+    let method = ident_name(&mc.method);
     let (arg_idx, exit_val) = match method.as_str() {
         "any" => (0, Some(true)),
         "all" => (0, Some(false)),
@@ -189,6 +189,7 @@ struct WaitReadyLoopScan<'a> {
     has_read_in_loop: bool,
     has_uncond_spin_in_loop: bool,
     has_colocated_pair: bool,
+    has_unguarded_read_loop: bool,
 }
 
 impl WaitReadyLoopScan<'_> {
@@ -196,11 +197,16 @@ impl WaitReadyLoopScan<'_> {
         self.has_read_in_loop |= reads;
         self.has_uncond_spin_in_loop |= spins;
         self.has_colocated_pair |= reads && spins;
+        if reads && !spins {
+            self.has_unguarded_read_loop = true;
+        }
     }
 
     fn scan_method_call(&mut self, mc: &ExprMethodCall, visited: &mut HashSet<usize>) {
         self.expr(&mc.receiver);
-        let is_consuming = CONSUMING_LOOP_METHODS.iter().any(|&m| mc.method == m);
+        let is_consuming = CONSUMING_LOOP_METHODS
+            .iter()
+            .any(|&m| ident_eq(&mc.method, m));
         if is_consuming && !expr_is_statically_empty_range(&mc.receiver) {
             let repeat = iter_chain_repeat_with_closure(&mc.receiver, self.parsed);
             let iter_cl = iter_method_closure(mc);
@@ -213,9 +219,9 @@ impl WaitReadyLoopScan<'_> {
                     analyze_spin_expr(&c.body, &[], exit_val, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
                 }) || repeat.is_some_and(|rc| {
-                    let exit_val = if mc.method == "any" {
+                    let exit_val = if ident_eq(&mc.method, "any") {
                         Some(true)
-                    } else if mc.method == "all" {
+                    } else if ident_eq(&mc.method, "all") {
                         Some(false)
                     } else {
                         None
@@ -424,6 +430,7 @@ pub(super) fn verify_wait_ready_polling_loop(
         has_read_in_loop: false,
         has_uncond_spin_in_loop: false,
         has_colocated_pair: false,
+        has_unguarded_read_loop: false,
     };
     scan.block(body.block());
 
@@ -439,9 +446,9 @@ pub(super) fn verify_wait_ready_polling_loop(
                 .to_string(),
         );
     }
-    if !scan.has_colocated_pair {
+    if !scan.has_colocated_pair || scan.has_unguarded_read_loop {
         return Err(
-            "انتهاك الانتظار النشط: يجب أن تستدعي `VolatileReg::wait_ready` كلًا من `self.read()` و`core::hint::spin_loop()` داخل نفس الحلقة النشطة القابلة للوصول (وليس في حلقتين منفصلتين)."
+            "انتهاك الانتظار النشط: يجب أن تستدعي `VolatileReg::wait_ready` كلًا من `self.read()` و`core::hint::spin_loop()` على مسار الاستمرار غير المشروط في كل حلقة استطلاع قابلة للوصول (وليس في حلقتين منفصلتين أو حلقة إضافية ميتة)."
                 .to_string(),
         );
     }

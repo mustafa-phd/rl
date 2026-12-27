@@ -246,8 +246,10 @@ impl DrillContract {
         }
         if let Some((trait_name, supertrait)) = state_trait {
             if let Some((prefix, leaf)) = supertrait.rsplit_once("::") {
-                let mod_name = prefix.rsplit("::").next().unwrap_or(prefix).trim();
-                let sealed_trait = leaf.trim();
+                let raw_mod = prefix.rsplit("::").next().unwrap_or(prefix).trim();
+                let mod_name = raw_mod.strip_prefix("r#").unwrap_or(raw_mod);
+                let raw_trait = leaf.trim();
+                let sealed_trait = raw_trait.strip_prefix("r#").unwrap_or(raw_trait);
                 if !mod_name.is_empty() && !sealed_trait.is_empty() {
                     self.rules.push(ContractRule::PrivateModWithPubTrait {
                         mod_name,

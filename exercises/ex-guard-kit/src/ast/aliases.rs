@@ -6,6 +6,22 @@ use syn::{File, UseTree};
 
 use super::walker::{AstEvent, WalkAction, any_in_file, walk_file_prunable};
 
+/// يعيد الاسم المجرّد من بادئة المعرّف الخام (`r#`) دون كسر المعرّفات العادية.
+pub(crate) fn ident_name(ident: &proc_macro2::Ident) -> String {
+    let raw = ident.to_string();
+    if let Some(stripped) = raw.strip_prefix("r#") {
+        stripped.to_owned()
+    } else {
+        raw
+    }
+}
+
+/// يقارن معرّفًا (`proc_macro2::Ident`) باسم متوقّع بعد تجريد بادئة المعرّف الخام (`r#`).
+pub(crate) fn ident_eq(ident: &proc_macro2::Ident, expected: &str) -> bool {
+    let expected = expected.strip_prefix("r#").unwrap_or(expected);
+    ident == expected || ident.to_string().strip_prefix("r#") == Some(expected)
+}
+
 pub(super) fn walk_use_aliases(
     tree: &UseTree,
     parent: Option<&str>,
@@ -13,7 +29,7 @@ pub(super) fn walk_use_aliases(
 ) {
     match tree {
         UseTree::Path(p) => {
-            let seg = p.ident.to_string();
+            let seg = ident_name(&p.ident);
             walk_use_aliases(&p.tree, Some(&seg), aliases);
         }
         UseTree::Group(g) => {
@@ -25,9 +41,9 @@ pub(super) fn walk_use_aliases(
             let target = if r.ident == "self" {
                 parent.map(ToString::to_string)
             } else {
-                Some(r.ident.to_string())
+                Some(ident_name(&r.ident))
             };
-            let alias = r.rename.to_string();
+            let alias = ident_name(&r.rename);
             if let Some(target_name) = target
                 && alias != "_"
                 && alias != target_name
@@ -165,13 +181,13 @@ pub(crate) fn ident_matches_with_aliases(
     target: &str,
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
-    if ident == target {
+    if ident_eq(ident, target) {
         return true;
     }
     if aliases.is_empty() {
         return false;
     }
-    let start = ident.to_string();
+    let start = ident_name(ident);
     alias_resolves_to(&start, target, aliases)
 }
 
@@ -185,7 +201,7 @@ pub(super) fn walk_use_tree_prefix<'ast>(
             && segs
                 .iter()
                 .zip(prefix.iter())
-                .all(|(ident, expected)| *ident == expected)
+                .all(|(ident, expected)| ident_eq(ident, expected))
     };
 
     match tree {
@@ -247,7 +263,7 @@ pub(super) fn walk_use_tree_glob<'ast>(
                 && current
                     .iter()
                     .zip(prefix.iter())
-                    .all(|(ident, expected)| *ident == expected)
+                    .all(|(ident, expected)| ident_eq(ident, expected))
         }
         UseTree::Name(_) | UseTree::Rename(_) => false,
     }
@@ -272,7 +288,7 @@ pub(super) fn use_tree_imports_forbidden_file_inclusion(
 
     match tree {
         UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
+            prefix.push(ident_name(&p.ident));
             let found = use_tree_imports_forbidden_file_inclusion(&p.tree, prefix);
             prefix.pop();
             found
@@ -285,14 +301,14 @@ pub(super) fn use_tree_imports_forbidden_file_inclusion(
             if n.ident == "self" {
                 prefix.last().and_then(|last| match_name(last))
             } else {
-                match_name(&n.ident.to_string())
+                match_name(&ident_name(&n.ident))
             }
         }
         UseTree::Rename(r) => {
             if r.ident == "self" {
                 prefix.last().and_then(|last| match_name(last))
             } else {
-                match_name(&r.ident.to_string())
+                match_name(&ident_name(&r.ident))
             }
         }
         UseTree::Glob(_) => {
@@ -316,7 +332,7 @@ pub(super) fn collect_use_tree_aliases_for_path<'ast>(
             && segs
                 .iter()
                 .zip(target_path.iter())
-                .all(|(ident, expected)| *ident == expected)
+                .all(|(ident, expected)| ident_eq(ident, expected))
     };
 
     match tree {
@@ -335,7 +351,7 @@ pub(super) fn collect_use_tree_aliases_for_path<'ast>(
                 if matches_exact(current)
                     && let Some(last) = current.last()
                 {
-                    let name = last.to_string();
+                    let name = ident_name(last);
                     if !out.contains(&name) {
                         out.push(name);
                     }
@@ -343,7 +359,7 @@ pub(super) fn collect_use_tree_aliases_for_path<'ast>(
             } else {
                 current.push(&n.ident);
                 if matches_exact(current) {
-                    let name = n.ident.to_string();
+                    let name = ident_name(&n.ident);
                     if !out.contains(&name) {
                         out.push(name);
                     }
@@ -357,7 +373,7 @@ pub(super) fn collect_use_tree_aliases_for_path<'ast>(
             }
             if r.ident == "self" {
                 if matches_exact(current) {
-                    let alias = r.rename.to_string();
+                    let alias = ident_name(&r.rename);
                     if !out.contains(&alias) {
                         out.push(alias);
                     }
@@ -365,7 +381,7 @@ pub(super) fn collect_use_tree_aliases_for_path<'ast>(
             } else {
                 current.push(&r.ident);
                 if matches_exact(current) {
-                    let alias = r.rename.to_string();
+                    let alias = ident_name(&r.rename);
                     if !out.contains(&alias) {
                         out.push(alias);
                     }

@@ -7,8 +7,8 @@
 
 use syn::{BinOp, Block, Expr, ExprIf, Member, Stmt};
 
-use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
+use super::super::{ParsedSource, unwrap_transparent_expr};
 use super::const_eval::{
     ConstBoolLookup, ConstBoolScope, bind_const_item_bool_in_lookup,
     bind_local_const_bool_in_lookup, expr_const_bool_in_lookup,
@@ -48,6 +48,7 @@ pub(super) struct TaintQueryConfig<'a> {
     pub(super) strict_pointer_provenance: bool,
     pub(super) require_all_live_branches: bool,
     pub(super) const_bools: ConstBoolLookup<'a>,
+    pub(super) file_source: Option<&'a ParsedSource>,
 }
 
 pub(super) fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
@@ -354,6 +355,7 @@ pub(super) fn expr_referenced_taint_in(
         strict_pointer_provenance: false,
         require_all_live_branches: false,
         const_bools: ConstBoolLookup::Root(const_bools),
+        file_source: None,
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }
@@ -391,6 +393,7 @@ pub(super) fn expr_referenced_taint_must(
         strict_pointer_provenance: false,
         require_all_live_branches: true,
         const_bools: ConstBoolLookup::Root(const_bools),
+        file_source: None,
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }
@@ -400,6 +403,7 @@ pub(super) fn expr_referenced_taint_strict_ptr(
     locals: &TaintScope,
     seed_idents: &[&str],
     const_bools: &ConstBoolScope,
+    file_source: Option<&ParsedSource>,
 ) -> Option<TaintKind> {
     let cfg = TaintQueryConfig {
         source_calls: &[],
@@ -409,6 +413,7 @@ pub(super) fn expr_referenced_taint_strict_ptr(
         strict_pointer_provenance: true,
         require_all_live_branches: true,
         const_bools: ConstBoolLookup::Root(const_bools),
+        file_source,
     };
     find_expr_referenced_taint_in(expr, &TaintLookup::Root(locals), &cfg)
 }

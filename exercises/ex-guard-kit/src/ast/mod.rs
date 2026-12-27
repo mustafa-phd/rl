@@ -54,6 +54,6 @@ pub use taint::{
     walk_reachable_expr,
 };
 
-pub(crate) use aliases::ident_matches_with_aliases;
+pub(crate) use aliases::{ident_eq, ident_matches_with_aliases, ident_name};
 pub(crate) use pat_expr::collect_pat_idents;
 use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};

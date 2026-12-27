@@ -82,7 +82,7 @@ impl<T: Copy> ScopeStack<T> {
     /// يستعلم عن أحدث قيمة مسجّلة للمعرّف في المكدس.
     pub(super) fn lookup(&self, ident: &proc_macro2::Ident) -> Option<T> {
         for (entry_name, value) in self.entries.iter().rev() {
-            if ident == entry_name {
+            if super::ident_eq(ident, entry_name) {
                 return Some(*value);
             }
         }

@@ -223,7 +223,10 @@ where
 }
 
 pub(in crate::ast) fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
-    any_in_expr(expr, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
+    any_in_expr(
+        expr,
+        |ev| matches!(ev, AstEvent::Ident(id) if crate::ast::ident_eq(id, ident)),
+    )
 }
 
 fn expr_call_matches_with_aliases(
@@ -237,7 +240,7 @@ fn expr_call_matches_with_aliases(
     let Some(seg) = ep.path.segments.last() else {
         return false;
     };
-    if seg.ident == callee {
+    if crate::ast::ident_eq(&seg.ident, callee) {
         return true;
     }
     aliases.is_some_and(|map| ident_matches_with_aliases(&seg.ident, callee, map))
@@ -253,7 +256,7 @@ fn count_token_tree_calls_with_aliases(
         let TokenTree::Ident(ident) = tt else {
             continue;
         };
-        let matched = ident == callee
+        let matched = crate::ast::ident_eq(ident, callee)
             || aliases.is_some_and(|map| ident_matches_with_aliases(ident, callee, map));
         if matched {
             let preceded_by_fn =
@@ -277,7 +280,7 @@ fn event_call_count_with_aliases(
 ) -> usize {
     match ev {
         AstEvent::ExprCall(ec) if expr_call_matches_with_aliases(ec, callee, aliases) => 1,
-        AstEvent::ExprMethodCall(mc) if mc.method == callee => 1,
+        AstEvent::ExprMethodCall(mc) if crate::ast::ident_eq(&mc.method, callee) => 1,
         AstEvent::TokenTrees(trees) => count_token_tree_calls_with_aliases(trees, callee, aliases),
         _ => 0,
     }

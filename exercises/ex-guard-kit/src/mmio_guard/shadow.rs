@@ -7,7 +7,7 @@ use syn::{Expr, Item, Type};
 
 use crate::ParsedSource;
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use crate::ast::{FnBody, visit_prod_items};
+use crate::ast::{FnBody, ident_eq, visit_prod_items};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrevToken {
@@ -34,7 +34,7 @@ pub(super) fn stream_emits_shadow_item(tokens: TokenStream, symbols: &[&str]) ->
             }
             TokenTree::Ident(id) => {
                 if matches!(prev, PrevToken::ItemKw | PrevToken::AsKw)
-                    && symbols.iter().any(|&sym| id == sym)
+                    && symbols.iter().any(|&sym| ident_eq(&id, sym))
                 {
                     return true;
                 }
@@ -64,14 +64,14 @@ pub(super) fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[
             return;
         }
         match item {
-            Item::Struct(st) if symbols.iter().any(|&sym| st.ident == sym) => {
+            Item::Struct(st) if symbols.iter().any(|&sym| ident_eq(&st.ident, sym)) => {
                 found = true;
             }
             Item::Enum(en)
                 if en
                     .variants
                     .iter()
-                    .any(|v| symbols.iter().any(|&sym| v.ident == sym)) =>
+                    .any(|v| symbols.iter().any(|&sym| ident_eq(&v.ident, sym))) =>
             {
                 found = true;
             }
@@ -79,7 +79,7 @@ pub(super) fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[
                 let name_matches = mac
                     .ident
                     .as_ref()
-                    .is_some_and(|id| symbols.iter().any(|&sym| id == sym));
+                    .is_some_and(|id| symbols.iter().any(|&sym| ident_eq(id, sym)));
                 if name_matches {
                     found = true;
                     return;
@@ -128,7 +128,7 @@ pub(crate) fn body_has_ufcs_ptr_volatile_call(body: &FnBody<'_>, intrinsic: &str
                     .path
                     .segments
                     .last()
-                    .is_some_and(|seg| seg.ident == intrinsic)
+                    .is_some_and(|seg| ident_eq(&seg.ident, intrinsic))
             {
                 WalkAction::Break
             } else {

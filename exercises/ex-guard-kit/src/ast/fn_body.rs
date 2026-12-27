@@ -8,6 +8,7 @@ use syn::{
     Signature, Type, UnOp, Visibility,
 };
 
+use super::aliases::ident_eq;
 use super::attrs::{attr_matches_unsafe, attr_structurally_eq, parse_expected_outer_attr};
 use super::branchless::is_branchless_select_block;
 use super::generics::{sig_has_hrtb_trait_bound, sig_has_type_param_bounds};
@@ -107,7 +108,7 @@ impl<'a> FnBody<'a> {
             let ty = unwrap_transparent_type(&pat_ty.ty);
             matches!(
                 ty,
-                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == type_name)
+                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| ident_eq(&s.ident, type_name))
             )
         })
     }
@@ -387,18 +388,19 @@ impl<'a> FnBody<'a> {
     pub fn contains_method_call(&self, method_name: &str) -> bool {
         any_in_block(
             self.block,
-            |ev| matches!(ev, AstEvent::ExprMethodCall(mc) if mc.method == method_name),
+            |ev| matches!(ev, AstEvent::ExprMethodCall(mc) if ident_eq(&mc.method, method_name)),
         )
     }
 
     /// يتحقق من وجود ربط متغير أو معامل محلي بالاسم `name` داخل الدالة.
     pub fn has_local_binding(&self, name: &str) -> bool {
-        if self.param_names().iter().any(|p| p == name) {
+        let normalized = name.strip_prefix("r#").unwrap_or(name);
+        if self.param_names().iter().any(|p| p == normalized) {
             return true;
         }
         any_in_block(
             self.block,
-            |ev| matches!(ev, AstEvent::Local(local) if pat_binds_ident(&local.pat, name)),
+            |ev| matches!(ev, AstEvent::Local(local) if pat_binds_ident(&local.pat, normalized)),
         )
     }
 
@@ -450,14 +452,14 @@ impl<'a> FnBody<'a> {
                 ep.path
                     .segments
                     .last()
-                    .is_some_and(|seg| seg.ident == callee)
+                    .is_some_and(|seg| ident_eq(&seg.ident, callee))
                     && call
                         .args
                         .iter()
                         .any(|arg| expr_int_literal(arg) == Some(value))
             }
             AstEvent::ExprMethodCall(call) => {
-                call.method == callee
+                ident_eq(&call.method, callee)
                     && call
                         .args
                         .iter()
@@ -476,7 +478,7 @@ impl<'a> FnBody<'a> {
                     return false;
                 };
                 ep.path.segments.last().is_some_and(|seg| {
-                    seg.ident == callee && path_args_have_const_int(&seg.arguments, value)
+                    ident_eq(&seg.ident, callee) && path_args_have_const_int(&seg.arguments, value)
                 })
             }
             AstEvent::ExprMethodCall(call) => {
