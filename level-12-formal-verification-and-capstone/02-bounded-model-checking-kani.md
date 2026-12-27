@@ -14,9 +14,9 @@
 fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
     if d == 0 { None } else if n == 0 { Some(0) } else { Some(1 + (n - 1) / d) }
 }
-
 fn main() -> Result<(), &'static str> {
-    let (n, d) = (u32::MAX, 2u32); // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
+    let n = u32::MAX; // مثال مضاد يكتشفه Kani فورًا ضد (n + d - 1) / d
+    let d = 2u32;
     let naive_overflow = n.checked_add(d - 1).is_none();
     let safe_result = ceil_div_u32(n, d).ok_or("unexpected division by zero")?;
     assert!(naive_overflow && ceil_div_u32(10, 0).is_none() && ceil_div_u32(0, 7) == Some(0));
@@ -60,7 +60,8 @@ fn main() -> Result<(), &'static str> {
 #[cfg(kani)]
 #[kani::proof]
 fn prove_ceil_div_all_u32() {
-    let (n, d): (u32, u32) = (kani::any(), kani::any());
+    let n: u32 = kani::any();
+    let d: u32 = kani::any();
     match ceil_div_u32(n, d) {
         None => assert_eq!(d, 0),
         Some(q) => {
@@ -83,10 +84,13 @@ fn prove_ceil_div_all_u32() {
 #[kani::proof]
 #[kani::unwind(9)]
 fn prove_bounded_sum() {
-    let (arr, n): ([u8; 8], usize) = (kani::any(), kani::any());
+    let arr: [u8; 8] = kani::any();
+    let n: usize = kani::any();
     kani::assume(n <= arr.len());
     let mut sum: u16 = 0;
-    for i in 0..n { sum += u16::from(arr[i]); }
+    for i in 0..n {
+        sum += u16::from(arr[i]);
+    }
     assert!(sum <= (n as u16) * 255);
 }
 ```
@@ -116,7 +120,8 @@ fn prove_bounded_sum() {
 #[cfg(kani)]
 #[kani::proof]
 fn prove_discount_with_reachability() {
-    let (price, tier): (u32, u8) = (kani::any(), kani::any());
+    let price: u32 = kani::any();
+    let tier: u8 = kani::any();
     kani::assume(price <= 100_000 && tier <= 2);
     let final_price = match tier {
         0 => price,
@@ -135,16 +140,29 @@ fn prove_discount_with_reachability() {
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
-#[derive(Clone, Copy)] struct PacketHeader(u8, u16);
+#[derive(Clone, Copy)]
+struct PacketHeader(u8, u16);
 #[cfg(kani)]
 impl kani::Arbitrary for PacketHeader {
     fn any() -> Self {
-        let (version, payload_len): (u8, u16) = (kani::any(), kani::any());
+        let version: u8 = kani::any();
+        let payload_len: u16 = kani::any();
         kani::assume((version == 1 || version == 2) && payload_len <= 1400);
         Self(version, payload_len)
     }
 }
-#[cfg(kani)] #[kani::proof]
+```
+
+**شرح خطوةً بخطوة:**
+1. تحصر `impl kani::Arbitrary` ثوابت `PacketHeader` (`version` يساوي 1 أو 2 و `payload_len <= 1400`) في موضع واحد مركزي.
+2. يولّد `kani::any()` لكل حقل قيمةً رمزيةً ثم يقيّدها `kani::assume` قبل إرجاع الترويسة الصالحة.
+
+ثم نستدعي `kani::any()` مباشرةً في حزمة البرهان للتحقق من سقف `MTU`:
+
+```rust
+// [أداة: يتطلب cargo-kani و PacketHeader أعلاه — شغّله عبر `cargo kani`]
+#[cfg(kani)]
+#[kani::proof]
 fn prove_header_mtu() {
     let hdr: PacketHeader = kani::any();
     assert!(usize::from(hdr.1) + 20 <= 1500);
@@ -152,9 +170,8 @@ fn prove_header_mtu() {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحصر `impl kani::Arbitrary` ثوابت `PacketHeader` (`version` يساوي 1 أو 2 و `payload_len <= 1400`) في موضع واحد مركزي.
-2. تستدعي أي حزمة برهان لاحقة `let hdr: PacketHeader = kani::any();` فتحصل على ترويسة رمزية صالحة دون تكرار شروط `assume`.
-3. يبرهن `assert!` أن مجموع الحمولة والترويسة (20 بايتًا) لا يتجاوز سقف **وحدة الإرسال القصوى (`MTU`)** (`1500`) لأي ترويسة صالحة.
+1. تستدعي الحزمة `let hdr: PacketHeader = kani::any();` فتحصل على ترويسة رمزية صالحة دون تكرار شروط `assume`.
+2. يبرهن `assert!` أن مجموع الحمولة والترويسة (20 بايتًا) لا يتجاوز سقف **وحدة الإرسال القصوى (`MTU`)** (`1500`) لأي ترويسة صالحة.
 
 ---
 
@@ -291,12 +308,12 @@ fn fetch_entropy_from_os() -> u64 {
 fn symbolic_entropy_stub() -> u64 {
     kani::any() // تقريب فوقي: يمثّل أي قيمة u64 ممكنة!
 }
-#[cfg(kani)] #[kani::proof]
+#[cfg(kani)]
+#[kani::proof]
 #[kani::stub(fetch_entropy_from_os, symbolic_entropy_stub)]
 fn prove_nonce_framing() {
     let nonce = fetch_entropy_from_os();
-    let tag = nonce ^ 0x5A5A_5A5A_5A5A_5A5A;
-    assert_eq!(tag ^ 0x5A5A_5A5A_5A5A_5A5A, nonce);
+    assert_eq!((nonce ^ 0x5A5A_5A5A_5A5A_5A5A) ^ 0x5A5A_5A5A_5A5A_5A5A, nonce);
 }
 ```
 

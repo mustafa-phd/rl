@@ -167,16 +167,16 @@ impl HmacVault {
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
-use rustls::{sign::Signer, SignatureScheme};
-#[derive(Debug)] struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
-impl Signer for Pkcs11Key {
+#[derive(Debug)]
+struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
+impl rustls::sign::Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
         s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
-    fn scheme(&self) -> SignatureScheme {
-        SignatureScheme::ED25519
+    fn scheme(&self) -> rustls::SignatureScheme {
+        rustls::SignatureScheme::ED25519
     }
 }
 ```
@@ -311,16 +311,16 @@ impl RateLimitedHsm {
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
 use cryptoki::{object::ObjectHandle, session::Session};
-use rustls::{sign::Signer, SignatureScheme};
-#[derive(Debug, Clone)] struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
-impl Signer for Pkcs11Key {
+#[derive(Debug, Clone)]
+struct Pkcs11Key(std::sync::Arc<std::sync::Mutex<Session>>, ObjectHandle);
+impl rustls::sign::Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let s = self.0.lock().map_err(|_| rustls::Error::General("lock".into()))?;
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
         s.sign(&mech, self.1, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
-    fn scheme(&self) -> SignatureScheme {
-        SignatureScheme::ED25519
+    fn scheme(&self) -> rustls::SignatureScheme {
+        rustls::SignatureScheme::ED25519
     }
 }
 ```

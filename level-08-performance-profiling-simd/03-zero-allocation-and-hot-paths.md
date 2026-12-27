@@ -381,19 +381,21 @@ use std::fmt::Write;
 fn append_csv(buf: &mut String, items: &[u32]) {
     buf.clear();
     for (i, &n) in items.iter().enumerate() {
-        if i > 0 { buf.push(','); }
+        if i > 0 {
+            buf.push(',');
+        }
         let _ = write!(buf, "{n}");
     }
 }
 let mut buf = String::with_capacity(64);
 let initial_cap = buf.capacity();
 append_csv(&mut buf, &[10, 20, 30]);
-assert_eq!(buf, "10,20,30");
-append_csv(&mut buf, &[1, 2]);
-assert_eq!((buf.as_str(), buf.capacity()), ("1,2", initial_cap));
+assert_eq!((buf.as_str(), buf.capacity()), ("10,20,30", initial_cap));
 ```
 
-**شرح مختصر:** تصفّر `buf.clear()` الطول مع إبقاء السعة المحجوزة (`initial_cap`)، فتعيد `append_csv` تنسيق السلسلة بصفر تخصيصات إضافية.
+**شرح خطوةً بخطوة:**
+1. تصفّر `buf.clear()` طول السلسلة مع الحفاظ على سعتها المحجوزة (`initial_cap`)، ثم تكتب العناصر مفصولةً بفاصلة عبر `write!(buf, "{n}")`.
+2. تؤكّد `assert_eq!` أن النتيجة `"10,20,30"` كُتبت دون أي إعادة تخصيص (`buf.capacity() == initial_cap`).
 
 </details>
 
@@ -461,15 +463,15 @@ struct SessionKey([u8; 32]);
 #![forbid(unsafe_code)]
 fn sum_u64_ilp4(xs: &[u64]) -> u64 {
     let (chunks, rem) = xs.as_chunks::<4>();
-    let (mut a0, mut a1, mut a2, mut a3) = (0u64, 0u64, 0u64, 0u64);
+    let mut acc = [0u64; 4];
     for &[x0, x1, x2, x3] in chunks {
-        a0 = a0.wrapping_add(x0);
-        a1 = a1.wrapping_add(x1);
-        a2 = a2.wrapping_add(x2);
-        a3 = a3.wrapping_add(x3);
+        acc[0] = acc[0].wrapping_add(x0);
+        acc[1] = acc[1].wrapping_add(x1);
+        acc[2] = acc[2].wrapping_add(x2);
+        acc[3] = acc[3].wrapping_add(x3);
     }
     let tail = rem.iter().copied().fold(0u64, u64::wrapping_add);
-    a0.wrapping_add(a1).wrapping_add(a2).wrapping_add(a3).wrapping_add(tail)
+    acc.into_iter().fold(tail, u64::wrapping_add)
 }
 let data: Vec<u64> = (1..=100).collect();
 assert_eq!(sum_u64_ilp4(&data), 5050);

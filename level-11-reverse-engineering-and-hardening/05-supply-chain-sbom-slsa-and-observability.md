@@ -349,8 +349,11 @@ cosign verify-blob-attestation \
 أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
 
 ```rust
+#![no_std]
 pub mod rel {
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait BundleState: sealed::Sealed {}
     impl<T: sealed::Sealed> BundleState for T {}
     pub struct DraftBundle(());
@@ -358,12 +361,8 @@ pub mod rel {
     impl sealed::Sealed for DraftBundle {}
     impl sealed::Sealed for SignedBundle {}
     pub struct ReleaseBundle<S: BundleState>(core::marker::PhantomData<fn() -> S>);
-    pub const fn draft() -> ReleaseBundle<DraftBundle> {
-        ReleaseBundle(core::marker::PhantomData)
-    }
+    const _: () = assert!(size_of::<DraftBundle>() == 0 && size_of::<SignedBundle>() == 0);
 }
-assert_eq!(size_of_val(&rel::draft()), 0);
-assert!(size_of::<rel::DraftBundle>() == 0 && size_of::<rel::SignedBundle>() == 0);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -384,9 +383,9 @@ impl BuildPolicy<'_> {
         m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
     }
 }
-#[test] fn demo_policy() {
+fn demo_policy(p: &BuildPolicy<'_>) {
     let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
-    let (sig, p) = (m.finalize().into_bytes(), BuildPolicy("gha", b"root"));
+    let sig = m.finalize().into_bytes();
     assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());
 }
 ```

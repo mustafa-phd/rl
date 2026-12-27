@@ -255,7 +255,9 @@ println!("hardened frame parser + fuzz regressions ok");
 // hardened frame parser + fuzz regressions ok
 ```
 
-**شرح مختصر:** تفرض `parse_frame_safe` سقف `1024` بايت وتستخدم `split_at_checked` لرفض العيّنات المبتورة أو المتضخمة بـ `None` بلا أي `panic!`.
+**شرح خطوةً بخطوة:**
+1. تقتطع `parse_frame_safe` بايتَي الطول بـ `split_at_checked(2)?` وتقرأ `len` ثم ترفض أي طول يتجاوز السقف `1024` بايتًا بإرجاع `None`.
+2. تقتطع الحمولة عبر `rest.split_at_checked(usize::from(len))?` فترفض العيّنات المبتورة أو المتضخمة بأمان وتقبل الإطار الصالح `[0x00, 0x02, 0xAA, 0xBB]` دون أي `panic!`.
 
 </details>
 

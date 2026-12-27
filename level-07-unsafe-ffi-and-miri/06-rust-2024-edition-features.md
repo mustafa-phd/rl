@@ -235,7 +235,9 @@ println!("updated={updated:#06b}, observed={observed:#06b}");
 // updated=0b0110, observed=0b0110
 ```
 
-**شرح مختصر:** تحصر `toggle_flag_bit` عملية فكّ الإشارة داخل كتلة `unsafe` صريحة، بينما يشتق `&raw mut` و`&raw const` المؤشّرات الخام بلا مراجع وسيطة.
+**شرح خطوةً بخطوة:**
+1. تحصر `toggle_flag_bit` عملية فكّ الإشارة والتعديل `*flags ^= mask` داخل كتلة `unsafe` صريحة امتثالًا لقواعد `unsafe_op_in_unsafe_fn` في Rust 2024.
+2. يشتق المستدعي مؤشّرات خامًا عبر `&raw mut reg` للتعديل و`&raw const reg` للقراءة دون إنشاء مراجع وسيطة، فتتحوّل القيمة من `0b0101` إلى `0b0110`.
 
 </details>
 

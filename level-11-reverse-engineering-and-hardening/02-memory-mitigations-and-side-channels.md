@@ -282,7 +282,8 @@ fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
     *b ^= diff;
 }
 
-let (mut x, mut y) = (11, 22);
+let mut x = 11;
+let mut y = 22;
 ct_swap(false, &mut x, &mut y);
 assert_eq!((x, y), (11, 22));
 ct_swap(true, &mut x, &mut y);
@@ -290,6 +291,10 @@ assert_eq!((x, y), (22, 11));
 println!("ct_swap verified");
 // ct_swap verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `ct_swap` قناعًا بتّيًا عبر `0u64.wrapping_sub(black_box(cond as u64))` فتُنتج `0` عند `false` و`u64::MAX` عند `true` دون أي تفرّع شرطي `if`.
+2. تطبّق `^= diff` على `*a` و`*b` لتبديل القيمتين عند `true` وإبقائهما دون تغيير عند `false`، ثم تتحقّق الاختبارات من الحالتين.
 
 > **تنبيه إنتاجي:** في الإنتاج اعتمد `subtle::Choice` و`ConditionallySelectable::conditional_swap` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 

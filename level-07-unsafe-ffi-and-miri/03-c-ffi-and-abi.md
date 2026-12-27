@@ -231,6 +231,10 @@ println!("ok={}", ffi_invoke_callback(Some(double_ok), 21));
 // ok=42
 ```
 
+**شرح خطوةً بخطوة:**
+1. يقبل `ffi_invoke_callback` ردّ نداء اختياري من نوع `extern "C-unwind" fn(c_int) -> c_int` ويرفض المؤشّر الصفري (`None`) بإرجاع `-1` فورًا.
+2. يغلّف `catch_unwind(AssertUnwindSafe(|| func(v)))` تنفيذ ردّ النداء فيعيد نتيجته (`42`) عند النجاح أو يحوّل أي ذعر إلى رمز الخطأ `-2` دون إجهاض العملية.
+
 أما عند وقوع ذعر داخل ردّ النداء **`panic_cb`**، فيمرّ التفريغ عبر `extern "C-unwind"` ليحتويه `catch_unwind` ويحوّله إلى رمز الخطأ `-2` (`FFI_ERR_PANIC`):
 
 ```rust
@@ -361,7 +365,9 @@ let mut res: c_int = 0;
 assert_eq!((unsafe { rust_add_checked(10, 32, &raw mut res) }, res), (0, 42));
 ```
 
-**شرح مختصر:** تتحقّق `rust_add_checked` من `is_null()` و`is_aligned()` وتحتوي أي ذعر بـ `catch_unwind` قبل كتابة المجموع عبر `out.write(sum)`.
+**شرح خطوةً بخطوة:**
+1. تتحقّق `rust_add_checked` من عدم صفرية المؤشّر `out.is_null()` ومحاذاته `out.is_aligned()` ومن عدم فيضان الجمع عبر `a.checked_add(b)`، وتعيد رموز خطأ صريحة (`-1`، `-4`، `-3`) قبل أي كتابة.
+2. تحتجز `catch_unwind` أي ذعر محتمل وتكتب الناتج عبر `out.write(sum)` (لتفادي تشغيل `Drop` على قيمة غير مهيّأة) ثم تُعيد `0` عند النجاح.
 
 </details>
 

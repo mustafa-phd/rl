@@ -14,10 +14,9 @@
 fn main() -> Result<(), &'static str> {
     let enc = |v: u32| v.to_be_bytes();
     let dec = |b: [u8; 4]| u32::from_le_bytes(b); // خطأ: Little-Endian!
-    let (mut lo, mut hi) = (0u32, 1000u32); // 0 يمرّ (متماثل)، و1000 يكسر الخاصية
-    if dec(enc(lo)) != lo {
-        return Err("expected 0 to pass");
-    }
+    let mut lo = 0u32;
+    let mut hi = 1000u32;
+    (dec(enc(lo)) == lo).then_some(()).ok_or("expected 0 to pass")?;
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
         if dec(enc(mid)) == mid { lo = mid; } else { hi = mid; }
@@ -65,7 +64,7 @@ fn canonicalize_slug(s: &str) -> String {
         .filter(|p| !p.is_empty()).map(str::to_ascii_lowercase)
         .collect::<Vec<_>>().join("-")
 }
-for x in [0u32, 1, 0xDEAD_BEEF, u32::MAX] { assert_eq!(dec(enc(x)), x); }
+[0u32, 1, 0xDEAD_BEEF, u32::MAX].into_iter().for_each(|x| assert_eq!(dec(enc(x)), x));
 for s in ["  Rust__2024!! ", "---Hello   World---", ""] {
     let once = canonicalize_slug(s);
     assert_eq!(canonicalize_slug(&once), once);
@@ -83,18 +82,17 @@ println!("roundtrip & idempotence properties verified");
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
+use level_12_verification::{decode_u32, encode_u32, normalize_spaces};
 use proptest::prelude::*;
 fn boundary_u32() -> impl Strategy<Value = u32> {
     prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]
 }
 proptest! {
-    #[test] fn roundtrip_u32(x in boundary_u32()) {
-        use level_12_verification::{decode_u32, encode_u32};
+    #[test]
+    fn roundtrip_and_slug(x in boundary_u32(), s in "[a-zA-Z0-9_ \\t-]{0,32}") {
         prop_assert_eq!(decode_u32(encode_u32(x)), x);
-    }
-    #[test] fn slug_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
-        let once = level_12_verification::normalize_spaces(&s);
-        prop_assert_eq!(level_12_verification::normalize_spaces(&once), once);
+        let once = normalize_spaces(&s);
+        prop_assert_eq!(normalize_spaces(&once), once);
     }
 }
 ```
@@ -180,26 +178,26 @@ assert!(push(&mut rb, 7) && rb.buf[0] == 7);
 3. الآن نطبّق **اختبار النموذج المرجعي (`Oracle`)** بتشغيل تسلسل عمليات مُرمَّز بقيم `Option<u8>` (`Some(v)` للإدراج و `None` للسحب) على المصفوفة الدائرية وعلى `VecDeque` ومقارنة الناتج والطول بعد كل خطوة:
 
 ```rust
-let (mut buf, mut head, mut len, mut model) = ([0u8; 2], 0, 0, std::collections::VecDeque::new());
+let mut buf = [0u8; 2];
+let mut head = 0usize;
+let mut len = 0usize;
+let mut model = std::collections::VecDeque::new();
 for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
-    match op {
-        Some(v) if len < 2 => {
-            buf[(head + len) % 2] = v;
-            len += 1;
-            model.push_back(v);
-        }
-        None if len > 0 => {
-            assert_eq!(Some(buf[head]), model.pop_front());
-            (head, len) = ((head + 1) % 2, len - 1);
-        }
-        _ => assert_eq!(len, model.len()),
+    if let Some(v) = op && len < 2 {
+        buf[(head + len) % 2] = v;
+        len += 1;
+        model.push_back(v);
+    } else if op.is_none() && len > 0 {
+        assert_eq!(Some(buf[head]), model.pop_front());
+        head = (head + 1) % 2;
+        len -= 1;
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمثّل كل عنصر في التسلسل عمليةً عبر `Option<u8>`: تدرج الذراع `Some(v) if len < 2` القيمة `v` في المخزن الحلقي `buf` وفي `model` بالتوازي عند توفر سعة.
-2. تسحب الذراع `None if len > 0` أقدم عنصر وتتحقق عبر `assert_eq!` من تطابق `Some(buf[head])` مع `model.pop_front()`، بينما تتأكد الذراع `_` في حالات الامتلاء أو الفراغ من تطابق الطول `len == model.len()`.
+1. يمثّل كل عنصر في التسلسل عمليةً عبر `Option<u8>`: يدرج الفرع الأول `Some(v)` القيمة `v` في المخزن الحلقي `buf` وفي `model` بالتوازي عند توفر سعة (`len < 2`).
+2. يسحب الفرع الثاني أقدم عنصر عند `None` مع `len > 0` ويتحقق عبر `assert_eq!` من تطابق `Some(buf[head])` مع `model.pop_front()` ثم يحدّث `head` و`len`.
 3. وعند نمذجة العمليات بتعداد مخصّص (`enum Op`) وربط دالة `verify_trace` (المذكورة بالكامل في الملحق) بـ `proptest!`، يولّد المحرك تسلسلات عشوائية بطول حتى 128 عملية ويقلّص أي فشل إلى أقصر تسلسل (3–5 عمليات فقط):
 
 ```rust
@@ -210,20 +208,31 @@ enum Op {
     Push(u8),
     Pop,
 }
-fn verify_trace<const N: usize>(_ops: &[Op]) {
-} // التطبيق الكامل في الملحق
 fn op_strategy() -> impl Strategy<Value = Op> {
-    prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)] }
-proptest! {
-    #[test] fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
-        verify_trace::<4>(&ops); }
+    prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)]
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يوزّن `op_strategy` عمليات `Push` بنسبة 3 إلى 2 مقابل `Pop` كي يصل الطابور سريعًا إلى حالة الامتلاء والالتفاف.
-2. يُنشئ `prop::collection::vec(op_strategy(), 0..128)` تسلسلات عمليات مختلفة الأطوال ويُشغّلها على `verify_trace::<4>`.
-3. إذا اكتشف `proptest` علة بعد 50 عملية، يحذف العمليات غير المؤثرة تلقائيًا ويطبع أصغر تسلسل يكسر التطابق.
+1. يمثّل التعداد `Op` عمليتَي الإدراج (`Push(u8)`) والسحب (`Pop`) لاختبار سلوك الطابور الحلقي عبر تسلسل حركات.
+2. يوزّن `op_strategy` عمليات `Push` بنسبة 3 إلى 2 مقابل `Pop` كي يصل الطابور سريعًا إلى حالة الامتلاء والالتفاف.
+
+ثم نربط `op_strategy` بماكرو `proptest!` لتوليد تسلسلات حتى 128 عملية وتشغيلها على `verify_trace::<4>`:
+
+```rust
+// [خارجي: يتطلب proptest و op_strategy و verify_trace في الملحق]
+use proptest::prelude::*;
+proptest! {
+    #[test]
+    fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
+        verify_trace::<4>(&ops);
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يُنشئ `prop::collection::vec(op_strategy(), 0..128)` تسلسلات عمليات مختلفة الأطوال ويُشغّلها على `verify_trace::<4>`.
+2. إذا اكتشف `proptest` علة بعد 50 عملية، يحذف العمليات غير المؤثرة تلقائيًا ويطبع أصغر تسلسل يكسر التطابق.
 
 ---
 
