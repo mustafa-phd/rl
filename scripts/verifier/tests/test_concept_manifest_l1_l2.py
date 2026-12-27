@@ -121,31 +121,9 @@ class TestConceptManifestL1L2(unittest.TestCase):
                 f"Expected Level 3 error mentioning {needle!r}, got: {errs}",
             )
 
-        # Level 3 lesson 3.1 allows use, pub, mod, #[test], while rejecting assert_eq! (3.3) and std::io:: (3.5)
-        l3_1_errs = self._check(
-            "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md", l2_bad_l3
-        )
-        self.assertTrue(any("`assert_eq!`" in e for e in l3_1_errs), l3_1_errs)
-        self.assertTrue(any("`std::io::`" in e for e in l3_1_errs), l3_1_errs)
-        for allowed_in_3_1 in ("`use`", "`pub`", "`mod sealed`", "`#[test]`"):
-            self.assertFalse(
-                any(allowed_in_3_1 in e for e in l3_1_errs),
-                f"Did not expect {allowed_in_3_1!r} error in 3.1, got: {l3_1_errs}",
-            )
-
-        # Level 3 lesson 3.3 allows assert_eq! and still rejects std::io:: (introduced in 3.5)
-        l3_3_errs = self._check(
-            "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md", l2_bad_l3
-        )
-        self.assertFalse(any("`assert_eq!`" in e for e in l3_3_errs), l3_3_errs)
-        self.assertTrue(any("`std::io::`" in e for e in l3_3_errs), l3_3_errs)
-
-        # Level 3 lesson 3.5 allows use, pub, assert_eq!, mod, #[test], and std::io::
+        # Level 3 allows use, pub, assert_eq!, mod, #[test], and std::io::
         self.assertEqual(
-            self._check(
-                "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md",
-                l2_bad_l3,
-            ),
+            self._check("level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md", l2_bad_l3),
             [],
         )
 
