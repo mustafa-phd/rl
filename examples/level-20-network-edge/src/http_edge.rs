@@ -1,0 +1,411 @@
+//! وحدة الدرس 20.4: بروتوكولات `HTTP/1.1` و`HTTP/2` و`HTTP/3`، الوسيط العكسي، وموازن الأحمال.
+//!
+//! تتضمن:
+//! - مدقّق تأطير `HTTP/1.1` صارم وفق `RFC 9112` يرفض تضارب `Content-Length` و`Transfer-Encoding` (`CL.TE`/`TE.CL`).
+//! - حارس `HTTP/2` ضد هجوم إعادة التعيين السريع (`Rapid Reset` / `RST_STREAM` DoS) وسقف التدفقات المتزامنة.
+//! - مطهّر الوسيط العكسي لتجريد ترويسات القفزة الواحدة (`Hop-by-Hop`) وبناء `Forwarded`/`X-Forwarded-For`
+//!   عبر حدود وسطاء موثوقين صريحة فقط.
+//! - موازن أحمال طبقة 7 (`L7`) يدعم اختيار «قوة خيارين» (`P2C`) وحلقة التجزئة المتسقة (`SHA-256`)،
+//!   وفحص الصحة، وطرد الشواذ (`Outlier Ejection`)، والتصريف الهادئ (`Graceful Draining`).
+
+use crate::ip_link::Ipv4Cidr;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use thiserror::Error;
+
+/// ترويسات القفزة الواحدة الواجب تجريدها عند الوسيط العكسي (RFC 9110 §7.6.1).
+const HOP_BY_HOP_HEADERS: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// أخطاء حافة `HTTP` والوسيط العكسي وموازن الأحمال.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum HttpEdgeError {
+    #[error("ambiguous HTTP/1.1 framing: both Content-Length and Transfer-Encoding present")]
+    ConflictingFramingHeaders,
+    #[error("multiple Content-Length headers with conflicting values")]
+    DuplicateContentLength,
+    #[error("invalid Content-Length value `{value}`")]
+    InvalidContentLength { value: String },
+    #[error("unsupported or malformed Transfer-Encoding `{value}`")]
+    InvalidTransferEncoding { value: String },
+    #[error("HTTP/2 MAX_CONCURRENT_STREAMS limit ({limit}) exceeded")]
+    MaxConcurrentStreamsExceeded { limit: u32 },
+    #[error("HTTP/2 rapid RST_STREAM abuse detected ({resets} resets in window)")]
+    Http2RapidResetAbuse { resets: u32 },
+    #[error("no healthy backend available for load balancing")]
+    NoHealthyBackend,
+}
+
+/// نتيجة تأطير جسم طلب `HTTP/1.1` بعد التحقق الصارم.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Http1BodyFraming {
+    Empty,
+    ContentLength(u64),
+    Chunked,
+}
+
+/// يتحقق بصرامة من ترويسات تأطير `HTTP/1.1` (`RFC 9112` §6.3) لمنع تهريب الطلبات (`CL.TE`/`TE.CL`).
+pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFraming, HttpEdgeError> {
+    let mut content_length: Option<u64> = None;
+    let mut has_chunked = false;
+
+    for &(raw_name, raw_value) in headers {
+        if raw_name.eq_ignore_ascii_case("transfer-encoding") {
+            let trimmed = raw_value.trim();
+            if !trimmed.eq_ignore_ascii_case("chunked") {
+                return Err(HttpEdgeError::InvalidTransferEncoding {
+                    value: trimmed.to_string(),
+                });
+            }
+            has_chunked = true;
+        } else if raw_name.eq_ignore_ascii_case("content-length") {
+            let trimmed = raw_value.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(HttpEdgeError::InvalidContentLength {
+                    value: trimmed.to_string(),
+                });
+            }
+            let parsed =
+                trimmed
+                    .parse::<u64>()
+                    .map_err(|_| HttpEdgeError::InvalidContentLength {
+                        value: trimmed.to_string(),
+                    })?;
+            if let Some(prev) = content_length
+                && prev != parsed
+            {
+                return Err(HttpEdgeError::DuplicateContentLength);
+            }
+            content_length = Some(parsed);
+        }
+    }
+
+    if has_chunked && content_length.is_some() {
+        return Err(HttpEdgeError::ConflictingFramingHeaders);
+    }
+    if has_chunked {
+        Ok(Http1BodyFraming::Chunked)
+    } else if let Some(len) = content_length {
+        Ok(Http1BodyFraming::ContentLength(len))
+    } else {
+        Ok(Http1BodyFraming::Empty)
+    }
+}
+
+/// حارس بروتوكول `HTTP/2` لفرض `MAX_CONCURRENT_STREAMS` وكشف هجوم `Rapid Reset` (`RST_STREAM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Http2ResetGuard {
+    max_concurrent_streams: u32,
+    active_streams: u32,
+    max_resets_per_window: u32,
+    window_secs: u64,
+    window_start_sec: u64,
+    resets_in_window: u32,
+}
+
+impl Http2ResetGuard {
+    pub const fn new(
+        max_concurrent_streams: u32,
+        max_resets_per_window: u32,
+        window_secs: u64,
+    ) -> Self {
+        Self {
+            max_concurrent_streams,
+            active_streams: 0,
+            max_resets_per_window,
+            window_secs: if window_secs == 0 { 1 } else { window_secs },
+            window_start_sec: 0,
+            resets_in_window: 0,
+        }
+    }
+
+    pub const fn active_streams(&self) -> u32 {
+        self.active_streams
+    }
+
+    /// يفتح تدفقًا جديدًا بعد التأكد من عدم تجاوز `MAX_CONCURRENT_STREAMS`.
+    pub fn on_stream_open(&mut self) -> Result<(), HttpEdgeError> {
+        if self.active_streams >= self.max_concurrent_streams {
+            return Err(HttpEdgeError::MaxConcurrentStreamsExceeded {
+                limit: self.max_concurrent_streams,
+            });
+        }
+        self.active_streams += 1;
+        Ok(())
+    }
+
+    /// يغلق تدفقًا بشكل طبيعي (`END_STREAM`).
+    pub fn on_stream_complete(&mut self) {
+        self.active_streams = self.active_streams.saturating_sub(1);
+    }
+
+    /// يعالج إطار `RST_STREAM` ويرفض الاتصال بـ `GOAWAY` عند تجاوز سقف الإلغاءات السريعة.
+    pub fn on_rst_stream(&mut self, now_sec: u64) -> Result<(), HttpEdgeError> {
+        self.active_streams = self.active_streams.saturating_sub(1);
+        if now_sec.saturating_sub(self.window_start_sec) >= self.window_secs {
+            self.window_start_sec = now_sec;
+            self.resets_in_window = 0;
+        }
+        self.resets_in_window = self.resets_in_window.saturating_add(1);
+        if self.resets_in_window > self.max_resets_per_window {
+            return Err(HttpEdgeError::Http2RapidResetAbuse {
+                resets: self.resets_in_window,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// مطهّر الوسيط العكسي: يجرد ترويسات القفزة الواحدة ويبني `X-Forwarded-For`/`Forwarded`
+/// بالاعتماد على حدود وسطاء موثوقين صريحة (`trusted_proxies`).
+#[derive(Debug, Clone)]
+pub struct ReverseProxySanitizer {
+    trusted_proxies: Vec<Ipv4Cidr>,
+}
+
+impl ReverseProxySanitizer {
+    pub fn new(trusted_proxies: Vec<Ipv4Cidr>) -> Self {
+        Self { trusted_proxies }
+    }
+
+    pub fn is_trusted_peer(&self, peer_ip: Ipv4Addr) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|cidr| cidr.contains(peer_ip))
+    }
+
+    /// يطهر ترويسات الطلب القادم من `peer_ip` لإرساله إلى الخادم الخلفي.
+    ///
+    /// - يجرد جميع ترويسات القفزة الواحدة وأي ترويسة مذكورة داخل `Connection`.
+    /// - إذا لم يكن `peer_ip` ضمن `trusted_proxies`، يتجاهل أي `X-Forwarded-For`/`Forwarded`
+    ///   واردة من العميل ويكتب عنوان `peer_ip` وحده.
+    pub fn sanitize_request_headers(
+        &self,
+        peer_ip: Ipv4Addr,
+        incoming: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        let mut dynamic_hop_by_hop: Vec<String> = Vec::new();
+        for (name, val) in incoming {
+            if name.eq_ignore_ascii_case("connection") {
+                for token in val.split(',') {
+                    let t = token.trim().to_ascii_lowercase();
+                    if !t.is_empty() {
+                        dynamic_hop_by_hop.push(t);
+                    }
+                }
+            }
+        }
+
+        let peer_trusted = self.is_trusted_peer(peer_ip);
+        let mut prior_xff: Option<String> = None;
+        let mut cleaned = Vec::with_capacity(incoming.len() + 2);
+
+        for (name, val) in incoming {
+            let lower = name.to_ascii_lowercase();
+            if HOP_BY_HOP_HEADERS.contains(&lower.as_str())
+                || dynamic_hop_by_hop.iter().any(|h| h == &lower)
+            {
+                continue;
+            }
+            if lower == "x-forwarded-for" {
+                if peer_trusted && !val.trim().is_empty() {
+                    prior_xff = Some(val.trim().to_string());
+                }
+                continue;
+            }
+            if lower == "forwarded" {
+                continue;
+            }
+            cleaned.push((name.clone(), val.clone()));
+        }
+
+        let new_xff = match prior_xff {
+            Some(prev) => format!("{prev}, {peer_ip}"),
+            None => peer_ip.to_string(),
+        };
+        cleaned.push(("X-Forwarded-For".to_string(), new_xff));
+        cleaned.push(("Forwarded".to_string(), format!("for={peer_ip}")));
+        cleaned
+    }
+}
+
+/// حالة خادم خلفي في موازن الأحمال.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendState {
+    Healthy,
+    Draining,
+    Ejected,
+}
+
+/// عقدة خادم خلفي داخل موازن أحمال طبقة 7.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendNode {
+    pub id: String,
+    pub state: BackendState,
+    pub inflight: u32,
+    pub consecutive_failures: u32,
+}
+
+impl BackendNode {
+    pub fn healthy(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            state: BackendState::Healthy,
+            inflight: 0,
+            consecutive_failures: 0,
+        }
+    }
+}
+
+/// موازن أحمال طبقة 7 يدعم `Power of Two Choices (P2C)` والتجزئة المتسقة (`Consistent Hash Ring`)
+/// وطرد الشواذ (`Outlier Ejection`) والتصريف الهادئ (`Graceful Draining`).
+#[derive(Debug, Clone)]
+pub struct L7LoadBalancer {
+    backends: Vec<BackendNode>,
+    outlier_threshold: u32,
+    virtual_nodes: u32,
+    ring: BTreeMap<u64, usize>,
+}
+
+impl L7LoadBalancer {
+    pub fn new(backends: Vec<BackendNode>, outlier_threshold: u32, virtual_nodes: u32) -> Self {
+        let mut lb = Self {
+            backends,
+            outlier_threshold: outlier_threshold.max(1),
+            virtual_nodes: virtual_nodes.max(1),
+            ring: BTreeMap::new(),
+        };
+        lb.rebuild_ring();
+        lb
+    }
+
+    fn hash_key(label: &str, replica: u32) -> u64 {
+        let mut h = Sha256::new();
+        h.update(b"level20-consistent-ring-v1:");
+        h.update(label.as_bytes());
+        h.update(b"#");
+        h.update(replica.to_be_bytes());
+        let digest = h.finalize();
+        u64::from_be_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ])
+    }
+
+    fn rebuild_ring(&mut self) {
+        self.ring.clear();
+        for (idx, node) in self.backends.iter().enumerate() {
+            if node.state == BackendState::Healthy {
+                for v in 0..self.virtual_nodes {
+                    self.ring.insert(Self::hash_key(&node.id, v), idx);
+                }
+            }
+        }
+    }
+
+    /// يضع عقدة في حالة تصريف هادئ (`Draining`): لا تستقبل طلبات جديدة بينما تُكمل الجارية.
+    pub fn start_drain(&mut self, backend_id: &str) -> bool {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.state = BackendState::Draining;
+            self.rebuild_ring();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// يسجل فشل طلب للخلفية ويطردها تلقائيًا عند بلوغ عتبة الشواذ (`Outlier Ejection`).
+    pub fn record_failure(&mut self, backend_id: &str) -> bool {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.consecutive_failures = node.consecutive_failures.saturating_add(1);
+            if node.consecutive_failures >= self.outlier_threshold {
+                node.state = BackendState::Ejected;
+                self.rebuild_ring();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// يعيد عقدة مطرودة إلى الخدمة بعد نجاح فحص الصحة النشط.
+    pub fn mark_healthy(&mut self, backend_id: &str) {
+        if let Some(node) = self.backends.iter_mut().find(|n| n.id == backend_id) {
+            node.state = BackendState::Healthy;
+            node.consecutive_failures = 0;
+            self.rebuild_ring();
+        }
+    }
+
+    /// يختار خادمًا سليمًا عبر حلقة التجزئة المتسقة (`Consistent Hash Ring`) لثبات الذاكرة المؤقتة.
+    pub fn select_consistent(&self, routing_key: &str) -> Result<&BackendNode, HttpEdgeError> {
+        if self.ring.is_empty() {
+            return Err(HttpEdgeError::NoHealthyBackend);
+        }
+        let target = Self::hash_key(routing_key, 0);
+        let idx = self
+            .ring
+            .range(target..)
+            .next()
+            .or_else(|| self.ring.iter().next())
+            .map(|(_, &i)| i)
+            .ok_or(HttpEdgeError::NoHealthyBackend)?;
+        Ok(&self.backends[idx])
+    }
+
+    /// يختار خادمًا سليمًا بأسلوب «قوة خيارين» (`Power of Two Choices — P2C`):
+    /// يختار مرشحين سليمين بحتمية من `seed` ويعيد الأقل انشغالًا (`inflight`).
+    pub fn select_p2c(&self, seed: u64) -> Result<&BackendNode, HttpEdgeError> {
+        let mut healthy_count = 0usize;
+        for b in &self.backends {
+            if b.state == BackendState::Healthy {
+                healthy_count += 1;
+            }
+        }
+        if healthy_count == 0 {
+            return Err(HttpEdgeError::NoHealthyBackend);
+        }
+        let pick_a = (seed as usize) % healthy_count;
+        let pick_b = if healthy_count == 1 {
+            0
+        } else {
+            let mixed = seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
+            let mut b = (mixed as usize) % healthy_count;
+            if b == pick_a {
+                b = (b + 1) % healthy_count;
+            }
+            b
+        };
+
+        let mut node_a: Option<&BackendNode> = None;
+        let mut node_b: Option<&BackendNode> = None;
+        let mut seen = 0usize;
+        for node in &self.backends {
+            if node.state == BackendState::Healthy {
+                if seen == pick_a {
+                    node_a = Some(node);
+                }
+                if seen == pick_b {
+                    node_b = Some(node);
+                }
+                seen += 1;
+            }
+        }
+        let a = node_a.ok_or(HttpEdgeError::NoHealthyBackend)?;
+        let b = node_b.unwrap_or(a);
+        if a.inflight <= b.inflight {
+            Ok(a)
+        } else {
+            Ok(b)
+        }
+    }
+}

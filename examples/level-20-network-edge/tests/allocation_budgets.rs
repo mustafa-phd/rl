@@ -44,4 +44,35 @@ fn level_20_network_edge_zero_alloc_hot_paths() {
     let icmp6 = [2u8, 0, 0, 0, 0, 0, 0x05, 0x00];
     let msg6 = ALLOC.assert_zero_allocs("parse_icmpv6", || parse_icmpv6(&icmp6));
     assert_eq!(msg6, Ok(Icmpv6Message::PacketTooBig { mtu: 1280 }));
+
+    let varint = [0x7Bu8, 0xBD];
+    let decoded = ALLOC.assert_zero_allocs("decode_quic_varint", || {
+        level_20_network_edge::transport::decode_quic_varint(&varint)
+    });
+    assert_eq!(decoded, Ok((15_293, 2)));
+
+    let framing = ALLOC.assert_zero_allocs("validate_http1_framing", || {
+        level_20_network_edge::http_edge::validate_http1_framing(&[("Content-Length", "128")])
+    });
+    assert_eq!(
+        framing,
+        Ok(level_20_network_edge::http_edge::Http1BodyFraming::ContentLength(128))
+    );
+
+    let rnd = [0x11u8; 32];
+    let tls_ok = ALLOC.assert_zero_allocs("verify_tls13_downgrade_sentinel", || {
+        level_20_network_edge::tls_pqc_tunnels::verify_tls13_downgrade_sentinel(
+            level_20_network_edge::tls_pqc_tunnels::TlsVersion::Tls12,
+            &rnd,
+        )
+    });
+    assert!(tls_ok.is_ok());
+
+    let mtu = ALLOC.assert_zero_allocs("calculate_tunnel_mtu", || {
+        level_20_network_edge::tls_pqc_tunnels::calculate_tunnel_mtu(
+            1500,
+            level_20_network_edge::tls_pqc_tunnels::TunnelEncapsulation::WireGuardIpv4,
+        )
+    });
+    assert_eq!(mtu.unwrap().inner_mtu, 1440);
 }
