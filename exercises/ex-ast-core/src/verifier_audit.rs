@@ -199,7 +199,7 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
                 return WalkAction::SkipChildren;
             }
             if let Some((None, trait_path, _)) = &node.trait_
-                && let Some(struct_name) = extract_type_ident(&node.self_ty)
+                && let Some(struct_name) = last_type_ident_str(&node.self_ty)
                 && let Some(info) = guarded_structs.get(&struct_name)
                 && let Some(tr) = resolve_audited_secret_trait(trait_path, view.use_aliases())
             {
@@ -254,7 +254,7 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
             && last.ident.to_string().ends_with("Verifier")
-            && let Some(self_name) = extract_type_ident(&node.self_ty)
+            && let Some(self_name) = last_type_ident_str(&node.self_ty)
         {
             structs.insert(self_name);
         }
@@ -272,7 +272,7 @@ fn unwrap_type(mut ty: &Type) -> &Type {
     }
 }
 
-fn extract_type_ident(ty: &Type) -> Option<String> {
+fn last_type_ident_str(ty: &Type) -> Option<String> {
     crate::shared::last_type_ident(ty).map(ToString::to_string)
 }
 

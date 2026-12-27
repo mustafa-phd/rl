@@ -6,38 +6,53 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use syn::{GenericArgument, Item, PathArguments, ReturnType, Type};
 
-fn scan_tokens_for_struct_and_zst(
-    ts: proc_macro2::TokenStream,
+fn scan_cursor_for_struct_and_zst(
+    mut cursor: syn::buffer::Cursor<'_>,
     struct_name: &str,
     zst_structs: &HashSet<String>,
     saw_struct: &mut bool,
     saw_zst: &mut bool,
 ) {
-    for tt in ts {
+    while !cursor.eof() {
         if *saw_struct && *saw_zst {
             return;
         }
-        match tt {
-            proc_macro2::TokenTree::Ident(id) => {
-                if !*saw_struct && id == struct_name {
-                    *saw_struct = true;
-                }
-                if !*saw_zst && zst_structs.contains(&id.to_string()) {
-                    *saw_zst = true;
-                }
+        if let Some((id, next)) = cursor.ident() {
+            if !*saw_struct && id == struct_name {
+                *saw_struct = true;
             }
-            proc_macro2::TokenTree::Group(g) => {
-                scan_tokens_for_struct_and_zst(
-                    g.stream(),
-                    struct_name,
-                    zst_structs,
-                    saw_struct,
-                    saw_zst,
-                );
+            if !*saw_zst && zst_structs.contains(&id.to_string()) {
+                *saw_zst = true;
             }
-            _ => {}
+            cursor = next;
+        } else if let Some((inner, _, _, next)) = cursor.any_group() {
+            scan_cursor_for_struct_and_zst(inner, struct_name, zst_structs, saw_struct, saw_zst);
+            cursor = next;
+        } else if let Some((_, next)) = cursor.token_tree() {
+            cursor = next;
+        } else {
+            break;
         }
     }
+}
+
+fn scan_macro_for_struct_and_zst(
+    mac: &syn::Macro,
+    struct_name: &str,
+    zst_structs: &HashSet<String>,
+    saw_struct: &mut bool,
+    saw_zst: &mut bool,
+) {
+    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+        input.step(|cursor| {
+            scan_cursor_for_struct_and_zst(*cursor, struct_name, zst_structs, saw_struct, saw_zst);
+            let mut rest = *cursor;
+            while let Some((_, next)) = rest.token_tree() {
+                rest = next;
+            }
+            Ok(((), rest))
+        })
+    });
 }
 
 fn scan_type_for_struct_and_zst(
@@ -178,13 +193,7 @@ fn scan_block_for_struct_and_zst(
                 }
             }
             AstEvent::Macro(mac) => {
-                scan_tokens_for_struct_and_zst(
-                    mac.tokens.clone(),
-                    struct_name,
-                    zst_structs,
-                    saw_struct,
-                    saw_zst,
-                );
+                scan_macro_for_struct_and_zst(mac, struct_name, zst_structs, saw_struct, saw_zst);
             }
             _ => {}
         }
@@ -326,8 +335,8 @@ pub(crate) fn items_instantiate_struct_with_zst(
                 }
             }
             Item::Macro(m) => {
-                scan_tokens_for_struct_and_zst(
-                    m.mac.tokens.clone(),
+                scan_macro_for_struct_and_zst(
+                    &m.mac,
                     struct_name,
                     zst_structs,
                     &mut saw_struct,

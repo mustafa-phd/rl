@@ -44,11 +44,22 @@ pub fn attrs_have_test_fn_attr(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// يعيد رقم السطر (1-based) لعقدة `proc_macro2::Span` بحد أدنى 1.
+#[must_use]
+pub fn line_of(span: proc_macro2::Span) -> usize {
+    span.start().line.max(1)
+}
+
+/// يتحقق مما إذا كانت السمات تستبعد العنصر في الإنتاج (`#[cfg(test)]` أو `#[cfg(false)]` أو `#[test]`).
+#[must_use]
+pub fn attrs_is_skipped_in_prod(attrs: &[Attribute]) -> bool {
+    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) || attrs_have_test_fn_attr(attrs)
+}
+
 /// يتحقق مما إذا كان العنصر مخصّصًا للاختبار فقط أو مستبعَدًا في الإنتاج.
 #[must_use]
 pub fn item_is_skipped_in_prod(item: &Item) -> bool {
-    let attrs = item_attrs(item);
-    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) || attrs_have_test_fn_attr(attrs)
+    attrs_is_skipped_in_prod(item_attrs(item))
 }
 
 /// يتجوّل عبر العناصر الإنتاجية على مستوى الوحدات (`Item::Mod`) دون الدخول داخل أجسام الدوال،
@@ -357,6 +368,7 @@ pub fn type_is_ident_with_aliases(
 }
 
 /// ينسّق تمثيل نوع `syn::Type` بصورة مدمجة خالية من المسافات الزائدة حول `<` و`>` و`::` و`(` و`)`.
+#[cfg(feature = "quote-display")]
 pub fn compact_type_display(ty: &Type) -> String {
     use quote::ToTokens;
     let raw = ty.to_token_stream().to_string();

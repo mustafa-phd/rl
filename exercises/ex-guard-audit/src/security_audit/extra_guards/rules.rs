@@ -6,6 +6,7 @@ use super::policy_ttl::{
 };
 use super::raw_secret::RawSecretTypeIndex;
 use super::*;
+use crate::security_audit::helpers::type_mentions_any_ident;
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
@@ -208,40 +209,6 @@ fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) ->
     }
 }
 
-fn type_mentions_any_ident(ty: &syn::Type, targets: &[&str]) -> bool {
-    match ty {
-        syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            targets.iter().any(|&t| seg.ident == t)
-                || match &seg.arguments {
-                    syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-                        syn::GenericArgument::Type(inner) => {
-                            type_mentions_any_ident(inner, targets)
-                        }
-                        syn::GenericArgument::AssocType(at) => {
-                            type_mentions_any_ident(&at.ty, targets)
-                        }
-                        _ => false,
-                    }),
-                    syn::PathArguments::Parenthesized(p) => {
-                        p.inputs.iter().any(|i| type_mentions_any_ident(i, targets))
-                            || matches!(
-                                &p.output,
-                                syn::ReturnType::Type(_, r) if type_mentions_any_ident(r, targets)
-                            )
-                    }
-                    syn::PathArguments::None => false,
-                }
-        }),
-        syn::Type::Reference(r) => type_mentions_any_ident(&r.elem, targets),
-        syn::Type::Slice(s) => type_mentions_any_ident(&s.elem, targets),
-        syn::Type::Array(a) => type_mentions_any_ident(&a.elem, targets),
-        syn::Type::Tuple(t) => t.elems.iter().any(|e| type_mentions_any_ident(e, targets)),
-        syn::Type::Paren(p) => type_mentions_any_ident(&p.elem, targets),
-        syn::Type::Group(g) => type_mentions_any_ident(&g.elem, targets),
-        _ => false,
-    }
-}
-
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
 #[must_use]
 pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
@@ -251,7 +218,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default().with_skip_cfg_test(true),
-        &mut |item, _ctx| match item {
+        &mut |item, ctx| match item {
             Item::Impl(imp) => {
                 if let Some((_, tp, _)) = &imp.trait_
                     && tp.segments.last().is_some_and(|s| s.ident == "Drop")
@@ -268,7 +235,11 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
             Item::Struct(st)
                 if !is_consumer
                     && st.fields.iter().any(|f| {
-                        type_mentions_any_ident(&f.ty, &["KeyedTtlStore", "KeyBlinder"])
+                        type_mentions_any_ident(
+                            &f.ty,
+                            &["KeyedTtlStore", "KeyBlinder"],
+                            ctx.aliases,
+                        )
                     }) =>
             {
                 is_consumer = true;
@@ -285,6 +256,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     }
 
     let mut findings = Vec::new();
+    let aliases = parsed.use_aliases();
     walk_items_prod(&parsed.file().items, &mut |item| {
         if let Item::Struct(node) = item {
             let name = node.ident.to_string();
@@ -305,7 +277,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                 syn::Fields::Unit => Vec::new(),
             };
             for (fname, f) in fields_iter {
-                let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"]);
+                let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], aliases);
                 if has_blinder && !has_zeroize_on_drop {
                     findings.push(SecurityAuditFinding {
                         line: line_of(f.span()),
@@ -318,7 +290,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                     });
                 }
                 if matches!(f.vis, syn::Visibility::Public(_))
-                    && (has_blinder || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"]))
+                    && (has_blinder || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], aliases))
                 {
                     findings.push(SecurityAuditFinding {
                         line: line_of(f.span()),

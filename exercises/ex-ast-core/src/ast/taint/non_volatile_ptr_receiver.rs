@@ -86,7 +86,7 @@ pub(super) fn type_is_safe_ref(mut ty: &Type) -> bool {
 
 #[derive(Clone, Copy)]
 pub(super) struct TypeAliasEnv<'a> {
-    pub(super) local_aliases: &'a ScopeStack<Type>,
+    pub(super) local_aliases: &'a ScopeStack<ReceiverKind>,
     pub(super) file_resolver: Option<&'a LocalTypeResolver<'a>>,
 }
 
@@ -119,15 +119,13 @@ fn classify_type_inner(
                         "core" | "std" | "alloc"
                     );
                 if !is_explicit_std && tp.qself.is_none() {
-                    let resolved = if tp.path.segments.len() == 1 {
-                        aliases
-                            .local_aliases
-                            .lookup_ref(&seg.ident)
-                            .or_else(|| aliases.file_resolver.and_then(|r| r.resolve_alias(&name)))
-                    } else {
-                        aliases.file_resolver.and_then(|r| r.resolve_alias(&name))
-                    };
-                    if let Some(target) = resolved {
+                    if tp.path.segments.len() == 1
+                        && let Some(&kind) = aliases.local_aliases.lookup_ref(&seg.ident)
+                    {
+                        return kind;
+                    }
+                    if let Some(target) = aliases.file_resolver.and_then(|r| r.resolve_alias(&name))
+                    {
                         if visiting.iter().any(|v| v == &name) {
                             return ReceiverKind::Unknown;
                         }

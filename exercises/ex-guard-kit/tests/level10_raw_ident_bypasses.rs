@@ -480,3 +480,79 @@ pub fn wipe_secret(buf: &mut [u8]) {
         .verify_parsed(valid_both_branches_zeroize, &parsed_both)
         .expect("if/else where both branches zeroize must pass");
 }
+
+#[test]
+fn bypass_10_repeat_with_shadowed_identity_is_rejected() {
+    let src = r#"
+use core::cell::UnsafeCell;
+
+fn identity<T>(_x: T) -> bool {
+    false
+}
+
+pub struct VolatileReg(UnsafeCell<u32>);
+
+impl VolatileReg {
+    pub fn read(&self) -> u32 {
+        unsafe { core::ptr::read_volatile(self.0.get()) }
+    }
+
+    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+        core::iter::repeat_with(|| {
+            if (self.read() & mask) != 0 {
+                true
+            } else {
+                core::hint::spin_loop();
+                false
+            }
+        })
+        .take(max_polls)
+        .any(identity)
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid Rust 2024 source parses");
+    assert!(
+        verify_volatile_wait_ready_guard("bypass_10.rs", &parsed).is_err(),
+        "shadowed fn identity in repeat_with().any(identity) must be rejected"
+    );
+}
+
+#[test]
+fn bypass_11_repeat_with_for_loop_unreachable_exit_after_continue_is_rejected() {
+    let src = r#"
+use core::cell::UnsafeCell;
+
+pub struct VolatileReg(UnsafeCell<u32>);
+
+impl VolatileReg {
+    pub fn read(&self) -> u32 {
+        unsafe { core::ptr::read_volatile(self.0.get()) }
+    }
+
+    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+        for ready in core::iter::repeat_with(|| {
+            if (self.read() & mask) != 0 {
+                true
+            } else {
+                core::hint::spin_loop();
+                false
+            }
+        })
+        .take(max_polls)
+        {
+            continue;
+            if ready {
+                return true;
+            }
+        }
+        false
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("valid Rust 2024 source parses");
+    assert!(
+        verify_volatile_wait_ready_guard("bypass_11.rs", &parsed).is_err(),
+        "for-loop repeat_with with `continue;` before `if ready {{ return true; }}` must be rejected"
+    );
+}

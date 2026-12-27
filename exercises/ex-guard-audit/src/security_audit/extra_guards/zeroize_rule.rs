@@ -3,8 +3,10 @@
 use super::*;
 use ex_ast_core::ast::{
     ItemWalkOptions, block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
-    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, walk_expanded_items,
+    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, collect_pat_idents,
+    walk_expanded_items,
 };
+use ex_ast_core::shared::strip_raw_ident;
 
 /// أسماء الحقول القياسية الشائعة لطول/مؤشّر المخزن التي لا تحمل بايتات سرّية بحد ذاتها
 /// (مثل `self.len = 0` في `stack-buf-primitives` بعد `volatile_zeroize(&mut self.data)`).
@@ -64,8 +66,77 @@ fn impl_self_type_ident(self_ty: &Type) -> Option<String> {
     match self_ty {
         Type::Group(g) => impl_self_type_ident(&g.elem),
         Type::Paren(p) => impl_self_type_ident(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Path(tp) => tp.path.segments.last().map(|s| strip_raw_ident(&s.ident)),
         _ => None,
+    }
+}
+
+fn receiver_ty_is_mut(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => receiver_ty_is_mut(&g.elem),
+        Type::Paren(p) => receiver_ty_is_mut(&p.elem),
+        Type::Reference(r) => r.mutability.is_some(),
+        Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
+            let id = strip_raw_ident(&seg.ident);
+            matches!(id.as_str(), "Pin" | "Box")
+                && matches!(
+                    &seg.arguments,
+                    syn::PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|arg| matches!(
+                            arg,
+                            syn::GenericArgument::Type(inner) if receiver_ty_is_mut(inner)
+                        ))
+                )
+        }),
+        _ => false,
+    }
+}
+
+fn collect_typed_pat_buf_seeds(
+    pat: &syn::Pat,
+    ty: Option<&Type>,
+    is_drop_or_zeroize: bool,
+    seeds: &mut Vec<String>,
+) {
+    match pat {
+        syn::Pat::Paren(pp) => collect_typed_pat_buf_seeds(&pp.pat, ty, is_drop_or_zeroize, seeds),
+        syn::Pat::Reference(pr) => {
+            let inner_ty = ty.map(|t| match t {
+                Type::Reference(r) => r.elem.as_ref(),
+                _ => t,
+            });
+            collect_typed_pat_buf_seeds(&pr.pat, inner_ty, is_drop_or_zeroize, seeds);
+        }
+        syn::Pat::Type(pt) => {
+            collect_typed_pat_buf_seeds(&pt.pat, Some(&pt.ty), is_drop_or_zeroize, seeds);
+        }
+        syn::Pat::Tuple(pt) => {
+            let tuple_tys = ty.and_then(|t| match t {
+                Type::Tuple(tt) => Some(&tt.elems),
+                _ => None,
+            });
+            for (idx, elem) in pt.elems.iter().enumerate() {
+                let elem_ty = tuple_tys.and_then(|elems| elems.iter().nth(idx));
+                collect_typed_pat_buf_seeds(elem, elem_ty, is_drop_or_zeroize, seeds);
+            }
+        }
+        syn::Pat::Ident(pi) => {
+            if is_drop_or_zeroize || ty.is_some_and(type_is_byte_buf) {
+                push_unique_seed(seeds, strip_raw_ident(&pi.ident));
+            }
+            if let Some((_, sub)) = &pi.subpat {
+                collect_typed_pat_buf_seeds(sub, ty, is_drop_or_zeroize, seeds);
+            }
+        }
+        other => {
+            if is_drop_or_zeroize || ty.is_some_and(type_is_byte_buf) {
+                let mut names = Vec::new();
+                collect_pat_idents(other, &mut names);
+                for n in names {
+                    push_unique_seed(seeds, n);
+                }
+            }
+        }
     }
 }
 
@@ -154,43 +225,35 @@ fn collect_buf_seed_idents(
     let mut seeds = Vec::new();
     for input in &sig.inputs {
         match input {
-            syn::FnArg::Receiver(r) if is_drop_or_zeroize && r.mutability.is_some() => {
+            syn::FnArg::Receiver(r)
+                if is_drop_or_zeroize && (r.mutability.is_some() || receiver_ty_is_mut(&r.ty)) =>
+            {
                 push_unique_seed(&mut seeds, "self".to_owned());
             }
             syn::FnArg::Typed(pt) => {
-                if let syn::Pat::Ident(pi) = pt.pat.as_ref()
-                    && (is_drop_or_zeroize || type_is_byte_buf(&pt.ty))
-                {
-                    push_unique_seed(&mut seeds, pi.ident.to_string());
-                }
+                collect_typed_pat_buf_seeds(&pt.pat, Some(&pt.ty), is_drop_or_zeroize, &mut seeds);
             }
             _ => {}
         }
     }
     let _ = walk_block_prod_prunable(block, true, |ev, _| {
         if let AstEvent::Local(loc) = ev {
-            let (ident, has_buf_ty) = match &loc.pat {
-                syn::Pat::Ident(pi) => (Some(pi.ident.to_string()), false),
-                syn::Pat::Type(pt) => {
-                    let id = match pt.pat.as_ref() {
-                        syn::Pat::Ident(pi) => Some(pi.ident.to_string()),
-                        _ => None,
-                    };
-                    (id, type_is_byte_buf(&pt.ty))
-                }
-                _ => (None, false),
-            };
-            if let Some(name) = ident {
-                let init_buf = loc
-                    .init
-                    .as_ref()
-                    .is_some_and(|i| expr_init_is_byte_array(&i.expr));
+            let init_buf = loc
+                .init
+                .as_ref()
+                .is_some_and(|i| expr_init_is_byte_array(&i.expr));
+            if let syn::Pat::Type(pt) = &loc.pat {
+                collect_typed_pat_buf_seeds(&pt.pat, Some(&pt.ty), is_drop_or_zeroize, &mut seeds);
+            }
+            let mut bound = Vec::new();
+            collect_pat_idents(&loc.pat, &mut bound);
+            for name in bound {
                 let secret_named = [
                     "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
                 ]
                 .iter()
                 .any(|kw| name.contains(kw));
-                if is_drop_or_zeroize || has_buf_ty || init_buf || secret_named {
+                if is_drop_or_zeroize || init_buf || secret_named {
                     push_unique_seed(&mut seeds, name);
                 }
             }
@@ -208,7 +271,7 @@ fn check_fn_stack_buf_zeroize(
     self_ty_name: Option<&str>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let fn_name = sig.ident.to_string();
+    let fn_name = strip_raw_ident(&sig.ident);
     let is_drop_or_zeroize = in_drop_impl || is_zeroize_fn_name(&fn_name);
     let seeds = collect_buf_seed_idents(sig, block, is_drop_or_zeroize);
     if seeds.is_empty() {
@@ -263,14 +326,16 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
             }
             Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
                 let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
-                    path.segments.last().is_some_and(|s| s.ident == "Drop")
+                    path.segments
+                        .last()
+                        .is_some_and(|s| strip_raw_ident(&s.ident) == "Drop")
                 });
                 let self_ty_name = impl_self_type_ident(&imp.self_ty);
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
-                        let in_drop = is_drop_impl && m.sig.ident == "drop";
+                        let in_drop = is_drop_impl && strip_raw_ident(&m.sig.ident) == "drop";
                         check_fn_stack_buf_zeroize(
                             parsed,
                             &m.sig,

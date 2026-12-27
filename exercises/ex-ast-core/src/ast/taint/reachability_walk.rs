@@ -28,7 +28,8 @@ use super::reachability_loops::{
 };
 
 /// الحدث المُرسَل إلى دالة النداء أثناء اجتياز العقد القابلة للوصول.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "extra-traits", derive(Debug))]
 pub enum ReachableEvent<'ast> {
     Expr(&'ast Expr),
     Stmt(&'ast Stmt),

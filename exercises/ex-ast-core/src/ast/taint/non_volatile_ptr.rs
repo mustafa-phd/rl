@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use proc_macro2::TokenTree;
-use syn::{Block, Expr, ImplItem, Item, Signature, Stmt, TraitItem, Type};
+use syn::{Block, Expr, ImplItem, Item, Signature, Stmt, TraitItem};
 
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::super::{
@@ -14,9 +14,9 @@ use super::super::{
 };
 use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
 use super::non_volatile_ptr_receiver::{
-    LocalBinding, ReceiverKind, TypeAliasEnv, bind_local, bind_pat, expr_is_safe_ref,
-    expr_receiver_kind, pat_explicit_safe_ref, peel_raw_addr_place, seed_sig_locals,
-    sig_return_receiver_kind, sig_returns_safe_ref,
+    LocalBinding, ReceiverKind, TypeAliasEnv, bind_local, bind_pat, classify_type,
+    expr_is_safe_ref, expr_receiver_kind, pat_explicit_safe_ref, peel_raw_addr_place,
+    seed_sig_locals, sig_return_receiver_kind, sig_returns_safe_ref,
 };
 use crate::shared::{LocalTypeResolver, strip_raw_ident};
 
@@ -134,7 +134,7 @@ struct NonVolatilePtrScan<'src> {
 }
 
 impl<'src> NonVolatilePtrScan<'src> {
-    fn alias_env<'a>(&'a self, local_aliases: &'a ScopeStack<Type>) -> TypeAliasEnv<'a> {
+    fn alias_env<'a>(&'a self, local_aliases: &'a ScopeStack<ReceiverKind>) -> TypeAliasEnv<'a> {
         TypeAliasEnv {
             local_aliases,
             file_resolver: self.file_resolver,
@@ -200,7 +200,7 @@ impl<'src> NonVolatilePtrScan<'src> {
         expr: &Expr,
         in_unsafe: bool,
         locals: &mut ScopeStack<LocalBinding>,
-        local_aliases: &mut ScopeStack<Type>,
+        local_aliases: &mut ScopeStack<ReceiverKind>,
     ) -> bool {
         match expr {
             Expr::Block(eb) => self.block(
@@ -389,11 +389,12 @@ impl<'src> NonVolatilePtrScan<'src> {
         block: &Block,
         in_unsafe: bool,
         locals: &mut ScopeStack<LocalBinding>,
-        local_aliases: &mut ScopeStack<Type>,
+        local_aliases: &mut ScopeStack<ReceiverKind>,
     ) -> bool {
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Type(ty_item)) = stmt {
-                local_aliases.bind(strip_raw_ident(&ty_item.ident), (*ty_item.ty).clone());
+                let kind = classify_type(&ty_item.ty, &self.alias_env(local_aliases));
+                local_aliases.bind(strip_raw_ident(&ty_item.ident), kind);
             }
         }
         for stmt in &block.stmts {

@@ -14,7 +14,8 @@ use syn::{Block, Expr, ImplItem, Item, ItemImpl, Member, Pat, Stmt};
 
 use super::{
     FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo, debug_impl_reads_secret_field,
-    expr_root_ident, extract_type_ident, partial_eq_impl_has_short_circuit_secret_cmp, unwrap_expr,
+    expr_root_ident, last_type_ident_str, partial_eq_impl_has_short_circuit_secret_cmp,
+    unwrap_expr,
 };
 use crate::ast::{collect_pat_idents, ident_matches_with_aliases, visit_prod_items};
 use crate::shared::strip_raw_ident;
@@ -88,7 +89,7 @@ pub(super) fn audit_drop_scrubbing(
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
-            && let Some(name) = extract_type_ident(&node.self_ty)
+            && let Some(name) = last_type_ident_str(&node.self_ty)
             && ident_matches_with_aliases(&last.ident, "Drop", aliases)
         {
             let Some(info) = guarded.get(&name) else {

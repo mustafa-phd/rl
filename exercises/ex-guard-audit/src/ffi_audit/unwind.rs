@@ -227,7 +227,123 @@ pub(super) fn stmt_shadow_update(s: &Stmt, sh: &mut UnwindShadow) -> bool {
     before != (sh.catch_unwind, sh.panic, sh.std_mod)
 }
 
+pub(super) fn catch_unwind_wraps_closure(
+    arg: &Expr,
+    ctx: &FileFfiContext<'_>,
+    local_shadows: &[String],
+) -> bool {
+    let mut inner = unwrap_pg(arg);
+    if let Expr::Call(w) = inner
+        && w.args.len() == 1
+        && matches!(
+            unwrap_pg(&w.func),
+            Expr::Path(p)
+                if ex_ast_core::ast::symbol_resolver::path_matches_canonical(
+                    p,
+                    PANIC_HELPER_PREFIXES,
+                    "AssertUnwindSafe",
+                    ctx.parsed,
+                    local_shadows,
+                )
+        )
+    {
+        inner = unwrap_pg(&w.args[0]);
+    }
+    matches!(inner, Expr::Closure(_))
+}
+
+pub(super) fn block_is_unwind_safe(
+    block: &syn::Block,
+    ctx: &FileFfiContext<'_>,
+    parent_sh: UnwindShadow,
+    local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+) -> bool {
+    let mut sh = parent_sh;
+    local_shadows.in_scope(|ls| {
+        for stmt in &block.stmts {
+            stmt_shadow_update(stmt, &mut sh);
+            if let Stmt::Item(item) = stmt {
+                ls.push_item_shadows(item);
+            }
+        }
+        !ex_ast_core::ast::walk_reachable_block(block, 0, |ev, _| {
+            unwind_event_action(ev, ctx, &mut sh, ls)
+        })
+    })
+}
+
+fn unwind_event_action(
+    ev: ex_ast_core::ast::ReachableEvent<'_>,
+    ctx: &FileFfiContext<'_>,
+    sh: &mut UnwindShadow,
+    local_shadows: &mut ex_ast_core::ast::symbol_resolver::LexicalShadowScope,
+) -> ex_ast_core::ast::walker::WalkAction {
+    use ex_ast_core::ast::ReachableEvent;
+    use ex_ast_core::ast::walker::WalkAction;
+    let so = |c, alt| if c { WalkAction::SkipChildren } else { alt };
+    match ev {
+        ReachableEvent::Macro(_) => WalkAction::Break,
+        ReachableEvent::Stmt(s) => {
+            stmt_shadow_update(s, sh);
+            if let Stmt::Local(l) = s {
+                sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&l.pat, "catch_unwind");
+                local_shadows.push_pat(&l.pat);
+            }
+            WalkAction::Continue
+        }
+        ReachableEvent::Expr(e) => match e {
+            Expr::Block(b) if b.block.stmts.iter().any(stmt_adds_any_shadow) => so(
+                block_is_unwind_safe(&b.block, ctx, *sh, local_shadows),
+                WalkAction::Break,
+            ),
+            Expr::Closure(c) => {
+                let mut csh = *sh;
+                let bad = local_shadows.in_scope(|ls| {
+                    for pat in &c.inputs {
+                        ls.push_pat(pat);
+                    }
+                    ex_ast_core::ast::walk_reachable_expr(&c.body, 0, |ce, _| {
+                        unwind_event_action(ce, ctx, &mut csh, ls)
+                    })
+                });
+                so(!bad, WalkAction::Break)
+            }
+            Expr::Match(em) => {
+                for arm in &em.arms {
+                    sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&arm.pat, "catch_unwind");
+                    local_shadows.push_pat(&arm.pat);
+                }
+                WalkAction::Continue
+            }
+            Expr::Call(ec) if is_genuine_catch_unwind(ec, ctx, *sh) => so(
+                catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows.as_slice()),
+                WalkAction::Continue,
+            ),
+            Expr::Call(ec) if call_is_safe_helper(ec, ctx, local_shadows.as_slice()) => {
+                WalkAction::Continue
+            }
+            Expr::MethodCall(mc) if super::infallible::method_name_is_infallible(mc) => {
+                WalkAction::Continue
+            }
+            e if is_infallible_expr(e) => WalkAction::Continue,
+            _ => WalkAction::Break,
+        },
+    }
+}
+
+#[rustfmt::skip]
+fn is_infallible_expr(e: &Expr) -> bool {
+    match e {
+        Expr::Unary(u) => matches!(u.op, syn::UnOp::Not(_)) || (matches!(u.op, syn::UnOp::Neg(_)) && matches!(unwrap_pg(&u.expr), Expr::Lit(_))),
+        Expr::Binary(b) => matches!(b.op, syn::BinOp::BitXor(_) | syn::BinOp::BitAnd(_) | syn::BinOp::BitOr(_) | syn::BinOp::And(_) | syn::BinOp::Or(_)
+            | syn::BinOp::Eq(_) | syn::BinOp::Ne(_) | syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_)),
+        _ => matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Paren(_) | Expr::Group(_) | Expr::Cast(_)
+            | Expr::Field(_) | Expr::Reference(_) | Expr::Return(_) | Expr::Let(_) | Expr::Tuple(_)
+            | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
+            | Expr::ForLoop(_) | Expr::Match(_)),
+    }
+}
+
 pub(super) fn stmt_adds_any_shadow(s: &Stmt) -> bool {
-    let mut probe = UnwindShadow::default();
-    stmt_shadow_update(s, &mut probe)
+    matches!(s, Stmt::Local(_) | Stmt::Item(_))
 }

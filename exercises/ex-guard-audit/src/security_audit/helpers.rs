@@ -227,25 +227,51 @@ pub(super) fn type_mentions_any_ident(
         Type::Group(g) => type_mentions_any_ident(&g.elem, targets, aliases),
         Type::Paren(p) => type_mentions_any_ident(&p.elem, targets, aliases),
         Type::Reference(r) => type_mentions_any_ident(&r.elem, targets, aliases),
-        Type::ImplTrait(it) => it.bounds.iter().any(|b| match b {
-            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
-                matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
-            }),
-            _ => false,
-        }),
-        Type::TraitObject(to) => to.bounds.iter().any(|b| match b {
-            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
-                matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
-            }),
-            _ => false,
-        }),
+        Type::Slice(s) => type_mentions_any_ident(&s.elem, targets, aliases),
+        Type::Array(a) => type_mentions_any_ident(&a.elem, targets, aliases),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| type_mentions_any_ident(e, targets, aliases)),
+        Type::ImplTrait(it) => {
+            it.bounds.iter().any(|b| match b {
+                syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                    matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
+                }),
+                _ => false,
+            })
+        }
+        Type::TraitObject(to) => {
+            to.bounds.iter().any(|b| match b {
+                syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                    matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
+                }),
+                _ => false,
+            })
+        }
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
             matches_target(&seg.ident.to_string(), tp.path.segments.len() == 1)
                 || match &seg.arguments {
-                    PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| {
-                        matches!(arg, GenericArgument::Type(inner) if type_mentions_any_ident(inner, targets, aliases))
+                    PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+                        GenericArgument::Type(inner) => {
+                            type_mentions_any_ident(inner, targets, aliases)
+                        }
+                        GenericArgument::AssocType(at) => {
+                            type_mentions_any_ident(&at.ty, targets, aliases)
+                        }
+                        _ => false,
                     }),
-                    _ => false,
+                    PathArguments::Parenthesized(p) => {
+                        p.inputs
+                            .iter()
+                            .any(|i| type_mentions_any_ident(i, targets, aliases))
+                            || matches!(
+                                &p.output,
+                                syn::ReturnType::Type(_, r)
+                                    if type_mentions_any_ident(r, targets, aliases)
+                            )
+                    }
+                    PathArguments::None => false,
                 }
         }),
         _ => false,

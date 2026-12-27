@@ -1,9 +1,12 @@
 //! مدقّق بوابات SLSA/provenance المحصَّن ضد تجاوزات الـ AST (المسارات الوهمية، `match`/`matches!`،
 //! `.eq()`/`.starts_with()`، التعبيرات المنطقية المركّبة، ومعاملات `&bool`/`r#`).
 
+use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::ast::symbol_resolver::{
+    block_has_used_crypto_verifier, type_resolves_to_primitive_alias_first,
+};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_ast_core::ast::{ParsedSource, ReachableEvent, walk_reachable_block};
-use ex_ast_core::shared::{extract_type_ident, last_type_ident, strip_raw_ident_str};
+use ex_ast_core::shared::{last_type_ident, strip_raw_ident, strip_raw_ident_str};
 use syn::spanned::Spanned;
 use syn::{
     BinOp, Block, Expr, GenericArgument, ImplItem, Item, Lit, PathArguments, ReturnType, Type, UnOp,
@@ -118,14 +121,18 @@ const EXPLICIT_SIG_BYPASS_BOOL_PARAMS: &[&str] = &[
     "dsse_ok",
 ];
 
-fn explicit_sig_bypass_bool_param(sig: &syn::Signature) -> Option<(String, usize)> {
+fn explicit_sig_bypass_bool_param(
+    sig: &syn::Signature,
+    parsed: &ParsedSource,
+) -> Option<(String, usize)> {
+    let resolver = parsed.local_type_resolver();
     for arg in &sig.inputs {
         if let syn::FnArg::Typed(pt) = arg
             && let Some(raw_ident) = pat_ident(&pt.pat)
         {
             let ident = strip_raw_ident_str(&raw_ident);
             if EXPLICIT_SIG_BYPASS_BOOL_PARAMS.contains(&ident)
-                && extract_type_ident(&pt.ty).is_some_and(|t| t == "bool")
+                && type_resolves_to_primitive_alias_first(&pt.ty, "bool", resolver)
             {
                 return Some((ident.to_owned(), line_of(pt.span())));
             }
@@ -249,7 +256,7 @@ fn block_has_slsa_gate_marker(block: &Block) -> bool {
 }
 
 fn is_slsa_gate_fn(sig: &syn::Signature, block: &Block) -> bool {
-    let name = sig.ident.to_string();
+    let name = strip_raw_ident(&sig.ident);
     if SLSA_GATE_FN_NAMES.contains(&name.as_str()) {
         return true;
     }
@@ -260,33 +267,10 @@ fn is_slsa_gate_fn(sig: &syn::Signature, block: &Block) -> bool {
         || block_has_slsa_gate_marker(block)
 }
 
-fn path_has_slsa_verifier_ident(ep: &syn::ExprPath) -> bool {
-    ep.path
-        .segments
-        .iter()
-        .any(|s| SLSA_CRYPTO_VERIFIERS.contains(&strip_raw_ident_str(&s.ident.to_string())))
-}
-
-/// يتطلب استدعاء دالة أو أسلوب تحقق تشفيري فعلي قابل للوصول (`Expr::Call`/`Expr::MethodCall`)
-/// ويرفض المسارات الوهمية غير المُستدعاة (`let _ = Sha256;`) والفروع الميتة (`if !true`, `if 1 == 2`)
-/// والإغلاقات غير المُستدعاة (`let _ = || { verify_signature(...); };`).
-fn block_has_slsa_crypto_verifier(block: &Block) -> bool {
-    walk_reachable_block(block, 0, |ev, _| match ev {
-        ReachableEvent::Expr(Expr::Closure(_)) => WalkAction::SkipChildren,
-        ReachableEvent::Expr(Expr::Call(ec)) => {
-            if matches!(unwrap_expr(&ec.func), Expr::Path(ep) if path_has_slsa_verifier_ident(ep)) {
-                WalkAction::Break
-            } else {
-                WalkAction::Continue
-            }
-        }
-        ReachableEvent::Expr(Expr::MethodCall(mc))
-            if SLSA_CRYPTO_VERIFIERS.contains(&strip_raw_ident_str(&mc.method.to_string())) =>
-        {
-            WalkAction::Break
-        }
-        _ => WalkAction::Continue,
-    })
+/// يتطلب استدعاء دالة أو أسلوب تحقق تشفيري فعلي قابل للوصول وغير مظلَّل (`Expr::Call`/`Expr::MethodCall`)
+/// مع استخدام نتيجته في فرع أو `?` أو `match` أو `assert!` أو قيمة إرجاع.
+fn block_has_slsa_crypto_verifier(block: &Block, parsed: &ParsedSource) -> bool {
+    block_has_used_crypto_verifier(block, Some(parsed), SLSA_CRYPTO_VERIFIERS)
 }
 
 fn expr_is_slsa_identity(expr: &Expr) -> bool {
@@ -342,7 +326,7 @@ fn macro_is_slsa_matches_gate(mac: &syn::Macro) -> bool {
         });
         Ok(expr)
     };
-    syn::parse::Parser::parse2(parse_first_expr, mac.tokens.clone())
+    mac.parse_body_with(parse_first_expr)
         .is_ok_and(|e| expr_is_slsa_identity(&e) || expr_is_caller_bool_gate(&e))
 }
 
@@ -354,7 +338,7 @@ fn call_is_plain_identity_eq(ec: &syn::ExprCall) -> bool {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| matches!(s.ident.to_string().as_str(), "eq" | "ne"))
+                .is_some_and(|s| matches!(strip_raw_ident(&s.ident).as_str(), "eq" | "ne"))
     );
     if !is_eq || ec.args.len() < 2 {
         return false;
@@ -374,8 +358,8 @@ pub fn audit_level11_slsa_gate(
     let slsa_ctx = has_slsa_context(parsed, skip_cfg_test);
     let mut findings = Vec::new();
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        let fn_name = sig.ident.to_string();
-        if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig) {
+        let fn_name = strip_raw_ident(&sig.ident);
+        if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig, parsed) {
             let detail = format!(
                 "slsa-caller-gate lint: function `{fn_name}` accepts caller-supplied boolean signature/verification bypass parameter `{param_name}: bool` without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature instead"
             );
@@ -388,7 +372,7 @@ pub fn audit_level11_slsa_gate(
             });
             return;
         }
-        if block_has_slsa_crypto_verifier(block) {
+        if block_has_slsa_crypto_verifier(block, parsed) {
             return;
         }
         if !slsa_ctx || !is_slsa_gate_fn(sig, block) {
@@ -402,7 +386,7 @@ pub fn audit_level11_slsa_gate(
             if let AstEvent::Expr(expr) = ev {
                 match expr {
                     Expr::MethodCall(mc) => {
-                        let m = mc.method.to_string();
+                        let m = strip_raw_ident(&mc.method);
                         let is_bool_then = matches!(m.as_str(), "then" | "then_some")
                             && expr_is_caller_bool_gate(&mc.receiver);
                         let is_identity_cmp = matches!(

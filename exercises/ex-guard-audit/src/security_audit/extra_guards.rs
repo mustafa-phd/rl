@@ -16,19 +16,14 @@ use std::ops::ControlFlow;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
-use ex_ast_core::ast::{
-    MacroTokenItem, MacroWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only,
-    walk_macro_tokens,
-};
+use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Stmt, TraitItem, Type};
 
 use crate::security_audit::SecurityAuditFinding;
 
-fn line_of(span: proc_macro2::Span) -> usize {
-    span.start().line.max(1)
-}
+use ex_ast_core::shared::line_of;
 
 fn type_root_ident_str(ty: &Type) -> Option<String> {
     ex_ast_core::shared::extract_type_ident(ty).map(ToString::to_string)
@@ -54,13 +49,9 @@ fn has_derive_ident(attrs: &[syn::Attribute], target: &str) -> bool {
 }
 
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr as has_test_fn_attr, item_attrs,
+    attrs_is_skipped_in_prod as is_skipped_prod_attrs, item_attrs,
     visit_prod_mod_items as walk_items_prod,
 };
-
-fn is_skipped_prod_attrs(attrs: &[syn::Attribute]) -> bool {
-    attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs) || has_test_fn_attr(attrs)
-}
 
 enum WalkNode<'a> {
     Expr(&'a Expr),

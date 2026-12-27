@@ -21,11 +21,7 @@ use syn::{Block, Expr, ImplItem, Item, Lit, Member, Pat, Stmt, TraitItem};
 use super::SecurityAuditFinding;
 use super::async_blocking::attrs_have_cfg_test;
 
-pub(super) fn line_of(span: proc_macro2::Span) -> usize {
-    span.start().line.max(1)
-}
-
-pub(super) use ex_ast_core::shared::unwrap_expr;
+pub(super) use ex_ast_core::shared::{line_of, unwrap_expr};
 
 pub(super) fn expr_simple_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {
