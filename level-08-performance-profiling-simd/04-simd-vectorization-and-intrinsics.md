@@ -14,20 +14,20 @@
 
 ```rust
 #![forbid(unsafe_code)]
-let a = [10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-let b = [1i32; 10];
-let mut out = [0i32; 10];
-let (ac, ar) = a.as_chunks::<8>();
-let (bc, br) = b.as_chunks::<8>();
-let (oc, or) = out.as_chunks_mut::<8>();
-for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-    for i in 0..8 {
-        dst[i] = x[i] + y[i];
+fn main() {
+    let (a, b) = ([10i32, 20, 30, 40, 50, 60, 70, 80, 90, 100], [1i32; 10]);
+    let mut out = [0i32; 10];
+    let ((ac, ar), (bc, br)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let (oc, or) = out.as_chunks_mut::<8>();
+    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+        for i in 0..8 {
+            dst[i] = x[i] + y[i];
+        }
     }
+    or.iter_mut().zip(ar).zip(br).for_each(|((d, &x), &y)| *d = x + y);
+    println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
+    // first4=[11, 21, 31, 41], tail=[91, 101]
 }
-or.iter_mut().zip(ar).zip(br).for_each(|((d, &x), &y)| *d = x + y);
-println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
-// first4=[11, 21, 31, 41], tail=[91, 101]
 ```
 
 **شرح خطوةً بخطوة:**

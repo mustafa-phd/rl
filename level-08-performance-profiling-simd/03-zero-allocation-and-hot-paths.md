@@ -14,17 +14,18 @@
 #![forbid(unsafe_code)]
 use std::fmt::Write;
 
-let mut scratch = String::with_capacity(32);
-let cap_before = scratch.capacity();
-let mut total_bytes = 0;
-for id in [7u32, 42, 108] {
-    scratch.clear();
-    let _ = write!(&mut scratch, "req={id}");
-    total_bytes += scratch.len();
+fn main() {
+    let mut scratch = String::with_capacity(32);
+    let (cap_before, mut total_bytes) = (scratch.capacity(), 0);
+    for id in [7u32, 42, 108] {
+        scratch.clear();
+        let _ = write!(&mut scratch, "req={id}");
+        total_bytes += scratch.len();
+    }
+    assert_eq!(scratch.capacity(), cap_before);
+    println!("total_bytes={total_bytes}, cap={}", scratch.capacity());
+    // total_bytes=18, cap=32
 }
-assert_eq!(scratch.capacity(), cap_before);
-println!("total_bytes={total_bytes}, cap={}", scratch.capacity());
-// total_bytes=18, cap=32
 ```
 
 **شرح خطوةً بخطوة:**
