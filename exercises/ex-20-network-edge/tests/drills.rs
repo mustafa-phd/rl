@@ -109,6 +109,64 @@ fn main() {
 }
 "#;
 
+const DRILL05_DRIVER: &str = r#"
+extern crate drill;
+use drill::{access, proxy_private_app};
+
+fn main() {
+    assert_eq!(core::mem::size_of::<access::AccessProof>(), 0);
+    assert_eq!(proxy_private_app(9, false, true), None);
+    assert_eq!(proxy_private_app(9, true, false), None);
+    assert_eq!(proxy_private_app(9, true, true), Some(9));
+}
+"#;
+
+const DRILL05_INVALID_TRANSITION_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let req = drill::access::AccessRequest::incoming(9);
+    let _ = req.forward_to_app();
+}
+"#;
+
+const DRILL05_PRIVATE_PROOF_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let _forged = drill::access::AccessProof(());
+}
+"#;
+
+const DRILL06_DRIVER: &str = r#"
+extern crate drill;
+use drill::{s3_sigv4, serve_presigned_object};
+
+fn main() {
+    assert_eq!(core::mem::size_of::<s3_sigv4::SigV4Grant>(), 0);
+    assert_eq!(serve_presigned_object(11, false, true), None);
+    assert_eq!(serve_presigned_object(11, true, false), None);
+    assert_eq!(serve_presigned_object(11, true, true), Some(11));
+}
+"#;
+
+const DRILL06_INVALID_TRANSITION_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let req = drill::s3_sigv4::S3ObjectReq::open(11);
+    let _ = req.stream_object();
+}
+"#;
+
+const DRILL06_PRIVATE_GRANT_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let _forged = drill::s3_sigv4::SigV4Grant(());
+}
+"#;
+
 fn drill_contract(file_name: &'static str) -> DrillContract {
     match file_name {
         "01_cgnat_private_pool.rs" => DrillContract::new("01_cgnat_private_pool.rs")
@@ -131,38 +189,24 @@ fn drill_contract(file_name: &'static str) -> DrillContract {
                 .forbid_trait_on_type("HandshakeProof", "Clone")
                 .require_fn_calls("forward_tunnel_packet", &["authenticate"])
         }
+        "05_zero_trust_access_typestate.rs" => {
+            DrillContract::new("05_zero_trust_access_typestate.rs")
+                .require_encapsulated_in_mod("AccessProof")
+                .forbid_trait_on_type("AccessProof", "Copy")
+                .forbid_trait_on_type("AccessProof", "Clone")
+                .require_fn_calls("proxy_private_app", &["verify_access"])
+        }
+        "06_s3_presigned_typestate.rs" => DrillContract::new("06_s3_presigned_typestate.rs")
+            .require_encapsulated_in_mod("SigV4Grant")
+            .forbid_trait_on_type("SigV4Grant", "Copy")
+            .forbid_trait_on_type("SigV4Grant", "Clone")
+            .require_fn_calls("serve_presigned_object", &["authorize"]),
         other => panic!("unexpected drill file name: {other}"),
     }
 }
 
-#[test]
-fn drills_compile_and_pass() {
-    let suite = DrillSuite::new("ex_20", env!("CARGO_MANIFEST_DIR"))
-        .add_lib_with_driver_contract(
-            drill_contract("01_cgnat_private_pool.rs"),
-            "drill",
-            true,
-            DRILL01_DRIVER,
-        )
-        .add_lib_with_driver_contract(
-            drill_contract("02_bgp_rpki_typestate.rs"),
-            "drill",
-            true,
-            DRILL02_DRIVER,
-        )
-        .add_lib_with_driver_contract(
-            drill_contract("03_quic_zero_rtt_typestate.rs"),
-            "drill",
-            true,
-            DRILL03_DRIVER,
-        )
-        .add_lib_with_driver_contract(
-            drill_contract("04_wireguard_cryptokey_typestate.rs"),
-            "drill",
-            true,
-            DRILL04_DRIVER,
-        )
-        .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+fn add_wave1_wave2_probes(suite: DrillSuite) -> DrillSuite {
+    suite
         .expect_external_compile_fail(
             "01_cgnat_private_pool.rs",
             "E0603",
@@ -200,16 +244,8 @@ fn drills_compile_and_pass() {
             DRILL03_PRIVATE_TOKEN_PROBE,
             "انتهاك تصريح 0-RTT المختوم: تمكّن السائق الخارجي من بناء `quic::AntiReplayToken(())` مباشرةً.",
         )
-        .forbid_trait_compile_fail(
-            "03_quic_zero_rtt_typestate.rs",
-            "quic::AntiReplayToken",
-            "Copy",
-        )
-        .forbid_trait_compile_fail(
-            "03_quic_zero_rtt_typestate.rs",
-            "quic::AntiReplayToken",
-            "Clone",
-        )
+        .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Copy")
+        .forbid_trait_compile_fail("03_quic_zero_rtt_typestate.rs", "quic::AntiReplayToken", "Clone")
         .expect_external_compile_fail(
             "04_wireguard_cryptokey_typestate.rs",
             "E0599",
@@ -224,16 +260,88 @@ fn drills_compile_and_pass() {
             DRILL04_PRIVATE_PROOF_PROBE,
             "انتهاك إثبات مصافحة WireGuard: تمكّن السائق الخارجي من بناء `wireguard::HandshakeProof(())` مباشرةً.",
         )
-        .forbid_trait_compile_fail(
-            "04_wireguard_cryptokey_typestate.rs",
-            "wireguard::HandshakeProof",
-            "Copy",
+        .forbid_trait_compile_fail("04_wireguard_cryptokey_typestate.rs", "wireguard::HandshakeProof", "Copy")
+        .forbid_trait_compile_fail("04_wireguard_cryptokey_typestate.rs", "wireguard::HandshakeProof", "Clone")
+}
+
+fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
+    suite
+        .expect_external_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "E0599",
+            "forward_to_app",
+            DRILL05_INVALID_TRANSITION_PROBE,
+            "انتهاك انتقال الحالة: تمكّن السائق الخارجي من تمرير `AccessRequest<Unverified>` قبل `verify_access`.",
         )
-        .forbid_trait_compile_fail(
-            "04_wireguard_cryptokey_typestate.rs",
-            "wireguard::HandshakeProof",
-            "Clone",
-        );
+        .expect_external_compile_fail(
+            "05_zero_trust_access_typestate.rs",
+            "E0603",
+            "AccessProof",
+            DRILL05_PRIVATE_PROOF_PROBE,
+            "انتهاك إثبات الثقة الصفرية: تمكّن السائق الخارجي من بناء `access::AccessProof(())` مباشرةً.",
+        )
+        .forbid_trait_compile_fail("05_zero_trust_access_typestate.rs", "access::AccessProof", "Copy")
+        .forbid_trait_compile_fail("05_zero_trust_access_typestate.rs", "access::AccessProof", "Clone")
+        .expect_external_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "E0599",
+            "stream_object",
+            DRILL06_INVALID_TRANSITION_PROBE,
+            "انتهاك انتقال الحالة: تمكّن السائق الخارجي من بث `S3ObjectReq<Unsigned>` قبل `authorize`.",
+        )
+        .expect_external_compile_fail(
+            "06_s3_presigned_typestate.rs",
+            "E0603",
+            "SigV4Grant",
+            DRILL06_PRIVATE_GRANT_PROBE,
+            "انتهاك تصريح SigV4 المختوم: تمكّن السائق الخارجي من بناء `s3_sigv4::SigV4Grant(())` مباشرةً.",
+        )
+        .forbid_trait_compile_fail("06_s3_presigned_typestate.rs", "s3_sigv4::SigV4Grant", "Copy")
+        .forbid_trait_compile_fail("06_s3_presigned_typestate.rs", "s3_sigv4::SigV4Grant", "Clone")
+}
+
+#[test]
+fn drills_compile_and_pass() {
+    let suite = DrillSuite::new("ex_20", env!("CARGO_MANIFEST_DIR"))
+        .add_lib_with_driver_contract(
+            drill_contract("01_cgnat_private_pool.rs"),
+            "drill",
+            true,
+            DRILL01_DRIVER,
+        )
+        .add_lib_with_driver_contract(
+            drill_contract("02_bgp_rpki_typestate.rs"),
+            "drill",
+            true,
+            DRILL02_DRIVER,
+        )
+        .add_lib_with_driver_contract(
+            drill_contract("03_quic_zero_rtt_typestate.rs"),
+            "drill",
+            true,
+            DRILL03_DRIVER,
+        )
+        .add_lib_with_driver_contract(
+            drill_contract("04_wireguard_cryptokey_typestate.rs"),
+            "drill",
+            true,
+            DRILL04_DRIVER,
+        )
+        .add_lib_with_driver_contract(
+            drill_contract("05_zero_trust_access_typestate.rs"),
+            "drill",
+            true,
+            DRILL05_DRIVER,
+        )
+        .add_lib_with_driver_contract(
+            drill_contract("06_s3_presigned_typestate.rs"),
+            "drill",
+            true,
+            DRILL06_DRIVER,
+        )
+        .with_source_guard(ex_guard_kit::contract_backed_source_guard);
+
+    let suite = add_wave3_probes(add_wave1_wave2_probes(suite));
 
     let negative_cases = [
         (
@@ -255,6 +363,16 @@ fn drills_compile_and_pass() {
             "04_wireguard_cryptokey_typestate.rs",
             "deriving Copy on HandshakeProof must be rejected",
             "pub mod wireguard { #[derive(Copy, Clone)] pub struct HandshakeProof(()); }\npub fn forward_tunnel_packet(_p: u32, _a: bool) -> Option<u32> { todo!() }",
+        ),
+        (
+            "05_zero_trust_access_typestate.rs",
+            "deriving Copy on AccessProof must be rejected",
+            "pub mod access { #[derive(Copy, Clone)] pub struct AccessProof(()); }\npub fn proxy_private_app(_a: u32, _v: bool, _h: bool) -> Option<u32> { todo!() }",
+        ),
+        (
+            "06_s3_presigned_typestate.rs",
+            "deriving Copy on SigV4Grant must be rejected",
+            "pub mod s3_sigv4 { #[derive(Copy, Clone)] pub struct SigV4Grant(()); }\npub fn serve_presigned_object(_o: u64, _s: bool, _n: bool) -> Option<u64> { todo!() }",
         ),
     ];
     suite.assert_contract_self_checks(&negative_cases);

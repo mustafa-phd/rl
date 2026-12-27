@@ -1,0 +1,74 @@
+//! تمارين الدرس 20.6: الجدار الناري ذو الحالة، كاشف شذوذ `WAF`، وبوابة الخروج الآمنة.
+
+use crate::ip_link::{PrefixLenV4, ipv4_prefix_contains};
+use core::net::Ipv4Addr;
+
+/// أخطاء تمارين الجدار الناري و`WAF` وبوابة الثقة الصفرية.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroTrustDrillError {
+    /// يحتوي المدخل على بايت صفري أو ترميز نسبة مئوية مشوّه.
+    MalformedEncoding,
+    /// تجاوز المدخل الحدّ الأقصى المسموح للفحص.
+    PayloadTooLarge,
+}
+
+impl core::fmt::Display for ZeroTrustDrillError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MalformedEncoding => f.write_str("malformed percent encoding or null byte"),
+            Self::PayloadTooLarge => f.write_str("payload exceeds WAF inspection limit"),
+        }
+    }
+}
+
+impl core::error::Error for ZeroTrustDrillError {}
+
+/// قاعدة جدار ناري مقيّدة بالمنفذ والبادئة (سياسة الرفض الافتراضي `Default-Deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EgressRule {
+    pub dst_network: Ipv4Addr,
+    pub prefix: PrefixLenV4,
+    pub dst_port: u16,
+    pub allow: bool,
+}
+
+/// التمرين 18 (درس 20.6): قيّم حزمة `TCP` صادرة بصفر تخصيص:
+/// - إذا كان `in_conntrack == true` أعد `true` (اتصال قائم مسموح).
+/// - إذا لم تكن الحزمة في `conntrack` وكان `!tcp_syn || tcp_ack` أعد `false` (منع حقن الجلسات).
+/// - وإلا ابحث في `rules` عن أول قاعدة تطابق `dst_port` وتحتوي `dst_ip` عبر [`ipv4_prefix_contains`]
+///   وأعد `rule.allow`، أو `false` كرفض افتراضي (`Default-Deny`).
+pub fn evaluate_stateful_egress(
+    _rules: &[EgressRule],
+    _dst_ip: Ipv4Addr,
+    _dst_port: u16,
+    _in_conntrack: bool,
+    _tcp_syn: bool,
+    _tcp_ack: bool,
+) -> bool {
+    let _ = ipv4_prefix_contains;
+    todo!("نفّذ قرار الجدار الناري ذي الحالة مع الرفض الافتراضي")
+}
+
+/// التمرين 19 (درس 20.6): احسب درجة شذوذ `WAF` لطلب `HTTP` خام:
+/// - إذا تجاوز `raw_target.len() > max_bytes` أعد `Err(ZeroTrustDrillError::PayloadTooLarge)`.
+/// - إذا احتوى `raw_target` على بايت صفري (`\0`) أو `%00` أعد `Err(ZeroTrustDrillError::MalformedEncoding)`.
+/// - أضف `5` إذا ظهر `../` أو `%2e%2e` (غير حساس لحالة الأحرف)،
+///   وأضف `3` إذا ظهر `%25` (ترميز مضاعف)،
+///   وأضف `5` إذا ظهر `union select` أو `<script` (غير حساس لحالة الأحرف).
+pub fn score_waf_anomaly(_raw_target: &str, _max_bytes: usize) -> Result<u16, ZeroTrustDrillError> {
+    todo!("احسب درجة شذوذ WAF مع رفض بايت الصفر وكشف الترميز المضاعف")
+}
+
+/// التمرين 20 (درس 20.6): تحقّق بصفر تخصيص من بوابة الخروج الآمنة:
+/// - أزل النقطة اللاحقة من `domain` إن وُجدت، وارفض إذا كان `dst_port != 443`.
+/// - ارفض إذا تطابق `domain` (بالمقارنة غير الحساسة لحالة الأحرف) تمامًا مع أي لاحقة في `blocked_suffixes`
+///   أو انتهى بـ `.` متبوعة بتلك اللاحقة.
+/// - وإلا أعد `true`.
+pub fn allow_gateway_egress(_domain: &str, _dst_port: u16, _blocked_suffixes: &[&str]) -> bool {
+    todo!("نفّذ مرشّح النطاقات والمنفذ في بوابة الخروج الآمنة")
+}
+
+#[cfg(test)]
+#[path = "zero_trust_security_tests.rs"]
+mod tests;

@@ -83,8 +83,9 @@ pub fn combine_hybrid_pqc_secrets(
     }
 
     // مرحلة Extract: مفتاح من transcript_hash والمدخلات هي السران مع فصل نطاق صريح.
-    let mut extract =
-        HmacSha256::new_from_slice(transcript_hash).expect("HMAC accepts 32-byte key");
+    let Ok(mut extract) = HmacSha256::new_from_slice(transcript_hash) else {
+        return Err(TlsTunnelError::WeakHybridSharedSecret);
+    };
     extract.update(b"level20-hybrid-x25519-mlkem768-v1");
     extract.update(&(x25519_shared.len() as u16).to_be_bytes());
     extract.update(x25519_shared);
@@ -93,7 +94,9 @@ pub fn combine_hybrid_pqc_secrets(
     let prk = extract.finalize().into_bytes();
 
     // مرحلة Expand: اشتقاق مفتاح الجلسة النهائي (32 بايت).
-    let mut expand = HmacSha256::new_from_slice(&prk).expect("HMAC accepts 32-byte PRK");
+    let Ok(mut expand) = HmacSha256::new_from_slice(&prk) else {
+        return Err(TlsTunnelError::WeakHybridSharedSecret);
+    };
     expand.update(b"tls13-hybrid-handshake-secret");
     expand.update(&[0x01]);
     let okm = expand.finalize().into_bytes();
@@ -151,8 +154,9 @@ impl WireGuardCryptokeyRouter {
 
     /// يصدر ملف `Cookie Reply` (16 بايت) بلا حالة لصد فيضان مصافحات `Noise_IKpsk2`.
     pub fn issue_stateless_cookie(&self, peer_ip: Ipv4Addr, epoch_bucket: u64) -> [u8; 16] {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.cookie_secret).expect("HMAC accepts 32-byte key");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.cookie_secret) else {
+            return [0u8; 16];
+        };
         mac.update(b"level20-wg-cookie-v1");
         mac.update(&peer_ip.octets());
         mac.update(&epoch_bucket.to_be_bytes());
