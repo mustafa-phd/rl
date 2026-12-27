@@ -2,13 +2,15 @@
 //! عقود `DHCP`/`DHCPv6`، ومحرّك ترجمة `NAT`/`PAT`/`CGNAT` (RFC 6598 / RFC 4787).
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use thiserror::Error;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
+
+const DEFAULT_NEIGHBOR_CACHE_CAPACITY: usize = 4_096;
 
 /// أخطاء عمليات طبقة الربط والعنونة وترجمة العناوين.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum IpLinkError {
     #[error("invalid CIDR prefix length {prefix_len} (max {max_len})")]
@@ -17,6 +19,8 @@ pub enum IpLinkError {
     InvalidMacAddress,
     #[error("spoofed neighbor update rejected for pinned IP {ip}")]
     SpoofedNeighbor { ip: IpAddr },
+    #[error("neighbor cache capacity ({max_entries}) reached")]
+    TableCapacityExceeded { max_entries: usize },
     #[error("truncated ICMP packet (need at least {needed} bytes, got {actual})")]
     TruncatedIcmp { needed: usize, actual: usize },
     #[error("DHCP pool exhausted")]
@@ -122,7 +126,7 @@ pub enum Ipv4Class {
     Reserved,
 }
 
-/// يصنّف عنوان `IPv4` مع تمييز نطاق `CGNAT` المشترك `100.64.0.0/10` (RFC 6598).
+/// يصنّف عنوان `IPv4` وفق `RFC 6890` مع تمييز `CGNAT` (`100.64.0.0/10`) والنطاقات المحجوزة.
 pub fn classify_ipv4(ip: Ipv4Addr) -> Ipv4Class {
     match ip.octets() {
         [127, ..] => Ipv4Class::Loopback,
@@ -131,9 +135,17 @@ pub fn classify_ipv4(ip: Ipv4Addr) -> Ipv4Class {
         [169, 254, ..] => Ipv4Class::LinkLocal,
         [192, 0, 2, _] | [198, 51, 100, _] | [203, 0, 113, _] => Ipv4Class::Documentation,
         [224..=239, ..] => Ipv4Class::Multicast,
-        [0, 0, 0, 0] | [255, 255, 255, 255] | [240..=255, ..] => Ipv4Class::Reserved,
+        [0, ..] | [192, 0, 0, _] | [192, 88, 99, _] | [198, 18 | 19, ..] | [240..=255, ..] => {
+            Ipv4Class::Reserved
+        }
         _ => Ipv4Class::GlobalUnicast,
     }
+}
+
+/// يتحقّق من أمان عنوان `IP` ضد `SSRF` عبر التفويض المباشر إلى `authority_primitives::is_safe_ssrf_ip`.
+#[must_use]
+pub fn is_safe_ssrf_ip(ip: IpAddr) -> bool {
+    authority_primitives::is_safe_ssrf_ip(ip)
 }
 
 /// تصنيف نطاق عنوان `IPv6`.
@@ -202,29 +214,59 @@ pub enum NeighborState {
 struct NeighborEntry {
     mac: MacAddr,
     state: NeighborState,
-    expires_at: u64,
 }
 
-/// جدول جيران `ARP`/`NDP` مع انتهاء صلاحية `TTL` وحماية السجلات المثبَّتة من الانتحال.
-#[derive(Debug, Default)]
+/// جدول جيران `ARP`/`NDP` محدود السعة بمهلة `TTL` عبر `BoundedTtlStore` وحماية السجلات المثبَّتة.
+#[derive(Debug)]
 pub struct NeighborCache {
-    entries: HashMap<IpAddr, NeighborEntry>,
+    entries: BoundedTtlStore<IpAddr, NeighborEntry>,
+}
+
+impl Default for NeighborCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NeighborCache {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_capacity(
+            DEFAULT_NEIGHBOR_CACHE_CAPACITY,
+            OverflowPolicy::EvictSoonest,
+        )
     }
 
-    pub fn pin_static(&mut self, ip: IpAddr, mac: MacAddr) {
-        self.entries.insert(
-            ip,
-            NeighborEntry {
-                mac,
-                state: NeighborState::StaticPinned,
-                expires_at: u64::MAX,
-            },
-        );
+    pub fn with_capacity(max_entries: usize, policy: OverflowPolicy) -> Self {
+        Self {
+            entries: BoundedTtlStore::new(max_entries, policy),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn max_entries(&self) -> usize {
+        self.entries.max_entries()
+    }
+
+    pub fn pin_static(&mut self, ip: IpAddr, mac: MacAddr) -> Result<(), IpLinkError> {
+        self.entries
+            .insert_permanent(
+                ip,
+                NeighborEntry {
+                    mac,
+                    state: NeighborState::StaticPinned,
+                },
+            )
+            .map(|_| ())
+            .map_err(|_| IpLinkError::TableCapacityExceeded {
+                max_entries: self.entries.max_entries(),
+            })
     }
 
     pub fn upsert_dynamic(
@@ -234,43 +276,39 @@ impl NeighborCache {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<(), IpLinkError> {
-        let fresh = NeighborEntry {
-            mac,
-            state: NeighborState::Reachable,
-            expires_at: now_secs.saturating_add(ttl_secs),
-        };
-        match self.entries.entry(ip) {
-            Entry::Occupied(mut occ) => {
-                if occ.get().state == NeighborState::StaticPinned && occ.get().mac != mac {
-                    return Err(IpLinkError::SpoofedNeighbor { ip });
-                }
-                if occ.get().state != NeighborState::StaticPinned {
-                    occ.insert(fresh);
-                }
-            }
-            Entry::Vacant(vac) => {
-                vac.insert(fresh);
-            }
+        if let Some(existing) = self.entries.get(&ip)
+            && existing.state == NeighborState::StaticPinned
+        {
+            return if existing.mac != mac {
+                Err(IpLinkError::SpoofedNeighbor { ip })
+            } else {
+                Ok(())
+            };
         }
-        Ok(())
+        let expires_at = now_secs.saturating_add(ttl_secs);
+        self.entries
+            .insert(
+                ip,
+                NeighborEntry {
+                    mac,
+                    state: NeighborState::Reachable,
+                },
+                expires_at,
+                now_secs,
+            )
+            .map(|_| ())
+            .map_err(|_| IpLinkError::TableCapacityExceeded {
+                max_entries: self.entries.max_entries(),
+            })
     }
 
     pub fn lookup(&self, ip: IpAddr, now_secs: u64) -> Option<(MacAddr, NeighborState)> {
-        let entry = self.entries.get(&ip)?;
-        if entry.state == NeighborState::StaticPinned {
-            return Some((entry.mac, NeighborState::StaticPinned));
-        }
-        if now_secs >= entry.expires_at {
-            return None;
-        }
+        let entry = self.entries.get_live(&ip, now_secs)?;
         Some((entry.mac, entry.state))
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {
-        let before = self.entries.len();
-        self.entries
-            .retain(|_, e| e.state == NeighborState::StaticPinned || now_secs < e.expires_at);
-        before - self.entries.len()
+        self.entries.prune_expired(now_secs)
     }
 }
 

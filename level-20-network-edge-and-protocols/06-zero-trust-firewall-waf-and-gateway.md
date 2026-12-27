@@ -49,7 +49,7 @@ println!("egress_port_{dst_port}_allowed={egress_ok}");
 **شرح خطوةً بخطوة:**
 1. تقصر سياسة الخروج (`Egress`) الاتصالات الصادرة على المنافذ الضرورية فقط (`443` و`53`).
 2. محاولة الخروج على المنفذ `22` (`SSH`) لا تطابق القائمة البيضاء فتُرفض تلقائيًا.
-3. ينفّذ [`StatefulFirewall`](../examples/level-20-network-edge/src/zero_trust_security.rs) جدول تتبّع الاتصالات الكامل مع تتبّع الحزم العائدة وتنظيف الجلسات المنتهية.
+3. ينفّذ [`StatefulFirewall`](../examples/level-20-network-edge/src/zero_trust_security.rs) جدول تتبّع الاتصالات الكامل المقيّد بالسعة عبر `BoundedTtlStore` (`ttl-store`) مع تتبّع الحزم العائدة وتنظيف الجلسات المنتهية.
 
 ---
 
@@ -102,7 +102,7 @@ println!("access_granted={access_granted}");
 **شرح خطوةً بخطوة:**
 1. لا يكفي نجاح التوقيع التشفيري وبقاء التأكيد ضمن مدة صلاحيته القصيرة.
 2. فشل فحص سلامة الجهاز (`disk_encrypted=false`) يوقف الطلب فورًا عند وسيط `Access`.
-3. ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security.rs) تحققًا حقيقيًا بتوقيع `HMAC-SHA256` ومقارنة ثابتة الزمن مع فحص الصلاحية والدور وحالة الجهاز.
+3. ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security.rs) تحققًا حقيقيًا بصفر تخصيص عبر `ZeroTrustVerifier` (`DomainHmacVerifier` بتأطير طولي 64-بت وحقول خاصة في `SignedAccessRequest` وأخطاء `ZeroTrustError: Copy`) مع فحص الصلاحية والدور وحالة الجهاز.
 
 ---
 
@@ -126,7 +126,7 @@ println!("domain={domain} blocked={is_blocked}");
 **شرح خطوةً بخطوة:**
 1. إزالة النقطة اللاحقة (`.`) تمنع تجاوز القواعد عبر أسماء النطاقات المؤهّلة بالكامل (`FQDN`).
 2. الفحص بحدود النقطة (`.evil.example`) يحجب النطاقات الفرعية دون حجب نطاق بريء مثل `notevil.example`.
-3. يحفظ [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار سماح أو منع في سجل تدقيق منظّم للتحقيق الأمني.
+3. يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار سماح أو منع إلى مصرف تدقيق (`AuditSink`) مثل `BoundedRingAuditSink` محدود السعة بدل تخزين `Vec` غير محدود في الذاكرة.
 
 ---
 
@@ -164,9 +164,10 @@ println!("waf_score={s} block={}", s >= 5);
 
 ```rust
 // ❌ [runtime] الثقة الضمنية بعنوان الشبكة المحلية تتجاوز التحقق التشفيري في Zero-Trust
-let is_lan_ip = true;
-let hmac_verified = false;
-let granted = is_lan_ip || hmac_verified;
+fn authorize_buggy(is_lan_ip: bool, hmac_verified: bool) -> bool {
+    is_lan_ip || hmac_verified
+}
+let granted = authorize_buggy(true, false);
 assert!(!granted, "لا يجوز منح الوصول بناءً على عنوان LAN وحده دون تحقق تشفيري!");
 ```
 

@@ -79,7 +79,7 @@ println!("xxe_rejected={rejected}");
 **شرح خطوةً بخطوة:**
 1. توحيد حالة الأحرف يكشف المحاولات المكتوبة بأحرف صغيرة أو مختلطة مثل `<!doctype`.
 2. وجود `<!DOCTYPE` أو `<!ENTITY` يرفض الوثيقة فورًا قبل تحليل أي وسم آخر.
-3. ينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حدّ الحجم ورفض تعريفات المستند والكيانات واستخراج اسم الدالة والمعاملات بأمان.
+3. ينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حدّ الحجم ورفض تعريفات المستند والكيانات واستخراج اسم الدالة عبر `extract_tag_inner` بصفر تخصيص إضافي.
 
 ---
 
@@ -126,7 +126,7 @@ println!("sys_wildcard_blocked={sys_blocked}");
 **شرح خطوةً بخطوة:**
 1. تشترط مواصفة `MQTT 5.0` (§4.7.2) ألّا يطابق مرشّح عام (`#` أو `+`) موضوعات النظام التي تبدأ بـ `$` مثل `$SYS/`.
 2. يمنع هذا القيد تسرّب إحصاءات الوسيط الحساسة إلى أي مشترك عام بالخطأ.
-3. ينفّذ [`mqtt_topic_matches`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) المطابقة الكاملة ومصافحات ضمان التسليم وفحص صلاحيات الموضوعات.
+3. ينفّذ [`mqtt_topic_matches`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) المطابقة الكاملة ومصافحات ضمان التسليم بسقف رسائل قيد العبور عبر `BoundedTtlStore` وفحص صلاحيات الموضوعات.
 
 ---
 
@@ -157,12 +157,11 @@ println!("ok={ok:?} late={late:?}");
 
 ```rust
 // ❌ [runtime] إعادة المحاولة بلا مفتاح عدم تكرار تضاعف الأثر الجانبي عند الفشل الجزئي
-let has_idempotency_key = false;
-let retried_payment = true;
-assert!(
-    !(retried_payment && !has_idempotency_key),
-    "لا يجوز إعادة محاولة عملية دفع دون مفتاح عدم تكرار!"
-);
+fn can_retry_buggy(transient_err: bool, _idempotency_key: Option<&str>) -> bool {
+    transient_err
+}
+let retried_payment = can_retry_buggy(true, None);
+assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دفع دون مفتاح عدم تكرار!");
 ```
 
 ---

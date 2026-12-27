@@ -100,7 +100,8 @@ fn check_dns_loop(pkt: &[u8], max_jumps: usize) -> Result<(), &'static str> {
     for _ in 0..=max_jumps {
         let b = *pkt.get(off).ok_or("trunc")?;
         if (b & 0xC0) == 0xC0 {
-            off = usize::from(u16::from_be_bytes([b & 0x3F, *pkt.get(off + 1).ok_or("t")?]));
+            let lo = *pkt.get(off + 1).ok_or("trunc")?;
+            off = usize::from(u16::from_be_bytes([b & 0x3F, lo]));
         } else {
             return Ok(());
         }
@@ -131,15 +132,17 @@ fn rrsig_window_ok(inception: u64, expiration: u64, now: u64) -> bool {
     inception <= now && now <= expiration
 }
 
-let ok = rrsig_window_ok(1_700_000_000, 1_700_086_400, 1_700_010_000);
-let expired = rrsig_window_ok(1_700_000_000, 1_700_086_400, 1_700_999_999);
+let inception = 1_000u64;
+let expiration = inception + 86_400;
+let ok = rrsig_window_ok(inception, expiration, inception + 10_000);
+let expired = rrsig_window_ok(inception, expiration, expiration + 1);
 println!("ok={ok} expired={expired}");
 // ok=true expired=false
 ```
 
 **شرح خطوةً بخطوة:**
-1. نفحص نافذة صلاحية `RRSIG` قبل التحقق التشفيري لرفض التوقيعات المنتهية أو المعاد تشغيلها.
-2. يربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بمطابقة الخلاصة والتحقق ثابت الزمن من التوقيع.
+1. نفحص نافذة صلاحية `RRSIG` بأزمنة نسبية قبل التحقق التشفيري لرفض التوقيعات المنتهية أو المعاد تشغيلها.
+2. يربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بتجزئة متدفقة صفرية التخصيص والتحقق ثابت الزمن عبر `secret-primitives`، مع أخطاء `Copy` (`RoutingEdgeError`) ومخزن محدود (`BoundedTtlStore`) ومشاركة جسم `Arc<[u8]>` دون نسخ في `EdgeCache`.
 3. فشل أي حلقة في السلسلة يُعيد `SERVFAIL` بدل تسليم عنوان مزيّف.
 
 ---
@@ -178,9 +181,11 @@ println!("{} {}", decide_cdn(75, 60, 120, false), decide_cdn(10, 60, 120, true))
 
 ```rust
 // ❌ [runtime] تجاهل علم الخصوصية يسمح بتخزين استجابة خاصة في الحافة المشتركة
-let is_private = true;
-let served_from_shared_cache = true;
-assert!(!(is_private && served_from_shared_cache), "تسريب استجابة خاصة عبر الحافة!");
+fn decide_cdn_buggy(age: u32, max_age: u32, _is_private: bool) -> &'static str {
+    if age < max_age { "fresh" } else { "origin" }
+}
+let decision = decide_cdn_buggy(10, 60, true);
+assert_eq!(decision, "bypass", "تسريب استجابة خاصة عبر الحافة!");
 ```
 
 ---

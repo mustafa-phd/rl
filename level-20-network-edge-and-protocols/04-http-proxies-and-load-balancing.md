@@ -57,7 +57,7 @@ println!("same={:?} diff={:?}", single_cl(&["42", "42"]), single_cl(&["42", "99"
 **شرح خطوةً بخطوة:**
 1. نقرأ كل قيمة `Content-Length` ونحولها بأمان إلى `u64` دون `unwrap`.
 2. عند اختلاف قيمتين (`42` و`99`) تعيد الدالة `None` لرفض الطلب بـ `400 Bad Request`.
-3. يحمي هذا الفحص من التباين بين محلّل الوسيط ومحلّل الخادم الخلفي.
+3. يحمي هذا الفحص من التباين بين محلّل الوسيط ومحلّل الخادم الخلفي، ويعيد التنفيذ المرجعي أخطاء `HttpEdgeError` من نوع `Copy` بفهرس الترويسة (`header_index`) بصفر تخصيص على مسار الرفض قبل المصادقة.
 
 ---
 
@@ -138,7 +138,7 @@ println!("p2c_chosen={chosen}");
 **شرح خطوةً بخطوة:**
 1. يقارن `P2C` الحمل الجاري (`inflight`) لمرشحين سليمين فقط بزمن `O(1)`.
 2. يتجنب المرشح المثقل (`45`) ويختار الأخف (`app-2` بحمل `4`)، مما يخفض ذروة الأحمال أسيًا مقارنة بالعشوائية البحتة.
-3. في [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) يتكامل اختيار قوة خيارين وحلقة التجزئة المتسقة مع الطرد والتصريف الهادئ.
+3. في [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) تبقى حقول `BackendNode` خاصةً فلا تُعدَّل صحة العقدة أو حملها الجاري إلا عبر دوال الموازن المتحقق منها مع الطرد والتصريف الهادئ.
 
 ---
 
@@ -174,9 +174,11 @@ println!("pick1={:?} pick2={:?}", pick_p2c(&nodes, 0, 1), pick_p2c(&nodes, 0, 2)
 
 ```rust
 // ❌ [runtime] قبول X-Forwarded-For من نظير غير موثوق يسمح بانتحال عنوان IP
-let peer_trusted = false;
-let trusted_client_header = true;
-assert!(!(trusted_client_header && !peer_trusted), "انتحال X-Forwarded-For من عميل غير موثوق!");
+fn client_ip_buggy<'a>(_peer: &'a str, xff: &'a str, _trusted: bool) -> &'a str {
+    xff.split(',').next().unwrap_or("").trim()
+}
+let resolved = client_ip_buggy("203.0.113.9", "127.0.0.1", false);
+assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل غير موثوق!");
 ```
 
 ---

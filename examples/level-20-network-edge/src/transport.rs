@@ -7,21 +7,23 @@
 //! - ترميز وفك `QUIC VarInt` (`RFC 9000` §16) صفري التخصيص، وتعدد تدفقات مستقل بلا حجب رأس الطابور،
 //!   وهجرة معرّف الاتصال (`Connection ID`)، ورمز `Retry` المصادَق، وحراسة إعادة تشغيل `0-RTT`.
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-use std::collections::{BTreeMap, HashSet};
-use std::fmt;
+use secret_primitives::hmac_framing::DomainHmacVerifier;
+use secret_primitives::{CtDigest32, constant_time_eq, constant_time_eq_choice};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
-
-type HmacSha256 = Hmac<Sha256>;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
 /// الحد الأقصى لقيمة عدد صحيح متغير الطول في `QUIC` (`2^62 - 1` وفق RFC 9000 §16).
 pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
+const DEFAULT_QUIC_MAX_STREAMS: usize = 256;
+const DEFAULT_QUIC_STREAM_PENDING_BYTES: usize = 64 * 1024;
+const DEFAULT_QUIC_STREAM_DELIVERED_BYTES: usize = 256 * 1024;
+const DEFAULT_QUIC_TOTAL_PENDING_BYTES: usize = 512 * 1024;
+const DEFAULT_QUIC_ZERO_RTT_NONCES: usize = 1_024;
 
 /// أخطاء طبقة النقل (`TCP`/`UDP`/`QUIC`) المغلقة على الفشل.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum TransportError {
     #[error("invalid TCP state transition from {state:?} on event `{event}`")]
@@ -54,6 +56,10 @@ pub enum TransportError {
     ZeroRttRejected,
     #[error("QUIC stream {stream_id} not found or closed")]
     UnknownQuicStream { stream_id: u64 },
+    #[error("QUIC active stream limit ({max_streams}) exceeded")]
+    StreamLimitExceeded { max_streams: usize },
+    #[error("QUIC stream {stream_id} buffer cap ({max_bytes} B) exceeded")]
+    StreamBufferLimitExceeded { stream_id: u64, max_bytes: usize },
 }
 
 /// حالات اتصال `TCP` الأساسية (RFC 9293).
@@ -213,14 +219,17 @@ impl CongestionController {
     }
 }
 
-/// مولّد ومدقّق ملفات `SYN Cookie` بلا حالة باستخدام `HMAC-SHA256` لمقاومة فيضان `SYN`.
-pub struct SynCookieEngine<'a> {
-    secret: &'a [u8; 32],
+/// مولّد ومدقّق ملفات `SYN Cookie` بلا حالة عبر `secret_primitives::DomainHmacVerifier`.
+#[derive(Debug)]
+pub struct SynCookieEngine {
+    verifier: DomainHmacVerifier,
 }
 
-impl<'a> SynCookieEngine<'a> {
-    pub const fn new(secret: &'a [u8; 32]) -> Self {
-        Self { secret }
+impl SynCookieEngine {
+    pub const fn new(secret: [u8; 32]) -> Self {
+        Self {
+            verifier: DomainHmacVerifier::new(b"level20-syn-cookie-v1", "SynCookieEngine", secret),
+        }
     }
 
     fn compute_tag(
@@ -230,27 +239,25 @@ impl<'a> SynCookieEngine<'a> {
         client_isn: u32,
         epoch_bucket: u32,
     ) -> [u8; 4] {
-        let Ok(mut mac) = HmacSha256::new_from_slice(self.secret) else {
-            return [0u8; 4];
-        };
-        mac.update(b"level20-syn-cookie-v1");
-        match client_addr {
+        let srv_port = server_port.to_be_bytes();
+        let isn = client_isn.to_be_bytes();
+        let epoch = epoch_bucket.to_be_bytes();
+        let digest = match client_addr {
             SocketAddr::V4(v4) => {
-                mac.update(&[4]);
-                mac.update(&v4.ip().octets());
-                mac.update(&v4.port().to_be_bytes());
+                let ip = v4.ip().octets();
+                let port = v4.port().to_be_bytes();
+                self.verifier
+                    .compute_tag(&[&[4], &ip, &port, &srv_port, &isn, &epoch])
             }
             SocketAddr::V6(v6) => {
-                mac.update(&[6]);
-                mac.update(&v6.ip().octets());
-                mac.update(&v6.port().to_be_bytes());
+                let ip = v6.ip().octets();
+                let port = v6.port().to_be_bytes();
+                self.verifier
+                    .compute_tag(&[&[6], &ip, &port, &srv_port, &isn, &epoch])
             }
-        }
-        mac.update(&server_port.to_be_bytes());
-        mac.update(&client_isn.to_be_bytes());
-        mac.update(&epoch_bucket.to_be_bytes());
-        let out = mac.finalize().into_bytes();
-        [out[0], out[1], out[2], out[3]]
+        };
+        let bytes = digest.as_bytes();
+        [bytes[0], bytes[1], bytes[2], bytes[3]]
     }
 
     /// يُصدر رقم تتابع ابتدائي مشفَّر كملف `SYN Cookie` دون تخصيص جدول حالة قبل إتمام المصافحة.
@@ -282,7 +289,7 @@ impl<'a> SynCookieEngine<'a> {
             client_isn,
             current_epoch_bucket.saturating_sub(1),
         );
-        let ok = offered.ct_eq(&cur) | offered.ct_eq(&prev);
+        let ok = constant_time_eq_choice(&offered, &cur) | constant_time_eq_choice(&offered, &prev);
         if bool::from(ok) {
             Ok(())
         } else {
@@ -373,60 +380,88 @@ pub fn encode_quic_varint(value: u64, out: &mut [u8; 8]) -> Result<usize, Transp
     }
 }
 
-/// حالة تدفق `QUIC` مستقل (فقدان حزمة في تدفق لا يعطّل التدفقات الأخرى).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// حالة تدفق `QUIC` مستقل بسقوف صارمة للبايتات المعلّقة والمسلَّمة لمنع استنزاف الذاكرة.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuicStreamBuffer {
     next_offset: u64,
     pending: BTreeMap<u64, Vec<u8>>,
+    pending_bytes: usize,
+    max_pending_bytes: usize,
     delivered: Vec<u8>,
+    max_delivered_bytes: usize,
+}
+
+impl Default for QuicStreamBuffer {
+    fn default() -> Self {
+        Self::with_limits(
+            DEFAULT_QUIC_STREAM_PENDING_BYTES,
+            DEFAULT_QUIC_STREAM_DELIVERED_BYTES,
+        )
+    }
 }
 
 impl QuicStreamBuffer {
-    /// يدخل قطعة بيانات عند إزاحة `offset` ويفرّغ أي بيانات متصلة جاهزة للتسليم فورًا.
-    pub fn push_frame(&mut self, offset: u64, data: &[u8]) {
+    pub const fn with_limits(max_pending_bytes: usize, max_delivered_bytes: usize) -> Self {
+        Self {
+            next_offset: 0,
+            pending: BTreeMap::new(),
+            pending_bytes: 0,
+            max_pending_bytes,
+            delivered: Vec::new(),
+            max_delivered_bytes,
+        }
+    }
+
+    /// يدخل قطعة بيانات عند إزاحة `offset` مع فرض سقف البايتات المعلّقة والمسلَّمة.
+    pub fn push_frame(&mut self, offset: u64, data: &[u8]) -> Result<(), usize> {
         if offset >= self.next_offset {
+            let existing_len = self.pending.get(&offset).map_or(0, Vec::len);
+            let next_pending = self
+                .pending_bytes
+                .saturating_sub(existing_len)
+                .saturating_add(data.len());
+            if next_pending > self.max_pending_bytes {
+                return Err(self.max_pending_bytes);
+            }
+            self.pending_bytes = next_pending;
             self.pending.insert(offset, data.to_vec());
         }
-        while let Some(chunk) = self.pending.remove(&self.next_offset) {
+        while let Some(chunk) = self.pending.get(&self.next_offset) {
+            if self.delivered.len().saturating_add(chunk.len()) > self.max_delivered_bytes {
+                return Err(self.max_delivered_bytes);
+            }
+            let Some(chunk) = self.pending.remove(&self.next_offset) else {
+                break;
+            };
+            self.pending_bytes = self.pending_bytes.saturating_sub(chunk.len());
             self.next_offset = self.next_offset.saturating_add(chunk.len() as u64);
             self.delivered.extend_from_slice(&chunk);
         }
+        Ok(())
     }
 
     pub fn delivered(&self) -> &[u8] {
         &self.delivered
     }
+
+    pub const fn pending_bytes(&self) -> usize {
+        self.pending_bytes
+    }
 }
 
-/// نموذج اتصال `QUIC` يدعم تعدد التدفقات المستقلة، وهجرة `Connection ID`،
-/// ورمز `Retry` المصادَق، ومنع إعادة تشغيل `0-RTT`.
+/// نموذج اتصال `QUIC` محدود السعة عبر `BoundedTtlStore` و`DomainHmacVerifier`.
+#[derive(Debug)]
 pub struct QuicConnection {
     connection_id: [u8; 8],
     peer_addr: SocketAddr,
     address_validated: bool,
-    retry_secret: [u8; 32],
-    streams: BTreeMap<u64, QuicStreamBuffer>,
-    seen_zero_rtt_nonces: HashSet<[u8; 16]>,
-}
-
-impl Drop for QuicConnection {
-    fn drop(&mut self) {
-        use sha2::digest::zeroize::Zeroize as _;
-        self.retry_secret.zeroize();
-    }
-}
-
-impl fmt::Debug for QuicConnection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QuicConnection")
-            .field("connection_id", &self.connection_id)
-            .field("peer_addr", &self.peer_addr)
-            .field("address_validated", &self.address_validated)
-            .field("retry_secret", &"[REDACTED]")
-            .field("streams", &self.streams)
-            .field("seen_zero_rtt_nonces", &self.seen_zero_rtt_nonces)
-            .finish()
-    }
+    retry_verifier: DomainHmacVerifier,
+    streams: BoundedTtlStore<u64, QuicStreamBuffer>,
+    seen_zero_rtt_nonces: BoundedTtlStore<[u8; 16], ()>,
+    max_stream_pending_bytes: usize,
+    max_stream_delivered_bytes: usize,
+    max_total_pending_bytes: usize,
+    total_pending_bytes: usize,
 }
 
 impl QuicConnection {
@@ -436,13 +471,49 @@ impl QuicConnection {
         retry_secret: [u8; 32],
         address_validated: bool,
     ) -> Self {
+        Self::with_limits(
+            connection_id,
+            peer_addr,
+            retry_secret,
+            address_validated,
+            DEFAULT_QUIC_MAX_STREAMS,
+            DEFAULT_QUIC_STREAM_PENDING_BYTES,
+            DEFAULT_QUIC_STREAM_DELIVERED_BYTES,
+            DEFAULT_QUIC_TOTAL_PENDING_BYTES,
+            DEFAULT_QUIC_ZERO_RTT_NONCES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_limits(
+        connection_id: [u8; 8],
+        peer_addr: SocketAddr,
+        retry_secret: [u8; 32],
+        address_validated: bool,
+        max_streams: usize,
+        max_stream_pending_bytes: usize,
+        max_stream_delivered_bytes: usize,
+        max_total_pending_bytes: usize,
+        max_zero_rtt_nonces: usize,
+    ) -> Self {
         Self {
             connection_id,
             peer_addr,
             address_validated,
-            retry_secret,
-            streams: BTreeMap::new(),
-            seen_zero_rtt_nonces: HashSet::new(),
+            retry_verifier: DomainHmacVerifier::new(
+                b"level20-quic-retry-v1",
+                "QuicRetryVerifier",
+                retry_secret,
+            ),
+            streams: BoundedTtlStore::new(max_streams, OverflowPolicy::RejectOnFull),
+            seen_zero_rtt_nonces: BoundedTtlStore::new(
+                max_zero_rtt_nonces,
+                OverflowPolicy::RejectOnFull,
+            ),
+            max_stream_pending_bytes,
+            max_stream_delivered_bytes,
+            max_total_pending_bytes,
+            total_pending_bytes: 0,
         }
     }
 
@@ -458,42 +529,48 @@ impl QuicConnection {
         self.address_validated
     }
 
-    /// يُنشئ رمز `Retry` مصادَقًا بـ `HMAC-SHA256` مربوطًا بعنوان العميل ونافذة الزمن.
-    pub fn issue_retry_token(&self, peer_addr: SocketAddr, epoch_sec: u64) -> [u8; 32] {
-        let Ok(mut mac) = HmacSha256::new_from_slice(&self.retry_secret) else {
-            return [0u8; 32];
-        };
-        mac.update(b"level20-quic-retry-v1");
-        mac.update(&self.connection_id);
+    pub fn active_stream_count(&self) -> usize {
+        self.streams.len()
+    }
+
+    pub const fn total_pending_bytes(&self) -> usize {
+        self.total_pending_bytes
+    }
+
+    pub fn zero_rtt_nonce_count(&self) -> usize {
+        self.seen_zero_rtt_nonces.len()
+    }
+
+    /// يُنشئ رمز `Retry` مصادَقًا بـ `HMAC-SHA256` مربوطًا بعنوان العميل ونافذة الزمن عبر `CtDigest32`.
+    pub fn issue_retry_token(&self, peer_addr: SocketAddr, epoch_sec: u64) -> CtDigest32 {
+        let bucket = (epoch_sec / 60).to_be_bytes();
         match peer_addr {
             SocketAddr::V4(v4) => {
-                mac.update(&[4]);
-                mac.update(&v4.ip().octets());
-                mac.update(&v4.port().to_be_bytes());
+                let ip = v4.ip().octets();
+                let port = v4.port().to_be_bytes();
+                self.retry_verifier
+                    .compute_tag(&[&self.connection_id, &[4], &ip, &port, &bucket])
             }
             SocketAddr::V6(v6) => {
-                mac.update(&[6]);
-                mac.update(&v6.ip().octets());
-                mac.update(&v6.port().to_be_bytes());
+                let ip = v6.ip().octets();
+                let port = v6.port().to_be_bytes();
+                self.retry_verifier
+                    .compute_tag(&[&self.connection_id, &[6], &ip, &port, &bucket])
             }
         }
-        mac.update(&(epoch_sec / 60).to_be_bytes());
-        let bytes = mac.finalize().into_bytes();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        out
     }
 
     /// يتحقق من رمز `Retry` بزمن ثابت ويعتمد عنوان النظير.
     pub fn validate_retry_token(
         &mut self,
         peer_addr: SocketAddr,
-        token: &[u8; 32],
+        token: &CtDigest32,
         now_sec: u64,
     ) -> Result<(), TransportError> {
         let cur = self.issue_retry_token(peer_addr, now_sec);
         let prev = self.issue_retry_token(peer_addr, now_sec.saturating_sub(60));
-        let ok = token.ct_eq(&cur) | token.ct_eq(&prev);
+        let ok = constant_time_eq_choice(token.as_slice(), cur.as_slice())
+            | constant_time_eq_choice(token.as_slice(), prev.as_slice());
         if bool::from(ok) {
             self.peer_addr = peer_addr;
             self.address_validated = true;
@@ -503,14 +580,14 @@ impl QuicConnection {
         }
     }
 
-    /// هجرة الاتصال إلى عنوان `IP`/منفذ جديد (مثلاً من Wi-Fi إلى 5G) بالاعتماد على مطابقة `Connection ID`.
+    /// هجرة الاتصال إلى عنوان `IP`/منفذ جديد بالاعتماد على مطابقة `Connection ID` بزمن ثابت.
     pub fn migrate_path(
         &mut self,
         offered_cid: [u8; 8],
         new_peer_addr: SocketAddr,
         path_challenge_ok: bool,
     ) -> Result<(), TransportError> {
-        if !bool::from(offered_cid.ct_eq(&self.connection_id)) || !path_challenge_ok {
+        if !constant_time_eq(&offered_cid, &self.connection_id) || !path_challenge_ok {
             return Err(TransportError::InvalidRetryToken);
         }
         self.peer_addr = new_peer_addr;
@@ -518,12 +595,65 @@ impl QuicConnection {
         Ok(())
     }
 
-    /// يستقبل بيانات `STREAM` على تدفق مستقل دون أن يعيق التدفقات الأخرى.
-    pub fn push_stream_frame(&mut self, stream_id: u64, offset: u64, data: &[u8]) {
-        self.streams
-            .entry(stream_id)
-            .or_default()
-            .push_frame(offset, data);
+    /// يستقبل بيانات `STREAM` على تدفق مستقل مع فرض سقف التدفقات والبايتات المعلّقة.
+    pub fn push_stream_frame(
+        &mut self,
+        stream_id: u64,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        if let Some(stream) = self.streams.get_mut(&stream_id) {
+            let before = stream.pending_bytes();
+            let projected_total = self.total_pending_bytes.saturating_add(data.len());
+            if offset >= stream.next_offset && projected_total > self.max_total_pending_bytes {
+                return Err(TransportError::StreamBufferLimitExceeded {
+                    stream_id,
+                    max_bytes: self.max_total_pending_bytes,
+                });
+            }
+            stream.push_frame(offset, data).map_err(|max_bytes| {
+                TransportError::StreamBufferLimitExceeded {
+                    stream_id,
+                    max_bytes,
+                }
+            })?;
+            let after = stream.pending_bytes();
+            self.total_pending_bytes = self
+                .total_pending_bytes
+                .saturating_sub(before)
+                .saturating_add(after);
+            return Ok(());
+        }
+
+        if self.streams.len() >= self.streams.max_entries() {
+            return Err(TransportError::StreamLimitExceeded {
+                max_streams: self.streams.max_entries(),
+            });
+        }
+        let mut buf = QuicStreamBuffer::with_limits(
+            self.max_stream_pending_bytes,
+            self.max_stream_delivered_bytes,
+        );
+        buf.push_frame(offset, data).map_err(|max_bytes| {
+            TransportError::StreamBufferLimitExceeded {
+                stream_id,
+                max_bytes,
+            }
+        })?;
+        let added = buf.pending_bytes();
+        if self.total_pending_bytes.saturating_add(added) > self.max_total_pending_bytes {
+            return Err(TransportError::StreamBufferLimitExceeded {
+                stream_id,
+                max_bytes: self.max_total_pending_bytes,
+            });
+        }
+        self.streams.insert_permanent(stream_id, buf).map_err(|_| {
+            TransportError::StreamLimitExceeded {
+                max_streams: self.streams.max_entries(),
+            }
+        })?;
+        self.total_pending_bytes = self.total_pending_bytes.saturating_add(added);
+        Ok(())
     }
 
     /// يعيد البيانات المسلمة بالترتيب لتدفق معيّن.
@@ -534,15 +664,45 @@ impl QuicConnection {
             .ok_or(TransportError::UnknownQuicStream { stream_id })
     }
 
-    /// يفحص قبول طلب `0-RTT`: يرفض فورًا الطلبات غير المتكافئة (`!is_idempotent`) أو الرموز المعاد تشغيلها.
+    /// يفحص قبول طلب `0-RTT`: يرفض غير المتكافئ والمعاد تشغيله وعند امتلاء سجل `BoundedTtlStore`.
     pub fn admit_zero_rtt(
         &mut self,
         is_idempotent: bool,
         replay_nonce: [u8; 16],
     ) -> Result<(), TransportError> {
-        if !is_idempotent || !self.seen_zero_rtt_nonces.insert(replay_nonce) {
+        if !is_idempotent || self.seen_zero_rtt_nonces.get(&replay_nonce).is_some() {
             return Err(TransportError::ZeroRttRejected);
         }
-        Ok(())
+        self.seen_zero_rtt_nonces
+            .insert_permanent(replay_nonce, ())
+            .map(|_| ())
+            .map_err(|_| TransportError::ZeroRttRejected)
+    }
+
+    /// يفحص قبول طلب `0-RTT` مع مهلة صلاحية `TTL` لتقليم الرموز المنتهية تلقائيًا.
+    pub fn admit_zero_rtt_at(
+        &mut self,
+        is_idempotent: bool,
+        replay_nonce: [u8; 16],
+        now_sec: u64,
+        ttl_secs: u64,
+    ) -> Result<(), TransportError> {
+        if !is_idempotent
+            || self
+                .seen_zero_rtt_nonces
+                .get_live(&replay_nonce, now_sec)
+                .is_some()
+        {
+            return Err(TransportError::ZeroRttRejected);
+        }
+        self.seen_zero_rtt_nonces
+            .insert(
+                replay_nonce,
+                (),
+                now_sec.saturating_add(ttl_secs.max(1)),
+                now_sec,
+            )
+            .map(|_| ())
+            .map_err(|_| TransportError::ZeroRttRejected)
     }
 }
