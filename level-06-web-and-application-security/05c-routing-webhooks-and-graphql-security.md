@@ -300,8 +300,8 @@ fn preflight_depth(q: &str, max_b: usize, max_d: usize) -> Result<usize, &'stati
     } else if b[i] == b'{' || b[i] == b'}' { d += if b[i] == b'{' { 1 } else { -1 }; }
     (p, i) = ((d >= 0 && d as usize <= max_d).then_some(p.max(d)).ok_or("depth")?, i + 1);
   }
-  (d == 0 && b.len() <= max_b).then_some(p as usize).ok_or("unbalanced")
-}
+  (d == 0 && b.len() <= max_b).then_some(p as usize).ok_or("unbalanced") }
+assert_eq!(preflight_depth("query { a }", 64, 4), Ok(1));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -337,20 +337,20 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust
 mod authz {
-    mod sealed { pub trait S {} }
-    #[derive(Clone, Copy)] pub enum Role { Member, Admin }
-    pub struct ActorContext { id: u64, role: Role }
-    pub struct Issuer(());
-    impl sealed::S for Issuer {}
-    pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
-    impl SessionVerifier for Issuer {
-        fn verify(id: u64, t: &str) -> Option<ActorContext> {
-            let r = (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member))?;
-            Some(ActorContext { id, role: r })
-        }
+  mod sealed { pub trait S {} }
+  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
+  pub struct ActorContext { id: u64, role: Role }
+  pub struct Issuer(());
+  impl sealed::S for Issuer {}
+  pub trait SessionVerifier: sealed::S { fn verify(id: u64, t: &str) -> Option<ActorContext>; }
+  impl SessionVerifier for Issuer {
+    fn verify(id: u64, t: &str) -> Option<ActorContext> {
+      (Self(()), t == "adm").1.then_some(ActorContext { id, role: Role::Admin })
     }
-    impl ActorContext { pub fn parts(&self) -> (u64, Role) { (self.id, self.role) } }
+  }
+  impl ActorContext { pub fn get(&self) -> (u64, bool) { (self.id, self.role != Role::Member) } }
 }
+assert_eq!(<authz::Issuer as authz::SessionVerifier>::verify(1, "adm").unwrap().get(), (1, true));
 ```
 
 ثم تفحص دالة `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) اعتمادًا على الهوية المختومة:
@@ -364,6 +364,8 @@ fn can_read(id: u64, role: Role, p: Option<FieldAuthzPolicy>, own: u64) -> bool 
         || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && id == own)
 }
 assert!(can_read(1, Role::Admin, Some(FieldAuthzPolicy::AdminOnly), 9));
+assert!(can_read(1, Role::Member, Some(FieldAuthzPolicy::Public), 9));
+assert!(can_read(9, Role::Member, Some(FieldAuthzPolicy::OwnerOrAdmin), 9));
 assert!(!can_read(1, Role::Member, None, 1));
 ```
 

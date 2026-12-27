@@ -343,6 +343,14 @@ class TestWave3BlockingInAsyncExamplesGuardrailPart1(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
+            from verifier.security_checks.from_request_parts import (
+                _CANONICAL_NO_PANIC_CRATE_SRC_DIRS,
+            )
+
+            for rel_dir in _CANONICAL_NO_PANIC_CRATE_SRC_DIRS:
+                lib_rs = root / rel_dir / "lib.rs"
+                lib_rs.parent.mkdir(parents=True, exist_ok=True)
+                lib_rs.write_text("pub fn ok() {}\n", encoding="utf-8")
             for rel_posix in verify_course._CANONICAL_ENCODER_FILES:
                 f = root / rel_posix
                 f.parent.mkdir(parents=True, exist_ok=True)

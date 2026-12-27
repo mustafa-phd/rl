@@ -428,11 +428,11 @@ fn remember_me_rotates_and_revokes_on_theft() {
     let c1 = s.issue(42, "sel1", "v1").unwrap();
     assert_eq!(s.issue(42, "sel1", "v2").unwrap_err(), E::DuplicateSelector);
     assert_eq!(s.issue(42, "a b", "v1").unwrap_err(), E::MalformedCookie);
-    let (uid, c2) = s.verify_and_rotate(c1.expose_secret(), "v2").unwrap();
+    let (uid, c2) = s.verify_and_rotate(c1.as_str(), "v2").unwrap();
     assert_eq!(uid, 42);
-    assert_eq!(s.verify_and_rotate(c2.expose_secret(), "v2").unwrap_err(), E::ValidatorReused);
-    assert!(matches!(s.verify_and_rotate(c1.expose_secret(), "v3"), Err(E::TheftDetected { .. })));
-    assert_eq!(s.verify_and_rotate(c2.expose_secret(), "v4").unwrap_err(), E::UnknownSelector);
+    assert_eq!(s.verify_and_rotate(c2.as_str(), "v2").unwrap_err(), E::ValidatorReused);
+    assert!(matches!(s.verify_and_rotate(c1.as_str(), "v3"), Err(E::TheftDetected { .. })));
+    assert_eq!(s.verify_and_rotate(c2.as_str(), "v4").unwrap_err(), E::UnknownSelector);
 }
 ```
 

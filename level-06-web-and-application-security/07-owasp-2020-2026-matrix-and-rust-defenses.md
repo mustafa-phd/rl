@@ -176,6 +176,9 @@ mod container_proof {
         pub fn uid(&self) -> u32 { self.0 }
     }
 }
+use container_proof::{NonRootContainer, RootFsPolicy};
+assert_eq!(NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid(), 1000);
+assert!(NonRootContainer::verify(1000, RootFsPolicy::Writable).is_none());
 ```
 
 ثم يقبل `HardenedRelease::approve` هذا البرهان مع معرّف المستأجر وبصمة `SHA-256` ذات `64` خانة ست‌عشرية:

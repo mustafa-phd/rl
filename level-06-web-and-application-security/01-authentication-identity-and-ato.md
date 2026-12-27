@@ -302,11 +302,10 @@ require_tier::<tiers::StepUp>();
 
 ```rust
 mod verifiers {
-    mod sealed {
-        pub trait Sealed {}
-    }
+    mod sealed { pub trait Sealed {} }
     pub trait StepUpVerifier: sealed::Sealed { fn verify(&self, code: &[u8]) -> bool; }
     pub struct OtpCheck([u8; 6]);
+    impl OtpCheck { pub fn from_store() -> Self { Self(*b"482910") } }
     impl sealed::Sealed for OtpCheck {}
     impl StepUpVerifier for OtpCheck {
         fn verify(&self, code: &[u8]) -> bool {
@@ -315,6 +314,8 @@ mod verifiers {
         }
     }
 }
+use verifiers::{OtpCheck, StepUpVerifier};
+assert!(OtpCheck::from_store().verify(b"482910"));
 ```
 
 ثم نسترجع `OtpCheck` من مخزن خادمي مغلق دون تعريض الرمز المخزَّن للخارج (تجد التنفيذ الإنتاجي الكامل بـ `subtle::ConstantTimeEq` في الملحق):
@@ -358,13 +359,13 @@ mod sess {
     impl Tier for Primary {}
     pub struct Session<T: Tier> { _token: String, _tier: std::marker::PhantomData<fn() -> T> }
     fn rotate<T: Tier>(o: &str, n: String) -> Option<Session<T>> {
-        (!n.trim().is_empty() && n != o).then(|| Session { _token: n, _tier: Default::default() })
-    }
+        (!n.trim().is_empty() && n != o).then(|| Session { _token: n, _tier: Default::default() }) }
     pub fn issue_primary(pw: &[u8], next: String) -> Option<Session<Primary>> {
         let d = b"s3cr3t".iter().zip(pw).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
         (pw.len() == 6 && std::hint::black_box(d) == 0).then(|| rotate("", next)).flatten()
     }
 }
+assert!(sess::issue_primary(b"s3cr3t", "n1".into()).is_some());
 ```
 
 **ما يحدث خطوة خطوة:**

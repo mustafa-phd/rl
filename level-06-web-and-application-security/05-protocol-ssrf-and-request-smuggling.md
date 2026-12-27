@@ -148,13 +148,11 @@ assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".p
 **كود قصير:** نُغلّف المضيف و`SocketAddr` داخل `PinnedPublicEndpoint` مع قبول عناوين `IPv6` الحرفية بين قوسين (`[...]`) ورفض `@` و`\` وأحرف التحكم:
 
 ```rust
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr as V6, SocketAddr};
 fn valid_host(h: &str) -> bool {
-    if let Some(v) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return v.parse::<Ipv6Addr>().is_ok();
-    }
-    let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
-    !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
+  if h.starts_with('[') && h.ends_with(']') { return h[1..h.len()-1].parse::<V6>().is_ok(); }
+  let bad = |b: u8| b <= 0x20 || b == 0x7f || b"@/\\?#:[]".contains(&b);
+  !h.is_empty() && h.is_ascii() && !h.bytes().any(bad)
 }
 struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
 impl PinnedPublicEndpoint {
@@ -162,7 +160,8 @@ impl PinnedPublicEndpoint {
         (valid_host(h) && ok(a.ip())).then(|| Self { host: h.into(), addr: a })
     }
 }
-assert!(PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).is_some());
+let ep = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| true).unwrap();
+assert_eq!((ep.host.as_str(), ep.addr.port()), ("[::1]", 443));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -286,8 +285,8 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
             te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
         }
     }
-    if cl && te { Err("CL.TE rejected") } else { Ok(()) }
-}
+    (!cl || !te).then_some(()).ok_or("CL.TE rejected") }
+assert!(check_h1_framing(&[("Content-Length", "5")]).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -424,8 +423,8 @@ fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str>
             te = (!te && w.eq_ignore_ascii_case("chunked")).then_some(true).ok_or("bad TE")?;
         }
     }
-    if cl && te { Err("CL.TE / TE.CL rejected") } else { Ok(()) }
-}
+    (!cl || !te).then_some(()).ok_or("CL.TE / TE.CL rejected") }
+assert!(check_smuggling_headers(&[("Content-Length", "5")]).is_ok());
 ```
 
 </details>
@@ -478,8 +477,8 @@ fn parse_authority(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
     let t = h.rsplit('.').next().unwrap_or("");
     let num = t.bytes().all(|b| b.is_ascii_digit()) || (t.starts_with('0') && t.len() > 1);
     let ok = !h.is_empty() && h.len() <= 253 && h.split('.').all(lbl) && !num;
-    ok.then_some((ValidatedDnsName(h), p))
-}
+    ok.then_some((ValidatedDnsName(h), p)) }
+assert!(parse_authority("Example.COM:443") == Some((ValidatedDnsName("example.com"), Some(443))));
 ```
 
 **ما يحدث خطوة خطوة:**

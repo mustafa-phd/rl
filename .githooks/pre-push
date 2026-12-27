@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# Optional local pre-push verification hook for mustafa-phd/rl.
+# Enable with: git config core.hooksPath .githooks
+# Bypass once: git push --no-verify
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec python3 "${REPO_ROOT}/scripts/verify_local_gate.py"
