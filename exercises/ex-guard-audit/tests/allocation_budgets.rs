@@ -275,9 +275,7 @@ fn check_cfg_and_index_audits(clean_raw: &str, clean_src: &ParsedSource, ptr_src
     assert!(ver_warm.is_empty());
 }
 
-fn check_realistic_finding_and_branching_audits() {
-    let realistic_src = ParsedSource::parse(
-        r#"
+const REALISTIC_FINDING_SAMPLE: &str = r#"
         use std::collections::HashMap;
         use std::collections::HashMap as MapAlias;
 
@@ -384,9 +382,11 @@ fn check_realistic_finding_and_branching_audits() {
                 MapAlias::insert(m, "aliased".to_owned(), 2);
             }
         }
-        "#,
-    )
-    .expect("parse realistic finding-producing sample");
+        "#;
+
+fn check_realistic_finding_and_branching_audits() {
+    let realistic_src = ParsedSource::parse(REALISTIC_FINDING_SAMPLE)
+        .expect("parse realistic finding-producing sample");
 
     let map_findings = ALLOC.assert_max_allocs(
         "audit_contains_key_before_insert_branching_cold",

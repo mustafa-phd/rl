@@ -270,34 +270,59 @@ fn block_uses_tainted_in_unsafe(
     })
 }
 
+fn unsafe_expr_directly_uses_tainted(expr: &Expr, scope: &TaintScope) -> bool {
+    match expr {
+        Expr::Unary(eu)
+            if matches!(eu.op, UnOp::Deref(_)) && scope.expr_references_tainted(&eu.expr) =>
+        {
+            true
+        }
+        Expr::Call(ec)
+            if scope.expr_references_tainted(&ec.func)
+                || ec.args.iter().any(|a| scope.expr_references_tainted(a)) =>
+        {
+            true
+        }
+        Expr::MethodCall(mc)
+            if scope.expr_references_tainted(&mc.receiver)
+                || mc.args.iter().any(|a| scope.expr_references_tainted(a)) =>
+        {
+            true
+        }
+        Expr::Macro(em) if scope.macro_has_tainted(&em.mac) => true,
+        _ => false,
+    }
+}
+
+fn propagate_call_taint(ec: &syn::ExprCall, scope: &mut TaintScope) {
+    if ec.args.len() == 2
+        && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
+        && let Some(last) = ep.path.segments.last()
+    {
+        let callee = strip_raw_ident(&last.ident);
+        if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
+            scope.mark_assign_lhs_tainted(&ec.args[0]);
+        } else if callee == "swap" {
+            let a_tainted = scope.expr_references_tainted(&ec.args[0]);
+            let b_tainted = scope.expr_references_tainted(&ec.args[1]);
+            if a_tainted {
+                scope.mark_assign_lhs_tainted(&ec.args[1]);
+            }
+            if b_tainted {
+                scope.mark_assign_lhs_tainted(&ec.args[0]);
+            }
+        }
+    }
+}
+
 fn expr_uses_tainted_in_unsafe(
     expr: &Expr,
     in_unsafe: bool,
     scope: &mut TaintScope,
     resolver: &LocalTypeResolver<'_>,
 ) -> bool {
-    if in_unsafe {
-        match expr {
-            Expr::Unary(eu)
-                if matches!(eu.op, UnOp::Deref(_)) && scope.expr_references_tainted(&eu.expr) =>
-            {
-                return true;
-            }
-            Expr::Call(ec)
-                if scope.expr_references_tainted(&ec.func)
-                    || ec.args.iter().any(|a| scope.expr_references_tainted(a)) =>
-            {
-                return true;
-            }
-            Expr::MethodCall(mc)
-                if scope.expr_references_tainted(&mc.receiver)
-                    || mc.args.iter().any(|a| scope.expr_references_tainted(a)) =>
-            {
-                return true;
-            }
-            Expr::Macro(em) if scope.macro_has_tainted(&em.mac) => return true,
-            _ => {}
-        }
+    if in_unsafe && unsafe_expr_directly_uses_tainted(expr, scope) {
+        return true;
     }
     match expr {
         Expr::Unsafe(eu) => block_uses_tainted_in_unsafe(&eu.block, true, scope, resolver),
@@ -331,24 +356,7 @@ fn expr_uses_tainted_in_unsafe(
                     .args
                     .iter()
                     .any(|a| expr_uses_tainted_in_unsafe(a, in_unsafe, scope, resolver));
-            if ec.args.len() == 2
-                && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
-                && let Some(last) = ep.path.segments.last()
-            {
-                let callee = strip_raw_ident(&last.ident);
-                if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
-                    scope.mark_assign_lhs_tainted(&ec.args[0]);
-                } else if callee == "swap" {
-                    let a_tainted = scope.expr_references_tainted(&ec.args[0]);
-                    let b_tainted = scope.expr_references_tainted(&ec.args[1]);
-                    if a_tainted {
-                        scope.mark_assign_lhs_tainted(&ec.args[1]);
-                    }
-                    if b_tainted {
-                        scope.mark_assign_lhs_tainted(&ec.args[0]);
-                    }
-                }
-            }
+            propagate_call_taint(ec, scope);
             hit
         }
         Expr::MethodCall(mc) => {
