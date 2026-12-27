@@ -24,6 +24,15 @@ from .bincode_ban_markdown import (
 )
 
 
+_PEDAGOGICAL_L1_2_LOOP_RE = re.compile(r"\bloop\b")
+
+_PEDAGOGICAL_L1_3_OPTION_REF_RE = re.compile(r"\bOption\s*<\s*&")
+
+_PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
+
+_PEDAGOGICAL_L1_3_USE_IMPORT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
+
+
 LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     _LEVEL_01_README_REL: _LessonPedagogySpec(
         headings={},
@@ -167,6 +176,9 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "operators": re.compile(
                 r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
             ),
+            "loop": re.compile(
+                r"^#{2,3}\s+.*(?:\bloop\b|الحلقة اللانهائية|الحلقة المفتوحة)", re.I
+            ),
             "match": re.compile(r"^##\s+.*(?:\bmatch\b|مطابقة الأنماط)", re.I),
             "option_result": re.compile(r"^##\s+.*(?:Option|Result)", re.I),
             "named_blocks": re.compile(
@@ -226,6 +238,13 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 check_prose=False,
             ),
             _PedagogyGatedRule(
+                "loop",
+                _PEDAGOGICAL_L1_2_LOOP_RE,
+                "`{match}` used before the `loop` section in Lesson 1.2",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
                 "match",
                 _PEDAGOGICAL_L1_2_MATCH_RE,
                 "`{match}` used before the `match` section in Lesson 1.2",
@@ -252,7 +271,43 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     ),
     _LESSON_03_TARGET_REL: _LessonPedagogySpec(
         headings={},
-        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        forbidden_code=(
+            *_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_MUT_REF_RE,
+                "unintroduced mutable reference `{match}` used in Lesson 1.3 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_3_OPTION_REF_RE,
+                "unintroduced borrowed option `{match}` used in Lesson 1.3 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_FOR_REF_RE,
+                "unintroduced reference loop `{match}` used in Lesson 1.3 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_UNARY_DEREF_RE,
+                "unintroduced unary dereference `{match}` used in Lesson 1.3 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE,
+                "unintroduced borrow adapter `{match}` used in Lesson 1.3 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_3_USE_IMPORT_RE,
+                "unintroduced `use` import `{match}` used in Lesson 1.3 before Modules/Collections",
+            ),
+        ),
+        forbidden_prose=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_MUT_REF_RE,
+                "Lesson 1.3 prose must not reference unintroduced mutable reference `{match}` before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_3_OPTION_REF_RE,
+                "Lesson 1.3 prose must not reference unintroduced borrowed option `{match}` before Borrowing (1.4)",
+            ),
+        ),
         ban_cheat_sheet_headings=True,
         ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
