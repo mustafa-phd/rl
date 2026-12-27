@@ -83,7 +83,7 @@ println!("gw_spoof_rejected={rejected}");
 **شرح خطوةً بخطوة:**
 1. نُخزّن العنوان الفيزيائي للجار مرفقًا بعلم التثبيت (`true`) للبوابة الافتراضية.
 2. عند وصول إعلان جديد بعنوان فيزيائي مختلف لمدخل مثبّت، يُرفض التحديث فورًا بدل استبدال البوابة بعنوان المهاجم.
-3. يضيف التنفيذ المرجعي في [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) مدة بقاء وسقف سعة صارمًا عبر `BoundedTtlStore` (`ttl-store`) لمنع استنزاف الذاكرة عند فيضان إعلانات الجيران.
+3. يضيف التنفيذ المرجعي في [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) مدة بقاء وسقف سعة صارمًا عبر `BoundedTtlStore` ([`ttl-store`](../examples/ttl-store/)) لمنع استنزاف الذاكرة عند فيضان إعلانات الجيران.
 
 ---
 
@@ -202,7 +202,6 @@ fn check_v6_mtu(mtu: u32) -> Option<u32> {
 }
 
 println!("{:?}", check_v6_mtu(1200));
-// None
 ```
 
 <details>
@@ -216,14 +215,14 @@ println!("{:?}", check_v6_mtu(1200));
 
 طبّق الدوال الخمس في [`exercises/ex-20-network-edge/src/ip_link.rs`](../exercises/ex-20-network-edge/src/ip_link.rs) وأصلح التدريب [`exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs`](../exercises/ex-20-network-edge/drills/01_cgnat_private_pool.rs) بحيث تجتاز اختبارات `ip_link` و`allocation_budgets` دون أي تخصيص على الكومة.
 
-بعد اجتياز جميع الاختبارات (مع التحقق الصفري للتخصيص عبر [`examples/rl-alloc-counter`](../examples/rl-alloc-counter/))، قارن تصميمك بنقطة الدخول [`examples/level-20-network-edge/src/lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدة [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs).
+بعد اجتياز الاختبارات (بالتحقق الصفري عبر [`rl-alloc-counter`](../examples/rl-alloc-counter/))، قارن حلك بـ [`lib.rs`](../examples/level-20-network-edge/src/lib.rs) ووحدتَي [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs).
 
 ---
 
 ## ملحق التحصين الإنتاجي: قائمة تدقيق طبقة الربط والحافة
 
 - **تمرير `ICMP`/`ICMPv6` اللازم لـ `PMTUD`:** اسمح برسائل `Type 3 Code 4` (`IPv4`) و`Type 2 Code 0` (`IPv6`) مع تقييد المعدل وفحص الحد الأدنى (`>= 68` و`>= 1280`).
-- **عزل نطاقات `RFC 6890` و`RFC 6598`:** صنّف `100.64.0.0/10` (`CGNAT`) والنطاقات المحجوزة (`0.0.0.0/8`، `192.0.0.0/24`، `192.88.99.0/24`، `198.18.0.0/15`، `240.0.0.0/4`) كعناوين غير قابلة للتوجيه العام، وفوّض فحص تزوير الطلبات من الخادم (`SSRF`) إلى `authority_primitives::is_safe_ssrf_ip`.
+- **عزل نطاقات `RFC 6890` و`RFC 6598`:** صنّف `100.64.0.0/10` (نطاق CGNAT المشترك) والنطاقات المحجوزة (`0.0.0.0/8`، `192.0.0.0/24`، `192.88.99.0/24`، `198.18.0.0/15`، `240.0.0.0/4`) كعناوين غير قابلة للتوجيه العام، وفوّض فحص تزوير الطلبات من الخادم (`SSRF`) إلى [`authority_primitives::is_safe_ssrf_ip`](../examples/authority-primitives/).
 - **حماية المبدّلات المحلية:** فعّل `DAI` وتطفّل `DHCP` وحارس إعلانات الموجّه (`RA Guard`)، وقيّد حجم جدول الجيران لمنع استنزاف الذاكرة.
 - **سجلات التدقيق تحت `CGNAT`:** سجّل المنفذ المصدر والطابع الزمني بجانب عنوان `IPv4` العام، وخطّط للتشغيل المزدوج مع `IPv6`.
 
