@@ -22,7 +22,7 @@ fn main() {
     // SAFETY: `uart_ctrl.get()` مؤشّر محاذٍ وصالح لـ `u32` بملكية حصرية هنا.
     let current = unsafe { ptr::read_volatile(uart_ctrl.get()) };
     // SAFETY: المؤشّر نفسه محاذٍ وصالح للكتابة المتطايرة لـ `u32`.
-    unsafe { ptr::write_volatile(uart_ctrl.get(), current + ENABLE_IRQ) };
+    unsafe { ptr::write_volatile(uart_ctrl.get(), current | ENABLE_IRQ) };
     // SAFETY: المؤشّر لا يزال محاذيًا وصالحًا للقراءة المتطايرة لـ `u32`.
     let val = unsafe { ptr::read_volatile(uart_ctrl.get()) };
     println!("UART CTRL = {val:#06b}");
@@ -53,7 +53,7 @@ fn main() {
 
 **المشكلة في جملة واحدة:** سجلات التحكم تحزم عدة إعدادات في كلمة `u32` واحدة؛ فكيف تفعّل علمًا واحدًا أو تفحصه دون مسح بقية الأعلام؟
 
-**تشبيه ملموس وحدوده:** تخيّل لوحة قواطع كهربائية فيها 32 مفتاحًا مرقّمًا من `0` إلى `31`؛ إزاحة **`1 << n`** تشير إلى المفتاح رقم `n`، والمعامل **`|`** يرفع مفتاحًا دون إنزال البقية، والمعامل **`&`** يفحص هل المفتاح مرفوع. **أين ينكسر التشبيه؟** جمع القيم بـ `+` (كما في المثال الافتتاحي البسيط) يفسد البتّات إذا كان العلم مفعّلًا مسبقًا، بينما `|` آمن ومتكرر الأثر (`Idempotent`).
+**تشبيه ملموس وحدوده:** تخيّل لوحة قواطع كهربائية فيها 32 مفتاحًا مرقّمًا من `0` إلى `31`؛ إزاحة **`1 << n`** تشير إلى المفتاح رقم `n`، والمعامل **`|`** يرفع مفتاحًا دون إنزال البقية، والمعامل **`&`** يفحص هل المفتاح مرفوع. **أين ينكسر التشبيه؟** جمع القيم بـ `+` بدل المعامل `|` يفسد البتّات إذا كان العلم مفعّلًا مسبقًا، بينما `|` آمن ومتكرر الأثر (`Idempotent`).
 
 يوضّح المثال التالي بناء علمَين بالإزاحة `1 << n` ثم دمجهما بـ `|` وفحص أحدهما بـ `&`:
 
@@ -367,28 +367,28 @@ let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.
 assert_eq!((ring.len(), ring.buf[0].load(Acquire)), (4, b'D'));
 ```
 
-ثم نسحب الدفعة كاملةً بعملية `Release` واحدة في نهاية `drain_to`:
+ثم نسحب الدفعة كاملةً عبر حدود الالتفاف (`head = 3` إلى `tail = 7`) بعملية `Release` واحدة في نهاية `drain_to` ونتحقّق من ترتيب البايتات وتحديث `head`:
 
 ```rust
-#![no_std]
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-pub struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
+fn drain_to<const N: usize>(
+    buf: &[AtomicU8; N], head: &AtomicUsize, tail: &AtomicUsize, dst: &mut [u8],
+) -> usize {
+    let (head_idx, tail_idx) = (head.load(Relaxed), tail.load(Acquire));
+    let n = tail_idx.wrapping_sub(head_idx).min(dst.len());
+    for i in 0..n { dst[i] = buf[head_idx.wrapping_add(i) & (N - 1)].load(Relaxed); }
+    if n > 0 { head.store(head_idx.wrapping_add(n), Release); }
+    n
 }
-impl<const N: usize> BatchRing<N> {
-    pub fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        let count = tail.wrapping_sub(head).min(dst.len());
-        for idx in 0..count { dst[idx] = self.buf[head.wrapping_add(idx) & (N - 1)].load(Relaxed); }
-        if count > 0 { self.head.store(head.wrapping_add(count), Release); }
-        count
-    }
-}
+let (buf, head, tail) = (b"DEFC".map(AtomicU8::new), AtomicUsize::new(3), AtomicUsize::new(7));
+let mut out = [0u8; 4];
+let n = drain_to(&buf, &head, &tail, &mut out);
+assert_eq!((n, &out, head.load(Acquire)), (4, b"CDEF", 7));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تحسب `len` عدد العناصر عبر `wrapping_sub` بترتيب `Acquire` لتفادي الالتفاف الخاطئ.
-2. تفرّغ `drain_to` حتى `dst.len()` بايت عبر حدود الالتفاف ثم تنشر `head` مرةً واحدة بترتيب `Release`.
+2. تفرّغ `drain_to` حتى `dst.len()` بايت عبر حدود الالتفاف ثم تنشر `head` مرةً واحدة بترتيب `Release`، ويؤكّد الاختبار تفريغ `4` بايتات بالترتيب الصحيح `b"CDEF"` وتقدّم `head` إلى `7`.
 
 </details>
 
@@ -545,15 +545,15 @@ mod sealed { pub trait Sealed {} }
 pub trait CellMode: sealed::Sealed {}
 pub trait CanRead: CellMode {}
 pub trait CanWrite: CellMode {}
-pub struct RoCell(());
-pub struct WoCell(());
-pub struct RwCell(());
-macro_rules! seal { ($($t:ty),+) => { $(impl sealed::Sealed for $t {} impl CellMode for $t {})+ }; }
-seal!(RoCell, WoCell, RwCell);
-impl CanRead for RoCell {}
-impl CanRead for RwCell {}
-impl CanWrite for WoCell {}
-impl CanWrite for RwCell {}
+macro_rules! modes {
+    ($($t:ident: $($cap:ident),+);+) => { $(
+        pub struct $t(());
+        impl sealed::Sealed for $t {}
+        impl CellMode for $t {}
+        $(impl $cap for $t {})+
+    )+ };
+}
+modes!(RoCell: CanRead; WoCell: CanWrite; RwCell: CanRead, CanWrite);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -563,9 +563,9 @@ impl CanWrite for RwCell {}
 
 ثانيًا، نربط دوال `load` و`store` و`update` على `HwCell<T, M>` بسمتَي الصلاحية المختومتين:
 
-```rust
-#![no_std]
-pub trait CanRead {} pub trait CanWrite {}
+```rust,lib
+pub trait CanRead {}
+pub trait CanWrite {}
 pub struct HwCell<T, M>(core::cell::UnsafeCell<T>, core::marker::PhantomData<fn() -> M>);
 impl<T: Copy, M> HwCell<T, M> {
     pub fn load(&self) -> T where M: CanRead {
@@ -577,7 +577,7 @@ impl<T: Copy, M> HwCell<T, M> {
         unsafe { core::ptr::write_volatile(self.0.get(), val) }
     }
     pub fn update(&mut self, f: impl FnOnce(T) -> T)
-    where M: CanRead + CanWrite { self.store(f(self.load())) }
+    where M: CanRead + CanWrite { self.store(f(self.load())); }
 }
 ```
 

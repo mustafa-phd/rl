@@ -289,7 +289,7 @@ println!("client_share={client_share}B server_share={server_share}B");
 
 ```rust
 fn is_all_zero(b: &[u8; 32]) -> bool {
-    b.iter().fold(0, |a, &x| a | std::hint::black_box(x)) == 0
+    b.iter().fold(0u8, |acc, &x| acc | x) == 0 // تعليمي؛ في الإنتاج: subtle::ConstantTimeEq
 }
 fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
     (!(is_all_zero(ss_x25519) | is_all_zero(ss_mlkem))).then_some(())?;

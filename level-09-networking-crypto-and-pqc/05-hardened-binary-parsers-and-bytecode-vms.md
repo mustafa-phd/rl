@@ -309,7 +309,7 @@ pub fn decode(code: &[u8], ip: usize) -> Option<(Instr, usize)> {
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ `decode` رمز العملية عند `ip` للتعليمات الخمس (`Halt` (`0`)، `Push` (`1`)، `Jmp` (`6`)، `Emit` (`9`)، و`Jnz` (`11`)) وتستخرج المعامل عبر `arg` المفحوص ثم تعيد `(Instr, next_ip)`.
+1. تقرأ `decode` رمز العملية عند `ip` للتعليمات الخمس (`Halt` (`0`)، `Push` (`1`)، `Jmp` (`6`)، `Emit` (`9`)، و`Jnz` (`11`)) وتستخرج المعامل عبر الإغلاق `a` المفحوص ثم تعيد `(Instr, next_ip)`.
 2. مشاركة دالة `decode` نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات أو أهداف القفز (`Jmp`/`Jnz`).
 
 ثم نبني فوقها برهان التحقق السكوني `VerifiedProgram<'a>` بخريطتَي بتّات `u128` على المكدس لرفض أي قفز إلى منتصف تعليمة (التنفيذ الكامل بخريطتَي `[u64; 4]` في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`):

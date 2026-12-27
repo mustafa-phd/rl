@@ -112,10 +112,8 @@ fn close_twice(fd: OwnedFd) {
 #![no_std]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syscall {
-    Read,
-    Write,
-    Exit,
-    Execve,
+    Read, Write, Exit,
+    OpenAt, Execve, Socket,
 }
 pub struct SandboxPolicy { ok: &'static [Syscall] }
 impl SandboxPolicy {
@@ -137,16 +135,18 @@ impl SandboxPolicy {
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall {
-    Read,
-    OpenAt,
-    Execve,
-    Socket,
+    Read, OpenAt,
+    Execve, Socket,
 }
-fn check(c: Syscall) -> Result<(), &'static str> {
-    [Syscall::Read].contains(&c).then_some(()).ok_or("EPERM / SIGSYS")
+struct SandboxPolicy(&'static [Syscall]);
+impl SandboxPolicy {
+    const WORKER_STRICT: Self = Self(&[Syscall::Read]);
+    fn check(&self, call: Syscall) -> Result<(), &'static str> {
+        self.0.contains(&call).then_some(()).ok_or("EPERM / SIGSYS") }
 }
-assert!(check(Syscall::OpenAt).is_err() && check(Syscall::Socket).is_err());
-println!("Read={:?} | Execve={:?}", check(Syscall::Read), check(Syscall::Execve));
+let p = SandboxPolicy::WORKER_STRICT;
+assert!(p.check(Syscall::OpenAt).is_err() && p.check(Syscall::Socket).is_err());
+println!("Read={:?} | Execve={:?}", p.check(Syscall::Read), p.check(Syscall::Execve));
 // Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
 ```
 

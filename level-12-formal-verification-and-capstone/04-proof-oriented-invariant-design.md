@@ -11,26 +11,26 @@
 **التشبيه:** فكّر في `RegisterId<BANKS>` كـ **بطاقة دخول مختومة عند بوابة الاستقبال (`from_wire`)**: لا تدخل أي قيمة إلى الداخل إلا بعد التحقق من أن `raw < BANKS`، فلا تضطر الغرف الداخلية لإعادة التفتيش، ويتوقف التشبيه إذا كان الحقل الداخلي `pub` فحينها يمكن لأي مستدعٍ تزوير البطاقة وتجاوز البوابة.
 
 ```rust
-struct RegisterId<const BANKS: usize>(u8); // الثابت: usize::from(self.0) < BANKS
-impl<const BANKS: usize> RegisterId<BANKS> {
-    fn from_wire(raw: u8) -> Option<Self> {
-        (usize::from(raw) < BANKS).then_some(Self(raw))
+mod hw {
+    pub struct RegisterId<const N: usize>(u8);
+    pub fn from_wire<const N: usize>(raw: u8) -> Option<RegisterId<N>> {
+        (usize::from(raw) < N).then_some(RegisterId(raw))
+    }
+    pub fn idx<const N: usize>(id: RegisterId<N>) -> usize {
+        usize::from(id.0)
     }
 }
-fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>) -> u32 {
-    regs[usize::from(id.0)] // مضمون بلا panic! بالنوع لأن id عبر بوابة from_wire
-}
 fn main() {
-    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], RegisterId::<4>::from_wire(4));
-    let id = RegisterId::<4>::from_wire(2).expect("register out of bounds");
-    println!("wire(2)={:#X}, wire(4)={}", load_register(&regs, id), bad.is_some());
+    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], hw::from_wire::<4>(4));
+    let id = hw::from_wire::<4>(2).expect("in bounds");
+    println!("wire(2)={:#X}, wire(4)={}", regs[hw::idx(id)], bad.is_some());
     // wire(2)=0x30, wire(4)=false
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحمل `RegisterId<BANKS>(u8)` حقله الخاص بحجم **1 بايت** فقط، ولا يُبنى إلا عبر البوابة `from_wire` التي تفحص `usize::from(raw) < BANKS`.
-2. تقبل `load_register` قيمة `RegisterId<BANKS>` المعتمدة وتقرأ `regs[id.as_usize()]` بلا احتمال `panic!`، بينما تُرفض القيمة `4` فورًا (`bad.is_some() == false`).
+1. يحمل `RegisterId<N>(u8)` حقله الخاص بحجم **1 بايت** فقط، ولا يُبنى إلا عبر البوابة `hw::from_wire` التي تفحص `usize::from(raw) < N`.
+2. يضمن النوع `RegisterId<N>` أن القراءة `regs[hw::idx(id)]` آمنة بلا احتمال `panic!`، بينما تُرفض القيمة `4` فورًا (`bad.is_some() == false`).
 3. تُطبع النتيجة `wire(2)=0x30, wire(4)=false`؛ والآن نفكّك كل تقنية من تقنيات التصميم الموجَّه بالبرهان بتدرّج.
 
 ---
@@ -124,7 +124,7 @@ mod gate {
             (Self(expected), Handshaking(()))
         }
         pub fn verify(&self, s: Handshaking, tag: &[u8]) -> Result<Authenticated, Handshaking> {
-            let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | std::hint::black_box(e ^ t));
+            let d = self.0.iter().zip(tag).fold(0u8, |a, (e, t)| a | (e ^ t)); // subtle
             if tag.len() == 32 && d == 0 { Ok(Authenticated(())) } else { Err(s) }
         }
     }
@@ -193,8 +193,8 @@ assert_eq!(request(&mut QuotaState { used: 0, limit: 100 }, 60), Effect::Allow(4
 ```
 
 **شرح خطوةً بخطوة:**
-1. تخفي `mod core_quota` الحقلين `used` و `limit` فتمنع أي كود خارجي من كسر الثابت `used <= limit`.
-2. تستخدم `request` الجمع المحمي `checked_add` لتفادي الفيضان وتُرجع `Effect::Allow(remaining)` أو `Effect::Reject` دون أي طباعة أو شبكة — مما يجعلها جاهزة فورًا لـ Kani و `proptest`.
+1. تستخدم الدالة النقية `request` الجمع المحمي `checked_add` لتفادي الفيضان، وتتحقّق من بقاء `used + cost <= limit` قبل تحديث `q.used` (ومع إخفاء الحقول داخل `mod core_quota` كما في المقتطف السابق يستحيل كسر الثابت من الخارج).
+2. تُرجع `request` القرار الصرف `Effect::Allow(remaining)` أو `Effect::Reject` دون أي طباعة أو شبكة — مما يجعلها جاهزة فورًا لـ Kani و `proptest`.
 3. بعدها يأتي **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الذي يستقبل `Effect` فقط وينفّذ الأثر الجانبي (التسجيل أو الإرسال عبر الشبكة):
 
 ```rust
@@ -255,7 +255,7 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 
 ```rust
 mod quota {
-    #[derive(Debug, PartialEq)] pub struct NonZeroQuota(u64); // الثابت: القيمة > 0
+    #[derive(Debug, PartialEq)] pub struct NonZeroQuota(u64); // القيمة > 0
     impl NonZeroQuota {
         pub fn new(v: u64) -> Option<Self> {
             (v > 0).then_some(Self(v))
@@ -263,18 +263,16 @@ mod quota {
         pub fn consume(self, units: u64) -> Option<Self> {
             self.0.checked_sub(units).and_then(Self::new)
         }
-        pub fn remaining(&self) -> u64 {
-            self.0
-        }
     }
 }
-assert_eq!(quota::NonZeroQuota::new(100).unwrap().consume(40).map(|x| x.remaining()), Some(60));
+let try_use = |u| quota::NonZeroQuota::new(100).unwrap().consume(u);
+println!("100 -> {:?}, 40 -> {:?}", try_use(100), try_use(40));
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`consume 100 -> None, consume 40 -> Some(60)`**؛ لأن `checked_sub` يمنع الفيضان السالب ثم تمر النتيجة عبر بوابة `Self::new` التي ترفض `0`.
+ستطبع **`100 -> None, 40 -> Some(NonZeroQuota(60))`**؛ لأن `checked_sub` يمنع الفيضان السالب ثم تمر النتيجة عبر بوابة `Self::new` التي ترفض `0`.
 
 </details>
 
@@ -408,7 +406,7 @@ const _: () = assert!(core::mem::size_of::<handshake::Session<handshake::Authent
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` والسمة العامة `pub trait Phase: sealed::Sealed` وعلامات الحقول الخاصة `(())` (`Disconnected`, `Handshaking`, `Authenticated`) داخل `pub mod handshake` أي تزوير خارجي لمراحل الجلسة.
+1. تُغلق `mod sealed` والسمة العامة `pub trait Phase: sealed::Sealed` وعلامة الحقل الخاص `Authenticated(())` داخل `pub mod handshake` أي تزوير خارجي لمراحل الجلسة.
 2. يُثبت التحقّق الثابت `const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16)` أن `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق حقلَي `u64` (`sid` و`nonce`).
 
 ثم نطبّق الانتقال المحروس `try_authenticate` عبر مدقّق المصافحة المملوك للخادم (`HandshakeVerifier` في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)) الذي يحسب وسم `HMAC-SHA256` داخليًا فوق `(sid, nonce)`، فينقل `Session<Handshaking>` إلى `Session<Authenticated>` فقط عند تطابق الوسم ويرفض الوسم الصفري والمزوَّر مع إعادة `Err(self)`:
