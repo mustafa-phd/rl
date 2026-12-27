@@ -372,11 +372,11 @@ fn rot(m: &mut HashMap<&str, (u64, u64)>, s: &str, v: &str, n: &str) -> Result<u
         return Err("theft"); }
     let nh = m.hasher().hash_one(n);
     if std::hint::black_box(st ^ nh) == 0 { return Err("dup"); }
-    if let Some(e) = m.get_mut(s) { e.1 = nh; }
-    Ok(u) }
+    if let Some(e) = m.get_mut(s) { e.1 = nh; } Ok(u) }
 let mut m = HashMap::new();
 m.insert("s", (42, m.hasher().hash_one("v1")));
-assert_eq!((rot(&mut m, "s", "v1", "a;b"), rot(&mut m, "s", "v1", "v2")), (Err("bad"), Ok(42)));
+assert_eq!((rot(&mut m, "s", "v1", ""), rot(&mut m, "s", "v1", "v2")), (Err("bad"), Ok(42)));
+assert_eq!((rot(&mut m,"s","v2","v2"), rot(&mut m,"s","v1","v3")), (Err("dup"), Err("theft")));
 ```
 
 </details>
@@ -418,7 +418,8 @@ assert!(db.contains_key("s1"));
 
 ```rust
 use std::collections::HashMap;
-fn ok_part(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| (0x21..=0x7E).contains(&b)) }
+fn ok_part(s: &str) -> bool { !s.is_empty()
+    && s.bytes().all(|b| matches!(b, 0x21|0x23..=0x2B|0x2D..=0x39|0x3C..=0x5B|0x5D..=0x7E)) }
 fn digest(v: &str) -> String { format!("sha256:{v}") }
 fn rotate_or_revoke(m: &mut HashMap<&str, (u64, String)>, s: &str, v: &str, n: &str) -> i8 {
     if !ok_part(s) || !ok_part(v) || !ok_part(n) { return 1; }
@@ -429,8 +430,7 @@ fn rotate_or_revoke(m: &mut HashMap<&str, (u64, String)>, s: &str, v: &str, n: &
     }
     if st == digest(n) { return 3; }
     m.get_mut(s).unwrap().1 = digest(n);
-    0
-}
+    0 }
 assert_eq!(rotate_or_revoke(&mut HashMap::from([("s", (1, digest("a")))]), "s", "a", "b"), 0);
 ```
 

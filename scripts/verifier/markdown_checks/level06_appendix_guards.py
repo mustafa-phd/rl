@@ -11,7 +11,23 @@ _BOOL_LOGIN_RE = re.compile(r"\bfn\s+login\s*\([^)]*:\s*bool\b")
 _BOOL_STEP_UP_RE = re.compile(r"\bfn\s+step_up\s*\([^)]*:\s*bool\b")
 _RAW_FROZEN_BOOL_RE = re.compile(r"\bfrozen\s*:\s*bool\b")
 _RAW_ACTOR_ADMIN_BOOL_RE = re.compile(r"\bstruct\s+Actor\s*\{[^}]*\badmin\s*:\s*bool\b")
-_COOKIE_OCTET_GUARD_RE = re.compile(r"0x21\s*\|\s*0x23\.\.=0x2[Bb]|0x21\s*\.\.=\s*0x7[Ee]")
+_COOKIE_OCTET_GUARD_RE = re.compile(
+    r"0x21\s*\|\s*0x23\.\.=0x2[Bb]\s*\|\s*0x2[Dd]\.\.=0x39\s*\|\s*0x3[Cc]\.\.=0x5[Bb]\s*\|\s*0x5[Dd]\.\.=0x7[Ee]"
+)
+_COOKIE_OCTET_BROAD_RANGE_RE = re.compile(r"0x21\s*\.\.=\s*0x7[Ee]")
+_RFC6265_FORBIDDEN_OCTET_LITERALS = (":", '"', ",", ";", "\\")
+
+
+def _has_strict_cookie_octet_guard(code: str) -> bool:
+    """Return True if `code` enforces RFC 6265 cookie-octet allowlist (excluding `:`, `"`, `,`, `;`, `\\`)."""
+    if _COOKIE_OCTET_GUARD_RE.search(code):
+        return True
+    if not _COOKIE_OCTET_BROAD_RANGE_RE.search(code):
+        return False
+    # Require explicit exclusion of all 5 RFC 6265 forbidden octets when using 0x21..=0x7E.
+    return all(tok in code for tok in _RFC6265_FORBIDDEN_OCTET_LITERALS) and (
+        "!b\"" in code or "!= b'" in code or "!matches!" in code
+    )
 
 
 def verify_l06_01_auth_machine(
@@ -87,10 +103,11 @@ def verify_l06_01c_rotate_ok_part(
         if "fn rotate_or_revoke(" not in code:
             continue
         found_rotate = True
-        if "ok_part(" not in code or not _COOKIE_OCTET_GUARD_RE.search(code):
+        if "ok_part(" not in code or not _has_strict_cookie_octet_guard(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`rotate_or_revoke` must validate inputs with RFC 6265 `ok_part` cookie-octet allowlist"
+                "`rotate_or_revoke` must validate inputs with RFC 6265 `ok_part` cookie-octet allowlist "
+                "(excluding `:`, `\"`, `,`, `;`, `\\`)"
             )
         if "digest(" not in code:
             errors.append(

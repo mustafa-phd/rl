@@ -270,7 +270,7 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
 | **`TE.CL`** | `Content-Length: 3` مع `Transfer-Encoding: chunked` وجسم `8\r\nSMUGGLED\r\n0\r\n\r\n` | فرض قاعدة تأطير واحدة ورفض أي بايتات ذيل بعد `0\r\n\r\n` |
 | **`TE.TE`** | ترويسة مموّهة مثل `Transfer-Encoding: xchunked` أو مسافة قبل `:` أو `obs-fold` | `RFC 9112 §5.1–5.2`: رفض تكرار `TE` وأي قيمة غير `chunked` والمسافة قبل `:` |
 
-**كود قصير:** التحقق من أن كل اسم ترويسة غير فارغ وضمن بايتات `RFC 9110 tchar` (لرفض `"Transfer-Encoding "` بمسافة قبل `:`) مع رفض اجتماع `Content-Length` و`Transfer-Encoding` أو إشارة `+` (`RFC 9112`):
+**كود قصير:** التحقق من بايتات `RFC 9110 tchar` في أسماء الترويسات، ورفض بايتات التحكم في القيم، وتشذيب `OWS` فقط (`[' ', '\t']`) مع تحليل `Content-Length` كـ `u64` (`RFC 9112`):
 
 ```rust
 fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
@@ -278,21 +278,21 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let (mut cl, mut te) = (false, false);
     for &(name, val) in headers {
         if name.is_empty() || !name.bytes().all(tchar) { return Err("bad name"); }
+        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
+        let ows = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("bad CL"); }
-            cl = true;
+            if cl || !ows.bytes().all(|b| b.is_ascii_digit()) || ows.parse::<u64>().is_err() {
+                return Err("bad CL"); } cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if te || !val.trim().eq_ignore_ascii_case("chunked") { return Err("bad TE"); }
-            te = true;
+            if te || !ows.eq_ignore_ascii_case("chunked") { return Err("bad TE"); } te = true;
         } }
     if cl && te { Err("CL.TE rejected") } else { Ok(()) } }
 assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding ", "chunked")]).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `check_h1_framing` أن كل اسم ترويسة غير فارغ ومكوّن حصريًا من بايتات `tchar` وفق `RFC 9110`، فترفض `"Transfer-Encoding "` بمسافة قبل `:`.
-2. تفرض أن تكون `Content-Length` وحيدة ومكوّنة من أرقام `ASCII` فقط، وأن تكون `Transfer-Encoding` وحيدة بقيمة `chunked` فقط.
+1. تتحقق `check_h1_framing` أن كل اسم ترويسة غير فارغ وضمن بايتات `tchar`، وترفض بايتات التحكم (`< 0x20` عدا `\t` أو `0x7f`) داخل القيم، وتشذّب فقط فراغات `RFC 9110 OWS` (`[' ', '\t']`) بدل `.trim()`.
+2. تفرض أن تكون `Content-Length` وحيدة وأرقام `ASCII` صالحة ضمن مدى `u64` (فترفض الفائض و`+5`)، وأن تكون `Transfer-Encoding` وحيدة بقيمة `chunked` فقط.
 3. ترفض اجتماع `cl && te` بخطأ `"CL.TE rejected"` لقطع التهريب بين الوكيل والخادم الخلفي.
 
 ---
@@ -414,18 +414,18 @@ for ip in [
 fn check_smuggling_headers(headers: &[(&str, &str)]) -> Result<(), &'static str> {
     let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut cl, mut te) = (false, false);
-    for &(name, v) in headers {
+    for &(name, val) in headers {
         if name.is_empty() || !name.bytes().all(tchar) { return Err("bad header name"); }
+        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("ctrl"); }
+        let ows = val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if cl || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err("CL"); }
-            cl = true;
+            if cl || !ows.bytes().all(|b| b.is_ascii_digit()) || ows.parse::<u64>().is_err() {
+                return Err("CL"); } cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if te || !v.trim().eq_ignore_ascii_case("chunked") { return Err("bad TE"); }
-            te = true;
+            if te || !ows.eq_ignore_ascii_case("chunked") { return Err("bad TE"); } te = true;
         } }
     if cl && te { Err("CL.TE / TE.CL rejected") } else { Ok(()) } }
 assert!(check_smuggling_headers(&[("Content-Length", "+5")]).is_err());
-assert!(check_smuggling_headers(&[("Transfer-Encoding ", "chunked")]).is_err());
 ```
 
 </details>
@@ -469,24 +469,24 @@ assert!(validate_webhook_target("a.com", 443, "1.1.1.1:443".parse().unwrap(), |_
 ```rust
 #[derive(Eq)] struct ValidatedDnsName<'a>(&'a str);
 impl PartialEq for ValidatedDnsName<'_> {
-    fn eq(&self, other: &Self) -> bool { self.0.eq_ignore_ascii_case(other.0) }
-}
+    fn eq(&self, o: &Self) -> bool { self.0.eq_ignore_ascii_case(o.0) } }
 fn parse_port(p: &str) -> Option<u16> { p.parse().ok().filter(|&n| n > 0 && !p.starts_with('0')) }
-fn parse_dns_host(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
-    let bad = val.is_empty() || !val.is_ascii() || val.bytes().any(|b| b <= 0x20);
-    if bad || val.contains(['@', '/', '\\', '?', '#']) { return None; }
-    let (h, p) = match val.split_once(':') {
-        Some((h, q)) => (h, Some(parse_port(q)?)),
-        None => (val, None),
-    };
-    (!h.starts_with("0x") && !h.contains("..")).then_some((ValidatedDnsName(h), p))
-}
-assert!(parse_dns_host("API.Ex.com:443") == parse_dns_host("api.ex.com:443"));
+fn is_dns_label(l: &str) -> bool {
+    !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
+fn parse_authority(val: &str) -> Option<(ValidatedDnsName<'_>, Option<u16>)> {
+    let (h, p) = if let Some((h, q)) = val.split_once(':') { (h, Some(parse_port(q)?)) }
+    else { (val, None) };
+    let tld = h.rsplit('.').next().unwrap_or("");
+    let bad = h.is_empty() || h.len() > 253 || !h.split('.').all(is_dns_label)
+        || tld.bytes().all(|b| b.is_ascii_digit()) || tld.starts_with("0x");
+    (!bad && !tld.starts_with("0X")).then_some((ValidatedDnsName(h), p)) }
+assert!(parse_authority("API.Ex.com:443") == parse_authority("api.ex.com:443"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` ويرفض `parse_port` أي منفذ صفري أو بادئ بصفر (`:080`).
-2. للتنفيذ الكامل لـ `parse_authority` (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
+1. تفحص `is_dns_label` كل مقطع وفق `RFC 1035` (`1..=63` بايت من أحرف وأرقام `ASCII` و`-` دون شرطة طرفية)، فترفض `parse_authority` أسماء مثل `"-evil.com"` و`"evil;com"` و`"foo[1].com"`.
+2. يقارن `ValidatedDnsName` أسماء النطاق عبر `eq_ignore_ascii_case` ويرفض `parse_port` أي منفذ صفري أو بادئ بصفر (`:080`)، وللتنفيذ الكامل (`Ipv4`/`Ipv6`/`DnsName`) راجع [`examples/authority-primitives/src/lib.rs`](../examples/authority-primitives/src/lib.rs).
 
 ### 3. مدقّق تأطير `HTTP/1.1` (`validate_framing_headers` — `RFC 9112`)
 

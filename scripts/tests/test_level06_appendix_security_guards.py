@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 import tempfile
 import unittest
 
-from verifier.markdown_checks.level06_snippet_security import (
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from verifier.markdown_checks.level06_snippet_security import (  # noqa: E402
     verify_level06_snippet_security_guards,
 )
 
@@ -131,6 +136,7 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
             "## ملحق\n\n```rust\n"
             "fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
             "    if matches!(m, 0x00 | 0xD8) { return Err(\"bad\"); }\n"
+            "    if sof { return if len < 7 { Err(\"bad SOF\") } else { Ok((1, 1)) }; }\n"
             "    Ok((1, 1))\n"
             "}\n"
             "fn validate_upload(_n: &str, b: &[u8]) -> Result<(u32, u32), &'static str> { parse_jpeg_sof(b) }\n"
@@ -213,6 +219,103 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         self.assertEqual(_check("01-authentication-identity-and-ato.md", vuln_01), [])
         vuln_01b = "```rust\n// ❌ example\nstruct Bad { frozen: bool }\n```\n"
         self.assertEqual(_check("01b-passkeys-argon2id-and-mfa-hardening.md", vuln_01b), [])
+
+    def test_cross_lesson_guards_run_on_all_level06_lessons(self) -> None:
+        bad_shipped_in_l01 = (
+            "```rust\n"
+            "pub struct ShippedOrder(pub u64, pub String);\n"
+            "```\n"
+        )
+        errs_l01 = _check("01-authentication-identity-and-ato.md", bad_shipped_in_l01)
+        self.assertTrue(any("ShippedOrder" in e for e in errs_l01), errs_l01)
+
+        bad_csrf_in_l06 = (
+            "```rust\n"
+            "fn verify_csrf(sid: &str, tok: &str) -> bool { !tok.is_empty() }\n"
+            "```\n"
+        )
+        errs_l06 = _check("06-infrastructure-dos-and-patch-bypass.md", bad_csrf_in_l06)
+        self.assertTrue(any("verify_csrf" in e for e in errs_l06), errs_l06)
+
+    def test_l06_01c_rejects_bare_0x21_to_0x7e_in_rotate_or_revoke(self) -> None:
+        bad_bare = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| (0x21..=0x7E).contains(&b)) }\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        errs = _check("01c-account-recovery-and-enterprise-identity.md", bad_bare)
+        self.assertTrue(any("ok_part" in e for e in errs), errs)
+
+        good_excl = (
+            "```rust\n"
+            "fn ok_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b\"\\\",:;\\\\\".contains(&b))) }\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) && digest(s).len() > 0 }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("01c-account-recovery-and-enterprise-identity.md", good_excl), [])
+
+    def test_l06_02_rejects_forgeable_unit_struct_issuers(self) -> None:
+        bad = (
+            "```rust\n"
+            "pub struct AuthIssuer;\n"
+            "pub struct StaticIssuer;\n"
+            "impl Actor { pub fn verify(_t: &str) -> Option<Self> { None } }\n"
+            "impl AuthIssuer { pub fn verify(&self, _t: &str) -> Option<Actor> { None } }\n"
+            "```\n"
+        )
+        errs = _check("02-authorization-idor-and-data-exposure.md", bad)
+        self.assertTrue(any("forgeable unit struct" in e for e in errs), errs)
+
+        good = (
+            "```rust\n"
+            "pub struct AuthIssuer(());\n"
+            "pub struct StaticIssuer(());\n"
+            "impl Actor { pub fn verify(_t: &str) -> Option<Self> { None } }\n"
+            "impl AuthIssuer { pub fn verify(&self, _t: &str) -> Option<Actor> { None } }\n"
+            "```\n"
+        )
+        self.assertEqual(_check("02-authorization-idor-and-data-exposure.md", good), [])
+
+    def test_l06_04_rejects_truncated_jpeg_sof_skip(self) -> None:
+        bad = (
+            "```rust\n"
+            "fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {\n"
+            "    if matches!(m, 0x00 | 0xD8) { return Err(\"bad\"); }\n"
+            "    if sof && l >= 7 { return Ok((1, 1)); }\n"
+            "    Err(\"missing\")\n"
+            "}\n```\n"
+        )
+        errs = _check("04-injection-xss-file-upload-and-parsing.md", bad)
+        self.assertTrue(any("truncated SOF" in e for e in errs), errs)
+
+    def test_l06_05_h1_framing_rejects_trim_and_requires_ows_and_ctrl_checks(self) -> None:
+        bad = (
+            "```rust\n"
+            "fn check_h1_framing(n: &str, v: &str) -> bool {\n"
+            "    let tchar = |b: u8| b.is_ascii_alphanumeric();\n"
+            "    n.bytes().all(tchar) && v.trim().eq_ignore_ascii_case(\"chunked\")\n"
+            "}\n```\n"
+        )
+        errs = _check("05-protocol-ssrf-and-request-smuggling.md", bad)
+        self.assertTrue(any(".trim()" in e for e in errs), errs)
+        self.assertTrue(any("OWS" in e for e in errs), errs)
+        self.assertTrue(any("control bytes" in e for e in errs), errs)
+
+    def test_l06_05c_preflight_depth_requires_block_string_lexing(self) -> None:
+        bad = (
+            "```rust\n"
+            "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
+            "fn preflight_depth(_q: &str) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\', b'\\r', b'\\n'); Ok(1) }\n"
+            "struct WebhookGuard;\n"
+            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, body: &[u8], _v: &dyn MacVerifier) { let _ = now_unix.saturating_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+            "```\n"
+        )
+        errs = _check("05c-routing-webhooks-and-graphql-security.md", bad)
+        self.assertTrue(any("triple-quoted block strings" in e for e in errs), errs)
+
+        good = bad.replace("Ok(1)", 'let _ = b"\\"\\"\\""; Ok(1)')
+        self.assertEqual(_check("05c-routing-webhooks-and-graphql-security.md", good), [])
 
 
 if __name__ == "__main__":

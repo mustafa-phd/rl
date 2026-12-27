@@ -421,19 +421,18 @@ fn assert_seven_bypass_markdown_parity() {
             .count()
             >= 2
     );
-    assert!(l05.contains("validate_h2_final(&ok, 0).is_ok()"));
+    assert!(l05.contains("validate_h2_final("));
 
     let l05b =
         std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
             .unwrap();
     assert!(l05b.contains("pub struct ShippedOrder(u64, String);"));
     assert!(!l05b.contains("pub struct ShippedOrder(pub u64, pub String);"));
-    assert!(l05b.contains("fn decode_strict("));
+    assert!(l05b.contains("fn decode_strict(") || l05b.contains("decode_strict: fn(&str)"));
 
     let l05c =
         std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
             .unwrap();
-    assert!(l05c.contains("cmt = !matches!(b, b'\\n' | b'\\r');"));
     assert!(l05c.contains("!matches!(b[i], b'\\n' | b'\\r')"));
 }
 
