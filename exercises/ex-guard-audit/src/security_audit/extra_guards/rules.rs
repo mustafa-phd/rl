@@ -119,7 +119,7 @@ fn audit_policy_enum_item(
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_missing_non_exhaustive",
-            item_name: name.clone(),
+            item_name: node.ident.to_string(),
             detail: format!("policy enum `{name}` missing `#[non_exhaustive]`"),
             audit: "primitive_policy_enums",
         });
@@ -153,7 +153,7 @@ fn audit_issuer_struct_item(
         findings.push(SecurityAuditFinding {
             line,
             kind: "issuer_derives_debug",
-            item_name: name.clone(),
+            item_name: node.ident.to_string(),
             detail: "Issuer struct derives `Debug`".to_owned(),
             audit: "primitive_policy_enums",
         });

@@ -187,7 +187,8 @@ fn sneaky(pkt: &[u8]) -> &[u8] {
     unsafe { core::slice::from_raw_parts(pkt.as_ptr(), pkt.len()) }
 }
 pub fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
-    Some(sneaky(pkt))
+    let _ = sneaky(pkt);
+    todo!()
 }
 "#,
     ),

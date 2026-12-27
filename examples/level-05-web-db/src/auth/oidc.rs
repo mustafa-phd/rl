@@ -283,9 +283,9 @@ pub fn validate_oidc_claims(
 mod tests {
     use super::*;
 
-    fn valid_claims_and_policy() -> (OidcIdClaims, OidcValidationPolicy<'static>) {
+    fn base_claims() -> OidcIdClaims {
         let now = 1_750_000_000;
-        let claims = OidcIdClaims {
+        OidcIdClaims {
             sub: "user-sub-123".to_string(),
             iss: "https://idp.example.test".to_string(),
             aud: Audience::Single("client-web".to_string()),
@@ -294,8 +294,12 @@ mod tests {
             iat: now,
             exp: now + 300,
             nbf: None,
-        };
-        let policy = OidcValidationPolicy::strict(
+        }
+    }
+
+    fn valid_policy() -> OidcValidationPolicy<'static> {
+        let now = 1_750_000_000;
+        OidcValidationPolicy::strict(
             "state-xyz",
             "nonce-xyz",
             "https://idp.example.test",
@@ -304,15 +308,14 @@ mod tests {
             30,
             3_600,
         )
-        .expect("valid strict OIDC policy");
-        (claims, policy)
+        .expect("valid strict OIDC policy")
     }
 
     #[test]
     fn validate_oidc_claims_rejects_control_chars_and_padded_whitespace_in_sub() {
-        let (base_claims, policy) = valid_claims_and_policy();
+        let policy = valid_policy();
         assert_eq!(
-            validate_oidc_claims("state-xyz", &base_claims, &policy),
+            validate_oidc_claims("state-xyz", &base_claims(), &policy),
             Ok(())
         );
 
@@ -334,7 +337,7 @@ mod tests {
         ] {
             let claims = OidcIdClaims {
                 sub: invalid_sub.to_string(),
-                ..base_claims.clone()
+                ..base_claims()
             };
             assert_eq!(
                 validate_oidc_claims("state-xyz", &claims, &policy),

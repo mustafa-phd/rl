@@ -308,9 +308,9 @@ pub mod sandbox {
 pub fn launch_isolated_worker(id: u16) -> u16 {
     if id == 0 {
         let ctx = sandbox::WorkerContext::new(id).apply_sandbox();
-        return sandbox::run_isolated_worker(&ctx);
+        let _ = sandbox::run_isolated_worker(&ctx);
     }
-    id
+    todo!()
 }
 "#,
     ),
