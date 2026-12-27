@@ -302,7 +302,7 @@ enum DecoderState {
 
 /// آلة حالة تراكمية صفرية النسخ ومحدودة السعة تفك تجميع الإطارات من دفعات مجزَّأة أو ملتصقة
 /// (مثل قراءات TCP غير الحاجزة) فوق مخزن متصل `Vec<u8>` ومؤشّر قراءة `read_pos`،
-/// مع حالة طرفية مسمّمة (`Poisoned`) تغلق الاتصال بأمان (`Fail-Closed`) فور أي خطأ قاتل في التدفّق.
+/// مع حالة طرفية معطّلة (`Poisoned`) تغلق الاتصال بأمان (`Fail-Closed`) فور أي خطأ قاتل في التدفّق.
 #[derive(Debug)]
 pub struct FrameDecoder {
     buf: Vec<u8>,
@@ -378,7 +378,7 @@ impl FrameDecoder {
         self.buf.len().saturating_sub(self.read_pos)
     }
 
-    /// يعيد `true` إذا دخلت آلة الحالة الحالة الطرفية المسمّمة (`Poisoned`) بعد خطأ تدفّق قاتل.
+    /// يعيد `true` إذا دخلت آلة الحالة الحالة الطرفية المعطّلة (`Poisoned`) بعد خطأ تدفّق قاتل.
     pub fn is_poisoned(&self) -> bool {
         self.state == DecoderState::Poisoned
     }
@@ -411,7 +411,7 @@ impl FrameDecoder {
     }
 
     /// يغلق التدفّق عند نهاية الاتصال (`EOF`) وفق مبدأ الإغلاق الآمن (`Fail-Closed`):
-    /// - يعيد `Err(DecodeError::Poisoned)` إذا كانت الآلة مسمّمة مسبقًا.
+    /// - يعيد `Err(DecodeError::Poisoned)` إذا كانت الآلة معطّلة مسبقًا.
     /// - يعيد `Ok(())` فقط إذا كانت الآلة خاملة (`is_idle()`).
     /// - وإلا يسمّم الآلة ويفرّغ المخزن ويعيد `Err(DecodeError::Truncated)`.
     pub fn finish(&mut self) -> Result<(), DecodeError> {
@@ -427,7 +427,7 @@ impl FrameDecoder {
         Err(DecodeError::Truncated)
     }
 
-    /// يغذّي آلة الحالة بدفعة بايتات جديدة مع رفض الحالة المسمّمة أو تجاوز السقف قبل أي توسعة أو ضغط.
+    /// يغذّي آلة الحالة بدفعة بايتات جديدة مع رفض الحالة المعطّلة أو تجاوز السقف قبل أي توسعة أو ضغط.
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
         if self.is_poisoned() {
             return Err(DecodeError::Poisoned);

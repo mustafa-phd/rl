@@ -63,19 +63,10 @@ CREATE TABLE slug_redirects (
 
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Viewer,
-    Author,
-    Editor,
-    Admin,
-}
+pub enum Role { Viewer, Author, Editor, Admin }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    EditPost { author_id: u64 },
-    PublishPost,
-    ManageUsers,
-}
+pub enum Action { EditPost { author_id: u64 }, PublishPost, ManageUsers }
 
 pub fn can_perform(actor_id: u64, role: Role, action: Action) -> bool {
     match (role, action) {
@@ -137,7 +128,7 @@ pub fn can_perform(actor_id: u64, role: Role, action: Action) -> bool {
 نفّذ المشروع تدريجيًا في 5 مراحل قابلة للاختبار بدل محاولة بناء كل شيء دفعة واحدة:
 
 1. **المرحلة 1 (النواة والتخزين):** مخطط SQL، ترحيلات (`migrations`)، عمليات CRUD للمحتوى والمراجعات، واختبارات تكامل تتحقق من `ETag` و`slug_redirects`.
-2. **المرحلة 2 (الهوية والتفويض):** تسجيل الدخول بـ `Argon2id`، ملفات تعريف ارتباط آمنة للجلسة، حارس `RBAC`/`ABAC`، واختبارات تؤكد منع `IDOR` (إرجاع `404` لمسودة مستخدم آخر).
+2. **المرحلة 2 (الهوية والتفويض):** تسجيل الدخول باستخدام خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة **`Argon2id`**، وملفات تعريف ارتباط آمنة للجلسة، وحارس `RBAC`/`ABAC`، مع اختبارات تؤكد منع `IDOR` (إرجاع `404` لمسودة مستخدم آخر).
 3. **المرحلة 3 (العرض والقوالب):** قوالب `Askama` + مسار `Markdown → ammonia`، مع اختبار يؤكد تجريد `<script>alert(1)</script>` و`javascript:alert(1)`.
 4. **المرحلة 4 (الوسائط):** نقطة رفع تتحقق من الحجم والـ `Magic Bytes` وتجريد `EXIF`، واختبار يرفض ملف `HTML` مقنَّع بامتداد `.png`.
 5. **المرحلة 5 (التحصين والتدقيق):** `CSRF`، `Rate Limiting`، `Idempotency-Key`، سجل `audit_logs`، وفحص `/healthz` و`/readyz`.

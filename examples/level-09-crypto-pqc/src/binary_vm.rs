@@ -1,11 +1,11 @@
-//! الدرس 9.5: محلّل الصيغة الثنائية المحصَّن (`ELF64`) وآلة بايت كود
+//! الدرس 9.5: محلّل الصيغة الثنائية المحصَّن (`ELF64`) وآلة شيفرة وسيطة
 //! محدودة الموارد (سقف الوقود `fuel`، سقف المكدس `MAX_STACK`، وحسابات `checked_*`)
 //! تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية (`std` فقط).
 //!
 //! مقسَّمة إلى ثلاث وحدات فرعية متخصّصة وفق بنية Rust 2024:
 //! - [`bounds`]: بدائيات التحقق من الحدود والقراءة الصفرية النسخ و[`BinaryParseError`].
 //! - [`elf64`]: محلّل `ELF64` (`Elf64Header`، `Elf64ProgramHeader`، [`PhdrError`]).
-//! - [`vm`]: آلة البايت كود المحدودة الموارد ([`VerifiedProgram`]، [`VmOutput`]، `verify_jump_targets`، `run_vm`، [`VmError`]).
+//! - [`vm`]: آلة الشيفرة الوسيطة المحدودة الموارد ([`VerifiedProgram`]، [`VmOutput`]، `verify_jump_targets`، `run_vm`، [`VmError`]).
 
 pub mod bounds;
 pub mod elf64;

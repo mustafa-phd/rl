@@ -4,7 +4,7 @@
 //! زائد 5 تدريبات تشخيص أخطاء مترجم في `drills/` ومشروع المرحلة غير المحلول في `milestone`
 //! بصفر تبعيات خارجية:
 //! 1. **وحدة [`layout`] (درس 8.1):** تقليص حشو `#[repr(C)]` في [`CompactRecord`]،
-//!    عزل سطر الكاش في [`CachePaddedSlot`]، والتحويل إلى `SoA` عبر [`ParticleAos`]/[`ParticleSoa`]
+//!    عزل سطر الذاكرة المخبئية في [`CachePaddedSlot`]، والتحويل إلى `SoA` عبر [`ParticleAos`]/[`ParticleSoa`]
 //!    و[`update_positions_soa`].
 //! 2. **وحدة [`zero_copy`] (دروس 8.2، 8.3، 8.5):** القياس الدقيق [`measure_ns_per_iter`]،
 //!    إعادة استخدام المخازن [`format_kv_pairs_reuse`]، الاستعارة الصفرية [`sanitize_tabs`]،

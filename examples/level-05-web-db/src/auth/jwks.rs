@@ -46,7 +46,7 @@ pub enum JwkAlgorithm {
 }
 
 impl JwkAlgorithm {
-    /// قائمة الخوارزميات غير المتماثلة المدعومة للتحقق المبكر قبل البحث في الكاش أو تحديث `JWKS`.
+    /// قائمة الخوارزميات غير المتماثلة المدعومة للتحقق المبكر قبل البحث في ذاكرة التخزين المؤقت أو تحديث `JWKS`.
     pub const SUPPORTED_ALGORITHMS: &'static [&'static str] = &[Self::EdDsa.as_str()];
 
     /// الاسم القياسي للخوارزمية وفق سجل IANA JOSE.
@@ -172,7 +172,7 @@ struct JwkKeyMaterial {
     verifying_key: CanonicalEd25519Key,
 }
 
-/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
+/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات ذاكرة التخزين المؤقت عبر `tokio::sync::watch`
 /// (`Arc<HashMap<String, JwkKeyMaterial>>`) حتى لا تنتظر القراءات المخزَّنة أثناء التحديث،
 /// ويسلسل التحديث البطيء عبر `tokio::sync::Mutex<Option<Instant>>` مع إعادة الفحص
 /// وحارس تبريد رتيب (`MonotonicClock`) آمن ضد الإلغاء (`Cancel-Safe`).
@@ -208,7 +208,7 @@ fn build_validated_jwks_map(
 }
 
 impl<P: JwksProvider> JwksVerifier<P, SystemMonotonicClock> {
-    /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
+    /// ينشئ محقّقًا بذاكرة تخزين مؤقت مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
     ///
     /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
     /// فارغة (`vec![]`) لبدء التشغيل الكسول الذي يجلب المفاتيح عند أول طلب.
@@ -243,7 +243,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         })
     }
 
-    /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة كاش.
+    /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة ذاكرة تخزين مؤقت.
     pub fn cached_key_count(&self) -> usize {
         self.keys_tx.borrow().len()
     }
@@ -254,7 +254,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     }
 
     /// يتحقق من رمز `JWT` غير متزامنًا عبر:
-    /// 1. رفض `alg: none` (بأي حالة أحرف) وأي خوارزمية غير مدرجة في `JwkAlgorithm::SUPPORTED_ALGORITHMS` والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي بحث في الكاش أو تحديث `JWKS`.
+    /// 1. رفض `alg: none` (بأي حالة أحرف) وأي خوارزمية غير مدرجة في `JwkAlgorithm::SUPPORTED_ALGORITHMS` والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي بحث في ذاكرة التخزين المؤقت أو تحديث `JWKS`.
     /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
     /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
     ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، وجلب `fetch_jwks().await` مرة واحدة:
@@ -310,7 +310,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         };
         let kid = validated_header.kid().ok_or(JwksError::MissingKeyId)?;
 
-        // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
+        // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في ذاكرة التخزين المؤقت.
         let snapshot = Arc::clone(&*self.keys_tx.borrow());
         if let Some(entry) = snapshot.get(kid) {
             return Self::verify_with_entry(parts, validated_header, entry, policy, revocations);
@@ -341,7 +341,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         *last_refresh = Some(self.clock.now());
         let refreshed = fetch_res?;
 
-        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو غير آمن أو مكررًا
+        // منع مسح ذاكرة تخزين مؤقت JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو غير آمن أو مكررًا
         // قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
         let next_keys = build_validated_jwks_map(refreshed, false)?;
 

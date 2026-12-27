@@ -1,11 +1,11 @@
-//! دفاعات البروتوكولات: SSRF، تهريب HTTP، تسميم وخداع الكاش، Open Redirect، أمن GraphQL، والتزامن (الدروس 6.5 و 6.5ب و 6.5ج و 6.6).
+//! دفاعات البروتوكولات: SSRF، تهريب HTTP، تسميم وخداع التخزين المؤقت، Open Redirect، أمن GraphQL، والتزامن (الدروس 6.5 و 6.5ب و 6.5ج و 6.6).
 //!
 //! يضمّ هذا النموذج:
 //! - [`is_safe_ssrf_ip`] و [`validate_ssrf_socket_addr`]: منع SSRF عبر رفض الشبكات الخاصة،
 //!   العنوان الحلقي، بيانات السحابة (`169.254.169.254`)، نطاقات IPv6 المحلية، وعناوين IPv4-mapped IPv6.
 //! - [`parse_http1_framing`] و [`ChunkedBodyIter`] و [`ChunkedDecodeLimits`] و [`validate_chunked_body`] و [`validate_h2_downgrade_headers`]:
 //!   إنفاذ ثوابت RFC 9112/9113 ضد تهريب طلبات HTTP (`CL.TE`، `TE.CL`، `TE.TE`، و`H2.CL`/`H2.TE`).
-//! - [`canonicalize_cache_key`] و [`validate_cache_response_headers`]: مقاومة تسميم وخداع الكاش
+//! - [`canonicalize_cache_key`] و [`validate_cache_response_headers`]: مقاومة تسميم وخداع التخزين المؤقت
 //!   (الترويسات غير المفهرَسة، Fat GET، إخفاء المعاملات، وخلط المسارات).
 //! - [`validate_safe_redirect`]: منع Open Redirect بما فيها `//evil.com` و `/\evil.com` و `/%5cevil.com` و الترميز المزدوج.
 //! - [`WebhookVerifier`]: التحقق الإنتاجي من توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول
@@ -19,7 +19,7 @@
 //! - [`ssrf`]: حارس SSRF (`SsrfError`).
 //! - [`redirect`]: حارس Open Redirect (`RedirectError`).
 //! - [`smuggling`]: إنفاذ تأطير HTTP/1.1 وHTTP/2 ضد التهريب (`SmugglingError`).
-//! - [`cache`]: تطبيع مفتاح الكاش وسياسة `Cache-Control`/`Vary` (`CacheError`).
+//! - [`cache`]: تطبيع مفتاح التخزين المؤقت وسياسة `Cache-Control`/`Vary` (`CacheError`).
 //! - [`graphql`]: محلّل وميزانية وتفويض حقول GraphQL (`GraphQlGuardError`).
 //! - [`concurrency`]: حراس الحجز الذرّي والحصص (`ReservationError`).
 //! - [`webhook`]: التحقق من توقيعات Webhooks ومنع إعادة التشغيل (`WebhookError`).

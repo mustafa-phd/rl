@@ -125,24 +125,124 @@ def _collect_global_refs(
     parsed_trees: Dict[pathlib.Path, ast.Module],
 ) -> Set[str]:
     global_refs: Set[str] = set()
-    for tree in parsed_trees.values():
+    for py_file, tree in parsed_trees.items():
         load_refs: Set[str] = set()
         imported_aliases: List[Tuple[str, str]] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                load_refs.add(node.id)
-                global_refs.add(node.id)
-            elif isinstance(node, ast.Attribute):
-                global_refs.add(node.attr)
-            elif isinstance(node, ast.ImportFrom):
-                for alias in node.names:
-                    if alias.name != "*":
-                        local_name = alias.asname or alias.name
-                        imported_aliases.append((alias.name, local_name))
+        stmts = tree.body
+        if py_file.name == "__init__.py":
+            # Exclude pure re-export statements and `__all__` lists so stale
+            # package re-exports cannot mask dead symbols in submodules.
+            stmts = [
+                stmt
+                for stmt in tree.body
+                if not isinstance(stmt, (ast.Import, ast.ImportFrom))
+                and not (
+                    isinstance(stmt, ast.Assign)
+                    and any(
+                        isinstance(t, ast.Name) and t.id == "__all__"
+                        for t in stmt.targets
+                    )
+                )
+            ]
+        for stmt in stmts:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    load_refs.add(node.id)
+                    global_refs.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    global_refs.add(node.attr)
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            local_name = alias.asname or alias.name
+                            imported_aliases.append((alias.name, local_name))
         for orig_name, local_name in imported_aliases:
             if local_name in load_refs:
                 global_refs.add(orig_name)
     return global_refs
+
+
+def _is_tracked_const_rhs(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Name, ast.Tuple, ast.List, ast.Set, ast.Dict)):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("frozenset", "set", "tuple", "dict")
+    )
+
+
+_BUILTIN_CALL_NAMES: frozenset[str] = frozenset(
+    {
+        "all", "any", "bool", "bytes", "dict", "enumerate", "float", "frozenset",
+        "int", "isinstance", "len", "list", "max", "min", "range", "repr", "set",
+        "sorted", "str", "sum", "tuple", "type", "zip",
+    }
+)
+
+
+def _is_forwarding_compat_wrapper(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    body = list(fn_node.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    if len(body) != 1:
+        return False
+    only = body[0]
+    call: Optional[ast.AST] = None
+    if isinstance(only, ast.Return):
+        call = only.value
+    elif isinstance(only, ast.Expr):
+        call = only.value
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id not in _BUILTIN_CALL_NAMES
+    )
+
+
+def _check_unused_private_constants_and_wrappers(
+    tree: ast.Module,
+    rel_posix: str,
+    global_refs: Set[str],
+    errors: List[str],
+) -> None:
+    if rel_posix.endswith("/__init__.py"):
+        return
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            value_node = stmt.value
+            if value_node is None or _is_re_compile_call(value_node):
+                continue
+            if not _is_tracked_const_rhs(value_node):
+                continue
+            targets = (
+                [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+                if isinstance(stmt, ast.Assign)
+                else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else [])
+            )
+            for name in targets:
+                if name.startswith("_") and not name.startswith("__") and name not in global_refs:
+                    errors.append(
+                        f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused private "
+                        f"module-level constant `{name}`; remove dead aliases/collections "
+                        "instead of leaving unreferenced bindings behind"
+                    )
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                not stmt.name.startswith("__")
+                and _is_forwarding_compat_wrapper(stmt)
+                and stmt.name not in global_refs
+            ):
+                errors.append(
+                    f"{rel_posix}:{stmt.lineno}: verifier-meta-lint: unused compatibility "
+                    f"wrapper `{stmt.name}`; remove dead forwarding wrappers and any stale "
+                    "`__init__.py` re-exports"
+                )
 
 
 def _check_unused_regexes(
@@ -447,6 +547,7 @@ def verify_verifier_meta_lint(
         rel_posix = py_file.relative_to(repo_root).as_posix()
         _check_python_ast_size_limits(tree, sources[py_file], rel_posix, errors)
         _check_unused_regexes(tree, rel_posix, global_refs, errors)
+        _check_unused_private_constants_and_wrappers(tree, rel_posix, global_refs, errors)
         if py_file.name == "meta_lint.py":
             continue
         _check_cfg_test_scanners(tree, rel_posix, errors)

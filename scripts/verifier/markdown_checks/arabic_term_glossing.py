@@ -6,9 +6,12 @@ import pathlib
 import re
 from typing import List, Tuple
 
-from verifier.core import strip_fenced_blocks_for_links
+from verifier.core import snapshot_read_text, strip_fenced_blocks_for_links
 
-from .arabic_glossary_registry import TRACKED_GLOSSARY_TERMS
+from .arabic_glossary_registry import (
+    TRACKED_GLOSSARY_TERMS,
+    normalize_arabic_diacritics,
+)
 
 _URL_RE = re.compile(r"https?://\S+")
 _MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
@@ -18,6 +21,56 @@ _CODE_LIKE_SPAN_RE = re.compile(
 )
 _SOURCES_LINE_RE = re.compile(r"^\s*\*\*المصادر:\*\*")
 _LESSON_FILENAME_RE = re.compile(r"^0\d|advanced-hardening\.md$")
+_GLOSSARY_ACRONYM_RE = re.compile(
+    r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
+)
+# Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
+# (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
+_GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
+
+
+def _is_glossing_target(rel: pathlib.PurePath) -> bool:
+    """Return True for root README.md, level-*/README.md, and level-* lesson markdown files."""
+    if rel.suffix != ".md":
+        return False
+    if len(rel.parts) == 1:
+        return rel.name == "README.md"
+    if len(rel.parts) == 2 and rel.parts[0].startswith("level-"):
+        return rel.name == "README.md" or bool(_LESSON_FILENAME_RE.match(rel.name))
+    return False
+
+
+def verify_glossary_registry_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every acronym in GLOSSARY.md is registered in TRACKED_GLOSSARY_TERMS with non-empty gloss_stems."""
+    glossary_path = repo_root / "GLOSSARY.md"
+    if not glossary_path.is_file():
+        return
+
+    registered = {spec.term: spec for spec in TRACKED_GLOSSARY_TERMS}
+    for spec in TRACKED_GLOSSARY_TERMS:
+        if not spec.gloss_stems:
+            errors.append(
+                f"GLOSSARY.md: glossary-parity lint: tracked term `{spec.term}` has empty gloss_stems"
+            )
+
+    text = snapshot_read_text(glossary_path)
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.startswith("|"):
+            continue
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cols) < 2 or cols[0].startswith("---") or "المصطلح" in cols[0]:
+            continue
+        for token in _GLOSSARY_ACRONYM_RE.findall(cols[0]):
+            if token in _GLOSSARY_PARITY_EXEMPT_TOKENS:
+                continue
+            if token not in registered:
+                errors.append(
+                    f"GLOSSARY.md:{line_no}: glossary-parity lint: acronym `{token}` appears in "
+                    "GLOSSARY.md but is missing from TRACKED_GLOSSARY_TERMS"
+                )
 
 
 def _mask_non_term_prose(line: str) -> str:
@@ -49,7 +102,8 @@ def _is_first_use_glossed(
     # If introduced in a heading or short intro line, also inspect the immediately following prose line.
     if raw.lstrip().startswith("#") and idx + 1 < len(prose_lines):
         window = f"{window} {prose_lines[idx + 1][1]}"
-    return any(stem in window for stem in gloss_stems)
+    normalized_window = normalize_arabic_diacritics(window)
+    return any(normalize_arabic_diacritics(stem) in normalized_window for stem in gloss_stems)
 
 
 def verify_first_use_term_glossing(
@@ -60,18 +114,12 @@ def verify_first_use_term_glossing(
 ) -> None:
     """Enforce an inline Arabic gloss on first prose appearance of each tracked technical acronym.
 
-    Scans non-fenced prose in `level-*/*.md` lessons, skipping fenced code blocks,
-    code-like inline spans, URLs, file paths, the H1 title, and the closing `**المصادر:**`
-    bibliography line.
+    Scans non-fenced prose in root `README.md`, `level-*/README.md`, and `level-*/*.md` lessons,
+    skipping fenced code blocks, code-like inline spans, URLs, file paths, the H1 title,
+    `exclude_context` matches, and the closing `**المصادر:**` bibliography line.
     """
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not rel.parts[0].startswith("level-")
-        or rel.name == "README.md"
-        or rel.suffix != ".md"
-        or not _LESSON_FILENAME_RE.match(rel.name)
-    ):
+    if not _is_glossing_target(rel):
         return
 
     rel_posix = rel.as_posix()
@@ -84,6 +132,8 @@ def verify_first_use_term_glossing(
                 continue
             searchable = _mask_non_term_prose(raw_line)
             if not spec.pattern.search(searchable):
+                continue
+            if spec.exclude_context is not None and spec.exclude_context.search(raw_line):
                 continue
             if not _is_first_use_glossed(idx, prose_lines, spec.gloss_stems):
                 errors.append(

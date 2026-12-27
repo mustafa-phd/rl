@@ -1,6 +1,6 @@
 # المستوى 10: أنظمة التشغيل، `no_std`، و `eBPF` (كورس مستقل بذاته)
 
-**يدرّبك هذا الكورس المستقل على البرمجة القريبة من العتاد ونواة Linux بلغة Rust: البرمجة بدون مكتبة قياسية (`#![no_std]` و `core`/`alloc`)، سجلات العتاد (`MMIO` و `read_volatile`/`write_volatile` و `DMA Fences`)، مشغّلات العتاد المحمولة (`embedded-hal`)، استدعاءات النظام والعزل الأمني (`OwnedFd` و `seccomp-bpf` و `Landlock`)، ومراقبة النواة وتصفية الحزم بـ `eBPF`/`XDP` عبر `aya`.**
+**يدرّبك هذا الكورس المستقل على البرمجة القريبة من العتاد ونواة Linux بلغة Rust: البرمجة بدون مكتبة قياسية (`#![no_std]` و `core`/`alloc`)، سجلات العتاد (`MMIO` و `read_volatile`/`write_volatile` و `DMA Fences`)، مشغّلات العتاد المحمولة (`embedded-hal`)، استدعاءات النظام والعزل الأمني (`OwnedFd` و `seccomp-bpf` و `Landlock`)، ومراقبة النواة وتصفية الحزم ببرامج النواة `eBPF` ومسار البيانات السريع `XDP` عبر `aya`.**
 
 > **كورس مستقل بذاته:** يمكنك الالتحاق مباشرةً بهذا المستوى كدورة مستقلة في برمجة الأنظمة المدمجة (`#![no_std]`)، عزل عمليات Linux، ومرشّحات الشبكة والنواة بـ `eBPF`/`XDP`.
 
@@ -17,7 +17,7 @@
 ## الدخول المستقل والمتطلبات المسبقة
 
 - **لمن هذا الكورس؟** لمهندسي الأنظمة المدمجة ونواة Linux ومهندسي أمن الشبكة والبنية التحتية الذين يريدون كتابة شيفرة `#![no_std]` ومشغّلات عتاد ومرشّحات عزل و `eBPF`.
-- **المتطلبات المسبقة:** إتقان أساسيات Rust، الشرائح، ومفاهيم `unsafe` و `volatile` (مراجعة اختيارية: [المستوى 7: unsafe و FFI و Miri](../level-07-unsafe-ffi-and-miri/README.md)).
+- **المتطلبات المسبقة:** إتقان أساسيات Rust، الشرائح، ومفاهيم `unsafe` و `volatile` (مراجعة اختيارية: [المستوى 7: `unsafe` وواجهة الدوال الأجنبية `FFI` ومفسّر `Miri`](../level-07-unsafe-ffi-and-miri/README.md)).
 - **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 5 بالترتيب، ثم طبّق تمارين `ex-10-nostd-mmio`، وتحقق من بناء `#![no_std]` الصافي ومن `Miri` على `level-10-nostd`.
 
 ---
@@ -27,9 +27,9 @@
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
 | 10.1 | [البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](./01-no-std-and-alloc.md) | يبدأ ببرنامج تنسيق نص بلا `Heap`، ثم يفصل `core`/`alloc`/`std` و`StackLog<N>` وتشغيل ثنائي مجرد على محاكي `QEMU` و`heapless`، مع ملحق تحصين للإقلاع (`memory.x`) ومخصّص `BumpAlloc` و`SecureFrame`. |
-| 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | يبدأ ببرنامج `UART` متطاير، ثم يشرح `HwReg<T>` و`PAC` (`svd2rust`) والأقسام الحرجة وطابور `SPSC`، مع ملحق تحصين لتشارك المؤشرات (`Aliasing`) و`MmioReg`/`HwCell<T, M>` وتماسك `DMA` وحواجز الذاكرة المخبأة. |
+| 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | يبدأ ببرنامج `UART` متطاير، ثم يشرح `HwReg<T>` وحزمة وصول المحيطيات `PAC` (`svd2rust`) والأقسام الحرجة وطابور `SPSC`، مع ملحق تحصين لـ `MmioReg`/`HwCell<T, M>` وتماسك `DMA`. |
 | 10.2ب | [طبقة تجريد العتاد المحمولة (`embedded-hal`)](./02b-embedded-hal-drivers.md) | يبدأ بمشغّل دبوس محمول، ثم يشرح الطبقات الأربع و`PressureGauge` بـ `Mock` و`SpiDevice`/`I2c`/`DelayNs` (بحلقة تجزئة آمنة)، مع ملحق تحصين لـ `ErrorType` وتعافي `I2C` و`embassy` و`embedded-hal-mock`. |
-| 10.3 | [استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)](./03-syscalls-and-sandboxing.md) | يبدأ بقائمة بيضاء `Default-Deny`، ثم يبني `OwnedFd` و`seccomp-bpf` و`Landlock`/`openat2` وفصل الامتيازات، مع ملحق تحصين لعبور `MSR_LSTAR`/`KPTI` وثغرات `Compat-ABI`/`TOCTOU`. |
+| 10.3 | [استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)](./03-syscalls-and-sandboxing.md) | يبدأ بقائمة بيضاء `Default-Deny`، ثم يبني `OwnedFd` و`seccomp-bpf` و`Landlock`/`openat2` وفصل الامتيازات، مع ملحق تحصين لعبور `MSR_LSTAR`/`KPTI` وسباقات زمن الفحص والاستخدام `TOCTOU`. |
 | 10.4 | [تقنية `eBPF` ومراقبة النواة والشبكة بلغة Rust (`aya`)](./04-ebpf-kernel-observability-aya.md) | يبدأ بقراءة حزمة بلا `panic!`، ثم يشرح مدقّق النواة وبرنامج `XDP` موحّد يمرّر `ARP`/`IPv6`/`ICMP` بأمان وبناء `bpf-linker` واختبار `veth`/`ip netns`، مع ملحق تحصين لمعايير RFC و`IPv6`. |
 
 ---
@@ -49,7 +49,7 @@ cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 cargo test --manifest-path examples/Cargo.toml -p level-10-nostd
 ```
 
-### التحقق من خلوّ شيفرة `no_std` من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
+### التحقق من خلوّ شيفرة `no_std` من السلوك غير المعرّف (`UB`) عبر `Miri` (يتطلب `nightly` + `miri`)
 
 تُشغّل الأوامر التالية مفسّر `Miri` على الحزمة المرجعية `level-10-nostd` للتحقّق من سلامة المؤشرات المتطايرة في `VolatileReg` وأصل المؤشّر (`Strict Provenance`) تحت نموذجَي `Stacked Borrows` و `Tree Borrows`:
 

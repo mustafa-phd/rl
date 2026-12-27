@@ -25,7 +25,7 @@ fn remember_me_rotates_on_success_and_revokes_all_user_sessions_on_theft() {
         "sel-laptop:val-rotated-laptop-256bit"
     );
 
-    // التحقق من الكوكي المدوَّر نفسه ينجح ويدوّر مجددًا
+    // التحقق من ملف تعريف الارتباط المدوَّر نفسه ينجح ويدوّر مجددًا
     let (uid2, rotated_twice) = store
         .verify_and_rotate(rotated_laptop.as_str(), "val-rotated-twice-256bit")
         .unwrap();
@@ -35,7 +35,7 @@ fn remember_me_rotates_on_success_and_revokes_all_user_sessions_on_theft() {
         "sel-laptop:val-rotated-twice-256bit"
     );
 
-    // إعادة استخدام الكوكي القديم بعد التدوير = كشف سرقة وإبطال كافة جلسات المستخدم 42
+    // إعادة استخدام ملف تعريف الارتباط القديم بعد التدوير = كشف سرقة وإبطال كافة جلسات المستخدم 42
     assert_eq!(
         store
             .verify_and_rotate(cookie_laptop.as_str(), "val-attacker-next")
@@ -92,7 +92,7 @@ fn remember_me_rejects_duplicates_delimiters_crlf_self_rotation_and_unknown_cook
     assert_eq!(store.active_sessions_for_user(42), 1);
     assert!(store.verify_and_rotate(cookie.as_str(), "val-2").is_ok());
 
-    // كوكيات مشوّهة أو غير معروفة
+    // ملفات تعريف ارتباط مشوّهة أو غير معروفة
     assert_eq!(
         store.verify_and_rotate("no-colon", "next").err(),
         Some(RememberMeError::MalformedCookie)

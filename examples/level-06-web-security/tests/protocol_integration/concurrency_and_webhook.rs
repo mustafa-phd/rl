@@ -153,7 +153,7 @@ fn webhook_verifier_accepts_valid_and_rejects_replay_forged_and_stale() {
         Err(WebhookError::ReplayedNonce)
     );
 
-    // 3. استبدال الـ nonce بآخر مزوَّر مع نفس التوقيع يُرفض قبل لمس الكاش
+    // 3. استبدال الـ nonce بآخر مزوَّر مع نفس التوقيع يُرفض قبل لمس ذاكرة التخزين المؤقت
     assert_eq!(
         verifier.verify(ts + 26, ts, "evt_forged", body, &sig),
         Err(WebhookError::InvalidSignature)
@@ -232,7 +232,7 @@ fn webhook_verifier_rejects_weak_secret_malformed_hex_and_avoids_cache_pollution
     }
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 0);
 
-    // توقيعات خاطئة (بصيغة hex صالحة) لا تلوّث الكاش ولا تُخلي nonces صالحة
+    // توقيعات خاطئة (بصيغة hex صالحة) لا تلوّث ذاكرة التخزين المؤقت ولا تُخلي nonces صالحة
     let valid_sig_1 = verifier.sign(ts, "evt_1", body).unwrap();
     assert_eq!(verifier.verify(ts, ts, "evt_1", body, &valid_sig_1), Ok(()));
     let wrong_hex = "0".repeat(64);

@@ -62,7 +62,7 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
             "new_validator {bad_part:?} must be rejected"
         );
     }
-    // رفض صيغ الكوكي المشوّهة في verify_and_rotate (غياب `:`, selector/validator فارغ, نقطتان إضافيتان, بايتات خارج cookie-octet)
+    // رفض صيغ ملف تعريف الارتباط المشوّهة في verify_and_rotate (غياب `:`, selector/validator فارغ, نقطتان إضافيتان, بايتات خارج cookie-octet)
     for bad_cookie in [
         "no-colon",
         ":val-1",
@@ -92,12 +92,12 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
     assert_eq!(uid, 42);
     assert_eq!(rotated, "sel-laptop:val-2");
 
-    // إعادة التحقق من الكوكي المدوَّر نفسه تنجح
+    // إعادة التحقق من ملف تعريف الارتباط المدوَّر نفسه تنجح
     let (uid2, rotated2) = store.verify_and_rotate(&rotated, "val-3").unwrap();
     assert_eq!(uid2, 42);
     assert_eq!(rotated2, "sel-laptop:val-3");
 
-    // إعادة استخدام الكوكي القديم = كشف سرقة وإبطال كل جلسات المستخدم 42
+    // إعادة استخدام ملف تعريف الارتباط القديم = كشف سرقة وإبطال كل جلسات المستخدم 42
     assert_eq!(
         store.verify_and_rotate(&laptop, "val-attacker"),
         Err(ModernAuthError::RememberMeTheftDetected { user_id: 42 })

@@ -23,7 +23,7 @@
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
 //! 4. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
-//!    (`IdempotentReservationGuard`)، مطبّع مفتاح الكاش (`canonicalize_cache_key`)، مدقّق ترويسات استجابة الكاش
+//!    (`IdempotentReservationGuard`)، مطبّع مفتاح التخزين المؤقت (`canonicalize_cache_key`)، مدقّق ترويسات استجابة التخزين المؤقت
 //!    وفق `RFC 9111 §5.2` (`validate_cache_response_headers`)، محلّل الترويسات المحدود بلا `panic!`
 //!    (`parse_bounded_header`)، حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
 //!    (`is_admin_path` بما فيها `/public/..;/admin` و `/public/..%3b/admin`)، وكشف سجلات `CNAME`

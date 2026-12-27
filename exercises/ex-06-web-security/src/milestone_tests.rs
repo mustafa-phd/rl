@@ -161,7 +161,7 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
         Err(GatewayRejection::Forbidden)
     );
 
-    // طلب GET مصادَق عليه يُقبل ولكن لا يولّد مفتاح كاش مشتركًا أبدًا (canonical_cache_key == None)
+    // طلب GET مصادَق عليه يُقبل ولكن لا يولّد مفتاح تخزين مؤقت مشتركًا أبدًا (canonical_cache_key == None)
     let mut auth_get = req;
     auth_get.method = "GET";
     auth_get.body_len = 0;
@@ -363,7 +363,7 @@ fn milestone_enforces_cache_key_canonicalization_and_response_header_policy() {
         Some("GET https://app.example.com/docs/security?lang=ar&page=2")
     );
 
-    // تطبيع الطرق بأحرف صغيرة ("get" و "head") إلى أحرف كبيرة في مفتاح الكاش
+    // تطبيع الطرق بأحرف صغيرة ("get" و "head") إلى أحرف كبيرة في مفتاح التخزين المؤقت
     let mut lower_get = public_get;
     lower_get.method = "get";
     assert_eq!(
@@ -382,7 +382,7 @@ fn milestone_enforces_cache_key_canonicalization_and_response_header_policy() {
         Some("HEAD https://app.example.com/docs/security?lang=ar&page=2")
     );
 
-    // Fat GET (جسم غير فارغ مع GET) وخداع الكاش بمسار حساس وامتداد ثابت يُرفضان
+    // Fat GET (جسم غير فارغ مع GET) وخداع التخزين المؤقت بمسار حساس وامتداد ثابت يُرفضان
     let mut fat_get = public_get;
     fat_get.body_len = 16;
     assert_eq!(

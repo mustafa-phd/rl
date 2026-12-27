@@ -1,4 +1,4 @@
-//! المرحلة 2 و3: تطبيع مسار الكاش في مسحة واحدة ومنع خداع الكاش (Web Cache Deception).
+//! المرحلة 2 و3: تطبيع مسار ذاكرة التخزين المؤقت في مسحة واحدة ومنع خداع التخزين المؤقت (Web Cache Deception).
 
 use super::{CacheError, DEFAULT_MAX_CACHE_PATH_BYTES};
 use std::borrow::Cow;
@@ -182,7 +182,7 @@ pub(super) fn canonicalize_cache_path(
     }
 }
 
-/// المرحلة 3: منع خداع الكاش (Web Cache Deception) برفض الامتدادات الثابتة أو `;` تحت بادئات حساسة.
+/// المرحلة 3: منع خداع التخزين المؤقت (Web Cache Deception) برفض الامتدادات الثابتة أو `;` تحت بادئات حساسة.
 pub(super) fn reject_cache_deception(
     decoded_path: &str,
     sensitive_prefixes: &[&str],

@@ -45,7 +45,7 @@ impl RememberMeStore {
         Self::default()
     }
 
-    /// يُصدر كوكي `selector:validator` ويخزّن تجزئة `validator` فقط دون نصّه الصريح.
+    /// يُصدر ملف تعريف ارتباط `selector:validator` ويخزّن تجزئة `validator` فقط دون نصّه الصريح.
     /// ارفض `selector` أو `validator` الفارغين أو المحتويين على أي بايت خارج قائمة سماح
     /// `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:` (`0x21`, `0x23..=0x2B`, `0x2D..=0x39`,
     /// `0x3C..=0x5B`, `0x5D..=0x7E` — فيُرفض `"` و`,` و`\` و`;` و`:` ومسافات/تحكم و`0x7F` وغير ASCII)
@@ -59,8 +59,8 @@ impl RememberMeStore {
         todo!("أكمل RememberMeStore::issue وفق المواصفة")
     }
 
-    /// يتحقق من كوكي `selector:validator`:
-    /// - يحلّل الكوكي ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedRememberMeCookie`).
+    /// يتحقق من ملف تعريف ارتباط `selector:validator`:
+    /// - يحلّل ملف تعريف الارتباط ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedRememberMeCookie`).
     /// - يبحث بـ `selector` (`UnknownRememberMeSelector`).
     /// - يقارن تجزئة `validator` بالمخزَّن بزمن ثابت.
     /// - عند عدم التطابق: يُبطل **جميع** جلسات هذا المستخدم ويعيد `RememberMeTheftDetected { user_id }`.

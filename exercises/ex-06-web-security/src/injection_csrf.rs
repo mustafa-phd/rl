@@ -44,7 +44,7 @@ pub fn verify_fetch_metadata(
 /// وضع إرسال بيانات الاعتماد في سياسة `CORS` (`Access-Control-Allow-Credentials`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorsCredentialsMode {
-    /// لا يُسمح بإرسال الكوكيز أو ترويسات المصادقة مع الطلبات العابرة للأصول.
+    /// لا يُسمح بإرسال ملفات تعريف الارتباط أو ترويسات المصادقة مع الطلبات العابرة للأصول.
     DisallowCredentials,
     /// يُسمح بإرسال بيانات الاعتماد، ما يحظر تمامًا استخدام الأصل العام `"*"`.
     AllowCredentials,

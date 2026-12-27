@@ -1,13 +1,15 @@
 # المستوى 11: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (كورس مستقل بذاته)
 
-**يؤهّلك هذا الكورس المستقل لأعلى مستويات هندسة الأمن النظمي: تحليل ثنائيات Rust المجرَّدة ولغة التجميع (`x86_64`/`ARM64`)، دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`/`PIE`/`CFI`/`CET`/`Spectre`)، النقل الآمن (`TLS 1.3`/`QUIC`/`Noise`) والمفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)، داخليات Linux المتقدمة (`io_uring`/`Namespaces`/`Cgroups v2`)، وأمن سلسلة التوريد (`SBOM`/`SLSA`/Sigstore) والمراقبة الموزَّعة (`OpenTelemetry`).**
+**يؤهّلك هذا الكورس المستقل لأعلى مستويات هندسة الأمن النظمي: تحليل ثنائيات Rust المجرَّدة ولغة التجميع (`x86_64`/`ARM64`)، ودفاعات استغلال الذاكرة والقنوات الجانبية (التنفيذ المستقل عن الموضع `PIE` وسلامة تدفّق التحكّم `CFI` وحماية `Intel CET` و`ASLR`/`Spectre`).**
+
+كما يغطّي النقل الآمن (`TLS 1.3`/بروتوكول النقل `QUIC`/`Noise`) والمفاتيح العتادية (وحدة الأمان العتادية `HSM` ووحدة المنصة الموثوقة `TPM`/`PKCS#11`)، داخليات Linux المتقدمة (`io_uring`/`Namespaces`/`Cgroups v2`)، وأمن سلسلة التوريد (قائمة مكونات البرمجيات `SBOM` وإثبات مصدر البناء `SLSA`/Sigstore) والمراقبة الموزَّعة (`OpenTelemetry`).
 
 > **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متقدمة لمهندسي الأمن الدفاعي وهندسة الأنظمة والتحصين الإنتاجي على Linux. يبدأ كل درس ببرنامج Rust قصير يعمل فورًا بمدخلات ومخرجات حقيقية، ثم يبني المفاهيم تدريجيًا (مفهوم واحد لكل قسم)، ويجمع تفاصيل التحصين الإنتاجي المتقدّم في ملحق مخصّص في ختام الدرس.
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
 - قراءة وتفكيك ثنائيات Rust المجرَّدة (`objdump`/`cargo-show-asm`/Ghidra)، وفهم اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`) وإطارات المكدس وتخطيط `vtable`.
-- تفعيل والتحقق من دفاعات الاستغلال (`ASLR`، `PIE`، `NX`، `Stack Canaries`، `LLVM CFI`، `Shadow Stack`/`PAC`/`BTI`) ومقاومة قنوات التوقيت و `Spectre` عبر `array_index_mask_nospec`.
+- تفعيل والتحقق من دفاعات الاستغلال (`ASLR`، `PIE`، منع التنفيذ `NX`، `Stack Canaries`، وبنية المترجم `LLVM CFI`، و`Shadow Stack`/مصادقة المؤشرات `PAC`/`BTI`) ومقاومة قنوات التوقيت و `Spectre` عبر `array_index_mask_nospec`.
 - تصميم قنوات نقل مشفّرة (`rustls` لـ `TLS 1.3`، `quinn` لـ `QUIC`، `snow` لـ `Noise_XX`) وعزل المفاتيح الخاصة داخل عتاد `HSM`/`TPM`/`PKCS#11` عبر مقابض توقيع معتمة.
 - تسخير داخليات Linux الحديثة: حلقات `io_uring` (`SQ`/`CQ`) فائقة الإنتاجية، وبناء عزل حاويات صارم بـ `Namespaces` و `Cgroups v2` مقترنًا بـ `seccomp`/`Landlock`.
 - فرض حوكمة سلسلة التوريد (`cargo-auditable`، `CycloneDX`/`SPDX SBOM`، إثبات مصدر `SLSA`/Sigstore بآلة حالة مختومة) وربط تتبّع الإنتاج عبر `W3C traceparent` و `OpenTelemetry (OTLP)`.
@@ -27,8 +29,8 @@
 | # | الدرس | الخلاصة الهندسية ومسار التعلّم |
 | --- | --- | --- |
 | 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `fast_xor` على شريحة بايتات ← تفكيك `objdump -dC` الحقيقي سطرًا بسطر واتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ومختبر الثنائي المجرَّد (`re_vault_target`) ← ملحق التحصين (`v0` mangling و`readelf` و`strip`). |
-| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ضد `DSE` ← ملحق التحصين (افتراضيات Linux و`Full RELRO`/`CFI`/`KCFI`/`CET`/`PAC+BTI` و`readelf`/`checksec`). |
-| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بخزنة `HMAC-SHA256` ومقبض مفتاح عتادي معتم بلا تصدير للذاكرة ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` (`Noise_XX`/`IK`/`NK`) ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Session Pool` و`Signing Oracle` ومصافحة `TLS 1.3`). |
+| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ← ملحق التحصين (حماية جداول إعادة التموضع للقراءة فقط `Full RELRO` و`CFI`/`CET`/`PAC+BTI`). |
+| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بخزنة وسم مصادقة الرسالة `HMAC-SHA256` ومقبض مفتاح عتادي معتم ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Signing Oracle` ومصافحة `TLS 1.3`). |
 | 11.4 | [داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](./04-advanced-linux-internals-io-uring-and-isolation.md) | يبدأ بنقل ملكية مخزن `io_uring` ← حلقات `SQ`/`CQ` و`tokio-uring` ومساحات الأسماء الثمانية و`pivot_root` و`Cgroups v2` ← ملحق التحصين (`Fixed Buffers`/`SQPOLL` و`unshare` وزائر `BoundedSyscallSet` و`deny_unknown_fields`). |
 | 11.5 | [أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](./05-supply-chain-sbom-slsa-and-observability.md) | يبدأ بقاعدة التحقق قبل التحليل (`Verify-Before-Parse`) ← `SBOM`/`cargo-auditable` و`SLSA v1.2`/`Sigstore` وبوابة `Typestate` بتحقق تشفيري و`OTLP`/`traceparent` ← ملحق التحصين (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent` و`cosign` و`Tail Sampling`). |
 
@@ -88,6 +90,6 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
 
 ## التنقّل
 
-- **المستوى السابق:** [المستوى 10: أنظمة التشغيل، no_std، و eBPF](../level-10-os-nostd-and-ebpf/README.md)
+- **المستوى السابق:** [المستوى 10: أنظمة التشغيل، `no_std`، وبرامج النواة `eBPF`](../level-10-os-nostd-and-ebpf/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
 - **المستوى التالي:** [المستوى 12: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري](../level-12-formal-verification-and-capstone/README.md)

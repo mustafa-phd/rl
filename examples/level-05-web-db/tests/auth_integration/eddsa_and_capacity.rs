@@ -77,7 +77,7 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
         Ok(claims.clone())
     );
 
-    // تحديث JWKS يحوي `kid` غير آمن (".") إلى جانب مفتاح صالح يُرفض بالكامل ولا يمسح الكاش الصالح.
+    // تحديث JWKS يحوي `kid` غير آمن (".") إلى جانب مفتاح صالح يُرفض بالكامل ولا يمسح التخزين المؤقت الصالح.
     let missing_tok = sign_jwt_eddsa_with_kid(&sk_missing, "kid-new", &claims).unwrap();
     assert_eq!(
         verifier
@@ -144,7 +144,7 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
         Ok(claims.clone())
     );
 
-    // 2. رمز صالح موقّع بمفتاح آخر موجود في الكاش يُرفض بـ UnpinnedKeyId دون استدعاء المزوّد.
+    // 2. رمز صالح موقّع بمفتاح آخر موجود في ذاكرة التخزين المؤقت يُرفض بـ UnpinnedKeyId دون استدعاء المزوّد.
     let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
     assert_eq!(
         verifier

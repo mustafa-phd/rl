@@ -200,7 +200,7 @@ impl JtiRevocationStore {
     }
 }
 
-/// قائمة الخوارزميات المسموحة مسبقًا لمفاتيح `JWKS` غير المتماثلة قبل أي بحث في الكاش أو تحديث.
+/// قائمة الخوارزميات المسموحة مسبقًا لمفاتيح `JWKS` غير المتماثلة قبل أي بحث في ذاكرة التخزين المؤقت أو تحديث.
 pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];
 
 /// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
@@ -217,11 +217,11 @@ pub enum JwksResolveError {
     AlgorithmMismatch,
     /// فشل جلب مفاتيح `JWKS` من المصدر.
     RefreshFailed,
-    /// عادت قائمة مفاتيح `JWKS` فارغة (`[]`)، فتُرفض دون مسح الكاش الصالح.
+    /// عادت قائمة مفاتيح `JWKS` فارغة (`[]`)، فتُرفض دون مسح التخزين المؤقت الصالح.
     EmptyJwks,
-    /// تحتوي استجابة `JWKS` أو الطلب على معرّف `kid` فارغ، فيُرفض دون مسح الكاش الصالح.
+    /// تحتوي استجابة `JWKS` أو الطلب على معرّف `kid` فارغ، فيُرفض دون مسح التخزين المؤقت الصالح.
     EmptyKeyId,
-    /// تحتوي استجابة `JWKS` أو المفاتيح المبدئية على معرّف `kid` مكرر، فتُرفض دون مسح الكاش الصالح.
+    /// تحتوي استجابة `JWKS` أو المفاتيح المبدئية على معرّف `kid` مكرر، فتُرفض دون مسح التخزين المؤقت الصالح.
     DuplicateKeyId,
 }
 
@@ -234,7 +234,7 @@ pub fn validate_safe_kid(_kid: &str) -> Result<(), JwksResolveError> {
     todo!("implement validate_safe_kid")
 }
 
-/// كاش مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
+/// ذاكرة تخزين مؤقت مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
 /// لمنع تضخيم الحرمان من الخدمة (`DoS Amplification`) عند إغراق `kid` عشوائية.
 #[derive(Debug)]
 pub struct JwksCache {
@@ -244,7 +244,7 @@ pub struct JwksCache {
 }
 
 impl JwksCache {
-    /// ينشئ كاش `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني بفشل مغلق (`Fail-Closed`).
+    /// ينشئ ذاكرة تخزين مؤقت `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني بفشل مغلق (`Fail-Closed`).
     ///
     /// - يسمح بقائمة مبدئية فارغة (`&[]`) لبدء التشغيل الكسول.
     /// - يرفض أي `kid` فارغ (`EmptyKeyId`) أو غير آمن (`UnsafeKeyId`) أو مكرر (`DuplicateKeyId`)،
@@ -256,7 +256,7 @@ impl JwksCache {
         todo!("implement JwksCache::try_new")
     }
 
-    /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ كاش `JWKS` بفشل مغلق.
+    /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ ذاكرة تخزين مؤقت `JWKS` بفشل مغلق.
     pub fn new(
         initial_keys: &[(&str, &str)],
         cooldown_secs: u64,
@@ -267,12 +267,12 @@ impl JwksCache {
     /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`.
     ///
     /// **الثوابت الأمنية والعقد:**
-    /// - **حارس ما قبل الكاش والتبريد:** أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`)
-    ///   أو `kid` غير آمن (`EmptyKeyId`/`UnsafeKeyId`) يُرفَض قبل البحث في الكاش أو استدعاء `refresh` أو استهلاك التبريد.
-    /// - **المسار السريع:** `kid` الموجود في الكاش لا يستدعي `refresh` ويُفحَص ضد خوارزميته المثبّتة (`AlgorithmMismatch`).
+    /// - **حارس ما قبل ذاكرة التخزين المؤقت والتبريد:** أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`)
+    ///   أو `kid` غير آمن (`EmptyKeyId`/`UnsafeKeyId`) يُرفَض قبل البحث في ذاكرة التخزين المؤقت أو استدعاء `refresh` أو استهلاك التبريد.
+    /// - **المسار السريع:** `kid` الموجود في ذاكرة التخزين المؤقت لا يستدعي `refresh` ويُفحَص ضد خوارزميته المثبّتة (`AlgorithmMismatch`).
     /// - **المسار البطيء والتبريد:** عند غياب `kid` لا يُستدعى `refresh` ما لم تنقضِ `cooldown_secs` منذ آخر محاولة
     ///   (`UnknownKeyId`). كل استدعاء لـ `refresh` يختم طابع التبريد حتى عند الفشل (`RefreshFailed`) أو الحمولة الفارغة
-    ///   (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`) دون المساس بالكاش السليم.
+    ///   (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`) دون المساس بالتخزين المؤقت السليم.
     pub fn resolve_and_pin_alg<F>(
         &mut self,
         _kid: &str,

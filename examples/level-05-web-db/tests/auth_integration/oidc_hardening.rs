@@ -99,7 +99,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
         }
         assert_eq!(verifier.provider().fetch_count(), 1);
 
-        // الكاش الصالح يظل فعّالًا بعد كل فشل أو حمولة مشوَّهة.
+        // ذاكرة التخزين المؤقت الصالح يظل فعّالًا بعد كل فشل أو حمولة مشوَّهة.
         assert_eq!(verifier.cached_key_count(), 1);
         assert_eq!(
             verifier.verify_jwt(tok_v1.as_str(), &policy, None).await,
@@ -378,7 +378,7 @@ async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
         }))
     );
 
-    // JWKS مع AllowList يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
+    // JWKS مع AllowList يرفض `alg: none` و `kid: "."` قبل البحث في ذاكرة التخزين المؤقت
     let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
     let none_hdr =
         token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"kid-future"}"#);

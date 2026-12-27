@@ -105,8 +105,8 @@ from .token_issuer_secret import (
     verify_ttl_store_consumer_hygiene,
 )
 from .json_redaction_validity import (
-    _collect_safety_audit_files, _collect_verifier_audit_files, audit_rust_snippet_safety,
-    audit_rust_snippet_verifier, run_ex_guard_audit, verify_json_redaction_validity,
+    _collect_safety_audit_files, _collect_verifier_audit_files,
+    run_ex_guard_audit, verify_json_redaction_validity,
     verify_level1_redaction_hardening, verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
@@ -115,7 +115,7 @@ from .from_request_parts import (
     _PANIC_CHAIN_CALL_RE, _TTL_STORE_DUP_HMAC_FNS, _UTF8_NO_PANIC_CRATES,
     _exercise_module_forbids_unsafe, verify_examples_no_production_expect,
     verify_from_request_parts_raw_header_guardrails, verify_level04_tokio_no_production_panics,
-    verify_level12_verification_no_production_expect, verify_no_verifier_wildcard_imports,
+    verify_no_verifier_wildcard_imports,
     verify_stack_buf_and_zeroization_guardrails,
 )
 from .shared_primitive_deduplication import (

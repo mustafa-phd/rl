@@ -8,8 +8,8 @@
 //!    أحرف ASCII كبيرة) وسياسة `CORS` وقائمة سماح `Origin` عند وجود ترويسة `origin`.
 //! 3. **الحقن والمسارات وتجاوز الترقيعات (6.4 و 6.6):** منع مسارات `/admin` المموَّهة لغير المشرفين،
 //!    وفحص مسار الرفع النسبي ضد `Path Traversal` / `Zip Slip`، والتحقق من `ORDER BY` بقائمة سماح مغلقة.
-//! 4. **البروتوكولات والكاش (6.5، 6.5ب، 6.5ج):** فحص عناوين `SSRF` للـ Webhooks، وفحص `Open Redirect`،
-//!    وتطبيع مفتاح الكاش للطلبات العامة القابلة للتخزين، وفحص ترويستَي استجابة الكاش (`Cache-Control` و `Vary`).
+//! 4. **البروتوكولات والتخزين المؤقت (6.5، 6.5ب، 6.5ج):** فحص عناوين `SSRF` للـ Webhooks، وفحص `Open Redirect`،
+//!    وتطبيع مفتاح التخزين المؤقت للطلبات العامة القابلة للتخزين، وفحص ترويستَي استجابة التخزين المؤقت (`Cache-Control` و `Vary`).
 
 use std::fmt;
 use std::net::IpAddr;
@@ -298,13 +298,13 @@ impl<'a> GatewayPolicy<'a> {
         self.upload_root
     }
 
-    /// يعيد قائمة معاملات الاستعلام المسموح بها في مفتاح الكاش للقراءة فقط.
+    /// يعيد قائمة معاملات الاستعلام المسموح بها في مفتاح التخزين المؤقت للقراءة فقط.
     #[inline]
     pub const fn allowed_cache_query_params(&self) -> &'a [&'a str] {
         self.allowed_cache_query_params
     }
 
-    /// يعيد قائمة بادئات المسارات الحساسة للكاش للقراءة فقط.
+    /// يعيد قائمة بادئات المسارات الحساسة للتخزين المؤقت للقراءة فقط.
     #[inline]
     pub const fn sensitive_cache_prefixes(&self) -> &'a [&'a str] {
         self.sensitive_cache_prefixes
@@ -361,7 +361,7 @@ pub struct AdmittedRequest {
     resolved_upload_path: Option<PathBuf>,
     /// عبارة `ORDER BY` الآمنة إن وُجدت `order_by`.
     sanitized_order_by: Option<String>,
-    /// مفتاح الكاش المعياري للطلبات العامة (`actor.is_none()`) من نوع `GET`/`HEAD`؛ و `None` للطلبات المصادَق عليها أو المغيِّرة للحالة.
+    /// مفتاح التخزين المؤقت المعياري للطلبات العامة (`actor.is_none()`) من نوع `GET`/`HEAD`؛ و `None` للطلبات المصادَق عليها أو المغيِّرة للحالة.
     canonical_cache_key: Option<String>,
 }
 
@@ -378,7 +378,7 @@ impl AdmittedRequest {
         self.sanitized_order_by.as_deref()
     }
 
-    /// يعيد مفتاح الكاش المعياري للطلبات العامة (`GET`/`HEAD`) إن وُجد.
+    /// يعيد مفتاح التخزين المؤقت المعياري للطلبات العامة (`GET`/`HEAD`) إن وُجد.
     #[must_use]
     pub fn canonical_cache_key(&self) -> Option<&str> {
         self.canonical_cache_key.as_deref()
@@ -401,7 +401,7 @@ pub enum GatewayRejection {
     InjectionOrPathBlocked,
     /// عنوان `SSRF` غير عام أو هدف `Open Redirect` غير آمن.
     SsrfOrRedirectBlocked,
-    /// مخالفة سياسة مفتاح الكاش أو ترويستَي الاستجابة `Cache-Control` / `Vary`.
+    /// مخالفة سياسة مفتاح التخزين المؤقت أو ترويستَي الاستجابة `Cache-Control` / `Vary`.
     CachePolicyViolation,
 }
 
@@ -451,11 +451,11 @@ impl std::error::Error for GatewayRejection {}
 ///      وإلا -> [`GatewayRejection::SsrfOrRedirectBlocked`].
 ///    - عند وجود `redirect_target`: يجب أن يكون مسارًا نسبيًا آمنًا أو `https://` ضمن `policy.allowed_redirect_hosts`؛
 ///      وإلا -> [`GatewayRejection::SsrfOrRedirectBlocked`].
-/// 6. **سياسة الكاش للطلب والاستجابة:**
+/// 6. **سياسة التخزين المؤقت للطلب والاستجابة:**
 ///    - تحقّق من ترويستَي الاستجابة `response_cache_control` و `response_vary` (مع `ResponseAuthState::Authenticated` عند وجود `req.actor` و `ResponseAuthState::Unauthenticated` عند غيابه،
 ///      و `req.influencing_headers`)؛ عند الفشل -> [`GatewayRejection::CachePolicyViolation`].
 ///    - إذا كان الطلب عامًا (`req.actor.is_none()`) وطريقته `GET` أو `HEAD` (دون حساسية لحالة الأحرف):
-///      ابنِ مفتاح الكاش المعياري وارفُض أي مخالفة بـ [`GatewayRejection::CachePolicyViolation`].
+///      ابنِ مفتاح التخزين المؤقت المعياري وارفُض أي مخالفة بـ [`GatewayRejection::CachePolicyViolation`].
 ///      وخلاف ذلك أبقِ `canonical_cache_key = None`.
 #[expect(unused_variables, reason = "تحدي إنجاز غير محلول حتى يكمله المتعلّم")]
 pub fn evaluate_gateway(

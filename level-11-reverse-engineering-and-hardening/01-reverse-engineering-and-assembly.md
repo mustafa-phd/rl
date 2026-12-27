@@ -227,7 +227,7 @@ rustc --edition 2024 -O -C strip=symbols \
 /tmp/re_vault_target wrongkey      # يطبع: LOCKED
 
 # 2) تأكّد من غياب المفتاح النصي واستخرج نقاط الارتكاز (.rodata) ثم فكّ التجميع:
-strings /tmp/re_vault_target | grep -E "LOCKED|UNLOCKED|usage"
+strings /tmp/re_vault_target | grep -E "LOCKED|UNLOCKED|usage:"
 readelf -S /tmp/re_vault_target | grep -E "\.text|\.rodata"
 objdump -d -M intel /tmp/re_vault_target | grep -B 20 -A 25 "rol"
 ```
@@ -378,7 +378,9 @@ RUSTFLAGS="-C debuginfo=2 -C split-debuginfo=packed -C strip=symbols -C panic=ab
   cargo build --release
 ```
 
-لاحظ أن `rustc` على `x86_64-unknown-linux-gnu` يفعّل **`PIE`** و **`NX`** و **`Partial RELRO`** تلقائيًا دون أي أعلام إضافية (وتضيف بعض توزيعات Linux علم `BIND_NOW` لـ `Full RELRO` افتراضيًا)؛ لذا مرّر `-C link-arg=-Wl,-z,relro,-z,now` صراحةً لضمان `Full RELRO` على كل التوزيعات، وتفاصيل التحصين العتادي في [الدرس 11.2](02-memory-mitigations-and-side-channels.md).
+لاحظ أن `rustc` على `x86_64-unknown-linux-gnu` يفعّل التنفيذ المستقل عن الموضع (**`PIE`**) ومنع التنفيذ على المكدّس (**`NX`**) وحماية جداول إعادة التموضع للقراءة فقط (**`Partial RELRO`**) تلقائيًا دون أي أعلام إضافية.
+
+تضيف بعض توزيعات Linux علم الربط الفوري `BIND_NOW` لـ `Full RELRO` افتراضيًا؛ لذا مرّر `-C link-arg=-Wl,-z,relro,-z,now` صراحةً لضمان `Full RELRO` على كل التوزيعات، وتفاصيل التحصين العتادي في [الدرس 11.2](02-memory-mitigations-and-side-channels.md).
 
 ### 3. ماذا تُزيل أعلام التحصين وماذا تترك خلفها؟
 

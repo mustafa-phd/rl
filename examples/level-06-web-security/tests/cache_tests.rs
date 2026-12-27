@@ -1,4 +1,4 @@
-//! اختبارات تطبيع مفتاح الكاش وسياسة التسميم/الخداع وحدود الاستعلام والمسار.
+//! اختبارات تطبيع مفتاح التخزين المؤقت وسياسة التسميم/الخداع وحدود الاستعلام والمسار.
 
 use level_06_web_security::protocol::{
     CacheError, CacheKeyPolicy, CacheKeyRequest, DEFAULT_MAX_CACHE_PATH_BYTES,

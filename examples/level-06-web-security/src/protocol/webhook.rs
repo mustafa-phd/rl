@@ -160,7 +160,7 @@ impl WebhookVerifier {
         }
     }
 
-    /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في الكاش المحدود.
+    /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في ذاكرة التخزين المؤقت المحدود.
     pub fn tracked_nonces_len(&self) -> Result<usize, WebhookError> {
         let guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
         Ok(guard.store.len())

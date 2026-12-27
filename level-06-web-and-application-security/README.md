@@ -1,15 +1,17 @@
 # المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust (كورس مستقل بذاته)
 
-**دليل هندسي مستقل لأمن الويب وتطبيقات Rust (`AppSec`) يبني دفاعات معمارية قابلة للتحقق ضد فئات الهجوم الـ 70 في مصفوفة `OWASP (2020–2026)`: الاستيلاء على الحسابات (`ATO`)، كسر التفويض (`IDOR`/`BOLA`)، `CSRF`/`CSWSH`، الحقن و`XSS`/`XXE`/`ReDoS`، هجمات البروتوكولات (`SSRF`/`Smuggling`/التخزين المؤقت/السباقات/`GraphQL`)، وتوافر الخدمة ومنع تجاوز الترقيعات.**
+**دليل هندسي مستقل لأمن الويب وتطبيقات Rust (`AppSec`) يبني دفاعات معمارية قابلة للتحقق ضد فئات الهجوم الـ 70 في مصفوفة `OWASP (2020–2026)`.**
+
+يغطّي المسار الاستيلاء على الحسابات (`ATO`)، كسر التفويض (`IDOR`/`BOLA`)، تزوير الطلبات عبر المواقع واختطاف `WebSocket` (`CSRF`/`CSWSH`)، الحقن والبرمجة النصية عبر المواقع (`XSS`/`XXE`/`ReDoS`)، وهجمات البروتوكولات وتزوير الطلبات من جهة الخادم (`SSRF`/`Smuggling`/التخزين المؤقت/السباقات/`GraphQL`) وتوافر الخدمة.
 
 > **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متخصصة ومكتفية بذاتها في أمن الويب والتطبيقات وتطبيق الدفاعات المعمارية بـ `#![forbid(unsafe_code)]` دون الحاجة لدراسة المستويات الأخرى أولًا.
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
-- سدّ ثغرات المصادقة والاستيلاء على الحسابات (`ATO`، `Pre-Hijacking`، تثبيت الجلسة، تجاوز `MFA`) معماريًا عبر `Typestate` و `WebAuthn`/`Passkeys` و `Argon2id` + `Pepper` + `HIBP k-Anonymity`.
-- فرض عزل المستأجرين (`TenantScoped<T>`) ومنع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment` (`#[serde(deny_unknown_fields)]`) وتسريب الأسرار (`Secret<T>`) وحقن `CSV`.
-- بناء دفاع متعدد الطبقات ضد `CSRF`/`Clickjacking`/`CORS`/`CSWSH` باستخدام رموز `HMAC-Signed Session-Bound Double-Submit` و `SameSite` و `Fetch Metadata` و `frame-ancestors 'none'`.
-- سدّ ثغرات الحقن (`SQLi`، `SSTI` بـ `Askama`، `Command Injection`، `XSS`، `XXE`، `Zip Slip`، و `ReDoS` عبر `regex` الخطي) والتحقق من الملفات المرفوعة بـ `Magic Bytes`.
+- سدّ ثغرات المصادقة والاستيلاء على الحسابات (`ATO`، `Pre-Hijacking`، تثبيت الجلسة، تجاوز المصادقة متعددة العوامل `MFA`) معماريًا عبر `Typestate` ومعيار مصادقة الويب `WebAuthn`/`Passkeys` وخوارزمية تجزئة كلمات المرور `Argon2id` + `Pepper` + `HIBP k-Anonymity`.
+- فرض عزل المستأجرين (`TenantScoped<T>`) ومنع `IDOR`/`BOLA` وكسر تفويض الوظيفة (`BFLA`) و `Mass Assignment` (`#[serde(deny_unknown_fields)]`) وتسريب الأسرار (`Secret<T>`) وحقن `CSV`.
+- بناء دفاع متعدد الطبقات ضد `CSRF`/`Clickjacking` ومشاركة الموارد عبر الأصول (`CORS`) و`CSWSH` باستخدام رموز وسم مصادقة الرسالة `HMAC` المربوطة بالجلسة و `SameSite` و `Fetch Metadata` و `frame-ancestors 'none'`.
+- سدّ ثغرات الحقن (`SQLi`، حقن القوالب `SSTI` بـ `Askama`، `Command Injection`، `XSS`، `XXE`، `Zip Slip`، و `ReDoS` عبر `regex` الخطي) والتحقق من الملفات المرفوعة بـ `Magic Bytes`.
 - صدّ هجمات البروتوكولات والتزامن والبنية التحتية: `SSRF` (`IMDSv2` وتثبيت `SocketAddr` ضد `DNS Rebinding`)، `HTTP Request Smuggling`، `Single-Packet Race Conditions`، `Zip Bombs`، `Subdomain Takeover`، ومنع `Patch Bypass`.
 
 ---
@@ -17,7 +19,7 @@
 ## الدخول المستقل والمتطلبات المسبقة
 
 - **لمن هذا الكورس؟** لمهندسي أمن التطبيقات (`AppSec`) ومختبري الاختراق ومطوّري الويب الذين يريدون تحويل ثغرات `OWASP` إلى ضمانات معمارية في Rust.
-- **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust فقط؛ جميع بدائيات Rust الأمنية المطلوبة مشروحة مستقلًّا داخل دروس هذا المستوى قبل استخدامها: `Typestate` و`PhantomData` و`mod sealed` وحجب `Redacted<T>` في **6.1**، و`Arc<Mutex<T>>` وتحديد النوع بـ `::<T>` عند الحاجة منذ الدروس المبكرة، والأعمار `'a` في **6.1ج** (ومعزّزة في **6.2**)، و`Arc`/`Barrier`/`AtomicU64` CAS في **6.5ب**، و`impl Trait` في **6.5ج**.
+- **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust فقط؛ جميع بدائيات Rust الأمنية المطلوبة مشروحة مستقلًّا داخل دروس هذا المستوى قبل استخدامها: `Typestate` و`PhantomData` و`mod sealed` وحجب `Redacted<T>` في **6.1**، و`Arc<Mutex<T>>` وتحديد النوع بـ `::<T>` عند الحاجة منذ الدروس المبكرة، والأعمار `'a` في **6.1ج** (ومعزّزة في **6.2**)، و`Arc`/`Barrier`/المقارنة والتبديل الذرّي `AtomicU64` `CAS` في **6.5ب**، و`impl Trait` في **6.5ج**.
 - **قراءة إضافية اختيارية للتعمّق (ليست متطلبًا مسبقًا):** [المستوى 2: تصميم النطاق و`Typestate`](../level-02-domain-and-abstractions/README.md) و[المستوى 5: الويب وقواعد البيانات](../level-05-web-and-databases/README.md).
 - **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 (بما فيها 6.1ب/6.1ج و6.5ب/6.5ج) حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الأربع ومثال `web_security_demo`.
 
@@ -27,14 +29,14 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 6.1 | [ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](./01-authentication-identity-and-ato.md) | ثغرات `JWT`/`SAML`/`OAuth`، `Pre-Hijacking`، تثبيت الجلسة، وتحصين مسار `MFA` بـ `Typestate`. |
+| 6.1 | [ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](./01-authentication-identity-and-ato.md) | ثغرات رموز الويب `JWT` وتأكيدات `SAML` وتفويض `OAuth`، `Pre-Hijacking`، تثبيت الجلسة، وتحصين `MFA` بـ `Typestate`. |
 | 6.1ب | [المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA` (`WebAuthn`, `Argon2id` & `MFA Pitfalls`)](./01b-passkeys-argon2id-and-mfa-hardening.md) | `WebAuthn`/`Passkeys`، `Argon2id`+`Pepper`+`HIBP`، منع `User Enumeration`/`Password Spraying`، ومزالق `MFA`/`RFC 8628`. |
-| 6.1ج | [استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](./01c-account-recovery-and-enterprise-identity.md) | استرداد الحساب، الروابط السحرية (`POST`)، `ActionTicket<K>`، `Remember-Me`، و`M2M` (`mTLS`/`DPoP`/`RFC 9207`/`SCIM`). |
-| 6.2 | [التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](./02-authorization-idor-and-data-exposure.md) | عزل `tenant_id`، منع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment`، حماية الأسرار (`Secret<T>`)، وتجريد `EXIF`. |
+| 6.1ج | [استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](./01c-account-recovery-and-enterprise-identity.md) | استرداد الحساب، الروابط السحرية (`POST`)، `ActionTicket<K>`، `Remember-Me`، والتوثيق المتبادل `mTLS` وإثبات الحيازة `DPoP`. |
+| 6.2 | [التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](./02-authorization-idor-and-data-exposure.md) | عزل `tenant_id`، منع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment`، حماية الأسرار (`Secret<T>`)، وتجريد البيانات الوصفية `EXIF`. |
 | 6.3 | [تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](./03-csrf-clickjacking-cors-and-cswsh.md) | رموز `HMAC` المربوطة بالجلسة، `SameSite`، `Fetch Metadata`، سياسات `CORS` الصارمة، و `frame-ancestors 'none'`. |
 | 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | الاستعلامات المعلَّمة، قوالب `Askama`، صدّ `XSS`/`XXE`/`Zip Slip`، فحص `Magic Bytes`، و `regex` الخطي ضد `ReDoS`. |
 | 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint` و`IMDSv2`، وتهريب طلبات `HTTP` (`RFC 9112/9113/9114`). |
-| 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | `Cache Poisoning/Deception` وتدافع التخزين المؤقت، سباقات الحزمة الواحدة و`TOCTOU`، حرس `Idempotency` و`AtomicU64` CAS، وثغرات منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`). |
+| 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | تسميم وخداع التخزين المؤقت، سباقات الحزمة الواحدة وفجوة زمن الفحص والاستخدام `TOCTOU`، حرس `Idempotency` و`CAS`، ومنطق الأعمال. |
 | 6.5ج | [هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](./05c-routing-webhooks-and-graphql-security.md) | حقن `Host`، `Open Redirect` (`/%5cevil.com`)، `HPP`/`SSPP`، توقيع `Webhooks`، وأمن `GraphQL` (المقاطع وتفويض الحقول). |
 | 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover` و`DNS CAA` (`RFC 8659`)، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
 | 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 70 ثغرة عبر 7 إصدارات (`Web 2021`/`2025`، `API 2023`، `CI/CD`، `Kubernetes`، `LLM`، و`Agentic 2026 ASI01–ASI10`) بدفاعات Rust المعمارية. |
@@ -101,7 +103,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 
 ## التنقّل
 
-- **المستوى السابق:** [المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات](../level-05-web-and-databases/README.md)
+- **المستوى السابق:** [المستوى 5: واجهات الويب، بروتوكول الاستدعاء البعيد `gRPC`، `GraphQL`، وقواعد البيانات](../level-05-web-and-databases/README.md)
 - **مشروع الجسر بعد المستويين 5 و 6:** [مشروع `mini-cms` التطبيقي](../capstones/mini-cms/README.md) (تطبيق دفاعات المستوى 6 على معمارية CMS واقعية)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
-- **المستوى التالي:** [المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات](../level-07-unsafe-ffi-and-miri/README.md)
+- **المستوى التالي:** [المستوى 7: البرمجة منخفضة المستوى، `unsafe`، واجهة الدوال الأجنبية `FFI`، ومفسّر `Miri` والمعقّمات](../level-07-unsafe-ffi-and-miri/README.md)

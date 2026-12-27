@@ -1,4 +1,4 @@
-//! تطبيع مفتاح الذاكرة المخبأة وسياسة `Cache-Control`/`Vary` ضد تسميم وخداع الكاش.
+//! تطبيع مفتاح الذاكرة المخبأة وسياسة `Cache-Control`/`Vary` ضد تسميم وخداع التخزين المؤقت.
 
 mod headers;
 mod key_format;
@@ -29,7 +29,7 @@ pub enum CacheError {
     CachePolicyViolation,
 }
 
-/// وصف طلب HTTP لبناء مفتاح كاش معياري محصَّن.
+/// وصف طلب HTTP لبناء مفتاح تخزين مؤقت معياري محصَّن.
 #[derive(Debug, Clone, Copy)]
 pub struct CacheKeyRequest<'a> {
     pub method: &'a str,
@@ -41,16 +41,16 @@ pub struct CacheKeyRequest<'a> {
     pub headers: &'a [(&'a str, &'a str)],
 }
 
-/// مستوى الثقة بالوكيل العكسي عند تطبيع مفتاح الكاش.
+/// مستوى الثقة بالوكيل العكسي عند تطبيع مفتاح التخزين المؤقت.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyTrust {
     /// اتصال مباشر من حافة غير موثوقة: تُرفض ترويسات التسميم غير المفهرَسة (`X-Forwarded-*`، `Forwarded`، ...).
     Untrusted,
-    /// اتصال عبر وكيل عكسي موثوق: تُقبل ترويسات الوكيل دون إدخالها في مفتاح الكاش المعياري.
+    /// اتصال عبر وكيل عكسي موثوق: تُقبل ترويسات الوكيل دون إدخالها في مفتاح التخزين المؤقت المعياري.
     TrustedReverseProxy,
 }
 
-/// سياسة تطبيع مفتاح الكاش ومنع التسميم والخداع (بحقول خاصة لمنع تجاوز الفشل المغلق).
+/// سياسة تطبيع مفتاح التخزين المؤقت ومنع التسميم والخداع (بحقول خاصة لمنع تجاوز الفشل المغلق).
 ///
 /// محاولة إنشاء السياسة بحقولها مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
 /// ```compile_fail,E0451
@@ -64,7 +64,7 @@ pub enum ProxyTrust {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheKeyPolicy<'a> {
-    /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح الكاش فقط.
+    /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح التخزين المؤقت فقط.
     allowed_query_params: &'a [&'a str],
     /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
     sensitive_prefixes: &'a [&'a str],
@@ -73,7 +73,7 @@ pub struct CacheKeyPolicy<'a> {
 }
 
 impl<'a> CacheKeyPolicy<'a> {
-    /// ينشئ سياسة كاش بفشل مغلق لحافة غير موثوقة ([`ProxyTrust::Untrusted`]).
+    /// ينشئ سياسة تخزين مؤقت بفشل مغلق لحافة غير موثوقة ([`ProxyTrust::Untrusted`]).
     #[inline]
     pub const fn untrusted_edge(
         allowed_query_params: &'a [&'a str],
@@ -112,8 +112,8 @@ impl<'a> CacheKeyPolicy<'a> {
     }
 }
 
-/// يبني مفتاح كاش معياريًا وآمنًا ضد **Cache Poisoning** و **Cache Deception**:
-/// 1. يقيّد الكاش بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
+/// يبني مفتاح تخزين مؤقت معياريًا وآمنًا ضد **Cache Poisoning** و **Cache Deception**:
+/// 1. يقيّد ذاكرة التخزين المؤقت بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
 /// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
 /// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `.css%20` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
 /// 4. يرفض **Parameter Cloaking** (`;` داخل الاستعلام مثل `?utm=1;callback=evil`) ويفلتر ويرتّب معاملات السماح فقط.

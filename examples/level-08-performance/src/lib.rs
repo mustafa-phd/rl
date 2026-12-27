@@ -1,4 +1,4 @@
-//! أمثلة واختبارات عملية للمستوى 8: محلية الكاش (`AoS`/`SoA`)، المسارات الصفرية التخصيص (`BumpArena`)،
+//! أمثلة واختبارات عملية للمستوى 8: محلية ذاكرة التخزين المؤقت (`AoS`/`SoA`)، المسارات الصفرية التخصيص (`BumpArena`)،
 //! المعالجة المتجهية (`wide::f32x8` و`std::arch`)، وماسحات SWAR/AVX2 (`scanner`، `gigatoken`، `simdxml`، `utf8`).
 
 pub mod arena;
@@ -45,7 +45,7 @@ pub struct ParticleAos {
     pub mass: f32,
 }
 
-/// تمثيل جُسَيمات بنمط هيكل من المصفوفات (**SoA**: Structure of Arrays) لرفع كثافة الكاش وتسهيل SIMD.
+/// تمثيل جُسَيمات بنمط هيكل من المصفوفات (**SoA**: Structure of Arrays) لرفع كثافة ذاكرة التخزين المؤقت وتسهيل SIMD.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticlesSoa {
     pub xs: Vec<f32>,
@@ -99,7 +99,7 @@ pub fn sample_particles_aos(count: usize) -> Vec<ParticleAos> {
         .collect()
 }
 
-/// تحديث مواضع الجُسَيمات بنمط AoS (يحمّل الحقل غير المستخدَم `mass` داخل نفس سطور الكاش).
+/// تحديث مواضع الجُسَيمات بنمط AoS (يحمّل الحقل غير المستخدَم `mass` داخل نفس سطور ذاكرة التخزين المؤقت).
 pub fn update_positions_aos(particles: &mut [ParticleAos], dt: f32) {
     for p in particles {
         p.x += p.vx * dt;
@@ -117,7 +117,7 @@ pub fn update_positions_soa(particles: &mut ParticlesSoa, dt: f32) {
     }
 }
 
-/// عدّادان ذرّيان متجاوران في نفس سطر الكاش (16 بايت إجمالًا) لإظهار أثر التشارك الزائف (False Sharing).
+/// عدّادان ذرّيان متجاوران في نفس سطر الذاكرة المخبئية (16 بايت إجمالًا) لإظهار أثر التشارك الزائف (False Sharing).
 #[derive(Debug, Default)]
 pub struct UnpaddedCounters {
     pub a: AtomicU64,
@@ -130,7 +130,7 @@ impl UnpaddedCounters {
     }
 }
 
-/// غلاف محاذى لـ 128 بايت لمنع التشارك الزائف على سطور 64B ومُجلِب الكاش المكاني (Spatial Prefetcher) على x86_64 و Apple Silicon.
+/// غلاف محاذى لـ 128 بايت لمنع التشارك الزائف على سطور 64B ومُجلِب ذاكرة التخزين المؤقت المكاني (Spatial Prefetcher) على x86_64 و Apple Silicon.
 #[repr(align(128))]
 #[derive(Debug, Default)]
 pub struct CachePaddedU64 {
@@ -143,7 +143,7 @@ impl CachePaddedU64 {
     }
 }
 
-/// عدّادان ذرّيان معزولان بمحاذاة 128 بايت لكل منهما لمنع ارتداد سطور الكاش بين الأنوية.
+/// عدّادان ذرّيان معزولان بمحاذاة 128 بايت لكل منهما لمنع ارتداد سطور ذاكرة التخزين المؤقت بين الأنوية.
 #[derive(Debug, Default)]
 pub struct CachePaddedCounters {
     pub a: CachePaddedU64,
@@ -425,7 +425,7 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     );
 }
 
-/// حساب فهرس مجموعة الكاش (`Cache Set Index`) لإزاحة بايتية معطاة في كاش مقسّم إلى `num_sets` مجموعة
+/// حساب فهرس مجموعة ذاكرة التخزين المؤقت (`Cache Set Index`) لإزاحة بايتية معطاة في ذاكرة تخزين مؤقت مقسّم إلى `num_sets` مجموعة
 /// بحجم سطر `line_bytes` بايت (كلاهما من قوى العدد 2؛ مثل L1d 32 KiB 8-way => `line_bytes=64, num_sets=64`).
 ///
 /// ```
@@ -447,10 +447,10 @@ pub fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -
     (byte_offset >> line_bytes.trailing_zeros()) & (num_sets - 1)
 }
 
-/// حساب عدد مجموعات الكاش الفريدة التي يمسّها نمط وصول متكرر بخطوة `stride_bytes` لعدد `steps` خطوة.
+/// حساب عدد مجموعات ذاكرة التخزين المؤقت الفريدة التي يمسّها نمط وصول متكرر بخطوة `stride_bytes` لعدد `steps` خطوة.
 ///
 /// يستخدم مجموعة بتّية على المكدس (`[u64; 64]` = 4,096 مجموعة، بصفر تخصيصات على الكومة)
-/// لجميع أحجام كاش L1/L2 الشائعة (`num_sets <= 4096`)، ولا يلجأ إلى `Vec<u64>` إلا عند `num_sets > 4096`.
+/// لجميع أحجام ذاكرة تخزين مؤقت L1/L2 الشائعة (`num_sets <= 4096`)، ولا يلجأ إلى `Vec<u64>` إلا عند `num_sets > 4096`.
 pub fn count_unique_cache_sets(
     base_offset: usize,
     stride_bytes: usize,
@@ -498,7 +498,7 @@ pub fn count_unique_cache_sets(
     }
 }
 
-/// جمع عناصر من شريحة `u64` بخطوة ثابتة `stride_elems` لقياس أثر تصادم مجموعات الكاش
+/// جمع عناصر من شريحة `u64` بخطوة ثابتة `stride_elems` لقياس أثر تصادم مجموعات ذاكرة التخزين المؤقت
 /// (مثل مقارنة خطوة 512 عنصرًا = 4096B مقابل خطوة 520 عنصرًا = 4160B).
 pub fn strided_sum_u64(buf: &[u64], stride_elems: usize, steps: usize) -> u64 {
     if buf.is_empty() || stride_elems == 0 {

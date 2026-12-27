@@ -196,6 +196,7 @@ class TestTypestateComplianceLintPart2(unittest.TestCase):
                     "> **خريطة الدرس:** خريطة موجزة.\n\n"
                     "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                     "## مثال عملي\n\n"
+                    "**المشكلة:** كيف نمنع استخدام جلسة غير مصادَقة عند وقت الترجمة؟\n\n"
                     "**التشبيه:** يشبه نمط الحالة النوعية قفلًا لا يفتح إلا بعد عبور مرحلة التحقق السابقة.\n\n"
                     "```rust\n"
                     "let _opening = 1;\n"

@@ -253,6 +253,7 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             )
             lesson.write_text(
                 self._wrap_lesson(
+                    "**المشكلة:** كيف ننظّم أمثلة الشيفرة الطويلة دون إرباك القارئ؟\n\n"
                     "**التشبيه:** يشبه هذا التنظيم تقسيم النص الطويل إلى فقرات واضحة بين أمثلة الكود.\n\n"
                     "```rust\n"
                     "let _intro = 1;\n"

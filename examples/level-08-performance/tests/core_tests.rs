@@ -194,7 +194,7 @@ fn add_slices_i32_simd_matches_scalar_on_all_edge_cases() {
 
 #[test]
 fn power_of_two_stride_causes_cache_set_conflicts_unlike_coprime_stride() {
-    // كاش L1d نموذجي: 32 KiB، 8-way، سطر 64B => 64 مجموعة (كل way = 4096B)
+    // ذاكرة تخزين مؤقت L1d نموذجي: 32 KiB، 8-way، سطر 64B => 64 مجموعة (كل way = 4096B)
     let line_bytes = 64;
     let num_sets = 64;
 

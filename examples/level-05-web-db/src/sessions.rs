@@ -1,5 +1,5 @@
 //! الدرس 5.1 و 5.3: الجلسات الخادمية والموقَّعة (`Signed Server-Side Sessions`) —
-//! كوكيز محصَّنة بسمات `HttpOnly` و`SameSite` (`Lax`/`Strict`) و`Secure`، توقيع `HMAC-SHA256`
+//! ملفات تعريف ارتباط محصَّنة بسمات `HttpOnly` و`SameSite` (`Lax`/`Strict`) و`Secure`، توقيع `HMAC-SHA256`
 //! فوق `PAE` مع تحقق ثابت الزمن (`subtle::ConstantTimeEq`)، مخزن خادمي محدود السعة بـ `TTL`
 //! (`KeyedTtlStore`)، تدوير الجلسة لمنع تثبيت الجلسة (`Session Fixation`)، وإلغاء فوري عند تسجيل الخروج.
 
@@ -24,7 +24,7 @@ pub const SESSION_ID_ENTROPY_BYTES: usize = 32;
 /// السقف الافتراضي لعدد الجلسات النشطة في [`SessionStore`].
 pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
 
-/// سياسة `SameSite` لكوكي الجلسة (ترفض `None` افتراضيًا لحماية CSRF).
+/// سياسة `SameSite` لملف تعريف ارتباط الجلسة (ترفض `None` افتراضيًا لحماية CSRF).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
     Lax,
@@ -41,7 +41,7 @@ impl SameSite {
     }
 }
 
-/// أخطاء تهيئة وإصدار والتحقق من جلسات الكوكيز.
+/// أخطاء تهيئة وإصدار والتحقق من جلسات ملفات تعريف الارتباط.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SessionError {
     #[error("invalid cookie name or attribute")]
@@ -60,7 +60,7 @@ pub enum SessionError {
     RngUnavailable,
 }
 
-/// تهيئة كوكي الجلسة (الاسم، `SameSite`، `Secure`، ومدة الصلاحية `TTL`).
+/// تهيئة ملف تعريف ارتباط الجلسة (الاسم، `SameSite`، `Secure`، ومدة الصلاحية `TTL`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCookieConfig {
     name: String,
@@ -70,7 +70,7 @@ pub struct SessionCookieConfig {
 }
 
 impl SessionCookieConfig {
-    /// ينشئ تهيئة كوكي جلسة محصّنة (`__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`).
+    /// ينشئ تهيئة ملف تعريف ارتباط جلسة محصّنة (`__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`).
     pub fn hardened_default(ttl_secs: u64) -> Self {
         Self {
             name: "__Host-session".to_string(),
@@ -80,7 +80,7 @@ impl SessionCookieConfig {
         }
     }
 
-    /// ينشئ تهيئة كوكي جلسة مخصّصة بعد التحقق من صحة اسم الكوكي وقواعد بادئة `__Host-`.
+    /// ينشئ تهيئة ملف تعريف ارتباط جلسة مخصّصة بعد التحقق من صحة اسم ملف تعريف الارتباط وقواعد بادئة `__Host-`.
     pub fn try_new(
         name: impl Into<String>,
         same_site: SameSite,
@@ -106,7 +106,7 @@ impl SessionCookieConfig {
         })
     }
 
-    /// يعيد اسم الكوكي.
+    /// يعيد اسم ملف تعريف الارتباط.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -137,7 +137,7 @@ impl SessionCookieConfig {
         )
     }
 
-    /// يبني قيمة ترويسة `Set-Cookie` لمسح الكوكي عند تسجيل الخروج (`Max-Age=0`).
+    /// يبني قيمة ترويسة `Set-Cookie` لمسح ملف تعريف الارتباط عند تسجيل الخروج (`Max-Age=0`).
     pub fn format_clear_cookie(&self) -> String {
         let secure_attr = if self.secure { "; Secure" } else { "" };
         format!(
@@ -148,7 +148,7 @@ impl SessionCookieConfig {
     }
 }
 
-/// قيمة كوكي جلسة موقَّعة وترويسة `Set-Cookie` المقابلة لها، تُصفَّر من الذاكرة عند الإسقاط.
+/// قيمة ملف تعريف ارتباط جلسة موقَّعة وترويسة `Set-Cookie` المقابلة لها، تُصفَّر من الذاكرة عند الإسقاط.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct IssuedSessionCookie {
     cookie_value: SecretString,
@@ -198,7 +198,7 @@ struct SessionRecord {
     expires_at_unix: u64,
 }
 
-/// يوقّع معرّف جلسة مُرمَّزًا بـ `Base64url` عبر `HMAC-SHA256` فوق `PAE` مربوطًا باسم الكوكي.
+/// يوقّع معرّف جلسة مُرمَّزًا بـ `Base64url` عبر `HMAC-SHA256` فوق `PAE` مربوطًا باسم ملف تعريف الارتباط.
 fn sign_session_id(key: &Hs256Key, cookie_name: &str, sid_b64: &str) -> String {
     let mac = compute_hs256_mac_pae(
         key,
@@ -212,7 +212,7 @@ fn sign_session_id(key: &Hs256Key, cookie_name: &str, sid_b64: &str) -> String {
     format!("{sid_b64}.{mac_b64}")
 }
 
-/// يتحقق من توقيع الكوكي بزمن ثابت (`subtle::ConstantTimeEq`) ويعيد `sid_b64` المستعار فقط عند صحة الوسم.
+/// يتحقق من توقيع ملف تعريف الارتباط بزمن ثابت (`subtle::ConstantTimeEq`) ويعيد `sid_b64` المستعار فقط عند صحة الوسم.
 fn verify_signed_session_id<'a>(
     key: &Hs256Key,
     cookie_name: &str,
@@ -241,7 +241,7 @@ fn verify_signed_session_id<'a>(
     Ok(sid_b64)
 }
 
-/// مخزن جلسات خادمي محدود السعة بمفاتيح مُعمّاة (`KeyedTtlStore`) وكوكيز موقَّعة بـ `HMAC-SHA256`.
+/// مخزن جلسات خادمي محدود السعة بمفاتيح مُعمّاة (`KeyedTtlStore`) وملفات تعريف الارتباط موقَّعة بـ `HMAC-SHA256`.
 pub struct SessionStore {
     signing_key: Hs256Key,
     config: SessionCookieConfig,
@@ -291,7 +291,7 @@ impl SessionStore {
         })
     }
 
-    /// يعيد تهيئة كوكي الجلسة.
+    /// يعيد تهيئة ملف تعريف ارتباط الجلسة.
     pub fn config(&self) -> &SessionCookieConfig {
         &self.config
     }
@@ -306,7 +306,7 @@ impl SessionStore {
         self.records.is_empty()
     }
 
-    /// يُنشئ جلسة خادمية جديدة ويُصدر كوكي موقَّعًا بسمات `HttpOnly` + `SameSite` + `Secure`.
+    /// يُنشئ جلسة خادمية جديدة ويُصدر ملف تعريف ارتباط موقَّعًا بسمات `HttpOnly` + `SameSite` + `Secure`.
     pub fn create_session(
         &mut self,
         subject: &str,
@@ -339,7 +339,7 @@ impl SessionStore {
         })
     }
 
-    /// يتحقق من توقيع الكوكي بزمن ثابت (MAC-First) ثم يتحقق من وجود الجلسة وعدم انتهائها.
+    /// يتحقق من توقيع ملف تعريف الارتباط بزمن ثابت (MAC-First) ثم يتحقق من وجود الجلسة وعدم انتهائها.
     pub fn verify_cookie(
         &self,
         cookie_value: &str,

@@ -254,9 +254,6 @@ _FNV1A_BAN_RE = re.compile(
 )
 
 
-_LEVEL_06_FNV1A_BAN_RE = _FNV1A_BAN_RE
-
-
 _FNV1A_BENIGN_ALLOWLIST = frozenset(
     {
         "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
@@ -292,9 +289,6 @@ _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_
 
 
 _ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))
-
-
-_L10_L12_LEVEL_PREFIXES = _ALL_LEVEL_PREFIXES
 
 
 _LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES

@@ -42,7 +42,7 @@ async fn axum_jwks_extractor_supports_dynamic_key_rotation_and_cooldown() {
     let app = build_jwks_router(Arc::clone(&state));
     let claims = jwks_claims("bob-7", "jti-rot-1");
 
-    // 1. مفتاح k2 غير موجود في الكاش الأولي -> تحديث واحد -> 200 OK
+    // 1. مفتاح k2 غير موجود في ذاكرة التخزين المؤقت الأولي -> تحديث واحد -> 200 OK
     let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
     let resp = send(&app, get_bearer("/secure", tok_k2.as_str())).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -124,7 +124,7 @@ async fn axum_jwks_extractor_deduplicates_refresh_and_serves_cached_keys_during_
     let tok_k1 = sign_jwt_eddsa_with_kid(&sk1, "k1", &claims).unwrap();
     let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
 
-    // طلبان متزامنان للمفتاح المدوَّر k2 غير الموجود بعد في الكاش.
+    // طلبان متزامنان للمفتاح المدوَّر k2 غير الموجود بعد في ذاكرة التخزين المؤقت.
     let req_a = spawn_get_status(&app, "/secure", Some(format!("Bearer {}", tok_k2.as_str())));
     fetch_started.notified().await;
     let req_b = spawn_get_status(&app, "/secure", Some(format!("Bearer {}", tok_k2.as_str())));

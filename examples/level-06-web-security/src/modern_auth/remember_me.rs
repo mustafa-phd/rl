@@ -20,7 +20,7 @@ pub const DEFAULT_REMEMBER_ME_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 /// أخطاء مخزن جلسات «تذكّرني» (`Remember-Me`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RememberMeError {
-    /// صيغة كوكي «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`).
+    /// صيغة ملف تعريف ارتباط «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`).
     #[error("malformed remember-me cookie format")]
     MalformedCookie,
     /// محاولة إصدار معرّف `selector` مستخدم مسبقًا في مخزن جلسات «تذكّرني».
@@ -29,13 +29,13 @@ pub enum RememberMeError {
     /// معرّف `selector` غير موجود في مخزن جلسات «تذكّرني».
     #[error("unknown remember-me selector")]
     UnknownSelector,
-    /// محاولة تدوير كوكي «تذكّرني» بنفس `validator` الحالي (رفض التدوير الذاتي).
+    /// محاولة تدوير ملف تعريف ارتباط «تذكّرني» بنفس `validator` الحالي (رفض التدوير الذاتي).
     #[error("remember-me rotation must use a fresh validator distinct from the current one")]
     ValidatorReused,
     /// امتلاء سعة مخزن جلسات «تذكّرني» (فشل مغلق).
     #[error("remember-me store capacity exceeded")]
     CapacityExceeded,
-    /// تطابق `selector` مع فشل `validator`: يُشتبه في سرقة الكوكي وتم إبطال كل جلسات المستخدم.
+    /// تطابق `selector` مع فشل `validator`: يُشتبه في سرقة ملف تعريف الارتباط وتم إبطال كل جلسات المستخدم.
     #[error("remember-me token theft detected for user {user_id}; all sessions revoked")]
     TheftDetected { user_id: u64 },
     /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
@@ -149,7 +149,7 @@ impl RememberMeStore {
         Ok((selector, validator))
     }
 
-    /// يُصدر كوكي `selector:validator` داخل [`SecretString`] بمهلة الصلاحية الافتراضية ويخزّن تجزئة `SHA-256(validator)` فقط،
+    /// يُصدر ملف تعريف ارتباط `selector:validator` داخل [`SecretString`] بمهلة الصلاحية الافتراضية ويخزّن تجزئة `SHA-256(validator)` فقط،
     /// مع رفض `selector` المكرّر وفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`).
     pub fn issue(
         &mut self,
@@ -168,7 +168,7 @@ impl RememberMeStore {
         )
     }
 
-    /// يُصدر كوكي `selector:validator` داخل [`SecretString`] بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
+    /// يُصدر ملف تعريف ارتباط `selector:validator` داخل [`SecretString`] بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
     pub fn issue_at(
         &mut self,
         user_id: u64,
@@ -233,7 +233,7 @@ impl RememberMeStore {
         }
     }
 
-    /// يتحقق من كوكي `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح داخل [`SecretString`]،
+    /// يتحقق من ملف تعريف ارتباط `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح داخل [`SecretString`]،
     /// ويُبطل كل جلسات المستخدم عند كشف السرقة.
     pub fn verify_and_rotate(
         &mut self,
@@ -245,8 +245,8 @@ impl RememberMeStore {
         self.verify_and_rotate_at(cookie, new_validator, now_unix)
     }
 
-    /// يتحقق من كوكي `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها
-    /// وإعادة الكوكي المدوَّر داخل [`SecretString`].
+    /// يتحقق من ملف تعريف ارتباط `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها
+    /// وإعادة ملف تعريف الارتباط المدوَّر داخل [`SecretString`].
     pub fn verify_and_rotate_at(
         &mut self,
         cookie: &str,
@@ -286,7 +286,7 @@ impl RememberMeStore {
                 if bool::from(new_hash.ct_eq(&occ.get().validator_hash)) {
                     return Err(RememberMeError::ValidatorReused);
                 }
-                // تدوير validator فورًا لمنع إعادة استخدام الكوكي القديم
+                // تدوير validator فورًا لمنع إعادة استخدام ملف تعريف الارتباط القديم
                 occ.get_mut().validator_hash = new_hash;
                 Ok((
                     user_id,
