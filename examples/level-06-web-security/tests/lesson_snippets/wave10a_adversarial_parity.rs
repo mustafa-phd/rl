@@ -203,3 +203,143 @@ fn wave10a_all_11_pr1127_regressions_and_step_up_store_fail_closed() {
     assert_wave10a_auth_and_media_regressions(&level_dir);
     assert_wave10a_protocol_regressions();
 }
+
+#[test]
+fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
+
+    // 1) Lesson 6.5c: can_read requires sealed &authz::ActorContext (rejects forged ActorContext & raw Role)
+    let l05c =
+        std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
+            .unwrap();
+    let b_can_read = extract_l06_rust_block(&l05c, "pub fn can_read(");
+    compile_and_run_l06_std_snippet(
+        "reseal_l05c_can_read_runtime",
+        &b_can_read,
+        r#"
+        let adm = authz::Issuer::verify(1, "adm").unwrap();
+        let mem = authz::Issuer::verify(9, "mem").unwrap();
+        assert!(authz::Issuer::verify(1, "forged").is_none());
+        assert!(authz::can_read(&adm, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
+        assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::AdminOnly), 9));
+        assert!(authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 9));
+        assert!(!authz::can_read(&mem, Some(authz::FieldAuthzPolicy::OwnerOrAdmin), 8));
+        assert!(!authz::can_read(&adm, None, 1));
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "reseal_l05c_forge_actor_context",
+        &b_can_read,
+        r#"let _forged = authz::ActorContext { id: 1, admin: true };"#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "reseal_l05c_raw_role_bypass",
+        &b_can_read,
+        r#"let _ = authz::can_read(1, Role::Admin, Some(authz::FieldAuthzPolicy::AdminOnly), 9);"#,
+    );
+
+    // 2) Lesson 6.7: HardenedRelease sealed in mod container_proof (rejects raw uid, Writable, direct struct)
+    let l07 =
+        std::fs::read_to_string(level_dir.join("07-owasp-2020-2026-matrix-and-rust-defenses.md"))
+            .unwrap();
+    let b_release = extract_l06_rust_block(&l07, "pub struct HardenedRelease");
+    compile_and_run_l06_std_snippet(
+        "reseal_l07_hardened_release_runtime",
+        &b_release,
+        r#"
+        assert!(container_proof::NonRootContainer::verify(0, container_proof::RootFsPolicy::ReadOnly).is_none());
+        assert!(container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::Writable).is_none());
+        let ok_c = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
+        assert!(container_proof::HardenedRelease::approve(0, &"a".repeat(64), ok_c).is_none());
+        let ok_c2 = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
+        assert!(container_proof::HardenedRelease::approve(7, "short", ok_c2).is_none());
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "reseal_l07_forge_hardened_release",
+        &b_release,
+        r#"
+        let c = container_proof::NonRootContainer::verify(1000, container_proof::RootFsPolicy::ReadOnly).unwrap();
+        let _forged = container_proof::HardenedRelease { _t: 0, _s: "bad", _c: c };
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "reseal_l07_raw_uid_bypass",
+        &b_release,
+        r#"let _ = container_proof::HardenedRelease::approve(7, &"a".repeat(64), 1000u32);"#,
+    );
+
+    // 3) Lesson 6.5: parse_authority rejects leading '+' and non-digit ports
+    let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
+        .unwrap();
+    let b_auth = extract_l06_rust_block(&l05, "fn parse_authority(");
+    compile_and_run_l06_std_snippet(
+        "reseal_l05_parse_authority_plus_port",
+        &b_auth,
+        r#"
+        assert!(parse_authority("api.example.com:+443").is_none());
+        assert!(parse_authority("api.example.com:-443").is_none());
+        assert!(parse_authority("api.example.com:443").is_some());
+        "#,
+    );
+
+    // 4) Lesson 6.1c: rot uses std::hint::black_box and returns "dup" / "theft" with revocation
+    let l01c =
+        std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
+            .unwrap();
+    let b_rot = extract_l06_rust_block(&l01c, "fn rot(");
+    assert!(b_rot.contains("std::hint::black_box"));
+    compile_and_run_l06_std_snippet(
+        "reseal_l01c_rot_black_box_and_errors",
+        &b_rot,
+        r#"
+        let mut db = HashMap::new();
+        let h1 = db.hasher().hash_one("v1");
+        let h2 = db.hasher().hash_one("other");
+        db.insert("s1", (42, h1));
+        db.insert("s2", (42, h2));
+        assert_eq!(rot(&mut db, "s1", "v1", ""), Err("bad"));
+        assert_eq!(rot(&mut db, "s1", "v1", "v1"), Err("dup"));
+        assert_eq!(rot(&mut db, "s1", "v1", "v2"), Ok(42));
+        assert_eq!(rot(&mut db, "s1", "v1", "v3"), Err("theft"));
+        assert!(db.is_empty(), "theft must revoke all sessions for compromised user");
+        "#,
+    );
+
+    // 5) Lesson 6.1: verifiers::OtpCheck constructed via sealed lookup_verifiers only
+    let l01 =
+        std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md")).unwrap();
+    let b_verifiers = extract_l06_rust_block(&l01, "mod verifiers");
+    compile_and_run_l06_std_snippet(
+        "reseal_l01_verifiers_lookup",
+        &b_verifiers,
+        r#"
+        let chk = verifiers::lookup_verifiers("alice").unwrap();
+        assert!(verifiers::StepUpVerifier::verify(&chk, b"482910"));
+        assert!(!verifiers::StepUpVerifier::verify(&chk, b"000000"));
+        assert!(verifiers::lookup_verifiers("mallory").is_none());
+        "#,
+    );
+    assert_l06_std_snippet_compile_fails(
+        "reseal_l01_forge_otp_check",
+        &b_verifiers,
+        r#"let _forged = verifiers::OtpCheck(*b"000000");"#,
+    );
+
+    // 6) Lesson 6.5b: Checkout::payable uses checked_mul without arithmetic drift
+    let l05b =
+        std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
+            .unwrap();
+    let b_checkout = extract_l06_rust_block(&l05b, "struct Checkout");
+    assert!(b_checkout.contains("checked_mul") && !b_checkout.contains("saturating_mul("));
+    compile_and_run_l06_std_snippet(
+        "reseal_l05b_checkout_checked_mul",
+        &b_checkout,
+        r#"
+        let mut big = Checkout { sub: u64::MAX, disc: None };
+        assert!(big.apply(AppliedDiscount::Pct(50)).is_ok());
+        assert_eq!(big.payable(), u64::MAX);
+        "#,
+    );
+}

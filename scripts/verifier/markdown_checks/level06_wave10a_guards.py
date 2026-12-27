@@ -24,6 +24,11 @@ _BASH_LOANWORD_RE = re.compile(r"(?:كوكي|بكوكي|الكاش)")
 _CALLER_SUPPLIED_EXPECTED_RE = re.compile(
     r"\bfn\s+(?:verify_and_rotate|verify_otp|verify_token)\s*\([^)]*\bexpected\s*:"
 )
+_RAW_ROLE_CAN_READ_RE = re.compile(r"\bfn\s+can_read\s*\([^)]*\brole\s*:\s*Role\b")
+_RAW_UID_APPROVE_RE = re.compile(r"\bfn\s+approve\s*\([^)]*\buid\s*:\s*u32\b")
+_PLAIN_NE_TOKEN_CHECK_RE = re.compile(
+    r"\bstored\s*!=\s*(?:ch|nh)\b|\b(?:ch|nh)\s*!=\s*stored\b"
+)
 _STRING_LITERAL_RE = re.compile(r'r#*"[^"]*"#*|"(?:\\.|[^"\\])*"')
 
 
@@ -109,4 +114,27 @@ def verify_l06_wave10a_guards(
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "positive Rust snippet must not cram multiple closing braces (`} }`) onto one line"
+            )
+        if _RAW_ROLE_CAN_READ_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`can_read` must accept sealed `&ActorContext` rather than raw `role: Role`"
+            )
+        if "HardenedRelease" in code and _RAW_UID_APPROVE_RE.search(code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`HardenedRelease::approve` must require sealed `NonRootContainer` rather than raw `uid: u32`"
+            )
+        if "fn parse_authority(" in code and ".parse" in code:
+            digit_pos = code.find("is_ascii_digit")
+            parse_pos = code.find(".parse")
+            if digit_pos == -1 or digit_pos > parse_pos:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                    "`parse_authority` must validate `is_ascii_digit()` before `.parse()` to reject `+443`"
+                )
+        if "fn rot(" in code and (_PLAIN_NE_TOKEN_CHECK_RE.search(code) or "black_box(" not in code):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`rot` must compare token digests with `std::hint::black_box` rather than plain `!=`"
             )

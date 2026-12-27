@@ -305,40 +305,23 @@ mod verifiers {
     mod sealed { pub trait Sealed {} }
     pub trait StepUpVerifier: sealed::Sealed { fn verify(&self, code: &[u8]) -> bool; }
     pub struct OtpCheck([u8; 6]);
-    impl OtpCheck { pub fn from_store() -> Self { Self(*b"482910") } }
     impl sealed::Sealed for OtpCheck {}
     impl StepUpVerifier for OtpCheck {
         fn verify(&self, code: &[u8]) -> bool {
             let d = self.0.iter().zip(code).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-            code.len() == 6 && std::hint::black_box(d) == 0
-        }
+            code.len() == 6 && std::hint::black_box(d) == 0 }
     }
+    pub fn lookup_verifiers(u: &str) -> Option<OtpCheck> {
+        (u == "alice").then_some(OtpCheck(*b"482910")) }
 }
-use verifiers::{OtpCheck, StepUpVerifier};
-assert!(OtpCheck::from_store().verify(b"482910"));
-```
-
-ثم نسترجع `OtpCheck` من مخزن خادمي مغلق دون تعريض الرمز المخزَّن للخارج (تجد التنفيذ الإنتاجي الكامل بـ `subtle::ConstantTimeEq` في الملحق):
-
-```rust
-struct OtpStore([u8; 6]);
-impl OtpStore {
-    fn lookup_user(user: &str) -> Option<Self> {
-        (user == "alice").then_some(Self(*b"482910"))
-    }
-    fn verify(&self, code: &[u8]) -> bool {
-        let diff = self.0.iter().zip(code).fold(0u8, |a, (x, y)| a | std::hint::black_box(x ^ y));
-        code.len() == 6 && std::hint::black_box(diff) == 0
-    }
-}
-let check = OtpStore::lookup_user("alice").unwrap();
-assert!(check.verify(b"482910") && !check.verify(b"000000"));
+let c = verifiers::lookup_verifiers("alice").unwrap();
+assert!(verifiers::StepUpVerifier::verify(&c, b"482910"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص.
-2. تُبقي `OtpStore` الرمز المخزَّن خاصًا وتستخدم `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
-3. يسترجع الاختبار `check` للمستخدم `"alice"` عبر `lookup_user` ويتحقق من `b"482910"` ويرفض `b"000000"` دون كشف السرّ المخزَّن أبدًا.
+1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض هيكل `OtpStore` غير مختوم).
+2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `code.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
+3. يسترجع الاختبار `c` للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` عبر `StepUpVerifier::verify` دون كشف السرّ المخزَّن أبدًا.
 
 ---
 
@@ -370,8 +353,8 @@ assert!(sess::issue_primary(b"s3cr3t", "n1".into()).is_some());
 
 **ما يحدث خطوة خطوة:**
 1. تحفظ `Session<T: Tier>` حالة الثقة في علامة صفرية الحجم `PhantomData<fn() -> T>` وتُبقي `_token` خاصًا دون أي دالة `token(&self)` تكشفه.
-2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!next_id.trim().is_empty() && next_id != old`).
-3. تشترط `issue_primary(pw, next_id)` التحقق من كلمة المرور قبل استدعاء `rotate` وإصدار `Session<Primary>` (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
+2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!n.trim().is_empty() && n != o`).
+3. تشترط `issue_primary(pw, next)` التحقق من كلمة المرور قبل استدعاء `rotate` وإصدار `Session<Primary>` (ونستخدم `std::hint::black_box` هنا للتوضيح التعليمي بالمكتبة القياسية فقط، بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
 
 الآن نضيف خطوة التحقق من رمز `OTP` مع اشتراط تدوير المعرّف (`next != old`) عبر دالة `verify_and_rotate` مملوكة لهيكل خادمي مغلق **`StepUpStore`** يحفظ الرمز المتوقَّع `[u8; 6]` داخليًا ولا يقبله أبدًا من المستدعي الخارجي (مع التذكير بأن `std::hint::black_box` تعليمي بالمكتبة القياسية فقط، وتجد التنفيذ الإنتاجي الكامل بـ `subtle::ConstantTimeEq` في الملحق):
 

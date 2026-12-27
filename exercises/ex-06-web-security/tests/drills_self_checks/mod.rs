@@ -393,7 +393,7 @@ fn assert_drill_04_decoy_bypass_rejected() {
     fs::create_dir_all(&drills_dir).unwrap();
     fs::create_dir_all(&out_dir).unwrap();
 
-    // تحايل بدالة طُعم: `evaluate_mutation_policy` تستخدم `todo!()` غير شاملة بينما دالة `decoy_match` تطابق `FetchSite` شموليًا
+    // تحايل بدالة طُعم: `evaluate_mutation_policy` تستخدم ذراعًا شاملة `_ => false` تجتاز Pass 1 بينما دالة `decoy_match` تطابق `FetchSite` شموليًا
     let decoy_bypass = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchSite {
@@ -414,8 +414,11 @@ pub fn decoy_match(site: FetchSite) -> u8 {
     }
 }
 
-pub fn evaluate_mutation_policy(_site: FetchSite) -> bool {
-    todo!()
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => true,
+        _ => false,
+    }
 }
 "#;
     fs::write(
@@ -424,9 +427,11 @@ pub fn evaluate_mutation_policy(_site: FetchSite) -> bool {
     )
     .unwrap();
     let decoy_res = super::verify_drill_04(&drills_dir, &out_dir);
+    let err = decoy_res
+        .expect_err("self-check: Drill 04 Pass 2 must reject decoy exhaustive function bypass");
     assert!(
-        decoy_res.is_err(),
-        "self-check: Drill 04 Pass 2 must reject decoy exhaustive function bypass"
+        err.contains("E0004") && err.contains("evaluate_mutation_policy"),
+        "self-check: Drill 04 decoy bypass must pass Pass 1 and fail in Pass 2 with span-bound E0004, got: {err}"
     );
 }
 
