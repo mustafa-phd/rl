@@ -18,8 +18,9 @@ pub(super) fn collect_guarded_structs(
     file: &syn::File,
     verifier_impl_structs: &HashSet<String>,
 ) -> HashMap<String, GuardedStructInfo> {
-    let mut guarded: HashMap<String, GuardedStructInfo> = HashMap::new();
-    let mut type_refs: Vec<(String, FieldTypeRefs)> = Vec::new();
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut infos: Vec<GuardedStructInfo> = Vec::new();
+    let mut raw_refs: Vec<(usize, FieldTypeRefs)> = Vec::new();
     visit_prod_items(&file.items, &mut |item| {
         let (name, info, refs) = match item {
             Item::Struct(node) => {
@@ -39,49 +40,66 @@ pub(super) fn collect_guarded_structs(
             }
             _ => return,
         };
+        let idx = *name_to_idx.entry(name).or_insert_with(|| {
+            infos.push(GuardedStructInfo::default());
+            infos.len() - 1
+        });
         if info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret {
-            let e = guarded.entry(name.clone()).or_default();
+            let e = &mut infos[idx];
             e.secret_kind.has_owned |= info.secret_kind.has_owned;
             e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
             e.has_unwrapped_owned_secret |= info.has_unwrapped_owned_secret;
             e.secret_fields.extend(info.secret_fields);
         }
-        type_refs.push((name, refs));
+        if !refs.is_empty() {
+            raw_refs.push((idx, refs));
+        }
     });
+
+    let mut edges = Vec::new();
+    for (owner_idx, fields) in raw_refs {
+        for (field_key, refs) in fields {
+            let resolved: Vec<_> = refs
+                .into_iter()
+                .filter_map(|(t, u)| name_to_idx.get(&t).map(|&i| (i, u)))
+                .collect();
+            if !resolved.is_empty() {
+                edges.push((owner_idx, Some(field_key), resolved));
+            }
+        }
+    }
 
     let mut changed = true;
     while changed {
         changed = false;
-        for (owner, fields) in &type_refs {
-            for (field_key, refs) in fields {
-                let mut fk = RawSecretKind::default();
-                for (ty_name, under_ref) in refs {
-                    if let Some(inner) = guarded.get(ty_name) {
-                        fk.has_borrowed |= *under_ref || inner.secret_kind.has_borrowed;
-                        fk.has_owned |= !*under_ref && inner.secret_kind.has_owned;
-                    }
+        for (owner_idx, field_key, refs) in &mut edges {
+            let mut fk = RawSecretKind::default();
+            for &(target_idx, under_ref) in refs.iter() {
+                let inner = infos[target_idx].secret_kind;
+                if inner.is_guarded() || infos[target_idx].has_unwrapped_owned_secret {
+                    fk.has_borrowed |= under_ref || inner.has_borrowed;
+                    fk.has_owned |= !under_ref && inner.has_owned;
                 }
-                if fk.is_guarded() {
-                    let e = guarded.entry(owner.clone()).or_default();
-                    let prev = (
-                        e.secret_kind.has_owned,
-                        e.secret_kind.has_borrowed,
-                        e.secret_fields.len(),
-                    );
-                    e.secret_kind.has_owned |= fk.has_owned;
-                    e.secret_kind.has_borrowed |= fk.has_borrowed;
-                    e.secret_fields.insert(field_key.clone());
-                    changed |= prev
-                        != (
-                            e.secret_kind.has_owned,
-                            e.secret_kind.has_borrowed,
-                            e.secret_fields.len(),
-                        );
-                }
+            }
+            if fk.is_guarded() {
+                let e = &mut infos[*owner_idx];
+                let prev = (e.secret_kind.has_owned, e.secret_kind.has_borrowed);
+                e.secret_kind.has_owned |= fk.has_owned;
+                e.secret_kind.has_borrowed |= fk.has_borrowed;
+                let added = field_key.take().is_some_and(|k| e.secret_fields.insert(k));
+                changed |= added || prev != (e.secret_kind.has_owned, e.secret_kind.has_borrowed);
             }
         }
     }
-    guarded
+
+    name_to_idx
+        .into_iter()
+        .filter_map(|(name, idx)| {
+            let info = std::mem::take(&mut infos[idx]);
+            (info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret)
+                .then_some((name, info))
+        })
+        .collect()
 }
 
 fn collect_field_type_refs(fields: &Fields) -> Vec<(String, Vec<(String, bool)>)> {

@@ -3,6 +3,7 @@
 //! (مدد الصلاحية، حالات الأنواع، والأمان) دون أي استدعاء لعملية `rustc` خارجية.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -157,14 +158,16 @@ enum AliasUndo<'a> {
 fn collect_rename_idents<'a>(tree: &'a UseTree, out: &mut Vec<&'a Ident>) {
     match tree {
         UseTree::Path(p) => collect_rename_idents(&p.tree, out),
-        UseTree::Group(g) => {
-            for item in &g.items {
-                collect_rename_idents(item, out);
-            }
-        }
+        UseTree::Group(g) => g.items.iter().for_each(|i| collect_rename_idents(i, out)),
         UseTree::Rename(r) => out.push(&r.rename),
         UseTree::Name(_) | UseTree::Glob(_) => {}
     }
+}
+
+fn ident_key<'a>(id: &Ident, buf: &'a mut String) -> &'a str {
+    buf.clear();
+    let _ = write!(buf, "{id}");
+    buf.strip_prefix("r#").unwrap_or(buf)
 }
 
 impl ItemWalkerState {
@@ -196,7 +199,8 @@ impl ItemWalkerState {
             self.aliases = local_map;
             return AliasUndo::ClearAll;
         }
-        rename_idents.retain(|id| !self.aliases.keys().any(|k| *id == k.as_str()));
+        let mut key_buf = String::new();
+        rename_idents.retain(|id| !self.aliases.contains_key(ident_key(id, &mut key_buf)));
         let mut extended = Vec::new();
         for (alias, targets) in local_map {
             if let Some(entry) = self.aliases.get_mut(&alias) {
@@ -233,9 +237,9 @@ impl ItemWalkerState {
                         }
                     }
                 }
-                if !added.is_empty() {
-                    self.aliases
-                        .retain(|k, _| !added.iter().any(|id| *id == k.as_str()));
+                let mut key_buf = String::new();
+                for id in added {
+                    self.aliases.remove(ident_key(id, &mut key_buf));
                 }
             }
         }
@@ -275,12 +279,10 @@ impl ItemWalkerState {
             match item {
                 Item::Mod(m) => {
                     let mod_name = m.ident.to_string();
-                    let sealed_kind = if mod_name == "sealed" {
-                        Some("sealed")
-                    } else if mod_name == "private" {
-                        Some("private")
-                    } else {
-                        None
+                    let sealed_kind = match mod_name.as_str() {
+                        "sealed" => Some("sealed"),
+                        "private" => Some("private"),
+                        _ => None,
                     };
                     let is_sealed = sealed_kind.is_some();
                     let child_scope = ScopeMeta {
