@@ -70,9 +70,11 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 45 اختبارًا: 38 قياسيًا و`Tokio` + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **45 اختبارًا** (بمجموع 37 اختبار وحدة تشمل **4 اختبارات `#[tokio::test]`**: 3 في `src/tokio_patterns.rs` و 3 اختبارات في `src/durable_queue.rs` أحدها `#[tokio::test]` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
-  - **الاختبارات القياسية و `Tokio` (38 اختبارًا: 37 اختبار وحدة تشمل 4 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والذريات و `OnceSignal` والطابور الحلقي MPMC في `src/lock_free.rs`، و `Future`/`Pin`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، والطابور الدائم وعقود الإيجار في `src/durable_queue.rs`، وعقدة `RaftNode<S>` و `SimCluster` (30 بذرة) في `src/raft.rs`، وتحدي `src/milestone.rs`.
-  - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **45 اختبارًا** (بمجموع 37 اختبار وحدة تشمل **4 اختبارات `#[tokio::test]`** + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`)؛ وفُصلت وحداتها حسب نموذج التزامن حتى تختبر الذرّيات الخالية من الأقفال والدوام و`Tokio` و`Raft` كلًا على حدة:
+  - **الخيوط النطاقية والطابور الخالي من الأقفال:** تجمع [`src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) الذريات و`OnceSignal` و`Future`/`Pin`، بينما تفصل [`src/lock_free.rs`](../exercises/ex-04-atomics/src/lock_free.rs) (`LockFreeRingQueue`) الطابور الحلقي `MPMC` لتدقيق ترتيبات ذاكرته عبر `loom`.
+  - **أنماط `Tokio` والطابور الدائم (4 `#[tokio::test]`):** تفصل [`src/tokio_patterns.rs`](../exercises/ex-04-atomics/src/tokio_patterns.rs) تدريبات التزامن غير المتزامن، وتفصل [`src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) (`FencedLeaseTracker`، `encode_wal_frame`، `replay_wal_and_truncate`، `drain_bounded_jobs`) سجل `WAL` وعقود الإيجار المسوَّرة.
+  - **الإجماع ومشروع المرحلة:** تفصل [`src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs) عقدة `RaftNode<S>` و`SimCluster` (30 بذرة) قبل تحدي [`src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
+  - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و`OnceSignal` و`DropBarrier`، والطابور الحلقي `MPMC` في [`src/lock_free.rs`](../exercises/ex-04-atomics/src/lock_free.rs)، واختبار سباق check-then-act في `BoundedPermitPool` ضمن [`src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs):
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics

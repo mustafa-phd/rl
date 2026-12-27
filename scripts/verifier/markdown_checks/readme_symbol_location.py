@@ -1,0 +1,217 @@
+"""AST-backed README file-to-symbol location audit for `level-*/README.md`.
+
+Parses backticked file-to-symbol attributions (e.g. `[src/lib.rs](...) (`rotl32`, `CgroupV2::try_admit`)`)
+in each level `README.md` and verifies against `ex-guard-audit`'s `symbol_index` that each
+attributed symbol is actually defined in that exact `.rs` file (not merely re-exported via
+`pub use` after being moved to a submodule).
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+from typing import Dict, List, Optional, Set, Tuple
+
+from verifier.cargo_checks.collect_exercise_crate import _extract_candidate_rust_symbols
+from verifier.core import strip_fenced_blocks_for_links
+from verifier.rust_audit import get_rust_symbol_index
+from verifier.snapshot import snapshot_read_text, snapshot_resolved_root
+
+
+_FILE_SYMBOL_ATTR_RE = re.compile(
+    r"(?:\[[^\]]*\]\(([^)]+\.rs)\)|`([^`\s]+\.rs)`)\s*\(([^()]+)\)"
+)
+
+_LEVEL_NUM_RE = re.compile(r"^level-(\d+)-")
+
+_SymbolSets = Tuple[Set[str], Set[str]]
+
+_NON_LOCAL_README_TERMS: frozenset[str] = frozenset(
+    {
+        "NonZeroU64",
+        "NonZeroU32",
+        "NonZeroUsize",
+        "JWKS",
+        "jti",
+        "ETag",
+    }
+)
+
+
+def _get_file_defined_symbols(
+    rs_path: pathlib.Path,
+    cache: Dict[pathlib.Path, _SymbolSets],
+) -> _SymbolSets:
+    """Return `(defined_names, defined_qualified)` for items defined directly in `rs_path`.
+
+    Intentionally excludes `pub use` re-exports so moved symbols attributed to `lib.rs` fail.
+    """
+    cached = cache.get(rs_path)
+    if cached is not None:
+        return cached
+
+    idx = get_rust_symbol_index(rs_path)
+    names: Set[str] = set()
+    qualified: Set[str] = set()
+
+    for fn in idx.functions:
+        if fn.in_cfg_test or fn.in_fn_body:
+            continue
+        names.add(fn.name)
+        if fn.owner:
+            owner_base = fn.owner.split("<", 1)[0].strip()
+            qualified.add(f"{owner_base}::{fn.name}")
+    for st in idx.structs:
+        if not st.in_cfg_test and not st.in_fn_body:
+            names.add(st.name)
+    for en in idx.enums:
+        if not en.in_cfg_test and not en.in_fn_body:
+            names.add(en.name)
+            for variant in en.variants:
+                qualified.add(f"{en.name}::{variant}")
+    for tr in idx.traits:
+        if not tr.in_cfg_test and not tr.in_fn_body:
+            names.add(tr.name)
+    for ta in idx.type_aliases:
+        if not ta.in_cfg_test and not ta.in_fn_body:
+            names.add(ta.name)
+    for co in idx.consts:
+        if not co.in_cfg_test and not co.in_fn_body:
+            names.add(co.name)
+    for ma in idx.macros:
+        if not ma.in_cfg_test and not ma.in_fn_body:
+            names.add(f"{ma.name}!")
+    for mo in idx.mods:
+        if mo.is_inline:
+            names.add(mo.name)
+
+    result = (names, qualified)
+    cache[rs_path] = result
+    return result
+
+
+def _symbol_defined_in_file(sym: str, defined: _SymbolSets) -> bool:
+    names, qualified = defined
+    if "::" in sym:
+        return sym in qualified
+    return sym in names
+
+
+def _find_owning_exercise_dir(repo_root: pathlib.Path, level_dir_name: str) -> Optional[pathlib.Path]:
+    m = _LEVEL_NUM_RE.match(level_dir_name)
+    if not m:
+        return None
+    ex_root = repo_root / "exercises"
+    if not ex_root.is_dir():
+        return None
+    matches = sorted(p for p in ex_root.glob(f"ex-{m.group(1)}-*") if p.is_dir())
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_attributed_rs_path(
+    raw_path: str,
+    readme_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    resolved_root: pathlib.Path,
+    owning_ex_dir: Optional[pathlib.Path],
+) -> Optional[pathlib.Path]:
+    """Resolve a `.rs` file path from a level `README.md` to an on-disk `src/` file."""
+    cleaned = raw_path.strip().split("#", 1)[0]
+    if cleaned.startswith(("../", "./")):
+        candidate = (readme_dir / cleaned).resolve()
+    elif cleaned.startswith(("exercises/", "examples/")):
+        candidate = (repo_root / cleaned).resolve()
+    elif cleaned.startswith("src/") and owning_ex_dir is not None:
+        candidate = (owning_ex_dir / cleaned).resolve()
+    else:
+        return None
+
+    try:
+        rel_parts = candidate.relative_to(resolved_root).parts
+    except ValueError:
+        return None
+    if not candidate.is_file() or "src" not in rel_parts or "tests" in rel_parts:
+        return None
+    return candidate
+
+
+def _find_actual_defining_sibling(
+    sym: str,
+    rs_path: pathlib.Path,
+    resolved_root: pathlib.Path,
+    cache: Dict[pathlib.Path, _SymbolSets],
+) -> Optional[str]:
+    """Search sibling `.rs` files under the same crate's `src/` dir for `sym`."""
+    try:
+        rel_parts = rs_path.relative_to(resolved_root).parts
+    except ValueError:
+        return None
+    if len(rel_parts) < 3 or rel_parts[0] not in ("exercises", "examples"):
+        return None
+    src_dir = resolved_root / rel_parts[0] / rel_parts[1] / "src"
+    if not src_dir.is_dir():
+        return None
+
+    for dirpath, dirnames, filenames in os.walk(src_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "tests")
+        for fname in sorted(filenames):
+            if not fname.endswith(".rs"):
+                continue
+            cand = (pathlib.Path(dirpath) / fname).resolve()
+            if cand == rs_path:
+                continue
+            if _symbol_defined_in_file(sym, _get_file_defined_symbols(cand, cache)):
+                return cand.relative_to(resolved_root).as_posix()
+    return None
+
+
+def verify_level_readme_symbol_locations(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify backticked file-to-symbol attributions in `level-*/README.md` match the exact
+    Rust file defining each symbol via `ex-guard-audit`'s `symbol_index`."""
+    resolved_root = snapshot_resolved_root(repo_root)
+    file_cache: Dict[pathlib.Path, _SymbolSets] = {}
+
+    for level_dir in sorted(repo_root.glob("level-*")):
+        if not level_dir.is_dir():
+            continue
+        readme = level_dir / "README.md"
+        if not readme.is_file():
+            continue
+        rel_readme = readme.relative_to(repo_root).as_posix()
+        owning_ex_dir = _find_owning_exercise_dir(repo_root, level_dir.name)
+        text = snapshot_read_text(readme)
+
+        for line_no, raw_line in strip_fenced_blocks_for_links(text):
+            if ".rs" not in raw_line or "(" not in raw_line:
+                continue
+            for m in _FILE_SYMBOL_ATTR_RE.finditer(raw_line):
+                raw_path = m.group(1) or m.group(2)
+                paren_text = m.group(3)
+                rs_path = _resolve_attributed_rs_path(
+                    raw_path, readme.parent, repo_root, resolved_root, owning_ex_dir
+                )
+                if rs_path is None:
+                    continue
+                if rs_path.name == "milestone.rs" and "+" in paren_text:
+                    paren_text = paren_text.split("+", 1)[0]
+                candidates = _extract_candidate_rust_symbols(paren_text)
+                if not candidates:
+                    continue
+                defined = _get_file_defined_symbols(rs_path, file_cache)
+                rel_rs = rs_path.relative_to(resolved_root).as_posix()
+                for sym in candidates:
+                    if sym in _NON_LOCAL_README_TERMS:
+                        continue
+                    if not _symbol_defined_in_file(sym, defined):
+                        actual = _find_actual_defining_sibling(
+                            sym, rs_path, resolved_root, file_cache
+                        )
+                        hint = f" (actual definition is in `{actual}`)" if actual else ""
+                        errors.append(
+                            f"{rel_readme}:{line_no}: readme-symbol-location lint: "
+                            f"`{sym}` attributed to `{rel_rs}` is not defined in that file{hint}"
+                        )

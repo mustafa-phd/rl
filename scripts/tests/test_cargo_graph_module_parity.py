@@ -120,6 +120,86 @@ class CargoGraphModuleParityTests(unittest.TestCase):
             verify_workspace_production_module_parity(root, errs_ok)
             self.assertEqual(errs_ok, [])
 
+    def test_exercise_module_parity_and_harness_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _seed_minimal_workspace(root)
+
+            ex_src = root / "exercises" / "ex-06-web-security" / "src"
+            (ex_src / "tests").mkdir(parents=True)
+            (ex_src / "lib.rs").write_text("pub mod modern_auth;\n", encoding="utf-8")
+            (ex_src / "modern_auth.rs").write_text("pub fn check() {}\n", encoding="utf-8")
+            (ex_src / "modern_auth_tests.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+            (ex_src / "tests" / "helper.rs").write_text("pub fn h() {}\n", encoding="utf-8")
+
+            # Internal harness crates must be excluded
+            for harness in ("ex-guard-kit", "ex-guard-audit"):
+                h_src = root / "exercises" / harness / "src"
+                h_src.mkdir(parents=True)
+                (h_src / "lib.rs").write_text("pub fn internal() {}\n", encoding="utf-8")
+
+            lvl_dir = root / "level-06-web-and-application-security"
+            lvl_dir.mkdir()
+            readme = lvl_dir / "README.md"
+            readme.write_text(
+                "# المستوى 6\nراجع [`lib.rs`](../exercises/ex-06-web-security/src/lib.rs).\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_workspace_production_module_parity(root, errs)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("exercises/ex-06-web-security/src/modern_auth.rs", errs[0])
+
+            readme.write_text(
+                "# المستوى 6\nراجع [`lib.rs`](../exercises/ex-06-web-security/src/lib.rs) "
+                "و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs).\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_workspace_production_module_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
+    def test_shared_primitive_submodule_parity_fails_then_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = _seed_minimal_workspace(root)
+
+            prim_src = ex_dir / "authority-primitives" / "src"
+            prim_src.mkdir(parents=True)
+            (prim_src / "lib.rs").write_text("pub mod ssrf;\n", encoding="utf-8")
+            (prim_src / "ssrf.rs").write_text("pub fn is_safe_ssrf_ip() -> bool { true }\n", encoding="utf-8")
+            (prim_src / "ssrf_tests.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+
+            util_src = ex_dir / "rl-test-utils" / "src"
+            util_src.mkdir(parents=True)
+            (util_src / "elf64.rs").write_text("pub fn build_le_elf64() {}\n", encoding="utf-8")
+
+            lvl_dir = root / "level-06-web-and-application-security"
+            lvl_dir.mkdir()
+            lesson = lvl_dir / "05b-ssrf.md"
+            lesson.write_text(
+                "# الدرس\nراجع [`lib.rs`](../examples/authority-primitives/src/lib.rs).\n",
+                encoding="utf-8",
+            )
+
+            errs: list[str] = []
+            verify_workspace_production_module_parity(root, errs)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("authority-primitives/src/ssrf.rs" in e for e in errs), errs)
+            self.assertTrue(any("rl-test-utils/src/elf64.rs" in e for e in errs), errs)
+
+            lesson.write_text(
+                "# الدرس\n"
+                "راجع [`lib.rs`](../examples/authority-primitives/src/lib.rs) "
+                "و[`ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) "
+                "و[`elf64.rs`](../examples/rl-test-utils/src/elf64.rs).\n",
+                encoding="utf-8",
+            )
+            errs_ok: list[str] = []
+            verify_workspace_production_module_parity(root, errs_ok)
+            self.assertEqual(errs_ok, [])
+
     def test_real_repo_passes_with_zero_violations(self) -> None:
         errs: list[str] = []
         verify_shared_primitive_crates_parity(REPO_ROOT, errs)

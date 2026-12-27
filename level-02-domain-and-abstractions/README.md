@@ -60,7 +60,10 @@ cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.7`، واختبار `drills_compile_and_pass` الذي يفحص **5 تدريبات مكتبية** في `drills/` عبر سائق خارجي مملوك للاختبار لمنع التحايل، و4 اختبارات لمشروع المرحلة في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** مقسّمةً إلى مسارين واضحين حتى تختبر كل نمط نوعي بمعزل قبل بناء خط النشر الكامل:
+  - **التمارين الأساسية (18 اختبارًا للدروس `2.1`–`2.7`):** في [`src/lib.rs`](../exercises/ex-02-typestate/src/lib.rs) للتدرّب على `Newtype` وآلات الحالة المختومة وتصميم السمات والمكرّرات الكسولة.
+  - **تدريبات تشخيص المترجم (5 ملفات):** في [`drills/`](../exercises/ex-02-typestate/drills/) يفحصها `drills_compile_and_pass` عبر سائق خارجي مملوك للاختبار لمنع التحايل.
+  - **مشروع المرحلة (4 اختبارات):** في [`src/milestone.rs`](../exercises/ex-02-typestate/src/milestone.rs) لتوحيد الأنماط كلها في خط نشر وتدقيق متكامل.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate

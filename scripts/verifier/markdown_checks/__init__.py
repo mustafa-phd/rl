@@ -226,6 +226,7 @@ from .wave8c_pedagogy_guards import (
     verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_shared_primitive_crates_parity,
 )
+from .readme_symbol_location import verify_level_readme_symbol_locations
 from .arabic_glossary_registry import (
     CACHE_LOANWORD_RE,
     CONTEXT_AWARE_CALQUE_RULES,

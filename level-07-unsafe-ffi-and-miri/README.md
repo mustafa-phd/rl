@@ -70,7 +70,7 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا + 6 اختبارات توثيق `compile_fail`)
 
 - **الحزمة:** [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) بصفر تبعيات وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` و `Miri`:
-  - **25 اختبارًا للتمارين الأساسية** (بما فيها `with_ffi_bytes` و`TaggedPtr::with_ref`) + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + اختبار ميزانية التخصيص `tests/allocation_budgets.rs`.
+  - **25 اختبارًا للتمارين الأساسية:** يجمع جذر الحزمة [`src/lib.rs`](../exercises/ex-07-unsafe-ffi/src/lib.rs) الوحدات المفصولة حسب حدّ الأمان، بما فيها [`src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs) (`with_ffi_bytes`) و[`src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) (`TaggedPtr::with_ref`)، مع `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` واختبار `tests/allocation_budgets.rs`.
   - **9 اختبارات لمشروع المرحلة** غير المحلول في `src/milestone.rs` + **6 اختبارات توثيق `compile_fail`** لمنع تهريب المراجع (`E0521`) ومحاذاة البوابة (`E0080`) وخصوصية المقابض (`E0451`).
 
 ```bash

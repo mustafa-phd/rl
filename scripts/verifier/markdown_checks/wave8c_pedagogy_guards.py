@@ -56,7 +56,11 @@ _EXAMPLE_PRIMITIVE_REF_RE = re.compile(
 
 _LEVEL_PREFIX_RE = re.compile(r"^(level-\d+)-")
 
+_EXERCISE_LEVEL_RE = re.compile(r"^ex-(\d+)-")
+
 _SHARED_PRIMITIVE_SET: frozenset[str] = frozenset(SHARED_PRIMITIVE_CRATES)
+
+_EXCLUDED_EXERCISE_CRATES: frozenset[str] = frozenset({"ex-guard-kit", "ex-guard-audit"})
 
 _EXCLUDED_TEST_RS_NAMES: frozenset[str] = frozenset({"tests.rs", "unit_tests.rs"})
 
@@ -454,41 +458,119 @@ def _is_excluded_test_rs(rel_src_parts: Tuple[str, ...], filename: str) -> bool:
     )
 
 
+def _iter_non_test_rs_files(src_dir: pathlib.Path, repo_root: pathlib.Path) -> List[str]:
+    """Return sorted repo-relative POSIX paths of non-test `.rs` files under `src_dir`."""
+    results: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(src_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "tests")
+        for fname in sorted(filenames):
+            if not fname.endswith(".rs"):
+                continue
+            rs_path = pathlib.Path(dirpath) / fname
+            if _is_excluded_test_rs(rs_path.relative_to(src_dir).parts, fname):
+                continue
+            results.append(rs_path.relative_to(repo_root).as_posix())
+    return results
+
+
+def _collect_level_with_readme_and_guides_prose(
+    repo_root: pathlib.Path,
+    level_prose: Dict[str, Tuple[str, str]],
+) -> Tuple[Dict[str, Tuple[str, str]], str]:
+    """Return `(level_with_readme_prose, all_docs_prose)` combining lessons, level READMEs,
+    and shared architecture guides."""
+    level_with_readme: Dict[str, Tuple[str, str]] = {}
+    all_chunks: List[str] = []
+    for lvl_key, (lvl_name, lesson_text) in level_prose.items():
+        chunks = [lesson_text]
+        readme = repo_root / lvl_name / "README.md"
+        if readme.is_file():
+            readme_text = "\n".join(
+                line for _, line in strip_fenced_blocks_for_links(snapshot_read_text(readme))
+            )
+            chunks.append(readme_text)
+        joined = "\n".join(chunks)
+        level_with_readme[lvl_key] = (lvl_name, joined)
+        all_chunks.append(joined)
+    for guide_dir_name in ("principal-judgment", "capstones"):
+        guide_dir = repo_root / guide_dir_name
+        if not guide_dir.is_dir():
+            continue
+        for md_file in sorted(guide_dir.glob("*.md")):
+            if md_file.is_file():
+                all_chunks.append(
+                    "\n".join(
+                        line
+                        for _, line in strip_fenced_blocks_for_links(snapshot_read_text(md_file))
+                    )
+                )
+    return level_with_readme, "\n".join(all_chunks)
+
+
 def verify_workspace_production_module_parity(
     repo_root: pathlib.Path,
     errors: List[str],
     *,
     _level_prose: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> None:
-    """Require every non-test production `.rs` module under `examples/level-*/src/` to be
-    referenced in at least one lesson of its owning level."""
+    """Require every non-test `.rs` module under `examples/level-*/src/`,
+    `exercises/ex-01..12/src/`, and shared primitive crates under `examples/` to be
+    referenced in its owning level lessons/README or consuming architecture docs."""
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
+    exercises_dir = repo_root / "exercises"
+    if not examples_dir.is_dir() and not exercises_dir.is_dir():
         return
 
     level_prose = (
         _level_prose if _level_prose is not None else _collect_level_lesson_prose(repo_root)
     )
-    for ex_dir in sorted(examples_dir.glob("level-*")):
-        if not ex_dir.is_dir():
-            continue
-        src_dir = ex_dir / "src"
-        lvl_key = _extract_level_key(ex_dir.name)
-        if not src_dir.is_dir() or not lvl_key:
-            continue
-        lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
-        for dirpath, dirnames, filenames in os.walk(src_dir):
-            dirnames[:] = sorted(d for d in dirnames if d != "tests")
-            for fname in sorted(filenames):
-                if not fname.endswith(".rs"):
-                    continue
-                rs_path = pathlib.Path(dirpath) / fname
-                rel_src_parts = rs_path.relative_to(src_dir).parts
-                if _is_excluded_test_rs(rel_src_parts, fname):
-                    continue
-                rel_posix = rs_path.relative_to(repo_root).as_posix()
+    level_with_readme, all_docs_prose = _collect_level_with_readme_and_guides_prose(
+        repo_root, level_prose
+    )
+
+    if examples_dir.is_dir():
+        for ex_dir in sorted(examples_dir.glob("level-*")):
+            src_dir = ex_dir / "src"
+            lvl_key = _extract_level_key(ex_dir.name)
+            if not ex_dir.is_dir() or not src_dir.is_dir() or not lvl_key:
+                continue
+            lvl_name, prose = level_prose.get(lvl_key, (lvl_key, ""))
+            for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):
                 if rel_posix not in prose:
                     errors.append(
                         f"{rel_posix}: workspace-module-parity lint: non-test production module "
                         f"`{rel_posix}` is not referenced in any lesson under `{lvl_name}/`"
+                    )
+
+        primitive_dirs: Set[pathlib.Path] = {
+            examples_dir / c for c in SHARED_PRIMITIVE_CRATES if (examples_dir / c).is_dir()
+        }
+        primitive_dirs.update(p for p in examples_dir.glob("*-primitives") if p.is_dir())
+        for prim_dir in sorted(primitive_dirs):
+            src_dir = prim_dir / "src"
+            if not src_dir.is_dir():
+                continue
+            for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):
+                if rel_posix not in all_docs_prose:
+                    errors.append(
+                        f"{rel_posix}: workspace-module-parity lint: shared primitive submodule "
+                        f"`{rel_posix}` is not referenced in any consuming level lesson or "
+                        "architecture guide"
+                    )
+
+    if exercises_dir.is_dir():
+        for ex_dir in sorted(exercises_dir.glob("ex-*")):
+            if not ex_dir.is_dir() or ex_dir.name in _EXCLUDED_EXERCISE_CRATES:
+                continue
+            m = _EXERCISE_LEVEL_RE.match(ex_dir.name)
+            src_dir = ex_dir / "src"
+            if not m or not src_dir.is_dir():
+                continue
+            lvl_key = f"level-{m.group(1)}"
+            lvl_name, prose = level_with_readme.get(lvl_key, (lvl_key, ""))
+            for rel_posix in _iter_non_test_rs_files(src_dir, repo_root):
+                if rel_posix not in prose:
+                    errors.append(
+                        f"{rel_posix}: workspace-module-parity lint: non-test exercise module "
+                        f"`{rel_posix}` is not referenced in `{lvl_name}/` lessons or `README.md`"
                     )

@@ -592,7 +592,13 @@ pub fn open_record(k: &KekHandle, rid: &[u8], env: &SealedEnvelope, pt: usize) -
 - **الحدود الإلزامية للتبعيات الثماني (`features = ["zeroize"]`):** يجب تفعيل ميزة `zeroize` صراحةً في التبعيات الثماني التي توفّرها في `examples/Cargo.toml` (`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek` و`hmac` و`ml-dsa` و`ml-kem` و`sha2`) حتى تُمسح جداول الجولات ومفاتيح التوقيع وتغليف ما بعد الكمّي فور تحريرها.
 - **وراثة تصفير `hkdf 0.13` عبر `hmac`:** لا تعرّف حزمة `hkdf 0.13` ميزة `zeroize` خاصة بها (تعرّف `["kdf"]` فقط)، بل ترث تصفير المفتاح الوسيط عند الإسقاط (`ZeroizeOnDrop`) تلقائيًا من ميزة `zeroize` في `hmac 0.13` كما في [`examples/level-09-crypto-pqc/src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 - **بنية قناة الفتح الاتجاهية:** تجمع [`examples/level-09-crypto-pqc/src/lib.rs`](../examples/level-09-crypto-pqc/src/lib.rs) و[`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) قناة الفتح ونافذة منع الإعادة في [`examples/level-09-crypto-pqc/src/aead/session/opener.rs`](../examples/level-09-crypto-pqc/src/aead/session/opener.rs) (`AeadOpener` و`open_in_place` و`rekey`).
-- **البدائيات المشتركة للأسرار والمكدس:** تبني الحزمة تغليف الأسرار ومخازن المكدس المحدودة فوق [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs) و[`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs).
+
+#### بنية حزمتَي البدائيات المشتركة (`secret-primitives` و`stack-buf-primitives`)
+
+لتجنب خلط المفاتيح أو تسريبها ولعزل مخازن المكدّس الصفرية التخصيص عن كود التطبيق، قُسِّمت الحزمتان كما يلي:
+
+- **المقارنة والبصمات وتأطير التوقيع (`secret-primitives`):** تجمع [`lib.rs`](../examples/secret-primitives/src/lib.rs) المقارنة ثابتة الزمن في [`ct.rs`](../examples/secret-primitives/src/ct.rs) (`constant_time_eq`) وبصمات 32 بايت في [`digest.rs`](../examples/secret-primitives/src/digest.rs) (`CtDigest32`) وتأطير التوقيع النطاقي في [`hmac_framing.rs`](../examples/secret-primitives/src/hmac_framing.rs) (`DomainHmacVerifier`).
+- **عدّادات الأرقام الأحادية وأغلفة التصفير:** تعزل [`nonce.rs`](../examples/secret-primitives/src/nonce.rs) (`OutboundNonce` و`AesGcmNonceCounter`) توليد الأرقام الأحادية المختومة، وتغلّف [`wrappers.rs`](../examples/secret-primitives/src/wrappers.rs) (`Secret` و`SecretString`) الأسرار بتصفير تلقائي عند الإسقاط، بالتكامل مع مخازن [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs).
 
 ---
 

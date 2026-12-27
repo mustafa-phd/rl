@@ -319,7 +319,7 @@ assert!(verifiers::StepUpVerifier::verify(&c, b"482910"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض هيكل `OtpStore` غير مختوم).
+1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `verifiers::lookup_verifiers` (بدل تعريض مخزن تحقق غير مختوم).
 2. تستخدم `OtpCheck::verify` دالة `std::hint::black_box` كتوضيح تعليمي بالمكتبة القياسية فقط مع التحقق من `code.len() == 6` (بينما يفرض الإنتاج `subtle::ConstantTimeEq`).
 3. يسترجع الاختبار `c` للمستخدم `"alice"` عبر `lookup_verifiers` ويتحقق من `b"482910"` عبر `StepUpVerifier::verify` دون كشف السرّ المخزَّن أبدًا.
 
