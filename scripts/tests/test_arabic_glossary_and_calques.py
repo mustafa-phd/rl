@@ -395,6 +395,63 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             verify_arabic_terminology_hygiene(lesson, safe_text, root, safe_errors)
             self.assertEqual(safe_errors, [])
 
+    def test_first_use_glossing_heading_followed_by_blank_line_vs_barriers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-09-networking-crypto-and-pqc" / "02-heading-gloss.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Heading + blank line + glossed paragraph -> must pass
+            good_text = (
+                "# 9.2 درس تجريبي\n\n"
+                "## محرّك LLVM\n\n"
+                "يولّد محرّك التحسين `LLVM` شيفرة سريعة.\n"
+            )
+            lesson.write_text(good_text, encoding="utf-8")
+            good_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, good_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
+            # Heading + blank line + subheading + glossed paragraph -> must fail
+            subheading_text = (
+                "# 9.2 درس تجريبي\n\n"
+                "## قسم LLVM\n\n"
+                "### نظرة عامة\n\n"
+                "يولّد محرّك التحسين `LLVM` شيفرة سريعة.\n"
+            )
+            lesson.write_text(subheading_text, encoding="utf-8")
+            sub_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, subheading_text, root, sub_errors)
+            self.assertEqual(len(sub_errors), 1, sub_errors)
+            self.assertIn("`LLVM`", sub_errors[0])
+
+            # Heading + fenced code block + glossed paragraph -> must fail
+            fenced_text = (
+                "# 9.2 درس تجريبي\n\n"
+                "## قسم LLVM\n\n"
+                "```rust\n"
+                "let _ = 1;\n"
+                "```\n\n"
+                "يولّد محرّك التحسين `LLVM` شيفرة سريعة.\n"
+            )
+            lesson.write_text(fenced_text, encoding="utf-8")
+            fenced_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, fenced_text, root, fenced_errors)
+            self.assertEqual(len(fenced_errors), 1, fenced_errors)
+            self.assertIn("`LLVM`", fenced_errors[0])
+
+            # Heading + blank line + unglossed paragraph -> must fail
+            unglossed_text = (
+                "# 9.2 درس تجريبي\n\n"
+                "## قسم LLVM\n\n"
+                "نستخدم LLVM مباشرة في هذا القسم.\n"
+            )
+            lesson.write_text(unglossed_text, encoding="utf-8")
+            unglossed_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, unglossed_text, root, unglossed_errors)
+            self.assertEqual(len(unglossed_errors), 1, unglossed_errors)
+            self.assertIn("`LLVM`", unglossed_errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

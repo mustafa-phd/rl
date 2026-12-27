@@ -67,7 +67,8 @@ _IPV4_HL_FAIL_CLOSED_RE = re.compile(
 _IPV4_TOT_FAIL_CLOSED_RE = re.compile(
     r"\b(?:tot|total_len)\s*<\s*(?:hl|hdr_len|ipv4_hlen)\b[^{;]*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S
 )
-_UNSAFE_GET_PTR_RE = re.compile(r"\bunsafe\s*\{[^}]*\.get_ptr\s*\(", re.S)
+_UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+_GET_PTR_CALL_RE = re.compile(r"\.\s*get_ptr\s*\(")
 _UNSAFE_FN_GET_PTR_RE = re.compile(r"\bunsafe\s+fn\s+get_ptr\b")
 _STALE_AMP_PORTS_RE = re.compile(r"\[\s*19\s*,\s*11211\s*\]")
 _BLOCKED_23_2323_RE = re.compile(r"\[\s*23\s*,\s*2323\s*\]")
@@ -92,10 +93,31 @@ def _extract_braced_item(text: str, start: int) -> str | None:
     return None
 
 
+def _has_unsafe_get_ptr(masked_code: str) -> bool:
+    """Return True if any brace-balanced `unsafe { ... }` block calls `.get_ptr(`."""
+    return any(
+        (blk := _extract_braced_item(masked_code, m.start())) is not None
+        and bool(_GET_PTR_CALL_RE.search(blk))
+        for m in _UNSAFE_BLOCK_RE.finditer(masked_code)
+    )
+
+
 def _extract_fn_body(code: str, fn_name: str) -> str | None:
-    """Extract the brace-balanced `{ ... }` body of `fn <fn_name>(...)` in masked Rust code."""
-    m = re.search(rf"\bfn\s+{re.escape(fn_name)}\s*(?:<[^>]*>)?\s*\(", code)
-    return _extract_braced_item(code, m.start()) if m is not None else None
+    """Extract `{ ... }` body of `fn <fn_name>(...)`, masking comments/strings and skipping `;` decls."""
+    masked = lex_rust2024_via_audit(code).masked_code
+    for m in re.finditer(rf"\bfn\s+{re.escape(fn_name)}\s*(?:<[^>]*>)?\s*\(", masked):
+        p_depth = b_depth = 0
+        for idx in range(m.start(), len(masked)):
+            ch = masked[idx]
+            if ch in "([":
+                p_depth, b_depth = p_depth + (ch == "("), b_depth + (ch == "[")
+            elif ch in ")]":
+                p_depth, b_depth = max(0, p_depth - (ch == ")")), max(0, b_depth - (ch == "]"))
+            elif p_depth == 0 and b_depth == 0 and ch in ";{":
+                if ch == "{" and (body := _extract_braced_item(masked, idx)) is not None:
+                    return body
+                break
+    return None
 
 
 def verify_level10_common_code_hygiene(
@@ -474,7 +496,7 @@ def verify_level10_04_xdp_operational_safety(
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
 
-        if _UNSAFE_GET_PTR_RE.search(code):
+        if _has_unsafe_get_ptr(code):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
                 "`HashMap::get_ptr` is safe in `aya-ebpf` 0.1; do not wrap `.get_ptr(...)` in `unsafe`"

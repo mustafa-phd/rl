@@ -254,10 +254,37 @@ _EX10_FN_DEF_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*
 
 _EX10_TEST_ATTR_RE = re.compile(r"#\s*\[\s*(?:core::prelude::v\d+::)?test\s*\]")
 
+_EX10_IGNORE_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:core::prelude::v\d+::)?ignore(?:\s*=[^\]]*)?\s*\]"
+)
+
 
 def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
-    """Extract the `{ ... }` body of a Rust function starting at `fn_start`."""
-    brace_open = text.find("{", fn_start)
+    """Extract the `{ ... }` body of a Rust function starting at `fn_start`.
+
+    Returns None for bodyless declarations (e.g., trait method or extern signatures)
+    where `;` appears before `{` outside parameter/array delimiters.
+    """
+    paren_depth = 0
+    bracket_depth = 0
+    brace_open = -1
+    for idx in range(fn_start, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            if bracket_depth > 0:
+                bracket_depth -= 1
+        elif ch == ";" and paren_depth == 0 and bracket_depth == 0:
+            return None
+        elif ch == "{" and paren_depth == 0 and bracket_depth == 0:
+            brace_open = idx
+            break
     if brace_open == -1:
         return None
     depth = 0
@@ -273,27 +300,36 @@ def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
 
 
 def _preceding_attr_block_has_test(masked: str, fn_start: int) -> bool:
-    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]`."""
+    """Return True if the contiguous `#[...]` attributes immediately above `fn_start` include `#[test]` and not `#[ignore]`."""
     last_nl = masked.rfind("\n", 0, fn_start)
     same_line_prefix = masked[last_nl + 1 : fn_start]
-    if _EX10_TEST_ATTR_RE.search(same_line_prefix):
-        return True
-    prefix_lines = masked[:fn_start].splitlines()
-    if last_nl != fn_start - 1 and prefix_lines:
-        prefix_lines = prefix_lines[:-1]
-    collected: List[str] = []
-    for line in reversed(prefix_lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("#[") or stripped.startswith("]"):
-            collected.append(stripped)
-            continue
-        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
-            collected.append(stripped)
-            continue
-        break
-    return bool(_EX10_TEST_ATTR_RE.search("\n".join(reversed(collected))))
+    sep_pos = max(same_line_prefix.rfind(";"), same_line_prefix.rfind("}"))
+    if sep_pos != -1:
+        attr_block = same_line_prefix[sep_pos + 1 :]
+    else:
+        prefix_lines = masked[:fn_start].splitlines()
+        if last_nl != fn_start - 1 and prefix_lines:
+            prefix_lines = prefix_lines[:-1]
+        collected: List[str] = []
+        for line in reversed(prefix_lines):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if (
+                (stripped.startswith("#[") or stripped.startswith("]"))
+                and not stripped.endswith(";")
+                and not stripped.endswith("}")
+            ):
+                collected.append(stripped)
+                continue
+            if collected and not stripped.endswith(";") and not stripped.endswith("}"):
+                collected.append(stripped)
+                continue
+            break
+        attr_block = "\n".join(reversed(collected)) + "\n" + same_line_prefix
+    return bool(_EX10_TEST_ATTR_RE.search(attr_block)) and not bool(
+        _EX10_IGNORE_ATTR_RE.search(attr_block)
+    )
 
 
 def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, str]]]:
