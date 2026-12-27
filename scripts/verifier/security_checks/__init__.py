@@ -153,3 +153,8 @@ from .level11_security_guards import (
     verify_reversible_vault_xor_and_slsa_gate_guard,
     verify_traceparent_rust_code_guard,
 )
+from .safe_raw_ptr_write_guard import (
+    verify_safe_raw_ptr_write_code,
+    verify_safe_raw_ptr_write_markdown_guard,
+    verify_safe_raw_ptr_write_repo_guard,
+)

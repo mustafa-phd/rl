@@ -62,6 +62,7 @@ from verifier.markdown_checks import (
     verify_let_underscore_drop_myth,
     verify_level06_snippet_security_guards,
     verify_level07_regression_guards,
+    verify_level08_level12_markdown_regression_guards,
     verify_level09_crate_symbol_parity,
     verify_level09_pedagogy_and_parity_guards,
     verify_level09_quic_varint_and_vm_guards,
@@ -95,6 +96,7 @@ from verifier.security_checks import (
     verify_cve_factual_guardrails,
     verify_duplicate_ct_eq_definitions,
     verify_no_hardcoded_past_clock_timestamps,
+    verify_safe_raw_ptr_write_markdown_guard,
     verify_security_drift_guardrails,
     verify_typestate_compliance,
 )
@@ -126,6 +128,7 @@ def _run_common_markdown_checks(
     verify_dataloader_new_caching_myth(md_file, text, repo_root, errors)
     verify_w3c_traceparent_spec_guard(md_file, text, repo_root, errors)
     verify_double_negation_sync_send_guard(md_file, text, repo_root, errors)
+    verify_safe_raw_ptr_write_markdown_guard(md_file, text, repo_root, errors)
     verify_cve_factual_guardrails(md_file, text, repo_root, errors)
     verify_standalone_framing(md_file, text, repo_root, errors)
     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
@@ -207,6 +210,7 @@ def _run_lesson_or_readme_checks(
         )
         verify_level06_snippet_security_guards(md_file, text, repo_root, errors)
         verify_level07_regression_guards(md_file, text, repo_root, errors)
+        verify_level08_level12_markdown_regression_guards(md_file, text, repo_root, errors)
         verify_level09_crate_symbol_parity(
             md_file, text, repo_root, errors, example_symbols_cache=example_symbol_cache
         )

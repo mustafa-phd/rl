@@ -39,6 +39,10 @@ def verify_short_fn_main_wrappers(
       `main` wrappers (using `?`, `Err(...)`, or non-`Ok(())` tail expressions like `.ok_or(...)`),
       while flagging infallible `fn main() -> ...Result...` wrappers that unconditionally return
       `Ok(())`,
+    - permits the first runnable Rust opening program (5..=15 non-empty lines) of lessons in
+      Levels 2–12 (and `principal-judgment/`) to use plain `fn main()` so learners can
+      copy-paste and run the opening program directly, while keeping Level 1 (before functions
+      are taught), tiny <= 4-line concept snippets, and mid-lesson concept snippets enforced,
     - skips Lesson 1.1 closing `cargo_run` section blocks.
     """
     rel = file_path.relative_to(repo_root)
@@ -48,6 +52,7 @@ def verify_short_fn_main_wrappers(
     if not rel.parts[0].startswith("level-"):
         return
 
+    is_level_01 = rel.parts[0].startswith("level-01-")
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     cargo_closing_line: Optional[int] = None
     if is_l1_1:
@@ -67,6 +72,7 @@ def verify_short_fn_main_wrappers(
             elif _is_fence_close(line, fence_char, fence_len):
                 in_fence = False
 
+    seen_opening_runnable = False
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
@@ -78,15 +84,26 @@ def verify_short_fn_main_wrappers(
         )
         if first_nonempty.startswith("// [أداة:") and "build.rs" in first_nonempty.lower():
             continue
-        _, compile_mode = classify_block(block)
+        expectation, compile_mode = classify_block(block)
         if compile_mode != "bin":
             continue
+        body_l = block.body.lstrip()
+        is_external = any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES)
+        is_opening_runnable = False
+        if not seen_opening_runnable and expectation == "positive" and not is_external:
+            seen_opening_runnable = True
+            is_opening_runnable = True
         if is_l1_1 and cargo_closing_line is not None and block.line_no >= cargo_closing_line:
             continue
 
         non_empty_count = sum(1 for ln in block.body.splitlines() if ln.strip())
         if non_empty_count > max_lines:
             continue
+        allow_opening_unit_main = (
+            is_opening_runnable
+            and not is_level_01
+            and 5 <= non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
+        )
 
         sym_idx = symbol_index_via_audit(block.body)
         if sym_idx.parse_ok:
@@ -120,6 +137,8 @@ def verify_short_fn_main_wrappers(
                 if fn.is_infallible_result_main:
                     flagged_kind = "result"
                     break
+            if flagged_kind == "unit" and allow_opening_unit_main:
+                continue
             if flagged_kind == "unit":
                 errors.append(
                     f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
@@ -135,6 +154,8 @@ def verify_short_fn_main_wrappers(
                 )
             continue
 
+        if allow_opening_unit_main:
+            continue
         if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(strip_line_comments(block.body)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "

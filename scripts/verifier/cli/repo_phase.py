@@ -68,6 +68,7 @@ from verifier.markdown_checks import (
     verify_index_and_manifest_parity,
     verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
+    verify_level08_level12_repo_regression_guards,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
     verify_shared_primitive_crates_parity,
@@ -89,6 +90,7 @@ from verifier.security_checks import (
     verify_policy_struct_encapsulation_guardrails,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
+    verify_safe_raw_ptr_write_repo_guard,
     verify_single_global_alloc_harness,
     verify_stack_buf_and_zeroization_guardrails,
     verify_token_issuer_secret_string_returns,
@@ -247,6 +249,8 @@ def run_repo_wide_phase(
     verify_canonical_encoder_no_panics(repo_root, errors)
     verify_durable_persistent_honesty(repo_root, errors)
     verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
+    verify_safe_raw_ptr_write_repo_guard(repo_root, errors)
+    verify_level08_level12_repo_regression_guards(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
     verify_ffi_c_interop_crates(repo_root, errors)
     verify_ci_exercise_loom_parity(repo_root, errors)
