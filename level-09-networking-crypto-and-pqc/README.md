@@ -63,8 +63,8 @@
 
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-09-constant-time` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
 
-- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، محلّل `ELF64`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
-- مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والمحلّلات المرجعية التفاضلية واختبارات التراجع الحتمية (مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
+- مختبر التأطير الثنائي (`framing`)، `AES-256-GCM` و`subtle`/`zeroize` (`aead`)، اشتقاق `HKDF-SHA256` (`hkdf`)، `ML-KEM-768`/`ML-DSA-65` (`pqc`)، محلّل `ELF64` وآلة البايت كود (`binary_vm`)، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+- مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والمحلّلات المرجعية التفاضلية واختبارات التراجع الحتمية (`framing`، `aead`، `pqc`، `tokens`، `tokens_paseto_into`، `binary_vm` — مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
 - مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و `AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 - مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
@@ -77,9 +77,9 @@ cargo run --locked --manifest-path examples/Cargo.toml \
   -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 اختبارًا فاشلًا عمدًا + 1 اختبار توثيقي `compile_fail`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 45 اختبارًا فاشلًا عمدًا + 1 اختبار توثيقي `compile_fail`)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (**32 اختبار وحدة** و **12 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين)، ومعها اختبار توثيقي واحد `compile_fail` (`doctest`)؛ تغطّي التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، `PAE`/`JWT`/`PKCE`، ومشروع المرحلة `src/milestone.rs`.
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **45 اختبارًا** (**32 اختبار وحدة** و **13 اختبار تكامل** تشمل `tests/tokens_tests.rs` و`tests/drills.rs` و`tests/tlv_differential.rs` و`tests/allocation_budgets.rs`)، مع اختبار توثيقي واحد `compile_fail` (`doctest`)؛ تغطّي التأطير الثنائي و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -101,7 +101,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (**32 اختبار وحدة** و **12 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs`) بالإضافة إلى اختبار `compile_fail` التوثيقي دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 45 في `ex-09-constant-time` (**32 اختبار وحدة** و **13 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` و `tests/allocation_budgets.rs`) بالإضافة إلى اختبار `compile_fail` التوثيقي دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
