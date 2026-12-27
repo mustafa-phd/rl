@@ -1,10 +1,10 @@
 # 6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA` (`WebAuthn`, `Argon2id` & `MFA Pitfalls`)
 
-المصادقة المقاومة للتصيّد (**`WebAuthn` / `Passkeys`**) وتجزئة كلمات المرور المقاومة لبطاقات الرسوميات (**`Argon2id` + `Pepper`**) تفقدان قيمتهما فورًا إذا أغفل الخادم استهلاك التحدّي ذرّيًا، أو سمح بإعادة استخدام رموز **`TOTP` (`Time-Based One-Time Password`)**، أو كشف وجود الحساب عبر فروق التوقيت (**`User Enumeration`**)، أو أبقى بديلًا ضعيفًا كـ `SMS`.
+المصادقة المقاومة للتصيّد (**`WebAuthn` / `Passkeys`**) وتجزئة كلمات المرور المقاومة لبطاقات الرسوميات (**`Argon2id` + `Pepper`**) تفقدان قيمتهما فورًا إذا أغفل الخادم استهلاك التحدّي ذرّيًا، أو سمح بإعادة استخدام رموز كلمة المرور المؤقتة المستندة للوقت (**`TOTP`**)، أو كشف وجود الحساب عبر فروق التوقيت (**`User Enumeration`**)، أو أبقى بديلًا ضعيفًا كـ `SMS`.
 
 **خريطة الدرس:** هجوم إعادة إرسال تحدّي `WebAuthn` وتصيّد الأصل على خادم `Axum` وإغلاقه ← حرق التحدّي ذرّيًا (`Burn-First`) ← مطابقة `origin` و`rpIdHash` بزمن ثابت ← أعلام `UP`/`UV` وربط المالك ← تحصين `StoredPasskey::try_new` وكشف الاستنساخ بـ `signCount` ← حارس إعادة استخدام `TOTP` ← تجزئة `Argon2id` مع `Pepper` ← تحييد التوقيت عبر `Dummy Hash` ← ملحق التحصين المتقدّم.
 
-- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) (الذي يغطي آلة حالة الجلسة والتدوير المزدوج `OWASP ASVS V3.2.1`)، ويمهّد لـ [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
+- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) (الذي يغطي آلة حالة الجلسة والتدوير المزدوج وفق معيار `OWASP ASVS V3.2.1`)، ويمهّد لـ [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **الحزمة المرجعية والمختبر:** راجع `WebAuthnVerifier` و`StoredPasskey` ([`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)) و`TotpReplayGuard` ([`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs)) و`KeyedTtlStore` ([`keyed.rs`](../examples/ttl-store/src/keyed.rs))، وطبّق تمارين البداية في [`src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs).
 
 ## 0. الهجوم أولًا: إعادة إرسال تحدّي `WebAuthn` وتصيّد الأصل في `Axum`
@@ -390,7 +390,7 @@ fn verify_login_equalized(stored: Option<&str>, dummy: &str, cand: &str, pepper:
 **ما يحدث خطوة خطوة:**
 1. تختار `verify_login_equalized` السلسلة المخزَّنة أو `dummy` عبر `stored.unwrap_or(dummy)` لتحليلها بـ `PasswordHash::new`.
 2. تحسب `HMAC-SHA256(pepper, cand)` ثم تشغّل `Argon2::default().verify_password(&peppered, &parsed)` دائمًا حتى عند غياب الحساب لتوحيد الزمن.
-3. تُعيد `stored.is_some() && ok` فتفشل دائمًا لـ `None` دون تسريب وجود الحساب؛ وبعد نجاح الدخول و`MFA` دوّر الجلسة عبر مولّد أرقام عشوائية تشفيري `256-bit CSPRNG` كما في [الدرس 6.1](01-authentication-identity-and-ato.md).
+3. تُعيد `stored.is_some() && ok` فتفشل دائمًا لـ `None` دون تسريب وجود الحساب؛ وبعد نجاح الدخول والمصادقة متعددة العوامل (`MFA`) دوّر الجلسة عبر مولّد أرقام عشوائية تشفيري `256-bit CSPRNG` كما في [الدرس 6.1](01-authentication-identity-and-ato.md).
 
 ---
 

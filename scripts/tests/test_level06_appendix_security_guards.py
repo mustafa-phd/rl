@@ -85,7 +85,7 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
 
         good = (
             "## ملحق\n\n```rust\n"
-            "fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21..=0x7E) && b != b':') }\n"
+            "fn rot(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }\n"
             "fn ok_part(s: &str) -> bool { s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }\n"
             "fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> bool {\n"
             "    ok_part(sel) && ok_part(val) && ok_part(next) && self.digest(val) != self.digest(next)\n"

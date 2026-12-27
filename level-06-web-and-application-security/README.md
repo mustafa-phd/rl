@@ -57,11 +57,11 @@ cargo test --manifest-path examples/Cargo.toml -p level-06-web-security
 cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 32 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 33 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`، ومع `ex-guard-kit` في `[dev-dependencies]`) وتضم **32 `#[test]`**:
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]` مع حزمة [`secret-primitives`](../examples/secret-primitives/) المحلية لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`، ومع `ex-guard-kit` في `[dev-dependencies]`) وتضم **33 `#[test]`**:
   - **27 تمرينًا** عبر 4 وحدات مركّزة: `auth_access.rs`، `modern_auth.rs` (مع `modern_auth/`), `injection_csrf.rs`، و`protocol_dos.rs` (مع `protocol_dos/`).
-  - **4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `src/milestone.rs`.
+  - **4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `src/milestone.rs`، و**اختبار واحد** لميزانية التخصيص في `tests/alloc_budget.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security
@@ -89,7 +89,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 32 في `ex-06-web-security` (27 تمرينًا + `drills_compile_and_pass` + 4 اختبارات في `milestone.rs`) بلا تعديل على تأكيدات الاختبار وصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
+- [ ] تجتاز جميع الاختبارات الـ 33 في `ex-06-web-security` (27 تمرينًا + `drills_compile_and_pass` + 4 اختبارات في `milestone.rs` + 1 اختبار في `alloc_budget.rs`) بلا تعديل على تأكيدات الاختبار وصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-06-web-security/drills/` وتفهم سبب كل خطأ (`E0423`/`E0308`/`E0515`/`E0106`/`E0004`).
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تفسّر لماذا لا تكفي قائمة حظر نطاقات ضد `SSRF` وكيف يغلق تثبيت `SocketAddr` ثغرة `DNS Rebinding`.

@@ -112,7 +112,13 @@ def verify_exercise_security_parity(
             "or contains no `.rs` files"
         )
     else:
-        missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in ex06_text]
+        ex06_lex = lex_rust2024_via_audit(ex06_text)
+        ex06_literals = [ex06_text[s:e] for s, e in ex06_lex.literal_spans]
+        missing = [
+            vec
+            for vec in CANONICAL_PORT_REJECTION_VECTORS
+            if not any(vec in lit for lit in ex06_literals)
+        ]
         if missing:
             joined = ", ".join(missing)
             errors.append(
