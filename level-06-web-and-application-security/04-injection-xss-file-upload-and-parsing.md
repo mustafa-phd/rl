@@ -454,8 +454,8 @@ fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!(matches!(m, 0x00 | 0xD8))).then_some(()).ok_or("bad marker")?;
-        if matches!(m, 0xDA | 0xD9) { break; }
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) {
+            return Err("bad marker"); }
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
@@ -552,8 +552,8 @@ fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!(matches!(m, 0x00 | 0xD8))).then_some(()).ok_or("bad marker")?;
-        if matches!(m, 0xDA | 0xD9) { break; }
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xDA | 0xD9) {
+            return Err("bad marker"); }
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
@@ -580,14 +580,14 @@ fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
         let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
-        (!(matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA))).then_some(()).ok_or("no SOF")?;
+        if matches!(m, 0x00 | 0xD8) || matches!(m, 0xD9 | 0xDA) {
+            return Err("no SOF"); }
         let l = if matches!(m, 0x01 | 0xD0..=0xD7) { 0 } else {
             Some(be(b.get(p..p + 2).ok_or("eof")?) as usize).filter(|&n| n >= 2).ok_or("len")? };
         i = p.checked_add(l).filter(|&e| e <= b.len()).ok_or("len")?;
         let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
         if sof { return if l < 7 { Err("sof") } else { Ok((be(&b[i-l+5..]), be(&b[i-l+3..]))) }; }
-    }
-    Err("missing SOF") }
+    } Err("missing SOF") }
 assert!(parse_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
 ```
 **ما يحدث خطوة خطوة:**

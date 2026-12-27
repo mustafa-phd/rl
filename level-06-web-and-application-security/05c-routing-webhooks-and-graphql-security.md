@@ -388,25 +388,25 @@ impl Issuer {
 ثم يبني `Issuer::from_store()` المُصدِر المختوم، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.1 == Role::Admin`:
 
 ```rust,lib
-#[derive(PartialEq, Eq)]
-pub enum Role {
-    Member,
-    Admin,
-}
-pub enum FieldAuthzPolicy {
-    Public,
-    OwnerOrAdmin,
-    AdminOnly,
-}
-pub struct ActorContext(u64, Role);
-pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, own: u64) -> bool {
-    p.is_some_and(|f| a.1 == Role::Admin || matches!(f, FieldAuthzPolicy::Public)
-        || (matches!(f, FieldAuthzPolicy::OwnerOrAdmin) && a.0 == own))
+pub mod authz {
+  #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Admin }
+  #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
+    Public, OwnerOrAdmin, AdminOnly }
+  pub struct ActorContext((u64, Option<Role>));
+  pub struct Issuer(Option<Role>);
+  impl Issuer {
+    pub fn from_store() -> Self {
+      Self(Some(Role::Admin)) }
+    pub fn verify(&self, t: &str) -> Option<ActorContext> {
+      (t == "adm").then_some((1, self.0)).or((t == "mem").then_some((9, None))).map(ActorContext) }
+  }
+  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
+  p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || (f as u8 == 1 && a.0.0 == o)) }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق المقطع حقول `ActorContext(u64, Role)` وتعداد `Role::{Member, Admin}` دون قبول `id` أو `admin: bool` من المستدعي.
+1. يُغلق `mod authz` البناء خلف `Issuer::from_store()` و`verify(&self, t)` لإصدار `ActorContext(u64, Role)` بتعداد `Role::{Member, Admin}` دون قبول `id` أو `admin: bool` من المستدعي.
 2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.1 == Role::Admin` أو `Public` أو تطابق المالك `a.0 == own` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة

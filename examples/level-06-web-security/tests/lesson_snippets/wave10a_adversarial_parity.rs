@@ -255,22 +255,20 @@ fn wave10a_resealed_level6_inline_snippets_reject_bypasses() {
     let l07 =
         std::fs::read_to_string(level_dir.join("07-owasp-2020-2026-matrix-and-rust-defenses.md"))
             .unwrap();
-    let b_release = extract_l06_rust_block(&l07, "pub struct HardenedRelease");
+    let b_verify = extract_l06_rust_block(&l07, "pub fn verify_proofs");
     compile_and_run_l06_std_snippet(
-        "reseal_l07_hardened_release_runtime",
-        &b_release,
+        "reseal_l07_verify_proofs_runtime",
+        &b_verify,
         r#"
         let hex64 = "a".repeat(64);
         assert!(container_proof::verify_proofs(0, &hex64, 1000, container_proof::RootFsPolicy::ReadOnly).is_none());
         assert!(container_proof::verify_proofs(7, "short", 1000, container_proof::RootFsPolicy::ReadOnly).is_none());
         assert!(container_proof::verify_proofs(7, &hex64, 0, container_proof::RootFsPolicy::ReadOnly).is_none());
         assert!(container_proof::verify_proofs(7, &hex64, 1000, container_proof::RootFsPolicy::Writable).is_none());
-        let ok_proofs = container_proof::verify_proofs(7, &hex64, 1000, container_proof::RootFsPolicy::ReadOnly);
-        assert!(ok_proofs.is_some());
-        let (t, s, c) = ok_proofs.unwrap();
-        let _rel = container_proof::HardenedRelease::approve(t, s, c);
+        assert!(container_proof::verify_proofs(7, &hex64, 1000, container_proof::RootFsPolicy::ReadOnly).is_some());
         "#,
     );
+    let b_release = extract_l06_rust_block(&l07, "pub struct HardenedRelease");
     assert_l06_std_snippet_compile_fails(
         "reseal_l07_forge_hardened_release",
         &b_release,

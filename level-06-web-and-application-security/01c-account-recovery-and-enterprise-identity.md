@@ -372,7 +372,7 @@ assert!(reg(&state, &mut store, 42, "s1", "v1") && !reg(&state, &mut store, 42, 
 
 ولإثبات التحقق من قائمة سماح `cookie-octet` (باستثناء `:`) ورفض `next_validator` الفارغ وتكرار البصمة (`dup`) وكشف السرقة (`theft`) عبر معاملات `&str` (تنبيه تشفيري: دالة `hash_one` هنا تستخدم `SipHash-1-3` غير التشفيري للتوضيح فقط وليست بديلًا عن التجزئة التشفيرية؛ في الإنتاج استخدم **`SHA-256`** أو رمز مصادقة الرسالة المعتمد على التجزئة (**`HMAC`**) مع **`subtle::ConstantTimeEq`** كما في `RememberMeStore` بالملحق أدناه):
 
-```rust,lib
+```rust
 use std::{collections::HashMap, hash::BuildHasher};
 fn is_cookie_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b))) }
@@ -384,10 +384,10 @@ pub fn rot(db: &mut HashMap<&str, (u64, u64)>, sel: &str, cur: &str, next: &str)
     let (ch, nh) = (db.hasher().hash_one(cur), db.hasher().hash_one(next));
     if std::hint::black_box(stored ^ ch) != 0 {
         db.retain(|_, (id, _)| *id != uid);
-        return Err("theft");
-    }
+        return Err("theft"); }
     (std::hint::black_box(stored ^ nh) != 0).then_some(()).ok_or("dup")?;
     db.get_mut(sel).map(|e| e.1 = nh).map(|_| uid).ok_or("bad") }
+assert_eq!(rot(&mut HashMap::new(), "a", "b", "c"), Err("bad"));
 ```
 
 </details>

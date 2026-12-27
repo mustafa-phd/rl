@@ -361,20 +361,20 @@ assert!(quote(it, q, Currency::Eur).is_err());
 
 ```rust
 enum AppliedDiscount {
-    Pct(u8),
-    LoyaltyCents(u64),
-}
+    Pct(u8), LoyaltyCents(u64) }
 struct Checkout(u64, Option<AppliedDiscount>);
-fn apply(c: &mut Checkout, d: AppliedDiscount) -> Result<(), &'static str> {
-    c.1.is_none().then_some(()).ok_or("stacking")?;
-    (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| c.1 = Some(d)).ok_or("cap")
+impl Checkout {
+    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
+        self.1.is_none().then_some(()).ok_or("stacking")?;
+        (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.1 = Some(d)).ok_or("cap") }
+    fn payable(&self) -> u64 {
+        self.1.as_ref().map_or(self.0, |d| match *d {
+            AppliedDiscount::Pct(p) => self.0 - ((u128::from(self.0) * u128::from(p)) / 100) as u64,
+            AppliedDiscount::LoyaltyCents(o) => self.0.saturating_sub(o),
+        }) }
 }
-fn payable(c: &Checkout) -> u64 { c.1.as_ref().map_or(c.0, |d| match *d {
-    AppliedDiscount::Pct(p) => c.0 - ((u128::from(c.0) * u128::from(p)) / 100) as u64,
-    AppliedDiscount::LoyaltyCents(o) => c.0.saturating_sub(o),
-}) }
 let (mut c, d) = (Checkout(100, None), Checkout(100, Some(AppliedDiscount::LoyaltyCents(15))));
-assert!(apply(&mut c, AppliedDiscount::Pct(20)).is_ok() && payable(&c) == 80 && payable(&d) == 85);
+assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 80 && d.payable() == 85);
 ```
 
 **ما يحدث خطوة خطوة:**

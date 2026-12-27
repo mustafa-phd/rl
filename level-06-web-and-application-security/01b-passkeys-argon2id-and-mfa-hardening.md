@@ -281,22 +281,22 @@ fn register_hw_passkey(
 
 ثانيًا، تفحص دالة **`check_counter`** تقدّم العدّاد وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات (`incoming <= last`) مع السماح بحالة `0 -> 0` للمتزامن فقط (وتجد `CounterGuard` الكامل في الملحق):
 
-```rust,lib
+```rust
 pub enum SyncState {
-    DeviceBound,
-    Synced,
+    DeviceBound, Synced,
 }
 pub enum PasskeyStatus {
-    Active,
-    Frozen,
+    Active, Frozen,
 }
-pub fn check_counter(
-    last: &mut u32, st: &mut PasskeyStatus, s: SyncState, n: u32,
-) -> Result<(), u8> {
+pub fn check_counter(last: &mut u32, st: &mut PasskeyStatus, s: SyncState, n: u32)
+    -> Result<(), u8> {
     (!matches!(*st, PasskeyStatus::Frozen)).then_some(()).ok_or(1)?;
     if (matches!(s, SyncState::Synced) && *last == 0 && n == 0) || n > *last { Ok(*last = n) }
     else { Err(2).inspect_err(|_| *st = PasskeyStatus::Frozen) }
 }
+let mut st = PasskeyStatus::Active;
+assert!(check_counter(&mut 0, &mut st, SyncState::Synced, 0).is_ok());
+assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -476,19 +476,19 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 أولًا، نغلق `CounterGuard` داخل وحدة `pub mod counter_guard` بحقول خاصة (`last` و`sync` و`status`) حتى لا يستطيع أي كود خارجي تصفير العدّاد أو فك التجميد؛ ويرفض الباني `counter_guard::try_new` تسجيل مفتاح متزامن (`Synced`) بعدّاد ابتدائي غير صفري ويبدأ الحالة دائمًا بـ `Active`:
 
 ```rust,lib
-pub enum SyncState {
-    DeviceBound,
-    Synced,
-}
-pub enum PasskeyStatus {
-    Active,
-    Frozen,
-}
-pub struct CounterGuard((u32, SyncState), PasskeyStatus);
-pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
-    let g = CounterGuard((last, sync), PasskeyStatus::Active);
-    let active = matches!(g.1, PasskeyStatus::Active);
-    (active && !(matches!(g.0.1, SyncState::Synced) && g.0.0 != 0)).then_some(g).ok_or("synced")
+pub mod counter_guard {
+    pub enum SyncState {
+        DeviceBound, Synced,
+    }
+    pub enum PasskeyStatus {
+        Active, Frozen,
+    }
+    pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+    pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
+        let g = CounterGuard((last, sync), PasskeyStatus::Active);
+        let active = matches!(g.1, PasskeyStatus::Active);
+        (active && !(matches!(g.0.1, SyncState::Synced) && g.0.0 != 0)).then_some(g).ok_or("synced")
+    }
 }
 ```
 
@@ -522,20 +522,20 @@ impl CounterGuard {
 ثانيًا، تسمح `check_counter` داخل الوحدة نفسها للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول `CounterGuard` (`last` و`sync` و`status`) خاصة تمامًا:
 
 ```rust,lib
-pub enum SyncState {
-    DeviceBound,
-    Synced,
-}
-pub enum PasskeyStatus {
-    Active,
-    Frozen,
-}
-pub struct CounterGuard((u32, SyncState), PasskeyStatus);
-pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
-    (!matches!(g.1, PasskeyStatus::Frozen)).then_some(()).ok_or("frozen")?;
-    let ok = (matches!(g.0.1, SyncState::Synced) && g.0.0 == 0 && n == 0) || n > g.0.0;
-    let f = PasskeyStatus::Frozen;
-    ok.then(|| g.0.0 = n).ok_or_else(|| match core::mem::replace(&mut g.1, f) { _ => "cloned" })
+pub mod counter_guard {
+    pub enum SyncState {
+        DeviceBound, Synced,
+    }
+    pub enum PasskeyStatus {
+        Active, Frozen,
+    }
+    pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+    pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
+        (!matches!(g.1, PasskeyStatus::Frozen)).then_some(()).ok_or("frozen")?;
+        let ok = (matches!(g.0.1, SyncState::Synced) && g.0.0 == 0 && n == 0) || n > g.0.0;
+        let f = PasskeyStatus::Frozen;
+        ok.then(|| g.0.0 = n).ok_or_else(|| match core::mem::replace(&mut g.1, f) { _ => "cloned" })
+    }
 }
 ```
 

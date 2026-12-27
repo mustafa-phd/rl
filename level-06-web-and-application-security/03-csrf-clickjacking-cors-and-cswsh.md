@@ -58,7 +58,8 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::post};
 async fn transfer(h: HeaderMap) -> StatusCode {
-    let Some(_) = h.get("cookie") else { return StatusCode::UNAUTHORIZED };
+    if h.get("cookie").is_none() {
+        return StatusCode::UNAUTHORIZED; }
     let g = |k| h.get(k).and_then(|v| v.to_str().ok());
     let ok = matches!((g("sec-fetch-site"), g("origin")),
         (Some("same-origin"), None | Some("https://app.example.com"))
@@ -68,8 +69,7 @@ async fn transfer(h: HeaderMap) -> StatusCode {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/transfer", post(transfer));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
-}
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await }
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -180,30 +180,30 @@ pub struct CsrfGuard<'a, M: MacVerifier> {
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     pub fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
         (!self.allowed_origin.is_empty()).then_some(()).ok_or("bad")?;
-        (!(s.is_empty() || nonce.is_empty() || nonce.contains('.'))).then_some(()).ok_or("bad")?;
+        if s.is_empty() || nonce.is_empty() || nonce.contains('.') {
+            return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
         let framed = [&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat();
         Ok(format!("{nonce}.{}", self.mac.sign(&framed))) }
 }
-// يتكامل مع MacVerifier و StubHmac أعلاه: g.issue("a|b", "c") != g.issue("a", "b|c")
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `allowed_origin` دون نسخ عبر `'a`.
 2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
-3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود.
+3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود (`g.issue("a|b", "c") != g.issue("a", "b|c")`).
 
 ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم تمرير مقارنة ملف تعريف الارتباط والترويسة ومطابقة وسم مصادقة الرسالة (`MAC`) عبر دالة مقارنة محقونة `ct_eq` (في الإنتاج تُمرَّر دالة مبنية على **`subtle::ConstantTimeEq`** كما في القسم 3 أدناه بدل كتابة حلقة يدوية):
 
 ```rust
 fn verify_csrf(
-    sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String, eq: fn(&[u8], &[u8]) -> bool,
+    sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String, ct_eq: fn(&[u8], &[u8]) -> bool,
 ) -> bool {
-    if sid.is_empty() || !eq(ck.as_bytes(), hdr.as_bytes()) {
+    if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes()) {
         return false;
     }
     let Some((nonce, tag)) = hdr.split_once('.') else { return false };
-    !nonce.is_empty() && eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
+    !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
 }
 let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
 let stub_eq = |a: &[u8], b: &[u8]| a == b; // اختبار فقط — للإنتاج: subtle::ConstantTimeEq
