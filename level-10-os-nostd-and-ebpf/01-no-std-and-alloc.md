@@ -152,7 +152,7 @@ impl fmt::Display for SensorSample {
 1. تعتمد `fmt::Display` على `core::fmt` فقط؛ فتعمل في الأنوية والأنظمة المدمجة بصفر تخصيص على الكومة.
 2. يستدعي `write!` المنسّق `f` مباشرةً ليبث البايتات إلى أي مخزن ثابت يطبّق `core::fmt::Write` (مع التحقّق من المساحة المتبقية `N - len` قبل النسخ لمنع فيضان الجمع، والتحقّق من `core::str::from_utf8` عند القراءة النصية).
 
-> **تطبيق عملي قابل للتشغيل:** جرّب وحدتَي `FixedBuf` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
+> **تطبيق عملي قابل للتشغيل:** جرّب `FixedBuf<N>` (بعقد UTF-8 صريح عبر `try_as_str` في [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs)) و`FixedStr<N>` في [`stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) (المُعاد تصديرهما مباشرةً ضمن [`level-10-nostd`](../examples/level-10-nostd/)) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` و`FixedStr<N>` مع `core::fmt::Write` و`BufFull` بلا Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
@@ -605,7 +605,7 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 
 - **مقاومة حذف الكتابة الميتة (`DSE` — Dead Store Elimination):** قد يحذف محسّن `LLVM` كتابة الأصفار فوق مخزن سري إذا رأى أنه لن يُقرأ بعد ذلك؛ لذلك يمسح `volatile_zeroize` (`write_volatile` + `compiler_fence(Ordering::SeqCst)`) كامل `[0..N]` لمنع الحذف.
 - **عزل `unsafe` في `stack-buf-primitives`:** تجمع [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) جميع كتل `unsafe` الخمس المدقّقة بـ `Miri` (5 كتل `unsafe`: `volatile_zeroize` و`FixedStr::as_str` و`FixedAscii::as_str` و`StackScratch`)، بينما يبقى [`fixed_buf.rs`](../examples/stack-buf-primitives/src/fixed_buf.rs) آمنًا بالكامل (`0` كتل `unsafe`).
-- **نطاق `#[forbid(unsafe_code)]` في `level-10-nostd`:** تفرض [`examples/level-10-nostd/src/lib.rs`](../examples/level-10-nostd/src/lib.rs) سمة `#[forbid(unsafe_code)]` على **fixed_buf** و **frame** و **hal** و **sandbox** و **xdp** وتستثني **mmio** فقط.
+- **نطاق `#[forbid(unsafe_code)]` في `level-10-nostd`:** تفرض [`examples/level-10-nostd/src/lib.rs`](../examples/level-10-nostd/src/lib.rs) سمة `#[forbid(unsafe_code)]` على الوحدات المحلية **frame** و **hal** و **sandbox** و **xdp** (بينما تُعيد تصدير **fixed_buf** مباشرةً من `stack-buf-primitives`) وتستثني **mmio** فقط.
 - **تهريب محارف عكس الاتجاه (Bidi) في `InlineLabel`:** يوفّر [`inline_label.rs`](../examples/stack-buf-primitives/src/inline_label.rs) نوع `InlineLabel` (`Copy` على المكدّس بلا `unsafe` ولا كومة) لرسائل الأخطاء، مع تهريب محارف التحكم ومحارف عكس الاتجاه البصري (**Bidi**: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) عند عرض أي ملصق خارجي لمنع تزوير السجلات (`Log Injection`).
 
 ### 4. آلة الحالة المختومة في `#![no_std]`: `SecureFrame` و`PhantomData<fn() -> State>`

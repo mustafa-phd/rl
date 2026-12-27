@@ -78,8 +78,6 @@
 //! ```
 
 #[forbid(unsafe_code)]
-pub mod fixed_buf;
-#[forbid(unsafe_code)]
 pub mod frame;
 #[forbid(unsafe_code)]
 pub mod hal;
@@ -105,6 +103,7 @@ pub use sandbox::{
     AuditArch, ENOSYS, LandlockRelPath, PathError, SYS_STATX, SeccompData, SeccompVerdict,
     WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
+pub use stack_buf_primitives as fixed_buf;
 pub use xdp::{
     ARP_MIN_HLEN, BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IPV4,
     ETH_P_IPV6, ETH_P_QINQ1, ICMP_MIN_HLEN, IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP,
