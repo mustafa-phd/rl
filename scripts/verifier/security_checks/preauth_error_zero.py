@@ -37,6 +37,7 @@ from .from_request_parts import (
 from .plaintext_secret_guard import (
     verify_plaintext_secret_and_forgeable_fingerprint_guardrails,
 )
+from .level11_security_guards import verify_level11_security_code_guardrails
 from .shared_primitive_deduplication import verify_shared_primitive_deduplication
 from .wave8c_guardrails import verify_ffi_foreign_mod_guardrails
 
@@ -407,6 +408,9 @@ def verify_rust_file_security_drift_guardrails(
             if not is_test_submod:
                 verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
                     _for_rule("plaintext_secret"), rel_posix, errors, skip_cfg_test=True
+                )
+                verify_level11_security_code_guardrails(
+                    _for_rule("level11_security"), rel_posix, errors, skip_cfg_test=True
                 )
         verify_primitive_security_policy_enums_and_issuer_guardrails(
             code, rel_posix, errors

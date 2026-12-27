@@ -45,6 +45,7 @@ from verifier.markdown_checks import (
     verify_curriculum_pedagogy,
     verify_dataloader_new_caching_myth,
     verify_deny_toml_blocks,
+    verify_double_negation_sync_send_guard,
     verify_excluded_platform_domains,
     verify_external_snippet_hygiene,
     verify_first_use_term_glossing,
@@ -68,6 +69,7 @@ from verifier.markdown_checks import (
     verify_level09_structure_and_anti_stub_guardrails,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
+    verify_level11_re_lab_regression_guard,
     verify_list_block_limits,
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
@@ -85,6 +87,7 @@ from verifier.markdown_checks import (
     verify_standalone_framing,
     verify_starter_lab_no_facade_links,
     verify_toolchain_policy_prose,
+    verify_w3c_traceparent_spec_guard,
     verify_walkthrough_identifier_parity,
 )
 from verifier.security_checks import (
@@ -121,6 +124,8 @@ def _run_common_markdown_checks(
     verify_scientific_claims(md_file, text, repo_root, errors)
     verify_256bit_atoms_myth(md_file, text, repo_root, errors)
     verify_dataloader_new_caching_myth(md_file, text, repo_root, errors)
+    verify_w3c_traceparent_spec_guard(md_file, text, repo_root, errors)
+    verify_double_negation_sync_send_guard(md_file, text, repo_root, errors)
     verify_cve_factual_guardrails(md_file, text, repo_root, errors)
     verify_standalone_framing(md_file, text, repo_root, errors)
     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
@@ -214,6 +219,7 @@ def _run_lesson_or_readme_checks(
         verify_first_use_term_glossing(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
+        verify_level11_re_lab_regression_guard(md_file, text, repo_root, errors)
         verify_lesson_table_row_length(
             md_file, text, repo_root, errors, max_chars=args.max_lesson_table_row_chars
         )
