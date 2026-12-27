@@ -81,18 +81,18 @@ println!("roundtrip & idempotence properties verified");
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
-use level_12_verification::{decode_u32, encode_u32};
 use proptest::prelude::*;
 fn boundary_u32() -> impl Strategy<Value = u32> {
     prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]
 }
 proptest! {
     #[test] fn roundtrip_u32(x in boundary_u32()) {
+        use level_12_verification::{decode_u32, encode_u32};
         prop_assert_eq!(decode_u32(encode_u32(x)), x);
     }
     #[test] fn slug_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
-        let once = canonicalize_slug(&s);
-        prop_assert_eq!(canonicalize_slug(&once), once);
+        let once = level_12_verification::normalize_spaces(&s);
+        prop_assert_eq!(level_12_verification::normalize_spaces(&once), once);
     }
 }
 ```
@@ -161,15 +161,15 @@ struct RingBuffer<const N: usize> {
     head: usize,
     len: usize,
 }
-impl<const N: usize> RingBuffer<N> {
-    fn push(&mut self, v: u8) -> bool {
-        const { assert!(N > 0); }
-        if self.len == N { return false; }
-        self.buf[(self.head + self.len) % N] = v;
-        self.len += 1;
-        true
-    }
+fn push<const N: usize>(rb: &mut RingBuffer<N>, v: u8) -> bool {
+    const { assert!(N > 0); }
+    if rb.len == N { return false; }
+    rb.buf[(rb.head + rb.len) % N] = v;
+    rb.len += 1;
+    true
 }
+let mut rb = RingBuffer { buf: [0; 2], head: 0, len: 0 };
+assert!(push(&mut rb, 7) && rb.buf[0] == 7);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -410,15 +410,15 @@ struct RingBuffer<const N: usize> {
     head: usize,
     len: usize,
 }
-impl<const N: usize> RingBuffer<N> {
-    fn push(&mut self, val: u8) -> bool {
-        const { assert!(N > 0, "N must be > 0"); }
-        if self.len == N { return false; }
-        self.buf[(self.head + self.len) % N] = val;
-        self.len += 1;
-        true
-    }
+fn push<const N: usize>(rb: &mut RingBuffer<N>, val: u8) -> bool {
+    const { assert!(N > 0, "N must be > 0"); }
+    if rb.len == N { return false; }
+    rb.buf[(rb.head + rb.len) % N] = val;
+    rb.len += 1;
+    true
 }
+let mut rb = RingBuffer { buf: [0; 2], head: 0, len: 0 };
+assert!(push(&mut rb, 9) && rb.buf[0] == 9);
 ```
 
 **شرح خطوةً بخطوة:**

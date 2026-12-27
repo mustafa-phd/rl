@@ -43,7 +43,36 @@ _SNAKE_IDENT_SPAN_RE = re.compile(
 _SELF_FIELD_SPAN_RE = re.compile(r"^self\.([a-z_][a-z0-9_]*)$")
 
 
-_BARE_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\(\)$")
+_BARE_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\(([^)]*)\)$")
+
+
+_MACRO_CALL_SPAN_RE = re.compile(r"^(println|eprintln|assert_eq|assert_ne|assert)!$")
+
+
+_PASCAL_TYPE_SPAN_RE = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
+
+
+_LOCAL_METHOD_CALL_NAMES: frozenset[str] = frozenset({"as_str"})
+
+
+_IGNORED_PASCAL_WALKTHROUGH_TERMS: frozenset[str] = frozenset(
+    {
+        "BigEndian", "LittleEndian", "CamelCase", "PascalCase", "SnakeCase",
+        "JavaScript", "TypeScript", "GraphQL", "WebSocket", "WebAuthn",
+        "PostgreSQL", "OpenTelemetry", "CycloneDX", "HashDoS", "DataLoader",
+        "SipHash", "StackCanary", "ShadowStack", "RootDir", "ParentDir",
+        "AllowAll", "DenyRoot", "CanonicalSubjectId", "ClientKeyShare",
+        "PartiallyEnforced", "O4B", "ZeroCopy", "UseAfterFree", "DoubleFree",
+        "TypeState", "Typestate", "NewType", "Newtype", "FastPath", "HotPath",
+        "ColdPath", "ReadOnly", "WriteOnly", "FailClosed", "FailOpen",
+        "MutexGuard", "AppendEntries", "NoCache", "CertificateVerify",
+        "SigningKey", "DomainHmacVerifier", "ZeroizeOnDrop", "QinQ",
+        "BuildPolicy", "FrameDecoder", "HwCell",
+    }
+)
+
+
+_IGNORED_CALL_HELPER_NAMES: frozenset[str] = frozenset({"advance", "skip"})
 
 
 _RECEIVER_CALL_SPAN_RE = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\((.*)\)$")
@@ -276,7 +305,11 @@ def _check_preceding_snippet_local_parity(
     m_self = _SELF_FIELD_SPAN_RE.match(s)
     if m_self:
         field = m_self.group(1)
-        if field not in preceding_idents:
+        has_self_field = bool(
+            re.search(rf"\bself\s*\.\s*{re.escape(field)}\b", preceding_body)
+            or re.search(rf"\b{re.escape(field)}\s*:", preceding_body)
+        )
+        if not has_self_field:
             errors.append(
                 f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
                 f"walkthrough references `self.{field}` which is absent from the "
@@ -285,6 +318,37 @@ def _check_preceding_snippet_local_parity(
         return
 
     if has_companion_ref:
+        return
+
+    m_macro = _MACRO_CALL_SPAN_RE.match(s)
+    if (
+        m_macro
+        and not wt_has_comp_ref
+        and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
+        and s not in preceding_body
+    ):
+        errors.append(
+            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+            f"walkthrough cites `{s}` which is absent from the "
+            "immediately preceding Rust snippet"
+        )
+        return
+
+    if (
+        _PASCAL_TYPE_SPAN_RE.match(s)
+        and not wt_has_comp_ref
+        and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
+        and s not in _STD_OR_EXTERNAL_PATH_ROOTS
+        and s not in _IGNORED_WALKTHROUGH_IDENTS
+        and s not in _IGNORED_PASCAL_WALKTHROUGH_TERMS
+        and s not in preceding_idents
+        and re.search(r"\b(?:struct|enum|trait)\s+[A-Z]", preceding_body)
+    ):
+        errors.append(
+            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+            f"walkthrough references type `{s}` which is absent from the "
+            "immediately preceding Rust snippet"
+        )
         return
 
     m_qerr = _QUOTED_ERROR_LITERAL_RE.match(s) or (
@@ -306,11 +370,18 @@ def _check_preceding_snippet_local_parity(
 
     m_call = _BARE_CALL_SPAN_RE.match(s)
     if m_call:
-        fn_name = m_call.group(1)
-        if (
+        fn_name, call_args = m_call.group(1), m_call.group(2).strip()
+        is_sig_hint = "self" in call_args or "," in call_args or ":" in call_args
+        check_local = fn_name in _LOCAL_METHOD_CALL_NAMES or (
             fn_name not in _IGNORED_WALKTHROUGH_IDENTS
             and fn_name not in _ARITH_HELPER_IDENTS
+            and fn_name not in _IGNORED_CALL_HELPER_NAMES
             and fn_name != "main"
+            and not is_sig_hint
+        )
+        if (
+            check_local
+            and not _EXAMPLE_PREFIX_RE.search(raw[:match_start])
             and not re.search(rf"\b{re.escape(fn_name)}\s*\(", preceding_body)
         ):
             errors.append(

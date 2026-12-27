@@ -34,7 +34,24 @@ class IntraLevelConceptRule:
     allowlisted_files: FrozenSet[str] = frozenset()
 
 
+# Lessons 2.6 and 2.6b introduce `mod` + `pub` + `mod sealed` from first principles
+# specifically to teach sealed typestate encapsulation (enforced by typestate_compliance.py).
+LEVEL_02_SEALED_TYPESTATE_ALLOWLIST: FrozenSet[str] = frozenset(
+    {
+        "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
+        "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+    }
+)
+
+
 INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
+    IntraLevelConceptRule(
+        name="level-01-compound-assignment",
+        level=1,
+        introducing_lesson_file="02-functions-and-control-flow.md",
+        pattern=re.compile(r"(?:\+=|-=|\*=|/=|%=)"),
+        description="compound assignment operator `{match}`",
+    ),
     IntraLevelConceptRule(
         name="level-02-cow",
         level=2,
@@ -98,20 +115,27 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         description="iterator adapter `{match}`",
     ),
     ConceptRule(
-        name="use-imports",
+        name="format-macro",
         introducing_level=2,
+        pattern=re.compile(r"\bformat!"),
+        description="`format!` macro `{match}`",
+    ),
+    ConceptRule(
+        name="use-imports",
+        introducing_level=3,
         pattern=re.compile(r"\buse\s+[a-zA-Z_:]"),
         description="`use` import `{match}`",
     ),
     ConceptRule(
         name="pub-visibility",
-        introducing_level=2,
+        introducing_level=3,
         pattern=re.compile(r"\bpub\b"),
         description="`pub` visibility modifier `{match}`",
+        allowlisted_files=LEVEL_02_SEALED_TYPESTATE_ALLOWLIST,
     ),
     ConceptRule(
         name="assert-macros",
-        introducing_level=2,
+        introducing_level=3,
         pattern=re.compile(r"\bassert(?:_eq|_ne)?!"),
         description="assertion macro `{match}`",
     ),
@@ -120,6 +144,7 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=3,
         pattern=re.compile(r"\bmod\s+\w+"),
         description="module declaration `{match}`",
+        allowlisted_files=LEVEL_02_SEALED_TYPESTATE_ALLOWLIST,
     ),
     ConceptRule(
         name="test-attributes",

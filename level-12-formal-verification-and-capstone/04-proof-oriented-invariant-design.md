@@ -158,8 +158,12 @@ mod core_quota {
         pub fn new(limit: u32) -> Self {
             Self { used: 0, limit }
         }
+        pub fn bounds(&self) -> (u32, u32) {
+            (self.used, self.limit)
+        }
     }
 }
+assert_eq!(core_quota::QuotaState::new(100).bounds(), (0, 100));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -279,20 +283,19 @@ assert_eq!(quota::NonZeroQuota::new(100).unwrap().consume(40).map(|x| x.remainin
 
 ```rust
 mod interval {
-    #[derive(Debug, PartialEq)]
     pub struct ClosedInterval {
         lo: u32,
         hi: u32,
     }
-    impl ClosedInterval {
-        pub fn new(lo: u32, hi: u32) -> Option<Self> {
-            (lo <= hi).then_some(Self { lo, hi })
-        }
-        pub fn span(&self) -> u32 {
-            self.hi - self.lo
-        }
+    pub fn new(lo: u32, hi: u32) -> Option<ClosedInterval> {
+        (lo <= hi).then_some(ClosedInterval { lo, hi })
+    }
+    pub fn span(iv: &ClosedInterval) -> u32 {
+        iv.hi - iv.lo
     }
 }
+assert!(interval::new(10, 5).is_none());
+assert_eq!(interval::span(&interval::new(10, 25).unwrap()), 15);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -386,14 +389,19 @@ pub mod handshake {
 
 ```rust
 #![no_std]
-use core::marker::PhantomData;
-pub struct Authenticated(());
-pub struct Session<P> {
-    sid: u64,
-    nonce: u64,
-    _phase: PhantomData<fn() -> P>,
+pub mod handshake {
+    mod sealed { pub trait Sealed {} }
+    pub trait Phase: sealed::Sealed {}
+    pub struct Authenticated(());
+    impl sealed::Sealed for Authenticated {}
+    impl Phase for Authenticated {}
+    pub struct Session<P: Phase> {
+        _sid: u64,
+        _nonce: u64,
+        _phase: core::marker::PhantomData<fn() -> P>,
+    }
 }
-const _: () = assert!(core::mem::size_of::<Session<Authenticated>>() == 16);
+const _: () = assert!(core::mem::size_of::<handshake::Session<handshake::Authenticated>>() == 16);
 ```
 
 **شرح خطوةً بخطوة:**

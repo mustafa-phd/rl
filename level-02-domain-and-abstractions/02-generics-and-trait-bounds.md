@@ -63,19 +63,19 @@ inspect(&42);
 **كود قصير:** نجمع الدوال الافتراضية والاشتقاق التلقائي مع التطبيق الشامل في مثال واحد قابل للتشغيل:
 
 ```rust
-use std::fmt::Debug;
 trait AuditLog {
     fn log_line(&self) -> String;
 }
-impl<T: Debug> AuditLog for T {
+impl<T: std::fmt::Debug> AuditLog for T {
     fn log_line(&self) -> String {
         format!("audit :: {self:?}")
     }
 }
 #[derive(Debug)]
 struct Alert(&'static str);
-println!("{}", Alert("disk_full").log_line());
-// audit :: Alert("disk_full")
+let alert = Alert("disk_full");
+println!("{} | raw={}", alert.log_line(), alert.0);
+// audit :: Alert("disk_full") | raw=disk_full
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -131,7 +131,6 @@ impl<const N: usize> VecN<N> {
 }
 
 let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
-assert_eq!(d.vals, [4.0, 6.0]);
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
 ```
@@ -172,12 +171,10 @@ let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<2>`, found `VecN<3>
 - **جملة `where`:** تنقل القيود المركّبة تحت التوقيع لإبقاء رأس الدالة مقروءًا:
 
 ```rust
-use std::fmt::{Debug, Display};
-
 fn log_if_present<T, U>(first: &T, second: Option<U>)
 where
-    T: Display + Clone,
-    Option<U>: Debug,
+    T: std::fmt::Display + Clone,
+    Option<U>: std::fmt::Debug,
 {
     println!("first={first} | second={second:?}");
 }
@@ -224,10 +221,8 @@ println!("port={port} | empty_len={}", empty.len());
 تشترط صيغة `-> impl Display` أن تعيد جميع فروع الدالة نوعًا ملموسًا واحدًا، وإلا فشل التطابق بين فروع `if`/`else`:
 
 ```rust
-use std::fmt::Display;
-
 // ❌ RPIT ليس dyn Trait؛ يجب أن يكون هناك نوع ملموس واحد فقط!
-fn pick(flag: bool) -> impl Display {
+fn pick(flag: bool) -> impl std::fmt::Display {
     if flag { 42i32 } else { "text" } // E0308: mismatched types (`i32` vs `&str`)
 }
 println!("{}", pick(true));
@@ -240,9 +235,7 @@ println!("{}", pick(true));
 في **Rust 2024** تلتقط صيغة `-> impl Trait` جميع معاملات النوع والعمر في توقيع الدالة افتراضيًا؛ فإذا أعدت قيمة مملوكة لا تعتمد فعليًا على مرجع `_ctx: &str`، أخبر المترجم صراحةً عبر **`+ use<T>`** ليسمح بتعديل `ctx` فورًا:
 
 ```rust
-use std::fmt::Display;
-
-fn make_owned_label<T: Display>(value: T, _ctx: &str) -> impl Display + use<T> {
+fn make_owned_label<T: std::fmt::Display>(value: T, _ctx: &str) -> impl std::fmt::Display + use<T> {
     value
 }
 
@@ -276,11 +269,10 @@ println!("{ctx} -> {label}");
 في مثال `parse_bind_addr` من [الدرس 2.1](01-structs-enums-and-adts.md)، يستدعي المعامل **`?`** الآن دالة `From::from` تلقائيًا لتحويل `ParseIntError` إلى `ConfigError::BadPort`:
 
 ```rust
-use std::num::ParseIntError;
 #[derive(Debug, PartialEq)]
-enum ConfigError { MissingDelimiter, BadPort(ParseIntError) }
-impl From<ParseIntError> for ConfigError {
-    fn from(err: ParseIntError) -> Self {
+enum ConfigError { MissingDelimiter, BadPort(std::num::ParseIntError) }
+impl From<std::num::ParseIntError> for ConfigError {
+    fn from(err: std::num::ParseIntError) -> Self {
         Self::BadPort(err)
     }
 }
@@ -393,11 +385,9 @@ println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 
 لضمان التماسك (`Coherence`)، لا يمكنك كتابة `impl Trait for Type` إلا إذا كانت السمة أو النوع (أو كلاهما) معرّفة داخل حزمتك الحالية. لتطبيق سمة خارجية مثل `Display` على نوع خارجي مثل `Vec<String>`، غلّفه بنمط **`Newtype`**:
 
 ```rust
-use std::fmt;
-
 struct DisplayList(Vec<String>);
-impl fmt::Display for DisplayList {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for DisplayList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "[{}]", self.0.join(", "))
     }
 }

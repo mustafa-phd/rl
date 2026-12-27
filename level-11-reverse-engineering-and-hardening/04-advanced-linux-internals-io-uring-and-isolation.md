@@ -210,15 +210,14 @@ struct ContainerQuota {
     mem_used: u64,
     pids_used: u32,
 }
-impl ContainerQuota {
-    fn reserve(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
-        let m = self.mem_used.checked_add(kb).filter(|&t| t <= self.mem_max).ok_or("ENOMEM")?;
-        let p = self.pids_used.checked_add(tasks)
-            .filter(|&t| t <= self.pids_max).ok_or("EAGAIN")?;
-        (self.mem_used, self.pids_used) = (m, p);
-        Ok(())
-    }
+fn reserve(q: &mut ContainerQuota, kb: u64, tasks: u32) -> Result<(), &'static str> {
+    let m = q.mem_used.checked_add(kb).filter(|&t| t <= q.mem_max).ok_or("ENOMEM")?;
+    let p = q.pids_used.checked_add(tasks).filter(|&t| t <= q.pids_max).ok_or("EAGAIN")?;
+    (q.mem_used, q.pids_used) = (m, p);
+    Ok(())
 }
+let mut q = ContainerQuota { mem_max: 10240, pids_max: 4, mem_used: 8192, pids_used: 1 };
+assert!(reserve(&mut q, 1024, u32::MAX).is_err() && q.mem_used == 8192);
 ```
 
 **شرح خطوةً بخطوة:**
@@ -283,16 +282,17 @@ struct CgroupV2 {
     mem_max_kb: u64,
     mem_used_kb: u64,
 }
-impl CgroupV2 {
-    fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
-        self.mem_used_kb = self.mem_used_kb.checked_add(kb)
-            .filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM")?;
-        Ok(())
-    }
-    fn release(&mut self, kb: u64) {
-        self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
-    }
+fn try_alloc(cg: &mut CgroupV2, kb: u64) -> Result<(), &'static str> {
+    cg.mem_used_kb = cg.mem_used_kb.checked_add(kb)
+        .filter(|&t| t <= cg.mem_max_kb).ok_or("ENOMEM")?;
+    Ok(())
 }
+fn release(cg: &mut CgroupV2, kb: u64) {
+    cg.mem_used_kb = cg.mem_used_kb.saturating_sub(kb);
+}
+let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
+release(&mut cg, 50);
+assert!(try_alloc(&mut cg, 30).is_ok() && cg.mem_used_kb == 60);
 ```
 
 **شرح خطوةً بخطوة:**

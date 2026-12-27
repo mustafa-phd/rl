@@ -159,7 +159,6 @@ println!("bounded stack backpressure verified");
 يمثّل المثال التالي نواة الحالة الموحّدة: قفل واحد يحرس قائمة الخانات الحرة والطابور معًا، ويرفض عند الامتلاء دون حجز أي خانة:
 
 ```rust
-#![forbid(unsafe_code)]
 use std::sync::Mutex;
 struct UnifiedState {
     free_slots: Vec<u8>,
@@ -173,6 +172,8 @@ fn try_enqueue(state: &Mutex<UnifiedState>, seq: u8) -> Result<(), &'static str>
     g.queue.push(seq);
     Ok(())
 }
+let st = Mutex::new(UnifiedState { free_slots: vec![1, 2], queue: vec![], cap: 1 });
+assert_eq!((try_enqueue(&st, 9), try_enqueue(&st, 10)), (Ok(()), Err("full")));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -324,49 +325,49 @@ pub mod capstone_gate {
 }
 ```
 
-ثانيًا نغلق المصادقة بملكية الخادم للسرّ في `ServerGate::verify` بمقارنة ثابتة الزمن تنقل `Order<Pending>` إلى `Order<Authorized>` وترفض الوسم الصفري `&[0u8; 32]` والمزوَّر:
+ثانيًا نغلق المصادقة بملكية الخادم للسرّ في `gate::verify` داخل وحدة مختومة بـ `mod sealed` مع مقارنة ثابتة الزمن تُصدر `Order<Authorized>` وترفض الوسم الصفري `&[0u8; 32]` والمزوَّر `&[0xFF; 32]`:
 
 ```rust
-#![forbid(unsafe_code)]
-struct Pending;
-struct Authorized;
-struct Order<S> {
-    seq: u64,
-    amt: u32,
-    s: S,
-}
-struct ServerGate([u8; 32]);
-impl ServerGate {
-    fn verify(&self, o: Order<Pending>, t: &[u8]) -> Result<Order<Authorized>, Order<Pending>> {
-        let d = [self.0[0] ^ o.seq as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
-        (t.len() == 32 && d == 0).then(|| Order { seq: o.seq, amt: o.amt, s: Authorized }).ok_or(o)
+mod gate {
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Authorized(());
+    impl sealed::Sealed for Authorized {}
+    impl State for Authorized {}
+    pub struct Order<S: State>(core::marker::PhantomData<fn() -> S>);
+    pub fn verify(key: [u8; 32], seq: u64, t: &[u8]) -> Result<Order<Authorized>, &'static str> {
+        let d = [key[0] ^ seq as u8; 32].iter().zip(t).fold(0, |a, (e, b)| a | (e ^ b));
+        (t.len() == 32 && d == 0).then(|| Order(core::marker::PhantomData)).ok_or("bad_tag")
     }
 }
+let (k, good) = ([0x42u8; 32], [0x42u8 ^ 1; 32]);
+assert!(gate::verify(k, 1, &[0; 32]).is_err() && gate::verify(k, 1, &[0xFF; 32]).is_err());
+assert!(gate::verify(k, 1, &good).is_ok());
 ```
 
-ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل وسقف الحصة بـ `checked_add` والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_full`):
+ثالثًا تشترط نواة التسوية `SettlementCore::settle` أمرًا مفوَّضًا `Order<Authorized>`، وتفرض رتابة التسلسل (`replay`) وسقف الحصة بـ `checked_add` (`quota`) والرفض المغلق على الفشل عند امتلاء سجل التدقيق (`audit_full`):
 
 ```rust
 struct Authorized;
 struct Order<S>(S);
-struct SettlementCore {
-  used: u32,
-  last_seq: u64,
-}
+struct SettlementCore { state: (u32, u64) }
 impl SettlementCore {
-  fn settle(&mut self, _o: Order<Authorized>, s: u64, a: u32, c: &mut usize) -> Result<u32, &str> {
-    if s <= self.last_seq { return Err("replay"); }
-    let next = self.used.checked_add(a).filter(|&u| u <= 100).ok_or("quota")?;
-    *c = c.checked_sub(1).ok_or("audit_full")?;
-    (self.used, self.last_seq) = (next, s);
-    Ok(next)
-  }
+    fn settle(&mut self, _: Order<Authorized>, s: u64, a: u32, c: &mut usize) -> Result<u32, &str> {
+        if s <= self.state.1 { return Err("replay"); }
+        let next = self.state.0.checked_add(a).filter(|&u| u <= 100).ok_or("quota")?;
+        *c = c.checked_sub(1).ok_or("audit_full")?;
+        self.state = (next, s);
+        Ok(next)
+    }
 }
+let (mut core, mut cap) = (SettlementCore { state: (0, 0) }, 1);
+assert_eq!(core.settle(Order(Authorized), 1, 60, &mut cap), Ok(60));
+assert_eq!(core.settle(Order(Authorized), 2, 10, &mut cap), Err("audit_full"));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تغلق `mod capstone_gate` و `mod sealed` والسمة `State` علامتَي `Pending(())` و `Authorized(())`، ويثبت التحقّق الثابت أن `Order<Authorized>` مع `PhantomData<fn() -> S>` صفري الحجم (`0` بايت).
-2. يمنع `ServerGate::verify` العمى المنطقي لأن المفتاح خاص بالخادم، فيرفض الوسم الصفري `&[0u8; 32]` والمزوَّر `&[0xFF; 32]` بمقارنة ثابتة الزمن قبل الانتقال من `Order<Pending>` إلى `Order<Authorized>`.
+2. تغلق `gate::verify` إصدار `Order<Authorized>` داخل `mod gate` بـ `mod sealed`، وتثبت التوكيدات رفض الوسم الصفري `&[0; 32]` والمزوَّر `&[0xFF; 32]` وقبول الوسم السليم `good`.
 3. لا تقبل `SettlementCore::settle` إلا `Order<Authorized>`، وتفحص الرتابة (`replay`) وسقف الحصة عبر `checked_add` (`quota`) وسقف سجل التدقيق (`audit_full`) قبل لمس أي حقل، فيُحفظ الثابت ذريًا دون تعديل جزئي.
 </details>
 

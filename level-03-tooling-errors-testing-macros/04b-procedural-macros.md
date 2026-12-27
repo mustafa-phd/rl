@@ -207,9 +207,15 @@ impl Parse for RouteEntry {
 
 ```rust
 // [خارجي: يتبع المثال السابق مع syn::punctuated::Punctuated]
-use syn::{parse::{Parse, ParseStream}, punctuated::Punctuated, Token};
+use syn::{parse::{Parse, ParseStream}, punctuated::Punctuated, Ident, LitStr, Token};
 
-struct RouteTable(Punctuated<RouteEntry, Token![;]>);
+pub struct RouteEntry(pub Ident, pub LitStr);
+impl Parse for RouteEntry {
+    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self(i.parse()?, i.parse()?))
+    }
+}
+pub struct RouteTable(pub Punctuated<RouteEntry, Token![;]>);
 impl Parse for RouteTable {
     fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
         Ok(Self(Punctuated::parse_terminated(i)?))
@@ -230,19 +236,19 @@ impl Parse for RouteTable {
 **كود قصير:**
 
 ```rust
-// [خارجي: proc-macro = true مع syn و quote؛ يستخدم RouteEntry المعرّف أعلاه]
-use quote::quote;
-
-fn build_route_arm(entry: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> {
-    let m = entry.method.to_string();
+// [خارجي: proc-macro = true مع syn و quote]
+pub struct RouteEntry {
+    pub method: syn::Ident,
+    pub path: syn::LitStr,
+    pub handler: syn::Ident,
+}
+pub fn build_route_arm(e: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> {
+    let (m, p, h) = (e.method.to_string(), &e.path, &e.handler);
     if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-        return Err(syn::Error::new_spanned(&entry.method, "طريقة غير مدعومة"));
+        return Err(syn::Error::new_spanned(&e.method, "طريقة غير مدعومة"));
     }
-    if !entry.path.value().starts_with('/') {
-        return Err(syn::Error::new_spanned(&entry.path, "المسار يجب أن يبدأ بـ '/'"));
-    }
-    let (path, target) = (&entry.path, &entry.handler);
-    Ok(quote! { (#m, #path) => ::core::option::Option::Some(#target), })
+    if !e.path.value().starts_with('/') { return Err(syn::Error::new_spanned(&e.path, "bad /")); }
+    Ok(quote::quote! { (#m, #p) => ::core::option::Option::Some(#h), })
 }
 ```
 
@@ -277,23 +283,25 @@ impl Parse for RouteEntry {
 ثم يجمع الماكرو `route_table!` البنود المحلَّلة عبر `Punctuated::parse_terminated` ويولّد إغلاق التوجيه بـ `quote::quote!`:
 
 ```rust
-// [خارجي: تابع — proc-macro = true مع syn ("full") و quote و RouteEntry أعلاه]
-use syn::{parse::Parser, punctuated::Punctuated, Token};
-
+// [خارجي: proc-macro = true مع syn ("full") و quote]
+use syn::{parse::{ParseStream, Parser}, punctuated::Punctuated, Ident, LitStr, Token};
+fn parse_route(i: ParseStream<'_>) -> syn::Result<(String, LitStr, Ident)> {
+    let (m, p, _) = (i.parse::<Ident>()?.to_string(), i.parse()?, i.parse::<Token![=>]>()?);
+    Ok((m, p, i.parse()?))
+}
 #[proc_macro]
 pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    Punctuated::<RouteEntry, Token![;]>::parse_terminated.parse(input).map(|es| {
-        let arms = es.iter().map(|RouteEntry { method, path, handler }| {
-            quote::quote! { (#method, #path) => Some(#handler), }
-        });
+    let f = |i: ParseStream<'_>| Punctuated::<_, Token![;]>::parse_terminated_with(i, parse_route);
+    f.parse(input).map(|es| {
+        let arms = es.iter().map(|(m, p, h)| quote::quote! { (#m, #p) => Some(#h), });
         quote::quote! { |m: &str, p: &str| match (m, p) { #(#arms)* _ => None } }
     }).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يعرّف المقطع نوعًا محليًا `RouteEntry { method, path, handler }` ينفّذ `Parse` لقراءة الطريقة والمسار والفاصل `=>` واسم المعالج، ثم يستخدم `Punctuated::<RouteEntry, Token![;]>::parse_terminated` مع `Parser::parse` لتحليل قائمة المسارات وإعادة `syn::Error::into_compile_error` فورًا عند أي خطأ نحوي بدل الذعر.
-2. يحوّل كل `RouteEntry { method, path, handler }` عبر `quote::quote!` إلى ذراع مطابقة `(#method, #path) => Some(#handler),` جاهزة للإدراج في التوجيه النهائي.
+1. تقرأ الدالة `parse_route` الطريقة والمسار والفاصل `=>` واسم المعالج، ثم يستخدم `route_table` الدالة `Punctuated::parse_terminated_with` مع `Parser::parse` لتحليل قائمة المسارات وإعادة `syn::Error::into_compile_error` فورًا عند أي خطأ نحوي بدل الذعر.
+2. يحوّل كل بند `(m, p, h)` عبر `quote::quote!` إلى ذراع مطابقة `(#m, #p) => Some(#h),` جاهزة للإدراج في التوجيه النهائي.
 3. يولّد `quote::quote!` إغلاق التوجيه `|m: &str, p: &str| match (m, p) { #(#arms)* _ => None }` ويكرّر جميع الأذرع عبر `#(#arms)*`.
 
 ---

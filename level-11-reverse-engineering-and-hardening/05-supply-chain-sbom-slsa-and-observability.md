@@ -347,7 +347,7 @@ cosign verify-blob-attestation \
 أولًا، نُغلق حالات الإصدار (`DraftBundle` و`SignedBundle`) خلف `mod sealed` ونعرّف سياسة البناء `BuildPolicy`:
 
 ```rust
-pub mod release_types {
+pub mod rel {
     mod sealed { pub trait Sealed {} }
     pub trait BundleState: sealed::Sealed {}
     impl<T: sealed::Sealed> BundleState for T {}
@@ -356,12 +356,12 @@ pub mod release_types {
     impl sealed::Sealed for DraftBundle {}
     impl sealed::Sealed for SignedBundle {}
     pub struct ReleaseBundle<S: BundleState>(&'static str, core::marker::PhantomData<fn() -> S>);
-    impl ReleaseBundle<SignedBundle> {
-        pub const fn name(&self) -> &'static str {
-            self.0
-        }
+    pub const SIGNED: ReleaseBundle<SignedBundle> = ReleaseBundle("app", core::marker::PhantomData);
+    pub const fn name(b: &ReleaseBundle<SignedBundle>) -> &'static str {
+        b.0
     }
 }
+assert!(rel::name(&rel::SIGNED) == "app" && size_of::<rel::DraftBundle>() == 0);
 ```
 
 **شرح خطوةً بخطوة:**

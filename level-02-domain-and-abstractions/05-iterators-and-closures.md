@@ -148,9 +148,8 @@ let mut inc_copy = move || {
     count += 1;
     count
 }; // ينسخ count لأن u32: Copy!
-assert_eq!((inc_copy(), count), (1, 0));
-println!("host={} port={} | orig_count={count}", cfg.host, read_port());
-// host=127.0.0.1:tls port=8080 | orig_count=0
+println!("inc={} | orig_count={count} | host={} port={}", inc_copy(), cfg.host, read_port());
+// inc=1 | orig_count=0 | host=127.0.0.1:tls port=8080
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -182,7 +181,7 @@ impl Iterator for StepRange {
         Some(val)
     }
 }
-let nums: Vec<u32> = StepRange { cur: 1, end: 8, step: 2 }.collect();
+println!("{:?}", StepRange { cur: 1, end: 8, step: 2 }.collect::<Vec<u32>>()); // [1, 3, 5, 7]
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -252,11 +251,11 @@ let parsed: Result<Vec<u16>, _> = raw
         s.parse::<u16>()
     })
     .collect::<Result<Vec<_>, _>>();
-assert!(parsed.is_err() && evaluated == 3); // توقف عند "bad" ولم يلمس "8080"
-assert_eq!(
-    ["80", "443"].iter().map(|s| s.parse::<u16>()).collect::<Result<Vec<_>, _>>(),
-    Ok(vec![80, 443]),
-);
+println!("is_err={} | evaluated={evaluated}", parsed.is_err()); // توقف عند "bad" ولم يلمس "8080"
+// is_err=true | evaluated=3
+let ok: Result<Vec<u16>, _> = ["80", "443"].iter().map(|s| s.parse::<u16>()).collect();
+println!("ok={ok:?}");
+// ok=Ok([80, 443])
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -363,7 +362,7 @@ fn make_offset(delta: u32) -> impl Fn(u32) -> u32 {
     move |x| x + delta
 }
 let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
-assert_eq!(out, vec![13, 12, 11]);
+println!("out={out:?}"); // out=[13, 12, 11]
 ```
 </details>
 

@@ -163,25 +163,48 @@ for i in 0..3 {
 **التشبيه:** **`StackBuf<const N>`** يشبه **مفكرة جيب بحجم ثابت `N` ورقة**: سريعة جدًا لأنها في يدك مباشرةً (المكدّس) ولا تحتاج الذهاب للمستودع (الكومة)، وتعيد خطأ فوريًا عند الامتلاء؛ ويتوقف التشبيه عند الأحجام الكبيرة (عشرات الكيلوبايت) حيث يهدّد المكدّس بـ `Stack Overflow`.
 
 ```rust
-#![forbid(unsafe_code)]
-struct StackBuf<const N: usize>([u8; N], usize);
+struct StackBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
 impl<const N: usize> StackBuf<N> {
     fn push_str(&mut self, s: &str) -> bool {
         let b = s.as_bytes();
-        if self.1 + b.len() > N { return false; }
-        self.0[self.1..self.1 + b.len()].copy_from_slice(b);
-        self.1 += b.len();
+        if self.len + b.len() > N { return false; }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
         true
     }
 }
-let mut key = StackBuf([0u8; 32], 0);
-assert!(key.push_str("req:42:ok") && &key.0[..key.1] == b"req:42:ok");
+let mut key = StackBuf { buf: [0u8; 32], len: 0 };
+assert!(key.push_str("req:42:ok") && &key.buf[..key.len] == b"req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
 1. يثبّت الثابت المعمّم `const N: usize` حجم المصفوفة `[u8; N]` على المكدّس وقت الترجمة.
 2. تفحص `push_str` السعة ثم تنسخ البايتات وتزيد `self.len` بصفر تخصيصات Heap.
-3. تُعيد `as_str()` شريحة `&str` للجزء المكتوب فقط. *(التنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه).*
+
+ولقراءة الجزء المكتوب فقط كشريحة نصية `&str` نضيف الدالة **`as_str(&self) -> &str`** *(التنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه)*:
+
+```rust
+struct StackBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+impl<const N: usize> StackBuf<N> {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap()
+    }
+}
+let mut buf = [0u8; 32];
+buf[..9].copy_from_slice(b"req:42:ok");
+let key = StackBuf { buf, len: 9 };
+assert_eq!(key.as_str(), "req:42:ok");
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `std::str::from_utf8(&self.buf[..self.len])` صلاحية البايتات المكتوبة فقط على المكدّس.
+2. تُعيد `as_str()` شريحة `&str` للجزء المكتوب فقط `..self.len` بصفر تخصيصات كومة.
 
 ### ب. مخصّص الساحة (`BumpArena`): تخصيص متزامن عبر `&self` وإعادة ضبط عبر `&mut self`
 
@@ -467,26 +490,26 @@ assert_eq!(sum_u64_ilp4(&data), 5050);
 لإتاحة ماكرو `write!(&mut key, ...)` مباشرةً فوق مخزن المكدّس بصفر تخصيصات، نطبّق سمة `std::fmt::Write`:
 
 ```rust
-#![forbid(unsafe_code)]
 use std::fmt::{self, Write};
-struct StackBuf<const N: usize>([u8; N], usize);
+struct StackBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
 impl<const N: usize> Write for StackBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
-        if self.1 + bytes.len() > N { return Err(fmt::Error); }
-        self.0[self.1..self.1 + bytes.len()].copy_from_slice(bytes);
-        self.1 += bytes.len();
+        if self.len + s.len() > N { return Err(fmt::Error); }
+        self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
+        self.len += s.len();
         Ok(())
     }
 }
-let mut key = StackBuf([0u8; 32], 0);
-write!(&mut key, "req:{}:ok", 42).unwrap();
-assert_eq!(std::str::from_utf8(&key.0[..key.1]).unwrap(), "req:42:ok");
+let mut key = StackBuf { buf: [0u8; 32], len: 0 };
+assert!(write!(&mut key, "req:{}:ok", 42).is_ok() && &key.buf[..key.len] == b"req:42:ok");
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `write_str` ألا يتجاوز `self.len + bytes.len()` السعة الثابتة `N` فترجع `Err(fmt::Error)` بأمان عند الامتلاء.
-2. تنسخ البايتات إلى المصفوفة الداخلية على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
+1. تفحص `write_str` ألا يتجاوز `self.len + s.len()` السعة الثابتة `N` فترجع `Err(fmt::Error)` بأمان عند الامتلاء.
+2. تنسخ البايتات إلى المصفوفة الداخلية `self.buf` على المكدّس وتحدّث `self.len` بصفر تخصيصات كومة.
 3. يتيح تطبيق `std::fmt::Write` استخدام ماكرو `write!(&mut key, "req:{}:ok", 42)` مباشرةً فوق المخزن المكدّسي.
 
 ### 5. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة

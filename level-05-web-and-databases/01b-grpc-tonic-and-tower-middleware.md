@@ -403,35 +403,22 @@ struct Gate {
     active: usize,
     max: usize,
 }
-impl Gate {
-    fn new() -> Self {
-        Self { active: 0, max: 1 }
-    }
-    fn enter(&mut self) -> usize {
-        if self.active >= self.max { return 0; }
-        self.active += 1;
-        1
-    }
+fn enter(g: &mut Gate) -> usize {
+    if g.active >= g.max { return 0; }
+    g.active += 1;
+    1
 }
-let (mut ga, mut gb, mut srv) = (Gate::new(), Gate::new(), Gate::new());
+let mut ga = Gate { active: 0, max: 1 };
+let mut gb = Gate { active: 0, max: 1 };
+let mut srv = Gate { active: 0, max: 1 };
+let (per_route, server_wide) = (enter(&mut ga) + enter(&mut gb), enter(&mut srv) + enter(&mut srv));
+println!("per_route={per_route} | server_wide={server_wide}"); // per_route=2 | server_wide=1
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يحتفظ الهيكل `Gate` بعدّاد الطلبات النشطة `active` والسقف الأقصى `max`، وتُعيد `Gate::new()` بوابةً بسقف `1`.
-2. تفحص `Gate::enter` الشرط `self.active >= self.max` فترفض الدخول (`0`) عند بلوغ الحد وإلا ترفع العدّاد وتُعيد `1`.
-
-وعند استدعاء `ga.enter() + gb.enter()` مقارنةً بـ `srv.enter() + srv.enter()`، تسجّل البوابتان المنفصلتان `2` بينما توقف البوابة المشتركة الطلب الثاني عند `1`:
-
-```rust
-let (per_route, server_wide) = (1usize + 1, 1usize);
-println!("per_route={per_route} | server_wide={server_wide}");
-// per_route=2 | server_wide=1
-```
-
-**ما يحدث خطوة خطوة:**
-1. تلفّ `build_server_wide_app` كامل `router` من الخارج عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router)` ليخضع `/a` و`/b` لبوابة واحدة.
-2. في محاكاة `Gate::enter`، تنجح البوابتان المنفصلتان `ga` و`gb` معًا فيسجّل `per_route=2` رغم أن `max=1`.
-3. أما البوابة المشتركة `srv` فتسمح بدخول الطلب الأول وترفض الثاني فورًا (`server_wide=1`).
+1. يحتفظ الهيكل `Gate` بعدّاد الطلبات النشطة والسقف الأقصى (`max=1`)، وترفض `Gate::enter` الدخول (`0`) عند بلوغ الحد وإلا ترفع العدّاد وتُعيد `1`.
+2. في محاكاة `Gate::enter`، تنجح البوابتان المنفصلتان `ga` و`gb` معًا فيسجّل `per_route=2` رغم أن السقف `1`.
+3. أما البوابة المشتركة `srv` فتسمح بدخول الطلب الأول وترفض الثاني فورًا (`server_wide=1`)، تمامًا كما تلفّ `build_server_wide_app` كامل `router` ببوابة `ConcurrencyLimitLayer::new(1)` واحدة.
 
 ## مثال عملي: طبقة وسيط تجمع تحديد المعدّل والتتبّع وإعادة المحاولة
 
@@ -582,16 +569,16 @@ mod grpc_limits {
         max_frame: usize,
         max_total: usize,
     }
-    impl GrpcWebDecodeLimits {
-        pub const fn new(f: usize, t: usize) -> Result<Self, &'static str> {
-            if f == 0 || t == 0 || f > 64 << 20 || t > 256 << 20 { return Err("bad limit"); }
-            Ok(Self { max_frame: f, max_total: t })
-        }
-        pub const fn limits(&self) -> (usize, usize) {
-            (self.max_frame, self.max_total)
-        }
+    pub const fn new(f: usize, t: usize) -> Result<GrpcWebDecodeLimits, &'static str> {
+        if f == 0 || t == 0 || f > 64 << 20 || t > 256 << 20 { return Err("bad limit"); }
+        Ok(GrpcWebDecodeLimits { max_frame: f, max_total: t })
+    }
+    pub const fn limits(g: &GrpcWebDecodeLimits) -> (usize, usize) {
+        (g.max_frame, g.max_total)
     }
 }
+assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4096));
+assert!(grpc_limits::new(0, 4096).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**

@@ -203,20 +203,20 @@ assert_eq!(total.load(Acquire), 225);
 
 ```rust
 use std::sync::{Mutex, atomic::{AtomicU64, Ordering::{Relaxed, Release}, fence}};
+#[derive(Default)]
 struct SeqPoint {
     seq: AtomicU64,
     wlock: Mutex<()>,
     x: AtomicU64,
     y: AtomicU64,
 }
-fn write_point(pt: &SeqPoint, x: u64, y: u64) {
-    let _guard = pt.wlock.lock().unwrap();
-    let s = pt.seq.fetch_add(1, Relaxed);
-    fence(Release);
-    pt.x.store(x, Relaxed);
-    pt.y.store(y, Relaxed);
-    pt.seq.store(s.wrapping_add(2), Release);
-}
+let pt = SeqPoint::default();
+let _guard = pt.wlock.lock().unwrap();
+let s = pt.seq.fetch_add(1, Relaxed);
+fence(Release);
+pt.x.store(7, Relaxed);
+pt.y.store(9, Relaxed);
+pt.seq.store(s.wrapping_add(2), Release);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -227,20 +227,20 @@ fn write_point(pt: &SeqPoint, x: u64, y: u64) {
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}, fence};
+#[derive(Default)]
 struct SeqPoint {
     seq: AtomicU64,
     x: AtomicU64,
     y: AtomicU64,
 }
-fn read_point(pt: &SeqPoint) -> (u64, u64) {
-    loop {
-        let s1 = pt.seq.load(Acquire);
-        if s1 & 1 == 1 { std::hint::spin_loop() } else {
-            let xy = (pt.x.load(Relaxed), pt.y.load(Relaxed));
-            fence(Acquire);
-            if pt.seq.load(Relaxed) == s1 { return xy; } }
-    }
-}
+let pt = SeqPoint::default();
+assert_eq!(loop {
+    let s1 = pt.seq.load(Acquire);
+    if s1 & 1 == 1 { std::hint::spin_loop() } else {
+        let pair = (pt.x.load(Relaxed), pt.y.load(Relaxed));
+        fence(Acquire);
+        if pt.seq.load(Relaxed) == s1 { break pair; } }
+}, (0, 0));
 ```
 
 **ما يحدث خطوة خطوة:**

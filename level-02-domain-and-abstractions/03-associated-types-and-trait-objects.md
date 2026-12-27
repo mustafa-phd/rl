@@ -58,7 +58,8 @@ impl TryFrom<u16> for ValidPort {
     }
 }
 
-assert_eq!(ValidPort::try_from(8080), Ok(ValidPort(8080)));
+println!("ok={:?}", ValidPort::try_from(8080));
+// ok=Ok(ValidPort(8080))
 println!("bad={:?}", ValidPort::try_from(80));
 // bad=Err("port must be >= 1024")
 ```
@@ -75,20 +76,19 @@ println!("bad={:?}", ValidPort::try_from(80));
 trait RawCodec {
     fn encode(&self) -> u16;
 }
-trait TextCodec {
-    fn encode(&self) -> String;
-}
 struct Token(u16);
 impl RawCodec for Token {
     fn encode(&self) -> u16 {
         self.0
     }
 }
+println!("raw={}", <Token as RawCodec>::encode(&Token(7)));
+// raw=7
 ```
 
 **ما يحدث خطوة خطوة:**
-1. نعرّف السمتين `RawCodec` و`TextCodec` بدالتين تحملان الاسم نفسه `encode` ولكن بنوعي إرجاع مختلفين.
-2. نطبّق `RawCodec` على `Token` لإرجاع القيمة العددية `self.0`.
+1. نعرّف السمة `RawCodec` بدالة `encode` ثم نطبّقها على `Token` لإرجاع القيمة العددية `self.0`.
+2. نستخدم الصيغة المؤهلة بالكامل `<Token as RawCodec>::encode(&Token(7))` لتحديد تنفيذ السمة صراحةً.
 
 ثم نطبّق `TextCodec` على `Token` نفسه ونفصل بين الاستدعاءين بصيغة التحديد الكامل **`<Token as Trait>::encode`**:
 
@@ -107,7 +107,7 @@ impl TextCodec for Token {
         format!("T{}", self.0)
     }
 }
-assert_eq!((Token(7).encode(), <Token as TextCodec>::encode(&Token(7))), (7, "T7".into()));
+println!("{} | {}", Token(7).encode(), <Token as TextCodec>::encode(&Token(7))); // 7 | T7
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -165,7 +165,8 @@ impl Hasher for XorHash {
         acc
     }
 }
-assert_eq!(XorHash.digest(b"aa"), 0);
+println!("xor={}", XorHash.digest(b"aa"));
+// xor=0
 ```
 
 ثم نمرّر شريحةً مختلطة `&[&dyn Hasher]` إلى `hash_all` بحلقة `for` صريحة لتجميع النتائج ديناميكيًا:
@@ -185,12 +186,12 @@ fn hash_all(list: &[&dyn Hasher], d: &[u8]) -> Vec<u64> {
     for h in list { out.push(h.digest(d)); }
     out
 }
-assert_eq!(hash_all(&[&ZeroHash], b"aa"), vec![0]);
+println!("hashes={:?}", hash_all(&[&ZeroHash], b"aa")); // hashes=[0]
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطبّق `XorHash` السمة `Hasher` بحساب `XOR` متراكم على البايتات.
-2. تستقبل `hash_all` شريحةً من كائنات السمات `&[&dyn Hasher]` وتجمع نتائجها ديناميكيًا؛ لأن `'a' ^ 'a' == 0` تعيد `vec![0]`.
+1. يطبّق `ZeroHash` السمة `Hasher` بإرجاع `0` كقيمة تجزئة ثابتة لتبسيط عرض الإرسال الديناميكي.
+2. تستقبل `hash_all` شريحةً من كائنات السمات `&[&dyn Hasher]` وتجمع نتائجها ديناميكيًا لتعيد `[0]`.
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 
@@ -309,7 +310,6 @@ println!("metric={base:?} val={}", detailed.value());
 ما حجم `&dyn Hasher` مقارنة بـ `&XorHash` على معمارية 64 بت؟
 
 ```rust
-use std::mem::size_of;
 trait Hasher {
     fn digest(&self) -> u64;
 }
@@ -320,7 +320,11 @@ impl Hasher for XorHash {
     }
 }
 let _ = (&XorHash as &dyn Hasher).digest();
-println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn Hasher>());
+println!(
+    "&XorHash={} | &dyn Hasher={}",
+    std::mem::size_of::<&XorHash>(),
+    std::mem::size_of::<&dyn Hasher>(),
+);
 ```
 
 <details>
@@ -339,10 +343,7 @@ println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn H
 ```rust
 trait AccessRule {
     fn allows(&self, path: &str) -> bool;
-    fn labeled<T: std::fmt::Display>(&self, id: T) -> String
-    where
-        Self: Sized,
-    {
+    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
         format!("rule:{id}")
     }
 }
@@ -352,6 +353,8 @@ impl AccessRule for PrefixRule {
         p.starts_with(self.0)
     }
 }
+let rule = PrefixRule("/api");
+println!("{} | {}", rule.allows("/api/v1"), rule.labeled(1)); // true | rule:1
 ```
 
 ثم نطبّق السمة على `ExactRule` أيضًا ونمرّر الشريحة `&[&dyn AccessRule]` إلى `any_allows` لاختبار مطابقة المسار دون معرفة الأنواع الملموسة وقت الترجمة:
@@ -371,7 +374,7 @@ fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
     for r in rules { matched = matched || r.allows(path); }
     matched
 }
-assert!(any_allows(&[&ExactRule("/ok")], "/ok"));
+println!("allowed={}", any_allows(&[&ExactRule("/ok")], "/ok")); // allowed=true
 ```
 </details>
 

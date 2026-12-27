@@ -36,15 +36,16 @@ println!("eval={}", ast.eval());
 3. بالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
 
 ```rust
-use std::mem::size_of;
-
 #[allow(dead_code)]
 enum FatEvent { Ping(u8), Payload([u8; 256]) }
 #[allow(dead_code)]
 enum LeanEvent { Ping(u8), Payload(Box<[u8; 256]>) }
 
-assert_eq!((size_of::<FatEvent>(), size_of::<LeanEvent>()), (257, 16));
-println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
+println!(
+    "Fat={}B | Lean={}B",
+    std::mem::size_of::<FatEvent>(),
+    std::mem::size_of::<LeanEvent>(),
+);
 // Fat=257B | Lean=16B
 ```
 
@@ -76,15 +77,15 @@ enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive t
 **كود قصير:** نقارن أحجام `Box<i32>` و`Box<[u8]>` و`Vec<u8>` على المكدّس:
 
 ```rust
-use std::mem::size_of;
-
 let boxed_slice: Box<[u8]> = vec![1, 2, 3, 4].into_boxed_slice();
-assert_eq!(size_of::<Box<i32>>(), size_of::<usize>());         // 8B
-assert_eq!(size_of::<Box<[u8]>>(), 2 * size_of::<usize>());    // 16B
-assert_eq!(size_of::<Vec<u8>>(), 3 * size_of::<usize>());      // 24B
-println!("Box<[u8]>={}B | Vec<u8>={}B | len={}",
-    size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len());
-// Box<[u8]>=16B | Vec<u8>=24B | len=4
+println!(
+    "Box<i32>={}B | Box<[u8]>={}B | Vec<u8>={}B | len={}",
+    std::mem::size_of::<Box<i32>>(),
+    std::mem::size_of::<Box<[u8]>>(),
+    std::mem::size_of::<Vec<u8>>(),
+    boxed_slice.len(),
+);
+// Box<i32>=8B | Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -137,12 +138,12 @@ impl std::ops::DerefMut for Guard {
 }
 let mut g = Guard(String::from("ok"));
 g.push('!');
-assert_eq!(g.len(), 3);
+println!("len={}", g.len()); // len=3
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يوفّر تنفيذ `Deref` و `DerefMut` على `Guard` تحويلًا تلقائيًا إلى `String` دون استدعاء `.0` يدويًا.
-2. بفضل هذا التحويل، يعمل `g.push('!')` ثم `g.len()` مباشرة على `Guard` وتتحقق `assert_eq!(g.len(), 3)`.
+2. بفضل هذا التحويل، يعمل `g.push('!')` ثم `g.len()` مباشرة على `Guard` فيطبع `len=3`.
 
 أما سمة **`Drop`** فتُشغَّل تلقائيًا عند خروج القيمة من النطاق (أو مبكرًا عند استدعاء `drop(first)`):
 
@@ -175,17 +176,15 @@ drop(first);
 **كود قصير:** ننشئ مالكَين قويّين ومراقبًا ضعيفًا، ثم نسقط المالكين فنرى `upgrade()` تعيد `None`:
 
 ```rust
-use std::rc::{Rc, Weak};
-
-let root = Rc::new("config-v1");
-let reader = Rc::clone(&root);
-let observer: Weak<&str> = Rc::downgrade(&root);
-assert_eq!((Rc::strong_count(&root), Rc::weak_count(&root)), (2, 1));
-assert_eq!(observer.upgrade().as_deref(), Some(&"config-v1"));
+let root = std::rc::Rc::new("config-v1");
+let reader = std::rc::Rc::clone(&root);
+let observer: std::rc::Weak<&str> = std::rc::Rc::downgrade(&root);
+println!("counts=({}, {}) | up={:?}",
+    std::rc::Rc::strong_count(&root), std::rc::Rc::weak_count(&root), observer.upgrade());
+// counts=(2, 1) | up=Some("config-v1")
 
 drop(reader);
 drop(root);
-assert!(observer.upgrade().is_none());
 println!("upgraded_after_drop={}", observer.upgrade().is_some());
 // upgraded_after_drop=false
 ```
@@ -217,21 +216,20 @@ println!("upgraded_after_drop={}", observer.upgrade().is_some());
 **كود قصير:** نجمع الملكية المشتركة مع التعديل الداخلي وكسر الحلقة المرجعية في شجرة عُقد:
 
 ```rust
-use std::{cell::RefCell, rc::{Rc, Weak}};
 struct Node {
     name: &'static str,
-    parent: RefCell<Weak<Node>>,
-    children: RefCell<Vec<Rc<Node>>>,
+    parent: std::cell::RefCell<std::rc::Weak<Node>>,
+    children: std::cell::RefCell<Vec<std::rc::Rc<Node>>>,
 }
-let parent = Rc::new(Node {
-    name: "root", parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]),
-});
-let child = Rc::new(Node {
-    name: "leaf", parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]),
-});
-parent.children.borrow_mut().push(Rc::clone(&child));
-println!("up={}", child.parent.borrow().upgrade().unwrap().name);
-// up=root
+fn node(name: &'static str, p: std::rc::Weak<Node>) -> std::rc::Rc<Node> {
+    let parent = std::cell::RefCell::new(p);
+    let children = std::cell::RefCell::new(vec![]);
+    std::rc::Rc::new(Node { name, parent, children })
+}
+let parent = node("root", std::rc::Weak::new());
+let child = node("leaf", std::rc::Rc::downgrade(&parent));
+parent.children.borrow_mut().push(std::rc::Rc::clone(&child));
+println!("up={}", child.parent.borrow().upgrade().unwrap().name); // up=root
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -249,21 +247,18 @@ println!("up={}", child.parent.borrow().upgrade().unwrap().name);
 - **`OnceCell<T>`** (مستقرة منذ `1.70`) تُهيَّأ **مرة واحدة فقط** عند أول `get_or_init`، و **`LazyCell<T>`** (مستقرة منذ `1.80`) تُهيَّأ كسولًا عند أول قراءة عبر `*lazy` داخل خيط واحد:
 
 ```rust
-use std::cell::{LazyCell, OnceCell};
-
 fn build_banner() -> String {
     format!("sys-v{}", 2)
 }
 fn init_once() -> String {
     String::from("computed-once")
 }
-let banner: LazyCell<String> = LazyCell::new(build_banner);
-let cached: OnceCell<String> = OnceCell::new();
+let banner: std::cell::LazyCell<String> = std::cell::LazyCell::new(build_banner);
+let cached: std::cell::OnceCell<String> = std::cell::OnceCell::new();
 let v1 = cached.get_or_init(init_once);
 let v2 = cached.get_or_init(build_banner); // لا يُعاد التقييم
-assert_eq!(v1, v2);
-println!("once={v1} | lazy={}", *banner);
-// once=computed-once | lazy=sys-v2
+println!("same={} | once={v1} | lazy={}", v1 == v2, *banner);
+// same=true | once=computed-once | lazy=sys-v2
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -273,20 +268,21 @@ println!("once={v1} | lazy={}", *banner);
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
 
 ```rust
-use std::borrow::Cow;
-
-fn strip_cr<'a>(s: &'a str) -> Cow<'a, str> {
-    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+fn strip_cr<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+    if s.contains('\r') {
+        std::borrow::Cow::Owned(s.replace('\r', ""))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
-fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> Cow<'a, [u8]> {
-    let mut out = Cow::Borrowed(buf);
+fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> std::borrow::Cow<'a, [u8]> {
+    let mut out = std::borrow::Cow::Borrowed(buf);
     for i in 0..buf.len() { if buf[i] > max { out.to_mut()[i] = max; } }
     out
 }
 let clean = strip_cr("safe-line");
 let clamped = clamp_bytes(&[1, 99, 3], 10);
-println!("borrowed={} | clamped={clamped:?}", matches!(clean, Cow::Borrowed(_)));
-// borrowed=true | clamped=[1, 10, 3]
+println!("{:?} {}", clamped, matches!(clean, std::borrow::Cow::Borrowed(_))); // [1, 10, 3] true
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -318,10 +314,9 @@ println!("borrowed={} | clamped={clamped:?}", matches!(clean, Cow::Borrowed(_)))
 في كود التطبيقات اليومي نستخدم **`Cell<T>`** الآمنة بدل التعامل المباشر مع `UnsafeCell<T>`، فحتى الأنواع غير الـ `Copy` مثل `String` يمكن استبدالها واستخراجها بـ `set` و `take` بلا أي خطر `panic!`:
 
 ```rust
-use std::cell::Cell;
 struct RetryBudget {
-    remaining: Cell<u32>,
-    last_reason: Cell<String>,
+    remaining: std::cell::Cell<u32>,
+    last_reason: std::cell::Cell<String>,
 }
 impl RetryBudget {
     fn record(&self, reason: &str) -> u32 {
@@ -331,8 +326,9 @@ impl RetryBudget {
         next
     }
 }
-let b = RetryBudget { remaining: Cell::new(3), last_reason: Cell::new(String::new()) };
-assert_eq!((b.record("timeout"), b.last_reason.take()), (2, String::from("timeout")));
+let rem = std::cell::Cell::new(3);
+let b = RetryBudget { remaining: rem, last_reason: std::cell::Cell::new(String::new()) };
+println!("{} | {}", b.record("timeout"), b.last_reason.take()); // 2 | timeout
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -356,14 +352,13 @@ assert_eq!((b.record("timeout"), b.last_reason.take()), (2, String::from("timeou
 ما قيمة `Rc::strong_count(&a)` في كل سطر طباعة؟
 
 ```rust
-use std::rc::Rc;
-let a = Rc::new(10);
-println!("1) {}", Rc::strong_count(&a));
+let a = std::rc::Rc::new(10);
+println!("1) {}", std::rc::Rc::strong_count(&a));
 {
-    let _b = Rc::clone(&a);
-    println!("2) {}", Rc::strong_count(&a));
+    let _b = std::rc::Rc::clone(&a);
+    println!("2) {}", std::rc::Rc::strong_count(&a));
 }
-println!("3) {}", Rc::strong_count(&a));
+println!("3) {}", std::rc::Rc::strong_count(&a));
 ```
 
 <details>
@@ -384,21 +379,20 @@ println!("3) {}", Rc::strong_count(&a));
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::borrow::Cow;
-
-fn sanitize_log_line(line: &str) -> Cow<'_, str> {
+fn sanitize_log_line(line: &str) -> std::borrow::Cow<'_, str> {
     let mut dirty = false;
     for b in line.bytes() {
         if b.is_ascii_control() { dirty = true; }
     }
-    if !dirty { return Cow::Borrowed(line); }
+    if !dirty { return std::borrow::Cow::Borrowed(line); }
     let mut out = String::with_capacity(line.len());
     for ch in line.chars() { out.push(if ch.is_ascii_control() { ' ' } else { ch }); }
-    Cow::Owned(out)
+    std::borrow::Cow::Owned(out)
 }
 let clean = sanitize_log_line("GET /health 200 OK");
 let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
-assert!(matches!(clean, Cow::Borrowed(_)) && dirty.as_ref() == "user=alice  FAKE=admin [31m");
+println!("borrowed={} | dirty={}", matches!(clean, std::borrow::Cow::Borrowed(_)), dirty);
+// borrowed=true | dirty=user=alice  FAKE=admin [31m
 ```
 
 </details>
