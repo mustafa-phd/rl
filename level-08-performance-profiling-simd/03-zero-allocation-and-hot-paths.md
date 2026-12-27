@@ -541,9 +541,7 @@ println!("a={a}, b={b}");
 1. يقبل التوقيع `&mut [MaybeUninit<u8>]` فقط، فيرفض المترجم (`E0308`) تمرير أي مؤشر خام مثل `NonNull::dangling()`، وترتبط مدة حياة `&mut T` و `rest` تلقائيًا بعمر `buf`.
 2. تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل، فتظل `a` و `b` حيّتين معًا بسلامة كاملة تحت `Stacked/Tree Borrows` في `Miri`، بينما يمنع `T: Copy` تسريب الهدّامات (`Drop`).
 
-وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop`.
-
-راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)، وفحص الإرسال السكوني عبر `assert_send` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) في [`examples/level-08-performance/tests/arena_tests.rs`](../examples/level-08-performance/tests/arena_tests.rs):
+وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل نوع يفرض ثوابته داخليًا مع `reset(&mut self)` و `Drop` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
 
 ```rust
 use std::{alloc::{Layout, alloc, dealloc}, cell::Cell, ptr::NonNull};
