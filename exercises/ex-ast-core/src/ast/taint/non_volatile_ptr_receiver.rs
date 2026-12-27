@@ -2,6 +2,8 @@
 //! المتطاير للمؤشرات (`non_volatile_ptr.rs`)، للتمييز بين المؤشرات الخام و`NonNull`
 //! و`UnsafeCell` وبين القيم الآمنة مثل `Option::as_ref` داخل كتل `unsafe`.
 
+use std::collections::HashSet;
+
 use syn::{Expr, FnArg, Item, Local, Member, Pat, ReturnType, Signature, Stmt, Type};
 
 use super::super::walker::ScopeStack;
@@ -9,6 +11,7 @@ use super::super::{
     ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
 };
 use super::non_volatile_ptr::{NON_VOLATILE_PTR_FREE_CALLS, NON_VOLATILE_PTR_METHOD_CALLS};
+use crate::shared::{LocalTypeResolver, strip_raw_ident};
 
 const SAFE_NON_PTR_TYPE_NAMES: &[&str] = &[
     "Option", "Result", "Vec", "String", "Box", "Arc", "Rc", "Cow", "BTreeMap", "HashMap",
@@ -83,19 +86,64 @@ pub(super) fn type_is_safe_ref(mut ty: &Type) -> bool {
     }
 }
 
-pub(super) fn classify_type(mut ty: &Type) -> ReceiverKind {
+#[derive(Clone, Copy)]
+pub(super) struct TypeAliasEnv<'a> {
+    pub(super) local_aliases: &'a ScopeStack<Type>,
+    pub(super) file_resolver: Option<&'a LocalTypeResolver<'a>>,
+}
+
+pub(super) fn classify_type(ty: &Type, aliases: &TypeAliasEnv<'_>) -> ReceiverKind {
+    let mut visiting = HashSet::new();
+    classify_type_inner(ty, aliases, &mut visiting)
+}
+
+fn classify_type_inner(
+    mut ty: &Type,
+    aliases: &TypeAliasEnv<'_>,
+    visiting: &mut HashSet<String>,
+) -> ReceiverKind {
     loop {
         match ty {
             Type::Paren(p) => ty = &p.elem,
             Type::Group(g) => ty = &g.elem,
             Type::Ptr(_) => return ReceiverKind::PtrLike,
-            Type::Reference(r) => return classify_type(&r.elem),
+            Type::Reference(r) => return classify_type_inner(&r.elem, aliases, visiting),
             Type::Slice(_) | Type::Array(_) | Type::Tuple(_) => return ReceiverKind::SafeNonPtr,
             Type::Path(tp) => {
                 let Some(seg) = tp.path.segments.last() else {
                     return ReceiverKind::Unknown;
                 };
-                let name = seg.ident.to_string();
+                let name = strip_raw_ident(&seg.ident);
+                let is_explicit_std = tp.qself.is_none()
+                    && tp.path.segments.len() >= 2
+                    && matches!(
+                        strip_raw_ident(&tp.path.segments[0].ident).as_str(),
+                        "core" | "std" | "alloc"
+                    );
+                if !is_explicit_std && tp.qself.is_none() {
+                    let resolved = if tp.path.segments.len() == 1 {
+                        aliases
+                            .local_aliases
+                            .lookup_ref(&seg.ident)
+                            .or_else(|| aliases.file_resolver.and_then(|r| r.resolve_alias(&name)))
+                    } else {
+                        aliases.file_resolver.and_then(|r| r.resolve_alias(&name))
+                    };
+                    if let Some(target) = resolved {
+                        if !visiting.insert(name.clone()) {
+                            return ReceiverKind::Unknown;
+                        }
+                        let kind = classify_type_inner(target, aliases, visiting);
+                        visiting.remove(&name);
+                        return kind;
+                    }
+                    if aliases
+                        .file_resolver
+                        .is_some_and(|r| r.local_item_fields(&name).is_some())
+                    {
+                        return ReceiverKind::Unknown;
+                    }
+                }
                 if matches!(name.as_str(), "NonNull" | "UnsafeCell") {
                     return ReceiverKind::PtrLike;
                 }
@@ -113,9 +161,12 @@ pub(super) fn sig_returns_safe_ref(sig: &Signature) -> bool {
     matches!(&sig.output, ReturnType::Type(_, ty) if type_is_safe_ref(ty))
 }
 
-pub(super) fn sig_return_receiver_kind(sig: &Signature) -> ReceiverKind {
+pub(super) fn sig_return_receiver_kind(
+    sig: &Signature,
+    aliases: &TypeAliasEnv<'_>,
+) -> ReceiverKind {
     match &sig.output {
-        ReturnType::Type(_, ty) => classify_type(ty),
+        ReturnType::Type(_, ty) => classify_type(ty, aliases),
         ReturnType::Default => ReceiverKind::Unknown,
     }
 }
@@ -128,10 +179,10 @@ pub(super) fn pat_explicit_safe_ref(pat: &Pat) -> bool {
     }
 }
 
-fn pat_explicit_receiver_kind(pat: &Pat) -> ReceiverKind {
+fn pat_explicit_receiver_kind(pat: &Pat, aliases: &TypeAliasEnv<'_>) -> ReceiverKind {
     match pat {
-        Pat::Type(pt) => classify_type(&pt.ty),
-        Pat::Paren(pp) => pat_explicit_receiver_kind(&pp.pat),
+        Pat::Type(pt) => classify_type(&pt.ty, aliases),
+        Pat::Paren(pp) => pat_explicit_receiver_kind(&pp.pat, aliases),
         _ => ReceiverKind::Unknown,
     }
 }
@@ -155,7 +206,11 @@ fn helper_returns_safe_ref(name: &str, file_source: Option<&ParsedSource>) -> bo
     found
 }
 
-fn helper_return_receiver_kind(name: &str, file_source: Option<&ParsedSource>) -> ReceiverKind {
+fn helper_return_receiver_kind(
+    name: &str,
+    file_source: Option<&ParsedSource>,
+    aliases: &TypeAliasEnv<'_>,
+) -> ReceiverKind {
     let Some(parsed) = file_source else {
         return ReceiverKind::Unknown;
     };
@@ -167,7 +222,7 @@ fn helper_return_receiver_kind(name: &str, file_source: Option<&ParsedSource>) -
             let Some(sig) = body.sig() else {
                 return ReceiverKind::Unknown;
             };
-            let kind = sig_return_receiver_kind(sig);
+            let kind = sig_return_receiver_kind(sig, aliases);
             if kind == ReceiverKind::PtrLike {
                 return ReceiverKind::PtrLike;
             }
@@ -183,21 +238,26 @@ fn helper_return_receiver_kind(name: &str, file_source: Option<&ParsedSource>) -
     }
 }
 
-fn collect_struct_field_kinds(items: &[Item], field_name: &str, out: &mut Vec<ReceiverKind>) {
+fn collect_struct_field_kinds(
+    items: &[Item],
+    field_name: &str,
+    aliases: &TypeAliasEnv<'_>,
+    out: &mut Vec<ReceiverKind>,
+) {
     for item in items {
         match item {
             Item::Struct(st) => {
                 if let syn::Fields::Named(named) = &st.fields {
                     for f in &named.named {
                         if f.ident.as_ref().is_some_and(|id| id == field_name) {
-                            out.push(classify_type(&f.ty));
+                            out.push(classify_type(&f.ty, aliases));
                         }
                     }
                 }
             }
             Item::Mod(m) => {
                 if let Some((_, sub)) = &m.content {
-                    collect_struct_field_kinds(sub, field_name, out);
+                    collect_struct_field_kinds(sub, field_name, aliases, out);
                 }
             }
             _ => {}
@@ -205,12 +265,16 @@ fn collect_struct_field_kinds(items: &[Item], field_name: &str, out: &mut Vec<Re
     }
 }
 
-fn field_receiver_kind(field_name: &str, file_source: Option<&ParsedSource>) -> ReceiverKind {
+fn field_receiver_kind(
+    field_name: &str,
+    file_source: Option<&ParsedSource>,
+    aliases: &TypeAliasEnv<'_>,
+) -> ReceiverKind {
     let Some(parsed) = file_source else {
         return ReceiverKind::Unknown;
     };
     let mut kinds = Vec::new();
-    collect_struct_field_kinds(&parsed.file().items, field_name, &mut kinds);
+    collect_struct_field_kinds(&parsed.file().items, field_name, aliases, &mut kinds);
     if kinds.is_empty() {
         return ReceiverKind::Unknown;
     }
@@ -286,11 +350,12 @@ pub(super) fn expr_receiver_kind(
     expr: &Expr,
     locals: &ScopeStack<LocalBinding>,
     file_source: Option<&ParsedSource>,
+    aliases: &TypeAliasEnv<'_>,
 ) -> ReceiverKind {
     match unwrap_transparent_expr(expr) {
-        Expr::Cast(c) => classify_type(&c.ty),
+        Expr::Cast(c) => classify_type(&c.ty, aliases),
         Expr::RawAddr(_) => ReceiverKind::PtrLike,
-        Expr::Reference(r) => expr_receiver_kind(&r.expr, locals, file_source),
+        Expr::Reference(r) => expr_receiver_kind(&r.expr, locals, file_source, aliases),
         Expr::Lit(_) | Expr::Array(_) | Expr::Repeat(_) | Expr::Tuple(_) => {
             ReceiverKind::SafeNonPtr
         }
@@ -311,7 +376,7 @@ pub(super) fn expr_receiver_kind(
             ReceiverKind::Unknown
         }
         Expr::Field(ef) => match &ef.member {
-            Member::Named(id) => field_receiver_kind(&id.to_string(), file_source),
+            Member::Named(id) => field_receiver_kind(&id.to_string(), file_source, aliases),
             Member::Unnamed(_) => ReceiverKind::Unknown,
         },
         Expr::Call(ec) => {
@@ -337,9 +402,8 @@ pub(super) fn expr_receiver_kind(
                 return ReceiverKind::SafeNonPtr;
             }
             if ep.path.segments.len() >= 2 {
-                let prev = ep.path.segments[ep.path.segments.len() - 2]
-                    .ident
-                    .to_string();
+                let prev_seg = &ep.path.segments[ep.path.segments.len() - 2];
+                let prev = strip_raw_ident(&prev_seg.ident);
                 if prev == "NonNull" {
                     return if last_name == "new" {
                         ReceiverKind::SafeNonPtr
@@ -350,20 +414,27 @@ pub(super) fn expr_receiver_kind(
                 if prev == "UnsafeCell" {
                     return ReceiverKind::PtrLike;
                 }
-                if matches!(
-                    prev.as_str(),
-                    "Option" | "Result" | "Box" | "Vec" | "String" | "Arc" | "Rc"
-                ) && matches!(
-                    last_name.as_str(),
-                    "new" | "from" | "with_capacity" | "as_ref" | "as_mut"
-                ) {
+                let prev_shadowed = aliases.local_aliases.lookup_ref(&prev_seg.ident).is_some()
+                    || aliases.file_resolver.is_some_and(|r| {
+                        r.resolve_alias(&prev).is_some() || r.local_item_fields(&prev).is_some()
+                    });
+                if !prev_shadowed
+                    && matches!(
+                        prev.as_str(),
+                        "Option" | "Result" | "Box" | "Vec" | "String" | "Arc" | "Rc"
+                    )
+                    && matches!(
+                        last_name.as_str(),
+                        "new" | "from" | "with_capacity" | "as_ref" | "as_mut"
+                    )
+                {
                     return ReceiverKind::SafeNonPtr;
                 }
             }
             if NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == last_name) {
                 return ReceiverKind::Unknown;
             }
-            helper_return_receiver_kind(&last_name, file_source)
+            helper_return_receiver_kind(&last_name, file_source, aliases)
         }
         Expr::MethodCall(mc) => {
             let name = mc.method.to_string();
@@ -371,7 +442,7 @@ pub(super) fn expr_receiver_kind(
                 return ReceiverKind::PtrLike;
             }
             if name == "get" {
-                return if expr_receiver_kind(&mc.receiver, locals, file_source)
+                return if expr_receiver_kind(&mc.receiver, locals, file_source, aliases)
                     == ReceiverKind::SafeNonPtr
                 {
                     ReceiverKind::SafeNonPtr
@@ -380,7 +451,7 @@ pub(super) fn expr_receiver_kind(
                 };
             }
             if SAFE_OPTION_RESULT_COMBINATORS.iter().any(|&m| m == name) {
-                return if expr_receiver_kind(&mc.receiver, locals, file_source)
+                return if expr_receiver_kind(&mc.receiver, locals, file_source, aliases)
                     == ReceiverKind::SafeNonPtr
                 {
                     ReceiverKind::SafeNonPtr
@@ -391,14 +462,14 @@ pub(super) fn expr_receiver_kind(
             if NON_VOLATILE_PTR_METHOD_CALLS.iter().any(|&m| m == name) {
                 return ReceiverKind::Unknown;
             }
-            helper_return_receiver_kind(&name, file_source)
+            helper_return_receiver_kind(&name, file_source, aliases)
         }
         Expr::Block(eb) => match eb.block.stmts.last() {
-            Some(Stmt::Expr(tail, None)) => expr_receiver_kind(tail, locals, file_source),
+            Some(Stmt::Expr(tail, None)) => expr_receiver_kind(tail, locals, file_source, aliases),
             _ => ReceiverKind::Unknown,
         },
         Expr::Unsafe(eu) => match eu.block.stmts.last() {
-            Some(Stmt::Expr(tail, None)) => expr_receiver_kind(tail, locals, file_source),
+            Some(Stmt::Expr(tail, None)) => expr_receiver_kind(tail, locals, file_source, aliases),
             _ => ReceiverKind::Unknown,
         },
         _ => ReceiverKind::Unknown,
@@ -424,7 +495,11 @@ pub(super) fn bind_pat(
     }
 }
 
-pub(super) fn seed_sig_locals(sig: &Signature, locals: &mut ScopeStack<LocalBinding>) {
+pub(super) fn seed_sig_locals(
+    sig: &Signature,
+    locals: &mut ScopeStack<LocalBinding>,
+    aliases: &TypeAliasEnv<'_>,
+) {
     for arg in &sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
@@ -439,7 +514,7 @@ pub(super) fn seed_sig_locals(sig: &Signature, locals: &mut ScopeStack<LocalBind
             FnArg::Typed(pt) => bind_pat(
                 &pt.pat,
                 type_is_safe_ref(&pt.ty),
-                classify_type(&pt.ty),
+                classify_type(&pt.ty, aliases),
                 locals,
             ),
         }
@@ -450,18 +525,19 @@ pub(super) fn bind_local(
     local: &Local,
     locals: &mut ScopeStack<LocalBinding>,
     file_source: Option<&ParsedSource>,
+    aliases: &TypeAliasEnv<'_>,
 ) {
     let is_safe_ref = pat_explicit_safe_ref(&local.pat)
         || local
             .init
             .as_ref()
             .is_some_and(|init| expr_is_safe_ref(&init.expr, locals, file_source));
-    let explicit_kind = pat_explicit_receiver_kind(&local.pat);
+    let explicit_kind = pat_explicit_receiver_kind(&local.pat, aliases);
     let receiver_kind = if explicit_kind != ReceiverKind::Unknown {
         explicit_kind
     } else {
         local.init.as_ref().map_or(ReceiverKind::Unknown, |init| {
-            expr_receiver_kind(&init.expr, locals, file_source)
+            expr_receiver_kind(&init.expr, locals, file_source, aliases)
         })
     };
     bind_pat(&local.pat, is_safe_ref, receiver_kind, locals);

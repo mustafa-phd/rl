@@ -5,8 +5,8 @@
 
 use std::collections::HashSet;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::{Block, Expr, ImplItem, Item, Signature, Stmt, TraitItem};
+use proc_macro2::TokenTree;
+use syn::{Block, Expr, ImplItem, Item, Signature, Stmt, TraitItem, Type};
 
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::super::{
@@ -14,10 +14,11 @@ use super::super::{
 };
 use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
 use super::non_volatile_ptr_receiver::{
-    LocalBinding, ReceiverKind, bind_local, bind_pat, expr_is_safe_ref, expr_receiver_kind,
-    pat_explicit_safe_ref, peel_raw_addr_place, seed_sig_locals, sig_return_receiver_kind,
-    sig_returns_safe_ref,
+    LocalBinding, ReceiverKind, TypeAliasEnv, bind_local, bind_pat, expr_is_safe_ref,
+    expr_receiver_kind, pat_explicit_safe_ref, peel_raw_addr_place, seed_sig_locals,
+    sig_return_receiver_kind, sig_returns_safe_ref,
 };
+use crate::shared::{LocalTypeResolver, strip_raw_ident};
 
 #[rustfmt::skip]
 pub(super) const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
@@ -44,85 +45,6 @@ pub(super) const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "as_ref_unchecked",
     "as_mut_unchecked",
 ];
-
-fn is_unary_deref_star(trees: &[TokenTree], idx: usize) -> bool {
-    if idx == 0 {
-        return true;
-    }
-    match &trees[idx - 1] {
-        TokenTree::Punct(p) => !matches!(p.as_char(), '?' | ')'),
-        TokenTree::Ident(id) => matches!(
-            id.to_string().as_str(),
-            "return" | "let" | "unsafe" | "in" | "if" | "match" | "while" | "as"
-        ),
-        TokenTree::Group(g) => g.delimiter() == Delimiter::Brace,
-        TokenTree::Literal(_) => false,
-    }
-}
-
-fn parse_token_trees(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<TokenTree>> {
-    let mut trees = Vec::new();
-    while !input.is_empty() {
-        trees.push(input.parse::<TokenTree>()?);
-    }
-    Ok(trees)
-}
-
-fn token_trees_have_non_volatile_ptr_access(trees: &[TokenTree], in_unsafe: bool) -> bool {
-    let mut idx = 0;
-    while idx < trees.len() {
-        match &trees[idx] {
-            TokenTree::Ident(id) if id == "unsafe" => {
-                if let Some(TokenTree::Group(g)) = trees.get(idx + 1)
-                    && g.delimiter() == Delimiter::Brace
-                {
-                    if tokens_have_non_volatile_ptr_access(g.stream(), true) {
-                        return true;
-                    }
-                    idx += 2;
-                    continue;
-                }
-            }
-            TokenTree::Punct(p) if in_unsafe && p.as_char() == '*' => {
-                if is_unary_deref_star(trees, idx) {
-                    return true;
-                }
-            }
-            TokenTree::Ident(id) if in_unsafe => {
-                let name = ident_name(id);
-                let is_call_like = matches!(
-                    trees.get(idx + 1),
-                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-                ) || matches!(
-                    (trees.get(idx + 1), trees.get(idx + 2)),
-                    (Some(TokenTree::Punct(p1)), Some(TokenTree::Punct(p2)))
-                        if p1.as_char() == ':' && p2.as_char() == ':'
-                );
-                if is_call_like {
-                    let preceded_by_dot = idx > 0
-                        && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == '.');
-                    if (preceded_by_dot && NON_VOLATILE_PTR_METHOD_CALLS.iter().any(|&m| m == name))
-                        || (!preceded_by_dot
-                            && NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == name))
-                    {
-                        return true;
-                    }
-                }
-            }
-            TokenTree::Group(g) if tokens_have_non_volatile_ptr_access(g.stream(), in_unsafe) => {
-                return true;
-            }
-            _ => {}
-        }
-        idx += 1;
-    }
-    false
-}
-
-fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> bool {
-    let trees: Vec<TokenTree> = tokens.into_iter().collect();
-    token_trees_have_non_volatile_ptr_access(&trees, in_unsafe)
-}
 
 fn macro_rules_item_has_non_volatile_ptr_access(im: &syn::ItemMacro, in_unsafe: bool) -> bool {
     im.mac
@@ -206,11 +128,19 @@ fn check_macro_invocation(
 
 struct NonVolatilePtrScan<'src> {
     file_source: Option<&'src ParsedSource>,
+    file_resolver: Option<LocalTypeResolver<'src>>,
     visited: HashSet<usize>,
     depth: usize,
 }
 
-impl NonVolatilePtrScan<'_> {
+impl<'src> NonVolatilePtrScan<'src> {
+    fn alias_env<'a>(&'a self, local_aliases: &'a ScopeStack<Type>) -> TypeAliasEnv<'a> {
+        TypeAliasEnv {
+            local_aliases,
+            file_resolver: self.file_resolver.as_ref(),
+        }
+    }
+
     fn sibling_fn(&mut self, ident_name: &str) -> bool {
         let Some(parsed) = self.file_source else {
             return false;
@@ -227,11 +157,18 @@ impl NonVolatilePtrScan<'_> {
                     continue;
                 }
                 let mut locals = ScopeStack::new();
+                let mut local_aliases = ScopeStack::new();
                 if let Some(sig) = body.sig {
-                    seed_sig_locals(sig, &mut locals);
+                    let env = self.alias_env(&local_aliases);
+                    seed_sig_locals(sig, &mut locals, &env);
                 }
                 self.depth += 1;
-                let hit = self.block(body.block, body.is_unsafe_fn(), &mut locals);
+                let hit = self.block(
+                    body.block,
+                    body.is_unsafe_fn(),
+                    &mut locals,
+                    &mut local_aliases,
+                );
                 self.depth -= 1;
                 self.visited.remove(&block_id);
                 if hit {
@@ -263,12 +200,24 @@ impl NonVolatilePtrScan<'_> {
         expr: &Expr,
         in_unsafe: bool,
         locals: &mut ScopeStack<LocalBinding>,
+        local_aliases: &mut ScopeStack<Type>,
     ) -> bool {
         match expr {
-            Expr::Block(eb) => self.block(&eb.block, in_unsafe, &mut locals.push_scope()),
-            Expr::Unsafe(eu) => self.block(&eu.block, true, &mut locals.push_scope()),
+            Expr::Block(eb) => self.block(
+                &eb.block,
+                in_unsafe,
+                &mut locals.push_scope(),
+                &mut local_aliases.push_scope(),
+            ),
+            Expr::Unsafe(eu) => self.block(
+                &eu.block,
+                true,
+                &mut locals.push_scope(),
+                &mut local_aliases.push_scope(),
+            ),
             Expr::Closure(ec) => {
                 let mut inner = locals.push_scope();
+                let mut inner_aliases = local_aliases.push_scope();
                 for pat in &ec.inputs {
                     bind_pat(
                         pat,
@@ -277,19 +226,19 @@ impl NonVolatilePtrScan<'_> {
                         &mut inner,
                     );
                 }
-                self.expr(&ec.body, in_unsafe, &mut inner)
+                self.expr(&ec.body, in_unsafe, &mut inner, &mut inner_aliases)
             }
             Expr::Unary(eu) if in_unsafe && matches!(eu.op, syn::UnOp::Deref(_)) => {
                 !expr_is_safe_ref(&eu.expr, locals, self.file_source)
-                    || self.expr(&eu.expr, in_unsafe, locals)
+                    || self.expr(&eu.expr, in_unsafe, locals, local_aliases)
             }
             Expr::RawAddr(ra) => {
                 let mut idx_exprs = Vec::new();
                 let base = peel_raw_addr_place(&ra.expr, &mut idx_exprs);
                 idx_exprs
                     .into_iter()
-                    .any(|i| self.expr(i, in_unsafe, locals))
-                    || self.expr(base, in_unsafe, locals)
+                    .any(|i| self.expr(i, in_unsafe, locals, local_aliases))
+                    || self.expr(base, in_unsafe, locals, local_aliases)
             }
             Expr::Macro(em) => check_macro_invocation(&em.mac, in_unsafe, self.file_source),
             Expr::Call(ec) => {
@@ -315,24 +264,34 @@ impl NonVolatilePtrScan<'_> {
                 {
                     return true;
                 }
-                self.expr(&ec.func, in_unsafe, locals)
-                    || ec.args.iter().any(|a| self.expr(a, in_unsafe, locals))
+                self.expr(&ec.func, in_unsafe, locals, local_aliases)
+                    || ec
+                        .args
+                        .iter()
+                        .any(|a| self.expr(a, in_unsafe, locals, local_aliases))
             }
             Expr::MethodCall(mc) => {
                 if in_unsafe
                     && NON_VOLATILE_PTR_METHOD_CALLS
                         .iter()
                         .any(|&name| ident_eq(&mc.method, name))
-                    && expr_receiver_kind(&mc.receiver, locals, self.file_source)
-                        != ReceiverKind::SafeNonPtr
+                    && expr_receiver_kind(
+                        &mc.receiver,
+                        locals,
+                        self.file_source,
+                        &self.alias_env(local_aliases),
+                    ) != ReceiverKind::SafeNonPtr
                 {
                     return true;
                 }
                 if self.sibling_fn(&ident_name(&mc.method)) {
                     return true;
                 }
-                self.expr(&mc.receiver, in_unsafe, locals)
-                    || mc.args.iter().any(|a| self.expr(a, in_unsafe, locals))
+                self.expr(&mc.receiver, in_unsafe, locals, local_aliases)
+                    || mc
+                        .args
+                        .iter()
+                        .any(|a| self.expr(a, in_unsafe, locals, local_aliases))
             }
             Expr::Path(ep) => self.path_triggers_sibling(ep, locals),
             _ => {
@@ -343,9 +302,14 @@ impl NonVolatilePtrScan<'_> {
                     }
                     let found = match ev {
                         AstEvent::Expr(child) if !std::ptr::eq(child, expr) => {
-                            self.expr(child, in_unsafe, locals)
+                            self.expr(child, in_unsafe, locals, local_aliases)
                         }
-                        AstEvent::Block(b) => self.block(b, in_unsafe, &mut locals.push_scope()),
+                        AstEvent::Block(b) => self.block(
+                            b,
+                            in_unsafe,
+                            &mut locals.push_scope(),
+                            &mut local_aliases.push_scope(),
+                        ),
                         AstEvent::Stmt(Stmt::Item(item)) => self.item(item, in_unsafe),
                         _ => return WalkAction::Continue,
                     };
@@ -370,9 +334,18 @@ impl NonVolatilePtrScan<'_> {
             return false;
         }
         let mut fn_locals = ScopeStack::new();
-        seed_sig_locals(sig, &mut fn_locals);
+        let mut fn_aliases = ScopeStack::new();
+        {
+            let env = self.alias_env(&fn_aliases);
+            seed_sig_locals(sig, &mut fn_locals, &env);
+        }
         self.depth += 1;
-        let hit = self.block(block, sig.unsafety.is_some(), &mut fn_locals);
+        let hit = self.block(
+            block,
+            sig.unsafety.is_some(),
+            &mut fn_locals,
+            &mut fn_aliases,
+        );
         self.depth -= 1;
         self.visited.remove(&fn_block_id);
         hit
@@ -416,13 +389,20 @@ impl NonVolatilePtrScan<'_> {
         block: &Block,
         in_unsafe: bool,
         locals: &mut ScopeStack<LocalBinding>,
+        local_aliases: &mut ScopeStack<Type>,
     ) -> bool {
+        for stmt in &block.stmts {
+            if let Stmt::Item(Item::Type(ty_item)) = stmt {
+                local_aliases.bind(strip_raw_ident(&ty_item.ident), (*ty_item.ty).clone());
+            }
+        }
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Fn(item_fn)) = stmt
                 && item_fn.sig.unsafety.is_none()
             {
                 let is_safe_ref_fn = sig_returns_safe_ref(&item_fn.sig);
-                let ret_kind = sig_return_receiver_kind(&item_fn.sig);
+                let ret_kind =
+                    sig_return_receiver_kind(&item_fn.sig, &self.alias_env(local_aliases));
                 if is_safe_ref_fn || ret_kind != ReceiverKind::Unknown {
                     locals.bind(
                         item_fn.sig.ident.to_string(),
@@ -440,18 +420,25 @@ impl NonVolatilePtrScan<'_> {
             match stmt {
                 Stmt::Local(local) => {
                     if let Some(init) = &local.init {
-                        if self.expr(&init.expr, in_unsafe, locals) {
+                        if self.expr(&init.expr, in_unsafe, locals, local_aliases) {
                             return true;
                         }
                         if let Some((_, diverge)) = &init.diverge
-                            && self.expr(diverge, in_unsafe, locals)
+                            && self.expr(diverge, in_unsafe, locals, local_aliases)
                         {
                             return true;
                         }
                     }
-                    bind_local(local, locals, self.file_source);
+                    bind_local(
+                        local,
+                        locals,
+                        self.file_source,
+                        &self.alias_env(local_aliases),
+                    );
                 }
-                Stmt::Expr(expr, _) if self.expr(expr, in_unsafe, locals) => return true,
+                Stmt::Expr(expr, _) if self.expr(expr, in_unsafe, locals, local_aliases) => {
+                    return true;
+                }
                 Stmt::Macro(sm) if check_macro_invocation(&sm.mac, in_unsafe, self.file_source) => {
                     return true;
                 }
@@ -471,19 +458,30 @@ pub(super) fn block_has_non_volatile_ptr_access_in_unsafe_with_sig(
 ) -> bool {
     let mut visited = HashSet::new();
     visited.insert(std::ptr::from_ref(block) as usize);
+    let file_resolver = file_source.map(|s| LocalTypeResolver::from_file(s.file()));
     let mut locals = ScopeStack::new();
+    let mut local_aliases = ScopeStack::new();
     if let Some(s) = sig {
-        seed_sig_locals(s, &mut locals);
+        let env = TypeAliasEnv {
+            local_aliases: &local_aliases,
+            file_resolver: file_resolver.as_ref(),
+        };
+        seed_sig_locals(s, &mut locals, &env);
     }
     NonVolatilePtrScan {
         file_source,
+        file_resolver,
         visited,
         depth: 0,
     }
-    .block(block, in_unsafe, &mut locals)
+    .block(block, in_unsafe, &mut locals, &mut local_aliases)
 }
 
 mod helpers;
 pub(super) use helpers::{
     call_matches_write_volatile, expr_const_int_opt, is_std_default_zero_call,
+};
+use helpers::{
+    parse_token_trees, token_trees_have_non_volatile_ptr_access,
+    tokens_have_non_volatile_ptr_access,
 };

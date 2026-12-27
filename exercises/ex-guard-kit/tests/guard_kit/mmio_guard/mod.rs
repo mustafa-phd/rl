@@ -7,6 +7,7 @@ mod read_write_bypasses;
 mod value_flow_blocks_and_if;
 mod value_flow_match_and_iterators;
 mod wait_ready_bypasses;
+mod wave16_ast_guard_hardening;
 mod wave5_const_eval_and_aliases;
 mod wave7_hardening_and_helpers;
 
@@ -46,4 +47,5 @@ pub fn run() {
     provenance_and_colocated::run();
     wave5_const_eval_and_aliases::run();
     wave7_hardening_and_helpers::run();
+    wave16_ast_guard_hardening::run();
 }

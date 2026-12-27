@@ -119,7 +119,7 @@ impl<'a> FnBody<'a> {
     /// يتحقق من وجود استدعاء غير مشروط لـ `compiler_fence(Ordering::SeqCst)` على جميع
     /// مسارات الخروج الطبيعية (وبعد أي حلقة في حال وجود حلقة).
     pub fn has_compiler_fence_seq_cst(&self) -> bool {
-        super::super::taint::block_has_unconditional_compiler_fence_seq_cst(self.block, None)
+        super::super::taint::block_has_unconditional_compiler_fence_seq_cst(self.block, None, None)
     }
 
     /// نسخة واعية بالأسماء المستعارة (`use ... as`) من [`Self::has_compiler_fence_seq_cst`].
@@ -127,6 +127,21 @@ impl<'a> FnBody<'a> {
         super::super::taint::block_has_unconditional_compiler_fence_seq_cst(
             self.block,
             Some(source),
+            None,
+        )
+    }
+
+    /// نسخة واعية بالأسماء المستعارة ومعامل المخزن `buf_param` تسمح بالعودة المبكرة
+    /// الآمنة عند فراغ الشريحة (`if buf.is_empty() { return; }`).
+    pub fn has_compiler_fence_seq_cst_for_buf_in_source(
+        &self,
+        source: &ParsedSource,
+        buf_param: &str,
+    ) -> bool {
+        super::super::taint::block_has_unconditional_compiler_fence_seq_cst(
+            self.block,
+            Some(source),
+            Some(buf_param),
         )
     }
 

@@ -7,7 +7,7 @@ use super::{SpinOutcome, analyze_spin_expr_ctx};
 use crate::ParsedSource;
 use ex_ast_core::ast::{
     ConstBoolScope, bind_pat_const_val_in, collect_pat_idents, expr_const_bool_in,
-    expr_const_val_in, ident_eq, pat_matches_const_val,
+    expr_const_val_in, ident_eq, ident_name, pat_matches_const_val, visit_value_expr_children,
 };
 
 pub(super) fn analyze_spin_composite_expr(
@@ -46,36 +46,64 @@ pub(super) fn analyze_spin_composite_expr(
             }
             out
         }
-        Expr::Unary(eu) => sub(&eu.expr),
-        Expr::Tuple(et) => et
-            .elems
-            .iter()
-            .fold(SpinOutcome::no_spin(), |a, e| a.seq(sub(e))),
-        Expr::Array(ea) => ea
-            .elems
-            .iter()
-            .fold(SpinOutcome::no_spin(), |a, e| a.seq(sub(e))),
         Expr::Binary(eb) => {
             let (l, r) = (sub(&eb.left), sub(&eb.right));
-            if matches!(eb.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+            let mut out = if matches!(eb.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
                 l.seq(SpinOutcome::no_spin().union(r))
             } else {
                 l.seq(r)
+            };
+            if matches!(
+                eb.op,
+                syn::BinOp::BitAndAssign(_)
+                    | syn::BinOp::BitOrAssign(_)
+                    | syn::BinOp::BitXorAssign(_)
+            ) {
+                out.may_clear_mask |=
+                    mut_borrowed_exit_flag_mask(&eb.left, exit_flags, shadowed_exit_mask);
             }
+            out
         }
-        Expr::Cast(ec) => sub(&ec.expr),
-        Expr::Field(ef) => sub(&ef.base),
-        Expr::Index(ei) => sub(&ei.expr).seq(sub(&ei.index)),
-        Expr::Repeat(er) => sub(&er.expr).seq(sub(&er.len)),
-        Expr::Struct(es) => {
-            let acc = es
-                .fields
-                .iter()
-                .fold(SpinOutcome::no_spin(), |a, f| a.seq(sub(&f.expr)));
-            es.rest.as_deref().map_or(acc, |r| acc.seq(sub(r)))
+        other => {
+            let mut acc = SpinOutcome::no_spin();
+            visit_value_expr_children(other, |child| {
+                acc = acc.seq(sub(child));
+            });
+            acc
         }
-        _ => SpinOutcome::no_spin(),
     }
+}
+
+pub(super) fn analyze_spin_break(
+    brk: &syn::ExprBreak,
+    exit_flags: &[(String, bool)],
+    shadowed_exit_mask: u32,
+    parsed: &ParsedSource,
+    const_bools: &mut ConstBoolScope,
+    block_labels: &mut Vec<String>,
+) -> SpinOutcome {
+    let expr_out = brk.expr.as_deref().map_or(SpinOutcome::no_spin(), |e| {
+        analyze_spin_expr_ctx(
+            e,
+            exit_flags,
+            shadowed_exit_mask,
+            None,
+            parsed,
+            const_bools,
+            block_labels,
+        )
+    });
+    if let Some(lt) = &brk.label {
+        let target = ident_name(&lt.ident);
+        if let Some(idx) = block_labels.iter().rposition(|l| l == &target) {
+            return if idx < 32 {
+                expr_out.seq(SpinOutcome::block_breaks_no_spin(1u32 << idx))
+            } else {
+                expr_out.seq(SpinOutcome::no_spin())
+            };
+        }
+    }
+    expr_out.seq(SpinOutcome::exits())
 }
 
 pub(super) fn mut_borrowed_exit_flag_mask(
