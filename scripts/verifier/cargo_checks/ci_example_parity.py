@@ -121,6 +121,57 @@ def verify_ci_example_parity(
         _verify_counting_allocator_miri_steps(active_lines, workflow_rel, errors)
 
 
+def verify_ci_capstone_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every standalone crate under `capstones/*` is checked by both
+    `.github/workflows/verify-lessons.yml` and `scripts/verify_local_gate.py`."""
+    capstones_root = repo_root / "capstones"
+    if not capstones_root.is_dir():
+        return
+    capstone_dirs = [
+        d
+        for d in sorted(capstones_root.iterdir())
+        if d.is_dir() and d.name not in ("target", ".git") and (d / "Cargo.toml").is_file()
+    ]
+    if not capstone_dirs:
+        return
+
+    workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
+    workflow_rel = ".github/workflows/verify-lessons.yml"
+    if not workflow_path.is_file():
+        errors.append(
+            f"{workflow_rel}: ci-capstone-parity lint: workflow file is missing while "
+            f"`capstones/` defines {len(capstone_dirs)} capstone crate(s)"
+        )
+    else:
+        wf_active = "\n".join(
+            line
+            for line in snapshot_read_text(workflow_path).splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for cdir in capstone_dirs:
+            manifest_ref = f"capstones/{cdir.name}/Cargo.toml"
+            if manifest_ref not in wf_active:
+                errors.append(
+                    f"{workflow_rel}: ci-capstone-parity lint: missing CI check referencing "
+                    f"`{manifest_ref}`"
+                )
+
+    gate_path = repo_root / "scripts" / "verify_local_gate.py"
+    gate_rel = "scripts/verify_local_gate.py"
+    if gate_path.is_file():
+        gate_text = snapshot_read_text(gate_path)
+        for cdir in capstone_dirs:
+            manifest_ref = f"capstones/{cdir.name}/Cargo.toml"
+            if manifest_ref not in gate_text and f'"{cdir.name}"' not in gate_text and f"'{cdir.name}'" not in gate_text:
+                errors.append(
+                    f"{gate_rel}: ci-capstone-parity lint: local verification gate does not "
+                    f"cover capstone crate `capstones/{cdir.name}`"
+                )
+
+
 def _crate_has_cfg_loom_dev_deps(manifest_path: pathlib.Path) -> bool:
     """Return True if a crate Cargo.toml declares `[target.'cfg(loom)'.dev-dependencies]`."""
     if not manifest_path.is_file():

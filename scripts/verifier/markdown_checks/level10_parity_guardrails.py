@@ -29,7 +29,12 @@ from .level10_extra_guardrails import (
     _extract_braced_item, _verify_level10_04_guardrails, verify_level10_01_qemu_workflow,
     verify_level10_01_unsafe_count, verify_level10_02b_delay_ns_guards,
     verify_level10_02b_mock_driver_invocations, verify_level10_02b_real_hal_mocks,
-    verify_level10_04_xdp_operational_safety, verify_level10_common_code_hygiene,
+    verify_level10_common_code_hygiene,
+)
+from .level10_xdp_mmio_guardrails import (
+    verify_level10_04_xdp_operational_safety,
+    verify_level10_parity_extensions,
+    verify_level10_repr_align_layout_guard,
 )
 
 
@@ -390,6 +395,8 @@ def verify_level10_parity_guardrails(
                 )
 
     verify_level10_common_code_hygiene(file_path, text, rel_posix, errors)
+    verify_level10_repr_align_layout_guard(file_path, text, rel_posix, errors)
+    verify_level10_parity_extensions(file_path, text, rel_posix, rel.name, errors)
     if rel.name == "01-no-std-and-alloc.md":
         _verify_level10_01_guardrails(file_path, text, rel_posix, errors)
         verify_level10_01_unsafe_count(text, rel_posix, errors)
@@ -414,18 +421,14 @@ _L08_02_REL_POSIX = "level-08-performance-profiling-simd/02-profiling-and-benchm
 _L08_04_REL_POSIX = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
 _NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
 _UNIX_TS_TOKEN_RE = re.compile(r"\b1(?:_?\d){9}\b")
-_EXPIRED_2023_2024_TS_MIN = 1_672_531_200  # 2023-01-01T00:00:00Z
-_EXPIRED_2023_2024_TS_MAX = 1_735_689_599  # 2024-12-31T23:59:59Z
+_EXPIRED_2023_2024_TS_MIN = 1_672_531_200
+_EXPIRED_2023_2024_TS_MAX = 1_735_689_599
 _TAUTOLOGICAL_ASSERT_TRUE_RE = re.compile(r"\bassert!\s*\(\s*true\s*\)")
 _TAUTOLOGICAL_ASSERT_EQ_RE = re.compile(r"\bassert_eq!\s*\(\s*([^,;()]+?)\s*,\s*([^,;()]+?)\s*\)")
 _TAUTOLOGICAL_SQLI_ASSERT_RE = re.compile(
-    r"""\bassert!\s*\([^\n;]*\.contains\s*\(\s*"[^"]*(?:OR\s+1\s*=\s*1|'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT)[^"]*"\s*\)""",
-    re.I,
+    r"""\bassert!\s*\([^\n;]*\.contains\s*\(\s*"[^"]*(?:OR\s+1\s*=\s*1|'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT)[^"]*"\s*\)""", re.I,
 )
-_L08_02_MACOS_PROFILER_RE = re.compile(
-    r"\b(?:macOS|Apple|Xcode|Instruments|Time\s+Profiler|dtrace|xcrun|kdebug|apple-darwin)\b",
-    re.I,
-)
+_L08_02_MACOS_PROFILER_RE = re.compile(r"\b(?:macOS|Apple|Xcode|Instruments|Time\s+Profiler|dtrace|xcrun|kdebug|apple-darwin)\b", re.I)
 _L08_04_ADD_AVX2_FN_RE = re.compile(r"\bfn\s+(add_avx2|add_slices_i32_avx2)\s*\(")
 _L08_04_NEXT_FN_RE = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*(?:<[^>]*>)?\s*\(")
 _L08_04_TAIL_HANDLING_RE = re.compile(r"\b(?:ar|a_rem|rem|tail|add_slices_i32_scalar)\b")
@@ -563,38 +566,31 @@ def verify_level05_03_regression_guards(
         if not code_no_comments.strip():
             continue
 
-        is_det_test = (
-            "deterministic-clock-test" in block.body
-            or "#[test]" in code_no_comments
-            or "#[cfg(test)]" in code_no_comments
+        is_det_test = any(
+            tok in block.body or tok in code_no_comments
+            for tok in ("deterministic-clock-test", "#[test]", "#[cfg(test)]")
         )
         if not is_det_test:
             for m_ts in _UNIX_TS_TOKEN_RE.finditer(code_no_comments):
                 ts_val = int(m_ts.group(0).replace("_", ""))
                 if _EXPIRED_2023_2024_TS_MIN <= ts_val <= _EXPIRED_2023_2024_TS_MAX:
                     errors.append(
-                        f"{rel_posix}:{block.line_no}: level05-03-regression lint: hardcoded "
-                        f"expired 2023/2024 Unix timestamp `{m_ts.group(0)}` in token example; "
-                        "compute live timestamps via `SystemTime::now()`"
+                        f"{rel_posix}:{block.line_no}: level05-03-regression lint: hardcoded expired 2023/2024 Unix timestamp `{m_ts.group(0)}` in token example; compute live timestamps via `SystemTime::now()`"
                     )
                     break
 
         if _TAUTOLOGICAL_ASSERT_TRUE_RE.search(code_no_comments):
             errors.append(
-                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological "
-                "`assert!(true)` in Level 5.3 example"
+                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert!(true)` in Level 5.3 example"
             )
         for m_eq in _TAUTOLOGICAL_ASSERT_EQ_RE.finditer(code_no_comments):
             lhs = " ".join(m_eq.group(1).split())
             rhs = " ".join(m_eq.group(2).split())
             if lhs == rhs:
                 errors.append(
-                    f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological "
-                    f"`assert_eq!({lhs}, {rhs})` compares identical expressions"
+                    f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological `assert_eq!({lhs}, {rhs})` compares identical expressions"
                 )
-        m_sqli = _TAUTOLOGICAL_SQLI_ASSERT_RE.search(code_no_comments)
-        if m_sqli:
+        if _TAUTOLOGICAL_SQLI_ASSERT_RE.search(code_no_comments):
             errors.append(
-                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological SQLi "
-                "string-containment assertion; demonstrate parameterized binding instead"
+                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological SQLi string-containment assertion; demonstrate parameterized binding instead"
             )

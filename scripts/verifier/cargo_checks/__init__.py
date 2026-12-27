@@ -121,7 +121,8 @@ from .workspace_cargo_commands import (
 )
 from .ci_example_parity import (
     _crate_has_cfg_loom_dev_deps, _extract_workflow_step_runs, _parse_yaml_env_block,
-    _parse_yaml_env_value, _parse_yaml_run_scalar, verify_ci_example_parity,
+    _parse_yaml_env_value, _parse_yaml_run_scalar, verify_ci_capstone_parity,
+    verify_ci_example_parity,
 )
 from .discover_loom_exercise import (
     _cargo_args_has_option_value, _cargo_command_matches_helper_test,
@@ -199,6 +200,7 @@ from .c_snippet import verify_fenced_c_blocks
 from .ffi_c_interop import verify_ffi_c_interop_crates
 from .toml_block_split import (
     _COMPILE_FAIL_E0451_FENCE_RE, _ENCAPSULATED_PROTOCOL_STRUCTS, _extract_preceding_doc_block,
-    verify_manifest_split_debuginfo, verify_protocol_struct_encapsulation,
-    verify_toml_block_split_debuginfo, verify_workspace_formatting,
+    verify_capstone_manifest_hygiene, verify_manifest_split_debuginfo,
+    verify_protocol_struct_encapsulation, verify_toml_block_split_debuginfo,
+    verify_workspace_formatting,
 )

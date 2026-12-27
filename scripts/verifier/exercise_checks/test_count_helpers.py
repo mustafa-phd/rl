@@ -338,3 +338,47 @@ def _check_level_readme_exercise_counts(
                 f"'{member}' implies tests beyond total ({actual_count}); state clearly that the "
                 "total includes drills and milestone tests"
             )
+
+
+_COMPILE_FAIL_DOC_FENCE_RE = re.compile(
+    r"^\s*(?:///|//!)\s*`{3,}\s*(?:rust\s*,\s*)?compile_fail\b",
+    re.M,
+)
+
+_README_COMPILE_FAIL_NUMERIC_RE = re.compile(
+    r"(?:(?<![\d.])`?(\d+)`?\s+(?:اختبار(?:ات|ًا)?\s+(?:توثيق(?:ية)?\s+)?|حالة\s+)?`?compile_fail`?|`?compile_fail`?\s*\(\s*`?(\d+)`?\s*\))"
+)
+
+
+def _count_crate_compile_fail_doctests(crate_dir: pathlib.Path) -> int:
+    """Count `///` and `//!` `compile_fail` doc-test fences across `src/**/*.rs`."""
+    src_dir = crate_dir / "src"
+    if not src_dir.is_dir():
+        return 0
+    total = 0
+    for rs_file in snapshot_iter_rs_files(src_dir):
+        if rs_file.is_file():
+            total += len(_COMPILE_FAIL_DOC_FENCE_RE.findall(snapshot_read_text(rs_file)))
+    return total
+
+
+def _check_level_readme_compile_fail_counts(
+    member: str,
+    actual_cf_count: int,
+    lvl_rel: str,
+    lvl_text: str,
+    errors: List[str],
+) -> None:
+    """Validate explicit numeric `compile_fail` doctest counts in `level-NN-*/README.md`,
+    ignoring prose mentions that do not state a numeric count."""
+    for line_no, line in strip_fenced_blocks_for_links(lvl_text):
+        if "compile_fail" not in line:
+            continue
+        for m in _README_COMPILE_FAIL_NUMERIC_RE.finditer(line):
+            claimed = int(m.group(1) or m.group(2))
+            if claimed != actual_cf_count:
+                errors.append(
+                    f"{lvl_rel}:{line_no}: exercise-compile-fail-count lint: README claims "
+                    f"{claimed} `compile_fail` doctest(s) for '{member}', but `src/` has "
+                    f"{actual_cf_count}"
+                )

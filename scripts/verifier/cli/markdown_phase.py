@@ -70,12 +70,14 @@ from verifier.markdown_checks import (
     verify_level09_quic_varint_and_vm_guards,
     verify_level09_security_helper_and_vm_invariants,
     verify_level09_structure_and_anti_stub_guardrails,
+    verify_level10_mmio_bitmask_add_guard,
     verify_level10_parity_guardrails,
     verify_level10_prose_function_parity,
     verify_level11_re_lab_regression_guard,
     verify_list_block_limits,
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
+    verify_no_lines_map_while_result_ok,
     verify_no_rustc_ubsan_recommendation,
     verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_opening_fn_main_guard,
@@ -223,8 +225,10 @@ def _run_lesson_or_readme_checks(
         verify_level09_security_helper_and_vm_invariants(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
         verify_walkthrough_identifier_parity(md_file, text, repo_root, errors)
+        verify_no_lines_map_while_result_ok(md_file, text, repo_root, errors)
         verify_first_use_term_glossing(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
+        verify_level10_mmio_bitmask_add_guard(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
         verify_level11_re_lab_regression_guard(md_file, text, repo_root, errors)
         verify_lesson_table_row_length(

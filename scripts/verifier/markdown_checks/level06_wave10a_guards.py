@@ -37,6 +37,44 @@ _PLAIN_NE_TOKEN_CHECK_RE = re.compile(
 _BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
 _BLACK_BOX_CT_OP_RE = re.compile(r"(?:\^|==|!=|\bct_eq\s*\()")
 _STRING_LITERAL_RE = re.compile(r'r#*"[^"]*"#*|"(?:\\.|[^"\\])*"')
+_LOCAL_HEADING_BOUNDARY_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
+_DETAILS_OPEN_RE = re.compile(r"<\s*details\b", re.I)
+_DETAILS_CLOSE_RE = re.compile(r"</\s*details\s*>", re.I)
+
+
+def has_local_black_box_disclaimer(text: str, block: CodeBlock) -> bool:
+    """Return True if `block` has a local non-cryptographic `subtle::ConstantTimeEq`
+    (or `subtle::Choice` when `subtle::ConstantTimeEq` is also documented in the lesson)
+    disclaimer within its own section / enclosing `<details>` block."""
+    lines = text.splitlines()
+    n = len(lines)
+    start_idx = max(0, block.line_no - 1)
+    end_idx = min(n, block.end_line)
+
+    before: List[str] = []
+    for idx in range(start_idx - 1, max(-1, start_idx - 19), -1):
+        ln = lines[idx]
+        if _DETAILS_CLOSE_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
+            break
+        before.append(ln)
+        if _DETAILS_OPEN_RE.search(ln):
+            break
+
+    after: List[str] = []
+    for idx in range(end_idx, min(n, end_idx + 18)):
+        ln = lines[idx]
+        if _DETAILS_OPEN_RE.search(ln) or _LOCAL_HEADING_BOUNDARY_RE.match(ln):
+            break
+        after.append(ln)
+        if _DETAILS_CLOSE_RE.search(ln):
+            break
+
+    local_ctx = "\n".join(reversed(before)) + "\n" + block.body + "\n" + "\n".join(after)
+    if "subtle::ConstantTimeEq" in local_ctx:
+        return True
+    if "subtle::Choice" in local_ctx and "subtle::ConstantTimeEq" in text:
+        return True
+    return False
 
 
 def _has_black_box_ct_expr(code: str) -> bool:
@@ -66,12 +104,12 @@ def verify_l05_black_box_disclaimer(
     rust_blocks: Sequence[CodeBlock],
     errors: List[str],
 ) -> None:
-    """Ensure Level 5 `black_box` comparisons include a `subtle::ConstantTimeEq` disclaimer."""
-    if any("black_box(" in strip_line_comments(b.body) for b in rust_blocks):
-        if "subtle::ConstantTimeEq" not in text:
+    """Ensure every Level 5 `black_box` comparison block has a local `subtle::ConstantTimeEq` disclaimer."""
+    for block in rust_blocks:
+        if "black_box(" in strip_line_comments(block.body) and not has_local_black_box_disclaimer(text, block):
             errors.append(
-                f"{rel_posix}:1: level06-snippet-security lint: "
-                "`std::hint::black_box` comparison requires an explicit non-cryptographic "
+                f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
+                "`std::hint::black_box` comparison requires an explicit local non-cryptographic "
                 "disclaimer pointing to `subtle::ConstantTimeEq`"
             )
 
@@ -93,7 +131,6 @@ def verify_l06_wave10a_guards(
     errors: List[str],
 ) -> None:
     """Enforce Wave 10A permanent anti-regression guards across Level 6 lessons."""
-    has_black_box_disclaimer = "subtle::ConstantTimeEq" in text
     has_siphash_disclaimer = "SipHash" in text and ("SHA-256" in text or "HMAC-SHA256" in text)
 
     for block in extract_fenced_blocks(file_path, text):
@@ -121,10 +158,10 @@ def verify_l06_wave10a_guards(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "auth verification function must not accept caller-supplied `expected` secret parameter"
             )
-        if "black_box(" in code and not has_black_box_disclaimer:
+        if "black_box(" in code and not has_local_black_box_disclaimer(text, block):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                "`std::hint::black_box` comparison requires an explicit non-cryptographic "
+                "`std::hint::black_box` comparison requires an explicit local non-cryptographic "
                 "disclaimer pointing to `subtle::ConstantTimeEq`"
             )
         if ".hash_one(" in code and not has_siphash_disclaimer:

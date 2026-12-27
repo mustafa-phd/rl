@@ -322,7 +322,7 @@ class TestLevel10ParityGuardrails(unittest.TestCase):
             "        Ok(())\n"
             "    }\n"
             "}\n"
-            "let _ = read_sensor_reg(&mut spi, 0x0F);\n"
+            "assert_eq!(read_sensor_reg(&mut spi, 0x0F), Ok([0, 0x0F]));\n"
             "```\n\n"
             "## 6. ناقل `I2c`\n\n"
             "### ب) اختبار المشغّل `read_temp_raw` بمحاكٍ حقيقي\n\n"

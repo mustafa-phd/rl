@@ -8,9 +8,22 @@ import re
 import subprocess
 import sys
 from typing import List, Sequence, Tuple
-from verifier.core import CodeBlock, first_diagnostic_line
+from verifier.core import (
+    ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS,
+    ALLOWED_UNSAFE_OP_LINT_LEVELS,
+    CodeBlock,
+    REQUIRED_WORKSPACE_EDITION,
+    REQUIRED_WORKSPACE_RUST_VERSION,
+    first_diagnostic_line,
+)
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import snapshot_iter_manifests, snapshot_read_text
+from verifier.snapshot import (
+    TOMLDecodeError,
+    iter_rust_workspace_roots,
+    load_manifest,
+    snapshot_iter_manifests,
+    snapshot_read_text,
+)
 
 from .compile_fail_doctests import _check_profile_release_split_debuginfo
 
@@ -42,10 +55,8 @@ def verify_manifest_split_debuginfo(
     root_manifest = repo_root / "Cargo.toml"
     if root_manifest.is_file():
         manifests.append(root_manifest)
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if ws_dir.is_dir():
-            manifests.extend(snapshot_iter_manifests(ws_dir))
+    for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
+        manifests.extend(snapshot_iter_manifests(ws_dir))
     for manifest in manifests:
         rel = manifest.relative_to(repo_root).as_posix()
         _check_profile_release_split_debuginfo(snapshot_read_text(manifest), rel, errors)
@@ -179,16 +190,79 @@ def verify_protocol_struct_encapsulation(
             )
 
 
+def _collect_formatting_manifests(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
+    """Collect workspace and standalone capstone `Cargo.toml` manifests for `cargo fmt -- --check`."""
+    targets: List[Tuple[str, pathlib.Path]] = []
+    for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
+        ws_manifest = ws_dir / "Cargo.toml"
+        if ws_manifest.is_file():
+            targets.append((f"{ws_name}/Cargo.toml", ws_manifest))
+        elif ws_name == "capstones":
+            for entry in sorted(ws_dir.iterdir()):
+                if entry.is_dir() and (entry / "Cargo.toml").is_file():
+                    targets.append((f"{ws_name}/{entry.name}/Cargo.toml", entry / "Cargo.toml"))
+    return targets
+
+
+def verify_capstone_manifest_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Rust 2024 edition, MSRV, and unsafe-lint hygiene on standalone `capstones/*` manifests."""
+    capstones_dir = repo_root / "capstones"
+    if not capstones_dir.is_dir():
+        return
+    for manifest in snapshot_iter_manifests(capstones_dir):
+        if any(part in (".git", "target") for part in manifest.parts):
+            continue
+        rel = manifest.relative_to(repo_root).as_posix()
+        try:
+            data = load_manifest(manifest)
+        except TOMLDecodeError as exc:
+            errors.append(f"{rel}: manifest-hygiene lint: invalid TOML: {exc}")
+            continue
+        pkg = data.get("package")
+        if not isinstance(pkg, dict):
+            continue
+        edition = pkg.get("edition")
+        if not (edition == REQUIRED_WORKSPACE_EDITION or (isinstance(edition, dict) and edition.get("workspace") is True)):
+            errors.append(
+                f"{rel}: manifest-hygiene lint: [package] edition must be "
+                f"'{REQUIRED_WORKSPACE_EDITION}' (or inherit workspace), found {edition!r}"
+            )
+        rust_ver = pkg.get("rust-version")
+        if not (rust_ver == REQUIRED_WORKSPACE_RUST_VERSION or (isinstance(rust_ver, dict) and rust_ver.get("workspace") is True)):
+            errors.append(
+                f"{rel}: manifest-hygiene lint: [package] rust-version must be "
+                f"'{REQUIRED_WORKSPACE_RUST_VERSION}' (or inherit workspace), found {rust_ver!r}"
+            )
+        lints = data.get("lints")
+        if not (isinstance(lints, dict) and lints.get("workspace") is True):
+            rust_lints = lints.get("rust") if isinstance(lints, dict) else None
+            clippy_lints = lints.get("clippy") if isinstance(lints, dict) else None
+            op_entry = rust_lints.get("unsafe_op_in_unsafe_fn") if isinstance(rust_lints, dict) else None
+            op_level = op_entry if isinstance(op_entry, str) else (op_entry.get("level") if isinstance(op_entry, dict) else None)
+            if op_level not in ALLOWED_UNSAFE_OP_LINT_LEVELS:
+                errors.append(
+                    f"{rel}: manifest-hygiene lint: [lints.rust] unsafe_op_in_unsafe_fn must be "
+                    f"one of {sorted(ALLOWED_UNSAFE_OP_LINT_LEVELS)}, found {op_level!r}"
+                )
+            undoc_entry = clippy_lints.get("undocumented_unsafe_blocks") if isinstance(clippy_lints, dict) else None
+            undoc_level = undoc_entry if isinstance(undoc_entry, str) else (undoc_entry.get("level") if isinstance(undoc_entry, dict) else None)
+            if undoc_level not in ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS:
+                errors.append(
+                    f"{rel}: manifest-hygiene lint: [lints.clippy] undocumented_unsafe_blocks must be "
+                    f"one of {sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, found {undoc_level!r}"
+                )
+
+
 def verify_workspace_formatting(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify `examples/` and `exercises/` workspaces pass `cargo fmt -- --check`."""
+    """Verify `examples/`, `exercises/`, and `capstones/` pass `cargo fmt -- --check`."""
     root_prefix = str(repo_root.resolve()) + os.sep
-    for rel_manifest in ("examples/Cargo.toml", "exercises/Cargo.toml"):
-        manifest_path = repo_root / rel_manifest
-        if not manifest_path.is_file():
-            continue
+    for rel_manifest, manifest_path in _collect_formatting_manifests(repo_root):
 
         cmd = [
             "cargo",

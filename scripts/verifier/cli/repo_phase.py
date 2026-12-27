@@ -18,6 +18,8 @@ from verifier.cargo_checks import (
     verify_bincode_ban_manifests,
     verify_canonical_auth_ownership,
     verify_canonical_transport_hsm_ownership,
+    verify_capstone_manifest_hygiene,
+    verify_ci_capstone_parity,
     verify_ci_example_parity,
     verify_ci_exercise_loom_parity,
     verify_ci_shared_crate_parity,
@@ -107,6 +109,7 @@ from verifier.security_checks import (
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_no_verifier_wildcard_imports,
     verify_policy_struct_encapsulation_guardrails,
+    verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
     verify_safe_raw_ptr_write_repo_guard,
@@ -117,7 +120,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text
 
 
 _SCOPED_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
@@ -435,8 +438,9 @@ def run_repo_wide_phase(
             verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, errors)
             verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, errors)
             verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, errors)
+            verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, errors)
             rel_extra = extra_file.relative_to(repo_root)
-            if rel_extra.parts and rel_extra.parts[0] in ("examples", "exercises"):
+            if rel_extra.parts and rel_extra.parts[0] in RUST_WORKSPACE_ROOTS:
                 verify_policy_struct_encapsulation_guardrails(
                     extra_text, rel_extra.as_posix(), errors
                 )
@@ -473,6 +477,7 @@ def run_repo_wide_phase(
     verify_canonical_transport_hsm_ownership(repo_root, errors)
     verify_exercise_zero_dependency_claims(repo_root, errors)
     verify_workspace_manifest_hygiene(repo_root, errors)
+    verify_capstone_manifest_hygiene(repo_root, errors)
     verify_bincode_ban_manifests(repo_root, errors)
     verify_manifest_split_debuginfo(repo_root, errors)
     verify_unsafe_code_governance(repo_root, errors)
@@ -497,6 +502,7 @@ def run_repo_wide_phase(
     verify_safe_raw_ptr_write_repo_guard(repo_root, errors)
     verify_level08_level12_repo_regression_guards(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
+    verify_ci_capstone_parity(repo_root, errors)
     verify_ffi_c_interop_crates(repo_root, errors)
     verify_ci_exercise_loom_parity(repo_root, errors)
     verify_ci_shared_crate_parity(repo_root, errors)

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import re
 from typing import List, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import iter_rust_workspace_roots, snapshot_iter_rs_files, snapshot_read_text
 
 from . import sloc_ceilings
+
+# Exact verbatim pre-existing `main` capstone stage-05 integration tests (strict file lock).
+_PREEXISTING_CAPSTONE_TEST_SLOC_PINS = frozenset(
+    {
+        ("capstones/mini-cms/tests/stage_05_routes_security_hooks.rs", "6615be15e925"),
+        ("capstones/mini-cms-reference/tests/stage_05_routes_security_hooks.rs", "6615be15e925"),
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -33,12 +42,9 @@ def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
 
 
 def _iter_workspace_crates(repo_root: pathlib.Path) -> List[Tuple[str, pathlib.Path]]:
-    """Yield `(rel_posix, crate_dir)` for all workspace crates under `examples/` and `exercises/`."""
+    """Yield `(rel_posix, crate_dir)` for all workspace and capstone crates."""
     crates: List[Tuple[str, pathlib.Path]] = []
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
+    for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         for entry in sorted(ws_dir.iterdir()):
             if entry.is_dir() and (entry / "src").is_dir():
                 crates.append((f"{ws_name}/{entry.name}", entry))
@@ -99,10 +105,7 @@ def verify_sloc_and_inline_test_guardrails(
                     "or sibling `*_tests.rs` modules"
                 )
 
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
+    for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         for rs_file in snapshot_iter_rs_files(ws_dir):
             if not rs_file.is_file():
                 continue
@@ -111,12 +114,15 @@ def verify_sloc_and_inline_test_guardrails(
             is_test_file = in_tests_dir or _is_dedicated_test_submodule_file(rs_file)
             rel_posix = rs_file.relative_to(repo_root).as_posix()
             if in_tests_dir and "src" not in rel_ws.parts:
-                test_line_count = len(snapshot_read_text(rs_file).splitlines())
+                test_raw = snapshot_read_text(rs_file)
+                test_line_count = len(test_raw.splitlines())
                 if test_line_count > _MAX_SRC_FILE_SLOC_BUDGET:
-                    errors.append(
-                        f"{rel_posix}:1: test-sloc-budget lint: file has {test_line_count} SLOC "
-                        f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused test modules"
-                    )
+                    digest = hashlib.sha256(test_raw.encode("utf-8")).hexdigest()[:12]
+                    if (rel_posix, digest) not in _PREEXISTING_CAPSTONE_TEST_SLOC_PINS:
+                        errors.append(
+                            f"{rel_posix}:1: test-sloc-budget lint: file has {test_line_count} SLOC "
+                            f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused test modules"
+                        )
             sym_idx = get_rust_symbol_index(rs_file)
             for fn in sym_idx.functions:
                 if not fn.has_body:

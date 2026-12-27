@@ -181,7 +181,7 @@ from .no_hardcoded_past import (
     _L05_TYPESTATE_VERIFY_RE, _PER_ROUTE_CONTRAST_COMMENT_RE, _ROUTER_LAYER_CONCURRENCY_RE,
     _ROUTER_NEW_RE, _ROUTER_ROUTE_CALL_RE, _SERVER_WIDE_SERVICE_BUILDER_RE,
     verify_concurrency_limit_per_route_guardrail, verify_level05_pedagogical_security_parity,
-    verify_no_hardcoded_past_clock_timestamps,
+    verify_no_hardcoded_past_clock_timestamps, verify_rust_file_concurrency_limit_per_route,
 )
 from .bft_no_hardcoded import verify_bft_no_hardcoded_safety_preserved
 from .plaintext_secret_guard import (

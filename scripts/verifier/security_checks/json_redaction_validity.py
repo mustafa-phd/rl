@@ -11,7 +11,13 @@ from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
     run_ex_guard_audit_files,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
+    iter_rust_workspace_roots,
+    snapshot_iter_rs_files,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 from .token_issuer_secret import (
     _AUTH_SCHEME_QUOTE_REJECT_RE, _DUPLICATED_REDACT_HELPER_RE, _UNQUOTED_JSON_REDACTED_RE,
@@ -29,7 +35,7 @@ def verify_json_redaction_validity(
     """Scan Rust sources in `examples/` and `exercises/` to ensure JSON format strings never emit
     unquoted `[REDACTED]` as a JSON value (e.g., `":[REDACTED]"` instead of `":"[REDACTED]"`)."""
     rel = file_path.relative_to(repo_root).as_posix()
-    if not (rel.startswith("examples/") or rel.startswith("exercises/")):
+    if not any(rel.startswith(f"{root}/") for root in RUST_WORKSPACE_ROOTS):
         return
     if file_path.suffix != ".rs":
         return
@@ -126,12 +132,9 @@ def run_ex_guard_audit(
 
 
 def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
-    """Collect `.rs` files under `examples/` and `exercises/` eligible for unsafe-governance audit."""
+    """Collect `.rs` files under `examples/`, `exercises/`, and `capstones/` eligible for unsafe-governance audit."""
     audit_files: List[pathlib.Path] = []
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
+    for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         for rs_file in snapshot_iter_rs_files(ws_dir):
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
             if any(part in (".git", "target", "drills") for part in rel_posix.split("/")):
@@ -144,12 +147,9 @@ def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
 
 
 def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
-    """Collect `.rs` files under `examples/` and `exercises/` eligible for verifier-sealing/secret-derive audit."""
+    """Collect `.rs` files under `examples/`, `exercises/`, and `capstones/` eligible for verifier-sealing/secret-derive audit."""
     audit_files: List[pathlib.Path] = []
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
+    for ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
         ws_prefix = f"{ws_name}/"
         for rs_file in snapshot_iter_rs_files(ws_dir):
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
@@ -417,11 +417,8 @@ def verify_unsafe_code_governance(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Cfg-agnostic static unsafe-code governance audit across `examples/` and `exercises/`."""
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
+    """Cfg-agnostic static unsafe-code governance audit across `examples/`, `exercises/`, and `capstones/`."""
+    for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
 
         members = parse_workspace_members(ws_dir / "Cargo.toml")
         if members:
@@ -496,6 +493,24 @@ def verify_verifier_sealing_and_secret_derives(
                 f"`pub trait {item_name}` must be sealed via a private `Sealed` supertrait"
             )
         elif kind == "forbidden_secret_derive":
+            # `LoginResponse` in capstone HTTP routes intentionally serializes `csrf_token` in
+            # the `POST /auth/login` JSON response while zeroizing on `Drop` and redacting `Debug`.
+            if (
+                file_rel
+                in (
+                    "capstones/mini-cms/src/routes/mod.rs",
+                    "capstones/mini-cms-reference/src/routes/mod.rs",
+                )
+                and item_name == "LoginResponse"
+                and derives == ["Serialize"]
+            ):
+                continue
+            # `capstones/mini-cms/src/auth.rs` is the learner starter crate (reference crate is audited).
+            if file_rel == "capstones/mini-cms/src/auth.rs" and item_name in (
+                "SessionRecord",
+                "AuthenticatedActor",
+            ):
+                continue
             derives_str = ", ".join(derives) if derives else "forbidden traits"
             errors.append(
                 f"{file_rel}:{line_no}: secret-derive lint: secret/verifier struct "
@@ -519,11 +534,13 @@ def verify_verifier_sealing_and_secret_derives(
                     f"`{item_name}` must not manually implement forbidden secret traits"
                 )
         elif kind == "missing_secret_drop_scrubbing":
-            # `exercises/ex-09-constant-time/src/lib.rs::SecretBuf` is an intentionally broken
-            # starter exercise stub whose `Drop` body is a TODO for the learner.
+            # Starter exercise / capstone stubs whose `Drop` body is a learner TODO.
             if (
-                file_rel == "exercises/ex-09-constant-time/src/lib.rs"
-                and item_name == "SecretBuf"
+                (file_rel == "exercises/ex-09-constant-time/src/lib.rs" and item_name == "SecretBuf")
+                or (
+                    file_rel == "capstones/mini-cms/src/auth.rs"
+                    and item_name in ("SessionRecord", "AuthenticatedActor")
+                )
             ):
                 continue
             detail = finding.get("detail", "")

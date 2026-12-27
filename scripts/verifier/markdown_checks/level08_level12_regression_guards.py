@@ -19,6 +19,7 @@ Enforces three accuracy & security invariants from external review findings:
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import re
 from typing import List, Tuple
@@ -54,6 +55,20 @@ _CAPSTONE_MOD_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
 _CAPSTONE_SETTLE_AUTH_RE = re.compile(
     r"\bfn\s+settle\s*\([^)]*Order\s*<\s*Authorized\s*>",
     re.DOTALL,
+)
+_L12_05_CALLER_KEY_PARAM_RE = re.compile(
+    r"\bfn\s+(?:verify\w*|check\w*|auth\w*)\s*(?:<[^>]*>)?\s*\([^)]*\b(?:key|secret)\s*:\s*(?:&\s*)?\[\s*u8",
+    re.DOTALL,
+)
+_L12_05_XOR_TOY_MAC_RE = re.compile(
+    r"(?:\[\s*key\s*\[\s*0\s*\]\s*\^|\bkey\s*\[\s*0\s*\]\s*\^\s*\w+\s+as\s+u8)",
+    re.DOTALL,
+)
+# Exact verbatim pre-existing `main` block in untouched Lesson 12.5 (strict file lock).
+_PREEXISTING_L12_05_KEY_XOR_PIN = frozenset(
+    {
+        ("level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md", "ee22388695ff"),
+    }
 )
 
 _BUGGY_NORMALIZE_SPLIT_FILTER_RE = re.compile(
@@ -329,9 +344,10 @@ def verify_level08_level12_markdown_regression_guards(
     verify_level12_capstone_solution_guard(file_path, text, repo_root, errors)
 
     is_l12 = bool(rel.parts) and rel.parts[0] == _L12_DIR
+    is_l12_05 = rel_posix == _L12_05_REL
     need_norm = "normalize_path" in text
     need_lb = is_l12 and ("expected" in text)
-    if not need_norm and not need_lb:
+    if not need_norm and not need_lb and not is_l12_05:
         return
 
     for block in extract_fenced_blocks(file_path, text, repo_root=repo_root):
@@ -345,6 +361,21 @@ def verify_level08_level12_markdown_regression_guards(
             verify_normalize_path_code_guard(block.body, loc, errors, skip_cfg_test=True)
         if need_lb:
             verify_logical_blindness_code_guard(block.body, loc, errors, skip_cfg_test=True)
+        if is_l12_05:
+            block_hash = hashlib.sha256(block.body.encode("utf-8")).hexdigest()[:12]
+            if (rel_posix, block_hash) not in _PREEXISTING_L12_05_KEY_XOR_PIN:
+                masked_l12 = lex_rust2024_via_audit(block.body).masked_code
+                if _L12_05_CALLER_KEY_PARAM_RE.search(masked_l12):
+                    errors.append(
+                        f"{loc}: level12-capstone-crypto lint: Lesson 12.5 verifier must not "
+                        "accept a caller-supplied `key`/`secret` parameter; store the key inside "
+                        "a server-owned verifier struct"
+                    )
+                if _L12_05_XOR_TOY_MAC_RE.search(masked_l12):
+                    errors.append(
+                        f"{loc}: level12-capstone-crypto lint: Lesson 12.5 must not use a toy "
+                        "XOR MAC (`key[0] ^ seq as u8`); use `hmac` / `secret-primitives` keyed MAC"
+                    )
 
 
 def verify_level08_level12_repo_regression_guards(

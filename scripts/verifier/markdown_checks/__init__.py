@@ -256,6 +256,7 @@ from .level10_parity_guardrails import (
     _TAUTOLOGICAL_SQLI_ASSERT_RE, _UNIX_TS_TOKEN_RE, verify_excluded_platform_domains,
     verify_level05_03_regression_guards, verify_level10_parity_guardrails,
 )
+from .level10_xdp_mmio_guardrails import verify_level10_mmio_bitmask_add_guard
 from .level05_wave2_guards import (
     verify_256bit_atoms_myth,
     verify_dataloader_new_caching_myth,
@@ -293,6 +294,7 @@ from .arabic_term_glossing import (
     verify_prose_acronym_coverage,
 )
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
+from .walkthrough_extra_checks import verify_no_lines_map_while_result_ok
 from .level11_regression_guards import (
     verify_double_negation_sync_send_guard,
     verify_level11_re_lab_regression_guard,

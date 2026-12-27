@@ -8,7 +8,7 @@ import pathlib
 import sys
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
-from verifier.snapshot import RepoSnapshot, get_active_snapshot
+from verifier.snapshot import RUST_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot
 
 from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
@@ -61,7 +61,7 @@ def crate_id_for_rs_path(
             cache[rs_path] = None
             return None
         parts = rel_posix.split("/")
-        if len(parts) < 3 or parts[0] not in ("examples", "exercises"):
+        if len(parts) < 3 or parts[0] not in RUST_WORKSPACE_ROOTS:
             cache[rs_path] = None
             return None
         for depth in range(len(parts) - 1, 1, -1):
@@ -79,7 +79,7 @@ def crate_id_for_rs_path(
         rel = resolved_file.relative_to(resolved_root)
     except ValueError:
         return None
-    if len(rel.parts) < 3 or rel.parts[0] not in ("examples", "exercises"):
+    if len(rel.parts) < 3 or rel.parts[0] not in RUST_WORKSPACE_ROOTS:
         return None
     cur = resolved_file.parent
     while cur != resolved_root and cur.parent != cur:
