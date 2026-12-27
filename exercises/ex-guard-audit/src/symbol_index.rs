@@ -51,10 +51,6 @@ pub fn extract_symbol_index(parsed: &ParsedSource, line_offset: usize) -> Symbol
     out
 }
 
-fn adjust_line(line: usize, offset: usize) -> usize {
-    line.saturating_sub(offset).max(1)
-}
-
 fn extract_crate_attrs(attrs: &[Attribute]) -> CrateAttrs {
     let mut ca = CrateAttrs::default();
     for attr in attrs {
@@ -169,6 +165,8 @@ fn build_fn_symbol(
         is_stub_body: has_body && (is_empty_body || has_todo),
         has_hrtb: sig_has_hrtb(sig),
         generics: collect_generic_param_names(&sig.generics),
+        param_types: extract_param_types(sig),
+        return_type: extract_return_type(sig),
         is_test: attrs_has_test(attrs),
         is_proc_macro: attrs_is_proc_macro(attrs),
         is_deprecated: attrs_has_ident(attrs, "deprecated"),

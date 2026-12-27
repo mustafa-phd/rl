@@ -334,8 +334,60 @@ pub fn outer(opt: Option<u32>) -> u32 {
     assert!(diverge_fn.in_fn_body);
 }
 
+fn test_lex_export_excludes_inner_attrs_and_preserves_in_attr() {
+    let src = concat!(
+        "#![allow(/* inner comment */ dead_code)]\n",
+        "#[cfg(/* outer comment */ test)]\n",
+        "fn demo() {}\n",
+    );
+    let lex = ex_guard_audit::lex_rust2024_for_export(src);
+    assert_eq!(
+        lex.attr_spans.len(),
+        1,
+        "only outer #[...] attribute must be recorded in attr_spans: {:?}",
+        lex.attr_spans
+    );
+    let (s, e) = lex.attr_spans[0];
+    let attr_text: String = src.chars().skip(s).take(e - s).collect();
+    assert_eq!(attr_text, "#[cfg(/* outer comment */ test)]");
+    assert_eq!(lex.comment_spans.len(), 2);
+    assert!(lex.comment_spans[0].in_attr);
+    assert!(lex.comment_spans[1].in_attr);
+}
+
+fn test_fn_symbol_param_types_and_return_type() {
+    let src = r#"
+pub fn try_insert(keys: &mut Vec<&'static str>, cap: usize) -> Result<(), &'static str> {
+    let _ = (keys, cap);
+    Ok(())
+}
+struct Handle;
+impl Handle {
+    pub fn write(&mut self, msg: &str) { let _ = msg; }
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("valid Rust 2024 source");
+    let idx = extract_symbol_index(&parsed, 0);
+    let f = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "try_insert")
+        .expect("try_insert");
+    assert_eq!(f.param_types, vec!["&mut Vec<&'static str>", "usize"]);
+    assert_eq!(f.return_type.as_deref(), Some("Result<(), &'static str>"));
+    let m = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "write")
+        .expect("write");
+    assert_eq!(m.param_types, vec!["&mut self", "&str"]);
+    assert_eq!(m.return_type, None);
+}
+
 pub fn run() {
     test_complex_rust2024_symbol_index_facts();
     test_batch_stdin_symbol_index_deterministic_and_single_parse();
     test_stmt_local_nested_items_indexed();
+    test_lex_export_excludes_inner_attrs_and_preserves_in_attr();
+    test_fn_symbol_param_types_and_return_type();
 }

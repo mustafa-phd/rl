@@ -389,8 +389,8 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "fn main() {\n"
                 "    let x = 5;\n"
                 "    println!(\"x = {x}\");\n"
+                "    // x = 5\n"
                 "}\n"
-                "// x = 5\n"
                 "```\n"
             )
             errors: list[str] = []

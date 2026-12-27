@@ -300,21 +300,21 @@ println!("String={} | Plan={}", std::mem::size_of_val(p.service()), std::mem::si
 <details><summary>الحل المقترح</summary>
 
 ```rust
-mod fs_handle {
+mod fs {
     use std::marker::PhantomData as PD;
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
-    pub struct Closed(());
+    #[derive(Default)] pub struct Closed(());
     pub struct Open(());
     impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
-    pub struct FileHandle<S: State>(String, PD<fn() -> S>);
-    impl FileHandle<Closed> { pub fn new() -> Self { Self(String::new(), PD) } }
+    #[derive(Default)] pub struct FileHandle<S: State>(String, PD<fn() -> S>);
     impl FileHandle<Closed> { pub fn open(self) -> FileHandle<Open> { FileHandle(self.0, PD) } }
+    impl FileHandle<Open> { pub fn write(&mut self, msg: &str) { self.0.push_str(msg); } }
     impl FileHandle<Open> { pub fn close(self) -> FileHandle<Closed> { FileHandle(self.0, PD) } }
 }
-let _ = fs_handle::FileHandle::new().open().close();
+let _ = match fs::FileHandle::default().open() { mut f => (f.write("ok"), f.close()) };
 ```
 </details>
 

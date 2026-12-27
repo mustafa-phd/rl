@@ -35,6 +35,8 @@ pub struct FnSymbol {
     pub is_stub_body: bool,
     pub has_hrtb: bool,
     pub generics: Vec<String>,
+    pub param_types: Vec<String>,
+    pub return_type: Option<String>,
     pub is_test: bool,
     pub is_proc_macro: bool,
     pub is_deprecated: bool,

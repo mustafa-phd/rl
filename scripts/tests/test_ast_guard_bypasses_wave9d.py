@@ -25,14 +25,14 @@ class TestWave9DInnerAttributeFastPath(unittest.TestCase):
     """Requirement 1: `lex_rust2024_via_audit` must not fast-path past `#![...]` inner attributes."""
 
     def test_inner_attribute_produces_non_empty_attr_spans(self) -> None:
-        code = "#![allow(dead_code)]\nfn f() {}\n"
+        code = "#![allow(/* inner */ dead_code)]\nfn f() {}\n"
         lex = lex_rust2024_via_audit(code)
+        self.assertEqual(lex.attr_spans, ())
+        self.assertEqual(len(lex.comment_spans), 1)
         self.assertTrue(
-            lex.attr_spans,
-            f"expected non-empty attr_spans for inner attribute, got: {lex.attr_spans!r}",
+            lex.comment_spans[0].in_attr,
+            f"expected inner attribute comment to have in_attr=True, got: {lex.comment_spans!r}",
         )
-        start, end = lex.attr_spans[0]
-        self.assertEqual(code[start:end], "#![allow(dead_code)]")
 
 
 class TestWave9DCanonicalEd25519AstAudit(unittest.TestCase):

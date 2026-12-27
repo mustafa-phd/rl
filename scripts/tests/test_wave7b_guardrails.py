@@ -208,13 +208,14 @@ class TestWave7BLevel06SnippetSecurity(unittest.TestCase):
             self.assertTrue(any("%0a" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("%0d" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("GraphQL `#`" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any('"""' in e for e in bad_errors), bad_errors)
             self.assertTrue(any("saturating_add" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("*exp >= now_unix" in e for e in bad_errors), bad_errors)
 
             good_md = (
                 "```rust\n"
                 "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
-                "fn preflight_depth(q: &str, a: usize, b: usize) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\'); Ok(1) }\n"
+                'fn preflight_depth(q: &str, a: usize, b: usize) -> Result<usize, &\'static str> { let _ = (b\'#\', b\'\\\\\', b"\\"\\"\\""); Ok(1) }\n'
                 "trait MacVerifier { fn verify_hmac(&self, body: &[u8]) -> bool; }\n"
                 "struct WebhookGuard<M> { m: M }\n"
                 "impl<M: MacVerifier> WebhookGuard<M> { fn verify_webhook(&mut self, now_unix: i64, body: &[u8]) { let _ = (now_unix.saturating_add(60), self.m.verify_hmac(body)); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
@@ -296,52 +297,37 @@ class TestWave7BLevel09AndLevel10Guards(unittest.TestCase):
 
 class TestWave7BExerciseProbesAndClarityGuards(unittest.TestCase):
     def test_exercise_compile_fail_probe_parity(self) -> None:
+        from verifier.exercise_checks.starter_tests_fail import (
+            _REQUIRED_COMPILE_FAIL_PROBE_CRATES,
+        )
+
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "exercises").mkdir()
-            for crate in (
-                "ex-02-typestate",
-                "ex-05-web-db",
-                "ex-06-web-security",
-                "ex-09-constant-time",
-                "ex-10-nostd-mmio",
-                "ex-11-hardening",
-            ):
+            for crate, _, _ in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
                 tdir = root / "exercises" / crate / "tests"
                 tdir.mkdir(parents=True)
                 (tdir / "drills.rs").write_text("fn main() {}\n", encoding="utf-8")
 
+            expected_bad_count = sum(
+                (1 if min_ext > 0 else 0) + (1 if min_forbid > 0 else 0)
+                for _, min_ext, min_forbid in _REQUIRED_COMPILE_FAIL_PROBE_CRATES
+            )
             bad_errors: list[str] = []
             verify_exercise_compile_fail_probe_parity(root, bad_errors)
-            self.assertEqual(len(bad_errors), 8, bad_errors)
+            self.assertEqual(len(bad_errors), expected_bad_count, bad_errors)
 
-            # Populate required probes
-            (root / "exercises" / "ex-02-typestate" / "tests" / "drills.rs").write_text(
-                "fn t() { s" + ".expect_external_compile_fail(1)" * 3 + "; }\n", encoding="utf-8"
-            )
-            (root / "exercises" / "ex-05-web-db" / "tests" / "drills.rs").write_text(
-                "fn t() { s"
-                + ".expect_external_compile_fail(1)" * 4
-                + ".forbid_trait_compile_fail(1)" * 2
-                + "; }\n",
-                encoding="utf-8",
-            )
-            (root / "exercises" / "ex-06-web-security" / "tests" / "drills.rs").write_text(
-                "fn t() { s" + ".expect_external_compile_fail(1)" * 8 + "; }\n", encoding="utf-8"
-            )
-            (root / "exercises" / "ex-09-constant-time" / "tests" / "drills.rs").write_text(
-                "fn t() { s" + ".forbid_trait_compile_fail(1)" * 4 + "; }\n", encoding="utf-8"
-            )
-            (root / "exercises" / "ex-10-nostd-mmio" / "tests" / "drills.rs").write_text(
-                "fn t() { s" + ".expect_external_compile_fail(1)" * 4 + "; }\n", encoding="utf-8"
-            )
-            (root / "exercises" / "ex-11-hardening" / "tests" / "drills.rs").write_text(
-                "fn t() { s"
-                + ".expect_external_compile_fail(1)" * 4
-                + ".forbid_trait_compile_fail(1)" * 2
-                + "; }\n",
-                encoding="utf-8",
-            )
+            # Populate required probes dynamically from _REQUIRED_COMPILE_FAIL_PROBE_CRATES
+            for crate, min_ext, min_forbid in _REQUIRED_COMPILE_FAIL_PROBE_CRATES:
+                body = (
+                    "fn t() { s"
+                    + ".expect_external_compile_fail(1)" * min_ext
+                    + ".forbid_trait_compile_fail(1)" * min_forbid
+                    + "; }\n"
+                )
+                (root / "exercises" / crate / "tests" / "drills.rs").write_text(
+                    body, encoding="utf-8"
+                )
             good_errors: list[str] = []
             verify_exercise_compile_fail_probe_parity(root, good_errors)
             self.assertEqual(good_errors, [])

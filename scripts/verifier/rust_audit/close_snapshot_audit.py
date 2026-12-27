@@ -345,6 +345,8 @@ def _decode_fn_symbols(raw: Mapping[str, object]) -> Tuple[RustFnSymbol, ...]:
             has_deny_improper_ctypes=bool(e.get("has_deny_improper_ctypes", False)),
             in_cfg_test=bool(e.get("in_cfg_test", False)),
             in_fn_body=bool(e.get("in_fn_body", False)),
+            param_types=_str_tuple(e.get("param_types")),
+            return_type=_opt_str(e.get("return_type")),
         )
         for e in _iter_dict_list(raw, "functions")
     )

@@ -26,6 +26,7 @@ EXPECTED_FLOORS = {
     "ex-05-web-db": (4, 2),
     "ex-06-web-security": (8, 0),
     "ex-07-unsafe-ffi": (2, 4),
+    "ex-08-perf-swar": (0, 4),
     "ex-09-constant-time": (2, 4),
     "ex-10-nostd-mmio": (4, 0),
     "ex-11-hardening": (4, 2),

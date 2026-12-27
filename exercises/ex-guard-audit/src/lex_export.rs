@@ -33,29 +33,7 @@ pub struct RustLexExport {
 pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
     let b = src.as_bytes();
     let len = b.len();
-
-    // Map UTF-8 byte offset -> (char_idx, line_no 1-based, col_char 0-based)
-    let mut byte_to_char = vec![0usize; len + 1];
-    let mut byte_to_line = vec![1usize; len + 1];
-    let mut byte_to_col = vec![0usize; len + 1];
-    let mut c_idx = 0usize;
-    let mut l_no = 1usize;
-    let mut col = 0usize;
-    for (b_idx, ch) in src.char_indices() {
-        byte_to_char[b_idx] = c_idx;
-        byte_to_line[b_idx] = l_no;
-        byte_to_col[b_idx] = col;
-        c_idx += 1;
-        if ch == '\n' {
-            l_no += 1;
-            col = 0;
-        } else {
-            col += 1;
-        }
-    }
-    byte_to_char[len] = c_idx;
-    byte_to_line[len] = l_no;
-    byte_to_col[len] = col;
+    let (byte_to_char, byte_to_line, byte_to_col) = build_utf8_offset_maps(src);
 
     let mut masked = String::with_capacity(src.len());
     let mut comment_spans = Vec::new();
@@ -64,6 +42,7 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
 
     let mut i = 0usize;
     let mut attr_start_byte: Option<usize> = None;
+    let mut attr_is_outer = false;
     let mut attr_bracket_depth = 0usize;
 
     while i < len {
@@ -111,6 +90,7 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
             && let Some(prefix) = try_start_attr(b, i)
         {
             attr_start_byte = Some(i);
+            attr_is_outer = prefix == "#[";
             attr_bracket_depth = 1;
             masked.push_str(prefix);
             i += prefix.len();
@@ -130,7 +110,10 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
                 if attr_bracket_depth == 0
                     && let Some(a_start) = attr_start_byte.take()
                 {
-                    attr_spans.push((byte_to_char[a_start], byte_to_char[i]));
+                    if attr_is_outer {
+                        attr_spans.push((byte_to_char[a_start], byte_to_char[i]));
+                    }
+                    attr_is_outer = false;
                 }
                 continue;
             }
@@ -174,6 +157,32 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
         literal_spans,
         attr_spans,
     }
+}
+
+fn build_utf8_offset_maps(src: &str) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let len = src.len();
+    let mut byte_to_char = vec![0usize; len + 1];
+    let mut byte_to_line = vec![1usize; len + 1];
+    let mut byte_to_col = vec![0usize; len + 1];
+    let mut c_idx = 0usize;
+    let mut l_no = 1usize;
+    let mut col = 0usize;
+    for (b_idx, ch) in src.char_indices() {
+        byte_to_char[b_idx] = c_idx;
+        byte_to_line[b_idx] = l_no;
+        byte_to_col[b_idx] = col;
+        c_idx += 1;
+        if ch == '\n' {
+            l_no += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    byte_to_char[len] = c_idx;
+    byte_to_line[len] = l_no;
+    byte_to_col[len] = col;
+    (byte_to_char, byte_to_line, byte_to_col)
 }
 
 fn try_start_attr(b: &[u8], i: usize) -> Option<&'static str> {
