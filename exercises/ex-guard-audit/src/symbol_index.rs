@@ -174,6 +174,7 @@ fn build_fn_symbol(
         has_deny_improper_ctypes: attrs_has_lint(attrs, "deny", "improper_ctypes_definitions"),
         in_cfg_test,
         in_fn_body,
+        is_infallible_result_main: fn_is_infallible_result_main(sig, block, in_fn_body),
     }
 }
 

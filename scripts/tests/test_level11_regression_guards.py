@@ -148,6 +148,51 @@ class TestW3CTraceparentSpecGuard(unittest.TestCase):
         verify_w3c_traceparent_spec_guard(md_path, good_md, REPO_ROOT, errors)
         self.assertEqual(errors, [])
 
+    def test_repro_traceparent_prose_false_bypass_and_valid_code_branches(self) -> None:
+        md_path = (
+            REPO_ROOT
+            / "level-11-reverse-engineering-and-hardening"
+            / "05-supply-chain-sbom-slsa-and-observability.md"
+        )
+        # Bare "false" in return-value prose must NOT exempt an inaccurate claim.
+        bad_prose = (
+            "In `traceparent`, `version` must be non-zero or validation returns false.\n\n"
+            "## W3C `traceparent` rules\n"
+            "All four parts must be non-zero.\n"
+        )
+        prose_errors: list[str] = []
+        verify_w3c_traceparent_spec_guard(md_path, bad_prose, REPO_ROOT, prose_errors)
+        self.assertEqual(len(prose_errors), 2, f"expected 2 prose errors, got {prose_errors}")
+
+        # Valid W3C parser checking v00 part count and computing sampled flag must NOT be flagged.
+        valid_code = (
+            "```rust\n"
+            "fn parse_traceparent(h: &str) -> Option<bool> {\n"
+            '    let parts: Vec<&str> = h.split(\'-\').collect();\n'
+            "    let version = parts[0];\n"
+            "    let flags = parts[3];\n"
+            '    if version == "00" && parts.len() != 4 { return None; }\n'
+            '    let sampled = if flags == "00" { false } else { true };\n'
+            "    Some(sampled)\n"
+            "}\n"
+            "```\n"
+        )
+        valid_errors: list[str] = []
+        verify_w3c_traceparent_spec_guard(md_path, valid_code, REPO_ROOT, valid_errors)
+        self.assertEqual(valid_errors, [])
+
+        # Negated inner .all(|c| c == '0') closure must be flagged.
+        negated_all = (
+            "fn parse_traceparent(h: &str) -> Option<()> {\n"
+            "    let parts: Vec<&str> = h.split('-').collect();\n"
+            "    if !parts.iter().all(|p| !p.chars().all(|c| c == '0')) { return None; }\n"
+            "    Some(())\n"
+            "}\n"
+        )
+        neg_errors: list[str] = []
+        verify_traceparent_rust_code_guard(negated_all, "test:1", neg_errors)
+        self.assertEqual(len(neg_errors), 1, f"expected 1 error, got {neg_errors}")
+
 
 class TestDoubleNegationSyncSendGuard(unittest.TestCase):
     """Tests for `!Sync` / `!Send` double-negation guard across all 12 levels."""
@@ -178,6 +223,8 @@ class TestDoubleNegationSyncSendGuard(unittest.TestCase):
         good_md = (
             "- جلسة `PKCS#11` (`Session`) **ليست `Sync` (أي إنها `!Sync`)**.\n"
             "- `Rc<T>` is not `Send` (i.e. it is `!Send`) and is not `Sync` (`!Sync`).\n"
+            "- This type is `Sync`, not `!Sync`.\n"
+            "- هذا النوع `Sync`، وليس `!Sync`.\n"
         )
         errors: list[str] = []
         verify_double_negation_sync_send_guard(md_path, good_md, REPO_ROOT, errors)
@@ -191,7 +238,12 @@ class TestEmptyRustlsSignerStubGuard(unittest.TestCase):
         for stub_ret in (
             "Ok(vec![])",
             "Ok(Vec::new())",
+            "Ok(Vec::with_capacity(0))",
+            "Ok(Default::default())",
+            "Ok(Vec::default())",
+            "Ok(vec![0u8; 0])",
             'Ok(b"".to_vec())',
+            "let sig = Vec::new(); Ok(sig)",
         ):
             block = _make_rust_block(
                 "impl Signer for MockHsmKey {\n"
@@ -270,6 +322,17 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
             "}\n",
             "struct MockVault { secret: u64 }\n"
             "let v = MockVault { secret: 0xCAFE_1337 };\n",
+            "struct TupleVault(u64);\n"
+            "impl TupleVault {\n"
+            "    fn sign(&self, msg: u64) -> u64 { self.0 ^ msg }\n"
+            "}\n",
+            "struct AliasHsm { secret: u64 }\n"
+            "impl AliasHsm {\n"
+            "    fn compute_mac(&self, msg: u64) -> u64 {\n"
+            "        let k = self.secret;\n"
+            "        k ^ msg\n"
+            "    }\n"
+            "}\n",
         )
         for snippet in bad_vaults:
             block = _make_rust_block(snippet)
@@ -319,6 +382,18 @@ class TestReversibleVaultXorAndSlsaGateGuard(unittest.TestCase):
             "}\n",
             "fn verify_slsa(ok: bool) -> Result<(), &'static str> {\n"
             '    ok.then_some(()).ok_or("SLSA provenance mismatch")\n'
+            "}\n",
+            "struct Artifact;\n"
+            "fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {\n"
+            '    if issuer == "https://token.actions.githubusercontent.com" {\n'
+            "        return Ok(Artifact);\n"
+            "    }\n"
+            '    Err("bad issuer")\n'
+            "}\n",
+            "struct Signed;\n"
+            "fn verify_provenance(issuer: &str, expected_issuer: &str) -> Result<Signed, &'static str> {\n"
+            '    if issuer != expected_issuer { return Err("mismatch"); }\n'
+            "    Ok(Signed)\n"
             "}\n",
         )
         for snippet in bad_slsa_snippets:

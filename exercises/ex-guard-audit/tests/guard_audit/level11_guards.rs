@@ -1,0 +1,223 @@
+//! اختبارات AST لمدقّقات المستوى 11 (`level11_guards`).
+
+use ex_guard_audit::{
+    ParsedSource, audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
+    audit_level11_vault_xor,
+};
+
+fn test_traceparent_ast_audit() {
+    // Valid W3C traceparent: version == "00" && parts.len() != 4 must NOT be flagged
+    let valid_v00_len = r#"
+fn parse_traceparent(h: &str) -> Option<()> {
+    let parts: Vec<&str> = h.split('-').collect();
+    let version = parts[0];
+    let flags = parts[3];
+    if version == "00" && parts.len() != 4 {
+        return None;
+    }
+    let _sampled = if flags == "00" { false } else { true };
+    Some(())
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(valid_v00_len).expect("valid");
+    assert!(
+        audit_level11_traceparent(&parsed, false).is_empty(),
+        "valid v00 length guard and value-computing flags if-expr must be allowed"
+    );
+
+    // Rejecting version == "00" via if, match, matches!, and negated inner .all(|c| c == '0')
+    let bad_cases = [
+        r#"
+fn parse_traceparent(version: &str) -> Option<()> {
+    if version == "00" { return None; }
+    Some(())
+}
+"#,
+        r#"
+fn parse_traceparent(flags: &str) -> Result<(), &'static str> {
+    match flags {
+        "00" => Err("zero flags"),
+        _ => Ok(()),
+    }
+}
+"#,
+        r#"
+fn parse_traceparent(version: &str) -> bool {
+    if matches!(version, "00") { return false; }
+    true
+}
+"#,
+        r#"
+fn parse_traceparent(h: &str) -> Option<()> {
+    let parts: Vec<&str> = h.split('-').collect();
+    if !parts.iter().all(|p| !p.chars().all(|c| c == '0')) {
+        return None;
+    }
+    Some(())
+}
+"#,
+    ];
+    for (idx, src) in bad_cases.iter().enumerate() {
+        let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
+        let findings = audit_level11_traceparent(&parsed, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "traceparent bad case #{idx} must be flagged, got {findings:?}"
+        );
+    }
+}
+
+fn test_empty_signer_ast_audit() {
+    let bad_stubs = [
+        "Ok(vec![])",
+        "Ok(Vec::new())",
+        "Ok(Vec::with_capacity(0))",
+        "Ok(Default::default())",
+        "Ok(Vec::default())",
+        "Ok(vec![0u8; 0])",
+        "Ok(b\"\".to_vec())",
+        "let sig = Vec::new(); Ok(sig)",
+        "let sig: Vec<u8> = Default::default(); Ok(sig)",
+    ];
+    for body in bad_stubs {
+        let src = format!(
+            "impl Signer for MockKey {{\n\
+             fn sign(&self, _m: &[u8]) -> Result<Vec<u8>, rustls::Error> {{\n\
+             {body}\n\
+             }}\n\
+             }}\n"
+        );
+        let parsed = ParsedSource::parse_preserving_tests(&src).expect("valid");
+        let findings = audit_level11_empty_signer(&parsed, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "empty signer stub `{body}` must be flagged, got {findings:?}"
+        );
+    }
+
+    // Mutated local buffer is NOT an empty stub
+    let populated = r#"
+impl Signer for RealKey {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        let mut sig = Vec::new();
+        sig.extend_from_slice(msg);
+        Ok(sig)
+    }
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(populated).expect("valid");
+    assert!(
+        audit_level11_empty_signer(&parsed, false).is_empty(),
+        "mutated signature buffer must not be flagged"
+    );
+}
+
+fn test_vault_xor_ast_audit() {
+    let bad_vaults = [
+        // Tuple struct self.0 ^ msg
+        r#"
+struct TupleVault(u64);
+impl TupleVault {
+    fn sign(&self, msg: u64) -> u64 { self.0 ^ msg }
+}
+"#,
+        // Local secret alias in compute_mac
+        r#"
+struct LocalAliasHsm { secret: u64 }
+impl LocalAliasHsm {
+    fn compute_mac(&self, msg: u64) -> u64 {
+        let k = self.secret;
+        k ^ msg
+    }
+}
+"#,
+        // sign_* method with rotate_right + ^
+        r#"
+struct RotVault { key: u64 }
+impl RotVault {
+    fn sign_digest(&self, msg: u64) -> u64 {
+        self.key.rotate_right(5) ^ msg
+    }
+}
+"#,
+        // Toy magic literal 0xCAFE_BABE
+        r#"
+struct DemoVault { key: u64 }
+const DEMO_KEY: u64 = 0xCAFE_BABE;
+"#,
+    ];
+    for (idx, src) in bad_vaults.iter().enumerate() {
+        let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
+        let findings = audit_level11_vault_xor(&parsed, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "vault xor bad case #{idx} must be flagged, got {findings:?}"
+        );
+    }
+}
+
+fn test_slsa_gate_ast_audit() {
+    let bad_gates = [
+        // Literal string comparison (previously masked out by lexer!)
+        r#"
+struct Artifact;
+fn verify_slsa(issuer: &str) -> Result<Artifact, &'static str> {
+    if issuer == "https://token.actions.githubusercontent.com" {
+        return Ok(Artifact);
+    }
+    Err("bad issuer")
+}
+"#,
+        // Guard clause using !=
+        r#"
+struct Signed;
+fn verify_provenance(issuer: &str, expected_issuer: &str) -> Result<Signed, &'static str> {
+    if issuer != expected_issuer {
+        return Err("mismatch");
+    }
+    Ok(Signed)
+}
+"#,
+        // Caller boolean gate
+        r#"
+fn verify_slsa(ok: bool) -> Result<(), &'static str> {
+    if !ok { return Err("SLSA failed"); }
+    Ok(())
+}
+"#,
+    ];
+    for (idx, src) in bad_gates.iter().enumerate() {
+        let parsed = ParsedSource::parse_preserving_tests(src).expect("valid");
+        let findings = audit_level11_slsa_gate(&parsed, false);
+        assert_eq!(
+            findings.len(),
+            1,
+            "slsa gate bad case #{idx} must be flagged, got {findings:?}"
+        );
+    }
+
+    // Cryptographic SLSA verifier is allowed
+    let good_gate = r#"
+fn verify_slsa(issuer: &str, sig: &[u8], mac: &mut Hmac<Sha256>) -> Result<(), &'static str> {
+    if issuer != "https://token.actions.githubusercontent.com" {
+        return Err("wrong issuer");
+    }
+    mac.verify_slice(sig).map_err(|_| "bad sig")
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(good_gate).expect("valid");
+    assert!(
+        audit_level11_slsa_gate(&parsed, false).is_empty(),
+        "cryptographic SLSA verifier must be allowed"
+    );
+}
+
+pub fn run() {
+    test_traceparent_ast_audit();
+    test_empty_signer_ast_audit();
+    test_vault_xor_ast_audit();
+    test_slsa_gate_ast_audit();
+}

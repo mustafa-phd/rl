@@ -226,6 +226,10 @@ _RS_BATCH_CHECKS: Tuple[str, ...] = (
     "ttl_store_hygiene",
     "prod_panics",
     "stack_buf_zeroize",
+    "level11_traceparent",
+    "level11_empty_signer",
+    "level11_vault_xor",
+    "level11_slsa_gate",
 )
 
 
@@ -250,6 +254,10 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "ttl_store_hygiene",
     "prod_panics",
     "stack_buf_zeroize",
+    "level11_traceparent",
+    "level11_empty_signer",
+    "level11_vault_xor",
+    "level11_slsa_gate",
 )
 
 

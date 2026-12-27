@@ -53,7 +53,9 @@ _VERSION_OR_FLAGS_NONZERO_PROSE_RE = re.compile(
 
 _TRACEPARENT_PROSE_NEGATION_RE = re.compile(
     r"(?:خرافة|خطأ\s+شائع|غير\s+صحيح|ليس\s+صحيحًا|يُ?سمح\s+أن\s+يكون|"
-    r"\bmyth\b|\bincorrect\b|\bfalse\b|\bnot\s+true\b|\bwrong\s+to\s+claim\b|"
+    r"\bmyth\b|\bincorrect\b|\bnot\s+true\b|\bwrong\s+to\s+claim\b|"
+    r"\b(?:is|that\s+is|claim\s+is|statement\s+is)\s+false\b|"
+    r"\bfalse\s+(?:claim|assumption|myth|belief|statement)\b|"
     r"\ballowed\s+to\s+be\s+(?:zero|00)\b)",
     re.IGNORECASE,
 )
@@ -63,8 +65,13 @@ _TRACEPARENT_PROSE_NEGATION_RE = re.compile(
 _DOUBLE_NEGATION_SYNC_SEND_RE = re.compile(
     r"(?:"
     r"(?:ليست|ليس)\s+(?:\*\*)?`?!(?:Sync|Send)`?(?:\*\*)?"
-    r"|\b(?:is\s+not|isn't|are\s+not|aren't|not)\s+(?:\*\*)?`?!(?:Sync|Send)`?(?:\*\*)?"
+    r"|\b(?:is\s+not|isn't|are\s+not|aren't)\s+(?:\*\*)?`?!(?:Sync|Send)`?(?:\*\*)?"
     r")",
+    re.IGNORECASE,
+)
+
+_CONTRASTIVE_AR_SYNC_SEND_RE = re.compile(
+    r"(?:^|[^!`])`?(Sync|Send)`?[\s،,]+و?(?:ليست|ليس)\s+(?:\*\*)?`?!\1`?(?:\*\*)?",
     re.IGNORECASE,
 )
 
@@ -90,10 +97,25 @@ def verify_w3c_traceparent_spec_guard(
         return
     rel = file_path.relative_to(repo_root).as_posix()
 
+    heading_has_traceparent = False
+    para_has_traceparent = False
+    prev_line_no = 0
     for line_no, line in strip_fenced_blocks_for_links(text):
+        if prev_line_no and line_no > prev_line_no + 1:
+            para_has_traceparent = False
+        prev_line_no = line_no
+        stripped = line.strip()
+        if not stripped:
+            para_has_traceparent = False
+            continue
+        if stripped.startswith("#"):
+            heading_has_traceparent = bool(_TRACEPARENT_PROSE_RE.search(line))
+            para_has_traceparent = False
+        elif _TRACEPARENT_PROSE_RE.search(line):
+            para_has_traceparent = True
         if _TRACEPARENT_PROSE_NEGATION_RE.search(line):
             continue
-        if _TRACEPARENT_PROSE_RE.search(line) and (
+        if (heading_has_traceparent or para_has_traceparent) and (
             _ALL_FOUR_NONZERO_PROSE_RE.search(line)
             or _VERSION_OR_FLAGS_NONZERO_PROSE_RE.search(line)
         ):
@@ -128,7 +150,7 @@ def verify_double_negation_sync_send_guard(
     rel = file_path.relative_to(repo_root).as_posix()
     for line_no, line in strip_fenced_blocks_for_links(text):
         match = _DOUBLE_NEGATION_SYNC_SEND_RE.search(line)
-        if match:
+        if match and not _CONTRASTIVE_AR_SYNC_SEND_RE.search(line):
             errors.append(
                 f"{rel}:{line_no}: double-negation-trait lint: double negation `{match.group(0)}` "
                 "means the opposite of what was intended; write `ليست Sync (أي إنها !Sync)` / "

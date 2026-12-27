@@ -21,32 +21,6 @@ from .pedagogical_ordering import (
 )
 
 
-_RESULT_MAIN_SIG_RE = re.compile(
-    r"\bfn\s+main\s*\(\s*\)\s*->[\s\S]*?\bResult\b"
-)
-_MAIN_ERR_PATH_RE = re.compile(r"\bErr\s*\(")
-_MAIN_UNCONDITIONAL_OK_UNIT_RE = re.compile(
-    r"(?:^|[;{}])\s*(?:return\s+)?Ok\s*\(\s*\(\s*\)\s*\)\s*;?\s*$"
-)
-
-
-def _is_infallible_result_main(fn_span: str) -> bool:
-    """Return True if a top-level `fn main() -> ...Result...` unconditionally returns `Ok(())`
-    without any `?` operator or `Err(` path inside its own body."""
-    masked = lex_rust2024_via_audit(fn_span).masked_code
-    brace_idx = masked.find("{")
-    close_idx = masked.rfind("}")
-    if brace_idx == -1 or close_idx <= brace_idx:
-        return False
-    sig_text = masked[:brace_idx]
-    if not _RESULT_MAIN_SIG_RE.search(sig_text):
-        return False
-    body_text = masked[brace_idx + 1 : close_idx]
-    if "?" in body_text or _MAIN_ERR_PATH_RE.search(body_text):
-        return False
-    return bool(_MAIN_UNCONDITIONAL_OK_UNIT_RE.search(body_text))
-
-
 def verify_short_fn_main_wrappers(
     file_path: pathlib.Path,
     text: str,
@@ -143,8 +117,7 @@ def verify_short_fn_main_wrappers(
                 if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(decl_window):
                     flagged_kind = "unit"
                     break
-                fn_span = "\n".join(raw_lines[sig_start:fn_end])
-                if _is_infallible_result_main(fn_span):
+                if fn.is_infallible_result_main:
                     flagged_kind = "result"
                     break
             if flagged_kind == "unit":

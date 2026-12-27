@@ -102,6 +102,7 @@ class RustFnSymbol:
     in_fn_body: bool
     param_types: Tuple[str, ...] = ()
     return_type: Optional[str] = None
+    is_infallible_result_main: bool = False
 
 
 @dataclasses.dataclass(frozen=True)

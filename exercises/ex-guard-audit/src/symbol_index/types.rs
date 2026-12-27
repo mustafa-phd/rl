@@ -44,6 +44,7 @@ pub struct FnSymbol {
     pub has_deny_improper_ctypes: bool,
     pub in_cfg_test: bool,
     pub in_fn_body: bool,
+    pub is_infallible_result_main: bool,
 }
 
 /// حقل داخل هيكل (`struct`).

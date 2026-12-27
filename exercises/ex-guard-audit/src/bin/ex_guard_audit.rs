@@ -30,11 +30,13 @@ use ex_guard_audit::{
     audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_blocking_in_async,
     audit_canonical_ed25519_key, audit_constant_time_helpers, audit_filtered_verifiers,
     audit_foreign_mod_ffi, audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard,
-    audit_jwt_claims, audit_mac_verifier_ct, audit_newtype_privacy, audit_primitive_policy_enums,
-    audit_prod_panics, audit_provenance_structs, audit_safety_comments_for_parsed,
-    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret_with_context,
-    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_with_context,
-    extract_symbol_index, inspect_exercise_ast,
+    audit_jwt_claims, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
+    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
+    audit_provenance_structs, audit_safety_comments_for_parsed, audit_session_auth_drift,
+    audit_stack_buf_zeroize, audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
+    audit_typestate_builder_option, audit_typestate_with_context, extract_symbol_index,
+    inspect_exercise_ast,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,6 +137,16 @@ struct BatchItemOutput<'a> {
 }
 
 type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
+type CfgAuditFn = fn(&ParsedSource, bool) -> Vec<SecurityAuditFinding>;
+
+const CFG_AWARE_SECURITY_AUDITS: &[(&str, CfgAuditFn)] = &[
+    ("blocking_in_async", audit_blocking_in_async),
+    ("invariant_zeroize_guard", audit_invariant_zeroize_guard),
+    ("level11_traceparent", audit_level11_traceparent),
+    ("level11_empty_signer", audit_level11_empty_signer),
+    ("level11_vault_xor", audit_level11_vault_xor),
+    ("level11_slsa_gate", audit_level11_slsa_gate),
+];
 
 const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
     ("jwt", audit_jwt_claims),
@@ -177,6 +189,10 @@ const AST_CHECKS: &[&str] = &[
     "stack_buf_zeroize",
     "newtype_privacy",
     "canonical_ed25519_key",
+    "level11_traceparent",
+    "level11_empty_signer",
+    "level11_vault_xor",
+    "level11_slsa_gate",
     "exercise_inspect",
     "symbol_index",
     "safety",
@@ -284,21 +300,15 @@ fn run_parsed_batch_checks<'a>(
             push_security_findings(findings, id, line_offset, audit_fn(parsed));
         }
     }
-    if want("blocking_in_async") {
-        push_security_findings(
-            findings,
-            id,
-            line_offset,
-            audit_blocking_in_async(parsed, item.skip_cfg_test),
-        );
-    }
-    if want("invariant_zeroize_guard") {
-        push_security_findings(
-            findings,
-            id,
-            line_offset,
-            audit_invariant_zeroize_guard(parsed, item.skip_cfg_test),
-        );
+    for &(check_name, audit_fn) in CFG_AWARE_SECURITY_AUDITS {
+        if want(check_name) {
+            push_security_findings(
+                findings,
+                id,
+                line_offset,
+                audit_fn(parsed, item.skip_cfg_test),
+            );
+        }
     }
     if want("exercise_inspect") {
         let mut insp = inspect_exercise_ast(effective_src, parsed);
@@ -353,6 +363,10 @@ fn push_batch_parse_errors<'a>(
         "token_issuer_secret",
         "blocking_in_async",
         "invariant_zeroize_guard",
+        "level11_traceparent",
+        "level11_empty_signer",
+        "level11_vault_xor",
+        "level11_slsa_gate",
     ] {
         if want(name) {
             push_parse_err(name);

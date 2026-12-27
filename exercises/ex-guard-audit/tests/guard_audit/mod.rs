@@ -2,6 +2,7 @@ mod ast_audit;
 mod cli_and_regressions;
 mod hardening_regressions;
 mod hygiene;
+mod level11_guards;
 mod symbol_index;
 mod unified_walker;
 mod wave3a_regressions;
@@ -13,6 +14,7 @@ pub fn run_all() {
     ast_audit::run();
     cli_and_regressions::run();
     hardening_regressions::run();
+    level11_guards::run();
     symbol_index::run();
     unified_walker::run();
     wave3a_regressions::run();
