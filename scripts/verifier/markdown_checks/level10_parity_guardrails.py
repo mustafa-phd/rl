@@ -385,55 +385,39 @@ def verify_level10_parity_guardrails(
 
 
 _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})
-
-
 _L05_03_REL_POSIX = "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
-
-
 _L08_02_REL_POSIX = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
-
-
 _L08_04_REL_POSIX = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
-
-
 _NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
-
-
 _UNIX_TS_TOKEN_RE = re.compile(r"\b1(?:_?\d){9}\b")
-
-
 _EXPIRED_2023_2024_TS_MIN = 1_672_531_200  # 2023-01-01T00:00:00Z
-
-
 _EXPIRED_2023_2024_TS_MAX = 1_735_689_599  # 2024-12-31T23:59:59Z
-
-
 _TAUTOLOGICAL_ASSERT_TRUE_RE = re.compile(r"\bassert!\s*\(\s*true\s*\)")
-
-
 _TAUTOLOGICAL_ASSERT_EQ_RE = re.compile(r"\bassert_eq!\s*\(\s*([^,;()]+?)\s*,\s*([^,;()]+?)\s*\)")
-
-
 _TAUTOLOGICAL_SQLI_ASSERT_RE = re.compile(
     r"""\bassert!\s*\([^\n;]*\.contains\s*\(\s*"[^"]*(?:OR\s+1\s*=\s*1|'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT)[^"]*"\s*\)""",
     re.I,
 )
-
-
 _L08_02_MACOS_PROFILER_RE = re.compile(
     r"\b(?:macOS|Apple|Xcode|Instruments|Time\s+Profiler|dtrace|xcrun|kdebug|apple-darwin)\b",
     re.I,
 )
-
-
 _L08_04_ADD_AVX2_FN_RE = re.compile(r"\bfn\s+(add_avx2|add_slices_i32_avx2)\s*\(")
-
-
 _L08_04_NEXT_FN_RE = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*(?:<[^>]*>)?\s*\(")
+_L08_04_TAIL_HANDLING_RE = re.compile(r"\b(?:ar|a_rem|rem|tail|add_slices_i32_scalar)\b")
 
 
-_L08_04_TAIL_HANDLING_RE = re.compile(
-    r"\b(?:ar|a_rem|rem|tail|add_slices_i32_scalar)\b",
+_EXCLUDED_PLATFORM_PE_WORD_RE = re.compile(r"\bpe\b")
+_EXCLUDED_PLATFORM_SUBSTRINGS = (
+    "windows", "image_dos_header", "image_nt_headers", "pe_parser", "msvc", "apple-darwin", "xnu",
+    "mach_header", "lc_segment", "fat_header", "macos", "kqueue", "mach-o", "wordpress", "wp-", "woocommerce",
+)
+_EXCLUDED_PLATFORM_DOMAINS_PREFILTER_RE = re.compile(
+    "|".join(f"(?:{p.pattern})" for p in (
+        LESSON_FORBIDDEN_WINDOWS_PE_RE, LESSON_FORBIDDEN_MACOS_DARWIN_RE,
+        LESSON_MACHO_TERM_RE, COURSE_FORBIDDEN_WORDPRESS_RE,
+    )),
+    re.I,
 )
 
 
@@ -444,6 +428,11 @@ def verify_excluded_platform_domains(
     errors: List[str],
 ) -> None:
     """Reject excluded Windows PE/COFF & MSVC, macOS/XNU/apple-darwin/Mach-O, and WordPress terms across lessons, READMEs, and مصادر.txt."""
+    low = text.lower()
+    if not (any(tok in low for tok in _EXCLUDED_PLATFORM_SUBSTRINGS) or _EXCLUDED_PLATFORM_PE_WORD_RE.search(low)):
+        return
+    if not _EXCLUDED_PLATFORM_DOMAINS_PREFILTER_RE.search(text):
+        return
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
     is_root_readme = rel == pathlib.Path("README.md")
