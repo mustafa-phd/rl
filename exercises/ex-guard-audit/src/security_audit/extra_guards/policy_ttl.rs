@@ -189,17 +189,94 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
     );
 }
 
-pub(super) fn audit_ttl_consumer_hygiene(
+fn type_holds_raw_unzeroized_buffer(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Array(_) | syn::Type::Slice(_) => true,
+        syn::Type::Paren(p) => type_holds_raw_unzeroized_buffer(&p.elem),
+        syn::Type::Group(g) => type_holds_raw_unzeroized_buffer(&g.elem),
+        syn::Type::Tuple(t) => t.elems.iter().any(type_holds_raw_unzeroized_buffer),
+        syn::Type::Path(tp) => {
+            let Some(last) = tp.path.segments.last() else {
+                return false;
+            };
+            let ident = last.ident.to_string();
+            if matches!(
+                ident.as_str(),
+                "Vec"
+                    | "String"
+                    | "CString"
+                    | "OsString"
+                    | "Bytes"
+                    | "BytesMut"
+                    | "SmallVec"
+                    | "str"
+            ) {
+                return true;
+            }
+            if matches!(
+                ident.as_str(),
+                "Box"
+                    | "Option"
+                    | "Result"
+                    | "Cell"
+                    | "RefCell"
+                    | "UnsafeCell"
+                    | "ManuallyDrop"
+                    | "MaybeUninit"
+                    | "Mutex"
+                    | "RwLock"
+                    | "Arc"
+                    | "Rc"
+            ) && let syn::PathArguments::AngleBracketed(ab) = &last.arguments
+            {
+                return ab.args.iter().any(|arg| {
+                    matches!(arg, syn::GenericArgument::Type(inner) if type_holds_raw_unzeroized_buffer(inner))
+                });
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn collect_pure_wrapper_types(parsed: &ParsedSource) -> HashSet<String> {
+    let mut wrappers = HashSet::new();
+    walk_items_prod(&parsed.file().items, &mut |item| match item {
+        Item::Struct(s) if !s.fields.is_empty() => {
+            if !s
+                .fields
+                .iter()
+                .any(|f| type_holds_raw_unzeroized_buffer(&f.ty))
+            {
+                wrappers.insert(s.ident.to_string());
+            }
+        }
+        Item::Enum(e)
+            if e.variants.iter().any(|v| !v.fields.is_empty())
+                && !e.variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| type_holds_raw_unzeroized_buffer(&f.ty))
+                }) =>
+        {
+            wrappers.insert(e.ident.to_string());
+        }
+        _ => {}
+    });
+    wrappers
+}
+
+pub(super) fn scan_empty_zeroize_on_drop_without_drop(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
+    is_ttl_consumer: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    // 1) Reject `.unwrap()` / `.expect()` / `.unwrap_unchecked()` chained directly
-    //    or via local bindings on `KeyedTtlStore::try_new` / `KeyBlinder::try_new`.
-    scan_ttl_try_new_in_items(&parsed.file().items, findings);
-
-    // 2) Reject empty `impl ZeroizeOnDrop for T {}` without `impl Drop for T`,
-    //    and public methods taking `impl Into<String>` for hashed key params.
+    let pure_wrappers = if is_ttl_consumer {
+        HashSet::new()
+    } else {
+        collect_pure_wrapper_types(parsed)
+    };
     walk_items_prod(&parsed.file().items, &mut |item| {
         let Item::Impl(imp) = item else {
             return;
@@ -212,6 +289,7 @@ pub(super) fn audit_ttl_consumer_hygiene(
             && imp.items.is_empty()
             && let Some(tname) = type_root_ident_str(&imp.self_ty)
             && !manual_drop_types.contains(&tname)
+            && (is_ttl_consumer || !pure_wrappers.contains(&tname))
         {
             let detail = format!(
                 "empty manual `impl ZeroizeOnDrop for {tname} {{}}` without a matching `impl Drop for {tname}`"
@@ -224,6 +302,26 @@ pub(super) fn audit_ttl_consumer_hygiene(
                 audit: "ttl_store_hygiene",
             });
         }
+    });
+}
+
+pub(super) fn audit_ttl_consumer_hygiene(
+    parsed: &ParsedSource,
+    manual_drop_types: &HashSet<String>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    // 1) Reject `.unwrap()` / `.expect()` / `.unwrap_unchecked()` chained directly
+    //    or via local bindings on `KeyedTtlStore::try_new` / `KeyBlinder::try_new`.
+    scan_ttl_try_new_in_items(&parsed.file().items, findings);
+
+    // 2) Reject empty `impl ZeroizeOnDrop for T {}` without `impl Drop for T`.
+    scan_empty_zeroize_on_drop_without_drop(parsed, manual_drop_types, true, findings);
+
+    // 3) Reject public methods taking `impl Into<String>` for hashed key params.
+    walk_items_prod(&parsed.file().items, &mut |item| {
+        let Item::Impl(imp) = item else {
+            return;
+        };
 
         let owner = type_root_ident_str(&imp.self_ty).unwrap_or_else(|| "impl".to_owned());
         for ii in &imp.items {

@@ -1,6 +1,9 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
-use super::policy_ttl::{audit_policy_bool_and_issuer_expect, audit_ttl_consumer_hygiene};
+use super::policy_ttl::{
+    audit_policy_bool_and_issuer_expect, audit_ttl_consumer_hygiene,
+    scan_empty_zeroize_on_drop_without_drop,
+};
 use super::raw_secret::RawSecretTypeIndex;
 use super::*;
 use ex_guard_kit::ast::{ItemWalkOptions, walk_expanded_items};
@@ -258,6 +261,7 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     if !is_consumer {
         let mut findings = Vec::new();
         super::ttl_try_new::scan_ttl_try_new_in_items(&parsed.file().items, &mut findings);
+        scan_empty_zeroize_on_drop_without_drop(parsed, &manual_drop_types, false, &mut findings);
         return findings;
     }
 
@@ -319,9 +323,14 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
     };
     let last = ep.path.segments.last()?;
     let m = last.ident.to_string();
-    if !matches!(m.as_str(), "unwrap" | "expect") {
-        return None;
+    if m == "panic_any" {
+        return Some((line_of(last.ident.span()), "prod_panic_call", m));
     }
+    let kind = match m.as_str() {
+        "unwrap" | "unwrap_err" | "unwrap_unchecked" => "prod_unwrap",
+        "expect" | "expect_err" => "prod_expect",
+        _ => return None,
+    };
     let is_option_or_result = ep.qself.is_some()
         || ep
             .path
@@ -333,11 +342,6 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
     if !is_option_or_result {
         return None;
     }
-    let kind = if m == "unwrap" {
-        "prod_unwrap"
-    } else {
-        "prod_expect"
-    };
     Some((line_of(last.ident.span()), kind, m))
 }
 
@@ -348,14 +352,15 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     walk_prod_nodes(&parsed.file().items, &mut |node| match node {
         WalkNode::Expr(Expr::MethodCall(mc)) => {
             let m = mc.method.to_string();
-            if matches!(m.as_str(), "unwrap" | "expect") {
+            let kind = match m.as_str() {
+                "unwrap" | "unwrap_err" | "unwrap_unchecked" => Some("prod_unwrap"),
+                "expect" | "expect_err" => Some("prod_expect"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
                 findings.push(SecurityAuditFinding {
                     line: line_of(mc.method.span()),
-                    kind: if m == "unwrap" {
-                        "prod_unwrap"
-                    } else {
-                        "prod_expect"
-                    },
+                    kind,
                     item_name: m,
                     detail: "production panic-prone method call".to_owned(),
                     audit: "prod_panics",

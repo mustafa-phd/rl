@@ -13,7 +13,7 @@ use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::{ParsedSource, collect_pat_idents};
 use super::const_eval::{
     binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
-    expr_is_unconditional_terminator_in,
+    expr_is_unconditional_terminator_in, macro_is_unconditional_terminator,
 };
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
@@ -373,6 +373,9 @@ impl ReachableCallSearch<'_, '_> {
                         matched = true;
                         break;
                     }
+                    if macro_is_unconditional_terminator(&sm.mac) {
+                        break;
+                    }
                 }
                 Stmt::Item(_) => {}
             }
@@ -448,4 +451,70 @@ pub(in crate::ast) fn block_contains_reachable_call_with_source(
         &LocalFnScope::Empty,
         &mut ctx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::ParsedSource;
+    use crate::mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
+
+    #[test]
+    fn block_wrapped_diverging_macros_prune_following_volatile_and_zeroize() {
+        for mac in ["panic!()", "unreachable!()", "todo!()", "unimplemented!()"] {
+            let rw_src = format!(
+                r#"
+                pub fn read_reg(addr: *const u32) -> u32 {{
+                    {{ {mac}; }}
+                    unsafe {{ core::ptr::read_volatile(addr) }}
+                }}
+                pub fn write_reg(addr: *mut u32, val: u32) {{
+                    {{ {mac}; }}
+                    unsafe {{ core::ptr::write_volatile(addr, val) }}
+                }}
+                "#
+            );
+            let parsed = ParsedSource::parse(&rw_src).expect("parse rw");
+            assert!(
+                verify_volatile_read_write_guard("read_reg", &parsed).is_err(),
+                "verify_volatile_read_write_guard must reject block-wrapped {mac}"
+            );
+
+            let wait_src = format!(
+                r#"
+                pub fn wait_ready(reg: *const u32, mask: u32) -> bool {{
+                    {{ {mac}; }}
+                    for _ in 0..10 {{
+                        if unsafe {{ core::ptr::read_volatile(reg) }} & mask != 0 {{
+                            return true;
+                        }}
+                        core::hint::spin_loop();
+                    }}
+                    false
+                }}
+                "#
+            );
+            let parsed_wait = ParsedSource::parse(&wait_src).expect("parse wait");
+            assert!(
+                verify_volatile_wait_ready_guard("wait_ready", &parsed_wait).is_err(),
+                "verify_volatile_wait_ready_guard must reject block-wrapped {mac}"
+            );
+
+            let zeroize_src = format!(
+                r#"
+                pub fn wipe(buf: &mut [u8]) {{
+                    {{ {mac}; }}
+                    for b in buf.iter_mut() {{
+                        unsafe {{ core::ptr::write_volatile(b, 0); }}
+                    }}
+                }}
+                "#
+            );
+            let parsed_z = ParsedSource::parse(&zeroize_src).expect("parse zeroize");
+            let f = parsed_z.fn_body("wipe").expect("fn wipe");
+            assert!(
+                !f.has_volatile_zeroize_in_loop("buf"),
+                "has_volatile_zeroize_in_loop must reject block-wrapped {mac}"
+            );
+        }
+    }
 }

@@ -230,15 +230,8 @@ def verify_lesson_challenge_solution_parity(
 
             delegates_to_appendix = bool(_APPENDIX_REF_RE.search(details_prose))
             appendix_spans = _extract_appendix_spans(text) if delegates_to_appendix else []
-            delegated_symbols: Set[str] = set()
-            if delegates_to_appendix and appendix_spans:
-                for d_line in details_prose.splitlines():
-                    if _APPENDIX_REF_RE.search(d_line):
-                        for span in _CHALLENGE_BACKTICK_RE.findall(d_line):
-                            delegated_symbols.add(span.strip())
 
             solution_blocks = []
-            has_appendix_blocks = False
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
@@ -248,8 +241,6 @@ def verify_lesson_challenge_solution_parity(
                     continue
                 in_details = any(s <= block.line_no <= e for s, e in details_spans)
                 in_appendix = any(s <= block.line_no < e for s, e in appendix_spans)
-                if in_appendix:
-                    has_appendix_blocks = True
                 if in_details or in_appendix:
                     solution_blocks.append(block)
 
@@ -269,8 +260,6 @@ def verify_lesson_challenge_solution_parity(
                         for r in rets
                     ]
                     if not method_rets:
-                        if has_appendix_blocks and fn_name in delegated_symbols:
-                            continue
                         errors.append(
                             f"{rel_md}:{challenge_line_no}: challenge-solution-parity lint: "
                             f"`<details>` solution is missing requested free function `fn {fn_name}`"
