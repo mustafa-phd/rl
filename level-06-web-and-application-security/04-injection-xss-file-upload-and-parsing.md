@@ -627,6 +627,7 @@ fn validate_upload(
     if (w as u64).saturating_mul(h as u64) > max_pixels { return Err("pixels"); }
     Ok(("image/jpeg", "attachment", "nosniff"))
 }
+assert!(validate_upload("a.jpg", &[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 1, 0, 1], 64, 4).is_ok());
 ```
 
 ثانيًا، نفوّض التحقق الإنتاجي الكامل لرفع صور JPEG وPNG إلى [`validate_image_upload`](../examples/level-06-web-security/src/injection.rs) الذي يفحص البايتات السحرية وطول مقطع IHDR (`13` بايت) وتحقق `CRC-32` وسقف البكسلات ومقاومة ملفات Polyglots:

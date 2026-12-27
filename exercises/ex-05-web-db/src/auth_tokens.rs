@@ -462,7 +462,7 @@ pub fn compute_claims_mac(_key: &[u8; 32], _claims: &TokenClaims) -> [u8; 32] {
 ///         roles: vec!["admin".into()],
 ///         exp: 9_999,
 ///     },
-///     mac: [0u8; 32],
+///     mac: secret_primitives::CtDigest32::from_writer(|_| {}),
 ///     _state: std::marker::PhantomData,
 /// };
 /// ```

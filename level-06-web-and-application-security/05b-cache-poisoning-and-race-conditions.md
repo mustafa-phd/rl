@@ -306,6 +306,7 @@ mod order_flow {
     impl PaidOrder { pub fn ship(self) -> ShippedOrder { ShippedOrder(self.id, self.receipt) } }
     impl ShippedOrder { pub fn info(&self) -> (u64, &str) { (self.0, &self.1) } }
 }
+assert_eq!(order_flow::PendingOrder::new(1, 500).pay("r1").unwrap().ship().info(), (1, "r1"));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -358,18 +359,18 @@ assert!(quote(it, q, Currency::Eur).is_err());
 #[derive(Clone, Copy)] enum AppliedDiscount { Pct(u8), LoyaltyCents(u64) }
 struct Checkout { sub: u64, disc: Option<AppliedDiscount> }
 impl Checkout {
-    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        if self.disc.is_some() { return Err("stacking"); }
-        if matches!(d, AppliedDiscount::Pct(p) if p > 50) { return Err("cap"); }
-        Ok(self.disc = Some(d))
-    }
-    fn payable(&self) -> u64 {
-        self.disc.map_or(self.sub, |d| match d {
-            AppliedDiscount::Pct(p) => self.sub - self.sub.saturating_mul(p.into()) / 100,
-            AppliedDiscount::LoyaltyCents(o) => self.sub.saturating_sub(o),
-        })
-    }
+  fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
+    if self.disc.is_some() { return Err("stacking"); }
+    (!matches!(d, AppliedDiscount::Pct(p) if p > 50)).then(|| self.disc = Some(d)).ok_or("cap")
+  }
+  fn payable(&self) -> u64 {
+    self.disc.map_or(self.sub, |d| match d {
+      AppliedDiscount::Pct(p) => self.sub - self.sub.saturating_mul(p.into()) / 100,
+      AppliedDiscount::LoyaltyCents(o) => self.sub.saturating_sub(o),
+    }) }
 }
+let (mut c, l) = (Checkout { sub: 1000, disc: None }, AppliedDiscount::LoyaltyCents(50));
+assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.apply(l).is_err() && c.payable() == 800);
 ```
 
 **ما يحدث خطوة خطوة:**
