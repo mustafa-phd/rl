@@ -463,6 +463,10 @@ assert!(!d.record_failed(101, 0xDEAD) && !d.record_failed(101, 0xDEAD));
 assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يجمع `SprayDetector::record_failed` معرّفات الحسابات الفاشلة `uid` داخل `HashSet<u64>` مفهرَس ببصمة كلمة المرور `fp` فلا يُحتسب تكرار الحساب نفسه مرتين.
+2. يُعيد `true` فور بلوغ عدد الحسابات المميّزة حدّ `max_accounts` (`3` هنا عند وصول الحساب `103`) لرصد هجوم رشّ كلمات المرور.
+
 </details>
 
 ---
@@ -496,19 +500,19 @@ pub mod counter_guard {
 1. تُبقي الوحدة حقول الصف الخاص في `CounterGuard((u32, SyncState), PasskeyStatus)` محجوبة عن الخارج، فلا يمكن تزوير بنائه أو قلب حالته من خارج الوحدة.
 2. يمنع `try_new` تخزين مفتاح `Synced` بعدّاد غير صفري قبل دخوله قاعدة البيانات ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active`.
 
-ولتفحّص حالة الحارس من خارج الوحدة دون كشف حقول قابلة للتعديل، نوفّر مُطالِعًا للقراءة فقط (`CounterGuard::state`):
+ولتفحّص حالة الحارس من خارج الوحدة دون كشف حقول قابلة للتعديل، نوفّر بانيًا مدقَّقًا (`CounterGuard::try_new`) ومُطالِعًا للقراءة فقط (`CounterGuard::state`):
 
 ```rust,lib
 pub enum SyncState {
-    DeviceBound,
-    Synced,
-}
+    DeviceBound, Synced, }
 pub enum PasskeyStatus {
-    Active,
-    Frozen,
-}
+    Active, Frozen, }
 pub struct CounterGuard((u32, SyncState), PasskeyStatus);
 impl CounterGuard {
+    pub fn try_new(last: u32, sync: SyncState) -> Result<Self, &'static str> {
+        let ok = !(matches!(sync, SyncState::Synced) && last != 0);
+        ok.then_some(Self((last, sync), PasskeyStatus::Active)).ok_or("synced")
+    }
     pub fn state(&self) -> (u32, &SyncState, &PasskeyStatus) {
         (self.0.0, &self.0.1, &self.1)
     }
@@ -516,31 +520,31 @@ impl CounterGuard {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يستقبل `CounterGuard::state(&self)` مرجعًا مشتركًا غير قابل للتعديل ويعيد `(self.0.0, &self.0.1, &self.1)` للقراءة فقط.
-2. تبقى الحقول الموضعية للهيكل محجوبة عن أي مستدعٍ خارج الوحدة، فيرفض المترجم محاولة التعديل المباشر مثل `g.1 = PasskeyStatus::Active`.
+1. يرفض `CounterGuard::try_new` بناء مفتاح `SyncState::Synced` بعدّاد غير صفري ويهيّئ كل مفتاح مقبول بحالة `PasskeyStatus::Active`.
+2. يستقبل `CounterGuard::state(&self)` مرجعًا مشتركًا غير قابل للتعديل ويعيد `(self.0.0, &self.0.1, &self.1)` للقراءة فقط، بينما تبقى الحقول محجوبة عن أي تعديل مباشر من الخارج.
 
-ثانيًا، تسمح `check_counter` داخل الوحدة نفسها للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول الصف في `CounterGuard` خاصة تمامًا:
+ثانيًا، تجمع وحدة `counter_guard` الباني `try_new` مع `check_counter` التي تسمح للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا (`Frozen`) عند أول ثبات أو تراجع، مع إبقاء حقول الصف في `CounterGuard` خاصة تمامًا:
 
 ```rust,lib
 pub mod counter_guard {
     pub enum SyncState {
-        DeviceBound, Synced,
-    }
+        DeviceBound, Synced, }
     pub enum PasskeyStatus {
-        Active, Frozen,
-    }
+        Active, Frozen, }
     pub struct CounterGuard((u32, SyncState), PasskeyStatus);
+    pub fn try_new(last: u32, s: SyncState) -> Result<CounterGuard, &'static str> {
+        let ok = !(matches!(s, SyncState::Synced) && last != 0);
+        ok.then_some(CounterGuard((last, s), PasskeyStatus::Active)).ok_or("synced") }
     pub fn check_counter(g: &mut CounterGuard, n: u32) -> Result<(), &'static str> {
         (!matches!(g.1, PasskeyStatus::Frozen)).then_some(()).ok_or("frozen")?;
         let ok = (matches!(g.0.1, SyncState::Synced) && g.0.0 == 0 && n == 0) || n > g.0.0;
         let f = PasskeyStatus::Frozen;
-        ok.then(|| g.0.0 = n).ok_or_else(|| match core::mem::replace(&mut g.1, f) { _ => "cloned" })
-    }
+      ok.then(|| g.0.0 = n).ok_or_else(|| match std::mem::replace(&mut g.1, f) { _ => "cloned" }) }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) وتُحدّث العدّاد المخزَّن `g.0.0` داخليًا، وعند ثبات العدّاد أو تراجعه تقلب حالته الخاصة `g.1` إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
+1. ينشئ `counter_guard::try_new` حارسًا بحالة `PasskeyStatus::Active`، ثم تقبل `check_counter` تقدّم المفتاح العتادي (`SyncState::DeviceBound`) وتُحدّث العدّاد `g.0.0` داخليًا، وعند ثبات العدّاد أو تراجعه تقلب `g.1` إلى `PasskeyStatus::Frozen` وتعيد `Err("cloned")`.
 2. أي محاولة تالية على المفتاح المجمّد تُرفض فورًا بـ `Err("frozen")` دون قدرة أي مستدعٍ خارجي على تعديل `g.1`؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور

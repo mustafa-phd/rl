@@ -408,6 +408,10 @@ fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
 assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 ```
 
+**ما يحدث خطوة خطوة:**
+1. ترفض `is_ca_authorized_core` اسم `ca` الفارغ وأي سجل بوسم غير معروف يحمل راية الحرج (`flags & 0x80 != 0`) بفشل مغلق وفق `RFC 8659`.
+2. إذا وُجدت سجلات `issue` فلا تُجيز الإصدار إلا عند تطابق المصدِّر قبل `;` مع `ca`، فيُرفض السجل `";"` الصريح.
+
 </details>
 
 ---
