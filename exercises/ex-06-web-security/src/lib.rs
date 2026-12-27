@@ -1,6 +1,6 @@
 //! # مختبر المستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (`Web & AppSec`)
 //!
-//! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر تبعيات خارجية (`std` فقط) وتحت `#![forbid(unsafe_code)]`:
+//! يضم هذا المختبر ثلاثة مسارات متكاملة تحت `#![forbid(unsafe_code)]` مع حزمة `secret-primitives` المحلية (لتغليف أسرار مدقّقات كلمة المرور و`OTP` بـ `SecretString` وتصفيرها التلقائي عند الإسقاط `ZeroizeOnDrop`):
 //! - **27 تمرينًا أساسيًا** عبر أربع وحدات مركّزة (`auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`).
 //! - **4 تدريبات إصلاح أخطاء المترجم والأنماط الأمنية** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
 //!   التكامل `drills_compile_and_pass` في `tests/drills.rs`).

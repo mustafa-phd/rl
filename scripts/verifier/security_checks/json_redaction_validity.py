@@ -534,6 +534,12 @@ def verify_verifier_sealing_and_secret_derives(
                     f"{file_rel}:{line_no}: secret-derive lint: secret/verifier struct "
                     f"`{item_name}` must not manually implement forbidden secret traits"
                 )
+        elif kind == "missing_secret_drop_scrubbing":
+            errors.append(
+                f"{file_rel}:{line_no}: secret-drop-scrubbing lint: secret type "
+                f"`{item_name}` holds an owned unwrapped secret field without `Drop` or "
+                "`ZeroizeOnDrop`; wrap it in `secret-primitives` or scrub on drop"
+            )
         else:
             detail = finding.get("detail", "audit error")
             errors.append(

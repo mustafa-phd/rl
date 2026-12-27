@@ -1,6 +1,6 @@
 //! # مشروع المرحلة غير المحلول (المستوى 5): بوابة خدمة API ومعاملات محصَّنة (`HardenedGateway`)
 //!
-//! ادمج مهارات المستوى 5 كاملةً في بوابة خدمة إنتاجية خالية من `unsafe` وبصفر تبعيات خارجية:
+//! ادمج مهارات المستوى 5 كاملةً في بوابة خدمة إنتاجية خالية من `unsafe` ومعتمِدة على حزمة `secret-primitives` المحلية لحجب الأسرار وتصفيرها عند الإسقاط:
 //! - **تهيئة قاعدة البيانات بفشل مغلق:** التحقق من تسلسل `PRAGMA` (`busy_timeout > 0` قبل `WAL` + `foreign_keys = ON`).
 //! - **عزل مسابير السحابة:** `/healthz` (200 دائمًا) و`/readyz` (200/503 حسب الجاهزية) دون المرور ببوابة المصادقة أو التكافؤ.
 //! - **المصادقة التشفيرية الصارمة:** إما مفتاح API عبر تحقق **MAC-First** ثابت الزمن (`ApiKeyStore`)،
@@ -21,6 +21,8 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+
+use secret_primitives::{CtDigest32, SecretString};
 
 use crate::api_keys::{ApiKeyError, ApiKeyStore};
 use crate::db_tx::{
@@ -87,16 +89,21 @@ impl Default for GatewayConfig {
 
 /// طريقة المصادقة المرفقة بالطلب.
 ///
-/// يحجب `Debug` كلًا من `raw_key` و`mac` لمنع تسريب الأسرار أو التواقيع في السجلات.
-#[derive(Clone, PartialEq, Eq)]
+/// يحجب `Debug` كلًا من `raw_key` و`mac` لمنع تسريب الأسرار أو التواقيع في السجلات،
+/// وتُغلَّف المادتان السريتان بـ [`SecretString`] و[`CtDigest32`] من `secret-primitives`
+/// لضمان التصفير التلقائي عند الإسقاط (`ZeroizeOnDrop`) ومنع اشتقاق `Clone`/`PartialEq`/`Eq`
+/// قصيرة الدائرة.
 pub enum GatewayAuth {
     /// مفتاح API ثلاثي (`sk_live_<key_id>_<secret>`) مع النطاق المطلوب.
     ApiKey {
-        raw_key: String,
+        raw_key: SecretString,
         required_scope: String,
     },
     /// رمز حامل موقَّع تشفيريًا يُتحقَّق منه عبر [`SignedAuthToken`] ومفتاح البوابة السري.
-    BearerToken { claims: TokenClaims, mac: [u8; 32] },
+    BearerToken {
+        claims: TokenClaims,
+        mac: CtDigest32,
+    },
 }
 
 impl fmt::Debug for GatewayAuth {
@@ -132,7 +139,7 @@ pub enum GatewayPayload {
 }
 
 /// طلب معاملاتي وارد إلى `HardenedGateway`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct GatewayRequest {
     pub tenant_id: String,
     pub idempotency_key: String,
