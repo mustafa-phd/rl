@@ -95,3 +95,74 @@ pub(super) fn sig_has_type_param_bounds(
 
     false
 }
+
+/// يجتاز جميع تواقيع الدوال والأساليب داخل الملف (بما فيها العناصر المتداخلة داخل الوحدات والكتل)
+/// مع تمرير شريحة المعاملات العامة المحيطة (`Item::Impl.generics` و`Item::Trait.generics`).
+pub fn walk_fns_with_enclosing_generics(
+    file: &syn::File,
+    on_fn: &mut impl FnMut(&Signature, &[&syn::Generics]),
+) {
+    fn walk_block(
+        block: &syn::Block,
+        enclosing: &[&syn::Generics],
+        on_fn: &mut impl FnMut(&Signature, &[&syn::Generics]),
+    ) {
+        let _ = super::walker::walk_block_prunable(block, true, |ev, _| {
+            if let AstEvent::Stmt(syn::Stmt::Item(item)) = ev {
+                let mut nested: Vec<&syn::Generics> = enclosing.to_vec();
+                walk_item(item, &mut nested, on_fn);
+                super::walker::WalkAction::SkipChildren
+            } else {
+                super::walker::WalkAction::Continue
+            }
+        });
+    }
+
+    fn walk_item<'a>(
+        item: &'a syn::Item,
+        enclosing: &mut Vec<&'a syn::Generics>,
+        on_fn: &mut impl FnMut(&Signature, &[&syn::Generics]),
+    ) {
+        match item {
+            syn::Item::Fn(f) => {
+                on_fn(&f.sig, enclosing);
+                walk_block(&f.block, enclosing, on_fn);
+            }
+            syn::Item::Impl(imp) => {
+                enclosing.push(&imp.generics);
+                for ii in &imp.items {
+                    if let syn::ImplItem::Fn(m) = ii {
+                        on_fn(&m.sig, enclosing);
+                        walk_block(&m.block, enclosing, on_fn);
+                    }
+                }
+                enclosing.pop();
+            }
+            syn::Item::Trait(tr) => {
+                enclosing.push(&tr.generics);
+                for ti in &tr.items {
+                    if let syn::TraitItem::Fn(m) = ti {
+                        on_fn(&m.sig, enclosing);
+                        if let Some(b) = &m.default {
+                            walk_block(b, enclosing, on_fn);
+                        }
+                    }
+                }
+                enclosing.pop();
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, items)) = &m.content {
+                    for sub in items {
+                        walk_item(sub, enclosing, on_fn);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut enclosing = Vec::new();
+    for item in &file.items {
+        walk_item(item, &mut enclosing, on_fn);
+    }
+}

@@ -8,8 +8,7 @@ pub use scanner::*;
 use std::collections::{HashMap, HashSet};
 
 use syn::{
-    Attribute, Block, Expr, Fields, GenericParam, ImplItem, Item, ItemImpl, Path, PathArguments,
-    Stmt, Type, UseTree,
+    Attribute, Block, Expr, Fields, GenericParam, ImplItem, Item, ItemImpl, Path, Stmt, UseTree,
 };
 
 use super::SecurityAuditFinding;

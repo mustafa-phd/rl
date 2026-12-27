@@ -18,6 +18,7 @@ use syn::{
     PathArguments, Type, Visibility,
 };
 
+mod anti_golfing;
 mod api_guard_calls;
 mod async_blocking;
 mod canonical_ed25519;
@@ -28,6 +29,7 @@ mod map_entry_lookup;
 mod safe_raw_ptr_write;
 mod secret_guards;
 
+pub use anti_golfing::audit_anti_golfing;
 pub use api_guard_calls::audit_api_guard_calls;
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use canonical_ed25519::audit_canonical_ed25519_key;

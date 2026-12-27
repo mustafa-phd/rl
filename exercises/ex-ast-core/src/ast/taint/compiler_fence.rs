@@ -3,10 +3,11 @@
 
 use syn::{Block, Expr, Stmt};
 
-use super::super::aliases::{ident_eq, ident_matches_with_aliases, ident_name};
+use super::super::aliases::{ident_eq, ident_name};
 use super::super::expr_helpers::{expr_is_empty_slice_check, visit_value_expr_children};
 use super::super::pat_expr::{pat_binds_ident, unwrap_transparent_expr};
 use super::super::source::ParsedSource;
+use super::super::symbol_resolver::{path_is_compiler_fence, path_is_ordering_seq_cst};
 use super::const_eval::{ConstBoolScope, expr_const_bool_in, macro_is_unconditional_terminator};
 
 #[derive(Clone, Copy, Default)]
@@ -172,38 +173,21 @@ impl FenceOutcome {
     }
 }
 
-fn ident_matches_opt(ident: &syn::Ident, target: &str, source: Option<&ParsedSource>) -> bool {
-    ident_eq(ident, target)
-        || source.is_some_and(|s| ident_matches_with_aliases(ident, target, s.use_aliases()))
-}
-
-fn call_is_compiler_fence_seq_cst(call: &syn::ExprCall, source: Option<&ParsedSource>) -> bool {
+fn call_is_compiler_fence_seq_cst(
+    call: &syn::ExprCall,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
     let Expr::Path(ep) = unwrap_transparent_expr(&call.func) else {
         return false;
     };
-    if call.args.len() != 1
-        || !ep
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| ident_matches_opt(&s.ident, "compiler_fence", source))
-    {
+    if call.args.len() != 1 || !path_is_compiler_fence(ep, source, local_shadows) {
         return false;
     }
     let Expr::Path(arg_ep) = unwrap_transparent_expr(&call.args[0]) else {
         return false;
     };
-    if arg_ep.qself.is_some() {
-        return false;
-    }
-    let segs: Vec<_> = arg_ep.path.segments.iter().collect();
-    match segs.as_slice() {
-        [only] => ident_matches_opt(&only.ident, "SeqCst", source),
-        [.., p, l] => {
-            ident_matches_opt(&p.ident, "Ordering", source) && ident_eq(&l.ident, "SeqCst")
-        }
-        _ => false,
-    }
+    path_is_ordering_seq_cst(arg_ep, source, local_shadows)
 }
 
 fn analyze_fence_block(
@@ -429,7 +413,7 @@ fn analyze_fence_expr(
     let inner = unwrap_transparent_expr(expr);
     match inner {
         Expr::Call(c) => {
-            if call_is_compiler_fence_seq_cst(c, source) {
+            if call_is_compiler_fence_seq_cst(c, source, &[]) {
                 return FenceOutcome::hit();
             }
             c.args.iter().fold(
@@ -565,11 +549,42 @@ fn analyze_fence_expr(
     }
 }
 
+fn block_has_local_fence_shadow(block: &Block) -> bool {
+    super::super::walker::any_in_block(block, |ev| match ev {
+        super::super::walker::AstEvent::Stmt(Stmt::Local(l)) => {
+            pat_binds_ident(&l.pat, "SeqCst")
+                || pat_binds_ident(&l.pat, "Ordering")
+                || pat_binds_ident(&l.pat, "compiler_fence")
+        }
+        super::super::walker::AstEvent::Stmt(Stmt::Item(item)) => match item {
+            syn::Item::Const(i) => {
+                ident_eq(&i.ident, "SeqCst")
+                    || ident_eq(&i.ident, "Ordering")
+                    || ident_eq(&i.ident, "compiler_fence")
+            }
+            syn::Item::Static(i) => {
+                ident_eq(&i.ident, "SeqCst")
+                    || ident_eq(&i.ident, "Ordering")
+                    || ident_eq(&i.ident, "compiler_fence")
+            }
+            syn::Item::Fn(i) => ident_eq(&i.sig.ident, "compiler_fence"),
+            syn::Item::Struct(i) => ident_eq(&i.ident, "Ordering"),
+            syn::Item::Enum(i) => ident_eq(&i.ident, "Ordering"),
+            syn::Item::Type(i) => ident_eq(&i.ident, "Ordering"),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
 pub(in crate::ast) fn block_has_unconditional_compiler_fence_seq_cst(
     block: &Block,
     source: Option<&ParsedSource>,
     buf_param: Option<&str>,
 ) -> bool {
+    if block_has_local_fence_shadow(block) {
+        return false;
+    }
     let o = analyze_fence_block(block, source, &mut Vec::new(), buf_param, false);
     (o.ft & 0b001100) != 0 && (o.ft & 0b110011) == 0
 }

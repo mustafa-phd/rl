@@ -1,5 +1,4 @@
-//! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024
-//! بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء موحّد بوعي السياق (`AstWalker`).
+//! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء `AstWalker`.
 
 pub mod aliases;
 pub mod attrs;
@@ -19,6 +18,7 @@ mod pat_expr;
 mod scope;
 mod source;
 mod source_types;
+pub mod symbol_resolver;
 #[cfg(feature = "taint")]
 pub mod taint;
 pub mod walker;
@@ -34,14 +34,14 @@ pub use expr_helpers::{
     any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children,
 };
 pub use fn_body::FnBody;
+pub use generics::walk_fns_with_enclosing_generics;
 pub use impl_query::ImplQuery;
 pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 pub use macro_index::MacroIndex;
 pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_macro_tokens};
-pub use pat_expr::{collect_pat_idents, pat_binds_ident};
 #[cfg(feature = "taint")]
-use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
-#[cfg(not(feature = "taint"))]
+use pat_expr::path_ends_with;
+pub use pat_expr::{collect_pat_idents, pat_binds_ident};
 use pat_expr::{type_root_ident, unwrap_transparent_expr};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[cfg(feature = "taint")]

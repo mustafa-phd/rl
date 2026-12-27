@@ -2,8 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::ParsedSource;
-use crate::ast::walker::{AstEvent, any_in_file};
+use crate::ast::{ParsedSource, walk_fns_with_enclosing_generics};
 use crate::shared::LocalTypeResolver;
 
 use super::SafetyAuditFinding;
@@ -96,9 +95,17 @@ fn type_contains_unsafe_bare_fn(
 
 fn check_sig_for_unsafe_fn_trampoline(
     sig: &syn::Signature,
+    enclosing_generics: &[&syn::Generics],
     resolver: &LocalTypeResolver<'_>,
     out: &mut Vec<SafetyAuditFinding>,
 ) {
+    let generics_have_unsafe = |g: &syn::Generics| {
+        LocalTypeResolver::any_generic_type_or_bound_in(
+            g,
+            |ty| type_contains_unsafe_bare_fn(ty, resolver, &mut HashSet::new()),
+            |bound| bound_contains_unsafe_bare_fn(bound, resolver, &mut HashSet::new()),
+        )
+    };
     let bad = sig.unsafety.is_none()
         && (sig.inputs.iter().any(|i| {
             matches!(
@@ -106,11 +113,8 @@ fn check_sig_for_unsafe_fn_trampoline(
                 syn::FnArg::Typed(pt)
                     if type_contains_unsafe_bare_fn(&pt.ty, resolver, &mut HashSet::new())
             )
-        }) || LocalTypeResolver::any_generic_type_or_bound_in(
-            &sig.generics,
-            |ty| type_contains_unsafe_bare_fn(ty, resolver, &mut HashSet::new()),
-            |bound| bound_contains_unsafe_bare_fn(bound, resolver, &mut HashSet::new()),
-        ));
+        }) || generics_have_unsafe(&sig.generics)
+            || enclosing_generics.iter().any(|g| generics_have_unsafe(g)));
     if bad {
         let s = sig.ident.span().start();
         let detail = format!(
@@ -125,27 +129,16 @@ fn check_sig_for_unsafe_fn_trampoline(
     }
 }
 
-/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشر `unsafe fn` عشوائيًا (بوابة تمرير غير سليمة).
+/// يدقّق الدوال الآمنة لاكتشاف أي دالة تقبل مؤشر `unsafe fn` عشوائيًا (بوابة تمرير غير سليمة)،
+/// بما في ذلك قيود المعاملات العامة المحيطة في `impl` و`trait`.
 #[must_use]
 pub fn audit_safe_unsafe_fn_trampolines_for_parsed(
     parsed: &ParsedSource,
 ) -> Vec<SafetyAuditFinding> {
-    let resolver = LocalTypeResolver::from_file(parsed.file());
+    let resolver = parsed.local_type_resolver();
     let mut findings = Vec::new();
-    let _ = any_in_file(parsed.file(), |ev| {
-        match ev {
-            AstEvent::ItemFn(f) => {
-                check_sig_for_unsafe_fn_trampoline(&f.sig, &resolver, &mut findings);
-            }
-            AstEvent::ImplItemFn(f) => {
-                check_sig_for_unsafe_fn_trampoline(&f.sig, &resolver, &mut findings);
-            }
-            AstEvent::TraitItemFn(f) => {
-                check_sig_for_unsafe_fn_trampoline(&f.sig, &resolver, &mut findings);
-            }
-            _ => {}
-        }
-        false
+    walk_fns_with_enclosing_generics(parsed.file(), &mut |sig, enclosing| {
+        check_sig_for_unsafe_fn_trampoline(sig, enclosing, resolver, &mut findings);
     });
     findings
 }

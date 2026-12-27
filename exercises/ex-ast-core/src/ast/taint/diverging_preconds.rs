@@ -9,6 +9,10 @@ use syn::{Block, Expr, Item, Stmt};
 use super::super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, walk_macro_tokens,
 };
+use super::super::pat_expr::collect_pat_idents;
+use super::super::symbol_resolver::{
+    path_is_process_terminator, path_is_std_err, path_is_std_none,
+};
 use super::super::walker::{
     AstEvent, WalkAction, any_in_block, any_in_expr, walk_expr_children_prunable,
     walk_expr_prunable,
@@ -51,34 +55,31 @@ fn block_contains_non_diagnostic_macro(block: &Block) -> bool {
     })
 }
 
-fn expr_is_err_or_none_variant(expr: &Expr) -> bool {
+fn expr_is_err_or_none_variant(
+    expr: &Expr,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
     match unwrap_transparent_expr(expr) {
-        Expr::Path(ep) => {
-            ep.qself.is_none()
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_eq(&s.ident, "None"))
-        }
+        Expr::Path(ep) => path_is_std_none(ep, source, local_shadows),
         Expr::Call(ec) => matches!(
             unwrap_transparent_expr(&ec.func),
-            Expr::Path(ep)
-                if ep.qself.is_none()
-                    && ep
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|s| ident_eq(&s.ident, "Err"))
+            Expr::Path(ep) if path_is_std_err(ep, source, local_shadows)
         ),
         _ => false,
     }
 }
 
-fn expr_is_diverging_guard(expr: &Expr, block_labels: &mut Vec<String>) -> bool {
+fn expr_is_diverging_guard(
+    expr: &Expr,
+    block_labels: &mut Vec<String>,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Return(ret) => ret.expr.as_deref().is_some_and(|e| {
-            expr_is_err_or_none_variant(e) && !expr_contains_non_diagnostic_macro(e)
+            expr_is_err_or_none_variant(e, source, local_shadows)
+                && !expr_contains_non_diagnostic_macro(e)
         }),
         Expr::Break(brk) => {
             if let Some(lt) = &brk.label {
@@ -100,33 +101,71 @@ fn expr_is_diverging_guard(expr: &Expr, block_labels: &mut Vec<String>) -> bool 
             !expr_contains_non_diagnostic_macro(expr)
                 && matches!(
                     unwrap_transparent_expr(&ec.func),
-                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| ident_eq(&s.ident, "abort") || ident_eq(&s.ident, "exit"))
+                    Expr::Path(ep) if path_is_process_terminator(ep, source, local_shadows)
                 )
         }
         Expr::Block(eb) => {
             if let Some(lbl) = &eb.label {
                 block_labels.push(ident_name(&lbl.name.ident));
-                let res = block_is_diverging_guard(&eb.block, block_labels);
+                let res = block_is_diverging_guard(&eb.block, block_labels, source, local_shadows);
                 block_labels.pop();
                 res
             } else {
-                block_is_diverging_guard(&eb.block, block_labels)
+                block_is_diverging_guard(&eb.block, block_labels, source, local_shadows)
             }
         }
-        Expr::Unsafe(eu) => block_is_diverging_guard(&eu.block, block_labels),
+        Expr::Unsafe(eu) => {
+            block_is_diverging_guard(&eu.block, block_labels, source, local_shadows)
+        }
         _ => false,
     }
 }
 
-fn block_is_diverging_guard(block: &Block, block_labels: &mut Vec<String>) -> bool {
+fn block_is_diverging_guard(
+    block: &Block,
+    block_labels: &mut Vec<String>,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
     if block_contains_non_diagnostic_macro(block) {
         return false;
     }
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(expr, _) => expr_is_diverging_guard(expr, block_labels),
-        Stmt::Macro(sm) => macro_is_unconditional_terminator(&sm.mac),
-        Stmt::Local(_) | Stmt::Item(_) => false,
-    })
+    let mut shadows = local_shadows.to_vec();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(expr, _) => {
+                if expr_is_diverging_guard(expr, block_labels, source, &shadows) {
+                    return true;
+                }
+            }
+            Stmt::Macro(sm) => {
+                if macro_is_unconditional_terminator(&sm.mac) {
+                    return true;
+                }
+            }
+            Stmt::Local(l) => collect_pat_idents(&l.pat, &mut shadows),
+            Stmt::Item(item) => record_item_shadow(item, &mut shadows),
+        }
+    }
+    false
+}
+
+fn record_item_shadow(item: &Item, shadows: &mut Vec<String>) {
+    let ident = match item {
+        Item::Const(i) => Some(&i.ident),
+        Item::Static(i) => Some(&i.ident),
+        Item::Fn(i) => Some(&i.sig.ident),
+        Item::Struct(i) => Some(&i.ident),
+        Item::Enum(i) => Some(&i.ident),
+        Item::Type(i) => Some(&i.ident),
+        Item::Mod(i) => Some(&i.ident),
+        Item::Trait(i) => Some(&i.ident),
+        Item::Union(i) => Some(&i.ident),
+        _ => None,
+    };
+    if let Some(id) = ident {
+        shadows.push(ident_name(id));
+    }
 }
 
 fn block_mentions_callee(block: &Block, file_source: Option<&ParsedSource>, callee: &str) -> bool {
@@ -153,6 +192,7 @@ struct DivergingCtx<'a, 'b> {
     callee: &'a str,
     const_bools: &'b mut ConstBoolScope,
     block_labels: &'b mut Vec<String>,
+    local_shadows: &'b mut Vec<String>,
 }
 
 impl DivergingCtx<'_, '_> {
@@ -214,16 +254,30 @@ impl DivergingCtx<'_, '_> {
             if cond_val == Some(true) {
                 return false;
             }
-            return block_is_diverging_guard(&eif.then_branch, self.block_labels)
-                && !block_mentions_callee(&eif.then_branch, self.file_source, self.callee);
+            return block_is_diverging_guard(
+                &eif.then_branch,
+                self.block_labels,
+                self.file_source,
+                self.local_shadows,
+            ) && !block_mentions_callee(&eif.then_branch, self.file_source, self.callee);
         };
         if block_mentions_callee(&eif.then_branch, self.file_source, self.callee)
             || expr_mentions_callee(else_expr, self.file_source, self.callee)
         {
             return false;
         }
-        let then_div = block_is_diverging_guard(&eif.then_branch, self.block_labels);
-        let else_div = expr_is_diverging_guard(else_expr, self.block_labels);
+        let then_div = block_is_diverging_guard(
+            &eif.then_branch,
+            self.block_labels,
+            self.file_source,
+            self.local_shadows,
+        );
+        let else_div = expr_is_diverging_guard(
+            else_expr,
+            self.block_labels,
+            self.file_source,
+            self.local_shadows,
+        );
         if then_div == else_div {
             return false;
         }
@@ -296,7 +350,12 @@ impl DivergingCtx<'_, '_> {
             {
                 return false;
             }
-            if expr_is_diverging_guard(&arm.body, self.block_labels) {
+            if expr_is_diverging_guard(
+                &arm.body,
+                self.block_labels,
+                self.file_source,
+                self.local_shadows,
+            ) {
                 continue;
             }
             if non_diverging_arm.is_some() {
@@ -322,6 +381,7 @@ impl DivergingCtx<'_, '_> {
 
     fn block_ok(&mut self, block: &Block, depth: usize) -> bool {
         let cp = self.const_bools.enter_scope();
+        let shadow_cp = self.local_shadows.len();
         let mut ok = true;
         for stmt in &block.stmts {
             match stmt {
@@ -333,12 +393,18 @@ impl DivergingCtx<'_, '_> {
                         }
                         if let Some((_, diverge)) = &init.diverge
                             && (expr_mentions_callee(diverge, self.file_source, self.callee)
-                                || !expr_is_diverging_guard(diverge, self.block_labels))
+                                || !expr_is_diverging_guard(
+                                    diverge,
+                                    self.block_labels,
+                                    self.file_source,
+                                    self.local_shadows,
+                                ))
                         {
                             ok = false;
                             break;
                         }
                     }
+                    collect_pat_idents(&local.pat, self.local_shadows);
                     bind_local_const_bool(
                         self.const_bools,
                         &local.pat,
@@ -351,8 +417,11 @@ impl DivergingCtx<'_, '_> {
                         break;
                     }
                 }
-                Stmt::Item(Item::Const(ic)) => {
-                    bind_const_item_bool(self.const_bools, ic);
+                Stmt::Item(item) => {
+                    record_item_shadow(item, self.local_shadows);
+                    if let Item::Const(ic) = item {
+                        bind_const_item_bool(self.const_bools, ic);
+                    }
                 }
                 Stmt::Macro(sm) => {
                     if !self.macro_ok(&sm.mac, depth) {
@@ -360,9 +429,9 @@ impl DivergingCtx<'_, '_> {
                         break;
                     }
                 }
-                Stmt::Item(_) => {}
             }
         }
+        self.local_shadows.truncate(shadow_cp);
         self.const_bools.leave_scope(cp);
         ok
     }
@@ -382,11 +451,13 @@ pub(in crate::ast) fn block_has_only_diverging_preconditions_in_source(
 ) -> bool {
     let mut const_bools = ConstBoolScope::for_block(block);
     let mut block_labels = Vec::new();
+    let mut local_shadows = Vec::new();
     let mut ctx = DivergingCtx {
         file_source,
         callee,
         const_bools: &mut const_bools,
         block_labels: &mut block_labels,
+        local_shadows: &mut local_shadows,
     };
     ctx.block_ok(block, 0)
 }

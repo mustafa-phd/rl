@@ -34,6 +34,45 @@ fn unwrap_transparent(mut expr: &Expr) -> &Expr {
     }
 }
 
+fn ufcs_map_method(ep: &syn::ExprPath) -> Option<String> {
+    let last = ep.path.segments.last()?;
+    let method = strip_raw_ident(&last.ident);
+    if method != "contains_key" && method != "insert" {
+        return None;
+    }
+    let is_map_name = |name: &str| {
+        matches!(
+            name,
+            "HashMap" | "BTreeMap" | "IndexMap" | "FxHashMap" | "AHashMap"
+        )
+    };
+    if let Some(qself) = &ep.qself {
+        if let syn::Type::Path(tp) = &*qself.ty
+            && tp
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| is_map_name(&strip_raw_ident(&s.ident)))
+        {
+            return Some(method);
+        }
+        return None;
+    }
+    let segs: Vec<_> = ep.path.segments.iter().collect();
+    if segs.len() >= 2 && is_map_name(&strip_raw_ident(&segs[segs.len() - 2].ident)) {
+        return Some(method);
+    }
+    None
+}
+
+fn merge_seen(dst: &mut HashMap<(String, String), usize>, src: HashMap<(String, String), usize>) {
+    for (k, line) in src {
+        dst.entry(k)
+            .and_modify(|existing| *existing = (*existing).min(line))
+            .or_insert(line);
+    }
+}
+
 fn compact_tokens(expr: &Expr) -> String {
     expr.to_token_stream()
         .to_string()
@@ -108,6 +147,35 @@ struct FnProbeState {
 }
 
 impl FnProbeState {
+    fn record_contains_key(&mut self, recv_expr: &Expr, key_expr: &Expr, line: usize) {
+        if let Some(recv) = normalize_receiver(recv_expr) {
+            let key = normalize_key(key_expr);
+            if !key.is_empty() {
+                self.seen_contains_key.entry((recv, key)).or_insert(line);
+            }
+        }
+    }
+
+    fn record_insert(&mut self, recv_expr: &Expr, key_expr: &Expr) {
+        if let Some(recv) = normalize_receiver(recv_expr) {
+            let key = normalize_key(key_expr);
+            if let Some(((recv, key), seen_line)) =
+                self.seen_contains_key.remove_entry(&(recv, key))
+            {
+                let detail = format!(
+                    "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
+                );
+                self.findings.push(SecurityAuditFinding {
+                    audit: "contains_key_before_insert",
+                    kind: "contains_key_before_insert",
+                    line: seen_line,
+                    item_name: recv,
+                    detail,
+                });
+            }
+        }
+    }
+
     fn visit_block(&mut self, block: &Block) {
         for stmt in &block.stmts {
             match stmt {
@@ -120,6 +188,14 @@ impl FnProbeState {
                     }
                 }
                 Stmt::Expr(expr, _) => self.visit_expr(expr),
+                Stmt::Item(Item::Fn(f)) => check_fn_body(&f.attrs, &f.block, &mut self.findings),
+                Stmt::Item(Item::Impl(imp)) => {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(m) = ii {
+                            check_fn_body(&m.attrs, &m.block, &mut self.findings);
+                        }
+                    }
+                }
                 Stmt::Item(_) | Stmt::Macro(_) => {}
             }
         }
@@ -134,51 +210,42 @@ impl FnProbeState {
                 }
                 let method = strip_raw_ident(&mc.method);
                 if method == "contains_key" && mc.args.len() == 1 {
-                    if let Some(recv) = normalize_receiver(&mc.receiver) {
-                        let key = normalize_key(&mc.args[0]);
-                        if !key.is_empty() {
-                            let line = mc.method.span().start().line.max(1);
-                            self.seen_contains_key.entry((recv, key)).or_insert(line);
-                        }
-                    }
-                } else if method == "insert"
-                    && mc.args.len() == 2
-                    && let Some(recv) = normalize_receiver(&mc.receiver)
-                {
-                    let key = normalize_key(&mc.args[0]);
-                    if let Some(((recv, key), seen_line)) =
-                        self.seen_contains_key.remove_entry(&(recv, key))
-                    {
-                        let detail = format!(
-                            "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
-                        );
-                        self.findings.push(SecurityAuditFinding {
-                            audit: "contains_key_before_insert",
-                            kind: "contains_key_before_insert",
-                            line: seen_line,
-                            item_name: recv,
-                            detail,
-                        });
-                    }
+                    let line = mc.method.span().start().line.max(1);
+                    self.record_contains_key(&mc.receiver, &mc.args[0], line);
+                } else if method == "insert" && mc.args.len() == 2 {
+                    self.record_insert(&mc.receiver, &mc.args[0]);
                 }
             }
             Expr::Block(eb) => self.visit_block(&eb.block),
             Expr::Unsafe(eu) => self.visit_block(&eu.block),
+            Expr::Async(ea) => self.visit_block(&ea.block),
             Expr::If(ei) => {
                 self.visit_expr(&ei.cond);
+                let base = self.seen_contains_key.clone();
                 self.visit_block(&ei.then_branch);
+                let after_then = std::mem::replace(&mut self.seen_contains_key, base);
                 if let Some((_, eb)) = &ei.else_branch {
                     self.visit_expr(eb);
                 }
+                merge_seen(&mut self.seen_contains_key, after_then);
             }
             Expr::Match(em) => {
                 self.visit_expr(&em.expr);
+                if em.arms.is_empty() {
+                    return;
+                }
+                let base = self.seen_contains_key.clone();
+                let mut merged = HashMap::new();
                 for arm in &em.arms {
+                    self.seen_contains_key = base.clone();
                     if let Some((_, g)) = &arm.guard {
                         self.visit_expr(g);
                     }
                     self.visit_expr(&arm.body);
+                    let arm_seen = std::mem::take(&mut self.seen_contains_key);
+                    merge_seen(&mut merged, arm_seen);
                 }
+                self.seen_contains_key = merged;
             }
             Expr::While(ew) => {
                 self.visit_expr(&ew.cond);
@@ -193,6 +260,20 @@ impl FnProbeState {
                 self.visit_expr(&ec.func);
                 for arg in &ec.args {
                     self.visit_expr(arg);
+                }
+                if let Expr::Path(ep) = unwrap_transparent(&ec.func)
+                    && let Some(method) = ufcs_map_method(ep)
+                {
+                    if method == "contains_key" && ec.args.len() == 2 {
+                        let line = ep
+                            .path
+                            .segments
+                            .last()
+                            .map_or(1, |s| s.ident.span().start().line.max(1));
+                        self.record_contains_key(&ec.args[0], &ec.args[1], line);
+                    } else if method == "insert" && ec.args.len() == 3 {
+                        self.record_insert(&ec.args[0], &ec.args[1]);
+                    }
                 }
             }
             Expr::Paren(ep) => self.visit_expr(&ep.expr),

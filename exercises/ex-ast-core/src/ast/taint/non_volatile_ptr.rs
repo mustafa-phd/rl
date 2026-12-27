@@ -128,7 +128,7 @@ fn check_macro_invocation(
 
 struct NonVolatilePtrScan<'src> {
     file_source: Option<&'src ParsedSource>,
-    file_resolver: Option<LocalTypeResolver<'src>>,
+    file_resolver: Option<&'src LocalTypeResolver<'static>>,
     visited: HashSet<usize>,
     depth: usize,
 }
@@ -137,7 +137,7 @@ impl<'src> NonVolatilePtrScan<'src> {
     fn alias_env<'a>(&'a self, local_aliases: &'a ScopeStack<Type>) -> TypeAliasEnv<'a> {
         TypeAliasEnv {
             local_aliases,
-            file_resolver: self.file_resolver.as_ref(),
+            file_resolver: self.file_resolver,
         }
     }
 
@@ -458,13 +458,13 @@ pub(super) fn block_has_non_volatile_ptr_access_in_unsafe_with_sig(
 ) -> bool {
     let mut visited = HashSet::new();
     visited.insert(std::ptr::from_ref(block) as usize);
-    let file_resolver = file_source.map(|s| LocalTypeResolver::from_file(s.file()));
+    let file_resolver = file_source.map(ParsedSource::local_type_resolver);
     let mut locals = ScopeStack::new();
     let mut local_aliases = ScopeStack::new();
     if let Some(s) = sig {
         let env = TypeAliasEnv {
             local_aliases: &local_aliases,
-            file_resolver: file_resolver.as_ref(),
+            file_resolver,
         };
         seed_sig_locals(s, &mut locals, &env);
     }

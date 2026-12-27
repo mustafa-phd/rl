@@ -1,0 +1,187 @@
+//! محلّل رموز وأسماء مستعارة مغلق-عند-الفشل (fail-closed) يكتشف التظليل المحلّي وإعادة التسمية المضلّلة.
+
+use syn::{ExprPath, Item};
+
+use super::aliases::{alias_resolves_to, ident_eq, ident_name};
+use super::source::ParsedSource;
+use super::walker::{AstEvent, any_in_file};
+
+/// يتحقق مما إذا كان الملف يعرّف عنصر قيمة أو نوع محليًا بالاسم `name`
+/// (بما في ذلك العناصر المتداخلة داخل الكتل والوحدات).
+pub fn parsed_shadows_value_or_type(source: &ParsedSource, name: &str) -> bool {
+    any_in_file(source.file(), |ev| match ev {
+        AstEvent::Item(item) => match item {
+            Item::Const(i) => ident_eq(&i.ident, name),
+            Item::Static(i) => ident_eq(&i.ident, name),
+            Item::Fn(i) => ident_eq(&i.sig.ident, name),
+            Item::Struct(i) => ident_eq(&i.ident, name),
+            Item::Enum(i) => ident_eq(&i.ident, name),
+            Item::Type(i) => ident_eq(&i.ident, name),
+            Item::Mod(i) => ident_eq(&i.ident, name),
+            Item::Trait(i) => ident_eq(&i.ident, name),
+            Item::Union(i) => ident_eq(&i.ident, name),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) مما إذا كان المعرّف `ident` يؤول إلى الرمز القياسي `target`
+/// دون تظليل محلي أو إعادة تسمية مضلّلة مثل `use Ordering::Acquire as SeqCst;`.
+pub fn ident_resolves_to_unshadowed(
+    ident: &syn::Ident,
+    target: &str,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    let name = ident_name(ident);
+    if local_shadows.iter().any(|s| s == &name) {
+        return false;
+    }
+    let Some(src) = source else {
+        return name == target;
+    };
+    if parsed_shadows_value_or_type(src, &name) {
+        return false;
+    }
+    if let Some(targets) = src.use_aliases().get(&name) {
+        return !targets.is_empty()
+            && targets.iter().all(|t| {
+                alias_resolves_to(t, target, src.use_aliases())
+                    && !parsed_shadows_value_or_type(src, t)
+            });
+    }
+    name == target
+}
+
+fn segs_match_prefix(
+    prefix: &[&syn::PathSegment],
+    expected: &[&str],
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    if prefix.len() != expected.len() {
+        return false;
+    }
+    match (prefix.first(), expected.first()) {
+        (Some(first), Some(&exp_first)) => {
+            if !ident_resolves_to_unshadowed(&first.ident, exp_first, source, local_shadows) {
+                return false;
+            }
+            prefix[1..]
+                .iter()
+                .zip(&expected[1..])
+                .all(|(s, &e)| ident_eq(&s.ident, e))
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// يتحقق مما إذا كان المسار `ep` يشير إلى `target_last` بأحد البادئات القياسية المسموح بها فقط.
+pub fn path_matches_canonical(
+    ep: &ExprPath,
+    allowed_prefixes: &[&[&str]],
+    target_last: &str,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    if ep.qself.is_some() {
+        return false;
+    }
+    let segs: Vec<&syn::PathSegment> = ep.path.segments.iter().collect();
+    let Some((&last, prefix)) = segs.split_last() else {
+        return false;
+    };
+    if prefix.is_empty() {
+        return allowed_prefixes.iter().any(|p| p.is_empty())
+            && ident_resolves_to_unshadowed(&last.ident, target_last, source, local_shadows);
+    }
+    if !ident_eq(&last.ident, target_last) {
+        return false;
+    }
+    allowed_prefixes
+        .iter()
+        .any(|exp| segs_match_prefix(prefix, exp, source, local_shadows))
+}
+
+const ATOMIC_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["atomic"],
+    &["sync", "atomic"],
+    &["core", "sync", "atomic"],
+    &["std", "sync", "atomic"],
+];
+
+const ORDERING_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Ordering"],
+    &["atomic", "Ordering"],
+    &["sync", "atomic", "Ordering"],
+    &["core", "sync", "atomic", "Ordering"],
+    &["std", "sync", "atomic", "Ordering"],
+];
+
+const RESULT_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Result"],
+    &["result", "Result"],
+    &["core", "result", "Result"],
+    &["std", "result", "Result"],
+];
+
+const OPTION_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Option"],
+    &["option", "Option"],
+    &["core", "option", "Option"],
+    &["std", "option", "Option"],
+];
+
+const PROCESS_PREFIXES: &[&[&str]] = &[&[], &["process"], &["std", "process"]];
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `core::sync::atomic::compiler_fence`.
+pub fn path_is_compiler_fence(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(ep, ATOMIC_PREFIXES, "compiler_fence", source, local_shadows)
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `Ordering::SeqCst` الحقيقي.
+pub fn path_is_ordering_seq_cst(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(ep, ORDERING_PREFIXES, "SeqCst", source, local_shadows)
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `Result::Err` القياسي.
+pub fn path_is_std_err(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(ep, RESULT_PREFIXES, "Err", source, local_shadows)
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `Option::None` القياسي.
+pub fn path_is_std_none(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(ep, OPTION_PREFIXES, "None", source, local_shadows)
+}
+
+/// يتحقق (بشكل مغلق عند الفشل) من أن المسار يشير إلى `std::process::abort` أو `std::process::exit`.
+pub fn path_is_process_terminator(
+    ep: &ExprPath,
+    source: Option<&ParsedSource>,
+    local_shadows: &[String],
+) -> bool {
+    path_matches_canonical(ep, PROCESS_PREFIXES, "abort", source, local_shadows)
+        || path_matches_canonical(ep, PROCESS_PREFIXES, "exit", source, local_shadows)
+}

@@ -288,6 +288,96 @@ fn comment_has_safety_rationale(comment: &str) -> bool {
     after.chars().any(char::is_alphanumeric)
 }
 
+enum SameLineCheck {
+    FoundSafety,
+    Rejected,
+    ContinueUp,
+}
+
+fn check_same_line_safety_comment(
+    raw_src: &str,
+    spans: &[LexSpan],
+    unsafe_byte: usize,
+    same_line_floor: usize,
+    scope_min_byte: usize,
+) -> SameLineCheck {
+    let mut idx = spans.partition_point(|s| s.end <= unsafe_byte);
+    while idx > 0 {
+        idx -= 1;
+        let span = spans[idx];
+        if span.end <= same_line_floor || span.start < scope_min_byte {
+            break;
+        }
+        match span.kind {
+            LexKind::Comment => {
+                if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
+                    return SameLineCheck::FoundSafety;
+                }
+            }
+            LexKind::Attr => continue,
+            LexKind::Literal | LexKind::Code => {
+                if !same_line_prefix_is_clean_opening(raw_src, spans, same_line_floor, span.end) {
+                    return SameLineCheck::Rejected;
+                }
+                break;
+            }
+        }
+    }
+    SameLineCheck::ContinueUp
+}
+
+fn scan_preceding_line_for_safety(
+    raw_src: &str,
+    spans: &[LexSpan],
+    line_start: usize,
+    line_end: usize,
+    scope_min_byte: usize,
+) -> (bool, bool, String) {
+    let effective_start = line_start.max(scope_min_byte);
+    let mut saw_any = false;
+    let mut saw_safety_comment = false;
+    let mut code_prefix = String::new();
+    let mut prev_code_end: Option<usize> = None;
+
+    let first = spans.partition_point(|s| s.end <= effective_start);
+    for span in &spans[first..] {
+        if span.start >= line_end {
+            break;
+        }
+        if span.start < scope_min_byte {
+            continue;
+        }
+        saw_any = true;
+        match span.kind {
+            LexKind::Comment => {
+                if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
+                    saw_safety_comment = true;
+                }
+            }
+            LexKind::Attr => {}
+            LexKind::Literal => {
+                if !code_prefix.is_empty() {
+                    code_prefix.push(' ');
+                }
+                code_prefix.push('_');
+                prev_code_end = None;
+            }
+            LexKind::Code => {
+                let s = span.start.max(effective_start);
+                let e = span.end.min(line_end);
+                if s < e {
+                    if !code_prefix.is_empty() && prev_code_end.is_none_or(|pe| pe < s) {
+                        code_prefix.push(' ');
+                    }
+                    code_prefix.push_str(&raw_src[s..e]);
+                    prev_code_end = Some(e);
+                }
+            }
+        }
+    }
+    (saw_any, saw_safety_comment, code_prefix)
+}
+
 fn has_preceding_safety_comment(
     raw_src: &str,
     line_ranges: &[(usize, usize)],
@@ -306,112 +396,45 @@ fn has_preceding_safety_comment(
     let (cur_line_start, _) = line_ranges[unsafe_line_1based - 1];
     let same_line_floor = cur_line_start.max(scope_min_byte);
 
-    // 1) تحقق من وجود تعليق SAFETY حقيقي يسبق `unsafe` مباشرةً على السطر نفسه
-    //    (مثل `/* SAFETY: ... */ unsafe { ... }` أو `let x = /* SAFETY: ... */ unsafe { ... }`).
-    let mut same_line_idx = spans.partition_point(|s| s.end <= unsafe_byte);
-    while same_line_idx > 0 {
-        same_line_idx -= 1;
-        let span = spans[same_line_idx];
-        if span.end <= same_line_floor || span.start < scope_min_byte {
-            break;
-        }
-        match span.kind {
-            LexKind::Comment => {
-                if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
-                    return true;
-                }
-            }
-            LexKind::Attr => continue,
-            LexKind::Literal | LexKind::Code => {
-                // عند وجود شيفرة أو قيمة حرفية قبل `unsafe` على السطر نفسه، نسمح فقط بالانتقال
-                // إلى الأسطر السابقة إذا كانت البادئة عبارة عن فتحة تعبير نظيفة (مثل `let a =`,
-                // `return`, `Ok(`, `("value",`, إلخ) دون `;` أو `}` أو `{` أو `unsafe` سابقة.
-                if !same_line_prefix_is_clean_opening(raw_src, spans, same_line_floor, span.end) {
-                    return false;
-                }
-                break;
-            }
-        }
+    match check_same_line_safety_comment(
+        raw_src,
+        spans,
+        unsafe_byte,
+        same_line_floor,
+        scope_min_byte,
+    ) {
+        SameLineCheck::FoundSafety => return true,
+        SameLineCheck::Rejected => return false,
+        SameLineCheck::ContinueUp => {}
     }
 
-    // إذا فُتح النطاق المحيط (`{`) على السطر نفسه الذي يحتوي `unsafe` فلا يجوز تسرّب تعليق من الأسطر السابقة.
     if scope_min_byte > cur_line_start {
         return false;
     }
 
-    // 2) تحقق من الأسطر المتصلة السابقة مباشرةً لسطر `unsafe` ضمن حدود النطاق AST المحيط:
-    //    يُسمح فقط بالتعليقات الحقيقية والسمات `#[...]`، أو سطر فتحة تعبير نظيفة
-    //    مباشرةً قبل سطر `unsafe` (مثل `// SAFETY: ...\nlet e =\n    unsafe { *p };`).
     let mut idx = unsafe_line_1based - 1;
     while idx > 0 {
         idx -= 1;
         let (line_start, line_end) = line_ranges[idx];
-        if line_end <= scope_min_byte {
+        if line_end <= scope_min_byte || line_start == line_end {
             return false;
         }
-        if line_start == line_end {
-            return false;
-        }
-
-        let effective_start = line_start.max(scope_min_byte);
-        let mut saw_any = false;
-        let mut saw_safety_comment = false;
-        let mut code_prefix = String::new();
-        let mut prev_code_end: Option<usize> = None;
-
-        // جميع القطع المعجمية التي تتقاطع مع هذا السطر ضمن حدود النطاق المحيط
-        let first = spans.partition_point(|s| s.end <= effective_start);
-        for span in &spans[first..] {
-            if span.start >= line_end {
-                break;
-            }
-            if span.start < scope_min_byte {
-                continue;
-            }
-            saw_any = true;
-            match span.kind {
-                LexKind::Comment => {
-                    if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
-                        saw_safety_comment = true;
-                    }
-                }
-                LexKind::Attr => {}
-                LexKind::Literal => {
-                    if !code_prefix.is_empty() {
-                        code_prefix.push(' ');
-                    }
-                    code_prefix.push('_');
-                    prev_code_end = None;
-                }
-                LexKind::Code => {
-                    let s = span.start.max(effective_start);
-                    let e = span.end.min(line_end);
-                    if s < e {
-                        if !code_prefix.is_empty() && prev_code_end.is_none_or(|pe| pe < s) {
-                            code_prefix.push(' ');
-                        }
-                        code_prefix.push_str(&raw_src[s..e]);
-                        prev_code_end = Some(e);
-                    }
-                }
-            }
-        }
-
+        let (saw_any, saw_safety_comment, code_prefix) =
+            scan_preceding_line_for_safety(raw_src, spans, line_start, line_end, scope_min_byte);
         if !saw_any {
             return false;
         }
         if !code_prefix.is_empty() {
-            let trimmed = code_prefix.trim();
-            if code_prefix_is_clean_opening(trimmed) {
-                if saw_safety_comment {
-                    return true;
-                }
-                if line_start < scope_min_byte {
-                    return false;
-                }
-                continue;
+            if !code_prefix_is_clean_opening(code_prefix.trim()) {
+                return false;
             }
-            return false;
+            if saw_safety_comment {
+                return true;
+            }
+            if line_start < scope_min_byte {
+                return false;
+            }
+            continue;
         }
         if saw_safety_comment {
             return true;

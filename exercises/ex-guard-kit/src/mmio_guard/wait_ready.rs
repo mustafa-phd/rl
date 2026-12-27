@@ -76,6 +76,10 @@ fn iter_method_closure(mc: &ExprMethodCall) -> Option<(&syn::ExprClosure, IterEx
     }
 }
 
+mod repeat_exit;
+
+use repeat_exit::{for_loop_repeat_with_exit_kind, repeat_with_consuming_exit_kind};
+
 struct WaitReadyLoopScan<'a> {
     parsed: &'a ParsedSource,
     const_bools: ConstBoolScope,
@@ -126,8 +130,8 @@ impl WaitReadyLoopScan<'_> {
                     analyze_spin_expr(&c.body, &[], exit_kind, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
                 }) || repeat.is_some_and(|rc| {
-                    let method = ident_name(&mc.method);
-                    let exit_kind = iter_method_exit_kind(method.as_str());
+                    let exit_kind =
+                        repeat_with_consuming_exit_kind(mc, iter_cl.map(|(c, _)| c), self.parsed);
                     analyze_spin_expr(&rc.body, &[], exit_kind, self.parsed, &mut self.const_bools)
                         .is_unconditional_on_continue()
                 });
@@ -258,10 +262,11 @@ impl WaitReadyLoopScan<'_> {
                 )
                 .is_unconditional_on_continue()
                     || repeat.is_some_and(|rc| {
+                        let exit_kind = for_loop_repeat_with_exit_kind(ef, self.parsed);
                         analyze_spin_expr(
                             &rc.body,
                             &[],
-                            IterExitKind::Bool(true),
+                            exit_kind,
                             self.parsed,
                             &mut self.const_bools,
                         )

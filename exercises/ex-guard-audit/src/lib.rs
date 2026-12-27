@@ -28,7 +28,7 @@ pub use ffi_audit::{
 };
 pub use lex_export::{ExportedCommentSpan, RustLexExport, lex_rust2024_for_export};
 pub use security_audit::{
-    CrateStringAliasContext, SecurityAuditFinding, audit_api_guard_calls,
+    CrateStringAliasContext, SecurityAuditFinding, audit_anti_golfing, audit_api_guard_calls,
     audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_blocking_in_async,
     audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
     audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,

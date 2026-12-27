@@ -2,11 +2,14 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::sync::Arc;
 
 use ex_guard_audit::json_mini::JsonValue;
 use ex_guard_audit::{ParsedSource, RustLexExport, lex_rust2024_for_export};
 
 use super::AST_CHECKS;
+
+pub(super) type ParsedEntry = (Arc<str>, usize, ParsedSource);
 
 pub(super) struct PreparedRequest<'a> {
     pub(super) id: &'a str,
@@ -17,21 +20,22 @@ pub(super) struct PreparedRequest<'a> {
     pub(super) skip_cfg_test: bool,
     pub(super) io_error: Option<String>,
     pub(super) lex_out: Option<RustLexExport>,
-    pub(super) parsed: Option<Result<(String, usize, ParsedSource), String>>,
+    pub(super) parsed: Option<Result<ParsedEntry, String>>,
 }
 
 fn parse_lenient_for_ast(
-    raw_src: &str,
+    raw_src: Arc<str>,
     source_path: Option<&str>,
-) -> Result<(String, usize, ParsedSource), String> {
+) -> Result<(Arc<str>, usize, ParsedSource), String> {
     let attach = |parsed: ParsedSource| match source_path {
         Some(p) => parsed.with_source_path(p),
         None => parsed,
     };
-    match ParsedSource::parse_preserving_tests(raw_src) {
-        Ok(p) => Ok((raw_src.to_owned(), 0, attach(p))),
+    match ParsedSource::parse_preserving_tests(&raw_src) {
+        Ok(p) => Ok((raw_src, 0, attach(p))),
         Err(orig_err) => {
-            let wrapped = format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n");
+            let wrapped: Arc<str> =
+                Arc::from(format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n"));
             match ParsedSource::parse_preserving_tests(&wrapped) {
                 Ok(p) => Ok((wrapped, 1, attach(p))),
                 Err(_) => Err(orig_err),
@@ -78,11 +82,11 @@ pub(super) fn prepare_batch_requests<'a>(
             .unwrap_or(false);
 
         let source_path = req.get("path").and_then(JsonValue::as_str);
-        let raw_src = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
-            src.to_owned()
+        let raw_src: Arc<str> = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
+            Arc::from(src)
         } else if let Some(path_str) = source_path {
             match fs::read_to_string(path_str) {
-                Ok(s) => s,
+                Ok(s) => Arc::from(s),
                 Err(err) => {
                     prepared.push(PreparedRequest {
                         id,
@@ -112,7 +116,7 @@ pub(super) fn prepare_batch_requests<'a>(
         let needs_ast = checks.iter().any(|c| AST_CHECKS.contains(c))
             || crate_id.is_some_and(|cid| crates_needing_ctx.contains(cid));
         let parsed = if needs_ast {
-            Some(parse_lenient_for_ast(&raw_src, source_path))
+            Some(parse_lenient_for_ast(raw_src, source_path))
         } else {
             None
         };

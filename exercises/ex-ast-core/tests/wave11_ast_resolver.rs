@@ -1,5 +1,8 @@
 //! اختبارات الانحدار للموجة 11: المحلّل المشترك للأنواع، تدقيق الأسرار الخام، وبوابات `unsafe fn`.
 
+#[path = "wave11_ast_resolver/wave24_hardening.rs"]
+mod wave24_hardening;
+
 use std::collections::HashSet;
 
 use ex_ast_core::ast::ParsedSource;

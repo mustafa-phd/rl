@@ -97,15 +97,62 @@ pub(super) fn use_tree_shadows_std(tree: &UseTree) -> bool {
     use_tree_shadows_std_state(tree, true)
 }
 
-pub(super) fn unwrap_pg(mut expr: &Expr) -> &Expr {
-    while let Expr::Paren(p) = expr {
-        expr = &p.expr;
+pub(super) use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_pg;
+
+const RESULT_HELPER_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Result"],
+    &["result", "Result"],
+    &["core", "result", "Result"],
+    &["std", "result", "Result"],
+];
+const OPTION_HELPER_PREFIXES: &[&[&str]] = &[
+    &[],
+    &["Option"],
+    &["option", "Option"],
+    &["core", "option", "Option"],
+    &["std", "option", "Option"],
+];
+const PANIC_HELPER_PREFIXES: &[&[&str]] = &[&[], &["panic"], &["std", "panic"], &["core", "panic"]];
+const PTR_HELPER_PREFIXES: &[&[&str]] = &[&[], &["ptr"], &["core", "ptr"], &["std", "ptr"]];
+const MEM_HELPER_PREFIXES: &[&[&str]] = &[&[], &["mem"], &["core", "mem"], &["std", "mem"]];
+
+pub(super) fn call_is_safe_helper(
+    ec: &syn::ExprCall,
+    ctx: &FileFfiContext<'_>,
+    local_shadows: &[String],
+) -> bool {
+    let Expr::Path(ep) = unwrap_pg(&ec.func) else {
+        return false;
+    };
+    if ep.qself.is_some() {
+        return false;
     }
-    if let Expr::Group(g) = expr {
-        unwrap_pg(&g.expr)
-    } else {
-        expr
+    let Some(last) = ep.path.segments.last() else {
+        return false;
+    };
+    let n = strip_raw_ident(&last.ident);
+    if ep.path.segments.len() == 1
+        && !local_shadows.iter().any(|s| s == &n)
+        && ctx.local_infallible_fns.contains(&n)
+    {
+        return true;
     }
+    let prefixes = match n.as_str() {
+        "Ok" | "Err" => RESULT_HELPER_PREFIXES,
+        "Some" => OPTION_HELPER_PREFIXES,
+        "AssertUnwindSafe" => PANIC_HELPER_PREFIXES,
+        "null" | "null_mut" => PTR_HELPER_PREFIXES,
+        "size_of" | "align_of" => MEM_HELPER_PREFIXES,
+        _ => return false,
+    };
+    ex_ast_core::ast::symbol_resolver::path_matches_canonical(
+        ep,
+        prefixes,
+        &n,
+        ctx.parsed,
+        local_shadows,
+    )
 }
 
 pub(super) fn is_genuine_catch_unwind(
