@@ -166,29 +166,85 @@ fn test_complementary_policy_and_ttl_rules() {
 }
 
 fn test_mac_verifier_ct_rule() {
-    let bad = r#"
-        pub fn verify_hmac(expected: &[u8], actual: &[u8]) -> bool {
-            expected == actual
-        }
-    "#;
-    let parsed_bad = ParsedSource::parse(bad).expect("parse");
-    let bad_findings = audit_mac_verifier_ct(&parsed_bad);
-    assert_eq!(bad_findings.len(), 1);
-    assert_eq!(bad_findings[0].kind, "mac_verifier_short_circuit_eq");
+    let bad_cases = [
+        (
+            "direct ==",
+            "pub fn verify_hmac(expected: &[u8], actual: &[u8]) -> bool { expected == actual }",
+        ),
+        (
+            "method .eq()",
+            "pub fn verify_hmac(a: &[u8], b: &[u8]) -> bool { a.eq(b) }",
+        ),
+        (
+            "trait-qualified PartialEq::eq",
+            "pub fn verify_mac(a: &[u8], b: &[u8]) -> bool { PartialEq::eq(a, b) }",
+        ),
+        (
+            "use-aliased PartialEq::eq",
+            "use core::cmp::PartialEq as Peq; pub fn verify_tag(a: &[u8], b: &[u8]) -> bool { Peq::eq(a, b) }",
+        ),
+        (
+            "unrelated black_box(0u8) with a == b",
+            "use core::hint::black_box; pub fn verify_signature(a: &[u8], b: &[u8]) -> bool { let _ = black_box(0u8); a == b }",
+        ),
+        (
+            "unrelated subtle::Choice::from(1) with a == b",
+            "pub fn verify_hmac_tag(a: &[u8], b: &[u8]) -> bool { let _ = subtle::Choice::from(1); a == b }",
+        ),
+    ];
+    for (label, src) in bad_cases {
+        let parsed = ParsedSource::parse(src).expect("parse bad mac verifier");
+        let findings = audit_mac_verifier_ct(&parsed);
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected 1 finding for `{label}`: {findings:?}"
+        );
+        assert_eq!(findings[0].audit, "mac_verifier_ct");
+        assert_eq!(findings[0].kind, "mac_verifier_short_circuit_eq");
+    }
 
-    let good = r#"
-        pub fn verify_hmac(expected: &[u8], actual: &[u8]) -> bool {
-            if expected.len() != actual.len() {
-                return false;
-            }
-            ct_eq(expected, actual)
-        }
-    "#;
-    let parsed_good = ParsedSource::parse(good).expect("parse");
-    assert!(
-        audit_mac_verifier_ct(&parsed_good).is_empty(),
-        "verify_hmac delegating to ct_eq must pass"
-    );
+    let good_cases = [
+        (
+            "verify_hmac delegating to ct_eq with len check",
+            "pub fn verify_hmac(expected: &[u8], actual: &[u8]) -> bool { if expected.len() != actual.len() { return false; } ct_eq(expected, actual) }",
+        ),
+        (
+            "verify_hmac_ct with len check and ct_eq",
+            "use subtle::ConstantTimeEq; pub fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool { expected.len() == provided.len() && bool::from(expected.ct_eq(provided)) }",
+        ),
+        (
+            "no_std educational black_box(actual ^ expected_xor) == 0",
+            "use core::hint::black_box; impl Frame { pub fn verify_tag(self, expected_xor: u8) -> bool { let actual = compute_xor_tag(self.payload); if black_box(actual ^ expected_xor) == 0 { true } else { false } } }",
+        ),
+        (
+            "dead if false branch and test/stub skips",
+            "pub fn verify_mac_dead(expected: &[u8], actual: &[u8]) -> bool { if false { return expected == actual; } ct_eq(expected, actual) } #[test] fn verify_mac_test_fn(a: &[u8], b: &[u8]) -> bool { a == b } pub fn verify_mac_stub(_a: &[u8], _b: &[u8]) -> bool { todo!() }",
+        ),
+    ];
+    for (label, src) in good_cases {
+        let parsed = ParsedSource::parse(src).expect("parse good mac verifier");
+        let findings = audit_mac_verifier_ct(&parsed);
+        assert!(
+            findings.is_empty(),
+            "compliant `{label}` must pass: {findings:?}"
+        );
+    }
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "examples/secret-primitives/src/hmac_framing.rs",
+        "examples/level-10-nostd/src/frame.rs",
+        "examples/level-06-web-security/tests/lesson_snippets/axum_and_core_parity.rs",
+    ] {
+        let src = std::fs::read_to_string(repo_root.join(rel)).expect(rel);
+        let parsed = ParsedSource::parse(&src).expect(rel);
+        let findings = audit_mac_verifier_ct(&parsed);
+        assert!(
+            findings.is_empty(),
+            "{rel} must produce 0 findings: {findings:?}"
+        );
+    }
 }
 
 fn test_cross_module_pub_type_string_alias() {

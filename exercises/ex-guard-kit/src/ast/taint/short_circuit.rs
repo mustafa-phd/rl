@@ -29,6 +29,7 @@ pub(super) struct TaintAnalyzer<'a> {
     pub(super) file_source: Option<&'a ParsedSource>,
     pub(super) visited: HashSet<usize>,
     pub(super) helper_depth: usize,
+    pub(super) prune_dead_branches: bool,
 }
 
 impl<'a> TaintAnalyzer<'a> {
@@ -50,6 +51,7 @@ impl<'a> TaintAnalyzer<'a> {
             file_source,
             visited,
             helper_depth: 0,
+            prune_dead_branches: false,
         }
     }
 

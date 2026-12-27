@@ -15,8 +15,8 @@ use super::super::walker::{ScopeStack, expr_contains_ident};
 use super::const_eval::ConstBoolScope;
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
-    expr_contains_bitwise_accum_op, expr_target_plain_ident, is_short_circuit_method_ident,
-    unwrap_expr_and_single_tail_block,
+    expr_contains_bitwise_accum_op, expr_is_black_box_bitwise_zero_cmp, expr_target_plain_ident,
+    is_short_circuit_method_ident, unwrap_expr_and_single_tail_block,
 };
 use super::expr_taint_tables::{MAP_COLLECTION_TYPES, MAP_SINK_METHODS};
 use super::short_circuit::TaintAnalyzer;
@@ -105,6 +105,10 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         true
     }
 
+    fn prune_dead_branches(&self) -> bool {
+        self.prune_dead_branches
+    }
+
     fn macro_index(&self) -> Option<&MacroIndex> {
         self.file_source.map(ParsedSource::macro_index)
     }
@@ -182,6 +186,12 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
             BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
         ) {
             return false;
+        }
+        if let Some(inner) = expr_is_black_box_bitwise_zero_cmp(bin) {
+            let kind = self
+                .classify_expr(inner, taint)
+                .map(|_| TaintKind::BitwiseAccumulator);
+            return Self::is_disallowed_taint(kind, loop_depth);
         }
         Self::is_disallowed_taint(self.classify_expr(&bin.left, taint), loop_depth)
             || Self::is_disallowed_taint(self.classify_expr(&bin.right, taint), loop_depth)
@@ -321,7 +331,17 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
     }
 
     fn on_method_call(&mut self, env: &mut WalkEnv<'_>, mc: &ExprMethodCall) -> bool {
+        let is_public_str_prefix_strip = mc.method == "strip_prefix"
+            && mc.args.len() == 1
+            && matches!(
+                unwrap_expr_and_single_tail_block(&mc.args[0]),
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(_),
+                    ..
+                })
+            );
         if is_short_circuit_method_ident(&mc.method)
+            && !is_public_str_prefix_strip
             && (Self::is_disallowed_taint(
                 self.classify_expr(&mc.receiver, env.taint),
                 env.loop_depth,
@@ -410,13 +430,14 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
     }
 }
 
-pub(in crate::ast) fn has_short_circuit_on_tainted_bindings_with_source(
+fn run_short_circuit_taint_analysis(
     block: &Block,
     file_source: Option<&ParsedSource>,
     seed_idents: &[&str],
     source_calls: &[&str],
     source_fields: &[&str],
     safe_ct_calls: &[&str],
+    prune_dead_branches: bool,
 ) -> bool {
     let mut secret_locals: TaintScope = ScopeStack::new();
     for &ident in seed_idents {
@@ -431,6 +452,7 @@ pub(in crate::ast) fn has_short_circuit_on_tainted_bindings_with_source(
         file_source,
         block,
     );
+    analyzer.prune_dead_branches = prune_dead_branches;
     let mut const_bools = ConstBoolScope::for_block(block);
     let mut env = WalkEnv {
         taint: &mut secret_locals,
@@ -439,6 +461,44 @@ pub(in crate::ast) fn has_short_circuit_on_tainted_bindings_with_source(
         loop_depth: 0,
     };
     analyzer.walk_block(&mut env, block)
+}
+
+pub fn has_short_circuit_on_tainted_bindings_with_source(
+    block: &Block,
+    file_source: Option<&ParsedSource>,
+    seed_idents: &[&str],
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+) -> bool {
+    run_short_circuit_taint_analysis(
+        block,
+        file_source,
+        seed_idents,
+        source_calls,
+        source_fields,
+        safe_ct_calls,
+        false,
+    )
+}
+
+pub fn has_reachable_short_circuit_on_tainted_bindings_with_source(
+    block: &Block,
+    file_source: Option<&ParsedSource>,
+    seed_idents: &[&str],
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+) -> bool {
+    run_short_circuit_taint_analysis(
+        block,
+        file_source,
+        seed_idents,
+        source_calls,
+        source_fields,
+        safe_ct_calls,
+        true,
+    )
 }
 
 pub(in crate::ast) fn has_short_circuit_on_tainted_bindings(

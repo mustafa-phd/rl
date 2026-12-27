@@ -15,7 +15,8 @@ use super::const_eval::{
 };
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_is_ufcs_slice_len,
-    expr_call_last_ident_in, expr_is_direct_slice_len_receiver, unwrap_expr_and_single_tail_block,
+    expr_call_last_ident_in, expr_is_black_box_bitwise_zero_cmp, expr_is_direct_slice_len_receiver,
+    unwrap_expr_and_single_tail_block,
 };
 use super::provenance::eval_strict_pointer_provenance;
 use super::value_taint_control::{eval_loop_taint, eval_match_taint};
@@ -229,6 +230,14 @@ pub(super) fn find_expr_referenced_taint_in(
             return WalkAction::Break;
         }
         match ev {
+            AstEvent::ExprBinary(bin) => {
+                if let Some(inner) = expr_is_black_box_bitwise_zero_cmp(bin) {
+                    if find_expr_referenced_taint_in(inner, locals, cfg).is_some() {
+                        record_taint_kind(&mut found, TaintKind::BitwiseAccumulator);
+                    }
+                    return WalkAction::SkipChildren;
+                }
+            }
             AstEvent::ExprBlock(eb) => {
                 if let Some(kind) = eval_block_tail_taint(&eb.block, locals, None, cfg) {
                     record_taint_kind(&mut found, kind);

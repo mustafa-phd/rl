@@ -53,8 +53,11 @@ pub(super) use reachability::{
 };
 pub(super) use reachability_loops::block_contains_all_reachable_calls_in_same_loop;
 pub use reachability_walk::{ReachableEvent, walk_reachable_block, walk_reachable_expr};
+pub use short_circuit_policy::{
+    has_reachable_short_circuit_on_tainted_bindings_with_source,
+    has_short_circuit_on_tainted_bindings_with_source,
+};
 pub(super) use short_circuit_policy::{
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
-    has_short_circuit_on_tainted_bindings_with_source,
 };
 pub(super) use zeroize_loop::block_has_unconditional_volatile_zeroize_in_loop;

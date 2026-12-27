@@ -148,6 +148,42 @@ pub(super) fn expr_is_black_box_arg(expr: &Expr) -> Option<&Expr> {
         .then(|| &ec.args[0])
 }
 
+fn expr_is_zero_int_literal(expr: &Expr) -> bool {
+    matches!(
+        unwrap_transparent_expr(expr),
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(li),
+            ..
+        }) if li.base10_parse::<u128>().ok() == Some(0)
+    )
+}
+
+fn expr_is_direct_bitwise_reduction(expr: &Expr) -> bool {
+    matches!(
+        unwrap_transparent_expr(expr),
+        Expr::Binary(bin) if matches!(bin.op, BinOp::BitXor(_) | BinOp::BitOr(_))
+    )
+}
+
+pub(super) fn expr_is_black_box_bitwise_zero_cmp(bin: &syn::ExprBinary) -> Option<&Expr> {
+    if !matches!(bin.op, BinOp::Eq(_) | BinOp::Ne(_)) {
+        return None;
+    }
+    if expr_is_zero_int_literal(&bin.right)
+        && let Some(inner) = expr_is_black_box_arg(&bin.left)
+        && expr_is_direct_bitwise_reduction(inner)
+    {
+        return Some(inner);
+    }
+    if expr_is_zero_int_literal(&bin.left)
+        && let Some(inner) = expr_is_black_box_arg(&bin.right)
+        && expr_is_direct_bitwise_reduction(inner)
+    {
+        return Some(inner);
+    }
+    None
+}
+
 pub(super) fn expr_contains_bitwise_accum_op(expr: &Expr) -> bool {
     any_in_expr(expr, |ev| match ev {
         AstEvent::ExprBinary(bin) => matches!(
