@@ -247,7 +247,7 @@ println!("pdf upload guard ok");
 
 - **القوالب والرفع:** راجع التهريب التلقائي في [`examples/level-05-web-db/src/templates.rs`](../examples/level-05-web-db/src/templates.rs) (`escape_html` و`HtmlEscaped` و`UserCardTemplate`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`).
 - **الجلسات ونطاقات المفاتيح:** راجع الجلسات المحصَّنة في [`examples/level-05-web-db/src/sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
-- **خادم Axum والتمارين:** راجع [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) وتمارين [`exercises/ex-05-web-db/src/http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs).
+- **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 
 ---
 

@@ -7,8 +7,9 @@
 //! 4. **التمرين 4 (درس 3.4):** الماكروز التصريحية النظيفة (`sum_squared!` و `header_rules!`).
 //! 5. **التمرين 5 (درس 3.1):** تغليف حدود الرؤية (`tenant_registry`) وتوحيد الميزات الإضافية (`resolve_additive_features` و `audit-tags`).
 //! 6. **التمرين 6 (درس 3.6):** تقييم ترقيات `ReleaseVer` وفق قواعد Cargo SemVer ومعالجة تعداد `#[non_exhaustive]` (`HealthProbe`) عبر حدود الحزم.
-//! 7. **التدريبات (`drills/`):** 5 ملفات تشخيص أخطاء مترجم ونظافة ماكروز وتماسك سمات تُختبر عبر `drills_compile_and_pass`.
-//! 8. **تحدي الإنجاز (`src/milestone.rs`):** خط أنابيب التحقق والتشخيص الحتمي للسياسات.
+//! 7. **التمرين 7 (درس 3.2ب — `src/panic_containment.rs`):** احتواء الذعر عبر `catch_unwind` (`contain_panic_boundary`)، استخراج الحمولة المُنمَّطة (`extract_panic_payload`)، وعزل الحالة وتسميمها (`IsolatedLedger`).
+//! 8. **التدريبات (`drills/`):** 5 ملفات تشخيص أخطاء مترجم ونظافة ماكروز وتماسك سمات تُختبر عبر `drills_compile_and_pass`.
+//! 9. **تحدي الإنجاز (`src/milestone.rs`):** خط أنابيب التحقق والتشخيص الحتمي للسياسات.
 //!
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
@@ -21,6 +22,7 @@
 pub mod cli_framing;
 pub mod milestone;
 pub mod mutation_lab;
+pub mod panic_containment;
 
 /// ماكرو اشتقاق إجرائي (`proc-macro = true` بصفر تبعيات خارجية) يولّد `field_names()` و `field_count()`
 /// للبنى المسمّاة ويرفض `union` و `enum` والبنى الصفّية/الوحدوية بـ `compile_error!`.

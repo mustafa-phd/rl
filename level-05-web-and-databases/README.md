@@ -53,11 +53,11 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 50 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 54 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتضم **54 اختبارًا** (`48` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
 
-#### التمارين الأساسية (1–11)
+#### التمارين الأساسية (1–12)
 
 قُسِّمت التمارين إلى وحدات مركّزة تحت `src/` (مع إعادة تصدير الواجهات العامة من [`src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)) لتقرأ كل مفهوم وتختبره بمعزل دون تشويش:
 
@@ -68,6 +68,7 @@
 - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و `RequestBatchLoader`.
 - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
 - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
+- **التمرين 12 (`web_forms` — درس 5.4):** [`../exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) — تهريب قوالب HTML التلقائي (`escape_html_text` و`HtmlSafeText`)، فحص رفع الملفات بالبايتات السحرية والسقف (`MagicMime` و`UploadGuardPolicy`)، والجلسات الخادمية وتدوير معرّف الجلسة (`SessionCookiePolicy` و`ServerSessionStore`).
 
 #### التدريبات التشخيصية ومشروع المرحلة
 
@@ -82,6 +83,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db grpc_web
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db drills_compile_and_pass
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 ```
@@ -100,7 +102,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 50 (التمارين 1–11 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 54 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

@@ -26,9 +26,12 @@
 //! 11. **التمرين 11 (درس 5.2 — `db_tx`):** ربط معاملات `libsql` الموضعية (`?1`/`?2`) دون دمج نصي (`LibsqlPositionalQuery`)،
 //!     والتحقق من ترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`)،
 //!     وسجل معاملات `ACID` في الذاكرة بالتراجع التلقائي عند الخطأ والإسقاط (`AcidKvLog`/`AcidWriteTx`).
-//! 12. **تدريبات المترجم (`drills/`):** 4 ملفات Rust مستقلّة تفشل عمدًا تحت `rustc --edition 2024 -D warnings`
+//! 12. **التمرين 12 (درس 5.4 — `web_forms`):** تهريب قوالب HTML التلقائي (`escape_html_text`/`HtmlSafeText`/`render_profile_badge`)،
+//!     والتحقق من رفع الملفات بالبايتات السحرية والسقف واسم الملف (`MagicMime`/`UploadGuardPolicy`/`validate_upload_payload`)،
+//!     والجلسات الخادمية وتدوير معرّف الجلسة ضد `Session Fixation` (`SessionCookiePolicy`/`ServerSessionStore`).
+//! 13. **تدريبات المترجم (`drills/`):** 4 ملفات Rust مستقلّة تفشل عمدًا تحت `rustc --edition 2024 -D warnings`
 //!     على فخاخ المستوى 5 (`Sealed Typestate`، `Send + Sync` لحالة الخادم، `Move-Only IdempotencyLease`، و`for<'r> FromRow<'r>`).
-//! 13. **مشروع المرحلة (`milestone`):** بوابة الخدمة والمعاملات المحصَّنة غير المحلولة [`milestone::HardenedGateway`].
+//! 14. **مشروع المرحلة (`milestone`):** بوابة الخدمة والمعاملات المحصَّنة غير المحلولة [`milestone::HardenedGateway`].
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
 //! ```text
@@ -38,6 +41,7 @@
 //! cargo test -p ex-05-web-db grpc_web
 //! cargo test -p ex-05-web-db graphql_guard
 //! cargo test -p ex-05-web-db api_keys
+//! cargo test -p ex-05-web-db web_forms
 //! cargo test -p ex-05-web-db milestone
 //! cargo test -p ex-05-web-db drills_compile_and_pass
 //! ```
@@ -55,6 +59,7 @@ pub mod pkce_oidc;
 pub mod rest_patterns;
 pub mod retry;
 pub mod sql_pool;
+pub mod web_forms;
 
 pub use api_keys::{
     ApiKeyError, ApiKeyRecord, ApiKeyStatus, ApiKeyStore, DEFAULT_MAX_API_KEYS, EnvPrefix,
@@ -98,4 +103,9 @@ pub use retry::{EchoService, MiniService, PrefixLayer, RpcError, backoff_ms, ret
 pub use sql_pool::{
     CustomerRecord, JoinedOrderRecord, OrderRecord, Pool, PoolError, PreparedQuery, SqlParam,
     build_where_filter, hash_inner_join_orders,
+};
+pub use web_forms::{
+    CookieSameSite, HtmlSafeText, MAX_UPLOAD_FILENAME_LEN, MagicMime, ServerSessionStore,
+    SessionCookiePolicy, SessionStoreError, UploadError, UploadGuardPolicy, ValidatedFile,
+    escape_html_text, render_profile_badge, sanitize_upload_filename, validate_upload_payload,
 };

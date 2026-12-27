@@ -2,20 +2,12 @@
 //!
 //! الهدف: تطبيق أربع ركائز أمنية من المستوى 11 (الدروس 11.1–11.5) دون تبعيات خارجية وبلا `unsafe`
 //! (مع التفويض إلى `stack_buf_primitives::volatile_zeroize` المدقَّقة لتصفير الذاكرة):
-//! 1. **الهندسة العكسية وبصمات ABI (درس 11.1):**
-//!    `rotl32`، تصنيف تشويه الرموز (`ManglingScheme` و `classify_rust_symbol`)،
-//!    وفك ترويسة جدول الدوال الافتراضية (`VtableHeader` و `parse_vtable_header`).
-//! 2. **تحصين الذاكرة ونظافة المفاتيح (درسا 11.2 و 11.3):**
-//!    `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`).
-//! 3. **عزل Linux وضبط الموارد (درس 11.4):**
-//!    `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` (قائمة `seccomp` البيضاء وثوابت العزل).
-//! 4. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 11.5):**
-//!    بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`)
-//!    ومحلّل ترويسة W3C `traceparent` مع نشر المقطع الفرعي (`child_traceparent`).
-//! 5. **مشروع المرحلة غير المحلول ([`milestone`]):** بوابة النشر والعزل المتكاملة
-//!    `HardenedReleaseGate` (`Pending -> Attested -> Admitted`).
-//! 6. **تدريبات تشخيص أخطاء المترجم (`drills/`):** 5 ملفات Rustlings-style مستقلة (`01` حتى `05`)
-//!    يختبرها `drills_compile_and_pass` تحت `rustc --edition 2024 -D warnings`.
+//! 1. **الهندسة العكسية وبصمات ABI (درس 11.1):** `rotl32`، `ManglingScheme`/`classify_rust_symbol`، و`VtableHeader`/`parse_vtable_header`.
+//! 2. **تحصين الذاكرة والنقل الآمن و`HSM` (درسا 11.2 و 11.3):** `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، ووحدة [`hsm_transport`] (`src/hsm_transport.rs`: `HsmKeyHandle`، `HsmQuotaVault`، `TransportHandshakePolicy`، و`verify_noise_peer_pin`).
+//! 3. **عزل Linux وضبط الموارد (درس 11.4):** `CgroupV2::try_admit` و`IsolationPolicy`.
+//! 4. **أمن سلسلة التوريد والمراقبة (درس 11.5):** بوابة `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) و`traceparent` (`child_traceparent`).
+//! 5. **مشروع المرحلة ([`milestone`]):** `HardenedReleaseGate` (`Pending -> Attested -> Admitted`).
+//! 6. **تدريبات المترجم (`drills/`):** 5 ملفات مستقلّة يختبرها `drills_compile_and_pass` تحت `rustc --edition 2024 -D warnings`.
 //!
 //! > **التمييز المنهجي عن `ex-09-constant-time`:** يمتلك المختبر `exercises/ex-09-constant-time`
 //! > (درس 9.2) المرجع الأساسي لبدائيات التشفير العامة (`ct_eq`، `ct_select`، `zeroize_bytes`،
@@ -38,6 +30,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
+pub mod hsm_transport;
 pub mod milestone;
 
 mod cgroup;
