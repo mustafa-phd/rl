@@ -464,5 +464,101 @@ class TestWave3BSeat2CargoHardening(unittest.TestCase):
             self.assertTrue(mock_compile.called)
             self.assertEqual(stats.external_ok, 1)
 
+    def test_external_lib_uncalled_assertion_guard_rejects_private_demos_and_allows_exemptions(
+        self,
+    ) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        md = repo_root / "level-08-performance-profiling-simd" / "03-demo.md"
+        uncalled_assert_lib = verify_course.CodeBlock(
+            file_path=md, line_no=10, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "fn demo_uncalled() {\n"
+                '    assert_eq!(CompactString::new("ok").len(), 2);\n'
+                "}\n"
+            ),
+        )
+        comment_and_string_lib = verify_course.CodeBlock(
+            file_path=md, line_no=25, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "fn helper() -> CompactString {\n"
+                "    // assert_eq!(1, 2);\n"
+                '    CompactString::new("assert!(false)")\n'
+                "}\n"
+            ),
+        )
+        pub_precondition_lib = verify_course.CodeBlock(
+            file_path=md, line_no=40, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "pub fn checked_tag(s: &str) -> CompactString {\n"
+                "    assert!(!s.is_empty());\n"
+                "    CompactString::new(s)\n"
+                "}\n"
+            ),
+        )
+        plain_lib = verify_course.CodeBlock(
+            file_path=md, line_no=55, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "pub struct Tag(CompactString);\n"
+            ),
+        )
+        runnable_bin = verify_course.CodeBlock(
+            file_path=md, line_no=70, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "fn main() {\n"
+                '    assert_eq!(CompactString::new("ok").len(), 2);\n'
+                "}\n"
+            ),
+        )
+        runnable_test = verify_course.CodeBlock(
+            file_path=md, line_no=85, fence_len=3, info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n"
+                "#[test]\n"
+                "fn ok_test() {\n"
+                '    assert_ne!(CompactString::new("ok").len(), 0);\n'
+                "}\n"
+            ),
+        )
+
+        fail_stats, fail_errors = verify_course.Stats(skipped=1), []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [uncalled_assert_lib], repo_root, pathlib.Path(tmp), fail_stats, fail_errors,
+            )
+        self.assertTrue(
+            any(
+                "unexecuted assertion(s)" in e
+                and "demo_uncalled" in e
+                and "fn main()" in e
+                and "#[test]" in e
+                for e in fail_errors
+            ),
+            fail_errors,
+        )
+        self.assertEqual(fail_stats.external_ok, 0)
+
+        pass_blocks = [
+            comment_and_string_lib, pub_precondition_lib, plain_lib, runnable_bin, runnable_test,
+        ]
+        ok_stats, ok_errors = verify_course.Stats(skipped=len(pass_blocks)), []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                pass_blocks, repo_root, pathlib.Path(tmp), ok_stats, ok_errors,
+            )
+        self.assertEqual(ok_errors, [])
+        self.assertEqual(ok_stats.external_ok, len(pass_blocks))
+
+
 if __name__ == "__main__":
     unittest.main()

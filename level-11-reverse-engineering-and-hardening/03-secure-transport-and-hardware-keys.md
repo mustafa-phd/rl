@@ -15,18 +15,18 @@
 ```rust
 // [خارجي: يتطلب حزمتي hmac و sha2]
 use hmac::{digest::KeyInit, Hmac, Mac};
-struct VaultKeyRef { slot_id: u32, label: &'static str }
-struct HmacVault { key: [u8; 32] }
+struct VaultKeyRef(u32, &'static str);
+struct HmacVault([u8; 32]);
 impl HmacVault {
     fn sign(&self, h: &VaultKeyRef, msg: &[u8]) -> Result<[u8; 32], &'static str> {
-        if h.slot_id != 1 || h.label.is_empty() { return Err("unknown slot"); }
-        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.key).map_err(|_| "bad key")?;
+        if h.0 != 1 || h.1.is_empty() { return Err("unknown slot"); }
+        let m = Hmac::<sha2::Sha256>::new_from_slice(&self.0).map_err(|_| "bad key")?;
         Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
 }
-fn demo_vault() {
-    let v = HmacVault { key: [0x42; 32] };
-    assert_eq!(v.sign(&VaultKeyRef { slot_id: 1, label: "tls" }, b"msg").unwrap().len(), 32);
+fn main() -> Result<(), &'static str> {
+    HmacVault([0x42; 32]).sign(&VaultKeyRef(1, "tls"), b"msg").map(|s| println!("len={}", s.len()))
+    // len=32
 }
 ```
 
@@ -255,7 +255,7 @@ impl RateLimitedHsm {
         Ok(m.chain_update(msg).finalize().into_bytes().into())
     }
 }
-fn demo_rate_limit() {
+#[test] fn demo_rate_limit() {
     let mut h = RateLimitedHsm { key: [0x5A; 32], ops: 0, max_ops: 2 };
     assert!(h.sign(b"m1").is_ok() && h.sign(b"m2").is_ok() && h.sign(b"m3").is_err());
 }

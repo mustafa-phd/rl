@@ -371,13 +371,13 @@ pub mod release_types {
 use hmac::{digest::KeyInit, Hmac, Mac};
 struct BuildPolicy<'a> { trusted_issuer: &'a str, key: &'a [u8] }
 impl BuildPolicy<'_> {
-    fn verify(&self, name: &str, iss: &str, sig: &[u8]) -> Result<(), &'static str> {
-        if iss != self.trusted_issuer { return Err("untrusted issuer"); }
+    fn verify(&self, n: &str, i: &str, sig: &[u8]) -> Result<(), &'static str> {
+        if i != self.trusted_issuer { return Err("untrusted issuer"); }
         let m = Hmac::<sha2::Sha256>::new_from_slice(self.key).map_err(|_| "key")?;
-        m.chain_update(format!("{name}\0{iss}")).verify_slice(sig).map_err(|_| "forged SLSA")
+        m.chain_update(format!("{n}\0{i}")).verify_slice(sig).map_err(|_| "forged SLSA attestation")
     }
 }
-fn demo_policy() {
+#[test] fn demo_policy() {
     let m = Hmac::<sha2::Sha256>::new_from_slice(b"root").unwrap().chain_update(b"edge-gw\0gha");
     let (sig, p) = (m.finalize().into_bytes(), BuildPolicy { trusted_issuer: "gha", key: b"root" });
     assert!(p.verify("edge-gw", "gha", &sig).is_ok() && p.verify("backdoor", "gha", &sig).is_err());

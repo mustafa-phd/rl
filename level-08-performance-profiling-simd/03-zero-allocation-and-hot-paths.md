@@ -194,6 +194,7 @@ assert!(key.push_str("req:42:ok") && key.as_str() == "req:42:ok");
 // [خارجي: يتطلب حزمة level-08-performance في Cargo.toml]
 use level_08_performance::BumpArena;
 
+#[test]
 fn demo_bump_arena() {
     let mut arena = BumpArena::with_capacity(64);
     let a = arena.alloc(10u64).unwrap();
@@ -290,6 +291,7 @@ println!("len={} cap={} reallocs=0", page.len(), page.capacity());
 use bytes::Bytes;
 use compact_str::CompactString;
 
+#[test]
 fn demo_zero_copy_ecosystem() {
     let tag = CompactString::new("user:42"); // 0 تخصيص Heap (<= 24B مضمّنة)
     let frame = Bytes::from_static(b"HDR:payload-body");

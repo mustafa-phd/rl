@@ -31,6 +31,36 @@ _BUILD_RS_TOOL_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EXT_ASSERT_MACRO_RE = re.compile(r"\bassert(?:_eq|_ne)?\s*!")
+
+
+def _find_uncalled_lib_assertion_fn(code: str, masked: str) -> Optional[str]:
+    """Return the name of a private uncalled function containing `assert!`/`assert_eq!`/`assert_ne!`
+    in an external `lib` snippet, or `None` if exempt (comments/strings, `pub fn`, or called helper)."""
+    if not _EXT_ASSERT_MACRO_RE.search(masked):
+        return None
+    sym_idx = symbol_index_via_audit(code)
+    masked_lines = masked.splitlines()
+    if sym_idx.parse_ok:
+        for fn in sym_idx.functions:
+            if not fn.has_body or fn.in_fn_body or fn.is_test or fn.is_proc_macro:
+                continue
+            if fn.visibility != "private":
+                continue
+            start_idx = max(0, fn.start_line - 1)
+            end_idx = min(len(masked_lines), fn.end_line)
+            fn_masked = "\n".join(masked_lines[start_idx:end_idx])
+            if not _EXT_ASSERT_MACRO_RE.search(fn_masked):
+                continue
+            other_masked = "\n".join(masked_lines[:start_idx] + masked_lines[end_idx:])
+            if re.search(rf"\b{re.escape(fn.name)}\s*\(", other_masked):
+                continue
+            return fn.name
+        return None
+    if not re.search(r"\bpub\b[^;{]*\bfn\b", masked):
+        return "<uncalled>"
+    return None
+
 
 def classify_external_rust_block(
     block: CodeBlock,
@@ -432,6 +462,16 @@ def _compile_one_external_block(
     src_path.write_text(block.body, encoding="utf-8")
 
     masked = lex_rust2024_via_audit(block.body).masked_code
+    if crate_type == "lib":
+        uncalled_assert_fn = _find_uncalled_lib_assertion_fn(block.body, masked)
+        if uncalled_assert_fn is not None:
+            return (
+                0,
+                f"{loc}: external-crate lib block has unexecuted assertion(s) in uncalled "
+                f"private function `{uncalled_assert_fn}`; convert it to `fn main()` or `#[test]` "
+                "so the verifier executes the assertions",
+                None,
+            )
     used_idents = set(_EXT_IDENT_RE.findall(masked))
     run_test_binary = crate_type == "test" and "trybuild" not in used_idents
     run_bin_binary = crate_type == "bin" and _should_execute_external_bin(

@@ -227,7 +227,7 @@ rustc --edition 2024 -O -C strip=symbols \
 /tmp/re_vault_target wrongkey      # يطبع: LOCKED
 
 # 2) تأكّد من غياب المفتاح النصي واستخرج نقاط الارتكاز (.rodata) ثم فكّ التجميع:
-strings /tmp/re_vault_target | grep -E "LOCKED|UNLOCKED|USAGE"
+strings /tmp/re_vault_target | grep -E "LOCKED|UNLOCKED|usage"
 readelf -S /tmp/re_vault_target | grep -E "\.text|\.rodata"
 objdump -d -M intel /tmp/re_vault_target | grep -B 20 -A 25 "rol"
 ```

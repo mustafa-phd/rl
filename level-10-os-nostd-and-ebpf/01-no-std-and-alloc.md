@@ -631,6 +631,7 @@ pub mod frame {
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use core::{marker::PhantomData, mem::size_of};
 use level_10_nostd::{SecureFrame, Verified};
+#[test]
 fn verify_frame_demo() {
     let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x07, 0x10, 0x20];
     let raw = SecureFrame::parse(&wire).unwrap();
