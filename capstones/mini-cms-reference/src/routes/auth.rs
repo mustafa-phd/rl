@@ -1,7 +1,7 @@
-//! Authentication handlers (`POST /auth/login`, `POST /auth/logout`) with constant-cost
-//! Argon2id dummy verification against username enumeration timing oracles.
+//! Authentication handlers (`POST /auth/login`, `POST /auth/logout`) with semaphore-gated
+//! `spawn_blocking` Argon2id verification and a static precomputed dummy PHC hash against
+//! username enumeration timing oracles.
 
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
@@ -9,15 +9,18 @@ use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use crate::CmsAppState;
-use crate::auth::{extract_session_cookie_value, hash_password, verify_password};
+use crate::auth::{extract_session_cookie_value, verify_password};
 use crate::error::CmsError;
 use crate::routes::extractors::CsrfActor;
 use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
 
-static DUMMY_PASSWORD_HASH: LazyLock<Option<String>> =
-    LazyLock::new(|| hash_password("mini-cms-dummy-timing-oracle-guard-2026").ok());
+/// Precomputed static Argon2id PHC hash (`m=19456, t=2, p=1, v=19`) used for constant-cost
+/// unknown-username rejection without blocking Tokio workers on lazy initialization.
+const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 static DUMMY_VERIFY_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -26,28 +29,48 @@ pub fn dummy_login_verification_count() -> u64 {
     DUMMY_VERIFY_COUNT.load(Ordering::Relaxed)
 }
 
+async fn verify_password_offloaded(
+    semaphore: &Semaphore,
+    password: Zeroizing<String>,
+    stored_hash: String,
+) -> Result<bool, CmsError> {
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| CmsError::Internal("password verification pool closed".to_string()))?;
+    tokio::task::spawn_blocking(move || verify_password(password.as_str(), &stored_hash))
+        .await
+        .map_err(|err| CmsError::Internal(format!("password verification task failed: {err}")))?
+}
+
 pub(super) async fn login_handler(
     State(state): State<CmsAppState>,
     headers: HeaderMap,
-    Json(req): Json<LoginRequest>,
+    Json(mut req): Json<LoginRequest>,
 ) -> Result<Response, CmsError> {
     let rate_key = format!("auth:login:{}", req.username);
     state.rate_limiter().check(&rate_key)?;
 
+    let password = Zeroizing::new(std::mem::take(&mut req.password));
+
     let user = match state.store().find_user_by_username(&req.username).await? {
         Some(user) => user,
         None => {
-            // Execute full Argon2id verification against a dummy PHC hash so missing usernames
-            // match the computational cost of existing users (timing-oracle defense).
-            if let Some(dummy_hash) = DUMMY_PASSWORD_HASH.as_deref() {
-                let _ = verify_password(&req.password, dummy_hash);
-            }
+            // Execute full Argon2id verification on the blocking pool against a static dummy
+            // PHC hash so missing usernames match the computational cost of existing users.
+            let _ = verify_password_offloaded(
+                state.password_verify_semaphore(),
+                password,
+                DUMMY_PASSWORD_HASH.to_string(),
+            )
+            .await;
             DUMMY_VERIFY_COUNT.fetch_add(1, Ordering::Relaxed);
             return Err(CmsError::Unauthorized);
         }
     };
 
-    if !verify_password(&req.password, user.password_hash())? {
+    let stored_hash = user.password_hash().to_string();
+    if !verify_password_offloaded(state.password_verify_semaphore(), password, stored_hash).await? {
         let req_id = request_id_from_headers(&headers)?;
         let _ = state
             .store()

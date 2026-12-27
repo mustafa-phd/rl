@@ -1,37 +1,40 @@
-//! HTTP security controls: session-bound CSRF protection (`DomainHmacVerifier`),
-//! bounded in-memory rate limiting (`KeyedTtlStore`), bounded idempotency replay store,
-//! and baseline security headers middleware — Stage 5 starter stubs.
+//! Stage 5: Production hardening primitives — session-bound `DomainHmacVerifier` CSRF tokens,
+//! bounded zero-allocation `RateLimiter`, and bounded atomic `IdempotencyStore`
+//! backed by `secret-primitives`, `token-primitives`, and `ttl-store` (starter stubs).
+
+use std::marker::PhantomData;
 
 use axum::body::Bytes;
-use axum::extract::Request;
-use axum::middleware::Next;
-use axum::response::Response;
+use axum::http::HeaderValue;
 use secret_primitives::SecretString;
 
 use crate::error::CmsError;
 
-/// Default maximum number of tracked keys in [`RateLimiter`].
-pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 4_096;
-
-/// Standard header carrying the session-bound CSRF token on mutating requests.
+/// Header carrying the session-bound CSRF token on mutating admin requests.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
 
-/// Standard header carrying an idempotency key for safe retry of mutating API requests.
-pub const IDEMPOTENCY_HEADER_NAME: &str = "idempotency-key";
+/// Default maximum keys tracked in the rate limiter.
+pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
-/// Session-bound CSRF protector backed by `secret_primitives::DomainHmacVerifier`.
+/// Default TTL in seconds for cached idempotency responses.
+pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 3_600;
+
+/// Default TTL in seconds for an in-flight idempotency lease before automatic expiry.
+pub const DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS: u64 = 60;
+
+/// Session-bound HMAC-SHA256 CSRF token issuer and constant-time verifier.
 #[derive(Debug)]
 pub struct CsrfProtector {
     _private: (),
 }
 
 impl CsrfProtector {
-    /// Creates a new CSRF protector with a fresh OS CSPRNG key.
+    /// Creates a new `CsrfProtector` with an OS CSPRNG secret key.
     pub fn try_new() -> Result<Self, CmsError> {
         todo!("Stage 5: initialize DomainHmacVerifier for CSRF tokens")
     }
 
-    /// Issues a deterministic, unforgeable CSRF token bound to `session_id`.
+    /// Issues a deterministic session-bound CSRF token wrapped in [`SecretString`].
     pub fn issue_for_session(&self, session_id: &str) -> Result<SecretString, CmsError> {
         let _ = session_id;
         todo!(
@@ -39,57 +42,98 @@ impl CsrfProtector {
         )
     }
 
-    /// Verifies a supplied CSRF token against `session_id` in constant time.
-    pub fn verify_for_session(&self, session_id: &str, token: &str) -> Result<(), CmsError> {
-        let _ = (session_id, token);
+    /// Verifies `provided_token` against `session_id` in constant time.
+    pub fn verify_for_session(
+        &self,
+        session_id: &str,
+        provided_token: &str,
+    ) -> Result<(), CmsError> {
+        let _ = (session_id, provided_token);
         todo!(
             "Stage 5: decode Base64URL token and verify constant-time HMAC via DomainHmacVerifier"
         )
     }
 }
 
-/// Bounded fixed-window rate limiter backed by `ttl_store::KeyedTtlStore`.
+/// Bounded fixed-window per-key rate limiter backed by `ttl_store::keyed::KeyedTtlStore`
+/// and `std::sync::Mutex` (zero heap allocation on check/hit/rejection).
 #[derive(Debug)]
 pub struct RateLimiter {
     _private: (),
 }
 
 impl RateLimiter {
-    /// Creates a new bounded rate limiter (`max_requests` per `window_secs`, max `max_keys` entries).
-    pub fn try_new(max_requests: u32, window_secs: u64, max_keys: usize) -> Result<Self, CmsError> {
-        let _ = (max_requests, window_secs, max_keys);
-        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::RejectOnFull")
+    /// Creates a bounded rate limiter allowing at most `max_requests` per `window_secs` per key.
+    pub fn try_new(
+        max_requests: u32,
+        window_secs: u64,
+        max_entries: usize,
+    ) -> Result<Self, CmsError> {
+        let _ = (max_requests, window_secs, max_entries);
+        todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
     }
 
-    /// Checks and increments the rate limit counter for `key` with zero heap allocation on lookup.
+    /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         let _ = key;
         todo!("Stage 5: enforce per-key fixed-window rate limit using std::sync::Mutex")
     }
 
-    /// Returns the number of tracked rate-limit buckets.
+    /// Returns the number of currently tracked rate-limit keys.
     pub fn len(&self) -> usize {
         todo!("Stage 5: return tracked rate-limit bucket count")
     }
 
-    /// Returns `true` if no rate-limit buckets are currently tracked.
+    /// Returns `true` if no rate-limit keys are currently tracked.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Returns the configured maximum tracked key capacity.
+    /// Returns the configured maximum number of tracked rate-limit keys.
     pub fn max_entries(&self) -> usize {
         todo!("Stage 5: return configured max_entries capacity")
     }
 }
 
 /// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
-/// and optional `ETag` header preserved on replay.
+/// and optional pre-validated `HeaderValue` `ETag` preserved on replay with zero heap allocations.
 #[derive(Debug, Clone)]
 pub struct CachedIdempotentResponse {
     pub status_code: u16,
     pub body_json: Bytes,
-    pub etag: Option<String>,
+    pub etag: Option<HeaderValue>,
+}
+
+/// Result of atomically reserving or looking up an `Idempotency-Key`.
+#[derive(Debug)]
+pub enum IdempotencyReservation<'a> {
+    /// Exclusive `InFlight` lease acquired; call [`IdempotencyLease::complete`] on success.
+    /// Dropping the lease without completing automatically rolls back the `InFlight` entry.
+    Acquired(IdempotencyLease<'a>),
+    /// A previous request with the same key and identical SHA-256 payload hash completed.
+    Replay(CachedIdempotentResponse),
+    /// Another request with the same key is currently in flight.
+    InFlight,
+    /// The key was already used with a different request payload SHA-256 digest.
+    PayloadMismatch,
+}
+
+/// RAII lease guard for an in-flight idempotent request.
+#[derive(Debug)]
+pub struct IdempotencyLease<'a> {
+    _marker: PhantomData<&'a IdempotencyStore>,
+}
+
+impl IdempotencyLease<'_> {
+    /// Transitions the `InFlight` lease into a `Completed` cached response.
+    pub fn complete(self, response: CachedIdempotentResponse) {
+        let _ = response;
+        todo!("Stage 5: transition InFlight idempotency lease into Completed entry")
+    }
+}
+
+impl Drop for IdempotencyLease<'_> {
+    fn drop(&mut self) {}
 }
 
 /// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
@@ -106,27 +150,19 @@ impl IdempotencyStore {
         todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
     }
 
-    /// Looks up a previously completed response for `(actor_id, route_scope, key)` with zero heap allocations.
-    pub fn get(
+    /// Atomically reserves an `InFlight` lease or replays a `Completed` response for
+    /// `(actor_id, route_scope, key)` verified against `payload_sha256`.
+    pub fn reserve_or_get(
         &self,
         actor_id: &str,
         route_scope: &str,
         key: &str,
-    ) -> Option<CachedIdempotentResponse> {
-        let _ = (actor_id, route_scope, key);
-        todo!("Stage 5: look up &[actor_id, route_scope, key] in KeyedTtlStore")
-    }
-
-    /// Stores a completed response for `(actor_id, route_scope, key)` without wiping active entries.
-    pub fn insert(
-        &self,
-        actor_id: &str,
-        route_scope: &str,
-        key: &str,
-        response: CachedIdempotentResponse,
-    ) {
-        let _ = (actor_id, route_scope, key, response);
-        todo!("Stage 5: insert response into KeyedTtlStore")
+        payload_sha256: [u8; 32],
+    ) -> Result<IdempotencyReservation<'_>, CmsError> {
+        let _ = (actor_id, route_scope, key, payload_sha256);
+        todo!(
+            "Stage 5: atomically check or reserve InFlight lease with payload_sha256 verification"
+        )
     }
 
     /// Returns the number of currently stored idempotency entries.
@@ -138,12 +174,4 @@ impl IdempotencyStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-/// Middleware that attaches baseline defensive HTTP security headers to every response.
-pub async fn apply_security_headers(request: Request, next: Next) -> Response {
-    let _ = (request, next);
-    todo!(
-        "Stage 5: run next.run(request) and attach X-Content-Type-Options, Referrer-Policy, X-Frame-Options"
-    )
 }

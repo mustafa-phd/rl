@@ -3,12 +3,14 @@
 //! backed by `secret-primitives`, `token-primitives`, and `ttl-store`.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Bytes;
+use axum::http::HeaderValue;
 use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use token_primitives::{base64url_decode_fixed, base64url_encode};
-use ttl_store::keyed::KeyedTtlStore;
+use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
 use ttl_store::{OverflowPolicy, current_unix_secs};
 use zeroize::Zeroizing;
 
@@ -24,6 +26,9 @@ pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
 /// Default TTL in seconds for cached idempotency responses.
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 3_600;
+
+/// Default TTL in seconds for an in-flight idempotency lease before automatic expiry.
+pub const DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS: u64 = 60;
 
 ttl_store::define_key_domains! {
     RateLimitDomain => b"mini-cms.rate_limit.v1",
@@ -148,20 +153,110 @@ impl RateLimiter {
 }
 
 /// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
-/// and optional `ETag` header preserved on replay.
+/// and optional pre-validated `HeaderValue` `ETag` preserved on replay with zero heap allocations.
 #[derive(Debug, Clone)]
 pub struct CachedIdempotentResponse {
     pub status_code: u16,
     pub body_json: Bytes,
-    pub etag: Option<String>,
+    pub etag: Option<HeaderValue>,
+}
+
+#[derive(Debug, Clone)]
+enum IdempotencyEntry {
+    InFlight {
+        payload_sha256: [u8; 32],
+        lease_id: u64,
+    },
+    Completed {
+        payload_sha256: [u8; 32],
+        response: CachedIdempotentResponse,
+    },
+}
+
+/// Result of atomically reserving or looking up an `Idempotency-Key`.
+#[derive(Debug)]
+pub enum IdempotencyReservation<'a> {
+    /// Exclusive `InFlight` lease acquired; call [`IdempotencyLease::complete`] on success.
+    /// Dropping the lease without completing automatically rolls back the `InFlight` entry.
+    Acquired(IdempotencyLease<'a>),
+    /// A previous request with the same key and identical SHA-256 payload hash completed.
+    Replay(CachedIdempotentResponse),
+    /// Another request with the same key is currently in flight.
+    InFlight,
+    /// The key was already used with a different request payload SHA-256 digest.
+    PayloadMismatch,
+}
+
+/// RAII lease guard for an in-flight idempotent request.
+///
+/// Holds only a stack-allocated [`BlindedKey`] so both [`Self::complete`] and automatic
+/// rollback on `Drop` perform zero heap allocations.
+#[derive(Debug)]
+pub struct IdempotencyLease<'a> {
+    store: &'a IdempotencyStore,
+    blinded_key: BlindedKey<IdempotencyDomain>,
+    payload_sha256: [u8; 32],
+    lease_id: u64,
+    completed: bool,
+}
+
+impl IdempotencyLease<'_> {
+    /// Transitions the `InFlight` lease into a `Completed` cached response.
+    pub fn complete(mut self, response: CachedIdempotentResponse) {
+        self.completed = true;
+        let Ok(now) = current_unix_secs() else {
+            return;
+        };
+        let mut guard = self
+            .store
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expires_at = now.saturating_add(self.store.ttl_secs);
+        let _ = guard.insert(
+            &self.blinded_key,
+            IdempotencyEntry::Completed {
+                payload_sha256: self.payload_sha256,
+                response,
+            },
+            expires_at,
+            now,
+        );
+    }
+}
+
+impl Drop for IdempotencyLease<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let mut guard = self
+            .store
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let should_remove = matches!(
+            guard.get(&self.blinded_key),
+            Some(IdempotencyEntry::InFlight { lease_id, .. }) if *lease_id == self.lease_id
+        );
+        if should_remove {
+            let _ = guard.remove(&self.blinded_key);
+        }
+    }
 }
 
 /// Bounded in-memory `Idempotency-Key` store scoped by `(actor_id, route_scope, key)`
 /// backed by `ttl_store::keyed::KeyedTtlStore` and `std::sync::Mutex`.
+///
+/// Prevents TOCTOU duplicate writes with an atomic `InFlight` lease, verifies SHA-256
+/// request payload digests, and replays `Bytes`-backed bodies and `HeaderValue` ETags
+/// with zero heap allocations.
 #[derive(Debug)]
 pub struct IdempotencyStore {
     ttl_secs: u64,
-    entries: Mutex<KeyedTtlStore<IdempotencyDomain, CachedIdempotentResponse>>,
+    inflight_ttl_secs: u64,
+    next_lease_id: AtomicU64,
+    entries: Mutex<KeyedTtlStore<IdempotencyDomain, IdempotencyEntry>>,
 }
 
 impl IdempotencyStore {
@@ -171,44 +266,79 @@ impl IdempotencyStore {
             .map_err(|err| CmsError::Internal(format!("OS CSPRNG unavailable: {err}")))?;
         Ok(Self {
             ttl_secs: DEFAULT_IDEMPOTENCY_TTL_SECS,
+            inflight_ttl_secs: DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS,
+            next_lease_id: AtomicU64::new(1),
             entries: Mutex::new(store),
         })
     }
 
-    /// Looks up a previously completed response for `(actor_id, route_scope, key)` with zero heap allocations.
-    pub fn get(
+    /// Atomically checks `(actor_id, route_scope, key)` against `payload_sha256` and either:
+    /// - acquires an exclusive [`IdempotencyLease`] (`InFlight`),
+    /// - replays a `Completed` response with zero heap allocations,
+    /// - reports an active concurrent `InFlight` request, or
+    /// - reports a `PayloadMismatch` if the key was reused with a different payload digest.
+    pub fn reserve_or_get(
         &self,
         actor_id: &str,
         route_scope: &str,
         key: &str,
-    ) -> Option<CachedIdempotentResponse> {
-        let now = current_unix_secs().ok()?;
-        let guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let composite = [actor_id.as_bytes(), route_scope.as_bytes(), key.as_bytes()];
-        guard.get_live(composite.as_slice(), now).cloned()
-    }
-
-    /// Stores a completed response for `(actor_id, route_scope, key)` without wiping active entries.
-    pub fn insert(
-        &self,
-        actor_id: &str,
-        route_scope: &str,
-        key: &str,
-        response: CachedIdempotentResponse,
-    ) {
-        let Ok(now) = current_unix_secs() else {
-            return;
-        };
+        payload_sha256: [u8; 32],
+    ) -> Result<IdempotencyReservation<'_>, CmsError> {
+        let now = current_unix_secs()
+            .map_err(|err| CmsError::Internal(format!("system clock unavailable: {err}")))?;
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.prune_expired(now);
+
         let composite = [actor_id.as_bytes(), route_scope.as_bytes(), key.as_bytes()];
-        let expires_at = now.saturating_add(self.ttl_secs);
-        let _ = guard.insert(composite.as_slice(), response, expires_at, now);
+        let blinded_key = guard.blinder().blind_parts(composite.as_slice());
+
+        if let Some(existing) = guard.get_live(&blinded_key, now) {
+            return match existing {
+                IdempotencyEntry::Completed {
+                    payload_sha256: stored_hash,
+                    response,
+                } => {
+                    if *stored_hash == payload_sha256 {
+                        Ok(IdempotencyReservation::Replay(response.clone()))
+                    } else {
+                        Ok(IdempotencyReservation::PayloadMismatch)
+                    }
+                }
+                IdempotencyEntry::InFlight {
+                    payload_sha256: stored_hash,
+                    ..
+                } => {
+                    if *stored_hash == payload_sha256 {
+                        Ok(IdempotencyReservation::InFlight)
+                    } else {
+                        Ok(IdempotencyReservation::PayloadMismatch)
+                    }
+                }
+            };
+        }
+
+        let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
+        let expires_at = now.saturating_add(self.inflight_ttl_secs);
+        let _ = guard.insert(
+            &blinded_key,
+            IdempotencyEntry::InFlight {
+                payload_sha256,
+                lease_id,
+            },
+            expires_at,
+            now,
+        );
+
+        Ok(IdempotencyReservation::Acquired(IdempotencyLease {
+            store: self,
+            blinded_key,
+            payload_sha256,
+            lease_id,
+            completed: false,
+        }))
     }
 
     /// Returns the number of currently stored idempotency entries.

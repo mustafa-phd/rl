@@ -32,7 +32,7 @@ impl CmsStore {
     }
 
     /// Inserts a persisted media asset metadata row.
-    pub async fn insert_media(
+    pub async fn insert_media_asset(
         &self,
         owner_id: &str,
         storage_key: &str,
@@ -53,7 +53,7 @@ impl CmsStore {
     }
 
     /// Looks up a media asset metadata row by ID.
-    pub async fn find_media_by_id(&self, media_id: &str) -> Result<Option<MediaRecord>, CmsError> {
+    pub async fn get_media_by_id(&self, media_id: &str) -> Result<Option<MediaRecord>, CmsError> {
         let _ = media_id;
         todo!("Stage 1: select media row by id")
     }

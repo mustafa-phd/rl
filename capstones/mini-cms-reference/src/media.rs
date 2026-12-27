@@ -468,16 +468,53 @@ impl MediaStorage {
         Ok(path)
     }
 
-    /// Reads stored media bytes by `storage_key`.
+    /// Reads stored media bytes by `storage_key`, bounded by [`DEFAULT_MAX_MEDIA_BYTES`].
     pub async fn read(&self, storage_key: &str) -> Result<Vec<u8>, CmsError> {
+        self.read_bounded(storage_key, DEFAULT_MAX_MEDIA_BYTES)
+            .await
+    }
+
+    /// Reads stored media bytes by `storage_key` while strictly enforcing `max_bytes`.
+    ///
+    /// Checks file metadata before allocating and caps the stream with
+    /// `AsyncReadExt::take(max_bytes + 1)` so an oversized or growing file on disk
+    /// is never buffered past `max_bytes + 1`.
+    pub async fn read_bounded(
+        &self,
+        storage_key: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, CmsError> {
+        use tokio::io::AsyncReadExt;
+
         let path = self.resolve_safe_path(storage_key)?;
-        tokio::fs::read(&path).await.map_err(|err| {
+        let file = tokio::fs::File::open(&path).await.map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 CmsError::NotFound
             } else {
                 CmsError::Io(err)
             }
-        })
+        })?;
+        let meta = file.metadata().await?;
+        let declared_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        if declared_len > max_bytes {
+            return Err(CmsError::PayloadTooLarge {
+                actual: declared_len,
+                max: max_bytes,
+            });
+        }
+
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut buf = Vec::with_capacity(declared_len);
+        file.take(limit).read_to_end(&mut buf).await?;
+        if buf.len() > max_bytes {
+            return Err(CmsError::PayloadTooLarge {
+                actual: buf.len(),
+                max: max_bytes,
+            });
+        }
+        Ok(buf)
     }
 
     /// Resolves `storage_key` strictly inside `self.root_dir` (rejecting any path separators or `..`).

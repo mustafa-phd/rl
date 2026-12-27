@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Complete hardened reference crate for the **Mini-CMS** capstone bridging Level 5
+//! Learner starter scaffold for the **Mini-CMS** capstone bridging Level 5
 //! (Web & Databases) and Level 6 (Web & Application Security) on Rust 2024 (`rustc 1.100.1+`).
+//!
+//! Public types, constants, and method signatures match the complete reference crate in
+//! `capstones/mini-cms-reference/`, while stage implementations remain `todo!("Stage N: ...")`
+//! stubs so learners can build and verify each stage incrementally.
 //!
 //! - [`db`] (Stage 1): Async `libsql` storage with serialized writer + bounded WAL reader pool,
 //!   idempotent SQL migrations, append-only revisions, optimistic locking (`version`/`ETag`),
@@ -13,9 +17,9 @@
 //!   `Markdown -> HTML` (`pulldown-cmark` -> `ammonia`), and per-request `CSP` nonces.
 //! - [`media`] (Stage 4): Validated `MediaPolicy`/`PreparedMedia`, magic-bytes sniffing,
 //!   Path Traversal defense, JPEG/PNG/WebP EXIF/XMP/ICCP stripping, random storage keys,
-//!   and safe serving headers.
+//!   bounded disk reads, and safe serving headers.
 //! - [`security`], [`hooks`], and [`routes`] (Stage 5): `DomainHmacVerifier` `CSRF`,
-//!   bounded `KeyedTtlStore` `RateLimiter` and route-scoped `IdempotencyStore`, native Rust
+//!   bounded `KeyedTtlStore` `RateLimiter` and atomic `IdempotencyStore`, native Rust
 //!   [`hooks::ContentHook`], typestate Axum extractors, and server-wide `ConcurrencyLimitLayer`.
 
 pub mod auth;
@@ -31,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::FromRef;
+use tokio::sync::Semaphore;
 
 use crate::auth::{AuthContext, SessionManager};
 use crate::db::CmsStore;
@@ -43,9 +48,11 @@ use crate::security::{
 
 pub use routes::{build_router, build_service};
 
-/// Shared application state wired into the Axum router (private fields with read-only accessors).
+/// Maximum concurrent Argon2id password verifications permitted on the blocking pool.
+pub const MAX_CONCURRENT_PASSWORD_VERIFICATIONS: usize = 4;
+
 #[derive(Clone)]
-pub struct CmsAppState {
+struct CmsAppStateInner {
     store: Arc<CmsStore>,
     sessions: Arc<SessionManager>,
     csrf: Arc<CsrfProtector>,
@@ -54,6 +61,16 @@ pub struct CmsAppState {
     media_policy: MediaPolicy,
     media_storage: MediaStorage,
     hooks: HookRegistry,
+    password_verify_semaphore: Arc<Semaphore>,
+}
+
+/// Shared application state wired into the Axum router behind a single [`Arc`].
+///
+/// Cloning `CmsAppState` per HTTP request performs one atomic reference-count increment
+/// and zero heap allocations.
+#[derive(Clone)]
+pub struct CmsAppState {
+    inner: Arc<CmsAppStateInner>,
 }
 
 impl CmsAppState {
@@ -64,68 +81,86 @@ impl CmsAppState {
         hooks: HookRegistry,
     ) -> Result<Self, CmsError> {
         Ok(Self {
-            store,
-            sessions: Arc::new(SessionManager::try_new(3600)?),
-            csrf: Arc::new(CsrfProtector::try_new()?),
-            rate_limiter: Arc::new(RateLimiter::try_new(
-                120,
-                60,
-                DEFAULT_MAX_RATE_LIMIT_ENTRIES,
-            )?),
-            idempotency: Arc::new(IdempotencyStore::try_new(1_000)?),
-            media_policy: MediaPolicy::default(),
-            media_storage: MediaStorage::new(media_root)?,
-            hooks,
+            inner: Arc::new(CmsAppStateInner {
+                store,
+                sessions: Arc::new(SessionManager::try_new(3600)?),
+                csrf: Arc::new(CsrfProtector::try_new()?),
+                rate_limiter: Arc::new(RateLimiter::try_new(
+                    120,
+                    60,
+                    DEFAULT_MAX_RATE_LIMIT_ENTRIES,
+                )?),
+                idempotency: Arc::new(IdempotencyStore::try_new(1_000)?),
+                media_policy: MediaPolicy::default(),
+                media_storage: MediaStorage::new(media_root)?,
+                hooks,
+                password_verify_semaphore: Arc::new(Semaphore::new(
+                    MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
+                )),
+            }),
         })
     }
 
     /// Replaces the rate limiter (useful for tests or custom quota profiles).
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<RateLimiter>) -> Self {
-        self.rate_limiter = rate_limiter;
+        Arc::make_mut(&mut self.inner).rate_limiter = rate_limiter;
+        self
+    }
+
+    /// Replaces the media upload/serving policy (useful for tests or custom size caps).
+    pub fn with_media_policy(mut self, media_policy: MediaPolicy) -> Self {
+        Arc::make_mut(&mut self.inner).media_policy = media_policy;
         self
     }
 
     pub fn store(&self) -> &Arc<CmsStore> {
-        &self.store
+        &self.inner.store
     }
 
     pub fn sessions(&self) -> &Arc<SessionManager> {
-        &self.sessions
+        &self.inner.sessions
     }
 
     pub fn csrf(&self) -> &Arc<CsrfProtector> {
-        &self.csrf
+        &self.inner.csrf
     }
 
     pub fn rate_limiter(&self) -> &Arc<RateLimiter> {
-        &self.rate_limiter
+        &self.inner.rate_limiter
     }
 
     pub fn idempotency(&self) -> &Arc<IdempotencyStore> {
-        &self.idempotency
+        &self.inner.idempotency
     }
 
     pub fn media_policy(&self) -> &MediaPolicy {
-        &self.media_policy
+        &self.inner.media_policy
     }
 
     pub fn media_storage(&self) -> &MediaStorage {
-        &self.media_storage
+        &self.inner.media_storage
     }
 
     pub fn hooks(&self) -> &HookRegistry {
-        &self.hooks
+        &self.inner.hooks
+    }
+
+    pub(crate) fn password_verify_semaphore(&self) -> &Arc<Semaphore> {
+        &self.inner.password_verify_semaphore
     }
 }
 
 impl FromRef<CmsAppState> for AuthContext {
     fn from_ref(state: &CmsAppState) -> Self {
-        AuthContext::new(Arc::clone(&state.store), Arc::clone(&state.sessions))
+        AuthContext::new(
+            Arc::clone(&state.inner.store),
+            Arc::clone(&state.inner.sessions),
+        )
     }
 }
 
 impl FromRef<CmsAppState> for Arc<CsrfProtector> {
     fn from_ref(state: &CmsAppState) -> Self {
-        Arc::clone(&state.csrf)
+        Arc::clone(&state.inner.csrf)
     }
 }
