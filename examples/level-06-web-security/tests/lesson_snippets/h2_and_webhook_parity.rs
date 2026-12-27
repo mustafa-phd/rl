@@ -11,15 +11,7 @@ fn lesson_6_5c_webhook_guard_rejects_boundary_and_future_skew_replay() {
         ReplayDetected,
         CapacityExceeded,
     }
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        if a.len() != b.len() {
-            return false;
-        }
-        a.iter()
-            .zip(b)
-            .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
-            == 0
-    }
+    use secret_primitives::constant_time_eq;
     trait MacVerifier {
         fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool;
     }
@@ -63,7 +55,7 @@ fn lesson_6_5c_webhook_guard_rejects_boundary_and_future_skew_replay() {
     impl MacVerifier for StubHmac {
         fn verify_hmac(&self, timestamp: i64, n: &str, body: &[u8], sig: &str) -> bool {
             let expected = format!("hmac:{timestamp}:{}:{n}:{}:{body:?}", n.len(), body.len());
-            ct_eq(sig.as_bytes(), expected.as_bytes())
+            constant_time_eq(sig.as_bytes(), expected.as_bytes())
         }
     }
 
@@ -384,45 +376,9 @@ fn lesson_6_5_parse_auth_and_validate_h2_final_parity() {
 
 #[test]
 fn lesson_6_5_ip_guards_align_with_appendix_is_public_pin() {
-    use std::net::{IpAddr, Ipv4Addr};
+    use authority_primitives::is_safe_ssrf_ip;
+    use std::net::IpAddr;
     use std::path::Path;
-
-    fn is_pub_v4(v: Ipv4Addr) -> bool {
-        !(v.is_private()
-            || v.is_loopback()
-            || v.is_link_local()
-            || v.is_unspecified()
-            || v.is_broadcast()
-            || v.is_documentation()
-            || v.is_multicast()
-            || matches!(
-                v.octets(),
-                [0 | 240.., ..]
-                    | [100, 64..=127, ..]
-                    | [192, 0, 0, _]
-                    | [192, 88, 99, _]
-                    | [198, 18 | 19, ..]
-            ))
-    }
-    fn is_pub_ip(a: IpAddr) -> bool {
-        match a {
-            IpAddr::V4(v) => is_pub_v4(v),
-            IpAddr::V6(v) => v.to_ipv4_mapped().map_or_else(
-                || {
-                    let s = v.segments();
-                    let r = s[0] == 0x2001
-                        && (matches!(s[1], 0 | 0x0db8)
-                            || (s[1] == 2 && s[2] == 0)
-                            || matches!(s[1] & 0xfff0, 0x10 | 0x20));
-                    s[0] >> 13 == 1
-                        && s[0] != 0x2002
-                        && !r
-                        && !(s[0] == 0x3fff && s[1] & 0xf000 == 0)
-                },
-                is_pub_v4,
-            ),
-        }
-    }
 
     let blocked = [
         "192.0.2.1",
@@ -434,7 +390,7 @@ fn lesson_6_5_ip_guards_align_with_appendix_is_public_pin() {
     ];
     for ip_str in blocked {
         let ip: IpAddr = ip_str.parse().unwrap();
-        assert!(!is_pub_ip(ip), "must reject reserved IP {ip_str}");
+        assert!(!is_safe_ssrf_ip(ip), "must reject reserved IP {ip_str}");
         assert!(
             !level_06_web_security::protocol::is_safe_ssrf_ip(ip),
             "crate parity must also reject {ip_str}"
@@ -442,7 +398,7 @@ fn lesson_6_5_ip_guards_align_with_appendix_is_public_pin() {
     }
     for ok_str in ["93.184.216.34", "2606:4700:4700::1111"] {
         let ip: IpAddr = ok_str.parse().unwrap();
-        assert!(is_pub_ip(ip), "must allow public IP {ok_str}");
+        assert!(is_safe_ssrf_ip(ip), "must allow public IP {ok_str}");
     }
 
     let l65 = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(

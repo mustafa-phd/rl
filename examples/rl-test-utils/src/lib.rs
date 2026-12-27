@@ -22,6 +22,12 @@ pub const fn assert_copy<T: Copy>() {}
 /// يتحقق وقت الترجمة من أن النوع `T` يطبّق `Send`.
 pub const fn assert_send<T: Send>() {}
 
+/// يتحقق وقت الترجمة من أن النوع `T` يطبّق `Sync`.
+pub const fn assert_sync<T: Sync>() {}
+
+/// يتحقق وقت الترجمة من أن النوع `T` يطبّق `Unpin`.
+pub const fn assert_unpin<T: Unpin>() {}
+
 /// يتحقق وقت الترجمة من أن المستقبل `F` يطبّق `Future + Send` ويعيده كما هو.
 pub fn assert_send_future<F: Future + Send>(future: F) -> F {
     future

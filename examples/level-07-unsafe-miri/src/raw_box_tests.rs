@@ -108,8 +108,7 @@ fn raw_box_drops_zst_with_drop_impl_without_dealloc() {
 
 #[test]
 fn raw_box_send_and_sync_across_threads() {
-    use rl_test_utils::assert_send;
-    fn assert_sync<T: Sync>() {}
+    use rl_test_utils::{assert_send, assert_sync};
 
     assert_send::<RawBox<String>>();
     assert_sync::<RawBox<String>>();

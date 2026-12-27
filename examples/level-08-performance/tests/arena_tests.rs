@@ -152,8 +152,7 @@ fn capacity_exhaustion_and_reset_reuse_backing_storage() {
 
 #[test]
 fn bump_arena_is_send() {
-    fn assert_send<T: Send>() {}
-    assert_send::<BumpArena>();
+    rl_test_utils::assert_send::<BumpArena>();
 
     let arena = BumpArena::with_capacity(32);
     let moved_sum = std::thread::spawn(move || {

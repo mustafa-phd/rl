@@ -24,6 +24,7 @@ mod host;
 mod issuer;
 mod owned;
 mod policy;
+mod ssrf;
 
 pub use crate::authority::ValidatedAuthority;
 pub use crate::cors::{CorsAllowOrigin, CorsCredentialsMode};
@@ -34,3 +35,4 @@ pub use crate::host::{
 pub use crate::issuer::HttpsIssuer;
 pub use crate::owned::OwnedAuthority;
 pub use crate::policy::{AuthorityPolicy, HostHeader, HttpOrigin, HttpsUrl};
+pub use crate::ssrf::is_safe_ssrf_ip;

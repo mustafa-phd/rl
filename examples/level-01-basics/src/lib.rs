@@ -63,17 +63,8 @@ pub fn safe_join_segment(base: &Path, segment: &str) -> Option<PathBuf> {
     }
 }
 
-/// مثال مبسّط لـ `Cow<'a, str>`: يستعير السطر النظيف دون تخصيص، ولا يخصّص `String`
-/// إلا عند وجود `token=` أو `secret=` في السطر.
+/// مثال مبسّط لـ `Cow<'a, str>`: يستعير السطر النظيف دون تخصيص عبر
+/// [`redact_primitives::redact_secrets`]، ولا يخصّص `String` إلا عند وجود سرّ في السطر.
 pub fn simple_redact_kv<'a>(line: &'a str) -> Cow<'a, str> {
-    let Some((key, _val)) = split_key_value(line) else {
-        return Cow::Borrowed(line);
-    };
-    if key.eq_ignore_ascii_case("token") || key.eq_ignore_ascii_case("secret") {
-        let mut out = String::from(key);
-        out.push_str("=[REDACTED]");
-        Cow::Owned(out)
-    } else {
-        Cow::Borrowed(line)
-    }
+    redact_primitives::redact_secrets(line)
 }

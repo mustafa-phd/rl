@@ -19,22 +19,107 @@ from .from_request_parts import (
 )
 
 
+_SSRF_CLASSIFIER_FN_NAMES = frozenset(
+    {
+        "is_safe_ssrf_ip",
+        "is_safe_ipv4",
+        "is_safe_ipv6",
+        "is_pub_v4",
+        "is_pub_ip",
+        "is_public_ipv4",
+        "is_public_ipv6",
+        "is_public_pin",
+    }
+)
+
+_TRAIT_ASSERT_HELPER_FNS = frozenset(
+    {
+        "assert_copy",
+        "assert_send",
+        "assert_sync",
+        "assert_unpin",
+        "assert_send_sync",
+        "assert_send_sync_static",
+    }
+)
+
+_MAX_GUARD_RUST_FN_LINES = 150
+
+
+def _is_guard_or_exercise_harness_path(rel_posix: str) -> bool:
+    """Return True for `exercises/ex-guard-kit/**`, `exercises/ex-guard-audit/**`, or `exercises/*/tests/**`."""
+    if not rel_posix.startswith("exercises/") or not rel_posix.endswith(".rs"):
+        return False
+    parts = rel_posix.split("/")
+    if any(part in ("target", ".git") for part in parts):
+        return False
+    if rel_posix.startswith(("exercises/ex-guard-kit/", "exercises/ex-guard-audit/")):
+        return True
+    return len(parts) >= 4 and parts[2] == "tests"
+
+
+def _check_rust_fn_length_budget(
+    raw: str,
+    rel_posix: str,
+    errors: List[str],
+    *,
+    max_lines: int = _MAX_GUARD_RUST_FN_LINES,
+    sym_idx: Optional[object] = None,
+) -> None:
+    """Reject Rust functions exceeding `max_lines` in guard crates and exercise test harnesses."""
+    if not _is_guard_or_exercise_harness_path(rel_posix):
+        return
+    idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
+    for fn in idx.functions:
+        span_lines = fn.end_line - fn.start_line + 1
+        if span_lines > max_lines:
+            errors.append(
+                f"{rel_posix}:{fn.start_line}: guard-fn-length-budget lint: "
+                f"`fn {fn.name}` spans {span_lines} lines (max {max_lines}); "
+                "split into focused helper functions"
+            )
+
+
+def verify_rust_guard_function_lengths(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_lines: int = _MAX_GUARD_RUST_FN_LINES,
+) -> None:
+    """Enforce `<= max_lines` on every Rust function in guard crates and exercise test harnesses."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+    for rs_file in snapshot_iter_rs_files(exercises_dir):
+        if not rs_file.is_file():
+            continue
+        rel_posix = snapshot_rel_posix(rs_file, repo_root)
+        if not _is_guard_or_exercise_harness_path(rel_posix):
+            continue
+        raw = snapshot_read_text(rs_file)
+        _check_rust_fn_length_budget(raw, rel_posix, errors, max_lines=max_lines)
+
+
 def verify_shared_primitive_deduplication(
     filtered_raw: str,
     masked_code: str,
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject local re-definitions of shared bounded-I/O, HMAC framing, and Ed25519 primitives:
-    1. `examples/level-03-cli/src/main.rs` must delegate to `level_03_core_lib::filter_lines_bounded`
-       rather than defining a local `fn filter_lines_bounded`.
-    2. `examples/ttl-store/src/**` must delegate to `secret_primitives::hmac_framing`
-       rather than duplicating `init_hmac_sha256`, `finalize_hmac_digest`,
-       `compute_hs256_mac_length_prefixed`, or `compute_hs256_mac_framed`.
-    3. Workspace files outside `examples/token-primitives/` must reuse
-       `token_primitives::CanonicalEd25519Key` rather than duplicating `fn is_canonical_ed25519_y`.
+    """Reject local re-definitions of shared primitives across `examples/` and oversized guard functions:
+    1. `examples/level-03-cli/src/main.rs` must delegate to `level_03_core_lib::filter_lines_bounded`.
+    2. `examples/ttl-store/src/**` must delegate to `secret_primitives::hmac_framing`.
+    3. Workspace files outside `examples/token-primitives/` must reuse `token_primitives::CanonicalEd25519Key`.
+    4. Example files outside `examples/authority-primitives/` must delegate SSRF IP classification to
+       `authority_primitives::is_safe_ssrf_ip`.
+    5. Example files outside `examples/secret-primitives/` must not define local `fn ct_eq`;
+       delegate to `secret_primitives::constant_time_eq`.
+    6. Example files outside `examples/rl-test-utils/` must not define local trait assertion helpers
+       (`assert_send`, `assert_sync`, `assert_unpin`, `assert_copy`, `assert_send_sync`,
+       `assert_send_sync_static`); import them from `rl_test_utils`.
+    7. `examples/level-01-basics/src/lib.rs` must delegate `simple_redact_kv` to `redact_primitives::redact_secrets`.
+    8. Guard crates and exercise test harnesses must keep every Rust function `<= 150` lines.
     """
-    del masked_code
     sym_idx = symbol_index_via_audit(filtered_raw)
     prod_fns = [fn for fn in sym_idx.functions if not fn.in_cfg_test]
     if rel_posix == "examples/level-03-cli/src/main.rs":
@@ -62,6 +147,66 @@ def verify_shared_primitive_deduplication(
                     "duplicated `fn is_canonical_ed25519_y` outside `examples/token-primitives/`; "
                     "reuse `token_primitives::CanonicalEd25519Key` instead"
                 )
+
+    if rel_posix.startswith("examples/"):
+        if not rel_posix.startswith("examples/authority-primitives/"):
+            flagged_ssrf = False
+            for fn in sym_idx.functions:
+                if fn.name in _SSRF_CLASSIFIER_FN_NAMES:
+                    flagged_ssrf = True
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                        f"duplicated SSRF IP classifier `fn {fn.name}` outside `examples/authority-primitives/`; "
+                        "delegate to `authority_primitives::is_safe_ssrf_ip` instead"
+                    )
+            if (
+                not flagged_ssrf
+                and ".is_private()" in masked_code
+                and ".is_loopback()" in masked_code
+                and ".is_link_local()" in masked_code
+            ):
+                errors.append(
+                    f"{rel_posix}:1: shared-primitive-dedup lint: "
+                    "inline SSRF IP classification (`is_private`/`is_loopback`/`is_link_local`) "
+                    "outside `examples/authority-primitives/`; delegate to "
+                    "`authority_primitives::is_safe_ssrf_ip` instead"
+                )
+
+        if not rel_posix.startswith("examples/secret-primitives/"):
+            for fn in sym_idx.functions:
+                if fn.name == "ct_eq" and not fn.in_trait_impl and fn.owner is None:
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                        "duplicated local `fn ct_eq` outside `examples/secret-primitives/`; "
+                        "delegate to `secret_primitives::constant_time_eq` instead"
+                    )
+
+        if not rel_posix.startswith("examples/rl-test-utils/"):
+            for fn in sym_idx.functions:
+                if (
+                    fn.name in _TRAIT_ASSERT_HELPER_FNS
+                    and not fn.in_trait_impl
+                    and fn.owner is None
+                ):
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                        f"duplicated trait assertion helper `fn {fn.name}` outside `examples/rl-test-utils/`; "
+                        f"import `rl_test_utils::{fn.name}` instead"
+                    )
+
+        if rel_posix == "examples/level-01-basics/src/lib.rs":
+            has_hand_rolled_redacted = any(
+                "[REDACTED]" in line.split("//", 1)[0]
+                for line in filtered_raw.splitlines()
+            )
+            if has_hand_rolled_redacted or "redact_secrets" not in masked_code:
+                errors.append(
+                    f"{rel_posix}:1: shared-primitive-dedup lint: "
+                    "`examples/level-01-basics/src/lib.rs` must delegate `simple_redact_kv` "
+                    "to `redact_primitives::redact_secrets` instead of hand-rolling `[REDACTED]`"
+                )
+
+    _check_rust_fn_length_budget(filtered_raw, rel_posix, errors, sym_idx=sym_idx)
 
 
 _CONST_ITEM_DECL_RE = re.compile(
@@ -268,6 +413,9 @@ def verify_durable_persistent_honesty(
                 "implement real disk persistence, rename as an in-memory store, or annotate as a DTO "
                 "(`// verify: durable-dto`)"
             )
+
+
+    verify_rust_guard_function_lengths(repo_root, errors)
 
 
 _L09_VM_LESSON_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"

@@ -89,135 +89,97 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
     findings
 }
 
+const POLICY_ENUMS: &[&str] = &[
+    "VerificationPolicy",
+    "TokenPolicy",
+    "ReplayPolicy",
+    "PasswordPolicy",
+    "CookiePolicy",
+    "RateLimitPolicy",
+    "SessionPolicy",
+];
+
+fn audit_policy_enum_item(
+    node: &syn::ItemEnum,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let name = node.ident.to_string();
+    if !POLICY_ENUMS.contains(&name.as_str()) {
+        return;
+    }
+    let missing_ne = !node
+        .attrs
+        .iter()
+        .any(|a| a.path().is_ident("non_exhaustive"));
+    let derives_de =
+        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Deserialize", aliases);
+    let line = line_of(node.ident.span());
+    if missing_ne {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "policy_enum_missing_non_exhaustive",
+            item_name: name.clone(),
+            detail: format!("policy enum `{name}` missing `#[non_exhaustive]`"),
+            audit: "primitive_policy_enums",
+        });
+    }
+    if derives_de {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "policy_enum_derives_deserialize",
+            item_name: name,
+            detail: "policy enum derives `Deserialize`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    }
+}
+
+fn audit_issuer_struct_item(
+    node: &syn::ItemStruct,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let name = node.ident.to_string();
+    if !name.ends_with("Issuer") {
+        return;
+    }
+    let derives_debug =
+        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Debug", aliases);
+    let derives_clone =
+        ex_guard_kit::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Clone", aliases);
+    let line = line_of(node.ident.span());
+    if derives_debug {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "issuer_derives_debug",
+            item_name: name.clone(),
+            detail: "Issuer struct derives `Debug`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    }
+    if derives_clone {
+        findings.push(SecurityAuditFinding {
+            line,
+            kind: "issuer_derives_clone",
+            item_name: name,
+            detail: "Issuer struct derives `Clone`".to_owned(),
+            audit: "primitive_policy_enums",
+        });
+    }
+}
+
 /// 2) فحص تعدادات السياسة الأمنية المغلقة (`#[non_exhaustive]`, `Serialize/Deserialize`) وتفادي أسرار `Issuer`.
 #[must_use]
 pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    const POLICY_ENUMS: &[&str] = &[
-        "VerificationPolicy",
-        "TokenPolicy",
-        "ReplayPolicy",
-        "PasswordPolicy",
-        "CookiePolicy",
-        "RateLimitPolicy",
-        "SessionPolicy",
-    ];
-
     ex_guard_kit::ast::walk_expanded_items(
         parsed,
         ex_guard_kit::ast::ItemWalkOptions::default(),
-        &mut |item, ctx| {
-            let aliases = ctx.aliases;
-            match item {
-                Item::Enum(node) => {
-                    let name = node.ident.to_string();
-                    if POLICY_ENUMS.contains(&name.as_str()) {
-                        let missing_ne = !node
-                            .attrs
-                            .iter()
-                            .any(|a| a.path().is_ident("non_exhaustive"));
-                        let derives_de = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
-                            &node.attrs,
-                            "Deserialize",
-                            aliases,
-                        );
-                        match (missing_ne, derives_de) {
-                            (true, true) => {
-                                let detail =
-                                    format!("policy enum `{name}` missing `#[non_exhaustive]`");
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "policy_enum_missing_non_exhaustive",
-                                    item_name: node.ident.to_string(),
-                                    detail,
-                                    audit: "primitive_policy_enums",
-                                });
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "policy_enum_derives_deserialize",
-                                    item_name: name,
-                                    detail: "policy enum derives `Deserialize`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (true, false) => {
-                                let detail =
-                                    format!("policy enum `{name}` missing `#[non_exhaustive]`");
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "policy_enum_missing_non_exhaustive",
-                                    item_name: name,
-                                    detail,
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (false, true) => {
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "policy_enum_derives_deserialize",
-                                    item_name: name,
-                                    detail: "policy enum derives `Deserialize`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (false, false) => {}
-                        }
-                    }
-                }
-                Item::Struct(node) => {
-                    let name = node.ident.to_string();
-                    if name.ends_with("Issuer") {
-                        let derives_debug = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
-                            &node.attrs,
-                            "Debug",
-                            aliases,
-                        );
-                        let derives_clone = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
-                            &node.attrs,
-                            "Clone",
-                            aliases,
-                        );
-                        match (derives_debug, derives_clone) {
-                            (true, true) => {
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "issuer_derives_debug",
-                                    item_name: node.ident.to_string(),
-                                    detail: "Issuer struct derives `Debug`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "issuer_derives_clone",
-                                    item_name: name,
-                                    detail: "Issuer struct derives `Clone`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (true, false) => {
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "issuer_derives_debug",
-                                    item_name: name,
-                                    detail: "Issuer struct derives `Debug`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (false, true) => {
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(node.ident.span()),
-                                    kind: "issuer_derives_clone",
-                                    item_name: name,
-                                    detail: "Issuer struct derives `Clone`".to_owned(),
-                                    audit: "primitive_policy_enums",
-                                });
-                            }
-                            (false, false) => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
+        &mut |item, ctx| match item {
+            Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
+            Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),
+            _ => {}
         },
     );
 
