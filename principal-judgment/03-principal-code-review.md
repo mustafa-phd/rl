@@ -2,6 +2,8 @@
 
 **مراجعة الشيفرة بمستوى `Principal` لا تُضيّع الوقت في تفضيلات التسمية والتنسيق (التي يتولاها `rustfmt` و`clippy`)، بل تتركز على أربعة أسئلة حاسمة: هل الكود سليم منطقيًا (`Sound`)؟ هل يصمد تحت التزامن؟ هل يغلق حدود الأمن؟ وهل يسهل تشخيصه في الإنتاج؟**
 
+> **خريطة الدرس:** نبدأ بتصنيف ملاحظات المراجعة (`Blocker` / `Major` / `Suggestion` / `Question`)، ثم نراجع ثلاثة طلبات دمج واقعية تغطي السلامة المنطقية لـ `unsafe`، وترتيب الأقفال ضد الجمود، وعزل المستأجرين والأمن، ونختم بمعيار التقييم والتحدي.
+
 ---
 
 ## قالب تعليق المراجعة
@@ -15,9 +17,11 @@
 
 ---
 
-## طلب الدمج #1: السلامة المنطقية و`unsafe` (`Soundness`)
+## مثال عملي
 
-**السياق:** أضاف أحد الزملاء دالة مساعدة للحصول على مرجعين قابلين للتعديل لعنصرين داخل شريحة (`slice`) بغرض تبديلهما أو تحديثهما معًا دون نسخ. الشيفرة تُصرَّف بنجاح وتجتاز اختبارًا بسيطًا يمرّر `a = 0, b = 2`.
+### طلب الدمج #1: السلامة المنطقية و`unsafe` (`Soundness`)
+
+أضاف زميل دالة مساعدة للحصول على مرجعين قابلين للتعديل لعنصرين داخل شريحة (`slice`). الشيفرة تُصرَّف وتجتاز اختبارًا يمرّر `a = 0, b = 2`:
 
 ```rust,lib
 pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &mut T)> {
@@ -27,95 +31,66 @@ pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &m
     let ptr = slice.as_mut_ptr();
     // SAFETY: indices were checked against slice.len() above.
     unsafe {
-        let first = &mut *ptr.add(a);
-        let second = &mut *ptr.add(b);
-        Some((first, second))
+        Some((&mut *ptr.add(a), &mut *ptr.add(b)))
     }
 }
 ```
 
-**مهمتك:** اكتب تعليقات المراجعة قبل فتح الحل المرجعي أدناه: ما الثغرة المانعة للدمج (`Blocker`)؟ ولماذا لم يلتقطها المترجم؟ وما البديل القياسي الآمن في Rust؟
+**المراجعة المرجعية (`PR #1`):**
+- **`[Blocker]` سلوك غير معرَّف (`UB`) عند `a == b`:** استدعاء `get_two_mut(s, 1, 1)` يُعيد مرجعين حصريين (`&mut T`) لنفس عنوان الذاكرة، وهو انتهاك مباشر لقواعد الترادف (`Aliasing`).
+- **`[Major]` عدم الحاجة إلى `unsafe`:** توفّر المكتبة القياسية `slice::get_disjoint_mut([a, b])` (أو `split_at_mut`) التي تفحص التباين والحدود بأمان تام، مع وجوب اختبار أي `unsafe` بـ `cargo miri test`.
 
-> **المراجعة المرجعية (`PR #1`):**
-> - **`[Blocker]` سلوك غير معرَّف (`UB`) عند `a == b`:** إذا استدعى مستخدم آمن `get_two_mut(s, 1, 1)` فستُعيد الدالة مرجعين حصريين (`&mut T`) يشيران إلى نفس عنوان الذاكرة، وهو انتهاك مباشر لقواعد الترادف (`Aliasing`) في Rust حتى لو لم يُكتب عبرهما.
-> - **`[Major]` عدم الحاجة إلى `unsafe` أصلًا:** توفّر المكتبة القياسية `slice::get_disjoint_mut([a, b])` (أو `split_at_mut`) التي تفحص التباين والحدود بأمان تام.
-> - **القاعدة:** أي دالة آمنة تحتوي على `unsafe` يجب أن تصمد أمام *كل* مدخل ممكن من كود آمن، ويجب اختبارها عبر `cargo miri test`.
+### خطأ قريب: طلب الدمج #2 — التزامن وترتيب الأقفال (`Concurrency & Deadlock`)
 
----
-
-## طلب الدمج #2: التزامن وترتيب الأقفال (`Concurrency & Deadlock`)
-
-**السياق:** خدمة تحويل رصيد داخلية تستخدم `Mutex<u64>` لكل حساب لضمان عدم تضارب التعديلات المتزامنة. الاختبارات الأحادية التي تشغّل تحويلًا واحدًا تنجح كلها.
+خدمة تحويل رصيد داخلية تستخدم `Mutex<u64>` لكل حساب وتجتاز الاختبارات الأحادية:
 
 ```rust,lib
 use std::sync::Mutex;
-
 pub struct Account {
     pub id: u64,
     pub balance: Mutex<u64>,
 }
-
 pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'static str> {
     let mut src = from.balance.lock().map_err(|_| "poisoned")?;
     let mut dst = to.balance.lock().map_err(|_| "poisoned")?;
-    if *src < amount {
-        return Err("insufficient funds");
-    }
+    if *src < amount { return Err("insufficient funds"); }
     *src -= amount;
     *dst += amount;
     Ok(())
 }
 ```
 
-**مهمتك:** ما العيبان الحرجان اللذان يمنعان دمج هذه الشيفرة في الإنتاج؟ كيف تعيد تصميم ترتيب الأقفال والحساب؟
-
-> **المراجعة المرجعية (`PR #2`):**
-> - **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** إذا استدعى خيط `transfer(A, B, 10)` بينما استدعى خيط آخر `transfer(B, A, 5)` فسيقفل الأول `A` وينتظر `B` بينما يقفل الثاني `B` وينتظر `A` إلى الأبد. كما أن `transfer(A, A, 10)` يُجمّد الخيط نفسه فورًا. **الحل:** ارفض `from.id == to.id` مبكرًا، ثم اقفل دائمًا بترتيب حتمي (مثل الأصغر `id` أولًا ثم الأكبر `id`).
-> - **`[Blocker]` فيضان الجمع (`Integer Overflow`):** `*dst += amount` يسبب ذعرًا في Debug والتفافًا صامتًا في Release؛ استخدم `checked_add` قبل خصم الرصيد من المصدر.
+**المراجعة المرجعية (`PR #2`):**
+- **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** استدعاء `transfer(A, B, 10)` و`transfer(B, A, 5)` متزامنين يجمّد الخيطين، وكذلك `transfer(A, A, 10)`. الحل: رفض `from.id == to.id` ثم القفل بترتيب حتمي (`min(id)` أولًا).
+- **`[Blocker]` فيضان الجمع (`Integer Overflow`):** `*dst += amount` يسبب ذعرًا في Debug والتفافًا صامتًا في Release؛ استخدم `checked_add` قبل الخصم من المصدر.
 
 ---
 
 ## طلب الدمج #3: الأمن وحدود المستأجرين (`Security & Authorization`)
 
-**السياق:** نقطة نهاية داخلية تقرأ مستندًا حساسًا بعد التحقق من رمز API ثابت ومعرّف المستند.
+نقطة نهاية داخلية تقرأ مستندًا حساسًا بعد التحقق من رمز API ثابت ومعرّف المستند:
 
 ```rust,lib
-pub struct Actor {
-    pub tenant_id: u64,
-    pub api_token: String,
-}
-
 pub struct Document {
     pub id: u64,
     pub tenant_id: u64,
     pub body: String,
 }
-
 #[derive(Debug, PartialEq, Eq)]
-pub enum AccessError {
-    InvalidToken,
-    NotFound,
-}
+pub enum AccessError { InvalidToken, NotFound }
 
 pub fn fetch_document<'a>(
-    actor: &Actor,
-    expected_token: &str,
-    docs: &'a [Document],
-    doc_id: u64,
+    _actor_tenant_id: u64, actor_token: &str, expected_token: &str, docs: &'a [Document], doc_id: u64,
 ) -> Result<&'a str, AccessError> {
-    if actor.api_token != expected_token {
-        return Err(AccessError::InvalidToken);
-    }
+    if actor_token != expected_token { return Err(AccessError::InvalidToken); }
     let doc = docs.iter().find(|d| d.id == doc_id).ok_or(AccessError::NotFound)?;
     Ok(doc.body.as_str())
 }
 ```
 
-**مهمتك:** اكتشف الثغرتين الأمنيتين في هذه الدالة، واقترح الإصلاح المعماري لكل منهما.
-
-> **المراجعة المرجعية (`PR #3`):**
-> - **`[Blocker]` ثغرة `IDOR`/`BOLA` (غياب عزل المستأجرين):** الدالة تبحث عن `doc_id` دون التحقق من `d.tenant_id == actor.tenant_id`، ما يسمح لأي مستأجر بقراءة مستندات مستأجر آخر. **الحل:** ضمّن الشرط داخل الاستعلام نفسه (`d.id == doc_id && d.tenant_id == actor.tenant_id`) وأعد `NotFound` في الحالتين لمنع كشف وجود مستندات الآخرين.
-> - **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** استخدام `!=` على النصوص يتوقف عند أول بايت مختلف ويسرّب طول/بادئة الرمز بالتوقيت. **الحل:** خزّن بصمة `HMAC`/`SHA-256` وقارن عبر دالة ثابتة الزمن (`subtle::ConstantTimeEq`).
+**المراجعة المرجعية (`PR #3`):**
+- **`[Blocker]` ثغرة `IDOR`/`BOLA` (غياب عزل المستأجرين):** الدالة تبحث عن `doc_id` دون التحقق من `d.tenant_id == actor_tenant_id`، ما يسمح بقراءة مستندات مستأجر آخر. الحل: دمج `d.tenant_id == actor_tenant_id` داخل الاستعلام وإرجاع `NotFound` في الحالتين.
+- **`[Major]` مقارنة سر غير ثابتة الزمن (`Timing Side-Channel`):** `!=` على النصوص تتوقف عند أول بايت مختلف؛ استخدم مقارنة ثابتة الزمن على بصمات `HMAC`/`SHA-256`.
 
 ---
 
@@ -129,8 +104,46 @@ pub fn fetch_document<'a>(
 
 ---
 
-## التنقّل
+## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **التمرين السابق:** [التمرين 2: تحليل المفاضلات المعمارية](02-tradeoff-analysis.md)
-- **فهرس المختبر:** [مختبر الحكم الهندسي (`principal-judgment/`)](README.md)
-- **التمرين التالي:** [التمرين 4: تحليل حوادث الإنتاج بلا لوم (`Postmortem`)](04-incident-postmortem.md)
+- **لماذا تعمل المراجعة المصنَّفة حسب الخطورة؟** لأنها تحوّل المراجعة من جدل شخصي حول الأسلوب إلى خط دفاع منهجي ضد `UB` والجمود وثغرات الأمن.
+- **متى تتوقف؟** عندما يحاول المراجع تعويض غياب الأدوات الآلية (`clippy`، `Miri`، اختبارات التزامن) بالعين المجردة؛ اجعل الآلة تلتقط التنسيق والقواعد المتكررة وركّز جهد الإنسان على الثوابت المعمارية.
+
+## خطأ شائع
+
+> **الخطأ:** الاكتفاء بتعليق «هذا خطأ، أصلحه» أو مراجعة السطر المعدَّل بمعزل عن الحالات الحدية (`a == b`، `from.id == to.id`، المستأجر الآخر).
+> **التصحيح:** اشرح سيناريو الكسر الملموس، صنّف الخطورة (`[Blocker]`/`[Major]`)، واقترح اختبار ارتداد يُضاف مع الإصلاح.
+
+## توقّع النتيجة
+
+في `PR #1` أعلاه، لماذا لم يلتقط مترجم Rust السلوك غير المعرَّف عند `a == b`؟
+
+<details><summary>تحقق من توقعك</summary>
+
+لأن `unsafe` ينقل مسؤولية التحقق من عدم ترادف المراجع الحصرية (`&mut T`) من المترجم إلى المبرمج، وتعليق `// SAFETY:` فحص فقط الحدود (`a < len && b < len`) وأغفل شرط التباين `a != b`.
+</details>
+
+## تحدي
+
+أعد كتابة دالة `fetch_document` (من `PR #3`) مع إصلاح عزل المستأجرين (`IDOR`)، وتحقّق باختبار قصير أن المستأجر `1` لا يستطيع قراءة مستند يخص المستأجر `2`.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+struct Doc { id: u64, tenant_id: u64, body: &'static str }
+fn fetch<'a>(tenant: u64, docs: &'a [Doc], id: u64) -> Option<&'a str> {
+    docs.iter().find(|d| d.id == id && d.tenant_id == tenant).map(|d| d.body)
+}
+let docs = [Doc { id: 10, tenant_id: 2, body: "secret" }];
+assert_eq!(fetch(1, &docs, 10), None);
+assert_eq!(fetch(2, &docs, 10), Some("secret"));
+```
+</details>
+
+---
+
+- ركّز مراجعات `Principal` على أربع ركائز: **السلامة المنطقية (`Soundness`)**، **التزامن**، **حدود الأمن**، و**قابلية التشخيص**.
+- صنّف كل ملاحظة بوضوح (`[Blocker]`، `[Major]`، `[Suggestion]`، `[Question]`) مع سيناريو فشل ملموس واختبار يمنع الارتداد.
+- استبدل `unsafe` بالبدائيات الآمنة (`get_disjoint_mut`)، وقفل الموارد بترتيب حتمي، وعزل المستأجرين داخل الاستعلام نفسه.
+
+**المصادر:** [Google Engineering Practices — Code Review Guidelines](https://google.github.io/eng-practices/review/)، [The Rustonomicon — Aliasing](https://doc.rust-lang.org/nomicon/aliasing.html)، [OWASP API Security — BOLA](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/) | **السابق:** [التمرين 2: تحليل المفاضلات المعمارية](02-tradeoff-analysis.md) | **الدليل:** [مختبر الحكم الهندسي (`principal-judgment/`)](README.md) | **التالي:** [التمرين 4: تحليل حوادث الإنتاج بلا لوم (`Postmortem`)](04-incident-postmortem.md)

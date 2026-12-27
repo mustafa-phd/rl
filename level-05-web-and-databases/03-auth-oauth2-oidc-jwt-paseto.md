@@ -197,7 +197,7 @@ mod auth {
 
 **ما يحدث خطوة خطوة:**
 1. تحسب `sign` توقيع **`HMAC-SHA256`** حقيقيًا فوق تأطير `PAE` لـ `(sub, iss, aud, exp)`، مما يقبل أسماء مستخدمين تحتوي على `@` مثل `"sara@example.com"` دون أي غموض، وتتحقق `check` بزمن ثابت مع `SystemTime::now()`.
-2. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة، وتُنشئ `auth::from_raw()` غلافًا خامًا لا يتحوّل إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
+2. تغلق `mod auth` و `pub trait Stage: sealed::Sealed` علامتَي `Raw(())` و `Checked(())` بحقول خاصة، وتُنشئ `auth::TokenEnvelope::from_raw()` غلافًا خامًا لا يتحوّل إلى `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
 3. يرفض المسار أي توقيع مزوّر أو رمز منتهي الصلاحية فورًا قبل وصول الطلب إلى المعالج المحمي.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)

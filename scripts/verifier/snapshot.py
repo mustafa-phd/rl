@@ -144,7 +144,11 @@ class RepoSnapshot:
 
         for rel_posix in md_rels:
             parts = rel_posix.split("/")
-            if len(parts) == 2 and parts[0].startswith("level-") and parts[1] != "README.md":
+            if (
+                len(parts) == 2
+                and (parts[0].startswith("level-") or parts[0] == "principal-judgment")
+                and parts[1] != "README.md"
+            ):
                 lesson_files.append(root / rel_posix)
                 continue
             if rel_posix in _INTERNAL_DOC_FILES or parts[0] in _INTERNAL_DOC_DIRS:
