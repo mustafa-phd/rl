@@ -113,14 +113,16 @@ fn assert_extracted_bypass_05_to_08() {
         "seven_bypass_07_l04_jpeg_sof_dims",
         &b_jpeg,
         r#"
-        use l06_snippet::jpeg_sof_dims;
-        let stuffed_zero = [0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-        let nested_soi = [0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-        let zero_len = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-        let valid_rst = [0xFF, 0xD8, 0xFF, 0xD0, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-        assert!(jpeg_sof_dims(&stuffed_zero).is_err());
-        assert!(jpeg_sof_dims(&nested_soi).is_err());
-        assert!(jpeg_sof_dims(&zero_len).is_err());
+        use l06_snippet::{JpegSofError, jpeg_sof_dims};
+        let stuffed_zero = [0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xC0, 0, 8, 8, 0, 4, 0, 6, 1];
+        let nested_soi = [0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 4, 0, 6, 1];
+        let zero_len = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xC0, 0, 8, 8, 0, 4, 0, 6, 1];
+        let truncated_sof = [0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
+        let valid_rst = [0xFF, 0xD8, 0xFF, 0xD0, 0xFF, 0xC0, 0, 8, 8, 0, 4, 0, 6, 1];
+        assert_eq!(jpeg_sof_dims(&stuffed_zero), Err(JpegSofError::InvalidMarker));
+        assert_eq!(jpeg_sof_dims(&nested_soi), Err(JpegSofError::InvalidMarker));
+        assert_eq!(jpeg_sof_dims(&zero_len), Err(JpegSofError::InvalidSegmentLength));
+        assert_eq!(jpeg_sof_dims(&truncated_sof), Err(JpegSofError::TruncatedSof));
         assert_eq!(jpeg_sof_dims(&valid_rst), Ok((6, 4)));
         "#,
     );
