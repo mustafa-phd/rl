@@ -418,7 +418,7 @@ fn is_public_ip_mini(ip: IpAddr) -> bool {
     }
 }
 for ip in [
-    IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)), // ::ffff:169.254.169.254
+    IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)),
     "224.0.0.1".parse().unwrap(),
     "93.184.216.34".parse().unwrap(),
 ] { println!("{ip} => {}", is_public_ip_mini(ip)); }

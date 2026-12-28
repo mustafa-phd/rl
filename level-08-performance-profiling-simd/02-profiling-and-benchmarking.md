@@ -226,7 +226,6 @@ fn compute(x: u64) -> u64 {
     x.wrapping_mul(3).wrapping_add(1)
 }
 
-// بدون black_box يمكن للمترجم حذف الحلقة تمامًا؛ مع black_box يُجبر على تنفيذها
 let mut acc = 0u64;
 for i in 0..100 {
     acc = acc.wrapping_add(compute(black_box(i)));

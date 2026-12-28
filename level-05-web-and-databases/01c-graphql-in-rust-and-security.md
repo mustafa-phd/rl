@@ -468,14 +468,14 @@ assert_eq!(fetch_cached(&mut shared, "tenant-b", 10), "denied", "cross-tenant ca
 
 ```rust
 let orders = 10usize;
-let without_dataloader = 1 + orders; // 1 للطلبات + N لكل عميل
-let with_dataloader = 1 + 1;         // 1 للطلبات + 1 دفعي WHERE id IN (...)
+let without_dataloader = 1 + orders;
+let with_dataloader = 1 + 1;
 println!("without={without_dataloader} | with={with_dataloader}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`without=11 | with=2`**؛ بدون `DataLoader` تقع في مشكلة **`N+1`** (`1 + 10 = 11` استعلامًا)، بينما يجمع `DataLoader` معرّفات العملاء الأربعة الفريدين في **استعلام دفعي واحد** (`1 + 1 = 2` استعلام فقط).
+سيطبع **`without=11 | with=2`**؛ بدون `DataLoader` تقع في مشكلة **`N+1`** (`1` للطلبات + `10` لكل عميل = `11` استعلامًا)، بينما يجمع `DataLoader` معرّفات العملاء الأربعة الفريدين في **استعلام دفعي واحد** (`WHERE id IN (...)`، أي `1 + 1 = 2` استعلام فقط).
 </details>
 
 ## تحدي
