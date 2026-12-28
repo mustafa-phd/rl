@@ -211,44 +211,44 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "#,
     );
 
-    // 2) Lesson 5.3b: MiniVault::map must stay private inside mod vault
+    // 2) Lesson 5.3b: MiniVault private fields (`records`, `max_entries`) must stay sealed inside mod vault
     let l5_03b =
         std::fs::read_to_string(l5_dir.join("03b-api-keys-and-modern-access-methods.md")).unwrap();
     assert!(
         !l5_03b.contains("store.records.insert"),
         "Lesson 5.3b must not bypass MiniVault::issue via direct store.records.insert"
     );
-    let b5_03b_cap = extract_l06_rust_block(&l5_03b, "pub fn has_room(");
+    let b5_03b = extract_l06_rust_block(&l5_03b, "pub struct MiniVault");
     compile_and_run_l06_std_snippet(
-        "l5_03b_vault_capacity",
-        &b5_03b_cap,
+        "l5_03b_sealed_vault",
+        &b5_03b,
         r#"
-        let v = vault::MiniVault::with_capacity(1);
-        assert!(v.has_room());
-        let empty = vault::MiniVault::with_capacity(0);
-        assert!(!empty.has_room());
+        let mut zero = vault::MiniVault::with_capacity(0);
+        assert_eq!(zero.issue("z", None), Err(vault::VaultError::CapacityExceeded));
+
+        let mut fresh = vault::MiniVault::with_capacity(1);
+        assert_eq!(fresh.issue("a", Some(10)), Ok(()));
+        assert!(fresh.is_usable("a", 9));
+        assert!(!fresh.is_usable("a", 10));
+        assert_eq!(fresh.issue("b", None), Err(vault::VaultError::CapacityExceeded));
+        assert_eq!(fresh.prune_expired(10), 1);
+        assert_eq!(fresh.issue("b", None), Ok(()));
+        assert!(fresh.is_usable("b", 100));
+        assert!(fresh.revoke("b"));
+        assert!(!fresh.revoke("missing"));
+        assert!(!fresh.is_usable("b", 100));
         "#,
     );
     assert_l06_std_snippet_compile_fails_with_code(
         "l5_03b_bypass_records",
-        &b5_03b_cap,
+        &b5_03b,
         "let mut v = vault::MiniVault::with_capacity(1); v.records.clear();",
         "E0616",
     );
-    let b5_03b_issue = extract_l06_rust_block(&l5_03b, "pub fn issue(");
-    compile_and_run_l06_std_snippet(
-        "l5_03b_sealed_vault",
-        &b5_03b_issue,
-        r#"
-        let mut fresh = vault::MiniVault::<1>::default();
-        assert!(fresh.issue("a", Some(10)).is_ok());
-        assert!(matches!(fresh.issue("b", None), Err(vault::CapErr)));
-        "#,
-    );
     assert_l06_std_snippet_compile_fails_with_code(
-        "l5_03b_bypass_tuple_field",
-        &b5_03b_issue,
-        "let mut v = vault::MiniVault::<1>::default(); v.0.clear();",
+        "l5_03b_bypass_max_entries",
+        &b5_03b,
+        "let mut v = vault::MiniVault::with_capacity(1); v.max_entries = 99;",
         "E0616",
     );
 
