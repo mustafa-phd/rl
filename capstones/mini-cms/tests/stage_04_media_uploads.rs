@@ -237,10 +237,11 @@ async fn isolated_media_storage_persists_safe_keys_and_blocks_traversal() {
     let saved_path = storage.save(&prepared).await.unwrap();
     assert_eq!(saved_path.parent(), Some(storage.root_dir()));
 
-    let entries: Vec<_> = std::fs::read_dir(storage.root_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let mut entries = Vec::new();
+    let mut dir_entries = tokio::fs::read_dir(storage.root_dir()).await.unwrap();
+    while let Some(entry) = dir_entries.next_entry().await.unwrap() {
+        entries.push(entry.path());
+    }
     assert_eq!(
         entries,
         vec![saved_path],
@@ -366,11 +367,13 @@ async fn media_storage_save_cleans_up_temp_files_on_cancellation() {
         }
     }
 
-    let stray_tmps: Vec<_> = std::fs::read_dir(storage.root_dir())
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-        .collect();
+    let mut stray_tmps = Vec::new();
+    let mut dir_entries = tokio::fs::read_dir(storage.root_dir()).await.unwrap();
+    while let Some(entry) = dir_entries.next_entry().await.unwrap() {
+        if entry.file_name().to_string_lossy().ends_with(".tmp") {
+            stray_tmps.push(entry);
+        }
+    }
     assert!(
         stray_tmps.is_empty(),
         "RAII TempFileGuard must leave zero stray .tmp files after cancellation: {stray_tmps:?}"
