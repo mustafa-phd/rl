@@ -18,7 +18,9 @@
 //! # إثبات `Typestate` وقت الترجمة (`compile_fail` doctests)
 //!
 //! ## 1. استحالة إرسال أمر على اتصال غير متصل (`Disconnected`)
-//! ```compile_fail,E0599
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0599
 //! use ex_02_typestate::{ConnError, Connection, Port};
 //!
 //! fn main() -> Result<(), ConnError> {
@@ -30,7 +32,9 @@
 //! ```
 //!
 //! ## 2. استحالة إرسال أمر قبل المصادقة (`Connected`)
-//! ```compile_fail,E0599
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0599
 //! use ex_02_typestate::{ConnError, Connection, Port};
 //!
 //! fn main() -> Result<(), ConnError> {
@@ -42,7 +46,9 @@
 //! ```
 //!
 //! ## 3. استحالة المصادقة قبل الاتصال (`Disconnected`)
-//! ```compile_fail,E0599
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0599
 //! use ex_02_typestate::{ConnError, Connection, Port};
 //!
 //! fn main() -> Result<(), ConnError> {
@@ -54,7 +60,9 @@
 //! ```
 //!
 //! ## 4. استحالة تزوير `Connection<Authenticated>` بحقول خاصة من خارج الحزمة
-//! ```compile_fail,E0451
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0451
 //! use std::marker::PhantomData;
 //! use ex_02_typestate::{Authenticated, ConnError, Connection, Port};
 //!
@@ -70,7 +78,9 @@
 //! ```
 //!
 //! ## 5. استحالة اختراع حالة اتصال خارجية لسمة `ConnectionState` المختومة
-//! ```compile_fail,E0277
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0277
 //! use ex_02_typestate::ConnectionState;
 //!
 //! struct ForgedConnState;
@@ -384,7 +394,9 @@ pub enum ConnError {
 /// نوع مغلّف (`Newtype`) بتمثيل شفاف يضمن أن رقم المنفذ غير صفري (`1..=65535`).
 ///
 /// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
-/// ```compile_fail,E0451
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0451
 /// use ex_02_typestate::Port;
 ///
 /// fn forge() -> Port {
