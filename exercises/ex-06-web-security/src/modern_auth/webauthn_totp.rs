@@ -15,9 +15,9 @@ pub const FLAG_UV: u8 = 0x04;
 /// وضع مزامنة مفتاح `WebAuthn` (مربوط بعتاد محلي أم `Passkey` متزامن سحابيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasskeySyncMode {
-    /// مفتاح عتادي مربوط بجهاز واحد (يرفض عدم تقدّم `signCount` بما في ذلك `0 -> 0`).
+    /// مفتاح عتادي مربوط بجهاز واحد (يسمح بـ `0 -> 0` للمصادِقات بلا عدّاد توقيع وفق مواصفة W3C WebAuthn، ويرفض عدم تقدّم العدّاد غير الصفري).
     DeviceBound,
-    /// `Passkey` متزامن سحابيًا (يسمح بـ `0 -> 0` فقط بينما يرفض عدم تقدّم العدّاد غير الصفري).
+    /// `Passkey` متزامن سحابيًا (يسمح بـ `0 -> 0` ويرفض عدم تقدّم العدّاد غير الصفري).
     Synced,
 }
 
@@ -214,8 +214,9 @@ impl WebAuthnVerifier {
     /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
     /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي (`CredentialOwnerMismatch`)، ووجود `credential_id` (`UnknownCredential`)،
     ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
-    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`sync_mode == PasskeySyncMode::Synced`)،
-    ///    وإلا عند عدم تقدّم العدّاد جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
+    /// 5. كشف الاستنساخ بـ `sign_count` وفق مواصفة W3C WebAuthn: اسمح بـ `0 -> 0` لأي مصادِق لا يطبّق عدّاد توقيع
+    ///    (سواء `DeviceBound` أو `Synced`)، وإذا كان العدّاد المخزَّن غير صفري ولم يتقدّم (`stored > 0 && incoming <= stored`)
+    ///    جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
     pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
         todo!("أكمل verify_assertion وفق المواصفة")
     }

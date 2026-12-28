@@ -54,11 +54,14 @@ fn assert_cache_key_request_poisoning_and_deception() {
         Err(CacheError::CachePolicyViolation)
     );
 
-    // 4) Web Cache Deception (path confusion)
+    // 4) Web Cache Deception (path confusion & percent-encoded dot/extension bypasses)
     for deception_path in [
         "/account/settings/nonexistent.css",
         "/account/profile%2fstatic.js",
         "/account/settings;v=1.png",
+        "/account/x%2ecss",
+        "/account/%2e%2e/admin",
+        "/account/%2e%2e/admin.css",
     ] {
         let deception = CacheKeyRequest {
             path: deception_path,

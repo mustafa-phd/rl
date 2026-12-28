@@ -251,7 +251,7 @@ fn assert_webauthn_clone_freezing_and_synced_passkeys(
         Err(ModernAuthError::CredentialFrozen)
     );
 
-    // 8. رفض 0 -> 0 للمفتاح غير المتزامن، وقبولها لـ Passkey المتزامن
+    // 8. قبول 0 -> 0 لأي مصادِق بلا عدّاد توقيع (DeviceBound أو Synced) وفق مواصفة W3C WebAuthn
     verifier
         .issue_challenge("ch-hw-zero", 7, UserVerificationPolicy::Required)
         .unwrap();
@@ -262,11 +262,10 @@ fn assert_webauthn_clone_freezing_and_synced_passkeys(
             sign_count: 0,
             ..*valid
         }),
-        Err(ModernAuthError::ClonedAuthenticatorSuspected {
-            stored_count: 0,
-            received_count: 0,
-        })
+        Ok(())
     );
+    assert_eq!(verifier.is_credential_frozen("cred-hw-zero"), Some(false));
+    assert_eq!(verifier.stored_sign_count("cred-hw-zero"), Some(0));
     verifier
         .issue_challenge("ch-sync", 7, UserVerificationPolicy::Required)
         .unwrap();

@@ -51,6 +51,19 @@ fn http1_and_h2_smuggling_guards_enforce_rfc_9112_9113() {
         validate_chunked_body(b"0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n"),
         Err(SmugglingError::MalformedChunkedBody)
     );
+    // رفض إشارة `+` أو `-` أو أي بادئة غير ست عشرية في حجم القطعة (مثل `+4`)
+    for bad_chunk_size in [
+        b"+4\r\ntest\r\n0\r\n\r\n".as_slice(),
+        b"-4\r\ntest\r\n0\r\n\r\n".as_slice(),
+        b" 4\r\ntest\r\n0\r\n\r\n".as_slice(),
+        b"0x4\r\ntest\r\n0\r\n\r\n".as_slice(),
+    ] {
+        assert_eq!(
+            validate_chunked_body(bad_chunk_size),
+            Err(SmugglingError::MalformedChunkedBody),
+            "chunked parser must reject non-hex/signed size prefix: {bad_chunk_size:?}"
+        );
+    }
 
     // H2.CL / H2.TE / H2.0 downgrade validation
     assert!(

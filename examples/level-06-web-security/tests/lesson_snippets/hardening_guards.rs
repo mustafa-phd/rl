@@ -348,6 +348,11 @@ fn assert_hardening_l66_route_classification(level_dir: &Path) {
     }
     assert_eq!(classify_route("/metrics?a=1"), Ok(RouteClass::InternalOnly));
     assert_eq!(classify_route("/metrics#x"), Ok(RouteClass::InternalOnly));
+    assert_eq!(classify_route("/%6detrics"), Ok(RouteClass::InternalOnly));
+    assert_eq!(
+        classify_route("/%6detrics/prometheus"),
+        Ok(RouteClass::InternalOnly)
+    );
     assert_eq!(classify_route("/metrics%20"), Err("bad"));
     assert_eq!(classify_route("/metrics "), Err("bad"));
     assert_eq!(classify_route("/public/ok?a=1"), Ok(RouteClass::Public));

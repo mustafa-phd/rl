@@ -78,7 +78,9 @@ where
             if width == 0 || height == 0 {
                 return Err(InjectionError::MalformedJpeg);
             }
-            let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+            let total_pixels = u64::from(width)
+                .checked_mul(u64::from(height))
+                .ok_or(InjectionError::ImageDimensionsExceeded)?;
             let pixel_limit = max_pixels.min(MAX_IMAGE_PIXELS);
             if width > MAX_IMAGE_DIMENSION
                 || height > MAX_IMAGE_DIMENSION

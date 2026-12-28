@@ -187,6 +187,18 @@ fn webhook_verifier_accepts_valid_and_rejects_replay_forged_and_stale() {
         verifier.verify(ts, ts, "", body, &sig),
         Err(WebhookError::EmptyNonce)
     );
+
+    // 7. توقيع محسوب بسرٍّ مختلف يُرفض دائمًا (المدقّق يحسب HMAC المتوقَّع داخليًا من السر المخزَّن فقط)
+    let other_verifier =
+        WebhookVerifier::try_new(vec![0x99u8; 32]).expect("different 32-byte secret must succeed");
+    let foreign_sig = other_verifier
+        .sign(ts, "evt_foreign_secret", body)
+        .expect("foreign sign must succeed");
+    assert_eq!(
+        verifier.verify(ts + 5, ts, "evt_foreign_secret", body, &foreign_sig),
+        Err(WebhookError::InvalidSignature)
+    );
+    assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
 }
 
 #[test]

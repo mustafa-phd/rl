@@ -69,6 +69,19 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
         validate_jwt_hs256(token.as_str(), &wrong_key, &strict_hs256_policy(1_500)),
         Err(JwtError::InvalidSignature)
     );
+    // Case-mismatched issuer must be rejected (Issuer comparison is literal and case-sensitive)
+    let wrong_case_iss_claims = JwtClaims {
+        iss: "https://AUTH.example.com".into(),
+        ..claims.clone()
+    };
+    let wrong_case_token = sign_jwt_hs256(&key, &header, &wrong_case_iss_claims).unwrap();
+    assert_eq!(
+        validate_jwt_hs256(wrong_case_token.as_str(), &key, &strict_hs256_policy(1_500)),
+        Err(JwtError::InvalidIssuer {
+            expected: "https://auth.example.com".into(),
+            actual: "https://AUTH.example.com".into(),
+        })
+    );
 
     let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
 

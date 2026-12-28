@@ -202,6 +202,26 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         Err(ModernAuthError::UnknownOAuthState)
     );
 
+    // مطابقة المُصدِر حرفية وحساسة لحالة الأحرف (لا تُصغَّر الأحرف تلقائيًا)
+    guard
+        .start_flow(
+            "st-case",
+            "sess-victim",
+            "https://idp-a.example.com/Realms/Prod",
+        )
+        .unwrap();
+    assert_eq!(
+        guard.verify_callback(
+            "st-case",
+            "sess-victim",
+            Some("https://IDP-A.example.com/realms/prod"),
+        ),
+        Err(ModernAuthError::IssuerMismatch {
+            expected: InlineLabel::from("https://idp-a.example.com/Realms/Prod"),
+            received: InlineLabel::from("https://IDP-A.example.com/realms/prod"),
+        })
+    );
+
     // دقة RFC 9207: الشرطة المائلة اللاحقة تُرفض
     guard
         .start_flow("st-slash", "sess-victim", "https://idp-a.example.com")

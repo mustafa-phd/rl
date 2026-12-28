@@ -23,6 +23,7 @@
 //! - [`graphql`]: محلّل وميزانية وتفويض حقول GraphQL (`GraphQlGuardError`).
 //! - [`concurrency`]: حراس الحجز الذرّي والحصص (`ReservationError`).
 //! - [`webhook`]: التحقق من توقيعات Webhooks ومنع إعادة التشغيل (`WebhookError`).
+//! - [`route`]: تصنيف المسارات العامة والداخلية بعد فك الترميز والتطبيع (`RouteClass`, `RouteError`).
 //! - [`encoding`]: بدائيات فك ترميز `%XX` المشتركة داخليًا.
 
 pub mod cache;
@@ -30,6 +31,7 @@ pub mod concurrency;
 pub mod encoding;
 pub mod graphql;
 pub mod redirect;
+pub mod route;
 pub mod smuggling;
 pub mod ssrf;
 pub mod webhook;
@@ -55,6 +57,7 @@ pub use redirect::{
     DEFAULT_MAX_REDIRECT_TARGET_BYTES, RedirectError, validate_safe_redirect,
     validate_safe_redirect_with_ports,
 };
+pub use route::{DEFAULT_MAX_ROUTE_PATH_BYTES, RouteClass, RouteError, classify_route};
 pub use smuggling::{
     ChunkedBodyIter, ChunkedDecodeLimits, Http1Framing, SmugglingError, parse_http1_framing,
     validate_chunked_body, validate_chunked_body_with_limits, validate_h2_downgrade_headers,
@@ -82,4 +85,6 @@ pub enum ProtocolError {
     Reservation(#[from] ReservationError),
     #[error(transparent)]
     Webhook(#[from] WebhookError),
+    #[error(transparent)]
+    Route(#[from] RouteError),
 }

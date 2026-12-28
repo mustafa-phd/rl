@@ -54,12 +54,13 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
     out
 }
 
-/// حالة مزامنة مفتاح `Passkey` لتحديد سياسة كشف الاستنساخ عبر `signCount`.
+/// حالة مزامنة مفتاح `Passkey` (مربوط بجهاز محلي أم متزامن سحابيًا).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PasskeySyncState {
-    /// مفتاح مرتبط بجهاز عتادي (`YubiKey`/TPM): يجب أن يرتفع `signCount` باطّراد وإلا يُجمَّد المفتاح.
+    /// مفتاح مرتبط بجهاز عتادي (`YubiKey`/TPM): وفق مواصفة W3C WebAuthn يُسمح بـ `0 -> 0`
+    /// للمصادِقات التي لا تدعم عدّاد توقيع، بينما يُجمَّد المفتاح عند عدم تقدّم عدّاد غير صفري (`stored > 0 && incoming <= stored`).
     DeviceBound,
-    /// مفتاح `Passkey` متزامن سحابيًا (iCloud/Google): يُسمح ببقاء `signCount` عند `0 -> 0`.
+    /// مفتاح `Passkey` متزامن سحابيًا (iCloud/Google): يرسل `0 -> 0` عادةً، ويُجمَّد عند عدم تقدّم عدّاد غير صفري.
     Synced,
 }
 
@@ -236,8 +237,9 @@ struct PendingChallenge {
 /// 4. ملكية `credential_id` للحساب المرتبط بالتحدّي وحالة عدم التجميد (`!frozen`).
 /// 5. التحقق الصارم من توقيع `Ed25519` (`verify_strict`) على `authenticatorData || SHA-256(clientDataJSON)`
 ///    قبل تعديل `signCount` أو تجميد المفتاح.
-/// 6. كشف الاستنساخ عبر `signCount` وتجميد المفتاح فورًا قبل رفض الطلب،
-///    مع دعم مفاتيح Passkeys المتزامنة (`0 -> 0`).
+/// 6. كشف الاستنساخ عبر `signCount` وتجميد المفتاح فورًا قبل رفض الطلب
+///    عند عدم تقدّم عدّاد غير صفري (`stored > 0 && incoming <= stored`)،
+///    مع قبول `0 -> 0` لجميع المصادِقات التي لا تطبّق عدّاد توقيع وفق مواصفة W3C WebAuthn.
 #[derive(ZeroizeOnDrop)]
 pub struct WebAuthnVerifier {
     #[zeroize(skip)]
@@ -518,11 +520,10 @@ impl WebAuthnVerifier {
                 .map_err(|_| WebAuthnError::InvalidSignature)?;
         }
 
-        // 7. كشف الاستنساخ عبر signCount وتجميد المفتاح فورًا مع دعم Passkeys المتزامنة (0 -> 0)
-        if stored.sync_state == PasskeySyncState::Synced
-            && stored.last_sign_count == 0
-            && auth_sign_count == 0
-        {
+        // 7. كشف الاستنساخ عبر signCount وفق مواصفة W3C WebAuthn (§7.2 خطوة 21):
+        //    المصادِقات التي لا تطبّق عدّاد توقيع (بما فيها DeviceBound وSynced) ترسل 0 دائمًا (0 -> 0 صالحة)،
+        //    بينما أي عدّاد غير صفري لا يتقدّم (stored > 0 && incoming <= stored) يشير لاشتباه استنساخ ويجمّد المفتاح.
+        if stored.last_sign_count == 0 && auth_sign_count == 0 {
             return Ok(());
         }
         if auth_sign_count <= stored.last_sign_count {
