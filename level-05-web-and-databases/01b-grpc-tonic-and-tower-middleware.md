@@ -119,24 +119,29 @@ message HelloReply {
 ```rust
 // [خارجي: يتطلب prost = "0.13" — مطابقة لإصدار examples/Cargo.toml دون protoc]
 use prost::Message;
+
 #[derive(Clone, PartialEq, prost::Message)]
-struct HelloRequest {
+pub struct HelloRequest {
     #[prost(string, tag = "1")]
-    name: String,
+    pub name: String,
 }
-fn main() -> Result<(), prost::DecodeError> {
-    let encoded = HelloRequest { name: "Nadia".into() }.encode_to_vec();
+
+pub fn roundtrip_hello() -> Result<(usize, String), prost::DecodeError> {
+    let encoded = HelloRequest {
+        name: "Nadia".into(),
+    }
+    .encode_to_vec();
     let decoded = HelloRequest::decode(encoded.as_slice())?;
-    println!("bytes={} name={}", encoded.len(), decoded.name);
-    // bytes=7 name=Nadia
-    Ok(())
+    assert_eq!(encoded.len(), 7);
+    assert_eq!(decoded.name, "Nadia");
+    Ok((encoded.len(), decoded.name))
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يولّد `#[derive(prost::Message)]` ترميز `Protobuf` الثنائي المطابق لملف `.proto` (وسم الحقل `tag = "1"`) دون الاعتماد على أداة `protoc` الخارجية.
-2. يُرمّز `encode_to_vec()` الرسالة في `7` بايتات فقط (بايت الوسم + بايت الطول + `5` بايتات للاسم `"Nadia"`).
-3. يعيد `HelloRequest::decode` فكّ البايتات إلى هيكل Rust مقيّد بالأنواع؛ وعند استخدام ملفات `.proto` مشتركة بين لغات متعددة، شغّل `tonic-build` (`0.12`) أو `tonic-prost-build` (`0.13+`) داخل `build.rs`.
+2. تُرمّز `encode_to_vec()` الرسالة في `7` بايتات فقط (بايت الوسم + بايت الطول + `5` بايتات للاسم `"Nadia"`).
+3. تعيد `HelloRequest::decode` فكّ البايتات إلى هيكل Rust مقيّد بالأنواع وتتحقّق `roundtrip_hello` من تطابق الطول والاسم؛ وعند استخدام ملفات `.proto` مشتركة بين لغات متعددة، شغّل `tonic-build` (`0.12`) أو `tonic-prost-build` (`0.13+`) داخل `build.rs`.
 
 لكن قوّة `gRPC` لا تتوقف عند طلب واحد ورد واحد؛ فبفضل `HTTP/2` يدعم البث المتواصل في الاتجاهين بسلاسة. لنرَ كيف.
 

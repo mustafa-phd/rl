@@ -40,7 +40,7 @@ fn main() -> std::process::ExitCode {
 **شرح خطوةً بخطوة:**
 1. يولّد **`#[tracing::instrument(skip(secret_key, payload), fields(req_id = %id))]`** مدى زمنيًا (`Span`) يحمل `req_id` عبر `Display` (`%`) ويحجب كلًّا من `secret_key` و`payload` تمامًا عن السجل.
 2. يُسجّل `tracing::info!` حقولًا مهيكَلة (`bytes` و`secret_len`) قابلة للفرز والفهرسة بدل نص مبعثر.
-3. يهيّئ `tracing_subscriber::fmt().json()` مخرج JSON، وللمثال الكامل القابل للتشغيل مع `fn main()` راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
+3. يهيّئ `tracing_subscriber::fmt().json()` مخرج JSON، ولتشغيل المثال التطبيقي الكامل من مساحة عمل الحزم راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
    `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
 ---
@@ -148,7 +148,10 @@ fn bump(p: RawCounter) {
 }
 let mut val = Box::new(0u64);
 let p = RawCounter(&raw mut *val);
-[0, 1].map(|_| std::thread::spawn(move || bump(p))).into_iter().for_each(|t| t.join().unwrap());
+let t1 = std::thread::spawn(move || bump(p));
+let t2 = std::thread::spawn(move || bump(p));
+t1.join().unwrap();
+t2.join().unwrap();
 println!("val={}", *val); // مثال فعلي فاسد: val=15951 بدل 20000!
 ```
 

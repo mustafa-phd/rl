@@ -79,9 +79,9 @@ cargo run --locked --manifest-path examples/Cargo.toml \
   -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 47 اختبارًا فاشلًا عمدًا + 3 اختبارات توثيقية `compile_fail`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 47 اختبارًا فاشلًا عمدًا + 4 اختبارات توثيقية `compile_fail`)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **47 اختبارًا** (**33 اختبار وحدة** و **14 اختبار تكامل** تشمل `tokens_tests` و`drills` و`tlv_differential` و`allocation_budgets`)، مع **3 اختبارات توثيقية `compile_fail`** (`GatewayPolicy` و`VerifiedGatewayRequest` و`JwtPolicy`) تغطّي التأطير الثنائي و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`milestone.rs`.
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **47 اختبارًا** (**33 اختبار وحدة** و **14 اختبار تكامل** تشمل `tokens_tests` و`drills` و`tlv_differential` و`allocation_budgets`)، مع **4 اختبارات توثيقية `compile_fail`** (`BoundedFrame` و`GatewayPolicy` و`VerifiedGatewayRequest` و`JwtPolicy`) تغطّي التأطير الثنائي و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time

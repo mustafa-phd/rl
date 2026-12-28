@@ -372,20 +372,27 @@ pub mod vault {
 
 ```rust
 mod vault {
+    use std::collections::HashMap;
+
     pub struct CapErr;
+
     #[derive(Default)]
-    pub struct MiniVault<const MAX: usize>(std::collections::HashMap<&'static str, Option<u64>>);
+    pub struct MiniVault<const MAX: usize>(HashMap<&'static str, Option<u64>>);
+
     impl<const MAX: usize> MiniVault<MAX> {
         pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
-            if self.0.len() >= MAX { Err(CapErr) } else {
-                self.0.insert(id, exp);
-                Ok(())
+            if self.0.len() >= MAX {
+                return Err(CapErr);
             }
+            self.0.insert(id, exp);
+            Ok(())
         }
     }
 }
-let mut v = vault::MiniVault::<1>::default();
-assert!(v.issue("k01", Some(1300)).is_ok() && matches!(v.issue("k02", None), Err(vault::CapErr)));
+
+let mut store = vault::MiniVault::<1>::default();
+assert!(store.issue("k01", Some(1300)).is_ok());
+assert!(matches!(store.issue("k02", None), Err(vault::CapErr)));
 ```
 
 **شرح خطوةً بخطوة:**
