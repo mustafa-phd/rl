@@ -5,6 +5,8 @@ pub(crate) static ALLOC: CountingAllocator = CountingAllocator::new();
 
 #[path = "allocation_budgets/auth_and_tokens.rs"]
 mod auth_and_tokens;
+#[path = "allocation_budgets/dataloader.rs"]
+mod dataloader;
 #[path = "allocation_budgets/grpc_and_prefix.rs"]
 mod grpc_and_prefix;
 #[path = "allocation_budgets/grpc_web.rs"]
@@ -27,6 +29,7 @@ fn grpc_web_allocation_budgets() {
     stores_and_graphql::assert_idempotency_store_zero_key_allocs();
     stores_and_graphql::assert_graphql_selection_tree_zero_allocs();
     stores_and_graphql::assert_request_batch_loader_hit_first_zero_clone_budget();
+    dataloader::assert_dataloader_borrowed_views_zero_allocs();
     stores_and_graphql::assert_graphql_nested_variable_document_budget();
     stores_and_graphql::assert_etag_cursor_and_api_key_zero_allocs();
     auth_and_tokens::assert_eddsa_oversized_rejects_with_zero_allocs();
