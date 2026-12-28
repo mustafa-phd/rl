@@ -81,21 +81,22 @@ pub fn sanitize_demo() -> String {
 3. **تجاهل اسم الملف القادم من العميل:** توليد اسم عشوائي جديد (`upload_<random_id>.<ext>`) وتخزين الاسم الأصلي كبيانات وصفية فقط في قاعدة البيانات.
 4. **عزل التخزين:** حفظ الملف خارج مجلد الشيفرة التنفيذية ومنع تنفيذ الملفات عليه.
 
-```rust
-const MAX_UPLOAD: usize = 2 * 1024 * 1024;
-fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
-    (!b.is_empty() && b.len() <= MAX_UPLOAD).then_some(()).ok_or("invalid size")?;
+```rust,lib
+pub const MAX_UPLOAD: usize = 2 * 1024 * 1024;
+pub fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
+    if b.is_empty() || b.len() > MAX_UPLOAD {
+        return Err("invalid size");
+    }
     let (want_ct, ext) = match b {
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => ("image/png", "png"),
         [0xFF, 0xD8, 0xFF, ..] => ("image/jpeg", "jpg"),
         _ => return Err("unknown magic bytes"),
     };
-    (ct == want_ct).then_some(()).ok_or("content-type mismatch")?;
+    if ct != want_ct {
+        return Err("content-type mismatch");
+    }
     Ok(format!("uploads/{id}.{ext}"))
 }
-let ok = validate_upload("image/png", b"\x89PNG\r\n\x1a\nbody", "9f8e").unwrap();
-println!("ok={ok} | bad={:?}", validate_upload("image/png", b"<svg>", "11aa"));
-// ok=uploads/9f8e.png | bad=Err("unknown magic bytes")
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -156,7 +157,9 @@ fn escape_markup(s: &str) -> String {
 }
 fn save_avatar(user: Option<&str>, b: &[u8], id: &str) -> Result<String, &'static str> {
     let who = user.ok_or("401 unauthenticated")?;
-    b.starts_with(b"\x89PNG\r\n\x1a\n").then_some(()).ok_or("415")?;
+    if !b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("415");
+    }
     Ok(format!("<p>{} -> uploads/{}.png</p>", escape_markup(who), escape_markup(id)))
 }
 let png = b"\x89PNG\r\n\x1a\npx";
@@ -224,15 +227,20 @@ println!("old={:?} | new={:?}", s.get("sid_old"), s.get("sid_new"));
 
 ```rust
 fn is_safe_pdf_upload(ct: &str, bytes: &[u8], max: usize) -> Result<(), &'static str> {
-    (!bytes.is_empty() && bytes.len() <= max).then_some(()).ok_or("size")?;
-    bytes.starts_with(b"%PDF-").then_some(()).ok_or("magic")?;
-    (ct == "application/pdf").then_some(()).ok_or("content-type")
+    if bytes.is_empty() || bytes.len() > max {
+        return Err("size");
+    }
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("magic");
+    }
+    if ct != "application/pdf" {
+        return Err("content-type");
+    }
+    Ok(())
 }
 assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7\nbody", 1024), Ok(()));
 assert_eq!(is_safe_pdf_upload("application/pdf", b"%PDF-1.7", 4), Err("size"));
 assert_eq!(is_safe_pdf_upload("application/pdf", b"<html>x</html>", 1024), Err("magic"));
-println!("pdf upload guard ok");
-// pdf upload guard ok
 ```
 
 **شرح خطوةً بخطوة:**

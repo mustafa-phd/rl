@@ -62,14 +62,15 @@ let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_byte
 
 **كود قصير:**
 
-```rust
+```rust,lib
 use std::io::{self, BufRead, Write};
-fn filter_zero_alloc<R: BufRead, W: Write>(mut r: R, mut w: W, needle: &str) -> io::Result<usize> {
-    let (mut buf, mut count) = (String::new(), 0);
+pub fn filter_zero_alloc<R: BufRead, W: Write>(mut r: R, mut w: W, q: &str) -> io::Result<usize> {
+    let mut buf = String::new();
+    let mut count = 0;
     while r.read_line(&mut buf)? > 0 {
         let line = buf.strip_suffix('\n').unwrap_or(&buf);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.contains(needle) {
+        if line.contains(q) {
             writeln!(w, "{line}")?;
             count += 1;
         }
@@ -77,7 +78,6 @@ fn filter_zero_alloc<R: BufRead, W: Write>(mut r: R, mut w: W, needle: &str) -> 
     }
     w.flush().map(|()| count)
 }
-assert_eq!(filter_zero_alloc(&b"ERROR ok\r\n"[..], Vec::new(), "ERROR").unwrap(), 1);
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -89,7 +89,9 @@ assert_eq!(filter_zero_alloc(&b"ERROR ok\r\n"[..], Vec::new(), "ERROR").unwrap()
 ```rust
 use std::io::{BufRead, BufReader, Read};
 
-let (mut r, mut buf, max) = (BufReader::new(&b"12345\r\n"[..]), Vec::new(), 5);
+let mut r = BufReader::new(&b"12345\r\n"[..]);
+let mut buf = Vec::new();
+let max = 5;
 (&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf).unwrap();
 let line = buf.strip_suffix(b"\n").map_or(buf.as_slice(), |s| s.strip_suffix(b"\r").unwrap_or(s));
 assert!(line.len() <= max && line == b"12345");
@@ -107,7 +109,8 @@ use std::io::{BufRead, BufReader};
 
 let input = b"ERROR first\nINFO second\n";
 let mut reader = BufReader::new(&input[..]);
-let (mut buf, mut matched) = (String::new(), 0);
+let mut buf = String::new();
+let mut matched = 0;
 while reader.read_line(&mut buf).unwrap() > 0 {
     if buf.contains("ERROR") {
         matched += 1;
@@ -173,7 +176,8 @@ use std::io::{self, Write};
 fn write_audit(sink: &mut dyn Write, msg: &str) -> io::Result<()> {
     writeln!(sink, "AUDIT: {msg}")
 }
-let (mut file_buf, mut stdout_buf) = (Vec::new(), Vec::new());
+let mut file_buf = Vec::new();
+let mut stdout_buf = Vec::new();
 let write_to_file = true; // قرار يُتخذ وقت التشغيل (مثل علم CLI)
 let target: &mut dyn Write = if write_to_file { &mut file_buf } else { &mut stdout_buf };
 write_audit(target, "login_ok").unwrap();
@@ -199,7 +203,6 @@ assert!(stdout_buf.is_empty());
 ```rust
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
-
 fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
     let _ = writeln!(stderr, "WARN: skipped 1 malformed line");
     let _ = writeln!(stdout, r#"{{"matched":2}}"#);
@@ -207,7 +210,8 @@ fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
 }
 // ملاحظة منصة: `true` أداة قياسية على Unix
 let status = Command::new("true").stdin(Stdio::null()).status().unwrap();
-let (mut out, mut err) = (Vec::new(), Vec::new());
+let mut out = Vec::new();
+let mut err = Vec::new();
 assert_eq!(emit_report(&mut out, &mut err), ExitCode::SUCCESS);
 assert!(status.success() && std::str::from_utf8(&out).unwrap().starts_with('{'));
 println!("exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());

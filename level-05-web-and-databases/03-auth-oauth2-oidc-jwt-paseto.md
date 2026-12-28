@@ -263,22 +263,21 @@ auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &
 
 بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
 
-```rust
-struct ClaimsRef<'a> {
-    sub: &'a str,
-    jti: &'a str,
+```rust,lib
+pub struct ClaimsRef<'a> {
+    pub sub: &'a str,
+    pub jti: &'a str,
 }
-struct Claims {
-    sub: String,
-    jti: String,
+pub struct Claims {
+    pub sub: String,
+    pub jti: String,
 }
-fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
-    (c.jti != denied).then_some(()).ok_or("revoked")?;
+pub fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
+    if c.jti == denied {
+        return Err("revoked");
+    }
     Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
 }
-let ok = check_revoked(ClaimsRef { sub: "usr_42", jti: "jti-10" }, "jti-9").unwrap();
-println!("{} {}", ok.sub, ok.jti);
-// usr_42 jti-10
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -449,19 +448,18 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 ماذا يطبع البرنامج التالي عند محاولة إعادة استخدام `Refresh Token` قديم (`rt_1`) بعد تدويره؟
 
 ```rust
-let (mut cur, mut used, mut revoked) = ("rt_1", std::collections::HashSet::new(), false);
-let mut rotate = |presented, next| match () {
-    _ if revoked => "family_revoked",
-    _ if used.contains(presented) => {
-        revoked = true;
-        "reuse_detected_revoked_all"
-    }
-    _ if presented != cur => "invalid_token",
-    _ => {
-        used.insert(presented);
-        cur = next;
-        "rotated"
-    }
+let mut cur = "rt_1";
+let mut used = std::collections::HashSet::new();
+let mut revoked = false;
+let mut rotate = |p, next| if revoked {
+    "family_revoked"
+} else if used.contains(p) {
+    revoked = true;
+    "reuse_detected_revoked_all"
+} else {
+    used.insert(cur);
+    cur = next;
+    "rotated"
 };
 println!("{} | {} | {}", rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
 ```
@@ -482,7 +480,10 @@ fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {
     if granted.is_empty() {
         return Err(401);
     }
-    granted.contains(&required).then_some(()).ok_or(403)
+    if !granted.contains(&required) {
+        return Err(403);
+    }
+    Ok(())
 }
 
 assert_eq!(check_scope(&[], "orders:write"), Err(401));

@@ -179,17 +179,35 @@ pub enum ConfigError {
     #[error(transparent)]
     Utf8(#[from] std::str::Utf8Error),
 }
+```
+
+**ما يحدث خطوة خطوة:**
+1. تولّد `#[derive(thiserror::Error)]` تطبيقات `Display` و `std::error::Error` تلقائيًا.
+2. تولّد `#[from]` تطبيق `From<InnerErr>` وتربط `Error::source()` دون تكرار `{0}` في رسالة `#[error]`، بينما تفوّض `#[error(transparent)]` العرض والسبب مباشرةً إلى الخطأ الداخلي.
+
+والآن نستخدم `ConfigError` داخل دالة `parse_port` التي تفحص فراغ المدخل بشرط `if` صريح ثم تحوّل خطأ `parse()` تلقائيًا عبر `?`:
+
+```rust
+// [خارجي: يتطلب حزمة thiserror]
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("الإعداد فارغ")]
+    EmptyInput,
+    #[error("منفذ غير رقمي")]
+    InvalidPort(#[from] std::num::ParseIntError),
+}
 pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
     let trimmed = raw.trim();
-    (!trimmed.is_empty()).then_some(trimmed).ok_or(ConfigError::EmptyInput)?;
+    if trimmed.is_empty() {
+        return Err(ConfigError::EmptyInput);
+    }
     Ok(trimmed.parse()?)
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تولّد `#[derive(thiserror::Error)]` تطبيقات `Display` و `std::error::Error` تلقائيًا.
-2. تولّد `#[from]` تطبيق `From<InnerErr>` وتربط `Error::source()` دون تكرار `{0}` في رسالة `#[error]`.
-3. تفوّض `#[error(transparent)]` العرض والسبب مباشرةً إلى الخطأ الداخلي.
+1. إذا كان المدخل بعد `trim()` فارغًا، تعيد الدالة `Err(ConfigError::EmptyInput)` مباشرةً قبل محاولة التحويل.
+2. عند فشل `trimmed.parse()` يحوّل `?` خطأ `ParseIntError` تلقائيًا إلى `ConfigError::InvalidPort` بفضل `#[from]`.
 
 ### ب) داخل التطبيق (`anyhow`): تجميع الأخطاء وإرفاق السياق
 

@@ -149,7 +149,7 @@ fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str)
     let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
     let ok = tp::constant_time_eq(id.as_bytes(), wid.as_bytes())
         && tp::constant_time_eq(got.as_slice(), want.as_slice());
-    ok.then_some(()).ok_or(MacErr::InvalidKey)
+    if ok { Ok(()) } else { Err(MacErr::InvalidKey) }
 }
 ```
 
@@ -159,27 +159,27 @@ fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str)
 
 ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
 
-```rust
+```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StateErr {
+pub enum StateErr {
     Revoked,
     Expired,
     MissingScope,
 }
-fn check_state(revoked: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
-    (!revoked).then_some(()).ok_or(StateErr::Revoked)?;
-    (now < exp).then_some(()).ok_or(StateErr::Expired)?;
-    (scope == req).then_some(()).ok_or(StateErr::MissingScope)
+pub fn check_state(rev: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
+    if rev {
+        return Err(StateErr::Revoked);
+    }
+    if now >= exp {
+        return Err(StateErr::Expired);
+    }
+    if scope == req { Ok(()) } else { Err(StateErr::MissingScope) }
 }
-println!("scope={:?}", check_state(false, 1300, 1200, "orders:read", "admin:write"));
-// scope=Err(MissingScope)
-println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:read"));
-// expired=Err(Expired)
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `check_state` الشروط بالترتيب الصارم (`!revoked` ثم `now < exp` ثم `scope == req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص فور فشل أول شرط.
-2. في الاستدعاء الأول يختلف النطاق فتعيد `Err(MissingScope)`، وفي الثاني يتساوى `now` مع `exp` (`1300 < 1300` خطأ) فتعيد `Err(Expired)`.
+1. تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope == req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص فور فشل أول شرط.
+2. عند `now == exp` يتحقّق شرط `now >= exp` فتُرفض الصلاحية فورًا بـ `Err(StateErr::Expired)`، بينما يُعيد اختلاف النطاق `Err(StateErr::MissingScope)`.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من وسم المصادقة `MAC` (كاشف حالة `State Oracle`)
 
@@ -304,21 +304,21 @@ println!("{active:?} | {revoked:?}");
 نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
 
 ```rust
-fn extract_and_redact_bearer(
-    header: &str,
-    expected_env: &str,
-) -> Result<String, &'static str> {
+fn extract_and_redact_bearer(header: &str, env: &str) -> Result<String, &'static str> {
     let tok = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
-    (!tok.chars().any(char::is_whitespace)).then_some(()).ok_or("whitespace in token")?;
-    let rest = tok.strip_prefix(&format!("{expected_env}_")).ok_or("env mismatch")?;
+    if tok.chars().any(char::is_whitespace) {
+        return Err("whitespace in token");
+    }
+    let rest = tok.strip_prefix(&format!("{env}_")).ok_or("env mismatch")?;
     let (id, sec) = rest.split_once('_').ok_or("malformed key")?;
-    (!id.is_empty() && sec.len() >= 16).then_some(()).ok_or("short secret")?;
-    Ok(format!("{expected_env}_{id}_***"))
+    if id.is_empty() || sec.len() < 16 {
+        return Err("short secret");
+    }
+    Ok(format!("{env}_{id}_***"))
 }
 let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
 assert_eq!(ok, Ok("sk_live_k01_***".into()));
-let bad = extract_and_redact_bearer("Bearer sk_live_k01_a\tb", "sk_live");
-assert_eq!(bad, Err("whitespace in token"));
+assert_eq!(extract_and_redact_bearer("Bearer sk_a\tb", "sk"), Err("whitespace in token"));
 ```
 
 **شرح خطوةً بخطوة:**
@@ -344,8 +344,8 @@ assert_eq!(bad, Err("whitespace in token"));
 
 أولًا، نُغلق الخريطة الداخلية داخل وحدة `mod vault` بحيث ترفض `issue` أي إصدار يتجاوز سقف `max` بخطأ `CapErr`:
 
-```rust
-mod vault {
+```rust,lib
+pub mod vault {
     pub struct CapErr;
     pub struct MiniVault(usize, std::collections::HashMap<&'static str, Option<u64>>);
     impl MiniVault {
@@ -353,13 +353,13 @@ mod vault {
             Self(max, Default::default())
         }
         pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
-            (self.1.len() < self.0).then_some(()).ok_or(CapErr)?;
-            self.1.insert(id, exp);
-            Ok(())
+            if self.1.len() >= self.0 { Err(CapErr) } else {
+                self.1.insert(id, exp);
+                Ok(())
+            }
         }
     }
 }
-assert!(vault::MiniVault::with_capacity(1).issue("k01", Some(1300)).is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**

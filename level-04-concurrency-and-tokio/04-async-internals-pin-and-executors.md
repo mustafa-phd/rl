@@ -58,15 +58,15 @@ struct YieldOnce(bool);
 impl Future for YieldOnce {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
+        if std::mem::replace(&mut self.0, true) {
             return Poll::Ready(());
         }
-        self.0 = true;
         cx.waker().wake_by_ref();
         Poll::Pending
     }
 }
-let (mut f, mut cx) = (std::pin::pin!(YieldOnce(false)), Context::from_waker(Waker::noop()));
+let mut f = std::pin::pin!(YieldOnce(false));
+let mut cx = Context::from_waker(Waker::noop());
 assert_eq!((f.as_mut().poll(&mut cx), f.as_mut().poll(&mut cx)), (Poll::Pending, Poll::Ready(())));
 ```
 

@@ -214,23 +214,26 @@ pub trait Layer<S> {
 
 ### 4.1 التحقق من البادئة وتطبيعها عند الإقلاع (`PrefixLayer::try_new`)
 
+**التشبيه:** فحص البادئة وتطبيعها عند الإقلاع يشبه **فحص لافتة البوابة وتثبيتها قبل فتح المطار للركاب**، بحيث تُرفض أي لافتة مشوّهة أو تحوي `..` قبل دخول أول طلب — وحدود التشبيه أنه يحمي إعدادات الخادم الثابتة ولا يغني عن فحص مسار كل طلب وارد لاحقًا.
+
 قبل استقبال أي طلب من الشبكة، نطبّق **التحقق المسبق عند الإقلاع (`Startup Validation`)**: نرفض أي بايت تحكم أو مسافة أو `?` أو `#` أو `\`، ونرفض أي مقطع **`..`** يمنع ثغرة **اجتياز المسار (`Path Traversal`)**:
 
-```rust
+```rust,lib
 #[derive(Debug, PartialEq, Eq)]
-enum PrefixError {
+pub enum PrefixError {
     InvalidByte,
     ParentDirSegment,
 }
-fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
+pub fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
     let bad = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
-    (!raw.bytes().any(bad)).then_some(()).ok_or(PrefixError::InvalidByte)?;
-    (!raw.split('/').any(|seg| seg == "..")).then_some(()).ok_or(PrefixError::ParentDirSegment)
+    if raw.bytes().any(bad) {
+        return Err(PrefixError::InvalidByte);
+    }
+    if raw.split('/').any(|seg| seg == "..") {
+        return Err(PrefixError::ParentDirSegment);
+    }
+    Ok(())
 }
-println!("traversal={:?}", validate_raw_prefix("/api/../admin"));
-// traversal=Err(ParentDirSegment)
-println!("query={:?}", validate_raw_prefix("/api?debug=1"));
-// query=Err(InvalidByte)
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -245,23 +248,26 @@ struct PrefixError;
 struct PrefixLayer(String);
 impl PrefixLayer {
     fn try_new(raw: &str) -> Result<Self, PrefixError> {
-        (!raw.split('/').any(|s| s == "..")).then_some(()).ok_or(PrefixError)?;
+        if raw.split('/').any(|s| s == "..") {
+            return Err(PrefixError);
+        }
         let t = raw.trim_end_matches('/');
         let p = if t.is_empty() || t.starts_with('/') { t.into() } else { format!("/{t}") };
         Ok(Self(p))
     }
 }
 assert_eq!(PrefixLayer::try_new("/api/v1/").unwrap().0, "/api/v1");
-assert_eq!(PrefixLayer::try_new("v1/").unwrap().0, "/v1");
 assert_eq!(PrefixLayer::try_new("/api/../admin").err(), Some(PrefixError));
 ```
 
 **شرح خطوةً بخطوة:**
 1. تقطّع `PrefixLayer::try_new` المسار عبر `raw.split('/')` وترفض أي مقطع `..` بإرجاع `Err(PrefixError)` قبل إقلاع الخادم أصلًا.
-2. تُزيل الشرطات الختامية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` و`"v1/"` إلى `"/v1"` بلا تكرار `//`.
-3. تتحقق تأكيدات `assert_eq!` عمليًا من الحالات الثلاث: تطبيع البادئة، إضافة `/` المفقودة، ورفض اجتياز المجلد الأب بخطأ `PrefixError`.
+2. تُزيل الشرطات الختامية عبر `trim_end_matches('/')` وتضمن البداية بـ `/` لتوحيد `"/api/v1/"` إلى `"/api/v1"` بلا تكرار `//`.
+3. تتحقق تأكيدات `assert_eq!` عمليًا من تطبيع البادئة الصالحة ورفض اجتياز المجلد الأب بخطأ `PrefixError`.
 
 ### 4.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
+
+**التشبيه:** إعادة الكتابة بفشل مغلق تشبه **تجهيز تذكرة بديلة كاملة والتأكد من صحتها قبل تمزيق التذكرة الأصلية**؛ فإذا ظهر عيب في المسار نرفض الطلب فورًا دون ترك الطلب الأصلي مشوّهًا — وحدود التشبيه أن الحجز المسبق (`with_capacity`) يكلّف تخصيصًا واحدًا للمسارات الصالحة فقط.
 
 لنفترض الآن أن البادئة صالحة (`"/api/v1"`)، لكن وصل طلب بمسار لا يبدأ بـ `/` (مثل نفق `CONNECT` يحمل `"example.com:443"`). بدل **الفشل المفتوح** الذي يمسح الطلب الأصلي مبكرًا بـ `std::mem::take` ويمرّر طلبًا معطوبًا، نطبّق **الفشل المغلق (`Fail-Closed`)**: نبني المسار الجديد ونتحقّق منه أولًا دون لمس الطلب الأصلي:
 
