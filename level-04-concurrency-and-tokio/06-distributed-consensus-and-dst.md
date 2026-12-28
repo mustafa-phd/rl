@@ -75,19 +75,21 @@ pub enum Role {
 }
 pub fn on_append_req(
     term: &mut u64, role: &mut Role, deadline: &mut u64,
-    req_term: u64, prev_ok: bool, now: u64,
+    req_term: u64, log_terms: &[u64], prev_idx: usize, prev_term: u64, now: u64,
 ) -> bool {
     if req_term < *term {
         return false;
     }
-    (*term, *role, *deadline) = (req_term, Role::Follower, now + 15);
-    prev_ok
+    *term = req_term;
+    *role = Role::Follower;
+    *deadline = now + 15;
+    log_terms.get(prev_idx).copied() == Some(prev_term)
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. إذا وصلت رسالة تحمل `req_term < *term` يتحقق الشرط `if req_term < *term` وتُرفض الرسالة فورًا بإعادة `false` دون المساس بدور العقدة أو مهلتها.
-2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تعيد الدالة `prev_ok`.
+2. إذا كان `req_term >= *term`، يتنحّى `Candidate` فورًا إلى `Role::Follower` وتُحدَّث `*term` ومهلة الانتخاب `*deadline = now + 15`، ثم تتحقق الدالة مباشرةً من تطابق السجل المحلي (`log_terms.get(prev_idx).copied() == Some(prev_term)`) بدل قبول `bool` خام من المستدعي.
 
 ---
 

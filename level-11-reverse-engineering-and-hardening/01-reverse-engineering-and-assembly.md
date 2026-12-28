@@ -127,24 +127,27 @@ ret                        ; سحب عنوان العودة
 
 ```rust
 #[repr(C)]
-struct Packet {
-    tag: u8,
-    len: u32,
+pub struct Packet {
+    pub tag: u8,
+    pub len: u32,
 }
 
 // SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
-pub extern "C" fn add_len(p: &Packet, extra: u32) -> u32 {
+pub extern "C" fn add_len(p: Packet, extra: u32) -> u32 {
     p.len.wrapping_add(extra)
 }
 
-let pkt = Packet { tag: 1, len: 64 };
-println!("sum={} | size={}B", add_len(&pkt, 16), std::mem::size_of::<Packet>());
-// sum=80 | size=8B
+#[test]
+fn abi_packet_layout() {
+    let pkt = Packet { tag: 1, len: 64 };
+    assert_eq!(add_len(pkt, 16), 80);
+    assert_eq!(std::mem::size_of::<Packet>(), 8);
+}
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمنع `#[repr(C)]` إعادة ترتيب الحقول (`Struct Field Reordering`) التي يجريها `#[repr(Rust)]` لتقليص الحشو (`Padding`) وإسقاط الأنواع الصفرية (`ZST`).
+1. يمنع `#[repr(C)]` إعادة ترتيب الحقول (`Struct Field Reordering`) التي يجريها `#[repr(Rust)]` لتقليص الحشو (`Padding`) وإسقاط الأنواع الصفرية (`ZST`)، ويجعل تمرير `Packet` عبر واجهة استدعاء الدوال الأجنبية (`FFI`) آمنًا ومتطابق التخطيط مع C (`8` بايتات).
 2. تمنع `#[unsafe(no_mangle)]` (الإلزامية في **Rust 2024** لأن تصادم الرموز وقت الربط يسبّب **سلوكًا غير معرَّف `UB`**) تشويه الاسم (`Name Mangling`) فقط، بينما تثبّت `extern "C"` اتفاقية الاستدعاء (`System V AMD64` أو `AAPCS64`).
 3. لظهور الدالة مستقلّةً في التجميع داخل نفس الحزمة دون تضمين، أضف `#[inline(never)]`.
 
