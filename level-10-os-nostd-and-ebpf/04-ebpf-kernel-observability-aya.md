@@ -179,27 +179,43 @@ pub fn try_xdp_firewall(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u
 
 <details>
 <summary>الجزء الثالث: تسجيل الحظر في BLOCKED_PORTS و DROP_EVENTS وربط نقطة الدخول #[xdp]</summary>
+لماذا لا نكتب صفًّا مجهول التخطيط مثل `(u16, u8, u8)` داخل `RingBuf`؟ لأن المترجم حرٌّ في إعادة ترتيب حقول الصفوف (`#[repr(Rust)]`)، فإذا قرأ فضاء المستخدم البايتات بتخطيط مختلف تلف الحدث بصمت. يشبه `#[repr(C)] DropEvent` مع حقل الحشو الصريح `_pad: u8` استمارة تسليم مطبوعة بخانات ثابتة بين النواة وفضاء المستخدم؛ وينكسر التشبيه في أن ترك أي بايت حشو غير مهيّأ قد يسرّب بايتات من ذاكرة النواة، لذلك نصفر `_pad: 0` صراحةً.
 
+نكتب أولًا `log_if_blocked` مستوردين `DropEvent` ذي التخطيط `#[repr(C)]` من `xdp_fw_common` (المعرَّف في الجزء الأول)، فتستعلم عن `BLOCKED_PORTS` عبر `get_ptr` الآمنة (بلا `unsafe`) ثم تحجز وتكتب `DropEvent` داخل `DROP_EVENTS`:
 ```rust
 // [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::{bindings::xdp_action as act, macros::{map, xdp}, maps, programs::XdpContext};
+use aya_ebpf::{bindings::xdp_action::{XDP_DROP, XDP_PASS}, macros::map, maps};
+use xdp_fw_common::DropEvent;
 #[map] static BLOCKED_PORTS: maps::HashMap<u16, u8> = maps::HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: maps::RingBuf = maps::RingBuf::with_byte_size(256 * 1024, 0);
 pub fn log_if_blocked(dst_port: u16, proto: u8) -> u32 {
-    let Some(_) = BLOCKED_PORTS.get_ptr(&dst_port) else { return act::XDP_PASS; };
-    let Some(mut e) = DROP_EVENTS.reserve::<(u16, u8, u8)>(0) else { return act::XDP_DROP; };
-    e.write((dst_port, proto, 0));
-    e.submit(0);
-    act::XDP_DROP
-}
-#[xdp] pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-    let try_xdp_firewall = |_: &XdpContext| Ok::<u32, ()>(log_if_blocked(23, 6));
-    try_xdp_firewall(&ctx).unwrap_or(act::XDP_DROP)
+    if BLOCKED_PORTS.get_ptr(&dst_port).is_none() {
+        return XDP_PASS;
+    }
+    if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+        entry.write(DropEvent { dst_port, proto, _pad: 0 });
+        entry.submit(0);
+    }
+    XDP_DROP
 }
 ```
 **شرح خطوةً بخطوة:**
-1. تستعلم `log_if_blocked(dst_port, proto)` عن المنفذ في `BLOCKED_PORTS` عبر `get_ptr` **بلا `unsafe`** وتسجّل `DropEvent` في `DROP_EVENTS` عند الحظر.
-2. تربط نقطة الدخول `#[xdp] pub fn xdp_firewall` مسار المعالجة بـ `log_if_blocked` (وتُمرّر في الكائن الكامل نتيجة `try_xdp_firewall(&ctx, ...).unwrap_or(XDP_DROP)`).
+1. تستعلم `BLOCKED_PORTS.get_ptr(&dst_port)` عن وجود المنفذ في قائمة الحظر **بلا `unsafe`** وتُعيد `XDP_PASS` فورًا إذا لم يكن محظورًا.
+2. عند الحظر تحجز `DROP_EVENTS.reserve::<DropEvent>(0)` مساحة لبنية `#[repr(C)] DropEvent` وتكتب `DropEvent { dst_port, proto, _pad: 0 }` عبر `entry.write` ثم تُسلّمها عبر `entry.submit(0)` وتُعيد `XDP_DROP`.
+أخيرًا تربط نقطة الدخول `#[xdp] pub fn xdp_firewall` سياق الحزمة الحقيقي `ctx` مباشرةً بالمعالج `try_xdp_firewall` ودالة القرار `log_if_blocked`، فتُحوّل أي خطأ بتر أو تشويه `Err(())` إلى `XDP_DROP`:
+```rust
+// [خارجي: تابع xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::{bindings::xdp_action::XDP_DROP, macros::xdp, programs::XdpContext};
+use xdp_fw_ebpf::{log_if_blocked, read_at, read_be_u16, try_xdp_firewall};
+#[xdp]
+pub fn xdp_firewall(ctx: XdpContext) -> u32 {
+    try_xdp_firewall(&ctx, read_be_u16, read_at, log_if_blocked)
+        .unwrap_or(XDP_DROP)
+}
+```
+**شرح خطوةً بخطوة:**
+1. تستدعي نقطة الدخول `#[xdp] pub fn xdp_firewall` الدالة `try_xdp_firewall(&ctx, read_be_u16, read_at, log_if_blocked)` مباشرةً على سياق الحزمة `ctx` دون أي إخفاء أو تغليف وهمي.
+2. يحوّل `.unwrap_or(XDP_DROP)` أي نتيجة `Err(())` من فحوصات حدود الحزمة أو الترويسة المشوّهة إلى إسقاط فوري `XDP_DROP`.
 </details>
 
 ### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
@@ -221,17 +237,12 @@ pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Err
     Ok(ebpf)
 }
 ```
-
 **شرح خطوة بخطوة:**
 1. يُحمّل `prog.load()?` البرنامج عبر مدقّق النواة ثم يربطه `prog.attach(..., DRV_MODE)` ببطاقة الشبكة.
 2. تكتب `blocked.insert` المنافذ المحظورة (`23` و`2323`) في الخريطة المشتركة، وتعيد `Ok(ebpf)` ليبقى البرنامج مربوطًا ما دام الكائن حيًّا.
-
 ### ج) بناء المشروع بـ `bpf-linker` واختباره بأمان على `veth` + `ip netns`
-
 > **تحذير تشغيلي حاسم:** لا تربط برنامج `XDP` تجريبيًا ببطاقة الشبكة الرئيسية لخادم بعيد (`eth0`/`ens3`) أبدًا! اختبره دائمًا على زوج واجهات افتراضية (**`veth`**) معزول داخل مساحة اسم شبكة (**`ip netns`**).
-
 ثبّت أدوات النواة و`bpf-linker`، وأنشئ قالب `aya` (`xdp-fw` للمحمّل و`xdp-fw-ebpf` للنواة و`xdp-fw-common` للهياكل المشتركة)، ثم ابنِ الكائن والمحمّل:
-
 ```bash
 rustup toolchain install nightly --component rust-src
 cargo install bpf-linker cargo-generate
@@ -240,9 +251,7 @@ cargo +nightly build --manifest-path xdp-fw-ebpf/Cargo.toml \
   --target bpfel-unknown-none -Z build-std=core --release
 cargo build --release --manifest-path xdp-fw/Cargo.toml
 ```
-
 الآن أنشئ مختبر شبكة معزولًا عبر `ip netns` وزوج `veth` (`veth-host` على المضيف مقابل `veth-ns` داخل `xdp-lab`)، واربط البرنامج بـ `veth-host` فقط، ثم تحقّق أن `ping` (`ARP` + `ICMP`) ينجح بينما يُسقَط المنفذ المحظور `23`، ونظّف المختبر بعد الانتهاء:
-
 ```bash
 sudo ip netns add xdp-lab
 sudo ip link add veth-host type veth peer name veth-ns
@@ -255,16 +264,12 @@ sudo ip netns exec xdp-lab ping -c 2 10.200.0.1        # ينجح: ARP و ICMP �
 sudo ip netns exec xdp-lab nc -z -w 1 10.200.0.1 23    # يفشل بمهلة: XDP_DROP + حدث RingBuf
 sudo ip netns del xdp-lab && sudo ip link del veth-host
 ```
-
 ### خطأ قريب (Near-Miss)
-
 استبدال مقارنة `ptr + len > end` على سجل `PTR_TO_PACKET` نفسه بطرح مؤشّرَين (`end - start`) يحوّل طول الحزمة إلى عدد قياسي منفصل (`SCALAR_VALUE`) فيرفض مدقّق `eBPF` القراءة اللاحقة رغم نجاح ترجمة `LLVM`:
-
 ```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
 // ❌ [runtime] يترجم على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
 use aya_ebpf::programs::XdpContext;
-
 #[inline(always)]
 fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
@@ -275,9 +280,7 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` بـ `PTR_TO_PACKET_END`
 }
 ```
-
 **لماذا يفشل في النواة رغم نجاح الترجمة؟** لأن طرح `end - start` يُنتج `SCALAR_VALUE` لا يربطه المدقّق بنطاق `PTR_TO_PACKET`؛ فيظل المدى الآمن لـ `start` يساوي `0`. الإصلاح هو فحص `let ptr = start + offset; if ptr + len > end` على **نفس السجل** كما في `ptr_at` أعلاه!
-
 ---
 ## 6. خطّافات `eBPF` الأمنية وبناء وكيل `EDR/IDS` (`Tracepoints` و `BPF_LSM`)
 **المشكلة في جملة واحدة:** كيف تراقب إطلاق كل عملية جديدة في النظام أو تمنع تشغيل ملفات مشبوهة من `/tmp` دون تعديل النواة أو إبطاء الخادم؟
@@ -285,7 +288,6 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 **تشبيه ملموس وحدوده:** تخيّل حساسات كاميرا ثابتة داخل ممرّات النواة (`Tracepoints`) تسجّل كل دخول جديد، وبوابات إغلاق نشطة (`BPF_LSM`) تمنع العبور بإرجاع `-EPERM`. **أين ينكسر التشبيه؟** تفضَّل نقطة التتبع **`sched/sched_process_exec`** على `syscalls/sys_enter_execve` لأنها تقرأ المسار بعد تثبيته داخل النواة فتتفادى سباق وقت الفحص ووقت الاستخدام (**`TOCTOU`**).
 
 إلى جانب الشبكة، تدعم `eBPF` خطّافات أمنية متنوعة (إضافةً إلى إطار **`sched_ext`** منذ Linux 6.12 لكتابة مجدولات معالج بـ Rust مثل `scx_rusty` و`scx_lavd`):
-
 | الخطّاف (Hook) | الموقع في النواة | الاستخدام الأمني / الشبكي |
 | --- | --- | --- |
 | **`XDP`** (`eXpress Data Path`) | أقرب نقطة لبطاقة الشبكة (قبل `sk_buff`) | صدّ هجمات `DDoS` وجدران حماية فائقة السرعة (`XDP_DROP`) |
@@ -293,10 +295,8 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 | **`Tracepoint` / `Kprobe`** | أحداث النواة (`sched/sched_process_exec`, `sys_enter_openat`) | كشف الاختراق (**EDR/IDS**): تسجيل كل عملية مشبوهة عبر `RingBuf` |
 | **`Uprobe` / `Uretprobe`** | دوال فضاء المستخدم (مثل `SSL_write`/`SSL_read`) | فحص حمولة طبقة أمان النقل (`TLS`) قبل التشفير وتتبع التطبيقات بلا إعادة ترجمة |
 | **`LSM`** (`BPF_LSM`) | خطّافات أمن Linux (`lsm/bprm_check_security`) | فرض سياسات منع نشطة داخل النواة (إرجاع `-EPERM` لحظر `execve` من `/tmp`) |
-
 ### أ) برنامج النواة لرصد `sched/sched_process_exec`
 **التشبيه:** خريطة `EXEC_EVENTS` كحزام نقل أحادي الاتجاه يرمي فيه حساس النواة بطاقة ثابتة المقاس (`ExecEvent`) لكل عملية جديدة دون إيقاف التنفيذ؛ وينكسر التشبيه في أن امتلاء الحزام يسقط الحدث بدل حجب النواة. يرسل الخطّاف معرّف العملية والخيط (`tgid()` = PID و`pid()` = TID عبر `bpf_get_current_pid_tgid`) إلى `EXEC_EVENTS`:
-
 ```rust
 // [خارجي: #![no_std] + هدف bpfel-unknown-none + aya-ebpf لرصد sched/sched_process_exec]
 use aya_ebpf::{macros::map, maps::RingBuf};
@@ -308,7 +308,6 @@ pub struct ExecEvent {
 #[map]
 static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 ```
-
 **شرح خطوةً بخطوة:**
 1. تعرّف `ExecEvent` حقلي `pid` و`tid` بتمثيل `#[repr(C)]` ثابت الحجم لنقل بيانات التنفيذ من النواة.
 2. تحجز `EXEC_EVENTS` مخزنًا حلقيًا مشتركًا بحجم `256 KiB` بلا تخصيص كومة.
