@@ -2,7 +2,7 @@
 //! وتخزين الكائنات (`S3 Object Storage` + توقيع `SigV4` المسبق).
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
@@ -118,6 +118,7 @@ pub struct EdgeQueue {
     messages: HashMap<u64, QueueMessage>,
     order: VecDeque<u64>,
     dlq: VecDeque<QueueMessage>,
+    idempotency_index: HashSet<String>,
     acked_keys: BoundedTtlStore<String, ()>,
 }
 
@@ -150,13 +151,16 @@ impl EdgeQueue {
             messages: HashMap::new(),
             order: VecDeque::new(),
             dlq: VecDeque::new(),
+            idempotency_index: HashSet::new(),
             acked_keys: BoundedTtlStore::new(max_acked_keys.max(1), OverflowPolicy::EvictSoonest),
         }
     }
 
     fn push_dlq(&mut self, msg: QueueMessage) {
-        if self.dlq.len() >= self.dlq_capacity {
-            let _ = self.dlq.pop_front();
+        if self.dlq.len() >= self.dlq_capacity
+            && let Some(evicted) = self.dlq.pop_front()
+        {
+            self.idempotency_index.remove(&evicted.idempotency_key);
         }
         self.dlq.push_back(msg);
     }
@@ -169,14 +173,7 @@ impl EdgeQueue {
         now: u64,
     ) -> Result<Option<u64>, CloudPrimitivesError> {
         if self.acked_keys.get(idempotency_key).is_some()
-            || self
-                .messages
-                .values()
-                .any(|m| m.idempotency_key == idempotency_key)
-            || self
-                .dlq
-                .iter()
-                .any(|m| m.idempotency_key == idempotency_key)
+            || self.idempotency_index.contains(idempotency_key)
         {
             return Ok(None);
         }
@@ -187,6 +184,7 @@ impl EdgeQueue {
         }
         let id = self.next_id;
         self.next_id += 1;
+        self.idempotency_index.insert(idempotency_key.to_string());
         self.messages.insert(
             id,
             QueueMessage {
@@ -263,6 +261,7 @@ impl EdgeQueue {
             .messages
             .remove(&msg_id)
             .ok_or(CloudPrimitivesError::InvalidLease { msg_id })?;
+        self.idempotency_index.remove(&msg.idempotency_key);
         self.ack_seq = self.ack_seq.saturating_add(1);
         let _ = self
             .acked_keys
@@ -298,6 +297,10 @@ impl EdgeQueue {
 
     pub fn acked_keys_len(&self) -> usize {
         self.acked_keys.len()
+    }
+
+    pub fn idempotency_index_len(&self) -> usize {
+        self.idempotency_index.len()
     }
 }
 
