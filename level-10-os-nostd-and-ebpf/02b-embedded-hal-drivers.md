@@ -199,29 +199,29 @@ impl OutputPin for MockValve {
 1. يطبّق `MockValve` سمة `OutputPin` (مع `type Error = u8`) لتتبع فتح الصمّام وإغلاقه داخل الحقل المنطقي `self.0`.
 2. يضبط `set_high` الحقل على `true` و`set_low` على `false` دون أي عتاد فعلي، ما يتيح اختبار مشغّل الضغط حتميًا في الذاكرة.
 
-ونربط الآن المحاكيَين `MockSpi` و`MockValve` بالمشغّل `PressureGauge<S, P>::sample_and_flag` المعرَّف في القسم (أ) أعلاه لاختبار فتح الصمّام عند تجاوز الحدّ فقط:
+نربط الآن المحاكيَين الحقيقيين `MockSpi` (`impl SpiDevice`) و `MockValve` (`impl OutputPin`) بالمشغّل العام `PressureGauge<S, P>::sample_and_flag` المعرَّف في القسم (أ) دون أي نسخة ملموسة بديلة؛ فيُنفّذ الاختبار فعليًا استدعاء `MockSpi::transfer` ثم `MockValve::set_high` عند تجاوز الحدّ فقط:
 
 ```rust
-// [خارجي: يتطلب level-10-nostd]
+// [خارجي: يتطلب حزمة level-10-nostd مع PressureGauge<S, P> و MockSpi و MockValve أعلاه]
 use level_10_nostd::hal::DriverError as GaugeError;
-struct MockSpi(Result<u8, u8>);
-struct MockValve(bool);
-struct PressureGauge(MockSpi, MockValve);
-impl PressureGauge {
-    fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
-        self.0.0.map_err(GaugeError::Spi).inspect(|&v| self.1.0 |= v > max)
-    }
-}
-#[test] fn opens_valve_only_above_limit() {
-    let mut s = PressureGauge(MockSpi(Ok(60)), MockValve(false));
-    let mut h = PressureGauge(MockSpi(Ok(80)), MockValve(false));
-    assert!(s.sample_and_flag(70) == Ok(60) && !s.1.0 && h.sample_and_flag(70) == Ok(80) && h.1.0);
+use pressure_gauge::{MockSpi, MockValve, PressureGauge};
+
+#[test]
+fn opens_valve_only_above_limit() {
+    let mut safe: PressureGauge<MockSpi, MockValve> =
+        PressureGauge(MockSpi(Ok(60)), MockValve(false));
+    assert_eq!(safe.sample_and_flag(70), Ok::<u8, GaugeError<u8, u8>>(60));
+    assert!(!safe.1.0);
+    let mut high: PressureGauge<MockSpi, MockValve> =
+        PressureGauge(MockSpi(Ok(80)), MockValve(false));
+    assert_eq!(high.sample_and_flag(70), Ok(80));
+    assert!(high.1.0);
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يُمرّر الاختبار `MockSpi(Ok(60))` و`MockValve(false)` إلى `PressureGauge` بحدّ `70`؛ وبما أن القراءة دون الحدّ تعود `Ok(60)` ويبقى الصمّام مغلقًا (`!s.1.0`).
-2. عند تمرير `MockSpi(Ok(80))` بالحدّ نفسه (`70`) تتجاوز القراءة السقف، فتفتح `sample_and_flag` الصمّام ويصبح `h.1.0 == true`.
+**شرح خطوةً بخطوة:**
+1. يُنشئ الاختبار النسخة العامة `PressureGauge<MockSpi, MockValve>` بقراءة آمنة `MockSpi(Ok(60))` وصمّام مغلق `MockValve(false)`؛ فتقرأ `sample_and_flag(70)` القيمة عبر `SpiDevice::transfer` وتُعيد `Ok(60)` دون استدعاء `set_high`، فيبقى `!safe.1.0`.
+2. عند تمرير `MockSpi(Ok(80))` بالحدّ نفسه (`70`) تتجاوز القراءة السقف، فتستدعي `sample_and_flag` دالة `OutputPin::set_high` على `MockValve` فيُفتح الصمّام ويصبح `high.1.0` صحيحًا.
 
 ### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
 
@@ -266,29 +266,27 @@ impl OutputPin for MockValve {
 1. يطبّق `MockValve` سمة `OutputPin` مع `type Error = u8` لحقن عطل فتح صمّام الأمان.
 2. يعيد `set_high` الخطأ `Err(2)` عند تجاوز حدّ الضغط، بينما ينجح `set_low` بإرجاع `Ok(())`.
 
-ثم نمرّر المحاكيين `MockSpi` و`MockValve` إلى `PressureGauge::sample_and_flag` للتحقّق فعليًا من عزل عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
+ثم نُمرّر المحاكيين `MockSpi` (`impl SpiDevice`) و `MockValve` (`impl OutputPin`) إلى المشغّل العام `PressureGauge<S, P>::sample_and_flag` نفسه، ليتحقّق الاختبار عبر الاستدعاء الفعلي لـ `transfer` و `set_high` من عزل عطل الناقل (`GaugeError::Spi(1)`) وعطل الصمّام (`GaugeError::Pin(2)`):
 
 ```rust
-// [خارجي: يتطلب level-10-nostd]
+// [خارجي: يتطلب حزمة level-10-nostd مع PressureGauge<S, P> و MockSpi و MockValve أعلاه]
 use level_10_nostd::hal::DriverError as GaugeError;
-struct MockSpi(Result<u8, u8>);
-struct MockValve;
-struct PressureGauge(MockSpi, MockValve);
-impl PressureGauge {
-    fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<u8, u8>> {
-        let (v, _) = (self.0.0.map_err(GaugeError::Spi)?, &self.1);
-        if v <= max { Ok(v) } else { Err(GaugeError::Pin(2)) }
-    }
-}
-#[test] fn isolates_spi_and_pin_faults() {
-    let run = |r| PressureGauge(MockSpi(r), MockValve).sample_and_flag(70);
-    assert!(run(Err(1)) == Err(GaugeError::Spi(1)) && run(Ok(80)) == Err(GaugeError::Pin(2)));
+use pressure_gauge_faults::{MockSpi, MockValve, PressureGauge};
+
+#[test]
+fn isolates_spi_and_pin_faults() {
+    let mut spi_fault: PressureGauge<MockSpi, MockValve> =
+        PressureGauge(MockSpi(Err(1)), MockValve);
+    assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
+    let mut pin_fault: PressureGauge<MockSpi, MockValve> =
+        PressureGauge(MockSpi(Ok(80)), MockValve);
+    assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
 }
 ```
 
-**شرح خطوة بخطوة:**
-1. يستقبل `PressureGauge(MockSpi(Err(1)), MockValve)` عطل الناقل فيُعيد `Err(GaugeError::Spi(1))` دون محاولة فتح الصمّام.
-2. عند تمرير `PressureGauge(MockSpi(Ok(80)), MockValve)` بحدّ `70` تتجاوز القراءة الحدّ فيُعاد `Err(GaugeError::Pin(2))`؛ وشغّل اختبارات المحاكاة الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+**شرح خطوةً بخطوة:**
+1. يُمرّر الاختبار `MockSpi(Err(1))` داخل `PressureGauge<MockSpi, MockValve>` فيفشل `SpiDevice::transfer` ويُحوَّل فورًا عبر `map_err(GaugeError::Spi)` إلى `Err(GaugeError::Spi(1))` قبل لمس الصمّام.
+2. عند تمرير `MockSpi(Ok(80))` بحدّ `70` ينجح `transfer` ثم يستدعي المشغّل `OutputPin::set_high` على `MockValve` الذي يعيد `Err(2)` فتُغلّفه `sample_and_flag` في `Err(GaugeError::Pin(2))`؛ وشغّل اختبارات المحاكاة الكاملة عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
