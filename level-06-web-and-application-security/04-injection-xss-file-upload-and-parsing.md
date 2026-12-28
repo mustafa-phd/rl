@@ -236,11 +236,10 @@ enum PathConfineError {
     EmptyRelativePath,
 }
 fn join_confined_path(base_dir: &Path, relative_path: &str) -> Result<PathBuf, PathConfineError> {
-    if relative_path.is_empty()
-        || relative_path.chars().any(char::is_control)
-        || relative_path.contains('\\')
-        || relative_path.starts_with('/')
-    {
+    if relative_path.is_empty() || relative_path.chars().any(char::is_control) {
+        return Err(PathConfineError::ForbiddenCharacters);
+    }
+    if relative_path.contains('\\') || relative_path.starts_with('/') {
         return Err(PathConfineError::ForbiddenCharacters);
     }
     let mut normalized = PathBuf::new();
@@ -399,11 +398,10 @@ fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 fn check_png_ihdr(png_bytes: &[u8], max_pixels: u64) -> Result<(u32, u32), PngValidationError> {
-    let valid_header = png_bytes.len() >= 33
-        && png_bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && read_u32_be(png_bytes, 8) == Some(13)
-        && &png_bytes[12..16] == b"IHDR";
-    if !valid_header {
+    if png_bytes.len() < 33 || !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(PngValidationError::InvalidHeader);
+    }
+    if read_u32_be(png_bytes, 8) != Some(13) || &png_bytes[12..16] != b"IHDR" {
         return Err(PngValidationError::InvalidHeader);
     }
     let width = read_u32_be(png_bytes, 16).ok_or(PngValidationError::InvalidHeader)?;
@@ -624,11 +622,10 @@ pub fn validate_upload(
     max_bytes: usize,
     max_pixels: u64,
 ) -> Result<(&'static str, &'static str, &'static str), UploadGuardError> {
-    if filename.is_empty()
-        || filename.contains("..")
-        || filename.contains(['/', '\\'])
-        || filename.chars().any(char::is_control)
-    {
+    if filename.is_empty() || filename.chars().any(char::is_control) {
+        return Err(UploadGuardError::InvalidFilename);
+    }
+    if filename.contains("..") || filename.contains(['/', '\\']) {
         return Err(UploadGuardError::InvalidFilename);
     }
     let fmt = validate_image_upload_with_limits(file_bytes, max_bytes, max_pixels)
@@ -667,6 +664,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
+- **فحص حاويات المستندات:** راجع فحص تأطير المستندات الصفري التخصيص في [`media-primitives/src/pdf.rs`](../examples/media-primitives/src/pdf.rs).
 - **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور **WebP** (صيغة صور الويب) قبل الحفظ.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 

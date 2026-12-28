@@ -50,9 +50,9 @@
 
 > تُنفَّذ الأوامر التالية من جذر المستودع. ابدأ بمختبر البداية `ex-06-web-security` ومشروع المرحلة قبل مراجعة الحزمة المرجعية `examples/level-06-web-security`.
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 33 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا)
 
-تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/)) **27 تمرينًا**، و**4 تدريبات تشخيص** في `drills/`، و**4 اختبارات لمشروع المرحلة** في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs) (`evaluate_gateway`)، و**اختبار ميزانية تخصيص** في `tests/allocation_budgets.rs`:
+تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبارًا** عبر `cargo test`: **34 اختبار وحدة** (27 تمرينًا + العقود ومشروع المرحلة في [`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs))، واختبار التدريبات الـ 4 في `tests/drills.rs`، واختبار التخصيص في `tests/allocation_budgets.rs`:
 
 - [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الأربع.
 - [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، `MFA`، `WebAuthn`، `OAuth`، و`JWT`.
@@ -67,7 +67,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 
 ### 2. الحزمة المرجعية للمقارنة بعد الحل (`examples`)
 
-- **بوابة دفاعات المستوى 6:** [`../examples/level-06-web-security/`](../examples/level-06-web-security/) (تغطي `auth`، `modern_auth`، `access`، `csrf`، `injection`، و`protocol`).
+- **بوابة دفاعات المستوى 6:** [`../examples/level-06-web-security/`](../examples/level-06-web-security/) (تغطي `auth`، `modern_auth`، `access`، [`policy.rs`](../examples/level-06-web-security/src/policy.rs)، `csrf`، `injection`، و`protocol`).
 - **حزم البدائيات المشتركة:** [`authority-primitives`](../examples/authority-primitives/)، [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`token-primitives`](../examples/token-primitives/) (بالإضافة إلى [`checksum-primitives`](../examples/checksum-primitives/) في اختبارات التطوير).
 - **حزم الوسائط والتنقيح:** [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية المضمَّنة في الصور `EXIF` ومقاطع صور الويب ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات).
 
@@ -80,7 +80,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security 
 
 ## قائمة التحقق من الإتقان
 
-- [ ] تجتاز جميع الاختبارات الـ 33 في `ex-06-web-security` (بما فيها `drills_compile_and_pass` و`milestone.rs` و`allocation_budgets.rs`) بصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
+- [ ] تجتاز جميع الاختبارات الـ 36 في `ex-06-web-security` (بما فيها `drills_compile_and_pass` و`milestone.rs` و`allocation_budgets.rs`) بصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تغلق `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint`، وتهريب الطلبات بمحلّل `chunked` صارم، و`Patch Bypass` بالتطبيع قبل تصنيف المسار.
 - [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و`API 2023` بدفاع معماري محدد في Rust.

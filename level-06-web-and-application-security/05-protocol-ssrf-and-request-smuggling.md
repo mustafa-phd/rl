@@ -250,12 +250,13 @@ async fn send_pinned_https_request(
     }
 
     let url = Url::parse(&format!("https://{host}{path}"))?;
-    if url.scheme() != "https"
-        || url.host_str() != Some(host)
-        || url.port_or_known_default() != Some(pinned_addr.port())
+    if url.scheme() != "https" || url.host_str() != Some(host) {
+        return Err("URL scheme or host mismatch against pinned socket".into());
+    }
+    if url.port_or_known_default() != Some(pinned_addr.port())
         || !matches!(url.host(), Some(Host::Domain(_)))
     {
-        return Err("URL host, scheme, or port mismatch against pinned socket".into());
+        return Err("URL port or domain mismatch against pinned socket".into());
     }
 
     let client = Client::builder().resolve(host, pinned_addr).redirect(Policy::none()).build()?;
@@ -513,11 +514,13 @@ fn parse_authority(raw_authority: &str) -> Option<(ValidatedDnsName, Option<u16>
     let last_label = host.rsplit('.').next().unwrap_or("");
     let numeric_tld = last_label.bytes().all(|b| b.is_ascii_digit())
         || (last_label.starts_with('0') && last_label.len() > 1);
-    let valid_host = !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(valid_label)
-        && !numeric_tld;
-    valid_host.then(|| (ValidatedDnsName(host.to_ascii_lowercase()), port))
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    if numeric_tld || !host.split('.').all(valid_label) {
+        return None;
+    }
+    Some((ValidatedDnsName(host.to_ascii_lowercase()), port))
 }
 
 assert_eq!(
