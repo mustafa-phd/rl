@@ -72,9 +72,9 @@ impl From<SessionRegistryError> for AccessError {
             SessionRegistryError::InvalidTtl => Self::InvalidSessionTtl,
             SessionRegistryError::CapacityExceeded => Self::SessionCapacityExceeded,
             SessionRegistryError::RngUnavailable => Self::RngUnavailable,
-            SessionRegistryError::EmptyToken
-            | SessionRegistryError::DuplicateToken
-            | SessionRegistryError::ClockUnavailable => Self::InvalidCredentials,
+            // `EmptyToken`, `DuplicateToken`, `ClockUnavailable`, and any future
+            // `#[non_exhaustive]` variants fail closed as `InvalidCredentials`.
+            _ => Self::InvalidCredentials,
         }
     }
 }
