@@ -203,7 +203,14 @@ fn lesson_5_and_6_1c_encapsulation_invariants_fail_closed() {
         "l5_01b_sealed_auth",
         &b5_01b,
         r#"
-        assert_eq!(dispatch("/level05.Items/GetItem", Some("Bearer bad"), 9), Err("unauthenticated"));
+        assert_eq!(
+            dispatch("/evil/Probe", None, 9),
+            Err(DispatchError::UnimplementedMethod)
+        );
+        assert_eq!(
+            dispatch("/level05.Items/GetItem", Some("Bearer bad"), 9),
+            Err(DispatchError::Unauthenticated)
+        );
         assert_eq!(
             dispatch("/level05.Items/GetItem", Some("Bearer valid-jwt"), 9),
             Ok("owner=alice item=9".to_string())

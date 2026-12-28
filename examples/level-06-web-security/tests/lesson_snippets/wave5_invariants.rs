@@ -19,8 +19,25 @@ fn level_06_rebuilt_l65_to_l67_bypass_regressions() {
         "Lesson 6.5 must delegate pinned webhook validation and enforce PinnedPublicEndpoint"
     );
     assert!(
-        l65.contains("truncated chunk") && l65.contains("\"+5\""),
+        l65.contains("ChunkParseError::TruncatedSize")
+            && l65.contains("ChunkParseError::TruncatedPayload")
+            && l65.contains("\"+5\""),
         "Lesson 6.5 must reject truncated chunked EOF and +5 Content-Length"
+    );
+    let b_chunked = extract_l06_rust_block(&l65, "struct ChunkedBodyIter");
+    compile_and_run_l06_std_snippet(
+        "wave5_l65_chunked_eof",
+        &b_chunked,
+        r#"
+        assert_eq!(ChunkedBodyIter::new(b"", 1024).next_chunk(), Err(ChunkParseError::TruncatedSize));
+        assert_eq!(
+            ChunkedBodyIter::new(b"4\r\nRu", 1024).next_chunk(),
+            Err(ChunkParseError::TruncatedPayload)
+        );
+        let mut eof_after_chunk = ChunkedBodyIter::new(b"4\r\nRust\r\n", 1024);
+        assert_eq!(eof_after_chunk.next_chunk(), Ok(Some(b"Rust".as_slice())));
+        assert_eq!(eof_after_chunk.next_chunk(), Err(ChunkParseError::TruncatedSize));
+        "#,
     );
 
     // 2) Lesson 6.5b: UTF-8 query preservation & CouponLedger empty key rejection
@@ -43,7 +60,8 @@ fn level_06_rebuilt_l65_to_l67_bypass_regressions() {
     let l65c = read_l06_lesson("05c-routing-webhooks-and-graphql-security.md");
     assert!(!l65c.contains("rust,ignore"));
     assert!(
-        l65c.contains("unterminated")
+        l65c.contains("GraphqlScanError::UnterminatedString")
+            && l65c.contains("GraphqlScanError::UnterminatedBlockString")
             && l65c.contains("IntrospectionPolicy")
             && l65c.contains("FieldAuthzPolicy")
             && l65c.contains("ActorContext"),
@@ -116,11 +134,15 @@ fn level_06_wave5_l61_to_l67_anti_regression_invariants() {
         "wave5_l64_jpeg_app0_then_sof",
         &b_jpeg,
         r#"
-        use l06_snippet::jpeg_sof_dims;
+        use l06_snippet::{JpegSofError, jpeg_sof_dims};
         let jpeg_with_app0 = [
-            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00, 0x04, 0x00, 0x06, 0x01,
         ];
         assert_eq!(jpeg_sof_dims(&jpeg_with_app0), Ok((6, 4)));
+        let truncated_sof = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+        ];
+        assert_eq!(jpeg_sof_dims(&truncated_sof), Err(JpegSofError::TruncatedSof));
         "#,
     );
 
