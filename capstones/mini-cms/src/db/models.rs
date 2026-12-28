@@ -28,9 +28,7 @@ impl ContentKind {
         match raw {
             "post" => Ok(Self::Post),
             "page" => Ok(Self::Page),
-            _ => Err(CmsError::BadRequest(Cow::Owned(format!(
-                "invalid content kind: {raw}"
-            )))),
+            _ => Err(CmsError::BadRequest(Cow::Borrowed("invalid content kind"))),
         }
     }
 }
@@ -73,9 +71,8 @@ pub struct Slug(String);
 impl Slug {
     /// Validates and constructs a [`Slug`].
     pub fn try_new(raw: impl Into<String>) -> Result<Self, CmsError> {
-        let s = raw.into();
-        validate_slug_str(&s)?;
-        Ok(Self(s))
+        let _ = (raw.into(), validate_slug_str);
+        todo!("Stage 1: validate slug string and construct Slug newtype")
     }
 
     /// Borrows the validated slug string.
@@ -115,20 +112,8 @@ impl PartialEq<&str> for Slug {
 
 /// Validates a URL slug (lowercase ASCII letters, digits, single hyphens; non-empty; `<= 120` chars).
 pub fn validate_slug_str(slug: &str) -> Result<(), CmsError> {
-    if slug.is_empty()
-        || slug.len() > 120
-        || slug.starts_with('-')
-        || slug.ends_with('-')
-        || slug.contains("--")
-        || !slug
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(CmsError::BadRequest(Cow::Borrowed(
-            "slug must contain only lowercase ASCII letters, digits, and single hyphens",
-        )));
-    }
-    Ok(())
+    let _ = slug;
+    todo!("Stage 1: enforce 1..=120 lowercase ASCII letters, digits, and single internal hyphens")
 }
 
 /// Persisted content entity with optimistic-locking `version` and private fields

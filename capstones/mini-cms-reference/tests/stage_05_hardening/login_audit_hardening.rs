@@ -8,6 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use axum::ServiceExt as AxumServiceExt;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::header::CONTENT_TYPE;
@@ -17,8 +18,10 @@ use mini_cms::db::CmsStore;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::routes::{UNKNOWN_LOGIN_ACTOR_ID, dummy_login_verification_count};
 use mini_cms::security::RateLimiter;
-use mini_cms::{CmsAppState, build_router};
+use mini_cms::{CmsAppState, build_router, build_service};
 use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket};
 use tower::ServiceExt;
 
 use super::TEST_PW;
@@ -271,4 +274,98 @@ async fn rotating_unknown_usernames_hit_source_rate_limit_before_argon2_and_audi
         store.list_audit_logs(50).await.unwrap().len(),
         logs_before_user_limit
     );
+}
+
+async fn post_login_over_tcp(
+    server_addr: SocketAddr,
+    client_ip: Ipv4Addr,
+    username: &str,
+    password: &str,
+) -> u16 {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::new(IpAddr::V4(client_ip), 0))
+        .unwrap();
+    let mut stream = socket.connect(server_addr).await.unwrap();
+    let body = serde_json::json!({
+        "username": username,
+        "password": password,
+    })
+    .to_string();
+    let request = format!(
+        "POST /auth/login HTTP/1.1\r\n\
+         Host: {server_addr}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status_line = response
+        .lines()
+        .next()
+        .expect("TCP server must return an HTTP status line");
+    status_line
+        .split_whitespace()
+        .nth(1)
+        .expect("HTTP status line must contain status code")
+        .parse::<u16>()
+        .expect("HTTP status code must be numeric")
+}
+
+#[tokio::test]
+async fn tcp_server_connect_info_isolates_login_rate_limits_across_distinct_client_ips() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(CmsStore::open_in_memory().await.unwrap());
+    let hash = hash_password(TEST_PW).unwrap();
+    store
+        .insert_user("alice", &hash, Role::Author.as_str())
+        .await
+        .unwrap();
+
+    let limiter = Arc::new(RateLimiter::try_new(2, 60, 32).unwrap());
+    let state = CmsAppState::try_new(store, dir.path(), HookRegistry::new())
+        .unwrap()
+        .with_login_rate_limiter(limiter);
+    let app = AxumServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<
+        SocketAddr,
+    >(build_service(state));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let ip_a = Ipv4Addr::new(127, 0, 0, 1);
+    let ip_b = Ipv4Addr::new(127, 0, 0, 2);
+
+    // IP A exhausts its per-IP login quota (2 attempts allowed, 3rd returns 429).
+    for idx in 0..2 {
+        let status =
+            post_login_over_tcp(server_addr, ip_a, &format!("attacker-{idx}"), "wrong-pw").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
+    }
+    let blocked_status = post_login_over_tcp(server_addr, ip_a, "attacker-2", "wrong-pw").await;
+    assert_eq!(blocked_status, StatusCode::TOO_MANY_REQUESTS.as_u16());
+
+    // IP B must remain unaffected and sign in successfully via its own ConnectInfo bucket.
+    let legitimate_status = post_login_over_tcp(server_addr, ip_b, "alice", TEST_PW).await;
+    assert_eq!(
+        legitimate_status,
+        StatusCode::OK.as_u16(),
+        "exhausting login rate limit from IP A must not block legitimate login from IP B"
+    );
+
+    let _ = shutdown_tx.send(());
+    server.await.unwrap();
 }

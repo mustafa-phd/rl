@@ -16,10 +16,10 @@
 | [`migrations/0001_initial_schema.sql`](migrations/0001_initial_schema.sql)، [`migrations/0002_users_media_audit.sql`](migrations/0002_users_media_audit.sql) | 1 | مخطط الجداول والفهارس (`contents`، `content_revisions`، `slug_redirects`، `taxonomies`، `users`، `media_assets`، `audit_logs`) |
 | [`src/db/mod.rs`](src/db/mod.rs)، [`src/db/models.rs`](src/db/models.rs)، [`src/db/content.rs`](src/db/content.rs)، [`src/db/users_media.rs`](src/db/users_media.rs) | 1 | مخزن `libsql` غير المتزامن (كاتب تسلسلي + مسبح قراء سجل الكتابة المسبقة (`WAL`) محدود)، نوع `Slug` المُتحقَّق منه، المراجعات الإضافية فقط، القفل التفاؤلي (`version`/`ETag`)، ولقطة النشر الذرية |
 | [`src/auth.rs`](src/auth.rs) | 2 | تجزئة كلمات المرور بـ **`Argon2id`**، جلسات خادمية موقَّعة (`DomainHmacVerifier` + `KeyedTtlStore` بمفاتيح معمّاة على المكدس + `SecretString`)، سياسة التحكّم بالوصول المعتمد على الأدوار (`RBAC`) والتحكّم بالوصول المعتمد على السمات (`ABAC`) في `can_perform`، ومستخرج `AuthenticatedActor` مع دعم ترويسات `Cookie` المقسّمة في HTTP/2 |
-| [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) بـ `nonce` لكل طلب عبر `token-primitives` |
+| [`src/templates.rs`](src/templates.rs) + [`templates/`](templates/) | 3 | قوالب `Askama` المصرَّفة وقت الترجمة، مسار `Markdown -> ammonia` الآمن ضد البرمجة النصية عبر المواقع (`XSS`)، وتوليد ترويسة سياسة أمان المحتوى (`CSP`) برقم عشوائي وحيد الاستخدام (`nonce`) لكل طلب عبر `token-primitives` |
 | [`src/media.rs`](src/media.rs) | 4 | سياسة `MediaPolicy::try_new` و`PreparedMedia` المغلّفة، فحص البايتات السحرية (`Magic Bytes`)، منع اجتياز المسار (`Path Traversal`)، تجريد البيانات الوصفية المضمَّنة في الصور (`EXIF`) ومقاطع `XMP `/`ICCP`/`iCCP` من `JPEG`/`PNG`/`WebP`، والتحقق من مقطعي `IHDR` و`IEND`، والتخزين المعزول بحارس `TempFileGuard` |
-| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `KeyedTtlStore`، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
-| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` مع إيقاف سلس يحمي الخادم عند فشل تسجيل `SIGINT` |
+| [`src/security.rs`](src/security.rs)، [`src/hooks.rs`](src/hooks.rs)، [`src/routes/`](src/routes/mod.rs) | 5 | حماية تزوير الطلبات عبر المواقع (`CSRF`) عبر `DomainHmacVerifier`، محدِّد معدل معزول لتسجيل الدخول حسب عنوان بروتوكول الإنترنت (`IP`) للعميل ومحدِّد معدل للمسارات العامة والإدارية (مع حصة رفع لكل مستخدم) وذاكرة إعادة التشغيل (`Idempotency-Key` + `ETag`) عبر `BoundedTtlStore` و`KeyBlinder` خارج القفل، مستخلصات الحالة النوعية (`CsrfActor`، `AuthorizedActor<C>`، `CsrfAuthorizedActor<C>`)، وحدّ التزامن الخادمي `build_service` |
+| [`src/main.rs`](src/main.rs) | 5 | نقطة تشغيل الخادم القابل للتنفيذ (`CMS_BIND_ADDR`، `CMS_DB_PATH`، `CMS_MEDIA_DIR`) عبر `build_service` مع ربط معلومات اتصال النظير (`into_make_service_with_connect_info::<SocketAddr>()`) وإيقاف سلس يحمي الخادم عند فشل تسجيل `SIGINT` |
 | [`tests/stage_01_db_migrations.rs`](tests/stage_01_db_migrations.rs) ← [`tests/stage_05_routes_security_hooks.rs`](tests/stage_05_routes_security_hooks.rs)، [`tests/stage_05_hardening.rs`](tests/stage_05_hardening.rs)، [`tests/allocation_budgets.rs`](tests/allocation_budgets.rs) | 1–5 | اختبارات تكامل مرحلية، واختبارات التحصين الإنتاجي، واختبارات ميزانيات التخصيص الصفري على المسارات الساخنة |
 
 ---
@@ -120,30 +120,26 @@ pub enum Action<'a> {
 - يربط العمر `'a` الحقل `author_id` بمرجع نصي مستعار من سجل قاعدة البيانات دون تخصيص `String` على الكومة.
 - تجتمع كل عمليات المحتوى والوسائط والإدارة في تعداد واحد يفرض فحصها عبر تعبير `match` شامل.
 
-#### ثالثًا: دالة السياسة النقية (`can_perform`)
+#### ثالثًا: عقد دالة السياسة النقية (`can_perform`)
 
-بعد تعريف `Role` و `Action` في `src/auth.rs`، نجمع قرار السماح أو الرفض في دالة نقية تفشل بالإغلاق (`fail-closed`) افتراضيًا عبر الذراع الأخيرة `_ => false`:
+في [`src/auth.rs`](src/auth.rs) ستبني دالة السياسة النقية ذات التوقيع التالي (مُعلَّمة بـ `todo!` في حزمة البداية لتنفّذها في المرحلة 2):
 
 ```rust,ignore
-pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
-    match (role, action) {
-        (_, Action::ReadPublished) | (Role::Admin, _) => true,
-        (Role::Editor, Action::ManageUsers | Action::ReadAuditLogs) => false,
-        (Role::Editor, _) => true,
-        (Role::Author, Action::CreatePost | Action::UploadMedia) => true,
-        (
-            Role::Author,
-            Action::EditPost { author_id } | Action::DeletePost { author_id },
-        ) => actor_id == author_id,
-        _ => false,
-    }
-}
+pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool
 ```
 
-**شرح خطوةً بخطوة:**
-- الذراع الأولى تسمح بقراءة المحتوى المنشور للجميع وتمنح `Admin` كامل الصلاحيات.
-- الذراعان الثانية والثالثة تمنعان `Editor` من إدارة المستخدمين وسجل التدقيق مع السماح له ببقية عمليات المحتوى والوسائط والتصنيفات.
-- الذراعان الرابعة والخامسة تمنحان `Author` الإنشاء والرفع، وتقيّدان التعديل والحذف بملكية المورد (`actor_id == author_id`)، بينما ترفض الذراع الأخيرة `_ => false` أي حالة أخرى.
+**النموذج الذهني والمواصفة السلوكية (قاعدة الإغلاق عند الفشل `Fail-Closed`):**
+
+تعتمد الدالة على مبدأ **المنع الافتراضي**: أي زوج `(role, action)` غير مصرَّح به صراحةً يجب أن يُعيد `false`، وبلا أي تخصيصات على الكومة (`zero heap allocations`):
+
+| الدور (`Role`) | الأفعال المسموح بها (`true`) | الأفعال الممنوعة (`false`) |
+| --- | --- | --- |
+| **`Viewer`** | `Action::ReadPublished` فقط | كل الأفعال الإدارية والكتابية والرفع والتدقيق |
+| **`Author`** | `Action::ReadPublished`، `Action::CreatePost`، `Action::UploadMedia`، و`Action::EditPost` / `Action::DeletePost` **فقط عندما** يتطابق `actor_id == author_id` | تعديل أو حذف مسودة كاتب آخر (`actor_id != author_id`)، النشر (`PublishPost`)، إدارة التصنيفات (`ManageTaxonomy`)، إدارة المستخدمين (`ManageUsers`)، قراءة سجل التدقيق (`ReadAuditLogs`) |
+| **`Editor`** | `Action::ReadPublished` وجميع عمليات المحتوى والوسائط والتصنيفات (`CreatePost`، `EditPost` لأي مؤلف، `DeletePost` لأي مؤلف، `PublishPost`، `UploadMedia`، `ManageTaxonomy`) | `Action::ManageUsers` و`Action::ReadAuditLogs` |
+| **`Admin`** | جميع أفعال `Action` دون استثناء | لا شيء (مع التزام المسارات بتسجيل العمليات الحساسة في `audit_logs`) |
+
+> **تلميح التحقّق:** بعد كتابة التنفيذ داخل `src/auth.rs`، شغّل `cargo test --locked --test stage_02_auth_rbac` للتحقّق من كامل مصفوفة الصلاحيات واختبار منع تعديل مسودة كاتب آخر (`IDOR`)، ثم شغّل `cargo test --locked --test allocation_budgets` للتأكد من أن `can_perform` لا يخصّص أي بايت على الكومة.
 
 ### لماذا نستخدم المكتبات الأمنية المشتركة ومستخلصات الحالة النوعية؟ (4 خطوات)
 
@@ -163,7 +159,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 
 1. **تحديد الحجم قبل التجميع:** افرض سقفًا صارمًا على حجم جسم الطلب في طبقة `tower` (مثلًا `5 MiB` للصور) قبل قراءته في الذاكرة.
 2. **فحص البايتات السحرية (`Magic Bytes`):** تحقق من توقيع الملف الفعلي (`PNG`، `JPEG`، `WebP`) وارفض أي صيغة غير مدرجة في قائمة السماح الصريحة.
-3. **التعامل الحذر مع `SVG`:** ملفات `SVG` هي مستندات `XML` قادرة على تنفيذ `JavaScript` (`Stored XSS`)؛ إما ارفضها في المرحلة الأولى أو قدّمها فقط كتحميل (`Content-Disposition: attachment`) من نطاق منفصل.
+3. **التعامل الحذر مع `SVG`:** ملفات الرسوميات المتجهية القابلة للتوسّع (`SVG`) هي مستندات `XML` قادرة على تنفيذ `JavaScript` (البرمجة النصية المخزَّنة عبر المواقع `Stored XSS`)؛ إما ارفضها في المرحلة الأولى أو قدّمها فقط كتحميل (`Content-Disposition: attachment`) من نطاق منفصل.
 4. **تجريد بيانات `EXIF` وإعادة الترميز:** أعد ترميز الصورة أو جرّد بيانات `EXIF` لإزالة الإحداثيات الجغرافية والبيانات الوصفية الحساسة.
 5. **عزل التخزين والتسمية:** احفظ الملف بمفتاح تخزين عشوائي من **32 محرفًا ست عشريًا صغيرًا** (`16` بايت من مولّد النظام العشوائي المشفَّر `getrandom`) متبوعًا بالامتداد القانوني (مثل `<32-hex>.png`) خارج مجلد الكود والقوالب دون استخدام اسم الملف الأصلي في مسار القرص.
 6. **ترويسات التقديم الآمن:** قدّم الوسائط بترويسة `X-Content-Type-Options: nosniff` و`Content-Security-Policy: default-src 'none'; sandbox` ويفضّل من نطاق فرعي معزول (`media.example.com`) لا يشارك ملفات تعريف ارتباط الجلسة.
@@ -178,7 +174,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 
 - **القوالب المصرفة وقت الترجمة (`Askama`):** استخدم `Askama` ليُفحص القالب وقت الترجمة ويُطبَّق التهريب التلقائي (`auto-escaping`) لكل متغير نصي، مع حظر بناء قوالب من مدخلات المستخدم لمنع حقن القوالب من جهة الخادم (`SSTI`).
 - **مسار `Markdown → HTML` الآمن:** حوّل `Markdown` إلى `HTML` (مثلًا بـ `pulldown-cmark`) ثم مرّر الناتج إلزاميًا عبر معقّم قائمة سماح (`ammonia`) يحذف `<script>` وسمات `on*` وروابط `javascript:` قبل تخزين النسخة المعقَّمة أو عرضها.
-- **سياسة أمان المحتوى (`CSP`):** أرسل ترويسة `Content-Security-Policy` صارمة تعتمد على `nonce` لكل طلب وتمنع `unsafe-inline` و`object-src 'none'` وتغلق `frame-ancestors 'none'` ضد `Clickjacking`.
+- **سياسة أمان المحتوى (`CSP`):** أرسل ترويسة `Content-Security-Policy` صارمة تعتمد على رقم عشوائي وحيد الاستخدام (`nonce`) لكل طلب وتمنع `unsafe-inline` و`object-src 'none'` وتغلق `frame-ancestors 'none'` ضد اختطاف النقرات (`Clickjacking`).
 
 ---
 
@@ -190,7 +186,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 | --- | --- | --- | --- |
 | **الواجهة العامة (`GET`)** | غير مطلوبة (محتوى منشور فقط) | `ETag` + `Cache-Control: public, max-age=60` + سقف ثابت حتى `50` سجلًا في القوائم (`LIMIT 50`) | منع تسريب المسودات + حد معدل محصور حسب نطاق المسار (`RateLimiter` عبر `KeyedTtlStore`) |
 | **لوحة الإدارة (متصفح)** | ملف تعريف ارتباط للجلسة (`HttpOnly; Secure; SameSite=Lax`) + `RBAC`/`ABAC` | `Cache-Control: no-store` + حد معدل معزول لتسجيل الدخول وحصة رفع لكل مستخدم (`actor.user_id`) | رمز تزوير الطلبات عبر المواقع (`CSRF`) مربوط بالجلسة + قفل تفاؤلي (`If-Match`) |
-| **التكامل الآلي (`M2M`)** | مفتاح API محدود الصلاحية (تحقق `MAC-First` ثابت الزمن) | `Idempotency-Key` على عمليات النشر والرفع | حد معدل لكل مفتاح + تدوير بلا توقف |
+| **التكامل الآلي بين الآلات (`M2M`)** | مفتاح واجهة برمجة (`API`) محدود الصلاحية (تحقق من رمز مصادقة الرسالة أولًا `MAC-First` بزمن ثابت) | `Idempotency-Key` على عمليات النشر والرفع | حد معدل لكل مفتاح + تدوير بلا توقف |
 
 - **سجل التدقيق (`audit_logs`):** كل عملية حساسة (نشر مقال، تغيير دور مستخدم، حذف وسائط، فشل مصادقة متكرر) تُكتب في جدول إضافي فقط يتضمّن `actor_id` و`action` و`target_id` و`request_id` و`created_at` دون تسجيل الأسرار أو رموز الجلسات.
 - **الحدود الوقائية (`tower`):** ركّب `TimeoutLayer` و`ConcurrencyLimitLayer` و`RequestBodyLimitLayer` قبل المعالجات حتى لا يُسقط طلب بطيء واحد الخدمة بأكملها.
@@ -213,23 +209,23 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 
 - **حدّ التوسعة الأصيل (`Native Trait Boundary`):** توفّر [`src/hooks.rs`](src/hooks.rs) السمة `ContentHook: Send + Sync` (`on_before_publish` / `on_after_publish`) كحدّ توسعة أصيل وآمن بالأنواع في Rust دون تحميل شيفرات ديناميكية غير موثوقة.
 - **التحقق الشامل من حزمة البداية (قبل الحل) والحل المرجعي (للمقارنة):**
-  في حزمة البداية `capstones/mini-cms/` تتحقق أولًا من التنسيق والترجمة ثم تُشغّل كل مرحلة أثناء بنائها:
+  على نسخة نظيفة من حزمة البداية `capstones/mini-cms/` قبل كتابة أي شيفرة، يجب أن ينجح التنسيق (`fmt`) وفحص `clippy` وترجمة الاختبارات (`--no-run`) **دون أي تحذيرات**، بينما يُبلّغ تشغيل الاختبارات عن **`0` اختبار ناجح** حتى تبدأ بتنفيذ المرحلة 1 تدريجيًا. يمكنك تشغيل الأوامر من جذر المستودع باستخدام `--manifest-path` أو من داخل مجلد الحزمة:
 
 ```bash
-cd capstones/mini-cms
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --no-run
-cargo test --locked --test stage_01_db_migrations
+# من جذر المستودع (باستخدام --manifest-path):
+cargo fmt --manifest-path capstones/mini-cms/Cargo.toml --check
+cargo clippy --locked --manifest-path capstones/mini-cms/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path capstones/mini-cms/Cargo.toml --no-run
+cargo test --locked --manifest-path capstones/mini-cms/Cargo.toml --test stage_01_db_migrations
 ```
 
-  ولمراجعة الحل المرجعي الكامل والتحقق من اجتياز جميع المراحل الخمس:
+  ولمراجعة الحل المرجعي الكامل والتحقق من اجتياز جميع المراحل الخمس (بما فيها اختبارات التحصين وميزانيات التخصيص وعزل `ConnectInfo` بين عناوين `IP` مستقلة):
 
 ```bash
-cd capstones/mini-cms-reference
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+# من جذر المستودع (أو من داخل capstones/mini-cms-reference/ بحذف --manifest-path):
+cargo fmt --manifest-path capstones/mini-cms-reference/Cargo.toml --check
+cargo clippy --locked --manifest-path capstones/mini-cms-reference/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path capstones/mini-cms-reference/Cargo.toml
 ```
 
 ---
@@ -242,9 +238,9 @@ cargo test --locked
 | --- | --- | --- |
 | **منظومة الإضافات والقوالب** | ميزات مدمجة ومحددة مسبقًا في كود واحد | آلاف الإضافات الخارجية، استقرار واجهات `Hooks`/`API`، وعزل الإضافات غير الموثوقة |
 | **التوافق العكسي طويل الأمد** | مخطط حديث بلا ديون تاريخية | الحفاظ على عمل مواقع وإضافات كُتبت قبل 10–15 سنة دون كسرها مع التحديثات |
-| **تعدد المستأجرين والاستضافة** | نشر واحد لفريق أو مؤسسة واحدة | عزل عشرات الآلاف من المواقع (`Multisite`) وتحديثات تلقائية آمنة على استضافات مشتركة |
-| **تجربة التحرير والتدويل** | محرر `Markdown` نظيف وواجهات أساسية | محرر كتل بصري معقّد (`Block Editor`)، دعم عشرات اللغات (`i18n`)، ومعايير إتاحة (`a11y`) |
-| **التشغيل المستمر (`Ops`)** | تشغيل محلي أو خادم واحد مع `/healthz` | ترحيلات بلا توقف، إبطال ذاكرة التخزين المؤقت على `CDN` عالمي، نسخ احتياطي واستعادة، واستجابة لحوادث الإنتاج |
+| **تعدد المستأجرين والاستضافة** | نشر واحد لفريق أو مؤسسة واحدة | عزل عشرات الآلاف من المواقع المتعددة (`Multisite`) وتحديثات تلقائية آمنة على استضافات مشتركة |
+| **تجربة التحرير والتدويل** | محرر `Markdown` نظيف وواجهات أساسية | محرر كتل بصري معقّد (`Block Editor`)، دعم عشرات اللغات والتدويل (`i18n`)، ومعايير إتاحة الوصول (`a11y`) |
+| **التشغيل المستمر (`Ops`)** | تشغيل محلي أو خادم واحد مع `/healthz` | ترحيلات بلا توقف، إبطال ذاكرة التخزين المؤقت على شبكة توصيل المحتوى (`CDN`) عالمية، نسخ احتياطي واستعادة، واستجابة لحوادث الإنتاج |
 
 ---
 
