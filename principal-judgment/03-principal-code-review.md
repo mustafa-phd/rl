@@ -14,6 +14,8 @@
 
 ### طلب الدمج #1: السلامة المنطقية و`unsafe` (`Soundness`)
 
+**التشبيه:** حجز عنصرين في شريحة واحدة عبر `get_disjoint_mut` يشبه تسليم مقعدين مرقّمين مختلفين في قاعة لموظفين ليعدّلاهما في الوقت نفسه؛ إن طُلب المقعد نفسه مرتين يرفض النظام التذكرة فورًا قبل حدوث التصادم. وينكسر التشبيه في أن انتهاك تفرد `&mut T` داخل `unsafe` لا يوقف البرنامج بأمان بل يفتح سلوكًا غير معرَّف (`UB`) يفسد افتراضات المترجم.
+
 توفّر المكتبة القياسية في Rust 2024 دالة `slice::get_disjoint_mut` التي تفحص الحدود وتباين الفهارس بأمان تام دون سطر `unsafe` واحد:
 
 ```rust
@@ -45,16 +47,21 @@ pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &m
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تفحص `get_two_mut` فقط حدود الفهرسين (`a >= slice.len() || b >= slice.len()`) دون التحقق من اختلافهما (`a != b`).
+2. تدخل كتلة `unsafe` وتنشئ مرجعين حصريين `&mut T` من `ptr.add(a)` و`ptr.add(b)`؛ وعند `a == b` يشير المرجعان إلى العنوان نفسه فيقع سلوك غير معرَّف (`UB`).
+
 **المراجعة المرجعية (`PR #1`):**
 - **`[Blocker]` سلوك غير معرَّف (`UB`) عند `a == b`:** استدعاء `get_two_mut(s, 1, 1)` يُعيد مرجعين حصريين (`&mut T`) لنفس عنوان الذاكرة، وهو انتهاك مباشر لقواعد الترادف (`Aliasing`).
 - **`[Major]` عدم الحاجة إلى `unsafe`:** استبدلها بـ `slice::get_disjoint_mut([a, b])`، وألزِم أي شيفرة `unsafe` متبقية باختبار عبر مُفسّر Rust الرسمي لكشف السلوك غير المعرّف (`Miri`) بأمر `cargo miri test`.
 
 ### خطأ قريب: طلب الدمج #2 — التزامن وترتيب الأقفال (`Concurrency & Deadlock`)
 
+**التشبيه:** إقفال حساب المصدر ثم حساب الوجهة دون ترتيب ثابت يشبه سائقين يدخلان جسرًا ضيقًا من جهتين متقابلتين ويرفض كل منهما التراجع؛ يتوقف الاثنان إلى الأبد. وينكسر التشبيه في أن فرض ترتيب تصاعدي حتمي حسب معرّف الحساب يمنع دورة الانتظار رياضيًا قبل حدوثها.
+
 خدمة تحويل رصيد داخلية تستخدم `Mutex<u64>` لكل حساب وتجتاز الاختبارات الأحادية لكنها تنهار تحت التزامن:
 
 ```rust,lib
-// ⚠️ نمط معيب للمراجعة: AB-BA Deadlock وSelf-Deadlock وفيضان جمع
 use std::sync::Mutex;
 pub struct Account {
     pub id: u64,
@@ -63,12 +70,18 @@ pub struct Account {
 pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'static str> {
     let mut src = from.balance.lock().map_err(|_| "poisoned")?;
     let mut dst = to.balance.lock().map_err(|_| "poisoned")?;
-    (!(*src < amount)).then_some(()).ok_or("insufficient funds")?;
+    if *src < amount {
+        return Err("insufficient funds");
+    }
     *src -= amount;
     *dst += amount;
     Ok(())
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقفل `transfer` الحساب `from` أولًا ثم `to` دون رفض `from.id == to.id` أو ترتيب الأقفال حسب `id`، ما يفتح الباب للجمود المتقاطع والجمود الذاتي.
+2. بعد التحقق الصريح `if *src < amount`، تخصم الدالة `amount` من `*src` ثم تجمع مباشرةً على `*dst += amount` دون فحص للفيضان.
 
 **المراجعة المرجعية (`PR #2`):**
 - **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** استدعاء `transfer(A, B, 10)` و`transfer(B, A, 5)` متزامنين يجمّد الخيطين، وكذلك `transfer(A, A, 10)`. الحل: رفض `from.id == to.id` ثم القفل بترتيب حتمي (`min(id)` أولًا).
@@ -96,20 +109,19 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 نقطة نهاية داخلية تقرأ مستندًا حساسًا بعد التحقق من رمز API ثابت ومعرّف المستند، وفيها ثلاث ثغرات متزامنة:
 
 ```rust,lib
-// ⚠️ نمط معيب للمراجعة: رمز مشترك وغياب عزل المستأجرين ومقارنة غير ثابتة الزمن
 pub struct Document {
     pub id: u64,
     pub tenant_id: u64,
     pub body: String,
 }
-pub enum AccessError {
-    InvalidToken,
-    NotFound,
-}
-pub fn fetch_document<'a>(_actor_tenant_id: u64, actor_token: &str, expected_token: &str,
-    docs: &'a [Document], doc_id: u64) -> Result<&'a str, AccessError> {
-    (actor_token == expected_token).then_some(()).ok_or(AccessError::InvalidToken)?;
-    docs.iter().find(|d| d.id == doc_id).map(|d| d.body.as_str()).ok_or(AccessError::NotFound)
+pub fn fetch_document<'a>(
+    _actor_tenant_id: u64, actor_token: &str, expected_token: &str,
+    docs: &'a [Document], doc_id: u64,
+) -> Result<&'a str, &'static str> {
+    if actor_token != expected_token {
+        return Err("invalid_token");
+    }
+    docs.iter().find(|d| d.id == doc_id).map(|d| d.body.as_str()).ok_or("not_found")
 }
 ```
 
@@ -147,18 +159,18 @@ pub fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [Doc], id: u6
 ```rust
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
-fn fetch<'a>(creds: &[(u64, [u8; 32])], tok: &[u8; 32], d: &'a [(u64, u64, &str)], id: u64)
--> Result<&'a str, &'static str> {
-    let (ok, t) = creds.iter().fold((Choice::from(0u8), 0u64), |(ok, cur), &(o, ref m)|
-        (ok | tok.ct_eq(m), u64::conditional_select(&cur, &o, tok.ct_eq(m))));
-    bool::from(ok).then_some(()).ok_or("invalid_token")?;
-    d.iter().find(|&&(doc, o, _)| doc == id && o == t).map(|&(_, _, b)| b).ok_or("not_found")
+fn fetch(tok: &[u8; 32], id: u64) -> Result<&'static str, &'static str> {
+    let (ok, t) = [(1, [1; 32]), (2, [2; 32])].iter().fold((Choice::from(0u8), 0u64),
+        |(ok, c), &(o, ref m)| (ok | tok.ct_eq(m), u64::conditional_select(&c, &o, tok.ct_eq(m))));
+    if !bool::from(ok) {
+        return Err("invalid_token");
+    }
+    let docs = [(10, 1, "a-plan"), (20, 2, "b-payroll")];
+    docs.iter().find(|&&(doc, o, _)| doc == id && o == t).map(|&(_, _, b)| b).ok_or("not_found")
 }
-#[test]
-fn rejects_cross_tenant_idor() {
-    let (c, d) = ([(1, [1; 32]), (2, [2; 32])], [(10, 1, "a-plan"), (20, 2, "b-payroll")]);
-    assert_eq!([20, 10].map(|id| fetch(&c, &[1; 32], &d, id)), [Err("not_found"), Ok("a-plan")]);
-    assert_eq!(fetch(&c, &[9; 32], &d, 10), Err("invalid_token"));
+#[test] fn rejects_cross_tenant_idor() {
+    let got = [fetch(&[1; 32], 20), fetch(&[1; 32], 10), fetch(&[9; 32], 10)];
+    assert_eq!(got, [Err("not_found"), Ok("a-plan"), Err("invalid_token")]);
 }
 ```
 

@@ -82,6 +82,8 @@ println!("ctrl={ctrl:#04b}");
 
 ### أ) تعريف `HwReg<T>` وعمليتَي `load` و`store`
 
+**التشبيه:** `HwReg<T>` كصندوق عدّاد كهربائي مغلق بباب زجاجي (`load` للقراءة ومفتاح `&mut self` لـ `store`) يخفي أسلاك `volatile` العارية خلف واجهة آمنة؛ وينكسر التشبيه في أن `#[repr(transparent)]` يلغي أي وزن إضافي في الذاكرة.
+
 نعزل القراءة والكتابة المتطايرة داخل `HwReg<T>` مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة الحصرية:
 
 ```rust,lib
@@ -107,6 +109,8 @@ impl<T: Copy> HwReg<T> {
 2. تُجري `load(&self)` قراءة متطايرة آمنة، وتفرض `store(&mut self, val)` وصولًا حصريًا عند الكتابة.
 
 ### ب) دورة القراءة-التعديل-الكتابة (`RMW` عبر `update`)
+
+**التشبيه:** دالة `update` كفني يقرأ لوحة مفاتيح كاملة، يقلّب مفتاحًا واحدًا فقط، ثم يعيد تثبيت اللوحة دون إطفاء بقية الدوائر؛ وينكسر التشبيه إذا تدخلت مقاطعة بين القراءة والكتابة دون قسم حرج.
 
 لتعديل بتّات محددة دون مسح بقية السجل، نضيف دالة **`update`** التي تنفّذ دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** باستخدام `load` و`store` (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
 
@@ -218,6 +222,8 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 ### أ) تهيئة `SpscRing<N>` بإثبات وقت الترجمة (`const { assert!(...) }`) ودفع البايت (`push_from_isr`)
 
+**التشبيه:** كتلة `const { assert!(N.is_power_of_two()) }` كفحص أبعاد الترس في المصنع قبل تركيبه في الساعة؛ أي سعة غير صالحة تُرفض وقت الترجمة لا أثناء تشغيل `ISR`. وينكسر التشبيه في أن قناع `& (N - 1)` يعتمد على بقاء السعة ثابتةً طول عمر البرنامج.
+
 قبل كتابة أي بايت، نضمن **وقت الترجمة** أن السعة `N` قوة للعدد 2 حتى يكون القناع `& (N - 1)` صحيحًا رياضيًا دائمًا. وضع `assert!(N.is_power_of_two())` وحده داخل `pub const fn new()` **لا يكفي**؛ لأن استدعاء `const fn` من كود تشغيل عادي ينفّذ الفحص وقت التشغيل ويسبّب `panic!`.
 
 لذلك نستخدم كتلة **`const { assert!(N.is_power_of_two()); }`** (كتلة `const` المضمّنة في Rust 2024) التي تُقيَّم حتمًا أثناء الترجمة حتى للمستدعين وقت التشغيل:
@@ -249,41 +255,44 @@ impl<const N: usize> SpscRing<N> {
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 pub struct SpscRing<const N: usize> {
     buf: [AtomicU8; N],
-    head: AtomicUsize, tail: AtomicUsize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
 }
-impl<const N: usize> SpscRing<N> {
-    pub fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
-        let (tail, head) = (self.tail.load(Relaxed), self.head.load(Acquire));
-        (!(tail.wrapping_sub(head) == N)).then_some(()).ok_or(byte)?;
-        self.buf[tail & (N - 1)].store(byte, Relaxed);
-        self.tail.store(tail.wrapping_add(1), Release);
-        Ok(())
+pub fn push_from_isr<const N: usize>(r: &SpscRing<N>, byte: u8) -> Result<(), u8> {
+    let (tail, head) = (r.tail.load(Relaxed), r.head.load(Acquire));
+    if tail.wrapping_sub(head) == N {
+        return Err(byte);
     }
+    r.buf[tail & (N - 1)].store(byte, Relaxed);
+    Ok(r.tail.store(tail.wrapping_add(1), Release))
 }
 ```
 
 **شرح خطوة بخطوة:**
 1. تقرأ `push_from_isr` مؤشّر `tail` بترتيب `Relaxed` ومؤشّر `head` بترتيب `Acquire`، وتفحص `tail.wrapping_sub(head) == N` لاكتشاف الامتلاء بأمان حتى بعد التفاف العداد.
-2. تكتب البايت في `self.buf[tail & (N - 1)]` (عندما تكون `N` قوةً للعدد 2) ثم تنشر `tail.wrapping_add(1)` بترتيب `Release` ليرى المستهلِك البايت قبل تقدّم المؤشّر.
+2. تكتب البايت في `r.buf[tail & (N - 1)]` (عندما تكون `N` قوةً للعدد 2) ثم تنشر `tail.wrapping_add(1)` بترتيب `Release` ليرى المستهلِك البايت قبل تقدّم المؤشّر.
 
 ### ب) سحب البايت في الحلقة الرئيسية (`pop_in_main`)
 
+**التشبيه:** سحب البايت بترتيب `Acquire` ثم تحديث `head` بـ `Release` يشبه استلام الطرد من النافذة بعد رؤية إشارة الجاهزية ثم إعادة المفتاح للمرسل؛ وينكسر التشبيه إذا شارك مستهلِك ثانٍ الحلقة نفسها دون قفل.
+
 تقرأ الحلقة الرئيسية `tail` بترتيب **`Acquire`** (لتضمن رؤية البايت الذي نشره `ISR`)، ثم تسحب البايت وتنشر `head` بـ **`Release`**:
 
-```rust
-#![no_std]
+```rust,lib
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 pub struct SpscRing<const N: usize> {
-    buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize,
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
 }
-impl<const N: usize> SpscRing<N> {
-    pub fn pop_in_main(&self) -> Option<u8> {
-        let (head, tail) = (self.head.load(Relaxed), self.tail.load(Acquire));
-        (!(head == tail)).then_some(())?;
-        let byte = self.buf[head & (N - 1)].load(Relaxed);
-        self.head.store(head.wrapping_add(1), Release);
-        Some(byte)
+pub fn pop_in_main<const N: usize>(r: &SpscRing<N>) -> Option<u8> {
+    let (head, tail) = (r.head.load(Relaxed), r.tail.load(Acquire));
+    if head == tail {
+        return None;
     }
+    let byte = r.buf[head & (N - 1)].load(Relaxed);
+    r.head.store(head.wrapping_add(1), Release);
+    Some(byte)
 }
 ```
 
@@ -437,13 +446,13 @@ pub struct BatchRing<const N: usize> {
     head: AtomicUsize,
     tail: AtomicUsize,
 }
-impl<const N: usize> BatchRing<N> {
-    pub fn push(&self, byte: u8) -> Result<(), u8> {
-        let (tail, head) = (self.tail.load(Relaxed), self.head.load(Acquire));
-        (!(tail.wrapping_sub(head) == N)).then_some(()).ok_or(byte)?;
-        self.buf[tail & (N - 1)].store(byte, Relaxed);
-        Ok(self.tail.store(tail.wrapping_add(1), Release))
+pub fn push<const N: usize>(r: &BatchRing<N>, byte: u8) -> Result<(), u8> {
+    let (tail, head) = (r.tail.load(Relaxed), r.head.load(Acquire));
+    if tail.wrapping_sub(head) == N {
+        return Err(byte);
     }
+    r.buf[tail & (N - 1)].store(byte, Relaxed);
+    Ok(r.tail.store(tail.wrapping_add(1), Release))
 }
 ```
 
