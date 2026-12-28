@@ -542,50 +542,69 @@ impl PoisonableBuffer {
 وفوق انتقال الحالة هذا، تتحقّق الدالة `finish` عند نهاية التدفق من أن الحالة ليست `DecoderState::Poisoned` ومن تطابق المؤشّر `pos` مع طول `buf` قبل قبول النهاية:
 
 ```rust,lib
-pub enum DecodeErr {
-    Truncated,
-    Poisoned,
-}
 pub enum DecoderState {
     ReadingHeader,
     Poisoned,
 }
-pub fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), DecodeErr> {
-    let false = matches!(*state, DecoderState::Poisoned) else { return Err(DecodeErr::Poisoned); };
-    let false = pos == buf.len() else { return Ok(()); };
+pub fn finish(buf: &mut Vec<u8>, pos: usize, state: &mut DecoderState) -> Result<(), &'static str> {
+    if matches!(*state, DecoderState::Poisoned) {
+        return Err("poisoned");
+    }
+    if pos == buf.len() {
+        return Ok(());
+    }
     buf.clear();
     *state = DecoderState::Poisoned;
-    Err(DecodeErr::Truncated)
+    Err("truncated")
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. تتحقّق `finish` عند نهاية التدفق من أن الآلة ليست في حالة طرفية معطّلة (`DecoderState::Poisoned`) وأنه لم تبقَ بايتات مبتورة غير مقروءة (`pos == buf.len()`).
-2. عند وجود بايتات مبتورة، تفرّغ المخزن `buf` وتنقل `state` نهائيًا إلى `DecoderState::Poisoned` فتعيد `DecodeErr::Truncated` أولًا ثم `DecodeErr::Poisoned` في أي استدعاء لاحق.
+2. عند وجود بايتات مبتورة، تفرّغ المخزن `buf` وتنقل `state` نهائيًا إلى `DecoderState::Poisoned` فتعيد `"truncated"` أولًا ثم `"poisoned"` في أي استدعاء لاحق.
 
 وفوق حالة التسمّم هذه، تتحقّق `FrameDecoder` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`) من الترويسة وسقف `MAX_PAYLOAD` وعدّاد الإطارات الفارغة المتتالية (`empty_run > 8`):
 
 ```rust,lib
 const MAX_PAYLOAD: usize = 1024;
-pub enum FrameErr {
-    BadVersion(u8),
-    BadFlags(u8),
-    TooLarge(usize),
-    EmptyFlood,
-}
-pub fn validate_header(hdr: [u8; 4], empty_run: &mut usize) -> Result<usize, FrameErr> {
+pub fn validate_header_fields(hdr: [u8; 4]) -> Result<usize, &'static str> {
     let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
-    (hdr[0] == 1).then_some(()).ok_or(FrameErr::BadVersion(hdr[0]))?;
-    ((hdr[1] & !0x0F) == 0).then_some(()).ok_or(FrameErr::BadFlags(hdr[1]))?;
-    (len <= MAX_PAYLOAD).then_some(()).ok_or(FrameErr::TooLarge(len))?;
-    *empty_run = if len == 0 { *empty_run + 1 } else { 0 };
-    (*empty_run <= 8).then_some(len).ok_or(FrameErr::EmptyFlood)
+    if hdr[0] != 1 {
+        return Err("bad-version");
+    }
+    if (hdr[1] & !0x0F) != 0 {
+        return Err("bad-flags");
+    }
+    if len > MAX_PAYLOAD {
+        return Err("too-large");
+    }
+    Ok(len)
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `validate_header` فورًا مخالفة الإصدار (`hdr[0] != 1`) أو الأعلام المحجوزة أو تجاوز `MAX_PAYLOAD` قبل قراءة الحمولة.
-2. يلاحق `empty_run` عدد الإطارات الفارغة المتتالية ويرفض الجلسة بـ `FrameErr::EmptyFlood` فور تجاوز `8` إطارات فارغة متتابعة، ثم يسمّم `FrameDecoder` حالته بالكامل عند أي خطأ.
+1. تستخرج `validate_header_fields` طول الحمولة `len` وترفض فورًا مخالفة الإصدار (`hdr[0] != 1`) أو الأعلام المحجوزة (`hdr[1] & !0x0F != 0`).
+2. تتحقّق من سقف `MAX_PAYLOAD` قبل قراءة الحمولة وتعيد الطول السليم `Ok(len)`.
+
+وبعد قبول حقول الترويسة، نلاحق عدد الإطارات الفارغة المتتالية لمنع إغراق الحلقة بلا عمل مفيد:
+
+```rust,lib
+pub fn track_empty_flood(len: usize, empty_run: &mut usize) -> Result<usize, &'static str> {
+    if len == 0 {
+        *empty_run += 1;
+    } else {
+        *empty_run = 0;
+    }
+    if *empty_run > 8 {
+        return Err("empty-flood");
+    }
+    Ok(len)
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تزيد `track_empty_flood` العدّاد `empty_run` عند كل إطار فارغ وتصفّره فور وصول حمولة غير فارغة.
+2. ترفض الجلسة بـ `"empty-flood"` فور تجاوز `8` إطارات فارغة متتابعة، ثم يسمّم `FrameDecoder` حالته بالكامل عند أي خطأ.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 

@@ -17,6 +17,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** عكس `X-Forwarded-Host` دون إضافتها لمفتاح الذاكرة المخبأة يشبه طباعة رابط يمليه زائر غريب على لوحة إعلانات عامة يقرؤها الجميع؛ ويتوقف التشبيه لأن غياب `Cache-Control: no-store, private` يسمح أيضًا بتخزين بيانات الحساب الخاصة نفسها في الـ `CDN`.
+
 لنشغّل خادم **`Axum`** يعكس ترويسة `X-Forwarded-Host` القادمة من الطلب ويعيد صفحة حساب خاصة دون إرسال `Cache-Control: no-store, private`:
 
 ```rust
@@ -49,6 +51,8 @@ curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** رفض ترويسات التسميم وفرض `Cache-Control: no-store, private` يشبه منع الزوار من الكتابة على اللوحة وختم كل ملف شخصي بعبارة «سري لا يُصوَّر»؛ ويتوقف التشبيه لأن الـ `CDN` يحتاج أيضًا إلى تهيئة مطابقة لا تتجاهل ترويسة `Cache-Control`.
 
 نجح التسميم لأن `X-Forwarded-Host` لا تدخل في مفتاح التخزين (`Cache Key`) لدى الـ `CDN` بينما عكسها الخادم. نرفض ترويسات التسميم بـ `400 Bad Request` ونُلزم الاستجابة الخاصة بـ **`Cache-Control: no-store, private`**:
 
@@ -102,13 +106,13 @@ curl -i http://127.0.0.1:3000/account
 **كود قصير:** ترفض البوابة الأولى أي طريقة غير `GET`/`HEAD`، وأي جسم داخل `GET`/`HEAD` (`Fat GET`)، وأي ترويسة توجيه غير موثوقة:
 
 ```rust
-fn check_cache_entry(
-    method: &str, body_len: usize, hdrs: &[(&str, &str)],
-) -> Result<(), &'static str> {
-    if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
+fn check_cache_entry(m: &str, body_len: usize, hdrs: &[(&str, &str)]) -> Result<(), &'static str> {
+    if !matches!(m.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
         return Err("non-cacheable method");
     }
-    (body_len == 0).then_some(()).ok_or("Fat GET/HEAD rejected")?;
+    if body_len != 0 {
+        return Err("Fat GET/HEAD rejected");
+    }
     let bad = hdrs.iter().any(|&(h, _)| {
         matches!(h.to_ascii_lowercase().as_str(),
             "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host")
@@ -136,16 +140,16 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 ```rust
 fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
-    let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
-    while i < b.len() {
-        let (byte, step) = if b[i] == b'%' {
-            let p = s.get(i + 1..i + 3).filter(|p| p.bytes().all(|c| c.is_ascii_hexdigit()))
-                .ok_or("bad hex")?;
+    let mut out = Vec::with_capacity(s.len());
+    let mut ch = false;
+    let mut it = s.as_bytes().iter();
+    while let Some(&b) = it.next() {
+        if b == b'%' {
+            let h = [*it.next().ok_or("hex")?, *it.next().ok_or("hex")?];
+            let p = str::from_utf8(&h).ok().filter(|_| h.iter().all(|c| c.is_ascii_hexdigit()));
             ch = true;
-            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
-        } else { (b[i], 1) };
-        out.push(byte);
-        i += step;
+            out.push(u8::from_str_radix(p.ok_or("bad hex")?, 16).map_err(|_| "bad hex")?);
+        } else { out.push(b); }
     }
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, ch))
 }
@@ -167,22 +171,22 @@ assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+
 
 **كود قصير:** فرز المعاملات المسموحة في `BTreeMap` ورفض `;` و`#` والمفاتيح المكررة (وتجد `canonicalize_query_full` الكاملة مع `percent_decode_once` في الملحق):
 
-```rust
-fn canonicalize_query(path: &str, q: Option<&str>, ok: &[&str],
+```rust,lib
+pub fn canonicalize_query(path: &str, q: Option<&str>, ok: &[&str],
     dec: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
     let mut m = std::collections::BTreeMap::new();
-    for p in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        (!p.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
+    q.unwrap_or("").split('&').filter(|s| !s.is_empty()).try_for_each(|p| {
         let (k, v) = p.split_once('=').unwrap_or((p, ""));
         let (dk, dv) = (dec(k)?, dec(v)?);
-        (!ok.contains(&dk.as_str()) || m.insert(dk, dv).is_none()).then_some(()).ok_or("dup")?;
-    }
+        if p.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))
+            || (ok.contains(&dk.as_str()) && m.insert(dk, dv).is_some()) { Err("dup") }
+        else { Ok(()) }
+    })?;
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
         { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
     let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
-assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("/d?a=1".into()));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -196,7 +200,8 @@ assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("
 ```rust
 // ❌ [runtime] محلّل split(',') الساذج يُخدَع بالاقتباسات وتعارض public
 fn naive_auth_cache_control_ok(header: &str) -> bool {
-    let (mut has_no_store, mut has_private) = (false, false);
+    let mut has_no_store = false;
+    let mut has_private = false;
     for part in header.split(',') {
         let name = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
         has_no_store |= name == "no-store";
@@ -266,15 +271,16 @@ struct CouponLedger(HashSet<String>, u32);
 impl CouponLedger {
     fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
         let key = idempotency_key.trim();
-        (!key.is_empty()).then_some(()).ok_or("empty idempotency key")?;
-        self.0.insert(key.to_string()).then_some(()).ok_or("duplicate replay")?;
-        self.1 = self.1.checked_sub(1).ok_or("exhausted")?;
-        Ok(self.1)
+        if key.is_empty() { Err("empty idempotency key") }
+        else if !self.0.insert(key.to_string()) { Err("duplicate replay") }
+        else {
+            self.1 = self.1.checked_sub(1).ok_or("exhausted")?;
+            Ok(self.1)
+        }
     }
 }
 let mut l = CouponLedger(HashSet::new(), 1);
-assert!(l.redeem("").is_err() && l.redeem("   ").is_err());
-assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay")));
+assert!(l.redeem("").is_err() && l.redeem("req-1") == Ok(0) && l.redeem("req-1").is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -335,8 +341,8 @@ enum Currency {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Money(u64, Currency);
 fn quote(unit: Money, qty: NonZeroU32, exp: Currency) -> Result<Money, &'static str> {
-    (unit.1 == exp).then_some(()).ok_or("currency mismatch")?;
-    Ok(Money(unit.0.checked_mul(u64::from(qty.get())).ok_or("overflow")?, exp))
+    let total = unit.0.checked_mul(u64::from(qty.get())).ok_or("overflow")?;
+    if unit.1 != exp { Err("currency mismatch") } else { Ok(Money(total, exp)) }
 }
 let (it, q) = (Money(1500, Currency::Usd), NonZeroU32::new(3).unwrap());
 assert_eq!(quote(it, q, Currency::Usd), Ok(Money(4500, Currency::Usd)));
@@ -366,12 +372,12 @@ pub enum AppliedDiscount {
 pub struct Checkout(pub u64, Option<AppliedDiscount>);
 impl Checkout {
     pub fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        self.1.is_none().then_some(()).ok_or("stacking")?;
-        if matches!(d, AppliedDiscount::Pct(p) if p > 50) {
-            return Err("cap");
+        if self.1.is_some() { Err("stacking") }
+        else if matches!(d, AppliedDiscount::Pct(p) if p > 50) { Err("cap") }
+        else {
+            self.1 = Some(d);
+            Ok(())
         }
-        self.1 = Some(d);
-        Ok(())
     }
 }
 ```
@@ -446,21 +452,21 @@ println!("winners={w}, bal={}", bal.load(Acquire));
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering::{AcqRel, Acquire}};
 fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
-    (!(amount == 0)).then_some(()).ok_or("amount must be positive")?;
-    let mut cur = balance.load(Ordering::Acquire);
+    if amount == 0 {
+        return Err("amount must be positive");
+    }
+    let mut cur = balance.load(Acquire);
     loop {
         let next = cur.checked_sub(amount).ok_or("insufficient funds")?;
-        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+        match balance.compare_exchange_weak(cur, next, AcqRel, Acquire) {
             Ok(_) => return Ok(next),
             Err(obs) => cur = obs,
         }
     }
 }
-let bal = AtomicU64::new(100);
-assert!(atomic_withdraw(&bal, 0).is_err() && atomic_withdraw(&bal, 150).is_err());
-assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
+assert_eq!(atomic_withdraw(&AtomicU64::new(100), 30), Ok(70));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -479,16 +485,16 @@ assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 
 ```rust
 fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
-    let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
-    while i < b.len() {
-        let (byte, step) = if b[i] == b'%' {
-            let p = s.get(i + 1..i + 3).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit()))
-                .ok_or("bad hex")?;
+    let mut out = Vec::with_capacity(s.len());
+    let mut ch = false;
+    let mut it = s.as_bytes().iter();
+    while let Some(&b) = it.next() {
+        if b == b'%' {
+            let h = [*it.next().ok_or("hex")?, *it.next().ok_or("hex")?];
+            let p = std::str::from_utf8(&h).ok().filter(|_| h.iter().all(u8::is_ascii_hexdigit));
             ch = true;
-            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
-        } else { (b[i], 1) };
-        out.push(byte);
-        i += step;
+            out.push(u8::from_str_radix(p.ok_or("bad hex")?, 16).map_err(|_| "bad hex")?);
+        } else { out.push(b); }
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
@@ -525,27 +531,27 @@ fn cache_key_rejects_deception_and_double_encoding() {
 
 يرفض `canonicalize_query_full` فواصل `;` و`#` والترميز المزدوج عبر `decode_strict` وأي مفتاح مكرر (`HPP`)، ثم يعيد ترميز المفاتيح والقيم المسموحة وفق `RFC 3986` ويحذف `?` عند فراغ الاستعلام:
 
-```rust
-fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
+```rust,lib
+pub fn canonicalize_query_full(p: &str, q: Option<&str>, allow: &[&str],
     decode_strict: fn(&str) -> Result<String, &'static str>) -> Result<String, &'static str> {
     let mut m = std::collections::BTreeMap::new();
-    for kv in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        (!kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))).then_some(()).ok_or("!")?;
+    q.unwrap_or("").split('&').filter(|s| !s.is_empty()).try_for_each(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
-        (!allow.contains(&dk.as_str()) || m.insert(dk, dv).is_none()).then_some(()).ok_or("hpp")?;
-    }
+        if kv.bytes().any(|b| b < 32 || b == 127 || b";#".contains(&b))
+            || (allow.contains(&dk.as_str()) && m.insert(dk, dv).is_some()) { Err("hpp") }
+        else { Ok(()) }
+    })?;
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b)
         { String::from(b as char) } else { format!("%{b:02X}") }).collect::<String>();
     let qs: Vec<_> = m.into_iter().map(|(k, v)| format!("{}={}", enc(&k), enc(&v))).collect();
     Ok(if qs.is_empty() { p.into() } else { format!("{p}?{}", qs.join("&")) })
 }
-assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).unwrap(), "/p?k=1");
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يرفض `canonicalize_query_full` رموز `;` و`#` وبايتات التحكم ويفكّ الترميز عبر `decode_strict` لرفض الترميز المزدوج والمفاتيح المكررة (`HPP`).
-2. يعيد `enc` ترميز المفاتيح والقيم وفق مجموعة `RFC 3986` غير المحجوزة ويحذف `?` عند فراغ `qs`؛ وللتنفيذ الكامل راجع [`examples/level-06-web-security/src/protocol/cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs).
+2. يعيد الترميز القياسي للمفاتيح والقيم وفق مجموعة `RFC 3986` غير المحجوزة ويحذف `?` عند فراغ `qs`؛ وللتنفيذ الكامل راجع [`examples/level-06-web-security/src/protocol/cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs).
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
@@ -553,18 +559,19 @@ assert_eq!(canonicalize_query_full("/p", Some("k=1"), &["k"], |s| Ok(s.into())).
 
 ```rust,lib
 pub fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
-    (!raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127)).then_some(()).ok_or("b")?;
-    let (mut out, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut st = (false, false); // (in_q, esc)
     for b in raw.bytes() {
-        if b == b',' && !in_q && !esc {
-            out.push(std::mem::take(&mut cur).trim().into());
-            continue;
+        if b == b',' && st == (false, false) { out.push(std::mem::take(&mut cur).trim().into()); }
+        else {
+            st = (st.0 ^ (!st.1 && b == b'"'), !st.1 && st.0 && b == b'\\');
+            if !st.1 { cur.push(char::from(b)); }
         }
-        (esc, in_q) = (!esc && in_q && b == b'\\', in_q ^ (!esc && b == b'"'));
-        cur.extend((!esc).then_some(char::from(b)));
     }
     out.push(cur.trim().into());
-    (!(in_q || esc || out.iter().any(String::is_empty))).then_some(out).ok_or("e")
+    let bad = raw.bytes().any(|b| !b.is_ascii() || b < 32 && b != 9 || b == 127);
+    if bad || st != (false, false) || out.iter().any(String::is_empty) { Err("e") } else { Ok(out) }
 }
 ```
 

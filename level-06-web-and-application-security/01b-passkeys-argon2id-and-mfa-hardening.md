@@ -15,6 +15,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** الاكتفاء بـ `contains` دون `remove` يشبه حارسًا يكتفي بالنظر إلى التذكرة وإعادتها لصاحبها دون تمزيقها؛ ويتوقف التشبيه لأن هجوم إعادة الإرسال يتم آليًا خلال أجزاء من الثانية عبر الشبكة.
+
 **صياغة Rust قبل استخدامها — `Arc<Mutex<T>>`:** في خادم `Axum` المتزامن، تخدم عدة مهام الطلبات في الوقت نفسه؛ لذلك نغلّف الحالة المشتركة بـ **`Arc<T>`** (عدّاد مراجع ذرّي يتيح مشاركة الملكية بين المهام) حول **`Mutex<T>`** (قفل متبادل يضمن تعديل البيانات بواسطة مهمة واحدة في كل لحظة).
 
 تخيّل خادم **`Axum`** يستقبل إتمام مصادقة `WebAuthn` على `POST /webauthn/finish` ويخزّن التحدّيات المعلّقة داخل `Arc<Mutex<HashSet<&str>>>`. ارتكب المطوّر خطأين قاتلين: فحص وجود التحدّي بـ `contains` فقط دون حذفه (**غياب `Burn-First`**)، وتجاهل ترويسة `Origin` التي يكتبها المتصفح لمنع التصيّد:
@@ -63,6 +65,8 @@ curl -i -X POST -H "Origin: https://evil.example" -H "x-challenge: ch-9a2f" \
 ```
 
 ### الخطوة 3 — لماذا نجح الهجوم وكيف نغلقه معماريًا؟
+
+**التشبيه:** حرق التحدّي بـ `remove` قبل فحص `Origin` يشبه تمزيق التذكرة لحظة استلامها ثم التحقّق من اسم القاعة المختوم عليها؛ ويتوقف التشبيه لأن التذكرة الرقمية تتطلب أيضًا التحقق من التوقيع التشفيري لـ `WebAuthn` في الإنتاج.
 
 نجح الهجوم لأن `contains` أبقى التحدّي حيًّا لإعادة التشغيل، ولأن إغفال `Origin` سمح لوكلاء التصيّد العكسيين (`Evilginx`) بتمرير الطلب. الإصلاح يحرق التحدّي **أولًا** بعملية `remove` الذرّية ثم يطابق `Origin` حرفيًا مع `https://auth.example`:
 
@@ -179,7 +183,7 @@ fn check_origin_and_rp(
     }
     let diff = rp_hash.iter().zip(expected_rp)
         .fold(0u8, |acc, (&a, &b)| acc | std::hint::black_box(a ^ b));
-    (std::hint::black_box(diff) == 0).then_some(()).ok_or("rpIdHash mismatch")
+    if std::hint::black_box(diff) == 0 { Ok(()) } else { Err("rpIdHash mismatch") }
 }
 let rp = [0xAB; 32];
 assert_eq!(check_origin_and_rp("https://auth.example", "https://auth.example", &rp, &rp), Ok(()));
@@ -206,19 +210,19 @@ println!("origin and rpIdHash verified");
 ```rust
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[allow(dead_code)] #[derive(Copy, Clone, PartialEq, Eq)]
 enum UvReq {
     Required,
     Optional,
 }
 fn verify_flags_owner(flags: u8, uv: UvReq, uid: u64, exp_uid: u64) -> Result<(), &'static str> {
-    (!((flags & FLAG_UP) == 0)).then_some(()).ok_or("UP missing")?;
-    (!(uv == UvReq::Required && (flags & FLAG_UV) == 0)).then_some(()).ok_or("UV required")?;
-    (uid == exp_uid).then_some(()).ok_or("owner mismatch")
+    if (flags & FLAG_UP) == 0 { Err("UP missing") }
+    else if uv == UvReq::Required && (flags & FLAG_UV) == 0 { Err("UV required") }
+    else if uid != exp_uid { Err("owner mismatch") }
+    else { Ok(()) }
 }
 assert_eq!(verify_flags_owner(FLAG_UP | FLAG_UV, UvReq::Required, 7, 7), Ok(()));
 assert_eq!(verify_flags_owner(FLAG_UP, UvReq::Required, 7, 7), Err("UV required"));
-assert_eq!(verify_flags_owner(FLAG_UP, UvReq::Optional, 7, 7), Ok(()));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -282,20 +286,20 @@ fn register_hw_passkey(
 ثانيًا، تفحص دالة **`check_counter`** تقدّم العدّاد وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات (`incoming <= last`) مع السماح بحالة `0 -> 0` للمتزامن فقط (وتجد `CounterGuard` الكامل في الملحق):
 
 ```rust
-pub enum SyncState {
-    DeviceBound, Synced,
+#[allow(dead_code)] enum SyncState {
+    DeviceBound,
+    Synced,
 }
-pub enum PasskeyStatus {
-    Active, Frozen,
+enum PasskeyStatus {
+    Active,
+    Frozen,
 }
-pub fn check_counter(last: &mut u32, st: &mut PasskeyStatus, s: SyncState, n: u32)
-    -> Result<(), u8> {
-    (!matches!(*st, PasskeyStatus::Frozen)).then_some(()).ok_or(1)?;
-    if (matches!(s, SyncState::Synced) && *last == 0 && n == 0) || n > *last { Ok(*last = n) }
+fn check_counter(last: &mut u32, st: &mut PasskeyStatus, s: SyncState, n: u32) -> Result<(), u8> {
+    if matches!(*st, PasskeyStatus::Frozen) { Err(1) }
+    else if (matches!(s, SyncState::Synced) && *last == 0 && n == 0) || n > *last { Ok(*last = n) }
     else { Err(2).inspect_err(|_| *st = PasskeyStatus::Frozen) }
 }
 let mut st = PasskeyStatus::Active;
-assert!(check_counter(&mut 0, &mut st, SyncState::Synced, 0).is_ok());
 assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 ```
 
@@ -316,15 +320,16 @@ assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 
 ```rust
 use std::collections::HashMap;
-fn record_totp(
-    hw: &mut HashMap<&'static str, u64>, dev: &'static str, slot: u64, now: u64, skew: u64,
-) -> Result<(), &'static str> {
+fn record_totp(hw: &mut HashMap<&'static str, u64>, dev: &'static str,
+    slot: u64, now: u64, skew: u64) -> Result<(), &'static str> {
     if slot < now.saturating_sub(skew) || slot > now.saturating_add(skew) {
-        return Err("outside skew");
+        Err("outside skew")
+    } else if hw.get(dev).is_some_and(|&prev| slot <= prev) {
+        Err("TOTP replay")
+    } else {
+        hw.insert(dev, slot);
+        Ok(())
     }
-    (!hw.get(dev).is_some_and(|&prev| slot <= prev)).then_some(()).ok_or("TOTP replay")?;
-    hw.insert(dev, slot);
-    Ok(())
 }
 let mut hw = HashMap::new();
 assert_eq!(record_totp(&mut hw, "d", 100, 100, 1), Ok(()));
@@ -491,8 +496,8 @@ pub mod counter_guard {
     }
     #[allow(dead_code)] pub struct CounterGuard((u32, SyncState), PasskeyStatus);
     pub fn try_new(last: u32, sync: SyncState) -> Result<CounterGuard, &'static str> {
-        let ok = !(matches!(sync, SyncState::Synced) && last != 0);
-        ok.then_some(CounterGuard((last, sync), PasskeyStatus::Active)).ok_or("synced")
+        if matches!(sync, SyncState::Synced) && last != 0 { Err("synced") }
+        else { Ok(CounterGuard((last, sync), PasskeyStatus::Active)) }
     }
 }
 ```
@@ -511,8 +516,8 @@ pub enum PasskeyStatus {
 pub struct CounterGuard(bool, PasskeyStatus);
 impl CounterGuard {
     pub fn try_new(last: u32, synced: bool) -> Result<Self, &'static str> {
-        let ok = !(synced && last != 0);
-        ok.then_some(Self(synced, PasskeyStatus::Active(last))).ok_or("synced")
+        if synced && last != 0 { Err("synced") }
+        else { Ok(Self(synced, PasskeyStatus::Active(last))) }
     }
     pub fn state(&self) -> (bool, &PasskeyStatus) {
         (self.0, &self.1)

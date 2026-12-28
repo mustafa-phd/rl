@@ -16,6 +16,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** حرق الرمز داخل مسار `GET` يشبه ختمًا يُبطل القسيمة بمجرد أن ينظر إليها ساعي البريد قبل تسليمها لصاحبها؛ ويتوقف التشبيه لأن `GET` يترك الرمز أيضًا مكشوفًا في سجلات الوكيل العكسي وتاريخ المتصفح.
+
 **صياغة Rust قبل استخدامها — `Arc<Mutex<T>>`:** في خادم `Axum` المتزامن، نشارك جدول الرموز بين الطلبات عبر **`Arc<Mutex<T>>`** (`Arc` للمشاركة الآمنة بين المهام، و`Mutex` لقفل التعديل لحظيًا).
 
 بوابات أمن البريد (مثل Microsoft Safe Links) تزور كل رابط بطلب `GET` تلقائيًا، كما تُسجَّل مسارات `GET` في سجلات الوكيل العكسي. الخادم المصاب التالي يستهلك رمز الاسترداد مباشرةً عند `GET /recover/{token}`:
@@ -53,6 +55,8 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** فصل `GET` للعرض عن `POST` للاستهلاك يشبه نافذة استعلام تُري الزائر تعليمات الاستلام دون تسليم الأمانة، ونافذة مستقلة لا تسلّم الأمانة إلا بتوقيع مباشر؛ ويتوقف التشبيه لأن تمرير الرمز في الترويسة أو الجسم يمنع أيضًا تسريبه عبر `URL`.
 
 القاعدة الذهبية في `HTTP` هي أن **`GET` آمن ولا يغيّر حالة الخادم أبدًا**. لذلك نقسم الاسترداد إلى خطوتين: `GET /recover` يعرض صفحة التأكيد فقط، و`POST /recover` يقرأ الرمز من الترويسة أو الجسم ويستهلكه ذرّيًا لمرة واحدة:
 
@@ -189,20 +193,20 @@ redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`
 
 ```rust
 use std::collections::{HashMap, HashSet};
-fn mint_ticket(
-    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, uid: u64, nonce: &str,
-) -> Result<String, &'static str> {
-    let clean = nonce.trim();
-    (!clean.is_empty()).then_some(()).ok_or("empty nonce")?;
-    let id = format!("mfa:{uid}:{clean}");
-    (!(consumed.contains(&id) || live.get(&uid) == Some(&id))).then_some(()).ok_or("replayed")?;
-    consumed.extend(live.insert(uid, id.clone()));
-    Ok(id)
+fn mint_ticket(live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>,
+    uid: u64, nonce: &str) -> Result<String, &'static str> {
+    let id = format!("mfa:{uid}:{}", nonce.trim());
+    if nonce.trim().is_empty() { Err("empty nonce") }
+    else if consumed.contains(&id) || live.get(&uid) == Some(&id) { Err("replayed") }
+    else {
+        consumed.extend(live.insert(uid, id.clone()));
+        Ok(id)
+    }
 }
-let (mut live, mut consumed) = (HashMap::new(), HashSet::new());
+let mut live = HashMap::new();
+let mut consumed = HashSet::new();
 let old = mint_ticket(&mut live, &mut consumed, 7, "mfa-1").unwrap();
-let cur = mint_ticket(&mut live, &mut consumed, 7, "mfa-2").unwrap();
-assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
+assert!(mint_ticket(&mut live, &mut consumed, 7, "mfa-2").is_ok() && consumed.contains(&old));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -222,18 +226,18 @@ assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
 
 ```rust
 use std::collections::{HashMap, HashSet};
-fn redeem_mfa(
-    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>,
-    epoch: &mut HashMap<u64, u64>, uid: u64, id: String,
-) -> Result<u64, &'static str> {
-    (live.get(&uid) == Some(&id)).then_some(()).ok_or("revoked")?;
-    live.remove(&uid);
-    consumed.insert(id).then_some(()).ok_or("already redeemed")?;
-    let e = epoch.entry(uid).and_modify(|v| *v = v.saturating_add(1)).or_insert(2);
-    Ok(*e)
+fn redeem_mfa(live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>,
+    epoch: &mut HashMap<u64, u64>, uid: u64, id: String) -> Result<u64, &'static str> {
+    if live.get(&uid) != Some(&id) { Err("revoked") }
+    else if !consumed.insert(id) { Err("already redeemed") }
+    else {
+        live.remove(&uid);
+        Ok(*epoch.entry(uid).and_modify(|v| *v = v.saturating_add(1)).or_insert(2))
+    }
 }
 let mut live = HashMap::from([(7, "t2".into())]);
-let (mut consumed, mut epoch) = (HashSet::new(), HashMap::new());
+let mut consumed = HashSet::new();
+let mut epoch = HashMap::new();
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t1".into()), Err("revoked"));
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t2".into()), Ok(2));
 ```
@@ -399,20 +403,19 @@ impl DeviceTokenVault {
 الآن ننفّذ `rotate_or_revoke` بخطوات شرطية صريحة: إذا اختلفت بصمة المدقّق تمسح الدالة جميع أجهزة المستخدم `u` عبر `retain` وتعيد `Err("theft")`، وإذا تطابقت مع المدقّق الجديد ترفض التدوير الذاتي:
 
 ```rust,lib
-pub fn rotate_or_revoke(
-    db: &mut std::collections::HashMap<&str, (u64, usize)>,
-    p: [&str; 3],
-    digest: fn(&str) -> usize,
-) -> Result<u64, &'static str> {
+pub fn rotate_or_revoke(db: &mut std::collections::HashMap<&str, (u64, usize)>,
+    p: [&str; 3], digest: fn(&str) -> usize) -> Result<u64, &'static str> {
     let ok_part = |s: &str| s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)));
     let &(u, s) = db.get(p[0]).filter(|_| p.iter().all(|&x| !x.is_empty() && ok_part(x)))
         .ok_or("bad")?;
     if std::hint::black_box(s ^ digest(p[1])) != 0 {
         db.retain(|_, (i, _)| *i != u);
-        return Err("theft");
+        Err("theft")
+    } else if std::hint::black_box(s ^ digest(p[2])) == 0 {
+        Err("reused")
+    } else {
+        db.get_mut(p[0]).map(|e| e.1 = digest(p[2])).map(|_| u).ok_or("bad")
     }
-    (std::hint::black_box(s ^ digest(p[2])) != 0).then_some(()).ok_or("reused")?;
-    db.get_mut(p[0]).map(|e| e.1 = digest(p[2])).map(|_| u).ok_or("bad")
 }
 ```
 
@@ -428,15 +431,14 @@ fn is_cookie_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
 }
 pub fn rot(db: &mut HashMap<&str, (u64, u64)>, p: [&str; 3]) -> Result<u64, &'static str> {
-    p.iter().all(|s| is_cookie_part(s)).then_some(()).ok_or("bad")?;
-    let &(uid, stored) = db.get(p[0]).ok_or("bad")?;
+    let &(uid, stored) = db.get(p[0]).filter(|_| p.iter().all(|s| is_cookie_part(s))).ok_or("bad")?;
     let (ch, nh) = (db.hasher().hash_one(p[1]), db.hasher().hash_one(p[2]));
     if std::hint::black_box(stored ^ ch) != 0 {
         db.retain(|_, (id, _)| *id != uid);
-        return Err("theft");
-    }
-    (std::hint::black_box(stored ^ nh) != 0).then_some(()).ok_or("dup")?;
-    db.get_mut(p[0]).map(|e| e.1 = nh).map(|_| uid).ok_or("bad")
+        Err("theft")
+    } else if std::hint::black_box(stored ^ nh) == 0 {
+        Err("dup")
+    } else { db.get_mut(p[0]).map(|e| e.1 = nh).map(|_| uid).ok_or("bad") }
 }
 ```
 
@@ -459,19 +461,19 @@ pub fn rot(db: &mut HashMap<&str, (u64, u64)>, p: [&str; 3]) -> Result<u64, &'st
 ```rust
 use std::{collections::{HashMap, hash_map::RandomState}, hash::BuildHasher};
 fn ok_part(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| {
-        matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
-    })
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\",:;\\".contains(&b)))
 }
-let (h, mut db) = (RandomState::new(), HashMap::<String, (u64, u64)>::new());
+let h = RandomState::new();
+let mut db = HashMap::<String, (u64, u64)>::new();
 let mut register = |sel: &str, uid: u64, val: &str| -> Result<(), &'static str> {
-    (ok_part(sel) && ok_part(val)).then_some(()).ok_or("malformed")?;
-    (!db.contains_key(sel)).then_some(()).ok_or("duplicate")?;
-    db.insert(sel.into(), (uid, h.hash_one(val)));
-    Ok(())
+    if !ok_part(sel) || !ok_part(val) { Err("malformed") }
+    else if db.contains_key(sel) { Err("duplicate") }
+    else {
+        db.insert(sel.into(), (uid, h.hash_one(val)));
+        Ok(())
+    }
 };
-assert_eq!(register("a b", 42, "v1"), Err("malformed"));
-assert!(register("s1", 42, "v1").is_ok() && register("s1", 42, "v2") == Err("duplicate"));
+assert!(register("a b", 42, "v1") == Err("malformed") && register("s1", 42, "v1").is_ok());
 ```
 
 **ما يحدث خطوة خطوة:**

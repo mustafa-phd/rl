@@ -10,7 +10,7 @@
 
 **المشكلة:** فحص النص بايتًا تلو الآخر بفرع `if b == b','` يُربك متنبّئ التفرعات في المعالج عند كل فاصلة.
 
-**التشبيه:** فكّر في **`SWAR`** (`SIMD Within A Register`) كـ **ماسح ضوئي يلتقط صورةً لثمانية بايتات دفعةً واحدة داخل سجل `u64` ويضيء مصباحًا لكل فاصلة فقط**: تقفز الحلقة مباشرةً بين المصابيح المضاءة بلا فحص الخانات الفارغة، ويتوقف التشبيه عند الكتل الأعرض من 8 بايتات حيث ننتقل إلى `AVX2`/`NEON`.
+**التشبيه:** فكّر في **`SWAR`** (`SIMD Within A Register`) كـ **ماسح ضوئي يلتقط صورةً لثمانية بايتات دفعةً واحدة داخل سجل `u64` ويضيء مصباحًا لكل فاصلة فقط**: تقفز الحلقة مباشرةً بين المصابيح المضاءة بلا فحص الخانات الفارغة، ويتوقف التشبيه عند الكتل الأعرض من 8 بايتات حيث ننتقل إلى تعليمات المتجهات `AVX2` و`NEON`.
 
 ```rust
 const LO: u64 = 0x0101_0101_0101_0101;
@@ -75,7 +75,8 @@ println!("crlf_bit={}, carry={prev_cr}", crlf.trailing_zeros());
 #![forbid(unsafe_code)]
 let hdrs = b"Host: a\r\nOk: 1\r\n";
 let mut crlf_mask: u16 = (1 << 8) | (1 << 15); // مواضع `\n` بعد `\r`
-let (mut lines, mut start) = (Vec::new(), 0usize);
+let mut lines = Vec::new();
+let mut start = 0usize;
 while crlf_mask != 0 {
     let lf_pos = crlf_mask.trailing_zeros() as usize;
     crlf_mask &= crlf_mask - 1;
@@ -532,9 +533,10 @@ assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 
 تجمع الدالة `crlf_positions` مواضع `\r\n` عبر كتل 8 بايت مع ترحيل `prev_cr` بين الكتل والقفز إلى المواضع المضاءة بـ `trailing_zeros()`:
 
-```rust
-fn crlf_positions(input: &[u8]) -> Vec<usize> {
-    let (mut ends, mut prev_cr) = (Vec::new(), 0u8);
+```rust,lib
+pub fn crlf_positions(input: &[u8]) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut prev_cr = 0u8;
     for (idx, chunk) in input.chunks(8).enumerate() {
         let cr = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\r') << i));
         let lf = chunk.iter().enumerate().fold(0u8, |m, (i, &b)| m | (u8::from(b == b'\n') << i));
@@ -547,7 +549,6 @@ fn crlf_positions(input: &[u8]) -> Vec<usize> {
     }
     ends
 }
-assert_eq!(crlf_positions(b"Host: a\r\nAccept: */*\r\n"), vec![8, 21]);
 ```
 
 **شرح خطوةً بخطوة:**

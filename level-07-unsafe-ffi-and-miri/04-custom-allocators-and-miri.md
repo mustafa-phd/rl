@@ -11,26 +11,26 @@
 **التشبيه:** فكّر في `MaybeUninit<T>` و`Layout` كـ **صندوق شحن فارغ مرفق ببطاقة أبعاد دقيقة**: لا تفتح الصندوق لقراءته قبل وضع البضاعة فيه (`write`)، وعند إعادته للمستودع (`dealloc`) تسلّم البطاقة نفسها تمامًا، ويتوقف التشبيه هنا لأن خطأ الأبعاد لا يرفضه المترجم بل يفسد الكومة بصمت.
 
 ```rust
-use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, mem::MaybeUninit};
+use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, mem::MaybeUninit, ptr::NonNull};
 fn main() {
     let (mut slot, layout) = (MaybeUninit::<u32>::uninit(), Layout::new::<u64>());
     let stack_val = *slot.write(42);
     // SAFETY: `layout` بحجم 8 بايت > 0.
-    let ptr = unsafe { alloc(layout).cast::<u64>() };
-    let false = ptr.is_null() else { handle_alloc_error(layout); };
+    let raw = unsafe { alloc(layout).cast::<u64>() };
+    let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
     // SAFETY: `ptr` غير صفري ومحاذٍ وصالح للكتابة والقراءة ثم التحرير بنفس `layout`.
     unsafe {
         ptr.write(0x1337);
         println!("stack={stack_val}, heap={:#X}", ptr.read());
         // stack=42, heap=0x1337
-        dealloc(ptr.cast(), layout);
+        dealloc(ptr.as_ptr().cast(), layout);
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يهيّئ `slot.write(42)` خانة المكدّس ويعيد مرجعًا آمنًا للقيمة المهيّأة، بينما يصف `Layout::new::<u64>()` الحجم والمحاذاة المطلوبين على الكومة.
-2. يفحص الشرط `ptr.is_null()` فشل التخصيص عبر `handle_alloc_error` بدل التفكيك الأعمى، ثم تكتب `ptr.write(0x1337)` القيمة دون استدعاء `Drop` على ذاكرة عشوائية.
+2. يفحص `NonNull::new(raw)` فشل التخصيص ويستدعي `handle_alloc_error` عند الصفرية بدل التفكيك الأعمى، ثم تكتب `ptr.write(0x1337)` القيمة دون استدعاء `Drop` على ذاكرة عشوائية.
 3. نقرأ القيمة ثم نحرّر الكتلة بالـ `layout` نفسه عبر `dealloc` فتُطبع النتيجة `stack=42, heap=0x1337`؛ والآن نبني كل قاعدة بتدرّج.
 
 ---

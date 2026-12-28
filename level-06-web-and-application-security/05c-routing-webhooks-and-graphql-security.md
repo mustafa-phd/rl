@@ -17,7 +17,9 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
-لنشغّل خادم **`Axum`** يتحقق من بدء مسار العودة بـ `/` ومن غياب `//` و`\` الخام فقط، متجاهلًا `%5c` و`%255c` وعلامة الجدولة `\t` (`%09`) التي يطبّعها المتصفح وفق **WHATWG URL**:
+**التشبيه:** فحص وجود `\` خام فقط دون الترميز النسبي يشبه حارسًا يمنع دخول كلمة محظورة بحروفها الظاهرة بينما يمرّرها مكتوبةً برموز مشفّرة يفكّها المتصفح لاحقًا؛ ويتوقف التشبيه لأن المتصفح يطبّع أيضًا محارف التحكم مثل `\t` (`%09`).
+
+لنشغّل خادم **`Axum`** يتحقق من بدء مسار العودة بـ `/` ومن غياب `//` و`\` الخام فقط، متجاهلًا `%5c` و`%255c` وعلامة الجدولة `\t` (`%09`) التي يطبّعها المتصفح وفق **معيار `WHATWG URL` (محدّد موقع الموارد الموحّد)**:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -51,6 +53,8 @@ curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** حظر الترميزات الخطرة (`%5c`/`%2f`/`%25`/`%09`) مع محارف التحكم يشبه تفتيش الرسالة قبل دخولها ورفض أي رموز مخفية قد تُغيّر وجهتها عند القراءة؛ ويتوقف التشبيه لأن الإنتاج يضيف فكّ ترميز تكراريًا وفحصًا لكل طبقة.
 
 نجح الهجوم لأن النص الخام لا يحوي `\` قبل فك الترميز، كما قد يتسرّب الترميز المزدوج `%255c` أو علامة الجدولة `\t`/`%09` التي يحذفها المتصفح قبل تطبيع `//evil.com`. نرفض `\` وأحرف التحكم و`%5c` و`%2f` و`%25` و`%09`/`%0a`/`%0d` بـ `400 Bad Request`:
 
@@ -314,19 +318,19 @@ pub fn scan_gql_str(mut s: &[u8], delim: &[u8], esc: &[u8]) -> Result<usize, &'s
 
 ```rust,lib
 type Scan = fn(&[u8], &[u8], &[u8]) -> Result<usize, &'static str>;
-pub fn preflight_depth(q: &str, mb: usize, md: usize, f: Scan) -> Result<usize, &'static str> {
-    let (b, mut i, mut d, mut p) = (q.as_bytes(), 0, 0i64, 0);
-    while i < b.len() && b.len() <= mb {
-        match b[i] {
-            b'#' => i += b[i..].iter().take_while(|&&c| !matches!(c, b'\n' | b'\r')).count(),
-            b'"' if b[i..].starts_with(b"\"\"\"") => i += 2 + f(&b[i+3..], b"\"\"\"", b"\\\"\"\"")?,
-            b'"' => i += f(&b[i + 1..], b"\"", &[b'\\'])?,
-            b'{' | b'}' => d += if b[i] == b'{' { 1 } else { -1 },
-            _ => {}
-        }
-        (p, i) = ((d >= 0 && d as usize <= md).then_some(p.max(d)).ok_or("depth")?, i + 1);
+pub fn preflight_depth(b: &[u8], mb: usize, md: usize, f: Scan) -> Result<usize, &'static str> {
+  let mut s = (0usize, 0i64, 0i64);
+  while s.0 < b.len() && b.len() <= mb {
+    match b[s.0] {
+      b'#' => s.0 += b[s.0..].iter().take_while(|&&c| !matches!(c, b'\n' | b'\r')).count(),
+      b'"' if b[s.0..].starts_with(b"\"\"\"") => s.0 += 2 + f(&b[s.0+3..], b"\"\"\"", b"\\\"\"\"")?,
+      b'"' => s.0 += f(&b[s.0 + 1..], b"\"", &[b'\\'])?,
+      b'{' | b'}' => s.1 += if b[s.0] == b'{' { 1 } else { -1 },
+      _ => {}
     }
-    (d == 0 && b.len() <= mb).then_some(p as usize).ok_or("unbalanced")
+    s = (s.0 + 1, s.1, if s.1 >= 0 && s.1 as usize <= md { s.2.max(s.1) } else { return Err("d") });
+  }
+  if s.1 == 0 && b.len() <= mb { Ok(s.2 as usize) } else { Err("unbalanced") }
 }
 ```
 
@@ -351,8 +355,6 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 | **المقاطع الدائرية والماسية** | دورة `A -> B -> A` أو قنبلة ماسية بـ $2^{21}-1$ عقدة | طوبولوجيا خطية `O(V+E)` بمكدس صريح + التكلفة الضربية |
 | **غياب تفويض الحقل** | تفويض `user(id: 5)` فقط ونسيان حماية `salary` | تفويض صريح لكل حقل عبر `ActorContext` و`FieldAuthzPolicy` |
 
----
-
 ## 8. مثال عملي: تفويض كل محلّل حقل بـ `ActorContext` و`FieldAuthzPolicy`
 
 **المشكلة في جملة:** تمرير أعلام خام مثل `is_admin: bool` و`is_owner: bool` إلى دالة تفويض الحقل يسمح بخلط ترتيب المعاملين أو تمرير `true` خطأً، كما أن ترك حقل بلا سياسة يفتحه افتراضيًا.
@@ -363,7 +365,7 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 ```rust,lib
 mod sealed { pub trait S {} }
-pub enum Role {
+#[derive(Copy, Clone)] pub enum Role {
     Member,
     Admin,
 }
@@ -373,7 +375,7 @@ pub const ISSUER: Issuer = Issuer(());
 impl sealed::S for Issuer {}
 pub trait SessionVerifier: sealed::S {
   fn verify(&self, t: &str) -> Option<ActorContext> {
-    (t == "adm").then_some(Role::Admin).or((t == "mem").then_some(Role::Member)).map(ActorContext)
+  [("adm", Role::Admin), ("mem", Role::Member)].iter().find(|p| p.0 == t).map(|p| ActorContext(p.1))
   }
 }
 impl SessionVerifier for Issuer {}
@@ -386,7 +388,7 @@ impl SessionVerifier for Issuer {}
 ثم نوفّر الباني المختوم `Issuer::from_store()` مع `verify(&self, t)` لاستخلاص `ActorContext(u64, Role)` من الرمز المسجّل وحده (`"adm"` أو `"mem"`):
 
 ```rust,lib
-pub enum Role {
+#[derive(Copy, Clone)] pub enum Role {
     Member,
     Admin,
 }
@@ -397,8 +399,8 @@ impl Issuer {
         Self(())
     }
     pub fn verify(&self, t: &str) -> Option<ActorContext> {
-        let (id, r) = if t == "adm" { (1, Role::Admin) } else { (9, Role::Member) };
-        (self.0 == () && matches!(t, "adm" | "mem")).then_some(ActorContext(id, r))
+        [("adm", 1, Role::Admin), ("mem", 9, Role::Member)].iter()
+            .find(|p| p.0 == t).map(|p| ActorContext(p.1, p.2))
     }
 }
 ```
@@ -410,25 +412,25 @@ impl Issuer {
 ثم تُصدر `authz::verify` كائن `ActorContext` المختوم من الرمز وحده، وتفحص `can_read` سياسة الحقل `Option<FieldAuthzPolicy>` بفشل مغلق (`None => false`) مع فحص صريح `a.0.1 == Some(Role::Admin)`:
 
 ```rust,lib
-pub mod authz {
-  #[derive(PartialEq, Eq)] pub enum Role { Admin }
-  #[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
+#[derive(PartialEq, Eq)] pub enum Role { Admin }
+#[derive(Clone, Copy)] pub enum FieldAuthzPolicy {
     Public,
     OwnerOrAdmin,
     AdminOnly,
-  }
-  pub struct ActorContext((u64, Option<Role>));
-  pub fn verify(t: &str) -> Option<ActorContext> {
-    (t=="adm").then_some((1,Some(Role::Admin))).or((t=="mem").then_some((9,None))).map(ActorContext)
-  }
-  pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
+}
+pub struct ActorContext((u64, Option<Role>));
+pub fn verify(t: &str) -> Option<ActorContext> {
+    if t == "adm" { Some(ActorContext((1, Some(Role::Admin)))) }
+    else if t == "mem" { Some(ActorContext((9, None))) }
+    else { None }
+}
+pub fn can_read(a: &ActorContext, p: Option<FieldAuthzPolicy>, o: u64) -> bool {
     p.is_some_and(|f| a.0.1 == Some(Role::Admin) || f as u8 == 0 || f as u8 == 1 && a.0.0 == o)
-  }
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُغلق `mod authz` بناء `ActorContext` خلف `authz::verify(t)` مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}` فلا يمكن تزويره من الخارج.
+1. تُغلق الوحدة بناء `ActorContext` خلف `verify(t)` مع تعداد `FieldAuthzPolicy::{Public, OwnerOrAdmin, AdminOnly}` فلا يمكن تزويره من الخارج.
 2. تقبل `can_read` مرجع `&ActorContext` المختوم و`Option<FieldAuthzPolicy>` بفشل مغلق، فترفض `None` تلقائيًا وتسمح فقط عند تحقق `a.0.1 == Some(Role::Admin)` أو `Public` أو تطابق المالك `a.0.0 == o` مع `OwnerOrAdmin`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
@@ -451,8 +453,6 @@ let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 
 **لماذا يفشل؟** إغلاق حقول `ActorContext` داخل `mod authz` مع سمة `SessionVerifier` المختومة (`mod sealed`) يمنع أي شيفرة خارجية من صكّ هوية `Admin` أو تنفيذ `SessionVerifier` خارج الوحدة.
 
----
-
 ## 9. كبح قنبلة الترقيم المتداخل بالتكلفة الضربية
 
 **المشكلة في جملة:** استعلام `GraphQL` بعمق 2 فقط مثل `users(first: 10000) { posts(first: 10000) }` يمرّ من فحص العمق لكنه يطلب `100,000,000` صف!
@@ -463,7 +463,8 @@ let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 
 ```rust
 fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, &'static str> {
-    let (mut total, mut mult) = (0u64, 1u64);
+    let mut total = 0u64;
+    let mut mult = 1u64;
     for &limit in limits {
         mult = mult.saturating_mul(limit.max(1));
         total = total.saturating_add(mult);
@@ -473,10 +474,8 @@ fn graphql_multiplicative_cost(limits: &[u64], max_cost: u64) -> Result<u64, &'s
     }
     Ok(total)
 }
-assert!(
-    graphql_multiplicative_cost(&[20, 10], 10_000).is_ok()
-        && graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err()
-);
+assert!(graphql_multiplicative_cost(&[20, 10], 10_000).is_ok());
+assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -577,15 +576,15 @@ pub fn safe_relative_redirect(next: &str, dec: fn(&str) -> Option<(String, bool)
     let ok = |s: &str| s.starts_with('/') && !s.starts_with("//")
         && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
         && !s.chars().nth(1).is_some_and(bad);
-    ok(next).then_some(())?;
-    let mut cur = next.to_string();
+    let mut cur = if ok(next) { next.to_string() } else { return None };
     for _ in 0..4 {
         let (d, ch) = dec(&cur)?;
-        let true = ch else { return Some(next); };
-        ok(&d).then_some(())?;
-        cur = d;
+        if !ch {
+            return Some(next);
+        }
+        cur = if ok(&d) { d } else { return None };
     }
-    (!cur.contains('%')).then_some(next)
+    if cur.contains('%') { None } else { Some(next) }
 }
 ```
 
@@ -645,22 +644,22 @@ fn graphql_budget_handles_escapes_block_strings_and_aliases() {
 
 يستخدم `has_cycle` مكدسًا صريحًا (`(node, exit)`) مع مجموعة المسار النشط `vis` لاكتشاف أي دورة (`A -> B -> A`) دون استدعاء عودي يسبّب فيضان المكدس:
 
-```rust
-use std::collections::{HashMap, HashSet};
-fn has_cycle<'a>(root: &'a str, g: &HashMap<&'a str, Vec<&'a str>>) -> bool {
-    let (mut vis, mut done, mut st) = (HashSet::new(), HashSet::new(), vec![(root, false)]);
+```rust,lib
+pub fn has_cycle<'a>(root: &'a str, g: &std::collections::HashMap<&'a str, Vec<&'a str>>) -> bool {
+    let mut vis = std::collections::HashMap::new();
+    let mut st = vec![(root, false)];
     while let Some((n, exit)) = st.pop() {
-        if exit {
-            let _ = (vis.remove(n), done.insert(n));
-        } else if !done.contains(n) {
-            let true = vis.insert(n) else { return true; };
+        if exit { vis.insert(n, true); }
+        else if vis.get(n) == Some(&false) {
+            return true;
+        } else if !vis.contains_key(n) {
+            vis.insert(n, false);
             st.push((n, true));
             st.extend(g.get(n).into_iter().flatten().map(|&c| (c, false)));
         }
     }
     false
 }
-assert!(has_cycle("A", &HashMap::from([("A", vec!["B"]), ("B", vec!["A"])])));
 ```
 
 **ما يحدث خطوة خطوة:**

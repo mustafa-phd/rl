@@ -16,6 +16,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** هذا المعالج يشبه **موظّف شباك يصرف الشيك بمجرّد رؤية توقيعك على الظرف دون التحقّق ممن سلّمه للشباك**؛ **حدّ التشبيه** أن المصادقة بملف تعريف الارتباط تثبت هوية المتصفح لكنها لا تثبت نية المستخدم في طلب عابر للمواقع.
+
 تخيّل خادم **`Axum`** ينفّذ تحويلًا ماليًا على `POST /transfer` اعتمادًا على وجود ملف تعريف ارتباط الجلسة فقط، دون فحص ترويسة `Sec-Fetch-Site` أو `Origin`:
 
 ```rust
@@ -51,6 +53,8 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** قائمة السماح المغلقة لـ `Sec-Fetch-Site` و`Origin` تعمل كـ **حارس بوابة لا يقبل سوى الرسائل القادمة من داخل المبنى نفسه (`same-origin`)**؛ **حدّ التشبيه** أن الطلبات غير المرسلة من متصفح تحتاج حمايةً مكمّلة برمز `CSRF` موقّع.
 
 نحافظ على فحص ملف تعريف الارتباط (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
@@ -379,22 +383,21 @@ for candidate in [
 
 <details><summary>الحل المقترح</summary>
 
-```rust
+```rust,lib
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum EndpointKind {
+pub enum EndpointKind {
     Form,
     JsonApi,
 }
-fn validate_request(origin: Option<&str>, site: Option<&str>, ct: Option<&str>, k: EndpointKind)
-    -> Result<(), &'static str> {
-    (!site.is_some_and(|s| !matches!(s, "same-origin" | "none"))).then_some(()).ok_or("site")?;
-    (origin == Some("https://app.example.com")).then_some(()).ok_or("bad origin")?;
+pub fn validate_request(
+    origin: Option<&str>, site: Option<&str>, ct: Option<&str>, k: EndpointKind,
+) -> Result<(), &'static str> {
     let m = ct.unwrap_or("").split(';').next().unwrap_or("").trim();
-    (k == EndpointKind::Form || m.eq_ignore_ascii_case("application/json")).then_some(()).ok_or("j")
+    if site.is_some_and(|s| !matches!(s, "same-origin" | "none")) { Err("site") }
+    else if origin != Some("https://app.example.com") { Err("bad origin") }
+    else if k != EndpointKind::Form && !m.eq_ignore_ascii_case("application/json") { Err("j") }
+    else { Ok(()) }
 }
-let orig = Some("https://app.example.com");
-assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::Form).is_ok());
-assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::JsonApi).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -428,7 +431,7 @@ assert!(validate_request(orig, Some("same-origin"), None, EndpointKind::JsonApi)
 
 ### 3. `XS-Leaks` و`postMessage` و`Reverse Tabnabbing` وهجمات `localhost`
 
-- **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)**، و **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)**، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
+- **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **سياسة فتح النوافذ عبر الأصول (`Cross-Origin-Opener-Policy: same-origin` — `COOP`)**، و**سياسة الموارد عبر الأصول (`Cross-Origin-Resource-Policy: same-origin` — `CORP`)**، و**سياسة التضمين عبر الأصول (`Cross-Origin-Embedder-Policy: require-corp` — `COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
 - **`postMessage` و`Reverse Tabnabbing`:** مرّر أصلًا صريحًا في `targetOrigin` وافحص `event.origin` حرفيًا في أول سطر؛ وأضف `rel="noopener noreferrer"` على كل رابط `target="_blank"` مع `COOP: same-origin`.
 - **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1`. افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
 

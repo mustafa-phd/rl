@@ -15,6 +15,8 @@
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
+**التشبيه:** منع `".."` الحرفية فقط وقبول أي مسار يبدأ بـ `"/health"` يشبه حارسًا يفتّش عن جملة واحدة بعينها ويغفل عن كتابتها مشفّرةً (`%2e`)؛ ويتوقف التشبيه لأن تجاوز المسار قد يمرّ أيضًا عبر محارف `Unicode Fullwidth` أو التطبيع في الوكيل العكسي.
+
 لنشغّل خادم **`Axum`** يحظر `".."` النصية فقط ويسمح بأي مسار يبدأ بـ `"/health"` — وهو نمط الترقيع السطحي الذي يُكسر بـ `%2e`:
 
 ```rust
@@ -50,6 +52,8 @@ curl -i -H "X-Route-Path: /health/.%2e/metrics" http://127.0.0.1:3000/gate
 ```
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+**التشبيه:** حظر `%2e` و`%2f` واشتراط مطابقة `"/health"` حرفيًا يشبه قائمة سماح مغلقة لا تقبل إلا الاسم الكامل بلا أي ملحقات أو رموز مقنَّعة؛ ويتوقف التشبيه لأن الإنتاج يحتاج أيضًا إلى تطبيع المسار بعد فكّ الترميز النِّسبي الكامل.
 
 سقط الترقيع لأن حظر `..` يتجاهل الترميز الجزئي (`.%2e`) والبادئة تسمح بالعبور اللاحق. نحظر `%2e` و`..` و`%2f` ونشترط مطابقة حرفية لـ `"/health"` بعد فحص ASCII:
 
@@ -207,9 +211,8 @@ struct TlvRecord<'a> {
 fn parse_tlv(frame: &[u8], max_val: usize) -> Result<TlvRecord<'_>, &'static str> {
     let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated header")?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    (!(len > max_val)).then_some(()).ok_or("value exceeds ceiling")?;
-    let value = rest.get(..len).ok_or("length exceeds frame")?;
-    Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value })
+    if len > max_val { Err("value exceeds ceiling") }
+    else { Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value: rest.get(..len).ok_or("len")? }) }
 }
 let r = parse_tlv(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
 assert_eq!((r.tag, r.flags, r.value), (0x2A, 0x03, b"OK".as_slice()));
@@ -268,16 +271,16 @@ impl InflationGuard {
 
 ```rust,lib
 pub struct InflationGuard {
-    max_bytes: u64,
-    max_ratio: u64,
+    limits: (u64, u64),
     compressed: u64,
     expanded: u64,
 }
 impl InflationGuard {
     pub fn record(&mut self, c: u64, e: u64) -> Result<(), &'static str> {
         let (ne, nc) = (self.expanded.saturating_add(e), self.compressed.saturating_add(c));
-        let ok = ne <= self.max_bytes && ne <= nc.max(1).saturating_mul(self.max_ratio);
-        ok.then_some(()).ok_or("ceiling")?;
+        if ne > self.limits.0 || ne > nc.max(1).saturating_mul(self.limits.1) {
+            return Err("ceiling");
+        }
         (self.compressed, self.expanded) = (nc, ne);
         Ok(())
     }
@@ -293,16 +296,15 @@ impl InflationGuard {
 ```rust
 fn record_chunk(mb: u64, mr: u64, c: &mut u64, e: &mut u64, dc: u64, de: u64) -> Result<(), u8> {
     let (ne, nc) = (e.saturating_add(de), c.saturating_add(dc));
-    if ne > mb {
-        return Err(1);
+    if ne > mb { Err(1) }
+    else if ne > nc.max(1).saturating_mul(mr) { Err(2) }
+    else {
+        (*c, *e) = (nc, ne);
+        Ok(())
     }
-    if ne > nc.max(1).saturating_mul(mr) {
-        return Err(2);
-    }
-    (*c, *e) = (nc, ne);
-    Ok(())
 }
-let (mut c, mut e) = (0, 0);
+let mut c = 0;
+let mut e = 0;
 assert_eq!(record_chunk(100, 10, &mut c, &mut e, 5, 40), Ok(()));
 assert_eq!(record_chunk(100, 10, &mut c, &mut e, 1, 50), Err(2));
 assert_eq!(record_chunk(100, 10, &mut c, &mut e, 10, 60), Ok(()));
@@ -411,22 +413,22 @@ println!("allocated_cap={}", v.capacity());
 
 <details><summary>الحل المقترح</summary>
 
-```rust
-fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
-    let (ca, mut has_issue, mut matched) = (ca.trim(), false, false);
-    let false = ca.is_empty() else { return false; };
-    for &(flags, tag, value) in records {
-        let eq = |s: &str| tag.eq_ignore_ascii_case(s);
-        let ok = eq("issue") || eq("issuewild") || eq("iodef") || flags & 0x80 == 0;
-        let true = ok else { return false; };
-        let true = eq("issue") else { continue; };
-        has_issue = true;
-        let iss = value.split(';').next().unwrap_or("").trim();
-        matched |= !iss.is_empty() && iss.eq_ignore_ascii_case(ca);
-    }
-    !has_issue || matched
+```rust,lib
+pub fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
+    let ca = ca.trim();
+    let res = records.iter().try_fold((false, false), |(has, hit), &(fl, tag, val)| {
+        match tag.to_ascii_lowercase().as_str() {
+            "issue" => {
+                let iss = val.split(';').next().unwrap_or("").trim();
+                Some((true, hit || (!iss.is_empty() && iss.eq_ignore_ascii_case(ca))))
+            }
+            "issuewild" | "iodef" => Some((has, hit)),
+            _ if fl & 0x80 != 0 => None,
+            _ => Some((has, hit)),
+        }
+    });
+    !ca.is_empty() && res.is_some_and(|(has, hit)| !has || hit)
 }
-assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -445,10 +447,8 @@ assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 
 ```rust,lib
 pub fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
-    let (lo, mut out) = (raw.to_ascii_lowercase(), Vec::with_capacity(raw.len()));
-    let bad = !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
-        || ["%25","%00","%3f","%23","%2e","%2f","%5c","%3b"].iter().any(|p| lo.contains(p));
-    (!bad).then_some(()).ok_or("bad path")?;
+    let lo = raw.to_ascii_lowercase();
+    let mut out = Vec::with_capacity(raw.len());
     let mut it = lo.bytes();
     while let Some(b) = it.next() {
         out.push(if b == b'%' {
@@ -457,7 +457,9 @@ pub fn decode_ascii_path(raw: &str) -> Result<String, &'static str> {
                 .map(|(a, c)| (a * 16 + c) as u8).filter(|&v| v > 0x20 && v < 0x7f).ok_or("h")?
         } else { b });
     }
-    Ok(String::from_utf8(out).map_err(|_| "utf8")?.to_ascii_lowercase())
+    let bad = !raw.is_ascii() || raw.bytes().any(|b| b <= 32 || b == 127)
+        || ["%25","%00","%3f","%23","%2e","%2f","%5c","%3b"].iter().any(|p| lo.contains(p));
+    String::from_utf8(out).ok().filter(|_| !bad).map(|s| s.to_ascii_lowercase()).ok_or("bad path")
 }
 ```
 
