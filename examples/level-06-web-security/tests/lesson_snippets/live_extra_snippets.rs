@@ -3,14 +3,21 @@ use super::*;
 #[test]
 fn live_extra_l64_escape_html_text_and_js() {
     let l04 = read_l06_lesson("04-injection-xss-file-upload-and-parsing.md");
-    let block = extract_l06_rust_block(&l04, "fn escape_html_text(");
+    let block = extract_l06_rust_block(&l04, "fn encode_for_context(");
     compile_and_run_l06_std_snippet(
-        "live_extra_l64_escape_html_text",
+        "live_extra_l64_encode_for_context",
         &block,
         r##"
         assert_eq!(
-            escape_html_text(r#"<img src=x onerror="alert('1')">&"#),
+            encode_for_context(
+                OutputContext::HtmlText,
+                r#"<img src=x onerror="alert('1')">&"#,
+            ),
             "&lt;img src=x onerror=&quot;alert(&#x27;1&#x27;)&quot;&gt;&amp;"
+        );
+        assert_eq!(
+            encode_for_context(OutputContext::JsString, "a\u{2028}b</script>"),
+            r"a\nb\u003C/script\u003E"
         );
         assert_eq!(escape_js_string("a\u{2028}b</script>"), r"a\nb\u003C/script\u003E");
         "##,
