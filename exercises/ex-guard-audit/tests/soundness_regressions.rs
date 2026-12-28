@@ -374,3 +374,97 @@ fn unified_helpers_resolve_ttl_aliases_and_skip_test_fn_in_ct_helpers() {
         "#[test] fn must be skipped by unified attrs_is_skipped_in_prod, got: {ct_findings:?}"
     );
 }
+
+#[test]
+fn taint_scope_outer_taint_persists_without_corrupting_inner_rollback() {
+    // 1. Unseen outer binding tainted inside an inner block persists after block exit.
+    let unseen_persists = ParsedSource::parse(
+        r#"
+        pub fn unseen_outer_persists(p: *mut u8, cond: bool) {
+            if cond {
+                let inner_only = p;
+                let _ = inner_only;
+                unseen_outer = p;
+            }
+            unsafe { *unseen_outer = 1; }
+        }
+        "#,
+    )
+    .expect("parse unseen_persists");
+    assert!(
+        !audit_safe_raw_ptr_write(&unseen_persists, true).is_empty(),
+        "tainting an unseen outer binding inside in_scope must persist after scope exit"
+    );
+
+    // 2. Regression for latent Vec::insert(0) + truncate(mark) index-shift bug:
+    //    tainting an unseen outer binding inside an inner block must NOT evict
+    //    previously bound outer aliases on scope exit.
+    let outer_preserved = ParsedSource::parse(
+        r#"
+        pub fn outer_alias_survives_unseen_taint(p: *mut u8, cond: bool) {
+            let outer_alias = p;
+            if cond {
+                unseen_outer = p;
+            }
+            unsafe { *outer_alias = 1; }
+        }
+        "#,
+    )
+    .expect("parse outer_preserved");
+    assert!(
+        !audit_safe_raw_ptr_write(&outer_preserved, true).is_empty(),
+        "outer_alias must remain tainted after inner block taints unseen_outer"
+    );
+
+    // 3. Inner-only and shadowed bindings must still roll back cleanly on scope exit.
+    let inner_rolled_back = ParsedSource::parse(
+        r#"
+        pub fn inner_rollback_clean(p: *mut u8, clean: *mut u8, cond: bool) {
+            let mut shadowed = 0usize;
+            if cond {
+                let inner_only = p;
+                let mut shadowed = 0usize;
+                shadowed = p;
+                unseen_outer = p;
+                let _ = (inner_only, shadowed);
+            }
+            let _ = clean;
+            unsafe {
+                let _ = core::ptr::read(&shadowed);
+                let _ = core::ptr::read(&inner_only);
+            }
+        }
+        "#,
+    )
+    .expect("parse inner_rolled_back");
+    assert!(
+        audit_safe_raw_ptr_write(&inner_rolled_back, true).is_empty(),
+        "inner_only and shadowed bindings must roll back after inner block exits"
+    );
+}
+
+#[test]
+fn taint_scope_scales_with_many_bindings_and_nested_scopes() {
+    use std::fmt::Write;
+
+    let mut body = String::from("pub fn many_bindings(p: *mut u8, cond: bool) {\n");
+    for i in 0..256 {
+        let _ = writeln!(body, "    let v{i} = {i}usize;");
+    }
+    body.push_str("    let outer_tainted = p;\n");
+    body.push_str("    if cond {\n");
+    for i in 0..64 {
+        let _ = writeln!(body, "        let s{i} = v{i};");
+    }
+    body.push_str("        outer_unseen = p;\n");
+    body.push_str("    }\n");
+    body.push_str("    unsafe { *outer_tainted = 1; *outer_unseen = 2; }\n");
+    body.push_str("}\n");
+
+    let parsed = ParsedSource::parse(&body).expect("parse scaling sample");
+    let findings = audit_safe_raw_ptr_write(&parsed, true);
+    assert!(
+        !findings.is_empty(),
+        "large scope with 256+ bindings must detect outer taint cleanly"
+    );
+}

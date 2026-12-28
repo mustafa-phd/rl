@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Item, Type, Visibility};
 
-use self::scope::{AliasScope, TypeAliasDef};
+use self::scope::{AliasScope, TypeAliasDef, alias_id};
 use super::{
     attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, strip_raw_ident_str,
     unwrap_type_parens_groups,
@@ -137,7 +137,7 @@ impl<'a> LocalTypeResolver<'a> {
     pub fn resolve_alias_in_scope(&self, name: &str, mod_path: &[String]) -> Option<&Type> {
         self.type_aliases
             .lookup_unqualified(mod_path, name)
-            .map(|(_, def)| def.target.as_ref())
+            .map(|def| def.target.as_ref())
     }
 
     /// يتحقق مما إذا كان النوع المحلي يشتق `#[derive(ZeroizeOnDrop)]`.
@@ -171,11 +171,35 @@ impl<'a> LocalTypeResolver<'a> {
             return None;
         }
         let name = strip_raw_ident(&tp.path.segments[0].ident);
-        let (key, def) = self.type_aliases.lookup_unqualified(&[], &name)?;
+        let def = self.type_aliases.lookup_unqualified(&[], &name)?;
+        let key = alias_id(def).to_string();
         if !visiting.insert(key.clone()) {
             return None;
         }
         Some((key, def.target.as_ref()))
+    }
+
+    fn expand_alias_in_scope<'s>(
+        &'s self,
+        ty: &Type,
+        mod_path: &[String],
+        allow_multi_segment: bool,
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, Cow<'s, Type>)> {
+        let mut active = Vec::new();
+        if !visiting.is_empty() {
+            active.extend(visiting.iter().filter_map(|s| s.parse::<usize>().ok()));
+        }
+        let (id, expanded) = self.type_aliases.expand_alias_type(
+            ty,
+            mod_path,
+            allow_multi_segment,
+            &mut active,
+            0,
+        )?;
+        let key = id.to_string();
+        visiting.insert(key.clone());
+        Some((key, expanded))
     }
 
     /// يفكّ اسمًا مستعارًا محليًا (بما في ذلك استبدال معاملات النوع العام مثل `type MyVec<T> = Vec<T>`).
@@ -195,8 +219,7 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<String>,
     ) -> Option<(String, Cow<'s, Type>)> {
-        self.type_aliases
-            .expand_alias_type(ty, mod_path, false, visiting, 0)
+        self.expand_alias_in_scope(ty, mod_path, false, visiting)
     }
 
     /// نسخة تسمح بمطابقة المقطع الأخير لمسار مؤهَّل (مثل `crate::aliases::TokenResult<String>`).
@@ -215,8 +238,7 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<String>,
     ) -> Option<(String, Cow<'s, Type>)> {
-        self.type_aliases
-            .expand_alias_type(ty, mod_path, true, visiting, 0)
+        self.expand_alias_in_scope(ty, mod_path, true, visiting)
     }
 
     /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية (بما فيها العامة) بأمان

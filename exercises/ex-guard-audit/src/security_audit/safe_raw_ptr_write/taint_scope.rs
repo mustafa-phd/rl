@@ -1,4 +1,6 @@
-//! كدس نطاقات خفيف (`TaintScope`) لتتبّع المعرّفات الملوَّثة بمؤشر خام مع حفظ التلويث عبر خروج الكتل.
+//! نطاق تلويث O(1) مفهرَس مع سجل تراجع (`TaintScope`) لتتبّع المعرّفات الملوَّثة بمؤشر خام مع حفظ التلويث الخارجي عبر خروج الكتل.
+
+use std::collections::HashMap;
 
 use ex_ast_core::ast::collect_pat_idents;
 use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_parens_groups};
@@ -6,30 +8,51 @@ use syn::buffer::Cursor;
 use syn::parse::ParseStream;
 use syn::{Expr, Stmt, UnOp};
 
-/// كدس نطاقات خفيف (Delta / Undo Stack) لتتبّع المعرّفات الملوَّثة بمؤشر خام دون استنساخ خرائط.
+/// خريطة نطاقات O(1) مفهرَسة مع سجل تراجع (`Undo Log`) لتتبّع المعرّفات الملوَّثة دون مسح خطّي أو استنساخ.
 pub(super) struct TaintScope {
-    bindings: Vec<(String, bool)>,
+    intern: HashMap<String, usize>,
+    state: Vec<Option<bool>>,
+    undo: Vec<(usize, Option<bool>)>,
 }
 
 impl TaintScope {
-    pub(super) fn from_params(params: Vec<String>) -> Self {
-        Self {
-            bindings: params.into_iter().map(|p| (p, true)).collect(),
+    fn intern(&mut self, name: String) -> usize {
+        if let Some(&id) = self.intern.get(&name) {
+            return id;
         }
+        let id = self.state.len();
+        self.state.push(None);
+        self.intern.insert(name, id);
+        id
+    }
+
+    pub(super) fn from_params(params: Vec<String>) -> Self {
+        let cap = params.len();
+        let mut scope = Self {
+            intern: HashMap::with_capacity(cap),
+            state: Vec::with_capacity(cap),
+            undo: Vec::new(),
+        };
+        for name in params {
+            let id = scope.intern(name);
+            scope.state[id] = Some(true);
+        }
+        scope
     }
 
     pub(super) fn is_tainted(&self, ident: &str) -> bool {
-        self.bindings
-            .iter()
-            .rev()
-            .find_map(|(k, v)| (k == ident).then_some(*v))
+        self.intern
+            .get(ident)
+            .and_then(|&id| self.state[id])
             .unwrap_or(false)
     }
 
     pub(super) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mark = self.bindings.len();
+        let mark = self.undo.len();
         let out = f(self);
-        self.bindings.truncate(mark);
+        for (id, prev) in self.undo.drain(mark..).rev() {
+            self.state[id] = prev;
+        }
         out
     }
 
@@ -37,7 +60,9 @@ impl TaintScope {
         let mut names = Vec::new();
         collect_pat_idents(pat, &mut names);
         for name in names {
-            self.bindings.push((name, tainted));
+            let id = self.intern(name);
+            let prev = self.state[id].replace(tainted);
+            self.undo.push((id, prev));
         }
     }
 
@@ -68,6 +93,18 @@ impl TaintScope {
         .unwrap_or(false)
     }
 
+    fn stmts_reference_tainted(&self, stmts: &[Stmt], check_macro: bool) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Expr(e, _) => self.expr_references_tainted(e),
+            Stmt::Local(l) => l
+                .init
+                .as_ref()
+                .is_some_and(|i| self.expr_references_tainted(&i.expr)),
+            Stmt::Macro(m) if check_macro => self.macro_has_tainted(&m.mac),
+            _ => false,
+        })
+    }
+
     pub(super) fn expr_references_tainted(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Path(ep) if ep.qself.is_none() => ep
@@ -81,8 +118,11 @@ impl TaintScope {
             | Expr::Cast(syn::ExprCast { expr, .. })
             | Expr::Try(syn::ExprTry { expr, .. })
             | Expr::RawAddr(syn::ExprRawAddr { expr, .. })
-            | Expr::Repeat(syn::ExprRepeat { expr, .. }) => self.expr_references_tainted(expr),
-            Expr::Field(e) => self.expr_references_tainted(&e.base),
+            | Expr::Repeat(syn::ExprRepeat { expr, .. })
+            | Expr::Let(syn::ExprLet { expr, .. }) => self.expr_references_tainted(expr),
+            Expr::Field(syn::ExprField { base, .. }) | Expr::Await(syn::ExprAwait { base, .. }) => {
+                self.expr_references_tainted(base)
+            }
             Expr::Binary(syn::ExprBinary { left, right, .. })
             | Expr::Assign(syn::ExprAssign { left, right, .. }) => {
                 self.expr_references_tainted(left) || self.expr_references_tainted(right)
@@ -113,25 +153,12 @@ impl TaintScope {
             Expr::Macro(em) => self.macro_has_tainted(&em.mac),
             Expr::Block(syn::ExprBlock { block, .. })
             | Expr::Unsafe(syn::ExprUnsafe { block, .. })
-            | Expr::Async(syn::ExprAsync { block, .. }) => block.stmts.iter().any(|s| match s {
-                Stmt::Expr(e, _) => self.expr_references_tainted(e),
-                Stmt::Local(l) => l
-                    .init
-                    .as_ref()
-                    .is_some_and(|i| self.expr_references_tainted(&i.expr)),
-                Stmt::Macro(m) => self.macro_has_tainted(&m.mac),
-                Stmt::Item(_) => false,
-            }),
+            | Expr::Async(syn::ExprAsync { block, .. }) => {
+                self.stmts_reference_tainted(&block.stmts, true)
+            }
             Expr::If(ei) => {
                 self.expr_references_tainted(&ei.cond)
-                    || ei.then_branch.stmts.iter().any(|s| match s {
-                        Stmt::Expr(e, _) => self.expr_references_tainted(e),
-                        Stmt::Local(l) => l
-                            .init
-                            .as_ref()
-                            .is_some_and(|i| self.expr_references_tainted(&i.expr)),
-                        _ => false,
-                    })
+                    || self.stmts_reference_tainted(&ei.then_branch.stmts, false)
                     || ei
                         .else_branch
                         .as_ref()
@@ -144,8 +171,6 @@ impl TaintScope {
                         .iter()
                         .any(|a| self.expr_references_tainted(&a.body))
             }
-            Expr::Await(ea) => self.expr_references_tainted(&ea.base),
-            Expr::Let(el) => self.expr_references_tainted(&el.expr),
             Expr::Closure(ec) => self.expr_references_tainted(&ec.body),
             _ => false,
         }
@@ -166,11 +191,8 @@ impl TaintScope {
     }
 
     fn taint_existing_or_outer(&mut self, name: String) {
-        if let Some((_, tainted)) = self.bindings.iter_mut().rev().find(|(k, _)| k == &name) {
-            *tainted = true;
-        } else {
-            self.bindings.insert(0, (name, true));
-        }
+        let id = self.intern(name);
+        self.state[id] = Some(true);
     }
 
     pub(super) fn mark_assign_lhs_tainted(&mut self, lhs: &Expr) {

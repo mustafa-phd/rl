@@ -192,3 +192,54 @@ fn primitive_alias_first_resolves_generic_aliases_and_rejects_non_matching() {
         &flag_bool, "bool", &resolver
     ));
 }
+
+#[test]
+fn deep_lexical_scope_and_self_nested_pair_alias_resolve_accurately() {
+    let src = r#"
+        type Pair<T> = [T; 2];
+        type Nested = Pair<Pair<u8>>;
+        type Val = u8;
+        mod a {
+            type Val = u16;
+            mod b {
+                mod c {
+                    type Val = u64;
+                }
+            }
+        }
+    "#;
+    let file = syn::parse_file(src).expect("parse");
+    let resolver = LocalTypeResolver::from_file(&file);
+
+    let nested: Type = syn::parse_str("Nested").expect("ty");
+    let mut visiting = HashSet::new();
+    let (k1, step1) = resolver
+        .resolve_alias_type(&nested, &mut visiting)
+        .expect("Nested resolves to Pair<Pair<u8>>");
+    let (k2, step2) = resolver
+        .resolve_alias_type(step1.as_ref(), &mut visiting)
+        .expect("Pair<Pair<u8>> expands cleanly");
+    assert_eq!(step2.to_token_stream().to_string(), "[[u8 ; 2] ; 2]");
+    visiting.remove(&k2);
+    visiting.remove(&k1);
+
+    let val: Type = syn::parse_str("Val").expect("val");
+    let path_a = ["a".to_owned()];
+    let path_ab = ["a".to_owned(), "b".to_owned()];
+    let path_abc = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    let path_missing = ["a".to_owned(), "nonexistent".to_owned(), "c".to_owned()];
+
+    for (scope, expected) in [
+        (&[][..], "u8"),
+        (&path_a[..], "u16"),
+        (&path_ab[..], "u16"),
+        (&path_abc[..], "u64"),
+        (&path_missing[..], "u16"),
+    ] {
+        visiting.clear();
+        let (_, resolved) = resolver
+            .resolve_alias_type_in_scope(&val, scope, &mut visiting)
+            .expect("Val resolves");
+        assert_eq!(resolved.to_token_stream().to_string(), expected);
+    }
+}
