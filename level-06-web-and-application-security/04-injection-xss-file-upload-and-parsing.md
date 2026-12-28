@@ -462,7 +462,7 @@ assert_eq!(crc32_ieee(b"IEND"), 0xAE42_6082);
 assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
 ```
 
-في الإنتاج داخل [`checksum-primitives`](../examples/checksum-primitives/src/lib.rs) يُسرّع جدول البحث المبني وقت الترجمة الحساب وتوفر `Crc32Ieee` (`new` و`update` و`finalize`) فحصًا متدفقًا لمقاطع الصور بلا `unsafe`.
+في الإنتاج داخل [`checksum-primitives`](../examples/checksum-primitives/src/lib.rs) يُسرّع جدول البحث المبني وقت الترجمة الحساب وتوفر `Crc32Ieee` (`new` و`update` و`finalize`) فحصًا متدفقًا لمقاطع الصور بلا `unsafe`، بينما يجمع [`png.rs`](../examples/media-primitives/src/png.rs) فحص `crc32_ieee` وتأطير مقاطع الصورة وحدود الأبعاد وتجريد المقاطع الوصفية.
 
 ## 9. قراءة أبعاد `JPEG` من علامات بداية الإطار (`SOF`) وسقف البكسلات
 
@@ -666,7 +666,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
-- **تجريد بيانات صور JPEG الوصفية:** راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد البيانات الوصفية قبل الحفظ.
+- **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور الويب قبل الحفظ.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 
 ```rust
