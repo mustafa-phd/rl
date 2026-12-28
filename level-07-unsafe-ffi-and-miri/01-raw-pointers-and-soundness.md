@@ -181,26 +181,28 @@ println!("single_slot_ok");
 
 **المشكلة:** كيف نملأ بادئة فقط من مصفوفة مكدّس غير مهيّأة `[MaybeUninit<u8>; 16]` ونعيد `&[u8]` للجزء المهيّأ وحده دون لمس الذيل غير المهيّأ؟
 
-**التشبيه:** تخيّل **صفحة نموذج فيها 16 خانة فارغة**: تملأ أول `n` خانات بالقلم (`slot.write(byte)`) ثم تقصّ شريطًا يغطي الخانات `0..n` فقط (`from_raw_parts`) وتترك بقية الصفحة مغطاة؛ ويتوقف التشبيه هنا لأن Rust تفرض `[const { MaybeUninit::uninit() }; 16]` لبناء المصفوفة دون اشتراط `Copy`.
+**التشبيه:** تخيّل **صفحة نموذج فيها 16 خانة فارغة**: تملأ أول `copy_len` خانات بالقلم (`slot.write(byte)`) ثم تقصّ شريطًا يغطي الخانات `0..copy_len` فقط (`from_raw_parts`) وتترك بقية الصفحة مغطاة؛ ويتوقف التشبيه هنا لأن Rust تفرض `[const { MaybeUninit::uninit() }; 16]` لبناء المصفوفة دون اشتراط `Copy`.
 
 ```rust
 use std::mem::MaybeUninit;
+
 fn fill_prefix<'a>(buf: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a [u8] {
-    let n = buf.len().min(src.len());
-    for (slot, &byte) in buf[..n].iter_mut().zip(&src[..n]) {
+    let copy_len = buf.len().min(src.len());
+    for (slot, &byte) in buf[..copy_len].iter_mut().zip(&src[..copy_len]) {
         slot.write(byte);
     }
-    // SAFETY: الخانات `0..n` كُتبت فيها بايتات `u8` مهيّأة، و`MaybeUninit<u8>`
-    // يطابق تخطيط `u8` (`#[repr(transparent)]`)، ولا نلمس الذيل `n..`.
-    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) }
+    // SAFETY: الخانات `0..copy_len` كُتبت فيها بايتات `u8` مهيّأة، و`MaybeUninit<u8>`
+    // يطابق تخطيط `u8` (`#[repr(transparent)]`)، ولا نلمس الذيل `copy_len..`.
+    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), copy_len) }
 }
+
 let mut stack_buf = [const { MaybeUninit::<u8>::uninit() }; 16];
 let initialized = fill_prefix(&mut stack_buf, b"rust-uninit");
 println!("prefix={}", std::str::from_utf8(initialized).unwrap());
 // prefix=rust-uninit
 ```
 
-تقتصر `from_raw_parts` على البادئة `0..n` التي كُتبت فيها بايتات مهيّأة عبر `slot.write(byte)` وتترك الذيل `n..` غير ملموس؛ وبفضل `[const { MaybeUninit::uninit() }; 16]` تُبنى المصفوفة على المكدّس دون اشتراط `Copy` ودون أي `UB`.
+تقتصر `from_raw_parts` على البادئة `0..copy_len` التي كُتبت فيها بايتات مهيّأة عبر `slot.write(byte)` وتترك الذيل `copy_len..` غير ملموس؛ وبفضل `[const { MaybeUninit::uninit() }; 16]` تُبنى المصفوفة على المكدّس دون اشتراط `Copy` ودون أي `UB`.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت مُفسّر كشف السلوك غير المعرّف **Miri** في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
@@ -211,9 +213,9 @@ println!("prefix={}", std::str::from_utf8(initialized).unwrap());
 
 ```rust
 // ❌ تفكيك مؤشر خام (*const i32) خارج كتلة unsafe
-let x = 42;
-let p: *const i32 = &x;
-println!("{}", *p); // خطأ ترجمة E0133: dereference of raw pointer is unsafe
+let value = 42;
+let raw_ptr: *const i32 = &value;
+println!("{}", *raw_ptr); // خطأ ترجمة E0133: dereference of raw pointer is unsafe
 ```
 
 **لماذا يفشل؟** قد يكون المؤشّر الخام `null` أو معلّقًا أو غير محاذٍ؛ لذلك يجبرك المترجم على حصر التفكيك داخل `unsafe` مع تعليق `// SAFETY:` يثبت صلاحيته.
@@ -261,11 +263,11 @@ println!("first={:#X}", slice[0]);
 use std::mem::size_of;
 use std::ptr::{self, NonNull};
 
-let p: *const i32 = ptr::null();
+let null_ptr: *const i32 = ptr::null();
 let opt: Option<NonNull<i32>> = NonNull::new(ptr::null_mut());
 println!(
     "is_null={} | opt_is_none={} | same_size={}",
-    p.is_null(),
+    null_ptr.is_null(),
     opt.is_none(),
     size_of::<Option<NonNull<i32>>>() == size_of::<*mut i32>()
 );
@@ -406,15 +408,15 @@ println!("empty={}", empty.len());
 <!-- verify: uncoded-compile-fail -->
 ```rust
 // ❌ *mut T غير متغاير (Invariant): لا يجوز تقليص *mut &'static str إلى *mut &'a str
-fn shrink_raw_mut<'a>(p: *mut &'static str) -> *mut &'a str {
-    p // خطأ ترجمة: lifetime may not live long enough
+fn shrink_raw_mut<'a>(raw_ptr: *mut &'static str) -> *mut &'a str {
+    raw_ptr // خطأ ترجمة: lifetime may not live long enough
 }
 
-let mut s: &'static str = "static";
-let _p = shrink_raw_mut(&raw mut s);
+let mut static_text: &'static str = "static";
+let _shrunk = shrink_raw_mut(&raw mut static_text);
 ```
 
-**لماذا يفشل؟** لو سمح المترجم بتقليص `*mut &'static str` إلى `*mut &'a str`، لأمكن الكتابة عبر المؤشّر بمرجع محلي قصير العمر داخل المتغيّر الساكن `s`، مما يولّد **استخدامًا بعد التحرير (`UAF`)** فور خروج المرجع المحلي من النطاق.
+**لماذا يفشل؟** لو سمح المترجم بتقليص `*mut &'static str` إلى `*mut &'a str`، لأمكن الكتابة عبر المؤشّر بمرجع محلي قصير العمر داخل المتغيّر الساكن `static_text`، مما يولّد **استخدامًا بعد التحرير (`UAF`)** فور خروج المرجع المحلي من النطاق.
 
 ### 3. مخطط الفجوة الصفرية (`NPO`) ودورة حياة `MaybeUninit<T>`
 

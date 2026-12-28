@@ -147,17 +147,17 @@ assert_eq!(combine_masks_buggy(lo32, hi32), 1u64 << 31); // يفشل لأن ال
 
 ```rust
 // ❌ [runtime] صيغة Mycroft تنتج إيجابية كاذبة على `target ^ 1` بعد أي بايت مطابق
-fn mycroft_eq_mask(w: u64, target: u8) -> u8 {
+fn mycroft_eq_mask(word: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
-    let x = w ^ (LO * u64::from(target));
-    let z = x.wrapping_sub(LO) & !x & HI; // يستلف 1 من البايت التالي عند x[i] == 0
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+    let diff = word ^ (LO * u64::from(target));
+    let zero_mask = diff.wrapping_sub(LO) & !diff & HI; // يستلف 1 من البايت التالي عند diff[i] == 0
+    (zero_mask.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
 
-let w = u64::from_le_bytes(*b"[1,-2]  ");
+let word = u64::from_le_bytes(*b"[1,-2]  ");
 // المتوقع البت 2 فقط (`,`) = 0b0000_0100، لكن Mycroft تضيء البت 3 (`-`) أيضًا = 0b0000_1100!
-assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
+assert_eq!(mycroft_eq_mask(word, b','), 0b0000_0100);
 ```
 
 **لماذا يفشل؟** طرح `0x01` من البايت المطابق `,` (الذي أصبح `0x00` بعد `XOR`) يستلف `1` من البايت المجاور `-` (الذي يساوي `0x01` لأنه `',' ^ 1`)، فيتحوّل `-` إلى صفر أيضًا ويضيء البت 3 خطأً!
@@ -186,19 +186,26 @@ assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 #[allow(dead_code)]
 fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
     use std::arch::x86_64::*;
-    let lo_t = _mm256_setr_epi8(0,0,0,0,0,0,0,0,0,0,2,1,4,1,0,0, 0,0,0,0,0,0,0,0,0,0,2,1,4,1,0,0);
-    let hi_t = _mm256_setr_epi8(0,0,4,2,0,1,0,1,0,0,0,0,0,0,0,0, 0,0,4,2,0,1,0,1,0,0,0,0,0,0,0,0);
-    let m0f = _mm256_set1_epi8(0x0F);
+    let lo_table = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 4, 1, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 4, 1, 0, 0,
+    );
+    let hi_table = _mm256_setr_epi8(
+        0, 0, 4, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 4, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let nibble_mask = _mm256_set1_epi8(0x0F);
     // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
-    let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
-    let lo = _mm256_shuffle_epi8(lo_t, _mm256_and_si256(v, m0f));
-    let hi = _mm256_shuffle_epi8(hi_t, _mm256_and_si256(_mm256_srli_epi16(v, 4), m0f));
+    let chunk = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
+    let lo = _mm256_shuffle_epi8(lo_table, _mm256_and_si256(chunk, nibble_mask));
+    let hi_nibbles = _mm256_and_si256(_mm256_srli_epi16(chunk, 4), nibble_mask);
+    let hi = _mm256_shuffle_epi8(hi_table, hi_nibbles);
     let zero = _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256());
     !(_mm256_movemask_epi8(zero) as u32)
 }
 ```
 
-يستخرج القناع `0x0F` النصفَين السفلي والعلوي لكل بايت من الـ 32 بايت، وتُقاطِع `_mm256_shuffle_epi8` نتيجتَي `lo_t` و`hi_t` بـ `AND` بحيث يبقى أي بايت هيكلي غير صفري؛ ثم يضغط `_mm256_movemask_epi8` مع التحويل الآمن `as u32` والعكس `!` النتيجةَ في قناع 32-بت واحد.
+يستخرج القناع `0x0F` النصفَين السفلي والعلوي لكل بايت من الـ 32 بايت، وتُقاطِع `_mm256_shuffle_epi8` نتيجتَي `lo_table` و`hi_table` بـ `AND` بحيث يبقى أي بايت هيكلي غير صفري؛ ثم يضغط `_mm256_movemask_epi8` مع التحويل الآمن `as u32` والعكس `!` النتيجةَ في قناع 32-بت واحد.
 
 للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
@@ -251,7 +258,8 @@ fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
 
 let mut carry = 0u64;
 let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry); // 3 شرطات `\\\` عند الحد 64
-assert_eq!((carry, compute_escaped_mask_u64(1, &mut carry)), (1, 0b1));
+assert_eq!(carry, 1);
+assert_eq!(compute_escaped_mask_u64(1, &mut carry), 0b1);
 ```
 
 يُحيّد `bs_mask & !prev` البت 0 إن كان مُهرَّبًا من الكتلة السابقة، ويُطلق الجمع مع البدايات الزوجية والفردية انتشار الحمل ليضيء البايت التالي لكل سلسلة فردية الطول فقط، بينما يرحّل `odd_overflow` حالة ثلاث شرطات عند `61..=63` إلى البت 0 من الكتلة التالية (`0b1`).
@@ -281,12 +289,14 @@ $$
 
 ```rust
 #![forbid(unsafe_code)]
-fn prefix_xor_u64(mut m: u64) -> u64 {
+
+fn prefix_xor_u64(mut mask: u64) -> u64 {
     for shift in [1, 2, 4, 8, 16, 32] {
-        m ^= m << shift;
+        mask ^= mask << shift;
     }
-    m
+    mask
 }
+
 let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60);
 let prev = 0u64;
 let mask = prefix_xor_u64(quotes) ^ prev;

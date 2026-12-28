@@ -4,36 +4,55 @@
 
 لذلك يفرض **التشفير ما بعد الكمّي (`PQC` — Post-Quantum Cryptography)** الانتقال اليوم إلى تبادل مفاتيح هجين (`X25519 + ML-KEM-768`) وتوقيعات **`ML-DSA`** (التوقيع الرقمي الشبكي — *Module-Lattice-Based Digital Signature Algorithm*) و **`SLH-DSA`** (التوقيع بالتجزئة عديم الحالة — *Stateless Hash-Based Digital Signature Algorithm*).
 
+> **حدود الملكية والترابط المنهجي:**
+> - **نطاق `9.3`:** بدائيات التشفير ما بعد الكمّي وفق **معايير المعالجة الفيدرالية للمعلومات (`NIST FIPS 203/204/205`)** (`ML-KEM-768` و`ML-DSA-65` و`SLH-DSA`) والمُجمِّع الهجين (`X25519 + ML-KEM-768`) وفحوصات المعاملات القياسية وتصفير الأسرار.
+> - **نشر `TLS 1.3` الهجين والأنفاق المشفّرة (`WireGuard` و`IPsec` و`WARP`):** مرجعها الشبكي العملي في [الدرس 20.5: أمان طبقة النقل، التشفير ما بعد الكمّي، والأنفاق المشفّرة](../level-20-network-edge-and-protocols/05-tls-pqc-and-tunnels.md).
+
 **خريطة الدرس:** تشغيل جولة تغليف `ML-KEM-768` ← خوارزميتا شور وغروفر وخطر احصد الآن وفُكّ لاحقًا (`HNDL`) ← التعلّم مع الخطأ (`LWE`) ← التحويل النظري العددي (`NTT`) ← أخذ العينات بالرفض في `ML-DSA` ← التوقيعات بالتجزئة (`SLH-DSA`) ← جدول الأحجام المعيارية (`FIPS 203/204/205`) ← المُجمِّع الهجين (`X25519 + ML-KEM-768`) ← فرض الأطوال وتأطير نص المصافحة ← توقيع `ML-DSA-65` ← ملحق التحصين الإنتاجي.
 
 ## برنامجك الأول: جولة تغليف وفكّ تغليف `ML-KEM-768`
 
 **المشكلة:** كيف يتفق طرفان على مفتاح جلسة مشترك (`32` بايتًا) عبر قناة عامة بحيث يعجز حتى الحاسوب الكمّي المستقبلي عن استرجاعه؟
 
-**التشبيه:** **آلية تغليف المفاتيح (`KEM` — Key Encapsulation Mechanism)** القياسية **`ML-KEM-768`** (*Module-Lattice-Based KEM* وفق معيار **المعهد الوطني للمعايير والتكنولوجيا `NIST FIPS 203`**) تشبه **قفلًا مفتوحًا (`ek`) ترسله لصديقك**: يضع صديقك مفتاحًا عشوائيًا داخل صندوق ويُغلقه بقفلك فيُنتج الطرد المغلّف (`ct` بطول `1,088` بايتًا)، ولا يفتحه إلا مفتاحك الخاص (`dk`).
+**التشبيه:** **آلية تغليف المفاتيح (`KEM` — Key Encapsulation Mechanism)** القياسية **`ML-KEM-768`** (*Module-Lattice-Based KEM* وفق معيار **المعهد الوطني للمعايير والتكنولوجيا `NIST FIPS 203`**) تشبه **قفلًا مفتوحًا (`encapsulation_key`) ترسله لصديقك**: يضع صديقك مفتاحًا عشوائيًا داخل صندوق ويُغلقه بقفلك فيُنتج الطرد المغلّف (`ciphertext` بطول `1,088` بايتًا)، ولا يفتحه إلا مفتاحك الخاص (`decapsulation_key`).
 
 ويتوقف التشبيه لأن الصندوق في `ML-KEM` لا يحمل رسالة تختارها أنت، بل يولّد سرًّا مشتركًا عشوائيًا (`32` بايتًا) مباشرةً.
 
 ```rust
 // [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و subtle و zeroize (1.9)]
-use ml_kem::{MlKem768, kem::{Decapsulate, Encapsulate, Kem}};
-use {subtle::ConstantTimeEq, zeroize::Zeroizing};
-fn main() -> Result<(), &'static str> {
-    let (dk, ek) = MlKem768::generate_keypair();
-    let (ct, sender_ss) = ek.encapsulate();
-    let s_ss = Zeroizing::new(sender_ss);
-    let r_ss = Zeroizing::new(dk.decapsulate(&ct));
-    println!("ct_len={} ss_len={}", ct.as_slice().len(), s_ss.as_slice().len());
+use ml_kem::{
+    MlKem768,
+    kem::{Decapsulate, Encapsulate, Kem},
+};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KemRoundError {
+    SharedSecretMismatch,
+}
+
+fn main() -> Result<(), KemRoundError> {
+    let (decapsulation_key, encapsulation_key) = MlKem768::generate_keypair();
+    let (ciphertext, sender_shared) = encapsulation_key.encapsulate();
+    let sender_secret = Zeroizing::new(sender_shared);
+    let receiver_secret = Zeroizing::new(decapsulation_key.decapsulate(&ciphertext));
+    println!(
+        "ct_len={} ss_len={}",
+        ciphertext.as_slice().len(),
+        sender_secret.as_slice().len(),
+    );
     // ct_len=1088 ss_len=32
-    if bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice())) {
+    let secrets_match = sender_secret.as_slice().ct_eq(receiver_secret.as_slice());
+    if bool::from(secrets_match) {
         Ok(())
     } else {
-        Err("mismatch")
+        Err(KemRoundError::SharedSecretMismatch)
     }
 }
 ```
 
-**كيف يلتقي الطرفان على سرّ مشترك واحد؟** يولّد المستلم `(dk, ek)` ويغلّف المرسل سرًّا في `ct` (`1,088` بايتًا) عبر `ek.encapsulate()`، ثم يفكّ المستلم تغليفه عبر `dk.decapsulate(&ct)` مع تغليف السرّين في `Zeroizing` ومقارنتهما بزمن ثابت (`ct_eq`).
+**كيف يلتقي الطرفان على سرّ مشترك واحد؟** يولّد المستلم `(decapsulation_key, encapsulation_key)` ويغلّف المرسل سرًّا في `ciphertext` (`1,088` بايتًا) عبر `encapsulate()`، ثم يفكّ المستلم تغليفه عبر `decapsulate(&ciphertext)` مع تغليف السرّين في `Zeroizing` ومقارنتهما بزمن ثابت (`ct_eq`) وإرجاع `KemRoundError::SharedSecretMismatch` عند أي اختلاف.
 
 ---
 
@@ -91,14 +110,16 @@ println!("hndl_urgent={}", hndl_urgent_today(10, 3, 12));
 ```rust
 const TOY_Q: i32 = 17;
 
-fn lwe_public_b(a: [[i32; 2]; 2], s: [i32; 2], e: [i32; 2]) -> [i32; 2] {
-    let row = |r: [i32; 2], err: i32| (r[0] * s[0] + r[1] * s[1] + err).rem_euclid(TOY_Q);
-    [row(a[0], e[0]), row(a[1], e[1])]
+fn lwe_public_b(matrix_a: [[i32; 2]; 2], secret: [i32; 2], error: [i32; 2]) -> [i32; 2] {
+    let row_dot = |row: [i32; 2], err: i32| {
+        (row[0] * secret[0] + row[1] * secret[1] + err).rem_euclid(TOY_Q)
+    };
+    [row_dot(matrix_a[0], error[0]), row_dot(matrix_a[1], error[1])]
 }
 
-let b = lwe_public_b([[3, 5], [7, 2]], [4, 6], [1, -1]);
-assert_eq!(b, [9, 5]);
-println!("lwe_b={b:?}");
+let public_b = lwe_public_b([[3, 5], [7, 2]], [4, 6], [1, -1]);
+assert_eq!(public_b, [9, 5]);
+println!("lwe_b={public_b:?}");
 // lwe_b=[9, 5]
 ```
 
@@ -252,7 +273,7 @@ println!("client_share={client_share}B server_share={server_share}B");
                           |                           v
                           |         +----------------------------------------+
                           |         | Expand info (u64 BE Length-Prefixed):  |
-                          |         | ROLE_PINNED_TAG || suite_id (u16)      |
+                          |         | ROLE_PINNED_EXPAND_TAG || suite_id (u16) |
                           |         | || len(pk_init) || pk_init             |
                           |         | || len(pk_resp) || pk_resp             |
                           |         | || len(ct) || ct || len(ctx) || ctx    |
@@ -375,22 +396,27 @@ let _ = combine_hybrid(&mlkem_ss, &x25519_ss);
 use ml_dsa::common::getrandom::SysRng;
 use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
 
-pub fn sign_and_verify_release() -> Result<(), &'static str> {
-    let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
-    let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
-    let vk = expanded.verifying_key();
-    let msg = b"release-manifest-v1";
-    let ctx = b"firmware-sign-v1";
-    let sig = expanded
-        .sign_randomized(msg, ctx, &mut SysRng)
-        .map_err(|_| "ml-dsa signing failed")?;
-    assert!(vk.verify_with_context(msg, ctx, &sig));
-    assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlDsaSignError {
+    SigningFailed,
+}
+
+pub fn sign_and_verify_release() -> Result<(), MlDsaSignError> {
+    let signing_key = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
+    let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(signing_key.as_seed());
+    let verifying_key = expanded.verifying_key();
+    let message = b"release-manifest-v1";
+    let context = b"firmware-sign-v1";
+    let signature = expanded
+        .sign_randomized(message, context, &mut SysRng)
+        .map_err(|_| MlDsaSignError::SigningFailed)?;
+    assert!(verifying_key.verify_with_context(message, context, &signature));
+    assert!(!verifying_key.verify_with_context(message, b"other-context", &signature));
     Ok(())
 }
 ```
 
-**كيف يحمي التوقيع بالسياق والوضع المُحصَّن (`Hedged`)؟** يصفّر `SigningKey::<MlDsa65>` نفسه عبر `ZeroizeOnDrop`، وتمزج `sign_randomized` عشوائية `SysRng` لصدّ حقن الأعطال مع سياق `ctx` (`<= 255` بايتًا) فترفض `verify_with_context` أي سياق مختلف فورًا.
+**كيف يحمي التوقيع بالسياق والوضع المُحصَّن (`Hedged`)؟** يصفّر `SigningKey::<MlDsa65>` نفسه عبر `ZeroizeOnDrop`، وتمزج `sign_randomized` عشوائية `SysRng` لصدّ حقن الأعطال مع سياق `context` (`<= 255` بايتًا) فترفض `verify_with_context` أي سياق مختلف فورًا.
 
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs) و [`src/pqc/ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` و `fips_param_sizes` و `hybrid_x25519_mlkem768_fits_mtu` في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
@@ -433,30 +459,40 @@ println!(
 
 ## تحدي
 
-اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) مع `accept(&self) -> Result<(), &'static str>` لرفض أي تخفيض (`"pqc downgrade rejected"`) عند `require_pqc == true` واشتراط `x25519_ok` دائمًا.
+اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) وتعداد الخطأ `HybridPolicyError` مع دالة `accept(&self) -> Result<(), HybridPolicyError>` لرفض أي تخفيض (`HybridPolicyError::PqcDowngradeRejected`) عند `require_pqc == true` واشتراط `x25519_ok` دائمًا (`HybridPolicyError::IncompleteHybridHandshake`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust,lib
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HybridPolicyError {
+    PqcDowngradeRejected,
+    IncompleteHybridHandshake,
+}
+
 pub struct HybridPolicy {
     pub suite_id: u16,
     pub x25519_ok: bool,
     pub mlkem_ok: bool,
     pub require_pqc: bool,
 }
+
 impl HybridPolicy {
-    pub fn accept(&self) -> Result<(), &'static str> {
-        match (self.require_pqc, self.mlkem_ok && self.suite_id == 0x11EC, self.x25519_ok) {
-            (true, false, _) => Err("pqc downgrade rejected"),
-            (_, _, false) => Err("incomplete hybrid handshake"),
-            _ => Ok(()),
+    pub fn accept(&self) -> Result<(), HybridPolicyError> {
+        let pqc_verified = self.mlkem_ok && self.suite_id == 0x11EC;
+        if self.require_pqc && !pqc_verified {
+            return Err(HybridPolicyError::PqcDowngradeRejected);
         }
+        if !self.x25519_ok {
+            return Err(HybridPolicyError::IncompleteHybridHandshake);
+        }
+        Ok(())
     }
 }
 ```
 
-**كيف تمنع `HybridPolicy::accept` هجمات التخفيض؟** ترفض أي تخفيض لغير الحزمة `0x11EC` أو غياب `mlkem_ok` عند تفعيل `require_pqc`، وتشترط نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة ناقصة.
+**كيف تمنع `HybridPolicy::accept` هجمات التخفيض؟** ترفض أي تخفيض لغير الحزمة `0x11EC` أو غياب `mlkem_ok` عند تفعيل `require_pqc` عبر `HybridPolicyError::PqcDowngradeRejected`، وتشترط نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة ناقصة.
 
 </details>
 
@@ -474,41 +510,61 @@ impl HybridPolicy {
 
 ```rust
 // [خارجي: يتطلب ml-kem (0.3) و subtle و zeroize]
-use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
-use {subtle::ConstantTimeEq, zeroize::Zeroizing};
-pub fn run_mlkem768_round() -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
-    let (dk, ek) = MlKem768::generate_keypair();
-    let (ct, s_ss) = ek.encapsulate();
-    let s_ss = Zeroizing::new(s_ss);
-    let r_ss = Zeroizing::new(dk.decapsulate(&ct));
-    let ok = s_ss.as_slice().ct_eq(r_ss.as_slice()) & !s_ss.as_slice().ct_eq(&[0; 32]);
-    if !bool::from(ok) {
-        return Err("bad ML-KEM or zero secret");
+use ml_kem::{
+    MlKem768,
+    kem::{Decapsulate, Encapsulate, Kem},
+};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlKemRoundError {
+    SecretMismatchOrZero,
+}
+
+pub fn run_mlkem768_round() -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), MlKemRoundError> {
+    let (decapsulation_key, encapsulation_key) = MlKem768::generate_keypair();
+    let (ciphertext, sender_shared) = encapsulation_key.encapsulate();
+    let sender_secret = Zeroizing::new(sender_shared);
+    let receiver_secret = Zeroizing::new(decapsulation_key.decapsulate(&ciphertext));
+    let matched = sender_secret.as_slice().ct_eq(receiver_secret.as_slice());
+    let non_zero = !sender_secret.as_slice().ct_eq(&[0u8; 32]);
+    if !bool::from(matched & non_zero) {
+        return Err(MlKemRoundError::SecretMismatchOrZero);
     }
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(s_ss.as_slice());
-    Ok((ct.as_slice().to_vec(), out))
+    let mut shared_out = Zeroizing::new([0u8; 32]);
+    shared_out.copy_from_slice(sender_secret.as_slice());
+    Ok((ciphertext.as_slice().to_vec(), shared_out))
 }
 ```
 
-**لماذا تُغلَّف الأسرار بـ `Zeroizing` وتُقارن بـ `ct_eq`؟** تضمن `run_mlkem768_round` مسح السرَّين الوسيطَين تلقائيًا عند الإسقاط، وتتحقّق بزمن ثابت من تطابق السرّ المفكوك وعدم صفريته قبل إعادته مع `ct`.
+**لماذا تُغلَّف الأسرار بـ `Zeroizing` وتُقارن بـ `ct_eq`؟** تضمن `run_mlkem768_round` مسح السرَّين الوسيطَين تلقائيًا عند الإسقاط، وتتحقّق بزمن ثابت من تطابق السرّ المفكوك وعدم صفريته وإلا تعيد `MlKemRoundError::SecretMismatchOrZero` قبل تسليم `ciphertext`.
 
 بعد الحصول على السرّ ما بعد الكمّي، ننتقل إلى `build_hybrid_ikm` لدمج سرّ `X25519` مع سرّ `ML-KEM-768` وتجميع **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>` بعد رفض أي سرّ صفري بزمن ثابت:
 
 ```rust
 // [خارجي: يتطلب subtle و zeroize و secret-primitives]
-use {secret_primitives::SecretKeyBytes, subtle::ConstantTimeEq, zeroize::Zeroizing};
+use secret_primitives::SecretKeyBytes;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HybridIkmError {
+    ZeroSharedSecret,
+}
+
 pub fn build_hybrid_ikm(
-    cl: &SecretKeyBytes<32>,
-    pqc: &[u8; 32],
-) -> Result<Zeroizing<[u8; 64]>, &'static str> {
-    let any_zero = cl.as_bytes().ct_eq(&[0; 32]) | pqc.ct_eq(&[0; 32]);
-    if bool::from(any_zero) {
-        return Err("zero secret");
+    classical_secret: &SecretKeyBytes<32>,
+    pqc_secret: &[u8; 32],
+) -> Result<Zeroizing<[u8; 64]>, HybridIkmError> {
+    let classical_zero = classical_secret.as_bytes().ct_eq(&[0u8; 32]);
+    let pqc_zero = pqc_secret.ct_eq(&[0u8; 32]);
+    if bool::from(classical_zero | pqc_zero) {
+        return Err(HybridIkmError::ZeroSharedSecret);
     }
     let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(cl.as_bytes());
-    ikm[32..].copy_from_slice(pqc);
+    ikm[..32].copy_from_slice(classical_secret.as_bytes());
+    ikm[32..].copy_from_slice(pqc_secret);
     Ok(ikm)
 }
 ```

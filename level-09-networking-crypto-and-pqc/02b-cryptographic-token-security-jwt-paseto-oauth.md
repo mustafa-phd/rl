@@ -38,8 +38,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT` وبروتوكول التفويض `OAuth`.
 - **التنفيذ والمختبر:** استكشف التنفيذ الكامل في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/))، وطبّق تمارين البداية في [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs).
 
----
-
 ## 1. صيغة النقل الشبكية لـ `JOSE` (`JWT` / `JWS` / `JWE`) وتثبيت الخوارزمية
 
 **المشكلة:** يخلط كثيرون ضمن **`JOSE`** بين **رمز ويب JSON (`JWT` — JSON Web Token)** الموقَّع (`JWS`) والمشفَّر (`JWE`)، ويثقون بحقل `alg` غير الموثوق فتُفتح هجمات `alg: none` وخلط المفاتيح.
@@ -87,8 +85,6 @@ let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
 
 **لماذا يفشل وقت الترجمة؟** لأن `RsaPublicKey` و `HmacSecretKey` نوعان مستقلان رغم أن كلاهما يغلّف `[u8; 32]`؛ فيُصدر المترجم `E0308` ويمنع هجوم خلط الخوارزمية (`RS256 -> HS256`) قبل تشغيل الخادم.
 
----
-
 ## مثال عملي: عزل المفاتيح وحلّ `KeyResolver` المثبّت
 
 **المشكلة:** حتى لو رفضت `alg: none`، ماذا لو أشار `kid` (معرّف المفتاح) في ترويسة `EdDSA` إلى مفتاح `HS256` قديم داخل مخزن المفاتيح؟
@@ -96,25 +92,38 @@ let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
 **التشبيه:** `KeyResolver` يشبه **أمين مخزن يطابق رقم الخانة (`kid`) مع نوع الأداة المطلوبة قبل تسليمها**: إذا طلبت مفتاحًا عامًا (`EdDSA`) فوجدت في الخانة مفتاحًا سريًا (`HS256`)، يرفض التسليم فورًا؛ ويتوقف التشبيه عند تجديد المخزن من الشبكة، حيث يتولى [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) بوابة تحديث `JWKS`.
 
 ```rust,lib
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedAlg {
     EdDsa,
     Hs256,
 }
-pub fn resolve_key(hdr_alg: PinnedAlg, pinned: PinnedAlg, key_alg: Option<PinnedAlg>)
-    -> Result<(), &'static str> {
-    match (hdr_alg == pinned, key_alg) {
-        (false, _) => Err("alg_mismatch"),
-        (true, None) => Err("unknown_kid"),
-        (true, Some(alg)) if alg != pinned => Err("key_conflict"),
-        (true, Some(_)) => Ok(()),
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyResolveError {
+    AlgorithmMismatch,
+    UnknownKeyId,
+    KeyAlgorithmConflict,
+}
+
+pub fn resolve_key(
+    header_alg: PinnedAlg,
+    pinned_alg: PinnedAlg,
+    key_alg: Option<PinnedAlg>,
+) -> Result<(), KeyResolveError> {
+    if header_alg != pinned_alg {
+        return Err(KeyResolveError::AlgorithmMismatch);
     }
+    let Some(resolved_alg) = key_alg else {
+        return Err(KeyResolveError::UnknownKeyId);
+    };
+    if resolved_alg != pinned_alg {
+        return Err(KeyResolveError::KeyAlgorithmConflict);
+    }
+    Ok(())
 }
 ```
 
-**لماذا نطابق نوع المفتاح مع السياسة قبل التحقق؟** تفحص الدالة تطابق `hdr_alg` مع `pinned` أولًا، ثم تبحث عن `kid` وتتحقّق من مطابقة `key_alg` للخوارزمية المثبّتة قبل لمس أي توقيع لمنع خلط المفاتيح.
-
----
+**لماذا نطابق نوع المفتاح مع السياسة قبل التحقق؟** تفحص الدالة تطابق `header_alg` مع `pinned_alg` أولًا، ثم تتحقّق من وجود `kid` ومطابقة `resolved_alg` للخوارزمية المثبّتة عبر تعداد `KeyResolveError` المهيكل قبل لمس أي توقيع لمنع خلط المفاتيح.
 
 ## 2. صدّ تزوير معرّف المفتاح (`kid`) وحقن المسارات بقائمة بيضاء صارمة
 
@@ -141,8 +150,6 @@ println!("safe kid allowlist verified");
 ```
 
 **كيف تغلق القائمة البيضاء ثغرات حقن `kid`؟** تقيّد الدالة الطول بـ `1..=128` وترفض `"."`/`".."` وتقصر الأحرف على `ASCII [A-Za-z0-9._-]` فترفض `/` و`\` و`\0` تلقائيًا. وفي التحقق المتكامل ([`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs)) يُفحص `alg` ثم `pinned_kid` ثم `is_safe_kid` حتميًا.
-
----
 
 ## 3. `PASETO v4` وتأطير `PAE` القياسي مقابل `JWT`
 
@@ -208,8 +215,6 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 | **سطح هجوم الترويسة** | معلمات خطرة (`jku` رابط مجموعة المفاتيح، `x5u` رابط سلسلة الشهادات، `jwk` مفتاح مضمَّن، `crit` امتدادات حرجة، `kid`) تتطلب رفضًا وتدقيقًا صريحين | لا توجد ترويسة `JSON` متفاوَض عليها؛ `Footer` اختياري ويُصادَق ضمن `PAE` |
 | **متى تختاره؟** | إلزامي للتكامل الخارجي مع **OpenID Connect (`OIDC`)** ومزوّدي الهوية (`IdPs` — Identity Providers) | الخيار الأنظف والأكثر أمانًا للرموز الداخلية (`First-Party`) |
 
----
-
 ## 4. حماية تبادل الشيفرة عبر `PKCE S256` وبصمات `OIDC`
 
 **المشكلة:** شيفرة التفويض (`authorization_code`) يمكن اعتراضها واستبدالها برمز وصول من جهاز آخر ما لم يربط العميل الشيفرة ببصمة **`PKCE S256`** ويتحقّق الخادم من البصمات بزمن ثابت.
@@ -239,8 +244,6 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 
 وبالمثل في `OIDC` (*OpenID Connect Core 1.0* §§`3.1.3.6`/`3.3.2.11`)، يُشتق النصف الأيسر لبصمتَي **`at_hash`** و **`c_hash`** من تجزئة `alg` (`128-bit` لـ `*256`، `192-bit` لـ `*384`، و`256-bit` لـ `*512`/`EdDSA`) ويُقارن بزمن ثابت عبر `ConstantTimeEq`.
 
----
-
 ## 5. الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt`
 
 **المشكلة:** حتى بعد حماية تبادل الشيفرة بـ `PKCE`، يظل رمز `Bearer` المسروق قابلًا لإعادة الاستخدام من أي جهاز، كما يتيح قبول رموز غير محدّدة النوع خلط رمز هوية (`ID Token`) برمز وصول (`Access Token`).
@@ -268,8 +271,6 @@ println!("sender-constrained at+jwt check ok");
 ```
 
 **لماذا نطبّع `typ` ونربط البصمة `cnf_jkt`؟** تزيل `normalize_typ` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` وفق `RFC 9068 §2.1` وترفض `"JWT"` العام لمنع تبديل `ID Token` بـ `Access Token`، ثم تطابق بصمة مفتاح الإثبات `proof_jkt` مع `cnf_jkt` (وبـ `ConstantTimeEq` في الإنتاج).
-
----
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -330,8 +331,6 @@ println!("frame_aad_envelope len={}", m1.len());
 
 </details>
 
----
-
 ## ملحق التحصين الإنتاجي: `jsonwebtoken`، `serde_json`، وبوابات الزمن الخمس (اختياري ويمكن تخطيه في القراءة الأولى)
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يجمع مثال التحقق الصارم لـ `JWT`، وداخليات `serde_json`، وفشل `crit` المغلق، وبوابات العقود الزمنية الخمس، وسقوف `PASETO` المطبَّقة في الحزمة المرافقة.
@@ -372,10 +371,12 @@ pub fn validate_eddsa_header(header: &Header) -> Result<(), Error> {
         .is_some_and(|typ| typ.eq_ignore_ascii_case("at+jwt"));
     let kid_ok = header.kid.as_deref().is_none_or(|kid| {
         !kid.is_empty()
-            && kid.len() <= 64
+            && kid.len() <= 128
+            && kid != "."
+            && !kid.contains("..")
             && kid
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     });
     if header.jku.is_some()
         || header.jwk.is_some()
@@ -413,7 +414,7 @@ pub fn verify_eddsa_jwt(token: &str, ed25519_der_key: &[u8]) -> Result<Claims, E
 ```
 
 **لماذا نجمع فحص الترويسة وبوابات الزمن في مسار واحد متصل؟**
-- **تطبيع `typ` وفق `RFC 9068 §2.1` ورفض حقن المفاتيح:** تزيل `validate_eddsa_header` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` (`eq_ignore_ascii_case`) فتقبل `"APPLICATION/at+jwt"`، وترفض فورًا `jku`/`jwk`/`x5u`/`x5c` وأي `kid` يحوي محارف خارج الأبجدية الرقمية و`-` و`_`.
+- **تطبيع `typ` وفق `RFC 9068 §2.1` ورفض حقن المفاتيح:** تزيل `validate_eddsa_header` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` (`eq_ignore_ascii_case`) فتقبل `"APPLICATION/at+jwt"`، وترفض فورًا `jku`/`jwk`/`x5u`/`x5c` وتطبّق قائمة `kid` نفسها (`1..=128` بايتًا من `ASCII [A-Za-z0-9._-]` مع رفض `"."` و`".."`) لتتطابق تمامًا مع `is_safe_kid` و`validate_safe_kid`.
 - **فحوصات زمنية مشبّعة ضد فيضان `u64`:** يرفض الشرط `claims.iat >= claims.exp || claims.nbf >= claims.exp` أي نافذة مقلوبة أولًا، ثم يقيّد `claims.exp.saturating_sub(claims.iat) > 900` عمر الرمز الأقصى بـ `900` ثانية دون خطر التفاف حسابي (راجع التنفيذ الكامل في [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p token-primitives`).
 
 ### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
@@ -425,13 +426,19 @@ struct SafeJwtHeader {
     alg: &'static str,
     kid: Option<&'static str>,
 }
+
 impl SafeJwtHeader {
     const fn eddsa(kid: &'static str) -> Self {
-        Self { alg: "EdDSA", kid: Some(kid) }
+        Self {
+            alg: "EdDSA",
+            kid: Some(kid),
+        }
     }
 }
-let hdr = SafeJwtHeader::eddsa("ed-2026");
-assert_eq!((hdr.alg, hdr.kid), ("EdDSA", Some("ed-2026")));
+
+let header = SafeJwtHeader::eddsa("ed-2026");
+assert_eq!(header.alg, "EdDSA");
+assert_eq!(header.kid, Some("ed-2026"));
 ```
 
 **لماذا يُعدّ `SafeJwtHeader::eddsa` آمنًا بالتصميم؟** يثبّت المنشئ `alg` على `"EdDSA"` وقت الإنشاء دون إتاحة حقول خطرة مثل `jku`/`x5u` أو `"none"`، وبصفر تخصيص ذاكرة.
@@ -449,10 +456,12 @@ impl<'a> ValidatedJwtHeader<'a> {
         (alg == "EdDSA").then_some(Self { header_b64, alg: "EdDSA", kid })
     }
 }
-let b64 = "eyJhbGciOiJFZERTQSJ9";
-assert!(ValidatedJwtHeader::validate_eddsa(b64, "HS256", Some("ed-2026")).is_none());
-let Some(proof) = ValidatedJwtHeader::validate_eddsa(b64, "EdDSA", Some("ed-2026")) else { return };
-assert_eq!(proof.header_b64, b64);
+let header_b64 = "eyJhbGciOiJFZERTQSJ9";
+assert!(ValidatedJwtHeader::validate_eddsa(header_b64, "HS256", Some("ed-2026")).is_none());
+let Some(proof) = ValidatedJwtHeader::validate_eddsa(header_b64, "EdDSA", Some("ed-2026")) else {
+    return;
+};
+assert_eq!(proof.header_b64, header_b64);
 assert_eq!(proof.alg, "EdDSA");
 assert_eq!(proof.kid, Some("ed-2026"));
 ```
@@ -493,6 +502,7 @@ impl LeaseWindow<'_> {
 وفوق هذه البوابة، تجمع `validate_lease` البوابات الخمس الكاملة (النافذة المنقلبة، الإصدار المستقبلي، الانتهاء، بداية التفعيل `nbf`، وسقف العمر الأقصى `TTL`) بحساب مشبَع يمنع الفيضان:
 
 ```rust,lib
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseErr {
     Inverted,
     Future,
@@ -500,17 +510,33 @@ pub enum LeaseErr {
     Inactive,
     TtlCap,
 }
-pub fn validate_lease(iat: u64, nbf: Option<u64>, exp: u64, t: u64) -> Result<(), LeaseErr> {
-    if iat >= exp || nbf.is_some_and(|n| n >= exp) { Err(LeaseErr::Inverted) }
-    else if iat > t.saturating_add(15) { Err(LeaseErr::Future) }
-    else if t >= exp.saturating_add(15) { Err(LeaseErr::Expired) }
-    else if nbf.is_some_and(|n| t.saturating_add(15) < n) { Err(LeaseErr::Inactive) }
-    else if exp.max(t).saturating_sub(iat) > 900 { Err(LeaseErr::TtlCap) }
-    else { Ok(()) }
+
+const CLOCK_SKEW_SECS: u64 = 15;
+const MAX_LEASE_TTL_SECS: u64 = 900;
+
+pub fn validate_lease(
+    iat: u64, nbf: Option<u64>, exp: u64, now_epoch: u64,
+) -> Result<(), LeaseErr> {
+    if iat >= exp || nbf.is_some_and(|not_before| not_before >= exp) {
+        return Err(LeaseErr::Inverted);
+    }
+    if iat > now_epoch.saturating_add(CLOCK_SKEW_SECS) {
+        return Err(LeaseErr::Future);
+    }
+    if now_epoch >= exp.saturating_add(CLOCK_SKEW_SECS) {
+        return Err(LeaseErr::Expired);
+    }
+    if nbf.is_some_and(|not_before| now_epoch.saturating_add(CLOCK_SKEW_SECS) < not_before) {
+        return Err(LeaseErr::Inactive);
+    }
+    if exp.max(now_epoch).saturating_sub(iat) > MAX_LEASE_TTL_SECS {
+        return Err(LeaseErr::TtlCap);
+    }
+    Ok(())
 }
 ```
 
-**لماذا تُفحص البوابات الخمس جميعها بحساب مشبَع؟** تفرض `validate_lease` بالترتيب: `Inverted`، `Future`، `Expired`، `Inactive`، و`TtlCap` عبر `saturating_add`/`saturating_sub` لمنع التفاف `u64` ورفض العقد بأول بوابة مخالِفة بصفر تخصيص.
+**لماذا تُفحص البوابات الخمس جميعها بحساب مشبَع؟** تفحص `validate_lease` الطوابع مقابل اللحظة الحالية `now_epoch` وهامش الانحراف `CLOCK_SKEW_SECS` (`15` ثانية) عبر خمس بوابات متسلسلة: `Inverted` ثم `Future` ثم `Expired` ثم `Inactive` ثم `TtlCap` (`MAX_LEASE_TTL_SECS = 900`)، باستخدام `saturating_add` و`saturating_sub` لمنع التفاف `u64` بصفر تخصيص.
 
 ---
 

@@ -284,7 +284,9 @@ let mut footer = AuditFooter { version: 1, crc32: 0 };
 // و write_unaligned لا يشترط محاذاة 4B.
 unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
 let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
-assert_eq!((footer.version, crc, std::mem::size_of::<AuditFooter>()), (1, 0xCAFE_BABE, 5));
+assert_eq!(footer.version, 1);
+assert_eq!(crc, 0xCAFE_BABE);
+assert_eq!(std::mem::size_of::<AuditFooter>(), 5);
 ```
 
 يضغط `#[repr(C, packed)]` الهيكل `AuditFooter` إلى `5` بايتات بلا حشو بين `u8` و`u32`؛ لذلك يستخرج `&raw mut footer.crc32` مؤشرًا خامًا دون إنشاء مرجع `&mut u32` غير محاذٍ، ثم تكتب `write_unaligned` القيمة بأمان، ويُسمح بنسخ `footer.crc32` مباشرةً لأن `u32` ينفّذ `Copy`.
