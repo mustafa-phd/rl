@@ -200,7 +200,7 @@ println!("p2c_chosen={chosen}");
 **لماذا يكفي فحص مرشّحَين فقط في `P2C`؟**
 مقارنة الحمل الجاري (`inflight`) لمرشحين سليمين فقط تُجنّب العقدة المثقلة (`app-1` بحمل `45`) وتختار الأخف (`app-2` بحمل `4`) بزمن ثابت `O(1)` دون مسح الأسطول كله؛ وفي [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) تبقى حقول `BackendNode` خاصةً فلا تُعدَّل صحة العقدة إلا عبر دوال الموازن المتحقق منها.
 
-> **حدود التغطية والربط المتبادل:** للتوسّع المعماري في مقايضات الأسطول (`Peak-EWMA`، التجزئة المتسقة ذات الأحمال المقيَّدة `Bounded Loads`، التزامن التكيّفي، وتخفيف الحمل بالأولوية) راجع [الدرس 6 في مختبر الحكم الهندسي: موازنة الأحمال وإدارة حركة المرور](../principal-judgment/06-load-balancing-and-traffic-management.md).
+> **حدود التغطية والربط المتبادل:** للتوسّع في مقايضات الأسطول (**المتوسط المتحرك الأسيّ للذروة (`Peak-EWMA`)** الذي يقدّر كلفة الخادم بضرب ذروة زمن استجابته في الطلبات الجارية، والتجزئة المتسقة ذات الأحمال المقيَّدة `Bounded Loads`، والتزامن التكيّفي) راجع [الدرس 6 في مختبر الحكم الهندسي: موازنة الأحمال وإدارة حركة المرور](../principal-judgment/06-load-balancing-and-traffic-management.md).
 
 ---
 
@@ -276,39 +276,44 @@ assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل 
 
 ## توقّع النتيجة
 
-يقارن موازن `L7` زوجَين من العقد الخلفية باستخدام اختيار `P2C` مع مراعاة الحالة الصحية والتصريف الهادئ (`draining`). ماذا تطبع الشيفرة التالية لكل زوج؟
+يستخدم موازن `L7` تقدير كلفة **المتوسط المتحرك الأسيّ للذروة (`Peak-EWMA`)** للمفاضلة بين مرشّحَين سليمَين عبر ضرب ذروة زمن الاستجابة (`peak_ewma_ms`) في `(inflight + 1)`، مع فرض سقف طرد شواذ (`max_eject_percent = 50%`) يمنع إخراج أكثر من نصف الأسطول عند موجة أخطاء جماعية. ماذا تطبع الشيفرة التالية، ولماذا؟
 
 ```rust
-struct Node<'a> {
-    id: &'a str,
-    inflight: u32,
-    healthy: bool,
-    draining: bool,
+struct EwmaSample<'a> {
+    name: &'a str,
+    peak_ewma_ms: u64,
+    inflight: u64,
 }
 
-fn pick_p2c<'a>(first: &Node<'a>, second: &Node<'a>) -> Option<&'a str> {
-    let first_ok = first.healthy && !first.draining;
-    let second_ok = second.healthy && !second.draining;
-    match (first_ok, second_ok) {
-        (true, true) => Some(if first.inflight <= second.inflight { first.id } else { second.id }),
-        (true, false) => Some(first.id),
-        (false, true) => Some(second.id),
-        (false, false) => None,
-    }
+fn ewma_load_cost(sample: &EwmaSample<'_>) -> u64 {
+    sample.peak_ewma_ms.saturating_mul(sample.inflight.saturating_add(1))
 }
 
-let a = Node { id: "app-a", inflight: 2, healthy: true, draining: true };
-let b = Node { id: "app-b", inflight: 18, healthy: true, draining: false };
-let c = Node { id: "app-c", inflight: 12, healthy: false, draining: false };
-println!("pair1={:?} pair2={:?}", pick_p2c(&a, &b), pick_p2c(&a, &c));
+fn can_eject_another(fleet_size: usize, already_ejected: usize) -> bool {
+    already_ejected.saturating_add(1).saturating_mul(2) <= fleet_size
+}
+
+let slow_backend = EwmaSample { name: "app-slow", peak_ewma_ms: 120, inflight: 2 };
+let fast_backend = EwmaSample { name: "app-fast", peak_ewma_ms: 20, inflight: 5 };
+let winner = if ewma_load_cost(&slow_backend) <= ewma_load_cost(&fast_backend) {
+    slow_backend.name
+} else {
+    fast_backend.name
+};
+let eject_third_of_five = can_eject_another(5, 2);
+let eject_second_of_five = can_eject_another(5, 1);
+
+println!(
+    "winner={winner} eject_second={eject_second_of_five} eject_third={eject_third_of_five}"
+);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `pair1=Some("app-b") pair2=None`:
-- في `pair1` تحمل العقدة `app-a` طلبين فقط مقارنة بـ `18` على `app-b`، لكنها في وضع التصريف الهادئ (`draining: true`) فتُستبعد قبل مقارنة الحمل وتفوز `app-b`.
-- في `pair2` كلتا العقدتين غير مؤهلة (`app-a` في وضع التصريف و`app-c` غير سليمة)، فيُغلق الموازن على الفشل ويعيد `None` بدل توجيه طلب جديد إلى عقدة متعثرة أو قيد الإيقاف.
+تطبع `winner=app-fast eject_second=true eject_third=false`:
+- رغم أن `app-slow` يحمل طلبَين فقط مقارنة بـ `5` طلبات على `app-fast`، فإن كلفة `Peak-EWMA` على `app-slow` تساوي `120 × (2 + 1) = 360` مقابل `20 × (5 + 1) = 120` على `app-fast`؛ فتتفوّق `app-fast` لأن موازنة عدد الطلبات وحدها تخدع الموازن عندما يكون أحد الخوادم بطيئًا أو متدهورًا (`Gray Failure`).
+- في أسطول من `5` عقد يسمح سقف `50%` بطرد عقدتَين كحد أقصى (`2 × 2 = 4 <= 5` ← `eject_second=true`)، لكن محاولة طرد العقدة الثالثة ترفع النسبة إلى `60%` (`3 × 2 = 6 > 5` ← `eject_third=false`) فيوقف الموازن الطرد لحماية الأسطول من انهيار متسلسل.
 
 </details>
 

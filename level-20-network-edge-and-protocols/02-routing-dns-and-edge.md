@@ -185,14 +185,19 @@ fn accepts_brotli(accept_encoding: &str) -> bool {
         }
         let mut weight = 1.0_f32;
         for param in parts {
-            let Some((name, value)) = param.split_once('=') else {
-                if param.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+            let trimmed_param = param.trim_matches([' ', '\t']);
+            let Some((name, value)) = trimmed_param.split_once('=') else {
+                if trimmed_param.eq_ignore_ascii_case("q") {
                     return false;
                 }
                 continue;
             };
-            if name.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
-                let Ok(parsed) = value.trim_matches([' ', '\t']).parse::<f32>() else {
+            if name.trim_end_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                // RFC 9110 §12.4.2: weight = OWS ";" OWS "q=" qvalue (ممنوع وجود مسافة حول `=`)
+                if name.len() != 1 || value.starts_with([' ', '\t', '+', '-']) {
+                    return false;
+                }
+                let Ok(parsed) = value.parse::<f32>() else {
                     return false;
                 };
                 if !(parsed.is_finite() && parsed > 0.0 && parsed <= 1.0) {
@@ -210,11 +215,12 @@ fn cache_key_for_encoding(path: &str, accept_encoding: &str) -> String {
     format!("{path}|enc={encoding}")
 }
 
-let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q = 0.8");
+let brotli_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q=0.8");
+let spaced_eq_key = cache_key_for_encoding("/assets/app.js", "gzip, br ; q = 0.8");
 let rejected_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=0.00");
 let malformed_key = cache_key_for_encoding("/assets/app.js", "gzip, br;q=invalid");
-println!("ok={brotli_key}");
-// ok=/assets/app.js|enc=br
+println!("ok={brotli_key} spaced_eq={spaced_eq_key}");
+// ok=/assets/app.js|enc=br spaced_eq=/assets/app.js|enc=identity
 println!("zero={rejected_key} bad={malformed_key}");
 // zero=/assets/app.js|enc=identity bad=/assets/app.js|enc=identity
 ```
@@ -222,9 +228,9 @@ println!("zero={rejected_key} bad={malformed_key}");
 **لماذا تفشل المطابقة النصية البسيطة `contains("br")` أو تسطيح أخطاء التحليل إلى `None`؟**
 البحث عن المقطع الفرعي `"br"` يطابق خطأً عميلًا يرفض **ضغط بروتلي (`Brotli`)** صراحةً عبر `br;q=0` أو `br;q=0.00` (أو ترميزًا آخر يحتوي الحرفين نفسيهما مثل `x-br-custom`). والأخطر من ذلك أن تحويل خطأ `parse::<f32>()` إلى `None` ثم معاملته كغياب `q` يجعل قيمةً مشوّهة مثل `br;q=invalid` تفتح على القبول (`Fail-Open`) بدل الرفض!
 
-لذلك يُطبّق المحلّل أعلاه **سياسة الفشل المغلق (`Fail-Closed`)**: أي معامل `q` غير صالح أو خارج النطاق `(0.0, 1.0]` يُعيد `false` فورًا، بينما تُقبَل المسافات الاختيارية حول `=` (`br ; q = 0.8`) وفق `RFC 9110` لتطبيع `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة.
+لذلك يُطبّق المحلّل أعلاه **سياسة الفشل المغلق (`Fail-Closed`)** وفق قواعد `RFC 9110` §12.4.2 (`weight = OWS ";" OWS "q=" qvalue`): تُقبَل المسافات الاختيارية حول الفاصلة المنقوطة `;` فقط (`br ; q=0.8`)، بينما تُرفَض أي مسافة حول علامة `=` (`br ; q = 0.8`) أو أي معامل `q` غير صالح أو خارج النطاق `(0.0, 1.0]` فورًا بإرجاع `false`؛ وبذلك تُطبَّع ترويسة `Vary: Accept-Encoding` إلى مجموعة مفاتيح محدودة ودقيقة.
 
-وفي التنفيذ المرجعي تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ.
+وفي التنفيذ المرجعي [`EdgeCache`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) تُخزّن الأجسام المحدودة بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع مشاركة الجسم بـ `Arc<[u8]>` دون نسخ وبناء مفتاح التخزين المؤقت المحمي من التسميم.
 
 ---
 
@@ -280,7 +286,7 @@ assert!(!stored, "لا يجوز تخزين استجابة تحمل Cache-Control
 
 ## توقّع النتيجة
 
-تقيّم عقدة `CDN` أربع ترويسات `Accept-Encoding` مختلفة لاختيار هل يُسمح بتقديم ترميز `gzip` أم لا وفق `RFC 9110`. ماذا تطبع الشيفرة التالية لكل حالة، ولماذا؟
+تقيّم عقدة `CDN` أربع ترويسات `Accept-Encoding` مختلفة لاختيار هل يُسمح بتقديم ترميز `gzip` أم لا وفق صياغة `RFC 9110` §12.4.2 الصارمة (`weight = OWS ";" OWS "q=" qvalue`). ماذا تطبع الشيفرة التالية لكل حالة، ولماذا؟
 
 ```rust
 fn allows_encoding(header: &str, target: &str) -> bool {
@@ -291,14 +297,18 @@ fn allows_encoding(header: &str, target: &str) -> bool {
             return false;
         }
         for param in parts {
-            let Some((name, value)) = param.split_once('=') else {
-                if param.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+            let trimmed_param = param.trim_matches([' ', '\t']);
+            let Some((name, value)) = trimmed_param.split_once('=') else {
+                if trimmed_param.eq_ignore_ascii_case("q") {
                     return false;
                 }
                 continue;
             };
-            if name.trim_matches([' ', '\t']).eq_ignore_ascii_case("q") {
-                let Ok(weight) = value.trim_matches([' ', '\t']).parse::<f32>() else {
+            if name.trim_end_matches([' ', '\t']).eq_ignore_ascii_case("q") {
+                if name.len() != 1 || value.starts_with([' ', '\t', '+', '-']) {
+                    return false;
+                }
+                let Ok(weight) = value.parse::<f32>() else {
                     return false;
                 };
                 if !(weight.is_finite() && weight > 0.0 && weight <= 1.0) {
@@ -310,20 +320,23 @@ fn allows_encoding(header: &str, target: &str) -> bool {
     })
 }
 
-let spaced = allows_encoding("br, gzip ; q = 0.25", "gzip");
-let zero_short = allows_encoding("gzip;q=0.0, br", "gzip");
+let valid_semi_ows = allows_encoding("br, gzip ; q=0.25", "gzip");
+let invalid_eq_ows = allows_encoding("br, gzip ; q = 0.25", "gzip");
 let zero_long = allows_encoding("gzip; q=0.000", "gzip");
 let bad_weight = allows_encoding("gzip;q=nope", "gzip");
-println!("spaced={spaced} zero_short={zero_short} zero_long={zero_long} bad={bad_weight}");
+println!(
+    "semi_ows={valid_semi_ows} eq_ows={invalid_eq_ows} zero_long={zero_long} bad={bad_weight}"
+);
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `spaced=true zero_short=false zero_long=false bad=false`:
-- `spaced=true` لأن المسافات الاختيارية حول `;` و`=` مسموح بها ومعامل الجودة `0.25` موجب ضمن `(0.0, 1.0]`.
-- `zero_short=false` و`zero_long=false` لأن جميع صيغ الصفر (`q=0` و`q=0.0` و`q=0.00` و`q=0.000`) تُحلَّل عدديًا إلى `0.0` فتعني رفضًا صريحًا وفق `RFC 9110` §12.4.2.
-- `bad=false` لأن الوزن المشوّه `q=nope` يفشل في التحليل الرقمي فيُغلق المسار على الرفض (`Fail-Closed`) بدل معاملته كقيمة افتراضية موجبة.
+تطبع `semi_ows=true eq_ows=false zero_long=false bad=false`:
+- `semi_ows=true` لأن `RFC 9110` §12.4.2 (`weight = OWS ";" OWS "q=" qvalue`) يسمح بالمسافات الاختيارية حول الفاصلة المنقوطة `;`، وجاءت `q=0.25` ملتصقة بلا مسافات حول `=` وبقيمة موجبة ضمن `(0.0, 1.0]`.
+- `eq_ows=false` لأن المعيار نفسه يمنع أي مسافة حول علامة المساواة `=` في `q=`، فتُرفض صيغة `q = 0.25` فورًا بسياسة الفشل المغلق (`Fail-Closed`) بدل تجاهل المعامل المشوّه.
+- `zero_long=false` لأن جميع صيغ الصفر (`q=0` و`q=0.0` و`q=0.000`) تُحلَّل عدديًا إلى `0.0` فتعني رفضًا صريحًا للترميز.
+- `bad=false` لأن الوزن المشوّه `q=nope` يفشل في التحليل الرقمي فيُغلق المسار على الرفض بدل معاملته كقيمة افتراضية موجبة.
 
 </details>
 
@@ -331,7 +344,7 @@ println!("spaced={spaced} zero_short={zero_short} zero_long={zero_long} bad={bad
 
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/routing_dns_edge.rs`](../exercises/ex-20-network-edge/src/routing_dns_edge.rs) وتحدي الإنجاز في [`exercises/ex-20-network-edge/src/milestone.rs`](../exercises/ex-20-network-edge/src/milestone.rs)، وأصلح التدريب [`exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs`](../exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs) لفرض التحقق من أصل المسار وقت الترجمة.
 
-بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs).
+بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) والوحدة الفرعية [`examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs).
 
 ---
 

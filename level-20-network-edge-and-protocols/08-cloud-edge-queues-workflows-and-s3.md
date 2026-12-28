@@ -182,7 +182,7 @@ println!("valid={valid_link} too_long={too_long} public={public_bucket}");
 **لماذا نقرِن نطاق `SigV4` بسقف الصلاحية وحظر الوصول العام؟**
 تقييد الخدمة بـ `"s3"` يضمن عدم إعادة استخدام مفتاح التوقيع لخدمة أخرى، وحدّ `MAX_SIGV4_EXPIRY_SECS` (`604_800` ثانية) يمنع إصدار روابط طويلة الأجل تصعب إبطالها، بينما يغلق `public_access_blocked` باب الكشف العرضي للدلو.
 
-وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
+وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
 
 ### مقارنة سريعة بين البدائيات السحابية الثلاث
 
