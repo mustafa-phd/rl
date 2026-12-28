@@ -8,6 +8,28 @@ fn owner(raw: &str) -> OwnerId {
     OwnerId::parse(raw).unwrap()
 }
 
+fn scope(raw: &str) -> ApiKeyScope {
+    ApiKeyScope::parse(raw).unwrap()
+}
+
+fn issue_live(
+    store: &mut ApiKeyStore,
+    id: &str,
+    own: &str,
+    entropy: &[u8; 32],
+    scope_name: &str,
+    exp: Option<u64>,
+) -> Result<IssuedApiKey, ApiKeyError> {
+    store.issue(
+        EnvPrefix::Live,
+        &kid(id),
+        &owner(own),
+        entropy,
+        &[scope(scope_name)],
+        exp,
+    )
+}
+
 #[test]
 fn api_key_issue_verify_scope_and_zero_downtime_rotation() {
     let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0xA5; 32])).unwrap();
@@ -20,7 +42,7 @@ fn api_key_issue_verify_scope_and_zero_downtime_rotation() {
             &kid("k01"),
             &owner("svc-billing"),
             &entropy_v1,
-            &["invoices:read", "invoices:write"],
+            &[scope("invoices:read"), scope("invoices:write")],
             Some(2000),
         )
         .unwrap();
@@ -99,39 +121,35 @@ fn verify_hides_existence_prefix_revocation_and_expiry_oracles_before_mac() {
     let secret_revoked = [0x22; 32];
     let secret_expired = [0x33; 32];
     let wrong_secret_b64 = base64url_encode(&[0xEE; 32]);
-    let svc_a = owner("svc-a");
 
-    let active_key = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-active"),
-            &svc_a,
-            &secret_active,
-            &["read"],
-            Some(2000),
-        )
-        .unwrap();
-    let revoked_key = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-revoked"),
-            &svc_a,
-            &secret_revoked,
-            &["read"],
-            Some(2000),
-        )
-        .unwrap();
+    let active_key = issue_live(
+        &mut store,
+        "k-active",
+        "svc-a",
+        &secret_active,
+        "read",
+        Some(2000),
+    )
+    .unwrap();
+    let revoked_key = issue_live(
+        &mut store,
+        "k-revoked",
+        "svc-a",
+        &secret_revoked,
+        "read",
+        Some(2000),
+    )
+    .unwrap();
     store.revoke("k-revoked").unwrap();
-    let expired_key = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-expired"),
-            &svc_a,
-            &secret_expired,
-            &["read"],
-            Some(500),
-        )
-        .unwrap();
+    let expired_key = issue_live(
+        &mut store,
+        "k-expired",
+        "svc-a",
+        &secret_expired,
+        "read",
+        Some(500),
+    )
+    .unwrap();
 
     // 1) key_id غير موجود -> InvalidKey
     let unknown = format!("sk_live_k-unknown_{wrong_secret_b64}");
@@ -221,6 +239,12 @@ fn parse_validates_key_id_charset_owner_id_and_base64url_secret_entropy() {
             ApiKeyError::MalformedFormat
         );
     }
+    for bad_scope in ["", "   ", "read write", "read\nwrite", "read\0write"] {
+        assert_eq!(
+            ApiKeyScope::parse(bad_scope).unwrap_err(),
+            ApiKeyError::MalformedFormat
+        );
+    }
 
     // سرّ غير صالح بترميز Base64url (حشو '=' أو محارف '+'/'/'/'!')
     let padded_secret = format!("{valid_secret}=");
@@ -253,59 +277,39 @@ fn issue_rejects_duplicate_key_id_and_enforces_capacity_and_ttl_pruning() {
     assert_eq!(store.max_entries(), 2);
     assert!(store.is_empty());
 
-    let key_v1 = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-01"),
-            &owner("owner-a"),
-            &[0x10; 32],
-            &["read"],
-            Some(1_000),
-        )
-        .unwrap();
+    let key_v1 = issue_live(
+        &mut store,
+        "k-01",
+        "owner-a",
+        &[0x10; 32],
+        "read",
+        Some(1_000),
+    )
+    .unwrap();
 
     // رفض تكرار key_id دون استبدال السجل الأصلي
     assert_eq!(
-        store
-            .issue(
-                EnvPrefix::Live,
-                &kid("k-01"),
-                &owner("owner-b"),
-                &[0x20; 32],
-                &["admin"],
-                None,
-            )
-            .unwrap_err(),
+        issue_live(&mut store, "k-01", "owner-b", &[0x20; 32], "admin", None).unwrap_err(),
         ApiKeyError::DuplicateKeyId
     );
     let verified = store.verify(key_v1.expose_once(), "read", 100).unwrap();
     assert_eq!(verified.owner_id(), "owner-a");
 
     // إدراج مفتاح ثانٍ دائم يملأ السعة (2/2)
-    let key_perm = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-02"),
-            &owner("owner-b"),
-            &[0x22; 32],
-            &["read"],
-            None,
-        )
-        .unwrap();
+    let key_perm = issue_live(&mut store, "k-02", "owner-b", &[0x22; 32], "read", None).unwrap();
     assert_eq!(store.len(), 2);
 
     // رفض المفتاح الثالث تحت سياسة RejectOnFull
     assert_eq!(
-        store
-            .issue(
-                EnvPrefix::Live,
-                &kid("k-03"),
-                &owner("owner-c"),
-                &[0x33; 32],
-                &["read"],
-                Some(2_000),
-            )
-            .unwrap_err(),
+        issue_live(
+            &mut store,
+            "k-03",
+            "owner-c",
+            &[0x33; 32],
+            "read",
+            Some(2_000)
+        )
+        .unwrap_err(),
         ApiKeyError::CapacityExceeded
     );
 
@@ -314,57 +318,26 @@ fn issue_rejects_duplicate_key_id_and_enforces_capacity_and_ttl_pruning() {
     assert_eq!(store.len(), 1);
     assert!(store.verify(key_perm.expose_once(), "read", 1_000).is_ok());
 
-    let key_v3 = store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-03"),
-            &owner("owner-c"),
-            &[0x33; 32],
-            &["read"],
-            Some(2_000),
-        )
-        .unwrap();
+    let key_v3 = issue_live(
+        &mut store,
+        "k-03",
+        "owner-c",
+        &[0x33; 32],
+        "read",
+        Some(2_000),
+    )
+    .unwrap();
     assert!(store.verify(key_v3.expose_once(), "read", 1_500).is_ok());
 }
 
 #[test]
 fn rotate_with_grace_guards_revoked_expired_duplicate_and_invalid_ids_without_mutation() {
     let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0x33; 32])).unwrap();
-    let svc = owner("svc");
 
-    store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-rev"),
-            &svc,
-            &[0x01; 32],
-            &["read"],
-            Some(5000),
-        )
-        .unwrap();
+    issue_live(&mut store, "k-rev", "svc", &[0x01; 32], "read", Some(5000)).unwrap();
     store.revoke("k-rev").unwrap();
-
-    store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-exp"),
-            &svc,
-            &[0x02; 32],
-            &["read"],
-            Some(1000),
-        )
-        .unwrap();
-
-    store
-        .issue(
-            EnvPrefix::Live,
-            &kid("k-ok"),
-            &svc,
-            &[0x03; 32],
-            &["read"],
-            Some(5000),
-        )
-        .unwrap();
+    issue_live(&mut store, "k-exp", "svc", &[0x02; 32], "read", Some(1000)).unwrap();
+    issue_live(&mut store, "k-ok", "svc", &[0x03; 32], "read", Some(5000)).unwrap();
 
     // 1) تدوير مفتاح مُلغًى مرفوض ولا يُنشئ المفتاح الجديد ولا يعدّل القديم
     assert_eq!(
@@ -466,7 +439,7 @@ fn debug_output_redacts_secrets_and_pepper_and_types_zeroize() {
             &kid("t1"),
             &owner("ci-bot"),
             &[0x55; 32],
-            &["read"],
+            &[scope("read")],
             None,
         )
         .unwrap();
@@ -532,7 +505,7 @@ fn issue_and_rotate_with_grace_share_arc_metadata_without_reallocation() {
             &kid("k-rot-1"),
             &owner("svc-payments"),
             &[0x11; 32],
-            &["payments:read", "payments:write"],
+            &[scope("payments:read"), scope("payments:write")],
             Some(4000),
         )
         .unwrap();
@@ -563,7 +536,7 @@ fn stored_api_key_digest_is_one_way_never_contains_raw_secret_and_verifies_ct() 
             &kid("k-hash"),
             &owner("alice@example.com"),
             &secret_entropy,
-            &["orders:read"],
+            &[scope("orders:read")],
             Some(5_000),
         )
         .unwrap();

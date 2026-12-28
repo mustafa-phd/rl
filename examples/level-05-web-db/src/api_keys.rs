@@ -30,7 +30,7 @@ pub const DEFAULT_MAX_API_KEYS: usize = 10_000;
 
 mod types;
 use types::is_valid_key_id;
-pub use types::{ApiKeyError, ApiKeyId, IssuedApiKey, OwnerId};
+pub use types::{ApiKeyError, ApiKeyId, ApiKeyScope, IssuedApiKey, OwnerId};
 
 /// يحسب بصمة `HMAC-SHA256` لمفتاح API بالتدفق المباشر فوق `PAE([env_prefix, key_id, secret])` دون أي تخصيص كومة.
 pub fn compute_api_key_mac(
@@ -210,7 +210,7 @@ pub struct ApiKeyRecord {
     owner_id: Arc<str>,
     env_prefix: EnvPrefix,
     digest: CtDigest32,
-    scopes: Arc<HashSet<String>>,
+    scopes: Arc<HashSet<ApiKeyScope>>,
     status: ApiKeyStatus,
 }
 
@@ -231,7 +231,7 @@ impl ApiKeyRecord {
     }
 
     /// يعيد مجموعة النطاقات الممنوحة للسجل.
-    pub fn scopes(&self) -> &HashSet<String> {
+    pub fn scopes(&self) -> &HashSet<ApiKeyScope> {
         &self.scopes
     }
 
@@ -269,7 +269,7 @@ impl ZeroizeOnDrop for ApiKeyRecord {}
 pub struct VerifiedApiKey<'a> {
     key_id: &'a str,
     owner_id: &'a str,
-    scopes: &'a HashSet<String>,
+    scopes: &'a HashSet<ApiKeyScope>,
 }
 
 impl<'a> VerifiedApiKey<'a> {
@@ -284,7 +284,7 @@ impl<'a> VerifiedApiKey<'a> {
     }
 
     /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق باستعارة صفرية النسخ.
-    pub const fn scopes(&self) -> &'a HashSet<String> {
+    pub const fn scopes(&self) -> &'a HashSet<ApiKeyScope> {
         self.scopes
     }
 }
@@ -357,7 +357,7 @@ impl ApiKeyStore {
         key_id: &ApiKeyId,
         owner_id: Arc<str>,
         secret_entropy: &[u8; MIN_API_KEY_SECRET_BYTES],
-        scopes: Arc<HashSet<String>>,
+        scopes: Arc<HashSet<ApiKeyScope>>,
         expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
         let key_id_str = key_id.as_str();
@@ -402,11 +402,10 @@ impl ApiKeyStore {
         key_id: &ApiKeyId,
         owner_id: &OwnerId,
         secret_entropy: &[u8; MIN_API_KEY_SECRET_BYTES],
-        scopes: &[&str],
+        scopes: &[ApiKeyScope],
         expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        let scopes: Arc<HashSet<String>> =
-            Arc::new(scopes.iter().map(|s| (*s).to_string()).collect());
+        let scopes: Arc<HashSet<ApiKeyScope>> = Arc::new(scopes.iter().cloned().collect());
         self.insert_new_key(
             env_prefix,
             key_id,

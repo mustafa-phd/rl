@@ -32,7 +32,7 @@ fn build_gateway() -> (HardenedGateway, String) {
             "k01",
             "tenant-a",
             VALID_SECRET,
-            &["orders:write"],
+            &[crate::api_keys::ApiKeyScope::parse("orders:write").unwrap()],
             None,
         )
         .expect("issuing valid API key must succeed");

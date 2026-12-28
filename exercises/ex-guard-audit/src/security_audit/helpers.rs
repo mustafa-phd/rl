@@ -33,20 +33,21 @@ pub(super) fn visit_impls_with_cfg(
     });
 }
 
-pub(super) fn visit_all_fn_sigs_with_cfg(
+pub(super) fn visit_all_fn_sigs_with_impl_and_cfg(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
-    f: &mut impl FnMut(&syn::Signature, &ItemWalkContext<'_>),
+    f: &mut impl FnMut(&syn::Signature, Option<&Type>, &ItemWalkContext<'_>),
 ) {
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
-        Item::Fn(ItemFn { sig, .. }) => f(sig, ctx),
+        Item::Fn(ItemFn { sig, .. }) => f(sig, None, ctx),
         Item::Impl(imp) => {
+            let inherent_self = imp.trait_.is_none().then_some(imp.self_ty.as_ref());
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    f(&m.sig, ctx);
+                    f(&m.sig, inherent_self, ctx);
                 }
             }
         }
@@ -55,12 +56,47 @@ pub(super) fn visit_all_fn_sigs_with_cfg(
                 if let syn::TraitItem::Fn(m) = ti
                     && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    f(&m.sig, ctx);
+                    f(&m.sig, None, ctx);
                 }
             }
         }
         _ => {}
     });
+}
+
+pub(super) fn is_authoritative_verifier_ctor(
+    sig: &syn::Signature,
+    impl_self_ty: Option<&Type>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let Some(self_ty) = impl_self_ty else {
+        return false;
+    };
+    if sig.receiver().is_some() {
+        return false;
+    }
+    let fn_name = ex_ast_core::shared::strip_raw_ident(&sig.ident);
+    let is_ctor_name = matches!(fn_name.as_str(), "new" | "try_new")
+        || fn_name.starts_with("with_")
+        || fn_name.starts_with("from_");
+    if !is_ctor_name {
+        return false;
+    }
+    let Some(self_ident) = ex_ast_core::shared::last_type_ident(self_ty) else {
+        return false;
+    };
+    let self_name = ex_ast_core::shared::strip_raw_ident(self_ident);
+    let is_authoritative_type = self_name.ends_with("Verifier")
+        || self_name.ends_with("Store")
+        || self_name.ends_with("Issuer");
+    if !is_authoritative_type {
+        return false;
+    }
+    matches!(
+        &sig.output,
+        syn::ReturnType::Type(_, ret_ty)
+            if type_mentions_any_ident(ret_ty, &["Self", self_name.as_str()], aliases)
+    )
 }
 
 pub(super) fn impl_is_from_request_parts(

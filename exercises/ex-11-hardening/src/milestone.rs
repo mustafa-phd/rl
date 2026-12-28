@@ -14,6 +14,8 @@
 //!    `Spectre v1` عبر `spectre_safe_get`، والتحقق من رمز تفويض عابر مع حجب `Debug` وتصفير الذاكرة
 //!    عبر `SecretBuf` عند انتهاء النطاق.
 
+use std::fmt;
+
 use crate::{
     Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, ProvenanceError,
     SlsaAttestation, TraceparentHeader, Unvalidated, VtableHeader,
@@ -190,6 +192,42 @@ impl DispatchReceipt {
     }
 }
 
+/// مدقّق رمز تفويض مثبَّت مملوك للخادم يُنشأ مرة واحدة ويُمرَّر إلى
+/// [`HardenedReleaseGate::dispatch_with_secret`] بدل تمرير رمز متوقَّع خام من المستدعي،
+/// مع حجب كامل في `Debug` وتصفير مقاوم لـ `DSE` عند الإسقاط.
+pub struct DispatchTokenVerifier {
+    pinned_token: Vec<u8>,
+}
+
+impl DispatchTokenVerifier {
+    /// يُنشئ مدقّق رمز تفويض مثبَّت؛ يرفض الرمز الفارغ بـ [`GateError::UnauthorizedToken`].
+    pub fn new(pinned_token: &[u8]) -> Result<Self, GateError> {
+        if pinned_token.is_empty() {
+            return Err(GateError::UnauthorizedToken);
+        }
+        Ok(Self {
+            pinned_token: pinned_token.to_vec(),
+        })
+    }
+
+    /// يتحقق من الرمز المرشَّح مقابل البصمة المثبَّتة بزمن ثابت عبر [`crate::verify_pinned_fingerprint`].
+    pub fn verify(&self, candidate: &[u8]) -> bool {
+        crate::verify_pinned_fingerprint(&self.pinned_token, candidate)
+    }
+}
+
+impl fmt::Debug for DispatchTokenVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DispatchTokenVerifier([REDACTED])")
+    }
+}
+
+impl Drop for DispatchTokenVerifier {
+    fn drop(&mut self) {
+        stack_buf_primitives::volatile_zeroize(&mut self.pinned_token);
+    }
+}
+
 /// بوابة نشر وتحصين متكاملة محروسة بآلة حالة مختومة (`Pending -> Attested -> Admitted`).
 ///
 /// تخزّن البيانات المضمونة بكل مرحلة داخل نوع الحالة `S` مباشرةً بدل `Option<T>`،
@@ -216,12 +254,13 @@ impl DispatchReceipt {
 /// ```
 ///
 /// ```compile_fail,E0599
-/// use ex_11_hardening::milestone::{HardenedReleaseGate, Pending};
+/// use ex_11_hardening::milestone::{DispatchTokenVerifier, HardenedReleaseGate, Pending};
 ///
 /// let gate: HardenedReleaseGate<Pending> = HardenedReleaseGate::new("edge-gw", "abcd");
+/// let verifier = DispatchTokenVerifier::new(b"session-key-11").unwrap();
 /// let mut token = *b"session-key-11";
 /// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `dispatch_with_secret` قبل اجتياز `attest` و `admit`
-/// let _ = gate.dispatch_with_secret(b"session-key-11", &mut token, &[1, 2, 3], 0);
+/// let _ = gate.dispatch_with_secret(&verifier, &mut token, &[1, 2, 3], 0);
 /// ```
 #[derive(Debug)]
 pub struct HardenedReleaseGate<S: GateState> {
@@ -327,22 +366,24 @@ impl HardenedReleaseGate<Admitted> {
         todo!("اقرأ من جدول السياسة باستخدام القراءة المقنّعة ضد Spectre v1")
     }
 
-    /// تنفيذ الإرسال النهائي بعد التحقق من رمز التفويض العابر بزمن ثابت وتصفير المخزن السرّي
-    /// تلقائيًا عند انتهاء النطاق، ثم إرجاع [`DispatchReceipt`].
+    /// تنفيذ الإرسال النهائي بعد التحقق من رمز التفويض العابر عبر [`DispatchTokenVerifier`] بزمن ثابت
+    /// وتصفير المخزن السرّي تلقائيًا عند انتهاء النطاق، ثم إرجاع [`DispatchReceipt`].
     ///
     /// - غلّف `ephemeral_token` داخل [`crate::SecretBuf`] بحيث يُصفَّر المخزن حتميًا عند الخروج
     ///   سواء نجح التحقق أو فشل.
-    /// - قارن البايتات مع `expected_token` بزمن ثابت؛ عند عدم التطابق أعد
+    /// - تحقّق من بايتات الرمز عبر `verifier.verify(secret.as_bytes())`؛ عند عدم التطابق أعد
     ///   `Err(GateError::UnauthorizedToken)`.
     /// - استخرج علم السياسة عند `flag_index` من `policy_table` (وعند غيابه استخدم `0`).
     pub fn dispatch_with_secret(
         &self,
-        _expected_token: &[u8],
+        _verifier: &DispatchTokenVerifier,
         _ephemeral_token: &mut [u8],
         _policy_table: &[u8],
         _flag_index: usize,
     ) -> Result<DispatchReceipt, GateError> {
-        todo!("صفّر رمز التفويض عبر SecretBuf وتحقق منه بزمن ثابت ثم أنشئ DispatchReceipt")
+        todo!(
+            "صفّر رمز التفويض عبر SecretBuf وتحقق منه عبر DispatchTokenVerifier ثم أنشئ DispatchReceipt"
+        )
     }
 }
 

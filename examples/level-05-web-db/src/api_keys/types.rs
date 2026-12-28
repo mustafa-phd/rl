@@ -190,6 +190,69 @@ impl TryFrom<&str> for OwnerId {
     }
 }
 
+/// يتحقق من أن نطاق صلاحية مفتاح API غير فارغ وخالٍ من محارف التحكّم والمسافات البيضاء.
+fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && !scope
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+}
+
+/// نطاق صلاحية مفتاح API محقَّق الصحة (غير فارغ وخالٍ من محارف التحكّم والمسافات) بنوع جديد مغلَّف.
+///
+/// الحقل الداخلي خاص لمنع بناء [`ApiKeyScope`] غير مفحوص من خارج الوحدة:
+///
+/// ```compile_fail,E0423
+/// use std::sync::Arc;
+/// use level_05_web_db::api_keys::ApiKeyScope;
+///
+/// // ❌ خطأ ترجمة E0423: الحقل الداخلي خاص ولا يمكن تجاوز ApiKeyScope::parse
+/// let _forged = ApiKeyScope(Arc::from(""));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ApiKeyScope(Arc<str>);
+
+impl ApiKeyScope {
+    /// يحلّل ويتحقق من صحة نطاق الصلاحية (`scope`).
+    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
+        if !is_valid_scope(raw) {
+            return Err(ApiKeyError::MalformedFormat);
+        }
+        Ok(Self(Arc::from(raw)))
+    }
+
+    /// يعيد شريحة النص المستعارة لنطاق الصلاحية.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ApiKeyScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for ApiKeyScope {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for ApiKeyScope {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for ApiKeyScope {
+    type Error = ApiKeyError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
 /// مفتاح API خام يُسلَّم للمستخدم مرة واحدة فقط عند الإنشاء ولا يُخزَّن أبدًا في قاعدة البيانات.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct IssuedApiKey(SecretString);

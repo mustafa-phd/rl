@@ -72,7 +72,7 @@ fn dispatch_with_secret_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bo
         &token_params,
         &["as_bytes"],
         &[],
-        &["verify_pinned_fingerprint"],
+        &["verify_pinned_fingerprint", "verify"],
     )
 }
 
@@ -242,13 +242,14 @@ fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structur
         "dispatch_with_secret في src/milestone.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة الرمز"
     );
 
-    let uses_ct_helper = body.contains_call("verify_pinned_fingerprint");
+    let uses_ct_helper =
+        body.contains_call("verify_pinned_fingerprint") || body.contains_call("verify");
     let uses_inline_ct = (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
         && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
         && body.contains_call("black_box");
     assert!(
         uses_ct_helper || uses_inline_ct,
-        "dispatch_with_secret في src/milestone.rs يجب أن تتحقق من الرمز بزمن ثابت عبر `verify_pinned_fingerprint` أو عبر تراكم بتّي (`^` و `|`) مع `black_box`"
+        "dispatch_with_secret يجب أن تتحقق بزمن ثابت عبر DispatchTokenVerifier::verify أو verify_pinned_fingerprint أو (^ و | + black_box)"
     );
 }
 
@@ -327,9 +328,9 @@ fn assert_hardening_taint_guard_self_tests() {
 
     let valid_dispatch = ex_guard_kit::ParsedSource::parse_or_panic(
         r#"
-        pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+        pub fn dispatch_with_secret(verifier: &DispatchTokenVerifier, ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
             let secret = SecretBuf::new(ephemeral_token);
-            if !verify_pinned_fingerprint(expected, secret.as_bytes()) {
+            if !verifier.verify(secret.as_bytes()) {
                 return None;
             }
             spectre_safe_get(table, idx)
@@ -340,9 +341,8 @@ fn assert_hardening_taint_guard_self_tests() {
         !dispatch_with_secret_has_short_circuit(
             &valid_dispatch.fn_body("dispatch_with_secret").unwrap()
         ),
-        "يجب قبول التفويض إلى verify_pinned_fingerprint في dispatch_with_secret"
+        "يجب قبول التفويض إلى DispatchTokenVerifier::verify في dispatch_with_secret"
     );
-
     assert_artifact_verify_taint_guard_self_tests();
 }
 

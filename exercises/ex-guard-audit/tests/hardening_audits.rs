@@ -207,3 +207,77 @@ mod b {
         "crate::a::Payload must resolve to mod a's #[repr(C)] Payload; got: {findings:?}"
     );
 }
+
+#[test]
+fn session_auth_drift_allows_authoritative_verifier_ctors_but_flags_bypasses() {
+    let safe_src = r#"
+pub struct ConstantTimePasswordVerifier;
+impl ConstantTimePasswordVerifier {
+    pub fn new(expected_password: impl Into<String>) -> Result<Self, ()> {
+        let _ = expected_password.into();
+        Ok(Self)
+    }
+}
+
+pub struct SessionStore;
+impl SessionStore {
+    pub fn try_new(expected_password: &str) -> Result<Self, ()> {
+        let _ = expected_password;
+        Ok(Self)
+    }
+}
+"#;
+    let safe_parsed = ParsedSource::parse(safe_src).expect("valid safe verifier ctors");
+    let safe_findings = ex_guard_audit::audit_session_auth_drift(&safe_parsed);
+    assert!(
+        safe_findings.is_empty(),
+        "authoritative Verifier/Store constructors must not trigger caller_expected_secret_param; got: {safe_findings:?}"
+    );
+
+    let bypass_src = r#"
+pub struct ConstantTimePasswordVerifier;
+impl ConstantTimePasswordVerifier {
+    pub fn verify(&self, password: &str, expected_password: &str) -> bool {
+        password == expected_password
+    }
+}
+
+pub struct AuthSession;
+impl AuthSession {
+    pub fn new(expected_password: &str) -> Result<Self, ()> {
+        let _ = expected_password;
+        Ok(Self)
+    }
+}
+
+pub fn new(expected_password: &str) -> Result<bool, ()> {
+    Ok(!expected_password.is_empty())
+}
+
+pub struct HardenedReleaseGate;
+impl HardenedReleaseGate {
+    pub fn dispatch_with_secret(&self, expected_token: &[u8], token: &mut [u8]) -> Result<(), ()> {
+        let _ = (expected_token, token);
+        Ok(())
+    }
+}
+"#;
+    let bypass_parsed = ParsedSource::parse(bypass_src).expect("valid bypass cases");
+    let bypass_findings = ex_guard_audit::audit_session_auth_drift(&bypass_parsed);
+    let flagged_fns: Vec<&str> = bypass_findings
+        .iter()
+        .filter(|f| f.kind == "caller_expected_secret_param")
+        .map(|f| f.item_name.as_str())
+        .collect();
+    assert_eq!(
+        flagged_fns.len(),
+        4,
+        "all 4 non-verifier-ctor expected-secret functions must be flagged; got: {bypass_findings:?}"
+    );
+    for expected in ["verify", "new", "dispatch_with_secret"] {
+        assert!(
+            flagged_fns.contains(&expected),
+            "expected `{expected}` to be flagged; got: {flagged_fns:?}"
+        );
+    }
+}

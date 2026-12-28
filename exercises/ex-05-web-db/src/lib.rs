@@ -62,8 +62,9 @@ pub mod sql_pool;
 pub mod web_forms;
 
 pub use api_keys::{
-    ApiKeyError, ApiKeyRecord, ApiKeyStatus, ApiKeyStore, DEFAULT_MAX_API_KEYS, EnvPrefix,
-    MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey, ct_digest_eq, educational_keyed_digest,
+    ApiKeyError, ApiKeyRecord, ApiKeyScope, ApiKeyStatus, ApiKeyStore, DEFAULT_MAX_API_KEYS,
+    EnvPrefix, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey, ct_digest_eq,
+    educational_keyed_digest,
 };
 pub use auth_tokens::{
     AuthToken, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JtiRevocationError,
