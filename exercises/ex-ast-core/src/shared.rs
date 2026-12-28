@@ -367,6 +367,60 @@ pub fn type_is_ident_with_aliases(
     }
 }
 
+/// يتحقق مما إذا كان عامل ثنائي هو عامل إسناد مركّب (`+=`, `-=`, `*=`, ...).
+#[must_use]
+pub fn is_compound_assign_op(op: &syn::BinOp) -> bool {
+    matches!(
+        op,
+        syn::BinOp::AddAssign(_)
+            | syn::BinOp::SubAssign(_)
+            | syn::BinOp::MulAssign(_)
+            | syn::BinOp::DivAssign(_)
+            | syn::BinOp::RemAssign(_)
+            | syn::BinOp::BitXorAssign(_)
+            | syn::BinOp::BitAndAssign(_)
+            | syn::BinOp::BitOrAssign(_)
+            | syn::BinOp::ShlAssign(_)
+            | syn::BinOp::ShrAssign(_)
+    )
+}
+
+/// مرشّح معجمي سريع صفري التخصيص يحدّد ما إذا كان المصدر قد يحتوي رموز SLSA/إثبات مصدر/تجاوز توقيع.
+#[must_use]
+pub fn source_may_contain_slsa_tokens(raw_src: &str) -> bool {
+    const SLSA_NEEDLES: &[&str] = &[
+        "slsa",
+        "provenance",
+        "attest",
+        "dsse",
+        "buildpolicy",
+        "imagedigest",
+        "artifact",
+        "signed",
+        "verify_policy",
+        "verify_bundle",
+        "verify_build_policy",
+        "verify_and_decode",
+        "verify_envelope",
+        "decode_verified",
+        "sig_ok",
+        "sig_valid",
+        "sig_verified",
+        "sig_passed",
+        "verified_sig",
+        "valid_sig",
+        "signature_ok",
+        "signature_valid",
+        "signature_verified",
+        "signature_passed",
+        "mac_ok",
+        "tag_ok",
+    ];
+    SLSA_NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_case_insensitive(raw_src, needle))
+}
+
 /// ينسّق تمثيل نوع `syn::Type` بصورة مدمجة خالية من المسافات الزائدة حول `<` و`>` و`::` و`(` و`)`.
 #[cfg(feature = "quote-display")]
 pub fn compact_type_display(ty: &Type) -> String {

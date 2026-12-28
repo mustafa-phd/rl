@@ -11,8 +11,11 @@
 
 #[cfg(feature = "cfg-normalize")]
 mod normalizer;
+mod parser;
 mod shadowing;
 mod validator;
+
+use parser::parse_cfg_attr_meta_list;
 
 #[cfg(feature = "cfg-normalize")]
 pub(crate) use normalizer::{normalize_block_cfg, normalize_file_cfg};
@@ -36,8 +39,7 @@ pub use validator::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items
 
 use proc_macro2::TokenStream;
 use syn::parse::{ParseStream, Parser};
-use syn::punctuated::Punctuated;
-use syn::{Attribute, ForeignItem, LitBool, LitStr, Meta, MetaList, Token};
+use syn::{Attribute, ForeignItem, Meta};
 
 use super::MAX_ATTR_UNWRAP_DEPTH;
 
@@ -141,6 +143,7 @@ impl CfgOutcome {
             CfgPolarity::MustHold => {
                 matches!((self.prod, self.test), (TriBool::True, TriBool::True))
             }
+            CfgPolarity::MustHoldInProd => matches!(self.prod, TriBool::True),
             CfgPolarity::MayHold => {
                 !matches!(self.prod, TriBool::False) || !matches!(self.test, TriBool::False)
             }
@@ -150,10 +153,12 @@ impl CfgOutcome {
 
 /// قطبية فكّ `#[cfg_attr(...)]`:
 /// - `MustHold`: للحراس الإيجابيين (يجب أن يتحقق الشرط في كلٍّ من الإنتاج والاختبار).
+/// - `MustHoldInProd`: للحراس الإيجابيين في الإنتاج (مثل `#![cfg_attr(not(test), no_std)]` و`#[cfg_attr(all(), repr(C))]`).
 /// - `MayHold`: للحراس السلبيين (يُفعَّل الحارس إن أمكن تحقق الشرط في الإنتاج أو الاختبار).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CfgPolarity {
+pub enum CfgPolarity {
     MustHold,
+    MustHoldInProd,
     MayHold,
 }
 
@@ -170,19 +175,6 @@ pub(crate) enum CfgExpr {
 }
 
 impl CfgExpr {
-    /// يحلّل قائمة `cfg(...)` مباشرةً عبر `MetaList::parse_args_with` دون نسخ `TokenStream`،
-    /// ويفشل بإغلاق آمن عند وجود أي رموز مشوّهة أو زائدة.
-    pub(crate) fn parse_meta_list(list: &MetaList) -> Result<Self, String> {
-        list.parse_args_with(|input: ParseStream<'_>| {
-            let expr = parse_cfg_expr_bounded(input, 0)?;
-            if !input.is_empty() {
-                return Err(input.error("رموز زائدة غير متوقعة داخل تعبير `cfg(...)`"));
-            }
-            Ok(expr)
-        })
-        .map_err(|err| format!("انتهاك صياغة شرط الترجمة `cfg(...)`: {err}"))
-    }
-
     /// يقيّم التعبير تحت بيئة محددة (`Prod` أو `Test`) باستخدام منطق Kleene ثلاثي القيم.
     #[must_use]
     pub(crate) fn eval(&self, env: CfgEnv) -> TriBool {
@@ -246,102 +238,6 @@ pub fn attrs_has_cfg_ident(attrs: &[Attribute], target: &str) -> bool {
         };
         CfgExpr::parse_meta_list(list).is_ok_and(|expr| expr.matches_positive_ident(target))
     })
-}
-
-fn parse_cfg_expr_bounded(input: ParseStream<'_>, depth: usize) -> syn::Result<CfgExpr> {
-    if depth >= MAX_CFG_EXPR_DEPTH {
-        return Err(input.error("عمق تداخل تعبير `cfg(...)` يتجاوز الحد المسموح"));
-    }
-
-    if input.peek(LitBool) {
-        let lit: LitBool = input.parse()?;
-        return Ok(if lit.value {
-            CfgExpr::True
-        } else {
-            CfgExpr::False
-        });
-    }
-
-    let ident: syn::Ident = input.parse()?;
-    let name = ident.to_string();
-
-    if input.peek(syn::token::Paren) {
-        let content;
-        syn::parenthesized!(content in input);
-        return match name.as_str() {
-            "all" => {
-                let items = parse_cfg_expr_list(&content, depth + 1)?;
-                Ok(CfgExpr::All(items))
-            }
-            "any" => {
-                let items = parse_cfg_expr_list(&content, depth + 1)?;
-                Ok(CfgExpr::Any(items))
-            }
-            "not" => {
-                if content.is_empty() {
-                    return Err(content.error("يتطلب `not(...)` شرطًا فرعيًا واحدًا"));
-                }
-                let inner = parse_cfg_expr_bounded(&content, depth + 1)?;
-                if !content.is_empty() {
-                    return Err(content.error("يتطلب `not(...)` شرطًا فرعيًا واحدًا فقط"));
-                }
-                Ok(CfgExpr::Not(Box::new(inner)))
-            }
-            _ => Err(syn::Error::new(
-                ident.span(),
-                format!("مركّب `cfg` غير معروف: `{name}(...)`"),
-            )),
-        };
-    }
-
-    if matches!(name.as_str(), "all" | "any" | "not") {
-        return Err(syn::Error::new(
-            ident.span(),
-            format!("يتطلب المركّب `{name}` قوسين `(...)` داخل `cfg`"),
-        ));
-    }
-
-    if input.peek(Token![=]) {
-        let _eq: Token![=] = input.parse()?;
-        let val: LitStr = input.parse()?;
-        return Ok(CfgExpr::NameValue {
-            key: name,
-            value: val.value(),
-        });
-    }
-
-    Ok(CfgExpr::Ident(name))
-}
-
-fn parse_cfg_expr_list(input: ParseStream<'_>, depth: usize) -> syn::Result<Vec<CfgExpr>> {
-    let mut items = Vec::new();
-    while !input.is_empty() {
-        items.push(parse_cfg_expr_bounded(input, depth)?);
-        if input.is_empty() {
-            break;
-        }
-        let _comma: Token![,] = input.parse()?;
-    }
-    Ok(items)
-}
-
-/// يحلّل قائمة `cfg_attr(pred, meta1, meta2, ...)` عبر `MetaList::parse_args_with`
-/// إلى `(CfgExpr, Vec<Meta>)` مع فشل مغلق ودون نسخ `list.tokens`.
-fn parse_cfg_attr_meta_list(list: &MetaList) -> Result<(CfgExpr, Vec<Meta>), String> {
-    list.parse_args_with(|input: ParseStream<'_>| {
-        if input.is_empty() {
-            return Err(input.error("تعبير `cfg_attr(...)` فارغ"));
-        }
-        let pred = parse_cfg_expr_bounded(input, 0)?;
-        let mut metas = Vec::new();
-        if !input.is_empty() {
-            let _comma: Token![,] = input.parse()?;
-            let parsed = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
-            metas.extend(parsed);
-        }
-        Ok((pred, metas))
-    })
-    .map_err(|err| format!("انتهاك صياغة سمة `cfg_attr(...)`: {err}"))
 }
 
 /// يتحقق من سلامة سمة `#[cfg(...)]` أو `#[cfg_attr(...)]` بشكل عودي بعمق محدود
@@ -458,12 +354,23 @@ pub(super) fn foreign_item_eval_cfg(item: &ForeignItem) -> Result<CfgOutcome, St
 
 /// يفحص سمة `syn::Meta` مع فكّ جميع طبقات `#[cfg_attr(..., inner...)]` المتداخلة بوعي القطبية
 /// وبعمق محدود بـ [`MAX_ATTR_UNWRAP_DEPTH`].
-pub(crate) fn any_effective_meta_with_polarity(
+pub fn any_effective_meta_with_polarity(
     meta: &Meta,
     polarity: CfgPolarity,
     predicate: &mut impl FnMut(&Meta) -> bool,
 ) -> bool {
     any_effective_meta_polarity_bounded(meta, CfgOutcome::ALWAYS_TRUE, polarity, 0, predicate)
+}
+
+/// يفحص قائمة سمات `syn::Attribute` مع تقييم شروط `#[cfg_attr(...)]` وفق القطبية المطلوبة.
+pub fn attrs_any_effective_meta(
+    attrs: &[Attribute],
+    polarity: CfgPolarity,
+    predicate: &mut impl FnMut(&Meta) -> bool,
+) -> bool {
+    attrs
+        .iter()
+        .any(|attr| any_effective_meta_with_polarity(&attr.meta, polarity, predicate))
 }
 
 fn any_effective_meta_polarity_bounded(

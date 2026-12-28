@@ -1,5 +1,7 @@
 //! تقييم أمان تخطيط أنواع C-ABI وأهلية تحسين المؤشر الصفري (`NPO`) لـ `Option<T>` و`NonNull<T>`.
 
+use std::collections::HashSet;
+
 use ex_ast_core::shared::strip_raw_ident;
 use syn::{GenericArgument, PathArguments, ReturnType, Type};
 
@@ -30,14 +32,14 @@ const FFI_NPO_NONZERO_TYPES: &[&str] = &[
 const FFI_TRANSPARENT_WRAPPERS: &[&str] = &["MaybeUninit", "ManuallyDrop", "UnsafeCell"];
 
 pub(super) fn is_ffi_safe_type(ty: &Type, ctx: &FileFfiContext<'_>, d: usize) -> bool {
-    let mut visiting = Vec::new();
+    let mut visiting = HashSet::new();
     is_ffi_safe_type_inner(ty, ctx, &mut visiting, d)
 }
 
 fn is_ffi_safe_type_inner(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -60,7 +62,7 @@ fn is_ffi_safe_type_inner(
 fn is_ffi_safe_bare_fn(
     bf: &syn::TypeBareFn,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     let foreign = bf
@@ -93,23 +95,22 @@ fn single_type_arg(args: &PathArguments) -> Option<&Type> {
 }
 
 fn with_visit_guard(
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     id: String,
-    f: impl FnOnce(&mut Vec<String>) -> bool,
+    f: impl FnOnce(&mut HashSet<String>) -> bool,
 ) -> bool {
-    if visiting.iter().any(|v| v == &id) {
+    if !visiting.insert(id.clone()) {
         return false;
     }
-    visiting.push(id);
     let ok = f(visiting);
-    visiting.pop();
+    visiting.remove(&id);
     ok
 }
 
 fn is_ffi_safe_type_path(
     tp: &syn::TypePath,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -119,11 +120,15 @@ fn is_ffi_safe_type_path(
         return false;
     };
     let id = strip_raw_ident(&last.ident);
+    let resolver = ctx.parsed.map(|p| p.local_type_resolver());
     if tp.path.segments.len() == 1 {
-        if let Some(&aliased) = ctx.local_aliases.get(&id) {
-            return with_visit_guard(visiting, id, |v| {
-                is_ffi_safe_type_inner(aliased, ctx, v, d + 1)
-            });
+        if let Some(res) = resolver
+            && let Some((alias, expanded)) =
+                res.resolve_alias_type(&Type::Path(tp.clone()), visiting)
+        {
+            let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, visiting, d + 1);
+            visiting.remove(&alias);
+            return ok;
         }
         if let Some((is_repr_c, fields)) = ctx.local_types.get(&id) {
             if !*is_repr_c {
@@ -152,10 +157,13 @@ fn is_ffi_safe_type_path(
     if FFI_SAFE_PRIMITIVES.contains(&id.as_str()) {
         return true;
     }
-    if let Some(&aliased) = ctx.local_aliases.get(&id) {
-        return with_visit_guard(visiting, id, |v| {
-            is_ffi_safe_type_inner(aliased, ctx, v, d + 1)
-        });
+    if let Some(res) = resolver
+        && let Some((alias, expanded)) =
+            res.resolve_alias_last_segment(&Type::Path(tp.clone()), visiting)
+    {
+        let ok = is_ffi_safe_type_inner(expanded.as_ref(), ctx, visiting, d + 1);
+        visiting.remove(&alias);
+        return ok;
     }
     if let Some((true, fields)) = ctx.local_types.get(&id) {
         return with_visit_guard(visiting, id, |v| {
@@ -170,7 +178,7 @@ fn is_ffi_safe_type_path(
 fn is_ffi_safe_option_arg(
     args: &PathArguments,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     single_type_arg(args).is_some_and(|inner| is_npo_eligible_ffi_type(inner, ctx, visiting, d + 1))
@@ -180,7 +188,7 @@ fn is_ffi_safe_option_arg(
 fn is_npo_eligible_ffi_type(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -196,11 +204,14 @@ fn is_npo_eligible_ffi_type(
                 return false;
             };
             let id = strip_raw_ident(&last.ident);
+            let resolver = ctx.parsed.map(|p| p.local_type_resolver());
             if tp.path.segments.len() == 1 {
-                if let Some(&aliased) = ctx.local_aliases.get(&id) {
-                    return with_visit_guard(visiting, id, |v| {
-                        is_npo_eligible_ffi_type(aliased, ctx, v, d + 1)
-                    });
+                if let Some(res) = resolver
+                    && let Some((alias, expanded)) = res.resolve_alias_type(ty, visiting)
+                {
+                    let ok = is_npo_eligible_ffi_type(expanded.as_ref(), ctx, visiting, d + 1);
+                    visiting.remove(&alias);
+                    return ok;
                 }
                 if ctx.local_types.contains_key(&id) {
                     return false;
@@ -212,10 +223,12 @@ fn is_npo_eligible_ffi_type(
             if FFI_NPO_NONZERO_TYPES.contains(&id.as_str()) {
                 return true;
             }
-            if let Some(&aliased) = ctx.local_aliases.get(&id) {
-                return with_visit_guard(visiting, id, |v| {
-                    is_npo_eligible_ffi_type(aliased, ctx, v, d + 1)
-                });
+            if let Some(res) = resolver
+                && let Some((alias, expanded)) = res.resolve_alias_last_segment(ty, visiting)
+            {
+                let ok = is_npo_eligible_ffi_type(expanded.as_ref(), ctx, visiting, d + 1);
+                visiting.remove(&alias);
+                return ok;
             }
             false
         }
@@ -227,7 +240,7 @@ fn is_npo_eligible_ffi_type(
 fn is_ffi_safe_nonnull_arg(
     args: &PathArguments,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     single_type_arg(args).is_some_and(|inner| is_sized_ffi_pointee(inner, ctx, visiting, d + 1))
@@ -236,7 +249,7 @@ fn is_ffi_safe_nonnull_arg(
 fn is_sized_ffi_pointee(
     ty: &Type,
     ctx: &FileFfiContext<'_>,
-    visiting: &mut Vec<String>,
+    visiting: &mut HashSet<String>,
     d: usize,
 ) -> bool {
     if d > MAX_TYPE_DEPTH {
@@ -251,13 +264,15 @@ fn is_sized_ffi_pointee(
                 return false;
             };
             let id = strip_raw_ident(&last.ident);
-            if visiting.iter().any(|v| v == &id) && ctx.local_types.contains_key(&id) {
+            if visiting.contains(&id) && ctx.local_types.contains_key(&id) {
                 return true;
             }
-            if let Some(&aliased) = ctx.local_aliases.get(&id) {
-                return with_visit_guard(visiting, id, |v| {
-                    is_sized_ffi_pointee(aliased, ctx, v, d + 1)
-                });
+            if let Some(res) = ctx.parsed.map(|p| p.local_type_resolver())
+                && let Some((alias, expanded)) = res.resolve_alias_last_segment(ty, visiting)
+            {
+                let ok = is_sized_ffi_pointee(expanded.as_ref(), ctx, visiting, d + 1);
+                visiting.remove(&alias);
+                return ok;
             }
             is_ffi_safe_type_path(tp, ctx, visiting, d + 1)
         }

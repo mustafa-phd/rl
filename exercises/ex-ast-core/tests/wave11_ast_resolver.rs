@@ -2,6 +2,8 @@
 
 #[path = "wave11_ast_resolver/wave24_hardening.rs"]
 mod wave24_hardening;
+#[path = "wave11_ast_resolver/wave28b_resolver.rs"]
+mod wave28b_resolver;
 
 use std::collections::HashSet;
 

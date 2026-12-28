@@ -138,6 +138,10 @@ pub(super) fn call_is_safe_helper(
     {
         return true;
     }
+    if ex_ast_core::ast::symbol_resolver::path_is_process_terminator(ep, ctx.parsed, local_shadows)
+    {
+        return true;
+    }
     let prefixes = match n.as_str() {
         "Ok" | "Err" => RESULT_HELPER_PREFIXES,
         "Some" => OPTION_HELPER_PREFIXES,
@@ -340,7 +344,7 @@ fn is_infallible_expr(e: &Expr) -> bool {
         _ => matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Paren(_) | Expr::Group(_) | Expr::Cast(_)
             | Expr::Field(_) | Expr::Reference(_) | Expr::Return(_) | Expr::Let(_) | Expr::Tuple(_)
             | Expr::Array(_) | Expr::Struct(_) | Expr::Block(_) | Expr::If(_) | Expr::While(_)
-            | Expr::ForLoop(_) | Expr::Match(_)),
+            | Expr::Loop(_) | Expr::Match(_)),
     }
 }
 

@@ -1,5 +1,6 @@
 //! اجتياز تعابير `syn::Expr` تحت سياسة [`ScopedExprPolicy`] مع تتبّع النطاقات والفروع الميتة.
 
+use super::super::const_eval::binary_rhs_is_dead;
 use super::*;
 
 fn walk_scoped_block<P: ScopedExprPolicy>(

@@ -1,20 +1,61 @@
 //! مساعدات فحص الكتل الميتة والتظليل والـ stubs لدوال الزمن الثابت (`ct_and_headers`).
 
-use syn::{Block, Expr, Item, Path, Stmt, UseTree};
+use std::collections::HashMap;
+
+use ex_ast_core::ast::alias_resolves_to;
+use ex_ast_core::shared::{strip_raw_ident, unwrap_expr};
+use syn::{Block, Expr, Item, Pat, Path, Stmt, UseTree};
+
+pub(super) fn call_is_black_box_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {
+    let segs: Vec<String> = path
+        .segments
+        .iter()
+        .map(|s| strip_raw_ident(&s.ident))
+        .collect();
+    (segs.len() >= 3
+        && matches!(segs[segs.len() - 3].as_str(), "std" | "core")
+        && segs[segs.len() - 2] == "hint"
+        && segs[segs.len() - 1] == "black_box")
+        || (segs.len() == 2
+            && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
+            && segs[1] == "black_box")
+        || (segs.len() == 1
+            && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases)))
+}
 
 #[derive(Default)]
 pub(super) struct CtImports {
     pub(super) hint_mod: bool,
     pub(super) black_box: bool,
     pub(super) black_box_shadowed: bool,
+    pub(super) std_shadowed: bool,
+    pub(super) core_shadowed: bool,
+    pub(super) hint_shadowed: bool,
     pub(super) subtle_ct_eq: bool,
     pub(super) subtle_select: bool,
+}
+
+#[derive(Default, Copy, Clone)]
+pub(super) struct ShadowFlags {
+    pub(super) black_box: bool,
+    pub(super) std_mod: bool,
+    pub(super) core_mod: bool,
+    pub(super) hint_mod: bool,
+}
+
+impl ShadowFlags {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.black_box |= other.black_box;
+        self.std_mod |= other.std_mod;
+        self.core_mod |= other.core_mod;
+        self.hint_mod |= other.hint_mod;
+    }
 }
 
 pub(super) fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut CtImports) {
     match tree {
         UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
+            prefix.push(strip_raw_ident(&p.ident));
             walk_ct_use(&p.tree, prefix, out);
             prefix.pop();
         }
@@ -24,13 +65,13 @@ pub(super) fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Ct
             }
         }
         UseTree::Name(n) => {
-            let name = n.ident.to_string();
+            let name = strip_raw_ident(&n.ident);
             classify_ct_import(prefix, &name, &name, out);
         }
         UseTree::Rename(r) => {
             if r.rename != "_" {
-                let name = r.ident.to_string();
-                let alias = r.rename.to_string();
+                let name = strip_raw_ident(&r.ident);
+                let alias = strip_raw_ident(&r.rename);
                 classify_ct_import(prefix, &name, &alias, out);
             }
         }
@@ -65,15 +106,24 @@ fn classify_ct_import(prefix: &[String], leaf: &str, alias: &str, out: &mut CtIm
         } else if leaf == "ConditionallySelectable" {
             out.subtle_select = true;
         }
-    } else if alias == "black_box" {
-        out.black_box_shadowed = true;
+    } else {
+        match alias {
+            "black_box" => out.black_box_shadowed = true,
+            "std" if !(prefix.is_empty() && leaf == "std") => out.std_shadowed = true,
+            "core" if !(prefix.is_empty() && leaf == "core") => out.core_shadowed = true,
+            "hint" => out.hint_shadowed = true,
+            _ => {}
+        }
     }
 }
 
 pub(super) fn is_stub_macro_path(path: &Path) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|last| matches!(last.ident.to_string().as_str(), "todo" | "unimplemented"))
+    path.segments.last().is_some_and(|last| {
+        matches!(
+            strip_raw_ident(&last.ident).as_str(),
+            "todo" | "unimplemented"
+        )
+    })
 }
 
 pub(super) fn expr_is_pure_stub(expr: &Expr) -> bool {
@@ -101,19 +151,121 @@ pub(super) fn block_is_pure_stub(block: &Block) -> bool {
     init.iter().all(|stmt| {
         matches!(
             stmt,
-            Stmt::Local(loc) if matches!(loc.pat, syn::Pat::Wild(_))
+            Stmt::Local(loc) if matches!(loc.pat, Pat::Wild(_))
         )
     })
 }
 
-pub(super) fn item_shadows_black_box(item: &Item) -> bool {
+pub(super) fn item_shadow_flags(item: &Item) -> ShadowFlags {
+    let mut flags = ShadowFlags::default();
     match item {
-        Item::Fn(f) => f.sig.ident == "black_box",
-        Item::Const(c) => c.ident == "black_box",
-        Item::Static(s) => s.ident == "black_box",
-        Item::Struct(s) => s.ident == "black_box",
-        Item::Macro(m) => m.ident.as_ref().is_some_and(|id| id == "black_box"),
-        Item::Enum(e) => e.variants.iter().any(|v| v.ident == "black_box"),
+        Item::Fn(f) if strip_raw_ident(&f.sig.ident) == "black_box" => flags.black_box = true,
+        Item::Const(c) if strip_raw_ident(&c.ident) == "black_box" => flags.black_box = true,
+        Item::Static(s) if strip_raw_ident(&s.ident) == "black_box" => flags.black_box = true,
+        Item::Struct(s) if strip_raw_ident(&s.ident) == "black_box" => flags.black_box = true,
+        Item::Type(t) if strip_raw_ident(&t.ident) == "black_box" => flags.black_box = true,
+        Item::Macro(m)
+            if m.ident
+                .as_ref()
+                .is_some_and(|id| strip_raw_ident(id) == "black_box") =>
+        {
+            flags.black_box = true;
+        }
+        Item::Enum(e)
+            if e.variants
+                .iter()
+                .any(|v| strip_raw_ident(&v.ident) == "black_box") =>
+        {
+            flags.black_box = true;
+        }
+        Item::Mod(m) => match strip_raw_ident(&m.ident).as_str() {
+            "std" => flags.std_mod = true,
+            "core" => flags.core_mod = true,
+            "hint" => flags.hint_mod = true,
+            "black_box" => flags.black_box = true,
+            _ => {}
+        },
+        Item::ExternCrate(ec) => {
+            if let Some((_, rename)) = &ec.rename {
+                match strip_raw_ident(rename).as_str() {
+                    "std" => flags.std_mod = true,
+                    "core" => flags.core_mod = true,
+                    "hint" => flags.hint_mod = true,
+                    _ => {}
+                }
+            }
+        }
+        Item::Use(u) => {
+            let mut local = CtImports::default();
+            walk_ct_use(&u.tree, &mut Vec::new(), &mut local);
+            flags.black_box |= local.black_box_shadowed;
+            flags.std_mod |= local.std_shadowed;
+            flags.core_mod |= local.core_shadowed;
+            flags.hint_mod |= local.hint_shadowed;
+        }
+        _ => {}
+    }
+    flags
+}
+
+/// يتحقق مما إذا كان التعبير ثابتًا حرفيًا بحتًا (مثل `0` أو `()` أو `true` أو `[0; 4]`) لا يمرّر أي بيانات مقارنة فعلية لـ `black_box`.
+pub(super) fn expr_is_pure_literal(expr: &Expr) -> bool {
+    match unwrap_expr(expr) {
+        Expr::Lit(_) => true,
+        Expr::Tuple(t) => t.elems.iter().all(expr_is_pure_literal),
+        Expr::Array(a) => a.elems.iter().all(expr_is_pure_literal),
+        Expr::Repeat(r) => expr_is_pure_literal(&r.expr),
+        Expr::Unary(u) => expr_is_pure_literal(&u.expr),
+        Expr::Cast(c) => expr_is_pure_literal(&c.expr),
+        _ => false,
+    }
+}
+
+/// يتحقق من مطابقة اسم الدالة لمساعدات المساواة بالزمن الثابت.
+#[must_use]
+pub fn is_ct_equality_helper_name(name: &str) -> bool {
+    if name.starts_with("test_") {
+        return false;
+    }
+    is_ct_equality_helper_name_inner(name)
+}
+
+fn is_ct_equality_helper_name_inner(name: &str) -> bool {
+    if name == "ct_eq" || name == "constant_time_eq" || name == "verify_pinned_fingerprint" {
+        return true;
+    }
+    if name.starts_with("ct_eq_") {
+        return true;
+    }
+    if let Some((_, tail)) = name.split_once('_')
+        && !tail.is_empty()
+        && is_ct_equality_helper_name_inner(tail)
+    {
+        return true;
+    }
+    false
+}
+
+/// يتحقق من مطابقة اسم الدالة لمساعدات الانتقاء/التبديل بالزمن الثابت.
+#[must_use]
+pub fn is_ct_select_swap_helper_name(name: &str) -> bool {
+    if name == "array_index_mask_nospec" {
+        return true;
+    }
+    matches!(name, "ct_select" | "ct_swap" | "ct_lookup")
+        || name.starts_with("ct_select_")
+        || name.starts_with("ct_swap_")
+        || name.starts_with("ct_lookup_")
+}
+
+/// يتحقق مما إذا كان نمط `let` يتجاهل القيمة (`_` أو معرّف يبدأ بـ `_`).
+pub(super) fn pat_discards_value(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) => true,
+        Pat::Ident(pi) => strip_raw_ident(&pi.ident).starts_with('_'),
+        Pat::Type(pt) => pat_discards_value(&pt.pat),
+        Pat::Paren(pp) => pat_discards_value(&pp.pat),
+        Pat::Reference(pr) => pat_discards_value(&pr.pat),
         _ => false,
     }
 }

@@ -1,5 +1,14 @@
 //! تنفيذ `ScopedExprPolicy` ونقاط الدخول لتحليل المقارنات قصيرة الدائرة.
 
+mod entry;
+pub use entry::{
+    has_reachable_short_circuit_on_tainted_bindings_with_source,
+    has_short_circuit_on_tainted_bindings_with_source,
+};
+pub(in crate::ast) use entry::{
+    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
+};
+
 use std::collections::HashMap;
 
 use syn::{
@@ -428,101 +437,4 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
     fn on_index_pre(&self, ei: &ExprIndex, taint: &TaintScope, _loop_depth: usize) -> bool {
         self.expr_references_taint(&ei.index, taint)
     }
-}
-
-fn run_short_circuit_taint_analysis(
-    block: &Block,
-    file_source: Option<&ParsedSource>,
-    seed_idents: &[&str],
-    source_calls: &[&str],
-    source_fields: &[&str],
-    safe_ct_calls: &[&str],
-    prune_dead_branches: bool,
-) -> bool {
-    let mut secret_locals: TaintScope = ScopeStack::new();
-    for &ident in seed_idents {
-        secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
-    }
-    let mut short_circuit_fns: ScopeStack<bool> = ScopeStack::new();
-    let mut analyzer = TaintAnalyzer::new(
-        seed_idents,
-        source_calls,
-        source_fields,
-        safe_ct_calls,
-        file_source,
-        block,
-    );
-    analyzer.prune_dead_branches = prune_dead_branches;
-    let mut const_bools = ConstBoolScope::for_block(block);
-    let mut env = WalkEnv {
-        taint: &mut secret_locals,
-        aux: &mut short_circuit_fns,
-        const_bools: &mut const_bools,
-        loop_depth: 0,
-    };
-    analyzer.walk_block(&mut env, block)
-}
-
-pub fn has_short_circuit_on_tainted_bindings_with_source(
-    block: &Block,
-    file_source: Option<&ParsedSource>,
-    seed_idents: &[&str],
-    source_calls: &[&str],
-    source_fields: &[&str],
-    safe_ct_calls: &[&str],
-) -> bool {
-    run_short_circuit_taint_analysis(
-        block,
-        file_source,
-        seed_idents,
-        source_calls,
-        source_fields,
-        safe_ct_calls,
-        false,
-    )
-}
-
-pub fn has_reachable_short_circuit_on_tainted_bindings_with_source(
-    block: &Block,
-    file_source: Option<&ParsedSource>,
-    seed_idents: &[&str],
-    source_calls: &[&str],
-    source_fields: &[&str],
-    safe_ct_calls: &[&str],
-) -> bool {
-    run_short_circuit_taint_analysis(
-        block,
-        file_source,
-        seed_idents,
-        source_calls,
-        source_fields,
-        safe_ct_calls,
-        true,
-    )
-}
-
-pub(in crate::ast) fn has_short_circuit_on_tainted_bindings(
-    block: &Block,
-    seed_idents: &[&str],
-    source_calls: &[&str],
-    source_fields: &[&str],
-    safe_ct_calls: &[&str],
-) -> bool {
-    has_short_circuit_on_tainted_bindings_with_source(
-        block,
-        None,
-        seed_idents,
-        source_calls,
-        source_fields,
-        safe_ct_calls,
-    )
-}
-
-pub(in crate::ast) fn has_short_circuit_on_secret_bindings(
-    block: &Block,
-    source_calls: &[&str],
-    source_fields: &[&str],
-    safe_ct_calls: &[&str],
-) -> bool {
-    has_short_circuit_on_tainted_bindings(block, &[], source_calls, source_fields, safe_ct_calls)
 }

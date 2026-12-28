@@ -1,22 +1,42 @@
 //! محلّل الأنواع المحلية الموحّد (`LocalTypeResolver`) لفك الأسماء المستعارة (`Item::Type`)
-//! وحقول البنى والتعدادات المحلية مع كشف الدورات، مع دعم التخبئة عبر `OnceLock`.
+//! بما في ذلك الأسماء المستعارة العامة (`type Alias<T> = Vec<T>`) وحقول البنى والتعدادات المحلية
+//! مع كشف الدورات، مع دعم التخبئة عبر `OnceLock`.
+
+mod subst;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use syn::{Item, Type};
+use syn::{GenericArgument, Item, PathArguments, Type, Visibility};
 
+use self::subst::substitute_type_params;
 use super::{
     attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, strip_raw_ident_str,
     unwrap_type_parens_groups,
 };
 
-/// محلّل محلي موحّد للأسماء المستعارة (`Item::Type`) وحقول البنى والتعدادات المحلية مع كشف الدورات.
-#[derive(Default)]
+#[derive(Clone)]
+struct TypeAliasDef<'a> {
+    params: Vec<(String, Option<Cow<'a, Type>>)>,
+    target: Cow<'a, Type>,
+}
+
+/// محلّل محلي موحّد للأسماء المستعارة (`Item::Type` بما فيها العامة) وحقول البنى والتعدادات المحلية مع كشف الدورات.
+#[derive(Clone, Default)]
 pub struct LocalTypeResolver<'a> {
-    type_aliases: HashMap<String, Cow<'a, Type>>,
+    type_aliases: HashMap<String, TypeAliasDef<'a>>,
     struct_fields: HashMap<String, (bool, Vec<Cow<'a, Type>>)>,
     enum_fields: HashMap<String, (bool, Vec<Cow<'a, Type>>)>,
+}
+
+impl std::fmt::Debug for LocalTypeResolver<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalTypeResolver")
+            .field("type_aliases", &self.type_aliases.len())
+            .field("struct_fields", &self.struct_fields.len())
+            .field("enum_fields", &self.enum_fields.len())
+            .finish()
+    }
 }
 
 impl<'a> LocalTypeResolver<'a> {
@@ -24,28 +44,57 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn from_file(file: &'a syn::File) -> Self {
         let mut resolver = Self::default();
-        resolver.collect_items(&file.items);
+        resolver.collect_items(&file.items, false);
         resolver
     }
 
-    fn collect_items(&mut self, items: &'a [Item]) {
+    /// يبني محلّلًا للأسماء المستعارة العامة (`pub type`) عبر عدة ملفات في الحزمة نفسها.
+    #[must_use]
+    pub fn from_pub_files(files: impl IntoIterator<Item = &'a syn::File>) -> Self {
+        let mut resolver = Self::default();
+        for file in files {
+            resolver.collect_items(&file.items, true);
+        }
+        resolver
+    }
+
+    fn collect_items(&mut self, items: &'a [Item], pub_aliases_only: bool) {
         for item in items {
             if item_is_skipped_in_prod(item) {
                 continue;
             }
             match item {
-                Item::Type(ty_item) => {
-                    self.type_aliases
-                        .insert(strip_raw_ident(&ty_item.ident), Cow::Borrowed(&ty_item.ty));
+                Item::Type(ty_item)
+                    if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
+                {
+                    let params = ty_item
+                        .generics
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            syn::GenericParam::Type(tp) => Some((
+                                strip_raw_ident(&tp.ident),
+                                tp.default.as_ref().map(Cow::Borrowed),
+                            )),
+                            _ => None,
+                        })
+                        .collect();
+                    self.type_aliases.insert(
+                        strip_raw_ident(&ty_item.ident),
+                        TypeAliasDef {
+                            params,
+                            target: Cow::Borrowed(&ty_item.ty),
+                        },
+                    );
                 }
-                Item::Struct(st) => {
+                Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
                         || self.struct_fields.get(&name).is_some_and(|(z, _)| *z);
                     let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
                     self.struct_fields.insert(name, (derives_zeroize, fields));
                 }
-                Item::Enum(en) => {
+                Item::Enum(en) if !pub_aliases_only => {
                     let name = strip_raw_ident(&en.ident);
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
                         || self.enum_fields.get(&name).is_some_and(|(z, _)| *z);
@@ -58,13 +107,13 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = &m.content {
-                        self.collect_items(inner);
+                        self.collect_items(inner, pub_aliases_only);
                     }
                 }
-                Item::Fn(f) if f.sig.ident == "__ex_guard_audit_snippet" => {
+                Item::Fn(f) if !pub_aliases_only && f.sig.ident == "__ex_guard_audit_snippet" => {
                     for stmt in &f.block.stmts {
                         if let syn::Stmt::Item(inner) = stmt {
-                            self.collect_items(std::slice::from_ref(inner));
+                            self.collect_items(std::slice::from_ref(inner), false);
                         }
                     }
                 }
@@ -78,7 +127,7 @@ impl<'a> LocalTypeResolver<'a> {
     pub fn resolve_alias(&self, name: &str) -> Option<&Type> {
         self.type_aliases
             .get(strip_raw_ident_str(name))
-            .map(Cow::as_ref)
+            .map(|def| def.target.as_ref())
     }
 
     /// يتحقق مما إذا كان النوع المحلي يشتق `#[derive(ZeroizeOnDrop)]`.
@@ -99,8 +148,7 @@ impl<'a> LocalTypeResolver<'a> {
             .map(|(_, fields)| fields.as_slice())
     }
 
-    /// يفكّ سلسلة أسماء مستعارة محلية (`type A = B; type B = C;`) بأمان مع كشف الدورات،
-    /// ويعيد `None` إذا لم يكن `ty` مسارًا أحادي المقطع لاسم مستعار أو عند اكتشاف دورة.
+    /// يفكّ سلسلة أسماء مستعارة محلية غير معامَلة (`type A = B;`) بأمان مع كشف الدورات.
     pub fn resolve_alias_path<'s>(
         &'s self,
         ty: &Type,
@@ -113,14 +161,78 @@ impl<'a> LocalTypeResolver<'a> {
             return None;
         }
         let name = strip_raw_ident(&tp.path.segments[0].ident);
-        let (key, target) = self.type_aliases.get_key_value(&name)?;
+        let (key, def) = self.type_aliases.get_key_value(&name)?;
         if !visiting.insert(name) {
             return None;
         }
-        Some((key.to_owned(), target.as_ref()))
+        Some((key.to_owned(), def.target.as_ref()))
     }
 
-    /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية بأمان ثم يُطبّق `predicate` على النوع النهائي.
+    /// يفكّ اسمًا مستعارًا محليًا (بما في ذلك استبدال معاملات النوع العام مثل `type MyVec<T> = Vec<T>`).
+    /// يعيد `Cow::Borrowed` دون تخصيص للأسماء المستعارة غير العامة.
+    pub fn resolve_alias_type<'s>(
+        &'s self,
+        ty: &Type,
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, Cow<'s, Type>)> {
+        self.resolve_alias_type_inner(ty, false, visiting)
+    }
+
+    /// نسخة تسمح بمطابقة المقطع الأخير لمسار مؤهَّل (مثل `crate::aliases::TokenResult<String>`).
+    pub fn resolve_alias_last_segment<'s>(
+        &'s self,
+        ty: &Type,
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, Cow<'s, Type>)> {
+        self.resolve_alias_type_inner(ty, true, visiting)
+    }
+
+    fn resolve_alias_type_inner<'s>(
+        &'s self,
+        ty: &Type,
+        allow_multi_segment: bool,
+        visiting: &mut HashSet<String>,
+    ) -> Option<(String, Cow<'s, Type>)> {
+        let Type::Path(tp) = ty else {
+            return None;
+        };
+        if tp.qself.is_some() || (!allow_multi_segment && tp.path.segments.len() != 1) {
+            return None;
+        }
+        let seg = tp.path.segments.last()?;
+        let name = strip_raw_ident(&seg.ident);
+        let (key, def) = self.type_aliases.get_key_value(&name)?;
+        if !visiting.insert(name) {
+            return None;
+        }
+        if def.params.is_empty() {
+            return Some((key.to_owned(), Cow::Borrowed(def.target.as_ref())));
+        }
+        let concrete_args: Vec<&Type> = match &seg.arguments {
+            PathArguments::AngleBracketed(ab) => ab
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    GenericArgument::Type(t) => Some(t),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut subst: HashMap<&str, &Type> = HashMap::with_capacity(def.params.len());
+        for (idx, (param_name, default_ty)) in def.params.iter().enumerate() {
+            if let Some(&arg_ty) = concrete_args.get(idx) {
+                subst.insert(param_name.as_str(), arg_ty);
+            } else if let Some(default) = default_ty {
+                subst.insert(param_name.as_str(), default.as_ref());
+            }
+        }
+        let expanded = substitute_type_params(def.target.as_ref(), &subst, 0);
+        Some((key.to_owned(), expanded))
+    }
+
+    /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية (بما فيها العامة) بأمان
+    /// ثم يُطبّق `predicate` على النوع النهائي.
     pub fn type_matches_resolved(
         &self,
         ty: &Type,
@@ -128,8 +240,8 @@ impl<'a> LocalTypeResolver<'a> {
         predicate: &mut impl FnMut(&Type, &mut HashSet<String>) -> bool,
     ) -> bool {
         let inner = unwrap_type_parens_groups(ty);
-        if let Some((alias, resolved)) = self.resolve_alias_path(inner, visiting) {
-            let ok = self.type_matches_resolved(resolved, visiting, predicate);
+        if let Some((alias, resolved)) = self.resolve_alias_type(inner, visiting) {
+            let ok = self.type_matches_resolved(resolved.as_ref(), visiting, predicate);
             visiting.remove(&alias);
             return ok;
         }
@@ -237,7 +349,7 @@ impl<'a> LocalTypeResolver<'a> {
         visiting: &mut HashSet<String>,
     ) -> bool {
         self.type_matches_resolved(ty, visiting, &mut |inner, _| {
-            matches!(inner, Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident(target))
+            matches!(inner, Type::Path(tp) if tp.qself.is_none() && tp.path.get_ident().is_some_and(|id| strip_raw_ident(id) == target))
         })
     }
 
@@ -271,7 +383,19 @@ impl<'a> LocalTypeResolver<'a> {
             type_aliases: self
                 .type_aliases
                 .into_iter()
-                .map(|(k, v)| (k, Cow::Owned(v.into_owned())))
+                .map(|(k, def)| {
+                    (
+                        k,
+                        TypeAliasDef {
+                            params: def
+                                .params
+                                .into_iter()
+                                .map(|(p, d)| (p, d.map(|t| Cow::Owned(t.into_owned()))))
+                                .collect(),
+                            target: Cow::Owned(def.target.into_owned()),
+                        },
+                    )
+                })
                 .collect(),
             struct_fields: self
                 .struct_fields

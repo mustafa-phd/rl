@@ -2,70 +2,42 @@
 
 mod closure_ct;
 mod mac_verifier;
+mod raw_headers;
 mod scan_helpers;
 pub use mac_verifier::audit_mac_verifier_ct;
-use scan_helpers::{CtImports, block_is_pure_stub, item_shadows_black_box, walk_ct_use};
+pub use raw_headers::audit_from_request_parts_raw_headers;
+use scan_helpers::{
+    CtImports, ShadowFlags, block_is_pure_stub, call_is_black_box_path, expr_is_pure_literal,
+    item_shadow_flags, pat_discards_value, walk_ct_use,
+};
+pub use scan_helpers::{is_ct_equality_helper_name, is_ct_select_swap_helper_name};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 
-use super::{SecurityAuditFinding, impl_is_from_request_parts, visit_impls};
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use super::SecurityAuditFinding;
+use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, ReachableEvent, alias_resolves_to, pat_binds_ident,
     walk_expanded_items, walk_reachable_block,
 };
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, last_type_ident,
+    attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, strip_raw_ident,
+    unwrap_expr,
 };
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
 // ---------------------------------------------------------------------------
 
-/// يتحقق من مطابقة اسم الدالة لمساعدات المساواة بالزمن الثابت.
-#[must_use]
-pub fn is_ct_equality_helper_name(name: &str) -> bool {
-    if name.starts_with("test_") {
-        return false;
-    }
-    is_ct_equality_helper_name_inner(name)
-}
-
-fn is_ct_equality_helper_name_inner(name: &str) -> bool {
-    if name == "ct_eq" || name == "constant_time_eq" || name == "verify_pinned_fingerprint" {
-        return true;
-    }
-    if name.starts_with("ct_eq_") {
-        return true;
-    }
-    if let Some((_, tail)) = name.split_once('_')
-        && !tail.is_empty()
-        && is_ct_equality_helper_name_inner(tail)
-    {
-        return true;
-    }
-    false
-}
-
-/// يتحقق من مطابقة اسم الدالة لمساعدات الانتقاء/التبديل بالزمن الثابت.
-#[must_use]
-pub fn is_ct_select_swap_helper_name(name: &str) -> bool {
-    if name == "array_index_mask_nospec" {
-        return true;
-    }
-    matches!(name, "ct_select" | "ct_swap" | "ct_lookup")
-        || name.starts_with("ct_select_")
-        || name.starts_with("ct_swap_")
-        || name.starts_with("ct_lookup_")
-}
-
 #[derive(Default)]
 struct CtBodySignals {
     is_stub: bool,
-    local_black_box_shadowed: bool,
+    local_shadows: ShadowFlags,
+    has_abs_std_or_core_black_box: bool,
     has_std_hint_black_box: bool,
+    has_core_hint_black_box: bool,
     has_hint_black_box: bool,
     has_bare_black_box: bool,
     has_subtle_ct_eq_path: bool,
@@ -79,15 +51,13 @@ struct CtBodySignals {
 fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
     let _ = walk_reachable_block(block, 0, |ev, _| match ev {
         // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened
-        // outer helper, but detect local items that shadow `black_box` and allow `Item::Const`
+        // outer helper, but detect local items that shadow `black_box`/`std`/`core`/`hint` and allow `Item::Const`
         // so `walk_reachable_block` binds local const booleans.
         ReachableEvent::Stmt(Stmt::Item(item)) => {
             if is_skipped_prod_attrs(ex_ast_core::shared::item_attrs(item)) {
                 return WalkAction::SkipChildren;
             }
-            if item_shadows_black_box(item) {
-                sig.local_black_box_shadowed = true;
-            }
+            sig.local_shadows.merge(item_shadow_flags(item));
             if matches!(item, Item::Const(_)) {
                 WalkAction::Continue
             } else {
@@ -99,7 +69,24 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
                 return WalkAction::SkipChildren;
             }
             if pat_binds_ident(&loc.pat, "black_box") {
-                sig.local_black_box_shadowed = true;
+                sig.local_shadows.black_box = true;
+            }
+            if pat_discards_value(&loc.pat)
+                && let Some(init) = &loc.init
+                && let Expr::Call(c) = unwrap_expr(&init.expr)
+                && let Expr::Path(ep) = unwrap_expr(&c.func)
+                && call_is_black_box_path(&ep.path, aliases)
+            {
+                return WalkAction::SkipChildren;
+            }
+            WalkAction::Continue
+        }
+        ReachableEvent::Stmt(Stmt::Expr(expr, Some(_))) => {
+            if let Expr::Call(c) = unwrap_expr(expr)
+                && let Expr::Path(ep) = unwrap_expr(&c.func)
+                && call_is_black_box_path(&ep.path, aliases)
+            {
+                return WalkAction::SkipChildren;
             }
             WalkAction::Continue
         }
@@ -117,13 +104,13 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::Call(c)) => {
-            if let Expr::Path(ep) = c.func.as_ref() {
-                classify_ct_call_path(&ep.path, aliases, sig);
+            if let Expr::Path(ep) = unwrap_expr(&c.func) {
+                classify_ct_call(c, &ep.path, aliases, sig);
             }
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            let mname = mc.method.to_string();
+            let mname = strip_raw_ident(&mc.method);
             if mname == "ct_eq" {
                 sig.has_method_ct_eq = true;
             } else if mname == "conditional_select" || mname == "conditional_swap" {
@@ -136,7 +123,7 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
                 .path
                 .segments
                 .iter()
-                .map(|s| s.ident.to_string())
+                .map(|s| strip_raw_ident(&s.ident))
                 .collect();
             if segs.len() >= 2 && segs[0] == "subtle" {
                 if segs[1] == "ConstantTimeEq" {
@@ -155,27 +142,41 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
     });
 }
 
-fn classify_ct_call_path(
+fn classify_ct_call(
+    call: &syn::ExprCall,
     path: &Path,
     aliases: &HashMap<String, Vec<String>>,
     sig: &mut CtBodySignals,
 ) {
-    let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-    if segs.len() >= 3
-        && matches!(segs[segs.len() - 3].as_str(), "std" | "core")
-        && segs[segs.len() - 2] == "hint"
-        && segs[segs.len() - 1] == "black_box"
-    {
-        sig.has_std_hint_black_box = true;
-    } else if segs.len() == 2
-        && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
-        && segs[1] == "black_box"
-    {
-        sig.has_hint_black_box = true;
-    } else if segs.len() == 1
-        && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases))
-    {
-        sig.has_bare_black_box = true;
+    let segs: Vec<String> = path
+        .segments
+        .iter()
+        .map(|s| strip_raw_ident(&s.ident))
+        .collect();
+    let has_non_literal_arg = call.args.len() == 1 && !expr_is_pure_literal(&call.args[0]);
+    if has_non_literal_arg {
+        if segs.len() >= 3
+            && matches!(segs[segs.len() - 3].as_str(), "std" | "core")
+            && segs[segs.len() - 2] == "hint"
+            && segs[segs.len() - 1] == "black_box"
+        {
+            if path.leading_colon.is_some() && segs.len() == 3 {
+                sig.has_abs_std_or_core_black_box = true;
+            } else if segs[segs.len() - 3] == "std" {
+                sig.has_std_hint_black_box = true;
+            } else {
+                sig.has_core_hint_black_box = true;
+            }
+        } else if segs.len() == 2
+            && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
+            && segs[1] == "black_box"
+        {
+            sig.has_hint_black_box = true;
+        } else if segs.len() == 1
+            && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases))
+        {
+            sig.has_bare_black_box = true;
+        }
     }
 
     if let Some(last) = segs.last() {
@@ -193,6 +194,22 @@ fn classify_ct_call_path(
             }
         }
     }
+}
+
+fn signals_use_valid_black_box(sig: &CtBodySignals, imports: &CtImports) -> bool {
+    let std_valid =
+        sig.has_std_hint_black_box && !imports.std_shadowed && !sig.local_shadows.std_mod;
+    let core_valid =
+        sig.has_core_hint_black_box && !imports.core_shadowed && !sig.local_shadows.core_mod;
+    let hint_valid = imports.hint_mod
+        && sig.has_hint_black_box
+        && !imports.hint_shadowed
+        && !sig.local_shadows.hint_mod;
+    let bare_valid = imports.black_box
+        && sig.has_bare_black_box
+        && !imports.black_box_shadowed
+        && !sig.local_shadows.black_box;
+    sig.has_abs_std_or_core_black_box || std_valid || core_valid || hint_valid || bare_valid
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -225,11 +242,7 @@ fn check_ct_fn(
         return;
     }
 
-    let bare_black_box_valid =
-        imports.black_box && !imports.black_box_shadowed && !sig.local_black_box_shadowed;
-    let uses_black_box = sig.has_std_hint_black_box
-        || (imports.hint_mod && sig.has_hint_black_box)
-        || (bare_black_box_valid && sig.has_bare_black_box);
+    let uses_black_box = signals_use_valid_black_box(&sig, imports);
 
     if is_ct_eq {
         let uses_subtle =
@@ -286,7 +299,7 @@ fn check_ct_item_fn(
 ) {
     let is_test = attrs_have_test_fn_attr(attrs);
     check_ct_fn(
-        ident.to_string(),
+        strip_raw_ident(ident),
         ident.span().start().line,
         is_test,
         block,
@@ -313,9 +326,10 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                     ct_eq_count: &mut usize,
                     constant_time_eq_count: &mut usize| {
         if !attrs_have_test_fn_attr(attrs) {
-            if ident == "ct_eq" {
+            let clean = strip_raw_ident(ident);
+            if clean == "ct_eq" {
                 *ct_eq_count += 1;
-            } else if ident == "constant_time_eq" {
+            } else if clean == "constant_time_eq" {
                 *constant_time_eq_count += 1;
             }
         }
@@ -327,7 +341,7 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
         &mut |item, _ctx| match item {
             Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
             Item::Fn(f) => {
-                if f.sig.ident == "black_box" {
+                if strip_raw_ident(&f.sig.ident) == "black_box" {
                     imports.black_box_shadowed = true;
                 }
                 count_fn(
@@ -336,9 +350,6 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                     &mut ct_eq_count,
                     &mut constant_time_eq_count,
                 );
-            }
-            other if item_shadows_black_box(other) => {
-                imports.black_box_shadowed = true;
             }
             Item::Impl(imp) => {
                 for ii in &imp.items {
@@ -366,7 +377,13 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                     }
                 }
             }
-            _ => {}
+            other => {
+                let sf = item_shadow_flags(other);
+                imports.black_box_shadowed |= sf.black_box;
+                imports.std_shadowed |= sf.std_mod;
+                imports.core_shadowed |= sf.core_mod;
+                imports.hint_shadowed |= sf.hint_mod;
+            }
         },
     );
 
@@ -423,140 +440,4 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
         },
     );
     findings
-}
-
-// ---------------------------------------------------------------------------
-// 6. `impl FromRequestParts` trusting raw identity headers
-// ---------------------------------------------------------------------------
-
-const RAW_IDENTITY_HEADERS: &[&str] = &["x-user-id", "x-tenant-id", "x-role"];
-
-/// يرفض كتل `impl FromRequestParts` التي تقرأ ترويسات هوية خام دون استدعاء `Actor::authenticate`/`AuthIssuer`.
-#[must_use]
-pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
-    visit_impls(parsed, &mut |imp, ctx| {
-        if !impl_is_from_request_parts(imp, ctx.aliases) {
-            return;
-        }
-        let Some(extractor_ident) = last_type_ident(&imp.self_ty) else {
-            return;
-        };
-        let extractor_name = extractor_ident.to_string();
-        let mut found_headers: HashSet<&'static str> = HashSet::new();
-        let mut has_auth_call = false;
-        for ii in &imp.items {
-            if let ImplItem::Fn(m) = ii {
-                scan_from_request_parts_block(
-                    &m.block,
-                    ctx.aliases,
-                    &mut found_headers,
-                    &mut has_auth_call,
-                );
-            }
-        }
-        if !found_headers.is_empty() && !has_auth_call {
-            let mut sorted: Vec<&str> = found_headers.into_iter().collect();
-            sorted.sort_unstable();
-            let headers_str = sorted
-                .iter()
-                .map(|h| format!("`{h}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let detail = format!(
-                "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `Actor::authenticate_at` / `AuthIssuer` verification"
-            );
-            findings.push(SecurityAuditFinding {
-                audit: "security",
-                kind: "from_request_parts_raw_header",
-                line: imp.impl_token.span.start().line,
-                item_name: extractor_name,
-                detail,
-            });
-        }
-    });
-    findings
-}
-
-fn scan_from_request_parts_block(
-    block: &Block,
-    aliases: &HashMap<String, Vec<String>>,
-    found_headers: &mut HashSet<&'static str>,
-    has_auth_call: &mut bool,
-) {
-    // 1) مسح محافظ لاكتشاف أي قراءة محتملة لترويسات الهوية الخام.
-    let _ = walk_block_prunable(block, false, |ev, _| match ev {
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::Macro(m)
-            if m.path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == "stringify") =>
-        {
-            WalkAction::SkipChildren
-        }
-        AstEvent::LitStr(ls) => {
-            let val = ls.value();
-            for &hdr in RAW_IDENTITY_HEADERS {
-                if super::contains_ascii_case_insensitive(&val, hdr) {
-                    found_headers.insert(hdr);
-                }
-            }
-            WalkAction::Continue
-        }
-        AstEvent::TokenTrees(trees) => {
-            for tt in trees {
-                if let proc_macro2::TokenTree::Literal(lit) = tt {
-                    let text = lit.to_string();
-                    for &hdr in RAW_IDENTITY_HEADERS {
-                        if super::contains_ascii_case_insensitive(&text, hdr) {
-                            found_headers.insert(hdr);
-                        }
-                    }
-                }
-            }
-            WalkAction::Continue
-        }
-        _ => WalkAction::Continue,
-    });
-
-    // 2) لا يُقبل `Actor::authenticate` / `AuthIssuer` إلا عبر مسار قابل للوصول فعليًا.
-    if *has_auth_call {
-        return;
-    }
-    let _ = walk_reachable_block(block, 0, |ev, _| match ev {
-        ReachableEvent::Stmt(Stmt::Item(item)) => {
-            if matches!(item, Item::Const(_)) {
-                WalkAction::Continue
-            } else {
-                WalkAction::SkipChildren
-            }
-        }
-        ReachableEvent::Expr(Expr::Path(ep)) => {
-            let len = ep.path.segments.len();
-            if len >= 2 {
-                let prev = ep.path.segments[len - 2].ident.to_string();
-                let last = &ep.path.segments[len - 1].ident;
-                let is_actor = prev == "Actor" || alias_resolves_to(&prev, "Actor", aliases);
-                let is_issuer = ep.path.segments.iter().any(|s| {
-                    let name = s.ident.to_string();
-                    name == "AuthIssuer" || alias_resolves_to(&name, "AuthIssuer", aliases)
-                });
-                if (is_actor && (last == "authenticate" || last == "authenticate_at")) || is_issuer
-                {
-                    *has_auth_call = true;
-                    return WalkAction::Break;
-                }
-            }
-            WalkAction::Continue
-        }
-        ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            if mc.method == "authenticate" || mc.method == "authenticate_at" {
-                *has_auth_call = true;
-                return WalkAction::Break;
-            }
-            WalkAction::Continue
-        }
-        _ => WalkAction::Continue,
-    });
 }

@@ -1,19 +1,21 @@
 //! المحلّل الرئيسي (`ParsedSource`) وكتلة التحليل المستقلة (`ParsedBlock`)
 //! واستعلامات الدوال والسمات والـ `use` والماكرو والاستدعاءات وStrict Provenance.
 
+mod cache;
 mod queries;
 
+pub use cache::{FilteredAstView, MAX_CACHED_SOURCES};
+use cache::{
+    PARSED_SOURCE_CACHE, ParsedAst, SourceCacheKey, hash_source, infer_crate_root_from_canonical,
+};
+
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use syn::{Block, File, ForeignItem, ImplItem, Item, Meta, Visibility};
+use syn::{Block, File, ForeignItem, ImplItem, Item, Meta};
 
 use super::aliases::{
     collect_prod_use_aliases, collect_use_aliases, collect_use_tree_aliases_for_path, ident_eq,
@@ -25,8 +27,8 @@ use super::attrs::{
     meta_structurally_eq, parse_expected_inner_attr, parse_expected_outer_attr,
 };
 use super::cfg::{
-    CfgPolarity, any_effective_meta_with_polarity, attrs_is_false_in_prod, normalize_block_cfg,
-    normalize_file_cfg, validate_file_cfg,
+    CfgPolarity, any_effective_meta_with_polarity, normalize_block_cfg, normalize_file_cfg,
+    validate_file_cfg,
 };
 use super::fn_body::FnBody;
 use super::impl_query::ImplQuery;
@@ -45,224 +47,12 @@ use super::walker::{
 
 static PARSE_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
-pub const MAX_CACHED_SOURCES: usize = 64;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-struct SourceCacheKey {
-    content_hash: u64,
-    len: usize,
-}
-
-struct SourceCacheEntry {
-    raw_src: Rc<str>,
-    parsed: Rc<ParsedSource>,
-}
-
-#[derive(Default)]
-struct BoundedSourceCache {
-    order: VecDeque<SourceCacheKey>,
-    entries: HashMap<SourceCacheKey, VecDeque<SourceCacheEntry>>,
-    len: usize,
-}
-
-impl BoundedSourceCache {
-    fn get(&self, key: SourceCacheKey, raw_src: &str) -> Option<Rc<ParsedSource>> {
-        self.entries
-            .get(&key)
-            .and_then(|bucket| {
-                bucket
-                    .iter()
-                    .find(|entry| entry.raw_src.as_ref() == raw_src)
-            })
-            .map(|entry| Rc::clone(&entry.parsed))
-    }
-
-    fn insert(&mut self, key: SourceCacheKey, raw_src: &str, parsed: Rc<ParsedSource>) {
-        while self.len >= MAX_CACHED_SOURCES {
-            let Some(oldest_key) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(bucket) = self.entries.get_mut(&oldest_key) {
-                if bucket.pop_front().is_some() {
-                    self.len -= 1;
-                }
-                if bucket.is_empty() {
-                    self.entries.remove(&oldest_key);
-                }
-            }
-        }
-        self.order.push_back(key);
-        self.entries
-            .entry(key)
-            .or_default()
-            .push_back(SourceCacheEntry {
-                raw_src: Rc::from(raw_src),
-                parsed,
-            });
-        self.len += 1;
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn clear(&mut self) {
-        self.order.clear();
-        self.entries.clear();
-        self.len = 0;
-    }
-}
-
-thread_local! {
-    static PARSED_SOURCE_CACHE: RefCell<BoundedSourceCache> =
-        RefCell::new(BoundedSourceCache::default());
-}
-
-fn hash_source(raw_src: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    raw_src.hash(&mut hasher);
-    hasher.finish()
-}
-
-struct ParsedAst {
-    file: File,
-    use_aliases: HashMap<String, Vec<String>>,
-    macro_index: OnceLock<MacroIndex>,
-    local_type_resolver: OnceLock<crate::shared::LocalTypeResolver<'static>>,
-    #[cfg(feature = "verifier-audit")]
-    verifier_findings: OnceLock<Vec<crate::verifier_audit::VerifierAuditFinding>>,
-}
-
-impl ParsedAst {
-    fn new(file: File, use_aliases: HashMap<String, Vec<String>>) -> Self {
-        Self {
-            file,
-            use_aliases,
-            macro_index: OnceLock::new(),
-            local_type_resolver: OnceLock::new(),
-            #[cfg(feature = "verifier-audit")]
-            verifier_findings: OnceLock::new(),
-        }
-    }
-}
-
-fn infer_crate_root_from_canonical(canonical: &Path) -> Option<PathBuf> {
-    let start_dir = if canonical.is_dir() {
-        canonical
-    } else {
-        canonical.parent()?
-    };
-    for ancestor in start_dir.ancestors() {
-        if ancestor.join("Cargo.toml").is_file() {
-            return Some(ancestor.to_path_buf());
-        }
-    }
-    Some(start_dir.to_path_buf())
-}
-
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` ومدعوم بـ `Rc` للاستنساخ الصفري.
 #[derive(Clone)]
 pub struct ParsedSource {
     ast: Rc<ParsedAst>,
     source_path: Option<PathBuf>,
     crate_root: Option<PathBuf>,
-}
-
-/// عرض قرائي صفري النسخ لشجرة `syn::File` يتخطى عناصر `#[cfg(test)]` ويرفض `#[cfg(not(test))]`
-/// دون استنساخ شجرة `syn::File`.
-pub struct FilteredAstView<'a> {
-    file: &'a File,
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
-    use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
-    cached_resolver: Option<&'a crate::shared::LocalTypeResolver<'static>>,
-}
-
-impl<'a> FilteredAstView<'a> {
-    /// ينشئ عرضًا صفري النسخ من مصدر مُطبَّع مسبقًا عبر [`ParsedSource::parse`].
-    #[must_use]
-    pub fn from_normalized(parsed: &'a ParsedSource) -> Self {
-        Self {
-            file: parsed.file(),
-            use_aliases: Cow::Borrowed(parsed.use_aliases()),
-            cached_resolver: Some(parsed.local_type_resolver()),
-        }
-    }
-
-    #[cfg(feature = "verifier-audit")]
-    pub(crate) fn local_type_resolver(&self) -> Option<&crate::shared::LocalTypeResolver<'static>> {
-        self.cached_resolver
-    }
-
-    /// يعيد مرجعًا إلى عقدة `syn::File` الأصلية دون نسخ.
-    #[must_use]
-    pub fn file(&self) -> &'a File {
-        self.file
-    }
-
-    /// يعيد خريطة الأسماء المستعارة (`use ... as Alias`) الإنتاجية فقط.
-    #[cfg_attr(not(feature = "verifier-audit"), allow(dead_code))]
-    pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
-        &self.use_aliases
-    }
-
-    /// يعيد `true` إذا كانت سمات العنصر تجعله نشطًا في الإنتاج (وليس `#[cfg(test)]` أو كاذبًا دائمًا).
-    #[must_use]
-    pub fn is_prod_item(&self, attrs: &[syn::Attribute]) -> bool {
-        !attrs_is_false_in_prod(attrs)
-    }
-
-    /// يتحقق مما إذا كانت هناك وحدة خاصة `mod <mod_name>` إنتاجية تحتوي سمة عامة `pub trait <trait_name>`،
-    /// مع رفض أي إعادة تصدير عامة (`pub use`) لوحدة الختم أو للسمة المختومة.
-    #[must_use]
-    pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
-        fn search_items(items: &[Item], mod_name: &str, trait_name: &str) -> (bool, bool) {
-            let mut found = false;
-            for item in items {
-                match item {
-                    Item::Use(u)
-                        if !attrs_is_false_in_prod(&u.attrs)
-                            && item_use_reexports_sealed(u, mod_name, trait_name) =>
-                    {
-                        return (false, true);
-                    }
-                    Item::Mod(m) if !attrs_is_false_in_prod(&m.attrs) => {
-                        if let Some((_, sub)) = &m.content {
-                            if ident_eq(&m.ident, mod_name) {
-                                if !matches!(m.vis, Visibility::Inherited) {
-                                    return (false, true);
-                                }
-                                let has_pub_trait = sub.iter().any(|i| {
-                                    matches!(
-                                        i,
-                                        Item::Trait(tr)
-                                            if !attrs_is_false_in_prod(&tr.attrs)
-                                                && ident_eq(&tr.ident, trait_name)
-                                                && matches!(tr.vis, Visibility::Public(_))
-                                    )
-                                });
-                                if has_pub_trait {
-                                    found = true;
-                                } else {
-                                    return (false, true);
-                                }
-                            }
-                            let (sub_found, sub_violated) = search_items(sub, mod_name, trait_name);
-                            if sub_violated {
-                                return (false, true);
-                            }
-                            found |= sub_found;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            (found, false)
-        }
-        let (found, violated) = search_items(&self.file.items, mod_name, trait_name);
-        found && !violated
-    }
 }
 
 pub(crate) use queries::item_use_reexports_sealed;
@@ -358,7 +148,7 @@ impl ParsedSource {
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst::new(file, use_aliases)),
+            ast: Rc::new(ParsedAst::new(raw_src, file, use_aliases)),
             source_path: None,
             crate_root: None,
         })
@@ -424,7 +214,7 @@ impl ParsedSource {
         normalize_file_cfg(&mut file, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
-            ast: Rc::new(ParsedAst::new(file, use_aliases)),
+            ast: Rc::new(ParsedAst::new(raw_src, file, use_aliases)),
             source_path: None,
             crate_root: None,
         })
@@ -460,6 +250,12 @@ impl ParsedSource {
 
     pub fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
         &self.ast.use_aliases
+    }
+
+    /// يعيد `true` إذا كان النص المصدري قد يحتوي رموز SLSA/إثبات مصدر/تجاوز توقيع (مرشّح معجمي سريع).
+    #[must_use]
+    pub fn may_have_slsa_tokens(&self) -> bool {
+        self.ast.may_have_slsa_tokens
     }
 
     /// يعيد فهرس تعريفات `macro_rules!` المبني كسولًا والمشترك عبر `Rc<ParsedAst>`.

@@ -1,6 +1,6 @@
 //! مساعدات مطابقة المسارات والثوابت العددية واستدعاءات `Default::default` و`write_volatile`.
 
-use proc_macro2::{Delimiter, TokenStream};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::*;
 

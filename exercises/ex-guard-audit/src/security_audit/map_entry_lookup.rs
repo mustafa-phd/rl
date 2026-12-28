@@ -1,49 +1,19 @@
 //! AST audit for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`
 //! on the same map receiver and key within a production function body.
 
+mod entry;
+mod normalize;
+pub use entry::audit_contains_key_before_insert;
+use entry::{check_fn_body, check_impl_fns};
+
 use std::collections::{HashMap, HashSet};
 
-use ex_ast_core::ast::{
-    ItemWalkOptions, MacroTokenItem, MacroWalkOptions, ParsedSource, alias_resolves_to,
-    walk_expanded_items, walk_macro_tokens,
-};
-use ex_ast_core::shared::{LocalTypeResolver, attrs_is_skipped_in_prod, strip_raw_ident};
-use quote::ToTokens;
-use syn::{Block, Expr, ImplItem, Item, Member, Stmt, TraitItem, Type, UnOp};
+use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_expr};
+use syn::{Block, Expr, Item, Stmt, Type};
 
+use self::normalize::{is_map_type_name, normalize_key, normalize_receiver};
 use crate::security_audit::SecurityAuditFinding;
-
-const KEY_CONVERSION_METHODS: &[&str] = &[
-    "to_string",
-    "to_owned",
-    "into",
-    "clone",
-    "as_str",
-    "as_ref",
-    "borrow",
-];
-
-const MAP_TYPE_NAMES: &[&str] = &["HashMap", "BTreeMap", "IndexMap", "FxHashMap", "AHashMap"];
-
-fn unwrap_transparent(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Reference(r) => expr = &r.expr,
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => expr = &u.expr,
-            _ => return expr,
-        }
-    }
-}
-
-fn is_map_type_name(name: &str, single_seg: bool, aliases: &HashMap<String, Vec<String>>) -> bool {
-    MAP_TYPE_NAMES.contains(&name)
-        || (single_seg
-            && MAP_TYPE_NAMES
-                .iter()
-                .any(|&target| alias_resolves_to(name, target, aliases)))
-}
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 struct KeyId(u32);
@@ -57,66 +27,6 @@ enum UndoEntry {
 struct BranchDelta {
     removed_base_keys: HashSet<KeyId>,
     live_entries: Vec<(KeyId, usize)>,
-}
-
-fn compact_tokens(expr: &Expr) -> String {
-    expr.to_token_stream()
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect()
-}
-
-fn join_path_idents(path: &syn::Path) -> String {
-    path.segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect::<Vec<_>>()
-        .join("::")
-}
-
-fn format_member(member: &Member) -> String {
-    match member {
-        Member::Named(id) => strip_raw_ident(id),
-        Member::Unnamed(idx) => idx.index.to_string(),
-    }
-}
-
-fn normalize_receiver(expr: &Expr) -> Option<String> {
-    match unwrap_transparent(expr) {
-        Expr::Path(ep) if ep.qself.is_none() => {
-            (!ep.path.segments.is_empty()).then(|| join_path_idents(&ep.path))
-        }
-        Expr::Field(ef) => Some(format!(
-            "{}.{}",
-            normalize_receiver(&ef.base)?,
-            format_member(&ef.member)
-        )),
-        Expr::Index(ei) => Some(format!(
-            "{}[{}]",
-            normalize_receiver(&ei.expr)?,
-            compact_tokens(&ei.index)
-        )),
-        _ => None,
-    }
-}
-
-fn normalize_key(mut expr: &Expr) -> String {
-    loop {
-        let unwrapped = unwrap_transparent(expr);
-        if let Expr::MethodCall(mc) = unwrapped
-            && mc.args.is_empty()
-            && KEY_CONVERSION_METHODS.contains(&strip_raw_ident(&mc.method).as_str())
-        {
-            expr = &mc.receiver;
-            continue;
-        }
-        return match unwrapped {
-            Expr::Path(ep) if ep.qself.is_none() => join_path_idents(&ep.path),
-            Expr::Field(ef) => format!("{}.{}", normalize_key(&ef.base), format_member(&ef.member)),
-            other => compact_tokens(other),
-        };
-    }
 }
 
 struct FnProbeState<'a> {
@@ -428,7 +338,7 @@ impl<'a> FnProbeState<'a> {
                 for arg in &ec.args {
                     self.visit_expr(arg);
                 }
-                if let Expr::Path(ep) = unwrap_transparent(&ec.func)
+                if let Expr::Path(ep) = unwrap_expr(&ec.func)
                     && let Some(method) = self.ufcs_map_method(ep)
                 {
                     if method == "contains_key" && ec.args.len() == 2 {
@@ -488,63 +398,4 @@ impl<'a> FnProbeState<'a> {
             _ => {}
         }
     }
-}
-
-fn check_impl_fns(
-    imp: &syn::ItemImpl,
-    aliases: &HashMap<String, Vec<String>>,
-    resolver: &LocalTypeResolver<'static>,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
-    for ii in &imp.items {
-        if let ImplItem::Fn(m) = ii {
-            check_fn_body(&m.attrs, &m.block, aliases, resolver, out);
-        }
-    }
-}
-
-fn check_fn_body(
-    attrs: &[syn::Attribute],
-    block: &Block,
-    aliases: &HashMap<String, Vec<String>>,
-    resolver: &LocalTypeResolver<'static>,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
-    if attrs_is_skipped_in_prod(attrs) {
-        return;
-    }
-    let mut state = FnProbeState {
-        aliases,
-        resolver,
-        local_map_aliases: Vec::new(),
-        key_to_id: HashMap::new(),
-        seen_contains_key: HashMap::new(),
-        undo_log: Vec::new(),
-        recording_depth: 0,
-        findings: out,
-    };
-    state.visit_block(block);
-}
-
-/// Audits production functions for `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)`.
-#[must_use]
-pub fn audit_contains_key_before_insert(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let mut out = Vec::new();
-    let resolver = parsed.local_type_resolver();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
-    walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
-        Item::Fn(f) => check_fn_body(&f.attrs, &f.block, ctx.aliases, resolver, &mut out),
-        Item::Impl(imp) => check_impl_fns(imp, ctx.aliases, resolver, &mut out),
-        Item::Trait(tr) => {
-            for ti in &tr.items {
-                if let TraitItem::Fn(m) = ti
-                    && let Some(block) = &m.default
-                {
-                    check_fn_body(&m.attrs, block, ctx.aliases, resolver, &mut out);
-                }
-            }
-        }
-        _ => {}
-    });
-    out
 }

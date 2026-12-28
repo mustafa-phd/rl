@@ -2,19 +2,18 @@
 //! - حظر استدعاءات I/O أو النوم المحجوبة (`std::fs::*`, `std::thread::sleep`, `std::net::Tcp*`) داخل `async fn`.
 //! - حظر نمط `Option<...>` + `.unwrap_or_default()` داخل `fn build` في بناة آلات الحالة العامة `*Builder<...>`.
 
+mod builder_option;
+mod entry;
 mod scanner;
-pub use scanner::*;
+pub use builder_option::audit_typestate_builder_option;
+pub use entry::audit_blocking_in_async;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use syn::{
-    Attribute, Block, Expr, Fields, GenericParam, ImplItem, Item, ItemImpl, Path, Stmt, UseTree,
-};
+use syn::{Attribute, Block, Expr, Item, Path, Stmt, UseTree};
 
 use super::SecurityAuditFinding;
-use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_ast_core::shared::last_type_ident;
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
@@ -422,41 +421,5 @@ fn check_blocking_path(
         && STD_FS_GLOB_SYMBOLS.contains(&segs[0].as_str())
     {
         sig.std_fs = true;
-    }
-}
-
-fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope<'_>) -> bool {
-    match expr {
-        Expr::Path(ep) => {
-            if ep.qself.is_some() {
-                return false;
-            }
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            match segs.as_slice() {
-                [root, mid, leaf] if mid == "task" && leaf == "spawn_blocking" => {
-                    (root == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
-                        || scope.lookup_tokio_root(root) == Some(true)
-                }
-                [first, leaf] if leaf == "spawn_blocking" => {
-                    scope.lookup_tokio_task(first) == Some(true)
-                        || (first == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
-                        || scope.lookup_tokio_root(first) == Some(true)
-                }
-                [leaf] => match scope.lookup_spawn_blocking(leaf) {
-                    Some(true) => true,
-                    Some(false) => false,
-                    None => leaf == "spawn_blocking" && scope.any_in_chain(|s| s.glob_tokio_task),
-                },
-                _ => false,
-            }
-        }
-        Expr::Paren(p) => expr_is_spawn_blocking_callee(&p.expr, scope),
-        Expr::Group(g) => expr_is_spawn_blocking_callee(&g.expr, scope),
-        _ => false,
     }
 }
