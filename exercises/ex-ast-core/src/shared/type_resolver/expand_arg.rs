@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use syn::{BareFnArg, GenericArgument, PathArguments, QSelf, ReturnType, Type, TypeParamBound};
+use syn::{BareFnArg, ReturnType, Type};
 
 use super::scope::AliasScope;
 use super::subst::MAX_SUBST_DEPTH;
@@ -36,6 +36,66 @@ impl<'a> AliasScope<'a> {
             return Cow::Owned(fully);
         }
         let next = depth + 1;
+        match ty {
+            Type::Array(_)
+            | Type::Reference(_)
+            | Type::Ptr(_)
+            | Type::Slice(_)
+            | Type::Paren(_)
+            | Type::Group(_) => {
+                self.expand_wrapped_type(ty, mod_path, allow_multi_segment, visiting, next)
+            }
+            Type::Tuple(tt) => {
+                let (changed, elems) =
+                    self.expand_type_list(&tt.elems, mod_path, allow_multi_segment, visiting, next);
+                if !changed {
+                    return Cow::Borrowed(ty);
+                }
+                Cow::Owned(Type::Tuple(syn::TypeTuple {
+                    paren_token: tt.paren_token,
+                    elems,
+                }))
+            }
+            Type::BareFn(bf) => {
+                self.expand_bare_fn(ty, bf, mod_path, allow_multi_segment, visiting, next)
+            }
+            Type::Path(tp) => {
+                self.expand_type_path(ty, tp, mod_path, allow_multi_segment, visiting, next)
+            }
+            Type::ImplTrait(it) => {
+                let (changed, bounds) =
+                    self.expand_bounds(&it.bounds, mod_path, allow_multi_segment, visiting, next);
+                if !changed {
+                    return Cow::Borrowed(ty);
+                }
+                Cow::Owned(Type::ImplTrait(syn::TypeImplTrait {
+                    impl_token: it.impl_token,
+                    bounds,
+                }))
+            }
+            Type::TraitObject(to) => {
+                let (changed, bounds) =
+                    self.expand_bounds(&to.bounds, mod_path, allow_multi_segment, visiting, next);
+                if !changed {
+                    return Cow::Borrowed(ty);
+                }
+                Cow::Owned(Type::TraitObject(syn::TypeTraitObject {
+                    dyn_token: to.dyn_token,
+                    bounds,
+                }))
+            }
+            _ => Cow::Borrowed(ty),
+        }
+    }
+
+    fn expand_wrapped_type<'t>(
+        &self,
+        ty: &'t Type,
+        mod_path: &[String],
+        allow_multi_segment: bool,
+        visiting: &mut HashSet<usize>,
+        next: usize,
+    ) -> Cow<'t, Type> {
         match ty {
             Type::Array(ta) => self.map_single_elem(
                 ty,
@@ -127,59 +187,6 @@ impl<'a> AliasScope<'a> {
                     })
                 },
             ),
-            Type::Tuple(tt) => {
-                let mut changed = false;
-                let mut elems = syn::punctuated::Punctuated::new();
-                for pair in tt.elems.pairs() {
-                    let expanded = self.expand_aliases_in_arg(
-                        pair.value(),
-                        mod_path,
-                        allow_multi_segment,
-                        visiting,
-                        next,
-                    );
-                    changed |= matches!(expanded, Cow::Owned(_));
-                    elems.push_value(expanded.into_owned());
-                    if let Some(p) = pair.punct() {
-                        elems.push_punct(**p);
-                    }
-                }
-                if !changed {
-                    return Cow::Borrowed(ty);
-                }
-                Cow::Owned(Type::Tuple(syn::TypeTuple {
-                    paren_token: tt.paren_token,
-                    elems,
-                }))
-            }
-            Type::BareFn(bf) => {
-                self.expand_bare_fn(ty, bf, mod_path, allow_multi_segment, visiting, next)
-            }
-            Type::Path(tp) => {
-                self.expand_type_path(ty, tp, mod_path, allow_multi_segment, visiting, next)
-            }
-            Type::ImplTrait(it) => {
-                let (changed, bounds) =
-                    self.expand_bounds(&it.bounds, mod_path, allow_multi_segment, visiting, next);
-                if !changed {
-                    return Cow::Borrowed(ty);
-                }
-                Cow::Owned(Type::ImplTrait(syn::TypeImplTrait {
-                    impl_token: it.impl_token,
-                    bounds,
-                }))
-            }
-            Type::TraitObject(to) => {
-                let (changed, bounds) =
-                    self.expand_bounds(&to.bounds, mod_path, allow_multi_segment, visiting, next);
-                if !changed {
-                    return Cow::Borrowed(ty);
-                }
-                Cow::Owned(Type::TraitObject(syn::TypeTraitObject {
-                    dyn_token: to.dyn_token,
-                    bounds,
-                }))
-            }
             _ => Cow::Borrowed(ty),
         }
     }
@@ -228,16 +235,9 @@ impl<'a> AliasScope<'a> {
                 inputs.push_punct(**p);
             }
         }
-        let output = match &bf.output {
-            ReturnType::Default => ReturnType::Default,
-            ReturnType::Type(arrow, ret) => {
-                let exp =
-                    self.expand_aliases_in_arg(ret, mod_path, allow_multi_segment, visiting, depth);
-                changed |= matches!(exp, Cow::Owned(_));
-                ReturnType::Type(*arrow, Box::new(exp.into_owned()))
-            }
-        };
-        if !changed {
+        let (out_changed, output) =
+            self.expand_return_type(&bf.output, mod_path, allow_multi_segment, visiting, depth);
+        if !changed && !out_changed {
             return Cow::Borrowed(orig);
         }
         Cow::Owned(Type::BareFn(syn::TypeBareFn {
@@ -252,218 +252,52 @@ impl<'a> AliasScope<'a> {
         }))
     }
 
-    fn expand_type_path<'t>(
+    pub(super) fn expand_type_list<P: Copy>(
         &self,
-        orig: &'t Type,
-        tp: &syn::TypePath,
+        list: &syn::punctuated::Punctuated<Type, P>,
         mod_path: &[String],
         allow_multi_segment: bool,
         visiting: &mut HashSet<usize>,
         depth: usize,
-    ) -> Cow<'t, Type> {
+    ) -> (bool, syn::punctuated::Punctuated<Type, P>) {
         let mut changed = false;
-        let qself = tp.qself.as_ref().map(|qs| {
-            let exp =
-                self.expand_aliases_in_arg(&qs.ty, mod_path, allow_multi_segment, visiting, depth);
-            changed |= matches!(exp, Cow::Owned(_));
-            QSelf {
-                lt_token: qs.lt_token,
-                ty: Box::new(exp.into_owned()),
-                position: qs.position,
-                as_token: qs.as_token,
-                gt_token: qs.gt_token,
-            }
-        });
-        let (path_changed, path) =
-            self.expand_path(&tp.path, mod_path, allow_multi_segment, visiting, depth);
-        if !changed && !path_changed {
-            return Cow::Borrowed(orig);
-        }
-        Cow::Owned(Type::Path(syn::TypePath { qself, path }))
-    }
-
-    fn expand_path(
-        &self,
-        path: &syn::Path,
-        mod_path: &[String],
-        allow_multi_segment: bool,
-        visiting: &mut HashSet<usize>,
-        depth: usize,
-    ) -> (bool, syn::Path) {
-        let mut changed = false;
-        let mut segments = syn::punctuated::Punctuated::new();
-        for pair in path.segments.pairs() {
-            let seg = pair.value();
-            let (seg_changed, arguments) = self.expand_path_args(
-                &seg.arguments,
+        let mut out = syn::punctuated::Punctuated::new();
+        for pair in list.pairs() {
+            let exp = self.expand_aliases_in_arg(
+                pair.value(),
                 mod_path,
                 allow_multi_segment,
                 visiting,
                 depth,
             );
-            changed |= seg_changed;
-            segments.push_value(syn::PathSegment {
-                ident: seg.ident.clone(),
-                arguments,
-            });
-            if let Some(p) = pair.punct() {
-                segments.push_punct(**p);
-            }
-        }
-        (
-            changed,
-            syn::Path {
-                leading_colon: path.leading_colon,
-                segments,
-            },
-        )
-    }
-
-    fn expand_path_args(
-        &self,
-        args: &PathArguments,
-        mod_path: &[String],
-        allow_multi_segment: bool,
-        visiting: &mut HashSet<usize>,
-        depth: usize,
-    ) -> (bool, PathArguments) {
-        match args {
-            PathArguments::None => (false, PathArguments::None),
-            PathArguments::AngleBracketed(ab) => {
-                let mut changed = false;
-                let mut new_args = syn::punctuated::Punctuated::new();
-                for pair in ab.args.pairs() {
-                    let new_arg = match pair.value() {
-                        GenericArgument::Type(t) => {
-                            let exp = self.expand_aliases_in_arg(
-                                t,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
-                            changed |= matches!(exp, Cow::Owned(_));
-                            GenericArgument::Type(exp.into_owned())
-                        }
-                        GenericArgument::AssocType(at) => {
-                            let exp = self.expand_aliases_in_arg(
-                                &at.ty,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
-                            changed |= matches!(exp, Cow::Owned(_));
-                            let mut cloned = at.clone();
-                            cloned.ty = exp.into_owned();
-                            GenericArgument::AssocType(cloned)
-                        }
-                        GenericArgument::Constraint(c) => {
-                            let (bc, bounds) = self.expand_bounds(
-                                &c.bounds,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
-                            changed |= bc;
-                            let mut cloned = c.clone();
-                            cloned.bounds = bounds;
-                            GenericArgument::Constraint(cloned)
-                        }
-                        other => (*other).clone(),
-                    };
-                    new_args.push_value(new_arg);
-                    if let Some(p) = pair.punct() {
-                        new_args.push_punct(**p);
-                    }
-                }
-                (
-                    changed,
-                    PathArguments::AngleBracketed(syn::AngleBracketedGenericArguments {
-                        colon2_token: ab.colon2_token,
-                        lt_token: ab.lt_token,
-                        args: new_args,
-                        gt_token: ab.gt_token,
-                    }),
-                )
-            }
-            PathArguments::Parenthesized(p) => {
-                let mut changed = false;
-                let mut inputs = syn::punctuated::Punctuated::new();
-                for pair in p.inputs.pairs() {
-                    let exp = self.expand_aliases_in_arg(
-                        pair.value(),
-                        mod_path,
-                        allow_multi_segment,
-                        visiting,
-                        depth,
-                    );
-                    changed |= matches!(exp, Cow::Owned(_));
-                    inputs.push_value(exp.into_owned());
-                    if let Some(punct) = pair.punct() {
-                        inputs.push_punct(**punct);
-                    }
-                }
-                let output = match &p.output {
-                    ReturnType::Default => ReturnType::Default,
-                    ReturnType::Type(arrow, ret) => {
-                        let exp = self.expand_aliases_in_arg(
-                            ret,
-                            mod_path,
-                            allow_multi_segment,
-                            visiting,
-                            depth,
-                        );
-                        changed |= matches!(exp, Cow::Owned(_));
-                        ReturnType::Type(*arrow, Box::new(exp.into_owned()))
-                    }
-                };
-                (
-                    changed,
-                    PathArguments::Parenthesized(syn::ParenthesizedGenericArguments {
-                        paren_token: p.paren_token,
-                        inputs,
-                        output,
-                    }),
-                )
-            }
-        }
-    }
-
-    fn expand_bounds(
-        &self,
-        bounds: &syn::punctuated::Punctuated<TypeParamBound, syn::Token![+]>,
-        mod_path: &[String],
-        allow_multi_segment: bool,
-        visiting: &mut HashSet<usize>,
-        depth: usize,
-    ) -> (
-        bool,
-        syn::punctuated::Punctuated<TypeParamBound, syn::Token![+]>,
-    ) {
-        let mut changed = false;
-        let mut out = syn::punctuated::Punctuated::new();
-        for pair in bounds.pairs() {
-            let new_bound = match pair.value() {
-                TypeParamBound::Trait(tb) => {
-                    let (pc, path) =
-                        self.expand_path(&tb.path, mod_path, allow_multi_segment, visiting, depth);
-                    changed |= pc;
-                    TypeParamBound::Trait(syn::TraitBound {
-                        paren_token: tb.paren_token,
-                        modifier: tb.modifier,
-                        lifetimes: tb.lifetimes.clone(),
-                        path,
-                    })
-                }
-                other => (*other).clone(),
-            };
-            out.push_value(new_bound);
+            changed |= matches!(exp, Cow::Owned(_));
+            out.push_value(exp.into_owned());
             if let Some(p) = pair.punct() {
                 out.push_punct(**p);
             }
         }
         (changed, out)
+    }
+
+    pub(super) fn expand_return_type(
+        &self,
+        output: &ReturnType,
+        mod_path: &[String],
+        allow_multi_segment: bool,
+        visiting: &mut HashSet<usize>,
+        depth: usize,
+    ) -> (bool, ReturnType) {
+        match output {
+            ReturnType::Default => (false, ReturnType::Default),
+            ReturnType::Type(arrow, ret) => {
+                let exp =
+                    self.expand_aliases_in_arg(ret, mod_path, allow_multi_segment, visiting, depth);
+                let changed = matches!(exp, Cow::Owned(_));
+                (
+                    changed,
+                    ReturnType::Type(*arrow, Box::new(exp.into_owned())),
+                )
+            }
+        }
     }
 }

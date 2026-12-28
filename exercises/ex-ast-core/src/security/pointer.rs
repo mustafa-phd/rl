@@ -62,6 +62,13 @@ impl<'a> TypeCapabilityScanner<'a> {
         self.scan_unsafe_bare_fn_bound(bound, mod_path, &mut visited)
     }
 
+    /// يتحقق مما إذا كان مسار سمة أو نوع يحتوي مؤشر دالة `unsafe fn(...)`.
+    #[must_use]
+    pub fn path_contains_unsafe_bare_fn(&self, path: &Path, mod_path: &[String]) -> bool {
+        let mut visited = CapabilityVisited::default();
+        self.scan_unsafe_bare_fn_path(path, mod_path, &mut visited, false)
+    }
+
     fn scan_raw_ptr_bound(
         &self,
         bound: &TypeParamBound,
@@ -113,12 +120,12 @@ impl<'a> TypeCapabilityScanner<'a> {
         }
         if check_local_item && let Some(last) = path.segments.last() {
             let ident = strip_raw_ident(&last.ident);
-            if let Some(fields) = self.resolver.local_item_fields(&ident)
+            if let Some((item_mod, fields)) = self.resolver.local_item_fields_with_mod(&ident)
                 && visited.items.insert(ident.clone())
             {
                 let hit = fields
                     .iter()
-                    .any(|f| self.scan_raw_ptr(f.as_ref(), mod_path, visited));
+                    .any(|f| self.scan_raw_ptr(f.as_ref(), item_mod, visited));
                 visited.items.remove(&ident);
                 return hit;
             }
@@ -229,12 +236,12 @@ impl<'a> TypeCapabilityScanner<'a> {
         }
         if check_local_item && let Some(last) = path.segments.last() {
             let ident = strip_raw_ident(&last.ident);
-            if let Some(fields) = self.resolver.local_item_fields(&ident)
+            if let Some((item_mod, fields)) = self.resolver.local_item_fields_with_mod(&ident)
                 && visited.items.insert(ident.clone())
             {
                 let hit = fields
                     .iter()
-                    .any(|f| self.scan_unsafe_bare_fn(f.as_ref(), mod_path, visited));
+                    .any(|f| self.scan_unsafe_bare_fn(f.as_ref(), item_mod, visited));
                 visited.items.remove(&ident);
                 return hit;
             }

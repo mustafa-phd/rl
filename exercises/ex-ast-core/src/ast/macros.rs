@@ -41,7 +41,7 @@ pub(crate) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
 }
 
 /// الحد الأقصى الثابت لعمق النزول العودي داخل رموز الماكرو لمنع تجاوز المكدس في الماكروات المخصّصة.
-pub(crate) const MAX_MACRO_RECURSION_DEPTH: usize = 16;
+pub const MAX_MACRO_RECURSION_DEPTH: usize = 16;
 
 /// عنصر مستخرج أثناء اجتياز جسم ماكرو عبر [`walk_macro_tokens`].
 pub enum MacroTokenItem<'a> {

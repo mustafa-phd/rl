@@ -169,7 +169,14 @@ fn is_ffi_safe_type_path(
             let def_mod = ctx.mod_path_of(def_mod_id);
             with_visit_guard(visiting, info.id, |v| {
                 info.fields.iter().all(|f| {
-                    is_ffi_safe_type_inner(f, FfiPosition::StructField, ctx, def_mod, v, d + 1)
+                    is_ffi_safe_type_inner(
+                        f.as_ref(),
+                        FfiPosition::StructField,
+                        ctx,
+                        def_mod,
+                        v,
+                        d + 1,
+                    )
                 })
             })
         }
@@ -294,7 +301,14 @@ fn is_sized_ffi_pointee(
                 let def_mod = ctx.mod_path_of(def_mod_id);
                 with_visit_guard(visiting, info.id, |v| {
                     info.fields.iter().all(|f| {
-                        is_ffi_safe_type_inner(f, FfiPosition::StructField, ctx, def_mod, v, d + 1)
+                        is_ffi_safe_type_inner(
+                            f.as_ref(),
+                            FfiPosition::StructField,
+                            ctx,
+                            def_mod,
+                            v,
+                            d + 1,
+                        )
                     })
                 })
             }

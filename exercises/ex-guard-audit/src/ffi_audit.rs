@@ -1,5 +1,6 @@
 //! وضع فحص كتل FFI (`Item::ForeignMod`) ودوال التصدير (`extern "C" fn`) عبر `syn` 2 AST لـ Rust 2024.
 
+mod collect;
 mod context;
 mod effects;
 mod infallible;

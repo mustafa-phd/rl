@@ -96,17 +96,17 @@ fn type_mentions_auth_domain(
         mod_path: &[String],
         visiting: &mut HashSet<usize>,
     ) -> bool {
-        resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, v| {
+        resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, def_mod, v| {
             if type_mentions_any_ident(inner, AUTH_DOMAIN_TYPES, aliases) {
                 return true;
             }
             match inner {
-                syn::Type::Reference(r) => walk(&r.elem, aliases, resolver, mod_path, v),
-                syn::Type::Slice(s) => walk(&s.elem, aliases, resolver, mod_path, v),
+                syn::Type::Reference(r) => walk(&r.elem, aliases, resolver, def_mod, v),
+                syn::Type::Slice(s) => walk(&s.elem, aliases, resolver, def_mod, v),
                 syn::Type::Tuple(t) => t
                     .elems
                     .iter()
-                    .any(|e| walk(e, aliases, resolver, mod_path, v)),
+                    .any(|e| walk(e, aliases, resolver, def_mod, v)),
                 syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
                     let id = strip_raw_ident(&seg.ident);
                     AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
@@ -116,7 +116,7 @@ fn type_mentions_auth_domain(
                                 if ab.args.iter().any(|a| matches!(
                                     a,
                                     syn::GenericArgument::Type(arg_ty)
-                                        if walk(arg_ty, aliases, resolver, mod_path, v)
+                                        if walk(arg_ty, aliases, resolver, def_mod, v)
                                 ))
                         )
                 }),
@@ -147,7 +147,7 @@ fn sig_returns_decision_or_auth(
         ret_ty,
         mod_path,
         &mut HashSet::new(),
-        &mut |inner, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
+        &mut |inner, _, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
     ) || type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
 }
 

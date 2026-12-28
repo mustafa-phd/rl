@@ -1,24 +1,17 @@
 //! سياق شجرة الوحدات المحلية لمدقّق FFI (`FileFfiContext`, `ModNode`, `LocalTypeInfo`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use ex_ast_core::ast::cfg::CfgPolarity;
-use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
-use ex_ast_core::ast::{ParsedSource, attrs_is_false_in_prod, attrs_is_test_only};
+use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::shared::{strip_raw_ident, strip_raw_ident_str};
-use syn::spanned::Spanned;
-use syn::{Item, Type};
+use syn::Type;
 
-use super::effects;
-use super::outbound::attrs_match;
-use super::shadows::{
-    UnwindShadow, use_tree_shadows_catch_unwind, use_tree_shadows_panic, use_tree_shadows_std,
-};
-use super::unwind::block_is_unwind_safe;
+use super::shadows::UnwindShadow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct ModId(u32);
+pub(super) struct ModId(pub(super) u32);
 
 impl ModId {
     pub(super) const ROOT: Self = Self(0);
@@ -27,7 +20,7 @@ impl ModId {
 pub(super) struct LocalTypeInfo<'a> {
     pub(super) id: u32,
     pub(super) repr_ok: bool,
-    pub(super) fields: Vec<&'a Type>,
+    pub(super) fields: Vec<Cow<'a, Type>>,
 }
 
 #[derive(Default)]
@@ -36,11 +29,11 @@ pub(super) struct ModNode<'a> {
     path: Vec<String>,
     children: HashMap<String, ModId>,
     local_types: HashMap<String, LocalTypeInfo<'a>>,
-    local_infallible_fns: HashSet<String>,
-    shadowed_catch_unwind: bool,
-    shadowed_panic: bool,
-    shadowed_std: bool,
-    extern_std_shadowed: bool,
+    pub(super) local_infallible_fns: HashSet<String>,
+    pub(super) shadowed_catch_unwind: bool,
+    pub(super) shadowed_panic: bool,
+    pub(super) shadowed_std: bool,
+    pub(super) extern_std_shadowed: bool,
 }
 
 #[derive(Default)]
@@ -88,11 +81,6 @@ fn with_stripped_ident<R>(ident: &syn::Ident, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-#[rustfmt::skip]
-const FFI_ENUM_REPRS: &[&str] = &[
-    "C", "transparent", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
-];
-
 impl<'a> FileFfiContext<'a> {
     pub(super) fn new(parsed: &'a ParsedSource, is_no_std: bool) -> Self {
         Self {
@@ -113,7 +101,7 @@ impl<'a> FileFfiContext<'a> {
             .and_then(|node| node.children.get(name).copied())
     }
 
-    fn intern_child_mod(&mut self, parent: ModId, name: String) -> ModId {
+    pub(super) fn intern_child_mod(&mut self, parent: ModId, name: String) -> ModId {
         if let Some(existing) = self.child_of(parent, &name) {
             return existing;
         }
@@ -231,12 +219,12 @@ impl<'a> FileFfiContext<'a> {
         with_stripped_ident(&last.ident, |name| node.local_infallible_fns.contains(name))
     }
 
-    fn insert_local_type(
+    pub(super) fn insert_local_type(
         &mut self,
         current_mod: ModId,
         name: String,
         repr_ok: bool,
-        fields: Vec<&'a Type>,
+        fields: Vec<Cow<'a, Type>>,
     ) {
         let id = self.next_type_id;
         self.next_type_id = self.next_type_id.wrapping_add(1);
@@ -248,133 +236,5 @@ impl<'a> FileFfiContext<'a> {
                 fields,
             },
         );
-    }
-
-    pub(super) fn collect_ffi_items(
-        &mut self,
-        items: &'a [Item],
-        current_mod: ModId,
-        skip_cfg_test: bool,
-    ) {
-        for item in items {
-            let a = ex_ast_core::shared::item_attrs(item);
-            if attrs_is_false_in_prod(a) || (skip_cfg_test && attrs_is_test_only(a)) {
-                continue;
-            }
-            match item {
-                Item::Struct(st) => {
-                    let name = strip_raw_ident(&st.ident);
-                    let repr_ok = attrs_match(
-                        &st.attrs,
-                        "repr",
-                        &["C", "transparent"],
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields = st.fields.iter().map(|f| &f.ty).collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Enum(en) => {
-                    let name = strip_raw_ident(&en.ident);
-                    let repr_ok = attrs_match(
-                        &en.attrs,
-                        "repr",
-                        FFI_ENUM_REPRS,
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields = en
-                        .variants
-                        .iter()
-                        .flat_map(|v| v.fields.iter().map(|f| &f.ty))
-                        .collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Union(un) => {
-                    let name = strip_raw_ident(&un.ident);
-                    let repr_ok = attrs_match(
-                        &un.attrs,
-                        "repr",
-                        &["C", "transparent"],
-                        false,
-                        CfgPolarity::MustHoldInProd,
-                    );
-                    let fields = un.fields.named.iter().map(|f| &f.ty).collect();
-                    self.insert_local_type(current_mod, name, repr_ok, fields);
-                }
-                Item::Type(_) => {}
-                Item::Fn(f)
-                    if f.attrs
-                        .iter()
-                        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test")) =>
-                {
-                    self.test_fn_lines
-                        .push((f.span().start().line, f.span().end().line));
-                }
-                Item::Fn(f) => {
-                    let n = strip_raw_ident(&f.sig.ident);
-                    if n == "catch_unwind" {
-                        self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
-                    } else {
-                        let mut ls = LexicalShadowScope::new();
-                        ls.push_sig_params(&f.sig);
-                        let shadow = UnwindShadow {
-                            catch_unwind: true,
-                            panic: true,
-                            std_mod: true,
-                        };
-                        let empty_ctx = FileFfiContext::default();
-                        let mut type_env = effects::LocalTypeEnv::from_sig(&f.sig, &empty_ctx, &[]);
-                        if block_is_unwind_safe(
-                            &f.block,
-                            &empty_ctx,
-                            &[],
-                            shadow,
-                            &mut ls,
-                            &mut type_env,
-                        ) {
-                            self.mods[current_mod.0 as usize]
-                                .local_infallible_fns
-                                .insert(n);
-                        }
-                    }
-                }
-                Item::Const(c) if ex_ast_core::shared::ident_eq_raw(&c.ident, "catch_unwind") => {
-                    self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
-                }
-                Item::Static(s) if ex_ast_core::shared::ident_eq_raw(&s.ident, "catch_unwind") => {
-                    self.mods[current_mod.0 as usize].shadowed_catch_unwind = true;
-                }
-                Item::ExternCrate(ec) => {
-                    if let Some((_, alias)) = &ec.rename {
-                        let node = &mut self.mods[current_mod.0 as usize];
-                        node.shadowed_panic |= ex_ast_core::shared::ident_eq_raw(alias, "panic");
-                        if ex_ast_core::shared::ident_eq_raw(alias, "std") {
-                            node.shadowed_std = true;
-                            node.extern_std_shadowed = true;
-                        }
-                    }
-                }
-                Item::Use(u) => {
-                    let node = &mut self.mods[current_mod.0 as usize];
-                    node.shadowed_catch_unwind |= use_tree_shadows_catch_unwind(&u.tree);
-                    node.shadowed_panic |= use_tree_shadows_panic(&u.tree);
-                    node.shadowed_std |= use_tree_shadows_std(&u.tree);
-                }
-                Item::Mod(m) => {
-                    let mn = strip_raw_ident(&m.ident);
-                    {
-                        let node = &mut self.mods[current_mod.0 as usize];
-                        node.shadowed_panic |= mn == "panic";
-                        node.shadowed_std |= mn == "std";
-                    }
-                    if let Some((_, sub)) = &m.content {
-                        let child_mod = self.intern_child_mod(current_mod, mn);
-                        self.collect_ffi_items(sub, child_mod, skip_cfg_test);
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 }

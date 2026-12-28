@@ -284,3 +284,128 @@ fn batch_stdin_reports_ffi_soundness_bypasses() {
         "expected ffi_non_repr_c_type in batch output: {out}"
     );
 }
+
+#[test]
+fn collect_ffi_items_expands_macro_structs_and_catch_unwind_shadows() {
+    let src = r#"
+macro_rules! def_ffi_packet {
+    ($name:ident) => {
+        #[repr(C)]
+        pub struct $name {
+            pub len: u32,
+        }
+    };
+}
+
+macro_rules! def_fake_guard {
+    () => {
+        fn catch_unwind<F, R>(f: F) -> Result<R, ()>
+        where
+            F: FnOnce() -> R,
+        {
+            Ok(f())
+        }
+    };
+}
+
+macro_rules! self_rec {
+    () => {
+        self_rec!();
+    };
+}
+
+def_ffi_packet!(MacroPacket);
+self_rec!();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn take_macro_packet(p: MacroPacket) -> u32 {
+    p.len
+}
+
+mod macro_shadowed {
+    def_fake_guard!();
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn poisoned_by_macro() -> i32 {
+        catch_unwind(|| panic!("boom")).unwrap_or(0)
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("parse");
+    let findings = audit_foreign_mod_ffi(&parsed);
+    assert!(
+        !findings.iter().any(|f| f.item_name == "take_macro_packet"),
+        "macro-generated #[repr(C)] struct must be FFI-safe, got: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.item_name == "poisoned_by_macro" && f.kind == "ffi_missing_catch_unwind"),
+        "macro-generated catch_unwind shadow must be flagged, got: {findings:?}"
+    );
+}
+
+#[test]
+fn sibling_decoy_catch_unwind_does_not_poison_real_f3_and_while_loop_hoist() {
+    let src = r#"
+mod decoy {
+    fn catch_unwind<F, R>(f: F) -> Result<R, ()>
+    where
+        F: FnOnce() -> R,
+    {
+        Ok(f())
+    }
+}
+
+mod real {
+    use std::panic::catch_unwind;
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn f3() -> i32 {
+        catch_unwind(|| 7).unwrap_or(0)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hoist_in_while(mut flag: bool) -> i32 {
+    while flag {
+        let _ = catch_unwind(|| panic!("boom")).unwrap_or(0);
+        fn catch_unwind<F, R>(f: F) -> Result<R, ()>
+        where
+            F: FnOnce() -> R,
+        {
+            Ok(f())
+        }
+        flag = false;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hoist_in_loop() -> i32 {
+    loop {
+        let _ = catch_unwind(|| panic!("boom")).unwrap_or(0);
+        fn catch_unwind<F, R>(f: F) -> Result<R, ()>
+        where
+            F: FnOnce() -> R,
+        {
+            Ok(f())
+        }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("parse");
+    let findings = audit_foreign_mod_ffi(&parsed);
+    assert!(
+        !findings.iter().any(|f| f.item_name == "f3"),
+        "real::f3 must have zero findings when sibling decoy shadows catch_unwind, got: {findings:?}"
+    );
+    for fn_name in ["hoist_in_while", "hoist_in_loop"] {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.item_name == fn_name && f.kind == "ffi_missing_catch_unwind"),
+            "expected hoisted shadow inside `{fn_name}` to be caught, got: {findings:?}"
+        );
+    }
+}

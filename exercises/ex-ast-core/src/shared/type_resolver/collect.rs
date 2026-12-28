@@ -27,6 +27,39 @@ impl<'a> LocalTypeResolver<'a> {
         );
     }
 
+    fn record_borrowed_alias(
+        &mut self,
+        ty_item: &'a syn::ItemType,
+        local_fn_scope: bool,
+        mod_path: &[String],
+    ) {
+        let params = ty_item
+            .generics
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                syn::GenericParam::Type(tp) => Some((
+                    strip_raw_ident(&tp.ident),
+                    tp.default.as_ref().map(Cow::Borrowed),
+                )),
+                _ => None,
+            })
+            .collect();
+        let name = strip_raw_ident(&ty_item.ident);
+        let def = TypeAliasDef {
+            id: next_resolver_id(),
+            mod_path: mod_path.to_vec(),
+            params,
+            target: Cow::Borrowed(&ty_item.ty),
+        };
+        let scope = self.type_aliases.scope_at_mut(mod_path);
+        if local_fn_scope {
+            scope.aliases.entry(name).or_insert(def);
+        } else {
+            scope.aliases.insert(name, def);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn collect_items_borrowed(
         &mut self,
@@ -46,31 +79,7 @@ impl<'a> LocalTypeResolver<'a> {
                 Item::Type(ty_item)
                     if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
                 {
-                    let params = ty_item
-                        .generics
-                        .params
-                        .iter()
-                        .filter_map(|p| match p {
-                            syn::GenericParam::Type(tp) => Some((
-                                strip_raw_ident(&tp.ident),
-                                tp.default.as_ref().map(Cow::Borrowed),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
-                    let name = strip_raw_ident(&ty_item.ident);
-                    let def = TypeAliasDef {
-                        id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
-                        params,
-                        target: Cow::Borrowed(&ty_item.ty),
-                    };
-                    let scope = self.type_aliases.scope_at_mut(mod_path);
-                    if local_fn_scope {
-                        scope.aliases.entry(name).or_insert(def);
-                    } else {
-                        scope.aliases.insert(name, def);
-                    }
+                    self.record_borrowed_alias(ty_item, local_fn_scope, mod_path);
                 }
                 Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
@@ -82,6 +91,7 @@ impl<'a> LocalTypeResolver<'a> {
                     let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
                         derives_zeroize,
                         fields,
                     };
@@ -105,6 +115,7 @@ impl<'a> LocalTypeResolver<'a> {
                         .collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
                         derives_zeroize,
                         fields,
                     };
@@ -318,6 +329,7 @@ impl<'a> LocalTypeResolver<'a> {
                     let fields = st.fields.into_iter().map(|f| Cow::Owned(f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
                         derives_zeroize,
                         fields,
                     };
@@ -341,6 +353,7 @@ impl<'a> LocalTypeResolver<'a> {
                         .collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
+                        mod_path: mod_path.clone(),
                         derives_zeroize,
                         fields,
                     };
