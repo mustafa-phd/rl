@@ -357,7 +357,7 @@ impl KeyedTxVerifier {
 
 **شرح خطوةً بخطوة:**
 1. يغلف `KeyedTxVerifier` البنية `DomainHmacVerifier` مع `#[derive(ZeroizeOnDrop)]` لمسح بايتات المفتاح عند الإسقاط وربط المصادقة بنطاق `TX_MAC_DOMAIN` (`b"tx-v1"`).
-2. تحسب `compute_tag` وسم `HMAC-SHA256` على البايتات المرتّبة `Big-Endian` للمعرّف والمبلغ وتُعيد `CtDigest32` للمقارنة ثابتة الزمن.
+2. تحسب `compute_tag` وسم `HMAC-SHA256` على البايتات المرتّبة بترتيب البايت الأكبر أولًا (`Big-Endian`) للمعرّف والمبلغ وتُعيد `CtDigest32` للمقارنة ثابتة الزمن.
 
 ### 3. التزامات `TLA+` وخصائص السلامة والحيوية (`Safety` vs `Liveness`) والتطابق التكريري (`Refinement`)
 
@@ -447,7 +447,7 @@ fn main() -> Result<(), &'static str> {
 | **1. كل الكود** | `Newtype`، `Sealed Typestate`، `#![forbid(unsafe_code)]` | نجاح `cargo clippy -- -D warnings` | منخفضة جدًا |
 | **2. المنطق والواجهات** | `cargo test` + `proptest` + `cargo-audit`/`cargo-deny` | تقرير اختبارات + `proptest-regressions/` | منخفضة |
 | **3. محلّلات الشبكة** | `cargo-fuzz` (libFuzzer) | سجل تغطية + كوربس بلا أعطال | متوسطة |
-| **4. كتل `unsafe` وواجهة الدوال الأجنبية `FFI`** | مُفسّر Rust الرسمي **Miri** (`cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الـ Aliasing | متوسطة |
+| **4. كتل `unsafe` وواجهة الدوال الأجنبية `FFI`** | مُفسّر Rust الرسمي **Miri** (`cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الترادف (`Aliasing`) | متوسطة |
 | **5. النواة الحرجة (`TCB`)** | **Kani** (محدود) ← **Verus / Creusot** (استنتاجي) | تقرير `verify_formal.sh --strict` | عالية (محصورة في النواة) |
 
 ---

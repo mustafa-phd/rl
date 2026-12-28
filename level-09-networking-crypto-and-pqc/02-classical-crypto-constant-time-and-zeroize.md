@@ -180,11 +180,11 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 
 | الغرض الأمني | المعيار الحديث | حزمة Rust الموصى بها |
 | --- | --- | --- |
-| التشفير المصادَق (**AEAD**) | **AES-256-GCM** / **ChaCha20-Poly1305** / **XChaCha20-Poly1305** | `aes-gcm` / `chacha20poly1305` / `ring` |
+| التشفير المصادَق (**AEAD**) | `AES-256-GCM` / `ChaCha20-Poly1305` / `XChaCha20-Poly1305` | `aes-gcm` / `chacha20poly1305` / `ring` |
 | التجزئة واشتقاق المفاتيح | **SHA-256** / **BLAKE3** / **HKDF** | `sha2` / `blake3` / `hkdf` (0.13) + `Zeroizing` |
 | اشتقاق مفاتيح كلمات المرور | **Argon2id** | `argon2` |
 | التوقيع الرقمي وتبادل المفاتيح | **Ed25519** / **X25519** | `ed25519-dalek` / `x25519-dalek` / `ring` |
-| المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
+| المقارنة ثابتة الزمن والتصفير | المقارنة ثابتة الزمن (`Constant-Time`) + التصفير الفوري (`Zeroize`) | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
 ```text
   Key (32 B, Secret) -------+
@@ -237,8 +237,8 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 | الخوارزمية | حجم الـ `Nonce` | سقف العشوائية (`Birthday Bound`) | أثر تكرار `Nonce` واحد | الاستراتيجية الصحيحة |
 | --- | --- | --- | --- | --- |
 | **AES-256-GCM** | **96-bit** (12B) | $\approx 2^{32}$ رسالة (`SP 800-38D`) | كشف $P_1 \oplus P_2$ + كسر مفتاح `GHASH` | **عدّاد حتمي رتيب** (`IV ^ seq_u64`) وتدوير قبل $2^{23}$ حزمة |
-| **ChaCha20-Poly1305** | **96-bit** (12B) | $\approx 2^{32}$ رسالة | كشف $P_1 \oplus P_2$ + كسر مفتاح `Poly1305` | **عدّاد حتمي رتيب** بلا التفاف؛ مثالي بلا `AES-NI` |
-| **XChaCha20-Poly1305** | **192-bit** (24B) | $\approx 2^{80}$ رسالة ($p \le 2^{-32}$) | نفس كسر `ChaCha20-Poly1305` إن فُرض التكرار | **آمن للتوليد العشوائي المستقل (`OsRng`)** |
+| **خوارزمية `ChaCha20-Poly1305`** | **96-bit** (12B) | $\approx 2^{32}$ رسالة | كشف $P_1 \oplus P_2$ + كسر مفتاح `Poly1305` | **عدّاد حتمي رتيب** بلا التفاف؛ مثالي بلا `AES-NI` |
+| **خوارزمية `XChaCha20-Poly1305`** | **192-bit** (24B) | $\approx 2^{80}$ رسالة ($p \le 2^{-32}$) | نفس كسر `ChaCha20-Poly1305` إن فُرض التكرار | **آمن للتوليد العشوائي المستقل (`OsRng`)** |
 
 ```rust
 fn derive_counter_nonce(static_iv: [u8; 12], seq: u64, limit: u64) -> Option<[u8; 12]> {

@@ -115,7 +115,7 @@ assert_eq!(combine_masks_buggy(lo32, hi32), 1u64 << 31); // يفشل لأن ال
 
 **لماذا يفشل؟** تُعيد تعليمة `_mm256_movemask_epi8` قيمة من النوع `i32`؛ فإذا طابق البايت `31` يصبح `lo32` سالبًا، ويُمدّد التحويل المباشر `lo32 as u64` بتّ الإشارة إلى البتات العليا `32..63` بالآحاد. مرّر القيمة عبر `as u32 as u64` أولًا لضمان التوسيع الصفري (`Zero-Extension`).
 
-### لماذا صيغة `MASK_7F` بدل صيغة Mycroft؟ (فخّ الاستلاف عبر البايتات)
+### لماذا صيغة `MASK_7F` بدل صيغة مايكروفت (`Mycroft`)؟ (فخّ الاستلاف عبر البايتات)
 
 صيغة Mycroft الشهيرة (`x.wrapping_sub(LO) & !x & HI`) تصلح فقط لفحص «هل يوجد أي بايت صفري في الكلمة؟»، لكنها **تفشل كقناع لكل مسار بايتي مستقل**؛ لأن طرح `0x01` من بايت مطابق (`x[i] == 0x00`) يستلف **`1`** من المسار الأعلى `i + 1`. فإذا كان البايت التالي يساوي `target ^ 0x01`، يضيء بتّ مطابقة كاذب (`False Positive`)!
 
@@ -171,7 +171,7 @@ assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 
 مقارنة 6 رموز هيكلية (`{ } [ ] : ,`) بـ 6 تعليمات `_mm256_cmpeq_epi8` و 5 عمليات `OR` تهدر منافذ التنفيذ. بدلًا من ذلك، تستخدم `simdjson` و `examples/level-08-performance/src/scanner.rs` نمط **جدولَي النصف-بايت (`Two-Nibble LUT`)** عبر تعليمة `vpshufb` (**`_mm256_shuffle_epi8`**) لتصنيف الرموز الستة معًا في خطوتَي بحث و `AND` واحد لكل متجه 32 بايت (متجهان = **64 بايت** → قناع **`u64`** واحد).
 
-كل بايت ASCII يساوي `(hi << 4) | lo` حيث `lo = byte & 0x0F` و `hi = (byte >> 4) & 0x0F`. نُخصّص لكل مجموعة رموز **مستوى بتّي مستقل** داخل جدولَي `lo_tbl` و `hi_tbl`:
+كل محرف في ترميز `ASCII` يساوي `(hi << 4) | lo` حيث `lo = byte & 0x0F` و `hi = (byte >> 4) & 0x0F`. نُخصّص لكل مجموعة رموز **مستوى بتّي مستقل** داخل جدولَي `lo_tbl` و `hi_tbl`:
 
 | الرموز الهيكلية | الشفرة السداسية العشرية | النصف السفلي (`lo`) | النصف العلوي (`hi`) | قناع البت في `lo_tbl` و `hi_tbl` |
 | --- | --- | --- | --- | --- |
@@ -639,7 +639,7 @@ println!("swar_ascii_ok");
 
 ### 2. تحصين `simdxml` ضد `XXE` / `Billion-Laughs` والإنهاء المغلق على الفشل (`Fail-Closed EOF`)
 
-- **رفض `<!DOCTYPE` و `<!ENTITY`:** يرفض [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) تصاريح **تعريف نوع المستند (DTD)** والكيانات (بغض النظر عن حالة أحرف ASCII) فورًا بخطأ `XmlScanError::ForbiddenDoctypeOrEntity` قبل أن تفسد `>` الداخلية تأطير الشريط، ما يسدّ ثغرات **الكيانات الخارجية (XXE — XML External Entity)** و **Billion-Laughs** بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
+- **رفض `<!DOCTYPE` و `<!ENTITY`:** يرفض [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) تصاريح **تعريف نوع المستند (DTD)** والكيانات (بغض النظر عن حالة أحرف ASCII) فورًا بخطأ `XmlScanError::ForbiddenDoctypeOrEntity` قبل أن تفسد `>` الداخلية تأطير الشريط، ما يسدّ ثغرات **الكيانات الخارجية (XXE — XML External Entity)** و **تمدّد الكيانات المتفجّر (Billion-Laughs)** بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
 - **الإنهاء المغلق على الفشل (`Fail-Closed EOF`):** تتحقق خطوة الإنهاء من إغلاق كل البنى وتعيد `JsonScanError::UnclosedString` في `scanner.rs` أو `XmlScanError::UnclosedTag`/`UnclosedCData`/`UnclosedComment` في `simdxml.rs` مع تفريغ الشريط وبصفر تخصيص كومة.
 
 ### 3. معمارية المرحلة 2 في `simdjson`: الشريط المفهرَس للقفز، `Eisel-Lemire`، و `On-Demand`

@@ -152,7 +152,9 @@ fn shed_priority(util_pct: u8, priority: u8) -> bool {
         _ => false,
     }
 }
-assert!(shed_priority(85, 3) && !shed_priority(85, 2) && !shed_priority(99, 1));
+assert!(shed_priority(85, 3));
+assert!(!shed_priority(85, 2));
+assert!(!shed_priority(99, 1));
 ```
 
 **شرح خطوةً بخطوة:**

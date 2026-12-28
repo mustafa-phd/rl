@@ -380,7 +380,7 @@ pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], 
 نطبّق سمة `SpiDeviceTx` على محاكٍ فعلي `MockSpiTx` يسجّل إشارات `cs_low` و`cs_high` وكل عملية بالترتيب، ثم نستدعي دالة المشغّل الحقيقية **`read_sensor_reg(&mut spi, 0x0F)`** مباشرةً دون إعادة كتابة منطقها في دالة موازية:
 
 <details>
-<summary>تطبيق SpiDeviceTx على MockSpiTx واستدعاء المشغّل الحقيقي read_sensor_reg</summary>
+<summary>تطبيق `SpiDeviceTx` على `MockSpiTx` واستدعاء المشغّل الحقيقي `read_sensor_reg`</summary>
 
 ```rust
 struct Op(&'static str);
@@ -443,7 +443,7 @@ pub fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
 نطبّق سمة `I2c` على محاكٍ فعلي `MockI2c` ثم نستدعي دالة المشغّل الحقيقية **`read_temp_raw(&mut bus)`** مباشرةً للتحقّق من القراءة السليمة عند العنوان `0x48` ورفض العنوان المختلف بـ `NACK`:
 
 <details>
-<summary>تطبيق I2c على MockI2c واستدعاء المشغّل الحقيقي read_temp_raw</summary>
+<summary>تطبيق `I2c` على `MockI2c` واستدعاء المشغّل الحقيقي `read_temp_raw`</summary>
 
 ```rust
 trait I2c {
@@ -480,7 +480,7 @@ assert_eq!(read_temp_raw(&mut MockI2c(0x49)), Err("nack"));
 الحل الصحيح — كما تفعل حزمة **`embedded-hal` 1.0** الحقيقية — هو تجزئة التأخير الطويل في حلقة بدفعات آمنة قدرها ثانية واحدة (`1_000_000_000ns`) كي ينتظر `delay_ms(10_000)` عشر ثوانٍ كاملة بلا فيضان ولا اقتطاع:
 
 <details>
-<summary>تنفيذ DelayNs بحلقة تجزئة آمنة واختبار delay_ms(10_000) على MockDelay</summary>
+<summary>تنفيذ `DelayNs` بحلقة تجزئة آمنة واختبار `delay_ms(10_000)` على `MockDelay`</summary>
 
 ```rust,lib
 pub trait DelayNs {
@@ -533,7 +533,7 @@ fn delay_ms_10_000_accumulates_full_ten_seconds() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب `GPIO`/`SPI`/`I2C` في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
+- **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة المتحكّم الدقيق (`Nordic nRF`) في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب `GPIO`/`SPI`/`I2C` في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
 - **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت الوصول المباشر للذاكرة `DMA` مزدوج المخزن، أو مؤقّتات تعديل عرض النبضة **`PWM`** للتحكم الحرج بالمحركات، أو مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع

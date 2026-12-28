@@ -143,11 +143,11 @@ class Wave28cSeat95Workstream2Tests(unittest.TestCase):
             verify_prose_acronym_coverage(root, [lesson], acr_errs, include_mixed_case=False)
             self.assertTrue(any("QWXZ" in e for e in acr_errs), acr_errs)
 
-            # Single-file terms WITH adjacent local Arabic gloss (>= 2 Arabic words within +/-80 chars)
+            # Single-file terms WITH explicit local Arabic gloss syntax (parenthetical apposition)
             # plus escaped `\n` / `\t` sequences (which must not trigger false acronym hits)
             good_md = (
                 "# درس\n\n"
-                "نستخدم أداة الفحص المتقدمة FooBarBaz ونطبع السطر بفاصل `\\n` مع بروتوكول النقل السريع (`QWXZ`).\n"
+                "نستخدم أداة الفحص المتقدمة (FooBarBaz) ونطبع السطر بفاصل `\\n` مع بروتوكول النقل السريع (`QWXZ`).\n"
             )
             lesson.write_text(good_md, encoding="utf-8")
 

@@ -193,7 +193,7 @@ fn caps_discount() {
 | --- | --- | --- | --- |
 | **Unit Tests** | داخل الملف نفسه (`#[cfg(test)] mod tests`) | الدوال والوحدات الداخلية والمنطق الدقيق | **نعم** |
 | **Integration Tests** | مجلد `tests/*.rs` في جذر الحزمة | الواجهة العامة (`pub`) كمستخدم خارجي | **لا** (`pub` فقط) |
-| **Doc-Tests** | تعليقات `///` فوق العناصر العامة | أمثلة التوثيق (`cargo test --doc`) | **لا** (`pub` فقط) |
+| **اختبارات التوثيق (Doc-Tests)** | تعليقات `///` فوق العناصر العامة | أمثلة التوثيق (`cargo test --doc`) | **لا** (`pub` فقط) |
 | **Property Tests & Miri** | `#[test]` / `proptest!` + `cargo +nightly miri test` | ثوابت رياضية + كشف السلوك غير المعرّف (`UB`) في الذاكرة | حسب مكان الاختبار |
 
 ---
@@ -321,6 +321,6 @@ fn get_or_zero_handles_hit_and_miss() {
 
 - اختبارات الوحدة (`#[cfg(test)]`) تفحص التفاصيل الخاصة، واختبارات التكامل (`tests/`) والتوثيق (`///`) تفحص الواجهة العامة.
 - استخدم `compile_fail` لإثبات رفض سوء الاستخدام وقت الترجمة، و `no_run` لأمثلة الشبكة/الملفات، والبادئة `# ` لإخفاء أسطر التجهيز في `rustdoc`.
-- اعزل I/O والوقت خلف Traits صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
+- اعزل I/O والوقت خلف سمات (`Traits`) صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
 
 **المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 12)](https://rust-for-rustaceans.com/)، [Miri](https://github.com/rust-lang/miri)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html) | **السابق:** [3.2ب احتواء الذعر وأدوات التشخيص](02b-panic-containment-and-diagnostics.md) | **التالي:** [3.4 الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](04-declarative-macros.md) | **الدليل:** [دليل المستوى](./README.md)

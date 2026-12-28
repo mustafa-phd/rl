@@ -51,7 +51,7 @@ fn main() {
 | **L2 Cache** (256 KiB–2 MiB/نواة) | **~4 ns** (~12–14 دورة) | يتسع لمجموعات عمل متوسطة قبل الهبوط للذاكرة المخبأة المشتركة |
 | **L3 Cache** (مشترك بين الأنوية) | **~12–20 ns** (~40–60 دورة) | تضاعُف حجم الهيكل بسبب الحشو يُخرِج البيانات منه مبكرًا |
 | **dTLB Miss** (إخفاق مخزن ترجمة العناوين *Data Translation Lookaside Buffer*) | **~10–100+ ns** | تشتّت الصفحات يفرض 4 قراءات متسلسلة لجدول الصفحات (`PML4 → PT`) |
-| **DRAM** (الذاكرة الرئيسية) | **~60–100 ns** (~200+ دورة) | كل Cache Miss يوقف المعالج مئات الدورات في انتظار الذاكرة |
+| **DRAM** (الذاكرة الرئيسية) | **~60–100 ns** (~200+ دورة) | كل إخفاق في الذاكرة المخبئية (`Cache Miss`) يوقف المعالج مئات الدورات في انتظار الذاكرة الرئيسية |
 
 وبناءً على سطر الذاكرة المخبأة (**64 بايت**)، يحدّد تنظيم المصفوفات وتوزيع العدّادات سرعة التنفيذ الفعلية:
 
@@ -420,7 +420,7 @@ println!("DmaDescCompact={}B (0B padding)", size_of::<DmaDescCompact>());
 ---
 
 - ترتيب الحقول و `Niche Optimization` و `#[repr(transparent)]` وتغليف حالات `enum` الضخمة بـ `Box<T>` تقلّص بصمة الذاكرة وترفع الإصابة في L1/L2/L3 و TLB.
-- تجنّب خطوات قوى العدد 2 (مثل 4096B) لمنع **Cache-Set Conflict Misses**، وتجنّب مطاردة المؤشرات لإبقاء المُجلِب العتادي فعّالًا، واضبط `THP` على `madvise` مع `First-Touch` في خوادم `NUMA`.
+- تجنّب خطوات قوى العدد 2 (مثل 4096B) لمنع **إخفاقات تعارض مجموعات التخزين المؤقت (Cache-Set Conflict Misses)**، وتجنّب مطاردة المؤشرات لإبقاء المُجلِب العتادي فعّالًا، واضبط `THP` على `madvise` مع `First-Touch` في خوادم `NUMA`.
 - استخدم **`#[repr(align(128))]`** لعزل العدّادات المتنازَع عليها ومنع **False Sharing**، ومع `#[repr(packed)]` تعامل مع الحقول عبر **`&raw const`/`&raw mut`** و `read_unaligned`/`write_unaligned` (كما في [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)).
 
 **المصادر:** [Ulrich Drepper — *What Every Programmer Should Know About Memory*](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf)، [Hennessy & Patterson — *Computer Architecture: A Quantitative Approach*](https://www.elsevier.com/books-and-journals/book-companion/9780128119051)، [*The Rust Performance Book*](https://nnethercote.github.io/perf-book/)، [*The Rust Reference (Type Layout)*](https://doc.rust-lang.org/reference/type-layout.html)، [*Rust Atomics and Locks (Ch. 7 — Cache Coherence)*](https://mara.nl/atomics/foreword.html) | **السابق:** [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) | **التالي:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **الدليل:** [دليل المستوى](./README.md)

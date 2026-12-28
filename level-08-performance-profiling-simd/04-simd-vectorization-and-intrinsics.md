@@ -210,7 +210,7 @@ println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
 2. نفحص `is_x86_feature_detected!("avx2")` مرة واحدة خارج الحلقة لتوجيه الشريحة المقلمة كلها نحو النواة السريعة أو المسار القياسي.
 3. نتحقق من تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`) وبقاء الذيل غير المستخدم `[-1, -1]` سليمًا. *(النواة الكاملة بـ `Avx2Token` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
 
-> **تطبيق عملي قابل للتشغيل:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
+> **تطبيق عملي قابل للتشغيل:** قارن بين التنفيذ القياسي المفرد (Scalar) و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench simd_benchmarks
@@ -402,7 +402,7 @@ assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
 ### 5. الأمن والتوقيت الثابت في SIMD: `vpshufb` مقابل `vpgather*` وثغرة `Downfall`
 
 - **`vpshufb` (`_mm256_shuffle_epi8`) آمن زمنيًا داخل السجل:** يبحث `vpshufb` في جدول 16 بايت مُحمّل بالكامل داخل سجل `ymm` بزمن ثابت (`1` دورة) دون أي وصول للذاكرة أو الذاكرة المخبأة؛ مثالي لجدولة S-Box أو تصنيف البايتات في الشيفرات المقاومة لقنوات توقيت الذاكرة المخبأة (`Constant-Time`).
-- **`vpgather*` (`_mm256_i32gather_epi32`) غير ثابت الزمن وخطر أمنيًا:** تجلب تعليمات Gather عناصر متفرقة من `L1d` فتُسرّب الفهارس السرية عبر قنوات التوقيت (انظر [8.1](01-memory-layout-and-cache-locality.md))، كما كشفت ثغرة **`Downfall`** (معرّف الثغرات الشائعة **`CVE-2022-40982`**) تسريب سجلات المتجهات عبر التنفيذ العابر ما أدى لترقيع Microcode يُبطّئ `vpgather*`. تجنّبها تمامًا مع أي بيانات حساسة.
+- **`vpgather*` (`_mm256_i32gather_epi32`) غير ثابت الزمن وخطر أمنيًا:** تجلب تعليمات التجميع المبعثر (`Gather`) عناصر متفرقة من `L1d` فتُسرّب الفهارس السرية عبر قنوات التوقيت (انظر [8.1](01-memory-layout-and-cache-locality.md))، كما كشفت ثغرة **`Downfall`** (معرّف الثغرات الشائعة **`CVE-2022-40982`**) تسريب سجلات المتجهات عبر التنفيذ العابر ما أدى لترقيع الشيفرة الدقيقة للمعالج (`Microcode`) يُبطّئ `vpgather*`. تجنّبها تمامًا مع أي بيانات حساسة.
 
 ### 6. خريطة وحدات النوى المتجهية وشريط الإزاحات في `level-08-performance`
 

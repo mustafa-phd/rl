@@ -16,7 +16,10 @@ from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_aud
 from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 from .rust_line_delims import (
+    SINGLE_LINE_RETURN_GUARD_RE,
     _SINGLE_LINE_MACRO_RULES_PREFIX_RE,
+    _detect_chained_assert_conditions,
+    _detect_single_line_if_statement,
     _find_macro_matcher_spans,
     _find_matching_delim,
     _find_top_level_brace_span,
@@ -42,7 +45,6 @@ def verify_rust_block_length(
         )
 
 
-SINGLE_LINE_RETURN_GUARD_RE = re.compile(r"^(?:else\s+)?if\b.+\{\s*return\b[^}]*\}\s*$")
 _SINGLE_LINE_IMPL_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b")
 _SINGLE_LINE_TRAIT_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\b")
 _SINGLE_LINE_STRUCT_PREFIX_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+[A-Za-z_]\w*")
@@ -432,11 +434,14 @@ def verify_rust_block_line_length(
             errors.append(f"{rel}:{line_no}: jammed-rust-line lint: {anti_golf_msg}")
             flagged_offsets.add(offset)
             continue
-        if SINGLE_LINE_RETURN_GUARD_RE.match(masked_line.strip()):
-            errors.append(
-                f"{rel}:{line_no}: jammed-rust-line lint: single-line `if ... {{ return ... }}` guard is disallowed; "
-                "format across multiple readable lines"
-            )
+        assert_msg = _detect_chained_assert_conditions(masked_line)
+        if assert_msg is not None:
+            errors.append(f"{rel}:{line_no}: jammed-rust-line lint: {assert_msg}")
+            flagged_offsets.add(offset)
+            continue
+        if_stmt_msg = _detect_single_line_if_statement(masked_line.strip())
+        if if_stmt_msg is not None:
+            errors.append(f"{rel}:{line_no}: jammed-rust-line lint: {if_stmt_msg}")
             flagged_offsets.add(offset)
     _check_ast_single_line_items(block, rel, masked_lines, flagged_offsets, errors)
 

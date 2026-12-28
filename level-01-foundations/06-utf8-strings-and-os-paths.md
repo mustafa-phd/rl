@@ -81,7 +81,7 @@ println!("path={} | absolute={}", path.display(), path.is_absolute());
 
 | طول الحرف | نطاق Unicode | نمط البتّات (البادئة) | مثال |
 | --- | --- | --- | --- |
-| **1 بايت** | `U+0000..=U+007F` (ASCII) | `0xxxxxxx` | `'A'` (`0x41`) |
+| **1 بايت** | `U+0000..=U+007F` (ترميز المحارف الأساسي `ASCII`) | `0xxxxxxx` | `'A'` (`0x41`) |
 | **2 بايت** | `U+0080..=U+07FF` (العربية) | `110xxxxx 10xxxxxx` | `'ع'` (`0xD8 0xB9`) |
 | **3 بايتات** | `U+0800..=U+FFFF` | `1110xxxx 10xxxxxx 10xxxxxx` | `'€'` (`0xE2 0x82 0xAC`) |
 | **4 بايتات** | `U+10000..=U+10FFFF` (الإيموجي) | `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx` | `'🦀'` (`0xF0 0x9F 0xA6 0x80`) |

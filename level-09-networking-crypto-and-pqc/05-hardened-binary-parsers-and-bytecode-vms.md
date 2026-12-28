@@ -214,7 +214,7 @@ pub fn checked_vm_div(fuel: &mut u32, a: i64, b: i64) -> Result<i64, ArithErr> {
 | --- | --- | --- |
 | **`ELF64` — `Program Headers`** | تداخل شرائح `PT_LOAD`، انتهاك `W^X`، أو فيضان `p_offset + p_filesz` | اعتمد `Program Headers` أولًا + `W^X` و `p_filesz <= p_memsz` + عزل `4 KiB` + `checked_*` |
 | **`ELF64` — `Section Headers`** | جداول مزيَّفة أو مجرَّدة (`e_shoff == 0`) أو ترقيم موسَّع مشوَّه في `shdr[0]` | لا تثق بها كبديل عن `PT_LOAD` + تحقق موحَّد من `shdr[0]` + منع التداخل مع `[0..64)` |
-| **آلة الشيفرة الوسيطة (`VM`)** | حلقات لا نهائية، فيضان مكدس/أعداد، تجاوز ذاكرة، استغلال استدعاءات المضيف | `fuel` + `MAX_STACK`/`MAX_MEM` + صلاحيات Hostcall + `checked_*` + `VerifiedProgram<'a>` |
+| **آلة الشيفرة الوسيطة (`VM`)** | حلقات لا نهائية، فيضان مكدس/أعداد، تجاوز ذاكرة، استغلال استدعاءات المضيف | `fuel` + `MAX_STACK`/`MAX_MEM` + صلاحيات استدعاء المضيف (`Hostcall`) + `checked_*` + `VerifiedProgram<'a>` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -570,7 +570,7 @@ pub fn summarize_pt_load(table: &[u8], len: usize) -> Option<(usize, u64)> {
 ---
 
 - حصّن محلّل **`ELF64`** بـ `#![forbid(unsafe_code)]` و `usize::try_from` و `checked_mul`/`checked_add` و `slice.get()` بلا أي تحويل مؤشرات خام، واعتمد على **`Program Headers` (`PT_LOAD`)** كرؤية التحميل الحقيقية مع فرض `W^X` وعزل صفحات `4 KiB`.
-- حصّن كل **آلة شيفرة وسيطة (`VM`)** بـ 6 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **صلاحيات Hostcall صريحة**، **تصنيف أخطاء مهيكل مع حسابات `checked_*` بلا `panic!`**، **شرط انعدام الانهيارات (`0 panics`)**، و**التحقق السكوني لأهداف القفز (`VerifiedProgram<'a>`)**.
+- حصّن كل **آلة شيفرة وسيطة (`VM`)** بـ 6 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **صلاحيات استدعاء المضيف (`Hostcall`) صريحة**، **تصنيف أخطاء مهيكل مع حسابات `checked_*` بلا `panic!`**، **شرط انعدام الانهيارات (`0 panics`)**، و**التحقق السكوني لأهداف القفز (`VerifiedProgram<'a>`)**.
 - اربط محلّل `ELF64` وآلة الشيفرة الوسيطة دائمًا باختبارات **`cargo-fuzz`** والاختبار التفاضلي (`oracles_elf64.rs`) لضمان انعدام الانهيارات قبل الإنتاج.
 
 **المصادر:** [مواصفات ELF64 (TIS)](https://refspecs.linuxfoundation.org/elf/elf.pdf)، [High Assurance Rust](https://highassurance.rs/)، حزمتا [`object`](https://docs.rs/object/) و [`goblin`](https://docs.rs/goblin/) | **السابق:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md) | **الدليل:** [دليل المستوى](./README.md)

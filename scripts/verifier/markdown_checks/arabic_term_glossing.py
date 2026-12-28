@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -11,49 +10,39 @@ from verifier.core import (
     HTTP_URL_STRIP_RE,
     INLINE_BACKTICK_SPAN_RE,
     LINK_RE,
-    is_course_track_markdown_path,
     snapshot_read_text,
     strip_fenced_blocks_for_links,
 )
-from verifier.core.shared_patterns import ARABIC_WORD_RE
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_rel_posix
+from verifier.snapshot import snapshot_rel_posix
 
 from .arabic_glossary_registry import (
-    PROSE_ACRONYM_EXEMPTIONS,
-    PROSE_MIXED_CASE_EXEMPTIONS,
+    BANNED_GENERIC_GLOSS_STEMS,
     TRACKED_GLOSSARY_TERMS,
     load_glossary_manifest,
     normalize_arabic_diacritics,
     render_glossary_markdown,
 )
+from .arabic_prose_coverage import (
+    _MD_LINK_TARGET_RE,
+    _SOURCES_LINE_RE,
+    _has_local_arabic_gloss,
+    _is_glossing_target,
+    _strip_prose_for_acronym_scan,
+    verify_prose_acronym_coverage as _verify_prose_acronym_coverage_impl,
+    verify_prose_mixed_case_term_coverage as _verify_prose_mixed_case_term_coverage_impl,
+    verify_prose_single_word_term_coverage as _verify_prose_single_word_term_coverage_impl,
+)
 
-_MD_LINK_TARGET_RE = re.compile(r"\]\([^)]+\)")
-_FILE_PATH_RE = re.compile(r"(?:\.?/|\b[a-zA-Z0-9_-]+/)[a-zA-Z0-9_./-]+")
-_ESCAPE_SEQ_RE = re.compile(r"\\[nrt0]")
-_ARABIC_WORD_RE = ARABIC_WORD_RE
 _GLOSS_PROXIMITY_RADIUS = 150
-_SINGLE_FILE_GLOSS_RADIUS = 80
 _CODE_LIKE_SPAN_RE = re.compile(
     r"[/:;()_=<>\\]|(?:^|\s)(?:cargo|rustup|rustc|git|curl)\s"
 )
-_SOURCES_LINE_RE = re.compile(r"^\s*\*\*المصادر:\*\*")
-_LESSON_FILENAME_RE = re.compile(r"^0\d|advanced-hardening\.md$")
 _GLOSSARY_ACRONYM_RE = re.compile(
     r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
-)
-_PROSE_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)?\b")
-_PAREN_BACKTICK_ACRONYM_RE = re.compile(r"\(\s*`([A-Z]{2,}(?:-[A-Z0-9]+)?)`\s*\)")
-_BACKTICK_ACRONYM_EXEMPTIONS = frozenset(
-    {"ACK", "ARP", "CA", "DSL", "GET", "GPS", "ILP", "NULL", "QPACK", "ROLLBACK", "RPC", "SAN"}
-)
-_PROSE_MIXED_CASE_TERM_RE = re.compile(
-    r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+(?:-[A-Z][a-z]+)+)\b"
 )
 # Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
 _GLOSSARY_PARITY_EXEMPT_TOKENS = frozenset({"DNS", "HTTP", "RFC"})
-# Companion workspace READMEs subject to first-use Arabic glossing.
-_COMPANION_DOC_DIRS = frozenset(RUST_WORKSPACE_ROOTS)
 
 def _build_combined_glossary_regex() -> re.Pattern[str]:
     """Compile TRACKED_GLOSSARY_TERMS into a single prefix-grouped regex."""
@@ -93,21 +82,6 @@ _SPEC_CANDIDATE_INDICES: Tuple[Tuple[int, ...], ...] = tuple(
     )
     for idx, spec in enumerate(TRACKED_GLOSSARY_TERMS)
 )
-
-
-def _is_glossing_target(rel: pathlib.PurePath) -> bool:
-    """Return True for root README.md, recursive track docs/exercises, and companion READMEs."""
-    if rel.suffix != ".md":
-        return False
-    if len(rel.parts) == 1:
-        return rel.name == "README.md"
-    if rel.parts[0] in _COMPANION_DOC_DIRS:
-        return True
-    if is_course_track_markdown_path(rel, include_readmes=True):
-        if len(rel.parts) == 2 and rel.name != "README.md":
-            return bool(_LESSON_FILENAME_RE.match(rel.name))
-        return True
-    return False
 
 
 def _verify_glossary_level_link_targets(
@@ -169,6 +143,13 @@ def _verify_glossary_manifest_parity(
             )
             continue
         seen_tracked.add(term)
+        for raw_stem in entry.get("gloss_stems", []):
+            norm_stem = normalize_arabic_diacritics(str(raw_stem)).strip()
+            if norm_stem in BANNED_GENERIC_GLOSS_STEMS:
+                errors.append(
+                    f"glossary.json: glossary-parity lint: tracked term `{term}` uses banned generic "
+                    f"gloss_stem `{raw_stem}`; replace with a domain-specific Arabic gloss phrase"
+                )
         term_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
         matched_rows = [r for r in rows if term_re.search(r["display"])]
         if not matched_rows:
@@ -240,21 +221,6 @@ def verify_glossary_registry_parity(
                 )
 
 
-def _strip_prose_for_acronym_scan(line: str) -> str:
-    """Strip link URLs, bare URLs, inline code spans, escape sequences, and file paths for pure-prose scan."""
-    cleaned = _MD_LINK_TARGET_RE.sub("]", line)
-    cleaned = HTTP_URL_STRIP_RE.sub(" ", cleaned)
-    cleaned = INLINE_BACKTICK_SPAN_RE.sub(" ", cleaned)
-    cleaned = _ESCAPE_SEQ_RE.sub(" ", cleaned)
-    return _FILE_PATH_RE.sub(" ", cleaned)
-
-
-def _has_local_arabic_gloss(text: str, start: int, end: int) -> bool:
-    """Return True if at least two Arabic words appear within `_SINGLE_FILE_GLOSS_RADIUS` chars of `[start, end)`."""
-    win = text[max(0, start - _SINGLE_FILE_GLOSS_RADIUS) : min(len(text), end + _SINGLE_FILE_GLOSS_RADIUS)]
-    return len(_ARABIC_WORD_RE.findall(win)) >= 2
-
-
 def verify_prose_mixed_case_term_coverage(
     repo_root: pathlib.Path,
     all_files: Sequence[pathlib.Path],
@@ -262,60 +228,31 @@ def verify_prose_mixed_case_term_coverage(
     *,
     min_files: int = 1,
 ) -> None:
-    """Flag mixed-case English technical terms absent from glossary.json and exemptions.
+    """Flag mixed-case English technical terms absent from glossary.json and exemptions."""
+    _verify_prose_mixed_case_term_coverage_impl(
+        repo_root,
+        all_files,
+        errors,
+        min_files=min_files,
+        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+    )
 
-    Terms recurring across `>= 2` files must be registered in `glossary.json` or
-    `PROSE_MIXED_CASE_EXEMPTIONS`. Single-file terms (`min_files == 1`) must either be
-    registered/exempted or carry an adjacent local Arabic gloss on their first-use line.
-    """
-    tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
-    token_files: Dict[str, List[str]] = defaultdict(list)
-    token_locally_glossed: Dict[str, bool] = {}
 
-    for md_file in all_files:
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
-        if not _is_glossing_target(rel):
-            continue
-        rel_posix = rel.as_posix()
-        text = snapshot_read_text(md_file)
-        seen_in_file: Set[str] = set()
-        for line_no, raw_line in strip_fenced_blocks_for_links(text):
-            stripped = raw_line.lstrip()
-            if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
-                continue
-            prose = _strip_prose_for_acronym_scan(raw_line)
-            for match in _PROSE_MIXED_CASE_TERM_RE.finditer(prose):
-                token = match.group(0)
-                if token in tracked_terms or token in PROSE_MIXED_CASE_EXEMPTIONS:
-                    continue
-                if _TRACKED_GLOSSARY_COMBINED_RE.fullmatch(token):
-                    continue
-                if token not in seen_in_file:
-                    seen_in_file.add(token)
-                    token_files[token].append(f"{rel_posix}:{line_no}")
-                    if token not in token_locally_glossed:
-                        token_locally_glossed[token] = _has_local_arabic_gloss(
-                            prose, match.start(), match.end()
-                        )
-
-    for token, locations in sorted(token_files.items()):
-        if len(locations) < min_files:
-            continue
-        if len(locations) == 1 and token_locally_glossed.get(token, False):
-            continue
-        sample = ", ".join(locations[:3])
-        if len(locations) == 1:
-            errors.append(
-                f"glossary.json: prose-mixed-case-coverage lint: single-file mixed-case term `{token}` "
-                f"(at {sample}) lacks an adjacent local Arabic gloss and is absent from both "
-                "glossary.json and PROSE_MIXED_CASE_EXEMPTIONS"
-            )
-        else:
-            errors.append(
-                f"glossary.json: prose-mixed-case-coverage lint: recurring mixed-case term `{token}` "
-                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
-                "glossary.json and PROSE_MIXED_CASE_EXEMPTIONS"
-            )
+def verify_prose_single_word_term_coverage(
+    repo_root: pathlib.Path,
+    all_files: Sequence[pathlib.Path],
+    errors: List[str],
+    *,
+    min_files: int = 1,
+) -> None:
+    """Flag standalone capitalized single-word English jargon absent from glossary.json and exemptions."""
+    _verify_prose_single_word_term_coverage_impl(
+        repo_root,
+        all_files,
+        errors,
+        min_files=min_files,
+        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+    )
 
 
 def verify_prose_acronym_coverage(
@@ -326,79 +263,30 @@ def verify_prose_acronym_coverage(
     min_files: int = 1,
     min_backtick_files: int = 1,
     include_mixed_case: bool = True,
+    include_single_word: bool = True,
 ) -> None:
     """Flag prose acronyms absent from glossary.json and PROSE_ACRONYM_EXEMPTIONS."""
-    tracked_terms: Set[str] = {spec.term for spec in TRACKED_GLOSSARY_TERMS}
-    token_files: Dict[str, List[str]] = defaultdict(list)
-    backtick_token_files: Dict[str, List[str]] = defaultdict(list)
-    backtick_locally_glossed: Dict[str, bool] = {}
+    _verify_prose_acronym_coverage_impl(
+        repo_root,
+        all_files,
+        errors,
+        min_files=min_files,
+        min_backtick_files=min_backtick_files,
+        include_mixed_case=include_mixed_case,
+        include_single_word=include_single_word,
+        combined_tracked_re=_TRACKED_GLOSSARY_COMBINED_RE,
+    )
 
-    for md_file in all_files:
-        rel = pathlib.PurePosixPath(snapshot_rel_posix(md_file, repo_root))
-        if not _is_glossing_target(rel):
-            continue
-        rel_posix = rel.as_posix()
-        text = snapshot_read_text(md_file)
-        seen_in_file: Set[str] = set()
-        seen_backtick_in_file: Set[str] = set()
-        for line_no, raw_line in strip_fenced_blocks_for_links(text):
-            stripped = raw_line.lstrip()
-            if stripped.startswith("# ") or _SOURCES_LINE_RE.match(stripped):
-                continue
-            prose = _strip_prose_for_acronym_scan(raw_line)
-            for token in _PROSE_ACRONYM_RE.findall(prose):
-                if token in tracked_terms or token in PROSE_ACRONYM_EXEMPTIONS:
-                    continue
-                if token not in seen_in_file:
-                    seen_in_file.add(token)
-                    token_files[token].append(f"{rel_posix}:{line_no}")
-            for match in _PAREN_BACKTICK_ACRONYM_RE.finditer(raw_line):
-                token = match.group(1)
-                if (
-                    token in tracked_terms
-                    or token in PROSE_ACRONYM_EXEMPTIONS
-                    or token in _BACKTICK_ACRONYM_EXEMPTIONS
-                ):
-                    continue
-                if token not in seen_backtick_in_file:
-                    seen_backtick_in_file.add(token)
-                    backtick_token_files[token].append(f"{rel_posix}:{line_no}")
-                    if token not in backtick_locally_glossed:
-                        backtick_locally_glossed[token] = _has_local_arabic_gloss(
-                            raw_line, match.start(), match.end()
-                        )
 
-    reported: Set[str] = set()
-    for token, locations in sorted(token_files.items()):
-        if len(locations) >= min_files:
-            reported.add(token)
-            sample = ", ".join(locations[:3])
-            errors.append(
-                f"glossary.json: prose-acronym-coverage lint: recurring prose acronym `{token}` "
-                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
-                "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
-            )
-    for token, locations in sorted(backtick_token_files.items()):
-        if token in reported or len(locations) < min_backtick_files:
-            continue
-        if len(locations) == 1 and backtick_locally_glossed.get(token, False):
-            continue
-        sample = ", ".join(locations[:3])
-        if len(locations) == 1:
-            errors.append(
-                f"glossary.json: prose-acronym-coverage lint: single-file backtick-quoted acronym `{token}` "
-                f"(at {sample}) lacks an adjacent local Arabic gloss and is absent from both "
-                "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
-            )
-        else:
-            errors.append(
-                f"glossary.json: prose-acronym-coverage lint: recurring backtick-quoted acronym `{token}` "
-                f"(found in {len(locations)} files, e.g. {sample}) is absent from both "
-                "glossary.json and PROSE_ACRONYM_EXEMPTIONS"
-            )
-
-    if include_mixed_case:
-        verify_prose_mixed_case_term_coverage(repo_root, all_files, errors)
+__all__ = [
+    "_has_local_arabic_gloss",
+    "_strip_prose_for_acronym_scan",
+    "verify_first_use_term_glossing",
+    "verify_glossary_registry_parity",
+    "verify_prose_acronym_coverage",
+    "verify_prose_mixed_case_term_coverage",
+    "verify_prose_single_word_term_coverage",
+]
 
 
 def _mask_non_term_prose(line: str) -> str:

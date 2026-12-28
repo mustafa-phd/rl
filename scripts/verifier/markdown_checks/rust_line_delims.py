@@ -83,3 +83,119 @@ def _find_macro_matcher_spans(s: str) -> List[Tuple[int, int]]:
         while idx < body_end and (s[idx].isspace() or s[idx] == ";"):
             idx += 1
     return spans
+
+
+SINGLE_LINE_RETURN_GUARD_RE = re.compile(
+    r"^(?:else\s+)?if\b.+\{\s*(?:return\b|break\b|continue\b|[^}]*(?:;|(?<![=!<>])=(?![=>])|[+\-*/%&|^]=|<<=|>>=))[^}]*\}\s*$"
+)
+_SINGLE_LINE_IF_PREFIX_RE = re.compile(r"^(?:else\s+)?if\b")
+_SINGLE_LINE_IF_CONTROL_RE = re.compile(r"\b(?:return|break|continue)\b")
+_SINGLE_LINE_IF_ASSIGN_RE = re.compile(r"(?:<<=|>>=|[+\-*/%&|^]=|(?<![=!<>])=(?![=>]))")
+_CHAINED_ASSERT_PREFIX_RE = re.compile(r"\b(debug_assert!|assert!)\s*\(")
+
+
+def _find_if_brace_span(s: str, start: int) -> Optional[Tuple[int, int]]:
+    """Find the first `{ ... }` block at `()`/`[]` depth 0 (ignoring comparison `<`/`>`)."""
+    paren = bracket = 0
+    i = start
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{" and paren == 0 and bracket == 0:
+            close = _find_matching_delim(s, i, "{", "}")
+            if close > i:
+                return (i, close)
+            return None
+        i += 1
+    return None
+
+
+def _detect_single_line_if_statement(s: str) -> Optional[str]:
+    """Reject single-line `if` statements containing return/control-flow, assignments, mutations, or statements."""
+    m_if = _SINGLE_LINE_IF_PREFIX_RE.match(s)
+    if not m_if:
+        return None
+    span = _find_if_brace_span(s, m_if.end())
+    if span is None:
+        if SINGLE_LINE_RETURN_GUARD_RE.match(s):
+            return (
+                "single-line `if` statement with assignment, mutation, or statement expression is disallowed; "
+                "format across multiple readable lines"
+            )
+        return None
+    bodies: List[str] = [s[span[0] + 1 : span[1]]]
+    tail = s[span[1] + 1 :].strip()
+    if tail:
+        if tail.startswith("else"):
+            else_span = _find_if_brace_span(tail, 4)
+            if else_span is None:
+                return None
+            bodies.append(tail[else_span[0] + 1 : else_span[1]])
+            if tail[else_span[1] + 1 :].strip():
+                return None
+        else:
+            return None
+    for body in bodies:
+        stripped_body = body.strip()
+        if not stripped_body:
+            continue
+        if re.search(r"\breturn\b", stripped_body):
+            return (
+                "single-line `if ... { return ... }` guard is disallowed; "
+                "format across multiple readable lines"
+            )
+        if (
+            _SINGLE_LINE_IF_CONTROL_RE.search(stripped_body)
+            or _SINGLE_LINE_IF_ASSIGN_RE.search(stripped_body)
+            or ";" in stripped_body
+        ):
+            return (
+                "single-line `if` statement with assignment, mutation, or statement expression is disallowed; "
+                "format across multiple readable lines"
+            )
+    return None
+
+
+def _detect_chained_assert_conditions(s: str) -> Optional[str]:
+    """Reject single-line `assert!` / `debug_assert!` combining three or more conditions with `&&`."""
+    for m in _CHAINED_ASSERT_PREFIX_RE.finditer(s):
+        macro_name = m.group(1)
+        open_paren = m.end() - 1
+        close_paren = _find_matching_delim(s, open_paren, "(", ")")
+        if close_paren <= open_paren:
+            continue
+        inner = s[open_paren + 1 : close_paren]
+        depths = [0, 0, 0]
+        and_count = 0
+        i = 0
+        n = len(inner)
+        while i < n:
+            ch = inner[i]
+            if ch in "([{":
+                depths["([{".index(ch)] += 1
+            elif ch in ")]}":
+                k = ")]}".index(ch)
+                depths[k] = max(0, depths[k] - 1)
+            elif depths == [0, 0, 0]:
+                if ch == ",":
+                    break
+                if ch == "&" and i + 1 < n and inner[i + 1] == "&":
+                    and_count += 1
+                    i += 2
+                    continue
+            i += 1
+        if and_count >= 2:
+            return (
+                f"chained `{macro_name}` combining {and_count + 1} conditions with `&&` on one line "
+                "is disallowed; split into separate assertions or multiple readable lines"
+            )
+    return None
+

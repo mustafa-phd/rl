@@ -54,7 +54,7 @@ fn main() {
 **حدود الملكية والترابط المنهجي:**
 
 - **نطاق هذا الدرس (`11.5`):** يمتلك توثيق سلسلة التوريد **بعد البناء** (`SBOM` بصيغتَي `CycloneDX`/`SPDX` وتضمين `cargo-auditable`، وإثبات مصدر `SLSA`، والتوقيع بلا مفاتيح عبر `Sigstore`) إلى جانب المراقبة الموزَّعة (`OpenTelemetry`/`OTLP`).
-- **التكامل مع المستويات السابقة:** يمتلك [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) نظافة سلسلة التوريد **وقت البناء** (`cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing)، ويمتلك [الدرس 7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) تأسيس `tracing`، بينما يحتفظ [الدرس 6.7](../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) بصفوف فهرس أمان تطبيقات الويب (`OWASP`) موجزة فقط.
+- **التكامل مع المستويات السابقة:** يمتلك [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) نظافة سلسلة التوريد **وقت البناء** (`cargo-audit`، `cargo-deny`، `cargo-vet`، والاختبار العشوائي `Fuzzing`)، ويمتلك [7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) تأسيس `tracing`، بينما يحتفظ [6.7](../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) بصفوف أمان تطبيقات الويب (`OWASP`) موجزة.
 
 ---
 
@@ -84,12 +84,12 @@ fn main() {
 
 | مستوى `SLSA` (`Build`) | الضمان الفعلي | ما الذي يمنعه وما حدوده؟ |
 | --- | --- | --- |
-| **Level 1** | وجود إثبات مصدر (`Provenance`) يوثّق كيف بُني الثنائي | يمنع أخطاء النشر، لكنه غير موقَّع من باني معزول |
-| **Level 2** | خدمة بناء مستضافة (`Hosted CI`) تُنتج إثباتًا موقَّعًا | يمنع التزوير بعد البناء، لكن سكربت البناء قد يصل للتوقيع |
-| **Level 3** | باني `CI` معزول ومؤقت يصدر بيان **`in-toto`** غير قابل للتزوير | طبقة التحكم توقّع ربط `SHA-256` بـ `builder.id` والـ Commit؛ لا يشترط بناءً حتميًا |
+| **المستوى الأول (`Level 1`)** | وجود إثبات مصدر (`Provenance`) يوثّق كيف بُني الثنائي | يمنع أخطاء النشر، لكنه غير موقَّع من باني معزول |
+| **المستوى الثاني (`Level 2`)** | خدمة بناء مستضافة (`Hosted CI`) تُنتج إثباتًا موقَّعًا | يمنع التزوير بعد البناء، لكن سكربت البناء قد يصل للتوقيع |
+| **المستوى الثالث (`Level 3`)** | باني `CI` معزول ومؤقت يصدر بيان **`in-toto`** غير قابل للتزوير | طبقة التحكم توقّع ربط `SHA-256` بـ `builder.id` والالتزام (`Commit`)؛ لا يشترط بناءً حتميًا |
 
 ولأن تخزين مفاتيح توقيع خاصة طويلة الأمد داخل خوادم `CI` مخاطرة كبرى، يوفّر **`Sigstore`** توقيعًا مؤقتًا مبنيًا على الهوية (**`Keyless Signing`**):
-1. يحصل خط `CI` (مثل GitHub Actions) على رمز **`OIDC`** مؤقت يثبت المستودع والـ Workflow والـ Git Ref.
+1. يحصل خط `CI` (مثل GitHub Actions) على رمز **`OIDC`** مؤقت يثبت المستودع ومسار العمل (`Workflow`) ومرجع Git (`Git Ref`).
 2. يولّد **`cosign`** زوج مفاتيح مؤقتًا في الذاكرة ويطلب من سلطة الشهادات **`Fulcio`** شهادة رقمية قياسية (`X.509`) تعيش ~10 دقائق فقط.
 3. يوقّع `cosign` بيان `in-toto` ويسجّله في سجل الشفافية الثابت **`Rekor`** (شجرة ميركل إلحاق-فقط)، ثم **يُتلف المفتاح الخاص المؤقت فورًا**.
 
@@ -255,7 +255,7 @@ gate::publish(&p); // E0308: mismatched types
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نحذف `Deserialize` عن `SlsaProvenance`/`SbomComponent` ونفصل `TrustedRootPolicy`؟** إبقاء `Deserialize` يترك بابًا لتحليل JSON غير موقَّع؛ وحمل `trusted_builder` داخل ملف الإثبات يتيح للمهاجم تزويره! لذا نُزيل `Deserialize` وقت الترجمة ونثبّت جذر الثقة على الخادم.
-- **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع `SLSA` يثبت أن الثنائي بُني بأمان من Commit محدَّد في `CI` معزول، لكنه لا يضمن خلو الكود المصدري من ثغرات أو تبعيات خبيثة؛ لذا يتكامل مع `cargo-vet`/`cargo-deny` والاختبار العشوائي ([الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
+- **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع `SLSA` يثبت أن الثنائي بُني بأمان من التزام (`Commit`) محدَّد في `CI` معزول، لكنه لا يضمن خلو الكود المصدري من ثغرات أو تبعيات خبيثة؛ لذا يتكامل مع `cargo-vet`/`cargo-deny` والاختبار العشوائي ([الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **حدود `cargo-auditable`:** يغطي حزم Rust فقط؛ فتظل `Trivy`/`Syft` لازمة لمكتبات C في صورة الحاوية.
 
 ## خطأ شائع
@@ -320,7 +320,7 @@ pub fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
 
 ## ملحق: التحصين المتقدّم للإنتاج
 
-يجمع هذا الملحق تصميم **ظرف التوقيع القياسي المبهم (`DSSE` — Dead Simple Signing Envelope)** لفرض Verify-Before-Parse وقت الترجمة، وأوامر خط `cargo-auditable` و`cosign`، واستراتيجيات أخذ العينات والمسؤولية المشتركة في السحابة.
+يجمع هذا الملحق تصميم **ظرف التوقيع القياسي المبهم (`DSSE` — Dead Simple Signing Envelope)** لفرض التحقق قبل التحليل (Verify-Before-Parse) وقت الترجمة، وأوامر خط `cargo-auditable` و`cosign`، واستراتيجيات أخذ العينات والمسؤولية المشتركة في السحابة.
 
 ### 1. ظرف `DSSE` المبهم: فرض «التحقق قبل التحليل» وقت الترجمة وسقوف فك الترميز
 
@@ -365,7 +365,7 @@ cosign verify-blob-attestation \
 | الأداة / المعيار | الدور الهندسي | الأمر أو الحزمة في Rust |
 | --- | --- | --- |
 | **`cargo-auditable`** | يضغط التبعيات في قسم `.dep-v0` بثنائي `ELF` | `cargo auditable build --release --locked` ثم `cargo audit bin` |
-| **CycloneDX / SPDX** | جرد معياري آلي للتبعيات والأمن والتراخيص | `cargo cyclonedx` / `cargo-sbom` |
+| **قائمة مكونات البرمجيات (CycloneDX / SPDX)** | جرد معياري آلي للتبعيات والأمن والتراخيص | `cargo cyclonedx` / `cargo-sbom` |
 | **`SLSA` + `Sigstore`** | إثبات مصدر `in-toto` موقَّع (`OIDC` + `Fulcio` + `Rekor`) | `cosign attest-blob` + `cosign verify-blob-attestation` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات (`W3C traceparent`) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
 

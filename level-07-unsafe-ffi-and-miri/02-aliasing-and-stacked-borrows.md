@@ -577,7 +577,7 @@ println!("send_tag={t1}, sync_tag={t2}");
 
 ---
 
-- يُصدر `rustc` ضمان **`noalias`** لـ `&mut T` عند `T: Unpin` ولـ `&T` عند `T: Freeze` (خارج `UnsafeCell`)؛ لا تُنشئ `&mut` متداخلين أبدًا واختبر تحت Stacked وTree Borrows.
+- يُصدر `rustc` ضمان **`noalias`** لـ `&mut T` عند `T: Unpin` ولـ `&T` عند `T: Freeze` (خارج `UnsafeCell`)؛ لا تُنشئ `&mut` متداخلين أبدًا واختبر تحت نموذجي الاستعارة المكدّسة (`Stacked Borrows`) وشجرة الاستعارات (`Tree Borrows`).
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك من سباقات البيانات.
 - حافظ على `Provenance` بواجهات **`Strict Provenance`** (`addr`/`with_addr`/`map_addr`) واستخدم `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنّب المراجع الوسيطة غير المحاذية.
 
