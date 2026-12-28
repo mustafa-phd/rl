@@ -80,7 +80,7 @@ println!("ok={} deep={}", xml_depth_within(&[1, 1, -1, -1], 2), xml_depth_within
 **لماذا نقيّد عمق التداخل قبل فكّ محتوى `XML-RPC`؟**
 مراقبة `depth` عبر `max_depth` تمنع استنزاف المكدس برسائل متداخلة عمدًا، وبدمجها مع تعطيل `<!DOCTYPE` و`<!ENTITY` وفرض حدّ حجم الحمولة يُغلق سطح هجمات `XXE` و`Billion Laughs` بالكامل.
 
-وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/rpc_mqtt.rs) هذه الضوابط واستخراج اسم الدالة بصفر تخصيص إضافي.
+وينفّذ [`parse_xmlrpc_bounded`](../examples/level-20-network-edge/src/ip_link/nat.rs) هذه الضوابط واستخراج اسم الدالة بصفر تخصيص إضافي.
 
 ---
 
@@ -104,6 +104,8 @@ println!("tag_hex=0x{tag:02x} field={} wire={}", tag >> 3, tag & 0x07);
 إزاحة `field_number` بمقدار 3 بتات وحشر **نوع الترميز السلكي (`Wire Type`)** في البتات الثلاث الدنيا يتيح للمفكّك تخطّي أي حقل غير معروف بأمان (`wire == 2` يعني بيانات محددة الطول) دون كسر التوافق الخلفي بين الإصدارات.
 
 وينفّذ [`encode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) و[`decode_proto_field`](../examples/level-20-network-edge/src/rpc_mqtt.rs) التأطير الثنائي بصفر نسخ للشرائح.
+
+> **حدود التغطية والربط المتبادل:** يركّز هذا الدرس على التأطير السلكي لـ `Protobuf`/`HTTP/2` ونشر المواعيد النهائية وبروتوكول `MQTT`؛ أما بناء خدمات `gRPC` الإنتاجية في Rust عبر `tonic` وتركيب طبقات الوسيط `tower` فيمتلكه [الدرس 5.1ب: `gRPC` عبر `tonic` وطبقات `tower`](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 
 ---
 
@@ -267,19 +269,33 @@ assert!(!retried_payment, "لا يجوز إعادة محاولة عملية دف
 
 ## توقّع النتيجة
 
-في ترميز `Protobuf` الثنائي، يجمع وسم الحقل (`Tag`) رقم الحقل في البتات العليا (`field_number << 3`) مع نوع السلك في البتات الثلاث الدنيا (`0` لـ `VarInt`). ماذا تطبع الشيفرة التالية عند ترميز الحقل رقم `3` من نوع `VarInt`؟
+يطبّق وسيط `MQTT 5.0` قاعدة عزل موضوعات النظام (`$SYS/`) عند تقييم اشتراكات البدائل (`#` و`+`). ماذا تطبع الشيفرة التالية للاشتراكات الثلاثة؟
 
 ```rust
-let field_number = 3u64;
-let wire_type_varint = 0u64;
-let tag = (field_number << 3) | wire_type_varint;
-println!("tag_hex=0x{tag:02x} decoded_field={} wire_type={}", tag >> 3, tag & 0x07);
+fn allows_sys_subscription(filter: &str, topic: &str) -> bool {
+    if topic.starts_with('$') && (filter.starts_with('#') || filter.starts_with('+')) {
+        return false;
+    }
+    if let Some(prefix) = filter.strip_suffix("/#") {
+        topic == prefix || topic.starts_with(&format!("{prefix}/"))
+    } else {
+        filter == "#" || filter == topic
+    }
+}
+
+let wildcard_all = allows_sys_subscription("#", "$SYS/broker/load");
+let explicit_sys = allows_sys_subscription("$SYS/#", "$SYS/broker/load");
+let normal_topic = allows_sys_subscription("#", "factory/line1/temp");
+println!("wildcard={wildcard_all} explicit={explicit_sys} normal={normal_topic}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-النتيجة `tag_hex=0x18 decoded_field=3 wire_type=0`؛ لأن إزاحة `3` بمقدار 3 بتات يسارًا تعطي `24` (`0x18`)، ودمجها مع نوع السلك `0` يُبقي البتات الثلاث الدنيا أصفارًا، فيستطيع المفكّك استخراج رقم الحقل بالإزاحة يمينًا (`tag >> 3`) ونوع الترميز بالقناع (`tag & 0x07`) بصفر تخصيص.
+تطبع `wildcard=false explicit=true normal=true`:
+- `wildcard=false` لأن مواصفة `MQTT 5.0` §4.7.2 تمنع أي مرشّح يبدأ ببديل (`#` أو `+`) من مطابقة موضوع يبدأ بـ `$` حتى لا تتسرّب إحصاءات الوسيط الحساسة إلى مشترك عام.
+- `explicit=true` لأن المرشّح `$SYS/#` يذكر بادئة النظام صراحةً (ويُقيَّد في الإنتاج بقائمة `Topic ACL` للمشرفين فقط).
+- `normal=true` لأن `factory/line1/temp` موضوع عادي لا يبدأ بـ `$` فيطابقه المرشّح العام `#`.
 
 </details>
 

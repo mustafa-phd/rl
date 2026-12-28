@@ -2,7 +2,7 @@
 
 **مراجعة الشيفرة بمستوى `Principal` لا تُضيّع الوقت في تفضيلات التسمية والتنسيق (التي يتولاها `rustfmt` و`clippy`)، بل تتركز على أربعة أسئلة حاسمة: هل الكود سليم منطقيًا (`Sound`)؟ هل يصمد تحت التزامن؟ هل يغلق حدود الأمن؟ وهل يسهل تشخيصه في الإنتاج؟**
 
-> **خريطة الدرس:** نبدأ بإصلاح عملي قابل للتشغيل لثغرة سلامة ذاكرة في `PR #1` ونقارنه بالنسخة المعيبة، ثم نستعرض قالب تصنيف الملاحظات (`Blocker` / `Major` / `Suggestion` / `Question`)، ثم نراجع طلبَي دمج حول الجمود وعزل المستأجرين والأمن، ونختم بمعيار التقييم والتحدي.
+> **خريطة الدرس:** نبدأ بإصلاح عملي قابل للتشغيل لثغرة سلامة ذاكرة في **طلب الدمج (`PR`)** رقم `#1` ونقارنه بالنسخة المعيبة، ثم نستعرض قالب تصنيف الملاحظات (`Blocker` / `Major` / `Suggestion` / `Question`)، ثم نراجع طلبَي دمج حول الجمود وعزل المستأجرين والأمن، ونختم بمعيار التقييم والتحدي.
 
 ---
 
@@ -10,7 +10,7 @@
 
 **المشكلة:** تنجح الاختبارات السعيدة (`a = 0, b = 2`) وتُخفي ثغرات خطيرة مثل ترادف المراجع الحصرية (`a == b`) أو الجمود المتقاطع أو غياب عزل المستأجرين، فتتسرّب إلى الإنتاج إذا ركّز المراجع على الشكل دون الثوابت.
 
-**التشبيه:** مراجع `Principal` يشبه مفتّش السلامة الإنشائية للمباني لا رسّام الواجهات؛ هو يفحص الأعمدة الحاملة ومسالك الطوارئ قبل أي شيء، ويترك لون الطلاء للأدوات الآلية. وينكسر التشبيه في أن الشيفرة يمكن اختبار ثوابتها آليًا في CI بعد كل مراجعة لتمنع تكرار الفئة كلها.
+**التشبيه:** مراجع `Principal` يشبه مفتّش السلامة الإنشائية للمباني لا رسّام الواجهات؛ هو يفحص الأعمدة الحاملة ومسالك الطوارئ قبل أي شيء، ويترك لون الطلاء للأدوات الآلية. وينكسر التشبيه في أن الشيفرة يمكن اختبار ثوابتها آليًا في **التكامل المستمر (`CI`)** بعد كل مراجعة لتمنع تكرار الفئة كلها.
 
 ### طلب الدمج #1: السلامة المنطقية و`unsafe` (`Soundness`)
 
@@ -61,15 +61,23 @@ pub fn get_two_mut<T>(slice: &mut [T], a: usize, b: usize) -> Option<(&mut T, &m
 
 ```rust,lib
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferError {
+    LockPoisoned,
+    InsufficientFunds,
+}
+
 pub struct Account {
     pub id: u64,
     pub balance: Mutex<u64>,
 }
-pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'static str> {
-    let mut src = from.balance.lock().map_err(|_| "poisoned")?;
-    let mut dst = to.balance.lock().map_err(|_| "poisoned")?;
+
+pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), TransferError> {
+    let mut src = from.balance.lock().map_err(|_| TransferError::LockPoisoned)?;
+    let mut dst = to.balance.lock().map_err(|_| TransferError::LockPoisoned)?;
     if *src < amount {
-        return Err("insufficient funds");
+        return Err(TransferError::InsufficientFunds);
     }
     *src -= amount;
     *dst += amount;
@@ -77,8 +85,8 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 }
 ```
 
-**لماذا تنهار `transfer` تحت التزامن؟**
-إقفال `from` ثم `to` دون رفض `from.id == to.id` أو ترتيب الأقفال تصاعديًا حسب `id` يفتح باب الجمود المتقاطع والجمود الذاتي، كما أن الجمع المباشر `*dst += amount` يغفل فحص الفيضان العددي.
+**لماذا تنهار `transfer` تحت التزامن رغم استخدام نوع خطأ نطاقي (`TransferError`)؟**
+تميّز `TransferError` بين تسمّم القفل (`LockPoisoned`) ونقص الرصيد (`InsufficientFunds`)، لكن إقفال `from` ثم `to` دون رفض `from.id == to.id` أو ترتيب الأقفال تصاعديًا حسب `id` يفتح باب الجمود المتقاطع والجمود الذاتي، كما أن الجمع المباشر `*dst += amount` يغفل فحص الفيضان العددي.
 
 **المراجعة المرجعية (`PR #2`):**
 - **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** استدعاء `transfer(A, B, 10)` و`transfer(B, A, 5)` متزامنين يجمّد الخيطين، وكذلك `transfer(A, A, 10)`. الحل: رفض `from.id == to.id` ثم القفل بترتيب حتمي (`min(id)` أولًا).
@@ -107,19 +115,32 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 
 ```rust,lib
 // [vulnerable] نمط معيب للمراجعة: رمز مشترك من المستدعي وغياب عزل المستأجر (IDOR)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentFetchError {
+    InvalidToken,
+    NotFound,
+}
+
 pub struct Document {
     pub id: u64,
     pub tenant_id: u64,
     pub body: String,
 }
+
 pub fn fetch_document<'a>(
-    _actor_tenant_id: u64, actor_token: &str, expected_token: &str,
-    docs: &'a [Document], doc_id: u64,
-) -> Result<&'a str, &'static str> {
+    _actor_tenant_id: u64,
+    actor_token: &str,
+    expected_token: &str,
+    docs: &'a [Document],
+    doc_id: u64,
+) -> Result<&'a str, DocumentFetchError> {
     if actor_token != expected_token {
-        return Err("invalid_token");
+        return Err(DocumentFetchError::InvalidToken);
     }
-    docs.iter().find(|d| d.id == doc_id).map(|d| d.body.as_str()).ok_or("not_found")
+    docs.iter()
+        .find(|doc| doc.id == doc_id)
+        .map(|doc| doc.body.as_str())
+        .ok_or(DocumentFetchError::NotFound)
 }
 ```
 
@@ -175,12 +196,18 @@ pub fn fetch_tenant_document<'a>(
 // [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TenantDocError {
+    InvalidToken,
+    NotFound,
+}
+
 fn fetch(
     credentials: &[(u64, [u8; 32])],
     documents: &[(u64, u64, &'static str)],
     token: &[u8; 32],
     doc_id: u64,
-) -> Result<&'static str, &'static str> {
+) -> Result<&'static str, TenantDocError> {
     let (matched, tenant_id) = credentials.iter().fold(
         (Choice::from(0u8), 0u64),
         |(found, current_tenant), &(owner_id, ref expected_token)| {
@@ -189,13 +216,13 @@ fn fetch(
         },
     );
     if !bool::from(matched) {
-        return Err("invalid_token");
+        return Err(TenantDocError::InvalidToken);
     }
     documents
         .iter()
         .find(|&&(id, owner_id, _)| id == doc_id && owner_id == tenant_id)
         .map(|&(_, _, body)| body)
-        .ok_or("not_found")
+        .ok_or(TenantDocError::NotFound)
 }
 
 #[test]
@@ -207,12 +234,21 @@ fn rejects_cross_tenant_idor() {
         fetch(&credentials, &documents, &[1; 32], 10),
         fetch(&credentials, &documents, &[9; 32], 10),
     ];
-    assert_eq!(results, [Err("not_found"), Ok("a-plan"), Err("invalid_token")]);
+    assert_eq!(
+        results,
+        [
+            Err(TenantDocError::NotFound),
+            Ok("a-plan"),
+            Err(TenantDocError::InvalidToken),
+        ]
+    );
 }
 ```
 
-**لماذا يمنع هذا الاختبار عودة ثغرة `IDOR`؟**
-يثبت الاختبار `rejects_cross_tenant_idor` أن بصمة المستأجر `1` (`[1; 32]`) تُرفض بـ `Err("not_found")` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند؛ كما يتحقق من وصول المستأجر `1` إلى مستنده (`10` ← `Ok("a-plan")`) ورفض أي بصمة مزوّرة (`[9; 32]`) بعد مسح كامل ثابت الزمن عبر `subtle::ConstantTimeEq` بـ `Err("invalid_token")`.
+**لماذا يمنع هذا الاختبار عودة ثغرة `IDOR` مع نوع خطأ نطاقي صريح؟**
+يثبت الاختبار `rejects_cross_tenant_idor` أن بصمة المستأجر `1` (`[1; 32]`) تُرفض بـ `Err(TenantDocError::NotFound)` عند طلب مستند المستأجر `2` (`20`) عبر الدالة `fetch`، فلا يتسرّب المحتوى ولا حتى وجود المستند.
+
+كما يتحقق الاختبار من وصول المستأجر `1` إلى مستنده (`10` ← `Ok("a-plan")`) ورفض أي بصمة مزوّرة (`[9; 32]`) بعد مسح كامل ثابت الزمن عبر `subtle::ConstantTimeEq` بـ `Err(TenantDocError::InvalidToken)`.
 
 ---
 

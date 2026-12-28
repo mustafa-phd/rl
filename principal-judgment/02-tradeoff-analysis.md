@@ -19,21 +19,21 @@
 ```rust
 #[derive(Debug)]
 enum Policy {
-    StrongAcids,
+    StrongAcid,
     EventualBatch,
 }
 
 fn choose_policy(financial_loss: bool) -> (Policy, u16) {
-    if financial_loss { (Policy::StrongAcids, 35) } else { (Policy::EventualBatch, 2) }
+    if financial_loss { (Policy::StrongAcid, 35) } else { (Policy::EventualBatch, 2) }
 }
 let (wallet_pol, wallet_ms) = choose_policy(true);
 let (views_pol, views_ms) = choose_policy(false);
 println!("wallet={wallet_pol:?} ({wallet_ms}ms), views={views_pol:?} ({views_ms}ms)");
-// wallet=StrongAcids (35ms), views=EventualBatch (2ms)
+// wallet=StrongAcid (35ms), views=EventualBatch (2ms)
 ```
 
 **لماذا نفصل السياسة وفق الخطر المالي؟**
-تقرن `choose_policy` كل مسار بثمنه الصريح: للمحفظة المالية (`financial_loss = true`) نشتري الاتساق القوي (`StrongAcids`) بثمن `35ms` لمنع الخسارة المالية، بينما لعدّاد المشاهدات (`false`) نشتري سرعة `2ms` عبر التجميع الدفعي (`EventualBatch`).
+تقرن `choose_policy` كل مسار بثمنه الصريح: للمحفظة المالية (`financial_loss = true`) نشتري الاتساق القوي (`StrongAcid`) بثمن `35ms` لمنع الخسارة المالية، بينما لعدّاد المشاهدات (`false`) نشتري سرعة `2ms` عبر التجميع الدفعي (`EventualBatch`).
 
 ### خطأ قريب: توحيد معيار اتساق واحد على كل خدمات المنصة
 

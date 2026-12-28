@@ -2,7 +2,7 @@
 
 فوق طبقة النقل تعيش طبقة التطبيق التي يتعامل معها المستخدم يوميًا: تطوّر **بروتوكول نقل النص الفائق (`HTTP`)** من تأطير نصي بسيط (`HTTP/1.1`) إلى إطارات ثنائية متعددة التدفقات (`HTTP/2`) ثم فوق بروتوكول النقل السريع المشفّر `QUIC` (`HTTP/3`)، وأمام خوادمك يقف **الوسيط العكسي (`Reverse Proxy`)** و**موازن الأحمال (`Load Balancer`)** لتطهير الترويسات وتوزيع الحمل وعزل العقد المتعثرة.
 
-**خريطة الدرس:** فحص `Content-Length` وفق `RFC 9110` في 7 أسطر ← `HTTP/1.1` وتهريب `CL.TE`/`TE.CL` ← `HTTP/2` و`HPACK` وصدّ `Rapid Reset` ← `HTTP/3` فوق `QUIC` و`QPACK` ← الوسيط العكسي وتحصين `Hop-by-Hop` وحدود `Forwarded` ← موازنة `L4`/`DSR` مقابل `L7` ← خوارزميات `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** فحص `Content-Length` وفق `RFC 9110` في 8 أسطر ← `HTTP/1.1` وتهريب `CL.TE`/`TE.CL` ← `HTTP/2` و`HPACK` وصدّ `Rapid Reset` ← `HTTP/3` فوق `QUIC` و`QPACK` ← الوسيط العكسي وتحصين `Hop-by-Hop` وحدود `Forwarded` ← موازنة `L4`/`DSR` مقابل `L7` ← خوارزميات `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
 
 ## البوابة الأولى: فرض قاعدة `1*DIGIT` على `Content-Length` (`RFC 9110`)
 
@@ -53,6 +53,8 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 دالة `str::trim()` تزيل كل مسافات Unicode بما فيها الجدولة العمودية (`\x0B`) و`\r` و`\n`، ما قد يجعل الوسيط يقبل ترويسة مشوّهة يرفضها الخادم الخلفي؛ أما `trim_http_ows` فتُبقي `\x0B` ظاهرًا فيُرفض فورًا بفحص `is_ascii_digit()`.
 
 ويعيد التنفيذ المرجعي في [`examples/level-20-network-edge/src/http_edge.rs`](../examples/level-20-network-edge/src/http_edge.rs) أخطاء `HttpEdgeError` من نوع `Copy` بصفر تخصيص على مسار الرفض.
+
+> **حدود التغطية والربط المتبادل:** يركّز هذا الدرس على تأطير بروتوكولات `HTTP/1.1`–`HTTP/3` وتطهير الترويسات عند الحافة؛ أما التشريح الهجومي الكامل لسلاسل تهريب الطلبات (`CL.TE`/`TE.CL`/`H2.CL`) وتزوير الطلبات من جهة الخادم (`SSRF`) فيمتلكه [الدرس 6.5: هجمات البروتوكولات وتهريب الطلبات و`SSRF`](../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md).
 
 ---
 
@@ -198,6 +200,8 @@ println!("p2c_chosen={chosen}");
 **لماذا يكفي فحص مرشّحَين فقط في `P2C`؟**
 مقارنة الحمل الجاري (`inflight`) لمرشحين سليمين فقط تُجنّب العقدة المثقلة (`app-1` بحمل `45`) وتختار الأخف (`app-2` بحمل `4`) بزمن ثابت `O(1)` دون مسح الأسطول كله؛ وفي [`L7LoadBalancer`](../examples/level-20-network-edge/src/http_edge.rs) تبقى حقول `BackendNode` خاصةً فلا تُعدَّل صحة العقدة إلا عبر دوال الموازن المتحقق منها.
 
+> **حدود التغطية والربط المتبادل:** للتوسّع المعماري في مقايضات الأسطول (`Peak-EWMA`، التجزئة المتسقة ذات الأحمال المقيَّدة `Bounded Loads`، التزامن التكيّفي، وتخفيف الحمل بالأولوية) راجع [الدرس 6 في مختبر الحكم الهندسي: موازنة الأحمال وإدارة حركة المرور](../principal-judgment/06-load-balancing-and-traffic-management.md).
+
 ---
 
 ## 7. الفحوص الصحية، طرد الشواذ، والتصريف الهادئ
@@ -272,21 +276,39 @@ assert_eq!(resolved, "203.0.113.9", "انتحال X-Forwarded-For من عميل 
 
 ## توقّع النتيجة
 
-عند مقارنة مرشّحَين سليمَين متساويَي الحمل (`12` طلبًا جاريًا لكل منهما) في اختيار `P2C`، أيّ مرشّح يفوز؟
+يقارن موازن `L7` زوجَين من العقد الخلفية باستخدام اختيار `P2C` مع مراعاة الحالة الصحية والتصريف الهادئ (`draining`). ماذا تطبع الشيفرة التالية لكل زوج؟
 
 ```rust
-let first_id = 1u32;
-let first_inflight = 12u32;
-let second_id = 2u32;
-let second_inflight = 12u32;
-let winner = if first_inflight <= second_inflight { first_id } else { second_id };
-println!("winner={winner}");
+struct Node<'a> {
+    id: &'a str,
+    inflight: u32,
+    healthy: bool,
+    draining: bool,
+}
+
+fn pick_p2c<'a>(first: &Node<'a>, second: &Node<'a>) -> Option<&'a str> {
+    let first_ok = first.healthy && !first.draining;
+    let second_ok = second.healthy && !second.draining;
+    match (first_ok, second_ok) {
+        (true, true) => Some(if first.inflight <= second.inflight { first.id } else { second.id }),
+        (true, false) => Some(first.id),
+        (false, true) => Some(second.id),
+        (false, false) => None,
+    }
+}
+
+let a = Node { id: "app-a", inflight: 2, healthy: true, draining: true };
+let b = Node { id: "app-b", inflight: 18, healthy: true, draining: false };
+let c = Node { id: "app-c", inflight: 12, healthy: false, draining: false };
+println!("pair1={:?} pair2={:?}", pick_p2c(&a, &b), pick_p2c(&a, &c));
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `winner=1`؛ فبسبب المقارنة `first_inflight <= second_inflight`، عند تساوي الحمل (`12 == 12`) يفوز المرشح الأول `1` بشكل حتمي دون تذبذب.
+تطبع `pair1=Some("app-b") pair2=None`:
+- في `pair1` تحمل العقدة `app-a` طلبين فقط مقارنة بـ `18` على `app-b`، لكنها في وضع التصريف الهادئ (`draining: true`) فتُستبعد قبل مقارنة الحمل وتفوز `app-b`.
+- في `pair2` كلتا العقدتين غير مؤهلة (`app-a` في وضع التصريف و`app-c` غير سليمة)، فيُغلق الموازن على الفشل ويعيد `None` بدل توجيه طلب جديد إلى عقدة متعثرة أو قيد الإيقاف.
 
 </details>
 

@@ -103,7 +103,7 @@ println!("unencrypted={unencrypted_laptop} compliant={compliant_laptop}");
 **لماذا لا يكفي التوقيع الصالح وحده؟**
 بعد التحقق التشفيري من التوقيع، يجب أن تجتمع بقاء صلاحية الرمز (`now_secs < expires_at_secs`) وسلامة الجهاز (`disk_encrypted`) والدور المخوَّل (`ops`)؛ وسقوط شرط واحد يغلق الباب فورًا.
 
-ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security.rs) التحقق التشفيري وسياسة الجهاز بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/).
+ينفّذ [`evaluate_zero_trust_access`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) التحقق التشفيري وسياسة الجهاز بصفر تخصيص عبر [`secret-primitives`](../examples/secret-primitives/).
 
 ---
 
@@ -138,7 +138,7 @@ println!("https_ok={https_ok} multi_dot={multi_dot_denied} raw_tcp={raw_tcp_deni
 **لماذا نستخدم `strip_suffix('.')` بدل `trim_end_matches('.')`؟**
 لا يُسمح في `FQDN` السليم إلا بنقطة جذرية واحدة فقط في النهاية؛ أمّا `trim_end_matches('.')` فكانت ستبتلع عدة نقاط متتالية مثل `"example.com..."` وتقبل نطاقًا مشوّهًا! إزالة نقطة واحدة بـ `strip_suffix('.')` ثم فحص كل تسمية (`!label.is_empty()`) يرفض النقاط المتتالية بصفر تخصيص، ويقصر الخروج على `443` (`HTTPS`) و`853` (**نظام أسماء النطاقات فوق أمان طبقة النقل (`DoT`)**).
 
-يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
+يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
 
 ### مقارنة سريعة بين طبقات حماية الحافة
 
@@ -224,25 +224,36 @@ assert!(!granted, "لا يجوز منح الوصول بناءً على عنوا�
 
 ## توقّع النتيجة
 
-تريد بوابة الخروج حظر النطاق `evil.example` وجميع نطاقاته الفرعية دون حظر نطاق بريء مثل `not-evil.example`. ماذا تطبع الشيفرة التالية؟
+تتحقق بوابة `Zero-Trust Access` من نافذة صلاحية تأكيد وصول قصير العمر (`not_before` و`expires_at`) مع هامش انحراف ساعة (`skew_secs = 5`). ماذا تطبع الشيفرة التالية للحالات الثلاث؟
 
 ```rust
-fn matches_blocked_domain(host: &str, blocked: &str) -> bool {
-    host.eq_ignore_ascii_case(blocked)
-        || (host.len() > blocked.len()
-            && host.as_bytes()[host.len() - blocked.len() - 1] == b'.'
-            && host[host.len() - blocked.len()..].eq_ignore_ascii_case(blocked))
+fn assertion_window_valid(
+    now_secs: u64,
+    not_before: u64,
+    expires_at: u64,
+    skew_secs: u64,
+) -> bool {
+    if not_before >= expires_at {
+        return false;
+    }
+    let earliest_ok = not_before.saturating_sub(skew_secs);
+    let latest_ok = expires_at.saturating_add(skew_secs);
+    now_secs >= earliest_ok && now_secs < latest_ok
 }
 
-let sub = matches_blocked_domain("c2.EVIL.example", "evil.example");
-let unrelated = matches_blocked_domain("not-evil.example", "evil.example");
-println!("sub={sub} unrelated={unrelated}");
+let slight_skew = assertion_window_valid(997, 1_000, 1_300, 5);
+let past_grace = assertion_window_valid(1_305, 1_000, 1_300, 5);
+let inverted = assertion_window_valid(1_100, 1_300, 1_000, 5);
+println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}");
 ```
 
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `sub=true unrelated=false`؛ لأن المطابقة لا تكتفي بفحص اللاحقة النصية `ends_with("evil.example")` — التي كانت ستحجب `not-evil.example` بالخطأ — بل تشترط وجود حدّ نقطة صريح (`.`) قبل اللاحقة، وتستخدم `eq_ignore_ascii_case` لتوحيد حالة الأحرف بصفر تخصيص على الكومة.
+تطبع `slight_skew=true past_grace=false inverted=false`:
+- `slight_skew=true` لأن `now_secs = 997` يقع ضمن هامش الانحراف المسموح قبل `not_before` (`1000 - 5 = 995`).
+- `past_grace=false` لأن الحد الأعلى حصري (`now_secs < 1305`)، فلا يُقبل التأكيد فور بلوغ نهاية مهلة الانحراف.
+- `inverted=false` لأن التأكيد المشوّه الذي فيه `not_before >= expires_at` يُرفض فورًا (`Fail-Closed`) قبل تطبيق أي هامش انحراف.
 
 </details>
 
