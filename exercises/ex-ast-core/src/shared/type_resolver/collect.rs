@@ -6,21 +6,22 @@ use std::collections::HashSet;
 use syn::{ImplItem, Item, Stmt, TraitItem, Visibility};
 
 use super::LocalTypeResolver;
-use super::scope::{LocalItemEntry, TypeAliasDef, next_resolver_id};
+use super::scope::{LocalItemEntry, ModId, TypeAliasDef, next_resolver_id};
 use crate::ast::MacroIndex;
 use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
-use crate::shared::{attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident};
+use crate::shared::{
+    attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, with_stripped_ident,
+};
 
 impl<'a> LocalTypeResolver<'a> {
     pub(super) fn collect_file_items(&mut self, file: &'a syn::File, pub_aliases_only: bool) {
         let macro_index = MacroIndex::from_file(file);
-        let mut mod_path = Vec::new();
         let mut active_macros = HashSet::new();
         self.collect_items_borrowed(
             &file.items,
             pub_aliases_only,
             false,
-            &mut mod_path,
+            ModId::ROOT,
             &macro_index,
             &mut active_macros,
             0,
@@ -31,7 +32,7 @@ impl<'a> LocalTypeResolver<'a> {
         &mut self,
         ty_item: &'a syn::ItemType,
         local_fn_scope: bool,
-        mod_path: &[String],
+        current_mod: ModId,
     ) {
         let params = ty_item
             .generics
@@ -48,11 +49,13 @@ impl<'a> LocalTypeResolver<'a> {
         let name = strip_raw_ident(&ty_item.ident);
         let def = TypeAliasDef {
             id: next_resolver_id(),
-            mod_path: mod_path.to_vec(),
+            mod_id: current_mod,
             params,
             target: Cow::Borrowed(&ty_item.ty),
         };
-        let scope = self.type_aliases.scope_at_mut(mod_path);
+        let scope = self
+            .type_aliases
+            .scope_at_mut(self.mods.path_of(current_mod));
         if local_fn_scope {
             scope.aliases.entry(name).or_insert(def);
         } else {
@@ -66,7 +69,7 @@ impl<'a> LocalTypeResolver<'a> {
         items: &'a [Item],
         pub_aliases_only: bool,
         local_fn_scope: bool,
-        mod_path: &mut Vec<String>,
+        current_mod: ModId,
         macro_index: &MacroIndex,
         active_macros: &mut HashSet<String>,
         macro_depth: usize,
@@ -79,7 +82,7 @@ impl<'a> LocalTypeResolver<'a> {
                 Item::Type(ty_item)
                     if !pub_aliases_only || !matches!(ty_item.vis, Visibility::Inherited) =>
                 {
-                    self.record_borrowed_alias(ty_item, local_fn_scope, mod_path);
+                    self.record_borrowed_alias(ty_item, local_fn_scope, current_mod);
                 }
                 Item::Struct(st) if !pub_aliases_only => {
                     let name = strip_raw_ident(&st.ident);
@@ -91,7 +94,7 @@ impl<'a> LocalTypeResolver<'a> {
                     let fields = st.fields.iter().map(|f| Cow::Borrowed(&f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
+                        mod_id: current_mod,
                         derives_zeroize,
                         fields,
                     };
@@ -115,7 +118,7 @@ impl<'a> LocalTypeResolver<'a> {
                         .collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
+                        mod_id: current_mod,
                         derives_zeroize,
                         fields,
                     };
@@ -127,17 +130,18 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = &m.content {
-                        mod_path.push(strip_raw_ident(&m.ident));
+                        let child_mod = self
+                            .mods
+                            .intern_child(current_mod, strip_raw_ident(&m.ident));
                         self.collect_items_borrowed(
                             inner,
                             pub_aliases_only,
                             local_fn_scope,
-                            mod_path,
+                            child_mod,
                             macro_index,
                             active_macros,
                             macro_depth,
                         );
-                        mod_path.pop();
                     }
                 }
                 Item::Fn(f) if !pub_aliases_only => {
@@ -145,7 +149,7 @@ impl<'a> LocalTypeResolver<'a> {
                     self.collect_block_items_borrowed(
                         &f.block,
                         !is_snippet,
-                        mod_path,
+                        current_mod,
                         macro_index,
                         active_macros,
                         macro_depth,
@@ -159,7 +163,7 @@ impl<'a> LocalTypeResolver<'a> {
                             self.collect_block_items_borrowed(
                                 &m.block,
                                 true,
-                                mod_path,
+                                current_mod,
                                 macro_index,
                                 active_macros,
                                 macro_depth,
@@ -176,7 +180,7 @@ impl<'a> LocalTypeResolver<'a> {
                             self.collect_block_items_borrowed(
                                 blk,
                                 true,
-                                mod_path,
+                                current_mod,
                                 macro_index,
                                 active_macros,
                                 macro_depth,
@@ -189,7 +193,7 @@ impl<'a> LocalTypeResolver<'a> {
                         &im.mac,
                         pub_aliases_only,
                         local_fn_scope,
-                        mod_path,
+                        current_mod,
                         macro_index,
                         active_macros,
                         macro_depth,
@@ -204,7 +208,7 @@ impl<'a> LocalTypeResolver<'a> {
         &mut self,
         block: &'a syn::Block,
         local_fn_scope: bool,
-        mod_path: &mut Vec<String>,
+        current_mod: ModId,
         macro_index: &MacroIndex,
         active_macros: &mut HashSet<String>,
         macro_depth: usize,
@@ -216,7 +220,7 @@ impl<'a> LocalTypeResolver<'a> {
                         std::slice::from_ref(inner),
                         false,
                         local_fn_scope,
-                        mod_path,
+                        current_mod,
                         macro_index,
                         active_macros,
                         macro_depth,
@@ -227,7 +231,7 @@ impl<'a> LocalTypeResolver<'a> {
                         &sm.mac,
                         false,
                         local_fn_scope,
-                        mod_path,
+                        current_mod,
                         macro_index,
                         active_macros,
                         macro_depth,
@@ -244,7 +248,7 @@ impl<'a> LocalTypeResolver<'a> {
         mac: &syn::Macro,
         pub_aliases_only: bool,
         local_fn_scope: bool,
-        mod_path: &mut Vec<String>,
+        current_mod: ModId,
         macro_index: &MacroIndex,
         active_macros: &mut HashSet<String>,
         macro_depth: usize,
@@ -255,24 +259,29 @@ impl<'a> LocalTypeResolver<'a> {
         let Some(last) = mac.path.segments.last() else {
             return;
         };
-        let macro_name = strip_raw_ident(&last.ident);
-        if !macro_index.contains(&macro_name) || !active_macros.insert(macro_name.clone()) {
+        let can_expand = with_stripped_ident(&last.ident, |name| {
+            macro_index.contains(name) && !active_macros.contains(name)
+        });
+        if !can_expand {
             return;
         }
+        active_macros.insert(strip_raw_ident(&last.ident));
         for stream in macro_index.expand_invocation_streams(mac) {
             if let Ok(file) = syn::parse2::<syn::File>(stream) {
                 self.collect_items_owned(
                     file.items,
                     pub_aliases_only,
                     local_fn_scope,
-                    mod_path,
+                    current_mod,
                     macro_index,
                     active_macros,
                     macro_depth + 1,
                 );
             }
         }
-        active_macros.remove(&macro_name);
+        with_stripped_ident(&last.ident, |name| {
+            active_macros.remove(name);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -281,7 +290,7 @@ impl<'a> LocalTypeResolver<'a> {
         items: Vec<Item>,
         pub_aliases_only: bool,
         local_fn_scope: bool,
-        mod_path: &mut Vec<String>,
+        current_mod: ModId,
         macro_index: &MacroIndex,
         active_macros: &mut HashSet<String>,
         macro_depth: usize,
@@ -308,11 +317,13 @@ impl<'a> LocalTypeResolver<'a> {
                     let name = strip_raw_ident(&ty_item.ident);
                     let def = TypeAliasDef {
                         id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
+                        mod_id: current_mod,
                         params,
                         target: Cow::Owned(*ty_item.ty),
                     };
-                    let scope = self.type_aliases.scope_at_mut(mod_path);
+                    let scope = self
+                        .type_aliases
+                        .scope_at_mut(self.mods.path_of(current_mod));
                     if local_fn_scope {
                         scope.aliases.entry(name).or_insert(def);
                     } else {
@@ -329,7 +340,7 @@ impl<'a> LocalTypeResolver<'a> {
                     let fields = st.fields.into_iter().map(|f| Cow::Owned(f.ty)).collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
+                        mod_id: current_mod,
                         derives_zeroize,
                         fields,
                     };
@@ -353,7 +364,7 @@ impl<'a> LocalTypeResolver<'a> {
                         .collect();
                     let entry = LocalItemEntry {
                         id: next_resolver_id(),
-                        mod_path: mod_path.clone(),
+                        mod_id: current_mod,
                         derives_zeroize,
                         fields,
                     };
@@ -365,17 +376,18 @@ impl<'a> LocalTypeResolver<'a> {
                 }
                 Item::Mod(m) => {
                     if let Some((_, inner)) = m.content {
-                        mod_path.push(strip_raw_ident(&m.ident));
+                        let child_mod = self
+                            .mods
+                            .intern_child(current_mod, strip_raw_ident(&m.ident));
                         self.collect_items_owned(
                             inner,
                             pub_aliases_only,
                             local_fn_scope,
-                            mod_path,
+                            child_mod,
                             macro_index,
                             active_macros,
                             macro_depth,
                         );
-                        mod_path.pop();
                     }
                 }
                 Item::Macro(im) => {
@@ -383,7 +395,7 @@ impl<'a> LocalTypeResolver<'a> {
                         &im.mac,
                         pub_aliases_only,
                         local_fn_scope,
-                        mod_path,
+                        current_mod,
                         macro_index,
                         active_macros,
                         macro_depth,

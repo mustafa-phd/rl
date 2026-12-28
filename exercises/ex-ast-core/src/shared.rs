@@ -3,9 +3,7 @@
 
 mod ident;
 mod type_resolver;
-#[cfg(feature = "safety")]
-pub(crate) use ident::StackIdentBuf;
-pub use ident::{ident_eq_raw, ident_in_raw};
+pub use ident::{StackIdentBuf, ident_eq_raw, ident_in_raw, with_stripped_ident};
 pub use type_resolver::LocalTypeResolver;
 
 use std::collections::{HashMap, HashSet};

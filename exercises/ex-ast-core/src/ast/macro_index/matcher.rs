@@ -2,6 +2,8 @@
 
 use proc_macro2::{Group, TokenStream, TokenTree};
 
+use crate::shared::StackIdentBuf;
+
 pub(super) enum MatcherElem {
     MetaVar { name: String, frag: String },
     Literal(TokenTree),
@@ -158,10 +160,9 @@ fn match_arm_tokens<'a, 'b>(
                         }
                     },
                 };
-                if let Some(slot) = bindings.iter_mut().find(|(k, _)| *k == name.as_str()) {
-                    slot.1 = &call_tokens[start..end];
-                } else {
-                    bindings.push((name.as_str(), &call_tokens[start..end]));
+                match bindings.binary_search_by_key(&name.as_str(), |(k, _)| *k) {
+                    Ok(idx) => bindings[idx].1 = &call_tokens[start..end],
+                    Err(idx) => bindings.insert(idx, (name.as_str(), &call_tokens[start..end])),
                 }
                 call_idx = end;
                 pat_idx += 1;
@@ -192,6 +193,23 @@ pub(super) fn substitute_indexed_arm_trees(
     }
 }
 
+fn lookup_binding<'a>(
+    map: &[(&str, &'a [TokenTree])],
+    id: &proc_macro2::Ident,
+) -> Option<&'a [TokenTree]> {
+    let buf = StackIdentBuf::format_ident(id);
+    if let Some(raw) = buf.as_raw_str() {
+        map.binary_search_by_key(&raw, |(k, _)| *k)
+            .ok()
+            .map(|idx| map[idx].1)
+    } else {
+        let owned = id.to_string();
+        map.binary_search_by_key(&owned.as_str(), |(k, _)| *k)
+            .ok()
+            .map(|idx| map[idx].1)
+    }
+}
+
 fn replace_metavars_to_trees(stream: TokenStream, map: &[(&str, &[TokenTree])]) -> Vec<TokenTree> {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut iter = stream.into_iter().peekable();
@@ -199,7 +217,7 @@ fn replace_metavars_to_trees(stream: TokenStream, map: &[(&str, &[TokenTree])]) 
         match tt {
             TokenTree::Punct(ref p) if p.as_char() == '$' => {
                 if let Some(TokenTree::Ident(id)) = iter.peek()
-                    && let Some((_, replacement)) = map.iter().find(|(k, _)| id == *k)
+                    && let Some(replacement) = lookup_binding(map, id)
                 {
                     iter.next();
                     out.extend_from_slice(replacement);

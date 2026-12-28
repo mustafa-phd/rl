@@ -13,12 +13,19 @@ use std::collections::{HashMap, HashSet};
 
 use syn::Type;
 
-use self::scope::{AliasScope, IdentBuf, LocalItemEntry, own_local_items};
-use super::{strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups};
+use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, ModArena, own_local_items};
+use super::{
+    ident_eq_raw, strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups,
+    with_stripped_ident,
+};
+
+/// معرّف العنصر المحلي ومسار وحدته وشريحة أنواع حقوله.
+pub type LocalItemFields<'s, 'a> = (usize, &'s [String], &'s [Cow<'a, Type>]);
 
 /// محلّل محلي موحّد للأسماء المستعارة (`Item::Type` بما فيها العامة) وحقول البنى والتعدادات المحلية مع كشف الدورات.
 #[derive(Clone, Default)]
 pub struct LocalTypeResolver<'a> {
+    mods: ModArena,
     type_aliases: AliasScope<'a>,
     struct_fields: HashMap<String, LocalItemEntry<'a>>,
     enum_fields: HashMap<String, LocalItemEntry<'a>>,
@@ -87,11 +94,18 @@ impl<'a> LocalTypeResolver<'a> {
     /// يعيد مسار الوحدة المُعرِّفة وحقول بنية أو تعداد محلي بالاسم إن وُجد.
     #[must_use]
     pub fn local_item_fields_with_mod(&self, name: &str) -> Option<(&[String], &[Cow<'a, Type>])> {
+        self.local_item_fields_with_id_and_mod(name)
+            .map(|(_, mod_path, fields)| (mod_path, fields))
+    }
+
+    /// يعيد المعرّف الفريد ومسار الوحدة المُعرِّفة وحقول بنية أو تعداد محلي بالاسم إن وُجد.
+    #[must_use]
+    pub fn local_item_fields_with_id_and_mod(&self, name: &str) -> Option<LocalItemFields<'_, 'a>> {
         let key = strip_raw_ident_str(name);
         self.struct_fields
             .get(key)
             .or_else(|| self.enum_fields.get(key))
-            .map(|e| (e.mod_path.as_slice(), e.fields.as_slice()))
+            .map(|e| (e.id, self.mods.path_of(e.mod_id), e.fields.as_slice()))
     }
 
     /// يفكّ سلسلة أسماء مستعارة محلية غير معامَلة (`type A = B;`) بأمان مع كشف الدورات.
@@ -106,10 +120,9 @@ impl<'a> LocalTypeResolver<'a> {
         if tp.qself.is_some() || tp.path.segments.len() != 1 {
             return None;
         }
-        let name = IdentBuf::from_ident(&tp.path.segments[0].ident);
-        let def = self
-            .type_aliases
-            .lookup_unqualified(&[], name.as_clean_str())?;
+        let def = with_stripped_ident(&tp.path.segments[0].ident, |name| {
+            self.type_aliases.lookup_unqualified(&[], name)
+        })?;
         if !visiting.insert(def.id) {
             return None;
         }
@@ -143,8 +156,14 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<usize>,
     ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+        let ctx = ExpandCtx {
+            mods: &self.mods,
+            mod_path,
+            allow_multi_segment: false,
+        };
         self.type_aliases
-            .expand_alias_type(ty, mod_path, false, visiting, 0)
+            .expand_alias_type(ty, ctx, visiting, 0)
+            .map(|(id, mod_id, expanded)| (id, self.mods.path_of(mod_id), expanded))
     }
 
     /// نسخة تسمح بمطابقة المقطع الأخير لمسار مؤهَّل (مثل `crate::aliases::TokenResult<String>`).
@@ -174,8 +193,14 @@ impl<'a> LocalTypeResolver<'a> {
         mod_path: &[String],
         visiting: &mut HashSet<usize>,
     ) -> Option<(usize, &'s [String], Cow<'s, Type>)> {
+        let ctx = ExpandCtx {
+            mods: &self.mods,
+            mod_path,
+            allow_multi_segment: true,
+        };
         self.type_aliases
-            .expand_alias_type(ty, mod_path, true, visiting, 0)
+            .expand_alias_type(ty, ctx, visiting, 0)
+            .map(|(id, mod_id, expanded)| (id, self.mods.path_of(mod_id), expanded))
     }
 
     /// يفكّ أغلفة `Group` و`Paren` والأسماء المستعارة المحلية بأمان ثم يُطبّق `predicate`.
@@ -330,7 +355,7 @@ impl<'a> LocalTypeResolver<'a> {
     ) -> bool {
         self.type_matches_resolved(ty, visiting, &mut |inner, _| {
             matches!(inner, Type::Path(tp) if tp.qself.is_none()
-                && tp.path.get_ident().is_some_and(|id| IdentBuf::from_ident(id).as_clean_str() == target))
+                && tp.path.get_ident().is_some_and(|id| ident_eq_raw(id, target)))
         })
     }
 
@@ -344,13 +369,13 @@ impl<'a> LocalTypeResolver<'a> {
         self.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
             Type::Reference(tr) => self.type_matches_any_wrapper(&tr.elem, wrappers, v),
             Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-                let id_buf = IdentBuf::from_ident(&last.ident);
-                let id = id_buf.as_clean_str();
-                wrappers.contains(&id)
-                    || (matches!(id, "Option" | "Box" | "Arc" | "Rc")
-                        && matches!(&last.arguments, syn::PathArguments::AngleBracketed(ab)
-                            if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i)
-                                if self.type_matches_any_wrapper(i, wrappers, v)))))
+                with_stripped_ident(&last.ident, |id| {
+                    wrappers.contains(&id)
+                        || (matches!(id, "Option" | "Box" | "Arc" | "Rc")
+                            && matches!(&last.arguments, syn::PathArguments::AngleBracketed(ab)
+                                if ab.args.iter().any(|a| matches!(a, syn::GenericArgument::Type(i)
+                                    if self.type_matches_any_wrapper(i, wrappers, v)))))
+                })
             }
             _ => false,
         })
@@ -360,6 +385,7 @@ impl<'a> LocalTypeResolver<'a> {
     #[must_use]
     pub fn into_owned(self) -> LocalTypeResolver<'static> {
         LocalTypeResolver {
+            mods: self.mods,
             type_aliases: self.type_aliases.into_owned(),
             struct_fields: own_local_items(self.struct_fields),
             enum_fields: own_local_items(self.enum_fields),

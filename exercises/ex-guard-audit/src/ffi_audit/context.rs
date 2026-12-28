@@ -2,10 +2,9 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 use ex_ast_core::ast::ParsedSource;
-use ex_ast_core::shared::{strip_raw_ident, strip_raw_ident_str};
+use ex_ast_core::shared::{strip_raw_ident_str, with_stripped_ident};
 use syn::Type;
 
 use super::shadows::UnwindShadow;
@@ -43,42 +42,6 @@ pub(super) struct FileFfiContext<'a> {
     pub(super) mods: Vec<ModNode<'a>>,
     next_type_id: u32,
     pub(super) test_fn_lines: Vec<(usize, usize)>,
-}
-
-struct StackIdentBuf {
-    buf: [u8; 128],
-    len: usize,
-    overflowed: bool,
-}
-
-impl std::fmt::Write for StackIdentBuf {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let bytes = s.as_bytes();
-        if self.len + bytes.len() > self.buf.len() {
-            self.overflowed = true;
-            return Ok(());
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
-    }
-}
-
-fn with_stripped_ident<R>(ident: &syn::Ident, f: impl FnOnce(&str) -> R) -> R {
-    let mut stack = StackIdentBuf {
-        buf: [0; 128],
-        len: 0,
-        overflowed: false,
-    };
-    let _ = write!(&mut stack, "{ident}");
-    if !stack.overflowed
-        && let Ok(raw) = std::str::from_utf8(&stack.buf[..stack.len])
-    {
-        f(strip_raw_ident_str(raw))
-    } else {
-        let owned = strip_raw_ident(ident);
-        f(&owned)
-    }
 }
 
 impl<'a> FileFfiContext<'a> {

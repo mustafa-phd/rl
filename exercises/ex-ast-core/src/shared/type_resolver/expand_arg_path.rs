@@ -5,22 +5,20 @@ use std::collections::HashSet;
 
 use syn::{GenericArgument, PathArguments, QSelf, Type, TypeParamBound};
 
-use super::scope::AliasScope;
+use super::scope::{AliasScope, ExpandCtx};
 
 impl<'a> AliasScope<'a> {
     pub(super) fn expand_type_path<'t>(
         &self,
         orig: &'t Type,
         tp: &syn::TypePath,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> Cow<'t, Type> {
         let mut changed = false;
         let qself = tp.qself.as_ref().map(|qs| {
-            let exp =
-                self.expand_aliases_in_arg(&qs.ty, mod_path, allow_multi_segment, visiting, depth);
+            let exp = self.expand_aliases_in_arg(&qs.ty, ctx, visiting, depth);
             changed |= matches!(exp, Cow::Owned(_));
             QSelf {
                 lt_token: qs.lt_token,
@@ -30,8 +28,7 @@ impl<'a> AliasScope<'a> {
                 gt_token: qs.gt_token,
             }
         });
-        let (path_changed, path) =
-            self.expand_path(&tp.path, mod_path, allow_multi_segment, visiting, depth);
+        let (path_changed, path) = self.expand_path(&tp.path, ctx, visiting, depth);
         if !changed && !path_changed {
             return Cow::Borrowed(orig);
         }
@@ -41,8 +38,7 @@ impl<'a> AliasScope<'a> {
     pub(super) fn expand_path(
         &self,
         path: &syn::Path,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> (bool, syn::Path) {
@@ -50,13 +46,8 @@ impl<'a> AliasScope<'a> {
         let mut segments = syn::punctuated::Punctuated::new();
         for pair in path.segments.pairs() {
             let seg = pair.value();
-            let (seg_changed, arguments) = self.expand_path_args(
-                &seg.arguments,
-                mod_path,
-                allow_multi_segment,
-                visiting,
-                depth,
-            );
+            let (seg_changed, arguments) =
+                self.expand_path_args(&seg.arguments, ctx, visiting, depth);
             changed |= seg_changed;
             segments.push_value(syn::PathSegment {
                 ident: seg.ident.clone(),
@@ -78,8 +69,7 @@ impl<'a> AliasScope<'a> {
     fn expand_path_args(
         &self,
         args: &PathArguments,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> (bool, PathArguments) {
@@ -91,37 +81,19 @@ impl<'a> AliasScope<'a> {
                 for pair in ab.args.pairs() {
                     let new_arg = match pair.value() {
                         GenericArgument::Type(t) => {
-                            let exp = self.expand_aliases_in_arg(
-                                t,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
+                            let exp = self.expand_aliases_in_arg(t, ctx, visiting, depth);
                             changed |= matches!(exp, Cow::Owned(_));
                             GenericArgument::Type(exp.into_owned())
                         }
                         GenericArgument::AssocType(at) => {
-                            let exp = self.expand_aliases_in_arg(
-                                &at.ty,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
+                            let exp = self.expand_aliases_in_arg(&at.ty, ctx, visiting, depth);
                             changed |= matches!(exp, Cow::Owned(_));
                             let mut cloned = at.clone();
                             cloned.ty = exp.into_owned();
                             GenericArgument::AssocType(cloned)
                         }
                         GenericArgument::Constraint(c) => {
-                            let (bc, bounds) = self.expand_bounds(
-                                &c.bounds,
-                                mod_path,
-                                allow_multi_segment,
-                                visiting,
-                                depth,
-                            );
+                            let (bc, bounds) = self.expand_bounds(&c.bounds, ctx, visiting, depth);
                             changed |= bc;
                             let mut cloned = c.clone();
                             cloned.bounds = bounds;
@@ -145,20 +117,9 @@ impl<'a> AliasScope<'a> {
                 )
             }
             PathArguments::Parenthesized(p) => {
-                let (in_changed, inputs) = self.expand_type_list(
-                    &p.inputs,
-                    mod_path,
-                    allow_multi_segment,
-                    visiting,
-                    depth,
-                );
-                let (out_changed, output) = self.expand_return_type(
-                    &p.output,
-                    mod_path,
-                    allow_multi_segment,
-                    visiting,
-                    depth,
-                );
+                let (in_changed, inputs) = self.expand_type_list(&p.inputs, ctx, visiting, depth);
+                let (out_changed, output) =
+                    self.expand_return_type(&p.output, ctx, visiting, depth);
                 (
                     in_changed || out_changed,
                     PathArguments::Parenthesized(syn::ParenthesizedGenericArguments {
@@ -174,8 +135,7 @@ impl<'a> AliasScope<'a> {
     pub(super) fn expand_bounds(
         &self,
         bounds: &syn::punctuated::Punctuated<TypeParamBound, syn::Token![+]>,
-        mod_path: &[String],
-        allow_multi_segment: bool,
+        ctx: ExpandCtx<'_>,
         visiting: &mut HashSet<usize>,
         depth: usize,
     ) -> (
@@ -187,8 +147,7 @@ impl<'a> AliasScope<'a> {
         for pair in bounds.pairs() {
             let new_bound = match pair.value() {
                 TypeParamBound::Trait(tb) => {
-                    let (pc, path) =
-                        self.expand_path(&tb.path, mod_path, allow_multi_segment, visiting, depth);
+                    let (pc, path) = self.expand_path(&tb.path, ctx, visiting, depth);
                     changed |= pc;
                     TypeParamBound::Trait(syn::TraitBound {
                         paren_token: tb.paren_token,

@@ -190,20 +190,39 @@ fn run_invariant_zeroize_guard<'a>(
     );
 }
 
+/// مسجَّل ومرتَّب أبجديًا حسب `name` لتمكين البحث الثنائي `O(log n)` في [`find_audit`].
 pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
-    custom_audit("safety", CrateContextKind::None, run_safety),
-    custom_audit("verifier", CrateContextKind::None, run_verifier),
-    custom_audit("typestate", CrateContextKind::Typestate, run_typestate),
+    security_audit("anti_golfing", audit_anti_golfing_with_cfg),
+    security_audit("api_guard_calls", audit_api_guard_calls_with_cfg),
+    security_audit(
+        "app_state_and_order_by",
+        audit_app_state_and_order_by_with_cfg,
+    ),
+    security_audit(
+        "auth_extractor",
+        audit_auth_extractor_encapsulation_with_cfg,
+    ),
+    security_audit("blocking_in_async", audit_blocking_in_async),
+    security_audit(
+        "canonical_ed25519_key",
+        audit_canonical_ed25519_key_with_cfg,
+    ),
+    security_audit(
+        "contains_key_before_insert",
+        audit_contains_key_before_insert_with_cfg,
+    ),
+    security_audit("ct_helpers", audit_constant_time_helpers_with_cfg),
+    security_audit("discarded_audit_log", audit_discarded_audit_log),
     AuditDescriptor {
-        name: "typestate_context",
+        name: "exercise_inspect",
         crate_context: CrateContextKind::None,
         emits_parse_error: false,
-        kind: AuditKind::ContextOnly,
+        kind: AuditKind::ExerciseInspect,
     },
-    custom_audit(
-        "token_issuer_secret",
-        CrateContextKind::StringAliases,
-        run_token_issuer_secret,
+    security_audit("ffi_audit", audit_foreign_mod_ffi_with_cfg),
+    security_audit(
+        "from_request_parts",
+        audit_from_request_parts_raw_headers_with_cfg,
     ),
     custom_audit(
         "invariant_zeroize_guard",
@@ -211,74 +230,81 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         run_invariant_zeroize_guard,
     ),
     security_audit("jwt", audit_jwt_claims_with_cfg),
-    security_audit("ct_helpers", audit_constant_time_helpers_with_cfg),
+    security_audit("level11_empty_signer", audit_level11_empty_signer),
+    security_audit("level11_slsa_gate", audit_level11_slsa_gate),
+    security_audit("level11_traceparent", audit_level11_traceparent),
+    security_audit("level11_vault_xor", audit_level11_vault_xor),
     security_audit("mac_verifier_ct", audit_mac_verifier_ct_with_cfg),
-    security_audit("ffi_audit", audit_foreign_mod_ffi_with_cfg),
-    security_audit(
-        "auth_extractor",
-        audit_auth_extractor_encapsulation_with_cfg,
-    ),
-    security_audit("session_auth", audit_session_auth_drift_with_cfg),
-    security_audit("provenance", audit_provenance_structs_with_cfg),
-    security_audit(
-        "from_request_parts",
-        audit_from_request_parts_raw_headers_with_cfg,
-    ),
-    security_audit("blocking_in_async", audit_blocking_in_async),
-    security_audit(
-        "typestate_builder_option",
-        audit_typestate_builder_option_with_cfg,
-    ),
-    security_audit(
-        "app_state_and_order_by",
-        audit_app_state_and_order_by_with_cfg,
-    ),
+    security_audit("newtype_privacy", audit_newtype_privacy_with_cfg),
     security_audit(
         "primitive_policy_enums",
         audit_primitive_policy_enums_with_cfg,
     ),
-    security_audit("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
     security_audit("prod_panics", audit_prod_panics_with_cfg),
-    security_audit("stack_buf_zeroize", audit_stack_buf_zeroize_with_cfg),
-    security_audit("newtype_privacy", audit_newtype_privacy_with_cfg),
-    security_audit(
-        "canonical_ed25519_key",
-        audit_canonical_ed25519_key_with_cfg,
-    ),
-    security_audit("level11_traceparent", audit_level11_traceparent),
-    security_audit("level11_empty_signer", audit_level11_empty_signer),
-    security_audit("level11_vault_xor", audit_level11_vault_xor),
-    security_audit("level11_slsa_gate", audit_level11_slsa_gate),
+    security_audit("provenance", audit_provenance_structs_with_cfg),
     security_audit("safe_raw_ptr_write", audit_safe_raw_ptr_write),
-    security_audit("discarded_audit_log", audit_discarded_audit_log),
     security_audit(
         "safe_unsafe_fn_trampoline",
         audit_safe_unsafe_fn_trampoline_with_cfg,
     ),
-    security_audit(
-        "contains_key_before_insert",
-        audit_contains_key_before_insert_with_cfg,
-    ),
-    security_audit("api_guard_calls", audit_api_guard_calls_with_cfg),
-    security_audit("anti_golfing", audit_anti_golfing_with_cfg),
-    AuditDescriptor {
-        name: "exercise_inspect",
-        crate_context: CrateContextKind::None,
-        emits_parse_error: false,
-        kind: AuditKind::ExerciseInspect,
-    },
+    custom_audit("safety", CrateContextKind::None, run_safety),
+    security_audit("session_auth", audit_session_auth_drift_with_cfg),
+    security_audit("stack_buf_zeroize", audit_stack_buf_zeroize_with_cfg),
     AuditDescriptor {
         name: "symbol_index",
         crate_context: CrateContextKind::None,
         emits_parse_error: false,
         kind: AuditKind::SymbolIndex,
     },
+    custom_audit(
+        "token_issuer_secret",
+        CrateContextKind::StringAliases,
+        run_token_issuer_secret,
+    ),
+    security_audit("ttl_store_hygiene", audit_ttl_store_hygiene_with_cfg),
+    custom_audit("typestate", CrateContextKind::Typestate, run_typestate),
+    security_audit(
+        "typestate_builder_option",
+        audit_typestate_builder_option_with_cfg,
+    ),
+    AuditDescriptor {
+        name: "typestate_context",
+        crate_context: CrateContextKind::None,
+        emits_parse_error: false,
+        kind: AuditKind::ContextOnly,
+    },
+    custom_audit("verifier", CrateContextKind::None, run_verifier),
 ];
 
 pub(super) fn find_audit(name: &str) -> Option<&'static AuditDescriptor> {
-    AUDIT_REGISTRY.iter().find(|d| d.name == name)
+    AUDIT_REGISTRY
+        .binary_search_by_key(&name, |d| d.name)
+        .ok()
+        .map(|idx| &AUDIT_REGISTRY[idx])
 }
 
 pub(super) fn is_ast_check(name: &str) -> bool {
     find_audit(name).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AUDIT_REGISTRY, find_audit};
+
+    #[test]
+    fn audit_registry_is_strictly_sorted_and_searchable() {
+        for pair in AUDIT_REGISTRY.windows(2) {
+            assert!(
+                pair[0].name < pair[1].name,
+                "AUDIT_REGISTRY must be strictly sorted by name: {:?} >= {:?}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        for desc in AUDIT_REGISTRY {
+            let found = find_audit(desc.name).expect("registered audit must be found");
+            assert_eq!(found.name, desc.name);
+        }
+        assert!(find_audit("__nonexistent_audit__").is_none());
+    }
 }
