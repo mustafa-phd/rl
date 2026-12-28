@@ -188,9 +188,6 @@ def verify_len_structure(
 DEFAULT_MAX_LESSON_LINES = 700
 
 
-LEGACY_MAX_LESSON_LINES_RATCHET: Dict[str, int] = {}
-
-
 def verify_lesson_line_count(
     md_file: pathlib.Path,
     text: str,
@@ -205,16 +202,11 @@ def verify_lesson_line_count(
     rel = snapshot_rel_posix(md_file, repo_root)
     if rel.endswith("/README.md") or not LEVEL_DIR_NUM_RE.match(rel):
         return
-    effective_max = (
-        max(max_lines, LEGACY_MAX_LESSON_LINES_RATCHET.get(rel, 0))
-        if max_lines == DEFAULT_MAX_LESSON_LINES
-        else max_lines
-    )
     line_count = len(text.splitlines())
-    if line_count > effective_max:
+    if line_count > max_lines:
         errors.append(
             f"{rel}: lesson-bloat lint: lesson has {line_count} lines "
-            f"(exceeds ceiling of {effective_max} lines; split into focused lessons)"
+            f"(exceeds ceiling of {max_lines} lines; split into focused lessons)"
         )
 
 

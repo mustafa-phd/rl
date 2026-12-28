@@ -368,7 +368,7 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
     ("ex-10-nostd-mmio", 4, 0),
     ("ex-11-hardening", 4, 2),
     ("ex-12-invariants", 9, 2),
-    ("ex-20-network-edge", 2, 2),
+    ("ex-20-network-edge", 21, 10),
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")

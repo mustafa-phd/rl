@@ -13,11 +13,11 @@ from .rust_comment_span import (
     RustCrateAttrs, RustLexResult, RustSymbolIndex, _EMPTY_SYMBOL_INDEX, compute_line_ranges,
 )
 from .ast_cache import (
-    _CRATE_CONTEXT_AST_CHECKS,
-    _LEGACY_SECURITY_CHECK_KINDS,
     _AstFindingsCacheEntry,
+    _LEGACY_SECURITY_CHECK_KINDS,
     _filter_cached_findings,
-    _merge_ast_cache_entry,
+    canonical_ast_cache_key_for_check,
+    store_ast_findings_by_check,
 )
 from .close_snapshot_audit import run_ex_guard_audit_batch
 from .crate_id_for import (
@@ -202,60 +202,30 @@ def _lookup_snapshot_ast_cache_entry(
     skip_cfg_test: bool,
     crate_id: Optional[str],
 ) -> Optional[_AstFindingsCacheEntry]:
-    """Find the best matching snapshot cache entry for `checks` without crossing crate contexts."""
-    key = (canon, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id)
-    requested = set(checks)
-    candidates: List[Tuple[str, bool, bool, bool, Optional[str]]] = [key]
-    uses_cfg_opt = (
-        "blocking_in_async" in checks
-        or "invariant_zeroize_guard" in checks
-        or "level11_traceparent" in checks
-        or "level11_empty_signer" in checks
-        or "level11_vault_xor" in checks
-        or "level11_slsa_gate" in checks
-        or "safe_raw_ptr_write" in checks
-        or "discarded_audit_log" in checks
-    )
-    insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap, {})  # type: ignore[arg-type]
-    cached_insp = insp_cache.get(canon)
-    has_no_cfg_test = (
-        "cfg" not in canon
-        or ("test" not in canon and "kani" not in canon)
-        or (isinstance(cached_insp, dict) and not cached_insp.get("cfg_test_spans"))
-    )
-    cfg_irrelevant = uses_cfg_opt and has_no_cfg_test
-    uses_crate_ctx = any(c in _CRATE_CONTEXT_AST_CHECKS for c in checks)
-    if uses_crate_ctx:
-        if not uses_cfg_opt or cfg_irrelevant:
-            candidates.append((canon, require_inline_mod, check_sealed_unit_markers, not skip_cfg_test, crate_id))
-        if crate_id is not None and "typestate" not in checks:
-            if not uses_cfg_opt or cfg_irrelevant or skip_cfg_test:
-                candidates.append((canon, False, True, True, crate_id))
-            if not skip_cfg_test:
-                candidates.append((canon, False, True, False, crate_id))
-    elif uses_cfg_opt and not cfg_irrelevant:
-        for rim in (False, True):
-            candidates.append((canon, rim, True, skip_cfg_test, None))
-    else:
-        candidates.extend(((canon, False, True, True, None), (canon, True, True, False, None)))
-
-    best_partial: Optional[_AstFindingsCacheEntry] = None
-    best_overlap = -1
-    seen_keys: set[Tuple[str, bool, bool, bool, Optional[str]]] = set()
-    for cand_key in candidates:
-        if cand_key in seen_keys:
-            continue
-        seen_keys.add(cand_key)
-        entry = sec_cache.get(cand_key)
+    """Assemble cached findings strictly from each check's own canonical option key (no cross-option merging)."""
+    _ = snap
+    found_checks: set[str] = set()
+    found_findings: List[Dict[str, object]] = []
+    checks_by_key: Dict[Tuple[str, bool, bool, bool, Optional[str]], List[str]] = {}
+    for chk in checks:
+        ckey = canonical_ast_cache_key_for_check(
+            canon, chk, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id
+        )
+        checks_by_key.setdefault(ckey, []).append(chk)
+    for ckey, bucket_checks in checks_by_key.items():
+        entry = sec_cache.get(ckey)
         if entry is None:
             continue
-        if requested.issubset(entry.executed_checks):
-            return entry
-        overlap = len(requested & entry.executed_checks)
-        if overlap > best_overlap:
-            best_overlap = overlap
-            best_partial = entry
-    return best_partial
+        present = [c for c in bucket_checks if c in entry.executed_checks]
+        if present:
+            found_checks.update(present)
+            found_findings.extend(_filter_cached_findings(entry.findings, present))
+    if not found_checks:
+        return None
+    return _AstFindingsCacheEntry(
+        findings=found_findings,
+        executed_checks=frozenset(found_checks),
+    )
 
 
 def audit_ast_checks_via_audit(
@@ -280,7 +250,6 @@ def audit_ast_checks_via_audit(
             _ensure_snapshot_rs_batch(snap)
             sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:
-            key = (canon, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id)
             cached = _lookup_snapshot_ast_cache_entry(
                 sec_cache, snap, canon, checks,
                 require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id,
@@ -296,15 +265,19 @@ def audit_ast_checks_via_audit(
                         tuple(crate_siblings) if crate_siblings else (),
                     )
                 )
-                merged_findings = list(cached.findings) + fetched_missing
-                merged_checks = cached.executed_checks | frozenset(missing)
                 if not crate_siblings:
-                    merged_entry = _merge_ast_cache_entry(sec_cache, key, merged_findings, merged_checks)
-                    return _filter_cached_findings(merged_entry.findings, checks)
-                return _filter_cached_findings(merged_findings, checks)
+                    store_ast_findings_by_check(
+                        sec_cache, canon, fetched_missing, missing,
+                        require_inline_mod=require_inline_mod,
+                        check_sealed_unit_markers=check_sealed_unit_markers,
+                        skip_cfg_test=skip_cfg_test,
+                        crate_id=crate_id,
+                    )
+                return _filter_cached_findings(list(cached.findings) + fetched_missing, checks)
             if (
                 crate_id is None
                 and not crate_siblings
+                and canon not in _SNAPSHOT_LEX_CACHE.get(snap, {})
                 and set(checks).issubset(_SNIPPET_SECURITY_CHECKS)
             ):
                 fetched = list(
@@ -313,7 +286,13 @@ def audit_ast_checks_via_audit(
                         check_sealed_unit_markers, skip_cfg_test, snap.resolved_root, None, (),
                     )
                 )
-                _merge_ast_cache_entry(sec_cache, key, fetched, _SNIPPET_SECURITY_CHECKS)
+                store_ast_findings_by_check(
+                    sec_cache, canon, fetched, _SNIPPET_SECURITY_CHECKS,
+                    require_inline_mod=require_inline_mod,
+                    check_sealed_unit_markers=check_sealed_unit_markers,
+                    skip_cfg_test=skip_cfg_test,
+                    crate_id=None,
+                )
                 return _filter_cached_findings(fetched, checks)
     fetched = list(
         _audit_ast_checks_standalone(
@@ -324,8 +303,13 @@ def audit_ast_checks_via_audit(
     )
     if snap is not None and not crate_siblings and _CACHED_AST_CHECKS.issuperset(checks):
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
-        key = (canon, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id)
-        _merge_ast_cache_entry(sec_cache, key, fetched, checks)
+        store_ast_findings_by_check(
+            sec_cache, canon, fetched, checks,
+            require_inline_mod=require_inline_mod,
+            check_sealed_unit_markers=check_sealed_unit_markers,
+            skip_cfg_test=skip_cfg_test,
+            crate_id=crate_id,
+        )
     return fetched
 
 

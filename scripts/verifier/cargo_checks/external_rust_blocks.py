@@ -32,6 +32,63 @@ from .classify_external_rust import (
 )
 
 
+_LOCAL_MOD_DECL_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+_USE_ROOT_MOD_RE = re.compile(
+    r"\buse\s+(?:crate::|self::|super::)?([A-Za-z_][A-Za-z0-9_]*)::"
+)
+_STD_CRATE_ROOTS = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+
+
+def verify_no_cross_block_local_mod_imports(
+    blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    known_external_crates: frozenset[str] = frozenset(),
+) -> None:
+    """Detect fenced Rust blocks importing a `mod` declared only in another fenced block of the same file."""
+    by_file: Dict[pathlib.Path, List[CodeBlock]] = {}
+    for blk in blocks:
+        by_file.setdefault(blk.file_path, []).append(blk)
+    for file_path, file_blocks in by_file.items():
+        if len(file_blocks) < 2:
+            continue
+        rel = snapshot_rel_posix(file_path, repo_root)
+        per_block_mods: List[Set[str]] = []
+        declared_in_file: Dict[str, int] = {}
+        for blk in file_blocks:
+            masked = lex_rust2024_via_audit(blk.body).masked_code
+            local_mods = set(_LOCAL_MOD_DECL_RE.findall(masked))
+            per_block_mods.append(local_mods)
+            for mod_name in local_mods:
+                declared_in_file.setdefault(mod_name, blk.line_no)
+        if not declared_in_file:
+            continue
+        for blk, local_mods in zip(file_blocks, per_block_mods):
+            if "compile_fail" in {tok.lower() for tok in blk.info_tokens}:
+                continue
+            masked = lex_rust2024_via_audit(blk.body).masked_code
+            reported: Set[str] = set()
+            for m in _USE_ROOT_MOD_RE.finditer(masked):
+                root_mod = m.group(1)
+                if (
+                    root_mod in declared_in_file
+                    and root_mod not in local_mods
+                    and root_mod not in _STD_CRATE_ROOTS
+                    and root_mod not in known_external_crates
+                    and root_mod not in reported
+                ):
+                    reported.add(root_mod)
+                    errors.append(
+                        f"{rel}:{blk.line_no}: cross-block-local-mod-import lint: block imports "
+                        f"`{root_mod}::...` declared only in another fenced block (line "
+                        f"{declared_in_file[root_mod]}); keep each fenced snippet self-contained "
+                        "or import from a verified workspace crate"
+                    )
+
+
 def verify_external_rust_blocks(
     blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
@@ -44,6 +101,14 @@ def verify_external_rust_blocks(
     manifest = repo_root / "examples" / "Cargo.toml"
     if not manifest.is_file():
         return
+
+    verify_no_cross_block_local_mod_imports(
+        blocks,
+        repo_root,
+        errors,
+        known_external_crates=frozenset(LEVEL10_HOST_EXTERNAL_CRATES)
+        | frozenset(OPTIONAL_NON_WORKSPACE_CRATES),
+    )
 
     prospective_with_types = [
         (block, ctype)

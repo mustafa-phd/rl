@@ -16,6 +16,77 @@ _CRATE_CONTEXT_AST_CHECKS: frozenset[str] = frozenset(
     }
 )
 
+# AST checks whose results depend on `skip_cfg_test` (matches `CFG_AWARE_SECURITY_AUDITS`
+# + `invariant_zeroize_guard` in `exercises/ex-guard-audit/src/bin/ex_guard_audit/batch.rs`).
+_SKIP_CFG_TEST_SENSITIVE_CHECKS: frozenset[str] = frozenset(
+    {
+        "blocking_in_async",
+        "invariant_zeroize_guard",
+        "level11_traceparent",
+        "level11_empty_signer",
+        "level11_vault_xor",
+        "level11_slsa_gate",
+        "safe_raw_ptr_write",
+        "discarded_audit_log",
+    }
+)
+
+_REQUIRE_INLINE_MOD_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
+_SEALED_UNIT_MARKERS_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
+
+_OPTION_SENSITIVE_AST_CHECKS: frozenset[str] = (
+    _CRATE_CONTEXT_AST_CHECKS
+    | _SKIP_CFG_TEST_SENSITIVE_CHECKS
+    | _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS
+    | _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS
+)
+
+
+def canonical_ast_cache_key_for_check(
+    canon: str,
+    check: str,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+    skip_cfg_test: bool,
+    crate_id: Optional[str],
+) -> AstCacheKey:
+    """Return the sound canonical cache key for `check` under the given options.
+
+    Option-insensitive checks always normalize to `(canon, False, False, False, None)`.
+    Option-sensitive checks retain only the option dimensions that affect them, preventing
+    cross-option cache merging or poisoning.
+    """
+    return (
+        canon,
+        require_inline_mod if check in _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS else False,
+        check_sealed_unit_markers if check in _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS else False,
+        skip_cfg_test if check in _SKIP_CFG_TEST_SENSITIVE_CHECKS else False,
+        crate_id if check in _CRATE_CONTEXT_AST_CHECKS else None,
+    )
+
+
+def store_ast_findings_by_check(
+    cache: MutableMapping[AstCacheKey, _AstFindingsCacheEntry],
+    canon: str,
+    findings: Sequence[Dict[str, object]],
+    executed_checks: Iterable[str],
+    *,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+    skip_cfg_test: bool,
+    crate_id: Optional[str],
+) -> None:
+    """Store `findings` and `executed_checks` partitioned strictly by each check's canonical key."""
+    checks_by_key: Dict[AstCacheKey, List[str]] = {}
+    for chk in executed_checks:
+        ckey = canonical_ast_cache_key_for_check(
+            canon, chk, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id
+        )
+        checks_by_key.setdefault(ckey, []).append(chk)
+    for ckey, bucket_checks in checks_by_key.items():
+        bucket_findings = _filter_cached_findings(findings, bucket_checks)
+        _merge_ast_cache_entry(cache, ckey, bucket_findings, bucket_checks)
+
 _LEGACY_SECURITY_CHECK_KINDS: Dict[str, Tuple[str, ...]] = {
     "ct_helpers": ("ct_eq_unhardened", "ct_select_unhardened"),
     "auth_extractor": ("auth_extractor_pub_field", "security_struct_pub_field"),

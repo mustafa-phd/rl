@@ -266,13 +266,6 @@ _FNV1A_BAN_RE = re.compile(
 )
 
 
-_FNV1A_BENIGN_ALLOWLIST = frozenset(
-    {
-        "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
-    }
-)
-
-
 _L1_1_PREMATURE_CARGO_RE = re.compile(
     r"(?:\bCargo\.toml\b|\bcargo\s+(?:new|run|build|check|clippy|doc|fmt|test)\b)",
     re.I,
@@ -324,14 +317,6 @@ _JAMMED_MULTI_FN_RE = re.compile(
     r"\}\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?"
     r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\b"
 )
-
-
-# Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
-# (concept-first opening + expanded post-code breakdown headings + short `fn main()`
-# wrappers <= 15 non-empty lines). Empty by default so all 77/77 lessons across
-# Levels 1–12 enforce a strict 0-violation limit immediately. Both growth (> baseline)
-# and stale baselines (< baseline) fail verification so debt can only ratchet downward to 0.
-CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
 
 
 _LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"

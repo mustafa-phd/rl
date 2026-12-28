@@ -376,6 +376,7 @@ _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/secret-primitives/src/",
     "exercises/ex-06-web-security/src/",
     "exercises/ex-09-constant-time/src/",
+    "exercises/ex-20-network-edge/src/",
 )
 
 

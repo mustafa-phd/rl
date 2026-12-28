@@ -119,11 +119,6 @@ _LEVEL_09_TOKEN_QUOTE_ALLOW_RE = re.compile(
 )
 
 
-_TOKEN_LOANWORD_LEGACY_CEILINGS: dict[str, int] = {}
-
-
-
-
 def _extract_walkthrough_candidate_symbols(span: str) -> List[str]:
     """Extract concrete Rust identifier/method symbols from an inline backtick span."""
     s = span.strip()
@@ -404,13 +399,11 @@ def verify_level09_pedagogy_and_parity_guards(
         if _LEVEL_09_TOKEN_LOANWORD_RE.search(raw_line)
         and not _LEVEL_09_TOKEN_QUOTE_ALLOW_RE.search(raw_line)
     ]
-    ceiling = _TOKEN_LOANWORD_LEGACY_CEILINGS.get(rel_posix, 0)
-    if len(token_hits) > ceiling:
-        for line_no in token_hits[ceiling:]:
-            errors.append(
-                f"{rel_posix}:{line_no}: level09-terminology lint: loanword `توكن` is "
-                "forbidden in course lessons; use `رمز المصادقة` / `رمز` (`Token`) instead"
-            )
+    for line_no in token_hits:
+        errors.append(
+            f"{rel_posix}:{line_no}: level09-terminology lint: loanword `توكن` is "
+            "forbidden in course lessons; use `رمز المصادقة` / `رمز` (`Token`) instead"
+        )
 
     if rel.parts[0] != _LEVEL_09_DIR_NAME:
         return

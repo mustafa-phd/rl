@@ -270,7 +270,13 @@ def _check_typestate_builder_option_antipattern(
     line_offset: int = 0,
 ) -> None:
     """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
-    if TYPESTATE_LINT_ALLOW_RE.search(code) or TYPESTATE_LINT_ALLOW_FILE_RE.search(code):
+    for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(code):
+        ln = line_offset + code.count("\n", 0, allow_m.start()) + 1
+        errors.append(
+            f"{loc_path}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` "
+            "directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`"
+        )
+    if TYPESTATE_LINT_ALLOW_RE.search(code):
         return
     if "Builder" not in code or "unwrap_or_default" not in code:
         return

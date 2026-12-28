@@ -34,9 +34,6 @@ from verifier.meta_lint_cache import (
 )
 from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
 
-_FROZEN_LEGACY_UNUSED_REGEXES: Dict[str, frozenset[str]] = {}
-_FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {}
-
 _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
     "#[cfg(test)]",
     "#[cfg(test)] mod tests {",
@@ -189,8 +186,6 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
         self.errors = errors
         self.consumed_checks = consumed_checks
         self.package_edges = package_edges
-        self.allowed_mask_callers = _FROZEN_MASK_RUST_CALLERS.get(rel_posix, frozenset())
-        self.active_allowed_mask_callers: Set[str] = set()
         self.load_refs: Set[str] = set()
         self.attr_refs: Set[str] = set()
         self.imported_aliases: List[Tuple[str, str]] = []
@@ -341,18 +336,13 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 qual = f"{cls_name}.{fn_name}" if cls_name else fn_name
                 if qual not in self._mask_reported_scopes:
                     self._mask_reported_scopes.add(qual)
-                    if qual in self.allowed_mask_callers:
-                        self.active_allowed_mask_callers.add(qual)
-                    elif fn_name in self.allowed_mask_callers:
-                        self.active_allowed_mask_callers.add(fn_name)
-                    else:
-                        self.errors.append(
-                            f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: forbidden new "
-                            f"`_mask_rust_strings_and_comments` caller in `{qual}`; "
-                            "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
-                            "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
-                            "of hand-rolled regex Rust syntax parsing"
-                        )
+                    self.errors.append(
+                        f"{self.rel_posix}:{node.lineno}: verifier-meta-lint: forbidden new "
+                        f"`_mask_rust_strings_and_comments` caller in `{qual}`; "
+                        "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
+                        "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
+                        "of hand-rolled regex Rust syntax parsing"
+                    )
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if self._collect_refs:
@@ -442,13 +432,6 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 self._collect_refs = True
             else:
                 self.visit(stmt)
-        if self.is_verifier and not self.is_meta_lint:
-            for stale in sorted(self.allowed_mask_callers - self.active_allowed_mask_callers):
-                self.errors.append(
-                    f"{self.rel_posix}:1: verifier-meta-lint: stale `_FROZEN_MASK_RUST_CALLERS` "
-                    f"entry `{stale}` no longer references `_mask_rust_strings_and_comments`; "
-                    "remove it from `_FROZEN_MASK_RUST_CALLERS` to ratchet the ceiling downward"
-                )
         refs = set(self.load_refs) | self.attr_refs
         for orig_name, local_name in self.imported_aliases:
             if local_name in self.load_refs:
@@ -595,5 +578,4 @@ def verify_verifier_meta_lint(
         errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
     check_package_dag_cycles(package_edges, errors)
     for rel_posix, bindings in verifier_bindings:
-        allowlisted_re = _FROZEN_LEGACY_UNUSED_REGEXES.get(rel_posix, frozenset())
-        check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, allowlisted_re, errors)
+        check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)

@@ -41,7 +41,7 @@ from verifier.core.basic_syntax_reteach_rule import SECURITY_DRIFT_LINT_ALLOW_RU
 from verifier.rust_audit import (
     RustLexResult, audit_ast_checks_via_audit, cache_line_masked_lex, crate_id_for_rs_path,
     extract_brace_body, extract_fn_body_spans, extract_fn_decl_and_body_spans,
-    lex_rust2024_via_audit, mask_rust_literals, strip_line_comments,
+    is_structural_only_rs_file, lex_rust2024_via_audit, mask_rust_literals, strip_line_comments,
 )
 from verifier.snapshot import (
     get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -186,10 +186,12 @@ def _verify_typestate_wave10c_rules(code: str, loc: str, errors: List[str]) -> N
 
 
 def verify_typestate_compliance(block: CodeBlock, repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Enforce typestate hardening rules on non-skipped lesson Rust blocks (respecting `compile_fail` and `// typestate-lint: allow`)."""
+    """Enforce typestate hardening rules on non-skipped lesson Rust blocks (banning blanket `allow-file`)."""
+    loc = f"{pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))}:{block.line_no}"
+    if TYPESTATE_LINT_ALLOW_FILE_RE.search(block.body):
+        errors.append(f"{loc}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; fix the typestate violation or use a narrow line-scoped `// typestate-lint: allow`")
     if TYPESTATE_LINT_ALLOW_RE.search(block.body) or "compile_fail" in {tok.lower() for tok in block.info_tokens}:
         return
-    loc = f"{pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))}:{block.line_no}"
     _verify_typestate_code(block.body, loc, errors, require_inline_mod=True, check_sealed_unit_markers=True)
     _verify_typestate_wave10c_rules(block.body, loc, errors)
 
@@ -338,21 +340,16 @@ def verify_rust_file_typestate_compliance(
 ) -> None:
     """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`."""
     rel_posix = snapshot_rel_posix(rs_file, repo_root)
-    rel_parts = rel_posix.split("/")
-    if ("tests" in rel_parts and "ui" in rel_parts) or TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
-        return
-    exempt_lines, code_lines_exempted = _compute_exempted_lines(
-        text, lex_rust2024_via_audit(text), allow_re=TYPESTATE_LINT_ALLOW_RE
-    )
     cid = crate_id_for_rs_path(rs_file, repo_root)
+    if is_structural_only_rs_file(rel_posix, cid):
+        return
+    for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(text):
+        ln = text.count("\n", 0, allow_m.start()) + 1
+        errors.append(f"{rel_posix}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")
+    exempt_lines, code_lines_exempted = _compute_exempted_lines(text, lex_rust2024_via_audit(text), allow_re=TYPESTATE_LINT_ALLOW_RE)
     snap = get_active_snapshot(repo_root)
-    siblings: Optional[List[Tuple[str, str]]] = (
-        _collect_crate_typestate_siblings(rs_file, cid, repo_root) if cid is not None and snap is None else None
-    )
-    findings = audit_ast_checks_via_audit(
-        text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True,
-        repo_root=repo_root, crate_id=cid, crate_siblings=siblings,
-    )
+    siblings: Optional[List[Tuple[str, str]]] = _collect_crate_typestate_siblings(rs_file, cid, repo_root) if cid is not None and snap is None else None
+    findings = audit_ast_checks_via_audit(text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True, repo_root=repo_root, crate_id=cid, crate_siblings=siblings)
     if not exempt_lines:
         for finding in findings:
             if detail := str(finding.get("detail", "")):
@@ -521,7 +518,7 @@ def _verify_webhook_nonce_mac_binding(
 
 def _verify_security_drift_code(
     raw_text: str, code: str, loc: str, errors: List[str], *,
-    check_external_serde: bool = False, ast_raw: Optional[str] = None,
+    check_external_serde: bool = False, ast_raw: Optional[str] = None, crate_id: Optional[str] = None,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code)) if "Validation" in code else []
@@ -584,7 +581,9 @@ def _verify_security_drift_code(
                     f"{loc}: security-drift lint: `trait RevocationStore` must declare "
                     "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
                 )
-    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(raw_text if ast_raw is None else ast_raw, loc, errors)
+    sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(
+        raw_text if ast_raw is None else ast_raw, loc, errors, crate_id=crate_id
+    )
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 
 

@@ -11,7 +11,8 @@ from verifier.core import (
     RUST_IDENT_CAPTURE_RE,
 )
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit, crate_id_for_rs_path, is_structural_only_rs_file,
+    lex_rust2024_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -327,9 +328,10 @@ def verify_rust_file_security_drift_guardrails(
     skip lint checks.
     """
     rel = pathlib.PurePosixPath(snapshot_rel_posix(rs_file, repo_root))
+    rel_posix = rel.as_posix()
+    cid = crate_id_for_rs_path(rs_file, repo_root)
     if "tests" in rel.parts and "ui" in rel.parts:
         return
-    rel_posix = rel.as_posix()
     for allow_file_match in SECURITY_DRIFT_LINT_ALLOW_FILE_RE.finditer(text):
         line_no = text.count("\n", 0, allow_file_match.start()) + 1
         errors.append(
@@ -337,6 +339,8 @@ def verify_rust_file_security_drift_guardrails(
             "`// security-drift-lint: allow-file` exemption is forbidden; use a narrow "
             "line- or item-scoped `// security-drift-lint: allow(<rule>)` directive instead"
         )
+    if is_structural_only_rs_file(rel_posix, cid):
+        return
     base_lex = lex_rust2024_via_audit(text)
     base_exempt, base_code_exempt = _compute_exempted_lines(text, base_lex)
     filtered_raw = _mask_lines_preserve_newlines(text, base_exempt) if base_exempt else text
@@ -371,7 +375,8 @@ def verify_rust_file_security_drift_guardrails(
                 )
     drift_raw, drift_ast, drift_code = _for_rule("security_drift")
     _verify_security_drift_code(
-        drift_raw, drift_code, rel_posix, errors, check_external_serde=False, ast_raw=drift_ast
+        drift_raw, drift_code, rel_posix, errors,
+        check_external_serde=False, ast_raw=drift_ast, crate_id=cid,
     )
     if not rel_posix.startswith(
         ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
@@ -444,9 +449,11 @@ def verify_jwt_claims_guardrails(
     code: str,
     loc: str,
     errors: List[str],
+    *,
+    crate_id: Optional[str] = None,
 ) -> None:
     """Reject single-string `aud` (`String`, `&str`, `&'a str`, or qualified `std::string::String`) and `usize` timestamps on JWT Claims structs."""
-    for finding in audit_ast_checks_via_audit(code, ["jwt"]):
+    for finding in audit_ast_checks_via_audit(code, ["jwt"], crate_id=crate_id):
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")

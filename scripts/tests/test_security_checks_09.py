@@ -424,7 +424,10 @@ impl Door<Locked> {
             verify_course.verify_rust_file_typestate_compliance(
                 allow_file, f"// typestate-lint: allow-file\n{bad_code}", root, allow_errors
             )
-            self.assertEqual(allow_errors, [])
+            self.assertTrue(
+                any("typestate-lint: allow-file" in e and "forbidden" in e for e in allow_errors),
+                allow_errors,
+            )
 
             doc_only = (
                 "/// ```compile_fail\n"
@@ -479,7 +482,10 @@ impl UnhardenedDoor<Locked> {
             verify_course.verify_rust_file_typestate_compliance(
                 rs_file, f"// typestate-lint: allow-file\n{mixed_code}", root, allow_file_errors
             )
-            self.assertEqual(allow_file_errors, [])
+            self.assertTrue(
+                any("typestate-lint: allow-file" in e and "forbidden" in e for e in allow_file_errors),
+                allow_file_errors,
+            )
 
     def test_crate_file_ignores_marker_literals_and_rejects_block_comment_sealed_and_real_markers(
         self,

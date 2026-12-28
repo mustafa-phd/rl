@@ -402,6 +402,110 @@ class RustAuditWorkerTests(unittest.TestCase):
             os.utime(core_lib, (base_ts + 20.0, base_ts + 20.0))
             self.assertFalse(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
 
+    def test_worker_base_exception_interrupt_closes_subprocess_and_prevents_desync(self) -> None:
+        """A BaseException (e.g. SIGALRM _ModuleTimeoutError) inside readline closes the worker so the next call never shifts."""
+        class _FakeTimeout(BaseException):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "dummy.rs").write_text("fn ok() {}\n", encoding="utf-8")
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                # Prime the worker cleanly.
+                res0 = rust_audit.run_ex_guard_audit_batch(
+                    [{"id": "p0", "source": "fn p0() {}\n", "checks": ["lex"]}],
+                    repo_root=root,
+                )
+                self.assertIn("p0", res0)
+                worker = rust_audit._SNAPSHOT_WORKERS[snap]
+                first_proc = worker.proc
+                self.assertIsNotNone(first_proc)
+                assert first_proc is not None
+                first_pid = first_proc.pid
+
+                # Interrupt proc.stdout.readline with a non-OSError BaseException.
+                with mock.patch.object(first_proc.stdout, "readline", side_effect=_FakeTimeout("sigalrm")):
+                    with self.assertRaises(_FakeTimeout):
+                        rust_audit.run_ex_guard_audit_batch(
+                            [{"id": "interrupted", "source": "fn bad() {}\n", "checks": ["lex"]}],
+                            repo_root=root,
+                        )
+
+                # Worker subprocess must have been torn down immediately.
+                self.assertIsNone(worker.proc)
+                self.assertIsNotNone(first_proc.poll())
+
+                # Subsequent request must spawn a fresh worker and return its own exact result.
+                res_after = rust_audit.run_ex_guard_audit_batch(
+                    [{"id": "after", "source": "pub trait OpenVerifier {}\n", "checks": ["verifier"]}],
+                    repo_root=root,
+                )
+                self.assertIn("after", res_after)
+                self.assertNotIn("interrupted", res_after)
+                self.assertTrue(
+                    any(f.get("kind") == "unsealed_verifier_trait" for f in res_after["after"].get("findings", [])),
+                    res_after,
+                )
+                self.assertIsNotNone(worker.proc)
+                assert worker.proc is not None
+                self.assertNotEqual(worker.proc.pid, first_pid)
+
+    def test_worker_request_id_mismatch_and_legacy_omitted_id_compat(self) -> None:
+        """Mismatched request_id discards the corrupted worker; omitted request_id stays backward-compatible."""
+        from verifier.rust_audit.close_snapshot_audit import _AuditWorker
+
+        class _FakePipe:
+            def __init__(self, lines: list[str]) -> None:
+                self._lines = list(lines)
+                self.written: list[str] = []
+
+            def write(self, data: str) -> int:
+                self.written.append(data)
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def readline(self) -> str:
+                return self._lines.pop(0) if self._lines else ""
+
+            def close(self) -> None:
+                pass
+
+        class _FakeProc:
+            def __init__(self, lines: list[str]) -> None:
+                self.stdin = _FakePipe([])
+                self.stdout = _FakePipe(lines)
+                self.stderr = _FakePipe([])
+                self._rc: int | None = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._rc = 0
+                return 0
+
+            def kill(self) -> None:
+                self._rc = -9
+
+        # 1. Legacy binary omits `request_id` -> accepted seamlessly.
+        worker = _AuditWorker(pathlib.Path("/nonexistent/bin"))
+        legacy_proc = _FakeProc([json.dumps({"results": [{"id": "ok"}]}) + "\n"])
+        worker.proc = legacy_proc  # type: ignore[assignment]
+        resp = json.loads(worker.request(json.dumps({"request_id": 42, "requests": []}), expected_request_id=42))
+        self.assertEqual(resp, {"results": [{"id": "ok"}]})
+
+        # 2. Mismatched `request_id` -> discards corrupted worker and retries cleanly on fresh worker.
+        bad_proc = _FakeProc([json.dumps({"request_id": 999, "results": [{"id": "stale"}]}) + "\n"])
+        good_proc = _FakeProc([json.dumps({"request_id": 43, "results": [{"id": "fresh"}]}) + "\n"])
+        worker.proc = bad_proc  # type: ignore[assignment]
+        with mock.patch.object(worker, "_start", side_effect=lambda: (setattr(worker, "proc", good_proc) or good_proc)):
+            resp2 = json.loads(worker.request(json.dumps({"request_id": 43, "requests": []}), expected_request_id=43))
+        self.assertEqual(resp2["results"], [{"id": "fresh"}])
+        self.assertEqual(bad_proc.poll(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
