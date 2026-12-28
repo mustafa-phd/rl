@@ -65,6 +65,35 @@ fn admit_request_enforces_backpressure_and_routes_http_statuses() {
     assert_eq!(admit_request(5, 2, "GET", "/unknown"), 503);
     assert_eq!(admit_request(2, 2, "POST", "/health"), 503);
 
+    // اختبار مباشر لـ ServerConcurrencyLimiter::try_acquire:
+    // حجز حتى max_concurrent، وإرجاع None عند التشبع أو max_concurrent == 0، والتحرير عبر Drop
+    let zero_limiter = ServerConcurrencyLimiter::new(0);
+    assert!(zero_limiter.try_acquire().is_none());
+    assert_eq!(zero_limiter.in_flight(), 0);
+
+    let direct_limiter = ServerConcurrencyLimiter::new(2);
+    let p1 = direct_limiter
+        .try_acquire()
+        .expect("first permit must succeed below max_concurrent");
+    assert_eq!(direct_limiter.in_flight(), 1);
+    let p2 = direct_limiter
+        .try_acquire()
+        .expect("second permit must succeed up to max_concurrent");
+    assert_eq!(direct_limiter.in_flight(), 2);
+    assert!(
+        direct_limiter.try_acquire().is_none(),
+        "try_acquire must return None when saturated"
+    );
+    assert_eq!(direct_limiter.in_flight(), 2);
+    drop(p1);
+    assert_eq!(direct_limiter.in_flight(), 1);
+    let p3 = direct_limiter
+        .try_acquire()
+        .expect("permit must be available again after Drop");
+    assert_eq!(direct_limiter.in_flight(), 2);
+    drop((p2, p3));
+    assert_eq!(direct_limiter.in_flight(), 0);
+
     // حد التزامن على مستوى الخادم (Server-Wide Concurrency Limit = 1 عبر مسارين مختلفين):
     // طلبان متزامنان على /users/1 و /orders/42 لا يمكن أن يمرّا معًا!
     let limiter = ServerConcurrencyLimiter::new(1);
