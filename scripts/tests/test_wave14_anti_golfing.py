@@ -32,7 +32,7 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
 
     def test_95_char_length_gate_constant_is_removed(self) -> None:
         self.assertFalse(hasattr(verify_course, "DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS"))
-        self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 15)
+        self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 0)
 
     def test_flags_all_five_crammed_categories_under_95_chars(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -211,17 +211,21 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
                 self.assertEqual(len(errors), 1, (rel_dir, errors))
                 self.assertIn("single-line `if ... { return ... }`", errors[0], (rel_dir, errors))
 
-    def test_15_total_line_cap_rejects_blank_line_overflow(self) -> None:
+    def test_explicit_line_cap_rejects_blank_line_overflow_while_default_allows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lines = [f"let v{i} = {i};" for i in range(14)] + ["", "let last = 14;"]
             self.assertEqual(len(lines), 16)
             body = "\n".join(lines) + "\n"
             block = self._make_block(root, body)
-            errors: list[str] = []
-            verify_course.verify_rust_block_length(block, root, errors)
-            self.assertEqual(len(errors), 1, errors)
-            self.assertIn("16 lines", errors[0])
+            default_errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, default_errors)
+            self.assertEqual(default_errors, [])
+
+            explicit_errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, explicit_errors, max_lines=15)
+            self.assertEqual(len(explicit_errors), 1, explicit_errors)
+            self.assertIn("16 lines", explicit_errors[0])
 
 
 if __name__ == "__main__":

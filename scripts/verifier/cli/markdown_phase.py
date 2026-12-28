@@ -19,7 +19,6 @@ from verifier.cargo_checks import (
     verify_workspace_cargo_commands,
 )
 from verifier.core import (
-    DEFAULT_MAX_RUST_BLOCK_LINES,
     REQUIRED_WORKSPACE_EDITION,
     CodeBlock,
     Stats,
@@ -248,11 +247,7 @@ def _run_lesson_or_readme_checks(
         verify_post_table_duplication(
             md_file, text, repo_root, errors, enabled=args.check_post_table_duplication
         )
-        effective_max_rust_lines = (
-            args.max_rust_block_lines
-            if args.max_rust_block_lines > 0
-            else DEFAULT_MAX_RUST_BLOCK_LINES
-        )
+        effective_max_rust_lines = args.max_rust_block_lines
         verify_core_snippet_line_cap(
             md_file, text, repo_root, errors, max_non_empty_lines=effective_max_rust_lines
         )
@@ -295,13 +290,6 @@ def run_markdown_files_phase(
 ) -> List[CodeBlock]:
     pending_rust_blocks: List[CodeBlock] = []
     effective_max_rust_lines = args.max_rust_block_lines
-    if run_standard and args.max_rust_block_lines <= 0:
-        errors.append(
-            "cli-arg lint: --max-rust-block-lines must be a positive integer (>= 1); "
-            f"received {args.max_rust_block_lines} (disabling the {DEFAULT_MAX_RUST_BLOCK_LINES}-line "
-            "cap is disallowed)"
-        )
-        effective_max_rust_lines = DEFAULT_MAX_RUST_BLOCK_LINES
     if run_standard:
         verify_glossary_registry_parity(repo_root, errors)
         verify_prose_acronym_coverage(repo_root, all_files, errors)

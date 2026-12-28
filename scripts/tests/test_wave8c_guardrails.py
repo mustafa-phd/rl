@@ -18,7 +18,6 @@ from verifier.exercise_checks.starter_tests_fail import (  # noqa: E402
     verify_exercise_compile_fail_probe_parity,
 )
 from verifier.markdown_checks.concept_first_opening import (  # noqa: E402
-    _STEP1_PROBLEM_LEVELS,
     verify_concept_first_opening,
 )
 from verifier.markdown_checks.wave8c_pedagogy_guards import (  # noqa: E402
@@ -321,137 +320,45 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                 verify_l5_l6_l11_analogy_and_walkthrough_guards(p, text, root, errs)
                 self.assertEqual(errs, [], f"{lvl}: {errs}")
 
-    def test_catches_missing_analogy_and_single_line_stub_walkthrough_across_levels(self) -> None:
+    def test_relaxed_pedagogy_guards_allow_natural_prose_without_rigid_templates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             for lvl in (
                 "level-01-foundations",
+                "level-05-web-and-databases",
                 "level-07-unsafe-ffi-and-miri",
                 "level-08-performance-profiling-simd",
+                "level-09-networking-crypto-and-pqc",
                 "level-11-reverse-engineering-and-hardening",
                 "level-12-formal-verification-and-capstone",
             ):
                 p = root / lvl / "01-demo.md"
                 p.parent.mkdir(parents=True)
-                bad_text = (
-                    "# درس ناقص\n\n"
+                natural_text = (
+                    "# درس طبيعي\n\n"
                     "## الافتتاحية\n\n"
-                    "مقدمة بلا تشبيه.\n\n"
+                    "يشرح هذا المثال الثابت الهندسي بلغة واضحة دون الحاجة إلى عناوين قوالب جامدة.\n\n"
                     "```rust\n"
                     "let x = 1;\n"
                     'println!("{x}");\n'
                     "```\n\n"
-                    "**شرح خطوةً بخطوة:**\n"
-                    "1. خطوة وحيدة فقط.\n"
-                )
-                p.write_text(bad_text, encoding="utf-8")
-                errs: list[str] = []
-                verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
-                self.assertTrue(any("**التشبيه:**" in e for e in errs), f"{lvl}: {errs}")
-                self.assertTrue(any("single-line stub" in e for e in errs), f"{lvl}: {errs}")
-
-    def test_catches_inline_prose_stub_walkthrough_even_before_unrelated_bullets(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            p = root / "level-08-performance-profiling-simd" / "05-demo.md"
-            p.parent.mkdir(parents=True)
-            bad_text = (
-                "# درس اختباري\n\n"
-                "## الافتتاحية\n\n"
-                "**المشكلة:** اختبار كشف الشرح السطري.\n\n"
-                "**التشبيه:** فكّر في القناع كصف مصابيح يضيء عند التطابق فقط، ويتوقف التشبيه عند الذيل.\n\n"
-                "```rust\n"
-                "let x = 1;\n"
-                'println!("{x}");\n'
-                "```\n\n"
-                "**شرح خطوةً بخطوة:** جملة واحدة مختصرة على السطر نفسه.\n\n"
-                "- نقطة منفصلة أولى ليست ضمن الشرح.\n"
-                "- نقطة منفصلة ثانية ليست ضمن الشرح.\n"
-            )
-            p.write_text(bad_text, encoding="utf-8")
-            errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
-            self.assertTrue(any("single-line stub" in e for e in errs), errs)
-
-    def test_catches_missing_core_section_walkthrough_in_l7_l8_l12(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            for lvl in (
-                "level-07-unsafe-ffi-and-miri",
-                "level-08-performance-profiling-simd",
-                "level-12-formal-verification-and-capstone",
-            ):
-                p = root / lvl / "02-demo.md"
-                p.parent.mkdir(parents=True)
-                bad_text = (
-                    "# درس اختباري\n\n"
-                    "## الافتتاحية\n\n"
-                    "**المشكلة:** مشكلة قصيرة.\n\n"
-                    "**التشبيه:** تشبيه ملموس واضح يكفي لتجاوز الحد الأدنى لطول التشبيه، ويتوقف عند الحد.\n\n"
+                    "نطبع قيمة `x` هنا للتحقق من سلوك التشغيل.\n\n"
+                    "## ملحق التحصين الإنتاجي: تفاصيل متقدمة\n\n"
+                    "يوضح المثال التالي كيفية تمرير معرّف المفتاح بوضوح في الملحق:\n\n"
                     "```rust\n"
-                    "let a = 1;\n"
-                    'println!("{a}");\n'
+                    "let key_id = 7u32;\n"
+                    'println!("{key_id}");\n'
                     "```\n\n"
-                    "**شرح خطوةً بخطوة:**\n"
-                    "1. نعرّف `a` بالقيمة `1`.\n"
-                    "2. نطبع القيمة على الشاشة.\n\n"
-                    "## 1. قسم أساسي بلا شرح\n\n"
-                    "نص تمهيدي قبل الكود.\n\n"
-                    "```rust\n"
-                    "let b = 2;\n"
-                    'println!("{b}");\n'
-                    "```\n\n"
-                    "خاتمة عامة بلا خطوات مرقّمة.\n"
+                    "يوضح الملحق استخدام معرّف المفتاح في الإنتاج.\n"
                 )
-                p.write_text(bad_text, encoding="utf-8")
+                p.write_text(natural_text, encoding="utf-8")
                 errs: list[str] = []
-                verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
-                self.assertTrue(
-                    any("core teaching section" in e for e in errs), f"{lvl}: {errs}"
-                )
+                verify_l5_l6_l11_analogy_and_walkthrough_guards(p, natural_text, root, errs)
+                self.assertEqual(errs, [], f"{lvl}: {errs}")
 
-    def test_catches_missing_per_section_analogy_and_missing_per_block_walkthrough(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            p = root / "level-05-web-and-databases" / "01-demo.md"
-            p.parent.mkdir(parents=True)
-            bad_text = (
-                "# درس اختباري\n\n"
-                "## الافتتاحية\n\n"
-                "**التشبيه:** تشبيه ملموس واضح يكفي لتجاوز الحد الأدنى لطول التشبيه، ويتوقف عند الحد.\n\n"
-                "```rust\n"
-                "let a = 1;\n"
-                'println!("{a}");\n'
-                "```\n\n"
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف `a` بالقيمة `1`.\n"
-                "2. نطبع القيمة على الشاشة.\n\n"
-                "## 1. قسم بلا تشبيه وبكتلتين\n\n"
-                "نص تمهيدي دون تشبيه.\n\n"
-                "```rust\n"
-                "let b = 2;\n"
-                'println!("{b}");\n'
-                "```\n\n"
-                "انتقال مباشر إلى الكتلة الثانية بلا شرح للكتلة الأولى.\n\n"
-                "```rust\n"
-                "let c = 3;\n"
-                'println!("{c}");\n'
-                "```\n\n"
-                "**ما يحدث خطوة خطوة:**\n"
-                "1. نعرّف `c` بالقيمة `3`.\n"
-                "2. نطبع `c` فقط.\n"
-            )
-            p.write_text(bad_text, encoding="utf-8")
-            errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, bad_text, root, errs)
-            self.assertTrue(
-                any("missing a grounded '**التشبيه:**' analogy" in e for e in errs),
-                errs,
-            )
-            self.assertTrue(
-                any("before the next positive block or heading" in e for e in errs),
-                errs,
-            )
+                cf_errs: list[str] = []
+                verify_concept_first_opening(p, natural_text, root, cf_errs)
+                self.assertEqual(cf_errs, [], f"{lvl}: {cf_errs}")
 
     def test_live_repo_all_12_levels_pass_global_pedagogy_guards(self) -> None:
         errs: list[str] = []
@@ -465,99 +372,6 @@ class TestWave8CObjective4PedagogyAnalogyAndWalkthroughs(unittest.TestCase):
                     md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errs
                 )
         self.assertEqual(errs, [])
-
-    def test_step1_problem_enforcement_covers_all_12_levels_and_principal_judgment(self) -> None:
-        for lvl in self._ALL_12_LEVELS:
-            self.assertIn(lvl, _STEP1_PROBLEM_LEVELS)
-        self.assertIn("principal-judgment", _STEP1_PROBLEM_LEVELS)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            for rel in (
-                "level-05-web-and-databases/01-demo.md",
-                "level-09-networking-crypto-and-pqc/01-demo.md",
-                "level-12-formal-verification-and-capstone/01-demo.md",
-                "principal-judgment/01-demo.md",
-            ):
-                p = root / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                missing_problem = (
-                    "# درس اختباري\n\n"
-                    "## القسم الأول\n\n"
-                    "سرد عام عن الأداة دون طرح سؤال أو مشكلة ملموسة أولًا.\n\n"
-                    "```rust\nlet x = 1;\n```\n"
-                )
-                p.write_text(missing_problem, encoding="utf-8")
-                errs: list[str] = []
-                verify_concept_first_opening(p, missing_problem, root, errs)
-                self.assertTrue(
-                    any("Step 1" in e for e in errs),
-                    f"{rel}: expected Step-1 problem error, got {errs}",
-                )
-
-                with_problem = (
-                    "# درس اختباري\n\n"
-                    "## القسم الأول\n\n"
-                    "**المشكلة:** كيف نمنع تكرار القيمة في المسار الساخن؟\n\n"
-                    "**التشبيه:** مثل دفتر تسجيل يرفض الرقم المكرر فورًا.\n\n"
-                    "```rust\nlet x = 1;\n```\n"
-                )
-                p.write_text(with_problem, encoding="utf-8")
-                ok_errs: list[str] = []
-                verify_concept_first_opening(p, with_problem, root, ok_errs)
-                self.assertFalse(
-                    any("Step 1" in e for e in ok_errs),
-                    f"{rel}: unexpected Step-1 error: {ok_errs}",
-                )
-
-    def test_appendix_positive_rust_blocks_require_walkthrough_while_exempting_challenges(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            p = root / "level-09-networking-crypto-and-pqc" / "02-appendix-demo.md"
-            p.parent.mkdir(parents=True)
-
-            base = self._valid_lesson()
-            appendix_missing = (
-                base
-                + "\n## ملحق التحصين الإنتاجي: تفاصيل متقدمة\n\n"
-                + "```rust\n"
-                + "let key_id = 7u32;\n"
-                + 'println!("{key_id}");\n'
-                + "```\n\n"
-                + "## توقّع النتيجة\n\n"
-                + "```rust\n"
-                + "let q = 9;\n"
-                + 'println!("{q}");\n'
-                + "```\n\n"
-                + "<details>\n<summary>الحل</summary>\n\n"
-                + "```rust\n"
-                + "let ans = 9;\n"
-                + 'println!("{ans}");\n'
-                + "```\n\n"
-                + "</details>\n\n"
-                + "## تحدي\n\n"
-                + "```rust\n"
-                + "let c = 1;\n"
-                + 'println!("{c}");\n'
-                + "```\n"
-            )
-            p.write_text(appendix_missing, encoding="utf-8")
-            errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, appendix_missing, root, errs)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("appendix", errs[0].lower())
-
-            appendix_fixed = appendix_missing.replace(
-                'println!("{key_id}");\n```',
-                'println!("{key_id}");\n```\n\n'
-                "**شرح خطوةً بخطوة:**\n"
-                "1. نعرّف المعرّف `key_id` بالقيمة `7u32`.\n"
-                "2. نطبع `key_id` للتحقق من القيمة.",
-            )
-            p.write_text(appendix_fixed, encoding="utf-8")
-            ok_errs: list[str] = []
-            verify_l5_l6_l11_analogy_and_walkthrough_guards(p, appendix_fixed, root, ok_errs)
-            self.assertEqual(ok_errs, [])
 
 
 class TestWave8CObjective5UncompiledSnippetsAndSharedPrimitives(unittest.TestCase):

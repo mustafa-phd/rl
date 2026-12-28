@@ -86,6 +86,13 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "شرح قبل الكود.\n\n"
             "```rust\n"
             "fn main() {\n"
+            "    println!(\"opening\");\n"
+            "}\n"
+            "```\n\n"
+            "## مثال ثانٍ\n\n"
+            "شرح قبل الكود الثاني.\n\n"
+            "```rust\n"
+            "fn main() {\n"
             f"{mid_body}\n"
             "}\n"
             "```\n"
@@ -93,6 +100,18 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         mid_errors = self._run_short_fn_main(rel_path, mid_md)
         self.assertEqual(len(mid_errors), 1, mid_errors)
         self.assertIn("short-fn-main lint", mid_errors[0])
+
+        long_opening_md = (
+            "# 8.2 التنميط\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            f"{mid_body}\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_short_fn_main(rel_path, long_opening_md), [])
 
         long_body = "\n".join(f"    let v{i} = {i};" for i in range(44))
         long_md = (

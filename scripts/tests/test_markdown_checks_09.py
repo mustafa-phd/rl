@@ -197,20 +197,27 @@ class TestLevelQualityGuardrails(unittest.TestCase):
             self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
             self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
 
-            # A 25-line fn main() wrapper (previously exempt under 20) is now flagged under 45,
-            # while a 46-line fn main() wrapper remains above the short-wrapper threshold.
+            # A mid-lesson 25-line fn main() wrapper is flagged under 45,
+            # while an opening fn main() and a 46-line mid-lesson fn main() are allowed.
             body_25 = "\n".join(f"    let v{i} = {i};" for i in range(23))
             body_46 = "\n".join(f"    let w{i} = {i};" for i in range(44))
             main_md = (
                 "# 12.5\n\n"
-                "## مثال\n\n"
+                "## مثال افتتاحي\n\n"
                 "شرح.\n\n"
                 "```rust\n"
                 "fn main() {\n"
                 f"{body_25}\n"
                 "}\n"
                 "```\n\n"
+                "## مثال لاحق\n\n"
                 "شرح إضافي.\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                f"{body_25}\n"
+                "}\n"
+                "```\n\n"
+                "شرح ثالث.\n\n"
                 "```rust\n"
                 "fn main() {\n"
                 f"{body_46}\n"

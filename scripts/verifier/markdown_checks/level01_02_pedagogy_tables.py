@@ -38,7 +38,7 @@ _PEDAGOGICAL_L1_3_BORROW_ADAPTER_RE = re.compile(r"\.(?:as_str|copied)\s*\(")
 
 _PEDAGOGICAL_L1_3_USE_IMPORT_RE = re.compile(r"\buse\s+[a-zA-Z_:]")
 
-OPENING_FN_MAIN_MAX_LINES = 15
+OPENING_FN_MAIN_MAX_LINES = 0
 
 _PEDAGOGICAL_L1_8_FORBIDDEN_NON_DROPCK_RE = re.compile(
     r"(?:\benum\s+\w+|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b"

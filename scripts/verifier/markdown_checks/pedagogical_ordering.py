@@ -95,7 +95,7 @@ def _check_pedagogical_rust_blocks(
             and rel_posix.split("/", 1)[0] in REBUILT_WORKING_OPENING_LEVELS
             and opening_block_line is not None
             and block_start == opening_block_line
-            and non_empty_count <= OPENING_FN_MAIN_MAX_LINES
+            and (OPENING_FN_MAIN_MAX_LINES <= 0 or non_empty_count <= OPENING_FN_MAIN_MAX_LINES)
         )
 
         if (

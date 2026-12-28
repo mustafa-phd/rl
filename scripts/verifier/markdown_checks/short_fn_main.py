@@ -141,7 +141,10 @@ def verify_short_fn_main_wrappers(
             and not is_l1_1
             and bool(rel.parts)
             and rel.parts[0] in REBUILT_WORKING_OPENING_LEVELS
-            and non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
+            and (
+                _REBUILT_OPENING_MAX_NON_EMPTY_LINES <= 0
+                or non_empty_count <= _REBUILT_OPENING_MAX_NON_EMPTY_LINES
+            )
         )
 
         sym_idx = symbol_index_via_audit(block.body)
@@ -226,10 +229,14 @@ def verify_opening_fn_main_guard(
 
     opening_block = resolve_opening_runnable_rust_block(file_path, text)
     if opening_block is None:
+        limit_suffix = (
+            f" (<= {max_non_empty_lines} non-empty lines)"
+            if max_non_empty_lines > 0
+            else ""
+        )
         errors.append(
             f"{rel_posix}:1: opening-fn-main lint: lesson has no runnable positive Rust "
-            f"opening block; add a complete paste-and-run `fn main()` program "
-            f"(<= {max_non_empty_lines} non-empty lines)"
+            f"opening block; add a complete paste-and-run `fn main()` program{limit_suffix}"
         )
         return
 
@@ -241,17 +248,21 @@ def verify_opening_fn_main_guard(
         else []
     )
     if not main_fns:
+        limit_suffix = (
+            f" (<= {max_non_empty_lines} non-empty lines)"
+            if max_non_empty_lines > 0
+            else ""
+        )
         errors.append(
             f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's first runnable "
-            "Rust block must be a complete paste-and-run `fn main()` program "
-            f"(<= {max_non_empty_lines} non-empty lines)"
+            f"Rust block must be a complete paste-and-run `fn main()` program{limit_suffix}"
         )
     elif not any(not fn.is_empty_body for fn in main_fns):
         errors.append(
             f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's opening "
             "`fn main()` has an empty body; provide a non-empty runnable opening program"
         )
-    if non_empty_count > max_non_empty_lines:
+    if max_non_empty_lines > 0 and non_empty_count > max_non_empty_lines:
         errors.append(
             f"{rel_posix}:{opening_block.line_no}: opening-fn-main lint: lesson's opening "
             f"`fn main()` block has {non_empty_count} non-empty lines "

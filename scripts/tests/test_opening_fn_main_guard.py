@@ -308,20 +308,24 @@ class OpeningFnMainGuardTests(unittest.TestCase):
                     f"Expected short-fn-main rejection for {rel_dir}, got: {errors}",
                 )
 
-    def test_rejects_opening_fn_main_over_15_non_empty_lines(self) -> None:
+    def test_allows_readable_opening_fn_main_over_15_non_empty_lines_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-11-reverse-engineering-and-hardening" / "01-hardening.md"
             lesson.parent.mkdir(parents=True, exist_ok=True)
-            body_lines = "\n".join(f"    let v{i} = {i};" for i in range(15))
+            body_lines = "\n".join(f"    let v{i} = {i};" for i in range(20))
             md = f"# 11.1 التحصين\n\n```rust\nfn main() {{\n{body_lines}\n}}\n```\n"
             lesson.write_text(md, encoding="utf-8")
 
-            errors: list[str] = []
-            verify_opening_fn_main_guard(lesson, md, root, errors)
+            default_errors: list[str] = []
+            verify_opening_fn_main_guard(lesson, md, root, default_errors)
+            self.assertEqual(default_errors, [])
+
+            explicit_errors: list[str] = []
+            verify_opening_fn_main_guard(lesson, md, root, explicit_errors, max_non_empty_lines=15)
             self.assertTrue(
-                any("exceeds max <= 15" in e for e in errors),
-                f"Expected >15 non-empty lines error, got: {errors}",
+                any("exceeds max <= 15" in e for e in explicit_errors),
+                f"Expected explicit >15 non-empty lines error, got: {explicit_errors}",
             )
 
     def test_all_real_applied_course_lessons_pass_opening_fn_main_guard(self) -> None:

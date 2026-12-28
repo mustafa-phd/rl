@@ -152,7 +152,7 @@ class TestWave27BVerifierGuards(unittest.TestCase):
             verify_lesson_code_block_governance(lesson, good_md, good_blocks, root, good_errors)
             self.assertFalse(any("tautological E0599" in e for e in good_errors), good_errors)
 
-    def test_toml_block_exceeding_15_lines_is_flagged(self) -> None:
+    def test_toml_block_exceeding_explicit_cap_is_flagged_and_default_allows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-03-tooling-errors-testing-macros" / "01-sample.md"
@@ -160,9 +160,13 @@ class TestWave27BVerifierGuards(unittest.TestCase):
             toml_lines = "\n".join(f'k{i} = "v{i}"' for i in range(16))
             md = f"# درس\n\n```toml\n{toml_lines}\n```\n"
             lesson.write_text(md, encoding="utf-8")
-            errors: list[str] = []
-            verify_core_snippet_line_cap(lesson, md, root, errors)
-            self.assertTrue(any("TOML block has 16 lines" in e for e in errors), errors)
+            default_errors: list[str] = []
+            verify_core_snippet_line_cap(lesson, md, root, default_errors)
+            self.assertEqual(default_errors, [])
+
+            explicit_errors: list[str] = []
+            verify_core_snippet_line_cap(lesson, md, root, explicit_errors, max_non_empty_lines=15)
+            self.assertTrue(any("TOML block has 16 lines" in e for e in explicit_errors), explicit_errors)
 
     def test_duplicate_pub_mod_in_challenge_solution_is_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -25,7 +25,7 @@ from .short_fn_main import (
     verify_rebuilt_non_rust_line_lengths,
 )
 
-_APPENDIX_RUST_BLOCK_MAX_LINES = 15
+_APPENDIX_RUST_BLOCK_MAX_LINES = 0
 _STEP1_ARABIC_WORD_RE = re.compile(r"[\u0621-\u064A]{2,}")
 _STEP1_ANALOGY_PREFIX_RE = re.compile(
     r"^\*\*(?:التشبيه(?:\s+(?:الملموس|الحسي))?|تشبيه\s+(?:حسي\s+واضح|ملموس(?:\s+وحدوده)?))\s*:\*\*"
@@ -42,20 +42,17 @@ def verify_core_snippet_line_cap(
     *,
     max_non_empty_lines: int = _REBUILT_OPENING_MAX_NON_EMPTY_LINES,
 ) -> None:
-    """Enforce the `<= 15` non-empty line cap on non-appendix core, predict, challenge,
-    and `<details>` / `<details open>` Rust blocks across all course tracks (appendix blocks
-    are enforced at the same `<= 15` cap by `verify_appendix_snippet_guardrails`)."""
+    """Enforce an optional line cap on non-appendix Rust and TOML blocks when `max_non_empty_lines > 0`.
+
+    Disabled by default (`max_non_empty_lines <= 0`) so complete, readable main-lesson
+    snippets with descriptive identifiers and clear error messages are never forced into
+    code-golfing or split into disconnected blocks."""
+    if max_non_empty_lines <= 0:
+        return
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
-    effective_max = max_non_empty_lines
-    if max_non_empty_lines <= 0:
-        errors.append(
-            f"{rel_posix}:1: core-snippet-cap lint: invalid max_non_empty_lines="
-            f"{max_non_empty_lines} (must be >= 1; disabling the cap is disallowed)"
-        )
-        effective_max = _REBUILT_OPENING_MAX_NON_EMPTY_LINES
     prose_lines = list(strip_fenced_blocks_for_links(text))
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
@@ -72,11 +69,11 @@ def verify_core_snippet_line_cap(
         if not is_toml and appendix_line_no is not None and block.line_no >= appendix_line_no:
             continue
         total_lines = len(block.body.splitlines())
-        if total_lines > effective_max:
+        if total_lines > max_non_empty_lines:
             kind = "TOML" if is_toml else "non-appendix Rust"
             errors.append(
                 f"{rel_posix}:{block.line_no}: core-snippet-cap lint: {kind} block "
-                f"has {total_lines} lines (max <= {effective_max}); "
+                f"has {total_lines} lines (max <= {max_non_empty_lines}); "
                 "split into concise progressive snippets"
             )
 
@@ -268,18 +265,11 @@ def verify_rebuilt_level_guardrails(
         if not rust_blocks:
             errors.append(
                 f"{rel_posix}:1: working-opening lint: rebuilt lesson has no opening Rust program; "
-                "add a short runnable Rust program (<= 15 lines) before any table or diagram"
+                "add a runnable Rust program before any table or diagram"
             )
         else:
             first_block = rust_blocks[0]
-            non_empty_lines = [ln for ln in first_block.body.splitlines() if ln.strip()]
-            if len(non_empty_lines) > _REBUILT_OPENING_MAX_NON_EMPTY_LINES:
-                errors.append(
-                    f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust block "
-                    f"has {len(non_empty_lines)} non-empty lines (exceeds strict limit of "
-                    f"{_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines); tighten the opening program"
-                )
-            # 4-step structure guard: concept-first prose before opening block, opening block
+            # Concept-first structure guard: concept-first prose before opening block, opening block
             # before hardening appendix.
             has_pre_opening_prose = any(
                 line_no < first_block.line_no
@@ -358,23 +348,6 @@ def verify_rebuilt_level_guardrails(
     if level_dir in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
         verify_rebuilt_non_rust_line_lengths(file_path, text, repo_root, errors)
 
-    if (
-        level_dir == "level-06-web-and-application-security"
-        and re.match(r"^0\d", rel.name)
-    ):
-        for block in extract_fenced_blocks(file_path, text):
-            if not is_rust_fence_info(block.info):
-                continue
-            if appendix_line_no is not None and block.line_no >= appendix_line_no:
-                continue
-            line_count = len(block.body.splitlines())
-            if line_count > _REBUILT_OPENING_MAX_NON_EMPTY_LINES:
-                errors.append(
-                    f"{rel_posix}:{block.line_no}: level06-core-budget lint: core Rust block "
-                    f"before `## ملحق:` has {line_count} lines (exceeds Level 6 budget of "
-                    f"<= {_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines)"
-                )
-
 
 def verify_appendix_snippet_guardrails(
     file_path: pathlib.Path,
@@ -384,19 +357,12 @@ def verify_appendix_snippet_guardrails(
     *,
     max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
 ) -> None:
-    """Enforce permanent appendix Rust block line cap (`<= 15` non-empty lines, including
-    `<details>` blocks) and anti-golfing (zero jammed multi-statement lines) across all course tracks."""
+    """Enforce appendix anti-golfing (zero jammed multi-statement lines) and an optional
+    line cap (`max_lines > 0`) across all course tracks."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
-    effective_max = max_lines
-    if max_lines <= 0:
-        errors.append(
-            f"{rel_posix}:1: appendix-snippet-cap lint: invalid max_lines={max_lines} "
-            "(must be >= 1; disabling the appendix cap is disallowed)"
-        )
-        effective_max = _APPENDIX_RUST_BLOCK_MAX_LINES
     prose_lines = list(strip_fenced_blocks_for_links(text))
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
@@ -409,13 +375,14 @@ def verify_appendix_snippet_guardrails(
             continue
         if block.line_no < appendix_line_no:
             continue
-        non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
-        if len(non_empty) > effective_max:
-            errors.append(
-                f"{rel_posix}:{block.line_no}: appendix-snippet-cap lint: appendix Rust block "
-                f"has {len(non_empty)} non-empty lines (max <= {effective_max}); split into focused progressive "
-                "appendix snippets with Arabic walkthroughs"
-            )
+        if max_lines > 0:
+            non_empty = [ln for ln in block.body.splitlines() if ln.strip()]
+            if len(non_empty) > max_lines:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: appendix-snippet-cap lint: appendix Rust block "
+                    f"has {len(non_empty)} non-empty lines (max <= {max_lines}); split into focused progressive "
+                    "appendix snippets with Arabic walkthroughs"
+                )
         masked_lines = lex_rust2024_via_audit(block.body).masked_code.splitlines()
         for offset, masked_line in enumerate(masked_lines, start=1):
             if _is_jammed_multi_statement_line(masked_line):

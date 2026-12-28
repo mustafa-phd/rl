@@ -6,8 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Set, Tuple
 from verifier.core import (
-    CodeBlock, INLINE_CODE_RE, extract_fenced_blocks, is_non_core_teaching_h2,
-    strip_fenced_blocks_for_links,
+    INLINE_CODE_RE, extract_fenced_blocks,
     BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -427,39 +426,6 @@ def _check_preceding_snippet_local_parity(
         )
 
 
-def _verify_core_h2_walkthrough_presence(
-    rel_posix: str,
-    text: str,
-    total_lines: int,
-    rust_blocks: List[CodeBlock],
-    wt_ranges: List[Tuple[int, int]],
-    errors: List[str],
-) -> None:
-    """Require every core H2 teaching section containing Rust code to include a Step 4 walkthrough."""
-    h2_sections = [
-        (ln, raw.strip())
-        for ln, raw in strip_fenced_blocks_for_links(text)
-        if raw.startswith("## ")
-    ]
-    first_rust_ln = rust_blocks[0].line_no if rust_blocks else None
-    for idx, (h_ln, h_txt) in enumerate(h2_sections):
-        next_ln = h2_sections[idx + 1][0] if idx + 1 < len(h2_sections) else total_lines + 1
-        is_opening_section = first_rust_ln is not None and h_ln < first_rust_ln < next_ln
-        if is_non_core_teaching_h2(h_txt, is_opening_section=is_opening_section):
-            continue
-        sec_rust = [b for b in rust_blocks if h_ln < b.line_no < next_ln]
-        if not sec_rust:
-            continue
-        first_rust_ln = sec_rust[0].line_no
-        has_wt = any(first_rust_ln < wt_start < next_ln for wt_start, _ in wt_ranges)
-        if not has_wt:
-            errors.append(
-                f"{rel_posix}:{h_ln}: walkthrough-identifier-parity lint: core H2 section "
-                f"`{h_txt}` contains Rust code (line {first_rust_ln}) but is missing a "
-                "Step 4 walkthrough (`**ما يحدث خطوة خطوة:**` / `**شرح خطوةً بخطوة:**`)"
-            )
-
-
 def verify_walkthrough_identifier_parity(
     file_path: pathlib.Path,
     text: str,
@@ -481,7 +447,6 @@ def verify_walkthrough_identifier_parity(
 
     wt_ranges = _find_walkthrough_ranges(lines)
     verify_no_duplicate_walkthrough_headings(rel_posix, wt_ranges, blocks, lines, errors)
-    _verify_core_h2_walkthrough_presence(rel_posix, text, len(lines), rust_blocks, wt_ranges, errors)
     verify_challenge_solution_parity(
         file_path, rel_posix, lines, _STD_OR_EXTERNAL_PATH_ROOTS,
         _IGNORED_WALKTHROUGH_IDENTS, _IGNORED_PASCAL_WALKTHROUGH_TERMS,

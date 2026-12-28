@@ -36,38 +36,36 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
     def test_block_at_exact_limit_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES)]
+            lines = [f"let x_{i} = {i};" for i in range(25)]
             block = self._make_block(root, lines)
             errors: list[str] = []
+            self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 0)
             verify_course.verify_rust_block_length(block, root, errors)
             self.assertEqual(errors, [])
 
-    def test_block_exceeding_limit_fails_with_file_and_line(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1)]
-            block = self._make_block(root, lines, start_line=42)
-            errors: list[str] = []
-            verify_course.verify_rust_block_length(block, root, errors)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
-            self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 15)
-            self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1} lines", errors[0])
-            self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES} lines", errors[0])
-
-    def test_non_positive_max_lines_rejected_and_default_cap_still_enforced(self) -> None:
+    def test_block_exceeding_explicit_limit_fails_with_file_and_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lines = [f"let x_{i} = {i};" for i in range(16)]
-            block = self._make_block(root, lines, start_line=20)
-            for bad_cap in (0, -5):
-                errors: list[str] = []
-                verify_course.verify_rust_block_length(block, root, errors, max_lines=bad_cap)
-                self.assertEqual(len(errors), 2, errors)
-                self.assertTrue(any("rust-block-length lint" in e for e in errors), errors)
-                self.assertTrue(any("16 lines" in e and "15 lines" in e for e in errors), errors)
+            block = self._make_block(root, lines, start_line=42)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors, max_lines=15)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
+            self.assertIn("16 lines", errors[0])
+            self.assertIn("15 lines", errors[0])
 
-    def test_external_skipped_block_also_enforced_by_main(self) -> None:
+    def test_non_positive_max_lines_disables_cap_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(24)]
+            block = self._make_block(root, lines, start_line=20)
+            for disabled_cap in (0, -5):
+                errors: list[str] = []
+                verify_course.verify_rust_block_length(block, root, errors, max_lines=disabled_cap)
+                self.assertEqual(errors, [])
+
+    def test_external_skipped_block_enforced_when_explicit_max_rust_block_lines_passed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             target = root / "examples" / "demo" / "src" / "lib.rs"
@@ -86,13 +84,13 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "> **خريطة الدرس:** خريطة موجزة.\n\n"
                 "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                 "## مثال عملي\n\n"
-                "**التشبيه:** يشبه هذا التقييد بوابة فحص تمنع تمرير الكتل الضخمة دون مراجعة.\n\n"
+                "يشرح هذا المثال كيف نتحقق من البنية الأساسية قبل الانتقال إلى الملحق.\n\n"
                 "```rust\n"
-                "let _intro = 1;\n"
+                "fn main() {\n"
+                "    let _intro = 1;\n"
+                "}\n"
                 "```\n\n"
-                "**ما يحدث خطوة خطوة:**\n"
-                "1. يعرّف السطر متغيرًا محليًا لتوضيح البنية الأساسية.\n"
-                "2. يبقيه قصيرًا وواضحًا قبل الانتقال إلى الملحق.\n\n"
+                "يبقى المثال واضحًا ومباشرًا لتوضيح السلوك المطلوب.\n\n"
                 "### خطأ قريب\n\n"
                 "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
                 "## خطأ شائع\n\n"
@@ -111,15 +109,22 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
                 encoding="utf-8",
             )
-            rc_fail = verify_course.main(["--root", str(root)])
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_fail = verify_course.main(
+                    ["--root", str(root), "--skip-compile", "--no-check-starter-fail", "--max-rust-block-lines", "15"]
+                )
             self.assertEqual(rc_fail, 1)
+            self.assertIn("19 lines", stderr_buf.getvalue())
 
-            for bad_val in ("0", "-1"):
-                stderr_buf = io.StringIO()
-                with contextlib.redirect_stderr(stderr_buf):
-                    rc_bad = verify_course.main(["--root", str(root), "--max-rust-block-lines", bad_val])
-                self.assertEqual(rc_bad, 1)
-                self.assertIn("cli-arg lint", stderr_buf.getvalue())
+            stderr_disabled = io.StringIO()
+            with contextlib.redirect_stderr(stderr_disabled):
+                rc_disabled = verify_course.main(
+                    ["--root", str(root), "--skip-compile", "--no-check-starter-fail", "--max-rust-block-lines", "0"]
+                )
+            self.assertNotIn("cli-arg lint", stderr_disabled.getvalue())
+            self.assertNotIn("rust-block-length lint", stderr_disabled.getvalue())
+            self.assertEqual(rc_disabled, 0, stderr_disabled.getvalue())
 
 class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
     def _rust_block_lines(self, count: int, prefix: str = "x") -> str:

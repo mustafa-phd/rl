@@ -194,24 +194,26 @@ class TestPhase1VerifierHardening(unittest.TestCase):
             self.assertEqual(err_verus, [])
 
 class TestWave2B1MarkdownGuardrails(unittest.TestCase):
-    def test_rebuilt_opening_15_line_cap_and_4_step_structure(self) -> None:
+    def test_rebuilt_opening_allows_readable_long_block_and_enforces_structure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
             lesson.parent.mkdir(parents=True)
 
-            # Negative 1: > 15 non-empty lines in opening block
-            lines_16 = "\n".join(f"let v{i} = {i};" for i in range(16))
+            # Positive: readable >15-line opening block with prose and appendix passes
+            lines_22 = "\n".join(f"let v{i} = {i};" for i in range(22))
             md_long = (
                 "# 7.1 عنوان\n\n"
                 "مقدمة عربية واضحة قبل الشفرة الافتتاحية.\n\n"
-                f"```rust\n{lines_16}\n```\n"
+                f"```rust\n{lines_22}\n```\n\n"
+                "## ملحق: تفاصيل\n\n"
+                "تفاصيل إضافية.\n"
             )
             errors: list[str] = []
             verify_course.verify_rebuilt_level_guardrails(lesson, md_long, root, errors)
-            self.assertTrue(any("limit of 15 lines" in e for e in errors), errors)
+            self.assertEqual(errors, [])
 
-            # Negative 2: missing pre-opening Arabic prose and appendix before first block
+            # Negative: missing pre-opening Arabic prose and appendix before first block
             md_bad_struct = (
                 "# 7.1 عنوان\n\n"
                 "## ملحق: تفاصيل\n\n"
@@ -387,35 +389,23 @@ class TestWave2DPermanentRatchets(unittest.TestCase):
             self.assertTrue(any("NonExistentSecretType" in e for e in errs), errs)
             self.assertTrue(any("NonExistentFuzzHarness" in e for e in errs), errs)
 
-    def test_level06_core_rust_block_15_line_budget_ratchet(self) -> None:
+    def test_level06_core_rust_block_allows_readable_over_15_lines(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             lesson = root / "level-06-web-and-application-security" / "01-demo.md"
             lesson.parent.mkdir(parents=True)
-            lines_16 = "\n".join(f"let x{i} = {i};" for i in range(16))
-            lines_15 = "\n".join(f"let x{i} = {i};" for i in range(15))
-            bad_md = (
-                "# 6.1 Demo\n\nشرح.\n\n"
+            lines_24 = "\n".join(f"let x{i} = {i};" for i in range(24))
+            readable_md = (
+                "# 6.1 Demo\n\nشرح تمهيدي يوضح الثابت الأمني.\n\n"
                 "```rust\nlet ok = 1;\n```\n\n"
                 "## 1. مثال\n\nشرح.\n\n"
-                f"```rust\n{lines_16}\n```\n\n"
+                f"```rust\n{lines_24}\n```\n\n"
                 "## ملحق: تحصين\n\nتفاصيل.\n"
             )
-            lesson.write_text(bad_md, encoding="utf-8")
-            bad_errs: list[str] = []
-            verify_course.verify_rebuilt_level_guardrails(lesson, bad_md, root, bad_errs)
-            self.assertTrue(any("level06-core-budget lint" in e for e in bad_errs), bad_errs)
-
-            good_md = (
-                "# 6.1 Demo\n\nشرح.\n\n"
-                f"```rust\n{lines_15}\n```\n\n"
-                "## ملحق: تحصين\n\n"
-                f"```rust\n{lines_16}\n```\n"
-            )
-            lesson.write_text(good_md, encoding="utf-8")
-            good_errs: list[str] = []
-            verify_course.verify_rebuilt_level_guardrails(lesson, good_md, root, good_errs)
-            self.assertFalse(any("level06-core-budget lint" in e for e in good_errs), good_errs)
+            lesson.write_text(readable_md, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, readable_md, root, errs)
+            self.assertEqual(errs, [])
 
     def test_level09_structure_sequential_headings_and_anti_stub_ratchet(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

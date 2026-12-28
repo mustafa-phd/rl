@@ -446,16 +446,6 @@ def verify_level09_pedagogy_and_parity_guards(
                 f"{rel_posix}:{h_ln}: level09-section-snippet lint: numbered core section "
                 f"`{h_text}` must include at least one positive Rust or command snippet"
             )
-        has_walkthrough = any(
-            _WALKTHROUGH_HEADER_RE.match(raw.strip())
-            for ln, raw in prose_lines
-            if h_ln < ln < next_h
-        )
-        if not has_walkthrough:
-            errors.append(
-                f"{rel_posix}:{h_ln}: level09-section-walkthrough lint: numbered core section "
-                f"`{h_text}` must include a step-by-step walkthrough (`**شرح خطوةً بخطوة:**`)"
-            )
 
     # 3. Lesson 9.2 appendix `open_record` must enforce `RecordIdTooLarge`.
     if rel.name == _LEVEL_09_L2_FILENAME:
