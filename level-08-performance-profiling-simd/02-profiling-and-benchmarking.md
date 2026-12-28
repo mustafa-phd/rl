@@ -33,7 +33,7 @@ fn main() {
 2. يمنع `black_box(total)` المحسّن من إسقاط الناتج باعتباره غير مستخدم، ثم يحسب `start.elapsed()` الزمن الفعلي ويطبع النتيجة `333383335000`.
 3. بعد ضمان قياس صادق، ننتقل إلى منهجية `TMA` لنعرف *لماذا* تبطؤ الحلقة على المعالج الفعلي.
 
-## 1. منهجية Top-Down (`TMA`): كيف يضيع وقت المعالج؟
+## 1. منهجية التحليل من الأعلى للأسفل (Top-Down — `TMA`): كيف يضيع وقت المعالج؟
 
 **المشكلة:** إذا أخبرك المحلّل أن دالةً ما تستهلك 70% من وقت المعالج، كيف تعرف هل السبب انتظار الذاكرة أم أخطاء التنبؤ بالتفرّع أم ازدحام وحدات الحساب؟
 
@@ -43,10 +43,10 @@ fn main() {
 
 | الفئة (`TMA Level 1`) | ماذا تعني في خط الأنابيب؟ | مؤشرات `perf` الكاشفة | العلاج العملي في Rust |
 | --- | --- | --- | --- |
-| **1. Retiring** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **المعالجة المتجهية (`SIMD`)** أو خوارزمية أفضل |
+| **1. الإتمام الفعّال (Retiring)** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **المعالجة المتجهية (`SIMD`)** أو خوارزمية أفضل |
 | **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
 | **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **التحسين الموجَّه بالملف الشخصي (`PGO`)** |
-| **4. Backend Bound** | الواجهة الخلفية مسدودة: **Memory Bound** (انتظار الذاكرة المخبأة أو `DRAM` أو **مخزن ترجمة العناوين `TLB`**) أو **Core Bound** | `IPC` منخفض (`< 1.0`) + ارتفاع إخفاقات **آخر مستوى تخزين مؤقت (`LLC`)** أو `dTLB` | لـ **Memory Bound**: هيكل المصفوفات (`SoA`) وتقليص الهياكل؛ لـ **Core Bound**: مجمّعات متعددة (`ILP`) |
+| **4. Backend Bound** | الواجهة الخلفية مسدودة: **Memory Bound** (انتظار الذاكرة المخبأة أو الذاكرة الرئيسية `DRAM` أو **مخزن ترجمة العناوين `TLB`**) أو **Core Bound** | `IPC` منخفض (`< 1.0`) + ارتفاع إخفاقات **آخر مستوى تخزين مؤقت (`LLC`)** أو `dTLB` | لـ **Memory Bound**: هيكل المصفوفات (`SoA`) وتقليص الهياكل؛ لـ **Core Bound**: مجمّعات متعددة (`ILP`) |
 
 تفرز الشجرة التالية كل خانة في خط أنابيب المعالج إلى فئات `Top-Down TMA` الأربع، ثم تُبيّن أين يقف حاجز `std::hint::black_box`:
 
@@ -387,7 +387,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 
 نفس الانضباط الإحصائي الذي نطبّقه لعزل ضوضاء القياس في `criterion` هو الأساس الذي تبني عليه أداة **`dudect`** (وحزمة `dudect-bencher` في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
 
-- **الآلية:** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
+- **الآلية:** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار ويلش الإحصائي (`Welch's t-test`)** بين التوزيعَين.
 - **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (`p < 0.001%`) وجود تسرّب توقيت يعتمد على السر بسبب تفرّع خفي أو إخفاق ذاكرة مخبأة أو تحويل LLVM لقناع إلى فرع. راجع [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 
 ### 8. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
@@ -408,7 +408,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 ---
 
 - قِس دائمًا بـ `--release` (أو `--profile profiling` مع `debug = true` و `force-frame-pointers=yes`) وثبّت التردد والنواة (`taskset`) على Linux قبل المقارنة.
-- طبّق **Top-Down (`TMA`)** عبر `perf stat` لتمييز **Bad Speculation** و **Frontend Bound** و **Backend (Memory/Core) Bound** بدل التخمين.
+- طبّق منهجية **التحليل من الأعلى للأسفل (`Top-Down` / `TMA`)** عبر `perf stat` لتمييز **التكهن الخاطئ (`Bad Speculation`)** و **اختناق الواجهة الأمامية (`Frontend Bound`)** و **اختناق الواجهة الخلفية (`Backend Bound`: الذاكرة أو النوى)** بدل التخمين.
 - افهم حدود التقاط **`FnMut`** لتجنب تعارض الاستعارة أو التخصيص داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
 
 **المصادر:** [Brendan Gregg — *Systems Performance (2nd ed.)*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، [Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*](https://ieeexplore.ieee.org/document/6844459)، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الذاكرة المخبأة، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)

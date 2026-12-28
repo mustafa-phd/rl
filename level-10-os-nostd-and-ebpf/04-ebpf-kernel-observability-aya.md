@@ -649,18 +649,20 @@ pub fn validate_l4(l4: &[u8], proto: u8, ethertype: u16, more_frags: bool) -> bo
             && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
         17 if l4.len() >= 8 && !BLOCKED_PORTS.contains(&port(l4)) => {
             let ulen = usize::from(u16::from_be_bytes([l4[4], l4[5]]));
-            if more_frags { ulen > l4.len() } else { (8..=l4.len()).contains(&ulen) }
+            if more_frags {
+                ulen > l4.len()
+            } else {
+                (8..=l4.len()).contains(&ulen)
+            }
         }
         1 | 58 => (proto == 1) == (ethertype == 0x0800) && l4.len() >= ICMP_MIN_HLEN,
         _ => false,
     }
 }
 ```
-
 **شرح خطوةً بخطوة:**
 1. تتحقّق `validate_l4` من طول `TCP` وحقل إزاحة البيانات (`6`)، ومن طول `UDP` بوعي `more_frags` (`17`)، وتفرض حظر `BLOCKED_PORTS = [23, 2323]` على البروتوكولَين معًا.
 2. تفرض لـ `ICMPv4` (`1`) و`ICMPv6` (`58`) مطابقة `EtherType` واكتمال `ICMP_MIN_HLEN = 8` بايتات وفق `RFC 792`/`4443`.
-
 ثانيًا، نكتب دالة تقشير `VLAN`/`QinQ` وفحص `ARP` (`inspect_l2_l4`) لإسقاط أي حزمة غير مطابقة بسياسة `Fail-Closed`:
 ```rust,lib
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]

@@ -155,10 +155,10 @@ pub fn roundtrip_hello() -> Result<(usize, String), prost::DecodeError> {
 
 | النمط | توقيع `.proto` | التدفق | الاستخدام العملي |
 | --- | --- | --- | --- |
-| **Unary** | `rpc GetItem(Req) returns (Res)` | طلب واحد ← استجابة واحدة | أغلب نداءات الاستعلام والتحديث |
+| **أحادي الاتجاه (Unary)** | `rpc GetItem(Req) returns (Res)` | طلب واحد ← استجابة واحدة | أغلب نداءات الاستعلام والتحديث |
 | **Server Streaming** | `rpc Watch(Req) returns (stream Event)` | طلب واحد ← تدفق استجابات | بث الأسعار، السجلات الحية، التصدير |
 | **Client Streaming** | `rpc Upload(stream Chunk) returns (Summary)` | تدفق طلبات ← استجابة واحدة | رفع ملفات أو قياسات مجمّعة |
-| **Bidirectional** | `rpc Chat(stream Msg) returns (stream Msg)` | تدفقان مستقلان متزامنان | المحادثة ومزامنة الحالة اللحظية |
+| **ثنائي الاتجاه (Bidirectional)** | `rpc Chat(stream Msg) returns (stream Msg)` | تدفقان مستقلان متزامنان | المحادثة ومزامنة الحالة اللحظية |
 
 **قاعدة ذهبية لتطور ملف `.proto` بمرور الزمن:** تذكّر أن `Protobuf` يعتمد على **أرقام الحقول** لا أسمائها. لذلك، إذا حذفت حقلًا قديمًا رقمه `4`، لا تُعِد استخدام الرقم `4` لحقل جديد أبدًا ولا تغيّر نوع حقل قائم؛ بل احجز الأرقام المحذوفة بسطر `reserved 4, 9 to 11;` حتى لا يقرأ عميل قديم بايتات الحقل الجديد بنوع خاطئ بصمت.
 
@@ -505,7 +505,7 @@ let _ = retry_once(NonCloneReq("pay".into()), |_| false); // E0277: `NonCloneReq
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق منظومة `tonic` + `tower` بين الخدمات الداخلية؟** لأن عقد `.proto` يمنع اختلاف الحقول وقت الترجمة، وترميز `Protobuf` أصغر وأسرع من `JSON`، وتوحيد `tower::Service` يسمح بكتابة طبقة وسيط واحدة وتشغيلها على `Axum` و `tonic` معًا.
-- **متى لا يكون `gRPC` الخام كافيًا؟** عندما يتصل **متصفح الويب** مباشرةً بالخدمة؛ لأن واجهات `fetch` في المتصفح لا تكشف تذييلات `HTTP/2` (`grpc-status`)، فتحتاج إما إلى واجهات **نقل الحالة التمثيلية (`REST`)** أو **`GraphQL`**، أو إلى جسر **`gRPC-Web`** المشروح في الملحق أدناه.
+- **متى لا يكون `gRPC` الخام كافيًا؟** عندما يتصل **متصفح الويب** مباشرةً بالخدمة؛ لأن واجهات `fetch` في المتصفح لا تكشف تذييلات `HTTP/2` (`grpc-status`)، فتحتاج إما إلى واجهات **نقل الحالة التمثيلية (`REST`)** أو **واجهات الاستعلام (`GraphQL`)**، أو إلى جسر **`gRPC-Web`** المشروح في الملحق أدناه.
 
 ## خطأ شائع
 
@@ -656,7 +656,7 @@ println!("{ok}");
 1. تفحص `dispatch` اسم المسار أولًا فترفض المسار المجهول برسالة ساكنة دون تخصيص، ثم تستدعي `verify_bearer` قبل الوصول إلى الخدمة.
 2. تثبت الاختبارات رفض المسار المجهول والطلب غير المصادَق وطباعة `owner=alice item=7` للطلب الصالح؛ وراجع الخادم الكامل في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs).
 
-- **مصادقة Bearer الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
+- **مصادقة الرمز الحامل (Bearer) الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
 - **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
 
 ---

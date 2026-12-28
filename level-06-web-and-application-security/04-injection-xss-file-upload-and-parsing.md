@@ -687,7 +687,7 @@ println!("sanitized: {sanitized}");
 ```
 
 استبدال محارف التحكم بمسافات يُبطل تزوير أسطر السجلات (`Log Forging`) ورموز ألوان الطرفية `ANSI`.
-- **فك التسلسل و`Prototype Pollution`:** لا يملك Rust سلسلة Prototype، لكن ارفض `__proto__` عبر `#[serde(deny_unknown_fields)]` لحماية واجهات JS، وقيّد حجم الجسم (`RequestBodyLimitLayer`) وعمق التداخل، واعتمد البدائل الثنائية المُصانة (`postcard`/`rkyv`/`borsh`).
+- **فك التسلسل وتلويث النماذج الأولية (`Prototype Pollution`):** لا يملك Rust سلسلة نماذج أولية (`Prototype`)، لكن ارفض `__proto__` عبر `#[serde(deny_unknown_fields)]` لحماية واجهات JS، وقيّد حجم الجسم (`RequestBodyLimitLayer`) وعمق التداخل، واعتمد البدائل الثنائية المُصانة (`postcard`/`rkyv`/`borsh`).
 
 ---
 

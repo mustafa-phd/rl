@@ -383,10 +383,10 @@ fn proc_macro_ui_diagnostics() {
 
 | النوع | الصيغة | أين يُعرَّف؟ | أبرز استخداماته |
 | --- | --- | --- | --- |
-| **Declarative (`macro_rules!`)** | `vec![1, 2]` / `policy!{...}` | في أي ملف داخل الحزمة | تقليل التكرار، تنفيذ `Trait` لعدة أنواع، بناء `DSLs` خفيفة |
+| **الماكروز التصريحية (Declarative — `macro_rules!`)** | `vec![1, 2]` / `policy!{...}` | في أي ملف داخل الحزمة | تقليل التكرار، تنفيذ `Trait` لعدة أنواع، بناء `DSLs` خفيفة |
 | **Derive Proc Macro** | `#[derive(TypeName, Debug)]` | حزمة `proc-macro = true` | توليد تنفيذ تلقائي لسمات أو دوال على `struct`/`enum` |
 | **Attribute Proc Macro** | `#[audit_call("auth")]` / `#[route("/health")]` | حزمة `proc-macro = true` | تحويل أو تغليف دالة أو هيكل كامل بسمة مخصصة |
-| **Function-Like Proc Macro** | `route_table! { GET "/health" => ok; }` | حزمة `proc-macro = true` | تحليل `DSL` معقّدة والتحقق منها وقت الترجمة |
+| **الماكرو الدالّي (Function-Like Proc Macro)** | `route_table! { GET "/health" => ok; }` | حزمة `proc-macro = true` | تحليل `DSL` معقّدة والتحقق منها وقت الترجمة |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

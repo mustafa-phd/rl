@@ -85,7 +85,7 @@ pub fn transfer(from: &Account, to: &Account, amount: u64) -> Result<(), &'stati
 
 **المراجعة المرجعية (`PR #2`):**
 - **`[Blocker]` جمود تزامن (`AB-BA Deadlock`) والتحويل للنفس (`Self-Deadlock`):** استدعاء `transfer(A, B, 10)` و`transfer(B, A, 5)` متزامنين يجمّد الخيطين، وكذلك `transfer(A, A, 10)`. الحل: رفض `from.id == to.id` ثم القفل بترتيب حتمي (`min(id)` أولًا).
-- **`[Blocker]` فيضان الجمع (`Integer Overflow`):** `*dst += amount` يسبب ذعرًا في Debug والتفافًا صامتًا في Release؛ استخدم `checked_add` قبل الخصم من المصدر.
+- **`[Blocker]` فيضان الجمع (`Integer Overflow`):** `*dst += amount` يسبب ذعرًا في وضع التنقيح (`Debug`) والتفافًا صامتًا في وضع الإطلاق (`Release`)؛ استخدم `checked_add` قبل الخصم من المصدر.
 
 ---
 

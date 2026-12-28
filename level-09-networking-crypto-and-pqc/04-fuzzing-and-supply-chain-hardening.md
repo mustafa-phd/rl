@@ -233,7 +233,7 @@ println!("{:?}", parse_tlv_fast(&[0x01, 200, 0xAA]));
 
 ## تحدي
 
-اكتب دالة `parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])>` محصّنة بـ `#![forbid(unsafe_code)]` تقرأ أول بايتين كطول `Big-Endian` (`u16`) وتقتطع الحمولة بسقف `1024` بايت دون `panic!`، وتحقّق من رفض عيّنتين من `fuzz/artifacts/`: مبتورة `[0x00, 0x05, 1, 2]` وزائدة `[0x04, 0x01, 0xFF]`.
+اكتب دالة `parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])>` محصّنة بـ `#![forbid(unsafe_code)]` تقرأ أول بايتين بترتيب البايت الأكبر أولًا (`Big-Endian`، من نوع `u16`) وتقتطع الحمولة بسقف `1024` بايت دون `panic!`، وتحقّق من رفض عيّنتين من `fuzz/artifacts/`: مبتورة `[0x00, 0x05, 1, 2]` وزائدة `[0x04, 0x01, 0xFF]`.
 
 <details>
 <summary>الحل المقترح</summary>

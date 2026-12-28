@@ -13,6 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from verifier.markdown_checks.arabic_glossary_registry import (
+    BANNED_GENERIC_GLOSS_STEMS,
     CACHE_LOANWORD_RE,
     COOKIE_CALQUE_RE,
     COOKIE_LOANWORD_RE,
@@ -694,6 +695,74 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             self.assertIn("level-99-missing/README.md", joined)
             self.assertIn("tracked term `LLVM` level_link", joined)
             self.assertIn("does not match sections[*].rows", joined)
+
+    def test_glossary_registry_parity_rejects_banned_generic_gloss_stems(self) -> None:
+        import json
+
+        expected_banned = {"ذاكر", "بايت", "واجه", "نظام", "مسار", "ملف"}
+        self.assertTrue(expected_banned.issubset(BANNED_GENERIC_GLOSS_STEMS))
+
+        # Live glossary manifest must not contain any banned generic stem.
+        for spec in TRACKED_GLOSSARY_TERMS:
+            for stem in spec.gloss_stems:
+                self.assertNotIn(
+                    normalize_arabic_diacritics(stem).strip(),
+                    BANNED_GENERIC_GLOSS_STEMS,
+                    f"Live glossary term `{spec.term}` uses banned generic stem `{stem}`",
+                )
+
+        # Synthetic glossary with banned stems must be rejected by parity check.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            level1 = root / "level-01-foundations" / "README.md"
+            level1.parent.mkdir(parents=True, exist_ok=True)
+            level1.write_text("# Level 1\n", encoding="utf-8")
+            manifest = {
+                "title": "# قاموس المصطلحات",
+                "subtitle": "مرجع المصطلحات التقنية.",
+                "usage_note": "استخدم هذا القاموس للمرجعية.",
+                "sections": [
+                    {
+                        "heading": "## القسم الأول",
+                        "rows": [
+                            {
+                                "display": "**DRAM**",
+                                "definition_ar": "ذاكرة الوصول العشوائي الديناميكية",
+                                "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                            },
+                            {
+                                "display": "**BPE**",
+                                "definition_ar": "ترميز أزواج البايتات",
+                                "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                            },
+                        ],
+                    }
+                ],
+                "footer_links": ["- [الصفحة الرئيسية](README.md)"],
+                "tracked_terms": [
+                    {
+                        "term": "DRAM",
+                        "gloss_stems": ["ذاكر"],
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                    {
+                        "term": "BPE",
+                        "gloss_stems": ["بايت"],
+                        "level_link": "[المستوى 1](level-01-foundations/README.md)",
+                    },
+                ],
+                "prose_acronym_exemptions": [],
+            }
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (root / "GLOSSARY.md").write_text(render_glossary_markdown(manifest), encoding="utf-8")
+            errors: list[str] = []
+            verify_glossary_registry_parity(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("`DRAM`", joined)
+            self.assertIn("`ذاكر`", joined)
+            self.assertIn("`BPE`", joined)
+            self.assertIn("`بايت`", joined)
+            self.assertIn("banned generic gloss_stem", joined)
 
 
 if __name__ == "__main__":

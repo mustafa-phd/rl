@@ -127,7 +127,7 @@ fn read_with_uring() -> std::io::Result<()> {
 | **`PID`** | شجرة العمليات (`PID 1`) | تمنع رؤية أو إرسال إشارات (`kill`) لعمليات المضيف |
 | **`NET`** | بطاقات الشبكة والمنافذ | تعزل الشبكة تمامًا حتى يُربط جسر/`veth` |
 | **`MNT`** | شجرة نقاط التركيب | أساس فصل جذر الحاوية عن المضيف عبر `pivot_root` |
-| **`IPC`** | الذاكرة المشتركة وطوابير التواصل بين العمليات | تمنع التنصّت على ذاكرة `System V` وواجهة `POSIX IPC` |
+| **`IPC`** | الذاكرة المشتركة وطوابير التواصل بين العمليات | تمنع التنصّت على ذاكرة `System V` ومعيار أنظمة يونكس للتواصل (`POSIX IPC`) |
 | **`UTS`** | اسم المضيف والنطاق | تعزل الهوية الشبكية للحاوية |
 | **`CGROUP`** | رؤية `/proc/self/cgroup` | تخفي بنية `Cgroups` للمضيف |
 | **`TIME`** | إزاحات `CLOCK_MONOTONIC` و`BOOTTIME` | تمنع كشف مدة تشغيل المضيف (منذ Linux 5.6؛ لا تغيّر `CLOCK_REALTIME`) |
@@ -250,12 +250,12 @@ println!("{}", in_flight.len());
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا ندمج الطبقات كلها معًا؟** `Namespaces` تخفي الموارد لكنها لا تمنع استنزاف الذاكرة أو المعالج؛ `Cgroups v2` تفرض السقوف لكنها لا تخفي شبكة المضيف؛ إسقاط `Capabilities` مع `PR_SET_NO_NEW_PRIVS` يمنع تصعيد الصلاحيات؛ و`seccomp`/`Landlock` يغلقان الاستدعاءات الخطرة.
-- **متى تتوقف الحاويات عن كفايتها؟** الحاويات تشترك في **نواة Linux واحدة**؛ أي ثغرة تصعيد صلاحيات في النواة (مثل ثغرة في `io_uring` أو `netfilter`) تكسر العزل. للأحمال متعددة المستأجرين غير الموثوقة تمامًا، أضف طبقة عزل عتادية عبر **MicroVM** (مثل Firecracker) أو **gVisor**.
+- **متى تتوقف الحاويات عن كفايتها؟** الحاويات تشترك في **نواة Linux واحدة**؛ أي ثغرة تصعيد صلاحيات في النواة (مثل ثغرة في `io_uring` أو `netfilter`) تكسر العزل. للأحمال متعددة المستأجرين غير الموثوقة تمامًا، أضف طبقة عزل عتادية عبر **MicroVM** (مثل Firecracker) أو نواة العزل في فضاء المستخدم (**gVisor**).
 
 ## خطأ شائع
 
 > **الخطأ:** إلغاء (`Drop`) عملية `io_uring` معلَّقة تعتمد على مرجع مكدس `&mut [u8]` مثل `epoll`، أو منح الحاوية `CAP_SYS_ADMIN` أو `chroot` ظنًا أنها «معزولة».
-> **التصحيح:** استخدم نموذج **Ownership-Passing** (`tokio-uring`) ولا تحرّر المخزن قبل استلام `CQE` الأصلي (حتى مع `IORING_OP_ASYNC_CANCEL`). وللعزل استخدم `pivot_root` داخل `MNT NS` مع إسقاط جميع `Capabilities` وتفعيل `PR_SET_NO_NEW_PRIVS` و`seccomp`.
+> **التصحيح:** استخدم نموذج **نقل الملكية المؤقت (Ownership-Passing)** (`tokio-uring`) ولا تحرّر المخزن قبل استلام `CQE` الأصلي (حتى مع `IORING_OP_ASYNC_CANCEL`). وللعزل استخدم `pivot_root` داخل `MNT NS` مع إسقاط جميع `Capabilities` وتفعيل `PR_SET_NO_NEW_PRIVS` و`seccomp`.
 
 ## توقّع النتيجة
 
@@ -342,11 +342,11 @@ echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
 unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 ```
 
-> **ملاحظة توزيعات Linux الحديثة (`AppArmor`):** في **Ubuntu 24.04+** يُقيّد `unshare --user` افتراضيًا عبر `kernel.apparmor_restrict_unprivileged_userns=1`، فيتطلب ملف تعريف AppArmor مناسبًا.
+> **ملاحظة توزيعات Linux الحديثة (`AppArmor`):** في **Ubuntu 24.04+** يُقيّد `unshare --user` افتراضيًا عبر `kernel.apparmor_restrict_unprivileged_userns=1`، فيتطلب ملف تعريف أمني لوحدة التحكم بالوصول الإلزامي (AppArmor) مناسبًا.
 
 | الطبقة | الآلية في نواة Linux | ماذا تعزل أو تقيّد؟ |
 | --- | --- | --- |
-| **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` + `Fixed Buffers` + استطلاع النواة (`SQPOLL`) | تقلّل تبديلات السياق بنموذج Proactor |
+| **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` + `Fixed Buffers` + استطلاع النواة (`SQPOLL`) | تقلّل تبديلات السياق بنموذج التنفيذ الاستباقي (`Proactor`) |
 | **`Namespaces` (8)** + `pivot_root` | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا وتمنع هروب `chroot` |
 | **`Cgroups v2`** | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة وFork Bombs وتفرض حصص CPU/IO |
 | **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |

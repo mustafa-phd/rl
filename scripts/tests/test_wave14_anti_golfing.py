@@ -227,6 +227,72 @@ class TestWave14AntiGolfingGuardrail(unittest.TestCase):
             self.assertEqual(len(explicit_errors), 1, explicit_errors)
             self.assertIn("16 lines", explicit_errors[0])
 
+    def test_flags_generalized_single_line_if_statements_including_verus_and_allows_expressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_cases = [
+                "fn bump(x: &mut u32) {\n    if *x < 10 { *x += 1; }\n}\n",
+                "fn set_flag(flag: &mut bool, v: bool) {\n    if v { *flag = true }\n}\n",
+                "fn push_if(out: &mut Vec<u8>, v: u8) {\n    if v > 0 { out.push(v); }\n}\n",
+                "fn loop_ctrl(n: u32) {\n    for i in 0..n {\n        if i == 5 { break; }\n    }\n}\n",
+                "verus! {\n    fn step(i: usize, n: usize, sum: &mut u64) {\n        if i < n { *sum = *sum + 1; }\n    }\n}\n",
+                "fn branch_assign(cond: bool, x: &mut u32) {\n    if cond { *x = 1; } else { *x = 2; }\n}\n",
+            ]
+            for snippet in bad_cases:
+                block = self._make_block(root, snippet)
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (snippet, errors))
+                self.assertIn("single-line `if` statement", errors[0], (snippet, errors))
+
+            ok_body = (
+                "fn clamp_port(port: u16) -> u16 {\n"
+                "    if port < 1024 { 1024 } else { port }\n"
+                "}\n"
+                "fn unwrap_or_zero(opt: Option<u32>) -> u32 {\n"
+                "    if let Some(x) = opt { x } else { 0 }\n"
+                "}\n"
+                "fn multi_line(x: &mut u32) {\n"
+                "    if *x < 10 {\n"
+                "        *x += 1;\n"
+                "    }\n"
+                "}\n"
+            )
+            ok_block = self._make_block(root, ok_body)
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_flags_chained_assert_and_debug_assert_with_three_or_more_conditions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_cases = [
+                ("assert!(a > 0 && b > 0 && c > 0);\n", "chained `assert!` combining 3 conditions"),
+                ("debug_assert!(ok && ready && !closed && len > 0);\n", "chained `debug_assert!` combining 4 conditions"),
+                ('assert!(a && b && c, "all must hold");\n', "chained `assert!` combining 3 conditions"),
+            ]
+            for snippet, expected_fragment in bad_cases:
+                block = self._make_block(root, snippet)
+                errors: list[str] = []
+                verify_course.verify_rust_block_line_length(block, root, errors)
+                self.assertEqual(len(errors), 1, (snippet, errors))
+                self.assertIn(expected_fragment, errors[0], (snippet, errors))
+
+            ok_body = (
+                "assert!(a > 0 && b > 0);\n"
+                "debug_assert!(ok && ready);\n"
+                'assert!(a && b, "a && b && c");\n'
+                "assert!(\n"
+                "    a > 0\n"
+                "        && b > 0\n"
+                "        && c > 0\n"
+                ");\n"
+            )
+            ok_block = self._make_block(root, ok_body)
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

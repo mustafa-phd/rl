@@ -242,7 +242,7 @@ corrupt_rodata(b"CONST");
 
 ## خطأ شائع
 
-> **الخطأ:** كتابة قناع Spectre بحساب `!((size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1))` دون `index |`، أو تمرير أعلام `-Z` على سلسلة أدوات `stable`.
+> **الخطأ:** كتابة قناع حماية التنفيذ التكهني (`Spectre`) بحساب `!((size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1))` دون `index |`، أو تمرير أعلام `-Z` على سلسلة أدوات `stable`.
 > **التصحيح:** حذف `index |` يُسقط الحماية تمامًا عند `index == usize::MAX` (لأن `size - 1 - usize::MAX == size` بموجب `MSB == 0` فيعطي `!0` بدل `0`!)؛ كما أن أعلام `-Z` حصرية لـ `nightly` بينما **التنفيذي المستقل عن الموضع (`PIE`)** و`NX` و**قفل الإزاحات للقراءة فقط (`Full RELRO`)** تعمل على `stable`.
 
 ## توقّع النتيجة
@@ -315,7 +315,7 @@ println!("ct_swap verified");
 - **سلامة تدفق التحكم (`CFI` / `KCFI`):** تتحقق من أن أهداف الاستدعاءات غير المباشرة دوال صالحة ومطابقة للتوقيع.
 - **دفاعات العتاد الحديثة (`Intel CET` و`ARM64 PAC/BTI` و`MTE`):** تفرض على `x86_64` أهداف قفز صالحة (`IBT`) ومكدس ظل عتاديًا (`SHSTK`)، وعلى `ARM64` توقيعًا تشفيريًا لعنوان العودة (`PAC`) وأهداف تفرّع (`BTI`)، بينما يوسم **`MTE`** كتل الذاكرة بوسم `4-بت` لكشف الاستخدام بعد التحرير.
 
-**حقيقة حرجة حول افتراضيات Linux و`std`:** يفعّل `rustc` على `x86_64-unknown-linux-gnu` دفاعات **`PIE`** و **`NX`** و **`Partial RELRO`** افتراضيًا بلا أي `RUSTFLAGS` (وقد تضيف توزيعتك `Full RELRO` عبر الرابط)، لكن نسخ `std` المبنية مسبقًا في `rustup` لا تتضمن أعلام Nightly العتادية، لذا تنقسم أعلام `-Z` إلى ثلاث فئات تجاه **`-Z build-std`** (مع `rust-src`):
+**حقيقة حرجة حول افتراضيات Linux و`std`:** يفعّل `rustc` على `x86_64-unknown-linux-gnu` دفاعات **`PIE`** و **`NX`** و **`Partial RELRO`** افتراضيًا بلا أي `RUSTFLAGS` (وقد تضيف توزيعتك `Full RELRO` عبر الرابط)، لكن نسخ `std` المبنية مسبقًا في `rustup` لا تتضمن أعلام القناة التجريبية الليلية (`Nightly`) العتادية، لذا تنقسم أعلام `-Z` إلى ثلاث فئات تجاه **`-Z build-std`** (مع `rust-src`):
 - **فئة (أ) — مغيِّرة للواجهة الثنائية (`ABI`) (إلزامي `-Z build-std` للترجمة):** `-Z retpoline`، `-Z sanitizer=cfi`، `-Z sanitizer=kcfi`، `-Z sanitizer=shadow-call-stack`، و`-Z branch-protection` (`ARM64 PAC+BTI`).
 - **فئة (ب) — تقاطع خصائص صيغة الملف التنفيذي (`ELF`) (إلزامي `-Z build-std` للتفعيل الفعلي):** `-Z cf-protection=full` (`Intel CET`) يترجم لكن الرابط يُسقط `IBT`/`SHSTK` من `.note.gnu.property` إن لم يُعَد بناء `std` (وأي ملفات C بـ `-fcf-protection=full`).
 - **فئة (ج) — محلية للحزمة (اختياري `-Z build-std`):** `-Z stack-protector` يعمل على حزمتك مباشرةً.
@@ -325,16 +325,16 @@ println!("ct_swap verified");
 | الآلية | القناة | العلم الدقيق (`RUSTFLAGS`) | الهجوم الذي توقفه | الكلفة التقريبية |
 | --- | --- | --- | --- | --- |
 | **`PIE` + `ASLR`** | **Stable** (افتراضي في Linux) | افتراضي (`-C relocation-model=pic` للتثبيت) | عناوين `.text`/هجمات البرمجة الموجّهة بالعودة (`ROP`) الثابتة | ~1–3% |
-| **`NX` / `DEP`** | **Stable** (افتراضي في Linux) | افتراضي (`-C link-arg=-Wl,-z,noexecstack`) | تنفيذ Shellcode على المكدس/الكومة | **0%** |
+| **`NX` / `DEP`** | **Stable** (افتراضي في Linux) | افتراضي (`-C link-arg=-Wl,-z,noexecstack`) | تنفيذ الشيفرة المحقونة (`Shellcode`) على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** (`Partial` افتراضي) | `-C link-arg=-Wl,-z,relro,-z,now` (لضمان `Full`) | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
-| **Stack-Clash Probing** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |
-| **`Retpoline`** (`x86_64`) | **Nightly** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | إفساد مخزن أهداف التفرّع (`BTB` — `Spectre v2`) على المعالجات القديمة | ~5–15% |
-| **`Stack Canaries`** | **Nightly** | `-Z stack-protector=strong` (أو `all`) | فيضان المكدس الخطي قبل `ret` | ~0.5–1% (`strong`) |
-| **Forward-Edge `CFI`** | **Nightly** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | اختطاف `Vtable` والمؤشرات (`JOP`/`COP`) | ~1–3% |
-| **Kernel `KCFI`** | **Nightly** | `-Z sanitizer=kcfi -C panic=abort` + `-Z build-std` | اختطاف الاستدعاءات غير المباشرة بلا تحسين وقت الربط (`LTO`) | ~1–2% |
-| **`Intel CET`** (`x86_64`) | **Nightly** | `-Z cf-protection=full` + `-Z build-std` (`IBT`+`SHSTK`) | `IBT` لـ JOP/COP؛ `SHSTK` لـ ROP (Linux 6.6+) | ~1–2% |
-| **`ARM64 PAC + BTI`** | **Nightly** | `-Z branch-protection=bti,pac-ret` + `-Z build-std` (`,leaf`, `,b-key`) | `BTI` لـ JOP/COP؛ `PAC` لتوقيع `x30` ضد ROP | ~1–3% |
-| **`Shadow Call Stack`** | **Nightly** | `-Z sanitizer=shadow-call-stack` + `-Z fixed-x18` (`AArch64`) | هجمات ROP عند غياب PAC العتادي | ~1–2% |
+| **فحص تصادم المكدّس (`Stack-Clash Probing`)** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |
+| **`Retpoline`** (`x86_64`) | **القناة الليلية (`Nightly`)** | `-Z retpoline` + `-Z build-std` (متعارض مع `SHSTK`) | إفساد مخزن أهداف التفرّع (`BTB` — `Spectre v2`) على المعالجات القديمة | ~5–15% |
+| **`Stack Canaries`** | **`Nightly`** | `-Z stack-protector=strong` (أو `all`) | فيضان المكدس الخطي قبل `ret` | ~0.5–1% (`strong`) |
+| **سلامة تدفق التحكم للأمام (`Forward-Edge CFI`)** | **`Nightly`** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | اختطاف `Vtable` والمؤشرات (`JOP`/`COP`) | ~1–3% |
+| **سلامة تدفق التحكم للنواة (`Kernel KCFI`)** | **`Nightly`** | `-Z sanitizer=kcfi -C panic=abort` + `-Z build-std` | اختطاف الاستدعاءات غير المباشرة بلا تحسين وقت الربط (`LTO`) | ~1–2% |
+| **`Intel CET`** (`x86_64`) | **`Nightly`** | `-Z cf-protection=full` + `-Z build-std` (`IBT`+`SHSTK`) | `IBT` لـ JOP/COP؛ `SHSTK` لـ ROP (Linux 6.6+) | ~1–2% |
+| **`ARM64 PAC + BTI`** | **`Nightly`** | `-Z branch-protection=bti,pac-ret` + `-Z build-std` (`,leaf`, `,b-key`) | `BTI` لـ JOP/COP؛ `PAC` لتوقيع `x30` ضد ROP | ~1–3% |
+| **`Shadow Call Stack`** | **`Nightly`** | `-Z sanitizer=shadow-call-stack` + `-Z fixed-x18` (`AArch64`) | هجمات ROP عند غياب PAC العتادي | ~1–2% |
 | **`ARM64 MTE`** | عتاد + نواة | `CONFIG_ARM64_MTE` + `PR_SET_TAGGED_ADDR_CTRL` | كشف **الاستخدام بعد التحرير (`UAF`)** وتجاوز المخزن بوسم `4-بت` | منخفضة (`async`) |
 
 ### 3. فروق معمارية حاسمة: `CFI` مقابل `KCFI`، وتعارض `Retpoline` مع `Intel CET`
@@ -342,7 +342,7 @@ println!("ct_swap verified");
 - **`CFI` مقابل `KCFI`:** يبني `CFI` جداول قفز مركزية وقت الربط عبر **LTO** كامل (يلزم `-C embed-bitcode=yes` لأن Cargo يمرّر `no` افتراضيًا، مع `--target` لعزل `build.rs`)؛ بينما يضع `KCFI` وسم تجزئة `32-bit` قبل مقدمة كل دالة بلا LTO (لكنه يشترط `-C panic=abort`)، لذا هو المعيار في `Rust-for-Linux`.
 - **خيارات `ARM64 PAC`:** افتراضيًا توقّع `pac-ret` الدوال غير الورقية بـ `A-Key`؛ وإضافة `leaf` تشمل الورقية، و`b-key` تستخدم `B-Key`.
 - **التعارض الحتمي بين `-Z retpoline` و`Intel CET` (`SHSTK`):** تحوّل `Retpoline` الاستدعاء غير المباشر إلى `thunk` يكتب الهدف الفعلي فوق عنوان العودة على المكدس (`movq %r11, (%rsp)`) ثم ينفّذ `retq`. تحت مكدس الظل العتادي (`CONFIG_X86_USER_SHADOW_STACK`)، يكتشف المعالج عدم التطابق ويرفع `#CP` فتموت العملية بـ **خطأ التجزئة (`SIGSEGV`)**.
-- **فخّ الترجمة الصامت والقاعدة العملية:** يقبل `rustc` دمج `-Z cf-protection=full -Z retpoline` **بصمت (`exit 0`)** دون تحذير! المعالجات الداعمة لـ CET (`Intel Tiger Lake+` و`AMD Zen 3+`) تعتمد عتاد **`eIBRS`/`AutoIBRS`** ضد Spectre v2 بدل Retpoline؛ احصر `-Z retpoline` في المعالجات القديمة فقط (وتجنّب `-C target-feature=+retpoline*`).
+- **فخّ الترجمة الصامت والقاعدة العملية:** يقبل `rustc` دمج `-Z cf-protection=full -Z retpoline` **بصمت (`exit 0`)** دون تحذير! المعالجات الداعمة لـ CET (`Intel Tiger Lake+` و`AMD Zen 3+`) تعتمد عتاد **`eIBRS`/`AutoIBRS`** ضد Spectre v2 بدل تقنية القفز العكسي العازل (`Retpoline`)؛ احصر `-Z retpoline` في المعالجات القديمة فقط (وتجنّب `-C target-feature=+retpoline*`).
 - **`Partial` مقابل `Full RELRO`:** يترك `Partial RELRO` قسم `.got.plt` قابلًا للكتابة للربط الكسول؛ أما `Full RELRO` (`-Wl,-z,relro,-z,now`) فيغلق `.got` و`.got.plt` للقراءة فقط قبل `main()`.
 
 ### 4. أوامر البناء والتحقق الثنائي (`readelf`, `objdump`, `checksec`)

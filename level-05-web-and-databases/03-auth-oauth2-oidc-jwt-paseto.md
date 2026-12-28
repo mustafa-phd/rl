@@ -424,7 +424,7 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 
 | الحالة | الأسلوب الأنسب | السبب الرئيسي |
 | --- | --- | --- |
-| تطبيق ويب تقليدي (تصيير خادمي `SSR` — *Server-Side Rendering*) | جلسة خادمية في `HttpOnly; Secure; SameSite` Cookie | إلغاء فوري وحجم صغير بلا تسريب في `localStorage` |
+| تطبيق ويب تقليدي (تصيير خادمي `SSR` — *Server-Side Rendering*) | جلسة خادمية في ملف تعريف ارتباط (`Cookie`) بسمات `HttpOnly; Secure; SameSite` | إلغاء فوري وحجم صغير بلا تسريب في `localStorage` |
 | تسجيل دخول موحّد (`SSO` — *Single Sign-On*) مع مزوّد خارجي | `OAuth 2.0 + PKCE (S256)` + `OIDC` (`JWT` مثبَّت) | معيار قياسي مدعوم من جميع مزوّدي الهوية |
 | رموز داخلية بين خدماتك (`First-Party`) | `PASETO v4` (`v4.local` / `v4.public`) | صفر ثغرات مرونة خوارزميات + ربط `Implicit Assertion` |
 | تكامل أعمال وشركاء (`B2B` — *Business-to-Business* / `CLI`) | مفاتيح API ببصمة `MAC-First` وتدوير بلا توقف | بساطة للعميل مع حصر النطاقات وسهولة الإلغاء |
@@ -441,7 +441,7 @@ assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300)
 ## خطأ شائع
 
 - **الخطأ:** الوثوق بحقل `alg` القادم داخل ترويسة `JWT`، أو تخزين `Refresh Token` طويل العمر في `localStorage` المكشوف لهجمات **البرمجة النصية عبر المواقع (`XSS` — Cross-Site Scripting)**، أو استخدام وقت ثابت قديم بدل `SystemTime::now()`، أو تجاهل `PKCE` في العملاء الخادميين.
-- **التصحيح:** ثبّت الخوارزمية على الخادم (`Algorithm::EdDSA`)، احفظ `Refresh Token` في `HttpOnly; Secure; SameSite=Lax` Cookie مع تدوير وكشف إعادة الاستخدام، استخدم ساعة النظام الحقيقية، وافرض `PKCE S256` على جميع العملاء.
+- **التصحيح:** ثبّت الخوارزمية على الخادم (`Algorithm::EdDSA`)، احفظ `Refresh Token` في ملف تعريف ارتباط (`Cookie`) بسمات `HttpOnly; Secure; SameSite=Lax` مع تدوير وكشف إعادة الاستخدام، استخدم ساعة النظام الحقيقية، وافرض `PKCE S256` على جميع العملاء.
 
 ## توقّع النتيجة
 

@@ -691,7 +691,7 @@ fn protocol_smuggling_guards_reject_h1_and_h2_desync() {
 
 ---
 
-- اهزم **`SSRF` و`DNS Rebinding`** بنمط **Resolve-Once + فحص `IpAddr` (شاملًا `is_multicast()` و`to_ipv4_mapped` ورفض `CGNAT`/`6to4`/`Teredo`/`0x`) + تثبيت `SocketAddr`** وتعطيل `Redirects` وتفعيل **`IMDSv2`**.
+- اهزم **`SSRF` و`DNS Rebinding`** بنمط **الحل لمرة واحدة (Resolve-Once) + فحص `IpAddr` (شاملًا `is_multicast()` و`to_ipv4_mapped` ورفض `CGNAT`/`6to4`/`Teredo`/`0x`) + تثبيت `SocketAddr`** وتعطيل `Redirects` وتفعيل **`IMDSv2`**.
 - أغلق **تهريب الطلبات** برفض اجتماع `CL` و`TE` وفحص `!size_hex.is_empty() && size_hex.bytes().all(|b| b.is_ascii_hexdigit())` قبل `usize::from_str_radix` لمنع فخّ `+4`، واعتماد **`HTTP/2`/`HTTP/3` من الطرف إلى الطرف**.
 
 **المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)، [PortSwigger SSRF & Request Smuggling Labs](https://portswigger.net/web-security/all-labs)، [RFC 9112 — HTTP/1.1](https://datatracker.ietf.org/doc/html/rfc9112)، [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113)، [RFC 9114 — HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114)، [`docs.rs/hyper`](https://docs.rs/hyper/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) | **الدليل:** [دليل المستوى](./README.md)

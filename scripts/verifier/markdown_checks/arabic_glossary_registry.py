@@ -329,7 +329,7 @@ PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
         "KiB",
         "MiB",
         "GiB",
-        # Proper-noun platforms, databases, tools, and identity standards
+        # Proper-noun platforms, databases, tools, certifications, and identity standards
         "PostgreSQL",
         "OpenID",
         "GitHub",
@@ -337,6 +337,7 @@ PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
         "RustCrypto",
         "PortSwigger",
         "libFuzzer",
+        "CompTIA",
         # English acronym-expansion fragments whose acronyms are tracked in glossary.json
         "Cross-Site",
         "Server-Side",
@@ -346,6 +347,109 @@ PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
         "Pre-Authentication",
         "Row-Level",
         "Type-Length-Value",
+        "Work-Stealing",
+    }
+)
+
+# Generic single-word Arabic stems banned from `glossary.json` `tracked_terms[*].gloss_stems`
+# because they match ordinary surrounding Arabic prose and false-pass bare English terms.
+BANNED_GENERIC_GLOSS_STEMS: frozenset[str] = frozenset(
+    {
+        "ذاكر",
+        "بايت",
+        "واجه",
+        "نظام",
+        "مسار",
+        "ملف",
+    }
+)
+
+# Strictly bounded allowlist of standalone capitalized single-word English tokens permitted
+# in prose without a glossary.json entry, grouped with a short rationale per category.
+PROSE_SINGLE_WORD_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        # Programming languages, operating systems, hardware/browser vendors, and file formats
+        "Rust",
+        "Linux",
+        "Unix",
+        "Python",
+        "Intel",
+        "Chromium",
+        "Unicode",
+        "Markdown",
+        "Ethernet",
+        # Core Rust ecosystem tools, runtimes, web/db crates, and formal verification provers
+        "Cargo",
+        "Clippy",
+        "Tokio",
+        "Axum",
+        "Turso",
+        "Kani",
+        "Verus",
+        "Creusot",
+        "Prusti",
+        "Ghidra",
+        "Landlock",
+        "Rustlings",
+        "Seccomp",
+        "Protobuf",
+        "Docker",
+        "Kubernetes",
+        "Prometheus",
+        "Ubuntu",
+        "Google",
+        "Vimeo",
+        "Excel",
+        "Harvard",
+        "Bluetooth",
+        "Shor",
+        "Grover",
+        "Merkle",
+        # Course navigation, edition, and locked-README structural labels
+        "Edition",
+        "Principal",
+        "Workspace",
+        "Profiles",
+        "Async",
+        "Heap",
+        "Stack",
+        "Cache",
+        "Debug",
+        "Noise",
+        "Safety",
+        "Validity",
+        "Borrows",
+        "Provenance",
+        "Turbofish",
+        "Typestate",
+        "Syscall",
+        "Syscalls",
+        "Mock",
+        "Mocking",
+        "Fixtures",
+        "Oracle",
+        "Roundtrip",
+        "Idempotence",
+        "Profiling",
+        "Sanitizers",
+        "Webhooks",
+        "Stateless",
+        "Graphemes",
+        "Blocking",
+        "Generics",
+        "Affine",
+        "Bidi",
+        "Corpus",
+        "Deadlocks",
+        "Elision",
+        "Endianness",
+        "Executors",
+        "Ghost",
+        "Guide",
+        "Migrations",
+        "Shrinking",
+        "Spinlock",
+        "Statements",
     }
 )
 
