@@ -353,6 +353,7 @@ println!("CorsCredentialsMode policy verified");
 ```rust
 fn is_cors_origin_allowed(origin: &str) -> bool {
     const ALLOWED: [&str; 2] = ["https://app.example.com", "https://admin.example.com"];
+    // مقارنة حرفية تامة فقط — لا عكس ديناميكي، لا null، لا ends_with
     ALLOWED.contains(&origin)
 }
 
@@ -368,7 +369,7 @@ for candidate in [
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع `true` فقط لـ **`https://app.example.com`** و`false` للثلاثة الباقية (`null` و`app.example.com.evil.com` و`evilapp.example.com`)؛ لأن الحارس يعتمد **مقارنة حرفية تامة فقط** بقائمة سماح مغلقة (بلا عكس ديناميكي للأصل، وبلا قبول لـ `null` أو `ends_with`/`starts_with` التي كانت ستسمح بسرقة بيانات المستخدم عبر `CORS`).
+سيطبع `true` فقط لـ **`https://app.example.com`** و`false` للثلاثة الباقية (`null` و`app.example.com.evil.com` و`evilapp.example.com`). لو استُخدم `ends_with` أو `starts_with` لسُمِح بسرقة بيانات المستخدم عبر `CORS`!
 </details>
 
 ## تحدي

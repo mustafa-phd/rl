@@ -393,7 +393,7 @@ fn hardened_router() -> Router {
 
 ```rust
 fn safe_prealloc(declared_len: usize) -> Vec<u8> {
-    const MAX_INITIAL_CAP: usize = 64 * 1024;
+    const MAX_INITIAL_CAP: usize = 64 * 1024; // 64 KiB حد أقصى للتخصيص المسبق
     Vec::with_capacity(declared_len.min(MAX_INITIAL_CAP))
 }
 let v = safe_prealloc(usize::MAX);
@@ -402,7 +402,7 @@ println!("allocated_cap={}", v.capacity());
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`allocated_cap=65536`** (`64 KiB` كحد أقصى للتخصيص المسبق) بدل انهيار فوري بـ `OOM`؛ تقييد السعة الأولية بـ `min(MAX_INITIAL_CAP)` يجبر البيانات على التدفّق التدريجي.
+سيطبع **`allocated_cap=65536`** بدل انهيار فوري بـ `OOM`؛ تقييد السعة الأولية بـ `min(MAX_INITIAL_CAP)` يجبر البيانات على التدفّق التدريجي.
 </details>
 
 ## تحدي
