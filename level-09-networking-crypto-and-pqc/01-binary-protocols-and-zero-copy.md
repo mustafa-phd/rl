@@ -515,7 +515,9 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max: usize) -> Result<Option<Bytes>,
 
 في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
 
-وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`) لرفض كل الاستدعاءات اللاحقة بـ `DecodeErr::Poisoned`. نبدأ ببناء `PoisonableBuffer` الذي يفرّغ المخزن ويمرّر خطأ السبب الصريح عبر `poison`:
+وبعد أي خطأ قاتل (إصدار غير مدعوم، أعلام محجوزة غير صالحة، حمولة تتجاوز السقف، أو تجاوز `8` إطارات فارغة متتالية)، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `DecodeError::Poisoned` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) (بينما يكتفي مثال `finish` المبسّط أدناه بإرجاع `Err("poisoned")`).
+
+لتمثيل هذا السلوك في مثال مركَّز، نبدأ ببناء `PoisonableBuffer` الذي يفرّغ المخزن `buf` ويثبّت حالة `DecoderState::Poisoned` مع تمرير خطأ السبب عبر `poison`:
 
 ```rust,lib
 pub enum DecoderState {

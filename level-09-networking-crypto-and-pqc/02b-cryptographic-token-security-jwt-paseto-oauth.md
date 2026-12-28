@@ -367,14 +367,15 @@ println!("frame_aad_envelope len={}", m1.len());
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs)]
 use jsonwebtoken::{errors::{Error, ErrorKind}, Header};
-pub fn validate_eddsa_header(hdr: &Header, is_safe_kid: fn(&str) -> bool) -> Result<(), Error> {
+pub fn validate_eddsa_header(hdr: &Header) -> Result<(), Error> {
     let typ_ok = hdr.typ.as_deref()
         .map(|t| t.split_once('/').filter(|(p, _)| p.eq_ignore_ascii_case("application"))
             .map_or(t, |(_, r)| r))
         .is_some_and(|t| t.eq_ignore_ascii_case("at+jwt"));
-    let ok = hdr.jku.is_none() && hdr.jwk.is_none() && hdr.x5u.is_none()
-        && hdr.x5c.is_none() && typ_ok && hdr.kid.as_deref().is_none_or(is_safe_kid);
-    if !ok {
+    let kid_ok = hdr.kid.as_deref().is_none_or(|k| !k.is_empty() && k.len() <= 64
+        && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    if hdr.jku.is_some() || hdr.jwk.is_some() || hdr.x5u.is_some() || hdr.x5c.is_some()
+        || !typ_ok || !kid_ok {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(())
@@ -383,9 +384,9 @@ pub fn validate_eddsa_header(hdr: &Header, is_safe_kid: fn(&str) -> bool) -> Res
 
 **شرح خطوةً بخطوة:**
 1. تطبّع `validate_eddsa_header` حقل `typ` بإزالة بادئة `application/` بلا حساسية لحالة أحرف `ASCII` (`eq_ignore_ascii_case`) فتقبل `"APPLICATION/at+jwt"` وتفرض مطابقة `at+jwt` وفق `RFC 9068 §2.1`.
-2. ترفض الدالة وجود `jku`/`jwk`/`x5u`/`x5c` وتتحقّق من سلامة `kid` عبر القائمة البيضاء `is_safe_kid`.
+2. ترفض الدالة وجود `jku`/`jwk`/`x5u`/`x5c` وتتحقّق عبر `kid_ok` من أن معرّف `kid` عند وجوده غير فارغ وطوله ضمن `64` محرفًا من أحرف `ASCII` الأبجدية الرقمية أو `-` أو `_` فقط، ثم تعيد `InvalidToken` عند إخفاق أي شرط.
 
-ثم نثبّت الخوارزمية والمُصدِر والجمهور وبوابات الزمن الصارمة (`leeway <= 30s` و`iat < exp` و`nbf < exp` وسقف عمر الرمز الأقصى `900s`) بتمرير `validate_eddsa_header` مباشرةً:
+بعد فحص الترويسة، نعرّف هيكل المطالبات الزمنية `Claims` بحقول `iat` و`exp` و`nbf` من النوع `u64` مع اشتقاق `Clone` و`Copy` و`serde::Deserialize` لتمثيل نافذة صلاحية الرمز بصفر تخصيص كومة قبل تمريره إلى مرحلة التحقق:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع rust_crypto أو aws_lc_rs) و serde (derive)]
@@ -401,7 +402,7 @@ pub struct Claims {
 1. يصرّح `Claims` بالحقول الزمنية الثلاثة (`iat`، `exp`، `nbf`) بأعداد `u64` ثابتة الحجم لتمثيل الطوابع الزمنية بالثواني دون سلاسل نصية.
 2. يشتق الهيكل `Clone` و`Copy` مع `serde::Deserialize` حتى يُنسخ بعد التحقق بصفر تخصيص كومة.
 
-ثم نضبط `Validation::new(Algorithm::EdDSA)` بمطالبات إلزامية صارمة ونتحقّق من نافذة صلاحية `Claims` قبل القبول:
+أخيرًا، تجمع الدالة `verify_eddsa_jwt` كل القيود في مسار تحقق واحد: تثبّت الخوارزمية عبر `Validation::new(Algorithm::EdDSA)` مع هامش `leeway = 15` والمُصدِر والجمهور والمطالبات الإلزامية، ثم تمرّر الترويسة المفكوكة مباشرةً إلى `validate_eddsa_header` وتفرض بوابات الزمن الصارمة (`iat < exp` و`nbf < exp` وسقف عمر الرمز الأقصى `900` ثانية):
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+) و serde]

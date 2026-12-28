@@ -473,8 +473,8 @@ impl NonceSequence {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` العدّادين غير السريين (`emitted` و `max_messages`).
-2. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا عبر `DEFAULT_MAX_MESSAGES`) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح، وإلا يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) أو `AeadError::NonceOverflow` عند استنفاد العدّاد.
+1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد السري الداخلي `counter` تلقائيًا عند الإتلاف، بينما تستثني `#[zeroize(skip)]` حقل العدّاد غير السري `emitted` وحده، في حين يُمرَّر سقف الرسائل `max_messages` كمعامل لدالة `next_nonce` بدل تخزينه داخل الهيكل.
+2. قبل إصدار أي قيمة جديدة، تفحص `next_nonce` شرط `self.emitted >= max_messages` فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح عند بلوغ السقف (الذي يبلغ افتراضيًا `1 << 23` عبر `DEFAULT_MAX_MESSAGES` في الحزمة المرافقة)، وإلا تستدعي `self.counter.next_nonce()` فتزيد `self.emitted` وتعيد قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) أو `AeadError::NonceOverflow` عند استنفاد العدّاد.
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
