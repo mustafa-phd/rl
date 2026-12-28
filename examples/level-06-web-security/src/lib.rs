@@ -3,7 +3,7 @@
 //! التطبيق العملي المرجعي للمستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (الدروس 6.1–6.7).
 //!
 //! حزمة محصَّنة بـ `#![forbid(unsafe_code)]` ومصمَّمة بلا أي `panic!` على المدخلات غير الموثوقة،
-//! وتغطي ستة محاور دفاعية متكاملة:
+//! وتغطي سبعة محاور دفاعية متكاملة:
 //!
 //! - [`auth`] (الدرس 6.1): تطبيع البريد `CanonicalEmail`، مدقّق ترويسة JWT الصارم ضد `alg: none`
 //!   و `kid` traversal و `jku`/`x5u` غير الموثوق، آلة حالة `Typestate` لـ `MFA` (`Unauthenticated` ->
@@ -17,6 +17,8 @@
 //!   بنمط `selector + hashed validator` وتدوير فوري وكشف سرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
 //! - [`access`] (الدرس 6.2): عزل المستأجرين `TenantScoped<T>` ضد BOLA/IDOR، غلاف `Secret<T>`
 //!   يحجب الأسرار في `Debug`/`Display` ويصفّرها عند الإسقاط، تعقيم حقن صيغ CSV، وسقف ترقيم الصفحات.
+//! - [`policy`] (الدرس 6.2ب): محرّك سياسات التفويض بالرفض الافتراضي (`RbacPolicy`، `evaluate_abac` مع
+//!   `SubjectAttributes` المغلّف، و`RebacGraph` ثنائي الطور ومقاوم للدورات بحدّ عمق صارم وشاهد `PolicyDecision`).
 //! - [`csrf`] (الدرس 6.3): رموز Double-Submit Cookie موقّعة بـ HMAC-SHA256 ومربوطة بالجلسة،
 //!   التحقق من `Fetch Metadata`، قائمة سماح صارمة لـ `Origin`/`Referer` و `CORS`، فرض
 //!   `Content-Type: application/json`، وترويسات الحماية ضد Clickjacking.

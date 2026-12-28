@@ -138,11 +138,10 @@ impl CanonicalSubjectId {
             return Err(SubjectIdError::InvalidCharacters);
         }
         let (issuer, subject) = trimmed.split_once('#').ok_or(SubjectIdError::MissingSeparator)?;
-        let valid_issuer = (1..=128).contains(&issuer.len())
-            && !issuer.contains("..")
-            && !issuer.ends_with('/')
-            && issuer.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b));
-        if !valid_issuer {
+        if !(1..=128).contains(&issuer.len()) || issuer.contains("..") || issuer.ends_with('/') {
+            return Err(SubjectIdError::InvalidIssuer);
+        }
+        if !issuer.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b)) {
             return Err(SubjectIdError::InvalidIssuer);
         }
         let valid_subject = (1..=192).contains(&subject.len())

@@ -54,20 +54,20 @@ curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
-
 async fn safe_login_redirect(headers: HeaderMap) -> Result<String, StatusCode> {
     let next_path = headers.get("x-next-path").and_then(|v| v.to_str().ok()).unwrap_or("");
     let lower = next_path.to_ascii_lowercase();
-    let forbidden_encodings = [
-        "%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f",
-    ];
-    let is_unsafe = !next_path.starts_with('/')
-        || next_path.starts_with("//")
-        || next_path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || forbidden_encodings.iter().any(|enc| lower.contains(enc));
-    if is_unsafe { Err(StatusCode::BAD_REQUEST) } else { Ok(format!("Location: {next_path}")) }
+    let forbidden = ["%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f"];
+    if !next_path.starts_with('/') || next_path.starts_with("//") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if next_path.chars().any(|ch| ch == '\\' || ch.is_control())
+        || forbidden.iter().any(|enc| lower.contains(enc))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(format!("Location: {next_path}"))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/login-next", get(safe_login_redirect));
@@ -103,16 +103,16 @@ fn build_reset_link(reset_code: &str) -> Option<String> {
 
 fn safe_redirect_path(next_path: &str) -> Option<&str> {
     let lower = next_path.to_ascii_lowercase();
-    let forbidden_encodings = [
-        "%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f",
-    ];
-    let is_safe = next_path.starts_with('/')
-        && !next_path.starts_with("//")
-        && !next_path.chars().any(|ch| ch == '\\' || ch.is_control())
-        && !forbidden_encodings
-            .iter()
-            .any(|encoded| lower.contains(encoded));
-    is_safe.then_some(next_path)
+    let forbidden = ["%5c", "%2f", "%25", "%00", "%09", "%0a", "%0b", "%0c", "%0d", "%7f"];
+    if !next_path.starts_with('/') || next_path.starts_with("//") {
+        return None;
+    }
+    if next_path.chars().any(|ch| ch == '\\' || ch.is_control())
+        || forbidden.iter().any(|encoded| lower.contains(encoded))
+    {
+        return None;
+    }
+    Some(next_path)
 }
 
 assert_eq!(
@@ -127,9 +127,7 @@ assert!(safe_redirect_path("/%0d%0aSet-Cookie:a=b").is_none());
 ```
 
 بناء رابط الاستعادة من ثابت `CANONICAL_BASE_URL` يقطع حقن ترويسة `Host` من جذوره، مهما أرسل المهاجم في ترويسات الطلب.
-
 كما يرفض `safe_redirect_path` ترميزات `%5c` و`%00` و`%0a` و`%0b` و`%0c` و`%0d` و`%25` و`%7f` قبل إعادة التوجيه، فيمنع التصيّد وحقن محرفي إرجاع السطر (`CRLF`).
-
 بذلك نضمن بقاء المستخدم داخل نطاق التطبيق الأصلي بعد تسجيل الدخول.
 
 ### خطأ قريب (`Near-Miss`): فحص `Open Redirect` سطحي يتجاهل `%5c`
@@ -154,13 +152,13 @@ assert!(
 
 ```rust
 fn safe_path_segment(segment: &str) -> Option<&str> {
-    let valid = !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && segment
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
-    valid.then_some(segment)
+    if segment.is_empty() || segment == "." || segment == ".." {
+        return None;
+    }
+    if !segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    Some(segment)
 }
 
 fn encode_query_param(value: &str) -> String {
@@ -602,7 +600,10 @@ fn safe_relative_redirect(
         }
         current = decoded;
     }
-    if current.contains('%') { None } else { Some(next_path) }
+    if current.contains('%') {
+        return None;
+    }
+    Some(next_path)
 }
 fn decode_percent_once(input: &str) -> Option<(String, bool)> {
     let bytes = input.as_bytes();

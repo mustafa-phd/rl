@@ -51,7 +51,6 @@ curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::{HeaderMap, StatusCode, header}, routing::get};
-
 async fn safe_account_page(headers: HeaderMap) -> Result<(HeaderMap, &'static str), StatusCode> {
     if headers.contains_key("x-forwarded-host") || headers.contains_key("x-original-url") {
         return Err(StatusCode::BAD_REQUEST);
@@ -60,7 +59,6 @@ async fn safe_account_page(headers: HeaderMap) -> Result<(HeaderMap, &'static st
     response_headers.insert(header::CACHE_CONTROL, "no-store, private".parse().unwrap());
     Ok((response_headers, "<p>Account: sara@example.com</p>"))
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/account", get(safe_account_page));
@@ -74,7 +72,6 @@ async fn main() -> std::io::Result<()> {
 # 1) نفس محاولة تسميم الذاكرة المخبأة تُرفَض الآن:
 curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 # HTTP/1.1 400 Bad Request
-
 # 2) طلب نظيف يحصل على ترويسة منع التخزين الصارمة:
 curl -i http://127.0.0.1:3000/account
 # HTTP/1.1 200 OK
@@ -95,9 +92,7 @@ enum CacheEntryError {
 }
 
 fn check_cache_entry(
-    method: &str,
-    body_len: usize,
-    headers: &[(&str, &str)],
+    method: &str, body_len: usize, headers: &[(&str, &str)],
 ) -> Result<(), CacheEntryError> {
     if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
         return Err(CacheEntryError::NonCacheableMethod);
@@ -111,7 +106,10 @@ fn check_cache_entry(
             "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host"
         )
     });
-    if has_unkeyed { Err(CacheEntryError::UnkeyedHeader) } else { Ok(()) }
+    if has_unkeyed {
+        return Err(CacheEntryError::UnkeyedHeader);
+    }
+    Ok(())
 }
 assert!(check_cache_entry("GET", 0, &[]).is_ok());
 assert!(check_cache_entry("GET", 12, &[]).is_err());
@@ -673,8 +671,10 @@ fn split_quoted_csv(raw_header: &str) -> Result<Vec<String>, CacheControlParseEr
             current.push(char::from(byte));
         }
     }
-    let unterminated = CacheControlParseError::UnterminatedQuote;
-    if in_quotes || escaped { Err(unterminated) } else { Ok(directives) }
+    if in_quotes || escaped {
+        return Err(CacheControlParseError::UnterminatedQuote);
+    }
+    Ok(directives)
 }
 let parsed = split_quoted_csv(r#"no-cache="X-Foo, no-store", private"#).unwrap();
 assert_eq!(parsed, vec![r#"no-cache="X-Foo, no-store""#, "private"]);
@@ -687,7 +687,7 @@ assert_eq!(bad_cc, Err(CacheControlParseError::UnterminatedQuote));
 ### 3. تدافع الذاكرة المخبأة (`Cache Stampede`) وبنية وحدات التخزين في الحزمة المرجعية
 
 - **تدافع الذاكرة المخبأة (`Cache Stampede`) و`Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`)، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
-- **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)`، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
+- **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` (وراجع مخزن التكافؤ الموحّد في [`ttl-store/src/keyed/idempotency.rs`](../examples/ttl-store/src/keyed/idempotency.rs))، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
 - **تنظيم وحدات التخزين في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs):**
   - [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) و[`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs): تجميع المفتاح وتطبيع المسار.
   - [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) و[`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs): تطبيع الاستعلام وفحص `CacheVisibility` و`validate_cache_response_headers`.

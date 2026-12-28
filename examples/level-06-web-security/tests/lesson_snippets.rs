@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
+//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.2ب، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,6 +85,8 @@ mod h2_and_webhook_parity;
 mod hardening_guards;
 #[path = "lesson_snippets/live_extra_snippets.rs"]
 mod live_extra_snippets;
+#[path = "lesson_snippets/policy_rebac_parity.rs"]
+mod policy_rebac_parity;
 #[path = "lesson_snippets/protocol_and_media_parity.rs"]
 mod protocol_and_media_parity;
 #[path = "lesson_snippets/redteam_l65_parity.rs"]

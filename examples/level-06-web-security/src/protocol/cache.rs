@@ -31,7 +31,7 @@ pub enum CacheError {
 }
 
 /// وصف طلب HTTP لبناء مفتاح تخزين مؤقت معياري محصَّن.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CacheKeyRequest<'a> {
     pub method: &'a str,
     pub scheme: &'a str,

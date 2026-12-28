@@ -36,6 +36,8 @@ pub enum PolicyError {
     ResourceLocked,
     #[error("relationship graph traversal exceeded maximum depth")]
     GraphDepthExceeded,
+    #[error("subject identifiers must be non-zero")]
+    InvalidSubject,
     #[error("access denied by default policy")]
     DeniedByDefault,
 }
@@ -50,6 +52,7 @@ impl PolicyError {
             | Self::MfaRequired
             | Self::ResourceLocked
             | Self::GraphDepthExceeded
+            | Self::InvalidSubject
             | Self::DeniedByDefault => 403,
         }
     }
@@ -148,14 +151,70 @@ pub enum Action {
     Delete,
 }
 
-/// سمات الفاعل (Subject) في نموذج ABAC.
+/// سمات الفاعل (Subject) في نموذج ABAC بحقول خاصة لا تُبنى إلا عبر [`SubjectAttributes::try_new`].
+///
+/// محاولة بناء [`SubjectAttributes`] مباشرةً من خارج الوحدة تفشل وقت الترجمة:
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::policy::{Classification, PolicyRole, SubjectAttributes};
+///
+/// let _forged = SubjectAttributes {
+///     user_id: 1,
+///     tenant_id: 1,
+///     role: PolicyRole::Admin,
+///     clearance: Classification::Restricted,
+///     mfa_verified: true,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubjectAttributes {
-    pub user_id: u64,
-    pub tenant_id: u64,
-    pub role: PolicyRole,
-    pub clearance: Classification,
-    pub mfa_verified: bool,
+    user_id: u64,
+    tenant_id: u64,
+    role: PolicyRole,
+    clearance: Classification,
+    mfa_verified: bool,
+}
+
+impl SubjectAttributes {
+    /// ينشئ سمات فاعل مُتحقَّق منها بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
+    pub const fn try_new(
+        user_id: u64,
+        tenant_id: u64,
+        role: PolicyRole,
+        clearance: Classification,
+        mfa_verified: bool,
+    ) -> Result<Self, PolicyError> {
+        if user_id == 0 || tenant_id == 0 {
+            return Err(PolicyError::InvalidSubject);
+        }
+        Ok(Self {
+            user_id,
+            tenant_id,
+            role,
+            clearance,
+            mfa_verified,
+        })
+    }
+
+    pub const fn user_id(&self) -> u64 {
+        self.user_id
+    }
+
+    pub const fn tenant_id(&self) -> u64 {
+        self.tenant_id
+    }
+
+    pub const fn role(&self) -> PolicyRole {
+        self.role
+    }
+
+    pub const fn clearance(&self) -> Classification {
+        self.clearance
+    }
+
+    pub const fn mfa_verified(&self) -> bool {
+        self.mfa_verified
+    }
 }
 
 /// سمات المورد (Resource) في نموذج ABAC.
@@ -303,15 +362,15 @@ impl RebacGraph {
     /// يتحقق مما إذا كان `subject` يملك العلاقة `required` على `object` مباشرةً أو عبر
     /// عضوية المجموعات (`MemberOf`) أو تسلسل المجلدات (`ParentOf`) بعمق لا يتجاوز `max_depth`.
     ///
-    /// يفشل بـ [`PolicyError::GraphDepthExceeded`] إذا تعذّر إثبات الوصول ضمن الحد `max_depth`
-    /// مع بقاء حواف غير مستكشفة، ويقاوم الدورات عبر مجموعة `visited`.
+    /// يعيد [`PolicyDecision`] عند ثبوت الصلاحية، أو [`PolicyError::GraphDepthExceeded`] إذا
+    /// بقيت حواف غير مستكشفة تجاوزت `max_depth`، أو [`PolicyError::DeniedByDefault`] عند عدم وجود مسار.
     pub fn check_access(
         &self,
         subject: EntityRef,
         required: Relation,
         object: EntityRef,
         max_depth: usize,
-    ) -> Result<bool, PolicyError> {
+    ) -> Result<PolicyDecision, PolicyError> {
         let mut reachable_principals = HashSet::new();
         let mut queue = VecDeque::new();
         reachable_principals.insert(subject);
@@ -319,17 +378,19 @@ impl RebacGraph {
 
         let mut hit_depth_limit = false;
 
-        // 1) توسيع المجموعات التي ينتمي إليها الفاعل عبر علاقات MemberOf (بعمق محدود)
+        // 1) توسيع المجموعات التي ينتمي إليها الفاعل عبر علاقات MemberOf (فحص الزيارة قبل حدّ العمق)
         while let Some((current, depth)) = queue.pop_front() {
             for tuple in &self.tuples {
                 if tuple.subject == current && tuple.relation == Relation::MemberOf {
+                    if reachable_principals.contains(&tuple.object) {
+                        continue;
+                    }
                     if depth >= max_depth {
                         hit_depth_limit = true;
                         continue;
                     }
-                    if reachable_principals.insert(tuple.object) {
-                        queue.push_back((tuple.object, depth + 1));
-                    }
+                    reachable_principals.insert(tuple.object);
+                    queue.push_back((tuple.object, depth + 1));
                 }
             }
         }
@@ -346,19 +407,21 @@ impl RebacGraph {
                     && reachable_principals.contains(&tuple.subject)
                     && tuple.relation.satisfies(required)
                 {
-                    return Ok(true);
+                    return Ok(PolicyDecision::allow());
                 }
             }
 
             for tuple in &self.tuples {
                 if tuple.object == current_obj && tuple.relation == Relation::ParentOf {
+                    if visited_objects.contains(&tuple.subject) {
+                        continue;
+                    }
                     if depth >= max_depth {
                         hit_depth_limit = true;
                         continue;
                     }
-                    if visited_objects.insert(tuple.subject) {
-                        obj_queue.push_back((tuple.subject, depth + 1));
-                    }
+                    visited_objects.insert(tuple.subject);
+                    obj_queue.push_back((tuple.subject, depth + 1));
                 }
             }
         }
@@ -366,159 +429,6 @@ impl RebacGraph {
         if hit_depth_limit {
             return Err(PolicyError::GraphDepthExceeded);
         }
-        Ok(false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rbac_enforces_least_privilege_and_deny_by_default() {
-        assert!(RbacPolicy::authorize(PolicyRole::Viewer, Capability::ReadDocument).is_ok());
-        assert_eq!(
-            RbacPolicy::authorize(PolicyRole::Viewer, Capability::CreateDocument),
-            Err(PolicyError::MissingCapability)
-        );
-        assert!(
-            RbacPolicy::authorize(PolicyRole::Contributor, Capability::EditOwnDocument).is_ok()
-        );
-        assert_eq!(
-            RbacPolicy::authorize(PolicyRole::Contributor, Capability::ApproveDocument),
-            Err(PolicyError::MissingCapability)
-        );
-        assert!(RbacPolicy::authorize(PolicyRole::Reviewer, Capability::ApproveDocument).is_ok());
-        assert_eq!(
-            RbacPolicy::authorize(PolicyRole::Reviewer, Capability::DeleteDocument),
-            Err(PolicyError::MissingCapability)
-        );
-        assert!(RbacPolicy::authorize(PolicyRole::Admin, Capability::DeleteDocument).is_ok());
-    }
-
-    #[test]
-    fn abac_enforces_tenant_isolation_clearance_mfa_lock_and_environment() {
-        let env_corp = EnvironmentAttributes {
-            is_business_hours: true,
-            from_corporate_network: true,
-        };
-        let env_off_hours = EnvironmentAttributes {
-            is_business_hours: false,
-            from_corporate_network: false,
-        };
-
-        let owner = SubjectAttributes {
-            user_id: 7,
-            tenant_id: 10,
-            role: PolicyRole::Contributor,
-            clearance: Classification::Confidential,
-            mfa_verified: true,
-        };
-        let doc = ResourceAttributes {
-            resource_id: 100,
-            tenant_id: 10,
-            owner_id: 7,
-            classification: Classification::Confidential,
-            locked: false,
-        };
-
-        assert!(
-            evaluate_abac(&owner, &doc, Action::Write, &env_corp)
-                .unwrap()
-                .is_allowed()
-        );
-
-        // Cross-tenant access must fail with CrossTenantDenied (HTTP 404).
-        let foreign_admin = SubjectAttributes {
-            tenant_id: 99,
-            role: PolicyRole::Admin,
-            clearance: Classification::Restricted,
-            ..owner
-        };
-        let err = evaluate_abac(&foreign_admin, &doc, Action::Read, &env_corp).unwrap_err();
-        assert_eq!(err, PolicyError::CrossTenantDenied);
-        assert_eq!(err.http_status_code(), 404);
-
-        // Missing MFA on Confidential resource is rejected.
-        let no_mfa = SubjectAttributes {
-            mfa_verified: false,
-            ..owner
-        };
-        assert_eq!(
-            evaluate_abac(&no_mfa, &doc, Action::Read, &env_corp),
-            Err(PolicyError::MfaRequired)
-        );
-
-        // Locked resource blocks non-Admin writes.
-        let locked_doc = ResourceAttributes {
-            locked: true,
-            ..doc
-        };
-        assert_eq!(
-            evaluate_abac(&owner, &locked_doc, Action::Write, &env_corp),
-            Err(PolicyError::ResourceLocked)
-        );
-
-        // Restricted write outside business hours / corporate network is denied.
-        let restricted_doc = ResourceAttributes {
-            classification: Classification::Restricted,
-            ..doc
-        };
-        let admin = SubjectAttributes {
-            role: PolicyRole::Admin,
-            clearance: Classification::Restricted,
-            ..owner
-        };
-        assert_eq!(
-            evaluate_abac(&admin, &restricted_doc, Action::Delete, &env_off_hours),
-            Err(PolicyError::DeniedByDefault)
-        );
-        assert!(evaluate_abac(&admin, &restricted_doc, Action::Delete, &env_corp).is_ok());
-    }
-
-    #[test]
-    fn rebac_resolves_transitive_groups_and_folders_and_halts_on_cycles_or_depth() {
-        let alice = EntityRef::new("user", 1);
-        let bob = EntityRef::new("user", 2);
-        let team_eng = EntityRef::new("group", 10);
-        let org_core = EntityRef::new("group", 20);
-        let folder_root = EntityRef::new("folder", 100);
-        let folder_sub = EntityRef::new("folder", 101);
-        let doc = EntityRef::new("doc", 500);
-
-        let mut graph = RebacGraph::new();
-        graph.add_tuple(alice, Relation::MemberOf, team_eng);
-        graph.add_tuple(team_eng, Relation::MemberOf, org_core);
-        // Intentional group cycle to verify cycle-safe traversal
-        graph.add_tuple(org_core, Relation::MemberOf, team_eng);
-        graph.add_tuple(org_core, Relation::Editor, folder_root);
-        graph.add_tuple(folder_root, Relation::ParentOf, folder_sub);
-        graph.add_tuple(folder_sub, Relation::ParentOf, doc);
-
-        // Alice inherits Editor (and therefore Viewer) on doc, but NOT Owner.
-        assert_eq!(
-            graph.check_access(alice, Relation::Editor, doc, DEFAULT_MAX_TRAVERSAL_DEPTH),
-            Ok(true)
-        );
-        assert_eq!(
-            graph.check_access(alice, Relation::Viewer, doc, DEFAULT_MAX_TRAVERSAL_DEPTH),
-            Ok(true)
-        );
-        assert_eq!(
-            graph.check_access(alice, Relation::Owner, doc, DEFAULT_MAX_TRAVERSAL_DEPTH),
-            Ok(false)
-        );
-
-        // Bob has no relationship to doc.
-        assert_eq!(
-            graph.check_access(bob, Relation::Viewer, doc, DEFAULT_MAX_TRAVERSAL_DEPTH),
-            Ok(false)
-        );
-
-        // Too-shallow max_depth fails closed with GraphDepthExceeded.
-        assert_eq!(
-            graph.check_access(alice, Relation::Viewer, doc, 1),
-            Err(PolicyError::GraphDepthExceeded)
-        );
+        Err(PolicyError::DeniedByDefault)
     }
 }

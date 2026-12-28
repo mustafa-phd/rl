@@ -33,6 +33,31 @@ fn main() {
         )
         .with_replacements(&[("fn extract_actor(", "pub(crate) fn extract_actor(")]),
         SnippetSpec::new(
+            "l62b_delete_deployment_safe",
+            "02b-rbac-abac-rebac-and-policy-engines.md",
+            &[
+                "struct VerifiedPrincipal",
+                "async fn delete_deployment_safe(",
+            ],
+        )
+        .with_strip_tokio_main()
+        .with_replacements(&[
+            ("const TOKEN_DOMAIN", "pub(crate) const TOKEN_DOMAIN"),
+            ("struct AuthState {", "pub(crate) struct AuthState {"),
+            (
+                "struct VerifiedPrincipal {",
+                "pub(crate) struct VerifiedPrincipal {",
+            ),
+            (
+                "signing_key: [u8; 32],",
+                "pub(crate) signing_key: [u8; 32],",
+            ),
+            (
+                "async fn delete_deployment_safe(",
+                "pub(crate) async fn delete_deployment_safe(",
+            ),
+        ]),
+        SnippetSpec::new(
             "l63_transfer_funds",
             "03-csrf-clickjacking-cors-and-cswsh.md",
             &["const ALLOWED_ORIGIN", "async fn transfer_funds("],

@@ -2,7 +2,7 @@
 
 //! مثال تنفيذي شامل للمستوى 6: بوابة أمن تطبيقات ويب متعددة الطبقات بلغة Rust.
 //!
-//! يوضح الدمج العملي للوحدات الست (`auth`, `modern_auth`, `access`, `csrf`, `injection`, `protocol`)
+//! يوضح الدمج العملي للوحدات السبع (`auth`, `modern_auth`, `access`, `policy`, `csrf`, `injection`, `protocol`)
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
 use ed25519_dalek::{Signer, SigningKey};
@@ -26,6 +26,11 @@ use level_06_web_security::modern_auth::{
     AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, PasskeySyncState, RecoveryService,
     RememberMeStore, StoredPasskey, TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
     build_authenticator_data, compute_rp_id_hash,
+};
+use level_06_web_security::policy::{
+    Action as PolicyAction, Capability, Classification, DEFAULT_MAX_TRAVERSAL_DEPTH, EntityRef,
+    EnvironmentAttributes, PolicyRole, RbacPolicy, RebacGraph, Relation, ResourceAttributes,
+    SubjectAttributes, evaluate_abac,
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
@@ -177,6 +182,63 @@ fn demo_access_control() -> DemoResult {
     Ok(())
 }
 
+fn demo_policy_and_rebac() -> DemoResult {
+    // 2b) RBAC, ABAC & Two-Phase ReBAC Policy Engine (6.2b)
+    let rbac_decision = RbacPolicy::authorize(PolicyRole::Reviewer, Capability::ApproveDocument)?;
+    assert!(rbac_decision.is_allowed());
+    assert!(RbacPolicy::authorize(PolicyRole::Viewer, Capability::DeleteDocument).is_err());
+
+    let subject = SubjectAttributes::try_new(
+        7,
+        10,
+        PolicyRole::Contributor,
+        Classification::Confidential,
+        true,
+    )?;
+    let resource = ResourceAttributes {
+        resource_id: 100,
+        tenant_id: 10,
+        owner_id: 7,
+        classification: Classification::Confidential,
+        locked: false,
+    };
+    let env = EnvironmentAttributes {
+        is_business_hours: true,
+        from_corporate_network: true,
+    };
+    let abac_decision = evaluate_abac(&subject, &resource, PolicyAction::Write, &env)?;
+    assert!(abac_decision.is_allowed());
+
+    let nadia = EntityRef::new("user", 1);
+    let team_core = EntityRef::new("group", 10);
+    let folder_sec = EntityRef::new("folder", 100);
+    let doc_plan = EntityRef::new("doc", 500);
+    let mut graph = RebacGraph::new();
+    graph.add_tuple(nadia, Relation::MemberOf, team_core);
+    graph.add_tuple(team_core, Relation::Viewer, folder_sec);
+    graph.add_tuple(folder_sec, Relation::ParentOf, doc_plan);
+    let rebac_decision = graph.check_access(
+        nadia,
+        Relation::Viewer,
+        doc_plan,
+        DEFAULT_MAX_TRAVERSAL_DEPTH,
+    )?;
+    assert!(rebac_decision.is_allowed());
+    assert!(
+        graph
+            .check_access(
+                nadia,
+                Relation::Editor,
+                doc_plan,
+                DEFAULT_MAX_TRAVERSAL_DEPTH
+            )
+            .is_err()
+    );
+
+    println!("2b) Policy: rbac=OK, abac_write=OK, rebac_viewer=OK (Editor=DENIED)");
+    Ok(())
+}
+
 fn demo_csrf_and_headers(session_id: &str) -> DemoResult {
     // 3) Deep CSRF, Fetch Metadata, Origin & Clickjacking Headers (6.3)
     let csrf = CsrfTokenManager::try_new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec())?;
@@ -310,6 +372,7 @@ fn main() -> DemoResult {
     let session_id = demo_auth_and_identity()?;
     demo_modern_auth(&session_id)?;
     demo_access_control()?;
+    demo_policy_and_rebac()?;
     demo_csrf_and_headers(&session_id)?;
     demo_injection_and_uploads()?;
     demo_protocol_and_concurrency()?;
