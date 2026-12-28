@@ -81,28 +81,28 @@ pub fn sanitize_demo() -> String {
 3. **تجاهل اسم الملف القادم من العميل:** توليد اسم عشوائي جديد (`upload_<random_id>.<ext>`) وتخزين الاسم الأصلي كبيانات وصفية فقط في قاعدة البيانات.
 4. **عزل التخزين:** حفظ الملف خارج مجلد الشيفرة التنفيذية ومنع تنفيذ الملفات عليه.
 
-```rust,lib
-pub const MAX_UPLOAD: usize = 2 * 1024 * 1024;
-pub fn validate_upload(ct: &str, b: &[u8], id: &str) -> Result<String, &'static str> {
-    if b.is_empty() || b.len() > MAX_UPLOAD {
-        return Err("invalid size");
+```rust
+const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+fn validate_upload(ct: &str, bytes: &[u8], id: &str) -> Result<String, &'static str> {
+    match bytes {
+        [] => Err("invalid size"),
+        _ if bytes.len() > MAX_UPLOAD_BYTES => Err("invalid size"),
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] if ct == "image/png" => {
+            Ok(format!("uploads/{id}.png"))
+        }
+        [0xFF, 0xD8, 0xFF, ..] if ct == "image/jpeg" => Ok(format!("uploads/{id}.jpg")),
+        _ => Err("unknown magic bytes"),
     }
-    let (want_ct, ext) = match b {
-        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => ("image/png", "png"),
-        [0xFF, 0xD8, 0xFF, ..] => ("image/jpeg", "jpg"),
-        _ => return Err("unknown magic bytes"),
-    };
-    if ct != want_ct {
-        return Err("content-type mismatch");
-    }
-    Ok(format!("uploads/{id}.{ext}"))
 }
+let png = b"\x89PNG\r\n\x1a\nbody";
+assert_eq!(validate_upload("image/png", png, "9f8e7d6c"), Ok("uploads/9f8e7d6c.png".into()));
+assert_eq!(validate_upload("image/png", b"<svg>", "11aa"), Err("unknown magic bytes"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `validate_upload` الملف الفارغ أو الذي يتجاوز `MAX_UPLOAD_BYTES` قبل فحص محتواه.
-2. تفحص البايتات السحرية الفعلية لتحديد نوع الصورة (`PNG` أو `JPEG`) ثم تطابقه مع ترويسة `Content-Type`، فترفض ملف `<svg>` المتنكّر بهيئة `image/png`.
-3. تبني مسار التخزين من معرّف عشوائي يولّده الخادم وامتداد مُثبَّت (`uploads/9f8e7d6c.png`) دون لمس اسم الملف الذي أرسله المستخدم.
+1. ترفض `validate_upload` الشريحة الفارغة أو التي تتجاوز السقف `MAX_UPLOAD_BYTES` بخطأ `"invalid size"` قبل فحص محتوى البايتات.
+2. تطابق البايتات السحرية الفعلية لصورة `PNG` أو `JPEG` مع ترويسة `ct` (`Content-Type`)، فيُرفض ملف `<svg>` المتنكّر بهيئة `image/png` بخطأ `"unknown magic bytes"`.
+3. تبني المسار الآمن `uploads/9f8e7d6c.png` من المعرّف العشوائي `id` وامتداد مُثبَّت يحدّده الخادم دون لمس اسم الملف القادم من العميل، وتؤكد جملتا `assert_eq!` كلتا الحالتين.
 
 ---
 

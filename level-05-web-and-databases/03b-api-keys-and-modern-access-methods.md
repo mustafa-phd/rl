@@ -340,31 +340,57 @@ assert_eq!(extract_and_redact_bearer("Bearer sk_a\tb", "sk"), Err("whitespace in
 
 ### تغليف المخزن محدود السعة (`MiniVault`) خلف دوال `issue` و`revoke` و`prune_expired`
 
-لحماية سقف الذاكرة ودورة حياة المفاتيح من أي تعديل مباشر على الخريطة الداخلية، نُغلق الحقل `records` داخل وحدة `mod vault` فلا تتبدّل الحالة إلا عبر دوال الواجهة العامة:
+**المشكلة:** إذا بقيت خريطة المفاتيح `records` مكشوفةً كحقل عام، يستطيع أي مستدعٍ الإدراج فيها مباشرةً وتجاوز سقف الذاكرة، مما يعرّض الخادم لهجوم استنزاف الذاكرة (`OOM`).
 
-أولًا، نُغلق الخريطة الداخلية داخل وحدة `mod vault` بحيث ترفض `issue` أي إصدار يتجاوز سقف `max` بخطأ `CapErr`:
+**التشبيه:** تغليف المخزن داخل وحدة `mod vault` يشبه **خزنة بنك لا تُفتح إلا عبر أمين الصندوق**: لا يمكنك حشر أوراق إضافية داخل الدرج بيدك مباشرةً، بل تسلّم الطلب لأمين الصندوق الذي يتحقق من السعة المتبقية أولًا؛ وحدود التشبيه أن الخزنة الحقيقية تطبّق أيضًا تقليم المفاتيح المنتهية (`prune_expired`) وتصفير الذاكرة عند الإسقاط.
+
+أولًا، نُغلق حقلي `max` و`records` داخل وحدة `pub mod vault` فلا تنشأ البنية `MiniVault` ولا يُفحص توفّر المساحة فيها إلا عبر دوالها العامة:
 
 ```rust,lib
 pub mod vault {
-    pub struct CapErr;
-    pub struct MiniVault(usize, std::collections::HashMap<&'static str, Option<u64>>);
+    use std::collections::HashMap;
+    pub struct MiniVault {
+        max: usize,
+        records: HashMap<&'static str, Option<u64>>,
+    }
     impl MiniVault {
         pub fn with_capacity(max: usize) -> Self {
-            Self(max, Default::default())
+            Self { max, records: HashMap::new() }
         }
-        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
-            if self.1.len() >= self.0 { Err(CapErr) } else {
-                self.1.insert(id, exp);
-                Ok(())
-            }
+        pub fn has_room(&self) -> bool {
+            self.records.len() < self.max
         }
     }
 }
 ```
 
-**ما يحدث خطوة خطوة:**
-1. يُبقي `mod vault` حقول `MiniVault` خاصةً داخل الوحدة، فلا يمكن لأي شيفرة خارجية الإدراج المباشر وتجاوز سقف الذاكرة `max`.
-2. تقبل `issue` المفتاح الأول `k01` ثم ترفض الثاني عند بلوغ السقف بخطأ `CapErr` دون تخصيص غير محدود.
+**شرح خطوةً بخطوة:**
+1. يُبقي `pub mod vault` الحقلين `max` و`records` خاصَّين داخل الوحدة، فلا يمكن لأي شيفرة خارجها تعديل الخريطة الداخلية مباشرةً.
+2. تنشئ `with_capacity` مخزنًا بسقف `max`، وتفحص `has_room` ما إذا كان عدد السجلات أقل من السقف المسموح.
+
+والآن نضيف خطأ السعة `CapErr` ودالة الإصدار `issue` على `MiniVault<const MAX: usize>` ونختبر قبول المفتاح الأول `k01` ورفض المفتاح الثاني `k02` عند بلوغ السقف:
+
+```rust
+mod vault {
+    pub struct CapErr;
+    #[derive(Default)]
+    pub struct MiniVault<const MAX: usize>(std::collections::HashMap<&'static str, Option<u64>>);
+    impl<const MAX: usize> MiniVault<MAX> {
+        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), CapErr> {
+            if self.0.len() >= MAX { Err(CapErr) } else {
+                self.0.insert(id, exp);
+                Ok(())
+            }
+        }
+    }
+}
+let mut v = vault::MiniVault::<1>::default();
+assert!(v.issue("k01", Some(1300)).is_ok() && matches!(v.issue("k02", None), Err(vault::CapErr)));
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنع `mod vault` الوصول المباشر إلى الخريطة الداخلية، وتتحقق `issue` من الشرط `self.0.len() >= MAX` قبل كل إدراج جديد.
+2. تقبل `issue` المفتاح الأول `"k01"` بنجاح (`is_ok()`), ثم ترفض المفتاح الثاني `"k02"` فور بلوغ السقف `1` بخطأ `Err(vault::CapErr)` دون تخصيص غير محدود.
 
 ثانيًا، نميّز بين انتهاء الصلاحية الزمني والإلغاء الصريح في دورة حياة المفتاح عبر دالة تقييم صافية، بينما تُترك عملية تقليم السجلات المنتهية وإرجاع عدد المُزال منها (`prune_expired`) لتطبيقها عمليًا في مختبر المستوى:
 
