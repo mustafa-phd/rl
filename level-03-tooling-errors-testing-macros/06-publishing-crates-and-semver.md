@@ -295,31 +295,46 @@ println!(
 
 ## تحدي
 
-عرّف `#[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance }` داخل وحدة `api`، واكتب دالة `describe` تتعامل مع `Ok` و `RateLimited` وتغطي أي حالة مستقبلية بذراع `_ => "other"` دون تحذيرات مترجم.
+عرّف `#[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance }` داخل حزمة مكتبة `api_lib`، واكتب دالة مستهلكة `describe(status: Status) -> &'static str` تتعامل مع `Ok` و`RateLimited` وتغطي أي حالة مستقبلية بذراع `_ => "other"` دون تحذيرات مترجم — مع التمييز الصريح بين سلوك `match` **داخل الحزمة المُعرِّفة** مقابل **عبر حدود الحزم (`Crate Boundary`)**.
 
 <details><summary>الحل المقترح</summary>
 
+تعمل السمة `#[non_exhaustive]` عند **حدود الحزمة (`Crate Boundary`)** لا عند حدود الوحدات (`mod`) داخل الحزمة نفسها:
+
+```text
+  حزمة المكتبة (api_lib)                      حزمة المستهلك (app)
+  ──────────────────────────────────────      ───────────────────────────────────────
+  #[non_exhaustive]                           match status {
+  pub enum Status {                               api_lib::Status::Ok => "ok",
+      Ok, RateLimited, Maintenance,               api_lib::Status::RateLimited => "retry",
+  }                                               _ => "other", // إلزامي خارج api_lib!
+  // داخل api_lib: يظل match شاملًا           }
+  // دون إلزام بذراع `_`
+```
+
+في الشيفرة التالية، يعرّف القسم الأول تعداد المكتبة الموسوم بـ `#[non_exhaustive]`، وتوضح دالة `describe` نمط المطابقة الدفاعية الذي يلتزم به أي مستهلك خارجي في حزمة منفصلة لضمان التوافق مع أي حالة جديدة تُضاف في إصدار `MINOR` لاحق:
+
 ```rust,lib
-pub mod api {
-    #[non_exhaustive]
-    pub enum Status {
-        Ok,
-        RateLimited,
-        Maintenance,
-    }
+#[non_exhaustive]
+pub enum Status {
+    Ok,
+    RateLimited,
+    Maintenance,
 }
-pub fn describe(s: api::Status) -> &'static str {
-    match s {
-        api::Status::Ok => "ok",
-        api::Status::RateLimited => "retry",
+
+/// مثال لنمط المطابقة الإلزامي لدى أي مستهلك في حزمة خارجية (مثل `app` التي تعتمد على هذه الحزمة).
+pub fn describe(status: Status) -> &'static str {
+    match status {
+        Status::Ok => "ok",
+        Status::RateLimited => "retry",
         _ => "other",
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تجبر السمة `#[non_exhaustive]` على التعداد `api::Status` كل مستهلك خارج الوحدة على تضمين ذراع `_` في `match`.
-2. تطابق `describe` الحالتين المعروفَتين وتلتقط أي حالة مستقبلية عبر `_ => "other"` دون كسر التوافق الدلالي (SemVer).
+1. تجبر السمة `#[non_exhaustive]` على `Status` كل **حزمة مستهلكة خارجية** (وليس مجرد وحدة `mod` أخرى داخل الحزمة نفسها) على تضمين ذراع `_` في `match`، بينما يبقى `match` داخل الحزمة المُعرِّفة شاملًا لينبّهك المترجم عند إضافة حالة جديدة.
+2. تطابق `describe` الحالتين المعروفَتين وتغطّي `Maintenance` وأي حالة مستقبلية عبر `_ => "other"`؛ وبذلك تبقى إضافة حالة جديدة في إصدار `1.x.0` تغييرًا متوافقًا دلاليًا (`SemVer MINOR`) — ويمكنك رؤية التحقق الفعلي عبر حدود الحزمة في اختبار التكامل [`exercises/ex-03-errors-and-macros/tests/semver_boundary.rs`](../exercises/ex-03-errors-and-macros/tests/semver_boundary.rs).
 
 </details>
 

@@ -157,7 +157,7 @@ println!("joined={}", escaped.display());
 1. يستقبل `root.join("/etc/passwd")` مسارًا أيمن مطلقًا يبدأ بـ `/`.
 2. بدلاً من إنتاج `/srv/etc/passwd`، تستبدل `join` المسار الأساسي `/srv` بالكامل بـ `/etc/passwd` صامتًا!
 
-**كود قصير (دالة الفحص الآمن `safe_path` بـ `Path::components()`):**
+**كود قصير (دالة الفحص الآمن `safe_path` بـ `Path::components()`):** يعيد كل تكرار قيمةً تمثّل نوع المقطع الحالي (`Component`)؛ فتطابق `match` الحالة العادية `Component::Normal(seg)` مع استخراج اسم المقطع داخل `seg`، وتتجاهل النقطة الحالية `Component::CurDir`، وترفض أي حالة أخرى عبر `_`:
 
 ```rust
 fn safe_path(base: &std::path::Path, untrusted: &std::path::Path) -> (bool, std::path::PathBuf) {

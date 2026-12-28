@@ -318,47 +318,46 @@ println!("{:?}", divide_and_double(10, 0));
 <details>
 <summary>الحل المقترح</summary>
 
-```rust,lib
-#[derive(Debug)]
+نوحّد تعريف `AuthError` وتطبيقَي `Display` و`std::error::Error` مع دالة التحقق `validate_token` في كتلة واحدة متماسكة ونختبر الحالات الثلاث:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
 pub enum AuthError {
     EmptyToken,
     TooShort(usize),
 }
+
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyToken => write!(f, "فارغ"),
-            Self::TooShort(n) => write!(f, "{n}"),
+            Self::EmptyToken => write!(f, "الرمز فارغ"),
+            Self::TooShort(len) => write!(f, "الرمز قصير جدًا: طوله {len} أقل من 8"),
         }
     }
 }
+
 impl std::error::Error for AuthError {}
-```
 
-**شرح خطوةً بخطوة:**
-1. نعرّف تعداد الأخطاء `AuthError` ونطبّق له `Display` عبر `match` واضح يصف كل حالة بدقة.
-2. يفعّل `impl std::error::Error for AuthError {}` توافق النوع مع منظومة أخطاء Rust القياسية.
-
-ثم نكتب دالة التحقق `validate_token` التي تعيد المرجع السليم أو الخطأ المناسب عبر `match` على الطول:
-
-```rust,lib
-#[derive(Debug)]
-pub enum AuthError {
-    EmptyToken,
-    TooShort(usize),
-}
-pub fn validate_token(t: &str) -> Result<&str, AuthError> {
-    match t.len() {
+pub fn validate_token(token: &str) -> Result<&str, AuthError> {
+    match token.len() {
         0 => Err(AuthError::EmptyToken),
-        n if n < 8 => Err(AuthError::TooShort(n)),
-        _ => Ok(t),
+        len if len < 8 => Err(AuthError::TooShort(len)),
+        _ => Ok(token),
     }
 }
+
+println!(
+    "empty={:?} | short={:?} | ok={:?}",
+    validate_token(""),
+    validate_token("abc123"),
+    validate_token("token-123456"),
+);
+// empty=Err(EmptyToken) | short=Err(TooShort(6)) | ok=Ok("token-123456")
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `validate_token` طول الرمز `t.len()` فتعيد `EmptyToken` عند الصفر و`TooShort(n)` عند أقل من `8`.
-2. إذا استوفى الرمز الطول الأدنى تعيد `Ok(t)` كمرجعٍ مستعار دون أي تخصيص جديد.
+1. يعرّف `AuthError` حالتَي الفشل ويطبّق `Display` برسائل واضحة ثم `std::error::Error` ليتكامل مع المعامل `?` ومنظومة الأخطاء القياسية.
+2. تفحص `validate_token` طول النص فتُرجع `EmptyToken` عند الصفر و`TooShort(len)` عند أقل من `8`، وإلا تعيد `Ok(token)` كمرجعٍ مستعار دون أي تخصيص جديد.
 
 </details>
 

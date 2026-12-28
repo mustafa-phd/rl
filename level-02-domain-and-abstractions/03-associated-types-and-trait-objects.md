@@ -374,77 +374,61 @@ println!(
 <details>
 <summary>الحل المقترح</summary>
 
-أولًا، نعرّف السمة `AccessRule` مع الدالة `labeled` المقيَّدة بـ `where Self: Sized` ونطبّقها على `PrefixRule`:
+نعرّف السمة `AccessRule` مع تقييد `labeled` بشرط `where Self: Sized` كي تبقى متوافقة مع `dyn`، ثم نطبّقها على `PrefixRule` و`ExactRule` ونختبر `any_allows` على شريحة غير فارغة `&[&dyn AccessRule]` لمسار مقبول وآخر مرفوض:
 
 ```rust
 trait AccessRule {
     fn allows(&self, path: &str) -> bool;
-    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
+    fn labeled<T: std::fmt::Display>(&self, id: T) -> String
+    where
+        Self: Sized,
+    {
         format!("rule:{id}")
     }
 }
+
 struct PrefixRule(&'static str);
 impl AccessRule for PrefixRule {
-    fn allows(&self, p: &str) -> bool {
-        p.starts_with(self.0)
+    fn allows(&self, path: &str) -> bool {
+        path.starts_with(self.0)
     }
 }
-let rule = PrefixRule("/api");
-println!("{} | {}", rule.allows("/api/v1"), rule.labeled(1));
-// true | rule:1
-```
 
-**شرح خطوةً بخطوة:**
-1. تقيّد `AccessRule` الدالة العامة `labeled` بشرط `where Self: Sized` كي تبقى السمة متوافقة مع `dyn AccessRule`.
-2. يطبّق `PrefixRule` دالة `allows` عبر `starts_with`، ثم نستدعي `allows` و`labeled` مباشرةً على النوع الملموس.
-
-ثانيًا، نطبّق السمة نفسها (مع إبقاء `labeled`) على `ExactRule` للمطابقة الحرفية الكاملة للمسار:
-
-```rust
-trait AccessRule {
-    fn allows(&self, path: &str) -> bool;
-    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
-        format!("rule:{id}")
-    }
-}
 struct ExactRule(&'static str);
 impl AccessRule for ExactRule {
-    fn allows(&self, p: &str) -> bool {
-        p == self.0
+    fn allows(&self, path: &str) -> bool {
+        path == self.0
     }
 }
-let exact = ExactRule("/health");
-println!("{} | {}", exact.allows("/health"), exact.labeled("ok"));
-// true | rule:ok
-```
 
-**شرح خطوةً بخطوة:**
-1. يحتفظ تعريف `AccessRule` بدالة `labeled` المقيَّدة بـ `where Self: Sized` دون حذفها.
-2. يتحقّق `ExactRule` من المساواة التامة `p == self.0`، فيطبع `true | rule:ok` عند مطابقة `"/health"` وتوليد الملصق `"rule:ok"`.
-
-ثالثًا، نكتب الدالة الحرة `any_allows` لاستقبال شريحة غير فارغة `&[&dyn AccessRule]` واختبار الإرسال الديناميكي على مسار مقبول وآخر مرفوض:
-
-```rust
-trait AccessRule {
-    fn allows(&self, path: &str) -> bool;
-    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
-        format!("rule:{id}")
-    }
-}
-impl AccessRule for &str {
-    fn allows(&self, p: &str) -> bool {
-        p == *self
-    }
-}
 fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    !rules.is_empty() && (rules[0].allows(path) || any_allows(&rules[1..], path))
+    for rule in rules {
+        if rule.allows(path) {
+            return true;
+        }
+    }
+    false
 }
-println!("{} | {}", any_allows(&[&"/ok"], "/ok"), "/ok".labeled(1)); // true | rule:1
+
+let api_rule = PrefixRule("/api");
+let health_rule = ExactRule("/health");
+let rules: [&dyn AccessRule; 2] = [&api_rule, &health_rule];
+
+println!(
+    "api={} | health={} | admin={}",
+    any_allows(&rules, "/api/v1"),
+    any_allows(&rules, "/health"),
+    any_allows(&rules, "/admin"),
+);
+// api=true | health=true | admin=false
+println!("{} | {}", api_rule.labeled(1), health_rule.labeled("ok"));
+// rule:1 | rule:ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تبقى `AccessRule` متوافقة مع `dyn` رغم احتفاظها بـ `labeled`، وتفحص `any_allows` عناصر الشريحة `&[&dyn AccessRule]` عبر الإرسال الديناميكي حتى تجد أول قاعدة مطابقة.
-2. يختبر `println!` شريحةً غير فارغة `&[&"/ok"]` عبر `any_allows` ثم يستدعي `labeled(1)` على النوع الملموس، فيطبع `true | rule:1`.
+1. تقيّد `AccessRule` الدالة العامة `labeled` بشرط `where Self: Sized` كي تبقى السمة متوافقة مع `dyn AccessRule` دون حذف `labeled` عن الأنواع الملموسة.
+2. تجمع المصفوفة `rules: [&dyn AccessRule; 2]` مرجعَين ديناميكيَّين إلى `PrefixRule` و`ExactRule` معًا في شريحة واحدة `&[&dyn AccessRule]`.
+3. تفحص `any_allows` المسارين المقبولَين (`"/api/v1"` عبر `PrefixRule` و`"/health"` عبر `ExactRule`) والمسار المرفوض (`"/admin"` فتعيد `false`)، بينما تُستدعى `labeled` مباشرةً على النوعَين الملموسَين.
 
 </details>
 

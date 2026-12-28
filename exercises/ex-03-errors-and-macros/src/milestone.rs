@@ -19,12 +19,66 @@ pub enum PolicyAction {
     Deny,
 }
 
-/// قاعدة سياسة مُتحقَّق منها.
+/// قاعدة سياسة مُتحقَّق منها (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
+///
+/// محاولة بناء حقول `PolicyRule` مباشرةً من خارج الوحدة أو الحزمة تفشل وقت الترجمة (`E0451`):
+/// <!-- verify: uncoded-compile-fail -->
+/// ```compile_fail
+/// // Expected compiler error: E0451
+/// use ex_03_errors_and_macros::milestone::{PolicyAction, PolicyRule};
+///
+/// fn forge() -> PolicyRule {
+///     PolicyRule {
+///         action: PolicyAction::Allow,
+///         service: String::new(),
+///         port: 22,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyRule {
-    pub action: PolicyAction,
-    pub service: String,
-    pub port: u16,
+    action: PolicyAction,
+    service: String,
+    port: u16,
+}
+
+impl PolicyRule {
+    /// ينشئ قاعدة سياسة مُتحقَّقًا منها بعد تطبيع اسم الخدمة وفحص نطاق المنفذ `1024..=65535`.
+    ///
+    /// تُستخدم هذه الدالة من داخل الماكرو [`crate::policy_rules!`] ومن مستهلكي الحزمة لضمان
+    /// استحالة بناء قاعدة باسم خدمة فارغ أو بمنفذ محجوز (`< 1024`).
+    pub fn new(action: PolicyAction, service: &str, port: u16) -> Result<Self, PolicyError> {
+        let normalized = service.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Err(PolicyError::InvalidFormat {
+                line: 0,
+                reason: String::from("اسم الخدمة فارغ"),
+            });
+        }
+        if port < 1024 {
+            return Err(PolicyError::OutOfRangePort { line: 0, port });
+        }
+        Ok(Self {
+            action,
+            service: normalized,
+            port,
+        })
+    }
+
+    /// يعيد إجراء القاعدة (`Allow` أو `Deny`).
+    pub const fn action(&self) -> PolicyAction {
+        self.action
+    }
+
+    /// يعيد اسم الخدمة المُطبَّع بأحرف ASCII صغيرة.
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+
+    /// يعيد رقم المنفذ المضمون ضمن النطاق `1024..=65535`.
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 /// هرمية أخطاء خط أنابيب التحقق من السياسات.
