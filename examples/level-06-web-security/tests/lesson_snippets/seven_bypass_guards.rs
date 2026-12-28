@@ -1,3 +1,4 @@
+use super::{compile_and_run_l06_std_snippet, extract_l06_rust_block};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::path::Path;
@@ -383,6 +384,64 @@ fn assert_bypass_06_to_08_cookie_jpeg_query() {
     );
 }
 
+fn assert_live_l04_jpeg_invalid_markers(l04: &str) {
+    for (tag, needle) in [
+        ("seven_bypass_l04_jpeg_sof_dims", "fn jpeg_sof_dims("),
+        ("seven_bypass_l04_scan_jpeg_sof", "fn scan_jpeg_sof("),
+        ("seven_bypass_l04_parse_jpeg_sof", "fn parse_jpeg_sof("),
+    ] {
+        let block = extract_l06_rust_block(l04, needle);
+        let fn_name = needle.trim_start_matches("fn ").trim_end_matches('(');
+        let asserts = format!(
+            r#"
+            let stuffed_zero_then_sof = [
+                0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            let nested_soi_then_sof = [
+                0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            let valid_sof = [
+                0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x04, 0x00, 0x06,
+            ];
+            assert!({fn_name}(&stuffed_zero_then_sof).is_err());
+            assert!({fn_name}(&nested_soi_then_sof).is_err());
+            assert_eq!({fn_name}(&valid_sof), Ok((6, 4)));
+            "#
+        );
+        compile_and_run_l06_std_snippet(tag, &block, &asserts);
+    }
+}
+
+fn assert_live_l05_h1_tchar_and_smuggling(l05: &str) {
+    for (tag, needle) in [
+        ("seven_bypass_l05_check_h1_framing", "fn check_h1_framing("),
+        (
+            "seven_bypass_l05_check_smuggling_headers",
+            "fn check_smuggling_headers(",
+        ),
+    ] {
+        let block = extract_l06_rust_block(l05, needle);
+        let fn_name = needle.trim_start_matches("fn ").trim_end_matches('(');
+        let asserts = format!(
+            r#"
+            assert!({fn_name}(&[("", "1")]).is_err());
+            assert!({fn_name}(&[("Transfer-Encoding ", "chunked")]).is_err());
+            assert!({fn_name}(&[("X Bad", "1")]).is_err());
+            assert!({fn_name}(&[("X:Bad", "1")]).is_err());
+            assert!({fn_name}(&[("X-Ok", "a\x00b")]).is_err());
+            assert!({fn_name}(&[("X-Ok", "a\x7fb")]).is_err());
+            assert!({fn_name}(&[("Content-Length", "5"), ("Transfer-Encoding", "chunked")]).is_err());
+            assert!({fn_name}(&[("Content-Length", "5"), ("Content-Length", "5")]).is_err());
+            assert!({fn_name}(&[("Content-Length", "+5")]).is_err());
+            assert!({fn_name}(&[("Transfer-Encoding", "gzip")]).is_err());
+            assert!({fn_name}(&[("X-Custom_1!#$%&'*+-.^_`|~", "ok"), ("Content-Length", " \t42\t ")]).is_ok());
+            assert!({fn_name}(&[("Transfer-Encoding", " \tchunked\t ")]).is_ok());
+            "#
+        );
+        compile_and_run_l06_std_snippet(tag, &block, &asserts);
+    }
+}
+
 fn assert_seven_bypass_markdown_parity() {
     // Live Markdown parity checks across all fixed Level 6 lessons
     let level_dir =
@@ -418,18 +477,11 @@ fn assert_seven_bypass_markdown_parity() {
         std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
             .unwrap();
     assert!(l04.contains("libsql = \"0.10\"") && !l04.contains("libsql = \"0.9\""));
-    assert!(l04.matches("matches!(m, 0x00 | 0xD8)").count() >= 3);
+    assert_live_l04_jpeg_invalid_markers(&l04);
 
     let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
         .unwrap();
-    assert!(
-        l05.matches("if name.is_empty() || !name.bytes().all(tchar)")
-            .count()
-            + l05
-                .matches("!name.is_empty() && name.bytes().all(tchar)")
-                .count()
-            >= 2
-    );
+    assert_live_l05_h1_tchar_and_smuggling(&l05);
     assert!(l05.contains("validate_h2_downgrade_headers"));
 
     let l05b =
