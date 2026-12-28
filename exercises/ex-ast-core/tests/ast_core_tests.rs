@@ -83,7 +83,11 @@ fn test_verifier_audit_checks() {
     ));
 
     let safe_src = r#"
-        pub enum SafeAuth { ApiKey { raw_key: SecretString }, Bearer { mac: CtDigest32 } }
+        pub enum SafeAuth<'a> {
+            ApiKey { raw_key: SecretString },
+            SessionToken { raw_token: SecretStr<'a> },
+            Bearer { mac: CtDigest32 },
+        }
         #[derive(ZeroizeOnDrop)]
         pub struct ScrubbedKey { raw_key: String }
         pub struct ManualDropOtp { expected_code: String }

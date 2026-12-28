@@ -41,6 +41,15 @@
 //! ```
 //!
 //! ```compile_fail,E0369
+//! use secret_primitives::SecretStr;
+//!
+//! let a = SecretStr::new("token-1");
+//! let b = SecretStr::new("token-1");
+//! // ❌ لا يُترجم: SecretStr لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
+//!
+//! ```compile_fail,E0369
 //! use secret_primitives::Secret;
 //!
 //! let a = Secret::new("token-1".to_string());
@@ -79,6 +88,6 @@ pub use nonce::{CsrfNonce, OneTimeNonce};
 pub use subtle::Choice;
 pub use wrappers::{
     DomainSecretKey, MinLenSecret, MinLenSecretError, NonEmptySecretDomain, NonEmptySecretString,
-    Secret, SecretBuffer, SecretKeyBytes, SecretKeyDomain, SecretString,
+    Secret, SecretBuffer, SecretKeyBytes, SecretKeyDomain, SecretStr, SecretString,
 };
 pub use zeroize::ZeroizeOnDrop;

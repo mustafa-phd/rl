@@ -94,7 +94,7 @@ fn assert_paseto_v4_local_into_zero_allocs(
                 implicit,
                 &mut tok_buf_no_footer,
             )
-            .map(str::len)
+            .map(|tok| tok.len())
         })
         .expect("seal_paseto_v4_local_into without footer should succeed");
     let sealed_no_footer_str =
@@ -112,7 +112,7 @@ fn assert_paseto_v4_local_into_zero_allocs(
                 implicit,
                 &mut tok_buf_with_footer,
             )
-            .map(str::len)
+            .map(|tok| tok.len())
         })
         .expect("seal_paseto_v4_local_into with footer should succeed");
     let sealed_with_footer_str =
