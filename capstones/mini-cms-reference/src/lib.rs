@@ -26,6 +26,7 @@ pub mod media;
 pub mod routes;
 pub mod security;
 pub mod templates;
+pub(crate) mod util;
 
 use std::path::PathBuf;
 use std::sync::Arc;

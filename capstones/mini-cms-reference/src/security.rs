@@ -11,11 +11,12 @@ use axum::http::HeaderValue;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{SecretKeyBytes, SecretString};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
+use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
-use ttl_store::{OverflowPolicy, current_unix_secs};
 use zeroize::Zeroizing;
 
 use crate::error::CmsError;
+use crate::util::current_unix_secs_u64;
 
 const CSRF_DOMAIN: &[u8] = b"mini-cms:csrf:v1";
 
@@ -114,9 +115,7 @@ impl RateLimiter {
     /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
     /// with zero heap allocation by blinding the key parts directly on the stack.
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
-        let now = current_unix_secs().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
-        })?;
+        let now = current_unix_secs_u64()?;
         let mut guard = self
             .buckets
             .lock()
@@ -222,7 +221,7 @@ impl IdempotencyLease<'_> {
     /// Transitions the `InFlight` lease into a `Completed` cached response if this lease
     /// still owns the live `InFlight` entry.
     pub fn complete(mut self, response: CachedIdempotentResponse) {
-        let Ok(now) = current_unix_secs() else {
+        let Ok(now) = current_unix_secs_u64() else {
             return;
         };
         let mut guard = self
@@ -331,9 +330,7 @@ impl IdempotencyStore {
         key: &str,
         payload_sha256: [u8; 32],
     ) -> Result<IdempotencyReservation<'_>, CmsError> {
-        let now = current_unix_secs().map_err(|err| {
-            CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
-        })?;
+        let now = current_unix_secs_u64()?;
         let mut guard = self
             .tables
             .lock()

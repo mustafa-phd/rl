@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libsql::{Builder, Connection, Database, TransactionBehavior, params};
 use tokio::sync::{Mutex, MutexGuard};
-use ttl_store::{Clock, SystemClock};
 
 use crate::error::CmsError;
 
@@ -255,23 +254,16 @@ pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
 
 /// Returns current Unix timestamp in seconds, failing closed on system clock errors.
 pub fn current_unix_secs() -> Result<i64, CmsError> {
-    unix_secs_from_clock(&SystemClock)
-}
-
-fn unix_secs_from_clock(clock: &impl Clock) -> Result<i64, CmsError> {
-    let secs = clock.now_unix_secs().map_err(|err| {
-        CmsError::Internal(Cow::Owned(format!("system clock unavailable: {err}")))
-    })?;
-    i64::try_from(secs)
-        .map_err(|_| CmsError::Internal(Cow::Borrowed("system clock timestamp exceeds i64::MAX")))
+    crate::util::current_unix_secs_i64()
 }
 
 #[cfg(test)]
 mod tests {
     use ttl_store::{ClockError, FailingClock, FixedClock};
 
-    use super::{current_unix_secs, unix_secs_from_clock};
+    use super::current_unix_secs;
     use crate::error::CmsError;
+    use crate::util::unix_secs_i64_from_clock as unix_secs_from_clock;
 
     #[test]
     fn current_unix_secs_propagates_clock_errors_as_internal() {
