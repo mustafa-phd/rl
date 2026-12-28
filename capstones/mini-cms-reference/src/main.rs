@@ -7,13 +7,15 @@
 //! - `CMS_DB_PATH` (default: `:memory:`)
 //! - `CMS_MEDIA_DIR` (default: `./data/media`)
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::ServiceExt;
+use axum::extract::Request;
 use mini_cms::db::CmsStore;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::{CmsAppState, build_service};
 use tokio::net::TcpListener;
-use tower::make::Shared;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -33,7 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let state = CmsAppState::try_new(Arc::new(store), media_dir, HookRegistry::new())?;
-    let app = Shared::new(build_service(state));
+    let app = ServiceExt::<Request>::into_make_service_with_connect_info::<SocketAddr>(
+        build_service(state),
+    );
 
     let listener = TcpListener::bind(&bind_addr).await?;
     tracing::info!("mini-cms listening on http://{bind_addr}");

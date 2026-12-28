@@ -373,7 +373,7 @@ pub mod vault {
 وعندما نعرف سقف المفاتيح ثابتًا وقت الترجمة، نثبّت الحدّ عبر معامل ثابت `const MAX: usize` مع حقل داخلي خاص وخطأ سعة صريح `CapErr`، فتقبل `issue` المفتاح الأول `k01` وترفض الثاني `k02` فور بلوغ السقف دون تخصيص غير محدود:
 
 ```rust
-pub mod vault {
+mod vault {
     use std::collections::HashMap;
 
     pub struct CapErr;
@@ -392,9 +392,9 @@ pub mod vault {
     }
 }
 
-let mut vault = vault::MiniVault::<1>::default();
-assert!(vault.issue("k01", Some(1300)).is_ok());
-assert!(matches!(vault.issue("k02", None), Err(vault::CapErr)));
+let mut store = vault::MiniVault::<1>::default();
+assert!(store.issue("k01", Some(1300)).is_ok());
+assert!(matches!(store.issue("k02", None), Err(vault::CapErr)));
 ```
 
 يفرض التغليف في الصورتين القاعدة الأمنية نفسها: لا توجد أي بوابة خلفية للإدراج خارج `issue`، ويُرفض أي وصول مباشر إلى الخريطة الداخلية وقت الترجمة (`E0616`).

@@ -19,7 +19,7 @@ use super::primitives::{
 };
 
 mod opener;
-pub use opener::AeadOpener;
+pub use opener::{AeadOpener, ReplayWindow};
 
 /// السقف الافتراضي لطول النص الواضح المقبول في [`AeadOpener::open`] (`64 KiB`)
 /// لرفض الحمولات المتضخمة **قبل** أي تخصيص على الكومة (`OOM DoS`) بضبط مغلق على الفشل (`Fail-Closed`).

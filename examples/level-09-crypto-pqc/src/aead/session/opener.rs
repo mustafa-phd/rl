@@ -13,9 +13,9 @@ use super::super::primitives::{
 };
 use super::DEFAULT_MAX_PLAINTEXT_LEN;
 
-/// نافذة منزلقة مضادة لإعادة التشغيل (64-bit bitmap فوق `highest_seq`) لا تتقدّم إلا بعد نجاح مصادقة AEAD.
+/// الحالة الداخلية لنافذة منع إعادة التشغيل المنزلقة (خاصة بالكامل لمنع تزوير الحالة).
 #[derive(Debug, Default)]
-enum ReplayWindow {
+enum ReplayWindowState {
     #[default]
     Empty,
     Active {
@@ -24,12 +24,38 @@ enum ReplayWindow {
     },
 }
 
+/// نافذة منزلقة مضادة لإعادة التشغيل (64-bit bitmap فوق `highest_seq`) لا تتقدّم إلا بعد نجاح مصادقة AEAD.
+///
+/// تغلّف الحالة الداخلية بشكل معتم (`Opaque`) ولا تشتق `Clone` أو `Copy` لمنع ازدواج حالة النافذة
+/// أو تزوير `highest_seq` و`bitmap` من خارج الوحدة.
+///
+/// ```compile_fail
+/// use level_09_crypto_pqc::aead::ReplayWindow;
+///
+/// let win = ReplayWindow::default();
+/// let _dup = win.clone();
+/// ```
+#[derive(Debug, Default)]
+pub struct ReplayWindow {
+    state: ReplayWindowState,
+}
+
 impl ReplayWindow {
-    fn check(&self, seq: u64) -> Result<(), AeadError> {
-        let Self::Active {
+    /// يعيد أعلى رقم تسلسل مُصادَق استُلم حتى الآن، أو `None` قبل استلام أي إطار صالح.
+    pub fn highest_seq(&self) -> Option<u64> {
+        match self.state {
+            ReplayWindowState::Empty => None,
+            ReplayWindowState::Active { highest_seq, .. } => Some(highest_seq),
+        }
+    }
+
+    /// يتحقّق مما إذا كان رقم التسلسل `seq` مقبولًا ضمن النافذة المنزلقة (64 إطارًا)
+    /// ويرفض أي رقم مكرر أو أقدم من النافذة بـ [`AeadError::ReplayDetected`].
+    pub fn check(&self, seq: u64) -> Result<(), AeadError> {
+        let ReplayWindowState::Active {
             highest_seq,
             bitmap,
-        } = *self
+        } = self.state
         else {
             return Ok(());
         };
@@ -43,15 +69,16 @@ impl ReplayWindow {
         Ok(())
     }
 
-    fn accept(&mut self, seq: u64) {
-        match self {
-            Self::Empty => {
-                *self = Self::Active {
+    /// يُسجّل رقم التسلسل `seq` في النافذة المنزلقة بعد نجاح مصادقة `AEAD` فقط.
+    pub fn accept(&mut self, seq: u64) {
+        match &mut self.state {
+            ReplayWindowState::Empty => {
+                self.state = ReplayWindowState::Active {
                     highest_seq: seq,
                     bitmap: 1u64,
                 };
             }
-            Self::Active {
+            ReplayWindowState::Active {
                 highest_seq,
                 bitmap,
             } => {
@@ -65,8 +92,9 @@ impl ReplayWindow {
                     *highest_seq = seq;
                 } else {
                     let delta = *highest_seq - seq;
-                    debug_assert!(delta < 64);
-                    *bitmap |= 1u64 << delta;
+                    if delta < 64 {
+                        *bitmap |= 1u64 << delta;
+                    }
                 }
             }
         }
@@ -135,10 +163,7 @@ impl AeadOpener {
 
     /// يعيد أعلى رقم تسلسل مُصادَق استُلم حتى الآن، أو `None` قبل استلام أي إطار صالح.
     pub fn highest_seq(&self) -> Option<u64> {
-        match self.replay_window {
-            ReplayWindow::Empty => None,
-            ReplayWindow::Active { highest_seq, .. } => Some(highest_seq),
-        }
+        self.replay_window.highest_seq()
     }
 
     /// يفك التشفير ويصادق على `AAD` في الموضع (`In-Place`) داخل مخزن يملكه المستدعي بصفر تخصيص على الكومة؛

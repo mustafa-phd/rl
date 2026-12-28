@@ -28,9 +28,7 @@ impl ContentKind {
         match raw {
             "post" => Ok(Self::Post),
             "page" => Ok(Self::Page),
-            _ => Err(CmsError::BadRequest(Cow::Owned(format!(
-                "invalid content kind: {raw}"
-            )))),
+            _ => Err(CmsError::BadRequest(Cow::Borrowed("invalid content kind"))),
         }
     }
 }

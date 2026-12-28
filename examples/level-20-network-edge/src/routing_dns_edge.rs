@@ -135,45 +135,71 @@ pub fn select_best_bgp_path<'a>(
         return Err(RoutingEdgeError::MixedBgpPrefixes);
     }
 
-    let is_eligible = |route: &BgpRoute| -> bool {
-        !route.as_path.contains(&local_asn)
-            && route.as_path.last().is_some_and(|&origin| {
-                validate_rpki_roa(route.prefix, origin, roas) != RpkiState::Invalid
-            })
-    };
+    const STACK_CAP: usize = 64;
+    let mut stack: [Option<(u32, usize, &'a BgpRoute)>; STACK_CAP] = [None; STACK_CAP];
+    let mut stack_len = 0usize;
+    let mut overflow: Option<BTreeMap<u32, (usize, &'a BgpRoute)>> = None;
 
-    let mut best: Option<&'a BgpRoute> = None;
     for (idx, route) in candidates.iter().enumerate() {
-        if !is_eligible(route) {
+        let Some(&origin_asn) = route.as_path.last() else {
             continue;
-        }
-        let neighbor_as = route.as_path.first().copied();
-        let beaten_in_group = candidates.iter().enumerate().any(|(other_idx, other)| {
-            if other_idx == idx
-                || !is_eligible(other)
-                || other.as_path.first().copied() != neighbor_as
-            {
-                return false;
-            }
-            match cmp_bgp_within_neighbor_as(other, route) {
-                std::cmp::Ordering::Less => true,
-                std::cmp::Ordering::Equal => other_idx < idx,
-                std::cmp::Ordering::Greater => false,
-            }
-        });
-        if beaten_in_group {
-            continue;
-        }
-        best = match best {
-            None => Some(route),
-            Some(current) => match cmp_bgp_without_med(route, current) {
-                std::cmp::Ordering::Less => Some(route),
-                _ => Some(current),
-            },
         };
+        if route.as_path.contains(&local_asn)
+            || validate_rpki_roa(route.prefix, origin_asn, roas) == RpkiState::Invalid
+        {
+            continue;
+        }
+        let neighbor_as = route.as_path[0];
+        if let Some(map) = overflow.as_mut() {
+            map.entry(neighbor_as)
+                .and_modify(|(ci, cr)| {
+                    if cmp_bgp_within_neighbor_as(route, cr) == std::cmp::Ordering::Less {
+                        (*ci, *cr) = (idx, route);
+                    }
+                })
+                .or_insert((idx, route));
+        } else if let Some(slot) = stack[..stack_len]
+            .iter_mut()
+            .flatten()
+            .find(|(asn, _, _)| *asn == neighbor_as)
+        {
+            if cmp_bgp_within_neighbor_as(route, slot.2) == std::cmp::Ordering::Less {
+                (slot.1, slot.2) = (idx, route);
+            }
+        } else if stack_len < STACK_CAP {
+            stack[stack_len] = Some((neighbor_as, idx, route));
+            stack_len += 1;
+        } else {
+            let mut map: BTreeMap<_, _> = stack[..stack_len]
+                .iter()
+                .flatten()
+                .map(|&(asn, wi, wr)| (asn, (wi, wr)))
+                .collect();
+            map.insert(neighbor_as, (idx, route));
+            overflow = Some(map);
+        }
     }
 
-    best.ok_or(RoutingEdgeError::NoEligibleBgpPath)
+    let mut best: Option<(usize, &'a BgpRoute)> = None;
+    let mut consider = |idx: usize, route: &'a BgpRoute| {
+        if best.is_none_or(|(bi, cur)| match cmp_bgp_without_med(route, cur) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => idx < bi,
+            std::cmp::Ordering::Greater => false,
+        }) {
+            best = Some((idx, route));
+        }
+    };
+    if let Some(map) = overflow {
+        map.into_values().for_each(|(i, r)| consider(i, r));
+    } else {
+        stack[..stack_len]
+            .iter()
+            .flatten()
+            .for_each(|&(_, i, r)| consider(i, r));
+    }
+    best.map(|(_, r)| r)
+        .ok_or(RoutingEdgeError::NoEligibleBgpPath)
 }
 
 /// نقطة حضور طرفية (`PoP`) في شبكة `Anycast`.
@@ -300,12 +326,6 @@ pub fn decode_dns_qname(
     Ok((name.to_owned(), next_after_name))
 }
 
-fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = input.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| &input[prefix.len()..])
-}
-
 fn parse_directive_u64(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     let unquoted = trimmed
@@ -330,26 +350,45 @@ pub struct CacheDirectives {
 impl CacheDirectives {
     pub fn parse(header: &str) -> Self {
         let mut d = Self::default();
-        for raw_part in header.split(',') {
-            let part = raw_part.trim();
-            if part.eq_ignore_ascii_case("no-store") {
+        let bytes = header.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
+                i += 1;
+            }
+            let start = i;
+            let (mut in_quotes, mut escaped) = (false, false);
+            while i < bytes.len() {
+                match bytes[i] {
+                    _ if escaped => escaped = false,
+                    b'\\' if in_quotes => escaped = true,
+                    b'"' => in_quotes = !in_quotes,
+                    b',' if !in_quotes => break,
+                    _ => {}
+                }
+                i += 1;
+            }
+            let part = header[start..i].trim();
+            if i < bytes.len() && bytes[i] == b',' {
+                i += 1;
+            }
+            let (name, val) = part
+                .split_once('=')
+                .map_or((part, None), |(k, v)| (k.trim(), Some(v.trim())));
+            if name.eq_ignore_ascii_case("no-store") {
                 d.no_store = true;
-            } else if part.eq_ignore_ascii_case("no-cache")
-                || strip_ascii_prefix_ignore_case(part, "no-cache=").is_some()
-            {
+            } else if name.eq_ignore_ascii_case("no-cache") {
                 d.no_cache = true;
-            } else if part.eq_ignore_ascii_case("must-revalidate") {
+            } else if name.eq_ignore_ascii_case("must-revalidate") {
                 d.must_revalidate = true;
-            } else if part.eq_ignore_ascii_case("private") {
+            } else if name.eq_ignore_ascii_case("private") {
                 d.private = true;
-            } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "max-age=") {
-                d.max_age = parse_directive_u64(val);
-            } else if let Some(val) = strip_ascii_prefix_ignore_case(part, "s-maxage=") {
-                d.s_maxage = parse_directive_u64(val);
-            } else if let Some(val) =
-                strip_ascii_prefix_ignore_case(part, "stale-while-revalidate=")
-            {
-                d.stale_while_revalidate = parse_directive_u64(val).unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("max-age") {
+                d.max_age = val.and_then(parse_directive_u64);
+            } else if name.eq_ignore_ascii_case("s-maxage") {
+                d.s_maxage = val.and_then(parse_directive_u64);
+            } else if name.eq_ignore_ascii_case("stale-while-revalidate") {
+                d.stale_while_revalidate = val.and_then(parse_directive_u64).unwrap_or(0);
             }
         }
         d

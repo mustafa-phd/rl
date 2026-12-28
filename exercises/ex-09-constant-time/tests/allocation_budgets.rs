@@ -18,7 +18,7 @@ fn ex_09_constant_time_allocation_budgets() {
     let (parsed, rest) = ALLOC
         .assert_zero_allocs("parse_bounded_frame(valid)", || parse_bounded_frame(&frame))
         .expect("valid frame should parse");
-    assert_eq!(parsed.payload, b"ok!");
+    assert_eq!(parsed.payload(), b"ok!");
     assert!(rest.is_empty());
 
     let truncated = ALLOC.assert_zero_allocs("parse_bounded_frame(truncated)", || {

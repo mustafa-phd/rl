@@ -410,3 +410,28 @@ fn sealer_seal_in_place_fails_closed_on_undersized_secret_stack_buf_without_muta
     assert_eq!(undersized.len(), original.len());
     assert_eq!(undersized.as_bytes(), original);
 }
+
+#[test]
+fn replay_window_enforces_sliding_64_frame_window_and_rejects_replays() {
+    let mut window = ReplayWindow::default();
+    assert_eq!(window.highest_seq(), None);
+    assert_eq!(window.check(0), Ok(()));
+
+    window.accept(10);
+    assert_eq!(window.highest_seq(), Some(10));
+    assert_eq!(window.check(10), Err(AeadError::ReplayDetected));
+    assert_eq!(window.check(11), Ok(()));
+    assert_eq!(window.check(5), Ok(()));
+
+    // قبول حزمة متأخرة داخل النافذة ثم رفض تكرارها
+    window.accept(5);
+    assert_eq!(window.highest_seq(), Some(10));
+    assert_eq!(window.check(5), Err(AeadError::ReplayDetected));
+
+    // قفزة تتجاوز 64 إطارًا تُسقط الإطارات الأقدم من النافذة الجديدة
+    assert_eq!(window.check(100), Ok(()));
+    window.accept(100);
+    assert_eq!(window.highest_seq(), Some(100));
+    assert_eq!(window.check(36), Err(AeadError::ReplayDetected));
+    assert_eq!(window.check(37), Ok(()));
+}

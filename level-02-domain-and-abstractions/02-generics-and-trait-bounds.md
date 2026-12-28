@@ -493,7 +493,7 @@ println!("{} | {}", Plain.label(), Custom.label());
 <details>
 <summary>الحل المقترح</summary>
 
-أولًا، نعرّف السمة `Scorable` مع الدالة الافتراضية `passed` ونختبرها على `Exam(75)`:
+نجمع تعريف `Scorable` مع الدالة الافتراضية `passed`، ثم نعرّف `Report` مع التنفيذ الشامل `impl<T: Scorable> Report for T` بحيث يحصل `Exam(75)` على `summary()` تلقائيًا دون كتابة `impl Report for Exam`:
 
 ```rust
 trait Scorable {
@@ -502,67 +502,41 @@ trait Scorable {
         self.raw() >= 50
     }
 }
+
+trait Report {
+    fn summary(&self) -> String;
+}
+
+impl<T: Scorable> Report for T {
+    fn summary(&self) -> String {
+        format!("score={} pass={}", self.raw(), self.passed())
+    }
+}
+
 struct Exam(u32);
+
 impl Scorable for Exam {
     fn raw(&self) -> u32 {
         self.0
     }
 }
-let e = Exam(75);
-println!("score={} pass={}", e.raw(), e.passed());
-// score=75 pass=true
-```
 
-**ما يحدث خطوة خطوة:**
-1. يطبّق `Exam` الدالة المطلوبة `raw(&self)` فقط دون إعادة كتابة المنطق الافتراضي.
-2. يرث `Exam` دالة `passed(&self)` تلقائيًا من السمة `Scorable` فتُطبع `score=75 pass=true`.
+fn print_report<T>(item: &T)
+where
+    T: Report,
+{
+    println!("{}", item.summary());
+}
 
-ثانيًا، نضيف السمة `Report` والتنفيذ الشامل `impl<T: Scorable> Report for T` بحيث يحصل أي نوع يطبّق `Scorable` على `summary()` تلقائيًا:
-
-```rust
-trait Scorable {
-    fn raw(&self) -> u32 {
-        75
-    }
-}
-trait Report {
-    fn summary(&self) -> String;
-}
-impl<T: Scorable> Report for T {
-    fn summary(&self) -> String {
-        format!("score={} pass={}", self.raw(), self.raw() >= 50)
-    }
-}
-impl Scorable for () {}
-println!("{}", ().summary()); // score=75 pass=true
-```
-
-**شرح خطوةً بخطوة:**
-1. يمنح التنفيذ الشامل `impl<T: Scorable> Report for T` دالة `summary()` لكل نوع يطبّق `Scorable` تلقائيًا دون كتابة `impl Report` لكل نوع.
-2. نطبع `().summary()` فتظهر `score=75 pass=true` عبر التنفيذ الشامل نفسه.
-
-ثالثًا، نمرّر `Exam(75)` إلى دالة `print_report<T>(x: &T) where T: Report`:
-
-```rust
-trait Report {
-    fn summary(&self) -> String;
-}
-struct Exam(u32);
-impl Report for Exam {
-    fn summary(&self) -> String {
-        format!("score={} pass={}", self.0, self.0 >= 50)
-    }
-}
-fn print_report<T>(x: &T) where T: Report {
-    println!("{}", x.summary());
-}
-print_report(&Exam(75));
+let exam = Exam(75);
+print_report(&exam);
 // score=75 pass=true
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقبل `print_report<T>(x: &T) where T: Report` أي مرجع يطبّق `Report` عبر عبارة `where`.
-2. عند استدعاء `print_report(&Exam(75))` يُطبع `score=75 pass=true`.
+1. يطبّق `Exam` الدالة المطلوبة `raw(&self)` فقط من `Scorable` ويرث `passed(&self)` افتراضيًا.
+2. يمنح التنفيذ الشامل `impl<T: Scorable> Report for T` دالة `summary()` لكل نوع يطبّق `Scorable` تلقائيًا، بما في ذلك `Exam`.
+3. عند تمرير `&exam` إلى `print_report<T>(item: &T) where T: Report`، يستدعي المترجم `summary()` عبر التنفيذ الشامل ويطبع `score=75 pass=true`.
 
 </details>
 

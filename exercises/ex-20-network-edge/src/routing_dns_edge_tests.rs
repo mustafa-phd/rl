@@ -43,6 +43,25 @@ fn bgp_selection_filters_loops_and_rpki_invalid() {
     ];
     assert_eq!(select_bgp_best_route(local, &routes), Some(3));
 
+    // Higher local_pref must win even when a competing valid route has a shorter AS-PATH and lower MED
+    let local_pref_wins = vec![
+        BgpCandidate {
+            local_pref: 110,
+            as_path: vec![64_510],
+            med: 5,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 1,
+        },
+        BgpCandidate {
+            local_pref: 180,
+            as_path: vec![64_520, 64_521, 64_522],
+            med: 90,
+            rpki: RpkiStatus::Valid,
+            next_hop_id: 9,
+        },
+    ];
+    assert_eq!(select_bgp_best_route(local, &local_pref_wins), Some(1));
+
     // Tie-break on MED when local_pref and as_path.len() are equal
     let med_tie = vec![
         BgpCandidate {
@@ -122,6 +141,20 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
     too_long_label.push(0);
     assert_eq!(
         decode_dns_name_bounded(&too_long_label, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+
+    // Total DNS name exceeding 253 decoded bytes (4 x 63-byte labels + 1-byte label = 257 chars) rejected
+    let mut too_long_total_name = Vec::with_capacity(260);
+    for _ in 0..4 {
+        too_long_total_name.push(63u8);
+        too_long_total_name.extend_from_slice(&[b'a'; 63]);
+    }
+    too_long_total_name.push(1u8);
+    too_long_total_name.push(b'b');
+    too_long_total_name.push(0u8);
+    assert_eq!(
+        decode_dns_name_bounded(&too_long_total_name, 0, 4),
         Err(EdgeProtocolError::NameTooLong)
     );
 }

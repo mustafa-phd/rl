@@ -19,10 +19,48 @@ pub struct FrameHeader {
 }
 
 /// إطار محلَّل صفري النسخ يستعير حمولته مباشرةً من مخزن الاستقبال `'a`.
+///
+/// حقوله خاصة لمنع إنشاء إطارات مزوَّرة تتجاوز فحص الإصدار أو السقف [`MAX_PAYLOAD`]
+/// أو تطابق `header.len` مع `payload.len()`؛ لا يُنشأ إلا عبر [`Self::new`] أو [`parse_bounded_frame`].
+///
+/// ```compile_fail
+/// use ex_09_constant_time::{BoundedFrame, FrameHeader};
+///
+/// let _forged = BoundedFrame {
+///     header: FrameHeader { version: 99, flags: 0, len: 2048 },
+///     payload: &[],
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundedFrame<'a> {
-    pub header: FrameHeader,
-    pub payload: &'a [u8],
+    header: FrameHeader,
+    payload: &'a [u8],
+}
+
+impl<'a> BoundedFrame<'a> {
+    /// ينشئ إطارًا محدودًا بعد التحقّق من الإصدار وسقف الطول وتطابق طول الحمولة مع الترويسة.
+    pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
+        if header.version != PROTOCOL_VERSION {
+            return Err(FrameError::UnsupportedVersion(header.version));
+        }
+        if header.len > MAX_PAYLOAD {
+            return Err(FrameError::PayloadTooLarge(header.len));
+        }
+        if payload.len() != header.len as usize {
+            return Err(FrameError::Truncated);
+        }
+        Ok(Self { header, payload })
+    }
+
+    /// يعيد ترويسة الإطار المصادَق عليها.
+    pub const fn header(&self) -> FrameHeader {
+        self.header
+    }
+
+    /// يعيد شريحة الحمولة المستعارة بصفر نسخ.
+    pub const fn payload(&self) -> &'a [u8] {
+        self.payload
+    }
 }
 
 /// أخطاء تحليل الإطار الثنائي (كلها مهيكلة بلا `panic!`).
@@ -51,7 +89,7 @@ pub enum FrameError {
 ///    أعد `Err(FrameError::PayloadTooLarge(len))`.
 /// 5. اقتطع الحمولة بالعدد المعلَن من البايتات المتبقية دون نسخ؛ إن كانت ناقصة
 ///    أعد `Err(FrameError::Truncated)`.
-/// 6. أعد `Ok((BoundedFrame { header, payload }, remaining))`.
+/// 6. أعد `Ok((BoundedFrame::new(header, payload)?, remaining))`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 #[allow(clippy::needless_lifetimes)]
 pub fn parse_bounded_frame<'a>(

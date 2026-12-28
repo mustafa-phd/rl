@@ -113,10 +113,17 @@ impl NatTable {
             proto: tuple.proto,
         };
         let expires_at = now_secs.saturating_add(self.idle_ttl_secs);
-        self.next_generation = self.next_generation.wrapping_add(1);
-        let generation = self.next_generation;
 
         let external_port = if let Some(binding) = self.by_internal.get_mut(&key) {
+            if binding.expires_at == expires_at {
+                return Ok(FiveTuple {
+                    src_ip: self.public_ip,
+                    src_port: binding.external_port,
+                    ..tuple
+                });
+            }
+            self.next_generation = self.next_generation.wrapping_add(1);
+            let generation = self.next_generation;
             binding.expires_at = expires_at;
             binding.generation = generation;
             let updated = *binding;
@@ -127,9 +134,12 @@ impl NatTable {
                 generation,
                 internal: key,
             }));
+            self.compact_expiry_heap();
             updated.external_port
         } else {
             let port = self.allocate_port(tuple.proto)?;
+            self.next_generation = self.next_generation.wrapping_add(1);
+            let generation = self.next_generation;
             let binding = NatBinding {
                 internal: key,
                 external_port: port,
@@ -143,6 +153,7 @@ impl NatTable {
                 generation,
                 internal: key,
             }));
+            self.compact_expiry_heap();
             port
         };
         Ok(FiveTuple {
@@ -198,6 +209,17 @@ impl NatTable {
                 self.by_external
                     .remove(&(current.internal.proto, current.external_port));
             }
+        }
+    }
+
+    fn compact_expiry_heap(&mut self) {
+        let bound = self.by_internal.len().max(1).saturating_mul(4);
+        if self.expiry_heap.len() > bound {
+            self.expiry_heap.retain(|Reverse(item)| {
+                self.by_internal
+                    .get(&item.internal)
+                    .is_some_and(|binding| binding.generation == item.generation)
+            });
         }
     }
 }
@@ -510,5 +532,53 @@ pub(crate) mod xmlrpc {
             close_search = lt + 2;
         };
         Some(&xml[start..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nat_table_skips_same_second_pushes_and_bounds_expiry_heap() {
+        let mut nat = NatTable::new(
+            Ipv4Addr::new(198, 51, 100, 1),
+            NatMode::Pat,
+            10_000,
+            10_100,
+            60,
+        )
+        .expect("valid nat table");
+        let flow = FiveTuple {
+            src_ip: Ipv4Addr::new(10, 0, 0, 2),
+            src_port: 40_000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 443,
+            proto: TransportProto::Tcp,
+        };
+
+        let first = nat.translate_outbound(flow, 1_000).expect("first packet");
+        assert_eq!(nat.expiry_heap.len(), 1);
+
+        // Same-second packets push zero new heap entries
+        for _ in 0..1_000 {
+            let out = nat.translate_outbound(flow, 1_000).expect("same second");
+            assert_eq!(out.src_port, first.src_port);
+        }
+        assert_eq!(nat.expiry_heap.len(), 1);
+
+        // 100,000 packets with advancing timestamps keep heap bounded <= 4 * active
+        for t in 1_001..=101_000u64 {
+            let out = nat.translate_outbound(flow, t).expect("advancing time");
+            assert_eq!(out.src_port, first.src_port);
+            assert!(
+                nat.expiry_heap.len() <= nat.by_internal.len().max(1) * 4,
+                "expiry_heap grew to {} at t={}",
+                nat.expiry_heap.len(),
+                t
+            );
+        }
+        assert_eq!(nat.by_internal.len(), 1);
+        assert!(nat.expiry_heap.len() <= 4);
     }
 }

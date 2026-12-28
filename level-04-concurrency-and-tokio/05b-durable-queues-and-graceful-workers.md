@@ -278,16 +278,30 @@ enum CheckpointErr {
     PreRenameIo,
     PostRenameDirSync,
 }
-fn compact_step(mem: &mut u64, disk: &mut u64, seq: u64, rename_ok: bool, sync_ok: bool)
--> Result<(), CheckpointErr> {
+
+fn compact_step(
+    mem: &mut u64,
+    disk: &mut u64,
+    seq: u64,
+    rename_ok: bool,
+    dir_sync_ok: bool,
+) -> Result<(), CheckpointErr> {
     if !rename_ok {
         return Err(CheckpointErr::PreRenameIo);
     }
-    (*disk, *mem) = (seq, seq);
-    if sync_ok { Ok(()) } else { Err(CheckpointErr::PostRenameDirSync) }
+    *disk = seq;
+    *mem = seq;
+    if dir_sync_ok {
+        Ok(())
+    } else {
+        Err(CheckpointErr::PostRenameDirSync)
+    }
 }
-let mut s = (10u64, 10u64);
-println!("res={:?}, mem={}, disk={}", compact_step(&mut s.0, &mut s.1, 15, true, false), s.0, s.1);
+
+let mut mem = 10u64;
+let mut disk = 10u64;
+let res = compact_step(&mut mem, &mut disk, 15, true, false);
+println!("res={res:?}, mem={mem}, disk={disk}");
 ```
 
 <details>

@@ -19,7 +19,7 @@ use axum::http::header::IF_MATCH;
 use axum::http::{HeaderMap, HeaderValue};
 use mini_cms::CmsAppState;
 use mini_cms::auth::{Action, Role, can_perform};
-use mini_cms::db::CmsStore;
+use mini_cms::db::{CmsStore, ContentKind};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::media::{AllowedImageMime, strip_webp_metadata, validate_filename};
@@ -96,24 +96,31 @@ fn assert_auth_and_error_zero_allocs() {
         IF_MATCH,
         HeaderValue::from_static("\"cms-cnt_42-vnotanint\""),
     );
-    ALLOC.assert_zero_allocs("static rejection paths (filename, if-match, webp)", || {
-        assert!(matches!(
-            black_box(validate_filename("../etc/passwd")),
-            Err(CmsError::BadRequest(Cow::Borrowed(_)))
-        ));
-        assert!(matches!(
-            black_box(parse_if_match_version(&empty_headers, "cnt_42")),
-            Err(CmsError::BadRequest(Cow::Borrowed(_)))
-        ));
-        assert!(matches!(
-            black_box(parse_if_match_version(&bad_etag_headers, "cnt_42")),
-            Err(CmsError::BadRequest(Cow::Borrowed(_)))
-        ));
-        assert!(matches!(
-            black_box(strip_webp_metadata(b"not-a-webp")),
-            Err(CmsError::UnsupportedMediaType(Cow::Borrowed(_)))
-        ));
-    });
+    ALLOC.assert_zero_allocs(
+        "static rejection paths (filename, if-match, webp, content kind)",
+        || {
+            assert!(matches!(
+                black_box(validate_filename("../etc/passwd")),
+                Err(CmsError::BadRequest(Cow::Borrowed(_)))
+            ));
+            assert!(matches!(
+                black_box(parse_if_match_version(&empty_headers, "cnt_42")),
+                Err(CmsError::BadRequest(Cow::Borrowed(_)))
+            ));
+            assert!(matches!(
+                black_box(parse_if_match_version(&bad_etag_headers, "cnt_42")),
+                Err(CmsError::BadRequest(Cow::Borrowed(_)))
+            ));
+            assert!(matches!(
+                black_box(strip_webp_metadata(b"not-a-webp")),
+                Err(CmsError::UnsupportedMediaType(Cow::Borrowed(_)))
+            ));
+            assert!(matches!(
+                black_box(ContentKind::parse("unknown-kind")),
+                Err(CmsError::BadRequest(Cow::Borrowed(_)))
+            ));
+        },
+    );
 }
 
 fn assert_media_validation_zero_allocs() {

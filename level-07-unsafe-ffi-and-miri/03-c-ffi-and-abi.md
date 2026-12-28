@@ -187,7 +187,9 @@ println!("abs={positive}");
 **التشبيه:** الدالة المصدَّرة تعمل كـ **منفذ جمركي بثلاث بوابات**: تفحص `ptr.is_null()` لرفض الفراغ، وتثبّت التخطيط بـ `#[repr(C)]`، وتحتجز أي ذعر بـ `catch_unwind` لتحويله إلى رمز خطأ؛ **ويتوقف التشبيه** لأن الفحص لا يكشف المؤشّر المعلّق، لذا تبقى `unsafe extern "C" fn` بعقد `/// # Safety` و`// SAFETY:` (وهي القواعد التي يدقّقها `ex-guard-audit` آليًا).
 
 ```rust,lib
-use std::{ffi::{CStr, c_char, c_int}, panic::{AssertUnwindSafe, catch_unwind}};
+use std::ffi::{CStr, c_char, c_int};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 /// # Safety: إن لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
@@ -197,15 +199,17 @@ pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
     }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
-        unsafe { CStr::from_ptr(ptr) }.to_bytes().iter().filter(|b| b.is_ascii_digit()).count()
-    })).map_or(-2, |n| n as c_int)
+        let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+        bytes.iter().filter(|byte| byte.is_ascii_digit()).count()
+    }))
+    .map_or(-2, |count| count as c_int)
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونستخدم أنواع C المحمولة (`*const c_char` و`c_int`) مع عقد `/// # Safety` وتعليق `// SAFETY:` الصريحَين.
 2. نفحص `if ptr.is_null()` أولًا لنعيد `-1` فورًا قبل لمس الذاكرة، ثم نغلّف القراءة والحساب داخل `catch_unwind` لتحويل أي `panic!` محتمل إلى `-2`.
-3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**)، وعند استدعاء الدالة من Rust نربط `CString` بمتغيّر محلي حيّ قبل تمرير مؤشّره ليعيد `5`.
+3. نقرأ البايتات عبر `CStr::from_ptr(ptr).to_bytes()` ونعدّ الأرقام العشرية بترميز المحارف القياسي (**ASCII**) عبر `is_ascii_digit()`، ثم نُعيد العدد بوصفه `c_int` إلى المستدعي.
 
 ### ب. حجز الذعر (`panic!`) عبر الحدود: `extern "C"` مقابل `extern "C-unwind"` و`catch_unwind`
 
@@ -392,7 +396,7 @@ pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -
 
 ## ملحق: `#[repr(transparent)]`، إغلاقات `for<'a>`، `bindgen`/`cbindgen`، والأفخاخ الخمسة
 
-### 1. أنماط السلامة الخمسة وركائز نظام الأنواع على حدود FFI
+### 1. أنماط السلامة الستة وركائز نظام الأنواع على حدود FFI
 
 1. **فك التعدادات (`#[repr(i32)]`) و`bool` بـ `TryFrom` و`raw != 0`:** قبول `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث UB فوريًا إذا مرّر C قيمة غير صالحة.
 2. **إغلاقات الرتبة العليا `for<'a>` (HRTB):** تعني صيغة **`for<'a> FnOnce(&'a [u8]) -> R`** «إغلاق يعمل لأي عمر `'a` تختاره الدالة بنفسها» بدل أن يختاره المستدعي؛ فإرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (فيُرقّى إلى `'static` ويحدث UAF)، أما تمريره إلى إغلاق `for<'a>` فيمنع تهريب الشريحة للخارج وقت الترجمة (`E0521`).

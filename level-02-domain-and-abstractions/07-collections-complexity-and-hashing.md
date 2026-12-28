@@ -202,32 +202,41 @@ println!();
 
 ## تحدي
 
-اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها على نافذة صالحة وعلى حالتَي `k == 0` و`k > nums.len()` واطبع النتائج.
+اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u64>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و`pop_front` وتجميع المجموع في `u64` لمنع فيضان `u32` في وضع التطوير)، وتعيد `None` فورًا في زمن `O(1)` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها على نافذة صالحة، وعلى `&[u32::MAX, 1]` مع `k = 1`، وعلى حالتَي `k == 0` و`k > nums.len()` واطبع النتائج.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
-    let mut win: std::collections::VecDeque<u32> = nums.get(..k)?.iter().copied().collect();
-    let mut sum: u32 = win.iter().sum();
+fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u64> {
+    if k == 0 || k > nums.len() {
+        return None;
+    }
+    let mut win: std::collections::VecDeque<u32> = nums[..k].iter().copied().collect();
+    let mut sum: u64 = win.iter().map(|&v| u64::from(v)).sum();
     let mut best = sum;
-    for &x in &nums[k..] {
-        sum = sum + x - win.pop_front().unwrap_or(0);
-        win.push_back(x);
+    for &next_val in &nums[k..] {
+        if let Some(oldest) = win.pop_front() {
+            sum = sum - u64::from(oldest) + u64::from(next_val);
+        }
+        win.push_back(next_val);
         best = best.max(sum);
     }
-    (k > 0).then_some(best)
+    Some(best)
 }
+
 let ok = sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3);
+let max_edge = sliding_window_max_sum(&[u32::MAX, 1], 1);
 let zero = sliding_window_max_sum(&[2, 5], 0);
 let over = sliding_window_max_sum(&[2, 5], 3);
-println!("ok={ok:?} | zero={zero:?} | over={over:?}"); // ok=Some(19) | zero=None | over=None
+println!("ok={ok:?} | max={max_edge:?} | zero={zero:?} | over={over:?}");
+// ok=Some(19) | max=Some(4294967295) | zero=None | over=None
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقق `nums.get(..k)?` من كفاية طول الشريحة وتملأ طابور `VecDeque` بأول `k` عناصر، ثم تضيف الحلقة العنصر الجديد وتطرح أقدم عنصر عبر `pop_front` بزمن `O(1)` لتحديث `best`.
-2. يطبع الاختبار المجموع الأقصى `Some(19)` مع تأكيد رجوع `None` لحالتَي `k == 0` و`k > nums.len()`.
+1. يعيد الحارس الأول `if k == 0 || k > nums.len() { return None; }` النتيجة `None` فورًا في زمن `O(1)` دون مسح الشريحة.
+2. نحسب المجموع في `u64` ونطرح أقدم عنصر قبل جمع العنصر الجديد، فلا يقع فيضان في `debug` حتى مع `&[u32::MAX, 1]` عند `k = 1`.
+3. يطبع الاختبار `Some(19)` للنافذة العادية و`Some(4294967295)` لحافة `u32::MAX` و`None` لحالتَي `k == 0` و`k > nums.len()`.
 
 </details>
 

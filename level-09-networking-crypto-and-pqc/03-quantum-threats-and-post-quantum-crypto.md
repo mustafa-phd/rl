@@ -285,29 +285,35 @@ println!("client_share={client_share}B server_share={server_share}B");
                    +-------------------------------------------+
 ```
 
-يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت:
+يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت عبر `subtle::ConstantTimeEq` وتغليف الناتج بـ `Zeroizing`:
 
 ```rust
-fn is_all_zero(b: &[u8; 32]) -> bool {
-    b.iter().fold(0u8, |acc, &x| acc | x) == 0 // تعليمي؛ في الإنتاج: subtle::ConstantTimeEq
+// [خارجي: يتطلب subtle و zeroize]
+use subtle::{Choice, ConstantTimeEq};
+use zeroize::Zeroizing;
+
+fn is_all_zero(bytes: &[u8; 32]) -> Choice {
+    bytes.ct_eq(&[0u8; 32])
 }
-fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
-    if is_all_zero(ss_x25519) | is_all_zero(ss_mlkem) {
+
+pub fn assemble_hybrid_ikm(
+    ss_x25519: &[u8; 32],
+    ss_mlkem: &[u8; 32],
+) -> Option<Zeroizing<[u8; 64]>> {
+    let is_invalid = is_all_zero(ss_x25519) | is_all_zero(ss_mlkem);
+    if bool::from(is_invalid) {
         return None;
     }
-    let mut ikm = [0u8; 64]; // في الإنتاج: Zeroizing::new([0u8; 64]) قبل HKDF-SHA256
+    let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(ss_x25519);
     ikm[32..].copy_from_slice(ss_mlkem);
     Some(ikm)
 }
-let Some(ikm) = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]) else { return };
-println!("hybrid_ikm_len={}", ikm.len());
-// hybrid_ikm_len=64
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `assemble_hybrid_ikm` كلا السرَّين دون اختصار عبر معامل البتّات غير المختصر `|` (`is_all_zero(ss_x25519) | is_all_zero(ss_mlkem)`، ومثله `subtle::Choice` مع `|` في `kem_hybrid.rs` والملحق). أما المعامل المنطقي المختصر `||` فغير آمن هنا لأنه يتخطّى فحص `ss_mlkem` فور كون `is_all_zero(ss_x25519)` صحيحًا (`true`)، مما يسرّب عبر زمن التنفيذ أيّ السرَّين كان صفريًا.
-2. تدمج `assemble_hybrid_ikm` السرَّين بترتيب ثابت (`ss_x25519 || ss_mlkem`) داخل مصفوفة `64` بايتًا لتمريرها إلى `HKDF-SHA256` داخل `Zeroizing<[u8; 64]>`.
+1. تقارن `assemble_hybrid_ikm` كلا السرَّين بمصفوفة الأصفار عبر `subtle::ConstantTimeEq::ct_eq` الذي يُعيد `subtle::Choice` بدل `bool` عادي، وتدمجهما بمعامل البتّات غير المختصر `|`؛ فالاعتماد على طيّ `bool` عادي أو المعامل المنطقي المختصر `||` يسمح لمحسّن **LLVM** بتوليد تفرّعات شرطية تسرّب عبر زمن التنفيذ أيّ السرَّين كان صفريًا.
+2. تدمج `assemble_hybrid_ikm` السرَّين بترتيب ثابت (`ss_x25519 || ss_mlkem`) داخل `Zeroizing<[u8; 64]>` لضمان تصفير الذاكرة تلقائيًا عند الإسقاط بعد تمريرها إلى `HKDF-SHA256`.
 3. في `TLS 1.3` تربط **تجزئة سجل المصافحة (`Transcript Hash`)** كل حقول المصافحة، بينما يستخدم **`X-Wing`** (مُجمِّع `KEM` هجين قياسي يدمج `X25519` و `ML-KEM-768`) الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
 
 ---
@@ -377,13 +383,15 @@ let _ = combine_hybrid(&mlkem_ss, &x25519_ss);
 use ml_dsa::common::getrandom::SysRng;
 use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
 
-fn main() -> Result<(), &'static str> {
+pub fn sign_and_verify_release() -> Result<(), &'static str> {
     let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
     let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
     let vk = expanded.verifying_key();
     let msg = b"release-manifest-v1";
     let ctx = b"firmware-sign-v1";
-    let sig = expanded.sign_randomized(msg, ctx, &mut SysRng).map_err(|_| "sign")?;
+    let sig = expanded
+        .sign_randomized(msg, ctx, &mut SysRng)
+        .map_err(|_| "ml-dsa signing failed")?;
     assert!(vk.verify_with_context(msg, ctx, &sig));
     assert!(!vk.verify_with_context(msg, b"other-context", &sig));
     Ok(())

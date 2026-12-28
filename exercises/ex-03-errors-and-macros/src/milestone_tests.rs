@@ -50,6 +50,10 @@ fn milestone_error_hierarchy_implements_display_source_from_and_send_sync() {
     milestone_ast
         .assert_non_exhaustive("src/milestone.rs", &["PolicyError"])
         .expect("حارس #[non_exhaustive] على PolicyError");
+    assert!(
+        milestone_ast.struct_all_fields_private("PolicyRule", &["action", "service", "port"]),
+        "حارس التغليف في src/milestone.rs: يجب أن تبقى حقول PolicyRule (`action`, `service`, `port`) خاصة"
+    );
 
     let raw_parse = "xyz".parse::<u16>().unwrap_err();
     let raw_parse_msg = raw_parse.to_string();
@@ -111,23 +115,29 @@ mod isolated_caller {
 
 #[test]
 fn milestone_policy_rules_macro_is_hygienic_and_single_eval() {
+    let valid_rule = PolicyRule::new(PolicyAction::Allow, "  Auth-API ", 8443)
+        .expect("يجب أن ينجح PolicyRule::new للخدمة الصالحة والمنفذ غير المحجوز");
+    assert_eq!(valid_rule.action(), PolicyAction::Allow);
+    assert_eq!(valid_rule.service(), "auth-api");
+    assert_eq!(valid_rule.port(), 8443);
+    assert!(matches!(
+        PolicyRule::new(PolicyAction::Deny, "   ", 8080),
+        Err(PolicyError::InvalidFormat { .. })
+    ));
+    assert!(matches!(
+        PolicyRule::new(PolicyAction::Deny, "ssh", 22),
+        Err(PolicyError::OutOfRangePort { port: 22, .. })
+    ));
+
     let (built, evals) = isolated_caller::build_rules();
     assert_eq!(evals, 2, "يجب تقييم تعبير المنفذ مرةً واحدةً فقط لكل قاعدة");
-    assert_eq!(
-        built,
-        vec![
-            PolicyRule {
-                action: PolicyAction::Allow,
-                service: String::from("api"),
-                port: 8001,
-            },
-            PolicyRule {
-                action: PolicyAction::Deny,
-                service: String::from("admin"),
-                port: 9002,
-            },
-        ]
-    );
+    assert_eq!(built.len(), 2);
+    assert_eq!(built[0].action(), PolicyAction::Allow);
+    assert_eq!(built[0].service(), "api");
+    assert_eq!(built[0].port(), 8001);
+    assert_eq!(built[1].action(), PolicyAction::Deny);
+    assert_eq!(built[1].service(), "admin");
+    assert_eq!(built[1].port(), 9002);
 
     let empty = crate::policy_rules! {};
     assert!(empty.is_empty());
@@ -144,21 +154,13 @@ fn milestone_validates_stream_separates_stdout_stderr_and_flushes() {
 
     assert_eq!(report.exit_code, ExitCode::SUCCESS);
     assert!(report.diagnostics.is_empty());
-    assert_eq!(
-        report.rules,
-        vec![
-            PolicyRule {
-                action: PolicyAction::Allow,
-                service: String::from("auth-api"),
-                port: 8443,
-            },
-            PolicyRule {
-                action: PolicyAction::Deny,
-                service: String::from("metrics"),
-                port: 9090,
-            },
-        ]
-    );
+    assert_eq!(report.rules.len(), 2);
+    assert_eq!(report.rules[0].action(), PolicyAction::Allow);
+    assert_eq!(report.rules[0].service(), "auth-api");
+    assert_eq!(report.rules[0].port(), 8443);
+    assert_eq!(report.rules[1].action(), PolicyAction::Deny);
+    assert_eq!(report.rules[1].service(), "metrics");
+    assert_eq!(report.rules[1].port(), 9090);
     assert!(out.flushed, "يجب تفريغ stdout صراحةً");
     assert!(err.flushed, "يجب تفريغ stderr صراحةً");
     assert!(

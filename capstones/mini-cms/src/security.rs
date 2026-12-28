@@ -36,7 +36,7 @@ impl CsrfProtector {
 
     /// Issues a deterministic session-bound CSRF token wrapped in [`SecretString`].
     pub fn issue_for_session(&self, session_id: &str) -> Result<SecretString, CmsError> {
-        let _ = session_id;
+        let _ = (session_id, token_primitives::base64url_encode);
         todo!(
             "Stage 5: sign session_id with DomainHmacVerifier and Base64URL-encode as SecretString"
         )
@@ -69,7 +69,12 @@ impl RateLimiter {
         window_secs: u64,
         max_entries: usize,
     ) -> Result<Self, CmsError> {
-        let _ = (max_requests, window_secs, max_entries);
+        let _ = (
+            max_requests,
+            window_secs,
+            max_entries,
+            ttl_store::OverflowPolicy::EvictSoonest,
+        );
         todo!("Stage 5: initialize KeyedTtlStore with OverflowPolicy::EvictSoonest")
     }
 

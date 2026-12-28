@@ -113,18 +113,23 @@ println!("ready={}", release::manifest(&release::approve("edge-api"))); // ready
 mod release {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
-    pub struct Tag<const N: u8>(());
-    pub type Approved = Tag<1>;
-    impl<const N: u8> sealed::Sealed for Tag<N> {}
+    pub struct Draft(());
+    pub struct Approved(());
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Approved {}
     impl<T: sealed::Sealed> State for T {}
     pub struct Plan<S: State>(std::marker::PhantomData<fn() -> S>);
+    pub fn draft() -> Plan<Draft> {
+        Plan(std::marker::PhantomData)
+    }
     impl Plan<Approved> {
         pub fn manifest(&self) -> &'static str {
             "ok"
         }
     }
 }
-println!("{}", Option::<release::Plan<release::Tag<0>>>::None.unwrap().manifest()); // ❌ E0599
+let pending = release::draft();
+println!("{}", pending.manifest()); // ❌ E0599
 ```
 
 **لماذا يفشل؟** الدالة `manifest` معرّفة فقط على `Plan<Approved>`؛ يستحيل تجاوز الاعتماد لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
@@ -310,71 +315,70 @@ println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of
 
 <details><summary>الحل المقترح</summary>
 
-أولًا، نغلّف `FileHandle<S: State>` داخل `pub mod fs_handle` مع `mod sealed` وعلامتَي `Closed(())` و`Open(())` لانتقال `open` من `Closed` إلى `Open`:
+نوحّد بروتوكول الملف داخل وحدة واحدة `pub mod fs_handle` مع سمة مختومة `State` وعلامتَي `Closed(())` و`Open(())` ومقبض `FileHandle<S: State>` دون اشتقاق `Default`، ثم نتتبّع دورة الحياة الكاملة `Closed -> Open -> write -> Closed`:
 
-```rust,lib
+```rust
 pub mod fs_handle {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
     impl<T: sealed::Sealed> State for T {}
+
     pub struct Closed(());
     pub struct Open(());
     impl sealed::Sealed for Closed {}
     impl sealed::Sealed for Open {}
-    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn open(h: FileHandle<Closed>) -> FileHandle<Open> {
-        FileHandle(h.0, std::marker::PhantomData)
+
+    pub struct FileHandle<S: State> {
+        buffer: String,
+        _state: std::marker::PhantomData<fn() -> S>,
+    }
+
+    impl FileHandle<Closed> {
+        pub fn new() -> Self {
+            Self {
+                buffer: String::new(),
+                _state: std::marker::PhantomData,
+            }
+        }
+
+        pub fn open(self) -> FileHandle<Open> {
+            FileHandle {
+                buffer: self.buffer,
+                _state: std::marker::PhantomData,
+            }
+        }
+
+        pub fn contents(&self) -> &str {
+            &self.buffer
+        }
+    }
+
+    impl FileHandle<Open> {
+        pub fn write(&mut self, msg: &str) {
+            self.buffer.push_str(msg);
+        }
+
+        pub fn close(self) -> FileHandle<Closed> {
+            FileHandle {
+                buffer: self.buffer,
+                _state: std::marker::PhantomData,
+            }
+        }
     }
 }
+
+let closed = fs_handle::FileHandle::new();
+let mut opened = closed.open();
+opened.write("hello");
+let closed_again = opened.close();
+println!("saved={}", closed_again.contents());
+// saved=hello
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقفل `mod fs_handle` و`mod sealed` السمة `State` وعلامتَي `Closed(())` و`Open(())` بحقل خاص فلا يمكن تزوير حالة خارج الوحدة.
-2. تستهلك `open` المقبض المغلق `FileHandle<Closed>` بالقيمة لتعيد `FileHandle<Open>`.
-
-ثانيًا، نتيح الكتابة `write` حصريًا على `FileHandle<Open>` داخل `pub mod fs_handle_write`:
-
-```rust,lib
-pub mod fs_handle_write {
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    impl<T: sealed::Sealed> State for T {}
-    pub struct Closed(());
-    pub struct Open(());
-    impl sealed::Sealed for Closed {}
-    impl sealed::Sealed for Open {}
-    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn write(h: &mut FileHandle<Open>, msg: &str) {
-        h.0.push_str(msg);
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. لا تقبل `write` إلا `&mut FileHandle<Open>`، فيستحيل الكتابة إلى مقبض مغلق وقت الترجمة.
-2. تُلحق `h.0.push_str(msg)` النص بالمخزن الداخلي الخاص داخل الوحدة.
-
-ثالثًا، نغلق المقبض استهلاكيًا عبر `close` للعودة من `FileHandle<Open>` إلى `FileHandle<Closed>` داخل `pub mod fs_handle_close`:
-
-```rust,lib
-pub mod fs_handle_close {
-    mod sealed { pub trait Sealed {} }
-    pub trait State: sealed::Sealed {}
-    impl<T: sealed::Sealed> State for T {}
-    pub struct Closed(());
-    pub struct Open(());
-    impl sealed::Sealed for Closed {}
-    impl sealed::Sealed for Open {}
-    pub struct FileHandle<S: State>(String, std::marker::PhantomData<fn() -> S>);
-    pub fn close(h: FileHandle<Open>) -> FileHandle<Closed> {
-        FileHandle(h.0, std::marker::PhantomData)
-    }
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تستهلك `close` المقبض المفتوح `FileHandle<Open>` بالقيمة لتعيد `FileHandle<Closed>` دون اشتقاق `Default`.
-2. أي محاولة للكتابة بعد الإغلاق يرفضها المترجم فورًا (`E0382`).
+1. تقفل `mod sealed` السمة `State` وتُخفي `Closed(())` و`Open(())` بحقل خاص، فلا يستطيع أي مستهلك خارجي تزوير حالة جديدة أو إنشاء `FileHandle<Open>` مباشرةً.
+2. تستهلك `open(self)` المقبض المغلق لتنتج `FileHandle<Open>`، وتتاح `write(&mut self, msg)` حصريًا على الحالة المفتوحة.
+3. تستهلك `close(self)` المقبض المفتوح وتعيد `FileHandle<Closed>`، فتمنع أي كتابة لاحقة على `opened` وقت الترجمة (`E0382`).
 
 </details>
 

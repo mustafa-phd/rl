@@ -13,7 +13,9 @@
 //!
 //! يتحقق هذا الاختبار من أن `PhantomData<(*mut u8, PhantomPinned)>` يُلغي `Unpin`:
 //!
-//! ```compile_fail,E0277
+//! <!-- verify: uncoded-compile-fail -->
+//! ```compile_fail
+//! // Expected compiler error: E0277
 //! use std::marker::{PhantomData, PhantomPinned};
 //!
 //! struct OpaqueCtx {
@@ -29,7 +31,7 @@
 //! ويتحقق هذا الاختبار من أن `*mut T` مع `PhantomData<&'a T>` يبقى ثابتًا (`Invariant`) في `T`
 //! ولا يقبل تقصير `&'static str` إلى `&'b str`:
 //!
-//! verify: uncoded-compile-fail
+//! <!-- verify: uncoded-compile-fail -->
 //! ```compile_fail
 //! use std::marker::PhantomData;
 //!

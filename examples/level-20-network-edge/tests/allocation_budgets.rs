@@ -261,6 +261,12 @@ fn check_expanded_routing_and_dns_budgets() {
     let dirs = ALLOC.assert_zero_allocs("CacheDirectives::parse", || {
         CacheDirectives::parse("public, s-maxage=60, stale-while-revalidate=30")
     });
+    let priv_dirs = ALLOC.assert_zero_allocs("CacheDirectives::parse(private_quoted)", || {
+        CacheDirectives::parse("private=\"Set-Cookie, Authorization\", max-age=3600")
+    });
+    assert!(priv_dirs.private);
+    assert_eq!(priv_dirs.max_age, Some(3600));
+    assert_eq!(priv_dirs.effective_edge_ttl(), None);
     let mut cache = EdgeCache::new();
     assert!(cache.store("cdn:/app.js".into(), b"body".to_vec(), dirs, 100));
     let hit = ALLOC.assert_zero_allocs("EdgeCache::lookup(hit)", || {
@@ -442,8 +448,11 @@ fn check_firewall_budgets() {
 }
 
 fn check_waf_zt_and_cloud_budgets() {
-    use level_20_network_edge::cloud_primitives::WorkflowEngine;
-    use level_20_network_edge::rpc_mqtt::extract_tag_inner;
+    use level_20_network_edge::cloud_primitives::{
+        CloudPrimitivesError, PresignedS3Request, SigV4Signer, WorkflowEngine,
+        sign_presigned_s3_request, verify_presigned_s3_request,
+    };
+    use level_20_network_edge::rpc_mqtt::{RpcMqttError, extract_tag_inner, parse_xmlrpc_bounded};
     use level_20_network_edge::zero_trust_security::{
         DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access, inspect_waf_request,
     };
@@ -506,4 +515,80 @@ fn check_waf_zt_and_cloud_budgets() {
         })
     });
     assert_eq!(replay_res.unwrap().as_ref(), "res-77");
+
+    // SigV4 verify_presigned_s3_request: zero allocs on both valid and forged signatures
+    let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
+    let valid_s3 = sign_presigned_s3_request(
+        &signer,
+        "20261227",
+        "eu-central-1",
+        "GET",
+        "edge-artifacts",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        &["host"],
+        1_000,
+        1_600,
+    )
+    .expect("valid presigned request");
+    let verify_s3 = |req: &PresignedS3Request| {
+        verify_presigned_s3_request(
+            &signer,
+            "20261227",
+            "eu-central-1",
+            req,
+            "GET",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+            1_200,
+        )
+        .map(|env| env.authorized_key() == "releases/v1.bin")
+    };
+    let ok_s3 = ALLOC.assert_zero_allocs("verify_presigned_s3_request(valid)", || {
+        verify_s3(&valid_s3)
+    });
+    assert_eq!(ok_s3, Ok(true));
+    let forged_s3 = PresignedS3Request::from_wire_parts(
+        "GET",
+        "edge-artifacts",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        "host",
+        1_000,
+        1_600,
+        [0xFFu8; 32],
+    );
+    let err_s3 = ALLOC.assert_zero_allocs("verify_presigned_s3_request(invalid)", || {
+        verify_s3(&forged_s3)
+    });
+    assert_eq!(err_s3, Err(CloudPrimitivesError::InvalidPresignedSignature));
+
+    // parse_xmlrpc_bounded: zero allocs on pre-auth reject paths, bounded on clean call
+    assert_eq!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(too_large)", || {
+            parse_xmlrpc_bounded("<methodCall><methodName>x</methodName></methodCall>", 16)
+        }),
+        Err(RpcMqttError::XmlTooLarge { max_bytes: 16 })
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(xxe_doctype)", || {
+            parse_xmlrpc_bounded("<!DOCTYPE foo><methodCall/>", 256)
+        }),
+        Err(RpcMqttError::XxeOrDtdForbidden)
+    );
+    assert!(matches!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(comment)", || {
+            parse_xmlrpc_bounded("<!-- comment --><methodCall/>", 256)
+        }),
+        Err(RpcMqttError::MalformedXmlRpc { .. })
+    ));
+    let (xml_ok, xml_allocs) = ALLOC.measure_stats(|| {
+        parse_xmlrpc_bounded(
+            "<methodCall><methodName>edge.ping</methodName></methodCall>",
+            256,
+        )
+    });
+    assert_eq!(xml_ok.unwrap().method_name, "edge.ping");
+    assert!(xml_allocs.allocs <= 1, "allocs={}", xml_allocs.allocs);
 }

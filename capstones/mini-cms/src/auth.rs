@@ -78,7 +78,7 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 
 /// Hashes a password with **Argon2id** using a fresh 128-bit OS CSPRNG salt.
 pub fn hash_password(password: &str) -> Result<String, CmsError> {
-    let _ = password;
+    let _ = (password, argon2::Argon2::default);
     todo!("Stage 2: enforce MIN_PASSWORD_LEN (>=10) and hash with Argon2id PHC")
 }
 
@@ -133,13 +133,13 @@ pub struct SessionManager {
 impl SessionManager {
     /// Creates a new `SessionManager` with a fresh OS CSPRNG signing key.
     pub fn try_new(ttl_secs: i64) -> Result<Self, CmsError> {
-        let _ = ttl_secs;
+        let _ = (ttl_secs, ttl_store::OverflowPolicy::EvictSoonest);
         todo!("Stage 2: initialize DomainHmacVerifier and KeyedTtlStore with positive TTL")
     }
 
     /// Creates a new signed session returning `(session_id, signed_cookie_value)`.
     pub fn create_session(&self, user_id: &str) -> Result<(SecretString, SecretString), CmsError> {
-        let _ = user_id;
+        let _ = (user_id, token_primitives::base64url_encode);
         todo!(
             "Stage 2: generate CSPRNG session_id, store in KeyedTtlStore, and sign with DomainHmacVerifier"
         )

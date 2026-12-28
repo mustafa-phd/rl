@@ -59,7 +59,7 @@ impl fmt::Display for InlineBucketName {
 }
 
 /// أخطاء الطوابير وسير العمل وتخزين الكائنات `S3`.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum CloudPrimitivesError {
     #[error("message {msg_id} not leased, stale lease token, or lease expired")]
