@@ -14,7 +14,8 @@
 use std::slice::from_raw_parts_mut;
 fn split_pair(s: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
     assert!(mid <= s.len(), "mid خارج حدود الشريحة");
-    let (len, ptr) = (s.len(), s.as_mut_ptr());
+    let len = s.len();
+    let ptr = s.as_mut_ptr();
     // SAFETY: `mid <= len` مثبَت، والنطاقان `[0..mid)` و`[mid..len)` غير متداخلين.
     unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), len - mid)) }
 }

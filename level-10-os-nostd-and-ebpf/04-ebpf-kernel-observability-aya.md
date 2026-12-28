@@ -32,8 +32,6 @@ fn main() {
 **شرح خطوة بخطوة:**
 1. يحسب `off.checked_add(2)?` النهاية دون فيضان، ويفحص `pkt.get(off..end)?` الحدود ويعيد `None` عند البتر.
 2. تقرأ القيمة `0x0800` (بروتوكول `IPv4`) بأمان، بينما يعيد الإطار المبتور عند الإزاحة `13` القيمة `None` بلا `panic!`.
-
----
 ## 1. ما هي تقنية `eBPF` وقواعد مدقّق النواة (`Verifier`) الأربع؟
 **المشكلة في جملة واحدة:** كيف تسمح نواة Linux بتشغيل شيفرة مخصّصة داخل `Ring 0` دون خطر تعليق النواة أو قراءة ذاكرة عشوائية؟
 
@@ -50,7 +48,6 @@ fn main() {
 2. **إثبات حدود الحزمة (`Packet Bounds Proof`):** كل قراءة من ذاكرة الحزمة تُسبَق بفحص صريح (`ptr + len <= data_end`).
 3. **انعدام مسارات الـ `panic!`:** لا فهرسة غير مفحوصة (`pkt[i]`) ولا `unwrap()` داخل كود النواة.
 4. **إسقاط المشوّه وتمرير غير المفحوص:** تُسقَط أي ترويسة مبتورة أو مشوّهة (`Fail-Closed`)، بينما تُمرَّر بروتوكولات الشبكة غير المفحوصة مثل **`ARP`** و **`IPv6`** و **`ICMP`** بـ `XDP_PASS` (`Fail-Open`) كي لا تنقطع الشبكة.
----
 ## 2. بنية الآلة الافتراضية لـ `eBPF` وتتبّع `PTR_TO_PACKET`
 **المشكلة في جملة واحدة:** ما الموارد المتاحة لبرنامج `eBPF` داخل النواة، وكيف يتتبع المدقّق أن كل مؤشّر يقرأ داخل حدود الحزمة فقط؟
 **تشبيه ملموس وحدوده:** تخيّل طاولة عمل صغيرة جدًا (مكدّس **`512` بايت فقط**) و11 درجًا مرقّمًا (`r0`–`r10`) يراقب المفتّش محتوى كل درج فيها خطوة بخطوة. **أين ينكسر التشبيه؟** الدرج `r10` (مؤشّر إطار المكدّس) للقراءة فقط، وإذا فرّغ `LLVM` مؤشّرًا إلى المكدّس (`Register Spilling`) فقد يفقد المفتّش إثبات الحدود!
@@ -58,7 +55,6 @@ fn main() {
 - **11 سجلًا بعرض 64-بت (`r0`–`r10`):** يحمل `r0` قيمة العودة، و`r1`–`r5` وسائط الدوال (ويحمل `r1` مؤشّر السياق مثل `xdp_md`)، و`r6`–`r9` قيمًا محفوظة عبر استدعاءات النواة المساعدة (`BPF Helpers`)، و`r10` مؤشّر المكدّس للقراءة فقط.
 - **سقف المكدّس (`512` بايت):** لا تضع مصفوفات كبيرة على المكدّس؛ استخدم خريطة `PerCpuArray` كمساحة عمل مؤقتة.
 - **إثبات حدود `PTR_TO_PACKET`:** عند قراءة `start = ctx.data()` و`end = ctx.data_end()`، يُوسَم `start` كـ `PTR_TO_PACKET` (بمدى آمن `r = 0`)؛ وبمجرد مقارنة `start + 14 > end` والخروج في فرع الإخفاق، يحدّث المدقّق المدى الآمن إلى `r = 14` فيسمح بقراءة `[0..14)`. *(وتجد تفاصيل `tnum` و`bpf_loop` والقفز المتسلسل `Tail Calls` في ملحق التحصين.)*
----
 ## 3. مسار البيانات السريع `XDP`: الإجراءات وأنماط التشغيل
 **المشكلة في جملة واحدة:** لماذا تنهار الجدران النارية التقليدية تحت عشرات ملايين الحزم في الثانية (`Mpps`) من هجمات `DDoS`؟
 
@@ -80,8 +76,6 @@ fn main() {
 | **Native / Driver XDP** | داخل مشغّل بطاقة الشبكة (NIC Driver) **قبل `sk_buff`** | **عالي جدًا** (عشرات `Mpps`) | الخيار الإنتاجي القياسي (`ixgbe`, `mlx5`, `virtio_net`, `veth`) |
 | **Generic / SKB XDP** (مخزن المقبس `sk_buff`) | في طبقة الشبكة العامة **بعد** تخصيص `sk_buff` | متوسط (مشابه لـ `TC`) | التطوير والاختبار على بطاقات لا تدعم Native XDP |
 | **Hardware Offload XDP** | مباشرةً على معالج بطاقة الشبكة الذكية (**SmartNIC**) | **الأقصى** (صفر CPU) | عتاد متخصص يدعم eBPF Offload بمجموعة مقيدة من الخرائط |
-
----
 ## 4. خرائط `eBPF` (`Maps`) ومعمارية `BTF` / `CO-RE`
 **المشكلة في جملة واحدة:** كيف يتبادل برنامج `eBPF` داخل النواة القواعد والعدّادات والأحداث مع تطبيقك في فضاء المستخدم، وكيف يعمل الثنائي نفسه عبر إصدارات Linux المختلفة؟
 
@@ -96,8 +90,6 @@ fn main() {
 | **`PerCpuArray`** | نسخة مستقلة لكل نواة — **بلا أقفال وبلا تنازع على الذاكرة المخبأة (No False Sharing)** | عدّادات الحزم (`DDoS` Metrics) ومخازن العمل لتجاوز حدّ 512B للمكدس |
 | **`HashMap`** | جدول تجزئة ديناميكي (مفتاح ← قيمة) | تتبع الاتصالات، قيود المعدل، وسياسات الحظر لكل منفذ أو معرّف عملية (`PID`) |
 | **`LpmTrie`** | شجرة مطابقة أطول بادئة (**Longest Prefix Match**) | قوائم حظر/سماح شبكات **`CIDR`** (مثل `192.0.2.0/24`) |
-
----
 ## 5. بناء برنامج `XDP` موحّد وآمن بـ `aya-ebpf` واختباره المعزول (`veth`)
 **المشكلة في جملة واحدة:** كيف نكتب مرشّح `XDP` متكاملًا في `#![no_std]` لهدف **`bpfel-unknown-none`** يحظر منافذ `TCP`/`UDP` خطرة دون أن يُسقط حركة الشبكة الأساسية (`ARP` و`IPv6` و`ICMP`) ويعزل الخادم؟
 
@@ -268,7 +260,9 @@ sudo ip netns del xdp-lab && sudo ip link del veth-host
 use aya_ebpf::programs::XdpContext;
 #[inline(always)]
 fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
-    let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
+    let start = ctx.data();
+    let end = ctx.data_end();
+    let len = core::mem::size_of::<T>();
     let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
     if offset + len > pkt_len {
         return Err(());
@@ -447,8 +441,10 @@ pub fn parse_l2_l3(ctx: &XdpContext, rd: fn(&XdpContext, usize) -> Result<u16, (
         return Ok(None);
     }
     let ip = rd_ip(ctx, 14)?;
-    let (hl, tot) = (usize::from(ip[0] & 0x0F) * 4, u16::from_be_bytes([ip[2], ip[3]]) as usize);
-    let (mf, rem) = ((ip[6] & 0x20) != 0, tot.checked_sub(hl).ok_or(())?);
+    let hl = usize::from(ip[0] & 0x0F) * 4;
+    let tot = u16::from_be_bytes([ip[2], ip[3]]) as usize;
+    let mf = (ip[6] & 0x20) != 0;
+    let rem = tot.checked_sub(hl).ok_or(())?;
     let bad = ctx.data() + 14 + tot > ctx.data_end() || ip[0] >> 4 != 4 || hl < 20
         || (ip[6] & 0x1F) | ip[7] != 0 || (mf && (rem < 1 || rem % 8 != 0));
     if bad { Err(()) } else { Ok(Some((ip[9], 14 + hl, rem, mf))) }
@@ -520,7 +516,9 @@ pub async fn watch_drop_events(mut ebpf: Ebpf) -> Result<(), Box<dyn std::error:
             _ = tokio::signal::ctrl_c() => return Ok(()),
             res = fd.readable_mut() => res?,
         };
-        while let Some(ev) = guard.get_inner_mut().next() { eprintln!("DROP len={}", ev.len()); }
+        while let Some(ev) = guard.get_inner_mut().next() {
+            eprintln!("DROP len={}", ev.len());
+        }
         guard.clear_ready();
     }
 }
@@ -585,7 +583,9 @@ pub fn parse_ipv6_frag(body: &[u8], cur: usize, seen: &mut bool) -> Option<(u8, 
         return None;
     }
     let fh = body.get(cur..cur.checked_add(8)?)?;
-    let (f, rem, m) = (u16::from_be_bytes([fh[2], fh[3]]), body.len() - cur - 8, (fh[3] & 1) != 0);
+    let f = u16::from_be_bytes([fh[2], fh[3]]);
+    let rem = body.len() - cur - 8;
+    let m = (fh[3] & 1) != 0;
     let ok = (f & 0xFFF8) == 0 && (!m || (rem > 0 && rem.is_multiple_of(8)));
     if ok { Some((fh[0], cur + 8, m)) } else { None }
 }

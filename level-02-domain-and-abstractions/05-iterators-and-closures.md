@@ -224,7 +224,8 @@ fn make_op(add_one: bool) -> Box<dyn Fn(u32) -> u32> {
     if add_one { Box::new(|x| x + 1) } else { Box::new(|x| x * 2) }
 }
 
-let (scale, op) = (make_scaler(3), make_op(true));
+let scale = make_scaler(3);
+let op = make_op(true);
 println!("res={}", op(scale(5)));
 // res=16
 ```

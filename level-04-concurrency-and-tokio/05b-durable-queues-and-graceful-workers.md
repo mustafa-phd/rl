@@ -88,7 +88,9 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
     accept_cancel: tokio_util::sync::CancellationToken) {
     let mut join_set = tokio::task::JoinSet::new();
     loop {
-        while join_set.try_join_next().is_some() {}
+        while join_set.try_join_next().is_some() {
+            // تصريف مقابض المهام المكتملة أولًا بأول
+        }
         let permit = tokio::select! {
             biased;
             _ = accept_cancel.cancelled() => break,
@@ -96,7 +98,9 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
         };
         join_set.spawn(async move { let _permit = permit; });
     }
-    while join_set.join_next().await.is_some() {}
+    while join_set.join_next().await.is_some() {
+        // انتظار اكتمال جميع المهام المقبولة قبل الإغلاق
+    }
 }
 ```
 

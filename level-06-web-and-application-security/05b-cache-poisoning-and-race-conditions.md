@@ -82,8 +82,6 @@ curl -i http://127.0.0.1:3000/account
 # <p>Account: sara@example.com</p>
 ```
 
----
-
 ## 1. بوابة الدخول ضد `Web Cache Poisoning` و`Fat GET`
 
 **لماذا ينجح `Fat GET`؟** بعض الخوادم تقرأ جسم طلب `GET` وتعدّل الاستجابة بناءً عليه بينما يتجاهل الـ `CDN` الجسم في مفتاح التخزين المؤقت. لذلك نرفض قبل بناء مفتاح التخزين أي طريقة غير `GET`/`HEAD`، وأي جسم غير فارغ (`body_len > 0`)، وأي ترويسة توجيه غير مفهرَسة:
@@ -563,7 +561,8 @@ let balance = Arc::new(AtomicU64::new(100));
 let barrier = Arc::new(Barrier::new(8));
 let handles: Vec<_> = (0..8)
     .map(|_| {
-        let (shared_balance, shared_barrier) = (Arc::clone(&balance), Arc::clone(&barrier));
+        let shared_balance = Arc::clone(&balance);
+        let shared_barrier = Arc::clone(&barrier);
         std::thread::spawn(move || {
             shared_barrier.wait();
             try_debit(&shared_balance, 40)

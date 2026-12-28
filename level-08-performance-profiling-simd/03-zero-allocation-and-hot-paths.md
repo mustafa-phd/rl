@@ -16,7 +16,8 @@ use std::fmt::Write;
 
 fn main() {
     let mut scratch = String::with_capacity(32);
-    let (cap_before, mut total_bytes) = (scratch.capacity(), 0);
+    let cap_before = scratch.capacity();
+    let mut total_bytes = 0;
     for id in [7u32, 42, 108] {
         scratch.clear();
         let _ = write!(&mut scratch, "req={id}");

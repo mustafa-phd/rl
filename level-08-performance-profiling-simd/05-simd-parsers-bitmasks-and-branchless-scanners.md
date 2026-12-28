@@ -53,7 +53,8 @@ fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
 }
 let mut prev_cr = 0u8;
 let w0 = u64::from_le_bytes(*b"Host:a\r\n");
-let (cr, lf) = (byte_lane_mask_u64(w0, b'\r'), byte_lane_mask_u64(w0, b'\n'));
+let cr = byte_lane_mask_u64(w0, b'\r');
+let lf = byte_lane_mask_u64(w0, b'\n');
 let crlf = lf & ((cr << 1) | prev_cr);
 prev_cr = cr >> 7;
 println!("crlf_bit={}, carry={prev_cr}", crlf.trailing_zeros());
@@ -513,7 +514,8 @@ fn byte_lane_mask(w: u64, target: u8) -> u8 {
 }
 fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
     let w = u64::from_le_bytes(chunk);
-    let (colons, crs) = (byte_lane_mask(w, b':'), byte_lane_mask(w, b'\r'));
+    let colons = byte_lane_mask(w, b':');
+    let crs = byte_lane_mask(w, b'\r');
     let valid = colons & if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
     (valid != 0).then_some(valid.trailing_zeros() as usize)
 }

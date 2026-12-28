@@ -259,7 +259,8 @@ pub struct SpscRing<const N: usize> {
     tail: AtomicUsize,
 }
 pub fn push_from_isr<const N: usize>(r: &SpscRing<N>, byte: u8) -> Result<(), u8> {
-    let (tail, head) = (r.tail.load(Relaxed), r.head.load(Acquire));
+    let tail = r.tail.load(Relaxed);
+    let head = r.head.load(Acquire);
     if tail.wrapping_sub(head) == N {
         return Err(byte);
     }
@@ -286,7 +287,8 @@ pub struct SpscRing<const N: usize> {
     tail: AtomicUsize,
 }
 pub fn pop_in_main<const N: usize>(r: &SpscRing<N>) -> Option<u8> {
-    let (head, tail) = (r.head.load(Relaxed), r.tail.load(Acquire));
+    let head = r.head.load(Relaxed);
+    let tail = r.tail.load(Acquire);
     if head == tail {
         return None;
     }

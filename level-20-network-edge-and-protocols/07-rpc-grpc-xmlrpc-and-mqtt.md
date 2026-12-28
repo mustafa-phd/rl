@@ -159,11 +159,9 @@ fn mqtt_packets_per_publish(qos: u8) -> u8 {
         _ => 0,
     }
 }
-let (q0, q1, q2) = (
-    mqtt_packets_per_publish(0),
-    mqtt_packets_per_publish(1),
-    mqtt_packets_per_publish(2),
-);
+let q0 = mqtt_packets_per_publish(0);
+let q1 = mqtt_packets_per_publish(1);
+let q2 = mqtt_packets_per_publish(2);
 println!("qos0={q0} qos1={q1} qos2={q2}");
 // qos0=1 qos1=2 qos2=4
 ```

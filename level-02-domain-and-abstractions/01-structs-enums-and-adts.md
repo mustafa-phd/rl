@@ -289,7 +289,9 @@ fn handle(err: &ApiError) -> String {
         _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-let (t, r, i) = (ApiError::Timeout, ApiError::RateLimited(30), ApiError::Internal);
+let t = ApiError::Timeout;
+let r = ApiError::RateLimited(30);
+let i = ApiError::Internal;
 println!("{} | {} | {}", handle(&t), handle(&r), handle(&i)); // أعد المحاولة | انتظر 30ث | خطأ جديد
 ```
 

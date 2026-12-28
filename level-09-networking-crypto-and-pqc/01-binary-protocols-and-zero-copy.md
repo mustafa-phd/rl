@@ -83,7 +83,12 @@ impl<'a> Cursor<'a> {
 
 let raw = [0x01, 0x02, 0x03, 0x04];
 let mut cur = Cursor { buf: &raw };
-let (Some(first), Some(second)) = (cur.take_bytes(2), cur.take_bytes(2)) else { return };
+let Some(first) = cur.take_bytes(2) else {
+    return;
+};
+let Some(second) = cur.take_bytes(2) else {
+    return;
+};
 assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
 ```
 

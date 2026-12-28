@@ -21,7 +21,8 @@ mod hw {
     }
 }
 fn main() {
-    let (regs, bad) = ([0x10u32, 0x20, 0x30, 0x40], hw::from_wire::<4>(4));
+    let regs = [0x10u32, 0x20, 0x30, 0x40];
+    let bad = hw::from_wire::<4>(4);
     let id = hw::from_wire::<4>(2).expect("in bounds");
     println!("wire(2)={:#X}, wire(4)={}", regs[hw::idx(id)], bad.is_some());
     // wire(2)=0x30, wire(4)=false

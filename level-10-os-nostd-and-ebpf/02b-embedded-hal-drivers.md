@@ -591,7 +591,9 @@ impl OutputPin for MockPin {
         Ok(self.0.push(high))
     }
 }
-match &mut MockPin(vec![]) { p => assert!(strobe_latch(p).is_ok() && p.0 == [true, false, true]) }
+let mut pin = MockPin(vec![]);
+assert!(strobe_latch(&mut pin).is_ok());
+assert_eq!(pin.0, [true, false, true]);
 ```
 
 **شرح خطوةً بخطوة:**

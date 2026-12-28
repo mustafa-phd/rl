@@ -85,7 +85,8 @@ fn main() {
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let mut acc = [0.0f32; 8];
-    let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    let (ac, ar) = a[..n].as_chunks::<8>();
+    let (bc, br) = b[..n].as_chunks::<8>();
     for (x, y) in ac.iter().zip(bc) {
         for i in 0..8 {
             acc[i] += x[i] * y[i];

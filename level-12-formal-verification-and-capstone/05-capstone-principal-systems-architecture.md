@@ -111,7 +111,9 @@ impl<T, const N: usize> BoundedStack<T, N> {
     }
 }
 let mut s: BoundedStack<String, 2> = BoundedStack(core::array::from_fn(|_| None), 0);
-assert!(s.push("a".into()).is_ok() && s.push("b".into()).is_ok() && s.push("c".into()).is_err());
+assert!(s.push("a".into()).is_ok());
+assert!(s.push("b".into()).is_ok());
+assert!(s.push("c".into()).is_err());
 ```
 
 **شرح خطوةً بخطوة:**
@@ -414,7 +416,8 @@ pub mod capstone_gate {
         }
 
         pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, &'static str> {
-            let (seq, amt) = (order.seq(), order.amt());
+            let seq = order.seq();
+            let amt = order.amt();
             if seq <= self.last_seq {
                 return Err("replay");
             }

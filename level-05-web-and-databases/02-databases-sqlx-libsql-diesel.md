@@ -22,7 +22,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     conn.execute(ins, libsql::params!["Sara", "member"]).await?;
     let q = "SELECT id, name, role FROM users WHERE name = ?1";
     if let Some(r) = conn.query(q, libsql::params!["Sara"]).await?.next().await? {
-        let (id, name, role): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let id: i64 = r.get(0)?;
+        let name: String = r.get(1)?;
+        let role: String = r.get(2)?;
         println!("id={id}, name={name}, role={role}");
         // id=1, name=Sara, role=member
     }

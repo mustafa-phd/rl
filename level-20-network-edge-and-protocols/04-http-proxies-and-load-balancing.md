@@ -189,7 +189,8 @@ println!("l4_node={} l7_pool={}", route_l4_bucket(51_420, 4), route_l7_pool("/ap
 
 ```rust
 let loads = [("app-1", 45u32), ("app-2", 4u32), ("app-3", 19u32)];
-let (a, b) = (loads[0], loads[1]);
+let a = loads[0];
+let b = loads[1];
 let chosen = if a.1 <= b.1 { a.0 } else { b.0 };
 println!("p2c_chosen={chosen}");
 // p2c_chosen=app-2

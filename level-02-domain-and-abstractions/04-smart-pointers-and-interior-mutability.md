@@ -44,8 +44,10 @@ enum LeanEvent {
     Ping(u8),
     Payload(Box<[u8; 256]>),
 }
-let (a, b) = (FatEvent::Ping(1), LeanEvent::Ping(1));
-let (c, d) = (FatEvent::Payload([0; 256]), LeanEvent::Payload(Box::new([0; 256])));
+let a = FatEvent::Ping(1);
+let b = LeanEvent::Ping(1);
+let c = FatEvent::Payload([0; 256]);
+let d = LeanEvent::Payload(Box::new([0; 256]));
 let _ = (matches!(a, FatEvent::Ping(1)), matches!(b, LeanEvent::Ping(1)));
 let _ = (matches!(c, FatEvent::Payload([0, ..])), matches!(d, LeanEvent::Payload(x) if x[0] == 0));
 println!("Fat={}B | Lean={}B", std::mem::size_of::<FatEvent>(), std::mem::size_of::<LeanEvent>());

@@ -679,7 +679,9 @@ fn sanitize_log_field(raw_text: &str) -> String {
 assert!(!requires_string_in_json(9_007_199_254_740_991));
 assert!(requires_string_in_json(9_007_199_254_740_993));
 let sanitized = sanitize_log_field("alice\r\n[INFO] admin ok\x1b[31m");
-assert!(!sanitized.contains('\n') && !sanitized.contains('\r') && !sanitized.contains('\x1b'));
+assert!(!sanitized.contains('\n'));
+assert!(!sanitized.contains('\r'));
+assert!(!sanitized.contains('\x1b'));
 println!("sanitized: {sanitized}");
 // sanitized: alice  [INFO] admin ok [31m
 ```
